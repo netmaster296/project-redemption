@@ -1,5 +1,7 @@
 # Project Redemption
 
+[![CI](https://github.com/netmaster296/project-redemption/actions/workflows/ci.yml/badge.svg)](https://github.com/netmaster296/project-redemption/actions/workflows/ci.yml)
+
 An independent, source-available, strong-copyleft standalone Rust engine implementation compatible with the data files of *Star Wars: Knights of the Old Republic II — The Sith Lords*.
 
 Copyright (c) 2026 Project Redemption Contributors. Licensed under `PR-SCL v1.0 or later` (see [LICENSE](LICENSE)).
