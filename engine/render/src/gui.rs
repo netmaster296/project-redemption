@@ -400,6 +400,15 @@ pub struct Gui {
     double_rule: crate::double_click::Rule,
     /// The display the Resolution screen chose, for the window to take (`take_display`).
     display: Option<tsl_render::overlay::DisplayChange>,
+    /// Screen-space bounding rect `[left, top, width, height]` beneath `BTN_EXIT` for the animated
+    /// 16-bit arcade "REDEEMED COMBAT" title logo (populated only on `mainmenu` when Redeemed Combat is ON).
+    redeemed_tagline_rect: Option<[i32; 4]>,
+    /// Continuous animation clock (seconds) driving the 16-bit arcade title logo gradient & glint.
+    redeemed_logo_time_s: f32,
+    /// Discovered or CLI-provided `redeemed_anim.toml` combat pack manifest path.
+    redeemed_pack_candidate: Option<PathBuf>,
+    /// Whether the user has Redeemed Combat enabled in Main Menu -> Options -> Mods.
+    redeemed_combat: bool,
 }
 
 fn stop(e: tsl_gui::world::Stop) -> String {
@@ -422,7 +431,7 @@ impl Gui {
             Some(rows) => world.load_gui_sounds(&rows).is_ok(),
             None => false,
         };
-        Gui { world, panels, controls, kind, player: Player::default(), tokens, backdrop: None, next: None, done: false, width, height, saves: PathBuf::new(), loaded: None, underneath: Vec::new(), sounds_loaded, game: PathBuf::new(), ini: None, main_box: None, movies: None, movie: None, legal: None, front: None, dev: false, module_start: None, dev_modules: None, main_menu: None, main_controls: Vec::new(), seed: 1, ms: 0, last_press: None, double_rule: crate::double_click::DEFAULT, display: None }
+        Gui { world, panels, controls, kind, player: Player::default(), tokens, backdrop: None, next: None, done: false, width, height, saves: PathBuf::new(), loaded: None, underneath: Vec::new(), sounds_loaded, game: PathBuf::new(), ini: None, main_box: None, movies: None, movie: None, legal: None, front: None, dev: false, module_start: None, dev_modules: None, main_menu: None, main_controls: Vec::new(), seed: 1, ms: 0, last_press: None, double_rule: crate::double_click::DEFAULT, display: None, redeemed_tagline_rect: None, redeemed_logo_time_s: 0.0, redeemed_pack_candidate: None, redeemed_combat: false }
     }
 
     /// A screen of one panel, loaded like `layout`, added to the manager.
@@ -739,6 +748,15 @@ impl Gui {
         gui.saves = args.saves.clone().unwrap_or_else(crate::default_user_saves_dir);
         gui.game = game.to_path_buf();
         gui.ini = args.ini.clone();
+        gui.redeemed_pack_candidate = crate::client_options::discover_redeemed_pack(args.redeemed_pack.as_deref());
+        let saved_redeemed = crate::client_options::load_redeemed_combat_pref(args.ini.as_deref());
+        gui.redeemed_combat = match saved_redeemed {
+            Some(v) => v && gui.redeemed_pack_candidate.is_some(),
+            None => args.redeemed_pack.is_some() && gui.redeemed_pack_candidate.is_some(),
+        };
+        if gui.main_menu.is_some() {
+            gui.apply_redeemed_tagline();
+        }
         // The main menu made: the constructor's tail and OnPanelAdded (gui_main_box.rs).
         if gui.main_menu.is_some() {
             gui.main_menu_started();
@@ -843,6 +861,7 @@ impl Gui {
     /// One frame of the GUI: the pulses advanced, what to draw decided, the panels drawn.
     fn frame(&mut self, dt: f32) -> Res<Vec<Draw>> {
         self.ms += (f64::from(dt) * 1000.0) as u64;
+        self.redeemed_logo_time_s += dt.max(0.0);
         self.sounds(dt);
         // CSWGuiMainMenu::virtual method after the panel's Draw: the gate's counter, then the flag and the HD0
         // groups.
@@ -1242,6 +1261,71 @@ impl Gui {
         }
     }
 
+    /// Returns the active Redeemed Combat pack manifest path iff Redeemed Combat is toggled ON
+    /// and a valid pack exists.
+    fn active_redeemed_pack(&self) -> Option<PathBuf> {
+        if self.redeemed_combat {
+            self.redeemed_pack_candidate.clone()
+        } else {
+            None
+        }
+    }
+
+    /// Anchors the animated 16-bit arcade "REDEEMED COMBAT" title logo on the KOTOR II main menu
+    /// whenever Redeemed Combat is enabled in Options -> Mods and a pack is available, positioned
+    /// cleanly centered beneath `BTN_EXIT` while keeping `LBL_NEWCONTENT` hidden.
+    fn apply_redeemed_tagline(&mut self) {
+        if self.active_redeemed_pack().is_none() {
+            self.redeemed_tagline_rect = None;
+            return;
+        }
+        let panel_off = self
+            .panels
+            .first()
+            .and_then(|&p| gui_menu::extent_of(&mut self.world, p + tsl_gui::obj::panel::EXTENT).ok())
+            .map_or((0, 0), |[pl, pt, _, _]| (pl, pt));
+        let exit_ext = self
+            .controls
+            .iter()
+            .find(|c| c.0 == "BTN_EXIT")
+            .and_then(|c| gui_menu::extent_of(&mut self.world, c.2 + control::EXTENT).ok());
+        if let Some([ex_left, ex_top, ex_w, ex_h]) = exit_ext {
+            let tag_w = ex_w;
+            let tag_left = panel_off.0 + ex_left;
+            let tag_top = panel_off.1 + ex_top + ex_h + (ex_h * 26) / 100;
+            let tag_h = (ex_h * 95) / 100;
+            self.redeemed_tagline_rect = Some([tag_left, tag_top, tag_w, tag_h.max(22)]);
+        }
+        // Keep the vanilla placeholder label hidden so only our animated 16-bit arcade logo draws.
+        if let Some(lbl) = self.controls.iter().find(|c| c.0 == "LBL_NEWCONTENT").map(|c| c.2) {
+            let _ = self.world.wbits(lbl + control::FLAGS, control::VISIBLE, 0);
+        }
+    }
+
+    /// True iff the top-level Main Menu screen is currently visible and showing the Redeemed logo.
+    fn should_draw_redeemed_arcade_logo(&self) -> bool {
+        self.redeemed_tagline_rect.is_some()
+            && self.main_menu.is_some()
+            && matches!(self.kind, Kind::Plain)
+            && self.front.is_none()
+            && self.movies.is_none()
+            && self.dev_modules.is_none()
+            && self.main_box.is_none()
+            && self.underneath.is_empty()
+    }
+
+    /// Builds crisp integer-pixel 16-bit arcade quad vertices for the animated vertical
+    /// yellow-to-red "REDEEMED COMBAT" main-menu logo (empty when not on the Redeemed main menu).
+    fn redeemed_arcade_logo_vertices(&self) -> Vec<Vertex> {
+        if !self.should_draw_redeemed_arcade_logo() {
+            return Vec::new();
+        }
+        let Some(rect) = self.redeemed_tagline_rect else {
+            return Vec::new();
+        };
+        build_redeemed_arcade_logo_vertices(rect, self.redeemed_logo_time_s)
+    }
+
     /// The 3D scene behind the main menu (CSWGuiMainMenu's constructor, gui_mainmenu.rs; gui_scene.rs
     /// `main_menu_scene`): the model the last game's CurSithLord names and, for option 4, the last character, drawn
     /// every frame in LBL_3DVIEW (TSL_CHARGEN_VIEWS=0 leaves it out).
@@ -1376,8 +1460,8 @@ impl Gui {
             println!("mainmenu: the layout has no LB_MODULES");
             return Ok(());
         };
-        // The controls the engine hides while the list is up: the buttons and the logo.
-        let hide: Vec<u32> = ["BTN_EXIT", "BTN_WARP", "BTN_NEWGAME", "BTN_LOADGAME", "BTN_MOVIES", "BTN_MUSIC", "BTN_OPTIONS", "LBL_GAMELOGO"].iter().filter_map(|t| tag_control(&self.controls, t)).collect();
+        // The controls the engine hides while the list is up: the buttons, logo, and optional tagline.
+        let hide: Vec<u32> = ["BTN_EXIT", "BTN_WARP", "BTN_NEWGAME", "BTN_LOADGAME", "BTN_MOVIES", "BTN_MUSIC", "BTN_OPTIONS", "LBL_GAMELOGO", "LBL_NEWCONTENT"].iter().filter_map(|t| tag_control(&self.controls, t)).collect();
         let game = self.game.clone();
         let panel = self.panels.first().copied().unwrap_or(0);
         let d = gui_debug::DevModules::open(&mut self.world, &game, list, &hide, panel)?;
@@ -1545,7 +1629,10 @@ impl Gui {
     /// The main menu's Options: CSWGuiOptionsMain over the main menu.
     fn open_options(&mut self) -> Res<()> {
         let file = self.ini.clone().unwrap_or_else(|| self.game.join("swkotor2.ini"));
-        let options = crate::client_options::ClientOptions::load(&file);
+        let mut options = crate::client_options::ClientOptions::load(&file);
+        options.redeemed_combat = self.redeemed_combat;
+        options.redeemed_pack_available = self.redeemed_pack_candidate.is_some();
+        options.tslrcm_detected = crate::client_options::detect_tslrcm(&self.game);
         let mut o = gui_optmain::MainOptions::new(options, self.ini.clone());
         o.open(&mut self.world)?;
         for line in o.take_log() {
@@ -1556,20 +1643,29 @@ impl Gui {
         Ok(())
     }
 
-    /// After the options screens handled something: their log, and the main menu back when the
-    /// first of them closed.
+    /// After the options screens handled something: their log, live Mod toggle sync, and the main
+    /// menu back when the first of them closed.
     fn options_done(&mut self) -> Res<()> {
-        let Kind::Options(o) = &mut self.kind else { return Ok(()) };
-        for line in o.take_log() {
-            println!("{line}");
-        }
-        // (the Resolution screen's OK): the window takes the mode, as --play's does.
-        if let Some(d) = o.display.take() {
-            self.display = Some(tsl_render::overlay::DisplayChange { width: d.width, height: d.height, refresh: d.refresh });
-        }
-        if !o.is_open() {
+        let (closed, updated_redeemed) = {
+            let Kind::Options(o) = &mut self.kind else { return Ok(()) };
+            for line in o.take_log() {
+                println!("{line}");
+            }
+            // The Resolution screen's OK: the window takes the mode, as --play's does.
+            if let Some(d) = o.display.take() {
+                self.display = Some(tsl_render::overlay::DisplayChange { width: d.width, height: d.height, refresh: d.refresh });
+            }
+            (!o.is_open(), o.options.redeemed_combat)
+        };
+        if closed {
             self.panels = std::mem::take(&mut self.underneath);
             self.kind = Kind::Plain;
+        }
+        if self.redeemed_combat != updated_redeemed {
+            self.redeemed_combat = updated_redeemed;
+            if self.main_menu.is_some() {
+                self.apply_redeemed_tagline();
+            }
         }
         Ok(())
     }
@@ -2281,18 +2377,40 @@ impl Renderer {
         self.textures.get(name).and_then(Option::as_ref)
     }
 
-    /// Draws a frame of the GUI's draws onto `target`, the whole target the GUI's size.
-    fn draw(&mut self, host: &mut ResHost, draws: &[Draw], target: &wgpu::TextureView, width: u32, height: u32) {
-        self.draw_over(host, draws, target, (width, height), (width, height), true, 1.0);
-    }
-
     /// Draws the GUI (`gui` pixels, scaled onto a `size` target) over what `target` holds
     /// (or onto black with `clear`), each pixel raised to `gamma` as the game's brightness
     /// pass raises the whole frame, GUI included.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_over(&mut self, host: &mut ResHost, draws: &[Draw], target: &wgpu::TextureView, gui: (u32, u32), size: (u32, u32), clear: bool, gamma: f32) {
+        self.draw_over_with_extra(host, draws, &[], target, gui, size, clear, gamma);
+    }
+
+    /// Draws the GUI plus optional extra untextured overlay vertices (e.g., the animated 16-bit
+    /// arcade "REDEEMED COMBAT" title logo on the main menu) in a single batched pass.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_over_with_extra(
+        &mut self,
+        host: &mut ResHost,
+        draws: &[Draw],
+        extra_verts: &[Vertex],
+        target: &wgpu::TextureView,
+        gui: (u32, u32),
+        size: (u32, u32),
+        clear: bool,
+        gamma: f32,
+    ) {
         let (width, height) = (gui.0.max(1), gui.1.max(1));
-        let (vertices, batches) = tessellate(host, draws, (width, height));
+        let (mut vertices, mut batches) = tessellate(host, draws, (width, height));
+        if !extra_verts.is_empty() {
+            let first = vertices.len() as u32;
+            vertices.extend_from_slice(extra_verts);
+            batches.push(Batch {
+                texture: String::new(),
+                clip: None,
+                first,
+                count: extra_verts.len() as u32,
+            });
+        }
         self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[width as f32, height as f32, gamma, 0.0]));
         for b in &batches {
             if !b.texture.is_empty() {
@@ -2387,6 +2505,309 @@ fn tessellate(host: &mut ResHost, draws: &[Draw], (width, height): (u32, u32)) -
     (vertices, batches)
 }
 
+/// Crisp bold 16-bit arcade pixel bitmap glyphs (`height = 8`, `width = 6` or `7` for `M`)
+/// for the animated "REDEEMED COMBAT" main-menu title flair.
+fn arcade_glyph_bitmap(ch: char) -> (usize, &'static [&'static str; 8]) {
+    const G_R: &[&str; 8] = &[
+        "111110",
+        "110011",
+        "110011",
+        "111110",
+        "110110",
+        "110011",
+        "110011",
+        "110011",
+    ];
+    const G_E: &[&str; 8] = &[
+        "111111",
+        "110000",
+        "110000",
+        "111110",
+        "110000",
+        "110000",
+        "110000",
+        "111111",
+    ];
+    const G_D: &[&str; 8] = &[
+        "111110",
+        "110011",
+        "110011",
+        "110011",
+        "110011",
+        "110011",
+        "110011",
+        "111110",
+    ];
+    const G_M: &[&str; 8] = &[
+        "1100011",
+        "1110111",
+        "1111111",
+        "1101011",
+        "1100011",
+        "1100011",
+        "1100011",
+        "1100011",
+    ];
+    const G_C: &[&str; 8] = &[
+        "011111",
+        "110001",
+        "110000",
+        "110000",
+        "110000",
+        "110000",
+        "110001",
+        "011111",
+    ];
+    const G_O: &[&str; 8] = &[
+        "011110",
+        "110011",
+        "110011",
+        "110011",
+        "110011",
+        "110011",
+        "110011",
+        "011110",
+    ];
+    const G_B: &[&str; 8] = &[
+        "111110",
+        "110011",
+        "110011",
+        "111110",
+        "110011",
+        "110011",
+        "110011",
+        "111110",
+    ];
+    const G_A: &[&str; 8] = &[
+        "011110",
+        "110011",
+        "110011",
+        "111111",
+        "110011",
+        "110011",
+        "110011",
+        "110011",
+    ];
+    const G_T: &[&str; 8] = &[
+        "111111",
+        "111111",
+        "001100",
+        "001100",
+        "001100",
+        "001100",
+        "001100",
+        "001100",
+    ];
+    const G_SP: &[&str; 8] = &[
+        "0000",
+        "0000",
+        "0000",
+        "0000",
+        "0000",
+        "0000",
+        "0000",
+        "0000",
+    ];
+    match ch {
+        'R' => (6, G_R),
+        'E' => (6, G_E),
+        'D' => (6, G_D),
+        'M' => (7, G_M),
+        'C' => (6, G_C),
+        'O' => (6, G_O),
+        'B' => (6, G_B),
+        'A' => (6, G_A),
+        'T' => (6, G_T),
+        _ => (4, G_SP),
+    }
+}
+
+/// Builds untextured retro 16-bit pixel-art quads for the animated vertical yellow-to-red
+/// "REDEEMED COMBAT" title logo centered inside `rect = [left, top, width, height]`.
+fn build_redeemed_arcade_logo_vertices(rect: [i32; 4], time_s: f32) -> Vec<Vertex> {
+    const LABEL: &str = "REDEEMED COMBAT";
+    const ROWS: usize = 8;
+    // 7-stop quantized 16-bit arcade vertical fire palette (electric yellow top -> crimson red bottom).
+    const PALETTE_16BIT: [[f32; 3]; 7] = [
+        [1.00, 0.97, 0.36], // 0: Electric arcade lemon-yellow
+        [1.00, 0.84, 0.14], // 1: Blazing arcade gold-yellow
+        [1.00, 0.64, 0.07], // 2: Molten amber-gold
+        [0.99, 0.43, 0.05], // 3: Arcade flame orange
+        [0.93, 0.22, 0.06], // 4: Hot vermilion red-orange
+        [0.80, 0.09, 0.09], // 5: Deep arcade crimson
+        [0.56, 0.03, 0.10], // 6: Dark ember red
+    ];
+
+    let mut cols: Vec<u8> = Vec::with_capacity(116);
+    for (ci, ch) in LABEL.chars().enumerate() {
+        let (w, rows) = arcade_glyph_bitmap(ch);
+        if ci > 0 {
+            cols.push(0);
+        }
+        for x in 0..w {
+            let mut mask = 0u8;
+            for (y, row) in rows.iter().enumerate() {
+                if row.as_bytes().get(x) == Some(&b'1') {
+                    mask |= 1u8 << y;
+                }
+            }
+            cols.push(mask);
+        }
+    }
+    let grid_w = cols.len();
+    if grid_w == 0 || rect[2] <= 0 || rect[3] <= 0 {
+        return Vec::new();
+    }
+
+    // Integer-snapped retro pixel size sized to sit flush with `BTN_EXIT`'s width with crisp breathing room.
+    let px = ((rect[2] as f32) / (grid_w as f32 + 18.0)).floor().clamp(2.0, 4.0);
+    let logo_w = grid_w as f32 * px;
+    let logo_h = ROWS as f32 * px;
+    let origin_x = (rect[0] as f32 + (rect[2] as f32 - logo_w) * 0.5).round();
+    let origin_y = (rect[1] as f32 + (rect[3] as f32 - logo_h) * 0.5).round();
+
+    // Quantized 14 fps retro arcade animation step for authentic 16-bit palette cycling snap!
+    let t = if time_s.is_finite() { time_s.max(0.0) } else { 0.0 };
+    let tq = (t * 14.0).floor() / 14.0;
+    let sweep_cycle = tq % 2.8;
+    let sweep_active = sweep_cycle < 1.1;
+    let sweep_pos = -10.0 + (sweep_cycle / 1.1) * (grid_w as f32 + 28.0);
+
+    let mut verts: Vec<Vertex> = Vec::with_capacity(grid_w * ROWS * 12);
+    let mut push_px = |x: f32, y: f32, w: f32, h: f32, color: [f32; 4]| {
+        let v0 = Vertex { pos: [x, y], uv: [0.0, 0.0], color };
+        let v1 = Vertex { pos: [x + w, y], uv: [1.0, 0.0], color };
+        let v2 = Vertex { pos: [x + w, y + h], uv: [1.0, 1.0], color };
+        let v3 = Vertex { pos: [x, y + h], uv: [0.0, 1.0], color };
+        verts.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
+    };
+
+    let solid_at = |gx: isize, gy: isize| -> bool {
+        if gx < 0 || gy < 0 || gx >= grid_w as isize || gy >= ROWS as isize {
+            return false;
+        }
+        (cols[gx as usize] & (1u8 << (gy as u8))) != 0
+    };
+
+    let shadow_col = [0.05, 0.01, 0.02, 0.86];
+    let border_col = [0.09, 0.02, 0.03, 0.96];
+
+    // Pass 1: Stepped 16-bit drop shadow (+1 px right, +2 px down).
+    for gx in 0..grid_w {
+        let mask = cols[gx];
+        if mask == 0 {
+            continue;
+        }
+        let x = origin_x + (gx as f32 + 1.0) * px;
+        for gy in 0..ROWS {
+            if (mask & (1u8 << gy)) != 0 {
+                push_px(x, origin_y + (gy as f32 + 2.0) * px, px, px, shadow_col);
+            }
+        }
+    }
+
+    // Pass 2: Crisp 1-pixel dark obsidian arcade outline around every lit glyph pixel.
+    for gx in -1..=(grid_w as isize) {
+        for gy in -1..=(ROWS as isize) {
+            if solid_at(gx, gy) {
+                continue;
+            }
+            if solid_at(gx - 1, gy) || solid_at(gx + 1, gy) || solid_at(gx, gy - 1) || solid_at(gx, gy + 1) {
+                push_px(origin_x + gx as f32 * px, origin_y + gy as f32 * px, px, px, border_col);
+            }
+        }
+    }
+
+    // Pass 3: Animated vertical yellow-to-red 16-bit fire gradient + scanline bevel + diagonal glint.
+    for gx in 0..grid_w {
+        let mask = cols[gx];
+        if mask == 0 {
+            continue;
+        }
+        let x = origin_x + gx as f32 * px;
+        let wave = 0.16 * (gx as f32 * 0.24 - tq * 4.8).sin() + 0.07 * (gx as f32 * 0.55 + tq * 2.9).cos();
+        for gy in 0..ROWS {
+            if (mask & (1u8 << gy)) == 0 {
+                continue;
+            }
+            let base_v = gy as f32 / (ROWS as f32 - 1.0);
+            let grad_v = (base_v + wave).clamp(0.0, 0.999);
+            let band = ((grad_v * PALETTE_16BIT.len() as f32) as usize).min(PALETTE_16BIT.len() - 1);
+            let mut rgb = PALETTE_16BIT[band];
+
+            // Crisp 16-bit scanline contrast & top-crest highlight.
+            if gy == 0 {
+                rgb[0] = (rgb[0] + 0.08).min(1.0);
+                rgb[1] = (rgb[1] + 0.08).min(1.0);
+                rgb[2] = (rgb[2] + 0.18).min(1.0);
+            } else if gy % 2 == 1 {
+                rgb[0] *= 0.94;
+                rgb[1] *= 0.93;
+                rgb[2] *= 0.92;
+            }
+
+            // Periodic 16-bit diagonal specular glint sweeping left-to-right across the letters!
+            if sweep_active {
+                let diag = gx as f32 + gy as f32 * 1.8 - sweep_pos;
+                if diag.abs() <= 1.65 {
+                    rgb = [1.00, 0.99, 0.84];
+                } else if diag.abs() <= 3.1 {
+                    rgb[0] = (rgb[0] * 0.45 + 0.55).min(1.0);
+                    rgb[1] = (rgb[1] * 0.45 + 0.52).min(1.0);
+                    rgb[2] = (rgb[2] * 0.45 + 0.22).min(1.0);
+                }
+            }
+
+            push_px(x, origin_y + gy as f32 * px, px, px, [rgb[0], rgb[1], rgb[2], 1.0]);
+        }
+    }
+
+    // Pass 4: Flanking 16-bit retro arcade wing dashes & animated twinkling pixel stars!
+    let star_phase_l = ((tq * 6.0) as usize) % 4;
+    let star_phase_r = (star_phase_l + 2) % 4;
+    let mut draw_star = |cx: f32, cy: f32, phase: usize| {
+        let core = match phase {
+            0 => [1.00, 0.98, 0.52, 1.0],
+            1 => [1.00, 0.80, 0.18, 1.0],
+            2 => [0.98, 0.45, 0.08, 1.0],
+            _ => [1.00, 0.88, 0.28, 1.0],
+        };
+        let arm = [0.95, 0.30, 0.06, 0.92];
+        push_px(cx - px, cy, px * 3.0, px, border_col);
+        push_px(cx, cy - px, px, px * 3.0, border_col);
+        push_px(cx, cy, px, px, core);
+        if phase == 0 || phase == 1 {
+            push_px(cx - px, cy, px, px, arm);
+            push_px(cx + px, cy, px, px, arm);
+            push_px(cx, cy - px, px, px, arm);
+            push_px(cx, cy + px, px, px, arm);
+        }
+    };
+
+    let mid_y = origin_y + 3.0 * px;
+    let lx_star = origin_x - 5.0 * px;
+    let rx_star = origin_x + (grid_w as f32 + 4.0) * px;
+    draw_star(lx_star, mid_y, star_phase_l);
+    draw_star(rx_star, mid_y, star_phase_r);
+
+    // Compact twin-row yellow-to-red arcade wing accents outside the stars.
+    let wing_pulse = if ((tq * 7.0) as usize) % 2 == 0 { 0 } else { 1 };
+    let wing_top = PALETTE_16BIT[wing_pulse];
+    let wing_bot = PALETTE_16BIT[4 + wing_pulse];
+    for &(wx, dir) in &[(lx_star - 3.0 * px, -1.0f32), (rx_star + 3.0 * px, 1.0f32)] {
+        for step in 0..4 {
+            let sx = wx + dir * step as f32 * px;
+            push_px(sx, mid_y - px, px, px * 3.0, border_col);
+            push_px(sx, mid_y - 0.5 * px, px, px, [wing_top[0], wing_top[1], wing_top[2], 0.95]);
+            if step < 3 {
+                push_px(sx, mid_y + 0.5 * px, px, px, [wing_bot[0], wing_bot[1], wing_bot[2], 0.95]);
+            }
+        }
+    }
+
+    verts
+}
+
 // --- Running ---------------------------------------------------------------------------------
 
 struct Args {
@@ -2423,16 +2844,18 @@ struct Args {
     texture_pack: Option<String>,
     /// --client (else TSL_CLIENT): the client that draws the game this menu starts (playsim.rs `ClientMode`).
     client: Option<crate::playsim::ClientMode>,
+    /// --redeemed-pack FILE: opt-in Redeemed Combat pack manifest path (toggled in Options -> Mods).
+    redeemed_pack: Option<PathBuf>,
 }
 
 impl Args {
     /// What the game this menu starts goes on with (newgame.rs `Passed`).
-    fn passed(&self) -> crate::newgame::Passed {
-        crate::newgame::Passed { sound: self.sound, saves: self.saves.clone(), ini: self.ini.clone(), texture_pack: self.texture_pack.clone(), client: self.client }
+    fn passed(&self, active_redeemed_pack: Option<PathBuf>) -> crate::newgame::Passed {
+        crate::newgame::Passed { sound: self.sound, saves: self.saves.clone(), ini: self.ini.clone(), texture_pack: self.texture_pack.clone(), client: self.client, redeemed_pack: active_redeemed_pack }
     }
 
     fn new(game: PathBuf) -> Args {
-        Args { game, screen: None, width: 1280, height: 720, screenshot: None, mouse: None, keys: Vec::new(), module: None, dlg: None, backdrop: None, save: None, saves: None, ini: None, steps: Vec::new(), bic_out: None, seed: 1, clicks: 0, intro: Default::default(), sound: false, debug_menus: false, texture_pack: None, client: None }
+        Args { game, screen: None, width: 1280, height: 720, screenshot: None, mouse: None, keys: Vec::new(), module: None, dlg: None, backdrop: None, save: None, saves: None, ini: None, steps: Vec::new(), bic_out: None, seed: 1, clicks: 0, intro: Default::default(), sound: false, debug_menus: false, texture_pack: None, client: None, redeemed_pack: None }
     }
 }
 
@@ -2477,6 +2900,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
                 let text = value(&mut it, "--client")?;
                 args.client = Some(crate::playsim::ClientMode::parse(&text).ok_or_else(|| format!("--client wants match or messages, got {text}"))?);
             }
+            "--redeemed-pack" => args.redeemed_pack = Some(PathBuf::from(value(&mut it, "--redeemed-pack")?)),
             a if args.intro.take(a, &mut it)? => {}
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
@@ -2585,34 +3009,35 @@ pub fn main(raw: &[String]) -> Result<(), String> {
             crate::ui_audio::stop_menu_music();
         }
         // The new game's "Play": the character file, and (from the window) the game started with it.
+        let passed = args.passed(gui.active_redeemed_pack());
         if let Some(bic) = gui.chargen().and_then(|c| c.bic.clone()) {
             let out = args.bic_out.clone().unwrap_or_else(|| std::env::temp_dir().join("tsl-newgame.bic"));
             std::fs::write(&out, &bic).map_err(|e| format!("{}: {e}", out.display()))?;
             println!("wrote the character file {} ({} bytes)", out.display(), bic.len());
             if args.screenshot.is_none() {
-                to_menu |= crate::newgame::start(&args.game, &out, args.width, args.height, &args.passed())?;
+                to_menu |= crate::newgame::start(&args.game, &out, args.width, args.height, &passed)?;
             } else {
                 println!("the start: redemption --bic {} --play --scripts", out.display());
-                println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&crate::newgame::new_game_args(&args.game, &out, args.width, args.height, &args.passed())));
+                println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&crate::newgame::new_game_args(&args.game, &out, args.width, args.height, &passed)));
             }
         }
         // The developer warp's module (or the Load Module menu's): started in a process of its own, as a new game is.
         if let Some(module) = gui.module_start.clone() {
             if args.screenshot.is_none() {
-                to_menu |= crate::newgame::start_module(&args.game, &module, args.width, args.height, &args.passed())?;
+                to_menu |= crate::newgame::start_module(&args.game, &module, args.width, args.height, &passed)?;
             } else {
                 println!("the start: redemption {module} --play --scripts");
-                println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&crate::newgame::module_args(&args.game, &module, args.width, args.height, &args.passed())));
+                println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&crate::newgame::module_args(&args.game, &module, args.width, args.height, &passed)));
             }
         }
         // The main menu's Load Game: the slot picked, the game started from it.
         if let Some(slot) = gui.loaded.clone() {
             let saves = gui.saves.clone();
             if args.screenshot.is_none() {
-                to_menu |= crate::newgame::start_slot(&args.game, &slot, &saves, args.width, args.height, &args.passed())?;
+                to_menu |= crate::newgame::start_slot(&args.game, &slot, &saves, args.width, args.height, &passed)?;
             } else {
                 println!("the start: redemption --save {} --saves {} --play --scripts", slot.display(), saves.display());
-                println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&crate::newgame::slot_args(&args.game, &slot, &saves, args.width, args.height, &args.passed())));
+                println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&crate::newgame::slot_args(&args.game, &slot, &saves, args.width, args.height, &passed)));
             }
         }
         if !to_menu {
@@ -2675,7 +3100,8 @@ fn screenshot(gui: &mut Gui, path: &Path) -> Result<(), String> {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    renderer.draw(&mut gui.world.host, &draws, &view, width, height);
+    let logo_verts = gui.redeemed_arcade_logo_vertices();
+    renderer.draw_over_with_extra(&mut gui.world.host, &draws, &logo_verts, &view, (width, height), (width, height), true, 1.0);
     let row = (width * 4).div_ceil(256) * 256;
     let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor { label: Some("gui readback"), size: (row * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
     let mut encoder = renderer.device.create_command_encoder(&Default::default());
@@ -2927,8 +3353,9 @@ impl ApplicationHandler for App {
                     }
                 };
                 let view = frame.texture.create_view(&Default::default());
+                let logo_verts = self.gui.redeemed_arcade_logo_vertices();
                 // The GUI's pixels scaled onto the surface (the window may have the size of a mode chosen since).
-                a.renderer.draw_over(&mut self.gui.world.host, &draws, &view, (self.gui.width, self.gui.height), (a.config.width, a.config.height), true, 1.0);
+                a.renderer.draw_over_with_extra(&mut self.gui.world.host, &draws, &logo_verts, &view, (self.gui.width, self.gui.height), (a.config.width, a.config.height), true, 1.0);
                 frame.present();
             }
             _ => {}
@@ -3624,5 +4051,29 @@ mod tests {
         gui.mouse_button(super::mouse::Button::Right, true);
         gui.mouse_button(super::mouse::Button::Right, false);
         assert_eq!(front(&mut gui), Some(super::gui_chargen::Kind::Message));
+    }
+
+    #[test]
+    fn redeemed_arcade_logo_animates_yellow_to_red_gradient_and_stays_in_bounds() {
+        let rect = [480, 560, 320, 30];
+        let v0 = super::build_redeemed_arcade_logo_vertices(rect, 0.0);
+        let v1 = super::build_redeemed_arcade_logo_vertices(rect, 0.45);
+        assert!(!v0.is_empty(), "16-bit arcade logo must emit vertices");
+        assert_eq!(v0.len() % 6, 0, "vertices must form complete quads");
+
+        // Confirm vertical yellow top -> crimson red bottom colors are both present.
+        let has_yellow = v0.iter().any(|v| v.color[0] > 0.9 && v.color[1] > 0.78 && v.color[2] < 0.5);
+        let has_red = v0.iter().any(|v| v.color[0] > 0.5 && v.color[1] < 0.25 && v.color[2] < 0.15);
+        assert!(has_yellow && has_red, "logo must span vertical arcade yellow-to-red fire gradient");
+
+        // Confirm colors animate cleanly over time (palette wave + glint/star pulse).
+        let changed = v0.iter().zip(v1.iter()).any(|(a, b)| a.color != b.color);
+        assert!(changed, "16-bit arcade logo gradient/glint must animate between frames");
+
+        // Confirm all vertices stay tightly centered around the tagline placement rect.
+        for v in &v0 {
+            assert!(v.pos[0] >= (rect[0] - 80) as f32 && v.pos[0] <= (rect[0] + rect[2] + 80) as f32);
+            assert!(v.pos[1] >= (rect[1] - 24) as f32 && v.pos[1] <= (rect[1] + rect[3] + 24) as f32);
+        }
     }
 }

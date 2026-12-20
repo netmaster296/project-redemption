@@ -318,7 +318,7 @@ pub fn validate_mdl_ascii_31(name: &str) -> Result<(), String> {
 /// (`g2r2`..`g2r7`, `g3r2`..`g3r7`, `g4r2`..`g4r7`, or `rk_stance_*`).
 pub fn is_stance_loop_clip(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    if lower.starts_with("rk_stance_") {
+    if lower.starts_with("rk_stance_") || lower.ends_with("_stance") {
         return true;
     }
     matches!(

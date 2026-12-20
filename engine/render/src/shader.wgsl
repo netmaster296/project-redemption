@@ -40,6 +40,10 @@ struct Draw {
     // program.env[1] and env[7] as the dispatcher uploads them for that program.
     c1: vec4<f32>,
     c7: vec4<f32>,
+    // 3D model-bound trauma: x = blood, y = bruise, z = burn, w = is_head (1.0 on attached heads).
+    trauma: vec4<f32>,
+    // Up to 4 localized model-space wounds: xyz = local center, w = signed radius (+blood, -saber burn).
+    wounds: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -64,6 +68,7 @@ struct VertexOut {
     @location(2) uv1: vec2<f32>,
     @location(3) reflection: vec3<f32>,
     @location(4) fog_distance: f32,
+    @location(5) local_pos: vec3<f32>,
 };
 
 @vertex
@@ -107,6 +112,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     let eye = world.xyz - globals.camera.xyz;
     out.reflection = reflect(eye, normal);
     out.fog_distance = length(eye);
+    out.local_pos = v.position;
     return out;
 }
 
@@ -117,6 +123,123 @@ fn fog(colour: vec3<f32>, distance: f32) -> vec3<f32> {
     // GL_LINEAR fog on the fog coordinate (the eye distance).
     let f = clamp((globals.fog.y - distance) / max(globals.fog.y - globals.fog.x, 1e-6), 0.0, 1.0);
     return mix(globals.fog_colour.rgb, colour, f);
+}
+
+fn trauma_hash3(p: vec3<f32>) -> f32 {
+    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let d = dot(q, q.yxz + vec3<f32>(33.33));
+    return fract((q.x + q.y) * q.z + d * 0.17);
+}
+
+fn trauma_noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec3<f32>(3.0) - 2.0 * f);
+    let n000 = trauma_hash3(i + vec3<f32>(0.0, 0.0, 0.0));
+    let n100 = trauma_hash3(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = trauma_hash3(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = trauma_hash3(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = trauma_hash3(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = trauma_hash3(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = trauma_hash3(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = trauma_hash3(i + vec3<f32>(1.0, 1.0, 1.0));
+    let nx00 = mix(n000, n100, u.x);
+    let nx10 = mix(n010, n110, u.x);
+    let nx01 = mix(n001, n101, u.x);
+    let nx11 = mix(n011, n111, u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+fn trauma_fbm(p: vec3<f32>) -> f32 {
+    return trauma_noise3(p) * 0.65 + trauma_noise3(p * 2.13 + vec3<f32>(7.1, 3.4, 5.7)) * 0.35;
+}
+
+fn apply_creature_trauma(base_rgb: vec3<f32>, tex_rgb: vec3<f32>, local_pos: vec3<f32>) -> vec3<f32> {
+    let blood = draw.trauma.x;
+    let bruise = draw.trauma.y;
+    let burn = draw.trauma.z;
+    let is_head = draw.trauma.w;
+    var has_wounds = false;
+    for (var k = 0; k < 4; k++) {
+        if (abs(draw.wounds[k].w) > 0.001) {
+            has_wounds = true;
+        }
+    }
+    if (blood + bruise + burn <= 0.001 && !has_wounds) {
+        return base_rgb;
+    }
+    var col = base_rgb;
+    let n_coarse = trauma_fbm(local_pos * 10.5);
+    let n_fine = trauma_fbm(local_pos * 24.0 + vec3<f32>(2.3, 1.7, 4.1));
+
+    if (is_head > 0.5) {
+        // Attached KOTOR II head mesh (~0.20 m scale): strictly mask to the FRONT FACE below the
+        // hairline using unlit diffuse albedo `tex_rgb` so silver/white hair stays 100% clean
+        // while sunlit pale skin still shows realistic cheek/orbital bruises & dark arterial blood!
+        let h_coarse = trauma_fbm(local_pos * 28.0 + vec3<f32>(1.3, 0.7, 2.1));
+        let h_fine = trauma_fbm(local_pos * 58.0 + vec3<f32>(4.1, 2.9, 1.7));
+        let front_mask = smoothstep(-0.005, 0.055, local_pos.y);
+        let below_hair = 1.0 - smoothstep(0.065, 0.115, local_pos.z);
+        let tex_min = min(tex_rgb.r, min(tex_rgb.g, tex_rgb.b));
+        let tex_max = max(tex_rgb.r, max(tex_rgb.g, tex_rgb.b));
+        let low_sat_bright = smoothstep(0.64, 0.80, tex_min) * (1.0 - smoothstep(0.10, 0.24, tex_max - tex_min));
+        let not_white_hair = 1.0 - low_sat_bright;
+        let face_mask = front_mask * below_hair * not_white_hair;
+        if (bruise > 0.01 && face_mask > 0.01) {
+            let b_patch = smoothstep(0.36 - bruise * 0.22, 0.66, h_coarse * 0.74 + h_fine * 0.26);
+            let b_mask = clamp(b_patch * bruise * 0.78 * face_mask, 0.0, 0.72);
+            let plum_core = col * vec3<f32>(0.34, 0.16, 0.28) + vec3<f32>(0.03, 0.008, 0.025);
+            let bruise_ring = col * vec3<f32>(0.64, 0.40, 0.38);
+            let b_col = mix(bruise_ring, plum_core, smoothstep(0.20, 0.72, b_patch));
+            col = mix(col, b_col, b_mask);
+        }
+        if (blood > 0.01 && face_mask > 0.01) {
+            // Subtle shaded dark-burgundy dermal blood streaks across brow/nose/jaw (zero neon paint!)
+            let streak_n = trauma_fbm(vec3<f32>(local_pos.x * 52.0, local_pos.y * 44.0, local_pos.z * 14.0));
+            let b_mask = smoothstep(0.50 - blood * 0.24, 0.74, streak_n) * blood * face_mask;
+            let blood_col = mix(col * vec3<f32>(0.38, 0.10, 0.10) + vec3<f32>(0.08, 0.006, 0.006), col * vec3<f32>(0.22, 0.05, 0.06), smoothstep(0.2, 0.8, h_fine));
+            col = mix(col, blood_col, clamp(b_mask * 0.78, 0.0, 0.74));
+        }
+    } else {
+        // Body / robe / armor mesh: shaded dark-soaked cloth stains & tight cauterized saber burn seams!
+        for (var k = 0; k < 4; k++) {
+            let w = draw.wounds[k];
+            let r = abs(w.w);
+            if (r <= 0.001) {
+                continue;
+            }
+            let d = length(local_pos - w.xyz) + (n_coarse - 0.5) * r * 0.70;
+            if (w.w > 0.0) {
+                let soak = smoothstep(r, r * 0.22, d);
+                if (soak > 0.001) {
+                    let stained = col * vec3<f32>(0.38, 0.16, 0.14) + vec3<f32>(0.032, 0.004, 0.004);
+                    col = mix(col, stained, clamp(soak * 0.58, 0.0, 0.58));
+                }
+            } else {
+                // Film-accurate cauterized lightsaber char with unmistakable glowing molten orange-amber stump rim!
+                let char_mask = smoothstep(r, r * 0.26, d);
+                let ember_ring = smoothstep(r * 0.90, r * 0.45, d) * smoothstep(r * 0.12, r * 0.40, d);
+                let ember_core = smoothstep(r * 0.38, 0.0, d);
+                if (char_mask > 0.001) {
+                    col = mix(col, col * vec3<f32>(0.07, 0.05, 0.04), clamp(char_mask * 0.92, 0.0, 0.92));
+                }
+                if (ember_ring + ember_core > 0.001) {
+                    col += vec3<f32>(1.00, 0.34, 0.04) * (ember_ring * (0.65 + 0.55 * n_fine) + ember_core * 0.55);
+                }
+            }
+        }
+        if (blood > 0.08) {
+            let upper_band = smoothstep(0.65, 1.25, local_pos.z);
+            let spatter = smoothstep(0.72 - blood * 0.14, 0.88, n_fine) * blood * upper_band * 0.34;
+            let stained = col * vec3<f32>(0.38, 0.16, 0.14) + vec3<f32>(0.028, 0.004, 0.004);
+            col = mix(col, stained, clamp(spatter, 0.0, 0.42));
+        }
+    }
+    if (burn > 0.01) {
+        let soot = smoothstep(0.42 - burn * 0.20, 0.78, n_coarse) * burn * 0.55;
+        col = mix(col, col * vec3<f32>(0.18, 0.15, 0.14), clamp(soot, 0.0, 0.60));
+    }
+    return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 @fragment
@@ -161,7 +284,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if (alpha <= draw.params.z) {
         discard;
     }
-    rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    rgb = apply_creature_trauma(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), tex.rgb, in.local_pos);
     rgb = fog(rgb, in.fog_distance);
     if (draw.extra.w > 1.5) {
         alpha = 1.0;

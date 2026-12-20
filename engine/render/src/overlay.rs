@@ -301,6 +301,12 @@ pub trait Overlay {
     fn use_door_ahead(&mut self, _play: &crate::window::Play) -> Option<String> {
         None
     }
+    /// Nearest interactable object ahead of the controlled party member (computers, terminals,
+    /// workbenches, containers, doors, talkable NPCs, transition triggers) for diegetic HUD prompts
+    /// when the vanilla HUD is hidden: `(verb, display_name)`, e.g. `("USE", "Computer Console")`.
+    fn nearest_interact_prompt(&self, _play: &crate::window::Play) -> Option<(String, String)> {
+        None
+    }
     /// What the overlay asked since the last call (the save screen's pick), if anything.
     fn request(&mut self) -> Option<Request> {
         None
@@ -324,6 +330,13 @@ pub trait Overlay {
     fn display_change(&mut self) -> Option<DisplayChange> {
         None
     }
+    /// Kills a live simulation creature (e.g., a Kinrath slain via Redeemed real-time combat)
+    /// through authentic KOTOR II `EffectDeath` + `OnApplyDeath` + lootable body-bag spawning.
+    fn kill_sim_creature(&mut self, _id: u32, _scene: &mut Scene) {}
+    /// Declares party companion sim IDs currently driven by an external combat controller
+    /// (with their live world `(sim_id, position, facing_rad)`) so `PlaySim::mirror_creatures`
+    /// yields ownership without rubber-banding while keeping `tsl-sim` coordinates in sync.
+    fn set_external_companions(&mut self, _overrides: &[(u32, glam::Vec3, f32)]) {}
     /// F5: the quicksave's request (slot 0, "QUICKSAVE"), if the overlay can make one.
     fn quicksave(&mut self) -> Option<SaveRequest> {
         None
@@ -364,6 +377,30 @@ pub trait Overlay {
     }
     /// The game was written (or the write failed): the line to show.
     fn saved(&mut self, _result: &Result<String, String>) {}
+    /// Suppresses vanilla in-game HUD chrome (`mipc28x6` corner panels, minimap, action queue,
+    /// target menu, feedback log) while keeping all vanilla modal screens (Equip/Inventory/Party/
+    /// Map/Journal/Options/Save/Load menus, Dialog, Trade, Pazaak, Area Transitions, Barks,
+    /// Tutorials, Loading, Fades, Death screen, and Cursor) intact.
+    fn set_hide_vanilla_hud(&mut self, _hide: bool) {}
+    /// Hides ONLY the vanilla bottom-left 6-slot action bar (replaced by Redeemed's 8-slot bar)
+    /// while keeping the entire rest of the vanilla KOTOR II HUD (minimap, top-right menus,
+    /// bottom-right portraits/vitals, target reticle, barkbubble) seamlessly visible!
+    fn set_hide_vanilla_action_bar(&mut self, _hide: bool) {}
+    /// Displays an ambient top-menu bark in KOTOR II's authentic `CSWGuiBarkBubble` (`barkbubble_p.gui`).
+    fn show_bark(&mut self, _text: &str, _duration_s: f32) {}
+    /// Uses a real medical/antidote/stimulant/repair inventory item (by lowercase resref) on the active party leader.
+    fn use_medical_item(&mut self, _resref: &str) -> bool {
+        false
+    }
+    /// Lays/uses a real mine/trap kit inventory item (by lowercase resref) at the active party leader's location.
+    fn use_mine_item(&mut self, _resref: &str) -> bool {
+        false
+    }
+    /// Switches Mandalore's active implant (`1..=4`, updating `CANDEROUS_CUR_IMPLANT` and triggering
+    /// KOTOR II's authentic `Act::Implant` / `a_swapimplant` callback).
+    fn set_mandalore_implant(&mut self, _implant_idx: i8) -> bool {
+        false
+    }
     /// Draws over the frame on `target` (`size` pixels, `format`), with the brightness
     /// pass's exponent the frame got.
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, format: wgpu::TextureFormat, size: (u32, u32), gamma: f32);

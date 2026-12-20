@@ -15,12 +15,12 @@
 
 use std::rc::Rc;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use tsl_anim::{
-    ActorId, AnimPose, ClipMetadataCatalog, ClipPlayback, CombatAnimMode, CombatComboState, CombatInput,
-    ComboTransition, FiredAnimEvent, HitstopCoordinator, HitstopKind, LayerSlot, LightsaberForm, MovePhase,
-    PoseGraph, RootMotionExtractor, TriWalkmeshClamp, WalkmeshClamp, WalkmeshMoveResult, WeaponWield,
-    strip_root_xy_for_model,
+    ActorId, AnimEventToken, AnimPose, ClipMetadataCatalog, ClipPlayback, CombatAnimMode, CombatComboState,
+    CombatInput, ComboTransition, FiredAnimEvent, HitstopCoordinator, HitstopKind, LayerSlot, LightsaberForm,
+    MovePhase, PoseGraph, RootMotionExtractor, RootMotionSpec, TriWalkmeshClamp, WalkmeshClamp, WalkmeshMoveResult,
+    WeaponWield, smoothstep, strip_root_xy_for_model,
 };
 use tsl_formats::mdl::Model;
 
@@ -130,6 +130,105 @@ pub struct RedeemedTickOutput {
     pub render_shake_offset: Vec3,
 }
 
+/// Active evade dash motion profile synced strictly to the clip's `evade_on..evade_off` window
+/// (`~15%..65%` of clip) with a C¹ smoothstep bell-curve velocity (`6u(1-u)`) that reaches exact
+/// `0.0 m/s` BEFORE recovery begins (zero post-stand skating, zero chained-evade teleport snaps!).
+#[derive(Clone, Debug)]
+struct ActiveEvadeMotion {
+    dash_start_s: f32,
+    dash_end_s: f32,
+    local_dir: Vec2,
+    total_distance_m: f32,
+    applied_progress: f32,
+}
+
+impl ActiveEvadeMotion {
+    fn from_clip(
+        clip_name: &str,
+        catalog: &ClipMetadataCatalog,
+        animation_scale: f32,
+        evade_distance_scale: f32,
+        back_fallback: bool,
+    ) -> Self {
+        let meta = catalog.get(clip_name);
+        let len = meta.map_or(0.667, |m| m.length_s).max(0.10);
+        let mut dash_start_s = len * 0.15;
+        let mut dash_end_s = len * 0.65;
+        if let Some(m) = meta {
+            if let Some(on) = m.events.iter().find(|e| matches!(e.token, AnimEventToken::EvadeOn)) {
+                dash_start_s = on.time.clamp(0.0, len * 0.45);
+            }
+            if let Some(off) = m.events.iter().find(|e| matches!(e.token, AnimEventToken::EvadeOff)) {
+                dash_end_s = off.time.clamp(dash_start_s + 0.05, len * 0.85);
+            }
+        }
+        if dash_end_s <= dash_start_s + 0.04 {
+            dash_start_s = len * 0.15;
+            dash_end_s = len * 0.65;
+        }
+
+        let lower = clip_name.to_ascii_lowercase();
+        let (curve_dist, curve_dir) = match meta.map(|m| &m.root_motion) {
+            Some(RootMotionSpec::RootDummy(c)) if c.total_xy_distance > 1e-3 => {
+                let d = Vec2::from(c.net_delta_xy);
+                let dir = if d.length_squared() > 1e-6 { d.normalize() } else { Vec2::NEG_Y };
+                (c.total_xy_distance * animation_scale, dir)
+            }
+            _ => {
+                let dir = if lower.contains("evade_l") {
+                    Vec2::NEG_X
+                } else if lower.contains("evade_r") {
+                    Vec2::X
+                } else if lower.contains("evade_fwd") {
+                    Vec2::Y
+                } else {
+                    Vec2::NEG_Y
+                };
+                (1.25 * animation_scale, dir)
+            }
+        };
+
+        let local_dir = if back_fallback { Vec2::NEG_Y } else { curve_dir };
+        // Normalize overly long authored curves (e.g. `rk_evade_fwd` at 2.54 m vs `rk_evade_l/r/b`
+        // at ~1.30 m) so `evade_distance_scale` yields consistent grounded distance across all 4 directions!
+        let effective_base = curve_dist.clamp(0.80, 1.45);
+        let total_distance_m = (effective_base * evade_distance_scale).clamp(0.50, 3.20);
+
+        Self {
+            dash_start_s,
+            dash_end_s,
+            local_dir,
+            total_distance_m,
+            applied_progress: 0.0,
+        }
+    }
+
+    #[inline]
+    fn step_local_delta(&mut self, clip_time_s: f32) -> Vec3 {
+        let dur = (self.dash_end_s - self.dash_start_s).max(1e-4);
+        let u = ((clip_time_s - self.dash_start_s) / dur).clamp(0.0, 1.0);
+        let next_progress = smoothstep(u);
+        let delta_p = (next_progress - self.applied_progress).max(0.0);
+        self.applied_progress = self.applied_progress.max(next_progress);
+        if delta_p <= 1e-7 {
+            return Vec3::ZERO;
+        }
+        let dist = delta_p * self.total_distance_m;
+        Vec3::new(self.local_dir.x * dist, self.local_dir.y * dist, 0.0)
+    }
+
+    #[inline]
+    fn finish_remaining_local_delta(&mut self) -> Vec3 {
+        let delta_p = (1.0 - self.applied_progress).max(0.0);
+        self.applied_progress = 1.0;
+        if delta_p <= 1e-7 {
+            return Vec3::ZERO;
+        }
+        let dist = delta_p * self.total_distance_m;
+        Vec3::new(self.local_dir.x * dist, self.local_dir.y * dist, 0.0)
+    }
+}
+
 /// Opt-in per-actor Project Redemption animation controller unifying [`PoseGraph`],
 /// [`CombatComboState`], [`RootMotionExtractor`], and [`HitstopCoordinator`].
 pub struct RedeemedAnimController {
@@ -143,6 +242,7 @@ pub struct RedeemedAnimController {
     pub combo: CombatComboState,
     pub root_motion: RootMotionExtractor,
     pub hitstop: HitstopCoordinator,
+    active_evade: Option<ActiveEvadeMotion>,
     position: Vec3,
     facing_yaw: f32,
 }
@@ -177,6 +277,7 @@ impl RedeemedAnimController {
             combo,
             root_motion: RootMotionExtractor::new(),
             hitstop: HitstopCoordinator::new(mode),
+            active_evade: None,
             position: Vec3::ZERO,
             facing_yaw: 0.0,
         }
@@ -253,6 +354,7 @@ impl RedeemedAnimController {
             return ComboTransition::None;
         }
         let tr = self.combo.force_form_switch(form, catalog);
+        self.active_evade = None;
         if let ComboTransition::FormSwitched { stance_clip, crossfade_s, .. } = &tr {
             if !keep_base_locomotion {
                 self.pose_graph.play(LayerSlot::BaseLocomotion, stance_clip, *crossfade_s, true);
@@ -262,6 +364,24 @@ impl RedeemedAnimController {
         tr
     }
 
+    /// Guarded mid-combat lightsaber form switch respecting anti-cancel cooldown & cancel windows,
+    /// mirroring any accepted `FormSwitched` transition directly onto `PoseGraph`.
+    pub fn try_switch_form_guarded(
+        &mut self,
+        form: LightsaberForm,
+        catalog: &ClipMetadataCatalog,
+    ) -> Option<ComboTransition> {
+        if self.mode.is_vanilla() {
+            return None;
+        }
+        let tr = self.combo.try_switch_form_guarded(form, catalog);
+        if tr.is_none() {
+            return None;
+        }
+        self.apply_transition_to_graph(&tr, catalog);
+        Some(tr)
+    }
+
     /// Feeds a combat input into [`CombatComboState`] and mirrors any immediate transition onto
     /// [`PoseGraph`] (40 ms buffered crossfades, stance switches, evade cancels).
     pub fn push_input(&mut self, input: CombatInput, catalog: &ClipMetadataCatalog) -> ComboTransition {
@@ -269,7 +389,7 @@ impl RedeemedAnimController {
             return ComboTransition::None;
         }
         let transition = self.combo.handle_input(input, catalog);
-        self.apply_transition_to_graph(&transition);
+        self.apply_transition_to_graph(&transition, catalog);
         transition
     }
 
@@ -387,9 +507,20 @@ impl RedeemedAnimController {
         }
 
         // 1. Advance combo FSM + monotonic HitCursor by hitstop-scaled effective dt.
+        let was_active_evade = self.active_evade.is_some();
         let combo_out = self.combo.step(catalog, eff_dt);
+        let mut evade_finish_delta_local = Vec3::ZERO;
+        let ended_evade_this_tick = was_active_evade
+            && combo_out.transitions.iter().any(|t| matches!(t, ComboTransition::ReturnToStance { .. }));
+        if ended_evade_this_tick
+            && let Some(ev) = self.active_evade.as_mut()
+        {
+            // Flush any unfinished dash progress on huge-dt single steps; at normal 30/60 Hz
+            // `applied_progress` is already `1.0` at `evade_off`, so this is exact `Vec3::ZERO`.
+            evade_finish_delta_local = ev.finish_remaining_local_delta();
+        }
         for tr in &combo_out.transitions {
-            self.apply_transition_to_graph(tr);
+            self.apply_transition_to_graph(tr, catalog);
         }
 
         // 2. Advance PoseGraph layers by the exact same effective dt.
@@ -403,16 +534,20 @@ impl RedeemedAnimController {
             self.facing_yaw,
             self.animation_scale,
         );
-        let desired_xy = if self.combo.is_evading() {
-            let scale = self.evade_distance_scale;
-            if self.combo.is_evade_back_fallback() {
-                // Remap rk_evade_l's lateral distance onto local -Y (backstep) when rk_evade_b is absent.
-                let horiz_len = rm_delta.local.truncate().length();
-                let back_local = Vec3::new(0.0, -horiz_len * scale, 0.0);
-                tsl_anim::local_delta_to_world(back_local, self.facing_yaw)
+        let desired_xy = if self.combo.is_evading() && !self.combo.is_vault_evading() {
+            if let Some(ev) = self.active_evade.as_mut() {
+                let local = ev.step_local_delta(combo_out.clip_time_s);
+                let world = tsl_anim::local_delta_to_world(local, self.facing_yaw);
+                Vec3::new(world.x, world.y, 0.0)
             } else {
-                rm_delta.world_xy() * scale
+                Vec3::ZERO
             }
+        } else if self.combo.is_vault_evading() {
+            // Force-Jump Aerial Vault uses its dedicated parametric arc in `RedeemedPlaytest`.
+            Vec3::ZERO
+        } else if ended_evade_this_tick {
+            let world = tsl_anim::local_delta_to_world(evade_finish_delta_local, self.facing_yaw);
+            Vec3::new(world.x, world.y, 0.0)
         } else {
             rm_delta.world_xy()
         };
@@ -433,10 +568,11 @@ impl RedeemedAnimController {
         // 4. Evaluate 5-layer skeleton pose and guarantee planar rootdummy XY stripping when an
         // action with extracted root motion is active (preserving vertical Z height!).
         let mut anim_pose = self.pose_graph.evaluate_rc(skeleton, chain, chain_scales);
-        let strip_active = self
-            .pose_graph
-            .layer(LayerSlot::FullAction)
-            .is_some_and(|l| l.weight > 0.0 && l.incoming.as_ref().is_some_and(|p| p.strip_root_xy));
+        let strip_active = self.pose_graph.layer(LayerSlot::FullAction).is_some_and(|l| {
+            l.weight > 0.0
+                && (l.incoming.as_ref().is_some_and(|p| p.strip_root_xy)
+                    || l.outgoing.as_ref().is_some_and(|p| p.strip_root_xy))
+        });
         if strip_active {
             let _ = strip_root_xy_for_model(&mut anim_pose, self.pose_graph.rest_pose(), skeleton);
         }
@@ -457,29 +593,44 @@ impl RedeemedAnimController {
         }
     }
 
-    fn apply_transition_to_graph(&mut self, transition: &ComboTransition) {
+    fn apply_transition_to_graph(&mut self, transition: &ComboTransition, catalog: &ClipMetadataCatalog) {
         match transition {
             ComboTransition::None => {}
             ComboTransition::StartAttack { clip, crossfade_s, playback_rate, strip_root_xy, .. }
             | ComboTransition::BufferedChain { to_clip: clip, crossfade_s, playback_rate, strip_root_xy, .. } => {
+                self.active_evade = None;
                 let pb = ClipPlayback::new(clip, false)
                     .with_rate(*playback_rate)
                     .with_strip_root_xy(*strip_root_xy);
                 self.pose_graph.play_with_options(LayerSlot::FullAction, pb, *crossfade_s, None, None);
             }
             ComboTransition::EnterRecovery { recovery_clip, crossfade_s, .. } => {
+                self.active_evade = None;
                 let pb = ClipPlayback::new(recovery_clip, false).with_strip_root_xy(false);
                 self.pose_graph.play_with_options(LayerSlot::FullAction, pb, *crossfade_s, None, None);
             }
             ComboTransition::StartEvade { clip, crossfade_s, strip_root_xy, .. } => {
+                if self.combo.is_vault_evading() {
+                    self.active_evade = None;
+                } else {
+                    self.active_evade = Some(ActiveEvadeMotion::from_clip(
+                        clip,
+                        catalog,
+                        self.animation_scale,
+                        self.evade_distance_scale,
+                        self.combo.is_evade_back_fallback(),
+                    ));
+                }
                 let pb = ClipPlayback::new(clip, false).with_strip_root_xy(*strip_root_xy);
                 self.pose_graph.play_with_options(LayerSlot::FullAction, pb, *crossfade_s, None, None);
             }
             ComboTransition::FormSwitched { stance_clip, crossfade_s, .. } => {
+                self.active_evade = None;
                 self.pose_graph.play(LayerSlot::BaseLocomotion, stance_clip, *crossfade_s, true);
                 self.pose_graph.stop(LayerSlot::FullAction, *crossfade_s);
             }
             ComboTransition::ReturnToStance { stance_clip, crossfade_s } => {
+                self.active_evade = None;
                 self.pose_graph.play(LayerSlot::BaseLocomotion, stance_clip, *crossfade_s, true);
                 self.pose_graph.stop(LayerSlot::FullAction, *crossfade_s);
             }
@@ -757,5 +908,130 @@ mod tests {
         }
         assert!(back_pos.y < -1.5, "EvadeBack fallback must move along -Y: {back_pos:?}");
         assert!(back_pos.x.abs() < 1e-3, "EvadeBack fallback must not drift laterally: {back_pos:?}");
+    }
+
+    #[test]
+    fn chained_evade_l_r_b_is_continuous_and_has_zero_post_recovery_skating() {
+        // Build a test model matching the real 65-clip pack's rk_evade_l / rk_evade_r / rk_evade_b
+        // (0.667s, evade_on@0.10, evade_off@0.433, cc:dodge@0.50, WITH rootdummy drift through 0.667s!).
+        let mut nodes = vec![
+            dummy("s_female02", 0, None, [0.0; 3]),
+            dummy("cutscenedummy", 1, Some(0), [0.0; 3]),
+            dummy("rootdummy", 2, Some(1), [0.0, 0.0, 1.063]),
+            dummy("torso_g", 3, Some(2), [0.0; 3]),
+            dummy("pelvis_g", 4, Some(2), [0.0; 3]),
+        ];
+        nodes[0].children.push(1);
+        nodes[1].children.push(2);
+        nodes[2].children.extend([3, 4]);
+        let ev_events: &[(&str, f32)] = &[
+            ("evade_on", 0.10),
+            ("evade_off", 0.4333),
+            ("cc:combo", 0.50),
+            ("cc:dodge", 0.50),
+        ];
+        let model = Rc::new(Model {
+            game: Game::Kotor2,
+            function_pointers: Game::KOTOR2_MODEL,
+            name: "s_female02".into(),
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: nodes.len() as u32,
+            child_model_count: 0,
+            bounding_box: [[0.0; 3]; 2],
+            radius: 1.0,
+            animation_scale: 1.06,
+            supermodel: None,
+            head_root: Some(0),
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: nodes.iter().map(|n| n.name.clone()).collect(),
+            nodes,
+            animations: vec![
+                make_clip("g2r1", 1.3333, &[], [0.0, 0.0, 0.0]),
+                make_clip("rk_evade_l", 0.6667, ev_events, [-1.25, 0.0, 0.0]),
+                make_clip("rk_evade_r", 0.6667, ev_events, [1.25, 0.0, 0.0]),
+                make_clip("rk_evade_b", 0.6667, ev_events, [0.0, -1.20, 0.0]),
+            ],
+        });
+        let chain = vec![model.clone()];
+        let catalog = ClipMetadataCatalog::from_model(&model);
+        let walkmesh = tsl_anim::UnclampedWalkmesh;
+        let rd = model.find("rootdummy").unwrap();
+
+        let mut ctrl = RedeemedAnimController::new(
+            1,
+            CombatAnimMode::Redeemed,
+            &model,
+            LightsaberForm::ShiiCho,
+            WeaponWield::OneHand,
+            &catalog,
+        );
+        // Realistic endgame Exile evade scale (~2.57 m grounded travel).
+        ctrl.set_evade_distance_scale(2.57 / 1.325);
+        ctrl.set_facing_yaw(0.0);
+
+        let dt = 1.0 / 60.0;
+        let mut prev_pos = ctrl.position();
+        let mut max_step_m = 0.0_f32;
+        let mut max_recovery_vel_mps = 0.0_f32;
+        let mut max_stance_vel_mps = 0.0_f32;
+
+        // Chain evade_l -> evade_r -> evade_b across 60 Hz steps!
+        let sequence = [
+            (CombatInput::EvadeLeft, "rk_evade_l"),
+            (CombatInput::EvadeRight, "rk_evade_r"),
+            (CombatInput::EvadeBack, "rk_evade_b"),
+        ];
+        for (idx, (inp, expected_clip)) in sequence.into_iter().enumerate() {
+            let tr = ctrl.push_input(inp, &catalog);
+            assert_eq!(tr.clip_name(), Some(expected_clip), "chained evade #{idx} must start {expected_clip}");
+            let start_pos = ctrl.position();
+            // Step 36 frames (0.60 s: covers anticipation 0..0.10, active dash 0.10..0.433, and recovery 0.433..0.60!).
+            // For the last evade (`evade_b`), step 55 frames (0.917 s) to run all the way into stance!
+            let frames = if idx + 1 == sequence.len() { 55 } else { 36 };
+            for f in 0..frames {
+                let out = ctrl.tick(&model, &chain, None, &catalog, &walkmesh, dt);
+                let step = (out.world_position - prev_pos).truncate().length();
+                let vel = step / dt;
+                max_step_m = max_step_m.max(step);
+                assert!(
+                    step <= 0.25,
+                    "evade {expected_clip} frame {f} jumped {step:.4}m (> 0.25m teleport limit!)"
+                );
+                // After evade_off (0.433s = frame 26; allow 1-frame boundary settle -> frame >= 28):
+                // velocity MUST be < 0.05 m/s (zero post-stand skating!).
+                if f >= 28 && out.phase == MovePhase::Recovery {
+                    max_recovery_vel_mps = max_recovery_vel_mps.max(vel);
+                    assert!(
+                        vel < 0.05,
+                        "post-evade_off skating detected on {expected_clip} frame {f}: {vel:.4} m/s"
+                    );
+                }
+                if out.phase == MovePhase::Stance {
+                    max_stance_vel_mps = max_stance_vel_mps.max(vel);
+                    assert!(
+                        vel < 0.05,
+                        "post-evade stance skating detected on {expected_clip} frame {f}: {vel:.4} m/s"
+                    );
+                }
+                // Visual rootdummy XY must stay strictly stripped to rest (0, 0) on every frame!
+                if let Some(pose) = &out.pose {
+                    assert!(pose.local[rd].0.x.abs() < 1e-4, "rootdummy X leaked on {expected_clip} f{f}");
+                    assert!(pose.local[rd].0.y.abs() < 1e-4, "rootdummy Y leaked on {expected_clip} f{f}");
+                }
+                prev_pos = out.world_position;
+            }
+            let travel = (ctrl.position() - start_pos).truncate().length();
+            assert!(
+                (1.80..=2.95).contains(&travel),
+                "evade {expected_clip} travel must be grounded & athletic (1.80..=2.95m), got {travel:.3}m"
+            );
+        }
+        assert!(max_step_m <= 0.25, "max single-frame step across chained evades was {max_step_m:.4}m");
+        assert!(max_recovery_vel_mps < 0.05, "max recovery velocity was {max_recovery_vel_mps:.4} m/s");
+        assert!(max_stance_vel_mps < 0.05, "max post-evade stance velocity was {max_stance_vel_mps:.4} m/s");
     }
 }

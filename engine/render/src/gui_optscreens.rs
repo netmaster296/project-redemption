@@ -1,5 +1,5 @@
 use tsl_gui::mem::MemWorld;
-use tsl_gui::obj::{button, control};
+use tsl_gui::obj::{button, control, navigable};
 use tsl_gui::snapshot::Class;
 use tsl_gui::world::{Mem, Res};
 
@@ -73,10 +73,30 @@ impl OptionsMain {
     /// The constructor,.
     pub fn new(w: &mut MemWorld<ResHost>) -> Res<OptionsMain> {
         let loads: Vec<(&str, u32)> = ["LBL_TITLE", "LB_DESC", "BTN_GAMEPLAY", "BTN_FEEDBACK", "BTN_AUTOPAUSE", "BTN_GRAPHICS", "BTN_SOUND", "BTN_BACK", "LBL_BAR1", "LBL_BAR2", "LBL_BAR3"].iter().map(|t| (*t, 1)).collect();
-        let p = gui_menu::build(w, "optionsmain_p", &loads)?;
-        // The loop over the section buttons: CSWGuiBorderParams::SetPulsingAlpha(1, 1, 0) on each
-        // one's highlight border, so the highlight pulses.
-        for tag in ["BTN_GAMEPLAY", "BTN_FEEDBACK", "BTN_AUTOPAUSE", "BTN_GRAPHICS", "BTN_SOUND"] {
+        let mut p = gui_menu::build(w, "optionsmain_p", &loads)?;
+        // Add a native-styled "Mods" section button directly beneath BTN_SOUND using the exact
+        // layout spacing between BTN_GRAPHICS and BTN_SOUND so it scales cleanly at any resolution.
+        if let (Some(btn_graphics), Some(btn_sound)) = (p.get("BTN_GRAPHICS"), p.get("BTN_SOUND")) {
+            let g_ext = gui_menu::extent_of(w, btn_graphics + control::EXTENT)?;
+            let s_ext = gui_menu::extent_of(w, btn_sound + control::EXTENT)?;
+            let pitch = (s_ext[1] - g_ext[1]).max(s_ext[3] + 4);
+            let mods_ext = [s_ext[0], s_ext[1] + pitch, s_ext[2], s_ext[3]];
+            let btn_mods = w.new_control(Class::Button)?;
+            let ext_at = gui_menu::put_extent(w, mods_ext)?;
+            w.vcall(btn_mods, gui_menu::V_INITIALIZE_LIKE, &[ext_at, btn_sound, 1f32.to_bits()])?;
+            gui_menu::set_text_at(w, gui_menu::text_params(Class::Button, btn_mods), b"Mods")?;
+            w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[btn_mods])?;
+            // Wire keyboard/gamepad vertical navigation between Sound and Mods.
+            w.w32(btn_sound + navigable::DOWN, btn_mods)?;
+            w.w32(btn_mods + navigable::UP, btn_sound)?;
+            w.w32(btn_mods + navigable::DOWN, 0)?;
+            w.w32(btn_mods + navigable::LEFT, 0)?;
+            w.w32(btn_mods + navigable::RIGHT, 0)?;
+            w.reset_scratch();
+            p.controls.push(("BTN_MODS".to_string(), Class::Button, btn_mods));
+        }
+        // Enable pulsing highlight border on all section buttons including Mods.
+        for tag in ["BTN_GAMEPLAY", "BTN_FEEDBACK", "BTN_AUTOPAUSE", "BTN_GRAPHICS", "BTN_SOUND", "BTN_MODS"] {
             if let Some(c) = p.get(tag) {
                 w.tcall(gui_menu::F_BORDER_SET_PULSING, c + tsl_gui::obj::button::HILIGHT + tsl_gui::obj::border::PARAMS, &[1, 1, 0])?;
                 w.reset_scratch();
@@ -98,6 +118,7 @@ impl OptionsMain {
             "BTN_AUTOPAUSE" => Kind::Autopause,
             "BTN_GRAPHICS" => Kind::Graphics,
             "BTN_SOUND" => Kind::Sound,
+            "BTN_MODS" => Kind::Mods,
             _ => return None,
         })
     }
@@ -143,6 +164,12 @@ impl OptScreen for OptionsMain {
     }
 
     fn hovered(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut OCtx, c: u32) -> Res<()> {
+        if self.p.tag(c) == Some("BTN_MODS") {
+            return self.desc.set(
+                w,
+                b"Enable or disable installed mods and engine overhauls, including Redeemed Combat and detected TSLRCM content.",
+            );
+        }
         hover_description(w, &self.desc, c)
     }
 }
@@ -792,5 +819,191 @@ impl SoundAdvanced {
         self.fill(w, cx)?;
         self.changed = true;
         Ok(())
+    }
+}
+
+// --- OptionsMods ---------------------------------------------------------------------------------------
+
+/// Main Menu -> Options -> Mods screen.
+///
+/// Reuses `optautopause_p` through `gui_optcheck::build` so every toggle renders with the authentic
+/// KOTOR II circle-filled-with-an-X checkbox widget (`uibit_checkbxoff` / `uibit_checkbxon`),
+/// matching hover colours, description box (`LB_DETAILS`), Default, and Back buttons.
+pub struct OptionsMods {
+    p: Panel,
+    desc: TextBox,
+}
+
+const MODS_LOADS: [&str; 14] = [
+    "CB_ENDROUND",
+    "CB_ENEMYSIGHTED",
+    "CB_MINESIGHTED",
+    "CB_PARTYKILLED",
+    "CB_ACTIONMENU",
+    "CB_TRIGGERS",
+    "LBL_TITLE",
+    "LB_DETAILS",
+    "BTN_DEFAULT",
+    "BTN_BACK",
+    "LBL_BAR1",
+    "LBL_BAR2",
+    "LBL_BAR3",
+    "LBL_BAR4",
+];
+
+impl OptionsMods {
+    pub fn new(w: &mut MemWorld<ResHost>) -> Res<OptionsMods> {
+        let loads: Vec<(&str, u32)> = MODS_LOADS.iter().map(|t| (*t, 1)).collect();
+        let mut p = crate::gui_optcheck::build(w, "optautopause_p", &loads)?;
+        if let Some(c) = p.get("BTN_DEFAULT") {
+            crate::gui_optcheck::fit_default(w, c)?;
+        }
+        let list = p.get("LB_DETAILS").unwrap_or(0);
+        let desc = TextBox::like_proto(w, list, None)?;
+        hint(w, &p, "BTN_BACK", 0x62)?;
+        hint(w, &p, "BTN_DEFAULT", 0x79)?;
+        clear_highlight(w, &p, &["BTN_BACK", "BTN_DEFAULT"])?;
+        gui_menu::set_text(w, &p, "LBL_TITLE", b"Mods Options")?;
+
+        // Rename the first two checkboxes cleanly for Redeemed Combat and TSLRCM, and hide the rest.
+        for unused in ["CB_MINESIGHTED", "CB_PARTYKILLED", "CB_ACTIONMENU", "CB_TRIGGERS"] {
+            gui_menu::set_visible(w, &p, unused, false)?;
+            set_enabled(w, &p, unused, false)?;
+        }
+        p.controls.retain(|c| !matches!(c.0.as_str(), "CB_MINESIGHTED" | "CB_PARTYKILLED" | "CB_ACTIONMENU" | "CB_TRIGGERS"));
+        for c in &mut p.controls {
+            if c.0 == "CB_ENDROUND" {
+                c.0 = "CB_REDEEMED".to_string();
+            } else if c.0 == "CB_ENEMYSIGHTED" {
+                c.0 = "CB_TSLRCM".to_string();
+            }
+        }
+        gui_menu::set_text(w, &p, "CB_REDEEMED", b"Redeemed Combat")?;
+        gui_menu::set_text(w, &p, "CB_TSLRCM", b"TSLRCM")?;
+
+        // Link directional navigation cleanly between the two visible checkboxes.
+        if let (Some(cb_redeemed), Some(cb_tslrcm)) = (p.get("CB_REDEEMED"), p.get("CB_TSLRCM")) {
+            w.w32(cb_redeemed + navigable::UP, cb_tslrcm)?;
+            w.w32(cb_redeemed + navigable::DOWN, cb_tslrcm)?;
+            w.w32(cb_tslrcm + navigable::UP, cb_redeemed)?;
+            w.w32(cb_tslrcm + navigable::DOWN, cb_redeemed)?;
+        }
+        set_active(w, &p, "CB_REDEEMED")?;
+        Ok(OptionsMods { p, desc })
+    }
+
+    fn fill(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
+        set_toggle(w, &self.p, "CB_REDEEMED", cx.options.redeemed_combat)?;
+        let tslrcm_label: &[u8] = if cx.options.tslrcm_detected {
+            b"TSLRCM (Install Override)"
+        } else {
+            b"TSLRCM (Not Detected)"
+        };
+        gui_menu::set_text(w, &self.p, "CB_TSLRCM", tslrcm_label)?;
+        set_toggle(w, &self.p, "CB_TSLRCM", cx.options.tslrcm_detected)?;
+        Ok(())
+    }
+
+    fn describe_tag(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx, tag: &str) -> Res<()> {
+        let text: &[u8] = match tag {
+            "CB_REDEEMED" => {
+                if cx.options.redeemed_pack_available {
+                    b"Redeemed Combat: Enables the real-time martial-arts, duelist, and Force combat overhaul, 8-slot KOTOR II action bar, dual Saber & Force forms, and Disturbances in the Force superbosses. Uncheck to play classic KOTOR II."
+                } else {
+                    b"Redeemed Combat: No combat pack (redeemed_anim.toml) was found beside the executable or via --redeemed-pack. Install the Redeemed Combat pack into pack/redeemed_anim.toml to activate this overhaul."
+                }
+            }
+            "CB_TSLRCM" => {
+                if cx.options.tslrcm_detected {
+                    b"TSLRCM (The Sith Lords Restored Content Mod): Detected directly inside your KOTOR II installation's Override/Workshop files and loaded automatically. Manage TSLRCM through your game installation to disable it."
+                } else {
+                    b"TSLRCM (The Sith Lords Restored Content Mod): Not detected in your KOTOR II Override folder or Steam Workshop directory. Install TSLRCM into your KOTOR II folder to enable restored content."
+                }
+            }
+            "BTN_DEFAULT" => b"Restore default mod settings.",
+            "BTN_BACK" => b"Return to the Options menu and save mod preferences.",
+            _ => return Ok(()),
+        };
+        self.desc.set(w, text)
+    }
+
+    fn default(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        cx.options.redeemed_combat = cx.options.redeemed_pack_available;
+        self.fill(w, cx)?;
+        cx.requests.push(Request::WriteKey {
+            section: client_options::MODS.into(),
+            key: client_options::MOD_REDEEMED_COMBAT_KEY.into(),
+            value: u8::from(cx.options.redeemed_combat).to_string(),
+        });
+        cx.requests.push(Request::Options(Box::new(cx.options.clone())));
+        cx.log.push(format!(
+            "options mods: defaults (redeemed_combat {})",
+            if cx.options.redeemed_combat { "on" } else { "off" }
+        ));
+        Ok(())
+    }
+}
+
+impl OptScreen for OptionsMods {
+    fn panel(&self) -> &Panel {
+        &self.p
+    }
+
+    fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        self.fill(w, cx)?;
+        self.describe_tag(w, cx, "CB_REDEEMED")?;
+        cx.log.push(format!(
+            "options mods up (redeemed_combat {}, pack_available {}, tslrcm_detected {})",
+            if cx.options.redeemed_combat { "on" } else { "off" },
+            cx.options.redeemed_pack_available,
+            cx.options.tslrcm_detected,
+        ));
+        Ok(())
+    }
+
+    fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, event: u32) -> Res<Act> {
+        match event {
+            EV_BACK | 0x2e => Ok(Act::Close),
+            0x2a => {
+                self.default(w, cx)?;
+                Ok(Act::Done)
+            }
+            _ => Ok(Act::Pass),
+        }
+    }
+
+    fn clicked(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, c: u32) -> Res<Act> {
+        match self.p.tag(c).unwrap_or("") {
+            "BTN_BACK" => return Ok(Act::Close),
+            "BTN_DEFAULT" => self.default(w, cx)?,
+            "CB_REDEEMED" => {
+                cx.options.redeemed_combat = !cx.options.redeemed_combat;
+                set_toggle(w, &self.p, "CB_REDEEMED", cx.options.redeemed_combat)?;
+                cx.requests.push(Request::WriteKey {
+                    section: client_options::MODS.into(),
+                    key: client_options::MOD_REDEEMED_COMBAT_KEY.into(),
+                    value: u8::from(cx.options.redeemed_combat).to_string(),
+                });
+                cx.requests.push(Request::Options(Box::new(cx.options.clone())));
+                cx.log.push(format!(
+                    "options mods: Redeemed Combat {}",
+                    if cx.options.redeemed_combat { "on" } else { "off" }
+                ));
+                self.describe_tag(w, cx, "CB_REDEEMED")?;
+            }
+            "CB_TSLRCM" => {
+                // TSLRCM is baked into the game's Override/Modules folder; keep checkbox synced to
+                // true installation state and show its explanation in the description box.
+                set_toggle(w, &self.p, "CB_TSLRCM", cx.options.tslrcm_detected)?;
+                self.describe_tag(w, cx, "CB_TSLRCM")?;
+            }
+            _ => {}
+        }
+        Ok(Act::Done)
+    }
+
+    fn hovered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, c: u32) -> Res<()> {
+        let tag = self.p.tag(c).unwrap_or("").to_string();
+        self.describe_tag(w, cx, &tag)
     }
 }

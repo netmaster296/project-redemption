@@ -38,6 +38,7 @@ pub mod direct_line;
 pub mod dialogue;
 pub mod dialogue_start;
 pub mod dialogue_walk;
+pub mod disturbances;
 pub mod create;
 pub mod creature_events;
 pub mod creature_ops;

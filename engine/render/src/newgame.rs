@@ -54,6 +54,8 @@ pub struct Passed {
     /// The client the menu was asked for (`--client`, else `TSL_CLIENT`; playsim.rs `ClientMode`): the menu has no
     /// server, so it only hands it on to the game it starts, where `--play --scripts` has one.
     pub client: Option<crate::playsim::ClientMode>,
+    /// Opt-in Redeemed Combat pack manifest forwarded when Redeemed Combat is toggled ON in Options -> Mods.
+    pub redeemed_pack: Option<std::path::PathBuf>,
 }
 
 impl Passed {
@@ -79,6 +81,10 @@ impl Passed {
         if let Some(client) = self.client {
             out.push("--client".into());
             out.push(client.name().into());
+        }
+        if let Some(pack) = &self.redeemed_pack {
+            out.push("--redeemed-pack".into());
+            out.push(pack.into());
         }
     }
 }
@@ -129,7 +135,14 @@ pub const MAIN_MENU_EXIT: i32 = 3;
 fn run(args: Vec<std::ffi::OsString>) -> Result<bool, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     println!("menu: the game's process: redemption {}", describe(&args));
-    let status = std::process::Command::new(exe).args(&args).status().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(&args);
+    if !args.iter().any(|a| a == "--redeemed-pack") {
+        // Ensure disabling Redeemed Combat in Options -> Mods launches 100% pure vanilla even if
+        // a parent shell exported REDEMPTION_REDEEMED_PACK.
+        cmd.env_remove("REDEMPTION_REDEEMED_PACK");
+    }
+    let status = cmd.status().map_err(|e| e.to_string())?;
     let to_menu = ended_for_menu(status.code()).map_err(|_| format!("the game's process ended with {status}"))?;
     if to_menu {
         println!("menu: the game's process ended for the main menu (its game over's Main Menu): the main menu again");
@@ -199,7 +212,7 @@ mod tests {
         assert_eq!(strings(new_game_args(game, bic, 1280, 720, &none)), ["--game", "G", "--bic", "p.bic", "--play", "--scripts", "--size", "1280x720"]);
         assert_eq!(strings(slot_args(game, slot, saves, 800, 600, &none)), ["--game", "G", "--save", "S/000004 - Game3", "--saves", "S", "--play", "--scripts", "--size", "800x600"]);
         assert_eq!(strings(module_args(game, "203tel", 1280, 720, &none)), ["--game", "G", "203tel", "--play", "--scripts", "--size", "1280x720"]);
-        let all = Passed { sound: true, saves: Some("T/saves".into()), ini: Some("T/k.ini".into()), texture_pack: Some("swpc_tex_tpb".into()), client: Some(crate::playsim::ClientMode::Messages) };
+        let all = Passed { sound: true, saves: Some("T/saves".into()), ini: Some("T/k.ini".into()), texture_pack: Some("swpc_tex_tpb".into()), client: Some(crate::playsim::ClientMode::Messages), redeemed_pack: None };
         let rest = ["--sound", "--saves", "T/saves", "--ini", "T/k.ini", "--texture-pack", "swpc_tex_tpb", "--client", "messages"];
         let mut want: Vec<&str> = vec!["--game", "G", "--bic", "p.bic", "--play", "--scripts", "--size", "1280x720"];
         want.extend(rest);
@@ -217,5 +230,7 @@ mod tests {
         assert_eq!(strings(slot_args(game, slot, saves, 1280, 720, &matched))[10..], ["--client", "match"]);
         let sound_only = Passed { sound: true, ..Passed::default() };
         assert_eq!(strings(new_game_args(game, bic, 1280, 720, &sound_only)).last().map(String::as_str), Some("--sound"));
+        let with_pack = Passed { redeemed_pack: Some("pack/redeemed_anim.toml".into()), ..Passed::default() };
+        assert_eq!(strings(new_game_args(game, bic, 1280, 720, &with_pack))[8..], ["--redeemed-pack", "pack/redeemed_anim.toml"]);
     }
 }

@@ -26,6 +26,8 @@ use tsl_render::render_client::{AreaInfo, ClientIo, Control, Kind, RenderClient}
 use tsl_render::scene::Scene;
 use tsl_render::server_peek::RunnerPeek;
 use tsl_render::window::Play;
+#[allow(unused_imports)]
+pub use tsl_render::window::{SimCompanionRef, SimHostileRef, SimPartySnapshot, SimWeaponInfo};
 use tsl_sim::Thing;
 use tsl_sim::script::{Lenient, Runner};
 use tsl_sim::server::Server;
@@ -202,6 +204,12 @@ pub struct PlaySim {
     stealth_shown: HashMap<u32, (usize, bool)>,
     /// Scene instances currently hidden because a stealthed non-party creature is undetected.
     stealth_hidden: HashMap<u32, Vec<usize>>,
+    /// Party companion sim IDs currently driven by `RedeemedPlaytest` in live combat (`(pos, facing)`)
+    /// so `mirror_creatures` and `tsl-sim`'s `ClientFollow` never overwrite their combat transforms.
+    external_combat_companions: HashMap<u32, (Vec3, f32)>,
+    /// Sim creature IDs whose dynamic `scene.add_sim_creature` spawn failed in `Match` mode
+    /// (e.g. invisible script helper creatures with no model), avoiding per-frame retry churn.
+    spawn_failed: HashSet<u32>,
 }
 
 impl PlaySim {
@@ -241,7 +249,7 @@ impl PlaySim {
         let defs = tsl_sim::script::definitions(game)?;
         let runner = Runner::new(server, defs);
         let lenient = Lenient::new(&runner.scripts.defs);
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new() };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new() };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -262,7 +270,8 @@ impl PlaySim {
         // on initial loads and save loads, matching module transitions (`server.rs`).
         sim.runner.server.dialogue.gui_feed = Some(Default::default());
         tsl_sim::load::run_load(&mut sim.runner, 0, &mut sim.lenient);
-        sim.pc = sim.runner.server.party.creatures.first().copied().unwrap_or(INVALID);
+        sim.ensure_peragus_disturbance(scene);
+        sim.pc = sim.runner.server.party.controlled_creature();
         sim.pc_look = sim.creature_look_sig(sim.pc).map(|(app, body, head)| (sim.pc, app, body, head));
         // The followers walk: the client party's follow movement runs each frame
         // (tsl-sim's `ClientFollow`) and the server's quick walk takes the party's members along it.
@@ -278,11 +287,481 @@ impl PlaySim {
         self.save.as_deref()
     }
 
+    /// Returns `true` when Redeemed combat mode is active via mounted animation pack or env var.
+    fn redeemed_mode_active(scene: &Scene) -> bool {
+        scene.vfx.source.as_ref().is_some_and(|s| s.anim_packs.is_some())
+            || std::env::var_os("REDEMPTION_REDEEMED_PACK").is_some_and(|v| !v.is_empty())
+    }
+
+    /// Ensures Superboss #1 (`pr_106_boss`) and its custom in-memory dialogue are wired whenever
+    /// Peragus Hangar (`106per`) loads (fresh module, save load, or module transition).
+    fn ensure_peragus_disturbance(&mut self, scene: &Scene) {
+        if !tsl_sim::disturbances::is_peragus_hangar(&self.runner) {
+            return;
+        }
+        if Self::redeemed_mode_active(scene) {
+            if let Some(id) = tsl_sim::disturbances::ensure_peragus_hangar_superboss(&mut self.runner) {
+                println!("disturbances: Peragus Hangar superboss pr_106_boss active ({id:#x})");
+            }
+        } else if tsl_sim::disturbances::find_peragus_boss(&self.runner).is_some() {
+            tsl_sim::disturbances::register_peragus_dialogue(&mut self.runner);
+        }
+    }
+
+    /// Updates the set of party companions currently owned by an external real-time combat
+    /// controller, keeping their `tsl-sim` server positions and orientations synchronized so
+    /// triggers, follow handoffs, and saves see their exact live locations without rubber-banding.
+    pub fn set_external_companions(&mut self, overrides: &[(u32, Vec3, f32)]) {
+        self.external_combat_companions.clear();
+        for &(sim_id, pos, facing) in overrides {
+            if sim_id == INVALID || sim_id == self.pc || !pos.is_finite() || !facing.is_finite() {
+                continue;
+            }
+            self.external_combat_companions.insert(sim_id, (pos, facing));
+        }
+        self.apply_external_companion_poses();
+    }
+
+    fn apply_external_companion_poses(&mut self) {
+        if self.external_combat_companions.is_empty() {
+            return;
+        }
+        let entries: Vec<(u32, Vec3, f32)> = self
+            .external_combat_companions
+            .iter()
+            .map(|(&id, &(p, y))| (id, p, y))
+            .collect();
+        for (sim_id, pos, facing) in entries {
+            self.runner.set_position(sim_id, pos.to_array());
+            if let Some(t) = self.runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(sim_id))) {
+                t.object_mut().set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
+            }
+        }
+    }
+
     /// Updates the active save directory after a save succeeds so subsequent module revisits
     /// and map lookups read from the freshly written save folder.
     pub fn set_save_dir(&mut self, dir: &Path) {
         self.save = Some(dir.to_path_buf());
         self.runner.server.save_dir = Some(dir.to_path_buf());
+    }
+
+    /// Bootstraps a real 3-member KOTOR II simulation party (Jedi Exile + Atton + Handmaiden) when
+    /// launching a raw module directly via `--play --scripts --redeemed-pack` without `--save` or `--bic`.
+    /// Fixes `sim.pc == INVALID`, activates live minimap fog-of-war discovery, enables Equipment/Inventory
+    /// screens with real gear, and spawns Atton & Handmaiden in formation behind the Exile.
+    pub fn bootstrap_redeemed_party(&mut self, scene: &mut Scene, pos: Vec3, facing: f32) {
+        if self.pc != INVALID {
+            return;
+        }
+        let resref16 = |s: &str| -> [u8; 16] {
+            let mut buf = [0u8; 16];
+            let bytes = s.as_bytes();
+            let n = bytes.len().min(16);
+            buf[..n].copy_from_slice(&bytes[..n]);
+            buf
+        };
+        let load_item = |s: &mut Server, template: &str| -> Option<tsl_world::Item> {
+            let id = s.ids.allocate(false);
+            let mut item = tsl_world::Item::new(id);
+            let name = resref16(template);
+            let (loaded, _made) = tsl_world::git::load_item_template(&mut item, &name, &mut s.ids, &s.resman, &tsl_world::NoTalk, &s.rules);
+            if loaded { Some(item) } else { None }
+        };
+
+        let appearance_row = self
+            .runner
+            .server
+            .resman
+            .read("appearance", tsl_formats::ResType(2017))
+            .ok()
+            .flatten()
+            .and_then(|b| tsl_formats::twoda::TwoDA::parse(&b).ok())
+            .and_then(|t| (0..t.rows()).find(|&row| t.get(row, "label").is_some_and(|l| l.eq_ignore_ascii_case("P_MAL_A_MED_01"))))
+            .unwrap_or(136) as u16;
+
+        let pc_id = self.runner.server.ids.allocate(false);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.object.tag = b"PLAYER".to_vec();
+        pc.object.set_position(pos.to_array().map(f32::to_bits), false);
+        pc.object.set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
+        pc.object.max_hp = 300;
+        pc.object.current_hp = 300;
+        pc.current_hit_points_read = 300;
+        pc.object.portrait = resref16("po_pmha01");
+        pc.stats.portrait = resref16("po_pmha01");
+        pc.stats.first_name = tsl_world::loc::Loc { strref: u32::MAX, strings: vec![(0, b"Exile".to_vec())], fetched: false };
+        pc.stats.is_pc = 1;
+        pc.player_created = 1;
+        pc.stats.faction = 0; // Player faction 0 (CFactionManager::GetFaction)
+        pc.stats.race = 6; // Human
+        pc.stats.gender = 0;
+        pc.stats.good_evil = 50;
+        pc.stats.base_alignment = 50;
+        pc.stats.appearance_type = appearance_row;
+        pc.appearance.appearance_type = appearance_row;
+        pc.stats.head = 1;
+        pc.stats.duplicating_head = 0xff;
+        pc.stats.force_points = 300;
+        pc.stats.rules.current_force_points = 300;
+        pc.stats.experience = 200_000;
+        // CreatureStats::abilities uses GFF order: [STR, DEX, INT, WIS, CON, CHA].
+        pc.stats.abilities = [24, 22, 16, 24, 20, 18];
+        // RulesStats::ability_modifiers uses tsl-rules Ability order: [STR, DEX, CON, INT, WIS, CHA].
+        pc.stats.rules.ability_modifiers = [7, 6, 5, 3, 7, 4];
+        pc.stats.rules.class_count = 1;
+        pc.stats.rules.classes[0].class = 3; // Jedi Guardian (3; Consular is 4, Sentinel is 5)
+        pc.stats.rules.classes[0].level = 20;
+        pc.stats.rules.classes[0].known[0] = vec![
+            0x1a, // Force Wave
+            0x19, // Force Storm
+            0x25, // Master Speed
+            0x24, // Master Valor
+            0x1c, // Improved Heal
+            0x2c, // Stasis Field
+            0x1f, // Insanity
+            0x20, // Force Kill
+        ];
+        pc.stats.rules.level_stats = (0..20)
+            .map(|_| tsl_world::stats::LevelStats { hit_die: 10, class: 3, force: 8, ..Default::default() })
+            .collect();
+        pc.stats.rules.skill_ranks = vec![12; 8];
+        // Authentic KOTOR II Lv20 Jedi Guardian feats & lightsaber/Force forms.
+        pc.stats.rules.feats = vec![
+            0x03, // Two-Weapon Fighting
+            0x08, // Critical Strike
+            0x0b, // Flurry
+            0x1c, // Power Attack
+            0x24, // Weapon Focus: Lightsaber
+            0x2f, // Weapon Proficiency: Lightsaber
+            0x32, // Weapon Specialization: Lightsaber
+            0x37, // Jedi Defense
+            0x5d, // Armor Proficiency: Light
+            0x65, // Force Jump I
+            0x66, // Force Jump II
+            0x67, // Force Jump III
+            0x102, // Form I: Shii-Cho
+            0x103, // Form II: Makashi
+            0x104, // Form III: Soresu
+            0x105, // Form IV: Ataru
+            0x106, // Form V: Shien / Djem So
+            0x108, // Form VII: Juyo
+            0x109, // Force Channel
+            0xf9,  // Handmaiden's Battle Precognition (WIS mod -> Defense/AC in robes)
+        ];
+        pc.party_member = 1;
+        pc.commandable = 1;
+
+        if let Some(mut robe) = load_item(&mut self.runner.server, "a_robe_04") {
+            robe.body_variation = 9;
+            robe.texture_variation = 1;
+            pc.equipment.push((tsl_render::dress::SLOT_BODY, robe));
+        }
+        if let Some(saber) = load_item(&mut self.runner.server, "g_w_lghtsbr01") {
+            pc.equipment.push((0x10, saber));
+        }
+
+        // Starter party inventory so Equipment & Inventory menus have real swappable gear.
+        for (tpl, stack) in [("a_robe_09", 1u32), ("g_w_lghtsbr03", 1), ("g_i_medeqpmnt01", 5), ("u_l_crys_01", 1)] {
+            if let Some(mut item) = load_item(&mut self.runner.server, tpl) {
+                item.stack_size = stack;
+                self.runner.server.party.items.push(item);
+            }
+        }
+
+        if let Ok(mut table) = tsl_sim::server::new_game_party_table(&self.runner.server.resman, &pc) {
+            table.solo_mode = false;
+            table.xp_pool = 200_000;
+            table.controlled_npc = -1;
+            self.runner.server.party.table = Some(table);
+        }
+        self.runner.server.party.creatures.push(pc_id.0);
+        self.runner.server.party.npcs.push(-1);
+        self.runner.server.party.controlled = Some(pc_id.0);
+        self.runner.server.register_creature(pc, None);
+        // Ensure Exile is registered in `server.ai` at party AI level 4 so actions, perception,
+        // and party follow updates tick cleanly on every frame.
+        if !self.runner.server.ai.levels.contains_key(&pc_id.0) {
+            self.runner.server.ai.add(pc_id.0, 4);
+        } else {
+            self.runner.server.ai.set_level(pc_id.0, 4);
+        }
+        self.runner.server.state_mut(pc_id.0).commandable = true;
+        // Put Exile into client_slots[0] BEFORE adding companions so Exile is the client leader
+        // and companions take follower slots 1 & 2 with ActionFollowLeader (0x3d).
+        self.runner.server.party.client_slots.clear();
+        self.runner.client_add(pc_id.0);
+        self.runner.server.party.client_ready = true;
+        self.runner.server.party.client_follow.on = true;
+        self.runner.server.party.client_follow.image = None;
+        self.runner.server.party.client_follow.last = None;
+        self.runner.server.globals.set(b"G_PC_LEVEL", tsl_nwscript::commands::globals::Kind::Number, 20);
+        self.runner.server.globals.set(b"G_PC_Align_Val", tsl_nwscript::commands::globals::Kind::Number, 65);
+        // Ensure Ebon Hawk knows it is docked on Dantooine (`5 = 601DAN`) when unset so boarding & leaving
+        // `003ebo` via the exit ramp ALWAYS opens Party Selection and returns cleanly to Dantooine!
+        if self.runner.server.globals.get(b"003EBO_RETURN_DEST", tsl_nwscript::commands::globals::Kind::Number) == 0 {
+            self.runner.server.globals.set(b"003EBO_RETURN_DEST", tsl_nwscript::commands::globals::Kind::Number, 5);
+        }
+        if self.runner.server.globals.get(b"003EBO_BACKGROUND", tsl_nwscript::commands::globals::Kind::Number) == 0 {
+            self.runner.server.globals.set(b"003EBO_BACKGROUND", tsl_nwscript::commands::globals::Kind::Number, 5);
+        }
+        self.pc = pc_id.0;
+        if let Some(inst_idx) = self.pc_instance
+            && let Some(inst) = scene.instances.get_mut(inst_idx)
+        {
+            inst.placed.object = Some(pc_id);
+        }
+
+        // Spawn Atton (NPC 0: p_atton) and Handmaiden (NPC 4: p_handmaiden) in formation behind Exile!
+        let fwd = Vec3::new(facing.cos(), facing.sin(), 0.0);
+        let right = Vec3::new(facing.sin(), -facing.cos(), 0.0);
+        let dir = [fwd.x, fwd.y, 0.0];
+        let companions: [(i32, &str, Vec3, u32); 2] = [
+            (0, "p_atton", pos - fwd * 1.9 - right * 1.25, 220),
+            (4, "p_handmaiden", pos - fwd * 1.9 + right * 1.25, 280),
+        ];
+        for (npc, tpl, spot, min_hp) in companions {
+            let _ = self.runner.engine_call(
+                "AddAvailableNPCByTemplate",
+                &[tsl_nwscript::vm::Value::Int(npc), tsl_nwscript::vm::Value::String(tpl.to_string())],
+                pc_id.0,
+            );
+            let cid = self.runner.spawn_available_npc(npc, spot.to_array(), dir);
+            if cid != INVALID {
+                let _ = self.runner.add_party_member(npc, cid);
+                // Scale Lv20 companion HP & stats so Atton (~220 HP) & Handmaiden (~280 HP) are combat-ready,
+                // and guarantee party membership, commandability, and Player faction 0.
+                if let Some(Thing::Creature(c)) = self
+                    .runner
+                    .server
+                    .area
+                    .as_mut()
+                    .and_then(|a| a.objects.get_mut(&ObjectId(cid)))
+                {
+                    if c.data.stats.rules.classes[0].level < 20 {
+                        c.data.stats.rules.classes[0].level = 20;
+                    }
+                    c.data.stats.experience = c.data.stats.experience.max(200_000);
+                    let con_mod = i32::from(c.data.stats.rules.ability_modifiers[2]).max(0);
+                    let level = i32::from(c.data.stats.rules.classes[0].level);
+                    let target_base = (min_hp as i32 - con_mod * level).max(min_hp as i32 / 2) as u32;
+                    if c.data.object.max_hp < target_base {
+                        c.data.object.max_hp = target_base;
+                    }
+                    let full_hp = (c.data.object.max_hp as i32 + con_mod * level).max(min_hp as i32);
+                    c.data.object.current_hp = full_hp as u32;
+                    c.data.current_hit_points_read = full_hp as i16;
+                    c.data.party_member = 1;
+                    c.data.commandable = 1;
+                    c.data.stats.faction = 0;
+                }
+                self.runner.server.state_mut(cid).commandable = true;
+                if !self.runner.server.ai.levels.contains_key(&cid) {
+                    self.runner.server.ai.add(cid, 4);
+                } else {
+                    self.runner.server.ai.set_level(cid, 4);
+                }
+                // Queue ActionFollowLeader (0x3d) at the head of each follower's queue so follow_creature ticks cleanly.
+                self.runner.clear_all_actions(cid, false);
+                let _ = self.runner.engine_call("ActionFollowLeader", &[], cid);
+                if let Some(data) = self.runner.creature_of(cid).map(|c| c.data.clone())
+                    && let Ok(inst_idx) = scene.add_sim_creature(&data)
+                {
+                    self.instances.insert(cid, inst_idx);
+                    self.body_looks.insert(cid, self.creature_look_sig(cid).unwrap_or((data.stats.appearance_type, None, None)));
+                }
+            }
+        }
+        tsl_sim::load::assemble_client_party(&mut self.runner);
+        tsl_sim::party_world::drop_follow_action(&mut self.runner, pc_id.0);
+        self.pc_look = self.creature_look_sig(self.pc).map(|(app, body, head)| (self.pc, app, body, head));
+        println!(
+            "redeemed party: bootstrapped 3-member party (Exile {:#x} + Atton + Handmaiden, {} party members active)",
+            self.pc,
+            self.runner.server.party.creatures.len()
+        );
+    }
+
+    /// Bootstraps an authentic solo Level 1 Jedi Exile when launching a campaign module directly
+    /// (e.g. `101per` Peragus Medical Bay, `102per`, `001ebo`) via `--play --scripts --redeemed-pack`
+    /// without `--save` or `--bic`. Spawns ZERO companions (you wake up alone on Peragus), equips
+    /// NO lightsaber or endgame gear (unarmed in wake-up attire), builds exact Level 1 Quick CharGen
+    /// Jedi Guardian stats/skills/feats directly via `tsl_world::chargen::Character::quick`
+    /// (`HP=38`, `FP=0`, abilities `[14, 14, 14, 12, 14, 10]`, 0 Level-1 Force powers matching
+    /// KOTOR II CharGen where Force powers unlock at Level 2+), and registers `self.pc` so minimap,
+    /// doors, terminals, containers, dialogues, looting, saves, and module transitions work.
+    pub fn bootstrap_campaign_exile(&mut self, scene: &mut Scene, pos: Vec3, facing: f32) {
+        if self.pc != INVALID {
+            return;
+        }
+        let resref16 = |s: &str| -> [u8; 16] {
+            let mut buf = [0u8; 16];
+            let bytes = s.as_bytes();
+            let n = bytes.len().min(16);
+            buf[..n].copy_from_slice(&bytes[..n]);
+            buf
+        };
+
+        let appearance_row = self
+            .runner
+            .server
+            .resman
+            .read("appearance", tsl_formats::ResType(2017))
+            .ok()
+            .flatten()
+            .and_then(|b| tsl_formats::twoda::TwoDA::parse(&b).ok())
+            .and_then(|t| (0..t.rows()).find(|&row| t.get(row, "label").is_some_and(|l| l.eq_ignore_ascii_case("P_MAL_A_MED_01"))))
+            .unwrap_or(136) as u16;
+
+        // Build exact Level 1 Quick CharGen Jedi Guardian (class 3) stats, skills, feats, and
+        // known powers directly from the game's 2DA tables so the CLI campaign fallback matches
+        // Start Menu -> New Game -> Quick Character -> Jedi Guardian 1:1.
+        let (abilities, ability_mods, skill_ranks, starter_feats, starter_powers, hit_die) = {
+            let resman = &self.runner.server.resman;
+            if let Ok(tables) = tsl_world::chargen::Tables::load(|name| {
+                resman.read(name, tsl_formats::ResType(2017)).ok().flatten()
+            }) {
+                let mut ch = tsl_world::chargen::Character::new(&tables);
+                ch.stats.gender = 0;
+                ch.stats.set_class(0, 3); // Jedi Guardian
+                ch.quick(&tables);
+                let b = ch.stats.base; // [STR, DEX, CON, INT, WIS, CHA]
+                // CreatureStats::abilities uses GFF order: [STR, DEX, INT, WIS, CON, CHA].
+                let gff_abil = [b[0], b[1], b[3], b[4], b[2], b[5]];
+                // RulesStats::ability_modifiers uses tsl-rules Ability order: [STR, DEX, CON, INT, WIS, CHA].
+                let mods = [
+                    tsl_world::chargen::modifier(b[0]),
+                    tsl_world::chargen::modifier(b[1]),
+                    tsl_world::chargen::modifier(b[2]),
+                    tsl_world::chargen::modifier(b[3]),
+                    tsl_world::chargen::modifier(b[4]),
+                    tsl_world::chargen::modifier(b[5]),
+                ];
+                let skills: Vec<i8> = ch.stats.skill_ranks.iter().map(|&r| r as i8).collect();
+                let hd = tables.class(3).map_or(10, |c| c.hit_die);
+                (gff_abil, mods, skills, ch.stats.feats, ch.stats.known[0].clone(), hd)
+            } else {
+                // Exact KOTOR II Level 1 Quick CharGen Male Jedi Guardian fallback when 2DAs are absent.
+                let feats = vec![
+                    5,   // Armor Proficiency: Light
+                    6,   // Armor Proficiency: Medium
+                    8,   // Critical Strike
+                    11,  // Flurry
+                    28,  // Power Attack
+                    29,  // Power Blast
+                    30,  // Rapid Shot
+                    31,  // Sniper Shot
+                    39,  // Weapon Proficiency: Blaster Pistol
+                    40,  // Weapon Proficiency: Blaster Rifle
+                    43,  // Weapon Proficiency: Melee Weapons
+                    44,  // Weapon Proficiency: Lightsaber
+                    55,  // Jedi Defense
+                    101, // Force Jump
+                    107, // Jedi Sense
+                    207, // Internal granted feat (0xcf)
+                    206, // PC starting +25 HP feat (0xce)
+                    84,  // Level 1 Quick Guardian chosen feat: Toughness (0x54)
+                ];
+                ([14, 14, 14, 12, 14, 10], [2, 2, 2, 2, 1, 0], vec![0, 4, 0, 4, 0, 0, 0, 4], feats, Vec::new(), 10u8)
+            }
+        };
+        let toughness_hp = if starter_feats.contains(&0x7c) {
+            2
+        } else if starter_feats.contains(&0x54) {
+            1
+        } else {
+            0
+        };
+        let pc_bonus_hp = if starter_feats.contains(&0xce) { 25 } else { 0 };
+        // Authentic Level 1 Quick CharGen Guardian HP: HitDie (10) + CON (+2) + Toughness (+1) + 0xce (+25) = 38.
+        let starting_hp = (i32::from(hit_die) + i32::from(ability_mods[2])).max(1) + toughness_hp + pc_bonus_hp;
+
+        let pc_id = self.runner.server.ids.allocate(false);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.object.tag = b"PLAYER".to_vec();
+        pc.object.set_position(pos.to_array().map(f32::to_bits), false);
+        pc.object.set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
+        pc.object.max_hp = starting_hp as u32;
+        pc.object.current_hp = starting_hp as u32;
+        pc.current_hit_points_read = starting_hp as i16;
+        pc.object.portrait = resref16("po_pmha01");
+        pc.stats.portrait = resref16("po_pmha01");
+        pc.stats.first_name = tsl_world::loc::Loc { strref: u32::MAX, strings: vec![(0, b"Exile".to_vec())], fetched: false };
+        pc.stats.is_pc = 1;
+        pc.player_created = 1;
+        pc.stats.faction = 0; // Player faction 0 (CFactionManager::GetFaction)
+        pc.stats.race = 6; // Human
+        pc.stats.gender = 0;
+        pc.stats.good_evil = 50;
+        pc.stats.base_alignment = 50;
+        pc.stats.appearance_type = appearance_row;
+        pc.appearance.appearance_type = appearance_row;
+        pc.stats.head = 1;
+        pc.stats.duplicating_head = 0xff;
+        // Authentic Level 1 CharGen `.bic` starts with 0 Force points and 0 Force powers
+        // (Force connection & power selection unlock via Peragus story / Level 2+).
+        pc.stats.force_points = 0;
+        pc.stats.rules.current_force_points = 0;
+        pc.stats.experience = 0;
+        pc.stats.abilities = abilities;
+        pc.stats.rules.ability_modifiers = ability_mods;
+        pc.stats.rules.class_count = 1;
+        pc.stats.rules.classes[0].class = 3; // Jedi Guardian
+        pc.stats.rules.classes[0].level = 1;
+        pc.stats.rules.classes[0].known[0] = starter_powers;
+        pc.stats.rules.level_stats = vec![tsl_world::stats::LevelStats {
+            hit_die,
+            class: 3,
+            force: 0,
+            feats: starter_feats.clone(),
+            ..Default::default()
+        }];
+        pc.stats.rules.skill_ranks = skill_ranks;
+        pc.stats.rules.feats = starter_feats;
+        pc.party_member = 1;
+        pc.commandable = 1;
+
+        if let Ok(mut table) = tsl_sim::server::new_game_party_table(&self.runner.server.resman, &pc) {
+            table.solo_mode = false;
+            table.xp_pool = 0;
+            table.controlled_npc = -1;
+            self.runner.server.party.table = Some(table);
+        }
+        self.runner.server.party.creatures.push(pc_id.0);
+        self.runner.server.party.npcs.push(-1);
+        self.runner.server.party.controlled = Some(pc_id.0);
+        self.runner.server.register_creature(pc, None);
+        if !self.runner.server.ai.levels.contains_key(&pc_id.0) {
+            self.runner.server.ai.add(pc_id.0, 4);
+        } else {
+            self.runner.server.ai.set_level(pc_id.0, 4);
+        }
+        self.runner.server.state_mut(pc_id.0).commandable = true;
+        self.runner.server.party.client_slots.clear();
+        self.runner.client_add(pc_id.0);
+        self.runner.server.party.client_ready = true;
+        self.runner.server.party.client_follow.on = true;
+        self.runner.server.party.client_follow.image = None;
+        self.runner.server.party.client_follow.last = None;
+        self.runner.server.globals.set(b"G_PC_LEVEL", tsl_nwscript::commands::globals::Kind::Number, 1);
+        self.pc = pc_id.0;
+        if let Some(inst_idx) = self.pc_instance
+            && let Some(inst) = scene.instances.get_mut(inst_idx)
+        {
+            inst.placed.object = Some(pc_id);
+        }
+        tsl_sim::load::assemble_client_party(&mut self.runner);
+        tsl_sim::party_world::drop_follow_action(&mut self.runner, pc_id.0);
+        self.player_subareas(false);
+        self.pc_look = self.creature_look_sig(self.pc).map(|(app, body, head)| (self.pc, app, body, head));
+        // Rebuild the scene player body from the authoritative unarmed Level 1 PC on the first
+        // follow_control pass so no stand-in/playtest phantom lightsaber can remain in hand.
+        self.player_redraw = true;
+        println!(
+            "campaign exile: bootstrapped solo Level 1 Quick CharGen Jedi Guardian Exile ({:#x}, HP={starting_hp}, FP=0, {} feats, unarmed, 0 companions)",
+            self.pc,
+            self.runner.creature_of(self.pc).map_or(0, |c| c.data.stats.rules.feats.len())
+        );
     }
 
     /// The scene's creatures and doors matched to the simulation's objects again (a new
@@ -302,6 +781,8 @@ impl PlaySim {
         self.traps.clear();
         self.stealth_shown.clear();
         self.stealth_hidden.clear();
+        self.external_combat_companions.clear();
+        self.spawn_failed.clear();
         let mut free: Vec<(usize, Vec3)> = scene
             .instances
             .iter()
@@ -461,8 +942,9 @@ impl PlaySim {
         self.hands.clear();
         self.injured.clear();
         self.door_timed.clear();
+        self.spawn_failed.clear();
         if self.client.is_none() {
-            self.pc = self.runner.server.party.creatures.first().copied().unwrap_or(INVALID);
+            self.pc = self.runner.server.party.controlled_creature();
         }
         // MovePlayerToArea's where the player arrives (the subareas it stands in entered, with their events)
         // is LoadCharacterStart's, after the module's own load events: `run_load` below makes it (tsl-sim's
@@ -499,8 +981,9 @@ impl PlaySim {
             self.runner.enable_encounters();
         }
         tsl_sim::load::run_load(&mut self.runner, 0, &mut self.lenient);
+        self.ensure_peragus_disturbance(scene);
         if self.client.is_none() {
-            self.pc = self.runner.server.party.creatures.first().copied().unwrap_or(INVALID);
+            self.pc = self.runner.server.party.controlled_creature();
         }
         if let Some(side) = self.client.as_mut() {
             // The party line is the load hold's, from the RenderClient's table, once the client has the area.
@@ -969,6 +1452,7 @@ impl PlaySim {
     pub fn frame(&mut self, dt: f32, scene: &mut Scene) {
         self.use_client(scene);
         self.runner.frame((dt as f64 * 1e6) as u64, &mut self.lenient);
+        self.apply_external_companion_poses();
         self.sync_door_swing_timings(scene);
         // The module change's decisions (a script's StartNewModule, a transition, MainLoop's
         // StartNewModule: tsl-sim's module_change.rs), one line each.
@@ -1087,6 +1571,32 @@ impl PlaySim {
             let read = |name: &str| tsl_formats::twoda::TwoDA::parse(&resman.read(name, tsl_formats::ResType(2017)).ok().flatten()?).ok();
             self.placeable_driver.load(scene, read);
             let dt_ms = (dt * 1000.0) as u32;
+            // Under Match mode, dynamically spawn newly created simulation placeables (such as
+            // dead Kinrath lootable body bags) and hide destroyed/emptied ones!
+            let new_placeables: Vec<(u32, tsl_world::Placeable)> = area
+                .list
+                .iter()
+                .filter(|oid| !self.placeables.contains_key(&oid.0))
+                .filter_map(|&oid| match area.get(oid) {
+                    Some(Thing::Placeable(p)) => Some((oid.0, p.as_ref().clone())),
+                    _ => None,
+                })
+                .collect();
+            for (pid, pdata) in new_placeables {
+                if let Ok(inst_idx) = scene.add_sim_placeable(&pdata) {
+                    self.placeables.insert(pid, inst_idx);
+                }
+            }
+            let gone_placeables: Vec<(u32, usize)> = self
+                .placeables
+                .iter()
+                .filter(|&(&pid, _)| area.get(ObjectId(pid)).is_none())
+                .map(|(&pid, &inst)| (pid, inst))
+                .collect();
+            for (pid, inst) in gone_placeables {
+                self.placeables.remove(&pid);
+                let _ = scene.hide_object(inst);
+            }
             for (&id, &instance) in self.placeables.iter() {
                 let Some(Thing::Placeable(p)) = area.get(ObjectId(id)) else { continue };
                 let position = p.object.position();
@@ -1206,6 +1716,58 @@ impl PlaySim {
                 scene.combat_fx.shielded.insert(id);
             }
         }
+        // Under Match mode, auto-spawn scene instances for ALL newly created live creatures in the
+        // area (recruited companions like Kreia/Atton, encounter-spawned Peragus Mining Droids,
+        // script-spawned Sith Assassins/HK-50s/NPCs), AND cleanly hide any creature instances
+        // removed from the area (e.g. dismissed from Party Selection or destroyed after death)!
+        if self.client.is_none() {
+            if let Some(area) = self.runner.server.area.as_ref() {
+                let gone_creatures: Vec<(u32, usize)> = self
+                    .instances
+                    .iter()
+                    .filter(|&(&id, _)| area.creature(ObjectId(id)).is_none())
+                    .map(|(&id, &inst)| (id, inst))
+                    .collect();
+                for (id, inst) in gone_creatures {
+                    self.instances.remove(&id);
+                    self.shown.remove(&id);
+                    self.requested.remove(&id);
+                    self.hands.remove(&id);
+                    self.injured.remove(&id);
+                    self.body_looks.remove(&id);
+                    self.looks_seen.remove(&id);
+                    self.stealth_shown.remove(&id);
+                    self.stealth_hidden.remove(&id);
+                    self.spawn_failed.remove(&id);
+                    let _ = scene.hide_object(inst);
+                }
+                self.spawn_failed.retain(|&id| area.creature(ObjectId(id)).is_some());
+                let missing_creatures: Vec<(u32, tsl_world::Creature)> = area
+                    .list
+                    .iter()
+                    .map(|oid| oid.0)
+                    .filter(|&cid| {
+                        cid != self.pc
+                            && !self.instances.contains_key(&cid)
+                            && !self.spawn_failed.contains(&cid)
+                    })
+                    .filter_map(|cid| area.creature(ObjectId(cid)).map(|c| (cid, c.data.clone())))
+                    .collect();
+                for (cid, data) in missing_creatures {
+                    match scene.add_sim_creature(&data) {
+                        Ok(inst_idx) => {
+                            self.instances.insert(cid, inst_idx);
+                            if let Some(sig) = self.creature_look_sig(cid) {
+                                self.body_looks.insert(cid, sig);
+                            }
+                        }
+                        Err(_) => {
+                            self.spawn_failed.insert(cid);
+                        }
+                    }
+                }
+            }
+        }
         // What each client creature asks of its server creature (SetAnimation's dead gate,
         // GetPauseReadyAnimation's injured pause) and its appearance row (the death's effect).
         let mut shown: Vec<(u32, usize)> = self.instances.iter().map(|(&id, &i)| (id, i)).collect();
@@ -1253,6 +1815,14 @@ impl PlaySim {
                     scene.equip_hands(instance, id, row, gender, unarmed_style, right_var, left_var, body_base);
                     if prev.is_some() {
                         scene.client_draw(instance);
+                        // In Redeemed combat mode, rebuilding the PC instance on an active weapon
+                        // equip/unequip/swap gives `RedeemedPlaytest::ensure_player_instance_bound`
+                        // a clean `rhand` attachment (e.g. Plasma Torch / Vibroblade / Mining Laser /
+                        // Unarmed) so a previously hidden weapon/saber instance can never resurface.
+                        let redeemed_active = scene.vfx.source.as_ref().is_some_and(|s| s.anim_packs.is_some());
+                        if id == self.pc && redeemed_active {
+                            self.player_redraw = true;
+                        }
                     }
                 }
             }
@@ -1277,6 +1847,9 @@ impl PlaySim {
         }
         let Some(area) = self.runner.server.area.as_ref() else { return };
         for (&id, &instance) in &self.instances {
+            if self.external_combat_companions.contains_key(&id) {
+                continue;
+            }
             let Some(c) = area.creature(ObjectId(id)) else { continue };
             let p = Vec3::from(c.data.object.position());
             let o = c.data.object.orientation();
@@ -1606,7 +2179,46 @@ impl PlaySim {
             t.object_mut().set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
         }
         if from != to {
+            let prev_subareas = self
+                .runner
+                .server
+                .state(self.pc)
+                .map(|s| s.subareas.clone())
+                .unwrap_or_default();
             self.runner.update_subareas_on_move(self.pc, from, to, tsl_sim::subarea::Crossing::Walked, false);
+            // Script-driven transition triggers with no static `linked_to_module` (such as the Ebon Hawk
+            // exit ramp in `003ebo`, whose `OnClick` script calls `ShowPartySelectionGUI`) fire their
+            // transition via `CLICKED` (`0x1e`), NOT `ENTERED` (`0xc`). Fire `CLICKED` cleanly on entry!
+            let click_triggers: Vec<u32> = self
+                .runner
+                .server
+                .state(self.pc)
+                .map(|s| s.subareas.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|id| !prev_subareas.contains(id))
+                .filter(|id| {
+                    self.runner.server.area.as_ref().is_some_and(|area| {
+                        matches!(
+                            area.objects.get(id),
+                            Some(Thing::Trigger(tr))
+                                if tr.is_transition != 0
+                                    && tr.linked_to_module.is_empty()
+                                    && !tr.scripts[6].is_empty()
+                                    && !tr.scripts[6].eq_ignore_ascii_case(b"default")
+                        )
+                    })
+                })
+                .map(|id| id.0)
+                .collect();
+            for tid in click_triggers {
+                self.runner.post_script_event(
+                    self.pc,
+                    tid,
+                    tsl_sim::events::script_event::CLICKED,
+                    vec![self.pc],
+                );
+            }
         }
     }
 
@@ -1735,6 +2347,21 @@ impl PlaySim {
                 Some((id.0, Vec3::from(c.data.object.position()), c.data.object.current_hit_points() as i32 > 0))
             })
             .collect()
+    }
+
+    /// Extracts an authoritative [`SimPartySnapshot`] for Redeemed real-time combat sync,
+    /// reading the active controlled party leader (`party.controlled.unwrap_or(self.pc)`),
+    /// all classes, combined `feats + bonus_feats`, known Force powers, equipped weapons,
+    /// active companions (with exact scene instance indices), and ALL living area hostiles.
+    pub fn redeemed_sim_snapshot(&self, scene: &Scene) -> Option<SimPartySnapshot> {
+        let fallback_pc = (self.pc != INVALID).then_some(self.pc);
+        SimPartySnapshot::from_server_with(
+            &self.runner.server,
+            scene,
+            self.pc_instance,
+            fallback_pc,
+            |id| self.instance_of(id),
+        )
     }
 }
 
@@ -2615,5 +3242,272 @@ mod tests {
         assert_eq!(one, one_again, "the same seed gives the same start");
         assert_eq!(none, zero, "no --seed is the load's 0: today's dice");
         assert_ne!(none, one, "a seed moves the start");
+    }
+
+    /// Verifies `bootstrap_redeemed_party` and `redeemed_sim_snapshot` invariants on a live KOTOR II module:
+    /// Jedi Guardian class `3`, authentic Lv20 Guardian feats & Force powers, `party.controlled == Some(pc)`,
+    /// `solo_mode == false`, Exile in `client_slots[0]`, AI level 4 on all 3 party members, Lv20 companion HP
+    /// scaling (Atton >= 220 HP, Handmaiden >= 280 HP), and `ActionFollowLeader` (`0x3d`) queued on companions.
+    #[test]
+    fn bootstrap_redeemed_party_sets_guardian_party_follow_and_snapshot() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("604dan"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let area = Area::load(&mut res, "604dan", true).unwrap();
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "604dan", &scene, None).unwrap();
+        let spot = Vec3::from(sim.runner.server.module.entry_position);
+        sim.bootstrap_redeemed_party(&mut scene, spot, 0.0);
+
+        let pc_id = sim.pc;
+        assert_ne!(pc_id, INVALID, "bootstrapped Exile has a valid sim ObjectId");
+        assert_eq!(sim.runner.server.party.controlled, Some(pc_id), "party.controlled points to Exile");
+        assert_eq!(
+            sim.runner.server.party.table.as_ref().map(|t| t.solo_mode),
+            Some(false),
+            "solo_mode must be off so companions follow"
+        );
+        assert!(
+            sim.runner.server.party.table.as_ref().is_some_and(|t| t.xp_pool >= 200_000),
+            "party XP pool seeded"
+        );
+        assert_eq!(sim.runner.server.party.client_slots.first().copied(), Some(pc_id), "Exile holds client_slots[0]");
+        assert_eq!(sim.runner.server.ai.levels.get(&pc_id).copied(), Some(4), "Exile registered in server.ai at level 4");
+
+        let pc = &sim.runner.creature_of(pc_id).expect("Exile creature exists").data;
+        assert_eq!(pc.stats.rules.classes[0].class, 3, "Exile class must be Jedi Guardian (3), not Consular (4)");
+        assert_eq!(pc.stats.rules.classes[0].level, 20);
+        assert!(pc.stats.rules.level_stats.iter().all(|ls| ls.class == 3), "all level_stats entries use Guardian class 3");
+        for feat in [0x03u16, 0x08, 0x0b, 0x1c, 0x24, 0x32, 0x37, 0x65, 0x66, 0x67, 0x102, 0x103, 0x104, 0x105, 0x106, 0x108, 0x109] {
+            assert!(pc.stats.rules.feats.contains(&feat), "Guardian missing feat {feat:#x}");
+        }
+        for power in [0x1ai32, 0x19, 0x25, 0x24, 0x1c, 0x2c, 0x1f, 0x20] {
+            assert!(pc.stats.rules.classes[0].known[0].contains(&power), "Guardian missing Force power {power:#x}");
+        }
+
+        let companions: Vec<u32> = sim.runner.server.party.creatures.iter().copied().filter(|&id| id != pc_id).collect();
+        assert_eq!(companions.len(), 2, "Atton and Handmaiden spawned into party");
+        for &cid in &companions {
+            let c = &sim.runner.creature_of(cid).expect("companion exists").data;
+            let tag = String::from_utf8_lossy(&c.object.tag).to_ascii_lowercase();
+            assert_eq!(c.party_member, 1, "{tag} must have party_member = 1");
+            assert_eq!(c.commandable, 1, "{tag} must have commandable = 1");
+            assert_eq!(c.stats.faction, 0, "{tag} must be in Player faction 0");
+            assert_eq!(sim.runner.server.ai.levels.get(&cid).copied(), Some(4), "{tag} registered in server.ai at level 4");
+            let head = sim.runner.server.state(cid).and_then(|s| s.actions.nodes.front()).map(|n| n.kind);
+            assert_eq!(head, Some(0x3d), "{tag} must have ActionFollowLeader (0x3d) at head of action queue");
+            let hp = c.object.current_hit_points() as i32;
+            if tag.contains("atton") {
+                assert!(hp >= 220, "Atton HP scaled to Lv20 ({hp})");
+            } else if tag.contains("handmaiden") {
+                assert!(hp >= 280, "Handmaiden HP scaled to Lv20 ({hp})");
+            }
+        }
+
+        let snap = sim.redeemed_sim_snapshot(&scene).expect("redeemed_sim_snapshot populated");
+        assert_eq!(snap.pc_id, pc_id);
+        assert_eq!(snap.level, 20);
+        assert_eq!(snap.classes, vec![(3, 20)]);
+        assert!(snap.main_weapon.is_lightsaber, "bootstrapped Exile wields a lightsaber");
+        assert_eq!(snap.companions.len(), 2);
+        assert!(snap.companions.iter().all(|c| c.scene_inst.is_some()), "companions resolved to scene instances");
+        assert!(snap.feats.contains(&0x108) && snap.known_powers.contains(&0x1a));
+        assert!(!snap.hostiles.is_empty(), "604dan snapshot includes live area hostiles");
+
+        // Verify live P2 party following: walk Exile forward along a walkable direction and confirm
+        // companions actively follow Exile across simulation ticks.
+        let initial_spots: Vec<(u32, Vec3)> = companions
+            .iter()
+            .map(|&cid| (cid, sim.position(cid).expect("companion initial position")))
+            .collect();
+        let entry_dir = sim.runner.server.module.entry_direction;
+        let dir = Vec3::new(entry_dir[0], entry_dir[1], 0.0).normalize_or_zero();
+        let dir = if dir.length_squared() > 0.01 { dir } else { Vec3::Y };
+        let facing = dir.y.atan2(dir.x);
+        let mut pc_pos = spot;
+        for _ in 0..45 {
+            pc_pos += dir * (4.0 * DT);
+            sim.sync_player(pc_pos, facing);
+            sim.frame(DT, &mut scene);
+        }
+        let moved_any = initial_spots.iter().all(|&(cid, start)| {
+            let now = sim.position(cid).expect("companion updated position");
+            now.distance(start) > 0.5
+        });
+        assert!(
+            moved_any,
+            "all companions should follow Exile after walking ~6m: {:?}",
+            initial_spots
+                .iter()
+                .map(|&(cid, start)| {
+                    let now = sim.position(cid).unwrap();
+                    (cid, start.distance(now), now.distance(pc_pos))
+                })
+                .collect::<Vec<_>>()
+        );
+
+        // Verify single-owner external combat companion handoff: when RedeemedPlaytest drives
+        // Atton & Handmaiden in combat, `PlaySim::mirror_creatures` must NEVER fight or snap their
+        // scene transforms back to follow points while still keeping `tsl-sim` coordinates in sync!
+        let combat_targets: Vec<(u32, usize, Vec3, f32)> = companions
+            .iter()
+            .enumerate()
+            .map(|(k, &cid)| {
+                let inst = sim.instance_of(cid).expect("companion scene instance");
+                let target_pos = pc_pos + Vec3::new(3.5 + k as f32 * 1.5, -2.5, 0.0);
+                let target_yaw = 0.75 + k as f32 * 0.4;
+                scene.set_transform(inst, target_pos, target_yaw - std::f32::consts::FRAC_PI_2);
+                (cid, inst, target_pos, target_yaw)
+            })
+            .collect();
+        let overrides: Vec<(u32, Vec3, f32)> = combat_targets.iter().map(|&(cid, _, p, y)| (cid, p, y)).collect();
+        sim.set_external_companions(&overrides);
+        for _ in 0..10 {
+            sim.frame(DT, &mut scene);
+        }
+        for &(cid, inst, target_pos, _) in &combat_targets {
+            let scene_pos = scene.instances[inst].base.w_axis.truncate();
+            assert!(
+                scene_pos.distance(target_pos) < 1e-3,
+                "mirror_creatures must not clobber externally owned companion {cid:#x}: scene={scene_pos:?}, expected={target_pos:?}"
+            );
+            let sim_pos = sim.position(cid).expect("sim companion pos");
+            assert!(
+                sim_pos.truncate().distance(target_pos.truncate()) < 1.0,
+                "set_external_companions must keep tsl-sim synced for {cid:#x}: sim={sim_pos:?}, expected={target_pos:?}"
+            );
+        }
+        // Releasing external control clears overrides cleanly so vanilla follow resumes.
+        sim.set_external_companions(&[]);
+        assert!(sim.external_combat_companions.is_empty());
+    }
+
+    /// Verifies `bootstrap_campaign_exile` on Peragus Medical Bay (`101per`):
+    /// authentic solo Level 1 Quick CharGen Jedi Guardian Exile (`party.len() == 1`, ZERO Atton/Handmaiden),
+    /// unarmed (`!is_lightsaber && !is_melee && !is_blaster`), `HP = 38`, `FP = 0`,
+    /// abilities `[14, 14, 14, 12, 14, 10]`, exact Quick CharGen feats, 0 Level-1 Force powers,
+    /// `faction = 0`, `is_pc = 1`, `player_created = 1`, Dantooine Ebon Hawk return globals untouched,
+    /// clean vanilla Kreia/Atton recruitment with zero duplicates, and equipped weapon sync.
+    #[test]
+    fn bootstrap_campaign_exile_creates_level1_solo_peragus_exile_and_syncs_campaign() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let area = Area::load(&mut res, "101per", true).unwrap();
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "101per", &scene, None).unwrap();
+        let spot = Vec3::from(sim.runner.server.module.entry_position);
+        sim.bootstrap_campaign_exile(&mut scene, spot, 0.0);
+
+        let pc_id = sim.pc;
+        assert_ne!(pc_id, INVALID, "bootstrapped campaign Exile has a valid sim ObjectId");
+        assert_eq!(sim.runner.server.party.creatures.len(), 1, "Peragus Exile MUST start solo (zero Atton/Handmaiden spawned)");
+        assert_eq!(sim.runner.server.party.creatures[0], pc_id);
+        assert_eq!(sim.runner.server.party.controlled, Some(pc_id));
+        assert_eq!(sim.runner.server.party.client_slots.first().copied(), Some(pc_id));
+        assert_eq!(sim.runner.server.ai.levels.get(&pc_id).copied(), Some(4));
+        assert_eq!(
+            sim.runner.server.globals.get(b"003EBO_RETURN_DEST", tsl_nwscript::commands::globals::Kind::Number),
+            0,
+            "campaign bootstrap must NOT force Dantooine 003EBO_RETURN_DEST"
+        );
+        assert_eq!(
+            sim.runner.server.globals.get(b"G_PC_LEVEL", tsl_nwscript::commands::globals::Kind::Number),
+            1,
+            "G_PC_LEVEL must be 1 for campaign Exile"
+        );
+
+        let tables = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("chargen tables");
+        let mut quick = tsl_world::chargen::Character::new(&tables);
+        quick.stats.gender = 0;
+        quick.stats.set_class(0, 3);
+        quick.quick(&tables);
+
+        let pc = &sim.runner.creature_of(pc_id).expect("Exile creature exists").data;
+        assert_eq!(pc.stats.is_pc, 1);
+        assert_eq!(pc.player_created, 1);
+        assert_eq!(pc.stats.faction, 0);
+        assert_eq!(pc.stats.abilities, [14, 14, 14, 12, 14, 10]);
+        assert_eq!(pc.stats.rules.classes[0].class, 3, "Level 1 Jedi Guardian");
+        assert_eq!(pc.stats.rules.classes[0].level, 1);
+        assert_eq!(pc.stats.rules.feats, quick.stats.feats, "campaign fallback feats match Quick CharGen Jedi Guardian 1:1");
+        assert!(pc.equipment.is_empty(), "campaign Exile wakes up unarmed with no lightsaber/robes");
+        assert!(sim.runner.server.party.items.is_empty(), "campaign Exile starts with no endgame sandbox items");
+
+        let snap = sim.redeemed_sim_snapshot(&scene).expect("redeemed_sim_snapshot populated");
+        assert_eq!(snap.pc_id, pc_id);
+        assert_eq!(snap.level, 1);
+        assert_eq!(snap.classes, vec![(3, 1)]);
+        assert_eq!(snap.abilities, [14, 14, 14, 12, 14, 10]);
+        assert_eq!(snap.feats, quick.stats.feats);
+        assert!(snap.known_powers.is_empty(), "Level 1 CharGen Exile starts with 0 Force powers (unlocked at Level 2+)");
+        assert_eq!(snap.max_hp, 38, "authentic Level 1 Quick CharGen Guardian HP (10 HitDie + 2 CON + 1 Toughness + 25 PC feat)");
+        assert_eq!(snap.current_hp, 38);
+        assert_eq!(snap.max_fp, 0, "authentic Level 1 CharGen Guardian FP (0 until Peragus Force awakening / Level 2+)");
+        assert_eq!(snap.current_fp, 0);
+        assert!(!snap.pc_in_sim_combat, "peaceful Peragus Medical Bay starts out of combat");
+        assert_eq!(snap.main_weapon.base_item, u32::MAX, "unarmed main weapon");
+        assert!(!snap.main_weapon.is_lightsaber);
+        assert!(!snap.main_weapon.is_melee);
+        assert!(!snap.main_weapon.is_blaster);
+        assert!(snap.off_weapon.is_none());
+        assert!(snap.companions.is_empty(), "zero companions at Peragus wake-up");
+
+        // Equip a non-lightsaber melee weapon (Plasma Torch / Vibroblade) -> `snap.main_weapon` updates cleanly!
+        let mut melee_tpl_found = None;
+        for tpl in ["w_melee_01", "w_melee_02", "g_w_vbrshort01", "g_w_vbrblade01"] {
+            let mut buf = [0u8; 16];
+            let b = tpl.as_bytes();
+            buf[..b.len().min(16)].copy_from_slice(&b[..b.len().min(16)]);
+            let item_id = sim.runner.server.ids.allocate(false);
+            let mut item = tsl_world::Item::new(item_id);
+            let (loaded, _) = tsl_world::git::load_item_template(
+                &mut item,
+                &buf,
+                &mut sim.runner.server.ids,
+                &sim.runner.server.resman,
+                &tsl_world::NoTalk,
+                &sim.runner.server.rules,
+            );
+            if loaded {
+                if let Some(Thing::Creature(c)) = sim
+                    .runner
+                    .server
+                    .area
+                    .as_mut()
+                    .and_then(|a| a.objects.get_mut(&ObjectId(pc_id)))
+                {
+                    c.data.equipment.push((0x10, item));
+                }
+                melee_tpl_found = Some(tpl);
+                break;
+            }
+        }
+        assert!(melee_tpl_found.is_some(), "loaded a real Peragus melee weapon template");
+        let snap_melee = sim.redeemed_sim_snapshot(&scene).expect("snapshot after equipping melee");
+        assert!(snap_melee.main_weapon.is_melee, "equipped Peragus weapon ({melee_tpl_found:?}) must report is_melee=true");
+        assert!(!snap_melee.main_weapon.is_lightsaber, "Peragus melee weapon must NOT report is_lightsaber");
+        assert!(!snap_melee.main_weapon.is_blaster);
+
+        // Vanilla companion recruitment (Kreia in Morgue + Atton in Force Cage): must appear cleanly
+        // in `snap.companions` with resolved scene instances and zero duplicates!
+        for (npc, tpl, off) in [(5i32, "p_kreia", Vec3::new(1.5, 0.0, 0.0)), (0i32, "p_atton", Vec3::new(-1.5, 0.0, 0.0))] {
+            let _ = sim.runner.engine_call(
+                "AddAvailableNPCByTemplate",
+                &[Value::Int(npc), Value::String(tpl.into())],
+                pc_id,
+            );
+            let cid = sim.runner.spawn_available_npc(npc, (spot + off).to_array(), [1.0, 0.0, 0.0]);
+            assert_ne!(cid, INVALID, "spawn_available_npc({tpl}) succeeded");
+            let _ = sim.runner.add_party_member(npc, cid);
+        }
+        sim.frame(DT, &mut scene);
+        let snap_party = sim.redeemed_sim_snapshot(&scene).expect("snapshot after recruiting Kreia & Atton");
+        assert_eq!(snap_party.companions.len(), 2, "Kreia and Atton recruited with zero duplicates");
+        let comp_ids: HashSet<u32> = snap_party.companions.iter().map(|c| c.sim_id).collect();
+        assert_eq!(comp_ids.len(), 2, "companion sim_ids are unique");
+        assert!(
+            snap_party.companions.iter().all(|c| c.scene_inst.is_some()),
+            "dynamically recruited companions resolved to live scene instances: {:?}",
+            snap_party.companions
+        );
     }
 }

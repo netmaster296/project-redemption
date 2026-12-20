@@ -85,7 +85,13 @@ struct DrawUniform {
     program: [f32; 4],
     c1: [f32; 4],
     c7: [f32; 4],
+    /// 3D model-bound trauma: [blood, bruise, burn, is_head].
+    trauma: [f32; 4],
+    /// Up to 4 localized model-space wounds: [x, y, z, signed_radius] (+r blood/bruise, -r saber burn).
+    wounds: [[f32; 4]; 4],
 }
+
+const _: () = assert!(size_of::<DrawUniform>() as u64 <= DRAW_STRIDE);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -246,6 +252,17 @@ impl Targets {
         };
         Targets { size: (width, height), colour, resolved, depth: texture("depth", DEPTH_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT), frame }
     }
+}
+
+/// Creates a `wgpu::Instance` preferring DirectX 12 on Windows (`WGPU_BACKEND` still overrides)
+/// so unstable Vulkan/OpenGL ICDs (such as AMD `atio6axx.dll` 0xC0000409 fast-fail) are never loaded.
+pub fn preferred_wgpu_instance() -> wgpu::Instance {
+    #[cfg(target_os = "windows")]
+    let default_backends = wgpu::Backends::DX12;
+    #[cfg(not(target_os = "windows"))]
+    let default_backends = wgpu::Backends::PRIMARY;
+    let backends = wgpu::Backends::from_env().unwrap_or(default_backends);
+    wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() })
 }
 
 /// Requests a compatible GPU adapter, falling back from HighPerformance -> default -> software fallback
@@ -1279,10 +1296,12 @@ impl Gpu {
                 let vertices: Vec<Vertex> = gpu_item
                     .vertices
                     .iter()
-                    .enumerate()
-                    .map(|(v, base)| Vertex { position: positions[v], normal: normals[v], ..*base })
+                    .zip(positions.iter().zip(normals.iter()))
+                    .map(|(base, (&position, &normal))| Vertex { position, normal, ..*base })
                     .collect();
-                self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                if !vertices.is_empty() {
+                    self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                }
                 if needs_shell_positions[index] {
                     skinned_for_shell.insert(index, positions);
                 }
@@ -1562,7 +1581,11 @@ impl Gpu {
                 let i = draws[d].0;
                 let item = &scene.items[i];
                 let gpu_item = &self.items[i];
-                let two_sided = item.material.two_sided;
+                // Lightsaber models carry 2 Lightsaber nodes + 2 companion additive crossed planes per
+                // blade (`plane240/241`, `plane245/246`, `plane270/272/274/276`): render ALL additive
+                // blade planes two-sided so no blade end thins or drops out from oblique camera angles!
+                let two_sided = item.material.two_sided
+                    || (item.material.blending == Blend::Additive && scene.is_saber_instance(item.instance));
                 use crate::fragment_view::BlendFunc;
                 let kind = match (blends[d], item.material.blending) {
                     (Some(BlendFunc::OneOneMinusSrcAlpha), _) => PipelineKind::Highlight,
@@ -1595,7 +1618,10 @@ impl Gpu {
                         _ => 0,
                     }
                 };
-                pass.set_bind_group(2, &*gpu_item.bind_groups[frame.min(gpu_item.bind_groups.len() - 1)], &[]);
+                let Some(bind_group) = gpu_item.bind_groups.get(frame).or_else(|| gpu_item.bind_groups.last()) else {
+                    continue;
+                };
+                pass.set_bind_group(2, &**bind_group, &[]);
                 pass.set_vertex_buffer(0, gpu_item.vertex_buffer.slice(..));
                 pass.set_index_buffer(gpu_item.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..gpu_item.index_count, 0, 0..1);
@@ -2045,6 +2071,26 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
         Blend::Additive => 1.0,
         Blend::PunchThrough | Blend::Opaque => 2.0,
     };
+    let (trauma_vec, wounds_arr) = if item.is_object
+        && item.grass.is_none()
+        && let Some(inst) = scene.instances.get(item.instance)
+        && (!inst.trauma.is_zero() || inst.severed_limb.is_some())
+    {
+        let mut wounds = inst.trauma.wounds;
+        if inst.trauma.is_head < 0.5
+            && let Some(sev) = inst.severed_limb.as_ref()
+            && let Some(ms) = inst.model_space.get(sev.stump_bone)
+        {
+            let p = ms.w_axis.truncate();
+            wounds[0] = [p.x, p.y, p.z, -0.18];
+        }
+        (
+            [inst.trauma.blood, inst.trauma.bruise, inst.trauma.burn, inst.trauma.is_head],
+            wounds,
+        )
+    } else {
+        ([0.0; 4], [[0.0; 4]; 4])
+    };
     let uniform = DrawUniform {
         model: transform.to_cols_array_2d(),
         diffuse: Vec3::from(diffuse).extend(alpha).to_array(),
@@ -2061,6 +2107,8 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
         },
         c1: fragment.c1,
         c7: fragment.c7,
+        trauma: trauma_vec,
+        wounds: wounds_arr,
     };
     (uniform, fragment)
 }

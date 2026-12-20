@@ -531,11 +531,13 @@ impl crate::scene::Scene {
                     return (1, 0, GRASS, item.instance as u32, i as u32, k);
                 }
                 if !item.is_object {
-                    // queues only static room meshes into the background geometry list
-                    // . Gob meshes (such as DOR_PER03's
-                    // door1/door2, which ship with background_geometry=1) stay in the Gob pass with
-                    // normal depth writes enabled.
-                    if item.material.background {
+                    // Static room meshes queue into the background geometry list only for true
+                    // unlightmapped skyboxes/starfields (stage 0, no depth writes). Playable
+                    // terrain/ground/hill meshes exported with `background_geometry=1` (e.g.,
+                    // 601dan's `groundroom1..5` and `hill*Top` using `DAN_grass07`, which appear
+                    // before skybox `601dane` in the LYT) MUST stay in stage 1 with normal depth
+                    // writes so the skybox never overwrites hills and occluded objects stay hidden.
+                    if item.material.background && is_skybox_background_mesh(item, inst) {
                         return (0, 0, item.instance as u32, breadth, i as u32, k);
                     }
                     let texture = inst.model.nodes.get(node).and_then(|n| n.mesh()).map_or("", |m| m.textures[0].as_str());
@@ -551,6 +553,31 @@ impl crate::scene::Scene {
             })
             .collect()
     }
+}
+
+/// Distinguishes true skybox/starfield background meshes (stage 0, no depth writes) from
+/// playable terrain/ground/hill meshes exported with `background_geometry = 1` (e.g., 601dan's
+/// `groundroom*` / `hill*Top` using `DAN_grass07`, which must write depth in stage 1).
+pub(crate) fn is_skybox_background_mesh(item: &crate::scene::DrawItem, inst: &crate::scene::Instance) -> bool {
+    if item.material.lightmap.is_some() {
+        return false;
+    }
+    let node_lc = inst.model.nodes.get(item.node).map(|n| n.name.to_ascii_lowercase()).unwrap_or_default();
+    let tex_lc = item.material.diffuse_texture.as_ref().map(|t| t.name.to_ascii_lowercase()).unwrap_or_default();
+    let is_terrain = node_lc.contains("ground")
+        || node_lc.contains("hill")
+        || node_lc.contains("terrain")
+        || node_lc.contains("floor")
+        || node_lc.contains("wall")
+        || node_lc.contains("npiece")
+        || node_lc.starts_with("object")
+        || tex_lc.contains("grass")
+        || tex_lc.contains("dirt")
+        || tex_lc.contains("rock")
+        || tex_lc.contains("flr")
+        || tex_lc.contains("stone")
+        || tex_lc.contains("sand");
+    !is_terrain
 }
 
 #[cfg(test)]
@@ -876,6 +903,10 @@ mod tests {
                 sight: crate::scene_rooms::Occlusion::default(),
                 tilt_up: Vec3::Z,
                 hit_cache: std::cell::OnceCell::new(),
+                external_control: false,
+                trauma: crate::scene::CreatureTrauma::default(),
+                severed_limb: None,
+                hit_recoil: None,
             });
             let item_idx = scene.items.len();
             scene.items.push(crate::scene::DrawItem {

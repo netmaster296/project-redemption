@@ -382,31 +382,33 @@ mod real {
         }
 
         fn rumble(&mut self, left: f32, right: f32, milliseconds: u32) {
-            let magnitude = |v: f32| (v.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
-            let want = (magnitude(left), magnitude(right));
-            if let Some((_, has)) = &self.effect
-                && *has == want
-            {
-                return;
-            }
-            // A new strength replaces the effect (dropping the old one stops it).
-            self.effect = None;
-            let Some(id) = self.id else { return };
-            if want == (0, 0) {
-                return;
-            }
-            let play_for = Ticks::from_ms(milliseconds);
-            let replay = Replay { play_for, with_delay: Ticks::from_ms(0), ..Default::default() };
-            let built = EffectBuilder::new()
-                .add_effect(BaseEffect { kind: BaseEffectType::Strong { magnitude: want.0 }, scheduling: replay, ..Default::default() })
-                .add_effect(BaseEffect { kind: BaseEffectType::Weak { magnitude: want.1 }, scheduling: replay, ..Default::default() })
-                .gamepads(&[id])
-                .finish(&mut self.gilrs);
-            if let Ok(effect) = built
-                && effect.play().is_ok()
-            {
-                self.effect = Some((effect, want));
-            }
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let magnitude = |v: f32| (v.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+                let want = (magnitude(left), magnitude(right));
+                if let Some((_, has)) = &self.effect
+                    && *has == want
+                {
+                    return;
+                }
+                // A new strength replaces the effect (dropping the old one stops it).
+                self.effect = None;
+                let Some(id) = self.id else { return };
+                if want == (0, 0) {
+                    return;
+                }
+                let play_for = Ticks::from_ms(milliseconds);
+                let replay = Replay { play_for, with_delay: Ticks::from_ms(0), ..Default::default() };
+                let built = EffectBuilder::new()
+                    .add_effect(BaseEffect { kind: BaseEffectType::Strong { magnitude: want.0 }, scheduling: replay, ..Default::default() })
+                    .add_effect(BaseEffect { kind: BaseEffectType::Weak { magnitude: want.1 }, scheduling: replay, ..Default::default() })
+                    .gamepads(&[id])
+                    .finish(&mut self.gilrs);
+                if let Ok(effect) = built
+                    && effect.play().is_ok()
+                {
+                    self.effect = Some((effect, want));
+                }
+            }));
         }
     }
 }

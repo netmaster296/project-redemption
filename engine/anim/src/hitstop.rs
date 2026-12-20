@@ -5,12 +5,12 @@
 //! - **Heavy / finisher hits**: `65–90 ms` (default `78 ms`, e.g. `rk_juyo_hvy`, `rk_roundhouse`, `rk_knee`)
 //! - **Parries / blocks**: `45 ms`
 //! - **Synchronized attacker + defender animation clock freeze**: both combatants pause for the
-//! exact same duration (including attached saber trails & dangly cloth) and unfreeze on the exact
-//! same sub-frame remainder — while the camera, VFX particle emitters, audio, and uninvolved
-//! actors continue ticking at full speed!
+//!   exact same duration (including attached saber trails & dangly cloth) and unfreeze on the exact
+//!   same sub-frame remainder — while the camera, VFX particle emitters, audio, and uninvolved
+//!   actors continue ticking at full speed!
 //! - **Defender-only damped micro-shake**: subtle render-only lateral tremor (`<= 2.4 cm`) that
-//! decays smoothly to zero as the freeze ends, with zero attacker jitter and zero simulation
-//! position drift.
+//!   decays smoothly to zero as the freeze ends, with zero attacker jitter and zero simulation
+//!   position drift.
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -35,6 +35,138 @@ pub const HEAVY_HITSTOP_MAX_MS: u32 = 90;
 
 /// Grounded parry / block clash hitstop duration (milliseconds).
 pub const PARRY_HITSTOP_MS: u32 = 45;
+
+/// Bonus hitstop snap (milliseconds) layered onto a strike's base duration on critical hits.
+pub const CRIT_HITSTOP_BONUS_MS: u32 = 25;
+/// Standalone critical-hit hitstop duration (milliseconds) when triggered directly via [`HitstopTier::Crit`].
+pub const CRIT_HITSTOP_DEFAULT_MS: u32 = 85;
+/// Dramatic lethal critical strike / execution finisher freeze duration (milliseconds).
+pub const CRIT_EXECUTION_HITSTOP_MS: u32 = 145;
+/// Crisp, ultra-snappy rapid multi-hit crunch duration (milliseconds) for flurry ticks.
+pub const FLURRY_TICK_HITSTOP_MS: u32 = 26;
+
+/// High-level combat hitstop tier extending [`HitstopKind`] with visceral crit, lethal
+/// execution, and ultra-snappy flurry-tick profiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HitstopTier {
+    /// Standard light strike (`42 ms`).
+    Light,
+    /// Heavy strike or finisher (`78 ms`).
+    Heavy,
+    /// Blade parry clash (`45 ms`).
+    Parry,
+    /// Guarded block impact (`45 ms`).
+    Block,
+    /// Critical strike (`+25 ms` bonus snap / `85 ms` standalone with sharper defender tremor).
+    Crit,
+    /// Dramatic lethal critical strike / execution finisher (`145 ms`).
+    CritExecution,
+    /// Ultra-snappy rapid multi-hit crunch (`26 ms`, e.g. Juyo flurry ticks).
+    FlurryTick,
+}
+
+impl From<HitstopKind> for HitstopTier {
+    #[inline]
+    fn from(kind: HitstopKind) -> Self {
+        match kind {
+            HitstopKind::LightHit => Self::Light,
+            HitstopKind::HeavyHit => Self::Heavy,
+            HitstopKind::Parry => Self::Parry,
+            HitstopKind::Block => Self::Block,
+        }
+    }
+}
+
+impl HitstopTier {
+    /// Standalone freeze duration (milliseconds) for this tier.
+    #[inline]
+    pub fn default_ms(self) -> u32 {
+        match self {
+            Self::Light => LIGHT_HITSTOP_DEFAULT_MS,
+            Self::Heavy => HEAVY_HITSTOP_DEFAULT_MS,
+            Self::Parry | Self::Block => PARRY_HITSTOP_MS,
+            Self::Crit => CRIT_HITSTOP_DEFAULT_MS,
+            Self::CritExecution => CRIT_EXECUTION_HITSTOP_MS,
+            Self::FlurryTick => FLURRY_TICK_HITSTOP_MS,
+        }
+    }
+
+    /// Additive bonus freeze (milliseconds) when this tier augments a base strike duration.
+    #[inline]
+    pub fn bonus_ms(self) -> u32 {
+        match self {
+            Self::Crit => CRIT_HITSTOP_BONUS_MS,
+            _ => 0,
+        }
+    }
+
+    /// Render-only defender micro-shake amplitude (meters) for this impact tier.
+    #[inline]
+    pub fn defender_shake_amp_m(self) -> f32 {
+        match self {
+            Self::Light => 0.012,
+            Self::Heavy => 0.022,
+            Self::Parry | Self::Block => 0.010,
+            Self::Crit => 0.028,
+            Self::CritExecution => 0.036,
+            Self::FlurryTick => 0.009,
+        }
+    }
+
+    /// Defender tremor oscillation frequency (Hz) for this impact tier.
+    #[inline]
+    pub fn defender_shake_freq_hz(self) -> f32 {
+        match self {
+            Self::Light => 52.0,
+            Self::Heavy => 58.0,
+            Self::Parry | Self::Block => 64.0,
+            Self::Crit => 72.0,
+            Self::CritExecution => 68.0,
+            Self::FlurryTick => 76.0,
+        }
+    }
+
+    /// Maps this tier back to its closest coarse [`HitstopKind`].
+    #[inline]
+    pub fn as_kind(self) -> HitstopKind {
+        match self {
+            Self::Light | Self::FlurryTick => HitstopKind::LightHit,
+            Self::Heavy | Self::Crit | Self::CritExecution => HitstopKind::HeavyHit,
+            Self::Parry => HitstopKind::Parry,
+            Self::Block => HitstopKind::Block,
+        }
+    }
+}
+
+/// Resolves the final `(HitstopTier, duration_ms)` from a base strike duration and crit/lethal flags:
+/// - `is_crit && is_lethal` -> [`HitstopTier::CritExecution`] (`>= 145 ms`)
+/// - `is_crit` -> [`HitstopTier::Crit`] (`base_ms + 25 ms`, or `85 ms` standalone when `base_ms == 0`)
+/// - `is_lethal` -> [`HitstopTier::Heavy`] (`max(base_ms, 90 ms)`)
+/// - normal -> [`HitstopTier::FlurryTick`] / [`HitstopTier::Light`] / [`HitstopTier::Heavy`] at `base_ms`.
+#[inline]
+pub fn resolve_crit_hitstop(base_ms: u32, is_crit: bool, is_lethal: bool) -> (HitstopTier, u32) {
+    if is_crit && is_lethal {
+        let ms = CRIT_EXECUTION_HITSTOP_MS.max(base_ms.saturating_add(CRIT_HITSTOP_BONUS_MS));
+        (HitstopTier::CritExecution, ms)
+    } else if is_crit {
+        let ms = if base_ms == 0 {
+            CRIT_HITSTOP_DEFAULT_MS
+        } else {
+            base_ms.saturating_add(CRIT_HITSTOP_BONUS_MS)
+        };
+        (HitstopTier::Crit, ms)
+    } else if is_lethal {
+        (HitstopTier::Heavy, base_ms.max(HEAVY_HITSTOP_MAX_MS))
+    } else if base_ms == 0 {
+        (HitstopTier::Light, 0)
+    } else if base_ms <= FLURRY_TICK_HITSTOP_MS {
+        (HitstopTier::FlurryTick, base_ms)
+    } else if base_ms >= HEAVY_HITSTOP_MIN_MS {
+        (HitstopTier::Heavy, base_ms)
+    } else {
+        (HitstopTier::Light, base_ms)
+    }
+}
 
 /// Impact class driving grounded hitstop duration and subtle defender micro-shake amplitude.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -227,6 +359,59 @@ impl HitstopCoordinator {
         duration_ms: u32,
         impact_dir: Option<Vec3>,
     ) -> u32 {
+        self.trigger_tier_ms(attacker, defender, HitstopTier::from(kind), duration_ms, impact_dir)
+    }
+
+    /// Triggers a synchronized impact freeze using a [`HitstopTier`]'s standalone duration and
+    /// defender tremor profile (`Crit`, `CritExecution`, `FlurryTick`, etc.).
+    pub fn trigger_tier(
+        &mut self,
+        attacker: ActorId,
+        defender: ActorId,
+        tier: HitstopTier,
+        impact_dir: Option<Vec3>,
+    ) -> u32 {
+        self.trigger_tier_ms(attacker, defender, tier, tier.default_ms(), impact_dir)
+    }
+
+    /// Triggers an ultra-snappy `26 ms` rapid multi-hit crunch ([`HitstopTier::FlurryTick`]).
+    pub fn trigger_flurry_tick(
+        &mut self,
+        attacker: ActorId,
+        defender: ActorId,
+        impact_dir: Option<Vec3>,
+    ) -> u32 {
+        self.trigger_tier(attacker, defender, HitstopTier::FlurryTick, impact_dir)
+    }
+
+    /// Triggers a synchronized hitstop freeze applying `+25 ms` crit bonus snap (`85 ms` when
+    /// `base_ms == 0`) or `145 ms` [`HitstopTier::CritExecution`] when both `is_crit` and
+    /// `is_lethal` are true.
+    ///
+    /// Returns the applied duration in milliseconds (`0` in `CombatAnimMode::Vanilla`).
+    pub fn trigger_with_crit_bonus(
+        &mut self,
+        attacker: ActorId,
+        defender: ActorId,
+        base_ms: u32,
+        is_crit: bool,
+        is_lethal: bool,
+        impact_dir: Option<Vec3>,
+    ) -> u32 {
+        let (tier, ms) = resolve_crit_hitstop(base_ms, is_crit, is_lethal);
+        self.trigger_tier_ms(attacker, defender, tier, ms, impact_dir)
+    }
+
+    /// Triggers a synchronized impact freeze using `tier`'s defender tremor profile for an
+    /// explicit `duration_ms`.
+    pub fn trigger_tier_ms(
+        &mut self,
+        attacker: ActorId,
+        defender: ActorId,
+        tier: HitstopTier,
+        duration_ms: u32,
+        impact_dir: Option<Vec3>,
+    ) -> u32 {
         if self.mode.is_vanilla() || duration_ms == 0 {
             return 0;
         }
@@ -247,7 +432,7 @@ impl HitstopCoordinator {
             },
         );
 
-        // Defender: frozen for the EXACT same duration + subtle decaying micro-shake!
+        // Defender: frozen for the EXACT same duration + tier-tuned decaying micro-shake!
         if defender != attacker {
             self.apply_actor_freeze(
                 defender,
@@ -255,8 +440,8 @@ impl HitstopCoordinator {
                     remaining_s: duration_s,
                     total_duration_s: duration_s,
                     time_scale: 0.0,
-                    shake_amp_m: kind.defender_shake_amp_m(),
-                    shake_freq_hz: kind.defender_shake_freq_hz(),
+                    shake_amp_m: tier.defender_shake_amp_m(),
+                    shake_freq_hz: tier.defender_shake_freq_hz(),
                     shake_axis,
                     is_defender: true,
                 },
@@ -487,11 +672,68 @@ mod tests {
         let mut coord = HitstopCoordinator::default();
         assert!(coord.mode().is_vanilla());
         assert_eq!(coord.trigger_impact(1, 2, HitstopKind::HeavyHit, None), 0);
+        assert_eq!(coord.trigger_tier(1, 2, HitstopTier::Crit, None), 0);
+        assert_eq!(coord.trigger_with_crit_bonus(1, 2, 78, true, true, None), 0);
+        assert_eq!(coord.trigger_flurry_tick(1, 2, None), 0);
         assert!(!coord.is_frozen(1));
         assert!(!coord.is_frozen(2));
         coord.step(0.016);
         assert_eq!(coord.actor_dt(1, 0.016), 0.016);
         assert_eq!(coord.actor_dt(2, 0.016), 0.016);
         assert_eq!(coord.defender_shake_offset(2), Vec3::ZERO);
+    }
+
+    #[test]
+    fn crit_execution_and_flurry_hitstop_tiers_and_bonus_helper() {
+        // Standalone tier durations & sharper defender tremor than HeavyHit.
+        assert_eq!(HitstopTier::Crit.default_ms(), 85);
+        assert_eq!(HitstopTier::Crit.bonus_ms(), 25);
+        assert_eq!(HitstopTier::CritExecution.default_ms(), 145);
+        assert_eq!(HitstopTier::FlurryTick.default_ms(), 26);
+        assert!(HitstopTier::Crit.defender_shake_amp_m() > HitstopTier::Heavy.defender_shake_amp_m());
+        assert!(HitstopTier::CritExecution.defender_shake_amp_m() > HitstopTier::Crit.defender_shake_amp_m());
+        assert!(HitstopTier::Crit.defender_shake_freq_hz() > HitstopTier::Heavy.defender_shake_freq_hz());
+
+        // Resolution matrix for trigger_with_crit_bonus.
+        assert_eq!(resolve_crit_hitstop(42, false, false), (HitstopTier::Light, 42));
+        assert_eq!(resolve_crit_hitstop(42, true, false), (HitstopTier::Crit, 67));
+        assert_eq!(resolve_crit_hitstop(78, true, false), (HitstopTier::Crit, 103));
+        assert_eq!(resolve_crit_hitstop(0, true, false), (HitstopTier::Crit, 85));
+        assert_eq!(resolve_crit_hitstop(42, true, true), (HitstopTier::CritExecution, 145));
+        assert_eq!(resolve_crit_hitstop(78, true, true), (HitstopTier::CritExecution, 145));
+        assert_eq!(resolve_crit_hitstop(42, false, true), (HitstopTier::Heavy, 90));
+        assert_eq!(resolve_crit_hitstop(26, false, false), (HitstopTier::FlurryTick, 26));
+
+        // 1. FlurryTick: ultra-snappy 26 ms freeze synchronized across attacker & defender.
+        let mut coord = HitstopCoordinator::new(CombatAnimMode::Redeemed);
+        assert_eq!(coord.trigger_flurry_tick(10, 20, Some(Vec3::Y)), 26);
+        assert!((coord.remaining_s(10) - 0.026).abs() < 1e-5);
+        assert!((coord.remaining_s(20) - 0.026).abs() < 1e-5);
+        coord.step(0.030);
+        assert!(!coord.is_frozen(10));
+        assert!(!coord.is_frozen(20));
+        assert!((coord.actor_dt(10, 0.030) - 0.004).abs() < 1e-4);
+        assert!((coord.actor_dt(20, 0.030) - 0.004).abs() < 1e-4);
+
+        // 2. Crit (+25 ms bonus on 78 ms heavy = 103 ms) with sharper defender tremor & zero attacker jitter.
+        let crit_ms = coord.trigger_with_crit_bonus(10, 20, HEAVY_HITSTOP_DEFAULT_MS, true, false, Some(Vec3::X));
+        assert_eq!(crit_ms, 103);
+        // A rapid FlurryTick during an active Crit must NOT shorten the active 103 ms freeze!
+        assert_eq!(coord.trigger_flurry_tick(10, 20, Some(Vec3::X)), 26);
+        assert!((coord.remaining_s(10) - 0.103).abs() < 1e-5);
+        coord.step(0.004);
+        assert_eq!(coord.defender_shake_offset(10), Vec3::ZERO);
+        assert!(coord.defender_shake_offset(20).length() > 0.005);
+
+        // 3. CritExecution (145 ms) upgrades/overrides active shorter freeze cleanly and unfreezes in sync!
+        let exec_ms = coord.trigger_with_crit_bonus(10, 20, 78, true, true, Some(Vec3::Y));
+        assert_eq!(exec_ms, 145);
+        assert!((coord.remaining_s(10) - 0.145).abs() < 1e-5);
+        assert!((coord.remaining_s(20) - 0.145).abs() < 1e-5);
+        coord.step(0.150);
+        assert!(!coord.is_frozen(10));
+        assert!(!coord.is_frozen(20));
+        assert!((coord.actor_dt(10, 0.150) - 0.005).abs() < 1e-4);
+        assert!((coord.actor_dt(20, 0.150) - 0.005).abs() < 1e-4);
     }
 }

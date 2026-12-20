@@ -1809,7 +1809,7 @@ impl Server {
 
     /// A creature made by the load joins the module: its and its items' tags, a state that
     /// spawns it at its first update, the constructor's AddObject(0) and the area's list.
-    pub(crate) fn register_creature(&mut self, mut c: tsl_world::Creature, vars: Option<locals::Image>) {
+    pub fn register_creature(&mut self, mut c: tsl_world::Creature, vars: Option<locals::Image>) {
         let id = c.object.id.0;
         let mut note = |id: ObjectId, _: u8, tag: &[u8]| self.module.tags.add(tag, id.0);
         note(c.object.id, kind::CREATURE, &c.object.tag);

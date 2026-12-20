@@ -352,6 +352,8 @@ pub struct Dialogues {
     /// feed later.
     pub gui_feed: Option<std::collections::VecDeque<GuiArrival>>,
     pub stats: Stats,
+    /// In-memory custom dialogues keyed by lowercased resref, checked before `resman` in [`load`].
+    pub custom_dlgs: HashMap<String, Dlg>,
     /// What GetStartingEntry and the entry send met, for the line that says why a start ended (`unsent_reason`).
     pub start_trace: StartTrace,
     depth: u32,
@@ -444,6 +446,11 @@ impl Dialogues {
 
     pub fn take_notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.notes)
+    }
+
+    /// Registers an in-memory custom dialogue for `resref` (case-insensitive), served before `resman`.
+    pub fn register_custom_dlg(&mut self, resref: &str, dlg: Dlg) {
+        self.custom_dlgs.insert(resref.to_ascii_lowercase(), dlg);
     }
 
     fn problem(&mut self, text: String) {
@@ -593,8 +600,12 @@ impl tsl_dialogue::AlienVoice for Voice {
 }
 
 /// LoadDialog on the DLG as the module's resources have it (None: no such resource, or the
-/// load fails).
+/// load fails). Checks [`Dialogues::custom_dlgs`] first (lowercased key) for in-memory dialogues.
 pub fn load(runner: &Runner, resref: &str) -> Option<Dlg> {
+    let key = resref.to_ascii_lowercase();
+    if let Some(dlg) = runner.server.dialogue.custom_dlgs.get(&key) {
+        return dlg.ok.then(|| dlg.clone());
+    }
     let resman = &runner.server.resman;
     let bytes = resman.read(resref, DLG).ok().flatten()?;
     let file = tsl_world::gff::File::new(&bytes)?;
@@ -614,6 +625,13 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
     let name = String::from_utf8_lossy(&name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())]).to_ascii_lowercase();
     if name.is_empty() {
         return 0;
+    }
+    if let Some(custom) = crate::disturbances::run_custom_script(runner, &name, object) {
+        if let Some(v) = custom {
+            runner.server.dialogue.vm_result = (3, v as u32);
+        }
+        runner.server.dialogue.notes.push(Note::Script { name, object, ran: 1, result: custom });
+        return 1;
     }
     let Some(ncs) = runner.scripts.get(&runner.server, &name) else {
         *runner.stats.missing_scripts.entry(name.clone()).or_default() += 1;
@@ -1073,8 +1091,9 @@ impl Host for SimHost<'_> {
     }
 
     fn player_of(&mut self, creature: u32) -> Option<(u32, u32)> {
-        // The one player: its creature (the server's player creature).
-        (creature == player_creature(self.runner) && self.runner.object_kind(creature).is_some()).then_some((PLAYER, creature))
+        // The one player: its controlled creature (party leader after Tab / SetLeader) or player creature.
+        let controlled = self.runner.server.party.controlled_creature();
+        ((creature == controlled || creature == player_creature(self.runner)) && self.runner.object_kind(creature).is_some()).then_some((PLAYER, creature))
     }
 
     fn gender(&mut self, creature: u32) -> Option<u8> {

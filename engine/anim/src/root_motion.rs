@@ -4,7 +4,7 @@
 //! curves (or parametric lunge curves), respecting:
 //! - Actor facing yaw (`Quat::from_rotation_z(facing_yaw)` where local `+Y` is forward, `+X` is right)
 //! - Cumulative supermodel `animation_scale` (e.g. `1.06` on `pmbam`, turning `rk_evade_l`'s
-//! `1.2264 m` `s_female02` curve into the exact `1.30 m` lateral bound!)
+//!   `1.2264 m` `s_female02` curve into the exact `1.30 m` lateral bound!)
 //! - Looping clip wrap boundaries (zero backward teleport spike on loop wrap!)
 //! - Active crossfade / layer blend weights
 //!
@@ -236,7 +236,7 @@ impl RootMotionExtractor {
 
     /// Stateful extraction reading a [`PoseGraph`] layer (typically [`LayerSlot::FullAction`])
     /// immediately after `graph.step(dt)`: automatically tracks `prev_time` for both `incoming`
-    /// and `outgoing` clips across crossfades and applies `layer.weight` + `crossfade_alpha`.
+    /// and `outgoing` clips across crossfades and applies `layer.weight` + `crossfade_alpha()`.
     pub fn extract_from_pose_graph_layer(
         &mut self,
         graph: &PoseGraph,
@@ -254,6 +254,15 @@ impl RootMotionExtractor {
             return RootMotionDelta::default();
         }
 
+        // When a layer is stopping (`target_weight <= 0.0`, e.g. ReturnToStance fade-out), keep
+        // playback cursors synced so subsequent clips start cleanly without ever leaking residual
+        // fade-out root motion (zero post-recovery skating or snap-back!).
+        if layer.target_weight <= 0.0 {
+            self.last_incoming = layer.incoming.as_ref().map(|inc| (inc.clip_name.clone(), inc.time));
+            self.last_outgoing = layer.outgoing.as_ref().map(|out| (out.clip_name.clone(), out.time));
+            return RootMotionDelta::default();
+        }
+
         let alpha = layer.crossfade_alpha();
         let layer_w = layer.weight.clamp(0.0, 1.0);
         let mut local_sum = Vec3::ZERO;
@@ -262,7 +271,10 @@ impl RootMotionExtractor {
         // Incoming clip contribution (weight = alpha * layer_weight).
         if let Some(inc) = &layer.incoming {
             let prev_t = match &prev_incoming {
-                Some((name, t)) if name.eq_ignore_ascii_case(&inc.clip_name) => *t,
+                Some((name, t)) if name.eq_ignore_ascii_case(&inc.clip_name) => {
+                    // Non-looping clip restarted cleanly from 0.0 (e.g. chained identical move/evade).
+                    if !inc.looping && inc.time < *t { 0.0 } else { *t }
+                }
                 _ => 0.0,
             };
             if let Some(meta) = catalog.get(&inc.clip_name) {

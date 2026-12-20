@@ -6,32 +6,32 @@
 //!
 //! ## Blender 4.5 Export Conventions (100% Aligned)
 //! - **Coordinate System (`odyssey_z_up`):**
-//! - Recommended: export from Blender with `export_yup=False` (native KOTOR II `+Z` up, `+Y` forward)
-//! and set glTF asset `extras: {"odyssey_z_up": true}` (or root/scene `extras.odyssey_z_up = true`)
-//! so positions, normals, tangents, joint TRS, and `inverseBindMatrices` load 1:1 with zero rotation!
-//! - Standard glTF `+Y` up (`odyssey_z_up` absent/false) is also converted cleanly via exact
-//! right-handed `Rx(+90°)` basis conjugation `(x, y, z)_gltf -> (x, -z, y)_odyssey`.
+//!   - Recommended: export from Blender with `export_yup=False` (native KOTOR II `+Z` up, `+Y` forward)
+//!     and set glTF asset `extras: {"odyssey_z_up": true}` (or root/scene `extras.odyssey_z_up = true`)
+//!     so positions, normals, tangents, joint TRS, and `inverseBindMatrices` load 1:1 with zero rotation!
+//!   - Standard glTF `+Y` up (`odyssey_z_up` absent/false) is also converted cleanly via exact
+//!     right-handed `Rx(+90°)` basis conjugation `(x, y, z)_gltf -> (x, -z, y)_odyssey`.
 //! - **Skeleton & Tier-3 Extended Bones (`PR_Human_v1`):**
-//! - Joint names match KOTOR II case-insensitively (`rootdummy`, `pelvis_g`, `torso_g`, `torsoUpr_g`,
-//! `Rcollar_g`, `Rbicep_g`, `RbicepL_g`, `Rforearm_g`, `Rhand_g`, `rhand`, legs, head/jaw, etc.).
-//! - Unlimited joint count (`128+` bones supported cleanly).
-//! - Optional Tier-3 bones (`RforearmL_g`, `LforearmL_g`, `torsoMid_g`) are driven live by
-//! [`tsl_anim::ExtendedRigSolver`] right on the GLB skeleton!
-//! - Optional Tier-3 cloth/appendage chains (`fRobe1..5_g`, `mRobe1..5_g`, `lRobe1..5_g`,
-//! `rRobe1..5_g`, `lSleeve1..3_g`, `rSleeve1..3_g`, `cape1..5_g`/`cloak1..5_g`,
-//! `lekkuL1..4_g`, `lekkuR1..4_g`, `tentacle1..4_g`) are driven live by
-//! [`tsl_anim::RobeClothSim`] directly on the GLB skeleton!
+//!   - Joint names match KOTOR II case-insensitively (`rootdummy`, `pelvis_g`, `torso_g`, `torsoUpr_g`,
+//!     `Rcollar_g`, `Rbicep_g`, `RbicepL_g`, `Rforearm_g`, `Rhand_g`, `rhand`, legs, head/jaw, etc.).
+//!   - Unlimited joint count (`128+` bones supported cleanly).
+//!   - Optional Tier-3 bones (`RforearmL_g`, `LforearmL_g`, `torsoMid_g`) are driven live by
+//!     [`tsl_anim::ExtendedRigSolver`] right on the GLB skeleton!
+//!   - Optional Tier-3 cloth/appendage chains (`fRobe1..5_g`, `mRobe1..5_g`, `lRobe1..5_g`,
+//!     `rRobe1..5_g`, `lSleeve1..3_g`, `rSleeve1..3_g`, `cape1..5_g`/`cloak1..5_g`,
+//!     `lekkuL1..4_g`, `lekkuR1..4_g`, `tentacle1..4_g`) are driven live by
+//!     [`tsl_anim::RobeClothSim`] directly on the GLB skeleton!
 //! - **PBR Materials & Embedded PNG Textures:**
-//! - `baseColorTexture` (sRGB RGBA8), `normalTexture` (tangent-space OpenGL `+Y` normal),
-//! `metallicRoughnessTexture` (linear `G = roughness`, `B = metallic`), `occlusionTexture` (`R = AO`),
-//! `emissiveTexture` (sRGB), plus `alphaMode` (`OPAQUE`/`MASK`/`BLEND`) and `doubleSided`.
-//! - If `TANGENT` is absent, UV-aligned smooth tangents + handedness `w` are computed automatically.
+//!   - `baseColorTexture` (sRGB RGBA8), `normalTexture` (tangent-space OpenGL `+Y` normal),
+//!     `metallicRoughnessTexture` (linear `G = roughness`, `B = metallic`), `occlusionTexture` (`R = AO`),
+//!     `emissiveTexture` (sRGB), plus `alphaMode` (`OPAQUE`/`MASK`/`BLEND`) and `doubleSided`.
+//!   - If `TANGENT` is absent, UV-aligned smooth tangents + handedness `w` are computed automatically.
 //!
 //! ## Reasonable-PC & 32-Bit x86 Efficiency
 //! - Shared `Rc<GlbGpuTemplate>` deduplicates textures (by glTF image index!), index buffers, and
-//! unskinned vertex buffers across all instances sharing a model resref.
+//!   unskinned vertex buffers across all instances sharing a model resref.
 //! - Per-instance CPU skinning & GPU uniform staging use preallocated scratch buffers (zero heap
-//! allocations per frame in steady state) and skip hidden/unrendered/occluded instances completely.
+//!   allocations per frame in steady state) and skip hidden/unrendered/occluded instances completely.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -55,8 +55,8 @@ const CHUNK_BIN: u32 = 0x004E_4942; // "BIN\0"
 
 /// Matches `gpu.rs::DEPTH_FORMAT`.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
-/// Dynamic uniform buffer stride (multiple of 256 bytes, >= `size_of::<PbrDrawUniform>` = 448).
-const PBR_DRAW_STRIDE: u64 = 512;
+/// Dynamic uniform buffer stride (multiple of 256 bytes, >= `size_of::<PbrDrawUniform>()` = 448).
+const PBR_DRAW_STRIDE: u64 = 768;
 const MAX_PBR_LIGHTS: usize = 6;
 
 // ============================================================================
@@ -1477,6 +1477,19 @@ pub struct GlbInstanceState {
     pub ext_rig: ExtendedRigSolver,
     /// Tier-3 4–5 link robe, cape, sleeve, lekku & tendril Verlet cloth solver on the GLB rig.
     pub cloth_sim: RobeClothSim,
+    /// Optional live counter-rotating rotary drill nodes (`r_drill_spin`, `l_drill_spin`).
+    r_drill_spin_idx: Option<usize>,
+    l_drill_spin_idx: Option<usize>,
+    /// Optional forearm nodes (`rforearm_g`, `lforearm_g`) tracked to surge drill RPM during attacks.
+    r_drill_arm_idx: Option<usize>,
+    l_drill_arm_idx: Option<usize>,
+    /// Accumulated rotary drill spin angle (rad) & smoothed spin velocity (rad/s).
+    drill_spin_angle: f32,
+    drill_spin_speed: f32,
+    prev_root_pos: Option<Vec3>,
+    prev_r_arm_rot: Option<Quat>,
+    prev_l_arm_rot: Option<Quat>,
+    drill_still_accum_s: f32,
     /// Scratch buffers (allocated ONCE, zero per-frame allocations!).
     pose_local: Vec<(Vec3, Quat)>,
     pose_scale: Vec<f32>,
@@ -1522,8 +1535,26 @@ impl GlbInstanceState {
 
         let mut bone_map = vec![None; asset.nodes.len()];
         let mut root_trans_pair = None;
+        let mut r_drill_spin_idx = None;
+        let mut l_drill_spin_idx = None;
+        let mut r_drill_arm_idx = None;
+        let mut l_drill_arm_idx = None;
         for (g_idx, g_node) in asset.nodes.iter().enumerate() {
             let lower = g_node.name.to_ascii_lowercase();
+            if lower == "r_drill_spin" {
+                r_drill_spin_idx = Some(g_idx);
+                continue;
+            }
+            if lower == "l_drill_spin" {
+                l_drill_spin_idx = Some(g_idx);
+                continue;
+            }
+            if lower == "rforearm_g" || (lower == "rforearm" && r_drill_arm_idx.is_none()) {
+                r_drill_arm_idx = Some(g_idx);
+            }
+            if lower == "lforearm_g" || (lower == "lforearm" && l_drill_arm_idx.is_none()) {
+                l_drill_arm_idx = Some(g_idx);
+            }
             if cloth_owned_names.contains(lower.as_str()) {
                 continue;
             }
@@ -1579,6 +1610,16 @@ impl GlbInstanceState {
             k2_rest_pos,
             ext_rig,
             cloth_sim,
+            r_drill_spin_idx,
+            l_drill_spin_idx,
+            r_drill_arm_idx,
+            l_drill_arm_idx,
+            drill_spin_angle: 0.0,
+            drill_spin_speed: 10.0,
+            prev_root_pos: None,
+            prev_r_arm_rot: None,
+            prev_l_arm_rot: None,
+            drill_still_accum_s: 0.0,
             pose_local,
             pose_scale,
             glb_world,
@@ -1623,8 +1664,8 @@ impl GlbInstanceState {
         }
 
         // 2. Retarget matching animated bones in topological parent-before-child order using
-        // basis-invariant model-space rotation deltas (`D_w = R_k2_cur * R_k2_rest^-1`).
-        // Works identically whether the GLB uses KOTOR II empty axes OR Blender armature rolls!
+        //    basis-invariant model-space rotation deltas (`D_w = R_k2_cur * R_k2_rest^-1`).
+        //    Works identically whether the GLB uses KOTOR II empty axes OR Blender armature rolls!
         let k2_len = k2_model_space.len().min(self.k2_rest_rot.len());
         for &g_idx in &asset.walk_order {
             let parent_rot = asset.nodes[g_idx]
@@ -1660,11 +1701,11 @@ impl GlbInstanceState {
         }
 
         // 3. Run Tier-3 ExtendedRigSolver (`R/LforearmL_g` 50/50 twist + `torsoMid_g` 45/55 spine)
-        // directly on the GLB skeleton!
+        //    directly on the GLB skeleton!
         self.ext_rig.solve_local(&mut self.pose_local);
 
         // 4. Run Tier-3 4–5 link RobeClothSim (robes, capes, sleeves, lekku, tendrils) directly
-        // on the GLB's extended skeleton in live world space!
+        //    on the GLB's extended skeleton in live world space!
         if !self.cloth_sim.is_empty() {
             let world_pos = root_world.w_axis.truncate();
             let fwd_xy = root_world.y_axis.truncate();
@@ -1683,6 +1724,64 @@ impl GlbInstanceState {
                 dt,
                 false,
             );
+        }
+
+        // 4b. Live counter-rotating rotary arm-drill spin (`r_drill_spin` +angle, `l_drill_spin` -angle)
+        //     applied in each drill node's own local `+Y` shaft axis (right-multiply preserves `rest_rot`
+        //     alignment along `+X`/`-X` forearms with zero wobble!).
+        if self.r_drill_spin_idx.is_some() || self.l_drill_spin_idx.is_some() {
+            let cur_root_pos = root_world.w_axis.truncate();
+            let cur_r_arm = self.r_drill_arm_idx.map(|i| self.glb_world_rot[i]);
+            let cur_l_arm = self.l_drill_arm_idx.map(|i| self.glb_world_rot[i]);
+
+            if dt > 0.0 && dt.is_finite() {
+                let root_speed = self.prev_root_pos.map_or(0.0, |prev| {
+                    let d = cur_root_pos.distance(prev);
+                    if d.is_finite() && d < 12.0 { d / dt } else { 0.0 }
+                });
+                let r_arm_vel = match (cur_r_arm, self.prev_r_arm_rot) {
+                    (Some(c), Some(p)) => c.angle_between(p) / dt,
+                    _ => 0.0,
+                };
+                let l_arm_vel = match (cur_l_arm, self.prev_l_arm_rot) {
+                    (Some(c), Some(p)) => c.angle_between(p) / dt,
+                    _ => 0.0,
+                };
+                let arm_ang_vel = r_arm_vel.max(l_arm_vel);
+
+                if root_speed < 0.08 && arm_ang_vel < 0.25 {
+                    self.drill_still_accum_s = (self.drill_still_accum_s + dt).min(3.0);
+                } else {
+                    self.drill_still_accum_s = (self.drill_still_accum_s - dt * 4.0).max(0.0);
+                }
+
+                let target_speed = if self.drill_still_accum_s > 0.75 {
+                    let t = ((self.drill_still_accum_s - 0.75) / 0.75).clamp(0.0, 1.0);
+                    10.0 + (2.5 - 10.0) * t
+                } else {
+                    let surge = (root_speed * 2.2 + arm_ang_vel * 5.2).clamp(0.0, 26.0);
+                    (10.0 + surge).min(36.0)
+                };
+                let slew = (dt * 7.5).clamp(0.0, 1.0);
+                self.drill_spin_speed += (target_speed - self.drill_spin_speed) * slew;
+                self.drill_spin_angle = (self.drill_spin_angle + self.drill_spin_speed * dt)
+                    .rem_euclid(std::f32::consts::TAU);
+            }
+
+            self.prev_root_pos = Some(cur_root_pos);
+            self.prev_r_arm_rot = cur_r_arm;
+            self.prev_l_arm_rot = cur_l_arm;
+
+            if let Some(idx) = self.r_drill_spin_idx {
+                self.pose_local[idx].1 = (self.pose_local[idx].1
+                    * Quat::from_rotation_y(self.drill_spin_angle))
+                .normalize();
+            }
+            if let Some(idx) = self.l_drill_spin_idx {
+                self.pose_local[idx].1 = (self.pose_local[idx].1
+                    * Quat::from_rotation_y(-self.drill_spin_angle))
+                .normalize();
+            }
         }
 
         // 5. Evaluate final GLB model-space FK matrices (zero heap allocations).
@@ -1792,6 +1891,8 @@ struct PbrDrawUniform {
     hemi_sky: [f32; 4],
     hemi_ground: [f32; 4],
     lights: [PbrLightGpu; MAX_PBR_LIGHTS],
+    trauma: [f32; 4],
+    wounds: [[f32; 4]; 4],
 }
 
 const _: () = assert!(size_of::<PbrDrawUniform>() as u64 <= PBR_DRAW_STRIDE);
@@ -2017,20 +2118,19 @@ impl RedeemedPbrGpu {
     }
 
     /// Returns the matching resref key if `scene.instances[instance_idx]` is overridden by a loaded `.glb`.
+    /// Checks `placed.template` **FIRST** (e.g. `pr_106_boss` template-isolated override) before falling
+    /// back to `model.name` and `placed.model`, leaving vanilla `C_CondrdM` warehouse droids untouched!
     fn matched_resref(&self, scene: &Scene, instance_idx: usize) -> Option<String> {
         if self.templates.is_empty() {
             return None;
         }
         let inst = scene.instances.get(instance_idx)?;
-        let m_name = inst.model.name.trim().to_ascii_lowercase();
-        if self.templates.contains_key(&m_name) {
-            return Some(m_name);
-        }
-        let p_name = inst.placed.model.trim().to_ascii_lowercase();
-        if self.templates.contains_key(&p_name) {
-            return Some(p_name);
-        }
-        None
+        match_override_resref(
+            &inst.placed.template,
+            &inst.model.name,
+            &inst.placed.model,
+            |k| self.templates.contains_key(k),
+        )
     }
 
     /// Fast check used by `Gpu::render` to hide vanilla 2004 `.mdl` draw items for overridden instances
@@ -2076,6 +2176,9 @@ impl RedeemedPbrGpu {
         // First pass: ensure live runtime states exist & skin only VISIBLE overridden instances!
         let mut active_draws: usize = 0;
         for (inst_idx, inst) in scene.instances.iter().enumerate() {
+            if scene.gob_flags.hologram(inst_idx) {
+                continue;
+            }
             let Some(resref) = self.matched_resref(scene, inst_idx) else {
                 continue;
             };
@@ -2144,12 +2247,12 @@ impl RedeemedPbrGpu {
         let fog_enabled = if scene.lighting.fog_on && options.fog != FogMode::Off { 1.0 } else { 0.0 };
         let base_amb = Vec3::from(scene.lighting.dyn_ambient).max(Vec3::splat(0.14));
         let amb_lin = kotor_colour_to_linear(base_amb);
-        let hemi_sky = amb_lin * Vec3::new(0.95, 1.02, 1.12);
-        let hemi_ground = amb_lin * Vec3::new(0.76, 0.70, 0.64);
+        let hemi_sky = amb_lin * Vec3::new(0.96, 0.98, 1.02);
+        let hemi_ground = amb_lin * Vec3::new(0.84, 0.80, 0.76);
 
         let mut slot = 0u32;
         for (inst_idx, inst) in scene.instances.iter().enumerate() {
-            if inst.hidden || inst.unrendered || !inst.sight.visible {
+            if inst.hidden || inst.unrendered || !inst.sight.visible || scene.gob_flags.hologram(inst_idx) {
                 continue;
             }
             let Some(gpu_inst) = self.instances.get(&inst_idx) else {
@@ -2196,6 +2299,23 @@ impl RedeemedPbrGpu {
                     hemi_sky: [hemi_sky.x, hemi_sky.y, hemi_sky.z, fog_enabled],
                     hemi_ground: [hemi_ground.x, hemi_ground.y, hemi_ground.z, skin_sss],
                     lights: gpu_lights,
+                    trauma: [
+                        inst.trauma.blood,
+                        inst.trauma.bruise,
+                        inst.trauma.burn,
+                        inst.trauma.is_head,
+                    ],
+                    wounds: {
+                        let mut w = inst.trauma.wounds;
+                        if inst.trauma.is_head < 0.5
+                            && let Some(sev) = inst.severed_limb.as_ref()
+                            && let Some(ms) = inst.model_space.get(sev.stump_bone)
+                        {
+                            let p = ms.w_axis.truncate();
+                            w[0] = [p.x, p.y, p.z, -0.18];
+                        }
+                        w
+                    },
                 };
                 let dst_off = slot as usize * PBR_DRAW_STRIDE as usize;
                 self.uniform_bytes[dst_off..dst_off + size_of::<PbrDrawUniform>()]
@@ -2385,6 +2505,30 @@ impl RedeemedPbrGpu {
 
         GlbGpuTemplate { asset, material_groups, primitives }
     }
+}
+
+/// Pure template-first `.glb` override resolver: checks `placed_template` BEFORE `model_name`
+/// and `placed_model`, enabling single-NPC custom boss models (`pr_106_boss`) without affecting
+/// vanilla instances sharing the same carrier model (`c_condrdm`).
+fn match_override_resref<F: Fn(&str) -> bool>(
+    placed_template: &str,
+    model_name: &str,
+    placed_model: &str,
+    has_key: F,
+) -> Option<String> {
+    let t_name = placed_template.trim().to_ascii_lowercase();
+    if !t_name.is_empty() && has_key(&t_name) {
+        return Some(t_name);
+    }
+    let m_name = model_name.trim().to_ascii_lowercase();
+    if !m_name.is_empty() && has_key(&m_name) {
+        return Some(m_name);
+    }
+    let p_name = placed_model.trim().to_ascii_lowercase();
+    if !p_name.is_empty() && has_key(&p_name) {
+        return Some(p_name);
+    }
+    None
 }
 
 /// Resolves an instance's world transform, cleanly supporting body instances, out-of-place cutscenes,
@@ -2727,9 +2871,9 @@ mod tests {
 
     /// Builds a complete valid binary `.glb` in memory containing:
     /// - Tier-3 extended skeleton (`rootdummy -> torso_g -> torsoMid_g -> torsoUpr_g`,
-    /// `Rforearm_g -> RforearmL_g -> Rhand_g`, plus 4-link `mRobe1..4_g`!)
+    ///   `Rforearm_g -> RforearmL_g -> Rhand_g`, plus 4-link `mRobe1..4_g`!)
     /// - Skinned triangle mesh (with `POSITION`, `NORMAL`, `TEXCOORD_0`, `JOINTS_0` u8, `WEIGHTS_0` f32,
-    /// NO `TANGENT` so auto-tangent generation is verified too!)
+    ///   NO `TANGENT` so auto-tangent generation is verified too!)
     /// - 2 embedded 2x2 PNG textures (`baseColorTexture` + `normalTexture`) + PBR material!
     fn build_synthetic_tier3_glb(odyssey_z_up: bool) -> Vec<u8> {
         let mut bin: Vec<u8> = Vec::new();
@@ -3003,7 +3147,7 @@ mod tests {
         }
 
         // 2. Retarget from a stock 2004 KOTOR II model (no torsoMid_g, no RforearmL_g, no 4-link mRobe)
-        // onto the Tier-3 GLB skeleton and verify ExtendedRigSolver + 4-link RobeClothSim + skinning!
+        //    onto the Tier-3 GLB skeleton and verify ExtendedRigSolver + 4-link RobeClothSim + skinning!
         let k2 = build_k2_stock_model();
         let k2_rest_pose = tsl_anim::AnimPose::rest(&k2);
         let k2_rest_world = k2_rest_pose.world(&k2);
@@ -3098,5 +3242,352 @@ mod tests {
         assert_eq!(nm_mips.len(), 3);
         assert!((nm_mips[2].2[0] as i32 - 128).abs() <= 2);
         assert!((nm_mips[2].2[2] as i32 - 255).abs() <= 2, "renormalized normal mip must stay unit length");
+    }
+
+    #[test]
+    fn matched_resref_isolates_template_before_model_name() {
+        // 1. Pure template-first isolation: `[models] pr_106_boss` matches ONLY template `pr_106_boss`,
+        //    never a vanilla `c_condrdm` warehouse worker with template `droid_maint`!
+        let mut keys = HashSet::new();
+        keys.insert("pr_106_boss".to_string());
+
+        assert_eq!(
+            match_override_resref("pr_106_boss", "c_condrdm", "C_CondrdM", |k| keys.contains(k)),
+            Some("pr_106_boss".to_string()),
+            "Superboss #1 template `pr_106_boss` must match its dedicated GLB override"
+        );
+        assert_eq!(
+            match_override_resref("PR_106_BOSS", "c_condrdm", "c_condrdm", |k| keys.contains(k)),
+            Some("pr_106_boss".to_string()),
+            "Template matching must be ASCII case-insensitive"
+        );
+        assert_eq!(
+            match_override_resref("droid_maint", "c_condrdm", "c_condrdm", |k| keys.contains(k)),
+            None,
+            "Vanilla C_CondrdM (`droid_maint`) must NEVER receive the pr_106_boss override!"
+        );
+
+        // Even when a carrier model override also exists, template override wins FIRST!
+        keys.insert("c_condrdm".to_string());
+        assert_eq!(
+            match_override_resref("pr_106_boss", "c_condrdm", "c_condrdm", |k| keys.contains(k)),
+            Some("pr_106_boss".to_string()),
+            "Template override must take priority over carrier model name"
+        );
+        assert_eq!(
+            match_override_resref("droid_maint", "c_condrdm", "c_condrdm", |k| keys.contains(k)),
+            Some("c_condrdm".to_string())
+        );
+
+        // 2. End-to-end RedeemedPbrGpu::matched_resref check on real C_CondrdM scene instances when game dir & GPU exist!
+        let Some(game) = std::env::var_os("TSL_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(crate::steam_install)
+        else {
+            return;
+        };
+        let Ok(mut res) = crate::resources::Resources::new(&game, None, crate::resources::DEFAULT_TEXTURE_PACK) else {
+            return;
+        };
+        if res.model("c_condrdm").is_none() {
+            return;
+        }
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())) else {
+            return;
+        };
+        let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("test_globals"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let mut pbr = RedeemedPbrGpu::new(&device, &queue, &globals_layout, 1);
+        let glb_bytes = build_synthetic_tier3_glb(true);
+        let tmp_path = std::env::temp_dir().join("tsl_render_test_pr_106_boss_iso.glb");
+        fs::write(&tmp_path, &glb_bytes).expect("write temp glb");
+        let mut overrides = HashMap::new();
+        overrides.insert("pr_106_boss".to_string(), tmp_path.clone());
+        pbr.load_overrides(&device, &queue, &overrides);
+        let _ = fs::remove_file(&tmp_path);
+
+        let mut scene = crate::scene::Scene::blank();
+        let make_placed = |template: &str| crate::area::Placed {
+            object: None,
+            kind: crate::area::ObjectKind::Creature,
+            model: "c_condrdm".to_string(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: template.to_string(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let boss_i = scene.add(&mut res, make_placed("pr_106_boss"), None).expect("add boss c_condrdm");
+        let vanilla_i = scene.add(&mut res, make_placed("droid_maint"), None).expect("add vanilla c_condrdm");
+
+        assert_eq!(pbr.matched_resref(&scene, boss_i), Some("pr_106_boss".to_string()));
+        assert_eq!(pbr.matched_resref(&scene, vanilla_i), None);
+        assert!(pbr.handles_instance(&scene, boss_i));
+        assert!(!pbr.handles_instance(&scene, vanilla_i));
+    }
+
+    #[test]
+    fn rotary_drills_counter_rotate_around_local_y_and_surge_with_motion() {
+        // Build a synthetic Furnace Boss GLB hierarchy:
+        // 0: rootdummy -> 1: rforearm_g -> 2: r_drill_spin (local +Y aligned along +X via Rz(-90 deg))
+        //              -> 3: lforearm_g -> 4: l_drill_spin (local +Y aligned along -X via Rz(+90 deg))
+        let r_rest_rot = Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+        let l_rest_rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let nodes = vec![
+            GlbNode {
+                name: "rootdummy".into(),
+                parent: None,
+                children: vec![1, 3],
+                rest_pos: Vec3::ZERO,
+                rest_rot: Quat::IDENTITY,
+                rest_scale: Vec3::ONE,
+                mesh: None,
+                skin: None,
+            },
+            GlbNode {
+                name: "rforearm_g".into(),
+                parent: Some(0),
+                children: vec![2],
+                rest_pos: Vec3::new(0.5, 0.0, 1.3),
+                rest_rot: Quat::IDENTITY,
+                rest_scale: Vec3::ONE,
+                mesh: None,
+                skin: None,
+            },
+            GlbNode {
+                name: "r_drill_spin".into(),
+                parent: Some(1),
+                children: vec![],
+                rest_pos: Vec3::new(0.35, 0.0, 0.0),
+                rest_rot: r_rest_rot,
+                rest_scale: Vec3::ONE,
+                mesh: None,
+                skin: None,
+            },
+            GlbNode {
+                name: "lforearm_g".into(),
+                parent: Some(0),
+                children: vec![4],
+                rest_pos: Vec3::new(-0.5, 0.0, 1.3),
+                rest_rot: Quat::IDENTITY,
+                rest_scale: Vec3::ONE,
+                mesh: None,
+                skin: None,
+            },
+            GlbNode {
+                name: "l_drill_spin".into(),
+                parent: Some(3),
+                children: vec![],
+                rest_pos: Vec3::new(-0.35, 0.0, 0.0),
+                rest_rot: l_rest_rot,
+                rest_scale: Vec3::ONE,
+                mesh: None,
+                skin: None,
+            },
+        ];
+        let walk_order = vec![0, 1, 2, 3, 4];
+        let mut rest_world = vec![Mat4::IDENTITY; 5];
+        let mut rest_world_rot = vec![Quat::IDENTITY; 5];
+        for &i in &walk_order {
+            let m = Mat4::from_scale_rotation_translation(
+                nodes[i].rest_scale,
+                nodes[i].rest_rot,
+                nodes[i].rest_pos,
+            );
+            rest_world[i] = match nodes[i].parent {
+                Some(p) => rest_world[p] * m,
+                None => m,
+            };
+            rest_world_rot[i] = match nodes[i].parent {
+                Some(p) => (rest_world_rot[p] * nodes[i].rest_rot).normalize(),
+                None => nodes[i].rest_rot,
+            };
+        }
+        let skel_model = build_k2_stock_model();
+        let asset = GlbAsset {
+            name: "pr_furnace_boss".into(),
+            odyssey_z_up: true,
+            nodes,
+            walk_order,
+            rest_world,
+            rest_world_rot,
+            skel_model,
+            skins: Vec::new(),
+            images: Vec::new(),
+            materials: Vec::new(),
+            primitives: Vec::new(),
+            max_skin_joints: 0,
+        };
+        let k2 = build_k2_stock_model();
+        let k2_rest_pose = tsl_anim::AnimPose::rest(&k2);
+        let k2_rest_world = k2_rest_pose.world(&k2);
+
+        let mut state = GlbInstanceState::new(&asset, &k2, &k2_rest_world);
+        assert_eq!(state.r_drill_spin_idx, Some(2));
+        assert_eq!(state.l_drill_spin_idx, Some(4));
+
+        // 1. dt == 0.0 keeps drills completely static at rest!
+        state.skin_from_model_space(&asset, &k2_rest_world, Mat4::IDENTITY, 0.0);
+        assert_eq!(state.drill_spin_angle, 0.0);
+        assert!(state.pose_local[2].1.angle_between(r_rest_rot) < 1e-5);
+        assert!(state.pose_local[4].1.angle_between(l_rest_rot) < 1e-5);
+
+        // 2. Step live frames -> right drill spins +angle, left drill counter-rotates -angle strictly
+        //    around local +Y (so the shaft axis in parent space stays dead-true with ZERO wobble!).
+        let dt = 1.0 / 60.0;
+        for _ in 0..10 {
+            state.skin_from_model_space(&asset, &k2_rest_world, Mat4::IDENTITY, dt);
+        }
+        let angle = state.drill_spin_angle;
+        assert!(angle > 1.0, "drill_spin_angle must advance live, got {angle}");
+
+        // Verify local +Y axis of r_drill_spin stays mapped identically to parent +X (zero wobble!)
+        let r_shaft = state.pose_local[2].1 * Vec3::Y;
+        let l_shaft = state.pose_local[4].1 * Vec3::Y;
+        assert!(r_shaft.distance(Vec3::X) < 1e-4, "right drill axis must stay dead-true +X, got {r_shaft:?}");
+        assert!(l_shaft.distance(Vec3::NEG_X) < 1e-4, "left drill axis must stay dead-true -X, got {l_shaft:?}");
+
+        // Verify counter-rotation: right local delta = +angle around +Y, left local delta = -angle around +Y!
+        let r_delta = (r_rest_rot.conjugate() * state.pose_local[2].1).normalize();
+        let l_delta = (l_rest_rot.conjugate() * state.pose_local[4].1).normalize();
+        let expected_r = Quat::from_rotation_y(angle);
+        let expected_l = Quat::from_rotation_y(-angle);
+        assert!(r_delta.angle_between(expected_r) < 1e-4, "right drill must rotate +angle around local +Y");
+        assert!(l_delta.angle_between(expected_l) < 1e-4, "left drill must counter-rotate -angle around local +Y");
+
+        // 3. Fast root movement (11.8 m/s Lightning Ram!) surges drill RPM sharply toward 36 rad/s!
+        let base_speed = state.drill_spin_speed;
+        for step in 1..=25 {
+            let root_w = Mat4::from_translation(Vec3::new(0.0, step as f32 * 11.8 * dt, 0.0));
+            state.skin_from_model_space(&asset, &k2_rest_world, root_w, dt);
+        }
+        assert!(
+            state.drill_spin_speed > base_speed + 12.0 && state.drill_spin_speed <= 36.1,
+            "fast ram motion must surge drill_spin_speed (base={base_speed:.1} -> surged={:.1})",
+            state.drill_spin_speed
+        );
+
+        // 4. Extended stillness (dormant/dead) slows drill RPM down toward ~2.5 rad/s!
+        let final_root = Mat4::from_translation(Vec3::new(0.0, 25.0 * 11.8 * dt, 0.0));
+        for _ in 0..150 {
+            state.skin_from_model_space(&asset, &k2_rest_world, final_root, dt);
+        }
+        assert!(
+            state.drill_spin_speed < 4.0,
+            "stationary/dormant boss must slow drill spin toward ~2.5 rad/s, got {:.2}",
+            state.drill_spin_speed
+        );
+    }
+
+    fn discover_test_pack_dir() -> Option<PathBuf> {
+        if let Some(env_path) = std::env::var_os("REDEMPTION_REDEEMED_PACK") {
+            let p = PathBuf::from(env_path);
+            if p.is_file() {
+                if let Some(parent) = p.parent() {
+                    return Some(parent.to_path_buf());
+                }
+            } else if p.is_dir() {
+                return Some(p);
+            }
+        }
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for base in [
+            std::env::current_dir().ok(),
+            Some(manifest_dir.clone()),
+            manifest_dir.parent().map(Path::to_path_buf),
+            manifest_dir.parent().and_then(Path::parent).map(Path::to_path_buf),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for rel in ["pack", "redeemed_pack", "assets/redeemed_pack"] {
+                let candidate = base.join(rel);
+                if candidate.join("redeemed_anim.toml").is_file() || candidate.join("models").is_dir() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn real_pmbim_hand_grip_wraps_fingers_onto_hilt_in_glb() {
+        let Some(pack_dir) = discover_test_pack_dir() else {
+            return;
+        };
+        let glb_p = pack_dir.join("models").join("pmbim_tier3.glb");
+        if !glb_p.is_file() {
+            return;
+        }
+        let ref_dir = std::env::var_os("REDEMPTION_REF_MODELS_DIR")
+            .map(PathBuf::from)
+            .or_else(|| pack_dir.parent().map(|p| p.join("work").join("anim-v2").join("ref_models")));
+        let Some(ref_dir) = ref_dir else {
+            return;
+        };
+        let mdl_p = ref_dir.join("pmbim.mdl");
+        let mdx_p = ref_dir.join("pmbim.mdx");
+        if !mdl_p.is_file() || !mdx_p.is_file() {
+            return;
+        }
+        let k2 = Model::parse(&fs::read(&mdl_p).unwrap(), &fs::read(&mdx_p).unwrap()).unwrap();
+        let asset = GlbAsset::load(&glb_p).unwrap();
+        let mut pose = crate::anim::Pose::rest(&k2);
+        let k2_rest_world = pose.world(&k2);
+        let solver = tsl_anim::HandGripPoseSolver::from_model(&k2);
+        println!("solver.is_empty = {}", solver.is_empty());
+        solver.apply_hand_local(tsl_anim::HandSide::Right, tsl_anim::HandGripMode::SaberGrip, 1.0, &mut pose.local);
+        solver.apply_hand_local(tsl_anim::HandSide::Left, tsl_anim::HandGripMode::SaberGrip, 1.0, &mut pose.local);
+        let k2_cur_world = pose.world(&k2);
+
+        let mut state = GlbInstanceState::new(&asset, &k2, &k2_rest_world);
+        let rbf_g = asset.nodes.iter().position(|n| n.name.eq_ignore_ascii_case("RbFngrB_g")).unwrap();
+        let rbt_g = asset.nodes.iter().position(|n| n.name.eq_ignore_ascii_case("RbFngrT_g")).unwrap();
+        let rh_g = asset.nodes.iter().position(|n| n.name.eq_ignore_ascii_case("rhand")).unwrap();
+        println!("bone_map[RbFngrB_g]={:?}, bone_map[RbFngrT_g]={:?}", state.bone_map[rbf_g], state.bone_map[rbt_g]);
+
+        // Rest skinning
+        state.skin_from_model_space(&asset, &k2_rest_world, Mat4::IDENTITY, 0.0);
+        let rest_rbt = state.glb_world[rbt_g].w_axis.truncate();
+        let rest_rh = state.glb_world[rh_g].w_axis.truncate();
+        let rest_v: Vec<Vec3> = state.skinned_verts[1].iter().map(|v| Vec3::from(v.position)).collect();
+
+        // Curled skinning
+        state.skin_from_model_space(&asset, &k2_cur_world, Mat4::IDENTITY, 0.0);
+        let cur_rbt = state.glb_world[rbt_g].w_axis.truncate();
+        let cur_v: Vec<Vec3> = state.skinned_verts[1].iter().map(|v| Vec3::from(v.position)).collect();
+        let max_move = rest_v.iter().zip(cur_v.iter()).map(|(a, b)| a.distance(*b)).fold(0.0f32, f32::max);
+        println!("rhand={rest_rh:?} | RbFngrT_g rest={rest_rbt:?} -> cur={cur_rbt:?} | max_hand_vert_move={max_move:.4}m");
+        println!("k2 RbFngrB_g delta_deg={:.2}", (mat4_rotation(&k2_cur_world[k2.find("RbFngrB_g").unwrap()]) * mat4_rotation(&k2_rest_world[k2.find("RbFngrB_g").unwrap()]).conjugate()).angle_between(Quat::IDENTITY).to_degrees());
+        println!("glb RbFngrB_g local_delta_deg={:.2}", (state.pose_local[rbf_g].1 * asset.nodes[rbf_g].rest_rot.conjugate()).angle_between(Quat::IDENTITY).to_degrees());
+        assert!(max_move > 0.03, "fingers must move under SaberGrip, got {max_move:.4}m");
     }
 }

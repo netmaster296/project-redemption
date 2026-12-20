@@ -42,6 +42,10 @@ struct PbrDraw {
     // rgb = warm-ground hemisphere tint, w = skin SSS wrap weight (default 1.0)
     hemi_ground: vec4<f32>,
     lights: array<PbrLight, 6>,
+    // 3D model-bound trauma: x = blood, y = bruise, z = burn, w = is_head
+    trauma: vec4<f32>,
+    // Localized model-space wounds: xyz = local center, w = signed radius (+blood, -saber burn)
+    wounds: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -67,6 +71,7 @@ struct PbrVertexOut {
     @location(2) world_tangent: vec4<f32>,
     @location(3) uv0: vec2<f32>,
     @location(4) fog_distance: f32,
+    @location(5) local_pos: vec3<f32>,
 };
 
 @vertex
@@ -86,6 +91,7 @@ fn vs_pbr(v: PbrVertexIn) -> PbrVertexOut {
     );
     out.uv0 = v.uv0;
     out.fog_distance = length(world.xyz - globals.camera.xyz);
+    out.local_pos = v.position;
     return out;
 }
 
@@ -123,6 +129,27 @@ fn apply_fog(colour: vec3<f32>, distance: f32) -> vec3<f32> {
     return mix(globals.fog_colour.rgb, colour, f);
 }
 
+fn pbr_hash3(p: vec3<f32>) -> f32 {
+    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let d = dot(q, q.yxz + vec3<f32>(33.33));
+    return fract((q.x + q.y) * q.z + d * 0.17);
+}
+
+fn pbr_noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec3<f32>(3.0) - 2.0 * f);
+    let nx00 = mix(pbr_hash3(i + vec3<f32>(0.0, 0.0, 0.0)), pbr_hash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
+    let nx10 = mix(pbr_hash3(i + vec3<f32>(0.0, 1.0, 0.0)), pbr_hash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
+    let nx01 = mix(pbr_hash3(i + vec3<f32>(0.0, 0.0, 1.0)), pbr_hash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
+    let nx11 = mix(pbr_hash3(i + vec3<f32>(0.0, 1.0, 1.0)), pbr_hash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+fn pbr_fbm(p: vec3<f32>) -> f32 {
+    return pbr_noise3(p) * 0.65 + pbr_noise3(p * 2.13 + vec3<f32>(7.1, 3.4, 5.7)) * 0.35;
+}
+
 @fragment
 fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let base_sample = textureSample(base_color_tex, tex_sampler, in.uv0);
@@ -134,15 +161,75 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
         discard;
     }
 
-    let albedo = srgb_to_linear(base_sample.rgb) * srgb_to_linear(draw.base_color.rgb);
+    var albedo = srgb_to_linear(base_sample.rgb) * srgb_to_linear(draw.base_color.rgb);
     let mr_sample = textureSample(metallic_roughness_tex, tex_sampler, in.uv0);
     let occ_sample = textureSample(occlusion_tex, tex_sampler, in.uv0).r;
     let emissive_sample = srgb_to_linear(textureSample(emissive_tex, tex_sampler, in.uv0).rgb);
 
     // Clamp minimum roughness to 0.10 to keep highlights grounded and MSAA-clean.
-    let roughness = clamp(mr_sample.g * draw.pbr_params.y, 0.10, 1.0);
+    var roughness = clamp(mr_sample.g * draw.pbr_params.y, 0.10, 1.0);
     let metallic = clamp(mr_sample.b * draw.pbr_params.x, 0.0, 1.0);
     let ao = mix(1.0, occ_sample, clamp(draw.pbr_params.w, 0.0, 1.0));
+    var wound_ember = vec3<f32>(0.0);
+
+    // 3D model-bound battle trauma (facial bruises, wet arterial blood streaks, robe blood soak & saber burns).
+    let t_blood = draw.trauma.x;
+    let t_bruise = draw.trauma.y;
+    let t_burn = draw.trauma.z;
+    if (t_blood + t_bruise + t_burn > 0.001
+        || abs(draw.wounds[0].w) + abs(draw.wounds[1].w) + abs(draw.wounds[2].w) + abs(draw.wounds[3].w) > 0.001)
+    {
+        let n_c = pbr_fbm(in.local_pos * 10.5);
+        let n_f = pbr_fbm(in.local_pos * 24.0 + vec3<f32>(2.3, 1.7, 4.1));
+        let is_face_region = (draw.trauma.w > 0.5) || (in.local_pos.z > 1.46 && draw.hemi_ground.w > 0.45);
+        if (is_face_region) {
+            let hc = pbr_fbm(in.local_pos * 28.0 + vec3<f32>(1.3, 0.7, 2.1));
+            let hf = pbr_fbm(in.local_pos * 58.0 + vec3<f32>(4.1, 2.9, 1.7));
+            let alb_min = min(albedo.r, min(albedo.g, albedo.b));
+            let alb_max = max(albedo.r, max(albedo.g, albedo.b));
+            let low_sat_bright = smoothstep(0.38, 0.62, alb_min) * (1.0 - smoothstep(0.08, 0.20, alb_max - alb_min));
+            let not_white_hair = 1.0 - low_sat_bright;
+            let attached_front = smoothstep(-0.005, 0.055, in.local_pos.y) * (1.0 - smoothstep(0.065, 0.115, in.local_pos.z));
+            let body_face_front = smoothstep(0.005, 0.065, in.local_pos.y) * (1.0 - smoothstep(1.66, 1.73, in.local_pos.z));
+            let front_face = select(body_face_front, attached_front, draw.trauma.w > 0.5) * not_white_hair;
+            if (t_bruise > 0.01 && front_face > 0.01) {
+                let b_patch = smoothstep(0.42 - t_bruise * 0.22, 0.68, hc * 0.74 + hf * 0.26);
+                let b_mask = clamp(b_patch * t_bruise * 0.76 * front_face, 0.0, 0.72);
+                let plum = albedo * vec3<f32>(0.28, 0.10, 0.22) + vec3<f32>(0.012, 0.003, 0.010);
+                albedo = mix(albedo, plum, b_mask);
+            }
+            if (t_blood > 0.01 && front_face > 0.01) {
+                let streak_n = pbr_fbm(vec3<f32>(in.local_pos.x * 56.0, in.local_pos.y * 48.0, in.local_pos.z * 16.0));
+                let bm = clamp(smoothstep(0.54 - t_blood * 0.24, 0.76, streak_n) * t_blood * 0.76 * front_face, 0.0, 0.74);
+                let blood_lin = mix(albedo * vec3<f32>(0.26, 0.04, 0.04) + vec3<f32>(0.04, 0.002, 0.002), vec3<f32>(0.032, 0.002, 0.002), hf);
+                albedo = mix(albedo, blood_lin, bm);
+                roughness = mix(roughness, 0.24, bm * 0.65);
+            }
+        }
+        for (var k = 0; k < 4; k++) {
+            let w = draw.wounds[k];
+            let r = abs(w.w);
+            if (r <= 0.001) {
+                continue;
+            }
+            let d = length(in.local_pos - w.xyz) + (n_c - 0.5) * r * 0.78;
+            if (w.w > 0.0) {
+                let soak = clamp(smoothstep(r, r * 0.22, d) * 0.58, 0.0, 0.58);
+                let stained = albedo * vec3<f32>(0.28, 0.08, 0.07) + vec3<f32>(0.016, 0.002, 0.002);
+                albedo = mix(albedo, stained, soak);
+                roughness = mix(roughness, 0.30, soak * 0.55);
+            } else {
+                let cm = clamp(smoothstep(r, r * 0.35, d) * 0.90, 0.0, 0.90);
+                let er = smoothstep(r * 0.92, r * 0.56, d) * smoothstep(r * 0.18, r * 0.50, d);
+                albedo = mix(albedo, albedo * vec3<f32>(0.05, 0.035, 0.03), cm);
+                wound_ember += vec3<f32>(0.85, 0.14, 0.012) * er * (0.45 + 0.35 * n_f);
+            }
+        }
+        if (t_burn > 0.01) {
+            let soot = clamp(smoothstep(0.42 - t_burn * 0.20, 0.78, n_c) * t_burn * 0.55, 0.0, 0.60);
+            albedo = mix(albedo, albedo * vec3<f32>(0.12, 0.10, 0.09), soot);
+        }
+    }
 
     // Construct orthonormal TBN and apply tangent-space normal map.
     var n_geom = normalize(in.world_normal);
@@ -169,17 +256,20 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     let v = normalize(globals.camera.xyz - in.world_pos);
     let n_dot_v = max(dot(n, v), 0.001);
 
-    // Matte dielectric restraint: keep weathered Jedi wool & linen fabrics softly matte (never shiny plastic).
-    let fabric_damp = mix(1.0, 0.55, smoothstep(0.55, 0.85, roughness));
-    let dielectric_f0 = vec3<f32>(0.04 * fabric_damp);
+    // KOTOR II cohesive matte realism: zero glossy plastic sheen on wool, linen, leather, or skin!
+    // Dielectric F0 drops cleanly toward matte wool/velvet at high roughness while preserving crisp
+    // brushed-metal reflectance on weathered Beskar armor, gold filigree, buckles, and wet eyes.
+    let matte_cloth = smoothstep(0.42, 0.78, roughness) * (1.0 - metallic);
+    let dielectric_f0 = vec3<f32>(mix(0.032, 0.008, matte_cloth));
     let f0 = mix(dielectric_f0, albedo, metallic);
+    let spec_damp = mix(mix(0.38, 0.04, matte_cloth), 0.78, metallic);
 
-    // Gentle warm subsurface skin wrap active only in the natural skin roughness/dielectric band.
+    // Subtle organic skin wrap only on skin band (softens shadow terminator without waxy shine).
     let skin_band = (1.0 - smoothstep(0.02, 0.12, metallic))
-                  * smoothstep(0.32, 0.42, roughness)
-                  * (1.0 - smoothstep(0.62, 0.78, roughness))
+                  * smoothstep(0.34, 0.44, roughness)
+                  * (1.0 - smoothstep(0.62, 0.76, roughness))
                   * draw.hemi_ground.w;
-    let sss_tint = vec3<f32>(0.95, 0.38, 0.24);
+    let sss_tint = vec3<f32>(0.92, 0.40, 0.26);
 
     let a = roughness * roughness;
     let a2 = max(a * a, 1e-4);
@@ -221,43 +311,48 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 
             let spec = (ndf * geom * fres) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
             let kd = (vec3<f32>(1.0) - fres) * (1.0 - metallic);
-            // Scale by PI so 1.0 KOTOR II area/saber lights match surrounding room exposure cleanly.
-            direct_lo += (kd * albedo + spec * PI * 0.85) * radiance * n_dot_l;
+            direct_lo += (kd * albedo + spec * PI * spec_damp) * radiance * n_dot_l;
         }
 
         // Subtle warm wrap-diffuse skin subsurface scatter across terminator.
         if (skin_band > 0.001) {
-            let wrap = clamp((raw_n_dot_l + 0.30) / 1.30, 0.0, 1.0);
+            let wrap = clamp((raw_n_dot_l + 0.26) / 1.26, 0.0, 1.0);
             let scatter = max(wrap - n_dot_l, 0.0);
-            direct_lo += albedo * sss_tint * radiance * (scatter * 0.28 * skin_band);
+            direct_lo += albedo * sss_tint * radiance * (scatter * 0.22 * skin_band);
         }
     }
 
-    // Grounded KOTOR II hemisphere ambient (+Z up): cool-sky top / warm-ground bounce anchored to room ambient.
+    // Grounded KOTOR II hemisphere ambient (+Z up) calibrated to match vanilla `shader.wgsl` exposure.
     let hemi_t = clamp(n.z * 0.5 + 0.5, 0.0, 1.0);
     let hemi_env = mix(draw.hemi_ground.rgb, draw.hemi_sky.rgb, hemi_t) + extra_ambient;
-    let k_s_env = fresnel_schlick(n_dot_v, f0) * (1.0 - roughness * 0.65);
+    let env_spec_mask = mix(0.06 * (1.0 - matte_cloth) * (1.0 - roughness), 0.65, metallic);
+    let k_s_env = fresnel_schlick(n_dot_v, f0) * env_spec_mask;
     let k_d_env = (vec3<f32>(1.0) - k_s_env) * (1.0 - metallic);
     let ambient_diff = k_d_env * albedo * hemi_env * ao;
 
-    // Restrained metallic/glossy environment reflection from hemisphere gradient (no harsh mirror chrome).
+    // Environment reflection strictly for brushed metals & glossy eye corneas (ZERO plastic sheen on robes/skin!).
     let refl = reflect(-v, n);
     let refl_t = clamp(refl.z * 0.5 + 0.5, 0.0, 1.0);
-    let env_spec_col = mix(draw.hemi_ground.rgb * 0.85, draw.hemi_sky.rgb * 1.15, refl_t);
-    let ambient_spec = k_s_env * env_spec_col * ao * (0.45 + 0.55 * metallic);
+    let env_spec_col = mix(draw.hemi_ground.rgb * 0.85, draw.hemi_sky.rgb * 1.12, refl_t);
+    let ambient_spec = k_s_env * env_spec_col * ao;
 
-    // Subtle, grounded Fresnel edge separation matching room ambience (never loud neon!).
-    let rim_pow = pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 4.2);
-    let rim_col = mix(draw.hemi_sky.rgb, vec3<f32>(0.55, 0.62, 0.72), 0.25);
-    let rim = rim_col * (rim_pow * 0.11 * (1.0 - roughness * 0.55) * ao);
+    // Subtle metallic edge catch only on real metal armor/hardware (ZERO studio rim halo on cloth or skin!).
+    let rim_pow = pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 4.8);
+    let rim = draw.hemi_sky.rgb * (rim_pow * 0.045 * metallic * (1.0 - roughness * 0.5) * ao);
 
-    let emissive = emissive_sample * srgb_to_linear(draw.emissive_alpha.rgb);
+    // HDR blazing emissive boost (~2.4x with subtle 2.8 Hz furnace-heart throb 0.88..1.18) ONLY when
+    // material emits (`emissiveFactor > 0`); non-emissive iron armor (`emissiveTexture == (0,0,0)`) stays untouched!
+    let emissive_base = emissive_sample * srgb_to_linear(draw.emissive_alpha.rgb);
+    let has_emissive = max(draw.emissive_alpha.r, max(draw.emissive_alpha.g, draw.emissive_alpha.b)) > 0.001;
+    let furnace_throb = select(1.0, 1.03 + 0.15 * sin(globals.misc.x * 2.8 * 2.0 * PI), has_emissive);
+    let emissive_scale = select(1.0, 2.4 * furnace_throb, has_emissive);
+    let emissive = emissive_base * emissive_scale + wound_ember;
 
     var linear_col = ambient_diff + ambient_spec + direct_lo + rim + emissive;
 
-    // Gentle shoulder roll-off keeps midtones faithful to vanilla KOTOR II while preventing harsh clipping.
+    // Gentle shoulder roll-off keeps midtones 100% cohesive with vanilla KOTOR II rooms & characters.
     let peak = max(linear_col.r, max(linear_col.g, linear_col.b));
-    linear_col = linear_col / (1.0 + 0.22 * peak);
+    linear_col = linear_col / (1.0 + 0.28 * peak);
 
     var rgb = linear_to_srgb(linear_col);
     rgb = apply_fog(rgb, in.fog_distance);
