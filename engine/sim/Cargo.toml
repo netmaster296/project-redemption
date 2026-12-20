@@ -1,0 +1,37 @@
+[package]
+name = "tsl-sim"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption headless server simulation engine for areas, objects, scripts, and gameplay"
+
+[dependencies]
+tsl-formats = { path = "../formats" }
+tsl-walkmesh = { path = "../walkmesh" }
+tsl-world = { path = "../world" }
+tsl-nwscript = { path = "../nwscript" }
+tsl-resman = { path = "../resman" }
+tsl-dialogue = { path = "../dialogue" }
+tsl-rules = { path = "../rules" }
+tsl-combat = { path = "../combat" }
+tsl-items = { path = "../items" }
+tsl-actions = { path = "../actions" }
+tsl-ai = { path = "../ai" }
+tsl-events = { path = "../events" }
+tsl-module = { path = "../module" }
+tsl-net = { path = "../net" }
+tsl-journal = { path = "../journal" }
+tsl-party = { path = "../party" }
+tsl-encounter = { path = "../encounter" }
+tsl-objects = { path = "../objects" }
+tsl-app = { path = "../app" }
+# Loopback transport for client update frames (used in client_link.rs).
+tsl-session = { path = "../session" }
+
+[dev-dependencies]
+tsl-resman = { path = "../resman" }
+tsl-walkmesh = { path = "../walkmesh", features = ["test-mesh"] }
+
+[lints]
+workspace = true

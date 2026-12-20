@@ -1,0 +1,237 @@
+//! The quest journal's script routines and the dialogue's journal update over tsl-journal
+//! . The party's journal is
+//! `Party::journal`: loaded from the save's PARTYTABLE.res the way loads it
+//! (SetState, the day and the time for each JNL_Entries entry, `load`), changed by the routines
+//! below, and written back into the table's JNL_Entries (`sync`) after each change so the GUI
+//! and the save see it.
+//!
+//! - AddJournalQuestEntry: the state's absolute value; for the player (a player with
+//! a creature), unless overriding is allowed, nothing when the journal's state for the plot is
+//! at least the new one; else the day and time (the world clock), SetState and the entry's
+//! experience; a last experience that isn't 0 goes to the party with the
+//! GUI's notice 2 (`Party::journal_xp`).
+//! - GetJournalQuestExperience: global.jrl's category "XP" field, which TSL's file
+//! doesn't have: 0.
+//!
+//! The player's pending journal updates are `Party::journal_updates`, the
+//! messages the journal sends `Party::journal_sent`. While a save loads the player has no client
+//! object yet (assumed: LoadTableInfo runs before the player joins), so the load tells no one.
+//!
+//! - The module's world journal (AddJournalWorldEntry(Strref), DeleteJournalWorldEntry(Strref)
+//! DeleteJournalWorldAllEntries) is script_journal_party.rs' (tsl-nwscript's journal_routines lift
+//! over tsl-module's CSWSModule journal): DeleteJournalWorldAllEntries' two "cleared" messages still
+//! count in `Party::journal_world_cleared`.
+//!
+//! The party's experience isn't given here: `give_xp` records the amount in `Party::journal_xp`
+//! (the one place the routine and the dialogue's update give it) and party_world.rs gives what
+//! is recorded and not yet given (`Party::journal_xp_given`) to the party through tsl-party's
+//! `give_party_xp(xp, 1)` and the GUI's notice 2: the host after each journal routine
+//! (`give_pending_quest_xp`), the dialogue's update (`give_journal_xp`).
+
+use tsl_formats::ResType;
+use tsl_journal::{Answer, Exo, Host, Journal, Player, Saved, Sent, Updates};
+use tsl_nwscript::vm::Value;
+use tsl_world::c2da::C2da;
+use tsl_world::gff::{File, Reader};
+
+use crate::script::{Answer as HostAnswer, Runner};
+use crate::server::Server;
+
+/// The routines this module answers.
+pub const ROUTINES: &[&str] = &[
+    "AddJournalQuestEntry",
+    "RemoveJournalQuestEntry",
+    "GetJournalEntry",
+    "GetJournalQuestExperience",
+];
+
+/// The world journal's "cleared" messages a DeleteJournalWorldAllEntries sends the player:
+/// and then the handler's own.
+pub const WORLD_CLEARED_MESSAGES: u32 = 2;
+
+/// global.jrl's resource type (CResGFF's 0x808).
+pub const JRL: ResType = ResType(0x808);
+
+/// The journal's view of the simulation: the player's journal state (None: no player), plot.2da
+/// and where the messages go.
+pub struct SimHost<'a> {
+    pub updates: Option<&'a mut Updates>,
+    pub plot: Option<&'a C2da>,
+    pub sent: &'a mut Vec<Sent>,
+}
+
+impl Host for SimHost<'_> {
+    fn player(&mut self) -> Player<'_> {
+        match self.updates.as_deref_mut() {
+            Some(u) => Player::Present(u),
+            None => Player::Absent,
+        }
+    }
+    fn plot_xp(&mut self, row: i32) -> Answer<i32> {
+        Ok(tsl_journal::plot_xp(self.plot, row))
+    }
+    fn send(&mut self, message: Sent) {
+        self.sent.push(message);
+    }
+}
+
+/// global.jrl's and plot.2da's bytes (the module's resources first, as CResGFF and the rules
+/// find them).
+fn data(server: &Server) -> (Option<Vec<u8>>, Option<C2da>) {
+    let jrl = server.resman.read("global", JRL).ok().flatten();
+    let plot = server.resman.read("plot", ResType(2017)).ok().flatten().and_then(|b| C2da::load(&b).ok());
+    (jrl, plot)
+}
+
+/// A script string as the journal's CExoString (Latin-1 bytes).
+fn exo(s: &str) -> Exo {
+    Some(s.chars().map(|c| c as u32 as u8).collect())
+}
+
+/// Runs `f` on the party's journal with the simulation as its host; the table's JNL_Entries
+/// follow. `player`: whether the player has a client object.
+fn with_journal<T>(server: &mut Server, player: bool, f: impl FnOnce(&mut Journal, &mut SimHost<'_>, Option<&dyn Reader>) -> T) -> T {
+    let (jrl, plot) = data(server);
+    let file = jrl.as_deref().and_then(File::new);
+    let out = {
+        let party = &mut server.party;
+        let mut host = SimHost { updates: if player { Some(&mut party.journal_updates) } else { None }, plot: plot.as_ref(), sent: &mut party.journal_sent };
+        f(&mut party.journal, &mut host, file.as_ref().map(|f| f as &dyn Reader))
+    };
+    sync(server);
+    out
+}
+
+/// The table's JNL_Entries from the journal (SaveJournal's fields: plot, state, day, time).
+pub fn sync(server: &mut Server) {
+    let party = &mut server.party;
+    let Some(table) = party.table.as_mut() else { return };
+    table.journal = tsl_journal::saved(&party.journal)
+        .into_iter()
+        .map(|s| tsl_formats::save::party::JournalEntry { plot_id: s.plot.iter().map(|&b| b as char).collect(), state: s.state as i32 as i64, date: s.date as i64, time: s.time as i64 })
+        .collect();
+}
+
+/// entries: the save's journal through SetState, the day and the time, each a
+/// load, with no player to tell.
+pub fn load(server: &mut Server) {
+    let Some(table) = server.party.table.as_ref() else { return };
+    let saved: Vec<Saved> = table
+        .journal
+        .iter()
+        .map(|e| Saved { plot: e.plot_id.chars().map(|c| c as u32 as u8).collect(), state: e.state as u32, date: e.date as u32, time: e.time as u32 })
+        .collect();
+    server.party.journal = Journal::default();
+    // No player state: nothing dereferences it without a player, so this can't be Left.
+    let _ = with_journal(server, false, |j, h, jrl| tsl_journal::load_party_journal(j, h, jrl, &saved));
+}
+
+/// Whether there's a player with a creature (the handlers' walk of the player list). The
+/// server's one player has its creature whenever scripts run (a module's enter scripts run
+/// before tsl-sim has placed the party), so: always.
+fn has_player(_: &Server) -> bool {
+    true
+}
+
+/// AddJournalQuestEntry's and the dialogue's step for the player: unless `override_higher`,
+/// nothing when the journal's state for the plot is at least `state`; else the day and time,
+/// SetState (not a load) and the entry's experience. The experience (0 when skipped).
+pub fn advance(server: &mut Server, plot: &Exo, state: i32, override_higher: bool) -> Answer<i32> {
+    if !override_higher && server.party.journal.state_of(plot) >= state {
+        return Ok(0);
+    }
+    let (day, time) = server.clock.world_time().unwrap_or((0, 0));
+    with_journal(server, true, |j, h, jrl| {
+        tsl_journal::set_date(j, h, plot, day, false)?;
+        tsl_journal::set_time(j, h, plot, time, false)?;
+        tsl_journal::set_state(j, h, jrl, plot, state, false)?;
+        Ok(j.xp_of(plot))
+    })
+}
+
+/// One write of a quest step on the party's journal, for tsl-dialogue's `helpers::journal_update`
+/// : the day, the time or the state (SetState, not
+/// a load).
+pub enum Step {
+    Day(u32),
+    Time(u32),
+    State(i32),
+}
+
+pub fn step(server: &mut Server, plot: &Exo, step: Step) -> Answer<()> {
+    with_journal(server, true, |j, h, jrl| match step {
+        Step::Day(day) => tsl_journal::set_date(j, h, plot, day, false),
+        Step::Time(time) => tsl_journal::set_time(j, h, plot, time, false),
+        Step::State(state) => tsl_journal::set_state(j, h, jrl, plot, state, false),
+    })
+}
+
+/// The party's experience and the GUI's notice for a quest step (
+/// ), when it isn't 0. Recorded only (`Party::journal_xp`); the party's World
+/// gives it (party_world.rs: `give_pending_quest_xp`, `give_journal_xp`).
+pub fn give_xp(server: &mut Server, xp: i32) {
+    if xp != 0 {
+        server.party.journal_xp.push(xp);
+    }
+}
+
+/// One of `ROUTINES`, answered; None for another routine.
+pub fn answer(runner: &mut Runner, routine: &str, args: &[Value]) -> Option<HostAnswer> {
+    if !ROUTINES.contains(&routine) {
+        return None;
+    }
+    Some(arm(runner, routine, args).unwrap_or(HostAnswer::NotModelled("arguments of unexpected types")))
+}
+
+fn string(args: &[Value], i: usize) -> Option<&str> {
+    match args.get(i)? {
+        Value::String(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn int(args: &[Value], i: usize) -> Option<i32> {
+    match args.get(i)? {
+        Value::Int(v) => Some(*v),
+        _ => None,
+    }
+}
+
+fn arm(runner: &mut Runner, routine: &str, args: &[Value]) -> Option<HostAnswer> {
+    let server = &mut runner.server;
+    let plot = exo(string(args, 0)?);
+    Some(match routine {
+        // : the third argument only when the script passes it; the state's abs
+        "AddJournalQuestEntry" => {
+            let state = int(args, 1)?.wrapping_abs();
+            let override_higher = args.len() > 2 && int(args, 2)? != 0;
+            let mut xp = 0;
+            if has_player(server) {
+                match advance(server, &plot, state, override_higher) {
+                    Ok(v) => xp = v,
+                    Err(_) => return Some(HostAnswer::NotModelled("the player's journal state")),
+                }
+            }
+            give_xp(server, xp);
+            HostAnswer::Push(Vec::new())
+        }
+        "RemoveJournalQuestEntry" => {
+            if has_player(server) && with_journal(server, true, |j, h, _| tsl_journal::remove(j, h, &plot)).is_err() {
+                return Some(HostAnswer::NotModelled("the player's journal state"));
+            }
+            HostAnswer::Push(Vec::new())
+        }
+        // : the first player with a creature's journal; 0 without one.
+        "GetJournalEntry" => {
+            let state = if has_player(server) { server.party.journal.state_of(&plot) } else { 0 };
+            HostAnswer::Push(vec![Value::Int(state)])
+        }
+        "GetJournalQuestExperience" => {
+            let (jrl, _) = data(server);
+            let file = jrl.as_deref().and_then(File::new);
+            let tag = plot.unwrap_or_default();
+            HostAnswer::Push(vec![Value::Int(tsl_journal::quest_experience(file.as_ref().map(|f| f as &dyn Reader), &tag))])
+        }
+        _ => return None,
+    })
+}

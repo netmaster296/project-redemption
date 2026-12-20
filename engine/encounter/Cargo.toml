@@ -1,0 +1,13 @@
+[package]
+name = "tsl-encounter"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption area encounter spawning, activation, and update logic over traits"
+
+[dependencies]
+tsl-world = { path = "../world" }
+
+[lints]
+workspace = true

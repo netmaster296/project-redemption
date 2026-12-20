@@ -1,0 +1,271 @@
+//! A standalone renderer for KOTOR II content: area layouts, room models with their
+//! lightmaps, placeables, doors and skinned creatures with their idle animation, shaded the
+//! way the engine's vertex and fragment programs shade them. maps the
+//! original renderer this follows; `redemption` (src/main.rs) is the viewer.
+
+pub mod anim;
+pub mod anim_runtime;
+pub mod redeemed_glb;
+pub mod app_flow;
+pub mod menu_music;
+pub mod appearance;
+pub mod animbase;
+pub mod animbase_objects;
+pub mod animbase_rest;
+pub mod area;
+pub mod aur_camera;
+pub mod aur_camera_draw;
+pub mod aur_math;
+pub mod behaviors;
+pub mod camera;
+pub mod cast_visual;
+pub mod census;
+pub mod client_anim;
+pub mod client_area;
+pub mod combat_fx;
+pub mod control;
+pub mod rk4;
+pub mod creature_motion;
+pub mod creature_equip;
+pub mod creature_events;
+pub mod creature_loop;
+pub mod creature_combat;
+pub mod creature_state;
+pub mod creature_step;
+pub mod creature_ai;
+pub mod creature_model;
+pub mod combat_scene;
+pub mod footstep_fx;
+pub mod material_anim;
+pub mod key_readers;
+pub mod bump;
+pub mod render_states;
+pub mod arb_dispatch;
+pub mod part_draw;
+pub mod fragment_view;
+pub mod minimap;
+pub mod action_lists;
+pub mod target_lists;
+pub mod hud_rules;
+pub mod indicators;
+pub mod tooltip;
+pub mod movie_play;
+pub mod movie_window;
+pub mod focus;
+pub mod hud_names;
+pub mod hud_ctor;
+pub mod hud_input;
+pub mod hud_update;
+pub mod hud_callbacks;
+pub use tsl_gui::action_queue;
+pub mod hud_target_name;
+pub mod hud_entries;
+pub mod target_menu;
+pub mod hud_builders;
+pub mod hud_entry_calls;
+pub mod sight;
+pub mod party_control;
+pub mod control_follow;
+pub mod render_client;
+pub mod client_update;
+pub mod client_appearance;
+pub mod server_peek;
+pub mod client_doors;
+pub mod creature_sound;
+pub mod dangly;
+pub mod camera_anim;
+pub mod camera_dialog_ctl;
+pub mod dialog_camera;
+pub mod dialog_flow;
+pub mod dialog_look;
+pub mod dialog_orient;
+pub mod dialog_panels;
+pub mod dialog_update;
+pub mod ingame_dialog;
+pub mod ingame_gui;
+pub mod ingame_object;
+pub mod journal_screen;
+pub mod ingame_dialog_anim;
+pub mod ingame_dialog_scene;
+pub mod tlk_tokens;
+pub mod diff;
+pub mod dress;
+pub mod effects;
+pub mod fb_effects;
+pub mod feedback;
+pub mod floaty;
+pub mod flares;
+pub mod follow;
+pub mod follow_collision;
+pub mod follow_module;
+pub mod follow_state;
+pub mod gob;
+pub mod gob_lights;
+pub mod gob_material;
+pub mod head_turn;
+pub mod minigame_host;
+pub mod minigame_input;
+pub mod client_object;
+pub mod client_item;
+pub mod client_object_more;
+pub mod client_item_more;
+pub mod flow_chart;
+pub mod flow_screens;
+pub mod skill_entry;
+pub mod abilities_text;
+pub mod lights_check;
+pub mod gobhits;
+pub mod hit_check;
+pub mod input;
+pub mod client_input;
+pub mod event_table;
+pub mod exo_ini;
+pub mod client_dialog_timing;
+pub mod exo_backend;
+pub mod options_save;
+pub mod options_setters;
+pub mod workbench_flow;
+pub mod render_options;
+pub mod soft_shadows;
+pub mod soft_shadows_gpu;
+pub mod fb_setup;
+pub mod fb_init;
+pub mod beam_state;
+pub mod process_input;
+pub mod camera_free;
+pub mod camera_death;
+pub mod camera_navigate;
+pub mod camera_view;
+pub mod glow;
+pub mod gpu;
+pub mod grass;
+pub mod gui_controls;
+pub mod journal_client;
+pub mod motion;
+pub mod motion_scene;
+pub mod overlay;
+pub mod particles;
+pub mod proc_tex;
+pub mod passive_look;
+pub mod pick;
+pub mod player;
+pub mod step_scene;
+pub mod ai_scene;
+pub mod projectile;
+pub mod resources;
+pub mod scene;
+pub mod scene_hits;
+pub mod room_gob;
+pub mod scene_frame;
+pub mod scene_record;
+pub mod scene_rooms;
+pub mod saber;
+pub mod scene_state;
+pub mod projections;
+pub mod shadows;
+pub mod skin;
+pub mod skin_blur;
+pub mod skin_vp;
+pub mod snapshot;
+pub mod gob_geom;
+pub mod model_seams;
+pub mod sound_calls;
+pub mod static_mat;
+pub mod tweak;
+pub mod vfx;
+pub mod vfx_point;
+pub mod vfx_ranges;
+pub mod vfx_dispatch;
+pub mod vfx_object;
+pub mod vfx_projectiles;
+pub mod uv_anim;
+pub mod walk;
+pub mod weather;
+pub mod wind;
+pub mod window;
+pub mod winit_loop;
+
+use std::fs;
+use std::path::PathBuf;
+
+const STEAM_LIBRARIES: &str = r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf";
+const STEAM_APP_MANIFEST: &str = "appmanifest_208580.acf";
+const GAME_FOLDER: &str = "Knights of the Old Republic II";
+
+/// Default read-only GOG install candidate paths (game data files only; never inspects executables).
+const GOG_CANDIDATES: &[&str] = &[
+    r"C:\GOG Games\Star Wars - KotOR2",
+    r"C:\Program Files (x86)\GOG Galaxy\Games\Star Wars - KotOR2",
+    r"C:\Program Files\GOG Galaxy\Games\Star Wars - KotOR2",
+];
+
+/// Returns `true` when `dir` looks like a readable compatible game data installation (checks `chitin.key` only).
+fn has_game_data(dir: &std::path::Path) -> bool {
+    std::fs::File::open(dir.join("chitin.key")).is_ok()
+}
+
+/// Discovers a read-only compatible game data folder in Steam libraries (data files only).
+pub fn steam_install() -> Option<PathBuf> {
+    let libraries = fs::read_to_string(STEAM_LIBRARIES).ok()?;
+    libraries
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("\"path\""))
+        .map(|value| PathBuf::from(value.trim().trim_matches('"').replace(r"\\", r"\")))
+        .find(|library| library.join("steamapps").join(STEAM_APP_MANIFEST).is_file())
+        .map(|library| library.join("steamapps").join("common").join(GAME_FOLDER))
+        .filter(|dir| has_game_data(dir))
+}
+
+/// Discovers a read-only compatible game data folder in default GOG locations (data files only).
+pub fn gog_install() -> Option<PathBuf> {
+    GOG_CANDIDATES.iter().map(PathBuf::from).find(|dir| has_game_data(dir))
+}
+
+/// Discovers a read-only compatible game data folder from `REDEMPTION_GAME_DIR`, `TSL_GAME_DIR`,
+/// Steam libraries, or default GOG install directories (checks data files only).
+pub fn discover_install() -> Option<PathBuf> {
+    for var in ["REDEMPTION_GAME_DIR", "TSL_GAME_DIR"] {
+        if let Some(dir) = std::env::var_os(var)
+            && !dir.is_empty()
+        {
+            return Some(PathBuf::from(dir));
+        }
+    }
+    steam_install().or_else(gog_install)
+}
+pub mod object_anim;
+pub mod placeable_client;
+pub mod door_client;
+pub mod trigger_client;
+pub mod trap_fx;
+pub mod world_objects;
+pub mod gui_areatrans;
+pub mod gui_colours;
+pub mod pazaak_display;
+pub mod pazaak_ctor;
+pub mod pazaak_card;
+/// The save and load screen's small functions, standalone over tsl-net's WorldHost (cli-gui-saveload-sheet-stats).
+pub mod saveload_flow;
+/// the game's load path (the Load button, the autosave load, the staging, the entries' constructors, the quick load)
+/// standalone over tsl-net's WorldHost (cli-anim-saveload-quickload-3).
+pub mod load_flow;
+pub mod gui_maphider;
+pub mod dialog_window;
+pub mod aoe_client;
+pub mod object_base;
+pub mod gamepad;
+pub mod gamepad_text;
+pub mod gamepad_help;
+pub mod gamepad_menu;
+pub mod inventory_list;
+pub mod menu_bar;
+pub mod menu_ctor;
+pub mod messages_ctor;
+pub mod messages_screen;
+pub mod chargen_events;
+pub mod chargen_panels;
+pub mod main_menu_events;
+pub mod message_box;
+pub mod debug_menus;
+#[cfg(test)]
+mod client_input_script;

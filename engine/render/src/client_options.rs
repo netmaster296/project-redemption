@@ -1,0 +1,939 @@
+//! The fields sit at the object's offsets (`+4` and so on in the comments), the bit numbers are
+//! the game's. Where the game's setters also call the renderer or the sound engine (the shadow
+//! grass, frame buffer, anisotropy, v-sync and anti-aliasing setters, the volume setters), only
+//! the stored value is here: the standalone engine applies it from the field.
+
+use std::path::Path;
+
+use tsl_render::options_save::Fields;
+use tsl_render::options_setters::{self as os, Extra, LoadCalls, SetterCalls};
+
+use crate::movie_ini::{atoi, value};
+use crate::options_effects::Fx;
+
+const MOVIES_SHOWN: &str = tsl_render::options_save::MOVIES;
+
+pub const GAME: &str = "Game Options";
+pub const GRAPHICS: &str = "Graphics Options";
+pub const SOUND: &str = "Sound Options";
+pub const KEYMAPPING: &str = "Keymapping";
+pub const REDEMPTION: &str = "Redemption Options";
+
+/// What the machine can do, which the advanced screens ask the renderer and the sound engine
+/// (AurQueryAntiAliasingMode 2/4/6/8, AurCheckFrameBufferModificationsAvailable
+/// maximum anisotropy, soft shadows, return value
+/// version). the game's answers depend on the video and sound hardware; these are the values a
+/// capable machine gives (the standalone engine's renderer has multisampling by wgpu's counts
+/// frame buffer effects and soft shadows, and no return value hardware of its own), a host overrides them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    /// AurQueryAntiAliasingMode(2), (4), (6), (8).
+    pub anti_aliasing: [bool; 4],
+    /// AurCheckFrameBufferModificationsAvailable.
+    pub frame_buffer: bool,
+    pub max_anisotropy: u32,
+    /// : AurSoftShadowsAvailable or AurATISoftShadowsAvailable.
+    pub soft_shadows: bool,
+    /// : the return value version the sound engine supports (0: none).
+    pub eax: u32,
+}
+
+impl Default for Capabilities {
+    fn default() -> Capabilities {
+        let max_anisotropy = tsl_render::render_options::RenderOptions::default().render_opt_step_10() as u32;
+        Capabilities { anti_aliasing: [true, true, false, true], frame_buffer: true, max_anisotropy, soft_shadows: true, eax: 3 }
+    }
+}
+
+impl Capabilities {
+    /// AurQueryAntiAliasingMode(mode) for mode 2, 4, 6 or 8.
+    pub fn anti_aliasing_mode(&self, mode: u32) -> bool {
+        matches!(mode, 2 | 4 | 6 | 8) && self.anti_aliasing[(mode / 2 - 1) as usize]
+    }
+}
+
+/// CClientOptions +8: the gameplay bits.
+pub mod game {
+    pub const AUTO_LEVEL_UP: u32 = 0;
+    pub const MOUSE_LOOK: u32 = 1;
+    pub const AUTOSAVE: u32 = 2;
+    pub const REVERSE_MINIGAME_Y: u32 = 3;
+    pub const REVERSE_INGAME_Y: u32 = 4;
+    pub const COMBAT_MOVEMENT: u32 = 5;
+}
+
+/// CClientOptions : the feedback bits and the autopause bits.
+pub mod feedback {
+    pub const HIDE_UNEQUIPPABLE: u32 = 0;
+    pub const TUTORIAL_POPUPS: u32 = 1;
+    pub const SUBTITLES: u32 = 2;
+    pub const MINI_MAP: u32 = 3;
+    pub const FLOATING_NUMBERS: u32 = 4;
+    pub const STATUS_SUMMARY: u32 = 5;
+    pub const SMALL_FONTS: u32 = 8;
+    pub const HIDE_INGAME_GUI: u32 = 9;
+    pub const TOOLTIPS: u32 = 10;
+    pub const END_OF_COMBAT_ROUND: u32 = 11;
+    pub const ENEMY_SIGHTED: u32 = 12;
+    pub const MINE_SIGHTED: u32 = 13;
+    pub const PARTY_KILLED: u32 = 14;
+    pub const ACTION_MENU: u32 = 15;
+    pub const NEW_TARGET_SELECTED: u32 = 16;
+}
+
+/// The display state the Resolution screen reads and sets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Display {
+    pub width: u32,
+    pub height: u32,
+    pub refresh: u32,
+    pub bits: u32,
+    /// The EnumDisplaySettings index of the mode the window is in (u32::MAX: none known).
+    pub mode: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClientOptions {
+    /// +4: the difficulty.2da row.
+    pub difficulty: u8,
+    /// +8: `game::*` bits.
+    pub game: u32,
+    /// : Enable Mouse Teleporting To Buttons.
+    pub mouse_teleport: u32,
+    /// : `feedback::*` bits.
+    pub feedback: u32,
+    /// : Brightness, 0..100 (the gamma slider).
+    pub brightness: u8,
+    pub gamma_min: f32,
+    pub gamma_max: f32,
+    pub shadows: u32,
+    pub soft_shadows: u32,
+    pub grass: u32,
+    pub frame_buffer: u32,
+    pub anisotropy: u32,
+    /// : set to 1 by the defaults, read by nothing here.
+    pub field_40: u32,
+    /// : Texture Quality.
+    pub texture_quality: u8,
+    /// : set to 1 by the graphics defaults.
+    pub field_45: u8,
+    /// : V-Sync.
+    pub vsync: u32,
+    /// : Anti Aliasing.
+    pub anti_aliasing: u8,
+    pub music: u8,
+    pub voice: u8,
+    pub effects: u8,
+    pub movie: u8,
+    /// : Mouse Sensitivity.
+    pub mouse_sensitivity: u8,
+    /// : Reverse Mouse Buttons.
+    pub reverse_buttons: u32,
+    /// : EnableScreenShot.
+    pub screenshot: u8,
+    pub font_size: u8,
+    /// +0: the object's flag word (bit 1 the hardware cursor).
+    pub flags: u32,
+    pub gui_scale: f32,
+    /// : EnableCheats (LoadOptions).
+    pub cheats: u32,
+    pub camera: [f32; 3],
+    /// The global at (the graphics defaults set it, the Graphics screen's "force speed"
+    /// check box flips it): ForceSpeed.
+    pub force_speed: bool,
+    pub eax: u8,
+    pub force_software: u32,
+    /// The display the Resolution screen changes (the game's globals / a8 / ac /
+    /// b0, not CClientOptions fields): width, height, refresh rate, bits per pixel, and the
+    /// EnumDisplaySettings mode index the window runs in.
+    pub display: Display,
+    /// swkotor2.ini's [Keymapping] lines the Key Mapping screen reads and writes (the key as
+    /// the file spells it, "Action280A", with the code): the CExoInput events' keys.
+    pub keymapping: Vec<(String, u32)>,
+    /// What the machine can do (see `Capabilities`).
+    pub caps: Capabilities,
+    /// The display modes the Resolution screen lists, with the desktop's size, when the host
+    /// gives them (None: EnumDisplaySettingsA's, display.rs).
+    pub modes: Option<(Vec<crate::display::Mode>, (u32, u32))>,
+    /// What holds: the defaults for Shadows, Soft Shadows and
+    /// Anti Aliasing depend on it. True here (the renderer the standalone engine has).
+    pub capable: bool,
+    /// : Use Steam Cloud (CClientExoApp::StartServices reads it, the save screens
+    /// toggle it, SaveOptions writes it first).
+    pub use_steam_cloud: u8,
+    /// : CurSithLord, GameCompleted, PCGender, AppearanceType, BodyVariation
+    /// TextureVariation (the last character's, for the main menu).
+    pub cur_sith_lord: u8,
+    pub game_completed: u8,
+    pub pc_gender: u8,
+    pub appearance_type: u16,
+    pub body_variation: u8,
+    pub texture_variation: u8,
+    pub movies_shown: [u8; 11],
+    /// [Graphics Options]' "Disable Vertex Buffer Objects" and "Disable Write-Only VBO" keys.
+    pub vbo: VboKeys,
+    /// [Redemption Options] WaitOnLoadScreen: pause on loading screens until the player presses
+    /// A / Space / Enter / Click so artwork and hints are readable before cutscenes start (on by default).
+    pub wait_on_load_screen: bool,
+}
+
+/// Graphics VBO INI keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VboKeys {
+    pub disable: [Option<i32>; 2],
+    pub write_only: Option<i32>,
+}
+
+impl Default for ClientOptions {
+    /// CClientOptions::SetDefaultOptions over a zeroed object.
+    fn default() -> ClientOptions {
+        let mut o = ClientOptions {
+            difficulty: 0,
+            game: 0,
+            mouse_teleport: 0,
+            feedback: 0,
+            brightness: 0,
+            gamma_min: 0.0,
+            gamma_max: 0.0,
+            shadows: 0,
+            soft_shadows: 0,
+            grass: 0,
+            frame_buffer: 0,
+            anisotropy: 0,
+            field_40: 0,
+            texture_quality: 0,
+            field_45: 0,
+            vsync: 0,
+            anti_aliasing: 0,
+            music: 0,
+            voice: 0,
+            effects: 0,
+            movie: 0,
+            mouse_sensitivity: 0,
+            reverse_buttons: 0,
+            screenshot: 0,
+            font_size: 0,
+            flags: 0,
+            gui_scale: 1.0,
+            cheats: 0,
+            camera: [0.0; 3],
+            force_speed: false,
+            eax: 0,
+            force_software: 0,
+            display: Display { width: 1280, height: 720, refresh: 60, bits: 32, mode: u32::MAX },
+            keymapping: Vec::new(),
+            caps: Capabilities::default(),
+            modes: None,
+            capable: true,
+            use_steam_cloud: 0,
+            cur_sith_lord: 0,
+            game_completed: 0,
+            pc_gender: 0,
+            appearance_type: 0,
+            body_variation: 0,
+            texture_variation: 0,
+            movies_shown: [0; 11],
+            vbo: Default::default(),
+            wait_on_load_screen: true,
+        };
+        o.set_defaults();
+        o.default_advanced_sound();
+        o
+    }
+}
+
+fn set_bit(word: &mut u32, bit: u32, on: bool) {
+    *word = (*word & !(1 << bit)) | (u32::from(on) << bit);
+}
+
+impl ClientOptions {
+    pub fn bit(word: u32, bit: u32) -> bool {
+        word >> bit & 1 != 0
+    }
+
+    pub fn game_bit(&self, bit: u32) -> bool {
+        Self::bit(self.game, bit)
+    }
+
+    pub fn feedback_bit(&self, bit: u32) -> bool {
+        Self::bit(self.feedback, bit)
+    }
+
+    pub fn set_game_bit(&mut self, bit: u32, on: bool) {
+        set_bit(&mut self.game, bit, on);
+    }
+
+    pub fn set_feedback_bit(&mut self, bit: u32, on: bool) {
+        set_bit(&mut self.feedback, bit, on);
+    }
+
+    /// SetDefaultOptions: every section's defaults, in its order.
+    pub fn set_defaults(&mut self) {
+        self.set_defaults_with(&mut Fx::bare());
+    }
+
+    /// The same with the calls the defaults make out of the object into `fx`
+    /// also the words and [Movies Shown] zeroed.
+    pub fn set_defaults_with(&mut self, fx: &mut dyn SetterCalls) {
+        self.default_gameplay();
+        self.default_feedback_with(fx);
+        self.default_autopause();
+        self.default_graphics();
+        self.default_advanced_graphics();
+        self.default_sound();
+        self.default_mouse();
+        os::clear_screenshot(&mut self.screenshot);
+        self.default_camera();
+        self.movies_shown = [0; 11];
+        self.cheats = 0;
+    }
+
+    /// (the Gameplay screen's Default button): Difficulty 1, Auto Level Up off
+    /// Mouse Look off, AutoSave on, the Y axes normal, Combat Movement on.
+    pub fn default_gameplay(&mut self) {
+        self.difficulty = 1;
+        self.game = 0x24;
+    }
+
+    /// (the Feedback screen's Default): bits 1-5, 7 and 10 on, 0, 6, 9 off, the
+    /// small fonts off (font size 2). The autopause bits are not touched.
+    #[allow(dead_code)] // the unit tests' short form
+    pub fn default_feedback(&mut self) {
+        self.default_feedback_with(&mut Fx::bare());
+    }
+
+    pub fn default_feedback_with(&mut self, fx: &mut dyn SetterCalls) {
+        let keep = self.feedback & !0x7ff;
+        let mut f = 0u32;
+        for bit in [1, 2, 3, 4, 5, 7, 10] {
+            f |= 1 << bit;
+        }
+        self.feedback = f | keep;
+        self.set_small_fonts_with(self.feedback >> feedback::SMALL_FONTS & 1, fx);
+        self.wait_on_load_screen = true;
+    }
+
+    /// (the Autopause screen's Default): Enemy Sighted, Party Killed and New Target
+    /// Selected on; End Of Combat Round, Mine Sighted and Action Menu off.
+    pub fn default_autopause(&mut self) {
+        for (bit, on) in [(11, false), (12, true), (13, false), (14, true), (15, false), (16, true)] {
+            set_bit(&mut self.feedback, bit, on);
+        }
+    }
+
+    /// (the Graphics screen's Default): (Brightness 57, the gamma
+    /// bounds 0.0575 and 2.0), Shadows on when the renderer is capable, Grass on, 1, ForceSpeed on.
+    pub fn default_graphics(&mut self) {
+        self.brightness = 0x39;
+        self.gamma_min = f32::from_bits(0x3e6b_851f);
+        self.gamma_max = 2.0;
+        self.shadows = u32::from(self.capable);
+        self.grass = 1;
+        self.field_45 = 1;
+        self.force_speed = true;
+    }
+
+    /// : Frame Buffer 1, Anisotropy 4, 1, Texture Quality 2, V-Sync 1; with a
+    /// capable renderer Anti Aliasing 4 and Soft Shadows 1, else 0 and 0.
+    pub fn default_advanced_graphics(&mut self) {
+        self.frame_buffer = 1;
+        self.anisotropy = 4;
+        self.field_40 = 1;
+        self.texture_quality = 2;
+        self.vsync = 1;
+        if self.capable {
+            self.anti_aliasing = 4;
+            self.soft_shadows = 1;
+        } else {
+            self.anti_aliasing = 0;
+            self.soft_shadows = 0;
+        }
+    }
+
+    /// (the Sound screen's Default): the four volumes 0x55.
+    pub fn default_sound(&mut self) {
+        self.music = 0x55;
+        self.voice = 0x55;
+        self.effects = 0x55;
+        self.movie = 0x55;
+    }
+
+    /// (the Advanced Sound screen's Default): return value at the sound engine's level (3 at
+    /// most), Force Software off. SetDefaultOptions does not call it.
+    pub fn default_advanced_sound(&mut self) {
+        self.eax = self.caps.eax.min(3) as u8;
+        self.force_software = 0;
+    }
+
+    /// (the Mouse screen's Default): Reverse Mouse Buttons off, sensitivity 0x2c.
+    pub fn default_mouse(&mut self) {
+        self.reverse_buttons = 0;
+        self.mouse_sensitivity = 0x2c;
+    }
+
+    /// : the camera's keyboard numbers, 200, 500 and 2000.
+    pub fn default_camera(&mut self) {
+        for (i, v) in [0x4348_0000u32, 0x43fa_0000, 0x44fa_0000].into_iter().enumerate() {
+            self.set_camera_number(i, f32::from_bits(v));
+        }
+    }
+
+    /// What the object keeps outside its block (options_setters.rs `Extra`):, the camera
+    /// overrides (statically -1.0) and ForceSpeed.
+    pub fn extra(&self) -> Extra {
+        Extra { f0c: self.gui_scale, cheats: self.cheats, overrides: [-1.0; 3], force_speed: u8::from(self.force_speed) }
+    }
+
+    /// The setters' results back into the object.
+    fn take(&mut self, f: &Fields, x: &Extra) {
+        self.flags = f.flags;
+        self.difficulty = f.difficulty;
+        self.game = f.game;
+        self.mouse_teleport = f.mouse_teleport;
+        self.cur_sith_lord = f.cur_sith_lord;
+        self.game_completed = f.game_completed;
+        self.pc_gender = f.pc_gender;
+        self.appearance_type = f.appearance_type;
+        self.body_variation = f.body_variation;
+        self.texture_variation = f.texture_variation;
+        self.feedback = f.feedback;
+        self.brightness = f.brightness;
+        self.shadows = f.shadows;
+        self.soft_shadows = f.soft_shadows;
+        self.grass = f.grass;
+        self.frame_buffer = f.frame_buffer;
+        self.anisotropy = f.anisotropy;
+        self.texture_quality = f.texture_quality;
+        self.vsync = f.vsync;
+        self.anti_aliasing = f.anti_aliasing;
+        (self.music, self.voice, self.effects, self.movie) = (f.music, f.voice, f.effects, f.movie);
+        self.mouse_sensitivity = f.mouse_sensitivity;
+        self.reverse_buttons = f.reverse_buttons;
+        self.screenshot = f.screenshot;
+        self.movies_shown = f.movies_shown;
+        self.font_size = f.font_size;
+        self.camera = f.camera;
+        self.gui_scale = x.f0c;
+        self.cheats = x.cheats;
+        self.force_speed = x.force_speed != 0;
+    }
+
+    fn through<R>(&mut self, f: impl FnOnce(&mut Fields, &mut Extra) -> R) -> R {
+        let (mut fields, mut extra) = (self.fields(), self.extra());
+        let r = f(&mut fields, &mut extra);
+        self.take(&fields, &extra);
+        r
+    }
+
+    pub fn set_shadows(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_shadows(o, fx, v));
+    }
+    pub fn set_soft_shadows(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_soft_shadows(o, fx, v));
+    }
+    pub fn set_grass(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_grass(o, fx, v));
+    }
+    pub fn set_anti_aliasing(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_anti_aliasing(o, fx, v));
+    }
+    pub fn set_texture_quality(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_texture_quality(o, fx, v));
+    }
+    pub fn set_frame_buffer(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_frame_buffer(o, fx, v));
+    }
+    pub fn set_anisotropy(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_anisotropy(o, fx, v));
+    }
+    pub fn set_vsync(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_vsync(o, fx, v));
+    }
+    pub fn set_small_fonts_with(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_small_fonts(o, fx, v));
+    }
+    #[allow(dead_code)] // the unit tests' short form
+    pub fn set_small_fonts(&mut self, on: bool) {
+        self.set_small_fonts_with(u32::from(on), &mut Fx::bare());
+    }
+    #[allow(dead_code)]
+    pub fn set_gui_scale(&mut self, v: f32, fx: &mut dyn SetterCalls) {
+        self.through(|_, x| os::set_gui_scale(x, fx, v));
+    }
+    /// CClientOptions::SetEnableHardwareMouseCursor.
+    pub fn set_hardware_cursor(&mut self, v: u32, fx: &mut dyn SetterCalls) {
+        self.through(|o, _| os::set_hardware_cursor(o, fx, v));
+    }
+    pub fn set_camera_number(&mut self, which: usize, v: f32) {
+        self.through(|o, x| os::set_camera_number(o, x, which, v));
+    }
+    pub fn camera_number(&self, which: usize) -> f32 {
+        os::camera_number(&self.fields(), &self.extra(), which)
+    }
+    /// (Auto Level Up NPCs, options_save.rs): the bit, and with a server the party's catch-up.
+    pub fn set_auto_level_up(&mut self, on: u32, fx: &mut Fx) {
+        self.through(|o, _| tsl_render::options_save::set_auto_level_up(o, fx, on));
+    }
+    /// CB_LEVELUP's handler (options_save::cb_levelup), with the event's down flag.
+    pub fn cb_levelup(&mut self, down: u32, fx: &mut Fx) {
+        self.through(|o, _| tsl_render::options_save::cb_levelup(o, fx, down));
+    }
+    /// CClientExoAppInternal::InitializeClientOptions: the hardware cursor from
+    /// [Graphics Options] EnableHardwareMouse (missing: on). The ini keys it writes back are returned.
+    pub fn initialize(&mut self, text: &str, fx: &mut Fx) -> Vec<(String, String, String)> {
+        struct Init<'a> {
+            text: &'a str,
+            o: &'a mut ClientOptions,
+            fx: &'a mut Fx,
+            written: Vec<(String, String, String)>,
+        }
+        impl tsl_render::options_save::InitCalls for Init<'_> {
+            fn read(&mut self, section: &str, key: &str) -> Option<Vec<u8>> {
+                tsl_render::event_table::IniText::value(self.text, section, key).map(String::into_bytes)
+            }
+            fn write(&mut self, section: &str, key: &str, value: &[u8]) {
+                self.written.push((section.into(), key.into(), String::from_utf8_lossy(value).into_owned()));
+            }
+            fn set_hardware_cursor(&mut self, on: u32) {
+                self.o.set_hardware_cursor(on, self.fx);
+            }
+        }
+        let mut init = Init { text, o: self, fx, written: Vec::new() };
+        tsl_render::options_save::initialize_client_options(&mut init);
+        init.written
+    }
+    pub fn sound_volumes(&self, fx: &mut dyn SetterCalls) {
+        os::sound_volumes(&self.fields(), fx);
+    }
+
+    #[allow(dead_code)] // pinned by the tests; the viewer draws with `slider_gamma`
+    /// CClientOptions::GetGammaSetting: max - min(Brightness + 15, 100) / 100 * (max - min), in double
+    /// (options_setters.rs).
+    pub fn gamma_setting(&self) -> f32 {
+        os::gamma_setting(self.brightness, self.gamma_min, self.gamma_max)
+    }
+
+    #[allow(dead_code)] // pinned by the tests; mouse look has its own scale (follow.rs)
+    /// CClientOptions::GetMouseSenSetting: sensitivity / 100 * 45 + 10 degrees, in double (options_setters.rs).
+    pub fn mouse_sen_setting(&self) -> f32 {
+        os::mouse_sen_setting(self.mouse_sensitivity)
+    }
+
+    /// The Graphics screen's gamma slider's setting for a slider value:
+    /// 2.0 - min(v + 15, 100) / max * 1.77.
+    pub fn slider_gamma(cur: i32, max: i32) -> f32 {
+        let v = (cur + 15).min(100);
+        (2.0 - f64::from(v as f32 / max as f32) * 1.77) as f32
+    }
+
+    /// CClientOptions::LoadOptions over an ini text, the calls out of the object dropped (the
+    /// engine isn't up): `load_with`.
+    pub fn from_ini(text: &str) -> ClientOptions {
+        ClientOptions::load_with(text, false, &mut Fx::bare())
+    }
+
+    pub fn load_with(text: &str, first_time: bool, fx: &mut Fx) -> ClientOptions {
+        let mut o = ClientOptions::default();
+        o.set_defaults_with(fx);
+        let mut calls = Loaded { text, calls: Vec::new() };
+        let (mut fields, mut extra) = (o.fields(), o.extra());
+        os::load_options(&mut fields, &mut extra, &mut calls, first_time);
+        o.take(&fields, &extra);
+        // The setters LoadOptions called, in its order, on the values it had read by then (they touch
+        // other bits and fields than its own reads do).
+        for call in calls.calls {
+            match call {
+                Call::AutoLevelUp(v) => o.set_auto_level_up(v, fx),
+                Call::SmallFonts(v) => o.set_small_fonts_with(v, fx),
+                Call::Shadows(v) => o.set_shadows(v, fx),
+                Call::AllowSoftShadows => {}
+                Call::SoftShadows(v) => o.set_soft_shadows(v, fx),
+                Call::Grass(v) => o.set_grass(v, fx),
+                Call::TextureQuality(v) => o.set_texture_quality(v, fx),
+                Call::AntiAliasing(v) => o.set_anti_aliasing(v, fx),
+                Call::FrameBuffer(v) => o.set_frame_buffer(v, fx),
+                Call::Anisotropy(v) => o.set_anisotropy(v, fx),
+                Call::VSync(v) => o.set_vsync(v, fx),
+                Call::Volumes => o.sound_volumes(fx),
+                Call::Camera(i, v) => o.set_camera_number(i, v),
+            }
+        }
+        let get = |section: &str, key: &str| value(text, section, key).map(atoi);
+        // The sound set-up's keys (Advanced Sound), not LoadOptions'.
+        if let Some(v) = get(SOUND, "EAX") {
+            o.eax = v as u8;
+        }
+        if let Some(v) = get(SOUND, "Force Software") {
+            o.force_software = v as u32;
+        }
+        if let Some(v) = get(GRAPHICS, "Width") {
+            o.display.width = v as u32;
+        }
+        if let Some(v) = get(GRAPHICS, "Height") {
+            o.display.height = v as u32;
+        }
+        if let Some(v) = get(GRAPHICS, "RefreshRate") {
+            o.display.refresh = v as u32;
+        }
+        o.keymapping = keymapping_of(text);
+        if let Some(v) = get(GAME, "Use Steam Cloud") {
+            o.use_steam_cloud = v as u8;
+        }
+        // The Graphics screen's back key reads these two (twice the first) through CExoIni and `atol`: an empty text is 0.
+        let vbo = |key: &str| value(text, GRAPHICS, key).map(|t| if t.is_empty() { 0 } else { atoi(t) });
+        let disable = vbo("Disable Vertex Buffer Objects");
+        o.vbo = VboKeys { disable: [disable, disable], write_only: vbo("Disable Write-Only VBO") };
+        if let Some(v) = get(REDEMPTION, "WaitOnLoadScreen").or_else(|| get(GAME, "WaitOnLoadScreen")) {
+            o.wait_on_load_screen = v != 0;
+        }
+        o
+    }
+
+    /// The fields SaveOptions reads (options_save.rs `Fields`).
+    pub fn fields(&self) -> Fields {
+        Fields {
+            flags: self.flags,
+            difficulty: self.difficulty,
+            game: self.game,
+            mouse_teleport: self.mouse_teleport,
+            cur_sith_lord: self.cur_sith_lord,
+            game_completed: self.game_completed,
+            pc_gender: self.pc_gender,
+            appearance_type: self.appearance_type,
+            body_variation: self.body_variation,
+            texture_variation: self.texture_variation,
+            feedback: self.feedback,
+            brightness: self.brightness,
+            shadows: self.shadows,
+            soft_shadows: self.soft_shadows,
+            grass: self.grass,
+            frame_buffer: self.frame_buffer,
+            anisotropy: self.anisotropy,
+            texture_quality: self.texture_quality,
+            vsync: self.vsync,
+            anti_aliasing: self.anti_aliasing,
+            music: self.music,
+            voice: self.voice,
+            effects: self.effects,
+            movie: self.movie,
+            mouse_sensitivity: self.mouse_sensitivity,
+            reverse_buttons: self.reverse_buttons,
+            screenshot: self.screenshot,
+            movies_shown: self.movies_shown,
+            font_size: self.font_size,
+            camera: self.camera,
+            ..Default::default()
+        }
+    }
+
+    /// An ini file, read only (the defaults when it can't be read).
+    pub fn load(ini: &Path) -> ClientOptions {
+        std::fs::read_to_string(ini).map(|t| ClientOptions::from_ini(&t)).unwrap_or_default()
+    }
+
+    /// What SaveOptions writes of these values, in its order: (section, key, text)
+    /// (options_save.rs; no server: the last character's keys are the object's own).
+    pub fn entries(&self) -> Vec<(&'static str, String, String)> {
+        self.entries_with(None)
+    }
+
+    /// The same with the server's side (GBL_MAIN_SITH_LORD and the player character).
+    pub fn entries_with(&self, server: Option<tsl_render::options_save::Server>) -> Vec<(&'static str, String, String)> {
+        let context = tsl_render::options_save::Context { use_steam_cloud: self.use_steam_cloud, force_speed: u8::from(self.force_speed), server };
+        tsl_render::options_save::save_options(&self.fields(), &context)
+    }
+
+    pub fn written(&self, text: &str) -> String {
+        // One object for the whole save: its list is read once and kept.
+        use tsl_render::exo_ini::{ExoIni, IniFiles, MemFiles};
+        const FILE: &str = "swkotor2.ini";
+        let mut files = MemFiles::default();
+        files.files.insert(FILE.into(), text.as_bytes().to_vec());
+        let mut ini = ExoIni::default();
+        for (section, key, v) in self.entries() {
+            ini.write_entry(&mut files, FILE, section, &key, &v);
+        }
+        ini.write_entry(&mut files, FILE, REDEMPTION, "WaitOnLoadScreen", if self.wait_on_load_screen { "1" } else { "0" });
+        String::from_utf8_lossy(&files.read(FILE).unwrap_or_default()).into_owned()
+    }
+
+    /// The same into the file `ini` (created when it doesn't exist, as WriteIniEntry's fopen "w").
+    pub fn save(&self, ini: &Path) -> std::io::Result<()> {
+        let text = std::fs::read_to_string(ini).unwrap_or_default();
+        // the engine holds [Movies Shown] in this object; the viewer's movie
+        // player writes the file itself (movie_ini.rs), so its bytes are taken from the file.
+        let mut o = self.clone();
+        for (i, b) in o.movies_shown.iter_mut().enumerate() {
+            if let Some(v) = value(&text, MOVIES_SHOWN, &format!("Movie{i:2}")) {
+                *b = atoi(v) as u8;
+            }
+        }
+        std::fs::write(ini, o.written(&text))
+    }
+}
+
+/// The setters LoadOptions called, in its order (replayed on the object after its own reads).
+enum Call {
+    AutoLevelUp(u32),
+    SmallFonts(u32),
+    Shadows(u32),
+    AllowSoftShadows,
+    SoftShadows(u32),
+    Grass(u32),
+    TextureQuality(u32),
+    AntiAliasing(u32),
+    FrameBuffer(u32),
+    Anisotropy(u32),
+    VSync(u32),
+    Volumes,
+    Camera(usize, f32),
+}
+
+struct Loaded<'a> {
+    text: &'a str,
+    calls: Vec<Call>,
+}
+
+impl LoadCalls for Loaded<'_> {
+    fn read(&mut self, section: &str, key: &str) -> Option<Vec<u8>> {
+        tsl_render::event_table::IniText::value(self.text, section, key).map(String::into_bytes)
+    }
+    fn set_defaults(&mut self) {}
+    fn set_auto_level_up(&mut self, v: u32) {
+        self.calls.push(Call::AutoLevelUp(v));
+    }
+    fn small_fonts(&mut self, v: u32) {
+        self.calls.push(Call::SmallFonts(v));
+    }
+    fn shadows(&mut self, v: u32) {
+        self.calls.push(Call::Shadows(v));
+    }
+    fn allow_soft_shadows(&mut self) {
+        self.calls.push(Call::AllowSoftShadows);
+    }
+    fn soft_shadows(&mut self, v: u32) {
+        self.calls.push(Call::SoftShadows(v));
+    }
+    fn grass(&mut self, v: u32) {
+        self.calls.push(Call::Grass(v));
+    }
+    fn texture_quality(&mut self, v: u32) {
+        self.calls.push(Call::TextureQuality(v));
+    }
+    fn anti_aliasing(&mut self, v: u32) {
+        self.calls.push(Call::AntiAliasing(v));
+    }
+    fn frame_buffer(&mut self, v: u32) {
+        self.calls.push(Call::FrameBuffer(v));
+    }
+    fn anisotropy(&mut self, v: u32) {
+        self.calls.push(Call::Anisotropy(v));
+    }
+    fn vsync(&mut self, v: u32) {
+        self.calls.push(Call::VSync(v));
+    }
+    fn sound_volumes(&mut self) {
+        self.calls.push(Call::Volumes);
+    }
+    fn camera_number(&mut self, which: usize, v: f32) {
+        self.calls.push(Call::Camera(which, v));
+    }
+}
+
+/// The [Keymapping] lines of an ini: the key as spelled and its code.
+pub fn keymapping_of(text: &str) -> Vec<(String, u32)> {
+    let mut section = false;
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.eq_ignore_ascii_case(KEYMAPPING);
+        } else if section && let Some((k, v)) = line.split_once('=') {
+            out.push((k.trim().to_string(), atoi(v).max(0) as u32));
+        }
+    }
+    out
+}
+
+/// CExoIniInternal::WriteIniEntry for one key on ini text (exo_ini.rs holds the port:
+/// the file read as nodes, a key that exists replaced in place, a new key at its section's head, a
+/// new section at the end after a blank line; the file written back in text mode, CR LF).
+pub fn write_entry(text: &str, section: &str, key: &str, value: &str) -> String {
+    tsl_render::exo_ini::write_text(text, section, key, value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_match_expected() {
+        let o = ClientOptions::default();
+        assert_eq!(o.difficulty, 1);
+        // Bit 2 (AutoSave) and bit 5 (Combat Movement): 0x4 | 0x20.
+        assert_eq!(o.game, 0x24);
+        assert_eq!(o.feedback, 0x4be | 0x15000);
+        assert_eq!((o.brightness, o.gamma_min.to_bits(), o.gamma_max), (0x39, 0x3e6b_851f, 2.0));
+        assert_eq!((o.shadows, o.grass, o.soft_shadows, o.anti_aliasing), (1, 1, 1, 4));
+        assert_eq!((o.frame_buffer, o.anisotropy, o.texture_quality, o.vsync), (1, 4, 2, 1));
+        assert_eq!((o.music, o.voice, o.effects, o.movie), (0x55, 0x55, 0x55, 0x55));
+        assert_eq!((o.mouse_sensitivity, o.reverse_buttons, o.font_size), (0x2c, 0, 2));
+        assert_eq!(o.camera, [200.0, 500.0, 2000.0]);
+        assert!(o.force_speed);
+        // With returning 0: no shadows, no soft shadows, no anti-aliasing.
+        let mut weak = ClientOptions { capable: false, ..ClientOptions::default() };
+        weak.set_defaults();
+        assert_eq!((weak.shadows, weak.soft_shadows, weak.anti_aliasing), (0, 0, 0));
+    }
+
+    #[test]
+    fn each_screens_default_touches_only_its_fields() {
+        let mut o = ClientOptions { feedback: 0xffff_ffff, ..ClientOptions::default() };
+        o.default_autopause();
+        // changes bits 11-16 only.
+        assert_eq!(o.feedback, 0xffff_ffff & !((1 << 11) | (1 << 13) | (1 << 15)));
+        o.default_feedback();
+        // sets the bits it names, clears the others below bit 11 and leaves bits 11 and up.
+        assert_eq!(o.feedback & 0x7ff, 0x4be);
+        assert_eq!(o.feedback >> 11, 0xffff_ffff_u32 >> 11 & !((1 << 0) | (1 << 2) | (1 << 4)));
+        let mut g = ClientOptions { game: 0xff, difficulty: 0, ..ClientOptions::default() };
+        g.default_gameplay();
+        assert_eq!((g.difficulty, g.game), (1, 0x24));
+    }
+
+    #[test]
+    fn the_ini_is_read_as_load_options_does() {
+        let text = "[Game Options]\nDifficulty Level=2\nAuto Level Up NPCs=1\nMouse Look=1\nAutoSave=0\nCombat Movement=0\nMouse Sensitivity=70\nSubtitles=0\nUse Small Fonts=1\nHide InGame GUI=1\nEnable Tooltips=0\nKeyboard Camera DPS=123.5\n[Autopause Options]\nEnd Of Combat Round=1\nEnemy Sighted=0\n[Graphics Options]\nBrightness=40\nShadows=0\nGrass=0\nTexture Quality=1\nForceSpeed=0\nV-Sync=0\n[Sound Options]\nMusic Volume=30\nMovie Volume=7\n";
+        let o = ClientOptions::from_ini(text);
+        assert_eq!(o.difficulty, 2);
+        assert!(o.game_bit(game::AUTO_LEVEL_UP) && o.game_bit(game::MOUSE_LOOK));
+        assert!(!o.game_bit(game::AUTOSAVE) && !o.game_bit(game::COMBAT_MOVEMENT));
+        assert_eq!(o.mouse_sensitivity, 70);
+        assert!(!o.feedback_bit(feedback::SUBTITLES) && o.feedback_bit(feedback::SMALL_FONTS) && o.feedback_bit(feedback::HIDE_INGAME_GUI) && !o.feedback_bit(feedback::TOOLTIPS));
+        assert_eq!(o.font_size, 1);
+        assert!(o.feedback_bit(feedback::END_OF_COMBAT_ROUND) && !o.feedback_bit(feedback::ENEMY_SIGHTED));
+        // A key the text lacks keeps its default (Party Killed's).
+        assert!(o.feedback_bit(feedback::PARTY_KILLED));
+        assert_eq!((o.brightness, o.shadows, o.grass, o.texture_quality, o.vsync), (40, 0, 0, 1, 0));
+        assert!(!o.force_speed);
+        assert_eq!((o.music, o.movie, o.voice), (30, 7, 0x55));
+        assert_eq!(o.camera[0], 123.5);
+    }
+
+    #[test]
+    fn the_gamma_and_mouse_settings_are_expected_formulas() {
+        let mut o = ClientOptions::default();
+        // : Brightness 57 gives 0.7256 with the bounds 2.0 and 0.23; the object's
+        // own default bounds are 0.0575 and 2.0.
+        o.gamma_min = 0.23;
+        assert!((o.gamma_setting() - 0.7256).abs() < 1e-4);
+        o.brightness = 99;
+        assert!((o.gamma_setting() - (2.0 - 1.77)).abs() < 1e-6);
+        o.mouse_sensitivity = 44;
+        assert!((o.mouse_sen_setting() - (0.44 * 45.0 + 10.0)).abs() < 1e-4);
+        // The slider's own mapping: 2.0 - min(v + 15, 100) / max * 1.77.
+        assert!((ClientOptions::slider_gamma(57, 100) - (2.0 - 0.72 * 1.77)).abs() < 1e-6);
+        assert!((ClientOptions::slider_gamma(95, 100) - (2.0 - 1.77)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn writing_an_entry_follows_write_ini_entry() {
+        let t = "[A]\r\nx=1\r\ny=2\r\n\r\n[B]\r\nz=3\r\n";
+        // An existing key's line is replaced in place.
+        assert_eq!(write_entry(t, "A", "y", "9"), "[A]\r\nx=1\r\ny=9\r\n\r\n[B]\r\nz=3\r\n");
+        // A new key goes right after the header.
+        assert_eq!(write_entry(t, "B", "w", "4"), "[A]\r\nx=1\r\ny=2\r\n\r\n[B]\r\nw=4\r\nz=3\r\n");
+        // A new section goes at the end, after a blank line.
+        assert_eq!(write_entry(t, "C", "k", "v"), "[A]\r\nx=1\r\ny=2\r\n\r\n[B]\r\nz=3\r\n\r\n[C]\r\nk=v\r\n");
+        // The key is compared with its case, and only within its section.
+        assert_eq!(write_entry(t, "B", "x", "5"), "[A]\r\nx=1\r\ny=2\r\n\r\n[B]\r\nx=5\r\nz=3\r\n");
+        assert_eq!(write_entry(t, "B", "Z", "5"), "[A]\r\nx=1\r\ny=2\r\n\r\n[B]\r\nZ=5\r\nz=3\r\n");
+    }
+
+    #[test]
+    fn a_saved_ini_reads_back_and_leaves_other_keys() {
+        let text = "[Display Options]\nWidth=1280\n\n[Game Options]\nCurSithLord=2\nSubtitles=1\n[Movies Shown]\nMovie 0=13\n";
+        let mut o = ClientOptions::from_ini(text);
+        o.set_feedback_bit(feedback::SUBTITLES, false);
+        o.difficulty = 2;
+        o.music = 10;
+        o.camera = [1.0, 2.0, 3.5];
+        let out = o.written(text).replace("\r\n", "\n");
+        assert!(out.contains("CurSithLord=2\n") && out.contains("Width=1280\n") && out.contains("Movie 0=13\n"));
+        assert!(out.contains("Keyboard Camera Deceleration=3.500000\n"));
+        let back = ClientOptions::from_ini(&out);
+        assert_eq!(back, o);
+        // The key written once: Subtitles replaced in its place.
+        assert_eq!(out.matches("Subtitles=").count(), 1);
+        assert!(out.contains("Subtitles=0\n"));
+    }
+
+    #[test]
+    fn the_entries_come_in_save_options_order() {
+        let entries = ClientOptions::default().entries();
+        let keys: Vec<&str> = entries.iter().map(|e| e.1.as_str()).collect();
+        assert_eq!(&keys[..5], ["Use Steam Cloud", "Combat Movement", "Reverse Minigame YAxis", "Reverse Ingame YAxis", "Reverse Mouse Buttons"]);
+        assert_eq!(keys.last(), Some(&"Enable Tooltips"));
+        assert_eq!(keys.len(), 61);
+    }
+
+    #[test]
+    fn save_options_then_load_options_round_trips() {
+        let mut o = ClientOptions::from_ini("");
+        o.difficulty = 3;
+        o.game = 0x3f;
+        o.mouse_teleport = 0;
+        // Bits 6 and 7 aren't keys SaveOptions writes: they stay as the defaults leave them (6 off, 7 on).
+        o.feedback = 0x1_ffff & !(1 << 6);
+        o.set_small_fonts(true);
+        o.brightness = 77;
+        (o.shadows, o.soft_shadows, o.grass, o.frame_buffer, o.anisotropy, o.vsync) = (0, 1, 0, 0, 8, 0);
+        (o.texture_quality, o.anti_aliasing) = (1, 2);
+        (o.music, o.voice, o.effects, o.movie) = (10, 20, 30, 40);
+        (o.mouse_sensitivity, o.reverse_buttons, o.screenshot) = (61, 1, 1);
+        o.camera = [150.5, 400.25, 1999.0];
+        o.force_speed = false;
+        o.use_steam_cloud = 1;
+        (o.cur_sith_lord, o.game_completed, o.pc_gender, o.appearance_type, o.body_variation, o.texture_variation) = (2, 1, 1, 546, 9, 8);
+        o.movies_shown = [1, 2, 4, 8, 16, 32, 64, 128, 3, 5, 0xff];
+        let text = o.written("");
+        let back = ClientOptions::from_ini(&text);
+        assert_eq!(back, o);
+        for (section, key, _) in o.entries() {
+            assert_eq!(text.lines().filter(|l| l.split('=').next() == Some(key.as_str())).count(), 1, "{section} {key}");
+        }
+        let game: Vec<&str> = text.lines().skip_while(|l| *l != "[Game Options]").skip(1).take_while(|l| !l.starts_with('[')).filter(|l| !l.trim().is_empty()).map(|l| l.split('=').next().unwrap()).collect();
+        let want: Vec<String> = o.entries().into_iter().filter(|e| e.0 == GAME).map(|e| e.1).rev().collect();
+        assert_eq!(game, want);
+    }
+
+    #[test]
+    fn wait_on_load_screen_defaults_on_round_trips_and_preserves_vanilla_entries() {
+        let mut o = ClientOptions::default();
+        assert!(o.wait_on_load_screen, "Wait on Load Screen must default to enabled");
+        assert_eq!(o.entries().len(), 61, "vanilla SaveOptions entry count unchanged");
+
+        o.wait_on_load_screen = false;
+        let saved = o.written("");
+        assert!(saved.contains("[Redemption Options]"), "written under [Redemption Options]: {saved}");
+        assert!(saved.contains("WaitOnLoadScreen=0"), "saved false value: {saved}");
+        let back = ClientOptions::from_ini(&saved);
+        assert!(!back.wait_on_load_screen);
+        assert_eq!(back, o);
+
+        // Fallback read from [Game Options] if present.
+        let from_game = ClientOptions::from_ini("[Game Options]\nWaitOnLoadScreen=0\n");
+        assert!(!from_game.wait_on_load_screen);
+
+        // Feedback defaults reset Wait on Load Screen back to enabled.
+        let mut reset = back;
+        reset.default_feedback();
+        assert!(reset.wait_on_load_screen);
+        let saved_on = reset.written("");
+        assert!(saved_on.contains("WaitOnLoadScreen=1"));
+        assert!(ClientOptions::from_ini(&saved_on).wait_on_load_screen);
+    }
+}
+
+#[cfg(test)]
+#[path = "client_options_tests.rs"]
+mod more_tests;

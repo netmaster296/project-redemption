@@ -1,0 +1,17 @@
+[package]
+name = "tsl-items"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption item creation, acquisition, inventory repositories, and equipment logic over traits"
+
+[dependencies]
+tsl-rules = { path = "../rules" }
+
+[dev-dependencies]
+tsl-formats = { path = "../formats" }
+tsl-world = { path = "../world" }
+
+[lints]
+workspace = true

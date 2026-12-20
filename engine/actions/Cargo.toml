@@ -1,0 +1,15 @@
+[package]
+name = "tsl-actions"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption action queue and object action handlers over traits"
+
+[dependencies]
+tsl-nwscript = { path = "../nwscript" }
+tsl-rules = { path = "../rules" }
+tsl-walkmesh = { path = "../walkmesh" }
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "tsl-session"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption session transport, in-process loopback layer, frame registry, and multiplayer state machines"
+
+[dependencies]
+tsl-net = { path = "../net" }
+
+[lints]
+workspace = true

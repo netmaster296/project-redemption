@@ -1,0 +1,3121 @@
+//! The scene: model instances placed in the world, their meshes as draw items with the
+//! material choices the engine makes for them, and the lights that shade them.
+//!
+//! How each mesh is drawn follows PartTriMesh::Draw and the path selector
+//! on a GPU with vertex and fragment programs:
+//! - lightmapped (the mesh's lightmap flag and a second texture that loads): RenderLightmappedVP
+//! colour = diffuse texture * (lightmap + vertex colour), alpha = texture alpha * vertex alpha
+//! - environment mapped (an envmaptexture, else a bumpyshinytexture, in the diffuse texture's TXI
+//! that loads: Material::HasEnvMap): RenderEnvironmentMappedVP
+//! (or RenderEMLMVP with a lightmap), colour = diffuse * vertex colour (+ diffuse * lightmap)
+//! + environment * (1 - diffuse alpha), alpha = the part's alpha
+//! - otherwise RenderFlatVP: texture * vertex colour.
+//!
+//! The vertex colour is the vertex program's lighting (LightManager::SetupVertexProgramLights):
+//! self-illumination, plus for objects the material ambient times the area's dynamic
+//! ambient, plus per light attenuation * (ambient-only colour * material ambient +
+//! max(N.L, 0) * colour * material diffuse), attenuation = 1 / (1 + 4.5 d^2 / r^2).
+
+use std::rc::Rc;
+
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4Swizzles};
+use tsl_formats::mdl::{MeshKind, Model, NODE_LIGHT, Part};
+use tsl_formats::txi::Blending;
+
+use crate::anim::{self, Pose};
+use crate::area::{ActiveLighting, Area, ObjectKind, Placed};
+use crate::client_anim::{AnimBase, ClientCreature};
+use crate::grass::MsvcRand;
+use crate::particles::{self, Emitter, EmitterDef, ParticleBlend, ParticleVertex, Placement, Values, View};
+use crate::resources::{LoadedTexture, Resources};
+
+/// Lights a vertex program takes at most (the engine sizes its program by
+/// eight is what the fixed-function path allows).
+pub const MAX_LIGHTS: usize = 8;
+
+/// Where the sun model's lights hang (CSWCArea::LoadArea places gidy_sun at this point).
+pub const SUN_POSITION: Vec3 = Vec3::new(4000.0, 4500.0, 7000.0);
+
+/// How a mesh blends: the TXI's modes (Material::SetBlendingMode) plus the opaque
+/// glBlendFunc(ONE, ZERO) RenderBumpmapFallback uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blend {
+    Normal,
+    Additive,
+    PunchThrough,
+    Opaque,
+}
+
+impl From<Blending> for Blend {
+    fn from(b: Blending) -> Blend {
+        match b {
+            Blending::Normal => Blend::Normal,
+            Blending::Additive => Blend::Additive,
+            Blending::PunchThrough => Blend::PunchThrough,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Light {
+    pub position: Vec3,
+    /// Colour times the multiplier controller: the fixed-function path's
+    /// (LightManager::EnableHighestPriorityLights).
+    pub colour: Vec3,
+    /// The colour the vertex programs take: times 1 for static parts and times
+    /// the fade for Gob parts; the multiplier
+    /// isn't applied on this path.
+    pub plain: Vec3,
+    pub radius: f32,
+    pub ambient_only: bool,
+    /// Whether LightManager lets it light objects: a radius, dynamic type or affect dynamic
+    /// set, and a colour.
+    pub lights_objects: bool,
+    pub affect_dynamic: bool,
+    pub dynamic_type: bool,
+    /// The node's shadow flag: the player's highest-priority light with it casts the
+    /// creature shadows (src/shadows.rs).
+    pub shadow: bool,
+    /// The node's dynamic type, lightpriority and
+    /// fading flag, which order and fade a Gob's lights (src/gob_lights.rs).
+    pub dyn_type: u32,
+    pub priority: u32,
+    pub fading: bool,
+    pub shadow_radius: f32,
+    pub vertical: f32,
+    /// Which instance it belongs to.
+    pub owner: usize,
+    /// The model node it hangs on, followed through the instance's pose (none for the sun).
+    pub node: Option<usize>,
+    /// The node's own colour, radius and multiplier (animations key them over these).
+    pub base: (Vec3, f32, f32),
+    /// Lens flares (src/flares.rs): the flare radius and the elements.
+    pub flare_radius: f32,
+    pub flares: Vec<crate::flares::Flare>,
+}
+
+impl Light {
+    /// Colour, radius and multiplier as they are now.
+    fn set(&mut self, colour: Vec3, radius: f32, multiplier: f32) {
+        self.colour = colour * multiplier;
+        self.plain = colour;
+        self.radius = radius;
+        self.lights_objects = radius > 0.0 && (self.dynamic_type || self.affect_dynamic) && colour != Vec3::ZERO;
+    }
+}
+
+/// Per-vertex data for one mesh, in the node's space (or model space once skinned).
+#[derive(Clone, Debug, Default)]
+pub struct Geometry {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uv0: Vec<[f32; 2]>,
+    pub uv1: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+}
+
+/// A skinned mesh's bone data: per vertex up to four (model node, weight) pairs.
+#[derive(Clone, Debug)]
+pub struct SkinBinding {
+    pub bones: Vec<[u32; 4]>,
+    pub weights: Vec<[f32; 4]>,
+    /// Model space positions and normals at rest.
+    pub rest_positions: Vec<Vec3>,
+    pub rest_normals: Vec<Vec3>,
+    /// The mesh as the engine skins it (src/skin.rs: RenderSkinned and over the part
+    /// tree), when the model's tree allows it.
+    pub exe: Option<crate::skin::ExeSkin>,
+}
+
+/// The material decisions for one mesh.
+#[derive(Clone)]
+pub struct Material {
+    pub diffuse_texture: Option<Rc<LoadedTexture>>,
+    pub lightmap: Option<Rc<LoadedTexture>>,
+    pub envmap: Option<Rc<LoadedTexture>>,
+    pub blending: Blend,
+    pub diffuse: Vec3,
+    pub ambient: Vec3,
+    pub self_illum: Vec3,
+    pub alpha: f32,
+    /// TXI `wateralpha` (1.0 when unset); distinguishes translucent water from solid opaque geometry.
+    pub water_alpha: f32,
+    pub transparency_hint: u32,
+    pub background: bool,
+    /// animateuv (src/uv_anim.rs); None for a static part, which never scrolls.
+    pub uv_scroll: Option<crate::uv_anim::UvScroll>,
+    /// Flipbook: frames per second and frame count.
+    pub flipbook: Option<(f32, usize)>,
+    /// Drawn with culling off (lightsaber blades).
+    pub two_sided: bool,
+}
+
+impl Material {
+    /// Whether the mesh blends with what is behind it. (Not what orders the frame: the engine
+    /// has no blended pass, src/room_gob.rs.)
+    pub fn translucent(&self) -> bool {
+        self.blending == Blend::Additive
+            || self.alpha < 0.999
+            || self.transparency_hint != 0
+            || (self.envmap.is_none() && self.diffuse_texture.as_ref().is_some_and(|t| t.has_alpha) && !matches!(self.blending, Blend::PunchThrough | Blend::Opaque))
+    }
+}
+
+/// Skinned positions and normals, in model space.
+pub type Skinned = (Vec<[f32; 3]>, Vec<[f32; 3]>);
+
+pub struct DrawItem {
+    pub instance: usize,
+    pub node: usize,
+    pub name: String,
+    pub geometry: Rc<Geometry>,
+    pub skin: Option<Rc<SkinBinding>>,
+    pub material: Material,
+    /// Rooms are static parts (no Gob: no dynamic ambient); everything else is an object.
+    pub is_object: bool,
+    /// The Gob's tint, when UseTweakColor set one (src/tweak.rs).
+    pub tweak: Option<Vec3>,
+    /// The model header's fog flag: sky models are drawn without fog.
+    pub affected_by_fog: bool,
+    /// Grass cells: their bounds for the distance fade (geometry is in world space).
+    pub grass: Option<(Vec3, f32)>,
+    /// A dangly mesh: its state in `Scene::dangly`.
+    pub dangly: Option<usize>,
+}
+
+/// A particle emitter of an instance's model node, running (src/particles.rs).
+pub struct SceneEmitter {
+    pub instance: usize,
+    pub node: usize,
+    pub emitter: Emitter,
+    pub texture: Option<Rc<LoadedTexture>>,
+    /// Whether area fog applies: the model's fog flag, and not Lighten (drawn with GL_FOG off).
+    pub fogged: bool,
+    /// The animation time it was last updated at, for detonate keys.
+    pub anim_time: Option<f32>,
+    /// A p2p emitter's target: its child reference node.
+    pub target: Option<usize>,
+}
+
+/// One emitter's quads for a frame, in the engine's draw order.
+pub struct ParticleBatch {
+    pub emitter: usize,
+    pub first: u32,
+    pub count: u32,
+    pub additive: bool,
+}
+
+/// Seconds of particle simulation run before the first frame, so emitters show their steady
+/// state as in a game that has been running (at least the longest particle life, at most
+/// this).
+pub const PARTICLE_WARM_UP: f32 = 12.0;
+/// The warm-up's step (the game steps once per frame, at most 0.1 s).
+pub const PARTICLE_STEP: f32 = 1.0 / 30.0;
+
+pub struct Instance {
+    pub placed: Placed,
+    pub model: Rc<Model>,
+    pub chain: Vec<Rc<Model>>,
+    /// Cumulative `animation_scale` per model in `chain`: index 0 is 1.0
+    /// index `k` is the product of `chain[0..k]`'s `animation_scale`.
+    pub chain_scales: Vec<f32>,
+    /// Per-dialogue stunt animation model chain (`Gob->offset_0x88`, set by ->
+    /// `Gob::virtual method` from `.dlg` `StuntList`, cleared on `CloseDialog` via `Gob::virtual method`).
+    /// Searched ahead of `chain` for cutscene animations (e.g. `cut001wl`, `cut002w`).
+    pub stunt_chain: Vec<Rc<Model>>,
+    pub stunt_scales: Vec<f32>,
+    /// Short-distance visual slide state for server position nudges (`0.45..6.0 m` in one frame,
+    /// e.g. `PlotPathPointPath` melee crowd unsticking): `(visual_pos, last_server_pos)`.
+    pub visual_slide: Option<(Vec3, Vec3)>,
+    /// Model space to world, for instances not attached to another.
+    pub base: Mat4,
+    /// Attached to (instance, node) instead (a head on its body's headhook).
+    pub attach: Option<(usize, usize)>,
+    /// Animations playing (applied in order).
+    pub animations: Vec<String>,
+    /// When the animations started (scene time).
+    pub started: f32,
+    /// The animations' own time (seconds into them), which runs at `rate` (the game's
+    /// animation speed: a walk or run plays faster the faster the creature moves).
+    pub clock: f32,
+    pub rate: f32,
+    /// The Gob's blend: a new animation's weight rises from 0 by
+    /// the frame time over its "transition", and each frame its controllers move the nodes
+    /// that much of the way from where they stand to its pose (AnimateHierarchy blends with
+    /// the node's own value); `transition` is that length.
+    pub weight: f32,
+    pub transition: f32,
+    /// Played once (Gob::PlayAnimation flag 1): its time stops at the end, the pose holds.
+    pub once: bool,
+    /// The nodes as the last frame left them (the Gob keeps them from frame to frame).
+    pub pose: Option<Pose>,
+    /// The overlay layer (flag 8: a talking or listening loop over the pause).
+    pub overlay: Option<Overlay>,
+    /// A one-shot animation's successor: once it has played through, this one loops.
+    pub then: Option<String>,
+    pub rest: Pose,
+    /// Node transforms into world space, for the current time.
+    pub world: Vec<Mat4>,
+    /// Node transforms into model space at rest (for skinning).
+    pub rest_model: Vec<Mat4>,
+    /// Node transforms into model space now.
+    pub model_space: Vec<Mat4>,
+    /// The nodes' positions and orientations that gave `model_space` (what the game's skins read
+    /// from the parts, src/skin.rs); empty until the first frame, when the rest pose stands in.
+    pub skin_local: Vec<(Vec3, Quat)>,
+    /// A chunk model of an emitter's particles (ChunkyParticle): not drawn where it is, but
+    /// once at each of the emitter's particles.
+    pub chunk_of: Option<usize>,
+    /// The scale an attached instance is drawn at (a wielded item's WEAPONSCALE).
+    pub scale: f32,
+    /// Gob at scale 1: the model's sphere at rest times 1.35 (Gob::virtual method
+    /// src/gob_lights.rs); the Gob's radius is this times `scale`.
+    pub gob_sphere: f32,
+    /// A creature's body: what the client animates it by (client_anim.rs).
+    pub client: Option<crate::client_anim::ClientCreature>,
+    /// Which of its nodes are Gob parts, its Gob sphere and draw ranks (src/room_gob.rs).
+    pub gob: crate::room_gob::GobInfo,
+    /// The model has the node named like it plus "a" ("101per2aa"): SpawnPartsForTile (
+    /// strcmp over the tree) makes the room a Gob, and LoadArea plays animloop1..3
+    /// on Gobs only. Rooms without it are static parts: nothing animates them.
+    pub gob_node: bool,
+    /// Out of the scene (a visual effect's model detached or waiting for reuse, src/vfx.rs): not
+    /// drawn, its emitters not run, its lights dark.
+    pub hidden: bool,
+    pub unrendered: bool,
+    /// How an attached instance follows its node: 0 the node's
+    /// whole transform (CAurBehaviorAttach), 3 its position only (CAurBehaviorAttachNoOrientation).
+    pub attach_mode: u8,
+    /// Nodes of this instance that stand where another instance's node stands (node, instance
+    /// its node): a beam's reference nodes on its source.
+    pub pins: Vec<(usize, usize, usize)>,
+    /// Nodes of this instance that stand at a point (node, point): a beam's reference nodes on
+    /// an effect at a location (the dummy creature's root, src/vfx.rs).
+    pub pin_points: Vec<(usize, Vec3)>,
+    /// The Gob is off its place (CSWCObject::SetAnimation's out-of-place animations, the
+    /// cutscene numbers 0x4b0..0x52f and 0x640..0x6bf): its position at the origin, its
+    /// orientation the identity, the animation carrying the creature where it goes.
+    pub out_of_place: bool,
+    /// The anim base's own fields (CSWCAnimBase : the highlights, the alpha, the lean
+    /// the environment map; src/animbase.rs) and what its calls leave on the Gob that the renderer
+    /// does not draw yet (animation flags, motion blur, distortion, a leaned orientation).
+    pub anim_base: crate::animbase::AnimBase,
+    pub gob_state: crate::animbase::GobState,
+    /// Gob and : timer and visible byte (scene_rooms.rs
+    /// `occlusion_step`; `Scene::step_sight` runs it each frame, `draw_transforms` skips a Gob it
+    /// left hidden).
+    pub sight: crate::scene_rooms::Occlusion,
+    /// Ground-tilt up vector from `CSWCCreature::AIUpdate` (`GROUNDTILT`, R2-36); `Vec3::Z` upright.
+    pub tilt_up: Vec3,
+    /// Lazily populated hit-test geometry (`Face` and `AabbNode` slices) per model node so
+    /// `scene_hits::InstanceTree::geometry` never heap-copies mesh triangles/AABB trees per ray.
+    pub hit_cache: std::cell::OnceCell<Vec<std::cell::OnceCell<HitMeshCache>>>,
+}
+
+/// Cached hit-check geometry for a single mesh node of an [`Instance`].
+pub struct HitMeshCache {
+    pub faces: Vec<crate::hit_check::Face>,
+    pub aabb: Vec<crate::hit_check::AabbNode>,
+}
+
+/// Frame-wide light candidates and per-instance Gob light cache so `gpu::render` computes
+/// `light_candidates` and `static_part_lights` once per frame instead of once per draw item.
+pub struct FrameLights<'a> {
+    candidates: Vec<crate::gob_lights::Candidate>,
+    static_lights: Vec<(&'a Light, Vec3)>,
+    gob_cache: std::cell::RefCell<std::collections::HashMap<usize, Vec<(&'a Light, Vec3)>>>,
+}
+
+impl Instance {
+    /// Looks up `name` in the per-dialogue stunt model chain (`Gob->offset_0x88`) first
+    /// falling back to the normal model/supermodel chain (`Gob->offset_0x7c`), returning
+    /// `(animation, cumulative_animation_scale)` per.
+    pub fn find_anim_scaled(&self, name: &str) -> Option<(&tsl_formats::mdl::Animation, f32)> {
+        if let Some((k, a)) = anim::find_animation_indexed(&self.stunt_chain, name) {
+            return Some((a, self.stunt_scales.get(k).copied().unwrap_or(1.0)));
+        }
+        anim::find_animation_indexed(&self.chain, name).map(|(k, a)| (a, self.chain_scales.get(k).copied().unwrap_or(1.0)))
+    }
+}
+
+/// Vanilla `CSWCCreature::MoveCreatureToPosition` sub-6 m slide smoothing:
+/// - Normal walking/running/Force Speed steps (`<= 0.45 m` per frame) track `target` 1:1 with zero lag.
+/// - Sudden mid-range server nudges (`0.45..6.0 m` in one frame, e.g. `PlotPathPointPath` melee
+/// crowd unsticking) glide smoothly toward `target` instead of popping in 1 frame.
+/// - Real long teleports (`>= 6.0 m`), first placement, or `dt <= 0.0` snap immediately.
+pub(crate) fn slide_creature_position(state: &mut Option<(Vec3, Vec3)>, target: Vec3, dt: f32) -> Vec3 {
+    if dt <= 0.0 {
+        *state = Some((target, target));
+        return target;
+    }
+    let Some((mut visual, last_server)) = *state else {
+        *state = Some((target, target));
+        return target;
+    };
+    let server_jump = (target - last_server).length();
+    let visual_gap = (target - visual).length();
+    if visual_gap >= 6.0 || (server_jump < 0.45 && visual_gap < 0.45) {
+        *state = Some((target, target));
+        return target;
+    }
+    // Glide smoothly (~0.18–0.32 s for a 1–2 m nudge) without lagging normal running speed.
+    let step = (6.0 + visual_gap * 6.0) * dt;
+    if visual_gap <= step || visual_gap <= 0.02 {
+        visual = target;
+    } else {
+        visual += (target - visual) * (step / visual_gap);
+    }
+    *state = Some((visual, target));
+    visual
+}
+
+impl Scene {
+    fn smooth_creature_pos(&mut self, instance: usize, target: Vec3, dt: f32) -> Vec3 {
+        let Some(inst) = self.instances.get_mut(instance) else { return target };
+        if inst.out_of_place {
+            inst.visual_slide = Some((target, target));
+            return target;
+        }
+        slide_creature_position(&mut inst.visual_slide, target, dt)
+    }
+}
+
+/// An animation on the overlay layer (Gob::PlayAnimation with flag 8): it blends over the
+/// base animation by its own weight, which rises over its transition and, once it has played
+/// (flag 1) or is told to end (0x400), falls again until it is gone.
+#[derive(Clone, Debug)]
+pub struct Overlay {
+    pub name: String,
+    pub clock: f32,
+    pub rate: f32,
+    pub flags: u32,
+    pub weight: f32,
+    pub transition: f32,
+    pub length: f32,
+}
+
+/// the game's frame-wide static set (Scene::lights_for), unless TSL_STATIC_EXE=0.
+fn use_static_lights() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("TSL_STATIC_EXE").is_ok_and(|v| v == "0"))
+}
+
+/// TSL_ANIM_DEBUG=1: each change of what a creature shows is printed (Scene::with_client).
+pub(crate) fn anim_debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("TSL_ANIM_DEBUG").is_ok_and(|v| v == "1"))
+}
+
+/// A channel's time for its pose: wrapped for a loop (either way), held within the animation
+/// for one played once.
+pub(crate) fn channel_time(clock: f32, length: f32, once: bool) -> f32 {
+    if length <= 0.0 {
+        0.0
+    } else if once {
+        clock.clamp(0.0, length)
+    } else {
+        clock.rem_euclid(length)
+    }
+}
+
+/// Gob::Animate's weight step: up by the frame time over the transition (at once without one).
+fn weight_up(weight: f32, dt: f32, transition: f32) -> f32 {
+    if transition > 0.0 { (weight + dt / transition).min(1.0) } else { 1.0 }
+}
+
+pub struct Scene {
+    pub instances: Vec<Instance>,
+    pub items: Vec<DrawItem>,
+    pub lights: Vec<Light>,
+    pub lighting: ActiveLighting,
+    pub alpha_test: f32,
+    /// `.are` DefaultEnvMap (used when a texture TXI specifies `envmaptexture default` or `bumpyshinytexture default`).
+    pub default_env_map: Option<String>,
+    pub time: f32,
+    pub emitters: Vec<SceneEmitter>,
+    /// The C runtime's rand stream the emitters draw from (srand(1) is the CRT's start).
+    pub rand: MsvcRand,
+    /// When the particles were last stepped.
+    pub particle_time: f32,
+    /// The creature whose shadow light casts the shadows (the player), if any.
+    pub shadow_focus: Option<usize>,
+    /// The player's shadow switch (internal field) as the game holds it: on unless `--state` read it
+    /// off (src/shadows.rs, Scene::shadow_on).
+    pub player_shadow_on: bool,
+    /// The shadow pass's strength: faded in (1) unless `--state`
+    /// read the game's (src/shadows.rs, sidecar_shadow_strength).
+    pub shadow_strength: f32,
+    /// The renderer's shadows switch; the pass draws nothing when off.
+    pub shadows_enabled: bool,
+    /// The renderer's grass switch; grass is not drawn when off.
+    pub grass_enabled: bool,
+    /// The Gobs' light records' fades (record, written to each light's by
+    /// EnableHighestPriorityLightsFade ) as `--state` read them from the sidecar's
+    /// `"lights"` key: per instance, (light index, fade). A light of a Gob's set that is not
+    /// here draws at 1 (faded in); src/gob_lights.rs `step_record` is the rule over time (not
+    /// stepped by redemption yet: only the captured frame's fades are reproduced).
+    pub light_fades: std::collections::HashMap<usize, Vec<(usize, f32)>>,
+    /// The meshes that cast shadows.
+    pub shadow_casters: Vec<crate::shadows::ShadowCaster>,
+    /// The rooms' walkmesh triangles, for the lens flares' view test.
+    pub occluders: Vec<crate::flares::Occluder>,
+    /// The dangly meshes' moving vertices.
+    pub dangly: Vec<crate::dangly::DanglyState>,
+    /// When the dangly meshes were last moved.
+    pub dangly_time: f32,
+    /// The scene's wind (src/wind.rs) and when it last moved on.
+    pub wind: crate::wind::Wind,
+    pub wind_time: f32,
+    /// The camera's position as the viewer last gave it (`set_view`): the emitter sort's and
+    /// the spread's dead-space turn's, the grass's distances.
+    pub camera_at: Option<Vec3>,
+    /// The grass cells' blades as sways them (src/grass.rs), and whether a still's
+    /// warm-up has run them.
+    pub grass_sway: Vec<crate::grass::Swaying>,
+    pub grass_warmed: bool,
+    /// animations.2da, for the creatures' animation names (client_anim.rs).
+    pub animations: Option<Rc<tsl_formats::twoda::TwoDA>>,
+    /// Its flags as the client's Animation* tests read them.
+    pub anim_table: Rc<crate::client_anim::AnimTable>,
+    pub dialog_anim: Rc<crate::ingame_dialog_anim::DialogAnimTables>,
+    /// The client's frame time not yet given to the creatures (they count whole milliseconds).
+    pub client_carry: f32,
+    /// The client's clock in whole milliseconds (the world time AIUpdate reads, ai_scene.rs).
+    pub client_ms: u64,
+    /// the engine globals AIUpdate writes (the CSWCCombatAttackData static's guard and zeroed byte, the static).
+    pub ai_globals: Vec<(u32, u32)>,
+    /// The idle fidgets wait.
+    pub fidgets_held: bool,
+    /// The conversation's animation the driven creature's own pick last left alone (
+    /// returns at AnimationDialog), so that the log says it once per animation.
+    pub drive_left: Option<(usize, u16)>,
+    pub drive_held: bool,
+    /// The instance the hold last applied to.
+    drive_was_held: Option<usize>,
+    /// The in-game GUI's (CSWCObject::SetAnimation holds a creature a cutscene animation
+    /// took off its place while it is set): the conversation up is an animated cut (the DLG's
+    /// AnimatedCut byte).
+    pub dialog_gui: bool,
+    /// CClientExoApp::GetPausedByCombat: the game stopped by combat (the weapon draw waits).
+    pub paused_by_combat: bool,
+    /// : the client's movement input is moving the player (a draw plays on the
+    /// upper body instead of as an animation of its own).
+    pub input_moving: bool,
+    /// Lip sync: a talking head instance's pose blend of its
+    /// "talk" animation `(v_prev, v_next, factor)` directly blending between the two surrounding
+    /// viseme keyframes instead of scrubbing across
+    /// unrelated intermediate mouth shapes. The face nodes it moves are posed for the frame only.
+    pub visemes: std::collections::HashMap<usize, (f32, f32, f32)>,
+    /// The area's rain, snow and lightning (src/weather.rs), when it has any.
+    pub weather: Option<crate::weather::Weather>,
+    /// The room pass's texture groups (src/room_gob.rs), in the order the rooms loaded them.
+    pub texture_order: crate::room_gob::TextureOrder,
+    /// The rooms whose lights the Gobs can take (src/gob_lights.rs: the current room and what
+    /// it sees).
+    pub light_rooms: crate::gob_lights::RoomLights,
+    /// The meshes whose self-illumination and alpha animate (src/material_anim.rs).
+    pub material_anims: crate::material_anim::MaterialAnims,
+    /// The creatures' head turns (src/head_turn.rs: CSWCCreature::LookAt).
+    pub head_turns: crate::head_turn::HeadTurns,
+    /// The visual effects on the objects (src/vfx.rs).
+    pub vfx: crate::vfx::Vfx,
+    /// The lightsaber blades and their trails (src/saber.rs).
+    pub sabers: crate::saber::Sabers,
+    /// The bolts, swings and hit sparks (src/combat_fx.rs).
+    pub combat_fx: crate::combat_fx::CombatFx,
+    /// The creatures' sound-set rows, appearances and equipped base items (--sound).
+    pub creature_audio: std::collections::HashMap<u32, crate::sound_calls::CreatureAudio>,
+    /// What the Gobs carry for the draws' fragment state (src/fragment_view.rs: Force sight's highlight, the
+    /// hologram flag, the GPU class).
+    pub gob_flags: crate::fragment_view::GobFlags,
+}
+
+fn mesh_geometry(mesh: &tsl_formats::mdl::Mesh) -> Option<Geometry> {
+    let positions: Vec<[f32; 3]> =
+        if mesh.vertex_data.positions.len() == mesh.vertices.len() { mesh.vertex_data.positions.clone() } else { mesh.vertices.clone() };
+    if positions.is_empty() {
+        return None;
+    }
+    let n = positions.len();
+    let indices: Vec<u32> = if mesh.index_lists.iter().any(|list| !list.is_empty()) {
+        mesh.index_lists.iter().flat_map(|list| list.iter().copied()).map(|i| i as u32).collect()
+    } else {
+        mesh.faces.iter().flat_map(|f| f.vertices).map(|i| i as u32).collect()
+    };
+    if indices.is_empty() || indices.iter().any(|&i| i as usize >= n) {
+        return None;
+    }
+    let normals = if mesh.vertex_data.normals.len() == n { mesh.vertex_data.normals.clone() } else { vec![[0.0, 0.0, 1.0]; n] };
+    let uv0 = if mesh.vertex_data.uvs[0].len() == n { mesh.vertex_data.uvs[0].clone() } else { vec![[0.0; 2]; n] };
+    let uv1 = if mesh.vertex_data.uvs[1].len() == n { mesh.vertex_data.uvs[1].clone() } else { uv0.clone() };
+    Some(Geometry { positions, normals, uv0, uv1, indices })
+}
+
+/// The non-empty texture name, or None for "NULL" and blanks.
+fn texture_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty() && !name.eq_ignore_ascii_case("null")).then_some(name)
+}
+
+impl Scene {
+    /// An empty scene for offline unit tests.
+    #[cfg(test)]
+    pub(crate) fn blank() -> Scene {
+        Scene {
+            instances: Vec::new(),
+            items: Vec::new(),
+            lights: Vec::new(),
+            lighting: crate::area::Lighting::default().active(),
+            alpha_test: 0.35,
+            default_env_map: None,
+            time: 0.0,
+            emitters: Vec::new(),
+            rand: MsvcRand::seed(1),
+            particle_time: 0.0,
+            shadow_focus: None,
+            player_shadow_on: true,
+            shadow_strength: 1.0,
+            shadows_enabled: true,
+            grass_enabled: true,
+            light_fades: std::collections::HashMap::new(),
+            shadow_casters: Vec::new(),
+            occluders: Vec::new(),
+            dangly: Vec::new(),
+            dangly_time: 0.0,
+            wind: crate::wind::Wind::new(&mut MsvcRand::seed(1)),
+            wind_time: 0.0,
+            camera_at: None,
+            grass_sway: Vec::new(),
+            grass_warmed: false,
+            animations: None,
+            anim_table: Rc::new(Default::default()),
+            dialog_anim: Rc::new(Default::default()),
+            client_carry: 0.0,
+            client_ms: 0,
+            ai_globals: Vec::new(),
+            fidgets_held: false,
+            drive_left: None,
+            drive_held: false,
+            drive_was_held: None,
+            dialog_gui: false,
+            paused_by_combat: false,
+            input_moving: false,
+            visemes: std::collections::HashMap::new(),
+            weather: None,
+            texture_order: Default::default(),
+            light_rooms: crate::gob_lights::RoomLights::default(),
+            material_anims: Default::default(),
+            head_turns: Default::default(),
+            vfx: Default::default(),
+            sabers: Default::default(),
+            combat_fx: Default::default(),
+            creature_audio: Default::default(),
+            gob_flags: Default::default(),
+        }
+    }
+
+    /// Builds the scene for an area: rooms, the sun, and (if loaded) the objects.
+    pub fn build(res: &mut Resources, area: &Area, time: f32) -> Scene {
+        let mut scene = Scene {
+            instances: Vec::new(),
+            items: Vec::new(),
+            lights: Vec::new(),
+            lighting: area.lighting.active(),
+            alpha_test: area.lighting.alpha_test,
+            default_env_map: area.lighting.default_env_map.clone(),
+            time,
+            emitters: Vec::new(),
+            rand: MsvcRand::seed(1),
+            particle_time: time,
+            shadow_focus: None,
+            player_shadow_on: true,
+            shadow_strength: 1.0,
+            shadows_enabled: true,
+            grass_enabled: true,
+            light_fades: std::collections::HashMap::new(),
+            shadow_casters: Vec::new(),
+            occluders: Vec::new(),
+            dangly: Vec::new(),
+            dangly_time: time,
+            wind: crate::wind::Wind::new(&mut MsvcRand::seed(1)),
+            wind_time: time,
+            camera_at: None,
+            grass_sway: Vec::new(),
+            grass_warmed: false,
+            animations: res.table("animations"),
+            anim_table: Rc::new(res.table("animations").map(|t| crate::client_anim::AnimTable::new(&t)).unwrap_or_default()),
+            dialog_anim: Rc::new(res.table("animations").map(|t| crate::ingame_dialog_anim::DialogAnimTables::new(&t, res.table("dialoganimations").as_deref())).unwrap_or_default()),
+            client_carry: 0.0,
+            client_ms: 0,
+            ai_globals: Vec::new(),
+            fidgets_held: false,
+            drive_left: None,
+            drive_held: false,
+            drive_was_held: None,
+            dialog_gui: false,
+            paused_by_combat: false,
+            input_moving: false,
+            visemes: std::collections::HashMap::new(),
+            weather: None,
+            texture_order: Default::default(),
+            light_rooms: crate::gob_lights::RoomLights::default(),
+            material_anims: Default::default(),
+            head_turns: Default::default(),
+            vfx: Default::default(),
+            sabers: Default::default(),
+            combat_fx: Default::default(),
+            creature_audio: Default::default(),
+            gob_flags: Default::default(),
+        };
+        scene.wind.set_power(area.lighting.wind_power);
+        // The visual effects load through resources of their own, made at the first effect.
+        scene.set_vfx_source(res.root().to_path_buf(), res.module.clone(), crate::resources::DEFAULT_TEXTURE_PACK.to_string());
+        for room in &area.rooms {
+            scene.add(res, room.clone(), None);
+        }
+        for object in &area.objects {
+            scene.add_object(res, object);
+        }
+        scene.add_grass(res, area);
+        scene.add_sun(res, area);
+        scene.light_rooms = crate::gob_lights::RoomLights::new(res, area, &scene);
+        scene.add_occluders();
+        scene.weather = crate::weather::Weather::attach(&mut scene, res, area);
+        scene.take_head_tracks(area);
+        scene.creature_audio = area.creature_audio.clone();
+        scene.gob_flags = crate::fragment_view::GobFlags::new(&scene.instances, area, res);
+        scene.warm_up(time);
+        scene
+    }
+
+    /// An object's instances as the area's load makes them (Scene::build; src/control_follow.rs for a creature
+    /// of the simulation): its body, a creature's head on the body's headhook, the head slot's item on the
+    /// head's GoggleHook, the wielded items on their hand nodes. The body's instance.
+    pub fn add_object(&mut self, res: &mut Resources, object: &Placed) -> Option<usize> {
+        let body = self.add(res, object.clone(), None);
+        let mut head_instance = None;
+        if let (Some(body), Some(head)) = (body, &object.head) {
+            let hook = self.instances[body].model.find("headhook");
+            if let Some(hook) = hook {
+                // The head's own texture (heads.2da ALTTEXTURE) replaces its model's.
+                let placed =
+                    Placed { model: head.clone(), head: None, head_texture: None, texture: object.head_texture.clone(), weapons: Vec::new(), client: None, ..object.clone() };
+                head_instance = self.add(res, placed, Some((body, hook)));
+            }
+        }
+        // The head slot's item on the head's GoggleHook, after the head so
+        // its node matrices are posed first; it plays "default" (no "off": it isn't a weapon).
+        for gear in head_instance.map(|_| &object.weapons).into_iter().flatten().filter(|w| w.hook == crate::dress::GOGGLE_HOOK) {
+            let head = head_instance.expect("a head");
+            let Some(hook) = self.instances[head].model.find(&gear.hook) else { continue };
+            let placed = Placed {
+                kind: ObjectKind::Item,
+                model: gear.model.clone(),
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: Some("default".to_string()),
+                weapons: Vec::new(),
+                client: None,
+                ..object.clone()
+            };
+            if let Some(item) = self.add(res, placed, Some((head, hook))) {
+                self.instances[item].scale = gear.scale;
+            }
+        }
+        // The wielded items on their hand nodes, at the appearance's weapon scale.
+        for weapon in body.map(|_| &object.weapons).into_iter().flatten().filter(|w| w.hook != crate::dress::GOGGLE_HOOK) {
+            let body = body.expect("a body");
+            let Some(hook) = self.instances[body].model.find(&weapon.hook) else { continue };
+            let placed = Placed {
+                kind: ObjectKind::Item,
+                model: weapon.model.clone(),
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                weapons: Vec::new(),
+                client: None,
+                ..object.clone()
+            };
+            if let Some(item) = self.add(res, placed, Some((body, hook))) {
+                self.instances[item].scale = weapon.scale;
+            }
+        }
+        body
+    }
+
+    /// Sets the animloop clock of every room that plays animloops (LoadArea's PlayAnimation on the
+    /// room Gobs counts from the area's load): their self-illumination, alpha and light keys.
+    pub fn set_room_clock(&mut self, time: f32) {
+        for inst in self.instances.iter_mut().filter(|i| i.placed.kind == ObjectKind::Room) {
+            inst.clock = time;
+        }
+        self.update(self.time);
+    }
+
+    /// Runs the scene from before `time` up to it, so particles are under way: as long as the
+    /// game's first draw (scene_rooms::WARM_UP_STEPS updates of WARM_UP_STEP).
+    pub fn warm_up(&mut self, time: f32) {
+        // : every emitter takes 100 updates of 0.1 s.
+        let (steps, step) = if self.emitters.is_empty() { (0, 0.0) } else { (crate::scene_rooms::WARM_UP_STEPS, crate::scene_rooms::WARM_UP_STEP) };
+        self.particle_time = time - steps as f32 * step;
+        // The dangly meshes and the wind run the warm-up too.
+        self.dangly_time = self.particle_time;
+        self.wind_time = self.particle_time;
+        for i in 1..=steps {
+            self.update(time - (steps - i) as f32 * step);
+        }
+        self.update(time);
+    }
+
+    /// Grass on every room's walkmesh faces whose surfacemat.2da row has "grass" set
+    /// (CSWCArea::LoadArea adds the area's grass to each such material), one item per cell.
+    fn add_grass(&mut self, res: &mut Resources, area: &Area) {
+        let settings = &area.lighting.grass;
+        if !settings.active() {
+            return;
+        }
+        let Some(texture) = res.texture(&settings.texture) else { return };
+        let Some(surfaces) = res.table("surfacemat") else { return };
+        let grass_material = |m: u32| surfaces.get(m as usize, "grass").is_some_and(|g| g.trim() == "1");
+        let rooms: Vec<usize> = (0..self.instances.len()).filter(|&i| self.instances[i].placed.kind == ObjectKind::Room).collect();
+        for index in rooms {
+            let inst = &self.instances[index];
+            let meshes: Vec<(&tsl_formats::mdl::Mesh, Mat4)> = inst
+                .model
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| n.mesh().filter(|m| matches!(m.kind, MeshKind::Aabb(_))).map(|m| (m, inst.base * inst.rest_model[i])))
+                .collect();
+            let cells = crate::grass::room_cells(&meshes, grass_material, settings);
+            for cell in cells {
+                self.grass_sway.push(crate::grass::Swaying::new(self.items.len(), &cell, settings.quad_size));
+                let mut g = Geometry::default();
+                for blade in &cell.blades {
+                    let base = g.positions.len() as u32;
+                    for k in 0..4 {
+                        g.positions.push(blade.corners[k].to_array());
+                        g.normals.push(blade.normal.to_array());
+                        g.uv0.push(blade.uvs[k]);
+                        g.uv1.push(blade.uvs[k]);
+                    }
+                    g.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                }
+                self.items.push(DrawItem {
+                    instance: index,
+                    node: 0,
+                    name: format!("grass {}", inst.placed.model),
+                    geometry: Rc::new(g),
+                    skin: None,
+                    material: Material {
+                        diffuse_texture: Some(texture.clone()),
+                        lightmap: None,
+                        envmap: None,
+                        blending: Blend::Normal,
+                        diffuse: Vec3::ZERO,
+                        ambient: Vec3::ZERO,
+                        self_illum: Vec3::from(settings.emissive),
+                        alpha: 1.0,
+                        water_alpha: 1.0,
+                        transparency_hint: 0,
+                        background: false,
+                        uv_scroll: None,
+                        flipbook: None,
+                        two_sided: false,
+                    },
+                    is_object: false,
+                    tweak: None,
+                    affected_by_fog: true,
+                    grass: Some((cell.centre(), cell.radius())),
+                    dangly: None,
+                });
+            }
+        }
+    }
+
+    /// Each room's walkmesh (AABB) triangles in world space with their bounds.
+    fn add_occluders(&mut self) {
+        for inst in self.instances.iter().filter(|i| i.placed.kind == ObjectKind::Room) {
+            let mut o = crate::flares::Occluder { min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN), triangles: Vec::new() };
+            for (i, node) in inst.model.nodes.iter().enumerate() {
+                let Some(mesh) = node.mesh().filter(|m| matches!(m.kind, MeshKind::Aabb(_))) else { continue };
+                let to_world = inst.base * inst.rest_model[i];
+                for face in &mesh.faces {
+                    let Some(corners) = face.vertices.iter().map(|&v| mesh.vertices.get(v as usize)).collect::<Option<Vec<_>>>() else { continue };
+                    let t = [0, 1, 2].map(|k| to_world.transform_point3(Vec3::from(*corners[k])));
+                    for p in t {
+                        o.min = o.min.min(p);
+                        o.max = o.max.max(p);
+                    }
+                    o.triangles.push(t);
+                }
+            }
+            if !o.triangles.is_empty() {
+                self.occluders.push(o);
+            }
+        }
+    }
+
+    /// The sun: gidy_sun's two lights at SUN_POSITION, coloured with the area's sun (or
+    /// moon) ambient and diffuse (CSWCArea virtual methods send "sun gidy_sun_diff color"
+    /// and "sun gidy_sun_amb color").
+    fn add_sun(&mut self, res: &mut Resources, _area: &Area) {
+        let Some(model) = res.model("gidy_sun") else { return };
+        let pose = Pose::rest(&model);
+        let world = pose.world(&model);
+        for (i, node) in model.nodes.iter().enumerate() {
+            let Part::Light(light) = &node.part else { continue };
+            let radius = anim::static_value(node, 88, 1).map_or(0.0, |v| v[0]);
+            let colour = if node.name.eq_ignore_ascii_case("gidy_sun_amb") { self.lighting.ambient } else { self.lighting.diffuse };
+            let colour = Vec3::from(colour);
+            self.lights.push(Light {
+                position: SUN_POSITION + world[i].w_axis.xyz(),
+                colour,
+                plain: colour,
+                radius,
+                ambient_only: light.ambient_only != 0,
+                lights_objects: radius > 0.0 && colour != Vec3::ZERO,
+                affect_dynamic: light.affect_dynamic != 0,
+                dynamic_type: light.dynamic_type != 0,
+                // gidy_sun_diff has its shadow word set (gidy_sun_amb not): with a colour it is
+                // the Gobs' first shadow light (priority 1; src/shadows.rs).
+                shadow: light.shadow != 0,
+                dyn_type: light.dynamic_type,
+                priority: light.priority,
+                fading: light.fading != 0,
+                shadow_radius: 0.0,
+                vertical: 0.0,
+                owner: usize::MAX,
+                node: None,
+                base: (colour, radius, 1.0),
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Adds a model instance and its draw items; returns its index.
+    pub fn add(&mut self, res: &mut Resources, placed: Placed, attach: Option<(usize, usize)>) -> Option<usize> {
+        let model = res.model(&placed.model)?;
+        let chain = res.model_chain(&placed.model);
+        let chain_scales = res.model_chain_scales(&chain);
+        let index = self.instances.len();
+        let base = Mat4::from_rotation_translation(Quat::from_rotation_z(placed.facing), Vec3::from(placed.position));
+        // The animations the client starts: creatures their idle (pause1, or cpause1 for
+        // creature-type models), placeables "default" (CSWCAnimBasePlaceable), rooms every
+        // one of animloop1..3 they have (CSWCArea::LoadArea).
+        let wanted: &[&str] = match placed.kind {
+            ObjectKind::Creature => &["pause1", "cpause1"],
+            ObjectKind::Placeable => &["default"],
+            ObjectKind::Room => &["animloop1", "animloop2", "animloop3"],
+            ObjectKind::Door => &[],
+            // CSWCItem::PowerItem leaves a lightsaber "off" out of combat (its blade nodes at
+            // scale 0); set_weapons_powered switches to "powered".
+            ObjectKind::Item => &["off"],
+        };
+        let mut animations: Vec<String> = Vec::new();
+        let mut chunks: Vec<(usize, String)> = Vec::new();
+        // A creature's body stands in the pause its set names (CSWCAnimBase::GetAnimationName).
+        let client = match (placed.kind, attach, placed.client) {
+            (ObjectKind::Creature, None, Some(look)) => Some(crate::client_anim::ClientCreature::new(look, &mut self.rand)),
+            _ => None,
+        };
+        let pause = client.as_ref().and_then(|c| self.animations.as_deref().and_then(|t| crate::client_anim::animation_name(t, crate::client_anim::ids::PAUSE, &c.anim.set)));
+        let mut preferred: Vec<&str> = pause.as_deref().into_iter().collect();
+        preferred.extend_from_slice(wanted);
+        let held: Vec<&str> = placed.animation.as_deref().into_iter().collect();
+        let wanted: &[&str] = if !held.is_empty() { &held } else { &preferred };
+        for name in wanted {
+            if let Some(a) = anim::find_animation(&chain, name) {
+                animations.push(a.name.clone());
+                if placed.kind == ObjectKind::Creature {
+                    break;
+                }
+            } else if placed.kind == ObjectKind::Door && name.eq_ignore_ascii_case("opened2") {
+                if let Some(a) = anim::find_animation(&chain, "opened1") {
+                    animations.push(a.name.clone());
+                }
+            }
+        }
+        if animations.is_empty() && !held.is_empty() {
+            for name in &preferred {
+                if let Some(a) = anim::find_animation(&chain, name) {
+                    animations.push(a.name.clone());
+                    if placed.kind == ObjectKind::Creature {
+                        break;
+                    }
+                }
+            }
+        }
+        let rest = Pose::rest(&model);
+        let rest_model = rest.world(&model);
+        // A room with a "<model>a" node is a Gob, but only that node's
+        // subtree stays a Gob part; flattens the rest into static parts, which
+        // shade without the dynamic ambient (001EBO6's floor is dark blue). src/room_gob.rs.
+        let gob = crate::room_gob::GobInfo::new(&model, &rest.local, placed.kind == ObjectKind::Room);
+        if placed.kind == ObjectKind::Room {
+            self.texture_order.add_model(&model, &mut |name| res.texture(name).map(|t| t.alpha_mean));
+        }
+        // The model has the node named like it plus "a": a room Gob.
+        let gob_node = gob.node.is_some();
+        let tweak = placed.tweak_colour.map(Vec3::from);
+
+        for (node_index, node) in model.nodes.iter().enumerate() {
+            match &node.part {
+                Part::Mesh(mesh) => {
+                    // Which meshes cast: crate::shadows::casts_volume (drawn or not; no skins).
+                    if crate::shadows::casts_volume(mesh)
+                        && let Some(g) = mesh_geometry(mesh)
+                    {
+                        let skin = match &mesh.kind {
+                            MeshKind::Skin(skin) => skin_binding(&model, node_index, &rest_model, &g, mesh, skin).map(Rc::new),
+                            _ => None,
+                        };
+                        self.shadow_casters.push(crate::shadows::ShadowCaster::new(
+                            index,
+                            node_index,
+                            g.positions.iter().map(|p| Vec3::from(*p)).collect(),
+                            g.indices.clone(),
+                            skin,
+                        ));
+                    }
+                    if !mesh.render || matches!(mesh.kind, MeshKind::Aabb(_)) {
+                        continue;
+                    }
+                    let saber = match &mesh.kind {
+                        MeshKind::Lightsaber(saber) => Some(saber),
+                        _ => None,
+                    };
+                    // A blade's vertices are PartLightsaber::Draw's, remade each frame
+                    // (src/saber.rs); at first the blade at rest.
+                    let mut scene_saber = saber.and_then(|saber| crate::saber::SceneSaber::new(self.items.len(), saber));
+                    let geometry = match &scene_saber {
+                        Some(s) => {
+                            let (positions, uvs, indices) = s.geometry();
+                            let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+                            Some(Geometry { positions, normals, uv0: uvs.clone(), uv1: uvs, indices })
+                        }
+                        None if saber.is_some() => None,
+                        None => mesh_geometry(mesh),
+                    };
+                    let Some(geometry) = geometry else { continue };
+                    let skin = match &mesh.kind {
+                        MeshKind::Skin(skin) => skin_binding(&model, node_index, &rest_model, &geometry, mesh, skin),
+                        _ => None,
+                    };
+                    let material = material(res, &placed, node, mesh, self.default_env_map.as_deref());
+                    let Some(mut material) = material else { continue };
+                    // PartLightsaber::Draw turns culling and lighting off and draws white:
+                    // the blade is its texture, blended as its TXI says.
+                    if saber.is_some() {
+                        material.two_sided = true;
+                        material.diffuse = Vec3::ZERO;
+                        material.ambient = Vec3::ZERO;
+                        material.self_illum = Vec3::ONE;
+                    }
+                    // A dangly mesh moves by PartDanglyMesh::Animate (src/dangly.rs).
+                    let dangly = match &mesh.kind {
+                        MeshKind::Dangly(d) if d.constraints.len() == geometry.positions.len() => {
+                            let binding = crate::dangly::DanglyBinding {
+                                constraints: d.constraints.clone(),
+                                rest: geometry.positions.iter().map(|p| Vec3::from(*p)).collect(),
+                                displacement: d.displacement,
+                                tightness: d.tightness,
+                                period: d.period,
+                            };
+                            self.dangly.push(crate::dangly::DanglyState::new(self.items.len(), Rc::new(binding)));
+                            Some(self.dangly.len() - 1)
+                        }
+                        _ => None,
+                    };
+                    let is_object = gob.is_gob_part(node_index);
+                    // A static part is drawn with PartTriMesh::Mat's plain material when
+                    // StaticPartNeedsMat says it needs none (src/static_mat.rs), and only a Gob's
+                    // parts scroll (ProceduralAnimateHierarchy runs from Gob::Animate; src/uv_anim.rs).
+                    if !is_object {
+                        crate::static_mat::apply(&mut material);
+                        material.uv_scroll = None;
+                    }
+                    if let Some(mut s) = scene_saber.take() {
+                        s.item = self.items.len();
+                        self.sabers.blades.push(s);
+                    }
+                    self.items.push(DrawItem {
+                        instance: index,
+                        node: node_index,
+                        name: node.name.clone(),
+                        geometry: Rc::new(geometry),
+                        skin: skin.map(Rc::new),
+                        material,
+                        is_object,
+                        tweak,
+                        affected_by_fog: model.affected_by_fog,
+                        grass: None,
+                        dangly,
+                    });
+                }
+                Part::Emitter(emitter) => {
+                    if let Some(def) = EmitterDef::new(emitter) {
+                        let texture = texture_name(&def.texture).and_then(|t| res.texture(t));
+                        let fogged = model.affected_by_fog && def.blend != ParticleBlend::Lighten;
+                        if let Some(chunk) = &def.chunk {
+                            chunks.push((self.emitters.len(), chunk.clone()));
+                        }
+                        self.emitters.push(SceneEmitter {
+                            instance: index,
+                            node: node_index,
+                            emitter: Emitter::new(def, Values::from_node(node)),
+                            texture,
+                            fogged,
+                            anim_time: None,
+                            target: node.children.iter().copied().find(|&c| matches!(model.nodes[c].part, Part::Reference(_))),
+                        });
+                    }
+                }
+                Part::Light(light) if node.flags & NODE_LIGHT != 0 => {
+                    let colour = anim::static_value(node, 76, 3).map_or(Vec3::ZERO, |v| Vec3::new(v[0], v[1], v[2]));
+                    let radius = anim::static_value(node, 88, 1).map_or(0.0, |v| v[0]);
+                    let multiplier = anim::static_value(node, 140, 1).map_or(1.0, |v| v[0]);
+                    let position = base * rest_model[node_index];
+                    let mut l = Light {
+                        position: position.w_axis.xyz(),
+                        colour: Vec3::ZERO,
+                        plain: Vec3::ZERO,
+                        radius,
+                        ambient_only: light.ambient_only != 0,
+                        lights_objects: false,
+                        affect_dynamic: light.affect_dynamic != 0,
+                        dynamic_type: light.dynamic_type != 0,
+                        shadow: light.shadow != 0,
+                        dyn_type: light.dynamic_type,
+                        priority: light.priority,
+                        fading: light.fading != 0,
+                        shadow_radius: anim::static_value(node, 96, 1).map_or(0.0, |v| v[0]),
+                        vertical: anim::static_value(node, 100, 1).map_or(0.0, |v| v[0]),
+                        owner: index,
+                        node: Some(node_index),
+                        base: (colour, radius, multiplier),
+                        // CollectLightsForGivenRoom keeps a light for the flares when its node
+                        // has flare colour shifts.
+                        flare_radius: light.flare_radius,
+                        flares: (0..light.flare_color_shifts.len())
+                            .map(|k| crate::flares::Flare {
+                                texture: light.flare_textures.get(k).and_then(|t| texture_name(t)).and_then(|t| res.texture(t)),
+                                size: light.flare_sizes.get(k).copied().unwrap_or(0.0),
+                                position: light.flare_positions.get(k).copied().unwrap_or(0.0),
+                                shift: Vec3::from(light.flare_color_shifts[k]),
+                            })
+                            .collect(),
+                    };
+                    l.set(colour, radius, multiplier);
+                    self.lights.push(l);
+                }
+                _ => {}
+            }
+        }
+        let gob_sphere = crate::gob_lights::gob_radius(&model, 1.0);
+        self.instances.push(Instance {
+            placed,
+            model,
+            chain,
+            chain_scales,
+            stunt_chain: Vec::new(),
+            stunt_scales: Vec::new(),
+            visual_slide: None,
+            base,
+            attach,
+            animations,
+            started: 0.0,
+            // As if they had played since the scene's time 0.
+            clock: self.time,
+            rate: 1.0,
+            weight: 1.0,
+            transition: 0.0,
+            once: false,
+            pose: None,
+            overlay: None,
+            then: None,
+            world: rest_model.iter().map(|m| base * *m).collect(),
+            model_space: rest_model.clone(),
+            skin_local: Vec::new(),
+            rest_model,
+            rest,
+            chunk_of: None,
+            scale: 1.0,
+            gob_sphere,
+            client,
+            gob,
+            gob_node,
+            hidden: false,
+            unrendered: false,
+            attach_mode: 0,
+            pins: Vec::new(),
+            pin_points: Vec::new(),
+            out_of_place: false,
+            anim_base: crate::animbase::AnimBase::default(),
+            gob_state: crate::animbase::GobState::default(),
+            sight: crate::scene_rooms::Occlusion::default(),
+            tilt_up: Vec3::Z,
+            hit_cache: std::cell::OnceCell::new(),
+        });
+        // ChunkyParticle::ChunkyParticle makes a Gob of the chunk model (NewCAurObject) for
+        // each particle; one instance stands for all of them.
+        for (emitter, chunk) in chunks {
+            let placed = Placed {
+                kind: ObjectKind::Placeable,
+                object: None,
+                model: chunk.clone(),
+                position: [0.0; 3],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                template: chunk,
+                weapons: Vec::new(),
+                client: None,
+            };
+            if let Some(i) = self.add(res, placed, None) {
+                self.instances[i].chunk_of = Some(emitter);
+            }
+        }
+        Some(index)
+    }
+
+    /// Where an item is drawn: once at its instance, or for a chunk model once at each of
+    /// its emitter's particles ( moves each particle's Gob to it and, when
+    /// particleRot is set, turns it by the particle's rot about its direction).
+    pub fn draw_transforms(&self, item: &DrawItem) -> Vec<Mat4> {
+        let inst = &self.instances[item.instance];
+        let top = self.top_instance(item.instance);
+        if inst.hidden || inst.unrendered || self.part_culled(item.instance, item.is_object) || !self.instances[top].sight.visible {
+            return Vec::new();
+        }
+        let transform = self.item_transform(item);
+        let Some(e) = self.instances[item.instance].chunk_of else { return vec![transform] };
+        let emitter = &self.emitters[e].emitter;
+        let turns = emitter.values.get(particles::key::PARTICLE_ROT) != 0.0;
+        emitter
+            .particles
+            .iter()
+            .map(|p| {
+                let rotation = if turns && !p.stuck { particles::axis_angle(p.dir, p.rot) } else { Quat::IDENTITY };
+                Mat4::from_rotation_translation(rotation, p.pos) * transform
+            })
+            .collect()
+    }
+
+    /// Lightsabers ignited ("powered", as CSWCItem::PowerItem plays it in combat) or not
+    /// ("off", out of combat), on every wielded item whose model has the animation.
+    pub fn set_weapons_powered(&mut self, powered: bool) {
+        let name = if powered { "powered" } else { "off" };
+        for i in 0..self.instances.len() {
+            if self.instances[i].placed.kind == ObjectKind::Item {
+                self.set_animation(i, &[name]);
+            }
+            // ResolveCreaturePoweredAnimations: the walks and runs of a powered sword stance.
+            if let Some(c) = self.instances[i].client.as_mut() {
+                c.power(powered);
+            }
+        }
+        let time = self.time;
+        self.update(time);
+    }
+
+    /// Moves an instance (one not attached to another; what is attached to it follows) to
+    /// `position`, turned `facing` radians about +Z (models face +Y).
+    pub fn set_transform(&mut self, instance: usize, position: Vec3, facing: f32) {
+        let Some(inst) = self.instances.get_mut(instance) else { return };
+        let up = inst.tilt_up.normalize_or(Vec3::Z);
+        let rot = Quat::from_rotation_arc(Vec3::Z, up) * Quat::from_rotation_z(facing);
+        inst.base = Mat4::from_rotation_translation(rot, position);
+        inst.placed.position = position.to_array();
+        inst.placed.facing = facing;
+    }
+
+    /// Plays the first of `names` the instance's model or its supermodels have, instead of what
+    /// it plays; false (and unchanged) if it has none of them.
+    pub fn set_animation(&mut self, instance: usize, names: &[&str]) -> bool {
+        let time = self.time;
+        let Some(inst) = self.instances.get_mut(instance) else { return false };
+        let Some(animation) = names.iter().find_map(|n| anim::find_animation(&inst.chain, n)) else { return false };
+        let (name, transition) = (animation.name.clone(), animation.transition);
+        if inst.animations.len() != 1 || inst.animations[0] != name {
+            // The new animation starts from its beginning and blends in over its transition
+            // from the pose the nodes stand in (Gob::PlayAnimation drops the old channel).
+            inst.weight = if inst.animations.is_empty() { 1.0 } else { 0.0 };
+            inst.transition = transition;
+            inst.animations = vec![name];
+            inst.started = time;
+            inst.clock = 0.0;
+        }
+        inst.rate = 1.0;
+        inst.once = false;
+        inst.then = None;
+        self.sync_heads(instance);
+        true
+    }
+
+    /// The heads on a body play its animation (CSWCAnimBaseTW::SetAnimationInternal: each
+    /// sub-model plays the name, else "default"; one with neither keeps what it plays), on the
+    /// body's clock.
+    fn sync_heads(&mut self, body: usize) {
+        let heads: Vec<usize> =
+            (0..self.instances.len()).filter(|&i| self.instances[i].placed.kind == ObjectKind::Creature && self.instances[i].attach.is_some_and(|(b, _)| b == body)).collect();
+        if heads.is_empty() {
+            return;
+        }
+        let b = &self.instances[body];
+        let (names, started, clock, rate, then) = (b.animations.clone(), b.started, b.clock, b.rate, b.then.clone());
+        let (weight, transition, once, overlay) = (b.weight, b.transition, b.once, b.overlay.clone());
+        for h in heads {
+            let head = &mut self.instances[h];
+            let (first, next_then, next_overlay) = {
+                let own = |name: &str| head.find_anim_scaled(name).or_else(|| head.find_anim_scaled("default")).map(|(a, _)| a.name.clone());
+                let Some(first) = names.first().and_then(|n| own(n)) else { continue };
+                let next_then = then.as_deref().and_then(own);
+                let next_overlay = overlay.as_ref().and_then(|o| Some(Overlay { name: own(&o.name)?, ..o.clone() }));
+                (first, next_then, next_overlay)
+            };
+            head.animations = vec![first];
+            head.then = next_then;
+            head.started = started;
+            head.clock = clock;
+            head.rate = rate;
+            head.weight = weight;
+            head.transition = transition;
+            head.once = once;
+            head.overlay = next_overlay;
+        }
+    }
+
+    /// The names a creature without a client set plays for a server animation (a model view).
+    fn plain_names(id: u16) -> &'static [&'static str] {
+        use crate::client_anim::ids;
+        match id {
+            ids::WALK | ids::WALK_BACK => &["walk", "cwalk"],
+            ids::RUN => &["run", "crun"],
+            _ => &["pause1", "cpause1"],
+        }
+    }
+
+    /// Gob::PlayAnimation of `name` on the instance's base channel: one
+    /// already playing it keeps its time (its speed and flags change); a new one starts at
+    /// `start` seconds (wrapped into its length), else at its end playing backwards or its
+    /// start playing forwards, and blends in over its transition from the pose the nodes stand
+    /// in, unless out of place (flag 2); flag 1 plays it once.
+    pub fn play_channel(&mut self, instance: usize, name: &str, speed: f32, flags: u32, start: f32) {
+        let time = self.time;
+        let Some(inst) = self.instances.get_mut(instance) else { return };
+        let Some((animation, _)) = inst.find_anim_scaled(name) else { return };
+        let (anim_name, length, transition) = (animation.name.clone(), animation.length, animation.transition);
+        if !(inst.animations.len() == 1 && inst.animations[0].eq_ignore_ascii_case(&anim_name)) {
+            let mut at = start.max(0.0);
+            if length > 0.0 {
+                while at > length {
+                    at -= length;
+                }
+            }
+            inst.clock = if at != 0.0 {
+                at
+            } else if speed < 0.0 {
+                length
+            } else {
+                0.0
+            };
+            inst.weight = if flags & 2 == 0 && inst.pose.is_some() { 0.0 } else { 1.0 };
+            inst.transition = transition;
+            inst.animations = vec![anim_name];
+            inst.started = time;
+        }
+        inst.rate = speed;
+        inst.once = flags & 1 != 0;
+        inst.then = None;
+        self.sync_heads(instance);
+    }
+
+    /// The overlay layer (CSWCAnimBase::SetOverlayAnimation's PlayAnimation, flag 8): plays
+    /// `name` (once with flag 1; one already there keeps its time), lets it end (0x400: it
+    /// fades out) or drops it (0x80).
+    pub fn play_overlay(&mut self, instance: usize, name: &str, speed: f32, flags: u32) {
+        let Some(inst) = self.instances.get_mut(instance) else { return };
+        let Some((animation, _)) = inst.find_anim_scaled(name) else { return };
+        let (anim_name, length, transition) = (animation.name.clone(), animation.length, animation.transition);
+        let same = inst.overlay.as_ref().is_some_and(|o| o.name.eq_ignore_ascii_case(&anim_name));
+        if flags & 0x80 != 0 {
+            if same {
+                inst.overlay = None;
+            }
+        } else if flags & 0x400 != 0 {
+            if same && let Some(o) = inst.overlay.as_mut() {
+                o.flags |= 0x401;
+            }
+        } else if same && let Some(o) = inst.overlay.as_mut() {
+            o.rate = speed;
+            o.flags = flags;
+        } else {
+            let clock = if speed < 0.0 { length } else { 0.0 };
+            inst.overlay = Some(Overlay { name: anim_name, clock, rate: speed, flags, weight: 0.0, transition, length });
+        }
+        self.sync_heads(instance);
+    }
+
+    /// Attach or detach a per-dialogue stunt animation model (`Gob->offset_0x88`, mirroring
+    /// -> `Gob::virtual method` and -> `Gob::virtual method`) on `instance`
+    /// and any attached head instances (`0xfe`). Returns true if loaded/cleared successfully.
+    pub fn set_stunt_model(&mut self, instance: usize, name: Option<&str>) -> bool {
+        let (chain, scales) = match name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(model_name) => {
+                let Some(res) = self.fx_res() else { return false };
+                let chain = res.model_chain(model_name);
+                if chain.is_empty() {
+                    return false;
+                }
+                let scales = res.model_chain_scales(&chain);
+                (chain, scales)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        let attached: Vec<usize> = (0..self.instances.len())
+            .filter(|&i| self.instances[i].attach.is_some_and(|(p, _)| p == instance))
+            .collect();
+        let clearing = chain.is_empty();
+        if let Some(inst) = self.instances.get_mut(instance) {
+            inst.stunt_chain = chain.clone();
+            inst.stunt_scales = scales.clone();
+            if clearing {
+                inst.out_of_place = false;
+            }
+        } else {
+            return false;
+        }
+        for h in attached {
+            if let Some(head) = self.instances.get_mut(h) {
+                head.stunt_chain = chain.clone();
+                head.stunt_scales = scales.clone();
+                if clearing {
+                    head.out_of_place = false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Runs `f` on the instance's client creature and its anim base (the creature is out of
+    /// the instance meanwhile).
+    pub(crate) fn with_client<R>(&mut self, instance: usize, f: impl FnOnce(&mut ClientCreature, &mut SceneBase, &crate::client_anim::AnimTable) -> R) -> Option<R> {
+        let mut client = self.instances.get_mut(instance)?.client.take()?;
+        client.anim.dialog_state = self.fidgets_held;
+        client.anim.dialog_gui = self.dialog_gui;
+        client.anim.paused_by_combat = self.paused_by_combat;
+        client.anim.input_moving = self.input_moving;
+        let table = self.anim_table.clone();
+        let set = client.anim.set;
+        let before = client.anim.current;
+        let r = f(&mut client, &mut SceneBase { scene: self, instance, set }, &table);
+        if client.anim.current != before && anim_debug() {
+            let name = |id: u16| self.animations.as_deref().and_then(|t| crate::client_anim::animation_name(t, id, &set)).unwrap_or_default();
+            let a = &client.anim;
+            println!(
+                "anim: {} {:#x} -> {:#x} {} (looping {:#x}, {} ms left, {} queued) at {:.2} s, object {:#x}",
+                self.instances[instance].placed.template,
+                before,
+                a.current,
+                name(a.current),
+                a.looping,
+                a.remaining,
+                a.queue.len(),
+                self.time,
+                self.instances[instance].placed.object.map_or(0x7f00_0000, |o| o.0)
+            );
+        }
+        self.instances[instance].client = Some(client);
+        Some(r)
+    }
+
+    pub fn client_frame(&mut self, dt: f32) {
+        self.client_carry += dt.max(0.0) * 1000.0;
+        let dt_ms = self.client_carry as u32;
+        self.client_carry -= dt_ms as f32;
+        self.client_ms += u64::from(dt_ms);
+        self.fx_res();
+        let ground_faces = self.ground_faces();
+        let held = self.fidgets_held;
+        let (now, player) = (self.client_ms, self.combat_fx.player);
+        let mut rand = std::mem::replace(&mut self.rand, MsvcRand::seed(1));
+        let mut globals = std::mem::take(&mut self.ai_globals);
+        let tilts = self.combat_fx.appearance.clone();
+        let footsteps = self.combat_fx.footstepsounds.clone();
+        for i in 0..self.instances.len() {
+            if self.instances[i].hidden {
+                if let Some(c) = self.instances[i].client.as_mut()
+                    && c.ai.walk_loop_playing
+                {
+                    c.ai.walk_loop_playing = false;
+                    let id = self.instances[i].placed.object.map_or(0x7f00_0000, |o| o.0);
+                    crate::sound_calls::push(crate::sound_calls::Call::WalkLoop {
+                        object: id,
+                        sound: None,
+                        group: 0x12,
+                        at: [0.0; 3],
+                        pitch_scale: 1.0,
+                    });
+                }
+                continue;
+            }
+            let inst = &self.instances[i];
+            let id = inst.placed.object.map_or(0x7f00_0000, |o| o.0);
+            let position = inst.base.w_axis.truncate().to_array();
+            let facing = inst.client.as_ref().and_then(|c| c.facing).unwrap_or_else(|| inst.base.y_axis.truncate().normalize_or_zero().to_array());
+            let template = inst.placed.template.clone();
+            let app_row = inst.client.as_ref().and_then(|c| c.anim.appearance);
+            let ground_tilt = app_row
+                .zip(tilts.as_deref())
+                .and_then(|(row, t)| t.get(row, "groundtilt"))
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(0);
+            let walk_loop = app_row
+                .zip(tilts.as_deref())
+                .zip(footsteps.as_deref())
+                .and_then(|((row, app), fstep)| {
+                    let step_row = app.get(row, "footsteptype")?.trim().parse::<usize>().ok()?;
+                    let rolling = fstep.get(step_row, "rolling")?.trim();
+                    if rolling.is_empty() || rolling == "****" {
+                        return None;
+                    }
+                    let pitch_offset = fstep.get(step_row, "pitchoffset").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                    let size = app.get(row, "sizecategory").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0);
+                    let group = crate::footstep_fx::footstep_group(id == player, size);
+                    Some((rolling.to_string(), group, pitch_offset))
+                });
+            let driven = self.with_client(i, |c, base, t| {
+                if !c.ai.started {
+                    c.ai.started = true;
+                    c.ai.world = (0, now.wrapping_sub(u64::from(dt_ms)) as u32);
+                }
+                let drive = c.drive.take();
+                let mut host = crate::ai_scene::SceneAi {
+                    c,
+                    base,
+                    table: t,
+                    rand: &mut rand,
+                    globals: &mut globals,
+                    now,
+                    player,
+                    id,
+                    held,
+                    position,
+                    facing,
+                    ground_tilt,
+                    drive,
+                    fidget: None,
+                    drove: false,
+                    left: None,
+                    ground_faces: ground_faces.clone(),
+                    walk_loop,
+                    tilt_up: None,
+                };
+                let (_, gate) = crate::creature_ai::ai_update(&mut host);
+                let fidget = host.fidget;
+                let driven = (host.drove, host.left, host.tilt_up);
+                if anim_debug() {
+                    if let Some((f, elapsed, due)) = fidget {
+                        println!(
+                            "anim: fidget: {template} {f:#x} after {elapsed} ms of the pause (due {due}), the next due in {} ms, at {:.2} s, object {id:#x}",
+                            c.anim.fidget.due,
+                            now as f64 / 1000.0
+                        );
+                    }
+                    if let Some(g) = gate.filter(|g| c.ai.dead.map_or(g.dead, |was| was != g.dead)) {
+                        let tilt = if g.to_ground { "the ground's normal" } else { "the Z axis" };
+                        let state = if g.dead { "dead" } else { "alive" };
+                        println!("anim: death gate: {template} {state} (pitch {:?}), the anim base tilted to {tilt}, at {:.2} s, object {id:#x}", g.pitch, now as f64 / 1000.0);
+                    }
+                }
+                if let Some(g) = gate {
+                    c.ai.dead = Some(g.dead);
+                }
+                c.anim.now += u64::from(dt_ms);
+                driven
+            });
+            if let Some((_, _, Some(target_up))) = driven {
+                let inst = &mut self.instances[i];
+                let alpha = if dt > 0.0 { (dt * 10.0).clamp(0.0, 1.0) } else { 1.0 };
+                let up = inst.tilt_up.lerp(target_up, alpha).normalize_or(Vec3::Z);
+                if (up - inst.tilt_up).length_squared() > 1e-8 || (up - Vec3::Z).length_squared() > 1e-8 {
+                    inst.tilt_up = up;
+                    let pos = inst.base.w_axis.truncate();
+                    let rot = Quat::from_rotation_arc(Vec3::Z, up) * Quat::from_rotation_z(inst.placed.facing);
+                    inst.base = Mat4::from_rotation_translation(rot, pos);
+                }
+            }
+            // first test: the keys' walk, run and
+            // pause wait while a conversation's animation shows. Said once per animation.
+            if let Some((true, left, _)) = driven {
+                let held = left.map(|a| (i, a));
+                if let Some((_, a)) = held.filter(|h| Some(*h) != self.drive_left) {
+                    println!("ui: the driven creature's walk, run and pause wait: it shows the conversation's animation {a}");
+                }
+                self.drive_left = held;
+            }
+        }
+        self.rand = rand;
+        self.ai_globals = globals;
+    }
+
+    /// The server's animation and speed for a creature (ClientServerSyncHandler_Animation).
+    pub fn client_sync(&mut self, instance: usize, id: u16, speed: f32) {
+        self.with_client(instance, |c, base, t| {
+            c.server = Some(id);
+            if matches!(id, 0x2716 | 0x2718 | 0x27ac) {
+                c.anim.speed = speed;
+                c.anim.update_animation(id, base, t)
+            } else {
+                c.anim.sync(id, speed, base, t)
+            }
+        });
+    }
+
+    /// The server's animation a client creature was made with (the 'A' it came in): taken as the last
+    /// synced, not played.
+    pub fn client_server_seen(&mut self, instance: usize, id: u16) {
+        if let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) {
+            c.server = Some(id);
+        }
+    }
+
+    /// The server's animation a client creature last synced (None: none yet, or no client creature).
+    pub fn client_last_server(&self, instance: usize) -> Option<u16> {
+        self.instances.get(instance).and_then(|i| i.client.as_ref()).and_then(|c| c.server)
+    }
+
+    /// What the client creature knows of its server creature (`None`: no server creature
+    /// modelled, the creature takes every animation).
+    pub fn client_server(&mut self, instance: usize, view: Option<crate::client_anim::ServerView>) {
+        if let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) {
+            c.anim.server = view;
+        }
+    }
+
+    /// The creature update's state byte
+    /// and whether AIUpdate takes for the creature (`server_moved`: the server moves
+    /// it; not the creature the client drives nor a follower), whose end sets ready and the pause
+    /// by the byte (`Animator::server_moved_stance`).
+    pub fn client_ai_state(&mut self, instance: usize, state: u8, server_moved: bool) {
+        if let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) {
+            c.anim.ai_state = state;
+            c.anim.server_moved = server_moved;
+        }
+    }
+
+    /// The server creature's (tsl-sim's `motion.movement_state`) for `drive_creature`'s test; None
+    /// when the creature has no server creature.
+    pub fn client_movement_state(&mut self, instance: usize, state: Option<i32>) {
+        if let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) {
+            c.movement_state = state;
+        }
+    }
+
+    /// The creature's appearance.2da row (for the death's visual effect).
+    pub fn client_appearance(&mut self, instance: usize, row: usize) {
+        if let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) {
+            c.anim.appearance = Some(row);
+        }
+    }
+
+    /// What the client shows for a walk, run or pause it drives itself (a party member's:
+    /// FollowAnimationUpdate): the injured variants for an injured creature (`Animator::injured_variant`).
+    pub fn client_injured_variant(&self, instance: usize, id: u16) -> u16 {
+        self.instances.get(instance).and_then(|i| i.client.as_ref()).map_or(id, |c| c.anim.injured_variant(id))
+    }
+
+    pub fn client_script_overlay(&mut self, instance: usize, id: u16) -> Option<()> {
+        self.with_client(instance, |_, base, _| crate::client_anim::Animator::base_overlay(base, id, true))
+    }
+
+    /// The weapon draw for a weapon changed in a hand.
+    pub fn client_draw(&mut self, instance: usize) {
+        self.with_client(instance, |c, base, _| c.anim.weapon_changed(false, true, base));
+    }
+
+    /// Weapon flourish: powers hand items and plays `0x27ad`
+    /// overlay while moving or `0x27ae` fire-and-forget for 1500 ms while standing (R2-44).
+    pub fn client_flourish(&mut self, instance: usize) -> bool {
+        let info = self.with_client(instance, |c, base, _| {
+            if c.anim.paused_by_combat {
+                return None;
+            }
+            let anim = crate::creature_model::DRAW_KEY_ANIMATION as u16;
+            let row = crate::client_anim::server_to_client(anim, &c.anim.set);
+            // Unmapped stances (1 = baton/torch, 8 = unarmed) leave `row == anim` (0x27ae).
+            if matches!(c.anim.set.stance, 1 | 8) || row == 0 || row == anim {
+                return None;
+            }
+            let stance = c.anim.set.stance;
+            let moving = c.anim.input_moving;
+            let play_id = if moving { crate::client_anim::DRAW_MOVING } else { anim };
+            let set = c.anim.set;
+            c.power(true);
+            c.anim.play_draw(anim, base);
+            Some((stance, play_id, set))
+        }).flatten();
+        let Some((stance, play_id, set)) = info else { return false };
+        // Power attached hand weapons (ignites lightsaber blades if currently off).
+        let items: Vec<usize> = (0..self.instances.len())
+            .filter(|&i| self.instances[i].placed.kind == ObjectKind::Item && self.instances[i].attach.is_some_and(|(b, _)| b == instance))
+            .collect();
+        for i in items {
+            self.set_animation(i, &["powered"]);
+        }
+        // If the flourish clip itself lacks a SwingShort/SwingLong/SwingTwirl event (common for
+        // standing `g2w1`/`g3w1`/`g4w1` or non-saber melee), emit a SwingTwirl directly so pressing
+        // X while standing is always audible.
+        let has_swing_event = self
+            .animations
+            .as_deref()
+            .and_then(|t| crate::client_anim::animation_name(t, play_id, &set))
+            .and_then(|name| self.instances.get(instance).and_then(|inst| anim::find_animation(&inst.chain, &name)))
+            .is_some_and(|a| a.events.iter().any(|e| tsl_audio::combat::swing_count(&e.name).is_some()));
+        if !has_swing_event && matches!(stance, 2 | 3 | 4) {
+            if let Some(object) = self.instances.get(instance).and_then(|inst| inst.placed.object).map(|o| o.0) {
+                let count = tsl_audio::combat::swing_count("SwingTwirl").unwrap_or(3);
+                let digit = self.rand.rand() as u32 % count;
+                crate::sound_calls::push(crate::sound_calls::Call::Swing { object, event: "SwingTwirl", digit });
+            }
+        }
+        true
+    }
+
+    /// The death's visual effect:
+    /// appearance.2da's DeathVFX (an integer; none, no effect) at the creature's DeathVFXNode
+    /// ("impact" where the cell is missing), else one metre over where it stands, as a
+    /// fire-and-forget visual effect.
+    pub fn death_visual(&mut self, instance: usize, appearance: Option<usize>) {
+        // (The client creature is out of its instance while it animates: the row comes with the call.)
+        let Some(row) = appearance else { return };
+        self.fx_res();
+        let Some(table) = self.combat_fx.appearance.clone() else { return };
+        if row >= table.rows() {
+            return;
+        }
+        let Some(visual) = table.get(row, "deathvfx").and_then(|v| v.trim().parse::<i32>().ok()) else { return };
+        let node = table.get(row, "deathvfxnode").map(|v| v.trim().to_string()).unwrap_or_else(|| "impact".to_string());
+        let at = match self.node_position(instance, &node) {
+            Some(p) => p,
+            None => {
+                let p = self.instances[instance].base.w_axis.truncate();
+                [p.x, p.y, p.z + 1.0]
+            }
+        };
+        self.fire_and_forget(visual as u16, at);
+    }
+
+    /// An attack the server resolved (the attack data, kind 1): the row the attacker's client
+    /// creature picked plays once over the swing's `ms` (AddFireForgetAnimation, the speed its
+    /// length over that time), cutting short what plays.
+    pub fn client_attack(&mut self, instance: usize, row: u16, ms: u32) {
+        self.with_client(instance, |c, base, t| {
+            let duration_ms = ms.min(u16::MAX as u32) as u16;
+            c.anim.add_fire_forget(row, crate::client_anim::FireForget::Attack { duration_ms, next: None }, base, t)
+        });
+    }
+
+    pub fn client_combat(&mut self, instance: usize, on: bool) {
+        let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) else { return };
+        if c.anim.combat == on {
+            return;
+        }
+        c.anim.combat = on;
+        let down = c.anim.server.is_some_and(|s| s.down());
+        if on {
+            c.look_blocked = false;
+            self.look_at(instance, None, 0.0);
+        }
+        let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) else { return };
+        c.look_blocked = on;
+        if down {
+            return;
+        }
+        c.power(on);
+        let name = if on { "powered" } else { "off" };
+        let items: Vec<usize> = (0..self.instances.len()).filter(|&i| self.instances[i].placed.kind == ObjectKind::Item && self.instances[i].attach.is_some_and(|(b, _)| b == instance)).collect();
+        for i in items {
+            self.set_animation(i, &[name]);
+        }
+    }
+
+    /// Powers or unpowers a creature's attached hand item (`slot`: `0x10` right hand, `0x20` left
+    /// hand, or any other value for both hands), matching `CSWCItem::PowerItem` from
+    /// `CreatureFlourishWeapon` so neutral cutscene actors ignite lightsabers cleanly.
+    pub fn power_creature_hand(&mut self, instance: usize, slot: u32, on: bool) {
+        let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) else { return };
+        if c.anim.server.is_some_and(|s| s.down()) {
+            return;
+        }
+        c.power(on);
+        let hook_node = match slot {
+            0x10 => self.instances.get(instance).and_then(|b| b.model.find("rhand")),
+            0x20 => self.instances.get(instance).and_then(|b| b.model.find("lhand")),
+            _ => None,
+        };
+        let name = if on { "powered" } else { "off" };
+        let items: Vec<usize> = (0..self.instances.len())
+            .filter(|&i| {
+                self.instances[i].placed.kind == ObjectKind::Item
+                    && self.instances[i].attach.is_some_and(|(b, n)| b == instance && hook_node.is_none_or(|h| h == n))
+            })
+            .collect();
+        for i in items {
+            self.set_animation(i, &[name]);
+        }
+    }
+
+    pub fn client_showing(&self, instance: usize) -> Option<(u16, u16)> {
+        self.instances.get(instance)?.client.as_ref().map(|c| (c.anim.current, c.anim.looping))
+    }
+
+    /// The client's mover of a creature (motion.rs), as it stands.
+    pub fn set_mover(&mut self, instance: usize, mover: crate::motion::Mover) {
+        if let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) {
+            c.mover = Some(mover);
+            c.facing = None;
+        }
+    }
+
+    /// A creature the server moves, for this frame: at `pos`, the server facing it `wanted`
+    /// (radians); `server` its animation when it changed, else (None) the walk, run or
+    /// pause its movement shows; `running` the move's run flag, if known (else guessed by
+    /// `speeds`). The animation is synced, a walk or run plays on at the rate for its speed
+    /// (ClientServerSyncHandler_Position), and the facing turns toward the way it goes (moving)
+    /// or the server's facing (standing) by the standalone RotateCreatureToOrientation
+    /// (creature_motion.rs: the turn in place, the hostile facing, the facing's step). Returns
+    /// the facing it shows (radians).
+    #[allow(clippy::too_many_arguments)]
+    pub fn drive_creature(&mut self, instance: usize, gait: &crate::motion::Gait, pos: Vec3, wanted: f32, server: Option<u16>, running: Option<bool>, speeds: (f32, f32), dt: f32) -> f32 {
+        let Some(inst) = self.instances.get_mut(instance) else { return wanted };
+        let Some(client) = inst.client.as_mut() else {
+            self.set_transform(instance, pos, wanted - std::f32::consts::FRAC_PI_2);
+            return wanted;
+        };
+        let placed = (Vec3::from(inst.placed.position), inst.placed.facing + std::f32::consts::FRAC_PI_2);
+        let initial_facing = client
+            .facing
+            .map(|f| glam::Vec2::new(f[0], f[1]))
+            .filter(|v| v.length_squared() > 1e-8)
+            .unwrap_or_else(|| Vec2::from_angle(placed.1));
+        let mut mover = client.mover.take().unwrap_or(crate::motion::Mover { last: Some(placed.0), facing: initial_facing });
+        let seen = mover.look(gait, pos, wanted, running, speeds, dt);
+        client.mover = Some(mover);
+        let (ms, gait) = ((dt.max(0.0) * 1000.0) as u32, *gait);
+        self.with_client(instance, |c, base, t| {
+            // Clear any queued drive pick so a server-driven frame does not collide with client_frame's drive override.
+            c.drive = None;
+            // The client's own pick is the injured walk, run or pause for an injured creature
+            // the server's animation is shown as sent.
+            let id = server.unwrap_or_else(|| c.anim.injured_variant(seen.animation.id));
+            // Never clobber an active dialogue/cutscene or fire-and-forget animation (e.g. `cut001wl`,
+            // `10499` `cuthands`, `10500` `lhandchop`) with a stationary/walk locomotion sync.
+            let in_cutscene_or_ff = c.anim.cutscene_lock
+                || matches!(c.anim.current, 1000..=0x6bf)
+                || t.fire_and_forget(c.anim.current, &c.anim.set);
+            let in_cutscene_anim = in_cutscene_or_ff || !c.anim.queue.is_empty();
+            let stalled_in_pause = !in_cutscene_anim && t.stationary(c.anim.current, &c.anim.set) && !t.stationary(id, &c.anim.set);
+            let stalled_in_move = !in_cutscene_anim && !t.stationary(c.anim.current, &c.anim.set) && t.stationary(id, &c.anim.set);
+            if (!in_cutscene_anim || matches!(id, 0x2716 | 0x2718 | 0x27ac)) && (c.server != Some(id) || stalled_in_pause || stalled_in_move) {
+                c.server = Some(id);
+                if matches!(id, 0x2716 | 0x2718 | 0x27ac) {
+                    // The deaths come with the creature update, not the animation sync.
+                    c.anim.update_animation(id, base, t);
+                } else {
+                    c.anim.sync(id, 1.0, base, t);
+                }
+            }
+            // ClientServerSyncHandler_Position sets a rate only for an animation of the update that
+            // is not stationary: a jump's (the server's animation
+            // unchanged, a pause, a fire-and-forget, or a conversation's like `compuse` 10125) plays on at 1.0x.
+            let update_moving = server.is_none() || !t.stationary(id, &c.anim.set);
+            let showing_locomotion = !in_cutscene_anim && !t.stationary(c.anim.current, &c.anim.set);
+            if seen.moving && update_moving && showing_locomotion {
+                let length = base.length_ms(c.anim.current) / 1000.0;
+                c.anim.play_current(seen.animation.rate_for(length), base);
+            } else if !seen.moving && !in_cutscene_or_ff && !t.stationary(c.anim.current, &c.anim.set) && c.movement_state.is_some_and(|s| s != 0) {
+                if !c.anim.queue.is_empty() {
+                    // A fire-and-forget action animation (e.g. `disablemine` 0x279d, medpac, shield)
+                    // is queued while walk/run just finished: return to `c.anim.looping` (preserving
+                    // `c.anim.queue` since `id == self.looping`) so `animate_fire_and_forget` pops it.
+                    let looping = c.anim.looping;
+                    c.server = Some(looping);
+                    c.anim.speed = 1.0;
+                    c.anim.set_animation(looping, false, base, t);
+                } else {
+                    // Vanilla : once server movement stops, snap any
+                    // leftover walk/run animation back to pause and update c.server so next frame
+                    // does not ping-pong back to WALK/RUN.
+                    let pause = c.anim.injured_variant(crate::client_anim::ids::PAUSE);
+                    c.server = Some(pause);
+                    c.anim.sync(pause, 1.0, base, t);
+                }
+            }
+            let Some(state) = c.movement_state else {
+                // No server creature's state given (the driven player's own drive, window.rs): the one turn toward the
+                // way it goes or the facing it was given, as before.
+                let mut m = crate::motion_scene::SceneMotion::new(c, base, t, ms, gait);
+                crate::creature_motion::rotate_to_orientation(&mut m, [seen.target.x, seen.target.y, 0.0]);
+                return;
+            };
+            // the engine turns such a creature in two places, both toward the server's orientation ( and
+            // which ClientServerSyncHandler_Orientation sets alike):
+            if seen.moving && update_moving {
+                let mut m = crate::motion_scene::SceneMotion::new(c, base, t, ms, gait);
+                crate::creature_motion::rotate_to_orientation(&mut m, [seen.target.x, seen.target.y, 0.0]);
+            }
+            if t.stationary(c.anim.current, &c.anim.set) || state != 0 {
+                let mut m = crate::motion_scene::SceneMotion::new(c, base, t, ms, gait);
+                crate::creature_motion::rotate_to_orientation(&mut m, [wanted.cos(), wanted.sin(), 0.0]);
+            }
+        });
+        let facing = self.instances[instance].client.as_ref().and_then(|c| c.mover).map_or(wanted, |m| m.angle());
+        let shown = self.smooth_creature_pos(instance, pos, dt);
+        self.set_transform(instance, shown, facing - std::f32::consts::FRAC_PI_2);
+        facing
+    }
+
+    /// The driven player's walk, run or pause for the drive's forward speed (m/s
+    /// creature_motion.rs: the run past 0.6 x DRIVEMAXSPEED at `speed / (stride / length)`, the
+    /// injured ones, the pause or ready standing). False when the instance has no client creature
+    /// (`set_motion` plays the plain names then).
+    pub fn drive_pick(&mut self, instance: usize, forward: f32, gait: &crate::motion::Gait, _dt: f32) -> bool {
+        if self.drive_held {
+            let held = self
+                .with_client(instance, |c, base, t| {
+                    c.anim.server_moved = true;
+                    c.drive = None;
+                    if !t.stationary(c.anim.current, &c.anim.set) {
+                        let pause = c.anim.pause_ready();
+                        c.anim.speed = 1.0;
+                        c.anim.set_animation(pause, false, base, t);
+                    }
+                })
+                .is_some();
+            if held && self.drive_was_held != Some(instance) {
+                println!("ui: the driven creature's walk, run and pause wait: the conversation holds it");
+            }
+            self.drive_was_held = held.then_some(instance);
+            return held;
+        }
+        if let Some(was) = self.drive_was_held.take() {
+            self.with_client(was, |c, _, _| c.anim.server_moved = false);
+        }
+        let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) else { return false };
+        c.drive = Some((forward, *gait));
+        true
+    }
+
+    /// Immediately snaps a creature's client orientation, mover facing, and world transform to
+    /// direction vector `v` (used by `CSWCCreature::SetOrientation` / during
+    /// dialogue camera cuts so NPCs and party followers immediately face their conversation partner).
+    pub fn snap_creature_facing(&mut self, instance: usize, v: [f32; 3]) -> Option<f32> {
+        let len2 = (v[0] * v[0] + v[1] * v[1]).sqrt();
+        if len2 < 1e-6 {
+            return None;
+        }
+        let dir = Vec2::new(v[0] / len2, v[1] / len2);
+        let n = tsl_world::object::normalize(v);
+        let pos = self.instances.get(instance)?.base.w_axis.truncate();
+        if let Some(client) = self.instances[instance].client.as_mut() {
+            client.facing = Some(n);
+            match client.mover.as_mut() {
+                Some(m) => m.facing = dir,
+                None => client.mover = Some(crate::motion::Mover { last: Some(pos), facing: dir }),
+            }
+        }
+        let facing = dir.y.atan2(dir.x);
+        if let Some(inst) = self.instances.get_mut(instance) {
+            inst.visual_slide = None;
+        }
+        self.set_transform(instance, pos, facing - std::f32::consts::FRAC_PI_2);
+        Some(facing)
+    }
+
+    /// A party member that follows the leader (CSWCCreature::FollowAnimationUpdate
+    /// creature_motion.rs): now at `pos`, its place in the party `index` (1 or 2), its run speed
+    /// `run_speed`. Its follow record is what the server's moves give: the speed
+    /// (mm/s) from where it stood last frame and the way it went (standing, the way it faces).
+    /// The walk, run or pause and its rate, then the facing's turn toward the way. Returns the
+    /// facing it shows (radians), or None without a client creature.
+    pub fn follow_creature(&mut self, instance: usize, gait: &crate::motion::Gait, pos: Vec3, index: i32, run_speed: f32, dt: f32) -> Option<f32> {
+        let inst = self.instances.get_mut(instance)?;
+        let placed = (Vec3::from(inst.placed.position), inst.placed.facing + std::f32::consts::FRAC_PI_2);
+        let client = inst.client.as_mut()?;
+        let mut mover = client.mover.take().unwrap_or(crate::motion::Mover { last: Some(placed.0), facing: Vec2::from_angle(placed.1) });
+        let moved = mover.last.map_or(Vec2::ZERO, |l| (pos - l).truncate());
+        mover.last = Some(pos);
+        let dist = moved.length();
+        let jump_limit = (run_speed / 1000.0).max(5.4) * dt.max(0.05) * 2.5;
+        let raw_speed = if dt > 0.0 && dist <= jump_limit { (dist / dt * 1000.0).min(run_speed.max(1000.0) * 1.5) } else { 0.0 };
+        // Vanilla (`walkmesh/src/follow.rs:372`) deadbands follow pace below 10 mm/s
+        // so exponential settling next to doors picks PAUSE rather than a frozen-rate WALK loop.
+        let speed = if raw_speed < 10.0 { 0.0 } else { raw_speed };
+        let way = if speed > 0.0 { moved } else { mover.facing };
+        client.mover = Some(mover);
+        let (ms, gait) = ((dt.max(0.0) * 1000.0) as u32, *gait);
+        self.with_client(instance, |c, base, t| {
+            if index != 1 && index != 2 {
+                if !t.stationary(c.anim.current, &c.anim.set) {
+                    let pause = c.anim.injured_variant(crate::client_anim::ids::PAUSE);
+                    c.anim.sync(pause, 1.0, base, t);
+                }
+                return;
+            }
+            let mut m = crate::motion_scene::SceneMotion::new(c, base, t, ms, gait);
+            m.follow = (speed, [way.x, way.y, 0.0]);
+            m.party_index = index;
+            m.run_speed = run_speed;
+            crate::creature_motion::follow_animation_update(&mut m);
+        });
+        let facing = self.instances[instance].client.as_ref().and_then(|c| c.mover).map_or(0.0, |m| m.angle());
+        let shown = self.smooth_creature_pos(instance, pos, dt);
+        self.set_transform(instance, shown, facing - std::f32::consts::FRAC_PI_2);
+        Some(facing)
+    }
+
+    /// The server creature's part in a client creature's facing (RotateCreatureToOrientation's
+    /// hostile facing; playsim.rs fills it from tsl-sim).
+    pub fn client_facing_view(&mut self, instance: usize, view: crate::client_anim::FacingView) {
+        if let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) {
+            c.facing_view = view;
+        }
+    }
+
+    /// Plays a driven creature's animation: the speed for the
+    /// animation's length, then SetAnimation. A creature without a client set plays
+    /// the plain names.
+    pub fn set_motion(&mut self, instance: usize, motion: &crate::motion::Animation) {
+        let driven = self.with_client(instance, |c, base, t| {
+            let id = c.anim.injured_variant(motion.id);
+            let length = base.length_ms(id) / 1000.0;
+            c.anim.speed = motion.rate_for(length);
+            c.anim.set_animation(id, false, base, t);
+        });
+        if driven.is_some() || !self.set_animation(instance, Self::plain_names(motion.id)) {
+            return;
+        }
+        let Some(inst) = self.instances.get_mut(instance) else { return };
+        let length = inst.animations.first().and_then(|n| anim::find_animation(&inst.chain, n)).map_or(1.0, |a| a.length);
+        inst.rate = motion.rate_for(length);
+        self.sync_heads(instance);
+    }
+
+    /// The speed the instance's animations play at (1 is as authored).
+    pub fn set_animation_rate(&mut self, instance: usize, rate: f32) {
+        if let Some(inst) = self.instances.get_mut(instance) {
+            inst.rate = rate;
+        }
+    }
+
+    /// Plays the first of `names` the instance's model has once, from now, then loops the
+    /// first of `then` it has. Returns the one-shot animation's length and the time of its
+    /// first event named one of `events` (None without the animation).
+    pub fn play_once(&mut self, instance: usize, names: &[&str], then: &[&str], events: &[&str]) -> Option<(f32, Option<f32>)> {
+        let time = self.time;
+        let inst = self.instances.get_mut(instance)?;
+        let animation = names.iter().find_map(|n| anim::find_animation(&inst.chain, n))?;
+        let event = animation.events.iter().find(|e| events.iter().any(|n| e.name.eq_ignore_ascii_case(n))).map(|e| e.time);
+        let found = (animation.length, event);
+        inst.animations = vec![animation.name.clone()];
+        inst.then = then.iter().find_map(|n| anim::find_animation(&inst.chain, n)).map(|a| a.name.clone());
+        inst.started = time;
+        inst.clock = 0.0;
+        inst.rate = 1.0;
+        inst.weight = 0.0;
+        inst.transition = animation.transition;
+        inst.once = true;
+        self.sync_heads(instance);
+        Some(found)
+    }
+
+    /// The head instance on `body`'s headhook, if it has one.
+    pub fn head_of(&self, body: usize) -> Option<usize> {
+        let model = &self.instances.get(body)?.model;
+        self.instances.iter().position(|i| i.attach.is_some_and(|(b, n)| b == body && model.nodes.get(n).is_some_and(|nd| nd.name.eq_ignore_ascii_case("headhook"))))
+    }
+
+    /// Poses every instance at `time` (seconds).
+    pub fn update(&mut self, time: f32) {
+        // A step back in time (a warm-up from before the scene's time) moves the clocks as
+        // the scene's time does.
+        let dt = time - self.time;
+        self.time = time;
+        self.weather_frame(dt);
+        self.vfx_frame(dt);
+        self.combat_fx_frame(dt);
+        // Each Gob's frame this update (its position and orientation), for the sight test and
+        // attached emitters. Pose roots before attached children (even when a pooled FX instance
+        // has a lower index than its parent weapon/creature) and keep `inst.base` synced with
+        // Frame N so `emitter_gob` never lags a frame behind `inst.world`.
+        let count = self.instances.len();
+        let mut order: Vec<usize> = Vec::with_capacity(count);
+        let mut placed_order = vec![false; count];
+        for _ in 0..5 {
+            let mut progressed = false;
+            for i in 0..count {
+                if placed_order[i] {
+                    continue;
+                }
+                let ready = match self.instances[i].attach {
+                    None => true,
+                    Some((parent, _)) => parent >= count || parent == i || placed_order[parent],
+                };
+                if ready {
+                    placed_order[i] = true;
+                    order.push(i);
+                    progressed = true;
+                }
+            }
+            if order.len() == count || !progressed {
+                break;
+            }
+        }
+        for (i, done) in placed_order.into_iter().enumerate() {
+            if !done {
+                order.push(i);
+            }
+        }
+        let mut gob_frames = vec![Mat4::IDENTITY; count];
+        for i in order {
+            let base = match self.instances[i].attach {
+                // CAurBehaviorAttachNoOrientation: the node's position only; the Gob keeps its
+                // own orientation (the base's rotation: SpawnHitVisuals turns its sparks).
+                Some((parent, node)) if self.instances[i].attach_mode == 3 => {
+                    let (_, own, _) = self.instances[i].base.to_scale_rotation_translation();
+                    Mat4::from_rotation_translation(if own.is_finite() { own } else { Quat::IDENTITY }, self.instances[parent].world[node].w_axis.xyz())
+                }
+                Some((parent, node)) if self.instances[i].scale != 1.0 => {
+                    self.instances[parent].world[node] * Mat4::from_scale(Vec3::splat(self.instances[i].scale))
+                }
+                Some((parent, node)) => self.instances[parent].world[node],
+                None if self.instances[i].out_of_place => Mat4::IDENTITY,
+                None => self.instances[i].base,
+            };
+            gob_frames[i] = base;
+            if self.instances[i].attach.is_some() {
+                self.instances[i].base = base;
+            }
+            let viseme = self.visemes.get(&i).copied();
+            let sights = self.head_turn_sights(i);
+            let inst = &mut self.instances[i];
+            inst.clock += dt * inst.rate;
+            // A one-shot animation that has played through hands over to its successor.
+            if inst.then.is_some()
+                && let Some((current, _)) = inst.animations.first().and_then(|n| inst.find_anim_scaled(n))
+                && inst.clock >= current.length
+            {
+                let next = inst.then.take();
+                inst.transition = next.as_deref().and_then(|n| inst.find_anim_scaled(n)).map_or(0.0, |(a, _)| a.transition);
+                inst.weight = 0.0;
+                inst.animations = next.into_iter().collect();
+                inst.started = time;
+                inst.clock = 0.0;
+                inst.rate = 1.0;
+                inst.once = false;
+            }
+            // Gob::Animate: the weight rises before the channel is applied, and the channel
+            // moves the nodes from where the last frame left them.
+            let had_pose = inst.pose.is_some();
+            if dt >= 0.0 && inst.weight < 1.0 {
+                inst.weight = if had_pose { weight_up(inst.weight, dt, inst.transition) } else { 1.0 };
+            }
+            let mut pose = inst.pose.take().unwrap_or_else(|| inst.rest.clone());
+            let mut target = inst.rest.clone();
+            for name in &inst.animations {
+                if let Some((animation, scale)) = inst.find_anim_scaled(name) {
+                    target.animate_at(&inst.rest, &inst.model, animation, channel_time(inst.clock, animation.length, inst.once), scale);
+                }
+            }
+            if inst.weight >= 1.0 {
+                pose = target;
+            } else {
+                pose.blend_to(&target, inst.weight);
+            }
+            // The overlay layer over it: its weight up over its transition, and down (twice as
+            // fast, less the rise) once it has played or is told to end, then gone.
+            let ov_step = if let Some(ov) = inst.overlay.as_mut() {
+                ov.clock += dt * ov.rate;
+                let ended = ov.flags & 0x400 != 0 || (ov.flags & 1 != 0 && (ov.clock >= ov.length || ov.clock < 0.0));
+                let mut gone = false;
+                if dt >= 0.0 {
+                    if ended {
+                        ov.weight -= if ov.transition > 0.0 { dt * 2.0 / ov.transition } else { 2.0 };
+                        if ov.weight <= 0.0 {
+                            ov.weight = 0.0;
+                            gone = true;
+                        }
+                    }
+                    if !gone && ov.weight < 1.0 {
+                        ov.weight = weight_up(ov.weight, dt, ov.transition);
+                    }
+                }
+                Some((gone, ov.clock, ov.flags, ov.weight))
+            } else {
+                None
+            };
+            if let Some((gone, ov_clock, ov_flags, ov_weight)) = ov_step {
+                if !gone
+                    && let Some(ov_name) = inst.overlay.as_ref().map(|o| o.name.as_str())
+                    && let Some((animation, scale)) = inst.find_anim_scaled(ov_name)
+                {
+                    let mut over = pose.clone();
+                    over.animate_at(&inst.rest, &inst.model, animation, channel_time(ov_clock, animation.length, ov_flags & 1 != 0), scale);
+                    pose.blend_to(&over, ov_weight);
+                }
+                if gone {
+                    inst.overlay = None;
+                }
+            }
+            // The head turn (LookAtAnimation's channel, applied after the Gob's others).
+            if !sights.is_empty() {
+                self.head_turns.pose(i, &sights, &mut pose, &inst.model, base, dt);
+            }
+            // The head's lip sync: its "talk" animation (a pose per mouth shape, 16 keys 1/32 s
+            // apart) evaluated at the two surrounding viseme keyframes and blended directly so
+            // transitions never scrub through unrelated intermediate shapes.
+            inst.model_space = match (viseme, inst.find_anim_scaled("talk")) {
+                (Some((v0, v1, f)), Some((talk, scale))) if talk.length > 0.0 => {
+                    let mut shown = pose.clone();
+                    shown.animate_at(&inst.rest, &inst.model, talk, (v0 * talk.length).clamp(0.0, talk.length), scale);
+                    if f > 0.001 && (v1 - v0).abs() > 1e-5 {
+                        let mut next = pose.clone();
+                        next.animate_at(&inst.rest, &inst.model, talk, (v1 * talk.length).clamp(0.0, talk.length), scale);
+                        shown.blend_to(&next, f);
+                    }
+                    inst.skin_local = shown.local.clone();
+                    shown.world(&inst.model)
+                }
+                _ => {
+                    inst.skin_local = pose.local.clone();
+                    pose.world(&inst.model)
+                }
+            };
+            inst.pose = Some(pose);
+            inst.world = inst.model_space.iter().map(|m| base * *m).collect();
+            // Pinned nodes (a beam's reference nodes) stand on the other instance's node.
+            for k in 0..self.instances[i].pins.len() {
+                let (node, other, at) = self.instances[i].pins[k];
+                if let Some(m) = self.instances.get(other).and_then(|o| o.world.get(at)).copied()
+                    && let Some(w) = self.instances[i].world.get_mut(node)
+                {
+                    *w = m;
+                }
+            }
+            for k in 0..self.instances[i].pin_points.len() {
+                let (node, at) = self.instances[i].pin_points[k];
+                if let Some(w) = self.instances[i].world.get_mut(node) {
+                    *w = Mat4::from_translation(at);
+                }
+            }
+        }
+        self.step_sight(dt, &gob_frames);
+        self.update_lights(time);
+        self.refresh_materials();
+        let dt = time - self.wind_time;
+        if dt > 0.0 {
+            self.wind.step(dt.min(0.1), &mut self.rand);
+        }
+        self.wind_time = time;
+        // sways the near cells before it draws them (in the frame's draw).
+        if dt > 0.0
+            && let Some(camera) = self.camera_at
+        {
+            for g in &mut self.grass_sway {
+                g.frame(camera, &self.wind, dt);
+            }
+        }
+        self.step_particles(time);
+        self.step_dangly(time);
+        self.step_sabers(time);
+    }
+
+    fn step_sight(&mut self, dt: f32, frames: &[Mat4]) {
+        let Some(camera) = self.camera_at else { return };
+        if dt < 0.0 || !self.instances.iter().any(|i| i.placed.kind == ObjectKind::Room) {
+            return;
+        }
+        let mut hidden = 0;
+        for (i, frame) in frames.iter().enumerate() {
+            let inst = &self.instances[i];
+            if inst.hidden || inst.attach.is_some() || inst.chunk_of.is_some() || (inst.placed.kind == ObjectKind::Room && inst.gob.node.is_none()) {
+                continue;
+            }
+            let (_, rotation, position) = frame.to_scale_rotation_translation();
+            let gob = crate::scene_rooms::SightGob {
+                class: Some(crate::gobhits::class_word(&inst.model)),
+                position: position.to_array(),
+                orientation: [rotation.w, rotation.x, rotation.y, rotation.z],
+                centre: (inst.gob.sphere.0 * inst.scale).to_array(),
+                radius: inst.gob.sphere.1 * inst.scale,
+            };
+            let mut sight = inst.sight;
+            crate::scene_rooms::occlusion_step(true, &mut sight, &gob, camera.to_array(), dt, true, &mut hidden, || false, |s| {
+                self.blocked(Vec3::from(s.from), Vec3::from(s.to))
+            });
+            if sight.visible != inst.sight.visible && std::env::var_os("TSL_SIGHT_DEBUG").is_some() {
+                let distance = (camera - position).length();
+                eprintln!(
+                    "sight: {} ({}) {} at {:.1} m, radius {:.2}, time {:.2}",
+                    inst.model.name,
+                    i,
+                    if sight.visible { "seen again" } else { "hidden" },
+                    distance,
+                    gob.radius,
+                    self.time
+                );
+            }
+            self.instances[i].sight = sight;
+        }
+    }
+
+    /// The dangly meshes, one step by the time since the last.
+    fn step_dangly(&mut self, time: f32) {
+        let dt = time - self.dangly_time;
+        self.dangly_time = time;
+        if dt <= 0.0 {
+            return;
+        }
+        for d in &mut self.dangly {
+            let item = &self.items[d.item];
+            let world = self.instances[item.instance].world[item.node];
+            d.step(world, dt, Some(&self.wind));
+        }
+    }
+
+    /// A grass item's blades as they sway and how many times they have moved.
+    pub fn grass_positions(&self, index: usize) -> Option<(u32, &[Vec3])> {
+        self.grass_sway.iter().find(|g| g.item == index).map(|g| (g.version, g.positions.as_slice()))
+    }
+
+    /// A dangly item's vertices (in its node's space) and how many times they have moved.
+    pub fn dangly_positions(&self, item: &DrawItem) -> Option<(u32, &[Vec3])> {
+        item.dangly.map(|d| (self.dangly[d].version, self.dangly[d].positions.as_slice()))
+    }
+
+    /// Lights follow their nodes, and the playing animations' colour (76), radius (88) and
+    /// multiplier (140) keys go over the node's own (flickering room lights' animloop keys,
+    /// placeables' on and off).
+    fn update_lights(&mut self, _time: f32) {
+        self.refresh_lights();
+        self.locate_light_room();
+    }
+
+    /// The lights' positions, colours, radii and multipliers from their nodes and the playing
+    /// animations.
+    pub(crate) fn refresh_lights(&mut self) {
+        for light in &mut self.lights {
+            let Some(node) = light.node else { continue };
+            let inst = &self.instances[light.owner];
+            // A model out of the scene lights nothing.
+            if inst.hidden {
+                light.set(Vec3::ZERO, 0.0, 0.0);
+                continue;
+            }
+            light.position = inst.world[node].w_axis.xyz();
+            let (mut colour, mut radius, mut multiplier) = light.base;
+            let name = &inst.model.nodes[node].name;
+            for anim_name in &inst.animations {
+                let Some(animation) = anim::find_animation(&inst.chain, anim_name) else { continue };
+                let Some(anim_node) = animation.nodes.iter().find(|n| n.name.eq_ignore_ascii_case(name)) else { continue };
+                let t = channel_time(inst.clock, animation.length, inst.once);
+                for c in &anim_node.controllers {
+                    match c.kind {
+                        76 => {
+                            if let Some(v) = anim::sample(c, t, 3).filter(|v| v.len() == 3) {
+                                colour = Vec3::new(v[0], v[1], v[2]);
+                            }
+                        }
+                        88 => radius = anim::sample(c, t, 1).map_or(radius, |v| v[0]),
+                        140 => multiplier = anim::sample(c, t, 1).map_or(multiplier, |v| v[0]),
+                        _ => {}
+                    }
+                }
+            }
+            light.set(colour, radius, multiplier);
+        }
+    }
+
+    /// The emitters' settings for this frame (the node's values with the playing animations'
+    /// keys over them; a detonate key passed fires Explosion emitters), then one update of
+    /// each, by the time since the last.
+    fn step_particles(&mut self, time: f32) {
+        let dt = time - self.particle_time;
+        if dt <= 0.0 {
+            self.particle_time = time;
+            return;
+        }
+        let dt = dt.min(0.1);
+        self.particle_time = time;
+        // Scene::virtual method updates (and draws) the emitters in its qsort's order.
+        let eye = self.camera_at.unwrap_or(Vec3::ZERO);
+        let mut order: Vec<(usize, particles::SortKey)> = self
+            .emitters
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let inst = &self.instances[e.instance];
+                let gob = emitter_gob(inst).map(|_| (e.instance, inst.base.w_axis.xyz()));
+                (i, particles::SortKey::of(&e.emitter, gob, i))
+            })
+            .collect();
+        particles::msvc_qsort(&mut order, |a, b| particles::sort_compare(&a.1, &b.1, eye.to_array()));
+        for (k, _) in order {
+            let e = &mut self.emitters[k];
+            let inst = &self.instances[e.instance];
+            if inst.hidden {
+                continue;
+            }
+            let name = &inst.model.nodes[e.node].name;
+            e.emitter.values = e.emitter.base.clone();
+            for anim_name in &inst.animations {
+                let Some((animation, _)) = inst.find_anim_scaled(anim_name) else { continue };
+                let Some(anim_node) = animation.nodes.iter().find(|n| n.name.eq_ignore_ascii_case(name)) else { continue };
+                // A channel played once holds its end (Gob::PlayAnimation flag 1), its keys too.
+                let t = channel_time(inst.clock, animation.length, inst.once);
+                for c in &anim_node.controllers {
+                    if c.kind == particles::key::DETONATE {
+                        let crossed = |from: f32, to: f32| c.times.iter().any(|&k| k > from && k <= to);
+                        e.emitter.detonate |= match e.anim_time {
+                            Some(last) if last <= t => crossed(last, t),
+                            Some(last) => crossed(last, f32::MAX) || crossed(f32::MIN, t),
+                            None => c.times.iter().any(|&k| k <= t),
+                        };
+                    } else if !matches!(c.kind, 8 | 20 | 36)
+                        && let Some(v) = anim::sample(c, t, c.width())
+                    {
+                        e.emitter.values.set(c.kind, &v);
+                    }
+                }
+                e.anim_time = Some(t);
+            }
+            let target = e.target.map(|t| {
+                let (_, q, p) = inst.world[t].to_scale_rotation_translation();
+                (p, q.normalize())
+            });
+            let parent = inst.model.nodes[e.node].parent.map_or(Mat4::IDENTITY, |p| inst.model_space[p]);
+            let (_, local, _) = (parent.inverse() * inst.model_space[e.node]).to_scale_rotation_translation();
+            // PartEmitter::CalculateRadius as the controllers' dispatch runs it (the visibility
+            // pass's bounds; redemption doesn't cull emitters by them yet).
+            let huge = emitter_gob(inst).is_some() && crate::gobhits::class_word(&inst.model) & 1 != 0;
+            let gust = e.emitter.def.flags & particles::flag::AFFECTED_BY_WIND != 0;
+            let chunk_radius = e.emitter.def.chunk.as_ref().and_then(|_| self.instances.iter().find(|i| i.chunk_of == Some(k)).map(|i| i.model.radius));
+            let chunks: Vec<Option<([f32; 3], f32)>> = chunk_radius.map_or(Vec::new(), |r| e.emitter.particles.iter().map(|p| Some((p.pos.to_array(), r))).collect());
+            e.emitter.calculate_radius(huge, inst.world[e.node].w_axis.xyz().to_array(), target.map(|t| t.0.to_array()), gust.then(|| self.wind.global.to_array()), &chunks);
+            let surroundings = particles::Surroundings { wind: &self.wind, rooms: &self.occluders, camera: eye.to_array() };
+            let at = Placement { world: inst.world[e.node], gob: emitter_gob(inst), scale: 1.0, target, local: local.normalize(), wind: Some(&surroundings), fade: None };
+            e.emitter.step(&at, dt, &mut self.rand);
+            // A detonation's blast_radius: AddPointSourceWind on the scene's WindManager.
+            for b in std::mem::take(&mut e.emitter.blasts) {
+                self.wind.add_point_source(b.pos, b.radius, b.life, b.strength);
+            }
+        }
+    }
+
+    /// The particles' quads for a frame in the engine's draw order (per object
+    /// by render order, Lighten emitters after the rest, back to front), into `vertices`.
+    pub fn particle_batches(&self, camera: Vec3, forward: Vec3, vertices: &mut Vec<ParticleVertex>) -> Vec<ParticleBatch> {
+        let view = View::new(camera, forward);
+        let mut keyed: Vec<(usize, particles::SortKey)> = self
+            .emitters
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !self.instances[e.instance].hidden && !self.node_culled(e.instance, Some(e.node)))
+            .map(|(i, e)| {
+                let inst = &self.instances[e.instance];
+                let gob = emitter_gob(inst).map(|_| (e.instance, inst.base.w_axis.xyz()));
+                (i, particles::SortKey::of(&e.emitter, gob, i))
+            })
+            .collect();
+        // Scene::virtual method's qsort with (not a total order: the CRT's algorithm
+        // decides).
+        let eye = camera.to_array();
+        particles::msvc_qsort(&mut keyed, |a, b| particles::sort_compare(&a.1, &b.1, eye));
+        let mut batches = Vec::new();
+        for (i, _) in keyed {
+            for pass in self.emitters[i].emitter.particle_passes(&view, 1.0) {
+                let first = vertices.len();
+                vertices.extend(pass.vertices);
+                let count = vertices.len() - first;
+                if count > 0 {
+                    batches.push(ParticleBatch { emitter: i, first: first as u32, count: count as u32, additive: pass.additive });
+                }
+            }
+        }
+        batches
+    }
+
+    /// The transform for an item's vertices: node to world, or model to world for skins
+    /// (whose vertices `skinned` puts in model space).
+    pub fn item_transform(&self, item: &DrawItem) -> Mat4 {
+        if item.grass.is_some() {
+            return Mat4::IDENTITY;
+        }
+        let inst = &self.instances[item.instance];
+        // A room's static parts were flattened into the world once: only Gob
+        // parts animate.
+        if !item.is_object && inst.placed.kind == ObjectKind::Room && item.skin.is_none() {
+            return inst.base * inst.rest_model[item.node];
+        }
+        if item.skin.is_some() {
+            match inst.attach {
+                Some((parent, node)) => self.instances[parent].world[node],
+                // Off its place: the
+                // Gob at the origin, as `update` poses the nodes; the skin's model-space pose already carries it.
+                None if inst.out_of_place => Mat4::IDENTITY,
+                None => inst.base,
+            }
+        } else {
+            inst.world[item.node]
+        }
+    }
+
+    /// A skinned item's vertices in model space for the current pose.
+    pub fn skinned(&self, item: &DrawItem) -> Option<Skinned> {
+        let skin = item.skin.as_ref()?;
+        Some(self.skin_vertices(item.instance, skin))
+    }
+
+    /// A draw item's bumped-out shell for the current pose:
+    /// - Skinned parts: each vertex skinned as the
+    /// body's, then moved by `bump` (`env[12].x`) along the weighted sum of its bones' normals
+    /// (not normalized, matching the original vertex program).
+    /// - Rigid-body Gob parts (`PartTriMesh` with shell material, e.g., all droids such as
+    /// `c_mk2_drd`, `p_t3m4`, `p_hk47`, `g_assassindrd01`): each mesh vertex moved by `bump` along
+    /// its mesh normal so shields (`VFX 2045`/`2040`), flames (`VFX 2062`), and stealth shells
+    /// (`8002`) render on droids too.
+    pub fn shell_positions(&self, item: &DrawItem, bump: f32) -> Option<Vec<[f32; 3]>> {
+        if let Some(skin) = item.skin.as_ref() {
+            let (positions, _) = self.skin_vertices(item.instance, skin);
+            return self.shell_positions_from_skinned(item, &positions, bump);
+        }
+        if !item.is_object || item.grass.is_some() {
+            return None;
+        }
+        let geom = &item.geometry;
+        let out = geom
+            .positions
+            .iter()
+            .zip(&geom.normals)
+            .map(|(p, n)| (Vec3::from(*p) + Vec3::from(*n) * bump).to_array())
+            .collect();
+        Some(out)
+    }
+
+    /// Skinned bumped-out shell reusing already-computed skinned vertex positions for this frame
+    /// (avoids running `skin_vertices` twice per shelled creature).
+    pub fn shell_positions_from_skinned(&self, item: &DrawItem, positions: &[[f32; 3]], bump: f32) -> Option<Vec<[f32; 3]>> {
+        let skin = item.skin.as_ref()?;
+        let inst = &self.instances[item.instance];
+        let inverse = |m: &Mat4| if m.determinant().abs() > 1e-12 { m.inverse() } else { Mat4::IDENTITY };
+        let mut bone_matrix: Vec<Option<Mat4>> = vec![None; inst.model_space.len()];
+        for &b in skin.bones.iter().flatten() {
+            if let Some(slot @ None) = bone_matrix.get_mut(b as usize) {
+                *slot = Some(inst.model_space[b as usize] * inverse(&inst.rest_model[b as usize]));
+            }
+        }
+        let mut out = Vec::with_capacity(positions.len());
+        for (v, &p) in positions.iter().enumerate() {
+            let mut n = Vec3::ZERO;
+            let mut total = 0.0;
+            for k in 0..4 {
+                let w = skin.weights[v][k];
+                if w <= 0.0 {
+                    continue;
+                }
+                let m = bone_matrix.get(skin.bones[v][k] as usize).copied().flatten().unwrap_or(Mat4::IDENTITY);
+                n += m.transform_vector3(skin.rest_normals[v]) * w;
+                total += w;
+            }
+            if total <= 0.0 {
+                n = skin.rest_normals[v];
+            }
+            out.push((Vec3::from(p) + n * bump).to_array());
+        }
+        Some(out)
+    }
+
+    /// A skin's positions in model space for the current pose.
+    pub fn skin_positions(&self, instance: usize, skin: &SkinBinding) -> Vec<Vec3> {
+        self.skin_vertices(instance, skin).0.into_iter().map(Vec3::from).collect()
+    }
+
+    /// A skin's positions and normals in model space for the current pose.
+    fn skin_vertices(&self, instance: usize, skin: &SkinBinding) -> Skinned {
+        self.skin_vertices_with(instance, skin, use_game_skinning())
+    }
+
+    /// `skinned` by the game's skinning (`exe`) or by the matrix blend it replaced.
+    pub fn skinned_with(&self, item: &DrawItem, exe: bool) -> Option<Skinned> {
+        let skin = item.skin.as_ref()?;
+        Some(self.skin_vertices_with(item.instance, skin, exe))
+    }
+
+    fn skin_vertices_with(&self, instance: usize, skin: &SkinBinding, use_exe: bool) -> Skinned {
+        let inst = &self.instances[instance];
+        // the game's own skinning, in the skin node's
+        // space, then moved to model space by the node's transform. TSL_SKIN_EXE=0 keeps the
+        // matrix blend below for comparing.
+        if let Some(exe) = skin.exe.as_ref().filter(|_| use_exe) {
+            let rest;
+            let locals = if inst.skin_local.len() == inst.model.nodes.len() {
+                &inst.skin_local
+            } else {
+                rest = inst.rest.local.clone();
+                &rest
+            };
+            if locals.len() == inst.model.nodes.len() {
+                let out = exe.skin(&inst.model, locals);
+                let to_model = inst.model_space[exe.node];
+                let positions = out.positions.iter().map(|p| to_model.transform_point3(Vec3::from(*p)).to_array()).collect();
+                let normals = out.normals.iter().map(|n| to_model.transform_vector3(Vec3::from(*n)).normalize_or_zero().to_array()).collect();
+                return (positions, normals);
+            }
+        }
+        // A bone at rest scale 0 has no inverse; it stays where it is.
+        let inverse = |m: &Mat4| if m.determinant().abs() > 1e-12 { m.inverse() } else { Mat4::IDENTITY };
+        // Each bone's matrix once, by node index.
+        let mut bone_matrix: Vec<Option<Mat4>> = vec![None; inst.model_space.len()];
+        for &b in skin.bones.iter().flatten() {
+            if let Some(slot @ None) = bone_matrix.get_mut(b as usize) {
+                *slot = Some(inst.model_space[b as usize] * inverse(&inst.rest_model[b as usize]));
+            }
+        }
+        let mut positions = Vec::with_capacity(skin.rest_positions.len());
+        let mut normals = Vec::with_capacity(skin.rest_positions.len());
+        for v in 0..skin.rest_positions.len() {
+            let (mut p, mut n) = (Vec3::ZERO, Vec3::ZERO);
+            let mut total = 0.0;
+            for k in 0..4 {
+                let w = skin.weights[v][k];
+                if w <= 0.0 {
+                    continue;
+                }
+                let m = bone_matrix.get(skin.bones[v][k] as usize).copied().flatten().unwrap_or(Mat4::IDENTITY);
+                p += m.transform_point3(skin.rest_positions[v]) * w;
+                n += m.transform_vector3(skin.rest_normals[v]) * w;
+                total += w;
+            }
+            if total <= 0.0 {
+                p = skin.rest_positions[v];
+                n = skin.rest_normals[v];
+            } else if (total - 1.0).abs() > 1e-3 {
+                p /= total;
+            }
+            positions.push(p.to_array());
+            normals.push(n.normalize_or_zero().to_array());
+        }
+        (positions, normals)
+    }
+
+    /// Precomputes the frame's light candidates and static-part light set once per rendered frame.
+    pub fn frame_lights(&self) -> FrameLights<'_> {
+        let candidates = self.light_candidates();
+        let static_lights = if use_static_lights() && self.shadow_focus.is_some() {
+            self.static_part_lights_from(&candidates, crate::gob_lights::STATIC_FAR).into_iter().map(|l| (l, l.plain)).collect()
+        } else {
+            Vec::new()
+        };
+        FrameLights { candidates, static_lights, gob_cache: std::cell::RefCell::new(std::collections::HashMap::new()) }
+    }
+
+    /// [`lights_for`] reusing a frame's precomputed [`FrameLights`] (candidates + static set +
+    /// per-instance Gob illumination cache).
+    pub fn lights_for_cached<'a>(&'a self, frame: &FrameLights<'a>, item: &DrawItem, centre: Vec3, radius: f32) -> Vec<(&'a Light, Vec3)> {
+        if item.grass.is_some() {
+            return Vec::new();
+        }
+        let inst = &self.instances[item.instance];
+        if item.is_object {
+            if inst.chunk_of.is_none() {
+                if let Some(cached) = frame.gob_cache.borrow().get(&item.instance) {
+                    return cached.clone();
+                }
+                let (at, rad) = self.gob_place(item.instance);
+                let fades = self.light_fades.get(&item.instance);
+                let result: Vec<(&'a Light, Vec3)> = self
+                    .gob_lights_from(&frame.candidates, at, rad)
+                    .into_iter()
+                    .take(crate::gob_lights::VP_LIGHTS)
+                    .map(|(l, _)| {
+                        let index = self.lights.iter().position(|x| std::ptr::eq(x, l));
+                        let fade = fades.and_then(|f| f.iter().find(|(i, _)| Some(*i) == index)).map_or(1.0, |&(_, f)| f);
+                        (l, l.plain * fade)
+                    })
+                    .collect();
+                frame.gob_cache.borrow_mut().insert(item.instance, result.clone());
+                return result;
+            }
+            let fades = self.light_fades.get(&item.instance);
+            return self
+                .gob_lights_from(&frame.candidates, centre, radius)
+                .into_iter()
+                .take(crate::gob_lights::VP_LIGHTS)
+                .map(|(l, _)| {
+                    let index = self.lights.iter().position(|x| std::ptr::eq(x, l));
+                    let fade = fades.and_then(|f| f.iter().find(|(i, _)| Some(*i) == index)).map_or(1.0, |&(_, f)| f);
+                    (l, l.plain * fade)
+                })
+                .collect();
+        }
+        if use_static_lights() && self.shadow_focus.is_some() {
+            return frame.static_lights.clone();
+        }
+        self.lights_for(item, centre, radius)
+    }
+
+    /// The lights for an item at `centre`.
+    pub fn lights_for(&self, item: &DrawItem, centre: Vec3, radius: f32) -> Vec<(&Light, Vec3)> {
+        if item.grass.is_some() {
+            return Vec::new();
+        }
+        let inst = &self.instances[item.instance];
+        // Gob parts: the three lights Scene::virtual method sets up for the Gob at its position
+        // with its
+        // radius
+        // (src/gob_lights.rs).
+        if item.is_object {
+            let (at, radius) = if inst.chunk_of.is_none() { self.gob_place(item.instance) } else { (centre, radius) };
+            let fades = self.light_fades.get(&item.instance);
+            return self
+                .gob_lights(at, radius)
+                .into_iter()
+                .take(crate::gob_lights::VP_LIGHTS)
+                .map(|(l, _)| {
+                    let index = self.lights.iter().position(|x| std::ptr::eq(x, l));
+                    let fade = fades.and_then(|f| f.iter().find(|(i, _)| Some(*i) == index)).map_or(1.0, |&(_, f)| f);
+                    (l, l.plain * fade)
+                })
+                .collect();
+        }
+        // Every static part takes the game's one static set for the frame (src/gob_lights.rs
+        // static_part_lights: the dynamic-type-1 lights at the scene's point, the player's
+        // section 5). Without a player (no save) the stand-in below. TSL_STATIC_EXE=0
+        // forces the stand-in.
+        if use_static_lights() && self.shadow_focus.is_some() {
+            return self.static_part_lights(crate::gob_lights::STATIC_FAR).into_iter().map(|l| (l, l.plain)).collect();
+        }
+        let static_part = true;
+        let mut lights: Vec<(f32, &Light)> = self
+            .lights
+            .iter()
+            .filter(|l| if static_part { l.dyn_type == crate::gob_lights::STATIC_DYNAMIC_TYPE && l.lights_objects } else { l.lights_objects })
+            .filter(|l| {
+                // SetupLightsForThisPositionAndRadius: overlap in x and y.
+                (l.position.x - centre.x).abs() - l.radius < radius * 2.0 && (l.position.y - centre.y).abs() - l.radius < radius * 2.0
+            })
+            .map(|l| ((l.position - centre).length() / l.radius.max(1e-3), l))
+            .collect();
+        lights.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lights.into_iter().take(MAX_LIGHTS).map(|(_, l)| (l, l.plain)).collect()
+    }
+}
+
+/// The object an emitter belongs to (the Gob whose position orders and carries it): none
+/// for a room without animations (static parts), else the instance at its placement.
+fn emitter_gob(inst: &Instance) -> Option<(Vec3, Quat)> {
+    if inst.placed.kind == ObjectKind::Room && inst.animations.is_empty() {
+        return None;
+    }
+    let (_, rotation, translation) = inst.base.to_scale_rotation_translation();
+    Some((translation, rotation))
+}
+
+/// The skin's per-vertex bones as model node indices, and its rest pose in model space.
+fn skin_binding(
+    model: &Model,
+    node_index: usize,
+    rest_model: &[Mat4],
+    geometry: &Geometry,
+    mesh: &tsl_formats::mdl::Mesh,
+    skin: &tsl_formats::mdl::Skin,
+) -> Option<SkinBinding> {
+    let n = geometry.positions.len();
+    if mesh.vertex_data.bone_weights.len() != n || mesh.vertex_data.bone_indices.len() != n {
+        return None;
+    }
+    // Bone slot -> model node: the bone map gives the slot of each node by its place in the walk from the model's
+    // root (src/skin.rs `slot_nodes`), not by its name index.
+    let slot_node = crate::skin::slot_nodes(model, node_index, skin);
+    let skin_to_model = rest_model[node_index];
+    let mut bones = Vec::with_capacity(n);
+    let mut weights = Vec::with_capacity(n);
+    for v in 0..n {
+        let mut b = [node_index as u32; 4];
+        let mut w = [0.0; 4];
+        for k in 0..4 {
+            let slot = mesh.vertex_data.bone_indices[v][k];
+            if slot < 0.0 {
+                continue;
+            }
+            if let Some(&node) = slot_node.get(&(slot as i32)) {
+                b[k] = node;
+                w[k] = mesh.vertex_data.bone_weights[v][k];
+            }
+        }
+        bones.push(b);
+        weights.push(w);
+    }
+    let rest_positions = geometry.positions.iter().map(|p| skin_to_model.transform_point3(Vec3::from(*p))).collect();
+    let rest_normals = geometry.normals.iter().map(|p| skin_to_model.transform_vector3(Vec3::from(*p)).normalize_or_zero()).collect();
+    let exe = crate::skin::ExeSkin::new(model, node_index, skin, &geometry.positions, &geometry.normals, &bones, &weights);
+    Some(SkinBinding { bones, weights, rest_positions, rest_normals, exe })
+}
+
+/// Whether skins take the game's own skinning (src/skin.rs); `TSL_SKIN_EXE=0` turns it off.
+fn use_game_skinning() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("TSL_SKIN_EXE").map(|v| v != "0").unwrap_or(true))
+}
+
+/// The engine's material choices for a mesh.
+fn material(res: &mut Resources, placed: &Placed, node: &tsl_formats::mdl::Node, mesh: &tsl_formats::mdl::Mesh, default_env_map: Option<&str>) -> Option<Material> {
+    let mut diffuse_name = texture_name(&mesh.textures[0]).map(str::to_string);
+    // A creature's body texture (or a workbench 3D armor preview's texture) replaces the model's
+    // own diffuse texture on meshes that have one.
+    if let (Some(texture), Some(_)) = (&placed.texture, &diffuse_name)
+        && matches!(placed.kind, ObjectKind::Creature | ObjectKind::Placeable)
+    {
+        diffuse_name = Some(texture.clone());
+    }
+    let diffuse_texture = diffuse_name.as_deref().and_then(|n| res.texture(n));
+    let lightmap =
+        if mesh.lightmapped { texture_name(&mesh.textures[1]).and_then(|n| res.texture(n)) } else { None };
+    let txi = diffuse_texture.as_ref().map(|t| t.txi.clone()).unwrap_or_default();
+    // internal field, the texture Material::HasEnvMap tests: InitializeTextures
+    // loads "bumpyshinytexture" into it, then "envmaptexture" over it. Without the
+    // bumpy-shiny pass (an AMD card) a bumpy-shiny material is drawn environment mapped
+    // alpha the part's (501OND's OND_tr04 pillars are solid).
+    let envmap_spec = txi.texture("envmaptexture").or(txi.texture("bumpyshinytexture")).map(str::to_string);
+    let envmap = envmap_spec.as_deref().and_then(|n| {
+        if n.eq_ignore_ascii_case("default") {
+            let fallback = default_env_map.filter(|s| !s.is_empty()).unwrap_or("cm_baremetal");
+            res.texture(fallback).or_else(|| res.texture("cm_baremetal"))
+        } else {
+            res.texture(n)
+        }
+    });
+    // PartTriMesh::Mat takes env[93]'s self-illumination from, (1, 1, 1), for a
+    // "decal" material when no selfillumcolor is keyed: decals are drawn full bright, while
+    // explicitly coloured additive/decal meshes (e.g., mine `fx_static` bubbles keying c100)
+    // keep their authored colour.
+    let node_self_illum = anim::static_value(node, 100, 3).map(|v| Vec3::new(v[0], v[1], v[2]));
+    let self_illum = if txi.flag("decal") == Some(true) {
+        node_self_illum.filter(|c| *c != Vec3::ZERO).unwrap_or(Vec3::ONE)
+    } else {
+        node_self_illum.unwrap_or(Vec3::ZERO)
+    };
+    let alpha = anim::static_value(node, 132, 1).map_or(1.0, |v| v[0]);
+    let water_alpha = txi.number("wateralpha").unwrap_or(1.0);
+    // A mesh whose texture is missing still draws (the engine binds nothing); one with no
+    // texture at all draws untextured.
+    let uv_scroll = crate::uv_anim::UvScroll::new(mesh.animate_uv, mesh.uv_direction, mesh.uv_jitter);
+    let flipbook = diffuse_texture.as_ref().and_then(|t| {
+        let frames = t.texture.layers.len();
+        (!t.texture.cube && frames > 1).then(|| (t.txi.number("fps").unwrap_or(1.0), frames))
+    });
+    let env_declared = envmap_spec.is_some() || txi.flag("isenvironmentmapped") == Some(true);
+    Some(Material {
+        // RenderBumpmapFallback (path 6: a bump map, no lightmap or environment map) draws opaque.
+        // Also force Opaque when a TXI declares envmaptexture/bumpyshinytexture/isenvironmentmapped
+        // (diffuse alpha is a reflectivity mask, never surface transparency) and no cubemap loaded.
+        blending: if (txi.texture("bumpmaptexture").is_some()
+            && lightmap.is_none()
+            && envmap.is_none()
+            && matches!(txi.blending(), tsl_formats::txi::Blending::Normal))
+            || (env_declared && envmap.is_none() && matches!(txi.blending(), tsl_formats::txi::Blending::Normal))
+        {
+            Blend::Opaque
+        } else {
+            txi.blending().into()
+        },
+        diffuse_texture,
+        lightmap,
+        envmap,
+        diffuse: Vec3::from(mesh.diffuse),
+        ambient: Vec3::from(mesh.ambient),
+        self_illum,
+        alpha,
+        water_alpha,
+        transparency_hint: mesh.transparency_hint,
+        background: mesh.background_geometry,
+        uv_scroll,
+        flipbook,
+        two_sided: false,
+    })
+}
+
+/// A creature's anim base over the scene (client_anim's AnimBase): the server numbers named by
+/// its set (CSWCAnimBase::GetAnimationName), played on its body's channels, its heads after it
+/// (CSWCAnimBaseTW::SetAnimationInternal).
+pub struct SceneBase<'a> {
+    pub scene: &'a mut Scene,
+    pub instance: usize,
+    pub set: crate::client_anim::AnimSet,
+}
+
+impl SceneBase<'_> {
+    fn name(&self, id: u16) -> Option<String> {
+        crate::client_anim::animation_name(self.scene.animations.as_deref()?, id, &self.set)
+    }
+
+    fn find(&self, id: u16) -> Option<&tsl_formats::mdl::Animation> {
+        let name = self.name(id)?;
+        self.scene.instances.get(self.instance)?.find_anim_scaled(&name).map(|(a, _)| a)
+    }
+}
+
+impl crate::client_anim::AnimBase for SceneBase<'_> {
+    fn has(&self, id: u16) -> bool {
+        self.find(id).is_some()
+    }
+
+    fn length_ms(&self, id: u16) -> f32 {
+        self.find(id).map_or(0.0, |a| if a.length > 0.0 { a.length * 1000.0 } else { 0.0 })
+    }
+
+    fn time_ms(&self, id: u16) -> f32 {
+        let (Some(a), Some(inst)) = (self.find(id), self.scene.instances.get(self.instance)) else { return 0.0 };
+        let t = if inst.animations.first().is_some_and(|n| n.eq_ignore_ascii_case(&a.name)) {
+            channel_time(inst.clock, a.length, inst.once)
+        } else if let Some(o) = inst.overlay.as_ref().filter(|o| o.name.eq_ignore_ascii_case(&a.name)) {
+            channel_time(o.clock, a.length, o.flags & 1 != 0)
+        } else {
+            0.0
+        };
+        if t <= 0.0 { 0.0 } else { t * 1000.0 }
+    }
+
+    fn play(&mut self, id: u16, speed: f32, flags: u32, start: f32) {
+        if let Some(name) = self.name(id) {
+            self.scene.play_channel(self.instance, &name, speed, flags, start);
+        }
+    }
+
+    fn overlay(&mut self, id: u16, speed: f32, flags: u32) {
+        // SetOverlayAnimation leaves the pause alone (both humanoid "pause1" and creature "cpause1").
+        if let Some(name) = self.name(id).filter(|n| !n.eq_ignore_ascii_case("pause1") && !n.eq_ignore_ascii_case("cpause1")) {
+            self.scene.play_overlay(self.instance, &name, speed, flags);
+        }
+    }
+
+    fn out_of_place(&mut self, on: bool) {
+        if let Some(inst) = self.scene.instances.get_mut(self.instance) {
+            inst.out_of_place = on;
+        }
+    }
+
+    /// The anim base's items hidden or shown (client_anim.rs: a weapon put away for an animation). A body that is
+    /// itself out of the scene (`Scene::hide_instances`: the render client faded it out or let it go, `hide_object`)
+    /// keeps its items hidden: showing them would draw a weapon in the air where no creature is; they come back with
+    /// the body (`show_instances`).
+    fn hide_items(&mut self, hidden: bool) {
+        let body = self.instance;
+        let body_hidden = self.scene.instances.get(body).is_some_and(|b| b.hidden);
+        if !hidden && body_hidden {
+            return;
+        }
+        for inst in self.scene.instances.iter_mut().filter(|i| i.placed.kind == ObjectKind::Item && i.attach.is_some_and(|(b, _)| b == body)) {
+            inst.hidden = hidden;
+        }
+    }
+
+    fn death_effect(&mut self, appearance: Option<usize>) {
+        self.scene.death_visual(self.instance, appearance);
+    }
+}
+
+#[cfg(test)]
+impl Scene {
+    pub(crate) fn add_instance_for_test(
+        &mut self,
+        model: Rc<Model>,
+        placed: Placed,
+        attach: Option<(usize, usize)>,
+        hidden: bool,
+    ) -> usize {
+        let rest = crate::anim::Pose::rest(&model);
+        let rest_model = rest.world(&model);
+        let gob = crate::room_gob::GobInfo::new(&model, &rest.local, false);
+        let gob_sphere = crate::gob_lights::gob_radius(&model, 1.0);
+        let idx = self.instances.len();
+        self.instances.push(Instance {
+            placed,
+            model: model.clone(),
+            chain: vec![model],
+            chain_scales: vec![1.0],
+            stunt_chain: Vec::new(),
+            stunt_scales: Vec::new(),
+            visual_slide: None,
+            base: Mat4::IDENTITY,
+            attach,
+            animations: Vec::new(),
+            started: 0.0,
+            clock: 0.0,
+            rate: 1.0,
+            weight: 1.0,
+            transition: 0.25,
+            once: false,
+            pose: None,
+            overlay: None,
+            then: None,
+            world: rest_model.clone(),
+            model_space: rest_model.clone(),
+            skin_local: Vec::new(),
+            rest_model,
+            rest,
+            chunk_of: None,
+            scale: 1.0,
+            gob_sphere,
+            client: None,
+            gob,
+            gob_node: false,
+            hidden,
+            unrendered: false,
+            attach_mode: 0,
+            pins: Vec::new(),
+            pin_points: Vec::new(),
+            out_of_place: false,
+            anim_base: crate::animbase::AnimBase::default(),
+            gob_state: crate::animbase::GobState::default(),
+            sight: crate::scene_rooms::Occlusion::default(),
+            tilt_up: Vec3::Z,
+            hit_cache: std::cell::OnceCell::new(),
+        });
+        idx
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    fn ascii_model(name: &str, anims: &[(&str, f32)]) -> Rc<Model> {
+        let mut src = format!(
+            "newmodel {name}\nbeginmodelgeom {name}\nnode dummy {name}\n  parent NULL\nendnode\nendmodelgeom {name}\n"
+        );
+        for (aname, len) in anims {
+            src.push_str(&format!(
+                "newanim {aname} {name}\n  length {len}\n  transtime 0.25\n  animroot {name}\n  node dummy {name}\n    parent NULL\n  endnode\ndoneanim {aname} {name}\n"
+            ));
+        }
+        src.push_str(&format!("donemodel {name}\n"));
+        let opts = tsl_formats::mdl::AsciiOptions::default();
+        Rc::new(tsl_formats::mdl::parse_ascii(src.as_bytes(), opts).expect("valid test ascii mdl"))
+    }
+
+    #[test]
+    fn slide_creature_position_tracks_walk_glides_nudge_and_snaps_teleport() {
+        // Normal walking / Force Speed step (<= 0.45 m): zero lag, tracks 1:1.
+        let mut s = Some((Vec3::ZERO, Vec3::ZERO));
+        let step = slide_creature_position(&mut s, Vec3::new(0.30, 0.0, 0.0), 1.0 / 30.0);
+        assert_eq!(step, Vec3::new(0.30, 0.0, 0.0));
+
+        // Combat melee unsticking nudge (1.5 m): glides smoothly instead of teleporting in 1 frame.
+        let mut s = Some((Vec3::ZERO, Vec3::ZERO));
+        let mid = slide_creature_position(&mut s, Vec3::new(1.5, 0.0, 0.0), 1.0 / 30.0);
+        assert!(mid.x > 0.1 && mid.x < 1.0, "expected smooth glide, got {mid:?}");
+
+        // True JumpToObject / cutscene teleport (>= 6.0 m): snaps immediately.
+        let mut s = Some((Vec3::ZERO, Vec3::ZERO));
+        let warp = slide_creature_position(&mut s, Vec3::new(12.0, 0.0, 0.0), 1.0 / 30.0);
+        assert_eq!(warp, Vec3::new(12.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn stunt_chain_overrides_base_chain_and_detaches_cleanly() {
+        let base = ascii_model("n_darthsion", &[("pause1", 1.0)]);
+        let stunt = ascii_model("n_darthsion02", &[("cut001wl", 8.0), ("cut002w", 11.5)]);
+        let mut scene = Scene::blank();
+        let placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "n_darthsion".into(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: String::new(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let i = scene.add_instance_for_test(base, placed, None, false);
+
+        // Before stunt attach: stunt clips are absent.
+        assert!(scene.instances[i].find_anim_scaled("cut001wl").is_none());
+        assert!(scene.instances[i].find_anim_scaled("pause1").is_some());
+
+        // Attach stunt chain: cut001wl & cut002w resolve with stunt priority, base pause1 remains fallback.
+        scene.instances[i].stunt_chain = vec![stunt];
+        scene.instances[i].stunt_scales = vec![1.0];
+        let (a1, _) = scene.instances[i].find_anim_scaled("cut001wl").expect("cut001wl from stunt");
+        assert!((a1.length - 8.0).abs() < 1e-5);
+        let (a2, _) = scene.instances[i].find_anim_scaled("cut002w").expect("cut002w from stunt");
+        assert!((a2.length - 11.5).abs() < 1e-5);
+        assert!(scene.instances[i].find_anim_scaled("pause1").is_some());
+
+        // Detach stunt: stunt clips vanish cleanly.
+        scene.set_stunt_model(i, None);
+        assert!(scene.instances[i].find_anim_scaled("cut001wl").is_none());
+    }
+
+    #[test]
+    fn rigid_body_droid_mesh_produces_bumped_out_shell_positions() {
+        let scene = Scene::blank();
+        let item = DrawItem {
+            instance: 0,
+            node: 0,
+            name: "droid_body".into(),
+            geometry: Rc::new(Geometry {
+                positions: vec![[1.0, 2.0, 3.0], [0.0, 0.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+                uv0: vec![[0.0, 0.0]; 2],
+                uv1: vec![[0.0, 0.0]; 2],
+                indices: vec![],
+            }),
+            skin: None,
+            material: Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::ZERO,
+                alpha: 1.0,
+                diffuse_texture: None,
+                lightmap: None,
+                envmap: None,
+                blending: Blend::Opaque,
+                water_alpha: 1.0,
+                transparency_hint: 0,
+                background: false,
+                uv_scroll: None,
+                flipbook: None,
+                two_sided: false,
+            },
+            is_object: true,
+            affected_by_fog: true,
+            dangly: None,
+            grass: None,
+            tweak: None,
+        };
+        let bumped = scene.shell_positions(&item, 0.05).expect("rigid-body Gob item must produce shell positions");
+        assert_eq!(bumped.len(), 2);
+        assert!((bumped[0][2] - 3.05).abs() < 1e-5);
+        assert!((bumped[1][0] - 0.05).abs() < 1e-5);
+
+        // Room static geometry (is_object == false) does not get bumped-out shells.
+        let mut static_item = item;
+        static_item.is_object = false;
+        assert!(scene.shell_positions(&static_item, 0.05).is_none());
+    }
+}

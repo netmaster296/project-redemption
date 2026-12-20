@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = [
+    "actions",
+    "ai",
+    "anim",
+    "app",
+    "audio",
+    "combat",
+    "dialogue",
+    "encounter",
+    "events",
+    "formats",
+    "gui",
+    "input",
+    "items",
+    "journal",
+    "minigame",
+    "module",
+    "movies",
+    "net",
+    "nwscript",
+    "objects",
+    "party",
+    "pazaak",
+    "render",
+    "resman",
+    "rules",
+    "session",
+    "sim",
+    "tsl-cli",
+    "walkmesh",
+    "world",
+]
+
+[workspace.package]
+license-file = "../LICENSE"
+# rustc 1.87 to 1.99 miscompile certain one-sided max/min clamp expressions;
+# 1.100.0 includes the upstream LLVM fix.
+rust-version = "1.100"
+
+[workspace.lints.clippy]
+needless_range_loop = "allow"
+needless_bool = "allow"
+
+[profile.release]
+debug = "line-tables-only"

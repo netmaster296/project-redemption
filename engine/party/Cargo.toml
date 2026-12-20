@@ -1,0 +1,17 @@
+[package]
+name = "tsl-party"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption party roster, experience distribution, and party death handling over traits"
+
+[dependencies]
+tsl-rules = { path = "../rules" }
+
+[features]
+# The fake World (src/fake.rs) for other crates' tests.
+fake = []
+
+[lints]
+workspace = true

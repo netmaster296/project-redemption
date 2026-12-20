@@ -1,0 +1,25 @@
+[package]
+name = "tsl-cli"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption command-line asset, archive, and save inspector"
+
+[[bin]]
+name = "redemption-cli"
+path = "src/main.rs"
+
+[dependencies]
+tsl-formats = { path = "../formats" }
+tsl-anim = { path = "../anim" }
+tsl-resman = { path = "../resman" }
+tsl-nwscript = { path = "../nwscript" }
+tsl-walkmesh = { path = "../walkmesh" }
+tsl-world = { path = "../world" }
+tsl-audio = { path = "../audio" }
+tsl-movies = { path = "../movies" }
+png = "0.18.1"
+
+[lints]
+workspace = true

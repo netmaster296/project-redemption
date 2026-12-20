@@ -1,0 +1,10 @@
+# Credits & Third-Party Notices
+
+## Original Creators
+*Star Wars: Knights of the Old Republic II — The Sith Lords* was developed by Obsidian Entertainment, Inc. (on the Aurora/Odyssey engine technology originally developed by BioWare) and published by LucasArts (Lucasfilm Ltd. / The Walt Disney Company), with later desktop ports by Aspyr Media, Inc. `Project Redemption` is an independent fan project and is not affiliated with or endorsed by any of those entities. Aside from the legal jargon, I want to express profound gratitude and admiration for the ingenuity it took to create KOTOR II, narratively, mechanically, and politically. Despite tight time constraints, the people on this team created, in my opinion, the single greatest Star Wars narrative.
+
+## Community Attribution
+- **Lane (`LaneDibello`) — "KotOR 1 GOG Reverse Engineering" (Deadly Stream):** Selected internal symbol/function names carried over during early engine interoperability research were used. No Ghidra database or binary export from that project is included or redistributed in this repository. I want to give special credit to Lane for his contributions to the KOTOR community at large. I originally found him due to his presence on YouTube where he made videos explaining the complex speedrun techniques in KOTOR I.
+
+## Third-Party Rust Dependencies
+All external Rust crates declared in `engine/Cargo.toml` and `engine/Cargo.lock` remain under their respective upstream open-source licenses (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unlicense, 0BSD, CC0-1.0, Unicode-3.0, and MPL-2.0; multi-licensed crates such as `r-efi` are used under their permissive MIT/Apache-2.0 options). All dependencies are compatible with the **Project Redemption Strong-Copyleft License (`PR-SCL v1.0 or later`)** under Section 8 of [LICENSE](LICENSE). Unmodified `MPL-2.0` dependencies (the `symphonia` 0.5.x audio decoder crates) are combined into a Larger Work pursuant to `MPL-2.0` §3.3 and remain governed by and available under `MPL-2.0` as standalone upstream files.

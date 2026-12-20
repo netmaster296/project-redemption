@@ -1,0 +1,2113 @@
+//! `redemption`: Project Redemption standalone renderer, viewer, and runtime host.
+
+/// Default user-writable saves directory outside the game installation (read-in-place policy).
+pub(crate) fn default_user_saves_dir() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("REDEMPTION_SAVES_DIR")
+        && !dir.is_empty()
+    {
+        return std::path::PathBuf::from(dir);
+    }
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.is_empty()
+    {
+        return std::path::PathBuf::from(local).join("ProjectRedemption").join("saves");
+    }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return std::path::PathBuf::from(xdg).join("project-redemption").join("saves");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return std::path::PathBuf::from(home).join(".local").join("share").join("project-redemption").join("saves");
+    }
+    std::env::temp_dir().join("project-redemption-saves")
+}
+
+/// Default user-writable configuration INI outside the game installation (read-in-place policy).
+/// Seeds from the game install's `swkotor2.ini` on first run so existing settings carry over
+/// without ever writing inside the Steam/GOG install folder.
+pub(crate) fn default_user_ini_path(game: &std::path::Path) -> std::path::PathBuf {
+    let path = if let Ok(p) = std::env::var("REDEMPTION_INI")
+        && !p.is_empty()
+    {
+        std::path::PathBuf::from(p)
+    } else {
+        #[cfg(windows)]
+        let base = std::env::var("LOCALAPPDATA")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(|local| std::path::PathBuf::from(local).join("ProjectRedemption").join("swkotor2.ini"));
+        #[cfg(not(windows))]
+        let base: Option<std::path::PathBuf> = None;
+        base.or_else(|| {
+            std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|xdg| std::path::PathBuf::from(xdg).join("project-redemption").join("swkotor2.ini"))
+        })
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|home| std::path::PathBuf::from(home).join(".config").join("project-redemption").join("swkotor2.ini"))
+        })
+        .unwrap_or_else(|| std::env::temp_dir().join("project-redemption-swkotor2.ini"))
+    };
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let seed = game.join("swkotor2.ini");
+        if seed.is_file() {
+            let _ = std::fs::copy(&seed, &path);
+        }
+    }
+    path
+}
+
+mod gui;
+mod double_click;
+mod savegame;
+mod gui_dialog;
+mod dialog_camera_host;
+mod dialog_host;
+mod gui_gl;
+mod gui_hud;
+mod hud_frame;
+mod hud_actions;
+mod hud_target;
+mod hud_builders_sim;
+mod hud_apply;
+mod gui_legal;
+mod gui_pad;
+#[allow(dead_code)] // the death sequence and the handlers' effects wait for a wiped-party message from the sim
+mod gui_death;
+mod death_sequence;
+#[allow(dead_code)] // the summary's events, texts and effects wait for the client events
+mod gui_summary;
+#[allow(dead_code)] // the game's whole bar schedule, tested; the viewer's load shows two of its values
+mod loadbar;
+mod gui_load;
+mod movie;
+mod gui_credits;
+mod gui_debug;
+mod gui_demo;
+mod gui_front;
+#[allow(dead_code)] // the developer module list and the mods toggle are hidden controls: only their logic and tests are here
+mod gui_mainmenu;
+mod gui_titlemovies;
+#[allow(dead_code)] // the Pazaak and HUD screens (other packages) call it
+mod gui_tutorial;
+mod tutorial_window;
+mod script_box;
+mod pause_by_combat;
+mod gui_titlemusic;
+mod intro;
+mod movie_ini;
+mod client_options;
+mod options_effects;
+mod gui_optcheck;
+mod gui_options;
+mod gui_optscreens;
+mod gui_optmain;
+mod gui_keymap;
+mod display;
+mod movie_player;
+mod gui_menu;
+mod gui_skillinfo;
+mod equip_damage;
+mod gui_equip;
+mod gui_inventory;
+mod gui_character;
+mod gui_journal;
+mod gui_screens;
+mod feedback_play;
+mod gui_party;
+mod menu_data;
+mod talk;
+mod lipsync;
+mod sound;
+mod ui_audio;
+mod play_input;
+mod input_blocks;
+mod frame_clock;
+mod play_ui;
+mod playsim;
+mod gap_log;
+mod control_follows_party;
+mod walk_creatures;
+mod newgame;
+mod gui_scene;
+mod gui_chargen;
+mod gui_create;
+mod gui_saveload;
+mod gui_computer;
+mod gui_bark;
+mod gui_galaxy;
+mod gui_letterbox;
+mod gui_pause;
+mod map_hider;
+mod map_return;
+mod gui_trade;
+mod gui_pazaak;
+mod gui_pazaak_screen;
+mod gui_pazaak_standalone;
+#[cfg(test)]
+mod gui_pazaak_tests;
+mod gui_upgrade;
+mod gui_swoop_upgrade;
+mod gui_upgrade_entry;
+mod loadgame;
+/// the game's load path run over the viewer's folders (load_lifted.rs over a WorldHost; cli-anim-saveload-quickload-3).
+mod load_host;
+mod saveslots;
+mod redeemed_hud;
+mod redeemed_playtest;
+mod audit_dialogues;
+mod audit_world;
+
+use std::path::PathBuf;
+use std::process;
+
+use glam::Vec3;
+use tsl_render::area::{Area, ObjectKind, Placed};
+use tsl_render::camera::Camera;
+use tsl_render::follow::{AreaRays, CameraOptions, CameraStyle, FollowCamera, FollowInput};
+use tsl_render::gpu::{FogMode, Gpu, Options};
+use tsl_render::overlay::Overlay;
+use tsl_render::player::{Arrival, PlayerController, Travel, World};
+use tsl_sim::Thing;
+use tsl_sim::transition::{self, Destination};
+use tsl_render::resources::{DEFAULT_TEXTURE_PACK, Resources};
+use tsl_render::scene::Scene;
+use tsl_render::window::{Play, Viewer};
+
+const USAGE: &str = "\
+usage: redemption [--game DIR] MODULE [options]
+       redemption [--game DIR] --save SAVEDIR [options]
+       redemption [--game DIR] --model NAME [options]
+       redemption --convert IN.tga|IN.tpc|IN.dds OUT.png
+       redemption --gui [SCREEN] [--size WxH] [--screenshot OUT.png] [--mouse X,Y]
+       redemption --movie NAME [--size WxH] [--loop] [--screenshot OUT.png [--frame N|--time S]]
+       redemption --input [STEPS] [--class N] [--pad NAME[:VVVV:PPPP]]
+
+Draws the area MODULE enters (rooms from its .lyt, lighting and fog from its .are, and the
+placeables, doors and creatures of its .git), or one model (--model), in a window with a
+free camera, or into a PNG with --screenshot.
+
+--save draws the module a saved game is in as it was saved: its .git state (objects where
+they were, doors open or shut), the player from module.ifo and the party members from
+SAVEGAME.sav, with the camera behind the player (the save's own camera isn't stored).
+
+options:
+  --focus-pause              with --play: pause while the window is in the background. Off by
+                             default; swkotor2.ini [Game Options] PauseOnFocusLoss=1 turns it
+                             on too, and TSL_FOCUS_PAUSE=1 or =0 overrides both
+  --no-pad                   with --play: disable controller input (gilrs); --drive also takes
+                             pad=LX/LY[/RX/RY]; --gui padhelp[:ps] and padmenu[:ROW[:COL]] show
+                             controller help/menu panels
+  --play                     walk the player over the area's walkmesh (the saved player, or a
+                             stand-in at the module's entry point), the camera following
+  --travel TAG               with --play: step into the transition trigger or door tagged TAG
+  --save-to DIR              with --save and --play: F4 saves the game into DIR (outside the
+                             game installation), overwritten each time
+  --ini FILE                 with --play: configuration .ini read and written by options screens;
+                             default: per-user app data swkotor2.ini seeded read-only from the install
+  --saves DIR                with --save and --play --scripts: folder Load Game and Save Game
+                             list and write (default: REDEMPTION_SAVES_DIR or per-user app data
+                             saves folder outside the game install); F4 quicksaves and F5
+                             quickloads; --drive takes save=NAME, save=SLOT/NAME, load=SLOT,
+                             quicksave and quickload
+  --save-now                 with --save-to: save at once and exit, without a window
+  --drive KEYS:SECONDS,...   with --play: script keyboard/camera/HUD/action steps at 30 fps
+                             before --screenshot
+  --screenshot OUT.png       render one frame to OUT.png and exit
+  --camera x,y,z,yaw,pitch   camera position; yaw degrees from +X toward +Y, pitch up
+  --look x,y,z,tx,ty,tz      camera at x,y,z looking at tx,ty,tz
+  --game-camera x,y,z,w,qx,qy,qz
+                             camera position and orientation quaternion (w,x,y,z)
+  --size WxH                 image or window size (default 1280x720)
+  --fov DEGREES              vertical field of view (default: the area's camera style, 55)
+  --near N, --far F          clip planes (default 0.1 and 5000)
+  --yaw DEGREES              with --play: initial follow camera yaw (degrees CCW from +X)
+  --time SECONDS             animation time (default 0)
+  --anim NAME                animation for --model (default pause1, else the model's first)
+  --room-time SECONDS        room animloop clock, apart from --time
+  --state FILE.json          scene state sidecar JSON to pose objects and room clocks
+  --vfx SPEC[,SPEC]          visual effects (visualeffects.2da rows); TSL_VFX_TRACE=1 traces
+  --vfx-ms MS                how long effects run before --screenshot (default 300)
+  --rooms-only               leave out placeables, doors and creatures
+  --powered                  lightsabers ignited, as in combat (default: off)
+  --no-weather               leave out area rain, snow and lightning
+  --no-lightning             suppress random weather lightning flashes
+  --fog game|off|flat        fog mode (default: game; `on` is the same)
+  --gpu-class amd|no-nv2x    shader path selection (default: amd)
+  --gamma E                  brightness pass exponent (default: from swkotor2.ini Brightness)
+  --samples N                multisampling, 1 or 4 (default: 4)
+  --glow on|off              frame-buffer glow pass (default: on unless ini Frame Buffer=0)
+  --soft-shadows on|off      soft shadows blur pass (default: from ini Soft Shadows)
+  --effect NAME[,NAME]       frame-buffer effects (motion-blur, scan-noise, distortion, or
+                             videoeffects.2da label / row:N)
+  --texture-pack NAME        swpc_tex_tpa (default), swpc_tex_tpb or swpc_tex_tpc
+  --resources DIR            overlay folder searched ahead of the game install (modules/,
+                             override/); repeatable
+  --redeemed-pack FILE       opt-in Project Redemption combat animation pack manifest
+                             (`redeemed_anim.toml`): splices `[[clip_pack]]` supermodels,
+                             enables smoothstep locomotion, branching combos, DEX-scaled evades,
+                             Force powers, sparring arena, diegetic HUD, radial style wheel,
+                             and 4-tab combat overlay. Preview standalone with
+                             `--gui redeemed_controls [--redeemed-pack FILE] [--tab ...]`.
+  --record-dir DIR           with --play and --drive: render 30fps driven frames to
+                             DIR/frame_0000.png, ... headlessly and exit cleanly
+  --record-stride N          with --record-dir: save every N-th driven frame (default 1)
+  --info                     print what was loaded and missing
+  --scripts                  run module/save scripts and simulation alongside the viewer
+  --client match|messages    with --play --scripts (or --talk): scene sync mode (`match` default
+                             or `messages`; TSL_CLIENT overrides when omitted)
+  --seed N                   with --play --scripts (or --talk): simulation RNG seed
+  --bench N                  render N animated frames offscreen and print frame time
+  --sound                    play area music, ambience, sound objects, voice-over and GUI audio
+                             (TSL_AUDIO_DEBUG=1 logs; TSL_AUDIO_NULL=1 runs headless)
+  --bic FILE                 start a new game with character file FILE at module 001ebo
+  --talk TAG                 start a conversation with object tagged TAG
+  --window                   with --talk: show the conversation window instead of terminal stdin
+
+--convert writes an image file (TGA/TPC/DDS) as PNG.
+
+The game data folder is discovered read-only from --game DIR, REDEMPTION_GAME_DIR, TSL_GAME_DIR,
+Steam libraries, or default GOG install paths.
+
+Window controls: right mouse drag looks; W/A/S/D move, Q/E down/up, Shift faster;
+P prints the camera; F12 saves redemption-N.png; Space pauses animation; Esc quits.
+With --play: W/S and Z/C move, A/D turn camera, right-drag looks, Tab toggles free camera,
+E uses doors/talks, G pathfinds to next waypoint, F4 saves (--save-to / --saves).
+
+Copyright (c) 2026 Project Redemption Contributors. Provided AS IS, without warranty.
+Licensed under PR-SCL v1.0 or later (including Section 1); see LICENSE for terms and source.";
+
+struct Args {
+    game: Option<PathBuf>,
+    module: Option<String>,
+    model: Option<String>,
+    save: Option<PathBuf>,
+    screenshot: Option<PathBuf>,
+    camera: Option<Camera>,
+    width: u32,
+    height: u32,
+    fov: Option<f32>,
+    near: Option<f32>,
+    far: Option<f32>,
+    yaw: Option<f32>,
+    time: f32,
+    anim: Option<String>,
+    objects: bool,
+    fog: FogMode,
+    gamma: Option<f32>,
+    /// `--gpu-class amd|nv2x` (src/render_states.rs): the NV2x-level branches stay unused unless asked.
+    gpu_class: tsl_render::render_states::GpuClass,
+    glow: Option<bool>,
+    /// `--soft-shadows on|off` (render_options.rs `soft_shadows_drawn` from the ini when not given).
+    soft_shadows: Option<bool>,
+    /// `--effect NAME[,NAME]`: frame-buffer effects for the screenshot (src/effects.rs).
+    effects: Vec<String>,
+    samples: u32,
+    texture_pack: String,
+    info: bool,
+    bench: Option<u32>,
+    play: bool,
+    /// --no-pad: no controller (gamepad.rs), with --play.
+    no_pad: bool,
+    /// --focus-pause: pause the game while the window is in the background (focus.rs `pause_setting`).
+    focus_pause: bool,
+    scripts: bool,
+    powered: bool,
+    /// --no-weather, --no-lightning.
+    weather: bool,
+    lightning: bool,
+    travel: Option<String>,
+    save_to: Option<PathBuf>,
+    /// --saves DIR: the saves folder the save and load screen lists and writes (default: the
+    /// install's saves folder; F4 quicksaves into it when the flag is given, F5 quick loads from it).
+    saves: Option<PathBuf>,
+    /// --ini FILE: the swkotor2.ini the options screens write when the options screen closes (
+    /// "Options screens"); the options are read from it too. Without it they are read from the install's
+    /// ini and kept for the session: the player's own file is never written unasked.
+    ini: Option<PathBuf>,
+    /// --save-now: F4 at once, without a window (to test the save path unattended).
+    save_now: bool,
+    drive: Vec<(String, f32)>,
+    sound: bool,
+    talk: Option<String>,
+    window: bool,
+    /// --bic FILE: a new game's character file.
+    bic: Option<PathBuf>,
+    /// --state FILE: the game's scene state at a capture (scene_state.rs).
+    state: Option<PathBuf>,
+    /// --room-time S: the rooms' animloop clock, apart from --time.
+    room_time: Option<f32>,
+    /// --vfx SPEC[,SPEC]: visual effects put on objects (src/vfx.rs), and --vfx-ms: how long
+    /// they run before a screenshot.
+    vfx: Vec<String>,
+    vfx_ms: f32,
+    /// --client match|messages (playsim.rs `ClientMode`): None when not given (TSL_CLIENT, else match).
+    client: Option<playsim::ClientMode>,
+    /// --seed N (playsim.rs `set_play_seed`): the server's dice seed; None when not given (the load's 0).
+    seed: Option<u32>,
+    /// --redeemed-pack MANIFEST.toml: opt-in Project Redemption combat pack & live playtest controller.
+    redeemed_pack: Option<PathBuf>,
+    /// --record-dir DIR: render 30fps --drive frames into DIR/frame_0000.png, ... headlessly.
+    record_dir: Option<PathBuf>,
+    /// --record-stride N: save every N-th frame during --record-dir (default 1).
+    record_stride: u32,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut args = Args {
+        game: tsl_render::discover_install(),
+        module: None,
+        model: None,
+        save: None,
+        screenshot: None,
+        camera: None,
+        width: 1280,
+        height: 720,
+        fov: None,
+        near: None,
+        far: None,
+        yaw: None,
+        time: 0.0,
+        gpu_class: tsl_render::render_states::GpuClass::default(),
+        anim: None,
+        objects: true,
+        fog: FogMode::Game,
+        gamma: None,
+        glow: None,
+        soft_shadows: None,
+        effects: Vec::new(),
+        samples: 4,
+        texture_pack: DEFAULT_TEXTURE_PACK.to_string(),
+        info: false,
+        bench: None,
+        play: false,
+        no_pad: false,
+        focus_pause: false,
+        scripts: false,
+        powered: false,
+        weather: true,
+        lightning: true,
+        travel: None,
+        save_to: None,
+        saves: None,
+        ini: None,
+        save_now: false,
+        drive: Vec::new(),
+        sound: false,
+        talk: None,
+        window: false,
+        bic: None,
+        state: None,
+        room_time: None,
+        vfx: Vec::new(),
+        vfx_ms: 300.0,
+        client: None,
+        seed: None,
+        redeemed_pack: None,
+        record_dir: None,
+        record_stride: 1,
+    };
+    let mut it = std::env::args().skip(1);
+    let number = |v: Option<String>, what: &str| -> Result<f32, String> {
+        v.ok_or(format!("{what} needs a value"))?.parse().map_err(|e| format!("{what}: {e}"))
+    };
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--game" => args.game = Some(PathBuf::from(it.next().ok_or("--game needs a folder")?)),
+            "--model" => args.model = Some(it.next().ok_or("--model needs a name")?),
+            "--save" => args.save = Some(PathBuf::from(it.next().ok_or("--save needs a save folder")?)),
+            "--screenshot" => args.screenshot = Some(PathBuf::from(it.next().ok_or("--screenshot needs a file")?)),
+            "--camera" => args.camera = Some(Camera::parse(&it.next().ok_or("--camera needs x,y,z,yaw,pitch")?)?),
+            "--look" => {
+                let text = it.next().ok_or("--look needs x,y,z,tx,ty,tz")?;
+                let v: Vec<f32> = text.split(',').map(|n| n.trim().parse()).collect::<Result<_, _>>().map_err(|e| format!("--look: {e}"))?;
+                let [x, y, z, tx, ty, tz] = v[..] else { return Err("--look needs x,y,z,tx,ty,tz".into()) };
+                args.camera = Some(Camera::looking_at(Vec3::new(x, y, z), Vec3::new(tx, ty, tz)));
+            }
+            "--game-camera" => {
+                let text = it.next().ok_or("--game-camera needs x,y,z,w,qx,qy,qz")?;
+                let v: Vec<f32> = text.split(',').map(|n| n.trim().parse()).collect::<Result<_, _>>().map_err(|e| format!("--game-camera: {e}"))?;
+                let [x, y, z, w, qx, qy, qz] = v[..] else { return Err("--game-camera needs x,y,z,w,qx,qy,qz".into()) };
+                args.camera = Some(Camera::from_game(Vec3::new(x, y, z), w, qx, qy, qz));
+            }
+            "--size" => {
+                let text = it.next().ok_or("--size needs WxH")?;
+                let (w, h) = text.split_once(['x', 'X']).ok_or("--size wants WxH")?;
+                args.width = w.parse().map_err(|e| format!("--size: {e}"))?;
+                args.height = h.parse().map_err(|e| format!("--size: {e}"))?;
+            }
+            "--fov" => args.fov = Some(number(it.next(), "--fov")?),
+            "--near" => args.near = Some(number(it.next(), "--near")?),
+            "--far" => args.far = Some(number(it.next(), "--far")?),
+            "--yaw" => args.yaw = Some(number(it.next(), "--yaw")?),
+            "--time" => args.time = number(it.next(), "--time")?,
+            "--anim" => args.anim = Some(it.next().ok_or("--anim needs a name")?),
+            "--rooms-only" => args.objects = false,
+            "--fog" => {
+                args.fog = match it.next().as_deref() {
+                    Some("on" | "game") => FogMode::Game,
+                    Some("off") => FogMode::Off,
+                    Some("flat") => FogMode::FlatOnly,
+                    other => return Err(format!("--fog wants game, off or flat, got {other:?}")),
+                }
+            }
+            "--gamma" => args.gamma = Some(number(it.next(), "--gamma")?),
+            "--gpu-class" => {
+                let name = it.next().ok_or("--gpu-class needs amd or no-nv2x")?;
+                args.gpu_class = tsl_render::render_states::GpuClass::parse(&name).ok_or_else(|| format!("--gpu-class wants amd or no-nv2x, got {name}"))?;
+            }
+            "--samples" => args.samples = number(it.next(), "--samples")? as u32,
+            "--glow" => {
+                args.glow = match it.next().as_deref() {
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    _ => return Err("--glow takes on or off".into()),
+                }
+            }
+            "--soft-shadows" => {
+                args.soft_shadows = match it.next().as_deref() {
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    _ => return Err("--soft-shadows takes on or off".into()),
+                }
+            }
+            "--effect" => args.effects.extend(it.next().ok_or("--effect needs a name")?.split(',').filter(|n| !n.is_empty()).map(str::to_string)),
+            "--texture-pack" => args.texture_pack = it.next().ok_or("--texture-pack needs a name")?,
+            "--resources" => tsl_resman::add_overlay(PathBuf::from(it.next().ok_or("--resources needs a folder")?)),
+            "--redeemed-pack" => args.redeemed_pack = Some(PathBuf::from(it.next().ok_or("--redeemed-pack needs a manifest file")?)),
+            "--record-dir" => args.record_dir = Some(PathBuf::from(it.next().ok_or("--record-dir needs a directory")?)),
+            "--record-stride" => {
+                let n = number(it.next(), "--record-stride")? as u32;
+                if n == 0 {
+                    return Err("--record-stride must be >= 1".into());
+                }
+                args.record_stride = n;
+            }
+            "--info" => args.info = true,
+            "--play" => args.play = true,
+            "--no-pad" => args.no_pad = true,
+            "--focus-pause" => args.focus_pause = true,
+            "--scripts" => args.scripts = true,
+            "--powered" => args.powered = true,
+            "--no-weather" => args.weather = false,
+            "--no-lightning" => args.lightning = false,
+            "--sound" => args.sound = true,
+            "--travel" => args.travel = Some(it.next().ok_or("--travel needs a tag")?.to_ascii_lowercase()),
+            "--talk" => args.talk = Some(it.next().ok_or("--talk needs a tag")?),
+            "--window" => args.window = true,
+            "--bic" => args.bic = Some(PathBuf::from(it.next().ok_or("--bic needs a character file")?)),
+            "--state" => args.state = Some(PathBuf::from(it.next().ok_or("--state needs a file")?)),
+            "--room-time" => args.room_time = Some(number(it.next(), "--room-time")?),
+            "--vfx" => args.vfx.extend(it.next().ok_or("--vfx needs ROW[@TAG][,...]")?.split(',').map(str::to_string)),
+            "--vfx-ms" => args.vfx_ms = number(it.next(), "--vfx-ms")?,
+            "--client" => {
+                let text = it.next().ok_or("--client needs match or messages")?;
+                args.client = Some(playsim::ClientMode::parse(&text).ok_or_else(|| format!("--client wants match or messages, got {text}"))?);
+            }
+            "--seed" => {
+                let text = it.next().ok_or("--seed needs a number")?;
+                args.seed = Some(text.trim().parse::<u32>().map_err(|_| format!("--seed wants a number, got {text}"))?);
+            }
+            "--save-to" => args.save_to = Some(PathBuf::from(it.next().ok_or("--save-to needs a folder")?)),
+            "--saves" => args.saves = Some(PathBuf::from(it.next().ok_or("--saves needs a folder")?)),
+            "--ini" => args.ini = Some(PathBuf::from(it.next().ok_or("--ini needs a file")?)),
+            "--save-now" => args.save_now = true,
+            "--drive" => {
+                for part in it.next().ok_or("--drive needs KEYS:SECONDS,...")?.split(',') {
+                    // The UI's steps (play_ui.rs): shot=FILE, travel=TAG, mouse=X;Y, click, a key.
+                    if part.contains('=') || !part.contains(':') {
+                        let (keys, secs) = match part.rsplit_once(':') {
+                            Some((k, s)) if s.parse::<f32>().is_ok() => (k, s.parse().unwrap_or(0.0)),
+                            _ => (part, 0.0),
+                        };
+                        args.drive.push((keys.replace(';', ","), secs));
+                        continue;
+                    }
+                    let (keys, secs) = part.split_once(':').ok_or("--drive: KEYS:SECONDS")?;
+                    args.drive.push((keys.to_ascii_lowercase(), secs.parse().map_err(|_| "--drive: seconds")?));
+                }
+            }
+            "--bench" => args.bench = Some(number(it.next(), "--bench")? as u32),
+            "-h" | "--help" => return Err(String::new()),
+            other if other.starts_with("--") => return Err(format!("unknown option {other}")),
+            other => args.module = Some(other.to_ascii_lowercase()),
+        }
+    }
+    if args.bic.is_some() && args.module.is_none() && args.save.is_none() {
+        args.module = Some(newgame::FIRST_MODULE.to_string());
+    }
+    if !matches!(args.samples, 1 | 4) {
+        return Err("--samples must be 1 or 4".into());
+    }
+    if args.module.is_none() && args.model.is_none() && args.save.is_none() {
+        return Err(String::new());
+    }
+    if args.play && args.module.is_none() && args.save.is_none() {
+        return Err("--play needs a MODULE or --save".into());
+    }
+    if args.talk.is_some() && args.module.is_none() && args.save.is_none() {
+        return Err("--talk needs a MODULE or --save".into());
+    }
+    if args.save_to.is_some() && (args.save.is_none() || !args.play) {
+        return Err("--save-to needs --save SAVEDIR and --play".into());
+    }
+    if args.save_now && args.save_to.is_none() {
+        return Err("--save-now needs --save-to DIR".into());
+    }
+    Ok(args)
+}
+
+fn install_crash_log_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(parent) = default_user_saves_dir().parent() {
+            let _ = std::fs::create_dir_all(parent);
+            let log_path = parent.join("crash.log");
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let bt = std::backtrace::Backtrace::force_capture();
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+                use std::io::Write;
+                let _ = writeln!(f, "=== PANIC at unix:{secs} ===\n{info}\n{bt}\n");
+            }
+        }
+        default_hook(info);
+    }));
+}
+
+fn main() {
+    install_crash_log_hook();
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str).is_some_and(|a| a == "-h" || a == "--help") {
+        println!("{USAGE}");
+        return;
+    }
+    if raw.first().map(String::as_str) == Some("--convert") {
+        let result = match (raw.get(1), raw.get(2)) {
+            (Some(input), Some(output)) => convert(input.as_ref(), output.as_ref()),
+            _ => Err("--convert needs IN and OUT.png".to_string()),
+        };
+        if let Err(e) = result {
+            eprintln!("error: {e}");
+            process::exit(1);
+        }
+        return;
+    }
+    // A movie played as the game's movie player does.
+    if raw.iter().any(|a| a == "--movie") {
+        if let Err(e) = movie::main(&raw) {
+            eprintln!("{e}");
+            process::exit(1);
+        }
+        return;
+    }
+    // The standalone input layer (tsl-input) over scripted key, mouse and pad states, headless.
+    if raw.iter().any(|a| a == "--input") {
+        if let Err(e) = tsl_render::exo_backend::run_cli(&raw) {
+            eprintln!("{e}");
+            process::exit(1);
+        }
+        return;
+    }
+    // Headless full-game cutscene & dialogue audit across all modules (audit_dialogues.rs).
+    if raw.iter().any(|a| a == "--audit-dialogues") {
+        let result = audit_dialogues::run(&raw);
+        ui_audio::uninstall();
+        if let Err(e) = result {
+            eprintln!("error: {e}");
+            process::exit(1);
+        }
+        return;
+    }
+    // Exhaustive headless full-game loading-zone, cutscene, dialogue, and in-combat simulator (audit_world.rs).
+    if raw.iter().any(|a| a == "--audit-world") {
+        let result = audit_world::run(&raw);
+        ui_audio::uninstall();
+        if let Err(e) = result {
+            eprintln!("error: {e}");
+            process::exit(1);
+        }
+        return;
+    }
+    // A GUI screen drawn by the game's GUI code standalone.
+    if raw.iter().any(|a| a == "--gui") {
+        let result = if raw.iter().any(|a| a.eq_ignore_ascii_case("redeemed_controls")) {
+            redeemed_playtest::run_controls_gui(&raw)
+        } else {
+            gui::main(&raw)
+        };
+        ui_audio::uninstall();
+        if let Err(e) = result {
+            eprintln!("{e}");
+            process::exit(1);
+        }
+        return;
+    }
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("error: {e}\n");
+            }
+            eprintln!("{USAGE}");
+            process::exit(2);
+        }
+    };
+    let result = run(args);
+    ui_audio::uninstall();
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        process::exit(1);
+    }
+    // The game over's Main Menu closed the window : the menu process that started this game shows the main menu
+    // again when it reads this code (gui.rs, newgame.rs `MAIN_MENU_EXIT`).
+    if tsl_render::window::left_to_menu() {
+        process::exit(newgame::MAIN_MENU_EXIT);
+    }
+}
+
+fn run(mut args: Args) -> Result<(), String> {
+    let game = args.game.clone().ok_or("compatible game data not found in Steam or GOG libraries; use --game DIR or set REDEMPTION_GAME_DIR")?;
+    // Persist user options (e.g. Wait on Load Screen) to a writable user INI in interactive mode
+    // without touching headless tests, drives, or the read-only game install directory.
+    if args.ini.is_none() && args.screenshot.is_none() && args.drive.is_empty() && !args.save_now && args.bench.is_none() {
+        args.ini = Some(default_user_ini_path(&game));
+    }
+    let save = args.save.as_ref().map(tsl_formats::save::Save::open).transpose().map_err(|e| e.to_string())?;
+    let bic = args.bic.as_ref().map(|p| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))).transpose()?;
+    let module = match &save {
+        Some(save) => Some(save.info.as_ref().ok_or("the save has no savenfo.res")?.last_module.to_ascii_lowercase()),
+        None => args.module.clone(),
+    };
+    // --client (else TSL_CLIENT): which client draws the game (playsim.rs `ClientMode`). The render client needs a
+    // server to take its messages from, --play with --scripts or --talk; the other modes keep the area's templates.
+    let asked = match args.client {
+        Some(m) => Some(m),
+        None => match std::env::var("TSL_CLIENT") {
+            Ok(v) if !v.trim().is_empty() => Some(playsim::ClientMode::parse(&v).ok_or_else(|| format!("TSL_CLIENT wants match or messages, got {v}"))?),
+            _ => None,
+        },
+    };
+    let with_server = args.play && (args.scripts || args.talk.is_some()) && module.is_some();
+    let mode = match asked {
+        Some(playsim::ClientMode::Messages) if !with_server => {
+            println!("ui: client: --client messages needs --play with --scripts (or --talk): no server here to take messages from, so the area's templates are drawn (match)");
+            playsim::ClientMode::Match
+        }
+        Some(m) => m,
+        None => {
+            if with_server && args.redeemed_pack.is_none() {
+                playsim::ClientMode::Messages
+            } else {
+                playsim::ClientMode::Match
+            }
+        }
+    };
+    playsim::set_client_mode(mode);
+    // --seed: the server's dice seed, written once by PlaySim as it is built (playsim.rs `set_play_seed`).
+    if let Some(seed) = args.seed {
+        if with_server {
+            playsim::set_play_seed(seed);
+            println!("ui: play seed {seed}");
+        } else {
+            println!("ui: play seed {seed} dropped: --seed needs --play with --scripts (or --talk), no server here to seed");
+        }
+    }
+    if mode == playsim::ClientMode::Messages {
+        println!("ui: client: {}", mode.name());
+    }
+    if args.scripts {
+        for line in tsl_sim::load::script_log(&game, args.save.as_deref(), module.as_deref(), 10_000)? {
+            println!("{line}");
+        }
+    }
+    // --talk: a conversation in the terminal or the game's window, no scene (talk.rs); with
+    // --play, the conversation starts in the scene (play_ui.rs).
+    if let Some(tag) = &args.talk
+        && !args.play
+    {
+        return talk::run(talk::Options { game, save: args.save.clone(), module, tag: tag.clone(), window: args.window, sound: args.sound, width: args.width, height: args.height });
+    }
+    let redeemed_pack = args
+        .redeemed_pack
+        .as_deref()
+        .map(redeemed_playtest::LoadedRedeemedPack::load)
+        .transpose()?;
+    let mut res = Resources::new(&game, module.as_deref(), &args.texture_pack).map_err(|e| e.to_string())?;
+    if let Some(pack) = &redeemed_pack {
+        pack.mount_into(&mut res);
+    }
+    let (scene, default_camera, title, fov, play, traveller) = match &module {
+        Some(module) => {
+            if let Some(save) = &save {
+                res.mount_save(save);
+            }
+            let has_saved_module = save.as_ref().is_some_and(|s| s.current_module().ok().flatten().is_some());
+            let mut area = Area::load(&mut res, module, args.objects && !has_saved_module).map_err(|e| e.to_string())?;
+            let mut player = match &save {
+                Some(save) if args.objects => load_save_objects(&mut res, &mut area, save)?,
+                _ => None,
+            };
+            // --play walks the saved player, or a stand-in at the entry point.
+            let mut spawn = match (args.play, &player, area.entry) {
+                (false, _, _) => None,
+                (true, Some(player), _) => Some(player.clone()),
+                (true, None, _) if let Some(bic) = &bic => Some(newgame::spawn(&mut res, &mut area, bic)?),
+                (true, None, Some(entry)) => Some(stand_in(&mut res, &mut area, entry, redeemed_pack.is_some())),
+                (true, None, None) => return Err("--play: the module has no entry point (module.ifo) and there is no save".into()),
+            };
+            // --client messages: what a 5/1 carries is the render client's to draw (the player's creature and its
+            // party with it); the walking world keeps every object.
+            if playsim::messages() {
+                println!("{}", area.leave_out_sent().line(module));
+                for s in spawn.iter_mut().chain(player.iter_mut()) {
+                    s.object = None;
+                }
+            }
+            let mut scene = Scene::build(&mut res, &area, args.time);
+            scene.gob_flags.nv2x = args.gpu_class.nv2x_level_shaders();
+            if let Some(t) = args.room_time {
+                scene.set_room_clock(t);
+            }
+            // --state: the game's creatures, animations and room clocks at a capture.
+            if let Some(path) = &args.state {
+                let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                match tsl_render::scene_state::State::parse(&text)? {
+                    Some(state) => {
+                        let report = tsl_render::scene_state::apply(&mut scene, &state, &|id| tsl_render::scene_state::area_tag(&area, id));
+                        for line in &report.lines {
+                            println!("state: {line}");
+                        }
+                    }
+                    None => println!("state: {} has no scene state (a sidecar from before it); nothing set", path.display()),
+                }
+                // The player's shadow switch (internal field), when the sidecar has the game's lights.
+                if let Some(on) = tsl_render::shadows::sidecar_player_shadow_on(&text) {
+                    scene.player_shadow_on = on;
+                    println!("state: the player's shadow switch is {}", if on { "on" } else { "off" });
+                }
+                if let Some(strength) = tsl_render::shadows::sidecar_shadow_strength(&text) {
+                    scene.shadow_strength = strength;
+                    println!("state: the shadow's strength is {strength}");
+                }
+            }
+            // Who a transition takes along.
+            let traveller = spawn.clone();
+            let play = match spawn {
+                Some(spawn) => {
+                    let mut play = play(&mut res, &mut area, &mut scene, spawn, ini_camera(&game))?;
+                    // The subareas the player starts in (no events: a load, not an arrival).
+                    let pos = play.player.pos;
+                    if let World::Sim(sim) = &mut play.world {
+                        play.travel.arrive(sim, pos, false, 0.0);
+                    }
+                    Some(play)
+                }
+                None => None,
+            };
+            // The player's creature is the one whose shadow light casts the shadows.
+            // By its tsl-world id: --state has moved and turned it (set_transform rewrites
+            // `placed`), so the whole Placed no longer equals the area's (Scene::instance_of).
+            let player_instance = player.as_ref().and_then(|p| p.object).and_then(|o| area.objects.get(o)).and_then(|placed| scene.instance_of(placed));
+            scene.shadow_focus = match &play {
+                Some(play) => play.instance,
+                None => player_instance,
+            };
+            // --vfx: the visual effects on their objects (src/vfx.rs), the player's (or the first
+            // creature's) without a tag.
+            if !args.vfx.is_empty() {
+                let appearance_of = |id: u32| match area.sim.as_ref().and_then(|s| s.get(tsl_world::ObjectId(id))) {
+                    Some(tsl_sim::Thing::Creature(c)) => Some(c.data.stats.appearance_type as u32),
+                    _ => None,
+                };
+                let mut tagged: Vec<(String, usize, Option<u32>)> = Vec::new();
+                for (i, inst) in scene.instances.iter().enumerate() {
+                    let Some(id) = inst.placed.object.filter(|_| inst.attach.is_none()) else { continue };
+                    if let Some(tag) = tsl_render::scene_state::area_tag(&area, id.0) {
+                        tagged.push((tag, i, appearance_of(id.0)));
+                    }
+                }
+                let find = |tag: &str| tagged.iter().find(|t| t.0.eq_ignore_ascii_case(tag)).map(|t| (t.1, t.2));
+                let first_creature = scene.instances.iter().position(|i| i.attach.is_none() && i.placed.kind == tsl_render::area::ObjectKind::Creature);
+                let default = scene.shadow_focus.or(first_creature).map(|i| (i, scene.instances[i].placed.object.and_then(|o| appearance_of(o.0))));
+                for text in &args.vfx {
+                    let spec = tsl_render::vfx::Spec::parse(text)?;
+                    let done = scene.apply_vfx_spec(&spec, &find, default).map_err(|e| format!("{e} (tags here: {})", tagged.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ")))?;
+                    println!("{done}");
+                }
+            }
+            let camera = match (player, area.entry) {
+                // Behind the player as the game's follow camera stands (follow.rs): the
+                // area's camera style, facing the player's way, settled against the rooms'
+                // walls and the closed doors.
+                (Some(p), _) => {
+                    let style = CameraStyle::from_table(res.table("camerastyle").as_deref(), area.lighting.camera_style.max(0) as usize);
+                    let (position, d) = p.spot;
+                    let facing = if d == [0.0, 0.0] { 0.0 } else { d[1].atan2(d[0]) };
+                    let eye = tsl_render::follow::eye_height(&scene, player_instance, res.table("appearance").as_deref(), p.appearance);
+                    let mut follow = FollowCamera::new(style, ini_camera(&game), Vec3::from(position), facing, eye);
+                    if let Some(sim) = &area.sim {
+                        let appearance = res.table("appearance");
+                        let rays = AreaRays { walkmesh: Some(&sim.walkmesh), sim: Some(sim), scene: Some(&scene), appearance: appearance.as_deref() };
+                        follow.frame(Vec3::from(position), Vec3::Z, &FollowInput::default(), 0.0, &rays);
+                    }
+                    follow.camera(style.view_angle)
+                }
+                (None, Some((p, d))) => {
+                    let yaw = if d == [0.0, 0.0] { 0.0 } else { d[1].atan2(d[0]).to_degrees() };
+                    Camera::new(Vec3::new(p[0], p[1], p[2] + 1.8), yaw, 0.0)
+                }
+                (None, None) => Camera::new(Vec3::new(0.0, 0.0, 2.0), 0.0, 0.0),
+            };
+            let fov = camera_fov(&mut res, area.lighting.camera_style);
+            // --state: the Gobs' light records' fades as the game held them (src/lights_check.rs).
+            if let Some(path) = &args.state
+                && let Ok(Some(game)) = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| tsl_render::lights_check::parse(&t))
+            {
+                let fades = tsl_render::lights_check::recorded_fades(&scene, &game);
+                let below = fades.iter().filter(|(_, f)| f.iter().any(|&(_, x)| x < 1.0)).count();
+                println!("state: the light records of {} Gobs, {below} with a light still fading in", fades.len());
+                scene.light_fades = fades.into_iter().collect();
+            }
+            // TSL_PARTICLES=0 (a debug switch): no emitters, to tell what the particles add to a capture.
+            if std::env::var("TSL_PARTICLES").is_ok_and(|v| v == "0") {
+                scene.emitters.clear();
+                println!("state: particles hidden (TSL_PARTICLES=0)");
+            }
+            if args.info {
+                print_info(&area, &scene, &res);
+            } else if std::env::var("TSL_LIGHTS").is_ok_and(|v| v == "1") {
+                // tsl-diff's capture sets this to show the player's lights next to the game's.
+                for line in scene.light_lines() {
+                    println!("{line}");
+                }
+                // The game's recorded sets against redemption (src/lights_check.rs).
+                if let Some(path) = &args.state
+                    && let Ok(Some(game)) = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| tsl_render::lights_check::parse(&t))
+                {
+                    for line in tsl_render::lights_check::check(&scene, &game).0 {
+                        println!("lights: {line}");
+                    }
+                }
+            }
+            for w in &area.warnings {
+                eprintln!("warning: {w}");
+            }
+            let camera = match &play {
+                Some(play) => play.camera(&camera),
+                None => camera,
+            };
+            (scene, camera, format!("Project Redemption — {module} ({})", area.name), fov, play, traveller)
+        }
+        None => {
+            let name = args.model.clone().unwrap_or_default();
+            let (scene, camera) = model_scene(&mut res, &name, args.anim.as_deref(), args.time)?;
+            if args.info {
+                println!("{} meshes", scene.items.len());
+            }
+            (scene, camera, format!("Project Redemption — {name}"), tsl_render::camera::DEFAULT_FOV, None, None)
+        }
+    };
+    let (mut scene, mut default_camera, mut title, mut fov, mut play) = (scene, default_camera, title, fov, play);
+    // The module the viewer ends up in (--travel moves it), for --sound.
+    let mut current_module = module.clone();
+    let mut current_tag = Vec::new();
+    // With --scripts (or --talk) the server decides the transition: --travel waits for the UI's
+    // simulation (below).
+    let server_travel = args.scripts || args.talk.is_some();
+    if let (Some(tag), Some(p), Some(traveller), false) = (&args.travel, play.as_mut(), &traveller, server_travel) {
+        let destination = step_into(p, tag)?;
+        current_module = Some(destination.module.clone());
+        current_tag = destination.tag.clone();
+        let arrival = travel_to_with_redeemed(&game, &args.texture_pack, &destination, p, traveller, redeemed_pack.as_ref())?;
+        default_camera = arrival.play.camera(&default_camera);
+        (scene, title, fov, play) = (arrival.scene, arrival.title, arrival.fov, Some(arrival.play));
+    }
+    if args.powered {
+        scene.set_weapons_powered(true);
+    }
+    let mut redeemed_pt = match (&redeemed_pack, play.as_mut()) {
+        (Some(pack), Some(p)) => {
+            let pc = traveller.as_ref().and_then(|t| t.creature.as_ref());
+            let pt = redeemed_playtest::RedeemedPlaytest::new(pack.clone(), &mut res, &mut scene, p, args.powered, pc)?;
+            default_camera = p.camera(&default_camera);
+            fov = p.follow.style.view_angle;
+            pt.print_banner();
+            Some(pt)
+        }
+        _ => None,
+    };
+    // The weather: the save's state (not after --travel), before any frame runs.
+    let git = if args.travel.is_none() { save.as_ref().and_then(sound::saved_git) } else { None };
+    prepare_weather(&mut scene, &args, git.as_deref());
+    // --yaw: the follow camera turned to look that way, settled against the walls there.
+    if let (Some(p), Some(yaw)) = (play.as_mut(), args.yaw) {
+        p.follow.yaw = yaw - 90.0;
+        p.follow.position = Vec3::ZERO;
+        for _ in 0..8 {
+            p.follow.frame(p.player.pos, Vec3::Z, &FollowInput::default(), 0.0, &p.world.rays_in(&scene, p.motion.appearance.as_deref()));
+        }
+        default_camera = p.camera(&default_camera);
+    }
+    let mut options = Options {
+        width: args.width,
+        height: args.height,
+        samples: args.samples,
+        fog: args.fog,
+        gamma: args.gamma.unwrap_or_else(|| ini_gamma(&game)),
+        // sets the clear colour to the fog colour whenever it sets the fog.
+        clear: scene.lighting.fog_colour,
+        glow: args.glow.unwrap_or_else(|| tsl_render::glow::frame_buffer_enabled(std::fs::read_to_string(game.join("swkotor2.ini")).ok().as_deref())),
+        soft_shadows: args.soft_shadows.unwrap_or_else(|| {
+            tsl_render::render_options::RenderOptions::from_ini(std::fs::read_to_string(game.join("swkotor2.ini")).ok().as_deref()).soft_shadows_drawn()
+        }),
+    };
+    if options.soft_shadows {
+        println!("soft shadows: on (Scene::virtual method's ATI path: soft_shadows_gpu.rs)");
+    }
+    // Enable sound call collection and open the area sound / ui_audio BEFORE PlayUi runs initial
+    // OnModuleLoad / OnEnter scripts and load_hold so opening dialogues, holo logs, and sound
+    // objects are never started silent against an uninitialized audio backend (R2-03, R2-22).
+    if args.sound {
+        tsl_render::sound_calls::enable();
+    }
+    let sound = match (&current_module, args.sound && args.drive.is_empty()) {
+        (Some(module), true) => {
+            let git = if args.travel.is_none() { save.as_ref().and_then(sound::saved_git) } else { None };
+            let appearance = traveller.as_ref().and_then(|t| t.appearance);
+            match sound::Sound::open(&game, module, git.as_deref(), appearance, args.info) {
+                Ok(s) => Some(std::rc::Rc::new(std::cell::RefCell::new(s))),
+                Err(e) => {
+                    eprintln!("warning: --sound: {e}; staying silent");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // --play --scripts (or --talk): the HUD and the conversation window over the scene, with
+    // tsl-sim running the game (play_ui.rs).
+    let mut ui = match (play.as_ref(), &module) {
+        (Some(p), Some(m)) if (args.scripts || args.talk.is_some()) && bic.is_some() => {
+            let sim = playsim::PlaySim::new_game(&game, m, bic.as_deref().unwrap_or_default(), &scene, p.instance)?;
+            Some(play_ui::PlayUi::with_sim(&game, sim, m, p, args.talk.clone(), (args.width, args.height), fov)?)
+        }
+        (Some(p), Some(m)) if args.scripts || args.talk.is_some() => Some(play_ui::PlayUi::new(&game, args.save.as_deref(), m, &scene, p, args.talk.clone(), (args.width, args.height), fov)?),
+        _ => None,
+    };
+    if let (Some(ui), Some(p), Some(m)) = (ui.as_mut(), play.as_ref(), &current_module)
+        && Some(m) != module.as_ref()
+    {
+        ui.set_fov(fov);
+        ui.travelled_at(m, &current_tag, &scene, p);
+    }
+    // --travel with the server running: the player put in the transition, the server's handlers
+    // move the game (play_ui.rs `travel_by_server`), the destination loaded and the simulation
+    // entering it.
+    if let (Some(tag), Some(u), Some(traveller)) = (&args.travel, ui.as_mut(), &traveller)
+        && let Some(p) = play.as_mut()
+    {
+        let at = transition_spot(p, u.sim.runner.server.area.as_ref(), tag)?;
+        let destination = play_ui::travel_by_server(u, &mut scene, p, at, tag)?;
+        current_module = Some(destination.module.clone());
+        let arrival = play_ui::with_loading_screen(u, &destination.module, || travel_to_with_redeemed(&game, &args.texture_pack, &destination, p, traveller, redeemed_pack.as_ref()))?;
+        default_camera = arrival.play.camera(&default_camera);
+        (scene, title, fov, play) = (arrival.scene, arrival.title, arrival.fov, Some(arrival.play));
+        if let Some(p) = play.as_ref() {
+            u.set_fov(fov);
+            u.travelled_at(&destination.module, &destination.tag, &scene, p);
+        }
+        if let Some(s) = &sound {
+            s.borrow_mut().enter(&destination.module);
+        }
+        u.loading(tsl_render::overlay::Loading::Hide);
+    }
+    // --client messages: the load is held before anything is drawn (playsim.rs `load_hold`; a frame would hold it
+    // too, but a --screenshot without --drive runs none).
+    if let (Some(u), Some(p)) = (ui.as_mut(), play.as_mut()) {
+        u.sim.load_hold(&mut scene, Some(p));
+    }
+    // --sound with a headless --drive: the conversation's sound is open before the first frame
+    // (a window opens it with the area's mixer, sound.rs); TSL_AUDIO_NULL=1 for no device.
+    if args.sound
+        && ui.is_some()
+        && !args.drive.is_empty()
+        && let Err(e) = ui_audio::install(&game, None)
+    {
+        eprintln!("warning: --sound: {e}; staying silent");
+    }
+    // The save and load screen's saves folder.
+    if let Some(u) = ui.as_mut() {
+        u.set_saves(&args.saves.clone().unwrap_or_else(default_user_saves_dir));
+        u.set_ini(&game, args.ini.as_deref());
+    }
+    // The headless screenshots' GPU (one instance for the drive's and the final one).
+    let mut shots = play_ui::Shots::new(args.samples);
+    // The save and load screen's session (loadgame.rs): the running game's save, module and player.
+    // A game never saved (--bic, a module from its templates) has one too: its first save is
+    // written from the simulation alone.
+    let session: Option<std::rc::Rc<std::cell::RefCell<loadgame::Session>>> = match (&args.save, &traveller, ui.is_some()) {
+        (source, Some(tr), true) => Some(std::rc::Rc::new(std::cell::RefCell::new(loadgame::Session {
+            game: game.clone(),
+            pack: args.texture_pack.clone(),
+            size: (args.width, args.height),
+            saves: args.saves.clone().unwrap_or_else(default_user_saves_dir),
+            ini: args.ini.clone(),
+            source: source.clone(),
+            module: current_module.clone().unwrap_or_default(),
+            traveller: tr.clone(),
+        }))),
+        _ => None,
+    };
+    if let Some(ui) = ui.as_mut().filter(|_| !args.drive.is_empty()) {
+        let (game, pack) = (game.clone(), args.texture_pack.clone());
+        let traveller = traveller.clone().ok_or("--drive: no traveller")?;
+        let mut spot = |p: &Play, server: Option<&tsl_render::area::SimArea>, tag: &str| transition_spot(p, server, tag);
+        let rp = redeemed_pack.clone();
+        let mut load = |d: &Destination, from: &Play| travel_to_with_redeemed(&game, &pack, d, from, &traveller, rp.as_ref());
+        let driven = play_ui::Driven { play: &mut play, scene: &mut scene, fov: &mut fov, title: &mut title, module: &mut current_module, options: &mut options, session: session.as_ref() };
+        let driven_result = play_ui::drive(ui, &args.drive, driven, &mut shots, &mut spot, &mut load);
+        gap_log::report(&ui.sim);
+        driven_result?;
+        if let Some(p) = play.as_ref() {
+            default_camera = p.camera(&default_camera);
+        }
+        if let Some(s) = &session
+            && let Some(m) = &current_module
+        {
+            s.borrow_mut().module = m.clone();
+        }
+    } else if let Some(p) = play.as_mut().filter(|_| !args.drive.is_empty()) {
+        // Optional headless 30fps frame-by-frame recorder (`--record-dir DIR [--record-stride N]`).
+        let mut recorder: Option<(PathBuf, Gpu, u32, u32)> = if let Some(dir) = &args.record_dir {
+            std::fs::create_dir_all(dir).map_err(|e| format!("--record-dir {}: {e}", dir.display()))?;
+            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+            let mut gpu = pollster::block_on(Gpu::new(&instance, None, args.samples))?;
+            options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
+            options.clear = scene.lighting.fog_colour;
+            let init_cam = {
+                let mut c = args.camera.clone().unwrap_or_else(|| p.camera(&default_camera));
+                c.fov = args.fov.unwrap_or(fov);
+                c.near = args.near.unwrap_or(c.near);
+                c.far = args.far.unwrap_or(c.far);
+                c
+            };
+            start_weather(&mut scene, &args, &init_cam);
+            if let Some(pack) = &redeemed_pack {
+                let models = pack.manifest.resolved_model_overrides();
+                if !models.is_empty() {
+                    gpu.set_redeemed_models(&models);
+                }
+            }
+            gpu.load_scene(&scene);
+            Some((dir.clone(), gpu, 0u32, 0u32))
+        } else {
+            None
+        };
+        let stride = args.record_stride.max(1);
+        let capture_step = |rec: &mut Option<(PathBuf, Gpu, u32, u32)>,
+                            scene: &Scene,
+                            p: &Play,
+                            pt: Option<&mut redeemed_playtest::RedeemedPlaytest>,
+                            options: &Options|
+         -> Result<(), String> {
+            let Some((dir, gpu, step_idx, frame_idx)) = rec.as_mut() else {
+                return Ok(());
+            };
+            let take = *step_idx % stride == 0;
+            *step_idx += 1;
+            if !take {
+                return Ok(());
+            }
+            let mut cam = args.camera.clone().unwrap_or_else(|| p.camera(&default_camera));
+            cam.fov = args.fov.unwrap_or(fov);
+            cam.near = args.near.unwrap_or(cam.near);
+            cam.far = args.far.unwrap_or(cam.far);
+            let out_path = dir.join(format!("frame_{:04}.png", *frame_idx));
+            let mut opts = options.clone();
+            opts.clear = scene.lighting.fog_colour;
+            let mut pt = pt;
+            let mut pass = |device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, size: (u32, u32)| {
+                if let Some(r) = pt.as_deref_mut() {
+                    r.draw_headless(device, queue, view, tsl_render::gpu::COLOUR_FORMAT, size, opts.gamma, &cam);
+                }
+            };
+            gpu.screenshot_overlaid(scene, &cam, &opts, &out_path, &mut pass)?;
+            *frame_idx += 1;
+            Ok(())
+        };
+
+        // --drive: the keys held for a while, frame by frame, as the window would.
+        for (keys, secs) in &args.drive {
+            if let Some(pt) = redeemed_pt.as_mut()
+                && pt.apply_drive_token(keys, &mut scene, p)
+            {
+                let steps = (secs * 30.0).round() as u32;
+                for _ in 0..steps {
+                    p.follow_input = FollowInput::default();
+                    pt.step_driven_frame(1.0 / 30.0, glam::Vec2::ZERO, false, &mut scene, p);
+                    capture_step(&mut recorder, &scene, p, Some(pt), &options)?;
+                }
+                continue;
+            }
+            // camera=freelook: Caps Lock, the free look or back (camera_view.rs), then the seconds run.
+            if keys == "camera=freelook" {
+                println!("{}", p.caps_lock(&scene, None));
+                for _ in 0..(secs * 30.0).round() as u32 {
+                    p.follow_input = FollowInput::default();
+                    if let Some(pt) = redeemed_pt.as_mut() {
+                        pt.step_driven_frame(1.0 / 30.0, glam::Vec2::ZERO, false, &mut scene, p);
+                    } else {
+                        p.frame(&mut scene, glam::Vec2::ZERO, false, 1.0 / 30.0, true, None);
+                    }
+                    capture_step(&mut recorder, &scene, p, redeemed_pt.as_mut(), &options)?;
+                }
+                continue;
+            }
+            let walking = keys.contains("walk");
+            let keys = keys.replace("walk", "");
+            // pad=LX/LY[/RX/RY] (slashes: --drive splits on commas): a fake controller (gamepad.rs FakePad) holding its sticks there; read as the window reads a real one.
+            let (keys, pad) = match keys.split_once("pad=") {
+                Some((before, rest)) => {
+                    let (spec, after) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let v: Vec<f32> = spec.split('/').filter_map(|n| n.parse().ok()).collect();
+                    let at = |i: usize| v.get(i).copied().unwrap_or(0.0);
+                    let frame = tsl_render::gamepad::PadFrame { left: (at(0), at(1)), right: (at(2), at(3)), ..Default::default() };
+                    (format!("{before}{after}"), Some(tsl_render::gamepad::FakePad::holding(frame)))
+                }
+                None => (keys, None),
+            };
+            let held = |k: char| if keys.contains(k) { 1.0 } else { 0.0 };
+            let mut input = glam::Vec2::new(held('c') - held('z'), held('w') - held('s'));
+            let mut axis = held('d') - held('a');
+            let mut tilt = 0.0;
+            if let Some(mut pad) = pad {
+                use tsl_render::gamepad::Pad as _;
+                if let Some(frame) = pad.poll() {
+                    let drive = tsl_render::gamepad::drive_input(&frame);
+                    let look = tsl_render::gamepad::look_input(&frame);
+                    input += glam::Vec2::new(drive.0, drive.1);
+                    axis += look.0;
+                    tilt = look.1;
+                }
+            }
+            let _ = tilt;
+            for _ in 0..(secs * 30.0).round() as u32 {
+                p.follow_input = FollowInput { axis, ..FollowInput::default() };
+                if let Some(pt) = redeemed_pt.as_mut() {
+                    pt.step_driven_frame(1.0 / 30.0, input, walking, &mut scene, p);
+                } else {
+                    p.frame(&mut scene, input, walking, 1.0 / 30.0, true, None);
+                }
+                capture_step(&mut recorder, &scene, p, redeemed_pt.as_mut(), &options)?;
+            }
+        }
+        default_camera = p.camera(&default_camera);
+        let at = p.player.pos;
+        let playing = if let Some(pt) = redeemed_pt.as_ref() {
+            format!("{} ({})", pt.active_clip_name(), pt.current_stance_label())
+        } else {
+            p.instance.and_then(|i| scene.instances.get(i)).map(|i| format!("{} at {:.2}x, {:.2} s in", i.animations.join("+"), i.rate, i.clock)).unwrap_or_default()
+        };
+        println!("drove to {:.3},{:.3},{:.3} facing {:.1}°, speed {:.2} m/s, playing {playing}", at.x, at.y, at.z, p.player.facing.to_degrees(), p.motion.drive.speed);
+        if let Some((dir, mut gpu, _, mut frame_idx)) = recorder {
+            if frame_idx == 0 {
+                let mut cam = args.camera.clone().unwrap_or(default_camera.clone());
+                cam.fov = args.fov.unwrap_or(fov);
+                cam.near = args.near.unwrap_or(cam.near);
+                cam.far = args.far.unwrap_or(cam.far);
+                let out_path = dir.join("frame_0000.png");
+                let mut opts = options.clone();
+                opts.clear = scene.lighting.fog_colour;
+                let mut pass = |device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, size: (u32, u32)| {
+                    if let Some(r) = redeemed_pt.as_mut() {
+                        r.draw_headless(device, queue, view, tsl_render::gpu::COLOUR_FORMAT, size, opts.gamma, &cam);
+                    }
+                };
+                gpu.screenshot_overlaid(&scene, &cam, &opts, &out_path, &mut pass)?;
+                frame_idx = 1;
+            }
+            println!(
+                "recorded {} frame(s) ({}x{}, stride {stride}) to {} on {}",
+                frame_idx, options.width, options.height, dir.display(), gpu.adapter_info.name
+            );
+            return Ok(());
+        }
+    }
+    let mut camera = args.camera.clone().unwrap_or(default_camera);
+    camera.fov = args.fov.unwrap_or(fov);
+    camera.near = args.near.unwrap_or(camera.near);
+    camera.far = args.far.unwrap_or(camera.far);
+    // A conversation up: its camera.
+    if args.camera.is_none()
+        && let Some(c) = ui.as_ref().and_then(|u| u.camera())
+    {
+        camera = Camera { near: camera.near, far: camera.far, ..c.clone() };
+    }
+    if let Some(play) = &play {
+        let p = play.player.pos;
+        let (f, s) = (&play.follow, &play.follow.style);
+        println!(
+            "playing at {:.3},{:.3},{:.3} (radius {}, walk {} m/s, run {} m/s): W/S and Z/C run (Shift walks), A/D turn the camera, right mouse looks, G walks to the next waypoint by the pathfinder, Tab free camera",
+            p.x, p.y, p.z, play.player.radius, play.player.walk_speed, play.player.run_speed
+        );
+        println!(
+            "follow camera: distance {} height {} tilt {} (style pitch {}), eye height {:.3}, at {:.3},{:.3},{:.3} yaw {:.1} pitch {:.1}",
+            s.distance, s.height, f.tilt, s.pitch, f.eye_height, f.position.x, f.position.y, f.position.z, f.look_yaw, f.look_pitch
+        );
+    }
+    options.clear = scene.lighting.fog_colour;
+    // The weather at this camera, run up to now (unless --drive's frames already ran it).
+    start_weather(&mut scene, &args, &camera);
+    // --vfx: the effects run --vfx-ms before a screenshot (frames of 1/30 s).
+    if !args.vfx.is_empty() && args.screenshot.is_some() && ui.is_none() {
+        let frames = (args.vfx_ms / 1000.0 * 30.0).round() as u32;
+        let mut shake = [0.0f32; 2];
+        for _ in 0..frames {
+            let t = scene.time + 1.0 / 30.0;
+            // The module's camera shake (follow.rs ModuleShake), before the scene's frame.
+            if let Some(offsets) = scene.vfx.shake.frame(1.0 / 30.0, true, &mut || scene.rand.rand()) {
+                shake = offsets;
+            }
+            scene.update(t);
+        }
+        // The stick camera's look adds the last offsets.
+        if shake != [0.0; 2] {
+            camera.yaw += shake[0];
+            camera.pitch += shake[1];
+            println!("vfx: camera shake offsets yaw {} pitch {} (module shake {:?})", shake[0], shake[1], scene.vfx.shake);
+        }
+        for line in &scene.vfx.log {
+            println!("vfx: {line}");
+        }
+        println!("vfx: after {} ms: {:?}", args.vfx_ms, scene.vfx.running());
+    }
+    if let Some(frames) = args.bench {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let mut gpu = pollster::block_on(Gpu::new(&instance, None, args.samples))?;
+        options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
+        if let Some(pack) = &redeemed_pack {
+            let models = pack.manifest.resolved_model_overrides();
+            if !models.is_empty() {
+                gpu.set_redeemed_models(&models);
+            }
+        }
+        gpu.load_scene(&scene);
+        let mut scene = scene;
+        let ms = gpu.bench(&mut scene, &camera, &options, frames);
+        println!("{frames} frames at {}x{}: {ms:.2} ms per frame ({:.0} fps) on {}", options.width, options.height, 1000.0 / ms, gpu.adapter_info.name);
+        return Ok(());
+    }
+    if let Some(path) = &args.screenshot {
+        // --scripts: the simulation runs --time seconds first (frames of 1/30 s).
+        if let Some(ui) = ui.as_mut() {
+            for _ in 0..(args.time * 30.0) as u32 {
+                play_ui::tick(ui, &mut play, &mut scene, 1.0 / 30.0);
+            }
+            if args.camera.is_none()
+                && let Some(c) = ui.camera()
+            {
+                camera = Camera { near: camera.near, far: camera.far, ..c.clone() };
+            } else if let Some(p) = play.as_ref() {
+                camera = p.camera(&camera);
+            }
+        } else if let (Some(module), true) = (&module, args.scripts) {
+            let mut world = scripted_world(&game, args.save.as_deref(), module, &scene, play.as_ref().and_then(|p| p.instance))?;
+            for _ in 0..(args.time * 30.0) as u32 {
+                world(1.0 / 30.0, &mut scene);
+            }
+            let t = scene.time;
+            scene.update(t);
+        }
+        if let Some(ui) = ui.as_mut() {
+            return shots.take(ui, &scene, &camera, &options, path);
+        }
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let mut gpu = pollster::block_on(Gpu::new(&instance, None, args.samples))?;
+        // InitializeFrameBufferModifications' gate on the Frame Buffer option (fb_init.rs): the reference card's arm.
+        options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
+        if let Some(pack) = &redeemed_pack {
+            let models = pack.manifest.resolved_model_overrides();
+            if !models.is_empty() {
+                gpu.set_redeemed_models(&models);
+            }
+        }
+        gpu.load_scene(&scene);
+        if args.effects.is_empty() {
+            if let Some(pt) = redeemed_pt.as_mut() {
+                let cam_ref = &camera;
+                let mut pass = |device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, size: (u32, u32)| {
+                    pt.draw_headless(device, queue, view, tsl_render::gpu::COLOUR_FORMAT, size, options.gamma, cam_ref);
+                };
+                gpu.screenshot_overlaid(&scene, &camera, &options, path, &mut pass)?;
+            } else {
+                gpu.screenshot(&scene, &camera, &options, path)?;
+            }
+        } else {
+            let mut resources = tsl_render::resources::Resources::new(&game, None, &args.texture_pack).map_err(|e| format!("--effect: {e}"))?;
+            let blur = tsl_render::effects::configure(&mut gpu, &mut resources, &args.effects, (options.width, options.height))?;
+            let earlier = if blur { tsl_render::effects::blur_cameras(&camera, 6) } else { Vec::new() };
+            gpu.screenshot_after(&scene, &earlier, &camera, &options, path)?;
+        }
+        println!(
+            "wrote {} ({}x{}, {} meshes, {} lights) --camera {} --fov {} --gamma {:.4} on {}",
+            path.display(),
+            options.width,
+            options.height,
+            scene.items.len(),
+            scene.lights.len(),
+            camera.describe(),
+            camera.fov,
+            options.gamma,
+            gpu.adapter_info.name
+        );
+        return Ok(());
+    }
+    if let (true, Some(out), Some(save_dir), Some(play)) = (args.save_now, &args.save_to, &args.save, &play) {
+        println!("{}", savegame::quicksave(&game, save_dir, out, play, ui.as_ref().map(|u| &u.sim.runner.server))?);
+        return Ok(());
+    }
+    let mut world = match (&module, args.scripts && ui.is_none()) {
+        (Some(module), true) => Some(scripted_world(&game, args.save.as_deref(), module, &scene, play.as_ref().and_then(|p| p.instance))?),
+        _ => None,
+    };
+    let mut viewer = Viewer::new(scene, camera, options, title);
+    // The module camera's field of view, which --play's camera keeps after a conversation's camera (the
+    // camera above may be one).
+    viewer.set_play_fov(args.fov.unwrap_or(fov));
+    viewer.world = world.take();
+    // The focus pause is a setting, off unless asked for (focus.rs `pause_setting`).
+    {
+        let ini = std::fs::read_to_string(args.ini.clone().unwrap_or_else(|| game.join("swkotor2.ini"))).unwrap_or_default();
+        let in_ini = movie_ini::value(&ini, "Game Options", "PauseOnFocusLoss").is_some_and(|v| movie_ini::atoi(v) != 0);
+        viewer.focus_pause = tsl_render::focus::pause_setting(std::env::var("TSL_FOCUS_PAUSE").ok().as_deref(), args.focus_pause, in_ini);
+    }
+    // A controller, when --play has a player to drive and gilrs finds one (gamepad.rs; --no-pad leaves it out).
+    viewer.play = play;
+    #[cfg(feature = "pad")]
+    if viewer.play.is_some() && !args.no_pad {
+        if let Some(pad) = tsl_render::gamepad::GilrsPad::new() {
+            use tsl_render::gamepad::Pad as _;
+            let name = pad.name();
+            println!("pad: gilrs is up{}", if name.is_empty() { ", no controller yet (one plugged in later is taken)".to_string() } else { format!(", {name}") });
+            viewer.pad = Some(Box::new(pad));
+        } else {
+            println!("pad: gilrs could not start; no controller");
+        }
+    }
+    // The standalone input layer beside the viewer's own input: fed the window's keys, mouse
+    // and pad, GetEvents once a frame; TSL_INPUT_TRACE=1 prints each event it hands out.
+    if viewer.play.is_some() {
+        let pads: Vec<_> = viewer.pad.as_ref().filter(|p| !p.name().is_empty()).map(|p| tsl_render::exo_backend::pad_info(&p.name(), p.ids())).into_iter().collect();
+        match tsl_render::exo_backend::ExoFeed::from_install(&game, &pads, args.height as i32) {
+            Ok(mut feed) => {
+                feed.trace = std::env::var("TSL_INPUT_TRACE").is_ok_and(|v| v != "0");
+                println!("{}{}", feed.header(), if feed.trace { "; TSL_INPUT_TRACE: each event printed" } else { "" });
+                viewer.exo = Some(feed);
+            }
+            Err(e) => println!("input: the standalone input layer is not fed ({e})"),
+        }
+    }
+    let saves = args.saves.clone().unwrap_or_else(default_user_saves_dir);
+    viewer.overlay = ui.map(|mut u| {
+        u.forget_renderers();
+        u.set_saves(&saves);
+        Box::new(u) as Box<dyn Overlay>
+    });
+    // The save and load screen's session: what the running game stands on (loadgame.rs).
+    if viewer.overlay.is_some()
+        && let Some(session) = session.clone()
+    {
+        let (s1, s2) = (session.clone(), session);
+        viewer.save_slot = Some(Box::new(move |request, play, server, tga| s1.borrow_mut().save(request, play, server, tga)));
+        viewer.load_save = Some(Box::new(move |dir| {
+            let opened = s2.borrow_mut().open(dir)?;
+            Ok(tsl_render::player::Loaded { arrival: opened.arrival, overlay: Box::new(opened.ui) })
+        }));
+        viewer.quicksave = args.save_to.is_none();
+    }
+    if let (Some(out), Some(save_dir)) = (&args.save_to, &args.save) {
+        let (game, save_dir, out) = (game.clone(), save_dir.clone(), out.clone());
+        viewer.save_game = Some(Box::new(move |play: &Play, server| savegame::quicksave(&game, &save_dir, &out, play, server)));
+    }
+    // --sound: step the already-opened area sound after each frame and coordinate load-screen audio.
+    if let Some(s) = &sound {
+        let s_frame = s.clone();
+        viewer.on_frame = Some(Box::new(move |scene, camera, play| s_frame.borrow_mut().frame(scene, camera, play)));
+        let s_prep = s.clone();
+        viewer.prepare_load_sound = Some(Box::new(move || s_prep.borrow_mut().clear_for_loading()));
+        let s_enter = s.clone();
+        viewer.enter_sound = Some(Box::new(move |m| s_enter.borrow_mut().enter(m)));
+    }
+    if let Some(traveller) = traveller {
+        let pack = args.texture_pack.clone();
+        let session = session.clone();
+        let rp = redeemed_pack.clone();
+        viewer.load_module = Some(Box::new(move |destination: &Destination, from: &tsl_render::window::Play| {
+            // The player the session stands on (a save loaded since changes it).
+            let traveller = session.as_ref().map_or_else(|| traveller.clone(), |s| s.borrow().traveller.clone());
+            let arrival = travel_to_with_redeemed(&game, &pack, destination, from, &traveller, rp.as_ref())?;
+            if let Some(s) = &session {
+                s.borrow_mut().module = destination.module.to_ascii_lowercase();
+            }
+            Ok(arrival)
+        }));
+    }
+    if let Some(mod_name) = &current_module
+        && viewer.overlay.as_deref().is_some_and(|o| o.wait_on_load_screen())
+    {
+        // `Sound::open` already started `mod_name`'s music above — keep it playing continuously
+        // through the loading screen and past confirmation without clearing or resetting it.
+        if let Some(o) = viewer.overlay.as_mut() {
+            o.loading(tsl_render::overlay::Loading::Show { module: mod_name, saving: false });
+            o.loading(tsl_render::overlay::Loading::Ready);
+        }
+    }
+    if let Some(pack) = &redeemed_pack {
+        viewer.redeemed_models = pack.manifest.resolved_model_overrides();
+    }
+    if let Some(pt) = redeemed_pt {
+        viewer.playtest = Some(Box::new(pt));
+    }
+    viewer.run()
+}
+
+/// --scripts in the window: tsl-sim's server for the save (or the module from its templates),
+/// its load run, then each frame the server's frame (events, AI updates: scripts and action
+/// queues) for the frame's time; each creature the scene shows (by its tsl-world id; not the
+/// player's own, which the keys drive) put where the simulation has it, facing its way,
+/// walking, running or standing as its walk animation says. Routines the simulation doesn't
+/// model answer empty values instead of stopping their scripts (tsl-sim's Lenient).
+fn scripted_world(game: &std::path::Path, save: Option<&std::path::Path>, module: &str, scene: &Scene, player: Option<usize>) -> Result<Box<dyn FnMut(f32, &mut Scene)>, String> {
+    use std::collections::HashMap;
+    let server = match save {
+        Some(save) => tsl_sim::server::Server::load_save(game, save)?,
+        None => tsl_sim::server::Server::load_module(game, module)?,
+    };
+    let defs = tsl_sim::script::definitions(game)?;
+    let mut runner = tsl_sim::script::Runner::new(server, defs);
+    let mut lenient = tsl_sim::script::Lenient::new(&runner.scripts.defs);
+    // The scene's creatures by where both placed them (the ids differ: the scene numbers its
+    // objects without the module's and the area's own): each simulated creature takes the
+    // nearest unclaimed creature of the scene within half a metre.
+    let mut free: Vec<(usize, Vec3)> = scene
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(i, inst)| inst.attach.is_none() && inst.placed.kind == ObjectKind::Creature && Some(*i) != player)
+        .map(|(i, inst)| (i, Vec3::from(inst.placed.position)))
+        .collect();
+    let mut instances: HashMap<u32, usize> = HashMap::new();
+    if let Some(area) = runner.server.area.as_ref() {
+        for &id in &area.list {
+            let Some(c) = area.creature(id) else { continue };
+            let at = Vec3::from(c.data.object.position());
+            let nearest = free.iter().enumerate().min_by(|a, b| a.1.1.distance(at).total_cmp(&b.1.1.distance(at)));
+            if let Some((k, &(i, p))) = nearest
+                && p.distance(at) < 0.5
+            {
+                instances.insert(id.0, i);
+                free.remove(k);
+            }
+        }
+    }
+    println!("scripts: {} creatures of the scene follow the simulation", instances.len());
+    // The doors likewise, for their animations when the simulation opens or closes them.
+    let mut free_doors: Vec<(usize, Vec3)> = scene
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, inst)| inst.attach.is_none() && inst.placed.kind == ObjectKind::Door)
+        .map(|(i, inst)| (i, Vec3::from(inst.placed.position)))
+        .collect();
+    let mut doors: HashMap<u32, (usize, u8)> = HashMap::new();
+    if let Some(area) = runner.server.area.as_ref() {
+        for &id in &area.list {
+            let Some(Thing::Door(d)) = area.get(id) else { continue };
+            let at = Vec3::from(d.object.position());
+            if let Some(k) = free_doors.iter().position(|&(_, p)| p.distance(at) < 0.01) {
+                doors.insert(id.0, (free_doors.remove(k).0, d.current_open_state));
+            }
+        }
+    }
+    tsl_sim::load::run_load(&mut runner, 0, &mut lenient);
+    let mut shown: HashMap<u32, u32> = HashMap::new();
+    let gait = tsl_render::motion::Gait::default();
+    Ok(Box::new(move |dt: f32, scene: &mut Scene| {
+        runner.frame((dt as f64 * 1e6) as u64, &mut lenient);
+        let Some(area) = runner.server.area.as_ref() else { return };
+        for (&id, (instance, shown_state)) in doors.iter_mut() {
+            let Some(Thing::Door(d)) = area.get(tsl_world::ObjectId(id)) else { continue };
+            if d.current_open_state != *shown_state {
+                let was = std::mem::replace(shown_state, d.current_open_state);
+                let (once, then): (&[&str], &[&str]) = match (was, d.current_open_state) {
+                    (_, tsl_sim::door::OPEN_FRONT) => (&["opening1"], &["opened1"]),
+                    (_, tsl_sim::door::OPEN_BACK) => (&["opening2"], &["opened2"]),
+                    (tsl_sim::door::OPEN_BACK, _) => (&["closing2"], &["closed"]),
+                    _ => (&["closing1"], &["closed"]),
+                };
+                scene.play_once(*instance, once, then, &["door"]);
+            }
+        }
+        for (&id, &instance) in &instances {
+            let Some(c) = area.creature(tsl_world::ObjectId(id)) else { continue };
+            let o = c.data.object.orientation();
+            let state = runner.server.state(id);
+            let animation = state.map_or(0, |s| s.motion.animation);
+            let server = (shown.insert(id, animation) != Some(animation)).then_some(animation as u16);
+            // As the client shows a creature the server moves (client_anim.rs).
+            scene.drive_creature(instance, &gait, Vec3::from(c.data.object.position()), o[1].atan2(o[0]), server, state.map(|s| s.motion.running), (1.7, 5.4), dt);
+        }
+    }))
+}
+
+/// The brightness exponent the game applies before every SwapBuffers (a POW
+/// fragment program over the frame): CClientOptions::GetGammaSetting maps the ini's
+/// Brightness b to max - min(b + 15, 100) / 100 * (max - min), with the options screen's
+/// bounds 2.0 and 0.23 (it computes 2.0 - v / 100 * 1.77). Brightness 57 gives 0.7256.
+fn ini_gamma(game: &std::path::Path) -> f32 {
+    match ini_number(game, "Graphics Options", "Brightness") {
+        Some(b) if b >= 0.0 => 2.0 - ((b as u32 + 15).min(100) as f32 / 100.0) * 1.77,
+        _ => 1.0,
+    }
+}
+
+/// An image file as PNG, top row first (the stored rows are bottom first for GL).
+fn convert(input: &std::path::Path, output: &std::path::Path) -> Result<(), String> {
+    let data = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let ext = input.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+    let texture = tsl_formats::texture::Texture::parse(&ext, &data).map_err(|e| e.to_string())?;
+    let rgba = texture.rgba(0, 0).map_err(|e| e.to_string())?;
+    let row = texture.width as usize * 4;
+    let flipped: Vec<u8> = rgba.chunks_exact(row).rev().flatten().copied().collect();
+    tsl_render::gpu::write_png(output, texture.width, texture.height, &flipped)?;
+    println!("wrote {} ({}x{})", output.display(), texture.width, texture.height);
+    Ok(())
+}
+
+/// A position and a facing direction (x, y).
+type Spot = ([f32; 3], [f32; 2]);
+
+/// The player --play walks: where they stand and face, their appearance.2da row, and their
+/// creature among the area's objects.
+#[derive(Clone)]
+struct Spawn {
+    spot: Spot,
+    appearance: Option<usize>,
+    object: Option<usize>,
+    /// The player's creature, and the party members following it (the save's), which a
+    /// transition takes to its destination.
+    creature: Option<tsl_world::Creature>,
+    party: Vec<tsl_world::Creature>,
+}
+
+/// The appearance a stand-in player gets without a save.
+const STAND_IN_APPEARANCE: &str = "P_MAL_A_MED_01";
+/// The player's id in the walk tests: none of the area's (the player isn't one of the
+/// simulation's objects yet), so no creature is passed over as the player.
+const PLAYER: u32 = tsl_walkmesh::NO_OBJECT;
+
+/// A save's module state into the area, through tsl-world: the saved .git's objects (their ids
+/// carrying on from module.ifo's counters), the player (module.ifo Mod_PlayerList) and the party
+/// members (PARTYTABLE.res members, their availnpcN.utc in SAVEGAME.sav, which hold where they
+/// stand). Returns the player.
+/// The scene's weather (src/weather.rs) as the flags say, with a save's CurrentWeather and
+/// WeatherStarted.
+fn prepare_weather(scene: &mut Scene, args: &Args, git: Option<&[u8]>) {
+    if !args.weather {
+        scene.weather = None;
+        return;
+    }
+    let Some(w) = scene.weather.as_mut() else { return };
+    w.hold_lightning = !args.lightning;
+    if let Some((current, started)) = git.and_then(tsl_render::weather::saved) {
+        w.restore(current, started);
+    }
+}
+
+/// The weather at the camera, warmed up when no frame has run it yet.
+fn start_weather(scene: &mut Scene, args: &Args, camera: &Camera) {
+    scene.set_view(camera.position, camera.orientation());
+    scene.warm_weather();
+    if args.info
+        && let Some(w) = &scene.weather
+    {
+        let s = &w.settings;
+        println!(
+            "weather: rain {} snow {} lightning {} wind {} (server type {} started {}), shown type {}",
+            s.chance_rain, s.chance_snow, s.chance_lightning, s.wind_power, w.server.current, w.server.started, w.shown
+        );
+    }
+}
+
+fn load_save_objects(
+    res: &mut Resources,
+    area: &mut Area,
+    save: &tsl_formats::save::Save,
+) -> Result<Option<Spawn>, String> {
+    use tsl_formats::ResType;
+    use tsl_world::gff::{File, Reader};
+    let state = save.current_module().map_err(|e| e.to_string())?;
+    let from_fallback = state.is_none();
+    let ifo = match &state {
+        Some(state) => {
+            let raw = |entry: Option<&tsl_formats::archive::Entry>| -> Result<Option<Vec<u8>>, String> {
+                entry.map(|e| state.erf.read(e).map(<[u8]>::to_vec).map_err(|e| e.to_string())).transpose()
+            };
+            let ifo = raw(state.erf.find("module", ResType(2014)))?;
+            let ifo_file = ifo.as_deref().and_then(File::new);
+            let mut ids = ifo_file.as_ref().map(|f| tsl_world::ObjectIds::from_ifo(f, 0)).unwrap_or_default();
+            if let Some(git) = raw(state.erf.entries.iter().find(|e| e.restype == ResType(2023)))? {
+                area.load_objects(res, &git, true, &mut ids);
+            }
+            ifo
+        }
+        None => tsl_sim::server::Server::fallback_player_ifo(save),
+    };
+    let ifo = ifo.as_deref().and_then(File::new);
+    let mut ids = ifo.as_ref().map(|f| tsl_world::ObjectIds::from_ifo(f, 0)).unwrap_or_default();
+    let rules = tsl_render::area::world_rules(res);
+    let mut player = None;
+    if let Some(ifo) = &ifo
+        && let Some(list) = ifo.list(0, b"Mod_PlayerList")
+        && let Some(pc) = ifo.list_element(&list, 0)
+    {
+        let (c, _) = tsl_world::git::load_saved_creature(ifo, pc, &mut ids, &res.resman, &tsl_world::NoTalk, &rules);
+        let object = area.objects.len();
+        area.add_creature(res, &c);
+        let spot = if from_fallback && let Some(entry) = area.entry {
+            entry
+        } else {
+            let [x, y, _] = c.object.orientation();
+            (c.object.position(), [x, y])
+        };
+        player = Some(Spawn {
+            spot,
+            appearance: Some(c.stats.appearance_type as usize),
+            object: (area.objects.len() > object).then_some(object),
+            creature: Some(c.clone()),
+            party: Vec::new(),
+        });
+    }
+    if let (Some(party), Some(game)) = (&save.party, &save.game) {
+        for member in &party.members {
+            let name = format!("availnpc{}", member.npc);
+            let Some(entry) = game.archive.find(&name, ResType(2027)) else { continue };
+            let utc = game.archive.read(entry).map_err(|e| e.to_string())?.to_vec();
+            if let Some(f) = File::new(&utc) {
+                let (c, _) = tsl_world::git::load_saved_creature(&f, 0, &mut ids, &res.resman, &tsl_world::NoTalk, &rules);
+                area.add_creature(res, &c);
+                if let Some(player) = &mut player {
+                    player.party.push(c);
+                }
+            }
+        }
+    }
+    Ok(player)
+}
+
+/// A player character at the module's entry point, for --play without a save: appearance.2da's
+/// STAND_IN_APPEARANCE row with its default body and head.
+fn stand_in(res: &mut Resources, area: &mut Area, (position, direction): Spot, redeemed: bool) -> Spawn {
+    let appearance = res
+        .table("appearance")
+        .and_then(|t| (0..t.rows()).find(|&row| t.get(row, "label").is_some_and(|l| l.eq_ignore_ascii_case(STAND_IN_APPEARANCE))));
+    let mut object = None;
+    let mut creature = None;
+    if let Some(row) = appearance {
+        let mut pc = tsl_world::Creature::new(tsl_world::INVALID);
+        pc.stats.appearance_type = row as u16;
+        if redeemed {
+            redeemed_playtest::equip_redeemed_stand_in(res, &mut pc);
+        }
+        pc.object.set_position(position.map(f32::to_bits), false);
+        pc.object.set_orientation([direction[0], direction[1], 0.0].map(f32::to_bits));
+        let before = area.objects.len();
+        area.add_creature(res, &pc);
+        object = (area.objects.len() > before).then_some(before);
+        creature = Some(pc);
+    }
+    Spawn { spot: (position, direction), appearance, object, creature, party: Vec::new() }
+}
+
+/// --play's state: the area's walkmesh, the player on it (radius and speeds from its
+/// appearance), its creature in the scene, and the follow camera behind it.
+fn play(res: &mut Resources, area: &mut Area, scene: &mut Scene, spawn: Spawn, camera_options: CameraOptions) -> Result<Play, String> {
+    // The simulation's area when the objects were placed (doors, placeables and creatures in
+    // the way), else the walkmesh alone.
+    let world = match area.sim.take() {
+        Some(sim) => World::Sim(Box::new(sim)),
+        None => World::Walls(tsl_render::walk::load(res, &area.layout).map_err(|e| format!("walkmesh: {e}"))?),
+    };
+    let (position, direction) = spawn.spot;
+    let facing = if direction == [0.0, 0.0] { 0.0 } else { direction[1].atan2(direction[0]) };
+    let mut player = PlayerController::new(Vec3::from(position), facing);
+    if let (Some(row), Some(appearance), Some(speeds)) = (spawn.appearance, res.table("appearance"), res.table("creaturespeed")) {
+        player = player.with_appearance(&appearance, &speeds, row);
+    }
+    // The player as the creature tests see it: its own id (none in the area), PERSPACE,
+    // CREPERSPACE and HEIGHT as PostProcess reads them.
+    let personal_space = spawn
+        .appearance
+        .and_then(|row| res.table("appearance")?.get(row, "creperspace")?.trim().parse::<f32>().ok())
+        .unwrap_or(player.radius);
+    let walker = tsl_walkmesh::Walker::new(PLAYER, player.radius, personal_space, player.height);
+    player.settle(&world.walking(&walker));
+    let instance = spawn
+        .object
+        .and_then(|o| area.objects.get(o))
+        .and_then(|placed| scene.instances.iter().position(|i| i.attach.is_none() && i.placed == *placed));
+    if let Some(instance) = instance {
+        scene.set_transform(instance, player.pos, facing - std::f32::consts::FRAC_PI_2);
+    }
+    // The game's follow camera: the area's style, facing the player's way, settled against
+    // the walls (the first frame runs its rays).
+    let style = CameraStyle::from_table(res.table("camerastyle").as_deref(), area.lighting.camera_style.max(0) as usize);
+    let eye = tsl_render::follow::eye_height(scene, instance, res.table("appearance").as_deref(), spawn.appearance);
+    let mut follow = FollowCamera::new(style, camera_options, player.pos, facing, eye);
+    let appearance = res.table("appearance");
+    follow.frame(player.pos, Vec3::Z, &FollowInput::default(), 0.0, &world.rays_in(scene, appearance.as_deref()));
+    let trap_radius = tsl_sim::trigger::trap_radius(&tsl_render::area::world_rules(res));
+    // The area's path points for G's walks (none: the grid search alone).
+    let points = res.read(&area.name, "pth").ok().flatten().and_then(|pth| tsl_sim::path::PathPoints::parse(&pth)).unwrap_or_default();
+    let paths = tsl_sim::path::Paths::new(points);
+    Ok(Play {
+        player,
+        world,
+        walker,
+        instance,
+        follow,
+        follow_input: FollowInput::default(),
+        driving: true,
+        doors: Vec::new(),
+        travel: Travel::new(trap_radius),
+        server_travel: false,
+        route: None,
+        route_detour: None,
+        paths,
+        waypoint: usize::MAX,
+        motion: tsl_render::motion::PlayMotion::new(res.table("appearance"), res.table("camerastyle"), area.lighting.camera_style.max(0) as usize, spawn.appearance),
+        modes: Default::default(),
+        party_formation: None,
+        pose_override: false,
+        shake_offset: Vec3::ZERO,
+        speed_multiplier: 1.0,
+        debilitated: false,
+        stealth: false,
+        stealth_run: false,
+        view_override: None,
+    })
+}
+
+/// --travel without a server (plain --play): the player stands inside the transition trigger
+/// (its corners' centre) or door (its outline's centre) tagged `tag`, as if walked there, and
+/// player.rs' events take their course: the transition starting, then going TRANSITION_DELAY
+/// later. The destination. (With --scripts the server's handlers decide: play_ui.rs
+/// `travel_by_server`.)
+fn step_into(play: &mut tsl_render::window::Play, tag: &str) -> Result<Destination, String> {
+    let inside = transition_spot(play, None, tag)?;
+    let from = play.player.pos;
+    play.player.pos = inside;
+    let first = play.travel(from, 0.0);
+    let to = play.player.pos;
+    first.or_else(|| play.travel(to, tsl_render::player::TRANSITION_DELAY)).ok_or(format!("--travel: {tag:?} didn't lead anywhere"))
+}
+
+/// Where --travel puts the player: inside the transition trigger (its corners' centre) or door
+/// (its outline's centre) tagged `tag`, at the player's height. `server`: the server's area, which `World::Server`
+/// walks on.
+fn transition_spot(play: &tsl_render::window::Play, server: Option<&tsl_render::area::SimArea>, tag: &str) -> Result<Vec3, String> {
+    let Some(sim) = play.world.ground(server).sim() else { return Err("--travel: no simulation (the walkmesh didn't load)".into()) };
+    let tagged = |o: &tsl_world::object::Object| o.tag.eq_ignore_ascii_case(tag.as_bytes());
+    let inside = sim
+        .things()
+        .find_map(|t| match t {
+            Thing::Trigger(t) if tagged(&t.object) => {
+                let corners: Vec<[f32; 3]> = t.indices.iter().filter_map(|i| t.points.get((*i)? as usize)).map(|p| p.map(f32::from_bits)).collect();
+                let n = corners.len().max(1) as f32;
+                Some(corners.iter().fold([0.0f32; 3], |s, c| [s[0] + c[0] / n, s[1] + c[1] / n, s[2] + c[2] / n]))
+            }
+            Thing::Door(d) if tagged(&d.object) => {
+                let o = sim.door_outlines.get(&d.object.id)?;
+                Some([(o[0][0] + o[2][0]) / 2.0, (o[0][1] + o[2][1]) / 2.0, o[0][2]])
+            }
+            _ => None,
+        })
+        .ok_or(format!("--travel: no transition trigger or door with an outline tagged {tag:?}"))?;
+    Ok(Vec3::new(inside[0], inside[1], play.player.pos.z))
+}
+
+/// A transition going: `destination`'s module loaded with its objects
+/// the player started where CServerExoAppInternal::MovePlayerToArea starts it (the waypoint
+/// tagged LinkedTo, else module.ifo's entry point; ComputeSafeLocation within 20 of it, as
+/// `from`'s walker), facing the waypoint's way, the save's party members (the first two)
+/// around it in CSWPartyTable::PositionParty's formation, and the subareas it arrives in.
+#[allow(dead_code)] // called by playsim.rs tests in vanilla mode
+fn travel_to(game: &std::path::Path, pack: &str, destination: &Destination, from: &tsl_render::window::Play, traveller: &Spawn) -> Result<Arrival, String> {
+    travel_to_with_redeemed(game, pack, destination, from, traveller, None)
+}
+
+fn travel_to_with_redeemed(
+    game: &std::path::Path,
+    pack: &str,
+    destination: &Destination,
+    from: &tsl_render::window::Play,
+    traveller: &Spawn,
+    redeemed: Option<&redeemed_playtest::LoadedRedeemedPack>,
+) -> Result<Arrival, String> {
+    let mut res = Resources::new(game, Some(&destination.module), pack).map_err(|e| e.to_string())?;
+    if let Some(rp) = redeemed {
+        rp.mount_into(&mut res);
+    }
+    let mut area = Area::load(&mut res, &destination.module, true).map_err(|e| e.to_string())?;
+    let rules = tsl_render::area::world_rules(&res);
+    let entry = area.entry.map_or(([0.0; 3], [1.0, 0.0, 0.0]), |(p, d)| (p, transition::facing(d)));
+    let (start, facing) = match &area.sim {
+        Some(sim) => {
+            let waypoints = sim.things().filter_map(|t| match t {
+                Thing::Waypoint(w) => Some(&w.object),
+                _ => None,
+            });
+            transition::arrival(waypoints, &destination.tag, entry)
+        }
+        None => entry,
+    };
+    let at = area.sim.as_ref().map_or(start, |sim| sim.arrive(&from.walker, start));
+    let mut spawn = Spawn { spot: (at, [facing[0], facing[1]]), object: None, party: Vec::new(), ..traveller.clone() };
+    // --client messages: the travelling party is the render client's to draw (the server's 'A' records), and so is
+    // every other object a 5/1 carries.
+    let messages = playsim::messages();
+    if let Some(c) = traveller.creature.as_ref().filter(|_| !messages) {
+        let mut c = c.clone();
+        c.object.set_position(at.map(f32::to_bits), false);
+        c.object.set_orientation(facing.map(f32::to_bits));
+        let before = area.objects.len();
+        area.add_creature(&mut res, &c);
+        spawn.object = (area.objects.len() > before).then_some(before);
+    }
+    for (slot, member) in traveller.party.iter().take(2).enumerate().filter(|_| !messages) {
+        let walker = tsl_sim::walker(member, &rules);
+        // PositionParty's formation is the party's own (CSWParty's offsets, which a walk that doubled back mirrors and a module
+        // change keeps: the simulation hands them over each frame), the default one before the simulation has said.
+        let offset = from.party_formation.map_or(transition::FORMATION[slot.min(1)], |f| f[slot.min(1)]);
+        let spot = match &area.sim {
+            Some(sim) => sim.follower_at(&walker, at, facing, offset),
+            None => transition::follower_spot_at(offset, at, facing),
+        };
+        let mut m = member.clone();
+        m.object.set_position(spot.map(f32::to_bits), false);
+        m.object.set_orientation(facing.map(f32::to_bits));
+        area.add_creature(&mut res, &m);
+    }
+    if messages {
+        println!("{}", area.leave_out_sent().line(&destination.module));
+    }
+    let mut scene = Scene::build(&mut res, &area, 0.0);
+    let mut play = play(&mut res, &mut area, &mut scene, spawn, ini_camera(game))?;
+    if redeemed.is_some()
+        && let Some(player_inst) = play.instance
+    {
+        let _ = redeemed_playtest::ensure_playtest_lightsaber(&mut res, &mut scene, player_inst);
+    }
+    scene.shadow_focus = play.instance;
+    let pos = play.player.pos;
+    if let World::Sim(sim) = &mut play.world {
+        play.travel.arrive(sim, pos, true, 0.0);
+    }
+    for w in &area.warnings {
+        eprintln!("warning: {w}");
+    }
+    println!("arrived in {} ({}) at {:.3},{:.3},{:.3}", destination.module, area.name, pos.x, pos.y, pos.z);
+    let fov = camera_fov(&mut res, area.lighting.camera_style);
+    Ok(Arrival { scene, play, title: format!("Project Redemption — {} ({})", destination.module, area.name), fov })
+}
+
+/// The ini's camera numbers (follow.rs): swkotor2.ini [Game Options] Keyboard Camera DPS,
+/// Acceleration and Deceleration, and Mouse Sensitivity; the install's defaults otherwise.
+fn ini_camera(game: &std::path::Path) -> CameraOptions {
+    let d = CameraOptions::default();
+    let number = |key: &str, default: f32| ini_number(game, "Game Options", key).unwrap_or(default);
+    // LoadOptions' keyboard camera numbers, through the getters (CClientOptions::GetCameraKeyboardDPS ...).
+    let options = client_options::ClientOptions::load(&game.join("swkotor2.ini"));
+    CameraOptions { dps: options.camera_number(0), acceleration: options.camera_number(1), deceleration: options.camera_number(2), sensitivity: number("Mouse Sensitivity", d.sensitivity) }
+}
+
+/// A number from swkotor2.ini's `section` (names compared ignoring case).
+fn ini_number(game: &std::path::Path, section: &str, key: &str) -> Option<f32> {
+    let ini = std::fs::read_to_string(game.join("swkotor2.ini")).ok()?;
+    let mut current = String::new();
+    for line in ini.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name.to_string();
+        } else if current.eq_ignore_ascii_case(section)
+            && let Some((k, value)) = line.split_once('=')
+            && k.trim().eq_ignore_ascii_case(key)
+        {
+            return value.trim().parse::<f32>().ok();
+        }
+    }
+    None
+}
+
+/// camerastyle.2da "viewangle" for the area's camera style.
+fn camera_fov(res: &mut Resources, style: i32) -> f32 {
+    res.table("camerastyle")
+        .and_then(|t| t.get(style.max(0) as usize, "viewangle").and_then(|v| v.parse().ok()))
+        .unwrap_or(tsl_render::camera::DEFAULT_FOV)
+}
+
+/// One model at the origin, lit by a white key light, with an animation.
+fn model_scene(res: &mut Resources, name: &str, anim: Option<&str>, time: f32) -> Result<(Scene, Camera), String> {
+    let model = res.model(name).ok_or(format!("no model {name}"))?;
+    let placed = Placed {
+        object: None,
+        kind: ObjectKind::Creature,
+        model: name.to_string(),
+        position: [0.0; 3],
+        facing: 0.0,
+        head: None,
+        head_texture: None,
+        texture: None,
+        tweak_colour: None,
+        animation: None,
+        template: name.to_string(),
+        weapons: Vec::new(),
+        client: None,
+    };
+    let area = Area {
+        sim: None,
+        module: String::new(),
+        name: name.to_string(),
+        layout: Default::default(),
+        visibility: None,
+        lighting: tsl_render::area::Lighting {
+            sun_ambient: [0.4; 3],
+            sun_diffuse: [0.8; 3],
+            dyn_ambient: [0.3; 3],
+            ..Default::default()
+        },
+        rooms: Vec::new(),
+        objects: vec![placed],
+        entry: None,
+        warnings: Vec::new(),
+        head_tracks: Default::default(),
+        creature_audio: Default::default(),
+    };
+    let mut scene = Scene::build(res, &area, time);
+    if let Some(anim) = anim
+        && let Some(inst) = scene.instances.first_mut()
+    {
+        inst.animations = vec![anim.to_string()];
+    }
+    if let Some(inst) = scene.instances.first_mut()
+        && inst.animations.is_empty()
+    {
+        inst.animations = inst.chain.iter().flat_map(|m| m.animations.first()).take(1).map(|a| a.name.clone()).collect();
+    }
+    scene.update(time);
+    let [lo, hi] = model.bounding_box;
+    let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+    let centre = (lo + hi) * 0.5;
+    let size = (hi - lo).length().max(1.0);
+    let camera = Camera::looking_at(centre + Vec3::new(0.0, size * 1.2, size * 0.3), centre);
+    Ok((scene, camera))
+}
+
+fn print_info(area: &Area, scene: &Scene, res: &Resources) {
+    let l = &area.lighting;
+    println!("area {} (module {}): {} rooms, {} objects", area.name, area.module, area.rooms.len(), area.objects.len());
+    // Every object tsl-world loaded from the .git, as tsl-sim placed it (the warnings list
+    // what it deleted or couldn't place).
+    if let Some(sim) = &area.sim {
+        let mut kinds: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for thing in sim.things() {
+            let kind = match thing {
+                Thing::Creature(_) => "creatures",
+                Thing::Item(_) => "items",
+                Thing::Door(_) => "doors",
+                Thing::Trigger(_) => "triggers",
+                Thing::Encounter(_) => "encounters",
+                Thing::Waypoint(_) => "waypoints",
+                Thing::Sound(_) => "sounds",
+                Thing::Placeable(_) => "placeables",
+                Thing::Store(_) => "stores",
+                Thing::AreaOfEffect(_) => "areas of effect",
+            };
+            *kinds.entry(kind).or_default() += 1;
+        }
+        let listed: Vec<String> = kinds.iter().map(|(k, n)| format!("{n} {k}")).collect();
+        println!("simulation: {} ({} warnings)", listed.join(", "), area.warnings.len());
+    }
+    println!(
+        "lighting: sun ambient {:?} diffuse {:?}, dynamic ambient {:?}, fog {} {}..{} {:?}, night {}",
+        l.sun_ambient, l.sun_diffuse, l.dyn_ambient, l.sun_fog_on, l.sun_fog_near, l.sun_fog_far, l.sun_fog_colour, l.is_night
+    );
+    let lightmapped = scene.items.iter().filter(|i| i.material.lightmap.is_some()).count();
+    let envmapped = scene.items.iter().filter(|i| i.material.envmap.is_some()).count();
+    let skinned = scene.items.iter().filter(|i| i.skin.is_some()).count();
+    let animated = scene.instances.iter().filter(|i| !i.animations.is_empty()).count();
+    println!(
+        "{} meshes ({lightmapped} lightmapped, {envmapped} environment mapped, {skinned} skinned), {} lights, {animated} animated instances",
+        scene.items.len(),
+        scene.lights.len()
+    );
+    match (scene.shadow_focus, scene.shadow_light()) {
+        (Some(focus), Some(l)) => println!(
+            "shadows: {} lit by the light at {:.2},{:.2},{:.2} (radius {}, shadow radius {}), {} caster meshes",
+            scene.instances[focus].placed.template, l.position.x, l.position.y, l.position.z, l.radius, l.shadow_radius, scene.shadow_casters.len()
+        ),
+        (Some(focus), None) => println!("shadows: no shadow-casting light near {}", scene.instances[focus].placed.template),
+        _ => println!("shadows: no player"),
+    }
+    // The player's lights as src/gob_lights.rs picks them (* = the three its parts take).
+    for line in scene.light_lines() {
+        println!("{line}");
+    }
+    if area.lighting.wind_power > 0 {
+        println!("wind power {}", area.lighting.wind_power);
+    }
+    if !scene.dangly.is_empty() {
+        println!("{} dangly meshes", scene.dangly.len());
+    }
+    for l in scene.lights.iter().filter(|l| !l.flares.is_empty()) {
+        println!("lens flare: {} elements, flare radius {}, at {:.2},{:.2},{:.2}", l.flares.len(), l.flare_radius, l.position.x, l.position.y, l.position.z);
+    }
+    let alive: usize = scene.emitters.iter().map(|e| e.emitter.particles.len()).sum();
+    println!("{} particle emitters, {alive} particles alive", scene.emitters.len());
+    for e in &scene.emitters {
+        let inst = &scene.instances[e.instance];
+        let p = e.emitter.pos;
+        println!(
+            "  emitter {}:{} {:?} {:?} {:?} at {:.2},{:.2},{:.2}: {} particles",
+            inst.placed.model,
+            inst.model.nodes[e.node].name,
+            e.emitter.def.update,
+            e.emitter.def.render,
+            e.emitter.def.blend,
+            p.x,
+            p.y,
+            p.z,
+            e.emitter.particles.len()
+        );
+    }
+    for inst in scene.instances.iter().filter(|i| i.placed.kind == ObjectKind::Creature && i.animations.is_empty()) {
+        let chain: Vec<&str> = inst.chain.iter().map(|m| m.name.as_str()).collect();
+        let anims: Vec<&str> = inst.chain.iter().flat_map(|m| m.animations.iter().map(|a| a.name.as_str())).take(12).collect();
+        println!("no idle animation: {} ({}), chain {chain:?}, animations {anims:?}", inst.placed.template, inst.placed.model);
+    }
+    if !res.missing.is_empty() {
+        println!("missing: {}", res.missing.join(", "));
+    }
+}

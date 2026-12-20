@@ -1,0 +1,22 @@
+[package]
+name = "tsl-world"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption area and save-game object loading from GFF and 2DA data"
+
+[dependencies]
+tsl-formats = { path = "../formats" }
+tsl-resman = { path = "../resman" }
+tsl-rules = { path = "../rules" }
+tsl-items = { path = "../items" }
+tsl-combat = { path = "../combat" }
+tsl-ai = { path = "../ai" }
+tsl-module = { path = "../module" }
+tsl-nwscript = { path = "../nwscript" }
+# The server-to-player writers the sound object's broadcasts call (area_objects_life.rs).
+tsl-net = { path = "../net" }
+
+[lints]
+workspace = true

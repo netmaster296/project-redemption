@@ -1,0 +1,19 @@
+[package]
+name = "tsl-objects"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption core game object state, action queues, effect/expression lists, and object array over traits"
+
+[dependencies]
+tsl-world = { path = "../world" }
+tsl-nwscript = { path = "../nwscript" }
+tsl-actions = { path = "../actions" }
+
+[dev-dependencies]
+tsl-formats = { path = "../formats" }
+tsl-rules = { path = "../rules" }
+
+[lints]
+workspace = true

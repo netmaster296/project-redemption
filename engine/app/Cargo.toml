@@ -1,0 +1,16 @@
+[package]
+name = "tsl-app"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption standalone server application loop, services, pause timers, and module lifecycle"
+
+[dependencies]
+
+[dev-dependencies]
+# Handshake model of the player lists and their status text, verified in players.rs tests.
+tsl-session = { path = "../session" }
+
+[lints]
+workspace = true

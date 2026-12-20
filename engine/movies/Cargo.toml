@@ -1,0 +1,12 @@
+[package]
+name = "tsl-movies"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption pure-Rust Bink 1 video and audio decoder and movie playback rules"
+
+[dependencies]
+
+[lints]
+workspace = true

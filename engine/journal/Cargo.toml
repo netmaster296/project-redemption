@@ -1,0 +1,18 @@
+[package]
+name = "tsl-journal"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption quest journal state, timestamps, and experience tracking over traits"
+
+[dependencies]
+tsl-rules = { path = "../rules" }
+tsl-world = { path = "../world" }
+
+[dev-dependencies]
+tsl-formats = { path = "../formats" }
+tsl-resman = { path = "../resman" }
+
+[lints]
+workspace = true

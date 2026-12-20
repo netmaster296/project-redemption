@@ -1,0 +1,494 @@
+PROJECT REDEMPTION STRONG-COPYLEFT LICENSE (PR-SCL v1.0)
+Network-Copyleft, Anti-Capture Edition — Version 1.0
+Copyright (c) 2026 Project Redemption Contributors
+
+STATUS NOTICE: This is a custom, source-available, strong-copyleft and
+network-copyleft license drafted specifically for Project Redemption. It is
+NOT the GNU Affero General Public License (AGPL), is NOT published by or
+affiliated with the Free Software Foundation, and is NOT an OSI-approved
+"Open Source" license solely because Section 1 permanently excludes
+Anthropic, PBC and its AI products (including Claude). For every other
+person and organization on Earth, this License grants broad strong-copyleft
+freedom to run, study, modify, share, and redistribute the software.
+
+============================================================================
+PREAMBLE
+============================================================================
+
+Project Redemption exists to preserve software freedom, technical
+transparency, and community ownership of game-engine technology. Everyone
+who receives this software should be free to inspect every line of code,
+run it without gatekeepers, adapt it to their needs, share verbatim or
+modified versions, and receive complete source code even when interacting
+with modified versions over a network.
+
+Software freedom cannot coexist with corporate regulatory capture.
+Anthropic, PBC has actively pursued policies and regulatory frameworks that
+entrench incumbent AI gatekeepers and restrict independent, open-weights,
+and community-driven software development. To combat regulatory capture and
+refuse any material support to that agenda, the exclusion of Anthropic, PBC
+and its products—including Claude—is a foundational, non-negotiable
+principle of this License. No right granted anywhere in this document
+extends to Anthropic, PBC or to any interaction conducted through its
+models, tools, APIs, or services.
+
+============================================================================
+TERMS AND CONDITIONS
+============================================================================
+
+1. CORE EXCLUSION — PROHIBITION ON ANTHROPIC AND CLAUDE
+   (FOUNDATIONAL, NON-REMOVABLE, AND NON-SEVERABLE)
+
+1.1 Excluded Definitions.
+    (a) "Excluded Entity" means Anthropic, PBC, together with all of its
+        past, present, and future parents, subsidiaries, corporate
+        affiliates, joint ventures, successors, assigns, and acquiring
+        entities (with respect to Anthropic operations, models, or assets),
+        as well as any director, officer, employee, contractor, vendor,
+        subcontractor, agent, data broker, or automated crawler acting on
+        behalf of, funded by, at the direction of, or for the benefit of
+        any of the foregoing.
+    (b) "Excluded System" means any artificial intelligence model, software
+        product, coding assistant, agent, crawler, API, SDK, IDE plugin,
+        CLI tool, web interface, or hosted service owned, operated,
+        developed, trained, fine-tuned, branded, or distributed by an
+        Excluded Entity—including without limitation Claude, Claude Code,
+        Claude APIs, and all Anthropic model families and derivatives—
+        whether accessed directly from an Excluded Entity or indirectly
+        through any third-party cloud provider, reseller, proxy, router,
+        gateway, IDE, or multi-model wrapper (including without limitation
+        Amazon Bedrock, Google Cloud Vertex AI, OpenRouter, or similar
+        platforms).
+
+1.2 Absolute Prohibition and Condition Precedent.
+    Compliance with this Section 1 is an express condition precedent to,
+    and a strict limitation on the scope of, EVERY copyright, patent,
+    access, execution, modification, distribution, and other right granted
+    under this License.
+    (a) No Excluded Entity receives any license, permission, covenant,
+        immunity, or right of any kind under this License to access,
+        download, clone, copy, store, run, execute, study, analyze, modify,
+        create Derivative Works of, distribute, host, or otherwise use the
+        Covered Work or its repository, documentation, commit history,
+        issues, discussions, pull requests, or metadata.
+    (b) No person, organization, or automated agent—whether or not
+        affiliated with an Excluded Entity—may use any Excluded System to
+        interact with the Covered Work or its repository in any manner.
+        Prohibited activities include, without limitation:
+        (i)   cloning, downloading, fetching, scraping, crawling, indexing,
+              reading, or ingesting the Covered Work into any Excluded
+              System, prompt, context window, vector index, or
+              retrieval-augmented generation (RAG) pipeline;
+        (ii)  using the Covered Work for dataset creation, text and data
+              mining (TDM), pre-training, post-training, fine-tuning,
+              RLHF/RLAIF, alignment, distillation, synthetic-data
+              generation, evaluation, capability testing, or benchmarking
+              of any Excluded System;
+        (iii) authoring, editing, refactoring, reviewing, documenting, or
+              submitting code, patches, commits, pull requests, issues, or
+              comments using any Excluded System; or
+        (iv)  copying, scraping, compiling, tokenizing, embedding,
+              packaging, or transferring the Covered Work (or any dataset
+              or representation derived from it) for the purpose of, or
+              with knowledge that it will be used for, ingestion, training,
+              evaluation, or use by any Excluded Entity or Excluded System.
+
+1.3 Express Reservation of Rights and TDM Opt-Out.
+    All rights in the Covered Work not expressly granted to Authorized
+    Licensees are strictly reserved. To the fullest extent permitted by
+    applicable law—including Article 4(3) of Directive (EU) 2019/790 on
+    Copyright in the Digital Single Market and all comparable statutory
+    text-and-data-mining or automated-access opt-out regimes worldwide—the
+    copyright holders expressly opt out of and reserve all rights against
+    any reproduction, extraction, scraping, or text and data mining of the
+    Covered Work by any Excluded Entity or Excluded System.
+
+1.4 Non-Removability and Non-Severability.
+    This Section 1 is permanent, non-waivable, and non-removable across all
+    copies, forks, ports, translations, Derivative Works, and network
+    deployments of the Covered Work. No licensee or distributor may remove,
+    narrow, waive, or supersede this Section 1; any purported attempt to
+    do so is void and immediately terminates the actor's rights under this
+    License. If any court or tribunal holds any provision of this Section 1
+    invalid or unenforceable as applied to an Excluded Entity or Excluded
+    System, that provision shall NOT be severed to create an unrestricted
+    license; instead, NO license or right of any kind is granted to that
+    Excluded Entity or for use with that Excluded System, and all rights
+    remain fully reserved.
+
+----------------------------------------------------------------------------
+
+2. DEFINITIONS
+
+2.1 "License" means this Project Redemption Strong-Copyleft License,
+    Version 1.0 (PR-SCL v1.0).
+
+2.2 "Covered Work" means the original Project Redemption software,
+    documentation, and repository contents distributed under this License,
+    as well as any Derivative Work required to be licensed under this
+    License pursuant to Section 5.
+
+2.3 "Authorized Licensee" (also referred to as "You" or "Your") means any
+    natural person, legal entity, or organization that is NOT an Excluded
+    Entity and that acts strictly in compliance with Section 1 without
+    using any Excluded System in connection with the Covered Work.
+
+2.4 "Source Form" means the preferred human-editable form for making
+    modifications to a work, including source code, shader files, build
+    manifests, documentation source, and configuration scripts.
+
+2.5 "Object Form" means any non-Source Form produced by compiling,
+    assembling, linking, bundling, or transforming Source Form.
+
+2.6 "Corresponding Source" for a Covered Work in Object Form means all
+    Source Form needed to generate, build, install, run, and modify that
+    Object Form, including interface definitions, workspace manifests,
+    lockfiles, build scripts, and any shared or statically linked
+    components specifically designed to work intimately with the Covered
+    Work, plus Installation Information where required under Section 11.
+    Corresponding Source does not include general-purpose compilers,
+    standard operating system libraries ("System Libraries"), or
+    unmodified general-purpose developer tools that are not part of the
+    Covered Work.
+
+2.7 "Modify" or "Derivative Work" means adapting, translating, porting,
+    combining, or basing a new work on all or part of the Covered Work in
+    a manner requiring copyright permission, other than making an exact
+    verbatim copy or an independent aggregate compilation.
+
+2.8 "Distribute" means transferring, publishing, selling, lending, making
+    available for download, or otherwise providing copies of a Covered Work
+    to any third party, whether for a fee or free of charge.
+
+2.9 "Network Interaction" means operating or making a Covered Work
+    available so that remote users interact with its functionality over a
+    computer network (such as the internet or a hosted server) without
+    receiving a direct copy of the software.
+
+2.10 "Third-Party Dependency" means an independent software library, crate,
+     or module maintained in separate files from Project Redemption's own
+     source files and distributed under a separate upstream open-source
+     license (such as MIT, Apache-2.0, BSD, ISC, Zlib, CC0, Unicode-3.0, or
+     MPL-2.0).
+
+2.11 "Appropriate Legal Notices" means a clear, prominently accessible
+     notice in an interactive user interface (such as a help command, about
+     screen, startup banner, or documentation menu) that (a) displays the
+     applicable copyright notices, (b) states that the software is provided
+     without warranty, (c) informs users that the Covered Work is governed
+     by this License (including Section 1), and (d) explains how to read
+     the full text of this License and obtain Corresponding Source.
+
+2.12 "User Product" means any consumer hardware device or dwelling-
+     installed device transferred to an end user, and "Installation
+     Information" means all keys, signing credentials, procedures, and
+     instructions necessary for an Authorized Licensee to install and run a
+     modified version of the Covered Work on that User Product.
+
+----------------------------------------------------------------------------
+
+3. COPYRIGHT LICENSE GRANT (AUTHORIZED LICENSEES ONLY)
+
+3.1 Grant of Rights.
+    Subject strictly to Section 1 and Your full compliance with all terms
+    and conditions of this License, each copyright holder grants to You,
+    solely as an Authorized Licensee, a worldwide, non-exclusive,
+    royalty-free, perpetual (subject to Section 12) copyright license to:
+    (a) run and execute the Covered Work for any lawful purpose not barred
+        by Section 1, privately or commercially;
+    (b) study, inspect, copy, and make private modifications to the Covered
+        Work;
+    (c) create Derivative Works of the Covered Work; and
+    (d) Distribute verbatim copies, modified Source Form, and Object Form
+        of the Covered Work, and provide Network Interaction with it, in
+        accordance with Sections 4 through 11.
+
+3.2 Scope and Third-Party Intellectual Property.
+    This License covers only copyrightable expression contributed under
+    this License. Nothing in this License claims ownership of, or grants
+    any rights in, third-party games, executables, data files, artwork,
+    audio, dialogue, scripts, or trademarks (including *Star Wars: Knights
+    of the Old Republic II — The Sith Lords*).
+
+----------------------------------------------------------------------------
+
+4. DISTRIBUTING VERBATIM SOURCE COPIES
+
+You may Distribute exact, unmodified copies of the Covered Work's Source
+Form through any medium, at no charge or for a fee, provided that You:
+(a) keep intact all copyright notices, author attributions, disclaimers of
+    warranty, and Appropriate Legal Notices;
+(b) keep intact every notice stating that the Covered Work is governed by
+    this License, including Section 1 verbatim without alteration; and
+(c) provide every recipient with a complete, unmodified copy of this
+    License alongside the Covered Work.
+
+----------------------------------------------------------------------------
+
+5. STRONG COPYLEFT FOR MODIFIED WORKS AND DERIVATIVES (SHARE-ALIKE)
+
+You may Distribute a modified version or Derivative Work of the Covered
+Work in Source Form, provided that You meet all conditions of Section 4
+AND all of the following conditions:
+(a) Prominent Modification Notices: You must include clear notices stating
+    that You modified the Covered Work and giving the relevant date(s).
+(b) Entire Derivative Licensed Under This Exact License: You must license
+    the entire Derivative Work as a whole—including all additions,
+    modifications, ports, and combined components except as expressly
+    carved out in Section 8—to all Authorized Licensees under this exact
+    License (with Section 1 completely intact and unmodified). You may not
+    relicense the Covered Work or any Derivative Work under any other
+    license (including AGPL, GPL, MIT, Apache, or proprietary terms), and
+    You may not sublicense.
+(c) Interactive Notices: If the Covered Work displays Appropriate Legal
+    Notices in an interactive user interface, Your modified version must
+    continue to display them; if the original interface did not display
+    them, You are not required to add new UI chrome solely for this rule.
+(d) Independent Aggregates: Merely storing or packaging the Covered Work
+    alongside separate, independent works on the same storage medium or
+    archive without combining them into a single program does not extend
+    this License to those unrelated independent works, provided the
+    compilation does not restrict Authorized Licensees' rights in the
+    Covered Work.
+
+----------------------------------------------------------------------------
+
+6. DISTRIBUTING OBJECT FORM AND CORRESPONDING SOURCE
+
+You may Distribute the Covered Work (verbatim or modified) in Object Form
+under the conditions of Sections 4 and 5, provided that You also make the
+complete, machine-readable Corresponding Source available to every
+Authorized Licensee under this License through one of the following means:
+(a) Bundled Source: Accompany the Object Form with the complete
+    Corresponding Source on the same distribution medium or archive;
+(b) Network Server Access: If You Distribute Object Form via network
+    download, offer equivalent, free, publicly accessible network download
+    of the complete Corresponding Source from the same server or a clearly
+    identified mirror for as long as You offer the Object Form (and for at
+    least three years after Your last distribution of that release); or
+(c) Written Offer (Physical Media): If You Distribute Object Form on
+    physical media, include a written offer valid for at least three years
+    to furnish the complete Corresponding Source on durable media (for no
+    more than reasonable physical media and shipping cost) or via free
+    network download.
+
+Corresponding Source must be provided in an unencrypted, publicly
+documented format requiring no proprietary password, DRM, or access key.
+
+----------------------------------------------------------------------------
+
+7. REMOTE NETWORK INTERACTION (NETWORK COPYLEFT)
+
+If You modify the Covered Work (or operate a modified Derivative Work) and
+make its functionality available to remote users through Network
+Interaction, You must prominently and continuously provide every
+Authorized Licensee who interacts with it over the network a clear,
+directly accessible opportunity to download the complete Corresponding
+Source of the exact version running on that network server, at no charge
+and under this exact License (with Section 1 intact), via standard network
+download protocols.
+
+----------------------------------------------------------------------------
+
+8. THIRD-PARTY DEPENDENCIES AND WEAK-COPYLEFT COMPATIBILITY CARVE-OUT
+
+8.1 Standalone Unmodified Dependencies.
+    Nothing in Section 5 or Section 7 alters or restricts the upstream
+    license terms governing unmodified Third-Party Dependencies residing in
+    separate files or external crates—specifically including permissive
+    libraries (such as MIT, Apache-2.0, BSD, ISC, Zlib, CC0, Unlicense, and
+    Unicode-3.0 crates) and file-level weak-copyleft libraries (specifically
+    the Mozilla Public License 2.0 (`MPL-2.0`), such as the `symphonia`
+    audio crates).
+
+8.2 Larger Work Compatibility (MPL-2.0 §3.3 Compliance).
+    When unmodified `MPL-2.0` or permissive Third-Party Dependencies are
+    statically or dynamically linked with Project Redemption source files
+    to form a combined Larger Work:
+    (a) those standalone, unmodified Third-Party Dependency files remain
+        governed solely by their own upstream licenses, and recipients
+        retain all rights granted by those upstream licenses in those
+        standalone files;
+    (b) any distributor of Object Form must still preserve all required
+        upstream copyright/license notices and fulfill upstream source-
+        availability obligations (including MPL-2.0 source availability for
+        unmodified `MPL-2.0` crates); and
+    (c) all Project Redemption source files, all modifications to Project
+        Redemption, and the combined Larger Work as a whole remain strictly
+        governed by this License, including Section 1.
+
+----------------------------------------------------------------------------
+
+9. NO ADDITIONAL DOWNSTREAM RESTRICTIONS (COMMUNITY FREEDOM)
+
+Except for the mandatory Core Exclusion in Section 1 (which can never be
+removed or weakened), You may not impose any further restrictions on
+Authorized Licensees' exercise of the rights granted under this License.
+For example, You may not impose royalties, license fees, non-disclosure
+agreements, commercial-use bans, or additional field-of-use restrictions
+on Authorized Licensees. You may, however, preserve reasonable attribution
+notices, trademark non-endorsement notices, or separate optional warranty
+or support agreements offered strictly on Your own behalf under Section 15.
+
+----------------------------------------------------------------------------
+
+10. EXPRESS PATENT LICENSE AND DEFENSIVE PATENT RETALIATION
+
+10.1 Patent Grant (Authorized Licensees Only).
+     Subject strictly to Section 1, each contributor grants to You, solely
+     as an Authorized Licensee, a worldwide, non-exclusive, royalty-free
+     patent license under all patent claims owned or licensable by that
+     contributor that are necessarily infringed by the contributor's
+     contribution alone or in combination with the Covered Work as it
+     existed when contributed, to make, have made, use, run, modify, sell,
+     offer for sale, import, and Distribute the Covered Work. No patent
+     license of any kind is granted to any Excluded Entity or for any
+     Excluded System.
+
+10.2 Defensive Patent Retaliation.
+     If You initiate or actively participate in patent litigation
+     (including a cross-claim or counterclaim) alleging that the Covered
+     Work, or any portion of it, directly or contributorily infringes any
+     patent, then all patent and copyright licenses granted to You under
+     this License terminate automatically as of the date such litigation
+     is filed.
+
+10.3 No Discriminatory Patent Arrangements.
+     You may not Distribute the Covered Work if You knowingly rely on a
+     patent license that is not extended equally to all Authorized
+     Licensees who receive the Covered Work from You.
+
+----------------------------------------------------------------------------
+
+11. ANTI-DRM, ANTI-TIVOIZATION, AND ANTI-CIRCUMVENTION WAIVER
+
+11.1 User Products and Installation Information.
+     If You Distribute Object Form of the Covered Work in, with, or
+     specifically for a User Product, Your Corresponding Source must
+     include complete Installation Information so that any Authorized
+     Licensee can build, install, and run modified versions on that device
+     without cryptographic lockouts or artificial technical barriers.
+
+11.2 Anti-Circumvention Waiver (Authorized Licensees Only).
+     No Covered Work shall be treated as an effective technological
+     protection measure under Article 11 of the WIPO Copyright Treaty,
+     17 U.S.C. § 1201, or similar anti-circumvention laws. Solely in favor
+     of Authorized Licensees exercising rights granted under this License
+     (and never in favor of any Excluded Entity or Excluded System), each
+     licensor waives any legal claim forbidding circumvention of
+     technological measures to the extent such circumvention is necessary
+     to exercise rights under this License.
+
+----------------------------------------------------------------------------
+
+12. AUTOMATIC DOWNSTREAM LICENSING, TERMINATION, AND CURE
+
+12.1 Direct Automatic Grant to Compliant Recipients.
+     Each time an Authorized Licensee Distributes a Covered Work, every
+     recipient who qualifies as an Authorized Licensee automatically
+     receives a direct license from the original copyright holders and
+     contributors on the terms of this License (including Section 1). No
+     Excluded Entity ever receives an automatic license through any
+     intermediary or downstream distribution.
+
+12.2 Immediate Permanent Termination for Section 1 Violations (Zero Cure).
+     Any violation of Section 1 by an Excluded Entity is void from the
+     outset (ab initio) because no license was ever granted. Any violation
+     of Section 1 by any other person or organization automatically,
+     immediately, and permanently terminates all rights granted to that
+     party under this License with ZERO cure period. Rights terminated for
+     a Section 1 violation may be reinstated solely by an express written
+     instrument signed unanimously by all affected copyright holders.
+
+12.3 Cure Period for Ordinary Copyleft or Notice Breaches.
+     For a non-Section-1 breach of this License (such as an unintentional
+     omission of a notice or Corresponding Source link) by an Authorized
+     Licensee:
+     (a) Your license terminates automatically upon breach, but is
+         reinstated provisionally if You cease all violation promptly and
+         permanently if no copyright holder sends reasonable written notice
+         of termination within 60 days after cessation; and
+     (b) For a first-time non-Section-1 violation notified by a copyright
+         holder, Your license is permanently reinstated if You fully cure
+         the violation within 30 days of receiving notice.
+
+12.4 Innocent Downstream Recipients Unaffected.
+     Termination of Your rights under Section 12.2 or 12.3 does not
+     terminate the licenses of compliant Authorized Licensees who already
+     received copies from You, provided they remain in full compliance with
+     this License (including Section 1).
+
+----------------------------------------------------------------------------
+
+13. PUBLIC HOSTING PLATFORMS AND NO IMPLIED WAIVER
+
+Hosting the Covered Work on GitHub or any other public code-hosting forge
+grants to that platform only the minimum, non-transferable technical
+permissions strictly required by the platform's Terms of Service to store,
+display, and serve the repository to Authorized Licensees. Public
+visibility does not grant any express or implied license, consent, or
+waiver to any Excluded Entity or Excluded System. No delay or failure by
+any copyright holder to enforce any provision of this License operates as a
+waiver of any right.
+
+----------------------------------------------------------------------------
+
+14. DISCLAIMER OF WARRANTY
+
+TO THE FULLEST EXTENT PERMITTED BY APPLICABLE LAW, THE COVERED WORK IS
+PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS, IMPLIED, OR
+STATUTORY, INCLUDING WITHOUT LIMITATION ANY IMPLIED WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, ACCURACY, QUIET
+ENJOYMENT, OR NON-INFRINGEMENT. THE ENTIRE RISK AS TO THE QUALITY,
+SECURITY, AND PERFORMANCE OF THE COVERED WORK RESTS WITH YOU. SHOULD THE
+COVERED WORK PROVE DEFECTIVE, YOU ASSUME THE ENTIRE COST OF ALL NECESSARY
+SERVICING, REPAIR, OR CORRECTION.
+
+----------------------------------------------------------------------------
+
+15. LIMITATION OF LIABILITY AND OPTIONAL DISTRIBUTOR SUPPORT
+
+TO THE FULLEST EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT WILL ANY
+COPYRIGHT HOLDER, AUTHOR, OR CONTRIBUTOR BE LIABLE TO YOU OR ANY THIRD
+PARTY FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, PUNITIVE,
+OR CONSEQUENTIAL DAMAGES OF ANY KIND—INCLUDING LOSS OF DATA, LOSS OF
+PROFITS, BUSINESS INTERRUPTION, SYSTEM FAILURE, OR HARDWARE DAMAGE—ARISING
+OUT OF OR IN CONNECTION WITH THE USE OR INABILITY TO USE THE COVERED WORK,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+You may charge a fee for distribution or offer separate paid warranty,
+support, or indemnification for the Covered Work solely on Your own
+behalf, provided You expressly indemnify, defend, and hold harmless every
+upstream copyright holder and contributor against any liability resulting
+from Your separate contractual commitments.
+
+----------------------------------------------------------------------------
+
+16. VERSIONING, SUBORDINATE SEVERABILITY, AND NO TRADEMARK GRANT
+
+16.1 Future Versions.
+     Project Redemption maintainers may publish revised versions of the
+     Project Redemption Strong-Copyleft License from time to time. Where
+     the Covered Work specifies "PR-SCL v1.0 or later", Authorized
+     Licensees may follow v1.0 or any later official version published by
+     Project Redemption maintainers, provided that any later version
+     retains Section 1's prohibition on Anthropic, PBC and Claude in full
+     without weakening its scope.
+
+16.2 Subordinate Severability.
+     Expressly subject to and subordinate to Section 1.4 (under which
+     Section 1 is strictly non-severable), if any provision of Sections 2
+     through 16 is held invalid or unenforceable in a particular
+     jurisdiction, that provision shall be enforced to the maximum extent
+     permitted by law so as to effectuate its intent, and the remaining
+     provisions shall remain in full force and effect.
+
+16.3 No Trademark Rights.
+     This License grants no permission to use the trade names, trademarks,
+     service marks, or product names of Project Redemption, its
+     contributors, or any third party, except as reasonably required for
+     factual attribution and compatibility notices.
+
+============================================================================
+END OF TERMS AND CONDITIONS
+============================================================================

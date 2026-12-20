@@ -1,0 +1,56 @@
+[package]
+name = "tsl-render"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption standalone renderer, viewer, and runtime host"
+
+[[bin]]
+name = "redemption"
+path = "src/main.rs"
+
+[dependencies]
+tsl-formats = { path = "../formats" }
+tsl-anim = { path = "../anim" }
+tsl-net = { path = "../net" }
+tsl-resman = { path = "../resman" }
+tsl-walkmesh = { path = "../walkmesh" }
+tsl-world = { path = "../world" }
+tsl-journal = { path = "../journal" }
+tsl-sim = { path = "../sim" }
+# The client's side of the loopback (render_client wiring: the pump's Owner, playsim.rs).
+tsl-session = { path = "../session" }
+tsl-gui = { path = "../gui" }
+tsl-dialogue = { path = "../dialogue" }
+tsl-nwscript = { path = "../nwscript" }
+tsl-rules = { path = "../rules" }
+tsl-combat = { path = "../combat" }
+tsl-items = { path = "../items" }
+tsl-party = { path = "../party" }
+tsl-pazaak = { path = "../pazaak" }
+tsl-audio = { path = "../audio", features = ["playback"] }
+tsl-movies = { path = "../movies" }
+tsl-input = { path = "../input" }
+tsl-actions = { path = "../actions" }
+# The swoop and turret minigame (minigame_host.rs: the scene as its Host).
+tsl-minigame = { path = "../minigame" }
+wgpu = "25.0.2"
+winit = "0.30.13"
+pollster = "1.0.1"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+glam = { version = "0.30.10", features = ["bytemuck"] }
+png = "0.18.1"
+# The pad backend of gamepad.rs (MIT/Apache-2.0), behind the `Pad` trait.
+gilrs = { version = "0.11.2", optional = true }
+
+[features]
+default = ["pad"]
+# A real controller through gilrs (the trait and the fake pad need nothing).
+pad = ["dep:gilrs"]
+
+[dev-dependencies]
+tsl-walkmesh = { path = "../walkmesh", features = ["test-mesh"] }
+
+[lints]
+workspace = true

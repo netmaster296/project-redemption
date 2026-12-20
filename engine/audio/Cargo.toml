@@ -1,0 +1,28 @@
+[package]
+name = "tsl-audio"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption audio engine: WAV/MP3 decoding, area music and ambience, sound objects, and 3D positional mixing"
+
+[features]
+# The cpal output stream (`redemption --sound`). Off for redemption-cli and the tests: they never open a device.
+playback = ["dep:cpal"]
+
+[dependencies]
+tsl-formats = { path = "../formats" }
+tsl-resman = { path = "../resman" }
+tsl-world = { path = "../world" }
+# The client's ambient sound message (major 0x28) handled in tsl-net (client::sheet_msgs): ambient.rs apply_message.
+tsl-net = { path = "../net" }
+# Pure-Rust MP3 (MPEG-1/2 layer III) decoding; WAV, PCM and ADPCM are decoded here (decode.rs).
+symphonia = { version = "0.5.4", default-features = false, features = ["mp3"] }
+cpal = { version = "0.15.3", optional = true }
+
+[dev-dependencies]
+# A second ADPCM decoder for the tests to check ours against.
+symphonia = { version = "0.5.4", default-features = false, features = ["mp3", "wav", "adpcm", "pcm"] }
+
+[lints]
+workspace = true

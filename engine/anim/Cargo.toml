@@ -1,0 +1,15 @@
+[package]
+name = "tsl-anim"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption animation engine: clip-packs, 2DA patches, event grammar, bone masks, PoseGraph, and combat stances"
+
+[dependencies]
+tsl-formats = { path = "../formats" }
+glam = "0.30.10"
+toml_edit = { version = "0.25.17", default-features = false, features = ["parse"] }
+
+[lints]
+workspace = true

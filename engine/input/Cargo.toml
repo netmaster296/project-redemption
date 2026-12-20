@@ -1,0 +1,16 @@
+[package]
+name = "tsl-input"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption input layer: events, key repeat, axis scaling, device-to-event translation, and IME handling"
+
+[dependencies]
+
+[dev-dependencies]
+# bindings.rs's test reads the install's keymap.2da (skipped when the install is not there).
+tsl-formats = { path = "../formats" }
+
+[lints]
+workspace = true

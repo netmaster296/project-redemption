@@ -1,0 +1,5 @@
+# rustc 1.87 to 1.99 miscompile certain one-sided max/min clamp expressions;
+# 1.100.0 is the first release containing the upstream LLVM fix.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]

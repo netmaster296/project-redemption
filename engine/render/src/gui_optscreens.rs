@@ -1,0 +1,796 @@
+use tsl_gui::mem::MemWorld;
+use tsl_gui::obj::{button, control};
+use tsl_gui::snapshot::Class;
+use tsl_gui::world::{Mem, Res};
+
+use crate::client_options;
+use crate::display;
+use crate::gui::ResHost;
+use crate::gui_menu::{self, Act, EV_BACK, Panel, Request, Rows, TextBox};
+use crate::gui_options::{Kind, OCtx, OptScreen, clear_highlight, hint};
+
+fn describe(w: &mut MemWorld<ResHost>, desc: &TextBox, strref: u32) -> Res<()> {
+    let text = w.host.talk(strref);
+    desc.set(w, &text)
+}
+
+fn active(w: &mut MemWorld<ResHost>, p: &Panel) -> Res<u32> {
+    w.r32(p.panel + tsl_gui::obj::panel::ACTIVE)
+}
+
+fn set_active(w: &mut MemWorld<ResHost>, p: &Panel, tag: &str) -> Res<()> {
+    if let Some(c) = p.get(tag) {
+        w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, p.panel, &[c, 0])?;
+        w.reset_scratch();
+    }
+    Ok(())
+}
+
+/// The strrefs a constructor stores in controls'.
+fn store_customs(w: &mut MemWorld<ResHost>, p: &Panel, customs: &[(&str, u32)]) -> Res<()> {
+    for &(tag, strref) in customs {
+        if let Some(c) = p.get(tag) {
+            w.w32(c + control::CUSTOM, strref)?;
+        }
+    }
+    Ok(())
+}
+
+fn set_toggle(w: &mut MemWorld<ResHost>, p: &Panel, tag: &str, on: bool) -> Res<()> {
+    if let Some(c) = p.get(tag) {
+        w.wbits(c + button::TOGGLE_FLAGS, 1, u32::from(on))?;
+    }
+    Ok(())
+}
+
+fn set_enabled(w: &mut MemWorld<ResHost>, p: &Panel, tag: &str, on: bool) -> Res<()> {
+    if let Some(c) = p.get(tag) {
+        w.vcall(c, gui_menu::V_SET_ENABLED, &[u32::from(on)])?;
+        w.reset_scratch();
+    }
+    Ok(())
+}
+
+/// The description of a hovered control, when it has one.
+fn hover_description(w: &mut MemWorld<ResHost>, desc: &TextBox, c: u32) -> Res<()> {
+    let strref = w.r32(c + control::CUSTOM)?;
+    if strref != 0 {
+        describe(w, desc, strref)?;
+    }
+    Ok(())
+}
+
+// --- CSWGuiOptionsMain -----------------------------------------------------------------------------
+
+/// The main menu's options: five buttons for the sections (the in-game options screen has the
+/// same, plus Load, Save and Exit) and a description of the one under the mouse.
+pub struct OptionsMain {
+    p: Panel,
+    desc: TextBox,
+}
+
+impl OptionsMain {
+    /// The constructor,.
+    pub fn new(w: &mut MemWorld<ResHost>) -> Res<OptionsMain> {
+        let loads: Vec<(&str, u32)> = ["LBL_TITLE", "LB_DESC", "BTN_GAMEPLAY", "BTN_FEEDBACK", "BTN_AUTOPAUSE", "BTN_GRAPHICS", "BTN_SOUND", "BTN_BACK", "LBL_BAR1", "LBL_BAR2", "LBL_BAR3"].iter().map(|t| (*t, 1)).collect();
+        let p = gui_menu::build(w, "optionsmain_p", &loads)?;
+        // The loop over the section buttons: CSWGuiBorderParams::SetPulsingAlpha(1, 1, 0) on each
+        // one's highlight border, so the highlight pulses.
+        for tag in ["BTN_GAMEPLAY", "BTN_FEEDBACK", "BTN_AUTOPAUSE", "BTN_GRAPHICS", "BTN_SOUND"] {
+            if let Some(c) = p.get(tag) {
+                w.tcall(gui_menu::F_BORDER_SET_PULSING, c + tsl_gui::obj::button::HILIGHT + tsl_gui::obj::border::PARAMS, &[1, 1, 0])?;
+                w.reset_scratch();
+            }
+        }
+        let desc = TextBox::new(w, p.get("LB_DESC").unwrap_or(0))?;
+        store_customs(w, &p, &[("BTN_GAMEPLAY", 0xa521), ("BTN_FEEDBACK", 0x2147a), ("BTN_AUTOPAUSE", 0xa523), ("BTN_GRAPHICS", 0xbe2f), ("BTN_SOUND", 0xbe30)])?;
+        // : the first button active.
+        set_active(w, &p, "BTN_GAMEPLAY")?;
+        Ok(OptionsMain { p, desc })
+    }
+
+    /// The screen a section button opens. The Graphics screen is
+    /// built with 0 here: the Resolution button works.
+    pub fn section(tag: &str) -> Option<Kind> {
+        Some(match tag {
+            "BTN_GAMEPLAY" => Kind::Gameplay,
+            "BTN_FEEDBACK" => Kind::Feedback,
+            "BTN_AUTOPAUSE" => Kind::Autopause,
+            "BTN_GRAPHICS" => Kind::Graphics,
+            "BTN_SOUND" => Kind::Sound,
+            _ => return None,
+        })
+    }
+}
+
+impl OptScreen for OptionsMain {
+    fn panel(&self) -> &Panel {
+        &self.p
+    }
+
+    fn opened(&mut self, _w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        cx.log.push("options main up".into());
+        Ok(())
+    }
+
+    /// virtual method: Back and the back key close it (the options are then written:
+    /// -> ); 0x39 and 0x3a scroll the description.
+    fn input(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut OCtx, event: u32) -> Res<Act> {
+        match event {
+            EV_BACK | 0x2e => Ok(Act::Close),
+            0x39 | 0x3a => {
+                let step = if event == 0x39 { 0x31 } else { 0x32 };
+                w.vcall(self.desc.list, 0x3c, &[step, 1])?;
+                w.reset_scratch();
+                Ok(Act::Done)
+            }
+            _ => Ok(Act::Pass),
+        }
+    }
+
+    fn clicked(&mut self, _w: &mut MemWorld<ResHost>, cx: &mut OCtx, c: u32) -> Res<Act> {
+        let tag = self.p.tag(c).unwrap_or("").to_string();
+        if tag == "BTN_BACK" {
+            return Ok(Act::Close);
+        }
+        Ok(match Self::section(&tag) {
+            Some(kind) => {
+                cx.log.push(format!("options main: {}", kind.name()));
+                Act::Options(kind)
+            }
+            None => Act::Done,
+        })
+    }
+
+    fn hovered(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut OCtx, c: u32) -> Res<()> {
+        hover_description(w, &self.desc, c)
+    }
+}
+
+// --- CSWGuiOptionsResolution -------------------------------------------------------------------------
+
+/// The Resolution screen: the display modes in a list, OK and Cancel.
+pub struct Resolution {
+    p: Panel,
+    rows: Rows,
+    shown: Vec<display::Listed>,
+    modes: Vec<display::Mode>,
+}
+
+impl Resolution {
+    /// The constructor, the modes are `ClientOptions::modes` when the host gave them
+    /// else EnumDisplaySettingsA's.
+    pub fn new(w: &mut MemWorld<ResHost>) -> Res<Resolution> {
+        let loads: Vec<(&str, u32)> = ["LBL_RESOLUTION", "LB_RESOLUTIONS", "BTN_OK", "BTN_CANCEL"].iter().map(|t| (*t, 1)).collect();
+        let p = gui_menu::build(w, "optresolution_p", &loads)?;
+        let list = p.get("LB_RESOLUTIONS").unwrap_or(0);
+        // : CSWGuiPanel::CenterPanel before the panel is added.
+        w.tcall(0x0040_ea00, p.panel, &[])?;
+        w.reset_scratch();
+        // (options_lifted::resolution): OK's and Cancel's highlight bit cleared, the pad's 'a' and 'b' glyphs.
+        clear_highlight(w, &p, &["BTN_OK", "BTN_CANCEL"])?;
+        hint(w, &p, "BTN_OK", 0x61)?;
+        hint(w, &p, "BTN_CANCEL", 0x62)?;
+        set_active(w, &p, "LB_RESOLUTIONS")?;
+        Ok(Resolution { p, rows: Rows::new(w, list, Class::Button, 0), shown: Vec::new(), modes: Vec::new() })
+    }
+
+    /// The list, filled from the modes (the constructor's loop) and the current mode selected.
+    fn fill(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        let (modes, desktop) = match &cx.options.modes {
+            Some((m, d)) => (m.clone(), *d),
+            None => (display::modes(), display::desktop().unwrap_or((cx.options.display.width, cx.options.display.height))),
+        };
+        let d = cx.options.display;
+        self.shown = display::listed(&modes, desktop, (d.width, d.height, d.refresh));
+        self.modes = modes;
+        if cx.options.display.mode == u32::MAX
+            && let Some(l) = self.shown.iter().find(|l| l.current)
+        {
+            cx.options.display.mode = l.index;
+        }
+        let texts: Vec<Vec<u8>> = self.shown.iter().map(|l| l.text.clone().into_bytes()).collect();
+        self.rows.set(w, &texts)?;
+        for (row, l) in self.rows.rows.clone().into_iter().zip(&self.shown) {
+            w.w32(row + control::CUSTOM, l.index)?;
+        }
+        // The constructor keeps the last row that is the current mode (options_lifted::resolution's `selected`).
+        if let Some(i) = self.shown.iter().rposition(|l| l.current) {
+            gui_menu::select(w, self.rows.list, i as i32)?;
+        }
+        Ok(())
+    }
+
+    /// : the selected mode taken (its refresh rate into the display, the window
+    /// changed to it when it is not the one running) and written to swkotor2.ini's Graphics
+    /// Options (Width, Height, RefreshRate).
+    fn apply(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<Act> {
+        let Some((_, control)) = gui_menu::selected(w, self.rows.list)? else { return Ok(Act::Done) };
+        let index = w.r32(control + control::CUSTOM)?;
+        let Some(&m) = self.modes.get(index as usize) else { return Ok(Act::Done) };
+        cx.options.display.refresh = m.frequency;
+        // : only when the mode is not the one the window runs in.
+        if cx.options.display.mode != index {
+            cx.options.display = client_options::Display { width: m.width, height: m.height, refresh: m.frequency, bits: m.bits, mode: index };
+            cx.requests.push(Request::Display(cx.options.display));
+        }
+        let d = cx.options.display;
+        for (key, v) in [("Width", d.width), ("Height", d.height), ("RefreshRate", d.refresh)] {
+            cx.requests.push(Request::WriteKey { section: client_options::GRAPHICS.into(), key: key.into(), value: v.to_string() });
+        }
+        cx.log.push(format!("options resolution: {} x {} @ {} Hz", d.width, d.height, d.refresh));
+        Ok(Act::ResolutionDone)
+    }
+}
+
+impl OptScreen for Resolution {
+    fn panel(&self) -> &Panel {
+        &self.p
+    }
+
+    /// The rows as ROW0, ROW1 .. (for the steps and the clicks).
+    fn controls(&self) -> crate::gui::Controls {
+        let mut c = self.p.controls.clone();
+        c.extend(self.rows.rows.iter().take(self.shown.len()).enumerate().map(|(i, &r)| (format!("ROW{i}"), Class::Button, r)));
+        c
+    }
+
+    fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        self.fill(w, cx)?;
+        cx.log.push(format!("options resolution up ({} modes)", self.shown.len()));
+        Ok(())
+    }
+
+    fn input(&mut self, _w: &mut MemWorld<ResHost>, _cx: &mut OCtx, event: u32) -> Res<Act> {
+        Ok(if matches!(event, EV_BACK | 0x2e) { Act::Close } else { Act::Pass })
+    }
+
+    fn clicked(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, c: u32) -> Res<Act> {
+        match self.p.tag(c) {
+            Some("BTN_CANCEL") => Ok(Act::Close),
+            Some("BTN_OK") => self.apply(w, cx),
+            // A row (or the list the mouse is in): the list has selected it.
+            _ if self.rows.rows.contains(&c) || c == self.rows.list => {
+                if self.rows.rows.contains(&c) {
+                    let i = self.rows.rows.iter().position(|&r| r == c).unwrap_or(0);
+                    gui_menu::select(w, self.rows.list, i as i32)?;
+                }
+                self.apply(w, cx)
+            }
+            _ => Ok(Act::Done),
+        }
+    }
+}
+
+// --- CSWGuiOptionsGraphicsAdvanced -------------------------------------------------------------------
+
+/// The Advanced Graphics screen: anti-aliasing, texture quality and anisotropy steppers, the frame
+/// buffer, soft shadows and v-sync boxes. The values are the panel's until it closes.
+pub struct GraphicsAdvanced {
+    p: Panel,
+    desc: TextBox,
+    pub texture: i32,
+    texture_max: i32,
+    pub anti_aliasing: i32,
+    pub anisotropy: i32,
+    pub frame_buffer: u32,
+    pub vsync: u32,
+    pub soft_shadows: u32,
+    /// : something changed, so the renderer is restarted on close.
+    pub changed: bool,
+    /// : Cancel was pressed.
+    pub cancel: bool,
+}
+
+const GA_LOADS: [&str; 18] = [
+    "LBL_TITLE", "LB_DESC", "BTN_ANTIALIAS", "BTN_ANTIALIASLEFT", "BTN_ANTIALIASRIGHT", "BTN_TEXQUAL", "BTN_TEXQUALLEFT", "BTN_TEXQUALRIGHT", "CB_FRAMEBUFF", "BTN_ANISOTROPY", "BTN_ANISOTROPYLEFT",
+    "BTN_ANISOTROPYRIGHT", "CB_SOFTSHADOWS", "CB_VSYNC", "LBL_BAR1", "LBL_BAR2", "LBL_BAR3", "LBL_BAR4",
+];
+
+impl GraphicsAdvanced {
+    /// The constructor,.
+    pub fn new(w: &mut MemWorld<ResHost>) -> Res<GraphicsAdvanced> {
+        let mut loads: Vec<(&str, u32)> = GA_LOADS.iter().map(|t| (*t, 1)).collect();
+        loads.extend([("BTN_BACK", 1), ("BTN_DEFAULT", 1), ("BTN_CANCEL", 1)]);
+        let p = crate::gui_optcheck::build(w, "optgraphicadv_p", &loads)?;
+        if let Some(c) = p.get("BTN_DEFAULT") {
+            crate::gui_optcheck::fit_default(w, c)?;
+        }
+        let desc = TextBox::new(w, p.get("LB_DESC").unwrap_or(0))?;
+        store_customs(
+            w,
+            &p,
+            &[
+                ("BTN_ANTIALIAS", 0xbe49),
+                ("BTN_ANTIALIASLEFT", 0xbe49),
+                ("BTN_ANTIALIASRIGHT", 0xbe49),
+                ("BTN_TEXQUAL", 0xbe48),
+                ("BTN_TEXQUALLEFT", 0xbe48),
+                ("BTN_TEXQUALRIGHT", 0xbe48),
+                ("CB_FRAMEBUFF", 0xbe4a),
+                ("BTN_ANISOTROPY", 0xbe4b),
+                ("BTN_ANISOTROPYLEFT", 0xbe4b),
+                ("BTN_ANISOTROPYRIGHT", 0xbe4b),
+                ("CB_SOFTSHADOWS", 0xbe47),
+                ("CB_VSYNC", 0xbe4c),
+            ],
+        )?;
+        // (options_lifted::graphics_advanced): Back applies ('a'), Cancel 'b', Default 'y'; the three buttons'
+        // highlight bit cleared.
+        clear_highlight(w, &p, &["BTN_BACK", "BTN_DEFAULT", "BTN_CANCEL"])?;
+        hint(w, &p, "BTN_BACK", 0x61)?;
+        hint(w, &p, "BTN_CANCEL", 0x62)?;
+        hint(w, &p, "BTN_DEFAULT", 0x79)?;
+        set_active(w, &p, "BTN_ANTIALIAS")?;
+        Ok(GraphicsAdvanced { p, desc, texture: 0, texture_max: 0, anti_aliasing: 0, anisotropy: 0, frame_buffer: 0, vsync: 0, soft_shadows: 0, changed: false, cancel: false })
+    }
+
+    fn visible(&self, w: &mut MemWorld<ResHost>, tag: &str, on: bool) -> Res<()> {
+        gui_menu::set_visible(w, &self.p, tag, on)
+    }
+
+    /// : the anti-aliasing text, the arrows (the right one hidden from the highest
+    /// supported mode on), changed.
+    fn show_anti_aliasing(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
+        let strref = match self.anti_aliasing {
+            0 => Some(0xbe62),
+            2 => Some(0xbe63),
+            4 => Some(0xbe65),
+            6 => Some(0xbe68),
+            8 => Some(0xbe69),
+            _ => None,
+        };
+        if let Some(s) = strref {
+            gui_menu::set_strref(w, &self.p, "BTN_ANTIALIAS", s)?;
+        }
+        self.visible(w, "BTN_ANTIALIASLEFT", self.anti_aliasing != 0)?;
+        let best = [2i32, 4, 6, 8].into_iter().filter(|&m| cx.options.caps.anti_aliasing_mode(m as u32)).max().unwrap_or(0);
+        self.visible(w, "BTN_ANTIALIASRIGHT", !(self.anti_aliasing == 8 || best <= self.anti_aliasing))?;
+        self.changed = true;
+        Ok(())
+    }
+
+    /// : the next lower supported mode (0 when there is none).
+    pub fn aa_left(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
+        if self.anti_aliasing <= 0 {
+            return Ok(());
+        }
+        let mut found = false;
+        if self.anti_aliasing > 7 {
+            self.anti_aliasing = 6;
+            found = cx.options.caps.anti_aliasing_mode(6);
+        }
+        if self.anti_aliasing > 5 && !found {
+            self.anti_aliasing = 4;
+            found = cx.options.caps.anti_aliasing_mode(4);
+        }
+        if self.anti_aliasing > 3 && !found {
+            self.anti_aliasing = 2;
+            found = cx.options.caps.anti_aliasing_mode(2);
+        }
+        if !found {
+            self.anti_aliasing = 0;
+        }
+        self.show_anti_aliasing(w, cx)
+    }
+
+    /// : the next higher supported mode (the mode stays when there is none).
+    pub fn aa_right(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
+        if self.anti_aliasing == 8 {
+            return Ok(());
+        }
+        let mut found = false;
+        let mut local = self.anti_aliasing;
+        for (below, mode) in [(1i32, 2i32), (3, 4), (5, 6), (7, 8)] {
+            if local < below && !found {
+                local = mode;
+                found = cx.options.caps.anti_aliasing_mode(mode as u32);
+            }
+        }
+        if found {
+            self.anti_aliasing = local;
+        }
+        self.show_anti_aliasing(w, cx)
+    }
+
+    /// : the texture quality's name (texpacks.2da's StrrefName), the arrows (the right
+    /// one hidden at 2).
+    fn show_texture(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        if cx.tables.rows(&w.host, "texpacks") > 0 {
+            if let Some(strref) = cx.tables.int(&w.host, "texpacks", self.texture, "StrrefName") {
+                gui_menu::set_strref(w, &self.p, "BTN_TEXQUAL", strref as u32)?;
+            }
+            self.visible(w, "BTN_TEXQUALLEFT", self.texture != 0)?;
+            self.visible(w, "BTN_TEXQUALRIGHT", self.texture != 2)?;
+            self.changed = true;
+        }
+        Ok(())
+    }
+
+    /// : the anisotropy's text, the arrows.
+    fn show_anisotropy(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
+        let strref = match self.anisotropy {
+            1 => Some(0xbf6a),
+            2 => Some(0xbf6b),
+            4 => Some(0xbf6c),
+            8 => Some(0xbf6d),
+            16 => Some(0xbf6e),
+            _ => None,
+        };
+        if let Some(s) = strref {
+            gui_menu::set_strref(w, &self.p, "BTN_ANISOTROPY", s)?;
+        }
+        let max = cx.options.caps.max_anisotropy as i32;
+        self.visible(w, "BTN_ANISOTROPYLEFT", true)?;
+        self.visible(w, "BTN_ANISOTROPYRIGHT", true)?;
+        if self.anisotropy < 2 {
+            self.visible(w, "BTN_ANISOTROPYLEFT", false)?;
+        } else if max <= self.anisotropy || self.anisotropy > 15 {
+            self.visible(w, "BTN_ANISOTROPYRIGHT", false)?;
+        }
+        self.changed = true;
+        Ok(())
+    }
+
+    /// : the values and the widgets from CClientOptions (and the machine's limits).
+    pub fn fill(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        let o = cx.options.clone();
+        if !o.caps.frame_buffer {
+            set_toggle(w, &self.p, "CB_FRAMEBUFF", false)?;
+            set_enabled(w, &self.p, "CB_FRAMEBUFF", false)?;
+            self.frame_buffer = 0;
+        } else {
+            self.frame_buffer = o.frame_buffer;
+            set_toggle(w, &self.p, "CB_FRAMEBUFF", self.frame_buffer & 1 != 0)?;
+        }
+        self.anisotropy = o.anisotropy as i32;
+        if !o.caps.soft_shadows {
+            set_toggle(w, &self.p, "CB_SOFTSHADOWS", false)?;
+            set_enabled(w, &self.p, "CB_SOFTSHADOWS", false)?;
+            self.soft_shadows = 0;
+        } else {
+            self.soft_shadows = o.soft_shadows;
+            set_toggle(w, &self.p, "CB_SOFTSHADOWS", self.soft_shadows & 1 != 0)?;
+        }
+        self.vsync = o.vsync;
+        set_toggle(w, &self.p, "CB_VSYNC", self.vsync & 1 != 0)?;
+        self.anti_aliasing = i32::from(o.anti_aliasing);
+        self.texture = i32::from(o.texture_quality);
+        self.show_anti_aliasing(w, cx)?;
+        self.show_anisotropy(w, cx)?;
+        let rows = cx.tables.rows(&w.host, "texpacks");
+        if rows > 0 {
+            self.texture_max = rows - 1;
+            self.show_texture(w, cx)?;
+        }
+        Ok(())
+    }
+
+    /// The close: the panel's values into the options (
+    /// the setters, 2f0, 330, 4f0, 520, 260, and the shadows on with soft shadows)
+    /// unless Cancel was pressed, and the renderer restarted when something changed.
+    fn close(&mut self, cx: &mut OCtx) -> Act {
+        if !self.cancel {
+            let o = &mut *cx.options;
+            o.anti_aliasing = self.anti_aliasing as u8;
+            o.texture_quality = self.texture as u8;
+            o.frame_buffer = self.frame_buffer;
+            o.anisotropy = self.anisotropy as u32;
+            o.vsync = self.vsync;
+            o.soft_shadows = self.soft_shadows;
+            if self.soft_shadows != 0 {
+                o.shadows = 1;
+            }
+            if self.changed {
+                // ReInitAurora(width, height, bits, fullscreen): the renderer takes the new values.
+                cx.requests.push(Request::Reinit);
+                cx.log.push("options advanced graphics: renderer restarted (ReInitAurora)".into());
+            }
+            cx.requests.push(Request::Options(Box::new(cx.options.clone())));
+        }
+        self.cancel = false;
+        self.changed = false;
+        Act::Close
+    }
+
+    fn default(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        cx.options.default_advanced_graphics();
+        self.fill(w, cx)
+    }
+
+    /// Whether the active control is the stepper `tag`.
+    fn is_active(&self, w: &mut MemWorld<ResHost>, tag: &str) -> Res<bool> {
+        Ok(self.p.get(tag) == Some(active(w, &self.p)?) && self.p.get(tag).is_some())
+    }
+}
+
+impl OptScreen for GraphicsAdvanced {
+    fn panel(&self) -> &Panel {
+        &self.p
+    }
+
+    fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        // The constructor: no anti-aliasing mode at all, and the stepper is off.
+        if !(2..=8).step_by(2).any(|m| cx.options.caps.anti_aliasing_mode(m)) {
+            // BTN_ANTIALIAS disabled with its text grey (SetColor), then the two arrows.
+            set_enabled(w, &self.p, "BTN_ANTIALIAS", false)?;
+            gui_menu::set_color(w, &self.p, "BTN_ANTIALIAS", tsl_render::gui_colours::GREY)?;
+            for t in ["BTN_ANTIALIASLEFT", "BTN_ANTIALIASRIGHT"] {
+                set_enabled(w, &self.p, t, false)?;
+            }
+        }
+        self.fill(w, cx)?;
+        // is followed by nothing that counts as a change: the screen starts clean.
+        self.changed = false;
+        cx.log.push("options advanced graphics up".into());
+        Ok(())
+    }
+
+    fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, event: u32) -> Res<Act> {
+        match event {
+            EV_BACK | 0x2e => Ok(self.close(cx)),
+            0x2a => {
+                self.default(w, cx)?;
+                Ok(Act::Done)
+            }
+            // The keys the three steppers answer (events 0x2f/0x30, the pad's 0x3f/0x40).
+            0x2f | 0x3f | 0x30 | 0x40 => {
+                let left = matches!(event, 0x2f | 0x3f);
+                if self.is_active(w, "BTN_ANTIALIAS")? {
+                    if left { self.aa_left(w, cx)? } else { self.aa_right(w, cx)? }
+                    return Ok(Act::Done);
+                }
+                if self.is_active(w, "BTN_TEXQUAL")? {
+                    self.step_texture(w, cx, !left)?;
+                    return Ok(Act::Done);
+                }
+                if self.is_active(w, "BTN_ANISOTROPY")? {
+                    self.step_anisotropy(w, cx, !left)?;
+                    return Ok(Act::Done);
+                }
+                Ok(Act::Pass)
+            }
+            _ => Ok(Act::Pass),
+        }
+    }
+
+    fn clicked(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, c: u32) -> Res<Act> {
+        let tag = self.p.tag(c).unwrap_or("").to_string();
+        match tag.as_str() {
+            "BTN_BACK" => return Ok(self.close(cx)),
+            "BTN_CANCEL" => {
+                self.cancel = true;
+                return Ok(self.close(cx));
+            }
+            "BTN_DEFAULT" => self.default(w, cx)?,
+            "BTN_ANTIALIASLEFT" => self.aa_left(w, cx)?,
+            "BTN_ANTIALIASRIGHT" => self.aa_right(w, cx)?,
+            "BTN_TEXQUALLEFT" => self.step_texture(w, cx, false)?,
+            "BTN_TEXQUALRIGHT" => self.step_texture(w, cx, true)?,
+            "BTN_ANISOTROPYLEFT" => self.step_anisotropy(w, cx, false)?,
+            "BTN_ANISOTROPYRIGHT" => self.step_anisotropy(w, cx, true)?,
+            // : the frame buffer flipped from its own value (the widget then follows).
+            "CB_FRAMEBUFF" => {
+                self.frame_buffer = u32::from(self.frame_buffer == 0);
+                self.changed = true;
+                set_toggle(w, &self.p, "CB_FRAMEBUFF", self.frame_buffer & 1 != 0)?;
+            }
+            "CB_SOFTSHADOWS" => {
+                self.soft_shadows = u32::from(self.soft_shadows == 0);
+                self.changed = true;
+                set_toggle(w, &self.p, "CB_SOFTSHADOWS", self.soft_shadows & 1 != 0)?;
+            }
+            // : v-sync flips without marking a change.
+            "CB_VSYNC" => {
+                self.vsync = u32::from(self.vsync == 0);
+                set_toggle(w, &self.p, "CB_VSYNC", self.vsync & 1 != 0)?;
+            }
+            _ => {}
+        }
+        Ok(Act::Done)
+    }
+
+    fn hovered(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut OCtx, c: u32) -> Res<()> {
+        hover_description(w, &self.desc, c)
+    }
+}
+
+impl GraphicsAdvanced {
+    pub fn step_texture(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, up: bool) -> Res<()> {
+        if up && self.texture < self.texture_max {
+            self.texture += 1;
+        } else if !up && self.texture > 0 {
+            self.texture -= 1;
+        } else {
+            return Ok(());
+        }
+        self.show_texture(w, cx)
+    }
+
+    pub fn step_anisotropy(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, up: bool) -> Res<()> {
+        if up {
+            if self.anisotropy < cx.options.caps.max_anisotropy as i32 {
+                self.anisotropy <<= 1;
+                self.show_anisotropy(w, cx)?;
+            }
+        } else if self.anisotropy > 0 {
+            self.anisotropy /= 2;
+            if self.anisotropy < 1 {
+                self.anisotropy = 1;
+            }
+            self.show_anisotropy(w, cx)?;
+        }
+        Ok(())
+    }
+}
+
+// --- CSWGuiOptionsSoundAdvanced ------------------------------------------------------------------------
+
+pub struct SoundAdvanced {
+    p: Panel,
+    desc: TextBox,
+    pub eax: i32,
+    pub software: u32,
+    /// : something changed, so the sound engine is restarted on close.
+    pub changed: bool,
+    /// .. Cancel pressed.
+    pub cancel: bool,
+}
+
+impl SoundAdvanced {
+    /// The constructor,.
+    pub fn new(w: &mut MemWorld<ResHost>) -> Res<SoundAdvanced> {
+        let loads: Vec<(&str, u32)> = ["CB_FORCESOFTWARE", "BTN_EAX", "BTN_EAXRIGHT", "BTN_EAXLEFT", "LBL_TITLE", "LB_DESC", "BTN_BACK", "BTN_DEFAULT", "BTN_CANCEL", "LBL_BAR1", "LBL_BAR2", "LBL_BAR3", "LBL_BAR4"].iter().map(|t| (*t, 1)).collect();
+        let p = crate::gui_optcheck::build(w, "optsoundadv_p", &loads)?;
+        if let Some(c) = p.get("BTN_DEFAULT") {
+            crate::gui_optcheck::fit_default(w, c)?;
+        }
+        let desc = TextBox::new(w, p.get("LB_DESC").unwrap_or(0))?;
+        store_customs(w, &p, &[("CB_FORCESOFTWARE", 0xbe4e), ("BTN_EAX", 0xbe4f)])?;
+        // (options_lifted::sound_advanced): the three buttons' highlight bit cleared; 'b' on Back and Cancel, 'y' on
+        // Default.
+        clear_highlight(w, &p, &["BTN_BACK", "BTN_DEFAULT", "BTN_CANCEL"])?;
+        hint(w, &p, "BTN_BACK", 0x62)?;
+        hint(w, &p, "BTN_CANCEL", 0x62)?;
+        hint(w, &p, "BTN_DEFAULT", 0x79)?;
+        set_active(w, &p, "CB_FORCESOFTWARE")?;
+        Ok(SoundAdvanced { p, desc, eax: 0, software: 0, changed: false, cancel: false })
+    }
+
+    fn max(cx: &OCtx) -> i32 {
+        cx.options.caps.eax.min(3) as i32
+    }
+
+    fn show(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
+        let strref = match self.eax {
+            0 => 0xbe6a,
+            2 => 0xbe6c,
+            3 => 0xbe6d,
+            _ => 0xbe6b,
+        };
+        gui_menu::set_strref(w, &self.p, "BTN_EAX", strref)?;
+        gui_menu::set_visible(w, &self.p, "BTN_EAXLEFT", self.eax != 0)?;
+        gui_menu::set_visible(w, &self.p, "BTN_EAXRIGHT", self.eax != Self::max(cx))
+    }
+
+    /// (options_lifted::eax_enabled): BTN_EAX on or off, its text the normal green or the grey
+    /// then BTN_EAXRIGHT and BTN_EAXLEFT.
+    fn enable(&self, w: &mut MemWorld<ResHost>, on: bool) -> Res<()> {
+        set_enabled(w, &self.p, "BTN_EAX", on)?;
+        gui_menu::set_color(w, &self.p, "BTN_EAX", if on { tsl_render::gui_colours::NORMAL } else { tsl_render::gui_colours::GREY })?;
+        for t in ["BTN_EAXRIGHT", "BTN_EAXLEFT"] {
+            set_enabled(w, &self.p, t, on)?;
+        }
+        Ok(())
+    }
+
+    pub fn fill(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        self.eax = i32::from(cx.options.eax);
+        self.show(w, cx)?;
+        self.software = cx.options.force_software;
+        set_toggle(w, &self.p, "CB_FORCESOFTWARE", self.software & 1 != 0)?;
+        self.enable(w, cx.options.force_software == 0)?;
+        self.changed = false;
+        Ok(())
+    }
+
+    /// The close: the panel's values into the options; when something changed the
+    /// sound engine is started again and "return value" and "Force Software" go to the ini.
+    fn close(&mut self, cx: &mut OCtx) -> Act {
+        if !self.cancel {
+            cx.options.eax = self.eax as u8;
+            cx.options.force_software = self.software;
+            if self.changed {
+                cx.requests.push(Request::Resound);
+                for (key, v) in [("EAX", u32::from(cx.options.eax)), ("Force Software", cx.options.force_software)] {
+                    cx.requests.push(Request::WriteKey { section: client_options::SOUND.into(), key: key.into(), value: v.to_string() });
+                }
+                cx.log.push(format!("options advanced sound: EAX {}, Force Software {}", cx.options.eax, cx.options.force_software));
+            }
+            cx.requests.push(Request::Options(Box::new(cx.options.clone())));
+        }
+        self.cancel = false;
+        self.changed = false;
+        Act::Close
+    }
+}
+
+impl OptScreen for SoundAdvanced {
+    fn panel(&self) -> &Panel {
+        &self.p
+    }
+
+    fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        self.fill(w, cx)?;
+        cx.log.push("options advanced sound up".into());
+        Ok(())
+    }
+
+    fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, event: u32) -> Res<Act> {
+        match event {
+            EV_BACK | 0x2e => Ok(self.close(cx)),
+            0x2a => {
+                self.default(w, cx)?;
+                Ok(Act::Done)
+            }
+            _ => Ok(Act::Pass),
+        }
+    }
+
+    fn clicked(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, c: u32) -> Res<Act> {
+        match self.p.tag(c).unwrap_or("") {
+            "BTN_BACK" => return Ok(self.close(cx)),
+            "BTN_CANCEL" => {
+                self.cancel = true;
+                return Ok(self.close(cx));
+            }
+            "BTN_DEFAULT" => self.default(w, cx)?,
+            "BTN_EAXLEFT" => {
+                if self.eax > 0 {
+                    self.eax -= 1;
+                    self.show(w, cx)?;
+                    self.changed = true;
+                }
+            }
+            "BTN_EAXRIGHT" => {
+                if self.eax != Self::max(cx) {
+                    self.eax += 1;
+                    self.show(w, cx)?;
+                    self.changed = true;
+                }
+            }
+            // : Force Software flipped; the level goes to 0 when it is turned off.
+            "CB_FORCESOFTWARE" => {
+                self.software = u32::from(self.software == 0);
+                if self.software == 0 {
+                    self.eax = 0;
+                    self.show(w, cx)?;
+                }
+                set_toggle(w, &self.p, "CB_FORCESOFTWARE", self.software & 1 != 0)?;
+                self.enable(w, self.software == 0)?;
+                self.changed = true;
+            }
+            _ => {}
+        }
+        Ok(Act::Done)
+    }
+
+    fn hovered(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut OCtx, c: u32) -> Res<()> {
+        // : the box 0xbe4e, the level and its arrows 0xbe4f.
+        let strref = match self.p.tag(c) {
+            Some("CB_FORCESOFTWARE") => 0xbe4e,
+            Some("BTN_EAX" | "BTN_EAXLEFT" | "BTN_EAXRIGHT") => 0xbe4f,
+            _ => return Ok(()),
+        };
+        describe(w, &self.desc, strref)
+    }
+}
+
+impl SoundAdvanced {
+    fn default(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        cx.options.default_advanced_sound();
+        self.fill(w, cx)?;
+        self.changed = true;
+        Ok(())
+    }
+}

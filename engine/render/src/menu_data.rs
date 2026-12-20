@@ -1,0 +1,764 @@
+//! What the in-game screens show (gui_menu.rs and the screens), read from tsl-sim's server the
+//! way the game's client reads its server: the party's creatures (CSWParty, the leader first)
+//! their equipped items and the party's repository (CSWPartyTable::GetPartyItems), the numbers
+//! through tsl-rules over tsl-world's creatures (`RulesView`, the functions the game's screens
+//! call: GetSTRStat, GetMaxHitPoints, GetArmorClass, the saves, GetExpNeededForLevelUp
+//! CanLevelUp, GetSkillRank, GetMeleeAttackBonus), and the item texts through tsl-items
+//! . Names, icons and descriptions come from the 2DAs and
+//! the talk table as the client's lookups make them (CSWSItem::GetIcon
+//! CSWBaseItem::GetIconResRef, classes.2da, skills.2da, feat.2da, spells.2da).
+//!
+//! Nothing here changes the simulation: equipping goes through tsl-sim's action queue
+//! (gui_equip.rs), the rest only reads.
+
+use std::collections::HashMap;
+
+use tsl_items::examine::{self as ex, Ans, Base, Decline, Examine, Property, Table as ExTable};
+use tsl_rules::Ability;
+use tsl_sim::script::Runner;
+use tsl_world::c2da::C2da;
+use tsl_world::loc::{Loc, Talk};
+use tsl_world::rules::{Table, int_value, string_or};
+use tsl_world::{Item, ObjectId};
+
+use crate::gui::ResHost;
+use crate::gui_dialog::{self, Player, StandaloneTokens};
+
+/// The talk table as tsl-world's `Loc` asks it (the GUI host's, Windows-1252 bytes).
+pub struct HostTalk<'a>(pub &'a ResHost);
+
+impl Talk for HostTalk<'_> {
+    fn fetch(&self, strref: u32, _alternate: u8) -> Vec<u8> {
+        if strref == u32::MAX { Vec::new() } else { self.0.talk(strref) }
+    }
+}
+
+/// 2DAs the screens read, parsed once (C2DA, as the game's readers answer).
+#[derive(Default)]
+pub struct Tables {
+    tables: HashMap<String, Option<C2da>>,
+    /// The screens' 3D views left out (the tests that run without a GPU); the views themselves are the GUI
+    /// world's (gui.rs `ResHost::live`, gui_scene.rs).
+    pub views_off: bool,
+}
+
+impl Tables {
+    pub fn get(&mut self, host: &ResHost, name: &str) -> Option<&C2da> {
+        let key = name.to_ascii_lowercase();
+        if !self.tables.contains_key(&key) {
+            let t = host.res.read(&key, "2da").ok().flatten().and_then(|b| C2da::load(&b).ok());
+            self.tables.insert(key.clone(), t);
+        }
+        self.tables.get(&key)?.as_ref()
+    }
+
+    /// A cell as an int (None: not there).
+    pub fn int(&mut self, host: &ResHost, table: &str, row: i32, column: &str) -> Option<i32> {
+        match self.get(host, table)?.int_entry(row, column.as_bytes()) {
+            (Some(v), true) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// A cell's text (empty: not there).
+    pub fn string(&mut self, host: &ResHost, table: &str, row: i32, column: &str) -> Vec<u8> {
+        self.get(host, table).map(|t| t.string_entry(row, column.as_bytes()).0).unwrap_or_default()
+    }
+
+    pub fn rows(&mut self, host: &ResHost, table: &str) -> i32 {
+        self.get(host, table).map_or(0, |t| t.rows())
+    }
+}
+
+/// CServerExoApp::GetItemByGameObjectID is not null: the item is in the party's repository, a creature's
+/// inventory or equipment, or lies in the area.
+pub fn item_exists(r: &Runner, id: u32) -> bool {
+    if r.server.party.items.iter().any(|i| i.object.id.0 == id) || r.server.area.as_ref().is_some_and(|a| a.objects.contains_key(&tsl_world::ObjectId(id))) {
+        return true;
+    }
+    for &c in &r.server.party.creatures {
+        if let Some(c) = r.creature_of(c)
+            && (c.data.equipment.iter().any(|(_, i)| i.object.id.0 == id) || c.data.inventory.iter().any(|i| i.object.id.0 == id))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The party's creatures, the leader first (CSWParty's characters).
+pub fn party(r: &Runner) -> Vec<u32> {
+    // The client's party (CSWParty: CSWParty::GetCharacter(n), the leader first once SetLeader has
+    // turned the slots; the HUD's portraits and the menus' "the leader" read it), else, before the
+    // client's party is put together, the server's party table.
+    let p = &r.server.party;
+    if p.client_slots.is_empty() { p.creatures.clone() } else { p.client_slots.clone() }
+}
+
+pub fn creature(r: &Runner, id: u32) -> Option<&tsl_world::Creature> {
+    r.server.area.as_ref()?.creature(ObjectId(id)).map(|c| &c.data)
+}
+
+pub fn alignment_zone(r: &Runner, id: u32) -> i32 {
+    use tsl_world::gff::{Reader, Reads};
+    let Some(area) = r.server.area.as_ref() else { return 0 };
+    let Some(c) = area.creature(ObjectId(id)) else { return 0 };
+    let are = r.server.resman.read(&r.server.module.entry_area, tsl_formats::ResType(2012)).ok().flatten();
+    let ratings: Option<Vec<u32>> = are.as_deref().and_then(|bytes| {
+        let f = tsl_world::gff::File::new(bytes)?;
+        let top = f.top_level()?;
+        let rooms = f.list(top, b"Rooms")?;
+        let n = f.list_count(&rooms);
+        (n > 0).then(|| (0..n).map(|i| f.list_element(&rooms, i).map_or(0, |s| f.int(s, "ForceRating", 0).1)).collect())
+    });
+    let index = vec![0u8; tsl_walkmesh::Rooms::count(&area.walkmesh)];
+    tsl_walkmesh::area_queries::room_force_rating(&area.walkmesh, c.data.object.position(), ratings.as_deref(), &index).map_or(0, |v| v as i32)
+}
+
+/// The item in a slot (its bit), as CSWCCreature::GetEquippedItemID finds it.
+pub fn equipped(r: &Runner, id: u32, slot: u32) -> Option<&Item> {
+    creature(r, id)?.equipment.iter().find(|(bit, _)| *bit == slot).map(|(_, i)| i)
+}
+
+/// clear for one id: the party's
+/// repository, else what a creature in the area wears. Whether the flag was set.
+pub fn clear_new_flag(r: &mut Runner, item: u32) -> bool {
+    const NEW: u32 = tsl_world::item::flags::NEW;
+    let clear = |i: &mut Item| {
+        let was = i.flags & NEW != 0;
+        i.flags &= !NEW;
+        was
+    };
+    if let Some(i) = r.server.party.items.iter_mut().find(|i| i.object.id.0 == item) {
+        return clear(i);
+    }
+    let Some(area) = r.server.area.as_mut() else { return false };
+    for thing in area.objects.values_mut() {
+        if let tsl_sim::area::Thing::Creature(c) = thing {
+            if let Some((_, i)) = c.data.equipment.iter_mut().find(|(_, i)| i.object.id.0 == item) {
+                return clear(i);
+            }
+            if let Some(i) = c.data.inventory.iter_mut().find(|i| i.object.id.0 == item) {
+                return clear(i);
+            }
+        }
+    }
+    false
+}
+
+/// The loose items a creature's screens list: the party's repository for a party member
+/// (CSWPartyTable's items), else the creature's own inventory.
+pub fn loose_items(r: &Runner, id: u32) -> Vec<&Item> {
+    if r.party_member(id) {
+        return r.server.party.items.iter().collect();
+    }
+    creature(r, id).map(|c| c.inventory.iter().collect()).unwrap_or_default()
+}
+
+/// An item by id among a creature's equipment and the loose items it sees.
+pub fn find_item(r: &Runner, owner: u32, item: u32) -> Option<&Item> {
+    if let Some(c) = creature(r, owner)
+        && let Some((_, i)) = c.equipment.iter().find(|(_, i)| i.object.id.0 == item)
+    {
+        return Some(i);
+    }
+    loose_items(r, owner).into_iter().find(|i| i.object.id.0 == item)
+}
+
+/// baseitems.2da's EquipableSlots for a base item (CSWBaseItem +4).
+pub fn equipable_slots(r: &Runner, base: u32) -> u32 {
+    int_value(&r.server.rules, Table::BaseItems, base as i32, "equipableslots").unwrap_or(0) as u32
+}
+
+/// CanEquipItem(item, &slot, 0, 0, 0): the
+/// answer for `mask` as the equipment screen's list asks it; None where the standalone flow declines.
+pub fn can_equip(r: &Runner, creature: u32, item: u32, mask: u32) -> Option<u32> {
+    let mut slot = mask;
+    tsl_sim::equip_rules::can_equip(&r.server, creature, item, &mut slot)
+}
+
+/// : whether the creature is proficient with the item.
+pub fn proficient(r: &Runner, creature: u32, item: u32) -> Option<bool> {
+    tsl_sim::equip_rules::proficient(&r.server, creature, item)
+}
+
+/// The client option "Hide Unequippable" (CClientOptions bit 0, swkotor2.ini's Game
+/// Options): off without the ini.
+pub fn hide_unequippable() -> bool {
+    static HIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HIDE.get_or_init(|| {
+        let Some(ini) = tsl_render::steam_install().and_then(|g| std::fs::read_to_string(g.join("swkotor2.ini")).ok()) else { return false };
+        let mut section = String::new();
+        for line in ini.lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = name.to_string();
+            } else if section.eq_ignore_ascii_case("Game Options")
+                && let Some((k, v)) = line.split_once('=')
+                && k.trim().eq_ignore_ascii_case("Hide Unequippable")
+            {
+                return v.trim().parse::<i32>().is_ok_and(|v| v & 1 != 0);
+            }
+        }
+        false
+    })
+}
+
+/// A baseitems.2da cell as an int (0: not there).
+pub fn base_int(r: &Runner, base: u32, column: &str) -> i32 {
+    int_value(&r.server.rules, Table::BaseItems, base as i32, column).unwrap_or(0)
+}
+
+/// CSWSItem::GetIcon and CSWBaseItem::GetIconResRef: "i" + ItemClass +
+/// "_" + the model variation (the texture variation for a ModelType other than 0) as %03d
+/// "_m_" in between for a GenderSpecific base item ('m'); none without a base item.
+pub fn item_icon(r: &Runner, item: &Item) -> String {
+    let rules = &r.server.rules;
+    let row = item.base_item as i32;
+    let (class, found) = string_or(rules, Table::BaseItems, row, "itemclass", b"");
+    if !found || class.is_empty() {
+        return String::new();
+    }
+    let class = String::from_utf8_lossy(&class).to_ascii_lowercase();
+    let model_type = int_value(rules, Table::BaseItems, row, "modeltype").unwrap_or(0);
+    let variation = if model_type == 0 { item.model_variation } else { item.texture_variation } as i16;
+    if int_value(rules, Table::BaseItems, row, "genderspecific").unwrap_or(0) != 0 {
+        format!("i{class}_m_{variation:03}")
+    } else {
+        format!("i{class}_{variation:03}")
+    }
+}
+
+/// A localized string's text in the game's bytes (CExoLocString::GetString, English).
+pub fn loc_text(host: &ResHost, loc: &Loc) -> Vec<u8> {
+    loc.clone().get_string(0, 0, &HostTalk(host))
+}
+
+/// The talk table's tokens substituted as ParseStr does, for `player`.
+pub fn parsed(host: &mut ResHost, text: &[u8], player: &Player) -> Vec<u8> {
+    if !text.contains(&b'<') && !text.contains(&b'{') {
+        return text.to_vec();
+    }
+    let table = gui_dialog::token_table(host);
+    let talk = |s: u32| host.talk(s);
+    let mut tokens = StandaloneTokens { player, table: &table, tlk: &talk };
+    gui_dialog::substitute(text, &mut tokens)
+}
+
+/// An item's name as the screens show it (its LocalizedName, tokens substituted).
+pub fn item_name(host: &mut ResHost, item: &Item, player: &Player) -> Vec<u8> {
+    let name = loc_text(host, &item.localized_name);
+    parsed(host, &name, player)
+}
+
+/// The talk table's text for a strref (CClientExoApp::GetGUIString).
+pub fn gui_string(host: &ResHost, strref: u32) -> Vec<u8> {
+    host.talk(strref)
+}
+
+// --- the examine text (tsl-items) ----------------------------------------------------------------
+
+/// tsl-items' `Examine` over the GUI host's 2DAs and talk table: what the game's CSWRules
+/// tables and client strings answer.
+struct HostExamine<'a> {
+    host: &'a ResHost,
+    tables: &'a mut Tables,
+    description: Vec<u8>,
+    player_name: Vec<u8>,
+    npcs: Vec<i32>,
+}
+
+impl HostExamine<'_> {
+    fn table_name(&mut self, table: ExTable<'_>) -> Ans<String> {
+        let indexed = |t: &mut Tables, host: &ResHost, index: &str, column: &str, i: u8| -> Option<String> {
+            let rows = t.rows(host, index);
+            if i as i32 >= rows & 0xff {
+                return None;
+            }
+            Some(String::from_utf8_lossy(&t.string(host, index, i as i32, column)).into_owned())
+        };
+        Ok(match table {
+            ExTable::Rules(r) => r.resref().to_string(),
+            ExTable::Cost(i) => indexed(self.tables, self.host, "iprp_costtable", "Name", i).ok_or(Decline("no such cost table"))?,
+            ExTable::Param(i) => indexed(self.tables, self.host, "iprp_paramtable", "TableResRef", i).ok_or(Decline("no such param table"))?,
+            ExTable::Loaded(r) => String::from_utf8_lossy(r).into_owned(),
+        })
+    }
+}
+
+impl Examine for HostExamine<'_> {
+    fn base_item(&mut self, id: i32) -> Ans<Option<Base>> {
+        let Some(t) = self.tables.get(self.host, "baseitems") else { return Err(Decline("no baseitems.2da")) };
+        if id < 0 || id >= t.rows() {
+            return Ok(None);
+        }
+        let int = |c: &str| t.int_entry(id, c.as_bytes());
+        let stored = |c: &str| int(c).0.unwrap_or(0);
+        let found_or = |c: &str, d: i32| match int(c) {
+            (Some(v), true) => v,
+            _ => d,
+        };
+        Ok(Some(Base {
+            weapon_type: stored("WeaponType") as u8,
+            damage_flags: stored("DamageFlags") as u32,
+            ranged: found_or("RangedWeapon", 0) as u8,
+            weapon_size: stored("WeaponSize") as u8,
+            num_dice: stored("NumDice") as u8,
+            die: stored("DieToRoll") as u8,
+            crit_threat: stored("CritThreat") as u8,
+            crit_mult: stored("CritHitMult") as u8,
+            max_attack_range: t.float_entry(id, b"MaxAttackRange").0,
+            base_ac: stored("BaseAC") as u8,
+            ac_enchant: found_or("AC_Enchant", 0xff) as u8,
+            item_type: stored("ItemType") as u8,
+            dex_bonus: found_or("DEXBONUS", 0xff) as u8,
+            req_feats: (0..5)
+                .filter_map(|i| match int(&format!("ReqFeat{i}")) {
+                    (Some(v), true) => Some(v as u16),
+                    _ => None,
+                })
+                .collect(),
+        }))
+    }
+
+    fn int(&mut self, table: ExTable<'_>, row: i32, column: &str) -> Ans<(Option<i32>, bool)> {
+        let name = self.table_name(table)?;
+        let t = self.tables.get(self.host, &name).ok_or(Decline("a table that isn't there"))?;
+        Ok(t.int_entry(row, column.as_bytes()))
+    }
+
+    fn string(&mut self, table: ExTable<'_>, row: i32, column: &str) -> Ans<(Vec<u8>, bool)> {
+        let name = self.table_name(table)?;
+        let t = self.tables.get(self.host, &name).ok_or(Decline("a table that isn't there"))?;
+        Ok(t.string_entry(row, column.as_bytes()))
+    }
+
+    fn load(&mut self, resref: &[u8]) -> Ans<bool> {
+        Ok(self.tables.get(self.host, &String::from_utf8_lossy(resref)).is_some())
+    }
+
+    fn gui_string(&mut self, strref: u32) -> Ans<Vec<u8>> {
+        Ok(self.host.talk(strref))
+    }
+
+    fn simple_string(&mut self, strref: u32) -> Ans<Vec<u8>> {
+        Ok(self.host.talk(strref))
+    }
+
+    fn player_name(&mut self) -> Ans<Option<Vec<u8>>> {
+        Ok(Some(self.player_name.clone()))
+    }
+
+    fn party_npc(&mut self, index: i32) -> Ans<Option<i32>> {
+        Ok(Some(self.npcs.get(index as usize).copied().unwrap_or(-1)))
+    }
+
+    fn description(&mut self) -> Ans<Vec<u8>> {
+        Ok(self.description.clone())
+    }
+}
+
+/// What tsl-items' examine functions read of an item.
+fn examine_item(item: &Item) -> ex::Item {
+    let props = |list: &[tsl_world::properties::ItemProperty]| -> Vec<Property> {
+        list.iter()
+            .map(|p| Property {
+                kind: p.kind,
+                subtype: p.subtype,
+                cost_table: p.cost_table,
+                cost_value: p.cost_value,
+                param: p.param1,
+                param_value: p.param1_value,
+                useable: p.useable as u8,
+                uses_per_day: p.uses_per_day,
+                upgrade: p.upgrade_type,
+            })
+            .collect()
+    };
+    ex::Item {
+        base: item.base_item as i32,
+        active: props(&item.properties[0]),
+        passive: props(&item.properties[1]),
+        upgrades: item.upgrades,
+        stack: item.stack_size,
+        charges: item.charges as i32,
+        max_charges: item.max_charges as i32,
+    }
+}
+
+/// An item's examine text: its identified description
+/// and the property lines, tokens substituted as the inventory's description does (ParseStr).
+/// A part tsl-items declines leaves the description alone.
+pub fn examine(host: &mut ResHost, tables: &mut Tables, r: &Runner, item: &Item, player: &Player) -> Vec<u8> {
+    let text = examine_unparsed(host, tables, r, item);
+    parsed(host, &text, player)
+}
+
+/// text as the item gives it, its tokens left (the lab station's shows it so: only the
+/// workbench's runs ParseStr on it; tsl-render workbench_lifted::lab_describe).
+pub fn examine_unparsed(host: &mut ResHost, tables: &mut Tables, r: &Runner, item: &Item) -> Vec<u8> {
+    let description = loc_text(host, &item.desc_identified);
+    let player_name = r.server.party.table.as_ref().map(|t| gui_dialog::bytes_of(&t.pc_name)).unwrap_or_default();
+    let npcs = (0..12).map(|i| r.server.party.npcs.get(i).copied().unwrap_or(-1)).collect();
+    let mut e = HostExamine { host, tables, description: description.clone(), player_name, npcs };
+    ex::examine(&mut e, &examine_item(item)).unwrap_or(description)
+}
+
+/// on the upgrade fitted in a slot (tsl-items' `prop_text::slot_text`): the first five passive
+/// properties that give a text, one line each. The upgrade screen's LBL_PROPERTY shows it.
+pub fn slot_text(host: &mut ResHost, tables: &mut Tables, item: &Item) -> Vec<u8> {
+    let mut e = HostExamine { host, tables, description: Vec::new(), player_name: Vec::new(), npcs: Vec::new() };
+    tsl_items::prop_text::slot_text(&mut e, &examine_item(item)).map(|t| t.bytes().to_vec()).unwrap_or_default()
+}
+
+/// on the working item (tsl-items' `prop_text::upgrade_text`): the lines of the properties whose
+/// UpgradeType byte is `upgrade`, sorted under the heading (GUI string 1545).
+pub fn upgrade_text(host: &mut ResHost, tables: &mut Tables, item: &Item, upgrade: u8) -> Vec<u8> {
+    let mut e = HostExamine { host, tables, description: Vec::new(), player_name: Vec::new(), npcs: Vec::new() };
+    tsl_items::prop_text::upgrade_text(&mut e, &examine_item(item), upgrade).map(|t| t.bytes().to_vec()).unwrap_or_default()
+}
+
+/// The stack size of the party item CItemRepository::FindItemWithTag finds for `tag` (the first whose tag
+/// matches without case), 0 when the party holds none.
+pub fn find_party_stack(r: &Runner, tag: &[u8]) -> u32 {
+    r.server.party.items.iter().find(|i| i.object.tag.eq_ignore_ascii_case(tag)).map_or(0, |i| i.stack_size)
+}
+
+/// baseitems.2da's BodyVar as the loader stores it: A..Z as 1..26, anything else 1.
+pub fn body_variation(r: &Runner, base: u32) -> u8 {
+    let (cell, _) = string_or(&r.server.rules, Table::BaseItems, base as i32, "bodyvar", b"");
+    match cell.to_ascii_uppercase()[..] {
+        [c @ b'A'..=b'Z'] => c - 0x40,
+        _ => 1,
+    }
+}
+
+// --- the numbers (tsl-rules) ------------------------------------------------------------------------
+
+/// The character sheet's numbers, as CSWGuiInGameCharacter's update asks them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sheet {
+    /// GetSTRStat.. GetCHAStat in Ability order, each with its cached modifier
+    /// and the base score: the label is coloured by score - base.
+    pub abilities: [(i32, i32, i32); 6],
+    /// GetDEXMod(1) and GetDEXMod(0) (the DEX modifier label's colour when the score is the base).
+    pub dex_mod: (i32, i32),
+    /// Fortitude, reflex, will (the totals) and their effects' parts.
+    pub saves: [i32; 3],
+    pub save_bases: [i32; 3],
+    /// GetArmorClass.
+    pub defense: i32,
+    /// Current hit points and GetMaxHitPoints.
+    pub vitality: (i32, i32),
+    /// The Force: current and maximum for a Jedi class, else None.
+    pub force: Option<(i32, i32)>,
+    pub experience: u32,
+    /// GetExpNeededForLevelUp (None: -1, the cap).
+    pub needed: Option<u32>,
+    pub can_level_up: bool,
+    /// GoodEvil (0 dark .. 100 light).
+    pub good_evil: i32,
+    /// (classes.2da row, level) per class slot.
+    pub classes: Vec<(u8, u8)>,
+    pub race: u16,
+}
+
+/// Maps `tsl_rules::Ability` (STR, DEX, CON, INT, WIS, CHA) to its slot in
+/// `tsl_world::CreatureStats::abilities` (GFF order: STR, DEX, INT, WIS, CON, CHA).
+pub fn gff_ability_index(ability: Ability) -> usize {
+    match ability {
+        Ability::Str => 0,
+        Ability::Dex => 1,
+        Ability::Int => 2,
+        Ability::Wis => 3,
+        Ability::Con => 4,
+        Ability::Cha => 5,
+    }
+}
+
+/// The sheet of creature `id` (None: not in the area or the rules can't answer).
+pub fn sheet(r: &mut Runner, id: u32) -> Option<Sheet> {
+    let c = creature(r, id)?.clone();
+    let stats = &c.stats;
+    let rules = &stats.rules;
+    let classes: Vec<(u8, u8)> = (0..rules.class_count.min(2)).map(|i| (rules.classes[i as usize].class, rules.classes[i as usize].level)).collect();
+    let o = ObjectId(id);
+    let computed = tsl_sim::combat::with_creature_view(r, id, |v| {
+        let mut out = Sheet::default();
+        for (i, a) in Ability::ALL.iter().enumerate() {
+            // CreatureStats::abilities is in GFF order (Str, Dex, Int, Wis, Con, Cha),
+            // whereas Ability::ALL and RulesStats::ability_modifiers are (Str, Dex, Con, Int, Wis, Cha).
+            let base = stats.abilities[gff_ability_index(*a)] as i32;
+            let score = tsl_rules::stats::ability_score(v, o, *a).map(i32::from).unwrap_or(base);
+            out.abilities[i] = (score, rules.ability_modifiers[i] as i32, base);
+        }
+        out.dex_mod = (tsl_rules::stats::dex_mod(v, o, true).map_or(0, |m| m as i8 as i32), tsl_rules::stats::dex_mod(v, o, false).map_or(0, |m| m as i8 as i32));
+        out.saves = [
+            tsl_rules::stats::fort_save(v, o, false).unwrap_or(0),
+            tsl_rules::stats::reflex_save(v, o, false).unwrap_or(0),
+            tsl_rules::stats::will_save(v, o, false).unwrap_or(0),
+        ];
+        out.save_bases = [
+            tsl_rules::stats::fort_save(v, o, true).unwrap_or(0),
+            tsl_rules::stats::reflex_save(v, o, true).unwrap_or(0),
+            tsl_rules::stats::will_save(v, o, true).unwrap_or(0),
+        ];
+        out.defense = tsl_rules::creature::armor_class(v, o).map_or(0, i32::from);
+        let max_hp = tsl_rules::creature::max_hit_points(v, o, true).map_or(c.object.max_hp as i32, i32::from);
+        out.vitality = (c.object.current_hit_points() as i32, max_hp);
+        if tsl_rules::creature::has_jedi_class(v, o) {
+            let max = tsl_rules::creature::max_force_points(v, o).map_or(stats.force_points as i32, i32::from);
+            let current = (rules.current_force_points as i32 + rules.force_points_bonus as i16 as i32).max(0);
+            out.force = Some((if max < 1 { 0 } else { current }, max));
+        }
+        out.needed = tsl_rules::stats::experience_needed(v, o).ok().filter(|&n| n != u32::MAX);
+        out.can_level_up = tsl_rules::creature::can_level_up(v, o).unwrap_or(false);
+        out
+    })?;
+    Some(Sheet { experience: stats.experience, good_evil: stats.good_evil as i32, classes, race: stats.race, ..computed })
+}
+
+/// The levels in the automatic level up box: the player's level (GetLevel(0)) and the
+/// first level above it whose experience entry the character's experience
+/// has not reached, the count a byte as the engine keeps it. None when the rules cannot answer.
+pub fn auto_level_box(r: &mut Runner, id: u32) -> Option<(u8, u8)> {
+    let experience = creature(r, id)?.stats.experience;
+    let o = ObjectId(id);
+    tsl_sim::combat::with_creature_view(r, id, |v| {
+        let level = tsl_rules::stats::level(v, o, false).ok()?;
+        use tsl_rules::Tables as _;
+        let table = |l: u8| v.experience_for_level(l).ok();
+        auto_levels(level, experience, &table)
+    })?
+}
+
+/// loop: from `level + 1` while the table's entry is at or below the experience, one level on (the
+/// index a byte, which wraps; a table that has no entry ends it).
+pub fn auto_levels(level: u8, experience: u32, table: &dyn Fn(u8) -> Option<u32>) -> Option<(u8, u8)> {
+    let mut next = level.wrapping_add(1);
+    for _ in 0..=u8::MAX {
+        if table(next)? > experience {
+            return Some((level, next));
+        }
+        next = next.wrapping_add(1);
+    }
+    None
+}
+
+/// A skill as the abilities screen shows it: the rank, what the rest adds and the total
+/// (GetSkillRank base only, and not).
+pub fn skill_ranks(r: &mut Runner, id: u32, skills: u8) -> Vec<(i32, i32)> {
+    let o = ObjectId(id);
+    tsl_sim::combat::with_creature_view(r, id, |v| {
+        (0..skills)
+            .map(|s| {
+                let base = tsl_rules::stats::skill_rank(v, o, s, None, true).map_or(0, |x| x as i8 as i32);
+                let total = tsl_rules::stats::skill_rank(v, o, s, None, false).map_or(base, |x| x as i8 as i32);
+                (base, total)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The attack bonus with the weapon in a hand (GetMeleeAttackBonus or GetRangedAttackBonus,
+/// as UpdateInventory asks them: `GetMeleeAttackBonus(off hand, 1, 0, swapped)`, `swapped` set for a
+/// two-handed weapon: the right hand's weapon is read for the off hand's numbers).
+pub fn attack_bonus_swapped(r: &mut Runner, id: u32, offhand: bool, ranged: bool, swapped: bool) -> Option<i32> {
+    let o = ObjectId(id);
+    tsl_sim::combat::with_creature_view(r, id, |v| {
+        if ranged { tsl_rules::combat::ranged_attack_bonus(v, o, offhand, true).ok() } else { tsl_rules::combat::melee_attack_bonus(v, o, offhand, true, false, swapped).ok() }
+    })
+    .flatten()
+}
+
+/// GetArmorClass.
+pub fn defense(r: &mut Runner, id: u32) -> Option<i32> {
+    tsl_sim::combat::with_creature_view(r, id, |v| tsl_rules::creature::armor_class(v, ObjectId(id)).ok().map(i32::from)).flatten()
+}
+
+/// the equipment screen's LBL_DEF (tsl-world's `Stats::armor_class_with(true,..)`, the standalone flow): the
+/// armour class the server sends plus, for a creature that knows power 0xb3 in a class slot and
+/// wears no body item (inventory slot 2), or one whose base item's BaseAC is 0, the WIS modifier when positive.
+pub fn defense_shown(r: &mut Runner, id: u32) -> Option<i32> {
+    let (ac, wis) = tsl_sim::combat::with_creature_view(r, id, |v| {
+        let o = ObjectId(id);
+        let ac = tsl_rules::creature::armor_class(v, o).ok().map(i32::from)?;
+        let wis = tsl_rules::stats::ability_score(v, o, Ability::Wis).map(i32::from).unwrap_or(10);
+        Some((ac, wis))
+    })
+    .flatten()?;
+    let c = creature(r, id)?;
+    let rules = &c.stats.rules;
+    let knows = (0..rules.class_count.min(rules.classes.len() as u8)).any(|i| rules.classes[i as usize].known[0].contains(&WIS_AC_POWER));
+    let counts = match c.equipment.iter().find(|(bit, _)| *bit == 0x2) {
+        None => true,
+        Some((_, body)) => base_int(r, body.base_item, "baseac") as u8 == 0,
+    };
+    let bonus = tsl_world::chargen::modifier(wis.clamp(0, 255) as u8) as i32;
+    Some(if knows && counts && bonus > 0 { ac + bonus } else { ac })
+}
+
+/// The Force power whose WIS bonus adds without armour.
+const WIS_AC_POWER: i32 = 0xb3;
+
+/// A creature's portrait texture: its Portrait, else "po_" + portraits.2da's BaseResRef for its
+/// PortraitId (SetPortraitId's name).
+pub fn portrait(r: &Runner, id: u32) -> String {
+    let Some(c) = creature(r, id) else { return String::new() };
+    portrait_of(r, c)
+}
+
+/// `portrait` of a creature in hand.
+pub fn portrait_of(r: &Runner, c: &tsl_world::Creature) -> String {
+    let o = &c.object;
+    let mut portrait = String::from_utf8_lossy(&o.portrait[..o.portrait.iter().position(|&b| b == 0).unwrap_or(16)]).into_owned();
+    if portrait.is_empty() && o.portrait_id < 0xfffe {
+        let (base, _) = string_or(&r.server.rules, Table::Portraits, o.portrait_id as i32, "BaseResRef", b"");
+        let base = String::from_utf8_lossy(&base).to_ascii_lowercase();
+        portrait = if base.starts_with("po_") { base } else { format!("po_{base}") };
+    }
+    portrait
+}
+
+/// the party selection's portrait: by the creature's GoodEvil
+/// portraits.2da's BaseResRefVVVE below 11, BaseResRefVVE below 21, BaseResRefVE below 31
+/// BaseResRefE up to 40 for its PortraitId; GetPortrait when the cell isn't there
+/// for 41 and up, or without the table.
+pub fn alignment_portrait(r: &Runner, c: &tsl_world::Creature) -> String {
+    let good_evil = c.stats.good_evil as i16 as i32;
+    let column = match good_evil {
+        ..11 => "BaseResRefVVVE",
+        11..21 => "BaseResRefVVE",
+        21..31 => "BaseResRefVE",
+        31..=40 => "BaseResRefE",
+        _ => return portrait_of(r, c),
+    };
+    let (cell, found) = string_or(&r.server.rules, Table::Portraits, c.object.portrait_id as i16 as i32, column, b"");
+    if !found || cell.is_empty() {
+        return portrait_of(r, c);
+    }
+    String::from_utf8_lossy(&cell).to_ascii_lowercase()
+}
+
+/// CSWSCreatureStats::GetLevel(0): the levels of the creature's classes added up.
+pub fn level(c: &tsl_world::Creature) -> i32 {
+    let rules = &c.stats.rules;
+    (0..rules.class_count.min(rules.classes.len() as u8)).map(|i| rules.classes[i as usize].level as i32).sum()
+}
+
+/// CSWSCreatureStats::GetClassString(n): classes.2da's Name for the creature's n-th class
+/// (empty past its classes).
+pub fn class_name(host: &ResHost, tables: &mut Tables, c: &tsl_world::Creature, n: usize) -> Vec<u8> {
+    let rules = &c.stats.rules;
+    if n >= rules.class_count as usize || n >= rules.classes.len() {
+        return Vec::new();
+    }
+    match tables.int(host, "classes", rules.classes[n].class as i32, "name") {
+        Some(s) if s >= 0 => host.talk(s as u32),
+        _ => Vec::new(),
+    }
+}
+
+/// CSWSCreatureStats::GetFullName: the first name, then the last after a space when it has one.
+pub fn full_name(host: &ResHost, c: &tsl_world::Creature) -> Vec<u8> {
+    let mut name = loc_text(host, &c.stats.first_name);
+    let last = loc_text(host, &c.stats.last_name);
+    if !last.is_empty() {
+        name.push(b' ');
+        name.extend_from_slice(&last);
+    }
+    name
+}
+
+/// The party table's NPC entries, from the
+/// simulation's table (the save's PARTYTABLE as the scripts left it).
+pub fn npc_flags(r: &Runner, npc: i32) -> (bool, bool) {
+    r.server.party.table.as_ref().and_then(|t| t.npcs.get(npc as usize)).map_or((false, false), |a| (a.available, a.selectable))
+}
+
+/// Whether the NPC is in the party.
+pub fn npc_member(r: &Runner, npc: i32) -> bool {
+    r.server.party.table.as_ref().is_some_and(|t| t.members.iter().any(|m| m.npc == npc as i64))
+}
+
+/// The creature the party selection shows for an NPC: the one the party table has made
+/// (CSWPartyTable::GetNPCObject(npc, 0, 1): a member's, or one spawned and left), else the one
+/// GetNPCObject(npc, 1, 1) would make: the creature the game wrote when the player switched
+/// away from it, else the save's availnpcN.utc, read here without adding it to the area (the
+/// game makes it and deletes it again when the screen closes, virtual method).
+pub fn npc_creature(r: &Runner, npc: i32) -> Option<tsl_world::Creature> {
+    let p = &r.server.party;
+    if let Some(id) = p.creature_of_npc(npc).or_else(|| p.npc_objects.get(&npc).copied())
+        && let Some(c) = creature(r, id)
+    {
+        return Some(c.clone());
+    }
+    if let Some((c, _)) = p.npc_saved.get(&npc) {
+        return Some(c.clone());
+    }
+    let dir = r.server.save_dir.as_ref()?;
+    let save = tsl_formats::save::Save::open(dir).ok()?;
+    let game = save.game.as_ref()?;
+    let entry = game.archive.find(&format!("availnpc{npc}"), tsl_formats::ResType(2027))?;
+    let bytes = game.archive.read(entry).ok()?;
+    let file = tsl_world::gff::File::new(&bytes)?;
+    let mut ids = r.server.ids;
+    let (c, _) = tsl_world::git::load_saved_creature(&file, 0, &mut ids, &r.server.resman, &tsl_world::loc::NoTalk, &r.server.rules);
+    Some(c)
+}
+
+/// tsl-sim's server for a saved game with its load run, as `--play --scripts` starts it
+/// (playsim.rs), for the screens alone (`--gui equip --save DIR`).
+pub fn runner_for_save(game: &std::path::Path, save: &std::path::Path) -> Result<Runner, String> {
+    let server = tsl_sim::server::Server::load_save(game, save)?;
+    let defs = tsl_sim::script::definitions(game)?;
+    let mut runner = Runner::new(server, defs);
+    let mut lenient = tsl_sim::script::Lenient::new(&runner.scripts.defs);
+    tsl_sim::load::run_load(&mut runner, 0, &mut lenient);
+    Ok(runner)
+}
+
+/// The player's names for the talk table's tokens, from the party's first creature.
+pub fn player_of(r: &mut Runner) -> Player {
+    let pc = r.server.party.creatures.first().copied().unwrap_or(tsl_nwscript::commands::INVALID);
+    match tsl_sim::dialogue::creature_names(r, pc) {
+        Some((first_name, last_name, female)) => Player { first_name, last_name, female, ..Player::default() },
+        None => Player::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// loop: from level + 1, one level on while the table's entry is at or below the
+    /// experience; the level count is a byte and a missing entry ends it.
+    #[test]
+    fn the_auto_level_box_names_the_first_level_not_reached() {
+        // The classic table: level n needs n (n - 1) / 2 x 1000.
+        let table = |l: u8| Some(u32::from(l) * (u32::from(l) - 1) / 2 * 1000);
+        assert_eq!(auto_levels(5, 12_000, &table), Some((5, 6)));
+        // 15000 is level 6's entry itself: not above it, so on to 7 (21000).
+        assert_eq!(auto_levels(5, 15_000, &table), Some((5, 7)));
+        // 45000 is level 10's own entry: on to 11 (55000).
+        assert_eq!(auto_levels(5, 45_000, &table), Some((5, 11)));
+        assert_eq!(auto_levels(5, 44_999, &table), Some((5, 10)));
+        // A table with no entry past 8 ends the walk.
+        let short = |l: u8| (l <= 8).then(|| u32::from(l) * 1000);
+        assert_eq!(auto_levels(5, 100_000, &short), None);
+        // The byte wraps: 255 + 1 is 0, whose entry the table gives as 0.
+        let wrap = |l: u8| Some(if l == 0 { 0 } else { u32::MAX });
+        assert_eq!(auto_levels(255, 10, &wrap), Some((255, 1)));
+    }
+
+    #[test]
+    fn gff_ability_indices_match_creature_stats_order() {
+        let gff_names = tsl_world::creature::ABILITIES;
+        assert_eq!(gff_names[gff_ability_index(Ability::Str)], "Str");
+        assert_eq!(gff_names[gff_ability_index(Ability::Dex)], "Dex");
+        assert_eq!(gff_names[gff_ability_index(Ability::Con)], "Con");
+        assert_eq!(gff_names[gff_ability_index(Ability::Int)], "Int");
+        assert_eq!(gff_names[gff_ability_index(Ability::Wis)], "Wis");
+        assert_eq!(gff_names[gff_ability_index(Ability::Cha)], "Cha");
+    }
+}

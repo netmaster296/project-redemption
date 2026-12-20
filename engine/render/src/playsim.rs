@@ -1,0 +1,2619 @@
+//! tsl-sim running beside `--play` for the HUD and the conversation window (play_ui.rs): the
+//! server for the save (or the module from its templates), its load run, then each frame the
+//! server's frame (events, AI updates: scripts and action queues) for the frame's time, with
+//! the scene's creatures and doors following the simulation as main.rs's `scripted_world` has
+//! them follow it for `--scripts` alone (the matching is the same: the two should become one
+//! once the UI is the only path). The player's own creature in the simulation follows --play's
+//! player, so the scripts and the conversation see the player where the keys put it.
+
+//! **Two clients**:
+//! `match` (the default) pairs the scene's instances with the simulation's objects by position at each load
+//! (`rematch`) and follows the simulation by direct reads; `messages` makes the simulation send its client
+//! updates (`Runner::enable_client_updates`: the 5/1, 5/2 and 3/8 frames of the game's server, rc-sim-link and
+//! rc-sim-visit) and draws what tsl-render's `RenderClient` makes of them: the client is pumped first in each
+//! frame, the maps below are the
+//! RenderClient's table (`sync_from_client`), the per-frame mirror runs over them, and each load is held until the
+//! client has the area (`load_hold`).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use glam::Vec3;
+use tsl_nwscript::commands::INVALID;
+use tsl_render::area::ObjectKind;
+use tsl_render::render_client::{AreaInfo, ClientIo, Control, Kind, RenderClient};
+use tsl_render::scene::Scene;
+use tsl_render::server_peek::RunnerPeek;
+use tsl_render::window::Play;
+use tsl_sim::Thing;
+use tsl_sim::script::{Lenient, Runner};
+use tsl_sim::server::Server;
+use tsl_world::ObjectId;
+
+/// Which client draws the game (`--client`, `TSL_CLIENT`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientMode {
+    /// Today's path: the scene's instances paired with the simulation's objects by position, followed by direct
+    /// reads (rematch, the mirror, follow_control's polling).
+    Match,
+    /// The render client: the simulation's own messages draw the objects.
+    Messages,
+}
+
+impl ClientMode {
+    pub fn parse(text: &str) -> Option<ClientMode> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "match" => Some(ClientMode::Match),
+            "messages" => Some(ClientMode::Messages),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ClientMode::Match => "match",
+            ClientMode::Messages => "messages",
+        }
+    }
+}
+
+/// The process's client, set once by main.rs from `--client` / `TSL_CLIENT` where there is a server to take
+/// messages from (`--play` with `--scripts` or `--talk`); unset reads as `Match`.
+static MODE: OnceLock<ClientMode> = OnceLock::new();
+
+/// Sets the process's client (the first call wins).
+pub fn set_client_mode(mode: ClientMode) {
+    let _ = MODE.set(mode);
+}
+
+/// The render client draws the game (`--client messages` with a server).
+pub fn messages() -> bool {
+    MODE.get() == Some(&ClientMode::Messages)
+}
+
+/// The process's dice seed (`--seed N`, main.rs), set once where there is a server to seed; unset is today's run
+/// (the load's 0). It is the value the first server of a `--play` run starts rand from: later modules keep the
+/// seed their predecessor ended on (server.rs `change_module`).
+static SEED: OnceLock<u32> = OnceLock::new();
+
+/// Sets the process's dice seed (the first call wins).
+pub fn set_play_seed(seed: u32) {
+    let _ = SEED.set(seed);
+}
+
+/// The dice seed `--seed` gave, if it did.
+pub fn play_seed() -> Option<u32> {
+    SEED.get().copied()
+}
+
+/// 5 s of game time in frames of 1/30 s: the longest load hold ( section 3, "a load hold", and
+/// "Wave 1 as built"). The first full update (a 'W' of stage 0xe) took at most 3133 ms over the fifteen test saves that
+/// load and the 101per stretch's four exits (105PER by PERDoor105: 94 frames, 226 'A' records; 851NIH 3033 ms, 213):
+/// a 5/1 stops at 2000 bytes and goes out every 200 ms, about 10 KB of records a second, so 5 s holds about 1.6 times
+/// the biggest module measured. The 2 s of step 1b stopped 105PER at 150 'A' records.
+const HOLD_FRAMES: u32 = 150;
+/// `HOLD_FRAMES` in milliseconds (the log's).
+const HOLD_MS: u64 = 5000;
+/// The hold's frame (the headless drive's and the load run's 1/30 s).
+const HOLD_DT: f32 = 1.0 / 30.0;
+/// The last stage of a 5/1.
+const LAST_STAGE: u8 = 0xe;
+
+/// The render client's side of the viewer (`--client messages`): the RenderClient and what the viewer keeps for it.
+pub struct ClientSide {
+    pub rc: RenderClient,
+    /// The client's clock: game microseconds its frames have run (the fade machine's world time).
+    clock_us: u64,
+    /// A load waits for its hold (set at a load and at a module change, run by `load_hold`).
+    hold: bool,
+    /// Frames and bytes the pump handed to the client.
+    pub frames: u64,
+    pub bytes: u64,
+}
+
+/// The frames a pump of the client's layer hands on (the client's owner, `CClientExoApp`'s HandleMessage), kept to
+/// be applied one by one after the pump (the RenderClient borrows the scene and the server's peek).
+struct Pumped(Vec<Vec<u8>>);
+
+impl tsl_session::owner::Owner for Pumped {
+    fn player_list_change(&mut self, _out: &mut dyn tsl_session::owner::Outbound, _player: tsl_net::ids::PlayerId, _joined: bool, _flags: u32) -> u32 {
+        0
+    }
+    fn handle_message(&mut self, _out: &mut dyn tsl_session::owner::Outbound, _player: tsl_net::ids::PlayerId, frame: &[u8], _flags: u32) -> u32 {
+        self.0.push(frame.to_vec());
+        1
+    }
+}
+
+pub struct PlaySim {
+    pub runner: Runner,
+    /// Routines the simulation doesn't model answer empty values instead of stopping their
+    /// scripts.
+    pub lenient: Lenient,
+    save: Option<PathBuf>,
+    /// The simulation's creatures by their scene instance (the ids differ: the scene numbers
+    /// its objects without the module's and the area's own, so each simulated creature took
+    /// the nearest unclaimed creature of the scene within half a metre).
+    pub(crate) instances: HashMap<u32, usize>,
+    /// The doors likewise, with the open state last shown.
+    doors: HashMap<u32, (usize, u8)>,
+    /// The placeables likewise (play_input.rs's mouse pick names them by instance).
+    placeables: HashMap<u32, usize>,
+    /// The tables a door's opening and closing sounds come from (door_client.rs), when the install has them.
+    door_sounds: Option<tsl_render::door_client::DoorSounds>,
+    /// The client placeables (placeable_client.rs): the open state the simulation keeps shown by their animations.
+    placeable_driver: tsl_render::object_base::PlaceableDriver,
+    /// The server animations last shown: tsl-sim's two fields for (`motion.animation`
+    /// `object.animation`) plus `motion.anim_serial` (`SetDirtyFlag(0)` re-sync on same-ID re-set).
+    pub(crate) shown: HashMap<u32, (u32, u32, u32)>,
+    /// The server animation each creature was last asked to show: it stays the client's until
+    /// the server sets another (the game's client keeps playing the an update sent; a
+    /// PlayAnimation's looping animation lasts the action's duration).
+    pub(crate) requested: HashMap<u32, u32>,
+    /// The items in each creature's hands (right, left) as last seen: a change is a weapon
+    /// switch, which draws it.
+    hands: HashMap<u32, (u32, u32)>,
+    /// IsInjured as last asked, by creature, with the hit points it was asked at.
+    injured: HashMap<u32, (i16, bool)>,
+    /// `--client messages`: the swings' targets whose hit points were read from the server (their client creature never
+    /// had a 'U' 0x400 bit: an enemy's), counted for the exit line.
+    hit_points_read: u64,
+    /// Once a drive step starts a fight (`attack=`): each creature's hit points and combat
+    /// state as last printed, for the fight's log lines (`fight_lines`).
+    pub fight: Option<HashMap<u32, (i32, bool)>>,
+    /// The player's creature (the party's first) and its scene instance (--play's).
+    pub pc: u32,
+    pub pc_instance: Option<usize>,
+    /// `--client messages`: the tag `pc` had when the viewer's control last moved to it (`take_client_control`). The
+    /// object ids repeat per module, so after
+    /// `enter_at` the new module's creature list can answer that id with a different creature: the next 5/2's `was`
+    /// line names the tag the driven creature really had, not the look-up in the module it is no longer part of.
+    /// Keeping `pc`/`pc_tag` across a module change is a viewer choice, not an exe fact: the game's own client clears
+    /// its player creature at unload (`UnloadModule` calls `SetPlayerCreature(0x7f000000)`), so it holds no
+    /// such record between modules.
+    pub(crate) pc_tag: Option<String>,
+    /// `--client messages`: the render client (None: today's path, `match`).
+    pub client: Option<ClientSide>,
+    /// The player's creature's as the server's last update carried it to its client creature
+    /// (the player, its instance, the animation): a change is ClientServerSyncHandler_Animation's.
+    pc_animation: Option<(u32, usize, (u32, u32, u32))>,
+    /// A module change under `match` gave the player the scene's own body (the traveller the viewer carries since
+    /// it started: the new game's character), not the creature the simulation made: `follow_control` draws the
+    /// player from that creature at the next frame (control_follows_party.rs `redraw_player`).
+    pub(crate) player_redraw: bool,
+    /// The appearance & worn body/head signature the scene's body for the driven creature was last drawn from:
+    /// `(creature, appearance_type, slot_body (item_id, body_var, tex_var), slot_head item_id)`.
+    pub(crate) pc_look: Option<(u32, u16, Option<(u32, u8, u8)>, Option<u32>)>,
+    /// The appearance row each other creature of the scene had when last looked at (`follow_control`, `match`).
+    pub(crate) looks_seen: HashMap<u32, u16>,
+    /// Worn body/head/appearance signature for non-PC creatures under `match` mode so equipping armor on
+    /// party members rebuilds their scene model too.
+    body_looks: HashMap<u32, (u16, Option<(u32, u8, u8)>, Option<u32>)>,
+    /// Doors currently in `runner.swinging` whose walkmesh commit deadline has already been synced to their
+    /// scene opening animation length (`sync_door_swing_timings`).
+    door_timed: HashSet<u32>,
+    /// Trap triggers currently mirrored into `scene.trap_model_add` under `Match` mode (R2-50).
+    traps: HashSet<u32>,
+    /// Cache key for `use_client(scene)` so `open_lengths` and creature animation lookups are only
+    /// rebuilt when the area/instances/party leader actually change rather than every frame.
+    use_client_key: Option<(u32, usize, usize, usize, usize, u32, Option<usize>, bool)>,
+    /// Last mirrored stealth visual `(instance, stealthed)` per creature (`perception.stealth_mode != 0`).
+    stealth_shown: HashMap<u32, (usize, bool)>,
+    /// Scene instances currently hidden because a stealthed non-party creature is undetected.
+    stealth_hidden: HashMap<u32, Vec<usize>>,
+}
+
+impl PlaySim {
+    pub fn new(game: &Path, save: Option<&Path>, module: &str, scene: &Scene, pc_instance: Option<usize>) -> Result<PlaySim, String> {
+        PlaySim::new_with_client(game, save, module, scene, pc_instance, messages())
+    }
+
+    /// `new` with the client chosen by the caller (the process's `--client` for `new`; the tests choose it).
+    pub fn new_with_client(game: &Path, save: Option<&Path>, module: &str, scene: &Scene, pc_instance: Option<usize>, client: bool) -> Result<PlaySim, String> {
+        PlaySim::new_seeded(game, save, module, scene, pc_instance, client, play_seed())
+    }
+
+    /// `new_with_client` with the dice seed chosen by the caller (the process's `--seed` for `new_with_client`; the
+    /// tests choose it): None keeps what the load left (0).
+    pub fn new_seeded(game: &Path, save: Option<&Path>, module: &str, scene: &Scene, pc_instance: Option<usize>, client: bool, seed: Option<u32>) -> Result<PlaySim, String> {
+        let server = match save {
+            Some(save) => Server::load_save(game, save)?,
+            None => Server::load_module(game, module)?,
+        };
+        PlaySim::with_server(game, server, save, scene, pc_instance, client, seed)
+    }
+
+    /// A new game's simulation: `module` from its templates with the player character the
+    /// character file `bic` makes.
+    pub fn new_game(game: &Path, module: &str, bic: &[u8], scene: &Scene, pc_instance: Option<usize>) -> Result<PlaySim, String> {
+        let server = Server::new_game(game, module, bic, 0)?;
+        PlaySim::with_server(game, server, None, scene, pc_instance, messages(), play_seed())
+    }
+
+    fn with_server(game: &Path, mut server: Server, save: Option<&Path>, scene: &Scene, pc_instance: Option<usize>, client: bool, seed: Option<u32>) -> Result<PlaySim, String> {
+        // --seed: rand's seed is written once, before the first frame (the load's scripts already draw from it). the engine
+        // seeds the game thread's CRT seed from a clock, GetTickCount, in CClientExoApp::StartServices ( call
+        // srand ); no value is the game's, so none is given unless the player of this run asks for one.
+        if let Some(seed) = seed {
+            server.rand_seed = seed;
+        }
+        let defs = tsl_sim::script::definitions(game)?;
+        let runner = Runner::new(server, defs);
+        let lenient = Lenient::new(&runner.scripts.defs);
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new() };
+        if client {
+            // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
+            // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
+            sim.runner.enable_client_updates();
+            let module = sim.runner.server.module.name.to_ascii_lowercase();
+            sim.client = Some(ClientSide { rc: RenderClient::new(AreaInfo { module: module.clone() }), clock_us: 0, hold: true, frames: 0, bytes: 0 });
+            println!("ui: client: messages: the simulation's client updates draw {module}'s creatures, doors and placeables (the render client); the scene's own load drew none of them");
+        } else {
+            sim.rematch(scene, pc_instance);
+        }
+        // --play: enable encounters BEFORE `run_load` (matching CSWSEncounter's constructor AddObject)
+        // so module OnLoad / OnEnter scripts calling `SetEncounterActive` (e.g. Telos 204tel/209tel,
+        // Onderon 504ond/506ond) and arrival spawns work on initial loads, save loads, and new games.
+        sim.runner.enable_encounters();
+        // Record dialogue GUI arrivals BEFORE `run_load` so `OnEnter` calls to
+        // `SetLockOrientationInDialog` / `SetLockHeadFollowInDialog` (e.g. `107per`'s `a_106per_cut`
+        // locking Atton toward the pilot console) and immediate entry conversations are preserved
+        // on initial loads and save loads, matching module transitions (`server.rs`).
+        sim.runner.server.dialogue.gui_feed = Some(Default::default());
+        tsl_sim::load::run_load(&mut sim.runner, 0, &mut sim.lenient);
+        sim.pc = sim.runner.server.party.creatures.first().copied().unwrap_or(INVALID);
+        sim.pc_look = sim.creature_look_sig(sim.pc).map(|(app, body, head)| (sim.pc, app, body, head));
+        // The followers walk: the client party's follow movement runs each frame
+        // (tsl-sim's `ClientFollow`) and the server's quick walk takes the party's members along it.
+        sim.runner.server.party.client_follow.on = true;
+        // The subareas the player starts in, without events.
+        sim.player_subareas(false);
+        println!("scripts: {} creatures of the scene follow the simulation (the player's creature {:#x})", sim.instances.len(), sim.pc);
+        Ok(sim)
+    }
+
+    /// The save the simulation started from (the HUD reads its explored map).
+    pub fn save_dir(&self) -> Option<&Path> {
+        self.save.as_deref()
+    }
+
+    /// Updates the active save directory after a save succeeds so subsequent module revisits
+    /// and map lookups read from the freshly written save folder.
+    pub fn set_save_dir(&mut self, dir: &Path) {
+        self.save = Some(dir.to_path_buf());
+        self.runner.server.save_dir = Some(dir.to_path_buf());
+    }
+
+    /// The scene's creatures and doors matched to the simulation's objects again (a new
+    /// scene: a transition).
+    pub fn rematch(&mut self, scene: &Scene, pc_instance: Option<usize>) {
+        self.pc_instance = pc_instance;
+        self.instances.clear();
+        self.looks_seen.clear();
+        self.body_looks.clear();
+        self.doors.clear();
+        self.placeables.clear();
+        // The client placeables are per area: a new scene's objects start unseen (no transition shown).
+        self.placeable_driver.clear();
+        self.shown.clear();
+        self.requested.clear();
+        self.door_timed.clear();
+        self.traps.clear();
+        self.stealth_shown.clear();
+        self.stealth_hidden.clear();
+        let mut free: Vec<(usize, Vec3)> = scene
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(i, inst)| inst.attach.is_none() && inst.placed.kind == ObjectKind::Creature && Some(*i) != pc_instance)
+            .map(|(i, inst)| (i, Vec3::from(inst.placed.position)))
+            .collect();
+        let mut free_doors: Vec<(usize, Vec3)> = scene
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, inst)| inst.attach.is_none() && inst.placed.kind == ObjectKind::Door)
+            .map(|(i, inst)| (i, Vec3::from(inst.placed.position)))
+            .collect();
+        let mut free_placeables: Vec<(usize, Vec3)> = scene
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, inst)| inst.attach.is_none() && inst.placed.kind == ObjectKind::Placeable)
+            .map(|(i, inst)| (i, Vec3::from(inst.placed.position)))
+            .collect();
+        let Some(area) = self.runner.server.area.as_ref() else { return };
+        let members: Vec<u32> = self.runner.server.party.creatures.iter().skip(1).copied().collect();
+        // A party member's scene copy is the one made from it (its template is the member's tag): a formation mirrored by the
+        // followers' walk stands each member where the scene put another member's copy, and the nearest copy would draw it in
+        // the other's body. The other creatures (and a member whose own copy is not free) take the nearest.
+        let own = |i: usize, tag: &[u8]| scene.instances[i].placed.template.as_bytes().eq_ignore_ascii_case(tag);
+        let candidates = |free: &[(usize, Vec3)], id: u32, tag: &[u8]| -> Vec<(usize, usize, Vec3)> {
+            let mine = members.contains(&id) && free.iter().any(|&(i, _)| own(i, tag));
+            free.iter().enumerate().filter(|&(_, &(i, _))| !mine || own(i, tag)).map(|(k, &(i, p))| (k, i, p)).collect()
+        };
+        for &id in &area.list {
+            match area.get(id) {
+                Some(Thing::Creature(c)) => {
+                    let at = Vec3::from(c.data.object.position());
+                    let nearest = candidates(&free, id.0, &c.data.object.tag).into_iter().min_by(|a, b| a.2.distance(at).total_cmp(&b.2.distance(at)));
+                    if let Some((k, i, p)) = nearest
+                        && p.distance(at) < 0.5
+                    {
+                        self.instances.insert(id.0, i);
+                        free.remove(k);
+                    }
+                }
+                Some(Thing::Door(d)) => {
+                    let at = Vec3::from(d.object.position());
+                    let k = free_doors
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, &(_, p))| p.distance(at) < 0.01)
+                        .min_by(|&(_, &(ia, pa)), &(_, &(ib, pb))| {
+                            let ma = scene.instances[ia].placed.object == Some(id);
+                            let mb = scene.instances[ib].placed.object == Some(id);
+                            mb.cmp(&ma).then_with(|| pa.distance(at).total_cmp(&pb.distance(at)))
+                        })
+                        .map(|(k, _)| k);
+                    if let Some(k) = k {
+                        self.doors.insert(id.0, (free_doors.remove(k).0, d.current_open_state));
+                    }
+                }
+                Some(Thing::Placeable(p)) => {
+                    let at = Vec3::from(p.object.position());
+                    let model = tsl_world::rules::Rules::string(&self.runner.server.rules, tsl_world::rules::Table::Placeables, p.appearance as i32, "ModelName")
+                        .filter(|(_, found)| *found)
+                        .map(|(b, _)| String::from_utf8_lossy(&b).trim().to_ascii_lowercase());
+                    let k = free_placeables
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, &(_, q))| q.distance(at) < 0.01)
+                        .min_by(|&(_, &(ia, pa)), &(_, &(ib, pb))| {
+                            let oa = scene.instances[ia].placed.object == Some(id);
+                            let ob = scene.instances[ib].placed.object == Some(id);
+                            let ma = model.as_deref().is_some_and(|m| scene.instances[ia].model.name.eq_ignore_ascii_case(m));
+                            let mb = model.as_deref().is_some_and(|m| scene.instances[ib].model.name.eq_ignore_ascii_case(m));
+                            ob.cmp(&oa)
+                                .then_with(|| mb.cmp(&ma))
+                                .then_with(|| pa.distance(at).total_cmp(&pb.distance(at)))
+                        })
+                        .map(|(k, _)| k);
+                    if let Some(k) = k {
+                        self.placeables.insert(id.0, free_placeables.remove(k).0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A party member the simulation placed where the scene put none: travel_to places the arriving party by the formation the
+        // simulation handed over (`Play::party_formation`, as PositionParty places it), so this is a party the viewer placed by
+        // another formation (a load, a module the simulation entered without the viewer's arrival). The scene's copy of the member
+        // is the one made from it (its template is the member's tag), wherever it stands: the mirror moves it where the
+        // simulation has the member from the next frame. A member with no such copy is said, not guessed from a creature near.
+        for &id in &members {
+            if self.instances.contains_key(&id) {
+                continue;
+            }
+            let Some(c) = area.creature(ObjectId(id)) else { continue };
+            let at = Vec3::from(c.data.object.position());
+            let tag = String::from_utf8_lossy(&c.data.object.tag).into_owned();
+            match free.iter().position(|&(i, _)| own(i, &c.data.object.tag)) {
+                Some(k) => {
+                    let (i, p) = free.remove(k);
+                    println!("ui: party member {id:#x} ({tag}) stands {:.2} m from where the scene put its copy (the party's formation differs): scene instance {i}, the copy made from it, is its", p.distance(at));
+                    self.instances.insert(id, i);
+                }
+                None => println!("ui: party member {id:#x} ({tag}) has no copy in the scene made from it, and none stands within half a metre of where the simulation put it: nothing shows it"),
+            }
+        }
+    }
+
+    /// The simulation moved to `module` (a transition went): its state from the save if it
+    /// holds one, else its templates, the party along (`Server::enter_module`; a game never
+    /// saved carries it in memory, `Server::enter_module_without_save`), the load's events run,
+    /// the new scene matched.
+    ///
+    /// `tag` is the start waypoint's (empty: the module's entry point): the party stands where
+    /// MovePlayerToArea and PositionParty put it, which is where the viewer's own arrival
+    /// (main.rs `travel_to`) has put the scene's.
+    pub fn enter_at(&mut self, module: &str, tag: &[u8], scene: &Scene, pc_instance: Option<usize>) -> Result<(), String> {
+        let start = (!tag.is_empty()).then_some(tag);
+        // The render client: the scene its instances were in is gone (the viewer loaded `module`'s before the
+        // simulation leaves its own), so its objects let go of them before the unload's 3/8 deletes the objects.
+        self.client_leaves_scene();
+        match self.save.clone() {
+            // A loaded game: the module's state from the save when the game kept none since, the party carried as above.
+            // If reading the save directory fails (e.g. moved/deleted/locked mid-session), fall back to live in-memory
+            // state (`enter_module_without_save`) instead of stranding the simulation in the old module.
+            Some(save) => match self.runner.server.enter_module_at_logged(&save, module, start) {
+                Ok(lines) => {
+                    for line in lines {
+                        println!("scripts: {line}");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("scripts: enter_module_at_logged({module}) from {} failed ({e}); falling back to live in-memory module state", save.display());
+                    for line in self.runner.server.enter_module_without_save(module, start)? {
+                        println!("scripts: {line}");
+                    }
+                }
+            },
+            // A game never saved (a new game, a module from its templates): the party comes along as
+            // the game's module change carries it, TEMP:pifo and GAMEINPROGRESS (tsl-sim's
+            // `enter_module_without_save`).
+            None => {
+                for line in self.runner.server.enter_module_without_save(module, start)? {
+                    println!("scripts: {line}");
+                }
+            }
+        }
+        self.runner.scripts.clear();
+        self.runner.transitions.clear();
+        // The mirror's memories by creature id are the module's: ids repeat in every module (UnloadModule renews the
+        // object array) and the party's items are made again with new ids, so the hands seen in the module left behind
+        // read as a weapon switch where nothing was
+        // equipped, and an IsInjured answer could be another creature's. Both paths.
+        if !self.hands.is_empty() || !self.injured.is_empty() {
+            println!("ui: module change: the mirror forgets {} creatures' hands and {} IsInjured answers of the module left behind", self.hands.len(), self.injured.len());
+        }
+        self.hands.clear();
+        self.injured.clear();
+        self.door_timed.clear();
+        if self.client.is_none() {
+            self.pc = self.runner.server.party.creatures.first().copied().unwrap_or(INVALID);
+        }
+        // MovePlayerToArea's where the player arrives (the subareas it stands in entered, with their events)
+        // is LoadCharacterStart's, after the module's own load events: `run_load` below makes it (tsl-sim's
+        // `load::player_joins` -> `party_jumps_in`) once the player has joined, so a trigger the player arrives in runs
+        // its OnEnter with GetFirstPC answering the new player (load.rs: the recordings' tr_talia_intro run 5377).
+        // Entering the subareas here, before the join, queued that OnEnter with GetFirstPC still naming the creature that
+        // left, and two scenes broke on it: 101PER's wake-up, where k_awaken (the trigger
+        // "Awaken") has inv_talker start 101Awake with the prologue's player and the screen stayed black, and 104PER's
+        // a_setsion, which starts harbcs on the return from 154HAR with the player who left 154HAR (the kept module makes
+        // its new player with the next id, 0x7ffffffe) and the start failed (AIActionDialogObject answered 3).
+        if self.client.is_some() {
+            // No pairing by position: the next updates' 'A' records bring the module's objects; the maps follow the
+            // RenderClient's table, the driven creature its 5/2.
+            self.pc_instance = pc_instance;
+            self.instances.clear();
+            self.doors.clear();
+            self.placeables.clear();
+            self.placeable_driver.clear();
+            self.shown.clear();
+            self.requested.clear();
+            self.stealth_shown.clear();
+            self.stealth_hidden.clear();
+        } else {
+            self.rematch(scene, pc_instance);
+            // The scene's player body is the traveller's (main.rs `travel_to`), made at the start of the session: the game's
+            // client dresses the player from the appearance record the server sends at every area load (
+            // client_appearance.rs), so the next frame draws it from the simulation's creature.
+            self.player_redraw = true;
+        }
+        // Re-register the new module's encounters into `server.ai` BEFORE `run_load` so area OnEnter
+        // scripts calling `SetEncounterActive` (e.g. Telos 204tel/209tel, Onderon 504ond/506ond) and
+        // active encounters (Harbinger, Dxun, Nar Shaddaa) all receive `encounter_ai_update` ticks.
+        if self.runner.encounters {
+            self.runner.enable_encounters();
+        }
+        tsl_sim::load::run_load(&mut self.runner, 0, &mut self.lenient);
+        if self.client.is_none() {
+            self.pc = self.runner.server.party.creatures.first().copied().unwrap_or(INVALID);
+        }
+        if let Some(side) = self.client.as_mut() {
+            // The party line is the load hold's, from the RenderClient's table, once the client has the area.
+            side.hold = true;
+            return Ok(());
+        }
+        // The members the simulation placed stand where the scene's do (within half a metre).
+        let members = &self.runner.server.party.creatures[1.min(self.runner.server.party.creatures.len())..];
+        let matched = members.iter().filter(|id| self.instances.contains_key(id)).count();
+        println!("ui: party members matched to the scene in {module}: {matched} of {}", members.len());
+        Ok(())
+    }
+
+    // --- the render client (`--client messages`) ------------------------------------------------------------------
+
+    /// The frames waiting in the client's ring (`Link::pump_client`: CNetLayer::ProcessReceivedFrames(1)).
+    fn pump_ring(&mut self) -> Vec<Vec<u8>> {
+        let Some(state) = self.runner.client_state_mut() else { return Vec::new() };
+        let mut got = Pumped(Vec::new());
+        state.link.pump_client(&mut got);
+        got.0
+    }
+
+    pub fn client_frame(&mut self, scene: &mut Scene, mut play: Option<&mut Play>, dt: f32, paused: bool) -> u64 {
+        if self.client.is_none() {
+            return 0;
+        }
+        let frames = self.pump_ring();
+        let mut controls: Vec<Control> = Vec::new();
+        let mut made = 0;
+        {
+            let PlaySim { runner, client, .. } = self;
+            let side = client.as_mut().expect("checked");
+            // The client's pause flags as the 'P' handler asks them.
+            side.rc.paused = paused;
+            // The client's CSWParty (GetSWParty: the creature 'U' handler's IsPartyMember and member count), as the
+            // server's party table has it.
+            side.rc.updates.party = runner.server.party.creatures.clone();
+            let peek = RunnerPeek::new(runner);
+            for f in &frames {
+                side.frames += 1;
+                side.bytes += f.len() as u64;
+                let mut control = |c: &Control| controls.push(*c);
+                let mut io = ClientIo { scene: &mut *scene, peek: &peek, control: &mut control };
+                let verdicts = side.rc.apply_frame(f, &mut io);
+                made += verdicts.iter().filter(|(k, v)| *k == b'A' && v.is_ok()).count() as u64;
+                if f.len() >= 3 && f[1] == 3 && f[2] == 8 {
+                    // CClientExoAppInternal::UnloadModule deleted the client's module: until wave 4 makes it by message
+                    // (3/1, 4/1) the viewer's area is the next one's.
+                    side.rc.set_area(AreaInfo { module: runner.server.module.name.to_ascii_lowercase() });
+                }
+            }
+        }
+        for line in self.client_lines() {
+            println!("{line}");
+        }
+        for c in &controls {
+            for line in self.take_client_control(c, scene, play.as_deref_mut()) {
+                println!("{line}");
+            }
+        }
+        if !paused {
+            let PlaySim { runner, client, .. } = self;
+            let side = client.as_mut().expect("checked");
+            let frame_us = (f64::from(dt) * 1e6).round() as u64;
+            side.clock_us += frame_us;
+            let peek = RunnerPeek::new(runner);
+            let mut control = |_: &Control| {};
+            let mut io = ClientIo { scene: &mut *scene, peek: &peek, control: &mut control };
+            side.rc.frame(side.clock_us / 1000, frame_us, &mut io);
+        } else if dt > 0.0 || self.runner.server.party.controlled_creature() != self.pc {
+            // The game is paused: the game's server MainLoop still runs after the client's pump, its world
+            // timer stopped and its client updates timed on the high-resolution timer (tsl-sim's `frame_paused`), so a
+            // leader changed during the pause is handed over (5/2) and a module's first updates go on. The viewer's own
+            // running frame (`frame`, the mirror) waits for the unpause, as before.
+            let control_changed = self.runner.server.party.controlled_creature() != self.pc;
+            let step_us = ((f64::from(dt) * 1e6).round() as u64).max(u64::from(control_changed));
+            let PlaySim { runner, lenient, .. } = self;
+            runner.frame_paused(step_us, lenient);
+            // If the player just switched party leaders while paused, immediately pump the newly-emitted
+            // 5/2 ObjControl record on this same frame so camera, sim.pc, HUD actions, and queue switch cleanly.
+            if control_changed {
+                let extra = self.pump_ring();
+                let mut extra_controls = Vec::new();
+                if !extra.is_empty() {
+                    let PlaySim { runner, client, .. } = self;
+                    if let Some(side) = client.as_mut() {
+                        let peek = RunnerPeek::new(runner);
+                        for f in &extra {
+                            side.frames += 1;
+                            side.bytes += f.len() as u64;
+                            let mut control = |c: &Control| extra_controls.push(*c);
+                            let mut io = ClientIo { scene: &mut *scene, peek: &peek, control: &mut control };
+                            let _ = side.rc.apply_frame(f, &mut io);
+                        }
+                    }
+                }
+                for c in &extra_controls {
+                    for line in self.take_client_control(c, scene, play.as_deref_mut()) {
+                        println!("{line}");
+                    }
+                }
+            }
+        }
+        // The bodies the client built again (a 'P' record's rebuild, client_appearance.rs): the driven creature and the
+        // camera follow the new body.
+        let rebuilt = self.client.as_mut().map(|s| s.rc.take_rebuilt()).unwrap_or_default();
+        let had_rebuilt = !rebuilt.is_empty();
+        for r in rebuilt {
+            for line in self.client_rebuilt(&r, scene, play.as_deref_mut()) {
+                println!("{line}");
+            }
+        }
+        if paused && (made > 0 || had_rebuilt) {
+            // Pose newly-created or rebuilt bodies even while paused so they never stall in bind/T-pose.
+            let t = scene.time;
+            scene.update(t);
+        }
+        self.sync_from_client(scene);
+        self.sync_trap_animations(scene);
+        for line in self.client_lines() {
+            println!("{line}");
+        }
+        if let Some(side) = self.client.as_mut() {
+            for line in side.rc.tally_due(side.clock_us / 1000) {
+                println!("{line}");
+            }
+        }
+        made
+    }
+
+    /// A body the client built again (client_appearance.rs `Rebuilt`): a creature --play drives moves to its new instance
+    /// (its walker and camera kept: the same creature), the mirror's map follows it at `sync_from_client`. A first body
+    /// of the creature the player controls (its 'P' rebuild came after the 5/2: ReAttachCamera's SetCameraFollow, the
+    /// game's ) is taken over as a 5/2's.
+    fn client_rebuilt(&mut self, r: &tsl_render::client_appearance::Rebuilt, scene: &mut Scene, play: Option<&mut Play>) -> Vec<String> {
+        let mut lines = Vec::new();
+        match r.old {
+            Some(old) => {
+                if self.pc_instance == Some(old) {
+                    self.pc_instance = Some(r.new);
+                }
+                if let Some(p) = play
+                    && p.instance == Some(old)
+                {
+                    p.instance = Some(r.new);
+                    if p.motion.moved.remove(&old) {
+                        p.motion.moved.insert(r.new);
+                    }
+                    if let Some(at) = p.motion.sim_at.remove(&old) {
+                        p.motion.sim_at.insert(r.new, at);
+                    }
+                    scene.set_transform(r.new, p.player.pos, p.player.facing - std::f32::consts::FRAC_PI_2);
+                    if scene.shadow_focus == Some(old) || scene.shadow_focus.is_none() {
+                        scene.shadow_focus = Some(r.new);
+                    }
+                    lines.push(format!("ui: control: --play drives {:#x}'s new body, instance {} (was {old}: the client rebuilt it)", r.id, r.new));
+                }
+            }
+            None => {
+                let controlled = self.client.as_ref().and_then(|s| s.rc.player_creature()) == Some(r.id);
+                let driven = play.as_ref().is_some_and(|p| p.instance == Some(r.new));
+                if controlled && !driven {
+                    let c = Control { id: r.id, instance: Some(r.new), camera_follow: true, applied: true };
+                    lines.push(format!("ui: control: the player's creature {:#x} has its first body (instance {}): the camera follows it (ReAttachCamera)", r.id, r.new));
+                    lines.extend(self.take_client_control(&c, scene, play));
+                }
+            }
+        }
+        lines
+    }
+
+    /// The RenderClient's lines and the server's client-update lines (tsl-sim's `client_update::take_log`: its 'A'
+    /// and 'D' decisions, the frame check's `client: frame check:` line every 10 s) since the last call.
+    fn client_lines(&mut self) -> Vec<String> {
+        let mut lines = tsl_sim::client_update::take_log(&mut self.runner);
+        if let Some(side) = self.client.as_mut() {
+            lines.extend(side.rc.take_log());
+        }
+        lines
+    }
+
+    /// The maps the mirror, the lookups (`instance_of`, `instance_of_object`, `object_of_instance`, `followed_ids`)
+    /// and the census read, made the RenderClient's table: every client object with an instance, the creature the
+    /// viewer drives apart (--play moves it). A door seen with a new instance starts from the server's open state
+    /// (as `rematch` starts one); a creature with a new instance starts its animation requests again.
+    fn sync_from_client(&mut self, scene: &Scene) {
+        let Some(side) = self.client.as_ref() else { return };
+        let area = self.runner.server.area.as_ref();
+        let mut instances = HashMap::new();
+        let mut doors = HashMap::new();
+        let mut placeables = HashMap::new();
+        for o in side.rc.objects() {
+            let Some(i) = o.instance else { continue };
+            if scene.instances.get(i).is_none() {
+                continue;
+            }
+            match o.kind {
+                Kind::Creature if o.id != self.pc && o.block.fade_desired != 0 => {
+                    instances.insert(o.id, i);
+                }
+                Kind::Creature => {}
+                Kind::Door => {
+                    let state = match self.doors.get(&o.id) {
+                        Some(&(was, state)) if was == i => state,
+                        _ => match area.and_then(|a| a.get(ObjectId(o.id))) {
+                            Some(Thing::Door(d)) => d.current_open_state,
+                            _ => 0,
+                        },
+                    };
+                    doors.insert(o.id, (i, state));
+                }
+                Kind::Placeable => {
+                    placeables.insert(o.id, i);
+                }
+                // The scene draws no trigger, and an item the game's makes has no model to draw (client_item.rs).
+                Kind::Item | Kind::Trigger => {}
+            }
+        }
+        for (id, i) in &instances {
+            if self.instances.get(id) != Some(i) {
+                self.shown.remove(id);
+                self.requested.remove(id);
+                self.hands.remove(id);
+            }
+        }
+        // The driven creature's instance is the client's (a 3/8 or its 'D' takes it away).
+        if self.pc_instance.is_some() && side.rc.instance_of(self.pc) != self.pc_instance {
+            self.pc_instance = None;
+        }
+        // The conversations' client readiness ( of the speaker, listener and PC speaker
+        // status 10 until the client has it) is this client's own object table; a creature is only ready once its 'P'
+        // record has built a scene instance so cutscene animations (e.g. Kreia standing up) aren't played into empty air.
+        self.runner.server.dialogue.client_objects = Some(
+            side.rc
+                .objects()
+                .filter(|o| o.kind != Kind::Creature || o.instance.is_some())
+                .map(|o| o.id)
+                .collect(),
+        );
+        self.instances = instances;
+        self.doors = doors;
+        self.placeables = placeables;
+    }
+
+    /// The scene the client's objects were drawn in is gone (a module change: the viewer loaded the next module's
+    /// before the simulation leaves its own): the frames still in the ring were written for the module left behind
+    /// and are not applied (their scene is gone, and the unload's 3/8 that follows deletes every object they could
+    /// reach), and the objects let go of their instances.
+    fn client_leaves_scene(&mut self) {
+        if self.client.is_none() {
+            return;
+        }
+        let left = self.pump_ring();
+        let Some(side) = self.client.as_mut() else { return };
+        let bytes: usize = left.iter().map(Vec::len).sum();
+        let kinds: Vec<String> = left.iter().filter(|f| f.len() >= 3).map(|f| format!("{}/{}", f[1], f[2])).collect();
+        let mut detached = 0;
+        for o in side.rc.objects.values_mut() {
+            if o.instance.take().is_some() {
+                detached += 1;
+            }
+            o.hid.clear();
+        }
+        println!(
+            "ui: client: the module left behind: {} frames ({bytes} bytes) still in the ring not applied ({}), {detached} objects let go of their instances (their scene is gone; the unload's 3/8 deletes them)",
+            left.len(),
+            if kinds.is_empty() { "none".to_string() } else { kinds.join(" ") }
+        );
+    }
+
+    /// A load waits for its hold (a load, a module change) under `--client messages`.
+    pub fn hold_due(&self) -> bool {
+        self.client.as_ref().is_some_and(|s| s.hold)
+    }
+
+    /// The load hold: the
+    /// simulation's frames of 1/30 s, each followed by the client's pump (UpdateScreen order:
+    /// CServerExoApp::MainLoop, then the client's layer), until a 'W' of stage 0xe has been applied (the first full
+    /// update: a 5/1 that got through every stage) and the controlled creature's visible list has had its first full
+    /// update (its perception's `last_update`), or `HOLD_FRAMES` (5 s of game time). Then the party line
+    /// tools/slice.sh and tools/playthrough.py read, from the RenderClient's table. Nothing is drawn while it runs.
+    pub fn load_hold(&mut self, scene: &mut Scene, mut play: Option<&mut Play>) {
+        if !self.hold_due() {
+            return;
+        }
+        if let Some(side) = self.client.as_mut() {
+            side.hold = false;
+        }
+        let module = self.runner.server.module.name.to_ascii_lowercase();
+        // The gap log's look at the simulation (made and destroyed objects, a change of the controlled creature) goes on
+        // through the hold, from where the load left the simulation: a script that switches the character at the
+        // module's start (001EBO's a_bet3m4) does it inside the hold.
+        crate::gap_log::frame(self);
+        // The frames the load's own run wrote, first.
+        let pumped_before = self.client.as_ref().map_or(0, |s| s.frames);
+        // The hold's time on the wall clock (the log's: in a window nothing is drawn while it runs).
+        let started = std::time::Instant::now();
+        let mut records = self.client_frame(scene, play.as_deref_mut(), 0.0, true);
+        let mut frames = 0u32;
+        let done = |sim: &PlaySim| -> (bool, bool) {
+            let trailer = sim.client.as_ref().is_some_and(|s| s.rc.last_trailer.is_some_and(|(stage, _)| stage == LAST_STAGE));
+            let viewer = sim.runner.server.party.controlled_creature();
+            let perceived = sim.runner.server.state(viewer).is_some_and(|s| s.perception.last_update != (0, 0));
+            (trailer, perceived)
+        };
+        let mut state = done(self);
+        while !(state.0 && state.1) && frames < HOLD_FRAMES {
+            self.frame(HOLD_DT, scene);
+            records += self.client_frame(scene, play.as_deref_mut(), HOLD_DT, false);
+            crate::gap_log::frame(self);
+            frames += 1;
+            state = done(self);
+        }
+        // The load is over: a 'P' record
+        // queues its creature's rebuild instead of rebuilding at once.
+        if let Some(side) = self.client.as_mut() {
+            side.rc.area_not_ready = false;
+        }
+        // The instances the hold made posed where they stand (Scene::update at the scene's own time, none passing): the
+        // viewer's frames pose the scene only while the game runs, and a game paused at once after the load (105PER's
+        // enemy sighted) would draw them in their bind pose, where the scene's own load had posed its objects.
+        let t = scene.time;
+        scene.update(t);
+        let ms = (f64::from(frames) * f64::from(HOLD_DT) * 1000.0).round() as u64;
+        let real_ms = started.elapsed().as_millis();
+        let viewer = self.runner.server.party.controlled_creature();
+        let tag = tsl_sim::dialogue::tag_of(&self.runner, viewer).map(|t| String::from_utf8_lossy(&t).into_owned()).unwrap_or_default();
+        let (pumped, held, drawn) = self.client.as_ref().map_or((0, 0, 0), |s| (s.frames - pumped_before, s.rc.objects.len(), s.rc.objects().filter(|o| o.drawn()).count()));
+        match state {
+            (true, true) => println!("ui: client: load held {ms} ms ({frames} frames, {records} A records; {real_ms} ms of real time) until stage 0xe, the visible list of {viewer:#x} \"{tag}\" brought up to date; {pumped} frames from the server, the client holds {held} objects ({drawn} drawn)"),
+            (trailer, perceived) => {
+                let mut why = Vec::new();
+                if !trailer {
+                    let last = self.client.as_ref().and_then(|s| s.rc.last_trailer);
+                    why.push(format!("no 'W' of stage 0xe applied (the last: {last:?})"));
+                }
+                if !perceived {
+                    why.push(format!("the visible list of {viewer:#x} \"{tag}\" never brought up to date"));
+                }
+                println!("ui: client: load held {ms} ms ({frames} frames, {records} A records; {real_ms} ms of real time) stopped at the cap of {} ms: {}; {pumped} frames from the server, the client holds {held} objects ({drawn} drawn)", HOLD_MS, why.join("; "));
+            }
+        }
+        // The members the client draws: the party's other creatures with an instance of the RenderClient's.
+        let Some(side) = self.client.as_ref() else { return };
+        let members = &self.runner.server.party.creatures[1.min(self.runner.server.party.creatures.len())..];
+        let matched = members.iter().filter(|&&id| side.rc.objects.get(&id).is_some_and(|o| o.drawn())).count();
+        println!("ui: party members matched to the scene in {module}: {matched} of {} (the render client's instances)", members.len());
+    }
+
+    /// The object is leaving the client: its 'D' asked for its fade-out (CSWCObject, the desired fade state
+    /// 0), so the scene draws it only until the fade ends. Never under `match`.
+    pub fn client_leaving(&self, id: u32) -> bool {
+        self.client.as_ref().and_then(|s| s.rc.objects.get(&id)).is_some_and(|o| o.block.fade_desired == 0)
+    }
+
+    /// The object is a corpse the client's area keeps in its ring of four: the
+    /// game's client draws it after the server destroyed it, until the ring retires it. Never under `match`.
+    pub fn client_corpse(&self, id: u32) -> bool {
+        self.client.as_ref().is_some_and(|s| s.rc.corpse_kept(id))
+    }
+
+    /// The world time in milliseconds the client update reads (`client_update::timer_now`), for the log's waits.
+    pub fn world_ms(&self) -> u64 {
+        tsl_sim::client_update::timer_now(&self.runner.server) / 1000
+    }
+
+    /// What a container's opening asks of the client, answered
+    /// for the frame: each placeable the scene draws is a client placeable, its GetAnimationLength(0x138) the length of
+    /// its model's animation the placeable anim base names 0x138 (GetAnimationName : animations.2da's row 0x138
+    /// "close2open"), times 1000, 0 when the model has none; and with sound on
+    /// Play3DOneShotSound plays the sample and answers its length.
+    pub(crate) fn use_client(&mut self, scene: &Scene) {
+        let area_id = self.runner.server.area_id();
+        let area_objects = self.runner.server.area.as_ref().map_or(0, |a| a.objects.len());
+        let sound_on = crate::ui_audio::active() || tsl_render::sound_calls::enabled();
+        let key = (area_id, area_objects, self.placeables.len(), self.instances.len(), scene.instances.len(), self.pc, self.pc_instance, sound_on);
+        if self.use_client_key == Some(key) {
+            return;
+        }
+        self.use_client_key = Some(key);
+        use tsl_render::animbase_objects::{placeable_animation_name, placeable_server_to_client};
+        let open = tsl_actions::use_object::OPEN_ANIMATION_CLIENT as u16;
+        let row = placeable_server_to_client(open);
+        let name = placeable_animation_name(scene.animations.as_ref().and_then(|t| t.get(row as usize, "name")).unwrap_or(""), open);
+        // Populate open_lengths for EVERY Thing::Placeable in the area (not only those in
+        // self.placeables) so dynamically spawned body bags / corpses / broken droids without a
+        // close2open animation still receive 0.0 and play their placeableobjsnds.2da Opened sound
+        // instead of taking the silent None => HALF_SECOND fallback (R2-38).
+        let mut lengths: HashMap<u32, f64> = HashMap::new();
+        let mut creature_anims: HashMap<u32, (tsl_render::client_anim::AnimSet, Vec<std::rc::Rc<tsl_formats::mdl::Model>>)> = HashMap::new();
+        if let Some(area) = self.runner.server.area.as_ref() {
+            for (&oid, thing) in &area.objects {
+                match thing {
+                    Thing::Placeable(_) => {
+                        let length = self
+                            .placeables
+                            .get(&oid.0)
+                            .and_then(|&i| scene.instances.get(i))
+                            .and_then(|inst| tsl_render::anim::find_animation(&inst.chain, &name))
+                            .map_or(0.0, |a| if a.length <= 0.0 { 0.0 } else { f64::from(a.length) * 1000.0 });
+                        lengths.insert(oid.0, length);
+                    }
+                    Thing::Creature(_) => {
+                        if let Some(inst_i) = self.instance_of(oid.0)
+                            && let Some(inst) = scene.instances.get(inst_i)
+                            && let Some(client) = inst.client.as_ref()
+                        {
+                            creature_anims.insert(oid.0, (client.anim.set, inst.chain.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let anim_info: Option<tsl_sim::use_client::AnimInfo> = scene.animations.clone().map(|two_da| {
+            let anim_table = scene.anim_table.clone();
+            std::rc::Rc::new(move |creature_id: u32, animation: u16| -> Option<(f32, i32)> {
+                let (set, chain) = creature_anims.get(&creature_id)?;
+                let anim_name = tsl_render::client_anim::animation_name(&two_da, animation, set)?;
+                let length_ms = tsl_render::anim::find_animation(chain, &anim_name)
+                    .map_or(0.0, |a| if a.length <= 0.0 { 0.0 } else { a.length * 1000.0 });
+                let fire_and_forget = i32::from(anim_table.fire_and_forget(animation, set));
+                Some((length_ms, fire_and_forget))
+            }) as tsl_sim::use_client::AnimInfo
+        });
+        let play_sound: Option<tsl_sim::use_client::PlaySound> = sound_on.then(|| {
+            std::rc::Rc::new(|sound: &[u8], at: [f32; 3]| {
+                let resref = String::from_utf8_lossy(sound).into_owned();
+                let ms = crate::ui_audio::with(|a| a.one_shot_3d(&resref, at, 0x16)).unwrap_or(0);
+                if ms == 0 && tsl_render::sound_calls::enabled() && !resref.is_empty() {
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Bolt { sound: resref, at, group: 0x16 });
+                }
+                ms
+            }) as tsl_sim::use_client::PlaySound
+        });
+        let play_sound_2d: Option<tsl_sim::use_client::PlaySound2d> = sound_on.then(|| {
+            std::rc::Rc::new(|sound: &[u8]| {
+                let resref = String::from_utf8_lossy(sound).into_owned();
+                if !resref.is_empty() {
+                    let ms = crate::ui_audio::with(|a| a.one_shot_2d(&resref, 0x16)).unwrap_or(0);
+                    if ms == 0 && tsl_render::sound_calls::enabled() {
+                        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d { sound: resref, group: 0x16, volume: 0 });
+                    }
+                }
+            }) as tsl_sim::use_client::PlaySound2d
+        });
+        let voice_chat: Option<tsl_sim::use_client::VoiceChat> = sound_on.then(|| {
+            std::rc::Rc::new(|object: u32, chat: u8| {
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::SoundSet { object, entry: u16::from(chat), server: None });
+            }) as tsl_sim::use_client::VoiceChat
+        });
+        self.runner.server.use_client = tsl_sim::use_client::UseClient { open_lengths: Some(lengths), play_sound, play_sound_2d, voice_chat, anim_info };
+    }
+
+    /// door_client.rs's sound tables from the install the simulation reads.
+    fn load_door_sounds(&self) -> Option<tsl_render::door_client::DoorSounds> {
+        let table = |name: &str| {
+            let bytes = self.runner.server.resman.read(name, tsl_formats::ResType(2017)).ok().flatten()?;
+            tsl_formats::twoda::TwoDA::parse(&bytes).ok()
+        };
+        Some(tsl_render::door_client::DoorSounds { doortypes: table("doortypes")?, genericdoors: table("genericdoors")?, sounds: table("placeableobjsnds")? })
+    }
+
+    /// One frame of the simulation, the scene following it.
+    pub fn frame(&mut self, dt: f32, scene: &mut Scene) {
+        self.use_client(scene);
+        self.runner.frame((dt as f64 * 1e6) as u64, &mut self.lenient);
+        self.sync_door_swing_timings(scene);
+        // The module change's decisions (a script's StartNewModule, a transition, MainLoop's
+        // StartNewModule: tsl-sim's module_change.rs), one line each.
+        for line in tsl_sim::module_change::take_log(&mut self.runner) {
+            println!("scripts: {line}");
+        }
+        // The visual effects the server sent (tsl-sim's vfx.rs), on the scene (src/vfx.rs).
+        let requests = self.runner.server.vfx.take();
+        if !requests.is_empty() {
+            let area = self.runner.server.area.as_ref();
+            let appearance_of = |id: u32| area.and_then(|a| a.creature(ObjectId(id))).map(|c| c.data.stats.appearance_type as u32);
+            let instance_of = |id: u32| self.instance_of_object(id);
+            for r in &requests {
+                scene.apply_sim_vfx(r, &instance_of, &appearance_of);
+            }
+        }
+        if self.door_sounds.is_none() && tsl_render::sound_calls::enabled() {
+            self.door_sounds = self.load_door_sounds();
+        }
+        self.mirror_doors_placeables(scene, dt);
+        self.sync_trap_animations(scene);
+        self.mirror_creatures(scene, dt);
+    }
+
+    /// Syncs every trap trigger's server animation (`0x27a0` `TRAP_SEEN` -> `"detect"` bubble
+    /// `0x279f` `TRAP_HIDDEN` -> `"default"`) onto its scene trap model in both `--client messages`
+    /// and `--client match` modes.
+    fn sync_trap_animations(&self, scene: &mut Scene) {
+        let Some(area) = self.runner.server.area.as_ref() else { return };
+        for (&oid, thing) in &area.objects {
+            let Thing::Trigger(tr) = thing else { continue };
+            if tr.is_trap == 0 {
+                continue;
+            }
+            scene.trap_model_sync_animation(oid.0, tr.object.animation as u16);
+        }
+    }
+
+    /// Aligns newly-swinging doors' walkmesh commit deadlines (`runner.swinging`) with their actual
+    /// scene opening animation duration so the player cannot walk through a door before its opening
+    /// animation finishes (both `--client messages` and `--client match`).
+    fn sync_door_swing_timings(&mut self, scene: &Scene) {
+        self.door_timed.retain(|id| self.runner.swinging.iter().any(|(d, _)| d == id));
+        let Some(area) = self.runner.server.area.as_ref() else { return };
+        let clock = self.runner.server.clock;
+        for (door_id, due) in &mut self.runner.swinging {
+            if !self.door_timed.insert(*door_id) {
+                continue;
+            }
+            let Some(Thing::Door(d)) = area.get(ObjectId(*door_id)) else { continue };
+            let state = d.current_open_state;
+            if state == tsl_sim::door::CLOSED {
+                continue;
+            }
+            let Some(&(instance, _)) = self.doors.get(door_id) else { continue };
+            let Some(inst) = scene.instances.get(instance) else { continue };
+            let name = if state == tsl_sim::door::OPEN_BACK { "opening2" } else { "opening1" };
+            let Some(anim) = tsl_render::anim::find_animation(&inst.chain, name).or_else(|| tsl_render::anim::find_animation(&inst.chain, "opening1")) else {
+                continue;
+            };
+            if anim.length > 0.0 {
+                let event = anim.events.iter().find(|e| e.name.eq_ignore_ascii_case("door")).map(|e| e.time);
+                let wait_s = match event {
+                    Some(ev) if ev > 0.0 => ev.max(anim.length * 0.85),
+                    // Doors whose `opening1` clip omits an explicit `"door"` event (e.g. `dor_tel14`
+                    // in `203tel`, 1.167 s) slide visibly clear well before the end of the clip;
+                    // committing at 65% keeps closed doors solid while preventing cutscene walks
+                    // (`203_TSF1`/`203_TSF2`) from colliding with an already-open doorway.
+                    _ => anim.length * 0.65,
+                };
+                let ms = (wait_s * 1000.0).ceil() as u32;
+                if ms > tsl_sim::run::DOOR_SWING_MS
+                    && let Some(later) = clock.later(ms)
+                {
+                    *due = later;
+                }
+            }
+        }
+    }
+
+    /// The per-frame mirror of the doors and placeables: the server's open states shown by their animations and
+    /// sounds, read directly from the server ( section 3: not the game's, which takes them from
+    /// the door's and placeable's 'U'; wave 3 replaces it). Over the maps: under `--client messages` the RenderClient's
+    /// table (`sync_from_client`).
+    fn mirror_doors_placeables(&mut self, scene: &mut Scene, dt: f32) {
+        // Under `--client messages` the doors' and placeables' open states come by the 'A' and 'U' records' animations and
+        // the client objects' own AIUpdate (client_doors.rs `Things`): nothing is copied from the server, and the animation
+        // names this function chooses by hand are not used.
+        if self.client.is_some() {
+            return;
+        }
+        let Some(area) = self.runner.server.area.as_ref() else { return };
+        for (&id, (instance, shown_state)) in self.doors.iter_mut() {
+            let Some(Thing::Door(d)) = area.get(ObjectId(id)) else { continue };
+            if d.current_open_state != *shown_state {
+                let was = std::mem::replace(shown_state, d.current_open_state);
+                // CSWCDoor::AnimationUpdate's opening or closing sound (door_client.rs).
+                if let (Some(sounds), Some(inst)) = (&self.door_sounds, scene.instances.get(*instance))
+                    && let Some(tsl_render::door_client::Effect::OneShot { resref, position, height, .. }) = sounds.for_change(d.appearance, d.generic_type, was, d.current_open_state, inst.placed.position)
+                {
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Bolt { sound: resref, at: [position[0], position[1], position[2] + height], group: 0x16 });
+                }
+                let (once, then): (&[&str], &[&str]) = match (was, d.current_open_state) {
+                    (_, tsl_sim::door::OPEN_FRONT) => (&["opening1"], &["opened1"]),
+                    (_, tsl_sim::door::OPEN_BACK) => (&["opening2", "opening1"], &["opened2", "opened1"]),
+                    (tsl_sim::door::OPEN_BACK, _) => (&["closing2", "closing1"], &["closed"]),
+                    _ => (&["closing1"], &["closed"]),
+                };
+                scene.play_once(*instance, once, then, &["door"]);
+            }
+        }
+        // The placeables as the client shows them (placeable_client.rs, object_base.rs): the
+        // simulated open state, the transition animations and their sounds.
+        {
+            let resman = &self.runner.server.resman;
+            let read = |name: &str| tsl_formats::twoda::TwoDA::parse(&resman.read(name, tsl_formats::ResType(2017)).ok().flatten()?).ok();
+            self.placeable_driver.load(scene, read);
+            let dt_ms = (dt * 1000.0) as u32;
+            for (&id, &instance) in self.placeables.iter() {
+                let Some(Thing::Placeable(p)) = area.get(ObjectId(id)) else { continue };
+                let position = p.object.position();
+                for effect in self.placeable_driver.frame(scene, id, instance, tsl_render::object_base::Seen { open: p.open, animation: p.object.animation as u16, appearance: p.appearance, position }, dt_ms) {
+                    let tsl_render::placeable_client::Effect::OneShot { resref, position, height, group } = effect;
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Bolt { sound: resref, at: [position[0], position[1], position[2] + height], group: group as u8 });
+                }
+            }
+        }
+        // Mirror trap triggers (planted mines, etc.) in `Match` mode so mines appear on doors/floors
+        // and detonate with models + Explosion emitters (R2-50).
+        let mut live_traps = HashSet::new();
+        for (&oid, thing) in &area.objects {
+            let Thing::Trigger(tr) = thing else { continue };
+            if tr.is_trap == 0 {
+                continue;
+            }
+            live_traps.insert(oid.0);
+            if self.traps.insert(oid.0) {
+                let corners: Vec<[f32; 3]> = if tr.points.is_empty() {
+                    vec![tr.object.position()]
+                } else {
+                    tr.points.iter().map(|v| v.map(f32::from_bits)).collect()
+                };
+                scene.trap_model_add(oid.0, tr.trap_type, corners);
+            }
+        }
+        self.traps.retain(|id| live_traps.contains(id));
+    }
+
+    /// The per-frame mirror of the creatures: the attacks, bolts and swings the server resolved, and each creature
+    /// the server moves driven where it has it with its animation (read directly from the server: not the game's
+    /// which takes them from the creature's 'U', wave 3 replaces it). Over the maps: under
+    /// `--client messages` the RenderClient's table (`sync_from_client`).
+    fn mirror_creatures(&mut self, scene: &mut Scene, dt: f32) {
+        if self.runner.server.area.is_none() {
+            return;
+        }
+        // The creatures as the client shows those the server moves (Scene::drive_creature):
+        // the server's animation (the walk's, a script's PlayAnimation in
+        // `motion.animation`, the combat round's in the object's) when it changes, the walk's
+        // run flag, the client's turns.
+        // The attacks the server resolved, on the attackers' client creatures: an attack
+        // animation with its round (src/combat_fx.rs: the swing, the target's reaction, the
+        // "hit" event), else the swing alone; and the bolts (message 0x22/2).
+        let picks = std::mem::take(&mut self.runner.server.client_attacks);
+        let combat = std::mem::take(&mut self.runner.server.client_combat);
+        let mut with_round = Vec::new();
+        scene.combat_fx.player = self.pc;
+        // `--client messages`: the rounds come with the attackers' 'U' records (the 0x4 bit's attack list
+        // dispatch table : client_update.rs); the server's pick of each attack's row (asked of the attacker's client creature)
+        // is kept for them, and neither the rounds nor a swing alone are played from the server's side here.
+        let client_rounds = self.client.is_some();
+        if let Some(side) = self.client.as_mut() {
+            for &(attacker, row, ms) in &picks {
+                if row > 0 {
+                    side.rc.updates.attack_rows.insert(attacker, (row as u16, ms));
+                }
+            }
+        }
+        for round in combat.rounds.iter().filter(|_| !client_rounds) {
+            let Some(instance) = self.instance_of(round.attacker) else { continue };
+            let Some(&(_, row, _)) = picks.iter().rev().find(|p| p.0 == round.attacker && p.1 > 0) else { continue };
+            with_round.push(round.attacker);
+            let attacks: Vec<tsl_render::combat_fx::AttackData> = round
+                .attacks
+                .iter()
+                .map(|a| tsl_render::combat_fx::AttackData::from_update(round.attacker, a.target.server().raw(), a.w12, a.w14, a.w08, a.b5c, a.w64, a.damage, a.b40, a.b48, a.b3a))
+                .collect();
+            let appearance_of = |id: u32| self.appearance_of(id);
+            let instance_of = |id: u32| self.instance_of_object(id);
+            scene.client_attack_round(instance, round.animation, row as u16, &attacks, &appearance_of, &instance_of);
+        }
+        for (attacker, row, ms) in picks.into_iter().filter(|_| !client_rounds) {
+            if let Some(instance) = self.instance_of(attacker)
+                && row > 0
+                && !with_round.contains(&attacker)
+            {
+                scene.client_attack(instance, row as u16, ms);
+            }
+        }
+        let pc_at = self.position(self.pc);
+        for s in &combat.shots {
+            // : only players within 250 m of where the bolt starts or lands.
+            let far = |p: [f32; 3]| pc_at.is_some_and(|c| c.distance_squared(Vec3::from(p)) > 62500.0);
+            if far(s.origin) && far(s.point) {
+                continue;
+            }
+            let Some(attacker) = self.instance_of(s.attacker) else { continue };
+            let target = self.instance_of_object(s.target);
+            // The Force shield's row (GetForceShield over the server creature's effects) and the
+            // appearance, for a target the client has as a creature.
+            let shield = self.instance_of(s.target).and_then(|_| {
+                let c = self.runner.server.area.as_ref()?.creature(ObjectId(s.target))?;
+                Some((tsl_render::combat_fx::force_shield(&c.data.effects), c.data.stats.appearance_type as u32))
+            });
+            scene.launch_bolt(attacker, target, s.target, s.origin, s.point, s.travel, s.result, s.hand, s.ammunition, s.sniper, s.onward, shield);
+        }
+        // What the swings' "hit" events read of their targets: the hit points the
+        // client was last sent and IsDebilitated(1).
+        let targets: Vec<u32> = scene.combat_fx.swings.iter().map(|s| s.data.target).collect();
+        scene.combat_fx.states.clear();
+        scene.combat_fx.shielded.clear();
+        for id in targets {
+            let Some(c) = self.runner.server.area.as_ref().and_then(|a| a.creature(ObjectId(id))) else { continue };
+            // `--client messages`: the client creature's stats as the 'U' 0x400 bit last brought it (sent for the
+            // player's own creature and friendly ones only); a creature never sent one keeps the server's value here
+            // (counted: the stats block an 'A' makes is not held).
+            let sent = self.client.as_ref().and_then(|s| s.rc.creature_block(id)).and_then(|b| b.hit_points());
+            if self.client.is_some() && sent.is_none() {
+                self.hit_points_read += 1;
+            }
+            let hit_points = sent.unwrap_or(c.data.object.current_hp as i16);
+            let debilitated = tsl_sim::creature_stats::debilitated(&self.runner, id, true).unwrap_or(false);
+            scene.combat_fx.states.insert(id, tsl_render::combat_fx::CreatureState { hit_points, debilitated });
+            if tsl_render::combat_fx::force_shield(&c.data.effects) != 0 {
+                scene.combat_fx.shielded.insert(id);
+            }
+        }
+        // What each client creature asks of its server creature (SetAnimation's dead gate,
+        // GetPauseReadyAnimation's injured pause) and its appearance row (the death's effect).
+        let mut shown: Vec<(u32, usize)> = self.instances.iter().map(|(&id, &i)| (id, i)).collect();
+        if let Some(pc) = self.pc_instance.filter(|_| self.pc != INVALID) {
+            shown.push((self.pc, pc));
+        }
+        for (id, instance) in shown {
+            // A weapon switch (an item in a hand that is not the one before): attach the weapon meshes, update the
+            // anim base weapon class and audio, and play the draw on swaps. `--client messages`: the 'P' record's
+            // equipment entries handle all of this in client_appearance.rs.
+            if self.client.is_none()
+                && self.runner.creature_of(id).is_some()
+            {
+                // Rebuild companion/NPC body when worn armor/clothing, headgear, or appearance changes.
+                if id != self.pc
+                    && let Some(sig) = self.creature_look_sig(id)
+                {
+                    let prev_body = self.body_looks.insert(id, sig);
+                    if prev_body.is_some_and(|p| p != sig)
+                        && let Some(data) = self.runner.creature_of(id).map(|cr| cr.data.clone())
+                        && let Ok(built) = scene.add_sim_creature(&data)
+                    {
+                        let old = instance;
+                        if old != built {
+                            let _ = scene.hide_object(old);
+                        }
+                        self.instances.insert(id, built);
+                        self.shown.remove(&id);
+                        self.requested.remove(&id);
+                        self.hands.remove(&id);
+                        continue;
+                    }
+                }
+                let Some(c) = self.runner.creature_of(id) else { continue };
+                let slot_item = |mask: u32| c.data.equipment.iter().find(|(m, _)| *m == mask).map(|(_, item)| item);
+                let now = (slot_item(0x10).map_or(0, |i| i.object.id.0), slot_item(0x20).map_or(0, |i| i.object.id.0));
+                let prev = self.hands.insert(id, now);
+                if prev != Some(now) {
+                    let body_base = slot_item(0x02).map(|i| i.base_item as u32);
+                    let right_var = slot_item(0x10).map(|i| (i.base_item as u32, i.model_variation));
+                    let left_var = slot_item(0x20).map(|i| (i.base_item as u32, i.model_variation));
+                    let gender = c.data.stats.gender;
+                    let row = c.data.stats.appearance_type as usize;
+                    let unarmed_style = c.data.stats.rules.feats.contains(&207);
+                    scene.equip_hands(instance, id, row, gender, unarmed_style, right_var, left_var, body_base);
+                    if prev.is_some() {
+                        scene.client_draw(instance);
+                    }
+                }
+            }
+            if let Some(h) = self.runner.creature_health(id) {
+                // IsInjured costs a rules view: asked when the hit points change.
+                let injured = match self.injured.get(&id) {
+                    Some(&(hp, injured)) if hp == h.hit_points => injured,
+                    _ => {
+                        let injured = self.runner.creature_injured(id, &mut self.lenient);
+                        self.injured.insert(id, (h.hit_points, injured));
+                        injured
+                    }
+                };
+                let actions_pending = self.runner.server.state(id).is_some_and(|s| !s.actions.nodes.is_empty());
+                let debilitated = tsl_sim::creature_stats::debilitated(&self.runner, id, false).unwrap_or(false);
+                let view = tsl_render::client_anim::ServerView { dead: h.dead, party_member: h.party_member, hit_points: h.hit_points, injured, camera_leader: false, actions_pending, debilitated };
+                scene.client_server(instance, Some(view));
+            }
+            if let Some(row) = self.appearance_of(id) {
+                scene.client_appearance(instance, row);
+            }
+        }
+        let Some(area) = self.runner.server.area.as_ref() else { return };
+        for (&id, &instance) in &self.instances {
+            let Some(c) = area.creature(ObjectId(id)) else { continue };
+            let p = Vec3::from(c.data.object.position());
+            let o = c.data.object.orientation();
+            let wanted = if o[0] == 0.0 && o[1] == 0.0 { 0.0 } else { o[1].atan2(o[0]) };
+            let state = self.runner.server.state(id);
+            let motion = state.map_or(c.data.object.animation, |s| s.motion.animation);
+            let serial = state.map_or(0, |s| s.motion.anim_serial);
+            let both = (motion, c.data.object.animation, serial);
+            let before = self.shown.insert(id, both);
+            let combat_or_death = matches!(both.1, 0x2719 | 0x277d | 0x2716 | 0x2718 | 0x27ac);
+            let serial_bumped = before.is_some_and(|(_, _, s)| s != serial);
+            let changed = match before {
+                Some((_, o, _)) if o != both.1 && combat_or_death => Some(both.1),
+                Some((m, _, s)) if m != motion || s != serial => Some(motion),
+                Some((_, o, _)) if o != both.1 => Some(both.1),
+                Some(_) => None,
+                None => Some(if combat_or_death { both.1 } else { motion }),
+            };
+            // A change is a new request; without one the last request holds (passing only the
+            // change let the client's own pick take over a frame later: one-frame flickers of a
+            // PlayAnimation in TSL_ANIM_DEBUG's log).
+            // `--client messages`: a death (0x2716, 0x2718, 0x27ac) reaches the client creature by its 'U' record's SetAnimation
+            // only; ClientServerSyncHandler_Animation, the game's per-frame hand-over
+            // this drive stands for, passes over the deaths and the attack animations, so they are not requested here.
+            let is_death = changed.is_some_and(|a| matches!(a, 0x2716 | 0x2718 | 0x27ac));
+            if is_death {
+                // Never leave a prior horror/stun animation pinned in `self.requested` when the
+                // creature dies; if the client update hasn't delivered the death (e.g. off-room
+                // security-camera cutscene), let the death reach `drive_creature` directly.
+                self.requested.remove(&id);
+            }
+            let client_has_death = is_death
+                && scene.client_last_server(instance).is_some_and(|a| matches!(a, 0x2716 | 0x2718 | 0x27ac));
+            let by_update = self.client.is_some()
+                && changed.is_some_and(|a| (matches!(a, 0x2716 | 0x2718 | 0x27ac) && client_has_death) || tsl_render::client_update::brings_attacks(a as u16));
+            if let Some(a) = changed.filter(|_| !by_update) {
+                self.requested.insert(id, a);
+                // Re-applying the same server animation ID (`SetDirtyFlag(0)`) after a client
+                // dialog reset must bypass `drive_creature`'s `c.server != Some(id)` guard.
+                if serial_bumped && !is_death {
+                    scene.client_sync(instance, a as u16, 1.0);
+                }
+            }
+            // A party member's walk, run and pause are the client's own to show (
+            // FollowAnimationUpdate): hurt, the injured ones.
+            let party = self.runner.server.party.creatures.contains(&id);
+            let server = self
+                .requested
+                .get(&id)
+                .map(|&a| if party { scene.client_injured_variant(instance, a as u16) as u32 } else { a })
+                .or_else(|| by_update.then(|| scene.client_last_server(instance).map(u32::from)).flatten());
+            let running = state.map(|s| s.motion.running);
+            if self.client.is_none() {
+                scene.client_combat(instance, tsl_sim::combat::in_combat(&self.runner, id));
+            }
+            scene.client_facing_view(instance, self.facing_view(id));
+            // A party member in the follow mode (the follow action, movement state 3) at place 1
+            // or 2 of the client party: FollowAnimationUpdate's walk, run or pause, fed by the
+            // server's moves (tsl-sim runs no quick walk for followers); any other creature the
+            // server moves: drive_creature.
+            let place = self.runner.server.party.client_slots.iter().position(|&s| s == id).map_or(-1, |p| p as i32);
+            let head = state.and_then(|s| s.actions.nodes.front()).map(|n| n.kind);
+            let following = head == Some(0x3d);
+            let sent = self.client.as_ref().and_then(|s| s.rc.ai_state(id));
+            let ai_state = sent.unwrap_or_else(|| tsl_sim::combat::field(&self.runner, id, tsl_sim::heartbeat::AI_STATE) as u8);
+            // While a conversation is active, party followers must follow server/dialogue facing
+            // (`drive_creature`) instead of `follow_creature`, which ignores server orientation
+            // while stationary and leaves followers facing their pre-dialogue arrival direction.
+            let in_dialog = self.runner.server.dialogue.gui_owner != 0 && self.runner.server.dialogue.gui_owner != INVALID;
+            let follows = party && following && !in_dialog;
+            scene.client_ai_state(instance, ai_state, !follows);
+            scene.client_movement_state(instance, state.map(|s| s.motion.movement_state));
+            let gait = tsl_render::motion::Gait::from_tables(scene.combat_fx.appearance.as_deref(), c.data.stats.appearance_type as usize, None, 0);
+            if follows {
+                scene.follow_creature(instance, &gait, p, place, gait.run_dist.max(1.7) * 1000.0, dt);
+                continue;
+            }
+            scene.drive_creature(instance, &gait, p, wanted, server.map(|a| a as u16), running, (gait.walk_dist.max(0.5), gait.run_dist.max(gait.walk_dist.max(0.5))), dt);
+        }
+        // Mirror stealth shimmer/alpha (`stealth_mode`, `EffectVisualEffect(8000)` / `VFX_DUR_DISTORTION`,
+        // `EffectInvisibility`) and hide unrendered (`WillNotRender` / `EnableRendering(FALSE)`) or
+        // undetected stealthed enemies (e.g. Harbinger Sith Assassins).
+        let stealth_entries: Vec<(u32, usize, bool, bool, bool, Option<i32>, [f32; 3])> = {
+            let dlg = &self.runner.server.dialogue;
+            let party_ids = &self.runner.server.party.creatures;
+            let hidden_set = &self.runner.server.presentation.hidden;
+            let seen_by_party = |target: u32| {
+                party_ids.iter().any(|&pm| {
+                    self.runner.server.state(pm).is_some_and(|st| {
+                        st.perception.visible.iter().any(|e| e.id == target && (e.flags & tsl_sim::perception::SEEN) != 0)
+                    })
+                })
+            };
+            let has_vfx_cloak = |c: &tsl_sim::area::Creature| {
+                c.data.effects.iter().any(|e| {
+                    (e.kind == 0x1e && e.ints.as_ref().and_then(|v| v.first()).copied() == Some(8000)) || e.kind == 0x2f
+                })
+            };
+            let mut entries = Vec::with_capacity(self.instances.len() + 1);
+            for (&id, &instance) in &self.instances {
+                let Some(c) = area.creature(ObjectId(id)) else { continue };
+                let stealth_mode = self.runner.server.state(id).is_some_and(|s| s.perception.stealth_mode != 0);
+                let cloaked = stealth_mode || has_vfx_cloak(c);
+                let party = party_ids.contains(&id);
+                let dead = self.runner.get_dead(id);
+                let in_dialog = dlg.gui_owner == id || dlg.dialogs.values().any(|d| d.speakers.iter().any(|(o, _)| *o == id));
+                let unrendered = c.data.will_not_render != 0 || hidden_set.contains(&id);
+                let hide = unrendered || (!party && !dead && stealth_mode && !in_dialog && !seen_by_party(id));
+                let size = scene.vfx_size_category(c.data.stats.appearance_type as u32);
+                entries.push((id, instance, cloaked, hide, party, size, c.data.object.position()));
+            }
+            if let Some(instance) = self.pc_instance
+                && self.pc != INVALID
+                && let Some(c) = area.creature(ObjectId(self.pc))
+            {
+                let stealth_mode = self.runner.server.state(self.pc).is_some_and(|s| s.perception.stealth_mode != 0);
+                let cloaked = stealth_mode || has_vfx_cloak(c);
+                let unrendered = c.data.will_not_render != 0 || hidden_set.contains(&self.pc);
+                let size = scene.vfx_size_category(c.data.stats.appearance_type as u32);
+                entries.push((self.pc, instance, cloaked, unrendered, true, size, c.data.object.position()));
+            }
+            entries
+        };
+        for (id, instance, cloaked, hide, _party, size, pos) in stealth_entries {
+            if hide {
+                if !self.stealth_hidden.contains_key(&id) {
+                    let hidden = scene.hide_instances(instance);
+                    self.stealth_hidden.insert(id, hidden);
+                }
+            } else if let Some(hidden) = self.stealth_hidden.remove(&id) {
+                scene.show_instances(&hidden);
+            }
+            let visible_cloak = cloaked && !hide;
+            let prev = self.stealth_shown.insert(id, (instance, visible_cloak));
+            if prev != Some((instance, visible_cloak)) {
+                let state_changed = prev.is_some_and(|(_, was)| was != visible_cloak);
+                if self.client.is_none() {
+                    if visible_cloak || state_changed {
+                        scene.set_stealth_visual(instance, visible_cloak, !cloaked && state_changed, size);
+                    }
+                    if state_changed && id == self.pc {
+                        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                            sound: "sdr_invisible".into(),
+                            at: pos,
+                            group: 13,
+                            pitch: 0.0,
+                        });
+                    }
+                } else if visible_cloak {
+                    // Under `--client messages`, `client_update::scene_step` owns `stealth_mode` 0 <-> 1
+                    // transitions (including `8001` bursts & sound); ensure the cloak shell + alpha is
+                    // applied for `EffectVisualEffect(8000)` / `EffectInvisibility` and newly revealed instances.
+                    scene.set_stealth_visual(instance, true, false, size);
+                } else if state_changed {
+                    // Restore full opacity & clear `8002`/`8000` when a VFX cloak (`8000`) ends or a
+                    // stealthed creature becomes hidden (without duplicating `8001`).
+                    scene.set_stealth_visual(instance, false, false, size);
+                }
+            }
+        }
+        // The player's creature: --play moves it; its combat mode is the simulation's (`--client messages`: its 'U' 0x40
+        // bit's).
+        if let Some(instance) = self.pc_instance
+            && self.pc != INVALID
+        {
+            if self.client.is_none() {
+                scene.client_combat(instance, tsl_sim::combat::in_combat(&self.runner, self.pc));
+            }
+            scene.client_movement_state(instance, self.runner.server.state(self.pc).map(|s| s.motion.movement_state));
+            self.player_animation(scene, instance);
+        }
+        self.follower_looks(scene);
+    }
+
+    /// tsl-sim keeps in two fields (the state's `motion.animation`: the walk's and the scripts'; the object's
+    /// `animation`: the combat round's and the death's), so a change of either is the request, as the other creatures'
+    /// loop takes it (`frame`): the state's first.
+    fn player_animation(&mut self, scene: &mut Scene, instance: usize) {
+        let (now, _) = tsl_sim::client_update::create::creature_animation(&self.runner, self.pc);
+        let state = self.runner.server.state(self.pc);
+        let motion = state.map_or(0, |s| s.motion.animation);
+        let serial = state.map_or(0, |s| s.motion.anim_serial);
+        let object = self.runner.thing(self.pc).map_or(0, |t| t.object().animation);
+        match self.pc_animation.replace((self.pc, instance, (motion, object, serial))) {
+            Some((pc, i, (m, o, s))) if pc == self.pc && i == instance => {
+                // Prioritize combat rounds, death, and debilitated states (paralyze, droid-stun,
+                // horror, stun, choke, knockdown, sleep/stasis) over same-tick motion transitions
+                // (`RUN -> PAUSE` from ClearAllActions when the debilitation hits).
+                let combat_or_death = matches!(
+                    object,
+                    0x2719
+                        | 0x277d
+                        | 0x2716
+                        | 0x2718
+                        | 0x27ac
+                        | 0x274a
+                        | 0x2785
+                        | 0x2786
+                        | 0x278c
+                        | 0x2799
+                        | 0x279a
+                        | 0x279b
+                        | 0x27a6
+                        | 0x28a0
+                        | 0x28a1
+                        | 0x28a2
+                        | 0x28b0
+                        | 0x28b2
+                );
+                let changed = if o != object && combat_or_death {
+                    Some(object)
+                } else if m != motion || s != serial {
+                    Some(motion)
+                } else if o != object {
+                    Some(object)
+                } else {
+                    None
+                };
+                let by_update = self.client.is_some()
+                    && changed.is_some_and(|a| matches!(a, 0x2716 | 0x2718 | 0x27ac) || tsl_render::client_update::brings_attacks(a as u16));
+                if let Some(a) = changed.filter(|_| !by_update) {
+                    scene.client_sync(instance, a as u16, 1.0);
+                }
+            }
+            _ => scene.client_server_seen(instance, now as u16),
+        }
+    }
+
+    fn facing_view(&self, id: u32) -> tsl_render::client_anim::FacingView {
+        let target = |field: tsl_combat::CreatureField| {
+            let t = tsl_sim::combat::field(&self.runner, id, field);
+            let t = if t == 0 { INVALID } else { t };
+            (t, t != INVALID && self.runner.reputation(id, t).is_some_and(|r| r <= 10))
+        };
+        let orientation = self.runner.creature_of(id).map_or([0.0, 1.0, 0.0], |c| c.data.object.orientation());
+        tsl_render::client_anim::FacingView {
+            debilitated: tsl_sim::creature_stats::debilitated(&self.runner, id, false).unwrap_or(false),
+            in_combat: tsl_sim::combat::in_combat(&self.runner, id),
+            move_action: self.runner.server.state(id).is_some_and(|s| s.actions.has(1)),
+            attack_target: target(tsl_combat::creature_field::LAST_ATTACK_TARGET),
+            spell_target: target(tsl_combat::CreatureField(0x568, 4)),
+            orientation,
+        }
+    }
+
+    /// The followers' head turns (src/head_turn.rs): the server's quick walk has a
+    /// party member that follows the leader and stood still this frame look at the leader within
+    /// 8 m (CSWCCreature::LookAt(the leader, 8.0)), and one that moved look at nothing
+    /// (LookAt(OBJECT_INVALID, 8.0)); combat clears it. tsl-sim's walk
+    /// (walk/follow.rs) records each LookAt (`ClientFollow::looks`); a follower it has not walked (the
+    /// follow movement off, or no slot yet) looks at the leader while it follows, as before.
+    fn follower_looks(&self, scene: &mut Scene) {
+        let party = &self.runner.server.party;
+        let Some(leader) = party.client_slots.first().and_then(|&id| self.instance_of(id)) else { return };
+        for &id in party.creatures.iter().filter(|&&id| Some(&id) != party.client_slots.first()) {
+            let Some(instance) = self.instance_of(id) else { continue };
+            let following = self.runner.server.state(id).is_some_and(|s| s.motion.movement_state == 3);
+            let looks_at_leader = match party.client_follow.looks.get(&id) {
+                Some(&target) => target != INVALID,
+                None => following,
+            };
+            let target = (looks_at_leader && !tsl_sim::combat::in_combat(&self.runner, id)).then_some(leader);
+            scene.look_at(instance, target, tsl_render::head_turn::FOLLOW_DISTANCE);
+        }
+    }
+
+    /// The fight's log lines since the last frame, once a fight was started (tools/slice.sh
+    /// greps them): each attack tsl-combat resolved (`ui: fight: A attacks B`), each creature's
+    /// hit points going down (`ui: fight: damage to B: 40 -> 12`), a death (`ui: fight: B
+    /// died`) and a creature out of combat again (`ui: fight: B left combat`, SetCombatState(0)
+    /// 8 s after its last attack).
+    pub fn fight_lines(&mut self) -> Vec<String> {
+        let Some(mut seen) = self.fight.take() else { return Vec::new() };
+        let mut lines = Vec::new();
+        let name = |r: &Runner, id: u32| -> String {
+            if id == r.server.party.creatures.first().copied().unwrap_or(INVALID) {
+                return "the player".into();
+            }
+            r.creature_of(id).map_or_else(|| format!("{id:#x}"), |c| String::from_utf8_lossy(&c.data.object.tag).into_owned())
+        };
+        for a in self.runner.attack_log.as_mut().map(std::mem::take).unwrap_or_default() {
+            lines.push(format!("ui: fight: {} attacks {}", name(&self.runner, a.attacker), name(&self.runner, a.target)));
+        }
+        let ids: Vec<u32> = self.runner.server.area.as_ref().map(|a| a.list.iter().map(|id| id.0).collect()).unwrap_or_default();
+        for id in ids {
+            let Some(c) = self.runner.creature_of(id) else { continue };
+            let hp = c.data.object.current_hit_points() as i32;
+            let fighting = tsl_sim::combat::in_combat(&self.runner, id);
+            let (was_hp, was_fighting) = *seen.entry(id).or_insert((hp, fighting));
+            if hp < was_hp {
+                lines.push(format!("ui: fight: damage to {}: {was_hp} -> {hp}", name(&self.runner, id)));
+                if hp <= 0 && was_hp > 0 {
+                    lines.push(format!("ui: fight: {} died", name(&self.runner, id)));
+                }
+            }
+            if was_fighting && !fighting && hp > 0 {
+                lines.push(format!("ui: fight: {} left combat", name(&self.runner, id)));
+            }
+            seen.insert(id, (hp, fighting));
+        }
+        self.fight = Some(seen);
+        lines
+    }
+
+    /// --play's player is here: the simulation's player creature too. A move is the client's
+    /// movement of the player as the server takes it ( from
+    /// CServerExoApp::UpdateSubareasOnMoveTo: crossing, then
+    /// CSWSCreature::UpdateSubareasOnMoveTo with transitions off), so the subareas it walks into
+    /// and out of get their events through the simulation's queue: a transition trigger's or
+    /// door's handler (tsl-events' lift) then decides the module move (`take_transition`).
+    pub fn sync_player(&mut self, pos: Vec3, facing: f32) {
+        if self.pc == INVALID {
+            return;
+        }
+        let Some(t) = self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(self.pc))) else { return };
+        let from = t.object().position();
+        let to = pos.to_array();
+        // `--client messages`: the client creature too.
+        if let Some(side) = self.client.as_mut() {
+            side.rc.driven_to(self.pc, to, facing);
+        }
+        // CServerExoApp::UpDatePlayerPosition is CSWSObject::SetPosition(point, 1,...): the area's list is
+        // put back in x order around the creature, which the followers' creature tests
+        // (NoCreaturesOnLine's search by x) read.
+        self.runner.set_position(self.pc, to);
+        if let Some(t) = self.runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(self.pc))) {
+            t.object_mut().set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
+        }
+        if from != to {
+            self.runner.update_subareas_on_move(self.pc, from, to, tsl_sim::subarea::Crossing::Walked, false);
+        }
+    }
+
+    /// The player put down at `pos` at once (--travel's step, `travel=TAG`): a jump, as the
+    /// server updates a creature's subareas for one.
+    pub fn jump_player(&mut self, pos: Vec3) {
+        if self.pc == INVALID {
+            return;
+        }
+        if !self.runner.server.area.as_ref().is_some_and(|a| a.objects.contains_key(&ObjectId(self.pc))) {
+            return;
+        }
+        self.runner.set_position(self.pc, pos.to_array());
+        self.runner.update_subareas_on_jump(self.pc, pos.to_array(), true);
+    }
+
+    /// The player's subareas where it stands, with or without events.
+    fn player_subareas(&mut self, events: bool) {
+        if let Some(at) = self.position(self.pc) {
+            self.runner.update_subareas_on_jump(self.pc, at.to_array(), events);
+        }
+    }
+
+    /// The module move MainLoop's module change handed over (`Runner::transitions`: tsl-sim's
+    /// module_change.rs, whoever set : a script's StartNewModule, a transition trigger's
+    /// or linked door's second event, an area's AREA_TRANSITION), taken: the three conversion
+    /// numbers are already cleared and StartNewModule has run (its movies requested); the module
+    /// is loaded and entered from here (main.rs `travel_to`, `enter_at`), from /
+    /// as the last move wrote them.
+    pub fn take_transition(&mut self) -> Option<tsl_sim::transition::Destination> {
+        let destination = self.runner.transitions.drain(..).next_back()?;
+        println!("transition: to {} at {:?} (the simulation's module move)", destination.module, String::from_utf8_lossy(&destination.tag));
+        Some(destination)
+    }
+
+    /// A simulated creature's appearance.2da row (combat_fx reads its ABORTONPARRY and
+    /// MODELTYPE).
+    fn appearance_of(&self, id: u32) -> Option<usize> {
+        // `--client messages`: the row the client holds from the creature's 'P' record (its block's
+        // client_appearance.rs), as the game's client reads it.
+        if let Some(row) = self.client.as_ref().and_then(|s| s.rc.appearance_row(id)) {
+            return Some(usize::from(row));
+        }
+        let c = self.runner.server.area.as_ref()?.creature(ObjectId(id))?;
+        Some(c.data.stats.appearance_type as usize)
+    }
+
+    /// The conversation's node animations' objects (ingame_dialog_scene.rs `SceneObjects`) over the scene's client
+    /// creatures and the area's client placeables (object_base.rs `PlaceableDriver`; the render client's under
+    /// `--client messages`), the server placeable's the
+    /// simulation's object animation; `party` the client party's three characters.
+    pub fn with_dialog_objects<R>(&mut self, scene: &mut Scene, party: [Option<u32>; 3], f: impl FnOnce(&mut tsl_render::ingame_dialog_scene::SceneObjects) -> R) -> R {
+        let PlaySim { instances, pc, pc_instance, placeables, placeable_driver, runner, client, .. } = self;
+        let (pc, pc_instance) = (*pc, *pc_instance);
+        let instance_of = |id: u32| if id == INVALID { None } else if id == pc { pc_instance } else { instances.get(&id).copied() };
+        let placeable_of = |id: u32| placeables.get(&id).copied();
+        let server_animation = |id: u32| match runner.server.area.as_ref()?.get(ObjectId(id))? {
+            Thing::Placeable(p) => Some(p.object.animation as u16),
+            _ => None,
+        };
+        // `--client messages`: the client placeables are the render client's (the 'A' and 'U' records made and run them,
+        // `placeable_driver` is not fed); otherwise the viewer's own.
+        let driver: &mut dyn tsl_render::object_base::DialogPlaceables = match client.as_mut() {
+            Some(side) => &mut side.rc.things,
+            None => placeable_driver,
+        };
+        let placeables = tsl_render::ingame_dialog_scene::Placeables { driver, instance_of: &placeable_of, server_animation: &server_animation };
+        let mut objects = tsl_render::ingame_dialog_scene::SceneObjects { scene, instance_of: &instance_of, party, placeables: Some(placeables) };
+        f(&mut objects)
+    }
+
+    /// The scene instance of a simulated creature (the player's is --play's).
+    pub fn instance_of(&self, id: u32) -> Option<usize> {
+        if id == self.pc { self.pc_instance } else { self.instances.get(&id).copied() }
+    }
+
+    /// The simulation's object a scene instance shows: a creature, a door or a placeable the
+    /// matching found, or the player's creature for --play's instance.
+    pub fn object_of_instance(&self, instance: usize) -> Option<u32> {
+        if Some(instance) == self.pc_instance && self.pc != INVALID {
+            return Some(self.pc);
+        }
+        let creature = self.instances.iter().find(|(_, i)| **i == instance).map(|(id, _)| *id);
+        let door = || self.doors.iter().find(|(_, (i, _))| *i == instance).map(|(id, _)| *id);
+        let placeable = || self.placeables.iter().find(|(_, i)| **i == instance).map(|(id, _)| *id);
+        creature.or_else(door).or_else(placeable)
+    }
+
+    /// The scene instance of a simulated door or placeable (a creature's: `instance_of`).
+    pub fn instance_of_object(&self, id: u32) -> Option<usize> {
+        self.instance_of(id).or_else(|| self.doors.get(&id).map(|d| d.0)).or_else(|| self.placeables.get(&id).copied())
+    }
+
+    /// The simulation objects the scene's creatures, doors and placeables follow (gap_log.rs: those
+    /// of them the simulation no longer has are still shown).
+    pub fn followed_ids(&self) -> Vec<u32> {
+        self.instances.keys().chain(self.doors.keys()).chain(self.placeables.keys()).copied().collect()
+    }
+
+    /// An object's position in the simulation (for triggers with geometry vertices, the polygon center).
+    pub fn position(&self, id: u32) -> Option<Vec3> {
+        let thing = self.runner.server.area.as_ref()?.get(ObjectId(id))?;
+        if let Thing::Trigger(t) = thing
+            && !t.points.is_empty()
+        {
+            let mut min = Vec3::splat(f32::INFINITY);
+            let mut max = Vec3::splat(f32::NEG_INFINITY);
+            for pt in &t.points {
+                let v = Vec3::new(f32::from_bits(pt[0]), f32::from_bits(pt[1]), f32::from_bits(pt[2]));
+                min = min.min(v);
+                max = max.max(v);
+            }
+            return Some((min + max) * 0.5);
+        }
+        Some(Vec3::from(thing.object().position()))
+    }
+
+    /// The area's creatures other than the player: (id, position, alive).
+    pub fn creatures(&self) -> Vec<(u32, Vec3, bool)> {
+        let Some(area) = self.runner.server.area.as_ref() else { return Vec::new() };
+        area.list
+            .iter()
+            .filter(|id| id.0 != self.pc)
+            .filter_map(|&id| {
+                let c = area.creature(id)?;
+                Some((id.0, Vec3::from(c.data.object.position()), c.data.object.current_hit_points() as i32 > 0))
+            })
+            .collect()
+    }
+}
+
+impl Drop for PlaySim {
+    /// The render client's tallies at exit (and at an in-game load, which makes a new simulation): its counts
+    /// (`ui: client: A n, D n, declined n`, tools/playthrough.py's), the server's client-update tallies, the link's
+    /// counts and the frames the pump handed on.
+    fn drop(&mut self) {
+        if self.client.is_none() {
+            return;
+        }
+        for line in self.client_lines() {
+            println!("{line}");
+        }
+        let Some(side) = self.client.as_ref() else { return };
+        for line in side.rc.tally_lines() {
+            println!("{line} (at exit)");
+        }
+        println!("ui: client: pumped {} frames ({} bytes) at exit", side.frames, side.bytes);
+        println!(
+            "ui: client: the swings' targets read from the server for their hit points: {} (their client creature never had a 'U' 0x400 bit, sent to the player's own creature and friendly ones only) (at exit)",
+            self.hit_points_read
+        );
+        if let Some(state) = self.runner.client_state() {
+            println!("{} (at exit)", state.tally.line());
+            for line in state.visit.tally.lines() {
+                println!("{line} (at exit)");
+            }
+            let l = &state.link;
+            println!(
+                "client: link: sent {} frames ({} bytes), {} refused, {} handed to the client, {} ring overflows (at exit)",
+                l.stats.sent, l.stats.sent_bytes, l.stats.refused, l.stats.to_client, l.overflowed
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `--client messages` over the 101PER test save (copied to a temporary folder first; the install and the save are
+    //! read, never written; skipped without them): the viewer started as main.rs starts --save 101PER --play --scripts
+    //! --client messages, then frames as PlayUi::frame runs them (the client's frame first, then the simulation's).
+    //! What each test states is the game's: the client is sent what the server's update visits (the player's creature's
+    //! visible list, every door and placeable in the viewer's range) and draws what its handlers make of it; the 5/2
+    //! hands the player its creature; a DestroyObject's 'D' fades the creature out and the client deletes
+    //! it when FadeObject answers 1; a module change's 3/8 empties the client.
+
+    use super::*;
+    use tsl_nwscript::vm::Value;
+    use tsl_render::area::Area;
+    use tsl_render::resources::Resources;
+
+    const DT: f32 = 1.0 / 30.0;
+
+    fn install() -> Option<PathBuf> {
+        tsl_render::steam_install().filter(|g| g.join("chitin.key").is_file())
+    }
+
+    fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                copy_dir(&e.path(), &to.join(e.file_name()))?;
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A copy of <test-saves> in the temporary folder, this test's own.
+    fn save_copy(name: &str, test: &str) -> Option<PathBuf> {
+        let from = Path::new(match option_env!("REDEMPTION_TEST_SAVES") { Some(s) => s, None => "" }).join(name);
+        if !from.is_dir() {
+            eprintln!("no {name} test save: skipped");
+            return None;
+        }
+        let to = std::env::temp_dir().join(format!("rc-wiring-{test}-{}", std::process::id())).join(name);
+        let _ = std::fs::remove_dir_all(&to);
+        copy_dir(&from, &to).ok()?;
+        Some(to)
+    }
+
+    /// The viewer as main.rs's `run` starts `--save SAVE --play --scripts --client messages`: the save's area loaded,
+    /// what a 5/1 carries left out of the scene's objects, the scene, --play's state, the simulation with its client.
+    struct Viewer {
+        scene: Scene,
+        play: Play,
+        sim: PlaySim,
+        left_out: tsl_render::area::LeftOut,
+        /// The scene's instances before the client made any.
+        loaded: usize,
+        save: PathBuf,
+        /// The player and the party members the save held, which a transition takes to its destination (main.rs `travel_to`).
+        traveller: crate::Spawn,
+    }
+
+    fn start(name: &str, test: &str) -> Option<Viewer> {
+        start_with(name, test, true)
+    }
+
+    /// `start` with the client chosen: `false` is `--client match` (the scene's own bodies, the polling follow).
+    fn start_with(name: &str, test: &str, client: bool) -> Option<Viewer> {
+        let game = install()?;
+        let save_dir = save_copy(name, test)?;
+        let save = tsl_formats::save::Save::open(&save_dir).ok()?;
+        let module = save.info.as_ref()?.last_module.to_ascii_lowercase();
+        let mut res = Resources::new(&game, Some(&module), tsl_render::resources::DEFAULT_TEXTURE_PACK).ok()?;
+        res.mount_save(&save);
+        let mut area = Area::load(&mut res, &module, false).ok()?;
+        let mut spawn = crate::load_save_objects(&mut res, &mut area, &save).ok()??;
+        // `messages`: the client draws the objects of 5/1, the scene's own load leaves them out; `match`: the scene's own
+        // bodies (the player's too) stay.
+        let left_out = if client { area.leave_out_sent() } else { Default::default() };
+        if client {
+            spawn.object = None;
+        }
+        let traveller = spawn.clone();
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).ok()?;
+        let loaded = scene.instances.len();
+        let sim = PlaySim::new_with_client(&game, Some(&save_dir), &module, &scene, play.instance, client).ok()?;
+        Some(Viewer { scene, play, sim, left_out, loaded, save: save_dir, traveller })
+    }
+
+    impl Viewer {
+        /// `seconds` of PlayUi::frame's order: the client's frame, then the simulation's.
+        fn run(&mut self, seconds: f32) {
+            for _ in 0..(seconds / DT).round() as u32 {
+                self.sim.client_frame(&mut self.scene, Some(&mut self.play), DT, false);
+                self.sim.frame(DT, &mut self.scene);
+            }
+        }
+
+        fn server_ids(&self, kind: fn(&Thing) -> bool) -> Vec<u32> {
+            let a = self.sim.runner.server.area.as_ref().unwrap();
+            a.list.iter().filter(|id| a.get(**id).is_some_and(kind)).map(|id| id.0).collect()
+        }
+    }
+
+    impl Drop for Viewer {
+        fn drop(&mut self) {
+            if let Some(dir) = self.save.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// The hold ends with the first full update even in a module whose first update takes more than the 2 s step 1b
+    /// stopped at (851NIH: 213 'A' records over about 3 s of 2000-byte 5/1 frames): the last 'W' is of stage 0xe, it is
+    /// under the cap, and every object the server sent (its last-update objects) is drawn when the first frame is.
+    #[test]
+    fn the_load_hold_waits_for_the_first_full_update_of_a_big_module() {
+        let Some(mut v) = start("851NIH", "bighold") else { return };
+        v.sim.load_hold(&mut v.scene, Some(&mut v.play));
+        let side = v.sim.client.as_ref().unwrap();
+        assert_eq!(side.rc.last_trailer.map(|t| t.0), Some(LAST_STAGE), "the hold ended before the first full update");
+        // The creatures, placeables and doors the server sent: the items, triggers and areas of effect it sends
+        // too since rc-sim-other-bodies are declined until rc-client-objects-update draws them.
+        let sent: Vec<u32> = v.sim.runner.client_state().unwrap().player.luos.iter().filter(|l| matches!(l.luo.object_type, 5 | 9 | 10)).map(|l| l.luo.id).collect();
+        assert!(sent.len() > 150, "{} sent: more than step 1b's 2 s held", sent.len());
+        let undrawn: Vec<String> = sent.iter().filter(|id| !side.rc.objects.get(id).is_some_and(|o| o.drawn())).map(|id| format!("{id:#x}")).collect();
+        assert!(undrawn.is_empty(), "sent and not drawn after the hold: {undrawn:?}");
+    }
+
+    /// A jump of the player (`--travel`, `--drive jumpto=`) is CSWSObject::SetPosition(point, 1,...): the area's list
+    /// is put back in x order around the creature, as the server's own jumps do. The GetNearest* walks
+    /// run over that list and stop on the first neighbour past their reach, so a creature left out of order missed its
+    /// own caller (the 001EBO lift sign's GetNearestObjectByTag answered OBJECT_INVALID after a jump).
+    #[test]
+    fn a_jump_of_the_player_keeps_the_areas_list_in_x_order() {
+        let Some(mut v) = start("101PER", "jumpx") else { return };
+        let pc = v.sim.pc;
+        let at = v.sim.position(pc).expect("the player's place");
+        for dx in [60.0f32, -120.0, 40.0] {
+            let to = Vec3::new(at.x + dx, at.y, at.z);
+            v.sim.jump_player(to);
+            let a = v.sim.runner.server.area.as_ref().unwrap();
+            let x = |id: tsl_world::ObjectId| a.get(id).map(|t| t.object().position()[0]);
+            let i = a.list.iter().position(|id| id.0 == pc).expect("the player is in the list");
+            assert_eq!(x(a.list[i]), Some(to.x), "the jump put the creature at {to}");
+            if i > 0 {
+                assert!(x(a.list[i - 1]).is_none_or(|before| before <= to.x), "the object before the player is past it after a jump by {dx}");
+            }
+            if i + 1 < a.list.len() {
+                assert!(x(a.list[i + 1]).is_none_or(|after| to.x <= after), "the object after the player is before it after a jump by {dx}");
+            }
+        }
+    }
+
+    /// A module move: the trigger the player arrives in runs its OnEnter once the player has joined, so GetFirstPC in it
+    /// answers the new player (LoadCharacterStart makes the new creature before MovePlayerToArea's posts
+    /// the subareas' events: docs in tsl-sim's load.rs, the recordings' tr_talia_intro run 5377 answering 0x7fffffff).
+    /// 101PER's wake-up after the prologue is that: the player arrives inside "Awaken", whose k_awaken fades to black
+    /// (SetFadeUntilScript) and, a second later, has the invisible placeable inv_talker start 101Awake with GetFirstPC.
+    /// When the viewer posted the arrival's events before the join, GetFirstPC answered the player who had left 001EBO
+    /// the dialogue event went to that id and the screen stayed black. And the conversation's entries reach the GUI in
+    /// the new module (the GUI's feed outlives the module, as the client's GUI does).
+    #[test]
+    fn the_trigger_the_player_arrives_in_answers_getfirstpc_with_the_new_player() {
+        let Some(mut v) = start("001EBO", "arrive") else { return };
+        // As the prologue leaves it (a_bet3m4's switch to T3-M4, a_end_001's back): the player who leaves 001EBO is a
+        // creature the switch made (0xd9 in the user's run), not 0x7fffffff, the id 101PER's new player takes from its
+        // templates. The save's player is 0x7fffffff, so the party's first entry (the one the server's player list still
+        // names until the join, `Server::player_override`) is made another of the party's creatures here; the new player
+        // comes from the save's own record either way.
+        v.sim.runner.server.party.creatures.rotate_left(1);
+        let left = v.sim.runner.server.party.creatures[0];
+        assert_ne!(left, 0x7fff_ffff, "the player who leaves is not the id the new one takes");
+        let game = install().unwrap();
+        let mut res = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).unwrap();
+        let mut area = Area::load(&mut res, "101per", true).unwrap();
+        area.leave_out_sent();
+        let scene = Scene::build(&mut res, &area, 0.0);
+        // As PlayUi::new does for the session: the conversation GUI's feed on.
+        v.sim.runner.server.dialogue.gui_feed = Some(Default::default());
+        v.sim.enter_at("101per", b"", &scene, None).expect("the simulation enters 101PER");
+        let pc = v.sim.pc;
+        assert_eq!(v.sim.runner.server.player_override, None, "the player has joined");
+        let talker = v.sim.runner.server.area.as_ref().unwrap().list.iter().map(|id| id.0).find(|&id| {
+            tsl_sim::dialogue::tag_of(&v.sim.runner, id).is_some_and(|t| t.eq_ignore_ascii_case(b"inv_talker"))
+        });
+        let talker = talker.expect("101PER's inv_talker");
+        for _ in 0..90 {
+            v.sim.runner.frame(33_333, &mut v.sim.lenient);
+            if tsl_sim::dialogue::running(&v.sim.runner).is_some() {
+                break;
+            }
+        }
+        assert_eq!(v.sim.runner.server.dialogue.stats.last_event, (talker, pc), "the dialogue event from inv_talker to the new player");
+        assert_eq!(tsl_sim::dialogue::running(&v.sim.runner), Some(talker), "101Awake runs, owned by inv_talker");
+        assert_eq!(v.sim.runner.server.dialogue.owned(talker).map(|d| d.resref.to_ascii_lowercase()).as_deref(), Some("101awake"));
+        // The GUI the viewer records the server's calls for (PlayUi turns the feed on at its start) is the client's and
+        // outlives the module: 101Awake's first entry reaches it.
+        let arrivals = v.sim.runner.server.dialogue.take_gui_arrivals();
+        assert!(
+            arrivals.iter().any(|a| matches!(a, tsl_sim::dialogue::GuiArrival::Entry { owner, entry: 0, .. } if *owner == talker)),
+            "101Awake's entry 0 reached the GUI after the module change: {:?}",
+            arrivals.iter().map(crate::play_ui::describe_arrival).collect::<Vec<_>>()
+        );
+    }
+
+    /// A module move: the trigger the player arrives in gets its OnEnter after the player has joined (LoadCharacterStart's
+    /// MovePlayerToArea, after the module's own load events: tsl-sim's load.rs, the recordings' tr_talia_intro), so
+    /// GetFirstPC answers the new player there. 104PER's WP_PC_JMP stands in SionArrives, whose a_setsion starts 104Atton
+    /// (its first entry) with GetFirstPC. Back in 104PER from 154HAR (the module kept from the first visit), the player is
+    /// made with the kept module's next id, not the one that left 154HAR: with the arrival's
+    /// subareas entered before the load's events ran, the start named the one that left and failed (AIActionDialogObject
+    /// answered 3), as harbcs did on 104atton's return from 154HAR.
+    #[test]
+    fn the_trigger_the_player_arrives_in_runs_its_on_enter_with_the_new_player() {
+        let Some(mut v) = start("101PER", "arrive104") else { return };
+        v.sim.load_hold(&mut v.scene, Some(&mut v.play));
+        let game = install().unwrap();
+        let scene_of = |module: &str| {
+            let mut res = Resources::new(&game, Some(module), tsl_render::resources::DEFAULT_TEXTURE_PACK).unwrap();
+            let mut area = Area::load(&mut res, module, true).unwrap();
+            area.leave_out_sent();
+            Scene::build(&mut res, &area, 0.0)
+        };
+        let mut scene = scene_of("104per");
+        // The first visit, at the entry point (the airlock: outside SionArrives), then 154HAR.
+        v.sim.enter_at("104per", b"", &scene, None).expect("the simulation enters 104PER");
+        for _ in 0..(1.0 / DT) as u32 {
+            v.sim.frame(DT, &mut scene);
+        }
+        let mut scene = scene_of("154har");
+        v.sim.enter_at("154har", b"", &scene, None).expect("the simulation enters 154HAR");
+        for _ in 0..(1.0 / DT) as u32 {
+            v.sim.frame(DT, &mut scene);
+        }
+        let left = v.sim.runner.server.party.creatures.first().copied().expect("the player in 154HAR");
+        v.sim.runner.server.dialogue.notes.clear();
+        let mut scene = scene_of("104per");
+        v.sim.enter_at("104per", b"wp_pc_jmp", &scene, None).expect("the simulation enters 104PER again");
+        let pc = v.sim.runner.server.party.creatures.first().copied().expect("the player");
+        for _ in 0..(3.0 / DT) as u32 {
+            v.sim.frame(DT, &mut scene);
+        }
+        let notes = &v.sim.runner.server.dialogue.notes;
+        println!("the player left 154HAR as {left:#x} and is {pc:#x} in 104PER; the dialogue's notes: {notes:?}");
+        assert_ne!(left, pc, "the kept module's next id");
+        let failed: Vec<&String> = notes.iter().filter_map(|n| match n {
+            tsl_sim::dialogue::Note::Problem(p) if p.contains("104atton") => Some(p),
+            _ => None,
+        }).collect();
+        assert!(failed.is_empty(), "a_setsion's start failed: {failed:?}");
+        let started = v.sim.runner.server.area.as_ref().unwrap().list.iter().filter_map(|id| v.sim.runner.server.dialogue.owned(id.0)).find(|d| d.resref.eq_ignore_ascii_case("104atton"));
+        let started = started.expect("104Atton started by the trigger the player arrived in");
+        let objects: Vec<u32> = started.players.iter().map(|p| p.object).collect();
+        assert!(objects.contains(&pc), "104Atton's players {objects:x?}, not the new player {pc:#x}");
+    }
+
+    /// A module left and come back to keeps its placeable cameras: SaveGIT writes the GUI's CameraList
+    /// into the module's state and LoadGIT's LoadPlaceableCameras hands it
+    /// to the GUI again. Without it 104PER's harbcs (the Harbinger's arrival, on the return from 154HAR) found no
+    /// camera for its placed shots.
+    #[test]
+    fn a_module_come_back_to_keeps_its_placeable_cameras() {
+        let Some(mut v) = start("101PER", "cameras") else { return };
+        v.sim.load_hold(&mut v.scene, Some(&mut v.play));
+        let game = install().unwrap();
+        let scene_of = |module: &str| {
+            let mut res = Resources::new(&game, Some(module), tsl_render::resources::DEFAULT_TEXTURE_PACK).unwrap();
+            let mut area = Area::load(&mut res, module, true).unwrap();
+            area.leave_out_sent();
+            Scene::build(&mut res, &area, 0.0)
+        };
+        let scene = scene_of("104per");
+        v.sim.enter_at("104per", b"", &scene, None).expect("the simulation enters 104PER");
+        let first: Vec<i32> = v.sim.runner.server.cutscene.cameras.iter().map(|c| c.id).collect();
+        assert_eq!(first.len(), 12, "104PER's GIT has 12 placeable cameras: {first:?}");
+        let scene = scene_of("154har");
+        v.sim.enter_at("154har", b"", &scene, None).expect("the simulation enters 154HAR");
+        let scene = scene_of("104per");
+        v.sim.enter_at("104per", b"wp_pc_jmp", &scene, None).expect("the simulation enters 104PER again");
+        let back: Vec<i32> = v.sim.runner.server.cutscene.cameras.iter().map(|c| c.id).collect();
+        assert_eq!(back, first, "the CameraList on the way back");
+    }
+
+    #[test]
+    fn the_conversation_feed_outlives_a_module_change() {
+        let Some(mut v) = start("101PER", "feed") else { return };
+        v.sim.load_hold(&mut v.scene, Some(&mut v.play));
+        v.sim.runner.server.dialogue.gui_feed = Some(Default::default());
+        let game = install().unwrap();
+        let mut res = Resources::new(&game, Some("154har"), tsl_render::resources::DEFAULT_TEXTURE_PACK).unwrap();
+        let mut area = Area::load(&mut res, "154har", true).unwrap();
+        area.leave_out_sent();
+        let scene = Scene::build(&mut res, &area, 0.0);
+        v.sim.enter_at("154har", b"", &scene, None).expect("the simulation enters 154HAR");
+        assert!(v.sim.runner.server.dialogue.gui_feed.is_some(), "the feed was left behind with 101PER's server");
+    }
+
+    #[test]
+    fn the_client_switch_reads_match_and_messages() {
+        assert_eq!(ClientMode::parse("match"), Some(ClientMode::Match));
+        assert_eq!(ClientMode::parse(" Messages "), Some(ClientMode::Messages));
+        assert_eq!(ClientMode::parse("both"), None);
+        assert_eq!(ClientMode::Messages.name(), "messages");
+    }
+
+    /// The scene's own load leaves out every creature, door and placeable the server's update can carry (a placeable
+    /// that is not static: gives a static one no category), the saved player and its party included
+    /// the load hold then gives the client the area: every object the server sent (its last-update objects) is drawn
+    /// the doors and placeables where the server has them, and the 5/2 hands --play the player's creature at its place.
+    #[test]
+    fn the_load_hold_draws_what_the_server_sent_and_the_5_2_hands_over_the_player() {
+        let Some(mut v) = start("101PER", "hold") else { return };
+        let doors = v.server_ids(|t| matches!(t, Thing::Door(_)));
+        let placeables = v.server_ids(|t| matches!(t, Thing::Placeable(_)));
+        let creatures = v.server_ids(|t| matches!(t, Thing::Creature(_)));
+        assert_eq!(v.left_out.doors, doors.len(), "every door left out");
+        assert_eq!(v.left_out.placeables + v.left_out.static_kept + v.left_out.unknown_kept, placeables.len(), "every placeable left out or kept");
+        assert_eq!(v.left_out.unknown_kept, 0);
+        assert_eq!(v.left_out.creatures, creatures.len(), "every creature left out (the saved player and its party with the GIT's)");
+        assert!(v.scene.instances[..v.loaded].iter().all(|i| !matches!(i.placed.kind, ObjectKind::Creature | ObjectKind::Door)), "the scene's load drew no creature and no door");
+        assert_eq!(v.play.instance, None, "no player instance before the client's 5/2");
+        assert!(v.sim.hold_due());
+
+        v.sim.load_hold(&mut v.scene, Some(&mut v.play));
+        assert!(!v.sim.hold_due());
+        let side = v.sim.client.as_ref().unwrap();
+        assert_eq!(side.rc.last_trailer.map(|t| t.0), Some(LAST_STAGE), "the hold ends with the frame that got through every stage");
+        // The creatures, placeables and doors the server sent: the items, triggers and areas of effect it sends
+        // too since rc-sim-other-bodies are declined until rc-client-objects-update draws them.
+        let sent: Vec<u32> = v.sim.runner.client_state().unwrap().player.luos.iter().filter(|l| matches!(l.luo.object_type, 5 | 9 | 10)).map(|l| l.luo.id).collect();
+        assert!(sent.len() >= doors.len() + placeables.len(), "{} sent", sent.len());
+        for id in &sent {
+            let o = side.rc.objects.get(id).unwrap_or_else(|| panic!("{id:#x} sent and not held"));
+            assert!(o.drawn(), "{id:#x} drawn");
+        }
+        // The player's creature: its 'A' made its instance, the 5/2 handed it to --play where the server has it.
+        let pc = v.sim.runner.server.party.controlled_creature();
+        assert_eq!(side.rc.player_creature(), Some(pc));
+        let pc_instance = side.rc.instance_of(pc);
+        assert!(pc_instance.is_some());
+        assert_eq!((v.sim.pc, v.sim.pc_instance, v.play.instance), (pc, pc_instance, pc_instance));
+        let at = Vec3::from(v.sim.runner.creature_of(pc).unwrap().data.object.position());
+        assert!(v.play.player.pos.distance(at) < 0.01, "--play at {}, the server's creature at {at}", v.play.player.pos);
+        // The lookups are the client's table: every door and placeable by its instance, both ways, where the server's is.
+        for &id in doors.iter().chain(placeables.iter()) {
+            let i = v.sim.instance_of_object(id).unwrap_or_else(|| panic!("{id:#x} has an instance"));
+            assert_eq!(Some(i), side.rc.instance_of(id));
+            assert_eq!(v.sim.object_of_instance(i), Some(id));
+            let server = Vec3::from(v.sim.runner.server.area.as_ref().unwrap().get(ObjectId(id)).unwrap().object().position());
+            let drawn = v.scene.instances[i].base.w_axis.truncate();
+            assert!(drawn.distance(server) < 0.01, "{id:#x} drawn at {drawn}, the server's at {server}");
+        }
+        let mut followed = v.sim.followed_ids();
+        followed.sort_unstable();
+        let mut held: Vec<u32> = side.rc.objects().filter(|o| o.instance.is_some() && o.id != pc).map(|o| o.id).collect();
+        held.sort_unstable();
+        assert_eq!(followed, held, "the mirror follows the client's table, the driven creature apart");
+        // The party line's count: the other members each drawn.
+        let members = &v.sim.runner.server.party.creatures[1..];
+        assert!(!members.is_empty() && members.iter().all(|m| side.rc.objects.get(m).is_some_and(|o| o.drawn())));
+    }
+
+    /// A creature CreateObject makes is drawn by its 'A' once the player's creature perceives it; DestroyObject's 'D'
+    /// fades it out (the census counts it gone while it fades), and the client deletes it when FadeObject answers 1:
+    /// its instances leave the scene and the lookups no longer find it.
+    #[test]
+    fn a_made_creature_is_drawn_and_a_destroyed_one_fades_and_leaves() {
+        let Some(mut v) = start("101PER", "made") else { return };
+        v.sim.load_hold(&mut v.scene, Some(&mut v.play));
+        let pc = v.sim.pc;
+        let c = v.sim.runner.creature_of(pc).unwrap();
+        let (p, o) = (c.data.object.position(), c.data.object.orientation());
+        let position = [p[0] + 3.0 * o[0], p[1] + 3.0 * o[1], p[2]];
+        let location = Value::Engine(tsl_sim::script::ENGINE_LOCATION, v.sim.runner.new_engine(tsl_sim::script::Engine::Location { position, orientation: [-o[0], -o[1], 0.0] }));
+        v.sim.runner.engine_call("CreateObject", &[Value::Int(1), Value::String("n_commf002".into()), location], pc);
+        let made = v.sim.runner.server.area.as_ref().unwrap().list.iter().map(|id| id.0).find(|&id| tsl_sim::dialogue::tag_of(&v.sim.runner, id).is_some_and(|t| t.eq_ignore_ascii_case(b"admoff"))).expect("CreateObject made it");
+        assert_eq!(v.sim.instance_of_object(made), None, "not drawn before its 'A'");
+        v.run(1.0);
+        let i = v.sim.instance_of_object(made).expect("drawn after its 'A'");
+        assert!(!v.scene.instances[i].hidden);
+        assert_eq!(v.sim.object_of_instance(i), Some(made));
+        assert!(!v.sim.client_leaving(made));
+
+        v.sim.runner.engine_call("DestroyObject", &[Value::Object(made), Value::Float(0.0), Value::Int(0), Value::Float(0.0)], pc);
+        v.run(0.5);
+        assert!(v.sim.client_leaving(made), "its 'D' asked for the fade-out");
+        assert!(v.sim.client.as_ref().unwrap().rc.objects.contains_key(&made), "still held while it fades");
+        v.run(4.0);
+        assert!(!v.sim.client.as_ref().unwrap().rc.objects.contains_key(&made), "deleted once its fade ran its time");
+        assert_eq!(v.sim.instance_of_object(made), None);
+        assert!(v.scene.instances[i].hidden, "its instance left the scene");
+    }
+
+    /// A module change: the scene the client drew in is gone (the viewer loads the next module's first), so the frames
+    /// left in the ring are not applied and the objects let go of their instances; the unload's 3/8 empties the client,
+    /// the next module's updates fill it again (the ids repeat: the object array is renewed), the hold draws them.
+    #[test]
+    fn a_module_change_empties_the_client_and_the_next_module_fills_it() {
+        let Some(mut v) = start("101PER", "module") else { return };
+        v.sim.load_hold(&mut v.scene, Some(&mut v.play));
+        v.run(0.5);
+        let before = v.sim.client.as_ref().unwrap().rc.objects.len();
+        assert!(before > 100, "{before} held");
+        // A frame written and not pumped, for the module left behind.
+        v.sim.runner.frame(200_000, &mut v.sim.lenient);
+        let game = install().unwrap();
+        let mut res = Resources::new(&game, Some("103per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).unwrap();
+        let mut area = Area::load(&mut res, "103per", true).unwrap();
+        area.leave_out_sent();
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let first = scene.instances.len();
+        let pc = v.sim.pc;
+        let hands_before = v.sim.hands.get(&pc).copied();
+        v.sim.enter_at("103per", b"", &scene, None).expect("the simulation enters 103PER");
+        assert!(v.sim.client.as_ref().unwrap().rc.objects.values().all(|o| o.instance.is_none()), "the old scene's instances let go");
+        // The mirror's per-creature memories are the module's (ids repeat in every module, and the party's items are
+        // made again with new ids): none is carried over, so no weapon switch is seen where nothing was equipped.
+        assert!(v.sim.hands.is_empty() && v.sim.injured.is_empty(), "the old module's hands and IsInjured answers carried over");
+        let hands_after = v.sim.runner.creature_of(pc).map(|c| {
+            let slot = |mask: u32| c.data.equipment.iter().find(|(m, _)| *m == mask).map_or(0, |(_, item)| item.object.id.0);
+            (slot(0x10), slot(0x20))
+        });
+        println!("the player's hands in 101PER {hands_before:x?}, in 103PER {hands_after:x?}");
+        assert!(v.sim.hold_due());
+        v.sim.load_hold(&mut scene, None);
+        let side = v.sim.client.as_ref().unwrap();
+        assert_eq!(side.rc.area.module, "103per");
+        assert!(scene.instances[..first].iter().all(|i| !i.hidden), "nothing of the new scene's own load hidden by the old objects' removal");
+        // The creatures, placeables and doors the server sent: the items, triggers and areas of effect it sends
+        // too since rc-sim-other-bodies are declined until rc-client-objects-update draws them.
+        let sent: Vec<u32> = v.sim.runner.client_state().unwrap().player.luos.iter().filter(|l| matches!(l.luo.object_type, 5 | 9 | 10)).map(|l| l.luo.id).collect();
+        assert!(!sent.is_empty());
+        for id in &sent {
+            let o = side.rc.objects.get(id).unwrap_or_else(|| panic!("{id:#x} sent and not held"));
+            assert!(o.instance.is_some_and(|i| i >= first), "{id:#x} drawn in the new scene");
+        }
+        assert!(side.rc.tally.applied.get(&8).is_some_and(|&n| n == 1), "one 3/8 applied");
+    }
+
+    /// A 5/2 for a creature that has moved since its 'A' (the creature 'U' that would move the client's copy is wave
+    /// 3's; the mirror drives the instance from the server): the viewer takes it over where the server has it, not where
+    /// its 'A' put it, as `follow_control` does under `match`. Tab-ing back to a character that walked would otherwise
+    /// put it at its place of the load, and --play writes the walker's position into the server's creature.
+    #[test]
+    fn a_5_2_for_a_creature_that_moved_takes_it_over_where_the_server_has_it() {
+        let Some(mut v) = start("101PER", "moved") else { return };
+        v.sim.load_hold(&mut v.scene, Some(&mut v.play));
+        let member = v.sim.runner.server.party.creatures[1];
+        let held = v.sim.client.as_ref().unwrap().rc.objects.get(&member).map(|o| o.block.position).expect("the client holds the party member");
+        let moved = [held[0] + 2.5, held[1] - 1.5, held[2]];
+        v.sim.runner.server.area.as_mut().unwrap().set_position(ObjectId(member), moved.map(f32::to_bits), false);
+        let instance = v.sim.client.as_ref().unwrap().rc.instance_of(member);
+        let control = Control { id: member, instance, camera_follow: true, applied: true };
+        v.sim.take_client_control(&control, &mut v.scene, Some(&mut v.play));
+        assert_eq!(v.sim.pc, member);
+        let at = v.play.player.pos;
+        assert!(at.distance(Vec3::from(moved)) < 0.01, "--play drives {at}, the server's creature stands at {moved:?} (its 'A' put it at {held:?})");
+    }
+
+    #[test]
+    fn the_viewer_keeps_the_control_record_across_a_module_change() {
+        let Some(mut v) = start("101PER", "ctrlrec") else { return };
+        v.sim.load_hold(&mut v.scene, Some(&mut v.play));
+        v.run(0.5);
+        let member = v.sim.runner.server.party.creatures[1];
+        let member_tag = String::from_utf8_lossy(&tsl_sim::dialogue::tag_of(&v.sim.runner, member).expect("the 101PER party member has a tag")).into_owned();
+        let instance = v.sim.client.as_ref().unwrap().rc.instance_of(member);
+        v.sim.take_client_control(&Control { id: member, instance, camera_follow: true, applied: true }, &mut v.scene, Some(&mut v.play));
+        assert_eq!(v.sim.pc, member, "--play drives the party member now");
+        assert_eq!(v.sim.pc_tag.as_deref(), Some(member_tag.as_str()), "the tag the 5/2's hand-over recorded");
+        // The module change (as `a_module_change_empties_the_client_and_the_next_module_fills_it`).
+        let game = install().unwrap();
+        let mut res = Resources::new(&game, Some("103per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).unwrap();
+        let mut area = Area::load(&mut res, "103per", true).unwrap();
+        area.leave_out_sent();
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        v.sim.enter_at("103per", b"", &scene, None).expect("the simulation enters 103PER");
+        assert_eq!(v.sim.pc, member, "enter_at overwrote the driven creature with the new module's party line");
+        assert_eq!(v.sim.pc_tag.as_deref(), Some(member_tag.as_str()));
+        // The frames the change wrote, pumped one at a time instead of by `load_hold`, watching the record across
+        // the 5/2s: until the new player's arrives, the driven creature is still the 101PER party member.
+        let new_pc = v.sim.runner.server.party.creatures.first().copied().unwrap();
+        assert_ne!(new_pc, member, "the new module's player is another creature");
+        let mut got_new = false;
+        for _ in 0..150 {
+            v.sim.client_frame(&mut scene, None, 0.0, true);
+            if v.sim.client.as_ref().unwrap().rc.player_creature() == Some(new_pc) {
+                got_new = true;
+                break;
+            }
+            assert_eq!(v.sim.pc, member, "a frame of the module change moved the control record");
+            v.sim.frame(1.0 / 30.0, &mut scene);
+        }
+        assert!(got_new, "103PER's 5/2 for the new player did not arrive within 5 s");
+        assert_eq!(v.sim.pc, new_pc, "the new player's 5/2 moved the record");
+    }
+
+    /// `start` with `--client match` (the walking world's creatures are matched to the simulation's by the scene's instances).
+    fn start_match(name: &str, test: &str) -> Option<Viewer> {
+        let game = install()?;
+        let save_dir = save_copy(name, test)?;
+        let save = tsl_formats::save::Save::open(&save_dir).ok()?;
+        let module = save.info.as_ref()?.last_module.to_ascii_lowercase();
+        let mut res = Resources::new(&game, Some(&module), tsl_render::resources::DEFAULT_TEXTURE_PACK).ok()?;
+        res.mount_save(&save);
+        let mut area = Area::load(&mut res, &module, false).ok()?;
+        let mut spawn = crate::load_save_objects(&mut res, &mut area, &save).ok()??;
+        let left_out = tsl_render::area::LeftOut::default();
+        spawn.object = None;
+        let traveller = spawn.clone();
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).ok()?;
+        let loaded = scene.instances.len();
+        let sim = PlaySim::new_with_client(&game, Some(&save_dir), &module, &scene, play.instance, false).ok()?;
+        Some(Viewer { scene, play, sim, left_out, loaded, save: save_dir, traveller })
+    }
+
+    /// The creature the engine's creature test (NoCreaturesOnLine as TestDirectLine asks it, the player's walker walking in the
+    /// walking world) names for a walk from `start` to `end`, its id; None for none. The walls are not
+    /// asked: the tests put creatures where the simulation walked them, which may be anywhere on the floor.
+    fn line_creature(v: &Viewer, start: Vec3, end: Vec3) -> Option<u32> {
+        let tsl_render::player::World::Sim(sim) = &v.play.world else { return None };
+        let mut hit = tsl_walkmesh::WalkHitInfo::new();
+        let found = tsl_walkmesh::no_creatures_on_line_report(sim.as_ref(), start.to_array(), end.to_array(), &v.play.walker, tsl_walkmesh::CreatureTest::DIRECT_LINE, Some(&mut hit)).ok()?;
+        found.blocker.map(|id| {
+            assert_eq!(hit.object, id, "the hit report names the creature");
+            id
+        })
+    }
+
+    /// The player's walking world is its own copy of the area: its creatures stood where the area loaded them while the
+    /// simulation walked the party away (the followers' walk), so the player's step met a creature that was no longer there
+    /// (and none where Kreia had gone). `walk_creatures::mirror` puts each copy where the simulation has its creature, hit
+    /// points and the flag the creature test passes over with it, the area's list kept in x order; the creature test
+    /// (NoCreaturesOnLine, TestDirectLine's) then meets it at its new place and not at its old one.
+    #[test]
+    fn the_walking_worlds_creatures_follow_the_simulations() {
+        use tsl_render::player::World;
+        let Some(mut v) = start_match("101PER", "walkmirror") else { return };
+        let pc = v.sim.pc;
+        // A creature of the simulation the scene shows, other than the player.
+        let (id, instance) = v.sim.instances.iter().map(|(&id, &i)| (id, i)).find(|&(id, _)| id != pc && v.sim.runner.creature_of(id).is_some()).expect("a creature the scene shows");
+        let mine = v.scene.instances[instance].placed.object.expect("the scene's instance names the walking world's creature");
+        // (A party member the scene shows but the area's load did not place in the walking world gets its copy first.)
+        crate::walk_creatures::mirror(&v.sim, &v.scene, &mut v.play);
+        let World::Sim(walk) = &v.play.world else { panic!("the walking world has the simulation's area") };
+        let before = walk.creature(mine).expect("the walking world has the creature").data.object.position();
+        // The simulation walks it 6 m (what the follow walk does to a party member).
+        let to = [before[0] + 6.0, before[1], before[2]];
+        v.sim.runner.set_position(id, to);
+        let moved = crate::walk_creatures::mirror(&v.sim, &v.scene, &mut v.play);
+        assert!(moved >= 1, "the mirror moved a copy");
+        let World::Sim(walk) = &v.play.world else { unreachable!() };
+        assert_eq!(walk.creature(mine).unwrap().data.object.position(), to, "the copy is where the simulation put the creature");
+        // The area's list is in x order round it (the creature test searches by x).
+        let xs: Vec<f32> = walk.list.iter().filter_map(|id| walk.get(*id)).map(|t| t.object().position()[0]).collect();
+        assert!(xs.windows(2).all(|w| w[0] <= w[1]), "the walking world's list is in x order after the mirror");
+        // A walk across the creature's new place meets it (TestDirectLine's -3, the hit naming it); across its old place does not.
+        let across = |at: [f32; 3]| line_creature(&v, Vec3::new(at[0] - 1.0, at[1], at[2]), Vec3::new(at[0] + 1.0, at[1], at[2]));
+        assert_eq!(across(to), Some(mine.0), "the creature is in the way where the simulation has it");
+        assert_eq!(across(before), None, "and no longer where it stood");
+        // Killed in the simulation: its copy is passed over, so the player's step walks through the body.
+        if let Some(tsl_sim::Thing::Creature(c)) = v.sim.runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(id))) {
+            c.data.object.current_hp = 0;
+        }
+        crate::walk_creatures::mirror(&v.sim, &v.scene, &mut v.play);
+        // (Not `None`: the test picks the creature by a hash map's order, and in 101PER the assassin droids stand close together,
+        // so another one may be on the line. Found at the integration of round 4: it failed about one run in ten.)
+        assert_ne!(line_creature(&v, Vec3::new(to[0] - 1.0, to[1], to[2]), Vec3::new(to[0] + 1.0, to[1], to[2])), Some(mine.0), "a creature at 0 hit points is passed over");
+    }
+
+    /// The save's party members are in the scene and the simulation but were never placed in the walking world (main.rs's
+    /// `load_save_objects` adds them to the scene alone), so the leader's step walked through its companions. `mirror` gives
+    /// the walking world a copy of each (under the id the scene names it by), and the creature test then meets it: the
+    /// game's TestDirectLine answers -3 for a party member as for any creature, and BumpFriends moves the member aside.
+    #[test]
+    fn a_party_member_the_scene_shows_is_in_the_walking_world_and_in_the_players_way() {
+        use tsl_render::player::World;
+        let Some(mut v) = start_match("201TEL", "walkparty") else { return };
+        let pc = v.sim.pc;
+        let members: Vec<u32> = v.sim.runner.server.party.creatures.iter().copied().filter(|&id| id != pc).collect();
+        assert!(!members.is_empty(), "the test save has party members");
+        let World::Sim(walk) = &v.play.world else { panic!() };
+        let copies = |v: &Viewer, walk: &tsl_render::area::SimArea| members.iter().filter(|&&m| v.sim.instance_of(m).and_then(|i| v.scene.instances[i].placed.object).is_some_and(|o| walk.creature(o).is_some())).count();
+        assert_eq!(copies(&v, walk), 0, "the walking world has no copy of a party member before");
+        crate::walk_creatures::mirror(&v.sim, &v.scene, &mut v.play);
+        let World::Sim(walk) = &v.play.world else { panic!() };
+        assert_eq!(copies(&v, walk), members.len(), "a copy of each after");
+        // The step toward the first member's place meets it.
+        let first = members[0];
+        let at = v.sim.position(first).unwrap();
+        let mine = v.sim.instance_of(first).and_then(|i| v.scene.instances[i].placed.object).unwrap();
+        let step = line_creature(&v, Vec3::new(at.x - 1.0, at.y, at.z), Vec3::new(at.x + 1.0, at.y, at.z));
+        assert_eq!(step, Some(mine.0), "the leader's step meets the party member");
+        // The area's list stays in x order round the new creatures.
+        let World::Sim(walk) = &v.play.world else { panic!() };
+        let xs: Vec<f32> = walk.list.iter().filter_map(|id| walk.get(*id)).map(|t| t.object().position()[0]).collect();
+        assert!(xs.windows(2).all(|w| w[0] <= w[1]), "the walking world's list is in x order");
+    }
+
+    /// The viewer places the arriving party by the default formation, the simulation by the party's (`Party::formation`, which a
+    /// walk's TestAndResetPath mirrors and a module change keeps): a member standing more than half a metre from where the
+    /// scene put its copy has no match by position, so it was never followed (the slice's "party members matched to the scene in
+    /// 202tel: 2 of 2" read 0 of 2 once the followers walked). Such a member takes the scene copy made from it (the instance's
+    /// template is its tag), wherever that copy stands; the mirror then moves it where the simulation has the member.
+    #[test]
+    fn a_party_member_in_a_mirrored_formation_still_has_its_scene_instance() {
+        let Some(mut v) = start_match("201TEL", "mirrored") else { return };
+        let pc = v.sim.pc;
+        let members: Vec<u32> = v.sim.runner.server.party.creatures.iter().copied().filter(|&id| id != pc).collect();
+        assert!(members.len() >= 2 && members.iter().all(|m| v.sim.instance_of(*m).is_some()), "matched at the load");
+        for &m in &members {
+            let at = v.sim.position(m).unwrap();
+            v.sim.runner.set_position(m, [at.x + 1.5, at.y - 1.5, at.z]);
+        }
+        v.sim.rematch(&v.scene, v.play.instance);
+        for &m in &members {
+            assert!(v.sim.instance_of(m).is_some(), "member {m:#x} has no scene instance after its formation spot moved 2 m");
+        }
+        let mut instances: Vec<usize> = members.iter().filter_map(|m| v.sim.instance_of(*m)).collect();
+        instances.sort_unstable();
+        instances.dedup();
+        assert_eq!(instances.len(), members.len(), "each member has its own instance");
+    }
+
+    /// A mirrored formation puts each member on the other side, where the scene put another member's copy: the copy a
+    /// member gets must be its own (the scene instance's template is the creature's tag), not the one nearest it, or the
+    /// party walks in each other's bodies (the slice's 202TEL drew Mira with Atton's model under her name). Both the swap
+    /// onto the other copy's spot (the 0.5 m match) and a swap 1.5 m off it (the party fallback) are tried.
+    #[test]
+    fn a_party_member_in_a_mirrored_formation_gets_its_own_scene_copy() {
+        for off in [0.0f32, 1.5] {
+            let Some(mut v) = start_match("201TEL", "mirrorswap") else { return };
+            let pc = v.sim.pc;
+            let members: Vec<u32> = v.sim.runner.server.party.creatures.iter().copied().filter(|&id| id != pc).collect();
+            assert!(members.len() >= 2, "the test save has two party members");
+            let spots: Vec<Vec3> = members.iter().map(|m| v.sim.position(*m).unwrap()).collect();
+            for (k, &m) in members.iter().enumerate() {
+                let to = spots[(k + 1) % spots.len()] + Vec3::new(off, 0.0, 0.0);
+                v.sim.runner.set_position(m, to.to_array());
+            }
+            v.sim.rematch(&v.scene, v.play.instance);
+            for &m in &members {
+                let tag = v.sim.runner.creature_of(m).unwrap().data.object.tag.clone();
+                let i = v.sim.instance_of(m).unwrap_or_else(|| panic!("member {m:#x} has a scene instance (offset {off})"));
+                let template = &v.scene.instances[i].placed.template;
+                assert!(template.as_bytes().eq_ignore_ascii_case(&tag), "member {m:#x} ({}) is drawn with the copy of {template} (offset {off})", String::from_utf8_lossy(&tag));
+            }
+        }
+    }
+
+    /// The followers doubled back on a walk and the party's formation is mirrored (CSWParty::InvertFormation negates each
+    /// follower's offset's x; a module change keeps it). The next module's arrival places the scene's party members by that
+    /// formation (`travel_to` reads `Play::party_formation`, which the simulation's frame hands over), as PositionParty places
+    /// the simulation's: each member is matched to its copy by where it stands, with no fallback and no jump on the first frame.
+    #[test]
+    fn the_arrival_places_the_party_by_the_simulations_formation() {
+        let Some(mut v) = start_match("201TEL", "arrivalformation") else { return };
+        let game = install().unwrap();
+        {
+            let f = &mut v.sim.runner.server.party.formation;
+            for o in f.offsets.iter_mut() {
+                o[0] = -o[0];
+            }
+            f.inverted = true;
+        }
+        crate::walk_creatures::mirror(&v.sim, &v.scene, &mut v.play);
+        assert_eq!(v.play.party_formation, Some(v.sim.runner.server.party.formation.offsets), "the simulation hands its formation over");
+        let destination = tsl_sim::transition::Destination { module: "202tel".into(), tag: b"from_201tel".to_vec() };
+        let arrival = crate::travel_to(&game, tsl_render::resources::DEFAULT_TEXTURE_PACK, &destination, &v.play, &v.traveller).expect("the arrival in 202TEL");
+        v.sim.enter_at("202tel", b"from_201tel", &arrival.scene, arrival.play.instance).expect("the simulation enters 202TEL");
+        let pc = v.sim.pc;
+        let members: Vec<u32> = v.sim.runner.server.party.creatures.iter().copied().filter(|&id| id != pc).collect();
+        assert!(members.len() >= 2, "the test save has two party members");
+        for &m in &members {
+            let i = v.sim.instance_of(m).unwrap_or_else(|| panic!("member {m:#x} has no scene instance in 202TEL"));
+            let (theirs, ours) = (Vec3::from(arrival.scene.instances[i].placed.position), v.sim.position(m).unwrap());
+            assert!(theirs.distance(ours) < 0.5, "member {m:#x}: the scene's copy stands {:.2} m from the simulation's member", theirs.distance(ours));
+        }
+    }
+
+    #[test]
+    fn a_party_member_with_the_follow_action_at_its_head_is_not_server_moved() {
+        let Some(mut v) = start("201TEL", "followhead") else { return };
+        let pc = v.sim.pc;
+        let members: Vec<u32> = v.sim.runner.server.party.creatures.iter().copied().filter(|&id| id != pc).collect();
+        assert!(!members.is_empty(), "the test save has party members");
+        let member = members[0];
+        // ActionFollowLeader on the member: the follow action (0x3d) at the head of its queue.
+        assert!(matches!(v.sim.runner.action_call(member, "ActionFollowLeader", &[], None), tsl_sim::actions::Called::Done), "the follow action is planned");
+        v.run(DT);
+        let head = v.sim.runner.server.state(member).and_then(|s| s.actions.nodes.front()).map(|n| n.kind);
+        assert_eq!(head, Some(0x3d), "the follow action is at the head of the member's queue");
+        let instance = v.sim.instance_of(member).expect("the member has a scene instance");
+        let client = v.scene.instances[instance].client.as_ref().expect("the member's client creature");
+        assert!(!client.anim.server_moved, "the follow branch ran: server-moved turn did not");
+    }
+
+    /// A creature the simulation destroys (a script's DestroyObject: HK-50, a mine) is gone from the server's one area, so its
+    /// copy goes from the player's walking world too: the player's step no longer meets it.
+    #[test]
+    fn a_creature_the_simulation_destroys_leaves_the_walking_world() {
+        use tsl_render::player::World;
+        let Some(mut v) = start_match("101PER", "walkdestroy") else { return };
+        let pc = v.sim.pc;
+        let (id, instance) = v.sim.instances.iter().map(|(&id, &i)| (id, i)).find(|&(id, _)| id != pc && v.sim.runner.creature_of(id).is_some()).expect("a creature the scene shows");
+        let mine = v.scene.instances[instance].placed.object.expect("the walking world's id");
+        crate::walk_creatures::mirror(&v.sim, &v.scene, &mut v.play);
+        let World::Sim(walk) = &v.play.world else { panic!() };
+        assert!(walk.creature(mine).is_some(), "the walking world has the creature");
+        // DestroyObject: out of the area's list and objects.
+        let area = v.sim.runner.server.area.as_mut().unwrap();
+        area.list.retain(|o| o.0 != id);
+        area.objects.remove(&ObjectId(id));
+        crate::walk_creatures::mirror(&v.sim, &v.scene, &mut v.play);
+        let World::Sim(walk) = &v.play.world else { panic!() };
+        assert!(walk.creature(mine).is_none() && !walk.list.contains(&mine), "its copy is out of the walking world");
+    }
+
+    /// The model the scene shows for an instance, lower case.
+    fn model_of(v: &Viewer, instance: Option<usize>) -> String {
+        instance.and_then(|i| v.scene.instances.get(i)).map(|i| i.placed.model.to_ascii_lowercase()).unwrap_or_default()
+    }
+
+    /// The model the appearance row `row` gives a creature (`dress`, as the area's load builds one).
+    fn model_for(row: u16, like: &tsl_world::Creature) -> String {
+        let game = install().unwrap();
+        let mut res = Resources::new(&game, None, tsl_render::resources::DEFAULT_TEXTURE_PACK).unwrap();
+        let mut c = like.clone();
+        c.stats.appearance_type = row;
+        tsl_render::dress::dress(&mut res, &c).unwrap().model.to_ascii_lowercase()
+    }
+
+    /// `--client match`: the body the scene shows for the creature the viewer drives follows the creature's appearance
+    /// as the game's client draws every creature from the appearance the server sent. a_104per_enter's
+    /// EffectDisguise(279) through ApplyEffectToObject (the airlock's space suit) is CSWSCreature::SetDisguise:
+    /// the stats' appearance becomes the effect's; the scene's body for the player is drawn again at the next frame
+    /// (a new instance of that appearance's model, the old one out of the scene), and the log says so.
+    #[test]
+    fn a_disguise_on_the_driven_creature_is_drawn_at_the_next_frame_under_match() {
+        let Some(mut v) = start_with("201TEL", "disguise-match", false) else { return };
+        let pc = v.sim.pc;
+        let own = v.sim.runner.creature_of(pc).unwrap().data.clone();
+        let before = v.sim.pc_instance;
+        assert!(before.is_some(), "the scene shows the driven creature");
+        let was = model_of(&v, before);
+        let suit = 279u16;
+        let want = model_for(suit, &own);
+        assert_ne!(was, want, "the suit is not the creature's own look");
+        // Nothing changed: nothing is drawn again.
+        assert!(v.sim.follow_control(&mut v.scene, Some(&mut v.play)).is_empty());
+        let effect = match v.sim.runner.engine_call("EffectDisguise", &[Value::Int(suit as i32)], 0x7f00_0000) {
+            tsl_sim::script::Answer::Push(mut e) => e.remove(0),
+            other => panic!("EffectDisguise: {other:?}"),
+        };
+        let applied = v.sim.runner.engine_call("ApplyEffectToObject", &[Value::Int(2), effect, Value::Object(pc), Value::Float(0.0)], 0x7f00_0000);
+        assert!(matches!(applied, tsl_sim::script::Answer::Push(_)), "{applied:?}");
+        let c = &v.sim.runner.creature_of(pc).unwrap().data;
+        assert_eq!((c.stats.appearance_type, c.is_disguised), (suit, 1), "SetDisguise: the stats' appearance is the effect's");
+        let lines = v.sim.follow_control(&mut v.scene, Some(&mut v.play));
+        assert!(lines.iter().any(|l| l.contains("appearance changed from")), "{lines:?}");
+        let now = v.sim.pc_instance;
+        assert_ne!(now, before, "a new body");
+        assert_eq!(model_of(&v, now), want, "the suit's model");
+        assert!(v.scene.instances[before.unwrap()].hidden, "the old body is out of the scene");
+        assert_eq!(v.play.instance, now, "--play drives the new body");
+        assert_eq!(v.scene.instances[now.unwrap()].placed.object, Some(ObjectId(pc)));
+        // Once: the next frame draws nothing again.
+        assert!(v.sim.follow_control(&mut v.scene, Some(&mut v.play)).is_empty());
+        // A party member's disguise (a_toggle_suit, 105PER) is not drawn under match: said once, the body stays.
+        let member = v.sim.runner.server.party.creatures[1];
+        {
+            let body = *v.sim.instances.get(&member).expect("the scene's creature matched to the party member");
+            let kept = model_of(&v, Some(body));
+            let effect = match v.sim.runner.engine_call("EffectDisguise", &[Value::Int(suit as i32)], 0x7f00_0000) {
+                tsl_sim::script::Answer::Push(mut e) => e.remove(0),
+                other => panic!("EffectDisguise: {other:?}"),
+            };
+            let applied = v.sim.runner.engine_call("ApplyEffectToObject", &[Value::Int(2), effect, Value::Object(member), Value::Float(0.0)], 0x7f00_0000);
+            assert!(matches!(applied, tsl_sim::script::Answer::Push(_)), "{applied:?}");
+            let lines = v.sim.follow_control(&mut v.scene, Some(&mut v.play));
+            assert!(lines.iter().any(|l| l.contains("not modelled under match") && l.contains("--client messages")), "{lines:?}");
+            assert_eq!(model_of(&v, Some(body)), kept, "the member's body is the one the scene built");
+            assert!(v.sim.follow_control(&mut v.scene, Some(&mut v.play)).is_empty(), "said once");
+        }
+    }
+
+    /// `--client match`: after a module change the scene's own body for the player is the traveller's (the character the
+    /// session started with); the game's client draws the player from the creature the server holds at every area load
+    /// so the next frame draws it from the simulation's creature: the player who plays T3-M4 is the droid in the next
+    /// module, not the new game's human.
+    #[test]
+    fn after_a_module_change_the_player_is_drawn_from_the_simulations_creature_under_match() {
+        let Some(mut v) = start_with("201TEL", "module-match", false) else { return };
+        let pc = v.sim.pc;
+        let own = v.sim.runner.creature_of(pc).unwrap().data.clone();
+        // The player plays another creature's look (T3-M4's appearance 2), as SwitchPlayerCharacter and the module's
+        // creature carry it: the simulation's creature is the droid, the scene built for the traveller is the human.
+        let droid = 2u16;
+        if let Some(Thing::Creature(c)) = v.sim.runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc)) {
+            c.data.stats.appearance_type = droid;
+        }
+        let game = install().unwrap();
+        let mut res = Resources::new(&game, Some("202tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK).unwrap();
+        let mut area = Area::load(&mut res, "202tel", true).unwrap();
+        // main.rs `travel_to`: the traveller's creature is added to the arriving area and the scene built from it.
+        area.add_creature(&mut res, &own);
+        let scene = Scene::build(&mut res, &area, 0.0);
+        let own_model = model_for(own.stats.appearance_type, &own);
+        let player_instance = scene.instances.iter().position(|i| i.placed.model.eq_ignore_ascii_case(&own_model));
+        assert!(player_instance.is_some(), "the traveller's body is in the new scene");
+        v.scene = scene;
+        // A game that was never saved: the module change carries the player from TEMP:pifo, the creature as it is.
+        v.sim.save = None;
+        v.sim.enter_at("202tel", b"from_201tel", &v.scene, player_instance).expect("the simulation enters 202TEL");
+        let lines = v.sim.follow_control(&mut v.scene, Some(&mut v.play));
+        assert!(lines.iter().any(|l| l.contains("the module change") && l.contains("drawn from the simulation's creature")), "{lines:?}");
+        let pc = v.sim.pc;
+        let creature = v.sim.runner.creature_of(pc).unwrap().data.clone();
+        assert_eq!(creature.stats.appearance_type, droid, "the simulation's player is still the droid after the move");
+        assert_eq!(model_of(&v, v.sim.pc_instance), model_for(droid, &creature), "the droid's model, not the traveller's");
+        assert_ne!(v.sim.pc_instance, player_instance);
+    }
+
+    #[test]
+    fn the_seed_starts_the_servers_dice() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let area = Area::load(&mut res, "101per", true).unwrap();
+        let scene = Scene::build(&mut res, &area, 0.0);
+        // The seed the simulation starts the first frame with, and the draw rand makes from it.
+        let first = |seed: Option<u32>| {
+            let sim = PlaySim::new_seeded(&game, None, "101per", &scene, None, false, seed).unwrap();
+            let seed = sim.runner.server.rand_seed;
+            (seed, tsl_nwscript::commands::random::rand_step(seed).1)
+        };
+        let (one, two, one_again, none, zero) = (first(Some(1)), first(Some(2)), first(Some(1)), first(None), first(Some(0)));
+        assert_ne!(one.0, two.0, "seeds 1 and 2 start different seeds");
+        assert_ne!(one.1, two.1, "seeds 1 and 2 give different first draws");
+        assert_eq!(one, one_again, "the same seed gives the same start");
+        assert_eq!(none, zero, "no --seed is the load's 0: today's dice");
+        assert_ne!(none, one, "a seed moves the start");
+    }
+}

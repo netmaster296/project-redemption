@@ -1,0 +1,12 @@
+[package]
+name = "tsl-pazaak"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption Pazaak card game rules, opponent AI, and turn state machine"
+
+[dependencies]
+
+[lints]
+workspace = true

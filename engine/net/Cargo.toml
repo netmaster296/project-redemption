@@ -1,0 +1,15 @@
+[package]
+name = "tsl-net"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption client/server message serialization and protocol handlers over traits"
+
+[dependencies]
+
+[dev-dependencies]
+tsl-formats = { path = "../formats" }
+
+[lints]
+workspace = true

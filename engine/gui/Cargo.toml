@@ -1,0 +1,13 @@
+[package]
+name = "tsl-gui"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Project Redemption standalone GUI framework (manager, panels, controls, layout, and rendering)"
+
+[dev-dependencies]
+tsl-formats = { path = "../formats" }
+
+[lints]
+workspace = true
