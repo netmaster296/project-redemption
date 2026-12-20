@@ -499,7 +499,7 @@ pub fn resolve_name(root: &Path, name: &str, lookup: impl Fn(&str) -> Option<Pat
     let bytes = name.as_bytes();
     let is_drive = bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
     let Some((alias, rest)) = name.split_once(':').filter(|_| !is_drive) else {
-        return root.join(name);
+        return if is_drive { PathBuf::from(name) } else { root.join(name) };
     };
     let upper = alias.to_ascii_uppercase();
     let folder = if upper == "FULLPATH" {
@@ -514,7 +514,15 @@ pub fn resolve_name(root: &Path, name: &str, lookup: impl Fn(&str) -> Option<Pat
             other => root.join(other.to_ascii_lowercase()),
         }
     };
-    if rest.is_empty() { folder } else { folder.join(rest.replace('/', "\\")) }
+    if rest.is_empty() {
+        folder
+    } else {
+        #[cfg(windows)]
+        let rel = rest.replace('/', "\\");
+        #[cfg(not(windows))]
+        let rel = rest.replace('\\', "/");
+        folder.join(rel)
+    }
 }
 
 /// A loose file's resource name and type; None for a name longer than a ResRef can hold or
@@ -732,8 +740,8 @@ mod tests {
 
         // The game's alias table wins over the default rule (Steam Cloud moves SAVES).
         let mut r = ResMan::new(root);
-        r.set_alias_resolver(Box::new(|alias| alias.eq_ignore_ascii_case("saves").then(|| PathBuf::from(r"cloudsaves\7"))));
-        assert_eq!(r.resolve("SAVES:000016 - Game15"), root.join(r"cloudsaves\7\000016 - Game15"));
+        r.set_alias_resolver(Box::new(|alias| alias.eq_ignore_ascii_case("saves").then(|| Path::new("cloudsaves").join("7"))));
+        assert_eq!(r.resolve("SAVES:000016 - Game15"), root.join("cloudsaves").join("7").join("000016 - Game15"));
         assert_eq!(r.resolve("OVERRIDE:"), root.join("override"));
     }
 }

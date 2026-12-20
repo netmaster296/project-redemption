@@ -186,10 +186,11 @@ mod tests {
 
     #[test]
     fn a_slots_folder_is_savegames_arguments() {
-        let out = Path::new(r"D:\k\saves\000004 - Game3");
-        assert_eq!(slot_target(out, Some(4)), Some((Path::new(r"D:\k\saves").to_path_buf(), 4, "Game3".to_string())));
-        assert_eq!(slot_target(Path::new(r"D:\k\saves\000000 - QUICKSAVE"), Some(0)).map(|t| (t.1, t.2)), Some((0, "QUICKSAVE".to_string())));
-        assert_eq!(slot_target(out, None), None, "F5 into --save-to: the steps alone");
-        assert_eq!(slot_target(Path::new(r"D:\k\scratch"), Some(4)), None, "a folder that isn't a slot's");
+        let saves = Path::new("k").join("saves");
+        let out = saves.join("000004 - Game3");
+        assert_eq!(slot_target(&out, Some(4)), Some((saves.clone(), 4, "Game3".to_string())));
+        assert_eq!(slot_target(&saves.join("000000 - QUICKSAVE"), Some(0)).map(|t| (t.1, t.2)), Some((0, "QUICKSAVE".to_string())));
+        assert_eq!(slot_target(&out, None), None, "F5 into --save-to: the steps alone");
+        assert_eq!(slot_target(&Path::new("k").join("scratch"), Some(4)), None, "a folder that isn't a slot's");
     }
 }
