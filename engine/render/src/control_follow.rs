@@ -83,7 +83,11 @@ impl Scene {
             return Ok(res);
         }
         let s = self.vfx.source.as_ref().ok_or("the scene has no resources to build an instance from")?;
-        Resources::new(&s.game, s.module.as_deref(), &s.pack).map_err(|e| e.to_string())
+        let mut res = Resources::new(&s.game, s.module.as_deref(), &s.pack).map_err(|e| e.to_string())?;
+        if let Some(packs) = &s.anim_packs {
+            res.set_anim_packs(packs.clone());
+        }
+        Ok(res)
     }
 
     /// Updates a creature instance's equipped right/left hand weapon meshes, anim base weapon class,
@@ -151,6 +155,23 @@ impl Scene {
                 flags.holotex = res.texture("holotex");
             }
             Ok(body)
+        })();
+        self.vfx.res = Some(res);
+        built
+    }
+
+    /// A dynamically spawned simulation placeable (such as a dead Kinrath's lootable body bag)
+    /// added to the live `Scene` in `ClientMode::Match`.
+    pub fn add_sim_placeable(&mut self, p: &tsl_world::Placeable) -> Result<usize, String> {
+        let mut res = self.own_resources()?;
+        let built = (|| {
+            let placed = crate::area::placeable_placed(&mut res, p)?;
+            let inst = self
+                .add_object(&mut res, &placed)
+                .ok_or_else(|| format!("placeable {}: its model {} did not load", placed.template, placed.model))?;
+            self.gob_flags.sight.resize(self.instances.len(), None);
+            self.gob_flags.hologram.resize(self.instances.len(), false);
+            Ok(inst)
         })();
         self.vfx.res = Some(res);
         built

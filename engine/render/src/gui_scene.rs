@@ -1068,7 +1068,7 @@ impl Default for Views {
 
 impl Views {
     pub fn new() -> Views {
-        Views { instance: wgpu::Instance::new(&wgpu::InstanceDescriptor::default()), gpu: None, made: 0 }
+        Views { instance: tsl_render::gpu::preferred_wgpu_instance(), gpu: None, made: 0 }
     }
 
     /// `scene` from `camera` at `size`: the frame's RGBA rows, top first. `fresh` uploads the whole scene (another

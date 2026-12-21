@@ -212,6 +212,81 @@ pub const PARTICLE_WARM_UP: f32 = 12.0;
 /// The warm-up's step (the game steps once per frame, at most 0.1 s).
 pub const PARTICLE_STEP: f32 = 1.0 / 30.0;
 
+/// Per-instance 3D model-bound battle trauma (facial bruises, arterial blood buildup, saber burns).
+/// Rendered directly on the 3D character mesh & attached head in `shader.wgsl` / `redeemed_pbr.wgsl`
+/// with zero flat 2D stickers or floor puddles.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CreatureTrauma {
+    /// Progressive arterial blood buildup (`0.0..=1.0`, face streaks & cloth/skin soak).
+    pub blood: f32,
+    /// Progressive blunt facial/cheek/brow bruising (`0.0..=1.0`, deep purple-crimson hematoma).
+    pub bruise: f32,
+    /// Progressive lightsaber / Force Lightning charring (`0.0..=1.0`).
+    pub burn: f32,
+    /// `1.0` for attached head instances (activates anatomical facial bruising & blood streaks).
+    pub is_head: f32,
+    /// Up to 4 localized model-space wounds `[x, y, z, signed_radius]`:
+    /// `+r` = wet arterial blood soak / blunt contusion, `-r` = cauterized saber burn with glowing rim.
+    pub wounds: [[f32; 4]; 4],
+}
+
+impl CreatureTrauma {
+    pub fn add_wound(&mut self, local_pos: Vec3, signed_radius: f32) {
+        // Shift ring buffer so the 4 most recent 3D wounds stay crisp on the character model.
+        self.wounds[3] = self.wounds[2];
+        self.wounds[2] = self.wounds[1];
+        self.wounds[1] = self.wounds[0];
+        self.wounds[0] = [local_pos.x, local_pos.y, local_pos.z, signed_radius];
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.blood <= 0.001 && self.bruise <= 0.001 && self.burn <= 0.001
+            && self.wounds.iter().all(|w| w[3].abs() <= 0.001)
+    }
+
+    /// Smoothly heals 3D blood, bruising, saber burns, and all 4 localized model-space wounds
+    /// proportionally as Vitality recovers from `prev_hp` to `new_hp` (out of `max_hp`),
+    /// clearing completely once Vitality refills to full (`new_hp >= max_hp - 0.5`).
+    pub fn scale_for_hp_heal(&mut self, prev_hp: f32, new_hp: f32, max_hp: f32) -> bool {
+        if self.is_zero() || max_hp <= 0.0 {
+            return false;
+        }
+        if new_hp >= max_hp - 0.5 {
+            *self = Self::default();
+            return true;
+        }
+        if new_hp <= prev_hp + 1e-4 {
+            return false;
+        }
+        let prev_missing = (max_hp - prev_hp).max(1e-3);
+        let new_missing = (max_hp - new_hp).max(0.0);
+        let keep = (new_missing / prev_missing).clamp(0.0, 1.0);
+        let missing_frac = (new_missing / max_hp).clamp(0.0, 1.0);
+        let cap = (missing_frac * 1.15).clamp(0.0, 1.0);
+        self.blood = (self.blood * keep).min(cap);
+        self.bruise = (self.bruise * keep).min(cap);
+        self.burn = (self.burn * keep).min(cap);
+        for w in &mut self.wounds {
+            let r = w[3];
+            if r.abs() > 0.001 {
+                let scaled = r.abs() * keep;
+                w[3] = if scaled < 0.014 { 0.0 } else { scaled.copysign(r) };
+            }
+        }
+        if self.is_zero() {
+            *self = Self::default();
+        }
+        true
+    }
+}
+
+/// Active dismemberment mask collapsing distal limb vertices cleanly onto a closed cauterized stump.
+#[derive(Clone, Debug)]
+pub struct SeveredLimb {
+    pub stump_bone: usize,
+    pub distal_bones: Vec<usize>,
+}
+
 pub struct Instance {
     pub placed: Placed,
     pub model: Rc<Model>,
@@ -310,6 +385,16 @@ pub struct Instance {
     /// Lazily populated hit-test geometry (`Face` and `AabbNode` slices) per model node so
     /// `scene_hits::InstanceTree::geometry` never heap-copies mesh triangles/AABB trees per ray.
     pub hit_cache: std::cell::OnceCell<Vec<std::cell::OnceCell<HitMeshCache>>>,
+    /// When `true`, an external combat controller (such as `RedeemedPlaytest`) owns this creature's
+    /// transform and animation for the current frame, so `Scene::client_frame` skips `CSWCCreature::AIUpdate`.
+    pub external_control: bool,
+    /// 3D model-bound facial bruises, arterial blood buildup, and cauterized saber burns.
+    pub trauma: CreatureTrauma,
+    /// Optional severed-limb bone mask collapsing distal arm vertices cleanly into a cauterized stump.
+    pub severed_limb: Option<SeveredLimb>,
+    /// Procedural directional head/neck/upper-torso hit-snap recoil `(remaining_s, total_s, yaw_rad, pitch_rad)`
+    /// so even kneeling/guard-broken victims visibly snap back from face/heavy impacts without standing up.
+    pub hit_recoil: Option<(f32, f32, f32, f32)>,
 }
 
 /// Cached hit-check geometry for a single mesh node of an [`Instance`].
@@ -670,6 +755,7 @@ impl Scene {
         scene.wind.set_power(area.lighting.wind_power);
         // The visual effects load through resources of their own, made at the first effect.
         scene.set_vfx_source(res.root().to_path_buf(), res.module.clone(), crate::resources::DEFAULT_TEXTURE_PACK.to_string());
+        scene.set_vfx_anim_packs(res.anim_packs_cloned());
         for room in &area.rooms {
             scene.add(res, room.clone(), None);
         }
@@ -1160,6 +1246,10 @@ impl Scene {
             sight: crate::scene_rooms::Occlusion::default(),
             tilt_up: Vec3::Z,
             hit_cache: std::cell::OnceCell::new(),
+            external_control: false,
+            trauma: CreatureTrauma::default(),
+            severed_limb: None,
+            hit_recoil: None,
         });
         // ChunkyParticle::ChunkyParticle makes a Gob of the chunk model (NewCAurObject) for
         // each particle; one instance stands for all of them.
@@ -1190,14 +1280,25 @@ impl Scene {
     /// its emitter's particles ( moves each particle's Gob to it and, when
     /// particleRot is set, turns it by the particle's rot about its direction).
     pub fn draw_transforms(&self, item: &DrawItem) -> Vec<Mat4> {
-        let inst = &self.instances[item.instance];
+        let Some(inst) = self.instances.get(item.instance) else {
+            return Vec::new();
+        };
         let top = self.top_instance(item.instance);
-        if inst.hidden || inst.unrendered || self.part_culled(item.instance, item.is_object) || !self.instances[top].sight.visible {
+        let top_visible = self.instances.get(top).is_some_and(|t| t.sight.visible);
+        if inst.hidden || inst.unrendered || self.part_culled(item.instance, item.is_object) || !top_visible {
+            return Vec::new();
+        }
+        // Hide rigid forearm/hand/gauntlet sub-meshes on severed corpses cleanly!
+        if item.skin.is_none()
+            && let Some(sev) = inst.severed_limb.as_ref()
+            && sev.distal_bones.contains(&item.node)
+        {
             return Vec::new();
         }
         let transform = self.item_transform(item);
-        let Some(e) = self.instances[item.instance].chunk_of else { return vec![transform] };
-        let emitter = &self.emitters[e].emitter;
+        let Some(e) = inst.chunk_of else { return vec![transform] };
+        let Some(emitter_slot) = self.emitters.get(e) else { return Vec::new() };
+        let emitter = &emitter_slot.emitter;
         let turns = emitter.values.get(particles::key::PARTICLE_ROT) != 0.0;
         emitter
             .particles
@@ -1224,6 +1325,296 @@ impl Scene {
         }
         let time = self.time;
         self.update(time);
+    }
+
+    /// Moves a rigid dynamic prop instance (such as a severed limb or dropped lightsaber hilt) to `(pos, rot)`.
+    pub fn set_instance_world_rigid(&mut self, instance: usize, pos: Vec3, rot: Quat) {
+        let Some(inst) = self.instances.get_mut(instance) else {
+            return;
+        };
+        let m = Mat4::from_rotation_translation(rot.normalize(), pos);
+        inst.base = m;
+        for (w, ms) in inst.world.iter_mut().zip(&inst.model_space) {
+            *w = m * *ms;
+        }
+        if let Some(w0) = inst.world.first_mut() && inst.model_space.is_empty() {
+            *w0 = m;
+        }
+    }
+
+    /// Triggers a procedural directional head/neck/upper-torso hit-snap recoil on `instance`
+    /// (works cleanly on BOTH standing and kneeling/guard-broken enemies without overriding base stance).
+    pub fn trigger_hit_recoil(&mut self, instance: usize, yaw_rad: f32, pitch_rad: f32, duration_s: f32) {
+        if let Some(inst) = self.instances.get_mut(instance) {
+            let dur = duration_s.max(0.08);
+            inst.hit_recoil = Some((dur, dur, yaw_rad, pitch_rad));
+        }
+    }
+
+    /// Extracts the straight full-length rest-pose arm triangles belonging to `distal_bones` from
+    /// `source_inst`, caps the severed cross-section cleanly, and spawns a real textured, lit,
+    /// depth-tested 3D rigid-body prop instance centered at the stump bone's world position.
+    pub fn spawn_severed_limb_prop(
+        &mut self,
+        source_inst: usize,
+        stump_bone: usize,
+        distal_bones: &[usize],
+    ) -> Option<(usize, Vec3, Vec3)> {
+        const ARM_READABILITY_SCALE: f32 = 1.16;
+        let src = self.instances.get(source_inst)?;
+        let rest_stump_pos = src.rest_model.get(stump_bone)?.w_axis.truncate();
+        let stump_world_pos = src.world.get(stump_bone)?.w_axis.truncate();
+        let src_base = src.base;
+        let src_rot_only = Mat4::from_quat(src_base.to_scale_rotation_translation().1);
+
+        // Extract every skinned OR rigid full-arm item belonging to `source_inst` on `distal_bones`
+        // in its straight outstretched rest pose (never curled into a compact bent-elbow guard pose!).
+        let mut extracted: Vec<(Geometry, Material, String)> = Vec::new();
+        for item in &self.items {
+            if item.instance != source_inst {
+                continue;
+            }
+            if let Some(skin) = item.skin.as_ref() {
+                let skinned_pos = &skin.rest_positions;
+                let skinned_nrm = &skin.rest_normals;
+                let mut v_is_distal = vec![false; skinned_pos.len()];
+                for v in 0..skinned_pos.len() {
+                    let mut w_dist = 0.0f32;
+                    for k in 0..4 {
+                        let b = skin.bones[v][k] as usize;
+                        if distal_bones.contains(&b) {
+                            w_dist += skin.weights[v][k];
+                        }
+                    }
+                    if w_dist >= 0.30 {
+                        v_is_distal[v] = true;
+                    }
+                }
+                let mut remap: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+                let mut positions: Vec<[f32; 3]> = Vec::new();
+                let mut normals: Vec<[f32; 3]> = Vec::new();
+                let mut uv0: Vec<[f32; 2]> = Vec::new();
+                let mut uv1: Vec<[f32; 2]> = Vec::new();
+                let mut indices: Vec<u32> = Vec::new();
+                let mut cut_verts: Vec<u32> = Vec::new();
+
+                for tri in item.geometry.indices.chunks_exact(3) {
+                    let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                    if i0 >= v_is_distal.len() || i1 >= v_is_distal.len() || i2 >= v_is_distal.len() {
+                        continue;
+                    }
+                    let dcount = usize::from(v_is_distal[i0]) + usize::from(v_is_distal[i1]) + usize::from(v_is_distal[i2]);
+                    if dcount < 2 {
+                        continue;
+                    }
+                    let mut tri_out = [0u32; 3];
+                    for (ti, &orig) in tri.iter().enumerate() {
+                        let new_i = *remap.entry(orig).or_insert_with(|| {
+                            let oi = orig as usize;
+                            let rel_model = (Vec3::from(skinned_pos[oi]) - rest_stump_pos) * ARM_READABILITY_SCALE;
+                            let local_p = if v_is_distal[oi] {
+                                src_rot_only.transform_vector3(rel_model)
+                            } else {
+                                src_rot_only.transform_vector3(rel_model * 0.25)
+                            };
+                            let local_n = src_rot_only
+                                .transform_vector3(Vec3::from(skinned_nrm[oi]))
+                                .normalize_or_zero();
+                            let idx = positions.len() as u32;
+                            positions.push(local_p.to_array());
+                            normals.push(local_n.to_array());
+                            uv0.push(item.geometry.uv0.get(oi).copied().unwrap_or([0.5, 0.5]));
+                            uv1.push(item.geometry.uv1.get(oi).copied().unwrap_or([0.0, 0.0]));
+                            if !v_is_distal[oi] || rel_model.length() < 0.09 {
+                                cut_verts.push(idx);
+                            }
+                            idx
+                        });
+                        tri_out[ti] = new_i;
+                    }
+                    indices.extend_from_slice(&tri_out);
+                }
+
+                if indices.is_empty() {
+                    continue;
+                }
+                if cut_verts.len() >= 3 {
+                    // Sort perimeter vertices angularly around the stump cut plane and close the fan!
+                    let mut centroid = Vec3::ZERO;
+                    for &vi in &cut_verts {
+                        centroid += Vec3::from(positions[vi as usize]);
+                    }
+                    centroid /= cut_verts.len() as f32;
+                    let arm_axis = positions
+                        .iter()
+                        .fold(Vec3::ZERO, |acc, p| acc + (Vec3::from(*p) - centroid))
+                        .normalize_or_zero();
+                    let n_axis = if arm_axis.length_squared() > 0.01 { arm_axis } else { Vec3::Z };
+                    let ref_up = if n_axis.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+                    let t_u = n_axis.cross(ref_up).normalize_or_zero();
+                    let t_v = n_axis.cross(t_u).normalize_or_zero();
+                    cut_verts.sort_by(|&a, &b| {
+                        let pa = Vec3::from(positions[a as usize]) - centroid;
+                        let pb = Vec3::from(positions[b as usize]) - centroid;
+                        let aa = pa.dot(t_v).atan2(pa.dot(t_u));
+                        let ab = pb.dot(t_v).atan2(pb.dot(t_u));
+                        aa.total_cmp(&ab)
+                    });
+                    let center_idx = positions.len() as u32;
+                    positions.push(centroid.to_array());
+                    normals.push((-n_axis).to_array());
+                    uv0.push(uv0[cut_verts[0] as usize]);
+                    uv1.push([0.0, 0.0]);
+                    for k in 0..cut_verts.len() {
+                        indices.push(center_idx);
+                        indices.push(cut_verts[k]);
+                        indices.push(cut_verts[(k + 1) % cut_verts.len()]);
+                    }
+                }
+                let mut mat = item.material.clone();
+                mat.two_sided = true;
+                extracted.push((
+                    Geometry { positions, normals, uv0, uv1, indices },
+                    mat,
+                    format!("{}_severed_arm", item.name),
+                ));
+            } else if distal_bones.contains(&item.node) {
+                // Rigid forearm/hand/gauntlet TriMesh node (common on armored/clothing KOTOR II bodies!)
+                let node_ms = src.rest_model.get(item.node).copied().unwrap_or(Mat4::IDENTITY);
+                let mut positions = Vec::with_capacity(item.geometry.positions.len());
+                let mut normals = Vec::with_capacity(item.geometry.normals.len());
+                for (p, n) in item.geometry.positions.iter().zip(&item.geometry.normals) {
+                    let pm = (node_ms.transform_point3(Vec3::from(*p)) - rest_stump_pos) * ARM_READABILITY_SCALE;
+                    let nm = node_ms.transform_vector3(Vec3::from(*n)).normalize_or_zero();
+                    positions.push(src_rot_only.transform_vector3(pm).to_array());
+                    normals.push(src_rot_only.transform_vector3(nm).normalize_or_zero().to_array());
+                }
+                if !item.geometry.indices.is_empty() {
+                    let mut mat = item.material.clone();
+                    mat.two_sided = true;
+                    extracted.push((
+                        Geometry {
+                            positions,
+                            normals,
+                            uv0: item.geometry.uv0.clone(),
+                            uv1: item.geometry.uv1.clone(),
+                            indices: item.geometry.indices.clone(),
+                        },
+                        mat,
+                        format!("{}_severed_arm", item.name),
+                    ));
+                }
+            }
+        }
+
+        if extracted.is_empty() {
+            return None;
+        }
+        // Measure principal arm axis from proximal cut `[0,0,0]` toward the hand so the tumbling
+        // rigid body lays the severed arm cleanly FLAT ON ITS SIDE on the walkmesh (never upright!).
+        let mut mean_pos = Vec3::ZERO;
+        let mut total_v = 0usize;
+        for (geom, _, _) in &extracted {
+            for p in &geom.positions {
+                mean_pos += Vec3::from(*p);
+                total_v += 1;
+            }
+        }
+        let arm_local_axis = if total_v > 0 && mean_pos.length_squared() > 1e-5 {
+            (mean_pos / total_v as f32).normalize()
+        } else {
+            Vec3::NEG_Z
+        };
+        let prop_inst = self.instances.len();
+        let src = &self.instances[source_inst];
+        let prop_base = Mat4::from_translation(stump_world_pos);
+        let mut prop_trauma = src.trauma;
+        prop_trauma.is_head = 0.0;
+        prop_trauma.blood = (prop_trauma.blood + 0.40).clamp(0.0, 1.0);
+        prop_trauma.burn = (prop_trauma.burn + 0.45).clamp(0.0, 1.0);
+        prop_trauma.add_wound(Vec3::ZERO, -0.16);
+
+        let mut world = vec![Mat4::IDENTITY; src.model.nodes.len().max(1)];
+        world[0] = prop_base;
+        let model_space = vec![Mat4::IDENTITY; src.model.nodes.len().max(1)];
+        let rest_model = model_space.clone();
+        self.instances.push(Instance {
+            placed: Placed {
+                kind: ObjectKind::Placeable,
+                object: None,
+                model: "severed_arm".to_string(),
+                position: stump_world_pos.to_array(),
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                template: "severed_arm".to_string(),
+                weapons: Vec::new(),
+                client: None,
+            },
+            model: src.model.clone(),
+            chain: Vec::new(),
+            chain_scales: vec![1.0],
+            stunt_chain: Vec::new(),
+            stunt_scales: Vec::new(),
+            visual_slide: None,
+            base: prop_base,
+            attach: None,
+            animations: Vec::new(),
+            started: 0.0,
+            clock: 0.0,
+            rate: 1.0,
+            weight: 1.0,
+            transition: 0.0,
+            once: true,
+            pose: None,
+            overlay: None,
+            then: None,
+            world,
+            model_space,
+            skin_local: Vec::new(),
+            rest_model,
+            rest: src.rest.clone(),
+            chunk_of: None,
+            scale: 1.0,
+            gob_sphere: 0.65,
+            client: None,
+            gob: src.gob.clone(),
+            gob_node: false,
+            hidden: false,
+            unrendered: false,
+            attach_mode: 0,
+            pins: Vec::new(),
+            pin_points: Vec::new(),
+            out_of_place: false,
+            anim_base: crate::animbase::AnimBase::default(),
+            gob_state: crate::animbase::GobState::default(),
+            sight: crate::scene_rooms::Occlusion::default(),
+            tilt_up: Vec3::Z,
+            hit_cache: std::cell::OnceCell::new(),
+            external_control: true,
+            trauma: prop_trauma,
+            severed_limb: None,
+            hit_recoil: None,
+        });
+        for (geometry, material, name) in extracted {
+            self.items.push(DrawItem {
+                instance: prop_inst,
+                node: 0,
+                name,
+                geometry: Rc::new(geometry),
+                skin: None,
+                material,
+                is_object: true,
+                tweak: None,
+                affected_by_fog: true,
+                grass: None,
+                dangly: None,
+            });
+        }
+        Some((prop_inst, stump_world_pos, arm_local_axis))
     }
 
     /// Moves an instance (one not attached to another; what is attached to it follows) to
@@ -1437,6 +1828,14 @@ impl Scene {
         Some(r)
     }
 
+    /// Marks a creature instance as externally animated/positioned (e.g., by `RedeemedPlaytest`
+    /// during active combat) so `Scene::client_frame` does not clobber its combat animations.
+    pub fn set_external_control(&mut self, instance: usize, external: bool) {
+        if let Some(inst) = self.instances.get_mut(instance) {
+            inst.external_control = external;
+        }
+    }
+
     pub fn client_frame(&mut self, dt: f32) {
         self.client_carry += dt.max(0.0) * 1000.0;
         let dt_ms = self.client_carry as u32;
@@ -1465,6 +1864,9 @@ impl Scene {
                         pitch_scale: 1.0,
                     });
                 }
+                continue;
+            }
+            if self.instances[i].external_control {
                 continue;
             }
             let inst = &self.instances[i];
@@ -2092,12 +2494,26 @@ impl Scene {
                 // own orientation (the base's rotation: SpawnHitVisuals turns its sparks).
                 Some((parent, node)) if self.instances[i].attach_mode == 3 => {
                     let (_, own, _) = self.instances[i].base.to_scale_rotation_translation();
-                    Mat4::from_rotation_translation(if own.is_finite() { own } else { Quat::IDENTITY }, self.instances[parent].world[node].w_axis.xyz())
+                    let parent_pos = self
+                        .instances
+                        .get(parent)
+                        .and_then(|p| p.world.get(node))
+                        .map(|m| m.w_axis.xyz())
+                        .unwrap_or_else(|| self.instances[i].base.w_axis.xyz());
+                    Mat4::from_rotation_translation(if own.is_finite() { own } else { Quat::IDENTITY }, parent_pos)
                 }
-                Some((parent, node)) if self.instances[i].scale != 1.0 => {
-                    self.instances[parent].world[node] * Mat4::from_scale(Vec3::splat(self.instances[i].scale))
-                }
-                Some((parent, node)) => self.instances[parent].world[node],
+                Some((parent, node)) if self.instances[i].scale != 1.0 => self
+                    .instances
+                    .get(parent)
+                    .and_then(|p| p.world.get(node))
+                    .map(|m| *m * Mat4::from_scale(Vec3::splat(self.instances[i].scale)))
+                    .unwrap_or(self.instances[i].base),
+                Some((parent, node)) => self
+                    .instances
+                    .get(parent)
+                    .and_then(|p| p.world.get(node))
+                    .copied()
+                    .unwrap_or(self.instances[i].base),
                 None if self.instances[i].out_of_place => Mat4::IDENTITY,
                 None => self.instances[i].base,
             };
@@ -2179,6 +2595,33 @@ impl Scene {
             // The head turn (LookAtAnimation's channel, applied after the Gob's others).
             if !sights.is_empty() {
                 self.head_turns.pose(i, &sights, &mut pose, &inst.model, base, dt);
+            }
+            if let Some((rem, total, yaw_r, pitch_r)) = inst.hit_recoil {
+                let next_rem = rem - dt;
+                if next_rem > 0.0 {
+                    inst.hit_recoil = Some((next_rem, total, yaw_r, pitch_r));
+                    let frac = (next_rem / total.max(0.05)).clamp(0.0, 1.0);
+                    let w = frac.powf(0.65);
+                    for (ni, node) in inst.model.nodes.iter().enumerate() {
+                        let lc = node.name.to_ascii_lowercase();
+                        let scale = if lc == "headhook" || lc == "head_g" || lc == "head" {
+                            0.65
+                        } else if lc == "neck_g" || lc == "necklwr_g" || lc == "neck" {
+                            0.55
+                        } else if lc == "torsoupr_g" {
+                            0.35
+                        } else {
+                            0.0
+                        };
+                        if scale > 0.0 && ni < pose.local.len() {
+                            let dq = Quat::from_rotation_z(yaw_r * w * scale)
+                                * Quat::from_rotation_x(pitch_r * w * scale);
+                            pose.local[ni].1 = (pose.local[ni].1 * dq).normalize();
+                        }
+                    }
+                } else {
+                    inst.hit_recoil = None;
+                }
             }
             // The head's lip sync: its "talk" animation (a pose per mouth shape, 16 keys 1/32 s
             // apart) evaluated at the two surrounding viseme keyframes and blended directly so
@@ -2562,10 +3005,12 @@ impl Scene {
 
     fn skin_vertices_with(&self, instance: usize, skin: &SkinBinding, use_exe: bool) -> Skinned {
         let inst = &self.instances[instance];
+        let sev = inst.severed_limb.as_ref();
         // the game's own skinning, in the skin node's
-        // space, then moved to model space by the node's transform. TSL_SKIN_EXE=0 keeps the
-        // matrix blend below for comparing.
-        if let Some(exe) = skin.exe.as_ref().filter(|_| use_exe) {
+        // space, then moved to model space by the node's transform. Skip fast skinning when a
+        // limb is dismembered so distal arm vertices collapse cleanly into a closed stump.
+        // TSL_SKIN_EXE=0 keeps the matrix blend below for comparing.
+        if sev.is_none() && let Some(exe) = skin.exe.as_ref().filter(|_| use_exe) {
             let rest;
             let locals = if inst.skin_local.len() == inst.model.nodes.len() {
                 &inst.skin_local
@@ -2590,17 +3035,23 @@ impl Scene {
                 *slot = Some(inst.model_space[b as usize] * inverse(&inst.rest_model[b as usize]));
             }
         }
+        let stump_pos = sev.and_then(|s| inst.model_space.get(s.stump_bone)).map(|m| m.w_axis.truncate());
         let mut positions = Vec::with_capacity(skin.rest_positions.len());
         let mut normals = Vec::with_capacity(skin.rest_positions.len());
         for v in 0..skin.rest_positions.len() {
             let (mut p, mut n) = (Vec3::ZERO, Vec3::ZERO);
             let mut total = 0.0;
+            let mut distal_w = 0.0f32;
             for k in 0..4 {
                 let w = skin.weights[v][k];
                 if w <= 0.0 {
                     continue;
                 }
-                let m = bone_matrix.get(skin.bones[v][k] as usize).copied().flatten().unwrap_or(Mat4::IDENTITY);
+                let bi = skin.bones[v][k] as usize;
+                if let Some(s) = sev && s.distal_bones.contains(&bi) {
+                    distal_w += w;
+                }
+                let m = bone_matrix.get(bi).copied().flatten().unwrap_or(Mat4::IDENTITY);
                 p += m.transform_point3(skin.rest_positions[v]) * w;
                 n += m.transform_vector3(skin.rest_normals[v]) * w;
                 total += w;
@@ -2610,6 +3061,12 @@ impl Scene {
                 n = skin.rest_normals[v];
             } else if (total - 1.0).abs() > 1e-3 {
                 p /= total;
+            }
+            // Collapse severed distal forearm/hand vertices cleanly into a solid closed stump cap!
+            if let Some(sp) = stump_pos && distal_w >= 0.30 {
+                let collapse_t = ((distal_w - 0.30) / 0.35).clamp(0.0, 1.0);
+                let cap_off = (p - sp).clamp_length_max(0.018);
+                p = p.lerp(sp + cap_off, collapse_t);
             }
             positions.push(p.to_array());
             normals.push(n.normalize_or_zero().to_array());
@@ -2990,6 +3447,10 @@ impl Scene {
             sight: crate::scene_rooms::Occlusion::default(),
             tilt_up: Vec3::Z,
             hit_cache: std::cell::OnceCell::new(),
+            external_control: false,
+            trauma: CreatureTrauma::default(),
+            severed_limb: None,
+            hit_recoil: None,
         });
         idx
     }

@@ -1,9 +1,10 @@
-//! Diegetic Combat HUD, Bullet-Time Radial Style Wheel & 4-Tab GTA VI–Style Overlay
+//! Diegetic Combat HUD, Bullet-Time Radial Style Wheel & 7-Tab GTA VI–Style Overlay
 //! for Redeemed KOTOR Combat Engine V2.
 //!
 //! Pure `wgpu` 2D vector + textured renderer (zero new dependencies) using KOTOR II's authentic
 //! `fnt_d16x16b` proportional font atlas and dark obsidian + muted ice-cyan visual design.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -16,9 +17,17 @@ use tsl_render::camera::Camera;
 use tsl_render::gamepad::{PadFrame, button as pad_btn};
 use tsl_render::resources::Resources;
 
+use crate::redeemed_classes::{
+    ActiveStyle, BuildPresetId, ClassBuildProfile, ForceFormKind, WeaponKind, build_preset,
+};
+use crate::redeemed_gunfu::TechGadgetKind;
 use crate::redeemed_playtest::{
-    AudioSettings, CharacterCombatStats, ControlsConfig, ControlsMenuState, ForceForm, ForcePower,
-    KeyAction, MenuTab, PadAction, PadBind, RebindTarget, keycode_name, lightsaber_form_modifiers,
+    AudioSettings, CharacterCombatStats, ControlsConfig, ControlsMenuState, DIFFICULTY_MAX,
+    DIFFICULTY_MIN, ForceAlignment, ForceForm, ForcePower, KeyAction, MenuTab, PadAction, PadBind,
+    RebindTarget, SparringMode, TrainingOpponentChoice, difficulty_tier_label,
+    effective_enemy_intelligence, enemy_cooldown_scale, enemy_damage_scale,
+    intelligence_tier_label, keycode_name, kotor2_spell_display_name,
+    summarize_kotor2_campaign_feats,
 };
 
 /// Virtual 16:9 UI coordinate space (`1280 x 720`, scales cleanly to any window/screenshot resolution).
@@ -35,14 +44,108 @@ pub fn diag_point(u: f32, v: f32) -> (f32, f32) {
     (DIAG_X + u * DIAG_W, DIAG_Y + v * DIAG_H)
 }
 
-// 5-Tab Header & Footer interactive button rectangles in `1280x720` virtual coordinates.
-pub const TAB_CTRL_RECT: [f32; 4] = [436.0, 46.0, 148.0, 40.0];
-pub const TAB_KBM_RECT: [f32; 4] = [590.0, 46.0, 152.0, 40.0];
-pub const TAB_MOVE_RECT: [f32; 4] = [748.0, 46.0, 148.0, 40.0];
-pub const TAB_STATS_RECT: [f32; 4] = [902.0, 46.0, 178.0, 40.0];
-pub const TAB_AUDIO_RECT: [f32; 4] = [1086.0, 46.0, 134.0, 40.0];
+// 7-Tab Header & Footer interactive button rectangles in `1280x720` virtual coordinates.
+pub const TAB_CTRL_RECT: [f32; 4] = [404.0, 46.0, 96.0, 40.0];
+pub const TAB_KBM_RECT: [f32; 4] = [506.0, 46.0, 100.0, 40.0];
+pub const TAB_MOVE_RECT: [f32; 4] = [612.0, 46.0, 108.0, 40.0];
+pub const TAB_STATS_RECT: [f32; 4] = [726.0, 46.0, 108.0, 40.0];
+pub const TAB_FORCE_RECT: [f32; 4] = [840.0, 46.0, 118.0, 40.0];
+pub const TAB_AUDIO_RECT: [f32; 4] = [964.0, 46.0, 108.0, 40.0];
+pub const TAB_ARENA_RECT: [f32; 4] = [1078.0, 46.0, 130.0, 40.0];
 pub const BTN_RESET_RECT: [f32; 4] = [854.0, 644.0, 188.0, 34.0];
 pub const BTN_RESUME_RECT: [f32; 4] = [1054.0, 644.0, 166.0, 34.0];
+
+/// Tab 7 (`7. ARENA`) interactive Combat Difficulty slider & buttons.
+pub fn arena_diff_minus_rect() -> [f32; 4] {
+    [84.0, 146.0, 42.0, 32.0]
+}
+pub fn arena_diff_track_rect() -> [f32; 4] {
+    [136.0, 148.0, 684.0, 28.0]
+}
+pub fn arena_diff_plus_rect() -> [f32; 4] {
+    [830.0, 146.0, 42.0, 32.0]
+}
+/// Tab 7 (`7. ARENA`) clickable `VERBOSE HUD: OFF / ON` toggle pill (left of Blood & Gore pill).
+pub fn arena_verbose_hud_toggle_rect() -> [f32; 4] {
+    [758.0, 118.0, 198.0, 26.0]
+}
+
+/// Tab 7 (`7. ARENA`) clickable `BLOOD & GORE: ON / OFF` toggle pill (upper-right of difficulty panel).
+pub fn arena_gore_toggle_rect() -> [f32; 4] {
+    [966.0, 118.0, 232.0, 26.0]
+}
+
+/// Tab 7 (`7. ARENA`) 4 mode / action pills (`ACTIVE DUEL`, `TRAINING`, `FREE ROAM`, `RESET MEMORY`).
+pub fn arena_mode_btn_rect(index: usize) -> [f32; 4] {
+    let w = 274.0;
+    let gap = 12.0;
+    [76.0 + index as f32 * (w + gap), 220.0, w, 30.0]
+}
+
+/// Tab 7 (`7. ARENA`) 2-column x 7-row Training Opponent selector cards (`0..13`),
+/// fitting all 13 cards (including Malachor V Trio, Prototype Mining Droid Superboss,
+/// & Malachor Gauntlet 5v1) cleanly above the `y = 628` footer divider with zero overlap!
+pub fn arena_opponent_card_rect(index: usize) -> [f32; 4] {
+    let col = index % 2;
+    let row = index / 2;
+    let x = if col == 0 { 64.0 } else { 650.0 };
+    [x, 288.0 + row as f32 * 49.0, 566.0, 45.0]
+}
+
+/// Tab 4 compact 2-column × 7-row KOTOR Build & Challenge-Run Preset button rects (`0..13`).
+pub fn build_class_preset_btn_rect(index: usize) -> [f32; 4] {
+    let col = index % 2;
+    let row = index / 2;
+    [662.0 + col as f32 * 273.0, 228.0 + row as f32 * 31.5, 267.0, 28.0]
+}
+
+/// Tab 4 Build Preset button rect alias forwarding directly into the 13-preset grid (`0..13`).
+#[allow(dead_code)]
+pub fn build_preset_btn_rect(index: usize) -> [f32; 4] {
+    build_class_preset_btn_rect(index)
+}
+
+/// Tab 4 Combat Feats, Toughness, Forms & Training toggle pills (`0..8`), cleanly below the 13-preset grid.
+pub fn build_feat_toggle_rect(index: usize) -> [f32; 4] {
+    [662.0, 464.0 + index as f32 * 19.0, 540.0, 17.5]
+}
+
+/// Tab 4 Quick Weapon Loadouts (`Single Saber`, `Dual Sabers`, `Saberstaff`, `Unarmed`, `Dual Pistols`, `Rifle`).
+pub const QUICK_WEAPON_LOADOUTS: [(&str, WeaponKind); 6] = [
+    ("1H SABER", WeaponKind::LightsaberSingle),
+    ("DUAL SABER", WeaponKind::LightsaberDual),
+    ("SABERSTAFF", WeaponKind::LightsaberDouble),
+    ("UNARMED", WeaponKind::Unarmed),
+    ("DUAL PISTOL", WeaponKind::BlasterDualPistols),
+    ("RIFLE", WeaponKind::BlasterRifle),
+];
+
+/// Tab 4 clickable Quick Weapon Loadout pill rect (`0..6`) inside the left-bottom style breakdown panel.
+pub fn build_weapon_loadout_btn_rect(index: usize) -> [f32; 4] {
+    let w = 86.0;
+    let gap = 5.0;
+    [76.0 + index as f32 * (w + gap), 592.0, w, 21.0]
+}
+
+/// Tab 5 (`5. FORCE LOADOUT`) 2-column grid row rects for all 16 KOTOR II Force Power lines (`0..16`).
+pub fn force_loadout_row_rect(index: usize) -> [f32; 4] {
+    let col = index / 8;
+    let row = index % 8;
+    let x = if col == 0 { 64.0 } else { 652.0 };
+    [x, 150.0 + row as f32 * 58.0, 566.0, 52.0]
+}
+
+/// Tab 5 clickable Tier toggle button (`T1/T2/T3`) inside row `index`.
+pub fn force_loadout_tier_btn_rect(index: usize) -> [f32; 4] {
+    let r = force_loadout_row_rect(index);
+    [r[0] + 324.0, r[1] + 10.0, 56.0, 30.0]
+}
+
+/// Tab 5 clickable Quick-Slot bind button (`[1]..[5]`) inside row `index`.
+pub fn force_loadout_slot_btn_rect(index: usize, slot: usize) -> [f32; 4] {
+    let r = force_loadout_row_rect(index);
+    [r[0] + 388.0 + slot as f32 * 34.0, r[1] + 10.0, 30.0, 30.0]
+}
 
 /// Interactive slider geometry on Tab 5 (`5. AUDIO`) for channel index `0..5`.
 pub fn audio_row_rect(index: usize) -> [f32; 4] {
@@ -66,32 +169,33 @@ pub fn audio_plus_rect(index: usize) -> [f32; 4] {
 
 /// Stat row `[-]` / `[+]` button rects on Tab 4 (`CHARACTER & FORCE`) for attribute index `0..6`.
 pub fn stat_row_rect(index: usize) -> [f32; 4] {
-    [64.0, 142.0 + index as f32 * 45.0, 564.0, 40.0]
+    [64.0, 134.0 + index as f32 * 40.0, 564.0, 36.0]
 }
 
 /// Clickable `FORCE JUMP VAULT [ENABLED / DISABLED]` toggle bar on Tab 4 (`CHARACTER & FORCE`)
-/// positioned directly beneath the 6 attribute rows (`y = 414..446`).
-pub const FORCE_JUMP_TOGGLE_RECT: [f32; 4] = [64.0, 414.0, 564.0, 32.0];
+/// positioned directly beneath the 6 attribute rows (`y = 378..406`).
+pub const FORCE_JUMP_TOGGLE_RECT: [f32; 4] = [64.0, 378.0, 564.0, 28.0];
 
 pub fn stat_minus_rect(index: usize) -> [f32; 4] {
     let r = stat_row_rect(index);
-    [r[0] + r[2] - 102.0, r[1] + 6.0, 40.0, 28.0]
+    [r[0] + r[2] - 102.0, r[1] + 5.0, 40.0, 26.0]
 }
 
 pub fn stat_plus_rect(index: usize) -> [f32; 4] {
     let r = stat_row_rect(index);
-    [r[0] + r[2] - 54.0, r[1] + 6.0, 40.0, 28.0]
+    [r[0] + r[2] - 54.0, r[1] + 5.0, 40.0, 26.0]
 }
 
-/// Force Form selector button rects on Tab 4 right column (`0..5`: None, Channel, Affinity, Potency, Mastery).
+/// Single-Slot Force Form selector button rects on Tab 4 right column (`0..5`: Standard, Channel, Affinity, Potency, Mastery).
 pub fn force_form_btn_rect(index: usize) -> [f32; 4] {
     let w = 104.0;
-    let gap = 7.0;
-    [664.0 + index as f32 * (w + gap), 152.0, w, 34.0]
+    let gap = 6.5;
+    [662.0 + index as f32 * (w + gap), 138.0, w, 28.0]
 }
 
 /// Force Power `[UPGRADE]` button rects on Tab 4 right column (`0..5`: Push, Lightning, Speed, Valor, Heal).
 /// Row card spans `x = 664..1200`, so `x = 1088, w = 102` (`right = 1190`) sits cleanly `10 px` inside the border.
+#[allow(dead_code)]
 pub fn power_upgrade_btn_rect(index: usize) -> [f32; 4] {
     let row_y = 312.0 + index as f32 * 58.0;
     [1088.0, row_y + 11.0, 102.0, 30.0]
@@ -263,6 +367,7 @@ pub struct DamagePopupHud {
 #[derive(Clone, Debug)]
 pub struct EnemyHudInfo {
     pub name: String,
+    #[allow(dead_code)]
     pub mode_label: &'static str,
     pub hp: i32,
     pub max_hp: i32,
@@ -271,9 +376,64 @@ pub struct EnemyHudInfo {
     pub is_blocking: bool,
     pub is_guard_broken: bool,
     pub is_unblockable_telegraph: bool,
+    pub is_parryable_telegraph: bool,
+    pub is_boss: bool,
+    pub is_droid: bool,
+    pub intelligence_pct: u8,
+    pub survived_encounters: u32,
+    pub adaptation_summary: String,
     pub status_tag: Option<&'static str>,
     pub locked: bool,
+    pub is_aggroed: bool,
     pub world_anchor: Vec3,
+}
+
+/// Live Yellow (Parryable) vs Red (Unblockable / Evade) enemy hand & body combat telegraph glow.
+#[derive(Clone, Debug)]
+pub struct EnemyTelegraphVisual {
+    pub hand_world: Vec3,
+    #[allow(dead_code)]
+    pub body_world: Vec3,
+    pub unblockable: bool,
+    pub progress_01: f32,
+    #[allow(dead_code)]
+    pub enemy_name: String,
+}
+
+/// Live world-space bone-anchored molten-to-charred lightsaber slash scorch mark or unarmed gore wound.
+#[derive(Clone, Copy, Debug)]
+pub struct ScorchMarkVisual {
+    pub a: Vec3,
+    pub b: Vec3,
+    pub age_s: f32,
+    pub intensity: f32,
+    pub is_lethal: bool,
+    pub is_saber: bool,
+}
+
+/// Live 3D ballistic ember, charred smoke, or subtle arterial droplet particle.
+#[derive(Clone, Copy, Debug)]
+pub struct GoreParticleVfx {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub age_s: f32,
+    pub max_age_s: f32,
+    pub color: [f32; 4],
+    pub size: f32,
+    pub is_ember: bool,
+    pub is_smoke: bool,
+}
+
+/// Live 3D crackling Force Storm / Death Field / Destroy Droid / Stasis lightning & energy arc.
+#[derive(Clone, Copy, Debug)]
+pub struct ForceBoltVfx {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub color: [f32; 4],
+    pub age_s: f32,
+    pub lifetime_s: f32,
+    pub seed: u32,
+    pub forks: u8,
 }
 
 /// Category of 3D world-space contact VFX burst rendered at exact blade/limb intersection.
@@ -305,13 +465,218 @@ pub struct ForceWaveRingVfx {
     pub max_radius: f32,
 }
 
+/// Live 3D ballistic molten fireball belched by Superboss #1 (`PrototypeFurnaceDroid`).
+#[derive(Clone, Copy, Debug)]
+pub struct MoltenFireballVfx {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub radius: f32,
+    pub age_s: f32,
+    pub max_life: f32,
+}
+
+/// Live 3D lingering burning floor magma/fire pool left by a detonated `FurnaceFireball`.
+#[derive(Clone, Copy, Debug)]
+pub struct FirePoolVfx {
+    pub pos: Vec3,
+    pub radius: f32,
+    pub remaining_s: f32,
+    pub max_duration_s: f32,
+}
+
+/// Live class, style, weapon, preset, and KOTOR II character-sheet sync context displayed in the 7-Tab Overlay (Tabs 1–5).
+#[derive(Clone, Debug)]
+pub struct MenuBuildContext {
+    pub profile: ClassBuildProfile,
+    pub active_style: ActiveStyle,
+    pub active_preset: Option<BuildPresetId>,
+    pub weapon_kind: WeaponKind,
+    /// True when synced live from a campaign `SimPartySnapshot` (not Dantooine Arena sandbox / manual override).
+    pub campaign_synced: bool,
+    /// Exact learned KOTOR II Force Power tiers (`0` = unlearned, `1..=3` = learned tier) indexed by `ForcePower::index()`.
+    pub known_power_tiers: [u8; 16],
+    /// Live 5-slot quick-cast bar (`Some(p)` = bound known power; `None` = empty/unlearned slot in campaign mode).
+    pub force_slots: [Option<ForcePower>; 5],
+    /// Raw `spells.2da` IDs known by the live campaign PC (for exact KOTOR II Start-Menu / Character-Sheet parity).
+    pub raw_known_powers: Vec<u16>,
+}
+
+impl Default for MenuBuildContext {
+    fn default() -> Self {
+        let profile = build_preset(BuildPresetId::JediGuardianDuelist);
+        let active_style = profile.default_style;
+        let weapon_kind = profile.weapon_kind;
+        let mut known_power_tiers = [0u8; 16];
+        for p in ForcePower::ALL {
+            known_power_tiers[p.index()] = p.max_tier();
+        }
+        Self {
+            profile,
+            active_style,
+            active_preset: Some(BuildPresetId::JediGuardianDuelist),
+            weapon_kind,
+            campaign_synced: false,
+            known_power_tiers,
+            force_slots: ForcePower::DEFAULT_LOADOUT.map(Some),
+            raw_known_powers: Vec::new(),
+        }
+    }
+}
+
+/// Category of each slot in the KOTOR II-styled 8-slot bottom-left action bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionSlotCategory {
+    Medical,        // Slot 0: Medpacs + Antidotes + Stims (non-droid) OR Repair/Construction Kits (droid)
+    Buff,           // Slot 1: Valor, Speed, Aura, Energy Resist, Battle Med, Heal
+    Stun,           // Slot 2: Stasis, Insanity, Destroy Droid, Whirlwind
+    Offensive,      // Slot 3: Push/Wave, Lightning/Storm, Death Field, Scream, Crush
+    Debuff,         // Slot 4: Breach, Plague, Kill, Drain Force
+    LightsaberForm, // Slot 5: Active Lightsaber Form (OR Mandalore Implant Switching for Mandalore!)
+    ForceForm,      // Slot 6: Active Force Form (simultaneous with Lightsaber Form!)
+    Mine,           // Slot 7: Mines / Traps (Frag, Plasma, Gas, Flash, Sonic Mines!)
+}
+
+/// Per-slot snapshot for the KOTOR II-styled 8-slot bottom-left action bar.
+#[derive(Clone, Debug)]
+pub struct ActionBarSlotSnap {
+    pub category: ActionSlotCategory,
+    pub short_tag: &'static str,
+    pub item_label: String,
+    pub sub_label: String,
+    pub icon_key: &'static str,
+    pub icon_resref: String,
+    pub option_count: usize,
+    pub option_index: usize,
+    pub usable: bool,
+    pub active_highlight: bool,
+    pub cooldown_frac: f32,
+}
+
+/// Snapshot of the KOTOR II-styled 8-slot bottom-left action bar
+/// (`MED | BUFF | STUN | OFF | DEBUF | SABER/IMPLT | FORCE | MINE`).
+#[derive(Clone, Debug, Default)]
+pub struct ActionBarSnap {
+    pub visible: bool,
+    pub selected_slot: usize,
+    pub slots: Vec<ActionBarSlotSnap>,
+    pub hint_line: String,
+}
+
+/// Mouse hit-test result against the bottom-left 8-slot KOTOR II action bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionBarHit {
+    Activate(usize),
+    CycleUp(usize),
+    CycleDown(usize),
+}
+
+// Authentic KOTOR II bottom-left 8-slot action bar geometry in `1280 x 720` virtual canvas coordinates.
+// `8 * 54 + 7 * 5 + 16 = 483 px` (`x = 10..493`, leaving 630+ px open before bottom-right party portraits at `x = 1126`).
+pub const ACTION_BAR_SLOTS: usize = 8;
+pub const ACTION_BAR_X: f32 = 10.0;
+pub const ACTION_BAR_SLOT_Y: f32 = UI_H - 92.0; // 628.0
+pub const ACTION_BAR_SLOT_W: f32 = 54.0;
+pub const ACTION_BAR_SLOT_H: f32 = 78.0;
+pub const ACTION_BAR_GAP: f32 = 5.0;
+pub const ACTION_BAR_PAD_X: f32 = 8.0;
+pub const ACTION_BAR_ARROW_H: f32 = 13.0;
+pub const ACTION_BAR_TOTAL_W: f32 = ACTION_BAR_SLOTS as f32 * ACTION_BAR_SLOT_W
+    + (ACTION_BAR_SLOTS - 1) as f32 * ACTION_BAR_GAP
+    + ACTION_BAR_PAD_X * 2.0; // 483.0
+pub const ACTION_BAR_TRAY_RECT: [f32; 4] = [
+    ACTION_BAR_X,
+    ACTION_BAR_SLOT_Y - 2.0,
+    ACTION_BAR_TOTAL_W,
+    ACTION_BAR_SLOT_H + 4.0,
+]; // [10.0, 626.0, 483.0, 82.0] -> y = 626..708
+#[allow(dead_code)]
+pub const ACTION_BAR_DESC_RECT: [f32; 4] = [ACTION_BAR_X, 598.0, ACTION_BAR_TOTAL_W, 25.0]; // y = 598..623
+
+pub fn action_bar_slot_rect(slot: usize) -> [f32; 4] {
+    let sx = ACTION_BAR_X + ACTION_BAR_PAD_X + slot as f32 * (ACTION_BAR_SLOT_W + ACTION_BAR_GAP);
+    [sx, ACTION_BAR_SLOT_Y, ACTION_BAR_SLOT_W, ACTION_BAR_SLOT_H]
+}
+
+pub fn action_bar_up_rect(slot: usize) -> [f32; 4] {
+    let r = action_bar_slot_rect(slot);
+    [r[0], r[1], r[2], ACTION_BAR_ARROW_H]
+}
+
+pub fn action_bar_down_rect(slot: usize) -> [f32; 4] {
+    let r = action_bar_slot_rect(slot);
+    [r[0], r[1] + r[3] - ACTION_BAR_ARROW_H, r[2], ACTION_BAR_ARROW_H]
+}
+
+pub fn action_bar_center_rect(slot: usize) -> [f32; 4] {
+    let r = action_bar_slot_rect(slot);
+    [r[0], r[1] + ACTION_BAR_ARROW_H, r[2], r[3] - ACTION_BAR_ARROW_H * 2.0]
+}
+
+/// Hit-tests screen/window mouse coordinates `(mx, my)` on a `(ui_w, ui_h)` viewport against the
+/// 8-slot KOTOR II bottom-left action bar (`▲` cycle up, center icon activate, `▼` cycle down),
+/// mapping into `UI_W x UI_H` (`1280 x 720`) virtual canvas space with the exact scale used by `redeemed_hud.rs`.
+#[allow(dead_code)]
+pub fn hit_test_action_bar(mx: f32, my: f32, ui_w: f32, ui_h: f32) -> Option<ActionBarHit> {
+    if ui_w <= 0.0 || ui_h <= 0.0 {
+        return None;
+    }
+    let vx = mx / ui_w * UI_W;
+    let vy = my / ui_h * UI_H;
+    if !rect_contains(ACTION_BAR_TRAY_RECT, vx, vy) {
+        return None;
+    }
+    for slot in 0..ACTION_BAR_SLOTS {
+        if rect_contains(action_bar_up_rect(slot), vx, vy) {
+            return Some(ActionBarHit::CycleUp(slot));
+        }
+        if rect_contains(action_bar_down_rect(slot), vx, vy) {
+            return Some(ActionBarHit::CycleDown(slot));
+        }
+        if rect_contains(action_bar_center_rect(slot), vx, vy) {
+            return Some(ActionBarHit::Activate(slot));
+        }
+    }
+    None
+}
+
 /// Per-frame snapshot fed from `RedeemedPlaytest` into `RedeemedUiRenderer`.
 #[derive(Clone, Debug)]
 pub struct HudSnapshot {
     pub visible: bool,
+    pub verbose_hud: bool,
+    pub vanilla_hud_integrated: bool,
+    pub use_vanilla_bark_overlay: bool,
+    pub action_bar: ActionBarSnap,
+    pub active_force_form_label: String,
     pub stats: CharacterCombatStats,
+    pub build_context: MenuBuildContext,
+    pub class_badge: String,
+    pub active_style: ActiveStyle,
+    pub is_jedi: bool,
+    pub pc_is_droid: bool,
+    pub droid_chassis_title: String,
+    pub droid_tech_cooldowns: [f32; 4],
+    pub droid_overdrive_s: f32,
+    pub interact_prompt: Option<(String, String)>,
+    pub weapon_kind: WeaponKind,
+    pub posture: f32,
+    pub max_posture: f32,
+    pub posture_guard_broken: bool,
+    pub flurry_shred_stacks: u8,
+    pub quick_draw_s: f32,
+    pub sniper_charge_frac: f32,
+    pub crit_momentum_flash_s: f32,
+    pub tech_cooldowns: [f32; 5],
+    pub tech_shield_hp: i32,
+    pub tech_shield_max_hp: i32,
+    pub tech_shield_s: f32,
+    pub tech_stim_s: f32,
     pub active_form: LightsaberForm,
+    /// Live 5-slot quick-cast bar (`None` for unlearned/empty slots in Campaign Mode — never shows fake Lv20 powers!).
+    pub force_slots: [Option<ForcePower>; 5],
     pub force_cooldowns: [f32; 5],
+    pub force_gcd_s: f32,
+    pub force_gcd_max_s: f32,
     pub style_header: String,
     pub saber_badge: &'static str,
     pub saber_on: bool,
@@ -323,16 +688,32 @@ pub struct HudSnapshot {
     pub is_invulnerable: bool,
     pub guard_active: bool,
     pub perfect_evade_slowmo_s: f32,
+    pub perfect_parry_slowmo_s: f32,
     pub guaranteed_counter_crit: bool,
     pub flank_advantage_s: f32,
     pub hud_clock_s: f32,
     pub rb_force_held: bool,
+    pub pad_connected: bool,
+    pub keyboard_active: bool,
     pub sparring_mode_label: &'static str,
+    pub combat_mode: bool,
+    pub retreating: bool,
+    pub combat_difficulty: f32,
+    pub player_dead: bool,
+    pub killed_by: String,
     pub enemy: Option<EnemyHudInfo>,
     pub popups: Vec<DamagePopupHud>,
     pub impact_bursts: Vec<ImpactSparkBurstVfx>,
     pub force_waves: Vec<ForceWaveRingVfx>,
+    pub force_bolts: Vec<ForceBoltVfx>,
+    pub fireballs: Vec<MoltenFireballVfx>,
+    pub fire_pools: Vec<FirePoolVfx>,
+    pub gore_particles: Vec<GoreParticleVfx>,
+    pub telegraphs: Vec<EnemyTelegraphVisual>,
+    pub scorch_marks: Vec<ScorchMarkVisual>,
     pub banner: Option<(String, f32)>,
+    /// Haunting screaming-sentience subtitle bark `(text, remaining_s)` rendered beneath the top boss HP bar.
+    pub boss_scream_bark: Option<(String, f32)>,
 }
 
 /// Staggers projected floating combat text popups in virtual `1280x720` screen space so popups
@@ -436,6 +817,8 @@ pub fn popup_color_rgb_ex(text: &str, is_crit: bool, is_force: bool, is_heavy: b
         [0.88, 0.78, 1.0] // Bright electric violet-white
     } else if up.contains("BLOCKED") || up.contains("GUARD") || up.contains("DEFLECT") || up.contains("EVADED") {
         [0.85, 0.92, 0.98] // Crisp silver-white
+    } else if up.contains("KNOCKED DOWN") || up.contains("BURN") || up.contains("FURNACE") {
+        [1.0, 0.34, 0.14] // Fiery crimson-orange furnace impact / burn
     } else if is_heavy || up.contains("PUNISH") || up.contains("FLANK") {
         [1.0, 0.58, 0.18] // Vivid orange-gold heavy damage
     } else {
@@ -537,7 +920,7 @@ pub const CALLOUTS: &[CalloutSpec] = &[
     CalloutSpec {
         badge: "MENU",
         action: Some(PadAction::ControlsMenu),
-        fixed_label: "4-TAB OVERLAY MENU",
+        fixed_label: "7-TAB OVERLAY MENU",
         sub_label: "",
         anchor_uv: (0.546, 0.396),
         card_rect: [712.0, 114.0, 240.0, 44.0],
@@ -768,6 +1151,275 @@ pub fn load_kotor_font(res: &mut Resources) -> Option<FontAtlasData> {
     None
 }
 
+/// Packed `1024 x 1024` RGBA8 texture atlas (`16 x 16 = 256` cells of `64 x 64` px, top-down)
+/// containing authentic 2004 KOTOR II HUD icon textures (`ip_*`, `ifrm_*`, `ii_*`, `if_*`, `isa_*`)
+/// plus data-driven `spells.2da` and `feat.2da` icon lookup tables.
+#[derive(Clone, Debug)]
+pub struct KotorIconAtlas {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// Lowercase KOTOR II icon resref -> `[u0, v0, u1, v1]` in atlas UV space.
+    pub uv_rects: HashMap<String, [f32; 4]>,
+    /// `spells.2da` row ID -> lowercase `iconresref` (so Force powers & forms resolve 100% data-driven!).
+    pub spell_icons: HashMap<u16, String>,
+    /// `feat.2da` row ID -> lowercase `icon` (so Unarmed / Blaster / Melee / Droid abilities resolve 100% data-driven!).
+    pub feat_icons: HashMap<u16, String>,
+}
+
+/// Loads authentic 2004 KOTOR II HUD icons directly via `Resources::texture(...)` and packs them
+/// right-side-up (flipping KOTOR's bottom-up TPC/TGA scanlines into a top-down `1024 x 1024` RGBA8
+/// atlas with half-texel inset UVs and alpha-weighted bilinear resampling for `32 x 32` sprites).
+pub fn load_kotor_icon_atlas(res: &mut Resources) -> Option<KotorIconAtlas> {
+    const ATLAS_DIM: u32 = 1024;
+    const CELL_DIM: u32 = 64;
+    const GRID_COLS: u32 = ATLAS_DIM / CELL_DIM; // 16
+    const MAX_CELLS: usize = (GRID_COLS * GRID_COLS) as usize; // 256
+
+    let mut spell_icons: HashMap<u16, String> = HashMap::new();
+    let mut feat_icons: HashMap<u16, String> = HashMap::new();
+    let mut candidates: Vec<String> = Vec::with_capacity(MAX_CELLS);
+    let mut queued: HashSet<String> = HashSet::with_capacity(MAX_CELLS * 2);
+
+    let mut enqueue = |raw: &str| {
+        let key = raw.trim().to_ascii_lowercase();
+        if key.is_empty() || key == "****" || key == "null" {
+            return;
+        }
+        if queued.insert(key.clone()) {
+            candidates.push(key);
+        }
+    };
+
+    // Priority 1: Explicit core consumables, droid repair kits, mines, forms, implants, and key feats
+    // so BOTH Dantooine Arena AND Campaign Mode have 100% authentic KOTOR II icon coverage immediately!
+    for i in 1..=7 {
+        enqueue(&format!("ifrm_saber{i:02}"));
+    }
+    for i in 1..=4 {
+        enqueue(&format!("ifrm_force{i:02}"));
+    }
+    for i in 1..=6 {
+        enqueue(&format!("ii_medeqpmnt_{i:03}"));
+    }
+    for i in 1..=6 {
+        enqueue(&format!("ii_adrnaline_{i:03}"));
+    }
+    for i in 1..=4 {
+        enqueue(&format!("ii_drdrepeqp_{i:03}"));
+    }
+    for i in 1..=5 {
+        enqueue(&format!("ii_trapkit_{i:03}"));
+    }
+    for tier in 1..=3 {
+        for i in 1..=4 {
+            enqueue(&format!("ii_implant{tier}_{i:03}"));
+        }
+    }
+    for feat_icon in [
+        "if_unarmspec01",
+        "if_pattack01",
+        "if_flurry01",
+        "if_crtstrk01",
+        "if_rshot01",
+        "if_sshot01",
+        "if_duel01",
+        "if_2weap01",
+    ] {
+        enqueue(feat_icon);
+    }
+
+    // Priority 2: Key `feat.2da` combat / unarmed / blaster / melee / droid / Mandalore implant icons.
+    const KEY_FEAT_IDS: &[u16] = &[
+        0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, // Unarmed Specialist I-VIII
+        0x03, 0x08, 0x09, 0x0b, // Two-Weapon, Crit Strike, Imp Two-Weapon, Flurry
+        0x11, 0x12, 0x13, 0x14, // Improved Power Attack / Power Blast / Crit / Sniper
+        0x1a, 0x1c, 0x1d, 0x1e, 0x1f, // Master Rapid Shot, Power Attack / Blast, Rapid / Sniper
+        0x35, 0x4d, 0x4e, 0x4f, 0x50, // Master Flurry, Master Sniper, Droid Upgrade 1-3
+        0x51, 0x52, 0x53, 0x54, 0x55, // Master Crit / Power Blast / Power Attack, Toughness, Two-Weapon Mastery
+        0x5b, 0x5c, 0x6e, 0x6f, 0x70, // Imp Flurry / Rapid Shot, Droid Logic Upgrades
+        0x71, 0x72, 0x73, 0xb6, 0xcb, 0xdc, // Dueling 1-3, Droid Interface, Mandalore Implant Switching, Shield Breaker
+    ];
+    if let Some(feat_table) = res.table("feat")
+        && let Some(icon_col) = feat_table.column("icon")
+    {
+        for row in 0..feat_table.rows() {
+            let Ok(feat_id) = u16::try_from(row) else { continue };
+            let raw = feat_table.cell(row, icon_col).trim();
+            if raw.is_empty() || raw == "****" {
+                continue;
+            }
+            let lower = raw.to_ascii_lowercase();
+            feat_icons.insert(feat_id, lower.clone());
+            if KEY_FEAT_IDS.contains(&feat_id) {
+                enqueue(&lower);
+            }
+        }
+    }
+
+    // Priority 3: All valid `iconresref` values from `spells.2da` (`ip_*` Force powers first, then
+    // `ifrm_*`, `isa_*`, `if_*`, `ia_*`, `ii_*` so Force powers always get priority in the 256-slot grid).
+    if let Some(spells_table) = res.table("spells")
+        && let Some(icon_col) = spells_table.column("iconresref")
+    {
+        let mut secondary_spell_icons: Vec<String> = Vec::new();
+        for row in 0..spells_table.rows() {
+            let Ok(spell_id) = u16::try_from(row) else { continue };
+            let raw = spells_table.cell(row, icon_col).trim();
+            if raw.is_empty() || raw == "****" {
+                continue;
+            }
+            let lower = raw.to_ascii_lowercase();
+            spell_icons.insert(spell_id, lower.clone());
+            if lower.starts_with("ip_") {
+                enqueue(&lower);
+            } else if lower.starts_with("ifrm_")
+                || lower.starts_with("isa_")
+                || lower.starts_with("if_")
+                || lower.starts_with("ia_")
+                || lower.starts_with("ii_")
+            {
+                secondary_spell_icons.push(lower);
+            }
+        }
+        for icon in secondary_spell_icons {
+            enqueue(&icon);
+        }
+    }
+
+    // Priority 4: Extra authentic implant & droid utility/shield icons while slots remain.
+    for i in 5..=9 {
+        enqueue(&format!("ii_implant3_{i:03}"));
+    }
+    for i in 1..=13 {
+        enqueue(&format!("ii_drdutldev_{i:03}"));
+    }
+    for i in [1, 4, 5, 6, 7] {
+        enqueue(&format!("ii_drdshld_{i:03}"));
+    }
+
+    let mut rgba = vec![0u8; (ATLAS_DIM * ATLAS_DIM * 4) as usize];
+    let mut uv_rects: HashMap<String, [f32; 4]> = HashMap::new();
+    let mut slot_idx: usize = 0;
+
+    for name in candidates {
+        if slot_idx >= MAX_CELLS {
+            break;
+        }
+        let Some(loaded) = res.texture(&name) else {
+            continue;
+        };
+        let src_w = loaded.texture.width;
+        let src_h = loaded.texture.height;
+        if src_w == 0 || src_h == 0 {
+            continue;
+        }
+        let Ok(src_rgba) = loaded.texture.rgba(0, 0) else {
+            continue;
+        };
+        if src_rgba.len() < (src_w as usize) * (src_h as usize) * 4 {
+            continue;
+        }
+
+        let col = (slot_idx as u32) % GRID_COLS;
+        let row = (slot_idx as u32) / GRID_COLS;
+        let dst_x0 = col * CELL_DIM;
+        let dst_y0 = row * CELL_DIM;
+
+        // KOTOR II TPC/TGA textures decode bottom-up (`row 0` = visual bottom, matching OpenGL V-up in
+        // `load_kotor_font` / `gui.rs`). Flip vertically into our top-down RGBA8 atlas so icons render
+        // 100% right-side-up with standard top-down UVs `[u0, v0, u1, v1]` (`v0 < v1`).
+        if src_w == CELL_DIM && src_h == CELL_DIM {
+            let row_bytes = (CELL_DIM as usize) * 4;
+            for dy in 0..CELL_DIM {
+                let src_y = src_h - 1 - dy;
+                let src_off = (src_y as usize) * row_bytes;
+                let dst_off = (((dst_y0 + dy) * ATLAS_DIM + dst_x0) as usize) * 4;
+                rgba[dst_off..dst_off + row_bytes].copy_from_slice(&src_rgba[src_off..src_off + row_bytes]);
+            }
+        } else {
+            // Premultiplied-alpha bilinear resample (eliminates dark edge fringes when upscaling 32x32 -> 64x64).
+            for dy in 0..CELL_DIM {
+                let fy_topdown = ((dy as f32 + 0.5) * (src_h as f32) / (CELL_DIM as f32) - 0.5)
+                    .clamp(0.0, (src_h - 1) as f32);
+                let fy = ((src_h - 1) as f32 - fy_topdown).clamp(0.0, (src_h - 1) as f32);
+                let y0 = fy.floor() as u32;
+                let y1 = (y0 + 1).min(src_h - 1);
+                let ty = fy - y0 as f32;
+
+                for dx in 0..CELL_DIM {
+                    let fx = ((dx as f32 + 0.5) * (src_w as f32) / (CELL_DIM as f32) - 0.5)
+                        .clamp(0.0, (src_w - 1) as f32);
+                    let x0 = fx.floor() as u32;
+                    let x1 = (x0 + 1).min(src_w - 1);
+                    let tx = fx - x0 as f32;
+
+                    let sample = |x: u32, y: u32| -> [f32; 4] {
+                        let i = ((y * src_w + x) as usize) * 4;
+                        [
+                            src_rgba[i] as f32,
+                            src_rgba[i + 1] as f32,
+                            src_rgba[i + 2] as f32,
+                            src_rgba[i + 3] as f32 / 255.0,
+                        ]
+                    };
+                    let c00 = sample(x0, y0);
+                    let c10 = sample(x1, y0);
+                    let c01 = sample(x0, y1);
+                    let c11 = sample(x1, y1);
+
+                    let w00 = (1.0 - tx) * (1.0 - ty);
+                    let w10 = tx * (1.0 - ty);
+                    let w01 = (1.0 - tx) * ty;
+                    let w11 = tx * ty;
+
+                    let a = w00 * c00[3] + w10 * c10[3] + w01 * c01[3] + w11 * c11[3];
+                    let (r, g, b) = if a > 1e-4 {
+                        let pm = |ch: usize| {
+                            (w00 * c00[ch] * c00[3]
+                                + w10 * c10[ch] * c10[3]
+                                + w01 * c01[ch] * c01[3]
+                                + w11 * c11[ch] * c11[3])
+                                / a
+                        };
+                        (pm(0), pm(1), pm(2))
+                    } else {
+                        (0.0, 0.0, 0.0)
+                    };
+
+                    let dst_off = (((dst_y0 + dy) * ATLAS_DIM + (dst_x0 + dx)) as usize) * 4;
+                    rgba[dst_off] = r.round().clamp(0.0, 255.0) as u8;
+                    rgba[dst_off + 1] = g.round().clamp(0.0, 255.0) as u8;
+                    rgba[dst_off + 2] = b.round().clamp(0.0, 255.0) as u8;
+                    rgba[dst_off + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+
+        // Inset UVs by 0.5 px on every edge so bilinear filtering never bleeds from adjacent atlas cells.
+        let dim = ATLAS_DIM as f32;
+        let u0 = (dst_x0 as f32 + 0.5) / dim;
+        let v0 = (dst_y0 as f32 + 0.5) / dim;
+        let u1 = ((dst_x0 + CELL_DIM) as f32 - 0.5) / dim;
+        let v1 = ((dst_y0 + CELL_DIM) as f32 - 0.5) / dim;
+        uv_rects.insert(name, [u0, v0, u1, v1]);
+        slot_idx += 1;
+    }
+
+    if uv_rects.is_empty() {
+        return None;
+    }
+
+    Some(KotorIconAtlas {
+        width: ATLAS_DIM,
+        height: ATLAS_DIM,
+        rgba,
+        uv_rects,
+        spell_icons,
+        feat_icons,
+    })
+}
+
 fn load_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let file = fs::File::open(path).ok()?;
     let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
@@ -809,9 +1461,11 @@ pub struct RedeemedUiRenderer {
     pipeline: wgpu::RenderPipeline,
     globals: wgpu::BindGroup,
     screen: wgpu::Buffer,
+    vbuf: Option<(wgpu::Buffer, u64)>,
     white: wgpu::BindGroup,
     controller_tex: Option<wgpu::BindGroup>,
     font_tex: Option<(wgpu::BindGroup, FontAtlasData)>,
+    icon_tex: Option<(wgpu::BindGroup, KotorIconAtlas)>,
 }
 
 impl RedeemedUiRenderer {
@@ -821,6 +1475,7 @@ impl RedeemedUiRenderer {
         format: wgpu::TextureFormat,
         controller_png: Option<&Path>,
         font_data: Option<&FontAtlasData>,
+        icon_atlas: Option<&KotorIconAtlas>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("redeemed ui v2"),
@@ -923,16 +1578,20 @@ impl RedeemedUiRenderer {
             let bg = upload_rgba(device, queue, &tex_layout, fd.width, fd.height, &fd.rgba);
             (bg, fd.clone())
         });
-        Self { pipeline, globals, screen, white, controller_tex, font_tex }
+        let icon_tex = icon_atlas.map(|ia| {
+            let bg = upload_rgba(device, queue, &tex_layout, ia.width, ia.height, &ia.rgba);
+            (bg, ia.clone())
+        });
+        Self { pipeline, globals, screen, vbuf: None, white, controller_tex, font_tex, icon_tex }
     }
 
     /// Draws the active UI layer(s) over the rendered 3D frame:
     /// - When `menu.open` is true -> draws the 4-Tab GTA VI–Style Overlay.
     /// - Otherwise -> draws the Live Combat HUD (when `hud.visible`), and if `wheel.open`,
-    /// composites the Bullet-Time 8-Slice Radial Style Wheel centered on screen!
+    ///   composites the Bullet-Time 8-Slice Radial Style Wheel centered on screen!
     #[allow(clippy::too_many_arguments)]
     pub fn draw_playtest(
-        &self,
+        &mut self,
         hud: &HudSnapshot,
         wheel: &RadialWheelState,
         menu: &ControlsMenuState,
@@ -944,23 +1603,93 @@ impl RedeemedUiRenderer {
         gamma: f32,
     ) {
         if menu.open {
-            self.draw_menu(menu, &hud.stats, hud.active_form, device, queue, target, size, false, gamma);
+            self.draw_menu(
+                menu,
+                &hud.stats,
+                &hud.build_context,
+                hud.active_form,
+                device,
+                queue,
+                target,
+                size,
+                false,
+                gamma,
+            );
             return;
         }
-        if !hud.visible && !wheel.open {
+        let has_world_vfx = !hud.fireballs.is_empty()
+            || !hud.fire_pools.is_empty()
+            || !hud.force_waves.is_empty()
+            || !hud.force_bolts.is_empty()
+            || !hud.impact_bursts.is_empty()
+            || !hud.scorch_marks.is_empty()
+            || !hud.gore_particles.is_empty();
+        let has_custom_bark = hud.boss_scream_bark.is_some() && !hud.use_vanilla_bark_overlay;
+        let show_action_bar = hud.action_bar.visible && !hud.action_bar.slots.is_empty();
+        if !hud.visible
+            && !show_action_bar
+            && !wheel.open
+            && !hud.player_dead
+            && !has_custom_bark
+            && !has_world_vfx
+        {
             return;
         }
         let mut solid_under: Vec<UiVertex> = Vec::with_capacity(2048);
+        let mut icon_quads: Vec<UiVertex> = Vec::with_capacity(128);
         let mut solid_over: Vec<UiVertex> = Vec::with_capacity(4096);
         let mut text_quads: Vec<UiVertex> = Vec::with_capacity(6144);
         let font = self.font_tex.as_ref().map(|(_, fd)| fd);
+        let icon_atlas = self.icon_tex.as_ref().map(|(_, ia)| ia);
         let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
 
         if hud.visible {
-            build_combat_hud(hud, !wheel.open, camera, aspect, font, &mut solid_under, &mut solid_over, &mut text_quads);
+            build_combat_hud(
+                hud,
+                !wheel.open,
+                camera,
+                aspect,
+                font,
+                icon_atlas,
+                &mut solid_under,
+                &mut icon_quads,
+                &mut solid_over,
+                &mut text_quads,
+            );
+        } else {
+            if has_world_vfx {
+                draw_world_vfx_layer(hud, camera, aspect, font, &mut solid_under, &mut solid_over, &mut text_quads);
+            }
+            if show_action_bar {
+                draw_action_bar(
+                    hud,
+                    font,
+                    icon_atlas,
+                    &mut solid_under,
+                    &mut icon_quads,
+                    &mut solid_over,
+                    &mut text_quads,
+                );
+            }
+            if has_custom_bark && !wheel.open {
+                draw_boss_scream_bark(hud, 14.0, font, &mut solid_over, &mut text_quads);
+            }
+            if hud.player_dead {
+                draw_player_defeat_overlay(hud, font, &mut solid_over, &mut text_quads);
+            }
         }
         if wheel.open {
-            build_radial_wheel(wheel, font, &mut solid_over, &mut text_quads);
+            let elig = hud.build_context.profile.eligibility();
+            let saber_unlocked = if hud.is_jedi && hud.weapon_kind.is_lightsaber() {
+                let mut u = elig.unlocked_forms().lightsaber;
+                for i in 0..7 {
+                    u[i] = u[i] && hud.stats.unlocked_forms[i];
+                }
+                u
+            } else {
+                [false; 7]
+            };
+            build_radial_wheel(wheel, &saber_unlocked, font, &mut solid_over, &mut text_quads);
         }
         self.submit_pass(
             device,
@@ -970,17 +1699,19 @@ impl RedeemedUiRenderer {
             gamma,
             &solid_under,
             &[],
+            &icon_quads,
             &solid_over,
             &text_quads,
         );
     }
 
-    /// Draws the 4-Tab GTA VI–Style Overlay (used both live over gameplay and standalone via `--gui redeemed_controls`).
+    /// Draws the 7-Tab GTA VI–Style Overlay (used both live over gameplay and standalone via `--gui redeemed_controls`).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_menu(
-        &self,
+        &mut self,
         state: &ControlsMenuState,
         stats: &CharacterCombatStats,
+        build_ctx: &MenuBuildContext,
         active_form: LightsaberForm,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -995,45 +1726,57 @@ impl RedeemedUiRenderer {
         let mut text_quads: Vec<UiVertex> = Vec::with_capacity(12288);
         let font = self.font_tex.as_ref().map(|(_, fd)| fd);
 
-        let bg_top = if standalone { [0.028, 0.038, 0.055, 1.0] } else { [0.020, 0.030, 0.044, 0.88] };
-        let bg_bot = if standalone { [0.048, 0.068, 0.095, 1.0] } else { [0.030, 0.044, 0.066, 0.92] };
-        let panel_fill = [0.044, 0.062, 0.090, 0.95];
-        let border_dim = [0.42, 0.66, 0.78, 0.28];
-        let cyan = [0.45, 0.80, 0.93, 1.0];
-        let cyan_bright = [0.55, 0.93, 1.0, 1.0];
-        let cyan_soft = [0.45, 0.80, 0.93, 0.16];
-        let amber = [0.94, 0.74, 0.36, 1.0];
-        let amber_soft = [0.94, 0.74, 0.36, 0.16];
-        let text_hi = [0.93, 0.96, 0.99, 1.0];
-        let text_mid = [0.64, 0.76, 0.84, 1.0];
-        let text_dim = [0.44, 0.54, 0.62, 1.0];
+        // Authentic KOTOR II (TSL) blue-green computer terminal / datapad palette!
+        let bg_top = if standalone { [0.012, 0.048, 0.052, 1.0] } else { [0.008, 0.036, 0.040, 0.90] };
+        let bg_bot = if standalone { [0.020, 0.078, 0.082, 1.0] } else { [0.014, 0.058, 0.062, 0.94] };
+        let panel_fill = [0.016, 0.062, 0.066, 0.96];
+        let border_dim = [0.16, 0.68, 0.62, 0.42];
+        let cyan = [0.18, 0.84, 0.72, 1.0];
+        let cyan_bright = [0.34, 0.98, 0.84, 1.0];
+        let cyan_soft = [0.16, 0.78, 0.66, 0.22];
+        let amber = [0.94, 0.78, 0.34, 1.0];
+        let amber_soft = [0.94, 0.78, 0.34, 0.16];
+        let text_hi = [0.84, 0.99, 0.95, 1.0];
+        let text_mid = [0.48, 0.82, 0.76, 1.0];
+        let text_dim = [0.28, 0.56, 0.52, 1.0];
 
-        // 1. Backdrop + obsidian modal container.
+        // 1. Authentic KOTOR II blue-green terminal container + subtle CRT scanlines & chamfer brackets.
         push_grad_rect(&mut solid_under, [0.0, 0.0, UI_W, UI_H], bg_top, bg_bot);
         let modal = [36.0, 28.0, UI_W - 72.0, UI_H - 56.0];
         push_rect(&mut solid_under, modal, panel_fill);
-        push_border(&mut solid_under, modal, 1.0, border_dim);
-        push_corner_brackets(&mut solid_under, modal, 16.0, 2.0, cyan);
-        push_rect(&mut solid_under, [56.0, 100.0, UI_W - 112.0, 1.0], border_dim);
-        push_rect(&mut solid_under, [56.0, 628.0, UI_W - 112.0, 1.0], border_dim);
+        // Subtle horizontal KOTOR II computer-interface scanlines across backdrop!
+        let mut sy = modal[1] + 6.0;
+        while sy < modal[1] + modal[3] - 4.0 {
+            push_rect(&mut solid_under, [modal[0] + 2.0, sy, modal[2] - 4.0, 1.0], [0.12, 0.64, 0.58, 0.055]);
+            sy += 8.0;
+        }
+        push_border(&mut solid_under, modal, 1.4, cyan);
+        push_border(&mut solid_under, [modal[0] + 4.0, modal[1] + 4.0, modal[2] - 8.0, modal[3] - 8.0], 1.0, border_dim);
+        push_corner_brackets(&mut solid_under, modal, 18.0, 2.5, cyan_bright);
+        push_rect(&mut solid_under, [56.0, 100.0, UI_W - 112.0, 1.5], cyan);
+        push_rect(&mut solid_under, [56.0, 628.0, UI_W - 112.0, 1.5], cyan);
 
         if state.tab == MenuTab::Controller {
-            push_disc(&mut solid_under, (640.0, 366.0), 275.0, [0.16, 0.30, 0.40, 0.14], 40);
-            push_disc(&mut solid_under, (640.0, 366.0), 180.0, [0.22, 0.42, 0.54, 0.10], 36);
+            push_disc(&mut solid_under, (640.0, 366.0), 275.0, [0.08, 0.36, 0.34, 0.16], 40);
+            push_disc(&mut solid_under, (640.0, 366.0), 180.0, [0.12, 0.48, 0.44, 0.12], 36);
         }
 
-        // Header Title & Controller Pill.
-        draw_text(&mut text_quads, &mut solid_over, font, "PROJECT REDEMPTION", 62.0, 40.0, 19.5, text_hi, 1.1);
-        let dev_line = format!("{}  //  {}", state.controller_name.to_ascii_uppercase(), if state.controller_connected { "CONNECTED" } else { "XINPUT READY" });
-        draw_text(&mut text_quads, &mut solid_over, font, &dev_line, 62.0, 69.0, 12.0, if state.controller_connected { cyan_bright } else { text_mid }, 0.6);
+        // Header Title & simple KOTOR II terminal icon pill.
+        push_rect(&mut solid_over, [62.0, 42.0, 10.0, 42.0], cyan_bright);
+        push_rect(&mut solid_over, [76.0, 42.0, 4.0, 42.0], border_dim);
+        draw_text(&mut text_quads, &mut solid_over, font, "KOTOR II // REDEMPTION", 88.0, 40.0, 19.0, text_hi, 1.0);
+        let dev_line = format!("{}  //  {}", state.controller_name.to_ascii_uppercase(), if state.controller_connected { "CONNECTED" } else { "TERMINAL READY" });
+        draw_text(&mut text_quads, &mut solid_over, font, &dev_line, 88.0, 69.0, 11.5, if state.controller_connected { cyan_bright } else { text_mid }, 0.55);
 
-        // 5 Top Tabs: [LB] 1. CONTROLLER | 2. KEYBOARD | 3. MOVELIST | 4. CHAR & FORCE | 5. AUDIO [RB]
+        // 7 Top Tabs: [LB] 1. PAD | 2. KEYS | 3. MOVES | 4. BUILD | 5. FORCE | 6. AUDIO | 7. ARENA [RB]
         for (tab, rect, title) in [
-            (MenuTab::Controller, TAB_CTRL_RECT, "1. CONTROLLER"),
-            (MenuTab::Keyboard, TAB_KBM_RECT, "2. KEYBOARD"),
-            (MenuTab::Movelist, TAB_MOVE_RECT, "3. MOVELIST"),
-            (MenuTab::Stats, TAB_STATS_RECT, "4. CHAR & FORCE"),
-            (MenuTab::Audio, TAB_AUDIO_RECT, "5. AUDIO"),
+            (MenuTab::Controller, TAB_CTRL_RECT, "1. PAD"),
+            (MenuTab::Keyboard, TAB_KBM_RECT, "2. KEYS"),
+            (MenuTab::Movelist, TAB_MOVE_RECT, "3. MOVES"),
+            (MenuTab::Stats, TAB_STATS_RECT, "4. BUILD"),
+            (MenuTab::ForceLoadout, TAB_FORCE_RECT, "5. FORCE"),
+            (MenuTab::Audio, TAB_AUDIO_RECT, "6. AUDIO"),
+            (MenuTab::Arena, TAB_ARENA_RECT, "7. ARENA"),
         ] {
             let active = state.tab == tab;
             let hovered = state.hovered_tab == Some(tab);
@@ -1049,7 +1792,7 @@ impl RedeemedUiRenderer {
             if active {
                 push_rect(&mut solid_under, [rect[0], rect[1] + rect[3] - 2.5, rect[2], 2.5], cyan_bright);
             }
-            let tw = measure_text(font, title, 11.5, 0.45);
+            let tw = measure_text(font, title, 11.0, 0.4);
             draw_text(
                 &mut text_quads,
                 &mut solid_over,
@@ -1057,15 +1800,16 @@ impl RedeemedUiRenderer {
                 title,
                 rect[0] + (rect[2] - tw) * 0.5,
                 rect[1] + 14.0,
-                11.5,
+                11.0,
                 if active { text_hi } else { text_mid },
-                0.45,
+                0.4,
             );
         }
-        draw_text(&mut text_quads, &mut solid_over, font, "[LB]", 398.0, 59.0, 11.5, cyan, 0.4);
-        draw_text(&mut text_quads, &mut solid_over, font, "[RB]", 1226.0, 59.0, 11.5, cyan, 0.4);
+        draw_text(&mut text_quads, &mut solid_over, font, "[LB]", 372.0, 59.0, 11.0, cyan, 0.4);
+        draw_text(&mut text_quads, &mut solid_over, font, "[RB]", 1216.0, 59.0, 11.0, cyan, 0.4);
 
         // Main Tab Content
+        let is_jedi = build_ctx.profile.eligibility().is_jedi();
         match state.tab {
             MenuTab::Controller => {
                 if self.controller_tex.is_some() {
@@ -1073,36 +1817,46 @@ impl RedeemedUiRenderer {
                 } else {
                     draw_procedural_controller_silhouette(&mut solid_under, DIAG_X, DIAG_Y, DIAG_W, DIAG_H);
                 }
-                build_controller_callouts(state, font, &mut solid_over, &mut text_quads);
+                build_controller_callouts(state, stats, build_ctx, is_jedi, font, &mut solid_over, &mut text_quads);
             }
             MenuTab::Keyboard => {
-                build_keyboard_tab(state, font, &mut solid_over, &mut text_quads);
+                build_keyboard_tab(state, stats, build_ctx, is_jedi, font, &mut solid_over, &mut text_quads);
             }
             MenuTab::Movelist => {
-                build_movelist_tab(font, &mut solid_over, &mut text_quads);
+                build_movelist_tab(state, stats, build_ctx, is_jedi, font, &mut solid_over, &mut text_quads);
             }
             MenuTab::Stats => {
-                build_stats_tab(state, stats, active_form, font, &mut solid_over, &mut text_quads);
+                build_stats_tab(state, stats, build_ctx, active_form, font, &mut solid_over, &mut text_quads);
+            }
+            MenuTab::ForceLoadout => {
+                build_force_loadout_tab(state, stats, build_ctx, font, &mut solid_over, &mut text_quads);
             }
             MenuTab::Audio => {
                 build_audio_tab(state, &state.controls.audio, font, &mut solid_over, &mut text_quads);
+            }
+            MenuTab::Arena => {
+                build_arena_tab(state, font, &mut solid_over, &mut text_quads);
             }
         }
 
         // Footer Bar
         let default_footer = match state.tab {
-            MenuTab::Stats => "[UP/DN] SELECT STAT   [LEFT/RIGHT OR +/-] ADJUST   [LB/RB] SWITCH TAB   [R] RESET   [ESC/TAB] RESUME",
-            MenuTab::Audio => "[UP/DN] SELECT CHANNEL   [LEFT/RIGHT OR CLICK BAR] VOLUME   [LB/RB] SWITCH TAB   [R] RESET AUDIO   [ESC/TAB] RESUME",
-            MenuTab::Movelist => "[LB/RB OR 1-5] SWITCH TAB   [HOLD LB] STYLE WHEEL   [HOLD RB] FORCE CAST   [ESC/TAB] RESUME",
+            MenuTab::Stats => "[UP/DN] STAT   [+/-] ADJUST (8-50)   [CLICK] 13 KOTOR PRESETS & FEATS   [LB/RB] TAB   [ESC] RESUME",
+            MenuTab::ForceLoadout => "[X/Y/A/RT/LT OR 1-5] BIND SLOT 1-5   [D-LEFT/RIGHT] TIER I-III   [LB/RB] TAB   [ESC] RESUME",
+            MenuTab::Audio => "[UP/DN] CHANNEL   [LEFT/RIGHT OR CLICK BAR] VOLUME   [LB/RB] TAB   [R] RESET AUDIO   [ESC] RESUME",
+            MenuTab::Arena => "[CLICK CARD] SELECT OPPONENT   [DRAG / LEFT-RIGHT] DIFFICULTY   [R] EXIT COMBAT IN-GAME   [ESC] RESUME",
+            MenuTab::Movelist => "[LB/RB OR 1-7] SWITCH TAB   [R] EXIT COMBAT   [F10] OPPONENT   [-/+] DIFFICULTY",
             _ => "[A / CLICK] REBIND   [LB / RB] SWITCH TAB   [Y / R] RESET DEFAULTS   [START / TAB / ESC] RESUME",
         };
         let footer_msg = state.status_flash.as_deref().unwrap_or(default_footer);
         let footer_color = if state.awaiting.is_some() { amber } else { text_mid };
-        draw_text(&mut text_quads, &mut solid_over, font, footer_msg, 62.0, 654.0, 11.5, footer_color, 0.4);
+        draw_text(&mut text_quads, &mut solid_over, font, footer_msg, 62.0, 654.0, 11.0, footer_color, 0.35);
 
         let reset_label = match state.tab {
-            MenuTab::Stats => "RESET STATS",
+            MenuTab::Stats => "RESET BUILD",
+            MenuTab::ForceLoadout => "RESET LOADOUT",
             MenuTab::Audio => "RESET AUDIO",
+            MenuTab::Arena => "RESET ARENA",
             _ => "RESET DEFAULTS",
         };
         for (rect, label, hovered, hi_col) in [
@@ -1138,6 +1892,7 @@ impl RedeemedUiRenderer {
             gamma,
             &solid_under,
             &ctrl_quads,
+            &[],
             &solid_over,
             &text_quads,
         );
@@ -1145,7 +1900,7 @@ impl RedeemedUiRenderer {
 
     #[allow(clippy::too_many_arguments)]
     fn submit_pass(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         target: &wgpu::TextureView,
@@ -1153,16 +1908,19 @@ impl RedeemedUiRenderer {
         gamma: f32,
         solid_under: &[UiVertex],
         ctrl_quads: &[UiVertex],
+        icon_quads: &[UiVertex],
         solid_over: &[UiVertex],
         text_quads: &[UiVertex],
     ) {
         let mut all_verts: Vec<UiVertex> = Vec::with_capacity(
-            solid_under.len() + ctrl_quads.len() + solid_over.len() + text_quads.len(),
+            solid_under.len() + ctrl_quads.len() + icon_quads.len() + solid_over.len() + text_quads.len(),
         );
         let r0 = 0..solid_under.len() as u32;
         all_verts.extend_from_slice(solid_under);
         let r1 = all_verts.len() as u32..(all_verts.len() + ctrl_quads.len()) as u32;
         all_verts.extend_from_slice(ctrl_quads);
+        let r_icons = all_verts.len() as u32..(all_verts.len() + icon_quads.len()) as u32;
+        all_verts.extend_from_slice(icon_quads);
         let r2 = all_verts.len() as u32..(all_verts.len() + solid_over.len()) as u32;
         all_verts.extend_from_slice(solid_over);
         let r3 = all_verts.len() as u32..(all_verts.len() + text_quads.len()) as u32;
@@ -1172,13 +1930,21 @@ impl RedeemedUiRenderer {
             return;
         }
         queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[UI_W, UI_H, gamma, 0.0f32]));
-        let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("redeemed ui verts"),
-            size: (all_verts.len() * size_of::<UiVertex>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&vbuf, 0, bytemuck::cast_slice(&all_verts));
+        let needed_bytes = (all_verts.len() * size_of::<UiVertex>()) as u64;
+        if self.vbuf.as_ref().is_none_or(|(_, cap)| *cap < needed_bytes) {
+            let cap = needed_bytes.next_power_of_two().max(64 * 1024);
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("redeemed ui verts"),
+                size: cap,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.vbuf = Some((buf, cap));
+        }
+        let Some((vbuf, _)) = self.vbuf.as_ref() else {
+            return;
+        };
+        queue.write_buffer(vbuf, 0, bytemuck::cast_slice(&all_verts));
 
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -1202,7 +1968,7 @@ impl RedeemedUiRenderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.globals, &[]);
-            pass.set_vertex_buffer(0, vbuf.slice(..));
+            pass.set_vertex_buffer(0, vbuf.slice(..needed_bytes));
 
             if !r0.is_empty() {
                 pass.set_bind_group(1, &self.white, &[]);
@@ -1213,6 +1979,12 @@ impl RedeemedUiRenderer {
             {
                 pass.set_bind_group(1, ctrl_bg, &[]);
                 pass.draw(r1, 0..1);
+            }
+            if !r_icons.is_empty()
+                && let Some((icon_bg, _)) = &self.icon_tex
+            {
+                pass.set_bind_group(1, icon_bg, &[]);
+                pass.draw(r_icons, 0..1);
             }
             if !r2.is_empty() {
                 pass.set_bind_group(1, &self.white, &[]);
@@ -1240,28 +2012,71 @@ fn build_combat_hud(
     camera: &Camera,
     aspect: f32,
     font: Option<&FontAtlasData>,
+    icon_atlas: Option<&KotorIconAtlas>,
     under: &mut Vec<UiVertex>,
+    icons: &mut Vec<UiVertex>,
     over: &mut Vec<UiVertex>,
     text: &mut Vec<UiVertex>,
 ) {
-    let obsidian = [0.035, 0.052, 0.076, 0.80];
-    let obsidian_hi = [0.048, 0.074, 0.110, 0.88];
-    let border_dim = [0.42, 0.68, 0.80, 0.34];
-    let cyan = [0.44, 0.82, 0.95, 1.0];
-    let cyan_bright = [0.58, 0.95, 1.0, 1.0];
-    let crimson = [0.88, 0.24, 0.26, 1.0];
+    // Authentic KOTOR II (TSL) blue-green computer-interface HUD palette!
+    let obsidian = [0.014, 0.056, 0.060, 0.84];
+    let obsidian_hi = [0.022, 0.082, 0.086, 0.90];
+    let border_dim = [0.18, 0.72, 0.64, 0.42];
+    let cyan = [0.20, 0.86, 0.74, 1.0];
+    let cyan_bright = [0.36, 0.99, 0.86, 1.0];
+    let crimson = [0.90, 0.24, 0.24, 1.0];
     let crimson_dim = [0.42, 0.10, 0.12, 0.85];
-    let emerald = [0.22, 0.82, 0.62, 1.0];
-    let force_blue = [0.24, 0.68, 0.98, 1.0];
-    let amber = [0.96, 0.76, 0.34, 1.0];
-    let violet = [0.68, 0.48, 1.0, 1.0];
-    let text_hi = [0.94, 0.97, 1.0, 1.0];
-    let text_mid = [0.68, 0.80, 0.88, 1.0];
-    let text_dim = [0.48, 0.60, 0.68, 1.0];
+    let emerald = [0.18, 0.88, 0.64, 1.0];
+    let force_blue = [0.16, 0.76, 0.84, 1.0];
+    let amber = [0.96, 0.78, 0.34, 1.0];
+    let violet = [0.56, 0.76, 0.96, 1.0];
+    let text_hi = [0.86, 0.99, 0.96, 1.0];
+    let text_mid = [0.52, 0.84, 0.78, 1.0];
+    let text_dim = [0.30, 0.58, 0.54, 1.0];
 
-    // --- 0. 3D WORLD-SPACE PERSPECTIVE VFX (Translucent Force Wave Shockwaves + Blade/Limb Contact Sparks!) ---
-    draw_world_force_waves(&hud.force_waves, camera, aspect, under);
-    draw_world_impact_bursts(&hud.impact_bursts, camera, aspect, under);
+    // --- 0. 3D WORLD-SPACE PERSPECTIVE VFX (Fire Pools, Force Waves, Scorch Seams, Lightning Bolts, Molten Fireballs, Impact Bursts, Embers, Telegraphs) ---
+    draw_world_vfx_layer(hud, camera, aspect, font, under, over, text);
+
+    // Seamless Vanilla-HUD-Integrated Mode: zero overlap with vanilla KOTOR II minimap, top-right
+    // menus, bottom-right party portraits/vitals, or top-center `CSWGuiBarkBubble`!
+    if hud.vanilla_hud_integrated {
+        build_vanilla_integrated_hud(
+            hud,
+            show_banner,
+            camera,
+            aspect,
+            font,
+            icon_atlas,
+            under,
+            icons,
+            over,
+            text,
+        );
+        if hud.player_dead {
+            draw_player_defeat_overlay(hud, font, over, text);
+        }
+        return;
+    }
+
+    // Default clean, gameplay-driven minimal HUD (toggle `VERBOSE HUD: ON` in Tab 7 for full telemetry).
+    if !hud.verbose_hud {
+        build_minimal_hud(
+            hud,
+            show_banner,
+            camera,
+            aspect,
+            font,
+            icon_atlas,
+            under,
+            icons,
+            over,
+            text,
+        );
+        if hud.player_dead {
+            draw_player_defeat_overlay(hud, font, over, text);
+        }
+        return;
+    }
 
     // --- A. TOP-CENTER: Target / Locked Sparring Enemy Health + Guard/Poise Bar + Telegraph ---
     let mut unblockable_banner_shown = false;
@@ -1273,6 +2088,8 @@ fn build_combat_hud(
         let flash_on = (hud.hud_clock_s * 10.0).sin() >= 0.0;
         let box_border = if enemy.is_unblockable_telegraph && flash_on {
             [1.0, 0.22, 0.22, 1.0]
+        } else if enemy.is_parryable_telegraph && flash_on {
+            [1.0, 0.88, 0.18, 1.0]
         } else if enemy.is_guard_broken {
             amber
         } else if enemy.locked {
@@ -1281,7 +2098,12 @@ fn build_combat_hud(
             border_dim
         };
         push_rect(under, rect, obsidian);
-        push_border(under, rect, if enemy.is_unblockable_telegraph { 1.8 } else { 1.2 }, box_border);
+        push_border(
+            under,
+            rect,
+            if enemy.is_unblockable_telegraph || enemy.is_parryable_telegraph { 1.8 } else { 1.2 },
+            box_border,
+        );
         push_corner_brackets(
             under,
             rect,
@@ -1289,8 +2111,12 @@ fn build_combat_hud(
             2.0,
             if enemy.is_unblockable_telegraph {
                 [1.0, 0.20, 0.22, 1.0]
-            } else if enemy.is_guard_broken {
+            } else if enemy.is_parryable_telegraph {
+                [1.0, 0.88, 0.16, 1.0]
+            } else if enemy.is_guard_broken || enemy.is_boss {
                 amber
+            } else if enemy.is_droid {
+                cyan_bright
             } else if enemy.locked {
                 cyan_bright
             } else {
@@ -1298,14 +2124,34 @@ fn build_combat_hud(
             },
         );
 
-        let title = format!("{}  //  {}", enemy.name, enemy.mode_label);
-        draw_text(text, over, font, &title, box_x + 12.0, box_y + 7.0, 12.0, text_hi, 0.5);
+        let kind_tag = if enemy.is_boss
+            && !enemy.name.contains("[BOSS]")
+            && !enemy.name.contains("[DISTURBANCE]")
+        {
+            " [BOSS]"
+        } else if enemy.is_droid && !enemy.name.contains("DROID") {
+            " [DROID]"
+        } else {
+            ""
+        };
+        let title = if enemy.survived_encounters > 0 {
+            format!("{}{}  //  INT {}%  [ADAPTED X{}]", enemy.name, kind_tag, enemy.intelligence_pct, enemy.survived_encounters)
+        } else {
+            format!("{}{}  //  INT {}%", enemy.name, kind_tag, enemy.intelligence_pct)
+        };
+        draw_text(text, over, font, &title, box_x + 12.0, box_y + 7.0, 11.2, text_hi, 0.42);
 
         if let Some(tag) = enemy.status_tag {
             // Keep the top-right status pill concise during unblockable telegraphs so the
             // dedicated flashing red alert bar right below is the SINGLE `UNBLOCKABLE! EVADE [B]` warning.
             let pill_tag = if enemy.is_unblockable_telegraph {
-                if tag.contains("SHOCK") { "FORCE SHOCK" } else { "HEAVY STRIKE" }
+                if tag.contains("THRUSTER") {
+                    "THRUSTER RAM"
+                } else if tag.contains("SHOCK") {
+                    "FORCE SHOCK"
+                } else {
+                    "HEAVY STRIKE"
+                }
             } else {
                 tag
             };
@@ -1380,7 +2226,7 @@ fn build_combat_hud(
         }
         draw_text(text, over, font, &g_lbl, gx, gy, 9.0, text_hi, 0.3);
 
-        // Prominent flashing red Unblockable Telegraph Alert right below the enemy bar!
+        // Prominent flashing red Unblockable Telegraph Alert OR subtle Nemesis Adaptation readout below enemy bar!
         if enemy.is_unblockable_telegraph {
             unblockable_banner_shown = true;
             let alert = enemy.status_tag.unwrap_or("UNBLOCKABLE! EVADE [B]");
@@ -1392,25 +2238,38 @@ fn build_combat_hud(
             push_border(over, [ax, ay, aw, 24.0], 1.6, [1.0, 0.32, 0.34, 1.0]);
             let tw = measure_text(font, alert, 13.0, 0.7);
             draw_text(text, over, font, alert, ax + (aw - tw) * 0.5, ay + 5.5, 13.0, text_hi, 0.7);
+        } else if !enemy.adaptation_summary.is_empty() {
+            let ad = format!("LEARNED COUNTERS: {}", enemy.adaptation_summary);
+            let aw = (measure_text(font, &ad, 9.6, 0.35) + 22.0).max(200.0);
+            let ax = (UI_W - aw) * 0.5;
+            let ay = box_y + 66.0;
+            push_rect(over, [ax, ay, aw, 18.0], [0.18, 0.10, 0.04, 0.88]);
+            push_border(over, [ax, ay, aw, 18.0], 1.0, amber);
+            let tw = measure_text(font, &ad, 9.6, 0.35);
+            draw_text(text, over, font, &ad, ax + (aw - tw) * 0.5, ay + 3.5, 9.6, amber, 0.35);
         }
 
-        // World-space target lock-on diamond reticle
-        if enemy.locked
+        // Authentic KOTOR II 4-quadrant segmented targeting reticle (blue passive / red hostile
+        // highlights with semi-transparent glass wash across the middle of the four sections!)
+        if (enemy.locked || (hud.combat_mode && enemy.hp > 0))
             && let Some((sx, sy)) = project_world_to_virtual(enemy.world_anchor, camera, aspect)
         {
-            let r = 14.0;
-            let pts = [(sx, sy - r), (sx + r, sy), (sx, sy + r), (sx - r, sy), (sx, sy - r)];
-            for seg in pts.windows(2) {
-                push_line(over, seg[0], seg[1], 1.8, if enemy.is_unblockable_telegraph { crimson } else { cyan_bright });
-            }
-            push_disc(over, (sx, sy), 3.0, if enemy.is_unblockable_telegraph { crimson } else { cyan_bright }, 12);
+            draw_kotor_target_reticle(over, (sx, sy), enemy, hud.combat_mode, hud.hud_clock_s);
         }
     }
 
-    // Transient form-switch / Force power announcement banner (hidden while Radial Style Wheel
-    // OR the flashing red Unblockable Telegraph alert is visible so banners NEVER double-stack!)
+    // Haunting dark-crimson obsidian boss scream subtitle strip directly beneath the top boss HP bar!
+    let scream_shown = show_banner && hud.boss_scream_bark.is_some();
+    if scream_shown {
+        let scream_y = if unblockable_banner_shown { 114.0 } else { 88.0 };
+        draw_boss_scream_bark(hud, scream_y, font, over, text);
+    }
+
+    // Transient form-switch / Force power announcement banner (hidden while Radial Style Wheel,
+    // flashing red Unblockable Telegraph alert, or haunting boss scream subtitle is visible!)
     if show_banner
         && !unblockable_banner_shown
+        && !scream_shown
         && let Some((msg, alpha)) = &hud.banner
         && *alpha > 0.02
     {
@@ -1425,13 +2284,17 @@ fn build_combat_hud(
     }
 
     // --- B. WORLD-SPACE FLOATING DAMAGE NUMBERS (High-Luminance + 2px 8-Way Black Outline + Safe-Zone Stagger) ---
-    // Keep at most the 7 newest live popups so multi-enemy 4v1 gauntlets never clutter the sky.
+    // Strictly cull popups whose 3D world anchor falls outside the visible viewport so off-screen enemies
+    // (e.g., HK-50 droid or distant Sith Marauder) NEVER clamp onto a different enemy at the screen edge!
     let popup_start = hud.popups.len().saturating_sub(7);
     let mut projected_popups: Vec<(usize, f32, f32, f32, f32)> = Vec::with_capacity(hud.popups.len() - popup_start);
     for (idx, p) in hud.popups.iter().enumerate().skip(popup_start) {
         let t = (p.age_s / p.lifetime_s.max(0.1)).clamp(0.0, 1.0);
         let lift = Vec3::Z * (0.62 + t * 0.48);
-        if let Some((sx, sy)) = project_world_to_virtual(p.world_pos + lift, camera, aspect) {
+        if let Some((sx, sy)) = project_world_to_virtual(p.world_pos + lift, camera, aspect)
+            && (36.0..=(UI_W - 36.0)).contains(&sx)
+            && (40.0..=(UI_H - 40.0)).contains(&sy)
+        {
             let h = if p.is_crit { 22.5 } else if p.is_force || p.is_heavy { 20.0 } else { 18.5 };
             let tw = measure_text(font, &p.text, h, 0.6);
             // Keep floating combat callouts cleanly in the sky band (above hero head & raised saber blade).
@@ -1464,66 +2327,215 @@ fn build_combat_hud(
         draw_text(text, over, font, &p.text, x0, sy, h, col, 0.6);
     }
 
-    // --- C. BOTTOM-LEFT: Vitals, Active Force Form Badge, Stats & Tiered Force Quickbar + Cooldowns ---
+    // --- C. BOTTOM-LEFT: Vitals, Force/Shield, Finite Player Posture Bar, Active Style & Dynamic Force/Tech Quickbar ---
     let bl_x = 24.0;
-    let bl_w = 376.0;
-    let bl_h = 156.0;
+    let bl_w = 382.0;
+    let bl_h = 178.0;
     let bl_y = UI_H - bl_h - 28.0;
     let bl_rect = [bl_x, bl_y, bl_w, bl_h];
     push_rect(under, bl_rect, obsidian);
     push_border(under, bl_rect, 1.1, if hud.rb_force_held { cyan_bright } else { border_dim });
     push_corner_brackets(under, bl_rect, 11.0, 2.0, if hud.rb_force_held { cyan_bright } else { cyan });
 
-    // HP Bar (14 px)
+    // 1. HP Bar (13 px)
     let hp_frac = (hud.stats.hp / hud.stats.max_hp.max(1.0)).clamp(0.0, 1.0);
     let hp_col = if hp_frac < 0.30 { crimson } else { emerald };
-    let hp_bar = [bl_x + 12.0, bl_y + 8.0, bl_w - 24.0, 14.0];
+    let hp_bar = [bl_x + 12.0, bl_y + 7.0, bl_w - 24.0, 13.0];
     push_rect(under, hp_bar, [0.07, 0.14, 0.14, 0.90]);
     push_rect(over, [hp_bar[0], hp_bar[1], hp_bar[2] * hp_frac, hp_bar[3]], hp_col);
     push_border(over, hp_bar, 1.0, [hp_col[0], hp_col[1], hp_col[2], 0.65]);
-    draw_text(text, over, font, "VITALITY", hp_bar[0] + 6.0, hp_bar[1] + 2.0, 10.0, text_hi, 0.4);
+    draw_text(text, over, font, "VITALITY", hp_bar[0] + 6.0, hp_bar[1] + 1.5, 9.6, text_hi, 0.35);
     let hp_num = format!("{:.0} / {:.0}", hud.stats.hp.ceil(), hud.stats.max_hp);
-    let hnw = measure_text(font, &hp_num, 10.0, 0.4);
-    draw_text(text, over, font, &hp_num, hp_bar[0] + hp_bar[2] - hnw - 6.0, hp_bar[1] + 2.0, 10.0, text_hi, 0.4);
+    let hnw = measure_text(font, &hp_num, 9.6, 0.35);
+    draw_text(text, over, font, &hp_num, hp_bar[0] + hp_bar[2] - hnw - 6.0, hp_bar[1] + 1.5, 9.6, text_hi, 0.35);
 
-    // FP Bar (14 px)
-    let fp_frac = (hud.stats.fp / hud.stats.max_fp.max(1.0)).clamp(0.0, 1.0);
-    let fp_bar = [bl_x + 12.0, bl_y + 25.0, bl_w - 24.0, 14.0];
-    push_rect(under, fp_bar, [0.06, 0.12, 0.20, 0.90]);
-    push_rect(over, [fp_bar[0], fp_bar[1], fp_bar[2] * fp_frac, fp_bar[3]], force_blue);
-    push_border(over, fp_bar, 1.0, [force_blue[0], force_blue[1], force_blue[2], 0.70]);
-    draw_text(text, over, font, "FORCE", fp_bar[0] + 6.0, fp_bar[1] + 2.0, 10.0, text_hi, 0.4);
-    let fp_num = format!("{:.0} / {:.0}", hud.stats.fp.floor(), hud.stats.max_fp);
-    let fnw = measure_text(font, &fp_num, 10.0, 0.4);
-    draw_text(text, over, font, &fp_num, fp_bar[0] + fp_bar[2] - fnw - 6.0, fp_bar[1] + 2.0, 10.0, text_hi, 0.4);
+    // 2. FP Bar (Jedi) OR Droid Shield/Tech Bar OR Mandalorian Energy Shield / Tech Bar (Non-Jedi) (13 px)
+    let fp_bar = [bl_x + 12.0, bl_y + 23.0, bl_w - 24.0, 13.0];
+    if hud.pc_is_droid {
+        let sh_frac = if hud.tech_shield_max_hp > 0 && hud.tech_shield_s > 0.0 {
+            (hud.tech_shield_hp.max(0) as f32 / hud.tech_shield_max_hp as f32).clamp(0.0, 1.0)
+        } else {
+            let ready_slots = hud.droid_tech_cooldowns.iter().filter(|&&c| c <= 0.05).count() as f32;
+            (ready_slots / 4.0).clamp(0.0, 1.0)
+        };
+        push_rect(under, fp_bar, [0.05, 0.12, 0.16, 0.90]);
+        if sh_frac > 0.0 {
+            push_rect(
+                over,
+                [fp_bar[0], fp_bar[1], fp_bar[2] * sh_frac, fp_bar[3]],
+                if hud.tech_shield_s > 0.0 { cyan_bright } else { cyan },
+            );
+        }
+        push_border(over, fp_bar, 1.0, if hud.tech_shield_s > 0.0 { cyan_bright } else { border_dim });
+        let sh_lbl = if hud.tech_shield_s > 0.0 { "SHIELD // OVERDRIVE" } else { "SHIELD / TECH CORE" };
+        draw_text(text, over, font, sh_lbl, fp_bar[0] + 6.0, fp_bar[1] + 1.5, 9.6, text_hi, 0.35);
+        let sh_num = if hud.tech_shield_s > 0.0 {
+            format!("{} / {} ({:.0}S)", hud.tech_shield_hp, hud.tech_shield_max_hp, hud.tech_shield_s)
+        } else {
+            "4 TECH SYSTEMS ONLINE".to_string()
+        };
+        let snw = measure_text(font, &sh_num, 9.2, 0.3);
+        draw_text(text, over, font, &sh_num, fp_bar[0] + fp_bar[2] - snw - 6.0, fp_bar[1] + 1.8, 9.2, text_hi, 0.3);
+    } else if hud.is_jedi {
+        let fp_frac = (hud.stats.fp / hud.stats.max_fp.max(1.0)).clamp(0.0, 1.0);
+        push_rect(under, fp_bar, [0.06, 0.12, 0.20, 0.90]);
+        push_rect(over, [fp_bar[0], fp_bar[1], fp_bar[2] * fp_frac, fp_bar[3]], force_blue);
+        push_border(over, fp_bar, 1.0, [force_blue[0], force_blue[1], force_blue[2], 0.70]);
+        draw_text(text, over, font, "FORCE", fp_bar[0] + 6.0, fp_bar[1] + 1.5, 9.6, text_hi, 0.35);
+        let fp_num = format!("{:.0} / {:.0}", hud.stats.fp.floor(), hud.stats.max_fp);
+        let fnw = measure_text(font, &fp_num, 9.6, 0.35);
+        draw_text(text, over, font, &fp_num, fp_bar[0] + fp_bar[2] - fnw - 6.0, fp_bar[1] + 1.5, 9.6, text_hi, 0.35);
+    } else {
+        let sh_frac = if hud.tech_shield_max_hp > 0 && hud.tech_shield_s > 0.0 {
+            (hud.tech_shield_hp.max(0) as f32 / hud.tech_shield_max_hp as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        push_rect(under, fp_bar, [0.06, 0.12, 0.16, 0.90]);
+        if sh_frac > 0.0 {
+            push_rect(over, [fp_bar[0], fp_bar[1], fp_bar[2] * sh_frac, fp_bar[3]], cyan);
+        }
+        push_border(over, fp_bar, 1.0, if sh_frac > 0.0 { cyan_bright } else { border_dim });
+        let sh_lbl = if sh_frac > 0.0 { "ENERGY SHIELD" } else { "TECH CORE (NON-JEDI)" };
+        draw_text(text, over, font, sh_lbl, fp_bar[0] + 6.0, fp_bar[1] + 1.5, 9.6, text_hi, 0.35);
+        let sh_num = if sh_frac > 0.0 {
+            format!("{} / {} ({:.0}S)", hud.tech_shield_hp, hud.tech_shield_max_hp, hud.tech_shield_s)
+        } else {
+            "SHIELD READY [RB+B]".to_string()
+        };
+        let snw = measure_text(font, &sh_num, 9.2, 0.3);
+        draw_text(text, over, font, &sh_num, fp_bar[0] + fp_bar[2] - snw - 6.0, fp_bar[1] + 1.8, 9.2, text_hi, 0.3);
+    }
 
-    // Active KOTOR II Force Form Badge!
-    let ff_rect = [bl_x + 12.0, bl_y + 43.0, bl_w - 24.0, 18.0];
-    let (ff_fill, ff_border, ff_col) = match hud.stats.force_form {
-        ForceForm::None => ([0.06, 0.09, 0.13, 0.85], border_dim, text_dim),
-        ForceForm::Channel | ForceForm::Affinity => ([0.07, 0.20, 0.26, 0.92], cyan, cyan_bright),
-        ForceForm::Potency | ForceForm::Mastery => ([0.18, 0.10, 0.28, 0.92], violet, [0.84, 0.68, 1.0, 1.0]),
+    // 3. Crisp Finite Player Posture / Guard Bar directly beneath Vitality & Force (12 px)!
+    let p_bar = [bl_x + 12.0, bl_y + 39.0, bl_w - 24.0, 12.0];
+    let p_frac = (hud.posture.max(0.0) / hud.max_posture.max(1.0)).clamp(0.0, 1.0);
+    let flash_p = (hud.hud_clock_s * 10.0).sin() >= 0.0;
+    let p_fill = if hud.posture_guard_broken {
+        if flash_p { crimson } else { [0.55, 0.10, 0.12, 0.95] }
+    } else if p_frac < 0.25 {
+        [0.92, 0.36, 0.18, 0.95]
+    } else if hud.guard_active {
+        cyan_bright
+    } else {
+        [0.78, 0.56, 0.14, 0.95]
+    };
+    push_rect(under, p_bar, [0.12, 0.09, 0.04, 0.92]);
+    if p_frac > 0.0 && !hud.posture_guard_broken {
+        push_rect(over, [p_bar[0], p_bar[1], p_bar[2] * p_frac, p_bar[3]], p_fill);
+    } else if hud.posture_guard_broken {
+        push_rect(over, p_bar, p_fill);
+    }
+    push_border(over, p_bar, 1.0, if hud.posture_guard_broken { crimson } else if hud.guard_active { cyan_bright } else { amber });
+    let p_lbl = if hud.posture_guard_broken {
+        "GUARD BROKEN! STAGGERED".to_string()
+    } else {
+        "POSTURE / GUARD".to_string()
+    };
+    draw_text(text, over, font, &p_lbl, p_bar[0] + 6.0, p_bar[1] + 1.4, 8.8, text_hi, 0.3);
+    let p_num = format!("{:.0} / {:.0}", hud.posture.ceil(), hud.max_posture);
+    let pnw = measure_text(font, &p_num, 8.8, 0.3);
+    draw_text(text, over, font, &p_num, p_bar[0] + p_bar[2] - pnw - 6.0, p_bar[1] + 1.4, 8.8, text_hi, 0.3);
+
+    // 4. Active Class & Single-Style Badge (or Droid Chassis Badge)!
+    let style_desc = hud.active_style.descriptor();
+    let ff_rect = [bl_x + 12.0, bl_y + 55.0, bl_w - 24.0, 17.0];
+    let (ff_fill, ff_border, ff_col) = if hud.pc_is_droid {
+        ([0.05, 0.16, 0.22, 0.94], cyan_bright, cyan_bright)
+    } else {
+        match hud.active_style {
+            ActiveStyle::Force(_) => ([0.18, 0.10, 0.28, 0.92], violet, [0.84, 0.68, 1.0, 1.0]),
+            ActiveStyle::Blaster(_) => ([0.18, 0.12, 0.04, 0.92], amber, amber),
+            ActiveStyle::Unarmed(_) => ([0.06, 0.18, 0.14, 0.92], emerald, emerald),
+            ActiveStyle::NonJediMelee(_) => ([0.14, 0.12, 0.08, 0.92], amber, text_hi),
+            ActiveStyle::Lightsaber(_) => ([0.05, 0.16, 0.20, 0.92], cyan, cyan_bright),
+        }
     };
     push_rect(over, ff_rect, ff_fill);
     push_border(over, ff_rect, 1.0, ff_border);
-    draw_text(text, over, font, hud.stats.force_form.hud_badge(), ff_rect[0] + 7.0, ff_rect[1] + 3.5, 10.0, ff_col, 0.3);
+    let badge_line = if hud.pc_is_droid {
+        hud.droid_chassis_title.clone()
+    } else {
+        format!("{}  |  {}", hud.class_badge, style_desc.name)
+    };
+    draw_text(text, over, font, &badge_line, ff_rect[0] + 6.0, ff_rect[1] + 3.2, 9.2, ff_col, 0.28);
 
-    // Legible Live Stats Strip (DEX / Dodge m / Speed x)
+    // 5. Legible Live Stats Strip (DEX / Dodge m / Speed x)
     let eff_dex = hud.stats.effective_dex();
     let dodge_m = hud.stats.dodge_distance_m();
     let spd_x = hud.stats.move_speed_mult();
-    let stats_line = format!("DEX {}  |  DODGE {:.2}M  |  SPD {:.2}X", eff_dex, dodge_m, spd_x);
-    let stats_col = if hud.stats.force_valor_s > 0.0 {
+    let stats_line = format!("DEX {}  |  DODGE {:.2}M  |  SPD {:.2}X  |  CRIT {:.1}X", eff_dex, dodge_m, spd_x, style_desc.crit_mult);
+    let stats_col = if hud.stats.force_valor_s > 0.0 || hud.tech_stim_s > 0.0 {
         amber
     } else if hud.stats.force_speed_s > 0.0 {
         cyan_bright
     } else {
         text_mid
     };
-    draw_text(text, over, font, &stats_line, bl_x + 12.0, bl_y + 65.0, 11.5, stats_col, 0.35);
+    draw_text(text, over, font, &stats_line, bl_x + 12.0, bl_y + 76.0, 10.6, stats_col, 0.30);
 
-    // Active Force Buff, Flank Advantage & Perfect Evade Slow-Mo countdown bars floating cleanly above bottom-left panel!
+    // Active Buff, Flurry Shred, Quick-Draw, Sniper Charge, Crit Momentum & Force/Tech pills floating above bottom-left panel!
     let mut buff_y = bl_y - 26.0;
+    if hud.crit_momentum_flash_s > 0.0 {
+        let br = [bl_x, buff_y, 248.0, 22.0];
+        let f = (hud.crit_momentum_flash_s / 1.2).clamp(0.0, 1.0);
+        push_rect(under, br, [0.24, 0.18, 0.04, 0.94]);
+        push_rect(over, [br[0], br[1] + br[3] - 3.0, br[2] * f, 3.0], [1.0, 0.92, 0.30, 1.0]);
+        push_border(over, br, 1.2, amber);
+        draw_text(text, over, font, "CRIT MOMENTUM! (+6 FP)", br[0] + 8.0, br[1] + 4.5, 10.2, [1.0, 0.92, 0.34, 1.0], 0.35);
+        buff_y -= 26.0;
+    }
+    if hud.flurry_shred_stacks > 0 {
+        let br = [bl_x, buff_y, 252.0, 22.0];
+        let f = (hud.flurry_shred_stacks as f32 / 8.0).clamp(0.0, 1.0);
+        push_rect(under, br, [0.06, 0.18, 0.22, 0.92]);
+        push_rect(over, [br[0], br[1] + br[3] - 3.0, br[2] * f, 3.0], cyan_bright);
+        push_border(over, br, 1.1, cyan);
+        let pct = hud.flurry_shred_stacks as i32 * 4;
+        let lbl = format!("FLURRY SHRED X{} (+{}% DMG/POISE)", hud.flurry_shred_stacks, pct);
+        draw_text(text, over, font, &lbl, br[0] + 8.0, br[1] + 4.5, 9.8, cyan_bright, 0.30);
+        buff_y -= 26.0;
+    }
+    if hud.quick_draw_s > 0.0 {
+        let br = [bl_x, buff_y, 248.0, 22.0];
+        let f = (hud.quick_draw_s / 1.5).clamp(0.0, 1.0);
+        push_rect(under, br, [0.22, 0.14, 0.04, 0.92]);
+        push_rect(over, [br[0], br[1] + br[3] - 3.0, br[2] * f, 3.0], amber);
+        push_border(over, br, 1.2, amber);
+        let lbl = format!("QUICK-DRAW +20% CRIT  {:.1}S", hud.quick_draw_s);
+        draw_text(text, over, font, &lbl, br[0] + 8.0, br[1] + 4.5, 10.2, [1.0, 0.88, 0.34, 1.0], 0.32);
+        buff_y -= 26.0;
+    }
+    if hud.sniper_charge_frac > 0.02 {
+        let br = [bl_x, buff_y, 248.0, 22.0];
+        let f = hud.sniper_charge_frac.clamp(0.0, 1.0);
+        let locked = f >= 0.99;
+        push_rect(under, br, if locked { [0.28, 0.08, 0.08, 0.94] } else { [0.10, 0.12, 0.16, 0.92] });
+        push_rect(over, [br[0], br[1] + br[3] - 3.0, br[2] * f, 3.0], if locked { crimson } else { amber });
+        push_border(over, br, 1.2, if locked { crimson } else { amber });
+        let lbl = if locked { "SNIPER LOCKED! RELEASE [Y]" } else { "CHARGING SNIPER SHOT..." };
+        draw_text(text, over, font, lbl, br[0] + 8.0, br[1] + 4.5, 10.2, if locked { [1.0, 0.45, 0.45, 1.0] } else { amber }, 0.32);
+        buff_y -= 26.0;
+    }
+    if hud.tech_stim_s > 0.0 {
+        let br = [bl_x, buff_y, 252.0, 22.0];
+        let f = (hud.tech_stim_s / 12.0).clamp(0.0, 1.0);
+        push_rect(under, br, [0.16, 0.12, 0.04, 0.92]);
+        push_rect(over, [br[0], br[1] + br[3] - 3.0, br[2] * f, 3.0], emerald);
+        push_border(over, br, 1.1, emerald);
+        let lbl = format!("HYPER-ADRENAL STIM +4/+18%  {:.1}S", hud.tech_stim_s);
+        draw_text(text, over, font, &lbl, br[0] + 8.0, br[1] + 4.5, 9.8, emerald, 0.30);
+        buff_y -= 26.0;
+    }
+    if hud.perfect_parry_slowmo_s > 0.0 {
+        let br = [bl_x, buff_y, 244.0, 22.0];
+        let f = (hud.perfect_parry_slowmo_s / 0.24).clamp(0.0, 1.0);
+        push_rect(under, br, [0.20, 0.16, 0.04, 0.94]);
+        push_rect(over, [br[0], br[1] + br[3] - 3.0, br[2] * f, 3.0], amber);
+        push_border(over, br, 1.4, [1.0, 0.90, 0.42, 1.0]);
+        draw_text(text, over, font, "PERFECT PARRY!  POISE BREAK", br[0] + 8.0, br[1] + 4.5, 10.5, [1.0, 0.92, 0.48, 1.0], 0.4);
+        buff_y -= 26.0;
+    }
     if hud.perfect_evade_slowmo_s > 0.0 {
         let br = [bl_x, buff_y, 244.0, 22.0];
         let f = (hud.perfect_evade_slowmo_s / 0.38).clamp(0.0, 1.0);
@@ -1563,124 +2575,309 @@ fn build_combat_hud(
         let tier_name = ForcePower::Valor.tier_name(hud.stats.effective_valor_tier());
         let lbl = format!("{} +{}   {:.1}S", tier_name, hud.stats.valor_bonus(), hud.stats.force_valor_s);
         draw_text(text, over, font, &lbl, br[0] + 8.0, br[1] + 4.5, 10.5, amber, 0.35);
+        buff_y -= 26.0;
+    }
+    if hud.stats.energy_res_s > 0.0 {
+        let br = [bl_x, buff_y, 244.0, 22.0];
+        let f = (hud.stats.energy_res_s / 32.0).clamp(0.0, 1.0);
+        push_rect(under, br, [0.06, 0.14, 0.10, 0.88]);
+        push_rect(over, [br[0], br[1] + br[3] - 3.0, br[2] * f, 3.0], emerald);
+        push_border(over, br, 1.0, emerald);
+        let pct = if hud.stats.energy_res_tier >= 2 { 25 } else { 15 };
+        let lbl = format!("ENERGY RES -{pct}%  {:.1}S", hud.stats.energy_res_s);
+        draw_text(text, over, font, &lbl, br[0] + 8.0, br[1] + 4.5, 10.2, emerald, 0.35);
+        buff_y -= 26.0;
+    }
+    if hud.stats.force_res_s > 0.0 {
+        let br = [bl_x, buff_y, 244.0, 22.0];
+        let f = (hud.stats.force_res_s / 32.0).clamp(0.0, 1.0);
+        push_rect(under, br, [0.12, 0.08, 0.22, 0.88]);
+        push_rect(over, [br[0], br[1] + br[3] - 3.0, br[2] * f, 3.0], violet);
+        push_border(over, br, 1.0, violet);
+        let pct = if hud.stats.force_res_tier >= 2 { 65 } else { 35 };
+        let lbl = format!("FORCE IMMUNITY {pct}%  {:.1}S", hud.stats.force_res_s);
+        draw_text(text, over, font, &lbl, br[0] + 8.0, br[1] + 4.5, 10.2, violet, 0.35);
     }
 
-    // Force header row with dynamic tiered `[RB+LT] CURE/HEAL/M.HEAL` + Force-Form-adjusted cost & cooldown!
-    let qb_header = if hud.rb_force_held {
-        "FORCE CAST READY"
-    } else {
-        "FORCE [RB / F2-F6]"
-    };
-    draw_text(
-        text,
-        over,
-        font,
-        qb_header,
-        bl_x + 12.0,
-        bl_y + 82.0,
-        10.0,
-        if hud.rb_force_held { cyan_bright } else { text_dim },
-        0.35,
-    );
-    let heal_tier = hud.stats.force_tiers.heal;
-    let heal_cost = hud.stats.effective_fp_cost(ForcePower::Heal);
-    let heal_cd = hud.force_cooldowns[ForcePower::Heal.index()];
-    let heal_lbl = if heal_cd > 0.05 {
-        format!("[RB+LT] {} CD {:.1}S", ForcePower::Heal.hud_short_name(heal_tier), heal_cd)
-    } else {
-        format!("[RB+LT] {} {:.0}", ForcePower::Heal.hud_short_name(heal_tier), heal_cost)
-    };
-    let heal_w = measure_text(font, &heal_lbl, 10.0, 0.3);
-    let heal_col = if heal_cd > 0.05 {
-        amber
-    } else if hud.rb_force_held && hud.stats.fp >= heal_cost {
-        emerald
-    } else if hud.stats.fp >= heal_cost {
-        [0.36, 0.74, 0.62, 0.92]
-    } else {
-        text_dim
-    };
-    draw_text(text, over, font, &heal_lbl, bl_x + bl_w - heal_w - 12.0, bl_y + 82.0, 10.0, heal_col, 0.3);
-
-    // 4-Slot Tiered Force Quickbar (live tier names, Force-Form-adjusted FP costs, tier pips & cooldown overlays!)
-    let slot_w = 84.0;
+    // 6. Dynamic 5-Slot Force Quickbar (Jedi) OR 4-Slot Droid Tech Bar OR Tactical Tech & Grenade Bar (Non-Jedi)!
+    let slot_w = 85.5;
     let slot_gap = 5.3;
-    let slot_y = bl_y + 99.0;
-    let slots = [
-        (ForcePower::Push, "RB+X", cyan_bright),
-        (ForcePower::Lightning, "RB+Y", violet),
-        (ForcePower::Speed, "RB+A", cyan),
-        (ForcePower::Valor, "RB+B", amber),
-    ];
-    for (idx, &(power, btn, tint)) in slots.iter().enumerate() {
-        let sx = bl_x + 12.0 + idx as f32 * (slot_w + slot_gap);
-        let sr = [sx, slot_y, slot_w, 46.0];
-        let tier = hud.stats.force_tiers.tier_of(power);
-        let name = power.hud_short_name(tier);
-        let cost = hud.stats.effective_fp_cost(power);
-        let cd = hud.force_cooldowns[power.index()];
-        let cooling = cd > 0.05;
-        let affordable = hud.stats.fp >= cost && !cooling;
-        let fill = if cooling {
-            [0.04, 0.05, 0.08, 0.94]
-        } else if hud.rb_force_held && affordable {
-            [tint[0] * 0.28, tint[1] * 0.28, tint[2] * 0.32, 0.94]
-        } else {
-            obsidian_hi
-        };
-        let border = if cooling {
-            [0.44, 0.34, 0.16, 0.65]
-        } else if hud.rb_force_held && affordable {
-            tint
-        } else if tier >= 3 && affordable {
-            [tint[0], tint[1], tint[2], 0.72]
-        } else if affordable {
-            border_dim
-        } else {
-            [0.24, 0.28, 0.34, 0.45]
-        };
-        push_rect(over, sr, fill);
-        push_border(over, sr, if hud.rb_force_held && affordable { 1.6 } else { 1.0 }, border);
-        let tc = if affordable { text_hi } else { text_dim };
-        let cost_txt = format!("{:.0}", cost);
-        let cw = measure_text(font, &cost_txt, 9.5, 0.2);
+    let slot_y = bl_y + 116.0;
+    let slot_btns = ["RB+X", "RB+Y", "RB+A", "RB+B"];
 
-        if cooling {
-            // Clean zero-overlap cooldown layout: dimmed power name on top row + crisp amber countdown centered below!
-            let max_cd = power.cooldown_s(tier).max(0.5);
-            let cd_frac = (cd / max_cd).clamp(0.0, 1.0);
-            push_rect(over, [sx + 1.0, slot_y + 1.0, (slot_w - 2.0) * cd_frac, 2.5], amber);
-            draw_text(text, over, font, name, sx + 5.0, slot_y + 5.0, 9.5, text_dim, 0.25);
-            draw_text(text, over, font, &cost_txt, sx + slot_w - cw - 5.0, slot_y + 5.0, 9.5, [0.32, 0.38, 0.44, 0.85], 0.2);
-            let cd_txt = format!("CD {:.1}S", cd);
-            let cdw = measure_text(font, &cd_txt, 12.2, 0.35);
-            draw_text(text, over, font, &cd_txt, sx + (slot_w - cdw) * 0.5, slot_y + 18.5, 12.2, amber, 0.35);
+    if hud.pc_is_droid {
+        let qb_header = if hud.rb_force_held { "DROID TECH ARMED" } else { "DROID TECH [RB / F2-F5]" };
+        draw_text(
+            text,
+            over,
+            font,
+            qb_header,
+            bl_x + 12.0,
+            bl_y + 98.0,
+            9.8,
+            if hud.rb_force_held { cyan_bright } else { text_dim },
+            0.35,
+        );
+        let od_lbl = if hud.droid_overdrive_s > 0.05 {
+            format!("OVERDRIVE {:.1}S", hud.droid_overdrive_s)
         } else {
-            draw_text(text, over, font, btn, sx + 5.0, slot_y + 4.0, 9.5, if affordable { tint } else { text_dim }, 0.25);
-            draw_text(text, over, font, name, sx + 5.0, slot_y + 18.0, 11.5, tc, 0.3);
-            draw_text(text, over, font, &cost_txt, sx + slot_w - cw - 5.0, slot_y + 4.0, 9.5, text_dim, 0.2);
+            "[LB/SHIFT] DEFLECTOR".to_string()
+        };
+        let odw = measure_text(font, &od_lbl, 9.6, 0.3);
+        draw_text(
+            text,
+            over,
+            font,
+            &od_lbl,
+            bl_x + bl_w - odw - 12.0,
+            bl_y + 98.0,
+            9.6,
+            if hud.droid_overdrive_s > 0.05 { cyan_bright } else { emerald },
+            0.3,
+        );
+        let droid_slots: [(&str, f32, [f32; 4]); 4] = [
+            ("SHOCK ARM", 5.5, cyan_bright),
+            ("FLAMER", 7.0, [1.0, 0.48, 0.18, 1.0]),
+            ("E-SHIELD", 12.0, emerald),
+            ("REPAIR", 10.0, amber),
+        ];
+        for (idx, &(short, max_cd, tint)) in droid_slots.iter().enumerate() {
+            let btn = slot_btns[idx];
+            let sx = bl_x + 12.0 + idx as f32 * (slot_w + slot_gap);
+            let sr = [sx, slot_y, slot_w, 48.0];
+            let cd = hud.droid_tech_cooldowns[idx];
+            let cooling = cd > 0.05;
+            let fill = if cooling {
+                [0.04, 0.05, 0.08, 0.94]
+            } else if hud.rb_force_held {
+                [tint[0] * 0.28, tint[1] * 0.28, tint[2] * 0.30, 0.94]
+            } else {
+                obsidian_hi
+            };
+            let border = if cooling {
+                [0.44, 0.34, 0.16, 0.65]
+            } else if hud.rb_force_held {
+                tint
+            } else {
+                border_dim
+            };
+            push_rect(over, sr, fill);
+            push_border(over, sr, if hud.rb_force_held && !cooling { 1.6 } else { 1.0 }, border);
+            if cooling {
+                let cd_frac = (cd / max_cd.max(0.5)).clamp(0.0, 1.0);
+                push_rect(over, [sx + 1.0, slot_y + 1.0, (slot_w - 2.0) * cd_frac, 2.5], amber);
+                draw_text(text, over, font, short, sx + 5.0, slot_y + 5.0, 9.2, text_dim, 0.22);
+                let cd_txt = format!("CD {:.1}S", cd);
+                let cdw = measure_text(font, &cd_txt, 11.8, 0.35);
+                draw_text(text, over, font, &cd_txt, sx + (slot_w - cdw) * 0.5, slot_y + 20.0, 11.8, amber, 0.35);
+            } else {
+                draw_text(text, over, font, btn, sx + 5.0, slot_y + 4.0, 9.2, tint, 0.25);
+                draw_text(text, over, font, short, sx + 5.0, slot_y + 20.0, 10.6, text_hi, 0.28);
+            }
+        }
+    } else if hud.is_jedi {
+        let qb_header = if hud.rb_force_held { "FORCE CAST READY" } else { "FORCE [RB / F2-F6]" };
+        draw_text(
+            text,
+            over,
+            font,
+            qb_header,
+            bl_x + 12.0,
+            bl_y + 98.0,
+            9.8,
+            if hud.rb_force_held { cyan_bright } else { text_dim },
+            0.35,
+        );
+        if let Some(slot4_pwr) = hud.force_slots[4] {
+            let slot4_tier = if hud.build_context.campaign_synced {
+                hud.build_context.known_power_tiers[slot4_pwr.index()].clamp(1, slot4_pwr.max_tier())
+            } else {
+                hud.stats.force_tiers.tier_of(slot4_pwr)
+            };
+            let slot4_cost = hud.stats.effective_fp_cost(slot4_pwr);
+            let slot4_cd = hud.force_cooldowns[4];
+            let heal_lbl = if slot4_cd > 0.05 {
+                format!("[RB+LT] {} CD {:.1}S", slot4_pwr.hud_short_name(slot4_tier), slot4_cd)
+            } else {
+                format!("[RB+LT] {} {:.0}", slot4_pwr.hud_short_name(slot4_tier), slot4_cost)
+            };
+            let heal_w = measure_text(font, &heal_lbl, 9.8, 0.3);
+            let heal_col = if slot4_cd > 0.05 {
+                amber
+            } else if hud.rb_force_held && hud.stats.fp >= slot4_cost {
+                emerald
+            } else if hud.stats.fp >= slot4_cost {
+                [0.36, 0.74, 0.62, 0.92]
+            } else {
+                text_dim
+            };
+            draw_text(text, over, font, &heal_lbl, bl_x + bl_w - heal_w - 12.0, bl_y + 98.0, 9.8, heal_col, 0.3);
         }
 
-        // 3 tier progress pips along bottom of slot!
-        for p_idx in 0..3u8 {
-            let pip_x = sx + 6.0 + p_idx as f32 * 10.0;
-            let lit = p_idx < tier;
-            push_rect(
-                over,
-                [pip_x, slot_y + 37.0, 7.0, 3.5],
-                if lit {
-                    if cooling { [tint[0] * 0.55, tint[1] * 0.55, tint[2] * 0.55, 0.75] } else { tint }
-                } else {
-                    [0.18, 0.22, 0.28, 0.70]
-                },
-            );
+        let gcd_frac_v = if hud.force_gcd_s > 0.02 && hud.force_gcd_max_s > 0.05 {
+            (hud.force_gcd_s / hud.force_gcd_max_s).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        for idx in 0..4 {
+            let btn = slot_btns[idx];
+            let sx = bl_x + 12.0 + idx as f32 * (slot_w + slot_gap);
+            let sr = [sx, slot_y, slot_w, 48.0];
+            let Some(power) = hud.force_slots[idx] else {
+                push_rect(over, sr, [0.024, 0.036, 0.048, 0.65]);
+                push_border(over, sr, 0.8, [0.16, 0.24, 0.28, 0.38]);
+                draw_text(text, over, font, btn, sx + 5.0, slot_y + 4.0, 9.0, text_dim, 0.22);
+                let ew = measure_text(font, "---", 10.0, 0.3);
+                draw_text(text, over, font, "---", sx + (slot_w - ew) * 0.5, slot_y + 20.0, 10.0, text_dim, 0.3);
+                continue;
+            };
+            let tint = match power.alignment() {
+                ForceAlignment::Light => cyan_bright,
+                ForceAlignment::Universal => amber,
+                ForceAlignment::Dark => [0.92, 0.34, 0.88, 1.0],
+            };
+            let tier = if hud.build_context.campaign_synced {
+                hud.build_context.known_power_tiers[power.index()].clamp(1, power.max_tier())
+            } else {
+                hud.stats.force_tiers.tier_of(power)
+            };
+            let name = power.hud_short_name(tier);
+            let cost = hud.stats.effective_fp_cost(power);
+            let cd = hud.force_cooldowns[idx];
+            let cooling = cd > 0.05;
+            let affordable = hud.stats.fp >= cost && !cooling;
+            let fill = if cooling {
+                [0.04, 0.05, 0.08, 0.94]
+            } else if hud.rb_force_held && affordable {
+                [tint[0] * 0.28, tint[1] * 0.28, tint[2] * 0.32, 0.94]
+            } else {
+                obsidian_hi
+            };
+            let border = if cooling {
+                [0.44, 0.34, 0.16, 0.65]
+            } else if hud.rb_force_held && affordable {
+                tint
+            } else if tier >= 3 && affordable {
+                [tint[0], tint[1], tint[2], 0.72]
+            } else if affordable {
+                border_dim
+            } else {
+                [0.24, 0.28, 0.34, 0.45]
+            };
+            push_rect(over, sr, fill);
+            let sweep_frac = if cooling {
+                let max_cd = hud.stats.force_power_cooldown_s(power, tier).max(hud.force_gcd_max_s).max(0.5);
+                (cd / max_cd).clamp(0.0, 1.0).max(gcd_frac_v)
+            } else {
+                gcd_frac_v
+            };
+            if sweep_frac > 0.01 {
+                let sh = 46.0 * sweep_frac;
+                push_rect(over, [sx + 1.0, slot_y + 47.0 - sh, slot_w - 2.0, sh], [0.02, 0.04, 0.07, 0.62]);
+                push_rect(over, [sx + 1.0, slot_y + 1.0, (slot_w - 2.0) * sweep_frac, 2.5], amber);
+            }
+            push_border(over, sr, if hud.rb_force_held && affordable { 1.6 } else { 1.0 }, border);
+            let tc = if affordable { text_hi } else { text_dim };
+            let cost_txt = format!("{:.0}", cost);
+            let cw = measure_text(font, &cost_txt, 9.5, 0.2);
+
+            if cooling {
+                draw_text(text, over, font, name, sx + 5.0, slot_y + 5.0, 9.5, text_dim, 0.25);
+                draw_text(text, over, font, &cost_txt, sx + slot_w - cw - 5.0, slot_y + 5.0, 9.5, [0.32, 0.38, 0.44, 0.85], 0.2);
+                let cd_txt = format!("CD {:.1}S", cd);
+                let cdw = measure_text(font, &cd_txt, 12.0, 0.35);
+                draw_text(text, over, font, &cd_txt, sx + (slot_w - cdw) * 0.5, slot_y + 19.0, 12.0, amber, 0.35);
+            } else {
+                draw_text(text, over, font, btn, sx + 5.0, slot_y + 4.0, 9.5, if affordable { tint } else { text_dim }, 0.25);
+                draw_text(text, over, font, name, sx + 5.0, slot_y + 18.0, 11.2, tc, 0.3);
+                draw_text(text, over, font, &cost_txt, sx + slot_w - cw - 5.0, slot_y + 4.0, 9.5, text_dim, 0.2);
+            }
+
+            for p_idx in 0..3u8 {
+                let pip_x = sx + 6.0 + p_idx as f32 * 10.0;
+                let lit = p_idx < tier;
+                push_rect(
+                    over,
+                    [pip_x, slot_y + 39.0, 7.0, 3.5],
+                    if lit {
+                        if cooling { [tint[0] * 0.55, tint[1] * 0.55, tint[2] * 0.55, 0.75] } else { tint }
+                    } else {
+                        [0.18, 0.22, 0.28, 0.70]
+                    },
+                );
+            }
+        }
+    } else {
+        // Non-Jedi Tactical Tech & Grenade 5-Slot Quickbar (`RB + X/Y/A/B/LT` / `F2..F6`)!
+        let qb_header = if hud.rb_force_held { "TECH GADGET READY" } else { "TECH [RB / F2-F6]" };
+        draw_text(
+            text,
+            over,
+            font,
+            qb_header,
+            bl_x + 12.0,
+            bl_y + 98.0,
+            9.8,
+            if hud.rb_force_held { amber } else { text_dim },
+            0.35,
+        );
+        let stim_cd = hud.tech_cooldowns[4];
+        let stim_lbl = if stim_cd > 0.05 {
+            format!("[RB+LT] STIM CD {:.1}S", stim_cd)
+        } else {
+            "[RB+LT] ADRENAL STIM".to_string()
+        };
+        let sw = measure_text(font, &stim_lbl, 9.8, 0.3);
+        let scol = if stim_cd > 0.05 { amber } else { emerald };
+        draw_text(text, over, font, &stim_lbl, bl_x + bl_w - sw - 12.0, bl_y + 98.0, 9.8, scol, 0.3);
+
+        let tech_slots = [
+            (TechGadgetKind::ThermalDetonator, "THERMAL", [1.0, 0.48, 0.20, 1.0]),
+            (TechGadgetKind::ConcussionGrenade, "CONCUSS", amber),
+            (TechGadgetKind::CryoBanGrenade, "CRYOBAN", cyan_bright),
+            (TechGadgetKind::MandalorianEnergyShield, "SHIELD", emerald),
+        ];
+        for (idx, (kind, short, tint)) in tech_slots.iter().enumerate() {
+            let btn = slot_btns[idx];
+            let sx = bl_x + 12.0 + idx as f32 * (slot_w + slot_gap);
+            let sr = [sx, slot_y, slot_w, 48.0];
+            let cd = hud.tech_cooldowns[idx];
+            let cooling = cd > 0.05;
+            let fill = if cooling {
+                [0.04, 0.05, 0.08, 0.94]
+            } else if hud.rb_force_held {
+                [tint[0] * 0.28, tint[1] * 0.28, tint[2] * 0.30, 0.94]
+            } else {
+                obsidian_hi
+            };
+            let border = if cooling {
+                [0.44, 0.34, 0.16, 0.65]
+            } else if hud.rb_force_held {
+                *tint
+            } else {
+                border_dim
+            };
+            push_rect(over, sr, fill);
+            push_border(over, sr, if hud.rb_force_held && !cooling { 1.6 } else { 1.0 }, border);
+            if cooling {
+                let cd_frac = (cd / kind.cooldown_s().max(0.5)).clamp(0.0, 1.0);
+                push_rect(over, [sx + 1.0, slot_y + 1.0, (slot_w - 2.0) * cd_frac, 2.5], amber);
+                draw_text(text, over, font, short, sx + 5.0, slot_y + 5.0, 9.5, text_dim, 0.25);
+                let cd_txt = format!("CD {:.1}S", cd);
+                let cdw = measure_text(font, &cd_txt, 12.0, 0.35);
+                draw_text(text, over, font, &cd_txt, sx + (slot_w - cdw) * 0.5, slot_y + 20.0, 12.0, amber, 0.35);
+            } else {
+                draw_text(text, over, font, btn, sx + 5.0, slot_y + 4.0, 9.5, *tint, 0.25);
+                draw_text(text, over, font, short, sx + 5.0, slot_y + 20.0, 11.2, text_hi, 0.3);
+            }
         }
     }
 
-    // --- D. BOTTOM-RIGHT: Active Form + Unarmed Tag + TSL Modifiers + Live Branching Combo Tracker ---
-    let br_w = 396.0;
-    let br_h = 156.0;
-    let br_x = UI_W - br_w - 24.0;
+    // --- D. BOTTOM-RIGHT: Active Class + Single-Style Restriction Badge + Live Branching Combo Tracker ---
+    // Offset cleanly left of the native KOTOR II party portrait column (bottom-right) so all 3 party portraits remain visible & clickable!
+    let br_w = 408.0;
+    let br_h = 170.0;
+    let br_x = UI_W - br_w - 152.0;
     let br_y = UI_H - br_h - 28.0;
     let br_rect = [br_x, br_y, br_w, br_h];
     push_rect(under, br_rect, obsidian);
@@ -1692,9 +2889,9 @@ fn build_combat_hud(
     );
     push_corner_brackets(under, br_rect, 11.0, 2.0, if hud.guard_active { amber } else { cyan });
 
-    // Style Header + Saber/Guard badge
-    draw_text(text, over, font, &hud.style_header, br_x + 12.0, br_y + 8.0, 12.2, text_hi, 0.4);
-    let sb_w = (measure_text(font, hud.saber_badge, 10.0, 0.35) + 12.0).max(70.0);
+    // Style Header + Class/Weapon/Guard badge
+    draw_text(text, over, font, &hud.style_header, br_x + 12.0, br_y + 7.0, 11.8, text_hi, 0.35);
+    let sb_w = (measure_text(font, hud.saber_badge, 9.8, 0.32) + 12.0).max(70.0);
     let sb_rect = [br_x + br_w - sb_w - 10.0, br_y + 6.0, sb_w, 18.0];
     let sb_col = if hud.guard_active { amber } else if hud.saber_on { cyan_bright } else { text_dim };
     push_rect(
@@ -1709,15 +2906,24 @@ fn build_combat_hud(
         },
     );
     push_border(over, sb_rect, 1.0, sb_col);
-    let sb_tw = measure_text(font, hud.saber_badge, 10.0, 0.35);
-    draw_text(text, over, font, hud.saber_badge, sb_rect[0] + (sb_rect[2] - sb_tw) * 0.5, sb_rect[1] + 3.5, 10.0, sb_col, 0.35);
+    let sb_tw = measure_text(font, hud.saber_badge, 9.8, 0.32);
+    draw_text(text, over, font, hud.saber_badge, sb_rect[0] + (sb_rect[2] - sb_tw) * 0.5, sb_rect[1] + 3.5, 9.8, sb_col, 0.32);
 
-    // Active Form's authentic KOTOR II Tempo & Combat Modifiers strip!
-    let fm = lightsaber_form_modifiers(hud.active_form);
-    draw_text(text, over, font, fm.hud_summary, br_x + 12.0, br_y + 28.0, 9.8, cyan, 0.3);
+    // Active Single-Style Stats & Restriction Badge (exact Class & Form identity!)
+    let style_mod_line = format!(
+        "{:.2}X TEMPO | CRIT {:.1}X | DEF {:+}/{:+} | PARRY {:.0}MS",
+        style_desc.tempo,
+        style_desc.crit_mult,
+        style_desc.def_1v1,
+        style_desc.def_crowd,
+        style_desc.base_parry_window_ms()
+    );
+    draw_text(text, over, font, &style_mod_line, br_x + 12.0, br_y + 26.0, 9.2, cyan, 0.26);
+    let restrict_short: String = style_desc.restriction.to_ascii_uppercase().chars().take(54).collect();
+    draw_text(text, over, font, &format!("LIMIT: {restrict_short}"), br_x + 12.0, br_y + 40.0, 8.2, amber, 0.20);
 
     // Divider line
-    push_rect(over, [br_x + 12.0, br_y + 43.0, br_w - 24.0, 1.0], border_dim);
+    push_rect(over, [br_x + 12.0, br_y + 53.0, br_w - 24.0, 1.0], border_dim);
 
     // Active Move Name + I-Frames / Crit Ready / Hit Counter Pill
     let move_col = if hud.is_invulnerable {
@@ -1729,34 +2935,38 @@ fn build_combat_hud(
     } else {
         text_mid
     };
-    draw_text(text, over, font, &hud.move_name.to_ascii_uppercase(), br_x + 12.0, br_y + 49.0, 13.0, move_col, 0.45);
+    draw_text(text, over, font, &hud.move_name.to_ascii_uppercase(), br_x + 12.0, br_y + 59.0, 12.6, move_col, 0.42);
 
     if hud.is_invulnerable {
-        let ir = [br_x + br_w - 94.0, br_y + 48.0, 82.0, 19.0];
+        let ir = [br_x + br_w - 94.0, br_y + 58.0, 82.0, 19.0];
         push_rect(over, ir, [0.12, 0.36, 0.48, 0.90]);
         push_border(over, ir, 1.2, cyan_bright);
         draw_text(text, over, font, "I-FRAMES", ir[0] + 9.0, ir[1] + 4.0, 10.5, cyan_bright, 0.45);
     } else if hud.guaranteed_counter_crit {
-        let cr = [br_x + br_w - 104.0, br_y + 48.0, 92.0, 19.0];
+        let cr = [br_x + br_w - 104.0, br_y + 58.0, 92.0, 19.0];
         push_rect(over, cr, [0.38, 0.28, 0.06, 0.92]);
         push_border(over, cr, 1.2, amber);
         draw_text(text, over, font, "CRIT READY!", cr[0] + 7.0, cr[1] + 4.0, 10.0, amber, 0.4);
     } else if hud.hit_counter > 0 {
         let ht = format!("{} HIT{}", hud.hit_counter, if hud.hit_counter == 1 { "" } else { "S" });
         let hw = measure_text(font, &ht, 11.0, 0.45);
-        let hr = [br_x + br_w - hw - 24.0, br_y + 48.0, hw + 12.0, 19.0];
+        let hr = [br_x + br_w - hw - 24.0, br_y + 58.0, hw + 12.0, 19.0];
         push_rect(over, hr, [0.36, 0.24, 0.06, 0.85]);
         push_border(over, hr, 1.0, amber);
         draw_text(text, over, font, &ht, hr[0] + 6.0, hr[1] + 3.5, 11.0, amber, 0.45);
     }
 
-    // Active Combo Path Tokens (`X - X - Y`)
-    let path_str = if hud.combo_path.is_empty() {
+    // Active Combo Path Tokens (`X - X - Y`) or Droid Controls Strip
+    let path_str = if hud.pc_is_droid {
+        "DROID:  [X] BLASTER  /  [Y] ION (+50% DROID)  /  [B] THRUSTER".to_string()
+    } else if hud.weapon_kind.is_blaster() {
+        "GUN-FU:  [X] SNAP/RAPID  /  [Y] BLAST/KATA  /  HOLD [Y] SNIPER".to_string()
+    } else if hud.combo_path.is_empty() {
         "CHAIN:  [X] LIGHT  /  [Y] HEAVY  /  [LT] GUARD-PARRY".to_string()
     } else {
         format!("PATH:  {}", hud.combo_path)
     };
-    let path_box = [br_x + 12.0, br_y + 72.0, br_w - 24.0, 23.0];
+    let path_box = [br_x + 12.0, br_y + 82.0, br_w - 24.0, 22.0];
     push_rect(over, path_box, [0.06, 0.10, 0.15, 0.92]);
     push_border(over, path_box, 1.0, if hud.combo_path.is_empty() { border_dim } else { cyan });
     draw_text(
@@ -1765,34 +2975,2081 @@ fn build_combat_hud(
         font,
         &path_str,
         path_box[0] + 8.0,
-        path_box[1] + 5.5,
-        10.8,
+        path_box[1] + 5.2,
+        10.2,
         if hud.combo_path.is_empty() { text_dim } else { cyan_bright },
-        0.35,
+        0.30,
     );
 
     // Next Branch Hints (`[X] ...` and `[Y] ...`) + Arena mode merged right-aligned on bottom row
-    let next_x = hud.next_x_hint.unwrap_or("END");
-    let next_y = hud.next_y_hint.unwrap_or("END");
-    draw_text(text, over, font, &format!("[X] {}", next_x.to_ascii_uppercase()), br_x + 12.0, br_y + 102.0, 11.5, cyan, 0.35);
-    draw_text(text, over, font, &format!("[Y] {}", next_y.to_ascii_uppercase()), br_x + 12.0, br_y + 124.0, 11.5, amber, 0.35);
-    let arena_txt = format!("ARENA: {}", hud.sparring_mode_label);
-    let aw = measure_text(font, &arena_txt, 10.5, 0.35);
-    let arena_col = if hud.sparring_mode_label.contains("GAUNTLET") {
-        [1.0, 0.48, 0.18, 1.0]
-    } else if hud.sparring_mode_label == "ACTIVE DUEL" {
+    let next_x = if hud.weapon_kind.is_blaster() { "RAPID SHOT" } else { hud.next_x_hint.unwrap_or("END") };
+    let next_y = if hud.weapon_kind.is_blaster() { "POWER BLAST / SNIPER" } else { hud.next_y_hint.unwrap_or("END") };
+    draw_text(text, over, font, &format!("[X] {}", next_x.to_ascii_uppercase()), br_x + 12.0, br_y + 111.0, 11.2, cyan, 0.32);
+    draw_text(text, over, font, &format!("[Y] {}", next_y.to_ascii_uppercase()), br_x + 12.0, br_y + 134.0, 11.2, amber, 0.32);
+    let diff_pct = (hud.combat_difficulty * 100.0).round() as i32;
+    let state_txt = if hud.combat_mode && hud.retreating {
+        format!("RETREAT (FREE CAM) | {diff_pct}%")
+    } else if hud.combat_mode {
+        format!("COMBAT MODE | {diff_pct}%")
+    } else if hud.sparring_mode_label == "CAMPAIGN" {
+        format!("CAMPAIGN | {diff_pct}%")
+    } else if hud.sparring_mode_label == "TRAINING" {
+        format!("TRAINING | {diff_pct}%")
+    } else {
+        format!("FREE ROAM | {diff_pct}%")
+    };
+    let aw = measure_text(font, &state_txt, 10.2, 0.32);
+    let arena_col = if hud.combat_mode && hud.retreating {
+        amber
+    } else if hud.combat_mode {
         crimson
     } else {
-        text_dim
+        emerald
     };
-    draw_text(text, over, font, &arena_txt, br_x + br_w - aw - 12.0, br_y + 125.0, 10.5, arena_col, 0.35);
+    draw_text(text, over, font, &state_txt, br_x + br_w - aw - 12.0, br_y + 135.0, 10.2, arena_col, 0.32);
 
-    // --- E. CRISP BOTTOM FOOTER STRIP (24 px, 0.62 alpha, 10.5 pt typography) ---
-    let footer = "[LB/V] STYLE WHEEL   [B+FWD] VAULT   [LT/ALT] GUARD-PARRY   [RB/F2-F6] FORCE   [D-UP/G] ARENA (2V1/4V1)   [MENU/TAB] STATS & VAULT";
-    let fw = measure_text(font, footer, 10.2, 0.3);
+    // --- E. CRISP BOTTOM FOOTER STRIP (24 px, 0.62 alpha, 10.0 pt typography) ---
+    let footer = "[R] EXIT COMBAT   [T/MMB] UNLOCK CAM   [F10] OPPONENT   [-/+] DIFFICULTY   [LB/V] STYLE WHEEL   [TAB] MENU (7. ARENA)";
+    let fw = measure_text(font, footer, 9.8, 0.28);
     let fx = (UI_W - fw) * 0.5;
     push_rect(under, [0.0, UI_H - 24.0, UI_W, 24.0], [0.02, 0.03, 0.05, 0.64]);
-    draw_text(text, over, font, footer, fx, UI_H - 17.0, 10.2, text_hi, 0.3);
+    draw_text(text, over, font, footer, fx, UI_H - 17.0, 9.8, text_hi, 0.28);
+
+    // --- E2. DIEGETIC INTERACT PROMPT (`[E / A]  USE  COMPUTER CONSOLE`) ---
+    if let Some((verb, target_name)) = &hud.interact_prompt
+        && !hud.player_dead
+    {
+        draw_interact_prompt(verb, target_name, hud.hud_clock_s, font, under, over, text);
+    }
+
+    // --- F. FULL-SCREEN DEFEAT OVERLAY (Player HP == 0!) ---
+    if hud.player_dead {
+        draw_player_defeat_overlay(hud, font, over, text);
+    }
+}
+
+/// Renders a sleek, high-contrast KOTOR II-themed diegetic interact pill centered lower-middle
+/// above the bottom HUD bar (`[E / A]  USE  COMPUTER CONSOLE`).
+fn draw_interact_prompt(
+    verb: &str,
+    target_name: &str,
+    clock_s: f32,
+    font: Option<&FontAtlasData>,
+    under: &mut Vec<UiVertex>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    let obsidian = [0.014, 0.044, 0.052, 0.88];
+    let cyan = [0.18, 0.86, 0.76, 0.96];
+    let cyan_bright = [0.38, 1.0, 0.90, 1.0];
+    let amber = [0.98, 0.82, 0.34, 1.0];
+    let text_hi = [0.92, 0.99, 0.97, 1.0];
+
+    let key_txt = "[E / A]";
+    let verb_up = verb.trim().to_ascii_uppercase();
+    let target_up = target_name.trim().to_ascii_uppercase();
+    let kw = measure_text(font, key_txt, 11.4, 0.42);
+    let vw = measure_text(font, &verb_up, 11.4, 0.42);
+    let tw = measure_text(font, &target_up, 12.0, 0.45);
+    let pill_w = (kw + vw + tw + 56.0).clamp(196.0, 480.0);
+    let pill_h = 32.0;
+    let px = (UI_W - pill_w) * 0.5;
+    let py = UI_H - 134.0;
+    let rect = [px, py, pill_w, pill_h];
+
+    let pulse = 0.82 + 0.18 * (clock_s * 3.8).sin();
+    let border_col = [cyan[0], cyan[1], cyan[2], 0.85 * pulse];
+    push_rect(under, rect, obsidian);
+    push_border(under, rect, 1.3, border_col);
+    push_corner_brackets(under, rect, 8.0, 1.8, cyan_bright);
+
+    // Key badge pill (`[E / A]`)
+    let key_box = [px + 8.0, py + 5.0, kw + 12.0, pill_h - 10.0];
+    push_rect(over, key_box, [0.08, 0.24, 0.26, 0.92]);
+    push_border(over, key_box, 1.0, cyan_bright);
+    draw_text(text, over, font, key_txt, key_box[0] + 6.0, key_box[1] + 5.2, 11.4, cyan_bright, 0.42);
+
+    let verb_x = key_box[0] + key_box[2] + 10.0;
+    draw_text(text, over, font, &verb_up, verb_x, py + 10.0, 11.4, amber, 0.42);
+
+    let target_x = verb_x + vw + 10.0;
+    draw_text(text, over, font, &target_up, target_x, py + 9.6, 12.0, text_hi, 0.45);
+}
+
+/// Draws all 3D world-space perspective combat VFX (fire pools, Force waves, scorch marks,
+/// Force lightning bolts, molten particle fireballs, contact spark bursts, embers, and telegraphs).
+#[allow(clippy::too_many_arguments)]
+fn draw_world_vfx_layer(
+    hud: &HudSnapshot,
+    camera: &Camera,
+    aspect: f32,
+    font: Option<&FontAtlasData>,
+    under: &mut Vec<UiVertex>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    draw_world_fire_pools(&hud.fire_pools, hud.hud_clock_s, camera, aspect, under);
+    draw_world_force_waves(&hud.force_waves, camera, aspect, under);
+    draw_world_scorch_marks(&hud.scorch_marks, camera, aspect, under);
+    draw_world_force_bolts(&hud.force_bolts, camera, aspect, under);
+    draw_world_fireballs(&hud.fireballs, hud.hud_clock_s, camera, aspect, under);
+    draw_world_impact_bursts(&hud.impact_bursts, camera, aspect, under);
+    draw_world_gore_particles(&hud.gore_particles, camera, aspect, under);
+    draw_enemy_telegraph_glows(&hud.telegraphs, camera, aspect, font, over, text);
+}
+
+/// Crisp screen-edge golden-cyan highlight pulse on Perfect Parry (and electric cyan pulse on Perfect Evade).
+fn draw_parry_evade_edge_flash(hud: &HudSnapshot, over: &mut Vec<UiVertex>) {
+    if hud.perfect_parry_slowmo_s > 0.0 {
+        let f = (hud.perfect_parry_slowmo_s / 0.24).clamp(0.0, 1.0);
+        let edge_gold = [1.0, 0.86, 0.34, 0.48 * f];
+        let edge_cyan = [0.35, 0.98, 0.90, 0.32 * f];
+        let t = 8.0 * f + 3.0;
+        push_rect(over, [0.0, 0.0, UI_W, t], edge_gold);
+        push_rect(over, [0.0, UI_H - t, UI_W, t], edge_gold);
+        push_rect(over, [0.0, t, t, UI_H - 2.0 * t], edge_cyan);
+        push_rect(over, [UI_W - t, t, t, UI_H - 2.0 * t], edge_cyan);
+    } else if hud.perfect_evade_slowmo_s > 0.0 {
+        let f = (hud.perfect_evade_slowmo_s / 0.38).clamp(0.0, 1.0);
+        let edge_cyan = [0.24, 0.92, 0.98, 0.30 * f];
+        let t = 5.0 * f + 2.0;
+        push_rect(over, [0.0, 0.0, UI_W, t], edge_cyan);
+        push_rect(over, [0.0, UI_H - t, UI_W, t], edge_cyan);
+        push_rect(over, [0.0, t, t, UI_H - 2.0 * t], edge_cyan);
+        push_rect(over, [UI_W - t, t, t, UI_H - 2.0 * t], edge_cyan);
+    }
+}
+
+/// Crisp minimal staggered world-space floating damage numbers (numeric popups with 8-way black outline).
+fn draw_minimal_floating_popups(
+    hud: &HudSnapshot,
+    camera: &Camera,
+    aspect: f32,
+    font: Option<&FontAtlasData>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    let mut projected_popups: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
+    for (idx, p) in hud.popups.iter().enumerate().rev() {
+        let trimmed = p.text.trim();
+        let is_numeric = !trimmed.is_empty()
+            && (trimmed.starts_with('-') || trimmed.starts_with('+') || trimmed.as_bytes()[0].is_ascii_digit())
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'!'));
+        if !is_numeric {
+            continue;
+        }
+        let t = (p.age_s / p.lifetime_s.max(0.1)).clamp(0.0, 1.0);
+        let lift = Vec3::Z * (0.34 + t * 0.26);
+        if let Some((sx, sy)) = project_world_to_virtual(p.world_pos + lift, camera, aspect)
+            && (36.0..=(UI_W - 36.0)).contains(&sx)
+            && (40.0..=(UI_H - 40.0)).contains(&sy)
+        {
+            let h = if p.is_crit { 21.0 } else if p.is_heavy { 18.0 } else { 16.0 };
+            let tw = measure_text(font, trimmed, h, 0.55);
+            projected_popups.push((idx, sx, sy.min(226.0), tw, p.age_s));
+            if projected_popups.len() >= 5 {
+                break;
+            }
+        }
+    }
+    projected_popups.reverse();
+    for (idx, sx, sy) in stagger_popup_screen_positions(&projected_popups) {
+        let p = &hud.popups[idx];
+        let alpha = popup_alpha(p.age_s, p.lifetime_s);
+        let h = if p.is_crit { 21.0 } else if p.is_heavy { 18.0 } else { 16.0 };
+        let rgb = popup_color_rgb_ex(&p.text, p.is_crit, p.is_force, p.is_heavy);
+        let col = [rgb[0], rgb[1], rgb[2], alpha];
+        let tw = measure_text(font, &p.text, h, 0.55);
+        let x0 = sx - tw * 0.5;
+        let outline = [0.0, 0.0, 0.0, (alpha * 0.96).clamp(0.0, 0.96)];
+        for (ox, oy) in [
+            (-1.8, 0.0),
+            (1.8, 0.0),
+            (0.0, -1.8),
+            (0.0, 1.8),
+            (-1.3, -1.3),
+            (1.3, -1.3),
+            (-1.3, 1.3),
+            (1.3, 1.3),
+        ] {
+            draw_text(text, over, font, &p.text, x0 + ox, sy + oy, h, outline, 0.55);
+        }
+        draw_text(text, over, font, &p.text, x0, sy, h, col, 0.55);
+    }
+}
+
+/// Seamless Vanilla-HUD-Integrated Mode (`hud.vanilla_hud_integrated == true`):
+/// Zero overlap with vanilla KOTOR II minimap (top-left), RPG menus (top-right), party portraits &
+/// vitals (bottom-right), or `CSWGuiBarkBubble` (top-center)!
+#[allow(clippy::too_many_arguments)]
+fn build_vanilla_integrated_hud(
+    hud: &HudSnapshot,
+    show_banner: bool,
+    camera: &Camera,
+    aspect: f32,
+    font: Option<&FontAtlasData>,
+    icon_atlas: Option<&KotorIconAtlas>,
+    under: &mut Vec<UiVertex>,
+    icons: &mut Vec<UiVertex>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    let kotor_bg = [0.03, 0.08, 0.10, 0.86];
+    let kotor_border = [0.16, 0.68, 0.72, 0.92];
+    let cyan_bright = [0.34, 0.98, 0.92, 1.0];
+    let crimson = [0.90, 0.22, 0.22, 0.96];
+    let crimson_dim = [0.34, 0.08, 0.10, 0.84];
+    let emerald = [0.22, 0.90, 0.66, 0.96];
+    let amber = [0.96, 0.80, 0.32, 0.98];
+    let violet = [0.68, 0.82, 1.0, 0.98];
+    let text_hi = [0.90, 0.99, 0.97, 0.98];
+    let text_mid = [0.58, 0.88, 0.84, 0.92];
+
+    draw_parry_evade_edge_flash(hud, over);
+
+    // Check if a top-center bark bubble is active (either vanilla `CSWGuiBarkBubble` or fallback `barkbubble_p`)
+    // so the compact Enemy Lock / Boss HP Bar shifts down to `y = 74..106` and NEVER collides!
+    let top_bark_active = hud
+        .boss_scream_bark
+        .as_ref()
+        .is_some_and(|(line, rem)| *rem > 0.01 && !line.trim().is_empty());
+
+    if show_banner && top_bark_active && !hud.use_vanilla_bark_overlay {
+        draw_boss_scream_bark(hud, 14.0, font, over, text);
+    }
+
+    // 1. TOP-CENTER: Compact Enemy Lock / Boss HP Bar (`y = 74..106` with top bark, `y = 18..50` without)
+    if let Some(enemy) = &hud.enemy {
+        let box_w = 324.0;
+        let box_x = (UI_W - box_w) * 0.5;
+        let box_y = if top_bark_active { 74.0 } else { 18.0 };
+        let box_h = 32.0;
+        let rect = [box_x, box_y, box_w, box_h];
+        let flash_on = (hud.hud_clock_s * 10.0).sin() >= 0.0;
+        let border = if enemy.is_unblockable_telegraph && flash_on {
+            [1.0, 0.24, 0.22, 0.98]
+        } else if enemy.is_parryable_telegraph && flash_on {
+            [1.0, 0.88, 0.22, 0.98]
+        } else if enemy.is_guard_broken {
+            amber
+        } else if enemy.locked {
+            cyan_bright
+        } else {
+            kotor_border
+        };
+        push_chamfered_rect(under, rect, 5.0, kotor_bg);
+        push_chamfered_border(
+            under,
+            rect,
+            5.0,
+            if enemy.is_unblockable_telegraph || enemy.is_parryable_telegraph { 1.6 } else { 1.1 },
+            border,
+        );
+
+        let name_str = truncate_text_to_width(font, &enemy.name, 9.6, 0.30, box_w - 110.0);
+        draw_text(text, over, font, &name_str, box_x + 10.0, box_y + 3.5, 9.6, text_hi, 0.30);
+
+        let right_tag = if enemy.is_unblockable_telegraph {
+            "EVADE [B]".to_string()
+        } else if enemy.is_guard_broken {
+            "POISE BROKEN".to_string()
+        } else if enemy.is_boss {
+            format!("BOSS {}/{}", enemy.hp.max(0), enemy.max_hp)
+        } else {
+            format!("{}/{}", enemy.hp.max(0), enemy.max_hp)
+        };
+        let rt_col = if enemy.is_unblockable_telegraph {
+            [1.0, 0.36, 0.32, 1.0]
+        } else if enemy.is_guard_broken {
+            amber
+        } else {
+            text_mid
+        };
+        let rtw = measure_text(font, &right_tag, 8.6, 0.25);
+        draw_text(text, over, font, &right_tag, box_x + box_w - rtw - 10.0, box_y + 4.2, 8.6, rt_col, 0.25);
+
+        // HP bar
+        let hp_bar = [box_x + 10.0, box_y + 16.5, box_w - 20.0, 7.0];
+        let hp_frac = (enemy.hp.max(0) as f32 / enemy.max_hp.max(1) as f32).clamp(0.0, 1.0);
+        push_rect(under, hp_bar, crimson_dim);
+        if hp_frac > 0.0 {
+            push_rect(over, [hp_bar[0], hp_bar[1], hp_bar[2] * hp_frac, hp_bar[3]], crimson);
+        }
+
+        // Guard / Poise hairline bar
+        let g_bar = [box_x + 10.0, box_y + 25.5, box_w - 20.0, 3.5];
+        let g_frac = (enemy.guard.max(0.0) / enemy.max_guard.max(1.0)).clamp(0.0, 1.0);
+        push_rect(under, g_bar, [0.10, 0.09, 0.05, 0.88]);
+        if g_frac > 0.0 && !enemy.is_guard_broken {
+            let g_col = if enemy.is_blocking { cyan_bright } else { amber };
+            push_rect(over, [g_bar[0], g_bar[1], g_bar[2] * g_frac, g_bar[3]], g_col);
+        } else if enemy.is_guard_broken && flash_on {
+            push_rect(over, g_bar, crimson);
+        }
+
+        // World-space KOTOR II 4-quadrant translucent targeting reticle
+        if (enemy.locked || (hud.combat_mode && enemy.hp > 0))
+            && let Some((sx, sy)) = project_world_to_virtual(enemy.world_anchor, camera, aspect)
+        {
+            draw_kotor_target_reticle(over, (sx, sy), enemy, hud.combat_mode, hud.hud_clock_s);
+        }
+    }
+
+    // Transient form-switch / Force power announcement banner (cleanly below enemy bar / bark)
+    if show_banner
+        && let Some((msg, alpha)) = &hud.banner
+        && *alpha > 0.02
+    {
+        let a = alpha.clamp(0.0, 1.0);
+        let tw = measure_text(font, msg, 11.4, 0.45);
+        let bw = (tw + 28.0).max(170.0);
+        let bx = (UI_W - bw) * 0.5;
+        let by = if hud.enemy.is_some() {
+            if top_bark_active { 112.0 } else { 56.0 }
+        } else if top_bark_active {
+            60.0
+        } else {
+            22.0
+        };
+        push_chamfered_rect(over, [bx, by, bw, 22.0], 4.0, [0.03, 0.08, 0.10, 0.80 * a]);
+        push_chamfered_border(over, [bx, by, bw, 22.0], 4.0, 1.0, [kotor_border[0], kotor_border[1], kotor_border[2], 0.85 * a]);
+        draw_text(
+            text,
+            over,
+            font,
+            msg,
+            bx + (bw - tw) * 0.5,
+            by + 5.5,
+            11.4,
+            [text_hi[0], text_hi[1], text_hi[2], a],
+            0.45,
+        );
+    }
+
+    // 2. FLOATING COMBAT POPUPS
+    draw_minimal_floating_popups(hud, camera, aspect, font, over, text);
+
+    // 3. BOTTOM-LEFT: Authentic KOTOR II-Styled 8-Slot Action Bar (`x = 10..493, y = 598..708`)
+    //    Visible seamlessly BOTH out of combat AND in combat!
+    if hud.action_bar.visible && !hud.action_bar.slots.is_empty() {
+        draw_action_bar(hud, font, icon_atlas, under, icons, over, text);
+    }
+
+    // 4. BOTTOM-CENTER (ACTIVE COMBAT ONLY): Compact Posture / Guard + Dual-Form Pill
+    //    (`x = 524..814`, `290 px` wide, `y = 664..710` — 100% clear of BOTH 8-slot bar AND bottom-right portraits!)
+    let in_active_combat = hud.combat_mode || hud.enemy.is_some();
+    if in_active_combat {
+        let px = 524.0;
+        let pw = 290.0;
+        let py = 664.0;
+        let ph = 46.0;
+        let pill = [px, py, pw, ph];
+
+        let style_accent = if hud.pc_is_droid {
+            cyan_bright
+        } else {
+            match hud.active_style {
+                ActiveStyle::Force(_) => violet,
+                ActiveStyle::Blaster(_) => amber,
+                ActiveStyle::Unarmed(_) => emerald,
+                ActiveStyle::NonJediMelee(_) => amber,
+                ActiveStyle::Lightsaber(_) => cyan_bright,
+            }
+        };
+        let flash_p = (hud.hud_clock_s * 10.0).sin() >= 0.0;
+        let pill_border = if hud.posture_guard_broken && flash_p {
+            crimson
+        } else if hud.guard_active {
+            amber
+        } else {
+            kotor_border
+        };
+
+        push_chamfered_rect(under, pill, 5.0, kotor_bg);
+        push_chamfered_border(under, pill, 5.0, 1.15, pill_border);
+        push_rect(over, [px + 2.0, py + 6.0, 3.0, ph - 12.0], style_accent);
+
+        // Row 1: Active Lightsaber Form / Combat Style + Active Force Form (`active_force_form_label`)
+        let primary_style = if hud.pc_is_droid {
+            hud.droid_chassis_title.as_str()
+        } else {
+            hud.style_header.as_str()
+        };
+        let has_force_form = !hud.active_force_form_label.trim().is_empty();
+        if has_force_form {
+            let max_left = 134.0;
+            let left_lbl = truncate_text_to_width(font, primary_style, 8.8, 0.22, max_left);
+            draw_text(text, over, font, &left_lbl, px + 10.0, py + 4.5, 8.8, style_accent, 0.22);
+
+            // Subtle vertical teal separator
+            let sep_x = px + 148.0;
+            push_rect(over, [sep_x, py + 4.5, 1.0, 10.0], [0.16, 0.68, 0.72, 0.55]);
+
+            let ff_up = hud.active_force_form_label.trim().to_ascii_uppercase();
+            let ff_lbl = truncate_text_to_width(font, &ff_up, 8.8, 0.22, pw - 160.0);
+            let ffw = measure_text(font, &ff_lbl, 8.8, 0.22);
+            draw_text(text, over, font, &ff_lbl, px + pw - ffw - 10.0, py + 4.5, 8.8, violet, 0.22);
+        } else {
+            let left_lbl = truncate_text_to_width(font, primary_style, 9.2, 0.26, pw - 78.0);
+            draw_text(text, over, font, &left_lbl, px + 10.0, py + 4.5, 9.2, style_accent, 0.26);
+            if hud.hit_counter >= 2 {
+                let ht = format!("{} HIT", hud.hit_counter);
+                let hw = measure_text(font, &ht, 8.8, 0.30);
+                draw_text(text, over, font, &ht, px + pw - hw - 10.0, py + 4.5, 8.8, amber, 0.30);
+            } else if hud.guard_active {
+                let gl = "GUARD";
+                let gw = measure_text(font, gl, 8.6, 0.28);
+                draw_text(text, over, font, gl, px + pw - gw - 10.0, py + 4.5, 8.6, amber, 0.28);
+            }
+        }
+
+        // Row 2: Crisp Posture / Guard Bar
+        let p_bar = [px + 10.0, py + 18.0, pw - 20.0, 7.5];
+        let p_frac = (hud.posture.max(0.0) / hud.max_posture.max(1.0)).clamp(0.0, 1.0);
+        let p_fill = if hud.posture_guard_broken {
+            if flash_p { crimson } else { [0.55, 0.10, 0.12, 0.92] }
+        } else if hud.guard_active {
+            cyan_bright
+        } else if p_frac < 0.28 {
+            [0.96, 0.44, 0.16, 0.96]
+        } else {
+            amber
+        };
+        push_rect(under, p_bar, [0.05, 0.10, 0.11, 0.92]);
+        if hud.posture_guard_broken {
+            push_rect(over, p_bar, p_fill);
+        } else if p_frac > 0.0 {
+            push_rect(over, [p_bar[0], p_bar[1], p_bar[2] * p_frac, p_bar[3]], p_fill);
+        }
+        push_border(
+            over,
+            p_bar,
+            0.9,
+            if hud.posture_guard_broken {
+                crimson
+            } else if hud.guard_active {
+                cyan_bright
+            } else {
+                [0.18, 0.64, 0.66, 0.72]
+            },
+        );
+        if hud.posture_guard_broken {
+            let gb = "GUARD BROKEN!";
+            let gbw = measure_text(font, gb, 7.2, 0.24);
+            draw_text(text, over, font, gb, px + (pw - gbw) * 0.5, p_bar[1] + 0.2, 7.2, text_hi, 0.24);
+        }
+
+        // Row 3: Subtle compact combat input hint
+        let use_pad_prompts = hud.pad_connected || !hud.keyboard_active;
+        let hint = if use_pad_prompts {
+            "[X] LIGHT  [Y] HEAVY  [B] EVADE  [LT] PARRY"
+        } else {
+            "[LMB] LIGHT  [RMB] HEAVY  [SPC] EVADE  [Q] PARRY"
+        };
+        let hw = measure_text(font, hint, 7.6, 0.20);
+        draw_text(
+            text,
+            over,
+            font,
+            hint,
+            px + (pw - hw) * 0.5,
+            py + 31.0,
+            7.6,
+            [0.54, 0.84, 0.82, 0.88],
+            0.20,
+        );
+
+        // Compact active combat micro-badges tucked cleanly above the bottom-center pill (`y = 642..659`)
+        let mut bx_pill = px;
+        let by_pill = py - 21.0;
+        if hud.perfect_parry_slowmo_s > 0.0 {
+            let f = (hud.perfect_parry_slowmo_s / 0.24).clamp(0.0, 1.0);
+            let pr = [bx_pill, by_pill, 102.0, 17.0];
+            push_chamfered_rect(under, pr, 3.0, [0.22, 0.16, 0.04, 0.92]);
+            push_rect(over, [pr[0] + 2.0, pr[1] + pr[3] - 2.0, (pr[2] - 4.0) * f, 2.0], [1.0, 0.90, 0.42, 1.0]);
+            push_chamfered_border(over, pr, 3.0, 0.9, amber);
+            draw_text(text, over, font, "PERFECT PARRY!", pr[0] + 6.0, pr[1] + 3.5, 8.2, [1.0, 0.92, 0.48, 1.0], 0.24);
+            bx_pill += 107.0;
+        }
+        if hud.stats.force_speed_s > 0.0 && bx_pill + 56.0 <= px + pw {
+            let f = (hud.stats.force_speed_s / hud.stats.force_speed_max_s.max(1.0)).clamp(0.0, 1.0);
+            let pr = [bx_pill, by_pill, 56.0, 17.0];
+            push_chamfered_rect(under, pr, 3.0, [0.03, 0.10, 0.14, 0.86]);
+            push_rect(over, [pr[0] + 2.0, pr[1] + pr[3] - 2.0, (pr[2] - 4.0) * f, 2.0], cyan_bright);
+            draw_text(text, over, font, "SPEED", pr[0] + 6.0, pr[1] + 3.5, 8.2, cyan_bright, 0.24);
+            bx_pill += 61.0;
+        }
+        if hud.stats.force_valor_s > 0.0 && bx_pill + 56.0 <= px + pw {
+            let f = (hud.stats.force_valor_s / hud.stats.force_valor_max_s.max(1.0)).clamp(0.0, 1.0);
+            let pr = [bx_pill, by_pill, 56.0, 17.0];
+            push_chamfered_rect(under, pr, 3.0, [0.14, 0.10, 0.04, 0.86]);
+            push_rect(over, [pr[0] + 2.0, pr[1] + pr[3] - 2.0, (pr[2] - 4.0) * f, 2.0], amber);
+            draw_text(text, over, font, "VALOR", pr[0] + 6.0, pr[1] + 3.5, 8.2, amber, 0.24);
+            bx_pill += 61.0;
+        }
+        if has_force_form && hud.hit_counter >= 3 && bx_pill + 52.0 <= px + pw {
+            let ht = format!("{} HIT", hud.hit_counter);
+            let hw = measure_text(font, &ht, 8.4, 0.26);
+            let pr = [px + pw - hw - 14.0, by_pill, hw + 14.0, 17.0];
+            push_chamfered_rect(under, pr, 3.0, [0.16, 0.12, 0.04, 0.88]);
+            push_chamfered_border(over, pr, 3.0, 0.9, amber);
+            draw_text(text, over, font, &ht, pr[0] + 7.0, pr[1] + 3.5, 8.4, amber, 0.26);
+        }
+    }
+
+    // 4. STANDALONE ARENA FALLBACK VITALS (ONLY when `PlayUi` vanilla party portraits are NOT present!)
+    if !hud.use_vanilla_bark_overlay {
+        let vw = 224.0;
+        let vh = 56.0;
+        let vx = UI_W - vw - 12.0;
+        let vy = UI_H - vh - 12.0;
+        let vrect = [vx, vy, vw, vh];
+        push_chamfered_rect(under, vrect, 5.0, kotor_bg);
+        push_chamfered_border(under, vrect, 5.0, 1.1, kotor_border);
+
+        let hp_frac = (hud.stats.hp.max(0.0) / hud.stats.max_hp.max(1.0)).clamp(0.0, 1.0);
+        let fp_frac = (hud.stats.fp.max(0.0) / hud.stats.max_fp.max(1.0)).clamp(0.0, 1.0);
+
+        let hp_lbl = format!(
+            "VIT {}/{}",
+            hud.stats.hp.max(0.0).round() as i32,
+            hud.stats.max_hp.max(1.0).round() as i32
+        );
+        draw_text(text, over, font, &hp_lbl, vx + 10.0, vy + 5.0, 8.4, emerald, 0.25);
+        let hp_bar = [vx + 10.0, vy + 18.0, vw - 20.0, 7.0];
+        push_rect(under, hp_bar, [0.06, 0.20, 0.16, 0.86]);
+        if hp_frac > 0.0 {
+            push_rect(over, [hp_bar[0], hp_bar[1], hp_bar[2] * hp_frac, hp_bar[3]], emerald);
+        }
+
+        let fp_lbl = format!(
+            "FRC {}/{}",
+            hud.stats.fp.max(0.0).round() as i32,
+            hud.stats.max_fp.max(1.0).round() as i32
+        );
+        draw_text(text, over, font, &fp_lbl, vx + 10.0, vy + 30.0, 8.4, violet, 0.25);
+        let fp_bar = [vx + 10.0, vy + 43.0, vw - 20.0, 6.5];
+        push_rect(under, fp_bar, [0.08, 0.14, 0.26, 0.86]);
+        if fp_frac > 0.0 {
+            push_rect(over, [fp_bar[0], fp_bar[1], fp_bar[2] * fp_frac, fp_bar[3]], [0.32, 0.68, 0.98, 0.96]);
+        }
+    }
+}
+
+/// Resolves the authentic 2004 KOTOR II texture UV rect for an 8-slot action-bar entry,
+/// preferring exact `slot.icon_resref` lookup with clean `icon_key` and category fallbacks.
+fn resolve_action_slot_icon_uv(atlas: &KotorIconAtlas, slot: &ActionBarSlotSnap) -> Option<[f32; 4]> {
+    let direct = slot.icon_resref.trim().to_ascii_lowercase();
+    if !direct.is_empty()
+        && let Some(&uv) = atlas.uv_rects.get(&direct)
+    {
+        return Some(uv);
+    }
+
+    let key = slot.icon_key.to_ascii_lowercase();
+    let fallback_resref: &str = if key.contains("antidote") {
+        "ii_medeqpmnt_004"
+    } else if key.contains("stim") {
+        "ii_adrnaline_001"
+    } else if key.contains("repair") || key.contains("kit") {
+        "ii_drdrepeqp_001"
+    } else if key.contains("implant") {
+        if key.ends_with('2') {
+            "ii_implant2_001"
+        } else if key.ends_with('3') {
+            "ii_implant3_001"
+        } else if key.ends_with('4') {
+            "ii_implant3_004"
+        } else {
+            "ii_implant1_001"
+        }
+    } else if key.contains("mine") || key.contains("trap") {
+        "ii_trapkit_001"
+    } else if key == "med" || key.contains("medpac") || key.contains("medical") {
+        "ii_medeqpmnt_001"
+    } else if key.contains("speed") {
+        "ip_masterspeed"
+    } else if key.contains("heal") {
+        "ip_heal"
+    } else if key.contains("cure") {
+        "ip_cure"
+    } else if key.contains("battle_med") || key.contains("meditation") {
+        "ip_battlemed01"
+    } else if key.contains("valor") {
+        "ip_mastermind"
+    } else if key.contains("barrier") {
+        "ip_frcbarrier01"
+    } else if key.contains("resist") {
+        "ip_resistenergy1"
+    } else if key.contains("aura") || key.contains("shield") {
+        "ip_aura"
+    } else if key.contains("insanity") {
+        "ip_insanity"
+    } else if key.contains("horror") {
+        "ip_horror"
+    } else if key.contains("fear") {
+        "ip_fear"
+    } else if key.contains("droid") || key.contains("ion") {
+        "ip_droiddestroy"
+    } else if key.contains("whirlwind") {
+        "ip_whirlwind"
+    } else if key.contains("stasis") || key.contains("stun") {
+        "ip_hold"
+    } else if key.contains("storm") {
+        "ip_storm"
+    } else if key.contains("lightning") {
+        "ip_lightning"
+    } else if key.contains("shock") {
+        "ip_shock"
+    } else if key.contains("wave") {
+        "ip_wave"
+    } else if key.contains("push") {
+        "ip_push"
+    } else if key.contains("death") {
+        "ip_deathfield"
+    } else if key.contains("drain_force") {
+        "ip_drainforce01"
+    } else if key.contains("drain") {
+        "ip_drainlife"
+    } else if key.contains("crush") {
+        "ip_forcecrush"
+    } else if key.contains("scream") {
+        "ip_frcscream01"
+    } else if key.contains("breach") {
+        "ip_breach"
+    } else if key.contains("suppress") {
+        "ip_surpress"
+    } else if key.contains("plague") {
+        "ip_plague"
+    } else if key.contains("affliction") {
+        "ip_affliction"
+    } else if key.contains("slow") {
+        "ip_slow"
+    } else if key.contains("kill") {
+        "ip_kill"
+    } else if key.contains("choke") {
+        "ip_choke"
+    } else if key.contains("wound") {
+        "ip_wound"
+    } else if key.contains("unarmed") || key.contains("martial") {
+        "if_unarmspec01"
+    } else if key.contains("saber") || key.contains("form_") {
+        if key.ends_with('2') || key.contains("makashi") {
+            "ifrm_saber02"
+        } else if key.ends_with('3') || key.contains("soresu") {
+            "ifrm_saber03"
+        } else if key.ends_with('4') || key.contains("ataru") {
+            "ifrm_saber04"
+        } else if key.ends_with('5') || key.contains("shien") || key.contains("djem") {
+            "ifrm_saber05"
+        } else if key.ends_with('6') || key.contains("niman") {
+            "ifrm_saber06"
+        } else if key.ends_with('7') || key.contains("juyo") || key.contains("vaapad") {
+            "ifrm_saber07"
+        } else {
+            "ifrm_saber01"
+        }
+    } else if key.contains("force") {
+        if key.ends_with('2') || key.contains("potency") {
+            "ifrm_force02"
+        } else if key.ends_with('3') || key.contains("affinity") {
+            "ifrm_force03"
+        } else if key.ends_with('4') || key.contains("mastery") {
+            "ifrm_force04"
+        } else {
+            "ifrm_force01"
+        }
+    } else {
+        match slot.category {
+            ActionSlotCategory::Medical => "ii_medeqpmnt_001",
+            ActionSlotCategory::Buff => "ip_mind",
+            ActionSlotCategory::Stun => "ip_hold",
+            ActionSlotCategory::Offensive => "ip_push",
+            ActionSlotCategory::Debuff => "ip_breach",
+            ActionSlotCategory::LightsaberForm => "ifrm_saber01",
+            ActionSlotCategory::ForceForm => "ifrm_force01",
+            ActionSlotCategory::Mine => "ii_trapkit_001",
+        }
+    };
+
+    if let Some(&uv) = atlas.uv_rects.get(fallback_resref) {
+        return Some(uv);
+    }
+
+    let cat_resref = match slot.category {
+        ActionSlotCategory::Medical => "ii_medeqpmnt_001",
+        ActionSlotCategory::Buff => "ip_mind",
+        ActionSlotCategory::Stun => "ip_hold",
+        ActionSlotCategory::Offensive => "ip_push",
+        ActionSlotCategory::Debuff => "ip_breach",
+        ActionSlotCategory::LightsaberForm => "ifrm_saber01",
+        ActionSlotCategory::ForceForm => "ifrm_force01",
+        ActionSlotCategory::Mine => "ii_trapkit_001",
+    };
+    atlas.uv_rects.get(cat_resref).copied()
+}
+
+/// Renders the authentic KOTOR II (`mipc28x6_p.gui`)-styled 8-slot bottom-left Action Bar
+/// (`MED | BUFF | STUN | OFF | DEBUF | SABER/IMPLT | FORCE | MINE`) plus the `LBL_ACTIONDESC`
+/// description pill directly above it.
+fn draw_action_bar(
+    hud: &HudSnapshot,
+    font: Option<&FontAtlasData>,
+    icon_atlas: Option<&KotorIconAtlas>,
+    under: &mut Vec<UiVertex>,
+    icons: &mut Vec<UiVertex>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    let slot_count = hud.action_bar.slots.len().min(ACTION_BAR_SLOTS);
+    if slot_count == 0 {
+        return;
+    }
+
+    // Authentic KOTOR II `mipc28x6_p.gui` palette (dark translucent obsidian-teal + crisp cyan-teal borders)
+    let tray_bg = [0.03, 0.08, 0.10, 0.86];
+    let slot_bg = [0.022, 0.064, 0.080, 0.90];
+    let well_bg = [0.014, 0.042, 0.056, 0.94];
+    let border_teal = [0.16, 0.68, 0.72, 0.92];
+    let border_dim = [0.14, 0.44, 0.48, 0.56];
+    let cyan_hi = [0.34, 0.98, 0.92, 1.0];
+    let gold_hi = [0.98, 0.84, 0.34, 1.0];
+    let text_hi = [0.88, 0.99, 0.97, 0.98];
+    let text_mid = [0.54, 0.86, 0.84, 0.92];
+    let text_dim = [0.30, 0.54, 0.56, 0.72];
+
+    let tray_w = slot_count as f32 * ACTION_BAR_SLOT_W
+        + slot_count.saturating_sub(1) as f32 * ACTION_BAR_GAP
+        + ACTION_BAR_PAD_X * 2.0;
+
+    // --- 1. Action Description Strip (`LBL_ACTIONDESC`, directly above the 8-slot bar at y = 598..623) ---
+    let desc_rect = [ACTION_BAR_X, 598.0, tray_w, 25.0];
+    push_chamfered_rect(under, desc_rect, 4.5, [0.03, 0.08, 0.10, 0.88]);
+    push_chamfered_border(under, desc_rect, 4.5, 1.1, border_teal);
+    push_rect(over, [desc_rect[0] + 4.0, desc_rect[1] + 5.0, 2.5, desc_rect[3] - 10.0], cyan_hi);
+
+    let sel_idx = hud.action_bar.selected_slot.min(slot_count - 1);
+    let fallback_desc: String;
+    let desc_raw = if !hud.action_bar.hint_line.trim().is_empty() {
+        hud.action_bar.hint_line.as_str()
+    } else if let Some(sel) = hud.action_bar.slots.get(sel_idx) {
+        fallback_desc = if sel.sub_label.is_empty() {
+            format!("{} // {}", sel.short_tag, sel.item_label.to_ascii_uppercase())
+        } else {
+            format!(
+                "{} // {} ({})",
+                sel.short_tag,
+                sel.item_label.to_ascii_uppercase(),
+                sel.sub_label.to_ascii_uppercase()
+            )
+        };
+        fallback_desc.as_str()
+    } else {
+        ""
+    };
+    if !desc_raw.is_empty() {
+        let max_w = desc_rect[2] - 20.0;
+        let full_w_95 = measure_text(font, desc_raw, 9.4, 0.24);
+        let (fh, tr) = if full_w_95 <= max_w { (9.4, 0.24) } else { (8.4, 0.18) };
+        let fitted = truncate_text_to_width(font, desc_raw, fh, tr, max_w);
+        draw_text(text, over, font, &fitted, desc_rect[0] + 11.0, desc_rect[1] + (desc_rect[3] - fh) * 0.5 - 0.5, fh, text_hi, tr);
+    }
+
+    // --- 2. Outer 8-Slot Chamfered KOTOR II Tray (`x = 10..493, y = 626..708`) ---
+    let tray_rect = [ACTION_BAR_X, ACTION_BAR_SLOT_Y - 2.0, tray_w, ACTION_BAR_SLOT_H + 4.0];
+    push_chamfered_rect(under, tray_rect, 6.0, tray_bg);
+    push_chamfered_border(under, tray_rect, 6.0, 1.25, border_teal);
+    // Subtle inner top/bottom KOTOR terminal scan-accent lines
+    push_rect(under, [tray_rect[0] + 8.0, tray_rect[1] + 1.5, tray_rect[2] - 16.0, 1.0], [0.24, 0.84, 0.86, 0.26]);
+
+    let sel_pulse = 0.84 + 0.16 * (hud.hud_clock_s * 5.2).sin().abs();
+
+    // --- 3. Per-Slot Rendering (`0..slot_count`) ---
+    for (idx, slot) in hud.action_bar.slots.iter().take(slot_count).enumerate() {
+        let sr = action_bar_slot_rect(idx);
+        let [sx, sy, sw, sh] = sr;
+        let is_selected = idx == hud.action_bar.selected_slot;
+        let can_cycle = slot.option_count > 1;
+        let alpha_mod = if slot.usable { 1.0 } else { 0.38 };
+
+        // Slot frame fill & border
+        let fill_col = if is_selected {
+            [0.055, 0.165, 0.190, 0.94]
+        } else if slot.active_highlight {
+            [0.045, 0.135, 0.140, 0.92]
+        } else {
+            slot_bg
+        };
+        push_chamfered_rect(under, sr, 3.0, fill_col);
+        push_chamfered_border(
+            under,
+            sr,
+            3.0,
+            if is_selected { 1.2 } else { 0.9 },
+            if is_selected {
+                cyan_hi
+            } else if slot.active_highlight {
+                gold_hi
+            } else if slot.usable {
+                border_dim
+            } else {
+                [0.12, 0.30, 0.34, 0.34]
+            },
+        );
+
+        // --- A. Top Cycle Bar (`h = 13 px`, `▲` arrow + hotkey `1..8` + option counter) ---
+        let up_r = action_bar_up_rect(idx);
+        push_rect(over, [up_r[0] + 1.0, up_r[1] + 1.0, up_r[2] - 2.0, up_r[3] - 1.5], [0.02, 0.06, 0.08, 0.55]);
+        push_rect(over, [up_r[0] + 2.0, up_r[1] + up_r[3] - 0.8, up_r[2] - 4.0, 0.8], [0.16, 0.62, 0.66, 0.35]);
+
+        // Hotkey digit `1..8` in tiny top-left corner
+        let hk = char::from(b'1' + (idx as u8).min(8));
+        let mut hk_buf = [0u8; 4];
+        let hk_str = hk.encode_utf8(&mut hk_buf);
+        draw_text(
+            text,
+            over,
+            font,
+            hk_str,
+            sx + 3.5,
+            sy + 2.2,
+            7.4,
+            if is_selected { gold_hi } else if slot.usable { text_mid } else { text_dim },
+            0.1,
+        );
+
+        // Up triangle chevron `▲`
+        let up_col = if can_cycle {
+            if is_selected { cyan_hi } else { [0.28, 0.86, 0.86, 0.92] }
+        } else {
+            [0.16, 0.40, 0.44, 0.30]
+        };
+        let cx = sx + sw * 0.5;
+        push_tri(over, (cx, sy + 3.0), (cx - 4.8, sy + 9.6), (cx + 4.8, sy + 9.6), up_col);
+
+        // Option pagination counter (`2/4`) in tiny top-right corner when stack has >1 option
+        if can_cycle {
+            let pg = format!("{}/{}", slot.option_index.min(slot.option_count - 1) + 1, slot.option_count);
+            let pgw = measure_text(font, &pg, 6.4, 0.1);
+            draw_text(text, over, font, &pg, sx + sw - pgw - 2.5, sy + 2.8, 6.4, text_dim, 0.1);
+        }
+
+        // --- B. Center Icon Well (`44 x 44 px` crisp inset frame inside `action_bar_center_rect(idx)`) ---
+        let center_r = action_bar_center_rect(idx);
+        let well_w = 44.0;
+        let well_h = 44.0;
+        let well_x = center_r[0] + (center_r[2] - well_w) * 0.5;
+        let well_y = center_r[1];
+        let well_r = [well_x, well_y, well_w, well_h];
+        let well_cx = well_x + well_w * 0.5;
+        let well_cy = well_y + well_h * 0.5;
+
+        // Well backdrop sits in `under` so the authentic KOTOR II icon texture (`icons`) composites cleanly on top,
+        // while cooldown sweep, `sub_label` badge, glowing brackets, and inset border sit crisply in `over`!
+        if slot.active_highlight {
+            push_grad_rect(
+                under,
+                well_r,
+                [0.08, 0.26, 0.24, 0.92],
+                [0.22, 0.20, 0.05, 0.88],
+            );
+        } else {
+            push_rect(under, well_r, well_bg);
+        }
+
+        // Authentic 2004 KOTOR II texture icon centered inside the 44x44 inset well above `short_tag`,
+        // falling back gracefully to crisp vector emblems when running headless without game data.
+        if let Some(uv) = icon_atlas.and_then(|atlas| resolve_action_slot_icon_uv(atlas, slot)) {
+            let icon_alpha = if slot.usable { 1.0 } else { 0.34 };
+            push_textured_rect(
+                icons,
+                [well_cx - 21.0, well_cy - 21.0, 42.0, 42.0],
+                uv,
+                [1.0, 1.0, 1.0, icon_alpha],
+            );
+        } else {
+            let icon_cy = if slot.sub_label.is_empty() { well_cy } else { well_y + 18.0 };
+            draw_action_slot_icon(
+                over,
+                text,
+                font,
+                slot,
+                (well_cx, icon_cy),
+                12.5,
+                alpha_mod,
+                hud.hud_clock_s,
+            );
+        }
+
+        // Clean vertical cooldown curtain sweep (`cooldown_frac > 0.0`)
+        let cd = slot.cooldown_frac.clamp(0.0, 1.0);
+        if cd > 0.005 {
+            let sweep_h = (well_h - 2.0) * cd;
+            let sweep_y = well_y + well_h - 1.0 - sweep_h;
+            push_rect(over, [well_x + 1.0, sweep_y, well_w - 2.0, sweep_h], [0.012, 0.032, 0.044, 0.74]);
+            push_rect(over, [well_x + 1.0, sweep_y, well_w - 2.0, 1.6], [0.96, 0.80, 0.30, 0.94]);
+        }
+
+        // Crisp `sub_label` micro-badge (`x3`, `20FP`, `ACT`, `II`, `FRG`) in bottom-right of icon well
+        if !slot.sub_label.is_empty() {
+            let sub_up = slot.sub_label.to_ascii_uppercase();
+            let sub_fit = truncate_text_to_width(font, &sub_up, 7.0, 0.14, well_w - 4.0);
+            let sub_w = measure_text(font, &sub_fit, 7.0, 0.14);
+            let pill_w = (sub_w + 5.0).min(well_w - 2.0);
+            let pill_r = [well_x + well_w - pill_w - 1.0, well_y + well_h - 10.5, pill_w, 9.5];
+            push_rect(over, pill_r, [0.012, 0.040, 0.052, 0.88]);
+            let sub_col = if !slot.usable {
+                [0.52, 0.62, 0.64, 0.38]
+            } else if slot.active_highlight {
+                gold_hi
+            } else {
+                [0.86, 0.99, 0.96, 0.98]
+            };
+            draw_text(text, over, font, &sub_fit, pill_r[0] + 2.5, pill_r[1] + 1.2, 7.0, sub_col, 0.14);
+        }
+
+        // Active-form / active-buff gold-teal glowing corner diamond pip
+        if slot.active_highlight {
+            let px0 = well_x + well_w - 5.5;
+            let py0 = well_y + 5.5;
+            push_quad(
+                over,
+                (px0, py0 - 3.0),
+                (px0 + 3.0, py0),
+                (px0, py0 + 3.0),
+                (px0 - 3.0, py0),
+                gold_hi,
+            );
+        }
+
+        // Icon well crisp border
+        let well_border = if slot.active_highlight {
+            [gold_hi[0], gold_hi[1], gold_hi[2], 0.94 * (0.5 + 0.5 * alpha_mod)]
+        } else if is_selected {
+            cyan_hi
+        } else if slot.usable {
+            [border_teal[0], border_teal[1], border_teal[2], 0.78]
+        } else {
+            [0.14, 0.38, 0.42, 0.34]
+        };
+        push_border(over, well_r, if slot.active_highlight || is_selected { 1.25 } else { 0.9 }, well_border);
+
+        // --- C. Short Category Micro-Label (`MED`, `BUFF`, `STUN`, `OFF`, `DEBUF`, `SABER`/`IMPLT`, `FORCE`, `MINE`) ---
+        let tag_fit = truncate_text_to_width(font, slot.short_tag, 7.2, 0.16, sw - 4.0);
+        let tw = measure_text(font, &tag_fit, 7.2, 0.16);
+        let tag_col = if is_selected {
+            text_hi
+        } else if slot.active_highlight {
+            gold_hi
+        } else if slot.usable {
+            text_mid
+        } else {
+            [text_dim[0], text_dim[1], text_dim[2], 0.42]
+        };
+        draw_text(text, over, font, &tag_fit, sx + (sw - tw) * 0.5, sy + 57.5, 7.2, tag_col, 0.16);
+
+        // --- D. Bottom Cycle Bar (`h = 13 px`, `▼` arrow) ---
+        let dn_r = action_bar_down_rect(idx);
+        push_rect(over, [dn_r[0] + 1.0, dn_r[1] + 0.5, dn_r[2] - 2.0, dn_r[3] - 1.5], [0.02, 0.06, 0.08, 0.55]);
+        push_rect(over, [dn_r[0] + 2.0, dn_r[1], dn_r[2] - 4.0, 0.8], [0.16, 0.62, 0.66, 0.35]);
+        let dn_col = if can_cycle {
+            if is_selected { cyan_hi } else { [0.28, 0.86, 0.86, 0.92] }
+        } else {
+            [0.16, 0.40, 0.44, 0.30]
+        };
+        push_tri(
+            over,
+            (cx, sy + sh - 3.0),
+            (cx - 4.8, sy + sh - 9.6),
+            (cx + 4.8, sy + sh - 9.6),
+            dn_col,
+        );
+
+        // --- E. Bright D-Pad Selection Frame (Double-line luminous cyan-gold corner brackets + subtle inner glow) ---
+        if is_selected {
+            let outer_sel = [sx - 1.5, sy - 1.5, sw + 3.0, sh + 3.0];
+            push_rect(over, [sx + 0.5, sy + 0.5, sw - 1.0, sh - 1.0], [0.20, 0.86, 0.84, 0.10]);
+            push_chamfered_border(over, outer_sel, 3.5, 1.5, [cyan_hi[0], cyan_hi[1], cyan_hi[2], 0.96]);
+            push_corner_brackets(
+                over,
+                [sx - 2.5, sy - 2.5, sw + 5.0, sh + 5.0],
+                9.5,
+                2.2,
+                [gold_hi[0], gold_hi[1], gold_hi[2], sel_pulse],
+            );
+        }
+    }
+}
+
+/// Draws crisp vector KOTOR-style emblems inside each 8-slot action bar icon well, keyed by `slot.icon_key`
+/// with full category fallbacks so every slot reads unmistakably at gameplay scale.
+#[allow(clippy::too_many_arguments)]
+fn draw_action_slot_icon(
+    out: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+    font: Option<&FontAtlasData>,
+    slot: &ActionBarSlotSnap,
+    c: (f32, f32),
+    r: f32,
+    alpha: f32,
+    clock_s: f32,
+) {
+    let a = alpha.clamp(0.15, 1.0);
+    let tint = |col: [f32; 4]| -> [f32; 4] { [col[0], col[1], col[2], col[3] * a] };
+    let key = slot.icon_key.to_ascii_lowercase();
+
+    let (cx, cy) = c;
+
+    // 1. ANTIDOTE (clean green vial / antitoxin droplet)
+    if key.contains("antidote") {
+        let glass = tint([0.52, 0.96, 0.78, 0.92]);
+        let liq = tint([0.16, 0.94, 0.42, 0.96]);
+        let cap = tint([0.72, 0.88, 0.86, 0.90]);
+        // Cork/neck
+        push_rect(out, [cx - 3.2, cy - r * 0.92, 6.4, 3.0], cap);
+        push_rect(out, [cx - 2.4, cy - r * 0.68, 4.8, 4.0], glass);
+        // Flask trapezoidal body
+        push_quad(
+            out,
+            (cx - 2.6, cy - r * 0.36),
+            (cx + 2.6, cy - r * 0.36),
+            (cx + r * 0.72, cy + r * 0.74),
+            (cx - r * 0.72, cy + r * 0.74),
+            tint([0.08, 0.26, 0.20, 0.88]),
+        );
+        // Glowing green liquid fill in lower flask
+        push_quad(
+            out,
+            (cx - r * 0.44, cy + r * 0.10),
+            (cx + r * 0.44, cy + r * 0.10),
+            (cx + r * 0.62, cy + r * 0.66),
+            (cx - r * 0.62, cy + r * 0.66),
+            liq,
+        );
+        // Outline + bright antitoxin bubble
+        push_line(out, (cx - 2.6, cy - r * 0.36), (cx - r * 0.72, cy + r * 0.74), 1.4, glass);
+        push_line(out, (cx + 2.6, cy - r * 0.36), (cx + r * 0.72, cy + r * 0.74), 1.4, glass);
+        push_line(out, (cx - r * 0.72, cy + r * 0.74), (cx + r * 0.72, cy + r * 0.74), 1.4, glass);
+        push_disc(out, (cx - 1.5, cy + r * 0.38), 2.0, tint([0.85, 1.0, 0.90, 0.95]), 8);
+        return;
+    }
+
+    // 2. STIM (amber angled combat syringe + boost bolt)
+    if key.contains("stim") {
+        let amb = tint([1.0, 0.74, 0.20, 0.98]);
+        let core = tint([1.0, 0.94, 0.62, 0.98]);
+        let metal = tint([0.74, 0.86, 0.90, 0.92]);
+        // Diagonal syringe barrel from bottom-left to top-right
+        push_line(out, (cx - r * 0.80, cy + r * 0.80), (cx - r * 0.44, cy + r * 0.44), 1.6, metal); // needle
+        push_line(out, (cx - r * 0.44, cy + r * 0.44), (cx + r * 0.36, cy - r * 0.36), 6.2, amb); // chamber
+        push_line(out, (cx - r * 0.30, cy + r * 0.30), (cx + r * 0.22, cy - r * 0.22), 2.6, core); // serum glow
+        // Plunger flange & handle
+        push_line(out, (cx + r * 0.16, cy - r * 0.56), (cx + r * 0.56, cy - r * 0.16), 1.8, metal);
+        push_line(out, (cx + r * 0.36, cy - r * 0.36), (cx + r * 0.72, cy - r * 0.72), 2.2, metal);
+        push_line(out, (cx + r * 0.54, cy - r * 0.90), (cx + r * 0.90, cy - r * 0.54), 2.2, metal);
+        // Tiny electric boost spark at lower-right
+        push_line(out, (cx + r * 0.42, cy + r * 0.12), (cx + r * 0.22, cy + r * 0.48), 1.8, core);
+        push_line(out, (cx + r * 0.22, cy + r * 0.48), (cx + r * 0.58, cy + r * 0.44), 1.8, core);
+        push_line(out, (cx + r * 0.58, cy + r * 0.44), (cx + r * 0.34, cy + r * 0.84), 1.8, amb);
+        return;
+    }
+
+    // 3. DROID REPAIR KIT (cyan wrench + mechanical gear)
+    if key.contains("repair") || key.contains("kit") {
+        let cy_col = tint([0.32, 0.94, 0.96, 0.98]);
+        let gear_col = tint([0.20, 0.72, 0.82, 0.85]);
+        // Mechanical gear ring in lower-right
+        let gc = (cx + r * 0.30, cy + r * 0.26);
+        push_ring(out, gc, r * 0.42, 2.6, gear_col, 12);
+        for k in 0..6 {
+            let ang = k as f32 * std::f32::consts::TAU / 6.0;
+            let p0 = (gc.0 + ang.cos() * r * 0.42, gc.1 + ang.sin() * r * 0.42);
+            let p1 = (gc.0 + ang.cos() * r * 0.62, gc.1 + ang.sin() * r * 0.62);
+            push_line(out, p0, p1, 2.4, gear_col);
+        }
+        // Crisp diagonal wrench across upper-left -> lower-right
+        push_line(out, (cx - r * 0.66, cy - r * 0.62), (cx + r * 0.56, cy + r * 0.60), 3.6, cy_col);
+        // Open-ended wrench jaw at top-left
+        push_arc_sector(out, (cx - r * 0.62, cy - r * 0.58), r * 0.18, r * 0.42, 0.35, 4.95, cy_col, 10);
+        push_disc(out, (cx + r * 0.56, cy + r * 0.60), 2.4, tint([0.90, 1.0, 1.0, 0.95]), 8);
+        return;
+    }
+
+    // 4. MANDALORE IMPLANT SWITCHING (metallic crimson/gold cybernetic helmet + neural circuit)
+    if key.contains("implant") {
+        let crimson = tint([0.92, 0.24, 0.22, 0.96]);
+        let gold = tint([0.98, 0.80, 0.30, 0.98]);
+        let visor = tint([0.04, 0.06, 0.08, 0.96]);
+        let plate = tint([0.56, 0.62, 0.66, 0.90]);
+        // Cybernetic neural circuit traces radiating from helmet sides
+        for side in [-1.0f32, 1.0] {
+            push_line(out, (cx + side * r * 0.66, cy - r * 0.22), (cx + side * r * 0.98, cy - r * 0.44), 1.4, gold);
+            push_line(out, (cx + side * r * 0.68, cy + r * 0.22), (cx + side * r * 0.98, cy + r * 0.36), 1.4, gold);
+            push_disc(out, (cx + side * r * 0.98, cy - r * 0.44), 1.8, gold, 6);
+            push_disc(out, (cx + side * r * 0.98, cy + r * 0.36), 1.8, gold, 6);
+        }
+        // Iconic Mandalorian helmet dome + cheek plates
+        push_arc_sector(out, (cx, cy - r * 0.10), 0.0, r * 0.72, std::f32::consts::PI, std::f32::consts::TAU, crimson, 12);
+        push_quad(
+            out,
+            (cx - r * 0.72, cy - r * 0.10),
+            (cx + r * 0.72, cy - r * 0.10),
+            (cx + r * 0.52, cy + r * 0.84),
+            (cx - r * 0.52, cy + r * 0.84),
+            plate,
+        );
+        // Mandalorian T-visor (horizontal brow + vertical center slit)
+        push_rect(out, [cx - r * 0.56, cy - r * 0.14, r * 1.12, r * 0.26], visor);
+        push_rect(out, [cx - r * 0.14, cy + r * 0.08, r * 0.28, r * 0.76], visor);
+        // Gold brow trim + glowing neural crest
+        push_line(out, (cx - r * 0.58, cy - r * 0.18), (cx + r * 0.58, cy - r * 0.18), 1.6, gold);
+        push_disc(out, (cx, cy - r * 0.48), 2.0, gold, 8);
+        return;
+    }
+
+    // 5. MINES / TRAPS (amber/crimson octagonal landmine with blinking center sensor dot)
+    if key.contains("mine") || key.contains("trap") || slot.category == ActionSlotCategory::Mine {
+        let rim = tint([0.96, 0.62, 0.16, 0.96]);
+        let body = tint([0.36, 0.14, 0.10, 0.94]);
+        let ring = tint([0.96, 0.30, 0.16, 0.92]);
+        let blink_on = (clock_s * 5.5).sin() >= -0.15;
+        let led = if blink_on {
+            tint([1.0, 0.24, 0.12, 1.0])
+        } else {
+            tint([0.56, 0.12, 0.08, 0.82])
+        };
+        // Octagonal mine body
+        let oct = [cx - r * 0.78, cy - r * 0.78, r * 1.56, r * 1.56];
+        push_chamfered_rect(out, oct, r * 0.44, body);
+        push_chamfered_border(out, oct, r * 0.44, 1.6, rim);
+        // 4 diagonal pressure lugs
+        for k in 0..4 {
+            let ang = (45.0 + 90.0 * k as f32).to_radians();
+            let p0 = (cx + ang.cos() * r * 0.58, cy + ang.sin() * r * 0.58);
+            let p1 = (cx + ang.cos() * r * 0.96, cy + ang.sin() * r * 0.96);
+            push_line(out, p0, p1, 2.4, rim);
+        }
+        // Inner trigger ring + blinking proximity sensor LED
+        push_ring(out, c, r * 0.42, 1.5, ring, 14);
+        if blink_on {
+            push_disc(out, c, r * 0.30, tint([1.0, 0.36, 0.14, 0.38]), 10);
+        }
+        push_disc(out, c, r * 0.18, led, 10);
+        return;
+    }
+
+    // 6. MEDICAL CROSS (`med` / `medpac` — avoid matching substring `med` inside `unarmed`!)
+    if key == "med" || key.contains("medpac") || key.contains("medical") {
+        let em = tint([0.22, 0.94, 0.68, 0.98]);
+        let hi = tint([0.88, 1.0, 0.96, 0.96]);
+        let frame = [cx - r * 0.82, cy - r * 0.82, r * 1.64, r * 1.64];
+        push_chamfered_rect(out, frame, 4.0, tint([0.04, 0.18, 0.16, 0.85]));
+        push_chamfered_border(out, frame, 4.0, 1.2, tint([0.20, 0.76, 0.68, 0.85]));
+        push_rect(out, [cx - r * 0.22, cy - r * 0.62, r * 0.44, r * 1.24], em);
+        push_rect(out, [cx - r * 0.62, cy - r * 0.22, r * 1.24, r * 0.44], em);
+        push_rect(out, [cx - r * 0.10, cy - r * 0.44, r * 0.20, r * 0.88], hi);
+        push_rect(out, [cx - r * 0.44, cy - r * 0.10, r * 0.88, r * 0.20], hi);
+        return;
+    }
+
+    // 7. FORCE SPEED (winged double chevrons `>>`)
+    if key.contains("speed") {
+        let cy1 = tint([0.34, 0.98, 0.96, 0.98]);
+        let cy2 = tint([0.16, 0.74, 0.90, 0.88]);
+        for (ox, col, w) in [(-r * 0.22, cy2, 2.4), (r * 0.26, cy1, 2.8)] {
+            push_line(out, (cx + ox - r * 0.42, cy - r * 0.66), (cx + ox + r * 0.26, cy), w, col);
+            push_line(out, (cx + ox + r * 0.26, cy), (cx + ox - r * 0.42, cy + r * 0.66), w, col);
+        }
+        push_line(out, (cx - r * 0.94, cy - r * 0.34), (cx - r * 0.46, cy - r * 0.34), 1.4, cy2);
+        push_line(out, (cx - r * 0.98, cy), (cx - r * 0.38, cy), 1.6, cy1);
+        push_line(out, (cx - r * 0.94, cy + r * 0.34), (cx - r * 0.46, cy + r * 0.34), 1.4, cy2);
+        return;
+    }
+
+    // 8. FORCE HEAL (emerald diamond halo + radiant cross)
+    if key.contains("heal") || key.contains("cure") {
+        let em = tint([0.28, 0.98, 0.72, 0.98]);
+        let wh = tint([0.92, 1.0, 0.96, 0.96]);
+        push_quad(out, (cx, cy - r * 0.92), (cx + r * 0.92, cy), (cx, cy + r * 0.92), (cx - r * 0.92, cy), tint([0.08, 0.30, 0.24, 0.75]));
+        push_line(out, (cx, cy - r * 0.92), (cx + r * 0.92, cy), 1.4, em);
+        push_line(out, (cx + r * 0.92, cy), (cx, cy + r * 0.92), 1.4, em);
+        push_line(out, (cx, cy + r * 0.92), (cx - r * 0.92, cy), 1.4, em);
+        push_line(out, (cx - r * 0.92, cy), (cx, cy - r * 0.92), 1.4, em);
+        push_rect(out, [cx - 2.2, cy - r * 0.50, 4.4, r * 1.00], wh);
+        push_rect(out, [cx - r * 0.50, cy - 2.2, r * 1.00, 4.4], wh);
+        return;
+    }
+
+    // 9. FORCE VALOR / BATTLE MEDITATION (radiant 4-point star inside crest ring)
+    if key.contains("valor") || key.contains("battle_med") || key.contains("meditation") {
+        let gold = tint([0.98, 0.82, 0.32, 0.98]);
+        let wh = tint([1.0, 0.98, 0.86, 0.96]);
+        push_ring(out, c, r * 0.78, 1.5, tint([0.32, 0.90, 0.86, 0.85]), 20);
+        // 4-point star
+        push_tri(out, (cx, cy - r * 0.88), (cx - r * 0.20, cy), (cx + r * 0.20, cy), gold);
+        push_tri(out, (cx, cy + r * 0.88), (cx + r * 0.20, cy), (cx - r * 0.20, cy), gold);
+        push_tri(out, (cx - r * 0.88, cy), (cx, cy + r * 0.20), (cx, cy - r * 0.20), gold);
+        push_tri(out, (cx + r * 0.88, cy), (cx, cy - r * 0.20), (cx, cy + r * 0.20), gold);
+        push_disc(out, c, r * 0.22, wh, 10);
+        return;
+    }
+
+    // 10. FORCE AURA / ENERGY RESIST / SHIELD (pointed energy shield)
+    if key.contains("aura") || key.contains("resist") || key.contains("shield") || key.contains("barrier") {
+        let sh_fill = tint([0.08, 0.34, 0.38, 0.88]);
+        let sh_rim = tint([0.34, 0.96, 0.90, 0.98]);
+        let core = tint([0.84, 1.0, 0.98, 0.94]);
+        let top_l = (cx - r * 0.68, cy - r * 0.68);
+        let top_r = (cx + r * 0.68, cy - r * 0.68);
+        let mid_l = (cx - r * 0.68, cy + r * 0.10);
+        let mid_r = (cx + r * 0.68, cy + r * 0.10);
+        let bot = (cx, cy + r * 0.90);
+        push_quad(out, top_l, top_r, mid_r, mid_l, sh_fill);
+        push_tri(out, mid_l, mid_r, bot, sh_fill);
+        push_line(out, top_l, top_r, 1.8, sh_rim);
+        push_line(out, top_l, mid_l, 1.8, sh_rim);
+        push_line(out, top_r, mid_r, 1.8, sh_rim);
+        push_line(out, mid_l, bot, 1.8, sh_rim);
+        push_line(out, mid_r, bot, 1.8, sh_rim);
+        push_line(out, (cx - r * 0.34, cy - r * 0.14), (cx, cy + r * 0.28), 2.0, core);
+        push_line(out, (cx + r * 0.34, cy - r * 0.14), (cx, cy + r * 0.28), 2.0, core);
+        return;
+    }
+
+    // 11. INSANITY / FEAR / HORROR (piercing dark-side eye + radiating fear arcs)
+    if key.contains("insanity") || key.contains("fear") || key.contains("horror") {
+        let vio = tint([0.84, 0.34, 0.96, 0.96]);
+        let crim = tint([1.0, 0.24, 0.36, 0.98]);
+        let dark = tint([0.14, 0.04, 0.18, 0.92]);
+        let l = (cx - r * 0.88, cy);
+        let ri = (cx + r * 0.88, cy);
+        let t = (cx, cy - r * 0.56);
+        let b = (cx, cy + r * 0.56);
+        push_tri(out, l, t, ri, dark);
+        push_tri(out, l, ri, b, dark);
+        push_line(out, l, t, 1.8, vio);
+        push_line(out, t, ri, 1.8, vio);
+        push_line(out, ri, b, 1.8, vio);
+        push_line(out, b, l, 1.8, vio);
+        push_disc(out, c, r * 0.34, crim, 12);
+        push_rect(out, [cx - 1.3, cy - r * 0.32, 2.6, r * 0.64], tint([0.04, 0.01, 0.05, 0.98]));
+        push_arc_sector(out, c, r * 0.82, r * 0.94, -2.35, -0.78, vio, 8);
+        push_arc_sector(out, c, r * 0.82, r * 0.94, 0.78, 2.35, vio, 8);
+        return;
+    }
+
+    // 12. DESTROY DROID / ION (cracked mechanical droid cog split by electric bolt)
+    if key.contains("droid") || key.contains("ion") {
+        let cog = tint([0.46, 0.82, 0.96, 0.92]);
+        let bolt = tint([1.0, 0.94, 0.44, 0.98]);
+        push_arc_sector(out, (cx - 1.2, cy), r * 0.36, r * 0.66, 1.85, 4.45, cog, 10);
+        push_arc_sector(out, (cx + 1.2, cy), r * 0.36, r * 0.66, -1.25, 1.30, cog, 10);
+        for k in 0..8 {
+            let ang = k as f32 * std::f32::consts::TAU / 8.0;
+            let p0 = (cx + ang.cos() * r * 0.64, cy + ang.sin() * r * 0.64);
+            let p1 = (cx + ang.cos() * r * 0.86, cy + ang.sin() * r * 0.86);
+            push_line(out, p0, p1, 2.2, cog);
+        }
+        // Electric slash cracking the cog
+        push_line(out, (cx + r * 0.28, cy - r * 0.92), (cx - r * 0.16, cy - r * 0.06), 2.2, bolt);
+        push_line(out, (cx - r * 0.16, cy - r * 0.06), (cx + r * 0.18, cy + r * 0.08), 2.2, bolt);
+        push_line(out, (cx + r * 0.18, cy + r * 0.08), (cx - r * 0.26, cy + r * 0.92), 2.2, bolt);
+        return;
+    }
+
+    // 13. FORCE WHIRLWIND (rising cyan vortex spiral)
+    if key.contains("whirlwind") {
+        let cy1 = tint([0.42, 0.98, 1.0, 0.98]);
+        let cy2 = tint([0.20, 0.72, 0.88, 0.88]);
+        push_line(out, (cx - r * 0.74, cy - r * 0.58), (cx + r * 0.74, cy - r * 0.46), 2.6, cy1);
+        push_line(out, (cx + r * 0.56, cy - r * 0.10), (cx - r * 0.56, cy + r * 0.02), 2.4, cy1);
+        push_line(out, (cx - r * 0.38, cy + r * 0.36), (cx + r * 0.38, cy + r * 0.46), 2.2, cy2);
+        push_line(out, (cx + r * 0.16, cy + r * 0.74), (cx - r * 0.16, cy + r * 0.82), 2.0, cy2);
+        return;
+    }
+
+    // 14. STASIS / STUN (concentric broken stasis rings + lock core)
+    if key.contains("stasis") || key.contains("stun") {
+        let cy1 = tint([0.38, 0.96, 1.0, 0.96]);
+        let amb = tint([0.98, 0.84, 0.36, 0.96]);
+        push_arc_sector(out, c, r * 0.66, r * 0.86, -0.5, 1.35, cy1, 10);
+        push_arc_sector(out, c, r * 0.66, r * 0.86, 2.64, 4.50, cy1, 10);
+        push_arc_sector(out, c, r * 0.34, r * 0.50, 0.95, 2.95, amb, 8);
+        push_arc_sector(out, c, r * 0.34, r * 0.50, 4.10, 6.08, amb, 8);
+        push_disc(out, c, r * 0.18, tint([0.92, 1.0, 1.0, 0.98]), 8);
+        return;
+    }
+
+    // 15. FORCE LIGHTNING / STORM / SHOCK (jagged electric bolt + side fork)
+    if key.contains("lightning") || key.contains("storm") || key.contains("shock") {
+        let glow = tint([0.62, 0.46, 1.0, 0.88]);
+        let core = tint([0.92, 0.96, 1.0, 1.0]);
+        let p0 = (cx + r * 0.28, cy - r * 0.92);
+        let p1 = (cx - r * 0.34, cy - r * 0.08);
+        let p2 = (cx + r * 0.26, cy - r * 0.02);
+        let p3 = (cx - r * 0.32, cy + r * 0.92);
+        let fork = (cx + r * 0.72, cy + r * 0.52);
+        for &(a0, b0, w) in &[(p0, p1, 4.6), (p1, p2, 4.6), (p2, p3, 4.6), (p2, fork, 2.8)] {
+            push_line(out, a0, b0, w, glow);
+        }
+        for &(a0, b0, w) in &[(p0, p1, 2.0), (p1, p2, 2.0), (p2, p3, 2.0), (p2, fork, 1.2)] {
+            push_line(out, a0, b0, w, core);
+        }
+        return;
+    }
+
+    // 16. FORCE PUSH / WAVE (outward concentric curved shockwave arcs)
+    if key.contains("push") || key.contains("wave") {
+        let cy1 = tint([0.38, 0.96, 1.0, 0.98]);
+        let cy2 = tint([0.20, 0.74, 0.92, 0.88]);
+        let origin = (cx - r * 0.58, cy);
+        push_disc(out, origin, r * 0.22, tint([0.92, 1.0, 1.0, 0.98]), 10);
+        push_arc_sector(out, origin, r * 0.42, r * 0.58, -0.95, 0.95, cy1, 10);
+        push_arc_sector(out, origin, r * 0.78, r * 0.96, -0.90, 0.90, cy1, 10);
+        push_arc_sector(out, origin, r * 1.16, r * 1.34, -0.82, 0.82, cy2, 10);
+        return;
+    }
+
+    // 17. DEATH FIELD / DRAIN LIFE / DRAIN FORCE (crimson-violet inward vortex swirl)
+    if key.contains("drain") || key.contains("death") {
+        let crim = tint([0.94, 0.22, 0.38, 0.96]);
+        let vio = tint([0.74, 0.28, 0.92, 0.92]);
+        for k in 0..3 {
+            let base_a = k as f32 * std::f32::consts::TAU / 3.0;
+            push_arc_sector(out, c, r * 0.52, r * 0.82, base_a, base_a + 1.35, crim, 8);
+            push_arc_sector(out, c, r * 0.26, r * 0.48, base_a + 0.55, base_a + 1.75, vio, 6);
+        }
+        push_disc(out, c, r * 0.22, tint([1.0, 0.78, 0.86, 0.98]), 8);
+        return;
+    }
+
+    // 18. FORCE SCREAM / CRUSH (crimson-orange sonic/telekinetic shatter waves)
+    if key.contains("scream") || key.contains("crush") {
+        let crim = tint([1.0, 0.28, 0.22, 0.98]);
+        let amb = tint([1.0, 0.68, 0.22, 0.94]);
+        push_disc(out, c, r * 0.24, amb, 8);
+        for k in 0..6 {
+            let ang = k as f32 * std::f32::consts::TAU / 6.0;
+            let p0 = (cx + ang.cos() * r * 0.30, cy + ang.sin() * r * 0.30);
+            let p1 = (cx + ang.cos() * r * 0.88, cy + ang.sin() * r * 0.88);
+            push_line(out, p0, p1, 2.2, crim);
+        }
+        push_arc_sector(out, c, r * 0.68, r * 0.84, -0.65, 0.65, amb, 8);
+        push_arc_sector(out, c, r * 0.68, r * 0.84, std::f32::consts::PI - 0.65, std::f32::consts::PI + 0.65, amb, 8);
+        return;
+    }
+
+    // 19. FORCE BREACH / SUPPRESS (shattered shield split down the center)
+    if key.contains("breach") || key.contains("suppress") {
+        let sh = tint([0.62, 0.44, 0.92, 0.92]);
+        let crack = tint([1.0, 0.78, 0.26, 0.98]);
+        // Left half of cracked shield
+        push_quad(
+            out,
+            (cx - r * 0.72, cy - r * 0.62),
+            (cx - r * 0.14, cy - r * 0.62),
+            (cx - r * 0.24, cy + r * 0.16),
+            (cx - r * 0.68, cy + r * 0.08),
+            sh,
+        );
+        push_tri(out, (cx - r * 0.68, cy + r * 0.08), (cx - r * 0.24, cy + r * 0.16), (cx - r * 0.16, cy + r * 0.82), sh);
+        // Right half tilted outward
+        push_quad(
+            out,
+            (cx + r * 0.18, cy - r * 0.56),
+            (cx + r * 0.76, cy - r * 0.56),
+            (cx + r * 0.72, cy + r * 0.14),
+            (cx + r * 0.28, cy + r * 0.20),
+            sh,
+        );
+        push_tri(out, (cx + r * 0.28, cy + r * 0.20), (cx + r * 0.72, cy + r * 0.14), (cx + r * 0.20, cy + r * 0.86), sh);
+        // Blazing fracture bolt down center seam
+        push_line(out, (cx + r * 0.08, cy - r * 0.84), (cx - r * 0.10, cy - r * 0.04), 2.0, crack);
+        push_line(out, (cx - r * 0.10, cy - r * 0.04), (cx + r * 0.12, cy + r * 0.12), 2.0, crack);
+        push_line(out, (cx + r * 0.12, cy + r * 0.12), (cx - r * 0.04, cy + r * 0.88), 2.0, crack);
+        return;
+    }
+
+    // 20. PLAGUE / AFFLICTION / SLOW (toxic crimson-emerald bio-hazard ring + venom droplet)
+    if key.contains("plague") || key.contains("affliction") || key.contains("slow") {
+        let tox = tint([0.74, 0.94, 0.24, 0.96]);
+        let crim = tint([0.92, 0.26, 0.30, 0.92]);
+        for k in 0..3 {
+            let ang = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / 3.0;
+            let pc = (cx + ang.cos() * r * 0.44, cy + ang.sin() * r * 0.44);
+            push_ring(out, pc, r * 0.34, 2.2, tox, 12);
+        }
+        push_disc(out, c, r * 0.22, crim, 8);
+        return;
+    }
+
+    // 21. FORCE KILL / CHOKE / WOUND (crimson skull / dark grip crest)
+    if key.contains("kill") || key.contains("choke") || key.contains("wound") {
+        let crim = tint([0.96, 0.24, 0.26, 0.96]);
+        let dark = tint([0.04, 0.02, 0.04, 0.98]);
+        push_disc(out, (cx, cy - r * 0.16), r * 0.62, crim, 14);
+        push_rect(out, [cx - r * 0.36, cy + r * 0.26, r * 0.72, r * 0.46], crim);
+        // Eye sockets & nasal slit
+        push_disc(out, (cx - r * 0.24, cy - r * 0.12), r * 0.16, dark, 8);
+        push_disc(out, (cx + r * 0.24, cy - r * 0.12), r * 0.16, dark, 8);
+        push_tri(out, (cx, cy + r * 0.06), (cx - 1.8, cy + r * 0.24), (cx + 1.8, cy + r * 0.24), dark);
+        // Teeth notches
+        for tx in [-0.18f32, 0.0, 0.18] {
+            push_rect(out, [cx + tx * r - 0.8, cy + r * 0.48, 1.6, r * 0.24], dark);
+        }
+        return;
+    }
+
+    // 22. UNARMED / MARTIAL ARTS (stylized gauntlet fist)
+    if key.contains("unarmed") || key.contains("martial") {
+        let gold = tint([0.96, 0.82, 0.34, 0.96]);
+        let em = tint([0.24, 0.92, 0.66, 0.92]);
+        let fist = [cx - r * 0.62, cy - r * 0.44, r * 1.24, r * 0.88];
+        push_chamfered_rect(out, fist, 3.0, gold);
+        for k in 0..3 {
+            let kx = cx - r * 0.30 + k as f32 * r * 0.30;
+            push_line(out, (kx, cy - r * 0.44), (kx, cy + r * 0.06), 1.4, tint([0.06, 0.08, 0.08, 0.92]));
+        }
+        push_rect(out, [cx - r * 0.42, cy + r * 0.44, r * 0.84, r * 0.34], em);
+        return;
+    }
+
+    // 23. LIGHTSABER FORMS (`saber_1..7`, `saber`, `form_1..7` or `LightsaberForm` category)
+    if key.contains("saber") || key.contains("form_") || slot.category == ActionSlotCategory::LightsaberForm {
+        let (blade_col, roman) = if key.ends_with('1') {
+            ([0.24, 0.96, 0.72, 1.0], "I")
+        } else if key.ends_with('2') {
+            ([0.64, 0.94, 1.0, 1.0], "II")
+        } else if key.ends_with('3') {
+            ([0.24, 0.78, 1.0, 1.0], "III")
+        } else if key.ends_with('4') {
+            ([0.32, 1.0, 0.46, 1.0], "IV")
+        } else if key.ends_with('5') {
+            ([1.0, 0.80, 0.24, 1.0], "V")
+        } else if key.ends_with('6') {
+            ([0.56, 0.78, 1.0, 1.0], "VI")
+        } else if key.ends_with('7') {
+            ([0.98, 0.32, 0.52, 1.0], "VII")
+        } else {
+            ([0.32, 0.96, 0.92, 1.0], "")
+        };
+        let glow = tint([blade_col[0], blade_col[1], blade_col[2], 0.42]);
+        let mid = tint(blade_col);
+        let core = tint([0.96, 1.0, 1.0, 0.98]);
+        let hilt = tint([0.66, 0.74, 0.78, 0.96]);
+        let hilt_dark = tint([0.20, 0.24, 0.28, 0.96]);
+
+        // Subtle kinetic slash arc behind active form
+        if slot.active_highlight {
+            push_arc_sector(out, c, r * 0.62, r * 0.86, -2.55, -0.65, glow, 10);
+        }
+
+        // Angled lightsaber hilt (lower-left) -> blazing plasma blade (upper-right)
+        let pommel = (cx - r * 0.84, cy + r * 0.84);
+        let emitter = (cx - r * 0.30, cy + r * 0.30);
+        let tip = (cx + r * 0.86, cy - r * 0.86);
+
+        push_line(out, emitter, tip, 7.6, glow);
+        push_line(out, emitter, tip, 4.2, mid);
+        push_line(out, emitter, tip, 1.9, core);
+        push_disc(out, tip, 2.0, core, 8);
+        // Hilt & emitter shroud
+        push_line(out, pommel, emitter, 4.0, hilt);
+        push_line(out, (cx - r * 0.64, cy + r * 0.64), (cx - r * 0.46, cy + r * 0.46), 4.2, hilt_dark);
+        push_line(out, (cx - r * 0.42, cy + r * 0.18), (cx - r * 0.18, cy + r * 0.42), 2.2, tint([0.96, 0.84, 0.36, 0.95]));
+
+        if !roman.is_empty() {
+            draw_text(text, out, font, roman, cx - r * 0.96, cy - r * 0.96, 7.4, mid, 0.15);
+        }
+        return;
+    }
+
+    // 24. FORCE FORMS (`force_1..4`, `force_channel..mastery` or `ForceForm` category)
+    if key.contains("force") || slot.category == ActionSlotCategory::ForceForm {
+        let (vortex_col, core_col) = if key.ends_with('1') || key.contains("channel") {
+            ([0.26, 0.88, 1.0, 1.0], [0.88, 0.99, 1.0, 1.0])
+        } else if key.ends_with('2') || key.contains("affinity") {
+            ([0.28, 0.96, 0.78, 1.0], [0.88, 1.0, 0.94, 1.0])
+        } else if key.ends_with('3') || key.contains("potency") {
+            ([0.76, 0.46, 1.0, 1.0], [0.96, 0.88, 1.0, 1.0])
+        } else if key.ends_with('4') || key.contains("mastery") {
+            ([0.84, 0.62, 1.0, 1.0], [1.0, 0.92, 0.56, 1.0])
+        } else {
+            ([0.42, 0.82, 0.98, 1.0], [0.88, 0.98, 1.0, 1.0])
+        };
+        let v1 = tint(vortex_col);
+        let v2 = tint([vortex_col[0], vortex_col[1], vortex_col[2], 0.48]);
+        let cc = tint(core_col);
+
+        // Outer Force aura ring + 4 swirling Force vortex petals
+        push_ring(out, c, r * 0.82, 1.2, v2, 20);
+        for k in 0..4 {
+            let a0 = k as f32 * std::f32::consts::FRAC_PI_2 + 0.18;
+            push_arc_sector(out, c, r * 0.46, r * 0.76, a0, a0 + 0.96, v1, 8);
+        }
+        // Central radiant 4-point Force diamond star
+        push_tri(out, (cx, cy - r * 0.52), (cx - r * 0.18, cy), (cx + r * 0.18, cy), cc);
+        push_tri(out, (cx, cy + r * 0.52), (cx + r * 0.18, cy), (cx - r * 0.18, cy), cc);
+        push_tri(out, (cx - r * 0.52, cy), (cx, cy + r * 0.18), (cx, cy - r * 0.18), cc);
+        push_tri(out, (cx + r * 0.52, cy), (cx, cy - r * 0.18), (cx, cy + r * 0.18), cc);
+        return;
+    }
+
+    // 25. Category fallbacks for any custom/unrecognized `icon_key`
+    match slot.category {
+        ActionSlotCategory::Medical => {
+            let em = tint([0.22, 0.94, 0.68, 0.98]);
+            push_rect(out, [cx - r * 0.22, cy - r * 0.62, r * 0.44, r * 1.24], em);
+            push_rect(out, [cx - r * 0.62, cy - r * 0.22, r * 1.24, r * 0.44], em);
+        }
+        ActionSlotCategory::Buff => {
+            let gold = tint([0.98, 0.82, 0.34, 0.96]);
+            push_ring(out, c, r * 0.70, 1.6, gold, 16);
+            push_disc(out, c, r * 0.26, gold, 10);
+        }
+        ActionSlotCategory::Stun => {
+            let cy1 = tint([0.38, 0.96, 1.0, 0.96]);
+            push_ring(out, c, r * 0.66, 2.0, cy1, 16);
+            push_line(out, (cx - r * 0.50, cy), (cx + r * 0.50, cy), 2.0, cy1);
+        }
+        ActionSlotCategory::Offensive => {
+            let cy1 = tint([0.46, 0.92, 1.0, 0.96]);
+            push_tri(out, (cx + r * 0.76, cy), (cx - r * 0.54, cy - r * 0.58), (cx - r * 0.54, cy + r * 0.58), cy1);
+        }
+        ActionSlotCategory::Debuff => {
+            let crim = tint([0.92, 0.32, 0.48, 0.96]);
+            push_line(out, (cx - r * 0.58, cy - r * 0.58), (cx + r * 0.58, cy + r * 0.58), 2.6, crim);
+            push_line(out, (cx + r * 0.58, cy - r * 0.58), (cx - r * 0.58, cy + r * 0.58), 2.6, crim);
+        }
+        ActionSlotCategory::LightsaberForm | ActionSlotCategory::ForceForm | ActionSlotCategory::Mine => {}
+    }
+}
+
+/// Sleek, minimal, gameplay-driven default combat HUD (`verbose_hud == false`).
+/// Strips overwhelming test telemetry walls, verbose button labels, and word-soup banners so the
+/// player reads combat rhythm directly from 3D motion, sparks, audio, and clean vital bars.
+#[allow(clippy::too_many_arguments)]
+fn build_minimal_hud(
+    hud: &HudSnapshot,
+    show_banner: bool,
+    camera: &Camera,
+    aspect: f32,
+    font: Option<&FontAtlasData>,
+    icon_atlas: Option<&KotorIconAtlas>,
+    under: &mut Vec<UiVertex>,
+    icons: &mut Vec<UiVertex>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    let obsidian = [0.02, 0.04, 0.06, 0.72];
+    let obsidian_hi = [0.04, 0.07, 0.11, 0.82];
+    let border_dim = [0.16, 0.42, 0.40, 0.48];
+    let cyan = [0.16, 0.80, 0.72, 0.95];
+    let cyan_bright = [0.32, 0.98, 0.88, 1.0];
+    let crimson = [0.88, 0.22, 0.22, 0.96];
+    let crimson_dim = [0.34, 0.08, 0.10, 0.80];
+    let emerald = [0.18, 0.86, 0.62, 0.96];
+    let force_blue = [0.16, 0.72, 0.86, 0.96];
+    let amber = [0.96, 0.78, 0.30, 0.98];
+    let violet = [0.62, 0.74, 0.98, 0.96];
+    let text_hi = [0.90, 0.99, 0.97, 0.98];
+    let text_mid = [0.70, 0.95, 0.89, 0.98];
+    let text_dim = [0.42, 0.66, 0.64, 0.82];
+
+    draw_parry_evade_edge_flash(hud, over);
+
+    let top_bark_active = show_banner
+        && hud
+            .boss_scream_bark
+            .as_ref()
+            .is_some_and(|(line, rem)| *rem > 0.01 && !line.trim().is_empty());
+
+    if top_bark_active && !hud.use_vanilla_bark_overlay {
+        draw_boss_scream_bark(hud, 14.0, font, over, text);
+    }
+
+    // 1. TOP-CENTER: Sleek Enemy Name + HP Bar + Slim Posture Bar + KOTOR II 4-Quadrant Reticle
+    if let Some(enemy) = &hud.enemy {
+        let box_w = 308.0;
+        let box_x = (UI_W - box_w) * 0.5;
+        let box_y = if top_bark_active { 74.0 } else { 18.0 };
+        let rect = [box_x, box_y, box_w, 38.0];
+        let flash_on = (hud.hud_clock_s * 10.0).sin() >= 0.0;
+        let border = if enemy.is_unblockable_telegraph && flash_on {
+            [1.0, 0.24, 0.22, 0.98]
+        } else if enemy.is_guard_broken {
+            amber
+        } else if enemy.locked {
+            cyan
+        } else {
+            border_dim
+        };
+        push_rect(under, rect, obsidian);
+        push_border(under, rect, if enemy.is_unblockable_telegraph { 1.6 } else { 1.0 }, border);
+
+        draw_text(text, over, font, &enemy.name, box_x + 10.0, box_y + 4.5, 10.2, text_hi, 0.35);
+
+        let hp_bar = [box_x + 10.0, box_y + 19.0, box_w - 20.0, 8.0];
+        let hp_frac = (enemy.hp.max(0) as f32 / enemy.max_hp.max(1) as f32).clamp(0.0, 1.0);
+        push_rect(under, hp_bar, crimson_dim);
+        if hp_frac > 0.0 {
+            push_rect(over, [hp_bar[0], hp_bar[1], hp_bar[2] * hp_frac, hp_bar[3]], crimson);
+        }
+
+        let g_bar = [box_x + 10.0, box_y + 29.5, box_w - 20.0, 4.0];
+        let g_frac = (enemy.guard.max(0.0) / enemy.max_guard.max(1.0)).clamp(0.0, 1.0);
+        push_rect(under, g_bar, [0.14, 0.10, 0.05, 0.85]);
+        if g_frac > 0.0 && !enemy.is_guard_broken {
+            let g_col = if enemy.is_blocking { cyan_bright } else { amber };
+            push_rect(over, [g_bar[0], g_bar[1], g_bar[2] * g_frac, g_bar[3]], g_col);
+        } else if enemy.is_guard_broken && flash_on {
+            push_rect(over, g_bar, crimson);
+        }
+
+        // Authentic KOTOR II 4-quadrant translucent targeting reticle (blue passive / red hostile)
+        if (enemy.locked || (hud.combat_mode && enemy.hp > 0))
+            && let Some((sx, sy)) = project_world_to_virtual(enemy.world_anchor, camera, aspect)
+        {
+            draw_kotor_target_reticle(over, (sx, sy), enemy, hud.combat_mode, hud.hud_clock_s);
+        }
+    }
+
+    // Minimal transient notice (strictly filtered in playtest to style switches & locks)
+    if show_banner
+        && let Some((msg, alpha)) = &hud.banner
+        && *alpha > 0.02
+    {
+        let a = alpha.clamp(0.0, 1.0);
+        let tw = measure_text(font, msg, 12.0, 0.55);
+        let bw = (tw + 28.0).max(170.0);
+        let bx = (UI_W - bw) * 0.5;
+        let by = if top_bark_active { 118.0 } else { 66.0 };
+        push_rect(over, [bx, by, bw, 23.0], [0.03, 0.06, 0.09, 0.72 * a]);
+        push_border(over, [bx, by, bw, 23.0], 1.0, [cyan[0], cyan[1], cyan[2], 0.75 * a]);
+        draw_text(text, over, font, msg, bx + (bw - tw) * 0.5, by + 6.0, 12.0, [text_hi[0], text_hi[1], text_hi[2], a], 0.55);
+    }
+
+    // 2. FLOATING DAMAGE NUMBERS (Crisp minimal numerals only — suppress telemetry word-soup!)
+    draw_minimal_floating_popups(hud, camera, aspect, font, over, text);
+
+    // 3. BOTTOM-LEFT: Compact Vitals (Vitality / Force / Posture) + Sleek Quickbar (or 8-Slot KOTOR II Action Bar!)
+    let show_kotor_action_bar = hud.action_bar.visible && !hud.action_bar.slots.is_empty();
+    let use_pad_prompts = hud.pad_connected || !hud.keyboard_active;
+    let slot_prompts: [&str; 4] = if use_pad_prompts {
+        ["RB+X", "RB+Y", "RB+A", "RB+B"]
+    } else {
+        ["F2", "F3", "F4", "F5"]
+    };
+    let slot5_prompt: &str = if use_pad_prompts { "RB+LT" } else { "F6" };
+
+    let has_known_force_bar = !show_kotor_action_bar && (!hud.is_jedi || hud.force_slots[0..4].iter().any(Option::is_some));
+    let bl_x = if show_kotor_action_bar { ACTION_BAR_X } else { 24.0 };
+    let bl_w = 276.0;
+    let bl_h = if has_known_force_bar { 98.0 } else { 44.0 };
+    let bl_y = if show_kotor_action_bar { 550.0 } else { UI_H - bl_h - 18.0 };
+    let bl_rect = [bl_x, bl_y, bl_w, bl_h];
+    push_rect(under, bl_rect, obsidian);
+    push_border(under, bl_rect, 1.0, if hud.rb_force_held { cyan_bright } else { border_dim });
+    push_corner_brackets(under, bl_rect, 8.0, 1.6, if hud.rb_force_held { cyan_bright } else { cyan });
+
+    // Slim Vitality, Force/Shield, and Posture bars (no numeric wall!)
+    let bar_x = bl_x + 10.0;
+    let bar_w = bl_w - 20.0;
+    let hp_frac = (hud.stats.hp / hud.stats.max_hp.max(1.0)).clamp(0.0, 1.0);
+    let hp_col = if hp_frac < 0.30 { crimson } else { emerald };
+    push_rect(under, [bar_x, bl_y + 9.0, bar_w, 9.0], [0.06, 0.12, 0.12, 0.88]);
+    push_rect(over, [bar_x, bl_y + 9.0, bar_w * hp_frac, 9.0], hp_col);
+
+    if hud.pc_is_droid {
+        let sh_frac = if hud.tech_shield_max_hp > 0 && hud.tech_shield_s > 0.0 {
+            (hud.tech_shield_hp.max(0) as f32 / hud.tech_shield_max_hp as f32).clamp(0.0, 1.0)
+        } else {
+            let ready = hud.droid_tech_cooldowns.iter().filter(|&&c| c <= 0.05).count() as f32;
+            (ready / 4.0).clamp(0.0, 1.0)
+        };
+        push_rect(under, [bar_x, bl_y + 21.5, bar_w, 7.5], [0.05, 0.11, 0.15, 0.88]);
+        if sh_frac > 0.0 {
+            push_rect(
+                over,
+                [bar_x, bl_y + 21.5, bar_w * sh_frac, 7.5],
+                if hud.tech_shield_s > 0.0 { cyan_bright } else { cyan },
+            );
+        }
+    } else if hud.is_jedi {
+        let fp_frac = (hud.stats.fp / hud.stats.max_fp.max(1.0)).clamp(0.0, 1.0);
+        push_rect(under, [bar_x, bl_y + 21.5, bar_w, 7.5], [0.05, 0.10, 0.18, 0.88]);
+        push_rect(over, [bar_x, bl_y + 21.5, bar_w * fp_frac, 7.5], force_blue);
+    } else {
+        let sh_frac = if hud.tech_shield_max_hp > 0 && hud.tech_shield_s > 0.0 {
+            (hud.tech_shield_hp.max(0) as f32 / hud.tech_shield_max_hp as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        push_rect(under, [bar_x, bl_y + 21.5, bar_w, 7.5], [0.06, 0.10, 0.14, 0.88]);
+        if sh_frac > 0.0 {
+            push_rect(over, [bar_x, bl_y + 21.5, bar_w * sh_frac, 7.5], cyan);
+        }
+    }
+
+    let p_frac = (hud.posture.max(0.0) / hud.max_posture.max(1.0)).clamp(0.0, 1.0);
+    let flash_p = (hud.hud_clock_s * 10.0).sin() >= 0.0;
+    let p_col = if hud.posture_guard_broken {
+        if flash_p { crimson } else { [0.5, 0.1, 0.1, 0.9] }
+    } else if hud.guard_active {
+        cyan_bright
+    } else {
+        amber
+    };
+    push_rect(under, [bar_x, bl_y + 32.0, bar_w, 4.5], [0.12, 0.09, 0.04, 0.88]);
+    if hud.posture_guard_broken {
+        push_rect(over, [bar_x, bl_y + 32.0, bar_w, 4.5], p_col);
+    } else if p_frac > 0.0 {
+        push_rect(over, [bar_x, bl_y + 32.0, bar_w * p_frac, 4.5], p_col);
+    }
+
+    // Minimal compact buff micro-pills strictly for active sustained buffs + Slot 5 Force/Stim prompt!
+    let mut bx_pill = bl_x;
+    let by_pill = bl_y - 22.0;
+    if hud.pc_is_droid {
+        if hud.droid_overdrive_s > 0.0 {
+            let f = (hud.droid_overdrive_s / 8.0).clamp(0.0, 1.0);
+            let pr = [bx_pill, by_pill, 118.0, 18.0];
+            push_rect(under, pr, [0.04, 0.14, 0.18, 0.90]);
+            push_rect(over, [pr[0], pr[1] + pr[3] - 2.0, pr[2] * f, 2.0], cyan_bright);
+            draw_text(text, over, font, "OVERDRIVE +28%", pr[0] + 6.0, pr[1] + 3.5, 8.6, cyan_bright, 0.24);
+            bx_pill += 124.0;
+        }
+        if hud.tech_shield_s > 0.0 && hud.tech_shield_hp > 0 {
+            let pr = [bx_pill, by_pill, 96.0, 18.0];
+            push_rect(under, pr, [0.04, 0.14, 0.12, 0.90]);
+            push_rect(over, [pr[0], pr[1] + pr[3] - 2.0, pr[2], 2.0], emerald);
+            let sh_txt = format!("SHIELD {}", hud.tech_shield_hp);
+            draw_text(text, over, font, &sh_txt, pr[0] + 6.0, pr[1] + 3.5, 8.6, emerald, 0.24);
+            bx_pill += 102.0;
+        }
+    } else if hud.is_jedi {
+        if let Some(p5) = hud.force_slots[4] {
+            let t5 = if hud.build_context.campaign_synced {
+                hud.build_context.known_power_tiers[p5.index()].clamp(1, p5.max_tier())
+            } else {
+                hud.stats.force_tiers.tier_of(p5)
+            };
+            let cost5 = hud.stats.effective_fp_cost(p5);
+            let cd5 = hud.force_cooldowns[4];
+            let affordable5 = hud.stats.fp >= cost5 && cd5 <= 0.05;
+            let clean_name = match p5 {
+                ForcePower::Insanity => if t5 >= 3 { "INSANITY" } else if t5 == 2 { "HORROR" } else { "FEAR" },
+                ForcePower::Heal => if t5 >= 3 { "M.HEAL" } else if t5 == 2 { "IMP HEAL" } else { "HEAL" },
+                ForcePower::Valor => if t5 >= 3 { "M.VALOR" } else if t5 == 2 { "K.VALOR" } else { "VALOR" },
+                ForcePower::Speed => if t5 >= 3 { "M.SPEED" } else if t5 == 2 { "K.SPEED" } else { "B.SPEED" },
+                ForcePower::Stasis => if t5 >= 3 { "ST.FLD" } else if t5 == 2 { "STASIS" } else { "STUN" },
+                ForcePower::ForceBreach => if t5 >= 2 { "BREACH" } else { "SUPPR" },
+                _ => p5.hud_short_name(t5),
+            };
+            let name_txt = if cd5 > 0.05 {
+                format!("{clean_name} {:.1}", cd5)
+            } else {
+                clean_name.to_string()
+            };
+            let btn_w5 = measure_text(font, slot5_prompt, 8.8, 0.20);
+            let name_w5 = measure_text(font, &name_txt, 9.2, 0.24);
+            let pw5 = (btn_w5 + 6.0 + name_w5 + 16.0).max(104.0);
+            let pr = [bx_pill, by_pill, pw5, 19.0];
+            push_rect(under, pr, if hud.rb_force_held && affordable5 { [0.06, 0.16, 0.18, 0.92] } else { [0.03, 0.07, 0.09, 0.86] });
+            push_border(over, pr, 0.9, if hud.rb_force_held && affordable5 { cyan_bright } else { border_dim });
+            let f5 = if cd5 > 0.05 {
+                (cd5 / hud.stats.force_power_cooldown_s(p5, t5).max(hud.force_gcd_max_s).max(0.5)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let ucol = if cd5 > 0.05 {
+                amber
+            } else if hud.rb_force_held && affordable5 {
+                cyan_bright
+            } else if affordable5 {
+                emerald
+            } else {
+                text_dim
+            };
+            push_rect(over, [pr[0], pr[1] + pr[3] - 2.0, pr[2] * f5, 2.0], ucol);
+            let prompt_col5 = if affordable5 { if hud.rb_force_held { cyan_bright } else { text_mid } } else { text_dim };
+            let name_col5 = if cd5 > 0.05 { amber } else if affordable5 { text_hi } else { text_dim };
+            draw_text(text, over, font, slot5_prompt, pr[0] + 7.0, pr[1] + 4.0, 8.8, prompt_col5, 0.20);
+            draw_text(text, over, font, &name_txt, pr[0] + 7.0 + btn_w5 + 6.0, pr[1] + 3.8, 9.2, name_col5, 0.24);
+            bx_pill += pw5 + 6.0;
+        }
+    } else {
+        let cd5 = hud.tech_cooldowns[4];
+        let name_txt = if cd5 > 0.05 { format!("STIM {:.1}", cd5) } else { "STIM".to_string() };
+        let btn_w5 = measure_text(font, slot5_prompt, 8.6, 0.20);
+        let name_w5 = measure_text(font, &name_txt, 9.0, 0.24);
+        let pw5 = (btn_w5 + 6.0 + name_w5 + 14.0).max(88.0);
+        let pr = [bx_pill, by_pill, pw5, 18.0];
+        push_rect(under, pr, [0.06, 0.08, 0.05, 0.84]);
+        let ucol = if cd5 > 0.05 { amber } else { emerald };
+        push_rect(over, [pr[0], pr[1] + pr[3] - 2.0, pr[2], 2.0], ucol);
+        draw_text(text, over, font, slot5_prompt, pr[0] + 7.0, pr[1] + 3.8, 8.6, text_mid, 0.20);
+        draw_text(text, over, font, &name_txt, pr[0] + 7.0 + btn_w5 + 6.0, pr[1] + 3.5, 9.0, if cd5 > 0.05 { amber } else { text_hi }, 0.24);
+        bx_pill += pw5 + 6.0;
+    }
+    if hud.perfect_parry_slowmo_s > 0.0 {
+        let f = (hud.perfect_parry_slowmo_s / 0.24).clamp(0.0, 1.0);
+        let pr = [bx_pill, by_pill, 108.0, 18.0];
+        push_rect(under, pr, [0.22, 0.16, 0.04, 0.92]);
+        push_rect(over, [pr[0], pr[1] + pr[3] - 2.0, pr[2] * f, 2.0], [1.0, 0.90, 0.42, 1.0]);
+        push_border(over, pr, 1.0, amber);
+        draw_text(text, over, font, "PERFECT PARRY!", pr[0] + 6.0, pr[1] + 3.5, 8.8, [1.0, 0.92, 0.48, 1.0], 0.28);
+        bx_pill += 114.0;
+    }
+    if hud.stats.force_speed_s > 0.0 {
+        let f = (hud.stats.force_speed_s / hud.stats.force_speed_max_s.max(1.0)).clamp(0.0, 1.0);
+        let pr = [bx_pill, by_pill, 62.0, 18.0];
+        push_rect(under, pr, [0.04, 0.10, 0.15, 0.84]);
+        push_rect(over, [pr[0], pr[1] + pr[3] - 2.0, pr[2] * f, 2.0], cyan_bright);
+        draw_text(text, over, font, "SPEED", pr[0] + 6.0, pr[1] + 3.5, 8.8, cyan_bright, 0.28);
+        bx_pill += 68.0;
+    }
+    if hud.stats.force_valor_s > 0.0 {
+        let f = (hud.stats.force_valor_s / hud.stats.force_valor_max_s.max(1.0)).clamp(0.0, 1.0);
+        let pr = [bx_pill, by_pill, 62.0, 18.0];
+        push_rect(under, pr, [0.14, 0.10, 0.04, 0.84]);
+        push_rect(over, [pr[0], pr[1] + pr[3] - 2.0, pr[2] * f, 2.0], amber);
+        draw_text(text, over, font, "VALOR", pr[0] + 6.0, pr[1] + 3.5, 8.8, amber, 0.28);
+    }
+
+    // Compact 4-Slot Force / Tech Quickbar (replaced cleanly by the 8-slot KOTOR II Action Bar when enabled!)
+    let slot_w = 60.5;
+    let slot_gap = 4.6;
+    let slot_y = bl_y + 44.0;
+    let slot_h = 44.0;
+    let gcd_frac = if hud.force_gcd_s > 0.02 && hud.force_gcd_max_s > 0.05 {
+        (hud.force_gcd_s / hud.force_gcd_max_s).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if show_kotor_action_bar {
+        draw_action_bar(hud, font, icon_atlas, under, icons, over, text);
+    } else if hud.pc_is_droid {
+        let droid_slots: [(&str, f32, [f32; 4]); 4] = [
+            ("SHOCK", 5.5, cyan_bright),
+            ("FLAME", 7.0, [1.0, 0.48, 0.18, 1.0]),
+            ("SHLD", 12.0, emerald),
+            ("REPR", 10.0, amber),
+        ];
+        for (idx, &(short, max_cd, tint)) in droid_slots.iter().enumerate() {
+            let btn = slot_prompts[idx];
+            let sx = bar_x + idx as f32 * (slot_w + slot_gap);
+            let sr = [sx, slot_y, slot_w, slot_h];
+            let cd = hud.droid_tech_cooldowns[idx];
+            let cooling = cd > 0.05;
+            push_rect(
+                over,
+                sr,
+                if hud.rb_force_held && !cooling {
+                    [tint[0] * 0.24, tint[1] * 0.24, tint[2] * 0.28, 0.90]
+                } else {
+                    obsidian_hi
+                },
+            );
+            if cooling {
+                let f = (cd / max_cd.max(0.5)).clamp(0.0, 1.0);
+                let sh = (slot_h - 2.0) * f;
+                push_rect(over, [sx + 1.0, slot_y + slot_h - 1.0 - sh, slot_w - 2.0, sh], [0.02, 0.04, 0.07, 0.72]);
+                push_rect(over, [sx + 1.0, slot_y + 1.0, (slot_w - 2.0) * f, 2.0], amber);
+            }
+            push_border(
+                over,
+                sr,
+                if hud.rb_force_held && !cooling { 1.3 } else { 0.9 },
+                if hud.rb_force_held && !cooling { tint } else { border_dim },
+            );
+            let btn_w = measure_text(font, btn, 7.6, 0.18);
+            let btn_col = if !cooling {
+                if hud.rb_force_held { tint } else { text_mid }
+            } else {
+                text_dim
+            };
+            draw_text(text, over, font, btn, sx + (slot_w - btn_w) * 0.5, slot_y + 3.8, 7.6, btn_col, 0.18);
+            if cooling {
+                let cd_txt = format!("{:.1}", cd);
+                let cw = measure_text(font, &cd_txt, 10.0, 0.22);
+                draw_text(text, over, font, &cd_txt, sx + (slot_w - cw) * 0.5, slot_y + 17.0, 10.0, amber, 0.22);
+            } else {
+                let nw = measure_text(font, short, 9.4, 0.25);
+                draw_text(text, over, font, short, sx + (slot_w - nw) * 0.5, slot_y + 17.5, 9.4, text_hi, 0.25);
+            }
+        }
+    } else if hud.is_jedi {
+        if has_known_force_bar {
+            let mut vis_col = 0usize;
+            for idx in 0..4 {
+                let Some(power) = hud.force_slots[idx] else {
+                    continue;
+                };
+                let btn = slot_prompts[idx];
+                let tier = if hud.build_context.campaign_synced {
+                    hud.build_context.known_power_tiers[power.index()].clamp(1, power.max_tier())
+                } else {
+                    hud.stats.force_tiers.tier_of(power)
+                };
+                let name = power.hud_short_name(tier);
+                let cost = hud.stats.effective_fp_cost(power);
+                let cd = hud.force_cooldowns[idx];
+                let cooling = cd > 0.05;
+                let affordable = hud.stats.fp >= cost && !cooling;
+                let tint = match power.alignment() {
+                    ForceAlignment::Light => cyan_bright,
+                    ForceAlignment::Universal => amber,
+                    ForceAlignment::Dark => [0.88, 0.42, 0.86, 1.0],
+                };
+                let sx = bar_x + vis_col as f32 * (slot_w + slot_gap);
+                vis_col += 1;
+                let sr = [sx, slot_y, slot_w, slot_h];
+                push_rect(
+                    over,
+                    sr,
+                    if hud.rb_force_held && affordable {
+                        [tint[0] * 0.24, tint[1] * 0.24, tint[2] * 0.28, 0.90]
+                    } else {
+                        obsidian_hi
+                    },
+                );
+                // Smooth translucent cooldown / GCD vertical sweep descending cleanly to ready!
+                let sweep_frac = if cooling {
+                    let max_cd = hud.stats.force_power_cooldown_s(power, tier).max(hud.force_gcd_max_s).max(0.5);
+                    (cd / max_cd).clamp(0.0, 1.0).max(gcd_frac)
+                } else {
+                    gcd_frac
+                };
+                if sweep_frac > 0.01 {
+                    let sh = (slot_h - 2.0) * sweep_frac;
+                    push_rect(over, [sx + 1.0, slot_y + slot_h - 1.0 - sh, slot_w - 2.0, sh], [0.02, 0.04, 0.07, 0.68]);
+                    push_rect(over, [sx + 1.0, slot_y + 1.0, (slot_w - 2.0) * sweep_frac, 2.0], [amber[0], amber[1], amber[2], 0.90]);
+                }
+                push_border(
+                    over,
+                    sr,
+                    if hud.rb_force_held && affordable { 1.4 } else { 0.9 },
+                    if hud.rb_force_held && affordable { tint } else if cooling { [0.36, 0.30, 0.18, 0.55] } else { border_dim },
+                );
+                let btn_w = measure_text(font, btn, 7.6, 0.18);
+                let btn_col = if affordable {
+                    if hud.rb_force_held { tint } else { text_mid }
+                } else {
+                    text_dim
+                };
+                draw_text(text, over, font, btn, sx + (slot_w - btn_w) * 0.5, slot_y + 3.8, 7.6, btn_col, 0.18);
+
+                let label_col = if affordable { text_hi } else { text_dim };
+                if cooling {
+                    let cd_txt = format!("{:.1}", cd);
+                    let cw = measure_text(font, &cd_txt, 10.0, 0.22);
+                    draw_text(text, over, font, &cd_txt, sx + (slot_w - cw) * 0.5, slot_y + 16.0, 10.0, amber, 0.22);
+                } else {
+                    let nw = measure_text(font, name, 9.2, 0.22);
+                    draw_text(text, over, font, name, sx + (slot_w - nw) * 0.5, slot_y + 16.8, 9.2, label_col, 0.22);
+                }
+                for p_idx in 0..3u8 {
+                    let pip_x = sx + 17.0 + p_idx as f32 * 9.0;
+                    let lit = p_idx < tier;
+                    push_rect(
+                        over,
+                        [pip_x, slot_y + slot_h - 6.0, 6.0, 2.5],
+                        if lit { [tint[0], tint[1], tint[2], if affordable { 0.92 } else { 0.42 }] } else { [0.16, 0.20, 0.25, 0.55] },
+                    );
+                }
+            }
+        }
+    } else {
+        let tech_slots = [
+            (TechGadgetKind::ThermalDetonator, "THERM", [1.0, 0.48, 0.20, 1.0]),
+            (TechGadgetKind::ConcussionGrenade, "CONC", amber),
+            (TechGadgetKind::CryoBanGrenade, "CRYO", cyan_bright),
+            (TechGadgetKind::MandalorianEnergyShield, "SHLD", emerald),
+        ];
+        for (idx, (kind, short, tint)) in tech_slots.iter().enumerate() {
+            let btn = slot_prompts[idx];
+            let sx = bar_x + idx as f32 * (slot_w + slot_gap);
+            let sr = [sx, slot_y, slot_w, slot_h];
+            let cd = hud.tech_cooldowns[idx];
+            let cooling = cd > 0.05;
+            push_rect(over, sr, obsidian_hi);
+            if cooling {
+                let f = (cd / kind.cooldown_s().max(0.5)).clamp(0.0, 1.0);
+                let sh = (slot_h - 2.0) * f;
+                push_rect(over, [sx + 1.0, slot_y + slot_h - 1.0 - sh, slot_w - 2.0, sh], [0.02, 0.04, 0.07, 0.72]);
+            }
+            push_border(over, sr, 0.9, if hud.rb_force_held && !cooling { *tint } else { border_dim });
+            let btn_w = measure_text(font, btn, 7.6, 0.18);
+            let btn_col = if !cooling {
+                if hud.rb_force_held { *tint } else { text_mid }
+            } else {
+                text_dim
+            };
+            draw_text(text, over, font, btn, sx + (slot_w - btn_w) * 0.5, slot_y + 3.8, 7.6, btn_col, 0.18);
+            if cooling {
+                let cd_txt = format!("{:.1}", cd);
+                let cw = measure_text(font, &cd_txt, 10.0, 0.22);
+                draw_text(text, over, font, &cd_txt, sx + (slot_w - cw) * 0.5, slot_y + 17.0, 10.0, amber, 0.22);
+            } else {
+                let nw = measure_text(font, short, 9.4, 0.25);
+                draw_text(text, over, font, short, sx + (slot_w - nw) * 0.5, slot_y + 17.5, 9.4, text_hi, 0.25);
+            }
+        }
+    }
+
+    // 4. BOTTOM-RIGHT: Single-Line Minimal Active Style Pill (or Droid Chassis Badge)
+    let style_accent = if hud.pc_is_droid {
+        cyan_bright
+    } else {
+        match hud.active_style {
+            ActiveStyle::Force(_) => violet,
+            ActiveStyle::Blaster(_) => amber,
+            ActiveStyle::Unarmed(_) => emerald,
+            ActiveStyle::NonJediMelee(_) => amber,
+            ActiveStyle::Lightsaber(_) => cyan_bright,
+        }
+    };
+    let pill_label_owned: String;
+    let pill_label = if hud.pc_is_droid {
+        hud.droid_chassis_title.as_str()
+    } else if !hud.active_force_form_label.trim().is_empty() {
+        pill_label_owned = format!("{} | {}", hud.style_header, hud.active_force_form_label.trim().to_ascii_uppercase());
+        pill_label_owned.as_str()
+    } else {
+        hud.style_header.as_str()
+    };
+    let tw = measure_text(font, pill_label, 10.4, 0.30);
+    let sw = (tw + 28.0).clamp(124.0, 340.0);
+    let br_x = UI_W - sw - 26.0;
+    let br_y = UI_H - 46.0;
+    let br_rect = [br_x, br_y, sw, 28.0];
+    push_rect(under, br_rect, obsidian);
+    push_rect(over, [br_x, br_y, 3.0, 28.0], style_accent);
+    push_border(under, br_rect, 0.9, border_dim);
+    let tx = br_x + 3.0 + ((sw - 3.0 - tw) * 0.5).max(8.0);
+    draw_text(text, over, font, pill_label, tx, br_y + 8.5, 10.4, text_hi, 0.30);
+
+    if hud.hit_counter >= 3 {
+        let ht = format!("{} HIT", hud.hit_counter);
+        let hw = measure_text(font, &ht, 11.5, 0.45);
+        draw_text(text, over, font, &ht, br_x + sw - hw - 4.0, br_y - 18.0, 11.5, amber, 0.45);
+    }
+
+    // 5. DIEGETIC INTERACT PROMPT: suppressed during active combat to keep the fight HUD clean
+    // (out of combat, Combat-Only Mode hands 100% of interaction prompts back to vanilla KOTOR II!).
+    if !hud.combat_mode
+        && let Some((verb, target_name)) = &hud.interact_prompt
+        && !hud.player_dead
+    {
+        draw_interact_prompt(verb, target_name, hud.hud_clock_s, font, under, over, text);
+    }
+
+    if hud.player_dead {
+        draw_player_defeat_overlay(hud, font, over, text);
+    }
 }
 
 // ============================================================================
@@ -1801,6 +5058,7 @@ fn build_combat_hud(
 
 fn build_radial_wheel(
     wheel: &RadialWheelState,
+    unlocked_forms: &[bool; 7],
     font: Option<&FontAtlasData>,
     over: &mut Vec<UiVertex>,
     text: &mut Vec<UiVertex>,
@@ -1810,58 +5068,67 @@ fn build_radial_wheel(
     let inner_r = 80.0;
     let outer_r = 204.0;
 
-    let cyan = [0.45, 0.82, 0.95, 1.0];
-    let cyan_bright = [0.58, 0.96, 1.0, 1.0];
-    let amber = [0.96, 0.76, 0.34, 1.0];
-    let text_hi = [0.95, 0.98, 1.0, 1.0];
-    let text_mid = [0.68, 0.80, 0.88, 1.0];
+    let cyan = [0.20, 0.86, 0.74, 1.0];
+    let cyan_bright = [0.36, 0.99, 0.86, 1.0];
+    let amber = [0.96, 0.78, 0.34, 1.0];
+    let text_hi = [0.88, 0.99, 0.96, 1.0];
+    let text_mid = [0.52, 0.84, 0.78, 1.0];
+    let text_locked = [0.28, 0.42, 0.42, 0.85];
 
-    // Deep Bullet-Time Focus Backdrop: crisp 0.60 uniform obsidian dim + smooth edge vignette strips
-    // + centered cyan focus halo so the 8-slice wheel pops dramatically over any scene!
-    push_rect(over, [0.0, 0.0, UI_W, UI_H], [0.012, 0.022, 0.042, 0.60]);
-    let vig_edge = [0.006, 0.010, 0.020, 0.48];
-    let vig_zero = [0.006, 0.010, 0.020, 0.0];
+    // Deep KOTOR II teal Focus Backdrop
+    push_rect(over, [0.0, 0.0, UI_W, UI_H], [0.008, 0.028, 0.032, 0.62]);
+    let vig_edge = [0.004, 0.016, 0.018, 0.50];
+    let vig_zero = [0.004, 0.016, 0.018, 0.0];
     push_grad_rect(over, [0.0, 0.0, UI_W, 180.0], vig_edge, vig_zero);
     push_grad_rect(over, [0.0, UI_H - 180.0, UI_W, 180.0], vig_zero, vig_edge);
     push_horiz_grad_rect(over, [0.0, 0.0, 240.0, UI_H], vig_edge, vig_zero);
     push_horiz_grad_rect(over, [UI_W - 240.0, 0.0, 240.0, UI_H], vig_zero, vig_edge);
 
-    // Centered subtle cyan focus halo behind the wheel so 0.22X FOCUS time-dilation reads unmistakably
-    push_disc(over, (cx, cy), outer_r + 56.0, [0.16, 0.44, 0.60, 0.10], 56);
-    push_disc(over, (cx, cy), outer_r + 24.0, [0.22, 0.62, 0.80, 0.15], 56);
-    push_ring(over, (cx, cy), outer_r + 14.0, 1.4, [0.45, 0.86, 0.98, 0.28], 64);
+    push_disc(over, (cx, cy), outer_r + 56.0, [0.08, 0.44, 0.40, 0.10], 56);
+    push_disc(over, (cx, cy), outer_r + 24.0, [0.12, 0.60, 0.54, 0.14], 56);
+    push_ring(over, (cx, cy), outer_r + 14.0, 1.4, [0.24, 0.88, 0.76, 0.30], 64);
 
     // Outer & inner glow rings
-    push_ring(over, (cx, cy), outer_r + 5.0, 2.0, [0.45, 0.82, 0.95, 0.45], 64);
-    push_ring(over, (cx, cy), inner_r - 3.0, 1.6, [0.45, 0.82, 0.95, 0.55], 48);
+    push_ring(over, (cx, cy), outer_r + 5.0, 2.0, [0.22, 0.86, 0.74, 0.48], 64);
+    push_ring(over, (cx, cy), inner_r - 3.0, 1.6, [0.22, 0.86, 0.74, 0.58], 48);
 
-    // 8 Polar Sectors
+    // 8 Polar Sectors (Forms I–VII show `[LOCKED]` until learned via KOTOR II leveling or unlocked in `4. BUILD`!)
     let slice_span = std::f32::consts::FRAC_PI_4;
-    let gap = 0.032; // clean visual separator gap between slices
+    let gap = 0.032;
+    let is_style_unlocked = |style: WheelStyle| -> bool {
+        match style {
+            WheelStyle::Unarmed => true,
+            WheelStyle::Form(f) => {
+                let fi = LightsaberForm::ALL.iter().position(|&x| x == f).unwrap_or(0);
+                unlocked_forms[fi]
+            }
+        }
+    };
     for (idx, &style) in WheelStyle::ALL.iter().enumerate() {
         let mid_ang = -std::f32::consts::FRAC_PI_2 + idx as f32 * slice_span;
         let a0 = mid_ang - slice_span * 0.5 + gap;
         let a1 = mid_ang + slice_span * 0.5 - gap;
         let hovered = wheel.hovered == idx;
         let active = wheel.active == idx;
+        let unlocked = is_style_unlocked(style);
 
-        let fill = if hovered {
-            [0.14, 0.36, 0.48, 0.95]
+        let fill = if !unlocked {
+            if hovered { [0.06, 0.10, 0.11, 0.88] } else { [0.020, 0.042, 0.046, 0.82] }
+        } else if hovered {
+            [0.08, 0.36, 0.34, 0.95]
         } else if active {
-            [0.09, 0.18, 0.26, 0.92]
+            [0.04, 0.22, 0.22, 0.92]
         } else {
-            [0.045, 0.072, 0.110, 0.88]
+            [0.022, 0.078, 0.082, 0.88]
         };
-        let r_out = if hovered { outer_r + 6.0 } else { outer_r };
+        let r_out = if hovered && unlocked { outer_r + 6.0 } else { outer_r };
         push_arc_sector(over, (cx, cy), inner_r, r_out, a0, a1, fill, 12);
 
-        // Bright outer arc accent for hovered or active slice
-        if hovered || active {
+        if (hovered || active) && unlocked {
             let rim_col = if hovered { cyan_bright } else { amber };
             push_arc_sector(over, (cx, cy), r_out - 4.5, r_out, a0, a1, rim_col, 12);
         }
 
-        // Enlarged slice numeral (18.0) + style short name (13.0) positioned cleanly along mid_ang
         let label_r = (inner_r + outer_r) * 0.51;
         let lx = cx + mid_ang.cos() * label_r;
         let ly = cy + mid_ang.sin() * label_r;
@@ -1876,12 +5143,12 @@ fn build_radial_wheel(
             lx - nw * 0.5,
             ly - 18.5,
             18.0,
-            if hovered { cyan_bright } else if active { amber } else { cyan },
+            if !unlocked { text_locked } else if hovered { cyan_bright } else if active { amber } else { cyan },
             0.6,
         );
 
-        let name = style.short_name();
-        let sw = measure_text(font, name, 13.0, 0.35);
+        let name = if unlocked { style.short_name() } else { "LOCKED" };
+        let sw = measure_text(font, name, 12.2, 0.32);
         draw_text(
             text,
             over,
@@ -1889,9 +5156,9 @@ fn build_radial_wheel(
             name,
             lx - sw * 0.5,
             ly + 4.0,
-            13.0,
-            if hovered { text_hi } else { text_mid },
-            0.35,
+            12.2,
+            if !unlocked { text_locked } else if hovered { text_hi } else { text_mid },
+            0.32,
         );
 
         if active {
@@ -1900,11 +5167,10 @@ fn build_radial_wheel(
         }
     }
 
-    // Center obsidian hub with active focus details
-    push_disc(over, (cx, cy), inner_r - 5.0, [0.032, 0.048, 0.074, 0.96], 48);
+    // Center KOTOR II teal terminal hub with active focus details
+    push_disc(over, (cx, cy), inner_r - 5.0, [0.016, 0.058, 0.062, 0.96], 48);
     push_ring(over, (cx, cy), inner_r - 5.0, 2.0, cyan, 48);
 
-    // Aim pointer needle on hub rim
     if let Some((ax, ay)) = wheel.aim_dir {
         let p0 = (cx + ax * (inner_r - 10.0), cy + ay * (inner_r - 10.0));
         let p1 = (cx + ax * (inner_r + 7.0), cy + ay * (inner_r + 7.0));
@@ -1912,13 +5178,14 @@ fn build_radial_wheel(
     }
 
     let sel = wheel.selected_style();
-    let badge = "0.22X FOCUS";
+    let sel_unlocked = is_style_unlocked(sel);
+    let badge = if sel_unlocked { "0.22X FOCUS" } else { "FORM LOCKED" };
     let bw = measure_text(font, badge, 10.5, 0.55);
-    draw_text(text, over, font, badge, cx - bw * 0.5, cy - 38.0, 10.5, cyan_bright, 0.55);
+    draw_text(text, over, font, badge, cx - bw * 0.5, cy - 38.0, 10.5, if sel_unlocked { cyan_bright } else { amber }, 0.55);
 
     let main_lbl = sel.short_name();
     let mw = measure_text(font, main_lbl, 16.5, 0.7);
-    draw_text(text, over, font, main_lbl, cx - mw * 0.5, cy - 17.0, 16.5, text_hi, 0.7);
+    draw_text(text, over, font, main_lbl, cx - mw * 0.5, cy - 17.0, 16.5, if sel_unlocked { text_hi } else { text_locked }, 0.7);
 
     let sub_lbl = if matches!(sel, WheelStyle::Unarmed) { "MARTIAL ARTS" } else { "LIGHTSABER FORM" };
     let sw = measure_text(font, sub_lbl, 10.0, 0.35);
@@ -1945,8 +5212,48 @@ fn build_radial_wheel(
 // 7. 4-Tab Overlay Sub-Builders (Controller / Keyboard / Movelist / Stats)
 // ============================================================================
 
+/// Helper formatting the 5 live `RB + X/Y/A/B/LT` (`F2..F6`) Force Power OR Non-Jedi Tech slot names.
+fn live_rb_slot_labels(
+    state: &ControlsMenuState,
+    stats: &CharacterCombatStats,
+    build_ctx: &MenuBuildContext,
+    is_jedi: bool,
+) -> [String; 5] {
+    if is_jedi {
+        let mut out: [String; 5] = Default::default();
+        if build_ctx.campaign_synced {
+            for (i, slot_opt) in build_ctx.force_slots.iter().enumerate() {
+                out[i] = match slot_opt {
+                    Some(p) => {
+                        let t = build_ctx.known_power_tiers[p.index()].clamp(1, p.max_tier());
+                        p.hud_short_name(t).to_string()
+                    }
+                    None => "---".to_string(),
+                };
+            }
+        } else {
+            for (i, &p) in state.controls.force_loadout.iter().enumerate() {
+                let t = stats.force_tiers.tier_of(p);
+                out[i] = p.hud_short_name(t).to_string();
+            }
+        }
+        out
+    } else {
+        [
+            "THERMAL".to_string(),
+            "CONCUSS".to_string(),
+            "CRYOBAN".to_string(),
+            "SHIELD".to_string(),
+            "STIM".to_string(),
+        ]
+    }
+}
+
 fn build_controller_callouts(
     state: &ControlsMenuState,
+    stats: &CharacterCombatStats,
+    build_ctx: &MenuBuildContext,
+    is_jedi: bool,
     font: Option<&FontAtlasData>,
     solid_over: &mut Vec<UiVertex>,
     text_quads: &mut Vec<UiVertex>,
@@ -1957,6 +5264,7 @@ fn build_controller_callouts(
     let amber_soft = [0.94, 0.74, 0.36, 0.16];
     let text_hi = [0.93, 0.96, 0.99, 1.0];
     let text_dim = [0.44, 0.54, 0.62, 1.0];
+    let slots = live_rb_slot_labels(state, stats, build_ctx, is_jedi);
 
     for (idx, spec) in CALLOUTS.iter().enumerate() {
         let live = state.live_pad.as_ref().is_some_and(|f| spec.live_probe.is_active(f));
@@ -2017,12 +5325,45 @@ fn build_controller_callouts(
             CardSide::Bottom => push_rect(solid_over, [card[0], card[1], card[2], 3.0], accent),
         }
 
+        // Dynamic live primary/sub-labels reflecting the active Force OR Non-Jedi Tech bar!
+        let dyn_primary: String;
+        let dyn_sub: String;
+        let (primary_resolved, sub_resolved): (&str, &str) = match spec.action {
+            Some(PadAction::FormNext) => {
+                dyn_primary = if is_jedi { "HOLD RB: FORCE CAST".to_string() } else { "HOLD RB: TECH GADGETS".to_string() };
+                dyn_sub = format!("+X {} | +Y {} | +A {} | +B {}", slots[0], slots[1], slots[2], slots[3]);
+                (&dyn_primary, &dyn_sub)
+            }
+            Some(PadAction::GuardFocus) => {
+                dyn_sub = format!("TAP: PARRY | HOLD: GUARD | RB+LT: {}", slots[4]);
+                (spec.fixed_label, &dyn_sub)
+            }
+            Some(PadAction::LightAttack) => {
+                dyn_sub = format!("40MS TREE | RB+X {}", slots[0]);
+                (spec.fixed_label, &dyn_sub)
+            }
+            Some(PadAction::HeavyAttack) => {
+                dyn_sub = format!("X-Y / X-X-Y / FINISHER | RB+Y {}", slots[1]);
+                (spec.fixed_label, &dyn_sub)
+            }
+            Some(PadAction::Interact) => {
+                dyn_primary = format!("INTERACT / RB+A {}", slots[2]);
+                dyn_sub = format!("DOOR / MENU | RB+A {}", slots[2]);
+                (&dyn_primary, &dyn_sub)
+            }
+            Some(PadAction::Evade) => {
+                dyn_sub = format!("DEX-SCALED L/R/BACK | RB+B {}", slots[3]);
+                (spec.fixed_label, &dyn_sub)
+            }
+            _ => (spec.fixed_label, spec.sub_label),
+        };
+
         let (badge_txt, primary_txt) = if let Some(action) = spec.action {
             let b = state.controls.pad_bind(action).badge();
-            let p = if awaiting { "PRESS ANY BUTTON..." } else { spec.fixed_label };
+            let p = if awaiting { "PRESS ANY BUTTON..." } else { primary_resolved };
             (b, p)
         } else {
-            (spec.badge, spec.fixed_label)
+            (spec.badge, primary_resolved)
         };
 
         let badge_w = (measure_text(font, badge_txt, 11.5, 0.5) + 14.0).max(38.0);
@@ -2048,7 +5389,7 @@ fn build_controller_callouts(
             0.4,
         );
 
-        let has_sub = !spec.sub_label.is_empty() && !awaiting;
+        let has_sub = !sub_resolved.is_empty() && !awaiting;
         let main_y = if has_sub { card[1] + 9.0 } else { card[1] + (card[3] - 12.5) * 0.5 };
         let main_color = if awaiting { amber } else { text_hi };
         let max_text_x = if spec.attach == CardSide::Left {
@@ -2060,25 +5401,28 @@ fn build_controller_callouts(
         draw_text(text_quads, solid_over, font, primary_txt, max_text_x, main_y, 12.0, main_color, 0.4);
         if has_sub {
             let sub_x = if spec.attach == CardSide::Left {
-                let sw = measure_text(font, spec.sub_label, 9.5, 0.3);
+                let sw = measure_text(font, sub_resolved, 9.2, 0.26);
                 (badge_x - 10.0 - sw).max(card[0] + 8.0)
             } else {
                 text_x
             };
-            draw_text(text_quads, solid_over, font, spec.sub_label, sub_x, main_y + 18.0, 9.5, text_dim, 0.3);
+            draw_text(text_quads, solid_over, font, sub_resolved, sub_x, main_y + 18.0, 9.2, text_dim, 0.26);
         }
     }
 }
 
 fn build_keyboard_tab(
     state: &ControlsMenuState,
+    stats: &CharacterCombatStats,
+    build_ctx: &MenuBuildContext,
+    is_jedi: bool,
     font: Option<&FontAtlasData>,
     solid_over: &mut Vec<UiVertex>,
     text_quads: &mut Vec<UiVertex>,
 ) {
-    let border_dim = [0.42, 0.66, 0.78, 0.28];
-    let cyan = [0.45, 0.80, 0.93, 1.0];
-    let cyan_bright = [0.55, 0.93, 1.0, 1.0];
+    let border_dim = [0.16, 0.68, 0.62, 0.42];
+    let cyan = [0.18, 0.84, 0.72, 1.0];
+    let cyan_bright = [0.34, 0.98, 0.84, 1.0];
     let amber = [0.94, 0.74, 0.36, 1.0];
     let amber_soft = [0.94, 0.74, 0.36, 0.16];
     let text_hi = [0.93, 0.96, 0.99, 1.0];
@@ -2113,45 +5457,56 @@ fn build_keyboard_tab(
         draw_text(text_quads, solid_over, font, key_txt, cap_rect[0] + (cap_rect[2] - kw) * 0.5, cap_rect[1] + 7.0, 11.5, if awaiting { amber } else { cyan_bright }, 0.5);
     }
 
+    let slots = live_rb_slot_labels(state, stats, build_ctx, is_jedi);
     let info_rect = [656.0, 546.0, 556.0, 68.0];
     push_rect(solid_over, info_rect, [0.055, 0.082, 0.118, 0.88]);
     push_border(solid_over, info_rect, 1.0, border_dim);
-    draw_text(text_quads, solid_over, font, "FORCE POWERS & V2 QUICK HOTKEYS", info_rect[0] + 14.0, info_rect[1] + 8.0, 11.0, cyan, 0.5);
-    draw_text(text_quads, solid_over, font, "F2 PUSH  |  F3 LIGHTNING  |  F4 SPEED  |  F5 VALOR  |  F6 HEAL", info_rect[0] + 14.0, info_rect[1] + 27.0, 10.5, text_hi, 0.3);
+    let hdr = if is_jedi {
+        "LIVE EQUIPPED FORCE POWERS (F2 - F6 / RB + BTN)"
+    } else {
+        "NON-JEDI TECH & GRENADE HOTKEYS (F2 - F6 / RB + BTN)"
+    };
+    draw_text(text_quads, solid_over, font, hdr, info_rect[0] + 14.0, info_rect[1] + 8.0, 10.6, if is_jedi { cyan } else { amber }, 0.45);
+    let f_line = format!("F2 {}  |  F3 {}  |  F4 {}  |  F5 {}  |  F6 {}", slots[0], slots[1], slots[2], slots[3], slots[4]);
+    draw_text(text_quads, solid_over, font, &f_line, info_rect[0] + 14.0, info_rect[1] + 27.0, 10.0, text_hi, 0.25);
     draw_text(text_quads, solid_over, font, "HOLD V: STYLE WHEEL  |  T / MMB: LOCK TARGET  |  G: DUEL MODE  |  H: HUD", info_rect[0] + 14.0, info_rect[1] + 46.0, 10.0, text_mid, 0.3);
 }
 
 fn build_movelist_tab(
+    _state: &ControlsMenuState,
+    stats: &CharacterCombatStats,
+    build_ctx: &MenuBuildContext,
+    is_jedi: bool,
     font: Option<&FontAtlasData>,
     solid_over: &mut Vec<UiVertex>,
     text_quads: &mut Vec<UiVertex>,
 ) {
-    let border_dim = [0.42, 0.66, 0.78, 0.28];
-    let cyan = [0.45, 0.80, 0.93, 1.0];
-    let cyan_bright = [0.55, 0.93, 1.0, 1.0];
+    let border_dim = [0.16, 0.68, 0.62, 0.42];
+    let cyan = [0.18, 0.84, 0.72, 1.0];
+    let cyan_bright = [0.34, 0.98, 0.84, 1.0];
     let amber = [0.94, 0.74, 0.36, 1.0];
     let violet = [0.70, 0.52, 1.0, 1.0];
     let text_hi = [0.93, 0.96, 0.99, 1.0];
     let text_mid = [0.64, 0.76, 0.84, 1.0];
 
-    // Left Panel: Lightsaber Branching Combos
+    // Left Panel: Lightsaber & Gun-Fu Branching Combos
     let left_panel = [62.0, 116.0, 566.0, 496.0];
     push_rect(solid_over, left_panel, [0.052, 0.078, 0.114, 0.86]);
     push_border(solid_over, left_panel, 1.0, border_dim);
-    draw_text(text_quads, solid_over, font, "LIGHTSABER BRANCHING COMBOS (FORMS I - VII)", 78.0, 128.0, 12.5, cyan_bright, 0.6);
+    draw_text(text_quads, solid_over, font, "LIGHTSABER & GUN-FU COMBOS (CLASS-GATED STYLES)", 78.0, 128.0, 12.0, cyan_bright, 0.55);
     push_rect(solid_over, [78.0, 148.0, 534.0, 1.0], border_dim);
 
     let saber_moves = [
-        ("X", "DIAGONAL CUT", "Fast opener (40ms chain)"),
-        ("X - X", "REVERSE SWEEP", "Mid horizontal sweep"),
-        ("X - X - X", "OBI-ANI TWIRL", "Flowing defensive spin"),
-        ("X - X - X - X", "RISING FLOURISH", "4-hit light finisher"),
-        ("X - Y", "ATARU UPPERCUT", "Quick heavy launcher"),
-        ("X - X - Y", "MAUL WHIRLWIND", "360 double-hit cleave"),
-        ("X - X - X - Y", "DJEM SO CLEAVE", "High-impact overhead slam"),
-        ("X - Y - X - X - Y", "HEART PIERCER (MAKASHI)", "5-hit finisher: 1.85x dmg, +55% CRIT!"),
-        ("Y  /  Y - Y", "FORM HEAVY -> FOLLOW-UP", "Guard-Breaker heavy chain (1.15x)"),
-        ("B + FWD / EVADE->X", "FORCE JUMP VAULT / COUNTER", "Vault over locked foe (+35% FLANK CRIT)"),
+        ("X", "DIAGONAL CUT / SNAP SHOT", "Fast opener (Flurry Shred / Rapid Shot)"),
+        ("X - X", "REVERSE SWEEP / DOUBLE TAP", "Mid sweep / dual-pistol alternation"),
+        ("X - X - X", "OBI-ANI TWIRL / SUPPRESS", "Flowing spin / blaster suppressive pin"),
+        ("X - X - X - X", "RISING FLOURISH", "4-hit light finisher (Crit Momentum +6 FP)"),
+        ("X - Y", "ATARU UPPERCUT / BLAST", "Quick heavy launcher / Power Blast"),
+        ("X - X - Y", "MAUL WHIRLWIND / KATA", "360 cleave / <2.2m Gun-Kata vault-back"),
+        ("X - X - X - Y", "DJEM SO CLEAVE / SNIPER", "Overhead slam / Hold Y Sniper Shot (4X)"),
+        ("X - Y - X - X - Y", "HEART PIERCER (MAKASHI)", "5-hit finisher: high crit + posture crush"),
+        ("Y  /  Y - Y", "HEAVY / POWER ATTACK", "1.65X poise break + late-windup hyper-armor"),
+        ("B + FWD / ROLL", "FORCE VAULT / QUICK-DRAW", "Vault flank crit OR Roll +20% Quick-Draw"),
     ];
     for (i, &(seq, name, desc)) in saber_moves.iter().enumerate() {
         let y = 160.0 + i as f32 * 44.0;
@@ -2163,24 +5518,24 @@ fn build_movelist_tab(
         push_border(solid_over, badge, 1.0, cyan);
         let sw = measure_text(font, seq, 10.5, 0.4);
         draw_text(text_quads, solid_over, font, seq, badge[0] + (badge[2] - sw) * 0.5, badge[1] + 6.0, 10.5, cyan_bright, 0.4);
-        draw_text(text_quads, solid_over, font, name, row[0] + 168.0, y + 6.0, 11.5, text_hi, 0.4);
-        draw_text(text_quads, solid_over, font, desc, row[0] + 168.0, y + 22.0, 9.5, text_mid, 0.3);
+        draw_text(text_quads, solid_over, font, name, row[0] + 168.0, y + 6.0, 11.2, text_hi, 0.38);
+        draw_text(text_quads, solid_over, font, desc, row[0] + 168.0, y + 22.0, 9.2, text_mid, 0.28);
     }
 
-    // Right Top Panel: Unarmed Martial Arts Combos
+    // Right Top Panel: 4 Unarmed Martial Arts Disciplines (Decoupled from Saber Forms!)
     let rt_panel = [648.0, 116.0, 570.0, 280.0];
     push_rect(solid_over, rt_panel, [0.052, 0.078, 0.114, 0.86]);
     push_border(solid_over, rt_panel, 1.0, border_dim);
-    draw_text(text_quads, solid_over, font, "UNARMED MARTIAL ARTS COMBOS", 664.0, 128.0, 12.5, amber, 0.6);
+    draw_text(text_quads, solid_over, font, "UNARMED MARTIAL ARTS (4 DISCIPLINES: [ / ] OR LB/RB)", 664.0, 128.0, 11.8, amber, 0.5);
     push_rect(solid_over, [664.0, 148.0, 538.0, 1.0], border_dim);
 
     let unarmed_moves = [
-        ("X - X - X - X", "JAB -> CROSS -> ELBOW -> ROUNDHOUSE"),
-        ("X - Y", "SPINNING BACKFIST / SWEEP BRANCH"),
-        ("X - X - Y", "SILAT DRAGON SWEEP (LOW)"),
-        ("X - X - X - Y", "HIGH ROUNDHOUSE FINISHER"),
-        ("X - Y - X - X - Y", "360 SPINNING HEEL KICK"),
-        ("Y  /  Y - Y", "SWITCH-KNEE -> 360 SPINNING HEEL"),
+        ("ECHANI BOXING", "JAB -> CROSS -> HOOK -> UPPERCUT / ROUNDHOUSE"),
+        ("WING CHUN", "PALM -> JAB -> ELBOW -> BACKFIST + TEEP STOP"),
+        ("TEMPEST CAPOEIRA", "LOW SWEEP -> SIDEKICK -> ROUNDHOUSE -> 360 HEEL"),
+        ("TERAS KASI", "EIGHT LIMBS: ELBOW -> SWITCH-KNEE -> CRUSH"),
+        ("X - X - Y", "SILAT DRAGON SWEEP (LEG TRIP STAGGER)"),
+        ("Y  /  Y - Y", "SWITCH-KNEE -> 360 SPINNING HEEL FINISHER"),
         ("EVADE -> X / Y", "DODGE COUNTER CROSS / SWEEP"),
     ];
     for (i, &(seq, name)) in unarmed_moves.iter().enumerate() {
@@ -2190,67 +5545,122 @@ fn build_movelist_tab(
         let badge = [row[0] + 6.0, y + 4.0, 138.0, 20.0];
         push_rect(solid_over, badge, [0.16, 0.13, 0.06, 0.96]);
         push_border(solid_over, badge, 1.0, amber);
-        let sw = measure_text(font, seq, 10.0, 0.3);
-        draw_text(text_quads, solid_over, font, seq, badge[0] + (badge[2] - sw) * 0.5, badge[1] + 4.5, 10.0, amber, 0.3);
-        draw_text(text_quads, solid_over, font, name, row[0] + 154.0, y + 8.0, 10.5, text_hi, 0.4);
+        let sw = measure_text(font, seq, 9.6, 0.25);
+        draw_text(text_quads, solid_over, font, seq, badge[0] + (badge[2] - sw) * 0.5, badge[1] + 4.5, 9.6, amber, 0.25);
+        draw_text(text_quads, solid_over, font, name, row[0] + 154.0, y + 8.0, 10.0, text_hi, 0.35);
     }
 
-    // Right Bottom Panel: 5 Castable Force Powers
+    // Right Bottom Panel: Live Dynamic 5-Slot Force Powers OR Non-Jedi Tech & Grenade Bar!
     let rb_panel = [648.0, 408.0, 570.0, 204.0];
     push_rect(solid_over, rb_panel, [0.052, 0.078, 0.114, 0.86]);
-    push_border(solid_over, rb_panel, 1.0, cyan);
-    draw_text(text_quads, solid_over, font, "5 CASTABLE FORCE POWERS (HOLD RB + BTN  /  F2 - F6)", 664.0, 420.0, 12.0, violet, 0.5);
+    push_border(solid_over, rb_panel, 1.0, if is_jedi { cyan } else { amber });
+    let rb_title = if is_jedi {
+        "LIVE 5-SLOT FORCE LOADOUT (HOLD RB + BTN  /  F2 - F6)"
+    } else {
+        "LIVE 5-SLOT NON-JEDI TECH & GRENADES (RB + BTN  /  F2 - F6)"
+    };
+    draw_text(text_quads, solid_over, font, rb_title, 664.0, 420.0, 11.5, if is_jedi { violet } else { amber }, 0.45);
     push_rect(solid_over, [664.0, 439.0, 538.0, 1.0], border_dim);
 
-    let powers = [
-        ("RB+X / F2", "PUSH -> WHIRLWIND -> WAVE", "T3 Force Wave: 360 AoE blast + Guard Break"),
-        ("RB+Y / F3", "SHOCK -> LIGHTN -> STORM", "T3 Force Storm: 360 AoE Sith Tempest (0.38s)"),
-        ("RB+A / F4", "BURST -> KNIGHT -> MASTER SPD", "Up to 1.50x move, 1.30x atk, +0.75m dodge"),
-        ("RB+B / F5", "VALOR -> KNIGHT -> MASTER VAL", "Up to +5 ALL attributes (+50% dur w/ Mastery)"),
-        ("RB+LT / F6", "CURE -> HEAL -> MASTER HEAL", "Scales with WIS; upgrade in Tab 4!"),
-    ];
-    for (i, &(btn, title, desc)) in powers.iter().enumerate() {
-        let y = 448.0 + i as f32 * 31.0;
-        draw_text(text_quads, solid_over, font, btn, 666.0, y + 5.0, 10.0, cyan_bright, 0.3);
-        draw_text(text_quads, solid_over, font, title, 748.0, y + 5.0, 10.0, text_hi, 0.25);
-        draw_text(text_quads, solid_over, font, desc, 948.0, y + 5.0, 9.2, text_mid, 0.2);
+    let btn_tags = ["RB+X / F2", "RB+Y / F3", "RB+A / F4", "RB+B / F5", "RB+LT / F6"];
+    if is_jedi {
+        for (i, slot_opt) in build_ctx.force_slots.iter().enumerate() {
+            let y = 448.0 + i as f32 * 31.0;
+            draw_text(text_quads, solid_over, font, btn_tags[i], 666.0, y + 5.0, 9.8, cyan_bright, 0.28);
+            if let Some(pwr) = *slot_opt {
+                let tier = if build_ctx.campaign_synced {
+                    build_ctx.known_power_tiers[pwr.index()].clamp(1, pwr.max_tier())
+                } else {
+                    stats.force_tiers.tier_of(pwr)
+                };
+                let cost = stats.effective_fp_cost(pwr);
+                let title = format!("{} (T{} | {:.0} FP)", pwr.tier_name(tier), tier, cost);
+                draw_text(text_quads, solid_over, font, &title, 748.0, y + 5.0, 9.8, text_hi, 0.25);
+                let desc: String = pwr.progression_summary().chars().take(36).collect();
+                draw_text(text_quads, solid_over, font, &desc, 962.0, y + 5.0, 8.8, text_mid, 0.18);
+            } else {
+                draw_text(text_quads, solid_over, font, "[EMPTY SLOT — LEARN AT LEVEL-UP]", 748.0, y + 5.0, 9.4, text_mid, 0.22);
+            }
+        }
+    } else {
+        let tech_rows = [
+            ("THERMAL DETONATOR", "5M AoE blast + knockback + guard break (8s)"),
+            ("CONCUSSION GRENADE", "4.5M sonic stun 3.2s -> SNEAK ATTACK (6s)"),
+            ("CRYOBAN GRENADE", "4.2M freeze -50% spd +15% crit vuln (7s)"),
+            ("MANDALORIAN SHIELD", "Absorbs 120+4*LVL energy/blaster dmg (12s)"),
+            ("HYPER-ADRENAL STIM", "+4 STR/DEX/CON, +18% tempo, +30% HP (14s)"),
+        ];
+        for (i, &(title, desc)) in tech_rows.iter().enumerate() {
+            let y = 448.0 + i as f32 * 31.0;
+            draw_text(text_quads, solid_over, font, btn_tags[i], 666.0, y + 5.0, 9.8, amber, 0.28);
+            draw_text(text_quads, solid_over, font, title, 748.0, y + 5.0, 9.8, text_hi, 0.25);
+            draw_text(text_quads, solid_over, font, desc, 938.0, y + 5.0, 8.8, text_mid, 0.18);
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_stats_tab(
     state: &ControlsMenuState,
     stats: &CharacterCombatStats,
-    active_form: LightsaberForm,
+    build_ctx: &MenuBuildContext,
+    _active_form: LightsaberForm,
     font: Option<&FontAtlasData>,
     solid_over: &mut Vec<UiVertex>,
     text_quads: &mut Vec<UiVertex>,
 ) {
-    let border_dim = [0.42, 0.66, 0.78, 0.28];
-    let cyan = [0.45, 0.80, 0.93, 1.0];
-    let cyan_bright = [0.55, 0.93, 1.0, 1.0];
+    let border_dim = [0.16, 0.68, 0.62, 0.42];
+    let cyan = [0.18, 0.84, 0.72, 1.0];
+    let cyan_bright = [0.34, 0.98, 0.84, 1.0];
     let amber = [0.94, 0.74, 0.36, 1.0];
     let emerald = [0.22, 0.82, 0.62, 1.0];
     let violet = [0.72, 0.54, 1.0, 1.0];
+    let crimson = [0.92, 0.32, 0.34, 1.0];
     let text_hi = [0.93, 0.96, 0.99, 1.0];
     let text_mid = [0.64, 0.76, 0.84, 1.0];
     let text_dim = [0.44, 0.54, 0.62, 1.0];
 
-    // === LEFT COLUMN TOP: 6 Live Attributes (`STR..CHA`) with `[-]` / `[+]` ===
+    let profile = &build_ctx.profile;
+    let elig = profile.eligibility();
+    let unlocked = elig.unlocked_forms();
+    let passives = profile.passives();
+    let style_desc = build_ctx.active_style.descriptor();
+
+    // === LEFT COLUMN TOP: Active Class + Prestige Class Header + 6 Live Attributes (`STR..CHA`) ===
+    let class_str = match profile.prestige_class {
+        Some(pc) => format!("{} {} / {} {}", profile.base_class.short_name(), profile.base_level, pc.short_name(), profile.prestige_level),
+        None => format!("{} LV {}", profile.base_class.name().to_ascii_uppercase(), profile.base_level),
+    };
+    let cd_pct = ((1.0 - stats.force_power_cooldown_scale()) * 100.0).round() as i32;
+    let precog_ac = stats.battle_precognition_ac_bonus();
     let hdr = format!(
-        "JEDI EXILE ATTRIBUTES  (DEX DODGE: {:.2}M  |  DC {})",
-        stats.dodge_distance_m(),
-        stats.force_dc()
+        "{} | GCD {:.2}S (CD {:+}%) | DC {}{}",
+        class_str,
+        stats.force_gcd_seconds(),
+        -cd_pct,
+        stats.force_dc(),
+        if precog_ac > 0 { format!(" | +{}AC", precog_ac) } else { String::new() }
     );
-    draw_text(text_quads, solid_over, font, &hdr, 66.0, 116.0, 11.5, cyan_bright, 0.45);
+    draw_text(text_quads, solid_over, font, &hdr, 66.0, 112.0, 10.4, cyan_bright, 0.34);
 
     let valor_bonus = stats.valor_bonus();
+    let cha_desc = if stats.feat_charisma_force_cadence {
+        "Force reserve, DC & Force CD/GCD (RESONANCE)"
+    } else {
+        "Force reserve & DC (+Force CD w/ Resonance feat)"
+    };
+    let wis_desc = if stats.feat_battle_precognition {
+        "Force DC, Force CD/GCD & Battle Precog (+AC)"
+    } else {
+        "Force DC, Force CD & Global Force Cooldown"
+    };
     let attrs = [
-        ("STRENGTH", "Melee saber & unarmed strike power", stats.str_base, stats.effective_str()),
-        ("DEXTERITY", "Evade dash distance (m), finesse & crit", stats.dex_base, stats.effective_dex()),
-        ("CONSTITUTION", "Maximum Vitality HP & toughness", stats.con_base, stats.effective_con()),
-        ("INTELLIGENCE", "Combat technique & tactical awareness", stats.int_base, stats.effective_int()),
-        ("WISDOM", "Force Push/Storm/Heal potency & DC", stats.wis_base, stats.effective_wis()),
-        ("CHARISMA", "Force reserve, DC & Valor aura", stats.cha_base, stats.effective_cha()),
+        ("STRENGTH", "Melee saber/unarmed dmg & poise crush", stats.str_base, stats.effective_str()),
+        ("DEXTERITY", "Smooth dodge (m), finesse, blaster & crit", stats.dex_base, stats.effective_dex()),
+        ("CONSTITUTION", "Max HP (+CON mod/lvl) & Guard Posture", stats.con_base, stats.effective_con()),
+        ("INTELLIGENCE", "Parry window +ms, weakpoint crit & tech", stats.int_base, stats.effective_int()),
+        ("WISDOM", wis_desc, stats.wis_base, stats.effective_wis()),
+        ("CHARISMA", cha_desc, stats.cha_base, stats.effective_cha()),
     ];
 
     for (idx, &(name, desc, base, eff)) in attrs.iter().enumerate() {
@@ -2270,8 +5680,8 @@ fn build_stats_tab(
             push_rect(solid_over, [rect[0], rect[1], 3.5, rect[3]], cyan_bright);
         }
 
-        draw_text(text_quads, solid_over, font, name, rect[0] + 12.0, rect[1] + 6.0, 11.5, text_hi, 0.45);
-        draw_text(text_quads, solid_over, font, desc, rect[0] + 12.0, rect[1] + 22.0, 9.0, text_dim, 0.25);
+        draw_text(text_quads, solid_over, font, name, rect[0] + 12.0, rect[1] + 5.0, 10.8, text_hi, 0.40);
+        draw_text(text_quads, solid_over, font, desc, rect[0] + 12.0, rect[1] + 20.0, 8.5, text_dim, 0.22);
 
         let score_txt = if valor_bonus > 0 {
             format!("{} (+{})={}", base, valor_bonus, eff)
@@ -2284,30 +5694,48 @@ fn build_stats_tab(
             font,
             &score_txt,
             rect[0] + 296.0,
-            rect[1] + 12.0,
-            13.0,
+            rect[1] + 10.5,
+            12.5,
             if valor_bonus > 0 { amber } else { cyan_bright },
-            0.4,
+            0.35,
         );
         let mod_txt = format!("{:+}", modif);
-        draw_text(text_quads, solid_over, font, &mod_txt, rect[0] + 412.0, rect[1] + 13.0, 12.0, text_mid, 0.35);
+        draw_text(text_quads, solid_over, font, &mod_txt, rect[0] + 410.0, rect[1] + 11.5, 11.5, text_mid, 0.35);
 
-        for (btn_rect, sym, is_hov) in [
-            (stat_minus_rect(idx), "-", state.hovered_stat_btn == Some((idx, -1))),
-            (stat_plus_rect(idx), "+", state.hovered_stat_btn == Some((idx, 1))),
-        ] {
-            push_rect(
+        if build_ctx.campaign_synced {
+            let sync_box = [rect[0] + rect[2] - 96.0, rect[1] + 7.0, 86.0, 22.0];
+            push_rect(solid_over, sync_box, [0.05, 0.14, 0.14, 0.88]);
+            push_border(solid_over, sync_box, 1.0, emerald);
+            let sw = measure_text(font, "SYNCED", 8.8, 0.30);
+            draw_text(
+                text_quads,
                 solid_over,
-                btn_rect,
-                if is_hov { [0.16, 0.32, 0.44, 0.96] } else { [0.10, 0.16, 0.23, 0.96] },
+                font,
+                "SYNCED",
+                sync_box[0] + (sync_box[2] - sw) * 0.5,
+                sync_box[1] + 6.0,
+                8.8,
+                emerald,
+                0.30,
             );
-            push_border(solid_over, btn_rect, 1.1, if is_hov { cyan_bright } else { accent });
-            let sw = measure_text(font, sym, 14.0, 0.4);
-            draw_text(text_quads, solid_over, font, sym, btn_rect[0] + (btn_rect[2] - sw) * 0.5, btn_rect[1] + 6.5, 14.0, text_hi, 0.4);
+        } else {
+            for (btn_rect, sym, is_hov) in [
+                (stat_minus_rect(idx), "-", state.hovered_stat_btn == Some((idx, -1))),
+                (stat_plus_rect(idx), "+", state.hovered_stat_btn == Some((idx, 1))),
+            ] {
+                push_rect(
+                    solid_over,
+                    btn_rect,
+                    if is_hov { [0.16, 0.32, 0.44, 0.96] } else { [0.10, 0.16, 0.23, 0.96] },
+                );
+                push_border(solid_over, btn_rect, 1.1, if is_hov { cyan_bright } else { accent });
+                let sw = measure_text(font, sym, 13.5, 0.35);
+                draw_text(text_quads, solid_over, font, sym, btn_rect[0] + (btn_rect[2] - sw) * 0.5, btn_rect[1] + 5.5, 13.5, text_hi, 0.35);
+            }
         }
     }
 
-    // === LEFT COLUMN MID: Clickable Force Jump Aerial Enemy-Vault Toggle (`Tab 4`) ===
+    // === LEFT COLUMN MID: Clickable Force Jump Aerial Enemy-Vault Toggle ===
     let fj = FORCE_JUMP_TOGGLE_RECT;
     let fj_on = stats.force_jump_unlocked;
     let fj_hov = state.hovered_force_jump_btn;
@@ -2318,13 +5746,7 @@ fn build_stats_tab(
     } else {
         [0.055, 0.075, 0.105, 0.88]
     };
-    let fj_border = if fj_hov {
-        cyan_bright
-    } else if fj_on {
-        cyan
-    } else {
-        border_dim
-    };
+    let fj_border = if fj_hov { cyan_bright } else if fj_on { cyan } else { border_dim };
     push_rect(solid_over, fj, fj_fill);
     push_border(solid_over, fj, if fj_hov || fj_on { 1.3 } else { 1.0 }, fj_border);
     push_rect(solid_over, [fj[0], fj[1], 3.5, fj[3]], if fj_on { emerald } else { text_dim });
@@ -2334,12 +5756,12 @@ fn build_stats_tab(
         font,
         "FORCE JUMP VAULT   (B + FORWARD OVER LOCKED FOE -> FLANK CRIT)",
         fj[0] + 12.0,
-        fj[1] + 10.0,
-        10.2,
+        fj[1] + 8.5,
+        9.8,
         if fj_on { text_hi } else { text_mid },
-        0.35,
+        0.30,
     );
-    let fj_pill = [fj[0] + fj[2] - 114.0, fj[1] + 4.0, 104.0, 24.0];
+    let fj_pill = [fj[0] + fj[2] - 110.0, fj[1] + 3.0, 100.0, 22.0];
     let (fj_lbl, fj_pfill, fj_pcol) = if fj_on {
         ("[ENABLED]", [0.08, 0.28, 0.22, 0.96], emerald)
     } else {
@@ -2347,244 +5769,759 @@ fn build_stats_tab(
     };
     push_rect(solid_over, fj_pill, fj_pfill);
     push_border(solid_over, fj_pill, 1.1, if fj_hov { cyan_bright } else { fj_pcol });
-    let fj_tw = measure_text(font, fj_lbl, 10.5, 0.35);
+    let fj_tw = measure_text(font, fj_lbl, 10.0, 0.32);
     draw_text(
         text_quads,
         solid_over,
         font,
         fj_lbl,
         fj_pill[0] + (fj_pill[2] - fj_tw) * 0.5,
-        fj_pill[1] + 6.5,
-        10.5,
+        fj_pill[1] + 5.5,
+        10.0,
         if fj_on { emerald } else { text_mid },
-        0.35,
+        0.32,
     );
 
-    // === LEFT COLUMN BOTTOM: Authentic KOTOR II Lightsaber Form & Force Form Modifier Breakdown ===
-    let fm = lightsaber_form_modifiers(active_form);
-    let ff = stats.force_form;
-    let ffm = ff.modifiers();
-    let breakdown = [64.0, 452.0, 564.0, 178.0];
+    // === LEFT COLUMN BOTTOM: Active Single Style + Unlocked/Locked Form Badges + Class Passives ===
+    let breakdown = [64.0, 412.0, 564.0, 208.0];
     push_rect(solid_over, breakdown, [0.052, 0.078, 0.114, 0.90]);
     push_border(solid_over, breakdown, 1.1, cyan);
-    draw_text(
-        text_quads,
-        solid_over,
-        font,
-        "ACTIVE TSL FORM MODIFIERS (AUTHENTIC BASE-GAME STATS)",
-        breakdown[0] + 14.0,
-        breakdown[1] + 8.0,
-        10.8,
-        cyan_bright,
-        0.45,
-    );
-    push_rect(solid_over, [breakdown[0] + 14.0, breakdown[1] + 25.0, breakdown[2] - 28.0, 1.0], border_dim);
+    let style_hdr = format!("ACTIVE SINGLE STYLE: {}  ({:.2}X TEMPO)", style_desc.name, style_desc.tempo);
+    draw_text(text_quads, solid_over, font, &style_hdr, breakdown[0] + 12.0, breakdown[1] + 7.0, 10.4, cyan_bright, 0.36);
+    push_rect(solid_over, [breakdown[0] + 12.0, breakdown[1] + 22.0, breakdown[2] - 24.0, 1.0], border_dim);
 
-    // Lightsaber Form stats block
-    let lf_title = format!("{}  ({})  -  {:.2}X TEMPO", fm.name, fm.subtitle, fm.tempo);
-    draw_text(text_quads, solid_over, font, &lf_title, breakdown[0] + 14.0, breakdown[1] + 32.0, 11.2, amber, 0.4);
-    let lf_mods = format!(
-        "ATK {:+} (+{} VS SABER) | DMG {:+} | DEF {:+} ALL / {:+} 1V1 | CRIT {:.1}X | PARRY {:.0}MS",
-        fm.atk_bonus,
-        fm.atk_vs_saber_bonus,
-        fm.dmg_bonus,
-        fm.def_all,
-        fm.net_defense(true),
-        fm.crit_multiplier,
-        fm.parry_window_s() * 1000.0
-    );
-    draw_text(text_quads, solid_over, font, &lf_mods, breakdown[0] + 14.0, breakdown[1] + 49.0, 9.4, text_hi, 0.25);
-    let saber_l = stats.compute_melee_damage(active_form, true, false, true, false, false, false);
-    let saber_h = stats.compute_melee_damage(active_form, true, true, true, false, false, false);
-    let crit_pct = (stats.effective_crit_chance(active_form) * 100.0).round() as i32;
-    let lf_dmg = format!(
-        "SABER: {} LIGHT / {} HEAVY   |   CRIT {}% ({:.1}X)   |   F.SAVE {:+}",
-        saber_l, saber_h, crit_pct, fm.crit_multiplier, fm.force_save
-    );
-    draw_text(text_quads, solid_over, font, &lf_dmg, breakdown[0] + 14.0, breakdown[1] + 66.0, 9.4, text_mid, 0.25);
+    let sp_short: String = style_desc.superpower.to_ascii_uppercase().chars().take(64).collect();
+    let rs_short: String = style_desc.restriction.to_ascii_uppercase().chars().take(64).collect();
+    draw_text(text_quads, solid_over, font, &format!("+ {sp_short}"), breakdown[0] + 12.0, breakdown[1] + 28.0, 8.8, emerald, 0.22);
+    draw_text(text_quads, solid_over, font, &format!("- {rs_short}"), breakdown[0] + 12.0, breakdown[1] + 42.0, 8.8, amber, 0.22);
 
-    push_rect(solid_over, [breakdown[0] + 14.0, breakdown[1] + 84.0, breakdown[2] - 28.0, 1.0], border_dim);
-
-    // Force Form stats block (enlarged 10.4 pt typography + crisp tracking so 15.0/S (6X) never blurs)
-    let ff_title = format!("FORCE FORM: {}   (D-LEFT/D-RIGHT OR [ / ])", ff.display_name());
-    draw_text(text_quads, solid_over, font, &ff_title, breakdown[0] + 14.0, breakdown[1] + 91.0, 11.2, violet, 0.4);
-    draw_text(text_quads, solid_over, font, ff.detail_line(), breakdown[0] + 14.0, breakdown[1] + 109.0, 10.2, text_hi, 0.35);
-    let ff_calc = format!(
-        "COMBAT FP REGEN: {:.1}/S ({:.0}X)  |  COST {:.0}%  |  DUR {:.0}%  |  SAVE {:+}",
-        2.5 * ffm.combat_fp_regen_mult,
-        ffm.combat_fp_regen_mult,
-        ffm.fp_cost_mult * 100.0,
-        ffm.duration_mult * 100.0,
-        ffm.your_force_save
+    let mod_strip = format!(
+        "CRIT {:.1}X | DEF {:+}/{:+} | PARRY {:.0}MS | FP REGEN {:.1}/S | POISE {:.2}X",
+        style_desc.crit_mult,
+        style_desc.def_1v1,
+        style_desc.def_crowd,
+        style_desc.base_parry_window_ms(),
+        style_desc.combat_fp_regen_per_s(),
+        style_desc.guard_break_mult
     );
-    draw_text(text_quads, solid_over, font, &ff_calc, breakdown[0] + 14.0, breakdown[1] + 128.0, 10.2, cyan_bright, 0.35);
-    let pool_line = format!(
-        "HP {:.0}/{:.0}   |   FP {:.0}/{:.0}   |   PUSH/WAVE DMG {}   |   STORM DMG {}",
-        stats.hp.ceil(),
-        stats.max_hp,
-        stats.fp.floor(),
-        stats.max_fp,
-        stats.force_push_damage(),
-        stats.force_lightning_damage()
-    );
-    draw_text(text_quads, solid_over, font, &pool_line, breakdown[0] + 14.0, breakdown[1] + 149.0, 10.0, emerald, 0.35);
+    draw_text(text_quads, solid_over, font, &mod_strip, breakdown[0] + 12.0, breakdown[1] + 58.0, 9.0, text_hi, 0.25);
 
-    // === RIGHT COLUMN TOP: Interactive Force Form Selector (5 TSL Forms) ===
-    let ff_panel = [648.0, 114.0, 568.0, 148.0];
+    // Unlocked / Locked Form Badges (7 Saber Forms + 4 Force Forms)
+    push_rect(solid_over, [breakdown[0] + 12.0, breakdown[1] + 75.0, breakdown[2] - 24.0, 1.0], border_dim);
+    draw_text(text_quads, solid_over, font, "CLASS FORM ELIGIBILITY (SABER I-VII  |  FORCE FORMS):", breakdown[0] + 12.0, breakdown[1] + 81.0, 8.8, text_mid, 0.25);
+
+    let saber_romans = ["I", "II", "III", "IV", "V", "VI", "VII"];
+    for (i, &rom) in saber_romans.iter().enumerate() {
+        let bx = breakdown[0] + 12.0 + i as f32 * 44.0;
+        let br = [bx, breakdown[1] + 97.0, 39.0, 20.0];
+        let is_ok = unlocked.lightsaber[i] && stats.unlocked_forms[i];
+        let is_act = matches!(build_ctx.active_style, ActiveStyle::Lightsaber(f) if f == LightsaberForm::ALL[i]);
+        let fill = if is_act {
+            [0.10, 0.34, 0.38, 0.96]
+        } else if is_ok {
+            [0.05, 0.20, 0.18, 0.90]
+        } else {
+            [0.07, 0.06, 0.08, 0.78]
+        };
+        let bcol = if is_act { amber } else if is_ok { emerald } else { [0.35, 0.24, 0.26, 0.55] };
+        push_rect(solid_over, br, fill);
+        push_border(solid_over, br, if is_act { 1.4 } else { 1.0 }, bcol);
+        let tw = measure_text(font, rom, 9.5, 0.3);
+        draw_text(text_quads, solid_over, font, rom, br[0] + (br[2] - tw) * 0.5, br[1] + 4.5, 9.5, if is_ok { text_hi } else { crimson }, 0.3);
+    }
+
+    let ff_tags = ["CH", "AF", "PO", "MA"];
+    for (i, &tag) in ff_tags.iter().enumerate() {
+        let bx = breakdown[0] + 336.0 + i as f32 * 54.0;
+        let br = [bx, breakdown[1] + 97.0, 48.0, 20.0];
+        let is_ok = unlocked.force[i];
+        let is_act = matches!(build_ctx.active_style, ActiveStyle::Force(f) if f == ForceFormKind::ALL[i]);
+        let fill = if is_act {
+            [0.24, 0.14, 0.38, 0.96]
+        } else if is_ok {
+            [0.12, 0.10, 0.24, 0.90]
+        } else {
+            [0.07, 0.06, 0.08, 0.78]
+        };
+        let bcol = if is_act { amber } else if is_ok { violet } else { [0.35, 0.24, 0.26, 0.55] };
+        push_rect(solid_over, br, fill);
+        push_border(solid_over, br, if is_act { 1.4 } else { 1.0 }, bcol);
+        let tw = measure_text(font, tag, 9.5, 0.3);
+        draw_text(text_quads, solid_over, font, tag, br[0] + (br[2] - tw) * 0.5, br[1] + 4.5, 9.5, if is_ok { text_hi } else { crimson }, 0.3);
+    }
+
+    // Active Class Passives Summary!
+    push_rect(solid_over, [breakdown[0] + 12.0, breakdown[1] + 124.0, breakdown[2] - 24.0, 1.0], border_dim);
+    draw_text(text_quads, solid_over, font, "ACTIVE CLASS PASSIVES & COMBAT STATS:", breakdown[0] + 12.0, breakdown[1] + 130.0, 8.8, cyan, 0.28);
+
+    let mut passive_parts: Vec<String> = Vec::new();
+    if passives.sneak_attack_dice > 0 {
+        passive_parts.push(format!("SNEAK {}D6", passives.sneak_attack_dice));
+    }
+    if passives.force_focus_dc > 0 {
+        passive_parts.push(format!("FOCUS +{} DC", passives.force_focus_dc));
+    }
+    if passives.inner_strength_or_ignore_pain_dr_pct > 0.0 {
+        passive_parts.push(format!("DR {:.0}%", passives.inner_strength_or_ignore_pain_dr_pct * 100.0));
+    }
+    if passives.increase_melee_dmg > 0 || passives.increase_combat_dmg > 0 {
+        passive_parts.push(format!("+{} COMBAT DMG", passives.increase_melee_dmg + passives.increase_combat_dmg));
+    }
+    if passives.precise_shot_tier > 0 {
+        passive_parts.push(format!("PRECISE SHOT {}", passives.precise_shot_tier));
+    }
+    if passives.unarmed_specialist_dice > 0 {
+        passive_parts.push(format!("UNARMED +{}D6", passives.unarmed_specialist_dice));
+    }
+    if passives.has_force_deflection {
+        passive_parts.push("FORCE DEFLECT".to_string());
+    }
+    if passives.inspire_followers > 0 {
+        passive_parts.push(format!("INSPIRE T{}", passives.inspire_followers));
+    }
+    if passives.evasion {
+        passive_parts.push("EVASION".to_string());
+    }
+    if passives.has_force_jump {
+        passive_parts.push("FORCE JUMP".to_string());
+    }
+    if passive_parts.is_empty() {
+        passive_parts.push("STANDARD CLASS TRAINING".to_string());
+    }
+    let p_line1: String = passive_parts.iter().take(4).cloned().collect::<Vec<_>>().join("  |  ");
+    draw_text(text_quads, solid_over, font, &p_line1, breakdown[0] + 12.0, breakdown[1] + 145.0, 8.8, text_hi, 0.22);
+    let pool_line = if build_ctx.campaign_synced {
+        let weapon_lbl = match build_ctx.weapon_kind {
+            WeaponKind::Unarmed => "UNARMED",
+            WeaponKind::MeleeOneHand => "1H MELEE",
+            WeaponKind::MeleeTwoHand => "2H MELEE",
+            WeaponKind::MeleeDualWield => "DUAL MELEE",
+            WeaponKind::LightsaberSingle => "SINGLE SABER",
+            WeaponKind::LightsaberDouble => "SABERSTAFF",
+            WeaponKind::LightsaberDual => "DUAL SABERS",
+            WeaponKind::BlasterPistol => "BLASTER PISTOL",
+            WeaponKind::BlasterDualPistols => "DUAL PISTOLS",
+            WeaponKind::BlasterRifle => "BLASTER RIFLE",
+            WeaponKind::HeavyRepeater => "HEAVY REPEATER",
+        };
+        format!(
+            "HP {:.0}/{:.0}  |  FP {:.0}/{:.0}  |  WEAPON: {}  (EQUIP VIA [I])",
+            stats.hp.ceil(),
+            stats.max_hp,
+            stats.fp.floor(),
+            stats.max_fp,
+            weapon_lbl,
+        )
+    } else {
+        format!(
+            "HP {:.0}/{:.0}  |  FP {:.0}/{:.0}  |  QUICK WEAPON LOADOUT (CLICK):",
+            stats.hp.ceil(),
+            stats.max_hp,
+            stats.fp.floor(),
+            stats.max_fp,
+        )
+    };
+    draw_text(text_quads, solid_over, font, &pool_line, breakdown[0] + 12.0, breakdown[1] + 162.0, 8.8, emerald, 0.22);
+
+    if build_ctx.campaign_synced {
+        let sync_pill = [breakdown[0] + 12.0, breakdown[1] + 178.0, breakdown[2] - 24.0, 22.0];
+        push_rect(solid_over, sync_pill, [0.04, 0.16, 0.16, 0.92]);
+        push_border(solid_over, sync_pill, 1.1, emerald);
+        draw_text(
+            text_quads,
+            solid_over,
+            font,
+            "LIVE CAMPAIGN CHARACTER SHEET (SYNCED FROM KOTOR II)",
+            sync_pill[0] + 10.0,
+            sync_pill[1] + 5.5,
+            9.2,
+            cyan_bright,
+            0.30,
+        );
+    } else {
+        for (w_idx, &(lbl, kind)) in QUICK_WEAPON_LOADOUTS.iter().enumerate() {
+            let wr = build_weapon_loadout_btn_rect(w_idx);
+            let active = build_ctx.weapon_kind == kind;
+            let hovered = state.hovered_weapon_btn == Some(w_idx);
+            let fill = if active {
+                [0.10, 0.30, 0.34, 0.96]
+            } else if hovered {
+                [0.14, 0.22, 0.30, 0.95]
+            } else {
+                [0.055, 0.088, 0.125, 0.90]
+            };
+            let bcol = if active { amber } else if hovered { cyan_bright } else { border_dim };
+            push_rect(solid_over, wr, fill);
+            push_border(solid_over, wr, if active || hovered { 1.3 } else { 1.0 }, bcol);
+            let lw = measure_text(font, lbl, 8.0, 0.22);
+            draw_text(
+                text_quads,
+                solid_over,
+                font,
+                lbl,
+                wr[0] + (wr[2] - lw) * 0.5,
+                wr[1] + 6.0,
+                8.0,
+                if active { amber } else if hovered { cyan_bright } else { text_hi },
+                0.22,
+            );
+        }
+    }
+
+    // === RIGHT COLUMN TOP: Single-Slot Force Form Selector (Class-Gated!) ===
+    let ff_panel = [648.0, 112.0, 568.0, 86.0];
     push_rect(solid_over, ff_panel, [0.052, 0.078, 0.114, 0.88]);
     push_border(solid_over, ff_panel, 1.0, violet);
     draw_text(
         text_quads,
         solid_over,
         font,
-        "KOTOR II FORCE FORM SELECTOR  (CLICK TO EQUIP)",
-        ff_panel[0] + 16.0,
-        ff_panel[1] + 12.0,
-        11.5,
+        "SINGLE-SLOT FORCE FORM (REPLACES ACTIVE SABER FORM WHEN EQUIPPED)",
+        ff_panel[0] + 14.0,
+        ff_panel[1] + 8.0,
+        9.8,
         violet,
-        0.5,
+        0.35,
     );
 
     for (idx, &form) in ForceForm::ALL.iter().enumerate() {
         let br = force_form_btn_rect(idx);
-        let active = stats.force_form == form;
+        let form_allowed = match form {
+            ForceForm::None => true,
+            ForceForm::Channel => unlocked.force[0],
+            ForceForm::Affinity => unlocked.force[1],
+            ForceForm::Potency => unlocked.force[2],
+            ForceForm::Mastery => unlocked.force[3],
+        };
+        let active = match form {
+            ForceForm::None => !matches!(build_ctx.active_style, ActiveStyle::Force(_)),
+            ForceForm::Channel => matches!(build_ctx.active_style, ActiveStyle::Force(ForceFormKind::Channel)),
+            ForceForm::Affinity => matches!(build_ctx.active_style, ActiveStyle::Force(ForceFormKind::Affinity)),
+            ForceForm::Potency => matches!(build_ctx.active_style, ActiveStyle::Force(ForceFormKind::Potency)),
+            ForceForm::Mastery => matches!(build_ctx.active_style, ActiveStyle::Force(ForceFormKind::Mastery)),
+        };
         let hovered = state.hovered_fform_btn == Some(idx);
-        let fill = if active {
+        let fill = if !form_allowed {
+            [0.05, 0.05, 0.07, 0.80]
+        } else if active {
             [0.24, 0.14, 0.36, 0.96]
         } else if hovered {
             [0.14, 0.18, 0.26, 0.94]
         } else {
             [0.07, 0.10, 0.15, 0.90]
         };
-        let bcol = if active { violet } else if hovered { cyan_bright } else { border_dim };
+        let bcol = if !form_allowed {
+            [0.36, 0.20, 0.22, 0.55]
+        } else if active {
+            violet
+        } else if hovered {
+            cyan_bright
+        } else {
+            border_dim
+        };
         push_rect(solid_over, br, fill);
         push_border(solid_over, br, if active { 1.6 } else { 1.0 }, bcol);
-        let lbl = form.short_label();
-        let lw = measure_text(font, lbl, 10.5, 0.35);
+        let lbl = if form_allowed { form.short_label() } else { "LOCKED" };
+        let lw = measure_text(font, lbl, 9.8, 0.30);
         draw_text(
             text_quads,
             solid_over,
             font,
             lbl,
             br[0] + (br[2] - lw) * 0.5,
-            br[1] + 11.0,
-            10.5,
-            if active { text_hi } else { text_mid },
-            0.35,
+            br[1] + 9.0,
+            9.8,
+            if !form_allowed { crimson } else if active { text_hi } else { text_mid },
+            0.30,
         );
     }
 
-    let ff_info = [ff_panel[0] + 16.0, ff_panel[1] + 84.0, ff_panel[2] - 32.0, 50.0];
-    push_rect(solid_over, ff_info, [0.04, 0.06, 0.10, 0.92]);
-    push_border(solid_over, ff_info, 1.0, border_dim);
-    draw_text(text_quads, solid_over, font, ff.display_name(), ff_info[0] + 10.0, ff_info[1] + 7.0, 12.0, cyan_bright, 0.45);
-    draw_text(text_quads, solid_over, font, ff.detail_line(), ff_info[0] + 10.0, ff_info[1] + 26.5, 10.5, text_hi, 0.40);
+    let ff_desc = match build_ctx.active_style {
+        ActiveStyle::Force(_) => format!("{}: {}", style_desc.name, style_desc.superpower),
+        _ => "EQUIPPED: WEAPON STYLE ACTIVE (CLICK A FORCE FORM TO SWITCH SINGLE FORM SLOT)".to_string(),
+    };
+    let ff_desc_trim: String = ff_desc.to_ascii_uppercase().chars().take(72).collect();
+    draw_text(text_quads, solid_over, font, &ff_desc_trim, ff_panel[0] + 14.0, ff_panel[1] + 71.0, 8.6, text_mid, 0.22);
 
-    // === RIGHT COLUMN BOTTOM: 5 Upgradeable Force Power Tiers ===
-    let up_panel = [648.0, 272.0, 568.0, 344.0];
+    // === RIGHT COLUMN MIDDLE/BOTTOM: Live KOTOR II Character Sheet Feats (Campaign) OR 13 Presets + 8 Toggles (Arena Sandbox) ===
+    let up_panel = [648.0, 204.0, 568.0, 416.0];
     push_rect(solid_over, up_panel, [0.052, 0.078, 0.114, 0.88]);
-    push_border(solid_over, up_panel, 1.0, cyan);
-    draw_text(
-        text_quads,
-        solid_over,
-        font,
-        "FORCE POWER TIERS  (UPGRADE TO TIER III: WAVE & FORCE STORM!)",
-        up_panel[0] + 16.0,
-        up_panel[1] + 12.0,
-        10.5,
-        cyan_bright,
-        0.4,
-    );
+    push_border(solid_over, up_panel, 1.0, if build_ctx.campaign_synced { emerald } else { cyan });
 
-    let pts_txt = format!("MASTERY PTS: {}", stats.upgrade_points);
-    let pw = measure_text(font, &pts_txt, 11.0, 0.4);
-    let pts_pill = [up_panel[0] + up_panel[2] - pw - 26.0, up_panel[1] + 7.0, pw + 14.0, 22.0];
-    push_rect(
-        solid_over,
-        pts_pill,
-        if stats.upgrade_points > 0 { [0.36, 0.26, 0.06, 0.92] } else { [0.08, 0.10, 0.14, 0.90] },
-    );
-    push_border(solid_over, pts_pill, 1.2, if stats.upgrade_points > 0 { amber } else { border_dim });
-    draw_text(
-        text_quads,
-        solid_over,
-        font,
-        &pts_txt,
-        pts_pill[0] + 7.0,
-        pts_pill[1] + 5.0,
-        11.0,
-        if stats.upgrade_points > 0 { amber } else { text_dim },
-        0.4,
-    );
-
-    for (idx, &power) in ForcePower::ALL.iter().enumerate() {
-        let row_y = 312.0 + idx as f32 * 58.0;
-        let row = [664.0, row_y, 536.0, 52.0];
-        let tier = stats.force_tiers.tier_of(power);
-        let cost = stats.effective_fp_cost(power);
-        let cd = power.cooldown_s(tier);
-        let can_upgrade = tier < 3 && stats.upgrade_points > 0;
-        let hovered = state.hovered_upgrade_btn == Some(idx);
-
-        push_rect(solid_over, row, if idx % 2 == 0 { [0.068, 0.102, 0.148, 0.86] } else { [0.056, 0.084, 0.122, 0.78] });
-        push_border(solid_over, row, 1.0, if tier >= 3 { violet } else { border_dim });
-
-        let roman = match tier {
-            1 => "I",
-            2 => "II",
-            _ => "III",
-        };
-        let title = format!("{}  [TIER {}]   ({:.0} FP  |  {:.1}S CD)", power.tier_name(tier), roman, cost, cd);
+    if build_ctx.campaign_synced {
+        let badge_r = [up_panel[0] + 12.0, up_panel[1] + 8.0, up_panel[2] - 24.0, 22.0];
+        push_rect(solid_over, badge_r, [0.04, 0.18, 0.17, 0.94]);
+        push_border(solid_over, badge_r, 1.1, emerald);
         draw_text(
             text_quads,
             solid_over,
             font,
-            &title,
-            row[0] + 10.0,
-            row[1] + 7.0,
-            11.2,
-            if tier >= 3 { amber } else { text_hi },
-            0.35,
-        );
-        draw_text(
-            text_quads,
-            solid_over,
-            font,
-            power.progression_summary(),
-            row[0] + 10.0,
-            row[1] + 27.0,
+            "LIVE CAMPAIGN CHARACTER SHEET  //  SYNCED FROM KOTOR II FEATS",
+            badge_r[0] + 10.0,
+            badge_r[1] + 5.5,
             9.2,
-            text_mid,
-            0.25,
+            cyan_bright,
+            0.28,
         );
 
-        let btn = power_upgrade_btn_rect(idx);
-        let (btn_lbl, btn_fill, btn_border, btn_txt) = if tier >= 3 {
-            ("MAX TIER", [0.08, 0.22, 0.18, 0.90], emerald, emerald)
-        } else if can_upgrade {
-            (
-                "[UPGRADE]",
-                if hovered { [0.22, 0.36, 0.48, 0.96] } else { [0.12, 0.22, 0.32, 0.94] },
-                if hovered { cyan_bright } else { amber },
-                if hovered { text_hi } else { amber },
-            )
-        } else {
-            ("LOCKED", [0.07, 0.09, 0.12, 0.85], border_dim, text_dim)
+        let has_f = |id: u16| profile.feats.contains(&id);
+        let tier3 = |t1: u16, t2: u16, t3: u16| -> &'static str {
+            if has_f(t3) {
+                "[III: MASTER]"
+            } else if has_f(t2) {
+                "[II: IMPROVED]"
+            } else if has_f(t1) {
+                "[I: LEARNED]"
+            } else {
+                "[NOT LEARNED]"
+            }
         };
-        push_rect(solid_over, btn, btn_fill);
-        push_border(solid_over, btn, 1.2, btn_border);
-        let bw = measure_text(font, btn_lbl, 10.5, 0.35);
+        let core_feats: [(&str, &str); 8] = [
+            ("FLURRY (LIGHT X)", tier3(0x0b, 0x5b, 0x35)),
+            ("POWER ATTACK (HEAVY Y)", tier3(0x1c, 0x11, 0x53)),
+            ("CRITICAL STRIKE", tier3(0x08, 0x13, 0x51)),
+            ("TOUGHNESS", tier3(0x54, 0x7b, 0x7c)),
+            ("TWO-WEAPON FIGHTING", tier3(0x03, 0x09, 0x55)),
+            ("DUELING", tier3(0x71, 0x72, 0x73)),
+            ("JEDI DEFENSE", tier3(0x37, 0x01, 0x18)),
+            ("CONDITIONING", tier3(0x0d, 0x15, 0x16)),
+        ];
         draw_text(
             text_quads,
             solid_over,
             font,
-            btn_lbl,
-            btn[0] + (btn[2] - bw) * 0.5,
-            btn[1] + 9.0,
-            10.5,
-            btn_txt,
-            0.35,
+            "CORE COMBAT & DEFENSE FEATS (FROM START MENU / CHARACTER SHEET):",
+            up_panel[0] + 14.0,
+            up_panel[1] + 38.0,
+            8.6,
+            amber,
+            0.24,
         );
+        for (i, &(label, status)) in core_feats.iter().enumerate() {
+            let col = i % 2;
+            let row = i / 2;
+            let fx = up_panel[0] + 14.0 + col as f32 * 272.0;
+            let fy = up_panel[1] + 54.0 + row as f32 * 26.0;
+            let fr = [fx, fy, 266.0, 22.0];
+            let learned = status != "[NOT LEARNED]";
+            push_rect(
+                solid_over,
+                fr,
+                if learned { [0.04, 0.18, 0.16, 0.92] } else { [0.036, 0.052, 0.072, 0.78] },
+            );
+            push_border(solid_over, fr, 1.0, if learned { emerald } else { border_dim });
+            draw_text(
+                text_quads,
+                solid_over,
+                font,
+                label,
+                fr[0] + 7.0,
+                fr[1] + 5.5,
+                8.2,
+                if learned { text_hi } else { text_dim },
+                0.20,
+            );
+            let sw = measure_text(font, status, 8.0, 0.20);
+            draw_text(
+                text_quads,
+                solid_over,
+                font,
+                status,
+                fr[0] + fr[2] - sw - 6.0,
+                fr[1] + 5.5,
+                8.0,
+                if learned { emerald } else { text_dim },
+                0.20,
+            );
+        }
+
+        let granted = summarize_kotor2_campaign_feats(&profile.feats);
+        let list_hdr_y = up_panel[1] + 166.0;
+        push_rect(solid_over, [up_panel[0] + 14.0, list_hdr_y - 4.0, up_panel[2] - 28.0, 1.0], border_dim);
+        let list_title = format!(
+            "GRANTED KOTOR II FEATS ({} CHAINS / {} RAW FEATS):",
+            granted.len(),
+            profile.feats.len()
+        );
+        draw_text(text_quads, solid_over, font, &list_title, up_panel[0] + 14.0, list_hdr_y + 2.0, 8.8, cyan_bright, 0.26);
+
+        if granted.is_empty() {
+            draw_text(
+                text_quads,
+                solid_over,
+                font,
+                "NO COMBAT FEATS GRANTED YET (GAIN NEW FEATS ON LEVEL-UP IN KOTOR II)",
+                up_panel[0] + 16.0,
+                list_hdr_y + 24.0,
+                8.8,
+                text_mid,
+                0.22,
+            );
+        } else {
+            let max_show = 20usize;
+            for (idx, (fname, fbadge)) in granted.iter().take(max_show).enumerate() {
+                let col = idx % 2;
+                let row = idx / 2;
+                let rx = up_panel[0] + 14.0 + col as f32 * 272.0;
+                let ry = list_hdr_y + 20.0 + row as f32 * 22.0;
+                let rr = [rx, ry, 266.0, 19.0];
+                push_rect(solid_over, rr, [0.045, 0.082, 0.108, 0.88]);
+                push_border(solid_over, rr, 0.9, border_dim);
+                push_rect(solid_over, [rr[0], rr[1], 3.0, rr[3]], cyan);
+                let name_trim: String = fname.chars().take(24).collect();
+                draw_text(text_quads, solid_over, font, &name_trim, rr[0] + 8.0, rr[1] + 4.5, 8.0, text_hi, 0.18);
+                let bw = measure_text(font, fbadge, 7.6, 0.18);
+                draw_text(text_quads, solid_over, font, fbadge, rr[0] + rr[2] - bw - 6.0, rr[1] + 4.8, 7.6, amber, 0.18);
+            }
+            if granted.len() > max_show {
+                let more = format!("+ {} MORE FEATS SYNCED FROM CHARACTER SHEET", granted.len() - max_show);
+                draw_text(text_quads, solid_over, font, &more, up_panel[0] + 14.0, up_panel[1] + up_panel[3] - 14.0, 8.0, text_mid, 0.22);
+            }
+        }
+    } else {
+        draw_text(
+            text_quads,
+            solid_over,
+            font,
+            "13 KOTOR CLASS & CHALLENGE-RUN BUILD PRESETS  //  CLICK TO APPLY",
+            up_panel[0] + 14.0,
+            up_panel[1] + 7.0,
+            9.8,
+            cyan_bright,
+            0.34,
+        );
+
+        for (idx, &preset_id) in BuildPresetId::ALL.iter().enumerate() {
+            let p = build_preset(preset_id);
+            let br = build_class_preset_btn_rect(idx);
+            let hovered = state.hovered_preset_btn == Some(idx);
+            let is_active = build_ctx.active_preset == Some(preset_id);
+            let fill = if is_active {
+                [0.10, 0.26, 0.30, 0.96]
+            } else if hovered {
+                [0.14, 0.22, 0.32, 0.96]
+            } else {
+                [0.068, 0.102, 0.148, 0.92]
+            };
+            let bcol = if is_active { amber } else if hovered { cyan_bright } else { border_dim };
+            push_rect(solid_over, br, fill);
+            push_border(solid_over, br, if is_active || hovered { 1.4 } else { 1.0 }, bcol);
+            draw_text(
+                text_quads,
+                solid_over,
+                font,
+                p.display_name,
+                br[0] + 7.0,
+                br[1] + 3.5,
+                9.2,
+                if is_active { amber } else if hovered { cyan_bright } else { text_hi },
+                0.25,
+            );
+            let sub_trim: String = p.subtitle.to_ascii_uppercase().chars().take(36).collect();
+            draw_text(
+                text_quads,
+                solid_over,
+                font,
+                &sub_trim,
+                br[0] + 7.0,
+                br[1] + 15.5,
+                7.4,
+                text_mid,
+                0.16,
+            );
+        }
+
+        // === RIGHT COLUMN BOTTOM: 8 Compact Combat Feats, Toughness, Plot/Companion Feats, Forms & Training Toggles ===
+        draw_text(
+            text_quads,
+            solid_over,
+            font,
+            "COMBAT, TOUGHNESS & COMPANION FEATS  (CLICK TO CYCLE)",
+            up_panel[0] + 14.0,
+            450.0,
+            8.6,
+            amber,
+            0.26,
+        );
+        let flurry_tag = ["[OFF]", "[I: FLURRY]", "[II: IMP]", "[III: MASTER]"][stats.feat_flurry_tier.min(3) as usize];
+        let pwr_tag = ["[OFF]", "[I: POWER]", "[II: IMP]", "[III: MASTER]"][stats.feat_power_attack_tier.min(3) as usize];
+        let crit_tag = ["[OFF]", "[I: CRIT]", "[II: IMP]", "[III: MASTER]"][stats.feat_critical_strike_tier.min(3) as usize];
+        let tough_tag = [
+            "[OFF]",
+            "[I: +1 HP/LVL]",
+            "[II: +2 HP/LVL]",
+            "[III: +2/LVL 10%DR]",
+        ][stats.feat_toughness_tier.min(3) as usize];
+        let forms_all = stats.all_forms_unlocked();
+        let precog_tag = if stats.feat_battle_precognition {
+            format!("[+{} AC]", stats.battle_precognition_ac_bonus())
+        } else {
+            "[LOCKED]".to_string()
+        };
+        let feat_rows: [(&str, &str, bool); 8] = [
+            ("FLURRY (LIGHT X - SHRED RAMP +4%/HIT)", flurry_tag, stats.feat_flurry_tier > 0),
+            ("POWER ATTACK (HEAVY Y - 1.65X POISE + HYPER-ARMOR)", pwr_tag, stats.feat_power_attack_tier > 0),
+            ("CRITICAL STRIKE (CRIT THREAT + FORT STUN)", crit_tag, stats.feat_critical_strike_tier > 0),
+            ("SANDBOX UNLOCK ALL CLASS-LEGAL FORMS", if forms_all { "[ALL LEGAL]" } else { "[PROGRESSION]" }, forms_all),
+            ("FIGHTER TRAINING ANIMS (TRAINED VS BASIC)", if stats.trained_combat_anims { "[TRAINED]" } else { "[BASIC]" }, stats.trained_combat_anims),
+            ("HANDMAIDEN: BATTLE PRECOGNITION (WIS -> AC)", precog_tag.as_str(), stats.feat_battle_precognition),
+            ("PLOT FEAT: FORCE RESONANCE (CHA -> FORCE CD & GCD)", if stats.feat_charisma_force_cadence { "[UNLOCKED]" } else { "[LOCKED]" }, stats.feat_charisma_force_cadence),
+            ("TOUGHNESS (KOTOR HP/LVL + MASTER 10% DR)", tough_tag, stats.feat_toughness_tier > 0),
+        ];
+        for (idx, (title, tag, enabled)) in feat_rows.iter().enumerate() {
+            let fr = build_feat_toggle_rect(idx);
+            let hovered = state.hovered_feat_btn == Some(idx);
+            let fill = if *enabled {
+                if hovered { [0.06, 0.28, 0.25, 0.96] } else { [0.03, 0.18, 0.17, 0.92] }
+            } else if hovered {
+                [0.08, 0.16, 0.17, 0.94]
+            } else {
+                [0.024, 0.075, 0.080, 0.86]
+            };
+            let bcol = if hovered { cyan_bright } else if *enabled { emerald } else { border_dim };
+            push_rect(solid_over, fr, fill);
+            push_border(solid_over, fr, 1.0, bcol);
+            draw_text(text_quads, solid_over, font, title, fr[0] + 8.0, fr[1] + 4.0, 8.2, if *enabled { text_hi } else { text_mid }, 0.22);
+            let tw = measure_text(font, tag, 8.2, 0.24);
+            draw_text(
+                text_quads,
+                solid_over,
+                font,
+                tag,
+                fr[0] + fr[2] - tw - 8.0,
+                fr[1] + 4.0,
+                8.2,
+                if *enabled { emerald } else { text_dim },
+                0.24,
+            );
+        }
+    }
+}
+
+fn build_force_loadout_tab(
+    state: &ControlsMenuState,
+    stats: &CharacterCombatStats,
+    build_ctx: &MenuBuildContext,
+    font: Option<&FontAtlasData>,
+    solid_over: &mut Vec<UiVertex>,
+    text_quads: &mut Vec<UiVertex>,
+) {
+    let cyan = [0.18, 0.84, 0.72, 1.0];
+    let cyan_bright = [0.34, 0.98, 0.84, 1.0];
+    let amber = [0.94, 0.78, 0.34, 1.0];
+    let violet = [0.56, 0.78, 0.96, 1.0];
+    let crimson = [0.96, 0.34, 0.32, 1.0];
+    let emerald = [0.22, 0.90, 0.68, 1.0];
+    let border_dim = [0.16, 0.68, 0.62, 0.42];
+    let text_hi = [0.84, 0.99, 0.95, 1.0];
+    let text_mid = [0.48, 0.82, 0.76, 1.0];
+    let text_dim = [0.28, 0.56, 0.52, 1.0];
+
+    // Active 5-slot summary banner (top strip)
+    let hdr = [64.0, 108.0, 1154.0, 34.0];
+    push_rect(solid_over, hdr, [0.052, 0.080, 0.118, 0.92]);
+    push_border(solid_over, hdr, 1.0, if build_ctx.campaign_synced { emerald } else { cyan });
+    let slot_keys = ["1: RB+X / F2", "2: RB+Y / F3", "3: RB+A / F4", "4: RB+B / F5", "5: RB+LT / F6"];
+    let mut sx = hdr[0] + 12.0;
+    for (slot_idx, slot_opt) in build_ctx.force_slots.iter().enumerate() {
+        let pill = [sx, hdr[1] + 5.0, 220.0, 24.0];
+        if let Some(power) = *slot_opt {
+            let tier = if build_ctx.campaign_synced {
+                build_ctx.known_power_tiers[power.index()].clamp(1, power.max_tier())
+            } else {
+                stats.force_tiers.tier_of(power)
+            };
+            let col = match power.alignment() {
+                ForceAlignment::Light => cyan_bright,
+                ForceAlignment::Universal => amber,
+                ForceAlignment::Dark => crimson,
+            };
+            push_rect(solid_over, pill, [0.08, 0.11, 0.16, 0.95]);
+            push_border(solid_over, pill, 1.1, col);
+            let lbl = format!("{} -> {}", slot_keys[slot_idx], power.hud_short_name(tier));
+            draw_text(text_quads, solid_over, font, &lbl, pill[0] + 8.0, pill[1] + 6.5, 9.6, text_hi, 0.28);
+        } else {
+            push_rect(solid_over, pill, [0.04, 0.055, 0.075, 0.82]);
+            push_border(solid_over, pill, 0.9, border_dim);
+            let lbl = format!("{} -> [EMPTY]", slot_keys[slot_idx]);
+            draw_text(text_quads, solid_over, font, &lbl, pill[0] + 8.0, pill[1] + 6.5, 9.2, text_dim, 0.24);
+        }
+        sx += 228.0;
+    }
+
+    // 16 KOTOR II Force Power lines across 2 crisp columns (rows 0..8 left, 8..16 right)
+    for (idx, &power) in ForcePower::ALL.iter().enumerate() {
+        let row = force_loadout_row_rect(idx);
+        let learned_tier = if build_ctx.campaign_synced {
+            build_ctx.known_power_tiers[power.index()]
+        } else {
+            stats.force_tiers.tier_of(power)
+        };
+        let is_known = !build_ctx.campaign_synced || learned_tier > 0;
+        let display_tier = if is_known {
+            learned_tier.clamp(1, power.max_tier())
+        } else {
+            1
+        };
+        let max_t = power.max_tier();
+        let cost = stats.effective_fp_cost(power);
+        let cd = power.cooldown_s(display_tier);
+        let selected = state.selected_force_row == idx;
+        let hovered = state.hovered_force_row == Some(idx);
+        let align_col = match power.alignment() {
+            ForceAlignment::Light => cyan_bright,
+            ForceAlignment::Universal => amber,
+            ForceAlignment::Dark => violet,
+        };
+        let equipped_slot = build_ctx.force_slots.iter().position(|&s| s == Some(power));
+
+        let fill = if !is_known {
+            if selected { [0.052, 0.068, 0.092, 0.80] } else { [0.028, 0.038, 0.052, 0.72] }
+        } else if selected {
+            [0.11, 0.18, 0.26, 0.94]
+        } else if hovered {
+            [0.085, 0.132, 0.192, 0.90]
+        } else if idx % 2 == 0 {
+            [0.058, 0.086, 0.126, 0.88]
+        } else {
+            [0.048, 0.072, 0.108, 0.84]
+        };
+        push_rect(solid_over, row, fill);
+        push_border(
+            solid_over,
+            row,
+            if is_known && (selected || equipped_slot.is_some()) { 1.3 } else { 0.9 },
+            if !is_known {
+                [0.18, 0.26, 0.30, 0.36]
+            } else if selected {
+                cyan_bright
+            } else if equipped_slot.is_some() {
+                align_col
+            } else {
+                border_dim
+            },
+        );
+        let stripe_col = if is_known { align_col } else { [0.20, 0.28, 0.32, 0.45] };
+        push_rect(solid_over, [row[0], row[1], 4.0, row[3]], stripe_col);
+
+        if is_known {
+            let title = if build_ctx.campaign_synced {
+                format!("{} [KNOWN T{}]  ({:.0} FP | {:.1}S)", power.tier_name(display_tier), display_tier, cost, cd)
+            } else {
+                format!("{}  ({:.0} FP | {:.1}S)", power.tier_name(display_tier), cost, cd)
+            };
+            draw_text(text_quads, solid_over, font, &title, row[0] + 12.0, row[1] + 6.5, 10.2, text_hi, 0.30);
+            draw_text(text_quads, solid_over, font, power.progression_summary(), row[0] + 12.0, row[1] + 27.5, 8.2, text_mid, 0.20);
+        } else {
+            let title = format!("{}  [UNLEARNED]", power.tier_name(1));
+            draw_text(text_quads, solid_over, font, &title, row[0] + 12.0, row[1] + 6.5, 10.0, text_dim, 0.26);
+            draw_text(
+                text_quads,
+                solid_over,
+                font,
+                "UNLEARNED — LEARN AT LEVEL-UP IN KOTOR II",
+                row[0] + 12.0,
+                row[1] + 27.5,
+                8.0,
+                [0.26, 0.42, 0.44, 0.78],
+                0.18,
+            );
+        }
+
+        // Tier badge / cycler button
+        let tbtn = force_loadout_tier_btn_rect(idx);
+        let thov = !build_ctx.campaign_synced && state.hovered_force_tier_btn == Some(idx);
+        let (tfill, tborder, tlbl, tcol) = if build_ctx.campaign_synced && !is_known {
+            ([0.04, 0.05, 0.07, 0.72], [0.24, 0.26, 0.30, 0.45], "LOCK".to_string(), text_dim)
+        } else if build_ctx.campaign_synced {
+            ([0.04, 0.18, 0.16, 0.92], emerald, format!("T{}/{}", display_tier, max_t), emerald)
+        } else {
+            (
+                if thov { [0.22, 0.34, 0.44, 0.96] } else { [0.09, 0.13, 0.20, 0.92] },
+                if display_tier >= max_t { emerald } else { amber },
+                format!("T{}/{}", display_tier, max_t),
+                if display_tier >= max_t { emerald } else { amber },
+            )
+        };
+        push_rect(solid_over, tbtn, tfill);
+        push_border(solid_over, tbtn, 1.1, tborder);
+        let tw = measure_text(font, &tlbl, 10.0, 0.32);
+        draw_text(
+            text_quads,
+            solid_over,
+            font,
+            &tlbl,
+            tbtn[0] + (tbtn[2] - tw) * 0.5,
+            tbtn[1] + 9.0,
+            10.0,
+            tcol,
+            0.32,
+        );
+
+        // 5 Quick-Slot bind buttons [1]..[5] (non-bindable & dimmed when unlearned in Campaign Mode!)
+        for slot in 0..5 {
+            let sbtn = force_loadout_slot_btn_rect(idx, slot);
+            let is_bound = build_ctx.force_slots[slot] == Some(power);
+            let shov = is_known && state.hovered_force_slot_btn == Some((idx, slot));
+            let sfill = if !is_known {
+                [0.032, 0.042, 0.058, 0.65]
+            } else if is_bound {
+                [0.16, 0.38, 0.48, 0.98]
+            } else if shov {
+                [0.18, 0.24, 0.34, 0.96]
+            } else {
+                [0.06, 0.09, 0.13, 0.88]
+            };
+            let sbcol = if !is_known {
+                [0.16, 0.22, 0.26, 0.32]
+            } else if is_bound {
+                cyan_bright
+            } else if shov {
+                amber
+            } else {
+                border_dim
+            };
+            push_rect(solid_over, sbtn, sfill);
+            push_border(solid_over, sbtn, if is_bound { 1.5 } else { 1.0 }, sbcol);
+            let slbl = format!("{}", slot + 1);
+            let sw = measure_text(font, &slbl, 10.5, 0.3);
+            draw_text(
+                text_quads,
+                solid_over,
+                font,
+                &slbl,
+                sbtn[0] + (sbtn[2] - sw) * 0.5,
+                sbtn[1] + 9.0,
+                10.5,
+                if !is_known {
+                    [0.20, 0.30, 0.32, 0.55]
+                } else if is_bound {
+                    text_hi
+                } else {
+                    text_dim
+                },
+                0.3,
+            );
+        }
+    }
+
+    if build_ctx.campaign_synced {
+        let mut names: Vec<&'static str> = Vec::new();
+        for &sid in &build_ctx.raw_known_powers {
+            if let Some(nm) = kotor2_spell_display_name(sid)
+                && !names.contains(&nm)
+            {
+                names.push(nm);
+            }
+        }
+        let strip = if names.is_empty() {
+            "LIVE KOTOR II POWERS (SYNCED): NONE LEARNED YET".to_string()
+        } else {
+            let joined = names.join("  |  ");
+            let clipped: String = joined.chars().take(102).collect();
+            format!("LIVE KOTOR II POWERS ({}): {clipped}", names.len())
+        };
+        draw_text(text_quads, solid_over, font, &strip, 66.0, 610.0, 8.6, emerald, 0.24);
     }
 }
 
@@ -2706,6 +6643,300 @@ fn build_audio_tab(
         text_mid,
         0.35,
     );
+}
+
+fn build_arena_tab(
+    state: &ControlsMenuState,
+    font: Option<&FontAtlasData>,
+    solid_over: &mut Vec<UiVertex>,
+    text_quads: &mut Vec<UiVertex>,
+) {
+    let cyan_bright = [0.34, 0.98, 0.84, 1.0];
+    let amber = [0.94, 0.78, 0.34, 1.0];
+    let crimson = [0.96, 0.32, 0.32, 1.0];
+    let emerald = [0.22, 0.90, 0.68, 1.0];
+    let border_dim = [0.16, 0.68, 0.62, 0.42];
+    let text_hi = [0.84, 0.99, 0.95, 1.0];
+    let text_mid = [0.48, 0.82, 0.76, 1.0];
+    let text_dim = [0.28, 0.56, 0.52, 1.0];
+
+    let diff = state.controls.combat_difficulty.clamp(DIFFICULTY_MIN, DIFFICULTY_MAX);
+    let diff_pct = (diff * 100.0).round() as i32;
+    let diff_tier = difficulty_tier_label(diff);
+    let diff_frac = ((diff - DIFFICULTY_MIN) / (DIFFICULTY_MAX - DIFFICULTY_MIN)).clamp(0.0, 1.0);
+    let diff_col = if diff >= 1.55 {
+        crimson
+    } else if diff >= 1.15 {
+        [1.0, 0.54, 0.22, 1.0]
+    } else if diff >= 0.85 {
+        amber
+    } else {
+        emerald
+    };
+
+    // --- 1. TOP CARD: CONTINUOUS COMBAT DIFFICULTY SLIDER (25% PADAWAN .. 200% DARTH NIGHTMARE) ---
+    let diff_panel = [64.0, 112.0, 1152.0, 96.0];
+    push_rect(solid_over, diff_panel, [0.020, 0.072, 0.076, 0.92]);
+    push_border(solid_over, diff_panel, 1.1, diff_col);
+    draw_text(
+        text_quads,
+        solid_over,
+        font,
+        "COMBAT DIFFICULTY & ENEMY INTELLIGENCE",
+        diff_panel[0] + 18.0,
+        diff_panel[1] + 10.0,
+        11.2,
+        cyan_bright,
+        0.42,
+    );
+
+    // Clickable `VERBOSE HUD: OFF / ON` toggle pill (left of Blood & Gore pill).
+    let vhud_r = arena_verbose_hud_toggle_rect();
+    let vhud_on = state.controls.verbose_hud;
+    let vhud_hov = state.hovered_verbose_hud_btn;
+    let vhud_accent = if vhud_on { cyan_bright } else { text_mid };
+    let vhud_fill = if vhud_on {
+        if vhud_hov { [0.10, 0.34, 0.38, 0.96] } else { [0.06, 0.22, 0.26, 0.94] }
+    } else if vhud_hov {
+        [0.14, 0.22, 0.28, 0.96]
+    } else {
+        [0.06, 0.10, 0.14, 0.92]
+    };
+    push_rect(solid_over, vhud_r, vhud_fill);
+    push_border(
+        solid_over,
+        vhud_r,
+        if vhud_on || vhud_hov { 1.4 } else { 1.0 },
+        if vhud_hov { text_hi } else { vhud_accent },
+    );
+    let vhud_lbl = if vhud_on { "VERBOSE HUD: ON" } else { "VERBOSE HUD: OFF" };
+    let vhud_tw = measure_text(font, vhud_lbl, 10.0, 0.32);
+    draw_text(
+        text_quads,
+        solid_over,
+        font,
+        vhud_lbl,
+        vhud_r[0] + (vhud_r[2] - vhud_tw) * 0.5,
+        vhud_r[1] + 7.5,
+        10.0,
+        if vhud_on { text_hi } else { text_mid },
+        0.32,
+    );
+
+    // Clickable `BLOOD & GORE: ON / OFF` toggle pill in the upper-right of the difficulty panel.
+    let gore_r = arena_gore_toggle_rect();
+    let gore_on = state.controls.gore_enabled;
+    let gore_hov = state.hovered_gore_btn;
+    let gore_accent = if gore_on { crimson } else { text_mid };
+    let gore_fill = if gore_on {
+        if gore_hov { [0.42, 0.08, 0.10, 0.96] } else { [0.26, 0.05, 0.07, 0.94] }
+    } else if gore_hov {
+        [0.14, 0.22, 0.28, 0.96]
+    } else {
+        [0.06, 0.10, 0.14, 0.92]
+    };
+    push_rect(solid_over, gore_r, gore_fill);
+    push_border(
+        solid_over,
+        gore_r,
+        if gore_on || gore_hov { 1.4 } else { 1.0 },
+        if gore_hov { text_hi } else { gore_accent },
+    );
+    let gore_lbl = if gore_on { "BLOOD & GORE: ON" } else { "BLOOD & GORE: OFF" };
+    let gore_tw = measure_text(font, gore_lbl, 10.2, 0.35);
+    draw_text(
+        text_quads,
+        solid_over,
+        font,
+        gore_lbl,
+        gore_r[0] + (gore_r[2] - gore_tw) * 0.5,
+        gore_r[1] + 7.5,
+        10.2,
+        if gore_on { [1.0, 0.86, 0.86, 1.0] } else { text_mid },
+        0.35,
+    );
+
+    let minus_r = arena_diff_minus_rect();
+    let plus_r = arena_diff_plus_rect();
+    let track_r = arena_diff_track_rect();
+    for (br, lbl, hov) in [
+        (minus_r, "-", state.hovered_diff_btn == Some(-10)),
+        (plus_r, "+", state.hovered_diff_btn == Some(10)),
+    ] {
+        push_rect(solid_over, br, if hov { [0.18, 0.32, 0.44, 0.96] } else { [0.08, 0.12, 0.18, 0.92] });
+        push_border(solid_over, br, 1.2, if hov { cyan_bright } else { border_dim });
+        let lw = measure_text(font, lbl, 15.0, 0.4);
+        draw_text(text_quads, solid_over, font, lbl, br[0] + (br[2] - lw) * 0.5, br[1] + 6.0, 15.0, text_hi, 0.4);
+    }
+
+    let bar_y = track_r[1] + 7.0;
+    let bar_h = 14.0;
+    let bar_bg = [track_r[0], bar_y, track_r[2], bar_h];
+    push_rect(solid_over, bar_bg, [0.03, 0.05, 0.08, 0.96]);
+    push_border(solid_over, bar_bg, 1.0, if state.hovered_diff_track { diff_col } else { border_dim });
+    if diff_frac > 0.002 {
+        push_horiz_grad_rect(
+            solid_over,
+            [track_r[0] + 1.0, bar_y + 1.0, (track_r[2] - 2.0) * diff_frac, bar_h - 2.0],
+            emerald,
+            diff_col,
+        );
+    }
+    let thumb_x = track_r[0] + track_r[2] * diff_frac - 7.0;
+    let thumb_r = [thumb_x, track_r[1] + 1.0, 14.0, track_r[3] - 2.0];
+    push_rect(solid_over, thumb_r, if state.hovered_diff_track { text_hi } else { diff_col });
+    push_border(solid_over, thumb_r, 1.2, [0.02, 0.04, 0.06, 1.0]);
+
+    let tier_readout = format!("{diff_pct}% // {diff_tier}");
+    draw_text(text_quads, solid_over, font, &tier_readout, 888.0, 153.0, 14.0, diff_col, 0.45);
+    let dmg_m = enemy_damage_scale(diff);
+    let tempo_m = 1.0 / enemy_cooldown_scale(diff, 0.85).max(0.1);
+    let intel_delta = ((diff - 1.0) * 22.0).round() as i32;
+    let stat_strip = format!(
+        "ENEMY DAMAGE: {:.2}X   |   AI AGGRESSION: {:.2}X   |   INTELLIGENCE MOD: {:+}%   |   RETREAT & ESCAPE TRIGGERS ENEMY LEARNING!",
+        dmg_m, tempo_m, intel_delta
+    );
+    draw_text(text_quads, solid_over, font, &stat_strip, diff_panel[0] + 18.0, diff_panel[1] + 76.0, 9.6, text_mid, 0.28);
+
+    // --- 2. MIDDLE STRIP: ARENA MODE BUTTONS + LIVE NEMESIS MEMORY READOUT ---
+    let mode_panel = [64.0, 212.0, 1152.0, 70.0];
+    push_rect(solid_over, mode_panel, [0.018, 0.068, 0.072, 0.90]);
+    push_border(solid_over, mode_panel, 1.0, border_dim);
+
+    let mode_btns: [(&str, bool, [f32; 4]); 4] = [
+        ("ACTIVE DUEL (DISCOVER & CHASE)", state.arena_sparring_mode == SparringMode::ActiveDuel, crimson),
+        ("TRAINING (PASSIVE DUMMIES)", state.arena_sparring_mode == SparringMode::Training, cyan_bright),
+        ("FREE ROAM (HIDE ARENA FOES)", state.arena_sparring_mode == SparringMode::FreeRoam, emerald),
+        ("RESET NEMESIS MEMORY", false, amber),
+    ];
+    for (idx, &(lbl, active, accent)) in mode_btns.iter().enumerate() {
+        let br = arena_mode_btn_rect(idx);
+        let hov = state.hovered_arena_mode_btn == Some(idx);
+        let is_action = idx == 3;
+        let fill = if active {
+            [accent[0] * 0.28, accent[1] * 0.28, accent[2] * 0.30, 0.96]
+        } else if is_action {
+            if hov { [0.28, 0.19, 0.06, 0.96] } else { [0.14, 0.10, 0.04, 0.92] }
+        } else if hov {
+            [0.14, 0.20, 0.28, 0.95]
+        } else {
+            [0.065, 0.095, 0.138, 0.90]
+        };
+        push_rect(solid_over, br, fill);
+        let border_col = if active || hov {
+            accent
+        } else if is_action {
+            [amber[0], amber[1], amber[2], 0.70]
+        } else {
+            border_dim
+        };
+        push_border(solid_over, br, if active || is_action { 1.4 } else { 1.0 }, border_col);
+        let lw = measure_text(font, lbl, 9.8, 0.3);
+        let txt_col = if active {
+            text_hi
+        } else if is_action {
+            amber
+        } else if hov {
+            accent
+        } else {
+            text_mid
+        };
+        draw_text(
+            text_quads,
+            solid_over,
+            font,
+            lbl,
+            br[0] + (br[2] - lw) * 0.5,
+            br[1] + 9.5,
+            9.8,
+            txt_col,
+            0.3,
+        );
+    }
+
+    let nem_line = if !state.arena_available {
+        "CAMPAIGN MODE // LIVE ENCOUNTERS  (SPARRING ARENA OPPONENTS AVAILABLE ON DANTOOINE 601DAN)".to_string()
+    } else {
+        format!("ADAPTED NEMESIS MEMORY ({}): {}", state.arena_adapted_count, state.arena_memory_summary)
+    };
+    draw_text(
+        text_quads,
+        solid_over,
+        font,
+        &nem_line,
+        mode_panel[0] + 14.0,
+        mode_panel[1] + 51.0,
+        9.4,
+        if !state.arena_available {
+            cyan_bright
+        } else if state.arena_adapted_count > 0 {
+            amber
+        } else {
+            text_dim
+        },
+        0.26,
+    );
+
+    // --- 3. BOTTOM 2x7 GRID: SELECTABLE TRAINING / ARENA OPPONENTS WITH SLIDING INTELLIGENCE BARS ---
+    for (idx, &choice) in TrainingOpponentChoice::ALL.iter().enumerate() {
+        let card = arena_opponent_card_rect(idx);
+        let active = state.arena_available && state.controls.training_opponent == choice;
+        let selected = state.selected_arena_card == idx;
+        let hovered = state.hovered_arena_card == Some(idx);
+        let eff_intel = effective_enemy_intelligence(choice.representative_intel(), diff, 0);
+        let intel_pct = (eff_intel * 100.0).round() as i32;
+        let intel_col = if eff_intel >= 0.85 {
+            crimson
+        } else if eff_intel >= 0.60 {
+            amber
+        } else {
+            emerald
+        };
+
+        let fill = if active {
+            [0.12, 0.22, 0.30, 0.96]
+        } else if hovered || selected {
+            [0.09, 0.14, 0.21, 0.92]
+        } else {
+            [0.052, 0.078, 0.114, 0.88]
+        };
+        push_rect(solid_over, card, fill);
+        push_border(
+            solid_over,
+            card,
+            if active { 1.6 } else { 1.0 },
+            if active { cyan_bright } else if hovered || selected { amber } else { border_dim },
+        );
+        push_rect(solid_over, [card[0], card[1], 4.5, card[3]], intel_col);
+
+        draw_text(text_quads, solid_over, font, choice.label(), card[0] + 14.0, card[1] + 3.5, 10.0, text_hi, 0.30);
+        draw_text(text_quads, solid_over, font, choice.subtitle(), card[0] + 14.0, card[1] + 17.5, 8.3, text_mid, 0.20);
+
+        if active {
+            let tag = "[ACTIVE]";
+            let tw = measure_text(font, tag, 9.0, 0.28);
+            draw_text(text_quads, solid_over, font, tag, card[0] + card[2] - tw - 12.0, card[1] + 4.0, 9.0, cyan_bright, 0.28);
+        } else if !state.arena_available {
+            let tag = "[601DAN]";
+            let tw = measure_text(font, tag, 8.4, 0.24);
+            draw_text(text_quads, solid_over, font, tag, card[0] + card[2] - tw - 12.0, card[1] + 4.5, 8.4, text_dim, 0.24);
+        }
+
+        // Sliding Intelligence Scale Bar inside each opponent card!
+        let ib_x = card[0] + 14.0;
+        let ib_y = card[1] + 32.5;
+        let ib_w = 228.0;
+        let ib_h = 6.5;
+        push_rect(solid_over, [ib_x, ib_y, ib_w, ib_h], [0.03, 0.05, 0.08, 0.95]);
+        push_rect(solid_over, [ib_x + 1.0, ib_y + 1.0, (ib_w - 2.0) * eff_intel, ib_h - 2.0], intel_col);
+        push_border(solid_over, [ib_x, ib_y, ib_w, ib_h], 1.0, [intel_col[0], intel_col[1], intel_col[2], 0.65]);
+        let intel_lbl = if choice == TrainingOpponentChoice::TrainingDummy {
+            "PASSIVE // SILENT PRACTICE".to_string()
+        } else {
+            format!("INT {intel_pct}% // {}", intelligence_tier_label(eff_intel))
+        };
+        draw_text(text_quads, solid_over, font, &intel_lbl, ib_x + ib_w + 12.0, ib_y - 1.5, 8.4, intel_col, 0.24);
+    }
 }
 
 // ============================================================================
@@ -2853,8 +7084,8 @@ fn draw_world_impact_bursts(
             ImpactVfxKind::SaberHit => ([1.0, 0.78, 0.30], [1.0, 0.82, 0.32], 32.0, 18u32, 3.8),
             ImpactVfxKind::SaberCrit => ([1.0, 0.86, 0.34], [1.0, 0.90, 0.38], 46.0, 26u32, 4.6),
             ImpactVfxKind::BladeClash => ([0.62, 0.94, 1.0], [1.0, 0.92, 0.55], 40.0, 22u32, 4.2),
-            ImpactVfxKind::GuardBreak => ([1.0, 0.76, 0.20], [1.0, 0.82, 0.26], 48.0, 24u32, 4.4),
-            ImpactVfxKind::UnarmedHit => ([0.95, 0.86, 0.68], [1.0, 0.88, 0.62], 26.0, 14u32, 3.0),
+            ImpactVfxKind::GuardBreak => ([1.0, 0.78, 0.26], [1.0, 0.84, 0.30], 22.0, 16u32, 3.4),
+            ImpactVfxKind::UnarmedHit => ([0.98, 0.88, 0.64], [1.0, 0.90, 0.60], 22.0, 12u32, 2.8),
         };
 
         // 1. Incandescent contact starburst & plasma flash right at exact 3D contact point!
@@ -2893,34 +7124,16 @@ fn draw_world_impact_bursts(
                 ImpactVfxKind::GuardBreak | ImpactVfxKind::SaberCrit | ImpactVfxKind::BladeClash | ImpactVfxKind::UnarmedHit
             );
             if show_ring {
-                let ring_r = core_r * px_scale * (0.45 + 2.15 * t.powf(0.70));
-                let ring_w = if b.kind == ImpactVfxKind::GuardBreak { 5.2 } else { 3.2 };
+                let ring_r = core_r * px_scale * (0.45 + 1.25 * t.powf(0.75));
+                let ring_w = if b.kind == ImpactVfxKind::GuardBreak { 2.8 } else { 2.2 };
                 push_ring(
                     out,
                     sc,
                     ring_r,
                     ring_w * (0.4 + 0.6 * fade),
-                    [halo_rgb[0], halo_rgb[1], halo_rgb[2], 0.85 * fade],
+                    [halo_rgb[0], halo_rgb[1], halo_rgb[2], 0.58 * fade],
                     28,
                 );
-                if b.kind == ImpactVfxKind::GuardBreak {
-                    // Secondary inner bright white-gold shatter ring + 10 radial shards!
-                    push_ring(out, sc, ring_r * 0.72, 2.8 * fade, [1.0, 0.98, 0.85, 0.88 * fade], 24);
-                    for s_i in 0..10 {
-                        let ang = (s_i as f32 / 10.0) * std::f32::consts::TAU + 0.22;
-                        let r0 = ring_r * 0.72;
-                        let r1 = ring_r * 1.28;
-                        push_tapered_streak(
-                            out,
-                            (sc.0 + ang.cos() * r1, sc.1 + ang.sin() * r1),
-                            (sc.0 + ang.cos() * r0, sc.1 + ang.sin() * r0),
-                            5.0 * fade,
-                            1.4,
-                            [1.0, 0.88, 0.30, 0.92 * fade],
-                            [1.0, 1.0, 0.95, 0.25 * fade],
-                        );
-                    }
-                }
             }
         }
 
@@ -2963,6 +7176,842 @@ fn draw_world_impact_bursts(
             }
         }
     }
+}
+
+/// Renders bone-anchored, razor-sharp tapered molten-orange -> dark-charred lightsaber slash gashes
+/// and dark-crimson gore wounds on enemies (zero blunt rectangular sticker bars!).
+fn draw_world_scorch_marks(
+    marks: &[ScorchMarkVisual],
+    camera: &Camera,
+    aspect: f32,
+    out: &mut Vec<UiVertex>,
+) {
+    for m in marks {
+        let (Some(sa), Some(sb)) = (
+            project_world_to_virtual(m.a, camera, aspect),
+            project_world_to_virtual(m.b, camera, aspect),
+        ) else {
+            continue;
+        };
+        let fade = (1.0 - (m.age_s / 12.0).clamp(0.0, 1.0)).powf(0.65);
+        if fade <= 0.02 {
+            continue;
+        }
+        let mid = ((sa.0 + sb.0) * 0.5, (sa.1 + sb.1) * 0.5);
+        if !m.is_saber {
+            // Unarmed bruises & blood now build directly onto the 3D model surface (zero 2D red bars!).
+            continue;
+        }
+        let thick = if m.is_lethal { 6.2 } else { 4.8 } * m.intensity.clamp(0.85, 1.25);
+        let heat = (1.0 - (m.age_s / 5.5).clamp(0.0, 1.0)).powf(1.05);
+        if heat <= 0.03 {
+            continue;
+        }
+        // Subtle cooling molten lightsaber cauterize seam
+        let halo = [1.0, 0.34, 0.04, 0.32 * heat];
+        let halo_tip = [1.0, 0.18, 0.02, 0.0];
+        push_tapered_streak(out, mid, sa, thick * 1.35, 0.3, halo, halo_tip);
+        push_tapered_streak(out, mid, sb, thick * 1.35, 0.3, halo, halo_tip);
+        let core = [1.0, 0.46 + 0.36 * heat, 0.08 + 0.20 * heat, 0.86 * heat];
+        let core_tip = [0.95, 0.22, 0.02, 0.06 * heat];
+        push_tapered_streak(out, mid, sa, thick * (0.42 + 0.14 * heat), 0.25, core, core_tip);
+        push_tapered_streak(out, mid, sb, thick * (0.42 + 0.14 * heat), 0.25, core, core_tip);
+    }
+}
+
+/// Renders authentic KOTOR II 4-quadrant curved targeting brackets with blue (passive/neutral)
+/// vs red (hostile/combat) highlights and translucent middle quadrant sections.
+fn draw_kotor_target_reticle(
+    out: &mut Vec<UiVertex>,
+    c: (f32, f32),
+    enemy: &EnemyHudInfo,
+    _combat_mode: bool,
+    clock_s: f32,
+) {
+    // Passive / non-aggroed targets glow authentic KOTOR II steel-blue; aggroed hostiles glow
+    // vivid KOTOR II crimson-red (with amber-gold corner accents when guard-broken).
+    let hostile = enemy.is_aggroed;
+    let pulse = 1.0 + 0.045 * (clock_s * 5.2).sin();
+    let flash_unblockable = enemy.is_unblockable_telegraph && (clock_s * 12.0).sin() >= 0.0;
+
+    // Authentic KOTOR II target reticle palette: steel-blue / electric cyan when passive,
+    // vivid KOTOR crimson-red when hostile/engaged, sleek & translucent so close-quarters strikes
+    // and chest trauma remain cleanly readable right through the reticle!
+    let (rim_col, inner_edge_col, mid_fill_col, wing_col, dot_col) = if flash_unblockable {
+        (
+            [1.0, 0.34, 0.16, 0.88],
+            [1.0, 0.56, 0.32, 0.72],
+            [0.96, 0.14, 0.10, 0.16],
+            [1.0, 0.86, 0.26, 0.90],
+            [1.0, 0.36, 0.20, 0.72],
+        )
+    } else if hostile {
+        (
+            [1.0, 0.22, 0.22, 0.74],
+            [1.0, 0.52, 0.48, 0.60],
+            [0.92, 0.12, 0.14, 0.13],
+            if enemy.is_guard_broken { [1.0, 0.80, 0.26, 0.84] } else { [1.0, 0.38, 0.34, 0.76] },
+            [1.0, 0.30, 0.28, 0.50],
+        )
+    } else {
+        (
+            [0.20, 0.72, 1.0, 0.76],
+            [0.54, 0.88, 1.0, 0.62],
+            [0.14, 0.54, 0.98, 0.13],
+            [0.42, 0.86, 1.0, 0.76],
+            [0.42, 0.88, 1.0, 0.50],
+        )
+    };
+    let dark_back = [0.02, 0.03, 0.05, 0.34];
+
+    let r_out = 23.0 * pulse;
+    let r_mid = 17.5 * pulse;
+    let r_in = 11.8 * pulse;
+    let half_span = 29.0f32.to_radians(); // 58 deg per quadrant -> crisp 32 deg cardinal gaps
+
+    for q in 0..4 {
+        let diag = (45.0 + 90.0 * q as f32).to_radians();
+        let a0 = diag - half_span;
+        let a1 = diag + half_span;
+
+        // 1. Translucent middle glass fill inside each of the 4 reticle quadrants
+        //    (stronger tint near outer rim, lighter translucency toward the inner middle!)
+        push_arc_sector(out, c, r_mid, r_out, a0, a1, mid_fill_col, 8);
+        push_arc_sector(
+            out,
+            c,
+            r_in,
+            r_mid,
+            a0,
+            a1,
+            [mid_fill_col[0], mid_fill_col[1], mid_fill_col[2], mid_fill_col[3] * 0.55],
+            8,
+        );
+
+        // 2. Subtle dark backing arc behind outer rim for high readability over bright backgrounds
+        push_arc_sector(out, c, r_out - 2.6, r_out + 1.4, a0, a1, dark_back, 8);
+
+        // 3. Bright KOTOR II outer highlight rim + delicate inner arc rim
+        push_arc_sector(out, c, r_out - 1.6, r_out + 0.8, a0, a1, rim_col, 8);
+        push_arc_sector(out, c, r_in - 0.6, r_in + 0.7, a0, a1, inner_edge_col, 8);
+
+        // 4. Radial end-caps sealing each of the 4 quadrant sections
+        for &a in &[a0, a1] {
+            let p_in = (c.0 + a.cos() * r_in, c.1 + a.sin() * r_in);
+            let p_out = (c.0 + a.cos() * r_out, c.1 + a.sin() * r_out);
+            push_line(out, p_in, p_out, 1.5, rim_col);
+        }
+
+        // 5. Crisp diagonal outer highlight wings (classic KOTOR II corner lock tabs)
+        let w_in = (c.0 + diag.cos() * (r_out - 1.0), c.1 + diag.sin() * (r_out - 1.0));
+        let w_out = (c.0 + diag.cos() * (r_out + 6.0), c.1 + diag.sin() * (r_out + 6.0));
+        push_line(out, w_in, w_out, 2.4, wing_col);
+    }
+
+    // Subtle cardinal inward cross-ticks at N/E/S/W framing the open transparent center
+    for k in 0..4 {
+        let card = (90.0 * k as f32).to_radians();
+        let p0 = (c.0 + card.cos() * (r_in - 3.6), c.1 + card.sin() * (r_in - 3.6));
+        let p1 = (c.0 + card.cos() * (r_in + 1.2), c.1 + card.sin() * (r_in + 1.2));
+        push_line(out, p0, p1, 1.4, inner_edge_col);
+    }
+
+    // Small semi-transparent center aim pip leaving the target clearly visible
+    push_disc(out, c, 2.2, dot_col, 10);
+}
+
+/// Renders subtle ballistic 3D lightsaber cauterize embers, fine smoke flecks, and realistic arterial mist droplets.
+fn draw_world_gore_particles(
+    particles: &[GoreParticleVfx],
+    camera: &Camera,
+    aspect: f32,
+    out: &mut Vec<UiVertex>,
+) {
+    for p in particles {
+        if p.max_age_s <= 0.0 {
+            continue;
+        }
+        let t = (p.age_s / p.max_age_s).clamp(0.0, 1.0);
+        let fade = (1.0 - t).powf(0.85);
+        if fade <= 0.02 {
+            continue;
+        }
+        let Some(head) = project_world_to_virtual(p.pos, camera, aspect) else { continue };
+        let tail_world = p.pos - p.vel * if p.is_smoke { 0.055 } else if p.is_ember { 0.036 } else { 0.032 };
+        let col = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
+        if p.is_smoke {
+            // Soft wispy curling translucent cauterize smoke plume (visible against tarmac, zero dots!).
+            let w_head = p.size * (1.10 + 1.20 * t);
+            let w_tail = p.size * (1.55 + 1.45 * t);
+            let smoke_a = col[3] * 0.58;
+            if let Some(tail) = project_world_to_virtual(tail_world, camera, aspect) {
+                push_tapered_streak(
+                    out,
+                    head,
+                    tail,
+                    w_head,
+                    w_tail,
+                    [col[0], col[1], col[2], smoke_a * 0.80],
+                    [col[0], col[1], col[2], 0.0],
+                );
+            }
+            push_disc(out, head, w_head * 0.78, [col[0], col[1], col[2], smoke_a * 0.48], 8);
+        } else if let Some(tail) = project_world_to_virtual(tail_world, camera, aspect) {
+            let w = p.size * (0.55 + 0.45 * fade);
+            if p.is_ember {
+                push_tapered_streak(out, head, tail, w * 1.25, 0.6, col, [col[0], col[1] * 0.4, 0.02, 0.0]);
+                push_disc(out, head, w * 0.45, [1.0, 0.95, 0.82, 0.88 * fade], 6);
+            } else {
+                push_tapered_streak(out, head, tail, w * 1.15, w * 0.28, col, [col[0] * 0.4, col[1] * 0.3, col[2] * 0.3, 0.05 * fade]);
+                push_disc(out, head, w * 0.48, col, 6);
+            }
+        } else {
+            push_disc(out, head, p.size * 0.48, col, 6);
+        }
+    }
+}
+
+/// Renders crackling, organic ground-hugging 3D burning molten fire pools left by Furnace Boss fireballs:
+/// irregular dark scorched soot base, fractured glowing molten slag patches on the 3D floor plane,
+/// 16 flickering jagged vertical flame tongues, curling soot wisps, and rising spark motes!
+fn draw_world_fire_pools(
+    pools: &[FirePoolVfx],
+    clock_s: f32,
+    camera: &Camera,
+    aspect: f32,
+    out: &mut Vec<UiVertex>,
+) {
+    for pool in pools {
+        if pool.remaining_s <= 0.0 || pool.max_duration_s <= 0.0 || pool.radius <= 0.05 {
+            continue;
+        }
+        let fade = (pool.remaining_s / 0.85).clamp(0.0, 1.0);
+        let center_z = pool.pos + Vec3::Z * 0.04;
+        let Some(sc_center) = project_world_to_virtual(center_z, camera, aspect) else {
+            continue;
+        };
+        let px_per_m = project_world_to_virtual(center_z + Vec3::Z * 0.5, camera, aspect)
+            .map(|top| ((top.0 - sc_center.0).hypot(top.1 - sc_center.1) * 2.0).clamp(18.0, 140.0))
+            .unwrap_or(52.0);
+        let seed = ((pool.pos.x * 131.7 + pool.pos.y * 257.3).to_bits()) ^ 0x517C_C1B7;
+
+        // 1. Irregular dark scorched soot & charred ash floor base (true 3D ground-plane polygon!)
+        const BASE_N: usize = 12;
+        let mut base_pts = [(0.0f32, 0.0f32); BASE_N];
+        let mut base_valid = true;
+        for i in 0..BASE_N {
+            let ang = (i as f32 / BASE_N as f32) * std::f32::consts::TAU;
+            let rad = pool.radius * (0.86 + 0.30 * spark_hash(seed, i as u32, 1));
+            let wp = center_z + Vec3::new(ang.cos() * rad, ang.sin() * rad, 0.0);
+            if let Some(sp) = project_world_to_virtual(wp, camera, aspect) {
+                base_pts[i] = sp;
+            } else {
+                base_valid = false;
+                break;
+            }
+        }
+        if base_valid {
+            let soot_center = [0.06, 0.025, 0.015, 0.66 * fade];
+            let soot_edge = [0.03, 0.015, 0.010, 0.0];
+            for i in 0..BASE_N {
+                push_tri_grad(out, sc_center, soot_center, base_pts[i], soot_edge, base_pts[(i + 1) % BASE_N], soot_edge);
+            }
+        }
+
+        // 2. 8 irregular glowing molten slag patches & cracked lava pockets on the 3D floor plane
+        for p_idx in 0..8u32 {
+            let pf = p_idx as f32;
+            let ang = pf * 2.399_963 + spark_hash(seed, p_idx, 3) * 0.6;
+            let dist = pool.radius * (0.14 + 0.66 * ((pf + 0.5) / 8.0).sqrt());
+            let patch_c = center_z + Vec3::new(ang.cos() * dist, ang.sin() * dist, 0.01);
+            let Some(spc) = project_world_to_virtual(patch_c, camera, aspect) else {
+                continue;
+            };
+            let pulse = 0.72 + 0.28 * (clock_s * (8.5 + (p_idx % 4) as f32 * 1.9) + pf * 2.1).sin();
+            let patch_r = pool.radius * (0.18 + 0.14 * spark_hash(seed, p_idx, 4));
+
+            const PATCH_N: usize = 5;
+            let mut outer_pts = [(0.0f32, 0.0f32); PATCH_N];
+            let mut inner_pts = [(0.0f32, 0.0f32); PATCH_N];
+            let mut ok = true;
+            for j in 0..PATCH_N {
+                let a = (j as f32 / PATCH_N as f32) * std::f32::consts::TAU + spark_hash(seed, p_idx * 7 + j as u32, 5) * 0.5;
+                let rr = patch_r * (0.68 + 0.55 * spark_hash(seed, p_idx * 7 + j as u32, 6));
+                let wp_o = patch_c + Vec3::new(a.cos() * rr, a.sin() * rr, 0.0);
+                let wp_i = patch_c + Vec3::new(a.cos() * rr * 0.48, a.sin() * rr * 0.48, 0.005);
+                if let (Some(so), Some(si)) = (
+                    project_world_to_virtual(wp_o, camera, aspect),
+                    project_world_to_virtual(wp_i, camera, aspect),
+                ) {
+                    outer_pts[j] = so;
+                    inner_pts[j] = si;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                let magma_core = [0.96, 0.24, 0.02, 0.72 * fade * pulse];
+                let magma_rim = [0.76, 0.09, 0.01, 0.0];
+                let slag_hot = [1.0, 0.76, 0.18, 0.86 * fade * pulse];
+                let slag_rim = [1.0, 0.36, 0.04, 0.12 * fade * pulse];
+                for j in 0..PATCH_N {
+                    push_tri_grad(out, spc, magma_core, outer_pts[j], magma_rim, outer_pts[(j + 1) % PATCH_N], magma_rim);
+                    push_tri_grad(out, spc, slag_hot, inner_pts[j], slag_rim, inner_pts[(j + 1) % PATCH_N], slag_rim);
+                }
+            }
+        }
+
+        // 3. 4 rising dark curling soot smoke wisps drifting above the hottest central cracks
+        for s_idx in 0..4u32 {
+            let sf = s_idx as f32;
+            let u = (clock_s * (0.58 + 0.12 * s_idx as f32) + sf * 0.27).fract();
+            let ang = sf * 1.9 + clock_s * 0.7;
+            let dist = pool.radius * (0.12 + 0.38 * spark_hash(seed, s_idx, 9));
+            let wp = center_z
+                + Vec3::new(
+                    ang.cos() * dist + (clock_s * 1.8 + sf).sin() * 0.12 * u,
+                    ang.sin() * dist + (clock_s * 1.5 + sf).cos() * 0.12 * u,
+                    0.18 + u * 1.05,
+                );
+            if let Some(sp) = project_world_to_virtual(wp, camera, aspect) {
+                let env = (u * 3.5).min(1.0) * (1.0 - u).powf(0.9);
+                let sr = (px_per_m * (0.16 + 0.26 * u)).clamp(6.0, 34.0);
+                push_smoke_puff(
+                    out,
+                    sp,
+                    sr,
+                    clock_s * 1.4 + sf * 2.1,
+                    [0.09, 0.055, 0.042, 0.36 * fade * env],
+                    [0.04, 0.025, 0.02, 0.0],
+                    seed.wrapping_add(s_idx * 97),
+                );
+            }
+        }
+
+        // 4. 16 crackling, flickering jagged flame tongues dancing unevenly across the pool radius
+        for k in 0..16u32 {
+            let kf = k as f32;
+            let ang = kf * 2.399_963 + spark_hash(seed, k, 11) * 0.45 + 0.18 * (clock_s * 1.4 + kf).sin();
+            let r_frac = (0.10 + 0.84 * ((kf + 0.4) / 16.0).sqrt()).clamp(0.08, 0.94);
+            let base = center_z + Vec3::new(ang.cos() * pool.radius * r_frac, ang.sin() * pool.radius * r_frac, 0.02);
+            let ph = clock_s * (11.5 + (k % 5) as f32 * 2.2) + kf * 2.4;
+            let flick = (0.5 + 0.5 * ph.sin()).powf(1.3);
+            let h = (0.20 + 0.44 * flick) * (1.18 - 0.52 * r_frac) * fade;
+            let sway_x = (clock_s * 7.8 + kf * 1.9).cos() * 0.10 * h;
+            let sway_y = (clock_s * 6.9 + kf * 2.3).sin() * 0.10 * h;
+            let tip = base + Vec3::new(sway_x, sway_y, h.max(0.08));
+            if let (Some(sb), Some(st)) = (
+                project_world_to_virtual(base, camera, aspect),
+                project_world_to_virtual(tip, camera, aspect),
+            ) {
+                let hw = (px_per_m * (0.09 + 0.07 * spark_hash(seed, k, 12)) * (0.7 + 0.4 * flick) * fade).clamp(3.0, 18.0);
+                let asym = (spark_hash(seed, k, 13) - 0.5) * 1.8;
+                push_flame_shard(
+                    out,
+                    sb,
+                    st,
+                    hw,
+                    asym,
+                    [1.0, 0.34, 0.03, 0.86 * fade],
+                    [0.82, 0.11, 0.01, 0.68 * fade],
+                    [0.72, 0.07, 0.0, 0.0],
+                );
+                // Inner bright incandescent gold tongue on hotter flames
+                if k % 2 == 0 {
+                    let mid_tip = (sb.0 + (st.0 - sb.0) * 0.68, sb.1 + (st.1 - sb.1) * 0.68);
+                    push_flame_shard(
+                        out,
+                        sb,
+                        mid_tip,
+                        hw * 0.52,
+                        -asym * 0.6,
+                        [1.0, 0.90, 0.36, 0.90 * fade],
+                        [1.0, 0.54, 0.08, 0.65 * fade],
+                        [1.0, 0.30, 0.02, 0.0],
+                    );
+                }
+            }
+        }
+
+        // 5. 10 rising dancing spark motes spiraling upward from the burning pool
+        for k in 0..10u32 {
+            let kf = k as f32;
+            let u = (clock_s * (0.92 + 0.28 * (k % 3) as f32) + kf * 0.19).fract();
+            let u_tail = (u - 0.09).max(0.0);
+            let base_ang = kf * 2.399_963 + spark_hash(seed, k, 15) * 1.2;
+            let base_r = pool.radius * (0.14 + 0.74 * spark_hash(seed, k, 16));
+            let pos_at = |t_u: f32| -> Vec3 {
+                let sw = t_u * 4.2 + kf * 1.7;
+                center_z
+                    + Vec3::new(
+                        base_ang.cos() * base_r + sw.cos() * 0.14 * t_u,
+                        base_ang.sin() * base_r + sw.sin() * 0.14 * t_u,
+                        0.06 + t_u * 1.18,
+                    )
+            };
+            if let (Some(sh), Some(st)) = (
+                project_world_to_virtual(pos_at(u), camera, aspect),
+                project_world_to_virtual(pos_at(u_tail), camera, aspect),
+            ) {
+                let sp_fade = (1.0 - u).powf(0.8) * fade;
+                let col_h = if k % 3 == 0 {
+                    [1.0, 0.96, 0.68, 0.96 * sp_fade]
+                } else {
+                    [1.0, 0.44, 0.08, 0.92 * sp_fade]
+                };
+                push_tapered_streak(out, sh, st, 2.8, 0.5, col_h, [col_h[0], col_h[1] * 0.4, 0.02, 0.0]);
+            }
+        }
+    }
+}
+
+/// Renders dense, chaotic, volumetric-feeling particle molten fireballs (ZERO flat concentric target orbs!):
+/// 1. 6 billowing dark ash/soot smoke puffs trailing along `-vel_dir` and rising slightly `+Z` (`0.38..0.52` alpha)
+/// 2. 10 churning jagged outer flame tongues + 3 nose-turbulence licks (`#C81800` volcanic crimson -> `#FF4A00` molten orange)
+/// 3. 6 tumbling asymmetric incandescent slag chunks & white-hot magma core flecks
+/// 4. 8 flying trailing bright yellow-white & crimson spark streaks peeling off backward with gravity sag!
+fn draw_world_fireballs(
+    fireballs: &[MoltenFireballVfx],
+    clock_s: f32,
+    camera: &Camera,
+    aspect: f32,
+    out: &mut Vec<UiVertex>,
+) {
+    for fb in fireballs {
+        let Some(sc) = project_world_to_virtual(fb.pos, camera, aspect) else {
+            continue;
+        };
+        // Perspective-correct screen radius by projecting one world radius above the fireball center
+        let r_px = project_world_to_virtual(fb.pos + Vec3::Z * fb.radius, camera, aspect)
+            .map(|top| ((top.0 - sc.0).hypot(top.1 - sc.1)).clamp(10.0, 72.0))
+            .unwrap_or(22.0);
+        let life_frac = (fb.age_s / fb.max_life.max(0.1)).clamp(0.0, 1.0);
+        let scale = 1.0 - 0.10 * life_frac;
+        let r = r_px * scale;
+
+        // Deterministic per-fireball seed so simultaneous fireballs churn independently
+        let seed = ((fb.vel.x * 73.1 + fb.vel.y * 137.3 + fb.max_life * 53.7).to_bits()) ^ 0x9E37_79B9;
+        let t = clock_s + fb.age_s * 0.65;
+
+        // Orthonormal 3D basis aligned with fireball flight velocity
+        let fwd = if fb.vel.length_squared() > 1e-4 {
+            fb.vel.normalize()
+        } else {
+            Vec3::X
+        };
+        let ref_up = if fwd.z.abs() < 0.90 { Vec3::Z } else { Vec3::Y };
+        let right = fwd.cross(ref_up).normalize_or_zero();
+        let up = right.cross(fwd).normalize_or_zero();
+
+        // --- LAYER 1: Billowing Dark Ash / Soot Smoke Plume (6 irregular tumbling puffs trailing `-vel_dir`, rising `+Z`) ---
+        for i in 0..6u32 {
+            let fi = i as f32;
+            let phase = (fb.age_s * 2.6 + fi / 6.0).fract();
+            let back_dist = fb.radius * (0.48 + phase * 3.85);
+            let rise_z = fb.radius * (0.16 + phase * 1.48);
+            let swirl_r = fb.radius * (0.32 + 0.56 * phase);
+            let swirl_a = t * 6.4 + fi * 2.15 + spark_hash(seed, i, 1) * 4.0;
+            let puff_world = fb.pos
+                - fwd * back_dist
+                + Vec3::Z * rise_z
+                + (right * swirl_a.cos() + up * swirl_a.sin()) * swirl_r;
+            if let Some(sp) = project_world_to_virtual(puff_world, camera, aspect) {
+                let env = (phase * 4.2).min(1.0) * (1.0 - phase).powf(0.82);
+                let puff_r = r * (0.56 + 0.88 * phase) * (0.82 + 0.30 * spark_hash(seed, i, 2));
+                let soot_a = (0.40 + 0.12 * spark_hash(seed, i, 3)) * env; // peak 0.40..0.52
+                let rot = t * (2.4 + 0.6 * fi) + fi * 1.3;
+                // Dark charcoal-brown ash puff
+                push_smoke_puff(
+                    out,
+                    sp,
+                    puff_r,
+                    rot,
+                    [0.10, 0.058, 0.045, soot_a],
+                    [0.04, 0.022, 0.018, 0.0],
+                    seed.wrapping_add(i * 131),
+                );
+                // Furnace under-glow catching the nearest smoke puffs
+                if phase < 0.42 {
+                    let glow_env = (1.0 - phase / 0.42) * env;
+                    push_smoke_puff(
+                        out,
+                        (sp.0, sp.1 + puff_r * 0.12),
+                        puff_r * 0.62,
+                        -rot * 0.8,
+                        [0.42, 0.10, 0.02, 0.34 * glow_env],
+                        [0.24, 0.04, 0.01, 0.0],
+                        seed.wrapping_add(i * 173 + 7),
+                    );
+                }
+            }
+        }
+
+        // --- LAYER 2: Churning Outer Flame Tongues (10 jagged whipped shards + 3 turbulent nose licks) ---
+        // Faint irregular furnace heat-haze behind cluster (lumpy 7-gon, NOT a smooth circular target ring!)
+        push_smoke_puff(
+            out,
+            sc,
+            r * 1.48,
+            t * 4.5,
+            [0.92, 0.20, 0.02, 0.22],
+            [0.78, 0.09, 0.0, 0.0],
+            seed ^ 0x1A2B_3C4D,
+        );
+
+        for i in 0..10u32 {
+            let fi = i as f32;
+            let ph = t * 14.0 + fi * 2.1 + spark_hash(seed, i, 4) * std::f32::consts::TAU;
+            let lick = 0.62 + 0.58 * (0.5 + 0.5 * ph.sin());
+            let az = (fi / 10.0) * std::f32::consts::TAU + 0.36 * (t * 5.2 + fi * 1.4).sin();
+            let radial = right * az.cos() + up * az.sin();
+
+            let base_off = radial * (fb.radius * (0.20 + 0.34 * spark_hash(seed, i, 5)))
+                + fwd * (fb.radius * (0.34 - 0.55 * spark_hash(seed, i, 6)));
+            let tip_off = base_off
+                - fwd * (fb.radius * (1.10 + 1.55 * lick))
+                + radial * (fb.radius * (0.64 + 0.68 * lick))
+                + Vec3::Z * (fb.radius * 0.36 * lick);
+
+            if let (Some(sb), Some(st)) = (
+                project_world_to_virtual(fb.pos + base_off, camera, aspect),
+                project_world_to_virtual(fb.pos + tip_off, camera, aspect),
+            ) {
+                let hw = r * (0.26 + 0.22 * spark_hash(seed, i, 7)) * (0.72 + 0.36 * lick);
+                let asym = (spark_hash(seed, i, 8) - 0.5) * 1.9;
+                // Volcanic crimson `#C81800` -> molten flame orange `#FF4A00`
+                let orange_g = 0.29 + 0.16 * (i % 3) as f32 * 0.5;
+                push_flame_shard(
+                    out,
+                    sb,
+                    st,
+                    hw,
+                    asym,
+                    [1.0, orange_g, 0.02, 0.90],
+                    [0.784, 0.094, 0.0, 0.74],
+                    [0.70, 0.06, 0.0, 0.0],
+                );
+            }
+        }
+
+        // 3 shorter roaring turbulence licks flaring unevenly around the leading nose so head-on views stay jagged!
+        for i in 0..3u32 {
+            let fi = i as f32;
+            let ph = t * 16.5 + fi * 2.4 + 1.1;
+            let lick = 0.70 + 0.45 * (0.5 + 0.5 * ph.sin());
+            let az = t * 3.8 + fi * (std::f32::consts::TAU / 3.0);
+            let radial = right * az.cos() + up * az.sin();
+            let base_w = fb.pos + fwd * (fb.radius * 0.25) + radial * (fb.radius * 0.14);
+            let tip_w = base_w + radial * (fb.radius * (0.85 * lick)) - fwd * (fb.radius * 0.35);
+            if let (Some(sb), Some(st)) = (
+                project_world_to_virtual(base_w, camera, aspect),
+                project_world_to_virtual(tip_w, camera, aspect),
+            ) {
+                push_flame_shard(
+                    out,
+                    sb,
+                    st,
+                    r * 0.30 * lick,
+                    (fi - 1.0) * 0.7,
+                    [1.0, 0.52, 0.06, 0.88],
+                    [0.92, 0.18, 0.02, 0.68],
+                    [0.78, 0.08, 0.0, 0.0],
+                );
+            }
+        }
+
+        // --- LAYER 3: Tumbling Incandescent Slag Chunks & White-Hot Asymmetric Ember Core (6 irregular shards) ---
+        for i in 0..6u32 {
+            let fi = i as f32;
+            let is_white_core = i >= 3;
+            let ang = t * (8.5 + fi * 1.9) + spark_hash(seed, i, 10) * std::f32::consts::TAU;
+            let orbit = fb.radius * if is_white_core {
+                0.08 + 0.22 * spark_hash(seed, i, 11)
+            } else {
+                0.24 + 0.32 * spark_hash(seed, i, 11)
+            };
+            let axial = fb.radius * (0.28 - 0.12 * fi);
+            let chunk_w = fb.pos + (right * ang.cos() + up * ang.sin()) * orbit + fwd * axial;
+            if let Some(sc_i) = project_world_to_virtual(chunk_w, camera, aspect) {
+                let rot = t * (10.5 + fi * 2.3) * if i % 2 == 0 { 1.0 } else { -1.0 };
+                let cr = r * if is_white_core {
+                    0.22 + 0.14 * spark_hash(seed, i, 12)
+                } else {
+                    0.32 + 0.18 * spark_hash(seed, i, 12)
+                };
+                if is_white_core {
+                    push_slag_chunk(
+                        out,
+                        sc_i,
+                        cr,
+                        rot,
+                        [1.0, 0.98, 0.82, 0.98],
+                        [1.0, 0.78, 0.20, 0.86],
+                        seed.wrapping_add(i * 211 + 19),
+                    );
+                } else {
+                    push_slag_chunk(
+                        out,
+                        sc_i,
+                        cr,
+                        rot,
+                        [1.0, 0.72, 0.14, 0.95],
+                        [1.0, 0.30, 0.03, 0.72],
+                        seed.wrapping_add(i * 199 + 11),
+                    );
+                }
+            }
+        }
+
+        // --- LAYER 4: Flying Trailing Spark Motes (8 crisp yellow-white & crimson streaks peeling backward with gravity sag) ---
+        for i in 0..8u32 {
+            let fi = i as f32;
+            let u = (fb.age_s * (3.1 + 0.42 * (i % 3) as f32) + fi * 0.125).fract();
+            let u_prev = (u - 0.085).max(0.0);
+            let az = spark_hash(seed, i, 20) * std::f32::consts::TAU + t * 1.4;
+            let spread = fb.radius * (0.45 + 1.10 * spark_hash(seed, i, 21));
+            let radial = right * az.cos() + up * az.sin();
+            let spark_pos = |tu: f32| -> Vec3 {
+                fb.pos
+                    - fwd * (fb.radius * (0.42 + tu * 4.9))
+                    + radial * (spread * (0.35 + tu * 1.25))
+                    - Vec3::Z * (0.58 * tu * tu)
+            };
+            if let (Some(sh), Some(st)) = (
+                project_world_to_virtual(spark_pos(u), camera, aspect),
+                project_world_to_virtual(spark_pos(u_prev), camera, aspect),
+            ) {
+                let sf = (1.0 - u).powf(0.72);
+                let w_head = (2.2 + 1.6 * (r / 24.0).clamp(0.7, 1.5)) * (0.55 + 0.45 * sf);
+                if i % 2 == 0 {
+                    // Blazing yellow-white incandescent spark streak
+                    push_tapered_streak(
+                        out,
+                        sh,
+                        st,
+                        w_head,
+                        0.5,
+                        [1.0, 0.96, 0.66, 0.96 * sf],
+                        [1.0, 0.56, 0.10, 0.0],
+                    );
+                } else {
+                    // Vivid volcanic crimson-orange ember spark
+                    push_tapered_streak(
+                        out,
+                        sh,
+                        st,
+                        w_head * 0.92,
+                        0.45,
+                        [1.0, 0.34, 0.06, 0.94 * sf],
+                        [0.78, 0.08, 0.01, 0.0],
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Renders crackling 3D Force Storm / Lightning / Death Field / Destroy Droid / Stasis arcs in world space!
+fn draw_world_force_bolts(
+    bolts: &[ForceBoltVfx],
+    camera: &Camera,
+    aspect: f32,
+    out: &mut Vec<UiVertex>,
+) {
+    for b in bolts {
+        if b.lifetime_s <= 0.0 {
+            continue;
+        }
+        let t = (b.age_s / b.lifetime_s).clamp(0.0, 1.0);
+        let fade = (1.0 - t).powf(0.75);
+        if fade <= 0.02 {
+            continue;
+        }
+        let n_segs = 8usize;
+        let n_strands = b.forks.clamp(1, 4) as usize;
+        let jitter_tick = (b.age_s * 24.0) as u32;
+        for strand in 0..n_strands {
+            let mut prev_pt: Option<(f32, f32)> = None;
+            let amp = if strand == 0 { 0.24 } else { 0.42 };
+            for i in 0..=n_segs {
+                let u = i as f32 / n_segs as f32;
+                let env = (u * std::f32::consts::PI).sin();
+                let s_base = b.seed.wrapping_add(jitter_tick * 131).wrapping_add((strand as u32) * 977);
+                let jx = (spark_hash(s_base, i as u32, 1) - 0.5) * 2.0 * amp * env;
+                let jy = (spark_hash(s_base, i as u32, 2) - 0.5) * 2.0 * amp * env;
+                let jz = (spark_hash(s_base, i as u32, 3) - 0.5) * 2.0 * amp * env + 0.14 * env;
+                let world_p = b.from.lerp(b.to, u) + Vec3::new(jx, jy, jz);
+                if let Some(cur) = project_world_to_virtual(world_p, camera, aspect) {
+                    if let Some(prev) = prev_pt {
+                        let w_outer = if strand == 0 { 9.0 } else { 5.0 } * (0.45 + 0.55 * fade);
+                        push_line(out, prev, cur, w_outer, [b.color[0], b.color[1], b.color[2], 0.42 * fade]);
+                        push_line(out, prev, cur, w_outer * 0.45, [b.color[0], b.color[1], b.color[2], 0.90 * fade]);
+                        if strand == 0 {
+                            push_line(out, prev, cur, w_outer * 0.20, [1.0, 0.99, 1.0, 0.96 * fade]);
+                        }
+                    }
+                    prev_pt = Some(cur);
+                }
+            }
+        }
+    }
+}
+
+/// Renders razor-sharp Sekiro / Metal Gear Rising diegetic YELLOW (Parry `[LT]`) vs RED (Evade `[B]`)
+/// 8-point tapered diamond weapon-hand star-glints (ZERO flat 2D coins, ZERO concentric bullseyes, ZERO stray hip discs!).
+fn draw_enemy_telegraph_glows(
+    telegraphs: &[EnemyTelegraphVisual],
+    camera: &Camera,
+    aspect: f32,
+    font: Option<&FontAtlasData>,
+    out: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    let mut best_callout: Option<(f32, (f32, f32), [f32; 4], &'static str)> = None;
+    for tg in telegraphs {
+        let Some(hp) = project_world_to_virtual(tg.hand_world, camera, aspect) else {
+            continue;
+        };
+        if !(52.0..=(UI_W - 52.0)).contains(&hp.0) || !(96.0..=(UI_H - 52.0)).contains(&hp.1) {
+            continue;
+        }
+        let pulse = 0.82 + 0.18 * (tg.progress_01 * std::f32::consts::TAU * 3.0).sin().abs();
+        let (core_col, tag) = if tg.unblockable {
+            ([1.0, 0.18, 0.14, 0.98], "EVADE [B]")
+        } else {
+            ([1.0, 0.88, 0.16, 0.98], "PARRY [LT]")
+        };
+        // Razor-sharp anamorphic 8-point weapon-hand star-glint (NO flat opaque coin discs or concentric rings!)
+        let arm_h = 38.0 * pulse;
+        let arm_v = 30.0 * pulse;
+        let diag = 17.5 * pulse;
+        let fade_end = [core_col[0], core_col[1], core_col[2], 0.0];
+        push_tapered_streak(out, hp, (hp.0 - arm_h, hp.1), 4.6, 0.3, core_col, fade_end);
+        push_tapered_streak(out, hp, (hp.0 + arm_h, hp.1), 4.6, 0.3, core_col, fade_end);
+        push_tapered_streak(out, hp, (hp.0, hp.1 - arm_v), 4.2, 0.3, core_col, fade_end);
+        push_tapered_streak(out, hp, (hp.0, hp.1 + arm_v), 4.2, 0.3, core_col, fade_end);
+        push_tapered_streak(out, hp, (hp.0 - diag, hp.1 - diag), 2.4, 0.2, core_col, fade_end);
+        push_tapered_streak(out, hp, (hp.0 + diag, hp.1 + diag), 2.4, 0.2, core_col, fade_end);
+        push_tapered_streak(out, hp, (hp.0 - diag, hp.1 + diag), 2.4, 0.2, core_col, fade_end);
+        push_tapered_streak(out, hp, (hp.0 + diag, hp.1 - diag), 2.4, 0.2, core_col, fade_end);
+        // Tiny blazing white-hot pinpoint center star
+        push_disc(out, hp, 4.8, [1.0, 0.99, 0.94, 0.98], 10);
+
+        let priority = (if tg.unblockable { 2.0 } else { 1.0 }) + tg.progress_01;
+        if best_callout.as_ref().is_none_or(|b| priority > b.0) {
+            best_callout = Some((priority, hp, core_col, tag));
+        }
+    }
+    if let Some((_, hp, core_col, tag)) = best_callout {
+        let tw = measure_text(font, tag, 10.5, 0.40);
+        let tx = (hp.0 - tw * 0.5).clamp(28.0, UI_W - tw - 28.0);
+        let ty = (hp.1 - 38.0).clamp(124.0, UI_H - 64.0);
+        push_rect(out, [tx - 7.0, ty - 3.5, tw + 14.0, 19.0], [0.04, 0.02, 0.03, 0.92]);
+        push_border(out, [tx - 7.0, ty - 3.5, tw + 14.0, 19.0], 1.2, core_col);
+        draw_text(text, out, font, tag, tx, ty, 10.5, core_col, 0.40);
+    }
+}
+
+/// Authentic KOTOR II dark translucent teal-bordered top-menu `barkbubble_p` ambient dialogue box.
+/// Skipped completely when `hud.use_vanilla_bark_overlay == true` because `PlayUi`'s native
+/// `CSWGuiBarkBubble` (`barkbubble_p.gui`) is already displaying the bark at top-center!
+fn draw_boss_scream_bark(
+    hud: &HudSnapshot,
+    y: f32,
+    font: Option<&FontAtlasData>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    if hud.use_vanilla_bark_overlay {
+        return;
+    }
+    let Some((line, rem_s)) = &hud.boss_scream_bark else {
+        return;
+    };
+    if *rem_s <= 0.01 || line.trim().is_empty() {
+        return;
+    }
+    let alpha = (*rem_s / 0.45).clamp(0.0, 1.0);
+    let font_h = 11.4;
+    let max_text_w = 680.0;
+    let fitted = truncate_text_to_width(font, line.trim(), font_h, 0.34, max_text_w);
+    let tw = measure_text(font, &fitted, font_h, 0.34);
+    let bw = (tw + 48.0).clamp(320.0, 740.0);
+    let bh = 38.0; // Spans y = 14..52 when placed at top-center (y = 14.0)
+    let bx = (UI_W - bw) * 0.5;
+    let rect = [bx, y, bw, bh];
+
+    // Authentic KOTOR II `barkbubble_p` dark translucent obsidian-teal backing + chamfered cyan-teal border
+    push_chamfered_rect(over, rect, 6.0, [0.024, 0.072, 0.088, 0.88 * alpha]);
+    push_chamfered_border(over, rect, 6.0, 1.25, [0.16, 0.70, 0.74, 0.92 * alpha]);
+    push_chamfered_border(
+        over,
+        [bx + 3.0, y + 3.0, bw - 6.0, bh - 6.0],
+        4.0,
+        0.8,
+        [0.14, 0.54, 0.58, 0.44 * alpha],
+    );
+    // Subtle KOTOR II side accents (cool cyan-teal, NOT a loud crimson banner)
+    push_rect(over, [bx + 6.0, y + 9.0, 2.2, bh - 18.0], [0.30, 0.90, 0.88, 0.80 * alpha]);
+    push_rect(over, [bx + bw - 8.2, y + 9.0, 2.2, bh - 18.0], [0.30, 0.90, 0.88, 0.80 * alpha]);
+
+    let tx = bx + (bw - tw).max(20.0) * 0.5;
+    let ty = y + (bh - font_h) * 0.5 - 0.5;
+    // Crisp 1 px drop shadow + warm parchment-cyan dialogue text
+    draw_text(
+        text,
+        over,
+        font,
+        &fitted,
+        tx + 1.0,
+        ty + 1.0,
+        font_h,
+        [0.01, 0.03, 0.035, 0.92 * alpha],
+        0.34,
+    );
+    draw_text(
+        text,
+        over,
+        font,
+        &fitted,
+        tx,
+        ty,
+        font_h,
+        [0.92, 0.96, 0.88, alpha],
+        0.34,
+    );
+}
+
+/// Full-screen crimson KOTOR II Defeat Overlay when player HP reaches 0 (`[A / ENTER / R]` to respawn!).
+fn draw_player_defeat_overlay(
+    hud: &HudSnapshot,
+    font: Option<&FontAtlasData>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    push_rect(over, [0.0, 0.0, UI_W, UI_H], [0.14, 0.015, 0.02, 0.72]);
+    let card = [UI_W * 0.5 - 310.0, UI_H * 0.5 - 110.0, 620.0, 220.0];
+    push_rect(over, card, [0.04, 0.02, 0.03, 0.94]);
+    push_border(over, card, 2.0, [0.98, 0.24, 0.22, 0.95]);
+    push_corner_brackets(over, card, 18.0, 2.5, [1.0, 0.42, 0.30, 1.0]);
+
+    let title = "YOU HAVE FALLEN IN COMBAT";
+    let tw = measure_text(font, title, 22.0, 1.2);
+    draw_text(text, over, font, title, UI_W * 0.5 - tw * 0.5, card[1] + 34.0, 22.0, [1.0, 0.32, 0.28, 1.0], 1.2);
+
+    let sub = format!("STRUCK DOWN BY {}", hud.killed_by.to_ascii_uppercase());
+    let sw = measure_text(font, &sub, 13.0, 0.6);
+    draw_text(text, over, font, &sub, UI_W * 0.5 - sw * 0.5, card[1] + 82.0, 13.0, [0.94, 0.78, 0.52, 1.0], 0.6);
+
+    push_rect(over, [card[0] + 40.0, card[1] + 118.0, card[2] - 80.0, 1.0], [0.95, 0.32, 0.28, 0.40]);
+
+    let prompt = "PRESS [A] / [ENTER] / [R] TO RISE & RESPAWN FULL HP/FP";
+    let pw = measure_text(font, prompt, 12.0, 0.5);
+    draw_text(text, over, font, prompt, UI_W * 0.5 - pw * 0.5, card[1] + 144.0, 12.0, [0.95, 0.97, 1.0, 1.0], 0.5);
+
+    let tip = "TIP: PARRY YELLOW [LT]  |  EVADE RED [B]  |  ADJUST BUILD IN [TAB / MENU]";
+    let tipw = measure_text(font, tip, 10.2, 0.35);
+    draw_text(text, over, font, tip, UI_W * 0.5 - tipw * 0.5, card[1] + 178.0, 10.2, [0.64, 0.76, 0.84, 1.0], 0.35);
 }
 
 // ============================================================================
@@ -3130,6 +8179,201 @@ fn push_arc_sector(
     }
 }
 
+fn push_tri(out: &mut Vec<UiVertex>, a: (f32, f32), b: (f32, f32), c: (f32, f32), color: [f32; 4]) {
+    let va = UiVertex { pos: [a.0, a.1], uv: [0.0, 0.0], color };
+    let vb = UiVertex { pos: [b.0, b.1], uv: [0.0, 0.0], color };
+    let vc = UiVertex { pos: [c.0, c.1], uv: [0.0, 0.0], color };
+    out.extend_from_slice(&[va, vb, vc]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_tri_grad(
+    out: &mut Vec<UiVertex>,
+    a: (f32, f32),
+    ca: [f32; 4],
+    b: (f32, f32),
+    cb: [f32; 4],
+    c: (f32, f32),
+    cc: [f32; 4],
+) {
+    let va = UiVertex { pos: [a.0, a.1], uv: [0.0, 0.0], color: ca };
+    let vb = UiVertex { pos: [b.0, b.1], uv: [0.0, 0.0], color: cb };
+    let vc = UiVertex { pos: [c.0, c.1], uv: [0.0, 0.0], color: cc };
+    out.extend_from_slice(&[va, vb, vc]);
+}
+
+fn push_quad(
+    out: &mut Vec<UiVertex>,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p3: (f32, f32),
+    color: [f32; 4],
+) {
+    let v0 = UiVertex { pos: [p0.0, p0.1], uv: [0.0, 0.0], color };
+    let v1 = UiVertex { pos: [p1.0, p1.1], uv: [0.0, 1.0], color };
+    let v2 = UiVertex { pos: [p2.0, p2.1], uv: [1.0, 1.0], color };
+    let v3 = UiVertex { pos: [p3.0, p3.1], uv: [1.0, 0.0], color };
+    out.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
+}
+
+/// Authentic KOTOR II 45-degree chamfered filled rectangle (`mipc28x6_p.gui` panel geometry).
+fn push_chamfered_rect(out: &mut Vec<UiVertex>, r: [f32; 4], chamfer: f32, color: [f32; 4]) {
+    let [x, y, w, h] = r;
+    let c = chamfer.min(w * 0.4).min(h * 0.4).max(0.0);
+    if c <= 0.25 {
+        push_rect(out, r, color);
+        return;
+    }
+    let pts = [
+        (x + c, y),
+        (x + w - c, y),
+        (x + w, y + c),
+        (x + w, y + h - c),
+        (x + w - c, y + h),
+        (x + c, y + h),
+        (x, y + h - c),
+        (x, y + c),
+    ];
+    let center = (x + w * 0.5, y + h * 0.5);
+    for i in 0..8 {
+        push_tri(out, center, pts[i], pts[(i + 1) % 8], color);
+    }
+}
+
+/// Authentic KOTOR II 45-degree chamfered border outline.
+fn push_chamfered_border(out: &mut Vec<UiVertex>, r: [f32; 4], chamfer: f32, thick: f32, color: [f32; 4]) {
+    let [x, y, w, h] = r;
+    let c = chamfer.min(w * 0.4).min(h * 0.4).max(0.0);
+    if c <= 0.25 {
+        push_border(out, r, thick, color);
+        return;
+    }
+    let pts = [
+        (x + c, y),
+        (x + w - c, y),
+        (x + w, y + c),
+        (x + w, y + h - c),
+        (x + w - c, y + h),
+        (x + c, y + h),
+        (x, y + h - c),
+        (x, y + c),
+    ];
+    for i in 0..8 {
+        push_line(out, pts[i], pts[(i + 1) % 8], thick, color);
+    }
+}
+
+/// Draws a jagged, asymmetric diamond/teardrop flame shard with hot inner spine fading sharply to its tip.
+#[allow(clippy::too_many_arguments)]
+fn push_flame_shard(
+    out: &mut Vec<UiVertex>,
+    base: (f32, f32),
+    tip: (f32, f32),
+    half_w: f32,
+    asym: f32,
+    col_base: [f32; 4],
+    col_mid: [f32; 4],
+    col_tip: [f32; 4],
+) {
+    let dx = tip.0 - base.0;
+    let dy = tip.1 - base.1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 0.5 {
+        return;
+    }
+    let tx = dx / len;
+    let ty = dy / len;
+    let nx = -ty;
+    let ny = tx;
+    let s_l = (0.26 + 0.14 * asym).clamp(0.12, 0.48);
+    let s_r = (0.36 - 0.12 * asym).clamp(0.12, 0.50);
+    let p_l = (
+        base.0 + dx * s_l + nx * half_w * (1.0 + 0.22 * asym),
+        base.1 + dy * s_l + ny * half_w * (1.0 + 0.22 * asym),
+    );
+    let p_r = (
+        base.0 + dx * s_r - nx * half_w * (1.0 - 0.18 * asym),
+        base.1 + dy * s_r - ny * half_w * (1.0 - 0.18 * asym),
+    );
+    let mid = (base.0 + dx * 0.30, base.1 + dy * 0.30);
+    push_tri_grad(out, base, col_base, p_l, col_mid, mid, col_base);
+    push_tri_grad(out, base, col_base, mid, col_base, p_r, col_mid);
+    push_tri_grad(out, mid, col_base, p_l, col_mid, tip, col_tip);
+    push_tri_grad(out, mid, col_base, tip, col_tip, p_r, col_mid);
+}
+
+/// Draws an irregular, billowing 7-sided ash/soot smoke puff with soft radial fade to zero alpha.
+#[allow(clippy::too_many_arguments)]
+fn push_smoke_puff(
+    out: &mut Vec<UiVertex>,
+    c: (f32, f32),
+    r: f32,
+    rot: f32,
+    col_center: [f32; 4],
+    col_edge: [f32; 4],
+    seed: u32,
+) {
+    const N: usize = 7;
+    let mut pts = [(0.0f32, 0.0f32); N];
+    for i in 0..N {
+        let a = rot + (i as f32 / N as f32) * std::f32::consts::TAU + (spark_hash(seed, i as u32, 17) - 0.5) * 0.36;
+        let rad = r * (0.68 + 0.58 * spark_hash(seed, i as u32, 23));
+        pts[i] = (c.0 + a.cos() * rad, c.1 + a.sin() * rad);
+    }
+    for i in 0..N {
+        push_tri_grad(out, c, col_center, pts[i], col_edge, pts[(i + 1) % N], col_edge);
+    }
+}
+
+/// Draws a tumbling jagged 5-sided incandescent slag/magma shard (no flat circular target orbs!).
+#[allow(clippy::too_many_arguments)]
+fn push_slag_chunk(
+    out: &mut Vec<UiVertex>,
+    c: (f32, f32),
+    r: f32,
+    rot: f32,
+    col_core: [f32; 4],
+    col_rim: [f32; 4],
+    seed: u32,
+) {
+    const N: usize = 5;
+    let mut pts = [(0.0f32, 0.0f32); N];
+    for i in 0..N {
+        let a = rot + (i as f32 / N as f32) * std::f32::consts::TAU + (spark_hash(seed, i as u32, 31) - 0.5) * 0.42;
+        let rad = r * (0.62 + 0.65 * spark_hash(seed, i as u32, 37));
+        pts[i] = (c.0 + a.cos() * rad, c.1 + a.sin() * rad);
+    }
+    for i in 0..N {
+        push_tri_grad(out, c, col_core, pts[i], col_rim, pts[(i + 1) % N], col_rim);
+    }
+}
+
+/// Truncates `text` cleanly so its rendered width never exceeds `max_w` pixels in virtual UI space.
+fn truncate_text_to_width(
+    font: Option<&FontAtlasData>,
+    text: &str,
+    height: f32,
+    tracking: f32,
+    max_w: f32,
+) -> String {
+    if max_w <= 4.0 || measure_text(font, text, height, tracking) <= max_w {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let ell = "..";
+    let ell_w = measure_text(font, ell, height, tracking);
+    for ch in text.chars() {
+        out.push(ch);
+        if measure_text(font, &out, height, tracking) + ell_w > max_w {
+            out.pop();
+            break;
+        }
+    }
+    out.push_str(ell);
+    out
+}
+
 fn draw_procedural_controller_silhouette(out: &mut Vec<UiVertex>, x: f32, y: f32, w: f32, h: f32) {
     let shell = [0.11, 0.14, 0.19, 0.96];
     let trim = [0.45, 0.76, 0.88, 0.45];
@@ -3154,11 +8398,32 @@ fn draw_procedural_controller_silhouette(out: &mut Vec<UiVertex>, x: f32, y: f32
     push_ring(out, p(0.50, 0.29), 0.024 * w, 1.8, [0.45, 0.80, 0.93, 0.75], 20);
 }
 
+#[inline]
+fn ascii_hud_byte(c: char) -> u8 {
+    if c.is_ascii() {
+        c as u8
+    } else {
+        match c {
+            'ä' | 'á' | 'à' | 'â' => b'a',
+            'Ä' | 'Á' | 'À' | 'Â' => b'A',
+            'é' | 'è' | 'ê' | 'ë' => b'e',
+            'É' | 'È' | 'Ê' | 'Ë' => b'E',
+            'ö' | 'ó' | 'ò' | 'ô' => b'o',
+            'Ö' | 'Ó' | 'Ò' | 'Ô' => b'O',
+            'ü' | 'ú' | 'ù' | 'û' => b'u',
+            'Ü' | 'Ú' | 'Ù' | 'Û' => b'U',
+            '×' => b'x',
+            '—' | '–' => b'-',
+            _ => b' ',
+        }
+    }
+}
+
 fn measure_text(font: Option<&FontAtlasData>, text: &str, height: f32, tracking: f32) -> f32 {
     if let Some(fd) = font {
         let scale = height / fd.font_height;
         let mut w = 0.0f32;
-        for ch in text.bytes() {
+        for ch in text.chars().map(ascii_hud_byte) {
             let idx = ch as usize;
             if idx < fd.ul.len() && idx < fd.lr.len() {
                 let gw = (fd.lr[idx][0] - fd.ul[idx][0]).abs() * fd.width as f32 * scale;
@@ -3170,7 +8435,7 @@ fn measure_text(font: Option<&FontAtlasData>, text: &str, height: f32, tracking:
         return (w - tracking).max(0.0);
     }
     let adv = height * 0.62 + tracking;
-    (text.len() as f32 * adv - tracking).max(0.0)
+    (text.chars().count() as f32 * adv - tracking).max(0.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3188,7 +8453,7 @@ fn draw_text(
     if let Some(fd) = font {
         let scale = height / fd.font_height;
         let mut pen = x;
-        for ch in text.bytes() {
+        for ch in text.chars().map(ascii_hud_byte) {
             let idx = ch as usize;
             if ch == b' ' {
                 pen += height * 0.34 + tracking;
@@ -3210,7 +8475,7 @@ fn draw_text(
     }
     let cell = (height / 7.0).max(1.0);
     let mut pen = x;
-    for ch in text.bytes() {
+    for ch in text.chars().map(ascii_hud_byte) {
         let glyph = fallback_glyph_5x7(ch.to_ascii_uppercase());
         for (row, &bits) in glyph.iter().enumerate() {
             for col in 0..5 {

@@ -147,8 +147,19 @@ pub fn slerp(q0: [f32; 4], q1: [f32; 4], t: f32) -> [f32; 4] {
     [0, 1, 2, 3].map(|i| (f(b[i]) + f(c[i])) as f32)
 }
 
+/// How far back the Redeemed curved lightsaber ribbon reaches (seconds): retains silky multi-frame
+/// curved arcs (`210 ms` persistence so heavy overhead cleaves & landing slams keep vivid glowing
+/// crescent trails into follow-through!) while `MAX_ARC_RAD` (~83°) caps fast 360° flips cleanly!
+pub const REDEEMED_REACH: f32 = 0.210;
+
 impl Trail {
     pub fn animate(&mut self, dt: f32, scene_runs: bool, world: &World) {
+        self.animate_with_reach(dt, scene_runs, world, REACH, 1.0);
+    }
+
+    /// Extended-history variant used by Redeemed combat trails so multi-frame curved arcs persist
+    /// across `REDEEMED_REACH` (210 ms) instead of truncating every sample older than vanilla's 12 ms.
+    pub fn animate_with_reach(&mut self, dt: f32, scene_runs: bool, world: &World, max_age: f32, max_jump: f32) {
         let dt = if dt <= MIN_DT { MIN_DT } else { dt };
         let mut slot = self.oldest;
         let mut dropped: i16 = 0;
@@ -157,7 +168,7 @@ impl Trail {
             while i < self.count {
                 let s = slot as usize % SLOTS;
                 self.ages[s] = (f(self.ages[s]) + f(dt)) as f32;
-                if REACH < self.ages[s] && i32::from(self.count) - i32::from(dropped) > 1 {
+                if max_age < self.ages[s] && i32::from(self.count) - i32::from(dropped) > 1 {
                     dropped = dropped.wrapping_add(1);
                     self.oldest = self.oldest.wrapping_add(1);
                     if self.oldest == RING as i16 {
@@ -177,7 +188,7 @@ impl Trail {
         let stale = !moved && f(self.ages[self.oldest as usize % SLOTS]) > 60.0;
         if moved || stale {
             let jump = vector_magnitude(Vec3::from(sub(position, self.last)));
-            if f(jump) > 1.0 {
+            if f(jump) > f(max_jump) {
                 self.next = 0;
                 self.oldest = 0;
                 self.count = 0;
@@ -194,6 +205,88 @@ impl Trail {
                     self.next = 0;
                 }
             }
+        }
+    }
+
+    /// Extended-history Redeemed variant:
+    /// - Uses real frame `dt` (no `MIN_DT = 0.01` inflation at 100–240 Hz).
+    /// - Records samples on BOTH translation AND pure-rotation swings (e.g. saberstaff twirls /
+    ///   Jar'Kai wrist whips where hilt translation is near zero).
+    /// - Cleanly evicts `oldest` whenever `count == RING` so high-FPS play never overwrites slot 0
+    ///   while `oldest` still points at it.
+    /// - Aligns each recorded quaternion to the previous sample's hemisphere (`dot >= 0`) so
+    ///   180°-flipped lower saberstaff blades (`plane273`/`plane275`) interpolate smoothly without
+    ///   sign-flip jitter.
+    pub fn animate_redeemed(&mut self, dt: f32, scene_runs: bool, world: &World, max_age: f32, max_jump: f32) {
+        let step_dt = if dt.is_finite() { dt.clamp(1e-4, 0.1) } else { MIN_DT };
+        if scene_runs && self.count > 0 {
+            let mut slot = self.oldest;
+            let mut dropped: i16 = 0;
+            let mut i: i16 = 0;
+            while i < self.count {
+                let s = slot as usize % SLOTS;
+                self.ages[s] = (f(self.ages[s]) + f(step_dt)) as f32;
+                if max_age < self.ages[s] && i32::from(self.count) - i32::from(dropped) > 1 {
+                    dropped = dropped.wrapping_add(1);
+                    self.oldest = self.oldest.wrapping_add(1);
+                    if self.oldest >= RING as i16 {
+                        self.oldest = 0;
+                    }
+                }
+                slot = slot.wrapping_add(1);
+                if slot >= RING as i16 {
+                    slot = 0;
+                }
+                i += 1;
+            }
+            self.count = self.count.wrapping_sub(dropped);
+        }
+
+        let position = world.position;
+        let mut orientation = world.orientation;
+        let mut rotated = false;
+        if self.count > 0 {
+            let prev_idx = ring_back(self.next, 1) as usize % SLOTS;
+            let prev_q = self.orientations[prev_idx];
+            let dot = prev_q[0] * orientation[0]
+                + prev_q[1] * orientation[1]
+                + prev_q[2] * orientation[2]
+                + prev_q[3] * orientation[3];
+            if dot < 0.0 {
+                orientation = orientation.map(|c| -c);
+            }
+            rotated = dot.abs() < 0.999_995;
+        }
+        let moved = position != self.last;
+        let stale = !moved && !rotated && self.count > 0 && f(self.ages[self.oldest as usize % SLOTS]) > 60.0;
+        if self.count == 0 || moved || rotated || stale {
+            if self.count > 0 {
+                let jump = vector_magnitude(Vec3::from(sub(position, self.last)));
+                if f(jump) > f(max_jump) {
+                    self.next = 0;
+                    self.oldest = 0;
+                    self.count = 0;
+                }
+            }
+            // If ring is full (e.g. 120–240 Hz within REDEEMED_REACH), evict oldest cleanly
+            // instead of overwriting slot `next` while `oldest` still references it!
+            if self.count >= RING as i16 {
+                self.oldest = self.oldest.wrapping_add(1);
+                if self.oldest >= RING as i16 {
+                    self.oldest = 0;
+                }
+                self.count = self.count.saturating_sub(1);
+            }
+            self.last = position;
+            let n = self.next as usize % SLOTS;
+            self.ages[n] = 0.0;
+            self.positions[n] = position;
+            self.orientations[n] = orientation;
+            self.next = self.next.wrapping_add(1);
+            if self.next >= RING as i16 {
+                self.next = 0;
+            }
+            self.count = self.count.wrapping_add(1);
         }
     }
 }
@@ -515,6 +608,231 @@ pub fn draw_full(trail: &Trail, mesh: &Mesh, now: &World, blade: &Blade) -> (Vec
     (out, Some(strips))
 }
 
+/// Catmull-Rom cubic interpolation between `p1` and `p2` using neighbors `p0`, `p3`.
+#[inline]
+fn catmull_rom_vec3(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+}
+
+/// Sleek Redeemed lightsaber motion-trail vertex stream: renders the crisp live 2-strip ignited
+/// plasma blade PLUS a Catmull-Rom spline-smoothed, angle-capped, backward-only gossamer crescent
+/// ribbon whose UV tapers smoothly from the translucent colored plasma halo toward the pure
+/// transparent texture edge (`uv(i+4)`), eliminating straight-edged wedges, stair-stepped shards,
+/// and 360° flip bowtie explosions!
+pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
+    if mesh.positions.len() < VERTICES || mesh.uvs.len() < VERTICES || mesh.normals.len() < VERTICES {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let v = |i: usize| mesh.positions[i];
+    let uv = |i: usize| mesh.uvs[i];
+    let lerp_uv = |a: [f32; 2], b: [f32; 2], t: f32| -> [f32; 2] {
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    };
+
+    // 1. Always render the crisp, vivid live ignited blade (white-hot core + colored plasma halo!).
+    let put_live = |out: &mut Vec<Gl>, i: usize| {
+        out.push(Gl::TexCoord(uv(i)));
+        let p = v(i);
+        out.push(Gl::Vertex([p[0], p[1], p[2], 1.0]));
+    };
+    out.push(Gl::Begin(GL_QUAD_STRIP));
+    for k in 0..4 {
+        put_live(&mut out, k);
+        put_live(&mut out, k + 4);
+    }
+    out.push(Gl::End);
+    out.push(Gl::Begin(GL_QUAD_STRIP));
+    for k in SECOND..SECOND + 4 {
+        put_live(&mut out, k + 4);
+        put_live(&mut out, k);
+    }
+    out.push(Gl::End);
+
+    if trail.count <= 1 {
+        return out;
+    }
+
+    // 2. Collect chronological world-space blade centerline samples (newest -> oldest) within
+    //    `REDEEMED_REACH`, capped by `MAX_ARC_RAD` (~83 deg) & `MAX_TIP_SPAN` (1.88 m) so heavy
+    //    overhead cleaves paint unmistakable translucent plasma crescents without flip bowties!
+    const MAX_ARC_RAD: f32 = 1.45; // ~83 deg max curved crescent span
+    const MAX_TIP_SPAN: f32 = 1.88;
+    const SUB_STRIPS: usize = 20;
+
+    let v_root = Vec3::from(v(SECOND));
+    let v_tip = Vec3::from(v(SECOND + 3));
+    let blade_len = (v_tip - v_root).length().max(0.05);
+    let mut frac_along = [0.0f32; 4];
+    for k in 0..4 {
+        frac_along[k] = ((Vec3::from(v(SECOND + k)) - v_root).length() / blade_len).clamp(0.0, 1.0);
+    }
+
+    let sample_blade_world = |slot_idx: usize| -> (Vec3, Vec3, [f32; 3], [f32; 4]) {
+        let p = trail.positions[slot_idx];
+        let q = trail.orientations[slot_idx];
+        let hilt = Vec3::from(add(rotate(q, v(SECOND)), p));
+        let tip = Vec3::from(add(rotate(q, v(SECOND + 3)), p));
+        (hilt, tip, p, q)
+    };
+
+    let mut hilts: Vec<Vec3> = Vec::with_capacity(8);
+    let mut tips: Vec<Vec3> = Vec::with_capacity(8);
+    let mut ages: Vec<f32> = Vec::with_capacity(8);
+    let mut raw_pos: Vec<[f32; 3]> = Vec::with_capacity(8);
+    let mut raw_ori: Vec<[f32; 4]> = Vec::with_capacity(8);
+
+    let mut cur = ring_back(trail.next, 1);
+    let base_age = trail.ages[cur as usize % SLOTS];
+    for j in 0..i32::from(trail.count) {
+        let slot = cur as usize % SLOTS;
+        let rel_age = (trail.ages[slot] - base_age).max(0.0);
+        let (h, t, p, q) = sample_blade_world(slot);
+        hilts.push(h);
+        tips.push(t);
+        ages.push(rel_age);
+        raw_pos.push(p);
+        raw_ori.push(q);
+        if j >= 1 && rel_age >= REDEEMED_REACH {
+            break;
+        }
+        cur = ring_back(cur, 1);
+    }
+    if hilts.len() < 2 {
+        return out;
+    }
+
+    // Build `SUB_STRIPS + 1` smooth curved blade slices `(hilt_local, tip_local)` in `now` frame,
+    // advancing smoothly along the spline while honoring BOTH time reach AND angular/span caps!
+    let world_to_local = |wp: Vec3| -> [f32; 3] {
+        let rel = sub(wp.to_array(), now.position);
+        let [w, x, y, z] = now.orientation;
+        rotate([(f(w) * -1.0) as f32, x, y, z], rel)
+    };
+
+    let total_age = ages.last().copied().unwrap_or(0.0).min(REDEEMED_REACH);
+    if total_age <= 1e-5 {
+        return out;
+    }
+
+    // Sample smooth Catmull-Rom curve (for >= 3 samples) or exact slerp arc (for 2 samples).
+    let eval_curve = |target_age: f32| -> (Vec3, Vec3) {
+        let n = ages.len();
+        let mut seg = 0usize;
+        while seg + 2 < n && ages[seg + 1] < target_age {
+            seg += 1;
+        }
+        let a0 = ages[seg];
+        let a1 = ages[seg + 1];
+        let u = if (a1 - a0).abs() > 1e-6 {
+            ((target_age - a0) / (a1 - a0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if n == 2 {
+            // Exact circular quaternion slerp + linear hilt gives a true curved arc for 2 samples!
+            let p_lerp = add(scale(raw_pos[0], 1.0 - u), scale(raw_pos[1], u));
+            let q_slerp = slerp(raw_ori[0], raw_ori[1], u);
+            let h = Vec3::from(add(rotate(q_slerp, v(SECOND)), p_lerp));
+            let t = Vec3::from(add(rotate(q_slerp, v(SECOND + 3)), p_lerp));
+            (h, t)
+        } else {
+            let i0 = seg.saturating_sub(1);
+            let i1 = seg;
+            let i2 = (seg + 1).min(n - 1);
+            let i3 = (seg + 2).min(n - 1);
+            let h = catmull_rom_vec3(hilts[i0], hilts[i1], hilts[i2], hilts[i3], u);
+            let t_raw = catmull_rom_vec3(tips[i0], tips[i1], tips[i2], tips[i3], u);
+            let dir = (t_raw - h).normalize_or_zero();
+            let t = if dir.length_squared() > 1e-6 { h + dir * blade_len } else { t_raw };
+            (h, t)
+        }
+    };
+
+    let mut slices_h: Vec<[f32; 3]> = Vec::with_capacity(SUB_STRIPS + 1);
+    let mut slices_t: Vec<[f32; 3]> = Vec::with_capacity(SUB_STRIPS + 1);
+    let mut slices_fade: Vec<f32> = Vec::with_capacity(SUB_STRIPS + 1);
+
+    let (h0, t0) = (hilts[0], tips[0]);
+    let mut prev_dir = (t0 - h0).normalize_or_zero();
+    let mut prev_tip = t0;
+    let mut cum_rad = 0.0f32;
+    let mut cum_span = 0.0f32;
+
+    slices_h.push(world_to_local(h0));
+    slices_t.push(world_to_local(t0));
+    slices_fade.push(0.0);
+
+    for step in 1..=SUB_STRIPS {
+        let time_frac = (step as f32) / (SUB_STRIPS as f32);
+        let sample_age = total_age * time_frac;
+        let (h, t) = eval_curve(sample_age);
+        let cur_dir = (t - h).normalize_or_zero();
+        let d_rad = prev_dir.dot(cur_dir).clamp(-1.0, 1.0).acos();
+        let d_span = (t - prev_tip).length();
+        cum_rad += d_rad;
+        cum_span += d_span;
+        prev_dir = cur_dir;
+        prev_tip = t;
+
+        let arc_frac = (cum_rad / MAX_ARC_RAD).clamp(0.0, 1.0);
+        let span_frac = (cum_span / MAX_TIP_SPAN).clamp(0.0, 1.0);
+        let eff_frac = time_frac.max(arc_frac).max(span_frac);
+
+        slices_h.push(world_to_local(h));
+        slices_t.push(world_to_local(t));
+        slices_fade.push(eff_frac);
+        if eff_frac >= 0.999 {
+            break;
+        }
+    }
+
+    if slices_h.len() < 2 || cum_span < 0.040 {
+        return out;
+    }
+
+    // Emit vivid, translucent curved plasma crescents readable at 10–15 m gameplay scale across
+    // BOTH dark shadows and bright daylight (e.g. Dantooine courtyard!):
+    // - Smooth speed gate (`0.04 -> 0.20 m` tip span) keeps slow coils gossamer-soft (`t_start = 0.56`)
+    //   while fast slashes blaze into pure saturated crystal plasma (`t_start = 0.22`) right behind
+    //   the white-hot core, tapering via a smooth scimitar curve to `0.988` pure transparency!
+    let speed_t = ((cum_span - 0.040) / 0.160).clamp(0.0, 1.0);
+    let t_start = 0.56 - 0.34 * speed_t;
+    let t_span = (0.988 - t_start).max(0.05);
+    let uv_for = |tail_frac: f32, k: usize| -> f32 {
+        let s_frac = frac_along[k];
+        let hilt_soft = (1.0 - s_frac) * 0.11;
+        (t_start + t_span * tail_frac.powf(1.15) + hilt_soft * (0.25 + 0.75 * tail_frac)).clamp(t_start, 0.988)
+    };
+    let lerp3 = |a: [f32; 3], b: [f32; 3], s: f32| -> [f32; 3] {
+        [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s]
+    };
+
+    for s in 0..(slices_h.len() - 1) {
+        let f0 = slices_fade[s];
+        let f1 = slices_fade[s + 1];
+        out.push(Gl::Begin(GL_QUAD_STRIP));
+        for k in 0..4 {
+            let i = SECOND + k;
+            let u_edge = uv(i + 4);
+            let u_core = uv(i);
+            let pt1 = lerp3(slices_h[s + 1], slices_t[s + 1], frac_along[k]);
+            let pt0 = lerp3(slices_h[s], slices_t[s], frac_along[k]);
+            out.push(Gl::TexCoord(lerp_uv(u_core, u_edge, uv_for(f1, k))));
+            out.push(Gl::Vertex([pt1[0], pt1[1], pt1[2], 1.0]));
+            out.push(Gl::TexCoord(lerp_uv(u_core, u_edge, uv_for(f0, k))));
+            out.push(Gl::Vertex([pt0[0], pt0[1], pt0[2], 1.0]));
+        }
+        out.push(Gl::End);
+    }
+    out
+}
+
 /// The vertex stream of PartLightsaber::Draw: `draw_full` with the default globals, its state
 /// calls filtered out (the scene sets its own around the blade).
 pub fn draw(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
@@ -577,6 +895,30 @@ pub struct SceneSaber {
 pub struct Sabers {
     pub blades: Vec<SceneSaber>,
     pub time: Option<f32>,
+    /// Optional lightsaber instances (`[main_hand, off_hand]`) whose motion trails are stepped
+    /// manually AFTER a custom `PoseGraph` pose commit (`RedeemedPlaytest`) rather than inside
+    /// `Scene::update`. Supports single, dual-wielded, and multi-blade double-bladed sabers.
+    pub manual_saber_insts: [Option<usize>; 2],
+}
+
+impl Sabers {
+    /// Registers the main-hand and optional off-hand lightsaber instances as manually stepped.
+    #[inline]
+    pub fn set_manual_sabers(&mut self, main: Option<usize>, off: Option<usize>) {
+        self.manual_saber_insts = [main, off];
+    }
+
+    /// Clears all manually stepped lightsaber instances.
+    #[inline]
+    pub fn clear_manual_sabers(&mut self) {
+        self.manual_saber_insts = [None, None];
+    }
+
+    /// Returns `true` if `inst` is managed manually (either main-hand or off-hand).
+    #[inline]
+    pub fn is_manual_saber(&self, inst: usize) -> bool {
+        self.manual_saber_insts[0] == Some(inst) || self.manual_saber_insts[1] == Some(inst)
+    }
 }
 
 /// `tris` padded (or cut) to `CAPACITY` with copies of its first vertex.
@@ -635,6 +977,17 @@ impl SceneSaber {
             self.version = self.version.wrapping_add(1);
         }
     }
+
+    pub fn frame_redeemed(&mut self, dt: f32, position: glam::Vec3, rotation: glam::Quat) {
+        let now = World { position: position.to_array(), orientation: [rotation.w, rotation.x, rotation.y, rotation.z] };
+        self.trail.animate_redeemed(dt, true, &now, REDEEMED_REACH, 2.5);
+        let stream = draw_redeemed(&self.trail, &self.mesh(), &now);
+        let tris = padded(triangles(&stream));
+        if tris != self.vertices {
+            self.vertices = tris;
+            self.version = self.version.wrapping_add(1);
+        }
+    }
 }
 
 impl crate::scene::Scene {
@@ -649,12 +1002,48 @@ impl crate::scene::Scene {
         for i in 0..self.sabers.blades.len() {
             let item = self.sabers.blades[i].item;
             let Some(it) = self.items.get(item) else { continue };
+            // Skip player saber(s) managed manually after `commit_player_pose_to_scene` so stale
+            // rest-pose matrices in `Scene::update` never corrupt or erase active swing trails.
+            if self.sabers.is_manual_saber(it.instance) {
+                continue;
+            }
             if trace() && last.is_none() {
                 let model = self.instances.get(it.instance).map_or("", |inst| inst.placed.model.as_str());
                 println!("saber: item {item} is {} of instance {} ({model})", it.name, it.instance);
             }
             let (position, rotation) = self.unscaled_world(it.instance, it.node);
-            self.sabers.blades[i].frame(dt, position, rotation);
+            self.sabers.blades[i].frame_redeemed(dt, position, rotation);
+        }
+    }
+
+    /// Steps motion trails for every blade draw item belonging to `saber_inst` using its
+    /// freshly committed live world transforms (called after `commit_player_pose_to_scene`).
+    pub fn step_saber_instance(&mut self, saber_inst: usize, dt: f32) {
+        if !dt.is_finite() || dt < 0.0 {
+            return;
+        }
+        for i in 0..self.sabers.blades.len() {
+            let item = self.sabers.blades[i].item;
+            let Some(it) = self.items.get(item) else { continue };
+            if it.instance != saber_inst {
+                continue;
+            }
+            let (position, rotation) = self.unscaled_world(it.instance, it.node);
+            self.sabers.blades[i].frame_redeemed(dt, position, rotation);
+        }
+    }
+
+    /// Steps motion trails for both `[main_hand, off_hand]` lightsaber instances (deduplicating if
+    /// identical). Every blade draw item on each instance — including both upper `+Z` and lower
+    /// `-Z` blades on a double-bladed saberstaff — updates its curved trail independently.
+    pub fn step_saber_instances(&mut self, insts: [Option<usize>; 2], dt: f32) {
+        if let Some(main) = insts[0] {
+            self.step_saber_instance(main, dt);
+        }
+        if let Some(off) = insts[1]
+            && Some(off) != insts[0]
+        {
+            self.step_saber_instance(off, dt);
         }
     }
 
@@ -695,9 +1084,152 @@ impl crate::scene::Scene {
         self.sabers.blades.iter().any(|b| b.item == index)
     }
 
+    /// Whether `instance` owns any lightsaber blade draw items (single, short, or double-bladed).
+    /// Used by `gpu.rs` so companion static crossed blade planes (`plane240/241`, `plane245/246`,
+    /// `plane270/272/274/276`) also render two-sided without backface thinning at oblique angles.
+    pub fn is_saber_instance(&self, instance: usize) -> bool {
+        self.sabers
+            .blades
+            .iter()
+            .any(|b| self.items.get(b.item).is_some_and(|it| it.instance == instance))
+    }
+
     /// The vertices (position, uv) of the blade item `index` in its node's space, and how many
     /// times they changed.
     pub fn saber_vertices(&self, index: usize) -> Option<(u32, &[([f32; 3], [f32; 2])])> {
         self.sabers.blades.iter().find(|b| b.item == index).map(|b| (b.version, b.vertices.as_slice()))
+    }
+}
+
+#[cfg(test)]
+mod redeemed_trail_tests {
+    use super::*;
+
+    #[test]
+    fn redeemed_trail_retains_multi_frame_curved_history_at_30fps() {
+        let mut positions = vec![[0.0f32; 3]; VERTICES];
+        let mut uvs = vec![[0.0f32; 2]; VERTICES];
+        let normals = vec![[0.0f32, 0.0, 1.0]; VERTICES];
+        for k in 0..4 {
+            let z = (k as f32) * 0.35;
+            positions[k] = [0.0, 0.0, z];
+            positions[k + 4] = [0.04, 0.0, z];
+            uvs[k] = [0.5, k as f32 / 3.0];
+            uvs[k + 4] = [1.0, k as f32 / 3.0];
+            positions[SECOND + k] = [0.0, 0.0, z];
+            positions[SECOND + k + 4] = [-0.04, 0.0, z];
+            uvs[SECOND + k] = [0.5, k as f32 / 3.0];
+            uvs[SECOND + k + 4] = [0.0, k as f32 / 3.0];
+        }
+        let mesh = Mesh { positions: &positions, uvs: &uvs, normals: &normals };
+        let mut trail = Trail::default();
+        let mut last_world = World { position: [0.0; 3], orientation: [1.0, 0.0, 0.0, 0.0] };
+        // Simulate 4 frames of a curved 60 fps lightsaber slash (~66 ms < REDEEMED_REACH 210 ms).
+        for step in 0..4 {
+            let ang = (step as f32) * 0.24;
+            let q = glam::Quat::from_rotation_x(ang);
+            last_world = World {
+                position: [0.10 * ang.sin(), 0.14 * ang, 1.1],
+                orientation: [q.w, q.x, q.y, q.z],
+            };
+            trail.animate_with_reach(1.0 / 60.0, true, &last_world, REDEEMED_REACH, 2.5);
+        }
+        assert!(
+            trail.count >= 4,
+            "Redeemed trail must keep multi-frame history within REDEEMED_REACH (got count={})",
+            trail.count
+        );
+        let stream = draw_redeemed(&trail, &mesh, &last_world);
+        let strips = stream.iter().filter(|g| matches!(g, Gl::Begin(_))).count();
+        assert!(strips >= 10, "expected sweeping multi-strip curved crescent, got {strips} strips");
+        let tris = triangles(&stream);
+        assert!(tris.len() <= CAPACITY, "ribbon vertices {} must fit inside CAPACITY {}", tris.len(), CAPACITY);
+
+        // Verify fast 180-deg aerial flip is cleanly capped by MAX_ARC_RAD (no oversized bowtie explosion!).
+        let mut fast_trail = Trail::default();
+        let mut fw = last_world;
+        for step in 0..4 {
+            let ang = (step as f32) * 1.1; // 190 deg across 3 frames!
+            let q = glam::Quat::from_rotation_x(ang);
+            fw = World { position: [0.0, 0.25 * step as f32, 1.6], orientation: [q.w, q.x, q.y, q.z] };
+            fast_trail.animate_with_reach(1.0 / 30.0, true, &fw, REDEEMED_REACH, 2.5);
+        }
+        let fast_stream = draw_redeemed(&fast_trail, &mesh, &fw);
+        let fast_strips = fast_stream.iter().filter(|g| matches!(g, Gl::Begin(_))).count();
+        assert!(fast_strips >= 4 && fast_strips <= 16, "capped fast-flip crescent must stay sleek (got {fast_strips})");
+    }
+
+    #[test]
+    fn manual_saber_insts_tracks_dual_sabers_independently() {
+        let mut sabers = Sabers::default();
+        assert!(!sabers.is_manual_saber(4));
+        assert!(!sabers.is_manual_saber(7));
+
+        sabers.set_manual_sabers(Some(4), Some(7));
+        assert!(sabers.is_manual_saber(4));
+        assert!(sabers.is_manual_saber(7));
+        assert!(!sabers.is_manual_saber(5));
+
+        sabers.set_manual_sabers(Some(4), None);
+        assert!(sabers.is_manual_saber(4));
+        assert!(!sabers.is_manual_saber(7));
+
+        sabers.clear_manual_sabers();
+        assert!(!sabers.is_manual_saber(4));
+        assert!(!sabers.is_manual_saber(7));
+    }
+
+    #[test]
+    fn animate_redeemed_tracks_pure_rotations_high_fps_and_180deg_lower_staff_blade() {
+        let mut positions = vec![[0.0f32; 3]; VERTICES];
+        let mut uvs = vec![[0.0f32; 2]; VERTICES];
+        let normals = vec![[0.0f32, 0.0, 1.0]; VERTICES];
+        for k in 0..4 {
+            let z = -0.043 + (k as f32) * 0.341;
+            positions[k] = [0.0, 0.0, z];
+            positions[k + 4] = [0.10, 0.0, z];
+            uvs[k] = [0.5, k as f32 / 3.0];
+            uvs[k + 4] = [1.0, k as f32 / 3.0];
+            positions[SECOND + k] = [0.0, 0.0, z];
+            positions[SECOND + k + 4] = [-0.10, 0.0, z];
+            uvs[SECOND + k] = [0.5, k as f32 / 3.0];
+            uvs[SECOND + k + 4] = [0.0, k as f32 / 3.0];
+        }
+        let mesh = Mesh { positions: &positions, uvs: &uvs, normals: &normals };
+
+        // 1. Pure rotation around a stationary hilt (zero translation!) still records trail samples!
+        let mut rot_trail = Trail::default();
+        let lower_staff_base = glam::Quat::from_xyzw(-0.92387974, -0.38268292, 0.0, 1.2675908e-6).normalize();
+        let mut last = World { position: [326.28, 200.39, 1.15], orientation: [1.0, 0.0, 0.0, 0.0] };
+        for step in 0..6 {
+            let q = glam::Quat::from_rotation_x(step as f32 * 0.22) * lower_staff_base;
+            // Deliberately alternate quaternion sign to simulate Mat4 decomposition sign flips!
+            let q = if step % 2 == 1 { -q } else { q };
+            last = World { position: [326.28, 200.39, 1.15], orientation: [q.w, q.x, q.y, q.z] };
+            rot_trail.animate_redeemed(1.0 / 30.0, true, &last, REDEEMED_REACH, 2.5);
+        }
+        assert!(rot_trail.count >= 5, "pure rotation must record samples, got count={}", rot_trail.count);
+        let stream = draw_redeemed(&rot_trail, &mesh, &last);
+        let tris = triangles(&stream);
+        assert!(tris.len() > 36 && tris.len() <= CAPACITY, "180deg lower blade trail tris={}", tris.len());
+        assert!(tris.iter().all(|(p, uv)| p.iter().all(|c| c.is_finite()) && uv.iter().all(|c| c.is_finite())));
+
+        // 2. High-FPS (144 Hz -> >20 samples inside REDEEMED_REACH) cleanly evicts oldest without corruption!
+        let mut hi_trail = Trail::default();
+        let mut hi_last = None;
+        for step in 0..32 {
+            let ang = step as f32 * 0.05;
+            let q = glam::Quat::from_rotation_y(ang);
+            let w = World { position: [0.0, 0.02 * step as f32, 1.2], orientation: [q.w, q.x, q.y, q.z] };
+            hi_trail.animate_redeemed(1.0 / 144.0, true, &w, REDEEMED_REACH, 2.5);
+            hi_last = Some(w);
+        }
+        assert!(hi_trail.count as usize <= RING, "ring count {} must never exceed RING", hi_trail.count);
+        assert!(hi_trail.count >= 15, "high-FPS ring should retain dense history, got {}", hi_trail.count);
+        let newest_slot = ring_back(hi_trail.next, 1) as usize % SLOTS;
+        assert_eq!(hi_trail.ages[newest_slot], 0.0, "newest slot must have age 0.0");
+        assert!(hi_trail.ages[hi_trail.oldest as usize % SLOTS] > 0.05, "oldest slot must not be overwritten by newest");
+        let hi_tris = triangles(&draw_redeemed(&hi_trail, &mesh, &hi_last.unwrap()));
+        assert!(hi_tris.len() > 36 && hi_tris.len() <= CAPACITY);
     }
 }

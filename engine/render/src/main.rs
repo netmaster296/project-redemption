@@ -164,6 +164,8 @@ mod loadgame;
 /// the game's load path run over the viewer's folders (load_lifted.rs over a WorldHost; cli-anim-saveload-quickload-3).
 mod load_host;
 mod saveslots;
+mod redeemed_classes;
+mod redeemed_gunfu;
 mod redeemed_hud;
 mod redeemed_playtest;
 mod audit_dialogues;
@@ -485,7 +487,11 @@ fn parse_args() -> Result<Args, String> {
             "--effect" => args.effects.extend(it.next().ok_or("--effect needs a name")?.split(',').filter(|n| !n.is_empty()).map(str::to_string)),
             "--texture-pack" => args.texture_pack = it.next().ok_or("--texture-pack needs a name")?,
             "--resources" => tsl_resman::add_overlay(PathBuf::from(it.next().ok_or("--resources needs a folder")?)),
-            "--redeemed-pack" => args.redeemed_pack = Some(PathBuf::from(it.next().ok_or("--redeemed-pack needs a manifest file")?)),
+            "--redeemed-pack" => {
+                let pack_path = PathBuf::from(it.next().ok_or("--redeemed-pack needs a manifest file")?);
+                mount_redeemed_pack_overlay(&pack_path);
+                args.redeemed_pack = Some(pack_path);
+            }
             "--record-dir" => args.record_dir = Some(PathBuf::from(it.next().ok_or("--record-dir needs a directory")?)),
             "--record-stride" => {
                 let n = number(it.next(), "--record-stride")? as u32;
@@ -544,6 +550,13 @@ fn parse_args() -> Result<Args, String> {
             other => args.module = Some(other.to_ascii_lowercase()),
         }
     }
+    if args.redeemed_pack.is_none()
+        && let Some(env_pack) = std::env::var_os("REDEMPTION_REDEEMED_PACK").filter(|v| !v.is_empty())
+    {
+        let pack_path = PathBuf::from(env_pack);
+        mount_redeemed_pack_overlay(&pack_path);
+        args.redeemed_pack = Some(pack_path);
+    }
     if args.bic.is_some() && args.module.is_none() && args.save.is_none() {
         args.module = Some(newgame::FIRST_MODULE.to_string());
     }
@@ -566,6 +579,24 @@ fn parse_args() -> Result<Args, String> {
         return Err("--save-now needs --save-to DIR".into());
     }
     Ok(args)
+}
+
+/// Auto-mounts the parent directory of a `--redeemed-pack` manifest as a `tsl_resman` overlay
+/// so `<pack_dir>/override/*.wav` (e.g. `pr_fd_bark_*.wav`) always loads via `Sound::open` ->
+/// `add_overlay_overrides` strictly before audio/resource initialization.
+fn mount_redeemed_pack_overlay(pack_path: &std::path::Path) {
+    let pack_dir = if pack_path.is_dir() {
+        pack_path.to_path_buf()
+    } else {
+        pack_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    if !tsl_resman::overlays().iter().any(|d| d == &pack_dir) {
+        tsl_resman::add_overlay(pack_dir);
+    }
 }
 
 fn install_crash_log_hook() {
@@ -646,7 +677,17 @@ fn main() {
         let result = if raw.iter().any(|a| a.eq_ignore_ascii_case("redeemed_controls")) {
             redeemed_playtest::run_controls_gui(&raw)
         } else {
-            gui::main(&raw)
+            // Pass `--redeemed-pack FILE` straight into `gui::main` so the Main Menu -> Options ->
+            // Mods checkbox controls whether Redeemed Combat is active and forwarded to launched games.
+            let mut gui_raw = Vec::with_capacity(raw.len());
+            for arg in &raw {
+                if arg == "--powered" {
+                    // Ignored when launching Main Menu / CharGen so campaign starts clean.
+                    continue;
+                }
+                gui_raw.push(arg.clone());
+            }
+            gui::main(&gui_raw)
         };
         ui_audio::uninstall();
         if let Err(e) = result {
@@ -760,11 +801,15 @@ fn run(mut args: Args) -> Result<(), String> {
                 Some(save) if args.objects => load_save_objects(&mut res, &mut area, save)?,
                 _ => None,
             };
+            let is_arena_sandbox = is_arena_sandbox_module(Some(module.as_str()));
             // --play walks the saved player, or a stand-in at the entry point.
             let mut spawn = match (args.play, &player, area.entry) {
                 (false, _, _) => None,
                 (true, Some(player), _) => Some(player.clone()),
                 (true, None, _) if let Some(bic) = &bic => Some(newgame::spawn(&mut res, &mut area, bic)?),
+                (true, None, Some(entry)) if redeemed_pack.is_some() && !is_arena_sandbox => {
+                    Some(stand_in_campaign_exile(&mut res, &mut area, entry))
+                }
                 (true, None, Some(entry)) => Some(stand_in(&mut res, &mut area, entry, redeemed_pack.is_some())),
                 (true, None, None) => return Err("--play: the module has no entry point (module.ifo) and there is no save".into()),
             };
@@ -1007,6 +1052,26 @@ fn run(mut args: Args) -> Result<(), String> {
         (Some(p), Some(m)) if args.scripts || args.talk.is_some() => Some(play_ui::PlayUi::new(&game, args.save.as_deref(), m, &scene, p, args.talk.clone(), (args.width, args.height), fov)?),
         _ => None,
     };
+    let is_arena_sandbox = is_arena_sandbox_module(module.as_deref());
+    if let (Some(u), Some(p)) = (ui.as_mut(), play.as_mut())
+        && redeemed_pack.is_some()
+    {
+        if args.save.is_none() && bic.is_none() {
+            if is_arena_sandbox {
+                u.bootstrap_redeemed_party(&mut scene, p);
+            } else {
+                u.bootstrap_campaign_exile(&mut scene, p);
+            }
+        } else if !is_arena_sandbox && u.sim.client.is_none() && u.sim.pc != tsl_nwscript::commands::INVALID {
+            // Campaign launch via `--save` or `--bic` (New Game / CharGen): rebuild the player body
+            // from the authoritative simulation PC so no startup playtest lightsaber remains attached
+            // to an unarmed / vibroblade / plasma-torch character.
+            u.sim.player_redraw = true;
+            for line in u.sim.follow_control(&mut scene, Some(p)) {
+                println!("{line}");
+            }
+        }
+    }
     if let (Some(ui), Some(p), Some(m)) = (ui.as_mut(), play.as_ref(), &current_module)
         && Some(m) != module.as_ref()
     {
@@ -1025,9 +1090,13 @@ fn run(mut args: Args) -> Result<(), String> {
         let arrival = play_ui::with_loading_screen(u, &destination.module, || travel_to_with_redeemed(&game, &args.texture_pack, &destination, p, traveller, redeemed_pack.as_ref()))?;
         default_camera = arrival.play.camera(&default_camera);
         (scene, title, fov, play) = (arrival.scene, arrival.title, arrival.fov, Some(arrival.play));
-        if let Some(p) = play.as_ref() {
+        if let Some(p) = play.as_mut() {
             u.set_fov(fov);
             u.travelled_at(&destination.module, &destination.tag, &scene, p);
+            if let Some(pt) = redeemed_pt.as_mut() {
+                use tsl_render::window::PlaytestHook as _;
+                pt.on_module_loaded(&mut scene, p);
+            }
         }
         if let Some(s) = &sound {
             s.borrow_mut().enter(&destination.module);
@@ -1038,6 +1107,14 @@ fn run(mut args: Args) -> Result<(), String> {
     // too, but a --screenshot without --drive runs none).
     if let (Some(u), Some(p)) = (ui.as_mut(), play.as_mut()) {
         u.sim.load_hold(&mut scene, Some(p));
+    }
+    // Sync the initial authoritative `tsl-sim` PC, party, weapon, and hostile snapshot into
+    // `RedeemedPlaytest` right after party bootstrap / save / bic / load_hold initialization.
+    if let (Some(pt), Some(u)) = (redeemed_pt.as_mut(), ui.as_ref()) {
+        use tsl_render::window::PlaytestHook as _;
+        if let Some(snap) = u.redeemed_sim_snapshot(&scene) {
+            pt.sync_sim_snapshot(&snap);
+        }
     }
     // --sound with a headless --drive: the conversation's sound is open before the first frame
     // (a window opens it with the area's mixer, sound.rs); TSL_AUDIO_NULL=1 for no device.
@@ -1071,7 +1148,7 @@ fn run(mut args: Args) -> Result<(), String> {
         }))),
         _ => None,
     };
-    if let Some(ui) = ui.as_mut().filter(|_| !args.drive.is_empty()) {
+    if let Some(ui) = ui.as_mut().filter(|_| !args.drive.is_empty() && redeemed_pt.is_none()) {
         let (game, pack) = (game.clone(), args.texture_pack.clone());
         let traveller = traveller.clone().ok_or("--drive: no traveller")?;
         let mut spot = |p: &Play, server: Option<&tsl_render::area::SimArea>, tag: &str| transition_spot(p, server, tag);
@@ -1093,7 +1170,7 @@ fn run(mut args: Args) -> Result<(), String> {
         // Optional headless 30fps frame-by-frame recorder (`--record-dir DIR [--record-stride N]`).
         let mut recorder: Option<(PathBuf, Gpu, u32, u32)> = if let Some(dir) = &args.record_dir {
             std::fs::create_dir_all(dir).map_err(|e| format!("--record-dir {}: {e}", dir.display()))?;
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+            let instance = tsl_render::gpu::preferred_wgpu_instance();
             let mut gpu = pollster::block_on(Gpu::new(&instance, None, args.samples))?;
             options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
             options.clear = scene.lighting.fog_colour;
@@ -1151,13 +1228,66 @@ fn run(mut args: Args) -> Result<(), String> {
 
         // --drive: the keys held for a while, frame by frame, as the window would.
         for (keys, secs) in &args.drive {
+            if let Some(kname) = keys.strip_prefix("key=")
+                && let Some(u) = ui.as_mut()
+            {
+                use tsl_render::overlay::Overlay as _;
+                let code = match kname.to_ascii_lowercase().as_str() {
+                    "u" => Some(winit::keyboard::KeyCode::KeyU),
+                    "i" => Some(winit::keyboard::KeyCode::KeyI),
+                    "c" => Some(winit::keyboard::KeyCode::KeyC),
+                    "k" => Some(winit::keyboard::KeyCode::KeyK),
+                    "l" => Some(winit::keyboard::KeyCode::KeyL),
+                    "j" => Some(winit::keyboard::KeyCode::KeyJ),
+                    "m" => Some(winit::keyboard::KeyCode::KeyM),
+                    "o" => Some(winit::keyboard::KeyCode::KeyO),
+                    "p" => Some(winit::keyboard::KeyCode::KeyP),
+                    "esc" | "escape" => Some(winit::keyboard::KeyCode::Escape),
+                    _ => None,
+                };
+                if let Some(code) = code {
+                    u.key(code, true, &scene, Some(p));
+                    u.key(code, false, &scene, Some(p));
+                }
+                for _ in 0..(secs * 30.0).round() as u32 {
+                    u.frame(1.0 / 30.0, &mut scene, Some(p), false);
+                }
+                continue;
+            }
             if let Some(pt) = redeemed_pt.as_mut()
                 && pt.apply_drive_token(keys, &mut scene, p)
             {
                 let steps = (secs * 30.0).round() as u32;
                 for _ in 0..steps {
+                    if let Some(u) = ui.as_mut() {
+                        use tsl_render::overlay::Overlay as _;
+                        use tsl_render::window::PlaytestHook as _;
+                        u.frame(1.0 / 30.0, &mut scene, Some(p), false);
+                        if let Some(snap) = u.redeemed_sim_snapshot(&scene) {
+                            pt.sync_sim_snapshot(&snap);
+                        }
+                    }
                     p.follow_input = FollowInput::default();
                     pt.step_driven_frame(1.0 / 30.0, glam::Vec2::ZERO, false, &mut scene, p);
+                    if let Some(u) = ui.as_mut() {
+                        use tsl_render::overlay::Overlay as _;
+                        use tsl_render::window::PlaytestHook as _;
+                        for id in pt.take_sim_kills() {
+                            u.kill_sim_creature(id, &mut scene);
+                        }
+                        if let Some((text, dur)) = pt.take_bark_request() {
+                            u.show_bark(&text, dur);
+                        }
+                        if let Some(resref) = pt.take_medpac_use_request() {
+                            let _ = u.use_medical_item(&resref);
+                        }
+                        if let Some(resref) = pt.take_mine_use_request() {
+                            let _ = u.use_mine_item(&resref);
+                        }
+                        if let Some(idx) = pt.take_mandalore_implant_request() {
+                            let _ = u.set_mandalore_implant(idx);
+                        }
+                    }
                     capture_step(&mut recorder, &scene, p, Some(pt), &options)?;
                 }
                 continue;
@@ -1205,9 +1335,41 @@ fn run(mut args: Args) -> Result<(), String> {
             }
             let _ = tilt;
             for _ in 0..(secs * 30.0).round() as u32 {
+                if let Some(u) = ui.as_mut() {
+                    use tsl_render::overlay::Overlay as _;
+                    u.frame(1.0 / 30.0, &mut scene, Some(p), false);
+                }
                 p.follow_input = FollowInput { axis, ..FollowInput::default() };
                 if let Some(pt) = redeemed_pt.as_mut() {
+                    if let Some(u) = ui.as_ref() {
+                        use tsl_render::overlay::Overlay as _;
+                        use tsl_render::window::PlaytestHook as _;
+                        let (in_dialog, ui_capturing) = tsl_render::window::classify_overlay_input(u.input_class());
+                        pt.set_overlay_state(in_dialog, ui_capturing);
+                        if let Some(snap) = u.redeemed_sim_snapshot(&scene) {
+                            pt.sync_sim_snapshot(&snap);
+                        }
+                    }
                     pt.step_driven_frame(1.0 / 30.0, input, walking, &mut scene, p);
+                    if let Some(u) = ui.as_mut() {
+                        use tsl_render::overlay::Overlay as _;
+                        use tsl_render::window::PlaytestHook as _;
+                        for id in pt.take_sim_kills() {
+                            u.kill_sim_creature(id, &mut scene);
+                        }
+                        if let Some((text, dur)) = pt.take_bark_request() {
+                            u.show_bark(&text, dur);
+                        }
+                        if let Some(resref) = pt.take_medpac_use_request() {
+                            let _ = u.use_medical_item(&resref);
+                        }
+                        if let Some(resref) = pt.take_mine_use_request() {
+                            let _ = u.use_mine_item(&resref);
+                        }
+                        if let Some(idx) = pt.take_mandalore_implant_request() {
+                            let _ = u.set_mandalore_implant(idx);
+                        }
+                    }
                 } else {
                     p.frame(&mut scene, input, walking, 1.0 / 30.0, true, None);
                 }
@@ -1295,7 +1457,7 @@ fn run(mut args: Args) -> Result<(), String> {
         println!("vfx: after {} ms: {:?}", args.vfx_ms, scene.vfx.running());
     }
     if let Some(frames) = args.bench {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = tsl_render::gpu::preferred_wgpu_instance();
         let mut gpu = pollster::block_on(Gpu::new(&instance, None, args.samples))?;
         options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
         if let Some(pack) = &redeemed_pack {
@@ -1320,7 +1482,9 @@ fn run(mut args: Args) -> Result<(), String> {
                 && let Some(c) = ui.camera()
             {
                 camera = Camera { near: camera.near, far: camera.far, ..c.clone() };
-            } else if let Some(p) = play.as_ref() {
+            } else if args.camera.is_none()
+                && let Some(p) = play.as_ref()
+            {
                 camera = p.camera(&camera);
             }
         } else if let (Some(module), true) = (&module, args.scripts) {
@@ -1331,10 +1495,10 @@ fn run(mut args: Args) -> Result<(), String> {
             let t = scene.time;
             scene.update(t);
         }
-        if let Some(ui) = ui.as_mut() {
+        if let Some(ui) = ui.as_mut().filter(|_| redeemed_pt.is_none()) {
             return shots.take(ui, &scene, &camera, &options, path);
         }
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = tsl_render::gpu::preferred_wgpu_instance();
         let mut gpu = pollster::block_on(Gpu::new(&instance, None, args.samples))?;
         // InitializeFrameBufferModifications' gate on the Frame Buffer option (fb_init.rs): the reference card's arm.
         options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
@@ -1347,9 +1511,22 @@ fn run(mut args: Args) -> Result<(), String> {
         gpu.load_scene(&scene);
         if args.effects.is_empty() {
             if let Some(pt) = redeemed_pt.as_mut() {
+                use tsl_render::overlay::Overlay as _;
+                use tsl_render::window::PlaytestHook as _;
                 let cam_ref = &camera;
+                let ui_capturing = ui.as_ref().is_some_and(|u| matches!(u.input_class(), tsl_render::gamepad::Class::Gui | tsl_render::gamepad::Class::Dialog));
+                let hide_vanilla_hud = pt.wants_combat_hud();
+                let hide_vanilla_action_bar = pt.wants_hide_vanilla_action_bar();
+                let mut ui_opt = ui.as_mut();
                 let mut pass = |device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, size: (u32, u32)| {
-                    pt.draw_headless(device, queue, view, tsl_render::gpu::COLOUR_FORMAT, size, options.gamma, cam_ref);
+                    if let Some(u) = ui_opt.as_deref_mut() {
+                        u.set_hide_vanilla_hud(hide_vanilla_hud);
+                        u.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
+                        u.draw(device, queue, view, tsl_render::gpu::COLOUR_FORMAT, size, options.gamma);
+                    }
+                    if !ui_capturing {
+                        pt.draw_headless(device, queue, view, tsl_render::gpu::COLOUR_FORMAT, size, options.gamma, cam_ref);
+                    }
                 };
                 gpu.screenshot_overlaid(&scene, &camera, &options, path, &mut pass)?;
             } else {
@@ -1431,9 +1608,21 @@ fn run(mut args: Args) -> Result<(), String> {
         && let Some(session) = session.clone()
     {
         let (s1, s2) = (session.clone(), session);
+        let rp_on_load = redeemed_pack.clone();
         viewer.save_slot = Some(Box::new(move |request, play, server, tga| s1.borrow_mut().save(request, play, server, tga)));
         viewer.load_save = Some(Box::new(move |dir| {
-            let opened = s2.borrow_mut().open(dir)?;
+            let mut opened = s2.borrow_mut().open(dir)?;
+            if let Some(pack) = &rp_on_load {
+                opened.arrival.scene.set_vfx_anim_packs(Some(pack.registry.clone()));
+                if opened.ui.sim.client.is_none() && opened.ui.sim.pc != tsl_nwscript::commands::INVALID {
+                    opened.ui.sim.player_redraw = true;
+                    for line in opened.ui.sim.follow_control(&mut opened.arrival.scene, Some(&mut opened.arrival.play)) {
+                        println!("{line}");
+                    }
+                }
+                opened.ui.set_hide_vanilla_hud(false);
+                opened.ui.set_hide_vanilla_action_bar(false);
+            }
             Ok(tsl_render::player::Loaded { arrival: opened.arrival, overlay: Box::new(opened.ui) })
         }));
         viewer.quicksave = args.save_to.is_none();
@@ -1445,11 +1634,23 @@ fn run(mut args: Args) -> Result<(), String> {
     // --sound: step the already-opened area sound after each frame and coordinate load-screen audio.
     if let Some(s) = &sound {
         let s_frame = s.clone();
-        viewer.on_frame = Some(Box::new(move |scene, camera, play| s_frame.borrow_mut().frame(scene, camera, play)));
+        viewer.on_frame = Some(Box::new(move |scene, camera, play| {
+            if let Ok(mut s) = s_frame.try_borrow_mut() {
+                s.frame(scene, camera, play);
+            }
+        }));
         let s_prep = s.clone();
-        viewer.prepare_load_sound = Some(Box::new(move || s_prep.borrow_mut().clear_for_loading()));
+        viewer.prepare_load_sound = Some(Box::new(move || {
+            if let Ok(mut s) = s_prep.try_borrow_mut() {
+                s.clear_for_loading();
+            }
+        }));
         let s_enter = s.clone();
-        viewer.enter_sound = Some(Box::new(move |m| s_enter.borrow_mut().enter(m)));
+        viewer.enter_sound = Some(Box::new(move |m| {
+            if let Ok(mut s) = s_enter.try_borrow_mut() {
+                s.enter(m);
+            }
+        }));
     }
     if let Some(traveller) = traveller {
         let pack = args.texture_pack.clone();
@@ -1479,7 +1680,14 @@ fn run(mut args: Args) -> Result<(), String> {
         viewer.redeemed_models = pack.manifest.resolved_model_overrides();
     }
     if let Some(pt) = redeemed_pt {
+        use tsl_render::window::PlaytestHook as _;
+        let hide_vanilla_hud = pt.wants_combat_hud();
+        let hide_vanilla_action_bar = pt.wants_hide_vanilla_action_bar();
         viewer.playtest = Some(Box::new(pt));
+        if let Some(o) = viewer.overlay.as_mut() {
+            o.set_hide_vanilla_hud(hide_vanilla_hud);
+            o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
+        }
     }
     viewer.run()
 }
@@ -1718,6 +1926,12 @@ fn load_save_objects(
     Ok(player)
 }
 
+/// True when `module` is the Dantooine Arena combat sandbox (`601dan`), which boots the
+/// Level 20 3-member Jedi sandbox party; all other modules boot authentic campaign flow.
+fn is_arena_sandbox_module(module: Option<&str>) -> bool {
+    module.is_some_and(|m| m.eq_ignore_ascii_case("601dan"))
+}
+
 /// A player character at the module's entry point, for --play without a save: appearance.2da's
 /// STAND_IN_APPEARANCE row with its default body and head.
 fn stand_in(res: &mut Resources, area: &mut Area, (position, direction): Spot, redeemed: bool) -> Spawn {
@@ -1732,6 +1946,29 @@ fn stand_in(res: &mut Resources, area: &mut Area, (position, direction): Spot, r
         if redeemed {
             redeemed_playtest::equip_redeemed_stand_in(res, &mut pc);
         }
+        pc.object.set_position(position.map(f32::to_bits), false);
+        pc.object.set_orientation([direction[0], direction[1], 0.0].map(f32::to_bits));
+        let before = area.objects.len();
+        area.add_creature(res, &pc);
+        object = (area.objects.len() > before).then_some(before);
+        creature = Some(pc);
+    }
+    Spawn { spot: (position, direction), appearance, object, creature, party: Vec::new() }
+}
+
+/// Authentic unarmed campaign stand-in (e.g. waking up in Peragus Medical Bay `101per`):
+/// real head `pmha01`, no Jedi robes, no lightsaber.
+fn stand_in_campaign_exile(res: &mut Resources, area: &mut Area, (position, direction): Spot) -> Spawn {
+    let appearance = res
+        .table("appearance")
+        .and_then(|t| (0..t.rows()).find(|&row| t.get(row, "label").is_some_and(|l| l.eq_ignore_ascii_case(STAND_IN_APPEARANCE))));
+    let mut object = None;
+    let mut creature = None;
+    if let Some(row) = appearance {
+        let mut pc = tsl_world::Creature::new(tsl_world::INVALID);
+        pc.stats.appearance_type = row as u16;
+        pc.stats.head = 1;
+        pc.stats.duplicating_head = 0xff;
         pc.object.set_position(position.map(f32::to_bits), false);
         pc.object.set_orientation([direction[0], direction[1], 0.0].map(f32::to_bits));
         let before = area.objects.len();
@@ -1917,6 +2154,7 @@ fn travel_to_with_redeemed(
     let mut scene = Scene::build(&mut res, &area, 0.0);
     let mut play = play(&mut res, &mut area, &mut scene, spawn, ini_camera(game))?;
     if redeemed.is_some()
+        && is_arena_sandbox_module(Some(&destination.module))
         && let Some(player_inst) = play.instance
     {
         let _ = redeemed_playtest::ensure_playtest_lightsaber(&mut res, &mut scene, player_inst);

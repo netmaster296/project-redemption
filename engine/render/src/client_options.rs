@@ -18,6 +18,8 @@ pub const GRAPHICS: &str = "Graphics Options";
 pub const SOUND: &str = "Sound Options";
 pub const KEYMAPPING: &str = "Keymapping";
 pub const REDEMPTION: &str = "Redemption Options";
+pub const MODS: &str = "Mods";
+pub const MOD_REDEEMED_COMBAT_KEY: &str = "RedeemedCombat";
 
 /// What the machine can do, which the advanced screens ask the renderer and the sound engine
 /// (AurQueryAntiAliasingMode 2/4/6/8, AurCheckFrameBufferModificationsAvailable
@@ -175,6 +177,12 @@ pub struct ClientOptions {
     /// [Redemption Options] WaitOnLoadScreen: pause on loading screens until the player presses
     /// A / Space / Enter / Click so artwork and hints are readable before cutscenes start (on by default).
     pub wait_on_load_screen: bool,
+    /// Opt-in Redeemed Combat overhaul toggle (Main Menu -> Options -> Mods; persisted in `[Mods]`).
+    pub redeemed_combat: bool,
+    /// Whether a `redeemed_anim.toml` combat pack was found (via CLI or beside the binary).
+    pub redeemed_pack_available: bool,
+    /// Whether TSLRCM (The Sith Lords Restored Content Mod) was detected in the game installation.
+    pub tslrcm_detected: bool,
 }
 
 /// Graphics VBO INI keys.
@@ -235,6 +243,9 @@ impl Default for ClientOptions {
             movies_shown: [0; 11],
             vbo: Default::default(),
             wait_on_load_screen: true,
+            redeemed_combat: false,
+            redeemed_pack_available: false,
+            tslrcm_detected: false,
         };
         o.set_defaults();
         o.default_advanced_sound();
@@ -586,6 +597,9 @@ impl ClientOptions {
         if let Some(v) = get(REDEMPTION, "WaitOnLoadScreen").or_else(|| get(GAME, "WaitOnLoadScreen")) {
             o.wait_on_load_screen = v != 0;
         }
+        if let Some(v) = get(MODS, MOD_REDEEMED_COMBAT_KEY) {
+            o.redeemed_combat = v != 0;
+        }
         o
     }
 
@@ -759,6 +773,129 @@ pub fn keymapping_of(text: &str) -> Vec<(String, u32)> {
 /// new section at the end after a blank line; the file written back in text mode, CR LF).
 pub fn write_entry(text: &str, section: &str, key: &str, value: &str) -> String {
     tsl_render::exo_ini::write_text(text, section, key, value)
+}
+
+/// Default user-writable mods configuration file outside the game installation.
+pub fn mods_ini_path() -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("REDEMPTION_MODS_INI")
+        && !path.is_empty()
+    {
+        return std::path::PathBuf::from(path);
+    }
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.is_empty()
+    {
+        return std::path::PathBuf::from(local).join("ProjectRedemption").join("mods.ini");
+    }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return std::path::PathBuf::from(xdg).join("project-redemption").join("mods.ini");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return std::path::PathBuf::from(home).join(".local").join("share").join("project-redemption").join("mods.ini");
+    }
+    std::env::temp_dir().join("project-redemption-mods.ini")
+}
+
+/// Reads the persisted `[Mods] RedeemedCombat` toggle from an explicit `--ini` file (if present
+/// and defining the key) or from the user-writable [`mods_ini_path`]. Returns `None` when the user
+/// has not yet saved a preference.
+pub fn load_redeemed_combat_pref(ini: Option<&Path>) -> Option<bool> {
+    if let Some(path) = ini
+        && let Ok(text) = std::fs::read_to_string(path)
+        && let Some(v) = value(&text, MODS, MOD_REDEEMED_COMBAT_KEY)
+    {
+        return Some(atoi(v) != 0);
+    }
+    let user_ini = mods_ini_path();
+    let text = std::fs::read_to_string(user_ini).ok()?;
+    value(&text, MODS, MOD_REDEEMED_COMBAT_KEY).map(|v| atoi(v) != 0)
+}
+
+/// Persists `[Mods] RedeemedCombat=0|1` into the user-writable [`mods_ini_path`] (and also into
+/// `ini` when an explicit `--ini FILE` is active).
+pub fn save_redeemed_combat_pref(ini: Option<&Path>, enabled: bool) -> std::io::Result<()> {
+    let val = if enabled { "1" } else { "0" };
+    let write_to = |path: &Path| -> std::io::Result<()> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let existing = std::fs::read_to_string(path).unwrap_or_default();
+        std::fs::write(path, write_entry(&existing, MODS, MOD_REDEEMED_COMBAT_KEY, val))
+    };
+    let user_ini = mods_ini_path();
+    write_to(&user_ini)?;
+    if let Some(path) = ini
+        && path != user_ini.as_path()
+    {
+        write_to(path)?;
+    }
+    Ok(())
+}
+
+/// Resolves a Redeemed Combat pack manifest (`redeemed_anim.toml`) from an explicit CLI path,
+/// `REDEMPTION_REDEEMED_PACK`, or standard folders beside the running binary (`pack/redeemed_anim.toml`
+/// or `../pack/redeemed_anim.toml`).
+pub fn discover_redeemed_pack(explicit: Option<&Path>) -> Option<std::path::PathBuf> {
+    let resolve = |p: &Path| -> Option<std::path::PathBuf> {
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+        let nested = p.join("redeemed_anim.toml");
+        nested.is_file().then_some(nested)
+    };
+    if let Some(p) = explicit {
+        return resolve(p).or_else(|| Some(p.to_path_buf()));
+    }
+    if let Some(env_pack) = std::env::var_os("REDEMPTION_REDEEMED_PACK").filter(|v| !v.is_empty())
+        && let Some(found) = resolve(Path::new(&env_pack))
+    {
+        return Some(found);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let candidates = [
+            exe_dir.join("pack").join("redeemed_anim.toml"),
+            exe_dir.join("..").join("pack").join("redeemed_anim.toml"),
+            exe_dir.join("redeemed_anim.toml"),
+        ];
+        for cand in candidates {
+            if cand.is_file() {
+                return Some(cand.canonicalize().unwrap_or(cand));
+            }
+        }
+    }
+    None
+}
+
+/// Detects whether TSLRCM (The Sith Lords Restored Content Mod) is installed in `<game>/override/`
+/// or in the Steam Workshop folder (`208580/485537937`).
+pub fn detect_tslrcm(game: &Path) -> bool {
+    let override_dir = game.join("override");
+    if let Ok(entries) = std::fs::read_dir(&override_dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && name.to_ascii_lowercase().contains("tslrcm")
+            {
+                return true;
+            }
+        }
+    }
+    // Check Steam Workshop TSLRCM (workshop item 485537937 for KOTOR II app 208580).
+    if let Some(steamapps) = game.parent().and_then(Path::parent) {
+        let workshop = steamapps.join("workshop").join("content").join("208580").join("485537937");
+        if workshop.is_dir() {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

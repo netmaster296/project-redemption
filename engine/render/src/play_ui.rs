@@ -396,6 +396,12 @@ pub struct PlayUi {
     /// The conversation (owner, dialog handle) StartNewModule's CloseDialog took the window from: the server's dialog
     /// lives on until the module goes, and only a conversation's start (LoadDialog) opens the window again.
     closed_by_module: Option<(u32, u32)>,
+    /// True when the Redeemed Combat HUD replaces the vanilla in-game HUD chrome during live play
+    /// (menus, dialog, trade, pazaak, loading, barks, area transitions, tutorials, and fades stay visible).
+    hide_vanilla_hud: bool,
+    /// True when ONLY the vanilla bottom-left 6-slot action bar is hidden (replaced by Redeemed's
+    /// 8-slot bar) while keeping the entire rest of the vanilla KOTOR II HUD visible and interactive.
+    hide_vanilla_action_bar: bool,
 }
 
 /// The script requests' screens and effects.
@@ -565,6 +571,8 @@ impl PlayUi {
             death: None,
             death_left_said: false,
             closed_by_module: None,
+            hide_vanilla_hud: false,
+            hide_vanilla_action_bar: false,
         };
         ui.menu.saves = crate::default_user_saves_dir();
         ui.ensure_voice_exists();
@@ -766,6 +774,47 @@ impl PlayUi {
         let area_name = String::from_utf8_lossy(&crate::menu_data::loc_text(&self.world.host, &self.sim.runner.server.area_header.name)).into_owned();
         let portraits = crate::menu_data::party(&self.sim.runner).into_iter().map(|id| crate::menu_data::portrait(&self.sim.runner, id)).collect();
         SaveRequest { folder, number, name, area_name, portraits, played: self.played_seconds(), cheat: 0 }
+    }
+
+    /// Bootstraps a real 3-member KOTOR II party (Exile + Atton + Handmaiden) when launching the
+    /// Dantooine Arena sandbox (`601dan`) with `--play --scripts --redeemed-pack` and no save,
+    /// then refreshes dialogue name tokens, HUD portraits, and minimap discovery immediately.
+    pub fn bootstrap_redeemed_party(&mut self, scene: &mut Scene, play: &Play) {
+        self.sim.bootstrap_redeemed_party(scene, play.player.pos, play.player.facing);
+        if self.sim.pc != INVALID
+            && let Some((first_name, last_name, female)) = dialogue::creature_names(&mut self.sim.runner, self.sim.pc)
+        {
+            self.player = Player { first_name, last_name, female, rules: std::mem::take(&mut self.player.rules), ..Player::default() };
+        }
+        self.hud_shown.0 = vec![None, None, None];
+        self.target = None;
+        self.sync_area_map_to_server();
+    }
+
+    /// Bootstraps an authentic solo Level 1 Jedi Exile when launching any campaign module
+    /// (e.g. `101per` Peragus Medical Bay) directly with `--play --scripts --redeemed-pack` and
+    /// no `--save` or `--bic`. Immediately rebuilds the player's scene instance from the unarmed
+    /// Level 1 creature (clearing any startup phantom lightsaber) and refreshes dialogue tokens,
+    /// HUD portraits, and minimap discovery.
+    pub fn bootstrap_campaign_exile(&mut self, scene: &mut Scene, play: &mut Play) {
+        self.sim.bootstrap_campaign_exile(scene, play.player.pos, play.player.facing);
+        for line in self.sim.follow_control(scene, Some(play)) {
+            println!("{line}");
+        }
+        if self.sim.pc != INVALID
+            && let Some((first_name, last_name, female)) = dialogue::creature_names(&mut self.sim.runner, self.sim.pc)
+        {
+            self.player = Player { first_name, last_name, female, rules: std::mem::take(&mut self.player.rules), ..Player::default() };
+        }
+        self.hud_shown.0 = vec![None, None, None];
+        self.target = None;
+        self.sync_area_map_to_server();
+    }
+
+    /// Returns the authoritative [`tsl_render::window::SimPartySnapshot`] from the live simulation
+    /// so Redeemed real-time combat stays in sync with the controlled PC, party, gear, and hostiles.
+    pub fn redeemed_sim_snapshot(&self, scene: &Scene) -> Option<tsl_render::window::SimPartySnapshot> {
+        self.sim.redeemed_sim_snapshot(scene)
     }
 
     /// The GUI's renderers forgotten: the next draw is on another GPU instance (the window's
@@ -1078,11 +1127,31 @@ impl PlayUi {
         }
     }
 
+    /// Computes the resolution-scaled top-centered extent for `CSWGuiBarkBubble` (`barkbubble_p.gui`)
+    /// so ambient barks sit cleanly in the top menu bar area (`top ≈ 14..24` in 800×600 coords,
+    /// clear of the top-left minimap and top-right menu icons) identically on frame 1 and frame 2+.
+    fn bark_top_extent(gui_size: (u32, u32), saved: [i32; 4], cur_h: i32) -> [i32; 4] {
+        let gw = gui_size.0 as i32;
+        let gh = gui_size.1 as i32;
+        let ratio_y = (gh as f32) / 600.0;
+        let max_w = (gw - 32).max(160);
+        let w = saved[2].max(200).min(max_w);
+        let x = ((gw - w) / 2).max(16);
+        let base_top = saved[1].clamp(14, 24);
+        let y = ((base_top as f32) * ratio_y).round() as i32;
+        let h = cur_h.max(24);
+        [x, y, w, h]
+    }
+
     fn show_bark_bubble(&mut self, object: u32, text: &[u8], at: Option<[f32; 3]>, flags: u32) {
         if let Some(bark) = self.bark.as_mut() {
             let clean = tsl_dialogue::text::display(text);
             let encoded = tsl_formats::text::encode(&clean);
-            if let Ok(_) = bark.set_bark(&mut self.world, &encoded, object, flags, at) {
+            if bark.set_bark(&mut self.world, &encoded, object, flags, at).is_ok() {
+                let cur_h = crate::gui_menu::extent_of(&mut self.world, bark.p.panel + panel::EXTENT)
+                    .map_or(bark.saved[3], |e| e[3]);
+                let ext = Self::bark_top_extent(self.size, bark.saved, cur_h);
+                let _ = bark.set_extent(&mut self.world, ext);
                 bark.bubble.played(0);
                 self.bark_visible = true;
             }
@@ -1106,10 +1175,10 @@ impl PlayUi {
         let speaker = (bark.bubble.object != crate::gui_bark::NONE).then(|| self.sim.position(bark.bubble.object).map(|p| p.to_array()));
         let near = bark.bubble.near(leader, speaker);
         let cur_h = crate::gui_menu::extent_of(&mut self.world, bark.p.panel + panel::EXTENT).map_or(bark.saved[3], |e| e[3]);
-        let saved = [bark.saved[0], bark.saved[1], bark.saved[2], cur_h];
+        let ext = Self::bark_top_extent(self.size, bark.saved, cur_h);
         let f = crate::gui_bark::Frame {
             state: 0,
-            saved,
+            saved: ext,
             window_width: self.size.0 as i32,
             margin: 16,
             fits: true,
@@ -1122,8 +1191,8 @@ impl PlayUi {
         if out.destroy {
             self.bark_visible = false;
             tsl_render::sound_calls::push(tsl_render::sound_calls::Call::BarkStop);
-        } else if let Some(ext) = out.extent {
-            let _ = bark.set_extent(&mut self.world, ext);
+        } else if let Some(next_ext) = out.extent {
+            let _ = bark.set_extent(&mut self.world, next_ext);
         }
     }
 
@@ -1188,7 +1257,12 @@ impl PlayUi {
         for &id in &area.list {
             let Some(thing) = area.get(id) else { continue };
             match thing {
-                tsl_sim::Thing::Trigger(t) if t.is_transition != 0 && (!t.linked_to_module.is_empty() || !t.linked_to.is_empty()) => {
+                tsl_sim::Thing::Trigger(t)
+                    if t.is_transition != 0
+                        && (!t.linked_to_module.is_empty()
+                            || !t.linked_to.is_empty()
+                            || (!t.scripts[6].is_empty() && !t.scripts[6].eq_ignore_ascii_case(b"default"))) =>
+                {
                     let center = if t.points.is_empty() {
                         Vec3::from(t.object.position())
                     } else {
@@ -2875,13 +2949,46 @@ impl PlayUi {
         self.hover_with(scene, &camera, play);
     }
 
+    fn is_vanilla_action_bar_tag(tag: &str) -> bool {
+        matches!(tag, "LBL_MOULDING3" | "LBL_ACTIONDESC" | "LBL_ACTIONDESCBG")
+            || tag.starts_with("BTN_ACTION")
+            || tag.starts_with("LBL_ACTION")
+    }
+
+    fn active_hud_hover(&mut self) -> u32 {
+        if self.hide_vanilla_hud {
+            return 0;
+        }
+        let m = self.world.manager;
+        let over = self.world.r32(m + manager::HOVER).unwrap_or(0);
+        if over != 0
+            && self.hide_vanilla_action_bar
+            && self.hud.iter().find(|c| c.2 == over).is_some_and(|c| Self::is_vanilla_action_bar_tag(&c.0))
+        {
+            return 0;
+        }
+        over
+    }
+
+    fn active_controlled_pc(&self) -> u32 {
+        let controlled = self.sim.runner.server.party.controlled_creature();
+        if controlled != INVALID && self.sim.runner.creature_of(controlled).is_some() {
+            controlled
+        } else {
+            self.sim.pc
+        }
+    }
+
     fn hover_with(&mut self, scene: &Scene, camera: &Camera, play: &Play) {
         if !self.mouse_seen {
             self.input.passive(&self.sim, play);
             return;
         }
-        let m = self.world.manager;
-        let gui = self.world.r32(m + manager::HOVER).unwrap_or(0) != 0 || self.over_menu;
+        let gui = if self.hide_vanilla_hud && self.in_scene() {
+            false
+        } else {
+            self.active_hud_hover() != 0 || self.over_menu
+        };
         let busy = !self.in_scene() || self.death.is_some() || self.shown.captures() || self.summary_captures();
         self.input.hover(&self.sim, scene, play, camera, self.size, self.mouse, gui, busy);
     }
@@ -2895,6 +3002,12 @@ impl PlayUi {
         for (event, _) in events {
             match event {
                 ev::SELECT_NEXT | ev::SELECT_PREV => {
+                    // When the Redeemed HUD hides vanilla target brackets (`hide_vanilla_hud`),
+                    // let `KeyE` (`SELECT_NEXT`) pass through to Redeemed / `use_door_ahead`
+                    // so pressing `E` interacts with computers, terminals, doors, containers & NPCs!
+                    if self.hide_vanilla_hud && event == ev::SELECT_NEXT && key == KeyCode::KeyE {
+                        return false;
+                    }
                     self.select_step(event == ev::SELECT_NEXT, play);
                     return true;
                 }
@@ -2950,6 +3063,11 @@ impl PlayUi {
                     return true;
                 }
                 ev::CANCEL_COMBAT => {
+                    // When Redeemed HUD is active (`hide_vanilla_hud`), `KeyF` is Redeemed's
+                    // `InteractDoor` binding — yield it so `F` activates terminals/doors/NPCs!
+                    if self.hide_vanilla_hud && key == KeyCode::KeyF {
+                        return false;
+                    }
                     self.cancel_combat_key();
                     return true;
                 }
@@ -3631,8 +3749,11 @@ impl PlayUi {
             Vec::new()
         } else {
             // virtual method's drawing: the minimap, the panel, the target menu, the floating texts.
-            self.hud_state.draw(w, &self.hud, 1.0)?;
-            self.feedback.draw(w, self.hud_panel)?;
+            // Suppressed when the Redeemed Combat HUD owns live-play HUD chrome.
+            if !self.hide_vanilla_hud {
+                self.hud_state.draw(w, &self.hud, 1.0)?;
+                self.feedback.draw(w, self.hud_panel)?;
+            }
             let mut hud_extra = Vec::new();
             if self.areatrans_visible
                 && let Some(p) = self.areatrans_panel.as_ref()
@@ -5131,7 +5252,322 @@ impl PlayUi {
     }
 }
 
+enum InteractKind {
+    Placeable { id: u32 },
+    Door { id: u32, open: bool, tag: String },
+    Creature { id: u32 },
+    Trigger { id: u32, dist: f32, use_entered: bool, tag: String },
+}
+
+struct InteractCandidate {
+    score: f32,
+    verb: &'static str,
+    name: String,
+    kind: InteractKind,
+}
+
 impl PlayUi {
+    fn strip_kotor_braces(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut depth = 0usize;
+        for ch in raw.chars() {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => out.push(ch),
+                _ => {}
+            }
+        }
+        out.trim().to_string()
+    }
+
+    fn clean_loc_name(&self, loc: &tsl_world::loc::Loc) -> String {
+        let raw_bytes = crate::menu_data::loc_text(&self.world.host, loc);
+        if raw_bytes.is_empty() {
+            return String::new();
+        }
+        let parsed = self.parsed_text(&raw_bytes);
+        Self::strip_kotor_braces(&tsl_formats::text::decode(&parsed))
+    }
+
+    fn clean_interact_name(&self, loc: &tsl_world::loc::Loc, fallback_tag: &[u8], fallback_default: &str) -> String {
+        let decoded = self.clean_loc_name(loc);
+        if !decoded.is_empty() {
+            return decoded;
+        }
+        let tag_raw = Self::strip_kotor_braces(&String::from_utf8_lossy(fallback_tag));
+        let cleaned_tag = tag_raw.replace('_', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        if !cleaned_tag.is_empty() {
+            cleaned_tag
+        } else {
+            fallback_default.to_string()
+        }
+    }
+
+    fn creature_interact_name(&self, c: &tsl_world::Creature) -> String {
+        let first = self.clean_loc_name(&c.stats.first_name);
+        let last = self.clean_loc_name(&c.stats.last_name);
+        let full = match (first.is_empty(), last.is_empty()) {
+            (false, false) => format!("{first} {last}"),
+            (false, true) => first,
+            (true, false) => last,
+            (true, true) => String::new(),
+        };
+        if !full.is_empty() {
+            return full;
+        }
+        let tag_raw = Self::strip_kotor_braces(&String::from_utf8_lossy(&c.object.tag));
+        let cleaned_tag = tag_raw.replace('_', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        if !cleaned_tag.is_empty() {
+            cleaned_tag
+        } else {
+            "Character".to_string()
+        }
+    }
+
+    /// Unified interactable scoring across usable placeables (computers, terminals, workbenches,
+    /// containers, hyperdrive, galaxy map), doors, non-hostile talkable NPCs, and transition
+    /// triggers. Both `nearest_interact_prompt` and `use_door_ahead` read this single winner so
+    /// the diegetic `[E / A]` prompt always matches the exact object activated on press.
+    fn best_interactable(&self, play: &Play) -> Option<InteractCandidate> {
+        if !self.in_scene()
+            || self.shown.captures()
+            || self.summary_captures()
+            || self.death_captures()
+            || self.minigame_on()
+            || self.loading_up()
+        {
+            return None;
+        }
+        let area = self.sim.runner.server.area.as_ref()?;
+        let controlled = self.sim.runner.server.party.controlled_creature();
+        let pc = if controlled != INVALID && self.sim.runner.creature_of(controlled).is_some() {
+            controlled
+        } else {
+            self.sim.pc
+        };
+        if pc == INVALID {
+            return None;
+        }
+        let at = play.player.pos;
+        let fwd = Vec2::new(play.player.facing.cos(), play.player.facing.sin());
+
+        let trigger_center = |tr: &tsl_world::Trigger| -> Vec3 {
+            if tr.points.is_empty() {
+                Vec3::from(tr.object.position())
+            } else {
+                let sum = tr.points.iter().fold(Vec3::ZERO, |acc, pt| {
+                    acc + Vec3::new(f32::from_bits(pt[0]), f32::from_bits(pt[1]), f32::from_bits(pt[2]))
+                });
+                sum / (tr.points.len() as f32)
+            }
+        };
+        let mut trans_centers: Vec<Vec3> = Vec::new();
+        for &id in &area.list {
+            if let Some(tsl_sim::Thing::Trigger(tr)) = area.objects.get(&id)
+                && tr.is_transition != 0
+            {
+                trans_centers.push(trigger_center(tr));
+            }
+        }
+
+        let mut best: Option<InteractCandidate> = None;
+        let consider = |best: &mut Option<InteractCandidate>, cand: InteractCandidate| {
+            if best.as_ref().is_none_or(|b| cand.score < b.score) {
+                *best = Some(cand);
+            }
+        };
+
+        for &id in &area.list {
+            if id.0 == pc {
+                continue;
+            }
+            let Some(thing) = area.objects.get(&id) else { continue };
+            match thing {
+                tsl_sim::Thing::Placeable(p) => {
+                    if p.useable == 0
+                        || self.sim.runner.get_dead(id.0)
+                        || !crate::play_input::PlayInput::is_non_hostile_interactable(&self.sim, id.0)
+                    {
+                        continue;
+                    }
+                    let pos = Vec3::from(p.object.position());
+                    if (pos.z - at.z).abs() > 2.5 {
+                        continue;
+                    }
+                    let delta = (pos - at).truncate();
+                    let dist = delta.length();
+                    if dist > 3.8 {
+                        continue;
+                    }
+                    let dot = if dist > 0.05 { delta.normalize().dot(fwd) } else { 1.0 };
+                    if dist > 2.2 && dot < 0.15 {
+                        continue;
+                    }
+                    let verb = if p.has_inventory != 0 {
+                        if self.hide_vanilla_hud && crate::play_input::PlayInput::can_security_unlock(&self.sim, id.0) {
+                            "UNLOCK"
+                        } else {
+                            let use_search = tsl_world::rules::int_value(
+                                &self.sim.runner.server.rules,
+                                tsl_world::rules::Table::Placeables,
+                                p.appearance as i32,
+                                "UseSearch",
+                            )
+                            .is_some_and(|v| v != 0);
+                            if p.is_body_bag != 0 || p.is_corpse != 0 || use_search {
+                                "SEARCH"
+                            } else {
+                                "OPEN"
+                            }
+                        }
+                    } else {
+                        "USE"
+                    };
+                    let name = self.clean_interact_name(&p.loc_name, &p.object.tag, "Object");
+                    consider(
+                        &mut best,
+                        InteractCandidate {
+                            score: dist - dot * 0.85,
+                            verb,
+                            name,
+                            kind: InteractKind::Placeable { id: id.0 },
+                        },
+                    );
+                }
+                tsl_sim::Thing::Door(d) => {
+                    if d.is_static != 0 {
+                        continue;
+                    }
+                    let pos = Vec3::from(d.object.position());
+                    if (pos.z - at.z).abs() > 2.5 {
+                        continue;
+                    }
+                    let delta = (pos - at).truncate();
+                    let dist = delta.length();
+                    let dot = if dist > 0.05 { delta.normalize().dot(fwd) } else { 1.0 };
+                    let open = d.current_open_state != tsl_sim::door::CLOSED;
+                    let (score, verb) = if !open {
+                        if dist > 3.2 || (dist > 1.6 && dot < 0.10) {
+                            continue;
+                        }
+                        let door_verb = if self.hide_vanilla_hud && crate::play_input::PlayInput::can_security_unlock(&self.sim, id.0) {
+                            "UNLOCK"
+                        } else {
+                            "OPEN"
+                        };
+                        (dist - dot * 0.85 + 0.10, door_verb)
+                    } else {
+                        if dist > 2.6 || dot < 0.45 {
+                            continue;
+                        }
+                        (dist - dot * 0.85 + 1.80, "CLOSE")
+                    };
+                    let mut name = self.clean_loc_name(&d.transition_destination);
+                    if name.is_empty() {
+                        name = self.clean_interact_name(&d.loc_name, &d.object.tag, "Door");
+                    }
+                    let tag = String::from_utf8_lossy(&d.object.tag).into_owned();
+                    consider(
+                        &mut best,
+                        InteractCandidate {
+                            score,
+                            verb,
+                            name,
+                            kind: InteractKind::Door { id: id.0, open, tag },
+                        },
+                    );
+                }
+                tsl_sim::Thing::Creature(c) => {
+                    if (c.data.object.current_hit_points() as i32) <= 0
+                        || c.data.confused != 0
+                        || self.sim.runner.reputation(id.0, pc).is_some_and(|r| r <= 10)
+                        || (c.data.stats.conversation.is_empty()
+                            && c.data.scripts[7].is_empty()
+                            && c.data.party_member == 0)
+                    {
+                        continue;
+                    }
+                    let pos = Vec3::from(c.data.object.position());
+                    if (pos.z - at.z).abs() > 2.5 {
+                        continue;
+                    }
+                    let delta = (pos - at).truncate();
+                    let dist = delta.length();
+                    if dist > 3.5 {
+                        continue;
+                    }
+                    let dot = if dist > 0.05 { delta.normalize().dot(fwd) } else { 1.0 };
+                    if dist > 2.0 && dot < 0.15 {
+                        continue;
+                    }
+                    let name = self.creature_interact_name(&c.data);
+                    consider(
+                        &mut best,
+                        InteractCandidate {
+                            score: dist - dot * 0.85,
+                            verb: "TALK",
+                            name,
+                            kind: InteractKind::Creature { id: id.0 },
+                        },
+                    );
+                }
+                tsl_sim::Thing::Trigger(tr) => {
+                    let center = trigger_center(tr);
+                    if (center.z - at.z).abs() > 2.5 {
+                        continue;
+                    }
+                    let delta = (center - at).truncate();
+                    let dist = delta.length();
+                    if dist > 3.8 {
+                        continue;
+                    }
+                    let has_click = !tr.scripts[6].is_empty() && !tr.scripts[6].eq_ignore_ascii_case(b"default");
+                    let has_enter = !tr.scripts[1].is_empty() && !tr.scripts[1].eq_ignore_ascii_case(b"default");
+                    let has_link = !tr.linked_to_module.is_empty() || !tr.linked_to.is_empty();
+                    let tag = String::from_utf8_lossy(&tr.object.tag).into_owned();
+                    let tag_lower = tag.to_ascii_lowercase();
+                    let near_trans = trans_centers.iter().any(|&tc| (tc - center).truncate().length() <= 2.5);
+                    let (use_entered, extra_penalty) = if tr.is_transition != 0 && (has_link || has_click) {
+                        (false, 0.0f32)
+                    } else if has_enter
+                        && (near_trans || tag_lower.contains("leave") || tag_lower.contains("exit"))
+                    {
+                        (true, 0.0f32)
+                    } else if tr.is_transition != 0 {
+                        (false, 0.6f32)
+                    } else {
+                        continue;
+                    };
+                    let dot = if dist > 0.05 { delta.normalize().dot(fwd) } else { 1.0 };
+                    if dist > 2.2 && dot < 0.25 {
+                        continue;
+                    }
+                    let verb = if tag_lower.contains("leave") || tag_lower.contains("exit") {
+                        "EXIT"
+                    } else {
+                        "ENTER"
+                    };
+                    let mut name = self.clean_loc_name(&tr.transition_destination);
+                    if name.is_empty() {
+                        name = self.clean_interact_name(&tr.loc_name, &tr.object.tag, "Area Transition");
+                    }
+                    consider(
+                        &mut best,
+                        InteractCandidate {
+                            score: dist - dot * 0.65 + 0.55 + extra_penalty,
+                            verb,
+                            name,
+                            kind: InteractKind::Trigger { id: id.0, dist, use_entered, tag },
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        best
+    }
+
     /// A headless drive's movies: no window to play them in, so each request the simulation made
     /// (PlayMovie, PlayMovieQueue, StartNewModule's load movies) is logged and reported over at
     /// once, as a player skipping each would end it (the load movies' WaitForMovie(1) unpauses
@@ -5155,6 +5591,140 @@ impl Overlay for PlayUi {
 
     fn sync_before_save(&mut self) {
         self.sync_area_map_to_server();
+    }
+
+    fn set_hide_vanilla_hud(&mut self, hide: bool) {
+        self.hide_vanilla_hud = hide;
+        self.input.single_click_interact = hide;
+    }
+
+    fn set_hide_vanilla_action_bar(&mut self, hide: bool) {
+        self.hide_vanilla_action_bar = hide;
+        self.hud_state.set_hide_action_bar(hide);
+        let _ = self.hud_state.sync_action_bar_visibility(&mut self.world, &self.hud);
+    }
+
+    fn show_bark(&mut self, text: &str, duration_s: f32) {
+        self.show_bark_bubble(crate::gui_bark::NONE, text.as_bytes(), None, 1);
+        if let Some(bark) = self.bark.as_mut() {
+            bark.bubble.time = duration_s.max(1.5);
+        }
+    }
+
+    fn use_medical_item(&mut self, resref: &str) -> bool {
+        let want = resref.trim().to_ascii_lowercase();
+        if want.is_empty() {
+            return false;
+        }
+        let pc = self.active_controlled_pc();
+        let Some(c) = self.sim.runner.creature_of(pc) else {
+            return false;
+        };
+        let pc_is_droid = c.data.stats.race == 5;
+        let has_tables = self.sim.runner.server.rules.rule_tables.is_some();
+        let item_id = crate::menu_data::loose_items(&self.sim.runner, pc)
+            .into_iter()
+            .find(|it| {
+                if (it.flags & tsl_world::item::flags::DELETING) != 0 || it.stack_size == 0 || it.object.plot != 0 {
+                    return false;
+                }
+                let tag = String::from_utf8_lossy(&it.object.tag).trim().to_ascii_lowercase();
+                if tag != want {
+                    return false;
+                }
+                let itemtype = crate::menu_data::base_int(&self.sim.runner, it.base_item, "itemtype");
+                let equip_slots = crate::menu_data::equipable_slots(&self.sim.runner, it.base_item);
+                if pc_is_droid {
+                    if has_tables && itemtype != 0x1a {
+                        return false;
+                    }
+                } else if has_tables && (matches!(itemtype, 0x1a | 0x1c | 0xc | 0xd | 0x14) || equip_slots != 0) {
+                    return false;
+                }
+                it.properties[0]
+                    .iter()
+                    .any(|p| p.kind == 10 && (p.useable & 0xff != 0))
+            })
+            .map(|it| it.object.id.0);
+        let Some(item_id) = item_id else {
+            return false;
+        };
+        let ok = self
+            .sim
+            .runner
+            .use_item_from_inventory(pc, item_id, &mut tsl_sim::script::Quiet);
+        if ok {
+            crate::ui_audio::with(|a| a.gui_sound(6));
+            println!("ui: use_medical_item({want}) -> used item {item_id:#x} on {pc:#x}");
+        }
+        ok
+    }
+
+    fn use_mine_item(&mut self, resref: &str) -> bool {
+        let want = resref.trim().to_ascii_lowercase();
+        if want.is_empty() || self.sim.runner.server.area_header.restrict_mode != 0 {
+            return false;
+        }
+        let pc = self.active_controlled_pc();
+        if self.sim.runner.creature_of(pc).is_none() {
+            return false;
+        }
+        let has_tables = self.sim.runner.server.rules.rule_tables.is_some();
+        let found = crate::menu_data::loose_items(&self.sim.runner, pc)
+            .into_iter()
+            .find_map(|it| {
+                if (it.flags & tsl_world::item::flags::DELETING) != 0 || it.stack_size == 0 || it.object.plot != 0 {
+                    return None;
+                }
+                let tag = String::from_utf8_lossy(&it.object.tag).trim().to_ascii_lowercase();
+                if tag != want {
+                    return None;
+                }
+                let itemtype = crate::menu_data::base_int(&self.sim.runner, it.base_item, "itemtype");
+                if has_tables && itemtype != 0x1c {
+                    return None;
+                }
+                let prop_idx = it.properties[0]
+                    .iter()
+                    .position(|p| p.kind == 0x2e && (p.useable & 0xff != 0))?;
+                Some((it.object.id.0, prop_idx as u8))
+            });
+        let Some((item_id, prop_idx)) = found else {
+            return false;
+        };
+        let ok = matches!(
+            tsl_sim::item_cast::use_item_answer(&mut self.sim.runner, pc, item_id, prop_idx, 0, pc, [0.0; 3], 1),
+            Ok(1)
+        );
+        if ok {
+            crate::ui_audio::with(|a| a.gui_sound(6));
+            println!("ui: use_mine_item({want}) -> queued mine placement for item {item_id:#x} on {pc:#x}");
+        }
+        ok
+    }
+
+    fn set_mandalore_implant(&mut self, implant_idx: i8) -> bool {
+        let entry_id = match implant_idx {
+            1 => 0x408,
+            2 => 0x409,
+            3 => 0x40a,
+            4 => 0x40b,
+            _ => return false,
+        };
+        let pc = self.active_controlled_pc();
+        let has_implant_feat = self.sim.runner.creature_of(pc).is_some_and(|c| {
+            c.data.stats.rules.feats.contains(&0xcb) || c.data.stats.rules.bonus_feats.contains(&0xcb)
+        });
+        if !has_implant_feat {
+            return false;
+        }
+        let current = crate::hud_apply::global(&self.sim, tsl_render::hud_callbacks::IMPLANT_CURRENT);
+        let effects = tsl_render::hud_callbacks::implant_swap(entry_id, current, pc);
+        for line in self.input.apply_effects(&mut self.sim, pc, effects) {
+            println!("{line}");
+        }
+        crate::ui_audio::with(|a| a.gui_sound(6));
+        true
     }
 
     fn video_effect(&mut self) -> Option<tsl_render::effects::ScriptEffect> {
@@ -5388,8 +5958,12 @@ impl Overlay for PlayUi {
         // The creature the simulation's player controls is the one driven (control_follows_party.rs): a
         // change made since the last frame (a key, a drive step) is followed before --play's position is
         // given to the simulation.
+        let pc_before_pre = self.sim.pc;
         for line in self.sim.follow_control(scene, play.as_deref_mut()) {
             println!("{line}");
+        }
+        if self.sim.pc != pc_before_pre && self.target == Some(self.sim.pc) {
+            self.set_target(None, play.as_deref_mut());
         }
         if let Some(p) = play.as_deref_mut() {
             // The server's transition handlers decide the module moves (Overlay::transition).
@@ -5399,7 +5973,8 @@ impl Overlay for PlayUi {
             if let Some(c) = self.sim.runner.creature_of(self.sim.pc) {
                 let rate = f32::from_bits(c.data.effect_fields.movement_rate);
                 let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };
-                let quick = c.data.stats.rules.feats.contains(&0xc3);
+                let quick = c.data.stats.rules.feats.contains(&0xc3)
+                    || c.data.stats.rules.bonus_feats.contains(&0xc3);
                 p.speed_multiplier = tsl_walkmesh::walk::speed_factor(rate, quick);
             }
             p.debilitated = tsl_sim::creature_stats::debilitated(&self.sim.runner, self.sim.pc, false).unwrap_or(false);
@@ -5495,8 +6070,17 @@ impl Overlay for PlayUi {
         if !paused {
             self.sim.frame(dt, scene);
             // A script's SwitchPlayerCharacter or SetPartyLeader this frame (control_follows_party.rs).
+            let pc_before_post = self.sim.pc;
             for line in self.sim.follow_control(scene, play.as_deref_mut()) {
                 println!("{line}");
+            }
+            if self.sim.pc != pc_before_post {
+                if self.target == Some(self.sim.pc) {
+                    self.set_target(None, play.as_deref_mut());
+                }
+                if let Some(p) = play.as_deref() {
+                    self.input.synced(p.player.pos, p.player.facing);
+                }
             }
             // The server's moves of the player and its doors (play_input.rs).
             if let Some(p) = play.as_deref_mut() {
@@ -5851,7 +6435,16 @@ impl Overlay for PlayUi {
             return !matches!(key, KeyCode::F12 | KeyCode::KeyP);
         }
         let Some(play) = play else { return false };
-        self.game_key(key, play)
+        if self.game_key(key, play) {
+            return true;
+        }
+        // Fallback: Escape always opens the vanilla Options menu when no modal/dialog/menu is open
+        // (even if a custom swkotor2.ini unmapped Action223), so Escape never drops through to quit.
+        if key == KeyCode::Escape {
+            self.open_menu(Some(ScreenId::Options));
+            return true;
+        }
+        false
     }
 
     fn mouse_move(&mut self, x: f32, y: f32, window: (u32, u32)) {
@@ -5865,7 +6458,9 @@ impl Overlay for PlayUi {
             return;
         }
         // : the target menu's controls (not in the panel) hold it still under the mouse.
-        if !self.menu.is_open() && !self.trade.is_open() && !self.pazaak.is_open() && self.talk.is_none() && !self.summary_captures() {
+        if self.hide_vanilla_hud {
+            self.over_menu = false;
+        } else if !self.menu.is_open() && !self.trade.is_open() && !self.pazaak.is_open() && self.talk.is_none() && !self.summary_captures() {
             if self.hud_state.pad_focus().is_some() {
                 self.hud_state.clear_pad_focus();
                 let _ = self.hud_state.sync_pad_focus(&mut self.world, &self.hud);
@@ -5908,7 +6503,7 @@ impl Overlay for PlayUi {
         }
     }
 
-    fn mouse_button(&mut self, down: bool, scene: &Scene, _camera: &Camera, play: Option<&mut Play>) -> bool {
+    fn mouse_button(&mut self, down: bool, scene: &Scene, camera: &Camera, play: Option<&mut Play>) -> bool {
         // Keep cursor pressed-state image (`gui_mp_*d`) in sync for every button press/release (R2-06).
         self.input.pressed = down;
         if self.input_held(true) {
@@ -5972,23 +6567,86 @@ impl Overlay for PlayUi {
         }
         // Left-mouse events act on RELEASE at the cursor's release location so click-and-hold allows
         // cancelling or retargeting; `lmb_down_in_window` still blocks stale release after focus regain.
-        let mut released_in_window = false;
-        let mut captured_gui = false;
-        if self.talk.is_none() {
-            if down {
-                self.lmb_down_in_window = true;
-            } else {
-                released_in_window = std::mem::take(&mut self.lmb_down_in_window);
-                captured_gui = std::mem::take(&mut self.lmb_captured_gui);
-            }
-        }
         if self.talk.is_some() {
             self.click(down);
             return true;
         }
+        if self.hide_vanilla_hud {
+            // Redeemed mode hides the vanilla target reticle/brackets: hovering a non-hostile
+            // interactable (computer/terminal/workbench/container/door/NPC) consumes LMB and
+            // immediately selects + activates it on a SINGLE click; clicking empty space or a
+            // hostile enemy returns `false` so `window.rs` forwards LMB to real-time combat!
+            self.lmb_captured_gui = false;
+            let over_pause_banner = self.shown.game_paused
+                && self.pause_panel.as_ref().is_some_and(|pp| {
+                    crate::gui_menu::extent_of(&mut self.world, pp.p.panel + panel::EXTENT).is_ok_and(|pe| {
+                        self.mouse.0 >= pe[0]
+                            && self.mouse.0 < pe[0] + pe[2]
+                            && self.mouse.1 >= pe[1]
+                            && self.mouse.1 < pe[1] + pe[3]
+                    })
+                });
+            if down {
+                if over_pause_banner {
+                    self.lmb_down_in_window = true;
+                    return true;
+                }
+                if let Some(play) = play {
+                    self.input.see_all(&self.sim, scene, play);
+                    self.hover_with(scene, camera, play);
+                    if crate::play_input::PlayInput::is_non_hostile_interactable(&self.sim, self.input.clicks.hovered) {
+                        self.lmb_down_in_window = true;
+                        self.input.press();
+                        return true;
+                    }
+                }
+                self.lmb_down_in_window = false;
+                self.input.pressed = false;
+                return false;
+            }
+            let released_in_window = std::mem::take(&mut self.lmb_down_in_window);
+            self.input.pressed = false;
+            if !released_in_window {
+                return false;
+            }
+            if over_pause_banner {
+                let state = self.sim.runner.server.dialogue.gui_state;
+                self.set_paused_by_combat(false, 4, 0, state, "pause banner click");
+                return true;
+            }
+            let Some(play) = play else { return false };
+            self.input.see_all(&self.sim, scene, play);
+            self.hover_with(scene, camera, play);
+            let hovered = self.input.clicks.hovered;
+            self.input.clicks.pressed = tsl_render::pick::INVALID;
+            if crate::play_input::PlayInput::is_non_hostile_interactable(&self.sim, hovered) {
+                self.set_target(Some(hovered), Some(play));
+                if crate::play_input::PlayInput::can_security_unlock(&self.sim, hovered) {
+                    let is_door = matches!(
+                        self.sim.runner.thing(hovered),
+                        Some(tsl_sim::Thing::Door(_))
+                    );
+                    println!("{}", self.input.unlock_message(&mut self.sim, hovered, is_door));
+                } else if let Some(line) = self.input.act(&mut self.sim, hovered) {
+                    println!("{line}");
+                }
+                if play.route.take().is_some() {
+                    println!("ui: the click's action ends G's walk (the server walks the player to it)");
+                }
+                return true;
+            }
+            return false;
+        }
+        let mut released_in_window = false;
+        let mut captured_gui = false;
         if down {
-            let m = self.world.manager;
-            let over = self.world.r32(m + manager::HOVER).unwrap_or(0);
+            self.lmb_down_in_window = true;
+        } else {
+            released_in_window = std::mem::take(&mut self.lmb_down_in_window);
+            captured_gui = std::mem::take(&mut self.lmb_captured_gui);
+        }
+        if down {
+            let over = self.active_hud_hover();
             let over_target_menu = matches!(self.hud_state.menu_hit(&mut self.world, &self.hud, self.mouse.0, self.mouse.1), Ok(Some(_)));
             let over_pause_banner = self.shown.game_paused
                 && self.pause_panel.as_ref().is_some_and(|pp| {
@@ -6010,8 +6668,7 @@ impl Overlay for PlayUi {
         }
         // Check what is under the mouse AT RELEASE: HUD menu buttons, pause banner, target menu,
         // HUD action/utility controls, or finally the 3D scene.
-        let m = self.world.manager;
-        let over = self.world.r32(m + manager::HOVER).unwrap_or(0);
+        let over = self.active_hud_hover();
         if over != 0
             && let Some(screen) = self.hud.iter().find(|c| c.2 == over).and_then(|c| gui_menu::of_hud_button(&c.0))
         {
@@ -6031,7 +6688,9 @@ impl Overlay for PlayUi {
             self.set_paused_by_combat(false, 4, 0, state, "pause banner click");
             return true;
         }
-        if let Ok(Some(part)) = self.hud_state.menu_hit(&mut self.world, &self.hud, self.mouse.0, self.mouse.1) {
+        if !self.hide_vanilla_hud
+            && let Ok(Some(part)) = self.hud_state.menu_hit(&mut self.world, &self.hud, self.mouse.0, self.mouse.1)
+        {
             match part {
                 gui_hud::MenuPart::Slot(i) => self.activate_slot(true, i),
                 gui_hud::MenuPart::Up(i) | gui_hud::MenuPart::Down(i) => {
@@ -6056,12 +6715,16 @@ impl Overlay for PlayUi {
                         _ => {}
                     }
                 } else if let Some(i) = slot("LBL_ACTION").or_else(|| slot("BTN_ACTION")) {
-                    self.activate_slot(false, i);
+                    if !self.hide_vanilla_action_bar {
+                        self.activate_slot(false, i);
+                    }
                 } else if let Some((i, up)) = slot("BTN_ACTIONUP").map(|i| (i, true)).or_else(|| slot("BTN_ACTIONDOWN").map(|i| (i, false))) {
-                    let moved = self.hud_state.scroll_action(i, up);
-                    println!("ui: action slot {i} {}: {}", if up { "up" } else { "down" }, if moved { self.hud_state.action_entry(i).map_or(String::new(), |e| e.icon.clone()) } else { "unchanged".into() });
-                    if moved && i == 4 {
-                        self.activate_slot(false, 4);
+                    if !self.hide_vanilla_action_bar {
+                        let moved = self.hud_state.scroll_action(i, up);
+                        println!("ui: action slot {i} {}: {}", if up { "up" } else { "down" }, if moved { self.hud_state.action_entry(i).map_or(String::new(), |e| e.icon.clone()) } else { "unchanged".into() });
+                        if moved && i == 4 {
+                            self.activate_slot(false, 4);
+                        }
                     }
                 } else if tag == "BTN_CLEARALL" {
                     self.press_cancel_combat();
@@ -6210,21 +6873,71 @@ impl Overlay for PlayUi {
         self.sim.runner.server.area.as_ref()
     }
 
+    fn nearest_interact_prompt(&self, play: &Play) -> Option<(String, String)> {
+        let best = self.best_interactable(play)?;
+        Some((best.verb.to_string(), best.name))
+    }
+
     fn use_door_ahead(&mut self, play: &Play) -> Option<String> {
-        // E is the viewer's stand-in: the door it finds is the server's, so the
-        // client's own door message is sent (tsl-net's open_door, 6/x: DOOR_OPEN for a closed door, DOOR_CLOSE for an open
-        // one, the message a click's default action sends), and the server's handler queues the door's
-        // action. The line says *asked*: under `--client messages` the server decides, and whether the door moves is
-        // the server's action and its 'U' record, which print their own lines (`ui: door X opened in the walking world`
-        // window.rs' toggle under `match`); a locked door answers with its OnFailToOpen and stays shut. The viewer's
-        // copy of the door is not touched: there is none.
-        let area = self.sim.runner.server.area.as_ref()?;
-        let Some((door, state, tag)) = tsl_render::window::door_ahead(area, play.player.pos, play.player.facing) else {
-            return Some("ui: E: no door within reach in front of the player".to_string());
+        if !self.in_scene()
+            || self.shown.captures()
+            || self.summary_captures()
+            || self.death_captures()
+            || self.minigame_on()
+            || self.loading_up()
+        {
+            return None;
+        }
+        let _area = self.sim.runner.server.area.as_ref()?;
+        let Some(best) = self.best_interactable(play) else {
+            return Some("ui: E: no interactable, door, or transition trigger within reach in front of the player".to_string());
         };
-        let open = state != tsl_sim::door::CLOSED;
-        let sent = self.input.door_message(&mut self.sim, door.0, open);
-        Some(format!("door {tag} {} (E: the server's door {:#x}, the client's door message: {sent})", if open { "asked to close" } else { "asked to open" }, door.0))
+        match best.kind {
+            InteractKind::Door { id, open, tag } => {
+                if !open && self.hide_vanilla_hud && crate::play_input::PlayInput::can_security_unlock(&self.sim, id) {
+                    self.set_target(Some(id), None);
+                    return Some(self.input.unlock_message(&mut self.sim, id, true));
+                }
+                let sent = self.input.door_message(&mut self.sim, id, open);
+                Some(format!(
+                    "door {tag} {} (E: the server's door {id:#x}, the client's door message: {sent})",
+                    if open { "asked to close" } else { "asked to open" },
+                ))
+            }
+            InteractKind::Placeable { id } => {
+                self.set_target(Some(id), None);
+                if self.hide_vanilla_hud && crate::play_input::PlayInput::can_security_unlock(&self.sim, id) {
+                    Some(self.input.unlock_message(&mut self.sim, id, false))
+                } else {
+                    self.input.act(&mut self.sim, id)
+                }
+            }
+            InteractKind::Creature { id } => {
+                self.set_target(Some(id), None);
+                self.input.act(&mut self.sim, id)
+            }
+            InteractKind::Trigger { id, dist, use_entered, tag } => {
+                let controlled = self.sim.runner.server.party.controlled_creature();
+                let pc = if controlled != INVALID && self.sim.runner.creature_of(controlled).is_some() {
+                    controlled
+                } else {
+                    self.sim.pc
+                };
+                if pc != tsl_world::INVALID.0 {
+                    let ev = if use_entered {
+                        tsl_sim::events::script_event::ENTERED
+                    } else {
+                        tsl_sim::events::script_event::CLICKED
+                    };
+                    self.sim.runner.post_script_event(pc, id, ev, vec![pc]);
+                    return Some(format!(
+                        "transition trigger {tag} activated ({dist:.2}m, {} {id:#x})",
+                        if use_entered { "ENTERED" } else { "CLICKED" }
+                    ));
+                }
+                None
+            }
+        }
     }
 
     fn request(&mut self) -> Option<Request> {
@@ -6361,6 +7074,94 @@ impl Overlay for PlayUi {
         }
         let m = self.world.manager;
         let _ = self.world.w32(m + manager::HOVER, 0);
+    }
+
+    fn set_external_companions(&mut self, overrides: &[(u32, glam::Vec3, f32)]) {
+        self.sim.set_external_companions(overrides);
+    }
+
+    fn kill_sim_creature(&mut self, id: u32, scene: &mut Scene) {
+        use tsl_nwscript::vm::Value;
+        use tsl_world::ObjectId;
+        if id == tsl_nwscript::commands::INVALID || id == self.sim.pc {
+            return;
+        }
+        // Sync the slain creature's final scene position so its lootable corpse/body bag lands right where it fell!
+        if let Some(inst) = self.sim.instance_of(id).and_then(|i| scene.instances.get(i)) {
+            let p = inst.base.w_axis.truncate().to_array();
+            if p.iter().all(|v| v.is_finite()) {
+                self.sim.runner.set_position(id, p);
+            }
+        }
+        // Ensure slain wild Kinrath in 604dan always carry a droppable crystal so KOTOR II's
+        // authentic `SpawnBodyBag` spawns a clickable lootable remains container, while leaving
+        // campaign enemies (Peragus Mining Droids, HK-50s, Sith Assassins) with their authentic
+        // `.utc` inventory and `OnDeath` script drops untouched.
+        let is_kinrath = self
+            .sim
+            .runner
+            .creature_of(id)
+            .is_some_and(|c| String::from_utf8_lossy(&c.data.object.tag).to_ascii_lowercase().contains("kinrath"));
+        let needs_drop = is_kinrath
+            && self
+                .sim
+                .runner
+                .creature_of(id)
+                .is_some_and(|c| !c.data.inventory.iter().any(|it| (it.flags & tsl_world::item::flags::DROPABLE) != 0) && c.data.gold == 0);
+        if needs_drop {
+            let _ = self.sim.runner.engine_call(
+                "CreateItemOnObject",
+                &[Value::String("u_l_crys_01".into()), Value::Object(id), Value::Int(1), Value::Int(0)],
+                id,
+            );
+            if let Some(tsl_sim::Thing::Creature(c)) = self
+                .sim
+                .runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(id)))
+            {
+                for it in &mut c.data.inventory {
+                    it.flags |= tsl_world::item::flags::DROPABLE;
+                }
+                if c.data.gold == 0 {
+                    c.data.gold = 25;
+                }
+            }
+        }
+        let is_peragus_boss = tsl_sim::disturbances::is_peragus_boss(&self.sim.runner, id);
+        let pc = self.sim.pc;
+        // Combat leaves player alignment neutral for now — preserve PC good_evil across OnDeath scripts.
+        let prev_alignment = self.sim.runner.server.area.as_ref()
+            .and_then(|a| a.objects.get(&ObjectId(pc)))
+            .and_then(|o| match o {
+                tsl_sim::Thing::Creature(c) => Some((c.data.stats.good_evil, c.data.stats.base_alignment)),
+                _ => None,
+            });
+        if let tsl_sim::script::Answer::Push(v) = self.sim.runner.engine_call(
+            "EffectDeath",
+            &[Value::Int(0), Value::Int(1), Value::Int(0)],
+            pc,
+        ) && let Some(effect) = v.into_iter().next()
+        {
+            let _ = self.sim.runner.engine_call(
+                "ApplyEffectToObject",
+                &[Value::Int(0), effect, Value::Object(id), Value::Float(0.0)],
+                pc,
+            );
+            println!("redeemed sim: killed creature {id:#x} via EffectDeath (XP + lootable remains queued)");
+        }
+        if let Some((ge, base)) = prev_alignment
+            && let Some(tsl_sim::Thing::Creature(c)) = self.sim.runner.server.area.as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(pc)))
+        {
+            c.data.stats.good_evil = ge;
+            c.data.stats.base_alignment = base;
+        }
+        if is_peragus_boss && tsl_sim::disturbances::on_peragus_boss_combat_killed(&mut self.sim.runner, id) {
+            println!("disturbances: Peragus Hangar superboss pr_106_boss ({id:#x}) defeated in combat (+1000 XP)");
+        }
     }
 
     fn input_class(&self) -> tsl_render::gamepad::Class {
@@ -6567,7 +7368,7 @@ pub struct Shots {
 
 impl Shots {
     pub fn new(samples: u32) -> Shots {
-        Shots { instance: wgpu::Instance::new(&wgpu::InstanceDescriptor::default()), gpu: None, samples }
+        Shots { instance: tsl_render::gpu::preferred_wgpu_instance(), gpu: None, samples }
     }
 
     /// The scene as Screen.tga (256 x 256, no GUI: AurSaveGameSnapshot's picture).
@@ -6717,6 +7518,1495 @@ mod headless_clock_tests {
         frames(&mut s, 150);
         s.ui.set_loading_bar(35);
         assert_eq!(s.ui.loading.as_ref().map(|l| l.timer), idle, "ten seconds up: the timer restarted at 0 for the next hint");
+    }
+}
+
+#[cfg(test)]
+mod redeemed_vanilla_menu_tests {
+    use super::*;
+    use crate::gui_menu::ScreenId;
+    use tsl_render::area::Area;
+    use tsl_render::camera::Camera;
+    use tsl_render::gpu::{FogMode, Gpu, Options};
+    use tsl_render::overlay::Overlay;
+    use tsl_render::resources::Resources;
+    use tsl_render::window::{PlaytestHook, SimPartySnapshot};
+
+    fn discover_test_pack_manifest() -> Option<std::path::PathBuf> {
+        if let Some(env_path) = std::env::var_os("REDEMPTION_REDEEMED_PACK") {
+            let p = std::path::PathBuf::from(env_path);
+            if p.is_file() {
+                return Some(p);
+            }
+            let nested = p.join("redeemed_anim.toml");
+            if nested.is_file() {
+                return Some(nested);
+            }
+        }
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for base in [
+            std::env::current_dir().ok(),
+            Some(manifest_dir.clone()),
+            manifest_dir.parent().map(Path::to_path_buf),
+            manifest_dir.parent().and_then(Path::parent).map(Path::to_path_buf),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for rel in [
+                "pack/redeemed_anim.toml",
+                "redeemed_pack/redeemed_anim.toml",
+                "assets/redeemed_pack/redeemed_anim.toml",
+            ] {
+                let candidate = base.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn all_eight_vanilla_menus_equip_party_switch_and_close_with_redeemed_playtest() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let Some(pack_path) = discover_test_pack_manifest() else {
+            return;
+        };
+        let pack = crate::redeemed_playtest::LoadedRedeemedPack::load(&pack_path).expect("load pack");
+        let mut res = Resources::new(&game, Some("604dan"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        pack.mount_into(&mut res);
+        let mut area = Area::load(&mut res, "604dan", true).expect("area");
+        let spot = area.entry.expect("entry");
+        let spawn = crate::stand_in(&mut res, &mut area, spot, true);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn.clone(), crate::ini_camera(&game)).expect("play");
+        scene.set_weapons_powered(true);
+        let mut pt = crate::redeemed_playtest::RedeemedPlaytest::new(
+            pack,
+            &mut res,
+            &mut scene,
+            &mut play,
+            true,
+            spawn.creature.as_ref(),
+        )
+        .expect("redeemed playtest");
+        let mut ui = PlayUi::new(&game, None, "604dan", &scene, &play, None, (1280, 720), 55.0).expect("PlayUi");
+        ui.bootstrap_redeemed_party(&mut scene, &play);
+        ui.sim.load_hold(&mut scene, Some(&mut play));
+
+        let instance = tsl_render::gpu::preferred_wgpu_instance();
+        let mut gpu = pollster::block_on(Gpu::new(&instance, None, 1)).expect("offscreen gpu");
+        gpu.load_scene(&scene);
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("menu test target"),
+            size: wgpu::Extent3d { width: 640, height: 360, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: tsl_render::gpu::COLOUR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let opts = Options { width: 640, height: 360, samples: 1, fog: FogMode::Off, gamma: 1.0, clear: [0.0; 3], glow: false, soft_shadows: false };
+
+        let mut step_and_draw = |ui: &mut PlayUi, pt: &mut crate::redeemed_playtest::RedeemedPlaytest, scene: &mut Scene, play: &mut Play, n: usize| {
+            for _ in 0..n {
+                let dt = 1.0 / 30.0;
+                let framed = ui.frame(dt, scene, Some(play), false);
+                let (in_dialog, ui_cap) = tsl_render::window::classify_overlay_input(ui.input_class());
+                pt.set_overlay_state(in_dialog, ui_cap);
+                if let Some(snap) = SimPartySnapshot::from_server(&ui.sim.runner.server, scene, play.instance) {
+                    pt.sync_sim_snapshot(&snap);
+                }
+                let paused = ui.holds_pause();
+                let inp = pt.pre_play_frame(dt, paused, Vec2::ZERO, false, scene, play);
+                let _ = play.frame(scene, inp, false, dt, !paused, ui.walking_area());
+                let _ = pt.post_play_frame(dt, paused, Vec2::ZERO, scene, play, None);
+                let cam = framed.camera.unwrap_or_else(|| play.camera(&Camera::new(Vec3::ZERO, 0.0, 0.0)));
+                gpu.render(scene, &cam, &opts, &view, tsl_render::gpu::COLOUR_FORMAT);
+                ui.draw(&gpu.device, &gpu.queue, &view, tsl_render::gpu::COLOUR_FORMAT, (640, 360), 1.0);
+                if !ui_cap {
+                    pt.draw(&gpu.device, &gpu.queue, &view, tsl_render::gpu::COLOUR_FORMAT, (640, 360), 1.0, &cam);
+                }
+            }
+        };
+
+        // 1. Initial live frames
+        step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 4);
+
+        // 2. Open, render, and close ALL 8 vanilla screens via hotkeys & Escape
+        for (idx, screen) in ScreenId::ALL.into_iter().enumerate() {
+            println!("=== TEST SCREEN {idx}: {:?} ===", screen);
+            ui.open_menu(Some(screen));
+            step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 3);
+            // Dismiss any tutorial box (e.g. Inventory tutorial 0x14)
+            if ui.shown.captures() {
+                ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+                step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 2);
+            }
+            // Close via Escape
+            assert!(ui.key(KeyCode::Escape, true, &scene, Some(&mut play)), "Escape consumed while {:?} open", screen);
+            assert!(!ui.menu.is_open(), "{:?} must close on Escape", screen);
+            step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 3);
+        }
+
+        // 3. Equip different robe & unequip robe (triggers PlaySim::redraw_player -> new play.instance!)
+        println!("=== TEST EQUIP ROBE SWAP ===");
+        let pc_id = ui.sim.pc;
+        let dark_robe = ui.sim.runner.server.party.items.iter().find(|it| {
+            String::from_utf8_lossy(&it.object.tag).to_ascii_lowercase().contains("robe")
+        }).map(|it| it.object.id.0);
+        if let Some(item_id) = dark_robe {
+            assert!(crate::gui_equip::equip_with(&mut ui.sim.runner, pc_id, item_id, 0x02, true));
+        }
+        step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 5);
+
+        // Unequip body slot completely -> naked body pmbal (DIFFERENT bone count!)
+        println!("=== TEST UNEQUIP BODY (DIFFERENT SKELETON) ===");
+        if let Some(worn) = ui.sim.runner.creature_of(pc_id).and_then(|c| c.data.equipment.iter().find(|(m, _)| *m == 0x02).map(|(_, it)| it.object.id.0)) {
+            assert!(crate::gui_equip::unequip_with(&mut ui.sim.runner, pc_id, worn, true));
+        }
+        step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 5);
+
+        // 4. Switch party leader via Tab (Atton -> Handmaiden -> Exile)
+        println!("=== TEST PARTY LEADER SWITCH (TAB) ===");
+        for _ in 0..3 {
+            ui.key(KeyCode::Tab, true, &scene, Some(&mut play));
+            step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 4);
+        }
+
+        // 5. Open Party Selection, verify may_change works, remove both companions, click Done,
+        //    verify their scene instances vanish AND RedeemedPlaytest handles 0 companions cleanly!
+        println!("=== TEST PARTY SELECTION REMOVAL & RE-ADD ===");
+        ui.open_menu(Some(ScreenId::Party));
+        step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 3);
+        let party_before = ui.sim.runner.server.party.creatures.len();
+        assert_eq!(party_before, 3, "3 party members before removal");
+        // Toggle Atton (BTN_NPC0) and Handmaiden (BTN_NPC4) off, then click BTN_DONE
+        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_NPC0").expect("toggle atton");
+        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_NPC4").expect("toggle handmaiden");
+        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_DONE").expect("done");
+        ui.after_menu();
+        step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 4);
+        assert_eq!(ui.sim.runner.server.party.creatures.len(), 1, "both Atton and Handmaiden must be removed from party");
+
+        // Re-open Party Selection and re-add Atton & Handmaiden cleanly!
+        ui.open_menu(Some(ScreenId::Party));
+        step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 2);
+        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_NPC0").expect("re-add atton");
+        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_NPC4").expect("re-add handmaiden");
+        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_DONE").expect("done re-add");
+        ui.after_menu();
+        step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 4);
+        assert_eq!(ui.sim.runner.server.party.creatures.len(), 3, "Atton and Handmaiden must rejoin cleanly");
+
+        // 6. Exercise Options subscreens & exit button cleanly!
+        println!("=== TEST OPTIONS SUBSCREENS & BTN_EXIT ===");
+        ui.open_menu(Some(ScreenId::Options));
+        step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 2);
+        for btn in ["BTN_GAMEPLAY", "BTN_FEEDBACK", "BTN_AUTOPAUSE", "BTN_GRAPHICS", "BTN_SOUND"] {
+            assert!(ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, btn).expect(btn), "{btn}");
+            step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 2);
+            assert!(ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_BACK").expect("back"));
+            step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 2);
+        }
+        assert!(ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_EXIT").expect("exit"));
+        ui.after_menu();
+        assert!(!ui.menu.is_open(), "Options must close cleanly via BTN_EXIT");
+        step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 4);
+    }
+
+    #[test]
+    fn full_live_playtest_combat_sound_dismember_pad_and_menus_stress() {
+        use tsl_render::camera::Camera;
+        use tsl_render::gamepad::PadFrame;
+        use tsl_render::gpu::{FogMode, Gpu, Options};
+        use tsl_render::overlay::Overlay;
+        use tsl_render::window::{PlaytestHook, SimPartySnapshot};
+
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let Some(pack_path) = discover_test_pack_manifest() else {
+            return;
+        };
+        unsafe { std::env::set_var("TSL_AUDIO_NULL", "1") };
+        tsl_render::sound_calls::enable();
+
+        let pack = crate::redeemed_playtest::LoadedRedeemedPack::load(&pack_path).expect("load redeemed_anim.toml");
+        let mut res = Resources::new(&game, Some("601dan"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        pack.mount_into(&mut res);
+        let mut area = Area::load(&mut res, "601dan", true).expect("area");
+        let spot = area.entry.expect("entry");
+        let spawn = crate::stand_in(&mut res, &mut area, spot, true);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn.clone(), crate::ini_camera(&game)).expect("play");
+        scene.set_weapons_powered(true);
+        let mut pt = crate::redeemed_playtest::RedeemedPlaytest::new(
+            pack,
+            &mut res,
+            &mut scene,
+            &mut play,
+            true,
+            spawn.creature.as_ref(),
+        )
+        .expect("pt");
+        let mut sound = crate::sound::Sound::open(&game, "601dan", None, None, false).expect("sound");
+        let mut ui = PlayUi::new(&game, None, "601dan", &scene, &play, None, (1280, 720), 56.0).expect("ui");
+        ui.bootstrap_redeemed_party(&mut scene, &play);
+        ui.sim.load_hold(&mut scene, Some(&mut play));
+
+        let instance = tsl_render::gpu::preferred_wgpu_instance();
+        let mut gpu = pollster::block_on(Gpu::new(&instance, None, 1)).expect("gpu");
+        gpu.load_scene(&scene);
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("stress_rt"),
+            size: wgpu::Extent3d { width: 640, height: 360, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: tsl_render::gpu::COLOUR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let opts = Options { width: 640, height: 360, samples: 1, fog: FogMode::Off, gamma: 1.0, clear: [0.0; 3], glow: false, soft_shadows: false };
+
+        let mut prev_battle = false;
+        let mut step_live = |ui: &mut PlayUi,
+                             pt: &mut crate::redeemed_playtest::RedeemedPlaytest,
+                             sound: &mut crate::sound::Sound,
+                             scene: &mut Scene,
+                             play: &mut Play,
+                             pad_frame: Option<PadFrame>,
+                             drive_xy: Vec2,
+                             n: usize| {
+            for _ in 0..n {
+                let dt = 1.0 / 30.0;
+                let framed = ui.frame(dt, scene, Some(play), false);
+                let (in_dialog, ui_cap) = tsl_render::window::classify_overlay_input(ui.input_class());
+                pt.set_overlay_state(in_dialog, ui_cap);
+                if let Some(snap) = SimPartySnapshot::from_server(&ui.sim.runner.server, scene, play.instance) {
+                    pt.sync_sim_snapshot(&snap);
+                }
+                if !ui_cap {
+                    pt.on_pad("Xbox Controller", Some((0x045e, 0x02ea)), pad_frame.as_ref(), scene, Some(play));
+                }
+                let paused = ui.holds_pause() || pt.menu_open();
+                let inp = pt.pre_play_frame(dt, paused, drive_xy, false, scene, play);
+                let _ = play.frame(scene, inp, false, dt, !paused, ui.walking_area());
+                let _ = pt.post_play_frame(dt, paused, drive_xy, scene, play, None);
+                let want_battle = pt.in_active_combat();
+                if want_battle != prev_battle {
+                    prev_battle = want_battle;
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Area(
+                        tsl_render::sound_calls::AreaCall::Battle(want_battle),
+                    ));
+                }
+                let cam = framed.camera.unwrap_or_else(|| play.camera(&Camera::new(Vec3::ZERO, 0.0, 0.0)));
+                sound.frame(scene, &cam, Some(play));
+                gpu.render(scene, &cam, &opts, &view, tsl_render::gpu::COLOUR_FORMAT);
+                ui.draw(&gpu.device, &gpu.queue, &view, tsl_render::gpu::COLOUR_FORMAT, (640, 360), 1.0);
+                if !ui_cap {
+                    pt.draw(&gpu.device, &gpu.queue, &view, tsl_render::gpu::COLOUR_FORMAT, (640, 360), 1.0, &cam);
+                }
+            }
+        };
+
+        let mut pad = PadFrame::default();
+        // 0. Startup MUST begin cleanly out of combat (vanilla calm exploration, saber off, native run/walk)!
+        assert!(pt.test_is_calm_relaxed(), "Game must start out of combat in vanilla calm exploration!");
+        assert!(!pt.test_saber_ignited(), "Lightsaber must start retracted out of combat!");
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::new(0.0, 1.0), 10);
+        assert_eq!(pt.test_base_loco_clip(), "run", "Out-of-combat running must play pure vanilla 'run'!");
+
+        // 1. Move into melee range of default Training Dummy and strike with Unarmed AND Saber XYXXY (NO manual lock-on!):
+        //    - Unarmed MUST remain selected across live `SimPartySnapshot` syncs!
+        //    - Unarmed strikes AND `X-Y-X-X-Y` Makashi strikes MUST deal real damage to the Training Dummy!
+        //    - Fighting the Training Dummy MUST NEVER trigger battle music!
+        pt.apply_drive_token("unarmed", &mut scene, &mut play);
+        // End 601dan's auto-greeting Dillan dialogue on both server & UI so live combat frames advance cleanly!
+        ui.sim.runner.server.dialogue = Default::default();
+        ui.talk = None;
+        ui.shown.game_paused = false;
+        let dummy_pos = pt.test_first_arena_enemy_pos().expect("Training Dummy pos");
+        let to_dummy = (dummy_pos - play.player.pos).truncate().normalize_or_zero();
+        play.player.pos = dummy_pos - Vec3::new(to_dummy.x * 1.15, to_dummy.y * 1.15, 0.0);
+        play.player.facing = to_dummy.y.atan2(to_dummy.x);
+        let dummy_hp_before_ua = pt.test_first_arena_enemy_hp().expect("Training Dummy present").0;
+        // Feed live `SimPartySnapshot` (with Lightsaber equipped!) across frames -> Unarmed MUST persist!
+        for _ in 0..4 {
+            if let Some(snap) = SimPartySnapshot::from_server(&ui.sim.runner.server, &scene, play.instance) {
+                pt.apply_sim_snapshot_inner(&snap);
+            }
+            pt.apply_drive_token("light", &mut scene, &mut play);
+            step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 18);
+        }
+        assert!(
+            pt.test_is_unarmed_selected(),
+            "Manual Unarmed selection MUST stay active in combat across live SimPartySnapshot ticks!"
+        );
+        let dummy_hp_after_ua = pt.test_first_arena_enemy_hp().expect("Training Dummy present").0;
+        assert!(
+            dummy_hp_after_ua < dummy_hp_before_ua,
+            "Unarmed strikes MUST hit and damage the Training Dummy ({dummy_hp_after_ua} < {dummy_hp_before_ua})!"
+        );
+        // Switch straight from Unarmed to Form II Makashi and execute X-Y-X-X-Y onto Training Dummy!
+        pt.apply_drive_token("form=2", &mut scene, &mut play);
+        assert!(
+            !pt.test_is_unarmed_selected(),
+            "Selecting Form II while Unarmed must seamlessly re-draw Lightsaber!"
+        );
+        let dummy_hp_before_xyxxy = pt.test_first_arena_enemy_hp().expect("Training Dummy present").0;
+        for tok in ["light", "heavy", "light", "light", "heavy"] {
+            pt.apply_drive_token(tok, &mut scene, &mut play);
+            step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 18);
+        }
+        let dummy_hp_after_xyxxy = pt.test_first_arena_enemy_hp().expect("Training Dummy present").0;
+        assert!(
+            dummy_hp_after_xyxxy < dummy_hp_before_xyxxy,
+            "Makashi X-Y-X-X-Y combo MUST connect solidly on the Training Dummy ({dummy_hp_after_xyxxy} < {dummy_hp_before_xyxxy})!"
+        );
+        assert!(
+            !pt.in_active_combat(),
+            "Fighting the default Training Dummy must NEVER trigger battle music!"
+        );
+        // 2. Toggle Active Duel + switch to Swoop Gang + cast Force Speed (RB+A) + kill & DISMEMBER live!
+        pt.apply_drive_token("opponent=swoop", &mut scene, &mut play);
+        pt.apply_drive_token("lock=goon", &mut scene, &mut play);
+        pt.apply_drive_token("force=speed", &mut scene, &mut play);
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::new(0.0, 1.0), 16);
+        for _ in 0..6 {
+            pt.apply_drive_token("heavy", &mut scene, &mut play);
+            step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 16);
+        }
+        // Let severed arm tumble, settle, emit smoke, and keep rendering live!
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 24);
+
+        // 3. Cast all 5 Force powers & cycle all 7 forms + unarmed + Style Wheel!
+        for act in ["force=push", "force=lightning", "force=valor", "force=heal", "unarmed"] {
+            pt.apply_drive_token(act, &mut scene, &mut play);
+            step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::new(0.4, 0.9), 8);
+        }
+        // Hold LB Style Wheel & aim stick, then release!
+        pad.buttons = 1 << 4; // LB
+        pad.right = (0.8, 0.4);
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 6);
+        pad.buttons = 0;
+        pad.right = (0.0, 0.0);
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 6);
+
+        // 4. Open 7-Tab Overlay (Start), navigate tabs, close, then open & close vanilla menus MID-COMBAT!
+        pt.on_key(KeyCode::Tab, true, false, false, false, &mut scene, Some(&mut play));
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 4);
+        pt.on_key(KeyCode::Escape, true, false, false, false, &mut scene, Some(&mut play));
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 4);
+
+        for screen in [ScreenId::Equip, ScreenId::Inventory, ScreenId::Party, ScreenId::Options] {
+            ui.open_menu(Some(screen));
+            step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 3);
+            if ui.shown.captures() {
+                ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+                step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 2);
+            }
+            ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+            step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 4);
+        }
+
+        // 5. Suppressing vanilla HUD chrome hides `mipc28x6` underneath Redeemed HUD while keeping menus intact!
+        ui.talk = None;
+        ui.shown.game_paused = false;
+        ui.set_hide_vanilla_hud(false);
+        let vanilla_draws = ui.draws().expect("PlayUi::draws with hide_vanilla_hud=false");
+        assert!(
+            vanilla_draws.len() > 15,
+            "Vanilla HUD should emit full HUD draws when hide_vanilla_hud=false (got {})",
+            vanilla_draws.len()
+        );
+        ui.set_hide_vanilla_hud(true);
+        let live_draws = ui.draws().expect("PlayUi::draws with hide_vanilla_hud=true");
+        assert!(
+            live_draws.is_empty(),
+            "Vanilla HUD chrome must NOT draw underneath Redeemed HUD during live play (got {} draws)",
+            live_draws.len()
+        );
+        ui.open_menu(Some(ScreenId::Equip));
+        let equip_draws = ui.draws().expect("PlayUi::draws with Equip open");
+        assert!(
+            !equip_draws.is_empty(),
+            "Vanilla Equip menu must still render normally when hide_vanilla_hud=true!"
+        );
+        ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 4);
+
+        // 6. Gauntlet no-respawn until retriggered + passive Jedi blaster deflection + multi-enemy spin crash guard!
+        pt.apply_drive_token("sparring=gauntlet", &mut scene, &mut play);
+        let gauntlet_count = pt.test_alive_arena_enemy_count();
+        assert!(gauntlet_count >= 5, "Gauntlet must start with at least 5 enemies alive (got {gauntlet_count})!");
+        // Moving while a deflectable blaster bolt hits -> passive Jedi deflection triggers UpperBody flick!
+        pt.apply_drive_token("saber=on", &mut scene, &mut play);
+        pt.apply_drive_token("form=3", &mut scene, &mut play);
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::new(0.0, 1.0), 4);
+        pt.test_inject_deflectable_blaster_bolt(&mut scene, play.player.pos);
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::new(0.0, 1.0), 6);
+        assert!(
+            pt.test_passive_deflect_anim_active(),
+            "Passive Jedi blaster deflection while moving must trigger UpperBody deflection animation!"
+        );
+        // Defeat all Gauntlet enemies -> MUST stay dead (0 respawns after 4.5s) until explicitly retriggered!
+        pt.test_kill_all_arena_enemies(&mut scene, play.player.pos, play.player.facing);
+        assert_eq!(pt.test_alive_arena_enemy_count(), 0, "All Gauntlet foes should be defeated!");
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 150);
+        assert_eq!(
+            pt.test_alive_arena_enemy_count(),
+            0,
+            "Gauntlet enemies MUST NOT auto-respawn while waiting!"
+        );
+        // Retrigger Gauntlet -> all Gauntlet enemies MUST revive cleanly!
+        pt.apply_drive_token("mode=gauntlet", &mut scene, &mut play);
+        assert_eq!(
+            pt.test_alive_arena_enemy_count(),
+            gauntlet_count,
+            "Retriggering Gauntlet must revive all {gauntlet_count} foes cleanly!"
+        );
+
+        // Multi-enemy Gauntlet spin + fatal blaster bolt `active_bolts.swap_remove(0)` crash regression!
+        pt.apply_drive_token("light", &mut scene, &mut play);
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::new(0.0, 1.0), 8);
+        pt.apply_drive_token("light", &mut scene, &mut play);
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::new(0.0, 1.0), 8);
+        pt.apply_drive_token("heavy", &mut scene, &mut play); // rk_ls_hvy_spin into multi-enemy Gauntlet!
+        pt.test_inject_fatal_blaster_volleys(&mut scene, play.player.pos);
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 24);
+        pt.apply_drive_token("respawn", &mut scene, &mut play);
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 6);
+
+        // 7. Simulate live device/format switch (F12 screenshot format mismatch bug!)
+        let cam_now = play.camera(&Camera::new(Vec3::ZERO, 0.0, 0.0));
+        let alt_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("alt_fmt"),
+            size: wgpu::Extent3d { width: 640, height: 360, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let alt_view = alt_tex.create_view(&Default::default());
+        pt.draw(&gpu.device, &gpu.queue, &alt_view, wgpu::TextureFormat::Bgra8UnormSrgb, (640, 360), 1.0, &cam_now);
+    }
+
+    #[test]
+    fn ebon_hawk_exit_ramp_opens_party_selection_gui() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("003ebo"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        let mut area = Area::load(&mut res, "003ebo", true).expect("area");
+        let spot = area.entry.expect("003ebo entry");
+        let spawn = crate::stand_in(&mut res, &mut area, spot, true);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        play.driving = true;
+        let mut ui = PlayUi::new(&game, None, "003ebo", &scene, &play, None, (1280, 720), 56.0).expect("ui");
+        ui.sim.bootstrap_redeemed_party(&mut scene, play.player.pos, play.player.facing);
+
+        // Print all triggers & doors in 003ebo to verify exact ramp trigger geometry & scripts!
+        let ramp_center = {
+            let sarea = ui.sim.runner.server.area.as_ref().expect("003ebo server area");
+            let mut found = None;
+            for id in &sarea.list {
+                match sarea.objects.get(id) {
+                    Some(tsl_sim::Thing::Trigger(tr)) => {
+                        let tag = String::from_utf8_lossy(&tr.object.tag);
+                        let on_enter = String::from_utf8_lossy(&tr.scripts[1]);
+                        let on_click = String::from_utf8_lossy(&tr.scripts[6]);
+                        let lmod = String::from_utf8_lossy(&tr.linked_to_module);
+                        let sum = tr.points.iter().fold(Vec3::ZERO, |acc, pt| {
+                            acc + Vec3::new(f32::from_bits(pt[0]), f32::from_bits(pt[1]), f32::from_bits(pt[2]))
+                        });
+                        let center = if tr.points.is_empty() { Vec3::from(tr.object.position()) } else { sum / tr.points.len() as f32 };
+                        println!(
+                            "003ebo TRIGGER {:#x} tag={tag:?} trans={} lmod={lmod:?} enter={on_enter:?} click={on_click:?} center={center:?}",
+                            id.0, tr.is_transition
+                        );
+                        if tag.eq_ignore_ascii_case("tr_leave_ebonhawk") || on_enter.eq_ignore_ascii_case("tr_leave_ehawk") {
+                            found = Some(center);
+                        }
+                    }
+                    Some(tsl_sim::Thing::Door(d)) => {
+                        let tag = String::from_utf8_lossy(&d.object.tag);
+                        let lmod = String::from_utf8_lossy(&d.linked_to_module);
+                        if tag.to_ascii_lowercase().contains("exit") || tag.to_ascii_lowercase().contains("hawk") || !lmod.is_empty() {
+                            println!("003ebo DOOR {:#x} tag={tag:?} lmod={lmod:?} pos={:?}", id.0, d.object.position());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            found.expect("003ebo must have tr_leave_ebonhawk exit ramp trigger")
+        };
+
+        // Simulate boarding from Dantooine (`601dan` sets `003EBO_RETURN_DEST = 5`, `003EBO_BACKGROUND = 5`).
+        ui.sim.runner.server.globals.set(b"003EBO_RETURN_DEST", tsl_nwscript::commands::globals::Kind::Number, 5);
+        ui.sim.runner.server.globals.set(b"003EBO_BACKGROUND", tsl_nwscript::commands::globals::Kind::Number, 5);
+        // Step onto the Ebon Hawk exit ramp (`tr_leave_ebonhawk`) -> MUST open Party Selection GUI!
+        let outside = ramp_center + Vec3::new(0.0, 5.0, 0.0);
+        ui.sim.sync_player(outside, 0.0);
+        let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        assert!(!ui.trade.is_open(), "Party selection must not be open before reaching exit ramp");
+
+        play.player.pos = ramp_center;
+        ui.sim.sync_player(ramp_center, 0.0);
+        for _ in 0..12 {
+            let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+            if ui.trade.is_open() {
+                break;
+            }
+        }
+        println!("003ebo after walking onto tr_leave_ebonhawk: trade_open={}", ui.trade.is_open());
+        assert!(
+            ui.trade.is_open(),
+            "Walking onto the Ebon Hawk exit ramp in 003ebo MUST open Party Selection GUI!"
+        );
+
+        // Also verify `use_door_ahead` (E / F / Gamepad A) activates the ramp trigger cleanly!
+        let _ = ui.trade.close(&mut ui.world);
+        for _ in 0..3 {
+            let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        }
+        let line = ui.use_door_ahead(&play).expect("use_door_ahead at Ebon Hawk ramp");
+        println!("003ebo use_door_ahead -> {line}");
+        for _ in 0..12 {
+            let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+            if ui.trade.is_open() {
+                break;
+            }
+        }
+        assert!(
+            ui.trade.is_open(),
+            "Pressing E / F / Gamepad A near the Ebon Hawk exit ramp MUST open Party Selection GUI!"
+        );
+        // Also verify Party Selection actually renders live draw commands even when `hide_vanilla_hud = true`!
+        ui.set_hide_vanilla_hud(true);
+        let party_draws = ui.draws().expect("Party Selection draws");
+        assert!(
+            !party_draws.is_empty(),
+            "Ebon Hawk Party Selection GUI must render cleanly even when hide_vanilla_hud=true!"
+        );
+        let _ = &mut area;
+    }
+
+    /// End-to-end Peragus Campaign integration test (`101per` -> `102per`) with `--redeemed-pack`:
+    /// 1. Direct `101per` boots solo Level 1 unarmed Exile (zero Atton/Handmaiden, zero phantom saber).
+    /// 2. All 8 vanilla menus open, draw, and close cleanly with `party.len() == 1` & `hide_vanilla_hud`.
+    /// 3. Looting & equipping a Peragus melee weapon (Plasma Torch / Vibroblade) & blaster updates
+    ///    `SimPartySnapshot`, redraws `rhand` cleanly, and unequipping leaves `rhand` empty again.
+    /// 4. Transitioning `101per` -> `102per` preserves campaign gear (no phantom lightsaber!), binds
+    ///    live Peragus Mining Droids (`is_droid == true`, `scene_inst.is_some()`), and killing a droid
+    ///    via `kill_sim_creature` kills it in `tsl-sim`, awards XP, and clears it from `snap.hostiles`.
+    #[test]
+    fn peragus_campaign_exile_menus_weapon_sync_droid_kill_and_module_transition() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let Some(pack_path) = discover_test_pack_manifest() else {
+            return;
+        };
+        let pack = crate::redeemed_playtest::LoadedRedeemedPack::load(&pack_path).expect("load pack");
+        let mut res = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        pack.mount_into(&mut res);
+        let mut area = Area::load(&mut res, "101per", true).expect("101per area");
+        let spot = area.entry.expect("101per entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn.clone(), crate::ini_camera(&game)).expect("play");
+        let mut pt = crate::redeemed_playtest::RedeemedPlaytest::new(
+            pack.clone(),
+            &mut res,
+            &mut scene,
+            &mut play,
+            false,
+            spawn.creature.as_ref(),
+        )
+        .expect("redeemed playtest");
+        let mut ui = PlayUi::new(&game, None, "101per", &scene, &play, None, (1280, 720), 55.0).expect("PlayUi 101per");
+        ui.bootstrap_campaign_exile(&mut scene, &mut play);
+        ui.set_hide_vanilla_hud(true);
+        if let Some(snap) = ui.redeemed_sim_snapshot(&scene) {
+            pt.sync_sim_snapshot(&snap);
+        }
+
+        let rhand_items = |scene: &Scene, body: usize| -> Vec<String> {
+            let Some(hook) = scene.instances.get(body).and_then(|b| b.model.find("rhand")) else {
+                return Vec::new();
+            };
+            scene
+                .instances
+                .iter()
+                .filter(|inst| !inst.hidden && inst.placed.kind == tsl_render::area::ObjectKind::Item && inst.attach == Some((body, hook)))
+                .map(|inst| inst.placed.model.clone())
+                .collect()
+        };
+
+        // 1. Solo Level 1 unarmed Exile on Peragus Medical Bay — ZERO phantom lightsaber in rhand!
+        assert_eq!(ui.sim.runner.server.party.creatures.len(), 1, "Peragus starts solo");
+        assert_eq!(ui.player.first_name, "Exile");
+        let p_inst = play.instance.expect("player instance");
+        assert!(
+            rhand_items(&scene, p_inst).is_empty(),
+            "Unarmed Peragus Exile must have NO phantom lightsaber in rhand, got {:?}",
+            rhand_items(&scene, p_inst)
+        );
+        let snap0 = ui.redeemed_sim_snapshot(&scene).expect("initial 101per snapshot");
+        assert_eq!((snap0.level, snap0.max_hp, snap0.max_fp), (1, 38, 0));
+        assert!(snap0.known_powers.is_empty(), "Level 1 CharGen Exile starts with 0 Force powers");
+        for feat in [5u16, 43, 44, 55, 84, 101, 206] {
+            assert!(snap0.feats.contains(&feat), "Level 1 Quick CharGen Guardian must include feat {feat}: {:?}", snap0.feats);
+        }
+        assert!(!snap0.pc_in_sim_combat, "Peragus Medical Bay starts out of combat");
+        assert_eq!(snap0.main_weapon.base_item, u32::MAX);
+        assert!(snap0.companions.is_empty());
+
+        let step = |ui: &mut PlayUi, pt: &mut crate::redeemed_playtest::RedeemedPlaytest, scene: &mut Scene, play: &mut Play, n: usize| {
+            for _ in 0..n {
+                let dt = 1.0 / 30.0;
+                let _ = ui.frame(dt, scene, Some(play), false);
+                let (in_dialog, ui_cap) = tsl_render::window::classify_overlay_input(ui.input_class());
+                pt.set_overlay_state(in_dialog, ui_cap);
+                if let Some(snap) = ui.redeemed_sim_snapshot(scene) {
+                    pt.sync_sim_snapshot(&snap);
+                }
+                let paused = ui.holds_pause();
+                let inp = pt.pre_play_frame(dt, paused, Vec2::ZERO, false, scene, play);
+                let _ = play.frame(scene, inp, false, dt, !paused, ui.walking_area());
+                let _ = pt.post_play_frame(dt, paused, Vec2::ZERO, scene, play, None);
+            }
+        };
+
+        step(&mut ui, &mut pt, &mut scene, &mut play, 4);
+        assert!(
+            rhand_items(&scene, play.instance.expect("p_inst")).is_empty(),
+            "rhand remains unarmed after initial Redeemed frames"
+        );
+
+        // 2. Open, draw, and close ALL 8 vanilla menus with solo party (`party.len() == 1`)!
+        for screen in ScreenId::ALL {
+            ui.open_menu(Some(screen));
+            step(&mut ui, &mut pt, &mut scene, &mut play, 2);
+            let draws = ui.draws().expect("menu draws");
+            assert!(!draws.is_empty(), "solo Peragus menu {:?} must render cleanly", screen);
+            if ui.shown.captures() {
+                ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+                step(&mut ui, &mut pt, &mut scene, &mut play, 1);
+            }
+            ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+            assert!(!ui.menu.is_open(), "{:?} must close on Escape", screen);
+            step(&mut ui, &mut pt, &mut scene, &mut play, 2);
+        }
+
+        // 3. Give & equip a Peragus melee weapon (Plasma Torch / Vibroblade) -> syncs & redraws rhand!
+        let give_item = |ui: &mut PlayUi, candidates: &[&str]| -> Option<(String, u32)> {
+            for &tpl in candidates {
+                let mut buf = [0u8; 16];
+                let b = tpl.as_bytes();
+                buf[..b.len().min(16)].copy_from_slice(&b[..b.len().min(16)]);
+                let s = &mut ui.sim.runner.server;
+                let id = s.ids.allocate(false);
+                let mut item = tsl_world::Item::new(id);
+                let (loaded, _) = tsl_world::git::load_item_template(&mut item, &buf, &mut s.ids, &s.resman, &tsl_world::NoTalk, &s.rules);
+                if loaded {
+                    s.party.items.push(item);
+                    return Some((tpl.to_string(), id.0));
+                }
+            }
+            None
+        };
+        let pc_id = ui.sim.pc;
+        let (melee_tpl, melee_id) = give_item(&mut ui, &["w_melee_01", "g_w_vbrshort01", "g_w_vbrblade01"]).expect("Peragus melee item");
+        assert!(crate::gui_equip::equip_with(&mut ui.sim.runner, pc_id, melee_id, 0x10, true), "equip {melee_tpl}");
+        step(&mut ui, &mut pt, &mut scene, &mut play, 4);
+        let snap_melee = ui.redeemed_sim_snapshot(&scene).expect("snap melee");
+        assert!(snap_melee.main_weapon.is_melee && !snap_melee.main_weapon.is_lightsaber, "equipped {melee_tpl}: {:?}", snap_melee.main_weapon);
+        let hand_melee = rhand_items(&scene, play.instance.expect("p_inst"));
+        assert_eq!(hand_melee.len(), 1, "equipped {melee_tpl} renders 1 mesh in rhand: {hand_melee:?}");
+        assert!(!hand_melee[0].to_ascii_lowercase().contains("lghtsbr"), "rhand must NOT show a lightsaber when wielding {melee_tpl}: {hand_melee:?}");
+
+        // Equip a blaster (Mining Laser / Blaster Pistol) -> syncs `is_blaster == true`!
+        let (blaster_tpl, blaster_id) = give_item(&mut ui, &["w_blstrpstl_001", "g_w_blstrpstl001", "w_brifle_01"]).expect("Peragus blaster");
+        assert!(crate::gui_equip::equip_with(&mut ui.sim.runner, pc_id, blaster_id, 0x10, true), "equip {blaster_tpl}");
+        step(&mut ui, &mut pt, &mut scene, &mut play, 4);
+        let snap_blaster = ui.redeemed_sim_snapshot(&scene).expect("snap blaster");
+        assert!(snap_blaster.main_weapon.is_blaster && !snap_blaster.main_weapon.is_lightsaber, "equipped {blaster_tpl}: {:?}", snap_blaster.main_weapon);
+
+        // Re-equip melee weapon before transitioning to 102per!
+        assert!(crate::gui_equip::equip_with(&mut ui.sim.runner, pc_id, melee_id, 0x10, true), "re-equip {melee_tpl}");
+        step(&mut ui, &mut pt, &mut scene, &mut play, 3);
+
+        // 4. Transition `101per` -> `102per` (Peragus Mining Tunnels)!
+        let dest = tsl_sim::transition::Destination { module: "102per".into(), tag: Vec::new() };
+        let arrival = crate::travel_to_with_redeemed(
+            &game,
+            tsl_render::resources::DEFAULT_TEXTURE_PACK,
+            &dest,
+            &play,
+            &spawn,
+            Some(&pack),
+        )
+        .expect("travel to 102per");
+        scene = arrival.scene;
+        play = arrival.play;
+        ui.travelled_at(&dest.module, &dest.tag, &scene, &play);
+        pt.on_module_loaded(&mut scene, &mut play);
+        step(&mut ui, &mut pt, &mut scene, &mut play, 6);
+
+        let snap_102 = ui.redeemed_sim_snapshot(&scene).expect("102per snapshot");
+        assert_eq!(snap_102.level, 1);
+        assert!(snap_102.main_weapon.is_melee && !snap_102.main_weapon.is_lightsaber, "102per preserves equipped melee weapon without phantom saber");
+        let hand_102 = rhand_items(&scene, play.instance.expect("102per p_inst"));
+        assert!(!hand_102.iter().any(|m| m.to_ascii_lowercase().contains("lghtsbr")), "102per transition must NOT attach a phantom lightsaber: {hand_102:?}");
+        println!("102per hostiles ({}): {:?}", snap_102.hostiles.len(), snap_102.hostiles.iter().map(|h| (&h.tag, &h.name, h.max_hp, h.is_droid, h.scene_inst)).collect::<Vec<_>>());
+        let droid = snap_102
+            .hostiles
+            .iter()
+            .find(|h| h.is_droid && h.scene_inst.is_some())
+            .expect("102per must report live Peragus Mining Droids in snap.hostiles with scene_inst");
+        let droid_id = droid.sim_id;
+        let xp_before = ui.sim.runner.creature_of(ui.sim.pc).map_or(0, |c| c.data.stats.experience);
+        ui.kill_sim_creature(droid_id, &mut scene);
+        step(&mut ui, &mut pt, &mut scene, &mut play, 12);
+        let droid_alive = ui
+            .sim
+            .runner
+            .creature_of(droid_id)
+            .is_some_and(|c| c.data.object.current_hit_points() as i32 > 0);
+        assert!(!droid_alive, "Peragus Mining Droid {droid_id:#x} must die in tsl-sim after kill_sim_creature");
+        let xp_after = ui.sim.runner.creature_of(ui.sim.pc).map_or(0, |c| c.data.stats.experience);
+        println!("102per droid kill XP: {xp_before} -> {xp_after}");
+        assert!(xp_after > xp_before, "killing a Peragus Mining Droid must award real KOTOR II XP ({xp_before} -> {xp_after})");
+        let snap_after_kill = ui.redeemed_sim_snapshot(&scene).expect("snapshot after droid kill");
+        assert!(
+            !snap_after_kill.hostiles.iter().any(|h| h.sim_id == droid_id),
+            "slain Peragus Mining Droid must be removed from snap.hostiles"
+        );
+    }
+
+    /// Real `001ebo` Prologue integration test (New Game `.bic` -> `a_bet3m4` T3-M4 control switch):
+    /// 1. Boots genuine `001ebo` via CharGen `.bic` + `PlaySim::new_game` + `PlayUi::with_sim` + `hide_vanilla_hud = true`.
+    /// 2. Advances past startup / opening cutscene until `a_bet3m4` switches control to T3-M4 (`pc_is_droid == true`).
+    /// 3. Verifies `KeyE` and `KeyF` are yielded when `hide_vanilla_hud == true` (and kept in vanilla mode).
+    /// 4. Places T3-M4 facing `comppnl002` (Comcon computer console), `security_console`, and a footlocker:
+    ///    - Verifies `nearest_interact_prompt` returns `Some(("USE", ...))` for `comppnl002` (not stolen by doors/triggers).
+    ///    - Verifies `use_door_ahead` triggers `comppnl002` and ACTUALLY opens its computer conversation (`Class::Dialog`).
+    ///    - Verifies single-click LMB (with `hide_vanilla_hud == true` and non-zero invisible HUD hover) triggers `comppnl002`!
+    ///    - Verifies `SimPartySnapshot::from_server` reports `pc_is_droid == true` and T3-M4's name.
+    #[test]
+    fn prologue_001ebo_t3m4_computer_terminals_prompt_e_and_single_click_work() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("001ebo"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res 001ebo");
+        let t = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten())
+            .expect("chargen tables");
+        let mut ch = tsl_world::chargen::Character::class_selection(&t, &mut tsl_world::chargen::Rand(11)).remove(4);
+        ch.quick(&t);
+        let _ = ch.set_name(b"Meetra Surik");
+        let bic = ch.bic(&t);
+
+        let mut area = Area::load(&mut res, "001ebo", true).expect("001ebo area");
+        let spot = area.entry.expect("001ebo entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play 001ebo");
+        play.driving = true;
+        let sim = crate::playsim::PlaySim::new_game(&game, "001ebo", &bic, &scene, play.instance).expect("PlaySim 001ebo");
+        let mut ui = PlayUi::with_sim(&game, sim, "001ebo", &play, None, (1280, 720), 55.0).expect("PlayUi 001ebo");
+        ui.load_fades = false;
+        ui.set_hide_vanilla_hud(true);
+
+        let step_ui = |ui: &mut PlayUi, scene: &mut Scene, play: &mut Play, n: usize| {
+            let dt = 1.0 / 30.0;
+            for _ in 0..n {
+                ui.headless_movies();
+                let framed = ui.frame(dt, scene, Some(play), false);
+                ui.headless_movies();
+                let _ = play.frame(scene, Vec2::ZERO, false, dt, true, ui.walking_area());
+                let _ = framed;
+            }
+        };
+
+        // Advance through the opening cutscene / dialogue until T3-M4 is the actively controlled party member!
+        let mut switched_to_t3 = false;
+        for step_i in 0..600 {
+            step_ui(&mut ui, &mut scene, &mut play, 2);
+            if ui.shown.captures() {
+                ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+            } else if ui.talk.is_some() {
+                // Advance/skip opening cutscene lines or pick reply 1 so `a_bet3m4` executes cleanly!
+                ui.input_blocks.count_down_at(1000);
+                if ui.dialog.is_message() {
+                    ui.input(0x27);
+                } else {
+                    ui.input(crate::gui_dialog::EV_REPLY_1);
+                }
+            }
+            if let Some(snap) = SimPartySnapshot::from_server(&ui.sim.runner.server, &scene, play.instance)
+                && snap.pc_is_droid
+                && ui.talk.is_none()
+                && !ui.shown.captures()
+            {
+                println!(
+                    "001ebo switched to droid PC at step {step_i}: pc={:#x} name={:?} is_droid={} play.pos={:?}",
+                    snap.pc_id, snap.pc_name, snap.pc_is_droid, play.player.pos
+                );
+                switched_to_t3 = true;
+                break;
+            }
+        }
+        assert!(switched_to_t3, "001ebo startup must hand control to T3-M4 (pc_is_droid == true)");
+
+        // Verify SimPartySnapshot reports T3-M4 cleanly!
+        let snap = SimPartySnapshot::from_server(&ui.sim.runner.server, &scene, play.instance).expect("001ebo snapshot");
+        assert!(snap.pc_is_droid, "Controlled PC in 001ebo prologue must be a droid (T3-M4)");
+        assert!(
+            snap.pc_name.to_ascii_uppercase().contains("T3"),
+            "Expected T3-M4 display name, got {:?}",
+            snap.pc_name
+        );
+        assert_eq!(ui.sim.pc, snap.pc_id, "PlaySim::pc must match active controlled T3-M4");
+
+        // Dump all usable placeables, doors, and triggers in 001ebo for audit visibility.
+        let (comcon_id, comcon_pos, sec_id, sec_pos, workbench_id, workbench_pos, locker_id, locker_pos, med_bin_id, med_bin_pos, sec_door_id, sec_door_pos, lift_id, lift_pos) = {
+            let sarea = ui.sim.runner.server.area.as_ref().expect("001ebo area");
+            let mut comcon = None;
+            let mut sec = None;
+            let mut workbench = None;
+            let mut locker = None;
+            let mut med_bin = None;
+            let mut sec_door = None;
+            let mut lift = None;
+            for &id in &sarea.list {
+                match sarea.objects.get(&id) {
+                    Some(tsl_sim::Thing::Placeable(p)) if p.useable != 0 => {
+                        let tag = String::from_utf8_lossy(&p.object.tag).into_owned();
+                        let name = ui.clean_interact_name(&p.loc_name, &p.object.tag, "Object");
+                        let pos = Vec3::from(p.object.position());
+                        println!(
+                            "001ebo USABLE PLACEABLE {:#x} tag={tag:?} name={name:?} inv={} locked={} key_req={} dc={} static={} pos={pos:?} on_used={:?}",
+                            id.0,
+                            p.has_inventory,
+                            p.locked,
+                            p.key_required,
+                            p.open_lock_dc,
+                            p.is_static,
+                            String::from_utf8_lossy(&p.scripts[12])
+                        );
+                        let tl = tag.to_ascii_lowercase();
+                        if tl == "comcon" || tl == "comppnl002" {
+                            comcon = Some((id.0, pos));
+                        }
+                        if tl == "security_console" {
+                            sec = Some((id.0, pos));
+                        }
+                        if tl == "workbench" {
+                            workbench = Some((id.0, pos));
+                        }
+                        if tl == "lift_to_002" {
+                            lift = Some((id.0, pos));
+                        }
+                        if p.has_inventory != 0 && p.locked == 0 && (tl == "fl_parts" || locker.is_none()) {
+                            locker = Some((id.0, pos));
+                        }
+                        if tl == "med_bin" {
+                            med_bin = Some((id.0, pos));
+                        }
+                    }
+                    Some(tsl_sim::Thing::Door(d)) => {
+                        let tag = String::from_utf8_lossy(&d.object.tag);
+                        let pos = Vec3::from(d.object.position());
+                        println!("001ebo DOOR {:#x} tag={tag:?} open={} locked={} key_req={} dc={} pos={pos:?}", id.0, d.current_open_state, d.locked, d.key_required, d.open_lock_dc);
+                        if tag.eq_ignore_ascii_case("001ebodrsec") && d.locked != 0 && d.key_required == 0 && sec_door.is_none() {
+                            sec_door = Some((id.0, pos));
+                        }
+                    }
+                    Some(tsl_sim::Thing::Trigger(tr)) if tr.is_transition != 0 => {
+                        let tag = String::from_utf8_lossy(&tr.object.tag);
+                        println!("001ebo TRANS TRIGGER {:#x} tag={tag:?} pos={:?}", id.0, tr.object.position());
+                    }
+                    _ => {}
+                }
+            }
+            let (cid, cpos) = comcon.expect("001ebo must have Comcon / comppnl002 computer console");
+            (
+                cid,
+                cpos,
+                sec.map(|x| x.0),
+                sec.map(|x| x.1),
+                workbench.map(|x| x.0),
+                workbench.map(|x| x.1),
+                locker.map(|x| x.0),
+                locker.map(|x| x.1),
+                med_bin.map(|x| x.0),
+                med_bin.map(|x| x.1),
+                sec_door.map(|x| x.0),
+                sec_door.map(|x| x.1),
+                lift.map(|x| x.0),
+                lift.map(|x| x.1),
+            )
+        };
+
+        // Verify KeyE and KeyF pass through PlayUi::key when hide_vanilla_hud == true (not eaten by SelectNext/CancelCombat!),
+        // while staying vanilla (consumed) when hide_vanilla_hud == false!
+        ui.set_hide_vanilla_hud(true);
+        assert!(
+            !ui.key(KeyCode::KeyE, true, &scene, Some(&mut play)),
+            "KeyE must NOT be swallowed by SelectNext when hide_vanilla_hud=true"
+        );
+        assert!(
+            !ui.key(KeyCode::KeyF, true, &scene, Some(&mut play)),
+            "KeyF must NOT be swallowed by CancelCombat when hide_vanilla_hud=true"
+        );
+        ui.set_hide_vanilla_hud(false);
+        assert!(
+            ui.key(KeyCode::KeyE, true, &scene, Some(&mut play)),
+            "KeyE keeps vanilla SelectNext when hide_vanilla_hud=false"
+        );
+        assert!(
+            ui.key(KeyCode::KeyF, true, &scene, Some(&mut play)),
+            "KeyF keeps vanilla CancelCombat when hide_vanilla_hud=false"
+        );
+        ui.set_hide_vanilla_hud(true);
+
+        // Helper: stand T3-M4 in front of a target placeable at a walkable spot facing it!
+        let place_t3_facing = |ui: &mut PlayUi, play: &mut Play, target_id: u32, target_pos: Vec3| {
+            // Find the server's exact use point for `target_id` if available, else step 1.1 m toward room center.
+            let stand = tsl_sim::use_range::SimUse::new(&ui.sim.runner, ui.sim.pc)
+                .and_then(|mut u| tsl_walkmesh::use_range::get_use_range(&mut u, target_id, false, false).ok())
+                .and_then(|ur| ur.point)
+                .map(Vec3::from)
+                .unwrap_or_else(|| target_pos + Vec3::new(0.0, 1.1, 0.0));
+            let delta = (target_pos - stand).truncate();
+            let facing = if delta.length_squared() > 1e-4 {
+                delta.y.atan2(delta.x)
+            } else {
+                0.0
+            };
+            play.player.pos = stand;
+            play.player.facing = facing;
+            play.follow.yaw = tsl_render::follow::yaw_of(delta);
+            play.motion.server_move = None;
+            play.route = None;
+            ui.sim.jump_player(stand);
+            ui.sim.sync_player(stand, facing);
+        };
+
+        // 1. Place T3-M4 facing `comppnl002` (Comcon computer console):
+        //    Verify `nearest_interact_prompt` picks the computer console (NOT stolen by any nearby door/trigger!).
+        place_t3_facing(&mut ui, &mut play, comcon_id, comcon_pos);
+        step_ui(&mut ui, &mut scene, &mut play, 3);
+        let prompt = ui.nearest_interact_prompt(&play).expect("prompt near Comcon computer console");
+        println!("001ebo prompt at Comcon ({comcon_id:#x}): {prompt:?}");
+        assert_eq!(prompt.0, "USE", "Computer console prompt verb must be USE, got {prompt:?}");
+
+        // 2. Press E (`use_door_ahead`) -> MUST queue UseObject AND open the computer console dialog (`Class::Dialog`)!
+        let line = ui.use_door_ahead(&play).expect("use_door_ahead at Comcon");
+        println!("001ebo use_door_ahead at Comcon -> {line}");
+        let mut dialog_opened = false;
+        for _ in 0..90 {
+            step_ui(&mut ui, &mut scene, &mut play, 1);
+            if ui.talk.is_some() && ui.input_class() == tsl_render::gamepad::Class::Dialog {
+                dialog_opened = true;
+                break;
+            }
+        }
+        assert!(
+            dialog_opened,
+            "use_door_ahead on 001ebo Comcon ({comcon_id:#x}) MUST open its computer conversation dialog!"
+        );
+        let dlg_resref = ui.talk.as_ref().map(|t| t.resref.clone()).unwrap_or_default();
+        println!("001ebo Comcon opened dialog: {dlg_resref:?}");
+        // While dialog is open, `nearest_interact_prompt` must hide (`None`)!
+        assert_eq!(
+            ui.nearest_interact_prompt(&play),
+            None,
+            "Interact prompt must hide while computer conversation is open"
+        );
+
+        // Close the computer dialog cleanly by backing out / selecting the last reply (Log Out) or closing it.
+        for _ in 0..40 {
+            if ui.talk.is_none() {
+                break;
+            }
+            ui.input_blocks.count_down_at(1000);
+            if ui.dialog.is_message() {
+                ui.input(0x27);
+            } else {
+                let count = ui.talk.as_ref().map_or(1, |t| t.panel.links.len().max(1));
+                ui.input(crate::gui_dialog::EV_REPLY_1 + (count as u32).saturating_sub(1));
+            }
+            step_ui(&mut ui, &mut scene, &mut play, 2);
+        }
+        if ui.talk.is_some() {
+            // Force-close if dialog looped on a sub-menu, then pump frames until gui_state == 0.
+            let owner = ui.talk.as_ref().unwrap().owner;
+            ui.sim.runner.server.dialogue.object_mut(owner).delete = 1;
+            step_ui(&mut ui, &mut scene, &mut play, 6);
+        }
+        assert!(ui.talk.is_none(), "Comcon dialog closed cleanly before single-click test");
+
+        // 3. Single-click LMB test when `hide_vanilla_hud == true` (even if invisible vanilla HUD set `manager::HOVER != 0`!):
+        place_t3_facing(&mut ui, &mut play, comcon_id, comcon_pos);
+        // Step back slightly along camera view so the console projects squarely onto screen.
+        step_ui(&mut ui, &mut scene, &mut play, 3);
+        let mut cam = play.camera(&Camera::new(Vec3::ZERO, 0.0, 0.0));
+        cam.fov = ui.style_fov;
+        let target_world = ui
+            .sim
+            .instance_of_object(comcon_id)
+            .and_then(|i| tsl_render::pick::reticle_world(&scene, i))
+            .unwrap_or(comcon_pos + Vec3::Z * 0.3);
+        let (proj, side) = tsl_render::pick::project(&cam, ui.size, target_world);
+        println!("001ebo Comcon projected screen pos: {proj:?} side={side}");
+        assert_ne!(side, 2, "Comcon must project in front of the camera");
+        ui.mouse_move(proj.x, proj.y, ui.size);
+        // Simulate an invisible vanilla HUD panel sitting under the cursor (`manager::HOVER != 0`)!
+        let m = ui.world.manager;
+        let _ = ui.world.w32(m + manager::HOVER, ui.hud_panel);
+        ui.set_target(None, Some(&mut play));
+        assert!(
+            ui.mouse_button(true, &scene, &cam, Some(&mut play)),
+            "Single-click LMB press on hovered Comcon must be consumed by PlayUi"
+        );
+        assert!(
+            ui.mouse_button(false, &scene, &cam, Some(&mut play)),
+            "Single-click LMB release on hovered Comcon must activate on click #1"
+        );
+        let mut click_dialog_opened = false;
+        for _ in 0..90 {
+            step_ui(&mut ui, &mut scene, &mut play, 1);
+            if ui.talk.is_some() && ui.input_class() == tsl_render::gamepad::Class::Dialog {
+                click_dialog_opened = true;
+                break;
+            }
+        }
+        assert!(
+            click_dialog_opened,
+            "Single-click LMB on 001ebo Comcon with hide_vanilla_hud=true MUST open its dialog on Click #1!"
+        );
+        // Close dialog again.
+        if let Some(owner) = ui.talk.as_ref().map(|t| t.owner) {
+            ui.sim.runner.server.dialogue.object_mut(owner).delete = 1;
+            step_ui(&mut ui, &mut scene, &mut play, 6);
+        }
+
+        // 4. Verify security_console (`a_compdlg`), workbench, lift_to_002, unlocked footlocker,
+        //    and locked footlocker (`UNLOCK` -> Security skill unlock + container open)!
+        let (sid, spos) = (sec_id.expect("001ebo security_console"), sec_pos.unwrap());
+        place_t3_facing(&mut ui, &mut play, sid, spos);
+        step_ui(&mut ui, &mut scene, &mut play, 3);
+        let sp = ui.nearest_interact_prompt(&play);
+        println!("001ebo security_console ({sid:#x}) prompt: {sp:?}");
+        assert_eq!(sp, Some(("USE".to_string(), "Security Console".to_string())));
+        let sline = ui.use_door_ahead(&play).expect("use_door_ahead on security_console");
+        println!("001ebo security_console use_door_ahead -> {sline}");
+        let mut sec_dialog_opened = false;
+        for _ in 0..90 {
+            step_ui(&mut ui, &mut scene, &mut play, 1);
+            if ui.talk.is_some() && ui.input_class() == tsl_render::gamepad::Class::Dialog {
+                sec_dialog_opened = true;
+                break;
+            }
+        }
+        assert!(sec_dialog_opened, "use_door_ahead on 001ebo security_console ({sid:#x}) MUST open its computer dialog!");
+        if let Some(owner) = ui.talk.as_ref().map(|t| t.owner) {
+            ui.sim.runner.server.dialogue.object_mut(owner).delete = 1;
+            step_ui(&mut ui, &mut scene, &mut play, 6);
+        }
+
+        if let (Some(wid), Some(wpos)) = (workbench_id, workbench_pos) {
+            place_t3_facing(&mut ui, &mut play, wid, wpos);
+            step_ui(&mut ui, &mut scene, &mut play, 3);
+            let wp = ui.nearest_interact_prompt(&play);
+            println!("001ebo workbench ({wid:#x}) prompt: {wp:?}");
+            assert_eq!(wp, Some(("USE".to_string(), "Workbench".to_string())));
+            let wline = ui.use_door_ahead(&play).expect("use_door_ahead on workbench");
+            println!("001ebo workbench use_door_ahead -> {wline}");
+            let mut wb_opened = false;
+            for _ in 0..90 {
+                step_ui(&mut ui, &mut scene, &mut play, 1);
+                if ui.talk.is_some() || ui.trade.is_open() {
+                    wb_opened = true;
+                    break;
+                }
+            }
+            assert!(wb_opened, "use_door_ahead on 001ebo workbench ({wid:#x}) MUST open workbench dialog/GUI!");
+            if let Some(owner) = ui.talk.as_ref().map(|t| t.owner) {
+                ui.sim.runner.server.dialogue.object_mut(owner).delete = 1;
+                step_ui(&mut ui, &mut scene, &mut play, 6);
+            }
+            if ui.trade.is_open() {
+                let _ = ui.trade.close(&mut ui.world);
+                step_ui(&mut ui, &mut scene, &mut play, 3);
+            }
+        }
+
+        if let (Some(lift_id), Some(lift_pos)) = (lift_id, lift_pos) {
+            place_t3_facing(&mut ui, &mut play, lift_id, lift_pos);
+            step_ui(&mut ui, &mut scene, &mut play, 3);
+            let lp = ui.nearest_interact_prompt(&play);
+            println!("001ebo lift_to_002 ({lift_id:#x}) prompt: {lp:?}");
+            assert_eq!(lp, Some(("USE".to_string(), "Lift Controls".to_string())));
+        }
+
+        if let (Some(lid), Some(lpos)) = (locker_id, locker_pos) {
+            place_t3_facing(&mut ui, &mut play, lid, lpos);
+            step_ui(&mut ui, &mut scene, &mut play, 3);
+            let lp = ui.nearest_interact_prompt(&play);
+            println!("001ebo unlocked footlocker ({lid:#x}) prompt: {lp:?}");
+            assert!(
+                matches!(lp.as_ref().map(|p| p.0.as_str()), Some("OPEN" | "SEARCH")),
+                "Unlocked footlocker prompt should be OPEN or SEARCH, got {lp:?}"
+            );
+            let lline = ui.use_door_ahead(&play).expect("use_door_ahead on unlocked footlocker");
+            println!("001ebo unlocked footlocker use_door_ahead -> {lline}");
+            let mut container_opened = false;
+            for _ in 0..90 {
+                step_ui(&mut ui, &mut scene, &mut play, 1);
+                if ui.trade.is_open() {
+                    container_opened = true;
+                    break;
+                }
+            }
+            assert!(container_opened, "use_door_ahead on unlocked 001ebo footlocker ({lid:#x}) must open container GUI!");
+            let _ = ui.trade.close(&mut ui.world);
+            step_ui(&mut ui, &mut scene, &mut play, 3);
+        }
+
+        if let (Some(kid), Some(kpos)) = (med_bin_id, med_bin_pos) {
+            place_t3_facing(&mut ui, &mut play, kid, kpos);
+            step_ui(&mut ui, &mut scene, &mut play, 3);
+            let kp = ui.nearest_interact_prompt(&play);
+            println!("001ebo locked med_bin ({kid:#x}) prompt: {kp:?}");
+            assert_eq!(
+                kp.as_ref().map(|p| p.0.as_str()),
+                Some("UNLOCK"),
+                "Locked Medical Storage Bin with T3-M4 Security skill must prompt UNLOCK when hide_vanilla_hud=true, got {kp:?}"
+            );
+            let kline = ui.use_door_ahead(&play).expect("use_door_ahead on locked med_bin");
+            println!("001ebo locked med_bin use_door_ahead -> {kline}");
+            let mut unlocked_and_opened = false;
+            for _ in 0..180 {
+                step_ui(&mut ui, &mut scene, &mut play, 1);
+                if ui.trade.is_open() {
+                    unlocked_and_opened = true;
+                    break;
+                }
+            }
+            assert!(
+                unlocked_and_opened,
+                "use_door_ahead on locked 001ebo med_bin ({kid:#x}) MUST Security-unlock AND open container GUI!"
+            );
+            let _ = ui.trade.close(&mut ui.world);
+            step_ui(&mut ui, &mut scene, &mut play, 3);
+        }
+
+        if let (Some(did), Some(dpos)) = (sec_door_id, sec_door_pos) {
+            place_t3_facing(&mut ui, &mut play, did, dpos);
+            step_ui(&mut ui, &mut scene, &mut play, 3);
+            let dp = ui.nearest_interact_prompt(&play);
+            println!("001ebo locked security door ({did:#x}) prompt: {dp:?}");
+            assert_eq!(
+                dp.as_ref().map(|p| p.0.as_str()),
+                Some("UNLOCK"),
+                "Locked 001ebodrsec with T3-M4 Security skill must prompt UNLOCK when hide_vanilla_hud=true, got {dp:?}"
+            );
+            let dline = ui.use_door_ahead(&play).expect("use_door_ahead on locked security door");
+            println!("001ebo locked security door use_door_ahead -> {dline}");
+            let mut door_opened = false;
+            for _ in 0..180 {
+                step_ui(&mut ui, &mut scene, &mut play, 1);
+                if let Some(tsl_sim::Thing::Door(d)) = ui.sim.runner.thing(did)
+                    && d.locked == 0
+                    && d.current_open_state != tsl_sim::door::CLOSED
+                {
+                    door_opened = true;
+                    break;
+                }
+            }
+            assert!(
+                door_opened,
+                "use_door_ahead on locked 001ebo security door ({did:#x}) MUST Security-unlock AND open the door!"
+            );
+        }
+    }
+
+    /// Verifies vanilla RPG exploration mode (`hide_vanilla_hud == false`) + CharGen `.bic` feats/powers
+    /// parity + vanilla target-reticle attack -> `pc_in_sim_combat == true` handoff on real `101per` / `102per`:
+    /// 1. Real CharGen Quick Guardian `.bic` loads into `101per` with 100% identical feats (`snap.feats == ch.stats.feats`),
+    ///    empty Level-1 Force powers (`known_powers.is_empty()`), and `pc_in_sim_combat == false`.
+    /// 2. With `hide_vanilla_hud == false`, full vanilla HUD renders, `Q`/`E`/`R`/`F` and ALL 8 vanilla RPG hotkeys
+    ///    (`U` Equip, `I` Inventory, `P` Character, `K` Abilities, `L` Messages, `J` Journal, `M` Map, `O` Options)
+    ///    plus `Space` Pause work 100% natively like original KOTOR II.
+    /// 3. In `102per`, clicking/acting Attack on a live Peragus Mining Droid via `PlayInput::act` flips
+    ///    `SimPartySnapshot::pc_in_sim_combat` from `false` to `true` immediately!
+    #[test]
+    fn vanilla_exploration_hotkeys_chargen_feats_powers_and_sim_combat_handoff() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res 101per");
+        let tables = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("chargen tables");
+        let mut ch = tsl_world::chargen::Character::class_selection(&tables, &mut tsl_world::chargen::Rand(11)).remove(2);
+        ch.quick(&tables);
+        let _ = ch.set_name(b"Meetra Surik");
+        let expected_feats = ch.stats.feats.clone();
+        let bic = ch.bic(&tables);
+
+        let mut area = Area::load(&mut res, "101per", true).expect("101per area");
+        let spot = area.entry.expect("101per entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn.clone(), crate::ini_camera(&game)).expect("play 101per");
+        play.driving = true;
+        let sim = crate::playsim::PlaySim::new_game(&game, "101per", &bic, &scene, play.instance).expect("PlaySim 101per");
+        let mut ui = PlayUi::with_sim(&game, sim, "101per", &play, None, (1280, 720), 55.0).expect("PlayUi 101per");
+        ui.load_fades = false;
+        ui.set_hide_vanilla_hud(false);
+
+        // Advance past the 101per Kolto-tank `k_awaken` cutscene & any opening tutorial box so
+        // live peaceful exploration is active without a script-triggered dialogue interrupting midway.
+        for _ in 0..30 {
+            ui.headless_movies();
+            let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+            if ui.shown.captures() {
+                ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+            }
+            if ui.talk.is_some() {
+                let _ = ui.end_talk(&mut scene);
+                ui.sim.runner.server.dialogue.dialogs.clear();
+                ui.sim.runner.server.dialogue.gui_state = 0;
+                ui.sim.runner.server.cutscene.input_active = true;
+            }
+        }
+        let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        if ui.talk.is_some() {
+            let _ = ui.end_talk(&mut scene);
+            ui.sim.runner.server.dialogue.dialogs.clear();
+            ui.sim.runner.server.dialogue.gui_state = 0;
+            ui.sim.runner.server.cutscene.input_active = true;
+            let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        }
+
+        // 1. CharGen `.bic` -> SimPartySnapshot feats & powers match 1:1, peaceful exploration out of combat!
+        let snap = ui.redeemed_sim_snapshot(&scene).expect("101per snapshot");
+        assert_eq!(snap.level, 1);
+        assert_eq!(snap.feats, expected_feats, "SimPartySnapshot::feats must match CharGen feats 1:1");
+        assert!(snap.known_powers.is_empty(), "Level 1 CharGen Exile has 0 known Force powers");
+        assert!(!snap.pc_in_sim_combat, "Peaceful 101per exploration must report pc_in_sim_combat=false");
+
+        // 2. Full vanilla HUD renders when hide_vanilla_hud == false, and ALL vanilla exploration & RPG hotkeys work!
+        let draws = ui.draws().expect("vanilla HUD draws");
+        assert!(draws.len() > 20, "Vanilla HUD + target reticle chrome must draw when hide_vanilla_hud=false (got {})", draws.len());
+        assert!(ui.key(KeyCode::KeyQ, true, &scene, Some(&mut play)), "Q keeps vanilla SelectPrev");
+        assert!(ui.key(KeyCode::KeyE, true, &scene, Some(&mut play)), "E keeps vanilla SelectNext");
+        assert!(ui.key(KeyCode::KeyR, true, &scene, Some(&mut play)), "R keeps vanilla DefaultAction");
+        assert!(ui.key(KeyCode::KeyF, true, &scene, Some(&mut play)), "F keeps vanilla CancelCombat");
+        assert!(ui.key(KeyCode::Space, true, &scene, Some(&mut play)), "Space keeps vanilla Pause");
+        let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        assert!(ui.shown.game_paused, "Space toggles vanilla tactical pause on");
+        assert!(ui.key(KeyCode::Space, true, &scene, Some(&mut play)), "Space unpauses");
+        let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        assert!(!ui.shown.game_paused, "Space toggles vanilla tactical pause off");
+        // Pressing R on the selected Peragus Kolto Tank authentically opened its conversation!
+        // Close it so we can test all 8 vanilla RPG menu hotkeys in free exploration.
+        assert!(ui.talk.is_some(), "Vanilla Q/E + R on koltank must open its real interaction dialog");
+        let _ = ui.end_talk(&mut scene);
+        ui.sim.runner.server.dialogue.dialogs.clear();
+        ui.sim.runner.server.dialogue.gui_state = 0;
+        ui.sim.runner.server.cutscene.input_active = true;
+        let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+
+        for (key, label) in [
+            (KeyCode::KeyU, "Equip"),
+            (KeyCode::KeyI, "Inventory"),
+            (KeyCode::KeyP, "Character"),
+            (KeyCode::KeyK, "Abilities"),
+            (KeyCode::KeyL, "Messages"),
+            (KeyCode::KeyJ, "Journal"),
+            (KeyCode::KeyM, "Map"),
+            (KeyCode::KeyO, "Options"),
+        ] {
+            assert!(ui.key(key, true, &scene, Some(&mut play)), "{label} hotkey ({key:?}) consumed by PlayUi");
+            assert!(ui.menu.is_open(), "{label} hotkey ({key:?}) must open vanilla RPG menu");
+            ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+            assert!(!ui.menu.is_open(), "Escape must close {label} menu cleanly");
+        }
+
+        // 3. Load 102per (Peragus Mining Tunnels): peaceful before attack, then vanilla Attack on a Mining Droid
+        //    flips `pc_in_sim_combat` to `true` immediately!
+        let dest = tsl_sim::transition::Destination { module: "102per".into(), tag: Vec::new() };
+        let arrival = crate::travel_to_with_redeemed(
+            &game,
+            tsl_render::resources::DEFAULT_TEXTURE_PACK,
+            &dest,
+            &play,
+            &spawn,
+            None,
+        )
+        .expect("travel to 102per");
+        scene = arrival.scene;
+        play = arrival.play;
+        ui.travelled_at(&dest.module, &dest.tag, &scene, &play);
+        let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+
+        let snap_102 = ui.redeemed_sim_snapshot(&scene).expect("102per snap");
+        let droid_id = snap_102
+            .hostiles
+            .iter()
+            .find(|h| h.is_droid)
+            .expect("102per has live Peragus Mining Droid")
+            .sim_id;
+        // Disable tutorial gate so vanilla `PlayInput::act` queues the attack directly (as after first tutorial).
+        ui.input.tutorial_gate = crate::tutorial_window::Gate::default();
+        let _ = ui.input.act(&mut ui.sim, droid_id);
+        let snap_combat = ui.redeemed_sim_snapshot(&scene).expect("102per combat snap");
+        assert!(
+            snap_combat.pc_in_sim_combat,
+            "Attacking a live Peragus Mining Droid ({droid_id:#x}) via vanilla target reticle must flip pc_in_sim_combat=true!"
+        );
+    }
+
+    /// End-to-end live `106per` Peragus Hangar Superboss #1 ("Disturbance in the Force I") integration test:
+    /// 1. Loading `106per` with Redeemed active spawns `Prototype Mining Droid` (`pr_106_boss`) at
+    ///    `(22.50, -12.00, ~0.857)`, appearance 581 (`C_mk2_drd`), neutral faction 5 (NOT in `snap.hostiles`,
+    ///    so vanilla reticle is blue/talkable), with a live scene mesh (`scene_inst.is_some()`), >10 m from
+    ///    all loot containers, carrying droppable upgrade loot.
+    /// 2. Dialogue DC 10 discovery awards `+250 XP` once (`PR_DISTURB_106PER = 1`), exposes all 6 Discovery
+    ///    options, and `Activate the droid.` flips `faction = 1` (`HOSTILE_1`), promoting `pr_106_boss`
+    ///    into `snap.hostiles` (`max_hp == 540`, `is_droid == true`, `scene_inst.is_some()`).
+    /// 3. Defeating `pr_106_boss` through `PlayUi::kill_sim_creature` runs `EffectDeath` +
+    ///    `on_peragus_boss_combat_killed`: awards `+1000 XP`, sets `PR_DISTURB_106PER = 2`, increments
+    ///    `PR_DISTURB_COUNT` (`0 -> 1`), and clears `pr_106_boss` from `snap.hostiles`.
+    #[test]
+    fn peragus_hangar_superboss_spawn_dialogue_hostile_flip_and_combat_kill() {
+        use tsl_sim::disturbances as d;
+
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let Some(pack_path) = discover_test_pack_manifest() else {
+            return;
+        };
+        let pack = crate::redeemed_playtest::LoadedRedeemedPack::load(&pack_path).expect("load pack");
+        let mut res = Resources::new(&game, Some("106per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        pack.mount_into(&mut res);
+        let mut area = Area::load(&mut res, "106per", true).expect("106per area");
+        let spot = area.entry.expect("106per entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        let mut ui = PlayUi::new(&game, None, "106per", &scene, &play, None, (1280, 720), 55.0).expect("PlayUi 106per");
+        ui.bootstrap_campaign_exile(&mut scene, &mut play);
+
+        // Tick frames so PlaySim::mirror spawns the dynamic C_mk2_drd scene mesh and marks client_known_below.
+        for _ in 0..4 {
+            let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        }
+
+        let boss_id = d::find_peragus_boss(&ui.sim.runner).expect("106per must auto-spawn pr_106_boss");
+        assert_eq!(d::ensure_peragus_hangar_superboss(&mut ui.sim.runner), Some(boss_id), "idempotent re-check");
+        assert!(ui.sim.instance_of(boss_id).is_some(), "pr_106_boss must build a live C_mk2_drd scene instance");
+
+        // Verify neutral faction 5 => NOT hostile before provocation (blue vanilla target reticle).
+        let snap_neutral = ui.redeemed_sim_snapshot(&scene).expect("106per neutral snapshot");
+        assert!(
+            !snap_neutral.hostiles.iter().any(|h| h.sim_id == boss_id),
+            "pr_106_boss must start neutral (faction 5), not in snap.hostiles"
+        );
+
+        // Give Exile 10 Computer Use so DC 10 discovery passes, then Activate the droid!
+        let exile_id = ui.sim.pc;
+        if let Some(tsl_sim::Thing::Creature(c)) = ui
+            .sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(exile_id)))
+        {
+            if c.data.stats.rules.skill_ranks.len() < 8 {
+                c.data.stats.rules.skill_ranks.resize(8, 0);
+            }
+            c.data.stats.rules.skill_ranks[d::SKILL_COMPUTER as usize] = 10;
+        }
+        let xp_before = ui.sim.runner.creature_of(exile_id).unwrap().data.stats.experience;
+
+        assert!(
+            dialogue::start(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, boss_id, exile_id, d::PERAGUS_BOSS_RESREF, 0),
+            "pr_106_boss dialogue starts via custom_dlgs"
+        );
+        dialogue::advance(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, true, 2000);
+        let view0 = dialogue::view(&mut ui.sim.runner).expect("root view");
+        let comp_link = view0.replies.iter().find(|r| r.2.contains("[Computer] Review")).expect("comp reply").0;
+        dialogue::reply(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, boss_id, dialogue::PLAYER, comp_link);
+        dialogue::advance(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, true, 2000);
+        assert_eq!(d::get_global(&ui.sim.runner, d::GLOBAL_DISTURB_106PER), d::STATE_INSPECTED);
+        assert_eq!(
+            ui.sim.runner.creature_of(exile_id).unwrap().data.stats.experience,
+            xp_before + d::XP_DISCOVER as u32
+        );
+
+        let view_disc = dialogue::view(&mut ui.sim.runner).expect("discovery view");
+        assert_eq!(view_disc.replies.len(), 6, "discovery exposes all 6 options");
+        let act_link = view_disc.replies.iter().find(|r| r.2.contains("Activate the droid.")).expect("activate reply").0;
+        dialogue::reply(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, boss_id, dialogue::PLAYER, act_link);
+        dialogue::advance(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, true, 2000);
+        let cur_entry = ui
+            .sim
+            .runner
+            .server
+            .dialogue
+            .owned(boss_id)
+            .map_or(0, |dlg| dlg.get(tsl_dialogue::flow::Field::CurrentEntry));
+        dialogue::reply_dialog(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, boss_id, dialogue::PLAYER, -1, 0, cur_entry, 0);
+        dialogue::update(&mut ui.sim.runner, &mut tsl_sim::script::Quiet);
+        assert!(dialogue::running(&ui.sim.runner).is_none());
+
+        // Provoked boss MUST now appear in snap.hostiles with 540 HP, is_droid=true, and live scene_inst!
+        let snap_hostile = ui.redeemed_sim_snapshot(&scene).expect("106per hostile snapshot");
+        let boss_ref = snap_hostile
+            .hostiles
+            .iter()
+            .find(|h| h.sim_id == boss_id)
+            .expect("activated pr_106_boss must appear in snap.hostiles");
+        assert_eq!(boss_ref.max_hp, 540);
+        assert!(boss_ref.is_droid);
+        assert!(boss_ref.scene_inst.is_some());
+
+        // Defeat pr_106_boss in combat via PlayUi::kill_sim_creature -> +1000 XP, state = 2, count = 1!
+        ui.kill_sim_creature(boss_id, &mut scene);
+        for _ in 0..8 {
+            let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        }
+        assert_eq!(d::get_global(&ui.sim.runner, d::GLOBAL_DISTURB_106PER), d::STATE_COMBAT_DEFEATED);
+        assert_eq!(d::get_global(&ui.sim.runner, d::GLOBAL_DISTURB_COUNT), 1);
+        let xp_after = ui.sim.runner.creature_of(exile_id).unwrap().data.stats.experience;
+        assert!(
+            xp_after >= xp_before + (d::XP_DISCOVER + d::XP_RESOLVE) as u32,
+            "Exile receives 250 discovery XP + full 1000 combat resolution XP (+ vanilla kill XP), got {} -> {}",
+            xp_before,
+            xp_after
+        );
+        let snap_after = ui.redeemed_sim_snapshot(&scene).expect("106per post-kill snapshot");
+        assert!(
+            !snap_after.hostiles.iter().any(|h| h.sim_id == boss_id),
+            "slain pr_106_boss must be cleared from snap.hostiles"
+        );
     }
 }
 

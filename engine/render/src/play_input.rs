@@ -126,6 +126,10 @@ pub struct PlayInput {
     /// Action-bar notice queued by `Effect::Notice` (AI combat style descriptions, lightsaber form
     /// descriptions, etc.) to display in `LBL_ACTIONDESC` for `seconds`.
     pub pending_notice: Option<(u32, f32)>,
+    /// When `true` (Redeemed HUD hides vanilla target brackets/reticle), hovering a non-hostile
+    /// interactable immediately displays its direct action cursor (`Use`/`Open`/`Talk`) for
+    /// single-click interaction.
+    pub single_click_interact: bool,
 }
 
 /// What a frame's DoPassiveSelection and UpdateCombatMode did, for the caller.
@@ -181,6 +185,7 @@ impl PlayInput {
             seen: HashMap::new(),
             route_held: false,
             pending_notice: None,
+            single_click_interact: false,
         }
     }
 
@@ -437,6 +442,59 @@ impl PlayInput {
         Context { restrict_mode: sim.runner.server.area_header.restrict_mode != 0, demolitions, player_down_aside: false }
     }
 
+    /// Whether `id` is a non-hostile world interactable (usable placeable/computer/workbench/
+    /// container, non-static closed door, non-hostile talkable creature, or disarmable mine) whose
+    /// first default action is non-combat (`Use` / `OpenDoor` / `Talk` / `DisableMine`).
+    pub fn is_non_hostile_interactable(sim: &PlaySim, id: u32) -> bool {
+        let leader = active_leader(sim);
+        if id == INVALID || id == leader {
+            return false;
+        }
+        let Some(o) = PlayInput::object(sim, id) else { return false };
+        if pick::is_hostile(&o.kind) {
+            return false;
+        }
+        let actions = input::default_actions(&o, &PlayInput::context(sim));
+        matches!(
+            actions.first().map(|a| a.run),
+            Some(Run::Use | Run::OpenDoor | Run::Talk | Run::DisableMine)
+        )
+    }
+
+    /// Whether `target` is a lockpickable closed door or usable inventory placeable that the
+    /// actively controlled PC can unlock via the Security skill (`skills[6] > 0`, `key_required == 0`).
+    /// Used in Redeemed HUD mode (`hide_vanilla_hud`) where the vanilla `[Open | Security | Bash]`
+    /// target action bar is hidden, so pressing `E`/`F`/`A` or single-clicking LMB smoothly unlocks
+    /// and opens locked footlockers and security doors (e.g. T3-M4 in `001ebo`!).
+    pub fn can_security_unlock(sim: &PlaySim, target: u32) -> bool {
+        let pc = active_leader(sim);
+        if target == INVALID || pc == INVALID {
+            return false;
+        }
+        let has_security = sim
+            .runner
+            .creature_of(pc)
+            .is_some_and(|c| c.data.stats.rules.skill_ranks.get(6).copied().unwrap_or(0) > 0);
+        if !has_security {
+            return false;
+        }
+        match sim.runner.server.area.as_ref().and_then(|a| a.get(ObjectId(target))) {
+            Some(Thing::Door(d)) => {
+                d.current_open_state == tsl_sim::door::CLOSED
+                    && d.is_static == 0
+                    && d.locked != 0
+                    && d.key_required == 0
+            }
+            Some(Thing::Placeable(p)) => {
+                p.useable != 0
+                    && p.has_inventory != 0
+                    && p.locked != 0
+                    && p.key_required == 0
+            }
+            _ => false,
+        }
+    }
+
     /// The target's default actions as GetDefaultActions lists them.
     pub fn actions(sim: &PlaySim, target: u32) -> Vec<input::DefaultAction> {
         PlayInput::object(sim, target).map(|o| input::default_actions(&o, &PlayInput::context(sim))).unwrap_or_default()
@@ -486,11 +544,13 @@ impl PlayInput {
         }
         self.clicks.hovered = hovered;
         self.point = point;
-        let first = PlayInput::actions(sim, self.clicks.target).first().copied();
+        let single_hover = self.single_click_interact && !gui && !busy && PlayInput::is_non_hostile_interactable(sim, hovered);
+        let cursor_target = if single_hover { hovered } else { self.clicks.target };
+        let first = PlayInput::actions(sim, cursor_target).first().copied();
         self.cursor = if busy {
             input::cursor::DEFAULT
         } else {
-            input::hover_cursor(hovered, self.clicks.target, leader, gui, self.list.contains(&hovered), first.as_ref(), self.pressed)
+            input::hover_cursor(hovered, cursor_target, leader, gui, self.list.contains(&hovered), first.as_ref(), self.pressed)
         };
         self.reticle = self.reticle_of(sim, scene, play, camera, size, hovered);
         if (hovered, self.cursor) != self.said {
@@ -602,6 +662,64 @@ impl PlayInput {
             Released::Ignored => {}
         }
         released
+    }
+
+    /// Sends the Security unlock message (`6/0xc`, `AIActionUnlockObject`) for a locked door or
+    /// container. On `tsl-sim`, `AIActionUnlockObject` walks into range, tries any matching key
+    /// first, then rolls Security and automatically opens the door or container on success.
+    /// If the lock's DC exceeds plain Security (`20 + rank`) and the party carries a Security
+    /// Tunneler (`itemtype == 0x1b`, property `0x25`), applies it automatically so high-security
+    /// locks (e.g. `001ebo` `cont_tunnel`) remain unlockable when the vanilla target bar is hidden.
+    pub fn unlock_message(&mut self, sim: &mut PlaySim, target: u32, door: bool) -> String {
+        let pc = active_leader(sim);
+        let rank = sim
+            .runner
+            .creature_of(pc)
+            .and_then(|c| c.data.stats.rules.skill_ranks.get(6).copied())
+            .unwrap_or(0) as i32;
+        let dc = match sim.runner.server.area.as_ref().and_then(|a| a.get(ObjectId(target))) {
+            Some(Thing::Door(d)) => d.open_lock_dc as i32,
+            Some(Thing::Placeable(p)) => p.open_lock_dc as i32,
+            _ => 0,
+        };
+        let tunneler = if dc > 20 + rank {
+            sim.runner
+                .server
+                .party
+                .items
+                .iter()
+                .find(|it| {
+                    crate::menu_data::base_int(&sim.runner, it.base_item, "itemtype") == 0x1b
+                        && it.properties.iter().flatten().any(|p| p.kind == 0x25)
+                })
+                .map(|it| it.object.id.0)
+        } else {
+            None
+        };
+        let call = match tunneler {
+            Some(item_id) => input::SecurityCall::item(target, item_id),
+            None if door => input::SecurityCall::door(target),
+            None => input::SecurityCall::placeable(target),
+        };
+        if call.clears {
+            sim.runner.app_clear_all_actions(pc);
+        }
+        let hex: String = call.frame.iter().map(|b| format!("{b:02x}")).collect();
+        let out = sim.runner.handle_client_frame(PLAYER, pc, &call.frame);
+        forward_sent_feedback(&mut sim.runner, &out.sent);
+        let queued = sim.runner.server.state(pc).map_or(0, |s| s.actions.nodes.len());
+        if call.holds {
+            let _ = self.arm_door_hold("the door's Security");
+        }
+        let name = describe(sim, target);
+        format!(
+            "ui: security unlock on {name}: sent {hex} (6/{:#x}), the server's handler {}; {queued} actions queued on the player",
+            call.frame[2],
+            match &out.handled {
+                Ok(h) => format!("returned {:?}", h.ret),
+                Err(e) => format!("declined: {e:?}"),
+            },
+        )
     }
 
     /// The client's door message for `door` (tsl-net's `open_door`: 6/x with DOOR_OPEN, or DOOR_CLOSE for a door that is

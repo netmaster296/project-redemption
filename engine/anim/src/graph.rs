@@ -4,17 +4,17 @@
 //!
 //! Fixes three structural limitations of vanilla `Scene::update`:
 //! 1. **Rest-pose initialization (fixes B11)**: every clip evaluates cleanly on top of `rest`
-//! and crossfades via dual-clip evaluation (`outgoing -> incoming`), so unkeyed bones never
-//! freeze permanently in an earlier clip's pose.
+//!    and crossfades via dual-clip evaluation (`outgoing -> incoming`), so unkeyed bones never
+//!    freeze permanently in an earlier clip's pose.
 //! 2. **5 explicit layers (fixes B10)**:
-//! - `0` [`LayerSlot::BaseLocomotion`]: idle, form stances (`g2r2..g2r7`), walk/run/strafe
-//! - `1` [`LayerSlot::FullAction`]: combo swings, dodges, flips, knockdowns, counters
-//! - `2` [`LayerSlot::UpperBody`]: moving guard, Force cast, quick-draw (`torso_g` mask)
-//! - `3` [`LayerSlot::AdditiveReact`]: non-interrupting flinch / blade recoil (additive delta)
-//! - `4` [`LayerSlot::Procedural`]: `hturn_g` look-at + `"talk"` lip-sync viseme + overrides
+//!    - `0` [`LayerSlot::BaseLocomotion`]: idle, form stances (`g2r2..g2r7`), walk/run/strafe
+//!    - `1` [`LayerSlot::FullAction`]: combo swings, dodges, flips, knockdowns, counters
+//!    - `2` [`LayerSlot::UpperBody`]: moving guard, Force cast, quick-draw (`torso_g` mask)
+//!    - `3` [`LayerSlot::AdditiveReact`]: non-interrupting flinch / blade recoil (additive delta)
+//!    - `4` [`LayerSlot::Procedural`]: `hturn_g` look-at + `"talk"` lip-sync viseme + overrides
 //! 3. **Compiled [`ClipBinding`] cache (fixes B12 & B13)**: bone indices and cumulative
-//! supermodel `animation_scale` are compiled once per clip instead of scanning node names
-//! linearly every frame.
+//!    supermodel `animation_scale` are compiled once per clip instead of scanning node names
+//!    linearly every frame.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -51,6 +51,416 @@ pub enum BlendMode {
     Additive,
 }
 
+/// Maximum clamped per-bone angular velocity (rad/s) accepted by quintic inertialization.
+/// Prevents teleport/wrap spikes from exploding rotation offsets.
+pub const MAX_INERTIAL_ANGULAR_VEL_RAD_S: f32 = 22.0;
+
+/// Maximum clamped per-bone local linear velocity (m/s) accepted by quintic inertialization.
+pub const MAX_INERTIAL_LINEAR_VEL_M_S: f32 = 12.0;
+
+/// Minimum frame delta (s) used for finite-difference velocity capture.
+const MIN_VEL_DT_S: f32 = 1.0 / 240.0;
+
+/// Maximum frame delta (s) before outgoing velocity is considered stale and zeroed.
+const MAX_VEL_DT_S: f32 = 0.10;
+
+/// Maximum non-root translation offset (m) allowed into inertialization (guards teleports).
+const MAX_POS_OFFSET_M: f32 = 0.45;
+
+/// Maximum vertical `rootdummy` Z offset (m) allowed into inertialization (guards floor resets).
+const MAX_ROOT_Z_OFFSET_M: f32 = 0.35;
+
+/// Returns true for robe/sleeve/cloth bones simulated directly by [`RobeClothSim`](crate::RobeClothSim)
+/// so inertialization never double-lags or pops simulated cloth chains.
+#[inline]
+pub fn is_cloth_bone_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("frobe")
+        || lower.starts_with("lrobe")
+        || lower.starts_with("rrobe")
+        || lower.starts_with("mrobe")
+        || lower.starts_with("lsleeve")
+        || lower.starts_with("rsleeve")
+        || lower.starts_with("cape")
+        || lower.starts_with("cloak")
+        || lower.starts_with("lekkul")
+        || lower.starts_with("lekkur")
+        || lower.starts_with("tentacle")
+}
+
+/// Converts a unit quaternion (shortest-arc hemisphere checked) to its SO(3) rotation vector `axis * angle`.
+#[inline]
+fn quat_to_rotvec(mut q: Quat) -> Vec3 {
+    let len_sq = q.length_squared();
+    if !len_sq.is_finite() || len_sq <= 1e-12 {
+        return Vec3::ZERO;
+    }
+    q = q.normalize();
+    if q.w < 0.0 {
+        q = -q;
+    }
+    let v = Vec3::new(q.x, q.y, q.z);
+    let sin_half = v.length();
+    if sin_half < 1e-6 {
+        // Small-angle exact limit: 2 * xyz / w.
+        return v * (2.0 / q.w.max(1e-6));
+    }
+    let angle = 2.0 * sin_half.atan2(q.w);
+    v * (angle / sin_half)
+}
+
+/// Converts an SO(3) rotation vector `axis * angle` back into a unit quaternion.
+#[inline]
+fn rotvec_to_quat(r: Vec3) -> Quat {
+    if !r.is_finite() {
+        return Quat::IDENTITY;
+    }
+    let theta_sq = r.length_squared();
+    if theta_sq < 1e-10 {
+        let h = r * 0.5;
+        let q = Quat::from_xyzw(h.x, h.y, h.z, 1.0);
+        return q.normalize();
+    }
+    let theta = theta_sq.sqrt();
+    let half = 0.5 * theta;
+    let s = half.sin() / theta;
+    Quat::from_xyzw(r.x * s, r.y * s, r.z * s, half.cos()).normalize()
+}
+
+/// Singularity-free inverse left Jacobian `J_l^{-1}(r) * omega` on SO(3).
+///
+/// Maps spatial angular velocity `omega` of `dq(t) = exp(omega * t) * exp(r0)` exactly into
+/// the tangent-space derivative `dr/dt` of `exp(r(t))` even at large rotation offsets up to `pi`.
+#[inline]
+fn left_jacobian_inv(r: Vec3, omega: Vec3) -> Vec3 {
+    let theta_sq = r.length_squared();
+    let rxw = r.cross(omega);
+    let rxrxw = r.cross(rxw);
+    if theta_sq < 1e-6 {
+        return omega - 0.5 * rxw + (1.0 / 12.0) * rxrxw;
+    }
+    let theta = theta_sq.sqrt();
+    let half = 0.5 * theta;
+    let sin_h = half.sin();
+    let cos_h = half.cos();
+    let c = if sin_h.abs() < 1e-6 {
+        1.0 / 12.0
+    } else {
+        1.0 / theta_sq - cos_h / (2.0 * theta * sin_h)
+    };
+    omega - 0.5 * rxw + c * rxrxw
+}
+
+/// Normalized-time C² Quintic Inertialization coefficients (Bolsover / Gears 5 / UE5).
+///
+/// Evaluates `s * (A*u^5 + B*u^4 + C*u^3 + (a0/2)*u^2 + v0*u + x0)` where `u = t / t1 in [0, 1]`,
+/// guaranteeing:
+/// - `x(0) = x0`, `x'(0) = v0` (exact C¹ velocity preservation!)
+/// - `x(t1) = 0`, `x'(t1) = 0`, `x''(t1) = 0` (exact C² smooth arrival!)
+/// - Zero overshoot past `0.0` via Bolsover's `t1 = min(duration, -5*x0/v0)` and acceleration clamp
+/// - Exact reduction to Perlin's C² smootherstep `(1 - smootherstep(u)) * x0` when `v0 == 0`!
+#[derive(Clone, Copy, Debug, Default)]
+struct QuinticChannel {
+    t1: f32,
+    sign: f32,
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    e: f32,
+    f: f32,
+}
+
+impl QuinticChannel {
+    const ZERO: Self = Self { t1: 0.0, sign: 1.0, a: 0.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0 };
+
+    #[inline]
+    fn from_initial(x0: f32, v0: f32, duration: f32) -> Self {
+        if !x0.is_finite() || !v0.is_finite() || !duration.is_finite() || duration <= 1e-5 {
+            return Self::ZERO;
+        }
+        if x0.abs() < 1e-6 && v0.abs() < 1e-4 {
+            return Self::ZERO;
+        }
+        let sign = if x0 != 0.0 { x0.signum() } else { v0.signum() };
+        let x = (x0 * sign).max(0.0);
+        let v = v0 * sign;
+
+        let (t1, a_norm) = if x > 0.0 && v < 0.0 {
+            // Exact Bolsover zero-overshoot clamp when outgoing velocity moves toward zero.
+            let t1_eff = duration.min(-5.0 * x / v);
+            if t1_eff <= 1e-5 {
+                return Self::ZERO;
+            }
+            let v_norm = v * t1_eff;
+            let a_n = (-8.0 * v_norm - 20.0 * x).max(0.0);
+            (t1_eff, a_n)
+        } else {
+            (duration, 0.0)
+        };
+
+        let v_norm = v * t1;
+        Self {
+            t1,
+            sign,
+            a: -(a_norm + 6.0 * v_norm + 12.0 * x) * 0.5,
+            b: (3.0 * a_norm + 16.0 * v_norm + 30.0 * x) * 0.5,
+            c: -(3.0 * a_norm + 12.0 * v_norm + 20.0 * x) * 0.5,
+            d: 0.5 * a_norm,
+            e: v_norm,
+            f: x,
+        }
+    }
+
+    #[inline]
+    fn is_active(&self, elapsed: f32) -> bool {
+        self.t1 > 0.0 && elapsed < self.t1
+    }
+
+    #[inline]
+    fn eval(&self, elapsed: f32) -> f32 {
+        if self.t1 <= 0.0 || elapsed >= self.t1 {
+            return 0.0;
+        }
+        let u = (elapsed / self.t1).clamp(0.0, 1.0);
+        let val = (((((self.a * u + self.b) * u + self.c) * u + self.d) * u + self.e) * u + self.f)
+            .max(0.0);
+        self.sign * val
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct BoneInertialOffset {
+    pos: [QuinticChannel; 3],
+    rot: [QuinticChannel; 3],
+    scale: QuinticChannel,
+    active: bool,
+}
+
+impl BoneInertialOffset {
+    const ZERO: Self = Self {
+        pos: [QuinticChannel::ZERO; 3],
+        rot: [QuinticChannel::ZERO; 3],
+        scale: QuinticChannel::ZERO,
+        active: false,
+    };
+
+    #[inline]
+    fn is_active(&self, elapsed: f32) -> bool {
+        self.active
+            && (self.pos[0].is_active(elapsed)
+                || self.pos[1].is_active(elapsed)
+                || self.pos[2].is_active(elapsed)
+                || self.rot[0].is_active(elapsed)
+                || self.rot[1].is_active(elapsed)
+                || self.rot[2].is_active(elapsed)
+                || self.scale.is_active(elapsed))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingInertial {
+    duration: f32,
+    elapsed: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct InertialState {
+    offsets: Vec<BoneInertialOffset>,
+    elapsed: f32,
+    max_duration: f32,
+    active: bool,
+    active_bone_count: usize,
+}
+
+impl InertialState {
+    fn resize(&mut self, node_count: usize) {
+        self.offsets.clear();
+        self.offsets.resize(node_count, BoneInertialOffset::ZERO);
+        self.clear();
+    }
+
+    fn clear(&mut self) {
+        self.elapsed = 0.0;
+        self.max_duration = 0.0;
+        self.active = false;
+        self.active_bone_count = 0;
+    }
+
+    fn step(&mut self, dt: f32) {
+        if !self.active || dt <= 0.0 {
+            return;
+        }
+        self.elapsed += dt;
+        if self.elapsed >= self.max_duration {
+            self.clear();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trigger(
+        &mut self,
+        out_pose: &AnimPose,
+        out_pos_vel: &[Vec3],
+        out_ang_vel: &[Vec3],
+        in_pose_0: &AnimPose,
+        in_pos_vel: &[Vec3],
+        in_ang_vel: &[Vec3],
+        duration: f32,
+        initial_elapsed: f32,
+        cloth_flags: &[bool],
+        rootdummy_node: Option<usize>,
+    ) {
+        let n = out_pose.local.len().min(in_pose_0.local.len());
+        if self.offsets.len() != n {
+            self.offsets.resize(n, BoneInertialOffset::ZERO);
+        }
+        if !duration.is_finite() || duration <= 1e-5 || initial_elapsed >= duration {
+            self.clear();
+            return;
+        }
+        self.elapsed = initial_elapsed.max(0.0);
+        self.max_duration = duration;
+        let mut active_bones = 0usize;
+
+        for i in 0..n {
+            if cloth_flags.get(i).copied().unwrap_or(false) {
+                self.offsets[i] = BoneInertialOffset::ZERO;
+                continue;
+            }
+            let is_root = rootdummy_node == Some(i);
+
+            // Translation offset & relative velocity (skip rootdummy XY and guard teleports).
+            let mut dx0 = out_pose.local[i].0 - in_pose_0.local[i].0;
+            let mut dv0 = out_pos_vel.get(i).copied().unwrap_or(Vec3::ZERO)
+                - in_pos_vel.get(i).copied().unwrap_or(Vec3::ZERO);
+            if !dx0.is_finite() || !dv0.is_finite() {
+                dx0 = Vec3::ZERO;
+                dv0 = Vec3::ZERO;
+            }
+            if is_root {
+                dx0.x = 0.0;
+                dx0.y = 0.0;
+                dv0.x = 0.0;
+                dv0.y = 0.0;
+                if dx0.z.abs() > MAX_ROOT_Z_OFFSET_M {
+                    dx0.z = 0.0;
+                    dv0.z = 0.0;
+                }
+            } else if dx0.length() > MAX_POS_OFFSET_M {
+                dx0 = Vec3::ZERO;
+                dv0 = Vec3::ZERO;
+            }
+            dv0 = dv0.clamp_length_max(MAX_INERTIAL_LINEAR_VEL_M_S * 2.0);
+
+            let pos = [
+                QuinticChannel::from_initial(dx0.x, dv0.x, duration),
+                QuinticChannel::from_initial(dx0.y, dv0.y, duration),
+                QuinticChannel::from_initial(dx0.z, dv0.z, duration),
+            ];
+
+            // Orientation offset (shortest-arc hemisphere checked) & exact SO(3) tangent velocity.
+            let q_out = if out_pose.local[i].1.length_squared() > 1e-12 {
+                out_pose.local[i].1.normalize()
+            } else {
+                Quat::IDENTITY
+            };
+            let mut q_in = if in_pose_0.local[i].1.length_squared() > 1e-12 {
+                in_pose_0.local[i].1.normalize()
+            } else {
+                Quat::IDENTITY
+            };
+            if q_out.dot(q_in) < 0.0 {
+                q_in = -q_in;
+            }
+            let mut dq0 = q_out * q_in.conjugate();
+            if dq0.w < 0.0 {
+                dq0 = -dq0;
+            }
+            let r0 = quat_to_rotvec(dq0);
+            let w_out = out_ang_vel.get(i).copied().unwrap_or(Vec3::ZERO);
+            let w_in = in_ang_vel.get(i).copied().unwrap_or(Vec3::ZERO);
+            let dw_spatial = w_out - dq0 * w_in;
+            let mut dr0 = left_jacobian_inv(r0, dw_spatial);
+            if !dr0.is_finite() {
+                dr0 = Vec3::ZERO;
+            }
+            dr0 = dr0.clamp_length_max(MAX_INERTIAL_ANGULAR_VEL_RAD_S * 2.0);
+
+            let rot = [
+                QuinticChannel::from_initial(r0.x, dr0.x, duration),
+                QuinticChannel::from_initial(r0.y, dr0.y, duration),
+                QuinticChannel::from_initial(r0.z, dr0.z, duration),
+            ];
+
+            let ds0 = out_pose.scale.get(i).copied().unwrap_or(1.0)
+                - in_pose_0.scale.get(i).copied().unwrap_or(1.0);
+            let scale = if ds0.is_finite() && ds0.abs() > 1e-5 {
+                QuinticChannel::from_initial(ds0, 0.0, duration)
+            } else {
+                QuinticChannel::ZERO
+            };
+
+            let mut off = BoneInertialOffset { pos, rot, scale, active: true };
+            if off.is_active(self.elapsed) {
+                active_bones += 1;
+            } else {
+                off.active = false;
+            }
+            self.offsets[i] = off;
+        }
+
+        self.active_bone_count = active_bones;
+        self.active = active_bones > 0;
+    }
+
+    fn apply_into(&mut self, pose: &mut AnimPose) {
+        if !self.active {
+            return;
+        }
+        let t = self.elapsed;
+        if t >= self.max_duration {
+            self.clear();
+            return;
+        }
+        let n = pose.local.len().min(self.offsets.len());
+        let mut remaining = 0usize;
+        for i in 0..n {
+            let off = &mut self.offsets[i];
+            if !off.active {
+                continue;
+            }
+            if !off.is_active(t) {
+                off.active = false;
+                continue;
+            }
+            remaining += 1;
+            let dx = Vec3::new(off.pos[0].eval(t), off.pos[1].eval(t), off.pos[2].eval(t));
+            if dx.length_squared() > 0.0 {
+                pose.local[i].0 += dx;
+            }
+            let r = Vec3::new(off.rot[0].eval(t), off.rot[1].eval(t), off.rot[2].eval(t));
+            if r.length_squared() > 1e-12 {
+                let dq = rotvec_to_quat(r);
+                let q = dq * pose.local[i].1;
+                if q.is_finite() && q.length_squared() > 1e-12 {
+                    pose.local[i].1 = q.normalize();
+                }
+            }
+            let ds = off.scale.eval(t);
+            if ds.abs() > 1e-6
+                && let Some(s) = pose.scale.get_mut(i)
+            {
+                *s = (*s + ds).max(1e-4);
+            }
+        }
+        self.active_bone_count = remaining;
+        if remaining == 0 {
+            self.clear();
+        }
+    }
+}
+
 /// Active playback cursor for one clip inside a layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipPlayback {
@@ -83,14 +493,15 @@ impl ClipPlayback {
         self
     }
 
-    fn sample_time(&self, clip_length: f32) -> f32 {
+    fn sample_time_offset(&self, clip_length: f32, time_offset_s: f32) -> f32 {
         if clip_length <= 0.0 {
             return 0.0;
         }
+        let t = self.time + time_offset_s * self.rate;
         if self.looping {
-            self.time.rem_euclid(clip_length)
+            t.rem_euclid(clip_length)
         } else {
-            self.time.clamp(0.0, clip_length)
+            t.clamp(0.0, clip_length)
         }
     }
 }
@@ -252,17 +663,32 @@ pub struct ProceduralOverlay {
     pub bone_overrides: Vec<(usize, Option<Vec3>, Option<Quat>)>,
 }
 
-/// 5-layer skeleton pose evaluator with cached [`ClipBinding`]s and scratch pose buffers.
+/// 5-layer skeleton pose evaluator with cached [`ClipBinding`]s, velocity-preserving
+/// C² Quintic Inertialization, and scratch pose buffers.
 #[derive(Clone, Debug)]
 pub struct PoseGraph {
+    skeleton_name: String,
     rest: AnimPose,
     layers: [LayerState; 4],
     pub procedural: ProceduralOverlay,
     bindings: HashMap<String, ClipBinding>,
     hturn_node: Option<usize>,
+    rootdummy_node: Option<usize>,
+    cloth_bone_flags: Vec<bool>,
+    inertialization_enabled: bool,
+    inertial_handles_layer: [bool; 4],
+    pending_inertial: Option<PendingInertial>,
+    inertial: InertialState,
+    prev_pose_valid: bool,
+    prev_pose: AnimPose,
+    prev_pos_vel: Vec<Vec3>,
+    prev_ang_vel: Vec<Vec3>,
+    dt_since_eval: f32,
     scratch_a: AnimPose,
     scratch_b: AnimPose,
     scratch_ref: AnimPose,
+    scratch_in_pos_vel: Vec<Vec3>,
+    scratch_in_ang_vel: Vec<Vec3>,
 }
 
 impl PoseGraph {
@@ -273,13 +699,20 @@ impl PoseGraph {
     /// - Slot 3 (`AdditiveReact`): `UpperBody`, `Additive`, weight `0.0`
     pub fn new(skeleton: &Model) -> Self {
         let rest = AnimPose::rest(skeleton);
+        let n = rest.local.len();
         let full = BoneMask::from_preset(skeleton, MaskPreset::FullBody);
         let upper = BoneMask::from_preset(skeleton, MaskPreset::UpperBody);
         let hturn_node = skeleton.find("hturn_g");
+        let rootdummy_node = skeleton.find("rootdummy");
+        let cloth_bone_flags = skeleton.nodes.iter().map(|nd| is_cloth_bone_name(&nd.name)).collect();
         let scratch_a = rest.clone();
         let scratch_b = rest.clone();
         let scratch_ref = rest.clone();
+        let prev_pose = rest.clone();
+        let mut inertial = InertialState::default();
+        inertial.resize(n);
         Self {
+            skeleton_name: skeleton.name.clone(),
             rest,
             layers: [
                 LayerState::new(full.clone(), BlendMode::Override, 1.0),
@@ -290,10 +723,94 @@ impl PoseGraph {
             procedural: ProceduralOverlay::default(),
             bindings: HashMap::new(),
             hturn_node,
+            rootdummy_node,
+            cloth_bone_flags,
+            inertialization_enabled: true,
+            inertial_handles_layer: [false; 4],
+            pending_inertial: None,
+            inertial,
+            prev_pose_valid: false,
+            prev_pose,
+            prev_pos_vel: vec![Vec3::ZERO; n],
+            prev_ang_vel: vec![Vec3::ZERO; n],
+            dt_since_eval: 0.0,
             scratch_a,
             scratch_b,
             scratch_ref,
+            scratch_in_pos_vel: vec![Vec3::ZERO; n],
+            scratch_in_ang_vel: vec![Vec3::ZERO; n],
         }
+    }
+
+    /// Rebinds this [`PoseGraph`] to a new `skeleton` (e.g. after equipping armor/robes in the
+    /// vanilla Equip screen or switching party leader to Atton/Handmaiden), preserving active
+    /// layer playbacks and blend weights while rebuilding rest pose, bone masks, and binding cache.
+    pub fn rebind_skeleton(&mut self, skeleton: &Model) {
+        let rest = AnimPose::rest(skeleton);
+        let n = rest.local.len();
+        let full = BoneMask::from_preset(skeleton, MaskPreset::FullBody);
+        let upper = BoneMask::from_preset(skeleton, MaskPreset::UpperBody);
+        self.skeleton_name = skeleton.name.clone();
+        self.scratch_a = rest.clone();
+        self.scratch_b = rest.clone();
+        self.scratch_ref = rest.clone();
+        self.prev_pose = rest.clone();
+        self.prev_pos_vel.clear();
+        self.prev_pos_vel.resize(n, Vec3::ZERO);
+        self.prev_ang_vel.clear();
+        self.prev_ang_vel.resize(n, Vec3::ZERO);
+        self.scratch_in_pos_vel.clear();
+        self.scratch_in_pos_vel.resize(n, Vec3::ZERO);
+        self.scratch_in_ang_vel.clear();
+        self.scratch_in_ang_vel.resize(n, Vec3::ZERO);
+        self.rest = rest;
+        self.hturn_node = skeleton.find("hturn_g");
+        self.rootdummy_node = skeleton.find("rootdummy");
+        self.cloth_bone_flags = skeleton.nodes.iter().map(|nd| is_cloth_bone_name(&nd.name)).collect();
+        self.bindings.clear();
+        self.inertial_handles_layer = [false; 4];
+        self.pending_inertial = None;
+        self.inertial.resize(n);
+        self.prev_pose_valid = false;
+        self.dt_since_eval = 0.0;
+        self.layers[0].mask = full.clone();
+        self.layers[1].mask = full;
+        self.layers[2].mask = upper.clone();
+        self.layers[3].mask = upper;
+    }
+
+    /// Enables or disables velocity-preserving C² Quintic Inertialization on clip transitions.
+    pub fn set_inertialization_enabled(&mut self, enabled: bool) {
+        self.inertialization_enabled = enabled;
+        if !enabled {
+            self.reset_inertialization();
+        }
+    }
+
+    /// True when C² Quintic Inertialization is enabled (default `true`).
+    pub fn inertialization_enabled(&self) -> bool {
+        self.inertialization_enabled
+    }
+
+    /// True while an inertialization offset is actively decaying toward zero.
+    pub fn is_inertializing(&self) -> bool {
+        self.inertial.active || self.pending_inertial.is_some()
+    }
+
+    /// Number of bones currently carrying an active inertialization offset.
+    pub fn inertial_active_bone_count(&self) -> usize {
+        self.inertial.active_bone_count
+    }
+
+    /// Clears any active or pending inertialization offsets and cached pose velocity.
+    pub fn reset_inertialization(&mut self) {
+        self.inertial_handles_layer = [false; 4];
+        self.pending_inertial = None;
+        self.inertial.clear();
+        self.prev_pose_valid = false;
+        self.dt_since_eval = 0.0;
+        self.prev_pos_vel.fill(Vec3::ZERO);
+        self.prev_ang_vel.fill(Vec3::ZERO);
     }
 
     pub fn rest_pose(&self) -> &AnimPose {
@@ -320,11 +837,9 @@ impl PoseGraph {
         self.layers.get_mut(slot as usize)
     }
 
-    /// Plays `clip_name` on `slot`, crossfading over `transition_s` seconds.
+    /// Plays `clip_name` on `slot`, crossfading / inertializing over `transition_s` seconds.
     pub fn play(&mut self, slot: LayerSlot, clip_name: impl Into<String>, transition_s: f32, looping: bool) {
-        if let Some(layer) = self.layer_mut(slot) {
-            layer.play(ClipPlayback::new(clip_name, looping), transition_s);
-        }
+        self.play_internal(slot, ClipPlayback::new(clip_name, looping), transition_s, None, None);
     }
 
     /// Plays a fully configured [`ClipPlayback`] on `slot` with optional mask / blend mode update.
@@ -336,21 +851,62 @@ impl PoseGraph {
         mask: Option<BoneMask>,
         blend_mode: Option<BlendMode>,
     ) {
-        if let Some(layer) = self.layer_mut(slot) {
-            if let Some(m) = mask {
-                layer.mask = m;
-            }
-            if let Some(mode) = blend_mode {
-                layer.blend_mode = mode;
-            }
-            layer.play(playback, transition_s);
+        self.play_internal(slot, playback, transition_s, mask, blend_mode);
+    }
+
+    fn play_internal(
+        &mut self,
+        slot: LayerSlot,
+        playback: ClipPlayback,
+        transition_s: f32,
+        mask: Option<BoneMask>,
+        blend_mode: Option<BlendMode>,
+    ) {
+        let slot_idx = slot as usize;
+        let Some(layer) = self.layers.get_mut(slot_idx) else {
+            return;
+        };
+        if let Some(m) = mask {
+            layer.mask = m;
+        }
+        if let Some(mode) = blend_mode {
+            layer.blend_mode = mode;
+        }
+        let was_active = layer.weight > 0.0 && layer.incoming.is_some();
+        let trans = transition_s.max(0.0);
+        layer.play(playback, trans);
+
+        if trans <= 0.0 {
+            // Explicit hard cut clears cached pose velocity so subsequent blends never smear across a cut.
+            self.inertial_handles_layer[slot_idx] = false;
+            self.pending_inertial = None;
+            self.inertial.clear();
+            self.prev_pose_valid = false;
+            self.dt_since_eval = 0.0;
+            self.prev_pos_vel.fill(Vec3::ZERO);
+            self.prev_ang_vel.fill(Vec3::ZERO);
+        } else if was_active && self.inertialization_enabled && self.prev_pose_valid {
+            self.inertial_handles_layer[slot_idx] = true;
+            self.pending_inertial = Some(match self.pending_inertial {
+                Some(prev) => PendingInertial {
+                    duration: prev.duration.min(trans),
+                    elapsed: prev.elapsed,
+                },
+                None => PendingInertial { duration: trans, elapsed: 0.0 },
+            });
+        } else {
+            self.inertial_handles_layer[slot_idx] = false;
         }
     }
 
     /// Stops `slot`, fading its weight smoothly to `0.0` over `fade_out_s`.
     pub fn stop(&mut self, slot: LayerSlot, fade_out_s: f32) {
-        if let Some(layer) = self.layer_mut(slot) {
+        let slot_idx = slot as usize;
+        if let Some(layer) = self.layers.get_mut(slot_idx) {
             layer.stop(fade_out_s);
+            if fade_out_s <= 0.0 {
+                self.inertial_handles_layer[slot_idx] = false;
+            }
         }
     }
 
@@ -377,10 +933,23 @@ impl PoseGraph {
         self.procedural.viseme = viseme;
     }
 
-    /// Advances all 4 clip layers by `dt` seconds.
+    /// Advances all 4 clip layers and any active/pending inertialization clock by `dt` seconds.
     pub fn step(&mut self, dt: f32) {
-        for layer in &mut self.layers {
+        if dt <= 0.0 || !dt.is_finite() {
+            return;
+        }
+        for (idx, layer) in self.layers.iter_mut().enumerate() {
             layer.step(dt);
+            if layer.outgoing.is_none() {
+                self.inertial_handles_layer[idx] = false;
+            }
+        }
+        self.dt_since_eval += dt;
+        if let Some(p) = &mut self.pending_inertial {
+            p.elapsed += dt;
+        }
+        if self.inertial.active {
+            self.inertial.step(dt);
         }
     }
 
@@ -402,55 +971,115 @@ impl PoseGraph {
 
     /// Evaluates all 5 layers with explicit per-chain-slot `animation_scale` multipliers.
     pub fn evaluate_with_scales(&mut self, skeleton: &Model, chain: &[&Model], scales: &[f32]) -> AnimPose {
-        let mut final_pose = self.rest.clone();
+        if skeleton.nodes.len() != self.rest.local.len() || !skeleton.name.eq_ignore_ascii_case(&self.skeleton_name) {
+            self.rebind_skeleton(skeleton);
+        }
+        let mut final_pose = self.evaluate_raw_layers(skeleton, chain, scales, 0.0);
 
-        for slot_idx in 0..self.layers.len() {
-            let weight = self.layers[slot_idx].effective_weight();
-            if weight <= 0.0 {
-                continue;
-            }
-            let Some(incoming) = self.layers[slot_idx].incoming.clone() else {
-                continue;
+        // Trigger pending C² Quintic Inertialization using exact outgoing & incoming velocities.
+        if let Some(pending) = self.pending_inertial.take()
+            && self.prev_pose_valid
+            && self.inertialization_enabled
+        {
+            let eps = if pending.elapsed > 0.0 {
+                pending.elapsed.min(1.0 / 60.0).max(MIN_VEL_DT_S)
+            } else {
+                1.0 / 120.0
             };
-            let outgoing = self.layers[slot_idx].outgoing.clone();
-            let alpha = self.layers[slot_idx].crossfade_alpha();
-            let blend_mode = self.layers[slot_idx].blend_mode;
-            let mask = self.layers[slot_idx].mask.clone();
+            let (in_pose_0, in_pose_1) = if pending.elapsed > 0.0 {
+                let p0 = self.evaluate_raw_layers(skeleton, chain, scales, -pending.elapsed);
+                let p1 = if (pending.elapsed - eps).abs() <= 1e-5 {
+                    final_pose.clone()
+                } else {
+                    self.evaluate_raw_layers(skeleton, chain, scales, -pending.elapsed + eps)
+                };
+                (p0, p1)
+            } else {
+                let p1 = self.evaluate_raw_layers(skeleton, chain, scales, eps);
+                (final_pose.clone(), p1)
+            };
 
-            match blend_mode {
-                BlendMode::Override => {
-                    let has_inc = self.sample_playback_into(skeleton, chain, scales, &incoming, SampleTarget::A);
-                    if !has_inc {
-                        continue;
-                    }
-                    if let Some(out_pb) = &outgoing
-                        && alpha < 1.0
-                        && self.sample_playback_into(skeleton, chain, scales, out_pb, SampleTarget::B)
-                    {
-                        // True dual-clip crossfade: outgoing (from rest) -> incoming (from rest).
-                        self.scratch_b.blend_to(&self.scratch_a, alpha);
-                        if slot_idx == 0 && weight >= 1.0 {
-                            final_pose.reset_to(&self.scratch_b);
-                        } else {
-                            final_pose.blend_masked(&self.scratch_b, &mask, weight);
-                        }
-                    } else if slot_idx == 0 && weight >= 1.0 {
-                        final_pose.reset_to(&self.scratch_a);
+            let n = in_pose_0.local.len().min(in_pose_1.local.len());
+            if self.scratch_in_pos_vel.len() != n {
+                self.scratch_in_pos_vel.resize(n, Vec3::ZERO);
+                self.scratch_in_ang_vel.resize(n, Vec3::ZERO);
+            }
+            let inv_dt = 1.0 / eps;
+            for i in 0..n {
+                let pv = (in_pose_1.local[i].0 - in_pose_0.local[i].0) * inv_dt;
+                self.scratch_in_pos_vel[i] = if pv.is_finite() {
+                    pv.clamp_length_max(MAX_INERTIAL_LINEAR_VEL_M_S)
+                } else {
+                    Vec3::ZERO
+                };
+                let q0 = in_pose_0.local[i].1;
+                let q1 = in_pose_1.local[i].1;
+                let av = if q0.length_squared() > 1e-12 && q1.length_squared() > 1e-12 {
+                    let dq = q1.normalize() * q0.normalize().conjugate();
+                    (quat_to_rotvec(dq) * inv_dt).clamp_length_max(MAX_INERTIAL_ANGULAR_VEL_RAD_S)
+                } else {
+                    Vec3::ZERO
+                };
+                self.scratch_in_ang_vel[i] = if av.is_finite() { av } else { Vec3::ZERO };
+            }
+
+            self.inertial.trigger(
+                &self.prev_pose,
+                &self.prev_pos_vel,
+                &self.prev_ang_vel,
+                &in_pose_0,
+                &self.scratch_in_pos_vel,
+                &self.scratch_in_ang_vel,
+                pending.duration,
+                pending.elapsed,
+                &self.cloth_bone_flags,
+                self.rootdummy_node,
+            );
+        }
+
+        // Apply active C² Quintic Inertialization offset BEFORE Layer 4 procedural overrides.
+        if self.inertial.active {
+            self.inertial.apply_into(&mut final_pose);
+        }
+
+        // Update cached outgoing pose & finite-difference velocity for future transitions.
+        let n = final_pose.local.len();
+        if !self.prev_pose_valid || self.prev_pose.local.len() != n {
+            self.prev_pose.reset_to(&final_pose);
+            self.prev_pos_vel.clear();
+            self.prev_pos_vel.resize(n, Vec3::ZERO);
+            self.prev_ang_vel.clear();
+            self.prev_ang_vel.resize(n, Vec3::ZERO);
+            self.prev_pose_valid = true;
+            self.dt_since_eval = 0.0;
+        } else if self.dt_since_eval >= MIN_VEL_DT_S {
+            if self.dt_since_eval > MAX_VEL_DT_S {
+                self.prev_pos_vel.fill(Vec3::ZERO);
+                self.prev_ang_vel.fill(Vec3::ZERO);
+            } else {
+                let inv_dt = 1.0 / self.dt_since_eval;
+                for i in 0..n {
+                    let pv = (final_pose.local[i].0 - self.prev_pose.local[i].0) * inv_dt;
+                    self.prev_pos_vel[i] = if pv.is_finite() {
+                        pv.clamp_length_max(MAX_INERTIAL_LINEAR_VEL_M_S)
                     } else {
-                        final_pose.blend_masked(&self.scratch_a, &mask, weight);
-                    }
-                }
-                BlendMode::Additive => {
-                    let Some((anim, scale)) = find_clip_with_scale(chain, scales, &incoming.clip_name) else {
-                        continue;
+                        Vec3::ZERO
                     };
-                    let binding = self.binding_for(skeleton, anim, scale).clone();
-                    let t = incoming.sample_time(anim.length);
-                    binding.evaluate_from_rest(&self.rest, anim, t, incoming.strip_root_xy, &mut self.scratch_a);
-                    binding.evaluate_from_rest(&self.rest, anim, 0.0, incoming.strip_root_xy, &mut self.scratch_ref);
-                    final_pose.apply_additive_masked(&self.scratch_a, &self.scratch_ref, &mask, weight);
+                    let q0 = self.prev_pose.local[i].1;
+                    let q1 = final_pose.local[i].1;
+                    let av = if q0.length_squared() > 1e-12 && q1.length_squared() > 1e-12 {
+                        let dq = q1.normalize() * q0.normalize().conjugate();
+                        (quat_to_rotvec(dq) * inv_dt).clamp_length_max(MAX_INERTIAL_ANGULAR_VEL_RAD_S)
+                    } else {
+                        Vec3::ZERO
+                    };
+                    self.prev_ang_vel[i] = if av.is_finite() { av } else { Vec3::ZERO };
                 }
             }
+            self.prev_pose.reset_to(&final_pose);
+            self.dt_since_eval = 0.0;
+        } else if self.dt_since_eval == 0.0 {
+            self.prev_pose.reset_to(&final_pose);
         }
 
         // Layer 4: Procedural post-pass (head-turn look-at, viseme clip, direct bone overrides).
@@ -481,19 +1110,100 @@ impl PoseGraph {
         final_pose
     }
 
+    fn evaluate_raw_layers(
+        &mut self,
+        skeleton: &Model,
+        chain: &[&Model],
+        scales: &[f32],
+        time_offset_s: f32,
+    ) -> AnimPose {
+        let mut final_pose = self.rest.clone();
+
+        for slot_idx in 0..self.layers.len() {
+            let weight = self.layers[slot_idx].effective_weight();
+            if weight <= 0.0 {
+                continue;
+            }
+            let Some(incoming) = self.layers[slot_idx].incoming.clone() else {
+                continue;
+            };
+            let use_inertial = self.inertial_handles_layer[slot_idx] && self.inertialization_enabled;
+            let outgoing = if use_inertial {
+                None
+            } else {
+                self.layers[slot_idx].outgoing.clone()
+            };
+            let alpha = self.layers[slot_idx].crossfade_alpha();
+            let blend_mode = self.layers[slot_idx].blend_mode;
+            let mask = self.layers[slot_idx].mask.clone();
+
+            match blend_mode {
+                BlendMode::Override => {
+                    let has_inc = self.sample_playback_into(
+                        skeleton,
+                        chain,
+                        scales,
+                        &incoming,
+                        time_offset_s,
+                        SampleTarget::A,
+                    );
+                    if !has_inc {
+                        continue;
+                    }
+                    if let Some(out_pb) = &outgoing
+                        && alpha < 1.0
+                        && self.sample_playback_into(
+                            skeleton,
+                            chain,
+                            scales,
+                            out_pb,
+                            time_offset_s,
+                            SampleTarget::B,
+                        )
+                    {
+                        // Dual-clip smootherstep fallback (used when no prior frame pose exists yet).
+                        self.scratch_b.blend_to(&self.scratch_a, alpha);
+                        if slot_idx == 0 && weight >= 1.0 {
+                            final_pose.reset_to(&self.scratch_b);
+                        } else {
+                            final_pose.blend_masked(&self.scratch_b, &mask, weight);
+                        }
+                    } else if slot_idx == 0 && weight >= 1.0 {
+                        final_pose.reset_to(&self.scratch_a);
+                    } else {
+                        final_pose.blend_masked(&self.scratch_a, &mask, weight);
+                    }
+                }
+                BlendMode::Additive => {
+                    let Some((anim, scale)) = find_clip_with_scale(chain, scales, &incoming.clip_name) else {
+                        continue;
+                    };
+                    let binding = self.binding_for(skeleton, anim, scale).clone();
+                    let t = incoming.sample_time_offset(anim.length, time_offset_s);
+                    binding.evaluate_from_rest(&self.rest, anim, t, incoming.strip_root_xy, &mut self.scratch_a);
+                    binding.evaluate_from_rest(&self.rest, anim, 0.0, incoming.strip_root_xy, &mut self.scratch_ref);
+                    final_pose.apply_additive_masked(&self.scratch_a, &self.scratch_ref, &mask, weight);
+                }
+            }
+        }
+
+        final_pose
+    }
+
     fn sample_playback_into(
         &mut self,
         skeleton: &Model,
         chain: &[&Model],
         scales: &[f32],
         pb: &ClipPlayback,
+        time_offset_s: f32,
         target: SampleTarget,
     ) -> bool {
         let Some((anim, scale)) = find_clip_with_scale(chain, scales, &pb.clip_name) else {
             return false;
         };
         let binding = self.binding_for(skeleton, anim, scale).clone();
-        let t = pb.sample_time(anim.length);
+        let t = pb.sample_time_offset(anim.length, time_offset_s);
         let out = match target {
             SampleTarget::A => &mut self.scratch_a,
             SampleTarget::B => &mut self.scratch_b,
@@ -717,5 +1427,262 @@ mod tests {
         // Verify C² curvature is dramatically flatter near endpoints than cubic smoothstep!
         assert!(smootherstep(0.05) < smoothstep(0.05) * 0.25);
         assert!((1.0 - smootherstep(0.95)) < (1.0 - smoothstep(0.95)) * 0.25);
+    }
+
+    fn pos_node(name: &str, p0: Vec3, p1: Vec3, len: f32) -> Node {
+        Node {
+            flags: NODE_HEADER,
+            supernode: 0,
+            name_index: 0,
+            name: name.into(),
+            parent: None,
+            children: Vec::new(),
+            position: [0.0; 3],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            controllers: vec![Controller {
+                kind: Controller::POSITION,
+                target: 0x10,
+                columns: 3,
+                times: vec![0.0, len],
+                values: vec![p0.x, p0.y, p0.z, p1.x, p1.y, p1.z],
+                packed_words: Vec::new(),
+            }],
+            part: Part::None,
+        }
+    }
+
+    fn sampled_rot_node(name: &str, samples: &[(f32, Quat)]) -> Node {
+        let mut times = Vec::with_capacity(samples.len());
+        let mut values = Vec::with_capacity(samples.len() * 4);
+        for &(t, q) in samples {
+            times.push(t);
+            values.extend_from_slice(&[q.x, q.y, q.z, q.w]);
+        }
+        Node {
+            flags: NODE_HEADER,
+            supernode: 0,
+            name_index: 0,
+            name: name.into(),
+            parent: None,
+            children: Vec::new(),
+            position: [0.0; 3],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            controllers: vec![Controller {
+                kind: Controller::ORIENTATION,
+                target: 0x1c,
+                columns: 4,
+                times,
+                values,
+                packed_words: Vec::new(),
+            }],
+            part: Part::None,
+        }
+    }
+
+    #[test]
+    fn quintic_channel_reduces_to_smootherstep_and_prevents_overshoot() {
+        // When v0 = 0, exact match to x0 * (1 - smootherstep(u)).
+        let ch = QuinticChannel::from_initial(1.75, 0.0, 0.4);
+        for i in 0..=20 {
+            let u = i as f32 / 20.0;
+            let got = ch.eval(u * 0.4);
+            let expected = 1.75 * (1.0 - smootherstep(u));
+            assert!((got - expected).abs() < 1e-5, "u={u}: got {got}, expected {expected}");
+        }
+
+        // Fast velocity pushing hard toward zero MUST never overshoot below zero!
+        let fast = QuinticChannel::from_initial(1.0, -25.0, 0.3);
+        assert!(fast.t1 <= 0.3);
+        for i in 0..=100 {
+            let t = fast.t1 * (i as f32 / 100.0);
+            let v = fast.eval(t);
+            assert!(v >= 0.0 && v.is_finite(), "overshoot at t={t}: v={v}");
+        }
+        assert_eq!(fast.eval(fast.t1), 0.0);
+
+        // Velocity pushing away (same sign) smoothly coasts and arrives at exact 0.0 with no negative dip.
+        let away = QuinticChannel::from_initial(0.5, 10.0, 0.2);
+        for i in 0..=100 {
+            let t = 0.2 * (i as f32 / 100.0);
+            let v = away.eval(t);
+            assert!(v >= 0.0 && v.is_finite(), "away overshoot at t={t}: v={v}");
+        }
+        assert_eq!(away.eval(0.2), 0.0);
+    }
+
+    #[test]
+    fn inertialization_preserves_c1_velocity_and_converges_cleanly() {
+        let mut model = test_humanoid_model();
+        let dt = 1.0 / 60.0;
+        let samples_a: Vec<(f32, Quat)> = (0..=60)
+            .map(|i| {
+                let t = i as f32 * dt;
+                (t, Quat::from_rotation_z(6.0 * t))
+            })
+            .collect();
+        let samples_b: Vec<(f32, Quat)> = (0..=60)
+            .map(|i| {
+                let t = i as f32 * dt;
+                (t, Quat::from_rotation_z(1.0 - 4.0 * t))
+            })
+            .collect();
+        model.animations.push(clip("spin_up", 1.0, vec![sampled_rot_node("rhand", &samples_a)]));
+        model.animations.push(clip("spin_down", 1.0, vec![sampled_rot_node("rhand", &samples_b)]));
+
+        let mut graph = PoseGraph::new(&model);
+        let rhand = model.find("rhand").unwrap();
+        graph.play(LayerSlot::BaseLocomotion, "spin_up", 0.0, false);
+
+        // Warm up 5 frames so outgoing velocity (+6 rad/s around +Z) is captured accurately.
+        let mut prev_q = graph.evaluate(&model, &[&model]).local[rhand].1;
+        let mut prev_vel_z = 0.0f32;
+        for _ in 0..5 {
+            graph.step(dt);
+            let q = graph.evaluate(&model, &[&model]).local[rhand].1;
+            prev_vel_z = quat_to_rotvec(q * prev_q.conjugate()).z / dt;
+            prev_q = q;
+        }
+        assert!((prev_vel_z - 6.0).abs() < 0.15, "expected outgoing vel ~6.0, got {prev_vel_z}");
+
+        // Trigger transition onto clip moving at -4 rad/s from a 1.0 rad jump.
+        let transition_s = 0.18;
+        graph.play(LayerSlot::BaseLocomotion, "spin_down", transition_s, false);
+        graph.step(dt);
+        let q_after = graph.evaluate(&model, &[&model]).local[rhand].1;
+        assert!(graph.is_inertializing());
+        assert!(q_after.is_normalized());
+
+        let seam_vel_z = quat_to_rotvec(q_after * prev_q.conjugate()).z / dt;
+        assert!(
+            (seam_vel_z - prev_vel_z).abs() < 1.25,
+            "C1 velocity hitch across seam! before={prev_vel_z:.3}, after={seam_vel_z:.3}"
+        );
+
+        // Step through the remainder of the transition to confirm smooth convergence & unit quats.
+        let mut elapsed = dt;
+        while elapsed < transition_s + 0.05 {
+            graph.step(dt);
+            let pose = graph.evaluate(&model, &[&model]);
+            assert!(pose.local.iter().all(|(p, q)| p.is_finite() && q.is_finite() && q.is_normalized()));
+            elapsed += dt;
+        }
+        assert!(!graph.is_inertializing(), "inertialization must clear cleanly at completion");
+        let final_q = graph.evaluate(&model, &[&model]).local[rhand].1;
+        let target_t = graph.layer(LayerSlot::BaseLocomotion).unwrap().incoming.as_ref().unwrap().time;
+        let expected_q = Quat::from_rotation_z(1.0 - 4.0 * target_t);
+        assert!(final_q.angle_between(expected_q) < 1e-3, "expected exact convergence to incoming clip");
+    }
+
+    #[test]
+    fn inertialization_takes_shortest_arc_across_180_deg_spin_transitions() {
+        let mut model = test_humanoid_model();
+        // +170 deg -> -170 deg (shortest arc is only 20 deg, NEVER 340 deg!).
+        let q_pos_170 = Quat::from_rotation_z(170.0_f32.to_radians());
+        let q_neg_170 = Quat::from_rotation_z((-170.0_f32).to_radians());
+        model.animations.push(clip("spin_a", 1.0, vec![rot_node("rootdummy", q_pos_170, q_pos_170, 1.0)]));
+        model.animations.push(clip("spin_b", 1.0, vec![rot_node("rootdummy", q_neg_170, q_neg_170, 1.0)]));
+
+        let mut graph = PoseGraph::new(&model);
+        let rd = model.find("rootdummy").unwrap();
+        graph.play(LayerSlot::BaseLocomotion, "spin_a", 0.0, true);
+        let _ = graph.evaluate(&model, &[&model]);
+
+        graph.play(LayerSlot::BaseLocomotion, "spin_b", 0.2, true);
+        for _ in 0..15 {
+            graph.step(1.0 / 60.0);
+            let q = graph.evaluate(&model, &[&model]).local[rd].1;
+            assert!(q.is_finite() && q.is_normalized());
+            let dist_to_a = q.angle_between(q_pos_170);
+            assert!(
+                dist_to_a <= 20.5_f32.to_radians(),
+                "long-arc spin flip detected! angle from +170 deg was {} deg",
+                dist_to_a.to_degrees()
+            );
+        }
+    }
+
+    #[test]
+    fn inertialization_excludes_cloth_bones_and_rootdummy_xy() {
+        let mut model = test_humanoid_model();
+        let q90 = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        // rrobe1_g is a cloth bone; rootdummy XY jumps 5.0 m!
+        model.animations.push(clip(
+            "a",
+            1.0,
+            vec![
+                rot_node("rrobe1_g", Quat::IDENTITY, Quat::IDENTITY, 1.0),
+                pos_node("rootdummy", Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0), 1.0),
+                rot_node("rhand", Quat::IDENTITY, Quat::IDENTITY, 1.0),
+            ],
+        ));
+        model.animations.push(clip(
+            "b",
+            1.0,
+            vec![
+                rot_node("rrobe1_g", q90, q90, 1.0),
+                pos_node("rootdummy", Vec3::new(5.0, -3.0, 0.0), Vec3::new(5.0, -3.0, 0.0), 1.0),
+                rot_node("rhand", q90, q90, 1.0),
+            ],
+        ));
+
+        let mut graph = PoseGraph::new(&model);
+        let rrobe = model.find("rrobe1_g").unwrap();
+        let rd = model.find("rootdummy").unwrap();
+        let rhand = model.find("rhand").unwrap();
+
+        graph.play(LayerSlot::BaseLocomotion, "a", 0.0, true);
+        let _ = graph.evaluate(&model, &[&model]);
+
+        graph.play(LayerSlot::BaseLocomotion, "b", 0.2, true);
+        graph.step(1.0 / 60.0);
+        let mid = graph.evaluate(&model, &[&model]);
+
+        // Cloth bone MUST snap immediately to target (zero double-lag on top of RobeClothSim).
+        assert!(mid.local[rrobe].1.angle_between(q90) < 1e-4, "cloth bone must be excluded from inertial lag");
+        // rootdummy XY MUST snap immediately (never detach visual mesh across walkmesh!).
+        assert!((mid.local[rd].0.x - 5.0).abs() < 1e-4, "rootdummy X must not inertialize");
+        assert!((mid.local[rd].0.y + 3.0).abs() < 1e-4, "rootdummy Y must not inertialize");
+        // Non-cloth bone rhand MUST inertialize smoothly.
+        assert!(mid.local[rhand].1.angle_between(Quat::IDENTITY) < 0.15, "rhand should smoothly lag near clip a");
+
+        // Verify all 15 vanilla cloth bone prefixes match.
+        for name in [
+            "fRobe1_g", "fRobe2_g", "mRobe1_g", "mRobe2_g", "mRobe3_g",
+            "lRobe1_g", "lRobe2_g", "lRobe3_g", "rRobe1_g", "rRobe2_g", "rRobe3_g",
+            "lSleeve1_g", "lSleeve2_g", "rSleeve1_g", "rSleeve2_g",
+        ] {
+            assert!(is_cloth_bone_name(name), "expected cloth bone exclusion for {name}");
+        }
+        assert!(!is_cloth_bone_name("rhand"));
+        assert!(!is_cloth_bone_name("torso_g"));
+    }
+
+    #[test]
+    fn angular_velocity_clamps_safely_on_teleport_frames() {
+        let mut model = test_humanoid_model();
+        // Extreme jump from 0 -> 179 deg in one 1/60s frame (~187 rad/s raw!).
+        let q0 = Quat::IDENTITY;
+        let q1 = Quat::from_rotation_z(179.0_f32.to_radians());
+        model.animations.push(clip("snap", 0.1, vec![sampled_rot_node("rhand", &[(0.0, q0), (1.0 / 60.0, q1), (0.1, q1)])]));
+        model.animations.push(clip("idle", 1.0, vec![rot_node("rhand", q1, q1, 1.0)]));
+
+        let mut graph = PoseGraph::new(&model);
+        graph.play(LayerSlot::BaseLocomotion, "snap", 0.0, false);
+        let _ = graph.evaluate(&model, &[&model]);
+        graph.step(1.0 / 60.0);
+        let _ = graph.evaluate(&model, &[&model]);
+
+        let rhand = model.find("rhand").unwrap();
+        assert!(
+            graph.prev_ang_vel[rhand].length() <= MAX_INERTIAL_ANGULAR_VEL_RAD_S + 1e-3,
+            "angular velocity must clamp to 22 rad/s, got {}",
+            graph.prev_ang_vel[rhand].length()
+        );
+        graph.play(LayerSlot::BaseLocomotion, "idle", 0.15, true);
+        for _ in 0..12 {
+            graph.step(1.0 / 60.0);
+            let p = graph.evaluate(&model, &[&model]);
+            assert!(p.local[rhand].1.is_finite() && p.local[rhand].1.is_normalized());
+        }
     }
 }

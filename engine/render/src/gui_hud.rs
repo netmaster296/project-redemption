@@ -479,6 +479,13 @@ pub struct State {
     pad_focus: Option<usize>,
     /// Last controller slot whose `control::ACTIVE` highlight was applied to the GUI controls.
     pad_focus_drawn: Option<usize>,
+    /// Hides ONLY the vanilla bottom-left 6-slot action bar (`LBL_MOULDING3`, `BTN_ACTION0..5`,
+    /// `LBL_ACTION0..5`, `BTN_ACTIONUP0..5`, `BTN_ACTIONDOWN0..5`, `LBL_ACTIONDESC`,
+    /// `LBL_ACTIONDESCBG`) while keeping all other vanilla KOTOR II HUD widgets visible.
+    hide_action_bar: bool,
+    /// Tracks whether action-bar widgets are currently cleared in `MemWorld` so toggling
+    /// `hide_action_bar` back to `false` restores visibility cleanly without mutating vanilla mode.
+    action_bar_applied_hidden: std::cell::Cell<bool>,
 }
 
 /// What last gave the name label and the bar: the text and (maximum, current).
@@ -700,6 +707,8 @@ impl State {
             tip: build_tooltip(w).ok(),
             pad_focus: None,
             pad_focus_drawn: None,
+            hide_action_bar: false,
+            action_bar_applied_hidden: std::cell::Cell::new(false),
         };
         s.enter_area(w, controls, area, are, saved)?;
         Ok(s)
@@ -749,6 +758,61 @@ impl State {
                 );
             }
             false => println!("ui: minimap: none ({texture} or the .are's Map struct missing)"),
+        }
+        Ok(())
+    }
+
+    /// Hides ONLY the vanilla bottom-left 6-slot action bar (`LBL_MOULDING3`, `BTN_ACTION0..5`,
+    /// `LBL_ACTION0..5`, `BTN_ACTIONUP0..5`, `BTN_ACTIONDOWN0..5`, `LBL_ACTIONDESC`,
+    /// `LBL_ACTIONDESCBG`) while keeping the entire rest of the vanilla KOTOR II HUD visible.
+    pub fn set_hide_action_bar(&mut self, hide: bool) {
+        if self.hide_action_bar != hide {
+            self.hide_action_bar = hide;
+            self.shown_actions = None;
+        }
+    }
+
+    /// Whether the vanilla bottom-left 6-slot action bar is currently hidden.
+    #[allow(dead_code)]
+    pub fn hide_action_bar(&self) -> bool {
+        self.hide_action_bar
+    }
+
+    /// Applies or cleanly restores `control::VISIBLE` on ONLY the bottom-left 6-slot action bar
+    /// widgets (`LBL_MOULDING3`, `BTN_ACTION0..5`, `LBL_ACTION0..5`, `BTN_ACTIONUP0..5`,
+    /// `BTN_ACTIONDOWN0..5`, `LBL_ACTIONDESC`, `LBL_ACTIONDESCBG`).
+    pub fn sync_action_bar_visibility(&self, w: &mut MemWorld<ResHost>, controls: &Controls) -> Res<()> {
+        if self.hide_action_bar {
+            for tag in ["LBL_MOULDING3", "LBL_ACTIONDESC", "LBL_ACTIONDESCBG"] {
+                if let Some(c) = find(controls, tag) {
+                    w.wbits(c + control::FLAGS, control::VISIBLE | control::ACTIVE, 0)?;
+                }
+            }
+            for i in 0..6 {
+                for prefix in ["BTN_ACTION", "LBL_ACTION", "BTN_ACTIONUP", "BTN_ACTIONDOWN"] {
+                    if let Some(c) = find(controls, &format!("{prefix}{i}")) {
+                        w.wbits(c + control::FLAGS, control::VISIBLE | control::ACTIVE, 0)?;
+                    }
+                }
+            }
+            self.action_bar_applied_hidden.set(true);
+        } else if self.action_bar_applied_hidden.get() {
+            set_visible(w, controls, "LBL_MOULDING3", true)?;
+            for i in 0..6 {
+                set_visible(w, controls, &format!("BTN_ACTION{i}"), true)?;
+                set_visible(w, controls, &format!("LBL_ACTION{i}"), true)?;
+                let several = self
+                    .shown_actions
+                    .as_ref()
+                    .and_then(|s| s[i].as_ref())
+                    .map_or(self.lists[i].len() > 1, |s| s.several);
+                set_visible(w, controls, &format!("BTN_ACTIONUP{i}"), several)?;
+                set_visible(w, controls, &format!("BTN_ACTIONDOWN{i}"), several)?;
+            }
+            let desc_on = !self.name_label.text.is_empty();
+            set_visible(w, controls, "LBL_ACTIONDESC", desc_on)?;
+            set_visible(w, controls, "LBL_ACTIONDESCBG", desc_on)?;
+            self.action_bar_applied_hidden.set(false);
         }
         Ok(())
     }
@@ -816,6 +880,7 @@ impl State {
                 }
             }
         }
+        self.sync_action_bar_visibility(w, controls)?;
         Ok(())
     }
 
@@ -839,6 +904,10 @@ impl State {
     /// its controls is lit, or the bar's message while it runs. `hover` is the control under the
     /// mouse (0 none); `resolve` gives an entry's text (its Name made into text).
     pub fn update_name(&mut self, w: &mut MemWorld<ResHost>, controls: &Controls, hover: u32, resolve: &mut dyn FnMut(&mut MemWorld<ResHost>, &Entry) -> String) -> Res<()> {
+        if self.hide_action_bar {
+            self.sync_action_bar_visibility(w, controls)?;
+            return Ok(());
+        }
         if hover != 0
             && let Some((tag, _, _)) = controls.iter().find(|c| c.2 == hover)
         {
@@ -1012,7 +1081,9 @@ impl State {
     /// entries; each slot shows its list's remembered entry, else the first (
     /// ), drawn unusable while the leader can't act.
     fn update_actions(&mut self, w: &mut MemWorld<ResHost>, controls: &Controls, f: &FrameIn) -> Res<()> {
-        let Some(l) = &f.leader_actions else { return Ok(()) };
+        let Some(l) = &f.leader_actions else {
+            return self.sync_action_bar_visibility(w, controls);
+        };
         if self.action_leader != Some(l.id) {
             self.action_leader = Some(l.id);
             for (i, d) in l.defaults.iter().enumerate() {
@@ -1035,6 +1106,7 @@ impl State {
             println!("ui: action slots: {}", shown.join(", "));
             self.shown_actions = Some(slots);
         }
+        self.sync_action_bar_visibility(w, controls)?;
         Ok(())
     }
 
@@ -1528,7 +1600,7 @@ impl State {
     }
 
     fn pad_visible_slots(&self) -> [bool; 9] {
-        std::array::from_fn(|i| if i < 6 { !self.lists[i].is_empty() } else { self.menu_on && !self.target_lists[i - 6].is_empty() })
+        std::array::from_fn(|i| if i < 6 { !self.hide_action_bar && !self.lists[i].is_empty() } else { self.menu_on && !self.target_lists[i - 6].is_empty() })
     }
 
     /// Moves controller HUD slot focus left or right across visible target/personal slots.
@@ -1733,6 +1805,7 @@ impl State {
             }
             w.reset_scratch();
         }
+        self.sync_action_bar_visibility(w, controls)?;
         w.tcall(F_PANEL_DRAW, self.panel, &[dt])?;
         w.reset_scratch();
         self.draw_target_menu(w, controls, dt_seconds)?;
@@ -2664,6 +2737,76 @@ XP Needed to Level: 1250");
             Some(MenuPart::Slot(1)),
             "clicking Security slot must still hit Slot(1) after refresh_projections"
         );
+    }
+
+    #[test]
+    fn hide_action_bar_hides_only_bottom_left_bar_and_restores_cleanly() {
+        let Some((mut w, controls, mut state)) = hud() else { return };
+        let mut leader = crate::hud_actions::Leader { id: 1, ..Default::default() };
+        leader.lists[0] = vec![
+            Entry::new(7 | action_lists::ITEM_ENTRY, "i_medpac"),
+            Entry::new(8 | action_lists::ITEM_ENTRY, "i_adrenl_001"),
+        ];
+        let f = FrameIn {
+            members: [Some(member("po_pfhc06", (60, 60))), None, None],
+            party_count: 1,
+            leader_actions: Some(leader),
+            ..Default::default()
+        };
+        state.update(&mut w, &controls, &f, 0.1).unwrap();
+        assert!(shown(&mut w, &controls, "LBL_MOULDING3"));
+        assert!(shown(&mut w, &controls, "BTN_ACTION0"));
+        assert!(shown(&mut w, &controls, "LBL_ACTION0"));
+        assert!(shown(&mut w, &controls, "BTN_ACTIONUP0"));
+        assert!(shown(&mut w, &controls, "BTN_ACTIONDOWN0"));
+
+        state.set_hide_action_bar(true);
+        state.update(&mut w, &controls, &f, 0.1).unwrap();
+        state.update_name(&mut w, &controls, find(&controls, "LBL_ACTION0").unwrap(), &mut |_, _| "Medpac".into()).unwrap();
+        state.draw(&mut w, &controls, 0.0).unwrap();
+
+        // Bottom-left action bar widgets must ALL be hidden.
+        for tag in ["LBL_MOULDING3", "LBL_ACTIONDESC", "LBL_ACTIONDESCBG"] {
+            assert!(!shown(&mut w, &controls, tag), "{tag} must be hidden when hide_action_bar=true");
+        }
+        for i in 0..6 {
+            for prefix in ["BTN_ACTION", "LBL_ACTION", "BTN_ACTIONUP", "BTN_ACTIONDOWN"] {
+                let tag = format!("{prefix}{i}");
+                assert!(!shown(&mut w, &controls, &tag), "{tag} must be hidden when hide_action_bar=true");
+            }
+        }
+        // Rest of vanilla KOTOR II HUD stays 100% visible!
+        for keep in [
+            "LBL_MAPBORDER",
+            "BTN_MINIMAP",
+            "BTN_EQU",
+            "BTN_INV",
+            "BTN_CHAR",
+            "BTN_ABI",
+            "BTN_JOU",
+            "BTN_MAP",
+            "BTN_OPT",
+            "LBL_CHAR1",
+            "PB_VIT1",
+            "PB_FORCE1",
+            "TB_PAUSE",
+            "TB_STEALTH",
+            "BTN_SWAPWEAPONS",
+        ] {
+            assert!(shown(&mut w, &controls, keep), "{keep} must remain visible when hide_action_bar=true");
+        }
+
+        // Toggling back to false cleanly restores the bottom-left action bar!
+        state.set_hide_action_bar(false);
+        state.draw(&mut w, &controls, 0.0).unwrap();
+        assert!(shown(&mut w, &controls, "LBL_MOULDING3"));
+        for i in 0..6 {
+            assert!(shown(&mut w, &controls, &format!("BTN_ACTION{i}")));
+            assert!(shown(&mut w, &controls, &format!("LBL_ACTION{i}")));
+        }
+        assert!(shown(&mut w, &controls, "BTN_ACTIONUP0"));
+        assert!(shown(&mut w, &controls, "BTN_ACTIONDOWN0"));
+        assert!(!shown(&mut w, &controls, "BTN_ACTIONUP1"));
     }
 }
 

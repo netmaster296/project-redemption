@@ -100,9 +100,998 @@ pub struct Play {
     pub view_override: Option<Camera>,
 }
 
+/// Snapshot of an equipped weapon in `tsl-sim` for Redeemed real-time combat sync.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SimWeaponInfo {
+    /// `baseitems.2da` row (`u32::MAX` when unarmed / no weapon equipped).
+    pub base_item: u32,
+    pub tag: String,
+    /// Authentic lightsaber base item (`8..=10`: single, double-bladed, short).
+    pub is_lightsaber: bool,
+    /// Double-bladed lightsaber (`9`) or double-bladed melee weapon (`WeaponWield == 3`).
+    pub is_double_bladed: bool,
+    /// Ranged blaster / disruptor / sonic / ion pistol, carbine, rifle, or heavy blaster.
+    pub is_blaster: bool,
+    /// Melee weapon (lightsaber or non-ranged melee weapon).
+    pub is_melee: bool,
+    /// Item carries a live Keen property (`PROPERTY_KEEN = 0x1c`).
+    pub keen: bool,
+    /// Net weapon attack modifier from live item properties (Enhancement + AttackBonus - penalties).
+    pub atk_bonus: i32,
+    /// Net weapon damage modifier from live item properties (Enhancement + DamageBonus - penalties).
+    pub dmg_bonus: i32,
+}
+
+impl SimWeaponInfo {
+    /// Empty-hand / unarmed weapon descriptor.
+    pub fn unarmed() -> Self {
+        Self { base_item: u32::MAX, ..Self::default() }
+    }
+
+    /// Extracts weapon classification and live property bonuses from a `tsl-world` item.
+    pub fn from_item(item: &tsl_world::Item, rules: Option<&tsl_world::tables::RuleTables>) -> Self {
+        let base_def = rules.and_then(|rt| rt.base_items.get(item.base_item as usize));
+        let is_lightsaber = matches!(item.base_item, 8..=10);
+        let is_double_bladed = item.base_item == 9
+            || base_def.is_some_and(|b| b.wield == tsl_rules::combat::WIELD_DOUBLE);
+        let is_blaster = if let Some(b) = base_def {
+            b.ranged > 0 && matches!(b.wield, 4..=6)
+        } else {
+            matches!(item.base_item, 12..=26 | 77 | 78 | 85 | 90)
+        };
+        let is_melee = !is_blaster
+            && (is_lightsaber
+                || base_def.is_some_and(|b| b.ranged == 0 && matches!(b.wield, 1..=3))
+                || (base_def.is_none() && matches!(item.base_item, 0..=11 | 79..=84)));
+
+        let melee_cost = |cost_value: u16| -> i32 {
+            rules
+                .and_then(|rt| rt.combat.melee_cost.as_ref())
+                .and_then(|t| t.int_entry(cost_value as i32, b"Value").0)
+                .unwrap_or(cost_value as i32)
+        };
+        let damage_cost = |cost_value: u16| -> i32 {
+            let Some(t) = rules.and_then(|rt| rt.combat.damage_cost.as_ref()) else {
+                return cost_value as i32;
+            };
+            let (dice_opt, found) = t.int_entry(cost_value as i32, b"NumDice");
+            if !found {
+                return cost_value as i32;
+            }
+            let dice = dice_opt.unwrap_or(0);
+            if dice <= 0 {
+                return cost_value as i32;
+            }
+            let die = t.int_entry(cost_value as i32, b"Die").0.unwrap_or(0);
+            if die > 0 {
+                (dice * (die + 1)) / 2
+            } else {
+                dice
+            }
+        };
+
+        let mut keen = false;
+        let mut atk_bonus = 0i32;
+        let mut dmg_bonus = 0i32;
+        let has_parsed_props = !item.properties[0].is_empty() || !item.properties[1].is_empty();
+        if has_parsed_props {
+            for p in item.properties[0].iter().chain(item.properties[1].iter()) {
+                let live = p.upgrade_type == 0xff
+                    || ((1u32 << (p.upgrade_type & 31)) & item.upgrades) != 0;
+                if !live {
+                    continue;
+                }
+                if p.kind == tsl_rules::combat::PROPERTY_KEEN {
+                    keen = true;
+                }
+                match p.kind {
+                    5 => {
+                        let v = melee_cost(p.cost_value);
+                        atk_bonus += v;
+                        dmg_bonus += v;
+                    }
+                    38 => atk_bonus += melee_cost(p.cost_value),
+                    8 | 41 => atk_bonus -= melee_cost(p.cost_value),
+                    11 => dmg_bonus += damage_cost(p.cost_value),
+                    15 => dmg_bonus -= p.cost_value as i32,
+                    _ => {}
+                }
+            }
+        } else {
+            for entry in &item.property_entries {
+                let kind = entry[0] as u16;
+                let cost_value = entry[3] as u16;
+                let upgrade_type = entry[8] as u8;
+                let live = upgrade_type == 0xff
+                    || ((1u32 << (upgrade_type & 31)) & item.upgrades) != 0;
+                if !live {
+                    continue;
+                }
+                if kind == tsl_rules::combat::PROPERTY_KEEN {
+                    keen = true;
+                }
+                match kind {
+                    5 => {
+                        let v = melee_cost(cost_value);
+                        atk_bonus += v;
+                        dmg_bonus += v;
+                    }
+                    38 => atk_bonus += melee_cost(cost_value),
+                    8 | 41 => atk_bonus -= melee_cost(cost_value),
+                    11 => dmg_bonus += damage_cost(cost_value),
+                    15 => dmg_bonus -= cost_value as i32,
+                    _ => {}
+                }
+            }
+        }
+
+        Self {
+            base_item: item.base_item,
+            tag: String::from_utf8_lossy(&item.object.tag).into_owned(),
+            is_lightsaber,
+            is_double_bladed,
+            is_blaster,
+            is_melee,
+            keen,
+            atk_bonus,
+            dmg_bonus,
+        }
+    }
+}
+
+/// Reference to a live party companion in the simulation and scene.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SimCompanionRef {
+    pub sim_id: u32,
+    pub scene_inst: Option<usize>,
+    pub tag: String,
+    pub name: String,
+    pub is_ranged: bool,
+}
+
+/// Reference to a live hostile creature in the simulation and scene (beasts, droids, humanoids, Sith).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SimHostileRef {
+    pub sim_id: u32,
+    pub scene_inst: Option<usize>,
+    pub tag: String,
+    pub name: String,
+    pub max_hp: i32,
+    pub is_humanoid: bool,
+    pub is_droid: bool,
+    pub is_beast: bool,
+    pub wields_saber: bool,
+    pub wields_blaster: bool,
+}
+
+/// Authoritative snapshot of the controlled PC, active companions, and live area hostiles from `tsl-sim`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimPartySnapshot {
+    pub pc_id: u32,
+    /// Display name of the currently controlled party member (e.g. "T3-M4", "HK-47", "Exile").
+    pub pc_name: String,
+    /// True when the currently controlled party member is a droid (`race == 5`, e.g. T3-M4, HK-47, G0-T0, Remote).
+    pub pc_is_droid: bool,
+    /// True when `tsl-sim` reports active combat (controlled PC executing a hostile attack/combat round
+    /// or a live area hostile actively engaged in combat against the party).
+    pub pc_in_sim_combat: bool,
+    /// Live movement rate multiplier from `tsl-sim` (`1.0` normal, `1.5` Force Speed, `<1.0` Force Slow).
+    pub pc_movement_rate: f32,
+    /// Real medical / antidote / stim / repair items: `(resref_lowercase, display_name, icon_resref_lowercase, count)`.
+    pub pc_medical_items: Vec<(String, String, String, u32)>,
+    /// Real mines / traps in party inventory: `(resref_lowercase, display_name, icon_resref_lowercase, count)`.
+    pub pc_mine_items: Vec<(String, String, String, u32)>,
+    /// Current `CANDEROUS_CUR_IMPLANT` global (`1..=4`, or `0` if not Mandalore / lacks feat `0xcb`).
+    pub pc_mandalore_implant: i8,
+    /// Ability scores in GFF order: `[STR, DEX, INT, WIS, CON, CHA]`.
+    pub abilities: [u8; 6],
+    /// Total character level across all active class slots.
+    pub level: u8,
+    /// `(class_id, class_level)` pairs for active class slots.
+    pub classes: Vec<(u8, u8)>,
+    /// All granted feats, combining BOTH `rules.feats` AND `rules.bonus_feats` (deduplicated).
+    pub feats: Vec<u16>,
+    /// All known Force powers across all `rules.classes[i].known[0]` (deduplicated).
+    pub known_powers: Vec<u16>,
+    /// Alignment value (`0..=100`, where `50` is neutral, `>50` light, `<50` dark).
+    pub good_evil: u8,
+    pub max_hp: i16,
+    pub current_hp: i16,
+    pub max_fp: i16,
+    pub current_fp: i16,
+    pub main_weapon: SimWeaponInfo,
+    pub off_weapon: Option<SimWeaponInfo>,
+    pub companions: Vec<SimCompanionRef>,
+    pub hostiles: Vec<SimHostileRef>,
+}
+
+impl Default for SimPartySnapshot {
+    fn default() -> Self {
+        Self {
+            pc_id: 0,
+            pc_name: String::new(),
+            pc_is_droid: false,
+            pc_in_sim_combat: false,
+            pc_movement_rate: 1.0,
+            pc_medical_items: Vec::new(),
+            pc_mine_items: Vec::new(),
+            pc_mandalore_implant: 0,
+            abilities: [0; 6],
+            level: 0,
+            classes: Vec::new(),
+            feats: Vec::new(),
+            known_powers: Vec::new(),
+            good_evil: 0,
+            max_hp: 0,
+            current_hp: 0,
+            max_fp: 0,
+            current_fp: 0,
+            main_weapon: SimWeaponInfo::default(),
+            off_weapon: None,
+            companions: Vec::new(),
+            hostiles: Vec::new(),
+        }
+    }
+}
+
+/// Adapter exposing a `tsl-sim` [`tsl_sim::server::Server`]'s area objects to KOTOR II faction reputation checks.
+struct ServerFactionObjects<'a>(&'a tsl_sim::server::Server);
+
+impl tsl_nwscript::commands::factions::Objects for ServerFactionObjects<'_> {
+    fn exists(&self, id: u32) -> Option<bool> {
+        Some(self.0.area.as_ref().is_some_and(|a| a.get(tsl_world::ObjectId(id)).is_some()))
+    }
+
+    fn creator(&self, id: u32) -> Option<Option<u32>> {
+        let thing = self.0.area.as_ref().and_then(|a| a.get(tsl_world::ObjectId(id)));
+        Some(match thing {
+            Some(tsl_sim::Thing::AreaOfEffect(a)) => Some(a.creator),
+            _ => None,
+        })
+    }
+
+    fn faction(&self, id: u32) -> Option<Option<i32>> {
+        let thing = self.0.area.as_ref().and_then(|a| a.get(tsl_world::ObjectId(id)));
+        Some(match thing {
+            Some(tsl_sim::Thing::Creature(c)) => Some(c.data.stats.faction as i32),
+            Some(tsl_sim::Thing::Door(d)) => Some(d.faction as i32),
+            Some(tsl_sim::Thing::Encounter(e)) => Some(e.faction as i32),
+            Some(tsl_sim::Thing::Placeable(p)) => Some(p.faction as i32),
+            Some(tsl_sim::Thing::Trigger(t)) => Some(t.faction as i32),
+            _ => None,
+        })
+    }
+
+    fn creature(&self, id: u32) -> Option<Option<bool>> {
+        let c = self.0.area.as_ref().and_then(|a| a.creature(tsl_world::ObjectId(id)));
+        Some(c.map(|cr| cr.data.party_member != 0 || self.0.party.creatures.contains(&id)))
+    }
+
+    fn faction_holder(&self, id: u32) -> Option<bool> {
+        let thing = self.0.area.as_ref().and_then(|a| a.get(tsl_world::ObjectId(id)));
+        Some(matches!(
+            thing,
+            Some(
+                tsl_sim::Thing::Door(_)
+                    | tsl_sim::Thing::Encounter(_)
+                    | tsl_sim::Thing::Placeable(_)
+                    | tsl_sim::Thing::Trigger(_)
+            )
+        ))
+    }
+}
+
+fn server_rules_context(server: &tsl_sim::server::Server) -> tsl_world::rules_view::RulesServer {
+    use tsl_nwscript::commands::globals;
+    let pc_level = globals::name_arg("G_PC_LEVEL").map(|n| server.globals.get(&n, globals::Kind::Number));
+    tsl_world::rules_view::RulesServer {
+        pc_level,
+        client_party: server.party.creatures.clone(),
+        difficulty: server.rules.difficulty as u32,
+        rand_seed: server.rand_seed,
+        effect_counter: server.effect_counter,
+        played_npc: server.party.table.as_ref().and_then(|t| i32::try_from(t.controlled_npc).ok()).unwrap_or(-1),
+        sanctuary: server.sanctuary.clone(),
+        module: server.module.id,
+        world_time: server.clock.world_time().unwrap_or((0, 0)),
+        timer: tsl_rules::world_timer::WorldTimer {
+            ms_per_day: server.clock.day_ms,
+            seconds_per_day: server.clock.day_seconds,
+        },
+        npc_factions: Some(server.factions.count),
+        ..Default::default()
+    }
+}
+
+fn cached_talk_table(game: &std::path::Path) -> Option<Arc<tsl_world::talk::TalkTable>> {
+    use std::sync::{Mutex, OnceLock};
+    if game.as_os_str().is_empty() {
+        return None;
+    }
+    static CACHE: OnceLock<Mutex<Option<(std::path::PathBuf, Option<Arc<tsl_world::talk::TalkTable>>)>>> = OnceLock::new();
+    let mut guard = CACHE.get_or_init(|| Mutex::new(None)).lock().ok()?;
+    if let Some((cached_dir, cached_table)) = guard.as_ref()
+        && cached_dir == game
+    {
+        return cached_table.clone();
+    }
+    let loaded = std::fs::read(game.join("dialog.tlk"))
+        .ok()
+        .map(|bytes| Arc::new(tsl_world::talk::TalkTable::new(bytes, None)));
+    *guard = Some((game.to_path_buf(), loaded.clone()));
+    loaded
+}
+
+fn strip_kotor_brace_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut depth = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+fn creature_display_name(server: &tsl_sim::server::Server, c: &tsl_world::Creature, id: u32) -> String {
+    use tsl_world::loc::{NoTalk, Talk};
+    let talk_arc = cached_talk_table(&server.game);
+    let talk: &dyn Talk = match talk_arc.as_deref() {
+        Some(t) => t,
+        None => &NoTalk,
+    };
+    let mut first = c.stats.first_name.clone();
+    let first_str = strip_kotor_brace_comments(&tsl_dialogue::text::display(&first.get_string(0, 0, talk)));
+    let mut last = c.stats.last_name.clone();
+    let last_str = strip_kotor_brace_comments(&tsl_dialogue::text::display(&last.get_string(0, 0, talk)));
+    let full = match (first_str.is_empty(), last_str.is_empty()) {
+        (false, false) => format!("{first_str} {last_str}"),
+        (false, true) => first_str,
+        (true, false) => last_str,
+        (true, true) => String::new(),
+    };
+    if !full.is_empty() {
+        return full;
+    }
+    let tag = String::from_utf8_lossy(&c.object.tag).trim().to_string();
+    if !tag.is_empty() { tag } else { format!("{id:#x}") }
+}
+
+fn item_display_name(server: &tsl_sim::server::Server, it: &tsl_world::Item, fallback_tag: &str) -> String {
+    use tsl_world::loc::{NoTalk, Talk};
+    let talk_arc = cached_talk_table(&server.game);
+    let talk: &dyn Talk = match talk_arc.as_deref() {
+        Some(t) => t,
+        None => &NoTalk,
+    };
+    let mut loc = it.localized_name.clone();
+    let name = strip_kotor_brace_comments(&tsl_dialogue::text::display(&loc.get_string(0, 0, talk)));
+    if !name.is_empty() {
+        name
+    } else {
+        fallback_tag.to_string()
+    }
+}
+
+/// Computes an item's authentic KOTOR II lowercase icon resref matching `menu_data::item_icon`
+/// (`CSWSItem::GetIcon` / `CSWBaseItem::GetIconResRef`: `"i" + itemclass + "_" + variation`),
+/// falling back cleanly when `baseitems.2da` is absent or `itemclass` is empty.
+fn item_icon_resref(server: &tsl_sim::server::Server, it: &tsl_world::Item, fallback: &str) -> String {
+    use tsl_world::rules::{Table, int_value, string_or};
+    let rules = &server.rules;
+    let row = it.base_item as i32;
+    let (class, found) = string_or(rules, Table::BaseItems, row, "itemclass", b"");
+    if found && !class.is_empty() {
+        let class = String::from_utf8_lossy(&class).trim().to_ascii_lowercase();
+        if !class.is_empty() && class != "****" {
+            let model_type = int_value(rules, Table::BaseItems, row, "modeltype").unwrap_or(0);
+            let variation = if model_type == 0 { it.model_variation } else { it.texture_variation } as i16;
+            if int_value(rules, Table::BaseItems, row, "genderspecific").unwrap_or(0) != 0 {
+                return format!("i{class}_m_{variation:03}");
+            }
+            return format!("i{class}_{variation:03}");
+        }
+    }
+    fallback.to_string()
+}
+
+fn accumulate_item_stack(
+    list: &mut Vec<(String, String, String, u32)>,
+    resref: String,
+    display: String,
+    icon_resref: String,
+    count: u32,
+) {
+    if let Some(existing) = list.iter_mut().find(|(r, _, _, _)| *r == resref) {
+        existing.3 = existing.3.saturating_add(count);
+        if existing.2.is_empty() && !icon_resref.is_empty() {
+            existing.2 = icon_resref;
+        }
+    } else {
+        list.push((resref, display, icon_resref, count));
+    }
+}
+
+/// Scans the party's live `tsl-sim` inventory for species-aware medical/consumable items
+/// (`pc_medical_items`) and mine/trap kits (`pc_mine_items`).
+fn collect_party_consumables(
+    server: &tsl_sim::server::Server,
+    pc: &tsl_world::Creature,
+    pc_is_droid: bool,
+) -> (Vec<(String, String, String, u32)>, Vec<(String, String, String, u32)>) {
+    use tsl_world::rules::{Table, int_value};
+    let has_tables = server.rules.rule_tables.is_some();
+    let mut seen_ids: HashSet<u32> = HashSet::new();
+    let mut meds: Vec<(String, String, String, u32)> = Vec::new();
+    let mut stims: Vec<(String, String, String, u32)> = Vec::new();
+    let mut mines: Vec<(String, String, String, u32)> = Vec::new();
+
+    fn active_prop<'a>(
+        it: &'a tsl_world::Item,
+        kind: u16,
+    ) -> Option<&'a tsl_world::properties::ItemProperty> {
+        it.properties.iter().flatten().find(|p| {
+            p.kind == kind
+                && (p.upgrade_type == 0xff
+                    || (1u32.wrapping_shl(u32::from(p.upgrade_type) & 31) & it.upgrades) != 0)
+        })
+    }
+
+    for it in server.party.items.iter().chain(pc.inventory.iter()) {
+        if !seen_ids.insert(it.object.id.0) {
+            continue;
+        }
+        if (it.flags & tsl_world::item::flags::DELETING) != 0 || it.stack_size == 0 || it.object.plot != 0 {
+            continue;
+        }
+        let resref = String::from_utf8_lossy(&it.object.tag).trim().to_ascii_lowercase();
+        if resref.is_empty() {
+            continue;
+        }
+        let count = it.stack_size.max(1);
+        let itemtype = int_value(&server.rules, Table::BaseItems, it.base_item as i32, "itemtype").unwrap_or(0);
+        let equipable_slots = int_value(&server.rules, Table::BaseItems, it.base_item as i32, "equipableslots").unwrap_or(0);
+
+        // 1. Mines / Trap Kits (`items(2)`, ItemType 0x1c).
+        let is_mine = if has_tables {
+            itemtype == 0x1c && active_prop(it, 0x2e).is_none_or(|p| p.useable & 0xff != 0)
+        } else {
+            resref.starts_with("g_i_trapkit")
+                || active_prop(it, 0x2e).is_some_and(|p| p.useable & 0xff != 0)
+        };
+        if is_mine {
+            let name = item_display_name(server, it, &resref);
+            let icon = item_icon_resref(server, it, "ii_trapkit_001");
+            accumulate_item_stack(&mut mines, resref, name, icon, count);
+            continue;
+        }
+
+        // 2. Species-aware Medical / Repair / Antidote / Stimulant consumables.
+        let is_droid_repair_tag = matches!(
+            resref.as_str(),
+            "g_i_medeqpmnt04" | "g_i_medeqpmnt05" | "g_i_medeqpmnt06" | "g_i_medeqpmnt07"
+        ) || resref.contains("repair")
+            || resref.contains("constr");
+
+        if pc_is_droid {
+            // Droids ONLY see Repair Kits & Construction Kits (ItemType 0x1a).
+            let is_repair = if has_tables {
+                itemtype == 0x1a && active_prop(it, 10).is_none_or(|p| p.useable & 0xff != 0)
+            } else {
+                is_droid_repair_tag
+            };
+            if is_repair {
+                let name = item_display_name(server, it, &resref);
+                let icon = item_icon_resref(server, it, "ii_drdrepeqp_001");
+                accumulate_item_stack(&mut meds, resref, name, icon, count);
+            }
+            continue;
+        }
+
+        // Non-droids: exclude droid repair kits, worn shields/armbands/belts, grenades, and probes/spikes.
+        if (has_tables && itemtype == 0x1a) || (!has_tables && is_droid_repair_tag) {
+            continue;
+        }
+        let is_stim_tag = resref.starts_with("g_i_adrnaline")
+            || resref.starts_with("g_i_cmbtstim")
+            || resref.contains("stim")
+            || resref.contains("adrenal");
+
+        let is_organic_med = if has_tables {
+            matches!(itemtype, 0x19 | 0x2d | 0x2f) && active_prop(it, 10).is_none_or(|p| p.useable & 0xff != 0)
+        } else {
+            matches!(
+                resref.as_str(),
+                "g_i_medeqpmnt01" | "g_i_medeqpmnt02" | "g_i_medeqpmnt03" | "g_i_medeqpmnt08"
+            ) || resref.contains("medpac")
+                || resref.contains("antidote")
+                || resref.contains("lifesup")
+        };
+        if is_organic_med {
+            let name = item_display_name(server, it, &resref);
+            let fallback_icon = if is_stim_tag {
+                "ii_adrnaline_001"
+            } else if resref == "g_i_medeqpmnt08" || resref.contains("antidote") {
+                "ii_medeqpmnt_004"
+            } else {
+                "ii_medeqpmnt_001"
+            };
+            let icon = item_icon_resref(server, it, fallback_icon);
+            if is_stim_tag {
+                accumulate_item_stack(&mut stims, resref, name, icon, count);
+            } else {
+                accumulate_item_stack(&mut meds, resref, name, icon, count);
+            }
+            continue;
+        }
+
+        // Loose self-targeted stimulants (`items(4)`, CastSpell with ItemTargeting == 1, not worn/equippable).
+        let is_stimulant = if has_tables {
+            equipable_slots == 0
+                && !matches!(itemtype, 0xc | 0xd | 0x14 | 0x1a | 0x1b | 0x1c | 6 | 0x31)
+                && !resref.contains("shield")
+                && !resref.contains("probe")
+                && active_prop(it, 10).is_some_and(|p| {
+                    (p.useable & 0xff != 0)
+                        && server
+                            .rules
+                            .rule_tables
+                            .as_ref()
+                            .and_then(|t| t.level_rules.as_ref())
+                            .and_then(|l| l.spells.get(p.subtype as usize))
+                            .is_some_and(|s| s.item_targeting == 1)
+                })
+        } else {
+            is_stim_tag
+        };
+        if is_stimulant {
+            let name = item_display_name(server, it, &resref);
+            let icon = item_icon_resref(server, it, "ii_adrnaline_001");
+            accumulate_item_stack(&mut stims, resref, name, icon, count);
+        }
+    }
+
+    meds.extend(stims);
+    (meds, mines)
+}
+
+impl SimPartySnapshot {
+    /// Builds a snapshot directly from `tsl-sim`'s [`tsl_sim::server::Server`] and [`Scene`],
+    /// matching scene instances by exact object ID, party template tag, or live world position.
+    pub fn from_server(
+        server: &tsl_sim::server::Server,
+        scene: &Scene,
+        pc_instance: Option<usize>,
+    ) -> Option<Self> {
+        Self::from_server_with(server, scene, pc_instance, None, |_| None)
+    }
+
+    /// Builds a snapshot from `tsl-sim`'s [`tsl_sim::server::Server`] and [`Scene`], consulting
+    /// an optional authoritative `instance_of(sim_id)` map (e.g. `PlaySim::instance_of`) first.
+    pub fn from_server_with(
+        server: &tsl_sim::server::Server,
+        scene: &Scene,
+        pc_instance: Option<usize>,
+        fallback_pc: Option<u32>,
+        instance_of: impl Fn(u32) -> Option<usize>,
+    ) -> Option<Self> {
+        use tsl_world::ObjectId;
+        let area = server.area.as_ref()?;
+        let live_creature = |id: u32| {
+            id != tsl_nwscript::commands::INVALID
+                && id != 0
+                && area.creature(ObjectId(id)).is_some()
+        };
+        let valid = |id: u32| id != tsl_nwscript::commands::INVALID && id != 0;
+        let pc_id = server
+            .party
+            .controlled
+            .filter(|&id| live_creature(id))
+            .or_else(|| server.party.client_slots.first().copied().filter(|&id| live_creature(id)))
+            .or_else(|| fallback_pc.filter(|&id| live_creature(id)))
+            .or_else(|| server.party.creatures.first().copied().filter(|&id| live_creature(id)))?;
+        let pc = &area.creature(ObjectId(pc_id))?.data;
+        let rule_tables = server.rules.rule_tables.as_ref();
+        let rules_ctx = rule_tables.map(|_| server_rules_context(server));
+
+        let class_count = (pc.stats.rules.class_count as usize).min(pc.stats.rules.classes.len());
+        let mut classes = Vec::with_capacity(class_count);
+        let mut level = 0u8;
+        for slot in &pc.stats.rules.classes[..class_count] {
+            if slot.class != 0xff && slot.level > 0 {
+                classes.push((slot.class, slot.level));
+                level = level.saturating_add(slot.level);
+            }
+        }
+        if level == 0 {
+            level = pc.stats.rules.level_stats.len().min(u8::MAX as usize).max(1) as u8;
+        }
+
+        let mut feats = Vec::with_capacity(pc.stats.rules.feats.len() + pc.stats.rules.bonus_feats.len());
+        for &f in pc.stats.rules.feats.iter().chain(pc.stats.rules.bonus_feats.iter()) {
+            if !feats.contains(&f) {
+                feats.push(f);
+            }
+        }
+
+        let mut known_powers = Vec::new();
+        for slot in &pc.stats.rules.classes[..class_count] {
+            for &sp in &slot.known[0] {
+                if let Ok(id) = u16::try_from(sp)
+                    && !known_powers.contains(&id)
+                {
+                    known_powers.push(id);
+                }
+            }
+        }
+
+        let computed_max_hp = |c: &tsl_world::Creature| -> i32 {
+            if let (Some(tables), Some(ctx)) = (rule_tables, rules_ctx.as_ref()) {
+                let view = tsl_world::rules_view::RulesView::new(tables, vec![c], ctx.clone());
+                if let Ok(hp) = tsl_rules::creature::max_hit_points_virtual(&view, c.object.id, true) {
+                    return i32::from(hp);
+                }
+            }
+            c.object.max_hp as i32
+        };
+
+        let max_hp = computed_max_hp(pc).clamp(1, i32::from(i16::MAX)) as i16;
+        let current_hp = (pc.object.current_hit_points() as i32)
+            .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let max_fp = if let (Some(tables), Some(ctx)) = (rule_tables, rules_ctx.as_ref()) {
+            let view = tsl_world::rules_view::RulesView::new(tables, vec![pc], ctx.clone());
+            tsl_rules::creature::max_force_points(&view, pc.object.id)
+                .ok()
+                .unwrap_or(pc.stats.force_points as i16)
+                .max(0)
+        } else {
+            (pc.stats.force_points as i16).max(0)
+        };
+        let current_fp = pc.stats.rules.current_force_points.max(0);
+
+        let weapon_in_slot = |c: &tsl_world::Creature, slot: u32| -> Option<SimWeaponInfo> {
+            c.equipment
+                .iter()
+                .find(|(s, _)| *s == slot)
+                .map(|(_, item)| SimWeaponInfo::from_item(item, rule_tables))
+        };
+        let main_weapon = weapon_in_slot(pc, 0x10).unwrap_or_else(SimWeaponInfo::unarmed);
+        let off_weapon = weapon_in_slot(pc, 0x20);
+
+        let mut claimed: HashSet<usize> = HashSet::new();
+        if let Some(i) = pc_instance {
+            claimed.insert(i);
+        }
+        let mut resolve_inst = |cid: u32, c: &tsl_world::Creature, is_companion: bool| -> Option<usize> {
+            if let Some(i) = instance_of(cid) {
+                claimed.insert(i);
+                return Some(i);
+            }
+            if let Some(i) = scene.instances.iter().enumerate().find_map(|(i, inst)| {
+                (inst.attach.is_none()
+                    && !inst.hidden
+                    && inst.placed.kind == crate::area::ObjectKind::Creature
+                    && !claimed.contains(&i)
+                    && inst.placed.object == Some(ObjectId(cid)))
+                .then_some(i)
+            }) {
+                claimed.insert(i);
+                return Some(i);
+            }
+            if is_companion
+                && !c.object.tag.is_empty()
+                && let Some(i) = scene.instances.iter().enumerate().find_map(|(i, inst)| {
+                    (inst.attach.is_none()
+                        && !inst.hidden
+                        && inst.placed.kind == crate::area::ObjectKind::Creature
+                        && !claimed.contains(&i)
+                        && inst.placed.template.as_bytes().eq_ignore_ascii_case(&c.object.tag))
+                    .then_some(i)
+                })
+            {
+                claimed.insert(i);
+                return Some(i);
+            }
+            let sim_pos = Vec3::from(c.object.position());
+            let best = scene
+                .instances
+                .iter()
+                .enumerate()
+                .filter(|(i, inst)| {
+                    inst.attach.is_none()
+                        && !inst.hidden
+                        && inst.placed.kind == crate::area::ObjectKind::Creature
+                        && !claimed.contains(i)
+                })
+                .filter_map(|(i, inst)| {
+                    let live_d = inst.base.w_axis.truncate().distance(sim_pos);
+                    let placed_d = Vec3::from(inst.placed.position).distance(sim_pos);
+                    let d = live_d.min(placed_d);
+                    (d < 0.75).then_some((i, d))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i);
+            if let Some(i) = best {
+                claimed.insert(i);
+            }
+            best
+        };
+
+        // Active party companions (excluding the currently controlled PC).
+        let mut party_ids: HashSet<u32> = HashSet::new();
+        party_ids.insert(pc_id);
+        let mut companion_ids: Vec<u32> = Vec::new();
+        for &cid in server.party.client_slots.iter().chain(server.party.creatures.iter()) {
+            if valid(cid) {
+                party_ids.insert(cid);
+                if cid != pc_id && !companion_ids.contains(&cid) {
+                    companion_ids.push(cid);
+                }
+            }
+        }
+        let mut companions = Vec::with_capacity(companion_ids.len());
+        for cid in companion_ids {
+            let Some(c) = area.creature(ObjectId(cid)) else { continue };
+            let main_w = weapon_in_slot(&c.data, 0x10);
+            let off_w = weapon_in_slot(&c.data, 0x20);
+            let is_ranged = main_w.as_ref().is_some_and(|w| w.is_blaster)
+                || off_w.as_ref().is_some_and(|w| w.is_blaster);
+            companions.push(SimCompanionRef {
+                sim_id: cid,
+                scene_inst: resolve_inst(cid, &c.data, true),
+                tag: String::from_utf8_lossy(&c.data.object.tag).into_owned(),
+                name: creature_display_name(server, &c.data, cid),
+                is_ranged,
+            });
+        }
+
+        // ALL living hostile creatures in the area (humanoids, Sith, droids, AND beasts).
+        let mut hostiles = Vec::new();
+        let mut hostile_ids: HashSet<u32> = HashSet::new();
+        let faction_objects = ServerFactionObjects(server);
+        for &oid in &area.list {
+            let cid = oid.0;
+            if !valid(cid) || cid == pc_id || server.party.creatures.contains(&cid) {
+                continue;
+            }
+            let Some(c) = area.creature(oid) else { continue };
+            if c.data.party_member != 0 {
+                continue;
+            }
+            let hp_now = c.data.object.current_hit_points() as i32;
+            if hp_now <= 0 {
+                continue;
+            }
+            let is_hostile = if server.factions.count > 0 {
+                tsl_nwscript::commands::factions::reputation(
+                    &server.factions,
+                    &faction_objects,
+                    cid,
+                    pc_id,
+                    -1,
+                    0,
+                )
+                .is_some_and(|r| r <= 10)
+            } else {
+                matches!(c.data.stats.faction, 1 | 3)
+            };
+            if !is_hostile {
+                continue;
+            }
+            hostile_ids.insert(cid);
+            let main_w = weapon_in_slot(&c.data, 0x10);
+            let off_w = weapon_in_slot(&c.data, 0x20);
+            let wields_saber = main_w.as_ref().is_some_and(|w| w.is_lightsaber)
+                || off_w.as_ref().is_some_and(|w| w.is_lightsaber);
+            let wields_blaster = main_w.as_ref().is_some_and(|w| w.is_blaster)
+                || off_w.as_ref().is_some_and(|w| w.is_blaster);
+            let is_droid = c.data.stats.race == 5;
+            let model_type = tsl_world::rules::Rules::string(
+                &server.rules,
+                tsl_world::rules::Table::Appearance,
+                c.data.stats.appearance_type as i32,
+                "MODELTYPE",
+            )
+            .filter(|(_, found)| *found)
+            .map(|(bytes, _)| String::from_utf8_lossy(&bytes).trim().to_ascii_uppercase());
+            let is_humanoid = if is_droid {
+                false
+            } else if let Some(ref mt) = model_type {
+                crate::client_anim::humanoid(mt)
+            } else {
+                c.data.stats.race == 6 || wields_saber || wields_blaster
+            };
+            let is_beast = !is_droid && !is_humanoid;
+            let max_hp = computed_max_hp(&c.data).max(hp_now).max(1);
+            hostiles.push(SimHostileRef {
+                sim_id: cid,
+                scene_inst: resolve_inst(cid, &c.data, false),
+                tag: String::from_utf8_lossy(&c.data.object.tag).into_owned(),
+                name: creature_display_name(server, &c.data, cid),
+                max_hp,
+                is_humanoid,
+                is_droid,
+                is_beast,
+                wields_saber,
+                wields_blaster,
+            });
+        }
+
+        // Detect live KOTOR II combat against living hostile creatures (ignoring non-creature
+        // targets like bashing a locked footlocker or door, and clearing immediately once all
+        // engaged hostiles die):
+        // 1. Controlled PC or any living party member has a queued/active combat round, attack
+        //    target, or offensive action targeting a living hostile creature (e.g. clicking Attack
+        //    on a droid/enemy with the vanilla target reticle!).
+        // 2. Controlled PC is flagged `IN_COMBAT (0x520)` with `LAST_HOSTILE (0x17c)` still alive.
+        // 3. Any living hostile in the area has entered KOTOR II combat against the party.
+        let cfield = |c: &tsl_world::Creature, offset: u16| -> u32 {
+            c.combat_round
+                .creature_fields
+                .iter()
+                .find(|f| f.0 == offset)
+                .map_or(0, |f| f.1)
+        };
+        let targets_any = |c: &tsl_world::Creature, targets: &HashSet<u32>| -> bool {
+            let round_targets = c
+                .combat_round
+                .taken
+                .iter()
+                .chain(c.combat_round.actions.iter())
+                .any(|a| targets.contains(&a.target));
+            let field_targets = [0x548u16, 0x550u16, 0x568u16]
+                .into_iter()
+                .any(|off| targets.contains(&cfield(c, off)));
+            let queued_attack = server.state(c.object.id.0).is_some_and(|st| {
+                st.actions.nodes.iter().any(|n| {
+                    matches!(
+                        n.kind,
+                        tsl_nwscript::commands::actions::kind::ATTACK
+                            | tsl_nwscript::commands::actions::kind::CAST_SPELL
+                    ) && n.params.iter().any(|p| matches!(p, tsl_sim::actions::Param::Object(t) if targets.contains(t)))
+                })
+            });
+            round_targets || field_targets || queued_attack
+        };
+        let pc_in_sim_combat = if hostile_ids.is_empty() {
+            false
+        } else {
+            let party_attacking = party_ids.iter().any(|&pid| {
+                area.creature(ObjectId(pid)).is_some_and(|m| {
+                    (m.data.object.current_hit_points() as i32) > 0 && targets_any(&m.data, &hostile_ids)
+                })
+            });
+            let pc_under_attack = cfield(pc, 0x520) != 0 && hostile_ids.contains(&cfield(pc, 0x17c));
+            let hostile_engaging = hostile_ids.iter().any(|&hid| {
+                area.creature(ObjectId(hid)).is_some_and(|h| {
+                    if targets_any(&h.data, &party_ids) {
+                        return true;
+                    }
+                    if cfield(&h.data, 0x520) != 0 {
+                        let atk_target = cfield(&h.data, 0x548);
+                        return atk_target == 0
+                            || atk_target == tsl_nwscript::commands::INVALID
+                            || party_ids.contains(&atk_target);
+                    }
+                    false
+                })
+            });
+            party_attacking || pc_under_attack || hostile_engaging
+        };
+
+        let pc_is_droid = pc.stats.race == 5;
+        let pc_name = creature_display_name(server, pc, pc_id);
+        let raw_rate = f32::from_bits(pc.effect_fields.movement_rate);
+        let rate = if raw_rate.is_finite() && raw_rate > 0.0 { raw_rate } else { 1.0 };
+        let quick = feats.contains(&0xc3);
+        let pc_movement_rate = tsl_walkmesh::walk::speed_factor(rate, quick);
+        let (pc_medical_items, pc_mine_items) = collect_party_consumables(server, pc, pc_is_droid);
+        let pc_mandalore_implant = if feats.contains(&0xcb) {
+            let raw = tsl_nwscript::commands::globals::name_arg(crate::hud_callbacks::IMPLANT_CURRENT)
+                .map_or(0i8, |n| server.globals.get(&n, tsl_nwscript::commands::globals::Kind::Number) as i8);
+            if (1..=4).contains(&raw) { raw } else { 1 }
+        } else {
+            0
+        };
+
+        Some(SimPartySnapshot {
+            pc_id,
+            pc_name,
+            pc_is_droid,
+            pc_in_sim_combat,
+            pc_movement_rate,
+            pc_medical_items,
+            pc_mine_items,
+            pc_mandalore_implant,
+            abilities: pc.stats.abilities,
+            level,
+            classes,
+            feats,
+            known_powers,
+            good_evil: pc.stats.good_evil.min(100) as u8,
+            max_hp,
+            current_hp,
+            max_fp,
+            current_fp,
+            main_weapon,
+            off_weapon,
+            companions,
+            hostiles,
+        })
+    }
+}
+
+/// Classifies an overlay's gamepad input class into `(in_dialog, ui_capturing)`.
+#[inline]
+pub fn classify_overlay_input(class: crate::gamepad::Class) -> (bool, bool) {
+    use crate::gamepad::Class;
+    let in_dialog = matches!(class, Class::Dialog);
+    let ui_capturing = matches!(class, Class::Gui | Class::Dialog);
+    (in_dialog, ui_capturing)
+}
+
 /// Optional opt-in combat playtest & controls menu hook installed on [`Viewer`] only when
 /// `--redeemed-pack` is active (`None` = 100% vanilla behavior).
 pub trait PlaytestHook {
+    /// Tells the hook whether a KOTOR II conversation or modal GUI screen is currently capturing input.
+    fn set_overlay_state(&mut self, _in_dialog: bool, _ui_capturing: bool) {}
+
+    /// Syncs the latest authoritative PC, party, weapon, and area hostile snapshot from `tsl-sim`.
+    fn sync_sim_snapshot(&mut self, _snap: &SimPartySnapshot) {}
+
+    /// Optional future writeback of Redeemed combat `(current_hp, current_fp)` back into `tsl-sim`.
+    fn take_sim_vitals_sync(&mut self) -> Option<(i16, i16)> {
+        None
+    }
+
+    /// Returns `true` once when the playtest hook requested a door / transition-trigger interaction
+    /// (e.g., Gamepad `A` or Keyboard `F`), so `Viewer` dispatches through the authoritative server
+    /// (`PlayUi::use_door_ahead`) instead of client-only `Play::use_door`.
+    fn take_interact_door_request(&mut self) -> bool {
+        false
+    }
+
+    /// Updates the current diegetic interaction prompt `(verb, display_name)` from the live area
+    /// (e.g. `Some(("USE", "Computer Console"))`) so Redeemed HUD renders `[E / A]` prompts cleanly
+    /// while the vanilla HUD is hidden.
+    fn set_interact_prompt(&mut self, _prompt: Option<(String, String)>) {}
+
+    /// Whether Redeemed Combat Mode is currently active and wants to replace the vanilla KOTOR II
+    /// RPG HUD + target reticle (`false` = pure original KOTOR II exploration with vanilla HUD,
+    /// vanilla blue/red target reticle, minimap, party portraits, and `[Open | Security | Bash]` bar;
+    /// `true` = active combat with Redeemed action-combat HUD & controls).
+    fn wants_combat_hud(&self) -> bool {
+        true
+    }
+
+    /// Whether the vanilla bottom-left 6-slot action bar should be replaced by Redeemed's 8-slot bar.
+    fn wants_hide_vanilla_action_bar(&self) -> bool {
+        false
+    }
+
+    /// Drains a pending ambient bark `(text, duration_s)` to display in KOTOR II's authentic top-menu barkbubble.
+    fn take_bark_request(&mut self) -> Option<(String, f32)> {
+        None
+    }
+
+    /// Drains a pending inventory medical/antidote/stimulant/repair item activation `(resref_lowercase)`.
+    fn take_medpac_use_request(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Drains a pending inventory mine/trap kit activation `(resref_lowercase)`.
+    fn take_mine_use_request(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Drains a pending Mandalore implant switch request (`1..=4`).
+    fn take_mandalore_implant_request(&mut self) -> Option<i8> {
+        None
+    }
+
     /// Whether the modal controls/keybind menu is currently open (pauses driving & look).
     fn menu_open(&self) -> bool {
         false
@@ -192,6 +1181,23 @@ pub trait PlaytestHook {
 
     /// Called after a module transition replaces `scene` and `play`.
     fn on_module_loaded(&mut self, _scene: &mut Scene, _play: &mut Play) {}
+
+    /// Drains simulation object IDs of real module hostiles (e.g., Kinrath in `604dan`) slain by
+    /// Redeemed real-time combat so `PlayUi` can execute authentic KOTOR II `EffectDeath` + corpse looting.
+    fn take_sim_kills(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
+
+    /// Party companions currently driven by the real-time combat controller (`(sim_id, pos, facing_rad)`).
+    /// Empty out of combat so `PlaySim` resumes native follow formation cleanly.
+    fn active_combat_companions(&self) -> Vec<(u32, Vec3, f32)> {
+        Vec::new()
+    }
+
+    /// `true` while live real-time combat is active so the area's KOTOR II battle music plays.
+    fn in_active_combat(&self) -> bool {
+        false
+    }
 
     /// Draws the opt-in Redeemed combat HUD, bullet-time Radial Style Wheel, and/or 4-tab overlay.
     #[allow(clippy::too_many_arguments)]
@@ -628,6 +1634,16 @@ pub struct Viewer {
     pub redeemed_models: std::collections::HashMap<String, std::path::PathBuf>,
     /// Subtle window title suffix reported by `playtest` (empty in vanilla mode).
     playtest_title: String,
+    /// Cached simulation snapshot last synced into `playtest` (avoids redundant churn).
+    last_sim_snap: Option<SimPartySnapshot>,
+    /// Elapsed seconds since the last periodic `SimPartySnapshot` sync.
+    sim_snap_elapsed: f32,
+    /// Forces an immediate `SimPartySnapshot` refresh on the next frame (e.g. after closing a GUI/dialog).
+    sim_snap_dirty: bool,
+    /// Previous frame's `ui_capturing` state so leaving a GUI/dialog immediately refreshes stats/gear/hostiles.
+    was_ui_capturing: bool,
+    /// Tracks whether `AreaCall::Battle(true)` is currently active for `self.playtest`.
+    playtest_battle_music: bool,
     /// A movie (or the like) in the window in place of the scene.
     takeover: Option<Box<dyn Takeover>>,
     /// A module move the overlay's simulation handed over while its movies were still to play:
@@ -697,6 +1713,79 @@ impl Viewer {
         self.play_fov = fov;
     }
 
+    /// Current overlay input class and `(in_dialog, ui_capturing)` gate flags.
+    fn overlay_input_state(&self) -> (crate::gamepad::Class, bool, bool) {
+        let class = self.overlay.as_deref().map_or(crate::gamepad::Class::Play, |o| o.input_class());
+        let (in_dialog, ui_capturing) = classify_overlay_input(class);
+        (class, in_dialog, ui_capturing)
+    }
+
+    /// Synchronizes both full-HUD suppression (`wants_combat_hud`) and bottom-left action-bar-only
+    /// replacement (`wants_hide_vanilla_action_bar`) into the active `Overlay`.
+    fn sync_overlay_hud_flags(&mut self) {
+        let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.wants_combat_hud());
+        let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.wants_hide_vanilla_action_bar());
+        if let Some(o) = self.overlay.as_mut() {
+            o.set_hide_vanilla_hud(hide_vanilla_hud);
+            o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
+        }
+    }
+
+    /// Drains pending bark, medical/consumable item, mine placement, and Mandalore implant requests
+    /// from `self.playtest` and dispatches them into the active `Overlay`.
+    fn drain_playtest_requests(&mut self) {
+        let (bark, medpac, mine, implant) = match self.playtest.as_mut() {
+            Some(pt) => (
+                pt.take_bark_request(),
+                pt.take_medpac_use_request(),
+                pt.take_mine_use_request(),
+                pt.take_mandalore_implant_request(),
+            ),
+            None => return,
+        };
+        if let Some(o) = self.overlay.as_mut() {
+            if let Some((text, dur)) = bark {
+                o.show_bark(&text, dur);
+            }
+            if let Some(resref) = medpac
+                && o.use_medical_item(&resref)
+            {
+                self.sim_snap_dirty = true;
+            }
+            if let Some(resref) = mine
+                && o.use_mine_item(&resref)
+            {
+                self.sim_snap_dirty = true;
+            }
+            if let Some(idx) = implant
+                && o.set_mandalore_implant(idx)
+            {
+                self.sim_snap_dirty = true;
+            }
+        }
+    }
+
+    /// Rebuilds the live [`SimPartySnapshot`] from `self.overlay.server()` and pushes it into
+    /// `self.playtest` when changed (or unconditionally when `force` is `true`).
+    fn sync_playtest_snapshot(&mut self, force: bool) {
+        if self.playtest.is_none() {
+            return;
+        }
+        let Some(server) = self.overlay.as_deref().and_then(|o| o.server()) else {
+            return;
+        };
+        let pc_inst = self.play.as_ref().and_then(|p| p.instance);
+        let Some(snap) = SimPartySnapshot::from_server(server, &self.scene, pc_inst) else {
+            return;
+        };
+        if force || self.last_sim_snap.as_ref() != Some(&snap) {
+            if let Some(pt) = self.playtest.as_mut() {
+                pt.sync_sim_snapshot(&snap);
+            }
+            self.last_sim_snap = Some(snap);
+        }
+    }
+
     pub fn new(scene: Scene, camera: Camera, options: Options, title: String) -> Viewer {
         let play_fov = camera.fov;
         Viewer {
@@ -720,6 +1809,11 @@ impl Viewer {
             playtest: None,
             redeemed_models: std::collections::HashMap::new(),
             playtest_title: String::new(),
+            last_sim_snap: None,
+            sim_snap_elapsed: 0.0,
+            sim_snap_dirty: true,
+            was_ui_capturing: false,
+            playtest_battle_music: false,
             takeover: None,
             pending_travel: None,
             active: None,
@@ -727,7 +1821,7 @@ impl Viewer {
             minimized: false,
             gpu_retry_at: None,
             vsync: true,
-            instance: wgpu::Instance::new(&wgpu::InstanceDescriptor::default()),
+            instance: crate::gpu::preferred_wgpu_instance(),
             keys: HashSet::new(),
             pad: None,
             pad_last: crate::gamepad::PadFrame::default(),
@@ -818,12 +1912,18 @@ impl Viewer {
         }
         if self.takeover.is_some() {
             // The world waits (the script thread is in WaitForMovie).
+            if let Some(pt) = self.playtest.as_mut() {
+                pt.set_interact_prompt(None);
+            }
             self.last = now;
             return;
         }
         if self.loading_waiting() {
             // Loading is complete and holding on the load screen artwork/hint until the player
             // presses A / Start / Space / Enter / Click. Poll only controller confirm; freeze sim.
+            if let Some(pt) = self.playtest.as_mut() {
+                pt.set_interact_prompt(None);
+            }
             let _ = self.poll_pad();
             self.last = now;
             return;
@@ -835,6 +1935,9 @@ impl Viewer {
         // they are over, so it goes now.
         // Until then the world waits, as for a takeover (the next redraw starts the movie).
         if self.pending_travel.is_some() {
+            if let Some(pt) = self.playtest.as_mut() {
+                pt.set_interact_prompt(None);
+            }
             if self.overlay.as_ref().is_some_and(|o| o.movies_pending()) {
                 return;
             }
@@ -844,8 +1947,12 @@ impl Viewer {
             }
             return;
         }
+        self.sync_overlay_hud_flags();
         let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
         let pad = self.poll_pad();
+        // Drain any bark / consumable / mine / implant requests triggered by input (keyboard or pad)
+        // BEFORE `o.frame` runs so `tsl-sim` processes their spell impact / action on this exact frame!
+        self.drain_playtest_requests();
         // Paused by the player (Space, the automatic pauses, a box's SetPausedByCombat: one state, the server's pause
         // state 2) or by the focus.
         // Clear Space-pause / combat auto-pause whenever a conversation, cutscene dialog, or
@@ -867,6 +1974,12 @@ impl Viewer {
         }
         // The options screens or a conversation may have changed what mouse look is.
         self.update_look();
+        // Before `o.frame` mirrors creatures, tell `PlaySim` which party companions are currently
+        // owned by the real-time combat controller so `mirror_creatures` never fights them.
+        if let (Some(o), Some(pt)) = (self.overlay.as_mut(), self.playtest.as_ref()) {
+            let overrides = pt.active_combat_companions();
+            o.set_external_companions(&overrides);
+        }
         // The overlay (the HUD and the conversation window) runs its simulation first and may
         // take the keys and the camera.
         let framed = match self.overlay.as_mut() {
@@ -897,6 +2010,32 @@ impl Viewer {
         if framed.pause && !self.paused {
             // The game's automatic pause (SetAutoPaused): Space unpauses.
             self.paused = true;
+        }
+        let (_, in_dialog, ui_capturing) = self.overlay_input_state();
+        if self.was_ui_capturing && !ui_capturing {
+            self.sim_snap_dirty = true;
+        }
+        self.was_ui_capturing = ui_capturing;
+        if let Some(pt) = self.playtest.as_mut() {
+            pt.set_overlay_state(in_dialog, ui_capturing);
+        }
+        self.sim_snap_elapsed += dt;
+        let pc_switched = self
+            .overlay
+            .as_deref()
+            .and_then(|o| o.server())
+            .is_some_and(|s| {
+                let controlled = s.party.controlled_creature();
+                controlled != tsl_nwscript::commands::INVALID
+                    && self.last_sim_snap.as_ref().is_some_and(|snap| snap.pc_id != controlled)
+            });
+        if self.playtest.is_some()
+            && (self.sim_snap_dirty || pc_switched || self.last_sim_snap.is_none() || self.sim_snap_elapsed >= 0.10)
+        {
+            self.sim_snap_dirty = false;
+            self.sim_snap_elapsed = 0.0;
+            self.sync_playtest_snapshot(false);
+            self.sync_overlay_hud_flags();
         }
         if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
             let captured = framed.captured || sticks_captured;
@@ -936,6 +2075,21 @@ impl Viewer {
                 target_position: play.follow_input.target_position,
             };
             let walking = shift || pad.walk;
+            let want_interact = self.playtest.as_mut().is_some_and(|pt| pt.take_interact_door_request());
+            if want_interact && !captured && !ui_capturing {
+                let line = if play.world.is_server() || self.overlay.is_some() {
+                    self.overlay
+                        .as_mut()
+                        .and_then(|o| o.use_door_ahead(play))
+                        .or_else(|| play.use_door(&mut self.scene))
+                } else {
+                    play.use_door(&mut self.scene)
+                };
+                if let Some(line) = line {
+                    println!("{line}");
+                    self.sim_snap_dirty = true;
+                }
+            }
             let raw_input = self.overlay.as_mut().map_or(input, |o| Vec2::from(o.drive_input(input.into(), dt)));
             let input = match self.playtest.as_mut() {
                 Some(pt) => pt.pre_play_frame(dt, paused, raw_input, walking, &mut self.scene, play),
@@ -944,14 +2098,70 @@ impl Viewer {
             let server = self.overlay.as_deref().and_then(|o| o.walking_area());
             play.view_override = framed.camera.clone();
             let destination = play.frame(&mut self.scene, input, walking, dt, !paused, server).or_else(|| self.overlay.as_mut().and_then(|o| o.transition()));
-            if let Some(pt) = self.playtest.as_mut()
-                && let Some(suffix) = pt.post_play_frame(dt, paused, raw_input, &mut self.scene, play, self.pad.as_deref_mut())
-                && suffix != self.playtest_title
-            {
-                self.playtest_title = suffix;
-                if let Some(a) = &self.active {
-                    a.window.set_title(&format!("{}{}", self.title, self.playtest_title));
+            if let Some(pt) = self.playtest.as_mut() {
+                if let Some(suffix) = pt.post_play_frame(dt, paused, raw_input, &mut self.scene, play, self.pad.as_deref_mut())
+                    && suffix != self.playtest_title
+                {
+                    self.playtest_title = suffix;
+                    if let Some(a) = &self.active {
+                        a.window.set_title(&format!("{}{}", self.title, self.playtest_title));
+                    }
                 }
+                for killed_id in pt.take_sim_kills() {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.kill_sim_creature(killed_id, &mut self.scene);
+                    }
+                }
+                let overrides = pt.active_combat_companions();
+                if let Some(o) = self.overlay.as_mut() {
+                    o.set_external_companions(&overrides);
+                }
+                let want_battle = pt.in_active_combat();
+                if want_battle != self.playtest_battle_music {
+                    self.playtest_battle_music = want_battle;
+                    crate::sound_calls::push(crate::sound_calls::Call::Area(
+                        crate::sound_calls::AreaCall::Battle(want_battle),
+                    ));
+                }
+                let hide_vanilla_hud = pt.wants_combat_hud();
+                let hide_vanilla_action_bar = pt.wants_hide_vanilla_action_bar();
+                let bark_req = pt.take_bark_request();
+                let medpac_req = pt.take_medpac_use_request();
+                let mine_req = pt.take_mine_use_request();
+                let implant_req = pt.take_mandalore_implant_request();
+                if let Some(o) = self.overlay.as_mut() {
+                    o.set_hide_vanilla_hud(hide_vanilla_hud);
+                    o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
+                    if let Some((text, dur)) = bark_req {
+                        o.show_bark(&text, dur);
+                    }
+                    if let Some(resref) = medpac_req
+                        && o.use_medical_item(&resref)
+                    {
+                        self.sim_snap_dirty = true;
+                    }
+                    if let Some(resref) = mine_req
+                        && o.use_mine_item(&resref)
+                    {
+                        self.sim_snap_dirty = true;
+                    }
+                    if let Some(idx) = implant_req
+                        && o.set_mandalore_implant(idx)
+                    {
+                        self.sim_snap_dirty = true;
+                    }
+                }
+                let prompt = if !hide_vanilla_hud
+                    || ui_capturing
+                    || framed.captured
+                    || menu_open
+                    || self.overlay.as_ref().is_some_and(|o| o.loading_up())
+                {
+                    None
+                } else {
+                    self.overlay.as_deref().and_then(|o| o.nearest_interact_prompt(play))
+                };
+                pt.set_interact_prompt(prompt);
             }
             self.camera = match framed.camera {
                 Some(c) => Camera { near: self.camera.near, far: self.camera.far, ..c },
@@ -969,6 +2179,9 @@ impl Viewer {
                 }
             }
             return;
+        }
+        if let Some(pt) = self.playtest.as_mut() {
+            pt.set_interact_prompt(None);
         }
         let speed = if shift { 20.0 } else { 5.0 };
         let (forward, right) = (self.camera.forward(), self.camera.right());
@@ -1051,8 +2264,13 @@ impl Viewer {
     /// not drive yet.
     fn poll_pad(&mut self) -> PadStep {
         use crate::gamepad::{self, Class};
+        let (class, _in_dialog, ui_capturing) = self.overlay_input_state();
+        let loading_wait = self.loading_waiting();
         let Some(pad) = self.pad.as_mut() else {
-            if let Some(pt) = self.playtest.as_mut() {
+            if !ui_capturing
+                && !loading_wait
+                && let Some(pt) = self.playtest.as_mut()
+            {
                 pt.on_pad("", None, None, &mut self.scene, self.play.as_mut());
             }
             return PadStep::default();
@@ -1062,17 +2280,26 @@ impl Viewer {
         let Some(frame) = pad.poll() else {
             self.pad_last = gamepad::PadFrame::default();
             self.pad_triggers_down = (false, false);
-            if let Some(pt) = self.playtest.as_mut() {
+            if !ui_capturing
+                && !loading_wait
+                && let Some(pt) = self.playtest.as_mut()
+            {
                 pt.on_pad(&pad_name, pad_ids, None, &mut self.scene, self.play.as_mut());
             }
             return PadStep::default();
         };
-        let consumed = self.playtest.as_mut().is_some_and(|pt| pt.on_pad(&pad_name, pad_ids, Some(&frame), &mut self.scene, self.play.as_mut()));
+        let consumed = if ui_capturing || loading_wait {
+            false
+        } else {
+            self.playtest
+                .as_mut()
+                .is_some_and(|pt| pt.on_pad(&pad_name, pad_ids, Some(&frame), &mut self.scene, self.play.as_mut()))
+        };
         let records = gamepad::diff(&self.pad_last, &frame);
         self.pad_last = frame;
         let (next_triggers, (lt_pressed, rt_pressed)) = step_triggers(self.pad_triggers_down, frame.triggers);
         self.pad_triggers_down = next_triggers;
-        if self.loading_waiting() {
+        if loading_wait {
             let confirmed = records.iter().any(|r| {
                 r.value == 1
                     && (r.control == 0x30 + gamepad::button::A || r.control == 0x30 + gamepad::button::START)
@@ -1089,7 +2316,6 @@ impl Viewer {
             let drive = gamepad::drive_input(&frame);
             return PadStep { drive, look: gamepad::look_input(&frame), walk: drive != (0.0, 0.0) && (drive.0.abs() < 0.75 && drive.1.abs() < 0.75) };
         }
-        let class = self.overlay.as_deref().map_or(Class::Play, |o| o.input_class());
         for event in gamepad::menu_events(class, &records, false) {
             let key = match class {
                 Class::Gui | Class::Dialog => match event {
@@ -1141,6 +2367,9 @@ impl Viewer {
                 // Down and up, as one tap of the key.
                 if o.key(key, true, &self.scene, self.play.as_mut()) {
                     o.key(key, false, &self.scene, self.play.as_mut());
+                    if !ui_capturing {
+                        self.sim_snap_dirty = true;
+                    }
                 }
             }
         }
@@ -1200,6 +2429,7 @@ impl Viewer {
                     }
                 }
             }
+            return PadStep::default();
         } else {
             self.pad_stick_dir = (0, 0);
         }
@@ -1333,18 +2563,29 @@ impl Viewer {
                 if let Some(enter) = self.enter_sound.as_mut() {
                     enter(&module);
                 }
-                if loaded.overlay.wait_on_load_screen() {
+                let wait_on_load = loaded.overlay.wait_on_load_screen();
+                if wait_on_load {
                     loaded.overlay.loading(crate::overlay::Loading::Show { module: &module, saving: false });
                     loaded.overlay.loading(crate::overlay::Loading::Ready);
                     self.loading_click_down = false;
                     self.keys.clear();
                     self.left_held = false;
-                    self.overlay = Some(loaded.overlay);
-                    self.present_loading();
-                    self.last = Instant::now();
                 } else {
                     loaded.overlay.loading(crate::overlay::Loading::Resume);
-                    self.overlay = Some(loaded.overlay);
+                }
+                self.overlay = Some(loaded.overlay);
+                if let (Some(pt), Some(p)) = (self.playtest.as_mut(), self.play.as_mut()) {
+                    pt.on_module_loaded(&mut self.scene, p);
+                }
+                self.last_sim_snap = None;
+                self.sim_snap_dirty = false;
+                self.sim_snap_elapsed = 0.0;
+                self.playtest_battle_music = false;
+                self.sync_playtest_snapshot(true);
+                self.sync_overlay_hud_flags();
+                if wait_on_load {
+                    self.present_loading();
+                    self.last = Instant::now();
                 }
             }
             Err(e) => {
@@ -1395,7 +2636,7 @@ impl Viewer {
     }
 
     fn init_gpu(&mut self, window: Arc<Window>) -> Result<(), String> {
-        self.instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        self.instance = crate::gpu::preferred_wgpu_instance();
         let surface = self.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
         let mut gpu = pollster::block_on(Gpu::new(&self.instance, Some(&surface), self.options.samples))?;
         println!("GPU: {} ({:?})", gpu.adapter_info.name, gpu.adapter_info.backend);
@@ -1554,6 +2795,12 @@ impl Viewer {
                 if let (Some(pt), Some(p)) = (self.playtest.as_mut(), self.play.as_mut()) {
                     pt.on_module_loaded(&mut self.scene, p);
                 }
+                self.last_sim_snap = None;
+                self.sim_snap_dirty = false;
+                self.sim_snap_elapsed = 0.0;
+                self.playtest_battle_music = false;
+                self.sync_playtest_snapshot(true);
+                self.sync_overlay_hud_flags();
                 self.ensure_gpu();
                 if let Some(a) = &mut self.active {
                     a.gpu.load_scene(&self.scene);
@@ -1611,6 +2858,218 @@ impl Viewer {
                 o.loading(crate::overlay::Loading::Hide);
             }
         }
+    }
+
+    /// Dispatches a non-takeover mouse button event, enforcing both the `ui_capturing` gate (so
+    /// clicks in `Class::Dialog` / `Class::Gui` never leak into `PlaytestHook::on_mouse_button`)
+    /// and the vanilla exploration gate (when `wants_combat_hud() == false` and `!pt_modal`, LMB
+    /// goes to `overlay.mouse_button` first and RMB stays pure original KOTOR II mouse look).
+    fn handle_mouse_button(&mut self, button: MouseButton, pressed: bool) {
+        let (_, _, ui_capturing) = self.overlay_input_state();
+        let pt_modal = self.playtest.as_ref().is_some_and(|pt| pt.menu_open() || pt.captures_sticks());
+        let combat_hud = self.playtest.as_ref().is_some_and(|pt| pt.wants_combat_hud());
+        match button {
+            MouseButton::Right => {
+                if !ui_capturing && (combat_hud || pt_modal || self.overlay.is_none()) {
+                    let consumed = self.playtest.as_mut().is_some_and(|pt| {
+                        pt.on_mouse_button(MouseButton::Right, pressed, self.looking, &mut self.scene, self.play.as_mut())
+                    });
+                    if consumed {
+                        self.look_raw = false;
+                        self.update_look();
+                        return;
+                    }
+                }
+                // Right mouse look active while held (only when not captured by a modal menu/dialog).
+                self.look_raw = pressed && !ui_capturing;
+                self.update_look();
+                if let Some(o) = self.overlay.as_mut() {
+                    o.right_button(pressed);
+                }
+            }
+            MouseButton::Middle => {
+                if !ui_capturing
+                    && (combat_hud || pt_modal || self.overlay.is_none())
+                    && let Some(pt) = self.playtest.as_mut()
+                {
+                    pt.on_mouse_button(MouseButton::Middle, pressed, self.looking, &mut self.scene, self.play.as_mut());
+                }
+            }
+            MouseButton::Left => {
+                if !ui_capturing && pt_modal {
+                    if let Some(pt) = self.playtest.as_mut() {
+                        pt.on_mouse_button(MouseButton::Left, pressed, self.looking, &mut self.scene, self.play.as_mut());
+                    }
+                    self.left_held = false;
+                    return;
+                }
+                // Track left button held state before forwarding to overlay / combat hook.
+                self.left_held = pressed && !ui_capturing;
+                let taken = self.overlay.as_mut().is_some_and(|o| o.mouse_button(pressed, &self.scene, &self.camera, self.play.as_mut()));
+                if taken && !ui_capturing {
+                    // Refresh `SimPartySnapshot` on the next frame so clicking Attack on a hostile
+                    // via the vanilla target reticle or action bar turns combat mode on immediately.
+                    self.sim_snap_dirty = true;
+                }
+                if !ui_capturing
+                    && !taken
+                    && (combat_hud || self.overlay.is_none())
+                    && let Some(pt) = self.playtest.as_mut()
+                {
+                    pt.on_mouse_button(MouseButton::Left, pressed, self.looking, &mut self.scene, self.play.as_mut());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Dispatches a non-takeover keyboard event, enforcing the `ui_capturing` gate so
+    /// key-up, `Shift`, `KeyP`, etc. in `Class::Dialog` / `Class::Gui` never leak into `PlaytestHook::on_key`.
+    /// Returns `true` when Escape requested exiting the viewer.
+    fn handle_key(&mut self, code: KeyCode, pressed: bool, repeat: bool, text: Option<&str>) -> bool {
+        let (_, _, ui_capturing) = self.overlay_input_state();
+        if matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight) && !repeat {
+            // Ctrl (keymap.2da's LookAbout, 0xdb / 0xdc): toggles mouse look as the right button does.
+            self.look_raw = pressed && !ui_capturing;
+            self.update_look();
+        }
+        // The overlay first: a conversation's keys, E on a creature, Tab's target.
+        if repeat && ui_capturing {
+            return false;
+        }
+        if !repeat
+            && let Some(o) = self.overlay.as_mut()
+            && (ui_capturing || !self.playtest.as_ref().is_some_and(|pt| pt.menu_open()))
+            && o.key(code, pressed, &self.scene, self.play.as_mut())
+        {
+            if !pressed {
+                self.keys.remove(&code);
+            } else if !ui_capturing {
+                // Refresh `SimPartySnapshot` on the next frame so pressing `R` / `1..3` on a
+                // hostile target or `Tab` / `H` syncs combat state, active PC, and weapons immediately.
+                self.sim_snap_dirty = true;
+            }
+            // Characters for an edit box (the save game's name).
+            if pressed
+                && let Some(text) = text
+                && !text.chars().any(char::is_control)
+                && let Some(o) = self.overlay.as_mut()
+            {
+                o.text(text);
+            }
+            return false;
+        }
+        let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+        let alt = self.keys.contains(&KeyCode::AltLeft) || self.keys.contains(&KeyCode::AltRight);
+        if !ui_capturing
+            && let Some(pt) = self.playtest.as_mut()
+            && pt.on_key(code, pressed, repeat, shift, alt, &mut self.scene, self.play.as_mut())
+        {
+            if !pressed {
+                self.keys.remove(&code);
+            }
+            self.sync_overlay_hud_flags();
+            return false;
+        }
+        if pressed {
+            match code {
+                // Only exit on bare Escape in standalone model/area viewer mode (no PlayUi overlay);
+                // in live `--play --scripts` gameplay Escape toggles the vanilla Options menu cleanly.
+                KeyCode::Escape if !repeat && self.overlay.is_none() => return true,
+                KeyCode::KeyP if !repeat => println!("--camera {}", self.camera.describe()),
+                KeyCode::Space if !repeat => self.paused = !self.paused,
+                KeyCode::KeyE if !repeat && !ui_capturing => {
+                    if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
+                        // The server's area walked on: its door/placeable/NPC, by the client's action message.
+                        let line = if play.world.is_server() || self.overlay.is_some() {
+                            self.overlay
+                                .as_mut()
+                                .and_then(|o| o.use_door_ahead(play))
+                                .or_else(|| play.use_door(&mut self.scene))
+                        } else {
+                            play.use_door(&mut self.scene)
+                        };
+                        if let Some(line) = line {
+                            println!("{line}");
+                        }
+                    }
+                }
+                KeyCode::KeyG if !repeat => {
+                    if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
+                        let ground = play.world.ground(self.overlay.as_deref().and_then(|o| o.walking_area()));
+                        let found = Route::to_next_waypoint(ground, &mut play.paths, &play.walker, play.player.pos, &mut play.waypoint);
+                        match found {
+                            Some((route, tag, at)) => {
+                                println!("walking to waypoint {tag} at {:.2},{:.2},{:.2}: {} points", at.x, at.y, at.z, route.points.len());
+                                play.route = Some(route);
+                            }
+                            None => println!("no waypoint the pathfinder reaches (G needs the area's objects)"),
+                        }
+                    }
+                }
+                KeyCode::CapsLock if !repeat => {
+                    if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
+                        println!("{}", play.caps_lock(&self.scene, self.overlay.as_deref().and_then(|o| o.walking_area())));
+                    }
+                }
+                KeyCode::Tab | KeyCode::F1 if !repeat => {
+                    if let Some(play) = &mut self.play {
+                        play.driving = !play.driving;
+                        println!("{}", if play.driving { "playing (Tab: free camera)" } else { "free camera (Tab: play)" });
+                    }
+                }
+                // F4: keymap.2da's Quicksave (0xda); F5 is its QUICKLOAD, the overlay's (play_ui.rs).
+                KeyCode::F4 if !repeat && self.quicksave && self.save_slot.is_some() && self.overlay.is_some() => {
+                    if let Some(request) = self.overlay.as_mut().and_then(|o| o.quicksave()) {
+                        self.save_now(request);
+                    }
+                }
+                KeyCode::F4 if !repeat => {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.sync_before_save();
+                    }
+                    match (&self.save_game, &self.play) {
+                        (Some(save), Some(play)) => match save(play, self.overlay.as_ref().and_then(|o| o.server())) {
+                            Ok(line) => println!("{line}"),
+                            Err(e) => eprintln!("save: {e}"),
+                        },
+                        _ => println!("F4 saves the game with --save SAVEDIR --play --save-to DIR"),
+                    }
+                }
+                KeyCode::F12 if !repeat => {
+                    if let Some(a) = &mut self.active {
+                        self.shots += 1;
+                        let path = std::path::PathBuf::from(format!("redemption-{}.png", self.shots));
+                        let mut options = self.options.clone();
+                        options.width = a.config.width;
+                        options.height = a.config.height;
+                        let overlay = &mut self.overlay;
+                        let playtest = &mut self.playtest;
+                        let cam_ref = &self.camera;
+                        let ui_capturing = overlay.as_ref().is_some_and(|o| matches!(o.input_class(), crate::gamepad::Class::Gui | crate::gamepad::Class::Dialog));
+                        let mut pass = |device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, size: (u32, u32)| {
+                            if let Some(o) = overlay.as_mut() {
+                                o.draw(device, queue, view, crate::gpu::COLOUR_FORMAT, size, options.gamma);
+                            }
+                            if !ui_capturing
+                                && let Some(pt) = playtest.as_mut()
+                            {
+                                pt.draw(device, queue, view, crate::gpu::COLOUR_FORMAT, size, options.gamma, cam_ref);
+                            }
+                        };
+                        match a.gpu.screenshot_overlaid(&self.scene, &self.camera, &options, &path, &mut pass) {
+                            Ok(()) => println!("wrote {} (--camera {})", path.display(), self.camera.describe()),
+                            Err(e) => eprintln!("screenshot: {e}"),
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.keys.insert(code);
+        } else {
+            self.keys.remove(&code);
+        }
+        false
     }
 }
 
@@ -1706,20 +3165,7 @@ impl ApplicationHandler for Viewer {
             }
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. } if self.loading_waiting() => {}
             WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
-                let pressed = state == ElementState::Pressed;
-                let consumed = self.playtest.as_mut().is_some_and(|pt| pt.on_mouse_button(MouseButton::Right, pressed, self.looking, &mut self.scene, self.play.as_mut()));
-                if consumed {
-                    self.look_raw = false;
-                    self.update_look();
-                    return;
-                }
-                // / : = 1 / 0 (only when not captured by a modal menu/dialog).
-                let overlay_gui = self.overlay.as_deref().is_some_and(|o| matches!(o.input_class(), crate::gamepad::Class::Gui | crate::gamepad::Class::Dialog));
-                self.look_raw = pressed && !overlay_gui;
-                self.update_look();
-                if let Some(o) = self.overlay.as_mut() {
-                    o.right_button(pressed);
-                }
+                self.handle_mouse_button(MouseButton::Right, state == ElementState::Pressed);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let window = self.active.as_ref().map_or((self.options.width, self.options.height), |a| (a.config.width, a.config.height));
@@ -1752,28 +3198,10 @@ impl ApplicationHandler for Viewer {
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Middle, .. } => {
-                let pressed = state == ElementState::Pressed;
-                if let Some(pt) = self.playtest.as_mut() {
-                    pt.on_mouse_button(MouseButton::Middle, pressed, self.looking, &mut self.scene, self.play.as_mut());
-                }
+                self.handle_mouse_button(MouseButton::Middle, state == ElementState::Pressed);
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                let pressed = state == ElementState::Pressed;
-                if self.playtest.as_ref().is_some_and(|pt| pt.menu_open()) {
-                    if let Some(pt) = self.playtest.as_mut() {
-                        pt.on_mouse_button(MouseButton::Left, pressed, self.looking, &mut self.scene, self.play.as_mut());
-                    }
-                    self.left_held = false;
-                    return;
-                }
-                let overlay_gui = self.overlay.as_deref().is_some_and(|o| matches!(o.input_class(), crate::gamepad::Class::Gui | crate::gamepad::Class::Dialog));
-                self.left_held = pressed && !overlay_gui;
-                let taken = self.overlay.as_mut().is_some_and(|o| o.mouse_button(pressed, &self.scene, &self.camera, self.play.as_mut()));
-                if !taken
-                    && let Some(pt) = self.playtest.as_mut()
-                {
-                    pt.on_mouse_button(MouseButton::Left, pressed, self.looking, &mut self.scene, self.play.as_mut());
-                }
+                self.handle_mouse_button(MouseButton::Left, state == ElementState::Pressed);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(o) = self.overlay.as_mut() {
@@ -1787,130 +3215,8 @@ impl ApplicationHandler for Viewer {
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let pressed = event.state == ElementState::Pressed;
-                if matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight) && !event.repeat {
-                    // Ctrl (keymap.2da's LookAbout, 0xdb / 0xdc): sets
-                    // to the key's value, as the right button does.
-                    self.look_raw = pressed;
-                    self.update_look();
-                }
-                // The overlay first: a conversation's keys, E on a creature, Tab's target.
-                let overlay_gui = self.overlay.as_deref().is_some_and(|o| matches!(o.input_class(), crate::gamepad::Class::Gui | crate::gamepad::Class::Dialog));
-                if event.repeat && overlay_gui {
-                    return;
-                }
-                if !event.repeat
-                    && let Some(o) = self.overlay.as_mut()
-                    && !self.playtest.as_ref().is_some_and(|pt| pt.menu_open())
-                    && o.key(code, pressed, &self.scene, self.play.as_mut())
-                {
-                    if !pressed {
-                        self.keys.remove(&code);
-                    }
-                    // Characters for an edit box (the save game's name).
-                    if pressed
-                        && let Some(text) = &event.text
-                        && !text.chars().any(char::is_control)
-                        && let Some(o) = self.overlay.as_mut()
-                    {
-                        o.text(text);
-                    }
-                    return;
-                }
-                let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
-                let alt = self.keys.contains(&KeyCode::AltLeft) || self.keys.contains(&KeyCode::AltRight);
-                if let Some(pt) = self.playtest.as_mut()
-                    && pt.on_key(code, pressed, event.repeat, shift, alt, &mut self.scene, self.play.as_mut())
-                {
-                    if !pressed {
-                        self.keys.remove(&code);
-                    }
-                    return;
-                }
-                if pressed {
-                    match code {
-                        KeyCode::Escape if !event.repeat => event_loop.exit(),
-                        KeyCode::KeyP if !event.repeat => println!("--camera {}", self.camera.describe()),
-                        KeyCode::Space if !event.repeat => self.paused = !self.paused,
-                        KeyCode::KeyE if !event.repeat => {
-                            if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
-                                // The server's area walked on: its door, by the client's open-door message.
-                                let line = if play.world.is_server() { self.overlay.as_mut().and_then(|o| o.use_door_ahead(play)) } else { play.use_door(&mut self.scene) };
-                                if let Some(line) = line {
-                                    println!("{line}");
-                                }
-                            }
-                        }
-                        KeyCode::KeyG if !event.repeat => {
-                            if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
-                                let ground = play.world.ground(self.overlay.as_deref().and_then(|o| o.walking_area()));
-                                let found = Route::to_next_waypoint(ground, &mut play.paths, &play.walker, play.player.pos, &mut play.waypoint);
-                                match found {
-                                    Some((route, tag, at)) => {
-                                        println!("walking to waypoint {tag} at {:.2},{:.2},{:.2}: {} points", at.x, at.y, at.z, route.points.len());
-                                        play.route = Some(route);
-                                    }
-                                    None => println!("no waypoint the pathfinder reaches (G needs the area's objects)"),
-                                }
-                            }
-                        }
-                        KeyCode::CapsLock if !event.repeat => {
-                            if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
-                                println!("{}", play.caps_lock(&self.scene, self.overlay.as_deref().and_then(|o| o.walking_area())));
-                            }
-                        }
-                        KeyCode::Tab | KeyCode::F1 if !event.repeat => {
-                            if let Some(play) = &mut self.play {
-                                play.driving = !play.driving;
-                                println!("{}", if play.driving { "playing (Tab: free camera)" } else { "free camera (Tab: play)" });
-                            }
-                        }
-                        // F4: keymap.2da's Quicksave (0xda); F5 is its QUICKLOAD, the overlay's (play_ui.rs).
-                        KeyCode::F4 if !event.repeat && self.quicksave && self.save_slot.is_some() && self.overlay.is_some() => {
-                            if let Some(request) = self.overlay.as_mut().and_then(|o| o.quicksave()) {
-                                self.save_now(request);
-                            }
-                        }
-                        KeyCode::F4 if !event.repeat => {
-                            if let Some(o) = self.overlay.as_mut() {
-                                o.sync_before_save();
-                            }
-                            match (&self.save_game, &self.play) {
-                                (Some(save), Some(play)) => match save(play, self.overlay.as_ref().and_then(|o| o.server())) {
-                                    Ok(line) => println!("{line}"),
-                                    Err(e) => eprintln!("save: {e}"),
-                                },
-                                _ => println!("F4 saves the game with --save SAVEDIR --play --save-to DIR"),
-                            }
-                        }
-                        KeyCode::F12 if !event.repeat => {
-                            if let Some(a) = &mut self.active {
-                                self.shots += 1;
-                                let path = std::path::PathBuf::from(format!("redemption-{}.png", self.shots));
-                                let mut options = self.options.clone();
-                                options.width = a.config.width;
-                                options.height = a.config.height;
-                                let overlay = &mut self.overlay;
-                                let playtest = &mut self.playtest;
-                                let cam_ref = &self.camera;
-                                let mut pass = |device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, size: (u32, u32)| {
-                                    if let Some(o) = overlay.as_mut() {
-                                        o.draw(device, queue, view, crate::gpu::COLOUR_FORMAT, size, options.gamma);
-                                    }
-                                    if let Some(pt) = playtest.as_mut() {
-                                        pt.draw(device, queue, view, crate::gpu::COLOUR_FORMAT, size, options.gamma, cam_ref);
-                                    }
-                                };
-                                match a.gpu.screenshot_overlaid(&self.scene, &self.camera, &options, &path, &mut pass) {
-                                    Ok(()) => println!("wrote {} (--camera {})", path.display(), self.camera.describe()),
-                                    Err(e) => eprintln!("screenshot: {e}"),
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    self.keys.insert(code);
-                } else {
-                    self.keys.remove(&code);
+                if self.handle_key(code, pressed, event.repeat, event.text.as_deref()) {
+                    event_loop.exit();
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1972,10 +3278,17 @@ impl ApplicationHandler for Viewer {
                     crate::effects::apply_script_effect(&mut a.gpu, change);
                 }
                 a.gpu.render(&self.scene, &self.camera, &options, &view, a.config.format);
+                let ui_capturing = self.overlay.as_ref().is_some_and(|o| matches!(o.input_class(), crate::gamepad::Class::Gui | crate::gamepad::Class::Dialog));
+                let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.wants_combat_hud());
+                let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.wants_hide_vanilla_action_bar());
                 if let Some(o) = self.overlay.as_mut() {
+                    o.set_hide_vanilla_hud(hide_vanilla_hud);
+                    o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
                     o.draw(&a.gpu.device, &a.gpu.queue, &view, a.config.format, (a.config.width, a.config.height), options.gamma);
                 }
-                if let Some(pt) = self.playtest.as_mut() {
+                if !ui_capturing
+                    && let Some(pt) = self.playtest.as_mut()
+                {
                     pt.draw(&a.gpu.device, &a.gpu.queue, &view, a.config.format, (a.config.width, a.config.height), options.gamma, &self.camera);
                 }
                 frame.present();
@@ -2112,5 +3425,1155 @@ mod play_camera_tests {
         // Pulling RT again after release refires RT cleanly while LT stays held.
         let (down, edges) = step_triggers(down, (0.6, 0.9));
         assert_eq!((down, edges), ((true, true), (false, true)));
+    }
+}
+
+#[cfg(test)]
+mod redeemed_platform_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::gamepad::{Class, FakePad, PadFrame};
+    use tsl_world::properties::ItemProperty;
+    use tsl_world::{Creature, Item, ObjectId};
+
+    fn blank_server() -> tsl_sim::server::Server {
+        let mut area = tsl_sim::area::Area::new(
+            tsl_world::Area::new(ObjectId(1)),
+            tsl_walkmesh::Area {
+                rooms: Vec::new(),
+                materials: tsl_walkmesh::SurfaceMaterials::from_masks(tsl_walkmesh::MaterialMasks {
+                    walkable: 0,
+                    walk_check: 0,
+                    line_of_sight: 0,
+                    all: 0,
+                }),
+            },
+        );
+        area.list.clear();
+        tsl_sim::server::Server {
+            module: tsl_sim::server::Module::default(),
+            area: Some(area),
+            area_header: tsl_world::Area::new(ObjectId(1)),
+            area_paths: None,
+            area_map: None,
+            globals: tsl_nwscript::commands::globals::Image::default(),
+            factions: tsl_nwscript::commands::factions::Table::default(),
+            clock: tsl_sim::clock::WorldTimer::default(),
+            events: tsl_sim::events::Queue::default(),
+            ai: tsl_sim::events::AiLists::default(),
+            states: std::collections::HashMap::new(),
+            party: tsl_sim::server::Party::default(),
+            ids: tsl_world::ObjectIds::default(),
+            rand_seed: 0,
+            effect_counter: 1,
+            sanctuary: Vec::new(),
+            load_from_save: false,
+            run_script_var: 0,
+            script_params: [0; 5],
+            script_string: Vec::new(),
+            script_params_unknown: false,
+            return_strref: [0; 3],
+            load: tsl_sim::server::LoadKind::Templates,
+            made: Vec::new(),
+            git_creatures: Vec::new(),
+            warnings: Vec::new(),
+            visited: std::collections::HashMap::new(),
+            player_override: None,
+            save_dir: None,
+            rules: tsl_world::rules::TableSet::new(1),
+            resman: tsl_resman::ResMan::new(std::path::PathBuf::new()),
+            game: std::path::PathBuf::new(),
+            dialogue: Default::default(),
+            tokens: Default::default(),
+            token_names: None,
+            client_attacks: Vec::new(),
+            client_last_targets: Vec::new(),
+            client_notes: Vec::new(),
+            client_power_items: Vec::new(),
+            client_combat: Default::default(),
+            client: None,
+            movies: Default::default(),
+            pazaak: Default::default(),
+            cutscene: Default::default(),
+            vfx: Default::default(),
+            barks: Default::default(),
+            client_stores: Vec::new(),
+            client_upgrades: Vec::new(),
+            client_chemicals: Vec::new(),
+            client_galaxy_maps: Vec::new(),
+            autosave_pending: false,
+            autosave_requested: false,
+            presentation: Default::default(),
+            temp_death: Default::default(),
+            client_party_selections: Vec::new(),
+            client_containers: Vec::new(),
+            open_containers: Default::default(),
+            client_cc: Vec::new(),
+            journal_party: Default::default(),
+            use_client: Default::default(),
+            summary_events: Vec::new(),
+            summary_suppressed: 0,
+            excited_durations: None,
+            pending_level_dlg: false,
+        }
+    }
+
+    fn add_test_creature(server: &mut tsl_sim::server::Server, mut c: Creature) {
+        let oid = c.object.id;
+        let id = oid.0;
+        server.module.tags.add(&c.object.tag, id);
+        let pathfind = tsl_sim::walker(&c, &server.rules);
+        if let Some(area) = server.area.as_mut() {
+            c.object.area = area.header.id;
+            area.objects.insert(oid, tsl_sim::Thing::Creature(Box::new(tsl_sim::area::Creature { data: c, pathfind })));
+            if !area.list.contains(&oid) {
+                area.list.push(oid);
+            }
+        }
+    }
+
+    fn make_item(id: u32, base_item: u32, tag: &str) -> Item {
+        let mut item = Item::new(ObjectId(id));
+        item.base_item = base_item;
+        item.object.tag = tag.as_bytes().to_vec();
+        item
+    }
+
+    #[test]
+    fn classify_overlay_input_maps_all_classes() {
+        assert_eq!(classify_overlay_input(Class::Play), (false, false));
+        assert_eq!(classify_overlay_input(Class::MiniGame), (false, false));
+        assert_eq!(classify_overlay_input(Class::Gui), (false, true));
+        assert_eq!(classify_overlay_input(Class::Dialog), (true, true));
+    }
+
+    #[test]
+    fn sim_weapon_info_classifies_sabers_blasters_melee_and_properties() {
+        let unarmed = SimWeaponInfo::unarmed();
+        assert_eq!(unarmed.base_item, u32::MAX);
+        assert!(!unarmed.is_lightsaber && !unarmed.is_blaster && !unarmed.is_melee && !unarmed.keen);
+
+        let mut saber = make_item(10, 9, "g_w_dblsbr01");
+        saber.upgrades = 1 << 2;
+        saber.properties[1].push(ItemProperty { kind: tsl_rules::combat::PROPERTY_KEEN, upgrade_type: 0xff, ..Default::default() });
+        saber.properties[1].push(ItemProperty { kind: 5, cost_value: 3, upgrade_type: 0xff, ..Default::default() }); // +3 enhancement (atk & dmg)
+        saber.properties[1].push(ItemProperty { kind: 38, cost_value: 2, upgrade_type: 2, ..Default::default() }); // +2 atk (active upgrade slot 2)
+        saber.properties[1].push(ItemProperty { kind: 11, cost_value: 4, upgrade_type: 3, ..Default::default() }); // inactive upgrade slot 3
+        saber.properties[1].push(ItemProperty { kind: 11, cost_value: 2, upgrade_type: 0xff, ..Default::default() }); // +2 dmg
+        saber.properties[1].push(ItemProperty { kind: 8, cost_value: 1, upgrade_type: 0xff, ..Default::default() }); // -1 atk penalty
+        let info = SimWeaponInfo::from_item(&saber, None);
+        assert_eq!(info.base_item, 9);
+        assert_eq!(info.tag, "g_w_dblsbr01");
+        assert!(info.is_lightsaber);
+        assert!(info.is_double_bladed);
+        assert!(info.is_melee);
+        assert!(!info.is_blaster);
+        assert!(info.keen);
+        assert_eq!(info.atk_bonus, 3 + 2 - 1);
+        assert_eq!(info.dmg_bonus, 3 + 2);
+
+        let pistol = make_item(11, 12, "w_blaste_01");
+        let p_info = SimWeaponInfo::from_item(&pistol, None);
+        assert!(p_info.is_blaster);
+        assert!(!p_info.is_lightsaber);
+        assert!(!p_info.is_melee);
+
+        let sword = make_item(12, 3, "g_w_vbrswrd01");
+        let s_info = SimWeaponInfo::from_item(&sword, None);
+        assert!(s_info.is_melee);
+        assert!(!s_info.is_lightsaber);
+        assert!(!s_info.is_blaster);
+    }
+
+    #[test]
+    fn sim_party_snapshot_from_server_extracts_pc_companions_and_all_hostiles() {
+        let mut server = blank_server();
+        let pc_id = ObjectId(0x100);
+        let atton_id = ObjectId(0x101);
+        let handmaiden_id = ObjectId(0x102);
+        let sith_id = ObjectId(0x201);
+        let droid_id = ObjectId(0x202);
+        let beast_id = ObjectId(0x203);
+        let dead_id = ObjectId(0x204);
+        let friendly_id = ObjectId(0x205);
+
+        let mut pc = Creature::new(pc_id);
+        pc.object.tag = b"PLAYER".to_vec();
+        pc.stats.abilities = [24, 22, 16, 24, 20, 18];
+        pc.stats.good_evil = 72;
+        pc.object.max_hp = 300;
+        pc.object.current_hp = 265;
+        pc.stats.force_points = 300;
+        pc.stats.rules.current_force_points = 240;
+        pc.stats.rules.class_count = 2;
+        pc.stats.rules.classes[0].class = 3; // Jedi Guardian
+        pc.stats.rules.classes[0].level = 15;
+        pc.stats.rules.classes[0].known[0] = vec![0x1a, 0x25];
+        pc.stats.rules.classes[1].class = 14; // Jedi Weapon Master
+        pc.stats.rules.classes[1].level = 5;
+        pc.stats.rules.classes[1].known[0] = vec![0x25, 0x19]; // 0x25 duplicate must deduplicate
+        pc.stats.rules.feats = vec![0x03, 0x24, 0x105];
+        pc.stats.rules.bonus_feats = vec![0x24, 0x108, 0x67]; // combines BOTH feats & bonus_feats!
+        pc.equipment.push((0x10, make_item(0x300, 8, "g_w_lghtsbr01")));
+        pc.equipment.push((0x20, make_item(0x301, 10, "g_w_shortsbr01")));
+        pc.party_member = 1;
+        pc.stats.faction = 0;
+
+        let mut atton = Creature::new(atton_id);
+        atton.object.tag = b"p_atton".to_vec();
+        atton.stats.first_name = tsl_world::loc::Loc { strref: u32::MAX, strings: vec![(0, b"Atton".to_vec())], fetched: false };
+        atton.object.max_hp = 220;
+        atton.object.current_hp = 220;
+        atton.party_member = 1;
+        atton.stats.faction = 0;
+        atton.equipment.push((0x10, make_item(0x302, 12, "w_blaste_atton")));
+
+        let mut handmaiden = Creature::new(handmaiden_id);
+        handmaiden.object.tag = b"p_handmaiden".to_vec();
+        handmaiden.stats.first_name = tsl_world::loc::Loc { strref: u32::MAX, strings: vec![(0, b"Handmaiden".to_vec())], fetched: false };
+        handmaiden.object.max_hp = 280;
+        handmaiden.object.current_hp = 280;
+        handmaiden.party_member = 1;
+        handmaiden.stats.faction = 0;
+        handmaiden.equipment.push((0x10, make_item(0x303, 7, "w_staff_hand")));
+
+        let mut sith = Creature::new(sith_id);
+        sith.object.tag = b"sith_assassin".to_vec();
+        sith.stats.first_name = tsl_world::loc::Loc { strref: u32::MAX, strings: vec![(0, b"Sith Marauder".to_vec())], fetched: false };
+        sith.stats.race = 6;
+        sith.stats.faction = 1;
+        sith.object.max_hp = 180;
+        sith.object.current_hp = 180;
+        sith.equipment.push((0x10, make_item(0x304, 8, "g_w_lghtsbr_red")));
+
+        let mut droid = Creature::new(droid_id);
+        droid.object.tag = b"hk_50".to_vec();
+        droid.stats.race = 5; // Droid
+        droid.stats.faction = 1;
+        droid.object.max_hp = 140;
+        droid.object.current_hp = 140;
+        droid.equipment.push((0x10, make_item(0x305, 16, "w_rifle_hk")));
+
+        let mut beast = Creature::new(beast_id);
+        beast.object.tag = b"kinrath".to_vec();
+        beast.stats.race = 0; // Beast
+        beast.stats.faction = 1;
+        beast.object.max_hp = 90;
+        beast.object.current_hp = 90;
+
+        let mut dead = Creature::new(dead_id);
+        dead.object.tag = b"dead_sith".to_vec();
+        dead.stats.race = 6;
+        dead.stats.faction = 1;
+        dead.object.max_hp = 100;
+        dead.object.current_hp = 0;
+
+        let mut friendly = Creature::new(friendly_id);
+        friendly.object.tag = b"merchant".to_vec();
+        friendly.stats.race = 6;
+        friendly.stats.faction = 2; // Commoner/friendly
+        friendly.object.max_hp = 60;
+        friendly.object.current_hp = 60;
+
+        server.party.controlled = Some(pc_id.0);
+        server.party.creatures = vec![pc_id.0, atton_id.0, handmaiden_id.0];
+        server.party.client_slots = vec![pc_id.0, atton_id.0, handmaiden_id.0];
+        for c in [pc, atton, handmaiden, sith, droid, beast, dead, friendly] {
+            add_test_creature(&mut server, c);
+        }
+
+        let scene = Scene::blank();
+        let snap = SimPartySnapshot::from_server_with(&server, &scene, Some(0), None, |id| match id {
+            0x101 => Some(1),
+            0x102 => Some(2),
+            0x201 => Some(3),
+            0x202 => Some(4),
+            0x203 => Some(5),
+            _ => None,
+        })
+        .expect("snapshot built");
+
+        assert_eq!(snap.pc_id, pc_id.0);
+        assert_eq!(snap.abilities, [24, 22, 16, 24, 20, 18]);
+        assert_eq!(snap.level, 20);
+        assert_eq!(snap.classes, vec![(3, 15), (14, 5)]);
+        assert_eq!(snap.feats, vec![0x03, 0x24, 0x105, 0x108, 0x67]);
+        assert_eq!(snap.known_powers, vec![0x1a, 0x25, 0x19]);
+        assert_eq!(snap.good_evil, 72);
+        assert_eq!((snap.max_hp, snap.current_hp), (300, 265));
+        assert_eq!((snap.max_fp, snap.current_fp), (300, 240));
+        assert!(snap.main_weapon.is_lightsaber);
+        assert!(snap.off_weapon.as_ref().is_some_and(|w| w.is_lightsaber && w.base_item == 10));
+
+        assert_eq!(snap.companions.len(), 2);
+        assert_eq!(snap.companions[0].sim_id, atton_id.0);
+        assert_eq!(snap.companions[0].scene_inst, Some(1));
+        assert!(snap.companions[0].is_ranged);
+        assert_eq!(snap.companions[1].sim_id, handmaiden_id.0);
+        assert_eq!(snap.companions[1].scene_inst, Some(2));
+        assert!(!snap.companions[1].is_ranged);
+
+        assert_eq!(snap.hostiles.len(), 3, "includes humanoid saber Sith, blaster droid, and beast; excludes dead & friendly");
+        let h_sith = snap.hostiles.iter().find(|h| h.sim_id == sith_id.0).expect("Sith hostile");
+        assert!(h_sith.is_humanoid && !h_sith.is_droid && !h_sith.is_beast && h_sith.wields_saber && !h_sith.wields_blaster);
+        assert_eq!(h_sith.scene_inst, Some(3));
+        assert_eq!(h_sith.name, "Sith Marauder");
+
+        let h_droid = snap.hostiles.iter().find(|h| h.sim_id == droid_id.0).expect("Droid hostile");
+        assert!(h_droid.is_droid && !h_droid.is_humanoid && !h_droid.is_beast && h_droid.wields_blaster && !h_droid.wields_saber);
+
+        let h_beast = snap.hostiles.iter().find(|h| h.sim_id == beast_id.0).expect("Beast hostile");
+        assert!(h_beast.is_beast && !h_beast.is_humanoid && !h_beast.is_droid && !h_beast.wields_saber && !h_beast.wields_blaster);
+    }
+
+    struct MockOverlay {
+        class: Rc<RefCell<Class>>,
+        key_calls: Rc<RefCell<Vec<(KeyCode, bool)>>>,
+        server: Option<tsl_sim::server::Server>,
+        prompt: Rc<RefCell<Option<(String, String)>>>,
+        use_ahead_calls: Rc<RefCell<usize>>,
+        hide_hud: Rc<RefCell<bool>>,
+    }
+
+    impl Overlay for MockOverlay {
+        fn set_hide_vanilla_hud(&mut self, hide: bool) {
+            *self.hide_hud.borrow_mut() = hide;
+        }
+        fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> Framed {
+            Framed { captured: matches!(*self.class.borrow(), Class::Gui | Class::Dialog), ..Default::default() }
+        }
+        fn key(&mut self, key: KeyCode, pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+            self.key_calls.borrow_mut().push((key, pressed));
+            // Simulate PlayUi::key returning false on key-up, Shift, and KeyP during Dialog/Gui.
+            false
+        }
+        fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+        fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+            // Simulate click outside a dialog widget returning false.
+            false
+        }
+        fn wheel(&mut self, _up: bool) {}
+        fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+        fn server(&self) -> Option<&tsl_sim::server::Server> {
+            self.server.as_ref()
+        }
+        fn input_class(&self) -> Class {
+            *self.class.borrow()
+        }
+        fn nearest_interact_prompt(&self, _play: &Play) -> Option<(String, String)> {
+            self.prompt.borrow().clone()
+        }
+        fn use_door_ahead(&mut self, _play: &Play) -> Option<String> {
+            *self.use_ahead_calls.borrow_mut() += 1;
+            Some("mock use_door_ahead".to_string())
+        }
+        fn draw(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _target: &wgpu::TextureView, _format: wgpu::TextureFormat, _size: (u32, u32), _gamma: f32) {}
+    }
+
+    struct HookCounts {
+        overlay_states: Vec<(bool, bool)>,
+        snapshots: Vec<SimPartySnapshot>,
+        interact_prompts: Vec<Option<(String, String)>>,
+        pending_interact: bool,
+        wants_combat_hud: bool,
+        menu_open: bool,
+        pad_calls: usize,
+        mouse_calls: Vec<(MouseButton, bool)>,
+        key_calls: Vec<(KeyCode, bool, bool)>,
+    }
+
+    impl Default for HookCounts {
+        fn default() -> Self {
+            Self {
+                overlay_states: Vec::new(),
+                snapshots: Vec::new(),
+                interact_prompts: Vec::new(),
+                pending_interact: false,
+                wants_combat_hud: true,
+                menu_open: false,
+                pad_calls: 0,
+                mouse_calls: Vec::new(),
+                key_calls: Vec::new(),
+            }
+        }
+    }
+
+    struct MockPlaytest {
+        counts: Rc<RefCell<HookCounts>>,
+    }
+
+    impl PlaytestHook for MockPlaytest {
+        fn wants_combat_hud(&self) -> bool {
+            self.counts.borrow().wants_combat_hud
+        }
+        fn menu_open(&self) -> bool {
+            self.counts.borrow().menu_open
+        }
+        fn set_overlay_state(&mut self, in_dialog: bool, ui_capturing: bool) {
+            self.counts.borrow_mut().overlay_states.push((in_dialog, ui_capturing));
+        }
+        fn sync_sim_snapshot(&mut self, snap: &SimPartySnapshot) {
+            self.counts.borrow_mut().snapshots.push(snap.clone());
+        }
+        fn set_interact_prompt(&mut self, prompt: Option<(String, String)>) {
+            self.counts.borrow_mut().interact_prompts.push(prompt);
+        }
+        fn take_interact_door_request(&mut self) -> bool {
+            let mut c = self.counts.borrow_mut();
+            std::mem::take(&mut c.pending_interact)
+        }
+        fn on_pad(
+            &mut self,
+            _pad_name: &str,
+            _pad_ids: Option<(u16, u16)>,
+            _frame: Option<&crate::gamepad::PadFrame>,
+            _scene: &mut Scene,
+            _play: Option<&mut Play>,
+        ) -> bool {
+            self.counts.borrow_mut().pad_calls += 1;
+            true
+        }
+        fn on_key(
+            &mut self,
+            code: KeyCode,
+            pressed: bool,
+            repeat: bool,
+            _shift: bool,
+            _alt: bool,
+            _scene: &mut Scene,
+            _play: Option<&mut Play>,
+        ) -> bool {
+            self.counts.borrow_mut().key_calls.push((code, pressed, repeat));
+            true
+        }
+        fn on_mouse_button(
+            &mut self,
+            button: MouseButton,
+            pressed: bool,
+            _looking: bool,
+            _scene: &mut Scene,
+            _play: Option<&mut Play>,
+        ) -> bool {
+            self.counts.borrow_mut().mouse_calls.push((button, pressed));
+            true
+        }
+    }
+
+    #[test]
+    fn viewer_ui_capturing_blocks_pad_mouse_and_key_leaks_to_playtest() {
+        let class = Rc::new(RefCell::new(Class::Dialog));
+        let overlay_keys = Rc::new(RefCell::new(Vec::new()));
+        let counts = Rc::new(RefCell::new(HookCounts::default()));
+
+        let mut server = blank_server();
+        let pc_id = ObjectId(0x42);
+        let mut pc = Creature::new(pc_id);
+        pc.stats.rules.class_count = 1;
+        pc.stats.rules.classes[0].class = 3;
+        pc.stats.rules.classes[0].level = 20;
+        pc.object.max_hp = 300;
+        pc.object.current_hp = 300;
+        server.party.controlled = Some(pc_id.0);
+        server.party.creatures.push(pc_id.0);
+        add_test_creature(&mut server, pc);
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 800,
+                height: 600,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "test".into(),
+        );
+        viewer.overlay = Some(Box::new(MockOverlay {
+            class: class.clone(),
+            key_calls: overlay_keys.clone(),
+            server: Some(server),
+            prompt: Rc::new(RefCell::new(None)),
+            use_ahead_calls: Rc::new(RefCell::new(0)),
+            hide_hud: Rc::new(RefCell::new(false)),
+        }));
+        viewer.playtest = Some(Box::new(MockPlaytest { counts: counts.clone() }));
+        let mut frame = PadFrame::default();
+        frame.buttons = crate::gamepad::button::A;
+        viewer.pad = Some(Box::new(FakePad::holding(frame)));
+
+        // 1. Class::Dialog: NO pad, mouse (Right/Middle/Left), or key (key-up/Shift/KeyP) leaks to PlaytestHook!
+        viewer.poll_pad();
+        viewer.handle_mouse_button(MouseButton::Left, true);
+        viewer.handle_mouse_button(MouseButton::Left, false);
+        viewer.handle_mouse_button(MouseButton::Right, true);
+        viewer.handle_mouse_button(MouseButton::Middle, true);
+        viewer.handle_key(KeyCode::ShiftLeft, true, false, None);
+        viewer.handle_key(KeyCode::ShiftLeft, false, false, None);
+        viewer.handle_key(KeyCode::KeyP, true, false, None);
+        viewer.handle_key(KeyCode::KeyF, false, false, None);
+        assert_eq!(counts.borrow().pad_calls, 0, "Dialog must block pad frames from PlaytestHook::on_pad");
+        assert!(counts.borrow().mouse_calls.is_empty(), "Dialog must block Left/Right/Middle clicks even outside widgets");
+        assert!(counts.borrow().key_calls.is_empty(), "Dialog must block Shift, KeyP, and key-up from PlaytestHook::on_key");
+        assert!(!overlay_keys.borrow().is_empty(), "Dialog still delivers pad/key navigation to overlay");
+
+        // step() reports (in_dialog=true, ui_capturing=true) and pushes initial SimPartySnapshot.
+        viewer.step();
+        assert_eq!(counts.borrow().overlay_states.last().copied(), Some((true, true)));
+        assert_eq!(counts.borrow().snapshots.len(), 1);
+        assert_eq!(counts.borrow().snapshots[0].pc_id, pc_id.0);
+
+        // 2. Class::Gui: STILL blocks all PlaytestHook inputs and reports (in_dialog=false, ui_capturing=true).
+        *class.borrow_mut() = Class::Gui;
+        viewer.poll_pad();
+        viewer.handle_mouse_button(MouseButton::Left, true);
+        viewer.handle_mouse_button(MouseButton::Right, true);
+        viewer.handle_mouse_button(MouseButton::Middle, true);
+        viewer.handle_key(KeyCode::KeyP, true, false, None);
+        viewer.handle_key(KeyCode::ShiftRight, false, false, None);
+        assert_eq!(counts.borrow().pad_calls, 0, "Gui must block pad frames from PlaytestHook::on_pad");
+        assert!(counts.borrow().mouse_calls.is_empty(), "Gui must block mouse buttons from PlaytestHook");
+        assert!(counts.borrow().key_calls.is_empty(), "Gui must block keys from PlaytestHook");
+        viewer.step();
+        assert_eq!(counts.borrow().overlay_states.last().copied(), Some((false, true)));
+
+        // 3. Class::Play: inputs now reach PlaytestHook cleanly, and step() reports (false, false).
+        *class.borrow_mut() = Class::Play;
+        viewer.poll_pad();
+        viewer.handle_mouse_button(MouseButton::Left, true);
+        viewer.handle_mouse_button(MouseButton::Right, true);
+        viewer.handle_mouse_button(MouseButton::Middle, true);
+        viewer.handle_key(KeyCode::KeyF, true, false, None);
+        assert_eq!(counts.borrow().pad_calls, 1, "Play must route pad frames to PlaytestHook");
+        assert_eq!(counts.borrow().mouse_calls.len(), 3, "Play must route Left/Right/Middle clicks to PlaytestHook");
+        assert_eq!(counts.borrow().key_calls, vec![(KeyCode::KeyF, true, false)]);
+        viewer.step();
+        assert_eq!(counts.borrow().overlay_states.last().copied(), Some((false, false)));
+    }
+
+    #[test]
+    fn sim_party_snapshot_tracks_droid_control_switch_and_interact_prompts() {
+        let mut server = blank_server();
+        let exile_id = ObjectId(0xd0);
+        let t3_id = ObjectId(0xd5);
+
+        let mut exile = Creature::new(exile_id);
+        exile.object.tag = b"PLAYER".to_vec();
+        exile.stats.first_name = tsl_world::loc::Loc { strref: u32::MAX, strings: vec![(0, b"Meetra".to_vec())], fetched: false };
+        exile.stats.race = 6; // Human
+        exile.party_member = 1;
+        exile.object.max_hp = 22;
+        exile.object.current_hp = 22;
+
+        let mut t3 = Creature::new(t3_id);
+        t3.object.tag = b"p_t3m4".to_vec();
+        t3.stats.first_name = tsl_world::loc::Loc { strref: u32::MAX, strings: vec![(0, b"T3-M4".to_vec())], fetched: false };
+        t3.stats.race = 5; // Droid
+        t3.party_member = 1;
+        t3.object.max_hp = 30;
+        t3.object.current_hp = 30;
+
+        server.party.controlled = Some(exile_id.0);
+        server.party.creatures = vec![exile_id.0, t3_id.0];
+        server.party.client_slots = vec![exile_id.0, t3_id.0];
+        add_test_creature(&mut server, exile);
+        add_test_creature(&mut server, t3);
+
+        let scene = Scene::blank();
+        let snap1 = SimPartySnapshot::from_server(&server, &scene, None).expect("Exile snapshot");
+        assert_eq!(snap1.pc_id, exile_id.0);
+        assert_eq!(snap1.pc_name, "Meetra");
+        assert!(!snap1.pc_is_droid);
+
+        // Simulate `a_bet3m4` switching party control to T3-M4 and removing Exile from the area.
+        server.area.as_mut().unwrap().objects.remove(&exile_id);
+        server.party.creatures = vec![t3_id.0];
+        server.party.client_slots = vec![t3_id.0];
+        server.party.controlled = Some(t3_id.0);
+
+        let snap2 = SimPartySnapshot::from_server(&server, &scene, None).expect("T3-M4 snapshot");
+        assert_eq!(snap2.pc_id, t3_id.0);
+        assert_eq!(snap2.pc_name, "T3-M4");
+        assert!(snap2.pc_is_droid, "T3-M4 (race=5) must report pc_is_droid=true");
+
+        // Even if `party.controlled` temporarily holds stale deleted Exile ID, fallback resolves T3-M4 cleanly!
+        server.party.controlled = Some(exile_id.0);
+        let snap3 = SimPartySnapshot::from_server(&server, &scene, None).expect("fallback T3-M4 snapshot");
+        assert_eq!(snap3.pc_id, t3_id.0);
+        assert!(snap3.pc_is_droid);
+    }
+
+    #[test]
+    fn viewer_routes_interact_prompt_e_key_and_playtest_interact_request() {
+        let class = Rc::new(RefCell::new(Class::Play));
+        let overlay_keys = Rc::new(RefCell::new(Vec::new()));
+        let prompt = Rc::new(RefCell::new(Some(("USE".to_string(), "Computer Console".to_string()))));
+        let use_ahead_calls = Rc::new(RefCell::new(0usize));
+        let hide_hud = Rc::new(RefCell::new(false));
+        let counts = Rc::new(RefCell::new(HookCounts::default()));
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 800,
+                height: 600,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "test".into(),
+        );
+        viewer.play = Some(Play {
+            player: PlayerController::new(Vec3::ZERO, 0.0),
+            world: World::Server,
+            walker: tsl_walkmesh::Walker::new(0, 0.35, 0.35, 1.7),
+            instance: None,
+            follow: FollowCamera::new(
+                crate::follow::CameraStyle::default(),
+                crate::follow::CameraOptions::default(),
+                Vec3::ZERO,
+                0.0,
+                1.5,
+            ),
+            follow_input: FollowInput::default(),
+            driving: true,
+            doors: Vec::new(),
+            travel: crate::player::Travel::default(),
+            server_travel: true,
+            route: None,
+            route_detour: None,
+            paths: tsl_sim::path::Paths::default(),
+            waypoint: 0,
+            motion: PlayMotion::default(),
+            modes: crate::camera_view::ModeCameras::default(),
+            party_formation: None,
+            pose_override: false,
+            shake_offset: Vec3::ZERO,
+            speed_multiplier: 1.0,
+            debilitated: false,
+            stealth: false,
+            stealth_run: false,
+            view_override: None,
+        });
+        viewer.overlay = Some(Box::new(MockOverlay {
+            class: class.clone(),
+            key_calls: overlay_keys,
+            server: Some(blank_server()),
+            prompt: prompt.clone(),
+            use_ahead_calls: use_ahead_calls.clone(),
+            hide_hud: hide_hud.clone(),
+        }));
+        viewer.playtest = Some(Box::new(MockPlaytest { counts: counts.clone() }));
+
+        // 1. In Class::Play: step() syncs hide_vanilla_hud=true, forwards nearest_interact_prompt,
+        //    and drains + dispatches pending_interact -> use_door_ahead!
+        counts.borrow_mut().pending_interact = true;
+        viewer.step();
+        assert!(*hide_hud.borrow(), "Viewer::step must sync hide_vanilla_hud=true when playtest is active");
+        assert_eq!(
+            counts.borrow().interact_prompts.last().cloned(),
+            Some(Some(("USE".to_string(), "Computer Console".to_string()))),
+            "Viewer::step must forward Overlay::nearest_interact_prompt to PlaytestHook::set_interact_prompt"
+        );
+        assert_eq!(*use_ahead_calls.borrow(), 1, "Pending F/A interact request must invoke Overlay::use_door_ahead");
+        assert!(!counts.borrow().pending_interact, "Pending interact request must be drained");
+
+        // 2. In Class::Dialog: step() clears prompt to None AND drains buffered pending_interact without firing!
+        *class.borrow_mut() = Class::Dialog;
+        counts.borrow_mut().pending_interact = true;
+        viewer.step();
+        assert_eq!(
+            counts.borrow().interact_prompts.last().cloned(),
+            Some(None),
+            "Interact prompt must clear to None while dialog is open"
+        );
+        assert_eq!(*use_ahead_calls.borrow(), 1, "Dialog must block pending interact requests");
+        assert!(!counts.borrow().pending_interact, "Dialog must still drain stale pending interact requests");
+
+        // KeyE in Dialog must also NOT fire use_door_ahead!
+        viewer.handle_key(KeyCode::KeyE, true, false, None);
+        assert_eq!(*use_ahead_calls.borrow(), 1, "KeyE must be blocked while ui_capturing");
+
+        // 3. Back to Class::Play without playtest eating KeyE: KeyE fires use_door_ahead cleanly!
+        *class.borrow_mut() = Class::Play;
+        viewer.playtest = None;
+        viewer.handle_key(KeyCode::KeyE, true, false, None);
+        assert_eq!(*use_ahead_calls.borrow(), 2, "KeyE in Class::Play must invoke Overlay::use_door_ahead");
+    }
+
+    #[test]
+    fn viewer_dynamic_hide_vanilla_hud_follows_wants_combat_hud_and_gates_mouse() {
+        let class = Rc::new(RefCell::new(Class::Play));
+        let overlay_keys = Rc::new(RefCell::new(Vec::new()));
+        let prompt = Rc::new(RefCell::new(Some(("USE".to_string(), "Computer Console".to_string()))));
+        let use_ahead_calls = Rc::new(RefCell::new(0usize));
+        let hide_hud = Rc::new(RefCell::new(true));
+        let counts = Rc::new(RefCell::new(HookCounts { wants_combat_hud: false, ..HookCounts::default() }));
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 800,
+                height: 600,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "test".into(),
+        );
+        viewer.play = Some(Play {
+            player: PlayerController::new(Vec3::ZERO, 0.0),
+            world: World::Server,
+            walker: tsl_walkmesh::Walker::new(0, 0.35, 0.35, 1.7),
+            instance: None,
+            follow: FollowCamera::new(
+                crate::follow::CameraStyle::default(),
+                crate::follow::CameraOptions::default(),
+                Vec3::ZERO,
+                0.0,
+                1.5,
+            ),
+            follow_input: FollowInput::default(),
+            driving: true,
+            doors: Vec::new(),
+            travel: crate::player::Travel::default(),
+            server_travel: true,
+            route: None,
+            route_detour: None,
+            paths: tsl_sim::path::Paths::default(),
+            waypoint: 0,
+            motion: PlayMotion::default(),
+            modes: crate::camera_view::ModeCameras::default(),
+            party_formation: None,
+            pose_override: false,
+            shake_offset: Vec3::ZERO,
+            speed_multiplier: 1.0,
+            debilitated: false,
+            stealth: false,
+            stealth_run: false,
+            view_override: None,
+        });
+        viewer.overlay = Some(Box::new(MockOverlay {
+            class: class.clone(),
+            key_calls: overlay_keys,
+            server: Some(blank_server()),
+            prompt: prompt.clone(),
+            use_ahead_calls: use_ahead_calls.clone(),
+            hide_hud: hide_hud.clone(),
+        }));
+        viewer.playtest = Some(Box::new(MockPlaytest { counts: counts.clone() }));
+
+        // 1. Out of combat (`wants_combat_hud == false`): vanilla HUD & target reticle visible,
+        //    Redeemed interact prompt cleared to `None`, and LMB/RMB/MMB never leak into combat swings!
+        viewer.step();
+        assert!(!*hide_hud.borrow(), "Peaceful exploration must set hide_vanilla_hud=false");
+        assert_eq!(
+            counts.borrow().interact_prompts.last().cloned(),
+            Some(None),
+            "Peaceful exploration must clear Redeemed interact_prompt to None"
+        );
+        viewer.handle_mouse_button(MouseButton::Left, true);
+        viewer.handle_mouse_button(MouseButton::Right, true);
+        viewer.handle_mouse_button(MouseButton::Middle, true);
+        assert!(
+            counts.borrow().mouse_calls.is_empty(),
+            "Peaceful exploration must NOT leak LMB/RMB/MMB to PlaytestHook::on_mouse_button"
+        );
+        assert!(viewer.look_raw, "RMB in peaceful exploration must drive native vanilla mouse look");
+        viewer.handle_mouse_button(MouseButton::Right, false);
+        assert!(!viewer.look_raw);
+
+        // Even out of combat, opening the Redeemed Controls overlay (`menu_open == true`) receives LMB cleanly!
+        counts.borrow_mut().menu_open = true;
+        viewer.handle_mouse_button(MouseButton::Left, true);
+        assert_eq!(counts.borrow().mouse_calls, vec![(MouseButton::Left, true)]);
+        counts.borrow_mut().menu_open = false;
+        counts.borrow_mut().mouse_calls.clear();
+
+        // 2. Entering combat (`wants_combat_hud == true`): vanilla HUD hides, interact prompt restores,
+        //    and unhandled LMB/RMB/MMB route cleanly to PlaytestHook!
+        counts.borrow_mut().wants_combat_hud = true;
+        viewer.step();
+        assert!(*hide_hud.borrow(), "Active combat must set hide_vanilla_hud=true");
+        assert_eq!(
+            counts.borrow().interact_prompts.last().cloned(),
+            Some(Some(("USE".to_string(), "Computer Console".to_string()))),
+            "Active combat restores nearest_interact_prompt forwarding"
+        );
+        viewer.handle_mouse_button(MouseButton::Left, true);
+        viewer.handle_mouse_button(MouseButton::Right, true);
+        viewer.handle_mouse_button(MouseButton::Middle, true);
+        assert_eq!(
+            counts.borrow().mouse_calls,
+            vec![
+                (MouseButton::Left, true),
+                (MouseButton::Right, true),
+                (MouseButton::Middle, true),
+            ]
+        );
+
+        // 3. Leaving combat (`wants_combat_hud == false` again): cleanly restores vanilla HUD & clears prompt!
+        counts.borrow_mut().wants_combat_hud = false;
+        viewer.step();
+        assert!(!*hide_hud.borrow(), "Exiting combat restores hide_vanilla_hud=false");
+        assert_eq!(counts.borrow().interact_prompts.last().cloned(), Some(None));
+    }
+
+    #[test]
+    fn sim_party_snapshot_pc_in_sim_combat_detects_attacks_aggro_ignores_bash_and_clears_on_kill() {
+        let mut server = blank_server();
+        let pc_id = ObjectId(0x100);
+        let ally_id = ObjectId(0x101);
+        let droid1_id = ObjectId(0x201);
+        let droid2_id = ObjectId(0x202);
+        let locker_id = ObjectId(0x301);
+
+        let mut pc = Creature::new(pc_id);
+        pc.object.tag = b"PLAYER".to_vec();
+        pc.party_member = 1;
+        pc.stats.faction = 0;
+        pc.object.max_hp = 38;
+        pc.object.current_hp = 38;
+
+        let mut ally = Creature::new(ally_id);
+        ally.object.tag = b"p_atton".to_vec();
+        ally.party_member = 1;
+        ally.stats.faction = 0;
+        ally.object.max_hp = 30;
+        ally.object.current_hp = 30;
+
+        let mut droid1 = Creature::new(droid1_id);
+        droid1.object.tag = b"mining_droid_1".to_vec();
+        droid1.stats.race = 5;
+        droid1.stats.faction = 1;
+        droid1.object.max_hp = 40;
+        droid1.object.current_hp = 40;
+
+        let mut droid2 = Creature::new(droid2_id);
+        droid2.object.tag = b"mining_droid_2".to_vec();
+        droid2.stats.race = 5;
+        droid2.stats.faction = 1;
+        droid2.object.max_hp = 40;
+        droid2.object.current_hp = 40;
+
+        let mut locker = tsl_world::Placeable::new(locker_id);
+        locker.object.tag = b"locked_crate".to_vec();
+        locker.locked = 1;
+
+        server.party.controlled = Some(pc_id.0);
+        server.party.creatures = vec![pc_id.0, ally_id.0];
+        server.party.client_slots = vec![pc_id.0, ally_id.0];
+        for c in [pc, ally, droid1, droid2] {
+            add_test_creature(&mut server, c);
+        }
+        {
+            let area = server.area.as_mut().unwrap();
+            area.objects.insert(locker_id, tsl_sim::Thing::Placeable(Box::new(locker)));
+            area.list.push(locker_id);
+        }
+
+        fn creature_mut(server: &mut tsl_sim::server::Server, id: ObjectId) -> &mut Creature {
+            match server.area.as_mut().unwrap().objects.get_mut(&id).unwrap() {
+                tsl_sim::Thing::Creature(c) => &mut c.data,
+                _ => panic!("expected creature {id:?}"),
+            }
+        }
+
+        let scene = Scene::blank();
+
+        // 1. Unaggroed living hostiles in area -> peaceful exploration (`pc_in_sim_combat == false`).
+        let snap = SimPartySnapshot::from_server(&server, &scene, None).expect("peaceful snap");
+        assert_eq!(snap.hostiles.len(), 2);
+        assert!(!snap.pc_in_sim_combat, "unaggroed hostiles must NOT trigger pc_in_sim_combat");
+
+        // 2. Bashing a locked footlocker (non-creature target, even with IN_COMBAT=1) -> stays out of combat!
+        {
+            let c = creature_mut(&mut server, pc_id);
+            c.combat_round.creature_fields.push((0x520, 1));
+            c.combat_round.actions.push_back(tsl_world::round::RoundAction {
+                target: locker_id.0,
+                ..Default::default()
+            });
+        }
+        let snap_bash = SimPartySnapshot::from_server(&server, &scene, None).expect("bash snap");
+        assert!(!snap_bash.pc_in_sim_combat, "bashing a locked placeable/door must NOT trigger combat mode");
+
+        // 3. Player clicks Attack on `droid1` via vanilla target reticle -> `pc_in_sim_combat == true`!
+        {
+            let c = creature_mut(&mut server, pc_id);
+            c.combat_round.creature_fields.clear();
+            c.combat_round.actions.clear();
+            c.combat_round.actions.push_back(tsl_world::round::RoundAction {
+                target: droid1_id.0,
+                ..Default::default()
+            });
+        }
+        let snap_atk = SimPartySnapshot::from_server(&server, &scene, None).expect("attack snap");
+        assert!(snap_atk.pc_in_sim_combat, "PC attack action targeting living hostile must set pc_in_sim_combat=true");
+
+        // 4. Clear PC actions; hostile `droid1` enters combat (`IN_COMBAT = 1`) -> `pc_in_sim_combat == true`!
+        {
+            creature_mut(&mut server, pc_id).combat_round.actions.clear();
+            creature_mut(&mut server, droid1_id).combat_round.creature_fields.push((0x520, 1));
+        }
+        let snap_aggro = SimPartySnapshot::from_server(&server, &scene, None).expect("aggro snap");
+        assert!(snap_aggro.pc_in_sim_combat, "hostile creature in IN_COMBAT against party must set pc_in_sim_combat=true");
+
+        // 5. Once `droid1` dies (`current_hp = 0`), even though `droid2` is alive & unaggroed elsewhere -> `false`!
+        {
+            creature_mut(&mut server, droid1_id).object.current_hp = 0;
+        }
+        let snap_clear = SimPartySnapshot::from_server(&server, &scene, None).expect("post-kill snap");
+        assert_eq!(snap_clear.hostiles.len(), 1);
+        assert!(!snap_clear.pc_in_sim_combat, "slaying the engaged hostile clears pc_in_sim_combat even when other hostiles remain unaggroed");
+    }
+
+    #[test]
+    fn sim_party_snapshot_captures_movement_rate_species_consumables_mines_and_mandalore_implant() {
+        let mut server = blank_server();
+        let exile_id = ObjectId(0x100);
+        let droid_id = ObjectId(0x101);
+
+        let mut exile = Creature::new(exile_id);
+        exile.object.tag = b"PLAYER".to_vec();
+        exile.party_member = 1;
+        exile.stats.race = 6;
+        exile.object.max_hp = 40;
+        exile.object.current_hp = 40;
+
+        let mut droid = Creature::new(droid_id);
+        droid.object.tag = b"p_t3m4".to_vec();
+        droid.party_member = 1;
+        droid.stats.race = 5;
+        droid.object.max_hp = 30;
+        droid.object.current_hp = 30;
+
+        let make_item = |id: u32, tag: &[u8], stack: u32| {
+            let mut it = tsl_world::Item::new(ObjectId(id));
+            it.object.tag = tag.to_vec();
+            it.stack_size = stack;
+            it
+        };
+        server.party.items = vec![
+            make_item(0x501, b"g_i_adrnaline001", 2),
+            make_item(0x502, b"g_i_medeqpmnt01", 3),
+            make_item(0x503, b"g_i_medeqpmnt01", 2),
+            make_item(0x504, b"g_i_medeqpmnt08", 1),
+            make_item(0x505, b"g_i_medeqpmnt04", 4),
+            make_item(0x506, b"g_i_trapkit001", 2),
+            make_item(0x507, b"g_i_trapkit001", 3),
+        ];
+
+        server.party.controlled = Some(exile_id.0);
+        server.party.creatures = vec![exile_id.0, droid_id.0];
+        server.party.client_slots = vec![exile_id.0, droid_id.0];
+        add_test_creature(&mut server, exile);
+        add_test_creature(&mut server, droid);
+        let scene = Scene::blank();
+
+        // 1. Organic PC: normal speed 1.0, Medpacs/Antidotes first then Stimulants, zero droid repair kits,
+        //    aggregated mines, and pc_mandalore_implant == 0 without feat 0xcb.
+        let snap = SimPartySnapshot::from_server(&server, &scene, None).expect("organic snap");
+        assert!((snap.pc_movement_rate - 1.0).abs() < 1e-4);
+        assert_eq!(snap.pc_mandalore_implant, 0);
+        let med_tags: Vec<(&str, &str, u32)> =
+            snap.pc_medical_items.iter().map(|(r, _, ic, c)| (r.as_str(), ic.as_str(), *c)).collect();
+        assert_eq!(
+            med_tags,
+            vec![
+                ("g_i_medeqpmnt01", "ii_medeqpmnt_001", 5),
+                ("g_i_medeqpmnt08", "ii_medeqpmnt_004", 1),
+                ("g_i_adrnaline001", "ii_adrnaline_001", 2),
+            ],
+            "Organic PC must see medpacs/antidotes first, then stims, with authentic icon resrefs and zero droid repair kits"
+        );
+        let mine_tags: Vec<(&str, &str, u32)> =
+            snap.pc_mine_items.iter().map(|(r, _, ic, c)| (r.as_str(), ic.as_str(), *c)).collect();
+        assert_eq!(mine_tags, vec![("g_i_trapkit001", "ii_trapkit_001", 5)]);
+
+        // 2. Force Speed (movement_rate = 1.5 / 2.0) + Mandalore feat 0xcb + CANDEROUS_CUR_IMPLANT = 3!
+        if let Some(tsl_sim::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&exile_id) {
+            c.data.effect_fields.movement_rate = 2.0f32.to_bits();
+            c.data.stats.rules.feats.push(0xcb);
+        }
+        if let Some(gname) = tsl_nwscript::commands::globals::name_arg(crate::hud_callbacks::IMPLANT_CURRENT) {
+            server.globals.add_new(&gname, tsl_nwscript::commands::globals::KIND_NUMBER);
+            assert!(server.globals.set(&gname, tsl_nwscript::commands::globals::Kind::Number, 3));
+        }
+        let snap_fast = SimPartySnapshot::from_server(&server, &scene, None).expect("fast mandalore snap");
+        assert!((snap_fast.pc_movement_rate - 1.5).abs() < 1e-4, "Force Speed must clamp via speed_factor to 1.5");
+        assert_eq!(snap_fast.pc_mandalore_implant, 3);
+
+        // 3. Switch controlled PC to Droid (T3-M4): ONLY repair kits, zero organic medpacs/stims!
+        server.party.controlled = Some(droid_id.0);
+        let snap_droid = SimPartySnapshot::from_server(&server, &scene, None).expect("droid snap");
+        assert!(snap_droid.pc_is_droid);
+        let droid_meds: Vec<(&str, &str, u32)> =
+            snap_droid.pc_medical_items.iter().map(|(r, _, ic, c)| (r.as_str(), ic.as_str(), *c)).collect();
+        assert_eq!(
+            droid_meds,
+            vec![("g_i_medeqpmnt04", "ii_drdrepeqp_001", 4)],
+            "Droid PC must see ONLY repair/construction kits with authentic droid repair icon resref"
+        );
+    }
+
+    #[test]
+    fn viewer_forwards_action_bar_bark_consumables_mines_implant_and_dpad() {
+        struct BridgeOverlay {
+            hide_hud: Rc<RefCell<bool>>,
+            hide_action_bar: Rc<RefCell<bool>>,
+            barks: Rc<RefCell<Vec<(String, f32)>>>,
+            meds: Rc<RefCell<Vec<String>>>,
+            mines: Rc<RefCell<Vec<String>>>,
+            implants: Rc<RefCell<Vec<i8>>>,
+        }
+        impl Overlay for BridgeOverlay {
+            fn set_hide_vanilla_hud(&mut self, hide: bool) {
+                *self.hide_hud.borrow_mut() = hide;
+            }
+            fn set_hide_vanilla_action_bar(&mut self, hide: bool) {
+                *self.hide_action_bar.borrow_mut() = hide;
+            }
+            fn show_bark(&mut self, text: &str, duration_s: f32) {
+                self.barks.borrow_mut().push((text.to_string(), duration_s));
+            }
+            fn use_medical_item(&mut self, resref: &str) -> bool {
+                self.meds.borrow_mut().push(resref.to_string());
+                true
+            }
+            fn use_mine_item(&mut self, resref: &str) -> bool {
+                self.mines.borrow_mut().push(resref.to_string());
+                true
+            }
+            fn set_mandalore_implant(&mut self, implant_idx: i8) -> bool {
+                self.implants.borrow_mut().push(implant_idx);
+                true
+            }
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> Framed {
+                Framed::default()
+            }
+            fn key(&mut self, _key: KeyCode, _pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn draw(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _target: &wgpu::TextureView, _format: wgpu::TextureFormat, _size: (u32, u32), _gamma: f32) {}
+        }
+
+        struct BridgeHook {
+            hide_action_bar: bool,
+            bark: Option<(String, f32)>,
+            med: Option<String>,
+            mine: Option<String>,
+            implant: Option<i8>,
+            seen_hats: Rc<RefCell<Vec<Option<u16>>>>,
+        }
+        impl PlaytestHook for BridgeHook {
+            fn wants_combat_hud(&self) -> bool {
+                false
+            }
+            fn wants_hide_vanilla_action_bar(&self) -> bool {
+                self.hide_action_bar
+            }
+            fn take_bark_request(&mut self) -> Option<(String, f32)> {
+                self.bark.take()
+            }
+            fn take_medpac_use_request(&mut self) -> Option<String> {
+                self.med.take()
+            }
+            fn take_mine_use_request(&mut self) -> Option<String> {
+                self.mine.take()
+            }
+            fn take_mandalore_implant_request(&mut self) -> Option<i8> {
+                self.implant.take()
+            }
+            fn on_pad(
+                &mut self,
+                _pad_name: &str,
+                _pad_ids: Option<(u16, u16)>,
+                frame: Option<&crate::gamepad::PadFrame>,
+                _scene: &mut Scene,
+                _play: Option<&mut Play>,
+            ) -> bool {
+                if let Some(f) = frame {
+                    self.seen_hats.borrow_mut().push(f.hat);
+                }
+                true
+            }
+        }
+
+        let hide_hud = Rc::new(RefCell::new(true));
+        let hide_action_bar = Rc::new(RefCell::new(false));
+        let barks = Rc::new(RefCell::new(Vec::new()));
+        let meds = Rc::new(RefCell::new(Vec::new()));
+        let mines = Rc::new(RefCell::new(Vec::new()));
+        let implants = Rc::new(RefCell::new(Vec::new()));
+        let seen_hats = Rc::new(RefCell::new(Vec::new()));
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 800,
+                height: 600,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "bridge-test".into(),
+        );
+        viewer.overlay = Some(Box::new(BridgeOverlay {
+            hide_hud: hide_hud.clone(),
+            hide_action_bar: hide_action_bar.clone(),
+            barks: barks.clone(),
+            meds: meds.clone(),
+            mines: mines.clone(),
+            implants: implants.clone(),
+        }));
+        viewer.playtest = Some(Box::new(BridgeHook {
+            hide_action_bar: true,
+            bark: Some(("Stay sharp.".into(), 3.5)),
+            med: Some("g_i_medeqpmnt01".into()),
+            mine: Some("g_i_trapkit001".into()),
+            implant: Some(2),
+            seen_hats: seen_hats.clone(),
+        }));
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            hat: Some(9000),
+            ..Default::default()
+        })));
+
+        viewer.step();
+        assert!(!*hide_hud.borrow(), "exploration keeps full vanilla HUD visible");
+        assert!(*hide_action_bar.borrow(), "must forward wants_hide_vanilla_action_bar=true");
+        assert_eq!(*barks.borrow(), vec![("Stay sharp.".to_string(), 3.5)]);
+        assert_eq!(*meds.borrow(), vec!["g_i_medeqpmnt01".to_string()]);
+        assert_eq!(*mines.borrow(), vec!["g_i_trapkit001".to_string()]);
+        assert_eq!(*implants.borrow(), vec![2]);
+        assert_eq!(
+            *seen_hats.borrow(),
+            vec![Some(9000)],
+            "D-Pad hat must reach PlaytestHook::on_pad unswallowed in peaceful exploration!"
+        );
     }
 }

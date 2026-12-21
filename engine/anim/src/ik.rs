@@ -3,19 +3,19 @@
 //! Strictly opt-in under `--redeemed-pack`; zero cost and zero behavioral effect on vanilla mode
 //! or stock 2004 models lacking Tier-3 helper bones:
 //! - [`ExtendedRigSolver`]: auto-discovers optional Tier-3 bones on any [`Model`] (including
-//! `.glb` character skeletons):
-//! - **Forearm Twist Sharing** (`Rforearm_g -> RforearmL_g`, `Lforearm_g -> LforearmL_g`):
-//! decomposes axial forearm pronation/supination relative to rest and splits it `50/50`
-//! smoothly across upper forearm and lower radius/ulna twist bone — eliminating sleeve/wrist
-//! candy-wrapping while preserving exact wrist position (`< 0.1 mm` drift).
-//! - **Mid-Spine Split** (`torso_g -> torsoMid_g -> torsoUpr_g`): distributes upper-torso bend
-//! and yaw `45%` onto `torsoMid_g` and `55%` onto `torsoUpr_g` while preserving the exact
-//! combined upper-spine orientation authored on `s_female02`.
+//!   `.glb` character skeletons):
+//!   - **Forearm Twist Sharing** (`Rforearm_g -> RforearmL_g`, `Lforearm_g -> LforearmL_g`):
+//!     decomposes axial forearm pronation/supination relative to rest and splits it `50/50`
+//!     smoothly across upper forearm and lower radius/ulna twist bone — eliminating sleeve/wrist
+//!     candy-wrapping while preserving exact wrist position (`< 0.1 mm` drift).
+//!   - **Mid-Spine Split** (`torso_g -> torsoMid_g -> torsoUpr_g`): distributes upper-torso bend
+//!     and yaw `45%` onto `torsoMid_g` and `55%` onto `torsoUpr_g` while preserving the exact
+//!     combined upper-spine orientation authored on `s_female02`.
 //! - [`TwoHandHiltLockIK`]: post-`PoseGraph` analytical 2-bone left-arm IK solver
-//! (`lbicep_g -> [lbicepl_g] -> lforearm_g -> [lforearml_g] -> lhand_g`) that locks the left
-//! palm onto the live lightsaber hilt (`rhand_pos - blade_axis * 0.115`) during two-handed forms,
-//! heavy cleaves, guards, and parries — cleanly weighted (`0.0..=1.0`) so 1-handed Makashi,
-//! Soresu, Unarmed, Dual-Wield, and Force casts remain 100% untouched.
+//!   (`lbicep_g -> [lbicepl_g] -> lforearm_g -> [lforearml_g] -> lhand_g`) that locks the left
+//!   palm onto the live lightsaber hilt (`rhand_pos - blade_axis * 0.115`) during two-handed forms,
+//!   heavy cleaves, guards, and parries — cleanly weighted (`0.0..=1.0`) so 1-handed Makashi,
+//!   Soresu, Unarmed, Dual-Wield, and Force casts remain 100% untouched.
 
 use glam::{Mat3, Quat, Vec3};
 use tsl_formats::mdl::Model;
@@ -25,6 +25,9 @@ use crate::stance::{LightsaberForm, WeaponWield};
 
 /// Default distance along `-blade_axis` from `rhand` grip center to the left-hand pommel grip (meters).
 pub const DEFAULT_HILT_OFFSET_M: f32 = 0.115;
+/// Wide two-handed staff / double-bladed lightsaber grip separation along `-blade_axis` (meters).
+/// Tuned to `0.23 m` to match the baked `rk_st_*` saberstaff clips (`STAFF_HILT_OFFSET = -0.23`).
+pub const STAFF_HILT_OFFSET_M: f32 = 0.23;
 /// Hard anti-stretch cap for 2-bone arm IK (matches V3 Anti-Stretch Arm Rig `0.945`).
 pub const MAX_ARM_STRETCH: f32 = 0.945;
 /// Hard anatomical wrist distal bend ceiling (degrees; spec `<= 34°`).
@@ -47,7 +50,7 @@ struct ForearmTwistPair {
     inline_chain: bool,
     rest_upper_rot: Quat,
     rest_lower_rot: Quat,
-    /// Unit axial twist axis in `upper_idx` local space (`rest_pos[lower].normalize`).
+    /// Unit axial twist axis in `upper_idx` local space (`rest_pos[lower].normalize()`).
     twist_axis_local: Vec3,
 }
 
@@ -291,12 +294,12 @@ pub struct TwoHandHiltLockIK {
     /// Upper-arm vector in `lbicep_g` local space (`lbicep_g -> lforearm_g`).
     l_upper_vec: Vec3,
     l_upper_len: f32,
-    /// Unit bicep twist axis (`rest_pos[lbicepl_g].normalize`).
+    /// Unit bicep twist axis (`rest_pos[lbicepl_g].normalize()`).
     l_u_bicep: Vec3,
     /// Lower-arm vector in `lforearm_g` local space (`lforearm_g -> lhand_g`).
     l_lower_vec: Vec3,
     l_lower_len: f32,
-    /// Unit forearm axis (`l_lower_vec.normalize`).
+    /// Unit forearm axis (`l_lower_vec.normalize()`).
     l_u_fore: Vec3,
     /// Rest radial (thumb) direction in `lforearm_g` local space.
     l_rest_radial: Vec3,
@@ -452,6 +455,37 @@ impl TwoHandHiltLockIK {
         self.solve_left_hand_local_with_offset(model, local, scale, weight, DEFAULT_HILT_OFFSET_M);
     }
 
+    /// Wide staff / double-bladed lightsaber hilt grip separation along `-blade_axis` (meters).
+    pub const STAFF_HILT_OFFSET_M: f32 = STAFF_HILT_OFFSET_M;
+
+    /// Returns the appropriate left-hand hilt grip offset along `-blade_axis` for `wield`:
+    /// wide staff separation ([`STAFF_HILT_OFFSET_M`] = `0.23 m`) for double-bladed / two-hand
+    /// polearms, and compact pommel separation ([`DEFAULT_HILT_OFFSET_M`] = `0.115 m`) for 1H hilts.
+    #[inline]
+    pub fn hilt_offset_for_wield(wield: WeaponWield) -> f32 {
+        match wield {
+            WeaponWield::TwoHand => STAFF_HILT_OFFSET_M,
+            _ => DEFAULT_HILT_OFFSET_M,
+        }
+    }
+
+    /// Zero-copy slice variant that automatically selects the hilt separation for `wield`
+    /// (`STAFF_HILT_OFFSET_M` for `TwoHand`, `DEFAULT_HILT_OFFSET_M` for `OneHand`) and
+    /// guarantees zero-effect early-out for `DualWield` / `Unarmed`.
+    pub fn solve_left_hand_local_for_wield(
+        &mut self,
+        model: &Model,
+        local: &mut [(Vec3, Quat)],
+        scale: &[f32],
+        weight: f32,
+        wield: WeaponWield,
+    ) {
+        if matches!(wield, WeaponWield::DualWield | WeaponWield::Unarmed | WeaponWield::UnarmedStyle) {
+            return;
+        }
+        self.solve_left_hand_local_with_offset(model, local, scale, weight, Self::hilt_offset_for_wield(wield));
+    }
+
     /// Variant accepting a custom pommel offset (`hilt_offset_m`, default `0.115 m`).
     pub fn solve_left_hand_local_with_offset(
         &mut self,
@@ -561,7 +595,7 @@ impl TwoHandHiltLockIK {
         let _ = (l_elb, l_wri);
 
         // 5. Compute solved local rotations with 45/55% LbicepL_g upper-arm twist sharing
-        // and optional Tier-3 50/50% LforearmL_g forearm twist sharing.
+        //    and optional Tier-3 50/50% LforearmL_g forearm twist sharing.
         let (q_bicep_sol, q_bicepl_sol, q_fore_sol) = self.split_bicep_twist(lcol_rot, q_lbicep_w, q_lfore_w);
 
         let (q_fore_final, q_forel_final, q_handg_final) = if let Some(fl) = self.lforearml_idx {
@@ -649,12 +683,12 @@ impl TwoHandHiltLockIK {
 /// engage [`TwoHandHiltLockIK`] (`1.0`) or stay 100% untouched (`0.0`).
 ///
 /// - **Active (`1.0`)**: Two-handed lightsaber forms (`Shii-Cho`, `Djem So / Shien`),
-/// `WeaponWield::TwoHand` (double-bladed saber/staff), heavy two-handed cleaves (`rk_juyo_hvy`,
-/// `rk_ls_hvy_cleave`, `rk_ls_hvy_up`, `rk_ls_hvy_spin`, `rk_djm_*`), and two-handed guards &
-/// parries (`rk_ls_guard`, `rk_ls_parry`, held guard with saber).
+///   `WeaponWield::TwoHand` (double-bladed saber/staff), heavy two-handed cleaves (`rk_juyo_hvy`,
+///   `rk_ls_hvy_cleave`, `rk_ls_hvy_up`, `rk_ls_hvy_spin`, `rk_djm_*`), and two-handed guards &
+///   parries (`rk_ls_guard`, `rk_ls_parry`, held guard with saber).
 /// - **Inactive (`0.0`)**: 1-handed `Makashi` & `Soresu` stances/attacks, `Unarmed` /
-/// `UnarmedStyle`, `DualWield`, Force casts (`rk_force_*`, `castout*`), evades (`rk_evade*`),
-/// and athletic locomotion (`run`, `walk`, `rk_run_saber`, `runss`, `walkss`).
+///   `UnarmedStyle`, `DualWield`, Force casts (`rk_force_*`, `castout*`), evades (`rk_evade*`),
+///   and athletic locomotion (`run`, `walk`, `rk_run_saber`, `runss`, `walkss`).
 pub fn two_hand_hilt_lock_target_weight(
     form: LightsaberForm,
     wield: WeaponWield,
@@ -671,11 +705,12 @@ pub fn two_hand_hilt_lock_target_weight(
 
     let c = active_clip.to_ascii_lowercase();
 
-    // Never lock hands to hilt during Force casts, evades, unarmed clips, or running/walking!
+    // Never lock hands to hilt during Force casts, evades, unarmed clips, dual-wield clips, or running/walking!
     if c.starts_with("rk_force_")
         || c.starts_with("castout")
         || c.starts_with("rk_evade")
         || c.starts_with("rk_ua_")
+        || c.starts_with("rk_dw_")
         || c.starts_with("g8")
         || c.starts_with("g10")
         || matches!(
@@ -686,7 +721,14 @@ pub fn two_hand_hilt_lock_target_weight(
                 | "cwalk"
                 | "runss"
                 | "walkss"
+                | "runds"
+                | "walkds"
+                | "runst"
+                | "walkst"
                 | "rk_run_saber"
+                | "rk_run_unarmed"
+                | "rk_dw_run"
+                | "rk_st_run"
                 | "rk_stance_unarmed"
                 | "rk_stance_unarmed_style"
                 | "rk_jab"
@@ -702,11 +744,37 @@ pub fn two_hand_hilt_lock_target_weight(
         return 0.0;
     }
 
-    // Explicit 1-handed clips stay strictly 1-handed!
+    // Double-bladed saberstaff clips (`rk_st_*`, excluding `rk_st_run` handled above) always engage
+    // wide two-handed staff hilt lock.
+    if c.starts_with("rk_st_") {
+        return 1.0;
+    }
+
+    // Explicit 1-handed clips and single-blade flourish/spin/acrobatic clips stay strictly 1-handed
+    // (or follow their authored 1H/2H keyframe transitions without runtime IK welding the left hand
+    // onto the saber pommel mid-twirl!).
     if c.starts_with("rk_mak_")
         || c.starts_with("rk_sor_")
-        || matches!(c.as_str(), "g2r2" | "g2r3" | "rk_ls_hvy_thrust")
+        || matches!(
+            c.as_str(),
+            "g2r2"
+                | "g2r3"
+                | "rk_ls_hvy_thrust"
+                | "rk_ls_l3"
+                | "rk_ls_l4"
+                | "rk_ls_hvy_spin"
+                | "rk_juyo_spin"
+                | "rk_ls_dodge_atk"
+                | "rk_ata_spin"
+                | "rk_ata_leap"
+                | "rk_ata_butterfly"
+                | "rk_ata_somersault"
+                | "rk_ata_backflip"
+        )
     {
+        if matches!(wield, WeaponWield::TwoHand) {
+            return 1.0;
+        }
         return if guard_active || c == "rk_ls_guard" || c == "rk_ls_parry" { 1.0 } else { 0.0 };
     }
 
@@ -722,10 +790,8 @@ pub fn two_hand_hilt_lock_target_weight(
                 | "rk_ls_parry"
                 | "rk_ls_hvy_cleave"
                 | "rk_ls_hvy_up"
-                | "rk_ls_hvy_spin"
                 | "rk_juyo_hvy"
                 | "rk_juyo_flurry"
-                | "rk_juyo_spin"
                 | "g2r1"
                 | "g2r5"
         )
@@ -1028,6 +1094,210 @@ fn transfer_wrist_twist_and_clamp(
 
     let q_handg_w_new = ensure_unit(q_fore_w_new * q_loc_c);
     (q_fore_w_new, q_handg_w_new, q_loc_c)
+}
+
+/// Which hand (`Right` or `Left`) [`HandGripPoseSolver`] poses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HandSide {
+    Right,
+    Left,
+}
+
+/// Expressive runtime hand pose preset driven onto all 20 KOTOR II finger bones
+/// (`{r,l}{a,b,c,d}fngr{b,t}_g` + `{r,l}thumb{b,t}_g`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HandGripMode {
+    /// Tight cylindrical lightsaber/weapon hilt wrap (fingers + anatomically opposed thumb
+    /// locked cleanly around the 0.016 m hilt with zero floating C-claw gap!).
+    SaberGrip,
+    /// Blaster pistol / rifle trigger grip (index finger curved along trigger, middle/ring/pinky
+    /// wrapped firmly around pistol grip, thumb seated along frame).
+    BlasterGrip,
+    /// Tight clenched martial-arts fist (unarmed combat strikes & boxing guard).
+    MartialFist,
+    /// Splayed open palm for Force Push / Wave / Stasis / Healing casts.
+    ForceOpen,
+    /// Dramatic dark-side curved talon claw for Force Lightning / Storm / Kill / Drain.
+    ForceClaw,
+    /// Soft natural relaxed curl for idle / off-hand poise.
+    Relaxed,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FingerBoneSlot {
+    idx: usize,
+    rest_rot: Quat,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct HandFingerChain {
+    /// Index, middle, ring, pinky proximal (`fngrb_g`) and distal (`fngrt_g`) pairs.
+    fingers: [(Option<FingerBoneSlot>, Option<FingerBoneSlot>); 4],
+    thumb_base: Option<FingerBoneSlot>,
+    thumb_tip: Option<FingerBoneSlot>,
+}
+
+impl HandFingerChain {
+    fn is_empty(&self) -> bool {
+        self.fingers.iter().all(|(b, t)| b.is_none() && t.is_none())
+            && self.thumb_base.is_none()
+            && self.thumb_tip.is_none()
+    }
+}
+
+/// Zero-allocation runtime finger-wrapping solver for KOTOR II / Tier-3 `PR_Human_v1` hands.
+///
+/// Guarantees that lightsaber-wielding characters (both player Exile AND armed NPCs such as
+/// Visas Marr, Sith Marauder, or Mandalore, even during stock KOTOR II clips that omit finger
+/// tracks!) physically wrap all 4 fingers and the opposed thumb cleanly around the weapon hilt,
+/// clench tight fists during unarmed strikes, and open/claw cleanly during Force casts.
+#[derive(Clone, Debug, Default)]
+pub struct HandGripPoseSolver {
+    right: HandFingerChain,
+    left: HandFingerChain,
+}
+
+impl HandGripPoseSolver {
+    /// Auto-discovers all 20 KOTOR II finger bones and their rest rotations on `model`.
+    pub fn from_model(model: &Model) -> Self {
+        let rest = AnimPose::rest(model);
+        let find_slot = |name: &str| -> Option<FingerBoneSlot> {
+            let idx = model.find(name)?;
+            Some(FingerBoneSlot { idx, rest_rot: ensure_unit(rest.local[idx].1) })
+        };
+        let build_side = |prefix: char| -> HandFingerChain {
+            let mut chain = HandFingerChain::default();
+            for (i, letter) in ['a', 'b', 'c', 'd'].iter().enumerate() {
+                let bname = format!("{prefix}{letter}fngrb_g");
+                let tname = format!("{prefix}{letter}fngrt_g");
+                chain.fingers[i] = (find_slot(&bname), find_slot(&tname));
+            }
+            chain.thumb_base = find_slot(&format!("{prefix}thumbb_g"));
+            chain.thumb_tip = find_slot(&format!("{prefix}thumbt_g"));
+            chain
+        };
+        Self { right: build_side('r'), left: build_side('l') }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.right.is_empty() && self.left.is_empty()
+    }
+
+    /// Applies `mode` to `side` on `pose` with blend weight `weight` (`0.0..=1.0`, zero allocations).
+    pub fn apply_hand(&self, side: HandSide, mode: HandGripMode, weight: f32, pose: &mut AnimPose) {
+        self.apply_hand_local(side, mode, weight, &mut pose.local);
+    }
+
+    /// Applies `mode` directly to a local `(pos, rot)` pose slice (works for both `AnimPose` and `Instance`!).
+    pub fn apply_hand_local(&self, side: HandSide, mode: HandGripMode, weight: f32, local: &mut [(Vec3, Quat)]) {
+        let w = weight.clamp(0.0, 1.0);
+        if w <= 1e-4 {
+            return;
+        }
+        let chain = match side {
+            HandSide::Right => &self.right,
+            HandSide::Left => &self.left,
+        };
+        if chain.is_empty() {
+            return;
+        }
+
+        // Exact mathematically verified curl angles (degrees around local +Y by -deg) for pmbin/p_visasbb!
+        let (finger_curls, thumb_base_deg, thumb_tip_deg): ([(f32, f32); 4], (f32, f32, f32), (f32, f32, f32)) =
+            match mode {
+                HandGripMode::SaberGrip => (
+                    match side {
+                        HandSide::Right => [(88.0, 96.0), (90.0, 98.0), (92.0, 100.0), (94.0, 100.0)],
+                        HandSide::Left => [(76.0, 88.0), (78.0, 90.0), (80.0, 92.0), (82.0, 92.0)],
+                    },
+                    match side {
+                        HandSide::Right => (50.0, 26.0, -40.0),
+                        HandSide::Left => (34.0, 14.0, -22.0),
+                    },
+                    match side {
+                        HandSide::Right => (62.0, 38.0, 0.0),
+                        HandSide::Left => (44.0, 28.0, 0.0),
+                    },
+                ),
+                HandGripMode::BlasterGrip => (
+                    match side {
+                        HandSide::Right => [(24.0, 32.0), (84.0, 92.0), (88.0, 96.0), (92.0, 98.0)],
+                        HandSide::Left => [(22.0, 30.0), (78.0, 88.0), (82.0, 90.0), (86.0, 92.0)],
+                    },
+                    match side {
+                        HandSide::Right => (38.0, 20.0, -32.0),
+                        HandSide::Left => (28.0, 14.0, -20.0),
+                    },
+                    match side {
+                        HandSide::Right => (34.0, 22.0, 0.0),
+                        HandSide::Left => (26.0, 18.0, 0.0),
+                    },
+                ),
+                HandGripMode::MartialFist => (
+                    [(88.0, 96.0), (90.0, 96.0), (92.0, 98.0), (94.0, 98.0)],
+                    match side {
+                        HandSide::Right => (18.0, 28.0, -36.0),
+                        HandSide::Left => (26.0, 26.0, -44.0),
+                    },
+                    match side {
+                        HandSide::Right => (68.0, 50.0, 0.0),
+                        HandSide::Left => (58.0, 48.0, 0.0),
+                    },
+                ),
+                HandGripMode::ForceOpen => (
+                    [(-8.0, -4.0), (-10.0, -6.0), (-8.0, -4.0), (-4.0, -2.0)],
+                    (match side { HandSide::Right => -6.0, HandSide::Left => 6.0 }, 0.0, 0.0),
+                    (-6.0, 0.0, 0.0),
+                ),
+                HandGripMode::ForceClaw => (
+                    [(30.0, 42.0), (36.0, 48.0), (44.0, 52.0), (50.0, 56.0)],
+                    (match side { HandSide::Right => 10.0, HandSide::Left => 12.0 }, 8.0, -14.0),
+                    (22.0, 12.0, 0.0),
+                ),
+                HandGripMode::Relaxed => (
+                    [(10.0, 12.0), (13.0, 15.0), (16.0, 18.0), (19.0, 22.0)],
+                    (match side { HandSide::Right => 4.0, HandSide::Left => 6.0 }, 6.0, -8.0),
+                    (10.0, 8.0, 0.0),
+                ),
+            };
+
+        let blend_slot = |slot: FingerBoneSlot, q_delta: Quat, local: &mut [(Vec3, Quat)]| {
+            if slot.idx >= local.len() {
+                return;
+            }
+            let target = ensure_unit(slot.rest_rot * q_delta);
+            let cur = ensure_unit(local[slot.idx].1);
+            let mut tgt = target;
+            if cur.dot(tgt) < 0.0 {
+                tgt = -tgt;
+            }
+            local[slot.idx].1 = if w >= 0.999 { tgt } else { cur.slerp(tgt, w).normalize() };
+        };
+
+        for (i, &(bc, tc)) in finger_curls.iter().enumerate() {
+            if let Some(bs) = chain.fingers[i].0 {
+                blend_slot(bs, Quat::from_rotation_y((-bc).to_radians()), local);
+            }
+            if let Some(ts) = chain.fingers[i].1 {
+                blend_slot(ts, Quat::from_rotation_y((-tc).to_radians()), local);
+            }
+        }
+        if let Some(tb) = chain.thumb_base {
+            let qb = (Quat::from_rotation_x(thumb_base_deg.0.to_radians())
+                * Quat::from_rotation_y(thumb_base_deg.1.to_radians())
+                * Quat::from_rotation_z(thumb_base_deg.2.to_radians()))
+            .normalize();
+            blend_slot(tb, qb, local);
+        }
+        if let Some(tt) = chain.thumb_tip {
+            let qt = (Quat::from_rotation_x(thumb_tip_deg.0.to_radians())
+                * Quat::from_rotation_y(thumb_tip_deg.1.to_radians())
+                * Quat::from_rotation_z(thumb_tip_deg.2.to_radians()))
+            .normalize();
+            blend_slot(tt, qt, local);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1350,5 +1620,118 @@ mod tests {
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Shien, WeaponWield::OneHand, "rk_force_push", false, true), 0.0);
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Shien, WeaponWield::OneHand, "rk_run_saber", false, true), 0.0);
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Shien, WeaponWield::OneHand, "g2r5", false, false), 0.0);
+        // Single-blade flourish/spin/acrobatic clips release runtime 2H hilt-lock so saber twirls freely!
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::OneHand, "rk_ls_hvy_spin", false, true), 0.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::OneHand, "rk_ls_l3", false, true), 0.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Ataru, WeaponWield::OneHand, "rk_ata_spin", false, true), 0.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::TwoHand, "rk_ls_hvy_spin", false, true), 1.0);
+    }
+
+    #[test]
+    fn hand_grip_pose_solver_wraps_all_20_fingers_cleanly() {
+        let mut model = build_rig(true);
+        let rhandg = model.find("rhand_g").unwrap();
+        let lhandg = model.find("lhand_g").unwrap();
+        let mut add_finger = |parent: usize, name: &str, pos: [f32; 3], q: Quat| -> usize {
+            let idx = model.nodes.len();
+            model.nodes.push(make_node(name, Some(parent), pos, quat_wxyz(q)));
+            model.nodes[parent].children.push(idx);
+            idx
+        };
+        for (side, parent, z_sign) in [('r', rhandg, 1.0_f32), ('l', lhandg, -1.0_f32)] {
+            for letter in ['a', 'b', 'c', 'd'] {
+                let b = add_finger(parent, &format!("{side}{letter}fngrb_g"), [0.0, 0.02, -0.08], Quat::IDENTITY);
+                let _t = add_finger(b, &format!("{side}{letter}fngrt_g"), [0.0, 0.0, 0.055 * z_sign], Quat::IDENTITY);
+            }
+            let tb = add_finger(parent, &format!("{side}thumbb_g"), [-0.01, 0.03, -0.03], Quat::IDENTITY);
+            let _tt = add_finger(tb, &format!("{side}thumbt_g"), [0.0, 0.0, 0.05 * z_sign], Quat::IDENTITY);
+        }
+        model.node_count = model.nodes.len() as u32;
+
+        let solver = HandGripPoseSolver::from_model(&model);
+        assert!(!solver.is_empty());
+
+        let mut pose = AnimPose::rest(&model);
+        solver.apply_hand(HandSide::Right, HandGripMode::SaberGrip, 1.0, &mut pose);
+        solver.apply_hand(HandSide::Left, HandGripMode::MartialFist, 1.0, &mut pose);
+
+        let ra_b = model.find("rafngrb_g").unwrap();
+        let ra_t = model.find("rafngrt_g").unwrap();
+        let rth_b = model.find("rthumbb_g").unwrap();
+        let la_b = model.find("lafngrb_g").unwrap();
+
+        let ra_b_deg = pose.local[ra_b].1.angle_between(Quat::IDENTITY).to_degrees();
+        let ra_t_deg = pose.local[ra_t].1.angle_between(Quat::IDENTITY).to_degrees();
+        let la_b_deg = pose.local[la_b].1.angle_between(Quat::IDENTITY).to_degrees();
+        assert!((ra_b_deg - 88.0).abs() < 0.2, "expected 88 deg saber wrap, got {ra_b_deg:.2}");
+        assert!((ra_t_deg - 96.0).abs() < 0.2, "expected 96 deg distal wrap, got {ra_t_deg:.2}");
+        assert!((la_b_deg - 88.0).abs() < 0.2, "expected 88 deg fist curl, got {la_b_deg:.2}");
+        assert!(pose.local[rth_b].1.is_normalized() && pose.local[rth_b].1.angle_between(Quat::IDENTITY) > 0.3);
+
+        // Slerp blend at 0.5 produces exact half-way curl with unit quaternion!
+        let mut pose_half = AnimPose::rest(&model);
+        solver.apply_hand(HandSide::Right, HandGripMode::SaberGrip, 0.5, &mut pose_half);
+        let half_deg = pose_half.local[ra_b].1.angle_between(Quat::IDENTITY).to_degrees();
+        assert!((half_deg - 44.0).abs() < 0.3, "expected ~44 deg at weight=0.5, got {half_deg:.2}");
+
+        // BlasterGrip keeps index finger lightly curled on trigger while wrapping middle/ring/pinky tightly!
+        let mut pose_blaster = AnimPose::rest(&model);
+        solver.apply_hand(HandSide::Right, HandGripMode::BlasterGrip, 1.0, &mut pose_blaster);
+        solver.apply_hand(HandSide::Left, HandGripMode::BlasterGrip, 1.0, &mut pose_blaster);
+        let rb_b = model.find("rbfngrb_g").unwrap();
+        let idx_deg = pose_blaster.local[ra_b].1.angle_between(Quat::IDENTITY).to_degrees();
+        let mid_deg = pose_blaster.local[rb_b].1.angle_between(Quat::IDENTITY).to_degrees();
+        assert!((idx_deg - 24.0).abs() < 0.3, "expected 24 deg trigger finger curl, got {idx_deg:.2}");
+        assert!((mid_deg - 84.0).abs() < 0.3, "expected 84 deg grip curl on middle finger, got {mid_deg:.2}");
+    }
+
+    #[test]
+    fn dual_wield_never_locks_hilt_and_staff_uses_wide_offset() {
+        assert!((STAFF_HILT_OFFSET_M - 0.23).abs() < 1e-6);
+        assert_eq!(TwoHandHiltLockIK::hilt_offset_for_wield(WeaponWield::TwoHand), STAFF_HILT_OFFSET_M);
+        assert_eq!(TwoHandHiltLockIK::hilt_offset_for_wield(WeaponWield::OneHand), DEFAULT_HILT_OFFSET_M);
+
+        // DualWield and rk_dw_* clips NEVER engage TwoHandHiltLockIK (even with guard active!).
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::DualWield, "rk_dw_stance", true, true), 0.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Shien, WeaponWield::DualWield, "rk_dw_l1", false, true), 0.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Shien, WeaponWield::OneHand, "rk_dw_hvy", true, true), 0.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::TwoHand, "rk_st_run", false, true), 0.0);
+
+        // Saberstaff rk_st_* stance/guard/attacks engage TwoHandHiltLockIK!
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Makashi, WeaponWield::TwoHand, "rk_st_stance", false, true), 1.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Makashi, WeaponWield::TwoHand, "rk_st_l1", false, true), 1.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Soresu, WeaponWield::TwoHand, "rk_st_guard", true, true), 1.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Ataru, WeaponWield::TwoHand, "rk_st_spin", false, true), 1.0);
+
+        // Solving with WeaponWield::TwoHand places the left hand at STAFF_HILT_OFFSET_M (0.23 m) along -blade_axis!
+        let model = build_rig(true);
+        let mut ik = TwoHandHiltLockIK::from_model(&model).expect("valid rig");
+        let rest = AnimPose::rest(&model);
+        let mut base = rest.clone();
+        let rbicep = model.find("Rbicep_g").unwrap();
+        let rfore = model.find("Rforearm_g").unwrap();
+        let rhand = model.find("rhand").unwrap();
+        let lhand = model.find("lhand").unwrap();
+        base.local[rbicep].1 = (Quat::from_rotation_x(54.0_f32.to_radians())
+            * Quat::from_rotation_y(34.0_f32.to_radians()))
+        .normalize();
+        base.local[rfore].1 = Quat::from_rotation_x(42.0_f32.to_radians());
+        // Angle the staff hilt slightly across the torso so the wide 0.24 m left-hand grip sits
+        // naturally within comfortable 2-bone arm reach (matching a real saberstaff ready stance).
+        base.local[rhand].1 = (base.local[rhand].1 * Quat::from_rotation_y(28.0_f32.to_radians())).normalize();
+
+        let mut dual_pose = base.clone();
+        ik.solve_left_hand_local_for_wield(&model, &mut dual_pose.local, &dual_pose.scale, 1.0, WeaponWield::DualWield);
+        assert_eq!(dual_pose.local, base.local, "DualWield must leave left arm completely untouched");
+
+        let mut staff_pose = base.clone();
+        ik.solve_left_hand_local_for_wield(&model, &mut staff_pose.local, &staff_pose.scale, 1.0, WeaponWield::TwoHand);
+        let ws = staff_pose.world(&model);
+        let r_pos = ws[rhand].w_axis.truncate();
+        let blade_axis = (Quat::from_mat4(&ws[rhand]).normalize() * Vec3::Z).normalize();
+        let l_pos = ws[lhand].w_axis.truncate();
+        let expected_staff_grip = r_pos - blade_axis * STAFF_HILT_OFFSET_M;
+        let err_mm = l_pos.distance(expected_staff_grip) * 1000.0;
+        assert!(err_mm < 1.5, "staff left hand offset error {err_mm:.3} mm >= 1.5 mm");
     }
 }

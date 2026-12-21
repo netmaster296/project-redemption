@@ -134,6 +134,44 @@ impl tsl_net::client::session_apply::SessionHost for SoundObjects<'_> {
 }
 
 impl Sound {
+    /// Selects an authentic KOTOR II battle track row from `ambientmusic.2da` when the active
+    /// area's GIT `MusicBattle` is empty (e.g. peaceful hubs like `601dan` when sparring or fighting).
+    /// Prefers a planet-matched `mus_bat_X00` track (e.g. `mus_a_601` -> `mus_bat_600`), then
+    /// `mus_bat_600`, then the first `mus_bat_*` row in the table.
+    fn pick_fallback_battle_track(tables: &tsl_audio::ambient::Tables, day_resource: &str) -> Option<u32> {
+        let music = tables.music.as_deref()?;
+        let planet_digit = day_resource
+            .to_ascii_lowercase()
+            .split('_')
+            .find_map(|tok| {
+                let b = tok.as_bytes();
+                (b.len() >= 3 && b[0].is_ascii_digit() && b[1].is_ascii_digit() && b[2].is_ascii_digit())
+                    .then_some(b[0] as char)
+            });
+        let preferred_planet = planet_digit.map(|d| format!("mus_bat_{d}00"));
+        let mut first_bat: Option<u32> = None;
+        let mut dantooine_bat: Option<u32> = None;
+        for row in 0..music.rows() {
+            let Some(res) = music.get(row, "Resource") else { continue };
+            let r = res.trim().to_ascii_lowercase();
+            if r.is_empty() || r == "****" {
+                continue;
+            }
+            if let Some(ref pref) = preferred_planet
+                && r == *pref
+            {
+                return Some(row as u32);
+            }
+            if r == "mus_bat_600" && dantooine_bat.is_none() {
+                dantooine_bat = Some(row as u32);
+            }
+            if r.starts_with("mus_bat_") && first_bat.is_none() {
+                first_bat = Some(row as u32);
+            }
+        }
+        dantooine_bat.or(first_bat)
+    }
+
     /// A script's call on the area's music or ambience: the server's setter on its copy (only a change is sent where
     /// the game's setter compares), then each 0x28 frame it sends applied by the client's handler.
     fn area_script(&mut self, call: tsl_render::sound_calls::AreaCall) {
@@ -157,7 +195,14 @@ impl Sound {
         let mut players = OnePlayer { area: server.area, frames: Vec::new() };
         match call {
             AreaCall::Music(on) => server.play_music(&mut players, on as u32),
-            AreaCall::Battle(on) => server.play_battle_music(&mut players, on as u32),
+            AreaCall::Battle(on) => {
+                if on && self.area.ambient.battle_music.resource.is_empty() {
+                    if let Some(row) = Self::pick_fallback_battle_track(&self.tables, &self.area.ambient.day_music.resource) {
+                        server.set_battle_music_track(&mut players, row);
+                    }
+                }
+                server.play_battle_music(&mut players, on as u32);
+            }
             AreaCall::Ambience(on) => server.play_ambient_sound(&mut players, on as u32),
             AreaCall::MusicDelay(ms) => server.set_music_delay(&mut players, ms as u32),
             AreaCall::MusicDay(row, b) => server.set_music_day_track(&mut players, row as u32, b as u32),
@@ -1107,5 +1152,22 @@ mod tests {
             &[],
         );
         assert_eq!(once_last.get("v_imp_forcewave").copied(), Some(1150), "must allow re-trigger after 120 ms");
+    }
+
+    #[test]
+    fn fallback_battle_track_picks_planet_matched_battle_music() {
+        let mut music = tsl_formats::twoda::TwoDA::new(vec!["Resource".into()]);
+        music.push_row("0", vec!["".into()]);
+        music.push_row("1", vec!["mus_a_601".into()]);
+        music.push_row("2", vec!["mus_bat_200".into()]);
+        music.push_row("3", vec!["mus_bat_600".into()]);
+        music.push_row("4", vec!["mus_bat_700".into()]);
+        let tables = tsl_audio::ambient::Tables {
+            music: Some(std::sync::Arc::new(music)),
+            ambience: None,
+        };
+        assert_eq!(Sound::pick_fallback_battle_track(&tables, "mus_a_601"), Some(3));
+        assert_eq!(Sound::pick_fallback_battle_track(&tables, "mus_a_201"), Some(2));
+        assert_eq!(Sound::pick_fallback_battle_track(&tables, "mus_theme_ehawk"), Some(3));
     }
 }

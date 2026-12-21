@@ -143,6 +143,11 @@ impl Resources {
         self.anim_packs = if registry.mode().is_redeemed() { Some(registry) } else { None };
     }
 
+    /// Returns a clone of the mounted Redeemed animation pack registry, if any.
+    pub fn anim_packs_cloned(&self) -> Option<tsl_anim::ClipPackRegistry> {
+        self.anim_packs.clone()
+    }
+
     /// Discovers `redeemed_anim.toml` manifests inside registered `--resources` overlays and
     /// activates [`tsl_anim::CombatAnimMode::Redeemed`] when at least one manifest is present.
     /// Returns the number of loaded manifests (never called implicitly in Vanilla mode).

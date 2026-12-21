@@ -248,7 +248,7 @@ fn closing_the_main_options_writes_the_ini() {
 fn the_main_options_buttons_pulse() {
     let Some(mut w) = world() else { return };
     let o = up(&mut w, None, Capabilities::default());
-    for tag in ["BTN_GAMEPLAY", "BTN_FEEDBACK", "BTN_AUTOPAUSE", "BTN_GRAPHICS", "BTN_SOUND"] {
+    for tag in ["BTN_GAMEPLAY", "BTN_FEEDBACK", "BTN_AUTOPAUSE", "BTN_GRAPHICS", "BTN_SOUND", "BTN_MODS"] {
         let params = ctl(&o, tag) + tsl_gui::obj::button::HILIGHT + tsl_gui::obj::border::PARAMS;
         assert_eq!(w.r32(params + 0x20).unwrap() & 0x1c, 0x0c, "{tag}");
     }
@@ -271,4 +271,62 @@ fn the_gamma_slider_is_highlighted_under_the_mouse() {
     w.w32(hover, 0).unwrap();
     o.frame(&mut w).unwrap();
     assert_eq!(w.r32(slider + 0x1bc).unwrap() & 1, 0);
+}
+
+/// Main Menu -> Options -> Mods opens the circle-with-X checkbox screen, toggles Redeemed Combat,
+/// keeps TSLRCM synced to detected status, and persists `[Mods] RedeemedCombat` to the ini.
+#[test]
+fn mods_screen_toggles_redeemed_combat_and_persists() {
+    let Some(mut w) = world() else { return };
+    let ini = temp_ini("mods");
+    let mods_ini = std::env::temp_dir().join("tsl-optionsrest-user-mods.ini");
+    let _ = std::fs::remove_file(&mods_ini);
+    // Isolate user mods.ini so tests never touch %LOCALAPPDATA%.
+    unsafe { std::env::set_var("REDEMPTION_MODS_INI", &mods_ini) };
+    let mut options = ClientOptions::from_ini(INI);
+    options.redeemed_combat = false;
+    options.redeemed_pack_available = true;
+    options.tslrcm_detected = true;
+    let mut o = MainOptions::new(options, Some(ini.clone()));
+    o.open(&mut w).expect("open");
+    assert_eq!(text(&mut w, &o, "BTN_MODS"), "Mods");
+    click(&mut w, &mut o, "BTN_MODS");
+    assert_eq!(o.depth(), 2);
+    assert_eq!(crate::gui_menu::text_of(&mut w, Class::Label, ctl(&o, "LBL_TITLE")), "Mods Options");
+    assert_eq!(text(&mut w, &o, "CB_REDEEMED"), "Redeemed Combat");
+    let cb_redeemed = ctl(&o, "CB_REDEEMED");
+    let cb_tslrcm = ctl(&o, "CB_TSLRCM");
+    // Authentic CSWGuiOptionsCheckbox vtable (circle-with-X art).
+    assert_ne!(w.r32(cb_redeemed).unwrap(), tsl_gui::funcs::controls::TOGGLE_VTABLE);
+    assert_eq!(w.r32(cb_redeemed + tsl_gui::obj::button::TOGGLE_FLAGS).unwrap() & 1, 0);
+    assert_eq!(w.r32(cb_tslrcm + tsl_gui::obj::button::TOGGLE_FLAGS).unwrap() & 1, 1);
+
+    // Toggle Redeemed Combat ON -> checkbox filled with X, persisted as RedeemedCombat=1.
+    click(&mut w, &mut o, "CB_REDEEMED");
+    assert!(o.options.redeemed_combat);
+    assert_eq!(w.r32(cb_redeemed + tsl_gui::obj::button::TOGGLE_FLAGS).unwrap() & 1, 1);
+    let saved = std::fs::read_to_string(&ini).unwrap();
+    assert!(saved.contains("RedeemedCombat=1"), "{saved}");
+
+    // Clicking TSLRCM keeps it synced to detected status rather than toggling off.
+    click(&mut w, &mut o, "CB_TSLRCM");
+    assert_eq!(w.r32(cb_tslrcm + tsl_gui::obj::button::TOGGLE_FLAGS).unwrap() & 1, 1);
+
+    // Toggle Redeemed Combat OFF -> checkbox cleared, persisted as RedeemedCombat=0.
+    click(&mut w, &mut o, "CB_REDEEMED");
+    assert!(!o.options.redeemed_combat);
+    assert_eq!(w.r32(cb_redeemed + tsl_gui::obj::button::TOGGLE_FLAGS).unwrap() & 1, 0);
+    let saved = std::fs::read_to_string(&ini).unwrap();
+    assert!(saved.contains("RedeemedCombat=0"), "{saved}");
+
+    // Default restores Redeemed Combat ON when a pack is available.
+    click(&mut w, &mut o, "BTN_DEFAULT");
+    assert!(o.options.redeemed_combat);
+    assert_eq!(w.r32(cb_redeemed + tsl_gui::obj::button::TOGGLE_FLAGS).unwrap() & 1, 1);
+
+    click(&mut w, &mut o, "BTN_BACK");
+    assert_eq!(o.depth(), 1);
+    let _ = std::fs::remove_file(&ini);
+    let _ = std::fs::remove_file(&mods_ini);
+    unsafe { std::env::remove_var("REDEMPTION_MODS_INI") };
 }

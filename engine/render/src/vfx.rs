@@ -786,6 +786,7 @@ pub struct Source {
     pub game: PathBuf,
     pub module: Option<String>,
     pub pack: String,
+    pub anim_packs: Option<tsl_anim::ClipPackRegistry>,
 }
 
 /// An effect on an object, with its models in the scene.
@@ -1467,9 +1468,20 @@ fn place(scene: &mut Scene, model: usize, at: Option<(usize, usize)>, mode: u8) 
 impl Scene {
     /// The viewer's resources for effects (main.rs sets them when it builds the scene).
     pub fn set_vfx_source(&mut self, game: PathBuf, module: Option<String>, pack: String) {
-        self.vfx.source = Some(Source { game, module, pack });
+        self.vfx.source = Some(Source { game, module, pack, anim_packs: None });
         self.vfx.res = None;
         self.vfx.table = None;
+    }
+
+    /// Propagates a mounted Redeemed animation pack registry onto `self.vfx.source` so dynamically
+    /// rebuilt creatures (armor swaps, party additions) inherit the spliced clip-pack supermodels.
+    pub fn set_vfx_anim_packs(&mut self, packs: Option<tsl_anim::ClipPackRegistry>) {
+        if let Some(s) = self.vfx.source.as_mut() {
+            s.anim_packs = packs.clone();
+        }
+        if let (Some(res), Some(p)) = (self.vfx.res.as_mut(), packs) {
+            res.set_anim_packs(p);
+        }
     }
 
     /// CSWCObject::AddVisualEffect (0x7f0790): load, start, show; then the object's effects of

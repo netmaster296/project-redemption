@@ -24,6 +24,7 @@ pub mod catalog;
 pub mod cloth;
 pub mod combo;
 pub mod event;
+pub mod fluidity;
 pub mod graph;
 pub mod hit_window;
 pub mod hitstop;
@@ -53,8 +54,14 @@ pub use event::{
     AnimEventToken, CancelKind, CancelWindow, DEFAULT_BUFFER_CROSSFADE_S, DEFAULT_RECOVERY_CROSSFADE_S, HitWindow,
     MAX_MDL_NAME_BYTES, TimedEvent, is_stance_loop_clip, validate_mdl_ascii_31, validate_mdl_name,
 };
+pub use fluidity::{
+    BANK_SPRING_OMEGA, BANK_SPRING_ZETA, FluidityInput, HumanFluidityLayer, MAX_ACCEL_FORWARD_PITCH_RAD,
+    MAX_BANK_ROLL_RAD, MAX_BRAKE_BACK_PITCH_RAD, MAX_HEAD_PITCH_RAD, MAX_HEAD_YAW_RAD, MAX_PELVIC_SWAY_RAD,
+    Spring1D,
+};
 pub use graph::{
-    BlendMode, ClipPlayback, LayerSlot, LayerState, PoseGraph, ProceduralOverlay, smootherstep, smoothstep,
+    BlendMode, ClipPlayback, LayerSlot, LayerState, MAX_INERTIAL_ANGULAR_VEL_RAD_S, MAX_INERTIAL_LINEAR_VEL_M_S,
+    PoseGraph, ProceduralOverlay, is_cloth_bone_name, smootherstep, smoothstep,
 };
 pub use hit_window::{FiredAnimEvent, HitCursor, sorted_timed_events};
 pub use hitstop::{
@@ -62,8 +69,8 @@ pub use hitstop::{
     HitstopKind, LIGHT_HITSTOP_DEFAULT_MS, LIGHT_HITSTOP_MAX_MS, LIGHT_HITSTOP_MIN_MS, PARRY_HITSTOP_MS,
 };
 pub use ik::{
-    DEFAULT_HILT_OFFSET_M, ExtendedRigSolver, MAX_ARM_STRETCH, MAX_WRIST_BEND_DEG, TwoHandHiltLockIK,
-    two_hand_hilt_lock_target_weight,
+    DEFAULT_HILT_OFFSET_M, ExtendedRigSolver, HandGripMode, HandGripPoseSolver, HandSide, MAX_ARM_STRETCH,
+    MAX_WRIST_BEND_DEG, TwoHandHiltLockIK, two_hand_hilt_lock_target_weight,
 };
 pub use manifest::{
     AnimPackManifest, ClipPackEntry, ClipPackRegistry, MANIFEST_FILENAME, MovesetRef, PackManifest, TwoDaPatchRef,

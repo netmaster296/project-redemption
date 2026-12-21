@@ -429,6 +429,17 @@ impl<R: CameraRays + ?Sized> StickHost for ViewHost<'_, R> {
 /// loading screen (the distance closes half its gap a frame).
 const SETTLE_FRAMES: u32 = 30;
 
+/// Recommended lower bound and hard safety cap for opt-in directional combat camera impulse
+/// amplitude (meters), keeping impacts crisp and grounded without causing motion sickness.
+pub const COMBAT_SHAKE_MIN_AMP_M: f32 = 0.012;
+pub const COMBAT_SHAKE_MAX_AMP_M: f32 = 0.055;
+/// Recommended lower bound and hard safety cap for opt-in directional combat camera impulse
+/// duration (seconds).
+pub const COMBAT_SHAKE_MIN_DUR_S: f32 = 0.08;
+pub const COMBAT_SHAKE_MAX_DUR_S: f32 = 0.18;
+/// Spring-damped oscillation frequency (Hz) for tactile directional combat camera punch.
+const COMBAT_SHAKE_FREQ_HZ: f32 = 12.0;
+
 /// The follow camera as redemption drives it: the standalone CSWCameraOnAStick (`stick`), its camera
 /// object, the followed creature's orientation and the globals the camera reads, with the
 /// fields the viewer reads mirrored after each frame.
@@ -468,6 +479,14 @@ pub struct FollowCamera {
     pub shake: [f32; 2],
     /// The yaw the stick's commanded orientation last had (a changed `yaw` is applied).
     applied_yaw: f32,
+    /// Opt-in directional combat impact camera shake amplitude (meters; `0.0` = inert).
+    combat_shake_amp: f32,
+    /// Remaining time (seconds) for the active combat impact impulse (`0.0` = inert).
+    combat_shake_timer: f32,
+    /// Total duration (seconds) of the active combat impact impulse.
+    combat_shake_dur: f32,
+    /// Normalized world-space impulse direction for directional combat impact shake.
+    combat_shake_dir: Vec3,
 }
 
 /// The engine's Yaw of a direction: atan2(−x, y) in degrees (0 for no direction).
@@ -532,6 +551,10 @@ impl FollowCamera {
             swing_rate: 0.0,
             shake: [0.0; 2],
             applied_yaw: 0.0,
+            combat_shake_amp: 0.0,
+            combat_shake_timer: 0.0,
+            combat_shake_dur: 0.0,
+            combat_shake_dir: Vec3::ZERO,
         };
         camera.mirror(feet);
         for _ in 0..SETTLE_FRAMES {
@@ -603,12 +626,81 @@ impl FollowCamera {
         };
         self.stick.control(dt, &mut host, &mut self.globals);
         self.mirror(feet);
+        if self.combat_shake_timer > 0.0 && dt.is_finite() && dt > 0.0 {
+            self.combat_shake_timer = (self.combat_shake_timer - dt).max(0.0);
+            if self.combat_shake_timer <= 0.0 {
+                self.clear_combat_impulse();
+            }
+        }
+    }
+
+    /// Adds a lightweight, opt-in directional spring-damped combat impact camera impulse
+    /// (recommended `0.012–0.055 m` over `0.08–0.18 s`, clamped at [`COMBAT_SHAKE_MAX_AMP_M`] /
+    /// [`COMBAT_SHAKE_MAX_DUR_S`] to prevent motion sickness).
+    ///
+    /// Applied strictly as a render-time offset inside [`Self::camera`] so the standalone KOTOR II
+    /// stick physics, collision rays, and oracle tests remain 100% bit-for-bit untouched.
+    pub fn add_combat_impulse(&mut self, world_dir: Vec3, amplitude_m: f32, duration_s: f32) {
+        if !amplitude_m.is_finite() || amplitude_m <= 0.0 || !duration_s.is_finite() || duration_s <= 0.0 {
+            return;
+        }
+        let amp = amplitude_m.clamp(0.0, COMBAT_SHAKE_MAX_AMP_M);
+        let dur = duration_s.clamp(0.01, COMBAT_SHAKE_MAX_DUR_S);
+        let current_eff = if self.combat_shake_timer > 0.0 && self.combat_shake_dur > 0.0 {
+            self.combat_shake_amp * (self.combat_shake_timer / self.combat_shake_dur)
+        } else {
+            0.0
+        };
+        if amp < current_eff {
+            return;
+        }
+        let dir = if world_dir.is_finite() && world_dir.length_squared() > 1e-6 {
+            world_dir.normalize()
+        } else {
+            let fwd = direction_of(self.look_yaw);
+            Vec3::new(fwd.x, fwd.y, 0.0)
+        };
+        self.combat_shake_amp = amp;
+        self.combat_shake_timer = dur;
+        self.combat_shake_dur = dur;
+        self.combat_shake_dir = dir;
+    }
+
+    /// Current render-only directional combat camera impulse offset (`Vec3::ZERO` when inactive).
+    pub fn combat_shake_offset(&self) -> Vec3 {
+        if self.combat_shake_timer <= 0.0 || self.combat_shake_dur <= 0.0 || self.combat_shake_amp <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let elapsed = (self.combat_shake_dur - self.combat_shake_timer).max(0.0);
+        let frac = (self.combat_shake_timer / self.combat_shake_dur).clamp(0.0, 1.0);
+        let env = frac * frac;
+        let wave = (elapsed * COMBAT_SHAKE_FREQ_HZ * std::f32::consts::TAU + std::f32::consts::FRAC_PI_2).sin();
+        self.combat_shake_dir * (self.combat_shake_amp * env * wave)
+    }
+
+    /// Whether a directional combat impact camera impulse is currently decaying.
+    #[inline]
+    pub fn is_combat_shaking(&self) -> bool {
+        self.combat_shake_timer > 0.0
+    }
+
+    /// Immediately clears any active directional combat impact camera impulse.
+    pub fn clear_combat_impulse(&mut self) {
+        self.combat_shake_amp = 0.0;
+        self.combat_shake_timer = 0.0;
+        self.combat_shake_dur = 0.0;
+        self.combat_shake_dir = Vec3::ZERO;
     }
 
     /// The camera as redemption draws it (its yaw counterclockwise from +X, its pitch up from
     /// level), with `fov`.
     pub fn camera(&self, fov: f32) -> Camera {
-        Camera { fov, ..Camera::new(self.position, self.look_yaw + 90.0, self.look_pitch - 90.0) }
+        let pos = if self.combat_shake_timer > 0.0 {
+            self.position + self.combat_shake_offset()
+        } else {
+            self.position
+        };
+        Camera { fov, ..Camera::new(pos, self.look_yaw + 90.0, self.look_pitch - 90.0) }
     }
 
     /// The camera's yaw as the drive wants it (degrees counterclockwise from +X).
@@ -1025,5 +1117,53 @@ mod tests {
         let (p, _) = stick_end(90.0, false, 20.0, 3.2, 0.45, Vec3::new(5.0, 3.8, 1.95), target, 0.1, None);
         let swung = yaw_of(Vec2::new(target.x - p.x, target.y - p.y));
         assert!((swung - 90.0).abs() < 1e-3, "expected clamped swing at 90 deg, got {swung}");
+    }
+
+    #[test]
+    fn combat_impulse_shakes_directionally_and_decays_cleanly_to_zero() {
+        let mut cam = FollowCamera::new(CameraStyle::default(), CameraOptions::default(), Vec3::ZERO, 0.0, 1.5);
+        let mut oracle = cam.clone();
+
+        // Untouched camera is bit-for-bit identical to oracle baseline.
+        assert!(!cam.is_combat_shaking());
+        assert_eq!(cam.combat_shake_offset(), Vec3::ZERO);
+        let (a0, b0) = (cam.camera(55.0), oracle.camera(55.0));
+        assert_eq!((a0.position, a0.yaw, a0.pitch, a0.fov), (b0.position, b0.yaw, b0.pitch, b0.fov));
+
+        // Oversized impulse clamps cleanly to COMBAT_SHAKE_MAX_AMP_M (0.055 m) and COMBAT_SHAKE_MAX_DUR_S (0.18 s).
+        let dir = Vec3::new(0.0, 3.0, 4.0); // non-unit -> normalized (0, 0.6, 0.8)
+        cam.add_combat_impulse(dir, 0.25, 0.50);
+        assert!(cam.is_combat_shaking());
+        let initial_offset = cam.combat_shake_offset();
+        assert!((initial_offset.length() - COMBAT_SHAKE_MAX_AMP_M).abs() < 1e-5, "{initial_offset:?}");
+        assert!((initial_offset.normalize() - dir.normalize()).length() < 1e-5);
+        // Rendered camera reflects directional offset while underlying stick `position` stays unpolluted!
+        assert_eq!(cam.position, oracle.position);
+        assert!((cam.camera(55.0).position - (oracle.position + initial_offset)).length() < 1e-5);
+
+        // Weaker follow-up impulse must NOT override an active stronger impact.
+        cam.add_combat_impulse(Vec3::X, 0.012, 0.08);
+        assert!((cam.combat_shake_offset() - initial_offset).length() < 1e-5);
+
+        // Step across 0.18 s at 60 Hz: oscillation rebounds along axis, stays <= 0.055 m, and decays to exact zero.
+        let mut saw_rebound = false;
+        let unit = dir.normalize();
+        for _ in 0..12 {
+            cam.frame(Vec3::ZERO, Vec3::Z, &FollowInput::default(), 1.0 / 60.0, &NoRays);
+            oracle.frame(Vec3::ZERO, Vec3::Z, &FollowInput::default(), 1.0 / 60.0, &NoRays);
+            let off = cam.combat_shake_offset();
+            assert!(off.length() <= COMBAT_SHAKE_MAX_AMP_M + 1e-6);
+            if off.dot(unit) < -0.005 {
+                saw_rebound = true;
+            }
+            // Stick camera position remains bit-for-bit identical to oracle every single frame!
+            assert_eq!(cam.position, oracle.position);
+        }
+        assert!(saw_rebound, "spring-damped combat impulse should exhibit tactile counter-rebound");
+        assert!(!cam.is_combat_shaking());
+        assert_eq!(cam.combat_shake_offset(), Vec3::ZERO);
+        let (a1, b1) = (cam.camera(55.0), oracle.camera(55.0));
+        assert_eq!((a1.position, a1.yaw, a1.pitch, a1.fov), (b1.position, b1.yaw, b1.pitch, b1.fov));
+        assert_eq!(cam, oracle);
     }
 }

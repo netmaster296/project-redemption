@@ -12,7 +12,7 @@
 //! 6. `rSleeve1_g -> rSleeve2_g` (`Rforearm_g` child) — wide right Jedi sleeve (`+Y` axis)
 //!
 //! Each bone's distal rest direction is derived directly from its child's rest offset
-//! `(child_local_pos).normalize`, automatically handling inverted bone axes such as
+//! `(child_local_pos).normalize()`, automatically handling inverted bone axes such as
 //! `rSleeve2_g` (`+Y`) with zero hard-coded axis assumptions.
 //!
 //! Strictly opt-in (used only under `--redeemed-pack`); zero effect on vanilla playback.
@@ -100,13 +100,15 @@ impl ClothChainKind {
     }
 
     /// Panel half-width (meters) for 3-probe leg capsule collision on wide frontal/side/rear cloth panels.
+    /// Kept slim enough that standing rest panels hang plumb between the thighs instead of flaring
+    /// outward into a protruding front/back hip shelf ("BBL"), while still parting cleanly during kicks.
     #[inline]
     fn panel_half_width(self) -> f32 {
         match self {
-            Self::FrontApron => 0.068,
-            Self::BackCenter => 0.080,
-            Self::LeftSkirt | Self::RightSkirt => 0.072,
-            Self::Cape => 0.080,
+            Self::FrontApron => 0.028,
+            Self::BackCenter => 0.034,
+            Self::LeftSkirt | Self::RightSkirt => 0.032,
+            Self::Cape => 0.044,
             _ => 0.0,
         }
     }
@@ -117,7 +119,11 @@ impl ClothChainKind {
     fn leaf_length_ratio(self) -> f32 {
         match self {
             Self::FrontApron => 1.25,
-            Self::BackCenter | Self::LeftSkirt | Self::RightSkirt | Self::Cape => 1.05,
+            // Vanilla 3-link `pmbim.mdl` `mRobe3_g` sits at Z=+0.470m with lowest mesh hem at Z=+0.115m;
+            // 0.86x (~0.312m) keeps resting p[3] cleanly above `SKIRT_FLOOR_CLEARANCE_M` even during
+            // crouched combat stances instead of pooling and kicking the lower back hem outward.
+            Self::BackCenter | Self::LeftSkirt | Self::RightSkirt => 0.86,
+            Self::Cape => 1.00,
             Self::LeftSleeve | Self::RightSleeve => 0.85,
             Self::LeftLekku | Self::RightLekku => 0.75,
             Self::Tendril => 0.70,
@@ -190,13 +196,13 @@ struct ClothChain {
     /// Parent skeleton node of `links[0]` (e.g. `torso_g`, `pelvis_g`, `Lforearm_g`, `Rforearm_g`).
     parent_node: Option<usize>,
     links: Vec<ClothLink>,
-    /// Current solved world-space particle positions (`len == links.len + 1`).
+    /// Current solved world-space particle positions (`len == links.len() + 1`).
     pos: Vec<Vec3>,
-    /// Current world-space particle velocities (`len == links.len + 1`).
+    /// Current world-space particle velocities (`len == links.len() + 1`).
     vel: Vec<Vec3>,
-    /// Pre-substep positions used for PBD velocity derivation (`len == links.len + 1`).
+    /// Pre-substep positions used for PBD velocity derivation (`len == links.len() + 1`).
     prev_pos: Vec<Vec3>,
-    /// Per-frame target rest positions in world space (`len == links.len + 1`).
+    /// Per-frame target rest positions in world space (`len == links.len() + 1`).
     rest_world: Vec<Vec3>,
 }
 
@@ -267,6 +273,11 @@ pub struct RobeClothSim {
     last_torso_yaw: f32,
     /// Smoothed torso angular velocity about +Z (rad/s) for centrifugal skirt flare.
     smoothed_omega_z: f32,
+    /// Previous frame world-space torso up axis (tracks pitch/roll angular speed during aerial flips!).
+    last_torso_up: Vec3,
+    /// Smoothed pitch/roll flip angular speed (rad/s): engages centrifugal wrap along tucked legs
+    /// during active 360° backflips & somersaults (zero when static/upright!).
+    smoothed_flip_omega: f32,
 }
 
 impl Default for RobeClothSim {
@@ -294,6 +305,8 @@ impl RobeClothSim {
             actor_horiz_vel: Vec2::ZERO,
             last_torso_yaw: 0.0,
             smoothed_omega_z: 0.0,
+            last_torso_up: Vec3::Z,
+            smoothed_flip_omega: 0.0,
         }
     }
 
@@ -407,6 +420,8 @@ impl RobeClothSim {
             actor_horiz_vel: Vec2::ZERO,
             last_torso_yaw: 0.0,
             smoothed_omega_z: 0.0,
+            last_torso_up: Vec3::Z,
+            smoothed_flip_omega: 0.0,
         }
     }
 
@@ -454,9 +469,12 @@ impl RobeClothSim {
     /// Resets simulation state so the next [`Self::step`] / [`Self::step_local`] snaps cleanly to rest.
     pub fn reset(&mut self) {
         self.initialized = false;
+        self.wind_clock_s = 0.0;
         self.impulses.clear();
         self.actor_horiz_vel = Vec2::ZERO;
         self.smoothed_omega_z = 0.0;
+        self.last_torso_up = Vec3::Z;
+        self.smoothed_flip_omega = 0.0;
     }
 
     /// Queues a directional world-space wind impulse (e.g., 360° Evade slipstream, Force Push, Vault takeoff).
@@ -507,7 +525,7 @@ impl RobeClothSim {
     /// - `ground_z`: walkmesh floor Z beneath the actor.
     /// - `dt`: frame delta in seconds (already bullet-time scaled when slow-mo is active).
     /// - `freeze`: when `true` (e.g. hitstop `out.freeze_dangly`), freezes particles in place while
-    /// re-applying the frozen bone orientations cleanly onto `pose`.
+    ///   re-applying the frozen bone orientations cleanly onto `pose`.
     #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
@@ -551,24 +569,35 @@ impl RobeClothSim {
         // Compute live torso center, torso world-up vector (detects upside-down flips during Vault!),
         // and torso world yaw (detects BOTH analog-stick turns AND animated 360° sword spins!).
         let (torso_center, torso_up, torso_yaw) = self.measure_torso_frame(world_pos, actor_rot);
-        let actor_fwd = (actor_rot * Vec3::Y).normalize_or_zero();
-        let actor_right = (actor_rot * Vec3::X).normalize_or_zero();
+        let upright_factor = ((torso_up.z + 0.25) / 1.25).clamp(0.28, 1.0);
+        // Align skirt panel probes & push biases with live torso yaw when upright (handles twisted
+        // Makashi/Soresu stances and 360° spins cleanly), falling back to actor yaw when inverted.
+        let panel_rot = if torso_up.z > 0.55 {
+            Quat::from_rotation_z(torso_yaw - std::f32::consts::FRAC_PI_2)
+        } else {
+            actor_rot
+        };
+        let panel_fwd = (panel_rot * Vec3::Y).normalize_or_zero();
+        let panel_right = (panel_rot * Vec3::X).normalize_or_zero();
 
-        // Update live rest targets for every chain in the current parent frame.
-        self.update_rest_targets(local);
+        // Update live rest targets for every chain, gravity-aligning upright skirts so forward
+        // combat torso lean never lifts the back robe rigid off the body/legs.
+        self.update_rest_targets(local, torso_up);
 
         // Build live world-space thigh, shin, and pelvis/torso collision capsules once for this frame.
-        self.build_capsules(torso_up);
+        self.build_capsules(torso_up, panel_fwd, ground_z, upright_factor);
 
         // 2. Handle initial frame or teleport snap-to-rest (> 2.5 m jump).
         let teleported = self.initialized && world_pos.distance(self.last_actor_pos) > TELEPORT_SNAP_DIST_M;
         if !self.initialized || teleported {
-            self.snap_particles_to_rest(ground_z, actor_rot, actor_fwd, actor_right);
+            self.snap_particles_to_rest(ground_z, panel_rot, panel_fwd, panel_right, upright_factor);
             self.initialized = true;
             self.last_actor_pos = world_pos;
             self.last_torso_yaw = torso_yaw;
             self.actor_horiz_vel = Vec2::ZERO;
             self.smoothed_omega_z = 0.0;
+            self.last_torso_up = torso_up;
+            self.smoothed_flip_omega = 0.0;
             self.impulses.clear();
             self.write_pose_rotations(local);
             return;
@@ -588,16 +617,55 @@ impl RobeClothSim {
         self.actor_horiz_vel = self.actor_horiz_vel.lerp(inst_horiz_vel.clamp_length_max(14.0), vel_alpha);
 
         let d_yaw = wrap_angle_pi(torso_yaw - self.last_torso_yaw);
-        let inst_omega = (d_yaw / clamped_dt).clamp(-14.0, 14.0);
-        let omega_alpha = 1.0 - (-16.0 * clamped_dt).exp();
+        // Guard discontinuous single-frame yaw snaps (> ~34 deg in one frame, e.g. target-lock
+        // re-align or abrupt stance turn): smoothly co-rotate half of the skirt offset around
+        // the torso and zero the instantaneous angular spike so sharp 90–180° turns drape into
+        // soft flowing wool folds instead of whipping sideways like a rigid board! Continuous
+        // 360° spins (<= 0.60 rad/frame, e.g. 8–12 rad/s) retain full centrifugal flare.
+        let inst_omega = if d_yaw.abs() > 0.60 {
+            let co_rot = Quat::from_rotation_z(d_yaw * 0.55);
+            for chain in &mut self.chains {
+                if chain.kind.is_skirt() || chain.kind.is_cape() {
+                    for k in 1..chain.pos.len() {
+                        let rel = chain.pos[k] - torso_center;
+                        chain.pos[k] = torso_center + co_rot * rel;
+                        chain.prev_pos[k] = chain.pos[k];
+                        chain.vel[k] *= 0.45;
+                    }
+                }
+            }
+            0.0
+        } else {
+            (d_yaw / clamped_dt).clamp(-10.5, 10.5)
+        };
+        let omega_alpha = if inst_omega.abs() > self.smoothed_omega_z.abs() {
+            1.0 - (-11.0 * clamped_dt).exp()
+        } else {
+            1.0 - (-14.0 * clamped_dt).exp()
+        };
         self.smoothed_omega_z += (inst_omega - self.smoothed_omega_z) * omega_alpha;
+
+        // Track continuous pitch/roll flip angular speed (`rad/s`): fast attack during continuous
+        // 360° flips (`~10–14 rad/s`, `d_tilt ≈ 0.17..0.24 rad` per 60 Hz frame), ignoring instant
+        // discontinuous teleport flips (`d_tilt > 1.25 rad` in one frame) and decaying cleanly to `0`
+        // once rotation stops!
+        let d_tilt = torso_up.dot(self.last_torso_up).clamp(-1.0, 1.0).acos();
+        let inst_flip = if d_tilt > 1.25 {
+            0.0
+        } else {
+            (d_tilt / clamped_dt).min(18.0)
+        };
+        let flip_alpha = if inst_flip > self.smoothed_flip_omega {
+            1.0 - (-24.0 * clamped_dt).exp()
+        } else {
+            1.0 - (-12.0 * clamped_dt).exp()
+        };
+        self.smoothed_flip_omega += (inst_flip - self.smoothed_flip_omega) * flip_alpha;
 
         self.last_actor_pos = world_pos;
         self.last_torso_yaw = torso_yaw;
+        self.last_torso_up = torso_up;
 
-        // Modulate rest-pose spring strength when inverted (e.g. mid-Force-Jump Vault somersault)
-        // so gravity & airstream sweep the cloak realistically without umbrella-flipping on landing!
-        let upright_factor = ((torso_up.z + 0.25) / 1.25).clamp(0.28, 1.0);
         let horiz_speed = self.actor_horiz_vel.length();
 
         // 4. Fixed-budget PBD substeps for rock-solid stability and silky 60+ fps response.
@@ -607,14 +675,17 @@ impl RobeClothSim {
         for _ in 0..substeps {
             self.wind_clock_s += sub_dt;
             let (imp_world, imp_radial, imp_up) = self.sample_and_decay_impulses(sub_dt);
-            let has_force_impulse = imp_radial.abs() > 1.0 || imp_world.length_squared() > 4.0;
+            // Only true Force Wave / Force Storm / violent Evade shockwaves bypass normal hip tethering
+            // and anti-inversion; gentle self-buff rustles (Speed/Valor/Heal) obey full heavy-wool drape!
+            let has_force_impulse = imp_radial.abs() > 14.0 || imp_world.length_squared() > 120.0;
 
             // Step A: Predict particle positions under gravity, aerodynamic drag, ambient breeze,
             // centrifugal spin flare, wake billow lift, rest spring, and active Force/Evade impulses.
             self.predict_particles(
                 sub_dt,
-                actor_rot,
+                panel_rot,
                 torso_center,
+                torso_up,
                 upright_factor,
                 horiz_speed,
                 imp_world,
@@ -624,25 +695,31 @@ impl RobeClothSim {
 
             // Step B: PBD constraint relaxation (segment lengths, skirt cohesion, live leg/torso
             // capsule collisions, per-segment cone limits, anti-inversion clamp, and floor clamp).
+            let back_speed_cone = (-self.actor_horiz_vel.dot(panel_fwd.truncate().normalize_or_zero())).max(0.0);
             for iter in 0..PBD_ITERATIONS {
                 let top_down_exact = iter + 1 == PBD_ITERATIONS;
-                self.solve_segment_lengths(top_down_exact, Some(ground_z), actor_rot);
+                self.solve_segment_lengths(top_down_exact, Some(ground_z), panel_rot);
                 self.solve_panel_cohesion();
-                self.solve_capsule_collisions(actor_rot, actor_fwd, actor_right);
-                self.solve_cone_limits(upright_factor, top_down_exact);
-                self.solve_anti_inversion(torso_up, upright_factor, has_force_impulse, actor_rot);
+                self.solve_capsule_collisions(panel_rot, panel_fwd, panel_right, ground_z, upright_factor);
+                self.solve_cone_limits(upright_factor, back_speed_cone, top_down_exact);
+                self.solve_anti_inversion(torso_up, upright_factor, has_force_impulse, panel_rot);
                 self.solve_floor_clamp(ground_z);
             }
 
             // Final exact top-down bone-length, panel-width, anti-inversion & leg-capsule polish:
-            // Run cohesion FIRST, then 3x capsule+anti-inversion+floor passes ending with exact bone lengths!
+            // Run cohesion FIRST, then 3x capsule+anti-inversion+floor passes, ending with a final
+            // capsule safety nudge + length preserve so deep-crouch sweeps (`rk_low_sweep`, `rk_ls_l4`)
+            // never get pulled back inside thigh/shin capsules!
             self.solve_panel_cohesion();
             for _ in 0..3 {
-                self.solve_capsule_collisions(actor_rot, actor_fwd, actor_right);
-                self.solve_anti_inversion(torso_up, upright_factor, has_force_impulse, actor_rot);
+                self.solve_capsule_collisions(panel_rot, panel_fwd, panel_right, ground_z, upright_factor);
+                self.solve_anti_inversion(torso_up, upright_factor, has_force_impulse, panel_rot);
                 self.solve_floor_clamp(ground_z);
-                self.solve_segment_lengths(true, Some(ground_z), actor_rot);
+                self.solve_segment_lengths(true, Some(ground_z), panel_rot);
             }
+            self.solve_capsule_collisions(panel_rot, panel_fwd, panel_right, ground_z, upright_factor);
+            self.solve_floor_clamp(ground_z);
+            self.solve_segment_lengths(true, Some(ground_z), panel_rot);
 
             // Step C: Derive post-constraint velocities (PBD velocity update, bullet-time safe).
             let inv_dt = 1.0 / sub_dt;
@@ -720,7 +797,8 @@ impl RobeClothSim {
         (center, torso_up, yaw)
     }
 
-    fn update_rest_targets(&mut self, local: &[(Vec3, Quat)]) {
+    fn update_rest_targets(&mut self, local: &[(Vec3, Quat)], torso_up: Vec3) {
+        let grav_w = ((torso_up.z - 0.45) / 0.45).clamp(0.0, 1.0);
         for chain in &mut self.chains {
             let root_link = &chain.links[0];
             let (parent_pos, parent_rot, parent_scale) = match chain.parent_node {
@@ -734,43 +812,208 @@ impl RobeClothSim {
 
             let mut cur_pos = p0;
             let mut cur_rot = parent_rot;
+            let is_rear_or_side = chain.kind.is_rear_skirt_panel();
+            let is_front = chain.kind == ClothChainKind::FrontApron;
             for (i, link) in chain.links.iter().enumerate() {
                 cur_rot = (cur_rot * link.rest_local_rot).normalize();
-                cur_pos += cur_rot * (link.rest_dir_local * (link.seg_len * parent_scale));
+                let mut dir = (cur_rot * link.rest_dir_local).normalize_or_zero();
+                // Blend upright skirt rest targets smoothly toward world gravity `-Z` so forward
+                // torso combat pitch (`-8°..-18°`) + vanilla `mRobe1_g` bind pitch (`11.6°`) never
+                // lift the back robe off the body/calves like a rigid angled board.
+                if grav_w > 1e-4 && (is_rear_or_side || is_front) {
+                    let down_blend = if is_rear_or_side {
+                        match i {
+                            0 => 0.65 * grav_w,
+                            1 => 0.80 * grav_w,
+                            _ => 0.90 * grav_w,
+                        }
+                    } else {
+                        match i {
+                            0 => 0.40 * grav_w,
+                            _ => 0.65 * grav_w,
+                        }
+                    };
+                    let blended = dir.lerp(-Vec3::Z, down_blend).normalize_or_zero();
+                    if blended.length_squared() > 1e-4 {
+                        dir = blended;
+                    }
+                }
+                cur_pos += dir * (link.seg_len * parent_scale);
                 chain.rest_world[i + 1] = cur_pos;
             }
         }
     }
 
-    fn build_capsules(&mut self, torso_up: Vec3) {
+    /// Detects genuine airborne leg lifts / kicks for dynamic leg-capsule expansion.
+    /// Requires BOTH an elevated foot above ground AND forward/lateral/elevated thigh geometry,
+    /// ruling out ALL grounded bent-knee combat stances (`g2r1..g2r7`), low running knee-drives,
+    /// and rear-tucked running heel-lifts (`rk_run_saber`).
+    #[inline]
+    fn leg_capsule_kick_factor(
+        &self,
+        thigh: Option<usize>,
+        shin: Option<usize>,
+        foot: Option<usize>,
+        panel_fwd: Vec3,
+        ground_z: f32,
+        upright_factor: f32,
+    ) -> f32 {
+        if upright_factor < 0.45 {
+            return 0.0;
+        }
+        let (Some(a), Some(b)) = (thigh, shin) else {
+            return 0.0;
+        };
+        let foot_h = match foot {
+            Some(f) if ground_z.is_finite() => Some(self.scratch_pos[f].z - ground_z),
+            _ => None,
+        };
+        let foot_air = match foot_h {
+            Some(h) => ((h - 0.395) / 0.05).clamp(0.0, 1.0),
+            None => 1.0,
+        };
+        if foot_air <= 1e-4 {
+            return 0.0;
+        }
+        let d = self.scratch_pos[b] - self.scratch_pos[a];
+        let d_xy = d.truncate();
+        let fwd_xy = panel_fwd.truncate().normalize_or_zero();
+        // Rule out sprinter rear heel-recovery strides (foot tucked behind the hip with flexed knee)
+        // from triggering false kick-capsule expansion during flight-phase running (`rk_run_saber`),
+        // while preserving full expansion on genuine front/side/spin kicks and aerial flips!
+        let not_rear_tuck = match foot {
+            Some(f) if fwd_xy.length_squared() > 1e-4 => {
+                let f_xy = (self.scratch_pos[f] - self.scratch_pos[a]).truncate();
+                let f_fwd = f_xy.dot(fwd_xy);
+                let f_lat = (f_xy - fwd_xy * f_fwd).length();
+                if f_fwd > -0.04 || f_lat > 0.16 { 1.0 } else { 0.0 }
+            }
+            _ => 1.0,
+        };
+        // Decompose horizontal thigh excursion into forward + lateral components only when the
+        // foot is below waist height (`<= 0.54 m`), ruling out athletic full-stride running knee-drives
+        // (`rk_run_saber` / `rk_run_unarmed`) while preserving full protection on high kicks and aerial flips!
+        let high_air_foot = foot_h.map_or(0.0, |h| ((h - 0.54) / 0.10).clamp(0.0, 1.0)) * not_rear_tuck;
+        let kick_horiz = if fwd_xy.length_squared() > 1e-4 && high_air_foot < 0.999 {
+            let d_fwd = d_xy.dot(fwd_xy);
+            let d_lat = (d_xy - fwd_xy * d_fwd).length();
+            let fwd_pos = d_fwd.max(0.0);
+            let fwd_lat = (fwd_pos * fwd_pos + d_lat * d_lat).sqrt();
+            fwd_lat.max(d_xy.length() * high_air_foot)
+        } else {
+            d_xy.length()
+        };
+        let foot_extended = match foot {
+            Some(f) if fwd_xy.length_squared() > 1e-4 => {
+                let f_xy = (self.scratch_pos[f] - self.scratch_pos[a]).truncate();
+                let f_fwd = f_xy.dot(fwd_xy);
+                let f_lat = (f_xy - fwd_xy * f_fwd).length();
+                let f_ext = (f_fwd.max(0.0).powi(2) + f_lat * f_lat).sqrt();
+                let shin_dir = (self.scratch_pos[f] - self.scratch_pos[b]).normalize_or_zero();
+                let thigh_dir = d.normalize_or_zero();
+                // Real front/side kicks extend the shin past the knee (`dot > 0.91`, knee bend < 24 deg),
+                // whereas an athletic sprint stride keeps the knee flexed underneath (`dot <= 0.91`) below waist height.
+                let straightness = ((thigh_dir.dot(shin_dir) - 0.91) / 0.08).clamp(0.0, 1.0);
+                ((((f_ext - 0.40) / 0.18).clamp(0.0, 1.0)) * straightness).max(high_air_foot)
+            }
+            _ => 1.0,
+        };
+        let fwd_or_side_kick = ((kick_horiz - 0.20) / 0.15).clamp(0.0, 1.0) * foot_extended;
+        // High raised-thigh kicks & clinch knees (thigh genuinely near/above hip horizontal AND
+        // foot not tucked behind the pelvis in a sprinter's rear heel-recovery stride!).
+        let high_knee_foot = foot_h.map_or(1.0, |h| ((h - 0.48) / 0.10).clamp(0.0, 1.0));
+        let high_thigh = ((d.z + 0.02) / 0.16).clamp(0.0, 1.0) * high_knee_foot * not_rear_tuck;
+        let thigh_lift = fwd_or_side_kick.max(high_thigh);
+        foot_air * thigh_lift
+    }
+
+    /// Strictly detects waist-high / head-high kicks (roundhouse, sidekick, spin heel, high knee)
+    /// for parting open-front side robe panels behind the kicking hip.
+    /// Guaranteed `0.0` in all grounded stances (`g2r1..g2r7`), sword swings, and running strides.
+    #[inline]
+    fn leg_high_kick_sweep(
+        &self,
+        thigh: Option<usize>,
+        shin: Option<usize>,
+        foot: Option<usize>,
+        ground_z: f32,
+        upright_factor: f32,
+    ) -> f32 {
+        if upright_factor < 0.55 {
+            return 0.0;
+        }
+        let (Some(a), Some(b), Some(f)) = (thigh, shin, foot) else {
+            return 0.0;
+        };
+        if !ground_z.is_finite() {
+            return 0.0;
+        }
+        let foot_z = self.scratch_pos[f].z - ground_z;
+        let foot_high = ((foot_z - 0.52) / 0.20).clamp(0.0, 1.0);
+        if foot_high <= 1e-4 {
+            return 0.0;
+        }
+        let d = self.scratch_pos[b] - self.scratch_pos[a];
+        let thigh_dir = d.normalize_or_zero();
+        let shin_dir = (self.scratch_pos[f] - self.scratch_pos[b]).normalize_or_zero();
+        // Rule out flexed rear sprint heel kicks (knee bent sharply < 0.55 while foot below waist).
+        let shin_extended = ((thigh_dir.dot(shin_dir) - 0.55) / 0.25).clamp(0.0, 1.0);
+        let very_high_foot = ((foot_z - 0.64) / 0.14).clamp(0.0, 1.0);
+        let thigh_high = ((d.z + 0.12) / 0.20).clamp(0.0, 1.0);
+        foot_high * thigh_high * shin_extended.max(very_high_foot)
+    }
+
+    fn build_capsules(&mut self, torso_up: Vec3, panel_fwd: Vec3, ground_z: f32, upright_factor: f32) {
         self.scratch_capsules.clear();
 
-        // Detect high kicks / raised knees per leg so ONLY an actively kicking leg gets extra
-        // skirt-parting clearance (zero effect on idle standing robes or Visas's slim gown!).
-        let l_kick = match (self.colliders.lthigh, self.colliders.lshin) {
-            (Some(a), Some(b)) => {
-                let d = self.scratch_pos[b] - self.scratch_pos[a];
-                let horiz = d.truncate().length();
-                (((horiz - 0.16) / 0.18).clamp(0.0, 1.0))
-                    .max(((d.z + 0.28) / 0.22).clamp(0.0, 1.0))
+        // Detect high kicks / raised knees per leg so ONLY an actively kicking airborne leg gets
+        // extra skirt-parting clearance (zero effect on grounded stances, running, or standing robes!).
+        let l_kick = self.leg_capsule_kick_factor(
+            self.colliders.lthigh,
+            self.colliders.lshin,
+            self.colliders.lfoot,
+            panel_fwd,
+            ground_z,
+            upright_factor,
+        );
+        let r_kick = self.leg_capsule_kick_factor(
+            self.colliders.rthigh,
+            self.colliders.rshin,
+            self.colliders.rfoot,
+            panel_fwd,
+            ground_z,
+            upright_factor,
+        );
+
+        // Rear-trailing stride clearance for lower shin & boot ONLY (never thigh/hip!) so a back-swinging
+        // runner's calf/boot cuff never pokes a dark corner through the lower back robe hem (`mRobe`),
+        // while staying `0.0` in standing stances and preserving the hip's concave C-curve drape.
+        let rear_stride_factor = |thigh: Option<usize>, shin: Option<usize>, foot: Option<usize>| -> f32 {
+            let (Some(a), Some(f)) = (thigh, foot) else {
+                return 0.0;
+            };
+            if upright_factor < 0.55 {
+                return 0.0;
             }
-            _ => 0.0,
-        };
-        let r_kick = match (self.colliders.rthigh, self.colliders.rshin) {
-            (Some(a), Some(b)) => {
-                let d = self.scratch_pos[b] - self.scratch_pos[a];
-                let horiz = d.truncate().length();
-                (((horiz - 0.16) / 0.18).clamp(0.0, 1.0))
-                    .max(((d.z + 0.28) / 0.22).clamp(0.0, 1.0))
+            let fwd_xy = panel_fwd.truncate().normalize_or_zero();
+            if fwd_xy.length_squared() < 1e-4 {
+                return 0.0;
             }
-            _ => 0.0,
+            let foot_back = -(self.scratch_pos[f] - self.scratch_pos[a]).truncate().dot(fwd_xy);
+            let shin_back = shin
+                .map(|s| -(self.scratch_pos[s] - self.scratch_pos[a]).truncate().dot(fwd_xy))
+                .unwrap_or(0.0);
+            let back_dist = foot_back.max(shin_back);
+            ((back_dist - 0.08) / 0.16).clamp(0.0, 1.0)
         };
+        let l_rear = rear_stride_factor(self.colliders.lthigh, self.colliders.lshin, self.colliders.lfoot);
+        let r_rear = rear_stride_factor(self.colliders.rthigh, self.colliders.rshin, self.colliders.rfoot);
 
         if let (Some(a), Some(b)) = (self.colliders.lthigh, self.colliders.lshin) {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.122 + 0.042 * l_kick,
+                radius: 0.076 + 0.058 * l_kick,
                 collides_sleeves: true,
                 is_leg: true,
             });
@@ -779,7 +1022,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.122 + 0.042 * r_kick,
+                radius: 0.076 + 0.058 * r_kick,
                 collides_sleeves: true,
                 is_leg: true,
             });
@@ -788,7 +1031,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.112 + 0.040 * l_kick,
+                radius: 0.078 + 0.052 * l_kick + 0.036 * l_rear,
                 collides_sleeves: false,
                 is_leg: true,
             });
@@ -797,7 +1040,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.112 + 0.040 * r_kick,
+                radius: 0.078 + 0.052 * r_kick + 0.036 * r_rear,
                 collides_sleeves: false,
                 is_leg: true,
             });
@@ -806,7 +1049,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.092 + 0.024 * l_kick,
+                radius: 0.072 + 0.030 * l_kick + 0.032 * l_rear,
                 collides_sleeves: false,
                 is_leg: true,
             });
@@ -815,7 +1058,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.092 + 0.024 * r_kick,
+                radius: 0.072 + 0.030 * r_kick + 0.032 * r_rear,
                 collides_sleeves: false,
                 is_leg: true,
             });
@@ -829,16 +1072,23 @@ impl RobeClothSim {
                 .map(|t| self.scratch_pos[t])
                 .unwrap_or(p_pelvis + torso_up * 0.22);
             self.scratch_capsules.push(WorldCapsule {
-                a: p_pelvis - torso_up * 0.06,
+                a: p_pelvis - torso_up * 0.12,
                 b: p_top,
-                radius: 0.132,
+                radius: 0.118,
                 collides_sleeves: true,
                 is_leg: false,
             });
         }
     }
 
-    fn snap_particles_to_rest(&mut self, ground_z: f32, actor_rot: Quat, actor_fwd: Vec3, actor_right: Vec3) {
+    fn snap_particles_to_rest(
+        &mut self,
+        ground_z: f32,
+        actor_rot: Quat,
+        actor_fwd: Vec3,
+        actor_right: Vec3,
+        upright_factor: f32,
+    ) {
         for chain in &mut self.chains {
             for k in 0..chain.pos.len() {
                 chain.pos[k] = chain.rest_world[k];
@@ -846,9 +1096,10 @@ impl RobeClothSim {
                 chain.vel[k] = Vec3::ZERO;
             }
         }
-        // Run two clean projection passes on startup so even Frame 0 respects floor, leg capsules & gravity drape.
-        for _ in 0..2 {
-            self.solve_capsule_collisions(actor_rot, actor_fwd, actor_right);
+        // Run six clean projection passes on startup so even Frame 0 crouched poses (`rk_evade_*`)
+        // settle cleanly outside leg capsules and floor clearance without a Frame-0 snap clip.
+        for _ in 0..6 {
+            self.solve_capsule_collisions(actor_rot, actor_fwd, actor_right, ground_z, upright_factor);
             self.solve_anti_inversion(Vec3::Z, 1.0, false, actor_rot);
             self.solve_floor_clamp(ground_z);
             self.solve_segment_lengths(true, Some(ground_z), actor_rot);
@@ -886,6 +1137,7 @@ impl RobeClothSim {
         sub_dt: f32,
         actor_rot: Quat,
         torso_center: Vec3,
+        torso_up: Vec3,
         upright_factor: f32,
         horiz_speed: f32,
         imp_world: Vec3,
@@ -895,6 +1147,15 @@ impl RobeClothSim {
         let omega = self.smoothed_omega_z;
         let omega_sq = omega * omega;
         let t = self.wind_clock_s;
+        // Inversion weight (`0.0` upright, ramping smoothly to `1.0` during upside-down aerial flips).
+        let invert_w = ((0.35 - torso_up.z) / 0.85).clamp(0.0, 1.0);
+        // Active fast-flip centrifugal weight (`0.0` when upright or statically floating; ramps to `1.0`
+        // during 600–800°/s Ataru backflips & somersaults where `ω²r ≈ 55–80 m/s²` overwhelms gravity!).
+        let spin_flip_w = if torso_up.z < 0.72 {
+            ((self.smoothed_flip_omega - 1.8) / 3.4).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         // Slowly rotating multi-harmonic ambient air velocity (~0.85..1.45 m/s) so standing
         // Jedi robes & wide sleeves breathe organically instead of freezing like plastic.
@@ -919,20 +1180,34 @@ impl RobeClothSim {
                 let v = chain.vel[k];
                 chain.prev_pos[k] = p;
 
-                // 1. Gravity (-9.81 m/s^2 along -Z).
-                let mut acc = GRAVITY;
+                // 1. Gravity (-11.4 m/s^2 along -Z): during active high-speed aerial flips (`spin_flip_w`),
+                //    pitch/roll centrifugal acceleration (`ω²r >> g`) overwhelms downward gravity so the
+                //    heavy wool robe wraps sleekly along the spinning legs instead of dropping straight
+                //    down into a hanging shower curtain (`backflip f51`)! When statically inverted
+                //    (`spin_flip_w == 0`), gravity still sweeps the cloak downward naturally.
+                let grav_scale = if chain.kind.is_skirt() && (invert_w > 1e-3 || spin_flip_w > 1e-3) {
+                    (1.0 - 0.35 * invert_w) * (1.0 - 0.90 * spin_flip_w)
+                } else {
+                    1.0
+                };
+                let mut acc = GRAVITY * grav_scale;
 
-                // 2. Living ambient breeze with traveling per-link phase wave.
+                // 2. Living ambient breeze with traveling per-link phase wave (calm at rest so heavy
+                //    wool drapes close to the body/calves instead of floating outward indoors, scaling
+                //    up organically during sprints and combat movement).
                 let wave_phase = phase0 + (k as f32) * 0.72;
-                let gust = 0.95
-                    + 0.35 * (1.35 * t + wave_phase).sin()
-                    + 0.20 * (2.65 * t + wave_phase * 1.4).cos();
-                let flutter = 0.32 * (3.10 * t + wave_phase * 1.9).sin();
+                let motion_breeze = (horiz_speed / 2.5).clamp(0.0, 1.0);
+                let breeze_amp = 0.30 + 0.65 * motion_breeze;
+                let gust = breeze_amp
+                    * (1.0
+                        + 0.35 * (1.35 * t + wave_phase).sin()
+                        + 0.20 * (2.65 * t + wave_phase * 1.4).cos());
+                let flutter = breeze_amp * 0.32 * (3.10 * t + wave_phase * 1.9).sin();
                 let wind_scale = if chain.kind.is_head_appendage() { 0.35 } else { 1.0 };
                 let v_ambient = Vec3::new(
                     base_wind_dir.x * gust + base_wind_perp.x * flutter,
                     base_wind_dir.y * gust + base_wind_perp.y * flutter,
-                    0.18 * (2.15 * t + wave_phase).sin(),
+                    breeze_amp * 0.14 * (2.15 * t + wave_phase).sin(),
                 ) * ((0.55 + 0.55 * depth) * wind_scale);
 
                 // 3. World-space aerodynamic drag (relative to ambient air velocity).
@@ -941,15 +1216,36 @@ impl RobeClothSim {
                 acc -= v_rel * (link.drag_lin * link.sail_factor);
                 acc -= v_rel * (rel_spd * link.drag_quad * link.sail_factor);
 
-                // 4. Aerodynamic wake lift when sprinting/dashing horizontally (weighty C-curve Jedi wool trail!).
+                // 4. Aerodynamic wake lift & directional slipstream when sprinting or evading!
+                //    Scaled by `depth^2` so the upper hip link (`k == 1`) stays tailored to the waist
+                //    while mid & lower hem links billow smoothly opposite the actor's true world velocity!
+                let depth_sq = depth * depth;
+                let fwd_xy = (actor_rot * Vec3::Y).truncate().normalize_or_zero();
+                let fwd_speed = self.actor_horiz_vel.dot(fwd_xy);
+                let back_speed = (-fwd_speed).max(0.0);
                 if chain.kind.is_cape() && horiz_speed > 0.75 {
-                    let lift = (horiz_speed.min(7.5)).powi(2) * 0.038 * depth;
+                    let lift = (horiz_speed.min(7.5)).powi(2) * 0.042 * depth_sq;
                     acc.z += lift;
                 } else if chain.kind.is_rear_skirt_panel() && horiz_speed > 0.75 {
-                    let lift = (horiz_speed.min(7.5)).powi(2) * 0.026 * depth;
+                    let lift = (horiz_speed.min(7.5)).powi(2) * 0.032 * depth_sq;
                     acc.z += lift;
+                    // Backward dashes (`rk_evade_b`) stream side skirt panels cleanly forward around the thighs!
+                    if back_speed > 0.75
+                        && matches!(chain.kind, ClothChainKind::LeftSkirt | ClothChainKind::RightSkirt)
+                    {
+                        let fwd_billow = back_speed.min(10.0) * 1.55 * depth_sq;
+                        acc.x += fwd_xy.x * fwd_billow;
+                        acc.y += fwd_xy.y * fwd_billow;
+                    }
+                } else if chain.kind == ClothChainKind::FrontApron && back_speed > 0.75 {
+                    // Moving backward (`rk_evade_b`): front tabard is now the trailing edge — billow
+                    // crisply forward (+fwd) ahead of the shins with gentle aerodynamic lift!
+                    let fwd_billow = back_speed.min(10.0) * 2.15 * depth;
+                    acc.x += fwd_xy.x * fwd_billow;
+                    acc.y += fwd_xy.y * fwd_billow;
+                    acc.z += (back_speed.min(8.0)).powi(2) * 0.042 * depth_sq;
                 } else if chain.kind == ClothChainKind::FrontApron && horiz_speed > 0.75 {
-                    // Front tabard trails gently under gravity during sprints (never lifts horizontally!).
+                    // Forward sprint: front tabard trails gently under gravity (never lifts horizontally!).
                     acc.z -= (horiz_speed.min(8.0)) * 0.14 * depth;
                 }
 
@@ -961,10 +1257,11 @@ impl RobeClothSim {
                     fallback_radial
                 };
                 if (chain.kind.is_skirt() || chain.kind.is_cape()) && omega_sq > 0.15 {
-                    let radial_mag = (omega_sq * 0.22 * depth).min(8.5);
+                    let spin_depth = if chain.kind.is_skirt() { depth_sq } else { depth };
+                    let radial_mag = (omega_sq * 0.26 * spin_depth).min(8.5);
                     acc.x += radial_dir.x * radial_mag;
                     acc.y += radial_dir.y * radial_mag;
-                    acc.z += (omega.abs() * 0.22 * depth).min(2.2);
+                    acc.z += (omega.abs() * 0.22 * spin_depth).min(2.2);
                 }
 
                 // 6. Active Force Wave / Force Storm / Evade / Force-Jump Vault impulses.
@@ -976,29 +1273,38 @@ impl RobeClothSim {
                     acc.z += imp_up * imp_scale;
                 }
 
-                // 7. Tuned graded rest-pose elastic spring (modulates down when inverted during Vaults
-                // and lighter on wide sleeves so gravity drapes hanging sleeves naturally!).
+                // 7. Tuned graded rest-pose elastic spring: upright uses `upright_factor`; active rapid
+                //    360° flips (`spin_flip_w > 0`) engage strong centrifugal leg-alignment (`2.6x`) so the
+                //    skirt whips cleanly around the spinning Jedi instead of sagging straight down!
                 let spring_mod = if chain.kind.is_sleeve() || chain.kind.is_head_appendage() {
                     1.0
+                } else if spin_flip_w > 1e-3 || invert_w > 1e-3 {
+                    upright_factor.max(0.22 * invert_w).max(2.60 * spin_flip_w)
                 } else {
                     upright_factor
                 };
-                acc += (chain.rest_world[k] - p) * (link.spring_k * spring_mod);
+                let back_spring_relax = if chain.kind == ClothChainKind::FrontApron && back_speed > 1.2 {
+                    1.0 - 0.50 * ((back_speed - 1.2) / 4.0).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                acc += (chain.rest_world[k] - p) * (link.spring_k * spring_mod * back_spring_relax);
 
                 // Semi-implicit Euler + exponential damping (heavy Jedi wool settle, 100% framerate & bullet-time invariant).
                 let mut next_v = v + acc * sub_dt;
+                let motion_t = (horiz_speed / 2.6).max(omega.abs() / 3.8).clamp(0.0, 1.0);
                 let base_damp = if chain.kind.is_head_appendage() {
                     3.40 - 0.50 * depth
                 } else if chain.kind.is_sleeve() {
                     2.8
                 } else {
-                    2.65 - 0.40 * depth
+                    (2.65 - 0.40 * depth) + 0.85 * (1.0 - motion_t) + 1.15 * invert_w + 3.2 * spin_flip_w
                 };
                 next_v *= (-base_damp * sub_dt).exp();
 
-                // Heavy wool velocity clamp prevents flip-launch / landing deceleration from flinging
-                // the skirt upward into bat-wing paddles, while keeping full Force Wave radial flares!
-                let has_force_impulse = imp_radial.abs() > 1.0 || imp_world.length_squared() > 4.0;
+                // Heavy wool relative-velocity clamp prevents flip-launch / landing deceleration from
+                // flinging the skirt upward into bat-wing paddles or stripping sprint bulk velocity!
+                let has_force_impulse = imp_radial.abs() > 14.0 || imp_world.length_squared() > 120.0;
                 if !has_force_impulse && (chain.kind.is_skirt() || chain.kind.is_cape()) {
                     next_v.z = next_v.z.clamp(-3.8, 1.6);
                 }
@@ -1015,19 +1321,33 @@ impl RobeClothSim {
                 }
 
                 let mut next_p = p + next_v * sub_dt;
-                // Upright radial-excursion tether: keeps heavy wool flare grounded (~0.48 m from hip anchor)
-                // and prevents post-backflip inertia from ballooning skirt hems outward!
-                if !has_force_impulse && upright_factor > 0.55 && chain.kind.is_skirt() {
+                // Concave quadratic upright radial-excursion tether: keeps waist/hip link `k == 1`
+                // strictly tailored (~0.09 m / ~15 deg, mathematically eliminating any horizontal back
+                // shelf during 5-8 m/s sprints and flat post-flip surfboard flare!), keeps standing/boxing
+                // lower hems naturally grounded close to the heels (`<= 0.43 m`), while letting full sprints
+                // and dramatic spins sweep outward in a natural Star Wars C-curve (`<= 0.67 m`)!
+                if !has_force_impulse && upright_factor > 0.42 && chain.kind.is_skirt() {
                     let anchor = chain.pos[0];
                     let off_xy = (next_p - anchor).truncate();
-                    let max_r = 0.22 + 0.28 * depth;
+                    let hem_reach = 0.34 + 0.24 * motion_t;
+                    let front_back_extra_r = if chain.kind == ClothChainKind::FrontApron && back_speed > 1.2 {
+                        0.042 * ((back_speed - 1.2) / 4.0).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let max_r = if k == 1 {
+                        0.092 + front_back_extra_r
+                    } else {
+                        0.09 * depth + hem_reach * depth * depth
+                    };
                     let r_len = off_xy.length();
                     if r_len > max_r {
                         let clamped_xy = anchor.truncate() + off_xy * (max_r / r_len);
-                        next_p.x = next_p.x + (clamped_xy.x - next_p.x) * 0.55;
-                        next_p.y = next_p.y + (clamped_xy.y - next_p.y) * 0.55;
-                        next_v.x *= 0.65;
-                        next_v.y *= 0.65;
+                        let pull = if k == 1 { 0.85 } else { 0.66 };
+                        next_p.x = next_p.x + (clamped_xy.x - next_p.x) * pull;
+                        next_p.y = next_p.y + (clamped_xy.y - next_p.y) * pull;
+                        next_v.x *= 0.60;
+                        next_v.y *= 0.60;
                     }
                 }
 
@@ -1121,10 +1441,31 @@ impl RobeClothSim {
         }
     }
 
-    fn solve_capsule_collisions(&mut self, actor_rot: Quat, actor_fwd: Vec3, actor_right: Vec3) {
+    fn solve_capsule_collisions(
+        &mut self,
+        actor_rot: Quat,
+        actor_fwd: Vec3,
+        actor_right: Vec3,
+        ground_z: f32,
+        upright_factor: f32,
+    ) {
         if self.scratch_capsules.is_empty() {
             return;
         }
+        let r_high_kick = self.leg_high_kick_sweep(
+            self.colliders.rthigh,
+            self.colliders.rshin,
+            self.colliders.rfoot,
+            ground_z,
+            upright_factor,
+        );
+        let l_high_kick = self.leg_high_kick_sweep(
+            self.colliders.lthigh,
+            self.colliders.lshin,
+            self.colliders.lfoot,
+            ground_z,
+            upright_factor,
+        );
         for chain in &mut self.chains {
             let is_sleeve = chain.kind.is_sleeve();
             let is_head_app = chain.kind.is_head_appendage();
@@ -1137,39 +1478,72 @@ impl RobeClothSim {
                 _ => actor_right,
             };
 
-            // Active high-kick parting: when the ipsilateral thigh raises high/horizontally on a
-            // roundhouse or side kick, gently sweep the open-front side robe panel BACKWARD behind
-            // the kicking hip/glute so the leg emerges cleanly through the front split (ZERO clipping!).
-            let side_kick_sweep = match chain.kind {
-                ClothChainKind::RightSkirt => match (self.colliders.rthigh, self.colliders.rshin) {
-                    (Some(a), Some(b)) => {
-                        let d = self.scratch_pos[b] - self.scratch_pos[a];
-                        (((d.truncate().length() - 0.18) / 0.16).clamp(0.0, 1.0))
-                            .max(((d.z + 0.24) / 0.20).clamp(0.0, 1.0))
+            // Active high-kick parting: when a leg performs an airborne waist/head-high kick
+            // (`rk_roundhouse`, `rk_spin_heel`, `rk_ua_sidekick`), NEVER sweep side panels OR front apron
+            // horizontally OUT along the kicking leg! Instead part them cleanly DOWNWARD & AWAY from
+            // the kicking leg's XY axis so the coat/tabard drapes behind the support leg while exposing
+            // the kicking leg & boot cleanly!
+            let (side_kick_sweep, kick_leg_xy) = match chain.kind {
+                ClothChainKind::RightSkirt => {
+                    let dir = match (self.colliders.rthigh, self.colliders.rfoot.or(self.colliders.rshin)) {
+                        (Some(a), Some(b)) => (self.scratch_pos[b] - self.scratch_pos[a]).truncate().normalize_or_zero(),
+                        _ => Vec2::ZERO,
+                    };
+                    (r_high_kick, dir)
+                }
+                ClothChainKind::LeftSkirt => {
+                    let dir = match (self.colliders.lthigh, self.colliders.lfoot.or(self.colliders.lshin)) {
+                        (Some(a), Some(b)) => (self.scratch_pos[b] - self.scratch_pos[a]).truncate().normalize_or_zero(),
+                        _ => Vec2::ZERO,
+                    };
+                    (l_high_kick, dir)
+                }
+                ClothChainKind::FrontApron => {
+                    if r_high_kick >= l_high_kick && r_high_kick > 0.05 {
+                        let dir = match (self.colliders.rthigh, self.colliders.rfoot.or(self.colliders.rshin)) {
+                            (Some(a), Some(b)) => (self.scratch_pos[b] - self.scratch_pos[a]).truncate().normalize_or_zero(),
+                            _ => Vec2::ZERO,
+                        };
+                        (r_high_kick * 0.85, dir)
+                    } else if l_high_kick > 0.05 {
+                        let dir = match (self.colliders.lthigh, self.colliders.lfoot.or(self.colliders.lshin)) {
+                            (Some(a), Some(b)) => (self.scratch_pos[b] - self.scratch_pos[a]).truncate().normalize_or_zero(),
+                            _ => Vec2::ZERO,
+                        };
+                        (l_high_kick * 0.85, dir)
+                    } else {
+                        (0.0, Vec2::ZERO)
                     }
-                    _ => 0.0,
-                },
-                ClothChainKind::LeftSkirt => match (self.colliders.lthigh, self.colliders.lshin) {
-                    (Some(a), Some(b)) => {
-                        let d = self.scratch_pos[b] - self.scratch_pos[a];
-                        (((d.truncate().length() - 0.18) / 0.16).clamp(0.0, 1.0))
-                            .max(((d.z + 0.24) / 0.20).clamp(0.0, 1.0))
-                    }
-                    _ => 0.0,
-                },
-                _ => 0.0,
+                }
+                _ => (0.0, Vec2::ZERO),
             };
             if side_kick_sweep > 0.05 {
-                let sweep_back = (-actor_fwd * 0.85 + fallback_out * 0.45).normalize_or_zero();
+                let away_kick = if kick_leg_xy.length_squared() > 1e-4 {
+                    Vec3::new(-kick_leg_xy.x, -kick_leg_xy.y, 0.0)
+                } else {
+                    -actor_fwd
+                };
+                // Pull panel clearly UNDERNEATH & BEHIND the raised kicking leg (gravity-dominant!).
+                let drape_under = (away_kick * 0.42 - Vec3::Z * 0.90).normalize_or_zero();
                 let n = chain.pos.len().saturating_sub(1).max(1) as f32;
                 for k in 1..chain.pos.len() {
                     let depth = (k as f32) / n;
-                    let anchor_xy = chain.pos[0];
-                    let rel = chain.pos[k] - anchor_xy;
-                    let desired_back = (0.16 + 0.20 * depth) * side_kick_sweep;
-                    let cur_back = rel.dot(-actor_fwd);
-                    if cur_back < desired_back {
-                        chain.pos[k] += sweep_back * ((desired_back - cur_back) * 0.72);
+                    let anchor = chain.pos[0];
+                    let rel = chain.pos[k] - anchor;
+                    // Strip any horizontal excursion riding OUT along the kicking leg!
+                    if kick_leg_xy.length_squared() > 1e-4 {
+                        let along_kick = rel.truncate().dot(kick_leg_xy);
+                        if along_kick > 0.03 {
+                            let strip = (along_kick - 0.03) * (0.78 * side_kick_sweep);
+                            chain.pos[k].x -= kick_leg_xy.x * strip;
+                            chain.pos[k].y -= kick_leg_xy.y * strip;
+                            chain.pos[k].z -= strip * 0.65;
+                        }
+                    }
+                    let target_drop = anchor.z - (0.26 + 0.62 * depth);
+                    let dz = chain.pos[k].z - target_drop;
+                    if dz > 0.0 {
+                        chain.pos[k] += drape_under * (dz * 0.48 * side_kick_sweep);
                     }
                 }
             }
@@ -1186,8 +1560,14 @@ impl RobeClothSim {
                     if is_head_app && cap.is_leg {
                         continue;
                     }
+                    // The top waist link (`k == 1`) of a robe skirt is pinned right at the hip/belt edge;
+                    // colliding it against the pelvis capsule shoves the hip ring outward into a rigid
+                    // front/back shelf ("BBL") even at rest. Lower links (`k >= 2`) still collide normally.
+                    if k == 1 && chain.kind.is_skirt() && !cap.is_leg {
+                        continue;
+                    }
                     // 1. Test segment midpoints (`t = 0.45, 0.72`) along `pa -> pb` taking ONLY the single
-                    // deepest probe hit (NEVER summing 3 overlapping probes or dividing by 0.35 on k==1!).
+                    //    deepest probe hit (NEVER summing 3 overlapping probes or dividing by 0.35 on k==1!).
                     if cap.is_leg {
                         for t in [0.45f32, 0.72f32] {
                             let mid = pa.lerp(pb, t);
@@ -1203,18 +1583,120 @@ impl RobeClothSim {
                                         best_push = p_side;
                                     }
                                 }
+                                // Lower rear-skirt span (`k >= 2`, knee/calf/boot height — NEVER hip `k == 1`!):
+                                // `PMBIM` skin bridges between `mRobe` (`x=0`) and `l/rRobe` (`x=+-0.18`) directly
+                                // behind both thighs/knees (`x=+-0.11`). Sample across that span so a back-swinging
+                                // runner's knee/calf pushes the lower hem smoothly backward with zero poke-through!
+                                if k >= 2 && chain.kind == ClothChainKind::BackCenter {
+                                    let span_r = cap.radius + 0.018;
+                                    for off in [-0.120f32, -0.065, 0.065, 0.120] {
+                                        let probe = mid + width_axis * off;
+                                        if let Some(p_back) = rear_span_clearance_push(probe, cap.a, cap.b, span_r, actor_fwd)
+                                            && p_back.length_squared() > best_push.length_squared()
+                                        {
+                                            best_push = p_back;
+                                        }
+                                    }
+                                } else if k >= 2
+                                    && matches!(chain.kind, ClothChainKind::LeftSkirt | ClothChainKind::RightSkirt)
+                                {
+                                    let inward = if chain.kind == ClothChainKind::RightSkirt {
+                                        -actor_right
+                                    } else {
+                                        actor_right
+                                    };
+                                    let span_r = cap.radius + 0.014;
+                                    for off_in in [0.055f32, 0.095] {
+                                        let probe = mid + inward * off_in - actor_fwd * 0.030;
+                                        if let Some(p_back) = rear_span_clearance_push(probe, cap.a, cap.b, span_r, actor_fwd)
+                                            && p_back.length_squared() > best_push.length_squared()
+                                        {
+                                            best_push = p_back;
+                                        }
+                                    }
+                                } else if k == 1 && chain.kind == ClothChainKind::BackCenter {
+                                    // `pmbim` `mRobe2_g` spans `W_X=[-0.174,+0.176]` across BOTH upper thighs
+                                    // (`rthigh_g` p95_r=0.121m, max_r=0.148m). Guard its rear-thigh span purely
+                                    // backward, strictly capped to `<= 0.094 m` behind `mRobe1_g` (`<= 15.7 deg`, ZERO hip shelf!).
+                                    let back_h = Vec3::new(-actor_fwd.x, -actor_fwd.y, 0.0).normalize_or_zero();
+                                    let cur_back = (pb - chain.pos[0]).dot(back_h);
+                                    let headroom = (0.094 - cur_back).max(0.0);
+                                    if headroom > 1e-4 {
+                                        let span_r = cap.radius.max(0.128);
+                                        for off in [-0.105f32, 0.105] {
+                                            let probe = mid + width_axis * off;
+                                            if let Some(p_back) = rear_span_clearance_push(probe, cap.a, cap.b, span_r, actor_fwd) {
+                                                let capped = p_back.clamp_length_max(headroom);
+                                                if capped.length_squared() > best_push.length_squared() {
+                                                    best_push = capped;
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if k == 1
+                                    && matches!(chain.kind, ClothChainKind::LeftSkirt | ClothChainKind::RightSkirt)
+                                {
+                                    // Gentle upper-thigh rear-seam clearance for the 50/50 skin blend between
+                                    // `mRobe2` and `l/rRobe2`, strictly capped to <= 0.054 m behind hip anchor (`<= 15.5 deg`, ZERO shelf!).
+                                    let inward = if chain.kind == ClothChainKind::RightSkirt {
+                                        -actor_right
+                                    } else {
+                                        actor_right
+                                    };
+                                    let back_h = Vec3::new(-actor_fwd.x, -actor_fwd.y, 0.0).normalize_or_zero();
+                                    let cur_back = (pb - chain.pos[0]).dot(back_h);
+                                    let headroom = (0.054 - cur_back).max(0.0);
+                                    if headroom > 1e-4 {
+                                        let span_r = cap.radius.max(0.128);
+                                        let probe = mid + inward * 0.075 - actor_fwd * 0.050;
+                                        if let Some(p_back) = rear_span_clearance_push(probe, cap.a, cap.b, span_r, actor_fwd) {
+                                            let capped = p_back.clamp_length_max(headroom);
+                                            if capped.length_squared() > best_push.length_squared() {
+                                                best_push = capped;
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if best_push.length_squared() > 1e-8 {
                                 let mut push = bias_panel_push(chain.kind, best_push, actor_fwd, actor_right);
+                                let is_high_kick_cap = side_kick_sweep > 0.05
+                                    && ground_z.is_finite()
+                                    && cap.a.z.max(cap.b.z) - ground_z > 0.56;
+                                let horiz_sweep_leg = !is_high_kick_cap
+                                    && (cap.a.z - cap.b.z).abs() < 0.22
+                                    && ground_z.is_finite()
+                                    && cap.a.z.max(cap.b.z) - ground_z < 0.68;
                                 if is_skirt_or_cape {
-                                    push.z = push.z.min(0.015);
+                                    if is_high_kick_cap {
+                                        // Slide robe DOWN beneath a waist/head-high kicking leg instead of riding over top!
+                                        push.z = push.z.min(-0.015);
+                                        if kick_leg_xy.length_squared() > 1e-4 {
+                                            let along = push.truncate().dot(kick_leg_xy);
+                                            if along > 0.0 {
+                                                push.x -= kick_leg_xy.x * along * 1.15;
+                                                push.y -= kick_leg_xy.y * along * 1.15;
+                                            }
+                                        }
+                                    } else {
+                                        let max_push_z = if horiz_sweep_leg { 0.075 } else { 0.015 };
+                                        push.z = push.z.min(max_push_z);
+                                    }
                                 }
-                                if k >= 2 {
+                                if k >= 3 {
                                     pa += push * (1.0 - t);
                                     pb += push * t;
+                                } else if k == 2 {
+                                    // Keep `pos[1]` (hip link) tailored to the waist with zero back shelf
+                                    // while letting `pos[2]` (knee link) clear the back-swinging leg cleanly!
+                                    pa += push * ((1.0 - t) * 0.22);
+                                    pb += push * (t + (1.0 - t) * 0.78);
                                 } else {
-                                    // Gentle hip-link deflection (NEVER amplify by 1/t or invert waist!).
-                                    pb += push * 0.55;
+                                    // Keep rest stances gentle (`0.55`), but resolve deep twist/crouch/sidekick
+                                    // thigh penetrations (`> 6 mm`) completely (`1.0`) so `rk_ua_sidekick`,
+                                    // `rk_ls_l4`, and `rk_evade_*` keep zero thigh clip!
+                                    let hip_gain = if best_push.length_squared() > 0.006 * 0.006 { 1.0 } else { 0.55 };
+                                    pb += push * hip_gain;
                                 }
                             }
                         }
@@ -1233,11 +1715,97 @@ impl RobeClothSim {
                                 best_end = p_side;
                             }
                         }
+                        if k >= 2 && chain.kind == ClothChainKind::BackCenter {
+                            let span_r = cap.radius + 0.018;
+                            for off in [-0.120f32, -0.065, 0.065, 0.120] {
+                                let probe = pb + width_axis * off;
+                                if let Some(p_back) = rear_span_clearance_push(probe, cap.a, cap.b, span_r, actor_fwd)
+                                    && p_back.length_squared() > best_end.length_squared()
+                                {
+                                    best_end = p_back;
+                                }
+                            }
+                        } else if k >= 2
+                            && matches!(chain.kind, ClothChainKind::LeftSkirt | ClothChainKind::RightSkirt)
+                        {
+                            let inward = if chain.kind == ClothChainKind::RightSkirt {
+                                -actor_right
+                            } else {
+                                actor_right
+                            };
+                            let span_r = cap.radius + 0.014;
+                            for off_in in [0.055f32, 0.095] {
+                                let probe = pb + inward * off_in - actor_fwd * 0.030;
+                                if let Some(p_back) = rear_span_clearance_push(probe, cap.a, cap.b, span_r, actor_fwd)
+                                    && p_back.length_squared() > best_end.length_squared()
+                                {
+                                    best_end = p_back;
+                                }
+                            }
+                        } else if k == 1 && chain.kind == ClothChainKind::BackCenter {
+                            let back_h = Vec3::new(-actor_fwd.x, -actor_fwd.y, 0.0).normalize_or_zero();
+                            let cur_back = (pb - chain.pos[0]).dot(back_h);
+                            let headroom = (0.094 - cur_back).max(0.0);
+                            if headroom > 1e-4 {
+                                let span_r = cap.radius.max(0.128);
+                                for off in [-0.105f32, 0.105] {
+                                    let probe = pb + width_axis * off;
+                                    if let Some(p_back) = rear_span_clearance_push(probe, cap.a, cap.b, span_r, actor_fwd) {
+                                        let capped = p_back.clamp_length_max(headroom);
+                                        if capped.length_squared() > best_end.length_squared() {
+                                            best_end = capped;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if k == 1
+                            && matches!(chain.kind, ClothChainKind::LeftSkirt | ClothChainKind::RightSkirt)
+                        {
+                            let inward = if chain.kind == ClothChainKind::RightSkirt {
+                                -actor_right
+                            } else {
+                                actor_right
+                            };
+                            let back_h = Vec3::new(-actor_fwd.x, -actor_fwd.y, 0.0).normalize_or_zero();
+                            let cur_back = (pb - chain.pos[0]).dot(back_h);
+                            let headroom = (0.054 - cur_back).max(0.0);
+                            if headroom > 1e-4 {
+                                let span_r = cap.radius.max(0.128);
+                                let probe = pb + inward * 0.075 - actor_fwd * 0.050;
+                                if let Some(p_back) = rear_span_clearance_push(probe, cap.a, cap.b, span_r, actor_fwd) {
+                                    let capped = p_back.clamp_length_max(headroom);
+                                    if capped.length_squared() > best_end.length_squared() {
+                                        best_end = capped;
+                                    }
+                                }
+                            }
+                        }
                     }
                     if best_end.length_squared() > 1e-8 {
                         let mut push = bias_panel_push(chain.kind, best_end, actor_fwd, actor_right);
+                        let is_high_kick_cap = cap.is_leg
+                            && side_kick_sweep > 0.05
+                            && ground_z.is_finite()
+                            && cap.a.z.max(cap.b.z) - ground_z > 0.56;
+                        let horiz_sweep_leg = cap.is_leg
+                            && !is_high_kick_cap
+                            && (cap.a.z - cap.b.z).abs() < 0.22
+                            && ground_z.is_finite()
+                            && cap.a.z.max(cap.b.z) - ground_z < 0.68;
                         if is_skirt_or_cape {
-                            push.z = push.z.min(0.015);
+                            if is_high_kick_cap {
+                                push.z = push.z.min(-0.015);
+                                if kick_leg_xy.length_squared() > 1e-4 {
+                                    let along = push.truncate().dot(kick_leg_xy);
+                                    if along > 0.0 {
+                                        push.x -= kick_leg_xy.x * along * 1.15;
+                                        push.y -= kick_leg_xy.y * along * 1.15;
+                                    }
+                                }
+                            } else {
+                                let max_push_z = if horiz_sweep_leg { 0.075 } else { 0.015 };
+                                push.z = push.z.min(max_push_z);
+                            }
                         }
                         pb += push;
                     }
@@ -1246,21 +1814,48 @@ impl RobeClothSim {
                 if k >= 2 {
                     chain.pos[k - 1] = pa;
                 }
+                // Guard `BackCenter` upper-hip link (`k == 1`) strictly against penetrating FORWARD
+                // into the buttocks/pelvis mesh when the spine arches backward (e.g. Force Buff/spins),
+                // clamped strictly to its own rest buttocks plane (0.000 m outward flare at rest!).
+                if k == 1
+                    && chain.kind == ClothChainKind::BackCenter
+                    && upright_factor > 0.50
+                    && let Some(pelvis) = self.colliders.pelvis
+                {
+                    let back_dir = -actor_fwd;
+                    let pelvis_p = self.scratch_pos[pelvis];
+                    let rest_rear = (chain.rest_world[1] - pelvis_p).dot(back_dir);
+                    let anchor_rear = (chain.pos[0] - pelvis_p).dot(back_dir);
+                    let min_rear = rest_rear.max(anchor_rear + 0.012);
+                    let rear_dist = (pb - pelvis_p).dot(back_dir);
+                    if rear_dist < min_rear {
+                        pb += back_dir * (min_rear - rear_dist);
+                    }
+                }
                 chain.pos[k] = pb;
             }
         }
     }
 
-    fn solve_cone_limits(&mut self, upright_factor: f32, hard_pass: bool) {
-        // When the character flips upside-down mid-Vault (`upright_factor` drops toward 0.28),
-        // gently relax skirt cone limits (+16 deg max) so gravity sweeps the cloak naturally
-        // without ever folding it backward into upside-down bat-wing paddles on landing!
-        let extra_cone_rad = (1.0 - upright_factor).clamp(0.0, 1.0) * 16.0_f32.to_radians();
+    fn solve_cone_limits(&mut self, upright_factor: f32, back_speed: f32, hard_pass: bool) {
+        // When the character flips upside-down (`upright_factor` drops), keep skirt cone limits
+        // tight (ZERO +16° outward umbrella relaxation!) so the cloak stays sleekly tucked along
+        // the somersaulting/backflipping legs instead of ballooning into an inverted mushroom cap!
+        let front_back_cone_rad = if back_speed > 1.2 && upright_factor > 0.55 {
+            ((back_speed - 1.2) / 4.0).clamp(0.0, 1.0) * 14.0_f32.to_radians()
+        } else {
+            0.0_f32
+        };
         let compliance = if hard_pass { 1.0 } else { 0.72 };
 
         for chain in &mut self.chains {
             let mut parent_world_rot = chain.parent_node.map_or(Quat::IDENTITY, |p| self.scratch_rot[p]);
             let parent_scale = chain.parent_node.map_or(1.0, |p| self.scratch_scale[p]);
+            let extra_cone_rad = if chain.kind == ClothChainKind::FrontApron {
+                front_back_cone_rad
+            } else {
+                0.0_f32
+            };
             let is_skirt = chain.kind.is_skirt() || chain.kind.is_cape();
 
             for i in 0..chain.links.len() {
@@ -1274,7 +1869,20 @@ impl RobeClothSim {
                     continue;
                 }
                 let cur_dir = seg / seg_len;
-                let ref_dir = (parent_world_rot * link.rest_dir_in_parent).normalize_or_zero();
+                let raw_ref_dir = (parent_world_rot * link.rest_dir_in_parent).normalize_or_zero();
+                // For the top waist/hip link (`i == 0`) of an upright skirt, measure its cone limit
+                // against the gravity-blended `rest_world` segment direction instead of raw pelvis-pitched
+                // `rest_dir_in_parent` (which tilts +28 deg backward during forward-leaning sprints!).
+                let ref_dir = if i == 0 && chain.kind.is_skirt() && upright_factor > 0.55 {
+                    let rest_seg = (chain.rest_world[1] - chain.rest_world[0]).normalize_or_zero();
+                    if rest_seg.length_squared() > 1e-6 {
+                        rest_seg
+                    } else {
+                        raw_ref_dir
+                    }
+                } else {
+                    raw_ref_dir
+                };
                 if ref_dir.length_squared() < 1e-6 {
                     parent_world_rot = (parent_world_rot * link.rest_local_rot).normalize();
                     continue;
@@ -1282,7 +1890,7 @@ impl RobeClothSim {
 
                 let (cos_limit, sin_limit) = if is_skirt && extra_cone_rad > 1e-4 {
                     let base_rad = link.cos_max_cone.clamp(-1.0, 1.0).acos();
-                    let eff_rad = (base_rad + extra_cone_rad).min(84.0_f32.to_radians());
+                    let eff_rad = (base_rad + extra_cone_rad).min(64.0_f32.to_radians());
                     (eff_rad.cos(), eff_rad.sin())
                 } else {
                     (link.cos_max_cone, link.sin_max_cone)
@@ -1305,29 +1913,33 @@ impl RobeClothSim {
                     cur_dir
                 };
 
-                let swing = safe_rotation_arc(ref_dir, final_dir);
+                let swing_from = if raw_ref_dir.length_squared() > 1e-6 { raw_ref_dir } else { ref_dir };
+                let swing = safe_rotation_arc(swing_from, final_dir);
                 parent_world_rot = (swing * parent_world_rot * link.rest_local_rot).normalize();
             }
         }
     }
 
-    /// Hard per-link anti-inversion constraint: prevents post-somersault & backflip-landing
-    /// inertia (including forward-crouched landings!) from ever flipping heavy wool skirt links
-    /// upward above their parent link into vertical bat-wing paddles!
-    fn solve_anti_inversion(&mut self, torso_up: Vec3, upright_factor: f32, has_force_impulse: bool, actor_rot: Quat) {
+    /// Hard per-link anti-inversion constraint when UPRIGHT (`torso_up.z > 0.55`): prevents landing
+    /// inertia from flipping heavy wool skirt links upward into bat-wing paddles.
+    /// During tilted/inverted aerial flips (`torso_up.z <= 0.55`), NEVER shove skirt links downward
+    /// (which creates a dead hanging curtain on `backflip f51` or crushes upside-down cloth outward
+    /// into a bat-wing mushroom on `somersault f15`!) — instead smoothly tuck skirt particles along
+    /// the live leg-aligned `rest_world` vector so the robe hugs the tucked flip cleanly!
+    fn solve_anti_inversion(&mut self, torso_up: Vec3, _upright_factor: f32, has_force_impulse: bool, actor_rot: Quat) {
         if has_force_impulse {
             return;
         }
-        let upright_blend = ((torso_up.z + 0.15) / 0.85).clamp(0.0, 1.0);
-        for chain in &mut self.chains {
-            if !chain.kind.is_skirt() {
-                continue;
-            }
-            let out_xy = (actor_rot * chain.kind.model_outward_dir()).truncate().normalize_or_zero();
-            if torso_up.z > -0.15 {
+        if torso_up.z > 0.55 {
+            let upright_blend = ((torso_up.z - 0.55) / 0.45).clamp(0.0, 1.0);
+            for chain in &mut self.chains {
+                if !chain.kind.is_skirt() {
+                    continue;
+                }
+                let out_xy = (actor_rot * chain.kind.model_outward_dir()).truncate().normalize_or_zero();
                 // Per-link monotonic non-inversion: every distal skirt link stays strictly at or below
-                // its parent link (allows dramatic ~80 deg horizontal athletic flare, ZERO vertical bat-wings!).
-                let min_drop = 0.035 * upright_blend + 0.012 * (1.0 - upright_blend);
+                // its parent link (allows dramatic athletic flare, ZERO vertical bat-wings!).
+                let min_drop = 0.035 * upright_blend + 0.014 * (1.0 - upright_blend);
                 for k in 1..chain.pos.len() {
                     let parent_z = chain.pos[k - 1].z;
                     let max_z = parent_z - min_drop;
@@ -1343,16 +1955,57 @@ impl RobeClothSim {
                         }
                     }
                 }
-            } else {
-                // Inverted mid-flip (`torso_up.z <= -0.15`): let gravity sweep cloak downward below inverted
-                // torso while still preventing upward +Z overshoot above the hip anchor!
-                let anchor_z = chain.pos[0].z;
-                for k in 1..chain.pos.len() {
-                    let max_z = anchor_z + 0.06 * (1.0 - upright_factor);
-                    if chain.pos[k].z > max_z {
-                        chain.pos[k].z = max_z;
-                        if chain.vel[k].z > 0.0 {
-                            chain.vel[k].z = 0.0;
+            }
+        } else {
+            // Tilted / horizontal / upside-down aerial flip (`torso_up.z <= 0.55`):
+            // NEVER shove links straight down (which causes a vertical shower curtain on `backflip f51`)
+            // and NEVER pancake-clamp Z to `anchor.z + 0.17` (which explodes all 4 panels outward into an
+            // inverted mushroom saucer on `somersault f15`!).
+            // During active rapid flips (`spin_flip_w > 0`), real centrifugal rotational acceleration
+            // smoothly tucks skirt particles along `rest_world[k]` (eliminating ANY vertical curtain
+            // droop on `backflip f51` while preserving sleek rotational trail!). During static inverted
+            // floats (`spin_flip_w == 0`), gravity sweeps the hem freely while curbing lateral bat-wings.
+            let flip_t = ((0.55 - torso_up.z) / 0.85).clamp(0.0, 1.0);
+            let spin_flip_w = ((self.smoothed_flip_omega - 1.8) / 3.4).clamp(0.0, 1.0);
+            let actor_right = (actor_rot * Vec3::X).normalize_or_zero();
+            for chain in &mut self.chains {
+                if !chain.kind.is_skirt() {
+                    continue;
+                }
+                let n = chain.pos.len().saturating_sub(1).max(1) as f32;
+                let anchor = chain.pos[0];
+                if spin_flip_w > 0.05 {
+                    let spin_tuck = (0.095 * spin_flip_w).clamp(0.0, 0.12);
+                    for k in 1..chain.pos.len() {
+                        chain.pos[k] = chain.pos[k].lerp(chain.rest_world[k], spin_tuck);
+                    }
+                }
+                // Keep side panels (`LeftSkirt`, `RightSkirt`) sleek along the thighs instead of
+                // flaring sideways like bat-wings, while leaving `BackCenter` free to stream under gravity.
+                if matches!(chain.kind, ClothChainKind::LeftSkirt | ClothChainKind::RightSkirt | ClothChainKind::FrontApron) {
+                    let sign = match chain.kind {
+                        ClothChainKind::LeftSkirt => -1.0_f32,
+                        ClothChainKind::RightSkirt => 1.0_f32,
+                        _ => 0.0_f32,
+                    };
+                    for k in 1..chain.pos.len() {
+                        let depth = (k as f32) / n;
+                        let rel = chain.pos[k] - anchor;
+                        if sign.abs() > 0.5 {
+                            let lateral = rel.dot(actor_right) * sign;
+                            let max_lat = 0.10 + 0.12 * depth;
+                            if lateral > max_lat {
+                                chain.pos[k] -= actor_right * (sign * (lateral - max_lat) * (0.28 * flip_t));
+                            }
+                        } else {
+                            // FrontApron: softly damp excessive outward bloom without locking Z.
+                            let rest_rel = chain.rest_world[k] - anchor;
+                            let excess = rel - rest_rel;
+                            let excess_len = excess.length();
+                            let max_ex = 0.20 + 0.22 * depth;
+                            if excess_len > max_ex {
+                                chain.pos[k] -= excess * (((excess_len - max_ex) / excess_len) * (0.22 * flip_t));
+                            }
                         }
                     }
                 }
@@ -1516,17 +2169,18 @@ fn link_tuning(kind: ClothChainKind, link_idx: usize, link_count: usize) -> (f32
                 1.0
             };
             if is_top {
-                (56.0 * cone_scale, 10.5, 2.0, 0.32, 0.72)
+                // Keep hip/waist link tailored and structured so running never forms a horizontal
+                // tabletop shelf off the lower back!
+                (24.0, 13.0, 1.60, 0.20, 0.25)
             } else if is_hem {
-                (65.0 * cone_scale, 2.0, 1.35, 0.42, 1.25)
+                (68.0 * cone_scale, 1.2, 1.30, 0.48, 1.45)
             } else {
-                // Smoothly interpolates intermediate Tier-3 links (e.g. links 1..3 of 4-5 link robes),
-                // matching exact calibrated mid-link tuning at t == 0.5 on 3-link stock robes!
-                let cone = (60.0 + 6.0 * t) * cone_scale;
-                let spring = 7.0 - 5.0 * t;
-                let drag_l = 1.90 - 0.50 * t;
-                let drag_q = 0.35 + 0.06 * t;
-                let sail = 0.80 + 0.40 * t;
+                // Smooth concave Star Wars C-curve grading across intermediate links.
+                let cone = (48.0 + 14.0 * t) * cone_scale;
+                let spring = 4.2 - 2.8 * t;
+                let drag_l = 1.65 - 0.35 * t;
+                let drag_q = 0.38 + 0.10 * t;
+                let sail = 0.85 + 0.55 * t;
                 (cone, spring, drag_l, drag_q, sail)
             }
         }
@@ -1619,6 +2273,40 @@ fn capsule_penetration_push(p: Vec3, a: Vec3, b: Vec3, radius: f32, fallback_out
         Vec3::Y
     };
     Some(dir * (radius - dist))
+}
+
+/// Purely backward (`-actor_fwd`) penetration push for wide rear robe spans (`k >= 2`) so a
+/// back-swinging runner's knee/calf/boot pushes the lower rear robe cleanly behind the leg without
+/// ever deflecting `mRobe` sideways off the centerline.
+#[inline]
+fn rear_span_clearance_push(p: Vec3, a: Vec3, b: Vec3, radius: f32, actor_fwd: Vec3) -> Option<Vec3> {
+    let ab = b - a;
+    let ab_len_sq = ab.length_squared();
+    let t = if ab_len_sq > 1e-8 {
+        ((p - a).dot(ab) / ab_len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let closest = a + ab * t;
+    let delta = p - closest;
+    if delta.length_squared() >= radius * radius {
+        return None;
+    }
+    let fwd_h = Vec3::new(actor_fwd.x, actor_fwd.y, 0.0).normalize_or_zero();
+    if fwd_h.length_squared() < 1e-4 {
+        return None;
+    }
+    let back_dir = -fwd_h;
+    let cur_back = delta.dot(back_dir);
+    // Only push panels that are actually near/behind the leg, not far out in front.
+    if cur_back < -radius * 0.70 {
+        return None;
+    }
+    let perp = delta - back_dir * cur_back;
+    let rem_sq = (radius * radius - perp.length_squared()).max(0.0);
+    let need_back = rem_sq.sqrt();
+    let push_mag = (need_back - cur_back).max(0.0);
+    (push_mag > 1e-5).then_some(back_dir * push_mag)
 }
 
 /// Keeps frontal/rear cloth panels from slipping behind legs under extreme acrobatics.
@@ -1931,6 +2619,36 @@ mod tests {
     }
 
     #[test]
+    fn rapid_backflip_centrifugal_tuck_prevents_hanging_curtain() {
+        let model = build_pmbim_like_model();
+        let mut sim = RobeClothSim::from_model(&model);
+        let rest = AnimPose::rest(&model);
+        let mut pose = rest.clone();
+        let root_idx = model.find("rootdummy").unwrap();
+        let dt = 1.0 / 60.0;
+
+        // Prime upright on ground, then launch a rapid 360° Ataru backflip (~11 rad/s)!
+        sim.step(&model, &mut pose, Vec3::ZERO, 0.0, 0.0, dt, false);
+        // Step to the horizontal mid-backflip apex (~105° backward pitch, airborne at z ≈ 1.4 m).
+        for step_i in 1..=11 {
+            let pitch = (step_i as f32) * (105.0_f32.to_radians() / 11.0);
+            let pos = Vec3::new(0.0, -0.11 * (step_i as f32), 0.13 * (step_i as f32));
+            pose.reset_to(&rest);
+            pose.local[root_idx].1 = Quat::from_rotation_x(pitch);
+            sim.step(&model, &mut pose, pos, 0.0, 0.0, dt, false);
+        }
+        let p = sim.chain_particles(ClothChainKind::BackCenter).unwrap();
+        // When torso is horizontal at 105° backflip apex, the skirt must NOT hang straight down
+        // vertically like a shower curtain (`hem_z << anchor_z - 0.45`); centrifugal spin wraps it
+        // cleanly along the tucked legs (`hem_z >= anchor_z - 0.25`)!
+        let drop_below_anchor = p[0].z - p[3].z;
+        assert!(
+            drop_below_anchor < 0.25,
+            "rapid 360° backflip must centrifugally wrap cloak along legs instead of hanging straight down like a curtain (drop={drop_below_anchor:.3}m)"
+        );
+    }
+
+    #[test]
     fn leg_capsule_collision_pushes_front_apron_outside_kicking_thigh() {
         let model = build_pmbim_like_model();
         let mut sim = RobeClothSim::from_model(&model);
@@ -2087,14 +2805,35 @@ mod tests {
         }
     }
 
+    fn redeemed_pack_dir() -> Option<std::path::PathBuf> {
+        let raw = std::env::var("REDEMPTION_REDEEMED_PACK").ok()?;
+        if raw.is_empty() {
+            return None;
+        }
+        let p = std::path::PathBuf::from(raw);
+        Some(if p.is_file() { p.parent()?.to_path_buf() } else { p })
+    }
+
+    fn test_body_mdl_paths(stem: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let dir = std::env::var("REDEMPTION_REF_MODELS")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| redeemed_pack_dir().map(|d| d.join("ref_models")))?;
+        Some((dir.join(format!("{stem}.mdl")), dir.join(format!("{stem}.mdx"))))
+    }
+
+    fn test_super_mdl_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let dir = redeemed_pack_dir()?;
+        Some((dir.join("s_redeemed_combat.mdl"), dir.join("s_redeemed_combat.mdx")))
+    }
+
     #[test]
     fn real_pmbim_mdl_discovers_all_15_bones_and_runs_cleanly_if_present() {
-        let Some(ref_dir) = std::env::var_os("REDEMPTION_REF_MODELS").map(std::path::PathBuf::from) else {
+        let Some((mdl_path, mdx_path)) = test_body_mdl_paths("pmbim") else {
             return;
         };
-        let mdl_path = ref_dir.join("pmbim.mdl");
-        let mdx_path = ref_dir.join("pmbim.mdx");
-        let (Ok(mdl_bytes), Ok(mdx_bytes)) = (std::fs::read(mdl_path), std::fs::read(mdx_path)) else {
+        let (Ok(mdl_bytes), Ok(mdx_bytes)) = (std::fs::read(&mdl_path), std::fs::read(&mdx_path)) else {
             return;
         };
         let model = Model::parse(&mdl_bytes, &mdx_bytes).expect("parse pmbim.mdl");
@@ -2151,9 +2890,9 @@ mod tests {
         }
 
         // Also check real PFBIM (female Jedi robes with different rest angles!) if present.
-        let pfbim_mdl = ref_dir.join("pfbim.mdl");
-        let pfbim_mdx = ref_dir.join("pfbim.mdx");
-        if let (Ok(m_bytes), Ok(x_bytes)) = (std::fs::read(pfbim_mdl), std::fs::read(pfbim_mdx)) {
+        if let Some((pfbim_mdl, pfbim_mdx)) = test_body_mdl_paths("pfbim")
+            && let (Ok(m_bytes), Ok(x_bytes)) = (std::fs::read(&pfbim_mdl), std::fs::read(&pfbim_mdx))
+        {
             let f_model = Model::parse(&m_bytes, &x_bytes).expect("parse pfbim.mdl");
             let mut f_sim = RobeClothSim::from_model(&f_model);
             assert_eq!(f_sim.chain_count(), 6);
@@ -2398,5 +3137,397 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn standing_rest_robes_hang_plumb_without_front_or_back_bbl_shelf() {
+        let model = build_pmbim_like_model();
+        let mut sim = RobeClothSim::from_model(&model);
+        let rest = AnimPose::rest(&model);
+        let mut pose = rest.clone();
+        let dt = 1.0 / 60.0;
+
+        for _ in 0..60 {
+            pose.reset_to(&rest);
+            sim.step(&model, &mut pose, Vec3::ZERO, 0.0, 0.0, dt, false);
+        }
+
+        for kind in [ClothChainKind::FrontApron, ClothChainKind::BackCenter] {
+            let chain = sim.chains.iter().find(|c| c.kind == kind).expect("chain present");
+            let rest_y1 = chain.rest_world[1].y;
+            let live_y1 = chain.pos[1].y;
+            let shelf_out = match kind {
+                ClothChainKind::FrontApron => live_y1 - rest_y1,
+                ClothChainKind::BackCenter => rest_y1 - live_y1,
+                _ => 0.0,
+            };
+            assert!(
+                shelf_out < 0.020,
+                "{kind:?} link 1 flared outward into a hip shelf at rest: rest_y={rest_y1:.4}, live_y={live_y1:.4}, outward={shelf_out:.4} m"
+            );
+        }
+    }
+
+    #[test]
+    fn real_pmbim_all_combat_stances_and_run_have_zero_back_shelf_and_clean_kicks() {
+        let (Some((mdl_path, mdx_path)), Some((super_mdl, super_mdx))) =
+            (test_body_mdl_paths("pmbim"), test_super_mdl_paths())
+        else {
+            return;
+        };
+        let (Ok(mb), Ok(xb), Ok(smb), Ok(sxb)) = (
+            std::fs::read(&mdl_path),
+            std::fs::read(&mdx_path),
+            std::fs::read(&super_mdl),
+            std::fs::read(&super_mdx),
+        ) else {
+            return;
+        };
+
+        let body = Model::parse(&mb, &xb).expect("parse pmbim.mdl");
+        let super_m = Model::parse(&smb, &sxb).expect("parse s_redeemed_combat.mdl");
+        let rest = AnimPose::rest(&body);
+        let dt = 1.0 / 60.0;
+
+        // 1. ALL 8 grounded combat stances (`g2r1..g2r7`, `rk_stance_unarmed`) MUST keep
+        //    `side_kick_sweep == 0` and zero sharp triangular back-shelf on `lRobe1`/`rRobe1`/`mRobe1`!
+        let stances = ["g2r1", "g2r2", "g2r3", "g2r4", "g2r5", "g2r6", "g2r7", "rk_stance_unarmed"];
+        for clip_name in stances {
+            let anim = super_m
+                .animations
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(clip_name))
+                .unwrap_or_else(|| panic!("missing stance clip {clip_name}"));
+            let binding = crate::pose::ClipBinding::compile(&body, anim, body.animation_scale);
+            let mut sim = RobeClothSim::from_model(&body);
+            let mut pose = rest.clone();
+
+            for frame in 0..45 {
+                let t = (frame as f32 * dt) % anim.length.max(0.1);
+                binding.evaluate_from_rest(&rest, anim, t, true, &mut pose);
+                sim.step(&body, &mut pose, Vec3::ZERO, 0.0, 0.0, dt, false);
+            }
+
+            let l_sw = sim.leg_high_kick_sweep(
+                sim.colliders.lthigh,
+                sim.colliders.lshin,
+                sim.colliders.lfoot,
+                0.0,
+                1.0,
+            );
+            let r_sw = sim.leg_high_kick_sweep(
+                sim.colliders.rthigh,
+                sim.colliders.rshin,
+                sim.colliders.rfoot,
+                0.0,
+                1.0,
+            );
+            assert!(
+                l_sw < 1e-4 && r_sw < 1e-4,
+                "stance {clip_name} false-triggered side_kick_sweep (l={l_sw:.3}, r={r_sw:.3})"
+            );
+
+            // Check upper-hip skirt link-0 backward angle from vertical `-Z` in live torso frame:
+            // previously `g2r5` spiked +36.2° and `g2r7` spiked +44.9° into a glaring back shelf!
+            let (_, _, torso_yaw) = sim.measure_torso_frame(Vec3::ZERO, Quat::IDENTITY);
+            let panel_rot = Quat::from_rotation_z(torso_yaw - std::f32::consts::FRAC_PI_2);
+            let panel_back = -(panel_rot * Vec3::Y).normalize_or_zero();
+            for kind in [ClothChainKind::LeftSkirt, ClothChainKind::RightSkirt, ClothChainKind::BackCenter] {
+                let pts = sim.chain_particles(kind).expect("skirt chain");
+                let seg = (pts[1] - pts[0]).normalize_or_zero();
+                let back_deg = seg.dot(panel_back).atan2((-seg.z).max(1e-4)).to_degrees();
+                assert!(
+                    back_deg < 16.0,
+                    "stance {clip_name} {kind:?} link-0 pitched {back_deg:.1}° backward into a back shelf!"
+                );
+            }
+        }
+
+        // 2. Running (`rk_run_saber`) MUST keep `side_kick_sweep == 0` across every frame
+        //    and keep `mRobe` centered behind the hips (never swinging sideways off the legs!).
+        let run_anim = super_m
+            .animations
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("rk_run_saber"))
+            .expect("rk_run_saber clip");
+        let run_bind = crate::pose::ClipBinding::compile(&body, run_anim, body.animation_scale);
+        let mut run_sim = RobeClothSim::from_model(&body);
+        let mut run_pose = rest.clone();
+        let mut run_pos = Vec3::ZERO;
+        for frame in 0..60 {
+            let t = (frame as f32 * dt) % run_anim.length.max(0.1);
+            run_pos.y += 4.8 * dt;
+            run_bind.evaluate_from_rest(&rest, run_anim, t, true, &mut run_pose);
+            run_sim.step(&body, &mut run_pose, run_pos, 0.0, 0.0, dt, false);
+
+            let l_sw = run_sim.leg_high_kick_sweep(
+                run_sim.colliders.lthigh,
+                run_sim.colliders.lshin,
+                run_sim.colliders.lfoot,
+                0.0,
+                1.0,
+            );
+            let r_sw = run_sim.leg_high_kick_sweep(
+                run_sim.colliders.rthigh,
+                run_sim.colliders.rshin,
+                run_sim.colliders.rfoot,
+                0.0,
+                1.0,
+            );
+            assert!(
+                l_sw < 1e-4 && r_sw < 1e-4,
+                "rk_run_saber frame {frame} false-triggered side_kick_sweep (l={l_sw:.3}, r={r_sw:.3})"
+            );
+            let m_pts = run_sim.chain_particles(ClothChainKind::BackCenter).unwrap();
+            let lateral = (m_pts[3].x - m_pts[0].x).abs();
+            assert!(
+                lateral < 0.18,
+                "rk_run_saber frame {frame} back robe swung sideways off body (|dx|={lateral:.3}m)"
+            );
+        }
+
+        // 3. Genuine high kicks (`rk_roundhouse`) MUST still activate `leg_high_kick_sweep` cleanly!
+        let kick_anim = super_m
+            .animations
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("rk_roundhouse"))
+            .expect("rk_roundhouse clip");
+        let kick_bind = crate::pose::ClipBinding::compile(&body, kick_anim, body.animation_scale);
+        let mut kick_sim = RobeClothSim::from_model(&body);
+        let mut kick_pose = rest.clone();
+        let mut max_sweep = 0.0_f32;
+        for frame in 0..30 {
+            let t = (frame as f32 / 30.0) * kick_anim.length;
+            kick_bind.evaluate_from_rest(&rest, kick_anim, t, true, &mut kick_pose);
+            kick_sim.step(&body, &mut kick_pose, Vec3::ZERO, 0.0, 0.0, 1.0 / 30.0, false);
+            let l_sw = kick_sim.leg_high_kick_sweep(
+                kick_sim.colliders.lthigh,
+                kick_sim.colliders.lshin,
+                kick_sim.colliders.lfoot,
+                0.0,
+                1.0,
+            );
+            let r_sw = kick_sim.leg_high_kick_sweep(
+                kick_sim.colliders.rthigh,
+                kick_sim.colliders.rshin,
+                kick_sim.colliders.rfoot,
+                0.0,
+                1.0,
+            );
+            max_sweep = max_sweep.max(l_sw).max(r_sw);
+        }
+        assert!(
+            max_sweep > 0.50,
+            "genuine high kick rk_roundhouse must still trigger side_kick_sweep (max={max_sweep:.3})"
+        );
+    }
+
+    #[test]
+    fn rk_run_saber_zero_false_kick_and_no_back_shelf_across_wind_phases() {
+        let (Some((mdl_path, mdx_path)), Some((super_mdl, super_mdx))) =
+            (test_body_mdl_paths("pmbim"), test_super_mdl_paths())
+        else {
+            return;
+        };
+        let (Ok(mb), Ok(xb), Ok(smb), Ok(sxb)) = (
+            std::fs::read(&mdl_path),
+            std::fs::read(&mdx_path),
+            std::fs::read(&super_mdl),
+            std::fs::read(&super_mdx),
+        ) else {
+            return;
+        };
+
+        let body = Model::parse(&mb, &xb).expect("parse pmbim.mdl");
+        let super_m = Model::parse(&smb, &sxb).expect("parse s_redeemed_combat.mdl");
+        let run_anim = super_m
+            .animations
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("rk_run_saber"))
+            .expect("rk_run_saber clip");
+        let run_bind = crate::pose::ClipBinding::compile(&body, run_anim, body.animation_scale);
+        let rest = AnimPose::rest(&body);
+        let torso_idx = body.find("torso_g").expect("torso_g");
+        let dt = 1.0 / 60.0;
+
+        // Sweep full 360° ambient breeze rotation so stationary zero-wind running never triggers
+        // false thigh-capsule kick expansion or a >= 19° rear hip shelf on l/r/mRobe1.
+        for phase_i in 0..8 {
+            let mut sim = RobeClothSim::from_model(&body);
+            sim.wind_clock_s = phase_i as f32 * 2.0;
+            let mut pose = rest.clone();
+            let mut max_shelf_deg = 0.0_f32;
+            for step in 0..108 {
+                let t = (step as f32 * dt) % run_anim.length.max(0.1);
+                run_bind.evaluate_from_rest(&rest, run_anim, t, true, &mut pose);
+                sim.step(&body, &mut pose, Vec3::ZERO, 0.0, 0.0, dt, false);
+
+                let (_, _, torso_yaw) = sim.measure_torso_frame(Vec3::ZERO, Quat::IDENTITY);
+                let panel_fwd = (Quat::from_rotation_z(torso_yaw - std::f32::consts::FRAC_PI_2) * Vec3::Y)
+                    .normalize_or_zero();
+                let lk = sim.leg_capsule_kick_factor(
+                    sim.colliders.lthigh,
+                    sim.colliders.lshin,
+                    sim.colliders.lfoot,
+                    panel_fwd,
+                    0.0,
+                    1.0,
+                );
+                let rk = sim.leg_capsule_kick_factor(
+                    sim.colliders.rthigh,
+                    sim.colliders.rshin,
+                    sim.colliders.rfoot,
+                    panel_fwd,
+                    0.0,
+                    1.0,
+                );
+                assert!(
+                    lk < 1e-3 && rk < 1e-3,
+                    "rk_run_saber step {step} false-triggered leg_capsule_kick_factor (l={lk:.3}, r={rk:.3})"
+                );
+
+                if step < 60 {
+                    continue;
+                }
+                let world = pose.world(&body);
+                let x = world[torso_idx].x_axis.truncate().normalize_or_zero();
+                let y = world[torso_idx].y_axis.truncate().normalize_or_zero();
+                let z = world[torso_idx].z_axis.truncate().normalize_or_zero();
+                let q_t = Quat::from_mat3(&glam::Mat3::from_cols(x, y, z)).normalize();
+                let torso_fwd = (q_t * Vec3::Y).truncate().normalize_or_zero();
+                for kind in [ClothChainKind::BackCenter, ClothChainKind::LeftSkirt, ClothChainKind::RightSkirt] {
+                    let pts = sim.chain_particles(kind).expect("skirt chain");
+                    let seg = (pts[1] - pts[0]).normalize_or_zero();
+                    let back = seg.truncate().dot(-torso_fwd).max(0.0);
+                    let shelf_deg = back.atan2((-seg.z).max(1e-4)).to_degrees();
+                    max_shelf_deg = max_shelf_deg.max(shelf_deg);
+                }
+            }
+            assert!(
+                max_shelf_deg < 19.0,
+                "rk_run_saber wind phase {:.1}s exceeded 19° cloth back-shelf cap: {:.1}°",
+                phase_i as f32 * 2.0,
+                max_shelf_deg
+            );
+        }
+    }
+
+    #[test]
+    fn sprint_at_5_to_10_mps_forms_concave_c_curve_without_hip_shelf() {
+        let (Some((mdl_path, mdx_path)), Some((super_mdl, super_mdx))) =
+            (test_body_mdl_paths("pmbim"), test_super_mdl_paths())
+        else {
+            return;
+        };
+        let (Ok(mb), Ok(xb), Ok(smb), Ok(sxb)) = (
+            std::fs::read(&mdl_path),
+            std::fs::read(&mdx_path),
+            std::fs::read(&super_mdl),
+            std::fs::read(&super_mdx),
+        ) else {
+            return;
+        };
+
+        let body = Model::parse(&mb, &xb).expect("parse pmbim.mdl");
+        let super_m = Model::parse(&smb, &sxb).expect("parse s_redeemed_combat.mdl");
+        let run_anim = super_m
+            .animations
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("rk_run_saber"))
+            .expect("rk_run_saber clip");
+        let run_bind = crate::pose::ClipBinding::compile(&body, run_anim, body.animation_scale);
+        let rest = AnimPose::rest(&body);
+        let dt = 1.0 / 60.0;
+
+        for speed_mps in [5.4_f32, 10.8_f32] {
+            let mut sim = RobeClothSim::from_model(&body);
+            let mut pose = rest.clone();
+            let mut actor_pos = Vec3::ZERO;
+            let mut max_link0_deg = 0.0_f32;
+            let mut sum_link0_deg = 0.0_f32;
+            let mut sum_hem_deg = 0.0_f32;
+            let mut samples = 0usize;
+
+            // Model faces +Y at model_yaw = 0.0, so translate along +Y at real run / Master Speed!
+            for step in 0..120 {
+                let t = (step as f32 * dt) % run_anim.length.max(0.1);
+                actor_pos.y += speed_mps * dt;
+                run_bind.evaluate_from_rest(&rest, run_anim, t, true, &mut pose);
+                sim.step(&body, &mut pose, actor_pos, 0.0, 0.0, dt, false);
+
+                if step < 45 {
+                    continue;
+                }
+                let pts = sim.chain_particles(ClothChainKind::BackCenter).expect("mRobe chain");
+                let seg0 = (pts[1] - pts[0]).normalize_or_zero();
+                let seg_hem = (pts[pts.len() - 1] - pts[pts.len() - 2]).normalize_or_zero();
+                // Trailing backward along -Y:
+                let deg0 = (-seg0.y).max(0.0).atan2((-seg0.z).max(1e-4)).to_degrees();
+                let deg_hem = (-seg_hem.y).max(0.0).atan2((-seg_hem.z).max(1e-4)).to_degrees();
+                max_link0_deg = max_link0_deg.max(deg0);
+                sum_link0_deg += deg0;
+                sum_hem_deg += deg_hem;
+                samples += 1;
+            }
+            let avg_link0 = sum_link0_deg / samples as f32;
+            let avg_hem = sum_hem_deg / samples as f32;
+            assert!(
+                max_link0_deg < 23.0,
+                "speed {speed_mps:.1} m/s created hip shelf on mRobe1_g: max={max_link0_deg:.1}°, avg={avg_link0:.1}°, hem={avg_hem:.1}°"
+            );
+            assert!(
+                avg_hem > avg_link0 + 8.0,
+                "speed {speed_mps:.1} m/s must billow in a concave C-curve (link0={avg_link0:.1}°, hem={avg_hem:.1}°)"
+            );
+        }
+    }
+
+    #[test]
+    fn backward_evade_billows_front_apron_forward_and_sharp_yaw_snap_avoids_board_whip() {
+        let model = build_pmbim_like_model();
+        let mut sim = RobeClothSim::from_model(&model);
+        let rest = AnimPose::rest(&model);
+        let mut pose = rest.clone();
+        let dt = 1.0 / 60.0;
+
+        // 1. Settle standing upright at origin facing +Y (`model_yaw = 0.0`).
+        for _ in 0..10 {
+            pose.reset_to(&rest);
+            sim.step(&model, &mut pose, Vec3::ZERO, 0.0, 0.0, dt, false);
+        }
+        let rest_front_y = sim.chain_particles(ClothChainKind::FrontApron).unwrap().last().unwrap().y;
+
+        // 2. Rapid backward evade along -Y (`6.5 m/s` for `0.25 s`) -> FrontApron hem must billow
+        //    clearly FORWARD (`+Y`) relative to the actor's moving waist!
+        let mut pos = Vec3::ZERO;
+        for _ in 0..15 {
+            pos.y -= 6.5 * dt;
+            pose.reset_to(&rest);
+            sim.step(&model, &mut pose, pos, 0.0, 0.0, dt, false);
+        }
+        let front_pts = sim.chain_particles(ClothChainKind::FrontApron).unwrap();
+        let fwd_offset_from_root = front_pts.last().unwrap().y - front_pts[0].y;
+        assert!(
+            fwd_offset_from_root > (rest_front_y - 0.0) + 0.08,
+            "backward evade must billow FrontApron hem clearly forward (+Y), got offset={fwd_offset_from_root:.3}m (rest={rest_front_y:.3}m)"
+        );
+
+        // 3. Sharp single-frame 150° yaw snap must NOT explode `smoothed_omega_z` or whip the
+        //    rear skirt sideways like a rigid board!
+        let snap_yaw = 150.0_f32.to_radians();
+        pose.reset_to(&rest);
+        sim.step(&model, &mut pose, pos, snap_yaw, 0.0, dt, false);
+        assert!(
+            sim.smoothed_omega_z.abs() < 2.5,
+            "single-frame 150° yaw snap must not inject board-whip angular spike: omega={:.2}",
+            sim.smoothed_omega_z
+        );
+        let back_pts = sim.chain_particles(ClothChainKind::BackCenter).unwrap();
+        assert!(back_pts.iter().all(|p| p.is_finite()), "all cloth particles must remain finite after yaw snap");
+        let hem_r = (back_pts.last().unwrap().truncate() - back_pts[0].truncate()).length();
+        assert!(
+            hem_r < 0.55,
+            "single-frame yaw snap must keep skirt within natural soft-fold reach (<0.55m), got {hem_r:.3}m"
+        );
     }
 }

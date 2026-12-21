@@ -1489,7 +1489,7 @@ impl SoundSystem {
         } else {
             s.fading_volume = (volume != s.volume).then_some(volume);
         }
-        let s = self.stream(id).expect("checked");
+        let Some(s) = self.stream(id) else { return };
         if s.handle.is_none() {
             return;
         }
@@ -1498,11 +1498,12 @@ impl SoundSystem {
         let sliders = if live { &self.live } else { &self.sliders };
         let duck = if kind == Slider::Music || s.group == group::LOOPING_AREAWIDE_AMBIENTS || s.group == group::LOOPING_POSITIONAL_AMBIENTS { Some(self.duck) } else { None };
         let level = levels::stream_volume_ducked(volume, if scaled { scale } else { 1.0 }, s.group_volume, sliders.get(kind), duck);
-        let mut h = self.stream_mut(id).expect("checked").handle.take().expect("open");
+        let Some(mut h) = self.stream_mut(id).and_then(|s| s.handle.take()) else { return };
         self.handle_levels(&mut h, Levels::Stereo(level, level));
-        let s = self.stream_mut(id).expect("checked");
-        s.handle = Some(h);
-        s.level = level;
+        if let Some(s) = self.stream_mut(id) {
+            s.handle = Some(h);
+            s.level = level;
+        }
         self.stream_panner(id);
     }
 
@@ -1695,7 +1696,7 @@ impl SoundSystem {
         let Some(s) = self.stream(id) else { return 0 };
         let same = s.handle.is_some() && s.name.eq_ignore_ascii_case(name);
         if !same {
-            let s = self.stream_mut(id).expect("checked");
+            let Some(s) = self.stream_mut(id) else { return 0 };
             s.restype = restype;
             s.name = lower(name);
             s.folder = folder;
@@ -1705,22 +1706,25 @@ impl SoundSystem {
         } else {
             self.stream_stop(id);
         }
-        if self.stream(id).is_some_and(|s| s.handle.is_none()) {
+        let Some(volume) = self.stream(id).and_then(|s| s.handle.as_ref().map(|_| s.volume)) else {
             return 0;
-        }
+        };
         let current = self.ambient.current;
-        let volume = self.stream(id).expect("checked").volume;
         self.stream_apply_volume(id, volume, false, true, current);
         self.stream_panner(id);
-        let s = self.stream_mut(id).expect("checked");
-        let looping = s.looping;
-        let h = s.handle.as_mut().expect("open");
-        h.looping = looping;
-        s.paused_at = 0;
-        let length = s.handle.as_ref().and_then(|h| h.clip.as_ref()).map_or(0, |c| c.length_ms);
-        s.length_ms = length;
-        let s = self.stream(id).expect("checked");
-        let (g, group_id) = (self.record(s.group), s.group);
+        let (looping, length) = {
+            let Some(s) = self.stream_mut(id) else { return 0 };
+            let looping = s.looping;
+            let Some(h) = s.handle.as_mut() else { return 0 };
+            h.looping = looping;
+            s.paused_at = 0;
+            let length = h.clip.as_ref().map_or(0, |c| c.length_ms);
+            s.length_ms = length;
+            (looping, length)
+        };
+        let Some((g, group_id)) = self.stream(id).map(|s| (self.record(s.group), s.group)) else {
+            return 0;
+        };
         if g.max_playing <= self.group_playing(group_id) {
             if !g.interrupt {
                 if looping {
@@ -1731,7 +1735,7 @@ impl SoundSystem {
             }
             self.interrupt_stream(group_id);
         }
-        let s = self.stream(id).expect("checked");
+        let Some(s) = self.stream(id) else { return 0 };
         if looping && !self.in_range_stream(s) {
             self.stream_stop(id);
             self.stream_close(id);
@@ -1742,12 +1746,16 @@ impl SoundSystem {
             return 0;
         }
         // AIL_start_stream.
-        let mut h = self.stream_mut(id).expect("checked").handle.take().expect("open");
+        let Some(mut h) = self.stream_mut(id).and_then(|s| s.handle.take()) else {
+            return 0;
+        };
         if let Some(clip) = h.clip.clone() {
             self.handle_load(&mut h, clip);
         }
         self.handle_go(&mut h, false);
-        self.stream_mut(id).expect("checked").handle = Some(h);
+        if let Some(s) = self.stream_mut(id) {
+            s.handle = Some(h);
+        }
         if self.pause.window_inactive || (self.paused && self.pauseable(group_id)) {
             self.stream_pause(id);
         }

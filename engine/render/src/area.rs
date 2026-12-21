@@ -426,31 +426,9 @@ impl Area {
 
     /// A placeable: placeables.2da's model for its Appearance, turned by its bearing.
     pub fn add_placeable(&mut self, res: &mut Resources, p: &Placeable) {
-        let template = name(&p.template, &p.object.tag);
-        match placeable_model(res, p.appearance) {
-            Ok(model) => self.objects.push(Placed {
-                kind: ObjectKind::Placeable,
-                object: Some(p.object.id),
-                model,
-                position: p.object.position(),
-                facing: f32::from_bits(p.bearing),
-                head: None,
-                head_texture: None,
-                texture: None,
-                tweak_colour: crate::tweak::placeable_colour(p.use_tweak_color, p.tweak_color, &crate::tweak::display_name(res, &p.loc_name)),
-                animation: match p.object.animation {
-                    0x2758 => Some("dead".to_string()),
-                    0x2759 => Some("on".to_string()),
-                    0x275a => Some("off".to_string()),
-                    0x275b => Some("open".to_string()),
-                    0x275c => Some("close".to_string()),
-                    _ => None,
-                },
-                template,
-                weapons: Vec::new(),
-                client: None,
-            }),
-            Err(e) => self.warnings.push(format!("placeable {template}: {e}")),
+        match placeable_placed(res, p) {
+            Ok(placed) => self.objects.push(placed),
+            Err(e) => self.warnings.push(e),
         }
     }
 
@@ -634,6 +612,35 @@ pub fn world_rules(res: &Resources) -> TableSet {
 fn name(template: &[u8; 16], tag: &[u8]) -> String {
     let template = &template[..template.iter().position(|&b| b == 0).unwrap_or(16)];
     String::from_utf8_lossy(if template.is_empty() { tag } else { template }).into_owned()
+}
+
+/// A simulation placeable (such as a dynamically spawned corpse / body bag) as a `Placed`
+/// ready for `Scene::add_object`.
+pub(crate) fn placeable_placed(res: &mut Resources, p: &Placeable) -> std::result::Result<Placed, String> {
+    let template = name(&p.template, &p.object.tag);
+    let model = placeable_model(res, p.appearance).map_err(|e| format!("placeable {template}: {e}"))?;
+    Ok(Placed {
+        kind: ObjectKind::Placeable,
+        object: Some(p.object.id),
+        model,
+        position: p.object.position(),
+        facing: f32::from_bits(p.bearing),
+        head: None,
+        head_texture: None,
+        texture: None,
+        tweak_colour: crate::tweak::placeable_colour(p.use_tweak_color, p.tweak_color, &crate::tweak::display_name(res, &p.loc_name)),
+        animation: match p.object.animation {
+            0x2758 => Some("dead".to_string()),
+            0x2759 => Some("on".to_string()),
+            0x275a => Some("off".to_string()),
+            0x275b => Some("open".to_string()),
+            0x275c => Some("close".to_string()),
+            _ => None,
+        },
+        template,
+        weapons: Vec::new(),
+        client: None,
+    })
 }
 
 /// placeables.2da "modelname" of an Appearance.
