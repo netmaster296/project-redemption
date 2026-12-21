@@ -1033,9 +1033,48 @@ pub fn classify_overlay_input(class: crate::gamepad::Class) -> (bool, bool) {
     (in_dialog, ui_capturing)
 }
 
+/// Runtime combat mode when a Redeemed Combat pack is mounted (`Classic` = dormant 100% vanilla
+/// KOTOR II round-based combat; `Action` = live Redeemed real-time combat).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LiveCombatMode {
+    #[default]
+    Classic,
+    Action,
+}
+
+impl LiveCombatMode {
+    #[inline]
+    pub const fn is_action(self) -> bool {
+        matches!(self, Self::Action)
+    }
+
+    #[inline]
+    pub const fn is_classic(self) -> bool {
+        matches!(self, Self::Classic)
+    }
+
+    #[inline]
+    pub const fn from_bool(enabled: bool) -> Self {
+        if enabled { Self::Action } else { Self::Classic }
+    }
+}
+
+/// Minimum debounce interval between live `F7` Action <-> Classic combat mode toggles.
+const LIVE_COMBAT_TOGGLE_DEBOUNCE_S: f32 = 0.35;
+
 /// Optional opt-in combat playtest & controls menu hook installed on [`Viewer`] only when
 /// `--redeemed-pack` is active (`None` = 100% vanilla behavior).
 pub trait PlaytestHook {
+    /// Whether live Redeemed Action combat is currently active (`false` = dormant Classic mode).
+    fn is_live_enabled(&self) -> bool {
+        true
+    }
+
+    /// Atomically switches between Redeemed Action (`enabled = true`) and Classic KOTOR II
+    /// (`enabled = false`) combat mid-session without restarting. When `announce` is `true`,
+    /// queues a brief non-blocking mode toast via the top bark bubble.
+    fn set_live_enabled(&mut self, _enabled: bool, _announce: bool, _scene: &mut Scene, _play: Option<&mut Play>) {}
+
     /// Tells the hook whether a KOTOR II conversation or modal GUI screen is currently capturing input.
     fn set_overlay_state(&mut self, _in_dialog: bool, _ui_capturing: bool) {}
 
@@ -1069,6 +1108,31 @@ pub trait PlaytestHook {
 
     /// Whether the vanilla bottom-left 6-slot action bar should be replaced by Redeemed's 8-slot bar.
     fn wants_hide_vanilla_action_bar(&self) -> bool {
+        false
+    }
+
+    /// Whether the hook actively intercepts non-bar combat mouse buttons (LMB light, RMB tap heavy,
+    /// MMB target lock) even while the vanilla HUD remains visible (`wants_combat_hud() == false`).
+    fn wants_action_mouse(&self) -> bool {
+        self.wants_combat_hud()
+    }
+
+    /// Whether LMB clicks on the bottom-left action bar should be tested and claimed BEFORE
+    /// `Overlay::mouse_button` runs so clicking spells/arrows never triggers a world click or swing.
+    fn handles_action_bar_click(&self) -> bool {
+        false
+    }
+
+    /// Tests and handles a mouse button against the bottom-left action bar; returns `true` if
+    /// the click landed on the action bar and was consumed.
+    fn on_action_bar_mouse_button(
+        &mut self,
+        _button: MouseButton,
+        _pressed: bool,
+        _looking: bool,
+        _scene: &mut Scene,
+        _play: Option<&mut Play>,
+    ) -> bool {
         false
     }
 
@@ -1630,6 +1694,11 @@ pub struct Viewer {
     pub overlay: Option<Box<dyn Overlay>>,
     /// Optional opt-in Redeemed combat playtest & controls menu hook (`None` in vanilla mode).
     pub playtest: Option<Box<dyn PlaytestHook>>,
+    /// Optional persistence callback invoked when the player toggles Redeemed Combat via hotkey
+    /// (`F7`) so `[Mods] RedeemedCombat` stays synced in user `mods.ini`.
+    pub on_redeemed_toggle_save: Option<Box<dyn FnMut(bool)>>,
+    /// Debounce timestamp for live `F7` Action <-> Classic combat switching.
+    live_switch_last: Option<Instant>,
     /// Opt-in Tier-3 `.glb` PBR character model overrides (`--redeemed-pack` `[models]`).
     pub redeemed_models: std::collections::HashMap<String, std::path::PathBuf>,
     /// Subtle window title suffix reported by `playtest` (empty in vanilla mode).
@@ -1720,11 +1789,62 @@ impl Viewer {
         (class, in_dialog, ui_capturing)
     }
 
+    /// Applies an atomic live Action <-> Classic combat mode switch on `self.playtest` and syncs
+    /// HUD visibility, companion ownership, battle music, window title, overlay options, and optional
+    /// `mods.ini` persistence.
+    pub fn apply_live_combat_mode(&mut self, enabled: bool, announce: bool, persist: bool) {
+        let Some(pt) = self.playtest.as_mut() else {
+            return;
+        };
+        if pt.is_live_enabled() == enabled {
+            if let Some(o) = self.overlay.as_mut() {
+                o.set_redeemed_combat_active(enabled, true);
+            }
+            self.sync_overlay_hud_flags();
+            return;
+        }
+        pt.set_live_enabled(enabled, announce, &mut self.scene, self.play.as_mut());
+        if !enabled {
+            if self.playtest_battle_music {
+                self.playtest_battle_music = false;
+                crate::sound_calls::push(crate::sound_calls::Call::Area(
+                    crate::sound_calls::AreaCall::Battle(false),
+                ));
+            }
+            if !self.playtest_title.is_empty() {
+                self.playtest_title.clear();
+                if let Some(a) = &self.active {
+                    a.window.set_title(&self.title);
+                }
+            }
+            if let Some(o) = self.overlay.as_mut() {
+                o.set_external_companions(&[]);
+            }
+        } else {
+            let (_, _, ui_capturing) = self.overlay_input_state();
+            if !ui_capturing {
+                self.paused = false;
+            }
+            self.last_sim_snap = None;
+            self.sim_snap_dirty = true;
+        }
+        if let Some(o) = self.overlay.as_mut() {
+            o.set_redeemed_combat_active(enabled, true);
+        }
+        self.sync_overlay_hud_flags();
+        self.drain_playtest_requests();
+        if persist
+            && let Some(save_cb) = self.on_redeemed_toggle_save.as_mut()
+        {
+            save_cb(enabled);
+        }
+    }
+
     /// Synchronizes both full-HUD suppression (`wants_combat_hud`) and bottom-left action-bar-only
     /// replacement (`wants_hide_vanilla_action_bar`) into the active `Overlay`.
     fn sync_overlay_hud_flags(&mut self) {
-        let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.wants_combat_hud());
-        let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.wants_hide_vanilla_action_bar());
+        let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_combat_hud());
+        let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_hide_vanilla_action_bar());
         if let Some(o) = self.overlay.as_mut() {
             o.set_hide_vanilla_hud(hide_vanilla_hud);
             o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
@@ -1768,7 +1888,7 @@ impl Viewer {
     /// Rebuilds the live [`SimPartySnapshot`] from `self.overlay.server()` and pushes it into
     /// `self.playtest` when changed (or unconditionally when `force` is `true`).
     fn sync_playtest_snapshot(&mut self, force: bool) {
-        if self.playtest.is_none() {
+        if !self.playtest.as_ref().is_some_and(|pt| pt.is_live_enabled()) {
             return;
         }
         let Some(server) = self.overlay.as_deref().and_then(|o| o.server()) else {
@@ -1807,6 +1927,8 @@ impl Viewer {
             loading_click_down: false,
             overlay: None,
             playtest: None,
+            on_redeemed_toggle_save: None,
+            live_switch_last: None,
             redeemed_models: std::collections::HashMap::new(),
             playtest_title: String::new(),
             last_sim_snap: None,
@@ -1947,6 +2069,9 @@ impl Viewer {
             }
             return;
         }
+        if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
+            self.apply_live_combat_mode(enabled, true, false);
+        }
         self.sync_overlay_hud_flags();
         let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
         let pad = self.poll_pad();
@@ -1986,6 +2111,9 @@ impl Viewer {
             Some(o) => o.frame(dt, &mut self.scene, self.play.as_mut(), paused),
             None => Framed::default(),
         };
+        if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
+            self.apply_live_combat_mode(enabled, true, false);
+        }
         if let Some(g) = framed.gamma {
             self.options.gamma = g;
         }
@@ -2035,7 +2163,10 @@ impl Viewer {
             self.sim_snap_dirty = false;
             self.sim_snap_elapsed = 0.0;
             self.sync_playtest_snapshot(false);
-            self.sync_overlay_hud_flags();
+            if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
+            self.apply_live_combat_mode(enabled, true, false);
+        }
+        self.sync_overlay_hud_flags();
         }
         if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
             let captured = framed.captured || sticks_captured;
@@ -2574,6 +2705,10 @@ impl Viewer {
                     loaded.overlay.loading(crate::overlay::Loading::Resume);
                 }
                 self.overlay = Some(loaded.overlay);
+                let live_enabled = self.playtest.as_ref().is_some_and(|pt| pt.is_live_enabled());
+                if let Some(o) = self.overlay.as_mut() {
+                    o.set_redeemed_combat_active(live_enabled, self.playtest.is_some());
+                }
                 if let (Some(pt), Some(p)) = (self.playtest.as_mut(), self.play.as_mut()) {
                     pt.on_module_loaded(&mut self.scene, p);
                 }
@@ -2582,7 +2717,10 @@ impl Viewer {
                 self.sim_snap_elapsed = 0.0;
                 self.playtest_battle_music = false;
                 self.sync_playtest_snapshot(true);
-                self.sync_overlay_hud_flags();
+                if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
+            self.apply_live_combat_mode(enabled, true, false);
+        }
+        self.sync_overlay_hud_flags();
                 if wait_on_load {
                     self.present_loading();
                     self.last = Instant::now();
@@ -2800,7 +2938,10 @@ impl Viewer {
                 self.sim_snap_elapsed = 0.0;
                 self.playtest_battle_music = false;
                 self.sync_playtest_snapshot(true);
-                self.sync_overlay_hud_flags();
+                if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
+            self.apply_live_combat_mode(enabled, true, false);
+        }
+        self.sync_overlay_hud_flags();
                 self.ensure_gpu();
                 if let Some(a) = &mut self.active {
                     a.gpu.load_scene(&self.scene);
@@ -2867,10 +3008,11 @@ impl Viewer {
     fn handle_mouse_button(&mut self, button: MouseButton, pressed: bool) {
         let (_, _, ui_capturing) = self.overlay_input_state();
         let pt_modal = self.playtest.as_ref().is_some_and(|pt| pt.menu_open() || pt.captures_sticks());
-        let combat_hud = self.playtest.as_ref().is_some_and(|pt| pt.wants_combat_hud());
+        let action_mouse = self.playtest.as_ref().is_some_and(|pt| pt.wants_action_mouse());
+        let bar_clicks = self.playtest.as_ref().is_some_and(|pt| pt.handles_action_bar_click());
         match button {
             MouseButton::Right => {
-                if !ui_capturing && (combat_hud || pt_modal || self.overlay.is_none()) {
+                if !ui_capturing && (action_mouse || pt_modal || self.overlay.is_none()) {
                     let consumed = self.playtest.as_mut().is_some_and(|pt| {
                         pt.on_mouse_button(MouseButton::Right, pressed, self.looking, &mut self.scene, self.play.as_mut())
                     });
@@ -2889,7 +3031,7 @@ impl Viewer {
             }
             MouseButton::Middle => {
                 if !ui_capturing
-                    && (combat_hud || pt_modal || self.overlay.is_none())
+                    && (action_mouse || pt_modal || self.overlay.is_none())
                     && let Some(pt) = self.playtest.as_mut()
                 {
                     pt.on_mouse_button(MouseButton::Middle, pressed, self.looking, &mut self.scene, self.play.as_mut());
@@ -2903,6 +3045,16 @@ impl Viewer {
                     self.left_held = false;
                     return;
                 }
+                if !ui_capturing
+                    && bar_clicks
+                    && self.playtest.as_mut().is_some_and(|pt| {
+                        pt.on_action_bar_mouse_button(MouseButton::Left, pressed, self.looking, &mut self.scene, self.play.as_mut())
+                    })
+                {
+                    self.left_held = false;
+                    self.sim_snap_dirty = true;
+                    return;
+                }
                 // Track left button held state before forwarding to overlay / combat hook.
                 self.left_held = pressed && !ui_capturing;
                 let taken = self.overlay.as_mut().is_some_and(|o| o.mouse_button(pressed, &self.scene, &self.camera, self.play.as_mut()));
@@ -2913,7 +3065,7 @@ impl Viewer {
                 }
                 if !ui_capturing
                     && !taken
-                    && (combat_hud || self.overlay.is_none())
+                    && (action_mouse || self.overlay.is_none())
                     && let Some(pt) = self.playtest.as_mut()
                 {
                     pt.on_mouse_button(MouseButton::Left, pressed, self.looking, &mut self.scene, self.play.as_mut());
@@ -2961,6 +3113,25 @@ impl Viewer {
         }
         let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
         let alt = self.keys.contains(&KeyCode::AltLeft) || self.keys.contains(&KeyCode::AltRight);
+        // Live Action <-> Classic combat mode toggle (`F7`, debounced 0.35 s, blocked during modal GUI/dialog).
+        if code == KeyCode::F7
+            && pressed
+            && !repeat
+            && !ui_capturing
+            && self.playtest.is_some()
+            && !self.playtest.as_ref().is_some_and(|pt| pt.menu_open())
+        {
+            let now = Instant::now();
+            let debounced = self
+                .live_switch_last
+                .is_some_and(|last| now.duration_since(last).as_secs_f32() < LIVE_COMBAT_TOGGLE_DEBOUNCE_S);
+            if !debounced {
+                self.live_switch_last = Some(now);
+                let next = !self.playtest.as_ref().is_some_and(|pt| pt.is_live_enabled());
+                self.apply_live_combat_mode(next, true, true);
+            }
+            return false;
+        }
         if !ui_capturing
             && let Some(pt) = self.playtest.as_mut()
             && pt.on_key(code, pressed, repeat, shift, alt, &mut self.scene, self.play.as_mut())
@@ -2968,7 +3139,10 @@ impl Viewer {
             if !pressed {
                 self.keys.remove(&code);
             }
-            self.sync_overlay_hud_flags();
+            if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
+            self.apply_live_combat_mode(enabled, true, false);
+        }
+        self.sync_overlay_hud_flags();
             return false;
         }
         if pressed {
@@ -3053,6 +3227,7 @@ impl Viewer {
                             }
                             if !ui_capturing
                                 && let Some(pt) = playtest.as_mut()
+                                && pt.is_live_enabled()
                             {
                                 pt.draw(device, queue, view, crate::gpu::COLOUR_FORMAT, size, options.gamma, cam_ref);
                             }
@@ -3279,8 +3454,8 @@ impl ApplicationHandler for Viewer {
                 }
                 a.gpu.render(&self.scene, &self.camera, &options, &view, a.config.format);
                 let ui_capturing = self.overlay.as_ref().is_some_and(|o| matches!(o.input_class(), crate::gamepad::Class::Gui | crate::gamepad::Class::Dialog));
-                let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.wants_combat_hud());
-                let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.wants_hide_vanilla_action_bar());
+                let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_combat_hud());
+                let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_hide_vanilla_action_bar());
                 if let Some(o) = self.overlay.as_mut() {
                     o.set_hide_vanilla_hud(hide_vanilla_hud);
                     o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
@@ -3288,6 +3463,7 @@ impl ApplicationHandler for Viewer {
                 }
                 if !ui_capturing
                     && let Some(pt) = self.playtest.as_mut()
+                    && pt.is_live_enabled()
                 {
                     pt.draw(&a.gpu.device, &a.gpu.queue, &view, a.config.format, (a.config.width, a.config.height), options.gamma, &self.camera);
                 }
@@ -4575,5 +4751,282 @@ mod redeemed_platform_tests {
             vec![Some(9000)],
             "D-Pad hat must reach PlaytestHook::on_pad unswallowed in peaceful exploration!"
         );
+    }
+
+    #[test]
+    fn viewer_live_action_classic_switching_via_overlay_toggle_and_f7_hotkey() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct LiveOverlay {
+            class: Rc<RefCell<crate::gamepad::Class>>,
+            pending_toggle: Rc<RefCell<Option<bool>>>,
+            active_flag: Rc<RefCell<bool>>,
+            hide_action_bar: Rc<RefCell<bool>>,
+            companions_cleared: Rc<RefCell<usize>>,
+            barks: Rc<RefCell<Vec<String>>>,
+        }
+        impl Overlay for LiveOverlay {
+            fn input_class(&self) -> crate::gamepad::Class {
+                *self.class.borrow()
+            }
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> crate::overlay::Framed {
+                Default::default()
+            }
+            fn key(&mut self, _key: KeyCode, _pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn set_hide_vanilla_action_bar(&mut self, hide: bool) {
+                *self.hide_action_bar.borrow_mut() = hide;
+            }
+            fn set_external_companions(&mut self, overrides: &[(u32, Vec3, f32)]) {
+                if overrides.is_empty() {
+                    *self.companions_cleared.borrow_mut() += 1;
+                }
+            }
+            fn take_redeemed_combat_toggle(&mut self) -> Option<bool> {
+                self.pending_toggle.borrow_mut().take()
+            }
+            fn set_redeemed_combat_active(&mut self, active: bool, _pack_available: bool) {
+                *self.active_flag.borrow_mut() = active;
+            }
+            fn show_bark(&mut self, text: &str, _duration_s: f32) {
+                self.barks.borrow_mut().push(text.to_string());
+            }
+            fn draw(&mut self, _d: &wgpu::Device, _q: &wgpu::Queue, _t: &wgpu::TextureView, _f: wgpu::TextureFormat, _s: (u32, u32), _g: f32) {}
+        }
+
+        struct LiveHook {
+            enabled: Rc<RefCell<bool>>,
+            bark: Option<(String, f32)>,
+        }
+        impl PlaytestHook for LiveHook {
+            fn is_live_enabled(&self) -> bool {
+                *self.enabled.borrow()
+            }
+            fn set_live_enabled(&mut self, enabled: bool, announce: bool, _scene: &mut Scene, _play: Option<&mut Play>) {
+                *self.enabled.borrow_mut() = enabled;
+                if announce {
+                    self.bark = Some((
+                        if enabled { "COMBAT MODE: REDEEMED (ACTION)" } else { "COMBAT MODE: CLASSIC (KOTOR II)" }.to_string(),
+                        2.4,
+                    ));
+                }
+            }
+            fn wants_combat_hud(&self) -> bool {
+                false
+            }
+            fn wants_hide_vanilla_action_bar(&self) -> bool {
+                *self.enabled.borrow()
+            }
+            fn take_bark_request(&mut self) -> Option<(String, f32)> {
+                self.bark.take()
+            }
+        }
+
+        let class = Rc::new(RefCell::new(crate::gamepad::Class::Play));
+        let pending_toggle = Rc::new(RefCell::new(None));
+        let active_flag = Rc::new(RefCell::new(false));
+        let hide_action_bar = Rc::new(RefCell::new(false));
+        let companions_cleared = Rc::new(RefCell::new(0usize));
+        let barks = Rc::new(RefCell::new(Vec::new()));
+        let enabled = Rc::new(RefCell::new(false));
+        let saved_prefs = Rc::new(RefCell::new(Vec::new()));
+        let saved_prefs_cb = saved_prefs.clone();
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 800,
+                height: 600,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "live-switch-test".into(),
+        );
+        viewer.overlay = Some(Box::new(LiveOverlay {
+            class: class.clone(),
+            pending_toggle: pending_toggle.clone(),
+            active_flag: active_flag.clone(),
+            hide_action_bar: hide_action_bar.clone(),
+            companions_cleared: companions_cleared.clone(),
+            barks: barks.clone(),
+        }));
+        viewer.playtest = Some(Box::new(LiveHook { enabled: enabled.clone(), bark: None }));
+        viewer.on_redeemed_toggle_save = Some(Box::new(move |on| saved_prefs_cb.borrow_mut().push(on)));
+
+        // 1. Starts dormant in Classic mode: vanilla action bar visible.
+        viewer.step();
+        assert!(!*enabled.borrow());
+        assert!(!*hide_action_bar.borrow());
+
+        // 2. Toggle ON from In-Game Options -> Mods: switches to Action live + hides vanilla bar + bark toast.
+        *pending_toggle.borrow_mut() = Some(true);
+        viewer.step();
+        assert!(*enabled.borrow());
+        assert!(*active_flag.borrow());
+        assert!(*hide_action_bar.borrow());
+        assert_eq!(barks.borrow().last().map(String::as_str), Some("COMBAT MODE: REDEEMED (ACTION)"));
+
+        // 3. F7 during Dialog/Gui is blocked cleanly (no toggle leak).
+        *class.borrow_mut() = crate::gamepad::Class::Dialog;
+        viewer.handle_key(KeyCode::F7, true, false, None);
+        assert!(*enabled.borrow(), "F7 must not toggle during Dialog");
+        assert!(saved_prefs.borrow().is_empty());
+
+        // 4. F7 in Class::Play switches Action -> Classic live, restores vanilla bar, clears companions, persists pref!
+        *class.borrow_mut() = crate::gamepad::Class::Play;
+        viewer.handle_key(KeyCode::F7, true, false, None);
+        assert!(!*enabled.borrow());
+        assert!(!*active_flag.borrow());
+        assert!(!*hide_action_bar.borrow());
+        assert!(*companions_cleared.borrow() >= 1);
+        assert_eq!(*saved_prefs.borrow(), vec![false]);
+        assert_eq!(barks.borrow().last().map(String::as_str), Some("COMBAT MODE: CLASSIC (KOTOR II)"));
+
+        // 5. Immediate F7 within 0.35 s debounce is ignored.
+        viewer.handle_key(KeyCode::F7, true, false, None);
+        assert!(!*enabled.borrow(), "debounce must ignore rapid double-tap");
+    }
+
+    #[test]
+    fn viewer_routes_action_bar_clicks_before_overlay_and_action_mouse_in_combat() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct ClickOverlay {
+            overlay_clicks: Rc<RefCell<usize>>,
+        }
+        impl Overlay for ClickOverlay {
+            fn input_class(&self) -> crate::gamepad::Class {
+                crate::gamepad::Class::Play
+            }
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> crate::overlay::Framed {
+                Default::default()
+            }
+            fn key(&mut self, _key: KeyCode, _pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                if down {
+                    *self.overlay_clicks.borrow_mut() += 1;
+                }
+                true
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn draw(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _target: &wgpu::TextureView, _format: wgpu::TextureFormat, _size: (u32, u32), _gamma: f32) {}
+        }
+
+        struct BarHook {
+            hit_bar: Rc<RefCell<bool>>,
+            action_mouse: Rc<RefCell<bool>>,
+            bar_clicks: Rc<RefCell<usize>>,
+            combat_clicks: Rc<RefCell<Vec<MouseButton>>>,
+        }
+        impl PlaytestHook for BarHook {
+            fn wants_combat_hud(&self) -> bool {
+                false
+            }
+            fn wants_hide_vanilla_action_bar(&self) -> bool {
+                true
+            }
+            fn wants_action_mouse(&self) -> bool {
+                *self.action_mouse.borrow()
+            }
+            fn handles_action_bar_click(&self) -> bool {
+                true
+            }
+            fn on_action_bar_mouse_button(
+                &mut self,
+                _button: MouseButton,
+                pressed: bool,
+                _looking: bool,
+                _scene: &mut Scene,
+                _play: Option<&mut Play>,
+            ) -> bool {
+                if *self.hit_bar.borrow() {
+                    if pressed {
+                        *self.bar_clicks.borrow_mut() += 1;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            fn on_mouse_button(
+                &mut self,
+                button: MouseButton,
+                pressed: bool,
+                _looking: bool,
+                _scene: &mut Scene,
+                _play: Option<&mut Play>,
+            ) -> bool {
+                if pressed {
+                    self.combat_clicks.borrow_mut().push(button);
+                }
+                true
+            }
+        }
+
+        let overlay_clicks = Rc::new(RefCell::new(0usize));
+        let hit_bar = Rc::new(RefCell::new(true));
+        let action_mouse = Rc::new(RefCell::new(false));
+        let bar_clicks = Rc::new(RefCell::new(0usize));
+        let combat_clicks = Rc::new(RefCell::new(Vec::new()));
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 1280,
+                height: 720,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "action-bar-click-test".into(),
+        );
+        viewer.overlay = Some(Box::new(ClickOverlay { overlay_clicks: overlay_clicks.clone() }));
+        viewer.playtest = Some(Box::new(BarHook {
+            hit_bar: hit_bar.clone(),
+            action_mouse: action_mouse.clone(),
+            bar_clicks: bar_clicks.clone(),
+            combat_clicks: combat_clicks.clone(),
+        }));
+
+        // 1. Clicking on the bottom-left 8-slot bar is claimed BEFORE Overlay::mouse_button,
+        //    even when wants_combat_hud() == false and out of combat!
+        viewer.handle_mouse_button(MouseButton::Left, true);
+        assert_eq!(*bar_clicks.borrow(), 1, "action bar click must reach PlaytestHook");
+        assert_eq!(*overlay_clicks.borrow(), 0, "action bar click must NOT leak to Overlay");
+
+        // 2. Clicking outside the bar while out of combat goes to Overlay (peaceful KOTOR II click).
+        *hit_bar.borrow_mut() = false;
+        viewer.handle_mouse_button(MouseButton::Left, true);
+        assert_eq!(*overlay_clicks.borrow(), 1);
+        assert!(combat_clicks.borrow().is_empty());
+
+        // 3. In active combat (`wants_action_mouse == true`) even with `wants_combat_hud == false`,
+        //    RMB / MMB reach PlaytestHook cleanly!
+        *action_mouse.borrow_mut() = true;
+        viewer.handle_mouse_button(MouseButton::Right, true);
+        viewer.handle_mouse_button(MouseButton::Middle, true);
+        assert_eq!(*combat_clicks.borrow(), vec![MouseButton::Right, MouseButton::Middle]);
     }
 }

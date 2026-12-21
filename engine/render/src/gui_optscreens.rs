@@ -893,7 +893,12 @@ impl OptionsMods {
     }
 
     fn fill(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
-        set_toggle(w, &self.p, "CB_REDEEMED", cx.options.redeemed_combat)?;
+        set_toggle(
+            w,
+            &self.p,
+            "CB_REDEEMED",
+            cx.options.redeemed_combat && cx.options.redeemed_pack_available,
+        )?;
         let tslrcm_label: &[u8] = if cx.options.tslrcm_detected {
             b"TSLRCM (Install Override)"
         } else {
@@ -908,9 +913,9 @@ impl OptionsMods {
         let text: &[u8] = match tag {
             "CB_REDEEMED" => {
                 if cx.options.redeemed_pack_available {
-                    b"Redeemed Combat: Enables the real-time martial-arts, duelist, and Force combat overhaul, 8-slot KOTOR II action bar, dual Saber & Force forms, and Disturbances in the Force superbosses. Uncheck to play classic KOTOR II."
+                    b"Redeemed Combat: Enables real-time martial-arts, duelist, Force, and gun-fu combat, the 8-slot KOTOR II action bar, dual Saber & Force forms, and Disturbances in the Force superbosses. Toggle ON or OFF at any time here or press F7 in-game to switch seamlessly between Redeemed Action and Classic KOTOR II."
                 } else {
-                    b"Redeemed Combat: No combat pack (redeemed_anim.toml) was found beside the executable or via --redeemed-pack. Install the Redeemed Combat pack into pack/redeemed_anim.toml to activate this overhaul."
+                    b"Redeemed Combat: No combat pack (redeemed_anim.toml) was found beside the executable, in your ProjectRedemption user pack folder, or via --redeemed-pack. Install the Redeemed Combat pack into pack/redeemed_anim.toml to activate this overhaul."
                 }
             }
             "CB_TSLRCM" => {
@@ -977,6 +982,13 @@ impl OptScreen for OptionsMods {
             "BTN_BACK" => return Ok(Act::Close),
             "BTN_DEFAULT" => self.default(w, cx)?,
             "CB_REDEEMED" => {
+                if !cx.options.redeemed_pack_available {
+                    cx.options.redeemed_combat = false;
+                    set_toggle(w, &self.p, "CB_REDEEMED", false)?;
+                    cx.log.push("options mods: Redeemed Combat unavailable (no redeemed_anim.toml pack found)".into());
+                    self.describe_tag(w, cx, "CB_REDEEMED")?;
+                    return Ok(Act::Done);
+                }
                 cx.options.redeemed_combat = !cx.options.redeemed_combat;
                 set_toggle(w, &self.p, "CB_REDEEMED", cx.options.redeemed_combat)?;
                 cx.requests.push(Request::WriteKey {

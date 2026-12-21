@@ -31,12 +31,26 @@ Binaries are written to `engine/target/release/`:
 
 ## Running
 
-Point `Project Redemption` at your game installation via `--game DIR` or `REDEMPTION_GAME_DIR` (or `TSL_GAME_DIR`):
+Point `Project Redemption` at your game installation via `--game DIR` or `REDEMPTION_GAME_DIR` (or `TSL_GAME_DIR`), or let it auto-discover your Steam/GOG KOTOR II install:
 
 ```bash
-./engine/target/release/redemption --game "/path/to/KOTOR II" --gui mainmenu
+# Launch directly into the Main Menu with sound (bare executable default)
+./engine/target/release/redemption
+
+# Or launch with explicit flags / CLI verifier
+./engine/target/release/redemption --game "/path/to/KOTOR II" --gui mainmenu --sound
 ./engine/target/release/redemption-cli --game "/path/to/KOTOR II" verify
 ```
+
+### Opt-In Redeemed Combat
+
+`Project Redemption` ships 100% classic KOTOR II by default. If you install the companion clean-room **Redeemed Combat** pack into `pack/redeemed_anim.toml` (beside `redemption.exe` or in `%LOCALAPPDATA%\ProjectRedemption\pack\` / `~/.local/share/project-redemption/pack/`), you can toggle **Redeemed Combat** ON or OFF at any time:
+- **Main Menu → Options → Mods → Redeemed Combat** (persists outside the game install in `mods.ini`)
+- **In-Game Pause Menu → Options → Mods → Redeemed Combat** (switches live mid-session without restarting)
+- **`F7` hotkey** during live gameplay (switches seamlessly between Redeemed Action and Classic KOTOR II combat)
+- **`--arena` shorthand** (`./engine/target/release/redemption --arena`) to jump straight into the Dantooine (`601dan`) combat arena with Redeemed Combat active
+
+Pass `--no-redeemed` to force strict vanilla mode without loading any pack.
 
 Saves default to a separate user data folder (`%LOCALAPPDATA%\ProjectRedemption\saves` on Windows, `~/.local/share/project-redemption/saves` on Linux/macOS) or any folder passed via `--saves DIR` / `REDEMPTION_SAVES_DIR`.
 

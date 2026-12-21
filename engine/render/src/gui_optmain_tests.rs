@@ -330,3 +330,31 @@ fn mods_screen_toggles_redeemed_combat_and_persists() {
     let _ = std::fs::remove_file(&mods_ini);
     unsafe { std::env::remove_var("REDEMPTION_MODS_INI") };
 }
+
+#[test]
+fn mods_screen_blocks_false_toggle_when_pack_is_missing() {
+    let Some(mut w) = world() else { return };
+    let ini = temp_ini("mods-nopack");
+    let mods_ini = std::env::temp_dir().join("tsl-optionsrest-user-mods-nopack.ini");
+    let _ = std::fs::remove_file(&mods_ini);
+    unsafe { std::env::set_var("REDEMPTION_MODS_INI", &mods_ini) };
+    let mut options = ClientOptions::from_ini(INI);
+    options.redeemed_combat = false;
+    options.redeemed_pack_available = false;
+    let mut o = MainOptions::new(options, Some(ini.clone()));
+    o.open(&mut w).expect("open");
+    click(&mut w, &mut o, "BTN_MODS");
+    let cb_redeemed = ctl(&o, "CB_REDEEMED");
+    assert_eq!(w.r32(cb_redeemed + tsl_gui::obj::button::TOGGLE_FLAGS).unwrap() & 1, 0);
+
+    // Clicking Redeemed Combat without a pack must NOT flip ON or persist RedeemedCombat=1.
+    click(&mut w, &mut o, "CB_REDEEMED");
+    assert!(!o.options.redeemed_combat);
+    assert_eq!(w.r32(cb_redeemed + tsl_gui::obj::button::TOGGLE_FLAGS).unwrap() & 1, 0);
+    let saved = std::fs::read_to_string(&ini).unwrap();
+    assert!(!saved.contains("RedeemedCombat=1"), "{saved}");
+
+    let _ = std::fs::remove_file(&ini);
+    let _ = std::fs::remove_file(&mods_ini);
+    unsafe { std::env::remove_var("REDEMPTION_MODS_INI") };
+}

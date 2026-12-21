@@ -89,6 +89,14 @@ pub fn play_seed() -> Option<u32> {
     SEED.get().copied()
 }
 
+/// Optional explicit initial Redeemed Combat active state set by `main.rs` before `PlaySim::new`
+/// (`Some(false)` when a combat pack is mounted for live mid-session switching while starting in Classic mode).
+static INITIAL_REDEEMED_LIVE: OnceLock<bool> = OnceLock::new();
+
+pub fn set_initial_redeemed_live(active: bool) {
+    let _ = INITIAL_REDEEMED_LIVE.set(active);
+}
+
 /// 5 s of game time in frames of 1/30 s: the longest load hold ( section 3, "a load hold", and
 /// "Wave 1 as built"). The first full update (a 'W' of stage 0xe) took at most 3133 ms over the fifteen test saves that
 /// load and the 101per stretch's four exits (105PER by PERDoor105: 94 frames, 226 'A' records; 851NIH 3033 ms, 213):
@@ -210,6 +218,9 @@ pub struct PlaySim {
     /// Sim creature IDs whose dynamic `scene.add_sim_creature` spawn failed in `Match` mode
     /// (e.g. invisible script helper creatures with no model), avoiding per-frame retry churn.
     spawn_failed: HashSet<u32>,
+    /// Dynamic live state of Redeemed Combat mode (starts from initial pack/env state and flips
+    /// instantaneously on live Action <-> Classic switches without restarting).
+    pub(crate) redeemed_live_active: bool,
 }
 
 impl PlaySim {
@@ -249,7 +260,8 @@ impl PlaySim {
         let defs = tsl_sim::script::definitions(game)?;
         let runner = Runner::new(server, defs);
         let lenient = Lenient::new(&runner.scripts.defs);
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new() };
+        let redeemed_live_active = Self::redeemed_mode_active_initial(scene);
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -287,19 +299,23 @@ impl PlaySim {
         self.save.as_deref()
     }
 
-    /// Returns `true` when Redeemed combat mode is active via mounted animation pack or env var.
-    fn redeemed_mode_active(scene: &Scene) -> bool {
+    /// Returns `true` when Redeemed combat mode is initially active via explicit startup mode,
+    /// mounted animation pack, or env var.
+    fn redeemed_mode_active_initial(scene: &Scene) -> bool {
+        if let Some(&explicit) = INITIAL_REDEEMED_LIVE.get() {
+            return explicit;
+        }
         scene.vfx.source.as_ref().is_some_and(|s| s.anim_packs.is_some())
             || std::env::var_os("REDEMPTION_REDEEMED_PACK").is_some_and(|v| !v.is_empty())
     }
 
     /// Ensures Superboss #1 (`pr_106_boss`) and its custom in-memory dialogue are wired whenever
     /// Peragus Hangar (`106per`) loads (fresh module, save load, or module transition).
-    fn ensure_peragus_disturbance(&mut self, scene: &Scene) {
+    fn ensure_peragus_disturbance(&mut self, _scene: &Scene) {
         if !tsl_sim::disturbances::is_peragus_hangar(&self.runner) {
             return;
         }
-        if Self::redeemed_mode_active(scene) {
+        if self.redeemed_live_active {
             if let Some(id) = tsl_sim::disturbances::ensure_peragus_hangar_superboss(&mut self.runner) {
                 println!("disturbances: Peragus Hangar superboss pr_106_boss active ({id:#x})");
             }
@@ -1819,8 +1835,7 @@ impl PlaySim {
                         // equip/unequip/swap gives `RedeemedPlaytest::ensure_player_instance_bound`
                         // a clean `rhand` attachment (e.g. Plasma Torch / Vibroblade / Mining Laser /
                         // Unarmed) so a previously hidden weapon/saber instance can never resurface.
-                        let redeemed_active = scene.vfx.source.as_ref().is_some_and(|s| s.anim_packs.is_some());
-                        if id == self.pc && redeemed_active {
+                        if id == self.pc && self.redeemed_live_active {
                             self.player_redraw = true;
                         }
                     }

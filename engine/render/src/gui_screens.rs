@@ -6,6 +6,7 @@
 //! (the message logs, the journal) and the simulation's area.
 
 use tsl_gui::mem::MemWorld;
+use tsl_gui::obj::{control, navigable};
 use tsl_gui::snapshot::Class;
 use tsl_gui::world::{Mem, Res, World};
 use tsl_net::client::message_log::MessageLog;
@@ -639,12 +640,40 @@ pub const QUIT_CALLBACK: u32 = 0x008a_2010;
 impl Options {
     pub fn new(w: &mut MemWorld<ResHost>) -> Res<Options> {
         let loads: Vec<(&str, u32)> = OPTIONS_LOADS.iter().map(|t| (*t, 1)).collect();
-        let p = gui_menu::build(w, "optionsingame_p", &loads)?;
+        let mut p = gui_menu::build(w, "optionsingame_p", &loads)?;
+        // Add a native-styled "Mods" button directly beneath BTN_QUIT using the exact
+        // vertical pitch between BTN_SOUND and BTN_QUIT (422..454 px, clear of LBL_BAR3 at 505 px)
+        // so players can toggle Redeemed Combat ON/OFF live from the in-game Options menu.
+        if let (Some(btn_sound), Some(btn_quit)) = (p.get("BTN_SOUND"), p.get("BTN_QUIT")) {
+            let s_ext = gui_menu::extent_of(w, btn_sound + control::EXTENT)?;
+            let q_ext = gui_menu::extent_of(w, btn_quit + control::EXTENT)?;
+            let pitch = (q_ext[1] - s_ext[1]).max(q_ext[3] + 4);
+            let mods_ext = [q_ext[0], q_ext[1] + pitch, q_ext[2], q_ext[3]];
+            let btn_mods = w.new_control(Class::Button)?;
+            let ext_at = gui_menu::put_extent(w, mods_ext)?;
+            w.vcall(btn_mods, gui_menu::V_INITIALIZE_LIKE, &[ext_at, btn_sound, 1f32.to_bits()])?;
+            gui_menu::set_text_at(w, gui_menu::text_params(Class::Button, btn_mods), b"Mods")?;
+            w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[btn_mods])?;
+            // Link vertical keyboard/gamepad navigation cleanly between Quit and Mods.
+            w.w32(btn_quit + navigable::DOWN, btn_mods)?;
+            w.w32(btn_mods + navigable::UP, btn_quit)?;
+            w.w32(btn_mods + navigable::DOWN, 0)?;
+            w.w32(btn_mods + navigable::LEFT, 0)?;
+            w.w32(btn_mods + navigable::RIGHT, 0)?;
+            w.reset_scratch();
+            p.controls.push(("BTN_MODS".to_string(), Class::Button, btn_mods));
+        }
         let desc = TextBox::new(w, p.get("LB_DESC").unwrap_or(0))?;
         Ok(Options { p, desc, message: None })
     }
 
     fn describe(&mut self, w: &mut MemWorld<ResHost>, tag: &str) -> Res<()> {
+        if tag == "BTN_MODS" {
+            return self.desc.set(
+                w,
+                b"Enable or disable installed mods and engine overhauls, including live Redeemed Combat Action/Classic switching and detected TSLRCM content.",
+            );
+        }
         if let Some(&(_, strref)) = OPTION_DESCRIPTIONS.iter().find(|d| d.0 == tag) {
             self.desc.set_strref(w, strref)?;
         }
@@ -663,7 +692,7 @@ impl Screen for Options {
             w.reset_scratch();
         }
         self.describe(w, "BTN_LOADGAME")?;
-        cx.log.push("options: load, save, gameplay, feedback, autopause, graphics, sound, quit".into());
+        cx.log.push("options: load, save, gameplay, feedback, autopause, graphics, sound, mods, quit".into());
         Ok(())
     }
 
@@ -682,6 +711,7 @@ impl Screen for Options {
             "BTN_AUTOPAUSE" => Some(Kind::Autopause),
             "BTN_GRAPHICS" => Some(Kind::Graphics),
             "BTN_SOUND" => Some(Kind::Sound),
+            "BTN_MODS" => Some(Kind::Mods),
             _ => None,
         };
         if let Some(kind) = kind {

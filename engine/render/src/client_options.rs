@@ -839,16 +839,30 @@ pub fn save_redeemed_combat_pref(ini: Option<&Path>, enabled: bool) -> std::io::
     Ok(())
 }
 
+/// Default user-writable pack directory outside the game installation and repository
+/// (e.g. `%LOCALAPPDATA%\ProjectRedemption\pack` on Windows,
+/// `~/.local/share/project-redemption/pack` on Linux/macOS).
+pub fn user_redeemed_pack_dir() -> std::path::PathBuf {
+    mods_ini_path()
+        .parent()
+        .map(|p| p.join("pack"))
+        .unwrap_or_else(|| std::path::PathBuf::from("pack"))
+}
+
 /// Resolves a Redeemed Combat pack manifest (`redeemed_anim.toml`) from an explicit CLI path,
-/// `REDEMPTION_REDEEMED_PACK`, or standard folders beside the running binary (`pack/redeemed_anim.toml`
-/// or `../pack/redeemed_anim.toml`).
+/// `REDEMPTION_REDEEMED_PACK`, standard folders beside the running binary (`pack/redeemed_anim.toml`,
+/// `../pack/redeemed_anim.toml`), the per-user data directory (`%LOCALAPPDATA%\ProjectRedemption\pack`
+/// or `~/.local/share/project-redemption/pack`), or `./pack/redeemed_anim.toml`.
 pub fn discover_redeemed_pack(explicit: Option<&Path>) -> Option<std::path::PathBuf> {
     let resolve = |p: &Path| -> Option<std::path::PathBuf> {
         if p.is_file() {
-            return Some(p.to_path_buf());
+            return Some(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
         }
         let nested = p.join("redeemed_anim.toml");
-        nested.is_file().then_some(nested)
+        if nested.is_file() {
+            return Some(nested.canonicalize().unwrap_or(nested));
+        }
+        None
     };
     if let Some(p) = explicit {
         return resolve(p).or_else(|| Some(p.to_path_buf()));
@@ -870,6 +884,16 @@ pub fn discover_redeemed_pack(explicit: Option<&Path>) -> Option<std::path::Path
             if cand.is_file() {
                 return Some(cand.canonicalize().unwrap_or(cand));
             }
+        }
+    }
+    let user_pack = user_redeemed_pack_dir().join("redeemed_anim.toml");
+    if user_pack.is_file() {
+        return Some(user_pack.canonicalize().unwrap_or(user_pack));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd_pack = cwd.join("pack").join("redeemed_anim.toml");
+        if cwd_pack.is_file() {
+            return Some(cwd_pack.canonicalize().unwrap_or(cwd_pack));
         }
     }
     None
@@ -1068,6 +1092,30 @@ mod tests {
         let saved_on = reset.written("");
         assert!(saved_on.contains("WaitOnLoadScreen=1"));
         assert!(ClientOptions::from_ini(&saved_on).wait_on_load_screen);
+    }
+
+    #[test]
+    fn redeemed_pack_discovery_and_pref_roundtrip() {
+        let dir = std::env::temp_dir().join("pr-redeemed-discover-test");
+        let pack_dir = dir.join("pack");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&pack_dir).expect("create temp pack dir");
+        let manifest = pack_dir.join("redeemed_anim.toml");
+        std::fs::write(&manifest, "version = 1\n").expect("write dummy manifest");
+
+        // Explicit directory or file resolves cleanly to redeemed_anim.toml.
+        let found_dir = discover_redeemed_pack(Some(&pack_dir)).expect("discover by dir");
+        let found_file = discover_redeemed_pack(Some(&manifest)).expect("discover by file");
+        assert_eq!(found_dir, found_file);
+
+        // Saving and loading [Mods] RedeemedCombat persists cleanly to an isolated INI.
+        let ini = dir.join("test-mods.ini");
+        save_redeemed_combat_pref(Some(&ini), true).expect("save true");
+        assert_eq!(load_redeemed_combat_pref(Some(&ini)), Some(true));
+        save_redeemed_combat_pref(Some(&ini), false).expect("save false");
+        assert_eq!(load_redeemed_combat_pref(Some(&ini)), Some(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

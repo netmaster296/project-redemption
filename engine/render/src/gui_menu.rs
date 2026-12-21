@@ -3808,4 +3808,40 @@ pub(crate) mod tests {
         menu.answer_message(&mut w, &mut r, &player, true).expect("OK");
         assert!(menu.msgbox.is_none() && menu.current == Some(ScreenId::Options), "{ok:#x}");
     }
+
+    #[test]
+    fn in_game_options_opens_mods_screen_and_emits_live_redeemed_toggle() {
+        let Some((mut w, mut r, player, mut menu)) = setup() else { return };
+        menu.options.redeemed_combat = false;
+        menu.options.redeemed_pack_available = true;
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Options)).expect("open");
+        assert!(menu.controls().iter().any(|t| t.0 == "BTN_MODS"), "in-game Options exposes BTN_MODS");
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_MODS").expect("mods"));
+        assert_eq!(menu.subs.len(), 1);
+        assert!(menu.controls().iter().any(|t| t.0 == "CB_REDEEMED"));
+
+        // Toggle Redeemed Combat ON inside In-Game Options -> Mods.
+        assert!(menu.click_control(&mut w, &mut r, &player, "CB_REDEEMED").expect("toggle on"));
+        assert!(menu.options.redeemed_combat);
+        let reqs = menu.take_requests();
+        assert!(reqs.iter().any(|q| matches!(
+            q,
+            Request::WriteKey { section, key, value }
+                if section == crate::client_options::MODS
+                    && key == crate::client_options::MOD_REDEEMED_COMBAT_KEY
+                    && value == "1"
+        )));
+
+        // Toggle Redeemed Combat OFF inside In-Game Options -> Mods.
+        assert!(menu.click_control(&mut w, &mut r, &player, "CB_REDEEMED").expect("toggle off"));
+        assert!(!menu.options.redeemed_combat);
+        let reqs = menu.take_requests();
+        assert!(reqs.iter().any(|q| matches!(
+            q,
+            Request::WriteKey { section, key, value }
+                if section == crate::client_options::MODS
+                    && key == crate::client_options::MOD_REDEEMED_COMBAT_KEY
+                    && value == "0"
+        )));
+    }
 }

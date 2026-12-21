@@ -386,6 +386,13 @@ pub trait Overlay {
     /// while keeping the entire rest of the vanilla KOTOR II HUD (minimap, top-right menus,
     /// bottom-right portraits/vitals, target reticle, barkbubble) seamlessly visible!
     fn set_hide_vanilla_action_bar(&mut self, _hide: bool) {}
+    /// Drains a live Redeemed Combat ON/OFF toggle requested from In-Game Options -> Mods.
+    fn take_redeemed_combat_toggle(&mut self) -> Option<bool> {
+        None
+    }
+    /// Synchronizes live Redeemed Combat activation and pack availability into the overlay's
+    /// Options -> Mods screen and `PlaySim` dynamic mode state.
+    fn set_redeemed_combat_active(&mut self, _active: bool, _pack_available: bool) {}
     /// Displays an ambient top-menu bark in KOTOR II's authentic `CSWGuiBarkBubble` (`barkbubble_p.gui`).
     fn show_bark(&mut self, _text: &str, _duration_s: f32) {}
     /// Uses a real medical/antidote/stimulant/repair inventory item (by lowercase resref) on the active party leader.

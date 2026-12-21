@@ -6533,6 +6533,7 @@ pub struct RedeemedPlaytest {
     /// Monotonic shot counter driving deterministic anti-Jedi blaster deflection penetration rolls.
     player_gun_shots_fired: u32,
     /// Phase 1 Dialogue & modal GUI overlay awareness (`set_overlay_state`).
+    live_enabled: bool,
     overlay_in_dialog: bool,
     overlay_ui_capturing: bool,
     saber_was_ignited_before_dialog: bool,
@@ -6770,6 +6771,7 @@ pub struct RedeemedPlaytest {
     lb_hold_s: f32,
     rb_held: bool,
     rb_hold_s: f32,
+    rb_press_at: Option<Instant>,
     rb_power_used: bool,
     v_wheel_held: bool,
     pad_prev: PadFrame,
@@ -9654,6 +9656,7 @@ impl RedeemedPlaytest {
             heavy_hold_active: false,
             heavy_hold_triggered_sniper: false,
             player_gun_shots_fired: 0,
+            live_enabled: true,
             overlay_in_dialog: false,
             overlay_ui_capturing: false,
             saber_was_ignited_before_dialog: false,
@@ -9791,6 +9794,7 @@ impl RedeemedPlaytest {
             lb_hold_s: 0.0,
             rb_held: false,
             rb_hold_s: 0.0,
+            rb_press_at: None,
             rb_power_used: false,
             v_wheel_held: false,
             pad_prev: PadFrame::default(),
@@ -9798,7 +9802,7 @@ impl RedeemedPlaytest {
             pad_name: String::new(),
             pad_ids: None,
             pad_connected: false,
-            keyboard_active: false,
+            keyboard_active: true,
             lt_hold_s: 0.0,
             lt_combo_used: false,
             guard_active: false,
@@ -11119,23 +11123,44 @@ impl RedeemedPlaytest {
             self.droid_dash_s = 0.0;
             self.droid_dash_vel = Vec2::ZERO;
         }
-        self.has_sim_snapshot = true;
+        // In the Dantooine `601dan` Arena Sandbox (`!self.arena_weapon_pool.is_empty()`), a bare
+        // `--module 601dan --play --scripts` / `--arena` stand-in PC has no saved classes, Force pool,
+        // powers, weapon, or inventory (`max_fp <= 0`, `known_powers.is_empty()`, unarmed).
+        // Keep the Arena Jedi Master sandbox build, lightsaber, and full HP/FP pool intact while still
+        // syncing hostiles, companions, movement rate, and live `sim_in_combat`!
+        let bare_arena_standin = !self.arena_weapon_pool.is_empty()
+            && !snap.pc_is_droid
+            && !is_droid_name_hint(&snap.pc_name)
+            && !snap.feats.contains(&0xcb)
+            && !snap.pc_name.to_ascii_lowercase().contains("mandalore")
+            && !snap.pc_name.to_ascii_lowercase().contains("canderous")
+            && snap.level <= 1
+            && snap.max_fp <= 0
+            && snap.known_powers.is_empty()
+            && snap.pc_medical_items.is_empty()
+            && snap.pc_mine_items.is_empty()
+            && snap.main_weapon.base_item == u32::MAX;
+        if !bare_arena_standin {
+            self.has_sim_snapshot = true;
+        }
         self.sim_movement_rate = if snap.pc_movement_rate.is_finite() && snap.pc_movement_rate > 0.0 {
             snap.pc_movement_rate
         } else {
             1.0
         };
-        self.sim_medical_items = snap.pc_medical_items.clone();
-        self.sim_mine_items = snap.pc_mine_items.clone();
-        self.pc_name = snap.pc_name.clone();
-        self.pc_is_droid = snap.pc_is_droid || is_droid_name_hint(&snap.pc_name);
-        let pc_name_lo = snap.pc_name.to_ascii_lowercase();
-        self.player_is_mandalore = !self.is_playable_droid()
-            && (snap.feats.contains(&0xcb)
-                || pc_name_lo.contains("mandalore")
-                || pc_name_lo.contains("canderous"));
-        if self.player_is_mandalore && (1..=4).contains(&snap.pc_mandalore_implant) {
-            self.mandalore_active_implant = snap.pc_mandalore_implant;
+        if !bare_arena_standin {
+            self.sim_medical_items = snap.pc_medical_items.clone();
+            self.sim_mine_items = snap.pc_mine_items.clone();
+            self.pc_name = snap.pc_name.clone();
+            self.pc_is_droid = snap.pc_is_droid || is_droid_name_hint(&snap.pc_name);
+            let pc_name_lo = snap.pc_name.to_ascii_lowercase();
+            self.player_is_mandalore = !self.is_playable_droid()
+                && (snap.feats.contains(&0xcb)
+                    || pc_name_lo.contains("mandalore")
+                    || pc_name_lo.contains("canderous"));
+            if self.player_is_mandalore && (1..=4).contains(&snap.pc_mandalore_implant) {
+                self.mandalore_active_implant = snap.pc_mandalore_implant;
+            }
         }
         self.pending_sim_hostiles = snap.hostiles.clone();
         self.pending_sim_companions = Some(snap.companions.clone());
@@ -11155,6 +11180,11 @@ impl RedeemedPlaytest {
         if self.sim_in_combat && !self.overlay_in_dialog && !self.overlay_ui_capturing {
             self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
             self.wake_from_calm_relax(None, None);
+        }
+
+        if bare_arena_standin {
+            self.sync_menu_campaign_state();
+            return;
         }
 
         if self.is_playable_droid() {
@@ -12636,6 +12666,113 @@ impl RedeemedPlaytest {
             true
         } else {
             false
+        }
+    }
+
+    /// Atomically hands off from Redeemed Action combat to Classic KOTOR II round-based combat
+    /// mid-session (flushing hitstop, slow-mo, radial wheel, controls overlay, guard/evade/bolts,
+    /// telegraphs, companion overrides, and `play.pose_override`).
+    pub fn enter_classic(&mut self, announce: bool, scene: &mut Scene, mut play: Option<&mut Play>) {
+        self.live_enabled = false;
+        self.shared_hitstop.clear();
+        self.perfect_evade_slowmo_s = 0.0;
+        self.perfect_parry_slowmo_s = 0.0;
+        self.wheel.open = false;
+        self.v_wheel_held = false;
+        self.lb_held = false;
+        self.rb_held = false;
+        self.rb_hold_s = 0.0;
+        self.rb_press_at = None;
+        self.rb_power_used = false;
+        self.menu.open = false;
+        self.held_wasd = [false; 4];
+        self.heavy_hold_active = false;
+        self.heavy_hold_triggered_sniper = false;
+        self.guard_key_held = false;
+        self.rmb_press = None;
+        self.combat_mode = false;
+        self.sim_in_combat = false;
+        self.prev_snap_in_combat = false;
+        self.combat_exit_linger_s = 0.0;
+        self.locked_enemy = None;
+        self.clear_active_bolts(scene);
+        self.clear_guard_for_action();
+        self.controller.combo.reset_to_stance(&self.catalog);
+        self.special_clip = None;
+        self.pending_force_cast = None;
+        self.active_vault = None;
+        self.droid_dash_s = 0.0;
+        self.passive_deflect_anim_s = 0.0;
+        self.pending_speed_echoes.clear();
+        self.active_sweep.reset();
+        self.pending_player_pose = None;
+        self.pending_interact_door = false;
+        self.interact_prompt = None;
+        self.calm_relaxed = true;
+        self.idle_calm_timer_s = CALM_IDLE_RELAX_DELAY_S;
+        self.active_combat_companion_poses.clear();
+        self.controller.pose_graph.stop(LayerSlot::FullAction, 0.0);
+        self.controller.pose_graph.stop(LayerSlot::UpperBody, 0.0);
+        for e in &mut self.enemies {
+            e.duel_attack = None;
+            e.blocking_s = 0.0;
+            clear_enemy_telegraph_vfx(scene, e);
+        }
+        if self.saber_hidden_for_cast {
+            self.saber_hidden_for_cast = false;
+            for saber in [self.saber_instance, self.off_saber_instance].into_iter().flatten() {
+                if let Some(inst) = scene.instances.get_mut(saber) {
+                    inst.hidden = false;
+                }
+            }
+        }
+        if let Some(p) = play.as_deref_mut() {
+            p.pose_override = false;
+            p.shake_offset = Vec3::ZERO;
+            p.speed_multiplier = 1.0;
+            p.follow.clear_target();
+            p.follow_input.target_position = None;
+            if let Some(p_inst) = p.instance
+                && scene.instances.get(p_inst).is_some_and(|i| i.animations.is_empty())
+            {
+                scene.set_animation(p_inst, &["pause1", "cpause1"]);
+            }
+        }
+        if announce {
+            self.pending_vanilla_bark = Some(("COMBAT MODE: CLASSIC (KOTOR II)".to_string(), 2.4));
+            println!("redeemed: switched live -> CLASSIC (KOTOR II)");
+        }
+    }
+
+    /// Atomically hands off from Classic KOTOR II round-based combat to Redeemed Action combat
+    /// mid-session (resetting cloth/fluidity velocities, re-syncing walkmesh & live actors).
+    pub fn enter_action(&mut self, announce: bool, scene: &mut Scene, mut play: Option<&mut Play>) {
+        self.live_enabled = true;
+        self.shared_hitstop.clear();
+        self.perfect_evade_slowmo_s = 0.0;
+        self.perfect_parry_slowmo_s = 0.0;
+        self.held_wasd = [false; 4];
+        self.heavy_hold_active = false;
+        self.heavy_hold_triggered_sniper = false;
+        self.guard_key_held = false;
+        self.rmb_press = None;
+        self.player_cloth.reset();
+        self.player_fluidity.reset();
+        self.prev_player_pos = None;
+        self.prev_player_vel_xy = Vec2::ZERO;
+        self.prev_player_facing = None;
+        self.pending_player_pose = None;
+        self.last_synced_pc_id = None;
+        if let Some(p) = play.as_deref_mut() {
+            self.walkmesh = build_walkmesh_clamp(p);
+            self.controller.set_position(p.player.pos);
+            self.controller.set_facing_yaw(p.player.facing - std::f32::consts::FRAC_PI_2);
+            self.ensure_player_instance_bound(scene, p);
+            self.reconcile_sim_hostiles_and_companions(scene, p);
+        }
+        if announce {
+            self.pending_vanilla_bark = Some(("COMBAT MODE: REDEEMED (ACTION)".to_string(), 2.4));
+            println!("redeemed: switched live -> REDEEMED (ACTION)");
         }
     }
 
@@ -20786,6 +20923,17 @@ impl RedeemedPlaytest {
         ];
         let mut slots = Vec::with_capacity(ACTION_BAR_SLOTS);
         let mut hint_line = String::new();
+        let active_quick_powers = self.active_force_slots();
+        let quick_binds_for = |slot_idx: usize| -> (&'static str, &'static str) {
+            match slot_idx {
+                0 => ("F2", "RB+X"),
+                1 => ("F3", "RB+Y"),
+                2 => ("F4", "RB+A"),
+                3 => ("F5", "RB+B"),
+                4 => ("F6", "RB+LT"),
+                _ => ("", ""),
+            }
+        };
 
         for (slot_i, category) in categories.into_iter().enumerate() {
             let short_tag = match slot_i {
@@ -20832,13 +20980,15 @@ impl RedeemedPlaytest {
                         ..
                     } => {
                         if slot_i == self.action_bar.selected_slot {
-                            hint_line = format!("{short_tag} // {name} (X{count})");
+                            hint_line = format!("{name} (X{count})");
                         }
                         ActionBarSlotSnap {
                             category,
                             short_tag,
                             item_label: short_label.clone(),
                             sub_label: format!("X{count}"),
+                            quick_bind_kb: "",
+                            quick_bind_pad: "",
                             icon_key,
                             icon_resref: icon_resref.clone(),
                             option_count: opt_count,
@@ -20896,14 +21046,29 @@ impl RedeemedPlaytest {
                         };
                         let icon_resref = self.resolve_force_power_icon(*power, tier);
                         let full_name = power.tier_name(tier);
+                        let (quick_bind_kb, quick_bind_pad) = active_quick_powers
+                            .iter()
+                            .position(|p| *p == Some(*power))
+                            .map(quick_binds_for)
+                            .unwrap_or(("", ""));
                         if slot_i == self.action_bar.selected_slot {
-                            hint_line = format!("{short_tag} // {full_name} ({cost:.0} FP)");
+                            hint_line = if cd > 0.05 {
+                                format!("{full_name} ({cost:.0} FP | CD {cd:.1}S)")
+                            } else if self.stats.fp < cost {
+                                format!("{full_name} (NEED {cost:.0} FP)")
+                            } else if active_buff {
+                                format!("{full_name} ({cost:.0} FP | ACTIVE)")
+                            } else {
+                                format!("{full_name} ({cost:.0} FP)")
+                            };
                         }
                         ActionBarSlotSnap {
                             category,
                             short_tag,
                             item_label: power.hud_short_name(tier).to_string(),
                             sub_label: format!("{cost:.0}FP"),
+                            quick_bind_kb,
+                            quick_bind_pad,
                             icon_key,
                             icon_resref,
                             option_count: opt_count,
@@ -20930,13 +21095,15 @@ impl RedeemedPlaytest {
                             self.resolve_spell_icon(153, "ip_drainforce01")
                         };
                         if slot_i == self.action_bar.selected_slot {
-                            hint_line = format!("{short_tag} // DRAIN FORCE ({cost:.0} FP -> +FP SIPHON)");
+                            hint_line = format!("DRAIN FORCE ({cost:.0} FP -> +FP SIPHON)");
                         }
                         ActionBarSlotSnap {
                             category,
                             short_tag,
                             item_label: "DRN FP".to_string(),
                             sub_label: format!("{cost:.0}FP"),
+                            quick_bind_kb: "",
+                            quick_bind_pad: "",
                             icon_key: "drain_force",
                             icon_resref,
                             option_count: opt_count,
@@ -20978,14 +21145,21 @@ impl RedeemedPlaytest {
                             ),
                         };
                         let cd = self.droid_tech_cooldowns[(*ti).min(3)];
+                        let (quick_bind_kb, quick_bind_pad) = quick_binds_for((*ti).min(3));
                         if slot_i == self.action_bar.selected_slot {
-                            hint_line = format!("{short_tag} // {full}");
+                            hint_line = if cd > 0.05 {
+                                format!("{full} (CD {cd:.1}S)")
+                            } else {
+                                full.to_string()
+                            };
                         }
                         ActionBarSlotSnap {
                             category,
                             short_tag,
                             item_label: short.to_string(),
                             sub_label: if cd > 0.05 { format!("{cd:.1}S") } else { "RDY".to_string() },
+                            quick_bind_kb,
+                            quick_bind_pad,
                             icon_key,
                             icon_resref,
                             option_count: opt_count,
@@ -21010,14 +21184,21 @@ impl RedeemedPlaytest {
                             _ => ("HYPER-ADRENAL STIM", "STIM", "stim", "ii_adrnaline_001".to_string(), 14.0),
                         };
                         let cd = self.tech_loadout.cooldowns_s[(*gi).min(4)];
+                        let (quick_bind_kb, quick_bind_pad) = quick_binds_for((*gi).min(4));
                         if slot_i == self.action_bar.selected_slot {
-                            hint_line = format!("{short_tag} // {full}");
+                            hint_line = if cd > 0.05 {
+                                format!("{full} (CD {cd:.1}S)")
+                            } else {
+                                full.to_string()
+                            };
                         }
                         ActionBarSlotSnap {
                             category,
                             short_tag,
                             item_label: short.to_string(),
                             sub_label: if cd > 0.05 { format!("{cd:.1}S") } else { "RDY".to_string() },
+                            quick_bind_kb,
+                            quick_bind_pad,
                             icon_key,
                             icon_resref,
                             option_count: opt_count,
@@ -21041,13 +21222,15 @@ impl RedeemedPlaytest {
                         let icon_resref = self.resolve_spell_icon(spell_id, fallback_icon);
                         if slot_i == self.action_bar.selected_slot {
                             let fm = lightsaber_form_modifiers(*f);
-                            hint_line = format!("SABER // {} ({})", fm.name, fm.hud_summary);
+                            hint_line = format!("{} ({})", fm.name, fm.hud_summary);
                         }
                         ActionBarSlotSnap {
                             category,
                             short_tag,
                             item_label: short.to_string(),
                             sub_label: roman.to_string(),
+                            quick_bind_kb: "",
+                            quick_bind_pad: "",
                             icon_key,
                             icon_resref,
                             option_count: opt_count,
@@ -21066,13 +21249,15 @@ impl RedeemedPlaytest {
                             _ => "ii_implant1_001",
                         };
                         if slot_i == self.action_bar.selected_slot {
-                            hint_line = format!("IMPLANT // {} ({})", info.full_name, info.sub_label);
+                            hint_line = format!("{} ({})", info.full_name, info.sub_label);
                         }
                         ActionBarSlotSnap {
                             category,
                             short_tag: "IMPLT",
                             item_label: info.short_label.to_string(),
                             sub_label: format!("IMP {id}"),
+                            quick_bind_kb: "",
+                            quick_bind_pad: "",
                             icon_key: "implant",
                             icon_resref: icon_resref.to_string(),
                             option_count: opt_count,
@@ -21098,6 +21283,8 @@ impl RedeemedPlaytest {
                             short_tag: "STYLE",
                             item_label: short.to_string(),
                             sub_label: "UNARM".to_string(),
+                            quick_bind_kb: "",
+                            quick_bind_pad: "",
                             icon_key: "unarmed",
                             icon_resref,
                             option_count: opt_count,
@@ -21123,6 +21310,8 @@ impl RedeemedPlaytest {
                             short_tag: "STYLE",
                             item_label: short.to_string(),
                             sub_label: "BLSTR".to_string(),
+                            quick_bind_kb: "",
+                            quick_bind_pad: "",
                             icon_key: "saber_1",
                             icon_resref,
                             option_count: opt_count,
@@ -21146,6 +21335,8 @@ impl RedeemedPlaytest {
                             short_tag: "STYLE",
                             item_label: short.to_string(),
                             sub_label: "MELEE".to_string(),
+                            quick_bind_kb: "",
+                            quick_bind_pad: "",
                             icon_key: "saber_1",
                             icon_resref,
                             option_count: opt_count,
@@ -21165,13 +21356,15 @@ impl RedeemedPlaytest {
                         };
                         let icon_resref = self.resolve_spell_icon(spell_id, fallback_icon);
                         if slot_i == self.action_bar.selected_slot {
-                            hint_line = format!("FORCE // {} ({})", ff.display_name(), ff.detail_line());
+                            hint_line = format!("{} ({})", ff.display_name(), ff.detail_line());
                         }
                         ActionBarSlotSnap {
                             category,
                             short_tag,
                             item_label: ff.short_label().to_string(),
                             sub_label: if *ff == ForceForm::None { "OFF".to_string() } else { "ACTV".to_string() },
+                            quick_bind_kb: "",
+                            quick_bind_pad: "",
                             icon_key,
                             icon_resref,
                             option_count: opt_count,
@@ -21189,13 +21382,15 @@ impl RedeemedPlaytest {
                         ..
                     } => {
                         if slot_i == self.action_bar.selected_slot {
-                            hint_line = format!("MINE // {name} (X{count})");
+                            hint_line = format!("{name} (X{count})");
                         }
                         ActionBarSlotSnap {
                             category,
                             short_tag: "MINE",
                             item_label: short_label.clone(),
                             sub_label: format!("X{count}"),
+                            quick_bind_kb: "",
+                            quick_bind_pad: "",
                             icon_key: "mine",
                             icon_resref: icon_resref.clone(),
                             option_count: opt_count,
@@ -21256,6 +21451,8 @@ impl RedeemedPlaytest {
                     short_tag,
                     item_label: empty_lbl.to_string(),
                     sub_label: empty_sub.to_string(),
+                    quick_bind_kb: "",
+                    quick_bind_pad: "",
                     icon_key,
                     icon_resref: icon_resref.to_string(),
                     option_count: 0,
@@ -21561,6 +21758,9 @@ impl RedeemedPlaytest {
         gamma: f32,
         camera: &Camera,
     ) {
+        if !self.live_enabled {
+            return;
+        }
         // Seamless Vanilla-HUD Integration:
         // - During KOTOR II dialogs & modal RPG menus (`overlay_in_dialog || overlay_ui_capturing`),
         //   yield completely so vanilla screens stay 100% unobstructed (unless our 7-tab menu is open).
@@ -21622,6 +21822,9 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         play: &mut Play,
     ) -> Vec2 {
+        if !self.live_enabled {
+            return raw_input;
+        }
         let Some(player_inst) = play.instance else { return raw_input };
         // Always rebind player rig/cloth/PoseGraph if vanilla Equip armor swap or Tab party switch replaced `play.instance`!
         self.ensure_player_instance_bound(scene, play);
@@ -26857,6 +27060,9 @@ impl RedeemedPlaytest {
         play: &mut Play,
         mut pad: Option<&mut (dyn Pad + 'static)>,
     ) -> Option<String> {
+        if !self.live_enabled {
+            return None;
+        }
         // Synchronously commit our RedeemedAnimController pose (plus 2H hilt-lock IK, 20-finger saber grip,
         // Tier-3 rig split & Verlet cloth) AFTER `play.frame()`'s `scene.update()` so upstream `Scene::update`
         // (`target = inst.rest` when `animations.is_empty()`) NEVER clobbers the player into A-pose, and so
@@ -28361,6 +28567,10 @@ impl RedeemedPlaytest {
 
     fn handle_module_loaded(&mut self, scene: &mut Scene, play: &mut Play) {
         self.walkmesh = build_walkmesh_clamp(play);
+        self.rb_held = false;
+        self.rb_hold_s = 0.0;
+        self.rb_press_at = None;
+        self.rb_power_used = false;
         self.special_clip = None;
         self.pending_force_cast = None;
         self.cast_windup_interrupted = false;
@@ -28568,8 +28778,80 @@ impl PlaytestHook for RedeemedPlaytest {
     }
 
     fn wants_hide_vanilla_action_bar(&self) -> bool {
-        // Replaces ONLY the old 6-slot bottom-left vanilla action bar with our KOTOR II 8-slot bar!
+        // Replaces ONLY the old 6-slot bottom-left vanilla action bar with our KOTOR II 8-slot bar
+        // while live Redeemed Action combat is enabled (`false` in Classic mode!).
+        self.live_enabled
+    }
+
+    fn wants_action_mouse(&self) -> bool {
+        self.live_enabled && self.is_combat_mode_engaged()
+    }
+
+    fn handles_action_bar_click(&self) -> bool {
+        self.live_enabled
+            && self.wants_hide_vanilla_action_bar()
+            && self.hud_visible
+            && !self.player_dead
+            && !self.menu.open
+            && !self.wheel.open
+    }
+
+    fn on_action_bar_mouse_button(
+        &mut self,
+        button: MouseButton,
+        pressed: bool,
+        looking: bool,
+        scene: &mut Scene,
+        mut play: Option<&mut Play>,
+    ) -> bool {
+        if !self.live_enabled
+            || button != MouseButton::Left
+            || looking
+            || self.menu.open
+            || self.wheel.open
+            || self.overlay_in_dialog
+            || self.overlay_ui_capturing
+            || !self.hud_visible
+            || self.player_dead
+        {
+            return false;
+        }
+        if !play.as_ref().is_some_and(|p| p.driving) {
+            return false;
+        }
+        let ui_w = self.window_size.0.max(1) as f32;
+        let ui_h = self.window_size.1.max(1) as f32;
+        let Some(hit) = hit_test_action_bar(self.mouse_pos.0, self.mouse_pos.1, ui_w, ui_h) else {
+            return false;
+        };
+        self.keyboard_active = true;
+        if pressed {
+            match hit {
+                ActionBarHit::Activate(slot) => {
+                    self.action_bar.selected_slot = slot;
+                    self.activate_action_bar_slot(slot, scene, play.as_deref_mut());
+                }
+                ActionBarHit::CycleUp(slot) => {
+                    self.action_bar_cycle_option(slot, -1, scene, play.as_deref_mut());
+                }
+                ActionBarHit::CycleDown(slot) => {
+                    self.action_bar_cycle_option(slot, 1, scene, play.as_deref_mut());
+                }
+            }
+        }
         true
+    }
+
+    fn is_live_enabled(&self) -> bool {
+        self.live_enabled
+    }
+
+    fn set_live_enabled(&mut self, enabled: bool, announce: bool, scene: &mut Scene, play: Option<&mut Play>) {
+        if enabled {
+            self.enter_action(announce, scene, play);
+        } else {
+            self.enter_classic(announce, scene, play);
+        }
     }
 
     fn take_bark_request(&mut self) -> Option<(String, f32)> {
@@ -28589,6 +28871,10 @@ impl PlaytestHook for RedeemedPlaytest {
     }
 
     fn take_sim_vitals_sync(&mut self) -> Option<(i16, i16)> {
+        if !self.live_enabled {
+            self.sim_vitals_dirty = false;
+            return None;
+        }
         if self.sim_vitals_dirty {
             self.sim_vitals_dirty = false;
             let hp = self.stats.hp.round().clamp(0.0, f32::from(i16::MAX)) as i16;
@@ -28600,22 +28886,33 @@ impl PlaytestHook for RedeemedPlaytest {
     }
 
     fn menu_open(&self) -> bool {
-        self.menu.open
+        self.live_enabled && self.menu.open
     }
 
     fn captures_sticks(&self) -> bool {
-        self.menu.open || self.wheel.open
+        self.live_enabled && (self.menu.open || self.wheel.open)
     }
 
     fn take_sim_kills(&mut self) -> Vec<u32> {
+        if !self.live_enabled {
+            self.pending_sim_kills.clear();
+            return Vec::new();
+        }
         std::mem::take(&mut self.pending_sim_kills)
     }
 
     fn take_interact_door_request(&mut self) -> bool {
+        if !self.live_enabled {
+            self.pending_interact_door = false;
+            return false;
+        }
         std::mem::take(&mut self.pending_interact_door)
     }
 
     fn time_scale(&self) -> f32 {
+        if !self.live_enabled {
+            return 1.0;
+        }
         if self.wheel.open && !self.menu.open {
             WHEEL_BULLET_TIME_SCALE
         } else if self.perfect_evade_slowmo_s > 0.0 && !self.menu.open {
@@ -28635,6 +28932,9 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
+        if !self.live_enabled {
+            return false;
+        }
         self.pad_connected = frame.is_some();
         if let Some(f) = frame {
             self.pad_name = display_controller_name(pad_name, pad_ids);
@@ -28761,6 +29061,7 @@ impl PlaytestHook for RedeemedPlaytest {
             if rb_down {
                 if !rb_was {
                     self.rb_hold_s = 0.0;
+                    self.rb_press_at = Some(Instant::now());
                     self.rb_power_used = false;
                 } else {
                     self.rb_hold_s += 1.0 / 60.0;
@@ -28786,7 +29087,11 @@ impl PlaytestHook for RedeemedPlaytest {
                 }
                 return true;
             } else if rb_was {
-                let activated = if !self.rb_power_used && self.rb_hold_s < 0.28 {
+                let held_s = self
+                    .rb_press_at
+                    .take()
+                    .map_or(self.rb_hold_s, |t0| t0.elapsed().as_secs_f32());
+                let activated = if !self.rb_power_used && held_s < 0.50 {
                     self.activate_action_bar_slot(self.action_bar.selected_slot, scene, play.as_deref_mut())
                 } else {
                     false
@@ -28858,6 +29163,7 @@ impl PlaytestHook for RedeemedPlaytest {
         if rb_down {
             if !rb_was {
                 self.rb_hold_s = 0.0;
+                self.rb_press_at = Some(Instant::now());
                 self.rb_power_used = false;
             } else {
                 self.rb_hold_s += 1.0 / 60.0;
@@ -28880,7 +29186,11 @@ impl PlaytestHook for RedeemedPlaytest {
             }
             return true;
         } else if rb_was {
-            if !self.rb_power_used && self.rb_hold_s < 0.28 {
+            let held_s = self
+                .rb_press_at
+                .take()
+                .map_or(self.rb_hold_s, |t0| t0.elapsed().as_secs_f32());
+            if !self.rb_power_used && held_s < 0.50 {
                 self.activate_action_bar_slot(self.action_bar.selected_slot, scene, play.as_deref_mut());
             }
             self.rb_hold_s = 0.0;
@@ -28981,8 +29291,11 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
+        if !self.live_enabled {
+            return false;
+        }
         // 1. 7-Tab Overlay menu owns all keyboard input cleanly while open.
-        if pressed && !self.pad_connected {
+        if pressed {
             self.keyboard_active = true;
         }
         if self.menu.open {
@@ -29065,6 +29378,10 @@ impl PlaytestHook for RedeemedPlaytest {
                 }
                 KeyCode::ArrowDown => {
                     self.action_bar_cycle_option(self.action_bar.selected_slot, 1, scene, play.as_deref_mut());
+                    return true;
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.activate_action_bar_slot(self.action_bar.selected_slot, scene, play.as_deref_mut());
                     return true;
                 }
                 _ => {}
@@ -29406,6 +29723,9 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
+        if !self.live_enabled {
+            return false;
+        }
         if self.menu.open {
             if button == MouseButton::Left {
                 let ev = if pressed { self.menu.on_click() } else { self.menu.on_mouse_release() };
@@ -29509,11 +29829,15 @@ impl PlaytestHook for RedeemedPlaytest {
     }
 
     fn active_combat_companions(&self) -> Vec<(u32, Vec3, f32)> {
+        if !self.live_enabled {
+            return Vec::new();
+        }
         self.active_combat_companion_poses.clone()
     }
 
     fn in_active_combat(&self) -> bool {
-        self.combat_mode
+        self.live_enabled
+            && self.combat_mode
             && !self.overlay_in_dialog
             && !self.player_dead
             && self
@@ -35381,5 +35705,139 @@ mod tests {
             pt.furnace_fire_pools.iter().any(|p| (p.radius - 1.25).abs() < 1e-4 && p.max_duration_s >= 3.19),
             "BackdashFlame jet hitting deck must spawn a lingering 1.25 m, 3.2 s FurnaceFirePool!"
         );
+    }
+
+    #[test]
+    fn redeemed_live_classic_action_handoff_flushes_state_and_restores_cleanly() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pmbim") else {
+            return;
+        };
+        assert!(pt.is_live_enabled());
+        assert!(pt.wants_hide_vanilla_action_bar());
+
+        // Arm active combat transient state: slow-mo, radial wheel, pose override, companion pose.
+        pt.combat_mode = true;
+        pt.combat_exit_linger_s = 3.0;
+        pt.perfect_evade_slowmo_s = 0.35;
+        pt.wheel.open = true;
+        pt.menu.open = true;
+        pt.active_combat_companion_poses.push((42, Vec3::new(1.0, 2.0, 0.0), 0.5));
+        play.pose_override = true;
+        play.speed_multiplier = 1.5;
+
+        // Action -> Classic atomic handoff.
+        pt.set_live_enabled(false, true, &mut scene, Some(&mut play));
+        assert!(!pt.is_live_enabled());
+        assert!(!pt.wants_hide_vanilla_action_bar());
+        assert!(!pt.wants_combat_hud());
+        assert!(!pt.menu_open());
+        assert!(!pt.captures_sticks());
+        assert_eq!(pt.time_scale(), 1.0);
+        assert!(pt.active_combat_companions().is_empty());
+        assert!(!play.pose_override, "Classic handoff must release play.pose_override");
+        assert_eq!(play.speed_multiplier, 1.0);
+        assert_eq!(
+            pt.take_bark_request().map(|(t, _)| t),
+            Some("COMBAT MODE: CLASSIC (KOTOR II)".to_string())
+        );
+        // Dormant Classic mode passes keyboard/mouse/frame through untouched.
+        assert!(!pt.on_key(KeyCode::KeyJ, true, false, false, false, &mut scene, Some(&mut play)));
+        assert_eq!(
+            pt.pre_play_frame(1.0 / 60.0, false, Vec2::new(0.5, 1.0), false, &mut scene, &mut play),
+            Vec2::new(0.5, 1.0)
+        );
+        assert!(!play.pose_override);
+
+        // Classic -> Action atomic handoff restores live state and emits Action bark.
+        pt.set_live_enabled(true, true, &mut scene, Some(&mut play));
+        assert!(pt.is_live_enabled());
+        assert!(pt.wants_hide_vanilla_action_bar());
+        assert_eq!(
+            pt.take_bark_request().map(|(t, _)| t),
+            Some("COMBAT MODE: REDEEMED (ACTION)".to_string())
+        );
+    }
+
+    #[test]
+    fn action_bar_digits_enter_click_quickbinds_and_bare_arena_standin_cast_cleanly() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pmbim") else {
+            return;
+        };
+        // Simulate being in the 601dan Arena Sandbox with a non-empty arena_weapon_pool.
+        pt.arena_weapon_pool.main_saber = pt.saber_instance.or(Some(0));
+        let initial_max_fp = pt.stats.max_fp;
+        assert!(initial_max_fp >= 80.0, "Arena sandbox Jedi must start with full FP pool");
+
+        // 1. Feeding a bare Level-1 zero-FP stand-in snapshot (`--module 601dan --play --scripts` / `--arena`)
+        //    must NOT zero out the Arena Jedi Master's Force pool or lightsaber!
+        let bare_standin = SimPartySnapshot {
+            pc_id: 1,
+            pc_name: "Exile".to_string(),
+            level: 1,
+            classes: vec![(1, 1)],
+            current_hp: 20,
+            max_hp: 20,
+            current_fp: 0,
+            max_fp: 0,
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&bare_standin);
+        assert!(
+            pt.stats.max_fp >= initial_max_fp * 0.9,
+            "Bare Arena stand-in snapshot must NOT crush Arena max_fp to 0 (got {})",
+            pt.stats.max_fp
+        );
+        assert!(pt.stats.fp >= 60.0, "Arena player must still have FP to cast spells!");
+
+        // 2. Verify action bar snapshot surfaces quick-cast binds (`F2..F6` / `RB+X..LT`) and clear spell labels!
+        let snap = pt.build_action_bar_snap();
+        assert_eq!(snap.slots.len(), ACTION_BAR_SLOTS);
+        assert!(
+            snap.slots.iter().any(|s| !s.quick_bind_kb.is_empty() && !s.quick_bind_pad.is_empty()),
+            "Quick-bound Force slots must advertise both KB (F2..F6) and Gamepad (RB+Btn) quick-binds"
+        );
+
+        // 3. Pressing keyboard `Digit4` casts Slot 3 (Offensive Force: Push/Wave) and spends FP!
+        pt.force_gcd_s = 0.0;
+        pt.force_cooldowns = [0.0; 16];
+        let fp_before_d4 = pt.stats.fp;
+        assert!(
+            pt.on_key(KeyCode::Digit4, true, false, false, false, &mut scene, Some(&mut play)),
+            "Digit4 must activate bottom-left Slot 3"
+        );
+        assert!(pt.stats.fp < fp_before_d4, "Digit4 must actually cast the equipped offensive Force power and spend FP!");
+
+        // 4. Cycling Slot 3 with ArrowDown (to Force Storm) + pressing Enter actually casts Force Storm!
+        pt.force_gcd_s = 0.0;
+        pt.force_cooldowns = [0.0; 16];
+        pt.stats.fp = pt.stats.max_fp;
+        assert!(pt.on_key(KeyCode::ArrowDown, true, false, false, false, &mut scene, Some(&mut play)));
+        let fp_before_enter = pt.stats.fp;
+        assert!(
+            pt.on_key(KeyCode::Enter, true, false, false, false, &mut scene, Some(&mut play)),
+            "Enter must activate the currently highlighted bottom-left action bar slot"
+        );
+        assert!(pt.stats.fp < fp_before_enter, "Enter must cast the cycled spell (Force Storm) and spend FP!");
+        assert!(pt.pending_force_cast.is_some(), "Force Storm cast must arm pending_force_cast wind-up");
+
+        // 5. Clicking Slot 1 (Buff: Master Speed) via `on_action_bar_mouse_button` casts it directly!
+        pt.force_gcd_s = 0.0;
+        pt.force_cooldowns = [0.0; 16];
+        pt.stats.fp = pt.stats.max_fp;
+        let slot1_center = crate::redeemed_hud::action_bar_center_rect(1);
+        pt.on_mouse_move(slot1_center[0] + slot1_center[2] * 0.5, slot1_center[1] + slot1_center[3] * 0.5, (1280, 720));
+        let fp_before_click = pt.stats.fp;
+        assert!(
+            pt.on_action_bar_mouse_button(MouseButton::Left, true, false, &mut scene, Some(&mut play)),
+            "Clicking Slot 1 icon via on_action_bar_mouse_button must be consumed"
+        );
+        assert!(pt.stats.fp < fp_before_click, "Clicking Slot 1 Buff must actually cast Force Speed and spend FP!");
+        assert!(pt.stats.force_speed_s > 0.0, "Force Speed buff timer must activate immediately!");
+
+        // 6. Keyboard input flips `keyboard_active = true` even when a controller is plugged in!
+        pt.pad_connected = true;
+        pt.keyboard_active = false;
+        let _ = pt.on_key(KeyCode::ArrowRight, true, false, false, false, &mut scene, Some(&mut play));
+        assert!(pt.keyboard_active, "Pressing a key must switch HUD prompts to KB/M even when a gamepad is connected");
     }
 }

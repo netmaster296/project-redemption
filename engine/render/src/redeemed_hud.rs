@@ -543,6 +543,8 @@ pub struct ActionBarSlotSnap {
     pub short_tag: &'static str,
     pub item_label: String,
     pub sub_label: String,
+    pub quick_bind_kb: &'static str,
+    pub quick_bind_pad: &'static str,
     pub icon_key: &'static str,
     pub icon_resref: String,
     pub option_count: usize,
@@ -3442,11 +3444,11 @@ fn build_vanilla_integrated_hud(
         }
 
         // Row 3: Subtle compact combat input hint
-        let use_pad_prompts = hud.pad_connected || !hud.keyboard_active;
+        let use_pad_prompts = hud.pad_connected && !hud.keyboard_active;
         let hint = if use_pad_prompts {
             "[X] LIGHT  [Y] HEAVY  [B] EVADE  [LT] PARRY"
         } else {
-            "[LMB] LIGHT  [RMB] HEAVY  [SPC] EVADE  [Q] PARRY"
+            "[LMB] LIGHT  [RMB] HEAVY  [SPC] EVADE  [SHIFT] PARRY"
         };
         let hw = measure_text(font, hint, 7.6, 0.20);
         draw_text(
@@ -3723,18 +3725,91 @@ fn draw_action_bar(
     let tray_w = slot_count as f32 * ACTION_BAR_SLOT_W
         + slot_count.saturating_sub(1) as f32 * ACTION_BAR_GAP
         + ACTION_BAR_PAD_X * 2.0;
+    let use_pad_prompts = hud.pad_connected && !hud.keyboard_active;
 
-    // --- 1. Action Description Strip (`LBL_ACTIONDESC`, directly above the 8-slot bar at y = 598..623) ---
+    // --- 0. Compact Controls Legend Strip (`y = 577..595`, directly above the selected-spell strip) ---
+    let legend_rect = [ACTION_BAR_X, 577.0, tray_w, 18.0];
+    push_chamfered_rect(under, legend_rect, 3.5, [0.020, 0.056, 0.072, 0.84]);
+    push_chamfered_border(under, legend_rect, 3.5, 0.9, [0.14, 0.50, 0.54, 0.72]);
+    let legend_text = if use_pad_prompts {
+        "[TAP RB] CAST SELECTED   |   [D-PAD L/R] SLOT   |   [D-PAD U/D] CYCLE SPELL"
+    } else {
+        "[1-8 / CLICK / ENTER] CAST   |   [UP/DOWN OR ARROWS] CYCLE SPELL   |   [L/R] SLOT"
+    };
+    let legend_fit = truncate_text_to_width(font, legend_text, 7.6, 0.16, legend_rect[2] - 14.0);
+    draw_text(
+        text,
+        over,
+        font,
+        &legend_fit,
+        legend_rect[0] + 7.5,
+        legend_rect[1] + (legend_rect[3] - 7.6) * 0.5 - 0.3,
+        7.6,
+        [0.64, 0.90, 0.88, 0.92],
+        0.16,
+    );
+
+    // --- 1. Selected Spell & Live Execute-Input Bar (`LBL_ACTIONDESC`, `y = 598..623`) ---
     let desc_rect = [ACTION_BAR_X, 598.0, tray_w, 25.0];
-    push_chamfered_rect(under, desc_rect, 4.5, [0.03, 0.08, 0.10, 0.88]);
-    push_chamfered_border(under, desc_rect, 4.5, 1.1, border_teal);
-    push_rect(over, [desc_rect[0] + 4.0, desc_rect[1] + 5.0, 2.5, desc_rect[3] - 10.0], cyan_hi);
+    push_chamfered_rect(under, desc_rect, 4.5, [0.03, 0.08, 0.10, 0.92]);
+    push_chamfered_border(under, desc_rect, 4.5, 1.15, border_teal);
+    push_rect(over, [desc_rect[0] + 4.0, desc_rect[1] + 5.0, 2.5, desc_rect[3] - 10.0], gold_hi);
 
     let sel_idx = hud.action_bar.selected_slot.min(slot_count - 1);
+    let sel_slot = hud.action_bar.slots.get(sel_idx);
+    let exec_badge = if let Some(sel) = sel_slot {
+        let qb = if use_pad_prompts { sel.quick_bind_pad } else { sel.quick_bind_kb };
+        if use_pad_prompts {
+            if !qb.is_empty() {
+                format!("TAP RB / {qb}")
+            } else {
+                "TAP RB".to_string()
+            }
+        } else if !qb.is_empty() {
+            format!("KEY {} / {qb}", sel_idx + 1)
+        } else {
+            format!("KEY {} / CLICK", sel_idx + 1)
+        }
+    } else if use_pad_prompts {
+        "TAP RB".to_string()
+    } else {
+        format!("KEY {}", sel_idx + 1)
+    };
+    let badge_fh = 8.2;
+    let badge_tw = measure_text(font, &exec_badge, badge_fh, 0.18);
+    let badge_w = (badge_tw + 10.0).min(126.0);
+    let badge_r = [desc_rect[0] + 10.0, desc_rect[1] + 4.0, badge_w, desc_rect[3] - 8.0];
+    let sel_usable = sel_slot.is_some_and(|s| s.usable);
+    push_chamfered_rect(
+        over,
+        badge_r,
+        2.5,
+        if sel_usable { [0.22, 0.17, 0.04, 0.96] } else { [0.08, 0.10, 0.12, 0.85] },
+    );
+    push_chamfered_border(
+        over,
+        badge_r,
+        2.5,
+        1.0,
+        if sel_usable { gold_hi } else { border_dim },
+    );
+    let badge_fit = truncate_text_to_width(font, &exec_badge, badge_fh, 0.18, badge_w - 6.0);
+    draw_text(
+        text,
+        over,
+        font,
+        &badge_fit,
+        badge_r[0] + 5.0,
+        badge_r[1] + (badge_r[3] - badge_fh) * 0.5 - 0.4,
+        badge_fh,
+        if sel_usable { gold_hi } else { text_dim },
+        0.18,
+    );
+
     let fallback_desc: String;
     let desc_raw = if !hud.action_bar.hint_line.trim().is_empty() {
         hud.action_bar.hint_line.as_str()
-    } else if let Some(sel) = hud.action_bar.slots.get(sel_idx) {
+    } else if let Some(sel) = sel_slot {
         fallback_desc = if sel.sub_label.is_empty() {
             format!("{} // {}", sel.short_tag, sel.item_label.to_ascii_uppercase())
         } else {
@@ -3750,11 +3825,12 @@ fn draw_action_bar(
         ""
     };
     if !desc_raw.is_empty() {
-        let max_w = desc_rect[2] - 20.0;
-        let full_w_95 = measure_text(font, desc_raw, 9.4, 0.24);
-        let (fh, tr) = if full_w_95 <= max_w { (9.4, 0.24) } else { (8.4, 0.18) };
+        let text_x = badge_r[0] + badge_r[2] + 8.0;
+        let max_w = (desc_rect[0] + desc_rect[2] - text_x - 8.0).max(40.0);
+        let full_w_92 = measure_text(font, desc_raw, 9.2, 0.22);
+        let (fh, tr) = if full_w_92 <= max_w { (9.2, 0.22) } else { (8.2, 0.16) };
         let fitted = truncate_text_to_width(font, desc_raw, fh, tr, max_w);
-        draw_text(text, over, font, &fitted, desc_rect[0] + 11.0, desc_rect[1] + (desc_rect[3] - fh) * 0.5 - 0.5, fh, text_hi, tr);
+        draw_text(text, over, font, &fitted, text_x, desc_rect[1] + (desc_rect[3] - fh) * 0.5 - 0.5, fh, text_hi, tr);
     }
 
     // --- 2. Outer 8-Slot Chamfered KOTOR II Tray (`x = 10..493, y = 626..708`) ---
@@ -3799,41 +3875,76 @@ fn draw_action_bar(
             },
         );
 
-        // --- A. Top Cycle Bar (`h = 13 px`, `▲` arrow + hotkey `1..8` + option counter) ---
+        // --- A. Top Cycle Bar (`h = 13 px`, clear input keycap `1..8` / `RB` + `▲` arrow + option counter) ---
         let up_r = action_bar_up_rect(idx);
-        push_rect(over, [up_r[0] + 1.0, up_r[1] + 1.0, up_r[2] - 2.0, up_r[3] - 1.5], [0.02, 0.06, 0.08, 0.55]);
-        push_rect(over, [up_r[0] + 2.0, up_r[1] + up_r[3] - 0.8, up_r[2] - 4.0, 0.8], [0.16, 0.62, 0.66, 0.35]);
+        push_rect(over, [up_r[0] + 1.0, up_r[1] + 1.0, up_r[2] - 2.0, up_r[3] - 1.5], [0.02, 0.06, 0.08, 0.62]);
+        push_rect(over, [up_r[0] + 2.0, up_r[1] + up_r[3] - 0.8, up_r[2] - 4.0, 0.8], [0.16, 0.62, 0.66, 0.38]);
 
-        // Hotkey digit `1..8` in tiny top-left corner
-        let hk = char::from(b'1' + (idx as u8).min(8));
-        let mut hk_buf = [0u8; 4];
-        let hk_str = hk.encode_utf8(&mut hk_buf);
-        draw_text(
-            text,
-            over,
-            font,
-            hk_str,
-            sx + 3.5,
-            sy + 2.2,
-            7.4,
-            if is_selected { gold_hi } else if slot.usable { text_mid } else { text_dim },
-            0.1,
-        );
+        // Unmistakable per-slot execute keycap pill: `[1]`..`[8]` on KB/M, `[RB]` on selected slot for Gamepad!
+        if use_pad_prompts {
+            if is_selected {
+                let kc_r = [sx + 1.5, sy + 1.2, 18.0, 10.6];
+                push_rect(over, kc_r, [0.24, 0.18, 0.04, 0.96]);
+                push_border(over, kc_r, 0.85, gold_hi);
+                draw_text(text, over, font, "RB", kc_r[0] + 3.2, kc_r[1] + 1.6, 7.6, gold_hi, 0.12);
+            }
+        } else {
+            let hk = char::from(b'1' + (idx as u8).min(8));
+            let mut hk_buf = [0u8; 4];
+            let hk_str = hk.encode_utf8(&mut hk_buf);
+            let kc_r = [sx + 1.5, sy + 1.2, 13.0, 10.6];
+            push_rect(
+                over,
+                kc_r,
+                if is_selected {
+                    [0.24, 0.18, 0.04, 0.96]
+                } else if slot.usable {
+                    [0.04, 0.14, 0.17, 0.92]
+                } else {
+                    [0.03, 0.07, 0.09, 0.72]
+                },
+            );
+            push_border(
+                over,
+                kc_r,
+                0.85,
+                if is_selected {
+                    gold_hi
+                } else if slot.usable {
+                    border_teal
+                } else {
+                    border_dim
+                },
+            );
+            let hkw = measure_text(font, hk_str, 8.2, 0.1);
+            draw_text(
+                text,
+                over,
+                font,
+                hk_str,
+                kc_r[0] + (kc_r[2] - hkw) * 0.5,
+                kc_r[1] + 1.1,
+                8.2,
+                if is_selected { gold_hi } else if slot.usable { text_hi } else { text_dim },
+                0.1,
+            );
+        }
 
-        // Up triangle chevron `▲`
+        // Up triangle chevron `▲` (slightly shifted right when keycap is wide so zero overlap!)
         let up_col = if can_cycle {
             if is_selected { cyan_hi } else { [0.28, 0.86, 0.86, 0.92] }
         } else {
             [0.16, 0.40, 0.44, 0.30]
         };
         let cx = sx + sw * 0.5;
-        push_tri(over, (cx, sy + 3.0), (cx - 4.8, sy + 9.6), (cx + 4.8, sy + 9.6), up_col);
+        let up_cx = if use_pad_prompts && is_selected { cx + 2.5 } else { cx + 1.0 };
+        push_tri(over, (up_cx, sy + 2.8), (up_cx - 4.4, sy + 9.4), (up_cx + 4.4, sy + 9.4), up_col);
 
         // Option pagination counter (`2/4`) in tiny top-right corner when stack has >1 option
         if can_cycle {
             let pg = format!("{}/{}", slot.option_index.min(slot.option_count - 1) + 1, slot.option_count);
             let pgw = measure_text(font, &pg, 6.4, 0.1);
-            draw_text(text, over, font, &pg, sx + sw - pgw - 2.5, sy + 2.8, 6.4, text_dim, 0.1);
+            draw_text(text, over, font, &pg, sx + sw - pgw - 2.0, sy + 2.8, 6.4, text_mid, 0.1);
         }
 
         // --- B. Center Icon Well (`44 x 44 px` crisp inset frame inside `action_bar_center_rect(idx)`) ---
@@ -3892,6 +4003,26 @@ fn draw_action_bar(
             push_rect(over, [well_x + 1.0, sweep_y, well_w - 2.0, 1.6], [0.96, 0.80, 0.30, 0.94]);
         }
 
+        // Optional quick-cast shortcut micro-badge (`F2..F6` on KB/M; `RB+X..LT` on Gamepad) in top-left of icon well
+        let quick_bind = if use_pad_prompts { slot.quick_bind_pad } else { slot.quick_bind_kb };
+        if !quick_bind.is_empty() {
+            let qb_fit = truncate_text_to_width(font, quick_bind, 6.6, 0.10, well_w - 4.0);
+            let qb_w = measure_text(font, &qb_fit, 6.6, 0.10);
+            let q_pill = [well_x + 1.0, well_y + 1.0, (qb_w + 4.5).min(well_w - 2.0), 9.0];
+            push_rect(over, q_pill, [0.012, 0.044, 0.058, 0.90]);
+            draw_text(
+                text,
+                over,
+                font,
+                &qb_fit,
+                q_pill[0] + 2.2,
+                q_pill[1] + 1.2,
+                6.6,
+                if slot.usable { gold_hi } else { text_dim },
+                0.10,
+            );
+        }
+
         // Crisp `sub_label` micro-badge (`x3`, `20FP`, `ACT`, `II`, `FRG`) in bottom-right of icon well
         if !slot.sub_label.is_empty() {
             let sub_up = slot.sub_label.to_ascii_uppercase();
@@ -3936,19 +4067,24 @@ fn draw_action_bar(
         };
         push_border(over, well_r, if slot.active_highlight || is_selected { 1.25 } else { 0.9 }, well_border);
 
-        // --- C. Short Category Micro-Label (`MED`, `BUFF`, `STUN`, `OFF`, `DEBUF`, `SABER`/`IMPLT`, `FORCE`, `MINE`) ---
-        let tag_fit = truncate_text_to_width(font, slot.short_tag, 7.2, 0.16, sw - 4.0);
-        let tw = measure_text(font, &tag_fit, 7.2, 0.16);
-        let tag_col = if is_selected {
-            text_hi
-        } else if slot.active_highlight {
-            gold_hi
-        } else if slot.usable {
-            text_mid
+        // --- C. Active Equipped Spell/Item Name (`M.SPEED`, `STASIS`, `STORM`, `SORESU`, etc.) ---
+        let bottom_label = if !slot.item_label.trim().is_empty() {
+            slot.item_label.as_str()
         } else {
-            [text_dim[0], text_dim[1], text_dim[2], 0.42]
+            slot.short_tag
         };
-        draw_text(text, over, font, &tag_fit, sx + (sw - tw) * 0.5, sy + 57.5, 7.2, tag_col, 0.16);
+        let tag_fit = truncate_text_to_width(font, bottom_label, 7.2, 0.14, sw - 4.0);
+        let tw = measure_text(font, &tag_fit, 7.2, 0.14);
+        let tag_col = if is_selected {
+            gold_hi
+        } else if slot.active_highlight {
+            cyan_hi
+        } else if slot.usable {
+            text_hi
+        } else {
+            [text_dim[0], text_dim[1], text_dim[2], 0.56]
+        };
+        draw_text(text, over, font, &tag_fit, sx + (sw - tw) * 0.5, sy + 57.5, 7.2, tag_col, 0.14);
 
         // --- D. Bottom Cycle Bar (`h = 13 px`, `▼` arrow) ---
         let dn_r = action_bar_down_rect(idx);
@@ -4636,7 +4772,7 @@ fn build_minimal_hud(
 
     // 3. BOTTOM-LEFT: Compact Vitals (Vitality / Force / Posture) + Sleek Quickbar (or 8-Slot KOTOR II Action Bar!)
     let show_kotor_action_bar = hud.action_bar.visible && !hud.action_bar.slots.is_empty();
-    let use_pad_prompts = hud.pad_connected || !hud.keyboard_active;
+    let use_pad_prompts = hud.pad_connected && !hud.keyboard_active;
     let slot_prompts: [&str; 4] = if use_pad_prompts {
         ["RB+X", "RB+Y", "RB+A", "RB+B"]
     } else {
@@ -4648,7 +4784,7 @@ fn build_minimal_hud(
     let bl_x = if show_kotor_action_bar { ACTION_BAR_X } else { 24.0 };
     let bl_w = 276.0;
     let bl_h = if has_known_force_bar { 98.0 } else { 44.0 };
-    let bl_y = if show_kotor_action_bar { 550.0 } else { UI_H - bl_h - 18.0 };
+    let bl_y = if show_kotor_action_bar { 530.0 } else { UI_H - bl_h - 18.0 };
     let bl_rect = [bl_x, bl_y, bl_w, bl_h];
     push_rect(under, bl_rect, obsidian);
     push_border(under, bl_rect, 1.0, if hud.rb_force_held { cyan_bright } else { border_dim });

@@ -260,8 +260,12 @@ options:
                              (`redeemed_anim.toml`): splices `[[clip_pack]]` supermodels,
                              enables smoothstep locomotion, branching combos, DEX-scaled evades,
                              Force powers, sparring arena, diegetic HUD, radial style wheel,
-                             and 4-tab combat overlay. Preview standalone with
-                             `--gui redeemed_controls [--redeemed-pack FILE] [--tab ...]`.
+                             and 7-tab combat overlay. Toggle ON/OFF live from Main Menu or
+                             In-Game Options -> Mods (or press F7 in-game). Preview standalone
+                             with `--gui redeemed_controls [--redeemed-pack FILE] [--tab ...]`.
+  --no-redeemed              disable automatic Redeemed Combat pack discovery (strict vanilla)
+  --arena                    jump straight into the Dantooine 601dan Redeemed Combat Arena
+                             (equivalent to `601dan --play --scripts --sound` with Redeemed ON)
   --record-dir DIR           with --play and --drive: render 30fps driven frames to
                              DIR/frame_0000.png, ... headlessly and exit cleanly
   --record-stride N          with --record-dir: save every N-th driven frame (default 1)
@@ -360,6 +364,10 @@ struct Args {
     seed: Option<u32>,
     /// --redeemed-pack MANIFEST.toml: opt-in Project Redemption combat pack & live playtest controller.
     redeemed_pack: Option<PathBuf>,
+    /// --no-redeemed: disable automatic Redeemed Combat pack discovery (strict vanilla).
+    no_redeemed: bool,
+    /// --arena / -arena: jump straight into Dantooine 601dan Redeemed Combat Arena.
+    arena: bool,
     /// --record-dir DIR: render 30fps --drive frames into DIR/frame_0000.png, ... headlessly.
     record_dir: Option<PathBuf>,
     /// --record-stride N: save every N-th frame during --record-dir (default 1).
@@ -417,6 +425,8 @@ fn parse_args() -> Result<Args, String> {
         client: None,
         seed: None,
         redeemed_pack: None,
+        no_redeemed: false,
+        arena: false,
         record_dir: None,
         record_stride: 1,
     };
@@ -492,6 +502,16 @@ fn parse_args() -> Result<Args, String> {
                 mount_redeemed_pack_overlay(&pack_path);
                 args.redeemed_pack = Some(pack_path);
             }
+            "--no-redeemed" => args.no_redeemed = true,
+            "--arena" | "-arena" => {
+                args.arena = true;
+                if args.module.is_none() {
+                    args.module = Some("601dan".to_string());
+                }
+                args.play = true;
+                args.scripts = true;
+                args.sound = true;
+            }
             "--record-dir" => args.record_dir = Some(PathBuf::from(it.next().ok_or("--record-dir needs a directory")?)),
             "--record-stride" => {
                 let n = number(it.next(), "--record-stride")? as u32;
@@ -550,7 +570,8 @@ fn parse_args() -> Result<Args, String> {
             other => args.module = Some(other.to_ascii_lowercase()),
         }
     }
-    if args.redeemed_pack.is_none()
+    if !args.no_redeemed
+        && args.redeemed_pack.is_none()
         && let Some(env_pack) = std::env::var_os("REDEMPTION_REDEEMED_PACK").filter(|v| !v.is_empty())
     {
         let pack_path = PathBuf::from(env_pack);
@@ -621,6 +642,18 @@ fn install_crash_log_hook() {
 fn main() {
     install_crash_log_hook();
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // Bare launch (`redemption.exe` with no arguments): open the Main Menu directly with sound
+    // so players can launch Project Redemption and toggle Redeemed Combat in Options -> Mods.
+    if raw.is_empty() {
+        let defaults: Vec<String> = vec!["--gui".into(), "mainmenu".into(), "--sound".into()];
+        let result = gui::main(&defaults);
+        ui_audio::uninstall();
+        if let Err(e) = result {
+            eprintln!("{e}");
+            process::exit(1);
+        }
+        return;
+    }
     if raw.first().map(String::as_str).is_some_and(|a| a == "-h" || a == "--help") {
         println!("{USAGE}");
         return;
@@ -723,9 +756,34 @@ fn run(mut args: Args) -> Result<(), String> {
     let game = args.game.clone().ok_or("compatible game data not found in Steam or GOG libraries; use --game DIR or set REDEMPTION_GAME_DIR")?;
     // Persist user options (e.g. Wait on Load Screen) to a writable user INI in interactive mode
     // without touching headless tests, drives, or the read-only game install directory.
+    let is_interactive_play = args.play
+        && args.screenshot.is_none()
+        && args.record_dir.is_none()
+        && args.drive.is_empty()
+        && !args.save_now
+        && args.bench.is_none();
     if args.ini.is_none() && args.screenshot.is_none() && args.drive.is_empty() && !args.save_now && args.bench.is_none() {
         args.ini = Some(default_user_ini_path(&game));
     }
+    // In interactive gameplay, auto-discover an installed Redeemed Combat pack so the player can
+    // start in their saved mode (`[Mods] RedeemedCombat`) and toggle ON/OFF live mid-session from
+    // In-Game Options -> Mods or F7 without restarting. Headless runs stay strict unless explicit.
+    let explicit_redeemed = !args.no_redeemed && args.redeemed_pack.is_some();
+    if args.no_redeemed {
+        args.redeemed_pack = None;
+    } else if !explicit_redeemed
+        && (is_interactive_play || args.arena)
+        && let Some(found) = client_options::discover_redeemed_pack(None)
+    {
+        mount_redeemed_pack_overlay(&found);
+        args.redeemed_pack = Some(found);
+    }
+    let start_redeemed_active = !args.no_redeemed
+        && args.redeemed_pack.is_some()
+        && (explicit_redeemed
+            || args.arena
+            || client_options::load_redeemed_combat_pref(args.ini.as_deref()).unwrap_or(false));
+    playsim::set_initial_redeemed_live(start_redeemed_active);
     let save = args.save.as_ref().map(tsl_formats::save::Save::open).transpose().map_err(|e| e.to_string())?;
     let bic = args.bic.as_ref().map(|p| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))).transpose()?;
     let module = match &save {
@@ -807,10 +865,10 @@ fn run(mut args: Args) -> Result<(), String> {
                 (false, _, _) => None,
                 (true, Some(player), _) => Some(player.clone()),
                 (true, None, _) if let Some(bic) = &bic => Some(newgame::spawn(&mut res, &mut area, bic)?),
-                (true, None, Some(entry)) if redeemed_pack.is_some() && !is_arena_sandbox => {
+                (true, None, Some(entry)) if start_redeemed_active && !is_arena_sandbox => {
                     Some(stand_in_campaign_exile(&mut res, &mut area, entry))
                 }
-                (true, None, Some(entry)) => Some(stand_in(&mut res, &mut area, entry, redeemed_pack.is_some())),
+                (true, None, Some(entry)) => Some(stand_in(&mut res, &mut area, entry, start_redeemed_active)),
                 (true, None, None) => return Err("--play: the module has no entry point (module.ifo) and there is no save".into()),
             };
             // --client messages: what a 5/1 carries is the render client's to draw (the player's creature and its
@@ -986,10 +1044,15 @@ fn run(mut args: Args) -> Result<(), String> {
     let mut redeemed_pt = match (&redeemed_pack, play.as_mut()) {
         (Some(pack), Some(p)) => {
             let pc = traveller.as_ref().and_then(|t| t.creature.as_ref());
-            let pt = redeemed_playtest::RedeemedPlaytest::new(pack.clone(), &mut res, &mut scene, p, args.powered, pc)?;
+            let mut pt = redeemed_playtest::RedeemedPlaytest::new(pack.clone(), &mut res, &mut scene, p, args.powered, pc)?;
             default_camera = p.camera(&default_camera);
             fov = p.follow.style.view_angle;
-            pt.print_banner();
+            if start_redeemed_active {
+                pt.print_banner();
+            } else {
+                pt.enter_classic(false, &mut scene, Some(p));
+                println!("redeemed: pack loaded in Classic mode (toggle ON live in Options -> Mods or press F7)");
+            }
             Some(pt)
         }
         _ => None,
@@ -1054,7 +1117,7 @@ fn run(mut args: Args) -> Result<(), String> {
     };
     let is_arena_sandbox = is_arena_sandbox_module(module.as_deref());
     if let (Some(u), Some(p)) = (ui.as_mut(), play.as_mut())
-        && redeemed_pack.is_some()
+        && start_redeemed_active
     {
         if args.save.is_none() && bic.is_none() {
             if is_arena_sandbox {
@@ -1129,6 +1192,7 @@ fn run(mut args: Args) -> Result<(), String> {
     if let Some(u) = ui.as_mut() {
         u.set_saves(&args.saves.clone().unwrap_or_else(default_user_saves_dir));
         u.set_ini(&game, args.ini.as_deref());
+        u.set_redeemed_combat_active(start_redeemed_active, redeemed_pack.is_some());
     }
     // The headless screenshots' GPU (one instance for the drive's and the final one).
     let mut shots = play_ui::Shots::new(args.samples);
@@ -1681,13 +1745,23 @@ fn run(mut args: Args) -> Result<(), String> {
     }
     if let Some(pt) = redeemed_pt {
         use tsl_render::window::PlaytestHook as _;
-        let hide_vanilla_hud = pt.wants_combat_hud();
-        let hide_vanilla_action_bar = pt.wants_hide_vanilla_action_bar();
+        let live_on = pt.is_live_enabled();
+        let hide_vanilla_hud = live_on && pt.wants_combat_hud();
+        let hide_vanilla_action_bar = live_on && pt.wants_hide_vanilla_action_bar();
         viewer.playtest = Some(Box::new(pt));
+        let save_ini = args.ini.clone();
+        viewer.on_redeemed_toggle_save = Some(Box::new(move |enabled| {
+            if let Err(e) = client_options::save_redeemed_combat_pref(save_ini.as_deref(), enabled) {
+                eprintln!("redeemed: mod preferences save failed: {e}");
+            }
+        }));
         if let Some(o) = viewer.overlay.as_mut() {
+            o.set_redeemed_combat_active(live_on, true);
             o.set_hide_vanilla_hud(hide_vanilla_hud);
             o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
         }
+    } else if let Some(o) = viewer.overlay.as_mut() {
+        o.set_redeemed_combat_active(false, false);
     }
     viewer.run()
 }

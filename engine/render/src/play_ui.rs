@@ -402,6 +402,8 @@ pub struct PlayUi {
     /// True when ONLY the vanilla bottom-left 6-slot action bar is hidden (replaced by Redeemed's
     /// 8-slot bar) while keeping the entire rest of the vanilla KOTOR II HUD visible and interactive.
     hide_vanilla_action_bar: bool,
+    /// Pending live Redeemed Combat ON/OFF toggle requested from In-Game Options -> Mods.
+    pending_redeemed_toggle: Option<bool>,
 }
 
 /// The script requests' screens and effects.
@@ -573,6 +575,7 @@ impl PlayUi {
             closed_by_module: None,
             hide_vanilla_hud: false,
             hide_vanilla_action_bar: false,
+            pending_redeemed_toggle: None,
         };
         ui.menu.saves = crate::default_user_saves_dir();
         ui.ensure_voice_exists();
@@ -680,12 +683,19 @@ impl PlayUi {
     /// closes; without it the install's, read only). LoadOptions runs as at the start: its setters'
     /// calls (shadows, grass, frame buffer, the volumes ...) are applied.
     pub fn set_ini(&mut self, game: &Path, ini: Option<&Path>) {
+        let prev_redeemed = self.options.redeemed_combat;
+        let prev_pack_avail = self.options.redeemed_pack_available;
         let file = ini.map(Path::to_path_buf).unwrap_or_else(|| game.join("swkotor2.ini"));
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let mut fx = crate::options_effects::Fx::up();
         self.options = crate::client_options::ClientOptions::load_with(&text, true, &mut fx);
         // CClientExoAppInternal::InitializeClientOptions: EnableHardwareMouse sets the mouse mode.
         self.options.initialize(&text, &mut fx);
+        self.options.tslrcm_detected = crate::client_options::detect_tslrcm(game);
+        if prev_pack_avail {
+            self.options.redeemed_pack_available = true;
+            self.options.redeemed_combat = prev_redeemed;
+        }
         self.apply_effects(fx.effects);
         self.menu.options = self.options.clone();
         self.menu.ini = ini.map(Path::to_path_buf);
@@ -2228,6 +2238,20 @@ impl PlayUi {
                 gui_menu::Request::NavigateCamera => println!("ui: the navigate camera is asked for; --play's camera has no navigate mode"),
                 // A screen's (the map's tutorial 0xd): the tutorial window, as a script's ShowTutorialWindow.
                 gui_menu::Request::Tutorial { id, args } => self.ask_tutorial(id, args),
+                gui_menu::Request::WriteKey { section, key, value }
+                    if section == crate::client_options::MODS
+                        && key == crate::client_options::MOD_REDEEMED_COMBAT_KEY =>
+                {
+                    let enabled = value != "0";
+                    match crate::client_options::save_redeemed_combat_pref(self.menu.ini.as_deref(), enabled) {
+                        Ok(()) => println!("ui: {key}={value} saved to mod preferences"),
+                        Err(e) => eprintln!("ui: mod preferences save failed: {e}"),
+                    }
+                    self.options.redeemed_combat = enabled;
+                    self.menu.options.redeemed_combat = enabled;
+                    self.sim.redeemed_live_active = enabled;
+                    self.pending_redeemed_toggle = Some(enabled);
+                }
                 gui_menu::Request::WriteKey { section, key, value } => {
                     if let Some(ini) = self.menu.ini.clone() {
                         let text = std::fs::read_to_string(&ini).unwrap_or_default();
@@ -2997,6 +3021,30 @@ impl PlayUi {
     /// acts on. True when taken.
     fn game_key(&mut self, key: KeyCode, play: &mut Play) -> bool {
         use tsl_render::input::event as ev;
+        // When Redeemed's 8-slot bottom-left action bar replaces the hidden vanilla bar, yield
+        // `1..8`, arrow navigation, and `Enter` directly to `RedeemedPlaytest` so pressing a slot
+        // hotkey or Enter always executes the visible equipped spell/item instead of hidden vanilla slots.
+        if self.hide_vanilla_action_bar
+            && matches!(
+                key,
+                KeyCode::Digit1
+                    | KeyCode::Digit2
+                    | KeyCode::Digit3
+                    | KeyCode::Digit4
+                    | KeyCode::Digit5
+                    | KeyCode::Digit6
+                    | KeyCode::Digit7
+                    | KeyCode::Digit8
+                    | KeyCode::ArrowLeft
+                    | KeyCode::ArrowRight
+                    | KeyCode::ArrowUp
+                    | KeyCode::ArrowDown
+                    | KeyCode::Enter
+                    | KeyCode::NumpadEnter
+            )
+        {
+            return false;
+        }
         let Some(code) = tsl_render::input::winit_code(key) else { return false };
         let events = self.input.keys.scene_events(code);
         for (event, _) in events {
@@ -5602,6 +5650,18 @@ impl Overlay for PlayUi {
         self.hide_vanilla_action_bar = hide;
         self.hud_state.set_hide_action_bar(hide);
         let _ = self.hud_state.sync_action_bar_visibility(&mut self.world, &self.hud);
+    }
+
+    fn take_redeemed_combat_toggle(&mut self) -> Option<bool> {
+        self.pending_redeemed_toggle.take()
+    }
+
+    fn set_redeemed_combat_active(&mut self, active: bool, pack_available: bool) {
+        self.options.redeemed_combat = active;
+        self.options.redeemed_pack_available = pack_available;
+        self.menu.options.redeemed_combat = active;
+        self.menu.options.redeemed_pack_available = pack_available;
+        self.sim.redeemed_live_active = active;
     }
 
     fn show_bark(&mut self, text: &str, duration_s: f32) {
