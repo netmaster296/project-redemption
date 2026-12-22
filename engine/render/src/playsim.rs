@@ -221,6 +221,12 @@ pub struct PlaySim {
     /// Dynamic live state of Redeemed Combat mode (starts from initial pack/env state and flips
     /// instantaneously on live Action <-> Classic switches without restarting).
     pub(crate) redeemed_live_active: bool,
+    /// Whether Project Redemption's expansion pack overlay is mounted (stays true across `F7`
+    /// combat-mode switches so Phase A content works in both Redeemed Action and Classic combat
+    /// while leaving pure vanilla parity tests 100% untouched).
+    pack_mounted: bool,
+    /// Last module for which Phase A dynamic atmospheric point lights were injected into `Scene::lights`.
+    phase_a_lights_module: Option<String>,
 }
 
 impl PlaySim {
@@ -261,7 +267,8 @@ impl PlaySim {
         let runner = Runner::new(server, defs);
         let lenient = Lenient::new(&runner.scripts.defs);
         let redeemed_live_active = Self::redeemed_mode_active_initial(scene);
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active };
+        let pack_mounted = redeemed_live_active;
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active, pack_mounted, phase_a_lights_module: None };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -283,6 +290,7 @@ impl PlaySim {
         sim.runner.server.dialogue.gui_feed = Some(Default::default());
         tsl_sim::load::run_load(&mut sim.runner, 0, &mut sim.lenient);
         sim.ensure_peragus_disturbance(scene);
+        sim.ensure_phase_a();
         sim.pc = sim.runner.server.party.controlled_creature();
         sim.pc_look = sim.creature_look_sig(sim.pc).map(|(app, body, head)| (sim.pc, app, body, head));
         // The followers walk: the client party's follow movement runs each frame
@@ -322,6 +330,59 @@ impl PlaySim {
         } else if tsl_sim::disturbances::find_peragus_boss(&self.runner).is_some() {
             tsl_sim::disturbances::register_peragus_dialogue(&mut self.runner);
         }
+    }
+
+    /// Ensures Expansion Phase A content (HoloNet News Network, Nar Shaddaa Center Ring Bazaar +
+    /// Pickpocket encounter, and Galactic Unarmed Fighting Circuit) is active when the expansion
+    /// pack is mounted.
+    fn ensure_phase_a(&mut self) {
+        if !self.pack_mounted {
+            return;
+        }
+        let n = tsl_sim::phase_a::ensure_module_spawns(&mut self.runner);
+        if n > 0 {
+            let m = tsl_sim::phase_a::active_module_lower(&self.runner);
+            println!("phase_a: spawned {n} Expansion Phase A entities in {m}");
+        }
+    }
+
+    /// Injects warm atmospheric Bazaar, HoloNet, and Championship Arena point lights once per module.
+    fn sync_phase_a_lights(&mut self, scene: &mut Scene) {
+        if !self.pack_mounted {
+            return;
+        }
+        let module = tsl_sim::phase_a::active_module_lower(&self.runner);
+        if self.phase_a_lights_module.as_deref() == Some(module.as_str()) {
+            return;
+        }
+        let lights = tsl_sim::phase_a::module_lights(&module);
+        for l in &lights {
+            let col = Vec3::from(l.colour);
+            scene.lights.push(tsl_render::scene::Light {
+                position: Vec3::from(l.position),
+                colour: col,
+                plain: col,
+                radius: l.radius,
+                ambient_only: false,
+                lights_objects: true,
+                affect_dynamic: true,
+                dynamic_type: true,
+                shadow: false,
+                dyn_type: 1,
+                priority: 5,
+                fading: false,
+                shadow_radius: 0.0,
+                vertical: 0.0,
+                owner: usize::MAX,
+                node: None,
+                base: (col, l.radius, 1.0),
+                ..Default::default()
+            });
+        }
+        if !lights.is_empty() {
+            println!("phase_a: injected {} atmospheric point lights for {module}", lights.len());
+        }
+        self.phase_a_lights_module = Some(module);
     }
 
     /// Updates the set of party companions currently owned by an external real-time combat
@@ -997,7 +1058,9 @@ impl PlaySim {
             self.runner.enable_encounters();
         }
         tsl_sim::load::run_load(&mut self.runner, 0, &mut self.lenient);
+        self.phase_a_lights_module = None;
         self.ensure_peragus_disturbance(scene);
+        self.ensure_phase_a();
         if self.client.is_none() {
             self.pc = self.runner.server.party.controlled_creature();
         }
@@ -1494,6 +1557,10 @@ impl PlaySim {
         }
         if self.door_sounds.is_none() && tsl_render::sound_calls::enabled() {
             self.door_sounds = self.load_door_sounds();
+        }
+        self.sync_phase_a_lights(scene);
+        if self.pack_mounted {
+            tsl_sim::phase_a::tick_bazaar_patrol(&mut self.runner, scene.time);
         }
         self.mirror_doors_placeables(scene, dt);
         self.sync_trap_animations(scene);

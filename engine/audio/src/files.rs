@@ -86,19 +86,30 @@ impl SoundFiles {
         let root = self.root.clone();
         self.indexes.entry(stream).or_insert_with(|| {
             let mut index = HashMap::new();
-            let base = root.join(stream.folder());
-            let mut stack = vec![(base, String::new())];
-            while let Some((dir, prefix)) = stack.pop() {
-                let Ok(listing) = std::fs::read_dir(&dir) else { continue };
-                for e in listing.flatten() {
-                    let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-                    let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
-                    match e.file_type() {
-                        Ok(t) if t.is_dir() => stack.push((e.path(), rel)),
-                        Ok(_) => {
-                            index.insert(rel, e.path());
+            let mut roots = vec![root.join(stream.folder())];
+            // Search mounted --redeemed-pack / --resources overlays newest-wins so custom
+            // original NPC voices & music in pack/override or pack/StreamVoice play seamlessly
+            // without touching the read-only retail game install.
+            for overlay in tsl_resman::overlays().into_iter().rev() {
+                if stream == Stream::Voice {
+                    roots.push(overlay.join("override"));
+                }
+                roots.push(overlay.join(stream.folder()));
+            }
+            for base in roots {
+                let mut stack = vec![(base, String::new())];
+                while let Some((dir, prefix)) = stack.pop() {
+                    let Ok(listing) = std::fs::read_dir(&dir) else { continue };
+                    for e in listing.flatten() {
+                        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                        let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+                        match e.file_type() {
+                            Ok(t) if t.is_dir() => stack.push((e.path(), rel)),
+                            Ok(_) => {
+                                index.insert(rel, e.path());
+                            }
+                            Err(_) => {}
                         }
-                        Err(_) => {}
                     }
                 }
             }
@@ -176,5 +187,19 @@ mod tests {
     #[test]
     fn atoi_like_the_crt() {
         assert_eq!((atoi("001"), atoi("12a"), atoi("abc"), atoi(" -3"), atoi("000")), (1, 12, 0, -3, 0));
+    }
+
+    #[test]
+    fn overlay_override_voice_streams_resolve_for_custom_npcs() {
+        let tmp = std::env::temp_dir().join(format!("pr_audio_overlay_test_{}", std::process::id()));
+        let ovr = tmp.join("override");
+        std::fs::create_dir_all(&ovr).unwrap();
+        let wav = ovr.join("pr_test_voice.wav");
+        std::fs::write(&wav, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
+        tsl_resman::add_overlay(&tmp);
+        let mut files = SoundFiles::new(tmp.join("empty_game"));
+        let found = files.stream_path(Stream::Voice, "pr_test_voice", WAV);
+        assert_eq!(found.as_deref(), Some(wav.as_path()));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

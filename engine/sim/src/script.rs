@@ -355,6 +355,9 @@ impl Runner {
         if name.is_empty() {
             return None;
         }
+        if crate::phase_a::run_custom_object_script(self, &name, self_object) {
+            return Some(Ok(()));
+        }
         let Some(ncs) = self.scripts.get(&self.server, &name) else {
             *self.stats.missing_scripts.entry(name).or_default() += 1;
             return None;

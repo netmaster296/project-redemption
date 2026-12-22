@@ -1,0 +1,291 @@
+{
+  "pack": "phase_a_holonet_bazaar_unarmed",
+  "lines": [
+    {
+      "resref": "pr_hn_intro",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": true,
+      "temperature": 0.58,
+      "seed": 1101,
+      "subtitle": "HoloNet Galactic Wire online. Select a channel for live Republic bulletins, Outer Rim commerce, or Underground Circuit standings.",
+      "directed": "Holo-Net Galactic Wire online. Select a channel for live Republic bulletins, Outer Rim commerce, or Underground Circuit standings."
+    },
+    {
+      "resref": "pr_hn_peragus",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": false,
+      "temperature": 0.58,
+      "seed": 1102,
+      "subtitle": "Galactic Dispatch: Following the catastrophic loss of the Peragus fuel facility, Telos Citadel Station faces acute energy rationing while Senate oversight committees demand answers.",
+      "directed": "Galactic Dispatch: Following the catastrophic loss of the Peh-ruh-guss fuel facility, Teh-loss Citadel Station faces acute energy rationing, while Senate oversight committees demand answers."
+    },
+    {
+      "resref": "pr_hn_bazaar",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": false,
+      "temperature": 0.60,
+      "seed": 1103,
+      "subtitle": "Outer Rim Commerce: The Refugee Landing Ring on Nar Shaddaa has erupted into a sprawling open-air bazaar. Visitors are advised to watch their credit pouches near the upper market arches.",
+      "directed": "Outer Rim Commerce: The Refugee Landing Ring on Nar Shah-dah has erupted into a sprawling open-air bazaar. Visitors are advised to watch their credit pouches near the upper market arches."
+    },
+    {
+      "resref": "pr_hn_ufc_open",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": false,
+      "temperature": 0.62,
+      "seed": 1104,
+      "subtitle": "Galactic Unarmed Circuit: Qualifiers are open on Telos, Dantooine, and Onderon. Only hand-to-hand contenders may challenge reigning champion Vorgath the Breaker on Nar Shaddaa.",
+      "directed": "Galactic Unarmed Circuit! Qualifiers are open on Teh-loss, Dan-too-een, and On-der-on. Only hand-to-hand contenders may challenge reigning champion Vor-gath the Breaker on Nar Shah-dah."
+    },
+    {
+      "resref": "pr_hn_ufc_win",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": true,
+      "temperature": 0.64,
+      "seed": 1105,
+      "subtitle": "Breaking Sports Flash: Vorgath the Breaker has fallen! An unknown challenger just claimed the Nar Shaddaa Unarmed Championship in front of a stunned ring crowd!",
+      "directed": "Breaking Sports Flash! Vor-gath the Breaker has fallen! An unknown challenger just claimed the Nar Shah-dah Unarmed Championship in front of a stunned ring crowd!"
+    },
+    {
+      "resref": "pr_hn_rumors",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": false,
+      "temperature": 0.58,
+      "seed": 1106,
+      "subtitle": "Deep Space Wire: Freighter crews report coordinated raids along Outer Rim hyperspace lanes, while whispered rumors speak of hidden guild agents operating beneath Nar Shaddaa's black market.",
+      "directed": "Deep Space Wire: Freighter crews report coordinated raids along Outer Rim hyperspace lanes, while whispered rumors speak of hidden guild agents operating beneath Nar Shah-dah's black market."
+    },
+    {
+      "resref": "pr_bz_vex_hi",
+      "character": "Vexxa (Bazaar Tech Peddler)",
+      "voice": "leah",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.64,
+      "seed": 1201,
+      "subtitle": "Fresh off the landing pad? Step under the awning, spacer. Best salvage, combat implants, and upgraded wraps on the entire Smuggler's Moon.",
+      "directed": "Fresh off the landing pad? Step under the awning, spacer. Best salvage, combat implants, and upgraded wraps on the entire Smuggler's Moon."
+    },
+    {
+      "resref": "pr_bz_vex_lore",
+      "character": "Vexxa (Bazaar Tech Peddler)",
+      "voice": "leah",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.62,
+      "seed": 1202,
+      "subtitle": "Half the ring turned into a bazaar overnight once the Exchange loosened docking tariffs. Just keep your hand on your belt—there's a fast-fingered kid working the north arch.",
+      "directed": "Half the ring turned into a bazaar overnight once the Exchange loosened docking tariffs. <chuckle> Just keep your hand on your belt... there's a fast-fingered kid working the north arch."
+    },
+    {
+      "resref": "pr_bz_dar_hi",
+      "character": "Daro (Spice & Curios Dealer)",
+      "voice": "dan",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.60,
+      "seed": 1203,
+      "subtitle": "Stims, adrenal shots, rare parts—no Imperial customs, no Republic manifests. Name your price or keep walking.",
+      "directed": "Stims, adrenal shots, rare parts... no customs, no Republic manifests. Name your price, or keep walking."
+    },
+    {
+      "resref": "pr_bz_dar_lore",
+      "character": "Daro (Spice & Curios Dealer)",
+      "voice": "dan",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.58,
+      "seed": 1204,
+      "subtitle": "You think this bazaar's wild? Wait till you find the real black market down below. Men wear borrowed faces down there—best not ask who's paying their contracts.",
+      "directed": "You think this bazaar's wild? <sigh> Wait till you find the real black market down below. Men wear borrowed faces down there... best not ask who's paying their contracts."
+    },
+    {
+      "resref": "pr_bz_kor_hi",
+      "character": "Korr (Wandering Bazaar Hawker)",
+      "voice": "zac",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.68,
+      "seed": 1205,
+      "subtitle": "Step right up! Finest Outer Rim wares on the promenade! And if you've got iron fists, Braxo's taking challengers over at the east ring!",
+      "directed": "Step right up! Finest Outer Rim wares on the promenade! And if you've got iron fists, Brack-so's taking challengers over at the east ring!"
+    },
+    {
+      "resref": "pr_bz_kor_tip",
+      "character": "Korr (Wandering Bazaar Hawker)",
+      "voice": "zac",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.66,
+      "seed": 1206,
+      "subtitle": "Watch your pockets near that arch, friend! Little Pikk lifted fifty credits off a Rodian merc five minutes ago and vanished into the crowd.",
+      "directed": "Watch your pockets near that arch, friend! <chuckle> Little Pick lifted fifty credits off a Roh-dee-un merc five minutes ago and vanished into the crowd."
+    },
+    {
+      "resref": "pr_pk_caught",
+      "character": "Pikk (Street Pickpocket)",
+      "voice": "zac",
+      "dsp": "street_kid",
+      "temperature": 0.68,
+      "seed": 1301,
+      "subtitle": "Hey—! Let go of my wrist! I didn't touch your credits, I swear—I tripped into you!",
+      "directed": "<gasp> Hey! Let go of my wrist! I didn't touch your credits, I swear... I tripped into you!"
+    },
+    {
+      "resref": "pr_pk_plea",
+      "character": "Pikk (Street Pickpocket)",
+      "voice": "zac",
+      "dsp": "street_kid",
+      "temperature": 0.64,
+      "seed": 1302,
+      "subtitle": "Alright, alright, here's your pouch! You don't understand—if I don't bring fifty credits back to the Exchange runners by nightfall, they break my ribs!",
+      "directed": "<sigh> Alright, alright, here's your pouch! You don't understand... if I don't bring fifty credits back to the Exchange runners by nightfall, they break my ribs!"
+    },
+    {
+      "resref": "pr_pk_ls",
+      "character": "Pikk (Street Pickpocket)",
+      "voice": "zac",
+      "dsp": "street_kid",
+      "temperature": 0.62,
+      "seed": 1303,
+      "subtitle": "Wait... you really mean it? Nobody on Nar Shaddaa ever gave me a straight shot before. I'll head to the Refugee Sector and leave the gang behind. Thank you.",
+      "directed": "Wait... you really mean it? <sigh> Nobody on Nar Shah-dah ever gave me a straight shot before. I'll head to the Refugee Sector and leave the gang behind. Thank you."
+    },
+    {
+      "resref": "pr_pk_ds",
+      "character": "Pikk (Street Pickpocket)",
+      "voice": "zac",
+      "dsp": "street_kid",
+      "temperature": 0.56,
+      "seed": 1304,
+      "subtitle": "Can't... breathe! Please... let go!",
+      "directed": "<gasp> I can't... breathe! Please... let go!"
+    },
+    {
+      "resref": "pr_pk_undiv",
+      "character": "Pikk (Street Pickpocket)",
+      "voice": "zac",
+      "dsp": "street_kid",
+      "temperature": 0.56,
+      "seed": 1305,
+      "subtitle": "Here are every last one of your credits. I'm done running in the dark... I'll gather the other kids and turn ourselves in to the port wardens.",
+      "directed": "Here are every last one of your credits. I'm done running in the dark... I'll gather the other kids and turn ourselves in to the port wardens."
+    },
+    {
+      "resref": "pr_ufc_tel_hi",
+      "character": "Iron-Knuckle Torv (Telos Qualifier)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.60,
+      "seed": 1401,
+      "subtitle": "Looking for the Galactic Unarmed Circuit? You're staring at Citadel Station's gatekeeper. Drop the blades, wrap your knuckles, and show me if you belong on Nar Shaddaa.",
+      "directed": "Looking for the Galactic Unarmed Circuit? You're staring at Citadel Station's gatekeeper. <chuckle> Drop the blades, wrap your knuckles, and show me if you belong on Nar Shah-dah."
+    },
+    {
+      "resref": "pr_ufc_tel_win",
+      "character": "Iron-Knuckle Torv (Telos Qualifier)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.60,
+      "seed": 1402,
+      "subtitle": "Ugh... heavy hands, spacer. You earned the Telos Qualifier mark and the purse. Try Dantooine or Onderon next—or head straight for Braxo's pit on Nar Shaddaa.",
+      "directed": "<groan> Heavy hands, spacer. You earned the Tell-oss Qualifier mark and the purse. Try Dan-too-een or On-der-on next... or head straight for Brack-so's pit on Nar Shah-dah."
+    },
+    {
+      "resref": "pr_ufc_dan_hi",
+      "character": "Sera Vane (Dantooine Qualifier)",
+      "voice": "jess",
+      "dsp": "pit_fighter",
+      "temperature": 0.60,
+      "seed": 1403,
+      "subtitle": "No blasters, no sabers, no excuses. Echani combat reads a warrior's true spirit through bare hands alone. Step into the circle when you're ready.",
+      "directed": "No blasters, no sabers, no excuses. Ee-chah-nee combat reads a warrior's true spirit through bare hands alone. Step into the circle when you're ready."
+    },
+    {
+      "resref": "pr_ufc_dan_win",
+      "character": "Sera Vane (Dantooine Qualifier)",
+      "voice": "jess",
+      "dsp": "pit_fighter",
+      "temperature": 0.60,
+      "seed": 1404,
+      "subtitle": "Clean footwork, relentless timing. You've earned the Dantooine Qualifier seal. Vorgath fights like a battering ram—use that speed against him on Nar Shaddaa.",
+      "directed": "<sigh> Clean footwork, relentless timing. You've earned the Dan-too-een Qualifier seal. Vor-gath fights like a battering ram... use that speed against him on Nar Shah-dah."
+    },
+    {
+      "resref": "pr_ufc_ond_hi",
+      "character": "Krag the Tusken-Breaker (Onderon Qualifier)",
+      "voice": "leo",
+      "dsp": "pit_fighter",
+      "temperature": 0.64,
+      "seed": 1405,
+      "subtitle": "Hah! Another contender thinks they can survive Onderon's bare-knuckle qualifier? Put your weapons away—I broke three Mandalorian shockboxers before breakfast!",
+      "directed": "<laugh> Another contender thinks they can survive On-der-on's bare-knuckle qualifier? Put your weapons away... I broke three Man-duh-lore-ee-un shock-boxers before breakfast!"
+    },
+    {
+      "resref": "pr_ufc_ond_win",
+      "character": "Krag the Tusken-Breaker (Onderon Qualifier)",
+      "voice": "leo",
+      "dsp": "pit_fighter",
+      "temperature": 0.62,
+      "seed": 1406,
+      "subtitle": "Alright, alright—you hit like a speeder bike! Take the Onderon purse and the qualifier token. Go put Vorgath flat on the Nar Shaddaa deck for me!",
+      "directed": "<groan> Alright, alright... you hit like a speeder bike! Take the On-der-on purse and the qualifier token. Go put Vor-gath flat on the Nar Shah-dah deck for me!"
+    },
+    {
+      "resref": "pr_ufc_brx_hi",
+      "character": "Braxo (Nar Shaddaa Pit Promoter)",
+      "voice": "dan",
+      "dsp": "ring_announcer",
+      "temperature": 0.64,
+      "seed": 1407,
+      "subtitle": "Welcome to the Nar Shaddaa Underground Ring—the headline stage of the Galactic Unarmed Circuit! No blades, no blasters, just bone and grit. Here to watch, or here to challenge Vorgath?",
+      "directed": "Welcome to the Nar Shah-dah Underground Ring... the headline stage of the Galactic Unarmed Circuit! No blades, no blasters, just bone and grit. Here to watch, or here to challenge Vor-gath?"
+    },
+    {
+      "resref": "pr_ufc_brx_go",
+      "character": "Braxo (Nar Shaddaa Pit Promoter)",
+      "voice": "dan",
+      "dsp": "ring_announcer",
+      "temperature": 0.68,
+      "seed": 1408,
+      "subtitle": "Ladies, gentlemen, and smugglers of Nar Shaddaa—CLEAR THE DECK! Our headline championship bout starts NOW! Weapons stowed—FIGHT!",
+      "directed": "Ladies, gentlemen, and smugglers of Nar Shah-dah... CLEAR THE DECK! Our headline championship bout starts NOW! Weapons stowed... FIGHT!"
+    },
+    {
+      "resref": "pr_ufc_brx_win",
+      "character": "Braxo (Nar Shaddaa Pit Promoter)",
+      "voice": "dan",
+      "dsp": "ring_announcer",
+      "temperature": 0.58,
+      "seed": 1409,
+      "subtitle": "Unbelievable! Vorgath the Breaker is down! Raise your hands, champion—the Nar Shaddaa Championship Purse and the Undisputed Belt are yours!",
+      "directed": "Unbelievable! Vor-gath the Breaker is down! Raise your hands, champion... the Nar Shah-dah Championship Purse and the Undisputed Belt are yours!"
+    },
+    {
+      "resref": "pr_ufc_vrg_hi",
+      "character": "Vorgath the Breaker (Galactic Champion)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.58,
+      "seed": 1410,
+      "subtitle": "So you fought your way across the galaxy to stand in my ring. Good. I was getting tired of breaking amateurs. Raise your fists.",
+      "directed": "So you fought your way across the galaxy to stand in my ring. <chuckle> Good. I was getting tired of breaking amateurs. Raise your fists."
+    },
+    {
+      "resref": "pr_ufc_vrg_win",
+      "character": "Vorgath the Breaker (Galactic Champion)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.58,
+      "seed": 1411,
+      "subtitle": "Ha... a true warrior's strike. Take the belt and my championship gauntlets, exile. The Nar Shaddaa ring has a worthy champion.",
+      "directed": "<groan> A true warrior's strike. Take the belt and my championship gauntlets, exile. The Nar Shah-dah ring has a worthy champion."
+    }
+  ]
+}

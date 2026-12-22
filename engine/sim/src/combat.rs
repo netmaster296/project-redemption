@@ -665,6 +665,9 @@ fn died(runner: &mut Runner, id: u32, creator: u32, observer: &mut dyn Observer)
     if runner.creature_of(id).is_none() {
         return;
     }
+    if crate::phase_a::try_yield_unarmed_fighter(runner, id) {
+        return;
+    }
     let applied = with_view(runner, observer, |v| {
         let effect = v.build_effect(tsl_combat::NewEffect::new(tsl_combat::effect_type::DEATH, creator).int(1, 1))?;
         let handle = v.add_loose(effect);
