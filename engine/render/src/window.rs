@@ -1796,6 +1796,19 @@ impl Viewer {
         let Some(pt) = self.playtest.as_mut() else {
             return;
         };
+        // Never leave the player stranded in Free Camera, a stale route, or CapsLock free-look
+        // when switching combat modes mid-combat (`F7` or Options -> Mods).
+        if let Some(p) = self.play.as_mut() {
+            if !p.driving {
+                p.driving = true;
+                println!("playing (combat mode switch exited free camera)");
+            }
+            p.route = None;
+            p.view_override = None;
+            if matches!(p.modes.other, Some(crate::camera_view::Other::FreeLook(_))) {
+                p.modes.other = None;
+            }
+        }
         if pt.is_live_enabled() == enabled {
             if let Some(o) = self.overlay.as_mut() {
                 o.set_redeemed_combat_active(enabled, true);
@@ -1804,6 +1817,10 @@ impl Viewer {
             return;
         }
         pt.set_live_enabled(enabled, announce, &mut self.scene, self.play.as_mut());
+        let (_, _, ui_capturing) = self.overlay_input_state();
+        if !ui_capturing {
+            self.paused = false;
+        }
         if !enabled {
             if self.playtest_battle_music {
                 self.playtest_battle_music = false;
@@ -1821,10 +1838,6 @@ impl Viewer {
                 o.set_external_companions(&[]);
             }
         } else {
-            let (_, _, ui_capturing) = self.overlay_input_state();
-            if !ui_capturing {
-                self.paused = false;
-            }
             self.last_sim_snap = None;
             self.sim_snap_dirty = true;
         }
@@ -3089,6 +3102,25 @@ impl Viewer {
         if repeat && ui_capturing {
             return false;
         }
+        // Safety recovery: whenever Free Camera (`play.driving == false`) is active during gameplay,
+        // `Esc`, `F1`, or `F8` always return cleanly to Play Camera regardless of whether Redeemed
+        // or Classic mode is active (eliminates any cross-mode free-cam softlock).
+        if pressed
+            && !repeat
+            && !ui_capturing
+            && matches!(code, KeyCode::Escape | KeyCode::F1 | KeyCode::F8)
+            && self.play.as_ref().is_some_and(|p| !p.driving)
+            && !self.playtest.as_ref().is_some_and(|pt| pt.menu_open())
+        {
+            if let Some(p) = self.play.as_mut() {
+                p.driving = true;
+            }
+            println!("playing (exited free camera)");
+            if let Some(o) = self.overlay.as_mut() {
+                o.show_bark("PLAY CAMERA", 2.0);
+            }
+            return false;
+        }
         if !repeat
             && let Some(o) = self.overlay.as_mut()
             && (ui_capturing || !self.playtest.as_ref().is_some_and(|pt| pt.menu_open()))
@@ -3186,7 +3218,19 @@ impl Viewer {
                         println!("{}", play.caps_lock(&self.scene, self.overlay.as_deref().and_then(|o| o.walking_area())));
                     }
                 }
-                KeyCode::Tab | KeyCode::F1 if !repeat => {
+                // In live gameplay (`overlay.is_some()`), `Tab` is Switch Party Member / Redeemed
+                // Controls Menu and must never silently strand the player in Free Camera; only `F1`
+                // toggles Free Camera during live RPG play.
+                KeyCode::F1 if !repeat => {
+                    if let Some(play) = &mut self.play {
+                        play.driving = !play.driving;
+                        println!("{}", if play.driving { "playing (F1: free camera)" } else { "free camera (F1 / Esc: play)" });
+                        if let Some(o) = self.overlay.as_mut() {
+                            o.show_bark(if play.driving { "PLAY CAMERA" } else { "FREE CAMERA (F1 / ESC TO RETURN)" }, 2.4);
+                        }
+                    }
+                }
+                KeyCode::Tab if !repeat && self.overlay.is_none() => {
                     if let Some(play) = &mut self.play {
                         play.driving = !play.driving;
                         println!("{}", if play.driving { "playing (Tab: free camera)" } else { "free camera (Tab: play)" });
@@ -4901,6 +4945,56 @@ mod redeemed_platform_tests {
         // 5. Immediate F7 within 0.35 s debounce is ignored.
         viewer.handle_key(KeyCode::F7, true, false, None);
         assert!(!*enabled.borrow(), "debounce must ignore rapid double-tap");
+
+        // 6. Mid-combat F7 swap always exits Free Camera (`play.driving == false`) & unpauses,
+        //    `Tab` never strands an overlay player in Free Camera, and `Esc` recovers cleanly.
+        viewer.play = Some(Play {
+            player: PlayerController::new(Vec3::ZERO, 0.0),
+            world: World::Server,
+            walker: tsl_walkmesh::Walker::new(0, 0.35, 0.35, 1.7),
+            instance: None,
+            follow: FollowCamera::new(
+                crate::follow::CameraStyle::default(),
+                crate::follow::CameraOptions::default(),
+                Vec3::ZERO,
+                0.0,
+                1.5,
+            ),
+            follow_input: FollowInput::default(),
+            driving: false,
+            doors: Vec::new(),
+            travel: crate::player::Travel::default(),
+            server_travel: true,
+            route: None,
+            route_detour: None,
+            paths: tsl_sim::path::Paths::default(),
+            waypoint: 0,
+            motion: PlayMotion::default(),
+            modes: crate::camera_view::ModeCameras::default(),
+            party_formation: None,
+            pose_override: false,
+            shake_offset: Vec3::ZERO,
+            speed_multiplier: 1.0,
+            debilitated: false,
+            stealth: false,
+            stealth_run: false,
+            view_override: None,
+        });
+        viewer.paused = true;
+        viewer.live_switch_last = None;
+        viewer.handle_key(KeyCode::F7, true, false, None);
+        assert!(*enabled.borrow(), "F7 must switch back to Redeemed Action");
+        assert!(viewer.play.as_ref().unwrap().driving, "F7 swap must restore play.driving = true");
+        assert!(!viewer.paused, "F7 swap in Class::Play must clear stale combat pause");
+
+        // Tab in overlay mode must never flip play.driving to false.
+        viewer.handle_key(KeyCode::Tab, true, false, None);
+        assert!(viewer.play.as_ref().unwrap().driving, "Tab must not toggle free cam during live overlay play");
+
+        // If Free Camera is entered via F1, Esc or F8 always restores play.driving = true even in Classic.
+        viewer.play.as_mut().unwrap().driving = false;
+        viewer.handle_key(KeyCode::Escape, true, false, None);
+        assert!(viewer.play.as_ref().unwrap().driving, "Escape must always exit Free Camera");
     }
 
     #[test]

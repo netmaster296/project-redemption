@@ -208,6 +208,35 @@ pub fn base_int(r: &Runner, base: u32, column: &str) -> i32 {
     int_value(&r.server.rules, Table::BaseItems, base as i32, column).unwrap_or(0)
 }
 
+/// Pure icon ResRef formatter matching `CSWSItem::GetIcon` / `CSWBaseItem::GetIconResRef`.
+/// Normalizes TSLRCM's `override/brokenitem.uti` (`ModelVariation = 92`, which collides with
+/// Nar Shaddaa's Maneuvering Flaps `airspeeder42.uti` -> `ip_pltuseitm_092`) back to vanilla
+/// KOTOR II's authentic Broken Item debris icon (`ModelVariation = 10` -> `ip_pltuseitm_010`)
+/// while leaving `Airspeeder42` and every other plot item untouched.
+pub fn icon_resref(
+    class: &str,
+    model_type: i32,
+    gender_specific: bool,
+    model_variation: u8,
+    texture_variation: u8,
+    tag: &[u8],
+    base_item: u32,
+) -> String {
+    if class.is_empty() {
+        return String::new();
+    }
+    let class = class.to_ascii_lowercase();
+    let mut variation = if model_type == 0 { model_variation } else { texture_variation } as i16;
+    if base_item == 64 && model_type == 0 && variation == 92 && tag.eq_ignore_ascii_case(b"brokenitem") {
+        variation = 10;
+    }
+    if gender_specific {
+        format!("i{class}_m_{variation:03}")
+    } else {
+        format!("i{class}_{variation:03}")
+    }
+}
+
 /// CSWSItem::GetIcon and CSWBaseItem::GetIconResRef: "i" + ItemClass +
 /// "_" + the model variation (the texture variation for a ModelType other than 0) as %03d
 /// "_m_" in between for a GenderSpecific base item ('m'); none without a base item.
@@ -218,14 +247,18 @@ pub fn item_icon(r: &Runner, item: &Item) -> String {
     if !found || class.is_empty() {
         return String::new();
     }
-    let class = String::from_utf8_lossy(&class).to_ascii_lowercase();
+    let class = String::from_utf8_lossy(&class);
     let model_type = int_value(rules, Table::BaseItems, row, "modeltype").unwrap_or(0);
-    let variation = if model_type == 0 { item.model_variation } else { item.texture_variation } as i16;
-    if int_value(rules, Table::BaseItems, row, "genderspecific").unwrap_or(0) != 0 {
-        format!("i{class}_m_{variation:03}")
-    } else {
-        format!("i{class}_{variation:03}")
-    }
+    let gender_specific = int_value(rules, Table::BaseItems, row, "genderspecific").unwrap_or(0) != 0;
+    icon_resref(
+        &class,
+        model_type,
+        gender_specific,
+        item.model_variation,
+        item.texture_variation,
+        &item.object.tag,
+        item.base_item,
+    )
 }
 
 /// A localized string's text in the game's bytes (CExoLocString::GetString, English).
@@ -760,5 +793,14 @@ mod tests {
         assert_eq!(gff_names[gff_ability_index(Ability::Int)], "Int");
         assert_eq!(gff_names[gff_ability_index(Ability::Wis)], "Wis");
         assert_eq!(gff_names[gff_ability_index(Ability::Cha)], "Cha");
+    }
+
+    #[test]
+    fn broken_item_uses_broken_debris_icon_not_nar_shaddaa_flaps() {
+        // TSLRCM override/brokenitem.uti sets ModelVariation = 92 (Nar Shaddaa Maneuvering Flaps);
+        // normalize Broken Item back to vanilla ip_pltuseitm_010 without breaking Airspeeder42.
+        assert_eq!(icon_resref("p_PltUseItm", 0, false, 92, 0, b"brokenitem", 64), "ip_pltuseitm_010");
+        assert_eq!(icon_resref("p_PltUseItm", 0, false, 10, 0, b"brokenitem", 64), "ip_pltuseitm_010");
+        assert_eq!(icon_resref("p_PltUseItm", 0, false, 92, 0, b"Airspeeder42", 64), "ip_pltuseitm_092");
     }
 }

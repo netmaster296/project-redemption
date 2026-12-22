@@ -12702,6 +12702,7 @@ impl RedeemedPlaytest {
         self.pending_force_cast = None;
         self.active_vault = None;
         self.droid_dash_s = 0.0;
+        self.player_knockdown_s = 0.0;
         self.passive_deflect_anim_s = 0.0;
         self.pending_speed_echoes.clear();
         self.active_sweep.reset();
@@ -12751,11 +12752,24 @@ impl RedeemedPlaytest {
         self.shared_hitstop.clear();
         self.perfect_evade_slowmo_s = 0.0;
         self.perfect_parry_slowmo_s = 0.0;
+        self.wheel.open = false;
+        self.v_wheel_held = false;
+        self.lb_held = false;
+        self.rb_held = false;
+        self.rb_hold_s = 0.0;
+        self.rb_press_at = None;
+        self.rb_power_used = false;
+        self.menu.open = false;
         self.held_wasd = [false; 4];
         self.heavy_hold_active = false;
         self.heavy_hold_triggered_sniper = false;
         self.guard_key_held = false;
         self.rmb_press = None;
+        self.active_vault = None;
+        self.special_clip = None;
+        self.pending_force_cast = None;
+        self.droid_dash_s = 0.0;
+        self.player_knockdown_s = 0.0;
         self.player_cloth.reset();
         self.player_fluidity.reset();
         self.prev_player_pos = None;
@@ -12764,6 +12778,8 @@ impl RedeemedPlaytest {
         self.pending_player_pose = None;
         self.last_synced_pc_id = None;
         if let Some(p) = play.as_deref_mut() {
+            p.driving = true;
+            p.route = None;
             self.walkmesh = build_walkmesh_clamp(p);
             self.controller.set_position(p.player.pos);
             self.controller.set_facing_yaw(p.player.facing - std::f32::consts::FRAC_PI_2);
@@ -12800,6 +12816,7 @@ impl RedeemedPlaytest {
         self.pending_force_cast = None;
         self.active_vault = None;
         self.droid_dash_s = 0.0;
+        self.player_knockdown_s = 0.0;
         self.passive_deflect_anim_s = 0.0;
         self.controller.pose_graph.stop(LayerSlot::FullAction, 0.08);
         self.controller.pose_graph.stop(LayerSlot::UpperBody, 0.08);
@@ -29003,6 +29020,10 @@ impl PlaytestHook for RedeemedPlaytest {
         {
             p.driving = !p.driving;
             println!("redeemed: {}", if p.driving { "play camera" } else { "free camera" });
+            self.pending_vanilla_bark = Some((
+                if p.driving { "PLAY CAMERA".to_string() } else { "FREE CAMERA (F1 / ESC TO RETURN)".to_string() },
+                2.4,
+            ));
             return true;
         }
 
@@ -29417,6 +29438,10 @@ impl PlaytestHook for RedeemedPlaytest {
                 if let Some(p) = play.as_mut() {
                     p.driving = !p.driving;
                     println!("redeemed: {}", if p.driving { "play camera" } else { "free camera" });
+                    self.pending_vanilla_bark = Some((
+                        if p.driving { "PLAY CAMERA".to_string() } else { "FREE CAMERA (F1 / ESC TO RETURN)".to_string() },
+                        2.4,
+                    ));
                 }
                 return true;
             }
@@ -29591,6 +29616,10 @@ impl PlaytestHook for RedeemedPlaytest {
             if let Some(p) = play.as_mut() {
                 p.driving = !p.driving;
                 println!("redeemed: {}", if p.driving { "play camera" } else { "free camera" });
+                self.pending_vanilla_bark = Some((
+                    if p.driving { "PLAY CAMERA".to_string() } else { "FREE CAMERA (F1 / ESC TO RETURN)".to_string() },
+                    2.4,
+                ));
             }
             return true;
         }
