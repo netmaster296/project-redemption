@@ -120,9 +120,23 @@ pub fn module_args(game: &std::path::Path, module: &str, width: u32, height: u32
     out
 }
 
-/// The arguments as one line (the log's).
+/// The arguments as one line (the log's), redacting any `--coop-password` secret.
 pub fn describe(args: &[std::ffi::OsString]) -> String {
-    args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+    let mut out = Vec::with_capacity(args.len());
+    let mut redact_next = false;
+    for a in args {
+        if redact_next {
+            out.push("****".to_string());
+            redact_next = false;
+        } else {
+            let s = a.to_string_lossy().into_owned();
+            if s == "--coop-password" {
+                redact_next = true;
+            }
+            out.push(s);
+        }
+    }
+    out.join(" ")
 }
 
 /// The exit code of a game's process whose window closed for the main menu (the game over's Main Menu):
@@ -199,17 +213,48 @@ pub fn run_args(args: Vec<std::ffi::OsString>) -> Result<bool, String> {
     run(args)
 }
 
-/// What a co-op host's game gets on top of the Load Game's arguments.
-pub fn coop_host_args(port: u16, name: &str) -> Vec<std::ffi::OsString> {
-    vec!["--coop-host".into(), port.to_string().into(), "--coop-name".into(), name.into()]
+/// What a co-op host's game gets on top of the New Game / Load Game arguments.
+pub fn coop_host_args(cfg: &crate::coop::HostConfig, name: &str) -> Vec<std::ffi::OsString> {
+    let mut out: Vec<std::ffi::OsString> = vec![
+        "--coop-host".into(),
+        cfg.port.to_string().into(),
+        "--coop-name".into(),
+        name.into(),
+        "--coop-max-players".into(),
+        cfg.max_players.to_string().into(),
+    ];
+    if !cfg.lobby_name.trim().is_empty() {
+        out.push("--coop-lobby".into());
+        out.push(cfg.lobby_name.trim().into());
+    }
+    if !cfg.password.is_empty() {
+        out.push("--coop-password".into());
+        out.push(cfg.password.clone().into());
+    }
+    if !cfg.hotjoin {
+        out.push("--coop-no-hotjoin".into());
+    }
+    if !cfg.public_lobby {
+        out.push("--coop-lan-only".into());
+    }
+    if !cfg.upnp {
+        out.push("--coop-no-upnp".into());
+    }
+    if !cfg.directory_url.trim().is_empty() {
+        out.push("--coop-directory".into());
+        out.push(cfg.directory_url.trim().into());
+    }
+    out
 }
 
 /// A co-op guest's game: the host's game (`save`, downloaded by the menu; without it the game downloads it
-/// itself) played from the guest's own saves folder, `--coop-join ADDRESS`, plus optional `--coop-bic`.
+/// itself) played from the guest's own saves folder, `--coop-join ADDRESS`, plus optional `--coop-bic` and `--coop-password`.
+#[allow(clippy::too_many_arguments)]
 pub fn coop_guest_args(
     game: &std::path::Path,
     address: &str,
     name: &str,
+    password: &str,
     save: Option<&std::path::Path>,
     bic: Option<&std::path::Path>,
     width: u32,
@@ -225,6 +270,10 @@ pub fn coop_guest_args(
     out.push(crate::coop::guest_saves_dir().into());
     tail(&mut out, width, height, passed, false);
     out.extend(["--coop-join".into(), address.into(), "--coop-name".into(), name.into()]);
+    if !password.is_empty() {
+        out.push("--coop-password".into());
+        out.push(password.into());
+    }
     if let Some(bic) = bic {
         out.push("--coop-bic".into());
         out.push(bic.into());
@@ -239,6 +288,7 @@ pub fn start_coop_guest(
     game: &std::path::Path,
     address: &str,
     name: &str,
+    password: &str,
     save: Option<&std::path::Path>,
     bic: Option<&std::path::Path>,
     width: u32,
@@ -247,7 +297,7 @@ pub fn start_coop_guest(
 ) -> Result<bool, String> {
     let mut save = save.map(std::path::Path::to_path_buf);
     for attempt in 0..32 {
-        let args = coop_guest_args(game, address, name, save.as_deref(), bic, width, height, passed);
+        let args = coop_guest_args(game, address, name, password, save.as_deref(), bic, width, height, passed);
         println!("co-op: joining {address} (attempt {})", attempt + 1);
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         println!("menu: the game's process: redemption {}", describe(&args));

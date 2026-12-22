@@ -131,6 +131,8 @@ pub fn make(w: &mut MemWorld<ResHost>, kind: Kind, in_game: bool) -> Res<Box<dyn
         Kind::SoundAdvanced => Box::new(crate::gui_optscreens::SoundAdvanced::new(w)?),
         Kind::KeyMap => Box::new(crate::gui_keymap::KeyMap::new(w)?),
         Kind::Mods => Box::new(crate::gui_optscreens::OptionsMods::new(w)?),
+        Kind::CoopBrowser => Box::new(crate::coop_menu::ServerBrowserScreen::new(w)?),
+        Kind::CoopLobby => Box::new(crate::coop_menu::LobbySettingsScreen::new(w)?),
         k => Box::new(OptionsScreen::new(w, k, in_game)?),
     })
 }
@@ -151,6 +153,10 @@ pub enum Kind {
     Mouse,
     /// Project Redemption Mods screen (built on optautopause_p's circle-with-X checkboxes).
     Mods,
+    /// Co-op Server Browser screen (LAN + online directory).
+    CoopBrowser,
+    /// Co-op Lobby Settings screen (name, password, hotjoin, UPnP, directory).
+    CoopLobby,
 }
 
 impl Kind {
@@ -168,6 +174,8 @@ impl Kind {
             Kind::SoundAdvanced => "advanced sound",
             Kind::KeyMap => "key mapping",
             Kind::Mods => "mods",
+            Kind::CoopBrowser => "co-op server browser",
+            Kind::CoopLobby => "co-op lobby settings",
         }
     }
 
@@ -179,7 +187,7 @@ impl Kind {
             Kind::Graphics => "optgraphics_p",
             Kind::Sound => "optsound_p",
             Kind::Mouse => "optmouse_p",
-            Kind::Main | Kind::Resolution | Kind::GraphicsAdvanced | Kind::SoundAdvanced | Kind::KeyMap | Kind::Mods => "",
+            Kind::Main | Kind::Resolution | Kind::GraphicsAdvanced | Kind::SoundAdvanced | Kind::KeyMap | Kind::Mods | Kind::CoopBrowser | Kind::CoopLobby => "",
         }
     }
 

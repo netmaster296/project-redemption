@@ -151,6 +151,19 @@ pub fn door_use(runner: &Runner, creature: u32, door: u32) -> Option<lift::DoorU
     lift::door_use(&mut world, door).ok().flatten()
 }
 
+/// A placeable's nearest action point and use ranges (both `flag5 = false` and `flag5 = true`)
+/// for the walker `creature`: None when either object is absent or not a placeable.
+pub fn placeable_use(runner: &Runner, creature: u32, placeable: u32) -> Option<([f32; 3], f32, f32)> {
+    if !matches!(runner.thing(placeable), Some(Thing::Placeable(_))) {
+        return None;
+    }
+    let mut world = SimUse::new(runner, creature)?;
+    let u0 = lift::get_use_range(&mut world, placeable, false, false).ok()?;
+    let u1 = lift::get_use_range(&mut world, placeable, true, false).ok()?;
+    let point = u0.point.or(u1.point)?;
+    Some((point, u0.range, u1.range))
+}
+
 impl Runner {
     /// The use point and range CSWSCreature::GetUseRange gives `creature` for
     /// `target` (tsl-walkmesh's lift over the simulation: `SimUse`): None for a target that is

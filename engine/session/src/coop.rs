@@ -25,9 +25,14 @@ use tsl_net::update::Attack;
 /// The three bytes every co-op frame starts with.
 pub const PREFIX: &[u8; 3] = b"PRC";
 /// Bumped whenever a frame's layout changes; a hello with another number is refused by name.
-pub const PROTOCOL: u16 = 2;
-/// The port a host listens on unless told otherwise (the legacy DLL's, kept for firewall rules).
+pub const PROTOCOL: u16 = 3;
+/// The port a host listens on unless told otherwise (kept for firewall rules).
 pub const DEFAULT_PORT: u16 = 5121;
+/// The UDP port used for LAN/VPN server browser discovery beacons and queries.
+pub const DEFAULT_DISCOVERY_PORT: u16 = 5122;
+/// Magic prefix for LAN discovery beacon packets (`PRCB`) and query packets (`PRCQ`).
+pub const BEACON_PREFIX: &[u8; 4] = b"PRCB";
+pub const QUERY_PREFIX: &[u8; 4] = b"PRCQ";
 /// The longest string a frame carries.
 pub const MAX_TEXT: usize = 4096;
 /// The most entries of one list in one frame.
@@ -114,9 +119,178 @@ pub struct Hello {
     /// A digest of the game files both sides must share (see `fingerprint` in the engine); 0 for
     /// none.
     pub fingerprint: u64,
+    /// Salted SHA-256 hash of the lobby password (`[0; 32]` when no password was entered).
+    pub password_hash: [u8; 32],
     /// Optional CharGen `.bic` character file for the guest, used on `JoinKind::Play` when the
     /// host's party has no free companion yet.
     pub bic: Vec<u8>,
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 digest (used for lobby password hashing without extra crate deps).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut buf = Vec::with_capacity((data.len() + 9 + 63) & !63);
+    buf.extend_from_slice(data);
+    buf.push(0x80);
+    while (buf.len() % 64) != 56 {
+        buf.push(0);
+    }
+    buf.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in buf.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Domain-separated SHA-256 hash of a lobby password (`[0; 32]` for an open/empty password).
+pub fn password_hash(password: &str) -> [u8; 32] {
+    if password.is_empty() {
+        return [0u8; 32];
+    }
+    let mut input = Vec::with_capacity(14 + password.len());
+    input.extend_from_slice(b"pr-coop-v3-pw:");
+    input.extend_from_slice(password.as_bytes());
+    sha256(&input)
+}
+
+/// Constant-time comparison of two 32-byte digests.
+pub fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+/// LAN/VPN UDP discovery beacon announced by a live co-op host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LobbyBeacon {
+    pub protocol: u16,
+    pub lobby_id: u64,
+    pub tcp_port: u16,
+    pub players: u8,
+    pub max_players: u8,
+    pub has_password: bool,
+    pub hotjoin: bool,
+    pub fingerprint: u64,
+    pub lobby_name: String,
+    pub host_name: String,
+    pub module: String,
+    pub build: String,
+}
+
+/// Encodes a LAN discovery query (`PRCQ` + protocol u16).
+pub fn encode_query() -> [u8; 6] {
+    let p = PROTOCOL.to_le_bytes();
+    [QUERY_PREFIX[0], QUERY_PREFIX[1], QUERY_PREFIX[2], QUERY_PREFIX[3], p[0], p[1]]
+}
+
+/// Returns `true` when `packet` is a valid LAN discovery query packet.
+pub fn is_query(packet: &[u8]) -> bool {
+    packet.len() >= 4 && &packet[..4] == QUERY_PREFIX
+}
+
+/// Encodes a [`LobbyBeacon`] into a compact UDP datagram (`PRCB` + fields).
+pub fn encode_beacon(b: &LobbyBeacon) -> Vec<u8> {
+    let mut w = W(BEACON_PREFIX.to_vec());
+    let flags = (u8::from(b.has_password)) | (u8::from(b.hotjoin) << 1);
+    w.u16(b.protocol)
+        .u64(b.lobby_id)
+        .u16(b.tcp_port)
+        .u8(b.players)
+        .u8(b.max_players)
+        .u8(flags)
+        .u64(b.fingerprint)
+        .str(&b.lobby_name)
+        .str(&b.host_name)
+        .str(&b.module)
+        .str(&b.build);
+    w.0
+}
+
+/// Decodes a [`LobbyBeacon`] UDP datagram; refuses malformed or trailing bytes without panicking.
+pub fn decode_beacon(packet: &[u8]) -> Result<LobbyBeacon, DecodeError> {
+    if packet.len() < 4 || &packet[..4] != BEACON_PREFIX {
+        return Err(DecodeError::Prefix);
+    }
+    let mut r = R(&packet[4..]);
+    let protocol = r.u16()?;
+    let lobby_id = r.u64()?;
+    let tcp_port = r.u16()?;
+    let players = r.u8()?;
+    let max_players = r.u8()?;
+    let flags = r.u8()?;
+    let fingerprint = r.u64()?;
+    let lobby_name = r.str()?;
+    let host_name = r.str()?;
+    let module = r.str()?;
+    let build = r.str()?;
+    r.finish()?;
+    Ok(LobbyBeacon {
+        protocol,
+        lobby_id,
+        tcp_port,
+        players,
+        max_players,
+        has_password: (flags & 1) != 0,
+        hotjoin: (flags & 2) != 0,
+        fingerprint,
+        lobby_name,
+        host_name,
+        module,
+        build,
+    })
 }
 
 /// The host's answer to a hello.
@@ -347,7 +521,7 @@ pub fn encode(frame: &Frame) -> Vec<u8> {
     match frame {
         Frame::Hello(h) => {
             w = W::new(kind::HELLO);
-            w.u16(h.protocol).u8(h.join as u8).str(&h.name).str(&h.build).u64(h.fingerprint).blob(&h.bic, MAX_BIC);
+            w.u16(h.protocol).u8(h.join as u8).str(&h.name).str(&h.build).u64(h.fingerprint).bytes(&h.password_hash).blob(&h.bic, MAX_BIC);
         }
         Frame::Verdict(v) => {
             w = W::new(kind::VERDICT);
@@ -533,14 +707,19 @@ pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
             let protocol = r.u16()?;
             if protocol != PROTOCOL {
                 // The rest of the layout may differ: say only which protocol it was.
-                return Ok(Frame::Hello(Hello { protocol, join: JoinKind::Play, name: String::new(), build: String::new(), fingerprint: 0, bic: Vec::new() }));
+                return Ok(Frame::Hello(Hello { protocol, join: JoinKind::Play, name: String::new(), build: String::new(), fingerprint: 0, password_hash: [0; 32], bic: Vec::new() }));
             }
             let join = match r.u8()? {
                 1 => JoinKind::Download,
                 2 => JoinKind::Play,
                 _ => return Err(DecodeError::Invalid("a join kind other than 1 or 2")),
             };
-            Frame::Hello(Hello { protocol, join, name: r.str()?, build: r.str()?, fingerprint: r.u64()?, bic: r.blob(MAX_BIC)? })
+            let name = r.str()?;
+            let build = r.str()?;
+            let fingerprint = r.u64()?;
+            let pw: [u8; 32] = r.take(32)?.try_into().map_err(|_| DecodeError::Short)?;
+            let bic = r.blob(MAX_BIC)?;
+            Frame::Hello(Hello { protocol, join, name, build, fingerprint, password_hash: pw, bic })
         }
         kind::VERDICT => Frame::Verdict(Verdict { ok: r.bool()?, text: r.str()?, host_name: r.str()?, module: r.str()?, free_companions: r.u8()? }),
         kind::ASSIGN => Frame::Assign(Assign { creature: r.u32()?, host_creature: r.u32()?, module: r.str()? }),
@@ -722,8 +901,8 @@ mod tests {
 
     fn every() -> Vec<Frame> {
         vec![
-            Frame::Hello(Hello { protocol: PROTOCOL, join: JoinKind::Download, name: "Jack".into(), build: "0.1.0".into(), fingerprint: 0x1234_5678_9abc_def0, bic: Vec::new() }),
-            Frame::Hello(Hello { protocol: PROTOCOL, join: JoinKind::Play, name: "Bao-Dur".into(), build: String::new(), fingerprint: 0, bic: b"BIC V3.2test".to_vec() }),
+            Frame::Hello(Hello { protocol: PROTOCOL, join: JoinKind::Download, name: "Jack".into(), build: "0.1.0".into(), fingerprint: 0x1234_5678_9abc_def0, password_hash: password_hash("sith123"), bic: Vec::new() }),
+            Frame::Hello(Hello { protocol: PROTOCOL, join: JoinKind::Play, name: "Bao-Dur".into(), build: String::new(), fingerprint: 0, password_hash: [0; 32], bic: b"BIC V3.2test".to_vec() }),
             Frame::Verdict(Verdict { ok: false, text: "no free party member".into(), host_name: "Host".into(), module: "203tel".into(), free_companions: 0 }),
             Frame::Assign(Assign { creature: 0x81, host_creature: 0x7fff_ffff, module: "203tel".into() }),
             Frame::Move(GuestMove { seq: 7, position: [1.0, -2.5, 3.25], facing: 1.5, running: true, moving: false }),
@@ -845,5 +1024,52 @@ mod tests {
         assert!(r.frame(&save_file_frames("../evil.exe", b"x", 10)[0]).is_err());
         assert!(r.frame(&save_file_frames("C:\\evil", b"x", 10)[0]).is_err());
         assert!(r.frame(&save_file_frames(".hidden", b"x", 10)[0]).is_err());
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors_and_password_hash_is_domain_separated() {
+        let hex = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(hex(sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(hex(sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            hex(sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        assert_eq!(password_hash(""), [0u8; 32]);
+        let a = password_hash("kotor2");
+        let b = password_hash("kotor2");
+        let c = password_hash("kotor1");
+        assert!(constant_time_eq(&a, &b));
+        assert!(!constant_time_eq(&a, &c));
+        assert_ne!(a, sha256(b"kotor2"));
+    }
+
+    #[test]
+    fn lobby_beacon_and_query_round_trip_and_refuse_cuts() {
+        let q = encode_query();
+        assert!(is_query(&q));
+        assert!(!is_query(b"PRCB"));
+        let b = LobbyBeacon {
+            protocol: PROTOCOL,
+            lobby_id: 0xdead_beef_cafe_1234,
+            tcp_port: DEFAULT_PORT,
+            players: 2,
+            max_players: 3,
+            has_password: true,
+            hotjoin: true,
+            fingerprint: 0x1122_3344_5566_7788,
+            lobby_name: "Ebon Hawk Run".into(),
+            host_name: "Exile".into(),
+            module: "001ebo".into(),
+            build: "redemption 0.1.0".into(),
+        };
+        let bytes = encode_beacon(&b);
+        assert_eq!(decode_beacon(&bytes), Ok(b.clone()));
+        for n in 0..bytes.len() {
+            assert!(decode_beacon(&bytes[..n]).is_err(), "cut at {n}");
+        }
+        let mut long = bytes.clone();
+        long.push(0);
+        assert_eq!(decode_beacon(&long), Err(DecodeError::Trailing));
     }
 }

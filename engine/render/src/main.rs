@@ -172,6 +172,7 @@ mod audit_dialogues;
 mod audit_world;
 mod coop;
 mod coop_menu;
+mod coop_net;
 
 use std::path::PathBuf;
 use std::process;
@@ -276,10 +277,17 @@ options:
   --client match|messages    with --play --scripts (or --talk): scene sync mode (`match` default
                              or `messages`; TSL_CLIENT overrides when omitted)
   --seed N                   with --play --scripts (or --talk): simulation RNG seed
-  --coop-host [PORT]         host a co-op game (TCP PORT, default 5121); friends join with --coop-join
+  --coop-host [PORT]         host a co-op game (TCP PORT, default 5121); friends join via Server Browser or --coop-join
   --coop-join HOST[:PORT]    play in a co-op host's game (without --save, the host's game is downloaded)
   --coop-bic FILE            guest's custom CharGen .bic (spawned as extra party member until companions join)
   --coop-name NAME           the name the other co-op players see
+  --coop-lobby NAME          lobby title broadcast on LAN and to the master lobby directory
+  --coop-password SECRET     password required to join (verified by SHA-256 hash; never broadcast in plaintext)
+  --coop-no-hotjoin          start host with hotjoin locked (toggle live in-game with F8)
+  --coop-lan-only            only broadcast on LAN/VPN (do not register with the public master directory)
+  --coop-no-upnp             disable automatic UPnP IGD router port forwarding while hosting
+  --coop-directory URL       public master lobby directory URL (http:// or https://)
+  --coop-max-players N       maximum players allowed in the lobby (2..=4, default 3)
   --bench N                  render N animated frames offscreen and print frame time
   --sound                    play area music, ambience, sound objects, voice-over and GUI audio
                              (TSL_AUDIO_DEBUG=1 logs; TSL_AUDIO_NULL=1 runs headless)
@@ -386,6 +394,20 @@ struct Args {
     coop_bic: Option<PathBuf>,
     /// --coop-name NAME: the name the other players see.
     coop_name: Option<String>,
+    /// --coop-lobby NAME: lobby title announced in the LAN/online server browser.
+    coop_lobby: Option<String>,
+    /// --coop-password SECRET: lobby password (host requires it; guest sends its SHA-256 hash).
+    coop_password: Option<String>,
+    /// --coop-no-hotjoin: start with hotjoin locked (toggle live anytime with F8).
+    coop_no_hotjoin: bool,
+    /// --coop-lan-only: advertise on LAN/VPN only, not the public master directory.
+    coop_lan_only: bool,
+    /// --coop-no-upnp: disable automatic UPnP IGD port forwarding.
+    coop_no_upnp: bool,
+    /// --coop-directory URL: master lobby directory base URL (`http://...` or `https://...`).
+    coop_directory: Option<String>,
+    /// --coop-max-players N: maximum player slots in the lobby (2..=4, default 3).
+    coop_max_players: Option<u8>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -447,6 +469,13 @@ fn parse_args() -> Result<Args, String> {
         coop_join: None,
         coop_bic: None,
         coop_name: None,
+        coop_lobby: None,
+        coop_password: None,
+        coop_no_hotjoin: false,
+        coop_lan_only: false,
+        coop_no_upnp: false,
+        coop_directory: None,
+        coop_max_players: None,
     };
     let mut it = std::env::args().skip(1).peekable();
     let number = |v: Option<String>, what: &str| -> Result<f32, String> {
@@ -596,6 +625,16 @@ fn parse_args() -> Result<Args, String> {
             "--coop-join" => args.coop_join = Some(it.next().ok_or("--coop-join needs HOST[:PORT]")?),
             "--coop-bic" => args.coop_bic = Some(PathBuf::from(it.next().ok_or("--coop-bic needs a .bic character file")?)),
             "--coop-name" => args.coop_name = Some(it.next().ok_or("--coop-name needs a name")?),
+            "--coop-lobby" => args.coop_lobby = Some(it.next().ok_or("--coop-lobby needs a lobby name")?),
+            "--coop-password" => args.coop_password = Some(it.next().ok_or("--coop-password needs a password")?),
+            "--coop-no-hotjoin" => args.coop_no_hotjoin = true,
+            "--coop-lan-only" => args.coop_lan_only = true,
+            "--coop-no-upnp" => args.coop_no_upnp = true,
+            "--coop-directory" => args.coop_directory = Some(it.next().ok_or("--coop-directory needs a URL")?),
+            "--coop-max-players" => {
+                let n: u8 = it.next().ok_or("--coop-max-players needs a number")?.parse().map_err(|e| format!("--coop-max-players: {e}"))?;
+                args.coop_max_players = Some(n.clamp(2, 4));
+            }
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other => args.module = Some(other.to_ascii_lowercase()),
@@ -630,7 +669,8 @@ fn parse_args() -> Result<Args, String> {
         if args.save.is_none() {
             let game = args.game.clone().ok_or("compatible game data not found; use --game DIR")?;
             let name = args.coop_name.clone().unwrap_or_else(coop::default_name);
-            let dl = coop::download(&game, &address, &name, &|line| println!("coop: {line}"))?;
+            let password = args.coop_password.as_deref().unwrap_or("");
+            let dl = coop::download(&game, &address, &name, password, &|line| println!("coop: {line}"))?;
             args.save = Some(dl.save);
         }
     }
@@ -1266,8 +1306,39 @@ fn run(mut args: Args) -> Result<(), String> {
         _ => None,
     };
     // Co-op (coop.rs): the host's listener or the guest's play connection, once the game is up.
+    struct CoopGuard;
+    impl Drop for CoopGuard {
+        fn drop(&mut self) {
+            coop::shutdown();
+        }
+    }
     let coop_launch = match (args.coop_host, &args.coop_join) {
-        (Some(port), _) => Some(coop::Launch::Host { port }),
+        (Some(port), _) => {
+            let mut cfg = coop::Prefs::load().host_config();
+            cfg.port = port;
+            if let Some(lobby) = &args.coop_lobby {
+                cfg.lobby_name = lobby.clone();
+            }
+            if let Some(pw) = &args.coop_password {
+                cfg.password = pw.clone();
+            }
+            if args.coop_no_hotjoin {
+                cfg.hotjoin = false;
+            }
+            if args.coop_lan_only {
+                cfg.public_lobby = false;
+            }
+            if args.coop_no_upnp {
+                cfg.upnp = false;
+            }
+            if let Some(dir) = &args.coop_directory {
+                cfg.directory_url = dir.clone();
+            }
+            if let Some(max) = args.coop_max_players {
+                cfg.max_players = max;
+            }
+            Some(coop::Launch::Host(cfg))
+        }
         (None, Some(address)) => {
             let bic = match &args.coop_bic {
                 Some(p) if p.as_os_str().eq_ignore_ascii_case("none") => None,
@@ -1277,17 +1348,24 @@ fn run(mut args: Args) -> Result<(), String> {
                     default_bic.is_file().then_some(default_bic)
                 }
             };
-            Some(coop::Launch::Guest { address: address.clone(), bic })
+            Some(coop::Launch::Guest {
+                address: address.clone(),
+                bic,
+                password: args.coop_password.clone().unwrap_or_default(),
+            })
         }
         _ => None,
     };
-    if let Some(launch) = &coop_launch {
+    let _coop_guard = if let Some(launch) = &coop_launch {
         if ui.is_none() {
             return Err("co-op needs a game in play (--play --scripts with a save or a module)".into());
         }
         let name = args.coop_name.clone().unwrap_or_else(coop::default_name);
         coop::start(launch, &name, &game)?;
-    }
+        Some(CoopGuard)
+    } else {
+        None
+    };
     if let Some(ui) = ui.as_mut().filter(|_| !args.drive.is_empty() && redeemed_pt.is_none()) {
         let (game, pack) = (game.clone(), args.texture_pack.clone());
         let traveller = traveller.clone().ok_or("--drive: no traveller")?;

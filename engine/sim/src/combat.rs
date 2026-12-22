@@ -172,14 +172,19 @@ fn with_view_inner<R>(runner: &mut Runner, observer: &mut dyn Observer, source: 
     if !enabled() {
         return None;
     }
-    // The use range and use point of the doors an attack is on, for the attacker (the head's
-    // GetUseRange and : the walker's own request and the area's walkmeshes, worked out
-    // here, where the area isn't yet borrowed by the view's creatures).
+    // The use range and use point of the doors and placeables an attack is on, for the attacker
+    // (the head's GetUseRange, door_use_point, and placeable_action_point, worked out here where
+    // the area isn't yet borrowed by the view's creatures).
     let door_uses: std::collections::HashMap<u32, tsl_walkmesh::use_range::DoorUse> = match source {
         Some(walker) if heads => door_targets.iter().filter_map(|&d| crate::use_range::door_use(runner, walker, d).map(|u| (d, u))).collect(),
         _ => Default::default(),
     };
     let door_found: std::collections::HashMap<u32, [f32; 3]> = door_uses.iter().map(|(&d, u)| (d, u.found)).collect();
+    let placeable_uses: std::collections::HashMap<u32, ([f32; 3], f32, f32)> = match source {
+        Some(walker) if heads => door_targets.iter().filter_map(|&p| crate::use_range::placeable_use(runner, walker, p).map(|u| (p, u))).collect(),
+        _ => Default::default(),
+    };
+    let placeable_points: std::collections::HashMap<u32, [f32; 3]> = placeable_uses.iter().map(|(&p, u)| (p, u.0)).collect();
     // The walker's own pathing record, which GetUseRange reads.
     let head_requests: std::collections::HashMap<u32, (u32, f32)> = match source {
         Some(walker) if heads => runner.server.state(walker).and_then(|s| s.motion.path.as_ref()).map(|p| (walker, (p.info.u(0x38), p.info.f(0x0c)))).into_iter().collect(),
@@ -225,8 +230,15 @@ fn with_view_inner<R>(runner: &mut Runner, observer: &mut dyn Observer, source: 
         .collect();
     let area = runner.server.area.as_mut()?;
     let crate::area::Area { objects, walkmesh, list, .. } = area;
-    // The doors as the attack code reads them (`Breakable`), and what they were.
-    let doors: Vec<(u32, tsl_world::breakable::Breakable)> = objects.values().filter_map(|t| if let Thing::Door(d) = t { Some((d.object.id.0, breakable_of(d))) } else { None }).collect();
+    // The doors and placeables as the attack code reads them (`Breakable`), and what they were.
+    let doors: Vec<(u32, tsl_world::breakable::Breakable)> = objects
+        .values()
+        .filter_map(|t| match t {
+            Thing::Door(d) => Some((d.object.id.0, breakable_of(d))),
+            Thing::Placeable(p) => Some((p.object.id.0, breakable_of_placeable(p))),
+            _ => None,
+        })
+        .collect();
     let doors_before: std::collections::HashMap<u32, tsl_world::breakable::Breakable> = doors.iter().cloned().collect();
     let walkers: std::collections::HashMap<u32, (f32, f32)> = if heads { objects.values().filter_map(|t| if let Thing::Creature(c) = t { Some((c.data.object.id.0, (c.pathfind.radius, c.pathfind.height))) } else { None }).collect() } else { Default::default() };
     // The creature test of the head's TestDirectLine, over a snapshot of the area's list (its
@@ -303,6 +315,11 @@ fn with_view_inner<R>(runner: &mut Runner, observer: &mut dyn Observer, source: 
                 Some((range, u.point))
             })),
             door_point: Some(Box::new(move |door| door_found.get(&door).copied())),
+            placeable_range: Some(Box::new(move |placeable, flag5| {
+                let &(point, r0, r1) = placeable_uses.get(&placeable)?;
+                Some((if flag5 { r1 } else { r0 }, point))
+            })),
+            placeable_point: Some(Box::new(move |placeable| placeable_points.get(&placeable).copied())),
             requests: head_requests,
         });
     }
@@ -389,19 +406,48 @@ fn breakable_of(d: &tsl_world::Door) -> tsl_world::breakable::Breakable {
     }
 }
 
-/// What a view did to the doors it was given goes back to them: the hit points, the plot flag, the
-/// lock and the animation (the event that plays the animation back is `apply_record`'s).
+/// A placeable as the attack code reads it (tsl-world's `Breakable`): its CSWSObject fields,
+/// lock, and hardness.
+fn breakable_of_placeable(p: &tsl_world::Placeable) -> tsl_world::breakable::Breakable {
+    tsl_world::breakable::Breakable {
+        kind: tsl_world::breakable::TYPE_PLACEABLE,
+        position: p.object.position.map(f32::from_bits),
+        area: p.object.area.0,
+        plot: p.object.plot,
+        hit_points: p.object.current_hp as i32,
+        max_hit_points: p.object.max_hp as i32,
+        bonus_hit_points: p.object.bonus_hp as i32,
+        min_one_hp: p.object.min_one_hp,
+        open_state: 0,
+        locked: p.locked,
+        animation: p.object.animation,
+        hardness: p.hardness,
+    }
+}
+
+/// What a view did to the doors and placeables it was given goes back to them: the hit points,
+/// the plot flag, the lock and the animation (the event that plays the animation back is
+/// `apply_record`'s).
 fn write_back_doors(runner: &mut Runner, before: &std::collections::HashMap<u32, tsl_world::breakable::Breakable>, after: &std::collections::HashMap<u32, tsl_world::breakable::Breakable>) {
     let Some(area) = runner.server.area.as_mut() else { return };
     for (id, now) in after {
         if before.get(id) == Some(now) {
             continue;
         }
-        if let Some(Thing::Door(d)) = area.objects.get_mut(&ObjectId(*id)) {
-            d.object.current_hp = now.hit_points as u32;
-            d.object.plot = now.plot;
-            d.locked = now.locked;
-            d.object.animation = now.animation;
+        match area.objects.get_mut(&ObjectId(*id)) {
+            Some(Thing::Door(d)) => {
+                d.object.current_hp = now.hit_points as u32;
+                d.object.plot = now.plot;
+                d.locked = now.locked;
+                d.object.animation = now.animation;
+            }
+            Some(Thing::Placeable(p)) => {
+                p.object.current_hp = now.hit_points as u32;
+                p.object.plot = now.plot;
+                p.locked = now.locked;
+                p.object.animation = now.animation;
+            }
+            _ => {}
         }
     }
 }
@@ -1365,9 +1411,10 @@ pub fn attack_action(runner: &mut Runner, id: u32, node: &mut Node, observer: &m
     // the simulation's lists, which frees the attacker for the AI's next choice as the game's
     // creature was.)
     let seen = if runner.fights.is_some() { recorded.map(|a| a.target) } else { Some(target) };
-    // A door as the target: its use range and use point for the attacker, its hardness (the head and
-    // the round ask them), and the head's goal and goal range kept on the walker the move reads them from.
-    let doors: Vec<u32> = if matches!(runner.thing(target), Some(Thing::Door(_))) { vec![target] } else { Vec::new() };
+    // A door or placeable as the target: its use range and use point for the attacker, its
+    // hardness (the head and the round ask them), and the head's goal and goal range kept on the
+    // walker the move reads them from.
+    let doors: Vec<u32> = if matches!(runner.thing(target), Some(Thing::Door(_) | Thing::Placeable(_))) { vec![target] } else { Vec::new() };
     let head = with_head_view_doors(runner, observer, id, seen, &doors, |v| {
         let r = tsl_combat::heads::approach(v, ObjectId(id), &mut an);
         (r, !v.combat.heads.nodes.is_empty())
@@ -1708,7 +1755,7 @@ pub fn attacked_event(runner: &mut Runner, caller: u32, object: u32, observer: &
 /// other type through its own.
 pub fn apply_effect_event(runner: &mut Runner, caller: u32, object: u32, effect: GameEffect, observer: &mut dyn Observer) {
     if runner.creature_of(object).is_none() {
-        if matches!(runner.thing(object), Some(Thing::Door(_))) {
+        if matches!(runner.thing(object), Some(Thing::Door(_) | Thing::Placeable(_))) {
             apply_door_effect(runner, object, effect, observer);
         }
         return;
@@ -2101,5 +2148,77 @@ mod tests {
             vec![tsl_events::kind::TIMED_EVENT, tsl_events::kind::DESTROY_OBJECT],
             "DESTROY_OBJECT must be queued after non-destroy events and SCRIPT_DEATH"
         );
+    }
+
+    #[test]
+    fn bashing_a_locked_placeable_queues_damages_and_schedules_death_destroy() {
+        let mut runner = Runner::new(
+            crate::server::Server::blank_for_test(),
+            tsl_nwscript::nss::Definitions { functions: Vec::new(), constants: Vec::new(), engine_types: Vec::new() },
+        );
+        runner.server.rules.rule_tables = Some(tsl_world::tables::RuleTables::load(|_| None));
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(&tsl_formats::lyt::Layout::default(), tsl_walkmesh::SurfaceMaterials::from_masks(masks), |_| Ok(None)).unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        let pc = 0x70u32;
+        let chest = 0x9bu32;
+
+        let mut droid = tsl_world::Creature::new(ObjectId(pc));
+        droid.object.area = ObjectId(1);
+        droid.party_member = 1;
+        droid.object.max_hp = 30;
+        droid.object.current_hp = 30;
+        droid.effect_fields.ai_state = 0x84;
+        area.list.push(ObjectId(pc));
+        area.objects.insert(
+            ObjectId(pc),
+            Thing::Creature(Box::new(crate::area::Creature { data: droid, pathfind: tsl_walkmesh::Walker::new(pc, 0.4, 0.4, 1.4) })),
+        );
+
+        let mut plc = tsl_world::Placeable::new(ObjectId(chest));
+        plc.object.area = ObjectId(1);
+        plc.object.tag = b"fl_spikes".to_vec();
+        plc.object.max_hp = 15;
+        plc.object.current_hp = 15;
+        plc.object.animation = 0x275c;
+        plc.locked = 1;
+        plc.useable = 1;
+        plc.has_inventory = 1;
+        plc.hardness = 5;
+        area.list.push(ObjectId(chest));
+        area.objects.insert(ObjectId(chest), Thing::Placeable(Box::new(plc)));
+        runner.server.area = Some(area);
+        runner.server.party.creatures.push(pc);
+        runner.server.party.client_slots.push(pc);
+        runner.server.state_mut(pc);
+
+        // 1. AddAttackAction must accept the locked placeable target and queue an attack round action.
+        add_attack_actions_queued(&mut runner, pc, chest, 0, 0, 0);
+        let round_targets: Vec<u32> = runner.creature_of(pc).unwrap().data.combat_round.actions.iter().map(|a| a.target).collect();
+        assert_eq!(round_targets, vec![chest], "AddAttackAction must queue an attack against a locked placeable");
+
+        // 2. Applying instant lethal damage must reduce HP, set plot, fire SCRIPT_EVENT_DEATH,
+        // and schedule DESTROY_OBJECT so CSWSPlaceable spawns its unlocked Remains bag.
+        let mut dmg = GameEffect::new(99, 1);
+        dmg.kind = tsl_combat::deliver::EFFECT_DAMAGE;
+        dmg.creator = pc;
+        dmg.count = 22;
+        let mut ints = vec![-1i32; 22];
+        ints[14] = 20; // TOTAL
+        ints[0x10] = 0; // DELAY
+        ints[0x11] = 0x4007; // PHYSICAL
+        ints[0x13] = 1; // WORKED_OUT
+        ints[0x14] = 0; // SHIELD_FLAG
+        ints[0x15] = 0; // NO_MESSAGE
+        dmg.ints = Some(ints);
+        apply_effect_event(&mut runner, pc, chest, dmg, &mut crate::script::Quiet);
+        let Thing::Placeable(after) = runner.thing(chest).expect("placeable still present until DESTROY_OBJECT") else {
+            panic!("expected placeable");
+        };
+        assert!((after.object.current_hp as i32) <= 0, "placeable HP must drop to <= 0");
+        assert_eq!(after.object.plot, 1, "dying placeable sets plot=1 until DESTROY_OBJECT runs");
+        let events: Vec<(u32, u32)> = runner.server.events.events.iter().filter(|e| e.object == chest).map(|e| (e.kind, e.time)).collect();
+        assert!(events.iter().any(|&(k, _)| k == tsl_events::kind::SIGNAL_EVENT), "OnDamaged/OnDeath signal events must be queued: {events:?}");
+        assert!(events.iter().any(|&(k, _)| k == tsl_events::kind::DESTROY_OBJECT), "DESTROY_OBJECT must be queued for bashed placeable: {events:?}");
     }
 }

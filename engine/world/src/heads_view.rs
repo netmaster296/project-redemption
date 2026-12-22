@@ -35,6 +35,10 @@ pub type DoorRange<'a> = Box<dyn Fn(u32, f32, u32, f32, bool, bool) -> Option<(f
 /// for a door: its use point nearest the walker (the walkmesh's height not added).
 pub type DoorPoint<'a> = Box<dyn Fn(u32) -> Option<[f32; 3]> + 'a>;
 
+/// A placeable target's GetUseRange as the simulation works it out: the placeable and `flag5`
+/// give the range and nearest action point; None where it can't be told.
+pub type PlaceableRange<'a> = Box<dyn Fn(u32, bool) -> Option<(f32, [f32; 3])> + 'a>;
+
 /// What the simulation supplies for the heads.
 pub struct HeadFacts<'a> {
     pub line_of_sight: Line<'a>,
@@ -44,6 +48,9 @@ pub struct HeadFacts<'a> {
     /// A door target's use range and use point (None: the head's door cases are Left).
     pub door_range: Option<DoorRange<'a>>,
     pub door_point: Option<DoorPoint<'a>>,
+    /// A placeable target's use range and nearest action point.
+    pub placeable_range: Option<PlaceableRange<'a>>,
+    pub placeable_point: Option<DoorPoint<'a>>,
     /// Each walker's CPathfindInformation goal and goal range as its request held
     /// them when the view was made (the engine reads them from the creature's own record, where the
     /// last head, or the walk, left them); a head's writes in the view take over from there.
@@ -101,23 +108,37 @@ impl HeadCalls for RulesView<'_> {
     fn pathing_radius_height(&self, c: ObjectId) -> Answer<(f32, f32)> {
         self.head_facts()?.walkers.get(&c.0).copied().ok_or(Left)
     }
-    /// CSWSCreature::GetUseRange for a door (the others are Left): the range from the walker's
-    /// request - the goal and goal range the head wrote last, else the ones the
+    /// CSWSCreature::GetUseRange for a door or placeable (others are Left): the range from the
+    /// walker's request - the goal and goal range the head wrote last, else the ones the
     /// walker's record held - and its radius (+4), and the use point the simulation worked out.
     fn use_range(&mut self, c: ObjectId, target: u32, _position: [f32; 3], flag5: u32, flag6: u32) -> Answer<(f32, [f32; 3])> {
         let facts = self.head_facts()?;
-        let door = facts.door_range.as_ref().ok_or(Left)?;
-        let (radius, _) = facts.walkers.get(&c.0).copied().ok_or(Left)?;
-        let (stored_goal, stored_range) = facts.requests.get(&c.0).copied().unwrap_or((crate::INVALID.0, 0.0));
-        let pathing = &self.combat.heads.pathing;
-        let goal = pathing.iter().rev().find(|(o, g, _)| *o == c && g.is_some()).and_then(|(_, g, _)| *g).unwrap_or(stored_goal);
-        let goal_range = pathing.iter().rev().find(|(o, _, r)| *o == c && r.is_some()).and_then(|(_, _, r)| *r).unwrap_or(stored_range);
-        door(target, radius, goal, goal_range, flag5 != 0, flag6 != 0).ok_or(Left)
+        if let Some(door) = facts.door_range.as_ref() {
+            let (radius, _) = facts.walkers.get(&c.0).copied().ok_or(Left)?;
+            let (stored_goal, stored_range) = facts.requests.get(&c.0).copied().unwrap_or((crate::INVALID.0, 0.0));
+            let pathing = &self.combat.heads.pathing;
+            let goal = pathing.iter().rev().find(|(o, g, _)| *o == c && g.is_some()).and_then(|(_, g, _)| *g).unwrap_or(stored_goal);
+            let goal_range = pathing.iter().rev().find(|(o, _, r)| *o == c && r.is_some()).and_then(|(_, _, r)| *r).unwrap_or(stored_range);
+            if let Some(found) = door(target, radius, goal, goal_range, flag5 != 0, flag6 != 0) {
+                return Ok(found);
+            }
+        }
+        if let Some(placeable) = facts.placeable_range.as_ref()
+            && let Some(found) = placeable(target, flag5 != 0)
+        {
+            return Ok(found);
+        }
+        Err(Left)
     }
     /// on a door: its use point nearest the walker.
     fn door_use_point(&mut self, door: u32, _from: [f32; 3]) -> Answer<[f32; 3]> {
         let point = self.head_facts()?.door_point.as_ref().ok_or(Left)?;
         point(door).ok_or(Left)
+    }
+    /// CSWSPlaceable::GetNearestActionPoint: the placeable's nearest action point to the walker.
+    fn placeable_action_point(&mut self, placeable: u32, _from: [f32; 3]) -> Answer<[f32; 3]> {
+        let point = self.head_facts()?.placeable_point.as_ref().ok_or(Left)?;
+        point(placeable).ok_or(Left)
     }
     fn line_of_sight(&self, _c: ObjectId, from: [f32; 3], to: [f32; 3], _target: u32, _ranged: u32) -> Answer<bool> {
         (self.head_facts()?.line_of_sight)(from, to).ok_or(Left)

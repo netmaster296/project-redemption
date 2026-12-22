@@ -3021,6 +3021,17 @@ impl PlayUi {
     /// acts on. True when taken.
     fn game_key(&mut self, key: KeyCode, play: &mut Play) -> bool {
         use tsl_render::input::event as ev;
+        // Co-op host live Hotjoin toggle (`F8`): works in both Classic and Redeemed combat modes.
+        if key == KeyCode::F8 && crate::coop::is_host() {
+            if let Some(open) = crate::coop::toggle_hotjoin() {
+                let text = if open { "CO-OP HOTJOIN: OPEN" } else { "CO-OP HOTJOIN: LOCKED" };
+                self.show_bark_bubble(crate::gui_bark::NONE, text.as_bytes(), None, 1);
+                if let Some(bark) = self.bark.as_mut() {
+                    bark.bubble.time = 3.0;
+                }
+            }
+            return true;
+        }
         // When Redeemed's 8-slot bottom-left action bar replaces the hidden vanilla bar, yield
         // `1..8`, arrow navigation, and `Enter` directly to `RedeemedPlaytest` so pressing a slot
         // hotkey or Enter always executes the visible equipped spell/item instead of hidden vanilla slots.
@@ -8810,6 +8821,193 @@ mod redeemed_vanilla_menu_tests {
                 door_opened,
                 "use_door_ahead on locked 001ebo security door ({did:#x}) MUST Security-unlock AND open the door!"
             );
+        }
+    }
+
+    /// Regression test: after switching Redeemed Action -> Classic (F7) in the `001ebo` prologue,
+    /// T3-M4 must be able to target a locked container (`fl_spikes` / `med_bin`), select Bash from
+    /// the vanilla target bar, walk into range, damage it through combat rounds, shatter it, and
+    /// receive its unlocked lootable `Remains` bag in the area.
+    #[test]
+    fn prologue_001ebo_t3m4_classic_bash_locked_container_after_f7() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("001ebo"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res 001ebo");
+        let t = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten())
+            .expect("chargen tables");
+        let mut ch = tsl_world::chargen::Character::class_selection(&t, &mut tsl_world::chargen::Rand(11)).remove(4);
+        ch.quick(&t);
+        let _ = ch.set_name(b"Meetra Surik");
+        let bic = ch.bic(&t);
+
+        let mut area = Area::load(&mut res, "001ebo", true).expect("001ebo area");
+        let spot = area.entry.expect("001ebo entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play 001ebo");
+        play.driving = true;
+        let sim = crate::playsim::PlaySim::new_game(&game, "001ebo", &bic, &scene, play.instance).expect("PlaySim 001ebo");
+        let mut ui = PlayUi::with_sim(&game, sim, "001ebo", &play, None, (1280, 720), 55.0).expect("PlayUi 001ebo");
+        ui.load_fades = false;
+        // Start in Redeemed mode, then simulate pressing F7 to switch back to Classic combat.
+        ui.set_redeemed_combat_active(true, true);
+        ui.set_hide_vanilla_hud(false);
+        ui.set_hide_vanilla_action_bar(true);
+
+        let step_ui = |ui: &mut PlayUi, scene: &mut Scene, play: &mut Play, n: usize| {
+            let dt = 1.0 / 30.0;
+            for _ in 0..n {
+                ui.headless_movies();
+                let framed = ui.frame(dt, scene, Some(play), false);
+                ui.headless_movies();
+                let _ = play.frame(scene, Vec2::ZERO, false, dt, true, ui.walking_area());
+                let _ = framed;
+            }
+        };
+
+        let mut switched_to_t3 = false;
+        for _ in 0..600 {
+            step_ui(&mut ui, &mut scene, &mut play, 2);
+            if ui.shown.captures() {
+                ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+            } else if ui.talk.is_some() {
+                ui.input_blocks.count_down_at(1000);
+                if ui.dialog.is_message() {
+                    ui.input(0x27);
+                } else {
+                    ui.input(crate::gui_dialog::EV_REPLY_1);
+                }
+            }
+            if let Some(snap) = SimPartySnapshot::from_server(&ui.sim.runner.server, &scene, play.instance)
+                && snap.pc_is_droid
+                && ui.talk.is_none()
+                && !ui.shown.captures()
+            {
+                switched_to_t3 = true;
+                break;
+            }
+        }
+        assert!(switched_to_t3, "001ebo startup must hand control to T3-M4");
+
+        // Switch Redeemed Action -> Classic (exact F7 state handoff on Overlay).
+        ui.set_redeemed_combat_active(false, true);
+        ui.set_hide_vanilla_hud(false);
+        ui.set_hide_vanilla_action_bar(false);
+        ui.input.tutorial_gate = crate::tutorial_window::Gate::default();
+        // Let the prologue's opening `a_controls` bark settle (it runs ~0.5 s after control transfer).
+        step_ui(&mut ui, &mut scene, &mut play, 90);
+
+        // Pick a locked, non-plot container with items (`fl_spikes` or `med_bin`).
+        let (cid, cpos, initial_hp, initial_hardness, initial_items) = {
+            let sarea = ui.sim.runner.server.area.as_ref().expect("001ebo area");
+            sarea
+                .list
+                .iter()
+                .filter_map(|&id| match sarea.objects.get(&id) {
+                    Some(tsl_sim::Thing::Placeable(p)) if p.locked != 0 && p.object.plot == 0 && p.has_inventory != 0 => {
+                        let tag = String::from_utf8_lossy(&p.object.tag).to_ascii_lowercase();
+                        let prio = if tag == "fl_spikes" { 0 } else if tag == "med_bin" { 1 } else { 2 };
+                        Some((prio, id.0, Vec3::from(p.object.position()), p.object.current_hp as i32, p.hardness, p.inventory.len(), tag))
+                    }
+                    _ => None,
+                })
+                .min_by_key(|x| x.0)
+                .map(|(_, id, pos, hp, hard, items, tag)| {
+                    println!("001ebo bash target: {id:#x} ({tag}) hp={hp} hardness={hard} items={items} pos={pos:?}");
+                    (id, pos, hp, hard, items)
+                })
+                .expect("001ebo must have a locked container")
+        };
+
+        // Place T3-M4 within approach distance of the locked container and target it.
+        let use_pt = ui.sim.runner.use_range(ui.sim.pc, cid).map(|(p, _)| Vec3::from(p)).unwrap_or(cpos);
+        let dir = (use_pt - cpos).truncate().normalize_or_zero();
+        let start = if dir.length_squared() > 0.1 { use_pt + Vec3::new(dir.x * 1.2, dir.y * 1.2, 0.0) } else { use_pt };
+        play.player.pos = start;
+        ui.sim.runner.set_position(ui.sim.pc, start.to_array());
+        ui.set_target(Some(cid), Some(&mut play));
+        step_ui(&mut ui, &mut scene, &mut play, 2);
+        let mut cam = play.camera(&Camera::new(Vec3::ZERO, 0.0, 0.0));
+        cam.fov = ui.style_fov;
+        ui.sync_hud(&scene, &cam, Some(&play));
+
+        // Target slot 0 must be Bash (`Act::Bash`).
+        let slot0 = ui.hud_state.target_entry(0).cloned();
+        assert_eq!(
+            slot0.as_ref().map(|e| e.act),
+            Some(tsl_render::action_lists::Act::Bash),
+            "Target slot 0 on locked 001ebo container must be Bash, got {slot0:?}"
+        );
+        ui.activate_slot(true, 0);
+
+        let before_ids: std::collections::HashSet<u32> = ui
+            .sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .list
+            .iter()
+            .map(|id| id.0)
+            .collect();
+
+        // Advance simulation up to 25 seconds of combat rounds so T3-M4 bashes the container open.
+        let mut damaged = false;
+        let mut broken = false;
+        let mut remains_id = None;
+        let mut tutorial_open_frames = 0u32;
+        for step in 0..750 {
+            step_ui(&mut ui, &mut scene, &mut play, 1);
+            if ui.shown.captures() {
+                tutorial_open_frames += 1;
+                // Wait 3 frames so the tutorial's pause request settles (like a real player), then press Enter.
+                if tutorial_open_frames == 3 {
+                    ui.key(KeyCode::Enter, true, &scene, Some(&mut play));
+                    tutorial_open_frames = 0;
+                }
+            } else {
+                tutorial_open_frames = 0;
+            }
+            if step == 30 || step == 120 || step == 240 {
+                let st = ui.sim.runner.server.state(ui.sim.pc);
+                let q: Vec<u32> = st.map(|s| s.actions.nodes.iter().map(|n| n.kind).collect()).unwrap_or_default();
+                let r = ui.sim.runner.creature_of(ui.sim.pc).map(|c| (c.data.combat_round.actions.len(), c.data.combat_round.get(0xa84, 4), c.data.combat_round.get(0xa94, 4)));
+                let hp = ui.sim.runner.thing(cid).map(|t| t.object().current_hp as i32);
+                println!("001ebo bash diag step={step} paused={} pc_pos={:?} queue={q:x?} round={r:?} chest_hp={hp:?}", ui.shown.game_paused, play.player.pos);
+            }
+            if let Some(tsl_sim::Thing::Placeable(p)) = ui.sim.runner.thing(cid) {
+                let hp = p.object.current_hp as i32;
+                if hp < initial_hp && !damaged {
+                    println!("001ebo bash: container {cid:#x} damaged at step {step}: hp {initial_hp} -> {hp} (hardness {initial_hardness})");
+                    damaged = true;
+                }
+            } else {
+                broken = true;
+                if let Some(sarea) = ui.sim.runner.server.area.as_ref() {
+                    for &oid in &sarea.list {
+                        if !before_ids.contains(&oid.0)
+                            && let Some(tsl_sim::Thing::Placeable(bag)) = sarea.objects.get(&oid)
+                            && bag.is_body_bag != 0
+                        {
+                            remains_id = Some((oid.0, bag.locked, bag.inventory.len()));
+                            println!("001ebo bash: Remains bag {:#x} spawned at step {step} (locked={}, items={})", oid.0, bag.locked, bag.inventory.len());
+                            break;
+                        }
+                    }
+                }
+                if remains_id.is_some() || initial_items == 0 {
+                    break;
+                }
+            }
+        }
+        assert!(damaged, "T3-M4 must deal bash damage to locked container {cid:#x} (initial_hp={initial_hp}, hardness={initial_hardness})");
+        assert!(broken, "T3-M4 must destroy locked container {cid:#x} in Classic combat after F7");
+        if initial_items > 0 {
+            let (bid, locked, count) = remains_id.expect("Bashed non-empty container must spawn an unlocked Remains bag");
+            assert_eq!(locked, 0, "Remains bag {bid:#x} must be unlocked");
+            assert!(count > 0, "Remains bag {bid:#x} must hold container's items");
         }
     }
 

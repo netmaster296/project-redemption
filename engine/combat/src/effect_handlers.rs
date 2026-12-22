@@ -69,11 +69,16 @@ pub fn on_apply<W: CombatWorld + ?Sized>(w: &mut W, o: Option<W::Object>, e: Opt
 
 // --- a door's damage -------------------------------------------------------------------------------
 
-/// The events the door branch queues: play an animation (9) and signal a script event (10).
+/// The events the door/placeable branch queues: play an animation (9), signal a script event
+/// (10), and destroy a broken placeable (11).
 const EVENT_PLAY_ANIMATION: u32 = 9;
 const EVENT_SIGNAL: u32 = 10;
-/// The script event type of OnDamaged.
+const EVENT_DESTROY: u32 = 11;
+/// The script event types for OnDamaged (4) and OnDeath (10).
 const SCRIPT_EVENT_DAMAGED: u16 = 4;
+const SCRIPT_EVENT_DEATH: u16 = 10;
+/// Delay (ms) before a bashed placeable executes DESTROY_OBJECT (ClosePlaceable + SpawnBodyBag + Delete).
+const PLACEABLE_DESTROY_DELAY_MS: u32 = 500;
 /// The closed door's animation and the placeable's (0x2726, 0x275c: the ones the handler plays
 /// back), and the one it sets (0x271e).
 const ANIMATION_DOOR_CLOSED: u32 = 0x2726;
@@ -96,7 +101,9 @@ fn damage_door<W: CombatWorld + ?Sized>(w: &mut W, o: W::Object, creator: u32, t
         return Err(Left);
     }
     let id = w.object_id(o);
-    if w.door_by_id(id)?.is_none() {
+    let is_door = w.door_by_id(id)?.is_some();
+    let is_placeable = !is_door && w.placeable_by_id(id)?.is_some();
+    if !is_door && !is_placeable {
         return Err(Left);
     }
     // : the creator as a creature (CServerExoApp::GetCreatureByGameObjectID).
@@ -124,7 +131,7 @@ fn damage_door<W: CombatWorld + ?Sized>(w: &mut W, o: W::Object, creator: u32, t
     object_do_damage(w, o, total)?;
     // : OnDamaged (a script event 4 from the creator, delta 0, with SetInteger(0, the damage) at ).
     w.add_script_event_integer(creator, id, EVENT_SIGNAL, SCRIPT_EVENT_DAMAGED, total)?;
-    // : the combat message (the creator, the door, the effect's integers), and for a creature
+    // : the combat message (the creator, the object, the effect's integers), and for a creature
     // attacker its combat state and the message.
     if let Some(a) = attacker {
         let mut message = Message::new(0).object(0, creator).object(1, id);
@@ -134,10 +141,17 @@ fn damage_door<W: CombatWorld + ?Sized>(w: &mut W, o: W::Object, creator: u32, t
         w.set_combat_state(a, INVALID)?;
         w.broadcast_combat(a, message, 0)?;
     }
-    // : GetDead == 1: the plot flag, the lock cleared, OpenDoor(creator); the attacker's actions cleared.
+    // : GetDead == 1: for a door, set plot, unlock and open; for a placeable, fire OnDeath and
+    // schedule DESTROY_OBJECT (which closes any open container, spawns the unlocked Remains bag
+    // with its items, and removes the broken placeable). Clear attacker actions in both cases.
     if w.object_dead(o)? {
         w.set_object_plot(o, 1)?;
-        w.door_unlock_open(o, creator)?;
+        if is_door {
+            w.door_unlock_open(o, creator)?;
+        } else {
+            w.add_event(0, 0, creator, id, EVENT_SIGNAL, EventData::ScriptEvent(SCRIPT_EVENT_DEATH))?;
+            w.add_event(0, PLACEABLE_DESTROY_DELAY_MS, creator, id, EVENT_DESTROY, EventData::Value(0))?;
+        }
         if let Some(a) = attacker {
             w.clear_all_actions(a, 1)?;
         }

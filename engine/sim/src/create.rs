@@ -329,16 +329,30 @@ pub fn body_bag(runner: &mut Runner, id: u32) -> Option<u32> {
         s.state_mut(id).destroy_event = true;
     }
     let area = s.area.as_ref()?;
-    let Some(Thing::Creature(c)) = area.objects.get(&ObjectId(id)) else { return None };
-    let c = &c.data;
-    let hp = (c.object.current_hp as u16).wrapping_add(c.object.bonus_hp as u16) as i16;
-    if c.stats.is_pc != 0 || c.is_destroyable == 0 || c.party_member != 0 || hp > 0 {
-        return None;
-    }
-    let mut world = crate::items::SimItems::new(runner);
-    world.pin_creature(id);
-    match tsl_items::spawn_bag::spawn_body_bag(&mut world, id) {
-        Ok(bag) if bag != INVALID => Some(bag),
+    match area.objects.get(&ObjectId(id)) {
+        Some(Thing::Creature(c)) => {
+            let c = &c.data;
+            let hp = (c.object.current_hp as u16).wrapping_add(c.object.bonus_hp as u16) as i16;
+            if c.stats.is_pc != 0 || c.is_destroyable == 0 || c.party_member != 0 || hp > 0 {
+                return None;
+            }
+            let mut world = crate::items::SimItems::new(runner);
+            world.pin_creature(id);
+            match tsl_items::spawn_bag::spawn_body_bag(&mut world, id) {
+                Ok(bag) if bag != INVALID => Some(bag),
+                _ => None,
+            }
+        }
+        Some(Thing::Placeable(p)) => {
+            if p.is_body_bag != 0 || p.has_inventory == 0 || p.inventory.is_empty() {
+                return None;
+            }
+            let mut world = crate::items::SimItems::new(runner);
+            match tsl_items::spawn_bag::spawn_body_bag(&mut world, id) {
+                Ok(bag) if bag != INVALID => Some(bag),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

@@ -2452,6 +2452,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsl-lobby"
+version = "0.1.0"
+
+[[package]]
 name = "tsl-minigame"
 version = "0.1.0"
 dependencies = [

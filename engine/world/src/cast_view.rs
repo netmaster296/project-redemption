@@ -96,6 +96,9 @@ impl Casts for RulesView<'_> {
         if let Some(c) = self.creature(ObjectId(id)) {
             return Ok(Some((5, c.object.area.0, c.object.position.map(f32::from_bits))));
         }
+        if let Some(b) = self.breakable(id) {
+            return Ok(Some((b.kind, b.area, b.position)));
+        }
         Ok(self.casts.as_ref().ok_or(Left)?.objects.get(&id).copied())
     }
     /// The equipped items' base item types (the equipment list's last item in each of the

@@ -1,0 +1,16 @@
+[package]
+name = "tsl-lobby"
+version = "0.1.0"
+edition = "2024"
+license-file.workspace = true
+rust-version.workspace = true
+description = "Lightweight standalone Project Redemption co-op public master lobby directory server"
+
+[[bin]]
+name = "redemption-lobby"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

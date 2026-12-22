@@ -1,5 +1,7 @@
 use tsl_rules::game_effect::GameEffect;
 
+/// CGameObject +8 for a placeable.
+pub const TYPE_PLACEABLE: u8 = 9;
 /// CGameObject +8 for a door.
 pub const TYPE_DOOR: u8 = 10;
 

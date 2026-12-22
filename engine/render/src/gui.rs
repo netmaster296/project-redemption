@@ -410,19 +410,19 @@ pub struct Gui {
     /// Whether the user has Redeemed Combat enabled in Main Menu -> Options -> Mods.
     redeemed_combat: bool,
     /// The Co-op screen's Host from Save: the Load Game screen is up to pick the save to host from
-    /// (the port, the player's name).
-    coop_host: Option<(u16, String)>,
-    /// The Co-op screen's Host a New Game: Character Creation is up for the host (port, name).
-    coop_host_new: Option<(u16, String)>,
+    /// (host config, player's name).
+    coop_host: Option<(crate::coop::HostConfig, String)>,
+    /// The Co-op screen's Host a New Game: Character Creation is up for the host (config, name).
+    coop_host_new: Option<(crate::coop::HostConfig, String)>,
     /// The Co-op screen's Guest Character button: Character Creation is up to save `guest.bic`
     /// and return right back to the Co-op screen.
     coop_guest_create: bool,
     /// The Co-op screen's Join a Game when the host has no free companion yet and the guest had no
     /// saved `guest.bic`: Character Creation is up; on Play, saves `guest.bic` and joins `address`.
-    coop_join_chargen: Option<(String, String)>,
-    /// The Co-op screen's Join a Game: the host's address, player's name, downloaded save folder,
+    coop_join_chargen: Option<(String, String, String)>,
+    /// The Co-op screen's Join a Game: host address, player's name, password, downloaded save folder,
     /// and optional guest character `.bic`.
-    pub(crate) coop_join: Option<(String, String, PathBuf, Option<PathBuf>)>,
+    pub(crate) coop_join: Option<(String, String, String, PathBuf, Option<PathBuf>)>,
 }
 
 fn stop(e: tsl_gui::world::Stop) -> String {
@@ -1742,9 +1742,9 @@ impl Gui {
             // What the Co-op screen decided: host a new game, host a save, build a guest
             // character, or join the host's game.
             match crate::coop_menu::take_action() {
-                Some(crate::coop_menu::Action::HostNew { port, name }) => {
-                    println!("mainmenu: co-op: character creation for new co-op host (port {port})");
-                    self.coop_host_new = Some((port, name));
+                Some(crate::coop_menu::Action::HostNew { config, name }) => {
+                    println!("mainmenu: co-op: character creation for new co-op host \"{}\" (port {})", config.lobby_name, config.port);
+                    self.coop_host_new = Some((config, name));
                     if let Err(e) = self.open_new_game() {
                         eprintln!("Co-op New Game: {e}");
                         self.coop_host_new = None;
@@ -1753,9 +1753,9 @@ impl Gui {
                         crate::ui_audio::menu_new_game(|app| class_selection_names(app, res));
                     }
                 }
-                Some(crate::coop_menu::Action::HostSave { port, name }) => {
-                    println!("mainmenu: co-op: pick the save to host from (port {port})");
-                    self.coop_host = Some((port, name));
+                Some(crate::coop_menu::Action::HostSave { config, name }) => {
+                    println!("mainmenu: co-op: pick the save to host \"{}\" (port {})", config.lobby_name, config.port);
+                    self.coop_host = Some((config, name));
                     self.open_load_game()?;
                 }
                 Some(crate::coop_menu::Action::CreateGuestCharacter) => {
@@ -1769,10 +1769,10 @@ impl Gui {
                         crate::ui_audio::menu_new_game(|app| class_selection_names(app, res));
                     }
                 }
-                Some(crate::coop_menu::Action::Join { address, name, save, bic, needs_character }) => {
+                Some(crate::coop_menu::Action::Join { address, name, password, save, bic, needs_character }) => {
                     if needs_character {
                         println!("mainmenu: co-op: host has no free companion yet — opening character creation before joining {address}");
-                        self.coop_join_chargen = Some((address, name));
+                        self.coop_join_chargen = Some((address, name, password));
                         if let Err(e) = self.open_new_game() {
                             eprintln!("Co-op Guest Character: {e}");
                             self.coop_join_chargen = None;
@@ -1782,7 +1782,7 @@ impl Gui {
                         }
                     } else {
                         println!("mainmenu: co-op: joining {address} with {}", save.display());
-                        self.coop_join = Some((address, name, save, bic));
+                        self.coop_join = Some((address, name, password, save, bic));
                         self.done = true;
                     }
                 }
@@ -3147,7 +3147,7 @@ pub fn main(raw: &[String]) -> Result<(), String> {
         // The new game's "Play": the character file, and (from the window) the game started with it.
         let passed = args.passed(gui.active_redeemed_pack());
         if let Some(bic) = gui.chargen().and_then(|c| c.bic.clone()) {
-            if let Some((address, name)) = gui.coop_join_chargen.take() {
+            if let Some((address, name, password)) = gui.coop_join_chargen.take() {
                 // Guest finished Character Creation right after clicking Join on a solo/new-game host:
                 // save `guest.bic` and launch straight into the host's live game (fresh download in case
                 // the host progressed while the guest was in Character Creation).
@@ -3158,18 +3158,18 @@ pub fn main(raw: &[String]) -> Result<(), String> {
                 std::fs::write(&bic_path, &bic).map_err(|e| format!("{}: {e}", bic_path.display()))?;
                 println!("coop: wrote guest character {} ({} bytes); joining {address}", bic_path.display(), bic.len());
                 if args.screenshot.is_none() {
-                    to_menu |= crate::newgame::start_coop_guest(&args.game, &address, &name, None, Some(&bic_path), args.width, args.height, &passed)?;
+                    to_menu |= crate::newgame::start_coop_guest(&args.game, &address, &name, &password, None, Some(&bic_path), args.width, args.height, &passed)?;
                 } else {
-                    println!("menu: the guest's process would be: redemption {}", crate::newgame::describe(&crate::newgame::coop_guest_args(&args.game, &address, &name, None, Some(&bic_path), args.width, args.height, &passed)));
+                    println!("menu: the guest's process would be: redemption {}", crate::newgame::describe(&crate::newgame::coop_guest_args(&args.game, &address, &name, &password, None, Some(&bic_path), args.width, args.height, &passed)));
                 }
             } else {
                 let out = args.bic_out.clone().unwrap_or_else(|| std::env::temp_dir().join("tsl-newgame.bic"));
                 std::fs::write(&out, &bic).map_err(|e| format!("{}: {e}", out.display()))?;
                 println!("wrote the character file {} ({} bytes)", out.display(), bic.len());
-                if let Some((port, name)) = gui.coop_host_new.take() {
+                if let Some((config, name)) = gui.coop_host_new.take() {
                     // Co-op's Host a New Game: start 001ebo from the new character, hosting co-op.
                     let mut game_args = crate::newgame::new_game_args(&args.game, &out, args.width, args.height, &passed);
-                    game_args.extend(crate::newgame::coop_host_args(port, &name));
+                    game_args.extend(crate::newgame::coop_host_args(&config, &name));
                     if args.screenshot.is_none() {
                         to_menu |= crate::newgame::run_args(game_args)?;
                     } else {
@@ -3195,10 +3195,10 @@ pub fn main(raw: &[String]) -> Result<(), String> {
         // The main menu's Load Game: the slot picked, the game started from it.
         if let Some(slot) = gui.loaded.clone() {
             let saves = gui.saves.clone();
-            if let Some((port, name)) = gui.coop_host.take() {
+            if let Some((config, name)) = gui.coop_host.take() {
                 // Co-op's Host from Save: the same game, hosting (coop.rs).
                 let mut game_args = crate::newgame::slot_args(&args.game, &slot, &saves, args.width, args.height, &passed);
-                game_args.extend(crate::newgame::coop_host_args(port, &name));
+                game_args.extend(crate::newgame::coop_host_args(&config, &name));
                 if args.screenshot.is_none() {
                     to_menu |= crate::newgame::run_args(game_args)?;
                 } else {
@@ -3212,11 +3212,11 @@ pub fn main(raw: &[String]) -> Result<(), String> {
             }
         }
         // The Co-op screen's Join a Game: the host's game (downloaded by the screen) played as a guest.
-        if let Some((address, name, save, bic)) = gui.coop_join.take() {
+        if let Some((address, name, password, save, bic)) = gui.coop_join.take() {
             if args.screenshot.is_none() {
-                to_menu |= crate::newgame::start_coop_guest(&args.game, &address, &name, Some(&save), bic.as_deref(), args.width, args.height, &passed)?;
+                to_menu |= crate::newgame::start_coop_guest(&args.game, &address, &name, &password, Some(&save), bic.as_deref(), args.width, args.height, &passed)?;
             } else {
-                println!("menu: the guest's process would be: redemption {}", crate::newgame::describe(&crate::newgame::coop_guest_args(&args.game, &address, &name, Some(&save), bic.as_deref(), args.width, args.height, &passed)));
+                println!("menu: the guest's process would be: redemption {}", crate::newgame::describe(&crate::newgame::coop_guest_args(&args.game, &address, &name, &password, Some(&save), bic.as_deref(), args.width, args.height, &passed)));
             }
         }
         if !to_menu {

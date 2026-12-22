@@ -909,8 +909,8 @@ impl Server for RulesView<'_> {
         }
         Ok(None)
     }
-    fn placeable_by_id(&self, _id: u32) -> Answer<Option<ObjectId>> {
-        Ok(None)
+    fn placeable_by_id(&self, id: u32) -> Answer<Option<ObjectId>> {
+        Ok(self.breakable(id).filter(|d| d.kind == crate::breakable::TYPE_PLACEABLE).map(|_| ObjectId(id)))
     }
     fn placeable_skill_bonus(&self, _p: ObjectId) -> i32 {
         0

@@ -57,14 +57,42 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long a download may go without a byte.
 const STALL_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// Configuration for hosting a co-op lobby.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostConfig {
+    pub port: u16,
+    pub lobby_name: String,
+    pub password: String,
+    pub hotjoin: bool,
+    pub public_lobby: bool,
+    pub upnp: bool,
+    pub directory_url: String,
+    pub max_players: u8,
+}
+
+impl Default for HostConfig {
+    fn default() -> HostConfig {
+        HostConfig {
+            port: wire::DEFAULT_PORT,
+            lobby_name: String::new(),
+            password: String::new(),
+            hotjoin: true,
+            public_lobby: true,
+            upnp: true,
+            directory_url: String::new(),
+            max_players: 3,
+        }
+    }
+}
+
 /// How the process takes part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Launch {
-    /// Listen on this port.
-    Host { port: u16 },
+    /// Listen on this port with lobby/browser settings.
+    Host(HostConfig),
     /// Play in the game of the host at this address (`host:port`), with an optional custom
-    /// character `.bic` used when the host has no free companion yet.
-    Guest { address: String, bic: Option<PathBuf> },
+    /// character `.bic` used when the host has no free companion yet, and optional lobby password.
+    Guest { address: String, bic: Option<PathBuf>, password: String },
 }
 
 /// Where co-op keeps its files: `%LOCALAPPDATA%\ProjectRedemption\coop`.
@@ -185,17 +213,35 @@ pub fn fingerprint(game: &Path) -> u64 {
 
 // --- preferences -------------------------------------------------------------------------------------
 
-/// What the menu's Co-op screen remembers (`coop\coop.ini`).
+/// What the menu's Co-op screens remember (`coop\coop.ini`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefs {
     pub name: String,
     pub address: String,
     pub port: u16,
+    pub lobby_name: String,
+    pub host_password: String,
+    pub hotjoin: bool,
+    pub public_lobby: bool,
+    pub upnp: bool,
+    pub directory_url: String,
+    pub max_players: u8,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { name: String::new(), address: String::new(), port: wire::DEFAULT_PORT }
+        Prefs {
+            name: String::new(),
+            address: String::new(),
+            port: wire::DEFAULT_PORT,
+            lobby_name: String::new(),
+            host_password: String::new(),
+            hotjoin: true,
+            public_lobby: true,
+            upnp: true,
+            directory_url: String::new(),
+            max_players: 3,
+        }
     }
 }
 
@@ -207,12 +253,24 @@ impl Prefs {
     pub fn load() -> Prefs {
         let mut p = Prefs::default();
         let Ok(text) = std::fs::read_to_string(Self::path()) else { return p };
+        let parse_bool = |v: &str, fallback: bool| match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => fallback,
+        };
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             match k.trim().to_ascii_lowercase().as_str() {
                 "name" => p.name = v.trim().to_string(),
                 "address" => p.address = v.trim().to_string(),
                 "port" => p.port = v.trim().parse().unwrap_or(wire::DEFAULT_PORT),
+                "lobby_name" => p.lobby_name = v.trim().to_string(),
+                "host_password" => p.host_password = v.trim().to_string(),
+                "hotjoin" => p.hotjoin = parse_bool(v, true),
+                "public_lobby" => p.public_lobby = parse_bool(v, true),
+                "upnp" => p.upnp = parse_bool(v, true),
+                "directory_url" => p.directory_url = v.trim().to_string(),
+                "max_players" => p.max_players = v.trim().parse::<u8>().unwrap_or(3).clamp(2, 4),
                 _ => {}
             }
         }
@@ -224,8 +282,40 @@ impl Prefs {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        let text = format!("[Co-op]\nname={}\naddress={}\nport={}\n", self.name, self.address, self.port);
+        let text = format!(
+            "[Co-op]\nname={}\naddress={}\nport={}\nlobby_name={}\nhost_password={}\nhotjoin={}\npublic_lobby={}\nupnp={}\ndirectory_url={}\nmax_players={}\n",
+            self.name,
+            self.address,
+            self.port,
+            self.lobby_name,
+            self.host_password,
+            u8::from(self.hotjoin),
+            u8::from(self.public_lobby),
+            u8::from(self.upnp),
+            self.directory_url,
+            self.max_players.clamp(2, 4),
+        );
         std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Builds a [`HostConfig`] from these saved preferences.
+    pub fn host_config(&self) -> HostConfig {
+        let player = if self.name.trim().is_empty() { default_name() } else { self.name.trim().to_string() };
+        let lobby_name = if self.lobby_name.trim().is_empty() {
+            format!("{player}'s Game")
+        } else {
+            self.lobby_name.trim().to_string()
+        };
+        HostConfig {
+            port: self.port,
+            lobby_name,
+            password: self.host_password.clone(),
+            hotjoin: self.hotjoin,
+            public_lobby: self.public_lobby,
+            upnp: self.upnp,
+            directory_url: self.directory_url.trim().to_string(),
+            max_players: self.max_players.clamp(2, 4),
+        }
     }
 }
 
@@ -276,7 +366,7 @@ pub struct Downloaded {
 
 /// Connects to the host, asks for its game, and writes the save it streams into the co-op
 /// folder. Returns the save folder and whether the host has a free companion.
-pub fn download(game: &Path, address: &str, name: &str, progress: Progress) -> Result<Downloaded, String> {
+pub fn download(game: &Path, address: &str, name: &str, password: &str, progress: Progress) -> Result<Downloaded, String> {
     let address = normalize_address(address)?;
     let hello = wire::encode(&Frame::Hello(wire::Hello {
         protocol: wire::PROTOCOL,
@@ -284,6 +374,7 @@ pub fn download(game: &Path, address: &str, name: &str, progress: Progress) -> R
         name: name.to_string(),
         build: build(),
         fingerprint: fingerprint(game),
+        password_hash: wire::password_hash(password),
         bic: Vec::new(),
     }));
     progress(&format!("Connecting to {address}..."));
@@ -405,6 +496,13 @@ struct Session {
     /// Raw `.bic` bytes of spawned custom guest creatures by host object id, so any guest
     /// receiving a `Spawn` for that creature spawns the exact same character.
     custom_bics: HashMap<u32, Vec<u8>>,
+    password_hash: [u8; 32],
+    has_password: bool,
+    hotjoin: bool,
+    max_players: u8,
+    announcer: Option<crate::coop_net::HostAnnouncer>,
+    last_announced_module: String,
+    last_announced_players: u8,
     // guest
     connected: bool,
     assigned: Option<u32>,
@@ -449,20 +547,89 @@ pub fn take_notices() -> Vec<String> {
     with(|s| std::mem::take(&mut s.notices)).unwrap_or_default()
 }
 
+/// Cleanly stops the active co-op session (unannouncing from master directory & removing UPnP mapping).
+pub fn shutdown() {
+    SESSION.with(|s| *s.borrow_mut() = None);
+}
+
+/// Toggles hotjoin on a live host (`F8`), returning the new state (`Some(true)` = Open,
+/// `Some(false)` = Locked) or `None` when not hosting.
+pub fn toggle_hotjoin() -> Option<bool> {
+    with(|s| {
+        if s.role != Role::Host {
+            return None;
+        }
+        s.hotjoin = !s.hotjoin;
+        let on = s.hotjoin;
+        if let Some(ann) = &s.announcer {
+            ann.update(|st| st.hotjoin = on);
+        }
+        s.notice(if on {
+            "Co-op hotjoin OPEN — friends can join your live game.".into()
+        } else {
+            "Co-op hotjoin LOCKED — new players cannot join.".into()
+        });
+        Some(on)
+    })
+    .flatten()
+}
+
 /// Starts the session: the host's listener or the guest's play connection.
 pub fn start(launch: &Launch, name: &str, game: &Path) -> Result<(), String> {
     let log: tsl_session::tcp::Log = Arc::new(|line: &str| println!("coop: {line}"));
     let config = TcpConfig { log: Some(log), outbox_limit: usize::MAX, ..TcpConfig::default() };
+    let mut password_hash = [0u8; 32];
+    let mut has_password = false;
+    let mut hotjoin = true;
+    let mut max_players = 3u8;
+    let mut announcer = None;
     let (role, transport, notice) = match launch {
-        Launch::Host { port } => {
-            let listener = TcpListener::bind(("0.0.0.0", *port)).map_err(|e| format!("co-op: can't listen on TCP port {port}: {e} (is another game hosting on it?)"))?;
-            let t = TcpTransport::host(listener, Arc::new(|| 3), config).map_err(|e| e.to_string())?;
+        Launch::Host(cfg) => {
+            let port = cfg.port;
+            let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("co-op: can't listen on TCP port {port}: {e} (is another game hosting on it?)"))?;
+            let max_guests = u32::from(cfg.max_players.clamp(2, 4).saturating_sub(1)).max(1) + 2;
+            let t = TcpTransport::host(listener, Arc::new(move || max_guests), config).map_err(|e| e.to_string())?;
+            has_password = !cfg.password.is_empty();
+            password_hash = wire::password_hash(&cfg.password);
+            hotjoin = cfg.hotjoin;
+            max_players = cfg.max_players.clamp(2, 4);
+            let lobby_name = if cfg.lobby_name.trim().is_empty() {
+                format!("{name}'s Game")
+            } else {
+                cfg.lobby_name.trim().to_string()
+            };
+            let lobby_id = crate::coop_net::new_lobby_id(&format!("{name}:{lobby_name}:{port}"));
+            let lobby_state = crate::coop_net::HostLobbyState {
+                lobby_id,
+                tcp_port: port,
+                lobby_name: lobby_name.clone(),
+                host_name: name.to_string(),
+                module: String::new(),
+                players: 1,
+                max_players,
+                has_password,
+                hotjoin,
+                fingerprint: fingerprint(game),
+                build: build(),
+                public_lobby: cfg.public_lobby,
+                upnp: cfg.upnp,
+                directory_url: cfg.directory_url.trim().to_string(),
+            };
+            announcer = Some(crate::coop_net::HostAnnouncer::start(lobby_state));
             let addrs = local_addresses();
-            let line = format!("Hosting co-op on port {port}. Friends join with: {}", if addrs.is_empty() { format!("<your IP>:{port}") } else { addrs.iter().map(|a| format!("{a}:{port}")).collect::<Vec<_>>().join("  or  ") });
+            let flags = format!(
+                "{}, hotjoin {}, F8 to toggle",
+                if has_password { "password protected" } else { "open lobby" },
+                if hotjoin { "ON" } else { "LOCKED" }
+            );
+            let line = format!(
+                "Hosting \"{lobby_name}\" on port {port} ({flags}). Join: {}",
+                if addrs.is_empty() { format!("<your IP>:{port}") } else { addrs.iter().map(|a| format!("{a}:{port}")).collect::<Vec<_>>().join("  or  ") }
+            );
             println!("coop: {line}");
             (Role::Host, t, line)
         }
-        Launch::Guest { address, bic } => {
+        Launch::Guest { address, bic, password } => {
             let address = normalize_address(address)?;
             let bic_bytes = match bic {
                 Some(path) => match std::fs::read(path) {
@@ -487,6 +654,7 @@ pub fn start(launch: &Launch, name: &str, game: &Path) -> Result<(), String> {
                 name: name.to_string(),
                 build: build(),
                 fingerprint: fingerprint(game),
+                password_hash: wire::password_hash(password),
                 bic: bic_bytes,
             }));
             let t = TcpTransport::guest(address.clone(), Box::new(move || vec![hello]), None, config).map_err(|e| e.to_string())?;
@@ -510,6 +678,13 @@ pub fn start(launch: &Launch, name: &str, game: &Path) -> Result<(), String> {
         tick: 0,
         combat: wire::Combat::default(),
         custom_bics: HashMap::new(),
+        password_hash,
+        has_password,
+        hotjoin,
+        max_players,
+        announcer,
+        last_announced_module: String::new(),
+        last_announced_players: 1,
         connected: false,
         assigned: None,
         host_creature: tsl_nwscript::commands::INVALID,
@@ -610,7 +785,25 @@ pub fn frame_begin(sim: &mut PlaySim, play: Option<&Play>, dt: f32) {
         let mut events = std::mem::take(&mut s.events);
         s.transport.poll(&mut events);
         match s.role {
-            Role::Host => host_events(s, sim, play, &mut events),
+            Role::Host => {
+                host_events(s, sim, play, &mut events);
+                // Keep the LAN beacon & Public Directory heartbeat synced with live module/players.
+                let module = sim.runner.server.module.name.to_ascii_lowercase();
+                let players = (1 + s.guests.iter().filter(|g| g.creature.is_some()).count()).min(255) as u8;
+                if let Some(ann) = &s.announcer {
+                    if module != s.last_announced_module || players != s.last_announced_players {
+                        s.last_announced_module = module.clone();
+                        s.last_announced_players = players;
+                        ann.update(|st| {
+                            st.module = module;
+                            st.players = players;
+                        });
+                    }
+                    for msg in ann.take_messages() {
+                        s.notices.push(msg);
+                    }
+                }
+            }
             Role::Guest => guest_events(s, sim, &mut events),
         }
         s.events = events;
@@ -876,6 +1069,16 @@ fn host_hello(s: &mut Session, sim: &mut PlaySim, play: Option<&Play>, player: P
     let module = sim.runner.server.module.name.to_ascii_lowercase();
     if h.protocol != wire::PROTOCOL {
         return refuse(s, player, format!("The host runs co-op protocol {} and you run {}: update both games to the same Project Redemption build.", wire::PROTOCOL, h.protocol), &module);
+    }
+    if !s.hotjoin {
+        return refuse(s, player, "Hotjoin is locked by the host.".into(), &module);
+    }
+    if s.has_password && !wire::constant_time_eq(&h.password_hash, &s.password_hash) {
+        return refuse(s, player, "Wrong lobby password.".into(), &module);
+    }
+    let active_guests = s.guests.iter().filter(|g| g.creature.is_some()).count();
+    if 1 + active_guests >= usize::from(s.max_players) {
+        return refuse(s, player, format!("Lobby is full ({}/{} players).", 1 + active_guests, s.max_players), &module);
     }
     let ours = fingerprint(&s.game);
     if h.fingerprint != 0 && h.fingerprint != ours {
@@ -1579,7 +1782,7 @@ mod tests {
         let game = std::env::temp_dir().join("redemption-coop-test-game");
         let _ = std::fs::create_dir_all(&game);
         let g2 = game.clone();
-        let guest = std::thread::spawn(move || download(&g2, &format!("127.0.0.1:{port}"), "Tester", &|l| println!("{l}")));
+        let guest = std::thread::spawn(move || download(&g2, &format!("127.0.0.1:{port}"), "Tester", "secret42", &|l| println!("{l}")));
         let mut events = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut served = false;
@@ -1590,6 +1793,7 @@ mod tests {
                     let Ok(Frame::Hello(h)) = wire::decode(&frame) else { continue };
                     assert_eq!(h.join, JoinKind::Download);
                     assert_eq!(h.name, "Tester");
+                    assert_eq!(h.password_hash, wire::password_hash("secret42"));
                     host.send(player, wire::encode(&Frame::Verdict(wire::Verdict { ok: true, text: "hi".into(), host_name: "Host".into(), module: "203tel".into(), free_companions: 1 }))).unwrap();
                     for f in wire::save_file_frames("SAVEGAME.sav", &[7u8; 300_000], SAVE_CHUNK) {
                         host.send(player, f).unwrap();
@@ -1616,7 +1820,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let mut host = TcpTransport::host(listener, Arc::new(|| 1), TcpConfig::default()).unwrap();
         let game = std::env::temp_dir();
-        let guest = std::thread::spawn(move || download(&game, &format!("127.0.0.1:{port}"), "Tester", &|_| {}));
+        let guest = std::thread::spawn(move || download(&game, &format!("127.0.0.1:{port}"), "Tester", "", &|_| {}));
         let mut events = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut done = false;

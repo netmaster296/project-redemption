@@ -1156,7 +1156,7 @@ impl Fields for RulesView<'_> {
     }
     /// A door that is open: no target for a round.
     fn object_blocks_attacks(&self, o: ObjectId) -> Answer<bool> {
-        Ok(self.breakable(o.0).is_some_and(|d| d.open_state != 0))
+        Ok(self.breakable(o.0).is_some_and(|d| d.kind == crate::breakable::TYPE_DOOR && d.open_state != 0))
     }
     fn orientation(&self, c: ObjectId) -> [f32; 3] {
         self.c(c).object.orientation.map(f32::from_bits)

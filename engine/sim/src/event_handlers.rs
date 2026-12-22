@@ -786,6 +786,15 @@ impl Host for SimHandler<'_> {
             // collision box isn't asked for: PlaceableMesh answers 0 here (no collision meshes).
             Call::AddPlaceableToArea { placeable, position } => crate::create::bag_arrives(self.runner, me, placeable, position),
             // --- placeables ---
+            Call::ClosePlaceable => {
+                if self.runner.server.open_containers.contains(&me) {
+                    let opener = self.runner.server.party.controlled_creature();
+                    crate::items::close_container(self.runner, me, opener, false);
+                }
+            }
+            Call::SpawnBodyBag => {
+                crate::create::body_bag(self.runner, me);
+            }
             Call::AcquireItem(item) => {
                 let mut w = crate::items::SimItems::new(self.runner);
                 w.pin_possessor(item);
