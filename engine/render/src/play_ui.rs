@@ -7212,6 +7212,7 @@ impl Overlay for PlayUi {
         if tsl_sim::phase_a::try_yield_unarmed_fighter(&mut self.sim.runner, id) {
             return;
         }
+        tsl_sim::phase_b::on_creature_defeated(&mut self.sim.runner, id);
         let is_peragus_boss = tsl_sim::disturbances::is_peragus_boss(&self.sim.runner, id);
         let pc = self.sim.pc;
         // Combat leaves player alignment neutral for now — preserve PC good_evil across OnDeath scripts.

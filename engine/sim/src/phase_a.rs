@@ -942,7 +942,7 @@ fn spawn_npc(
     c.stats.base_alignment = 50;
     c.stats.appearance_type = appearance;
     c.appearance.appearance_type = appearance;
-    c.stats.head = 0;
+    c.stats.head = 1;
     c.stats.duplicating_head = 0xff;
     c.stats.conversation = resref16(dlg_resref);
     c.stats.challenge_rating = 0.0f32.to_bits();
@@ -1398,15 +1398,21 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg 
     }
 }
 
-/// 1. Galactic HoloNet News Network (`pr_holonet`) — dynamic channels & Breaking Sports Flash!
+/// 1. Galactic HoloNet News Network (`pr_holonet`) — dynamic Phase A + Phase B channels,
+/// Breaking Sports/Intel/Finance Flashes, and Undivided IGBC Piracy Shell Ledger anonymous leak!
 pub fn build_holonet_dlg() -> Dlg {
     let channel_replies = vec![
-        link(0, S_HN_IS_WIN), // Breaking Sports Flash (only when Vorgath defeated!)
-        rlink(1),             // Republic Bulletins: Peragus & Telos
-        rlink(2),             // Outer Rim Commerce: Nar Shaddaa Bazaar
-        rlink(3),             // Galactic Unarmed Circuit Standings
-        rlink(4),             // Deep Space Wire: Rumors & Syndicates
-        rlink(5),             // Disconnect
+        link(0, S_HN_IS_WIN),                        // Breaking Sports Flash (Vorgath defeated!)
+        link(7, crate::phase_b::S_HN_PIR_LEAK),      // [Undivided] Anonymously leak IGBC Shell Ledger!
+        link(8, crate::phase_b::S_HN_GH_RDY),        // Breaking Intelligence: GenoHaradan Cloning Cell
+        link(9, crate::phase_b::S_HN_MUS_RDY),       // Outer Rim Culture: Iziz Musician Nilo Fizz
+        link(10, crate::phase_b::S_HN_PIR_PUB),      // Galactic Finance Flash: IGBC Piracy Scandal
+        link(11, crate::phase_b::S_HN_PIR_DS),       // Galactic Finance Wire: Banking Clan Transfers
+        rlink(1),                                    // Republic Bulletins: Peragus & Telos
+        rlink(2),                                    // Outer Rim Commerce: Nar Shaddaa Bazaar
+        rlink(3),                                    // Galactic Unarmed Circuit Standings
+        rlink(4),                                    // Deep Space Wire: Rumors & Syndicates
+        rlink(5),                                    // Disconnect
     ];
     let back_replies = vec![rlink(6), rlink(5)];
 
@@ -1451,6 +1457,41 @@ pub fn build_holonet_dlg() -> Dlg {
             "Deep Space Wire: Freighter crews report coordinated raids along Outer Rim hyperspace lanes, while whispered rumors speak of hidden guild agents operating beneath Nar Shaddaa's black market.",
             "pr_hn_rumors",
             "",
+            back_replies.clone(),
+        ),
+        // E6: Phase B Breaking Intelligence — GenoHaradan Cloning Cell
+        voiced_entry(
+            "Breaking Intelligence Wire: Encrypted whispers from Nar Shaddaa's lower docks point to a covert GenoHaradan cloning cell tied to Telos officer impersonations, sparking emergency identity audits across Citadel Station.",
+            "pr_hn_gh_news",
+            "",
+            back_replies.clone(),
+        ),
+        // E7: Phase B Outer Rim Culture — Nilo Fizz on Onderon
+        voiced_entry(
+            "Outer Rim Culture Desk: Iziz Cantina on Onderon is buzzing tonight after washed-up Bith holo-synth musician Nilo Fizz made headlines over long-overdue family support writs spanning three star systems.",
+            "pr_hn_mus_new",
+            "",
+            back_replies.clone(),
+        ),
+        // E8: Phase B Galactic Finance Flash — Public IGBC Shell Scandal (LS or Undivided leak!)
+        voiced_entry(
+            "Galactic Finance Flash: Leaked piracy telemetry from Onderon has rocked the Senate after investigators traced Exchange raider funding through blind shells directly back to InterGalactic Banking Clan vaults on Muunilinst!",
+            "pr_hn_pir_new",
+            "",
+            back_replies.clone(),
+        ),
+        // E9: Phase B Galactic Finance Wire — Shadowy Banking Clan Syndicate Transfers (DS blackmail!)
+        voiced_entry(
+            "Galactic Finance Wire: Republic auditors are baffled tonight after a sudden wave of InterGalactic Banking Clan wire transfers vanished into Nar Shaddaa syndicate accounts, coinciding with a quiet lull in Outer Rim raids.",
+            "pr_hn_pir_ds",
+            "",
+            back_replies.clone(),
+        ),
+        // E10: Undivided Action — Anonymous HoloNet Leak fires PR_PIR_FIN_UND & immediately airs breaking flash!
+        voiced_entry(
+            "Galactic Finance Flash: Leaked piracy telemetry from Onderon has rocked the Senate after investigators traced Exchange raider funding through blind shells directly back to InterGalactic Banking Clan vaults on Muunilinst!",
+            "pr_hn_pir_new",
+            crate::phase_b::S_HN_PIR_ACT_LK,
             back_replies,
         ),
     ];
@@ -1463,6 +1504,11 @@ pub fn build_holonet_dlg() -> Dlg {
         reply_node("[Channel 4] Deep Space Wire: Outer Rim Raids & Rumors", "", vec![rlink(5)]),
         reply_node("[Disconnect from HoloNet Terminal]", "", vec![]),
         reply_node("[Return to HoloNet Channel Directory]", "", vec![rlink(0)]),
+        reply_node("[Undivided] Anonymously upload & leak the IGBC Piracy Shell Ledger across the HoloNet!", "", vec![rlink(10)]),
+        reply_node("[BREAKING INTELLIGENCE: GenoHaradan Cloning Cell on Nar Shaddaa]", "", vec![rlink(6)]),
+        reply_node("[OUTER RIM CULTURE: Iziz Cantina Musician Nilo Fizz Headlines]", "", vec![rlink(7)]),
+        reply_node("[GALACTIC FINANCE FLASH: InterGalactic Banking Clan Piracy Scandal!]", "", vec![rlink(8)]),
+        reply_node("[GALACTIC FINANCE WIRE: Mysterious Banking Clan Syndicate Transfers]", "", vec![rlink(9)]),
     ];
 
     wrap_dlg(vec![rlink(0)], entries, replies)

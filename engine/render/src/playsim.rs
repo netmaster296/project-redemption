@@ -332,21 +332,22 @@ impl PlaySim {
         }
     }
 
-    /// Ensures Expansion Phase A content (HoloNet News Network, Nar Shaddaa Center Ring Bazaar +
-    /// Pickpocket encounter, and Galactic Unarmed Fighting Circuit) is active when the expansion
-    /// pack is mounted.
+    /// Ensures Expansion Phase A + Phase B content (HoloNet News Network, Nar Shaddaa Center Ring
+    /// Bazaar + Pickpocket, Galactic Unarmed Circuit, Docks Black Market & GenoHaradan, Onderon
+    /// Washed-Up Musician, and Space Piracy IGBC Conspiracy) is active when the expansion pack is mounted.
     fn ensure_phase_a(&mut self) {
         if !self.pack_mounted {
             return;
         }
-        let n = tsl_sim::phase_a::ensure_module_spawns(&mut self.runner);
-        if n > 0 {
+        let na = tsl_sim::phase_a::ensure_module_spawns(&mut self.runner);
+        let nb = tsl_sim::phase_b::ensure_module_spawns(&mut self.runner);
+        if na > 0 || nb > 0 {
             let m = tsl_sim::phase_a::active_module_lower(&self.runner);
-            println!("phase_a: spawned {n} Expansion Phase A entities in {m}");
+            println!("expansion: spawned {na} Phase A + {nb} Phase B entities in {m}");
         }
     }
 
-    /// Injects warm atmospheric Bazaar, HoloNet, and Championship Arena point lights once per module.
+    /// Injects warm atmospheric Phase A + Phase B dynamic point lights once per module.
     fn sync_phase_a_lights(&mut self, scene: &mut Scene) {
         if !self.pack_mounted {
             return;
@@ -355,7 +356,8 @@ impl PlaySim {
         if self.phase_a_lights_module.as_deref() == Some(module.as_str()) {
             return;
         }
-        let lights = tsl_sim::phase_a::module_lights(&module);
+        let mut lights = tsl_sim::phase_a::module_lights(&module);
+        lights.extend(tsl_sim::phase_b::module_lights(&module));
         for l in &lights {
             let col = Vec3::from(l.colour);
             scene.lights.push(tsl_render::scene::Light {

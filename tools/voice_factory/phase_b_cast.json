@@ -1,0 +1,289 @@
+{
+  "pack": "phase_b_blackmarket_genoharadan_musician_piracy",
+  "lines": [
+    {
+      "resref": "pr_bm_ren_hi",
+      "character": "Rennik (Black Market Fence)",
+      "voice": "leo",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.62,
+      "seed": 2101,
+      "subtitle": "Keep your voice low, spacer. You're past the Bazaar now—this is the Docks Black Market. Disruptors, stealth rigs, bio-toxins... if the Republic outlawed it, I stock it.",
+      "directed": "Keep your voice low, spacer. You're past the Bazaar now... this is the Docks Black Market. Disruptors, stealth rigs, bio-toxins... <chuckle> if the Republic outlawed it, I stock it."
+    },
+    {
+      "resref": "pr_bm_ren_lore",
+      "character": "Rennik (Black Market Fence)",
+      "voice": "leo",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.60,
+      "seed": 2102,
+      "subtitle": "Word of advice? Don't stare too long at those emerald stasis pods down the bulkhead. GenoHaradan handlers rent that bay—and the Exchange broker down the hall has even uglier work.",
+      "directed": "Word of advice? Don't stare too long at those emerald stasis pods down the bulkhead. Geno Haradan handlers rent that bay... <sigh> and the Exchange broker down the hall has even uglier work."
+    },
+    {
+      "resref": "pr_gh_rhan_hi",
+      "character": "Overseer Rhan (GenoHaradan Shadow Cell)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.58,
+      "seed": 2201,
+      "subtitle": "You just crossed a threshold few walk back from, exile. That clone beside the pods is a defective Batu Rem template. Silence him for the GenoHaradan, take our Shadow Cache, and forget this alcove exists.",
+      "directed": "You just crossed a threshold few walk back from, exile. That clone beside the pods is a defective Bah-too Rem template. Silence him for the Geh-noh-Hah-rah-dan, take our Shadow Cache, and forget this alcove exists."
+    },
+    {
+      "resref": "pr_gh_rhan_ds",
+      "character": "Overseer Rhan (GenoHaradan Shadow Cell)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.58,
+      "seed": 2202,
+      "subtitle": "Clean work. A flawed mask breaks the entire masquerade. Take the GenoHaradan stipend and our prototype stealth belt—the Guild remembers quiet hands.",
+      "directed": "Clean work. A flawed mask breaks the entire masquerade. Take the Geh-noh-Hah-rah-dan stipend and our prototype stealth belt... the Guild remembers quiet hands."
+    },
+    {
+      "resref": "pr_gh_rhan_fgt",
+      "character": "Overseer Rhan (GenoHaradan Shadow Cell)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.60,
+      "seed": 2203,
+      "subtitle": "A hero of the Republic, wandering into a GenoHaradan black-site? How convenient. Then you can die in the dark beside the prototype.",
+      "directed": "<chuckle> A hero of the Republic, wandering into a Geno Haradan black-site? How convenient. Then you can die in the dark beside the prototype."
+    },
+    {
+      "resref": "pr_gh_rhan_und",
+      "character": "Overseer Rhan (GenoHaradan Shadow Cell)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.58,
+      "seed": 2204,
+      "subtitle": "Wait... you already copied the pod encryption core? If that cipher leaks, half our Core-world identities burn overnight. Fine. Take the clone and walk—we are gone before dawn.",
+      "directed": "Wait... you already copied the pod encryption core? <sigh> If that cipher leaks, half our Core-world identities burn overnight. Fine. Take the clone and walk... we are gone before dawn."
+    },
+    {
+      "resref": "pr_gh_bat_hi",
+      "character": "Batu Rem Clone (Prototype)",
+      "voice": "zac",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.62,
+      "seed": 2205,
+      "subtitle": "Stay back—no, wait! You're not one of the handlers. My head's full of Telos Citadel patrol logs, but I've never even seen the sky! They grew me to wear a dead officer's face!",
+      "directed": "<gasp> Stay back... no, wait! You're not one of the handlers. My head's full of Tell-oss Citadel patrol logs, but I've never even seen the sky! They grew me to wear a dead officer's face!"
+    },
+    {
+      "resref": "pr_gh_bat_ls",
+      "character": "Batu Rem Clone (Prototype)",
+      "voice": "zac",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.60,
+      "seed": 2206,
+      "subtitle": "Rhan's down... and the stasis pods are powering off. I owe you my life. I'll send a warning straight to Telos Security Force about the impersonators—then find a name that's actually mine.",
+      "directed": "<sigh> Rahn's down... and the stasis pods are powering off. I owe you my life. I'll send a warning straight to Tell-oss Security Force about the impersonators... then find a name that's actually mine."
+    },
+    {
+      "resref": "pr_gh_bat_ds",
+      "character": "Batu Rem Clone (Prototype)",
+      "voice": "zac",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.56,
+      "seed": 2207,
+      "subtitle": "No... please! I didn't ask to be grown in a tank! Don't do their dirty work!",
+      "directed": "<gasp> No... please! I didn't ask to be grown in a tank! Don't do their dirty work!"
+    },
+    {
+      "resref": "pr_gh_bat_und",
+      "character": "Batu Rem Clone (Prototype)",
+      "voice": "zac",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.60,
+      "seed": 2208,
+      "subtitle": "You actually made a GenoHaradan overseer back down without spilling a drop of blood. I won't be their assassin—and I won't sit in a Republic cage either. Thank you for giving me a choice.",
+      "directed": "You actually made a Geno Haradan overseer back down without spilling a drop of blood. <sigh> I won't be their assassin... and I won't sit in a Republic cage either. Thank you for giving me a choice."
+    },
+    {
+      "resref": "pr_mus_hi",
+      "character": "Nilo Fizz (Washed-Up Bith Musician)",
+      "voice": "leo",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.64,
+      "seed": 2301,
+      "subtitle": "Hey, keep the credits clinking in the jar, friend... I'm Nilo Fizz. Used to headline Corellia before the spice and Juma juice caught up—now I play Iziz nights just to stay ahead of the support bailiffs.",
+      "directed": "Hey, keep the credits clinking in the jar, friend... <sigh> I'm Nylo Fizz. Used to headline Corellia before the spice and Jooma juice caught up... now I play Iziz nights just to stay ahead of the support bailiffs."
+    },
+    {
+      "resref": "pr_mus_plea",
+      "character": "Nilo Fizz (Washed-Up Bith Musician)",
+      "voice": "leo",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.62,
+      "seed": 2302,
+      "subtitle": "Alright, don't look at me like a Jedi auditor! Yeah, I've got kids on Telos, Nar Shaddaa, and Dantooine... five different cantina romances, five court writs. What's a washed-up synth player supposed to do?",
+      "directed": "Alright, don't look at me like a Jedi auditor! <sigh> Yeah, I've got kids on Tell-oss, Nar Shah-dah, and Dan-too-een... five different cantina romances, five court writs. What's a washed-up synth player supposed to do?"
+    },
+    {
+      "resref": "pr_mus_ls",
+      "character": "Nilo Fizz (Washed-Up Bith Musician)",
+      "voice": "leo",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.60,
+      "seed": 2303,
+      "subtitle": "You're right... running across three sectors hasn't quieted a single regret. Pour out the Juma. I'm getting clean, signing an honest Iziz residency, and sending every spare credit home to my kids.",
+      "directed": "<sigh> You're right... running across three sectors hasn't quieted a single regret. Pour out the Joo-mah. I'm getting clean, signing an honest Ee-ziz residency, and sending every spare credit home to my kids."
+    },
+    {
+      "resref": "pr_mus_ds",
+      "character": "Nilo Fizz (Washed-Up Bith Musician)",
+      "voice": "leo",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.56,
+      "seed": 2304,
+      "subtitle": "Pure glittering spice and double Juma? Now that's a real fan—wait... my chest! The room's spinning... I can't feel my hands!",
+      "directed": "Pure glittering spice and double Joo-mah? <chuckle> Now that's a real fan... <gasp> wait... my chest! The room's spinning... I can't feel my hands!"
+    },
+    {
+      "resref": "pr_mus_und",
+      "character": "Nilo Fizz (Washed-Up Bith Musician)",
+      "voice": "leo",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.60,
+      "seed": 2305,
+      "subtitle": "An automated Cantina Royalty Escrow? Sixty percent of every set wired straight to Telos, Nar Shaddaa, and Dantooine before I can spend it on spice? Brutal... and honestly, fair. Hand me the datapad.",
+      "directed": "An automated Cantina Royalty Escrow? Sixty percent of every set wired straight to Tell-oss, Nar Shah-dah, and Dan-too-een before I can spend it on spice? <sigh> Brutal... and honestly, fair. Hand me the datapad."
+    },
+    {
+      "resref": "pr_pir_var_hi",
+      "character": "Inspector Varek (TSF Enforcement)",
+      "voice": "dan",
+      "dsp": "clean_studio",
+      "temperature": 0.58,
+      "seed": 2401,
+      "subtitle": "Citizen—Inspector Varek, Telos Security Force. Organized pirates have been gutting Republic supply freighters with surgical precision. Our trace points to an Exchange relay crate in Onderon's Merchant Quarter. Seize its ledger and I'll pay a Republic bounty.",
+      "directed": "Citizen... Inspector Vah-rek, Tell-oss Security Force. Organized pirates have been gutting Republic supply freighters with surgical precision. Our trace points to an Exchange relay crate in On-der-on's Merchant Quarter. Seize its ledger, and I'll pay a Republic bounty."
+    },
+    {
+      "resref": "pr_pir_var_wt",
+      "character": "Inspector Varek (TSF Enforcement)",
+      "voice": "dan",
+      "dsp": "clean_studio",
+      "temperature": 0.58,
+      "seed": 2402,
+      "subtitle": "Any sign of that pirate telemetry crate in Onderon's Merchant Quarter? Without the encrypted shipping ledger, our prosecutors can't touch whoever is bankrolling the raids.",
+      "directed": "Any sign of that pirate telemetry crate in On-der-on's Merchant Quarter? Without the encrypted shipping ledger, our prosecutors can't touch whoever is bankrolling the raids."
+    },
+    {
+      "resref": "pr_pir_var_ls",
+      "character": "Inspector Varek (TSF Enforcement)",
+      "voice": "dan",
+      "dsp": "clean_studio",
+      "temperature": 0.60,
+      "seed": 2403,
+      "subtitle": "By the Force... Muunilinst routing signatures! The InterGalactic Banking Clan used shell companies to hire Exchange pirates—starving worlds so they'd beg for predatory loans! Take your Republic bounty—the Senate is going to burn over this.",
+      "directed": "By the Force... Moonilinst routing signatures! The Inter-Galactic Banking Clan used shell companies to hire Exchange pirates, starving worlds so they'd beg for predatory loans! Take your Republic bounty... the Senate is going to burn over this."
+    },
+    {
+      "resref": "pr_pir_zor_hi",
+      "character": "Broker Zorla (Exchange Freight Syndicate)",
+      "voice": "jess",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.62,
+      "seed": 2404,
+      "subtitle": "Looking for serious credits, spacer? Some deep-pocketed off-world client has been funding our convoy raids through blind shells—and Raider Captain Drax just went dark in Onderon's Merchant Quarter with the cipher crate. Bring me that ledger.",
+      "directed": "Looking for serious credits, spacer? Some deep-pocketed off-world client has been funding our convoy raids through blind shells... and Raider Captain Drax just went dark in On-der-on's Merchant Quarter with the cipher crate. Bring me that ledger."
+    },
+    {
+      "resref": "pr_pir_zor_wt",
+      "character": "Broker Zorla (Exchange Freight Syndicate)",
+      "voice": "jess",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.60,
+      "seed": 2405,
+      "subtitle": "Don't waste my time empty-handed. Track down Captain Drax's encrypted telemetry crate in Onderon's Merchant Quarter before Republic customs cracks the client's name.",
+      "directed": "Don't waste my time empty-handed. Track down Captain Drax's encrypted telemetry crate in On-der-on's Merchant Quarter before Republic customs cracks the client's name."
+    },
+    {
+      "resref": "pr_pir_zor_ds",
+      "character": "Broker Zorla (Exchange Freight Syndicate)",
+      "voice": "jess",
+      "dsp": "bazaar_merchant",
+      "temperature": 0.62,
+      "seed": 2406,
+      "subtitle": "Well, well... the InterGalactic Banking Clan themselves! Contracting Exchange pirates through Muunilinst shell firms to rig planetary debt! Oh, we're doubling our price tonight. Here's your cut, partner.",
+      "directed": "<chuckle> Well, well... the Inter-Galactic Banking Clan themselves! Contracting Exchange pirates through Moonilinst shell firms to rig planetary debt! Oh, we're doubling our price tonight. Here's your cut, partner."
+    },
+    {
+      "resref": "pr_pir_drx_hi",
+      "character": "Raider Captain Drax (Pirate Enforcer)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.60,
+      "seed": 2407,
+      "subtitle": "Hands off the transponder crate, spacer! Nobody touches this relay until the client's wire clears—whether you're wearing a TSF badge or an Exchange collar!",
+      "directed": "Hands off the transponder crate, spacer! Nobody touches this relay until the client's wire clears... whether you're wearing a Republic badge or an Exchange collar!"
+    },
+    {
+      "resref": "pr_pir_drx_sr",
+      "character": "Raider Captain Drax (Pirate Enforcer)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.60,
+      "seed": 2408,
+      "subtitle": "Alright, alright—the crate's yours! I never even saw the client's face, just took convoy routes off Shell Account Forty-Seven! Crack the beacon yourself!",
+      "directed": "<groan> Alright, alright... the crate's yours! I never even saw the client's face, just took convoy routes off Shell Account Forty-Seven! Crack the beacon yourself!"
+    },
+    {
+      "resref": "pr_pir_bcn_lg",
+      "character": "IGBC Encrypted Telemetry Relay",
+      "voice": "mia",
+      "dsp": "comlink",
+      "temperature": 0.56,
+      "seed": 2409,
+      "subtitle": "Cipher decrypted. Routing verified: InterGalactic Banking Clan Vault Muunilinst, via Shell Firm Forty-Seven, to Exchange Raider Cells. Objective: disrupt Republic shipping lanes and force emergency reconstruction loans.",
+      "directed": "Cipher decrypted. Routing verified: Inter-Galactic Banking Clan Vault Moonilinst, via Shell Firm Forty-Seven, to Exchange Raider Cells. Objective: disrupt Republic shipping lanes and force emergency reconstruction loans."
+    },
+    {
+      "resref": "pr_hn_gh_news",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": true,
+      "temperature": 0.58,
+      "seed": 2501,
+      "subtitle": "Breaking Intelligence Wire: Encrypted whispers from Nar Shaddaa's lower docks point to a covert GenoHaradan cloning cell tied to Telos officer impersonations, sparking emergency identity audits across Citadel Station.",
+      "directed": "Breaking Intelligence Wire: Encrypted whispers from Nar Shah-dah's lower docks point to a covert Geh-noh-Hah-rah-dan cloning cell tied to Tell-oss officer impersonations, sparking emergency identity audits across Citadel Station."
+    },
+    {
+      "resref": "pr_hn_mus_new",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": true,
+      "temperature": 0.60,
+      "seed": 2502,
+      "subtitle": "Outer Rim Culture Desk: Iziz Cantina on Onderon is buzzing tonight after washed-up Bith holo-synth musician Nilo Fizz made headlines over long-overdue family support writs spanning three star systems.",
+      "directed": "Outer Rim Culture Desk: Ee-ziz Cantina on On-der-on is buzzing tonight after washed-up Bith holo-synth musician Nye-loh Fizz made headlines over long-overdue family support writs spanning three star systems."
+    },
+    {
+      "resref": "pr_hn_pir_new",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": true,
+      "temperature": 0.60,
+      "seed": 2503,
+      "subtitle": "Galactic Finance Flash: Leaked piracy telemetry from Onderon has rocked the Senate after investigators traced Exchange raider funding through blind shells directly back to InterGalactic Banking Clan vaults on Muunilinst!",
+      "directed": "Galactic Finance Flash! Leaked piracy telemetry from Onderon has rocked the Senate after investigators traced Exchange raider funding through blind shells directly back to Inter-Galactic Banking Clan vaults on Moonilinst!"
+    },
+    {
+      "resref": "pr_hn_pir_ds",
+      "character": "Nara Solis (HoloNet Anchor)",
+      "voice": "tara",
+      "dsp": "holonet_anchor",
+      "chime": true,
+      "temperature": 0.58,
+      "seed": 2504,
+      "subtitle": "Galactic Finance Wire: Republic auditors are baffled tonight after a sudden wave of InterGalactic Banking Clan wire transfers vanished into Nar Shaddaa syndicate accounts, coinciding with a quiet lull in Outer Rim raids.",
+      "directed": "Galactic Finance Wire: Republic auditors are baffled tonight after a sudden wave of Inter-Galactic Banking Clan wire transfers vanished into Nar Shah-dah syndicate accounts, coinciding with a quiet lull in Outer Rim raids."
+    }
+  ]
+}
