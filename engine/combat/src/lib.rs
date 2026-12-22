@@ -1081,6 +1081,11 @@ pub trait Calls: Handles {
     fn player_character_id(&self) -> Answer<u32> {
         Err(Left)
     }
+    /// Whether `id` is a player's creature for the round's end: the player character, or (co-op)
+    /// a creature another player drives. The default is the player character alone.
+    fn is_player_character(&self, id: u32) -> Answer<bool> {
+        Ok(self.player_character_id()? == id)
+    }
     /// CClientExoApp::GetPausedByCombat / the client options' auto-pause on the round's end
     /// (bit 11) and the player's own flag: SetAutoPaused(1, 5) when they say
     /// so. Answers whether it paused.

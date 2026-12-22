@@ -30188,7 +30188,8 @@ impl ApplicationHandler for ControlsWindowApp {
         }
         let attrs = Window::default_attributes()
             .with_title("Redeemed KOTOR - 7-Tab Combat Overlay")
-            .with_inner_size(winit::dpi::PhysicalSize::new(self.width, self.height));
+            .with_inner_size(winit::dpi::PhysicalSize::new(self.width, self.height))
+            .with_window_icon(tsl_render::winit_loop::app_icon());
         let Ok(window) = event_loop.create_window(attrs).map(Arc::new) else {
             event_loop.exit();
             return;

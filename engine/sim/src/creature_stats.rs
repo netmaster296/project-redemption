@@ -83,6 +83,8 @@ pub(crate) fn rules_server(runner: &Runner) -> RulesServer {
         timer: tsl_rules::world_timer::WorldTimer { ms_per_day: s.clock.day_ms, seconds_per_day: s.clock.day_seconds },
         // CFactionManager (GetIsNPCFaction's last faction): the factions less the player's.
         npc_factions: Some(s.factions.count),
+        // Co-op: the creatures guests drive count as players at a round's end.
+        extra_players: s.coop_players.clone(),
         ..RulesServer::default()
     }
 }

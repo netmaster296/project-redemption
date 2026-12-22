@@ -705,7 +705,7 @@ impl PlayInput {
             sim.runner.app_clear_all_actions(pc);
         }
         let hex: String = call.frame.iter().map(|b| format!("{b:02x}")).collect();
-        let out = sim.runner.handle_client_frame(PLAYER, pc, &call.frame);
+        let out = sim.send_input(PLAYER, pc, &call.frame);
         forward_sent_feedback(&mut sim.runner, &out.sent);
         let queued = sim.runner.server.state(pc).map_or(0, |s| s.actions.nodes.len());
         if call.holds {
@@ -729,7 +729,7 @@ impl PlayInput {
         let Some(frame) = input::frame(Run::OpenDoor, door, open) else { return "the client sends nothing redemption models".to_string() };
         let hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
         let pc = crate::menu_data::party(&sim.runner).first().copied().unwrap_or(sim.pc);
-        let out = sim.runner.handle_client_frame(PLAYER, pc, &frame);
+        let out = sim.send_input(PLAYER, pc, &frame);
         forward_sent_feedback(&mut sim.runner, &out.sent);
         let queued = sim.runner.server.state(pc).map_or(0, |s| s.actions.nodes.len());
         format!(
@@ -767,7 +767,7 @@ impl PlayInput {
             sim.runner.app_clear_all_actions(pc);
             println!("ui: the door's default action clears the player's actions first: {dropped} dropped");
         }
-        let out = sim.runner.handle_client_frame(PLAYER, pc, &frame);
+        let out = sim.send_input(PLAYER, pc, &frame);
         forward_sent_feedback(&mut sim.runner, &out.sent);
         let queued = sim.runner.server.state(pc).map_or(0, |s| s.actions.nodes.len());
         let mut line = format!(
@@ -943,7 +943,7 @@ impl PlayInput {
         }
         for frame in frames {
             let hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
-            let out = sim.runner.handle_client_frame(PLAYER, pc, &frame);
+            let out = sim.send_input(PLAYER, pc, &frame);
             forward_sent_feedback(&mut sim.runner, &out.sent);
             let queued = sim.runner.server.state(pc).map_or(0, |s| s.actions.nodes.len());
             lines.push(format!(
@@ -1046,7 +1046,7 @@ impl PlayInput {
             _ => None,
         };
         for frame in frames {
-            let out = sim.runner.handle_client_frame(PLAYER, pc, &frame);
+            let out = sim.send_input(PLAYER, pc, &frame);
             forward_sent_feedback(&mut sim.runner, &out.sent);
             let handled = match &out.handled {
                 Ok(h) => format!("returned {:?}", h.ret),
@@ -1119,7 +1119,7 @@ impl PlayInput {
         }
         for frame in frames {
             let hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
-            let out = sim.runner.handle_client_frame(PLAYER, pc, &frame);
+            let out = sim.send_input(PLAYER, pc, &frame);
             forward_sent_feedback(&mut sim.runner, &out.sent);
             let queued = sim.runner.server.state(pc).map_or(0, |s| s.actions.nodes.len());
             lines.push(format!(

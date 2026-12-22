@@ -143,7 +143,7 @@ impl PlayInput {
     fn send(&mut self, sim: &mut PlaySim, frame: &[u8]) -> String {
         let hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
         let pc = menu_data::party(&sim.runner).first().copied().unwrap_or(sim.pc);
-        let out = sim.runner.handle_client_frame(PLAYER, pc, frame);
+        let out = sim.send_input(PLAYER, pc, frame);
         let queued = sim.runner.server.state(pc).map_or(0, |s| s.actions.nodes.len());
         format!(
             "ui: sent {hex} (6/{:#x}), the server's handler {}; {queued} actions queued on the player, {} unmodelled calls",

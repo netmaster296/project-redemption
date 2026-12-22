@@ -290,6 +290,7 @@ impl Env for SimEnv<'_> {
         s.sync_effect_counter();
         let c = made?;
         let id = c.object.id.0;
+        s.spawned_templates.insert(id, *resref);
         self.pending.push(c);
         Some(id)
     }

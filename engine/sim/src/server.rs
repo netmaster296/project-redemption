@@ -439,6 +439,13 @@ pub struct Server {
     pub client_power_items: Vec<(u32, u32, bool)>,
     /// The fight's bolts and attack rounds as the clients are told (client_combat.rs).
     pub client_combat: crate::client_combat::ClientCombat,
+    /// Co-op (Project Redemption's standalone co-op, the host's side): the creatures the guests
+    /// drive. The combat rules count them as players (rules_view.rs `extra_players`). Empty in a
+    /// single-player game.
+    pub coop_players: Vec<u32>,
+    /// The template each creature made at run time came from (CreateObject, encounters), for a
+    /// co-op guest to make the same creature.
+    pub spawned_templates: std::collections::HashMap<u32, [u8; 16]>,
     /// The client the server updates by message (client_update/mod.rs): player 0's CSWSPlayer
     /// state the per-player update keeps, the link its frames go through, the creatures'.
     /// None until `Runner::enable_client_updates`. Here rather than on the Runner because
@@ -764,6 +771,8 @@ impl Server {
             client_notes: Vec::new(),
             client_power_items: Vec::new(),
             client_combat: Default::default(),
+            coop_players: Vec::new(),
+            spawned_templates: Default::default(),
             client: None,
             movies: Default::default(),
             pazaak: Default::default(),
@@ -839,6 +848,8 @@ impl Server {
             client_notes: Vec::new(),
             client_power_items: Vec::new(),
             client_combat: Default::default(),
+            coop_players: Vec::new(),
+            spawned_templates: Default::default(),
             client: None,
             movies: Default::default(),
             pazaak: Default::default(),

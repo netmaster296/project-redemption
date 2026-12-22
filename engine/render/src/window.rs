@@ -3255,7 +3255,8 @@ impl ApplicationHandler for Viewer {
         }
         let attributes = Window::default_attributes()
             .with_title(&self.title)
-            .with_inner_size(winit::dpi::PhysicalSize::new(self.options.width, self.options.height));
+            .with_inner_size(winit::dpi::PhysicalSize::new(self.options.width, self.options.height))
+            .with_window_icon(crate::winit_loop::app_icon());
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -3693,6 +3694,8 @@ mod redeemed_platform_tests {
             summary_suppressed: 0,
             excited_durations: None,
             pending_level_dlg: false,
+            coop_players: Vec::new(),
+            spawned_templates: std::collections::HashMap::new(),
         }
     }
 

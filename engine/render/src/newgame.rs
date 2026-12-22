@@ -194,6 +194,88 @@ pub fn start_module(game: &std::path::Path, module: &str, width: u32, height: u3
     run(module_args(game, module, width, height, passed))
 }
 
+/// A process started with arguments the caller made (the co-op host's: `slot_args` and `coop_host_args`).
+pub fn run_args(args: Vec<std::ffi::OsString>) -> Result<bool, String> {
+    run(args)
+}
+
+/// What a co-op host's game gets on top of the Load Game's arguments.
+pub fn coop_host_args(port: u16, name: &str) -> Vec<std::ffi::OsString> {
+    vec!["--coop-host".into(), port.to_string().into(), "--coop-name".into(), name.into()]
+}
+
+/// A co-op guest's game: the host's game (`save`, downloaded by the menu; without it the game downloads it
+/// itself) played from the guest's own saves folder, `--coop-join ADDRESS`, plus optional `--coop-bic`.
+pub fn coop_guest_args(
+    game: &std::path::Path,
+    address: &str,
+    name: &str,
+    save: Option<&std::path::Path>,
+    bic: Option<&std::path::Path>,
+    width: u32,
+    height: u32,
+    passed: &Passed,
+) -> Vec<std::ffi::OsString> {
+    let mut out: Vec<std::ffi::OsString> = vec!["--game".into(), game.into()];
+    if let Some(save) = save {
+        out.push("--save".into());
+        out.push(save.into());
+    }
+    out.push("--saves".into());
+    out.push(crate::coop::guest_saves_dir().into());
+    tail(&mut out, width, height, passed, false);
+    out.extend(["--coop-join".into(), address.into(), "--coop-name".into(), name.into()]);
+    if let Some(bic) = bic {
+        out.push("--coop-bic".into());
+        out.push(bic.into());
+    }
+    out
+}
+
+/// From the Co-op screen's Join: the guest's game, again (downloading the host's game anew) each time it ends
+/// with `coop::REJOIN_EXIT` (the host changed areas). True when it ended for the main menu.
+#[allow(clippy::too_many_arguments)]
+pub fn start_coop_guest(
+    game: &std::path::Path,
+    address: &str,
+    name: &str,
+    save: Option<&std::path::Path>,
+    bic: Option<&std::path::Path>,
+    width: u32,
+    height: u32,
+    passed: &Passed,
+) -> Result<bool, String> {
+    let mut save = save.map(std::path::Path::to_path_buf);
+    for attempt in 0..32 {
+        let args = coop_guest_args(game, address, name, save.as_deref(), bic, width, height, passed);
+        println!("co-op: joining {address} (attempt {})", attempt + 1);
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        println!("menu: the game's process: redemption {}", describe(&args));
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(&args);
+        if !args.iter().any(|a| a == "--redeemed-pack") {
+            cmd.env_remove("REDEMPTION_REDEEMED_PACK");
+        }
+        let status = cmd.status().map_err(|e| e.to_string())?;
+        match status.code() {
+            Some(c) if c == crate::coop::REJOIN_EXIT => {
+                // The host is loading its new area: give it a moment, then fetch the game there.
+                println!("co-op: the host changed areas; rejoining");
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                save = None;
+            }
+            Some(0) => return Ok(false),
+            Some(MAIN_MENU_EXIT) => return Ok(true),
+            // A failed join (the host gone, refused): back to the menu rather than an error box.
+            _ => {
+                println!("co-op: the guest's game ended with {status}");
+                return Ok(true);
+            }
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

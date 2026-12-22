@@ -949,6 +949,9 @@ impl Calls for RulesView<'_> {
     fn player_character_id(&self) -> Answer<u32> {
         Ok(self.server.player)
     }
+    fn is_player_character(&self, id: u32) -> Answer<bool> {
+        Ok(self.server.player == id || self.server.extra_players.contains(&id))
+    }
     fn auto_pause_round_end(&mut self, _c: ObjectId) -> Answer<bool> {
         Ok(false)
     }

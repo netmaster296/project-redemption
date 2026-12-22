@@ -409,6 +409,20 @@ pub struct Gui {
     redeemed_pack_candidate: Option<PathBuf>,
     /// Whether the user has Redeemed Combat enabled in Main Menu -> Options -> Mods.
     redeemed_combat: bool,
+    /// The Co-op screen's Host from Save: the Load Game screen is up to pick the save to host from
+    /// (the port, the player's name).
+    coop_host: Option<(u16, String)>,
+    /// The Co-op screen's Host a New Game: Character Creation is up for the host (port, name).
+    coop_host_new: Option<(u16, String)>,
+    /// The Co-op screen's Guest Character button: Character Creation is up to save `guest.bic`
+    /// and return right back to the Co-op screen.
+    coop_guest_create: bool,
+    /// The Co-op screen's Join a Game when the host has no free companion yet and the guest had no
+    /// saved `guest.bic`: Character Creation is up; on Play, saves `guest.bic` and joins `address`.
+    coop_join_chargen: Option<(String, String)>,
+    /// The Co-op screen's Join a Game: the host's address, player's name, downloaded save folder,
+    /// and optional guest character `.bic`.
+    pub(crate) coop_join: Option<(String, String, PathBuf, Option<PathBuf>)>,
 }
 
 fn stop(e: tsl_gui::world::Stop) -> String {
@@ -431,7 +445,7 @@ impl Gui {
             Some(rows) => world.load_gui_sounds(&rows).is_ok(),
             None => false,
         };
-        Gui { world, panels, controls, kind, player: Player::default(), tokens, backdrop: None, next: None, done: false, width, height, saves: PathBuf::new(), loaded: None, underneath: Vec::new(), sounds_loaded, game: PathBuf::new(), ini: None, main_box: None, movies: None, movie: None, legal: None, front: None, dev: false, module_start: None, dev_modules: None, main_menu: None, main_controls: Vec::new(), seed: 1, ms: 0, last_press: None, double_rule: crate::double_click::DEFAULT, display: None, redeemed_tagline_rect: None, redeemed_logo_time_s: 0.0, redeemed_pack_candidate: None, redeemed_combat: false }
+        Gui { world, panels, controls, kind, player: Player::default(), tokens, backdrop: None, next: None, done: false, width, height, saves: PathBuf::new(), loaded: None, underneath: Vec::new(), sounds_loaded, game: PathBuf::new(), ini: None, main_box: None, movies: None, movie: None, legal: None, front: None, dev: false, module_start: None, dev_modules: None, main_menu: None, main_controls: Vec::new(), seed: 1, ms: 0, last_press: None, double_rule: crate::double_click::DEFAULT, display: None, redeemed_tagline_rect: None, redeemed_logo_time_s: 0.0, redeemed_pack_candidate: None, redeemed_combat: false, coop_host: None, coop_host_new: None, coop_guest_create: false, coop_join_chargen: None, coop_join: None }
     }
 
     /// A screen of one panel, loaded like `layout`, added to the manager.
@@ -755,6 +769,14 @@ impl Gui {
             None => args.redeemed_pack.is_some() && gui.redeemed_pack_candidate.is_some(),
         };
         if gui.main_menu.is_some() {
+            // The main menu's Co-op button (coop_menu.rs), between Load Game and Movies.
+            if let Some(&panel) = gui.panels.first() {
+                match crate::coop_menu::add_main_menu_button(&mut gui.world, panel, &mut gui.controls) {
+                    Ok(Some(_)) => println!("mainmenu: the Co-op button added under Load Game"),
+                    Ok(None) => println!("mainmenu: no Load Game or Movies button to put Co-op between"),
+                    Err(e) => eprintln!("mainmenu: the Co-op button: {e}"),
+                }
+            }
             gui.apply_redeemed_tagline();
         }
         // The main menu made: the constructor's tail and OnPanelAdded (gui_main_box.rs).
@@ -1419,6 +1441,17 @@ impl Gui {
             }
             return Ok(true);
         }
+        // The main menu's Co-op (coop_menu.rs): its screen over the menu.
+        if tag == "BTN_COOP" {
+            let Some(g) = self.main_menu.as_ref() else { return Ok(false) };
+            if !g.open() {
+                return Ok(true);
+            }
+            if let Err(e) = self.open_coop() {
+                eprintln!("Co-op: {e}");
+            }
+            return Ok(true);
+        }
         let Some(g) = self.main_menu.as_mut() else { return Ok(false) };
         let effects = match tag {
             "BTN_LOADGAME" => g.load_game(true, true),
@@ -1539,7 +1572,35 @@ impl Gui {
 
     /// The character generation's Play from the main menu's new game: the character file is made, and the
     /// menu music fades and stops for the load screen (StartLoadMusic). Once: a second call finds no source.
+    /// When opened from Co-op -> Guest Character, saves `guest.bic` and returns straight to the Co-op menu.
     fn chargen_played(&mut self) {
+        if self.coop_guest_create
+            && let Kind::Chargen(c) = &self.kind
+            && let Some(bic) = c.bic.clone()
+        {
+            let path = crate::coop::guest_bic_path();
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            match std::fs::write(&path, &bic) {
+                Ok(()) => println!("coop: saved guest character to {} ({} bytes)", path.display(), bic.len()),
+                Err(e) => eprintln!("coop: could not save guest character {}: {e}", path.display()),
+            }
+            self.coop_guest_create = false;
+            self.done = false;
+            let Kind::Chargen(c) = std::mem::replace(&mut self.kind, Kind::Plain) else { return };
+            let m = self.world.manager;
+            for p in c.panels().into_iter().rev() {
+                let _ = self.world.tcall(gui_menu::F_REMOVE_PANEL, m, &[p]);
+            }
+            self.world.reset_scratch();
+            self.panels = std::mem::take(&mut self.underneath);
+            self.controls = std::mem::take(&mut self.main_controls);
+            if let Err(e) = self.open_coop() {
+                eprintln!("Co-op: {e}");
+            }
+            return;
+        }
         if self.main_menu.is_some() && matches!(&self.kind, Kind::Chargen(c) if c.bic.is_some()) {
             crate::ui_audio::menu_event(MenuEvent::NewGamePlay);
         }
@@ -1553,6 +1614,9 @@ impl Gui {
         if !back {
             return;
         }
+        self.coop_host_new = None;
+        self.coop_guest_create = false;
+        self.coop_join_chargen = None;
         let Kind::Chargen(c) = std::mem::replace(&mut self.kind, Kind::Plain) else { return };
         let m = self.world.manager;
         for p in c.panels().into_iter().rev() {
@@ -1626,6 +1690,21 @@ impl Gui {
         Ok(())
     }
 
+    /// The main menu's Co-op: its screen over the main menu, run by the options' stack.
+    fn open_coop(&mut self) -> Res<()> {
+        crate::coop_menu::set_game(&self.game);
+        let file = self.ini.clone().unwrap_or_else(|| self.game.join("swkotor2.ini"));
+        let options = crate::client_options::ClientOptions::load(&file);
+        let mut o = gui_optmain::MainOptions::new(options, None);
+        o.open_coop(&mut self.world)?;
+        for line in o.take_log() {
+            println!("{line}");
+        }
+        self.underneath = std::mem::take(&mut self.panels);
+        self.kind = Kind::Options(Box::new(o));
+        Ok(())
+    }
+
     /// The main menu's Options: CSWGuiOptionsMain over the main menu.
     fn open_options(&mut self) -> Res<()> {
         let file = self.ini.clone().unwrap_or_else(|| self.game.join("swkotor2.ini"));
@@ -1660,6 +1739,55 @@ impl Gui {
         if closed {
             self.panels = std::mem::take(&mut self.underneath);
             self.kind = Kind::Plain;
+            // What the Co-op screen decided: host a new game, host a save, build a guest
+            // character, or join the host's game.
+            match crate::coop_menu::take_action() {
+                Some(crate::coop_menu::Action::HostNew { port, name }) => {
+                    println!("mainmenu: co-op: character creation for new co-op host (port {port})");
+                    self.coop_host_new = Some((port, name));
+                    if let Err(e) = self.open_new_game() {
+                        eprintln!("Co-op New Game: {e}");
+                        self.coop_host_new = None;
+                    } else {
+                        let res = &self.world.host.res;
+                        crate::ui_audio::menu_new_game(|app| class_selection_names(app, res));
+                    }
+                }
+                Some(crate::coop_menu::Action::HostSave { port, name }) => {
+                    println!("mainmenu: co-op: pick the save to host from (port {port})");
+                    self.coop_host = Some((port, name));
+                    self.open_load_game()?;
+                }
+                Some(crate::coop_menu::Action::CreateGuestCharacter) => {
+                    println!("mainmenu: co-op: character creation for guest character");
+                    self.coop_guest_create = true;
+                    if let Err(e) = self.open_new_game() {
+                        eprintln!("Co-op Guest Character: {e}");
+                        self.coop_guest_create = false;
+                    } else {
+                        let res = &self.world.host.res;
+                        crate::ui_audio::menu_new_game(|app| class_selection_names(app, res));
+                    }
+                }
+                Some(crate::coop_menu::Action::Join { address, name, save, bic, needs_character }) => {
+                    if needs_character {
+                        println!("mainmenu: co-op: host has no free companion yet — opening character creation before joining {address}");
+                        self.coop_join_chargen = Some((address, name));
+                        if let Err(e) = self.open_new_game() {
+                            eprintln!("Co-op Guest Character: {e}");
+                            self.coop_join_chargen = None;
+                        } else {
+                            let res = &self.world.host.res;
+                            crate::ui_audio::menu_new_game(|app| class_selection_names(app, res));
+                        }
+                    } else {
+                        println!("mainmenu: co-op: joining {address} with {}", save.display());
+                        self.coop_join = Some((address, name, save, bic));
+                        self.done = true;
+                    }
+                }
+                None => {}
+            }
         }
         if self.redeemed_combat != updated_redeemed {
             self.redeemed_combat = updated_redeemed;
@@ -1686,6 +1814,9 @@ impl Gui {
             if self.main_menu.is_some() {
                 crate::ui_audio::menu_event(MenuEvent::LoadGamePicked);
             }
+        } else {
+            // Closed without a save: no co-op hosting waits for the next Load Game.
+            self.coop_host = None;
         }
         let panels = s.panels();
         let m = self.world.manager;
@@ -1983,6 +2114,10 @@ impl Gui {
             };
         }
         if let Kind::Options(o) = &mut self.kind {
+            // A text field of the screen (the Co-op screen's address and name) takes it first.
+            if o.text_key(&mut self.world, key)? {
+                return self.options_done();
+            }
             // A screen waiting for a key (key mapping) takes it first.
             if let Some(name) = crate::gui_keymap::key_name(key)
                 && o.key(&mut self.world, name)?
@@ -3004,21 +3139,48 @@ pub fn main(raw: &[String]) -> Result<(), String> {
         if args.screenshot.is_none()
             && (gui.chargen().and_then(|c| c.bic.as_ref()).is_some()
                 || gui.module_start.is_some()
-                || gui.loaded.is_some())
+                || gui.loaded.is_some()
+                || gui.coop_join.is_some())
         {
             crate::ui_audio::stop_menu_music();
         }
         // The new game's "Play": the character file, and (from the window) the game started with it.
         let passed = args.passed(gui.active_redeemed_pack());
         if let Some(bic) = gui.chargen().and_then(|c| c.bic.clone()) {
-            let out = args.bic_out.clone().unwrap_or_else(|| std::env::temp_dir().join("tsl-newgame.bic"));
-            std::fs::write(&out, &bic).map_err(|e| format!("{}: {e}", out.display()))?;
-            println!("wrote the character file {} ({} bytes)", out.display(), bic.len());
-            if args.screenshot.is_none() {
-                to_menu |= crate::newgame::start(&args.game, &out, args.width, args.height, &passed)?;
+            if let Some((address, name)) = gui.coop_join_chargen.take() {
+                // Guest finished Character Creation right after clicking Join on a solo/new-game host:
+                // save `guest.bic` and launch straight into the host's live game (fresh download in case
+                // the host progressed while the guest was in Character Creation).
+                let bic_path = crate::coop::guest_bic_path();
+                if let Some(dir) = bic_path.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                }
+                std::fs::write(&bic_path, &bic).map_err(|e| format!("{}: {e}", bic_path.display()))?;
+                println!("coop: wrote guest character {} ({} bytes); joining {address}", bic_path.display(), bic.len());
+                if args.screenshot.is_none() {
+                    to_menu |= crate::newgame::start_coop_guest(&args.game, &address, &name, None, Some(&bic_path), args.width, args.height, &passed)?;
+                } else {
+                    println!("menu: the guest's process would be: redemption {}", crate::newgame::describe(&crate::newgame::coop_guest_args(&args.game, &address, &name, None, Some(&bic_path), args.width, args.height, &passed)));
+                }
             } else {
-                println!("the start: redemption --bic {} --play --scripts", out.display());
-                println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&crate::newgame::new_game_args(&args.game, &out, args.width, args.height, &passed)));
+                let out = args.bic_out.clone().unwrap_or_else(|| std::env::temp_dir().join("tsl-newgame.bic"));
+                std::fs::write(&out, &bic).map_err(|e| format!("{}: {e}", out.display()))?;
+                println!("wrote the character file {} ({} bytes)", out.display(), bic.len());
+                if let Some((port, name)) = gui.coop_host_new.take() {
+                    // Co-op's Host a New Game: start 001ebo from the new character, hosting co-op.
+                    let mut game_args = crate::newgame::new_game_args(&args.game, &out, args.width, args.height, &passed);
+                    game_args.extend(crate::newgame::coop_host_args(port, &name));
+                    if args.screenshot.is_none() {
+                        to_menu |= crate::newgame::run_args(game_args)?;
+                    } else {
+                        println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&game_args));
+                    }
+                } else if args.screenshot.is_none() {
+                    to_menu |= crate::newgame::start(&args.game, &out, args.width, args.height, &passed)?;
+                } else {
+                    println!("the start: redemption --bic {} --play --scripts", out.display());
+                    println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&crate::newgame::new_game_args(&args.game, &out, args.width, args.height, &passed)));
+                }
             }
         }
         // The developer warp's module (or the Load Module menu's): started in a process of its own, as a new game is.
@@ -3033,11 +3195,28 @@ pub fn main(raw: &[String]) -> Result<(), String> {
         // The main menu's Load Game: the slot picked, the game started from it.
         if let Some(slot) = gui.loaded.clone() {
             let saves = gui.saves.clone();
-            if args.screenshot.is_none() {
+            if let Some((port, name)) = gui.coop_host.take() {
+                // Co-op's Host from Save: the same game, hosting (coop.rs).
+                let mut game_args = crate::newgame::slot_args(&args.game, &slot, &saves, args.width, args.height, &passed);
+                game_args.extend(crate::newgame::coop_host_args(port, &name));
+                if args.screenshot.is_none() {
+                    to_menu |= crate::newgame::run_args(game_args)?;
+                } else {
+                    println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&game_args));
+                }
+            } else if args.screenshot.is_none() {
                 to_menu |= crate::newgame::start_slot(&args.game, &slot, &saves, args.width, args.height, &passed)?;
             } else {
                 println!("the start: redemption --save {} --saves {} --play --scripts", slot.display(), saves.display());
                 println!("menu: the game's process would be: redemption {}", crate::newgame::describe(&crate::newgame::slot_args(&args.game, &slot, &saves, args.width, args.height, &passed)));
+            }
+        }
+        // The Co-op screen's Join a Game: the host's game (downloaded by the screen) played as a guest.
+        if let Some((address, name, save, bic)) = gui.coop_join.take() {
+            if args.screenshot.is_none() {
+                to_menu |= crate::newgame::start_coop_guest(&args.game, &address, &name, Some(&save), bic.as_deref(), args.width, args.height, &passed)?;
+            } else {
+                println!("menu: the guest's process would be: redemption {}", crate::newgame::describe(&crate::newgame::coop_guest_args(&args.game, &address, &name, Some(&save), bic.as_deref(), args.width, args.height, &passed)));
             }
         }
         if !to_menu {
@@ -3456,7 +3635,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(labels.len(), 6, "{labels:?}");
+        assert_eq!(labels.len(), 7, "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Co-op"), "{labels:?}");
         let font = gui.world.host.font("dialogfont16x16b");
         assert!(font.is_some_and(|f| f.height == 16));
         gui.mouse_move(775, 330).expect("mouse");

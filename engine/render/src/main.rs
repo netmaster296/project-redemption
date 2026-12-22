@@ -170,6 +170,8 @@ mod redeemed_hud;
 mod redeemed_playtest;
 mod audit_dialogues;
 mod audit_world;
+mod coop;
+mod coop_menu;
 
 use std::path::PathBuf;
 use std::process;
@@ -274,6 +276,10 @@ options:
   --client match|messages    with --play --scripts (or --talk): scene sync mode (`match` default
                              or `messages`; TSL_CLIENT overrides when omitted)
   --seed N                   with --play --scripts (or --talk): simulation RNG seed
+  --coop-host [PORT]         host a co-op game (TCP PORT, default 5121); friends join with --coop-join
+  --coop-join HOST[:PORT]    play in a co-op host's game (without --save, the host's game is downloaded)
+  --coop-bic FILE            guest's custom CharGen .bic (spawned as extra party member until companions join)
+  --coop-name NAME           the name the other co-op players see
   --bench N                  render N animated frames offscreen and print frame time
   --sound                    play area music, ambience, sound objects, voice-over and GUI audio
                              (TSL_AUDIO_DEBUG=1 logs; TSL_AUDIO_NULL=1 runs headless)
@@ -372,6 +378,14 @@ struct Args {
     record_dir: Option<PathBuf>,
     /// --record-stride N: save every N-th frame during --record-dir (default 1).
     record_stride: u32,
+    /// --coop-host [PORT]: host a co-op game on this TCP port (coop.rs).
+    coop_host: Option<u16>,
+    /// --coop-join HOST[:PORT]: play in a co-op host's game (without --save, its game is downloaded first).
+    coop_join: Option<String>,
+    /// --coop-bic FILE: guest's CharGen .bic character (spawned as extra party member if host has no free companion).
+    coop_bic: Option<PathBuf>,
+    /// --coop-name NAME: the name the other players see.
+    coop_name: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -429,8 +443,12 @@ fn parse_args() -> Result<Args, String> {
         arena: false,
         record_dir: None,
         record_stride: 1,
+        coop_host: None,
+        coop_join: None,
+        coop_bic: None,
+        coop_name: None,
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = std::env::args().skip(1).peekable();
     let number = |v: Option<String>, what: &str| -> Result<f32, String> {
         v.ok_or(format!("{what} needs a value"))?.parse().map_err(|e| format!("{what}: {e}"))
     };
@@ -565,6 +583,19 @@ fn parse_args() -> Result<Args, String> {
                 }
             }
             "--bench" => args.bench = Some(number(it.next(), "--bench")? as u32),
+            "--coop-host" => {
+                let port = match it.peek().and_then(|v| v.parse::<u16>().ok()) {
+                    Some(p) => {
+                        it.next();
+                        p
+                    }
+                    None => tsl_session::coop::DEFAULT_PORT,
+                };
+                args.coop_host = Some(port);
+            }
+            "--coop-join" => args.coop_join = Some(it.next().ok_or("--coop-join needs HOST[:PORT]")?),
+            "--coop-bic" => args.coop_bic = Some(PathBuf::from(it.next().ok_or("--coop-bic needs a .bic character file")?)),
+            "--coop-name" => args.coop_name = Some(it.next().ok_or("--coop-name needs a name")?),
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other => args.module = Some(other.to_ascii_lowercase()),
@@ -580,6 +611,28 @@ fn parse_args() -> Result<Args, String> {
     }
     if args.bic.is_some() && args.module.is_none() && args.save.is_none() {
         args.module = Some(newgame::FIRST_MODULE.to_string());
+    }
+    // Co-op: the game is played (--play --scripts); a guest draws the host's game from its own
+    // passive simulation (the match client), keeps its saves apart, and without a save of the
+    // host's game downloads one first (coop.rs).
+    if args.coop_host.is_some() && args.coop_join.is_some() {
+        return Err("--coop-host and --coop-join: one or the other".into());
+    }
+    if args.coop_host.is_some() || args.coop_join.is_some() {
+        args.play = true;
+        args.scripts = true;
+    }
+    if let Some(address) = args.coop_join.clone() {
+        args.client = Some(playsim::ClientMode::Match);
+        if args.saves.is_none() {
+            args.saves = Some(coop::guest_saves_dir());
+        }
+        if args.save.is_none() {
+            let game = args.game.clone().ok_or("compatible game data not found; use --game DIR")?;
+            let name = args.coop_name.clone().unwrap_or_else(coop::default_name);
+            let dl = coop::download(&game, &address, &name, &|line| println!("coop: {line}"))?;
+            args.save = Some(dl.save);
+        }
     }
     if !matches!(args.samples, 1 | 4) {
         return Err("--samples must be 1 or 4".into());
@@ -1212,6 +1265,29 @@ fn run(mut args: Args) -> Result<(), String> {
         }))),
         _ => None,
     };
+    // Co-op (coop.rs): the host's listener or the guest's play connection, once the game is up.
+    let coop_launch = match (args.coop_host, &args.coop_join) {
+        (Some(port), _) => Some(coop::Launch::Host { port }),
+        (None, Some(address)) => {
+            let bic = match &args.coop_bic {
+                Some(p) if p.as_os_str().eq_ignore_ascii_case("none") => None,
+                Some(p) => Some(p.clone()),
+                None => {
+                    let default_bic = coop::guest_bic_path();
+                    default_bic.is_file().then_some(default_bic)
+                }
+            };
+            Some(coop::Launch::Guest { address: address.clone(), bic })
+        }
+        _ => None,
+    };
+    if let Some(launch) = &coop_launch {
+        if ui.is_none() {
+            return Err("co-op needs a game in play (--play --scripts with a save or a module)".into());
+        }
+        let name = args.coop_name.clone().unwrap_or_else(coop::default_name);
+        coop::start(launch, &name, &game)?;
+    }
     if let Some(ui) = ui.as_mut().filter(|_| !args.drive.is_empty() && redeemed_pt.is_none()) {
         let (game, pack) = (game.clone(), args.texture_pack.clone());
         let traveller = traveller.clone().ok_or("--drive: no traveller")?;

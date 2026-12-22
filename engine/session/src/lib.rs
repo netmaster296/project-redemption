@@ -13,3 +13,5 @@ pub mod tcp;
 pub mod transport;
 pub mod predict;
 pub mod admin;
+/// Project Redemption's standalone co-op frames (host and guest engines, no game executable).
+pub mod coop;

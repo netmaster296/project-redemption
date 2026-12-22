@@ -5,3 +5,4 @@ __pycache__/
 Thumbs.db
 redeemed_controls.toml
 *.png
+!engine/render/assets/redemption_*.png

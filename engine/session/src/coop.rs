@@ -1,0 +1,849 @@
+//! tsl-session/src/coop.rs
+//!
+//! Project Redemption's standalone co-op protocol: the frames a host's engine and a guest's engine
+//! exchange over [`crate::tcp::TcpTransport`] (a u32 little-endian length, then the frame).
+//!
+//! The model is the one the old DLL proved ("replica co-op"): the host's simulation is the
+//! authority; the guest loads the host's save (streamed with the BNXF / BNXD codecs of
+//! [`crate::bnx::small`], which the transport already treats as bulk), runs it without its own AI,
+//! scripts or combat, and takes the host's creatures, doors and fights as the host sends them.
+//! The guest drives one party member: its moves and its client messages go to the host, which
+//! applies them to that creature.
+//!
+//! Every frame is `PRC`, a kind letter and the body. Integers are little-endian, strings a u16
+//! length and UTF-8 bytes. Decoding is total: any byte string gives a frame or an error, never a
+//! panic.
+//!
+//! **Ids** are the host's server object ids throughout. A guest that loaded the host's save has
+//! the same ids for everything the save held (the save keeps each object's ObjectId); a creature
+//! the host made after the save is announced by [`Frame::Spawn`] and the guest maps its own id to
+//! the host's.
+
+use tsl_net::ids::ClientId;
+use tsl_net::update::Attack;
+
+/// The three bytes every co-op frame starts with.
+pub const PREFIX: &[u8; 3] = b"PRC";
+/// Bumped whenever a frame's layout changes; a hello with another number is refused by name.
+pub const PROTOCOL: u16 = 2;
+/// The port a host listens on unless told otherwise (the legacy DLL's, kept for firewall rules).
+pub const DEFAULT_PORT: u16 = 5121;
+/// The longest string a frame carries.
+pub const MAX_TEXT: usize = 4096;
+/// The most entries of one list in one frame.
+pub const MAX_ENTRIES: usize = 4096;
+/// The largest character file (.bic) carried in a Hello or SpawnInfo frame.
+pub const MAX_BIC: usize = 256 * 1024;
+
+/// The kind letters.
+pub mod kind {
+    pub const HELLO: u8 = b'H';
+    pub const VERDICT: u8 = b'V';
+    pub const ASSIGN: u8 = b'A';
+    pub const MOVE: u8 = b'M';
+    pub const INPUT: u8 = b'I';
+    pub const REPLICA: u8 = b'R';
+    pub const SPAWN: u8 = b'S';
+    pub const GONE: u8 = b'X';
+    pub const COMBAT: u8 = b'C';
+    pub const PAUSE: u8 = b'Z';
+    pub const NOTICE: u8 = b'N';
+    pub const TRAVEL: u8 = b'T';
+    pub const PING: u8 = b'L';
+    pub const BYE: u8 = b'Q';
+}
+
+/// Replica entry flags.
+pub mod flag {
+    /// The creature is dead.
+    pub const DEAD: u8 = 1;
+    /// The host is moving or acting for it (its action queue holds something other than following).
+    pub const BUSY: u8 = 2;
+    /// Running rather than walking.
+    pub const RUNNING: u8 = 4;
+    /// In combat.
+    pub const COMBAT: u8 = 8;
+    /// A member of the host's party.
+    pub const PARTY: u8 = 16;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    /// The frame ended inside a field.
+    Short,
+    /// Not a co-op frame (no `PRC`).
+    Prefix,
+    /// A kind letter this build does not know.
+    Kind(u8),
+    /// A field out of its range.
+    Invalid(&'static str),
+    /// Bytes after the body.
+    Trailing,
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DecodeError::Short => write!(f, "the frame ended early"),
+            DecodeError::Prefix => write!(f, "not a co-op frame"),
+            DecodeError::Kind(k) => write!(f, "unknown co-op frame kind {k:#04x}"),
+            DecodeError::Invalid(why) => write!(f, "invalid co-op frame: {why}"),
+            DecodeError::Trailing => write!(f, "bytes after the co-op frame's body"),
+        }
+    }
+}
+
+/// What a guest's connection is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinKind {
+    /// Fetch the host's game as a save (the menu's Join, before the game window opens).
+    Download = 1,
+    /// Play: the guest has the host's save loaded and takes a party member.
+    Play = 2,
+}
+
+/// The guest's first frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hello {
+    pub protocol: u16,
+    pub join: JoinKind,
+    /// The player's name, for the host's log and notices.
+    pub name: String,
+    /// The engine build (the crate version and the git describe when known).
+    pub build: String,
+    /// A digest of the game files both sides must share (see `fingerprint` in the engine); 0 for
+    /// none.
+    pub fingerprint: u64,
+    /// Optional CharGen `.bic` character file for the guest, used on `JoinKind::Play` when the
+    /// host's party has no free companion yet.
+    pub bic: Vec<u8>,
+}
+
+/// The host's answer to a hello.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub ok: bool,
+    /// Why not (or a welcome line).
+    pub text: String,
+    pub host_name: String,
+    /// The module the host's game is in.
+    pub module: String,
+    /// Number of free companions currently available in the host's party in this area.
+    pub free_companions: u8,
+}
+
+/// The creature the guest plays (a host id) and the host's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assign {
+    pub creature: u32,
+    pub host_creature: u32,
+    pub module: String,
+}
+
+/// Where the guest's creature is, as the guest drives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GuestMove {
+    pub seq: u32,
+    pub position: [f32; 3],
+    /// Radians about +z (atan2 of the orientation's y and x).
+    pub facing: f32,
+    pub running: bool,
+    /// The guest is steering it this frame (keys, a click-to-move route): the host stops what it
+    /// was doing with it.
+    pub moving: bool,
+}
+
+/// One creature as the host has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReplicaEntry {
+    pub id: u32,
+    pub flags: u8,
+    pub position: [f32; 3],
+    pub facing: f32,
+    /// The server's walk or PlayAnimation animation (`motion.animation`).
+    pub motion_animation: u32,
+    /// The object's animation (the combat round's, a death's).
+    pub object_animation: u32,
+    pub anim_serial: u32,
+    pub movement_state: i32,
+    pub current_hp: u32,
+    pub max_hp: u32,
+    pub bonus_hp: u32,
+}
+
+/// A door's open state as the host has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoorState {
+    pub id: u32,
+    pub state: u8,
+}
+
+/// The host's creatures and doors around the guest, sent several times a second.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Replica {
+    pub tick: u32,
+    pub creatures: Vec<ReplicaEntry>,
+    pub doors: Vec<DoorState>,
+}
+
+/// A creature the host made after the guest's save: what the guest needs to make it too.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpawnInfo {
+    pub id: u32,
+    /// The UTC it was made from (empty when the host does not know it).
+    pub template: String,
+    pub tag: String,
+    pub position: [f32; 3],
+    pub facing: f32,
+    pub faction: u32,
+    /// Optional raw `.bic` bytes when this creature is a custom co-op guest character.
+    pub bic: Vec<u8>,
+}
+
+/// An attack round the host resolved (tsl-sim's `ClientRound`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Round {
+    pub attacker: u32,
+    pub animation: u16,
+    pub attacks: Vec<Attack>,
+}
+
+/// A bolt the host fired (tsl-sim's `ClientShot`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    pub attacker: u32,
+    pub target: u32,
+    pub origin: [f32; 3],
+    pub point: [f32; 3],
+    pub travel: u32,
+    pub result: u8,
+    pub hand: u32,
+    pub ammunition: u8,
+    pub sniper: bool,
+    pub onward: u32,
+}
+
+/// What a frame of the host's fight showed (tsl-sim's `client_attacks` and `client_combat`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Combat {
+    /// (attacker, the animations.2da row its client picked, the swing's ms).
+    pub picks: Vec<(u32, i32, u32)>,
+    pub rounds: Vec<Round>,
+    pub shots: Vec<Shot>,
+    /// The floating notes (the client id the number floats over, the kind, the amount).
+    pub notes: Vec<(u32, u8, i32)>,
+}
+
+impl Combat {
+    pub fn is_empty(&self) -> bool {
+        self.picks.is_empty() && self.rounds.is_empty() && self.shots.is_empty() && self.notes.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Frame {
+    Hello(Hello),
+    Verdict(Verdict),
+    Assign(Assign),
+    Move(GuestMove),
+    /// A client-to-server message ('p', major, minor, ...) for the guest's creature.
+    Input(Vec<u8>),
+    Replica(Replica),
+    Spawn(Vec<SpawnInfo>),
+    /// Creatures the host's area no longer has.
+    Gone(Vec<u32>),
+    Combat(Combat),
+    /// A player paused (true) or unpaused the game; everyone follows.
+    Pause(bool),
+    /// A line for the other player's screen.
+    Notice(String),
+    /// The host is leaving for another module: the guest rejoins once it has arrived.
+    Travel(String),
+    Ping { seq: u32, echo: bool, ms: u32 },
+    /// The connection is ending on purpose.
+    Bye(String),
+}
+
+/// True for a frame that starts with [`PREFIX`].
+pub fn is_coop(frame: &[u8]) -> bool {
+    frame.len() >= 4 && &frame[..3] == PREFIX
+}
+
+// --- writing ---------------------------------------------------------------------------------------
+
+struct W(Vec<u8>);
+
+impl W {
+    fn new(k: u8) -> W {
+        let mut v = Vec::with_capacity(64);
+        v.extend_from_slice(PREFIX);
+        v.push(k);
+        W(v)
+    }
+    fn u8(&mut self, v: u8) -> &mut W {
+        self.0.push(v);
+        self
+    }
+    fn u16(&mut self, v: u16) -> &mut W {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn u32(&mut self, v: u32) -> &mut W {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn i32(&mut self, v: i32) -> &mut W {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn u64(&mut self, v: u64) -> &mut W {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn f32(&mut self, v: f32) -> &mut W {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn vec3(&mut self, v: [f32; 3]) -> &mut W {
+        v.iter().for_each(|&x| {
+            self.f32(x);
+        });
+        self
+    }
+    fn bool(&mut self, v: bool) -> &mut W {
+        self.u8(u8::from(v))
+    }
+    fn str(&mut self, s: &str) -> &mut W {
+        let mut end = s.len().min(MAX_TEXT);
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.u16(end as u16);
+        self.0.extend_from_slice(&s.as_bytes()[..end]);
+        self
+    }
+    fn bytes(&mut self, b: &[u8]) -> &mut W {
+        self.0.extend_from_slice(b);
+        self
+    }
+    fn blob(&mut self, b: &[u8], cap: usize) -> &mut W {
+        let len = b.len().min(cap);
+        self.u32(len as u32);
+        self.0.extend_from_slice(&b[..len]);
+        self
+    }
+    fn count(&mut self, n: usize) -> &mut W {
+        self.u16(n.min(MAX_ENTRIES) as u16)
+    }
+}
+
+fn write_attack(w: &mut W, a: &Attack) {
+    w.u32(a.target.0).u16(a.w12).u16(a.w14).u16(a.w08).u8(a.b5c).u16(a.w64).u16(a.damage).u32(a.b40).u32(a.b48).u8(a.b3a);
+}
+
+/// The frame's bytes. Lists longer than [`MAX_ENTRIES`] and strings longer than [`MAX_TEXT`] are cut.
+pub fn encode(frame: &Frame) -> Vec<u8> {
+    let mut w;
+    match frame {
+        Frame::Hello(h) => {
+            w = W::new(kind::HELLO);
+            w.u16(h.protocol).u8(h.join as u8).str(&h.name).str(&h.build).u64(h.fingerprint).blob(&h.bic, MAX_BIC);
+        }
+        Frame::Verdict(v) => {
+            w = W::new(kind::VERDICT);
+            w.bool(v.ok).str(&v.text).str(&v.host_name).str(&v.module).u8(v.free_companions);
+        }
+        Frame::Assign(a) => {
+            w = W::new(kind::ASSIGN);
+            w.u32(a.creature).u32(a.host_creature).str(&a.module);
+        }
+        Frame::Move(m) => {
+            w = W::new(kind::MOVE);
+            w.u32(m.seq).vec3(m.position).f32(m.facing).bool(m.running).bool(m.moving);
+        }
+        Frame::Input(f) => {
+            w = W::new(kind::INPUT);
+            w.bytes(f);
+        }
+        Frame::Replica(r) => {
+            w = W::new(kind::REPLICA);
+            w.u32(r.tick).count(r.creatures.len());
+            for e in r.creatures.iter().take(MAX_ENTRIES) {
+                w.u32(e.id).u8(e.flags).vec3(e.position).f32(e.facing).u32(e.motion_animation).u32(e.object_animation).u32(e.anim_serial).i32(e.movement_state).u32(e.current_hp).u32(e.max_hp).u32(e.bonus_hp);
+            }
+            w.count(r.doors.len());
+            for d in r.doors.iter().take(MAX_ENTRIES) {
+                w.u32(d.id).u8(d.state);
+            }
+        }
+        Frame::Spawn(list) => {
+            w = W::new(kind::SPAWN);
+            w.count(list.len());
+            for s in list.iter().take(MAX_ENTRIES) {
+                w.u32(s.id).str(&s.template).str(&s.tag).vec3(s.position).f32(s.facing).u32(s.faction).blob(&s.bic, MAX_BIC);
+            }
+        }
+        Frame::Gone(ids) => {
+            w = W::new(kind::GONE);
+            w.count(ids.len());
+            for &id in ids.iter().take(MAX_ENTRIES) {
+                w.u32(id);
+            }
+        }
+        Frame::Combat(c) => {
+            w = W::new(kind::COMBAT);
+            w.count(c.picks.len());
+            for &(a, row, ms) in c.picks.iter().take(MAX_ENTRIES) {
+                w.u32(a).i32(row).u32(ms);
+            }
+            w.count(c.rounds.len());
+            for r in c.rounds.iter().take(MAX_ENTRIES) {
+                w.u32(r.attacker).u16(r.animation).count(r.attacks.len());
+                for a in r.attacks.iter().take(MAX_ENTRIES) {
+                    write_attack(&mut w, a);
+                }
+            }
+            w.count(c.shots.len());
+            for s in c.shots.iter().take(MAX_ENTRIES) {
+                w.u32(s.attacker).u32(s.target).vec3(s.origin).vec3(s.point).u32(s.travel).u8(s.result).u32(s.hand).u8(s.ammunition).bool(s.sniper).u32(s.onward);
+            }
+            w.count(c.notes.len());
+            for &(o, k, v) in c.notes.iter().take(MAX_ENTRIES) {
+                w.u32(o).u8(k).i32(v);
+            }
+        }
+        Frame::Pause(on) => {
+            w = W::new(kind::PAUSE);
+            w.bool(*on);
+        }
+        Frame::Notice(t) => {
+            w = W::new(kind::NOTICE);
+            w.str(t);
+        }
+        Frame::Travel(m) => {
+            w = W::new(kind::TRAVEL);
+            w.str(m);
+        }
+        Frame::Ping { seq, echo, ms } => {
+            w = W::new(kind::PING);
+            w.u32(*seq).bool(*echo).u32(*ms);
+        }
+        Frame::Bye(t) => {
+            w = W::new(kind::BYE);
+            w.str(t);
+        }
+    }
+    w.0
+}
+
+// --- reading ---------------------------------------------------------------------------------------
+
+struct R<'a>(&'a [u8]);
+
+impl<'a> R<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
+        if self.0.len() < n {
+            return Err(DecodeError::Short);
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Ok(a)
+    }
+    fn u8(&mut self) -> Result<u8, DecodeError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, DecodeError> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().map_err(|_| DecodeError::Short)?))
+    }
+    fn u32(&mut self) -> Result<u32, DecodeError> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| DecodeError::Short)?))
+    }
+    fn i32(&mut self) -> Result<i32, DecodeError> {
+        Ok(self.u32()? as i32)
+    }
+    fn u64(&mut self) -> Result<u64, DecodeError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().map_err(|_| DecodeError::Short)?))
+    }
+    fn f32(&mut self) -> Result<f32, DecodeError> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+    fn vec3(&mut self) -> Result<[f32; 3], DecodeError> {
+        Ok([self.f32()?, self.f32()?, self.f32()?])
+    }
+    fn bool(&mut self) -> Result<bool, DecodeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(DecodeError::Invalid("a flag other than 0 or 1")),
+        }
+    }
+    fn str(&mut self) -> Result<String, DecodeError> {
+        let n = self.u16()? as usize;
+        if n > MAX_TEXT {
+            return Err(DecodeError::Invalid("a string over the cap"));
+        }
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| DecodeError::Invalid("a string that is not UTF-8"))
+    }
+    fn blob(&mut self, cap: usize) -> Result<Vec<u8>, DecodeError> {
+        let n = self.u32()? as usize;
+        if n > cap {
+            return Err(DecodeError::Invalid("a blob over the cap"));
+        }
+        Ok(self.take(n)?.to_vec())
+    }
+    fn count(&mut self) -> Result<usize, DecodeError> {
+        let n = self.u16()? as usize;
+        if n > MAX_ENTRIES {
+            return Err(DecodeError::Invalid("a list over the cap"));
+        }
+        Ok(n)
+    }
+    fn rest(&mut self) -> &'a [u8] {
+        std::mem::take(&mut self.0)
+    }
+    fn finish(&self) -> Result<(), DecodeError> {
+        if self.0.is_empty() { Ok(()) } else { Err(DecodeError::Trailing) }
+    }
+}
+
+fn read_attack(r: &mut R) -> Result<Attack, DecodeError> {
+    Ok(Attack {
+        target: ClientId(r.u32()?),
+        w12: r.u16()?,
+        w14: r.u16()?,
+        w08: r.u16()?,
+        b5c: r.u8()?,
+        w64: r.u16()?,
+        damage: r.u16()?,
+        b40: r.u32()?,
+        b48: r.u32()?,
+        b3a: r.u8()?,
+    })
+}
+
+/// A frame read back. Refuses what [`encode`] does not write.
+pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
+    if frame.len() < 3 || &frame[..3] != PREFIX {
+        return Err(DecodeError::Prefix);
+    }
+    let Some(&k) = frame.get(3) else { return Err(DecodeError::Short) };
+    let mut r = R(&frame[4..]);
+    let f = match k {
+        kind::HELLO => {
+            let protocol = r.u16()?;
+            if protocol != PROTOCOL {
+                // The rest of the layout may differ: say only which protocol it was.
+                return Ok(Frame::Hello(Hello { protocol, join: JoinKind::Play, name: String::new(), build: String::new(), fingerprint: 0, bic: Vec::new() }));
+            }
+            let join = match r.u8()? {
+                1 => JoinKind::Download,
+                2 => JoinKind::Play,
+                _ => return Err(DecodeError::Invalid("a join kind other than 1 or 2")),
+            };
+            Frame::Hello(Hello { protocol, join, name: r.str()?, build: r.str()?, fingerprint: r.u64()?, bic: r.blob(MAX_BIC)? })
+        }
+        kind::VERDICT => Frame::Verdict(Verdict { ok: r.bool()?, text: r.str()?, host_name: r.str()?, module: r.str()?, free_companions: r.u8()? }),
+        kind::ASSIGN => Frame::Assign(Assign { creature: r.u32()?, host_creature: r.u32()?, module: r.str()? }),
+        kind::MOVE => Frame::Move(GuestMove { seq: r.u32()?, position: r.vec3()?, facing: r.f32()?, running: r.bool()?, moving: r.bool()? }),
+        kind::INPUT => {
+            let body = r.rest().to_vec();
+            if body.is_empty() {
+                return Err(DecodeError::Short);
+            }
+            Frame::Input(body)
+        }
+        kind::REPLICA => {
+            let tick = r.u32()?;
+            let n = r.count()?;
+            let mut creatures = Vec::with_capacity(n);
+            for _ in 0..n {
+                creatures.push(ReplicaEntry {
+                    id: r.u32()?,
+                    flags: r.u8()?,
+                    position: r.vec3()?,
+                    facing: r.f32()?,
+                    motion_animation: r.u32()?,
+                    object_animation: r.u32()?,
+                    anim_serial: r.u32()?,
+                    movement_state: r.i32()?,
+                    current_hp: r.u32()?,
+                    max_hp: r.u32()?,
+                    bonus_hp: r.u32()?,
+                });
+            }
+            let n = r.count()?;
+            let mut doors = Vec::with_capacity(n);
+            for _ in 0..n {
+                doors.push(DoorState { id: r.u32()?, state: r.u8()? });
+            }
+            Frame::Replica(Replica { tick, creatures, doors })
+        }
+        kind::SPAWN => {
+            let n = r.count()?;
+            let mut list = Vec::with_capacity(n);
+            for _ in 0..n {
+                list.push(SpawnInfo { id: r.u32()?, template: r.str()?, tag: r.str()?, position: r.vec3()?, facing: r.f32()?, faction: r.u32()?, bic: r.blob(MAX_BIC)? });
+            }
+            Frame::Spawn(list)
+        }
+        kind::GONE => {
+            let n = r.count()?;
+            let mut ids = Vec::with_capacity(n);
+            for _ in 0..n {
+                ids.push(r.u32()?);
+            }
+            Frame::Gone(ids)
+        }
+        kind::COMBAT => {
+            let mut c = Combat::default();
+            for _ in 0..r.count()? {
+                c.picks.push((r.u32()?, r.i32()?, r.u32()?));
+            }
+            for _ in 0..r.count()? {
+                let attacker = r.u32()?;
+                let animation = r.u16()?;
+                let n = r.count()?;
+                let mut attacks = Vec::with_capacity(n);
+                for _ in 0..n {
+                    attacks.push(read_attack(&mut r)?);
+                }
+                c.rounds.push(Round { attacker, animation, attacks });
+            }
+            for _ in 0..r.count()? {
+                c.shots.push(Shot {
+                    attacker: r.u32()?,
+                    target: r.u32()?,
+                    origin: r.vec3()?,
+                    point: r.vec3()?,
+                    travel: r.u32()?,
+                    result: r.u8()?,
+                    hand: r.u32()?,
+                    ammunition: r.u8()?,
+                    sniper: r.bool()?,
+                    onward: r.u32()?,
+                });
+            }
+            for _ in 0..r.count()? {
+                c.notes.push((r.u32()?, r.u8()?, r.i32()?));
+            }
+            Frame::Combat(c)
+        }
+        kind::PAUSE => Frame::Pause(r.bool()?),
+        kind::NOTICE => Frame::Notice(r.str()?),
+        kind::TRAVEL => Frame::Travel(r.str()?),
+        kind::PING => Frame::Ping { seq: r.u32()?, echo: r.bool()?, ms: r.u32()? },
+        kind::BYE => Frame::Bye(r.str()?),
+        other => return Err(DecodeError::Kind(other)),
+    };
+    r.finish()?;
+    Ok(f)
+}
+
+/// The save files a guest is receiving (BNXF pieces into whole files, BNXD the end), with the
+/// checks the wire's numbers need before anything is allocated.
+#[derive(Debug, Default)]
+pub struct SaveReceiver {
+    files: Vec<(String, Vec<u8>, u32)>,
+    /// Bytes received so far and the sum of the announced sizes.
+    pub received: u64,
+    pub announced: u64,
+    pub done: Option<u32>,
+}
+
+impl SaveReceiver {
+    /// One BNXF or BNXD frame; anything else is not the receiver's (false).
+    pub fn frame(&mut self, frame: &[u8]) -> Result<bool, String> {
+        use crate::bnx::{BnxKind, FrameClass, classify, small};
+        match classify(frame) {
+            FrameClass::Bnx(BnxKind::SaveChunk) => {
+                let c = small::decode_save_chunk(frame).map_err(|e| format!("a save piece: {e:?}"))?;
+                let name = String::from_utf8(c.name).map_err(|_| "a save file name that is not UTF-8".to_string())?;
+                if !safe_name(&name) {
+                    return Err(format!("a save file name {name:?} that is not a plain file name"));
+                }
+                let slot = match self.files.iter().position(|f| f.0 == name) {
+                    Some(i) => i,
+                    None => {
+                        self.files.push((name, vec![0; c.total as usize], 0));
+                        self.announced += u64::from(c.total);
+                        self.files.len() - 1
+                    }
+                };
+                let f = &mut self.files[slot];
+                if f.1.len() != c.total as usize {
+                    return Err(format!("{} announced as {} bytes, then {}", f.0, f.1.len(), c.total));
+                }
+                let at = c.offset as usize;
+                f.1[at..at + c.bytes.len()].copy_from_slice(&c.bytes);
+                f.2 += c.bytes.len() as u32;
+                self.received += c.bytes.len() as u64;
+                Ok(true)
+            }
+            FrameClass::Bnx(BnxKind::SaveDone) => {
+                let n = small::decode_save_done(frame).map_err(|e| format!("the save's end: {e:?}"))?;
+                if n as usize != self.files.len() {
+                    return Err(format!("the host said {n} files and sent {}", self.files.len()));
+                }
+                if let Some(f) = self.files.iter().find(|f| f.2 as usize != f.1.len()) {
+                    return Err(format!("{} arrived with {} of its {} bytes", f.0, f.2, f.1.len()));
+                }
+                self.done = Some(n);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// The files, once the end has arrived.
+    pub fn files(&self) -> &[(String, Vec<u8>, u32)] {
+        &self.files
+    }
+}
+
+/// A name that stays inside the folder it is written to.
+pub fn safe_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && !name.contains(['/', '\\', ':']) && name != "." && name != ".." && !name.starts_with('.')
+}
+
+/// The BNXF frames for one file (`chunk` bytes each, the last shorter) and nothing for an
+/// empty file but one empty piece, so the guest still makes it.
+pub fn save_file_frames(name: &str, bytes: &[u8], chunk: usize) -> Vec<Vec<u8>> {
+    use crate::bnx::small::encode_save_chunk;
+    let total = bytes.len() as u32;
+    if bytes.is_empty() {
+        return vec![encode_save_chunk(name.as_bytes(), 0, 0, &[])];
+    }
+    bytes.chunks(chunk.max(1)).enumerate().map(|(i, piece)| encode_save_chunk(name.as_bytes(), (i * chunk.max(1)) as u32, total, piece)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every() -> Vec<Frame> {
+        vec![
+            Frame::Hello(Hello { protocol: PROTOCOL, join: JoinKind::Download, name: "Jack".into(), build: "0.1.0".into(), fingerprint: 0x1234_5678_9abc_def0, bic: Vec::new() }),
+            Frame::Hello(Hello { protocol: PROTOCOL, join: JoinKind::Play, name: "Bao-Dur".into(), build: String::new(), fingerprint: 0, bic: b"BIC V3.2test".to_vec() }),
+            Frame::Verdict(Verdict { ok: false, text: "no free party member".into(), host_name: "Host".into(), module: "203tel".into(), free_companions: 0 }),
+            Frame::Assign(Assign { creature: 0x81, host_creature: 0x7fff_ffff, module: "203tel".into() }),
+            Frame::Move(GuestMove { seq: 7, position: [1.0, -2.5, 3.25], facing: 1.5, running: true, moving: false }),
+            Frame::Input(vec![b'p', 6, 2, 1, 2, 3]),
+            Frame::Replica(Replica {
+                tick: 99,
+                creatures: vec![ReplicaEntry { id: 5, flags: flag::DEAD | flag::PARTY, position: [0.5, 0.25, 0.0], facing: -1.0, motion_animation: 0x2710, object_animation: 0x2719, anim_serial: 3, movement_state: -1, current_hp: 12, max_hp: 30, bonus_hp: 0 }],
+                doors: vec![DoorState { id: 9, state: 1 }, DoorState { id: 10, state: 0 }],
+            }),
+            Frame::Spawn(vec![
+                SpawnInfo { id: 0x450, template: "n_darkjedi".into(), tag: "DarkJedi".into(), position: [1.0, 2.0, 3.0], facing: 90.0, faction: 1, bic: Vec::new() },
+                SpawnInfo { id: 0x451, template: String::new(), tag: "pr_coop_p1".into(), position: [2.0, 3.0, 0.0], facing: 0.0, faction: 0, bic: b"BIC V3.2guest".to_vec() },
+            ]),
+            Frame::Gone(vec![1, 2, 3]),
+            Frame::Combat(Combat {
+                picks: vec![(5, 0x2719, 1500), (6, -1, 0)],
+                rounds: vec![Round { attacker: 5, animation: 0x2719, attacks: vec![Attack { target: ClientId(0x8000_0006), w12: 1, w14: 2, w08: 3, b5c: 4, w64: 5, damage: 6, b40: 7, b48: 8, b3a: 9 }] }],
+                shots: vec![Shot { attacker: 5, target: 6, origin: [0.0; 3], point: [1.0; 3], travel: 300, result: 1, hand: 0, ammunition: 2, sniper: false, onward: 0 }],
+                notes: vec![(0x8000_0006, 0, 12)],
+            }),
+            Frame::Pause(true),
+            Frame::Notice("The host is in a conversation.".into()),
+            Frame::Travel("204tel".into()),
+            Frame::Ping { seq: 3, echo: true, ms: 1234 },
+            Frame::Bye("the host quit".into()),
+        ]
+    }
+
+    #[test]
+    fn every_frame_round_trips() {
+        for f in every() {
+            let bytes = encode(&f);
+            assert!(is_coop(&bytes));
+            assert_eq!(decode(&bytes), Ok(f.clone()), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn every_cut_is_an_error_not_a_panic() {
+        for f in every() {
+            let bytes = encode(&f);
+            for n in 0..bytes.len() {
+                let cut = &bytes[..n];
+                // Input takes the rest of the frame: a cut one is still an input when it keeps a byte.
+                if matches!(f, Frame::Input(_)) && n > 4 {
+                    continue;
+                }
+                assert!(decode(cut).is_err(), "{f:?} cut at {n} read as {:?}", decode(cut));
+            }
+            let mut long = bytes.clone();
+            long.push(0);
+            if !matches!(f, Frame::Input(_)) {
+                assert_eq!(decode(&long), Err(DecodeError::Trailing), "{f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn odd_bytes_never_panic() {
+        let mut seed = 0x1234_5678u32;
+        for _ in 0..20_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let len = (seed % 64) as usize;
+            let mut v = b"PRC".to_vec();
+            for i in 0..len {
+                v.push((seed.rotate_left(i as u32 * 7) & 0xff) as u8);
+            }
+            let _ = decode(&v);
+        }
+        assert_eq!(decode(b"BNXH"), Err(DecodeError::Prefix));
+        assert_eq!(decode(b"PRC?"), Err(DecodeError::Kind(b'?')));
+    }
+
+    #[test]
+    fn another_protocol_is_read_far_enough_to_refuse() {
+        let mut bytes = encode(&every()[0]);
+        bytes[4] = 99;
+        bytes[5] = 0;
+        match decode(&bytes) {
+            Ok(Frame::Hello(h)) => assert_eq!(h.protocol, 99),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_save_streams_and_reassembles() {
+        let a: Vec<u8> = (0..10_000u32).map(|i| (i * 7) as u8).collect();
+        let b = b"savenfo".to_vec();
+        let mut frames = save_file_frames("SAVEGAME.sav", &a, 4096);
+        frames.extend(save_file_frames("savenfo.res", &b, 4096));
+        frames.extend(save_file_frames("empty.res", &[], 4096));
+        frames.push(crate::bnx::small::encode_save_done(3));
+        let mut r = SaveReceiver::default();
+        for f in &frames {
+            assert_eq!(r.frame(f), Ok(true));
+        }
+        assert_eq!(r.done, Some(3));
+        assert_eq!(r.files().len(), 3);
+        assert_eq!(r.files()[0].1, a);
+        assert_eq!(r.files()[1].1, b);
+        assert!(r.files()[2].1.is_empty());
+        assert_eq!(r.received, (a.len() + b.len()) as u64);
+        assert_eq!(r.frame(&encode(&Frame::Pause(true))), Ok(false));
+    }
+
+    #[test]
+    fn a_save_with_a_missing_piece_or_a_bad_name_is_refused() {
+        let a = vec![1u8; 9000];
+        let mut frames = save_file_frames("SAVEGAME.sav", &a, 4096);
+        frames.remove(1);
+        let mut r = SaveReceiver::default();
+        for f in &frames {
+            r.frame(f).unwrap();
+        }
+        assert!(r.frame(&crate::bnx::small::encode_save_done(1)).is_err());
+        let mut r = SaveReceiver::default();
+        assert!(r.frame(&save_file_frames("../evil.exe", b"x", 10)[0]).is_err());
+        assert!(r.frame(&save_file_frames("C:\\evil", b"x", 10)[0]).is_err());
+        assert!(r.frame(&save_file_frames(".hidden", b"x", 10)[0]).is_err());
+    }
+}

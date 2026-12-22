@@ -61,6 +61,9 @@ pub struct RulesServer {
     pub server_difficulty_level: u32,
     /// The player's creature (CServerExoApp::GetPlayerCreatureId; OBJECT_INVALID for none).
     pub player: u32,
+    /// Co-op: the creatures other players drive (each a guest's party member). The combat round
+    /// treats them as player characters (their next round's attacks, no AI round-end script).
+    pub extra_players: Vec<u32>,
     /// The module's object id (CServerExoApp::GetModule + 0x20; OBJECT_INVALID for none).
     pub module: u32,
     /// The in-game GUI's : a conversation is active (poison doesn't tick meanwhile).
@@ -96,6 +99,7 @@ impl Default for RulesServer {
             effect_counter: 1,
             damage_slot: 0,
             player: INVALID.0,
+            extra_players: Vec::new(),
             module: INVALID.0,
             conversation_active: false,
             party_item_casts: None,

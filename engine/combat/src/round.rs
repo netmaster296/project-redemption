@@ -273,7 +273,9 @@ pub fn end_combat_round<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, flag
         forget_dead(w, c, field)?;
     }
     w.end_of_round_cleanup(c)?;
-    let player = w.player_character_id()? == own;
+    // The player character, or a co-op guest's creature: both choose their own next round.
+    let primary = w.player_character_id()? == own;
+    let player = primary || w.is_player_character(own)?;
     if !player {
         w.set_combat_mode(c, 0)?;
     }
@@ -283,7 +285,7 @@ pub fn end_combat_round<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, flag
     if flag != 0 && first_is_not_one && get(w, r, RoundValue::FlagA8c) == 0 && get(w, r, RoundValue::NoNextRound) == 0 && !player && !dead(w, c)? && !down(w, c)? {
         w.run_script(c, SCRIPT_ROUND_END)?;
     }
-    if flag != 0 && player {
+    if flag != 0 && primary {
         w.auto_pause_round_end(c)?;
     }
     if get(w, r, RoundValue::NoNextRound) == 0 && player && flag != 0 {

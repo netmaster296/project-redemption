@@ -5915,10 +5915,12 @@ impl Overlay for PlayUi {
 
     fn pause_state(&mut self, game: bool, other: bool) {
         self.shown.pause_state(game, other);
+        crate::coop::viewer_pause_state(game);
     }
 
     fn take_pause_toggle(&mut self) -> bool {
-        self.shown.take_toggle()
+        // A box's or a script's toggle, and a co-op friend's pause (both the same Space pause).
+        self.shown.take_toggle() ^ crate::coop::take_pause_toggle()
     }
 
     fn movies_pending(&self) -> bool {
@@ -5986,6 +5988,8 @@ impl Overlay for PlayUi {
         scene.shadows_enabled = self.applied.shadows;
         scene.grass_enabled = self.applied.grass;
         let mut play = play;
+        // Co-op (coop.rs): what the other players sent, before anything else of the frame.
+        crate::coop::frame_begin(&mut self.sim, play.as_deref(), dt);
         // `--client messages` (playsim.rs): a load waits for its hold first (the simulation's frames, the client
         // pumped after each, until the client has the area), then the client's frame comes first, as the client
         // MainLoop's pump comes before the server's MainLoop: the frames the server wrote last frame
@@ -6308,7 +6312,11 @@ impl Overlay for PlayUi {
         let clock = &self.sim.runner.server.clock;
         crate::feedback_play::feedback_info_frame(clock.world_time(), |a, b| clock.subtract(a, b));
         let numbers = self.menu.options.feedback_bit(crate::client_options::feedback::FLOATING_NUMBERS);
-        let notes = self.feedback.take(&mut self.sim.runner, &mut self.world, &self.player, self.sim.pc, numbers);
+        let mut notes = self.feedback.take(&mut self.sim.runner, &mut self.world, &self.player, self.sim.pc, numbers);
+        // Co-op's lines (a friend joined, paused, the host refused...) float over the player.
+        for line in crate::coop::take_notices() {
+            notes.push(tsl_render::floaty::Note { object: tsl_combat::client_id(self.sim.pc), text: line.into_bytes(), color: [0.55, 0.85, 1.0], duration: tsl_render::floaty::LONG * 1.5 });
+        }
         let frame = crate::hud_frame::gather(&mut self.sim, &self.world.host, scene, camera.as_ref(), self.size, self.fb_size, self.target, sticky, paused, self.input.combat_mode);
         // Level-up "BOOONGGG" chime:
         // rings when a party member gains a pending level-up and whenever leaving a menu with one pending.
@@ -9894,6 +9902,8 @@ pub fn drive(
                 // The client's timer rate (the game over's quarter speed, `Overlay::time_scale`).
                 let dt = dt * ui.time_scale();
                 let framed = ui.frame(dt, scene, Some(p), held);
+                // Co-op: the other player's engine runs on the wall clock, so a headless drive does too.
+                crate::coop::pace_headless(dt);
                 if ui.take_pause_toggle() {
                     paused = !paused;
                     println!("ui: {} (a box's or a script's SetPausedByCombat, toggled at the client frame)", if paused { "paused" } else { "unpaused" });

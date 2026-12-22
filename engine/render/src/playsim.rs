@@ -1467,7 +1467,14 @@ impl PlaySim {
     /// One frame of the simulation, the scene following it.
     pub fn frame(&mut self, dt: f32, scene: &mut Scene) {
         self.use_client(scene);
-        self.runner.frame((dt as f64 * 1e6) as u64, &mut self.lenient);
+        // Co-op's guest runs the host's game passively: paused frames (no AI, scripts or combat),
+        // the host's creatures, doors and fights copied in (coop.rs).
+        if crate::coop::is_guest() {
+            self.runner.frame_paused((dt as f64 * 1e6) as u64, &mut self.lenient);
+        } else {
+            self.runner.frame((dt as f64 * 1e6) as u64, &mut self.lenient);
+        }
+        crate::coop::after_runner_frame(self, dt);
         self.apply_external_companion_poses();
         self.sync_door_swing_timings(scene);
         // The module change's decisions (a script's StartNewModule, a transition, MainLoop's
@@ -2265,8 +2272,26 @@ impl PlaySim {
     /// as the last move wrote them.
     pub fn take_transition(&mut self) -> Option<tsl_sim::transition::Destination> {
         let destination = self.runner.transitions.drain(..).next_back()?;
+        // Co-op: only the host changes areas; a host's guests are told to rejoin there.
+        if crate::coop::is_guest() {
+            println!("transition: to {} refused: a co-op guest doesn't change areas", destination.module);
+            crate::coop::guest_transition_refused(&destination.module);
+            return None;
+        }
+        if crate::coop::is_host() {
+            crate::coop::host_travelling(self, &destination.module);
+        }
         println!("transition: to {} at {:?} (the simulation's module move)", destination.module, String::from_utf8_lossy(&destination.tag));
         Some(destination)
+    }
+
+    /// A client message the player's input made, for the server: the simulation's handler, or under
+    /// co-op's guest the host's (the guest's own simulation acts for no one).
+    pub fn send_input(&mut self, player: u32, pc: u32, frame: &[u8]) -> tsl_sim::inputs::Outcome {
+        if crate::coop::guest_input(frame) {
+            return tsl_sim::inputs::Outcome { handled: Err(tsl_net::toserver::Decline::Left("sent to the co-op host")), sent: Vec::new(), unmodelled: Vec::new() };
+        }
+        self.runner.handle_client_frame(player, pc, frame)
     }
 
     /// A simulated creature's appearance.2da row (combat_fx reads its ABORTONPARRY and

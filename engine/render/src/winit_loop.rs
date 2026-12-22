@@ -10,7 +10,31 @@ use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
-use winit::window::{Window, WindowAttributes};
+use winit::window::{Icon, Window, WindowAttributes};
+
+/// The Sacred Heart application icon embedded into `tsl-render` for winit window titlebars and
+/// taskbar buttons.
+pub fn app_icon() -> Option<Icon> {
+    const BYTES: &[u8] = include_bytes!("../assets/redemption_64.png");
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(BYTES));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let bytes = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => bytes.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for px in bytes.chunks_exact(3) {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+    Icon::from_rgba(rgba, info.width, info.height).ok()
+}
 
 thread_local! {
     /// The loop, made at the first `run` (winit wants it on the main thread, which is where
@@ -25,7 +49,12 @@ thread_local! {
 /// The process's window for screens that follow one another (the start-up movies, the legal screen, the main menu,
 /// a movie picked in the Movies menu): made from `attributes` at the first call, and at a later one the same window
 /// with their title, size and resizing set. The caller makes its own surface on it.
-pub fn window(event_loop: &ActiveEventLoop, attributes: WindowAttributes) -> Result<Arc<Window>, String> {
+pub fn window(event_loop: &ActiveEventLoop, mut attributes: WindowAttributes) -> Result<Arc<Window>, String> {
+    if attributes.window_icon.is_none()
+        && let Some(icon) = app_icon()
+    {
+        attributes = attributes.with_window_icon(Some(icon));
+    }
     WINDOW.with(|cell| {
         let mut slot = cell.borrow_mut();
         if let Some(w) = slot.as_ref() {

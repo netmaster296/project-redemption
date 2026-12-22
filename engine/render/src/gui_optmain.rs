@@ -44,6 +44,29 @@ impl MainOptions {
         self.push(w, Kind::Main)
     }
 
+    /// The main menu's Co-op: its screen alone on the stack (coop_menu.rs).
+    pub fn open_coop(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
+        self.closed = false;
+        let mut s: Box<dyn OptScreen> = Box::new(crate::coop_menu::CoopScreen::new(w)?);
+        let m = w.manager;
+        w.tcall(gui_menu::F_ADD_PANEL, m, &[s.panel().panel, 2, 1])?;
+        w.reset_scratch();
+        self.hover = 0;
+        s.opened(w, &mut self.cx())?;
+        self.stack.push(s);
+        self.process();
+        Ok(())
+    }
+
+    /// A key for the top screen's text field; true when taken.
+    pub fn text_key(&mut self, w: &mut MemWorld<ResHost>, key: winit::keyboard::KeyCode) -> Res<bool> {
+        let Some(mut s) = self.stack.pop() else { return Ok(false) };
+        let r = s.text_key(w, &mut self.cx(), key);
+        self.stack.push(s);
+        self.process();
+        r
+    }
+
     /// A screen built (the Graphics screen with 0: its Resolution button works), added modally
     /// and filled.
     pub fn push(&mut self, w: &mut MemWorld<ResHost>, kind: Kind) -> Res<()> {
@@ -177,8 +200,12 @@ impl MainOptions {
     pub fn frame(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
         if let Some(mut s) = self.stack.pop() {
             let r = s.update(w, &mut self.cx());
+            let close = s.wants_close();
             self.stack.push(s);
             r?;
+            if close {
+                self.pop(w)?;
+            }
         }
         self.process();
         Ok(())

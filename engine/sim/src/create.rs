@@ -105,6 +105,80 @@ pub fn spawn(runner: &mut Runner, spawn: &Spawn) -> Option<u32> {
     Some(id)
 }
 
+/// Spawns a custom CharGen character (`.bic` GFF bytes) into the active area as an extra party
+/// member for a co-op guest when no companion is available yet.
+///
+/// Allocates a normal creature object id, clears `is_pc` and `player_created` so single-player
+/// scripts and saves never mistake it for the host Exile, keeps `party_member = 1` and the PC
+/// faction so combat, visibility, and knockout rules treat it as an ally, clears NPC scripts, and
+/// places it on a safe walkmesh point near `position`.
+pub fn spawn_bic_creature(runner: &mut Runner, bic: &[u8], position: [f32; 3], facing_rad: f32, tag: &[u8]) -> Result<u32, String> {
+    use tsl_world::gff::Reader;
+    let f = tsl_world::gff::File::new(bic).ok_or_else(|| "the guest character file isn't a valid GFF (.bic)".to_string())?;
+    let top = f.top_level().unwrap_or(0);
+    runner.server.rules.pc_level = crate::creature_stats::rules_server(runner).pc_level;
+    runner.server.sync_effect_counter();
+    let s = &mut runner.server;
+    let talk = s.talk_table();
+    let talk_ref: &dyn tsl_world::loc::Talk = match &talk {
+        Some(t) => &**t,
+        None => &NoTalk,
+    };
+    let (mut c, _constructed) = tsl_world::git::load_player_character(&f, top, &mut s.ids, &s.resman, talk_ref, &s.rules)
+        .ok_or_else(|| "the guest character file's stats didn't load".to_string())?;
+    s.sync_effect_counter();
+    // Use a normal non-PC object id like spawned companions so PC id slots stay clean.
+    let id = s.ids.allocate(false);
+    c.object.id = id;
+    c.stats.is_pc = 0;
+    c.player_created = 0;
+    c.party_member = 1;
+    c.commandable = 1;
+    c.scripts = Default::default();
+    if !tag.is_empty() {
+        c.object.tag = tag.to_vec();
+    }
+    if c.object.current_hp == 0 && c.object.max_hp > 0 {
+        c.object.current_hp = c.object.max_hp;
+    }
+    // Fresh CharGen .bic files have no body slot item equipped (the prologue/Peragus scripts dress
+    // the Exile later); equip standard starter clothing so the guest doesn't spawn in underwear.
+    if !c.equipment.iter().any(|(slot, _)| *slot == 0x02) {
+        let mut tpl = [0u8; 16];
+        let name = b"g_a_clothes01";
+        tpl[..name.len()].copy_from_slice(name);
+        let item_id = s.ids.allocate(false);
+        let mut clothes = Item::new(item_id);
+        let (loaded, _) = tsl_world::git::load_item_template(&mut clothes, &tpl, &mut s.ids, &s.resman, talk_ref, &s.rules);
+        if loaded {
+            c.equipment.push((0x02, clothes));
+        }
+    }
+    let orientation = [facing_rad.cos(), facing_rad.sin(), 0.0];
+    c.object.set_orientation(orientation.map(f32::to_bits));
+    let mut at = position;
+    if let Some(area) = s.area.as_ref() {
+        let walker = crate::place::walker(&c, &s.rules);
+        if let Ok(Some(safe)) = area.compute_safe_location(position, transition::PLAYER_SEARCH, &walker, true) {
+            at = safe;
+        }
+        if let Ok((z, _)) = tsl_walkmesh::compute_height(&area.walkmesh, at, true, None) {
+            at[2] = z;
+        }
+        c.object.set_position(at.map(f32::to_bits), false);
+    }
+    let id_raw = id.0;
+    let name = String::from_utf8_lossy(&c.object.tag).into_owned();
+    runner.create_note(format!("create: co-op guest BIC creature {id_raw:#x} \"{name}\" at {at:?}"));
+    for why in crate::creature_ops::place_new(runner, c, at, 1, 1) {
+        runner.server.warnings.push(format!("co-op BIC {id_raw:#x}'s AddToArea: {why}"));
+    }
+    let st = runner.server.state_mut(id_raw);
+    st.spawned = true;
+    st.commandable = true;
+    Ok(id_raw)
+}
+
 fn create_creature(runner: &mut Runner, name: &[u8; 16], position: [f32; 3], orientation: [f32; 3], appear: Option<u32>) -> u32 {
     // The loaders' rules read G_PC_LEVEL (a scaled creature's level: its current hit and Force
     // points are worked out from it).
@@ -120,6 +194,7 @@ fn create_creature(runner: &mut Runner, name: &[u8; 16], position: [f32; 3], ori
     s.sync_effect_counter();
     let Some(mut c) = made else { return INVALID };
     let id = c.object.id.0;
+    s.spawned_templates.insert(id, *name);
     c.object.set_orientation(orientation.map(f32::to_bits));
     let mut line = String::new();
     if let Some(area) = s.area.as_ref() {

@@ -68,6 +68,15 @@ pub trait OptScreen {
     fn key(&mut self, _w: &mut MemWorld<ResHost>, _cx: &mut OCtx, _name: &str) -> Res<bool> {
         Ok(false)
     }
+    /// A key typed into a text field of the screen (the Co-op screen's address and name); true
+    /// when taken.
+    fn text_key(&mut self, _w: &mut MemWorld<ResHost>, _cx: &mut OCtx, _key: winit::keyboard::KeyCode) -> Res<bool> {
+        Ok(false)
+    }
+    /// The screen closes itself (the Co-op screen once the host's game has arrived).
+    fn wants_close(&self) -> bool {
+        false
+    }
 }
 
 /// An options screen as the in-game menu's `Screen`.
