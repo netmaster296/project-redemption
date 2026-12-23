@@ -558,7 +558,13 @@ impl Creature {
     /// takes the difference its maximums make.
     fn work_out_current(&mut self, hit_points: i16, force_points: i16, current: i16, current_force: i16, rules: &dyn Rules) {
         if self.stats.is_pc == 0 {
-            let Some(level) = self.level(rules) else { return };
+            let level = self.level(rules).unwrap_or_else(|| {
+                let st = &self.stats.rules;
+                (0..st.class_count as usize)
+                    .map(|i| i32::from(st.classes[i].level))
+                    .sum::<i32>()
+                    .max(1)
+            });
             let con = self.stats.rules.ability_modifiers[Ability::Con.index() as usize] as i32;
             let wis = self.stats.rules.ability_modifiers[Ability::Wis.index() as usize] as i32;
             let (cur, hp) = (current as i32, hit_points as i32);

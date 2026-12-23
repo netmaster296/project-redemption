@@ -173,6 +173,9 @@ pub struct Cutscene {
     pub cameras: Vec<PlaceableCamera>,
     /// PlayRoomAnimation calls, until the viewer takes them.
     pub rooms: Vec<RoomAnimation>,
+    /// Optional per-room particle emitter tint override `(room_model_lower, [r, g, b])`
+    /// (used for Visas Marr's Undivided purple-smoke meditation in `851nih` room `851nih46`).
+    pub room_emitter_tint: Option<(String, [f32; 3])>,
     /// The client module's IsCameraAnimated, kept by the viewer (the wait flag 1).
     pub camera_animated: bool,
     /// Every global fade started, for tests and logs: (fade in, wait, length, colour).
@@ -201,6 +204,7 @@ impl Default for Cutscene {
             camera: Vec::new(),
             cameras: Vec::new(),
             rooms: Vec::new(),
+            room_emitter_tint: None,
             camera_animated: false,
             started: Vec::new(),
         }

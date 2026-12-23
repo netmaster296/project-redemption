@@ -2183,7 +2183,7 @@ impl RedeemedPbrGpu {
             let Some(resref) = self.matched_resref(scene, inst_idx) else {
                 continue;
             };
-            if inst.hidden || inst.unrendered || !inst.sight.visible {
+            if inst.hidden || inst.unrendered || (!inst.force_visible && !inst.sight.visible) {
                 continue;
             }
             let model_ptr = Rc::as_ptr(&inst.model) as usize;
@@ -2255,7 +2255,7 @@ impl RedeemedPbrGpu {
 
         let mut slot = 0u32;
         for (inst_idx, inst) in scene.instances.iter().enumerate() {
-            if inst.hidden || inst.unrendered || !inst.sight.visible || scene.gob_flags.hologram(inst_idx) {
+            if inst.hidden || inst.unrendered || (!inst.force_visible && !inst.sight.visible) || scene.gob_flags.hologram(inst_idx) {
                 continue;
             }
             let Some(gpu_inst) = self.instances.get(&inst_idx) else {

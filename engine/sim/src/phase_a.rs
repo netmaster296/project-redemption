@@ -41,8 +41,10 @@ pub const GLOBAL_HN_VISITED: &str = "PR_HN_VISITED";
 /// - `2`: Dark Side — Force Choke / killed (`+15 DS`, `+300 XP`)
 /// - `3`: Undivided — Reclaimed credits + Force Persuaded kids to turn themselves in (`+1 Undivided`, `+400 XP`)
 pub const GLOBAL_NAR_PICKPOCK: &str = "PR_NAR_PICKPOCK";
-/// Telos (`202tel`) Qualifier *Iron-Knuckle Torv* defeated (`0` = undefeated, `1` = defeated).
+/// Telos (`207tel` Cantina Dueling Ring) Qualifier cleared (`1` = Torv defeated, `4` = Telos Champion).
 pub const GLOBAL_UFC_TEL: &str = "PR_UFC_TEL";
+/// Telos Cantina Dueling Ring ladder rung cleared (`0..=4`: Torv -> Vexx -> Tala -> Korr).
+pub const GLOBAL_UFC_TEL_TIER: &str = "PR_UFC_TEL_TIER";
 /// Dantooine (`601dan`) Qualifier *Sera Vane* defeated (`0` = undefeated, `1` = defeated).
 pub const GLOBAL_UFC_DAN: &str = "PR_UFC_DAN";
 /// Onderon (`502ond`) Qualifier *Krag the Tusken-Breaker* defeated (`0` = undefeated, `1` = defeated).
@@ -87,6 +89,14 @@ pub const DLG_DARO: &str = "pr_bz_daro";
 pub const DLG_KORR: &str = "pr_bz_korr";
 pub const DLG_PICKPOCK: &str = "pr_nar_urchin";
 pub const DLG_TORV: &str = "pr_ufc_torv";
+pub const DLG_TEL_ANN: &str = "pr_tel_ann";
+pub const DLG_TEL_VEXX: &str = "pr_tel_vexx";
+pub const DLG_TEL_TALA: &str = "pr_tel_tala";
+pub const DLG_TEL_KORR: &str = "pr_tel_korr";
+pub const DLG_ANN_INTRO1: &str = "pr_ann_in1";
+pub const DLG_ANN_INTRO2: &str = "pr_ann_in2";
+pub const DLG_ANN_INTRO3: &str = "pr_ann_in3";
+pub const DLG_ANN_INTRO4: &str = "pr_ann_in4";
 pub const DLG_SERA: &str = "pr_ufc_sera";
 pub const DLG_KRAG: &str = "pr_ufc_krag";
 pub const DLG_BRAXO: &str = "pr_ufc_braxo";
@@ -98,6 +108,8 @@ pub const TPL_STALL_ARMS: &str = "pr_nar_stall_arm";
 pub const TPL_ARCH: &str = "pr_nar_bz_arch";
 pub const TPL_CRATES: &str = "pr_nar_bz_crates";
 pub const TPL_PYLON: &str = "pr_pit_pylon";
+pub const TPL_TEL_RING_ROOM: &str = "pr_tel_ring_room";
+pub const TPL_RING_SCREEN: &str = "pr_ring_screen";
 
 pub const STORE_VEXXA: &str = "pr_st_vexxa";
 pub const STORE_DARO: &str = "pr_st_daro";
@@ -109,6 +121,11 @@ pub const TAG_DARO: &[u8] = b"pr_bz_daro";
 pub const TAG_KORR: &[u8] = b"pr_bz_korr";
 pub const TAG_PICKPOCK: &[u8] = b"pr_nar_urchin";
 pub const TAG_TORV: &[u8] = b"pr_ufc_torv";
+pub const TAG_TEL_ANN: &[u8] = b"pr_tel_ann";
+pub const TAG_TEL_VEXX: &[u8] = b"pr_tel_vexx";
+pub const TAG_TEL_TALA: &[u8] = b"pr_tel_tala";
+pub const TAG_TEL_KORR: &[u8] = b"pr_tel_korr";
+pub const TAG_TEL_RING_EXIT: &[u8] = b"pr_tel_ring_ex";
 pub const TAG_SERA: &[u8] = b"pr_ufc_sera";
 pub const TAG_KRAG: &[u8] = b"pr_ufc_krag";
 pub const TAG_BRAXO: &[u8] = b"pr_ufc_braxo";
@@ -116,6 +133,7 @@ pub const TAG_VORGATH: &[u8] = b"pr_ufc_vorgath";
 
 // Custom object OnUsed script (<= 16 bytes)
 const S_OBJ_HOLONET_USE: &str = "pr_hn_use";
+const S_OBJ_RING_EXIT: &str = "pr_tel_ring_ret";
 
 // Custom dialogue scripts (all <= 16 ASCII bytes, lowercased)
 const S_HN_IS_WIN: &str = "pr_hn_is_win";
@@ -133,15 +151,38 @@ const S_PK_ACT_DS: &str = "pr_pk_act_ds";
 const S_PK_ACT_UND: &str = "pr_pk_act_und";
 
 const S_UFC_IS_TEL: &str = "pr_ufc_is_tel";
+const S_UFC_IS_T2: &str = "pr_ufc_is_t2";
+const S_UFC_IS_T3: &str = "pr_ufc_is_t3";
+const S_UFC_IS_T4: &str = "pr_ufc_is_t4";
+const S_UFC_CAN_T2: &str = "pr_ufc_can_t2";
+const S_UFC_CAN_T3: &str = "pr_ufc_can_t3";
+const S_UFC_CAN_T4: &str = "pr_ufc_can_t4";
 const S_UFC_IS_DAN: &str = "pr_ufc_is_dan";
 const S_UFC_IS_OND: &str = "pr_ufc_is_ond";
 const S_UFC_IS_NAR: &str = "pr_ufc_is_nar";
 const S_UFC_HAS_Q: &str = "pr_ufc_has_q";
 
 const S_UFC_GO_TEL: &str = "pr_ufc_go_tel";
+const S_UFC_GO_T2: &str = "pr_ufc_go_t2";
+const S_UFC_GO_T3: &str = "pr_ufc_go_t3";
+const S_UFC_GO_T4: &str = "pr_ufc_go_t4";
+const S_UFC_FIGHT1: &str = "pr_ufc_fgt_1";
+const S_UFC_FIGHT2: &str = "pr_ufc_fgt_2";
+const S_UFC_FIGHT3: &str = "pr_ufc_fgt_3";
+const S_UFC_FIGHT4: &str = "pr_ufc_fgt_4";
+const S_UFC_RING_RET: &str = "pr_tel_ring_ret";
 const S_UFC_GO_DAN: &str = "pr_ufc_go_dan";
 const S_UFC_GO_OND: &str = "pr_ufc_go_ond";
 const S_UFC_GO_NAR: &str = "pr_ufc_go_nar";
+
+/// Separate Telos Cantina (`207tel`) Dueling Ring Chamber world coordinates (100% isolated from
+/// `207tel_1`/`207tel_2`, with its own walkable floor room appended to `207tel`'s walkmesh).
+pub const TEL_RING_Z: f32 = 10.20;
+pub const TEL_RING_CENTER: [f32; 3] = [62.0, -24.0, TEL_RING_Z];
+pub const TEL_RING_PC: [f32; 3] = [58.6, -24.0, TEL_RING_Z];
+pub const TEL_RING_OPP: [f32; 3] = [65.4, -24.0, TEL_RING_Z];
+pub const TEL_RING_ANN: [f32; 3] = [62.0, -28.0, TEL_RING_Z];
+pub const TEL_CANTINA_RETURN: [f32; 3] = [23.0, -27.2, TEL_RING_Z];
 
 /// Verified `placeables.2da` rows (`23 = PLC_CompPnl`, `25 = PLC_Crate`).
 /// Used as guaranteed valid vanilla fallbacks and seamlessly substituted 1:1 with
@@ -187,10 +228,34 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
                 colour: [0.22, 0.84, 1.0],
                 radius: 7.0,
             },
+        ],
+        "207tel" => vec![
+            // Cantina Gaming Hall KOTOR I Taris-style Dueling Ring Patron Viewscreens glow
             PhaseALight {
-                position: [21.0, -9.0, 13.0],
-                colour: [1.0, 0.62, 0.24],
+                position: [23.1, -22.2, TEL_RING_Z + 2.3],
+                colour: [0.22, 0.84, 1.0],
+                radius: 7.5,
+            },
+            // Separate Telos Cantina Dueling Ring Chamber floodlights & viewscreen fill!
+            PhaseALight {
+                position: [62.0, -24.0, TEL_RING_Z + 4.4],
+                colour: [0.96, 0.88, 0.72],
+                radius: 14.0,
+            },
+            PhaseALight {
+                position: [57.8, -24.0, TEL_RING_Z + 2.8],
+                colour: [0.24, 0.84, 1.0],
                 radius: 9.0,
+            },
+            PhaseALight {
+                position: [66.2, -24.0, TEL_RING_Z + 2.8],
+                colour: [1.0, 0.62, 0.22],
+                radius: 9.0,
+            },
+            PhaseALight {
+                position: [62.0, -28.0, TEL_RING_Z + 2.6],
+                colour: [0.96, 0.70, 0.26],
+                radius: 8.5,
             },
         ],
         "601dan" => vec![
@@ -251,7 +316,7 @@ pub fn active_module_lower(runner: &Runner) -> String {
 pub fn is_phase_a_module(module: &str) -> bool {
     matches!(
         module.to_ascii_lowercase().as_str(),
-        "003ebo" | "202tel" | "301nar" | "601dan" | "502ond"
+        "003ebo" | "202tel" | "207tel" | "301nar" | "601dan" | "502ond"
     )
 }
 
@@ -269,6 +334,7 @@ pub fn ensure_globals(runner: &mut Runner) {
         GLOBAL_HN_VISITED,
         GLOBAL_NAR_PICKPOCK,
         GLOBAL_UFC_TEL,
+        GLOBAL_UFC_TEL_TIER,
         GLOBAL_UFC_DAN,
         GLOBAL_UFC_OND,
         GLOBAL_UFC_NAR,
@@ -288,8 +354,16 @@ pub fn set_global(runner: &mut Runner, name: &str, value: u8) {
     globals::set_value_number(&mut runner.server.globals, name.as_bytes(), value);
 }
 
+/// Returns the player's highest cleared Telos Cantina Dueling Ring tier (`0..=4`), seamlessly
+/// honoring pre-existing saves where `PR_UFC_TEL >= 1` (Torv already beaten -> tier >= 1).
+pub fn telos_ladder_tier(runner: &Runner) -> u8 {
+    let explicit = get_global(runner, GLOBAL_UFC_TEL_TIER);
+    let legacy = u8::from(get_global(runner, GLOBAL_UFC_TEL) > 0);
+    explicit.max(legacy).min(4)
+}
+
 fn recompute_ufc_rank(runner: &mut Runner) -> u8 {
-    let rank = u8::from(get_global(runner, GLOBAL_UFC_TEL) > 0)
+    let rank = u8::from(telos_ladder_tier(runner) >= 1)
         + u8::from(get_global(runner, GLOBAL_UFC_DAN) > 0)
         + u8::from(get_global(runner, GLOBAL_UFC_OND) > 0)
         + u8::from(get_global(runner, GLOBAL_UFC_NAR) >= UFC_NAR_CHAMPION);
@@ -438,6 +512,12 @@ pub fn stow_exile_weapons_for_unarmed_bout(runner: &mut Runner) -> usize {
 
 fn begin_unarmed_bout(runner: &mut Runner, opponent_tag: &[u8], fallback_owner: u32) -> Option<u32> {
     stow_exile_weapons_for_unarmed_bout(runner);
+    // Clear any queued combat actions on party companions so 1v1 fighting-ring bouts stay strictly
+    // one-on-one (companions watch from the sidelines unless it is a team fight!).
+    let companions: Vec<u32> = runner.server.party.creatures.iter().skip(1).copied().collect();
+    for cid in companions {
+        runner.clear_all_actions(cid, false);
+    }
     let target = find_creature_by_tag(runner, opponent_tag).unwrap_or(fallback_owner);
     if runner.creature_of(target).is_none() {
         return None;
@@ -471,16 +551,108 @@ fn begin_unarmed_bout(runner: &mut Runner, opponent_tag: &[u8], fallback_owner: 
     Some(target)
 }
 
-/// Identifies whether `id` is one of the 4 Galactic Unarmed Fighting Circuit opponents.
+/// Identifies whether `id` is one of the Galactic Unarmed Fighting Circuit opponents
+/// (Telos Cantina 4-fighter ladder + Dantooine + Onderon + Nar Shaddaa Champion).
 pub fn is_unarmed_circuit_fighter(runner: &Runner, id: u32) -> bool {
     let Some(c) = runner.creature_of(id) else {
         return false;
     };
     let tag = &c.data.object.tag;
     tag.eq_ignore_ascii_case(TAG_TORV)
+        || tag.eq_ignore_ascii_case(TAG_TEL_VEXX)
+        || tag.eq_ignore_ascii_case(TAG_TEL_TALA)
+        || tag.eq_ignore_ascii_case(TAG_TEL_KORR)
         || tag.eq_ignore_ascii_case(TAG_SERA)
         || tag.eq_ignore_ascii_case(TAG_KRAG)
         || tag.eq_ignore_ascii_case(TAG_VORGATH)
+}
+
+/// Returns `true` while a live 1v1 Galactic Unarmed Fighting Circuit bout is underway in the
+/// current area so party companions do not interfere unless it is a team fight.
+pub fn active_solo_ring_bout_in_server(server: &crate::server::Server) -> bool {
+    let Some(area) = server.area.as_ref() else {
+        return false;
+    };
+    area.objects.values().any(|thing| {
+        if let Thing::Creature(c) = thing {
+            let tag = &c.data.object.tag;
+            let is_fighter = tag.eq_ignore_ascii_case(TAG_TORV)
+                || tag.eq_ignore_ascii_case(TAG_TEL_VEXX)
+                || tag.eq_ignore_ascii_case(TAG_TEL_TALA)
+                || tag.eq_ignore_ascii_case(TAG_TEL_KORR)
+                || tag.eq_ignore_ascii_case(TAG_SERA)
+                || tag.eq_ignore_ascii_case(TAG_KRAG)
+                || tag.eq_ignore_ascii_case(TAG_VORGATH);
+            is_fighter && c.data.object.current_hp > 0 && c.data.stats.faction == FACTION_HOSTILE_1
+        } else {
+            false
+        }
+    })
+}
+
+/// Custom Project Redemption journal plot tag for the Galactic Unarmed Fighting Circuit.
+pub const JRL_UFC_CIRCUIT: &str = "pr_ufc_circuit";
+
+/// Resolves custom Project Redemption journal quests (name, description, completed, planet_id)
+/// for `gui_journal.rs` and `play_ui.rs` journal popups when a quest tag is not in vanilla `global.jrl`.
+pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, &'static str, bool, i32)> {
+    if plot_id.eq_ignore_ascii_case(JRL_UFC_CIRCUIT) {
+        let (text, done) = match state {
+            5 => (
+                "You defeated Iron-Knuckle Torv inside the Citadel Station Cantina Dueling Ring on Telos!\n\n\
+                 Next up on the Telos Cantina Dueling Ladder:\n\
+                 - Bout 2: Vexx the Bruiser (Rodian Docks Scrapper)\n\
+                 - Bout 3: Tala Ren (Ex-Czerka Shock-Boxer)\n\
+                 - Bout 4: Korr \"The Anvil\" (Telos Cantina Ring Champion)\n\n\
+                 Speak with Ring Announcer Jax Vorn or the challengers by the Cantina viewscreens to step back into the ring.",
+                false,
+            ),
+            6 => (
+                "You dropped Vexx the Bruiser in the Telos Cantina Dueling Ring! Two fighters remain before you hold the Telos Belt:\n\
+                 - Bout 3: Tala Ren (Ex-Czerka Shock-Boxer)\n\
+                 - Bout 4: Korr \"The Anvil\" (Telos Cantina Ring Champion)",
+                false,
+            ),
+            7 => (
+                "You outlasted former Czerka shock-boxer Tala Ren in the Telos Cantina Dueling Ring! \
+                 Only reigning Telos Ring Champion Korr \"The Anvil\" stands between you and the Citadel Belt.",
+                false,
+            ),
+            10 => (
+                "You claimed the Telos Citadel Station Cantina Dueling Championship! \
+                 Now the Galactic Pro Unarmed Fighting Circuit has opened across the galaxy:\n\n\
+                 - Dantooine (Khoonda Courtyard): Face Echani-trained duelist Sera Vane.\n\
+                 - Onderon (Iziz Cantina): Challenge veteran brawler Krag the Tusken-Breaker.\n\
+                 - Nar Shaddaa (Center Ring East Pit): Headline championship bout against Vorgath the Breaker.\n\n\
+                 All circuit bouts are fought strictly bare-handed, one-on-one.",
+                false,
+            ),
+            20 => (
+                "You have claimed victories across the Galactic Unarmed Fighting Circuit. \
+                 Seek out the remaining challengers on Dantooine (Khoonda), Onderon (Iziz Cantina), \
+                 and the Nar Shaddaa Championship Arena to earn your shot at Vorgath the Breaker.",
+                false,
+            ),
+            30 => (
+                "You have cleared every planetary qualifier on the Galactic Unarmed Fighting Circuit \
+                 (Telos, Dantooine, and Onderon). Travel to Nar Shaddaa's central fighting ring to face \
+                 reigning champion Vorgath the Breaker for the Galactic Unarmed Championship!",
+                false,
+            ),
+            40.. => (
+                "You defeated Vorgath the Breaker in the Nar Shaddaa headline bout, winning the \
+                 Galactic Unarmed Fighting Championship, the Championship Gauntlets, and the Undisputed Champion's Belt!",
+                true,
+            ),
+            _ => (
+                "An underground bare-knuckle dueling ring operates inside the Citadel Station Cantina on Telos. \
+                 Speak with Iron-Knuckle Torv or Ring Announcer Jax Vorn by the Cantina viewscreens to enter.",
+                false,
+            ),
+        };
+        return Some(("Galactic Unarmed Fighting Circuit", text, done, -1));
+    }
+    None
 }
 
 /// Non-lethal sporting knockout handler hooked into BOTH Classic Combat (`combat::died`) and
@@ -494,24 +666,40 @@ pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
     let Some(tag) = runner.creature_of(id).map(|c| c.data.object.tag.clone()) else {
         return false;
     };
-    let (global_key, win_val, xp, credits, is_champ) = if tag.eq_ignore_ascii_case(TAG_TORV) {
-        (GLOBAL_UFC_TEL, 1u8, 500, 500, false)
+    let (global_key, win_val, xp, credits, is_champ, tel_tier_opt) = if tag.eq_ignore_ascii_case(TAG_TORV) {
+        (GLOBAL_UFC_TEL, 1u8, 500, 500, false, Some(1u8))
+    } else if tag.eq_ignore_ascii_case(TAG_TEL_VEXX) {
+        (GLOBAL_UFC_TEL_TIER, 2u8, 600, 650, false, Some(2u8))
+    } else if tag.eq_ignore_ascii_case(TAG_TEL_TALA) {
+        (GLOBAL_UFC_TEL_TIER, 3u8, 750, 850, false, Some(3u8))
+    } else if tag.eq_ignore_ascii_case(TAG_TEL_KORR) {
+        (GLOBAL_UFC_TEL_TIER, 4u8, 1100, 1500, false, Some(4u8))
     } else if tag.eq_ignore_ascii_case(TAG_SERA) {
-        (GLOBAL_UFC_DAN, 1u8, 750, 750, false)
+        (GLOBAL_UFC_DAN, 1u8, 750, 750, false, None)
     } else if tag.eq_ignore_ascii_case(TAG_KRAG) {
-        (GLOBAL_UFC_OND, 1u8, 1000, 1200, false)
+        (GLOBAL_UFC_OND, 1u8, 1000, 1200, false, None)
     } else if tag.eq_ignore_ascii_case(TAG_VORGATH) {
-        (GLOBAL_UFC_NAR, UFC_NAR_CHAMPION, 2500, 5000, true)
+        (GLOBAL_UFC_NAR, UFC_NAR_CHAMPION, 2500, 5000, true, None)
     } else {
         return false;
     };
 
     ensure_globals(runner);
-    let already_won = get_global(runner, global_key) >= win_val;
-    set_global(runner, global_key, win_val);
+    let already_won = if let Some(t) = tel_tier_opt {
+        telos_ladder_tier(runner) >= t
+    } else {
+        get_global(runner, global_key) >= win_val
+    };
+    if let Some(t) = tel_tier_opt {
+        let next_tier = telos_ladder_tier(runner).max(t);
+        set_global(runner, GLOBAL_UFC_TEL_TIER, next_tier);
+        set_global(runner, GLOBAL_UFC_TEL, get_global(runner, GLOBAL_UFC_TEL).max(1));
+    } else {
+        set_global(runner, global_key, win_val);
+    }
     let rank = recompute_ufc_rank(runner);
 
-    // Yield non-lethally back to neutral stance at 1 HP so they can speak their voiced concession!
+    // Yield non-lethally back to neutral stance so they can speak their voiced concession!
     let _ = runner.engine_call(
         "ChangeToStandardFaction",
         &[Value::Object(id), Value::Int(FACTION_STANDARD_NEUTRAL as i32)],
@@ -537,8 +725,28 @@ pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
             // Award Galactic Championship Gauntlets + Undisputed Champion's Belt!
             give_party_item(runner, "a_gloves_30");
             give_party_item(runner, "a_belt_24");
+        } else if tel_tier_opt == Some(4) {
+            // Telos Cantina Ring Champion belt reward!
+            give_party_item(runner, "a_gloves_05");
         }
     }
+
+    // Advance the Galactic Unarmed Fighting Circuit journal quest so defeating Torv, Vexx, Tala,
+    // Korr, and every off-world bout triggers a live Journal Entry Added popup!
+    let jrl_state = if is_champ {
+        40
+    } else if let Some(t) = tel_tier_opt {
+        match t {
+            1 => 5,
+            2 => 6,
+            3 => 7,
+            _ => 10,
+        }
+    } else {
+        (i32::from(rank).clamp(1, 3)) * 10
+    };
+    let plot_exo = Some(JRL_UFC_CIRCUIT.as_bytes().to_vec());
+    let _ = crate::journal::advance(&mut runner.server, &plot_exo, jrl_state, false);
 
     // Queue voiced sporting concession conversation from the yielded opponent!
     if let Some(exile) = crate::disturbances::exile_pc(runner) {
@@ -565,9 +773,13 @@ pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
 
 // --- Custom script dispatchers (`script::run_script` & `dialogue::run_vm`) --------------------------
 
-/// Dispatches in-memory Phase A object scripts (e.g. HoloNet Terminal `OnUsed` -> `pr_hn_use`).
+/// Dispatches in-memory Phase A object scripts (HoloNet Terminal `OnUsed` + Telos Ring Exit).
 /// Returns `true` if handled cleanly without needing an external `.ncs` file.
 pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u32) -> bool {
+    if name == S_OBJ_RING_EXIT {
+        return_from_telos_dueling_ring(runner);
+        return true;
+    }
     if name != S_OBJ_HOLONET_USE {
         return false;
     }
@@ -654,19 +866,57 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
 
-        // Galactic Unarmed Fighting Competition
-        S_UFC_IS_TEL => Some(Some(i32::from(get_global(runner, GLOBAL_UFC_TEL) > 0))),
+        // Galactic Unarmed Fighting Competition (including 4-fighter Telos Cantina Dueling Ring)
+        S_UFC_IS_TEL => Some(Some(i32::from(telos_ladder_tier(runner) >= 1))),
+        S_UFC_IS_T2 => Some(Some(i32::from(telos_ladder_tier(runner) >= 2))),
+        S_UFC_IS_T3 => Some(Some(i32::from(telos_ladder_tier(runner) >= 3))),
+        S_UFC_IS_T4 => Some(Some(i32::from(telos_ladder_tier(runner) >= 4))),
+        S_UFC_CAN_T2 => Some(Some(i32::from(telos_ladder_tier(runner) >= 1))),
+        S_UFC_CAN_T3 => Some(Some(i32::from(telos_ladder_tier(runner) >= 2))),
+        S_UFC_CAN_T4 => Some(Some(i32::from(telos_ladder_tier(runner) >= 3))),
         S_UFC_IS_DAN => Some(Some(i32::from(get_global(runner, GLOBAL_UFC_DAN) > 0))),
         S_UFC_IS_OND => Some(Some(i32::from(get_global(runner, GLOBAL_UFC_OND) > 0))),
         S_UFC_IS_NAR => Some(Some(i32::from(get_global(runner, GLOBAL_UFC_NAR) >= UFC_NAR_CHAMPION))),
         S_UFC_HAS_Q => {
-            let q = u8::from(get_global(runner, GLOBAL_UFC_TEL) > 0)
+            let q = u8::from(telos_ladder_tier(runner) >= 1)
                 + u8::from(get_global(runner, GLOBAL_UFC_DAN) > 0)
                 + u8::from(get_global(runner, GLOBAL_UFC_OND) > 0);
             Some(Some(i32::from(q > 0)))
         }
         S_UFC_GO_TEL => {
+            enter_telos_dueling_ring(runner, TAG_TORV, DLG_ANN_INTRO1, owner);
+            Some(None)
+        }
+        S_UFC_GO_T2 => {
+            enter_telos_dueling_ring(runner, TAG_TEL_VEXX, DLG_ANN_INTRO2, owner);
+            Some(None)
+        }
+        S_UFC_GO_T3 => {
+            enter_telos_dueling_ring(runner, TAG_TEL_TALA, DLG_ANN_INTRO3, owner);
+            Some(None)
+        }
+        S_UFC_GO_T4 => {
+            enter_telos_dueling_ring(runner, TAG_TEL_KORR, DLG_ANN_INTRO4, owner);
+            Some(None)
+        }
+        S_UFC_FIGHT1 => {
             let _ = begin_unarmed_bout(runner, TAG_TORV, owner);
+            Some(None)
+        }
+        S_UFC_FIGHT2 => {
+            let _ = begin_unarmed_bout(runner, TAG_TEL_VEXX, owner);
+            Some(None)
+        }
+        S_UFC_FIGHT3 => {
+            let _ = begin_unarmed_bout(runner, TAG_TEL_TALA, owner);
+            Some(None)
+        }
+        S_UFC_FIGHT4 => {
+            let _ = begin_unarmed_bout(runner, TAG_TEL_KORR, owner);
+            Some(None)
+        }
+        S_UFC_RING_RET => {
+            return_from_telos_dueling_ring(runner);
             Some(None)
         }
         S_UFC_GO_DAN => {
@@ -970,7 +1220,182 @@ fn spawn_npc(
     id.0
 }
 
-/// Registers all 10 Phase A in-memory voiced KOTOR II `.dlg` trees and ensures globals exist.
+/// Appends a clean walkable floor room (`pr_tel_ring_room`, 11.2m x 11.2m centered at
+/// `TEL_RING_CENTER`) into `207tel`'s walkmesh so the Separate Cantina Dueling Ring Chamber
+/// supports full Classic + Redeemed movement, combat evasion, and wall containment.
+fn ensure_telos_ring_walkmesh(runner: &mut Runner) {
+    let Some(area) = runner.server.area.as_mut() else {
+        return;
+    };
+    if area
+        .walkmesh
+        .rooms
+        .iter()
+        .any(|r| r.model.as_str().eq_ignore_ascii_case("pr_tel_ring_room"))
+    {
+        return;
+    }
+    // Find a walkable material bit (prefer Metal = 3 if walkable, else first Walk == 1 material).
+    let walkable_mask = area.walkmesh.materials.masks.walkable;
+    let mat = if (walkable_mask & (1 << 3)) != 0 {
+        3u32
+    } else if walkable_mask != 0 {
+        walkable_mask.trailing_zeros()
+    } else {
+        3u32
+    };
+    let [cx, cy, z] = TEL_RING_CENTER;
+    let half = 5.5f32;
+    let x0 = cx - half;
+    let x1 = cx + half;
+    let y0 = cy - half;
+    let y1 = cy + half;
+    let vertices = vec![[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];
+    // Two CCW walkable triangles covering the square floor, sharing diagonal 0 <-> 2.
+    let faces = vec![[0, 1, 2], [0, 2, 3]];
+    let materials = vec![mat, mat];
+    let normals = vec![[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]];
+    let distances = vec![-z, -z];
+    // Face 0 side 0: 0->1 (perimeter), side 1: 1->2 (perimeter), side 2: 2->0 (touches face 1 side 0: 0->2 => 1*3+0 = 3)
+    // Face 1 side 0: 0->2 (touches face 0 side 2 => 0*3+2 = 2), side 1: 2->3 (perimeter), side 2: 3->0 (perimeter)
+    let adjacency = vec![[-1, -1, 3], [2, -1, -1]];
+    let edges = vec![
+        tsl_formats::bwm::PerimeterEdge { edge: 0, transition: -1 },
+        tsl_formats::bwm::PerimeterEdge { edge: 1, transition: -1 },
+        tsl_formats::bwm::PerimeterEdge { edge: 4, transition: -1 },
+        tsl_formats::bwm::PerimeterEdge { edge: 5, transition: -1 },
+    ];
+    let perimeters = vec![4];
+    let aabbs = vec![
+        tsl_formats::bwm::AabbNode {
+            min: [x0, y0, z - 0.5],
+            max: [x1, y1, z + 0.5],
+            face: -1,
+            unknown: 4,
+            split_axis: 1,
+            children: [1, 2],
+        },
+        tsl_formats::bwm::AabbNode {
+            min: [x0, y0, z - 0.5],
+            max: [x1, y1, z + 0.5],
+            face: 0,
+            unknown: 4,
+            split_axis: 0,
+            children: [-1, -1],
+        },
+        tsl_formats::bwm::AabbNode {
+            min: [x0, y0, z - 0.5],
+            max: [x1, y1, z + 0.5],
+            face: 1,
+            unknown: 4,
+            split_axis: 0,
+            children: [-1, -1],
+        },
+    ];
+    let wm = tsl_formats::bwm::Walkmesh {
+        mesh_type: tsl_formats::bwm::AREA_MESH,
+        use_positions: [[0.0; 3]; 2],
+        world_use_positions: [[0.0; 3]; 2],
+        position: [0.0; 3],
+        vertices,
+        faces,
+        materials,
+        normals,
+        distances,
+        aabbs,
+        aabb_root: 0,
+        adjacency,
+        edges,
+        perimeters,
+    };
+    area.walkmesh.rooms.push(tsl_walkmesh::Room {
+        model: tsl_formats::ResRef::new("pr_tel_ring_room"),
+        position: [0.0; 3],
+        walkmesh: Some(wm),
+    });
+}
+
+fn teleport_creature(runner: &mut Runner, id: u32, pos: [f32; 3], facing_rad: f32) {
+    let orient = [facing_rad.cos(), facing_rad.sin(), 0.0];
+    if let Some(area) = runner.server.area.as_mut() {
+        area.set_position(ObjectId(id), pos.map(f32::to_bits), true);
+        if let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(id)) {
+            c.data.object.set_orientation(orient.map(f32::to_bits));
+        }
+    }
+    runner.clear_all_actions(id, false);
+}
+
+/// Teleports ONLY the Exile + the active Telos challenger into the Separate Cantina Dueling Ring
+/// Chamber (leaving companions safely in the Cantina watching the viewscreens!), stows weapons,
+/// and fires Jax "The Mic" Vorn's booming voiced ring introduction before the duel starts!
+fn enter_telos_dueling_ring(runner: &mut Runner, fighter_tag: &[u8], announcer_dlg: &str, fallback_owner: u32) {
+    ensure_telos_ring_walkmesh(runner);
+    stow_exile_weapons_for_unarmed_bout(runner);
+    let companions: Vec<u32> = runner.server.party.creatures.iter().skip(1).copied().collect();
+    for cid in companions {
+        runner.clear_all_actions(cid, false);
+    }
+    let Some(exile) = crate::disturbances::exile_pc(runner) else {
+        return;
+    };
+    let fighter = find_creature_by_tag(runner, fighter_tag).unwrap_or(fallback_owner);
+    // In `207tel`, teleport Exile + fighter + Announcer into the separate Dueling Ring Chamber!
+    if active_module_lower(runner).eq_ignore_ascii_case("207tel") {
+        teleport_creature(runner, exile, TEL_RING_PC, 0.0);
+        teleport_creature(runner, fighter, TEL_RING_OPP, PI);
+        if let Some(ann) = find_creature_by_tag(runner, TAG_TEL_ANN) {
+            teleport_creature(runner, ann, TEL_RING_ANN, FRAC_PI_2);
+            let mut args = vec![
+                Value::Object(exile),
+                Value::String(announcer_dlg.to_string()),
+                Value::Int(0),
+                Value::Int(0),
+                Value::Int(0),
+            ];
+            args.extend((0..6).map(|_| Value::String(String::new())));
+            args.extend([Value::Int(0), Value::Int(-1), Value::Int(-1), Value::Int(0)]);
+            let _ = runner.action_call(ann, "ActionStartConversation", &args, None);
+            return;
+        }
+    }
+    let _ = begin_unarmed_bout(runner, fighter_tag, fallback_owner);
+}
+
+/// Returns the Exile, Telos Ring Announcer, and all 4 Telos ladder fighters cleanly back to their
+/// Cantina Gaming Hall spots beside the KOTOR I-style Patron Viewscreens and your party!
+pub fn return_from_telos_dueling_ring(runner: &mut Runner) {
+    if !active_module_lower(runner).eq_ignore_ascii_case("207tel") {
+        return;
+    }
+    if let Some(exile) = crate::disturbances::exile_pc(runner) {
+        teleport_creature(runner, exile, TEL_CANTINA_RETURN, FRAC_PI_2);
+    }
+    let spots: [(&[u8], [f32; 3], f32); 5] = [
+        (TAG_TEL_ANN, [23.0, -25.6, TEL_RING_Z], -FRAC_PI_2),
+        (TAG_TORV, [20.6, -25.8, TEL_RING_Z], -0.6),
+        (TAG_TEL_VEXX, [25.4, -25.8, TEL_RING_Z], -2.5),
+        (TAG_TEL_TALA, [26.2, -26.8, TEL_RING_Z], PI),
+        (TAG_TEL_KORR, [19.4, -26.8, TEL_RING_Z], 0.0),
+    ];
+    for (tag, pos, yaw) in spots {
+        if let Some(id) = find_creature_by_tag(runner, tag) {
+            // Ensure neutral before returning to the Cantina floor
+            if let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(id)))
+            {
+                c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+                c.data.object.current_hp = c.data.object.max_hp.max(1);
+            }
+            teleport_creature(runner, id, pos, yaw);
+        }
+    }
+}
+
+/// Registers all Phase A in-memory voiced KOTOR II `.dlg` trees and ensures globals exist.
 pub fn register_dialogues(runner: &mut Runner) {
     ensure_globals(runner);
     let d = &mut runner.server.dialogue;
@@ -980,6 +1405,14 @@ pub fn register_dialogues(runner: &mut Runner) {
     d.register_custom_dlg(DLG_KORR, build_korr_dlg());
     d.register_custom_dlg(DLG_PICKPOCK, build_pickpocket_dlg());
     d.register_custom_dlg(DLG_TORV, build_torv_dlg());
+    d.register_custom_dlg(DLG_TEL_ANN, build_telos_announcer_dlg());
+    d.register_custom_dlg(DLG_TEL_VEXX, build_telos_vexx_dlg());
+    d.register_custom_dlg(DLG_TEL_TALA, build_telos_tala_dlg());
+    d.register_custom_dlg(DLG_TEL_KORR, build_telos_korr_dlg());
+    d.register_custom_dlg(DLG_ANN_INTRO1, build_announcer_intro_dlg("pr_ann_torv", "IN THIS CORNER, A NEWCOMER TO THE FIGHTING SCENE! AND IN THE OTHER, A SEASONED FIGHTER -- IRON-KNUCKLE TORV! LET THE BATTLE BEGIN!", S_UFC_FIGHT1));
+    d.register_custom_dlg(DLG_ANN_INTRO2, build_announcer_intro_dlg("pr_ann_vexx", "OUR CHALLENGER IS BACK! STEPPING INTO THE RING TONIGHT, THE FAST-FISTED DOCKS SCRAPPER -- VEXX THE BRUISER! LET THE BATTLE BEGIN!", S_UFC_FIGHT2));
+    d.register_custom_dlg(DLG_ANN_INTRO3, build_announcer_intro_dlg("pr_ann_tala", "TWO WINS STRAIGHT AND THE ODDS BOARDS ARE ON FIRE! NEXT IN THE CIRCLE, FORMER CZERKA SHOCK-BOXER -- TALA REN! LET THE BATTLE BEGIN!", S_UFC_FIGHT3));
+    d.register_custom_dlg(DLG_ANN_INTRO4, build_announcer_intro_dlg("pr_ann_korr", "THIS IS IT, CITADEL STATION -- THE TELOS CHAMPIONSHIP BOUT! IN THIS CORNER, THE UPSTART! AND DEFENDING THE BELT, KORR THE ANVIL! LET THE BATTLE BEGIN!", S_UFC_FIGHT4));
     d.register_custom_dlg(DLG_SERA, build_sera_dlg());
     d.register_custom_dlg(DLG_KRAG, build_krag_dlg());
     d.register_custom_dlg(DLG_BRAXO, build_braxo_dlg());
@@ -1027,21 +1460,133 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 S_OBJ_HOLONET_USE,
                 DLG_HOLONET,
             );
+            spawned += 1;
+        }
+        "207tel" => {
+            // 1. Append walkable Separate Cantina Dueling Ring Room into 207tel's walkmesh!
+            ensure_telos_ring_walkmesh(runner);
+            // 2. KOTOR I Taris-style Patron Holo-Viewscreens along the walkable North Gaming Hall
+            spawn_placeable(
+                runner,
+                "pr_ring_scr_1",
+                TPL_RING_SCREEN,
+                "Dueling Ring Viewscreen",
+                PLC_APP_COMP_PANEL,
+                [21.0, -21.4, TEL_RING_Z],
+                FRAC_PI_2,
+                false,
+                "",
+                "",
+            );
+            spawn_placeable(
+                runner,
+                "pr_ring_scr_2",
+                TPL_RING_SCREEN,
+                "Dueling Ring Viewscreen",
+                PLC_APP_COMP_PANEL,
+                [25.0, -21.4, TEL_RING_Z],
+                FRAC_PI_2,
+                false,
+                "",
+                "",
+            );
+            // 3. Enclosed Separate Citadel Octagonal Dueling Ring Chamber + Return Console
+            spawn_placeable(
+                runner,
+                "pr_tel_ring_rm",
+                TPL_TEL_RING_ROOM,
+                "Citadel Cantina Dueling Ring",
+                PLC_APP_CRATE,
+                TEL_RING_CENTER,
+                0.0,
+                false,
+                "",
+                "",
+            );
+            spawn_placeable(
+                runner,
+                "pr_tel_ring_ex",
+                TPL_HOLONET,
+                "Return to Cantina Floor",
+                PLC_APP_COMP_PANEL,
+                [57.2, -28.0, TEL_RING_Z],
+                0.6,
+                true,
+                S_OBJ_RING_EXIT,
+                "",
+            );
+            // 4. Telos Ring Announcer (Jax "The Mic" Vorn) + 4-Fighter Telos Cantina Ladder!
+            spawn_npc(
+                runner,
+                TAG_TEL_ANN,
+                "Jax Vorn (Ring Announcer)",
+                APP_DUROS_DARO,
+                DLG_TEL_ANN,
+                [23.0, -25.6, TEL_RING_Z],
+                -FRAC_PI_2,
+                140,
+                6,
+                12,
+                2,
+                250,
+            );
             spawn_npc(
                 runner,
                 TAG_TORV,
                 "Iron-Knuckle Torv",
                 APP_THUG_TORV,
                 DLG_TORV,
-                [21.0, -9.0, 10.2017],
-                PI,
-                210,
-                8,
-                18,
+                [20.6, -25.8, TEL_RING_Z],
+                -0.6,
+                195,
+                7,
+                17,
                 4,
                 150,
             );
-            spawned += 2;
+            spawn_npc(
+                runner,
+                TAG_TEL_VEXX,
+                "Vexx the Bruiser",
+                APP_RODIAN_BRAXO,
+                DLG_TEL_VEXX,
+                [25.4, -25.8, TEL_RING_Z],
+                -2.5,
+                220,
+                8,
+                18,
+                5,
+                200,
+            );
+            spawn_npc(
+                runner,
+                TAG_TEL_TALA,
+                "Tala Ren (Shock-Boxer)",
+                APP_TWILEK_FEMALE_VEXXA,
+                DLG_TEL_TALA,
+                [26.2, -26.8, TEL_RING_Z],
+                PI,
+                255,
+                9,
+                19,
+                6,
+                260,
+            );
+            spawn_npc(
+                runner,
+                TAG_TEL_KORR,
+                "Korr \"The Anvil\"",
+                APP_TRANDOSHAN_KRAG,
+                DLG_TEL_KORR,
+                [19.4, -26.8, TEL_RING_Z],
+                0.0,
+                310,
+                11,
+                21,
+                7,
+                400,
+            );
+            spawned += 9;
         }
         "601dan" => {
             spawn_placeable(
@@ -1692,28 +2237,142 @@ pub fn build_pickpocket_dlg() -> Dlg {
     )
 }
 
-/// 6. Qualifier #1 — *Iron-Knuckle Torv* (`pr_ufc_torv`, Telos `202tel`).
+/// 6. Qualifier #1 — *Iron-Knuckle Torv* (`pr_ufc_torv`, Telos Cantina `207tel`).
 pub fn build_torv_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
-            "Ugh... heavy hands, spacer. You earned the Telos Qualifier mark and the purse. Try Dantooine or Onderon next--or head straight for Braxo's pit on Nar Shaddaa.",
+            "Ugh... heavy hands, spacer. You earned the win and the purse. If you want the Citadel belt, step back into the ring with Vexx the Bruiser, Tala Ren, and Korr the Anvil--then take on Dantooine, Onderon, and Nar Shaddaa.",
             "pr_ufc_tel_win",
             "",
-            vec![rlink(2)],
+            vec![rlink(2), rlink(0)],
         ),
         voiced_entry(
-            "Looking for the Galactic Unarmed Circuit? You're staring at Citadel Station's gatekeeper. Drop the blades, wrap your knuckles, and show me if you belong on Nar Shaddaa.",
+            "Looking for the Galactic Unarmed Circuit? You're staring at the Telos Cantina Dueling Ring's gatekeeper. Drop the blades, wrap your knuckles, and step into the ring with me under the viewscreens.",
             "pr_ufc_tel_hi",
             "",
             vec![rlink(0), rlink(1)],
         ),
     ];
     let replies = vec![
-        reply_node("[Stow Weapons & Fight] Let's settle the Telos Qualifier bare-handed.", S_UFC_GO_TEL, vec![]),
+        reply_node("[Enter Dueling Ring — Bare-Handed] Let's step into the ring, Torv.", S_UFC_GO_TEL, vec![]),
         reply_node("Not right now.", "", vec![]),
-        reply_node("See you in the circuit standings, Torv.", "", vec![]),
+        reply_node("Good bout, Torv. Let's head back out to the cantina.", S_UFC_RING_RET, vec![]),
     ];
     wrap_dlg(vec![link(0, S_UFC_IS_TEL), rlink(1)], entries, replies)
+}
+
+/// 6b. Telos Cantina Ring Announcer & Promoter — *Jax "The Mic" Vorn* (`pr_tel_ann`, `207tel`).
+pub fn build_telos_announcer_dlg() -> Dlg {
+    let entries = vec![
+        // E0: Reigning Telos Champion celebration!
+        voiced_entry(
+            "WHAT A KNOCKOUT! WE HAVE A NEW TELOS CANTINA CHAMPION! Take that title off-world to Dantooine, Onderon, and Nar Shaddaa--or pick any rematch on the Telos slate!",
+            "pr_ann_champ",
+            "",
+            vec![rlink(0), rlink(1), rlink(2), rlink(3), rlink(4)],
+        ),
+        // E1: Welcome & Live Telos Ladder Slate
+        voiced_entry(
+            "Welcome to the Citadel Station Dueling Ring! Watch the viewscreens, place your bets, or sign the slate if you think you can last in the circle bare-handed!",
+            "pr_ann_welcome",
+            "",
+            vec![
+                rlink(0),
+                link(1, S_UFC_CAN_T2),
+                link(2, S_UFC_CAN_T3),
+                link(3, S_UFC_CAN_T4),
+                rlink(4),
+            ],
+        ),
+    ];
+    let replies = vec![
+        reply_node("[Bout 1 — Bare-Handed] Sign me up against Iron-Knuckle Torv!", S_UFC_GO_TEL, vec![]),
+        reply_node("[Bout 2 — Bare-Handed] Put me in the ring with Vexx the Bruiser!", S_UFC_GO_T2, vec![]),
+        reply_node("[Bout 3 — Bare-Handed] Call out former Czerka shock-boxer Tala Ren!", S_UFC_GO_T3, vec![]),
+        reply_node("[Bout 4 — TELOS BELT] I'm challenging Korr \"The Anvil\" for the Citadel Belt!", S_UFC_GO_T4, vec![]),
+        reply_node("Just watching the viewscreens for now.", "", vec![]),
+    ];
+    wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies)
+}
+
+/// 6c. Booming In-Ring Announcer Intro (`pr_ann_in1`..`pr_ann_in4`) fired immediately upon
+/// entering the Separate Telos Cantina Dueling Ring Chamber!
+pub fn build_announcer_intro_dlg(vo: &str, callout: &str, start_fight_script: &str) -> Dlg {
+    let entries = vec![voiced_entry(callout, vo, "", vec![rlink(0)])];
+    let replies = vec![reply_node("[Raise Fists — FIGHT!]", start_fight_script, vec![])];
+    wrap_dlg(vec![rlink(0)], entries, replies)
+}
+
+/// 6d. Telos Ladder Bout 2 — *Vexx the Bruiser* (`pr_tel_vexx`, `207tel`).
+pub fn build_telos_vexx_dlg() -> Dlg {
+    let entries = vec![
+        voiced_entry(
+            "Alright, alright--yield! You read my footwork cold. Tala Ren is up next on the slate, and she hits twice as hard as I do.",
+            "pr_tel_vex_win",
+            "",
+            vec![rlink(2), rlink(0)],
+        ),
+        voiced_entry(
+            "So you dropped Torv, huh? Don't get cocky--Torv swings like a cargo loader. Let's see if you can catch me inside the ring.",
+            "pr_tel_vex_hi",
+            "",
+            vec![link(0, S_UFC_CAN_T2), rlink(1)],
+        ),
+    ];
+    let replies = vec![
+        reply_node("[Enter Dueling Ring — Bare-Handed] Step inside the circle, Vexx.", S_UFC_GO_T2, vec![]),
+        reply_node("Maybe after I beat Torv first.", "", vec![]),
+        reply_node("Good fight, Vexx. Back to the cantina.", S_UFC_RING_RET, vec![]),
+    ];
+    wrap_dlg(vec![link(0, S_UFC_IS_T2), rlink(1)], entries, replies)
+}
+
+/// 6e. Telos Ladder Bout 3 — *Tala Ren* (`pr_tel_tala`, `207tel`).
+pub fn build_telos_tala_dlg() -> Dlg {
+    let entries = vec![
+        voiced_entry(
+            "Clean strike... you earned that decision. Only Korr the Anvil stands between you and the Telos belt now. Don't let him corner you.",
+            "pr_tel_tal_win",
+            "",
+            vec![rlink(2), rlink(0)],
+        ),
+        voiced_entry(
+            "No blasters, no blades, no excuses. I fought four seasons in the Czerka security pits before coming here. Keep your guard high.",
+            "pr_tel_tal_hi",
+            "",
+            vec![link(0, S_UFC_CAN_T3), rlink(1)],
+        ),
+    ];
+    let replies = vec![
+        reply_node("[Enter Dueling Ring — Bare-Handed] Let's test your Czerka boxing, Tala.", S_UFC_GO_T3, vec![]),
+        reply_node("I'll climb the ladder first.", "", vec![]),
+        reply_node("Respect, Tala. Let's return to the cantina.", S_UFC_RING_RET, vec![]),
+    ];
+    wrap_dlg(vec![link(0, S_UFC_IS_T3), rlink(1)], entries, replies)
+}
+
+/// 6f. Telos Ladder Bout 4 (Telos Cantina Championship) — *Korr "The Anvil"* (`pr_tel_korr`, `207tel`).
+pub fn build_telos_korr_dlg() -> Dlg {
+    let entries = vec![
+        voiced_entry(
+            "Hah! That's the best bout this cantina's seen since the war. The Telos belt is yours, champ--Dantooine, Onderon, and Nar Shaddaa are waiting for you.",
+            "pr_tel_kor_win",
+            "",
+            vec![rlink(2), rlink(0)],
+        ),
+        voiced_entry(
+            "Three straight wins in my house. Not bad for a drifter. Step into the circle--if you can break my guard, the Citadel belt is yours.",
+            "pr_tel_kor_hi",
+            "",
+            vec![link(0, S_UFC_CAN_T4), rlink(1)],
+        ),
+    ];
+    let replies = vec![
+        reply_node("[Enter Dueling Ring — TELOS BELT] Ring the bell, Korr!", S_UFC_GO_T4, vec![]),
+        reply_node("I'll clear the other challengers first.", "", vec![]),
+        reply_node("Honor fighting you, Korr. Back to the cantina!", S_UFC_RING_RET, vec![]),
+    ];
+    wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies)
 }
 
 /// 7. Qualifier #2 — *Sera Vane* (`pr_ufc_sera`, Dantooine `601dan`).
@@ -1898,14 +2557,22 @@ mod tests {
     }
 
     #[test]
-    fn all_ten_phase_a_dialogues_are_valid_and_fully_voiced() {
-        let dlgs: [(&str, Dlg); 10] = [
+    fn all_phase_a_dialogues_are_valid_and_fully_voiced() {
+        let dlgs: [(&str, Dlg); 18] = [
             (DLG_HOLONET, build_holonet_dlg()),
             (DLG_VEXXA, build_vexxa_dlg()),
             (DLG_DARO, build_daro_dlg()),
             (DLG_KORR, build_korr_dlg()),
             (DLG_PICKPOCK, build_pickpocket_dlg()),
             (DLG_TORV, build_torv_dlg()),
+            (DLG_TEL_ANN, build_telos_announcer_dlg()),
+            (DLG_TEL_VEXX, build_telos_vexx_dlg()),
+            (DLG_TEL_TALA, build_telos_tala_dlg()),
+            (DLG_TEL_KORR, build_telos_korr_dlg()),
+            (DLG_ANN_INTRO1, build_announcer_intro_dlg("pr_ann_torv", "Torv!", S_UFC_FIGHT1)),
+            (DLG_ANN_INTRO2, build_announcer_intro_dlg("pr_ann_vexx", "Vexx!", S_UFC_FIGHT2)),
+            (DLG_ANN_INTRO3, build_announcer_intro_dlg("pr_ann_tala", "Tala!", S_UFC_FIGHT3)),
+            (DLG_ANN_INTRO4, build_announcer_intro_dlg("pr_ann_korr", "Korr!", S_UFC_FIGHT4)),
             (DLG_SERA, build_sera_dlg()),
             (DLG_KRAG, build_krag_dlg()),
             (DLG_BRAXO, build_braxo_dlg()),
@@ -1914,15 +2581,53 @@ mod tests {
         for (name, dlg) in &dlgs {
             assert_valid_dlg(name, dlg);
         }
-        for tpl in [TPL_HOLONET, TPL_STALL_SPICE, TPL_STALL_ARMS, TPL_ARCH, TPL_CRATES, TPL_PYLON] {
+        for tpl in [
+            TPL_HOLONET, TPL_STALL_SPICE, TPL_STALL_ARMS, TPL_ARCH, TPL_CRATES, TPL_PYLON,
+            TPL_TEL_RING_ROOM, TPL_RING_SCREEN,
+        ] {
             assert!(tpl.len() <= 16 && tpl.is_ascii(), "Template ResRef {tpl} exceeds 16-byte Odyssey CResRef limit");
         }
         for g in [
-            GLOBAL_HN_VISITED, GLOBAL_NAR_PICKPOCK, GLOBAL_UFC_TEL,
+            GLOBAL_HN_VISITED, GLOBAL_NAR_PICKPOCK, GLOBAL_UFC_TEL, GLOBAL_UFC_TEL_TIER,
             GLOBAL_UFC_DAN, GLOBAL_UFC_OND, GLOBAL_UFC_NAR, GLOBAL_UFC_RANK,
         ] {
             assert!(g.len() <= 21, "Global {g} exceeds 21-byte GLOBALVARS.res limit");
         }
+    }
+
+    #[test]
+    fn telos_cantina_dueling_ring_full_4_fighter_ladder_and_return() {
+        let mut r = minimal_runner("207tel");
+        assert!(ensure_module_spawns(&mut r) >= 9);
+        assert!(find_creature_by_tag(&r, TAG_TEL_ANN).is_some());
+        assert!(find_creature_by_tag(&r, TAG_TORV).is_some());
+        assert!(find_creature_by_tag(&r, TAG_TEL_VEXX).is_some());
+        assert!(find_creature_by_tag(&r, TAG_TEL_TALA).is_some());
+        assert!(find_creature_by_tag(&r, TAG_TEL_KORR).is_some());
+        assert!(find_placeable_by_tag(&r, b"pr_tel_ring_rm").is_some());
+        assert!(find_placeable_by_tag(&r, b"pr_ring_scr_1").is_some());
+
+        // Enter ring for Bout 1 (Torv) -> Exile moves into Separate Ring Room!
+        let torv = find_creature_by_tag(&r, TAG_TORV).unwrap();
+        let exile = crate::disturbances::exile_pc(&r).unwrap();
+        run_custom_dialogue_script(&mut r, S_UFC_GO_TEL, torv);
+        let p_in_ring = r.creature_of(exile).unwrap().data.object.position();
+        assert!((p_in_ring[0] - TEL_RING_PC[0]).abs() < 0.05);
+        // Start fight -> active_solo_ring_bout_in_server is true!
+        run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
+        assert!(active_solo_ring_bout_in_server(&r.server));
+        // Climb all 4 Telos ladder rungs cleanly: Torv -> Vexx -> Tala -> Korr
+        for (idx, tag) in [TAG_TORV, TAG_TEL_VEXX, TAG_TEL_TALA, TAG_TEL_KORR].into_iter().enumerate() {
+            let fid = find_creature_by_tag(&r, tag).unwrap();
+            assert!(try_yield_unarmed_fighter(&mut r, fid));
+            assert_eq!(telos_ladder_tier(&r), (idx + 1) as u8);
+        }
+        assert!(!active_solo_ring_bout_in_server(&r.server));
+        assert!(r.server.party.journal_toasts.iter().any(|(p, st)| p == JRL_UFC_CIRCUIT && *st == 10));
+        // Return to Cantina Gaming Hall
+        return_from_telos_dueling_ring(&mut r);
+        let p_back = r.creature_of(exile).unwrap().data.object.position();
+        assert!((p_back[0] - TEL_CANTINA_RETURN[0]).abs() < 0.05);
     }
 
     #[test]
@@ -2028,7 +2733,7 @@ mod tests {
             return;
         };
         let defs = crate::script::definitions(&game).expect("nwscript defs");
-        for module in ["003ebo", "202tel", "301nar", "601dan", "502ond"] {
+        for module in ["003ebo", "202tel", "207tel", "301nar", "601dan", "502ond"] {
             let server = Server::load_module(&game, module).expect("load module");
             let mut runner = Runner::new(server, defs.clone());
             let spawned = ensure_module_spawns(&mut runner);

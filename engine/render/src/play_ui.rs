@@ -1245,6 +1245,27 @@ impl PlayUi {
     }
 
     fn update_areatrans(&mut self, play: Option<&Play>) {
+        let point_to_trigger_polygon_2d = |p: Vec2, pts: &[[u32; 3]]| -> f32 {
+            let mut inside = false;
+            let mut min_sq = f32::INFINITY;
+            let n = pts.len();
+            for i in 0..n {
+                let a = Vec2::new(f32::from_bits(pts[i][0]), f32::from_bits(pts[i][1]));
+                let b = Vec2::new(f32::from_bits(pts[(i + 1) % n][0]), f32::from_bits(pts[(i + 1) % n][1]));
+                if (a.y > p.y) != (b.y > p.y) {
+                    let x_int = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+                    if p.x < x_int {
+                        inside = !inside;
+                    }
+                }
+                let ab = b - a;
+                let len_sq = ab.length_squared();
+                let t = if len_sq > 1e-8 { ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0) } else { 0.0 };
+                let proj = a + ab * t;
+                min_sq = min_sq.min((p - proj).length_squared());
+            }
+            if inside { 0.0 } else { min_sq.sqrt() }
+        };
         if !self.in_scene() || self.shown.captures() || self.summary_captures() || self.death_captures() || self.minigame_on() {
             self.areatrans_visible = false;
             return;
@@ -1290,8 +1311,12 @@ impl PlayUi {
                         sum / (t.points.len() as f32)
                     };
                     let d = (center - pos).truncate();
-                    let dist = d.length();
-                    let in_front = dist < 2.5 || (dist <= 8.0 && d.normalize_or_zero().dot(facing) > 0.35);
+                    let dist = if t.points.len() >= 3 {
+                        point_to_trigger_polygon_2d(pos.truncate(), &t.points)
+                    } else {
+                        d.length()
+                    };
+                    let in_front = dist <= 1.65 || (dist <= 2.75 && d.normalize_or_zero().dot(facing) > 0.55);
                     if in_front && best.as_ref().is_none_or(|b| dist < b.0) {
                         let mut name = loc_text(&t.transition_destination, b"");
                         if name.is_empty() {
@@ -1306,7 +1331,7 @@ impl PlayUi {
                     let at = Vec3::from(d.object.position());
                     let delta = (at - pos).truncate();
                     let dist = delta.length();
-                    let in_front = dist < 2.5 || (dist <= 8.0 && delta.normalize_or_zero().dot(facing) > 0.45);
+                    let in_front = dist <= 1.75 || (dist <= 2.85 && delta.normalize_or_zero().dot(facing) > 0.60);
                     if in_front && best.as_ref().is_none_or(|b| dist < b.0) {
                         let mut name = loc_text(&d.transition_destination, b"");
                         if name.is_empty() {
@@ -3494,6 +3519,69 @@ impl PlayUi {
         }
         let dialog_active = self.sim.runner.server.dialogue.gui_state != 0;
         let fading = self.sim.runner.server.cutscene.fade_panel && !self.sim.runner.server.cutscene.fade.is_done();
+        if !dialog_active
+            && self.in_scene()
+            && !fading
+            && self.movie_source.is_none()
+            && !self.sim.runner.server.party.journal_toasts.is_empty()
+        {
+            let toasts = std::mem::take(&mut self.sim.runner.server.party.journal_toasts);
+            let mut lines = Vec::new();
+            let gff = self
+                .world
+                .host
+                .res
+                .read("global", "jrl")
+                .ok()
+                .flatten()
+                .and_then(|d| tsl_formats::gff::Gff::parse(&d).ok());
+            for (plot_id, state) in toasts {
+                let mut label: Option<(String, bool)> = None;
+                if let Some(ref gff) = gff
+                    && let Some(tsl_formats::gff::Value::List(cats)) = gff.root.get("Categories")
+                    && let Some(cat) = cats.iter().find(|c| matches!(c.get("Tag"), Some(tsl_formats::gff::Value::String(t)) if t.eq_ignore_ascii_case(&plot_id)))
+                {
+                    let name_bytes = match cat.get("Name") {
+                        Some(tsl_formats::gff::Value::LocString(l)) => match l.strref {
+                            Some(r) if r != u32::MAX => self.world.host.talk(r),
+                            _ => l.strings.first().map(|t| crate::gui_dialog::bytes_of(&t.1)).unwrap_or_default(),
+                        },
+                        _ => Vec::new(),
+                    };
+                    let done = match cat.get("EntryList") {
+                        Some(tsl_formats::gff::Value::List(entries)) => entries
+                            .iter()
+                            .find(|x| x.get("ID").and_then(tsl_formats::gff::Value::as_int) == Some(i64::from(state)))
+                            .and_then(|x| x.get("End").and_then(tsl_formats::gff::Value::as_int))
+                            .unwrap_or(0)
+                            != 0,
+                        _ => false,
+                    };
+                    let title = String::from_utf8_lossy(&name_bytes).trim().to_string();
+                    if !title.is_empty() {
+                        label = Some((title, done));
+                    }
+                }
+                if label.is_none()
+                    && let Some((title, _, done, _)) = tsl_sim::phase_a::custom_journal_entry(&plot_id, i64::from(state))
+                {
+                    label = Some((title.to_string(), done));
+                }
+                let line = match label {
+                    Some((title, true)) => format!("QUEST COMPLETED: {title}"),
+                    Some((title, false)) => format!("JOURNAL UPDATED: {title}"),
+                    None => format!("JOURNAL UPDATED ({plot_id})"),
+                };
+                if !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+            if !lines.is_empty() {
+                let banner = lines.join("  |  ");
+                println!("ui: journal toast: {banner}");
+                self.show_bark_bubble(crate::gui_bark::NONE, banner.as_bytes(), None, 1);
+            }
+        }
         if !self.summary.pending()
             || !self.in_scene()
             || dialog_active

@@ -161,6 +161,9 @@ fn with_custom0(text: &[u8], n: u32) -> Vec<u8> {
     out
 }
 
+/// Callback token for the store's confirmation / notice modal dialog (`confirm_p`).
+const STORE_CONFIRM_CALLBACK: u32 = 0x0085_0020;
+
 pub struct Store {
     p: Panel,
     shop: Entries,
@@ -180,6 +183,8 @@ pub struct Store {
     /// : the sell list is to be rebuilt at the next update (an equipped item was sold).
     rebuild_sell: bool,
     pending: Option<Pending>,
+    /// Confirmation/notice modal box queued for `Trade::pump` (real clickable OK / Cancel popup).
+    modal_msg: Option<gui_menu::Message>,
     /// The last list lines logged (a list built again unchanged isn't logged again).
     logged: [String; 2],
 }
@@ -208,7 +213,7 @@ impl Store {
         // The sell list starts hidden (its visible bit cleared).
         gui_menu::set_visible(w, &p, "LB_INVITEMS", false)?;
         w.reset_scratch();
-        Ok(Store { shop: Entries::new(shop_list, entry_vtable), sell: Entries::new(sell_list, entry_vtable), desc, p, store: 0, pc: 0, credits: 0, tab: 0, kind: 3, selling: false, shop_rows: Vec::new(), sell_rows: Vec::new(), rebuild_sell: false, pending: None, logged: Default::default() })
+        Ok(Store { shop: Entries::new(shop_list, entry_vtable), sell: Entries::new(sell_list, entry_vtable), desc, p, store: 0, pc: 0, credits: 0, tab: 0, kind: 3, selling: false, shop_rows: Vec::new(), sell_rows: Vec::new(), rebuild_sell: false, pending: None, modal_msg: None, logged: Default::default() })
     }
 
     /// The store and the pc the screen is opened for.
@@ -476,10 +481,11 @@ impl Store {
         Ok(())
     }
 
-    /// A message the engine puts in a message box: logged and shown in the description box.
-    fn message(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, text: Vec<u8>, pending: Pending) -> Res<()> {
+    /// A confirmation or notice dialog shown as a real clickable `confirm_p` popup over the store.
+    fn message(&mut self, _w: &mut MemWorld<ResHost>, cx: &mut Ctx, text: Vec<u8>, pending: Pending) -> Res<()> {
         cx.log.push(format!("store: message: {}", String::from_utf8_lossy(&text)));
-        self.desc.set(w, &text)?;
+        let cancel = !matches!(pending, Pending::Notice);
+        self.modal_msg = Some(gui_menu::Message { text, cancel, token: STORE_CONFIRM_CALLBACK });
         self.pending = Some(pending);
         Ok(())
     }
@@ -635,6 +641,7 @@ impl Screen for Store {
     /// credits, and the buying view.
     fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         self.pending = None;
+        self.modal_msg = None;
         self.logged = Default::default();
         self.kind_view(w, cx)?;
         self.tab = 0;
@@ -726,23 +733,39 @@ impl Screen for Store {
                 self.toggle(w, cx)?;
                 Ok(Act::Done)
             }
-            "BTN_Accept" | "LB_SHOPITEMS" | "LB_INVITEMS" => {
+            "BTN_Accept" => {
                 if let Some((_, row)) = self.selected_row(w)? {
                     self.act_on(w, cx, row)?;
                 }
                 Ok(Act::Done)
             }
+            "LB_SHOPITEMS" | "LB_INVITEMS" => {
+                if let Some((i, _)) = self.selected_row(w)? {
+                    self.describe(w, cx, i)?;
+                }
+                Ok(Act::Done)
+            }
             _ => {
                 let entries = if self.selling { &self.sell } else { &self.shop };
-                if let Some(i) = entries.index_of(c)
-                    && let Some(row) = self.current_rows().get(i).copied()
-                {
+                if let Some(i) = entries.index_of(c) {
+                    let list = entries.list;
+                    gui_menu::select(w, list, i as i32)?;
                     self.describe(w, cx, i)?;
-                    self.act_on(w, cx, row)?;
                 }
                 Ok(Act::Done)
             }
         }
+    }
+
+    fn take_message(&mut self) -> Option<gui_menu::Message> {
+        self.modal_msg.take()
+    }
+
+    fn answered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, token: u32, ok: bool) -> Res<Act> {
+        if token == STORE_CONFIRM_CALLBACK {
+            self.accept_pending(w, cx, ok)?;
+        }
+        Ok(Act::Done)
     }
 
     fn hovered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {

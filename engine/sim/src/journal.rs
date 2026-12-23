@@ -133,20 +133,38 @@ fn has_player(_: &Server) -> bool {
     true
 }
 
+/// Queues the vanilla Status Summary journal notice (`event::JOURNAL = 0`) and a live UI
+/// toast entry `(plot_id, state)` whenever a quest entry is added or updated during play.
+fn record_journal_notice(server: &mut Server, plot: &Exo, state: i32) {
+    // 0 == `gui_summary::event::JOURNAL`: shows "Journal Entry Added" + flashes HUD Journal icon.
+    server.summary_events.push((0, 0));
+    if let Some(bytes) = plot.as_ref() {
+        let plot_id: String = bytes.iter().map(|&b| b as char).collect();
+        if !plot_id.is_empty() {
+            server.party.journal_toasts.push((plot_id, state));
+        }
+    }
+}
+
 /// AddJournalQuestEntry's and the dialogue's step for the player: unless `override_higher`,
 /// nothing when the journal's state for the plot is at least `state`; else the day and time,
 /// SetState (not a load) and the entry's experience. The experience (0 when skipped).
 pub fn advance(server: &mut Server, plot: &Exo, state: i32, override_higher: bool) -> Answer<i32> {
-    if !override_higher && server.party.journal.state_of(plot) >= state {
+    let prev = server.party.journal.state_of(plot);
+    if !override_higher && prev >= state {
         return Ok(0);
     }
     let (day, time) = server.clock.world_time().unwrap_or((0, 0));
-    with_journal(server, true, |j, h, jrl| {
+    let xp = with_journal(server, true, |j, h, jrl| {
         tsl_journal::set_date(j, h, plot, day, false)?;
         tsl_journal::set_time(j, h, plot, time, false)?;
         tsl_journal::set_state(j, h, jrl, plot, state, false)?;
         Ok(j.xp_of(plot))
-    })
+    })?;
+    if prev != state {
+        record_journal_notice(server, plot, state);
+    }
+    Ok(xp)
 }
 
 /// One write of a quest step on the party's journal, for tsl-dialogue's `helpers::journal_update`
@@ -159,11 +177,21 @@ pub enum Step {
 }
 
 pub fn step(server: &mut Server, plot: &Exo, step: Step) -> Answer<()> {
+    let prev = match step {
+        Step::State(_) => Some(server.party.journal.state_of(plot)),
+        _ => None,
+    };
     with_journal(server, true, |j, h, jrl| match step {
         Step::Day(day) => tsl_journal::set_date(j, h, plot, day, false),
         Step::Time(time) => tsl_journal::set_time(j, h, plot, time, false),
         Step::State(state) => tsl_journal::set_state(j, h, jrl, plot, state, false),
-    })
+    })?;
+    if let (Step::State(state), Some(prev)) = (step, prev)
+        && prev != state
+    {
+        record_journal_notice(server, plot, state);
+    }
+    Ok(())
 }
 
 /// The party's experience and the GUI's notice for a quest step (

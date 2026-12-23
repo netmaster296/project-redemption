@@ -1,0 +1,125 @@
+{
+  "pack": "telos_cantina_dueling_ring",
+  "lines": [
+    {
+      "resref": "pr_ann_welcome",
+      "character": "Jax Vorn (Telos Ring Announcer)",
+      "voice": "zac",
+      "dsp": "ring_announcer",
+      "temperature": 0.64,
+      "seed": 4101,
+      "subtitle": "Welcome to the Citadel Station Dueling Ring! Watch the viewscreens, place your bets, or sign the slate if you think you can last in the circle bare-handed!",
+      "directed": "Welcome to the Citadel Station Dueling Ring! Watch the viewscreens, place your bets, or sign the slate if you think you can last in the circle bare-handed!"
+    },
+    {
+      "resref": "pr_ann_torv",
+      "character": "Jax Vorn (Telos Ring Announcer)",
+      "voice": "zac",
+      "dsp": "ring_announcer",
+      "temperature": 0.72,
+      "seed": 4802,
+      "subtitle": "IN THIS CORNER, A NEWCOMER TO THE FIGHTING SCENE! AND IN THE OTHER, A SEASONED FIGHTER — IRON-KNUCKLE TORV! LET THE BATTLE BEGIN!",
+      "directed": "Ladies and gentlemen! In this corner, a newcomer to the fighting scene! And in the other, a seasoned fighter, Iron-Knuckle Torv! Let the battle begin!"
+    },
+    {
+      "resref": "pr_ann_vexx",
+      "character": "Jax Vorn (Telos Ring Announcer)",
+      "voice": "zac",
+      "dsp": "ring_announcer",
+      "temperature": 0.66,
+      "seed": 4103,
+      "subtitle": "OUR CHALLENGER IS BACK! STEPPING INTO THE RING TONIGHT, THE FAST-FISTED DOCKS SCRAPPER — VEXX THE BRUISER! LET THE BATTLE BEGIN!",
+      "directed": "Our challenger is back! Stepping into the ring tonight, the fast-fisted docks scrapper... Vexx the Bruiser! Let the battle begin!"
+    },
+    {
+      "resref": "pr_ann_tala",
+      "character": "Jax Vorn (Telos Ring Announcer)",
+      "voice": "zac",
+      "dsp": "ring_announcer",
+      "temperature": 0.66,
+      "seed": 4104,
+      "subtitle": "TWO WINS STRAIGHT AND THE ODDS BOARDS ARE ON FIRE! NEXT IN THE CIRCLE, FORMER CZERKA SHOCK-BOXER — TALA REN! LET THE BATTLE BEGIN!",
+      "directed": "Two wins straight and the odds boards are on fire! Next in the circle, former Czerka shock-boxer... Tala Ren! Let the battle begin!"
+    },
+    {
+      "resref": "pr_ann_korr",
+      "character": "Jax Vorn (Telos Ring Announcer)",
+      "voice": "zac",
+      "dsp": "ring_announcer",
+      "temperature": 0.66,
+      "seed": 4105,
+      "subtitle": "THIS IS IT, CITADEL STATION — THE TELOS CHAMPIONSHIP BOUT! IN THIS CORNER, THE UPSTART! AND DEFENDING THE BELT, KORR THE ANVIL! LET THE BATTLE BEGIN!",
+      "directed": "This is it, Tell-oss! The Citadel Championship bout! In this corner, the upstart! And defending the belt... Korr the Anvil! Let the battle begin!"
+    },
+    {
+      "resref": "pr_ann_champ",
+      "character": "Jax Vorn (Telos Ring Announcer)",
+      "voice": "zac",
+      "dsp": "ring_announcer",
+      "temperature": 0.64,
+      "seed": 4106,
+      "subtitle": "WHAT A KNOCKOUT! WE HAVE A NEW TELOS CANTINA CHAMPION! TAKE THAT TITLE OFF-WORLD TO DANTOOINE, ONDERON, AND NAR SHADDAA!",
+      "directed": "What a knockout! We have a new Tell-oss Cantina Champion! Take that title off-world to Dan-too-een, On-der-on, and Nar Shah-dah!"
+    },
+    {
+      "resref": "pr_tel_vex_hi",
+      "character": "Vexx the Bruiser (Rodian Pit Striker)",
+      "voice": "leo",
+      "dsp": "pit_fighter",
+      "temperature": 0.62,
+      "seed": 4201,
+      "subtitle": "So you dropped Torv, huh? Don't get cocky—Torv swings like a cargo loader. Let's see if you can catch me inside the ring.",
+      "directed": "So you dropped Torv, huh? <chuckle> Don't get cocky... Torv swings like a cargo loader. Let's see if you can catch me inside the ring."
+    },
+    {
+      "resref": "pr_tel_vex_win",
+      "character": "Vexx the Bruiser (Rodian Pit Striker)",
+      "voice": "leo",
+      "dsp": "pit_fighter",
+      "temperature": 0.60,
+      "seed": 4202,
+      "subtitle": "Alright, alright—yield! You read my footwork cold. Tala Ren is up next on the slate, and she hits twice as hard as I do.",
+      "directed": "<groan> Alright, alright... yield! You read my footwork cold. Tala Ren is up next on the slate, and she hits twice as hard as I do."
+    },
+    {
+      "resref": "pr_tel_tal_hi",
+      "character": "Tala Ren (Ex-Czerka Shock-Boxer)",
+      "voice": "jess",
+      "dsp": "pit_fighter",
+      "temperature": 0.60,
+      "seed": 4203,
+      "subtitle": "No blasters, no blades, no excuses. I fought four seasons in the Czerka security pits before coming here. Keep your guard high.",
+      "directed": "No blasters, no blades, no excuses. I fought four seasons in the Czerka security pits before coming here. Keep your guard high."
+    },
+    {
+      "resref": "pr_tel_tal_win",
+      "character": "Tala Ren (Ex-Czerka Shock-Boxer)",
+      "voice": "jess",
+      "dsp": "pit_fighter",
+      "temperature": 0.58,
+      "seed": 4204,
+      "subtitle": "Clean strike... you earned that decision. Only Korr the Anvil stands between you and the Telos belt now. Don't let him corner you.",
+      "directed": "<sigh> Clean strike... you earned that decision. Only Korr the Anvil stands between you and the Tell-oss belt now. Don't let him corner you."
+    },
+    {
+      "resref": "pr_tel_kor_hi",
+      "character": "Korr the Anvil (Telos Ring Champion)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.58,
+      "seed": 4205,
+      "subtitle": "Three straight wins in my house. Not bad for a drifter. Step into the circle—if you can break my guard, the Citadel belt is yours.",
+      "directed": "Three straight wins in my house. Not bad for a drifter. Step into the circle... if you can break my guard, the Citadel belt is yours."
+    },
+    {
+      "resref": "pr_tel_kor_win",
+      "character": "Korr the Anvil (Telos Ring Champion)",
+      "voice": "dan",
+      "dsp": "pit_fighter",
+      "temperature": 0.58,
+      "seed": 4206,
+      "subtitle": "Hah! That's the best bout this cantina's seen since the war. The Telos belt is yours, champ—Dantooine, Onderon, and Nar Shaddaa are waiting for you.",
+      "directed": "<chuckle> That's the best bout this cantina's seen since the war. The Tell-oss belt is yours, champ... Dan-too-een, On-der-on, and Nar Shah-dah are waiting for you."
+    }
+  ]
+}

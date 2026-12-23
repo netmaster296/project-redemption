@@ -61,8 +61,9 @@ fn create_object(runner: &mut Runner, caller: u32, a: &[Value]) -> Answer {
     let id = match *kind {
         OBJECT_TYPE_CREATURE => create_creature(runner, &name, position, orientation, (appear != 0).then_some(caller)),
         OBJECT_TYPE_ITEM => create_item(runner, &name, position, orientation),
+        OBJECT_TYPE_WAYPOINT => create_waypoint(runner, &name, position, orientation),
         OBJECT_TYPE_PLACEABLE => create_placeable(runner, &name, position, orientation),
-        OBJECT_TYPE_WAYPOINT | OBJECT_TYPE_STORE => return Answer::NotModelled("CreateObject of a waypoint or store"),
+        OBJECT_TYPE_STORE => return Answer::NotModelled("CreateObject of a store"),
         // Any other type makes nothing.
         _ => INVALID,
     };
@@ -320,6 +321,66 @@ fn create_item(runner: &mut Runner, name: &[u8; 16], position: [f32; 3], orienta
         area.objects.insert(id, Thing::Item(Box::new(item)));
         area.add_to_list(ObjectId(id.0));
     }
+    id.0
+}
+
+/// The waypoint case (e.g. `k_align_movie.ncs` calling `CreateObject(OBJECT_TYPE_WAYPOINT,
+/// "g_lastlocal", GetLocation(GetFirstPC()), 0)` before jumping to `853NIH` so the return
+/// transition `StartNewModule(prev, "K_LAST_LOCATION")` places the player back where they stood
+/// instead of falling back to module entry).
+fn create_waypoint(runner: &mut Runner, name: &[u8; 16], position: [f32; 3], orientation: [f32; 3]) -> u32 {
+    let s = &mut runner.server;
+    let talk = s.talk_table();
+    let talk_ref: &dyn tsl_world::loc::Talk = match &talk {
+        Some(t) => &**t,
+        None => &NoTalk,
+    };
+    let res_name = String::from_utf8_lossy(name).trim_end_matches('\0').to_ascii_lowercase();
+    let id = s.ids.allocate(false);
+    let mut wp = tsl_world::Waypoint::new(id);
+    if let Ok(Some(bytes)) = s.resman.read(&res_name, tsl_formats::ResType(2058))
+        && let Some(file) = tsl_world::gff::File::new(&bytes)
+    {
+        wp.load(&file, 0, talk_ref);
+    } else if wp.object.tag.is_empty() {
+        wp.object.tag = res_name.as_bytes().to_vec();
+    }
+    let mut at = position;
+    if let Some(area) = s.area.as_ref()
+        && let Ok((z, _)) = tsl_walkmesh::compute_height(&area.walkmesh, at, true, None)
+    {
+        at[2] = z;
+    }
+    wp.object.set_position(at.map(f32::to_bits), false);
+    wp.object.set_orientation(orientation.map(f32::to_bits));
+    // Replace any stale `K_LAST_LOCATION` waypoint in the area so repeated vision/cutscene
+    // returns always land at the most recent location.
+    if wp.object.tag.eq_ignore_ascii_case(b"k_last_location")
+        && let Some(area) = s.area.as_mut()
+    {
+        let stale: Vec<ObjectId> = area
+            .objects
+            .iter()
+            .filter_map(|(&oid, thing)| match thing {
+                Thing::Waypoint(existing) if existing.object.tag.eq_ignore_ascii_case(b"k_last_location") => Some(oid),
+                _ => None,
+            })
+            .collect();
+        for oid in stale {
+            area.objects.remove(&oid);
+            area.list.retain(|&o| o != oid);
+            s.module.tags.remove(oid.0);
+        }
+    }
+    let tag = String::from_utf8_lossy(&wp.object.tag).into_owned();
+    s.module.tags.add(&wp.object.tag, id.0);
+    s.made.push((object_kind::WAYPOINT, id.0));
+    if let Some(area) = s.area.as_mut() {
+        wp.object.area = area.header.id;
+        area.objects.insert(id, Thing::Waypoint(Box::new(wp)));
+        area.add_to_list(id);
+    }
+    runner.create_note(format!("create: CreateObject waypoint {:#x} \"{tag}\" ({res_name}) at {at:?}", id.0));
     id.0
 }
 

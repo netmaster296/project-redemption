@@ -156,29 +156,47 @@ impl Journal {
         };
         let mut out = Vec::new();
         for e in &table.journal {
-            let Some(cat) = categories.iter().find(|c| matches!(c.get("Tag"), Some(Value::String(t)) if t.eq_ignore_ascii_case(&e.plot_id))) else { continue };
-            let raw_name = loc(w, cat.get("Name"));
-            let (text, done) = match cat.get("EntryList") {
-                Some(Value::List(entries)) => match entries.iter().find(|x| x.get("ID").and_then(Value::as_int) == Some(e.state)) {
-                    Some(x) => (loc(w, x.get("Text")), x.get("End").and_then(Value::as_int).unwrap_or(0) != 0),
-                    None => (Vec::new(), false),
-                },
-                _ => (Vec::new(), false),
-            };
-            let priority = cat.get("Priority").and_then(Value::as_int).unwrap_or(-1) as u32;
-            let planet = cat.get("PlanetID").and_then(Value::as_int).unwrap_or(-1) as i32;
-            let name = menu_data::parsed(&mut w.host, &raw_name, cx.player);
-            let text = menu_data::parsed(&mut w.host, &text, cx.player);
-            out.push(Quest { name, raw_name, text, done, when: (e.date, e.time), priority, planet, new: false });
+            if let Some(cat) = categories.iter().find(|c| matches!(c.get("Tag"), Some(Value::String(t)) if t.eq_ignore_ascii_case(&e.plot_id))) {
+                let raw_name = loc(w, cat.get("Name"));
+                let (text, done) = match cat.get("EntryList") {
+                    Some(Value::List(entries)) => match entries.iter().find(|x| x.get("ID").and_then(Value::as_int) == Some(e.state)) {
+                        Some(x) => (loc(w, x.get("Text")), x.get("End").and_then(Value::as_int).unwrap_or(0) != 0),
+                        None => (Vec::new(), false),
+                    },
+                    _ => (Vec::new(), false),
+                };
+                let priority = cat.get("Priority").and_then(Value::as_int).unwrap_or(-1) as u32;
+                let planet = cat.get("PlanetID").and_then(Value::as_int).unwrap_or(-1) as i32;
+                let name = menu_data::parsed(&mut w.host, &raw_name, cx.player);
+                let text = menu_data::parsed(&mut w.host, &text, cx.player);
+                out.push(Quest { name, raw_name, text, done, when: (e.date, e.time), priority, planet, new: false });
+            } else if let Some((title, body, done, planet)) = tsl_sim::phase_a::custom_journal_entry(&e.plot_id, e.state) {
+                let raw_name = title.as_bytes().to_vec();
+                let name = menu_data::parsed(&mut w.host, &raw_name, cx.player);
+                let text = menu_data::parsed(&mut w.host, body.as_bytes(), cx.player);
+                out.push(Quest { name, raw_name, text, done, when: (e.date, e.time), priority: 1, planet, new: false });
+            }
         }
         out
     }
 
     /// : the shown list built again, in the sort order of its mode; the first row selected and described
-    /// (or none selected and the description empty).
+    /// (or none selected and the description empty). Also updates LBL_TITLE with live 100% completion progress.
     fn fill(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         let completed = self.state.completed;
-        let shown: Vec<Quest> = Self::quests(w, cx).into_iter().filter(|q| q.done == completed).collect();
+        let all = Self::quests(w, cx);
+        let total = all.len();
+        let done_count = all.iter().filter(|q| q.done).count();
+        let header = if total == 0 {
+            "JOURNAL".to_string()
+        } else if done_count == total {
+            format!("JOURNAL  -  100% COMPLETE ({done_count}/{total})")
+        } else {
+            let pct = (done_count * 100) / total;
+            format!("JOURNAL  -  {pct}% ({done_count}/{total})")
+        };
+        let _ = gui_menu::set_text(w, &self.p, "LBL_TITLE", header.as_bytes());
+        let shown: Vec<Quest> = all.into_iter().filter(|q| q.done == completed).collect();
         let keys: Vec<Key> = shown.iter().map(|q| Key { date: q.when.0 as u32, time: q.when.1 as u32, priority: q.priority, planet: q.planet, name: q.raw_name.clone() }).collect();
         let order = journal_screen::sort_order(&keys, self.state.shown_mode(), u32::MAX);
         let mut slots: Vec<Option<Quest>> = shown.into_iter().map(Some).collect();

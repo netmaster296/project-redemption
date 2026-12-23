@@ -288,6 +288,8 @@ pub struct Party {
     pub journal_updates: tsl_journal::Updates,
     pub journal_sent: Vec<tsl_journal::Sent>,
     pub journal_xp: Vec<i32>,
+    /// Newly added/updated `(plot_id, state)` journal entries waiting for the live UI toast banner.
+    pub journal_toasts: Vec<(String, i32)>,
     /// The world journal's "cleared" messages sent to the player: two
     /// for each DeleteJournalWorldAllEntries (journal.rs).
     pub journal_world_cleared: u32,
@@ -1152,6 +1154,7 @@ impl Server {
             journal_updates: party.journal_updates.clone(),
             journal_sent: party.journal_sent.clone(),
             journal_xp: party.journal_xp.clone(),
+            journal_toasts: party.journal_toasts.clone(),
             journal_world_cleared: party.journal_world_cleared,
             journal_xp_given: party.journal_xp_given,
             puppet_saved: party.puppet_saved.clone(),
@@ -1472,6 +1475,12 @@ impl Server {
         let mut area = Area::new(tsl_world::Area::new(id), walkmesh);
         self.area_map = None;
         if let Some(git) = git.and_then(File::new) {
+            // Sync G_PC_LEVEL into rules before loading area creatures so scaled NPCs compute
+            // full initial current_hp in ReadStatsFromGff instead of stalling at 1 HP (injured pose).
+            self.rules.pc_level = globals::find(&self.globals, b"G_PC_LEVEL")
+                .map(|_| globals::get_value_number(&self.globals, b"G_PC_LEVEL").1)
+                .filter(|&v| v > 0)
+                .map(i32::from);
             self.sync_effect_counter();
             let mut loaded: Git = tsl_world::Area::new(id).load_git(&git, from_save, &mut self.ids, &self.resman, talk_ref, &self.rules);
             self.sync_effect_counter();

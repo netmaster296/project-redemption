@@ -29,9 +29,8 @@ pub const AUTO_LEVEL_TEXT: u32 = 0x8fcb;
 pub struct Character {
     p: Panel,
     shown: Option<(u32, menu_data::Sheet)>,
-    /// What LBL_3DCHAR last showed: the member, its alignment and what it wears (the game
-    /// sets the scene up again when the creature or its alignment changes, / ).
-    view: Option<(u32, i32, Vec<u32>)>,
+    /// What LBL_3DCHAR last showed: the member, its alignment, what it wears, and its Undivided tier.
+    view: Option<(u32, i32, Vec<u32>, u8)>,
     /// The automatic level up's box the menu puts up.
     message: Option<gui_menu::Message>,
 }
@@ -120,23 +119,36 @@ impl Character {
         } else {
             None
         };
-        match mastery {
-            Some(strref) => {
-                gui_menu::set_strref(w, p, "LBL_FORCEMASTERY", strref)?;
-                gui_menu::set_visible(w, p, "LBL_FORCEMASTERY", true)?;
+        let und_tier = tsl_sim::undivided::undivided_tier(&cx.runner.server, id);
+        if und_tier >= 1 {
+            let label = if und_tier >= 2 {
+                "UNDIVIDED MASTERY"
+            } else {
+                "UNDIVIDED BALANCE"
+            };
+            gui_menu::set_text(w, p, "LBL_FORCEMASTERY", label.as_bytes())?;
+            gui_menu::set_color(w, p, "LBL_FORCEMASTERY", [0.78, 0.46, 1.0])?;
+            gui_menu::set_visible(w, p, "LBL_FORCEMASTERY", true)?;
+        } else {
+            match mastery {
+                Some(strref) => {
+                    gui_menu::set_strref(w, p, "LBL_FORCEMASTERY", strref)?;
+                    gui_menu::set_color(w, p, "LBL_FORCEMASTERY", gui_menu::NORMAL)?;
+                    gui_menu::set_visible(w, p, "LBL_FORCEMASTERY", true)?;
+                }
+                None => gui_menu::set_visible(w, p, "LBL_FORCEMASTERY", false)?,
             }
-            None => gui_menu::set_visible(w, p, "LBL_FORCEMASTERY", false)?,
         }
         w.reset_scratch();
         // LBL_3DCHAR (a CSWGui3DSceneView): the member in charrec_light, posed by Setup3DScene.
         let wears: Vec<u32> = menu_data::creature(cx.runner, id).map(|c| c.equipment.iter().map(|(_, i)| i.object.id.0).collect()).unwrap_or_default();
-        let key = (id, sheet.good_evil, wears);
+        let key = (id, sheet.good_evil, wears, und_tier);
         if self.view.as_ref() != Some(&key) {
             if !cx.tables.views_off
                 && let Some(c) = menu_data::creature(cx.runner, id).cloned()
-                && let Some(line) = crate::gui_scene::show_member(w, &self.p, "LBL_3DCHAR", &c, crate::gui_scene::Member::Sheet)?
+                && let Some(line) = crate::gui_scene::show_member_undivided(w, &self.p, "LBL_3DCHAR", &c, crate::gui_scene::Member::Sheet, und_tier)?
             {
-                cx.log.push(format!("character: 3D view of {}: charrec_light, {line}", gui_menu::member_name(cx.runner, id)));
+                cx.log.push(format!("character: 3D view of {}: charrec_light (undivided_tier={und_tier}), {line}", gui_menu::member_name(cx.runner, id)));
             }
             self.view = Some(key);
         }

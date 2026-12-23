@@ -893,6 +893,7 @@ mod tests {
                 gob,
                 gob_node: false,
                 hidden: false,
+                force_visible: false,
                 unrendered: false,
                 attach_mode: 0,
                 pins: Vec::new(),

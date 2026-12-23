@@ -241,8 +241,14 @@ fn apply_update(w: &mut MemWorld<ResHost>, g: &mut Game, u: &Update) -> Res<()> 
             }
         }
         Update::Tint { ctl, grey } => {
-            if let Some((_, l)) = card_tags(*ctl) {
+            if let Some((b, l)) = card_tags(*ctl) {
                 gui_menu::set_color(w, &g.p, &l, if *grey { GREY } else { WHITE })?;
+                if let Some(btn) = g.p.get(&b) {
+                    let card_tint = if *grey { [0.46, 0.46, 0.46] } else { WHITE };
+                    for (i, v) in card_tint.into_iter().enumerate() {
+                        w.wf32(btn + tsl_gui::obj::button::BORDER + tsl_gui::obj::border::COLOR + 4 * i as u32, v)?;
+                    }
+                }
             }
         }
         Update::Enabled { ctl, on } => {
@@ -637,7 +643,12 @@ impl PazaakUi {
                         gui_menu::set_fill(w, &g.p, "LBL_NPCTURN", npc)?;
                     }
                 }
-                Effect::Sound(name) => self.log.push(format!("pazaak: sound {name}")),
+                Effect::Sound(name) => {
+                    self.log.push(format!("pazaak: sound {name}"));
+                    crate::ui_audio::with(|a| {
+                        a.one_shot_2d(name, tsl_audio::levels::group::SINGLE_SHOT_GLOBAL);
+                    });
+                }
                 Effect::GuiSound(row) => play(w, row),
                 Effect::Tutorial(id) => self.show_help(w, runner, id)?,
                 Effect::TutorialBeside(at) => self.tut_beside(w, at)?,
@@ -896,7 +907,12 @@ impl PazaakUi {
                     self.tut_place(w)?;
                 }
                 gui_tutorial::Step::Refresh => self.refresh(w)?,
-                gui_tutorial::Step::Sound(name) => self.log.push(format!("pazaak: sound {name}")),
+                gui_tutorial::Step::Sound(name) => {
+                    self.log.push(format!("pazaak: sound {name}"));
+                    crate::ui_audio::with(|a| {
+                        a.one_shot_2d(name, tsl_audio::levels::group::SINGLE_SHOT_GLOBAL);
+                    });
+                }
                 gui_tutorial::Step::FocusLinks => self.focus_links(w)?,
                 gui_tutorial::Step::RemovePending => {
                     if let Some(Which::Game(g)) = &self.which {

@@ -209,8 +209,12 @@ fn take_gold(runner: &mut Runner, me: u32, amount: i32, creature: u32, destroy: 
     // OBJECT_SELF must be an object at all, or nothing is taken.
     let Some(holder) = w.kind(me) else { return void() };
     let (left, _) = holdings::gold_after_take(gold, amount);
+    let party_payer = w.runner.party_member(creature);
     if w.set_gold(creature, left).is_err() {
         return Answer::NotModelled("a creature whose gold the simulation doesn't keep");
+    }
+    if party_payer && amount > 0 {
+        w.runner.server.summary_events.push((1, (-amount) as u32));
     }
     if destroy != 0 {
         return void();

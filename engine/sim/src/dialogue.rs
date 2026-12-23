@@ -612,7 +612,13 @@ pub fn load(runner: &Runner, resref: &str) -> Option<Dlg> {
     let table = |name: &str| resman.read(name, ResType(2017)).ok().flatten().and_then(|b| tsl_formats::twoda::TwoDA::parse(&b).ok());
     let mut voice = Voice { emotion: table("emotion"), alien: table("alienvo") };
     let d = Dlg::load(&file, &tsl_dialogue::res_from_text(resref.as_bytes()), true, &mut voice);
-    d.ok.then_some(d)
+    if !d.ok {
+        return None;
+    }
+    if key == "851medit" && crate::undivided::is_visas_undivided(&runner.server) {
+        return Some(crate::undivided::patch_visas_meditation_dlg(&d));
+    }
+    Some(d)
 }
 
 // --- running scripts --------------------------------------------------------------------------------
@@ -631,6 +637,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::phase_b::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::phase_c::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::phase_d::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::undivided::run_custom_dialogue_script(runner, &name, object))
     {
         if let Some(v) = custom {
             runner.server.dialogue.vm_result = (3, v as u32);

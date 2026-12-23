@@ -293,6 +293,9 @@ pub struct SimPartySnapshot {
     pub pc_mandalore_implant: i8,
     /// True once the Mandalorian Wars Tactical Holoprojector plot beat (`PR_INT_COMBAT > 0`) is unlocked.
     pub tactical_int_combat: bool,
+    /// True while a 1v1 Galactic Unarmed Fighting Circuit bout (Iron-Knuckle Torv, etc.) is active
+    /// so party companions do not interfere unless it is a team fight.
+    pub solo_ring_bout: bool,
     /// Authoritative KOTOR II player base Armor Class (`10 + natural_ac + armor + DEX_mod`).
     pub pc_ac: i32,
     /// World-space AABBs `(min, max)` of all currently closed doors in the area (`d.open_state == 0`),
@@ -332,6 +335,7 @@ impl Default for SimPartySnapshot {
             pc_mine_items: Vec::new(),
             pc_mandalore_implant: 0,
             tactical_int_combat: false,
+            solo_ring_bout: false,
             pc_ac: 10,
             closed_door_boxes: Vec::new(),
             abilities: [0; 6],
@@ -1085,6 +1089,7 @@ impl SimPartySnapshot {
             pc_mine_items,
             pc_mandalore_implant,
             tactical_int_combat,
+            solo_ring_bout: tsl_sim::phase_a::active_solo_ring_bout_in_server(server),
             pc_ac,
             closed_door_boxes,
             abilities: pc.stats.abilities,
@@ -1283,6 +1288,16 @@ pub trait PlaytestHook {
         _play: Option<&mut Play>,
     ) -> bool {
         false
+    }
+
+    /// Synchronizes the hook's previous-frame button edge latch without firing button actions
+    /// (used when the window consumes START/BACK to clear a pause banner).
+    fn sync_pad_frame_silent(
+        &mut self,
+        _pad_name: &str,
+        _pad_ids: Option<(u16, u16)>,
+        _frame: &crate::gamepad::PadFrame,
+    ) {
     }
 
     /// Processes a keyboard key event; returning `true` consumes it.
@@ -2541,7 +2556,7 @@ impl Viewer {
     /// not drive yet.
     fn poll_pad(&mut self) -> PadStep {
         use crate::gamepad::{self, Class};
-        let (class, _in_dialog, ui_capturing) = self.overlay_input_state();
+        let (class, in_dialog, ui_capturing) = self.overlay_input_state();
         let loading_wait = self.loading_waiting();
         let Some(pad) = self.pad.as_mut() else {
             if !ui_capturing
@@ -2565,6 +2580,28 @@ impl Viewer {
             }
             return PadStep::default();
         };
+        let records = gamepad::diff(&self.pad_last, &frame);
+        // When the game is paused ("PAUSED - PRESS <PAUSE> TO CONTINUE") during live play,
+        // pressing controller Start (or Back/View) immediately resumes BOTH Classic & Redeemed
+        // combat so players swapping from keyboard to controller can always unpause cleanly.
+        if self.paused && !ui_capturing && !in_dialog && !loading_wait {
+            let unpause_pressed = records.iter().any(|r| {
+                r.value == 1
+                    && (r.control == 0x30 + gamepad::button::START
+                        || r.control == 0x30 + gamepad::button::BACK)
+            });
+            if unpause_pressed {
+                self.paused = false;
+                self.pad_last = frame;
+                let (next_triggers, _) = step_triggers(self.pad_triggers_down, frame.triggers);
+                self.pad_triggers_down = next_triggers;
+                if let Some(pt) = self.playtest.as_mut() {
+                    pt.sync_pad_frame_silent(&pad_name, pad_ids, &frame);
+                }
+                self.sim_snap_dirty = true;
+                return PadStep::default();
+            }
+        }
         let consumed = if ui_capturing || loading_wait {
             false
         } else {
@@ -2572,7 +2609,6 @@ impl Viewer {
                 .as_mut()
                 .is_some_and(|pt| pt.on_pad(&pad_name, pad_ids, Some(&frame), &mut self.scene, self.play.as_mut()))
         };
-        let records = gamepad::diff(&self.pad_last, &frame);
         self.pad_last = frame;
         let (next_triggers, (lt_pressed, rt_pressed)) = step_triggers(self.pad_triggers_down, frame.triggers);
         self.pad_triggers_down = next_triggers;
@@ -2640,14 +2676,22 @@ impl Viewer {
                     }
                 }
             };
-            if let Some(o) = self.overlay.as_mut() {
+            let handled_by_overlay = if let Some(o) = self.overlay.as_mut() {
                 // Down and up, as one tap of the key.
                 if o.key(key, true, &self.scene, self.play.as_mut()) {
                     o.key(key, false, &self.scene, self.play.as_mut());
                     if !ui_capturing {
                         self.sim_snap_dirty = true;
                     }
+                    true
+                } else {
+                    false
                 }
+            } else {
+                false
+            };
+            if !handled_by_overlay && key == KeyCode::Space && class == Class::Play {
+                self.paused = !self.paused;
             }
         }
         if class == Class::Play {

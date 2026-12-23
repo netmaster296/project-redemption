@@ -172,11 +172,19 @@ impl<W: Walkmesh> Area<W> {
     /// no model). Then into the area.
     pub fn place_placeable(&mut self, o: Placeable, rules: &dyn Rules, files: &dyn Fn(&str, ResType) -> Option<Vec<u8>>) {
         let id = o.object.id;
-        let mesh = placeable_walkmesh(&o, rules, files);
+        // Loot body bags / corpse placeables must never add solid walkmesh boxes that block doorways.
+        let is_corpse_bag = o.is_body_bag != 0
+            || o.is_corpse != 0
+            || o.object.tag.eq_ignore_ascii_case(b"bodybag")
+            || o.template.starts_with(b"plc_corpse")
+            || o.template.starts_with(b"invis_corpse");
+        let mesh = if is_corpse_bag { None } else { placeable_walkmesh(&o, rules, files) };
         let angle = (object::yaw(o.object.orientation()) as f64 * DEGREES) as f32;
         let turned = mesh.as_ref().map(|mesh| placed(mesh, o.object.position(), object::quaternion([0.0, 0.0, 1.0], angle)));
         let (min, max) = turned.and_then(|t| tsl_walkmesh::mesh_bounding_box(&t.mesh)).unwrap_or(([0.0; 3], [0.0; 3]));
-        add_static_bounding_box_to(&mut self.statics_capacity, &mut self.statics, StaticBox { min, max, id: id.0 });
+        if !is_corpse_bag {
+            add_static_bounding_box_to(&mut self.statics_capacity, &mut self.statics, StaticBox { min, max, id: id.0 });
+        }
         self.insert(Thing::Placeable(Box::new(o)));
         self.walkmeshes.insert(id, ObjectWalkmesh::Placeable(mesh));
     }

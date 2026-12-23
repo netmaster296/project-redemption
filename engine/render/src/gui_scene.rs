@@ -859,9 +859,60 @@ pub fn scene_line(scene: &Scene, rig: Rig, fov: f32) -> String {
 
 /// A party member's view (Member) in the label `tag` of the panel `p`, its picture the label's fill; a line for the log.
 pub fn show_member(w: &mut MemWorld<ResHost>, p: &crate::gui_menu::Panel, tag: &str, creature: &tsl_world::Creature, kind: Member) -> tsl_gui::world::Res<Option<String>> {
+    show_member_undivided(w, p, tag, creature, kind, 0)
+}
+
+/// Like [`show_member`], but when `undivided_tier >= 1`, renders the Character Sheet 3D view
+/// with an uncorrupted serene pose and royal amethyst/violet aura lighting + smoke tint.
+pub fn show_member_undivided(
+    w: &mut MemWorld<ResHost>,
+    p: &crate::gui_menu::Panel,
+    tag: &str,
+    creature: &tsl_world::Creature,
+    kind: Member,
+    undivided_tier: u8,
+) -> tsl_gui::world::Res<Option<String>> {
     let Some(label) = p.get(tag) else { return Ok(None) };
-    let view = member(creature, kind);
-    let Some((name, calls, _)) = show_creature(w, p.panel, label, creature, &view, Dressing::Member(kind)) else { return Ok(None) };
+    let mut preview = creature.clone();
+    if undivided_tier >= 1 {
+        // Keep Undivided characters free of Dark Side skin corruption in the 3D sheet preview.
+        preview.stats.good_evil = 50;
+    }
+    let view = member(&preview, kind);
+    let Some((name, calls, _)) = show_creature(w, p.panel, label, &preview, &view, Dressing::Member(kind)) else { return Ok(None) };
+    if undivided_tier >= 1 {
+        if let Some(live) = w.host.live.list.iter_mut().find(|v| v.label == label) {
+            let tint = if undivided_tier >= 2 { [0.68, 0.26, 0.98] } else { [0.58, 0.24, 0.90] };
+            live.scene.room_emitter_tint = Some(("charrec_light".to_string(), tint));
+            live.scene.lighting.dyn_ambient = [
+                (live.scene.lighting.dyn_ambient[0] + 0.14).min(1.0),
+                (live.scene.lighting.dyn_ambient[1] + 0.05).min(1.0),
+                (live.scene.lighting.dyn_ambient[2] + 0.22).min(1.0),
+            ];
+            let col = Vec3::from(tint);
+            live.scene.lights.push(tsl_render::scene::Light {
+                position: Vec3::new(0.0, -1.35, 1.35),
+                colour: col,
+                plain: col,
+                radius: if undivided_tier >= 2 { 6.0 } else { 4.5 },
+                ambient_only: false,
+                lights_objects: true,
+                affect_dynamic: true,
+                dynamic_type: true,
+                shadow: false,
+                dyn_type: 1,
+                priority: 5,
+                fading: false,
+                shadow_radius: 0.0,
+                vertical: 0.0,
+                owner: usize::MAX,
+                node: None,
+                base: (col, 5.0, 1.0),
+                ..Default::default()
+            });
+            live.scene.update(0.0);
+        }
+    }
     crate::gui_menu::set_fill(w, p, tag, &name)?;
     Ok(Some(setup_line(&calls)))
 }

@@ -358,6 +358,10 @@ pub struct Instance {
     /// drawn, its emitters not run, its lights dark.
     pub hidden: bool,
     pub unrendered: bool,
+    /// Keeps active dialogue speakers and party companions visible during cutscenes/conversations
+    /// (bypassing `.vis` room culling and `step_sight` occlusion so companions like Kreia never
+    /// disappear while speaking in `203moza`, `000react`, or other companion scenes).
+    pub force_visible: bool,
     /// How an attached instance follows its node: 0 the node's
     /// whole transform (CAurBehaviorAttach), 3 its position only (CAurBehaviorAttachNoOrientation).
     pub attach_mode: u8,
@@ -613,6 +617,9 @@ pub struct Scene {
     /// What the Gobs carry for the draws' fragment state (src/fragment_view.rs: Force sight's highlight, the
     /// hologram flag, the GPU class).
     pub gob_flags: crate::fragment_view::GobFlags,
+    /// Optional per-room particle emitter RGB tint override (used e.g. for Visas's Undivided purple
+    /// meditation smoke in Ravager room `851nih46`).
+    pub room_emitter_tint: Option<(String, [f32; 3])>,
 }
 
 fn mesh_geometry(mesh: &tsl_formats::mdl::Mesh) -> Option<Geometry> {
@@ -696,6 +703,7 @@ impl Scene {
             combat_fx: Default::default(),
             creature_audio: Default::default(),
             gob_flags: Default::default(),
+            room_emitter_tint: None,
         }
     }
 
@@ -751,6 +759,7 @@ impl Scene {
             combat_fx: Default::default(),
             creature_audio: Default::default(),
             gob_flags: Default::default(),
+            room_emitter_tint: None,
         };
         scene.wind.set_power(area.lighting.wind_power);
         // The visual effects load through resources of their own, made at the first effect.
@@ -1241,6 +1250,7 @@ impl Scene {
             gob_node,
             hidden: false,
             unrendered: false,
+            force_visible: false,
             attach_mode: 0,
             pins: Vec::new(),
             pin_points: Vec::new(),
@@ -1288,8 +1298,10 @@ impl Scene {
             return Vec::new();
         };
         let top = self.top_instance(item.instance);
-        let top_visible = self.instances.get(top).is_some_and(|t| t.sight.visible);
-        if inst.hidden || inst.unrendered || self.part_culled(item.instance, item.is_object) || !top_visible {
+        let top_inst = self.instances.get(top);
+        let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
+        let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
+        if inst.hidden || inst.unrendered || (!force_vis && self.part_culled(item.instance, item.is_object)) || !top_visible {
             return Vec::new();
         }
         // Hide rigid forearm/hand/gauntlet sub-meshes on severed corpses cleanly!
@@ -1589,6 +1601,7 @@ impl Scene {
             gob_node: false,
             hidden: false,
             unrendered: false,
+            force_visible: false,
             attach_mode: 0,
             pins: Vec::new(),
             pin_points: Vec::new(),
@@ -2723,6 +2736,10 @@ impl Scene {
         let mut hidden = 0;
         for (i, frame) in frames.iter().enumerate() {
             let inst = &self.instances[i];
+            if inst.force_visible {
+                self.instances[i].sight.visible = true;
+                continue;
+            }
             if inst.hidden || inst.attach.is_some() || inst.chunk_of.is_some() || (inst.placed.kind == ObjectKind::Room && inst.gob.node.is_none()) {
                 continue;
             }
@@ -2873,6 +2890,13 @@ impl Scene {
                     }
                 }
                 e.anim_time = Some(t);
+            }
+            if let Some((room_name, tint)) = self.room_emitter_tint.as_ref()
+                && inst.model.name.eq_ignore_ascii_case(room_name)
+            {
+                e.emitter.values.set(particles::key::COLOR_START, tint);
+                e.emitter.values.set(particles::key::COLOR_MID, &[tint[0] * 0.85, tint[1] * 0.72, tint[2] * 0.96]);
+                e.emitter.values.set(particles::key::COLOR_END, &[tint[0] * 0.55, tint[1] * 0.35, tint[2] * 0.75]);
             }
             let target = e.target.map(|t| {
                 let (_, q, p) = inst.world[t].to_scale_rotation_translation();
@@ -3271,9 +3295,13 @@ fn use_game_skinning() -> bool {
 fn material(res: &mut Resources, placed: &Placed, node: &tsl_formats::mdl::Node, mesh: &tsl_formats::mdl::Mesh, default_env_map: Option<&str>) -> Option<Material> {
     let mut diffuse_name = texture_name(&mesh.textures[0]).map(str::to_string);
     // A creature's body texture (or a workbench 3D armor preview's texture) replaces the model's
-    // own diffuse texture on meshes that have one.
-    if let (Some(texture), Some(_)) = (&placed.texture, &diffuse_name)
+    // own diffuse texture on meshes that have one, and also binds onto creature/placeable meshes
+    // authored with the Odyssey `"NULL"` placeholder + UVs (e.g. `n_rodian.mdl`'s body/head/arms,
+    // which rely on `appearance.2da`'s `RaceTex` such as `N_Rodian04`).
+    let null_with_uvs = mesh.textures[0].trim().eq_ignore_ascii_case("null") && !mesh.vertex_data.uvs[0].is_empty();
+    if let Some(texture) = &placed.texture
         && matches!(placed.kind, ObjectKind::Creature | ObjectKind::Placeable)
+        && (diffuse_name.is_some() || null_with_uvs)
     {
         diffuse_name = Some(texture.clone());
     }
@@ -3470,6 +3498,7 @@ impl Scene {
             gob,
             gob_node: false,
             hidden,
+            force_visible: false,
             unrendered: false,
             attach_mode: 0,
             pins: Vec::new(),

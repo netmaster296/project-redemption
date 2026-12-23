@@ -433,11 +433,18 @@ impl gold::Counters for SimCounters<'_> {
 /// AddGold(amount, 1), (components) or (amount
 /// 1) (chemicals) on `creature`, as the item world asks them.
 pub fn add_counter(runner: &mut Runner, creature: u32, counter: Option<gold::Counter>, amount: i32) -> Answer<()> {
+    let is_party = runner.party_member(creature);
     let mut c = SimCounters { runner, id: creature };
-    match counter {
+    let res = match counter {
         None => gold::add_gold(&mut c, amount, 1),
         Some(k) => gold::add_counter(&mut c, k, amount, 1),
+    };
+    // Queue Status Summary credits notice (`event::CREDITS = 1`) for party gold changes so
+    // reward scripts like `a_givecredits` visibly report credits gained/lost to the player.
+    if res.is_ok() && counter.is_none() && is_party && amount != 0 {
+        runner.server.summary_events.push((1, amount as u32));
     }
+    res
 }
 
 #[cfg(test)]

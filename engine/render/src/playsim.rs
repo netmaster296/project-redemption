@@ -347,6 +347,7 @@ impl PlaySim {
     /// Bazaar + Pickpocket, Galactic Unarmed Circuit, Docks Black Market & GenoHaradan, Onderon
     /// Washed-Up Musician, and Space Piracy IGBC Conspiracy) is active when the expansion pack is mounted.
     fn ensure_phase_a(&mut self) {
+        tsl_sim::undivided::ensure_module_hooks(&mut self.runner);
         if !self.pack_mounted {
             return;
         }
@@ -994,8 +995,14 @@ impl PlaySim {
                 None => println!("ui: party member {id:#x} ({tag}) has no copy in the scene made from it, and none stands within half a metre of where the simulation put it: nothing shows it"),
             }
         }
-        // Any base-module door left unmatched was destroyed on an earlier visit before re-entering.
+        // Any base-module door or creature left unmatched was destroyed (or relocated and
+        // re-spawned by PlaySim) on an earlier visit before re-entering — hide the stale `.git`
+        // ghost so destroyed NPCs (e.g. Lt. Grenn's apartment guards or killed Rodian thug #1)
+        // never duplicate or linger alongside newly spawned creatures!
         for (inst_idx, _) in free_doors {
+            self.stale_scene_instances.push(inst_idx);
+        }
+        for (inst_idx, _) in free {
             self.stale_scene_instances.push(inst_idx);
         }
     }
@@ -1214,6 +1221,7 @@ impl PlaySim {
             scene.update(t);
         }
         self.sync_from_client(scene);
+        self.sync_custom_placeable_overrides(scene);
         self.sync_trap_animations(scene);
         for line in self.client_lines() {
             println!("{line}");
@@ -1596,8 +1604,39 @@ impl PlaySim {
             tsl_sim::phase_a::tick_bazaar_patrol(&mut self.runner, scene.time);
         }
         self.mirror_doors_placeables(scene, dt);
+        self.sync_custom_placeable_overrides(scene);
         self.sync_trap_animations(scene);
         self.mirror_creatures(scene, dt);
+    }
+
+    /// Ensures custom Phase A-D placeables (e.g. `pr_tel_ring_room`, `pr_ring_screen`,
+    /// `pr_holonet_kiosk`) always carry their authoritative server `template` resref on their
+    /// scene instance (including under `--client messages`, where `RenderClient` populates
+    /// `placed.template` from object `tag`) and keeps the Separate Telos Cantina Dueling Ring
+    /// Chamber & Patron Viewscreens exempt from `.vis`/walkmesh occlusion culling.
+    fn sync_custom_placeable_overrides(&self, scene: &mut Scene) {
+        let Some(area) = self.runner.server.area.as_ref() else { return };
+        for (&id, &instance) in &self.placeables {
+            let Some(Thing::Placeable(p)) = area.get(ObjectId(id)) else { continue };
+            let Some(inst) = scene.instances.get_mut(instance) else { continue };
+            let end = p.template.iter().position(|&b| b == 0).unwrap_or(p.template.len());
+            if let Ok(tpl) = std::str::from_utf8(&p.template[..end])
+                && !tpl.is_empty()
+                && !inst.placed.template.eq_ignore_ascii_case(tpl)
+            {
+                inst.placed.template = tpl.to_string();
+            }
+            let is_telos_ring_prop = inst.placed.template.eq_ignore_ascii_case("pr_tel_ring_room")
+                || inst.placed.template.eq_ignore_ascii_case("pr_ring_screen")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_ex")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_1")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_2");
+            if is_telos_ring_prop {
+                inst.force_visible = true;
+                inst.sight.visible = true;
+            }
+        }
     }
 
     /// Syncs every trap trigger's server animation (`0x27a0` `TRAP_SEEN` -> `"detect"` bubble
@@ -1975,6 +2014,9 @@ impl PlaySim {
                 scene.client_appearance(instance, row);
             }
         }
+        if self.runner.server.dialogue.frames % 60 == 30 {
+            let _ = tsl_sim::undivided::poll_undivided_reactions(&mut self.runner);
+        }
         let Some(area) = self.runner.server.area.as_ref() else { return };
         for (&id, &instance) in &self.instances {
             if self.external_combat_companions.contains_key(&id) {
@@ -2059,9 +2101,54 @@ impl PlaySim {
             }
             scene.drive_creature(instance, &gait, p, wanted, server.map(|a| a as u16), running, (gait.walk_dist.max(0.5), gait.run_dist.max(gait.walk_dist.max(0.5))), dt);
         }
+        // Mirror custom per-room particle emitter tint (e.g., Visas Ravager `851nih46` Undivided
+        // purple-smoke meditation).
+        scene.room_emitter_tint = self.runner.server.cutscene.room_emitter_tint.clone();
+        // Subtle royal-amethyst Force-harmony aura light following Undivided (Purple) PC in 3D space.
+        if self.pc != INVALID {
+            let tier = tsl_sim::undivided::undivided_tier(&self.runner.server, self.pc);
+            if tier >= 1
+                && let Some(&inst) = self.instances.get(&self.pc)
+                && let Some(i) = scene.instances.get(inst)
+            {
+                let pos = i.base.w_axis.truncate() + Vec3::new(0.0, 0.0, 1.25);
+                let col = if tier >= 2 { Vec3::new(0.66, 0.26, 0.96) } else { Vec3::new(0.52, 0.22, 0.84) };
+                let rad = if tier >= 2 { 3.4 } else { 2.5 };
+                if let Some(existing) = scene.lights.iter_mut().find(|l| l.owner == inst && l.node.is_none() && l.priority == 7) {
+                    existing.position = pos;
+                    existing.colour = col;
+                    existing.plain = col;
+                    existing.radius = rad;
+                    existing.base = (col, rad, 1.0);
+                } else {
+                    scene.lights.push(tsl_render::scene::Light {
+                        position: pos,
+                        colour: col,
+                        plain: col,
+                        radius: rad,
+                        ambient_only: false,
+                        lights_objects: true,
+                        affect_dynamic: true,
+                        dynamic_type: true,
+                        shadow: false,
+                        dyn_type: 1,
+                        priority: 7,
+                        fading: false,
+                        shadow_radius: 0.0,
+                        vertical: 0.0,
+                        owner: inst,
+                        node: None,
+                        base: (col, rad, 1.0),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
         // Mirror stealth shimmer/alpha (`stealth_mode`, `EffectVisualEffect(8000)` / `VFX_DUR_DISTORTION`,
         // `EffectInvisibility`) and hide unrendered (`WillNotRender` / `EnableRendering(FALSE)`) or
         // undetected stealthed enemies (e.g. Harbinger Sith Assassins).
+        let dialog_active = self.runner.server.dialogue.gui_state != 0
+            || (self.runner.server.dialogue.gui_owner != 0 && self.runner.server.dialogue.gui_owner != INVALID);
         let stealth_entries: Vec<(u32, usize, bool, bool, bool, Option<i32>, [f32; 3])> = {
             let dlg = &self.runner.server.dialogue;
             let party_ids = &self.runner.server.party.creatures;
@@ -2089,7 +2176,7 @@ impl PlaySim {
                 let unrendered = c.data.will_not_render != 0 || hidden_set.contains(&id);
                 let hide = unrendered || (!party && !dead && stealth_mode && !in_dialog && !seen_by_party(id));
                 let size = scene.vfx_size_category(c.data.stats.appearance_type as u32);
-                entries.push((id, instance, cloaked, hide, party, size, c.data.object.position()));
+                entries.push((id, instance, cloaked, hide, party || in_dialog, size, c.data.object.position()));
             }
             if let Some(instance) = self.pc_instance
                 && self.pc != INVALID
@@ -2103,7 +2190,15 @@ impl PlaySim {
             }
             entries
         };
-        for (id, instance, cloaked, hide, _party, size, pos) in stealth_entries {
+        let is_207tel = self.runner.server.module.name.eq_ignore_ascii_case("207tel");
+        for (id, instance, cloaked, hide, keep_visible_in_dialog, size, pos) in stealth_entries {
+            let in_telos_ring = is_207tel && pos[0] > 52.0;
+            if let Some(inst) = scene.instances.get_mut(instance) {
+                inst.force_visible = ((dialog_active && keep_visible_in_dialog) || in_telos_ring) && !hide;
+                if inst.force_visible {
+                    inst.sight.visible = true;
+                }
+            }
             if hide {
                 if !self.stealth_hidden.contains_key(&id) {
                     let hidden = scene.hide_instances(instance);

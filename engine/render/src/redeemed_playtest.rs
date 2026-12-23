@@ -2052,10 +2052,12 @@ pub(crate) fn decode_kotor2_known_powers(spell_ids: &[u16]) -> [u8; 16] {
             42 | 18 | 135 => mark(ForcePower::EnergyRes, 1),
             40 | 133 | 24 | 17 | 136 | 137 => mark(ForcePower::EnergyRes, 2),
 
-            // Force Resistance: Force Resistance (41) -> Force Immunity (20)
-            // Also Force Deflection (162) -> T1, Force Redirection (163) -> T2
-            41 | 162 => mark(ForcePower::ForceRes, 1),
-            20 | 163 => mark(ForcePower::ForceRes, 2),
+            // Force Resistance: Force Resistance (41) -> Force Immunity (20).
+            // NOTE: Force Deflection (162) & Force Redirection (163) are PURE PASSIVES
+            // (enabling unarmed/Force blaster blocking & passive lightsaber deflection bonuses)
+            // and must NEVER occupy an active castable Force power slot!
+            41 => mark(ForcePower::ForceRes, 1),
+            20 => mark(ForcePower::ForceRes, 2),
 
             // Force Breach: Force Suppression (48) -> Force Breach (19)
             48 => mark(ForcePower::ForceBreach, 1),
@@ -6606,6 +6608,11 @@ pub struct RedeemedPlaytest {
     /// True once the Mandalorian Wars Tactical Holoprojector plot beat (`PR_INT_COMBAT > 0`) is unlocked,
     /// adding positive INT modifier to Attack Bonus, Precision Damage, and Defense in Redeemed Combat!
     tactical_int_combat: bool,
+    /// True during a 1v1 Galactic Unarmed Fighting Circuit bout (Iron-Knuckle Torv, Sera, Krag,
+    /// Vorgath) so party companions watch from the sidelines and never interfere.
+    solo_ring_bout: bool,
+    /// Brief post-hit invulnerability grace (seconds) against same-frame multi-enemy bursts in campaign.
+    campaign_hit_grace_s: f32,
     /// Authoritative KOTOR II base Armor Class synced from `SimPartySnapshot::pc_ac`.
     sim_pc_ac: Option<i32>,
     /// World-space AABBs `(min, max)` of currently closed doors in the area (for blaster bolt collision).
@@ -7234,12 +7241,14 @@ fn is_heavy_clip(name: &str) -> bool {
 /// Minimum horizontal personal-space capsule radius (meters) maintained between living sparring
 /// opponents and an armed lightsaber player so blades cross cleanly in mid-blade sweet spot.
 const SPARRING_MIN_SEP_M: f32 = 1.25;
+/// Closer personal-space radius (meters) for non-lightsaber melee weapons (vibroblades, short swords,
+/// staffs) so shorter physical blades connect squarely on Rodians & all humanoids without bouncing short.
+const SPARRING_MIN_SEP_MELEE_M: f32 = 1.00;
 /// Tighter close-quarters personal-space radius (meters) when fighting unarmed so punches,
 /// elbows, knees, and kicks visibly connect squarely on the target without torso clipping.
 const SPARRING_MIN_SEP_UNARMED_M: f32 = 0.68;
-/// Minimum horizontal clearance radius (meters) maintained around defeated prone corpses so combat
-/// root motion and locomotion never sweep or walk straight through a fallen opponent's full body.
-const CORPSE_MIN_SEP_M: f32 = 1.75;
+/// Defeated corpses must NEVER create an invisible walkmesh wall that blocks doorways or hallways.
+const CORPSE_MIN_SEP_M: f32 = 0.0;
 /// Knockback impulse distance (meters) pushing a newly KO'd enemy body cleanly away from the player
 /// (compensates for KOTOR II's `"dead"` collapse extending ~1.1 m forward toward the attacker).
 const KO_PUSH_DIST_M: f32 = 2.05;
@@ -7507,8 +7516,9 @@ pub(crate) fn saber_blade_segments_world(
     let mut out: Vec<(Vec3, Vec3, f32)> = Vec::with_capacity(4);
     let is_double = matches!(weapon_kind, WeaponKind::LightsaberDouble | WeaponKind::MeleeTwoHand);
     let is_dual = matches!(weapon_kind, WeaponKind::LightsaberDual | WeaponKind::MeleeDualWield);
-    let staff_reach = if weapon_kind == WeaponKind::MeleeTwoHand { 0.88 } else { 1.12 };
-    let single_reach = if weapon_kind.is_melee_weapon() { 0.92 } else { 1.12 };
+    let staff_reach = if weapon_kind == WeaponKind::MeleeTwoHand { 1.08 } else { 1.12 };
+    let single_reach = if weapon_kind.is_melee_weapon() { 1.12 } else { 1.12 };
+    let eff_r = if weapon_kind.is_melee_weapon() { eff_r.max(0.19) } else { eff_r };
 
     // 1. Main-hand saber blades (collects BOTH upper +Z and lower -Z blades on w_dblsbr_*!).
     let main_added = saber_inst.map_or(0, |si| collect_saber_instance_blades(scene, si, eff_r, &mut out));
@@ -7573,7 +7583,7 @@ pub(crate) fn saber_blade_segments_world(
                 let hilt = m.w_axis.truncate();
                 let dir = m.z_axis.truncate().normalize_or_zero();
                 let d = if dir.length_squared() > 0.5 { dir } else { Vec3::Z };
-                let off_reach = if weapon_kind == WeaponKind::MeleeDualWield { 0.85 } else { 1.02 };
+                let off_reach = if weapon_kind == WeaponKind::MeleeDualWield { 1.02 } else { 1.02 };
                 out.push((hilt - d * 0.22, hilt + d * off_reach, eff_r));
             }
         }
@@ -7668,8 +7678,14 @@ fn unarmed_limb_segments_world(scene: &Scene, player_inst: usize, clip_name: &st
 /// Builds live world-space skeleton hurtbox capsules (Head, Torso, Legs, plus active guard saber)
 /// for a sparring opponent.
 fn enemy_hurtboxes_world(scene: &Scene, enemy: &SparringEnemy) -> Vec<HurtCapsule> {
-    let mut caps = Vec::with_capacity(5);
+    let mut caps = Vec::with_capacity(6);
     let inst = enemy.instance;
+    let live_root = scene
+        .instances
+        .get(inst)
+        .map(|i| i.base.w_axis.truncate())
+        .filter(|p| p.is_finite())
+        .unwrap_or(enemy.pos);
 
     // Active guard lightsaber blade capsule takes visual clash priority when enemy is blocking!
     if enemy.armed
@@ -7685,46 +7701,49 @@ fn enemy_hurtboxes_world(scene: &Scene, enemy: &SparringEnemy) -> Vec<HurtCapsul
     let neck = find_node_world_pos(scene, inst, &["necklwr_g", "neck_g", "neck"]);
     let head = find_node_world_pos(scene, inst, &["head_g", "headhook", "head"]);
 
-    if let (Some(p), Some(tu)) = (pelvis, torso_upr) {
+    let near_root = |p: Vec3| (p - live_root).truncate().length() <= 1.05;
+    let mut has_torso = false;
+    if let (Some(p), Some(tu)) = (pelvis.filter(|&v| near_root(v)), torso_upr.filter(|&v| near_root(v))) {
         caps.push(HurtCapsule {
             a: p - Vec3::Z * 0.06,
             b: tu + Vec3::Z * 0.08,
-            radius: 0.27,
+            radius: 0.30,
             zone: HitZone::Torso,
         });
+        has_torso = true;
     }
-    if let (Some(n), Some(h)) = (neck.or(torso_upr), head) {
+    if let (Some(n), Some(h)) = (neck.or(torso_upr).filter(|&v| near_root(v)), head.filter(|&v| near_root(v))) {
         caps.push(HurtCapsule {
             a: n,
             b: h + Vec3::Z * 0.15,
-            radius: 0.16,
+            radius: 0.18,
             zone: HitZone::Head,
         });
     }
     if let (Some(lt), Some(lf)) = (
-        find_node_world_pos(scene, inst, &["lthigh_g", "lthigh"]),
-        find_node_world_pos(scene, inst, &["lfoot_g", "lshin_g", "lfoot"]),
+        find_node_world_pos(scene, inst, &["lthigh_g", "lthigh"]).filter(|&v| near_root(v)),
+        find_node_world_pos(scene, inst, &["lfoot_g", "lshin_g", "lfoot"]).filter(|&v| near_root(v)),
     ) {
-        caps.push(HurtCapsule { a: lt, b: lf, radius: 0.16, zone: HitZone::Legs });
+        caps.push(HurtCapsule { a: lt, b: lf, radius: 0.17, zone: HitZone::Legs });
     }
     if let (Some(rt), Some(rf)) = (
-        find_node_world_pos(scene, inst, &["rthigh_g", "rthigh"]),
-        find_node_world_pos(scene, inst, &["rfoot_g", "rshin_g", "rfoot"]),
+        find_node_world_pos(scene, inst, &["rthigh_g", "rthigh"]).filter(|&v| near_root(v)),
+        find_node_world_pos(scene, inst, &["rfoot_g", "rshin_g", "rfoot"]).filter(|&v| near_root(v)),
     ) {
-        caps.push(HurtCapsule { a: rt, b: rf, radius: 0.16, zone: HitZone::Legs });
+        caps.push(HurtCapsule { a: rt, b: rf, radius: 0.17, zone: HitZone::Legs });
     }
 
     if enemy.archetype == EnemyArchetype::PrototypeFurnaceDroid {
         // Towering Furnace Worker Superboss (`C_CondrdM` / `pr_furnace_boss.glb`): heavy industrial torso + furnace face!
         caps.push(HurtCapsule {
-            a: enemy.pos + Vec3::Z * 0.20,
-            b: enemy.pos + Vec3::Z * 2.35,
+            a: live_root + Vec3::Z * 0.20,
+            b: live_root + Vec3::Z * 2.35,
             radius: 0.56,
             zone: HitZone::Torso,
         });
         caps.push(HurtCapsule {
-            a: enemy.pos + Vec3::Z * 1.95,
-            b: enemy.pos + Vec3::Z * 2.55,
+            a: live_root + Vec3::Z * 1.95,
+            b: live_root + Vec3::Z * 2.55,
             radius: 0.36,
             zone: HitZone::Head,
         });
@@ -7735,16 +7754,18 @@ fn enemy_hurtboxes_world(scene: &Scene, enemy: &SparringEnemy) -> Vec<HurtCapsul
         // Droid rigs (`p_hk47`) have slim/differently-named chest bones; guarantee a generous
         // full-height chassis hurtbox so unarmed strikes, kicks & `XYXXY` finishers connect solidly!
         caps.push(HurtCapsule {
-            a: enemy.pos + Vec3::Z * 0.16,
-            b: enemy.pos + Vec3::Z * 1.68,
+            a: live_root + Vec3::Z * 0.16,
+            b: live_root + Vec3::Z * 1.68,
             radius: 0.38,
             zone: HitZone::Torso,
         });
-    } else if caps.is_empty() {
-        // Non-humanoid fallback capsule.
+    } else if !has_torso {
+        // Guaranteed root-anchored torso capsule for alien/creature rigs whose bone names omit
+        // `pelvis_g`/`torsoUpr_g` (e.g. `n_rodian.mdl`, `n_duros.mdl`, beasts) so melee hits
+        // always connect squarely on their visible body!
         caps.push(HurtCapsule {
-            a: enemy.pos + Vec3::Z * 0.22,
-            b: enemy.pos + Vec3::Z * 1.65,
+            a: live_root + Vec3::Z * 0.22,
+            b: live_root + Vec3::Z * 1.65,
             radius: 0.34,
             zone: HitZone::Torso,
         });
@@ -7952,7 +7973,8 @@ pub(crate) fn enforce_redeemed_camera_standoff_and_framing_core(
 pub(crate) fn campaign_enemy_damage_factor(level: i32, max_hp: i32) -> f32 {
     let lvl_t = ((level.clamp(1, 20) - 1) as f32) / 19.0;
     let hp_t = ((max_hp.clamp(10, 220) - 10) as f32) / 210.0;
-    (0.18 + 0.82 * lvl_t.max(hp_t * 0.85)).clamp(0.18, 1.0)
+    let blend = (lvl_t * 0.72 + hp_t * 0.28).clamp(0.0, 1.0);
+    (0.15 + 0.85 * blend.powf(1.25)).clamp(0.15, 1.0)
 }
 
 /// Ray-segment vs padded AABB slab test so blaster bolts collide cleanly with closed doors.
@@ -8153,6 +8175,9 @@ pub(crate) fn clamp_player_against_enemies(
     let mut pos = candidate;
     for &(enemy_pos, alive) in enemies {
         let min_r = if alive { living_min_sep } else { corpse_min_sep };
+        if min_r <= 1e-4 {
+            continue;
+        }
         let delta = (pos - enemy_pos).truncate();
         let dist = delta.length();
         if dist >= min_r {
@@ -8187,13 +8212,11 @@ pub(crate) fn clamp_player_against_enemies(
 ///   and head/shoulders (`-0.85 m`) at `corpse_min_sep = 1.75 m`, ensuring the player's boots
 ///   never stand on or clip a fallen head, torso, or legs from any angle!
 pub(crate) fn build_enemy_separation_circles(enemies: &[(Vec3, f32, bool)]) -> Vec<(Vec3, bool)> {
-    let mut circles = Vec::with_capacity(enemies.len() * 3);
-    for &(pos, facing, alive) in enemies {
-        circles.push((pos, alive));
-        if !alive {
-            let fwd = Vec3::new(facing.cos(), facing.sin(), 0.0);
-            circles.push((pos + fwd * 0.65, false));
-            circles.push((pos - fwd * 0.85, false));
+    let mut circles = Vec::with_capacity(enemies.len());
+    for &(pos, _facing, alive) in enemies {
+        // Only living opponents maintain personal-space separation; corpses never block doorways!
+        if alive {
+            circles.push((pos, true));
         }
     }
     circles
@@ -9791,6 +9814,8 @@ impl RedeemedPlaytest {
             sim_vitals_dirty: false,
             last_synced_sim_hp: None,
             tactical_int_combat: false,
+            solo_ring_bout: false,
+            campaign_hit_grace_s: 0.0,
             sim_pc_ac: None,
             closed_door_boxes: Vec::new(),
             baseline_camera_style: play.follow.style,
@@ -10709,6 +10734,8 @@ impl RedeemedPlaytest {
     fn current_living_min_sep(&self) -> f32 {
         if matches!(self.controller.combo.wield(), WeaponWield::Unarmed | WeaponWield::UnarmedStyle) {
             SPARRING_MIN_SEP_UNARMED_M
+        } else if self.weapon_kind.is_melee_weapon() {
+            SPARRING_MIN_SEP_MELEE_M
         } else {
             SPARRING_MIN_SEP_M
         }
@@ -11294,6 +11321,7 @@ impl RedeemedPlaytest {
             }
         }
         self.tactical_int_combat = snap.tactical_int_combat;
+        self.solo_ring_bout = snap.solo_ring_bout;
         if snap.pc_ac > 0 {
             self.sim_pc_ac = Some(snap.pc_ac);
         }
@@ -11834,7 +11862,7 @@ impl RedeemedPlaytest {
         if dt <= 0.0 || self.companion_brains.is_empty() {
             return;
         }
-        let combat_ready = !self.overlay_in_dialog && self.combat_mode && !self.player_dead;
+        let combat_ready = !self.overlay_in_dialog && self.combat_mode && !self.player_dead && !self.solo_ring_bout;
         let enemy_snaps: Vec<CompanionEnemySnapshot> = self
             .enemies
             .iter()
@@ -12819,10 +12847,36 @@ impl RedeemedPlaytest {
         }
     }
 
+    /// Restores any scene instances temporarily hidden for near-camera lens clipping so no companion
+    /// (Atton, Kreia, etc.) is ever left invisible across mode switches, dialogues, or next-frame ticks.
+    fn restore_camera_hidden(&mut self, scene: &mut Scene) {
+        for idx in self.camera_hidden_instances.drain(..) {
+            if let Some(inst) = scene.instances.get_mut(idx) {
+                inst.hidden = false;
+            }
+        }
+    }
+
+    /// Silently syncs gamepad previous-frame state after `window.rs` handles a Start/Back unpause
+    /// so the same button press does not also open the 7-tab Redeemed controls menu on the next tick.
+    pub fn sync_pad_frame_silent(&mut self, pad_name: &str, pad_ids: Option<(u16, u16)>, frame: &PadFrame) {
+        self.pad_connected = true;
+        if !pad_name.is_empty() {
+            self.pad_name = pad_name.to_string();
+        }
+        self.pad_ids = pad_ids;
+        self.keyboard_active = false;
+        self.pad_prev = *frame;
+        self.pad_live = Some(*frame);
+        self.menu.set_controller_status(&self.pad_name, self.pad_connected);
+        self.menu.set_live_pad(Some(*frame));
+    }
+
     /// Atomically hands off from Redeemed Action combat to Classic KOTOR II round-based combat
     /// mid-session (flushing hitstop, slow-mo, radial wheel, controls overlay, guard/evade/bolts,
     /// telegraphs, companion overrides, and `play.pose_override`).
     pub fn enter_classic(&mut self, announce: bool, scene: &mut Scene, mut play: Option<&mut Play>) {
+        self.restore_camera_hidden(scene);
         self.live_enabled = false;
         self.shared_hitstop.clear();
         self.perfect_evade_slowmo_s = 0.0;
@@ -12868,6 +12922,9 @@ impl RedeemedPlaytest {
             e.duel_attack = None;
             e.blocking_s = 0.0;
             clear_enemy_telegraph_vfx(scene, e);
+            if e.sim_id.is_some() {
+                scene.set_external_control(e.instance, false);
+            }
         }
         if self.saber_hidden_for_cast {
             self.saber_hidden_for_cast = false;
@@ -19791,25 +19848,9 @@ impl RedeemedPlaytest {
                 }
             }
 
-            // Force Resistance / Force Immunity / Force Deflection / Force Redirection
-            (ForcePower::ForceRes, 1) => {
-                if has_raw(41) {
-                    (41, "ip_resistforce")
-                } else if has_raw(162) {
-                    (162, "ip_frcrepulse")
-                } else {
-                    (41, "ip_resistforce")
-                }
-            }
-            (ForcePower::ForceRes, _) => {
-                if has_raw(20) {
-                    (20, "ip_immunity")
-                } else if has_raw(163) {
-                    (163, "ip_frcredirect")
-                } else {
-                    (20, "ip_immunity")
-                }
-            }
+            // Force Resistance / Force Immunity (Force Deflection 162 & Redirection 163 are pure passives!)
+            (ForcePower::ForceRes, 1) => (41, "ip_resistforce"),
+            (ForcePower::ForceRes, _) => (20, "ip_immunity"),
 
             // Stasis: Stun (46) / Stasis (29) / Stasis Field (44)
             (ForcePower::Stasis, 1) => (46, "ip_stun"),
@@ -21972,6 +22013,7 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         play: &mut Play,
     ) -> Vec2 {
+        self.restore_camera_hidden(scene);
         if !self.live_enabled {
             return raw_input;
         }
@@ -22611,17 +22653,6 @@ impl RedeemedPlaytest {
                     is_ember: true,
                     is_smoke: false,
                 });
-                if (moving || combat_active) && (self.vfx_seed_counter % 6 == 0) {
-                    let _ = scene.add_visual_effect(&VfxRequest {
-                        visual: 1002,
-                        once: true,
-                        on: On::Point(play.player.pos + Vec3::Z * 0.55),
-                        other: None,
-                        source_flag: 0,
-                        target_flag: 0,
-                        size: None,
-                    });
-                }
             }
         }
 
@@ -23465,12 +23496,20 @@ impl RedeemedPlaytest {
         let passives = self.build_profile.passives();
         let parry_window_s =
             (style_desc.base_parry_window_ms() + int_tactical_parry_bonus_ms(self.stats.effective_int())) / 1000.0;
+        let has_force_deflect_passive = passives.can_deflect_blasters_unarmed()
+            || self.campaign_raw_known_powers.contains(&162)
+            || self.campaign_raw_known_powers.contains(&163);
+        let has_force_redirect_passive =
+            passives.has_force_redirection || self.campaign_raw_known_powers.contains(&163);
         let can_deflect_blaster =
             (self.weapon_kind.is_lightsaber() && self.saber_ignited && !self.saber_hidden_for_cast)
-                || passives.can_deflect_blasters_unarmed();
+                || has_force_deflect_passive;
         let can_reflect_blaster =
             (self.weapon_kind.is_lightsaber() && self.saber_ignited && !self.saber_hidden_for_cast)
-                || passives.has_force_redirection;
+                || has_force_redirect_passive;
+        if self.campaign_hit_grace_s > 0.0 {
+            self.campaign_hit_grace_s = (self.campaign_hit_grace_s - dt).max(0.0);
+        }
         let player_invuln = self.is_player_invulnerable();
         let locked_idx = self.locked_enemy;
 
@@ -23994,7 +24033,9 @@ impl RedeemedPlaytest {
                                 } else {
                                     0
                                 };
-                                let deflect_power_bonus = if passives.has_force_deflection || self.stats.force_valor_s > 0.0 {
+                                let deflect_power_bonus = if has_force_redirect_passive {
+                                    6
+                                } else if has_force_deflect_passive || self.stats.force_valor_s > 0.0 {
                                     3
                                 } else {
                                     0
@@ -24125,6 +24166,54 @@ impl RedeemedPlaytest {
                             }
                             if !passively_handled {
                             remove = true;
+                            let shooter_is_campaign = self
+                                .enemies
+                                .get(bolt.shooter_idx)
+                                .is_some_and(|e| e.sim_id.is_some() && !e.is_boss);
+                            // Authentic KOTOR II d20 Attack Bonus vs Player AC miss check on incoming
+                            // campaign blaster fire + brief multi-enemy stacked-shot grace so two
+                            // early Telos mercenaries never one-shot on the same frame!
+                            let mut bolt_missed = false;
+                            if shooter_is_campaign {
+                                if self.campaign_hit_grace_s > 0.0 {
+                                    bolt_missed = true;
+                                } else if !bolt.unblockable {
+                                    let eff_int = self.stats.effective_int();
+                                    let int_ac_bonus = tactical_savant_int_ac_bonus(eff_int, self.tactical_int_combat);
+                                    let base_player_ac = self.sim_pc_ac.unwrap_or_else(|| {
+                                        10 + CharacterCombatStats::ability_mod(self.stats.effective_dex())
+                                            + i32::from(self.stats.gear_stat_bonus())
+                                    });
+                                    let vs_primary = locked_idx == Some(bolt.shooter_idx);
+                                    let form_ac = lightsaber_form_modifiers(active_form).net_defense(vs_primary);
+                                    let precog_ac = self.stats.battle_precognition_ac_bonus();
+                                    let player_ac = (base_player_ac + form_ac + precog_ac + int_ac_bonus).max(8);
+                                    let shooter_ab = self
+                                        .enemies
+                                        .get(bolt.shooter_idx)
+                                        .map_or(bolt.attacker_ab, |e| e.attack_bonus);
+                                    let atk_d20 = ((scene.rand.rand().unsigned_abs() % 20) as i32) + 1;
+                                    let roll = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+                                        d20_roll: atk_d20,
+                                        attack_bonus: shooter_ab,
+                                        target_ac: player_ac,
+                                        threat_min_d20: 20,
+                                    });
+                                    if matches!(roll, RedeemedD20Outcome::Miss { .. }) {
+                                        bolt_missed = true;
+                                        self.popups.push(DamagePopupHud {
+                                            world_pos: player_pos + Vec3::Z * 1.90,
+                                            text: "MISS".to_string(),
+                                            is_crit: false,
+                                            is_force: false,
+                                            is_heavy: false,
+                                            age_s: 0.0,
+                                            lifetime_s: 0.75,
+                                        });
+                                    }
+                                }
+                            }
+                            if !bolt_missed {
                             let shattered = matches!(outcome, BlasterDefenseOutcome::GuardShatter { .. });
                             if shattered {
                                 self.clear_guard_for_action();
@@ -24162,6 +24251,9 @@ impl RedeemedPlaytest {
                             }
                             // Mandalorian / Droid Energy Shield absorbs blaster energy damage cleanly!
                             let (absorbed, final_dmg) = self.tech_loadout.absorb_energy_damage(raw_dmg);
+                            if shooter_is_campaign && final_dmg > 0 {
+                                self.campaign_hit_grace_s = 0.22;
+                            }
                             self.stats.hp = (self.stats.hp - final_dmg as f32).max(0.0);
                             if final_dmg > 0 && let Some(p_i) = player_inst {
                                 self.apply_player_hit_trauma(scene, p_i, true, bolt.unblockable);
@@ -24215,6 +24307,7 @@ impl RedeemedPlaytest {
                                 lifetime_s: 1.15,
                             });
                             self.queue_rumble(if shattered { 0.80 } else { 0.45 }, if shattered { 0.90 } else { 0.55 }, 85);
+                            }
                             }
                         }
                     }
@@ -24660,7 +24753,26 @@ impl RedeemedPlaytest {
                 }
             }
             let eff_intel = e.effective_intelligence(difficulty);
-            let cd_scale = enemy_cooldown_scale(difficulty, eff_intel);
+            let cd_scale = enemy_cooldown_scale(difficulty, eff_intel)
+                * if e.sim_id.is_some() && !e.is_boss && e.sim_level <= 10 { 1.45 } else { 1.0 };
+            // Keep sim-backed enemies synced with `scene.instances[e.instance].base` whenever
+            // `PlaySim` owns them (Idle/pre-aggro), and claim `external_control` while `Aggro` so
+            // `PlaySim` and `RedeemedPlaytest` never fight over enemy position (fixes Rodian melee misses!).
+            if e.sim_id.is_some() {
+                if e.aggro == EnemyAggroState::Aggro && e.is_alive() {
+                    scene.set_external_control(e.instance, true);
+                } else {
+                    scene.set_external_control(e.instance, false);
+                    if let Some(inst) = scene.instances.get(e.instance)
+                        && !inst.hidden
+                    {
+                        let live_p = inst.base.w_axis.truncate();
+                        if live_p.is_finite() {
+                            e.pos = live_p;
+                        }
+                    }
+                }
+            }
             let hunter = e.memory.adapted_hunter_pursuit;
             let discover_r = e.archetype.discovery_radius_m(eff_intel, hunter);
             let leash_r = e.archetype.aggro_leash_radius_m(eff_intel, hunter);
@@ -27389,53 +27501,45 @@ impl RedeemedPlaytest {
             );
         }
 
-        // Near-camera non-combatant bystander/companion occlusion hide: if a friendly companion or
-        // passive module NPC steps right into the camera lens (`< 2.15 m`) or blocks the camera-to-
-        // player combat sightline (`< 0.85 m` from segment), temporarily hide them (and their attached
-        // head/equipment) so NO bystander head ever photobombs the foreground during combat!
-        for idx in self.camera_hidden_instances.drain(..) {
-            if let Some(inst) = scene.instances.get_mut(idx) {
-                inst.hidden = false;
-            }
-        }
-        let cam_eye = play.follow.camera(56.0).position;
-        let player_chest = play.player.pos + Vec3::Z * 1.15;
-        let cam_seg = player_chest - cam_eye;
-        let cam_seg_len_sq = cam_seg.length_squared().max(1e-4);
-        let player_inst_id = play.instance;
-        let mut to_hide_roots: Vec<usize> = Vec::new();
-        for (idx, inst) in scene.instances.iter().enumerate() {
-            if inst.hidden || inst.attach.is_some() || inst.placed.kind != ObjectKind::Creature {
-                continue;
-            }
-            if player_inst_id == Some(idx) {
-                continue;
-            }
-            if self.enemies.iter().any(|e| e.instance == idx) {
-                continue;
-            }
-            if self.tumbling_props.iter().any(|p| p.instance == idx) {
-                continue;
-            }
-            let npc_head = inst.base.w_axis.truncate() + Vec3::Z * 1.25;
-            let dist_eye = (npc_head - cam_eye).length();
-            let t_seg = ((npc_head - cam_eye).dot(cam_seg) / cam_seg_len_sq).clamp(0.0, 0.88);
-            let dist_ray = (npc_head - (cam_eye + cam_seg * t_seg)).length();
-            if dist_eye < 2.25 || dist_ray < 0.85 {
-                to_hide_roots.push(idx);
-            }
-        }
-        if !to_hide_roots.is_empty() {
-            let mut hide_set: Vec<usize> = to_hide_roots.clone();
+        // Near-camera lens-clip guard ONLY when the follow camera eye literally clips inside a
+        // non-combatant's head (< 0.42 m), and NEVER during dialogues/cutscenes or modal menus so
+        // party companions (Atton, Kreia, etc.) never vanish when orbiting the camera or speaking!
+        self.restore_camera_hidden(scene);
+        if !self.overlay_in_dialog && !self.overlay_ui_capturing {
+            let cam_eye = play.follow.camera(56.0).position;
+            let player_inst_id = play.instance;
+            let mut to_hide_roots: Vec<usize> = Vec::new();
             for (idx, inst) in scene.instances.iter().enumerate() {
-                if !inst.hidden && inst.attach.is_some_and(|(p, _)| to_hide_roots.contains(&p)) {
-                    hide_set.push(idx);
+                if inst.hidden || inst.attach.is_some() || inst.placed.kind != ObjectKind::Creature {
+                    continue;
+                }
+                if player_inst_id == Some(idx) {
+                    continue;
+                }
+                if self.enemies.iter().any(|e| e.instance == idx) {
+                    continue;
+                }
+                if self.tumbling_props.iter().any(|p| p.instance == idx) {
+                    continue;
+                }
+                let npc_head = inst.base.w_axis.truncate() + Vec3::Z * 1.45;
+                let dist_eye = (npc_head - cam_eye).length();
+                if dist_eye < 0.42 {
+                    to_hide_roots.push(idx);
                 }
             }
-            for idx in hide_set {
-                if let Some(inst) = scene.instances.get_mut(idx) {
-                    inst.hidden = true;
-                    self.camera_hidden_instances.push(idx);
+            if !to_hide_roots.is_empty() {
+                let mut hide_set: Vec<usize> = to_hide_roots.clone();
+                for (idx, inst) in scene.instances.iter().enumerate() {
+                    if !inst.hidden && inst.attach.is_some_and(|(p, _)| to_hide_roots.contains(&p)) {
+                        hide_set.push(idx);
+                    }
+                }
+                for idx in hide_set {
+                    if let Some(inst) = scene.instances.get_mut(idx) {
+                        inst.hidden = true;
+                        self.camera_hidden_instances.push(idx);
+                    }
                 }
             }
         }
@@ -27808,8 +27912,15 @@ impl RedeemedPlaytest {
             if !enemy.is_alive() || self.active_sweep.hit_enemies.contains(&e_idx) {
                 continue;
             }
-            // Fast broadphase rejection before skeleton capsule checks.
-            if (enemy.pos - play.player.pos).truncate().length_squared() > 3.6 * 3.6 {
+            // Fast broadphase rejection before skeleton capsule checks (using live scene root so
+            // sim-driven enemies like `203_thugd1` Rodian are always tested at their visible position!).
+            let live_enemy_pos = scene
+                .instances
+                .get(enemy.instance)
+                .map(|i| i.base.w_axis.truncate())
+                .filter(|p| p.is_finite())
+                .unwrap_or(enemy.pos);
+            if (live_enemy_pos - play.player.pos).truncate().length_squared() > 3.8 * 3.8 {
                 continue;
             }
             let hurtboxes = enemy_hurtboxes_world(scene, enemy);
@@ -29328,6 +29439,15 @@ impl PlaytestHook for RedeemedPlaytest {
         } else {
             1.0
         }
+    }
+
+    fn sync_pad_frame_silent(
+        &mut self,
+        pad_name: &str,
+        pad_ids: Option<(u16, u16)>,
+        frame: &PadFrame,
+    ) {
+        RedeemedPlaytest::sync_pad_frame_silent(self, pad_name, pad_ids, frame);
     }
 
     fn on_pad(
@@ -31618,7 +31738,7 @@ mod tests {
         };
         assert!((SPARRING_MIN_SEP_M - 1.25).abs() < 1e-4);
         assert!((SPARRING_MIN_SEP_UNARMED_M - 0.68).abs() < 1e-4);
-        assert!((CORPSE_MIN_SEP_M - 1.75).abs() < 1e-4);
+        assert!(CORPSE_MIN_SEP_M.abs() < 1e-4, "corpses must not block doorways");
         assert!((KO_PUSH_DIST_M - 2.05).abs() < 1e-4);
         assert!((0.72..=0.86).contains(&MAGNETISM_SPACING_UNARMED_M));
 
@@ -31655,9 +31775,9 @@ mod tests {
         );
         assert!(anti_tunnel.y <= living_enemy.y - SPARRING_MIN_SEP_M + 1e-3);
 
-        // 3. Sweeping into a defeated corpse is deflected outside >= 1.75 m!
+        // 3. Walking over a defeated corpse is never blocked so doorways remain freely passable!
         let prev_c = Vec3::new(3.0, 0.0, 0.0);
-        let into_corpse = Vec3::new(4.2, 0.0, 0.0);
+        let into_corpse = Vec3::new(5.0, 0.0, 0.0);
         let clamped_corpse = clamp_player_against_enemies(
             into_corpse,
             prev_c,
@@ -31667,11 +31787,13 @@ mod tests {
             &arena,
             |_, _| Some(0.0),
         );
-        let sep_corpse = (clamped_corpse - dead_enemy).truncate().length();
-        assert!(sep_corpse >= CORPSE_MIN_SEP_M - 1e-4, "expected >= 1.75 m from corpse, got {sep_corpse:.4}");
+        assert!(
+            (clamped_corpse - into_corpse).truncate().length() < 1e-3,
+            "corpse must not block walking past doorway, got {clamped_corpse:?}"
+        );
 
-        // 4. KO push moves defeated enemy 2.05 m cleanly away from player, corpse separation includes
-        //    both root and forward fallen-torso circles, and safe respawn shifts >= 2.6 m!
+        // 4. KO push moves defeated enemy 2.05 m cleanly away from player, and defeated corpses
+        //    emit zero blocking separation circles.
         let ko_pushed = push_defeated_enemy_away(
             Vec3::new(0.0, 1.58, 0.0),
             Vec3::ZERO,
@@ -31683,9 +31805,7 @@ mod tests {
         assert!((ko_pushed.y - 3.63).abs() < 1e-3, "expected KO push to y=3.63, got {:.3}", ko_pushed.y);
 
         let corpse_circles = build_enemy_separation_circles(&[(Vec3::new(0.0, 3.63, 0.0), -std::f32::consts::FRAC_PI_2, false)]);
-        assert_eq!(corpse_circles.len(), 3, "fallen corpse must emit root, feet (+0.65m), and head (-0.85m) circles");
-        assert!((corpse_circles[1].0.y - 2.98).abs() < 1e-3, "corpse feet circle extends +0.65 m along facing");
-        assert!((corpse_circles[2].0.y - 4.48).abs() < 1e-3, "corpse head circle extends -0.85 m along -facing");
+        assert!(corpse_circles.is_empty(), "dead corpses must emit zero walkmesh blocking circles");
 
         let respawn_near = compute_safe_respawn_pos(
             Vec3::new(0.0, 1.0, 0.0),

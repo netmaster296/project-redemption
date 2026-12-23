@@ -577,26 +577,26 @@ pub enum ActionBarHit {
 }
 
 // Authentic KOTOR II bottom-left 8-slot action bar geometry in `1280 x 720` virtual canvas coordinates.
-// `8 * 54 + 7 * 5 + 16 = 483 px` (`x = 10..493`, leaving 630+ px open before bottom-right party portraits at `x = 1126`).
+// `8 * 56 + 7 * 4.5 + 14 = 493.5 px` (`x = 10..503.5`, leaving open room before bottom-center posture bar at `x = 519`).
 pub const ACTION_BAR_SLOTS: usize = 8;
 pub const ACTION_BAR_X: f32 = 10.0;
-pub const ACTION_BAR_SLOT_Y: f32 = UI_H - 92.0; // 628.0
-pub const ACTION_BAR_SLOT_W: f32 = 54.0;
-pub const ACTION_BAR_SLOT_H: f32 = 78.0;
-pub const ACTION_BAR_GAP: f32 = 5.0;
-pub const ACTION_BAR_PAD_X: f32 = 8.0;
-pub const ACTION_BAR_ARROW_H: f32 = 13.0;
+pub const ACTION_BAR_SLOT_Y: f32 = UI_H - 96.0; // 624.0
+pub const ACTION_BAR_SLOT_W: f32 = 56.0;
+pub const ACTION_BAR_SLOT_H: f32 = 86.0;
+pub const ACTION_BAR_GAP: f32 = 4.5;
+pub const ACTION_BAR_PAD_X: f32 = 7.0;
+pub const ACTION_BAR_ARROW_H: f32 = 14.0;
 pub const ACTION_BAR_TOTAL_W: f32 = ACTION_BAR_SLOTS as f32 * ACTION_BAR_SLOT_W
     + (ACTION_BAR_SLOTS - 1) as f32 * ACTION_BAR_GAP
-    + ACTION_BAR_PAD_X * 2.0; // 483.0
+    + ACTION_BAR_PAD_X * 2.0; // 493.5
 pub const ACTION_BAR_TRAY_RECT: [f32; 4] = [
     ACTION_BAR_X,
     ACTION_BAR_SLOT_Y - 2.0,
     ACTION_BAR_TOTAL_W,
     ACTION_BAR_SLOT_H + 4.0,
-]; // [10.0, 626.0, 483.0, 82.0] -> y = 626..708
+]; // [10.0, 622.0, 493.5, 90.0] -> y = 622..712
 #[allow(dead_code)]
-pub const ACTION_BAR_DESC_RECT: [f32; 4] = [ACTION_BAR_X, 598.0, ACTION_BAR_TOTAL_W, 25.0]; // y = 598..623
+pub const ACTION_BAR_DESC_RECT: [f32; 4] = [ACTION_BAR_X, 594.0, ACTION_BAR_TOTAL_W, 25.0]; // y = 594..619
 
 pub fn action_bar_slot_rect(slot: usize) -> [f32; 4] {
     let sx = ACTION_BAR_X + ACTION_BAR_PAD_X + slot as f32 * (ACTION_BAR_SLOT_W + ACTION_BAR_GAP);
@@ -3702,9 +3702,11 @@ fn draw_action_bar(
     let border_dim = [0.14, 0.44, 0.48, 0.56];
     let cyan_hi = [0.34, 0.98, 0.92, 1.0];
     let gold_hi = [0.98, 0.84, 0.34, 1.0];
-    let text_hi = [0.88, 0.99, 0.97, 0.98];
-    let text_mid = [0.54, 0.86, 0.84, 0.92];
-    let text_dim = [0.30, 0.54, 0.56, 0.72];
+    let text_hi = [0.94, 1.0, 0.98, 1.0];
+    let text_mid = [0.64, 0.92, 0.90, 0.96];
+    let text_dim = [0.54, 0.62, 0.66, 0.84];
+    let text_shadow = [0.0, 0.0, 0.0, 0.92];
+    let empty_x_col = [0.50, 0.54, 0.58, 0.86];
 
     let tray_w = slot_count as f32 * ACTION_BAR_SLOT_W
         + slot_count.saturating_sub(1) as f32 * ACTION_BAR_GAP
@@ -3714,7 +3716,7 @@ fn draw_action_bar(
         ActionBarHit::Activate(s) | ActionBarHit::CycleUp(s) | ActionBarHit::CycleDown(s) => s,
     });
 
-    // --- 1. Transient Hover / Selection Tooltip (`LBL_ACTIONDESC`, `y = 602..623`) ---
+    // --- 1. Transient Hover / Selection Tooltip (`LBL_ACTIONDESC`, `y = 594..619`) ---
     // Matches authentic KOTOR II behavior: stays cleanly hidden while idle, fades in smoothly when
     // hovering a slot, cycling with wheel/arrows/D-Pad, or activating an ability.
     let desc_a = hud.action_bar.desc_alpha.clamp(0.0, 1.0);
@@ -3740,37 +3742,51 @@ fn draw_action_bar(
             ""
         };
         if !desc_raw.is_empty() {
-            let desc_rect = [ACTION_BAR_X, 602.0, tray_w, 21.0];
-            push_chamfered_rect(under, desc_rect, 4.0, [0.024, 0.068, 0.086, 0.88 * desc_a]);
+            let desc_rect = [ACTION_BAR_X, 594.0, tray_w, 25.0];
+            push_chamfered_rect(under, desc_rect, 4.0, [0.020, 0.058, 0.076, 0.92 * desc_a]);
             push_chamfered_border(
                 under,
                 desc_rect,
                 4.0,
                 1.0,
-                [border_teal[0], border_teal[1], border_teal[2], 0.86 * desc_a],
+                [border_teal[0], border_teal[1], border_teal[2], 0.88 * desc_a],
             );
             push_rect(
                 over,
-                [desc_rect[0] + 4.0, desc_rect[1] + 4.0, 2.0, desc_rect[3] - 8.0],
+                [desc_rect[0] + 4.0, desc_rect[1] + 4.0, 2.2, desc_rect[3] - 8.0],
                 [gold_hi[0], gold_hi[1], gold_hi[2], desc_a],
             );
             let max_w = (desc_rect[2] - 20.0).max(40.0);
-            let fitted = truncate_text_to_width(font, desc_raw, 8.6, 0.18, max_w);
+            let desc_sz = 10.8;
+            let fitted = truncate_text_to_width(font, desc_raw, desc_sz, 0.16, max_w);
+            let tx = desc_rect[0] + 11.0;
+            let ty = desc_rect[1] + (desc_rect[3] - desc_sz) * 0.5 - 0.5;
             draw_text(
                 text,
                 over,
                 font,
                 &fitted,
-                desc_rect[0] + 11.0,
-                desc_rect[1] + (desc_rect[3] - 8.6) * 0.5 - 0.4,
-                8.6,
+                tx + 1.0,
+                ty + 1.0,
+                desc_sz,
+                [text_shadow[0], text_shadow[1], text_shadow[2], text_shadow[3] * desc_a],
+                0.16,
+            );
+            draw_text(
+                text,
+                over,
+                font,
+                &fitted,
+                tx,
+                ty,
+                desc_sz,
                 [text_hi[0], text_hi[1], text_hi[2], desc_a],
-                0.18,
+                0.16,
             );
         }
     }
 
-    // --- 2. Outer 8-Slot Chamfered KOTOR II Tray (`x = 10..493, y = 626..708`) ---
+    // --- 2. Outer 8-Slot Chamfered KOTOR II Tray (`x = 10..503.5, y = 622..712`) ---
     let tray_rect = [ACTION_BAR_X, ACTION_BAR_SLOT_Y - 2.0, tray_w, ACTION_BAR_SLOT_H + 4.0];
     push_chamfered_rect(under, tray_rect, 5.5, tray_bg);
     push_chamfered_border(under, tray_rect, 5.5, 1.15, border_teal);
@@ -3786,6 +3802,9 @@ fn draw_action_bar(
         let is_up_hovered = hud.action_bar.hovered == Some(ActionBarHit::CycleUp(idx));
         let is_dn_hovered = hud.action_bar.hovered == Some(ActionBarHit::CycleDown(idx));
         let can_cycle = slot.option_count > 1;
+        let is_empty_slot = slot.option_count == 0
+            || slot.icon_resref.is_empty()
+            || (!slot.usable && slot.option_count == 1 && slot.sub_label.eq_ignore_ascii_case("OFF"));
         let alpha_mod = if slot.usable { 1.0 } else { 0.34 };
 
         // Slot frame fill & border
@@ -3813,11 +3832,11 @@ fn draw_action_bar(
             } else if slot.usable {
                 border_dim
             } else {
-                [0.12, 0.30, 0.34, 0.30]
+                [0.24, 0.34, 0.38, 0.42]
             },
         );
 
-        // --- A. Top Cycle Bar (`h = 13 px`, clean key number `1..8` / `RB` + subtle `▲` chevron) ---
+        // --- A. Top Cycle Bar (`h = 14 px`, crisp key number `1..8` / `RB` + subtle `▲` chevron) ---
         let up_r = action_bar_up_rect(idx);
         if is_up_hovered && can_cycle {
             push_rect(over, [up_r[0] + 1.0, up_r[1] + 1.0, up_r[2] - 2.0, up_r[3] - 1.5], [0.16, 0.56, 0.58, 0.45]);
@@ -3825,29 +3844,22 @@ fn draw_action_bar(
 
         if use_pad_prompts {
             if is_selected {
-                draw_text(text, over, font, "RB", sx + 3.0, sy + 2.4, 7.2, gold_hi, 0.12);
+                draw_text(text, over, font, "RB", sx + 4.0, sy + 2.5, 9.0, text_shadow, 0.10);
+                draw_text(text, over, font, "RB", sx + 3.0, sy + 1.5, 9.0, gold_hi, 0.10);
             }
         } else {
             let hk = char::from(b'1' + (idx as u8).min(8));
             let mut hk_buf = [0u8; 4];
             let hk_str = hk.encode_utf8(&mut hk_buf);
-            draw_text(
-                text,
-                over,
-                font,
-                hk_str,
-                sx + 3.5,
-                sy + 2.2,
-                7.6,
-                if is_hovered || is_selected {
-                    gold_hi
-                } else if slot.usable {
-                    text_mid
-                } else {
-                    text_dim
-                },
-                0.1,
-            );
+            let hk_col = if is_hovered || is_selected {
+                gold_hi
+            } else if slot.usable {
+                text_hi
+            } else {
+                text_dim
+            };
+            draw_text(text, over, font, hk_str, sx + 4.5, sy + 2.4, 9.2, text_shadow, 0.1);
+            draw_text(text, over, font, hk_str, sx + 3.5, sy + 1.4, 9.2, hk_col, 0.1);
         }
 
         let cx = sx + sw * 0.5;
@@ -3857,28 +3869,30 @@ fn draw_action_bar(
             } else if is_selected || is_hovered {
                 cyan_hi
             } else {
-                [0.24, 0.70, 0.72, 0.52]
+                [0.26, 0.74, 0.76, 0.58]
             };
-            push_tri(over, (cx, sy + 3.0), (cx - 4.0, sy + 9.0), (cx + 4.0, sy + 9.0), up_col);
+            push_tri(over, (cx, sy + 2.8), (cx - 4.0, sy + 9.2), (cx + 4.0, sy + 9.2), up_col);
 
             if is_selected || is_hovered {
                 let pg = format!("{}/{}", slot.option_index.min(slot.option_count - 1) + 1, slot.option_count);
-                let pgw = measure_text(font, &pg, 6.2, 0.08);
-                draw_text(text, over, font, &pg, sx + sw - pgw - 2.5, sy + 2.8, 6.2, text_mid, 0.08);
+                let pgw = measure_text(font, &pg, 8.0, 0.08);
+                let px = sx + sw - pgw - 2.5;
+                draw_text(text, over, font, &pg, px + 0.8, sy + 2.8, 8.0, text_shadow, 0.08);
+                draw_text(text, over, font, &pg, px, sy + 2.0, 8.0, text_mid, 0.08);
             }
         }
 
-        // --- B. Center Icon Well (`44 x 44 px` — completely unobstructed KOTOR II icon art!) ---
+        // --- B. Center Icon Well (`39 x 39 px` — crisp icon art, or neutral gray `X` when empty) ---
         let center_r = action_bar_center_rect(idx);
-        let well_w = 44.0;
-        let well_h = 44.0;
+        let well_w = 39.0;
+        let well_h = 39.0;
         let well_x = center_r[0] + (center_r[2] - well_w) * 0.5;
-        let well_y = center_r[1];
+        let well_y = sy + 14.5;
         let well_r = [well_x, well_y, well_w, well_h];
         let well_cx = well_x + well_w * 0.5;
         let well_cy = well_y + well_h * 0.5;
 
-        if slot.active_highlight {
+        if slot.active_highlight && !is_empty_slot {
             push_grad_rect(
                 under,
                 well_r,
@@ -3889,23 +3903,40 @@ fn draw_action_bar(
             push_rect(under, well_r, well_bg);
         }
 
-        if let Some(uv) = icon_atlas.and_then(|atlas| resolve_action_slot_icon_uv(atlas, slot)) {
-            let icon_alpha = if slot.usable { 1.0 } else { 0.30 };
+        if is_empty_slot {
+            // Empty slot: draw a clean, neutral gray `X` (never a fake dimmed item/spell icon).
+            let xr = 10.5;
+            push_line(
+                over,
+                (well_cx - xr, well_cy - xr),
+                (well_cx + xr, well_cy + xr),
+                2.6,
+                empty_x_col,
+            );
+            push_line(
+                over,
+                (well_cx + xr, well_cy - xr),
+                (well_cx - xr, well_cy + xr),
+                2.6,
+                empty_x_col,
+            );
+        } else if let Some(uv) = icon_atlas.and_then(|atlas| resolve_action_slot_icon_uv(atlas, slot)) {
+            let icon_alpha = if slot.usable { 1.0 } else { 0.34 };
             push_textured_rect(
                 icons,
-                [well_cx - 21.0, well_cy - 21.0, 42.0, 42.0],
+                [well_cx - 18.5, well_cy - 18.5, 37.0, 37.0],
                 uv,
                 [1.0, 1.0, 1.0, icon_alpha],
             );
         } else {
-            let icon_cy = if slot.sub_label.is_empty() { well_cy } else { well_y + 18.0 };
+            let icon_cy = if slot.sub_label.is_empty() { well_cy } else { well_y + 16.0 };
             draw_action_slot_icon(
                 over,
                 text,
                 font,
                 slot,
                 (well_cx, icon_cy),
-                12.5,
+                11.5,
                 alpha_mod,
                 hud.hud_clock_s,
             );
@@ -3913,33 +3944,35 @@ fn draw_action_bar(
 
         // Clean vertical cooldown curtain sweep
         let cd = slot.cooldown_frac.clamp(0.0, 1.0);
-        if cd > 0.005 {
+        if cd > 0.005 && !is_empty_slot {
             let sweep_h = (well_h - 2.0) * cd;
             let sweep_y = well_y + well_h - 1.0 - sweep_h;
             push_rect(over, [well_x + 1.0, sweep_y, well_w - 2.0, sweep_h], [0.012, 0.032, 0.044, 0.74]);
             push_rect(over, [well_x + 1.0, sweep_y, well_w - 2.0, 1.6], [0.96, 0.80, 0.30, 0.94]);
         }
 
-        // Crisp `sub_label` micro-badge (`x3`, `20FP`, `II`) in bottom-right of icon well
-        if !slot.sub_label.is_empty() {
+        // Crisp `sub_label` micro-badge (`X3`, `28FP`, `VI`) in bottom-right of icon well
+        if !slot.sub_label.is_empty() && !is_empty_slot {
             let sub_up = slot.sub_label.to_ascii_uppercase();
-            let sub_fit = truncate_text_to_width(font, &sub_up, 6.8, 0.12, well_w - 4.0);
-            let sub_w = measure_text(font, &sub_fit, 6.8, 0.12);
-            let pill_w = (sub_w + 4.5).min(well_w - 2.0);
-            let pill_r = [well_x + well_w - pill_w - 1.0, well_y + well_h - 10.0, pill_w, 9.0];
-            push_rect(over, pill_r, [0.012, 0.040, 0.052, 0.84]);
+            let sub_sz = 8.4;
+            let sub_fit = truncate_text_to_width(font, &sub_up, sub_sz, 0.10, well_w - 3.0);
+            let sub_w = measure_text(font, &sub_fit, sub_sz, 0.10);
+            let pill_w = (sub_w + 5.0).min(well_w - 1.5);
+            let pill_h = 11.0;
+            let pill_r = [well_x + well_w - pill_w - 1.0, well_y + well_h - pill_h - 0.5, pill_w, pill_h];
+            push_rect(over, pill_r, [0.008, 0.028, 0.038, 0.92]);
             let sub_col = if !slot.usable {
-                [0.52, 0.62, 0.64, 0.36]
+                [0.64, 0.72, 0.74, 0.65]
             } else if slot.active_highlight {
                 gold_hi
             } else {
-                [0.86, 0.99, 0.96, 0.96]
+                [0.94, 1.0, 0.98, 1.0]
             };
-            draw_text(text, over, font, &sub_fit, pill_r[0] + 2.2, pill_r[1] + 1.0, 6.8, sub_col, 0.12);
+            draw_text(text, over, font, &sub_fit, pill_r[0] + 2.5, pill_r[1] + 1.0, sub_sz, sub_col, 0.10);
         }
 
         // Active-form / active-buff gold diamond pip
-        if slot.active_highlight {
+        if slot.active_highlight && !is_empty_slot {
             let px0 = well_x + well_w - 5.0;
             let py0 = well_y + 5.0;
             push_quad(
@@ -3954,37 +3987,41 @@ fn draw_action_bar(
 
         let well_border = if is_hovered {
             gold_hi
-        } else if slot.active_highlight {
+        } else if slot.active_highlight && !is_empty_slot {
             [gold_hi[0], gold_hi[1], gold_hi[2], 0.90 * (0.5 + 0.5 * alpha_mod)]
         } else if is_selected {
             cyan_hi
         } else if slot.usable {
-            [border_teal[0], border_teal[1], border_teal[2], 0.72]
+            [border_teal[0], border_teal[1], border_teal[2], 0.78]
         } else {
-            [0.14, 0.38, 0.42, 0.30]
+            [0.24, 0.34, 0.38, 0.42]
         };
         push_border(over, well_r, if slot.active_highlight || is_selected || is_hovered { 1.15 } else { 0.85 }, well_border);
 
-        // --- C. Active Equipped Spell/Item Name ---
+        // --- C. Active Equipped Spell/Item Name (high-contrast 9.2 px + drop shadow!) ---
         let bottom_label = if !slot.item_label.trim().is_empty() {
             slot.item_label.as_str()
         } else {
             slot.short_tag
         };
-        let tag_fit = truncate_text_to_width(font, bottom_label, 7.0, 0.12, sw - 4.0);
-        let tw = measure_text(font, &tag_fit, 7.0, 0.12);
+        let lbl_sz = 9.2;
+        let tag_fit = truncate_text_to_width(font, bottom_label, lbl_sz, 0.10, sw - 4.0);
+        let tw = measure_text(font, &tag_fit, lbl_sz, 0.10);
         let tag_col = if is_hovered || is_selected {
             gold_hi
-        } else if slot.active_highlight {
+        } else if slot.active_highlight && !is_empty_slot {
             cyan_hi
         } else if slot.usable {
             text_hi
         } else {
-            [text_dim[0], text_dim[1], text_dim[2], 0.50]
+            text_dim
         };
-        draw_text(text, over, font, &tag_fit, sx + (sw - tw) * 0.5, sy + 57.5, 7.0, tag_col, 0.12);
+        let lx = sx + (sw - tw) * 0.5;
+        let ly = sy + 56.5;
+        draw_text(text, over, font, &tag_fit, lx + 1.0, ly + 1.0, lbl_sz, text_shadow, 0.10);
+        draw_text(text, over, font, &tag_fit, lx, ly, lbl_sz, tag_col, 0.10);
 
-        // --- D. Bottom Cycle Bar (`h = 13 px`, `▼` arrow only when multi-option) ---
+        // --- D. Bottom Cycle Bar (`h = 14 px`, `▼` arrow only when multi-option) ---
         if can_cycle {
             let dn_r = action_bar_down_rect(idx);
             if is_dn_hovered {
@@ -3995,13 +4032,13 @@ fn draw_action_bar(
             } else if is_selected || is_hovered {
                 cyan_hi
             } else {
-                [0.24, 0.70, 0.72, 0.52]
+                [0.26, 0.74, 0.76, 0.58]
             };
             push_tri(
                 over,
-                (cx, sy + sh - 3.2),
-                (cx - 4.0, sy + sh - 9.2),
-                (cx + 4.0, sy + sh - 9.2),
+                (cx, sy + sh - 3.0),
+                (cx - 4.0, sy + sh - 9.4),
+                (cx + 4.0, sy + sh - 9.4),
                 dn_col,
             );
         }

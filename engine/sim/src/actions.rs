@@ -314,6 +314,12 @@ impl Runner {
         // path: the attack into the round whatever the queue holds (combat.rs).
         if name == "ActionAttack" {
             let Some(Value::Object(target)) = a.first() else { return Called::NotModelled("arguments of unexpected types") };
+            // In 1v1 Galactic Unarmed Fighting Circuit bouts (Iron-Knuckle Torv, etc.), party
+            // companions watch from the sidelines and never interfere unless it is a team fight!
+            let is_companion = self.server.party.creatures.iter().skip(1).any(|&id| id == me);
+            if is_companion && crate::phase_a::is_unarmed_circuit_fighter(self, *target) {
+                return Called::Done;
+            }
             if self.creature_of(me).is_some() {
                 crate::combat::add_attack_actions_queued(self, me, *target, 0, 0, 0);
             }
