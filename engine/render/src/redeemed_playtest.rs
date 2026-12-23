@@ -52,11 +52,13 @@ use crate::redeemed_classes::{
     AbilityScores, ActiveStyle, BalancedStrikeInput, BlasterDiscipline, BlockOutcome,
     BossCcDiminishingReturns, BuildPresetId, ClassBuildProfile, DamageKind,
     EnemySaves, ForceActionKind, ForceFormKind, HitZone as RulesHitZone,
-    KotorClass, NonJediDiscipline, PlayerPostureState, SaveKind, TargetStatusFlags,
-    UnarmedDiscipline, WeaponKind, build_preset, can_use_style, compute_balanced_strike,
-    detect_force_combo, energy_resistance_mult, int_tactical_parry_bonus_ms, int_tech_damage_mult,
-    int_weakpoint_crit_mult_bonus, melee_attack_mod, resolve_saving_throw, smooth_crit_chance,
-    smooth_dex_dodge_m, str_poise_break_mult,
+    KotorClass, NonJediDiscipline, PlayerPostureState, RedeemedD20AttackInput,
+    RedeemedD20Outcome, SaveKind, TargetStatusFlags, UnarmedDiscipline, WeaponKind,
+    build_preset, can_use_style, class_bab_total, compute_balanced_strike, detect_force_combo,
+    energy_resistance_mult, int_tactical_parry_bonus_ms, int_tech_damage_mult,
+    int_weakpoint_crit_mult_bonus, melee_attack_mod, resolve_redeemed_d20_attack,
+    resolve_saving_throw, smooth_crit_chance, smooth_dex_dodge_m, str_poise_break_mult,
+    tactical_savant_int_ac_bonus, tactical_savant_int_attack_bonus,
 };
 use crate::redeemed_gunfu::{
     BlasterCombatState, BlasterDeflectInput, BlasterDeflectOutcome, BlasterMode, BlasterShotKind,
@@ -3831,6 +3833,23 @@ pub(crate) fn default_enemy_saves(arch: EnemyArchetype, is_boss: bool) -> EnemyS
     }
 }
 
+pub(crate) fn default_enemy_d20_ac_ab(arch: EnemyArchetype, is_boss: bool) -> (i32, i32) {
+    match arch {
+        EnemyArchetype::TrainingDummy => (10, 2),
+        EnemyArchetype::SwoopGoon => (13, 3),
+        EnemyArchetype::WildBeast => (14, 5),
+        EnemyArchetype::SwoopBruiser => (15, 6),
+        EnemyArchetype::MandalorianGunslinger => (17, 9),
+        EnemyArchetype::EchaniMaster => (18, 10),
+        EnemyArchetype::MakashiDuelist => (19, 11),
+        EnemyArchetype::Hk50AssassinDroid => (19, 12),
+        EnemyArchetype::PrototypeFurnaceDroid => (18, 11),
+        EnemyArchetype::SithAssassin => (20, 13),
+        EnemyArchetype::SithLord => (20, 14),
+        EnemyArchetype::SithMarauder => (if is_boss { 22 } else { 20 }, if is_boss { 16 } else { 14 }),
+    }
+}
+
 struct SparringEnemy {
     name: String,
     /// Authoritative `tsl-sim` object ID when bound from live `SimPartySnapshot::hostiles`.
@@ -3857,6 +3876,9 @@ struct SparringEnemy {
     max_guard: f32,
     /// Per-enemy Fortitude / Reflex / Will saving throw bonuses against Force powers & Crit Stun.
     enemy_saves: EnemySaves,
+    /// Authoritative KOTOR II Armor Class & Attack Bonus for Redeemed Action Combat d20 To-Hit!
+    ac: i32,
+    attack_bonus: i32,
     /// Boss crowd-control diminishing returns (`1.0 -> 0.5 -> 0.25 -> Unstoppable 4.5 s`).
     boss_cc_dr: BossCcDiminishingReturns,
     /// Remaining Shocked primer window (`4.5 s` from Lightning/Storm -> triggers Electro-Kinetic Detonation on Wave/Push!).
@@ -6577,6 +6599,11 @@ pub struct RedeemedPlaytest {
     /// Last PC `current_hp` observed from `tsl-sim` so external heals (vanilla Medpacs / Kolto / scripts)
     /// flow into live Vitality and heal 3D wounds proportionally!
     last_synced_sim_hp: Option<i16>,
+    /// True once the Mandalorian Wars Tactical Holoprojector plot beat (`PR_INT_COMBAT > 0`) is unlocked,
+    /// adding positive INT modifier to Attack Bonus, Precision Damage, and Defense in Redeemed Combat!
+    tactical_int_combat: bool,
+    /// Authoritative KOTOR II base Armor Class synced from `SimPartySnapshot::pc_ac`.
+    sim_pc_ac: Option<i32>,
     /// True whenever `player_trauma` was healed outside a scene tick and needs scene sync on next frame.
     player_trauma_dirty: bool,
     /// Per-power cooldown countdowns across all 16 KOTOR II Force Power lines.
@@ -9223,6 +9250,8 @@ fn spawn_sparring_enemies(
             guard: spec.max_guard,
             max_guard: spec.max_guard,
             enemy_saves: default_enemy_saves(spec.archetype, spec.is_boss),
+            ac: default_enemy_d20_ac_ab(spec.archetype, spec.is_boss).0,
+            attack_bonus: default_enemy_d20_ac_ab(spec.archetype, spec.is_boss).1,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -9371,6 +9400,8 @@ fn bind_module_hostile_creatures(
             guard: 85.0,
             max_guard: 85.0,
             enemy_saves: default_enemy_saves(EnemyArchetype::WildBeast, is_boss),
+            ac: default_enemy_d20_ac_ab(EnemyArchetype::WildBeast, is_boss).0,
+            attack_bonus: default_enemy_d20_ac_ab(EnemyArchetype::WildBeast, is_boss).1,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -9680,6 +9711,8 @@ impl RedeemedPlaytest {
             active_combat_companion_poses: Vec::new(),
             sim_vitals_dirty: false,
             last_synced_sim_hp: None,
+            tactical_int_combat: false,
+            sim_pc_ac: None,
             player_trauma_dirty: false,
             force_cooldowns: [0.0; 16],
             force_gcd_s: 0.0,
@@ -11162,6 +11195,10 @@ impl RedeemedPlaytest {
                 self.mandalore_active_implant = snap.pc_mandalore_implant;
             }
         }
+        self.tactical_int_combat = snap.tactical_int_combat;
+        if snap.pc_ac > 0 {
+            self.sim_pc_ac = Some(snap.pc_ac);
+        }
         self.pending_sim_hostiles = snap.hostiles.clone();
         self.pending_sim_companions = Some(snap.companions.clone());
 
@@ -11569,6 +11606,8 @@ impl RedeemedPlaytest {
                     guard: max_guard,
                     max_guard,
                     enemy_saves: default_enemy_saves(arch, is_boss),
+                    ac: h.ac.max(10),
+                    attack_bonus: h.attack_bonus.max(1),
                     boss_cc_dr: BossCcDiminishingReturns::new(),
                     shocked_s: 0.0,
                     cryo_slow_s: 0.0,
@@ -26956,6 +26995,49 @@ impl RedeemedPlaytest {
                 });
             }
 
+        // Authentic KOTOR II d20 To-Hit Roll for incoming enemy melee/unarmed strikes against Player AC!
+        if !strike.is_force && !blocked_normal && !strike.unblockable {
+            let eff_int = self.stats.effective_int();
+            let int_ac_bonus = tactical_savant_int_ac_bonus(eff_int, self.tactical_int_combat);
+            let base_player_ac = self.sim_pc_ac.unwrap_or_else(|| {
+                10 + CharacterCombatStats::ability_mod(self.stats.effective_dex())
+                    + i32::from(self.stats.gear_stat_bonus())
+            });
+            let form_ac = lightsaber_form_modifiers(active_form).net_defense(vs_primary);
+            let precog_ac = self.stats.battle_precognition_ac_bonus();
+            let player_ac = (base_player_ac + form_ac + precog_ac + int_ac_bonus).max(8);
+            let enemy_ab = self.enemies[e_idx].attack_bonus;
+            let enemy_d20 = ((scene.rand.rand().unsigned_abs() % 20) as i32) + 1;
+            let enemy_roll = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+                d20_roll: enemy_d20,
+                attack_bonus: enemy_ab,
+                target_ac: player_ac,
+                threat_min_d20: 20,
+            });
+            if !enemy_roll.is_hit() {
+                let clash_pt = player_pos + Vec3::Z * 1.15;
+                self.spawn_impact_sparks(scene, clash_pt, true);
+                if let Some(p_i) = play.instance {
+                    self.emit_impact_sound(scene, self.enemies[e_idx].instance, Some(p_i), false, true);
+                }
+                let verb = if self.weapon_kind.is_lightsaber() || self.weapon_kind.is_melee_weapon() {
+                    "PARRIED"
+                } else {
+                    "EVADED"
+                };
+                self.popups.push(DamagePopupHud {
+                    world_pos: player_pos + Vec3::Z * 1.95,
+                    text: format!("{verb}! ({})", enemy_roll.roll_summary()),
+                    is_crit: false,
+                    is_force: false,
+                    is_heavy: false,
+                    age_s: 0.0,
+                    lifetime_s: 1.0,
+                });
+                continue;
+            }
+        }
+
             let raw_dmg = self.stats.compute_incoming_damage_typed(
                 effective_strike_dmg,
                 active_form,
@@ -27695,13 +27777,14 @@ impl RedeemedPlaytest {
         let eff_str = self.stats.effective_str().saturating_add(stim_stat).saturating_add(stim_str).saturating_add(mandalore_str);
         let eff_dex = self.stats.effective_dex().saturating_add(stim_stat).saturating_add(stim_dex).saturating_add(mandalore_dex);
         let eff_int = self.stats.effective_int();
+        let tactical_int_bonus = tactical_savant_int_attack_bonus(eff_int, self.tactical_int_combat);
         let mandalore_atk_bonus = if self.player_is_mandalore && self.mandalore_active_implant == 2 { 3 } else { 0 };
         let atk_mod = melee_attack_mod(
             eff_str,
             eff_dex,
             passives.finesse_applies_to(self.weapon_kind),
             self.weapon_kind.is_any_melee() || self.weapon_kind.is_unarmed(),
-        ) + mandalore_atk_bonus;
+        ) + mandalore_atk_bonus + tactical_int_bonus;
 
         let target_inst = self.enemies[e_idx].instance;
         let target_pos = self.enemies[e_idx].pos;
@@ -27824,6 +27907,7 @@ impl RedeemedPlaytest {
             * mandalore_melee_mult;
         let flat_bonuses = passives.flat_passive_damage(self.weapon_kind)
             + self.weapon_dmg_bonus as f32
+            + (tactical_int_bonus as f32 * 1.5)
             + if heavy { self.stats.power_attack_bonus_dmg() as f32 } else { 0.0 };
         let damage_kind = self.weapon_kind.default_damage_kind();
 
@@ -27940,12 +28024,62 @@ impl RedeemedPlaytest {
             1.0
         };
 
-        // Smooth diminishing Crit Euphoria (Keen, DEX, HitZone::Head +12%, Flank +20%, CryoBan vuln, Critical Strike!)
-        let crit_roll = (scene.rand.rand() % 100) as f32 / 100.0;
+        // Authentic KOTOR II d20 To-Hit Resolution (`1d20 + BAB + STR/DEX/Finesse + Form + Flank + INT Tactical Savant vs Enemy AC`)!
         let forced_crit = self.guaranteed_counter_crit_s > 0.0;
         if forced_crit {
             self.guaranteed_counter_crit_s = 0.0;
         }
+        let player_bab = class_bab_total(
+            self.build_profile.base_class,
+            self.build_profile.base_level,
+            self.build_profile.prestige_class,
+            self.build_profile.prestige_level,
+        );
+        let style_atk_total = style_desc.atk_bonus + if target_armed { style_desc.atk_vs_saber_bonus } else { 0 };
+        let tactical_pos_bonus = if is_flank { 2 } else { 0 }
+            + if is_target_debilitated { 4 } else { 0 }
+            + if combo_depth >= 3 { 1 } else { 0 };
+        let player_attack_bonus = player_bab + eff_atk_mod + style_atk_total + self.weapon_dmg_bonus.clamp(0, 8) + tactical_pos_bonus;
+        let target_eff_ac = (self.enemies[e_idx].ac - if is_target_debilitated { 4 } else { 0 }).max(6);
+        let base_threat_min = if self.weapon_kind.is_lightsaber() { 19 } else { 20 };
+        let threat_min_d20 = (base_threat_min
+            - if self.build_profile.weapon_is_keen { 2 } else { 0 }
+            - i32::from(self.stats.feat_critical_strike_tier.min(3)))
+            .clamp(15, 20);
+        let d20_roll = if forced_crit {
+            20
+        } else {
+            ((scene.rand.rand().unsigned_abs() % 20) as i32) + 1
+        };
+        let d20_outcome = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+            d20_roll,
+            attack_bonus: player_attack_bonus,
+            target_ac: target_eff_ac,
+            threat_min_d20,
+        });
+        if !d20_outcome.is_hit() && !forced_crit {
+            // Glancing Deflect / Miss: zero HP damage, sparks + parry clink + crisp d20 readout,
+            // keeping real-time combo flow responsive while making Attack Bonus, Forms & INT matter!
+            self.enemies[e_idx].guard = (self.enemies[e_idx].guard - 6.0).max(0.0);
+            self.enemies[e_idx].time_since_hit_s = 0.0;
+            self.spawn_impact_sparks(scene, contact_pos, target_armed);
+            self.emit_impact_sound(scene, player_inst, Some(target_inst), false, true);
+            self.shared_hitstop.trigger_impact_ms(PLAYER_ACTOR_ID, target_actor, HitstopKind::Block, 26, Some(dir));
+            let miss_word = if target_armed { "DEFLECTED" } else { "MISS" };
+            self.popups.push(DamagePopupHud {
+                world_pos: target_pos + Vec3::Z * 1.95,
+                text: format!("{miss_word} ({})", d20_outcome.roll_summary()),
+                is_crit: false,
+                is_force: false,
+                is_heavy: false,
+                age_s: 0.0,
+                lifetime_s: 1.05,
+            });
+            return;
+        }
+
+        // Smooth diminishing Crit Euphoria blended cleanly with d20 Natural 20 / Threat Range!
+        let crit_roll = (scene.rand.rand() % 100) as f32 / 100.0;
         let crit_feat_tier = self
             .stats
             .feat_critical_strike_tier
@@ -27969,7 +28103,7 @@ impl RedeemedPlaytest {
             + combo_crit_bonus * 0.25
             + mandalore_crit_bonus)
             .clamp(0.02, 0.95);
-        let is_crit = forced_crit || crit_roll < eff_crit_chance;
+        let is_crit = forced_crit || d20_outcome.is_crit() || crit_roll < eff_crit_chance;
 
         // State-Driven Force Combo: Stasis / Insanity + Melee Strike -> SHATTER FLANK (+25% dmg & Sneak Attack)!
         let force_combo = detect_force_combo(
@@ -28332,13 +28466,19 @@ impl RedeemedPlaytest {
         } else {
             ""
         };
+        let roll_tag = d20_outcome.roll_summary();
+        let prefix_with_roll = if prefix.is_empty() {
+            format!("[{roll_tag}]")
+        } else {
+            format!("{prefix} [{roll_tag}]")
+        };
         self.damage_enemy(
             e_idx,
             dmg,
             is_crit,
             false,
             heavy || is_deep_finisher,
-            prefix,
+            &prefix_with_roll,
             scene,
             play.player.pos,
             play.player.facing,
@@ -34606,6 +34746,8 @@ mod tests {
                 is_beast: false,
                 wields_saber: false,
                 wields_blaster: false,
+                ac: 18,
+                attack_bonus: 11,
             }],
             ..SimPartySnapshot::default()
         };
@@ -34691,6 +34833,8 @@ mod tests {
             is_beast: false,
             wields_saber: false,
             wields_blaster: false,
+            ac: 18,
+            attack_bonus: 11,
         };
         let (arch, is_boss) = classify_sim_hostile_archetype(&boss_ref);
         assert_eq!(arch, EnemyArchetype::PrototypeFurnaceDroid);

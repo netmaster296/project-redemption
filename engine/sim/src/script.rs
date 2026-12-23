@@ -357,6 +357,7 @@ impl Runner {
         }
         if crate::phase_a::run_custom_object_script(self, &name, self_object)
             || crate::phase_b::run_custom_object_script(self, &name, self_object)
+            || crate::phase_c::run_custom_object_script(self, &name, self_object)
         {
             return Some(Ok(()));
         }

@@ -2526,6 +2526,159 @@ pub fn int_tech_damage_mult(int_score: u8) -> f32 {
     1.0 + int_m * 0.05
 }
 
+/// Tactical Savant (`PR_INT_COMBAT`): positive Intelligence modifier added to Attack Roll &
+/// Precision Damage once the Mandalorian Wars Tactical Holoprojector plot beat is completed.
+#[inline]
+pub fn tactical_savant_int_attack_bonus(int_score: u8, unlocked: bool) -> i32 {
+    if unlocked {
+        ability_mod(int_score).max(0)
+    } else {
+        0
+    }
+}
+
+/// Tactical Savant (`PR_INT_COMBAT`): defensive insight bonus (`+ceil(INT_mod / 2)`) added to
+/// Armor Class / Defense once the Mandalorian Wars Tactical Holoprojector plot beat is completed.
+#[inline]
+pub fn tactical_savant_int_ac_bonus(int_score: u8, unlocked: bool) -> i32 {
+    let bonus = tactical_savant_int_attack_bonus(int_score, unlocked);
+    (bonus + 1) / 2
+}
+
+/// Authentic KOTOR II Base Attack Bonus summed across a character's base & prestige class levels.
+#[inline]
+pub fn class_bab_total(base_class: KotorClass, base_level: u8, prestige_class: Option<KotorClass>, prestige_level: u8) -> i32 {
+    let bab_of = |kc: KotorClass, lvl: u8| -> i32 {
+        let l = i32::from(lvl);
+        match kc {
+            KotorClass::JediGuardian
+            | KotorClass::JediWeaponMaster
+            | KotorClass::SithMarauder => l,
+            KotorClass::JediSentinel
+            | KotorClass::JediConsular
+            | KotorClass::JediWatchman
+            | KotorClass::SithAssassin
+            | KotorClass::JediMaster
+            | KotorClass::SithLord => (l * 3) / 4,
+            _ => (l * 3) / 4,
+        }
+    };
+    let mut bab = bab_of(base_class, base_level);
+    if let Some(pc) = prestige_class {
+        bab += bab_of(pc, prestige_level);
+    }
+    bab.max(1)
+}
+
+/// Inputs to KOTOR II d20 To-Hit resolution inside Redeemed Action Combat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RedeemedD20AttackInput {
+    /// Raw `1..=20` d20 roll.
+    pub d20_roll: i32,
+    /// Total Attack Bonus (`BAB + STR/DEX/Finesse + Form + Weapon + TWF + Flank + INT Tactical Savant`).
+    pub attack_bonus: i32,
+    /// Effective Defender Armor Class (`10 + Natural + Armor + DEX + Form Defense + Precog + INT/2 - debilitation`).
+    pub target_ac: i32,
+    /// Minimum d20 face that threatens a critical hit (`19` standard lightsaber, `17` Keen, `20` blunt/unarmed).
+    pub threat_min_d20: i32,
+}
+
+/// Result of a Redeemed Action Combat KOTOR II d20 To-Hit roll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedeemedD20Outcome {
+    /// Natural 1 or `d20 + attack_bonus < target_ac`: deflected / glancing miss (`0` HP damage).
+    Miss {
+        d20: i32,
+        attack_bonus: i32,
+        target_ac: i32,
+        natural_one: bool,
+    },
+    /// Landed hit (`d20 + attack_bonus >= target_ac`, not in critical threat range).
+    Hit {
+        d20: i32,
+        attack_bonus: i32,
+        target_ac: i32,
+    },
+    /// Natural 20 or hit inside critical threat range (`d20 >= threat_min_d20`).
+    CriticalHit {
+        d20: i32,
+        attack_bonus: i32,
+        target_ac: i32,
+        natural_twenty: bool,
+    },
+}
+
+impl RedeemedD20Outcome {
+    #[inline]
+    pub fn is_hit(self) -> bool {
+        !matches!(self, Self::Miss { .. })
+    }
+
+    #[inline]
+    pub fn is_crit(self) -> bool {
+        matches!(self, Self::CriticalHit { .. })
+    }
+
+    /// Compact diegetic HUD tag like `15+11 vs 18` or `20+11 vs 18`.
+    pub fn roll_summary(self) -> String {
+        let (d20, ab, ac) = match self {
+            Self::Miss { d20, attack_bonus, target_ac, .. }
+            | Self::Hit { d20, attack_bonus, target_ac }
+            | Self::CriticalHit { d20, attack_bonus, target_ac, .. } => (d20, attack_bonus, target_ac),
+        };
+        if ab >= 0 {
+            format!("{d20}+{ab} vs {ac}")
+        } else {
+            format!("{d20}{ab} vs {ac}")
+        }
+    }
+}
+
+/// Resolves an authentic KOTOR II d20 To-Hit check for Redeemed Action Combat.
+#[inline]
+pub fn resolve_redeemed_d20_attack(input: RedeemedD20AttackInput) -> RedeemedD20Outcome {
+    let d20 = input.d20_roll.clamp(1, 20);
+    let threat = input.threat_min_d20.clamp(15, 20);
+    if d20 == 1 {
+        return RedeemedD20Outcome::Miss {
+            d20,
+            attack_bonus: input.attack_bonus,
+            target_ac: input.target_ac,
+            natural_one: true,
+        };
+    }
+    if d20 == 20 {
+        return RedeemedD20Outcome::CriticalHit {
+            d20,
+            attack_bonus: input.attack_bonus,
+            target_ac: input.target_ac,
+            natural_twenty: true,
+        };
+    }
+    if d20 + input.attack_bonus < input.target_ac {
+        return RedeemedD20Outcome::Miss {
+            d20,
+            attack_bonus: input.attack_bonus,
+            target_ac: input.target_ac,
+            natural_one: false,
+        };
+    }
+    if d20 >= threat {
+        RedeemedD20Outcome::CriticalHit {
+            d20,
+            attack_bonus: input.attack_bonus,
+            target_ac: input.target_ac,
+            natural_twenty: false,
+        }
+    } else {
+        RedeemedD20Outcome::Hit {
+            d20,
+            attack_bonus: input.attack_bonus,
+            target_ac: input.target_ac,
+        }
+    }
+}
+
 /// Anatomical / tactical contact zone for swept hitboxes and projectiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HitZone {
@@ -4584,5 +4737,63 @@ mod tests {
                 assert!(can_use_style(def, w, &elig).is_ok());
             }
         }
+    }
+
+    #[test]
+    fn redeemed_d20_to_hit_and_tactical_savant_int_scaling() {
+        // Natural 1 always misses, even with huge Attack Bonus!
+        let nat1 = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+            d20_roll: 1,
+            attack_bonus: 30,
+            target_ac: 10,
+            threat_min_d20: 19,
+        });
+        assert!(!nat1.is_hit());
+        assert!(matches!(nat1, RedeemedD20Outcome::Miss { natural_one: true, .. }));
+
+        // Natural 20 always hits & threatens crit, even against huge AC!
+        let nat20 = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+            d20_roll: 20,
+            attack_bonus: 2,
+            target_ac: 35,
+            threat_min_d20: 20,
+        });
+        assert!(nat20.is_hit() && nat20.is_crit());
+        assert_eq!(nat20.roll_summary(), "20+2 vs 35");
+
+        // Exact KOTOR II d20 threshold (`d20 + AB >= AC`):
+        let miss = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+            d20_roll: 7,
+            attack_bonus: 10,
+            target_ac: 18,
+            threat_min_d20: 19,
+        });
+        assert!(!miss.is_hit());
+        let hit = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+            d20_roll: 8,
+            attack_bonus: 10,
+            target_ac: 18,
+            threat_min_d20: 19,
+        });
+        assert!(hit.is_hit() && !hit.is_crit());
+        let crit = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+            d20_roll: 19,
+            attack_bonus: 10,
+            target_ac: 18,
+            threat_min_d20: 19,
+        });
+        assert!(crit.is_hit() && crit.is_crit());
+
+        // Tactical Savant (INT-to-Combat) scaling for 18 INT Sentinel (+4 AB/Dmg, +2 AC when unlocked; 0 locked)
+        assert_eq!(tactical_savant_int_attack_bonus(18, false), 0);
+        assert_eq!(tactical_savant_int_ac_bonus(18, false), 0);
+        assert_eq!(tactical_savant_int_attack_bonus(18, true), 4);
+        assert_eq!(tactical_savant_int_ac_bonus(18, true), 2);
+        assert_eq!(tactical_savant_int_ac_bonus(16, true), 2); // ceil(3 / 2) = 2
+        assert_eq!(tactical_savant_int_attack_bonus(8, true), 0); // never penalizes low INT!
+
+        // BAB progression: Lv12 Guardian (12) vs Lv12 Sentinel (9)
+        assert_eq!(class_bab_total(KotorClass::JediGuardian, 12, None, 0), 12);
+        assert_eq!(class_bab_total(KotorClass::JediSentinel, 12, None, 0), 9);
     }
 }

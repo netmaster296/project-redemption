@@ -1,0 +1,55 @@
+{
+  "pack": "phase_c1_tactical_savant_int_combat",
+  "lines": [
+    {
+      "resref": "pr_int_intro",
+      "character": "Mandalorian Wars Tactical Archive",
+      "voice": "dan",
+      "dsp": "comlink",
+      "temperature": 0.58,
+      "seed": 3101,
+      "subtitle": "Mandalorian Wars tactical archive online. General... your command telemetry from Malachor Five and Onderon remains unsealed. Every duel you survived was won three moves before the blades ever crossed.",
+      "directed": "Mandalorian Wars tactical archive online. General... your command telemetry from Mal-uh-core Five and Onderon remains unsealed. Every duel you survived was won three moves before the blades ever crossed."
+    },
+    {
+      "resref": "pr_int_mem",
+      "character": "Mandalorian Wars Tactical Archive",
+      "voice": "dan",
+      "dsp": "comlink",
+      "temperature": 0.58,
+      "seed": 3102,
+      "subtitle": "Study the battle-grid, General. Strength shatters a shield and speed wins a race... but intellect reads the flaw in an opponent's stance before they shift their weight. Remember how Revan taught you to read the whole board.",
+      "directed": "Study the battle-grid, General. Strength shatters a shield and speed wins a race... but intellect reads the flaw in an opponent's stance before they shift their weight. Remember how Reh-van taught you to read the whole board."
+    },
+    {
+      "resref": "pr_int_pass",
+      "character": "Mandalorian Wars Tactical Archive",
+      "voice": "dan",
+      "dsp": "comlink",
+      "temperature": 0.58,
+      "seed": 3103,
+      "subtitle": "Tactical Precognition synchronized. Your mind and blade are one again, General. From this moment on, your Intelligence sharpens every attack roll, amplifies strike precision, and bolsters your defense.",
+      "directed": "Tactical Precognition synchronized. Your mind and blade are one again, General. From this moment on, your Intelligence sharpens every attack roll, amplifies strike precision, and bolsters your defense."
+    },
+    {
+      "resref": "pr_int_drill",
+      "character": "Mandalorian Wars Tactical Archive",
+      "voice": "dan",
+      "dsp": "comlink",
+      "temperature": 0.58,
+      "seed": 3104,
+      "subtitle": "Discipline remembers the patterns of war. Channel your battlefield insight through your stance--your Intelligence now guides your strikes, weapon precision, and defensive reads in every engagement.",
+      "directed": "Discipline remembers the patterns of war. Channel your battlefield insight through your stance... your Intelligence now guides your strikes, weapon precision, and defensive reads in every engagement."
+    },
+    {
+      "resref": "pr_int_done",
+      "character": "Mandalorian Wars Tactical Archive",
+      "voice": "dan",
+      "dsp": "comlink",
+      "temperature": 0.58,
+      "seed": 3105,
+      "subtitle": "Tactical Savant protocol active. The lessons of the Mandalorian Wars endure in your stance, General... and somewhere beyond the Outer Rim, Revan's greater board still waits.",
+      "directed": "Tactical Savant protocol active. The lessons of the Mandalorian Wars endure in your stance, General... and somewhere beyond the Outer Rim, Reh-van's greater board still waits."
+    }
+  ]
+}

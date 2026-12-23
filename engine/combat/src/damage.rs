@@ -757,7 +757,7 @@ pub fn damage_roll<W: CombatWorld + ?Sized>(w: &mut W, stats: W::Stats, target: 
         total = (total as i32).wrapping_add(roll) as i16;
         put8(w, attack, NOTE_SNEAK, roll as u32);
     }
-    let bonus = damage_bonus(w, stats, offhand != 0)? as i8 as i32;
+    let bonus = (damage_bonus(w, stats, offhand != 0)? as i8 as i32).wrapping_add(w.int_combat_bonus(c));
     put8(w, attack, NOTE_BONUS, bonus as u32);
     put8(w, attack, NOTE_BONUS_2, 0);
     if critical != 0 {

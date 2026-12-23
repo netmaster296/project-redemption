@@ -91,6 +91,7 @@ pub(crate) fn set_field(runner: &mut Runner, id: u32, key: CreatureField, value:
 pub fn with_creature_view<R>(runner: &mut Runner, id: u32, f: impl FnOnce(&mut RulesView) -> R) -> Option<R> {
     let mut server = crate::creature_stats::rules_server(runner);
     server.player = runner.server.party.controlled_creature();
+    server.tactical_int_combat = crate::phase_c::is_int_combat_unlocked(runner);
     let tables = runner.server.rules.rule_tables.as_ref()?;
     let area = runner.server.area.as_mut()?;
     let Thing::Creature(c) = area.objects.get_mut(&ObjectId(id))? else { return None };
@@ -192,6 +193,7 @@ fn with_view_inner<R>(runner: &mut Runner, observer: &mut dyn Observer, source: 
     };
     let mut server = crate::creature_stats::rules_server(runner);
     server.player = runner.server.party.controlled_creature();
+    server.tactical_int_combat = crate::phase_c::is_int_combat_unlocked(runner);
     let mut reputations = Vec::new();
     if let Some(source) = source {
         let ids: Vec<u32> = runner.server.area.as_ref().map(|a| a.objects.values().filter_map(|t| if let Thing::Creature(c) = t { Some(c.data.object.id.0) } else { None }).collect()).unwrap_or_default();

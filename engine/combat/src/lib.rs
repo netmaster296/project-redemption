@@ -1213,6 +1213,13 @@ pub trait Calls: Handles {
     fn auto_close_panels(&mut self, _c: Self::Creature) -> Answer<()> {
         Err(Left)
     }
+    /// Project Redemption Tactical Savant (`PR_INT_COMBAT`): positive Intelligence modifier
+    /// added to Attack Bonus & Damage (`+INT_mod`) and Defense (`+ceil(INT_mod / 2)`) for party
+    /// members after unlocking the Mandalorian Wars Tactical Holoprojector plot beat.
+    /// Defaults to `0` so vanilla KOTOR II parity tests remain untouched.
+    fn int_combat_bonus(&self, _c: Self::Creature) -> i32 {
+        0
+    }
     /// CSWSCreature::UpdateActionQueue.
     fn update_action_queue(&mut self, _c: Self::Creature) -> Answer<()> {
         Err(Left)

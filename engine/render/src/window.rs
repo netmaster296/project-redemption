@@ -262,6 +262,10 @@ pub struct SimHostileRef {
     pub is_beast: bool,
     pub wields_saber: bool,
     pub wields_blaster: bool,
+    /// Authoritative KOTOR II Armor Class (`10 + natural_ac + armor + DEX_mod`) for d20 To-Hit!
+    pub ac: i32,
+    /// Authoritative KOTOR II Attack Bonus (`BAB + max(STR/DEX)_mod`) for enemy d20 strikes!
+    pub attack_bonus: i32,
 }
 
 /// Authoritative snapshot of the controlled PC, active companions, and live area hostiles from `tsl-sim`.
@@ -283,6 +287,10 @@ pub struct SimPartySnapshot {
     pub pc_mine_items: Vec<(String, String, String, u32)>,
     /// Current `CANDEROUS_CUR_IMPLANT` global (`1..=4`, or `0` if not Mandalore / lacks feat `0xcb`).
     pub pc_mandalore_implant: i8,
+    /// True once the Mandalorian Wars Tactical Holoprojector plot beat (`PR_INT_COMBAT > 0`) is unlocked.
+    pub tactical_int_combat: bool,
+    /// Authoritative KOTOR II player base Armor Class (`10 + natural_ac + armor + DEX_mod`).
+    pub pc_ac: i32,
     /// Ability scores in GFF order: `[STR, DEX, INT, WIS, CON, CHA]`.
     pub abilities: [u8; 6],
     /// Total character level across all active class slots.
@@ -316,6 +324,8 @@ impl Default for SimPartySnapshot {
             pc_medical_items: Vec::new(),
             pc_mine_items: Vec::new(),
             pc_mandalore_implant: 0,
+            tactical_int_combat: false,
+            pc_ac: 10,
             abilities: [0; 6],
             level: 0,
             classes: Vec::new(),
@@ -906,6 +916,26 @@ impl SimPartySnapshot {
             };
             let is_beast = !is_droid && !is_humanoid;
             let max_hp = computed_max_hp(&c.data).max(hp_now).max(1);
+            let h_dex_mod = ((i32::from(c.data.stats.abilities[1]) - 10).div_euclid(2)).clamp(-3, 12);
+            let h_str_mod = ((i32::from(c.data.stats.abilities[0]) - 10).div_euclid(2)).clamp(-3, 12);
+            let h_lvl: i32 = c
+                .data
+                .stats
+                .rules
+                .classes
+                .iter()
+                .take(c.data.stats.rules.class_count as usize)
+                .map(|cl| i32::from(cl.level))
+                .sum::<i32>()
+                .max(1);
+            let h_armor_ac = c
+                .data
+                .equipment
+                .iter()
+                .find(|(slot, _)| *slot == 0x02)
+                .map_or(0, |(_, it)| i32::from(it.body_variation).clamp(0, 9));
+            let h_ac = (10 + i32::from(c.data.stats.natural_ac) + h_armor_ac + h_dex_mod.max(0)).clamp(10, 34);
+            let h_ab = ((h_lvl * 3) / 4 + h_str_mod.max(h_dex_mod)).clamp(1, 30);
             hostiles.push(SimHostileRef {
                 sim_id: cid,
                 scene_inst: resolve_inst(cid, &c.data, false),
@@ -917,6 +947,8 @@ impl SimPartySnapshot {
                 is_beast,
                 wields_saber,
                 wields_blaster,
+                ac: h_ac,
+                attack_bonus: h_ab,
             });
         }
 
@@ -997,6 +1029,19 @@ impl SimPartySnapshot {
             0
         };
 
+        let tactical_int_combat = tsl_nwscript::commands::globals::get_value_number(
+            &server.globals,
+            tsl_sim::phase_c::GLOBAL_INT_COMBAT.as_bytes(),
+        )
+        .1 > 0;
+        let pc_dex_mod = ((i32::from(pc.stats.abilities[1]) - 10).div_euclid(2)).clamp(-3, 14);
+        let pc_armor_ac = pc
+            .equipment
+            .iter()
+            .find(|(slot, _)| *slot == 0x02)
+            .map_or(0, |(_, it)| i32::from(it.body_variation).clamp(0, 9));
+        let pc_ac = (10 + i32::from(pc.stats.natural_ac) + pc_armor_ac + pc_dex_mod).clamp(8, 38);
+
         Some(SimPartySnapshot {
             pc_id,
             pc_name,
@@ -1006,6 +1051,8 @@ impl SimPartySnapshot {
             pc_medical_items,
             pc_mine_items,
             pc_mandalore_implant,
+            tactical_int_combat,
+            pc_ac,
             abilities: pc.stats.abilities,
             level,
             classes,

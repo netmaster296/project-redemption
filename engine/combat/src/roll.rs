@@ -208,11 +208,12 @@ pub fn resolve_attack_roll<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, t
     if forced_d20 != 0 {
         d20 = forced_d20;
     }
-    let modifier = attack_modifier_versus(w, stats, defender)?;
+    let modifier = attack_modifier_versus(w, stats, defender)?.wrapping_add(w.int_combat_bonus(c));
     let mut ac = 0i32;
     if let Some(defender) = defender {
         let defender_stats = w.creature_stats(defender).need()?;
-        ac = armor_class_versus(w, defender_stats, c, false)? as i16 as i32;
+        let int_ac = (w.int_combat_bonus(defender) + 1) / 2;
+        ac = (armor_class_versus(w, defender_stats, c, false)? as i16 as i32).wrapping_add(int_ac);
         put8(w, attack, ATTACK_AC, ac as u32);
         resolve_sneak_attack(w, c, Some(defender))?;
     }

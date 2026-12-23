@@ -76,6 +76,9 @@ pub struct RulesServer {
     /// CFactionManager, the last NPC faction GetIsNPCFaction allows (None: no faction manager
     /// known; effect 115 is then left).
     pub npc_factions: Option<i32>,
+    /// Project Redemption Tactical Savant (`PR_INT_COMBAT > 0`): adds positive Intelligence
+    /// modifier to party Attack Roll, Damage, and Defense (`ceil(INT_mod / 2)`) in Classic Combat.
+    pub tactical_int_combat: bool,
 }
 
 impl Default for RulesServer {
@@ -105,6 +108,7 @@ impl Default for RulesServer {
             party_item_casts: None,
             sanctuary: Vec::new(),
             npc_factions: None,
+            tactical_int_combat: false,
         }
     }
 }

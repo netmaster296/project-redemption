@@ -341,13 +341,14 @@ impl PlaySim {
         }
         let na = tsl_sim::phase_a::ensure_module_spawns(&mut self.runner);
         let nb = tsl_sim::phase_b::ensure_module_spawns(&mut self.runner);
-        if na > 0 || nb > 0 {
+        let nc = tsl_sim::phase_c::ensure_module_spawns(&mut self.runner);
+        if na > 0 || nb > 0 || nc > 0 {
             let m = tsl_sim::phase_a::active_module_lower(&self.runner);
-            println!("expansion: spawned {na} Phase A + {nb} Phase B entities in {m}");
+            println!("expansion: spawned {na} Phase A + {nb} Phase B + {nc} Phase C entities in {m}");
         }
     }
 
-    /// Injects warm atmospheric Phase A + Phase B dynamic point lights once per module.
+    /// Injects warm atmospheric Phase A + Phase B + Phase C dynamic point lights once per module.
     fn sync_phase_a_lights(&mut self, scene: &mut Scene) {
         if !self.pack_mounted {
             return;
@@ -358,6 +359,7 @@ impl PlaySim {
         }
         let mut lights = tsl_sim::phase_a::module_lights(&module);
         lights.extend(tsl_sim::phase_b::module_lights(&module));
+        lights.extend(tsl_sim::phase_c::module_lights(&module));
         for l in &lights {
             let col = Vec3::from(l.colour);
             scene.lights.push(tsl_render::scene::Light {

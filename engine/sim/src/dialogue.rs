@@ -629,6 +629,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
     if let Some(custom) = crate::disturbances::run_custom_script(runner, &name, object)
         .or_else(|| crate::phase_a::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::phase_b::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::phase_c::run_custom_dialogue_script(runner, &name, object))
     {
         if let Some(v) = custom {
             runner.server.dialogue.vm_result = (3, v as u32);

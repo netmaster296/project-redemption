@@ -41,6 +41,7 @@ pub mod dialogue_walk;
 pub mod disturbances;
 pub mod phase_a;
 pub mod phase_b;
+pub mod phase_c;
 pub mod create;
 pub mod creature_events;
 pub mod creature_ops;

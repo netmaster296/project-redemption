@@ -711,6 +711,24 @@ impl Settings for RulesView<'_> {
 }
 
 impl Calls for RulesView<'_> {
+    fn int_combat_bonus(&self, c: ObjectId) -> i32 {
+        if !self.server.tactical_int_combat {
+            return 0;
+        }
+        let Some(cr) = self.creature(c) else {
+            return 0;
+        };
+        let is_party = cr.party_member != 0
+            || cr.player_created != 0
+            || c.0 == self.server.player
+            || self.server.party.contains(&c.0);
+        if !is_party {
+            return 0;
+        }
+        // GFF abilities order: [STR, DEX, INT, WIS, CON, CHA]
+        let int_score = cr.stats.abilities[2] as i32;
+        ((int_score - 10).div_euclid(2)).max(0)
+    }
     fn attack_resolving(&mut self, _c: ObjectId, target: u32) {
         if let Some(seed) = self.replay_seed.take() {
             self.server.rand_seed = seed;
