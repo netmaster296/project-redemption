@@ -997,7 +997,11 @@ impl Scene {
             ObjectKind::Creature => &["pause1", "cpause1"],
             ObjectKind::Placeable => &["default"],
             ObjectKind::Room => &["animloop1", "animloop2", "animloop3"],
-            ObjectKind::Door => &[],
+            // Vanilla CSWCDoor starts every closed door looping `"closed"` (0x2726 -> 0x14d),
+            // which drives damaged/animated doors like 101per's MedBayDoor (`DOR_PER05`: shuddering
+            // half-shut leaves + smoke/spark emitters). Doors placed with `placed.animation = Some(...)`
+            // (e.g. `"opened1"` / `"opened2"`) use `&held` first and only fall back here when closed.
+            ObjectKind::Door => &["closed"],
             // CSWCItem::PowerItem leaves a lightsaber "off" out of combat (its blade nodes at
             // scale 0); set_weapons_powered switches to "powered".
             ObjectKind::Item => &["off"],
@@ -2438,6 +2442,35 @@ impl Scene {
         inst.once = true;
         self.sync_heads(instance);
         Some(found)
+    }
+
+    /// Silently snaps a door instance directly to its steady-state animation (`"closed"`, `"opened1"`,
+    /// or `"opened2"`) with full blend weight and no opening/closing swing transition — used when
+    /// re-entering a previously visited module whose restored simulation doors are already open.
+    pub fn snap_door_animation(&mut self, instance: usize, open_state: u8) {
+        if open_state == 3 {
+            let _ = self.hide_object(instance);
+            return;
+        }
+        let candidates: &[&str] = match open_state {
+            1 => &["opened1"],
+            2 => &["opened2", "opened1"],
+            _ => &["closed"],
+        };
+        let time = self.time;
+        let Some(inst) = self.instances.get_mut(instance) else { return };
+        if let Some(animation) = candidates.iter().find_map(|n| anim::find_animation(&inst.chain, n)) {
+            inst.animations = vec![animation.name.clone()];
+        } else {
+            inst.animations.clear();
+        }
+        inst.then = None;
+        inst.started = time;
+        inst.clock = 0.0;
+        inst.rate = 1.0;
+        inst.weight = 1.0;
+        inst.transition = 0.0;
+        inst.once = false;
     }
 
     /// The head instance on `body`'s headhook, if it has one.

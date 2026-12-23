@@ -266,6 +266,10 @@ pub struct SimHostileRef {
     pub ac: i32,
     /// Authoritative KOTOR II Attack Bonus (`BAB + max(STR/DEX)_mod`) for enemy d20 strikes!
     pub attack_bonus: i32,
+    /// Authoritative KOTOR II total creature level (`sum(classes.level)`), `0` if unspecified.
+    pub level: i32,
+    /// True when a closed door or room wall blocks line of sight between the PC and this hostile.
+    pub los_blocked: bool,
 }
 
 /// Authoritative snapshot of the controlled PC, active companions, and live area hostiles from `tsl-sim`.
@@ -291,6 +295,9 @@ pub struct SimPartySnapshot {
     pub tactical_int_combat: bool,
     /// Authoritative KOTOR II player base Armor Class (`10 + natural_ac + armor + DEX_mod`).
     pub pc_ac: i32,
+    /// World-space AABBs `(min, max)` of all currently closed doors in the area (`d.open_state == 0`),
+    /// used to collide Redeemed blaster bolts and projectiles cleanly against closed doors.
+    pub closed_door_boxes: Vec<([f32; 3], [f32; 3])>,
     /// Ability scores in GFF order: `[STR, DEX, INT, WIS, CON, CHA]`.
     pub abilities: [u8; 6],
     /// Total character level across all active class slots.
@@ -326,6 +333,7 @@ impl Default for SimPartySnapshot {
             pc_mandalore_implant: 0,
             tactical_int_combat: false,
             pc_ac: 10,
+            closed_door_boxes: Vec::new(),
             abilities: [0; 6],
             level: 0,
             classes: Vec::new(),
@@ -936,6 +944,21 @@ impl SimPartySnapshot {
                 .map_or(0, |(_, it)| i32::from(it.body_variation).clamp(0, 9));
             let h_ac = (10 + i32::from(c.data.stats.natural_ac) + h_armor_ac + h_dex_mod.max(0)).clamp(10, 34);
             let h_ab = ((h_lvl * 3) / 4 + h_str_mod.max(h_dex_mod)).clamp(1, 30);
+            let pc_pos = pc.object.position();
+            let h_pos = c.data.object.position();
+            let pc_eye = [pc_pos[0], pc_pos[1], pc_pos[2] + 1.35];
+            let h_eye = [h_pos[0], h_pos[1], h_pos[2] + 1.35];
+            let los_blocked = tsl_walkmesh::clear_line_of_sight_whole(
+                &area.walkmesh,
+                area,
+                pc_eye,
+                h_eye,
+                vec![pc_id, cid],
+                None,
+                false,
+            )
+            .map(|los| !los.clear)
+            .unwrap_or(false);
             hostiles.push(SimHostileRef {
                 sim_id: cid,
                 scene_inst: resolve_inst(cid, &c.data, false),
@@ -949,6 +972,8 @@ impl SimPartySnapshot {
                 wields_blaster,
                 ac: h_ac,
                 attack_bonus: h_ab,
+                level: h_lvl,
+                los_blocked,
             });
         }
 
@@ -1041,6 +1066,14 @@ impl SimPartySnapshot {
             .find(|(slot, _)| *slot == 0x02)
             .map_or(0, |(_, it)| i32::from(it.body_variation).clamp(0, 9));
         let pc_ac = (10 + i32::from(pc.stats.natural_ac) + pc_armor_ac + pc_dex_mod).clamp(8, 38);
+        let closed_door_boxes: Vec<([f32; 3], [f32; 3])> = area
+            .statics
+            .iter()
+            .filter_map(|sb| {
+                matches!(area.objects.get(&ObjectId(sb.id)), Some(tsl_sim::Thing::Door(d)) if d.open_state == 0)
+                    .then_some((sb.min, sb.max))
+            })
+            .collect();
 
         Some(SimPartySnapshot {
             pc_id,
@@ -1053,6 +1086,7 @@ impl SimPartySnapshot {
             pc_mandalore_implant,
             tactical_int_combat,
             pc_ac,
+            closed_door_boxes,
             abilities: pc.stats.abilities,
             level,
             classes,

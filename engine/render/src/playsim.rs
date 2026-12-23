@@ -203,6 +203,13 @@ pub struct PlaySim {
     /// Doors currently in `runner.swinging` whose walkmesh commit deadline has already been synced to their
     /// scene opening animation length (`sync_door_swing_timings`).
     door_timed: HashSet<u32>,
+    /// True right after `rematch` when restored simulation door states differ from the freshly built
+    /// base-module scene (e.g. re-entering `001ebo` from `002ebo`), so `mirror_doors_placeables`
+    /// silently snaps them to `opened1`/`opened2`/`closed` without replaying swing sounds/animations.
+    doors_need_snap: bool,
+    /// Base-module door instances that were destroyed on an earlier visit (absent from restored `area.list`)
+    /// and should be hidden on the first `mirror_doors_placeables` tick.
+    stale_scene_instances: Vec<usize>,
     /// Trap triggers currently mirrored into `scene.trap_model_add` under `Match` mode (R2-50).
     traps: HashSet<u32>,
     /// Cache key for `use_client(scene)` so `open_lengths` and creature animation lookups are only
@@ -272,7 +279,7 @@ impl PlaySim {
         let pack_mounted = scene.vfx.source.as_ref().is_some_and(|s| s.anim_packs.is_some())
             || std::env::var_os("REDEMPTION_REDEEMED_PACK").is_some_and(|v| !v.is_empty())
             || redeemed_live_active;
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active, pack_mounted, phase_a_lights_module: None };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active, pack_mounted, phase_a_lights_module: None };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -870,6 +877,8 @@ impl PlaySim {
         self.stealth_hidden.clear();
         self.external_combat_companions.clear();
         self.spawn_failed.clear();
+        self.doors_need_snap = false;
+        self.stale_scene_instances.clear();
         let mut free: Vec<(usize, Vec3)> = scene
             .instances
             .iter()
@@ -926,7 +935,16 @@ impl PlaySim {
                         })
                         .map(|(k, _)| k);
                     if let Some(k) = k {
-                        self.doors.insert(id.0, (free_doors.remove(k).0, d.current_open_state));
+                        let inst_idx = free_doors.remove(k).0;
+                        let scene_shown = match scene.instances.get(inst_idx) {
+                            Some(inst) if inst.animations.iter().any(|a| a.eq_ignore_ascii_case("opened1") || a.eq_ignore_ascii_case("opening1")) => tsl_sim::door::OPEN_FRONT,
+                            Some(inst) if inst.animations.iter().any(|a| a.eq_ignore_ascii_case("opened2") || a.eq_ignore_ascii_case("opening2")) => tsl_sim::door::OPEN_BACK,
+                            _ => tsl_sim::door::CLOSED,
+                        };
+                        if scene_shown != d.current_open_state {
+                            self.doors_need_snap = true;
+                        }
+                        self.doors.insert(id.0, (inst_idx, scene_shown));
                     }
                 }
                 Some(Thing::Placeable(p)) => {
@@ -975,6 +993,10 @@ impl PlaySim {
                 }
                 None => println!("ui: party member {id:#x} ({tag}) has no copy in the scene made from it, and none stands within half a metre of where the simulation put it: nothing shows it"),
             }
+        }
+        // Any base-module door left unmatched was destroyed on an earlier visit before re-entering.
+        for (inst_idx, _) in free_doors {
+            self.stale_scene_instances.push(inst_idx);
         }
     }
 
@@ -1646,10 +1668,18 @@ impl PlaySim {
             return;
         }
         let Some(area) = self.runner.server.area.as_ref() else { return };
+        for inst_idx in self.stale_scene_instances.drain(..) {
+            let _ = scene.hide_object(inst_idx);
+        }
+        let snap_doors = std::mem::take(&mut self.doors_need_snap);
         for (&id, (instance, shown_state)) in self.doors.iter_mut() {
             let Some(Thing::Door(d)) = area.get(ObjectId(id)) else { continue };
             if d.current_open_state != *shown_state {
                 let was = std::mem::replace(shown_state, d.current_open_state);
+                if snap_doors {
+                    scene.snap_door_animation(*instance, d.current_open_state);
+                    continue;
+                }
                 // CSWCDoor::AnimationUpdate's opening or closing sound (door_client.rs).
                 if let (Some(sounds), Some(inst)) = (&self.door_sounds, scene.instances.get(*instance))
                     && let Some(tsl_render::door_client::Effect::OneShot { resref, position, height, .. }) = sounds.for_change(d.appearance, d.generic_type, was, d.current_open_state, inst.placed.position)

@@ -274,6 +274,7 @@ pub fn test_direct_line(
     let mut position = start;
     let (mut min_z, mut max_z) = (0.0f32, 0.0f32);
     let mut rooms_crossed = 0;
+    let mut retried_start_room = false;
     loop {
         let Some(current) = room else { return Ok(DirectLine::OffWalkmesh) };
         let mesh = rooms.mesh(current);
@@ -281,6 +282,30 @@ pub fn test_direct_line(
             Some(mesh) => mesh.walk_segment(position, end, min_z, max_z)?,
             None => Walk { placed: false, start: position, end, min_z, max_z, exit_edge: None },
         };
+        // `get_room(start)` scans rooms in layout order and retries misses with a fixed `(+0.001, +0.001)`
+        // nudge. When `start` sits millimeters across a diagonal room seam on the opposite side of that nudge
+        // (e.g. `001ebo` garage `sealed_door1` crossing from `001ebo4` room 2 into `001ebo7` room 11),
+        // `get_room` can pick the neighbor room whose `clip_segment` then sees `start -> end` pointing away
+        // (`inside = false`). Fall back once to the room whose walkmesh actually places `start -> end`.
+        if rooms_crossed == 0 && !walk.placed && !retried_start_room {
+            retried_start_room = true;
+            let mut alt_room = None;
+            for r_idx in 0..rooms.count() {
+                if r_idx == current || rooms.is_placeholder(r_idx) {
+                    continue;
+                }
+                if let Some(alt_mesh) = rooms.mesh(r_idx)
+                    && alt_mesh.walk_segment(position, end, min_z, max_z)?.placed
+                {
+                    alt_room = Some(r_idx);
+                    break;
+                }
+            }
+            if let Some(alt) = alt_room {
+                room = Some(alt);
+                continue;
+            }
+        }
         let mut verdict = None;
         if walk.placed {
             min_z = r(w(walk.min_z) - w(HEIGHT_SLACK));

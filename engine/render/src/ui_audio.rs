@@ -454,13 +454,14 @@ impl UiAudio {
     }
 
     /// CGuiInGame::LoadAmbientTrackForDialog: streams a DLG's `AmbientTrack` (e.g.
-    /// `mus_sion` on Harbinger arrival, `mus_s_telepathy` on Kreia's telepathy) looping on
-    /// priority group 4 (`LOOPING_AREAWIDE_AMBIENTS`, unducked during conversation).
+    /// `mus_sbat_260` on HK-50 emergence, `mus_s_kreiadark` on intro, `mus_sion` on Harbinger
+    /// arrival) once (`Play(resref, 8, 0, 1, 0)` where Miles loop_count 1 = one-shot, non-looping)
+    /// on priority group 4 (`LOOPING_AREAWIDE_AMBIENTS`, unducked during conversation).
     pub fn dialog_ambient(&mut self, name: &str) -> u32 {
         self.dialog_ambient_stop();
         let id = self.system.new_stream();
         self.system.stream_set_group(id, tsl_audio::levels::group::LOOPING_AREAWIDE_AMBIENTS);
-        self.system.stream_set_looping(id, true);
+        self.system.stream_set_looping(id, false);
         self.system.now_ms = self.now_ms();
         let mut ms = 0;
         'probe: for dir in [files::Stream::Sounds, files::Stream::Music] {
@@ -473,7 +474,7 @@ impl UiAudio {
         }
         if ms > 0 {
             self.dialog_ambient = Some(id);
-            self.log(&format!("dialog ambient {name}: {ms} ms (group 4, looping)"));
+            self.log(&format!("dialog ambient {name}: {ms} ms (group 4, one-shot)"));
         } else {
             self.system.stream_remove(id);
             self.log(&format!("dialog ambient {name}: no StreamSounds/StreamMusic file opened"));
@@ -487,6 +488,18 @@ impl UiAudio {
         self.system.now_ms = self.now_ms();
         self.system.stream_fade_out(id, 500);
         true
+    }
+
+    #[cfg(test)]
+    pub fn open_silent(game: &Path) -> Result<UiAudio, String> {
+        let mixer = Arc::new(Mutex::new(Mixer::new(48000)));
+        UiAudio::open(game, Some((mixer, true)))
+    }
+
+    #[cfg(test)]
+    pub fn dialog_ambient_looping(&self) -> Option<bool> {
+        let id = self.dialog_ambient?;
+        self.system.stream(id).map(|s| s.looping)
     }
 }
 

@@ -37,6 +37,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::rc::Rc;
 
 use bytemuck::{Pod, Zeroable};
@@ -1917,7 +1918,7 @@ struct GlbGpuTemplate {
 struct GlbInstanceGpu {
     resref: String,
     model_ptr: usize,
-    template: Rc<GlbGpuTemplate>,
+    template: Arc<GlbGpuTemplate>,
     state: GlbInstanceState,
     /// Per-primitive dynamic vertex buffers ONLY for skinned primitives (preallocated once).
     vertex_buffers: Vec<Option<wgpu::Buffer>>,
@@ -1945,7 +1946,7 @@ pub struct RedeemedPbrGpu {
     draw_group: wgpu::BindGroup,
     white_tex: wgpu::TextureView,
     flat_normal_tex: wgpu::TextureView,
-    templates: HashMap<String, Rc<GlbGpuTemplate>>,
+    templates: HashMap<String, Arc<GlbGpuTemplate>>,
     instances: HashMap<usize, GlbInstanceGpu>,
     draw_list: Vec<PendingPbrDraw>,
     uniform_bytes: Vec<u8>,
@@ -2102,7 +2103,7 @@ impl RedeemedPbrGpu {
                         "redeemed glb: mounted [{key}] <- {} ({prim_count} prims, {bone_count} bones, {img_count} PNGs)",
                         path.display()
                     );
-                    self.templates.insert(key, Rc::new(template));
+                    self.templates.insert(key, Arc::new(template));
                 }
                 Err(e) => {
                     eprintln!("redeemed glb: failed loading [{key}] ({}): {e}", path.display());
@@ -2191,7 +2192,7 @@ impl RedeemedPbrGpu {
                 .get(&inst_idx)
                 .is_none_or(|g| g.resref != resref || g.model_ptr != model_ptr);
             if needs_init {
-                let template = Rc::clone(&self.templates[&resref]);
+                let template = Arc::clone(&self.templates[&resref]);
                 let state = GlbInstanceState::new(&template.asset, &inst.model, &inst.rest_model);
                 let vertex_buffers = template
                     .primitives

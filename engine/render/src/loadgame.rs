@@ -108,6 +108,39 @@ impl Session {
                 None => println!("load: no waypoint {waypoint} in {module}: the player where the save has it"),
             }
         }
+        // Rescue a loaded player trapped inside a placeable or closed door (e.g. an autosave
+        // captured inside 101per's kolto tank before the OnEnter wakeup cutscene moved the PC).
+        if let Some(sim) = area.sim.as_ref() {
+            let p = spawn.spot.0;
+            let clear = tsl_walkmesh::no_non_walk_polys_detailed(
+                sim,
+                p,
+                p,
+                p[2] + 0.1,
+                p[2] + 1.6,
+                0.35,
+                &[],
+                None,
+                false,
+            )
+            .map(|(ok, _)| ok)
+            .unwrap_or(true);
+            if !clear {
+                let walker = tsl_walkmesh::Walker::new(tsl_render::player::PLAYER_ID, 0.35, 0.35, 1.7);
+                if let Ok(Some(safe)) = sim.compute_safe_location(p, 6.0, &walker, true) {
+                    println!(
+                        "load: rescued player from obstructed spot ({:.3},{:.3},{:.3}) -> safe walkable ({:.3},{:.3},{:.3})",
+                        p[0], p[1], p[2], safe[0], safe[1], safe[2]
+                    );
+                    spawn.spot.0 = safe;
+                    if let Some(idx) = spawn.object
+                        && let Some(obj) = area.objects.get_mut(idx)
+                    {
+                        obj.position = safe;
+                    }
+                }
+            }
+        }
         if let Some(d) = &decided
             && d.start_module.is_some()
         {

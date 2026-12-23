@@ -3879,6 +3879,10 @@ struct SparringEnemy {
     /// Authoritative KOTOR II Armor Class & Attack Bonus for Redeemed Action Combat d20 To-Hit!
     ac: i32,
     attack_bonus: i32,
+    /// Authoritative KOTOR II total creature level (`1..=50`) for early-game campaign damage scaling.
+    sim_level: i32,
+    /// True when the area walkmesh and closed doors leave a clear line of sight to the player.
+    has_los: bool,
     /// Boss crowd-control diminishing returns (`1.0 -> 0.5 -> 0.25 -> Unstoppable 4.5 s`).
     boss_cc_dr: BossCcDiminishingReturns,
     /// Remaining Shocked primer window (`4.5 s` from Lightning/Storm -> triggers Electro-Kinetic Detonation on Wave/Push!).
@@ -6604,6 +6608,12 @@ pub struct RedeemedPlaytest {
     tactical_int_combat: bool,
     /// Authoritative KOTOR II base Armor Class synced from `SimPartySnapshot::pc_ac`.
     sim_pc_ac: Option<i32>,
+    /// World-space AABBs `(min, max)` of currently closed doors in the area (for blaster bolt collision).
+    closed_door_boxes: Vec<([f32; 3], [f32; 3])>,
+    /// Authentic module `camerastyle.2da` camera style & eye height captured on module entry so
+    /// tight interior corridors (e.g. `001ebo`, `101per`) never get overridden with outdoor arena zoom.
+    baseline_camera_style: CameraStyle,
+    baseline_eye_height: f32,
     /// Phase D native 60 FPS `wgpu` 3D Swoop NASCAR & Jedi Starfighter Space Combat host.
     arcade: tsl_render::phase_d_arcade::PhaseDArcadeHost,
     /// True whenever `player_trauma` was healed outside a scene tick and needs scene sync on next frame.
@@ -7889,12 +7899,13 @@ pub(crate) fn enforce_redeemed_camera_standoff_and_framing_core(
                     }
                 }
                 if best_dist < 0.95 && best_dist <= standoff + 1e-3 {
-                    // Last-resort anti-skull-clip guard: keep camera clear of the hero's head sphere.
+                    // Last-resort anti-skull-clip guard: keep camera clear of the hero's head sphere
+                    // WITHOUT pushing Z upward into low interior corridor ceilings!
                     let safe_d = best_dist.max(0.95);
                     best_pos = Vec3::new(
                         feet.x + back_dir.x * safe_d,
                         feet.y + back_dir.y * safe_d,
-                        base_cam_z.max(feet.z + 1.95),
+                        base_cam_z,
                     );
                 }
                 chosen_cam = Some(best_pos);
@@ -7933,6 +7944,58 @@ pub(crate) fn enforce_redeemed_camera_standoff_and_framing_core(
         let target_pitch = (90.0 - waist_down_deg).clamp(REDEEMED_CAM_CLOSE_MIN_PITCH_DEG, base_pitch);
         follow.look_pitch = base_pitch + (target_pitch - base_pitch) * smooth_w;
     }
+}
+
+/// KOTOR II-faithful level/HP-proportional damage scaling for live campaign enemies (`sim_id.is_some()`),
+/// so early-game Level 1-3 foes (e.g. Peragus Mining Droids with ~16-24 HP) deal ~4-6 damage per blaster shot
+/// rather than endgame Arena damage (22-38), scaling smoothly up to `1.0` for Lv18+ Sith/bosses.
+pub(crate) fn campaign_enemy_damage_factor(level: i32, max_hp: i32) -> f32 {
+    let lvl_t = ((level.clamp(1, 20) - 1) as f32) / 19.0;
+    let hp_t = ((max_hp.clamp(10, 220) - 10) as f32) / 210.0;
+    (0.18 + 0.82 * lvl_t.max(hp_t * 0.85)).clamp(0.18, 1.0)
+}
+
+/// Ray-segment vs padded AABB slab test so blaster bolts collide cleanly with closed doors.
+pub(crate) fn segment_hits_any_aabb(a: Vec3, b: Vec3, boxes: &[([f32; 3], [f32; 3])]) -> bool {
+    if boxes.is_empty() {
+        return false;
+    }
+    let d = b - a;
+    const PAD: f32 = 0.08;
+    for &(mn, mx) in boxes {
+        let mut tmin = 0.0f32;
+        let mut tmax = 1.0f32;
+        let mut hit = true;
+        for axis in 0..3 {
+            let lo = mn[axis] - PAD;
+            let hi = mx[axis] + PAD;
+            let o = a[axis];
+            let dir = d[axis];
+            if dir.abs() < 1e-6 {
+                if o < lo || o > hi {
+                    hit = false;
+                    break;
+                }
+            } else {
+                let inv = 1.0 / dir;
+                let mut t1 = (lo - o) * inv;
+                let mut t2 = (hi - o) * inv;
+                if t1 > t2 {
+                    std::mem::swap(&mut t1, &mut t2);
+                }
+                tmin = tmin.max(t1);
+                tmax = tmax.min(t2);
+                if tmin > tmax {
+                    hit = false;
+                    break;
+                }
+            }
+        }
+        if hit {
+            return true;
+        }
+    }
+    false
 }
 
 /// Configures the opt-in Redeemed third-person action-combat follow camera (NEVER called in vanilla
@@ -9264,6 +9327,8 @@ fn spawn_sparring_enemies(
             enemy_saves: default_enemy_saves(spec.archetype, spec.is_boss),
             ac: default_enemy_d20_ac_ab(spec.archetype, spec.is_boss).0,
             attack_bonus: default_enemy_d20_ac_ab(spec.archetype, spec.is_boss).1,
+            sim_level: 18,
+            has_los: true,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -9414,6 +9479,8 @@ fn bind_module_hostile_creatures(
             enemy_saves: default_enemy_saves(EnemyArchetype::WildBeast, is_boss),
             ac: default_enemy_d20_ac_ab(EnemyArchetype::WildBeast, is_boss).0,
             attack_bonus: default_enemy_d20_ac_ab(EnemyArchetype::WildBeast, is_boss).1,
+            sim_level: 8,
+            has_los: true,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -9725,6 +9792,9 @@ impl RedeemedPlaytest {
             last_synced_sim_hp: None,
             tactical_int_combat: false,
             sim_pc_ac: None,
+            closed_door_boxes: Vec::new(),
+            baseline_camera_style: play.follow.style,
+            baseline_eye_height: play.follow.eye_height,
             arcade: tsl_render::phase_d_arcade::PhaseDArcadeHost::new(),
             player_trauma_dirty: false,
             force_cooldowns: [0.0; 16],
@@ -9889,7 +9959,12 @@ impl RedeemedPlaytest {
             font_data,
             icon_atlas,
         };
-        configure_combat_camera(scene, play);
+        // Preserve the module's authentic vanilla `camerastyle.2da` distance & height in campaign
+        // interiors (e.g. `001ebo`, `101per`); only expand to the 4.55 m arena camera in the
+        // outdoor Dantooine Arena sandbox so corridor ceilings never trigger camera collision jitter!
+        if !this.arena_weapon_pool.is_empty() {
+            configure_combat_camera(scene, play);
+        }
         play.follow.clear_target();
         play.follow_input.target_position = None;
         this.sync_saber_visual(scene, player_inst);
@@ -11222,6 +11297,7 @@ impl RedeemedPlaytest {
         if snap.pc_ac > 0 {
             self.sim_pc_ac = Some(snap.pc_ac);
         }
+        self.closed_door_boxes = snap.closed_door_boxes.clone();
         self.pending_sim_hostiles = snap.hostiles.clone();
         self.pending_sim_companions = Some(snap.companions.clone());
 
@@ -11542,7 +11618,17 @@ impl RedeemedPlaytest {
                 if Some(inst_idx) == player_inst || inst_idx >= scene.instances.len() {
                     continue;
                 }
-                if self.enemies.iter().any(|e| e.sim_id == Some(h.sim_id) || e.instance == inst_idx) {
+                if let Some(existing) = self.enemies.iter_mut().find(|e| e.sim_id == Some(h.sim_id) || e.instance == inst_idx) {
+                    existing.has_los = !h.los_blocked;
+                    if h.level > 0 {
+                        existing.sim_level = h.level;
+                    }
+                    if h.ac > 0 {
+                        existing.ac = h.ac.max(10);
+                    }
+                    if h.attack_bonus > 0 {
+                        existing.attack_bonus = h.attack_bonus.max(1);
+                    }
                     continue;
                 }
                 let inst = &scene.instances[inst_idx];
@@ -11631,6 +11717,8 @@ impl RedeemedPlaytest {
                     enemy_saves: default_enemy_saves(arch, is_boss),
                     ac: h.ac.max(10),
                     attack_bonus: h.attack_bonus.max(1),
+                    sim_level: h.level.max(1),
+                    has_los: !h.los_blocked,
                     boss_cc_dr: BossCcDiminishingReturns::new(),
                     shocked_s: 0.0,
                     cryo_slow_s: 0.0,
@@ -22750,9 +22838,12 @@ impl RedeemedPlaytest {
             // `stick.distance`, `stick.tilt`) so the somersaulting hero sits dead-center with
             // generous sky headroom below the top HUD bar AND the ground enemy remains in frame!
             let vault_arc_norm = (4.0 * t * (1.0 - t)).clamp(0.0, 1.0);
-            play.follow.stick.eye_height = 1.08 + 1.45 * vault_arc_norm;
-            play.follow.stick.distance = 4.55 + 2.35 * vault_arc_norm;
-            play.follow.stick.tilt = -10.0 + 4.0 * vault_arc_norm;
+            let base_eye = if self.arena_weapon_pool.is_empty() { self.baseline_eye_height } else { 1.08 };
+            let base_dist = if self.arena_weapon_pool.is_empty() { self.baseline_camera_style.distance } else { 4.55 };
+            let base_tilt = if self.arena_weapon_pool.is_empty() { self.baseline_camera_style.pitch - 90.0 } else { -10.0 };
+            play.follow.stick.eye_height = base_eye + 1.15 * vault_arc_norm;
+            play.follow.stick.distance = base_dist + 1.65 * vault_arc_norm;
+            play.follow.stick.tilt = base_tilt + 4.0 * vault_arc_norm;
 
             // Smoothly spin player facing & follow camera 180° onto the enemy's unprotected back on descent!
             if t >= 0.48
@@ -22801,12 +22892,15 @@ impl RedeemedPlaytest {
             }
 
             if t >= 1.0 || !self.controller.combo.is_evading() {
+                let base_eye = if self.arena_weapon_pool.is_empty() { self.baseline_eye_height } else { 1.08 };
+                let base_dist = if self.arena_weapon_pool.is_empty() { self.baseline_camera_style.distance } else { 4.55 };
+                let base_tilt = if self.arena_weapon_pool.is_empty() { self.baseline_camera_style.pitch - 90.0 } else { -10.0 };
                 play.player.pos.z = gz;
-                play.follow.stick.eye_height = 1.08;
-                play.follow.stick.distance = 4.55;
-                play.follow.stick.tilt = -10.0;
-                play.follow.eye_height = 1.08;
-                play.follow.tilt = -10.0;
+                play.follow.stick.eye_height = base_eye;
+                play.follow.stick.distance = base_dist;
+                play.follow.stick.tilt = base_tilt;
+                play.follow.eye_height = base_eye;
+                play.follow.tilt = base_tilt;
                 self.controller.set_position(play.player.pos);
                 self.active_vault = None;
             } else {
@@ -23385,10 +23479,22 @@ impl RedeemedPlaytest {
         while i < self.active_bolts.len() {
             let mut remove = false;
             let mut bolt = self.active_bolts[i];
+            let prev_pos = bolt.pos;
             bolt.age_s += dt;
             bolt.pos += bolt.vel * dt;
 
-            if bolt.team == BoltTeam::DeflectedStray {
+            if segment_hits_any_aabb(prev_pos, bolt.pos, &self.closed_door_boxes) {
+                let _ = scene.add_visual_effect(&VfxRequest {
+                    visual: 1009,
+                    once: true,
+                    on: On::Point(bolt.pos),
+                    other: None,
+                    source_flag: 0,
+                    target_flag: 0,
+                    size: None,
+                });
+                remove = true;
+            } else if bolt.team == BoltTeam::DeflectedStray {
                 if bolt.age_s >= bolt.max_age_s {
                     remove = true;
                 }
@@ -24563,7 +24669,18 @@ impl RedeemedPlaytest {
             let dist = to_player.length();
             let dist_from_spawn = (e.pos - e.spawn_pos).truncate().length();
             let combat_ai = !is_dummy && (e.is_module_hostile || arena_combat_ai);
-            let can_discover = combat_ai && !manual_disengage_active && e.mind_tricked_s <= 0.0;
+            let e_has_los = e.has_los || e.sim_id.is_none();
+            let can_discover = combat_ai && !manual_disengage_active && e.mind_tricked_s <= 0.0 && e_has_los;
+            let e_dmg_scale = if e.sim_id.is_some() && !e.is_boss {
+                dmg_scale * campaign_enemy_damage_factor(e.sim_level, e.max_hp)
+            } else {
+                dmg_scale
+            };
+            let e_min_dmg: i32 = if e.sim_id.is_some() && !e.is_boss { 2 } else { 6 };
+            if !e_has_los && e.duel_attack.is_some() {
+                e.duel_attack = None;
+                clear_enemy_telegraph_vfx(scene, e);
+            }
             let prev_aggro = e.aggro;
             let next_aggro = if is_dummy {
                 if dist_from_spawn > 8.0 && e.time_since_hit_s >= 2.2 {
@@ -24716,9 +24833,10 @@ impl RedeemedPlaytest {
                 }
             }
 
-            // V6 Intelligence-Scaled, Difficulty-Scaled & Nemesis-Adapted Combat AI (ONLY while `Aggro`!)
+            // V6 Intelligence-Scaled, Difficulty-Scaled & Nemesis-Adapted Combat AI (ONLY while `Aggro` AND has LOS!)
             if combat_ai
                 && e.aggro == EnemyAggroState::Aggro
+                && e_has_los
                 && !self.player_dead
                 && !rising
                 && e.insanity_s <= 0.0
@@ -25531,7 +25649,7 @@ impl RedeemedPlaytest {
                                 EnemyArchetype::WildBeast => (0.36, 0.78, 99.0, 1.04, 18, 0.52, 0.82),
                                 _ => (0.36, 0.74, 1.12, 1.42, 22, 0.32, 0.52),
                             };
-                            let base_dmg = ((raw_dmg as f32) * dmg_scale).round().max(4.0) as i32;
+                            let base_dmg = ((raw_dmg as f32) * e_dmg_scale).round().max(e_min_dmg as f32) as i32;
                             // Forward lunge step during attack windup if player backed up slightly!
                             if dist > 2.15 && dist < 4.6 && atk.elapsed_s < t_end - 0.18 {
                                 let dir = to_player / dist;
@@ -25687,7 +25805,7 @@ impl RedeemedPlaytest {
                                         };
                                         incoming_strikes.push(IncomingEnemyStrike {
                                             enemy_idx: idx,
-                                            base_dmg: ((raw as f32) * dmg_scale).round().max(6.0) as i32,
+                                            base_dmg: ((raw as f32) * e_dmg_scale).round().max(e_min_dmg as f32) as i32,
                                             unblockable: false,
                                             is_force: false,
                                             drain_heal_hp: 0,
@@ -25751,7 +25869,7 @@ impl RedeemedPlaytest {
                                         };
                                         let assassin_flank = e.archetype == EnemyArchetype::SithAssassin
                                             && is_enemy_flank_sneak_attack(e.pos, player_pos, play.player.facing);
-                                        let mut hvy_dmg = ((raw as f32) * dmg_scale).round().max(8.0) as i32;
+                                        let mut hvy_dmg = ((raw as f32) * e_dmg_scale).round().max((e_min_dmg + 2) as f32) as i32;
                                         if assassin_flank {
                                             hvy_dmg = ((hvy_dmg as f32) * 1.45).round() as i32;
                                         }
@@ -25811,7 +25929,7 @@ impl RedeemedPlaytest {
                                     } else {
                                         incoming_strikes.push(IncomingEnemyStrike {
                                             enemy_idx: idx,
-                                            base_dmg: ((34.0 * dmg_scale).round() as i32).max(10),
+                                            base_dmg: ((34.0 * e_dmg_scale).round() as i32).max(e_min_dmg + 2),
                                             unblockable: false,
                                             is_force: true,
                                             drain_heal_hp: 0,
@@ -25865,7 +25983,7 @@ impl RedeemedPlaytest {
                                     } else {
                                         incoming_strikes.push(IncomingEnemyStrike {
                                             enemy_idx: idx,
-                                            base_dmg: ((38.0 * dmg_scale).round() as i32).max(12),
+                                            base_dmg: ((38.0 * e_dmg_scale).round() as i32).max(e_min_dmg + 2),
                                             unblockable: false,
                                             is_force: true,
                                             drain_heal_hp: 0,
@@ -25918,7 +26036,7 @@ impl RedeemedPlaytest {
                                     } else {
                                         incoming_strikes.push(IncomingEnemyStrike {
                                             enemy_idx: idx,
-                                            base_dmg: ((34.0 * dmg_scale).round() as i32).max(10),
+                                            base_dmg: ((34.0 * e_dmg_scale).round() as i32).max(e_min_dmg + 2),
                                             unblockable: true,
                                             is_force: true,
                                             drain_heal_hp: 160,
@@ -25967,7 +26085,7 @@ impl RedeemedPlaytest {
                                     } else {
                                         incoming_strikes.push(IncomingEnemyStrike {
                                             enemy_idx: idx,
-                                            base_dmg: ((26.0 * dmg_scale).round() as i32).max(8),
+                                            base_dmg: ((26.0 * e_dmg_scale).round() as i32).max(e_min_dmg + 1),
                                             unblockable: true,
                                             is_force: true,
                                             drain_heal_hp: 0,
@@ -26002,7 +26120,7 @@ impl RedeemedPlaytest {
                                     shooter_idx: idx,
                                     from: muzzle,
                                     target: aim_target,
-                                    base_dmg: ((bolt_raw_dmg * dmg_scale).round() as i32).max(6),
+                                    base_dmg: ((bolt_raw_dmg * e_dmg_scale).round() as i32).max(e_min_dmg),
                                     unblockable: false,
                                 });
                             }
@@ -26049,7 +26167,7 @@ impl RedeemedPlaytest {
                                     shooter_idx: idx,
                                     from: muzzle,
                                     target: player_pos + Vec3::Z * 1.15,
-                                    base_dmg: ((38.0 * dmg_scale).round() as i32).max(10),
+                                    base_dmg: ((38.0 * e_dmg_scale).round() as i32).max(e_min_dmg + 2),
                                     unblockable: true,
                                 });
                             }
@@ -27258,14 +27376,18 @@ impl RedeemedPlaytest {
         }
 
         // Enforce Redeemed follow-camera standoff (>= 2.20 m) and close-range boot-framing pitch
-        // right after `play.frame()`'s wall collision rays (zero touches to vanilla `FollowCamera`!).
-        enforce_redeemed_camera_standoff_and_framing(
-            scene,
-            play,
-            &mut self.last_cam_wall_slide_sign,
-            self.active_vault.is_some(),
-            self.overlay_in_dialog,
-        );
+        // ONLY during active combat or in the outdoor Dantooine Arena — during peaceful exploration
+        // in tight interior modules (`001ebo`, `101per`), keep vanilla `StickCamera` 100% untouched
+        // so corridor ceilings and doorframes never trigger frame-to-frame camera jitter!
+        if self.combat_mode || !self.arena_weapon_pool.is_empty() {
+            enforce_redeemed_camera_standoff_and_framing(
+                scene,
+                play,
+                &mut self.last_cam_wall_slide_sign,
+                self.active_vault.is_some(),
+                self.overlay_in_dialog,
+            );
+        }
 
         // Near-camera non-combatant bystander/companion occlusion hide: if a friendly companion or
         // passive module NPC steps right into the camera lens (`< 2.15 m`) or blocks the camera-to-
@@ -28835,6 +28957,7 @@ impl RedeemedPlaytest {
         self.companion_brains.clear();
         self.active_combat_companion_poses.clear();
         self.pending_sim_hostiles.clear();
+        self.closed_door_boxes.clear();
         self.pending_sim_companions = None;
         self.pending_sim_kills.clear();
         self.pending_sim_enemy_hps.clear();
@@ -28927,7 +29050,10 @@ impl RedeemedPlaytest {
         self.stim_speed_mult = 1.0;
         self.action_bar = RedeemedActionBarState::default();
         self.killed_by.clear();
-        configure_combat_camera(scene, play);
+        // Capture the newly loaded module's authentic vanilla `camerastyle.2da` style & eye height
+        // instead of forcing the outdoor 4.55 m arena camera inside tight corridor modules!
+        self.baseline_camera_style = play.follow.style;
+        self.baseline_eye_height = play.follow.eye_height;
         play.follow.clear_target();
         play.follow_input.target_position = None;
         bind_module_hostile_creatures(scene, play, &mut self.enemies);
@@ -34921,6 +35047,7 @@ mod tests {
                 wields_blaster: false,
                 ac: 18,
                 attack_bonus: 11,
+                ..SimHostileRef::default()
             }],
             ..SimPartySnapshot::default()
         };
@@ -35008,6 +35135,7 @@ mod tests {
             wields_blaster: false,
             ac: 18,
             attack_bonus: 11,
+            ..SimHostileRef::default()
         };
         let (arch, is_boss) = classify_sim_hostile_archetype(&boss_ref);
         assert_eq!(arch, EnemyArchetype::PrototypeFurnaceDroid);

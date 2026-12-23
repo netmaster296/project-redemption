@@ -130,7 +130,7 @@ struct GpuItem {
     index_buffer: wgpu::Buffer,
     index_count: u32,
     /// One per flipbook frame (usually one).
-    bind_groups: Vec<Rc<wgpu::BindGroup>>,
+    bind_groups: Vec<Arc<wgpu::BindGroup>>,
     /// Local bounding sphere.
     centre: Vec3,
     radius: f32,
@@ -140,6 +140,15 @@ struct GpuItem {
     dangly_version: u32,
     /// A skinned item's bumped-out shell vertices (src/vfx.rs), made at its first shell.
     shell_buffer: Option<wgpu::Buffer>,
+}
+
+struct OffscreenReadback {
+    width: u32,
+    height: u32,
+    row: u32,
+    target: wgpu::Texture,
+    view: wgpu::TextureView,
+    buffer: wgpu::Buffer,
 }
 
 pub struct Gpu {
@@ -182,13 +191,20 @@ pub struct Gpu {
     white: wgpu::TextureView,
     black_cube: wgpu::TextureView,
     black: wgpu::TextureView,
-    textures: HashMap<(String, usize), Rc<wgpu::TextureView>>,
+    textures: HashMap<(String, usize), Arc<wgpu::TextureView>>,
     /// The procedural textures (proc_tex): their controllers, and the GPU textures their
     /// rebuilt pixels go to.
     procedural: crate::proc_tex::run::Runner,
     procedural_textures: HashMap<String, wgpu::Texture>,
-    material_groups: HashMap<String, Rc<wgpu::BindGroup>>,
+    material_groups: HashMap<String, Arc<wgpu::BindGroup>>,
     items: Vec<GpuItem>,
+    /// Per-scene cached `GpuItem` vectors (keyed by GUI view serial) so multi-view screens like
+    /// the Galaxy Map (`3D_PlanetDisplay` + `3D_PlanetModel`) swap buffers in O(1) without
+    /// re-uploading meshes every frame.
+    scene_items_cache: HashMap<u64, Vec<GpuItem>>,
+    active_scene_key: Option<u64>,
+    /// Reusable offscreen render target + staging buffer for `render_rgba`.
+    offscreen_readback: Option<OffscreenReadback>,
     samples: u32,
     post_shader: Option<wgpu::ShaderModule>,
     targets: Option<Targets>,
@@ -620,6 +636,9 @@ impl Gpu {
             procedural_textures: HashMap::new(),
             material_groups: HashMap::new(),
             items: Vec::new(),
+            scene_items_cache: HashMap::new(),
+            active_scene_key: None,
+            offscreen_readback: None,
             samples,
             post_shader: None,
             targets: None,
@@ -970,7 +989,7 @@ impl Gpu {
     }
 
     /// A texture's view on the GPU: frame `frame` of a flipbook, or the cube map.
-    fn texture_view(&mut self, texture: &LoadedTexture, frame: usize) -> Rc<wgpu::TextureView> {
+    fn texture_view(&mut self, texture: &LoadedTexture, frame: usize) -> Arc<wgpu::TextureView> {
         let key = (texture.name.clone(), frame);
         if let Some(view) = self.textures.get(&key) {
             return view.clone();
@@ -1017,12 +1036,12 @@ impl Gpu {
             self.procedural_textures.insert(texture.name.to_ascii_lowercase(), gpu_texture.clone());
         }
         let dimension = if t.cube { wgpu::TextureViewDimension::Cube } else { wgpu::TextureViewDimension::D2 };
-        let view = Rc::new(gpu_texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() }));
+        let view = Arc::new(gpu_texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() }));
         self.textures.insert(key, view.clone());
         view
     }
 
-    fn material_group(&mut self, scene: &Scene, item: &DrawItem, frame: usize, lightmap_frame: usize) -> Rc<wgpu::BindGroup> {
+    fn material_group(&mut self, scene: &Scene, item: &DrawItem, frame: usize, lightmap_frame: usize) -> Arc<wgpu::BindGroup> {
         let m = &item.material;
         // A hologram creature's part samples Holotex on unit 1: bound in the lightmap's slot.
         let flags = &scene.gob_flags;
@@ -1041,7 +1060,7 @@ impl Gpu {
         envmap: Option<&Rc<LoadedTexture>>,
         frame: usize,
         lightmap_frame: usize,
-    ) -> Rc<wgpu::BindGroup> {
+    ) -> Arc<wgpu::BindGroup> {
         let name = |t: Option<&Rc<LoadedTexture>>| t.map_or("-".to_string(), |t| t.name.clone());
         let key = format!("{}#{frame}|{}#{lightmap_frame}|{}", name(diffuse), name(lightmap), name(envmap));
         if let Some(group) = self.material_groups.get(&key) {
@@ -1071,16 +1090,46 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(env_2d) },
             ],
         });
-        let group = Rc::new(group);
+        let group = Arc::new(group);
         self.material_groups.insert(key, group.clone());
         group
     }
 
     /// Uploads the scene's meshes and textures.
     pub fn load_scene(&mut self, scene: &Scene) {
+        self.active_scene_key = None;
+        self.scene_items_cache.clear();
         self.items.clear();
         if let Some(pbr) = &mut self.redeemed_pbr {
             pbr.clear_instances();
+        }
+        self.load_new_items(scene);
+    }
+
+    /// Switches to a cached per-view `GpuItem` buffer set identified by `key` in O(1), uploading
+    /// meshes only on first sight (or when `scene.items` grows) so multi-view GUI panels like
+    /// Galaxy Map never re-upload geometry every frame.
+    pub fn load_cached_scene(&mut self, key: u64, scene: &Scene) {
+        if self.active_scene_key != Some(key) {
+            if let Some(prev) = self.active_scene_key.take() {
+                if self.scene_items_cache.len() >= 16 {
+                    self.scene_items_cache.clear();
+                }
+                let prev_items = std::mem::take(&mut self.items);
+                self.scene_items_cache.insert(prev, prev_items);
+            } else {
+                self.items.clear();
+            }
+            if let Some(cached) = self.scene_items_cache.remove(&key) {
+                self.items = cached;
+            }
+            self.active_scene_key = Some(key);
+            if let Some(pbr) = &mut self.redeemed_pbr {
+                pbr.clear_instances();
+            }
+        }
+        if self.items.len() > scene.items.len() {
+            self.items.clear();
         }
         self.load_new_items(scene);
     }
@@ -1189,7 +1238,7 @@ impl Gpu {
         let mut particle_vertices: Vec<ParticleVertex> = Vec::new();
         let batches = scene.particle_batches(camera.position, camera.forward(), &mut particle_vertices);
         self.upload_particles(&particle_vertices);
-        let particle_groups: Vec<Rc<wgpu::BindGroup>> =
+        let particle_groups: Vec<Arc<wgpu::BindGroup>> =
             batches.iter().map(|b| self.texture_group(scene.emitters[b.emitter].texture.as_ref(), None, None, 0, 0)).collect();
 
         // The draws: each item at its transform (a chunk model at each of its particles).
@@ -1226,7 +1275,7 @@ impl Gpu {
 
         // The lens flares, two triangles each.
         let flares = scene.flares(camera.position, camera.orientation());
-        let flare_groups: Vec<Rc<wgpu::BindGroup>> = flares.iter().map(|f| self.texture_group(f.texture.as_ref(), None, None, 0, 0)).collect();
+        let flare_groups: Vec<Arc<wgpu::BindGroup>> = flares.iter().map(|f| self.texture_group(f.texture.as_ref(), None, None, 0, 0)).collect();
         if !flares.is_empty() {
             let vertices: Vec<ParticleVertex> = flares.iter().flat_map(|f| [0, 1, 2, 0, 2, 3].map(|k| f.vertices[k])).collect();
             let bytes = std::mem::size_of_val(vertices.as_slice()) as u64;
@@ -1378,7 +1427,7 @@ impl Gpu {
         // its blend array having two entries, Material::SetBlendingMode(1) sets the TXI's blend.
         // In Force sight DrawBumpedOutShellVP calls before its RenderFlat: the flat
         // highlight or grey program on the shell texture, with its blend (skin_blur.rs `shell_fragment`).
-        type ShellDraw = (usize, Rc<wgpu::BindGroup>, tsl_formats::txi::Blending, Option<crate::fragment_view::BlendFunc>);
+        type ShellDraw = (usize, Arc<wgpu::BindGroup>, tsl_formats::txi::Blending, Option<crate::fragment_view::BlendFunc>);
         let mut shell_at: Vec<Option<ShellDraw>> = vec![None; draws.len()];
         for (k, (d, texture, bump, blending)) in shell_specs.iter().enumerate() {
             let (i, transform) = draws[*d];
@@ -1893,50 +1942,65 @@ impl Gpu {
     /// rows, top first, opaque (a GUI's 3D view drawn into a texture, gui_chargen.rs).
     pub fn render_rgba(&mut self, scene: &Scene, camera: &Camera, options: &Options, overlay: crate::overlay::OverlayPass<'_>) -> Result<Vec<u8>, String> {
         let (width, height) = (options.width.max(1), options.height.max(1));
-        let target = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("screenshot"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COLOUR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = target.create_view(&Default::default());
-        self.render(scene, camera, options, &view, COLOUR_FORMAT);
-        overlay(&self.device, &self.queue, &view, (width, height));
         let row = (width * 4).div_ceil(256) * 256;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: (row * height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let need_new = self
+            .offscreen_readback
+            .as_ref()
+            .is_none_or(|rb| rb.width != width || rb.height != height);
+        if need_new {
+            let target = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("screenshot"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLOUR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = target.create_view(&Default::default());
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: (row * height) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.offscreen_readback = Some(OffscreenReadback { width, height, row, target, view, buffer });
+        }
+        let rb = self.offscreen_readback.take().unwrap();
+        self.render(scene, camera, options, &rb.view, COLOUR_FORMAT);
+        overlay(&self.device, &self.queue, &rb.view, (width, height));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: &rb.target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(height) },
+                buffer: &rb.buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(rb.row), rows_per_image: Some(height) },
             },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         self.queue.submit([encoder.finish()]);
-        let slice = buffer.slice(..);
+        let slice = rb.buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.device.poll(wgpu::PollType::Wait).map_err(|e| format!("GPU poll: {e}"))?;
-        let mapped = slice.get_mapped_range();
-        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-        for y in 0..height as usize {
-            pixels.extend_from_slice(&mapped[y * row as usize..][..(width * 4) as usize]);
-        }
-        drop(mapped);
-        buffer.unmap();
-        for px in pixels.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-        Ok(pixels)
+        let poll_res = self.device.poll(wgpu::PollType::Wait).map_err(|e| format!("GPU poll: {e}"));
+        let result = match poll_res {
+            Ok(_) => {
+                let mapped = slice.get_mapped_range();
+                let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+                for y in 0..height as usize {
+                    pixels.extend_from_slice(&mapped[y * rb.row as usize..][..(width * 4) as usize]);
+                }
+                drop(mapped);
+                rb.buffer.unmap();
+                for px in pixels.as_chunks_mut::<4>().0 {
+                    px[3] = 255;
+                }
+                Ok(pixels)
+            }
+            Err(e) => Err(e),
+        };
+        self.offscreen_readback = Some(rb);
+        result
     }
 }
 

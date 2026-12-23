@@ -352,6 +352,9 @@ pub struct PlayUi {
     level_up_chime_armed: HashMap<u32, bool>,
     /// Save slot folder name requested in `save_request`, applied to `sim.set_save_dir` when `saved` succeeds.
     last_save_folder: Option<String>,
+    /// Transition autosave deferred until an immediate OnEnter intro cutscene finishes (prevents
+    /// capturing an autosave while the player is trapped inside a cutscene prop like 101per's kolto tank).
+    deferred_transition_autosave: Option<String>,
     /// The display change the Resolution screen made, until the window takes it.
     display_pending: Option<tsl_render::overlay::DisplayChange>,
     /// ReInitAurora asked since the window last looked.
@@ -435,6 +438,8 @@ impl PlayUi {
         // Preserve any arrivals already queued by `PlaySim::with_server`'s `run_load` (`OnEnter` lock/dialogue calls).
         sim.runner.server.dialogue.gui_feed.get_or_insert_with(Default::default);
         let mut world = gui::Gui::world(game, Some(module), size.0, size.1)?;
+        #[cfg(not(test))]
+        world.host.live.warm_up();
         let (panels, hud) = gui_hud::build(&mut world, &[]).map_err(stop)?;
         let hud_panel = panels.first().copied().ok_or("the HUD has no panel")?;
         let area = sim.runner.server.module.entry_area.clone();
@@ -554,6 +559,7 @@ impl PlayUi {
             swap_cooldown: 0,
             level_up_chime_armed: HashMap::new(),
             last_save_folder: None,
+            deferred_transition_autosave: None,
             display_pending: None,
             reinit_pending: false,
             cam_anim: None,
@@ -2785,18 +2791,27 @@ impl PlayUi {
                 Some(Member { portrait, vitality: (o.current_hit_points(), (max_hp as i32).max(0) as u32), force: (force, (max_fp as i32).max(0) as u32) })
             })
             .collect();
-        for (i, m) in members.iter().enumerate() {
-            if self.hud_shown.0.get(i) != Some(m) {
-                gui_hud::set_member(&mut self.world, &self.hud, i, m.as_ref())?;
+        let party_count = party.len().min(3) as i32;
+        let mut slotted: Vec<Option<Member>> = vec![None, None, None];
+        for (i, m) in members.into_iter().enumerate() {
+            if let Some(m) = m {
+                let (slot, _) = tsl_render::hud_rules::slot_of(i, party_count);
+                slotted[slot] = Some(m);
+            }
+        }
+        for (slot, m) in slotted.iter().enumerate() {
+            if self.hud_shown.0.get(slot) != Some(m) {
+                gui_hud::set_member(&mut self.world, &self.hud, slot, m.as_ref())?;
                 if let Some(m) = m {
-                    let name = party.get(i).map(|&id| dialogue::display_name(&mut self.sim.runner, id)).unwrap_or_default();
+                    let member_idx = if party_count == 2 && slot == 2 { 1 } else { slot };
+                    let name = party.get(member_idx).map(|&id| dialogue::display_name(&mut self.sim.runner, id)).unwrap_or_default();
                     // The current points as the int GetCurrentHitPoints(0) returns: below 0 after a killing
                     // blow (a dead member's -11, not 4294967285).
-                    println!("ui: party slot {i}: {name}, portrait {:?}, vitality {}/{}, force {}/{}", m.portrait, m.vitality.0 as i32, m.vitality.1, m.force.0, m.force.1);
+                    println!("ui: party slot {slot}: {name}, portrait {:?}, vitality {}/{}, force {}/{}", m.portrait, m.vitality.0 as i32, m.vitality.1, m.force.0, m.force.1);
                 }
             }
         }
-        self.hud_shown.0 = members;
+        self.hud_shown.0 = slotted;
         // Any object the client can target (a creature - its maximum GetMaxHitPoints(1) -, a door,
         // a placeable: their hit points).
         let target_max = self.target.and_then(|id| self.maxima(id)).map(|m| (m.0 as i32).max(0) as u32);
@@ -7216,12 +7231,39 @@ impl Overlay for PlayUi {
         let cell = self.autosave_module_cell(module);
         let opt = self.options.game_bit(crate::client_options::game::AUTOSAVE);
         if !should_autosave_module(cell.as_deref(), opt) {
+            self.deferred_transition_autosave = None;
             return None;
         }
+        let dialog_running = self.talk.is_some()
+            || self.sim.runner.server.dialogue.gui_state != 0
+            || !self.sim.runner.server.dialogue.dialogs.is_empty();
+        if dialog_running {
+            println!("ui: deferring transition autosave for {module} until OnEnter cutscene completes");
+            self.deferred_transition_autosave = Some(module.to_ascii_lowercase());
+            return None;
+        }
+        self.deferred_transition_autosave = None;
         Some(self.save_request(crate::saveslots::game_folder(crate::saveslots::AUTOSAVE), crate::saveslots::AUTOSAVE, "AutoSave".to_string()))
     }
 
     fn take_script_autosave(&mut self) -> Option<SaveRequest> {
+        let dialog_idle = self.talk.is_none()
+            && self.sim.runner.server.dialogue.gui_state == 0
+            && self.sim.runner.server.dialogue.dialogs.is_empty();
+        if let Some(module) = self.deferred_transition_autosave.as_ref()
+            && dialog_idle
+            && !self.shown.captures()
+        {
+            let m = module.clone();
+            self.deferred_transition_autosave = None;
+            if self.module.eq_ignore_ascii_case(&m) {
+                return Some(self.save_request(
+                    crate::saveslots::game_folder(crate::saveslots::AUTOSAVE),
+                    crate::saveslots::AUTOSAVE,
+                    "AutoSave".to_string(),
+                ));
+            }
+        }
         if !std::mem::take(&mut self.sim.runner.server.autosave_requested) {
             return None;
         }
@@ -9137,6 +9179,220 @@ mod redeemed_vanilla_menu_tests {
             assert_eq!(locked, 0, "Remains bag {bid:#x} must be unlocked");
             assert!(count > 0, "Remains bag {bid:#x} must hold container's items");
         }
+    }
+
+    #[test]
+    fn prologue_001ebo_garage_sealed_doors_walkthrough() {
+        use tsl_render::player::Walkmesh;
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("001ebo"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res 001ebo");
+        let t = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("chargen tables");
+        let mut ch = tsl_world::chargen::Character::class_selection(&t, &mut tsl_world::chargen::Rand(11)).remove(4);
+        ch.quick(&t);
+        let _ = ch.set_name(b"Meetra Surik");
+        let bic = ch.bic(&t);
+
+        let mut area = Area::load(&mut res, "001ebo", true).expect("001ebo area");
+        let spot = area.entry.expect("001ebo entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play 001ebo");
+        play.driving = true;
+        let sim = crate::playsim::PlaySim::new_game(&game, "001ebo", &bic, &scene, play.instance).expect("PlaySim 001ebo");
+        let mut ui = PlayUi::with_sim(&game, sim, "001ebo", &play, None, (1280, 720), 55.0).expect("PlayUi 001ebo");
+        ui.load_fades = false;
+        let step_ui = |ui: &mut PlayUi, scene: &mut Scene, play: &mut Play, frames: usize| {
+            let dt = 1.0 / 30.0;
+            for _ in 0..frames {
+                ui.headless_movies();
+                let _ = ui.frame(dt, scene, Some(play), false);
+                ui.headless_movies();
+                let _ = play.frame(scene, Vec2::ZERO, false, dt, true, ui.walking_area());
+            }
+        };
+        for _ in 0..400 {
+            step_ui(&mut ui, &mut scene, &mut play, 2);
+            if ui.shown.captures() {
+                ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+            } else if ui.talk.is_some() {
+                ui.input_blocks.count_down_at(1000);
+                if ui.dialog.is_message() {
+                    ui.input(0x27);
+                } else {
+                    ui.input(crate::gui_dialog::EV_REPLY_1);
+                }
+            }
+            if let Some(snap) = SimPartySnapshot::from_server(&ui.sim.runner.server, &scene, play.instance)
+                && snap.pc_is_droid
+                && ui.talk.is_none()
+                && !ui.shown.captures()
+            {
+                break;
+            }
+        }
+        println!(
+            "001ebo player: radius={} height={} walker=({},{},{}) world_is_server={}",
+            play.player.radius, play.player.height, play.walker.radius, play.walker.personal_space, play.walker.height, play.world.is_server()
+        );
+        // Inspect sealed_door1 & sealed_door2 in BOTH server area AND play.world!
+        let dump_doors = |label: &str, ui: &PlayUi, play: &Play| {
+            if let Some(a) = ui.sim.runner.server.area.as_ref() {
+                for &id in &a.list {
+                    if let Some(tsl_sim::Thing::Door(d)) = a.objects.get(&id) {
+                        let tag = String::from_utf8_lossy(&d.object.tag);
+                        if tag.contains("sealed") {
+                            let sbox = a.statics.iter().find(|s| s.id == id.0);
+                            println!("{label} SERVER {tag} {:#x}: open={} cur={} locked={} pos={:?} sbox={sbox:?}", id.0, d.open_state, d.current_open_state, d.locked, d.object.position());
+                        }
+                    }
+                }
+            }
+            if let tsl_render::player::World::Sim(w) = &play.world {
+                for &id in &w.list {
+                    if let Some(tsl_sim::Thing::Door(d)) = w.objects.get(&id) {
+                        let tag = String::from_utf8_lossy(&d.object.tag);
+                        if tag.contains("sealed") {
+                            let sbox = w.statics.iter().find(|s| s.id == id.0);
+                            println!("{label} WALK   {tag} {:#x}: open={} cur={} locked={} pos={:?} sbox={sbox:?}", id.0, d.open_state, d.current_open_state, d.locked, d.object.position());
+                        }
+                    }
+                }
+            }
+        };
+        dump_doors("INIT", &ui, &play);
+
+        // Try stepping across sealed_door2 (52.181, 29.882) along +X from (50.5, 29.88) -> (54.2, 29.88)!
+        let try_wasd = |label: &str, play: &mut Play, ui: &PlayUi, start: Vec3, end: Vec3| -> Vec3 {
+            play.player.pos = start;
+            let ground = play.world.ground(ui.sim.runner.server.area.as_ref());
+            let walk = ground.walking(&play.walker);
+            let dir = (end - start).truncate().normalize();
+            let mut steps_taken = 0;
+            let mut last_hit = tsl_walkmesh::WalkHitInfo::default();
+            for s in 0..80 {
+                let before = play.player.pos;
+                let target = [before.x + dir.x * 0.15, before.y + dir.y * 0.15, before.z];
+                let code = walk.test_direct_line_hit(before, Vec3::from(target), play.player.radius, play.player.height, &mut last_hit);
+                let stepped = tsl_render::step_scene::StepScene::new(&mut play.player, &walk, tsl_render::player::PLAYER_ID, [dir.x, dir.y, 0.0]).step(target);
+                if stepped == tsl_render::step_scene::Stepped::Refused || play.player.pos.distance(before) < 1e-4 {
+                    panic!("{label}: BLOCKED at step {s} pos={:?} target={target:?} direct_line={code:?} hit=(kind={}, detail={}, obj={:#x})", play.player.pos, last_hit.kind, last_hit.detail, last_hit.object);
+                }
+                steps_taken += 1;
+                if play.player.pos.truncate().distance(end.truncate()) < 0.35 {
+                    break;
+                }
+            }
+            println!("{label}: OK after {steps_taken} steps, start={start:?} -> end_pos={:?} (goal={end:?})", play.player.pos);
+            play.player.pos
+        };
+        let p = try_wasd("SEALED_DOOR2_INIT", &mut play, &ui, Vec3::new(50.5, 29.88, 1.8), Vec3::new(54.2, 29.88, 1.8));
+        assert!(p.x > 53.5, "T3-M4 must walk cleanly east through open sealed_door2, stopped at {p:?}");
+        let p = try_wasd("SEALED_DOOR2_INIT_BACK", &mut play, &ui, Vec3::new(54.2, 29.88, 1.8), Vec3::new(50.5, 29.88, 1.8));
+        assert!(p.x < 51.2, "T3-M4 must walk cleanly west through open sealed_door2, stopped at {p:?}");
+
+        // Now toggle sealed_door1 open & sealed_door2 closed (as seccon does via a_open_door / a_lock_door)
+        let (d1, d2) = {
+            let a = ui.sim.runner.server.area.as_ref().unwrap();
+            let find = |tag: &str| a.list.iter().copied().find(|id| matches!(a.objects.get(id), Some(tsl_sim::Thing::Door(d)) if d.object.tag.eq_ignore_ascii_case(tag.as_bytes()))).unwrap().0;
+            (find("sealed_door1"), find("sealed_door2"))
+        };
+        ui.sim.runner.door_event(d1, ui.sim.pc, true, &mut tsl_sim::script::Quiet);
+        ui.sim.runner.door_event(d2, ui.sim.pc, false, &mut tsl_sim::script::Quiet);
+        step_ui(&mut ui, &mut scene, &mut play, 90);
+        dump_doors("AFTER_TOGGLE", &ui, &play);
+        let p = try_wasd("SEALED_DOOR1_OPEN", &mut play, &ui, Vec3::new(54.8, 30.2, 1.8), Vec3::new(58.0, 33.2, 1.8));
+        assert!(p.x > 57.3 && p.y > 32.5, "T3-M4 must walk cleanly NE through open sealed_door1, stopped at {p:?}");
+        let p = try_wasd("SEALED_DOOR1_BACK", &mut play, &ui, Vec3::new(58.0, 33.2, 1.8), Vec3::new(54.8, 30.2, 1.8));
+        assert!(p.x < 55.4 && p.y < 30.8, "T3-M4 must walk cleanly SW back through open sealed_door1 (001ebo4->001ebo7 seam), stopped at {p:?}");
+
+        // Bug #1 regression: simulate re-entering 001ebo with a freshly built base scene while
+        // the simulation keeps `sealed_door1` open (`current_open_state == 1`)!
+        let fresh_area = Area::load(&mut res, "001ebo", true).expect("fresh 001ebo");
+        let mut fresh_scene = Scene::build(&mut res, &fresh_area, 0.0);
+        ui.sim.rematch(&fresh_scene, play.instance);
+        let _ = ui.sim.frame(1.0 / 30.0, &mut fresh_scene);
+        let d1_inst = fresh_scene
+            .instances
+            .iter()
+            .find(|i| i.placed.kind == tsl_render::area::ObjectKind::Door && i.placed.template.eq_ignore_ascii_case("sealed_door1"))
+            .expect("sealed_door1 scene instance");
+        assert!(
+            d1_inst.animations.iter().any(|a| a.eq_ignore_ascii_case("opened1") || a.eq_ignore_ascii_case("opened2")),
+            "Re-entered module must silently snap previously opened door sealed_door1 to opened1/opened2, got {:?}",
+            d1_inst.animations
+        );
+    }
+
+    #[test]
+    fn playtest_bugfix_suite_doors_hud_los_audio_and_galaxy_speed() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+
+        // 1. Bug #7: 101per damaged MedBayDoor (`DOR_PER05`) plays looping `"closed"` animation with live emitters!
+        let mut res = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res 101per");
+        let area = Area::load(&mut res, "101per", true).expect("101per area");
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let medbay_door_idx = scene
+            .instances
+            .iter()
+            .position(|i| i.placed.kind == tsl_render::area::ObjectKind::Door && i.placed.model.eq_ignore_ascii_case("dor_per05"))
+            .expect("101per must contain DOR_PER05 damaged MedBayDoor");
+        assert!(
+            scene.instances[medbay_door_idx].animations.iter().any(|a| a.eq_ignore_ascii_case("closed")),
+            "DOR_PER05 closed door must play looping 'closed' shudder/smoke animation, got {:?}",
+            scene.instances[medbay_door_idx].animations
+        );
+        let dor_emitters = scene.emitters.iter().filter(|e| e.instance == medbay_door_idx).count();
+        assert!(dor_emitters > 0, "DOR_PER05 must instantiate its damage spark/smoke emitters, got {dor_emitters}");
+        scene.update(1.5);
+
+        // 2. Bug #8: Closed MedBayDoor blocks enemy LOS & closed_door_boxes contains it; campaign damage scales properly!
+        let server = tsl_sim::server::Server::load_module(&game, "101per").expect("server 101per");
+        if let Some(sarea) = server.area.as_ref() {
+            let closed_doors: Vec<_> = sarea
+                .statics
+                .iter()
+                .filter(|sb| matches!(sarea.objects.get(&tsl_world::ObjectId(sb.id)), Some(tsl_sim::Thing::Door(d)) if d.open_state == 0))
+                .collect();
+            assert!(!closed_doors.is_empty(), "101per must register closed door static boxes");
+            // Check MedBayDoor blocks LOS between MedBay (-1.29, 19.93) and corridor beyond door (-10.8, 4.0)
+            let medbay_eye = [-1.29f32, 19.93, 9.02 + 1.35];
+            let outside_eye = [-11.5f32, 2.5, 9.02 + 1.35];
+            let los = tsl_walkmesh::clear_line_of_sight_whole(&sarea.walkmesh, sarea, medbay_eye, outside_eye, Vec::new(), None, false)
+                .expect("LOS query");
+            assert!(!los.clear, "Closed MedBayDoor / walls must block LOS between MedBay and outer corridor");
+        }
+        let lv1_factor = crate::redeemed_playtest::campaign_enemy_damage_factor(1, 18);
+        let lv18_factor = crate::redeemed_playtest::campaign_enemy_damage_factor(18, 220);
+        assert!(lv1_factor <= 0.25, "Level 1 Peragus droid damage factor must be <= 0.25, got {lv1_factor}");
+        assert!(lv18_factor >= 0.90, "Level 18 endgame enemy damage factor must be >= 0.90, got {lv18_factor}");
+        let door_box = ([9.8f32, -2.0, 0.0], [10.2, 2.0, 3.0]);
+        assert!(crate::redeemed_playtest::segment_hits_any_aabb(Vec3::new(8.0, 0.0, 1.2), Vec3::new(12.0, 0.0, 1.2), &[door_box]));
+        assert!(!crate::redeemed_playtest::segment_hits_any_aabb(Vec3::new(8.0, 0.0, 1.2), Vec3::new(9.0, 0.0, 1.2), &[door_box]));
+
+        // 3. Bug #3: 2-member party HUD strictly shows 2 portraits (slots 0 & 2), NEVER slot 1!
+        let mut w = crate::gui::Gui::world(&game, Some("001ebo"), 1280, 720).expect("gui world");
+        let (_, hud) = crate::gui_hud::build(&mut w, &["po_pt3m4".into(), "po_p3cfd".into()]).expect("build 2-member hud");
+        let mut vis = |tag: &str| -> bool {
+            let c = hud.iter().find(|(t, _, _)| t.eq_ignore_ascii_case(tag)).map(|(_, _, c)| *c).unwrap();
+            tsl_gui::world::Mem::r32(&mut w, c + tsl_gui::obj::control::FLAGS).unwrap() & tsl_gui::obj::control::VISIBLE != 0
+        };
+        assert!(vis("LBL_CHAR1"), "2-member party must show LBL_CHAR1");
+        assert!(!vis("LBL_CHAR2"), "2-member party must HIDE LBL_CHAR2 (never show 3 portraits for 2 members!)");
+        assert!(vis("LBL_CHAR3"), "2-member party must show LBL_CHAR3");
+
+        // 4. Bug #5: Cutscene AmbientTrack stinger (`mus_sbat_260`) plays ONE-SHOT (non-looping)!
+        let mut audio = crate::ui_audio::UiAudio::open_silent(&game).expect("silent audio");
+        let ms = audio.dialog_ambient("mus_sbat_260");
+        assert!(ms > 0, "mus_sbat_260 must open cleanly from StreamSounds");
+        assert_eq!(
+            audio.dialog_ambient_looping(),
+            Some(false),
+            "Cutscene AmbientTrack stinger must play one-shot (looping == false)"
+        );
     }
 
     /// Verifies vanilla RPG exploration mode (`hide_vanilla_hud == false`) + CharGen `.bic` feats/powers

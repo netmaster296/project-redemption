@@ -219,10 +219,17 @@ pub fn build(w: &mut MemWorld<ResHost>, party: &[String]) -> Res<(Vec<u32>, Cont
     // clear, its timer at 0): the prompt's button hidden.
     w.wbits(p + hud_ctor::HELP_BUTTONS[5] + control::FLAGS, control::VISIBLE, 0)?;
     align_action_desc(w, &controls)?;
-    // The party: portraits and bars.
-    for (i, (vitality, force)) in BARS.iter().enumerate() {
-        let member = party.get(i).map(|portrait| Member { portrait: portrait.clone(), vitality: *vitality, force: *force });
-        set_member(w, &controls, i, member.as_ref())?;
+    // The party: portraits and bars mapped through `hud_rules::slot_of` (a party of 2 uses
+    // slots 0 and 2 and hides slot 1, matching `State::update_slots` and vanilla mipc28x6_p.gui).
+    let party_count = party.len().min(3) as i32;
+    let mut slotted: [Option<Member>; 3] = [None, None, None];
+    for (i, portrait) in party.iter().take(3).enumerate() {
+        let (slot, _) = hud_rules::slot_of(i, party_count);
+        let (vitality, force) = BARS[i];
+        slotted[slot] = Some(Member { portrait: portrait.clone(), vitality, force });
+    }
+    for (slot, member) in slotted.iter().enumerate() {
+        set_member(w, &controls, slot, member.as_ref())?;
     }
     w.tcall(F_ADD_PANEL, m, &[p, 2, 0])?;
     w.reset_scratch();

@@ -402,13 +402,22 @@ pub struct LiveViews {
 }
 
 impl LiveViews {
+    /// Kicks off asynchronous background GPU device/pipeline pre-warming so opening the Galaxy
+    /// Map or Character Sheet never stalls the main UI thread compiling WGSL pipelines.
+    pub fn warm_up(&mut self) {
+        if self.off || std::env::var("TSL_CHARGEN_VIEWS").is_ok_and(|v| v == "0") {
+            return;
+        }
+        self.gpu.get_or_insert_with(Views::new).start_warmup();
+    }
+
     fn render(&mut self, i: usize) -> Result<Vec<u8>, String> {
         let views = self.gpu.get_or_insert_with(Views::new);
         let v = &mut self.list[i];
         let camera = v.camera();
         v.scene.camera_at = Some(camera.position);
         let fresh = self.loaded != Some(v.serial);
-        let rgba = views.render(&v.scene, &camera, v.size, fresh)?;
+        let rgba = views.render_keyed(Some(v.serial), &v.scene, &camera, v.size, fresh)?;
         self.loaded = Some(v.serial);
         v.drawn += 1;
         Ok(rgba)
@@ -1056,6 +1065,7 @@ pub fn show_planet(w: &mut MemWorld<ResHost>, p: &crate::gui_menu::Panel, tag: &
 pub struct Views {
     instance: wgpu::Instance,
     gpu: Option<Gpu>,
+    warmup: Option<std::sync::mpsc::Receiver<Result<Gpu, String>>>,
     /// Pictures made so far.
     pub made: u32,
 }
@@ -1068,18 +1078,50 @@ impl Default for Views {
 
 impl Views {
     pub fn new() -> Views {
-        Views { instance: tsl_render::gpu::preferred_wgpu_instance(), gpu: None, made: 0 }
+        Views { instance: tsl_render::gpu::preferred_wgpu_instance(), gpu: None, warmup: None, made: 0 }
+    }
+
+    /// Spawns a background thread to initialize the single-sampled offscreen `Gpu` and compile
+    /// its pipelines ahead of time so opening Galaxy Map / Character Sheet is near-instant.
+    pub fn start_warmup(&mut self) {
+        if self.gpu.is_some() || self.warmup.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new()
+            .name("gui-views-gpu".into())
+            .spawn(move || {
+                let instance = tsl_render::gpu::preferred_wgpu_instance();
+                let res = pollster::block_on(Gpu::new(&instance, None, 1));
+                let _ = tx.send(res);
+            });
+        if spawned.is_ok() {
+            self.warmup = Some(rx);
+        }
     }
 
     /// `scene` from `camera` at `size`: the frame's RGBA rows, top first. `fresh` uploads the whole scene (another
     /// scene was drawn last), else only what was added to it since.
     pub fn render(&mut self, scene: &Scene, camera: &Camera, size: (u32, u32), fresh: bool) -> Result<Vec<u8>, String> {
-        let options = Options { width: size.0.max(1), height: size.1.max(1), samples: 4, fog: FogMode::Off, gamma: 1.0, clear: [0.0; 3], glow: false, soft_shadows: false };
+        self.render_keyed(None, scene, camera, size, fresh)
+    }
+
+    /// Renders a live GUI view using single-sample offscreen targets (`samples = 1`) and per-view
+    /// cached GPU buffers (`key`) so multi-view panels like Galaxy Map (`3D_PlanetDisplay` +
+    /// `3D_PlanetModel`) never re-upload geometry every frame.
+    pub fn render_keyed(&mut self, key: Option<u64>, scene: &Scene, camera: &Camera, size: (u32, u32), fresh: bool) -> Result<Vec<u8>, String> {
+        let options = Options { width: size.0.max(1), height: size.1.max(1), samples: 1, fog: FogMode::Off, gamma: 1.0, clear: [0.0; 3], glow: false, soft_shadows: false };
         if self.gpu.is_none() {
-            self.gpu = Some(pollster::block_on(Gpu::new(&self.instance, None, 4))?);
+            let created = match self.warmup.take() {
+                Some(rx) => rx.recv().unwrap_or_else(|_| pollster::block_on(Gpu::new(&self.instance, None, 1)))?,
+                None => pollster::block_on(Gpu::new(&self.instance, None, 1))?,
+            };
+            self.gpu = Some(created);
         }
         let gpu = self.gpu.as_mut().ok_or("no GPU")?;
-        if fresh {
+        if let Some(k) = key {
+            gpu.load_cached_scene(k, scene);
+        } else if fresh {
             gpu.load_scene(scene);
         } else {
             gpu.load_new_items(scene);
