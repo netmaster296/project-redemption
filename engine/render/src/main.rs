@@ -269,6 +269,12 @@ options:
   --no-redeemed              disable automatic Redeemed Combat pack discovery (strict vanilla)
   --arena                    jump straight into the Dantooine 601dan Redeemed Combat Arena
                              (equivalent to `601dan --play --scripts --sound` with Redeemed ON)
+  --swoop-race [TRACK]       launch native 3D NASCAR-style Swoop Circuit Racing directly
+                             (telos, dantooine, onderon, or narshaddaa; supports --screenshot)
+  --starfighter [MISSION]    launch native 3D Jedi Starfighter Space Combat directly
+                             (peragus, narshaddaa, onderon, or unknown; supports --screenshot)
+  --swg-dir DIR              optional read-in-place Star Wars Galaxies local install directory
+                             (.tre / IFF / DDS catalog mount; zero bundled proprietary files)
   --record-dir DIR           with --play and --drive: render 30fps driven frames to
                              DIR/frame_0000.png, ... headlessly and exit cleanly
   --record-stride N          with --record-dir: save every N-th driven frame (default 1)
@@ -408,6 +414,12 @@ struct Args {
     coop_directory: Option<String>,
     /// --coop-max-players N: maximum player slots in the lobby (2..=4, default 3).
     coop_max_players: Option<u8>,
+    /// --swoop-race [TRACK]: standalone native 3D NASCAR swoop race launch.
+    swoop_race: Option<tsl_sim::phase_d::SwoopTrack>,
+    /// --starfighter [MISSION]: standalone native 3D Jedi Starfighter space combat launch.
+    starfighter: Option<tsl_sim::phase_d::StarfighterMission>,
+    /// --swg-dir DIR: optional read-in-place local Star Wars Galaxies .tre archive directory.
+    swg_dir: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -476,6 +488,9 @@ fn parse_args() -> Result<Args, String> {
         coop_no_upnp: false,
         coop_directory: None,
         coop_max_players: None,
+        swoop_race: None,
+        starfighter: None,
+        swg_dir: None,
     };
     let mut it = std::env::args().skip(1).peekable();
     let number = |v: Option<String>, what: &str| -> Result<f32, String> {
@@ -558,6 +573,29 @@ fn parse_args() -> Result<Args, String> {
                 args.play = true;
                 args.scripts = true;
                 args.sound = true;
+            }
+            "--swoop-race" => {
+                let next = it.peek().and_then(|s| tsl_sim::phase_d::SwoopTrack::from_name(s));
+                let track = if let Some(t) = next {
+                    let _ = it.next();
+                    t
+                } else {
+                    tsl_sim::phase_d::SwoopTrack::NarShaddaaGrandPrix
+                };
+                args.swoop_race = Some(track);
+            }
+            "--starfighter" => {
+                let next = it.peek().and_then(|s| tsl_sim::phase_d::StarfighterMission::from_name(s));
+                let mission = if let Some(m) = next {
+                    let _ = it.next();
+                    m
+                } else {
+                    tsl_sim::phase_d::StarfighterMission::UnknownRegionsVanguard
+                };
+                args.starfighter = Some(mission);
+            }
+            "--swg-dir" => {
+                args.swg_dir = Some(PathBuf::from(it.next().ok_or("--swg-dir needs a directory")?));
             }
             "--record-dir" => args.record_dir = Some(PathBuf::from(it.next().ok_or("--record-dir needs a directory")?)),
             "--record-stride" => {
@@ -677,7 +715,12 @@ fn parse_args() -> Result<Args, String> {
     if !matches!(args.samples, 1 | 4) {
         return Err("--samples must be 1 or 4".into());
     }
-    if args.module.is_none() && args.model.is_none() && args.save.is_none() {
+    if args.module.is_none()
+        && args.model.is_none()
+        && args.save.is_none()
+        && args.swoop_race.is_none()
+        && args.starfighter.is_none()
+    {
         return Err(String::new());
     }
     if args.play && args.module.is_none() && args.save.is_none() {
@@ -846,6 +889,33 @@ fn main() {
 }
 
 fn run(mut args: Args) -> Result<(), String> {
+    // Phase D standalone 3D arcade launch (`--swoop-race` or `--starfighter`) works even without
+    // specifying a KOTOR II module, supporting both interactive 60 FPS windows and `--screenshot`!
+    if let Some(track) = args.swoop_race {
+        let req = tsl_sim::phase_d::ArcadeLaunch::Swoop {
+            track,
+            build: tsl_sim::phase_d::SwoopBuild {
+                chassis: 2,
+                engine: 2,
+                thruster: 2,
+                gyro: 2,
+                vanes: 2,
+                paint: 0,
+            },
+        };
+        return match &args.screenshot {
+            Some(out) => tsl_render::phase_d_arcade::render_standalone_screenshot(req, (args.width, args.height), out),
+            None => tsl_render::phase_d_arcade::run_standalone_window(req, (args.width, args.height)),
+        };
+    }
+    if let Some(mission) = args.starfighter {
+        let req = tsl_sim::phase_d::ArcadeLaunch::Starfighter { mission };
+        return match &args.screenshot {
+            Some(out) => tsl_render::phase_d_arcade::render_standalone_screenshot(req, (args.width, args.height), out),
+            None => tsl_render::phase_d_arcade::run_standalone_window(req, (args.width, args.height)),
+        };
+    }
+
     let game = args.game.clone().ok_or("compatible game data not found in Steam or GOG libraries; use --game DIR or set REDEMPTION_GAME_DIR")?;
     // Persist user options (e.g. Wait on Load Screen) to a writable user INI in interactive mode
     // without touching headless tests, drives, or the read-only game install directory.
@@ -855,6 +925,28 @@ fn run(mut args: Args) -> Result<(), String> {
         && args.drive.is_empty()
         && !args.save_now
         && args.bench.is_none();
+    // Optional read-in-place Star Wars Galaxies (.tre / IFF / DDS) mount when `--swg-dir` is given
+    // or auto-discovered in interactive play (strictly read-only; zero proprietary bytes bundled).
+    if args.swg_dir.is_some() || is_interactive_play {
+        if let Some(swg_root) = tsl_formats::swg_tre::SwgMount::discover(args.swg_dir.as_deref()) {
+            match tsl_formats::swg_tre::SwgMount::open(&swg_root) {
+                Ok(m) => {
+                    let s = &m.summary;
+                    println!(
+                        "swg mount: {} ({} .tre archives, {} files: {} species, {} swoops, {} ships, {} DDS)",
+                        s.root.display(),
+                        s.mounted_archives,
+                        s.total_files,
+                        s.alien_species_assets,
+                        s.swoop_assets,
+                        s.starfighter_assets,
+                        s.textures_dds
+                    );
+                }
+                Err(e) => eprintln!("swg mount: skipped {} ({e})", swg_root.display()),
+            }
+        }
+    }
     if args.ini.is_none() && args.screenshot.is_none() && args.drive.is_empty() && !args.save_now && args.bench.is_none() {
         args.ini = Some(default_user_ini_path(&game));
     }

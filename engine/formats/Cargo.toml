@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "Project Redemption readers and writers for Odyssey-compatible data formats (KEY/BIF, ERF/MOD/SAV, GFF, 2DA, TLK, MDL/MDX, TPC, BWM)"
 
 [dependencies]
+flate2 = "1.1"
 
 [lints]
 workspace = true

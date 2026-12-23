@@ -342,9 +342,10 @@ impl PlaySim {
         let na = tsl_sim::phase_a::ensure_module_spawns(&mut self.runner);
         let nb = tsl_sim::phase_b::ensure_module_spawns(&mut self.runner);
         let nc = tsl_sim::phase_c::ensure_module_spawns(&mut self.runner);
-        if na > 0 || nb > 0 || nc > 0 {
+        let nd = tsl_sim::phase_d::ensure_module_spawns(&mut self.runner);
+        if na > 0 || nb > 0 || nc > 0 || nd > 0 {
             let m = tsl_sim::phase_a::active_module_lower(&self.runner);
-            println!("expansion: spawned {na} Phase A + {nb} Phase B + {nc} Phase C entities in {m}");
+            println!("expansion: spawned {na} Phase A + {nb} Phase B + {nc} Phase C + {nd} Phase D entities in {m}");
         }
     }
 
@@ -360,6 +361,7 @@ impl PlaySim {
         let mut lights = tsl_sim::phase_a::module_lights(&module);
         lights.extend(tsl_sim::phase_b::module_lights(&module));
         lights.extend(tsl_sim::phase_c::module_lights(&module));
+        lights.extend(tsl_sim::phase_d::module_lights(&module));
         for l in &lights {
             let col = Vec3::from(l.colour);
             scene.lights.push(tsl_render::scene::Light {
@@ -1534,6 +1536,7 @@ impl PlaySim {
     /// One frame of the simulation, the scene following it.
     pub fn frame(&mut self, dt: f32, scene: &mut Scene) {
         self.use_client(scene);
+        tsl_sim::phase_d::drain_arcade_outcomes(&mut self.runner);
         // Co-op's guest runs the host's game passively: paused frames (no AI, scripts or combat),
         // the host's creatures, doors and fights copied in (coop.rs).
         if crate::coop::is_guest() {

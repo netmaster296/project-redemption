@@ -6604,6 +6604,8 @@ pub struct RedeemedPlaytest {
     tactical_int_combat: bool,
     /// Authoritative KOTOR II base Armor Class synced from `SimPartySnapshot::pc_ac`.
     sim_pc_ac: Option<i32>,
+    /// Phase D native 60 FPS `wgpu` 3D Swoop NASCAR & Jedi Starfighter Space Combat host.
+    arcade: tsl_render::phase_d_arcade::PhaseDArcadeHost,
     /// True whenever `player_trauma` was healed outside a scene tick and needs scene sync on next frame.
     player_trauma_dirty: bool,
     /// Per-power cooldown countdowns across all 16 KOTOR II Force Power lines.
@@ -9713,6 +9715,7 @@ impl RedeemedPlaytest {
             last_synced_sim_hp: None,
             tactical_int_combat: false,
             sim_pc_ac: None,
+            arcade: tsl_render::phase_d_arcade::PhaseDArcadeHost::new(),
             player_trauma_dirty: false,
             force_cooldowns: [0.0; 16],
             force_gcd_s: 0.0,
@@ -29043,11 +29046,11 @@ impl PlaytestHook for RedeemedPlaytest {
     }
 
     fn menu_open(&self) -> bool {
-        self.live_enabled && self.menu.open
+        self.arcade.is_active() || (self.live_enabled && self.menu.open)
     }
 
     fn captures_sticks(&self) -> bool {
-        self.live_enabled && (self.menu.open || self.wheel.open)
+        self.arcade.is_active() || (self.live_enabled && (self.menu.open || self.wheel.open))
     }
 
     fn take_sim_kills(&mut self) -> Vec<u32> {
@@ -29452,6 +29455,22 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
+        if self.arcade.is_active() {
+            if self.arcade.on_key(code, pressed) {
+                if let Some(done) = self.arcade.take_completion() {
+                    let out = match done {
+                        tsl_render::phase_d_arcade::ArcadeCompletion::Swoop { track, place, best_lap_s } => {
+                            tsl_sim::phase_d::ArcadeOutcome::Swoop { track, place, best_lap_s }
+                        }
+                        tsl_render::phase_d_arcade::ArcadeCompletion::Starfighter { mission, won, score } => {
+                            tsl_sim::phase_d::ArcadeOutcome::Starfighter { mission, won, score }
+                        }
+                    };
+                    tsl_sim::phase_d::push_arcade_outcome(out);
+                }
+                return true;
+            }
+        }
         if !self.live_enabled {
             return false;
         }
@@ -29892,6 +29911,12 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
+        if self.arcade.is_active() {
+            if button == MouseButton::Left {
+                let _ = self.arcade.on_mouse_button(pressed);
+            }
+            return true;
+        }
         if !self.live_enabled {
             return false;
         }
@@ -29978,6 +30003,13 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         play: &mut Play,
     ) -> Vec2 {
+        if let Some(req) = tsl_sim::phase_d::take_pending_arcade_launch() {
+            self.arcade.launch(req);
+        }
+        if self.arcade.is_active() {
+            self.arcade.step(dt);
+            return Vec2::ZERO;
+        }
         self.pre_play_frame_inner(dt, paused, input, walking, scene, play)
     }
 
@@ -30025,6 +30057,10 @@ impl PlaytestHook for RedeemedPlaytest {
         gamma: f32,
         camera: &Camera,
     ) {
+        if self.arcade.is_active() {
+            self.arcade.draw(device, queue, target, format, size);
+            return;
+        }
         self.draw_ui_layers(device, queue, target, format, size, gamma, camera);
     }
 }

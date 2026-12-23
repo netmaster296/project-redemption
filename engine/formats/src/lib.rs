@@ -21,6 +21,7 @@ pub mod restype;
 pub mod rim;
 pub mod save;
 pub mod ssf;
+pub mod swg_tre;
 pub mod text;
 pub mod texture;
 pub mod tga;

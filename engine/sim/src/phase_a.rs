@@ -1403,6 +1403,8 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg 
 pub fn build_holonet_dlg() -> Dlg {
     let channel_replies = vec![
         link(12, crate::phase_c::S_HN_EMP_FIN),      // SPECIAL BULLETIN: Unknown Regions Anomaly Collapse!
+        link(13, crate::phase_d::S_HN_SWP_CUP),      // BREAKING SPORTS FLASH: Galactic Swoop Grand Prix Cup!
+        link(14, crate::phase_d::S_HN_SPC_ACE),      // DEFENSE WIRE: Lone Jedi Starfighter Orbital Victory!
         link(0, S_HN_IS_WIN),                        // Breaking Sports Flash (Vorgath defeated!)
         link(7, crate::phase_b::S_HN_PIR_LEAK),      // [Undivided] Anonymously leak IGBC Shell Ledger!
         link(8, crate::phase_b::S_HN_GH_RDY),        // Breaking Intelligence: GenoHaradan Cloning Cell
@@ -1500,6 +1502,20 @@ pub fn build_holonet_dlg() -> Dlg {
             "HoloNet Special Bulletin! Republic astrogation arrays report a sudden gravitational collapse at the rim of the Unknown Regions, following the total disappearance of the Malachor anomaly. Deep-space scouts describe an eerie silence across the hyperlanes--as if an ancient storm beyond the frontier has finally been forced back into the dark.",
             "pr_hn_emp",
             "",
+            back_replies.clone(),
+        ),
+        // E12: Phase D Swoop Grand Prix Cup Sports Flash!
+        voiced_entry(
+            "HoloNet Sports Flash! Records shattered on the banked ovals tonight as a mysterious custom-tuned swoop pilot tore through the Nar Shaddaa Super-Speedway to claim the Galactic Grand Prix Cup!",
+            "pr_hn_swp",
+            "",
+            back_replies.clone(),
+        ),
+        // E13: Phase D Starfighter Orbital Defense Wire!
+        voiced_entry(
+            "HoloNet Defense Wire! Republic orbital scanners confirm a lone Jedi starfighter just shattered an entire hostile fighter wing in high orbit, forcing pirate and Sith raiders into full retreat!",
+            "pr_hn_spc",
+            "",
             back_replies,
         ),
     ];
@@ -1518,6 +1534,8 @@ pub fn build_holonet_dlg() -> Dlg {
         reply_node("[GALACTIC FINANCE FLASH: InterGalactic Banking Clan Piracy Scandal!]", "", vec![rlink(8)]),
         reply_node("[GALACTIC FINANCE WIRE: Mysterious Banking Clan Syndicate Transfers]", "", vec![rlink(9)]),
         reply_node("[SPECIAL BULLETIN: Unknown Regions Gravitational Collapse & Malachor Silence!]", "", vec![rlink(11)]),
+        reply_node("[GRAND PRIX FLASH: Custom Pilot Claims Nar Shaddaa Swoop Super-Speedway Cup!]", "", vec![rlink(12)]),
+        reply_node("[DEFENSE WIRE: Lone Jedi Starfighter Breaks Orbital Raider Squadron!]", "", vec![rlink(13)]),
     ];
 
     wrap_dlg(vec![rlink(0)], entries, replies)

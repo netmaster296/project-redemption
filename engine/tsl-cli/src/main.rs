@@ -67,6 +67,11 @@ commands:
   movie list|info|frames|audio...
                               decode .bik movies in pure Rust (`redemption-cli movie` for more)
   view ARGS...                launch the `redemption` renderer with ARGS (`redemption-cli view 203tel`)
+  swg [--swg-dir DIR] COMMAND optional read-in-place Star Wars Galaxies .tre/IFF/DDS inspector:
+    info                      summary of mounted .tre archives, species, swoops, ships, textures
+    list [FILTER [LIMIT]]     list virtual paths matching FILTER
+    inspect PATH              print IFF/FORM chunk tree or DDS dimensions of PATH
+    extract PATH OUT          extract one resource to OUT (outside the SWG install)
   k1 [--k1 DIR] COMMAND       compare KOTOR I and KOTOR II data formats (--k1 DIR, Steam, GOG, or TSL_K1_DIR):
     routines                  compare NWScript routine and constant tables
     fields EXT                compare GFF fields of one type (are, git, ifo, utc, ...)
@@ -121,6 +126,13 @@ fn main() {
         }
         return;
     }
+    if args.first().map(String::as_str) == Some("swg") {
+        if let Err(e) = run_swg_cli(&args[1..]) {
+            eprintln!("error: {e}");
+            process::exit(1);
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("mdl") && args.get(1).map(String::as_str) == Some("check-anim") {
         if let Err(e) = mdl::run_check_anim(game.as_deref(), &args[2..]) {
             eprintln!("error: {e}");
@@ -136,6 +148,67 @@ fn main() {
         eprintln!("error: {e}");
         process::exit(1);
     }
+}
+
+fn run_swg_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use tsl_formats::swg_tre::{IffNode, SwgMount};
+    let mut i = 0usize;
+    let mut explicit: Option<PathBuf> = None;
+    if args.get(i).map(String::as_str) == Some("--swg-dir") {
+        explicit = args.get(i + 1).map(PathBuf::from);
+        i += 2;
+    }
+    let Some(root) = SwgMount::discover(explicit.as_deref()) else {
+        return Err("no local SWG install found; pass --swg-dir DIR or set REDEMPTION_SWG_DIR".into());
+    };
+    let mount = SwgMount::open(&root)?;
+    let cmd = args.get(i).map(String::as_str).unwrap_or("info");
+    match cmd {
+        "info" => {
+            let s = &mount.summary;
+            println!("SWG read-in-place mount: {}", s.root.display());
+            println!("  archives: {} mounted ({} skipped)", s.mounted_archives, s.skipped_archives);
+            println!("  total indexed files: {}", s.total_files);
+            println!(
+                "  meshes: {} static (.msh), {} skeletal (.mgn) | textures: {} (.dds)",
+                s.static_meshes, s.skeletal_meshes, s.textures_dds
+            );
+            println!(
+                "  catalog highlights: {} alien species, {} swoop/speeder, {} starfighter/ship, {} weapon/cantina props",
+                s.alien_species_assets, s.swoop_assets, s.starfighter_assets, s.weapon_prop_assets
+            );
+        }
+        "list" => {
+            let filter = args.get(i + 1).map(String::as_str).unwrap_or("");
+            let limit = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(40usize);
+            for p in mount.list_matching(filter, limit) {
+                println!("{p}");
+            }
+        }
+        "inspect" => {
+            let vpath = args.get(i + 1).ok_or("usage: redemption-cli swg inspect <virtual_path>")?;
+            let bytes = mount.read_file(vpath)?.ok_or_else(|| format!("not found in SWG mount: {vpath}"))?;
+            println!("{vpath}: {} bytes", bytes.len());
+            if bytes.starts_with(b"DDS ") && bytes.len() >= 20 {
+                let h = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+                let w = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+                println!("  DDS texture: {w}x{h}");
+            } else if let Ok(node) = IffNode::parse(&bytes) {
+                print!("{}", node.format_tree(5));
+            } else {
+                println!("  raw binary payload (magic {:?})", String::from_utf8_lossy(&bytes[..bytes.len().min(8)]));
+            }
+        }
+        "extract" => {
+            let vpath = args.get(i + 1).ok_or("usage: redemption-cli swg extract <virtual_path> <out_file>")?;
+            let out = args.get(i + 2).ok_or("usage: redemption-cli swg extract <virtual_path> <out_file>")?;
+            let bytes = mount.read_file(vpath)?.ok_or_else(|| format!("not found in SWG mount: {vpath}"))?;
+            fs::write(out, &bytes)?;
+            println!("extracted {vpath} -> {out} ({} bytes)", bytes.len());
+        }
+        other => return Err(format!("unknown swg subcommand {other}; expected info|list|inspect|extract").into()),
+    }
+    Ok(())
 }
 
 /// Discovers a read-only compatible game data folder from env vars, Steam, or GOG (data files only).
