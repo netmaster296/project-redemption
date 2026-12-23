@@ -1,12 +1,31 @@
 # Project Redemption
 
 [![CI](https://github.com/netmaster296/project-redemption/actions/workflows/ci.yml/badge.svg)](https://github.com/netmaster296/project-redemption/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/netmaster296/project-redemption?include_prereleases&label=Download)](https://github.com/netmaster296/project-redemption/releases/latest)
 
 An independent, source-available, strong-copyleft standalone Rust engine implementation compatible with the data files of *Star Wars: Knights of the Old Republic II — The Sith Lords*.
 
 Copyright (c) 2026 Project Redemption Contributors. Licensed under `PR-SCL v1.0 or later` (see [LICENSE](LICENSE)).
 
-> **Early-access / work in progress:** Core standalone subsystems (archive/format readers, resource manager, NWScript VM, walkmesh/pathfinding, rules, combat, dialogue, saves, audio, pure-Rust Bink 1 movies, Pazaak, wgpu renderer, and an opt-in real-time combat animation runtime) are implemented and playable through character creation, the prologue, and early modules. A full start-to-credits campaign playthrough and standalone co-op wiring remain under active development.
+## Downloads (Ready to Play — No Compiling Required)
+
+Want to play right away without installing Rust or compiling from source? Grab the all-in-one prebuilt bundle from **[GitHub Releases](https://github.com/netmaster296/project-redemption/releases/latest)** — it is compiled straight from this repository and is functionally identical to building from source:
+
+| Platform | Download | Contents |
+| :--- | :--- | :--- |
+| **Windows (x64)** | **[ProjectRedemption-windows-x64.zip](https://github.com/netmaster296/project-redemption/releases/latest/download/ProjectRedemption-windows-x64.zip)** | `redemption.exe`, `redemption-cli.exe`, `redemption-lobby.exe`, the full clean-room `pack/` (Redeemed Combat animations, expansion 3D models & voiced NPC audio), `README_QUICKSTART.txt`, and license files |
+| **Checksums** | **[SHA256SUMS.txt](https://github.com/netmaster296/project-redemption/releases/latest/download/SHA256SUMS.txt)** | SHA-256 verification hashes for all release archives |
+
+### Quickstart (3 Steps)
+
+1. **Install a lawful copy of KOTOR II** (Steam, GOG, or retail disc). *No copyrighted game files are bundled.*
+2. **Download and extract `ProjectRedemption-windows-x64.zip`** anywhere on your PC (keep `redemption.exe` and the `pack/` folder side by side).
+3. **Double-click `redemption.exe`** — it auto-detects your Steam/GOG KOTOR II installation in place (without modifying your game folder) and boots straight into the Main Menu with sound.
+   - If your KOTOR II copy is in a custom folder, launch once with `redemption.exe --game "D:\Path\To\KOTOR II"` or set the `REDEMPTION_GAME_DIR` environment variable.
+   - Press **`F7`** at any time (or open **Options → Mods**) to switch seamlessly between **Classic KOTOR II** and **Redeemed Combat**.
+   - Open **Co-op** from the Main Menu to host a LAN/internet session, set a lobby password, or join a friend from the server browser.
+
+> **Early-access / work in progress:** Core standalone subsystems (archive/format readers, resource manager, NWScript VM, walkmesh/pathfinding, rules, combat, dialogue, saves, audio, pure-Rust Bink 1 movies, Pazaak, wgpu renderer, 1-lap Podracer swoop circuits, Starfighter space combat, online/LAN co-op lobby browser, and an opt-in real-time combat animation runtime) are implemented and actively playtested. Full start-to-credits polish continues on `main`.
 
 ## No Game Assets Included — Lawful Copy Required
 
