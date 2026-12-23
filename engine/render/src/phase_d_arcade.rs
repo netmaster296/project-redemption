@@ -2362,6 +2362,7 @@ pub struct PhaseDArcadeHost {
     active: Option<ActiveArcade>,
     keys: HashSet<KeyCode>,
     mouse_fire: bool,
+    mouse_boost: bool,
     gpu: Option<ArcadeGpu>,
     pending_completion: Option<ArcadeCompletion>,
 }
@@ -2378,6 +2379,7 @@ impl PhaseDArcadeHost {
             active: None,
             keys: HashSet::new(),
             mouse_fire: false,
+            mouse_boost: false,
             gpu: None,
             pending_completion: None,
         }
@@ -2390,6 +2392,7 @@ impl PhaseDArcadeHost {
     pub fn launch(&mut self, req: ArcadeLaunch) {
         self.keys.clear();
         self.mouse_fire = false;
+        self.mouse_boost = false;
         self.pending_completion = None;
         self.active = Some(match req {
             ArcadeLaunch::Swoop { track, build } => ActiveArcade::Swoop(SwoopRaceState::new(track, build)),
@@ -2428,6 +2431,18 @@ impl PhaseDArcadeHost {
             return false;
         }
         self.mouse_fire = down;
+        true
+    }
+
+    pub fn on_mouse_button_kind(&mut self, button: winit::event::MouseButton, down: bool) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        match button {
+            winit::event::MouseButton::Left => self.mouse_fire = down,
+            winit::event::MouseButton::Right => self.mouse_boost = down,
+            _ => {}
+        }
         true
     }
 
@@ -2497,8 +2512,8 @@ impl PhaseDArcadeHost {
             self.pending_completion = Some(match mode {
                 ActiveArcade::Swoop(s) => ArcadeCompletion::Swoop {
                     track: s.track,
-                    place: if s.finished { s.finish_place } else { s.player_place() },
-                    best_lap_s: s.best_lap_s.min(s.elapsed.max(1.0)),
+                    place: if s.finished { s.finish_place } else { 4 },
+                    best_lap_s: if s.finished { s.best_lap_s } else { 999.0 },
                 },
                 ActiveArcade::Starfighter(s) => ArcadeCompletion::Starfighter {
                     mission: s.mission,
@@ -2509,11 +2524,12 @@ impl PhaseDArcadeHost {
         }
         self.keys.clear();
         self.mouse_fire = false;
+        self.mouse_boost = false;
     }
 
     pub fn step(&mut self, dt: f32) {
         match &mut self.active {
-            Some(ActiveArcade::Swoop(s)) => s.step(dt, &self.keys, self.mouse_fire, false),
+            Some(ActiveArcade::Swoop(s)) => s.step(dt, &self.keys, self.mouse_fire, self.mouse_boost),
             Some(ActiveArcade::Starfighter(s)) => s.step(dt, &self.keys, self.mouse_fire),
             None => {}
         }
@@ -2957,5 +2973,34 @@ mod tests {
         let (_, v3, v2, _) = sf.build_scene(16.0 / 9.0);
         assert!(v3.len() > 1000, "starfighter + enemies + capital dreadnought must emit 3D geometry");
         assert!(v2.len() > 100, "cockpit tactical HUD must emit 2D vertices");
+    }
+
+    #[test]
+    fn swoop_host_launches_and_early_esc_forfeit_never_sets_record() {
+        let mut host = PhaseDArcadeHost::new();
+        assert!(!host.is_active());
+        host.launch(ArcadeLaunch::Swoop {
+            track: SwoopTrack::TelosOrbital,
+            build: SwoopBuild::default(),
+        });
+        assert!(host.is_active(), "host must activate immediately upon Hit the Track");
+        // Verify keyboard + LMB shift + RMB boost all drive the host without RedeemedPlaytest.
+        assert!(host.on_key(KeyCode::KeyW, true));
+        assert!(host.on_mouse_button_kind(winit::event::MouseButton::Left, true));
+        assert!(host.on_mouse_button_kind(winit::event::MouseButton::Right, true));
+        for _ in 0..10 {
+            host.step(1.0 / 30.0);
+        }
+        // Pressing Escape early must cleanly exit without softlocking AND must NOT claim a sub-38s record!
+        assert!(host.on_key(KeyCode::Escape, true));
+        assert!(!host.is_active(), "Escape must exit active swoop race");
+        let done = host.take_completion().expect("Escape must yield a completion payload");
+        match done {
+            ArcadeCompletion::Swoop { place, best_lap_s, .. } => {
+                assert_eq!(place, 4, "forfeited lap must never register a podium finish");
+                assert!(best_lap_s >= 900.0, "forfeited lap must never register a fake world record (got {best_lap_s})");
+            }
+            other => panic!("expected Swoop completion, got {other:?}"),
+        }
     }
 }

@@ -371,6 +371,17 @@ impl Resources {
         table
     }
 
+    /// Returns a cached custom runtime texture (`key`), building it once via `make` when absent.
+    pub fn custom_texture(&mut self, key: &str, make: impl FnOnce(&mut Resources) -> Option<LoadedTexture>) -> Option<Rc<LoadedTexture>> {
+        let lower = key.to_ascii_lowercase();
+        if let Some(cached) = self.textures.get(&lower) {
+            return cached.clone();
+        }
+        let made = make(self).map(Rc::new);
+        self.textures.insert(lower, made.clone());
+        made
+    }
+
     /// The texture `name` as the game would load it, or None.
     pub fn texture(&mut self, name: &str) -> Option<Rc<LoadedTexture>> {
         let key = name.to_ascii_lowercase();

@@ -1831,6 +1831,10 @@ pub struct Viewer {
     playtest_battle_music: bool,
     /// A movie (or the like) in the window in place of the scene.
     takeover: Option<Box<dyn Takeover>>,
+    /// First-class 3D Phase D arcade host (1-lap Podracer Swoop Circuit & Jedi Starfighter
+    /// space combat) owned directly by `Viewer` so launching works identically in Classic Combat,
+    /// Redeemed Combat, and strict Vanilla mode without ever softlocking behind `is_live_enabled`.
+    arcade: crate::phase_d_arcade::PhaseDArcadeHost,
     /// A module move the overlay's simulation handed over while its movies were still to play:
     /// taken once they are over (`Overlay::movies_pending`).
     pending_travel: Option<tsl_sim::transition::Destination>,
@@ -2087,6 +2091,7 @@ impl Viewer {
             was_ui_capturing: false,
             playtest_battle_music: false,
             takeover: None,
+            arcade: crate::phase_d_arcade::PhaseDArcadeHost::new(),
             pending_travel: None,
             active: None,
             window: None,
@@ -2174,6 +2179,25 @@ impl Viewer {
         }
     }
 
+    fn flush_arcade_completion(&mut self) {
+        if let Some(done) = self.arcade.take_completion() {
+            let out = match done {
+                crate::phase_d_arcade::ArcadeCompletion::Swoop { track, place, best_lap_s } => {
+                    tsl_sim::phase_d::ArcadeOutcome::Swoop { track, place, best_lap_s }
+                }
+                crate::phase_d_arcade::ArcadeCompletion::Starfighter { mission, won, score } => {
+                    tsl_sim::phase_d::ArcadeOutcome::Starfighter { mission, won, score }
+                }
+            };
+            tsl_sim::phase_d::push_arcade_outcome(out);
+            self.keys.clear();
+            self.left_held = false;
+            self.look_raw = false;
+            self.sim_snap_dirty = true;
+            self.last = Instant::now();
+        }
+    }
+
     fn step(&mut self) {
         // Clock rule (frame_clock.rs): a window keeps the game's wall clock; the game's main loop reads GetHighResolutionTimer.
         let now = Instant::now();
@@ -2188,6 +2212,26 @@ impl Viewer {
                 pt.set_interact_prompt(None);
             }
             self.last = now;
+            return;
+        }
+        if let Some(req) = tsl_sim::phase_d::take_pending_arcade_launch() {
+            self.arcade.launch(req);
+            self.keys.clear();
+            self.left_held = false;
+            self.look_raw = false;
+            self.update_look();
+        }
+        if self.arcade.is_active() {
+            let arcade_dt = (now - self.last).as_secs_f32().min(0.1);
+            self.last = now;
+            if let Some(pad) = self.pad.as_mut()
+                && let Some(frame) = pad.poll()
+            {
+                self.pad_last = frame;
+                let _ = self.arcade.on_pad(&frame);
+            }
+            self.arcade.step(arcade_dt);
+            self.flush_arcade_completion();
             return;
         }
         if self.loading_waiting() {
@@ -3232,6 +3276,11 @@ impl Viewer {
     /// and the vanilla exploration gate (when `wants_combat_hud() == false` and `!pt_modal`, LMB
     /// goes to `overlay.mouse_button` first and RMB stays pure original KOTOR II mouse look).
     fn handle_mouse_button(&mut self, button: MouseButton, pressed: bool) {
+        if self.arcade.is_active() {
+            let _ = self.arcade.on_mouse_button_kind(button, pressed);
+            self.flush_arcade_completion();
+            return;
+        }
         let (_, _, ui_capturing) = self.overlay_input_state();
         let pt_modal = self.playtest.as_ref().is_some_and(|pt| pt.menu_open() || pt.captures_sticks());
         let action_mouse = self.playtest.as_ref().is_some_and(|pt| pt.wants_action_mouse());
@@ -3306,6 +3355,11 @@ impl Viewer {
     /// key-up, `Shift`, `KeyP`, etc. in `Class::Dialog` / `Class::Gui` never leak into `PlaytestHook::on_key`.
     /// Returns `true` when Escape requested exiting the viewer.
     fn handle_key(&mut self, code: KeyCode, pressed: bool, repeat: bool, text: Option<&str>) -> bool {
+        if self.arcade.is_active() {
+            let _ = self.arcade.on_key(code, pressed);
+            self.flush_arcade_completion();
+            return false;
+        }
         let (_, _, ui_capturing) = self.overlay_input_state();
         if matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight) && !repeat {
             // Ctrl (keymap.2da's LookAbout, 0xdb / 0xdc): toggles mouse look as the right button does.
@@ -3723,6 +3777,11 @@ impl ApplicationHandler for Viewer {
                 let Some(a) = &mut self.active else { return };
                 let Some(frame) = Self::acquire_frame(a, minimized) else { return };
                 let view = frame.texture.create_view(&Default::default());
+                if self.arcade.is_active() {
+                    self.arcade.draw(&a.gpu.device, &a.gpu.queue, &view, a.config.format, (a.config.width, a.config.height));
+                    frame.present();
+                    return;
+                }
                 let mut options = self.options.clone();
                 options.width = a.config.width;
                 options.height = a.config.height;

@@ -448,8 +448,8 @@ const APP_RODIAN_4: u16 = 258;      // Alien_Rodian_04
 const APP_GRAN: u16 = 565;          // Alien_Gran_01
 const APP_BITH: u16 = 12;           // Alien_Bith_01
 const APP_TWILEK_M2: u16 = 269;     // Twilek_Male_02_C (head=1)
-const APP_TWILEK_CHAMP_TEL: u16 = 653; // Twilek_Assasin_02 (`N_TwiAssasin` / `N_TwiAssB` + `N_TwiAssH02` sleek black leather swoop champion!)
-const APP_TWILEK_CHAMP_NAR: u16 = 47;  // Twilek_Female_01_A (`N_TwilekF` / `N_TwilekFA` Rutian blue Twi'lek racer champion!)
+const APP_TWILEK_CHAMP_TEL: u16 = 270; // Twilek_Female_02_B (golden-tan/yellow Twi'lek in dark teal-blue racing suit + blue-tipped lekku!)
+const APP_TWILEK_CHAMP_NAR: u16 = 47;  // Twilek_Female_01_A (`N_TwilekF` / `N_TwilekFA` green Twi'lek racer champion!)
 
 const EBO_DECK_Z: f32 = 1.8000;
 const TEL_PIT_Z: f32 = 10.1968;
@@ -1797,9 +1797,25 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         );
         for (i, (sname, sapp, sdlg, [ox, oy], yaw)) in specs.into_iter().enumerate() {
             let tag = format!("pr_swp_sp{i}");
-            added += usize::from(
-                spawn_alien_npc(runner, tag.as_bytes(), sname, sapp, sdlg, [cx + ox, cy + oy, z], yaw).1,
-            );
+            let (cid, was_new) = spawn_alien_npc(runner, tag.as_bytes(), sname, sapp, sdlg, [cx + ox, cy + oy, z], yaw);
+            // Upgrade any previously saved 211tel Syla'na off the old Twin Suns appearance (653)
+            // straight onto her unique golden-tan/yellow + blue-tipped-lekku look (270) in place!
+            if !was_new
+                && module == "211tel"
+                && i == 2
+                && let Some(Thing::Creature(c)) = runner
+                    .server
+                    .area
+                    .as_mut()
+                    .and_then(|a| a.objects.get_mut(&ObjectId(cid)))
+                && c.data.stats.appearance_type != sapp
+            {
+                c.data.stats.appearance_type = sapp;
+                c.data.appearance.appearance_type = sapp;
+                c.data.stats.gender = 1;
+                c.data.stats.head = 1;
+            }
+            added += usize::from(was_new);
         }
         return added;
     }

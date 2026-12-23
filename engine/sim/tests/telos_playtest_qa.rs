@@ -407,7 +407,7 @@ fn swoop_paddocks_and_quicksave_bith_dancer_animations() {
         let mut r = Runner::new(server, defs.clone());
         tsl_sim::phase_d::ensure_module_spawns(&mut r);
 
-        // Verify Champion Syla'na spawned as sleek female Twi'lek (`653`, gender=1, head=1)
+        // Verify Champion Syla'na spawned as unique golden-tan/yellow Twi'lek (`270`, NOT Twin Suns, gender=1, head=1)
         let area = r.server.area.as_ref().unwrap();
         let champ = area
             .objects
@@ -417,7 +417,7 @@ fn swoop_paddocks_and_quicksave_bith_dancer_animations() {
                 _ => None,
             })
             .expect("Telos Champion Syla'na");
-        assert_eq!(champ.stats.appearance_type, 653);
+        assert_eq!(champ.stats.appearance_type, 270);
         assert_eq!(champ.stats.gender, 1);
         assert_ne!(champ.stats.head, 0);
 

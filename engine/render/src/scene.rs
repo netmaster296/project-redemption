@@ -3292,6 +3292,156 @@ fn use_game_skinning() -> bool {
 }
 
 /// The engine's material choices for a mesh.
+/// Clean-room in-memory shader texture filter for Telos Swoop Champion Syla'na (`pr_swp_sp2`):
+/// reads her local `twilek_f02` golden-tan/yellow texture in RAM and projects a smooth cobalt/
+/// cerulean-blue gradient onto the lower 45% of her `hair` (*lekku*) mesh using its exact 3D
+/// rest-pose vertex heights and UVs (preserving dark grey straps and shading; zero retail files
+/// redistributed).
+fn build_sylana_blue_tipped_lekku_texture(
+    base: &LoadedTexture,
+    mesh: &tsl_formats::mdl::Mesh,
+) -> Option<LoadedTexture> {
+    let w = base.texture.width as usize;
+    let h = base.texture.height as usize;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut rgba = base.texture.rgba(0, 0).ok()?;
+    if rgba.len() < w * h * 4 {
+        return None;
+    }
+    let positions = &mesh.vertex_data.positions;
+    let uvs = &mesh.vertex_data.uvs[0];
+    if positions.is_empty() || uvs.len() < positions.len() {
+        return None;
+    }
+
+    let mut z_min = f32::INFINITY;
+    let mut z_max = f32::NEG_INFINITY;
+    for p in positions {
+        z_min = z_min.min(p[2]);
+        z_max = z_max.max(p[2]);
+    }
+    let z_span = (z_max - z_min).max(1e-4);
+    // Smoothly transition the lower 58% of both lekku (starting right below the grey wrap bands
+    // as the head-tails curve over her shoulders) into vibrant cerulean/cobalt-blue tips!
+    let z_cutoff = z_min + z_span * 0.58;
+    let tip_denom = (z_cutoff - z_min).max(1e-4);
+    let v_tip: Vec<f32> = positions
+        .iter()
+        .map(|p| ((z_cutoff - p[2]) / tip_denom).clamp(0.0, 1.0))
+        .collect();
+
+    // Rasterize each lekku triangle's tip weight into a `w x h` UV mask.
+    let mut mask = vec![0.0f32; w * h];
+    for face in &mesh.faces {
+        let [i0, i1, i2] = face.vertices.map(|v| v as usize);
+        if i0 >= uvs.len() || i1 >= uvs.len() || i2 >= uvs.len() {
+            continue;
+        }
+        let (t0, t1, t2) = (v_tip[i0], v_tip[i1], v_tip[i2]);
+        if t0 <= 0.001 && t1 <= 0.001 && t2 <= 0.001 {
+            continue;
+        }
+        let p0 = [uvs[i0][0].rem_euclid(1.0) * (w as f32), uvs[i0][1].rem_euclid(1.0) * (h as f32)];
+        let p1 = [uvs[i1][0].rem_euclid(1.0) * (w as f32), uvs[i1][1].rem_euclid(1.0) * (h as f32)];
+        let p2 = [uvs[i2][0].rem_euclid(1.0) * (w as f32), uvs[i2][1].rem_euclid(1.0) * (h as f32)];
+        let min_x = p0[0].min(p1[0]).min(p2[0]).floor().clamp(0.0, (w - 1) as f32) as usize;
+        let max_x = p0[0].max(p1[0]).max(p2[0]).ceil().clamp(0.0, (w - 1) as f32) as usize;
+        let min_y = p0[1].min(p1[1]).min(p2[1]).floor().clamp(0.0, (h - 1) as f32) as usize;
+        let max_y = p0[1].max(p1[1]).max(p2[1]).ceil().clamp(0.0, (h - 1) as f32) as usize;
+        let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+        if area.abs() < 1e-5 {
+            continue;
+        }
+        let inv_area = 1.0 / area;
+        for py in min_y..=max_y {
+            let cy = py as f32 + 0.5;
+            for px in min_x..=max_x {
+                let cx = px as f32 + 0.5;
+                let w0 = ((p1[0] - cx) * (p2[1] - cy) - (p2[0] - cx) * (p1[1] - cy)) * inv_area;
+                let w1 = ((p2[0] - cx) * (p0[1] - cy) - (p0[0] - cx) * (p2[1] - cy)) * inv_area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= -0.05 && w1 >= -0.05 && w2 >= -0.05 {
+                    let tip = (w0.max(0.0) * t0 + w1.max(0.0) * t1 + w2.max(0.0) * t2).clamp(0.0, 1.0);
+                    let idx = py * w + px;
+                    if tip > mask[idx] {
+                        mask[idx] = tip;
+                    }
+                }
+            }
+        }
+    }
+
+    // Dilate mask by 2 texels so bilinear filtering never bleeds tan pixels across UV seam edges.
+    let mut dilated = mask.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let mut best = mask[y * w + x];
+            for dy in -2i32..=2 {
+                let ny = (y as i32 + dy).clamp(0, (h - 1) as i32) as usize;
+                for dx in -2i32..=2 {
+                    let nx = (x as i32 + dx).clamp(0, (w - 1) as i32) as usize;
+                    let v = mask[ny * w + nx];
+                    if v > best {
+                        best = v;
+                    }
+                }
+            }
+            dilated[y * w + x] = best;
+        }
+    }
+
+    // Recolor the golden-tan/yellow lekku tips to vivid cobalt/cerulean-blue while leaving dark
+    // neutral decorative lekku straps and shading intact!
+    for i in 0..(w * h) {
+        let m = dilated[i];
+        if m <= 0.005 {
+            continue;
+        }
+        let off = i * 4;
+        let r = rgba[off] as f32 / 255.0;
+        let g = rgba[off + 1] as f32 / 255.0;
+        let b = rgba[off + 2] as f32 / 255.0;
+        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        let chroma = r.max(g).max(b) - r.min(g).min(b);
+        // Preserve charcoal/grey metallic lekku straps (low chroma, darker value).
+        if chroma < 0.10 && luma < 0.45 {
+            continue;
+        }
+        let t = (m * m * (3.0 - 2.0 * m)).clamp(0.0, 1.0);
+        // Lift luminance over dark vanilla markings so the blue tips read bright & clean, and
+        // drop red ahead of blue so golden-tan transitions through crisp teal/cerulean (zero purple)!
+        let bl = (luma * 0.65 + 0.28).clamp(0.22, 0.96);
+        let br = (bl * 0.08).clamp(0.0, 1.0);
+        let bg = (bl * 0.72 + 0.06).clamp(0.0, 1.0);
+        let bb = (bl * 1.38 + 0.16).clamp(0.0, 1.0);
+        let r_base = if m > 0.05 { r.min(g * 1.32 + 0.08) } else { r };
+        let tr = t.powf(0.55);
+        let tg = t.powf(0.85);
+        let tb = t.powf(0.70);
+        rgba[off] = ((r_base * (1.0 - tr) + br * tr) * 255.0).round().clamp(0.0, 255.0) as u8;
+        rgba[off + 1] = ((g * (1.0 - tg) + bg * tg) * 255.0).round().clamp(0.0, 255.0) as u8;
+        rgba[off + 2] = ((b * (1.0 - tb) + bb * tb) * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+
+    Some(LoadedTexture {
+        name: "__pr_sylana_blue_lekku".to_string(),
+        has_alpha: base.has_alpha,
+        alpha_mean: base.alpha_mean,
+        texture: tsl_formats::texture::Texture {
+            width: base.texture.width,
+            height: base.texture.height,
+            format: tsl_formats::texture::PixelFormat::Rgba,
+            layers: vec![vec![rgba]],
+            cube: false,
+            txi: base.texture.txi.clone(),
+            alpha_test: base.texture.alpha_test,
+        },
+        txi: base.txi.clone(),
+    })
+}
+
 fn material(res: &mut Resources, placed: &Placed, node: &tsl_formats::mdl::Node, mesh: &tsl_formats::mdl::Mesh, default_env_map: Option<&str>) -> Option<Material> {
     let mut diffuse_name = texture_name(&mesh.textures[0]).map(str::to_string);
     // A creature's body texture (or a workbench 3D armor preview's texture) replaces the model's
@@ -3305,7 +3455,20 @@ fn material(res: &mut Resources, placed: &Placed, node: &tsl_formats::mdl::Node,
     {
         diffuse_name = Some(texture.clone());
     }
-    let diffuse_texture = diffuse_name.as_deref().and_then(|n| res.texture(n));
+    let mut diffuse_texture = diffuse_name.as_deref().and_then(|n| res.texture(n));
+    // Custom clean-room in-memory styling for Telos Swoop Champion Syla'na (`pr_swp_sp2`, golden-tan/
+    // yellow Twi'lek `twilek_f02` with vibrant sapphire/cyan-blue gradient tips on her `hair` lekku!).
+    if placed.template.to_ascii_lowercase().contains("pr_swp_sp2")
+        && node.name.eq_ignore_ascii_case("hair")
+        && diffuse_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("twilek_f02"))
+        && let Some(base_tex) = diffuse_texture.clone()
+    {
+        if let Some(styled) = res.custom_texture("__pr_sylana_blue_lekku", |_| {
+            build_sylana_blue_tipped_lekku_texture(&base_tex, mesh)
+        }) {
+            diffuse_texture = Some(styled);
+        }
+    }
     let lightmap =
         if mesh.lightmapped { texture_name(&mesh.textures[1]).and_then(|n| res.texture(n)) } else { None };
     let txi = diffuse_texture.as_ref().map(|t| t.txi.clone()).unwrap_or_default();
