@@ -1031,7 +1031,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.078 + 0.052 * l_kick + 0.036 * l_rear,
+                radius: 0.078 + 0.062 * l_kick + 0.036 * l_rear,
                 collides_sleeves: false,
                 is_leg: true,
             });
@@ -1040,7 +1040,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.078 + 0.052 * r_kick + 0.036 * r_rear,
+                radius: 0.078 + 0.062 * r_kick + 0.036 * r_rear,
                 collides_sleeves: false,
                 is_leg: true,
             });

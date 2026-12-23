@@ -121,45 +121,47 @@ def build_material(name, base_fn, mr_fn, emit_fn=None, emit_strength=1.0, size=1
 
 
 def make_materials(prefix):
+    # Weathered 3951 BBY post-war industrial KOTOR II palette: battered gunmetal durasteel,
+    # oil-scuffed oxidized crimson livery, tarnished bronze, and muted CRT holo displays (AO R=1.0).
     return {
         "hull": build_material(
             f"{prefix}_hull",
-            lambda u, v: (0.14 + 0.05 * fbm(u, v, 10.0), 0.16 + 0.05 * fbm(u, v, 10.0), 0.21 + 0.06 * fbm(u, v, 10.0), 1.0),
-            lambda u, v: (0.0, 0.34 + 0.14 * fbm(u, v, 10.0), 0.78, 1.0),
+            lambda u, v: (0.16 + 0.06 * fbm(u, v, 10.0), 0.18 + 0.06 * fbm(u, v, 10.0), 0.20 + 0.06 * fbm(u, v, 10.0), 1.0),
+            lambda u, v: (1.0, 0.48 + 0.16 * fbm(u, v, 10.0), 0.64, 1.0),
         ),
         "chrome": build_material(
             f"{prefix}_chrome",
-            lambda u, v: (0.74 + 0.10 * fbm(u, v, 12.0), 0.77 + 0.10 * fbm(u, v, 12.0), 0.82 + 0.08 * fbm(u, v, 12.0), 1.0),
-            lambda u, v: (0.0, 0.16 + 0.08 * fbm(u, v, 12.0), 0.96, 1.0),
+            lambda u, v: (0.44 + 0.10 * fbm(u, v, 12.0), 0.46 + 0.10 * fbm(u, v, 12.0), 0.49 + 0.09 * fbm(u, v, 12.0), 1.0),
+            lambda u, v: (1.0, 0.36 + 0.14 * fbm(u, v, 12.0), 0.80, 1.0),
         ),
         "racing_red": build_material(
             f"{prefix}_racing_red",
-            lambda u, v: (0.78 + 0.10 * fbm(u, v, 10.0), 0.12 + 0.04 * fbm(u, v, 10.0), 0.10 + 0.04 * fbm(u, v, 10.0), 1.0),
-            lambda u, v: (0.0, 0.22 + 0.10 * fbm(u, v, 10.0), 0.62, 1.0),
+            lambda u, v: (0.34 + 0.09 * fbm(u, v, 10.0), 0.13 + 0.05 * fbm(u, v, 10.0), 0.10 + 0.04 * fbm(u, v, 10.0), 1.0),
+            lambda u, v: (1.0, 0.52 + 0.16 * fbm(u, v, 10.0), 0.32, 1.0),
         ),
         "gold": build_material(
             f"{prefix}_gold",
-            lambda u, v: (0.82 + 0.10 * fbm(u, v, 10.0), 0.58 + 0.10 * fbm(u, v, 10.0), 0.16, 1.0),
-            lambda u, v: (0.0, 0.22 + 0.10 * fbm(u, v, 10.0), 0.90, 1.0),
+            lambda u, v: (0.44 + 0.10 * fbm(u, v, 10.0), 0.33 + 0.08 * fbm(u, v, 10.0), 0.16 + 0.04 * fbm(u, v, 10.0), 1.0),
+            lambda u, v: (1.0, 0.46 + 0.14 * fbm(u, v, 10.0), 0.72, 1.0),
         ),
         "leather": build_material(
             f"{prefix}_leather",
-            lambda u, v: (0.14 + 0.04 * fbm(u, v, 16.0), 0.09 + 0.03 * fbm(u, v, 16.0), 0.07 + 0.02 * fbm(u, v, 16.0), 1.0),
-            lambda u, v: (0.0, 0.68 + 0.14 * fbm(u, v, 16.0), 0.04, 1.0),
+            lambda u, v: (0.13 + 0.04 * fbm(u, v, 16.0), 0.09 + 0.03 * fbm(u, v, 16.0), 0.07 + 0.02 * fbm(u, v, 16.0), 1.0),
+            lambda u, v: (1.0, 0.72 + 0.14 * fbm(u, v, 16.0), 0.04, 1.0),
         ),
         "cyan": build_material(
             f"{prefix}_cyan",
-            lambda u, v: (0.16, 0.88, 1.0, 1.0),
-            lambda u, v: (0.0, 0.12, 0.10, 1.0),
-            emit_fn=lambda u, v: (0.16, 0.88 + 0.12 * fbm(u, v, 8.0), 1.0, 1.0),
-            emit_strength=4.2,
+            lambda u, v: (0.12, 0.48, 0.54, 1.0),
+            lambda u, v: (1.0, 0.28, 0.10, 1.0),
+            emit_fn=lambda u, v: (0.10, 0.44 + 0.10 * fbm(u, v, 8.0), 0.50, 1.0),
+            emit_strength=1.05,
         ),
         "amber": build_material(
             f"{prefix}_amber",
-            lambda u, v: (1.0, 0.62, 0.12, 1.0),
-            lambda u, v: (0.0, 0.14, 0.10, 1.0),
-            emit_fn=lambda u, v: (1.0, 0.58 + 0.20 * fbm(u, v, 8.0), 0.12, 1.0),
-            emit_strength=4.5,
+            lambda u, v: (0.68, 0.40, 0.13, 1.0),
+            lambda u, v: (1.0, 0.28, 0.10, 1.0),
+            emit_fn=lambda u, v: (0.70, 0.38 + 0.12 * fbm(u, v, 8.0), 0.11, 1.0),
+            emit_strength=1.30,
         ),
     }
 
@@ -185,6 +187,7 @@ def add_uv_box_projection(mesh_obj):
 
 def create_part(name, bm, mat):
     mesh = bpy.data.meshes.new(name)
+    bmesh.ops.triangulate(bm, faces=bm.faces)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(mesh)
     bm.free()
@@ -406,9 +409,12 @@ def export_and_render(parts, stem, cam_pos, cam_target):
         export_materials="EXPORT",
         export_texcoords=True,
         export_normals=True,
+        export_tangents=True,
         export_yup=True,
     )
     print(f"Exported {glb_path} ({os.path.getsize(glb_path) / 1024.0:.1f} KB)")
+    if os.environ.get("PR_SKIP_STUDIO") == "1":
+        return
 
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"

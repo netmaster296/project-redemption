@@ -267,7 +267,11 @@ impl PlaySim {
         let runner = Runner::new(server, defs);
         let lenient = Lenient::new(&runner.scripts.defs);
         let redeemed_live_active = Self::redeemed_mode_active_initial(scene);
-        let pack_mounted = redeemed_live_active;
+        // Expansion content (Phases A-D & Peragus Superboss) mounts whenever the pack is present,
+        // independent of whether the player starts in Classic or Redeemed Action combat mode!
+        let pack_mounted = scene.vfx.source.as_ref().is_some_and(|s| s.anim_packs.is_some())
+            || std::env::var_os("REDEMPTION_REDEEMED_PACK").is_some_and(|v| !v.is_empty())
+            || redeemed_live_active;
         let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active, pack_mounted, phase_a_lights_module: None };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
@@ -323,7 +327,7 @@ impl PlaySim {
         if !tsl_sim::disturbances::is_peragus_hangar(&self.runner) {
             return;
         }
-        if self.redeemed_live_active {
+        if self.pack_mounted {
             if let Some(id) = tsl_sim::disturbances::ensure_peragus_hangar_superboss(&mut self.runner) {
                 println!("disturbances: Peragus Hangar superboss pr_106_boss active ({id:#x})");
             }

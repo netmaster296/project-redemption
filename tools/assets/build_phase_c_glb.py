@@ -127,94 +127,88 @@ def build_material(name, base_fn, mr_fn, emit_fn=None, emit_strength=1.0, size=1
 
 
 def make_shared_materials(prefix):
-    # 1. Carved Volcanic Obsidian Stone
+    # Weathered ancient Sith Nathema/Korriban stone, tarnished bronze, and restrained ritual glow (AO R=1.0).
     mat_obsidian = build_material(
         f"{prefix}_obsidian",
         lambda u, v: (
-            0.055 + 0.045 * fbm(u, v, 8.0) + (0.025 if abs((u * 8) % 1.0 - 0.5) < 0.04 else 0.0),
-            0.052 + 0.040 * fbm(u, v, 8.0),
-            0.072 + 0.055 * fbm(u, v, 8.0),
+            0.075 + 0.055 * fbm(u, v, 8.0) + (0.025 if abs((u * 8) % 1.0 - 0.5) < 0.04 else 0.0),
+            0.072 + 0.048 * fbm(u, v, 8.0),
+            0.092 + 0.060 * fbm(u, v, 8.0),
             1.0,
         ),
-        lambda u, v: (0.0, 0.34 + 0.22 * fbm(u, v, 10.0), 0.18, 1.0),
+        lambda u, v: (1.0, 0.48 + 0.20 * fbm(u, v, 10.0), 0.14, 1.0),
     )
 
-    # 2. Ancient True Sith Imperial Bronze-Gold
     mat_gold = build_material(
         f"{prefix}_sith_gold",
         lambda u, v: (
-            0.66 + 0.16 * fbm(u, v, 12.0),
             0.46 + 0.12 * fbm(u, v, 12.0),
-            0.16 + 0.06 * fbm(u, v, 12.0),
+            0.34 + 0.09 * fbm(u, v, 12.0),
+            0.14 + 0.05 * fbm(u, v, 12.0),
             1.0,
         ),
-        lambda u, v: (0.0, 0.24 + 0.16 * fbm(u, v, 12.0), 0.92, 1.0),
+        lambda u, v: (1.0, 0.38 + 0.16 * fbm(u, v, 12.0), 0.80, 1.0),
     )
 
-    # 3. Dark Forged Imperial Durasteel
     mat_steel = build_material(
         f"{prefix}_dark_steel",
         lambda u, v: (
-            0.14 + 0.06 * fbm(u, v, 10.0),
-            0.13 + 0.06 * fbm(u, v, 10.0),
-            0.16 + 0.07 * fbm(u, v, 10.0),
+            0.16 + 0.06 * fbm(u, v, 10.0),
+            0.15 + 0.06 * fbm(u, v, 10.0),
+            0.18 + 0.07 * fbm(u, v, 10.0),
             1.0,
         ),
-        lambda u, v: (0.0, 0.30 + 0.15 * fbm(u, v, 10.0), 0.84, 1.0),
+        lambda u, v: (1.0, 0.42 + 0.15 * fbm(u, v, 10.0), 0.74, 1.0),
     )
 
-    # 4. Crimson-Violet Force Rift Energy (Emissive)
     mat_rift_violet = build_material(
         f"{prefix}_rift_violet",
-        lambda u, v: (0.68, 0.22, 0.95, 1.0),
-        lambda u, v: (0.0, 0.14, 0.10, 1.0),
+        lambda u, v: (0.48, 0.18, 0.72, 1.0),
+        lambda u, v: (1.0, 0.24, 0.10, 1.0),
         emit_fn=lambda u, v: (
-            0.62 + 0.38 * fbm(u, v, 6.0),
-            0.14 + 0.24 * fbm(u, v, 8.0),
-            0.96,
+            0.46 + 0.24 * fbm(u, v, 6.0),
+            0.12 + 0.16 * fbm(u, v, 8.0),
+            0.74,
             1.0,
         ),
-        emit_strength=4.2,
+        emit_strength=1.85,
     )
 
-    # 5. Blazing Sith Crimson Conduit (Emissive)
     mat_crimson = build_material(
         f"{prefix}_crimson_glow",
-        lambda u, v: (0.95, 0.14, 0.20, 1.0),
-        lambda u, v: (0.0, 0.16, 0.10, 1.0),
+        lambda u, v: (0.72, 0.14, 0.18, 1.0),
+        lambda u, v: (1.0, 0.24, 0.10, 1.0),
         emit_fn=lambda u, v: (
-            1.0,
-            0.16 + 0.20 * fbm(u, v, 8.0),
-            0.22 + 0.18 * fbm(u, v, 8.0),
+            0.78,
+            0.14 + 0.14 * fbm(u, v, 8.0),
+            0.18 + 0.12 * fbm(u, v, 8.0),
             1.0,
         ),
-        emit_strength=4.8,
+        emit_strength=1.95,
     )
 
-    # 6. Nathema Abyssal Void Core (Deep Pitch Black with Subtle Violet Rim)
     mat_void = build_material(
         f"{prefix}_void_core",
-        lambda u, v: (0.015, 0.008, 0.028, 1.0),
-        lambda u, v: (0.0, 0.08, 0.25, 1.0),
+        lambda u, v: (0.020, 0.014, 0.036, 1.0),
+        lambda u, v: (1.0, 0.16, 0.22, 1.0),
         emit_fn=lambda u, v: (
             0.10 * fbm(u, v, 12.0),
             0.02 * fbm(u, v, 12.0),
             0.22 * fbm(u, v, 12.0),
             1.0,
         ),
-        emit_strength=1.4,
+        emit_strength=1.15,
     )
 
-    # 7. Deep Imperial Crimson Upholstery / Tapestry
     mat_velvet = build_material(
         f"{prefix}_imp_velvet",
         lambda u, v: (
-            0.34 + 0.08 * fbm(u, v, 14.0),
+            0.26 + 0.06 * fbm(u, v, 14.0),
             0.045 + 0.02 * fbm(u, v, 14.0),
-            0.075 + 0.03 * fbm(u, v, 14.0),
+            0.065 + 0.025 * fbm(u, v, 14.0),
             1.0,
         ),
-        lambda u, v: (0.0, 0.78 + 0.12 * fbm(u, v, 14.0), 0.04, 1.0),
+        lambda u, v: (1.0, 0.82 + 0.10 * fbm(u, v, 14.0), 0.04, 1.0),
     )
 
     return {
@@ -249,6 +243,7 @@ def add_uv_box_projection(mesh_obj):
 
 def create_mesh_part(name, bm, mat):
     mesh = bpy.data.meshes.new(name)
+    bmesh.ops.triangulate(bm, faces=bm.faces)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(mesh)
     bm.free()
@@ -493,9 +488,12 @@ def export_and_render(parts, stem, cam_pos, cam_target):
         export_materials="EXPORT",
         export_texcoords=True,
         export_normals=True,
+        export_tangents=True,
         export_yup=True,
     )
     print(f"Exported {glb_path} ({os.path.getsize(glb_path) / 1024.0:.1f} KB)")
+    if os.environ.get("PR_SKIP_STUDIO") == "1":
+        return
 
     # Set up studio beauty render for mandatory visual QA
     scene = bpy.context.scene

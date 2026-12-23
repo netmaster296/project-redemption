@@ -348,12 +348,12 @@ const FACTION_STANDARD_NEUTRAL: u32 = 5;
 const APP_RIXX_VORN: u16 = 48; // Verified KOTOR II alien/spacer humanoid appearance (`head = 1`)
 
 const EBO_DECK_Z: f32 = 1.8000;
-const TEL_PIT_Z: f32 = 3.4958;
-const DAN_KIOSK_Z: f32 = 8.0961;
+const TEL_PIT_Z: f32 = 10.1968;
+const DAN_KIOSK_Z: f32 = 8.0904;
 const DAN_BIKE_Z: f32 = 7.9646;
 const DAN_RIXX_Z: f32 = 8.0781;
 const OND_PIT_Z: f32 = 10.0015;
-const NAR_PIT_Z: f32 = 9.6654;
+const NAR_PIT_Z: f32 = 9.6655;
 
 pub fn is_phase_d_module(module: &str) -> bool {
     matches!(
@@ -365,17 +365,17 @@ pub fn is_phase_d_module(module: &str) -> bool {
 pub fn module_lights(module: &str) -> Vec<PhaseALight> {
     match module.to_ascii_lowercase().as_str() {
         "003ebo" => vec![PhaseALight {
-            position: [41.5, 41.0, EBO_DECK_Z + 1.9],
+            position: [45.0, 46.6, EBO_DECK_Z + 1.9],
             colour: [0.20, 0.84, 1.0],
             radius: 6.5,
         }],
         "202tel" => vec![PhaseALight {
-            position: [-15.8, -23.0, TEL_PIT_Z + 2.4],
+            position: [18.0, -39.4, TEL_PIT_Z + 2.4],
             colour: [1.0, 0.62, 0.18],
             radius: 9.0,
         }],
         "601dan" => vec![PhaseALight {
-            position: [324.5, 195.0, DAN_KIOSK_Z + 2.5],
+            position: [325.5, 195.0, DAN_KIOSK_Z + 2.5],
             colour: [1.0, 0.68, 0.22],
             radius: 10.0,
         }],
@@ -385,7 +385,7 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
             radius: 9.5,
         }],
         "301nar" => vec![PhaseALight {
-            position: [-101.5, 29.8, NAR_PIT_Z + 2.5],
+            position: [-61.2, 26.0, NAR_PIT_Z + 2.5],
             colour: [1.0, 0.42, 0.16],
             radius: 10.5,
         }],
@@ -754,7 +754,7 @@ fn spawn_placeable(
     p.appearance = PLC_APP_COMP_PANEL;
     p.object.set_position(pos.map(f32::to_bits), false);
     p.object
-        .set_orientation([bearing_rad.cos(), bearing_rad.sin(), 0.0].map(f32::to_bits));
+        .set_orientation([-bearing_rad.sin(), bearing_rad.cos(), 0.0].map(f32::to_bits));
     p.bearing = bearing_rad.to_bits();
     p.faction = FACTION_STANDARD_NEUTRAL;
     p.useable = 1;
@@ -841,6 +841,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let mut added = 0;
     match module.as_str() {
         "003ebo" => {
+            // Spaced 3.5 m clear of Tactical Holo & bulkhead archway; sticks face SW into open lounge!
             let (_, a) = spawn_placeable(
                 runner,
                 TAG_FLIGHT_DECK,
@@ -848,12 +849,14 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Aegis-9 Starfighter Flight Deck Console",
                 DLG_FLIGHT_DECK,
                 S_OBJ_FLIGHT_USE,
-                [41.5, 41.0, EBO_DECK_Z],
-                0.75,
+                [45.0, 46.6, EBO_DECK_Z],
+                0.65,
             );
             added += usize::from(a);
         }
         "202tel" => {
+            // Tucked cleanly along the south windows of the Entertainment Promenade (`Z = 10.1968`):
+            // Kiosk faces North (`PI`) directly into the walkway; Racer parks parallel (`FRAC_PI_2`) so 2+ m stays open!
             added += usize::from(spawn_placeable(
                 runner,
                 TAG_SWOOP_KIOSK,
@@ -861,8 +864,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Galactic Swoop Grand Prix Pit Terminal",
                 DLG_SWOOP_GARAGE,
                 S_OBJ_SWOOP_USE,
-                [-16.0, -22.0, TEL_PIT_Z],
-                -0.6,
+                [17.6, -39.5, TEL_PIT_Z],
+                PI,
             ).1);
             added += usize::from(spawn_placeable(
                 runner,
@@ -871,10 +874,10 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Custom Grand Prix Swoop Racer",
                 DLG_SWOOP_GARAGE,
                 S_OBJ_SWOOP_USE,
-                [-15.0, -24.0, TEL_PIT_Z],
-                0.55,
+                [21.2, -39.5, TEL_PIT_Z],
+                FRAC_PI_2,
             ).1);
-            added += usize::from(spawn_rixx(runner, [-17.5, -23.0, TEL_PIT_Z], 0.35).1);
+            added += usize::from(spawn_rixx(runner, [15.2, -39.3, TEL_PIT_Z], FRAC_PI_2).1);
         }
         "601dan" => {
             added += usize::from(spawn_placeable(
@@ -884,7 +887,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Dantooine Tri-Oval Swoop Terminal",
                 DLG_SWOOP_GARAGE,
                 S_OBJ_SWOOP_USE,
-                [324.0, 198.0, DAN_KIOSK_Z],
+                [325.5, 196.5, DAN_KIOSK_Z],
                 -1.1,
             ).1);
             added += usize::from(spawn_placeable(
@@ -900,6 +903,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             added += usize::from(spawn_rixx(runner, [321.0, 195.0, DAN_RIXX_Z], 0.0).1);
         }
         "502ond" => {
+            // Bearing -0.80 faces local -Y front directly NW/W toward Rixx & the Iziz plaza entrance!
             added += usize::from(spawn_placeable(
                 runner,
                 TAG_SWOOP_KIOSK,
@@ -908,7 +912,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 DLG_SWOOP_GARAGE,
                 S_OBJ_SWOOP_USE,
                 [18.0, -44.0, OND_PIT_Z],
-                2.4,
+                -0.80,
             ).1);
             added += usize::from(spawn_placeable(
                 runner,
@@ -923,15 +927,16 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             added += usize::from(spawn_rixx(runner, [15.5, -42.0, OND_PIT_Z], 0.1).1);
         }
         "301nar" => {
+            // Relocated off the narrow Landing Pad bridge into the wide Promenade Approach Plaza!
             added += usize::from(spawn_placeable(
                 runner,
                 TAG_SWOOP_KIOSK,
                 TPL_SWOOP_KIOSK,
-                "Nar Shaddaa Neon Super-Speedway Grand Prix Terminal",
+                "Nar Shaddaa Swoop Circuit Terminal",
                 DLG_SWOOP_GARAGE,
                 S_OBJ_SWOOP_USE,
-                [-104.0, 30.0, NAR_PIT_Z],
-                0.0,
+                [-64.0, 26.0, NAR_PIT_Z],
+                0.85,
             ).1);
             added += usize::from(spawn_placeable(
                 runner,
@@ -940,10 +945,10 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Custom Grand Prix Swoop Racer",
                 DLG_SWOOP_GARAGE,
                 S_OBJ_SWOOP_USE,
-                [-99.0, 30.0, NAR_PIT_Z],
+                [-58.5, 26.0, NAR_PIT_Z],
                 -2.0,
             ).1);
-            added += usize::from(spawn_rixx(runner, [-101.5, 29.0, NAR_PIT_Z], -FRAC_PI_2).1);
+            added += usize::from(spawn_rixx(runner, [-61.2, 25.5, NAR_PIT_Z], -FRAC_PI_2).1);
         }
         _ => {}
     }

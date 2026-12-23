@@ -486,6 +486,13 @@ pub struct State {
     /// Tracks whether action-bar widgets are currently cleared in `MemWorld` so toggling
     /// `hide_action_bar` back to `false` restores visibility cleanly without mutating vanilla mode.
     action_bar_applied_hidden: std::cell::Cell<bool>,
+    /// When Redeemed Action Combat is live, suppresses vanilla bottom-center turn-based combat
+    /// queue (`ShowActionQueue`, `LBL_CMBTMODEMSG`, `LBL_QUEUE0..3`, `BTN_CLEARALL`) so it never
+    /// collides with Redeemed's Posture/Form pill.
+    suppress_combat_queue: bool,
+    /// When Redeemed Action Combat is actively engaged, suppresses vanilla hostile target reticle
+    /// and 3-slot hostile `TARGET_MENU` (while keeping doors, containers, mines, and friendly NPCs intact).
+    suppress_hostile_target: bool,
 }
 
 /// What last gave the name label and the bar: the text and (maximum, current).
@@ -709,6 +716,8 @@ impl State {
             pad_focus_drawn: None,
             hide_action_bar: false,
             action_bar_applied_hidden: std::cell::Cell::new(false),
+            suppress_combat_queue: false,
+            suppress_hostile_target: false,
         };
         s.enter_area(w, controls, area, are, saved)?;
         Ok(s)
@@ -776,6 +785,18 @@ impl State {
     #[allow(dead_code)]
     pub fn hide_action_bar(&self) -> bool {
         self.hide_action_bar
+    }
+
+    /// Configures Redeemed Action Combat chrome suppression so vanilla turn-based combat queue
+    /// and duplicate hostile reticles never collide with Redeemed HUD elements.
+    pub fn set_redeemed_chrome(&mut self, suppress_queue: bool, suppress_hostile_target: bool) {
+        if self.suppress_combat_queue != suppress_queue {
+            self.suppress_combat_queue = suppress_queue;
+            self.combat = None;
+        }
+        if self.suppress_hostile_target != suppress_hostile_target {
+            self.suppress_hostile_target = suppress_hostile_target;
+        }
     }
 
     /// Applies or cleanly restores `control::VISIBLE` on ONLY the bottom-left 6-slot action bar
@@ -1200,6 +1221,16 @@ impl State {
     }
 
     fn update_combat(&mut self, w: &mut MemWorld<ResHost>, controls: &Controls, f: &FrameIn, dt: f32) -> Res<()> {
+        if self.suppress_combat_queue {
+            if self.combat != Some(false) {
+                self.show_action_queue(w, 0)?;
+                self.combat = Some(false);
+            }
+            if let Some(l) = find(controls, "LBL_CMBTMODEMSG") {
+                w.wf32(l + label::TEXT + tsl_gui::obj::text::ALPHA, 0.0)?;
+            }
+            return Ok(());
+        }
         // ShowActionQueue(GetCombatMode) (action_queue.rs `show_action_queue`, on the HUD's own words): on a change,
         // the combat panel's backgrounds and buttons, the message and its background and the queue show with combat
         // mode; leaving it makes the message's timer idle.
@@ -1272,6 +1303,9 @@ impl State {
     /// only well inside LBL_ARROW_MARGIN in front of the camera; hidden without one.
     fn update_sticky(&mut self, w: &mut MemWorld<ResHost>, controls: &Controls, f: &FrameIn) -> Res<()> {
         let Some(t) = &f.sticky else { return visible(w, self.sticky, false) };
+        if self.suppress_hostile_target && t.kind == TargetKind::Creature && !t.friendly {
+            return visible(w, self.sticky, false);
+        }
         let size = match t.kind {
             TargetKind::Creature => hud_rules::creature_reticle_size(t.d2),
             TargetKind::Object => hud_rules::object_reticle_size(t.d2),
@@ -1295,7 +1329,10 @@ impl State {
 
     fn update_target(&mut self, w: &mut MemWorld<ResHost>, controls: &Controls, f: &FrameIn, dt: f32, refresh_slots: bool) -> Res<()> {
         let gui = gui_size(w)?;
-        let Some(t) = &f.target else {
+        let suppressed_hostile = f.target.as_ref().is_some_and(|t| {
+            self.suppress_hostile_target && t.kind == TargetKind::Creature && !t.friendly
+        });
+        let Some(t) = f.target.as_ref().filter(|_| !suppressed_hostile) else {
             visible(w, self.reticle, false)?;
             self.menu_on = false;
             self.target_lists = Default::default();

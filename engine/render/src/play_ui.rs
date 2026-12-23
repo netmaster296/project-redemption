@@ -402,6 +402,9 @@ pub struct PlayUi {
     /// True when ONLY the vanilla bottom-left 6-slot action bar is hidden (replaced by Redeemed's
     /// 8-slot bar) while keeping the entire rest of the vanilla KOTOR II HUD visible and interactive.
     hide_vanilla_action_bar: bool,
+    /// True while Redeemed Action Combat is actively engaged with hostiles (suppresses vanilla
+    /// turn-based combat queue, duplicate hostile reticles, and combat-key theft).
+    redeemed_combat_engaged: bool,
     /// Pending live Redeemed Combat ON/OFF toggle requested from In-Game Options -> Mods.
     pending_redeemed_toggle: Option<bool>,
 }
@@ -575,6 +578,7 @@ impl PlayUi {
             closed_by_module: None,
             hide_vanilla_hud: false,
             hide_vanilla_action_bar: false,
+            redeemed_combat_engaged: false,
             pending_redeemed_toggle: None,
         };
         ui.menu.saves = crate::default_user_saves_dir();
@@ -3031,6 +3035,27 @@ impl PlayUi {
                 }
             }
             return true;
+        }
+        // When Redeemed Action Combat is actively live, yield Redeemed's real-time combat keys
+        // directly to `RedeemedPlaytest` without stealing KOTOR II's sacred RPG shortcuts
+        // (`F4` QuickSave, `F5` QuickLoad, `Tab` Switch Party, `Esc` Options, `U/I/P/J/K/L/M/O`).
+        if self.sim.redeemed_live_active {
+            if key == KeyCode::KeyV {
+                return false;
+            }
+            if self.redeemed_combat_engaged
+                && matches!(
+                    key,
+                    KeyCode::Space
+                        | KeyCode::KeyQ
+                        | KeyCode::KeyE
+                        | KeyCode::KeyX
+                        | KeyCode::KeyR
+                        | KeyCode::KeyF
+                )
+            {
+                return false;
+            }
         }
         // When Redeemed's 8-slot bottom-left action bar replaces the hidden vanilla bar, yield
         // `1..8`, arrow navigation, and `Enter` directly to `RedeemedPlaytest` so pressing a slot
@@ -5673,6 +5698,80 @@ impl Overlay for PlayUi {
         self.menu.options.redeemed_combat = active;
         self.menu.options.redeemed_pack_available = pack_available;
         self.sim.redeemed_live_active = active;
+        if !active {
+            self.redeemed_combat_engaged = false;
+            self.hud_state.set_redeemed_chrome(false, false);
+        } else {
+            self.hud_state.set_redeemed_chrome(true, self.redeemed_combat_engaged);
+        }
+    }
+
+    fn set_redeemed_combat_engaged(&mut self, engaged: bool) {
+        let on = self.sim.redeemed_live_active && engaged;
+        self.redeemed_combat_engaged = on;
+        self.hud_state.set_redeemed_chrome(self.sim.redeemed_live_active, on);
+    }
+
+    fn sync_pc_vitals(&mut self, hp: i16, fp: i16) {
+        let pc = self.active_controlled_pc();
+        if let Some(tsl_sim::Thing::Creature(c)) = self
+            .sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc)))
+        {
+            let max_hp = (c.data.object.max_hp as i32).max(1);
+            let clamped_hp = i32::from(hp).clamp(0, max_hp);
+            c.data.object.current_hp = clamped_hp as u32;
+            c.data.current_hit_points_read = clamped_hp as i16;
+            let max_fp = (c.data.stats.force_points as i16).max(0);
+            c.data.stats.rules.current_force_points = fp.clamp(0, max_fp);
+        }
+    }
+
+    fn sync_enemy_hp(&mut self, sim_id: u32, hp: i16) {
+        if sim_id == INVALID || sim_id == self.sim.pc {
+            return;
+        }
+        if let Some(tsl_sim::Thing::Creature(c)) = self
+            .sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(sim_id)))
+        {
+            let max_hp = (c.data.object.max_hp as i32).max(1);
+            let clamped = i32::from(hp).clamp(1, max_hp);
+            c.data.object.current_hp = clamped as u32;
+            c.data.current_hit_points_read = clamped as i16;
+        }
+    }
+
+    fn suppress_overlay_hud(&self) -> bool {
+        if self.loading.is_some()
+            || self.minigame_on()
+            || self.talk.is_some()
+            || self.menu.is_open()
+            || self.trade.is_open()
+            || self.pazaak.is_open()
+            || self.shown.captures()
+            || self.summary_captures()
+            || self.death_captures()
+        {
+            return true;
+        }
+        let cutscene = &self.sim.runner.server.cutscene;
+        let fade_blocking = (cutscene.fade_panel
+            && cutscene.fade.fade_in == 0
+            && (cutscene.fade.elapsed > 0.0 || cutscene.fade.alpha > 0.001))
+            || cutscene.fade_until_script
+            || cutscene.hold_world_fade
+            || cutscene.script_fade_out;
+        let not_commandable = self.sim.pc != INVALID && !self.sim.runner.commandable(self.sim.pc);
+        !cutscene.input_active || fade_blocking || not_commandable
     }
 
     fn show_bark(&mut self, text: &str, duration_s: f32) {
@@ -6264,6 +6363,7 @@ impl Overlay for PlayUi {
                 self.set_target(selected.target, swing_play);
             }
             if let Some(ap) = selected.autopause
+                && !self.sim.redeemed_live_active
                 && !paused
                 && !self.pause_request
                 && self.sim.runner.server.dialogue.gui_state == 0
@@ -6293,6 +6393,7 @@ impl Overlay for PlayUi {
         // dialogue/cutscene preludes/turret while Space is swallowed or the HUD is covered).
         if self.talk.is_none()
             && !skip_combat_ui
+            && !self.sim.redeemed_live_active
             && self.sim.runner.server.dialogue.gui_state == 0
             && let Some(ap) = self.input.auto_pause_frame(paused, if paused { 0.0 } else { dt })
             && !paused
@@ -6322,7 +6423,8 @@ impl Overlay for PlayUi {
         // `SetFeedbackInfo` (`*Skill Too Low*`, `*Failed*`, `*Impossible*`, `Locked`) shows on the exact same frame.
         let clock = &self.sim.runner.server.clock;
         crate::feedback_play::feedback_info_frame(clock.world_time(), |a, b| clock.subtract(a, b));
-        let numbers = self.menu.options.feedback_bit(crate::client_options::feedback::FLOATING_NUMBERS);
+        let numbers = !self.sim.redeemed_live_active
+            && self.menu.options.feedback_bit(crate::client_options::feedback::FLOATING_NUMBERS);
         let mut notes = self.feedback.take(&mut self.sim.runner, &mut self.world, &self.player, self.sim.pc, numbers);
         // Co-op's lines (a friend joined, paused, the host refused...) float over the player.
         for line in crate::coop::take_notices() {
@@ -6738,12 +6840,31 @@ impl Overlay for PlayUi {
             } else if let Some(play) = play {
                 self.lmb_captured_gui = false;
                 self.hover(scene, play);
+                // Seamless Redeemed Action Combat LMB routing:
+                // When clicking empty 3D world during active Redeemed combat OR clicking a living
+                // hostile creature while Redeemed combat is enabled, yield directly to
+                // `RedeemedPlaytest::on_mouse_button(Left)` for instant Light Attack (never queue a
+                // competing vanilla turn-based round!). Non-hostiles (doors, containers, NPCs, mines)
+                // stay 100% vanilla KOTOR II click-to-interact.
+                let hovered_id = self.input.clicks.hovered;
+                let hovered_hostile = hovered_id != tsl_render::pick::INVALID
+                    && matches!(
+                        crate::play_input::PlayInput::object(&self.sim, hovered_id).map(|o| o.kind),
+                        Some(tsl_render::pick::PickKind::Creature { hostile: true, dead: false, .. })
+                    );
+                let hovered_non_hostile = hovered_id != tsl_render::pick::INVALID && !hovered_hostile;
+                if self.sim.redeemed_live_active && self.redeemed_combat_engaged && !hovered_non_hostile {
+                    self.lmb_down_in_window = false;
+                    self.input.clicks.pressed = tsl_render::pick::INVALID;
+                    return false;
+                }
                 self.input.press();
             }
             return true;
         }
         if !released_in_window {
-            return true;
+            // Yield unmatched LMB release during active Redeemed combat so Hold-LMB Heavy Attacks release cleanly.
+            return !(self.sim.redeemed_live_active && self.redeemed_combat_engaged);
         }
         // Check what is under the mouse AT RELEASE: HUD menu buttons, pause banner, target menu,
         // HUD action/utility controls, or finally the 3D scene.

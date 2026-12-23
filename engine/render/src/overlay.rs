@@ -393,6 +393,21 @@ pub trait Overlay {
     /// Synchronizes live Redeemed Combat activation and pack availability into the overlay's
     /// Options -> Mods screen and `PlaySim` dynamic mode state.
     fn set_redeemed_combat_active(&mut self, _active: bool, _pack_available: bool) {}
+    /// Tells the overlay whether Redeemed Action Combat is actively engaged with hostiles so
+    /// vanilla turn-based combat queue / hostile target reticles stay cleanly suppressed while
+    /// non-hostile doors, containers, terminals, mines, and NPCs stay 100% vanilla.
+    fn set_redeemed_combat_engaged(&mut self, _engaged: bool) {}
+    /// Writes Redeemed Action Combat PC `(current_hp, current_fp)` back into `tsl-sim` so
+    /// vanilla bottom-right party portraits and `F7` Classic swaps stay 100% live-synced.
+    fn sync_pc_vitals(&mut self, _hp: i16, _fp: i16) {}
+    /// Writes Redeemed Action Combat live enemy HP back into `tsl-sim` so `F7` mid-fight
+    /// preserves exact damage on damaged enemies.
+    fn sync_enemy_hp(&mut self, _sim_id: u32, _hp: i16) {}
+    /// True while a modal screen, dialogue, minigame, loading screen, cutscene, or blackout fade
+    /// owns the viewport and any external combat HUD/input overlay must stay completely hidden.
+    fn suppress_overlay_hud(&self) -> bool {
+        false
+    }
     /// Displays an ambient top-menu bark in KOTOR II's authentic `CSWGuiBarkBubble` (`barkbubble_p.gui`).
     fn show_bark(&mut self, _text: &str, _duration_s: f32) {}
     /// Uses a real medical/antidote/stimulant/repair inventory item (by lowercase resref) on the active party leader.

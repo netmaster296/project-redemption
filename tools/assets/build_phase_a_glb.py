@@ -173,20 +173,20 @@ def _draw_segment(canvas: np.ndarray, xx: np.ndarray, yy: np.ndarray, p0: tuple[
     np.maximum(canvas, val, out=canvas)
 
 
-# 12 distinct asymmetric Star-Wars-inspired angular glyphs (segments in local [0..1] box)
+# 12 authentic non-Latin Star Wars Aurebesh-inspired angular glyphs (wedge chevrons, split brackets, twin-bars)
 _GALACTIC_GLYPHS: list[list[tuple[tuple[float, float], tuple[float, float]]]] = [
-    [((0.15, 0.14), (0.50, 0.88)), ((0.50, 0.88), (0.85, 0.14)), ((0.22, 0.42), (0.76, 0.42))],
-    [((0.18, 0.86), (0.82, 0.86)), ((0.18, 0.86), (0.18, 0.14)), ((0.18, 0.50), (0.68, 0.50)), ((0.18, 0.14), (0.82, 0.14))],
-    [((0.20, 0.86), (0.84, 0.86)), ((0.84, 0.86), (0.24, 0.14)), ((0.24, 0.14), (0.84, 0.14))],
-    [((0.18, 0.14), (0.18, 0.86)), ((0.18, 0.86), (0.82, 0.62)), ((0.82, 0.62), (0.18, 0.42)), ((0.48, 0.48), (0.84, 0.14))],
-    [((0.18, 0.86), (0.82, 0.86)), ((0.50, 0.86), (0.50, 0.14)), ((0.24, 0.14), (0.76, 0.14))],
-    [((0.18, 0.86), (0.18, 0.24)), ((0.18, 0.24), (0.42, 0.14)), ((0.42, 0.14), (0.82, 0.14)), ((0.82, 0.14), (0.82, 0.86))],
-    [((0.18, 0.86), (0.82, 0.86)), ((0.18, 0.86), (0.18, 0.14)), ((0.82, 0.86), (0.82, 0.48)), ((0.46, 0.48), (0.82, 0.48))],
-    [((0.18, 0.14), (0.18, 0.86)), ((0.18, 0.50), (0.82, 0.86)), ((0.44, 0.64), (0.82, 0.14))],
-    [((0.18, 0.72), (0.50, 0.88)), ((0.50, 0.88), (0.82, 0.72)), ((0.82, 0.72), (0.82, 0.28)), ((0.82, 0.28), (0.50, 0.12)), ((0.18, 0.72), (0.18, 0.28))],
-    [((0.20, 0.86), (0.82, 0.86)), ((0.20, 0.86), (0.20, 0.14)), ((0.20, 0.54), (0.74, 0.54))],
-    [((0.18, 0.14), (0.50, 0.86)), ((0.50, 0.86), (0.82, 0.14)), ((0.50, 0.86), (0.50, 0.36))],
-    [((0.18, 0.86), (0.82, 0.50)), ((0.82, 0.50), (0.18, 0.14)), ((0.18, 0.86), (0.18, 0.14))],
+    [((0.14, 0.86), (0.86, 0.62)), ((0.86, 0.62), (0.14, 0.14)), ((0.14, 0.56), (0.50, 0.44))],
+    [((0.16, 0.84), (0.84, 0.84)), ((0.16, 0.16), (0.84, 0.16)), ((0.78, 0.84), (0.78, 0.48)), ((0.22, 0.52), (0.22, 0.16))],
+    [((0.16, 0.86), (0.50, 0.52)), ((0.50, 0.52), (0.84, 0.86)), ((0.50, 0.52), (0.50, 0.14)), ((0.22, 0.14), (0.78, 0.14))],
+    [((0.16, 0.24), (0.84, 0.86)), ((0.84, 0.86), (0.84, 0.16)), ((0.22, 0.78), (0.52, 0.78))],
+    [((0.16, 0.84), (0.16, 0.16)), ((0.16, 0.84), (0.78, 0.84)), ((0.52, 0.50), (0.84, 0.50)), ((0.84, 0.50), (0.84, 0.16))],
+    [((0.18, 0.66), (0.50, 0.88)), ((0.50, 0.88), (0.82, 0.66)), ((0.18, 0.34), (0.82, 0.34)), ((0.50, 0.34), (0.50, 0.14))],
+    [((0.14, 0.84), (0.44, 0.84)), ((0.44, 0.84), (0.84, 0.16)), ((0.16, 0.16), (0.46, 0.44))],
+    [((0.18, 0.86), (0.18, 0.44)), ((0.18, 0.44), (0.82, 0.14)), ((0.82, 0.86), (0.82, 0.44)), ((0.46, 0.72), (0.82, 0.72))],
+    [((0.16, 0.50), (0.50, 0.86)), ((0.50, 0.86), (0.84, 0.50)), ((0.16, 0.50), (0.84, 0.50)), ((0.50, 0.34), (0.50, 0.14))],
+    [((0.16, 0.86), (0.84, 0.86)), ((0.16, 0.54), (0.84, 0.54)), ((0.50, 0.86), (0.24, 0.14)), ((0.82, 0.28), (0.82, 0.14))],
+    [((0.16, 0.16), (0.16, 0.72)), ((0.16, 0.72), (0.84, 0.86)), ((0.46, 0.48), (0.84, 0.16))],
+    [((0.16, 0.84), (0.84, 0.66)), ((0.84, 0.66), (0.84, 0.16)), ((0.16, 0.42), (0.56, 0.32)), ((0.16, 0.16), (0.56, 0.16))],
 ]
 
 
@@ -277,44 +277,46 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     ], axis=-1)
     mats["brass"] = build_pbr_material("pr_brass", tmp_dir, bb, height_to_normal(hb, 2.2), orm_b)
 
-    # 4. Crimson & Saffron Woven Bazaar Canopy Fabric
+    # 4. Weathered Rust-Crimson & Faded Ochre Bazaar Canvas (3951 BBY Nar Shaddaa smog & acid-rain grime)
     nf = _fbm(S, S, 61, 4)
+    streak = _fbm(S, S, 73, 3)
+    streak = np.mean(np.stack([np.roll(streak, k, axis=0) for k in (-10, -5, 0, 5, 10)]), axis=0)
     weave = (np.sin(xx * math.tau * 88.0) * np.sin(yy * math.tau * 88.0)) * 0.5 + 0.5
     stripe = ((np.abs(xx - 0.11) < 0.036) | (np.abs(xx - 0.89) < 0.036) | (np.abs(yy - 0.10) < 0.034)).astype(np.float32)
     sub_stripe = ((np.abs(xx - 0.17) < 0.012) | (np.abs(xx - 0.83) < 0.012)).astype(np.float32)
-    dirt = np.clip((0.18 - yy) * 2.5, 0.0, 0.35)
+    dirt = np.clip((0.28 - yy) * 2.2 + 0.24 * streak, 0.0, 0.52)
     hf = np.clip(0.5 + 0.18 * weave + 0.10 * nf, 0.0, 1.0)
     bc = np.stack([
-        (0.66 + 0.14 * nf) * (1 - stripe) + 0.96 * stripe + 0.22 * sub_stripe,
-        (0.13 + 0.06 * nf) * (1 - stripe) + 0.72 * stripe + 0.14 * sub_stripe,
-        (0.11 + 0.05 * nf) * (1 - stripe) + 0.18 * stripe + 0.04 * sub_stripe,
-    ], axis=-1) * (1.0 - dirt[:, :, None] * 0.55)
+        (0.42 + 0.11 * nf) * (1 - stripe) + 0.62 * stripe + 0.14 * sub_stripe,
+        (0.11 + 0.05 * nf) * (1 - stripe) + 0.44 * stripe + 0.09 * sub_stripe,
+        (0.10 + 0.04 * nf) * (1 - stripe) + 0.16 * stripe + 0.04 * sub_stripe,
+    ], axis=-1) * (1.0 - dirt[:, :, None] * 0.62)
     orm_f = np.stack([
         np.clip(0.92 - dirt * 0.4, 0.4, 1.0),
-        np.clip(0.84 + 0.10 * (1.0 - weave), 0.72, 0.96),
+        np.clip(0.86 + 0.10 * (1.0 - weave), 0.76, 0.98),
         np.zeros((S, S), dtype=np.float32),
     ], axis=-1)
     mats["fabric_crimson"] = build_pbr_material("pr_fab_crimson", tmp_dir, bc, height_to_normal(hf, 2.8), orm_f, double_sided=True)
 
-    # 5. Oxidized Teal & Burnt Copper Bazaar Canopy Fabric
+    # 5. Smog-Stained Oxidized Slate-Teal & Tarnished Copper Bazaar Canvas
     bt = np.stack([
-        (0.10 + 0.06 * nf) * (1 - stripe) + 0.88 * stripe + 0.18 * sub_stripe,
-        (0.47 + 0.14 * nf) * (1 - stripe) + 0.45 * stripe + 0.14 * sub_stripe,
-        (0.56 + 0.14 * nf) * (1 - stripe) + 0.17 * stripe + 0.05 * sub_stripe,
-    ], axis=-1) * (1.0 - dirt[:, :, None] * 0.55)
+        (0.11 + 0.05 * nf) * (1 - stripe) + 0.54 * stripe + 0.12 * sub_stripe,
+        (0.24 + 0.09 * nf) * (1 - stripe) + 0.30 * stripe + 0.09 * sub_stripe,
+        (0.28 + 0.09 * nf) * (1 - stripe) + 0.15 * stripe + 0.04 * sub_stripe,
+    ], axis=-1) * (1.0 - dirt[:, :, None] * 0.62)
     mats["fabric_teal"] = build_pbr_material("pr_fab_teal", tmp_dir, bt, height_to_normal(hf, 2.8), orm_f, double_sided=True)
 
-    # 6. Patterned Outer-Rim Bazaar Rug
+    # 6. Dusty Worn Outer-Rim Bazaar Wool Rug
     dx, dy = np.abs(xx - 0.5), np.abs(yy - 0.5)
     border = ((dx > 0.37) | (dy > 0.37)).astype(np.float32)
     gold_trim = (((np.abs(dx - 0.355) < 0.014) & (dy < 0.37)) | ((np.abs(dy - 0.355) < 0.014) & (dx < 0.37))).astype(np.float32)
     diamond = (np.abs(((dx + dy) * 6.0) % 1.0 - 0.5) < 0.15).astype(np.float32) * (1.0 - border)
     medallion = ((dx + dy) < 0.19).astype(np.float32)
     br = np.stack([
-        0.44 + 0.36 * border + 0.44 * diamond + 0.30 * medallion + 0.45 * gold_trim - 0.12 * nf,
-        0.13 + 0.26 * border + 0.34 * diamond + 0.16 * medallion + 0.58 * gold_trim,
-        0.20 + 0.08 * border + 0.10 * diamond + 0.30 * medallion + 0.10 * gold_trim,
-    ], axis=-1)
+        (0.28 + 0.22 * border + 0.24 * diamond + 0.18 * medallion + 0.28 * gold_trim - 0.08 * nf),
+        (0.11 + 0.16 * border + 0.18 * diamond + 0.10 * medallion + 0.34 * gold_trim),
+        (0.14 + 0.06 * border + 0.07 * diamond + 0.16 * medallion + 0.08 * gold_trim),
+    ], axis=-1) * (0.82 + 0.18 * nf[:, :, None])
     mats["bazaar_rug"] = build_pbr_material("pr_bazaar_rug", tmp_dir, br, height_to_normal(hf, 3.2), orm_f, double_sided=True)
 
     # 7. Warm Frosted Amber-Gold Market Lantern Glass with Ornate Brass Lattice
@@ -323,26 +325,26 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     cage = np.maximum(lat_u, lat_v)
     glow_grad = np.clip(1.0 - 0.36 * np.abs(yy - 0.5) * 2.0, 0.52, 1.0)
     bl = np.stack([
-        1.00 * glow_grad * (1 - cage) + 0.18 * cage,
-        0.74 * glow_grad * (1 - cage) + 0.13 * cage,
-        0.28 * glow_grad * (1 - cage) + 0.06 * cage,
+        0.92 * glow_grad * (1 - cage) + 0.16 * cage,
+        0.64 * glow_grad * (1 - cage) + 0.11 * cage,
+        0.24 * glow_grad * (1 - cage) + 0.05 * cage,
     ], axis=-1)
     em_l = np.stack([
-        1.00 * glow_grad * (1 - cage),
-        0.66 * glow_grad * (1 - cage),
-        0.20 * glow_grad * (1 - cage),
+        0.94 * glow_grad * (1 - cage),
+        0.58 * glow_grad * (1 - cage),
+        0.18 * glow_grad * (1 - cage),
     ], axis=-1)
     mats["lantern_amber"] = build_pbr_material(
-        "pr_lantern_amber", tmp_dir, bl, emissive=em_l, emissive_strength=3.0, metallic=0.1, roughness=0.20
+        "pr_lantern_amber", tmp_dir, bl, emissive=em_l, emissive_strength=2.0, metallic=0.1, roughness=0.26
     )
 
-    # 8. Neon Cyan Accent & Emitter
-    em_c = np.broadcast_to(np.array([0.16, 0.90, 1.00], dtype=np.float32), (64, 64, 3)).copy()
-    mats["neon_cyan"] = build_pbr_material("pr_neon_cyan", tmp_dir, em_c, emissive=em_c, emissive_strength=2.6, metallic=0.1, roughness=0.18)
+    # 8. Muted CRT Cyan Accent & Emitter (grounded 2004 KOTOR II tone)
+    em_c = np.broadcast_to(np.array([0.14, 0.66, 0.74], dtype=np.float32), (64, 64, 3)).copy()
+    mats["neon_cyan"] = build_pbr_material("pr_neon_cyan", tmp_dir, em_c, emissive=em_c, emissive_strength=1.5, metallic=0.1, roughness=0.24)
 
-    # 9. Blazing Gold-Crimson Championship Arena Emitter
-    em_g = np.broadcast_to(np.array([1.00, 0.50, 0.10], dtype=np.float32), (64, 64, 3)).copy()
-    mats["neon_arena"] = build_pbr_material("pr_neon_arena", tmp_dir, em_g, emissive=em_g, emissive_strength=2.9, metallic=0.1, roughness=0.18)
+    # 9. Weathered Gold-Crimson Championship Arena Emitter
+    em_g = np.broadcast_to(np.array([0.90, 0.44, 0.12], dtype=np.float32), (64, 64, 3)).copy()
+    mats["neon_arena"] = build_pbr_material("pr_neon_arena", tmp_dir, em_g, emissive=em_g, emissive_strength=1.9, metallic=0.1, roughness=0.22)
 
     # 10. HoloNet Galactic Wire Console Display (Sharp cyan/gold newsroom interface + star chart)
     scan = 0.86 + 0.14 * np.sin(yy * math.tau * 110.0)
@@ -407,7 +409,7 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
             inner_b * c_acc[1] * 0.85 + pat * c_main[1] + sub_bar * c_acc[1],
             inner_b * c_acc[2] * 0.85 + pat * c_main[2] + sub_bar * c_acc[2],
         ], axis=-1) * scan[:, :, None]
-        return build_pbr_material(name_s, tmp_dir, np.clip(rgb, 0, 1), emissive=np.clip(em, 0, 1), emissive_strength=2.6, metallic=0.22, roughness=0.26, double_sided=True)
+        return build_pbr_material(name_s, tmp_dir, np.clip(rgb, 0, 1), emissive=np.clip(em, 0, 1), emissive_strength=1.75, metallic=0.22, roughness=0.28, double_sided=True)
 
     mats["sign_amber"] = make_neon_sign("pr_sign_amber", [0, 3, 6, 1, 8, 4, 11, 5], (1.00, 0.66, 0.14), (0.18, 0.92, 1.00))
     mats["sign_cyan"] = make_neon_sign("pr_sign_cyan", [2, 7, 9, 10, 1, 6, 3, 8], (0.18, 0.94, 1.00), (1.00, 0.36, 0.48))

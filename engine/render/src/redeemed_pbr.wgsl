@@ -122,7 +122,8 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
 }
 
 fn apply_fog(colour: vec3<f32>, distance: f32) -> vec3<f32> {
-    if (globals.fog.z < 0.5 || draw.hemi_sky.w < 0.5) {
+    let flags = u32(max(draw.hemi_sky.w, 0.0) + 0.5);
+    if (globals.fog.z < 0.5 || (flags & 1u) == 0u) {
         return colour;
     }
     let f = clamp((globals.fog.y - distance) / max(globals.fog.y - globals.fog.x, 1e-6), 0.0, 1.0);
@@ -340,15 +341,19 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     let rim_pow = pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 4.8);
     let rim = draw.hemi_sky.rgb * (rim_pow * 0.045 * metallic * (1.0 - roughness * 0.5) * ao);
 
-    // HDR blazing emissive boost (~2.4x with subtle 2.8 Hz furnace-heart throb 0.88..1.18) ONLY when
-    // material emits (`emissiveFactor > 0`); non-emissive iron armor (`emissiveTexture == (0,0,0)`) stays untouched!
+    // Grounded emissive response: steady 1.05x on signage/consoles/props; 2.8 Hz furnace-heart
+    // HDR overdrive ONLY when bit 1 of `hemi_sky.w` is set (Prototype Mining Furnace Boss).
     let emissive_base = emissive_sample * srgb_to_linear(draw.emissive_alpha.rgb);
     let has_emissive = max(draw.emissive_alpha.r, max(draw.emissive_alpha.g, draw.emissive_alpha.b)) > 0.001;
-    let furnace_throb = select(1.0, 1.03 + 0.15 * sin(globals.misc.x * 2.8 * 2.0 * PI), has_emissive);
-    let emissive_scale = select(1.0, 2.4 * furnace_throb, has_emissive);
+    let flags_em = u32(max(draw.hemi_sky.w, 0.0) + 0.5);
+    let furnace_pulse_on = has_emissive && ((flags_em & 2u) != 0u);
+    let furnace_throb = select(1.0, 1.03 + 0.15 * sin(globals.misc.x * 2.8 * 2.0 * PI), furnace_pulse_on);
+    let emissive_scale = select(select(1.0, 1.05, has_emissive), 2.4 * furnace_throb, furnace_pulse_on);
     let emissive = emissive_base * emissive_scale + wound_ember;
 
-    var linear_col = ambient_diff + ambient_spec + direct_lo + rim + emissive;
+    // Subtle ground-contact darkening near base (`local_pos.z` in 0..0.32m) anchors static props.
+    let contact_ao = mix(0.76, 1.0, smoothstep(0.0, 0.32, in.local_pos.z));
+    var linear_col = (ambient_diff + ambient_spec) * contact_ao + direct_lo + rim + emissive;
 
     // Gentle shoulder roll-off keeps midtones 100% cohesive with vanilla KOTOR II rooms & characters.
     let peak = max(linear_col.r, max(linear_col.g, linear_col.b));

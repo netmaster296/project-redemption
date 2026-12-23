@@ -31,7 +31,7 @@ pub const LIGHT_HITSTOP_MAX_MS: u32 = 50;
 /// Grounded heavy/finisher hitstop bounds & default (milliseconds).
 pub const HEAVY_HITSTOP_MIN_MS: u32 = 65;
 pub const HEAVY_HITSTOP_DEFAULT_MS: u32 = 78;
-pub const HEAVY_HITSTOP_MAX_MS: u32 = 90;
+pub const HEAVY_HITSTOP_MAX_MS: u32 = 140;
 
 /// Grounded parry / block clash hitstop duration (milliseconds).
 pub const PARRY_HITSTOP_MS: u32 = 45;
@@ -599,10 +599,10 @@ mod tests {
             assert_eq!(kind, HitstopKind::HeavyHit);
             assert!((65..=90).contains(&ms), "{clip} heavy hitstop {ms}ms outside 65..=90");
         }
-        // Authored hs:150 on rk_juyo_hvy clamps cleanly into grounded 65..=90 ms range.
+        // Authored hs:150 on rk_juyo_hvy clamps cleanly into grounded 65..=140 ms range.
         let (kind, clamped_ms) = HitstopKind::for_clip("rk_juyo_hvy", Some(150));
         assert_eq!(kind, HitstopKind::HeavyHit);
-        assert_eq!(clamped_ms, 90);
+        assert_eq!(clamped_ms, HEAVY_HITSTOP_MAX_MS);
 
         for clip in ["rk_jab", "rk_cross", "rk_sor_l1", "rk_juyo_l1"] {
             let (kind, ms) = HitstopKind::for_clip(clip, None);
@@ -701,7 +701,7 @@ mod tests {
         assert_eq!(resolve_crit_hitstop(0, true, false), (HitstopTier::Crit, 85));
         assert_eq!(resolve_crit_hitstop(42, true, true), (HitstopTier::CritExecution, 145));
         assert_eq!(resolve_crit_hitstop(78, true, true), (HitstopTier::CritExecution, 145));
-        assert_eq!(resolve_crit_hitstop(42, false, true), (HitstopTier::Heavy, 90));
+        assert_eq!(resolve_crit_hitstop(42, false, true), (HitstopTier::Heavy, HEAVY_HITSTOP_MAX_MS));
         assert_eq!(resolve_crit_hitstop(26, false, false), (HitstopTier::FlurryTick, 26));
 
         // 1. FlurryTick: ultra-snappy 26 ms freeze synchronized across attacker & defender.

@@ -155,7 +155,7 @@ const APP_DUROS_DARO: u16 = 24;           // Alien_Duros_01
 const APP_DEVARONIAN_KORR: u16 = 570;     // Alien_Devaronian_01
 const APP_STREET_KID_PIKK: u16 = 391;     // Child_Male_Dirty
 const APP_THUG_TORV: u16 = 659;           // Thug_01
-const APP_ECHANI_SERA: u16 = 14;          // Commoner_Fem_Asian_01_A
+const APP_ECHANI_SERA: u16 = 454;         // Party_NPC_Handmaiden (authentic silver-haired Echani!)
 const APP_TRANDOSHAN_KRAG: u16 = 464;     // Alien_Trandoshan_01
 const APP_RODIAN_BRAXO: u16 = 256;        // Alien_Rodian_02
 const APP_CHAMPION_VORGATH: u16 = 351;    // Alien_Mandalorian_02
@@ -177,18 +177,18 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
     let m = module.to_ascii_lowercase();
     match m.as_str() {
         "003ebo" => vec![PhaseALight {
-            position: [44.4, 48.2, 3.65],
+            position: [46.8, 41.8, 3.65],
             colour: [0.22, 0.84, 1.0],
             radius: 6.5,
         }],
         "202tel" => vec![
             PhaseALight {
-                position: [8.5, -36.4, 12.1],
+                position: [11.5, -39.5, 12.1],
                 colour: [0.22, 0.84, 1.0],
                 radius: 7.0,
             },
             PhaseALight {
-                position: [20.9, -15.7, 13.0],
+                position: [21.0, -9.0, 13.0],
                 colour: [1.0, 0.62, 0.24],
                 radius: 9.0,
             },
@@ -821,8 +821,9 @@ fn spawn_placeable(
     };
     p.appearance = appearance;
     p.object.set_position(pos.map(f32::to_bits), false);
+    // KOTOR II placeable orientation vector is local +Y rotated by `bearing` = `(-sin b, cos b, 0)`.
     p.object
-        .set_orientation([bearing_rad.cos(), bearing_rad.sin(), 0.0].map(f32::to_bits));
+        .set_orientation([-bearing_rad.sin(), bearing_rad.cos(), 0.0].map(f32::to_bits));
     p.bearing = bearing_rad.to_bits();
     p.faction = FACTION_STANDARD_NEUTRAL;
     p.useable = u32::from(useable);
@@ -936,7 +937,7 @@ fn spawn_npc(
     c.commandable = 1;
     c.stats.interruptable = 1;
     c.stats.race = 6; // Humanoid
-    c.stats.gender = 0;
+    c.stats.gender = if matches!(appearance, APP_TWILEK_FEMALE_VEXXA | APP_ECHANI_SERA) { 1 } else { 0 };
     c.stats.faction = FACTION_STANDARD_NEUTRAL;
     c.stats.good_evil = 50;
     c.stats.base_alignment = 50;
@@ -1005,8 +1006,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 TPL_HOLONET,
                 "HoloNet News Terminal",
                 PLC_APP_COMP_PANEL,
-                [44.2, 48.2, 1.800],
-                -2.35,
+                [46.8, 41.8, 1.800],
+                1.05,
                 true,
                 S_OBJ_HOLONET_USE,
                 DLG_HOLONET,
@@ -1020,7 +1021,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 TPL_HOLONET,
                 "HoloNet News Terminal",
                 PLC_APP_COMP_PANEL,
-                [8.5, -36.4, 10.197],
+                [11.5, -39.5, 10.1968],
                 0.0,
                 true,
                 S_OBJ_HOLONET_USE,
@@ -1032,7 +1033,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Iron-Knuckle Torv",
                 APP_THUG_TORV,
                 DLG_TORV,
-                [20.9, -15.7, 10.202],
+                [21.0, -9.0, 10.2017],
                 PI,
                 210,
                 8,
@@ -1213,11 +1214,12 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             }
 
             // --- 2. East Ring Nar Shaddaa Galactic Unarmed Championship Pit Arena! ---
+            // Local +Y floodlight beam rotated by bearing: aim all 4 corners strictly INWARD at `(24.6, -12.5)`.
             let pylons: [(&str, [f32; 3], f32); 4] = [
-                ("pr_ufc_pyl_sw", [21.8, -16.0, NAR_RING_Z], 0.785),
-                ("pr_ufc_pyl_se", [27.4, -16.0, NAR_RING_Z], 2.356),
-                ("pr_ufc_pyl_nw", [21.8, -9.0, NAR_RING_Z], -0.785),
-                ("pr_ufc_pyl_ne", [27.4, -9.0, NAR_RING_Z], -2.356),
+                ("pr_ufc_pyl_sw", [21.8, -16.0, NAR_RING_Z], -0.785),
+                ("pr_ufc_pyl_se", [27.4, -16.0, NAR_RING_Z], 0.785),
+                ("pr_ufc_pyl_nw", [21.8, -9.0, NAR_RING_Z], -2.356),
+                ("pr_ufc_pyl_ne", [27.4, -9.0, NAR_RING_Z], 2.356),
             ];
             for (tag, pos, yaw) in pylons {
                 spawn_placeable(runner, tag, TPL_PYLON, "Championship Arena Pylon", PLC_APP_CRATE, pos, yaw, false, "", "");

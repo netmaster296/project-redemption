@@ -543,7 +543,9 @@ pub struct ActionBarSlotSnap {
     pub short_tag: &'static str,
     pub item_label: String,
     pub sub_label: String,
+    #[allow(dead_code)]
     pub quick_bind_kb: &'static str,
+    #[allow(dead_code)]
     pub quick_bind_pad: &'static str,
     pub icon_key: &'static str,
     pub icon_resref: String,
@@ -560,6 +562,8 @@ pub struct ActionBarSlotSnap {
 pub struct ActionBarSnap {
     pub visible: bool,
     pub selected_slot: usize,
+    pub hovered: Option<ActionBarHit>,
+    pub desc_alpha: f32,
     pub slots: Vec<ActionBarSlotSnap>,
     pub hint_line: String,
 }
@@ -1662,7 +1666,7 @@ impl RedeemedUiRenderer {
             if has_world_vfx {
                 draw_world_vfx_layer(hud, camera, aspect, font, &mut solid_under, &mut solid_over, &mut text_quads);
             }
-            if show_action_bar {
+            if show_action_bar && !wheel.open {
                 draw_action_bar(
                     hud,
                     font,
@@ -3097,7 +3101,8 @@ fn draw_world_vfx_layer(
     draw_world_fireballs(&hud.fireballs, hud.hud_clock_s, camera, aspect, under);
     draw_world_impact_bursts(&hud.impact_bursts, camera, aspect, under);
     draw_world_gore_particles(&hud.gore_particles, camera, aspect, under);
-    draw_enemy_telegraph_glows(&hud.telegraphs, camera, aspect, font, over, text);
+    let use_pad = hud.pad_connected && !hud.keyboard_active;
+    draw_enemy_telegraph_glows(&hud.telegraphs, use_pad, camera, aspect, font, over, text);
 }
 
 /// Crisp screen-edge golden-cyan highlight pulse on Perfect Parry (and electric cyan pulse on Perfect Evade).
@@ -3253,8 +3258,9 @@ fn build_vanilla_integrated_hud(
         let name_str = truncate_text_to_width(font, &enemy.name, 9.6, 0.30, box_w - 110.0);
         draw_text(text, over, font, &name_str, box_x + 10.0, box_y + 3.5, 9.6, text_hi, 0.30);
 
+        let use_pad_prompts = hud.pad_connected && !hud.keyboard_active;
         let right_tag = if enemy.is_unblockable_telegraph {
-            "EVADE [B]".to_string()
+            if use_pad_prompts { "EVADE [B]".to_string() } else { "EVADE [SPC]".to_string() }
         } else if enemy.is_guard_broken {
             "POISE BROKEN".to_string()
         } else if enemy.is_boss {
@@ -3333,20 +3339,19 @@ fn build_vanilla_integrated_hud(
     // 2. FLOATING COMBAT POPUPS
     draw_minimal_floating_popups(hud, camera, aspect, font, over, text);
 
-    // 3. BOTTOM-LEFT: Authentic KOTOR II-Styled 8-Slot Action Bar (`x = 10..493, y = 598..708`)
-    //    Visible seamlessly BOTH out of combat AND in combat!
-    if hud.action_bar.visible && !hud.action_bar.slots.is_empty() {
+    // 3. BOTTOM-LEFT: Streamlined KOTOR II-Styled 8-Slot Action Bar (hidden while Radial Wheel is open!)
+    if show_banner && hud.action_bar.visible && !hud.action_bar.slots.is_empty() {
         draw_action_bar(hud, font, icon_atlas, under, icons, over, text);
     }
 
-    // 4. BOTTOM-CENTER (ACTIVE COMBAT ONLY): Compact Posture / Guard + Dual-Form Pill
-    //    (`x = 524..814`, `290 px` wide, `y = 664..710` — 100% clear of BOTH 8-slot bar AND bottom-right portraits!)
+    // 4. BOTTOM-CENTER (ACTIVE COMBAT ONLY): Ultra-Slim Posture / Guard + Dual-Form Strip
+    //    (`x = 519..761`, `242 x 28 px`, `y = 680..708` — zero tutorial clutter, zero vanilla queue clash!)
     let in_active_combat = hud.combat_mode || hud.enemy.is_some();
-    if in_active_combat {
-        let px = 524.0;
-        let pw = 290.0;
-        let py = 664.0;
-        let ph = 46.0;
+    if in_active_combat && show_banner {
+        let pw = 242.0;
+        let px = (UI_W - pw) * 0.5;
+        let py = 680.0;
+        let ph = 28.0;
         let pill = [px, py, pw, ph];
 
         let style_accent = if hud.pc_is_droid {
@@ -3369,11 +3374,11 @@ fn build_vanilla_integrated_hud(
             kotor_border
         };
 
-        push_chamfered_rect(under, pill, 5.0, kotor_bg);
-        push_chamfered_border(under, pill, 5.0, 1.15, pill_border);
-        push_rect(over, [px + 2.0, py + 6.0, 3.0, ph - 12.0], style_accent);
+        push_chamfered_rect(under, pill, 4.5, kotor_bg);
+        push_chamfered_border(under, pill, 4.5, 1.1, pill_border);
+        push_rect(over, [px + 2.0, py + 5.0, 2.5, ph - 10.0], style_accent);
 
-        // Row 1: Active Lightsaber Form / Combat Style + Active Force Form (`active_force_form_label`)
+        // Row 1: Compact Style / Lightsaber Form + Force Form OR Hit Counter
         let primary_style = if hud.pc_is_droid {
             hud.droid_chassis_title.as_str()
         } else {
@@ -3381,34 +3386,33 @@ fn build_vanilla_integrated_hud(
         };
         let has_force_form = !hud.active_force_form_label.trim().is_empty();
         if has_force_form {
-            let max_left = 134.0;
-            let left_lbl = truncate_text_to_width(font, primary_style, 8.8, 0.22, max_left);
-            draw_text(text, over, font, &left_lbl, px + 10.0, py + 4.5, 8.8, style_accent, 0.22);
+            let max_left = 114.0;
+            let left_lbl = truncate_text_to_width(font, primary_style, 8.4, 0.20, max_left);
+            draw_text(text, over, font, &left_lbl, px + 9.0, py + 3.5, 8.4, style_accent, 0.20);
 
-            // Subtle vertical teal separator
-            let sep_x = px + 148.0;
-            push_rect(over, [sep_x, py + 4.5, 1.0, 10.0], [0.16, 0.68, 0.72, 0.55]);
+            let sep_x = px + 126.0;
+            push_rect(over, [sep_x, py + 4.0, 1.0, 9.0], [0.16, 0.68, 0.72, 0.50]);
 
             let ff_up = hud.active_force_form_label.trim().to_ascii_uppercase();
-            let ff_lbl = truncate_text_to_width(font, &ff_up, 8.8, 0.22, pw - 160.0);
-            let ffw = measure_text(font, &ff_lbl, 8.8, 0.22);
-            draw_text(text, over, font, &ff_lbl, px + pw - ffw - 10.0, py + 4.5, 8.8, violet, 0.22);
+            let ff_lbl = truncate_text_to_width(font, &ff_up, 8.4, 0.20, pw - 138.0);
+            let ffw = measure_text(font, &ff_lbl, 8.4, 0.20);
+            draw_text(text, over, font, &ff_lbl, px + pw - ffw - 9.0, py + 3.5, 8.4, violet, 0.20);
         } else {
-            let left_lbl = truncate_text_to_width(font, primary_style, 9.2, 0.26, pw - 78.0);
-            draw_text(text, over, font, &left_lbl, px + 10.0, py + 4.5, 9.2, style_accent, 0.26);
+            let left_lbl = truncate_text_to_width(font, primary_style, 8.8, 0.22, pw - 68.0);
+            draw_text(text, over, font, &left_lbl, px + 9.0, py + 3.5, 8.8, style_accent, 0.22);
             if hud.hit_counter >= 2 {
                 let ht = format!("{} HIT", hud.hit_counter);
-                let hw = measure_text(font, &ht, 8.8, 0.30);
-                draw_text(text, over, font, &ht, px + pw - hw - 10.0, py + 4.5, 8.8, amber, 0.30);
+                let hw = measure_text(font, &ht, 8.4, 0.26);
+                draw_text(text, over, font, &ht, px + pw - hw - 9.0, py + 3.5, 8.4, amber, 0.26);
             } else if hud.guard_active {
                 let gl = "GUARD";
-                let gw = measure_text(font, gl, 8.6, 0.28);
-                draw_text(text, over, font, gl, px + pw - gw - 10.0, py + 4.5, 8.6, amber, 0.28);
+                let gw = measure_text(font, gl, 8.2, 0.24);
+                draw_text(text, over, font, gl, px + pw - gw - 9.0, py + 3.5, 8.2, amber, 0.24);
             }
         }
 
         // Row 2: Crisp Posture / Guard Bar
-        let p_bar = [px + 10.0, py + 18.0, pw - 20.0, 7.5];
+        let p_bar = [px + 9.0, py + 16.5, pw - 18.0, 6.5];
         let p_frac = (hud.posture.max(0.0) / hud.max_posture.max(1.0)).clamp(0.0, 1.0);
         let p_fill = if hud.posture_guard_broken {
             if flash_p { crimson } else { [0.55, 0.10, 0.12, 0.92] }
@@ -3428,76 +3432,56 @@ fn build_vanilla_integrated_hud(
         push_border(
             over,
             p_bar,
-            0.9,
+            0.85,
             if hud.posture_guard_broken {
                 crimson
             } else if hud.guard_active {
                 cyan_bright
             } else {
-                [0.18, 0.64, 0.66, 0.72]
+                [0.18, 0.64, 0.66, 0.68]
             },
         );
         if hud.posture_guard_broken {
-            let gb = "GUARD BROKEN!";
-            let gbw = measure_text(font, gb, 7.2, 0.24);
-            draw_text(text, over, font, gb, px + (pw - gbw) * 0.5, p_bar[1] + 0.2, 7.2, text_hi, 0.24);
+            let gb = "GUARD BROKEN";
+            let gbw = measure_text(font, gb, 6.8, 0.22);
+            draw_text(text, over, font, gb, px + (pw - gbw) * 0.5, p_bar[1] - 0.2, 6.8, text_hi, 0.22);
         }
 
-        // Row 3: Subtle compact combat input hint
-        let use_pad_prompts = hud.pad_connected && !hud.keyboard_active;
-        let hint = if use_pad_prompts {
-            "[X] LIGHT  [Y] HEAVY  [B] EVADE  [LT] PARRY"
-        } else {
-            "[LMB] LIGHT  [RMB] HEAVY  [SPC] EVADE  [SHIFT] PARRY"
-        };
-        let hw = measure_text(font, hint, 7.6, 0.20);
-        draw_text(
-            text,
-            over,
-            font,
-            hint,
-            px + (pw - hw) * 0.5,
-            py + 31.0,
-            7.6,
-            [0.54, 0.84, 0.82, 0.88],
-            0.20,
-        );
-
-        // Compact active combat micro-badges tucked cleanly above the bottom-center pill (`y = 642..659`)
+        // Compact active combat micro-badges tucked cleanly above the strip (`y = 659..675`)
         let mut bx_pill = px;
-        let by_pill = py - 21.0;
+        let by_pill = py - 20.0;
         if hud.perfect_parry_slowmo_s > 0.0 {
             let f = (hud.perfect_parry_slowmo_s / 0.24).clamp(0.0, 1.0);
-            let pr = [bx_pill, by_pill, 102.0, 17.0];
+            let pr = [bx_pill, by_pill, 96.0, 16.0];
             push_chamfered_rect(under, pr, 3.0, [0.22, 0.16, 0.04, 0.92]);
             push_rect(over, [pr[0] + 2.0, pr[1] + pr[3] - 2.0, (pr[2] - 4.0) * f, 2.0], [1.0, 0.90, 0.42, 1.0]);
-            push_chamfered_border(over, pr, 3.0, 0.9, amber);
-            draw_text(text, over, font, "PERFECT PARRY!", pr[0] + 6.0, pr[1] + 3.5, 8.2, [1.0, 0.92, 0.48, 1.0], 0.24);
-            bx_pill += 107.0;
+            push_chamfered_border(over, pr, 3.0, 0.85, amber);
+            draw_text(text, over, font, "PERFECT PARRY", pr[0] + 6.0, pr[1] + 3.2, 7.8, [1.0, 0.92, 0.48, 1.0], 0.22);
+            bx_pill += 101.0;
         }
-        if hud.stats.force_speed_s > 0.0 && bx_pill + 56.0 <= px + pw {
+        if hud.stats.force_speed_s > 0.0 && bx_pill + 52.0 <= px + pw {
             let f = (hud.stats.force_speed_s / hud.stats.force_speed_max_s.max(1.0)).clamp(0.0, 1.0);
-            let pr = [bx_pill, by_pill, 56.0, 17.0];
+            let pr = [bx_pill, by_pill, 52.0, 16.0];
             push_chamfered_rect(under, pr, 3.0, [0.03, 0.10, 0.14, 0.86]);
             push_rect(over, [pr[0] + 2.0, pr[1] + pr[3] - 2.0, (pr[2] - 4.0) * f, 2.0], cyan_bright);
-            draw_text(text, over, font, "SPEED", pr[0] + 6.0, pr[1] + 3.5, 8.2, cyan_bright, 0.24);
-            bx_pill += 61.0;
+            draw_text(text, over, font, "SPEED", pr[0] + 6.0, pr[1] + 3.2, 7.8, cyan_bright, 0.22);
+            bx_pill += 57.0;
         }
-        if hud.stats.force_valor_s > 0.0 && bx_pill + 56.0 <= px + pw {
+        if hud.stats.force_valor_s > 0.0 && bx_pill + 52.0 <= px + pw {
             let f = (hud.stats.force_valor_s / hud.stats.force_valor_max_s.max(1.0)).clamp(0.0, 1.0);
-            let pr = [bx_pill, by_pill, 56.0, 17.0];
+            let pr = [bx_pill, by_pill, 52.0, 16.0];
             push_chamfered_rect(under, pr, 3.0, [0.14, 0.10, 0.04, 0.86]);
             push_rect(over, [pr[0] + 2.0, pr[1] + pr[3] - 2.0, (pr[2] - 4.0) * f, 2.0], amber);
-            draw_text(text, over, font, "VALOR", pr[0] + 6.0, pr[1] + 3.5, 8.2, amber, 0.24);
-            bx_pill += 61.0;
+            draw_text(text, over, font, "VALOR", pr[0] + 6.0, pr[1] + 3.2, 7.8, amber, 0.22);
+            bx_pill += 57.0;
         }
-        if has_force_form && hud.hit_counter >= 3 && bx_pill + 52.0 <= px + pw {
+        if has_force_form && hud.hit_counter >= 3 && bx_pill + 48.0 <= px + pw {
             let ht = format!("{} HIT", hud.hit_counter);
-            let hw = measure_text(font, &ht, 8.4, 0.26);
-            let pr = [px + pw - hw - 14.0, by_pill, hw + 14.0, 17.0];
+            let hw = measure_text(font, &ht, 8.0, 0.24);
+            let pr = [px + pw - hw - 12.0, by_pill, hw + 12.0, 16.0];
             push_chamfered_rect(under, pr, 3.0, [0.16, 0.12, 0.04, 0.88]);
-            push_chamfered_border(over, pr, 3.0, 0.9, amber);
-            draw_text(text, over, font, &ht, pr[0] + 7.0, pr[1] + 3.5, 8.4, amber, 0.26);
+            push_chamfered_border(over, pr, 3.0, 0.85, amber);
+            draw_text(text, over, font, &ht, pr[0] + 6.0, pr[1] + 3.2, 8.0, amber, 0.24);
         }
     }
 
@@ -3726,119 +3710,70 @@ fn draw_action_bar(
         + slot_count.saturating_sub(1) as f32 * ACTION_BAR_GAP
         + ACTION_BAR_PAD_X * 2.0;
     let use_pad_prompts = hud.pad_connected && !hud.keyboard_active;
+    let hovered_slot = hud.action_bar.hovered.map(|h| match h {
+        ActionBarHit::Activate(s) | ActionBarHit::CycleUp(s) | ActionBarHit::CycleDown(s) => s,
+    });
 
-    // --- 0. Compact Controls Legend Strip (`y = 577..595`, directly above the selected-spell strip) ---
-    let legend_rect = [ACTION_BAR_X, 577.0, tray_w, 18.0];
-    push_chamfered_rect(under, legend_rect, 3.5, [0.020, 0.056, 0.072, 0.84]);
-    push_chamfered_border(under, legend_rect, 3.5, 0.9, [0.14, 0.50, 0.54, 0.72]);
-    let legend_text = if use_pad_prompts {
-        "[TAP RB] CAST SELECTED   |   [D-PAD L/R] SLOT   |   [D-PAD U/D] CYCLE SPELL"
-    } else {
-        "[1-8 / CLICK / ENTER] CAST   |   [UP/DOWN OR ARROWS] CYCLE SPELL   |   [L/R] SLOT"
-    };
-    let legend_fit = truncate_text_to_width(font, legend_text, 7.6, 0.16, legend_rect[2] - 14.0);
-    draw_text(
-        text,
-        over,
-        font,
-        &legend_fit,
-        legend_rect[0] + 7.5,
-        legend_rect[1] + (legend_rect[3] - 7.6) * 0.5 - 0.3,
-        7.6,
-        [0.64, 0.90, 0.88, 0.92],
-        0.16,
-    );
-
-    // --- 1. Selected Spell & Live Execute-Input Bar (`LBL_ACTIONDESC`, `y = 598..623`) ---
-    let desc_rect = [ACTION_BAR_X, 598.0, tray_w, 25.0];
-    push_chamfered_rect(under, desc_rect, 4.5, [0.03, 0.08, 0.10, 0.92]);
-    push_chamfered_border(under, desc_rect, 4.5, 1.15, border_teal);
-    push_rect(over, [desc_rect[0] + 4.0, desc_rect[1] + 5.0, 2.5, desc_rect[3] - 10.0], gold_hi);
-
-    let sel_idx = hud.action_bar.selected_slot.min(slot_count - 1);
-    let sel_slot = hud.action_bar.slots.get(sel_idx);
-    let exec_badge = if let Some(sel) = sel_slot {
-        let qb = if use_pad_prompts { sel.quick_bind_pad } else { sel.quick_bind_kb };
-        if use_pad_prompts {
-            if !qb.is_empty() {
-                format!("TAP RB / {qb}")
+    // --- 1. Transient Hover / Selection Tooltip (`LBL_ACTIONDESC`, `y = 602..623`) ---
+    // Matches authentic KOTOR II behavior: stays cleanly hidden while idle, fades in smoothly when
+    // hovering a slot, cycling with wheel/arrows/D-Pad, or activating an ability.
+    let desc_a = hud.action_bar.desc_alpha.clamp(0.0, 1.0);
+    if desc_a > 0.02 {
+        let focus_idx = hovered_slot.unwrap_or(hud.action_bar.selected_slot).min(slot_count - 1);
+        let focus_slot = hud.action_bar.slots.get(focus_idx);
+        let fallback_desc: String;
+        let desc_raw = if hovered_slot.is_none() && !hud.action_bar.hint_line.trim().is_empty() {
+            hud.action_bar.hint_line.as_str()
+        } else if let Some(sel) = focus_slot {
+            fallback_desc = if sel.sub_label.is_empty() {
+                format!("{}  —  {}", sel.short_tag, sel.item_label.to_ascii_uppercase())
             } else {
-                "TAP RB".to_string()
-            }
-        } else if !qb.is_empty() {
-            format!("KEY {} / {qb}", sel_idx + 1)
+                format!(
+                    "{}  —  {} ({})",
+                    sel.short_tag,
+                    sel.item_label.to_ascii_uppercase(),
+                    sel.sub_label.to_ascii_uppercase()
+                )
+            };
+            fallback_desc.as_str()
         } else {
-            format!("KEY {} / CLICK", sel_idx + 1)
-        }
-    } else if use_pad_prompts {
-        "TAP RB".to_string()
-    } else {
-        format!("KEY {}", sel_idx + 1)
-    };
-    let badge_fh = 8.2;
-    let badge_tw = measure_text(font, &exec_badge, badge_fh, 0.18);
-    let badge_w = (badge_tw + 10.0).min(126.0);
-    let badge_r = [desc_rect[0] + 10.0, desc_rect[1] + 4.0, badge_w, desc_rect[3] - 8.0];
-    let sel_usable = sel_slot.is_some_and(|s| s.usable);
-    push_chamfered_rect(
-        over,
-        badge_r,
-        2.5,
-        if sel_usable { [0.22, 0.17, 0.04, 0.96] } else { [0.08, 0.10, 0.12, 0.85] },
-    );
-    push_chamfered_border(
-        over,
-        badge_r,
-        2.5,
-        1.0,
-        if sel_usable { gold_hi } else { border_dim },
-    );
-    let badge_fit = truncate_text_to_width(font, &exec_badge, badge_fh, 0.18, badge_w - 6.0);
-    draw_text(
-        text,
-        over,
-        font,
-        &badge_fit,
-        badge_r[0] + 5.0,
-        badge_r[1] + (badge_r[3] - badge_fh) * 0.5 - 0.4,
-        badge_fh,
-        if sel_usable { gold_hi } else { text_dim },
-        0.18,
-    );
-
-    let fallback_desc: String;
-    let desc_raw = if !hud.action_bar.hint_line.trim().is_empty() {
-        hud.action_bar.hint_line.as_str()
-    } else if let Some(sel) = sel_slot {
-        fallback_desc = if sel.sub_label.is_empty() {
-            format!("{} // {}", sel.short_tag, sel.item_label.to_ascii_uppercase())
-        } else {
-            format!(
-                "{} // {} ({})",
-                sel.short_tag,
-                sel.item_label.to_ascii_uppercase(),
-                sel.sub_label.to_ascii_uppercase()
-            )
+            ""
         };
-        fallback_desc.as_str()
-    } else {
-        ""
-    };
-    if !desc_raw.is_empty() {
-        let text_x = badge_r[0] + badge_r[2] + 8.0;
-        let max_w = (desc_rect[0] + desc_rect[2] - text_x - 8.0).max(40.0);
-        let full_w_92 = measure_text(font, desc_raw, 9.2, 0.22);
-        let (fh, tr) = if full_w_92 <= max_w { (9.2, 0.22) } else { (8.2, 0.16) };
-        let fitted = truncate_text_to_width(font, desc_raw, fh, tr, max_w);
-        draw_text(text, over, font, &fitted, text_x, desc_rect[1] + (desc_rect[3] - fh) * 0.5 - 0.5, fh, text_hi, tr);
+        if !desc_raw.is_empty() {
+            let desc_rect = [ACTION_BAR_X, 602.0, tray_w, 21.0];
+            push_chamfered_rect(under, desc_rect, 4.0, [0.024, 0.068, 0.086, 0.88 * desc_a]);
+            push_chamfered_border(
+                under,
+                desc_rect,
+                4.0,
+                1.0,
+                [border_teal[0], border_teal[1], border_teal[2], 0.86 * desc_a],
+            );
+            push_rect(
+                over,
+                [desc_rect[0] + 4.0, desc_rect[1] + 4.0, 2.0, desc_rect[3] - 8.0],
+                [gold_hi[0], gold_hi[1], gold_hi[2], desc_a],
+            );
+            let max_w = (desc_rect[2] - 20.0).max(40.0);
+            let fitted = truncate_text_to_width(font, desc_raw, 8.6, 0.18, max_w);
+            draw_text(
+                text,
+                over,
+                font,
+                &fitted,
+                desc_rect[0] + 11.0,
+                desc_rect[1] + (desc_rect[3] - 8.6) * 0.5 - 0.4,
+                8.6,
+                [text_hi[0], text_hi[1], text_hi[2], desc_a],
+                0.18,
+            );
+        }
     }
 
     // --- 2. Outer 8-Slot Chamfered KOTOR II Tray (`x = 10..493, y = 626..708`) ---
     let tray_rect = [ACTION_BAR_X, ACTION_BAR_SLOT_Y - 2.0, tray_w, ACTION_BAR_SLOT_H + 4.0];
-    push_chamfered_rect(under, tray_rect, 6.0, tray_bg);
-    push_chamfered_border(under, tray_rect, 6.0, 1.25, border_teal);
-    // Subtle inner top/bottom KOTOR terminal scan-accent lines
-    push_rect(under, [tray_rect[0] + 8.0, tray_rect[1] + 1.5, tray_rect[2] - 16.0, 1.0], [0.24, 0.84, 0.86, 0.26]);
+    push_chamfered_rect(under, tray_rect, 5.5, tray_bg);
+    push_chamfered_border(under, tray_rect, 5.5, 1.15, border_teal);
 
     let sel_pulse = 0.84 + 0.16 * (hud.hud_clock_s * 5.2).sin().abs();
 
@@ -3847,14 +3782,19 @@ fn draw_action_bar(
         let sr = action_bar_slot_rect(idx);
         let [sx, sy, sw, sh] = sr;
         let is_selected = idx == hud.action_bar.selected_slot;
+        let is_hovered = hovered_slot == Some(idx);
+        let is_up_hovered = hud.action_bar.hovered == Some(ActionBarHit::CycleUp(idx));
+        let is_dn_hovered = hud.action_bar.hovered == Some(ActionBarHit::CycleDown(idx));
         let can_cycle = slot.option_count > 1;
-        let alpha_mod = if slot.usable { 1.0 } else { 0.38 };
+        let alpha_mod = if slot.usable { 1.0 } else { 0.34 };
 
         // Slot frame fill & border
-        let fill_col = if is_selected {
-            [0.055, 0.165, 0.190, 0.94]
+        let fill_col = if is_hovered {
+            [0.068, 0.205, 0.230, 0.96]
+        } else if is_selected {
+            [0.048, 0.145, 0.170, 0.93]
         } else if slot.active_highlight {
-            [0.045, 0.135, 0.140, 0.92]
+            [0.042, 0.125, 0.130, 0.90]
         } else {
             slot_bg
         };
@@ -3863,91 +3803,72 @@ fn draw_action_bar(
             under,
             sr,
             3.0,
-            if is_selected { 1.2 } else { 0.9 },
-            if is_selected {
+            if is_hovered || is_selected { 1.15 } else { 0.85 },
+            if is_hovered {
+                gold_hi
+            } else if is_selected {
                 cyan_hi
             } else if slot.active_highlight {
                 gold_hi
             } else if slot.usable {
                 border_dim
             } else {
-                [0.12, 0.30, 0.34, 0.34]
+                [0.12, 0.30, 0.34, 0.30]
             },
         );
 
-        // --- A. Top Cycle Bar (`h = 13 px`, clear input keycap `1..8` / `RB` + `▲` arrow + option counter) ---
+        // --- A. Top Cycle Bar (`h = 13 px`, clean key number `1..8` / `RB` + subtle `▲` chevron) ---
         let up_r = action_bar_up_rect(idx);
-        push_rect(over, [up_r[0] + 1.0, up_r[1] + 1.0, up_r[2] - 2.0, up_r[3] - 1.5], [0.02, 0.06, 0.08, 0.62]);
-        push_rect(over, [up_r[0] + 2.0, up_r[1] + up_r[3] - 0.8, up_r[2] - 4.0, 0.8], [0.16, 0.62, 0.66, 0.38]);
+        if is_up_hovered && can_cycle {
+            push_rect(over, [up_r[0] + 1.0, up_r[1] + 1.0, up_r[2] - 2.0, up_r[3] - 1.5], [0.16, 0.56, 0.58, 0.45]);
+        }
 
-        // Unmistakable per-slot execute keycap pill: `[1]`..`[8]` on KB/M, `[RB]` on selected slot for Gamepad!
         if use_pad_prompts {
             if is_selected {
-                let kc_r = [sx + 1.5, sy + 1.2, 18.0, 10.6];
-                push_rect(over, kc_r, [0.24, 0.18, 0.04, 0.96]);
-                push_border(over, kc_r, 0.85, gold_hi);
-                draw_text(text, over, font, "RB", kc_r[0] + 3.2, kc_r[1] + 1.6, 7.6, gold_hi, 0.12);
+                draw_text(text, over, font, "RB", sx + 3.0, sy + 2.4, 7.2, gold_hi, 0.12);
             }
         } else {
             let hk = char::from(b'1' + (idx as u8).min(8));
             let mut hk_buf = [0u8; 4];
             let hk_str = hk.encode_utf8(&mut hk_buf);
-            let kc_r = [sx + 1.5, sy + 1.2, 13.0, 10.6];
-            push_rect(
-                over,
-                kc_r,
-                if is_selected {
-                    [0.24, 0.18, 0.04, 0.96]
-                } else if slot.usable {
-                    [0.04, 0.14, 0.17, 0.92]
-                } else {
-                    [0.03, 0.07, 0.09, 0.72]
-                },
-            );
-            push_border(
-                over,
-                kc_r,
-                0.85,
-                if is_selected {
-                    gold_hi
-                } else if slot.usable {
-                    border_teal
-                } else {
-                    border_dim
-                },
-            );
-            let hkw = measure_text(font, hk_str, 8.2, 0.1);
             draw_text(
                 text,
                 over,
                 font,
                 hk_str,
-                kc_r[0] + (kc_r[2] - hkw) * 0.5,
-                kc_r[1] + 1.1,
-                8.2,
-                if is_selected { gold_hi } else if slot.usable { text_hi } else { text_dim },
+                sx + 3.5,
+                sy + 2.2,
+                7.6,
+                if is_hovered || is_selected {
+                    gold_hi
+                } else if slot.usable {
+                    text_mid
+                } else {
+                    text_dim
+                },
                 0.1,
             );
         }
 
-        // Up triangle chevron `▲` (slightly shifted right when keycap is wide so zero overlap!)
-        let up_col = if can_cycle {
-            if is_selected { cyan_hi } else { [0.28, 0.86, 0.86, 0.92] }
-        } else {
-            [0.16, 0.40, 0.44, 0.30]
-        };
         let cx = sx + sw * 0.5;
-        let up_cx = if use_pad_prompts && is_selected { cx + 2.5 } else { cx + 1.0 };
-        push_tri(over, (up_cx, sy + 2.8), (up_cx - 4.4, sy + 9.4), (up_cx + 4.4, sy + 9.4), up_col);
-
-        // Option pagination counter (`2/4`) in tiny top-right corner when stack has >1 option
         if can_cycle {
-            let pg = format!("{}/{}", slot.option_index.min(slot.option_count - 1) + 1, slot.option_count);
-            let pgw = measure_text(font, &pg, 6.4, 0.1);
-            draw_text(text, over, font, &pg, sx + sw - pgw - 2.0, sy + 2.8, 6.4, text_mid, 0.1);
+            let up_col = if is_up_hovered {
+                gold_hi
+            } else if is_selected || is_hovered {
+                cyan_hi
+            } else {
+                [0.24, 0.70, 0.72, 0.52]
+            };
+            push_tri(over, (cx, sy + 3.0), (cx - 4.0, sy + 9.0), (cx + 4.0, sy + 9.0), up_col);
+
+            if is_selected || is_hovered {
+                let pg = format!("{}/{}", slot.option_index.min(slot.option_count - 1) + 1, slot.option_count);
+                let pgw = measure_text(font, &pg, 6.2, 0.08);
+                draw_text(text, over, font, &pg, sx + sw - pgw - 2.5, sy + 2.8, 6.2, text_mid, 0.08);
+            }
         }
 
-        // --- B. Center Icon Well (`44 x 44 px` crisp inset frame inside `action_bar_center_rect(idx)`) ---
+        // --- B. Center Icon Well (`44 x 44 px` — completely unobstructed KOTOR II icon art!) ---
         let center_r = action_bar_center_rect(idx);
         let well_w = 44.0;
         let well_h = 44.0;
@@ -3957,23 +3878,19 @@ fn draw_action_bar(
         let well_cx = well_x + well_w * 0.5;
         let well_cy = well_y + well_h * 0.5;
 
-        // Well backdrop sits in `under` so the authentic KOTOR II icon texture (`icons`) composites cleanly on top,
-        // while cooldown sweep, `sub_label` badge, glowing brackets, and inset border sit crisply in `over`!
         if slot.active_highlight {
             push_grad_rect(
                 under,
                 well_r,
-                [0.08, 0.26, 0.24, 0.92],
-                [0.22, 0.20, 0.05, 0.88],
+                [0.08, 0.24, 0.22, 0.90],
+                [0.20, 0.18, 0.05, 0.86],
             );
         } else {
             push_rect(under, well_r, well_bg);
         }
 
-        // Authentic 2004 KOTOR II texture icon centered inside the 44x44 inset well above `short_tag`,
-        // falling back gracefully to crisp vector emblems when running headless without game data.
         if let Some(uv) = icon_atlas.and_then(|atlas| resolve_action_slot_icon_uv(atlas, slot)) {
-            let icon_alpha = if slot.usable { 1.0 } else { 0.34 };
+            let icon_alpha = if slot.usable { 1.0 } else { 0.30 };
             push_textured_rect(
                 icons,
                 [well_cx - 21.0, well_cy - 21.0, 42.0, 42.0],
@@ -3994,7 +3911,7 @@ fn draw_action_bar(
             );
         }
 
-        // Clean vertical cooldown curtain sweep (`cooldown_frac > 0.0`)
+        // Clean vertical cooldown curtain sweep
         let cd = slot.cooldown_frac.clamp(0.0, 1.0);
         if cd > 0.005 {
             let sweep_h = (well_h - 2.0) * cd;
@@ -4003,116 +3920,99 @@ fn draw_action_bar(
             push_rect(over, [well_x + 1.0, sweep_y, well_w - 2.0, 1.6], [0.96, 0.80, 0.30, 0.94]);
         }
 
-        // Optional quick-cast shortcut micro-badge (`F2..F6` on KB/M; `RB+X..LT` on Gamepad) in top-left of icon well
-        let quick_bind = if use_pad_prompts { slot.quick_bind_pad } else { slot.quick_bind_kb };
-        if !quick_bind.is_empty() {
-            let qb_fit = truncate_text_to_width(font, quick_bind, 6.6, 0.10, well_w - 4.0);
-            let qb_w = measure_text(font, &qb_fit, 6.6, 0.10);
-            let q_pill = [well_x + 1.0, well_y + 1.0, (qb_w + 4.5).min(well_w - 2.0), 9.0];
-            push_rect(over, q_pill, [0.012, 0.044, 0.058, 0.90]);
-            draw_text(
-                text,
-                over,
-                font,
-                &qb_fit,
-                q_pill[0] + 2.2,
-                q_pill[1] + 1.2,
-                6.6,
-                if slot.usable { gold_hi } else { text_dim },
-                0.10,
-            );
-        }
-
-        // Crisp `sub_label` micro-badge (`x3`, `20FP`, `ACT`, `II`, `FRG`) in bottom-right of icon well
+        // Crisp `sub_label` micro-badge (`x3`, `20FP`, `II`) in bottom-right of icon well
         if !slot.sub_label.is_empty() {
             let sub_up = slot.sub_label.to_ascii_uppercase();
-            let sub_fit = truncate_text_to_width(font, &sub_up, 7.0, 0.14, well_w - 4.0);
-            let sub_w = measure_text(font, &sub_fit, 7.0, 0.14);
-            let pill_w = (sub_w + 5.0).min(well_w - 2.0);
-            let pill_r = [well_x + well_w - pill_w - 1.0, well_y + well_h - 10.5, pill_w, 9.5];
-            push_rect(over, pill_r, [0.012, 0.040, 0.052, 0.88]);
+            let sub_fit = truncate_text_to_width(font, &sub_up, 6.8, 0.12, well_w - 4.0);
+            let sub_w = measure_text(font, &sub_fit, 6.8, 0.12);
+            let pill_w = (sub_w + 4.5).min(well_w - 2.0);
+            let pill_r = [well_x + well_w - pill_w - 1.0, well_y + well_h - 10.0, pill_w, 9.0];
+            push_rect(over, pill_r, [0.012, 0.040, 0.052, 0.84]);
             let sub_col = if !slot.usable {
-                [0.52, 0.62, 0.64, 0.38]
+                [0.52, 0.62, 0.64, 0.36]
             } else if slot.active_highlight {
                 gold_hi
             } else {
-                [0.86, 0.99, 0.96, 0.98]
+                [0.86, 0.99, 0.96, 0.96]
             };
-            draw_text(text, over, font, &sub_fit, pill_r[0] + 2.5, pill_r[1] + 1.2, 7.0, sub_col, 0.14);
+            draw_text(text, over, font, &sub_fit, pill_r[0] + 2.2, pill_r[1] + 1.0, 6.8, sub_col, 0.12);
         }
 
-        // Active-form / active-buff gold-teal glowing corner diamond pip
+        // Active-form / active-buff gold diamond pip
         if slot.active_highlight {
-            let px0 = well_x + well_w - 5.5;
-            let py0 = well_y + 5.5;
+            let px0 = well_x + well_w - 5.0;
+            let py0 = well_y + 5.0;
             push_quad(
                 over,
-                (px0, py0 - 3.0),
-                (px0 + 3.0, py0),
-                (px0, py0 + 3.0),
-                (px0 - 3.0, py0),
+                (px0, py0 - 2.8),
+                (px0 + 2.8, py0),
+                (px0, py0 + 2.8),
+                (px0 - 2.8, py0),
                 gold_hi,
             );
         }
 
-        // Icon well crisp border
-        let well_border = if slot.active_highlight {
-            [gold_hi[0], gold_hi[1], gold_hi[2], 0.94 * (0.5 + 0.5 * alpha_mod)]
+        let well_border = if is_hovered {
+            gold_hi
+        } else if slot.active_highlight {
+            [gold_hi[0], gold_hi[1], gold_hi[2], 0.90 * (0.5 + 0.5 * alpha_mod)]
         } else if is_selected {
             cyan_hi
         } else if slot.usable {
-            [border_teal[0], border_teal[1], border_teal[2], 0.78]
+            [border_teal[0], border_teal[1], border_teal[2], 0.72]
         } else {
-            [0.14, 0.38, 0.42, 0.34]
+            [0.14, 0.38, 0.42, 0.30]
         };
-        push_border(over, well_r, if slot.active_highlight || is_selected { 1.25 } else { 0.9 }, well_border);
+        push_border(over, well_r, if slot.active_highlight || is_selected || is_hovered { 1.15 } else { 0.85 }, well_border);
 
-        // --- C. Active Equipped Spell/Item Name (`M.SPEED`, `STASIS`, `STORM`, `SORESU`, etc.) ---
+        // --- C. Active Equipped Spell/Item Name ---
         let bottom_label = if !slot.item_label.trim().is_empty() {
             slot.item_label.as_str()
         } else {
             slot.short_tag
         };
-        let tag_fit = truncate_text_to_width(font, bottom_label, 7.2, 0.14, sw - 4.0);
-        let tw = measure_text(font, &tag_fit, 7.2, 0.14);
-        let tag_col = if is_selected {
+        let tag_fit = truncate_text_to_width(font, bottom_label, 7.0, 0.12, sw - 4.0);
+        let tw = measure_text(font, &tag_fit, 7.0, 0.12);
+        let tag_col = if is_hovered || is_selected {
             gold_hi
         } else if slot.active_highlight {
             cyan_hi
         } else if slot.usable {
             text_hi
         } else {
-            [text_dim[0], text_dim[1], text_dim[2], 0.56]
+            [text_dim[0], text_dim[1], text_dim[2], 0.50]
         };
-        draw_text(text, over, font, &tag_fit, sx + (sw - tw) * 0.5, sy + 57.5, 7.2, tag_col, 0.14);
+        draw_text(text, over, font, &tag_fit, sx + (sw - tw) * 0.5, sy + 57.5, 7.0, tag_col, 0.12);
 
-        // --- D. Bottom Cycle Bar (`h = 13 px`, `▼` arrow) ---
-        let dn_r = action_bar_down_rect(idx);
-        push_rect(over, [dn_r[0] + 1.0, dn_r[1] + 0.5, dn_r[2] - 2.0, dn_r[3] - 1.5], [0.02, 0.06, 0.08, 0.55]);
-        push_rect(over, [dn_r[0] + 2.0, dn_r[1], dn_r[2] - 4.0, 0.8], [0.16, 0.62, 0.66, 0.35]);
-        let dn_col = if can_cycle {
-            if is_selected { cyan_hi } else { [0.28, 0.86, 0.86, 0.92] }
-        } else {
-            [0.16, 0.40, 0.44, 0.30]
-        };
-        push_tri(
-            over,
-            (cx, sy + sh - 3.0),
-            (cx - 4.8, sy + sh - 9.6),
-            (cx + 4.8, sy + sh - 9.6),
-            dn_col,
-        );
+        // --- D. Bottom Cycle Bar (`h = 13 px`, `▼` arrow only when multi-option) ---
+        if can_cycle {
+            let dn_r = action_bar_down_rect(idx);
+            if is_dn_hovered {
+                push_rect(over, [dn_r[0] + 1.0, dn_r[1] + 0.5, dn_r[2] - 2.0, dn_r[3] - 1.5], [0.16, 0.56, 0.58, 0.45]);
+            }
+            let dn_col = if is_dn_hovered {
+                gold_hi
+            } else if is_selected || is_hovered {
+                cyan_hi
+            } else {
+                [0.24, 0.70, 0.72, 0.52]
+            };
+            push_tri(
+                over,
+                (cx, sy + sh - 3.2),
+                (cx - 4.0, sy + sh - 9.2),
+                (cx + 4.0, sy + sh - 9.2),
+                dn_col,
+            );
+        }
 
-        // --- E. Bright D-Pad Selection Frame (Double-line luminous cyan-gold corner brackets + subtle inner glow) ---
+        // --- E. Clean Selection / Hover Corner Brackets ---
         if is_selected {
-            let outer_sel = [sx - 1.5, sy - 1.5, sw + 3.0, sh + 3.0];
-            push_rect(over, [sx + 0.5, sy + 0.5, sw - 1.0, sh - 1.0], [0.20, 0.86, 0.84, 0.10]);
-            push_chamfered_border(over, outer_sel, 3.5, 1.5, [cyan_hi[0], cyan_hi[1], cyan_hi[2], 0.96]);
             push_corner_brackets(
                 over,
-                [sx - 2.5, sy - 2.5, sw + 5.0, sh + 5.0],
-                9.5,
-                2.2,
+                [sx - 1.5, sy - 1.5, sw + 3.0, sh + 3.0],
+                8.0,
+                1.8,
                 [gold_hi[0], gold_hi[1], gold_hi[2], sel_pulse],
             );
         }
@@ -7997,6 +7897,7 @@ fn draw_world_force_bolts(
 /// 8-point tapered diamond weapon-hand star-glints (ZERO flat 2D coins, ZERO concentric bullseyes, ZERO stray hip discs!).
 fn draw_enemy_telegraph_glows(
     telegraphs: &[EnemyTelegraphVisual],
+    use_pad_prompts: bool,
     camera: &Camera,
     aspect: f32,
     font: Option<&FontAtlasData>,
@@ -8013,9 +7914,9 @@ fn draw_enemy_telegraph_glows(
         }
         let pulse = 0.82 + 0.18 * (tg.progress_01 * std::f32::consts::TAU * 3.0).sin().abs();
         let (core_col, tag) = if tg.unblockable {
-            ([1.0, 0.18, 0.14, 0.98], "EVADE [B]")
+            ([1.0, 0.18, 0.14, 0.98], if use_pad_prompts { "EVADE [B]" } else { "EVADE [SPC]" })
         } else {
-            ([1.0, 0.88, 0.16, 0.98], "PARRY [LT]")
+            ([1.0, 0.88, 0.16, 0.98], if use_pad_prompts { "PARRY [LT]" } else { "PARRY [SHIFT]" })
         };
         // Razor-sharp anamorphic 8-point weapon-hand star-glint (NO flat opaque coin discs or concentric rings!)
         let arm_h = 38.0 * pulse;

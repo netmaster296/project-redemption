@@ -6622,6 +6622,16 @@ pub struct RedeemedPlaytest {
     /// Simulation object IDs of slain real module hostiles (e.g. Kinrath) queued for KOTOR II
     /// `EffectDeath` + lootable body-bag spawning in `PlayUi`.
     pending_sim_kills: Vec<u32>,
+    /// Live non-lethal enemy `(sim_id, current_hp)` updates synced back to `tsl-sim` so toggling
+    /// `F7` mid-fight preserves exact damage in Classic Combat mode.
+    pending_sim_enemy_hps: Vec<(u32, i16)>,
+    /// Hovered & pressed bottom-left action bar slot state for crisp hover highlights & press-release pairing.
+    action_bar_hovered: Option<ActionBarHit>,
+    action_bar_pressed: Option<ActionBarHit>,
+    /// Remaining visibility seconds for the transient `LBL_ACTIONDESC` action-bar tooltip (`0` when idle).
+    action_bar_desc_timer_s: f32,
+    /// Tracks whether guard clip is currently mounted on `LayerSlot::UpperBody` (moving guard) vs `FullAction`.
+    guard_clip_upper_body: bool,
     /// Set true whenever an enemy strike interrupts a Force cast wind-up.
     cast_windup_interrupted: bool,
     /// Genuine player death & arena respawn state (`hp <= 0.0` kills player cleanly!).
@@ -9724,6 +9734,11 @@ impl RedeemedPlaytest {
             last_cast_power: ForcePower::Push,
             pending_force_cast: None,
             pending_sim_kills: Vec::new(),
+            pending_sim_enemy_hps: Vec::new(),
+            action_bar_hovered: None,
+            action_bar_pressed: None,
+            action_bar_desc_timer_s: 0.0,
+            guard_clip_upper_body: false,
             cast_windup_interrupted: false,
             player_dead: false,
             player_death_timer_s: 0.0,
@@ -10709,7 +10724,12 @@ impl RedeemedPlaytest {
     fn stop_guard_clip(&mut self) {
         if self.guard_clip_playing {
             self.guard_clip_playing = false;
-            self.controller.pose_graph.stop(LayerSlot::FullAction, 0.12);
+            if self.guard_clip_upper_body {
+                self.controller.pose_graph.stop(LayerSlot::UpperBody, 0.12);
+                self.guard_clip_upper_body = false;
+            } else {
+                self.controller.pose_graph.stop(LayerSlot::FullAction, 0.12);
+            }
         }
     }
 
@@ -13250,7 +13270,8 @@ impl RedeemedPlaytest {
     }
 
     /// Soft target magnetism: when initiating an attack near a locked or nearby (`<= 4.2 m`) enemy,
-    /// smoothly turns toward the target and gently closes gap distance into authentic strike spacing.
+    /// smoothly turns toward the target while leaving gap-closing strictly to the per-frame windup
+    /// lunge (`pre_play_frame_inner`), avoiding instant 1-frame position warps that spike cloth & fluidity physics.
     fn apply_target_magnetism(&mut self, play: Option<&mut Play>) {
         let Some(p) = play else { return };
         let origin = p.player.pos;
@@ -13265,42 +13286,6 @@ impl RedeemedPlaytest {
         let dir = delta / dist;
         p.player.facing = dir.y.atan2(dir.x);
         self.controller.set_facing_yaw(p.player.facing - std::f32::consts::FRAC_PI_2);
-
-        // Gently close gap distance into authentic physical blade/limb contact distance
-        // (`1.32 m` lightsaber, `0.72..0.92 m` unarmed) using room-seam-crossing walkmesh clamp
-        // so Dantooine courtyard room boundaries NEVER stall a combat lunge!
-        let is_unarmed = matches!(self.controller.combo.wield(), WeaponWield::Unarmed | WeaponWield::UnarmedStyle);
-        let ideal_spacing = ideal_melee_spacing_for_clip(self.active_clip_name(), is_unarmed);
-        let max_step_in = if is_unarmed { 1.15 } else { 0.95 };
-        let living_sep = self.current_living_min_sep();
-        let mut next = if dist > ideal_spacing {
-            let step = (dist - ideal_spacing).min(max_step_in);
-            clamp_move_crossing_room_seams(
-                origin,
-                Vec3::new(dir.x * step, dir.y * step, 0.0),
-                0.35,
-                &self.walkmesh,
-                &|x, y| self.walkmesh.ground_height(x, y),
-            )
-        } else {
-            origin
-        };
-        if !self.enemies.is_empty() {
-            let circles = self.enemy_separation_circles();
-            next = clamp_player_against_enemies(
-                next,
-                origin,
-                &circles,
-                living_sep,
-                CORPSE_MIN_SEP_M,
-                &self.walkmesh,
-                |x, y| self.walkmesh.ground_height(x, y),
-            );
-        }
-        if (next - origin).length_squared() > 1e-8 {
-            p.player.pos = next;
-            self.controller.set_position(next);
-        }
     }
 
     /// Plays an original KOTOR II basic combat animation (`g2a1`/`g2a2`/`g8a1`/`g8a2`) for untrained fighters!
@@ -18519,16 +18504,8 @@ impl RedeemedPlaytest {
         let armed_player = !matches!(self.controller.combo.wield(), WeaponWield::Unarmed | WeaponWield::UnarmedStyle)
             && self.saber_ignited;
         if !is_force && armed_player {
-            // Crisp lightsaber contact sparks on landed armed hit (NEVER spawn dark 2004 burst on unarmed!).
-            let _ = scene.add_visual_effect(&VfxRequest {
-                visual: 4004,
-                once: true,
-                on: On::Point(e_pos + Vec3::Z * 1.18),
-                other: None,
-                source_flag: 0,
-                target_flag: 0,
-                size: None,
-            });
+            // Swept melee hits already spawn exact 3D contact sparks at `burst_pos` inside
+            // `resolve_melee_hit_on_sparring_enemy`; avoid firing a duplicate chest-height burst here.
         } else if is_force && (is_heavy || is_crit || defeated) {
             // Force Lightning / Storm / Wave / Death Field heavy & lethal charring (NEVER severs arms!)
             let from_p = (e_pos - player_pos).truncate().normalize_or_zero();
@@ -18648,6 +18625,19 @@ impl RedeemedPlaytest {
             });
             self.queue_rumble(0.85, 0.95, 160);
             println!("redeemed FURNACE BOSS: <40% HP sentience breakdown triggered!");
+        }
+
+        if !defeated && self.enemies[idx].is_module_hostile {
+            if let Some(oid) = enemy_sim_id
+                .or_else(|| scene.instances.get(e_inst).and_then(|i| i.placed.object).map(|o| o.0))
+            {
+                let cur_hp = self.enemies[idx].hp.clamp(1, i32::from(i16::MAX)) as i16;
+                if let Some(existing) = self.pending_sim_enemy_hps.iter_mut().find(|(id, _)| *id == oid) {
+                    existing.1 = cur_hp;
+                } else {
+                    self.pending_sim_enemy_hps.push((oid, cur_hp));
+                }
+            }
         }
 
         if defeated {
@@ -20261,6 +20251,7 @@ impl RedeemedPlaytest {
     pub fn action_bar_move_slot(&mut self, delta: i32, play: Option<&Play>) {
         let cur = self.action_bar.selected_slot as i32;
         self.action_bar.selected_slot = (cur + delta).rem_euclid(ACTION_BAR_SLOTS as i32) as usize;
+        self.action_bar_desc_timer_s = 2.2;
         let at = play.map_or(self.controller.position().to_array(), |p| p.player.pos.to_array());
         tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
             sound: "gui_scroll".to_string(),
@@ -20283,6 +20274,7 @@ impl RedeemedPlaytest {
             return;
         }
         self.action_bar.selected_slot = slot;
+        self.action_bar_desc_timer_s = 2.2;
         let opts = self.action_bar_options(slot);
         let at = play
             .as_deref()
@@ -20687,7 +20679,11 @@ impl RedeemedPlaytest {
         let player_pos = play.as_deref().map_or(self.controller.position(), |p| p.player.pos);
         let in_campaign = self.has_sim_snapshot && !self.is_arena_sandbox() && !resref.starts_with("arena_");
         if in_campaign {
+            // Campaign mode delegates mine placement & detonation strictly to `tsl-sim` (`PlayUi::use_mine_item`)
+            // so a single mine is never armed and detonated twice!
             self.pending_mine_use = Some(resref.to_string());
+            let _ = (name, kind, scene, player_pos);
+            return true;
         } else {
             let stock = match resref {
                 "arena_plasma_mine" => &mut self.action_bar.arena_plasma_mine_count,
@@ -21524,9 +21520,16 @@ impl RedeemedPlaytest {
             slots.push(snap);
         }
 
+        let desc_alpha = if self.action_bar_hovered.is_some() {
+            1.0
+        } else {
+            (self.action_bar_desc_timer_s / 0.45).clamp(0.0, 1.0)
+        };
         ActionBarSnap {
             visible,
             selected_slot: self.action_bar.selected_slot.min(ACTION_BAR_SLOTS - 1),
+            hovered: self.action_bar_hovered,
+            desc_alpha,
             slots,
             hint_line,
         }
@@ -21921,6 +21924,11 @@ impl RedeemedPlaytest {
         // Update RPG timers, posture, knockdown, furnace burn DoT, boss scream subtitles & cooldowns!
         let real_dt = dt / self.time_scale().max(0.05);
         self.hud_clock_s += real_dt;
+        if self.action_bar_hovered.is_some() {
+            self.action_bar_desc_timer_s = self.action_bar_desc_timer_s.max(0.45);
+        } else if self.action_bar_desc_timer_s > 0.0 {
+            self.action_bar_desc_timer_s = (self.action_bar_desc_timer_s - real_dt).max(0.0);
+        }
         if self.player_knockdown_s > 0.0 {
             self.player_knockdown_s = (self.player_knockdown_s - dt).max(0.0);
         }
@@ -22536,12 +22544,29 @@ impl RedeemedPlaytest {
         let can_show_guard_pose = self.guard_active
             && self.special_clip.is_none()
             && matches!(self.controller.combo.phase(), MovePhase::Stance | MovePhase::Recovery);
-        if can_show_guard_pose && !moving && !self.is_playable_droid() {
-            if !self.guard_clip_playing {
+        if can_show_guard_pose && !self.is_playable_droid() {
+            let want_upper = moving;
+            if !self.guard_clip_playing || self.guard_clip_upper_body != want_upper {
+                if self.guard_clip_playing {
+                    self.stop_guard_clip();
+                }
                 let cands = tsl_anim::combo::guard_clip_candidates(self.controller.combo.wield());
                 let gclip = cands.iter().copied().find(|c| self.catalog.get(c).is_some()).unwrap_or("g2r3");
-                self.controller.pose_graph.play(LayerSlot::FullAction, gclip, 0.10, true);
+                if want_upper {
+                    // Moving guard: blend upper-body guard cleanly over running legs (Bully `UpperBody_ALL` pattern).
+                    let pb = ClipPlayback::new(gclip, true).with_strip_root_xy(true);
+                    self.controller.pose_graph.play_with_options(
+                        LayerSlot::UpperBody,
+                        pb,
+                        0.09,
+                        None,
+                        None,
+                    );
+                } else {
+                    self.controller.pose_graph.play(LayerSlot::FullAction, gclip, 0.09, true);
+                }
                 self.guard_clip_playing = true;
+                self.guard_clip_upper_body = want_upper;
             }
         } else if self.guard_clip_playing {
             self.stop_guard_clip();
@@ -28378,7 +28403,11 @@ impl RedeemedPlaytest {
             if !heavy && !is_crit && !will_kill && self.flurry_shred_stacks >= 2 {
                 self.shared_hitstop.trigger_flurry_tick(PLAYER_ACTOR_ID, target_actor, Some(dir))
             } else {
-                let base_ms = if heavy { 75 } else { 42 };
+                let authored_ms = self
+                    .catalog
+                    .get(self.active_clip_name())
+                    .and_then(|m| m.hitstop_ms);
+                let base_ms = authored_ms.unwrap_or(if heavy { 78 } else { 42 });
                 self.shared_hitstop.trigger_with_crit_bonus(
                     PLAYER_ACTOR_ID,
                     target_actor,
@@ -28417,10 +28446,29 @@ impl RedeemedPlaytest {
         } else {
             contact_pos
         };
-        if hit_zone == HitZone::Head || triggered_guard_break || heavy || is_crit {
-            let yaw_snap = if (e_idx + usize::from(heavy) + usize::from(is_crit)) % 2 == 0 { 0.58 } else { -0.58 };
-            let pitch_snap = if hit_zone == HitZone::Head || triggered_guard_break { -0.46 } else { -0.28 };
-            scene.trigger_hit_recoil(target_inst, yaw_snap, pitch_snap, 0.45);
+        // Directional hit-recoil on EVERY landed strike: compute yaw from strike vector relative to
+        // victim's facing right-axis so left-to-right slashes snap the victim's head/torso right!
+        {
+            let e_face = self.enemies[e_idx].facing;
+            let e_right = Vec2::new(e_face.sin(), -e_face.cos());
+            let side_dot = dir.truncate().normalize_or_zero().dot(e_right);
+            let side_sign = if side_dot.abs() > 0.15 {
+                side_dot.signum()
+            } else if (self.hit_counter % 2) == 0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let (yaw_mag, pitch_snap, dur_s) = if hit_zone == HitZone::Head || triggered_guard_break {
+                (0.62, -0.48, 0.45)
+            } else if heavy || is_crit {
+                (0.52, -0.30, 0.40)
+            } else if hit_zone == HitZone::Legs {
+                (0.24, 0.22, 0.28)
+            } else {
+                (0.32, -0.18, 0.28)
+            };
+            scene.trigger_hit_recoil(target_inst, side_sign * yaw_mag, pitch_snap, dur_s);
         }
         self.push_impact_burst(burst_pos, vfx_kind);
         self.spawn_impact_sparks(scene, burst_pos, heavy_vs_block || hit_zone == HitZone::BladeClash);
@@ -28789,6 +28837,9 @@ impl RedeemedPlaytest {
         self.pending_sim_hostiles.clear();
         self.pending_sim_companions = None;
         self.pending_sim_kills.clear();
+        self.pending_sim_enemy_hps.clear();
+        self.action_bar_hovered = None;
+        self.action_bar_pressed = None;
         self.manual_build_override = false;
         self.sim_in_combat = false;
         self.prev_snap_in_combat = false;
@@ -28981,12 +29032,26 @@ impl PlaytestHook for RedeemedPlaytest {
         }
         let ui_w = self.window_size.0.max(1) as f32;
         let ui_h = self.window_size.1.max(1) as f32;
-        let Some(hit) = hit_test_action_bar(self.mouse_pos.0, self.mouse_pos.1, ui_w, ui_h) else {
+        let hit = hit_test_action_bar(self.mouse_pos.0, self.mouse_pos.1, ui_w, ui_h);
+        if pressed {
+            let Some(h) = hit else {
+                self.action_bar_pressed = None;
+                return false;
+            };
+            self.keyboard_active = true;
+            self.action_bar_pressed = Some(h);
+            self.action_bar_hovered = Some(h);
+            self.action_bar_desc_timer_s = 2.2;
+            return true;
+        }
+        // Release: only consume if press originated on the action bar; execute only if released on the same hit!
+        let Some(down_hit) = self.action_bar_pressed.take() else {
             return false;
         };
         self.keyboard_active = true;
-        if pressed {
-            match hit {
+        if hit == Some(down_hit) {
+            self.action_bar_desc_timer_s = 2.2;
+            match down_hit {
                 ActionBarHit::Activate(slot) => {
                     self.action_bar.selected_slot = slot;
                     self.activate_action_bar_slot(slot, scene, play.as_deref_mut());
@@ -29045,6 +29110,58 @@ impl PlaytestHook for RedeemedPlaytest {
         }
     }
 
+    fn take_sim_enemy_hp_sync(&mut self) -> Vec<(u32, i16)> {
+        std::mem::take(&mut self.pending_sim_enemy_hps)
+    }
+
+    fn on_mouse_wheel(&mut self, up: bool, scene: &mut Scene, mut play: Option<&mut Play>) -> bool {
+        if !self.live_enabled
+            || self.menu.open
+            || self.wheel.open
+            || self.overlay_in_dialog
+            || self.overlay_ui_capturing
+            || !self.hud_visible
+            || self.player_dead
+        {
+            return false;
+        }
+        let ui_w = self.window_size.0.max(1) as f32;
+        let ui_h = self.window_size.1.max(1) as f32;
+        let Some(hit) = hit_test_action_bar(self.mouse_pos.0, self.mouse_pos.1, ui_w, ui_h) else {
+            return false;
+        };
+        let slot = match hit {
+            ActionBarHit::Activate(s) | ActionBarHit::CycleUp(s) | ActionBarHit::CycleDown(s) => s,
+        };
+        self.keyboard_active = true;
+        self.action_bar_cycle_option(slot, if up { -1 } else { 1 }, scene, play.as_deref_mut());
+        true
+    }
+
+    fn on_resized(&mut self, size: (u32, u32)) {
+        if size.0 > 0 && size.1 > 0 {
+            self.window_size = size;
+        }
+    }
+
+    fn on_focus_lost(&mut self) {
+        self.held_wasd = [false; 4];
+        self.guard_key_held = false;
+        self.guard_pad_held = false;
+        self.guard_active = self.guard_drive_held;
+        self.v_wheel_held = false;
+        self.wheel.open = false;
+        self.heavy_hold_active = false;
+        self.rmb_press = None;
+        self.action_bar_hovered = None;
+        self.action_bar_pressed = None;
+    }
+
+    fn on_cursor_left(&mut self) {
+        self.action_bar_hovered = None;
+        self.action_bar_pressed = None;
+    }
+
     fn menu_open(&self) -> bool {
         self.arcade.is_active() || (self.live_enabled && self.menu.open)
     }
@@ -29056,6 +29173,9 @@ impl PlaytestHook for RedeemedPlaytest {
     fn take_sim_kills(&mut self) -> Vec<u32> {
         if !self.live_enabled {
             self.pending_sim_kills.clear();
+        self.pending_sim_enemy_hps.clear();
+        self.action_bar_hovered = None;
+        self.action_bar_pressed = None;
             return Vec::new();
         }
         std::mem::take(&mut self.pending_sim_kills)
@@ -29643,13 +29763,10 @@ impl PlaytestHook for RedeemedPlaytest {
                     return true;
                 }
             }
-            // Explicit Force / Droid Tech hotkeys (`F2..F6`): only consume & wake combat if the slot
-            // actually fires (so empty slots on `F4`/`F5` pass cleanly to vanilla QuickSave/QuickLoad!).
+            // Note: Leave F4 (QuickSave) and F5 (QuickLoad) 100% free for KOTOR II vanilla save/load!
             let slot_opt = match code {
                 KeyCode::F2 => Some(0),
                 KeyCode::F3 => Some(1),
-                KeyCode::F4 => Some(2),
-                KeyCode::F5 => Some(3),
                 KeyCode::F6 => Some(4),
                 _ => None,
             };
@@ -29729,14 +29846,6 @@ impl PlaytestHook for RedeemedPlaytest {
             }
             KeyCode::F3 => {
                 self.activate_rb_slot(1, scene, play.as_deref_mut());
-                return true;
-            }
-            KeyCode::F4 => {
-                self.activate_rb_slot(2, scene, play.as_deref_mut());
-                return true;
-            }
-            KeyCode::F5 => {
-                self.activate_rb_slot(3, scene, play.as_deref_mut());
                 return true;
             }
             KeyCode::F6 => {
@@ -29915,6 +30024,15 @@ impl PlaytestHook for RedeemedPlaytest {
             let vx = x / window.0.max(1) as f32 * UI_W;
             let vy = y / window.1.max(1) as f32 * UI_H;
             self.wheel.update_aim(vx - UI_W * 0.5, vy - UI_H * 0.455, 24.0);
+            self.action_bar_hovered = None;
+        } else if self.live_enabled && self.hud_visible && !self.menu.open && !self.overlay_in_dialog && !self.overlay_ui_capturing && !self.player_dead {
+            let hit = hit_test_action_bar(x, y, window.0.max(1) as f32, window.1.max(1) as f32);
+            if hit.is_some() && hit != self.action_bar_hovered {
+                self.action_bar_desc_timer_s = 2.2;
+            }
+            self.action_bar_hovered = hit;
+        } else {
+            self.action_bar_hovered = None;
         }
     }
 
@@ -29974,10 +30092,14 @@ impl PlaytestHook for RedeemedPlaytest {
                 return true;
             }
         }
-        // Exploration Pass-Through: out of combat (`!is_combat_mode_engaged()`), NEVER consume non-bar LMB/RMB clicks!
-        // Let clicks pass straight to vanilla KOTOR II (`PlayUi` target reticle, minimap, party portraits, RPG menus)!
+        // Seamless Combat Engagement on LMB: if PlayUi yielded an LMB press (clicked a living hostile
+        // out of combat or clicked empty space in combat), immediately swing with Redeemed Light Attack!
         if !self.is_combat_mode_engaged() {
             self.rmb_press = None;
+            if button == MouseButton::Left && pressed && !looking {
+                self.trigger_light_in_scene(Some(scene), play.as_deref_mut());
+                return true;
+            }
             if button == MouseButton::Middle && pressed {
                 self.cycle_target_lock(play.as_deref());
                 return self.locked_enemy.is_some();

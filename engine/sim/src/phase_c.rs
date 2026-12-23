@@ -160,6 +160,8 @@ const S_KOR_FIGHT: &str = "pr_kor_fight";
 
 const S_EMP_IS_SHAT: &str = "pr_emp_shat";
 const S_EMP_IS_DONE: &str = "pr_emp_done";
+const S_EMP_IS_LS: &str = "pr_emp_is_ls";
+const S_EMP_IS_DS: &str = "pr_emp_is_ds";
 const S_EMP_REV_DS: &str = "pr_emp_rv_ds";
 const S_EMP_FIGHT: &str = "pr_emp_fight";
 const S_EMP_RES_LS: &str = "pr_emp_res_l";
@@ -181,16 +183,16 @@ const FACTION_HOSTILE_1: u32 = 1;
 const APP_DARTH_MALAK: u16 = 21;       // Unique_Darth_Malak (modeltype=F)
 const APP_DARTH_REVAN: u16 = 22;       // Unique_Darth_Revan (modeltype=F)
 const APP_DARK_JEDI_M1: u16 = 379;     // Dark_Jedi_Master_01 (modeltype=F)
-const APP_SITH_EMPEROR: u16 = 20;      // Dark_Jedi_Male_01 (modeltype=F, obsidian-black hooded Sith Lord)
+const APP_SITH_EMPEROR: u16 = 562;     // Dark_Jedi_Hi_Male_01 (imposing dark-robed Sith Master!)
 const APP_SITH_ASSASSIN: u16 = 459;    // Sith_Assassin_01 (modeltype=B, head=1!)
 
 const PER_HANGAR_Z: f32 = 0.8569;
 const EBO_HOLD_Z: f32 = 1.8000;
 const DAN_RIFT_Z: f32 = 1.8691;
 const DAN_GUARD_Z: f32 = 1.4983;
-const NAR_RIFT_Z: f32 = 9.6654;
-const DXN_RIFT_Z: f32 = 42.4589;
-const DXN_GUARD_Z: f32 = 42.6411;
+const NAR_RIFT_Z: f32 = 9.6657;
+const DXN_RIFT_Z: f32 = 42.2213;
+const DXN_GUARD_Z: f32 = 42.5000;
 const KOR_RIFT_Z: f32 = 1.4031;
 const MAL_THRONE_Z: f32 = 1.9477;
 const MAL_BOSS_Z: f32 = 2.2575;
@@ -210,7 +212,7 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
             radius: 7.5,
         }],
         "003ebo" => vec![PhaseALight {
-            position: [44.0, 44.0, EBO_HOLD_Z + 1.9],
+            position: [44.2, 43.2, EBO_HOLD_Z + 1.9],
             colour: [0.28, 0.86, 1.0],
             radius: 6.5,
         }],
@@ -220,12 +222,12 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
             radius: 9.5,
         }],
         "301nar" => vec![PhaseALight {
-            position: [-88.0, 29.0, NAR_RIFT_Z + 2.2],
+            position: [14.0, -25.0, NAR_RIFT_Z + 2.2],
             colour: [0.76, 0.26, 1.0],
             radius: 9.5,
         }],
         "401dxn" => vec![PhaseALight {
-            position: [-105.0, -138.0, DXN_RIFT_Z + 2.2],
+            position: [-102.0, -133.0, DXN_RIFT_Z + 2.2],
             colour: [0.84, 0.22, 0.96],
             radius: 10.0,
         }],
@@ -770,6 +772,12 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_HN_EMP_FIN => Some(Some(i32::from(
             get_global(runner, GLOBAL_EMPEROR_STATE) >= EMP_SHATTERED,
         ))),
+        S_EMP_IS_LS => Some(Some(i32::from(
+            get_global(runner, GLOBAL_EMPEROR_STATE) == EMP_DONE_LS,
+        ))),
+        S_EMP_IS_DS => Some(Some(i32::from(
+            get_global(runner, GLOBAL_EMPEROR_STATE) == EMP_DONE_DS,
+        ))),
         _ => None,
     }
 }
@@ -828,7 +836,7 @@ fn spawn_placeable(
     p.appearance = PLC_APP_COMP_PANEL;
     p.object.set_position(pos.map(f32::to_bits), false);
     p.object
-        .set_orientation([bearing_rad.cos(), bearing_rad.sin(), 0.0].map(f32::to_bits));
+        .set_orientation([-bearing_rad.sin(), bearing_rad.cos(), 0.0].map(f32::to_bits));
     p.bearing = bearing_rad.to_bits();
     p.faction = FACTION_STANDARD_NEUTRAL;
     p.useable = 1;
@@ -935,6 +943,18 @@ fn spawn_echo_creature(
             ],
             id.0,
         );
+        // Equip directly into right-hand slot `0x10` so all Sith Echoes & the Emperor actually
+        // ignite and duel with their lightsabers instead of fighting bare-handed!
+        if let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&id))
+            && let Some(item) = c.data.inventory.pop()
+        {
+            c.data.equipment.retain(|(slot, _)| *slot != 0x10);
+            c.data.equipment.push((0x10, item));
+        }
     }
     (id.0, true)
 }
@@ -1016,7 +1036,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Mandalorian Wars Tactical Holoprojector",
                 DLG_TACT_HOLO,
                 S_OBJ_TACT_USE,
-                [44.0, 44.0, EBO_HOLD_Z],
+                [44.2, 43.2, EBO_HOLD_Z],
                 -2.35,
             );
             added += usize::from(a);
@@ -1051,6 +1071,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             }
         }
         "301nar" => {
+            // Relocated off the crowded public Landing Pad bridge into the secluded SE Plaza alcove!
             let (_, a) = spawn_placeable(
                 runner,
                 TAG_RIFT_NAR,
@@ -1058,7 +1079,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Force Disturbance Rift: Dromund Kaas Echo",
                 DLG_RIFT_NAR,
                 S_OBJ_RIFT_NAR,
-                [-88.0, 29.0, NAR_RIFT_Z],
+                [14.0, -25.0, NAR_RIFT_Z],
                 -FRAC_PI_2,
             );
             added += usize::from(a);
@@ -1069,8 +1090,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                     "Dromund Imperial Shadow",
                     APP_SITH_ASSASSIN,
                     DLG_GUARD_NAR,
-                    [-88.0, 23.0, NAR_RIFT_Z],
-                    FRAC_PI_2,
+                    [18.0, -26.0, NAR_RIFT_Z],
+                    PI,
                     520,
                     9,
                     [16, 20, 16, 16, 15, 14],
@@ -1080,6 +1101,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             }
         }
         "401dxn" => {
+            // Relocated 4.5 m clear of `From_506OND` so players returning from Onderon never spawn inside the Rift!
             let (_, a) = spawn_placeable(
                 runner,
                 TAG_RIFT_DXN,
@@ -1087,7 +1109,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Force Disturbance Rift: Mind-Flay Echo",
                 DLG_RIFT_DXN,
                 S_OBJ_RIFT_DXN,
-                [-105.0, -138.0, DXN_RIFT_Z],
+                [-102.0, -133.0, DXN_RIFT_Z],
                 -2.60,
             );
             added += usize::from(a);
@@ -1098,7 +1120,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                     "Dominated Sith Vanguard",
                     APP_DARK_JEDI_M1,
                     DLG_GUARD_DXN,
-                    [-110.0, -140.0, DXN_GUARD_Z],
+                    [-108.0, -135.5, DXN_GUARD_Z],
                     -2.50,
                     580,
                     10,
@@ -1313,45 +1335,45 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg 
 ///    + Unknown Regions Disturbance Trail Astrogation Monitor!
 pub fn build_tactical_holo_dlg() -> Dlg {
     let entries = vec![
-        // E0: Already unlocked + optional Unknown Regions Rift tracker
+        // E0: Already unlocked + optional Unknown Regions Rift tracker (synced 1:1 with `pr_int_done.wav`)
         voiced_entry(
-            "Tactical Savant protocol active. The lessons of the Mandalorian Wars endure in your stance: your tactical intellect guides every strike, parry, and blade angle.",
+            "Tactical Savant protocol active. The lessons of the Mandalorian Wars endure in your stance, General... and somewhere beyond the Outer Rim, Revan's greater board still waits.",
             "pr_int_done",
             "",
             vec![link(4, S_DIST_ALL_RDY), link(5, S_KREIA_DONE_C), rlink(3)],
         ),
-        // E1: Initial discovery
+        // E1: Initial discovery (synced 1:1 with `pr_int_intro.wav`)
         voiced_entry(
-            "Archive online. Republic Tactical Holoprojector, Seventh Fleet Command, Malachor Sector. Unsealed voice-key detected... welcome back, General.",
+            "Mandalorian Wars tactical archive online. General... your command telemetry from Malachor Five and Onderon remains unsealed. Every duel you survived was won three moves before the blades ever crossed.",
             "pr_int_intro",
             "",
             vec![rlink(0), link(4, S_DIST_ALL_RDY), rlink(3)],
         ),
-        // E2: Memory echo from Malachor V
+        // E2: Memory echo from Malachor V (synced 1:1 with `pr_int_mem.wav`)
         voiced_entry(
-            "Study the battle-grid, General. Strength shatters a shield and speed wins a race... but intellect wins the war before the first saber ignites. Read their footing, calculate the angle, and let your mind turn every strike lethal.",
+            "Study the battle-grid, General. Strength shatters a shield and speed wins a race... but intellect reads the flaw in an opponent's stance before they shift their weight. Remember how Revan taught you to read the whole board.",
             "pr_int_mem",
             "",
             vec![link(1, S_INT_CHK_12), rlink(2), rlink(3)],
         ),
-        // E3: INT 12+ Savant breakthrough -> unlocks PR_INT_COMBAT = 1
+        // E3: INT 12+ Savant breakthrough -> unlocks PR_INT_COMBAT = 1 (synced 1:1 with `pr_int_pass.wav`)
         voiced_entry(
-            "Muscle memory re-aligned. Tactical Savant combat doctrine restored: your positive Intelligence modifier now adds directly to your Attack Roll, Combat Damage, and Defense in both Classic and Redeemed combat.",
+            "Tactical Precognition synchronized. Your mind and blade are one again, General. From this moment on, your Intelligence sharpens every attack roll, amplifies strike precision, and bolsters your defense.",
             "pr_int_pass",
             S_INT_UNLOCK,
             vec![rlink(3)],
         ),
-        // E4: Universal meditative reconstruction -> also unlocks PR_INT_COMBAT = 1
+        // E4: Universal meditative reconstruction -> also unlocks PR_INT_COMBAT = 1 (synced 1:1 with `pr_int_drill.wav`)
         voiced_entry(
-            "Battlefield telemetry synchronized. Even without raw calculation, your command instincts return in sharp focus. Your positive Intelligence modifier now sharpens your Attack Roll, Combat Damage, and Defense.",
+            "Discipline remembers the patterns of war. Channel your battlefield insight through your stance--your Intelligence now guides your strikes, weapon precision, and defensive reads in every engagement.",
             "pr_int_drill",
             S_INT_UNLOCK,
             vec![rlink(3)],
         ),
         // E5: All 5 Disturbances closed -> Unknown Regions Astrogation Report
         voiced_entry(
-            "The Valley of the Dark Lords grows still. The trail beyond known space is complete. When Darth Traya falls at Malachor V, the Rift to the Emperor's throne will answer your call.",
-            "pr_d_kor_res",
+            "Tactical Savant protocol active. All five Unknown Regions Force Disturbances have been charted and sealed--the vector past the Outer Rim converges on Trayus Core at Malachor V.",
+            "pr_int_done",
             "",
             vec![link(5, S_KREIA_DONE_C), rlink(3)],
         ),
@@ -1761,6 +1783,20 @@ pub fn build_emperor_boss_dlg() -> Dlg {
             S_EMP_RES_UND,
             vec![rlink(6)],
         ),
+        // E11: Post-resolution Light Side revisit
+        voiced_entry(
+            "Light poured into an empty vessel. You burn out my tether to Malachor instead of claiming it. Follow Revan into the dark if you dare--Dromund Kaas will be waiting.",
+            "pr_emp_ls",
+            "",
+            vec![rlink(6)],
+        ),
+        // E12: Post-resolution Dark Side revisit
+        voiced_entry(
+            "You turn my own ritual back upon my voice! You drink the Hunger without bowing to its author... Come to Dromund Kaas then, usurper. Let the galaxy see which void devours the other!",
+            "pr_emp_ds",
+            "",
+            vec![rlink(6)],
+        ),
     ];
     let replies = vec![
         // R0 -> branches to DS Revan (E3) or LS Revan (E4)
@@ -1781,7 +1817,13 @@ pub fn build_emperor_boss_dlg() -> Dlg {
         reply_node("Your domination ends here. Draw your blade!", "", vec![rlink(7)]),
     ];
     wrap_dlg(
-        vec![link(0, S_EMP_IS_DONE), link(1, S_EMP_IS_SHAT), rlink(2)],
+        vec![
+            link(11, S_EMP_IS_LS),
+            link(12, S_EMP_IS_DS),
+            link(0, S_EMP_IS_DONE),
+            link(1, S_EMP_IS_SHAT),
+            rlink(2),
+        ],
         entries,
         replies,
     )
@@ -1791,8 +1833,8 @@ pub fn build_emperor_boss_dlg() -> Dlg {
 pub fn build_emperor_throne_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
-            "The Valley of the Dark Lords grows still. The trail beyond known space is complete. When Darth Traya falls at Malachor V, the Rift to the Emperor's throne will answer your call.",
-            "pr_d_kor_res",
+            "[Ancient Sith runes carved into the Nathema obsidian pulse faintly above the Trayus abyss. The tether to Dromund Kaas hangs silent before you.]",
+            "",
             "",
             vec![link(0, S_EMP_IS_DONE), link(1, S_EMP_IS_DONE), rlink(2)],
         ),
@@ -1865,9 +1907,13 @@ mod tests {
         for (name, dlg) in dlgs {
             assert!(dlg.ok && dlg.stage == Stage::Done, "{name} invalid");
             for (i, e) in dlg.entries.iter().enumerate() {
-                assert_eq!(e.no_vo, 0, "{name} E{i} must be voiced");
                 let vo = res_text(&e.sound);
-                assert!(!vo.is_empty() && vo.len() <= 16, "{name} E{i} bad vo {vo}");
+                if name != "pr_emp_throne" {
+                    assert_eq!(e.no_vo, 0, "{name} E{i} must be voiced");
+                    assert!(!vo.is_empty() && vo.len() <= 16, "{name} E{i} bad vo {vo}");
+                } else {
+                    assert!(vo.len() <= 16, "{name} E{i} bad vo {vo}");
+                }
                 let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
                 assert!(txt.is_ascii(), "{name} E{i} non-ASCII: {txt}");
             }

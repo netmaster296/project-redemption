@@ -186,11 +186,11 @@ const PLC_APP_CRATE: u32 = 25;
 
 /// Verified KOTOR II `appearance.2da` rows for original Phase B NPCs.
 const APP_QUARREN_RENNIK: u16 = 537; // Alien_Quarren_01
-const APP_TWILEK_RHAN: u16 = 653;    // Twilek_Assasin_02
-const APP_TSF_BATUREM: u16 = 479;    // TSF_Officer_Mal_01
+const APP_TWILEK_RHAN: u16 = 48;     // Twilek_Male_01_C (male Twi'lek matching deep male VO!)
+const APP_TSF_BATUREM: u16 = 482;    // TSF_Officer_Mal_04 (exact match for vanilla Batu Rem `n_202_rem.utc`!)
 const APP_BITH_NILO: u16 = 12;       // Alien_Bith_01
 const APP_TSF_VAREK: u16 = 480;      // TSF_Officer_Mal_02
-const APP_TWILEK_ZORLA: u16 = 652;   // Twilek_Assasin_01
+const APP_TWILEK_ZORLA: u16 = 652;   // Twilek_Assasin_01 (female)
 const APP_MANDO_DRAX: u16 = 352;     // Alien_Mandalorian_03
 
 /// Verified module floor heights from KOTOR II `.wok` walkmeshes.
@@ -212,9 +212,9 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
     let m = module.to_ascii_lowercase();
     match m.as_str() {
         "303nar" => vec![
-            // Shadowy Crimson-Violet Black Market Stall counter glow
+            // Shadowy Crimson-Violet Black Market Stall counter glow (relocated clear of From_300NAR)
             PhaseALight {
-                position: [-58.4, -10.5, NAR_DOCKS_Z + 2.3],
+                position: [-61.4, -10.5, NAR_DOCKS_Z + 2.3],
                 colour: [0.96, 0.22, 0.56],
                 radius: 10.5,
             },
@@ -237,15 +237,15 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
             },
         ],
         "503ond" => vec![
-            // Warm Iziz Cantina theatrical amber stage spotlight
+            // Warm Iziz Cantina theatrical amber stage spotlight (clear of cutscene waypoints!)
             PhaseALight {
-                position: [118.8, 110.8, OND_CANTINA_Z + 2.8],
+                position: [109.0, 102.8, OND_CANTINA_Z + 2.8],
                 colour: [1.0, 0.68, 0.24],
                 radius: 10.5,
             },
             // Cyan Ommni-Box Holo-Synth emitter bounce
             PhaseALight {
-                position: [119.3, 111.3, OND_CANTINA_Z + 1.7],
+                position: [108.0, 102.0, OND_CANTINA_Z + 1.7],
                 colour: [0.22, 0.88, 1.0],
                 radius: 6.5,
             },
@@ -259,9 +259,9 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
             },
         ],
         "502ond" => vec![
-            // Gold-Crimson IGBC Encrypted Piracy Relay glow
+            // Gold-Crimson IGBC Encrypted Piracy Relay glow (clear of turret_iziz!)
             PhaseALight {
-                position: [26.0, -48.0, OND_MERCHANT_Z + 2.0],
+                position: [31.0, -45.0, OND_MERCHANT_Z + 2.0],
                 colour: [1.0, 0.42, 0.18],
                 radius: 9.0,
             },
@@ -790,7 +790,7 @@ fn spawn_placeable(
     p.appearance = appearance;
     p.object.set_position(pos.map(f32::to_bits), false);
     p.object
-        .set_orientation([bearing_rad.cos(), bearing_rad.sin(), 0.0].map(f32::to_bits));
+        .set_orientation([-bearing_rad.sin(), bearing_rad.cos(), 0.0].map(f32::to_bits));
     p.bearing = bearing_rad.to_bits();
     p.faction = FACTION_STANDARD_NEUTRAL;
     p.useable = u32::from(useable);
@@ -903,7 +903,7 @@ fn spawn_npc(
     c.commandable = 1;
     c.stats.interruptable = 1;
     c.stats.race = 6;
-    c.stats.gender = 0;
+    c.stats.gender = if appearance == APP_TWILEK_ZORLA { 1 } else { 0 };
     c.stats.faction = FACTION_STANDARD_NEUTRAL;
     c.stats.good_evil = 50;
     c.stats.base_alignment = 50;
@@ -935,6 +935,31 @@ fn spawn_npc(
     id.0
 }
 
+/// Equips a real KOTOR II weapon `.uti` directly into right-hand equipment slot `0x10` so combat
+/// bosses visually wield and attack with their signature weapon instead of fighting bare-handed.
+fn equip_right_hand_weapon(runner: &mut Runner, creature_id: u32, uti_resref: &str) {
+    let _ = runner.engine_call(
+        "CreateItemOnObject",
+        &[
+            Value::String(uti_resref.to_string()),
+            Value::Object(creature_id),
+            Value::Int(1),
+            Value::Int(0),
+        ],
+        creature_id,
+    );
+    if let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(creature_id)))
+        && let Some(item) = c.data.inventory.pop()
+    {
+        c.data.equipment.retain(|(slot, _)| *slot != 0x10);
+        c.data.equipment.push((0x10, item));
+    }
+}
+
 /// Registers all 8 Phase B in-memory voiced KOTOR II `.dlg` trees and ensures globals exist.
 pub fn register_dialogues(runner: &mut Runner) {
     ensure_globals(runner);
@@ -961,14 +986,14 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
 
     match module.as_str() {
         "303nar" => {
-            // --- 1. Nar Shaddaa Shadowy Docks Black Market (`room 303narb`) ---
+            // --- 1. Nar Shaddaa Shadowy Docks Black Market (`room 303narb`, clear of `From_300NAR`) ---
             spawn_placeable(
                 runner,
                 "pr_bm_stall_01",
                 TPL_BM_STALL,
                 "Black Market Contraband Stall",
                 PLC_APP_CRATE,
-                [-57.6, -10.5, NAR_DOCKS_Z],
+                [-61.0, -10.5, NAR_DOCKS_Z],
                 FRAC_PI_2,
                 false,
                 "",
@@ -978,10 +1003,10 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 runner,
                 STORE_BLACKMKT,
                 "Rennik's Shadow Black Market",
-                [-59.5, -10.5, NAR_DOCKS_Z],
+                [-62.8, -10.5, NAR_DOCKS_Z],
                 &[
-                    "w_blstr_14", "w_blstr_19", "w_vibro_12", "a_belt_08", "a_belt_19", "a_belt_24",
-                    "g_i_adrnaline005", "g_i_adrnaline006", "g_i_secspike02", "g_i_progspike02",
+                    "w_brifle_14", "w_brifle_19", "w_melee_12", "a_belt_08", "a_belt_19", "a_belt_24",
+                    "g_i_adrnaline005", "g_i_adrnaline006", "g_i_secspike02", "g_i_progspike01",
                     "u_r_firi_05", "u_m_edge_05", "e_imp3_06",
                 ],
             );
@@ -991,7 +1016,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Rennik (Black Market Fence)",
                 APP_QUARREN_RENNIK,
                 DLG_RENNIK,
-                [-59.5, -10.5, NAR_DOCKS_Z],
+                [-62.8, -10.5, NAR_DOCKS_Z],
                 PI,
                 140,
                 8,
@@ -1045,7 +1070,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
 
             let gh_state = get_global(runner, GLOBAL_GH_STATE);
             if gh_state != GH_LIGHT && gh_state != GH_UNDIVIDED {
-                spawn_npc(
+                let rhan_id = spawn_npc(
                     runner,
                     TAG_RHAN,
                     "Overseer Rhan (GenoHaradan)",
@@ -1059,6 +1084,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                     7,
                     600,
                 );
+                equip_right_hand_weapon(runner, rhan_id, "w_melee_10");
                 spawned += 1;
             }
             if gh_state != GH_DARK {
@@ -1080,15 +1106,15 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             }
         }
         "503ond" => {
-            // --- 3. Onderon Iziz Cantina Washed-Up Bith Musician (`room 503onde`) ---
+            // --- 3. Onderon Iziz Cantina Washed-Up Bith Musician (walkmesh-clear of walls & cutscenes!) ---
             spawn_placeable(
                 runner,
                 "pr_ond_stage_01",
                 TPL_OND_STAGE,
                 "Iziz Cantina Holo-Synth Stage",
                 PLC_APP_CRATE,
-                [119.5, 111.5, OND_CANTINA_Z],
-                2.35,
+                [108.0, 102.0, OND_CANTINA_Z],
+                -0.78,
                 false,
                 "",
                 "",
@@ -1096,14 +1122,15 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawned += 1;
 
             if get_global(runner, GLOBAL_OND_MUS) != MUS_DARK {
+                // Stand cleanly 2.56 m in front of the 1.98 m stage riser so boots stay planted on the floor!
                 spawn_npc(
                     runner,
                     TAG_NILO,
                     "Nilo Fizz (Bith Musician)",
                     APP_BITH_NILO,
                     DLG_NILO,
-                    [118.2, 110.2, OND_CANTINA_Z],
-                    -2.35,
+                    [110.0, 103.6, OND_CANTINA_Z],
+                    0.65,
                     90,
                     5,
                     10,
@@ -1132,14 +1159,14 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawned += 1;
         }
         "502ond" => {
-            // --- 4b. Onderon Merchant Quarter IGBC Piracy Strongbox & Raider Captain Drax ---
+            // --- 4b. Onderon Merchant Quarter IGBC Piracy Strongbox & Raider Captain Drax (clear of turret_iziz!) ---
             spawn_placeable(
                 runner,
                 "pr_pir_beacon",
                 TPL_PIR_BEACON,
                 "IGBC Encrypted Telemetry Relay",
                 PLC_APP_COMP_PANEL,
-                [26.0, -48.0, OND_MERCHANT_Z],
+                [31.0, -45.0, OND_MERCHANT_Z],
                 0.0,
                 true,
                 S_OBJ_BEACON_USE,
@@ -1148,13 +1175,13 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawned += 1;
 
             if get_global(runner, GLOBAL_PIR_DRAX) == 0 {
-                spawn_npc(
+                let drax_id = spawn_npc(
                     runner,
                     TAG_DRAX,
                     "Raider Captain Drax",
                     APP_MANDO_DRAX,
                     DLG_DRAX,
-                    [24.2, -47.2, OND_MERCHANT_Z],
+                    [29.5, -46.5, OND_MERCHANT_Z],
                     FRAC_PI_2,
                     390,
                     14,
@@ -1162,6 +1189,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                     8,
                     550,
                 );
+                equip_right_hand_weapon(runner, drax_id, "w_brifle_15");
                 spawned += 1;
             }
         }

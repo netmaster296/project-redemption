@@ -2244,11 +2244,13 @@ impl RedeemedPbrGpu {
         let byte_len = (active_draws as u64 * PBR_DRAW_STRIDE) as usize;
         self.uniform_bytes.resize(byte_len, 0);
 
-        let fog_enabled = if scene.lighting.fog_on && options.fog != FogMode::Off { 1.0 } else { 0.0 };
+        let fog_bit = if scene.lighting.fog_on && options.fog != FogMode::Off { 1u32 } else { 0u32 };
         let base_amb = Vec3::from(scene.lighting.dyn_ambient).max(Vec3::splat(0.14));
         let amb_lin = kotor_colour_to_linear(base_amb);
-        let hemi_sky = amb_lin * Vec3::new(0.96, 0.98, 1.02);
-        let hemi_ground = amb_lin * Vec3::new(0.84, 0.80, 0.76);
+        // Stronger sky-to-ground hemisphere separation grounds custom `.glb` props & bosses in
+        // KOTOR II rooms instead of washing them out with flat uniform fill.
+        let hemi_sky = amb_lin * Vec3::new(1.10, 1.12, 1.15);
+        let hemi_ground = amb_lin * Vec3::new(0.58, 0.55, 0.52);
 
         let mut slot = 0u32;
         for (inst_idx, inst) in scene.instances.iter().enumerate() {
@@ -2280,6 +2282,16 @@ impl RedeemedPbrGpu {
                     _ => -1.0,
                 };
                 let skin_sss = material_skin_sss_weight(&mat.name);
+                // Gate the 2.8 Hz furnace-heart HDR emissive pulse strictly to Furnace Boss
+                // materials (`furnace` / `magma` / `lava`) so HoloNet kiosks, bazaar stalls,
+                // swoop terminals, and stages emit steady, grounded hardware light.
+                let mat_lower = mat.name.to_ascii_lowercase();
+                let pulse_bit = if mat_lower.contains("furnace") || mat_lower.contains("magma") || mat_lower.contains("lava") {
+                    2u32
+                } else {
+                    0u32
+                };
+                let hemi_flags = (fog_bit | pulse_bit) as f32;
                 let uniform = PbrDrawUniform {
                     model: model_mat.to_cols_array_2d(),
                     base_color: mat.base_color_factor,
@@ -2296,7 +2308,7 @@ impl RedeemedPbrGpu {
                         mat.occlusion_strength,
                     ],
                     ambient_info: [amb_lin.x, amb_lin.y, amb_lin.z, light_count as f32],
-                    hemi_sky: [hemi_sky.x, hemi_sky.y, hemi_sky.z, fog_enabled],
+                    hemi_sky: [hemi_sky.x, hemi_sky.y, hemi_sky.z, hemi_flags],
                     hemi_ground: [hemi_ground.x, hemi_ground.y, hemi_ground.z, skin_sss],
                     lights: gpu_lights,
                     trauma: [
@@ -2427,8 +2439,9 @@ impl RedeemedPbrGpu {
                     .and_then(|i| image_views.get(i))
                     .unwrap_or(if fallback == "normal" { &self.flat_normal_tex } else { &self.white_tex })
             };
-            // Fall back to packed ORM's red channel when `occlusionTexture` is omitted in glTF!
-            let occ_idx = mat.occlusion_image.or(mat.metallic_roughness_image);
+            // Follow glTF 2.0 spec strictly: when `occlusionTexture` is omitted, AO = 1.0 (white_tex).
+            // Never fall back to `metallicRoughnessTexture` (whose unused R channel is often 0.0!).
+            let occ_idx = mat.occlusion_image;
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(&mat.name),
                 layout: &self.material_layout,

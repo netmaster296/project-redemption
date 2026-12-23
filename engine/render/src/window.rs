@@ -1076,7 +1076,7 @@ impl SimPartySnapshot {
 pub fn classify_overlay_input(class: crate::gamepad::Class) -> (bool, bool) {
     use crate::gamepad::Class;
     let in_dialog = matches!(class, Class::Dialog);
-    let ui_capturing = matches!(class, Class::Gui | Class::Dialog);
+    let ui_capturing = matches!(class, Class::Gui | Class::Dialog | Class::MiniGame);
     (in_dialog, ui_capturing)
 }
 
@@ -1128,10 +1128,30 @@ pub trait PlaytestHook {
     /// Syncs the latest authoritative PC, party, weapon, and area hostile snapshot from `tsl-sim`.
     fn sync_sim_snapshot(&mut self, _snap: &SimPartySnapshot) {}
 
-    /// Optional future writeback of Redeemed combat `(current_hp, current_fp)` back into `tsl-sim`.
+    /// Optional writeback of Redeemed combat `(current_hp, current_fp)` back into `tsl-sim`.
     fn take_sim_vitals_sync(&mut self) -> Option<(i16, i16)> {
         None
     }
+
+    /// Drains live non-lethal enemy `(sim_id, current_hp)` updates back into `tsl-sim` so
+    /// toggling `F7` mid-fight preserves exact damage in Classic Combat mode.
+    fn take_sim_enemy_hp_sync(&mut self) -> Vec<(u32, i16)> {
+        Vec::new()
+    }
+
+    /// Handles mouse-wheel scrolling over the Redeemed bottom-left action bar; returns `true` if consumed.
+    fn on_mouse_wheel(&mut self, _up: bool, _scene: &mut Scene, _play: Option<&mut Play>) -> bool {
+        false
+    }
+
+    /// Updates cached window pixel size after OS resize so action-bar hit-testing stays exact.
+    fn on_resized(&mut self, _size: (u32, u32)) {}
+
+    /// Clears transient held/hovered input states on OS focus loss.
+    fn on_focus_lost(&mut self) {}
+
+    /// Clears hover state when the mouse cursor leaves the window.
+    fn on_cursor_left(&mut self) {}
 
     /// Returns `true` once when the playtest hook requested a door / transition-trigger interaction
     /// (e.g., Gamepad `A` or Keyboard `F`), so `Viewer` dispatches through the authoritative server
@@ -1830,9 +1850,14 @@ impl Viewer {
     }
 
     /// Current overlay input class and `(in_dialog, ui_capturing)` gate flags.
+    /// Includes loading screens, minigames, active cutscenes, and blackout fades so Redeemed HUD
+    /// and combat inputs never leak over modal states.
     fn overlay_input_state(&self) -> (crate::gamepad::Class, bool, bool) {
         let class = self.overlay.as_deref().map_or(crate::gamepad::Class::Play, |o| o.input_class());
-        let (in_dialog, ui_capturing) = classify_overlay_input(class);
+        let (in_dialog, mut ui_capturing) = classify_overlay_input(class);
+        if self.overlay.as_deref().is_some_and(|o| o.suppress_overlay_hud()) {
+            ui_capturing = true;
+        }
         (class, in_dialog, ui_capturing)
     }
 
@@ -1862,6 +1887,20 @@ impl Viewer {
             }
             self.sync_overlay_hud_flags();
             return;
+        }
+        // Flush PC HP/FP and damaged enemy HP back into `tsl-sim` BEFORE switching to Classic
+        // so toggling `F7` mid-fight preserves exact damage and Force expenditure seamlessly!
+        if !enabled {
+            let vitals = pt.take_sim_vitals_sync();
+            let enemy_hps = pt.take_sim_enemy_hp_sync();
+            if let Some(o) = self.overlay.as_mut() {
+                if let Some((hp, fp)) = vitals {
+                    o.sync_pc_vitals(hp, fp);
+                }
+                for (eid, ehp) in enemy_hps {
+                    o.sync_enemy_hp(eid, ehp);
+                }
+            }
         }
         pt.set_live_enabled(enabled, announce, &mut self.scene, self.play.as_mut());
         let (_, _, ui_capturing) = self.overlay_input_state();
@@ -1900,14 +1939,16 @@ impl Viewer {
         }
     }
 
-    /// Synchronizes both full-HUD suppression (`wants_combat_hud`) and bottom-left action-bar-only
-    /// replacement (`wants_hide_vanilla_action_bar`) into the active `Overlay`.
+    /// Synchronizes both full-HUD suppression (`wants_combat_hud`), bottom-left action-bar-only
+    /// replacement (`wants_hide_vanilla_action_bar`), and active combat chrome suppression into `Overlay`.
     fn sync_overlay_hud_flags(&mut self) {
         let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_combat_hud());
         let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_hide_vanilla_action_bar());
+        let engaged = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.in_active_combat());
         if let Some(o) = self.overlay.as_mut() {
             o.set_hide_vanilla_hud(hide_vanilla_hud);
             o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
+            o.set_redeemed_combat_engaged(engaged);
         }
     }
 
@@ -2303,6 +2344,16 @@ impl Viewer {
                         o.kill_sim_creature(killed_id, &mut self.scene);
                     }
                 }
+                if let Some((hp, fp)) = pt.take_sim_vitals_sync()
+                    && let Some(o) = self.overlay.as_mut()
+                {
+                    o.sync_pc_vitals(hp, fp);
+                }
+                for (eid, ehp) in pt.take_sim_enemy_hp_sync() {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.sync_enemy_hp(eid, ehp);
+                    }
+                }
                 let overrides = pt.active_combat_companions();
                 if let Some(o) = self.overlay.as_mut() {
                     o.set_external_companions(&overrides);
@@ -2323,6 +2374,7 @@ impl Viewer {
                 if let Some(o) = self.overlay.as_mut() {
                     o.set_hide_vanilla_hud(hide_vanilla_hud);
                     o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
+                    o.set_redeemed_combat_engaged(pt.is_live_enabled() && want_battle);
                     if let Some((text, dur)) = bark_req {
                         o.show_bark(&text, dur);
                     }
@@ -3129,6 +3181,7 @@ impl Viewer {
                     && let Some(pt) = self.playtest.as_mut()
                 {
                     pt.on_mouse_button(MouseButton::Left, pressed, self.looking, &mut self.scene, self.play.as_mut());
+                    self.sim_snap_dirty = true;
                 }
             }
             _ => {}
@@ -3392,9 +3445,17 @@ impl ApplicationHandler for Viewer {
                 if let Some(t) = self.takeover.as_mut() {
                     t.focus(gained);
                 }
+                if !gained
+                    && let Some(pt) = self.playtest.as_mut()
+                {
+                    pt.on_focus_lost();
+                }
                 self.focus_changed(gained);
             }
             WindowEvent::CursorLeft { .. } => {
+                if let Some(pt) = self.playtest.as_mut() {
+                    pt.on_cursor_left();
+                }
                 if let Some(o) = self.overlay.as_mut() {
                     o.cursor_left();
                 }
@@ -3408,6 +3469,9 @@ impl ApplicationHandler for Viewer {
                         a.config.width = size.width;
                         a.config.height = size.height;
                         a.surface.configure(&a.gpu.device, &a.config);
+                    }
+                    if let Some(pt) = self.playtest.as_mut() {
+                        pt.on_resized((size.width, size.height));
                     }
                     if let Some(o) = self.overlay.as_mut() {
                         o.resized((size.width, size.height));
@@ -3471,11 +3535,18 @@ impl ApplicationHandler for Viewer {
                 self.handle_mouse_button(MouseButton::Left, state == ElementState::Pressed);
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if let Some(o) = self.overlay.as_mut() {
-                    let up = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y > 0.0,
-                        MouseScrollDelta::PixelDelta(p) => p.y > 0.0,
-                    };
+                let up = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y > 0.0,
+                    MouseScrollDelta::PixelDelta(p) => p.y > 0.0,
+                };
+                let (_, _, ui_capturing) = self.overlay_input_state();
+                let bar_scrolled = !ui_capturing
+                    && self.playtest.as_mut().is_some_and(|pt| {
+                        pt.is_live_enabled() && pt.on_mouse_wheel(up, &mut self.scene, self.play.as_mut())
+                    });
+                if !bar_scrolled
+                    && let Some(o) = self.overlay.as_mut()
+                {
                     o.wheel(up);
                 }
             }
@@ -3545,12 +3616,16 @@ impl ApplicationHandler for Viewer {
                     crate::effects::apply_script_effect(&mut a.gpu, change);
                 }
                 a.gpu.render(&self.scene, &self.camera, &options, &view, a.config.format);
-                let ui_capturing = self.overlay.as_ref().is_some_and(|o| matches!(o.input_class(), crate::gamepad::Class::Gui | crate::gamepad::Class::Dialog));
+                let ui_capturing = self.overlay.as_deref().is_some_and(|o| {
+                    classify_overlay_input(o.input_class()).1 || o.suppress_overlay_hud()
+                });
                 let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_combat_hud());
                 let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_hide_vanilla_action_bar());
+                let engaged = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.in_active_combat());
                 if let Some(o) = self.overlay.as_mut() {
                     o.set_hide_vanilla_hud(hide_vanilla_hud);
                     o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
+                    o.set_redeemed_combat_engaged(engaged);
                     o.draw(&a.gpu.device, &a.gpu.queue, &view, a.config.format, (a.config.width, a.config.height), options.gamma);
                 }
                 if !ui_capturing
@@ -3814,7 +3889,7 @@ mod redeemed_platform_tests {
     #[test]
     fn classify_overlay_input_maps_all_classes() {
         assert_eq!(classify_overlay_input(Class::Play), (false, false));
-        assert_eq!(classify_overlay_input(Class::MiniGame), (false, false));
+        assert_eq!(classify_overlay_input(Class::MiniGame), (false, true));
         assert_eq!(classify_overlay_input(Class::Gui), (false, true));
         assert_eq!(classify_overlay_input(Class::Dialog), (true, true));
     }

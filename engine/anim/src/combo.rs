@@ -30,11 +30,11 @@ use crate::stance::{LightsaberForm, WeaponWield, form_stance_clip_for_mode};
 pub const DEFAULT_INPUT_BUFFER_S: f32 = 0.320;
 
 /// Smooth C² smootherstep combo-chain crossfade duration (seconds) between non-split Redeemed
-/// strike clips, giving every form's arcs deliberate weight with zero abrupt pose snaps.
-pub const REDEEMED_COMBO_CROSSFADE_S: f32 = 0.135;
+/// strike clips — tuned close to Jade Empire's crisp 40 ms split chaining with quintic inertialization.
+pub const REDEEMED_COMBO_CROSSFADE_S: f32 = 0.080;
 
-/// Default neutral-to-attack blend-in duration (seconds), matching Jade Empire (`0.150 s`).
-pub const DEFAULT_ATTACK_ENTER_CROSSFADE_S: f32 = 0.150;
+/// Default neutral-to-attack blend-in duration (seconds) for responsive combat openers.
+pub const DEFAULT_ATTACK_ENTER_CROSSFADE_S: f32 = 0.095;
 
 /// Cooldown (seconds) enforced after a successful form/style switch to prevent rapid
 /// style-switch recovery-cancel exploits.
@@ -189,10 +189,10 @@ pub fn guard_clip_candidates(wield: WeaponWield) -> &'static [&'static str] {
 #[inline]
 pub fn run_clip_candidates(wield: WeaponWield) -> &'static [&'static str] {
     match wield {
-        WeaponWield::DualWield => &["rk_dw_run", "runds", "run", "crun"],
-        WeaponWield::TwoHand => &["rk_st_run", "runst", "run", "crun"],
-        WeaponWield::Unarmed | WeaponWield::UnarmedStyle => &["run", "crun"],
-        WeaponWield::OneHand => &["runss", "run", "crun"],
+        WeaponWield::DualWield => &["rk_dw_run", "rk_run_saber", "runds", "run", "crun"],
+        WeaponWield::TwoHand => &["rk_st_run", "rk_run_saber", "runst", "run", "crun"],
+        WeaponWield::Unarmed | WeaponWield::UnarmedStyle => &["rk_run_unarmed", "run", "crun"],
+        WeaponWield::OneHand => &["rk_run_saber", "runss", "run", "crun"],
     }
 }
 

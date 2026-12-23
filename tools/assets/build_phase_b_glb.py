@@ -183,19 +183,20 @@ def _draw_segment(
     np.maximum(canvas, val, out=canvas)
 
 
+# 12 authentic non-Latin Star Wars Aurebesh-inspired angular glyphs (zero Latin-gibberish shapes!)
 _GALACTIC_GLYPHS: list[list[tuple[tuple[float, float], tuple[float, float]]]] = [
-    [((0.15, 0.14), (0.50, 0.88)), ((0.50, 0.88), (0.85, 0.14)), ((0.22, 0.42), (0.76, 0.42))],
-    [((0.18, 0.86), (0.82, 0.86)), ((0.18, 0.86), (0.18, 0.14)), ((0.18, 0.50), (0.68, 0.50)), ((0.18, 0.14), (0.82, 0.14))],
-    [((0.20, 0.86), (0.84, 0.86)), ((0.84, 0.86), (0.24, 0.14)), ((0.24, 0.14), (0.84, 0.14))],
-    [((0.18, 0.14), (0.18, 0.86)), ((0.18, 0.86), (0.82, 0.62)), ((0.82, 0.62), (0.18, 0.42)), ((0.48, 0.48), (0.84, 0.14))],
-    [((0.18, 0.86), (0.82, 0.86)), ((0.50, 0.86), (0.50, 0.14)), ((0.24, 0.14), (0.76, 0.14))],
-    [((0.18, 0.86), (0.18, 0.24)), ((0.18, 0.24), (0.42, 0.14)), ((0.42, 0.14), (0.82, 0.14)), ((0.82, 0.14), (0.82, 0.86))],
-    [((0.18, 0.86), (0.82, 0.86)), ((0.18, 0.86), (0.18, 0.14)), ((0.82, 0.86), (0.82, 0.48)), ((0.46, 0.48), (0.82, 0.48))],
-    [((0.18, 0.14), (0.18, 0.86)), ((0.18, 0.50), (0.82, 0.86)), ((0.44, 0.64), (0.82, 0.14))],
-    [((0.18, 0.72), (0.50, 0.88)), ((0.50, 0.88), (0.82, 0.72)), ((0.82, 0.72), (0.82, 0.28)), ((0.82, 0.28), (0.50, 0.12)), ((0.18, 0.72), (0.18, 0.28))],
-    [((0.20, 0.86), (0.82, 0.86)), ((0.20, 0.86), (0.20, 0.14)), ((0.20, 0.54), (0.74, 0.54))],
-    [((0.18, 0.14), (0.50, 0.86)), ((0.50, 0.86), (0.82, 0.14)), ((0.50, 0.86), (0.50, 0.36))],
-    [((0.18, 0.86), (0.82, 0.50)), ((0.82, 0.50), (0.18, 0.14)), ((0.18, 0.86), (0.18, 0.14))],
+    [((0.14, 0.86), (0.86, 0.62)), ((0.86, 0.62), (0.14, 0.14)), ((0.14, 0.56), (0.50, 0.44))],
+    [((0.16, 0.84), (0.84, 0.84)), ((0.16, 0.16), (0.84, 0.16)), ((0.78, 0.84), (0.78, 0.48)), ((0.22, 0.52), (0.22, 0.16))],
+    [((0.16, 0.86), (0.50, 0.52)), ((0.50, 0.52), (0.84, 0.86)), ((0.50, 0.52), (0.50, 0.14)), ((0.22, 0.14), (0.78, 0.14))],
+    [((0.16, 0.24), (0.84, 0.86)), ((0.84, 0.86), (0.84, 0.16)), ((0.22, 0.78), (0.52, 0.78))],
+    [((0.16, 0.84), (0.16, 0.16)), ((0.16, 0.84), (0.78, 0.84)), ((0.52, 0.50), (0.84, 0.50)), ((0.84, 0.50), (0.84, 0.16))],
+    [((0.18, 0.66), (0.50, 0.88)), ((0.50, 0.88), (0.82, 0.66)), ((0.18, 0.34), (0.82, 0.34)), ((0.50, 0.34), (0.50, 0.14))],
+    [((0.14, 0.84), (0.44, 0.84)), ((0.44, 0.84), (0.84, 0.16)), ((0.16, 0.16), (0.46, 0.44))],
+    [((0.18, 0.86), (0.18, 0.44)), ((0.18, 0.44), (0.82, 0.14)), ((0.82, 0.86), (0.82, 0.44)), ((0.46, 0.72), (0.82, 0.72))],
+    [((0.16, 0.50), (0.50, 0.86)), ((0.50, 0.86), (0.84, 0.50)), ((0.16, 0.50), (0.84, 0.50)), ((0.50, 0.34), (0.50, 0.14))],
+    [((0.16, 0.86), (0.84, 0.86)), ((0.16, 0.54), (0.84, 0.54)), ((0.50, 0.86), (0.24, 0.14)), ((0.82, 0.28), (0.82, 0.14))],
+    [((0.16, 0.16), (0.16, 0.72)), ((0.16, 0.72), (0.84, 0.86)), ((0.46, 0.48), (0.84, 0.16))],
+    [((0.16, 0.84), (0.84, 0.66)), ((0.84, 0.66), (0.84, 0.16)), ((0.16, 0.42), (0.56, 0.32)), ((0.16, 0.16), (0.56, 0.16))],
 ]
 
 
@@ -302,49 +303,51 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     ], axis=-1)
     mats["mahogany"] = build_pbr_material("pr_b_mahogany", tmp_dir, bw, height_to_normal(hw, 2.4), orm_w)
 
-    # 5. Dark Shadowy Oilcloth Drape (Deep Violet-Plum & Blood-Crimson Trim)
+    # 5. Grease-Stained Nar Shaddaa Oilcloth Tarp (Dark Soot-Charcoal & Faded Rust-Oxide Trim)
     nf = _fbm(S, S, 163, 4)
+    grime = _fbm(S, S, 179, 3)
+    grime = np.mean(np.stack([np.roll(grime, k, axis=0) for k in (-8, -4, 0, 4, 8)]), axis=0)
     weave = (np.sin(xx * math.tau * 90.0) * np.sin(yy * math.tau * 90.0)) * 0.5 + 0.5
-    trim = ((np.abs(xx - 0.10) < 0.032) | (np.abs(xx - 0.90) < 0.032) | (np.abs(yy - 0.12) < 0.030)).astype(np.float32)
+    trim = ((np.abs(xx - 0.10) < 0.028) | (np.abs(xx - 0.90) < 0.028) | (np.abs(yy - 0.12) < 0.026)).astype(np.float32)
     bf = np.stack([
-        (0.18 + 0.07 * nf) * (1 - trim) + 0.72 * trim,
-        (0.06 + 0.04 * nf) * (1 - trim) + 0.10 * trim,
-        (0.24 + 0.09 * nf) * (1 - trim) + 0.18 * trim,
-    ], axis=-1)
+        (0.11 + 0.05 * nf) * (1 - trim) + 0.34 * trim,
+        (0.09 + 0.04 * nf) * (1 - trim) + 0.11 * trim,
+        (0.12 + 0.05 * nf) * (1 - trim) + 0.11 * trim,
+    ], axis=-1) * (0.76 + 0.24 * grime[:, :, None])
     orm_f = np.stack([
         np.clip(0.88 + 0.12 * nf, 0.45, 1.0),
-        np.clip(0.80 + 0.12 * (1 - weave), 0.68, 0.96),
+        np.clip(0.84 + 0.12 * (1 - weave), 0.72, 0.98),
         np.zeros((S, S), dtype=np.float32),
     ], axis=-1)
     mats["oilcloth"] = build_pbr_material("pr_b_oilcloth", tmp_dir, bf, height_to_normal(0.5 + 0.2 * weave + 0.1 * nf, 2.6), orm_f, double_sided=True)
 
-    # 6. Emissive Accents: Crimson Neon, Violet Poison, Bioluminescent Emerald, Warm Stage Amber, Holo Cyan
+    # 6. Emissive Accents: Grounded 2004 KOTOR II Moody Industrial Glows (no loud club neon!)
     for key, rgb, strength in [
-        ("neon_crimson", (1.00, 0.14, 0.24), 3.0),
-        ("neon_violet", (0.78, 0.20, 1.00), 2.8),
-        ("neon_emerald", (0.14, 1.00, 0.54), 3.0),
-        ("stage_amber", (1.00, 0.68, 0.22), 3.0),
-        ("neon_cyan", (0.18, 0.92, 1.00), 2.7),
+        ("neon_crimson", (0.86, 0.18, 0.16), 1.65),
+        ("neon_violet", (0.64, 0.18, 0.22), 1.15),
+        ("neon_emerald", (0.14, 0.88, 0.48), 2.10),
+        ("stage_amber", (0.94, 0.62, 0.20), 2.20),
+        ("neon_cyan", (0.16, 0.74, 0.82), 1.80),
     ]:
         arr = np.broadcast_to(np.array(rgb, dtype=np.float32), (64, 64, 3)).copy()
-        mats[key] = build_pbr_material(f"pr_b_{key}", tmp_dir, arr, emissive=arr, emissive_strength=strength, metallic=0.08, roughness=0.18)
+        mats[key] = build_pbr_material(f"pr_b_{key}", tmp_dir, arr, emissive=arr, emissive_strength=strength, metallic=0.08, roughness=0.22)
 
-    # 7. Crimson-Violet Caged Smuggler Lantern Glass
+    # 7. Smuggler Caged Amber-Crimson Lantern Glass
     lat_u = (np.abs((xx * 6.0) % 1.0 - 0.5) > 0.43).astype(np.float32)
     lat_v = (np.abs((yy * 4.0) % 1.0 - 0.5) > 0.42).astype(np.float32)
     cage = np.maximum(lat_u, lat_v)
     glow_g = np.clip(1.0 - 0.34 * np.abs(yy - 0.5) * 2.0, 0.55, 1.0)
     bl = np.stack([
-        0.96 * glow_g * (1 - cage) + 0.14 * cage,
-        0.16 * glow_g * (1 - cage) + 0.08 * cage,
-        0.44 * glow_g * (1 - cage) + 0.12 * cage,
+        0.88 * glow_g * (1 - cage) + 0.14 * cage,
+        0.24 * glow_g * (1 - cage) + 0.08 * cage,
+        0.18 * glow_g * (1 - cage) + 0.08 * cage,
     ], axis=-1)
     em_l = np.stack([
-        1.00 * glow_g * (1 - cage),
-        0.14 * glow_g * (1 - cage),
-        0.48 * glow_g * (1 - cage),
+        0.90 * glow_g * (1 - cage),
+        0.22 * glow_g * (1 - cage),
+        0.16 * glow_g * (1 - cage),
     ], axis=-1)
-    mats["lantern_crimson"] = build_pbr_material("pr_b_lan_crim", tmp_dir, bl, emissive=em_l, emissive_strength=3.1, metallic=0.12, roughness=0.22)
+    mats["lantern_crimson"] = build_pbr_material("pr_b_lan_crim", tmp_dir, bl, emissive=em_l, emissive_strength=1.80, metallic=0.12, roughness=0.26)
 
     # 8. Black Market Illicit Contraband Signboard (Double-sided crimson/violet skull sigil + galactic script!)
     scan = 0.86 + 0.14 * np.sin(yy * math.tau * 110.0)
@@ -369,7 +372,7 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     ], axis=-1) * scan[:, :, None]
     mats["sign_blackmkt"] = build_pbr_material(
         "pr_b_sign_bm", tmp_dir, np.clip(bm_rgb, 0, 1), emissive=np.clip(bm_em, 0, 1),
-        emissive_strength=2.8, metallic=0.18, roughness=0.24, double_sided=True
+        emissive_strength=1.75, metallic=0.18, roughness=0.26, double_sided=True
     )
 
     # 9. GenoHaradan Translucent Bioluminescent Stasis Glass (Crystal-Clear Fluid + Fine Rising Micro-Bubbles!)
