@@ -700,6 +700,24 @@ impl Screen for CreateScreen {
                 }
                 Ok(Act::Done)
             }
+            gui_menu::EV_WHEEL_UP | gui_menu::EV_WHEEL_DOWN => {
+                let hover = w.r32(w.manager + tsl_gui::obj::manager::HOVER).unwrap_or(0);
+                let (list, desc_box) = if self.create_view {
+                    (self.create_list.list, &self.create_desc)
+                } else {
+                    (self.break_list.list, &self.break_desc)
+                };
+                let target = if hover == desc_box.list || hover == desc_box.label {
+                    desc_box.list
+                } else {
+                    list
+                };
+                if target != 0 {
+                    let _ = w.vcall(target, 0x3c, &[event, 1]);
+                    w.reset_scratch();
+                }
+                Ok(Act::Done)
+            }
             _ => Ok(Act::Pass),
         }
     }

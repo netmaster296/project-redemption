@@ -792,6 +792,8 @@ fn spawn_placeable(
     p.object
         .set_orientation([-bearing_rad.sin(), bearing_rad.cos(), 0.0].map(f32::to_bits));
     p.bearing = bearing_rad.to_bits();
+    let angle = (tsl_world::object::yaw(p.object.orientation()) as f64 * crate::place::DEGREES) as f32;
+    p.set_orientation(tsl_world::object::quaternion([0.0, 0.0, 1.0], angle));
     p.faction = FACTION_STANDARD_NEUTRAL;
     p.useable = u32::from(useable);
     p.has_inventory = 0;
@@ -809,10 +811,10 @@ fn spawn_placeable(
         p.scripts[12] = on_used_script.as_bytes().to_vec();
     }
     runner.server.module.tags.add(&p.object.tag, id.0);
-    if let Some(area) = runner.server.area.as_mut() {
-        p.object.area = area.header.id;
-        area.objects.insert(id, Thing::Placeable(Box::new(p)));
-        area.add_to_list(id);
+    let s = &mut runner.server;
+    if let Some(area) = s.area.as_mut() {
+        let files = |n: &str, t: tsl_formats::ResType| s.resman.read(n, t).ok().flatten();
+        area.place_placeable(p, &s.rules, &files);
     }
     id.0
 }

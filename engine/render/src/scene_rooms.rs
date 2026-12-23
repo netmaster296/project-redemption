@@ -352,7 +352,27 @@ impl crate::scene::Scene {
             return false;
         }
         let point = gob_filing_point(class, translation, rotation, DEFAULT_BOX);
-        !gob_rooms(class, point, &r.boxes).into_iter().any(|room| on[room])
+        let in_filed = gob_rooms(class, point, &r.boxes).into_iter().any(|room| on[room]);
+        if in_filed {
+            return false;
+        }
+        // Wall-mounted placeables (e.g. `201tel` Hangar 2 `plc_lockerlg` lockers flush against
+        // the airlock north wall) can have `DEFAULT_BOX`'s (+0.5,+0.5,+0.5) center pushed behind
+        // the wall into an adjacent unlisted room; also test their real world position & actual
+        // mesh bounding sphere center so room-edge lockers/consoles never vanish!
+        if inst.placed.kind == ObjectKind::Placeable {
+            let at_pos = gob_rooms(class, translation.to_array(), &r.boxes)
+                .into_iter()
+                .any(|room| on[room]);
+            if at_pos {
+                return false;
+            }
+            let real_center = (translation + rotation * (inst.gob.sphere.0 * inst.scale)).to_array();
+            if gob_rooms(class, real_center, &r.boxes).into_iter().any(|room| on[room]) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether a specific model node (emitter or light) of `instance` is `.vis`-culled: a room's
@@ -582,7 +602,14 @@ mod tests {
                 let (_, q, t) = scene.instances[i].base.to_scale_rotation_translation();
                 let class = crate::gobhits::class_word(&scene.instances[i].model);
                 let point = gob_filing_point(class, t, q, DEFAULT_BOX);
-                let kept = gob_rooms(class, point, &scene.light_rooms.boxes).into_iter().any(|r| on[r]);
+                let mut kept = gob_rooms(class, point, &scene.light_rooms.boxes).into_iter().any(|r| on[r]);
+                if !kept && scene.instances[i].placed.kind == crate::area::ObjectKind::Placeable {
+                    kept = gob_rooms(class, t.to_array(), &scene.light_rooms.boxes).into_iter().any(|r| on[r]);
+                    if !kept {
+                        let real_center = (t + q * (scene.instances[i].gob.sphere.0 * scene.instances[i].scale)).to_array();
+                        kept = gob_rooms(class, real_center, &scene.light_rooms.boxes).into_iter().any(|r| on[r]);
+                    }
+                }
                 assert_eq!(scene.instance_culled(i), !kept);
             }
         }
@@ -626,6 +653,39 @@ mod tests {
         // `.vis`-culled while any room is listed (e.g. 003EBOq stars/hyperspace skybox).
         assert!(scene.part_culled(inst, false), "unlisted room static parts are culled");
         assert!(!scene.part_culled(inst, true), "room Gob parts follow CLASS_FILE_EVERYWHERE");
+    }
+
+    /// Regression: in `201tel` (Citadel Station Docking Module 126, Hangar Bay 2 Airlock),
+    /// the 5 `plc_lockerlg` lockers sit flush against the North wall (`Y = 1.85`, `bearing = +PI/2`).
+    /// Filing them solely by `DEFAULT_BOX` (`+0.5, +0.5, +0.5`) pushed them across the wall into an
+    /// unlisted room and made them vanish! Verify all 5 stay visible when standing in Hangar 2 Airlock.
+    #[test]
+    fn dock_module_126_hangar_2_lockers_are_never_vis_culled() {
+        let Some((_res, mut scene)) = real("201tel") else {
+            eprintln!("skipped: no install");
+            return;
+        };
+        assert!(scene.light_rooms.has_vis);
+        // Place focus creature right in front of the 5 Hangar 2 Airlock lockers (`201tel09`)
+        scene.shadow_focus = Some(0);
+        scene.instances[0].base = glam::Mat4::from_translation(glam::Vec3::new(62.75, -1.5, 13.13));
+        scene.locate_light_room();
+        let cur = scene.light_rooms.current.expect("201tel Hangar 2 Airlock room");
+        let mut lockers_checked = 0usize;
+        for (i, inst) in scene.instances.iter().enumerate() {
+            if inst.placed.kind == crate::area::ObjectKind::Placeable
+                && inst.model.name.eq_ignore_ascii_case("plc_lockerlg")
+                && inst.base.w_axis.x > 50.0
+            {
+                let pos = inst.base.w_axis.truncate();
+                assert!(
+                    !scene.part_culled(i, false),
+                    "201tel Hangar 2 locker {i} at {pos:?} must NOT be .vis-culled from room {cur}!"
+                );
+                lockers_checked += 1;
+            }
+        }
+        assert_eq!(lockers_checked, 5, "expected all 5 Hangar 2 Airlock lockers in 201tel");
     }
 
     /// Over the real .vis files (skipped without an install): for every module with a .vis and

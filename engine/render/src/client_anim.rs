@@ -1358,6 +1358,13 @@ impl Animator {
     /// (`blocked` by a conversation), then AnimateFireAndForget; the world time moves on after.
     pub fn ai_update<B: AnimBase>(&mut self, dt_ms: u32, blocked: bool, rand: &mut impl Rand, base: &mut B, t: &AnimTable) {
         self.dialog_state = blocked;
+        // TestAndReEquipweapons: if an interaction animation (e.g. using a computer terminal)
+        // hid equipped weapons while a dialog/computer UI was active, restore them immediately
+        // once the dialog closes and the current animation no longer hides equipped items!
+        if self.items_hidden && !self.dialog_state && !t.hide_equipped_items(self.current, &self.set) {
+            base.hide_items(false);
+            self.items_hidden = false;
+        }
         // A draw that waited for the combat pause (the first thing AIUpdate does with it).
         if self.draw_pending != NO_DRAW && !self.paused_by_combat {
             let id = self.draw_pending;
@@ -1987,6 +1994,18 @@ mod tests {
         assert_eq!((base.hidden.clone(), a.current), (vec![true], 400));
         a.ai_update(1001, false, &mut Seq(vec![]), &mut base, &t);
         assert_eq!((a.current, base.hidden.clone()), (ids::PAUSE, vec![true, false]));
+        // Computer terminal regression: animation finishes while dialog_state=true, leaving
+        // current=PAUSE and items_hidden=true; closing the computer (ai_update with blocked=false)
+        // must immediately restore equipped weapons!
+        let mut a = animator();
+        let mut base = Base::default();
+        assert!(a.set_animation(400, false, &mut base, &t));
+        a.dialog_state = true;
+        assert!(a.set_animation(ids::PAUSE, false, &mut base, &t));
+        assert!(a.items_hidden, "weapons stay hidden while computer/dialog is open");
+        a.ai_update(16, false, &mut Seq(vec![]), &mut base, &t);
+        assert!(!a.items_hidden, "weapons must reappear immediately when computer/dialog closes");
+        assert_eq!(base.hidden, vec![true, false]);
     }
 
     #[test]

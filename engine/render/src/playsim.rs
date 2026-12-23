@@ -1629,9 +1629,11 @@ impl PlaySim {
             }
             let is_always_visible_prop = is_swoop_paddock
                 || inst.placed.template.eq_ignore_ascii_case("pr_tel_ring_room")
+                || inst.placed.template.eq_ignore_ascii_case("pr_ring_door")
                 || inst.placed.template.eq_ignore_ascii_case("pr_ring_screen")
                 || inst.placed.template.eq_ignore_ascii_case("pr_swoop_paddock")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_en")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_ex")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_1")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_2")

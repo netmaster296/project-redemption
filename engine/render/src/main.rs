@@ -924,6 +924,7 @@ fn run(mut args: Args) -> Result<(), String> {
                 vanes: 2,
                 paint: 0,
             },
+            best_cs: 0,
         };
         return match &args.screenshot {
             Some(out) => tsl_render::phase_d_arcade::render_standalone_screenshot(req, (args.width, args.height), out),

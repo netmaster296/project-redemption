@@ -117,6 +117,8 @@ pub struct Summary {
     /// The in-game GUI's list of items received (CGuiInGame : the strings in the player's
     /// language), which row 7 joins.
     pub received: Vec<Vec<u8>>,
+    /// Specific journal quest update lines shown in row 0 (`LBL_JOURNAL_DESC`) when present.
+    pub journal_notes: Vec<String>,
 }
 
 /// The kinds of event of (CGuiInGame's AddStatusSummaryEvent).
@@ -255,6 +257,7 @@ impl Summary {
         self.influence_lost = 0;
         self.fp_gained = 0;
         self.fp_lost = 0;
+        self.journal_notes.clear();
     }
 
     /// : the three GUI sounds the flags ask for, then the two alignment effects
@@ -386,7 +389,13 @@ impl Summary {
     pub fn row(&self, i: usize, texts: &mut dyn Texts) -> Row {
         let mut r = Row { flash: true, ..Row::default() };
         match i {
-            0 => r.show = self.flags & F_JOURNAL != 0,
+            0 => {
+                r.show = self.flags & F_JOURNAL != 0;
+                if r.show && !self.journal_notes.is_empty() {
+                    r.has_text = true;
+                    r.text = self.journal_notes.join("\n").into_bytes();
+                }
+            }
             1 => {
                 r.show = self.credits != 0 || self.flags & F_CREDITS_FLIPPED != 0;
                 if r.show {
@@ -969,6 +978,7 @@ mod tests {
             was_paused: true,
             shifted: true,
             received: vec![b"x".to_vec()],
+            journal_notes: Vec::new(),
         };
         s.clear();
         assert_eq!(s.flags, 0x800);

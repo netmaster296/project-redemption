@@ -56,6 +56,15 @@ pub const GLOBAL_SWOOP_MET: &str = "PR_SWOOP_MET";
 pub const GLOBAL_SWOOP_TIER_TEL: &str = "PR_SWP_T_TEL";
 pub const GLOBAL_SWOOP_TIER_NAR: &str = "PR_SWP_T_NAR";
 pub const GLOBAL_SWOOP_TIER_OND: &str = "PR_SWP_T_OND";
+/// Player's recorded personal-best lap time per planet (seconds + hundredths, `0` = no time yet).
+pub const GLOBAL_SWOOP_BS_TEL: &str = "PR_SWP_BS_TEL";
+pub const GLOBAL_SWOOP_BM_TEL: &str = "PR_SWP_BM_TEL";
+pub const GLOBAL_SWOOP_BS_NAR: &str = "PR_SWP_BS_NAR";
+pub const GLOBAL_SWOOP_BM_NAR: &str = "PR_SWP_BM_NAR";
+pub const GLOBAL_SWOOP_BS_OND: &str = "PR_SWP_BS_OND";
+pub const GLOBAL_SWOOP_BM_OND: &str = "PR_SWP_BM_OND";
+pub const GLOBAL_SWOOP_BS_DAN: &str = "PR_SWP_BS_DAN";
+pub const GLOBAL_SWOOP_BM_DAN: &str = "PR_SWP_BM_DAN";
 
 /// Bitmask of cleared Jedi Starfighter space sorties (`bit0..=bit3`).
 pub const GLOBAL_SPACE_MISSIONS: &str = "PR_SPACE_MISSIONS";
@@ -210,6 +219,49 @@ impl SwoopTrack {
         [champ + 6.0, champ + 3.0, champ]
     }
 
+    /// Pit-bay competing racer names `[#3 Bronze, #2 Silver Rival, #1 Track Champion]`.
+    pub fn racer_names(self) -> [&'static str; 3] {
+        match self {
+            Self::TelosOrbital => ["Teev-On", "Krex-Dorr", "Syla'na"],
+            Self::DantooineTriOval => ["Verr-K", "Doran", "Kess"],
+            Self::OnderonColiseum => ["Lorm-Va", "Krassk", "Vora-Tal"],
+            Self::NarShaddaaGrandPrix => ["Greez-Ka", "Dax-Vex", "Ryla'vi"],
+        }
+    }
+
+    /// Formats a lap time in seconds as `M:SS.CC` (e.g. `0:36.42`).
+    pub fn format_time(secs: f32) -> String {
+        let clamped = secs.clamp(0.0, 599.99);
+        let mins = (clamped / 60.0).floor() as u32;
+        let rem = clamped - (mins as f32) * 60.0;
+        format!("{mins}:{rem:05.2}")
+    }
+
+    /// Builds the live sorted planetary standings `Vec<(rank 1..=4, name, time_s, is_player)>`.
+    /// When `player_best_s` beats the existing champion, the player is listed at `#1` with their
+    /// exact recorded time and the former champion shifts down to `#2`!
+    pub fn standings(self, player_best_s: Option<f32>, player_name: &str) -> Vec<(u8, String, f32, bool)> {
+        let times = self.racer_times_s();
+        let names = self.racer_names();
+        let mut rows: Vec<(String, f32, bool)> = vec![
+            (names[2].to_string(), times[2], false),
+            (names[1].to_string(), times[1], false),
+            (names[0].to_string(), times[0], false),
+        ];
+        if let Some(pt) = player_best_s.filter(|&t| t > 1.0 && t < 250.0) {
+            rows.push((player_name.to_string(), pt, true));
+        }
+        rows.sort_by(|a, b| {
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.2.cmp(&a.2)) // Tie goes to player!
+        });
+        rows.into_iter()
+            .enumerate()
+            .map(|(idx, (n, t, is_p))| ((idx + 1) as u8, n, t, is_p))
+            .collect()
+    }
+
     pub fn bit(self) -> u8 {
         match self {
             Self::TelosOrbital => 1 << 0,
@@ -356,6 +408,8 @@ pub enum ArcadeLaunch {
     Swoop {
         track: SwoopTrack,
         build: SwoopBuild,
+        /// Player's previously saved personal-best lap time in centiseconds (`0` = none yet).
+        best_cs: u32,
     },
     Starfighter {
         mission: StarfighterMission,
@@ -452,7 +506,6 @@ const APP_TWILEK_CHAMP_TEL: u16 = 270; // Twilek_Female_02_B (golden-tan/yellow 
 const APP_TWILEK_CHAMP_NAR: u16 = 47;  // Twilek_Female_01_A (`N_TwilekF` / `N_TwilekFA` green Twi'lek racer champion!)
 
 const EBO_DECK_Z: f32 = 1.8000;
-const TEL_PIT_Z: f32 = 10.1968;
 const DAN_KIOSK_Z: f32 = 8.0904;
 const DAN_BIKE_Z: f32 = 7.9646;
 const DAN_RIXX_Z: f32 = 8.0781;
@@ -623,11 +676,7 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
             colour: [0.20, 0.84, 1.0],
             radius: 6.5,
         }],
-        "202tel" => vec![PhaseALight {
-            position: [18.0, -39.4, TEL_PIT_Z + 2.4],
-            colour: [1.0, 0.62, 0.18],
-            radius: 9.0,
-        }],
+        "202tel" => Vec::new(),
         "601dan" => vec![PhaseALight {
             position: [325.5, 195.0, DAN_KIOSK_Z + 2.5],
             colour: [1.0, 0.68, 0.22],
@@ -670,6 +719,14 @@ pub fn ensure_globals(runner: &mut Runner) {
         GLOBAL_SWOOP_TIER_TEL,
         GLOBAL_SWOOP_TIER_NAR,
         GLOBAL_SWOOP_TIER_OND,
+        GLOBAL_SWOOP_BS_TEL,
+        GLOBAL_SWOOP_BM_TEL,
+        GLOBAL_SWOOP_BS_NAR,
+        GLOBAL_SWOOP_BM_NAR,
+        GLOBAL_SWOOP_BS_OND,
+        GLOBAL_SWOOP_BM_OND,
+        GLOBAL_SWOOP_BS_DAN,
+        GLOBAL_SWOOP_BM_DAN,
         GLOBAL_SPACE_MISSIONS,
         GLOBAL_SPACE_RANK,
     ] {
@@ -684,6 +741,60 @@ pub fn get_global(runner: &Runner, name: &str) -> u8 {
 pub fn set_global(runner: &mut Runner, name: &str, value: u8) {
     ensure_number_global(runner, name);
     globals::set_value_number(&mut runner.server.globals, name.as_bytes(), value);
+}
+
+fn set_bool_global(runner: &mut Runner, name: &str, value: bool) {
+    let bytes = name.as_bytes();
+    if globals::find(&runner.server.globals, bytes).is_none() {
+        let _ = globals::add(&mut runner.server.globals, bytes, globals::KIND_BOOLEAN);
+    }
+    globals::set_value_boolean(&mut runner.server.globals, bytes, i32::from(value));
+}
+
+fn best_time_globals(track: SwoopTrack) -> (&'static str, &'static str) {
+    match track {
+        SwoopTrack::TelosOrbital => (GLOBAL_SWOOP_BS_TEL, GLOBAL_SWOOP_BM_TEL),
+        SwoopTrack::NarShaddaaGrandPrix => (GLOBAL_SWOOP_BS_NAR, GLOBAL_SWOOP_BM_NAR),
+        SwoopTrack::OnderonColiseum => (GLOBAL_SWOOP_BS_OND, GLOBAL_SWOOP_BM_OND),
+        SwoopTrack::DantooineTriOval => (GLOBAL_SWOOP_BS_DAN, GLOBAL_SWOOP_BM_DAN),
+    }
+}
+
+/// Returns the player's best saved lap time (seconds) on `track`, if any valid run was completed.
+pub fn player_best_time_s(runner: &Runner, track: SwoopTrack) -> Option<f32> {
+    let (g_sec, g_ms) = best_time_globals(track);
+    let sec = get_global(runner, g_sec);
+    let ms = get_global(runner, g_ms);
+    if sec == 0 && ms == 0 {
+        None
+    } else {
+        Some(sec as f32 + (ms as f32) / 100.0)
+    }
+}
+
+/// Returns the Exile's display name for planetary swoop leaderboards (defaults to `"The Exile"`).
+pub fn exile_racer_name(runner: &Runner) -> String {
+    if let Some(pc) = crate::disturbances::exile_pc(runner)
+        && let Some(c) = runner.creature_of(pc)
+        && let Some((_, raw)) = c.data.stats.first_name.strings.first()
+    {
+        let s = String::from_utf8_lossy(raw).trim().to_string();
+        if !s.is_empty() {
+            return format!("YOU ({s})");
+        }
+    }
+    "YOU (The Exile)".to_string()
+}
+
+/// Formats a compact one-line planetary leaderboard summary for Track Marshal / Terminal dialogues.
+pub fn format_board_line(runner: &Runner, track: SwoopTrack) -> String {
+    let player_best = player_best_time_s(runner, track);
+    let player_name = exile_racer_name(runner);
+    let rows = track.standings(player_best, &player_name);
+    rows.into_iter()
+        .map(|(rank, name, t, _)| format!("#{rank} {name} ({})", SwoopTrack::format_time(t)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn current_swoop_build(runner: &Runner) -> SwoopBuild {
@@ -801,21 +912,36 @@ pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, place: u8, be
         runner.server.summary_events.push((1, payout));
     }
     award_xp(runner, 0, xp);
+    // Persist player's personal-best lap time per planet (ignoring early forfeits >= 250 s).
+    let valid_lap = best_lap_s > 1.0 && best_lap_s < 250.0;
+    if valid_lap {
+        let (g_sec, g_ms) = best_time_globals(track);
+        let prev_best = player_best_time_s(runner, track);
+        if prev_best.is_none_or(|p| best_lap_s < p) {
+            let clamped_best = best_lap_s.clamp(1.0, 250.0);
+            let total_sec = clamped_best.floor() as u8;
+            let hundredths_best = ((clamped_best.fract() * 100.0).round() as u8).min(99);
+            set_global(runner, g_sec, total_sec);
+            set_global(runner, g_ms, hundredths_best);
+        }
+    }
     // Sync vanilla KOTOR II swoop timing globals (`MIN_TIME_*`, `211TEL_SWOOP_*`, `211TEL_Swoop_Run`).
     let clamped = best_lap_s.clamp(1.0, 250.0);
     let mins = (clamped / 60.0).floor() as u8;
     let secs = (clamped % 60.0).floor() as u8;
     let hundredths = ((clamped.fract() * 100.0).round() as u8).min(99);
-    set_global(runner, "MIN_TIME_MIN", mins);
-    set_global(runner, "MIN_TIME_SEC", secs);
-    set_global(runner, "MIN_TIME_MIL", hundredths);
-    if track == SwoopTrack::TelosOrbital {
-        set_global(runner, "211TEL_SWOOP_MIN", mins);
-        set_global(runner, "211TEL_SWOOP_SEC", secs);
-        set_global(runner, "211TEL_SWOOP_MSEC", hundredths);
-        set_global(runner, "211TEL_Swoop_Run", 1);
-        if beat_record {
-            set_global(runner, "Tar_SwoopStatus", 2);
+    if valid_lap {
+        set_global(runner, "MIN_TIME_MIN", mins);
+        set_global(runner, "MIN_TIME_SEC", secs);
+        set_global(runner, "MIN_TIME_MIL", hundredths);
+        if track == SwoopTrack::TelosOrbital {
+            set_global(runner, "211TEL_SWOOP_MIN", mins);
+            set_global(runner, "211TEL_SWOOP_SEC", secs);
+            set_global(runner, "211TEL_SWOOP_MSEC", hundredths);
+            set_bool_global(runner, "211TEL_Swoop_Run", true);
+            if beat_record {
+                set_global(runner, "Tar_SwoopStatus", 2);
+            }
         }
     }
     if effective_place == 1 {
@@ -825,6 +951,9 @@ pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, place: u8, be
             set_global(runner, GLOBAL_SWOOP_CUP, 1);
         }
     }
+    // Refresh live Track Marshal leaderboard dialogues & pit-bay rival rank labels immediately!
+    register_dialogues(runner);
+    refresh_paddock_racer_titles(runner);
     println!(
         "phase_d: Swoop Race finished ({}, time {mins}:{secs:02}.{hundredths:02}, record={}s, beat={beat_record}) -> +{payout} cr, +{xp} XP",
         track.display_name(),
@@ -957,9 +1086,12 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         }
         S_SWP_GO_HERE => {
             let track = current_module_track(runner);
+            let best_cs = player_best_time_s(runner, track)
+                .map_or(0, |t| (t * 100.0).round() as u32);
             queue_arcade_launch(ArcadeLaunch::Swoop {
                 track,
                 build: current_swoop_build(runner),
+                best_cs,
             });
             Some(None)
         }
@@ -1049,30 +1181,42 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_SWP_GO_TEL => {
+            let best_cs = player_best_time_s(runner, SwoopTrack::TelosOrbital)
+                .map_or(0, |t| (t * 100.0).round() as u32);
             queue_arcade_launch(ArcadeLaunch::Swoop {
                 track: SwoopTrack::TelosOrbital,
                 build: current_swoop_build(runner),
+                best_cs,
             });
             Some(None)
         }
         S_SWP_GO_DAN => {
+            let best_cs = player_best_time_s(runner, SwoopTrack::DantooineTriOval)
+                .map_or(0, |t| (t * 100.0).round() as u32);
             queue_arcade_launch(ArcadeLaunch::Swoop {
                 track: SwoopTrack::DantooineTriOval,
                 build: current_swoop_build(runner),
+                best_cs,
             });
             Some(None)
         }
         S_SWP_GO_OND => {
+            let best_cs = player_best_time_s(runner, SwoopTrack::OnderonColiseum)
+                .map_or(0, |t| (t * 100.0).round() as u32);
             queue_arcade_launch(ArcadeLaunch::Swoop {
                 track: SwoopTrack::OnderonColiseum,
                 build: current_swoop_build(runner),
+                best_cs,
             });
             Some(None)
         }
         S_SWP_GO_NAR => {
+            let best_cs = player_best_time_s(runner, SwoopTrack::NarShaddaaGrandPrix)
+                .map_or(0, |t| (t * 100.0).round() as u32);
             queue_arcade_launch(ArcadeLaunch::Swoop {
                 track: SwoopTrack::NarShaddaaGrandPrix,
                 build: current_swoop_build(runner),
+                best_cs,
             });
             Some(None)
         }
@@ -1329,7 +1473,16 @@ fn spawn_placeable_app(
     bearing_rad: f32,
     is_static: u32,
 ) -> (u32, bool) {
+    // Overhead ceiling monitors (`pr_swp_mn1/mn2`) hang 3.25 m above the floor and must not block walking!
+    let skip_pwk = tag.starts_with(b"pr_swp_mn");
     if let Some(existing) = find_placeable_by_tag(runner, tag) {
+        if !skip_pwk {
+            let s = &mut runner.server;
+            if let Some(area) = s.area.as_mut() {
+                let files = |n: &str, t: tsl_formats::ResType| s.resman.read(n, t).ok().flatten();
+                area.ensure_placeable_collision(ObjectId(existing), &s.rules, &files);
+            }
+        }
         return (existing, false);
     }
     let id = runner.server.ids.allocate(false);
@@ -1346,6 +1499,8 @@ fn spawn_placeable_app(
     p.object
         .set_orientation([-bearing_rad.sin(), bearing_rad.cos(), 0.0].map(f32::to_bits));
     p.bearing = bearing_rad.to_bits();
+    let angle = (tsl_world::object::yaw(p.object.orientation()) as f64 * crate::place::DEGREES) as f32;
+    p.set_orientation(tsl_world::object::quaternion([0.0, 0.0, 1.0], angle));
     p.faction = FACTION_STANDARD_NEUTRAL;
     p.useable = u32::from(is_static == 0);
     p.has_inventory = 0;
@@ -1361,10 +1516,16 @@ fn spawn_placeable_app(
         p.scripts[12] = use_script.as_bytes().to_vec();
     }
     runner.server.module.tags.add(&p.object.tag, id.0);
-    if let Some(area) = runner.server.area.as_mut() {
-        p.object.area = area.header.id;
-        area.objects.insert(id, Thing::Placeable(Box::new(p)));
-        area.add_to_list(id);
+    let s = &mut runner.server;
+    if let Some(area) = s.area.as_mut() {
+        if skip_pwk {
+            p.object.area = area.header.id;
+            area.objects.insert(id, Thing::Placeable(Box::new(p)));
+            area.add_to_list(id);
+        } else {
+            let files = |n: &str, t: tsl_formats::ResType| s.resman.read(n, t).ok().flatten();
+            area.place_placeable(p, &s.rules, &files);
+        }
     }
     (id.0, true)
 }
@@ -1405,6 +1566,17 @@ fn spawn_placeable(
 
 fn spawn_rixx(runner: &mut Runner, pos: [f32; 3], yaw: f32) -> (u32, bool) {
     if let Some(existing) = find_creature_by_tag(runner, TAG_SWOOP_RIXX) {
+        if let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(existing)))
+            && c.data.object.current_hp <= 0
+        {
+            c.data.object.max_hp = 180;
+            c.data.object.current_hp = 180;
+            c.data.current_hit_points_read = 180;
+        }
         return (existing, false);
     }
     let id = runner.server.ids.allocate(false);
@@ -1513,21 +1685,46 @@ pub fn register_dialogues(runner: &mut Runner) {
         "Greetings, pilot! Everyone in the pit bay is staring at your Ebon Hawk swoop -- what a remarkably custom accelerator! I am Teeb-Lo, pit quartermaster. Care to inspect pilot gear and field supplies?",
         "Right this way -- stocked fresh for the Onderon skyway racers.",
     ));
+    let tel_board = format_board_line(runner, SwoopTrack::TelosOrbital);
+    let tel_hi = if player_best_time_s(runner, SwoopTrack::TelosOrbital)
+        .is_some_and(|t| t <= SwoopTrack::TelosOrbital.target_record_s())
+    {
+        format!("Telos Citadel Skyway Track -- Reevo on the flags! Make way for the NEW #1 TELOS CHAMPION! Live pit board: {tel_board}!")
+    } else {
+        format!("Telos Citadel Skyway Track -- Reevo on the flags! Heard you brought a custom-accelerator swoop into the pit bay. 1 LAP, TIMED: drag strip into the sweeping banked turn! Live pit board: {tel_board}!")
+    };
+    let nar_board = format_board_line(runner, SwoopTrack::NarShaddaaGrandPrix);
+    let nar_hi = if player_best_time_s(runner, SwoopTrack::NarShaddaaGrandPrix)
+        .is_some_and(|t| t <= SwoopTrack::NarShaddaaGrandPrix.target_record_s())
+    {
+        format!("Nar Shaddaa Neon Swoop Circuit -- Borr-K calling the start! Step aside for our NEW #1 GRAND PRIX CHAMPION! Live pit board: {nar_board}!")
+    } else {
+        format!("Nar Shaddaa Neon Swoop Circuit -- Borr-K calling the start! Nice custom accelerator on that Ebon Hawk rig! 1 LAP, TIMED! Live pit board: {nar_board}!")
+    };
+    let ond_board = format_board_line(runner, SwoopTrack::OnderonColiseum);
+    let ond_hi = if player_best_time_s(runner, SwoopTrack::OnderonColiseum)
+        .is_some_and(|t| t <= SwoopTrack::OnderonColiseum.target_record_s())
+    {
+        format!("Onderon Iziz Skyway Track -- Marshal Dax-Lo! All hail the NEW #1 IZIZ SKYWAY CHAMPION! Live pit board: {ond_board}!")
+    } else {
+        format!("Onderon Iziz Skyway Track -- Marshal Dax-Lo! Word traveled fast about your Ebon Hawk swoop's custom accelerator! 1 LAP, TIMED! Live pit board: {ond_board}!")
+    };
+    let d = &mut runner.server.dialogue;
     d.register_custom_dlg(DLG_MARS_TEL, build_marshal_dlg(
         "avo_rodimgrets1", "avo_rodimcmntm1", "avo_rodimhapys1",
-        "Telos Citadel Skyway Track -- Reevo on the flags! Heard you brought a custom-accelerator swoop into the pit bay. 1 LAP, TIMED: drag strip into the sweeping banked turn! Current pit board: #3 Teev-On (0:44.00), #2 Krex-Dorr (0:41.00), #1 Champion Syla'na (0:38.00)!",
+        &tel_hi,
         "Listen sharp: W/RT accelerates, E/RB/LMB shifts UP through Gears 1 to 5 in the green RPM sweet-spot -- MAINTAIN HIGH GEAR! Hold Shift/LT while steering to DRIFT the banked turn for an exit boost, Space/A to JUMP mines & ramps, and F/X/RMB for manual plasma BOOST!",
         "Grid is hot, lights are armed! Roll onto the checkered line -- GO!",
     ));
     d.register_custom_dlg(DLG_MARS_NAR, build_marshal_dlg(
         "avo_grancmnts1", "avo_grancmntm1", "avo_granquess1",
-        "Nar Shaddaa Neon Swoop Circuit -- Borr-K calling the start! Nice custom accelerator on that Ebon Hawk rig! 1 LAP, TIMED! Pit board to beat: #3 Greez-Ka (0:40.00), #2 Dax-Vex (0:37.00), #1 Champion Ryla'vi (0:34.00) for the 3,500-credit Grand Prix purse!",
+        &nar_hi,
         "Controls: Shift UP (E / RB / LMB) in the green RPM band to stay pinned in Gear 5! Hold Shift / LT + Steer to DRIFT the banked turn, Space / A to JUMP mines and kickers, and F / X / RMB for plasma BOOST without cooking the core!",
         "Engines screaming -- clear the launch truss! Hit the Nar Shaddaa strip!",
     ));
     d.register_custom_dlg(DLG_MARS_OND, build_marshal_dlg(
         "avo_durogrets2", "avo_durocmntm2", "avo_durocmnts1",
-        "Onderon Iziz Skyway Track -- Marshal Dax-Lo! Word traveled fast about your Ebon Hawk swoop's custom accelerator! 1 LAP, TIMED! Skyway times to beat: #3 Lorm-Va (0:41.50), #2 Krassk (0:38.50), #1 Champion Vora-Tal (0:35.50)!",
+        &ond_hi,
         "Keep her in Gear 5 (shift with E / RB / LMB in the green RPM bar), DRIFT (Shift / LT + Steer) through the wide banked curve for an exit surge, JUMP (Space / A) cleanly over hazard barriers, and fire BOOST (F / X / RMB) down the straights!",
         "Iziz wind shear is clear! Mount up and burn sky!",
     ));
@@ -1596,6 +1793,119 @@ pub fn register_dialogues(runner: &mut Runner) {
         "Vora-Tal, reigning Iziz Skyway Champion. My board time stands at 0:35.50 -- hold fifth gear through the wind shear if you want a shot at #1.",
     ));
     d.register_custom_dlg(DLG_FLIGHT_DECK, build_flight_deck_dlg());
+}
+
+/// Removes legacy custom props/NPCs from areas where they have been relocated into cantinas
+/// (so pre-existing saves immediately lose stale hallway terminals or corpses on load).
+fn purge_legacy_hallway_objects(runner: &mut Runner, tags: &[&[u8]]) {
+    let ids: Vec<ObjectId> = runner
+        .server
+        .area
+        .as_ref()
+        .map(|area| {
+            area.list
+                .iter()
+                .copied()
+                .filter(|&oid| {
+                    let obj_tag = match area.get(oid) {
+                        Some(Thing::Placeable(p)) => Some(p.object.tag.as_slice()),
+                        Some(Thing::Creature(c)) => Some(c.data.object.tag.as_slice()),
+                        _ => None,
+                    };
+                    obj_tag.is_some_and(|t| tags.iter().any(|want| t.eq_ignore_ascii_case(want)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return;
+    }
+    if let Some(area) = runner.server.area.as_mut() {
+        for oid in &ids {
+            area.remove_static_box(*oid);
+            area.walkmeshes.remove(oid);
+            area.objects.remove(oid);
+            area.list.retain(|x| x != oid);
+        }
+    }
+    for oid in ids {
+        runner.server.ai.remove(oid.0);
+    }
+}
+
+/// Updates the 3 competing pit-bay racers' live overhead names whenever the player climbs the
+/// planetary leaderboard (e.g. once you beat Syla'na's `0:38.00`, she shifts to `#2 Former Champion`!).
+fn refresh_paddock_racer_titles(runner: &mut Runner) {
+    let module = active_module_lower(runner);
+    let track = match module.as_str() {
+        "211tel" => SwoopTrack::TelosOrbital,
+        "371nar" => SwoopTrack::NarShaddaaGrandPrix,
+        "510ond" => SwoopTrack::OnderonColiseum,
+        _ => return,
+    };
+    let best = player_best_time_s(runner, track);
+    let [t3, t2, t1] = track.racer_times_s();
+    let names = track.racer_names();
+    let planet_lbl = match track {
+        SwoopTrack::TelosOrbital => "Telos",
+        SwoopTrack::NarShaddaaGrandPrix => "Nar Shaddaa",
+        SwoopTrack::OnderonColiseum => "Onderon",
+        SwoopTrack::DantooineTriOval => "Dantooine",
+    };
+    let beat_t1 = best.is_some_and(|t| t <= t1);
+    let beat_t2 = best.is_some_and(|t| t <= t2);
+    let beat_t3 = best.is_some_and(|t| t <= t3);
+    let updated: [(&[u8], String); 3] = [
+        (
+            b"pr_swp_sp0",
+            format!(
+                "{} (#{} {planet_lbl} Racer - {})",
+                names[0],
+                if beat_t3 { 4 } else { 3 },
+                SwoopTrack::format_time(t3)
+            ),
+        ),
+        (
+            b"pr_swp_sp1",
+            format!(
+                "{} (#{} {planet_lbl} Rival - {})",
+                names[1],
+                if beat_t2 { 3 } else { 2 },
+                SwoopTrack::format_time(t2)
+            ),
+        ),
+        (
+            b"pr_swp_sp2",
+            if beat_t1 {
+                format!(
+                    "{} (#2 Former {planet_lbl} Champion - {})",
+                    names[2],
+                    SwoopTrack::format_time(t1)
+                )
+            } else {
+                format!(
+                    "{} ({planet_lbl} Swoop Champion - {})",
+                    names[2],
+                    SwoopTrack::format_time(t1)
+                )
+            },
+        ),
+    ];
+    for (tag, label) in updated {
+        if let Some(cid) = find_creature_by_tag(runner, tag)
+            && let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(cid)))
+        {
+            c.data.stats.first_name = tsl_world::loc::Loc {
+                strref: u32::MAX,
+                strings: vec![(0, label.into_bytes())],
+                fetched: false,
+            };
+        }
+    }
 }
 
 pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
@@ -1817,6 +2127,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             }
             added += usize::from(was_new);
         }
+        refresh_paddock_racer_titles(runner);
         return added;
     }
     match module.as_str() {
@@ -1835,29 +2146,16 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             added += usize::from(a);
         }
         "202tel" => {
-            // Tucked cleanly along the south windows of the Entertainment Promenade (`Z = 10.1968`):
-            // Kiosk faces North (`PI`) directly into the walkway; Racer parks parallel (`FRAC_PI_2`) so 2+ m stays open!
-            added += usize::from(spawn_placeable(
-                runner,
+            // Keep the Entertainment Promenade hallway 100% clean (Telos swoop racing & pit bay
+            // live inside the Cantina `207tel` -> `211tel`, not in the promenade hallway!).
+            // Purge any legacy saved terminals/corpse from older builds automatically on load.
+            purge_legacy_hallway_objects(runner, &[
                 TAG_SWOOP_KIOSK,
-                TPL_SWOOP_KIOSK,
-                "Galactic Swoop Grand Prix Pit Terminal",
-                DLG_SWOOP_GARAGE,
-                S_OBJ_SWOOP_USE,
-                [17.6, -39.5, TEL_PIT_Z],
-                PI,
-            ).1);
-            added += usize::from(spawn_placeable(
-                runner,
                 TAG_SWOOP_RACER,
-                TPL_SWOOP_RACER,
-                "Custom Grand Prix Swoop Racer",
-                DLG_SWOOP_GARAGE,
-                S_OBJ_SWOOP_USE,
-                [21.2, -39.5, TEL_PIT_Z],
-                FRAC_PI_2,
-            ).1);
-            added += usize::from(spawn_rixx(runner, [15.2, -39.3, TEL_PIT_Z], FRAC_PI_2).1);
+                TAG_SWOOP_RIXX,
+                b"pr_holonet_term",
+                b"pr_ufc_torv",
+            ]);
         }
         "601dan" => {
             added += usize::from(spawn_placeable(
@@ -2652,7 +2950,7 @@ mod tests {
             return;
         }
         let defs = crate::script::definitions(&game).expect("nwscript defs");
-        for module in ["003ebo", "202tel", "601dan", "502ond", "301nar"] {
+        for module in ["003ebo", "211tel", "601dan", "502ond", "301nar"] {
             let server = Server::load_module(&game, module).expect("load module");
             let mut runner = Runner::new(server, defs.clone());
             let spawned = ensure_module_spawns(&mut runner);
@@ -2676,11 +2974,20 @@ mod tests {
                     "{module}/{tag} at {pos:?} is NOT walkable!"
                 );
                 let (wz, _) = area.walkmesh.compute_height(pt, true, None).unwrap();
-                assert!(
-                    (pos[2] - wz).abs() < 0.06,
-                    "{module}/{tag}: z={} vs wok={wz}",
-                    pos[2]
-                );
+                if tag.starts_with("pr_swp_mn") {
+                    // Overhead canopy ceiling monitors hang ~3.25 m above the walkable floor.
+                    assert!(
+                        (pos[2] - wz) >= 2.0 && (pos[2] - wz) <= 4.5,
+                        "{module}/{tag}: ceiling monitor height {} above wok={wz}",
+                        pos[2] - wz
+                    );
+                } else {
+                    assert!(
+                        (pos[2] - wz).abs() < 0.06,
+                        "{module}/{tag}: z={} vs wok={wz}",
+                        pos[2]
+                    );
+                }
                 checked += 1;
             }
             assert!(checked >= 1, "{module}: no pr_* entities checked");

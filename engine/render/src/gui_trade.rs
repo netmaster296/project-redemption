@@ -1665,9 +1665,15 @@ impl Trade {
         let m = w.manager;
         let c = w.r32(m + tsl_gui::obj::manager::HOVER)?;
         if c != self.hover {
+            let prev = self.hover;
             self.hover = c;
-            if c != 0 && self.modal.is_none() {
-                self.with_screen(w, runner, player, |s, w, cx| s.hovered(w, cx, c))?;
+            if self.modal.is_none() {
+                if prev != 0 {
+                    self.with_screen(w, runner, player, |s, w, cx| s.left(w, cx, prev))?;
+                }
+                if c != 0 {
+                    self.with_screen(w, runner, player, |s, w, cx| s.hovered(w, cx, c))?;
+                }
             }
         }
         Ok(())

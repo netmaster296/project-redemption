@@ -189,6 +189,41 @@ impl<W: Walkmesh> Area<W> {
         self.walkmeshes.insert(id, ObjectWalkmesh::Placeable(mesh));
     }
 
+    /// Ensures an already-spawned (or loaded-from-save) placeable has its `orientation_quaternion`
+    /// synced to its facing and its `.pwk` collision walkmesh + rotated `StaticBox` registered.
+    pub fn ensure_placeable_collision(
+        &mut self,
+        id: ObjectId,
+        rules: &dyn Rules,
+        files: &dyn Fn(&str, ResType) -> Option<Vec<u8>>,
+    ) {
+        let already = matches!(self.walkmeshes.get(&id), Some(ObjectWalkmesh::Placeable(Some(_))));
+        let Some(Thing::Placeable(o)) = self.objects.get_mut(&id) else {
+            return;
+        };
+        let angle = (object::yaw(o.object.orientation()) as f64 * DEGREES) as f32;
+        o.set_orientation(object::quaternion([0.0, 0.0, 1.0], angle));
+        if already {
+            return;
+        }
+        let is_corpse_bag = o.is_body_bag != 0
+            || o.is_corpse != 0
+            || o.object.tag.eq_ignore_ascii_case(b"bodybag")
+            || o.template.starts_with(b"plc_corpse")
+            || o.template.starts_with(b"invis_corpse");
+        if is_corpse_bag {
+            return;
+        }
+        let mesh = placeable_walkmesh(o, rules, files);
+        let pos = o.object.position();
+        let turned = mesh.as_ref().map(|m| placed(m, pos, object::quaternion([0.0, 0.0, 1.0], angle)));
+        let (min, max) = turned.and_then(|t| tsl_walkmesh::mesh_bounding_box(&t.mesh)).unwrap_or(([0.0; 3], [0.0; 3]));
+        if !self.statics.iter().any(|b| b.id == id.0) {
+            add_static_bounding_box_to(&mut self.statics_capacity, &mut self.statics, StaticBox { min, max, id: id.0 });
+        }
+        self.walkmeshes.insert(id, ObjectWalkmesh::Placeable(mesh));
+    }
+
     /// CSWSAreaOfEffectObject::AddToArea's tail: the area, the object list, the area's subarea list.
     pub fn insert_area_of_effect(&mut self, a: tsl_world::AreaOfEffect) {
         self.subareas.push(a.object.id);

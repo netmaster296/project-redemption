@@ -473,6 +473,129 @@ fn swoop_paddocks_and_quicksave_bith_dancer_animations() {
         assert_eq!(champ_dlg.entries[0].links.len(), 1);
         assert_eq!(champ_dlg.entries[1].links.len(), 1);
         assert!(champ_dlg.replies[0].links.is_empty(), "flirty line must lead strictly nowhere!");
+
+        // 1c. Verify real KOTOR II .pwk collision on parked swoop bikes AND #1 leaderboard promotion!
+        let area = r.server.area.as_ref().unwrap();
+        let bike_pos = area
+            .objects
+            .values()
+            .find_map(|t| match t {
+                Thing::Placeable(p) if p.object.tag.eq_ignore_ascii_case(b"pr_swoop_racer") => {
+                    Some(p.object.position())
+                }
+                _ => None,
+            })
+            .expect("Exile swoop bike in 211tel");
+        // Direct line straight across the parked swoop bike hull must be Blocked by its .pwk!
+        let from = [bike_pos[0] - 2.0, bike_pos[1], bike_pos[2] + 0.1];
+        let to = [bike_pos[0] + 2.0, bike_pos[1], bike_pos[2] + 0.1];
+        let walker = tsl_walkmesh::Walker::new(0, 0.35, 0.5, 1.8);
+        let mut hit_info = tsl_walkmesh::WalkHitInfo::new();
+        let hit = tsl_sim::direct_line::test_direct_line_hit(area, &walker, from, to, 0.35, 1.8, &mut hit_info);
+        assert!(
+            !matches!(hit, Ok(tsl_walkmesh::DirectLine::Clear)),
+            "parked swoop bike PLC_SwpBike1 at {bike_pos:?} must block walkmesh movement (got {hit:?})"
+        );
+        // Verify #1 leaderboard listing after beating 38.00s (36.80s recorded above)
+        let mars_dlg = dialogue::load(&r, "pr_mars_tel").expect("Marshal Reevo dlg");
+        let mars_e0 = String::from_utf8_lossy(&mars_dlg.entries[0].text.as_ref().unwrap().strings[0].1);
+        assert!(
+            mars_e0.contains("#1") && mars_e0.contains("0:36.80"),
+            "Track Marshal must list player at #1 with exact 0:36.80 time, got: {mars_e0}"
+        );
+    }
+
+    // 1d. Verify 202tel hallway stays clean (zero clutter/corpse/Torv) & 207tel North Ring Bout 2 + Duros VO!
+    {
+        let server = Server::load_module(&game, "202tel").expect("202tel");
+        let mut r = Runner::new(server, defs.clone());
+        tsl_sim::phase_a::ensure_module_spawns(&mut r);
+        tsl_sim::phase_d::ensure_module_spawns(&mut r);
+        let area = r.server.area.as_ref().unwrap();
+        for forbidden in [b"pr_ufc_torv".as_slice(), b"pr_holonet_term", b"pr_swoop_kiosk", b"pr_swp_rixx"] {
+            assert!(
+                !area.objects.values().any(|t| match t {
+                    Thing::Creature(c) => c.data.object.tag.eq_ignore_ascii_case(forbidden),
+                    Thing::Placeable(p) => p.object.tag.eq_ignore_ascii_case(forbidden),
+                    _ => false,
+                }),
+                "202tel must not contain legacy hallway clutter {}",
+                String::from_utf8_lossy(forbidden)
+            );
+        }
+
+        // Load 207tel, verify Jax Vorn speaks Duros VO, Bout 2 works in-dialogue, and all NPCs are in North Ring!
+        let mut server207 = Server::load_module(&game, "207tel").expect("207tel");
+        server207.party.table = Some(empty_party_table());
+        let pc_id = server207.ids.allocate(true);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.stats.is_pc = 1;
+        pc.party_member = 1;
+        pc.object.current_hp = 120;
+        pc.object.max_hp = 120;
+        server207.party.creatures.push(pc_id.0);
+        server207.party.npcs.push(-1);
+        server207.register_creature(pc, None);
+
+        let mut r207 = Runner::new(server207, defs.clone());
+        let mut lenient = Lenient::new(&r207.scripts.defs);
+        tsl_sim::phase_a::ensure_module_spawns(&mut r207);
+        // Unlock Bout 2 by marking Torv defeated
+        tsl_sim::phase_a::set_global(&mut r207, tsl_sim::phase_a::GLOBAL_UFC_TEL, 1);
+        tsl_sim::phase_a::set_global(&mut r207, tsl_sim::phase_a::GLOBAL_UFC_TEL_TIER, 1);
+
+        let ann_id = r207
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .objects
+            .iter()
+            .find_map(|(&id, t)| match t {
+                Thing::Creature(c) if c.data.object.tag.eq_ignore_ascii_case(b"pr_tel_ann") => Some(id.0),
+                _ => None,
+            })
+            .expect("Jax Vorn in 207tel");
+        let vexx_id = r207
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .objects
+            .iter()
+            .find_map(|(&id, t)| match t {
+                Thing::Creature(c) if c.data.object.tag.eq_ignore_ascii_case(b"pr_tel_vexx") => Some(id.0),
+                _ => None,
+            })
+            .expect("Vexx in 207tel");
+        assert!(
+            dialogue::talk(&mut r207, &mut lenient, pc_id.0, ann_id, "pr_tel_ann", true),
+            "start Jax Vorn dialogue"
+        );
+        dialogue::advance(&mut r207, &mut lenient, true, 30_000);
+        let v0 = dialogue::view(&mut r207).expect("Jax Vorn welcome");
+        let r_b2 = v0
+            .replies
+            .iter()
+            .find(|(_, _, txt, active)| *active && txt.contains("Bout 2"))
+            .expect("Bout 2 reply active on Jax Vorn")
+            .0;
+        dialogue::reply(&mut r207, &mut lenient, ann_id, dialogue::PLAYER, r_b2);
+        dialogue::advance(&mut r207, &mut lenient, true, 30_000);
+        let v1 = dialogue::view(&mut r207).expect("Jax Vorn Bout 2 in-dialogue callout E3");
+        let r_fight = v1
+            .replies
+            .iter()
+            .find(|(_, _, txt, active)| *active && txt.contains("FIGHT"))
+            .expect("Raise Fists FIGHT reply active")
+            .0;
+        dialogue::reply(&mut r207, &mut lenient, ann_id, dialogue::PLAYER, r_fight);
+        dialogue::advance(&mut r207, &mut lenient, true, 30_000);
+        assert_eq!(
+            r207.creature_of(vexx_id).unwrap().data.stats.faction,
+            1,
+            "clicking Bout 2 -> FIGHT in Jax Vorn dialogue must turn Vexx hostile immediately!"
+        );
     }
 
     // 2. Live Saved-Game Bith Musician & Twi'lek Dancer & Seated Bar Patron Animation Restoration!

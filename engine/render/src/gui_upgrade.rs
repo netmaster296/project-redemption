@@ -146,6 +146,10 @@ pub struct Bench {
     last_sel_click: Option<(usize, std::time::Instant)>,
     /// Last row clicked in the mod candidate list (single click selects+describes; double click installs).
     last_up_click: Option<(usize, std::time::Instant)>,
+    /// Locked item selection index (persists across mouse movement toward BTN_UPGRADEITEMS).
+    sel_locked: Option<usize>,
+    /// Locked upgrade mod candidate index (persists across mouse movement toward BTN_OK).
+    up_locked: Option<usize>,
 }
 
 pub fn slot_links(category: u8) -> Vec<(String, u32, String)> {
@@ -228,6 +232,8 @@ impl Bench {
             blue_box: false,
             last_sel_click: None,
             last_up_click: None,
+            sel_locked: None,
+            up_locked: None,
         })
     }
 
@@ -311,13 +317,16 @@ impl Bench {
         self.sel_rows = rows;
         let btn = self.sel.get("BTN_UPGRADEITEMS").unwrap_or(0);
         if self.sel_rows.is_empty() {
+            self.sel_locked = None;
             gui_menu::select(w, self.sel_list.list, -1)?;
             self.sel_desc.set(w, b"")?;
             if btn != 0 {
                 w.vcall(btn, gui_menu::V_SET_ENABLED, &[0])?;
             }
         } else {
+            self.sel_locked = None;
             gui_menu::select(w, self.sel_list.list, 0)?;
+            self.sync_locked_highlight(w, &self.sel_list, Some(0))?;
             if btn != 0 {
                 w.vcall(btn, gui_menu::V_SET_ENABLED, &[1])?;
             }
@@ -333,11 +342,58 @@ impl Bench {
         Ok(())
     }
 
+    /// Keeps the locked row visually highlighted even when the mouse moves over to action buttons.
+    fn sync_locked_highlight(&self, w: &mut MemWorld<ResHost>, entries: &UpgradeEntries, locked: Option<usize>) -> Res<()> {
+        for (idx, &ctrl) in entries.entries.iter().enumerate() {
+            let bit = if locked == Some(idx) { tsl_gui::obj::control::ACTIVE } else { 0 };
+            w.wbits(ctrl + tsl_gui::obj::control::FLAGS, tsl_gui::obj::control::ACTIVE, bit)?;
+        }
+        Ok(())
+    }
+
     /// : the examine text of the entry in LB_DESCRIPTION (GUI string 0x7dac when empty).
     fn describe_selection(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, index: usize) -> Res<()> {
         let Some(l) = self.sel_rows.get(index).copied() else { return Ok(()) };
         let text = self.examine_text(w, cx, l.item);
         self.sel_desc.set(w, &text)
+    }
+
+    /// Populates `LB_DESC` with a hovered or selected upgrade mod's exact slot bonuses + examine text
+    /// so the player sees what every mod does BEFORE installing it into the slot!
+    fn describe_candidate(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, index: usize) -> Res<()> {
+        let Some(cand) = self.cands.get(index).cloned() else {
+            return self.up_desc.set(w, b"");
+        };
+        if cand.item == INVALID {
+            return self.up_desc.set(w, b"Empty Slot (remove installed upgrade)");
+        }
+        let found = workbench::find_listed(cx.runner, cand.item)
+            .or_else(|| self.session.as_ref().and_then(|s| s.slots.iter().flatten().find(|i| i.object.id.0 == cand.item).cloned()));
+        let mut out = Vec::new();
+        if let Some(it) = found {
+            let name = menu_data::item_name(&mut w.host, &it, cx.player);
+            let slot_fx = menu_data::slot_text(&mut w.host, cx.tables, &it);
+            let exam = menu_data::examine(&mut w.host, cx.tables, cx.runner, &it, cx.player);
+            if !slot_fx.is_empty() {
+                if !name.is_empty() {
+                    out.extend_from_slice(&name);
+                    out.extend_from_slice(b"\n");
+                }
+                out.extend_from_slice(&slot_fx);
+                if !exam.is_empty() {
+                    out.extend_from_slice(b"\n\n");
+                    out.extend_from_slice(&exam);
+                }
+            } else if !exam.is_empty() {
+                out = exam;
+            } else if !name.is_empty() {
+                out = name;
+            }
+        }
+        if out.is_empty() {
+            out = menu_data::gui_string(&w.host, 0x7dac);
+        }
+        self.up_desc.set(w, &out)
     }
 
     fn examine_text(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, item: u32) -> Vec<u8> {
@@ -413,6 +469,9 @@ impl Bench {
             }
             v(w, "BTN_OK", true)?;
             v(w, "LB_ITEMS", true)?;
+            v(w, "LB_DESC", true)?;
+            v(w, "LBL_DESCBG", !ls)?;
+            v(w, "LBL_DESCBG_LS", ls)?;
             for i in 1..=6 {
                 v(w, &format!("LBL_UPGRADE3{i}_LS"), false)?;
                 v(w, &format!("BTN_UPGRADE3{i}_LS"), false)?;
@@ -627,11 +686,14 @@ impl Bench {
             entries.push(e);
         }
         self.up_list.set(w, &entries)?;
+        self.up_locked = None;
         gui_menu::select(w, self.up_list.list, 0)?;
+        self.sync_locked_highlight(w, &self.up_list, (!entries.is_empty()).then_some(0))?;
         self.slot = slot;
         self.cands = cands;
         self.list_view = true;
         self.layout(w, true)?;
+        self.describe_candidate(w, cx, 0)?;
         let names = entries.iter().map(|e| if e.id == gui_menu::NO_ITEM { "none".to_string() } else { String::from_utf8_lossy(&e.name).into_owned() }).collect::<Vec<_>>().join(" | ");
         cx.log.push(format!("upgrade: slot {slot} offers {} entries: {names}", entries.len()));
         w.reset_scratch();
@@ -696,6 +758,8 @@ impl Bench {
 
     fn assemble(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<Act> {
         let Some(s) = self.session.take() else { return Ok(Act::Done) };
+        // Vanilla KOTOR II `guisounds.2da` row 16 (`gui_upgrade`: ticking/beeping workbench assemble SFX)!
+        play(w, 16);
         let item = s.commit();
         self.finish(w, cx, item, true)
     }
@@ -734,7 +798,22 @@ impl Bench {
                 w.tcall(gui_menu::F_PANEL_HANDLE_INPUT, self.sel.panel, &[event, 1])?;
                 w.reset_scratch();
                 if let Some((i, _)) = gui_menu::selected(w, self.sel_list.list)? {
+                    self.sel_locked = Some(i);
+                    self.sync_locked_highlight(w, &self.sel_list, Some(i))?;
                     self.describe_selection(w, cx, i)?;
+                }
+                Ok(Act::Done)
+            }
+            gui_menu::EV_WHEEL_UP | gui_menu::EV_WHEEL_DOWN => {
+                let hover = w.r32(w.manager + tsl_gui::obj::manager::HOVER).unwrap_or(0);
+                let target = if hover == self.sel_desc.list || hover == self.sel_desc.label {
+                    self.sel_desc.list
+                } else {
+                    self.sel_list.list
+                };
+                if target != 0 {
+                    let _ = w.vcall(target, 0x3c, &[event, 1]);
+                    w.reset_scratch();
                 }
                 Ok(Act::Done)
             }
@@ -757,11 +836,23 @@ impl Bench {
             gui_menu::EV_UP | gui_menu::EV_DOWN if self.list_view => {
                 w.tcall(gui_menu::F_PANEL_HANDLE_INPUT, self.up.panel, &[event, 1])?;
                 w.reset_scratch();
-                if let Some((i, _)) = gui_menu::selected(w, self.up_list.list)?
-                    && let Some(c) = self.cands.get(i)
-                {
-                    let text = self.examine_text(w, cx, c.item);
-                    self.up_desc.set(w, &text)?;
+                if let Some((i, _)) = gui_menu::selected(w, self.up_list.list)? {
+                    self.up_locked = Some(i);
+                    self.sync_locked_highlight(w, &self.up_list, Some(i))?;
+                    self.describe_candidate(w, cx, i)?;
+                }
+                Ok(Act::Done)
+            }
+            gui_menu::EV_WHEEL_UP | gui_menu::EV_WHEEL_DOWN => {
+                let hover = w.r32(w.manager + tsl_gui::obj::manager::HOVER).unwrap_or(0);
+                let target = if !self.list_view || hover == self.up_desc.list || hover == self.up_desc.label {
+                    self.up_desc.list
+                } else {
+                    self.up_list.list
+                };
+                if target != 0 {
+                    let _ = w.vcall(target, 0x3c, &[event, 1]);
+                    w.reset_scratch();
                 }
                 Ok(Act::Done)
             }
@@ -814,7 +905,11 @@ impl Screen for Bench {
                         Ok(Act::Done)
                     }
                     "BTN_UPGRADEITEMS" => {
-                        if let Some(l) = gui_menu::selected(w, self.sel_list.list)?.and_then(|(i, _)| self.sel_rows.get(i).copied()) {
+                        let chosen = self
+                            .sel_locked
+                            .filter(|&i| i < self.sel_rows.len())
+                            .or_else(|| gui_menu::selected(w, self.sel_list.list).ok().flatten().map(|(i, _)| i));
+                        if let Some(l) = chosen.and_then(|i| self.sel_rows.get(i).copied()) {
                             self.last_sel_click = None;
                             self.open_upgrade(w, cx, l)?;
                         }
@@ -826,7 +921,9 @@ impl Screen for Bench {
                             let double_click = self
                                 .last_sel_click
                                 .is_some_and(|(prev, at)| prev == i && now.duration_since(at) <= std::time::Duration::from_millis(450));
+                            self.sel_locked = Some(i);
                             gui_menu::select(w, self.sel_list.list, i as i32)?;
+                            self.sync_locked_highlight(w, &self.sel_list, Some(i))?;
                             self.describe_selection(w, cx, i)?;
                             if double_click {
                                 self.last_sel_click = None;
@@ -845,17 +942,18 @@ impl Screen for Bench {
             Stage::Upgrade => {
                 let tag = self.up.tag(c).unwrap_or("").to_string();
                 match tag.as_str() {
-                    "BTN_ASSEMBLE" => {
-                        play(w, 0);
-                        self.assemble(w, cx)
-                    }
+                    "BTN_ASSEMBLE" => self.assemble(w, cx),
                     "BTN_BACK" => {
                         play(w, 0);
                         self.last_up_click = None;
                         self.back(w, cx)
                     }
                     "BTN_OK" => {
-                        if let Some((i, _)) = gui_menu::selected(w, self.up_list.list)? {
+                        let chosen = self
+                            .up_locked
+                            .filter(|&i| i < self.cands.len())
+                            .or_else(|| gui_menu::selected(w, self.up_list.list).ok().flatten().map(|(i, _)| i));
+                        if let Some(i) = chosen {
                             self.last_up_click = None;
                             self.choose(w, cx, i)?;
                         }
@@ -871,11 +969,10 @@ impl Screen for Bench {
                             let double_click = self
                                 .last_up_click
                                 .is_some_and(|(prev, at)| prev == i && now.duration_since(at) <= std::time::Duration::from_millis(450));
+                            self.up_locked = Some(i);
                             gui_menu::select(w, self.up_list.list, i as i32)?;
-                            if let Some(cand) = self.cands.get(i) {
-                                let text = self.examine_text(w, cx, cand.item);
-                                self.up_desc.set(w, &text)?;
-                            }
+                            self.sync_locked_highlight(w, &self.up_list, Some(i))?;
+                            self.describe_candidate(w, cx, i)?;
                             if double_click {
                                 self.last_up_click = None;
                                 self.choose(w, cx, i)?;
@@ -897,15 +994,14 @@ impl Screen for Bench {
                 if let Some(i) = self.sel_list.index_of(c) {
                     self.describe_selection(w, cx, i)?;
                 }
+                self.sync_locked_highlight(w, &self.sel_list, self.sel_locked)?;
             }
             Stage::Upgrade => {
                 if self.list_view {
-                    if let Some(i) = self.up_list.index_of(c)
-                        && let Some(cand) = self.cands.get(i)
-                    {
-                        let text = self.examine_text(w, cx, cand.item);
-                        self.up_desc.set(w, &text)?;
+                    if let Some(i) = self.up_list.index_of(c) {
+                        self.describe_candidate(w, cx, i)?;
                     }
+                    self.sync_locked_highlight(w, &self.up_list, self.up_locked)?;
                 } else if let Some(slot) = self.slot_of(c) {
                     self.slot = slot;
                     self.show_slot_name(w, cx, slot)?;
@@ -918,20 +1014,23 @@ impl Screen for Bench {
     fn left(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {
         match self.stage {
             Stage::Selection => {
-                if (self.sel_list.index_of(c).is_some() || c == self.sel_list.list)
-                    && let Some((i, _)) = gui_menu::selected(w, self.sel_list.list)?
-                {
-                    self.describe_selection(w, cx, i)?;
+                if let Some(i) = self.sel_locked {
+                    gui_menu::select(w, self.sel_list.list, i as i32)?;
+                    self.sync_locked_highlight(w, &self.sel_list, Some(i))?;
+                    if self.sel_list.index_of(c).is_some() || c == self.sel_list.list {
+                        self.describe_selection(w, cx, i)?;
+                    }
                 }
             }
             Stage::Upgrade => {
                 if self.list_view
-                    && (self.up_list.index_of(c).is_some() || c == self.up_list.list)
-                    && let Some((i, _)) = gui_menu::selected(w, self.up_list.list)?
-                    && let Some(cand) = self.cands.get(i)
+                    && let Some(i) = self.up_locked
                 {
-                    let text = self.examine_text(w, cx, cand.item);
-                    self.up_desc.set(w, &text)?;
+                    gui_menu::select(w, self.up_list.list, i as i32)?;
+                    self.sync_locked_highlight(w, &self.up_list, Some(i))?;
+                    if self.up_list.index_of(c).is_some() || c == self.up_list.list {
+                        self.describe_candidate(w, cx, i)?;
+                    }
                 }
             }
         }

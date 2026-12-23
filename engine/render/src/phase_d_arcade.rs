@@ -283,8 +283,11 @@ pub enum ArcadeCompletion {
 struct Vert3D {
     pos: [f32; 3],
     norm: [f32; 3],
-    /// `rgb` = linear color; `a > 0.5` = emissive unlit plasma/neon glow; `a <= 0.5` = lit PBR-like.
+    /// `rgb` = linear color; `a` = material ID (`0`=bike/metal, `1`=emissive, `2`=Telos glass deck,
+    /// `3`=Citadel ribbed bulkhead, `4`=Telos amber-gold oct gate, `5`=panoramic glass viewport,
+    /// `6`=animated boost pad, `7`=hydraulic jump ramp, `8`=crackling plasma mine, `9`=checkered/spire).
     col: [f32; 4],
+    uv: [f32; 2],
 }
 
 #[repr(C)]
@@ -296,7 +299,7 @@ struct Uniforms3D {
     sky_top: [f32; 4],
     sky_horizon: [f32; 4],
     sky_accent: [f32; 4],
-    params: [f32; 4], // x=time, y=mode(0=swoop,1=space), z=reflex_tint, w=0
+    params: [f32; 4], // x=time, y=mode(0=swoop,1=space), z=reflex_tint, w=track_theme(0=Telos,1=Dan,2=Ond,3=Nar)
 }
 
 #[repr(C)]
@@ -346,7 +349,7 @@ fn hash21(p: vec2<f32>) -> f32 {
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     let y = clamp(1.0 - in.uv.y, 0.0, 1.0);
-    var col = mix(u.sky_horizon.rgb, u.sky_top.rgb, pow(y, 0.65));
+    var col = mix(u.sky_horizon.rgb, u.sky_top.rgb, pow(y, 0.62));
     if (u.params.y > 0.5) {
         // Starfighter deep-space starfield + volumetric nebula ribbon
         let neb = sin(in.uv.x * 6.5 + in.uv.y * 3.2 + u.params.x * 0.06) * 0.5 + 0.5;
@@ -359,9 +362,60 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
             col += vec3<f32>(0.92, 0.96, 1.0) * tw * ((h - 0.992) / 0.008);
         }
     } else {
-        // Swoop planetary horizon glow band + distant sun/neon rim
-        let hglow = exp(-pow((y - 0.14) * 7.5, 2.0));
-        col += u.sky_accent.rgb * hglow * 0.62;
+        let theme = u.params.w;
+        // Planetary horizon atmospheric bloom
+        let hglow = exp(-pow((y - 0.18) * 6.5, 2.0));
+        col += u.sky_accent.rgb * hglow * 0.45;
+        if (theme < 0.5) {
+            // TELOS IV ORBITAL SKYBOX: crisp starfield + glowing curved Telos IV planet + Citadel haze
+            let grid = floor(in.uv * vec2<f32>(280.0, 160.0));
+            let h = hash21(grid);
+            if (h > 0.993 && y > 0.25) {
+                let tw = 0.6 + 0.4 * sin(u.params.x * 2.5 + h * 60.0);
+                col += vec3<f32>(0.85, 0.94, 1.0) * tw * ((h - 0.993) / 0.007) * smoothstep(0.25, 0.55, y);
+            }
+            // Telos IV curved orbital planet rising in the upper-right sky
+            let pc = vec2<f32>(0.74, 0.34);
+            let dp = (in.uv - pc) * vec2<f32>(1.77, 1.0);
+            let r = length(dp);
+            let rad = 0.30;
+            if (r < rad) {
+                let nz = sqrt(max(rad * rad - r * r, 0.0)) / rad;
+                let pn = normalize(vec3<f32>(dp.x / rad, -dp.y / rad, nz));
+                let sun = normalize(vec3<f32>(-0.55, 0.45, 0.70));
+                let ndl = max(dot(pn, sun), 0.05);
+                let lat = dp.y / rad;
+                let lon = dp.x / rad + u.params.x * 0.004;
+                let swirl = sin(lat * 18.0 + sin(lon * 9.0) * 1.4) * 0.5 + 0.5;
+                let cloud = smoothstep(0.42, 0.82, sin(lon * 14.0 + lat * 11.0) * 0.5 + 0.5) * 0.55;
+                let ocean = mix(vec3<f32>(0.04, 0.22, 0.34), vec3<f32>(0.09, 0.38, 0.36), swirl);
+                let surf = mix(ocean, vec3<f32>(0.78, 0.90, 0.96), cloud);
+                let fres = pow(1.0 - nz, 3.0);
+                col = surf * (0.14 + ndl * 0.95) + vec3<f32>(0.22, 0.82, 1.0) * fres * 0.85;
+            } else {
+                // Soft cyan orbital atmospheric halo around Telos IV
+                let halo = exp(-max(r - rad, 0.0) * 18.0) * 0.55;
+                col += vec3<f32>(0.18, 0.78, 0.98) * halo;
+            }
+        } else if (theme > 2.5) {
+            // NAR SHADDAA: towering vertical cyberpunk mega-spires + neon window strips
+            let bx = floor(in.uv.x * 46.0);
+            let bh = 0.18 + hash21(vec2<f32>(bx, 3.0)) * 0.44;
+            if (y < bh) {
+                let win_x = step(0.35, fract(in.uv.x * 230.0));
+                let win_y = step(0.45, fract(y * 95.0));
+                let lit = step(0.55, hash21(vec2<f32>(floor(in.uv.x * 230.0), floor(y * 95.0))));
+                let spire_c = vec3<f32>(0.04, 0.03, 0.08);
+                let neon = mix(vec3<f32>(1.0, 0.58, 0.16), vec3<f32>(0.96, 0.24, 0.62), hash21(vec2<f32>(bx, 7.0)));
+                col = mix(spire_c, neon, win_x * win_y * lit * 0.65);
+            }
+        } else {
+            // DANTOOINE / ONDERON: warm sunlit cloud strata + glowing sun disk
+            let band = sin(in.uv.x * 9.0 + y * 22.0) * 0.5 + 0.5;
+            col += u.sky_accent.rgb * band * exp(-pow((y - 0.34) * 5.0, 2.0)) * 0.24;
+            let sd = length((in.uv - vec2<f32>(0.72, 0.28)) * vec2<f32>(1.77, 1.0));
+            col += vec3<f32>(1.0, 0.90, 0.62) * exp(-sd * 14.0) * 0.75;
+        }
     }
     if (u.params.z > 0.01) {
         col = mix(col, vec3<f32>(0.08, 0.32, 0.45), u.params.z * 0.35);
@@ -373,6 +427,7 @@ struct VIn3D {
     @location(0) pos: vec3<f32>,
     @location(1) norm: vec3<f32>,
     @location(2) col: vec4<f32>,
+    @location(3) uv: vec2<f32>,
 };
 
 struct VOut3D {
@@ -380,6 +435,7 @@ struct VOut3D {
     @location(0) world_pos: vec3<f32>,
     @location(1) norm: vec3<f32>,
     @location(2) col: vec4<f32>,
+    @location(3) uv: vec2<f32>,
 };
 
 @vertex
@@ -389,28 +445,158 @@ fn vs_3d(in: VIn3D) -> VOut3D {
     out.world_pos = in.pos;
     out.norm = in.norm;
     out.col = in.col;
+    out.uv = in.uv;
     return out;
 }
 
 @fragment
 fn fs_3d(in: VOut3D) -> @location(0) vec4<f32> {
     let dist = length(in.world_pos - u.cam_pos.xyz);
-    let fog_max = select(420.0, 1400.0, u.params.y > 0.5);
-    let fog_f = clamp((dist - fog_max * 0.35) / (fog_max * 0.65), 0.0, 0.85);
-    if (in.col.a > 0.5) {
-        // Unlit emissive glow (boost pads, laser bolts, thrusters, neon accents)
-        let em = mix(in.col.rgb, u.sky_horizon.rgb, fog_f * 0.35);
+    let fog_max = select(640.0, 1400.0, u.params.y > 0.5);
+    let fog_f = clamp((dist - fog_max * 0.28) / (fog_max * 0.72), 0.0, 0.86);
+    let mat = i32(in.col.a + 0.5);
+    let t = u.params.x;
+
+    // Mat 1: Unlit emissive (overhead 4-tube fluorescent lamps, plasma exhaust, neon trims, laser bolts)
+    if (mat == 1) {
+        let em = mix(in.col.rgb, u.sky_horizon.rgb, fog_f * 0.30);
         return vec4<f32>(em, 1.0);
     }
+
     let n = normalize(in.norm);
     let l = normalize(u.light_dir.xyz);
     let v = normalize(u.cam_pos.xyz - in.world_pos);
     let h = normalize(l + v);
     let diff = max(dot(n, l), 0.0);
-    let hemi = 0.24 + 0.22 * (n.y * 0.5 + 0.5);
-    let spec = pow(max(dot(n, h), 0.0), 28.0) * 0.42;
-    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.24;
-    let lit = in.col.rgb * (hemi + diff * 0.88) + vec3<f32>(1.0, 0.96, 0.92) * spec + u.sky_accent.rgb * rim;
+    let hemi = 0.28 + 0.26 * (n.y * 0.5 + 0.5);
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+
+    // Mat 6: Animated Scrolling KOTOR II Boost Pad (pulsing neon forward chevrons!)
+    if (mat == 6) {
+        let bx = abs(in.uv.x - 0.5) * 2.0;
+        let frame = step(0.84, bx) + step(0.92, abs(in.uv.y - 0.5) * 2.0);
+        let chev = fract(in.uv.y * 3.5 - bx * 0.62 - t * 4.8);
+        let arrow = smoothstep(0.18, 0.34, chev) * (1.0 - smoothstep(0.55, 0.72, chev));
+        let core = mix(vec3<f32>(0.04, 0.26, 0.38), vec3<f32>(0.22, 0.96, 1.0), arrow);
+        let hot = core + vec3<f32>(0.85, 0.96, 0.55) * arrow * (1.0 - bx) * 0.75;
+        let col = select(hot, vec3<f32>(0.24, 0.29, 0.35) * (hemi + diff * 0.7), frame > 0.5);
+        return vec4<f32>(mix(col, u.sky_horizon.rgb, fog_f * 0.45), 1.0);
+    }
+
+    // Mat 7: Riveted Hydraulic Jump Ramp (hazard caution borders + scrolling launch chevrons!)
+    if (mat == 7) {
+        let bx = abs(in.uv.x - 0.5) * 2.0;
+        let steel = vec3<f32>(0.26, 0.30, 0.34) * (hemi + diff * 0.85);
+        if (bx > 0.76) {
+            let stripe = step(0.5, fract((in.uv.y * 6.0 + in.uv.x * 2.0)));
+            let haz = mix(vec3<f32>(0.10, 0.11, 0.13), vec3<f32>(0.96, 0.72, 0.12), stripe);
+            return vec4<f32>(mix(haz * (0.55 + diff * 0.55), u.sky_horizon.rgb, fog_f * 0.5), 1.0);
+        }
+        let chev = fract(in.uv.y * 4.0 - bx * 0.55 - t * 4.2);
+        let glow = smoothstep(0.25, 0.40, chev) * (1.0 - smoothstep(0.58, 0.72, chev));
+        let col = mix(steel, vec3<f32>(0.18, 0.98, 0.74), glow * 0.92);
+        return vec4<f32>(mix(col, u.sky_horizon.rgb, fog_f * 0.5), 1.0);
+    }
+
+    // Mat 8: Crackling Animated Crimson Plasma Barrier Mine!
+    if (mat == 8) {
+        let wave = sin(in.uv.x * 26.0 + t * 18.0) * 0.5 + 0.5;
+        let pulse = 0.75 + 0.25 * sin(t * 24.0 + in.uv.y * 8.0);
+        let core_line = exp(-pow((in.uv.y - 0.5) * 5.2, 2.0));
+        let plasma = mix(vec3<f32>(0.78, 0.10, 0.08), vec3<f32>(1.0, 0.44, 0.16), wave) * pulse
+            + vec3<f32>(1.0, 0.88, 0.72) * core_line * 0.75;
+        return vec4<f32>(mix(plasma, u.sky_horizon.rgb, fog_f * 0.35), 1.0);
+    }
+
+    // Mat 2: TELOS 211TEL TRANSLUCENT DARK TEAL-GLASS DECK OVER ILLUMINATED SUB-DECK CIRCUIT ABYSS!
+    if (mat == 2) {
+        let ux = in.uv.x; // 0..1 across width
+        let uy = in.uv.y; // world meters / 10 along track
+        let edge_curb = step(0.90, abs(ux - 0.5) * 2.0);
+        // Dark steel structural cross-girders framing glass floor panes (matching 211tel!)
+        let gx = abs(fract(ux * 3.0) - 0.5) * 2.0;
+        let gy = abs(fract(uy * 0.65) - 0.5) * 2.0;
+        let girder = smoothstep(0.90, 0.96, max(gx, gy));
+        // Parallax sub-deck Citadel mechanical grid shining up through dark glass!
+        let p_off = vec2<f32>(v.x, v.z) / max(abs(v.y), 0.35) * 0.12;
+        let sub_uv = vec2<f32>(ux * 6.0 + p_off.x, uy * 1.30 + p_off.y);
+        let cell = floor(sub_uv);
+        let sub_grid = smoothstep(0.84, 0.95, max(abs(fract(sub_uv.x) - 0.5) * 2.0, abs(fract(sub_uv.y) - 0.5) * 2.0));
+        let pad_lit = step(0.52, hash21(cell)) * (1.0 - sub_grid);
+        let sub_col = mix(in.col.rgb * 0.48, vec3<f32>(0.24, 0.48, 0.40), pad_lit * 0.62) * (1.0 - sub_grid * 0.65);
+        // Glass specular + longitudinal cool-white overhead tunnel light reflection streak!
+        let spec_refl = pow(max(dot(n, h), 0.0), 42.0) * 0.55;
+        let center_refl = exp(-pow((ux - 0.5) * 7.0, 2.0)) * (0.20 + 0.14 * sin(uy * 3.14159));
+        let glass_col = sub_col + vec3<f32>(0.42, 0.84, 0.92) * (center_refl + rim * 0.28) + vec3<f32>(0.82, 0.95, 1.0) * spec_refl;
+        let steel_girder = vec3<f32>(0.18, 0.22, 0.26) * (hemi + diff * 0.75);
+        var base = mix(glass_col, steel_girder, girder);
+        if (edge_curb > 0.5) {
+            // Brushed metallic bevel curb with subtle ribbed tread
+            let tread = 0.88 + 0.12 * sin(uy * 18.0);
+            base = vec3<f32>(0.44, 0.46, 0.48) * tread * (hemi + diff * 0.82);
+        }
+        return vec4<f32>(mix(base, u.sky_horizon.rgb, fog_f), 1.0);
+    }
+
+    // Mat 3: CITADEL STATION RIBBED DURASTEEL BULKHEAD PANELS (with recessed oval KOTOR II wall pockets!)
+    if (mat == 3) {
+        let px = fract(in.uv.x * 2.0);
+        let py = fract(in.uv.y * 0.5);
+        let seam = smoothstep(0.92, 0.98, max(abs(px - 0.5) * 2.0, abs(py - 0.5) * 2.0));
+        // Recessed rounded oval structural pocket centered in each bulkhead plate (just like 211tel!)
+        let d_oval = length(vec2<f32>((px - 0.5) * 1.45, (py - 0.5) * 2.2));
+        let pocket = smoothstep(0.42, 0.36, d_oval);
+        let pocket_rim = smoothstep(0.46, 0.41, d_oval) * (1.0 - pocket);
+        let grain = 0.95 + 0.05 * sin(in.uv.x * 70.0 + in.uv.y * 14.0);
+        var albedo = in.col.rgb * 0.78 * grain;
+        albedo = mix(albedo, albedo * 0.78, pocket);
+        albedo = mix(albedo, albedo * 0.48, pocket_rim);
+        albedo = mix(albedo, albedo * 0.38, seam);
+        let spec = pow(max(dot(n, h), 0.0), 26.0) * 0.30;
+        let lit = albedo * (hemi * 0.85 + diff * 0.78) + vec3<f32>(0.85, 0.94, 1.0) * spec + u.sky_accent.rgb * rim * 0.16;
+        return vec4<f32>(mix(lit, u.sky_horizon.rgb, fog_f), 1.0);
+    }
+
+    // Mat 4: ICONIC TELOS AMBER-GOLD OCTAGONAL RING GATES (anodized ochre-gold with miter seams!)
+    if (mat == 4) {
+        let seam = smoothstep(0.90, 0.97, abs(fract(in.uv.y * 2.0) - 0.5) * 2.0);
+        let bevel = smoothstep(0.84, 0.96, abs(in.uv.x - 0.5) * 2.0);
+        let grain = 0.94 + 0.06 * sin(in.uv.x * 40.0 + in.uv.y * 28.0);
+        var albedo = in.col.rgb * grain;
+        albedo = mix(albedo, albedo * 0.62, max(seam, bevel * 0.55));
+        let spec = pow(max(dot(n, h), 0.0), 32.0) * 0.40;
+        let lit = albedo * (0.48 + diff * 0.72) + vec3<f32>(1.0, 0.90, 0.65) * spec + vec3<f32>(0.98, 0.68, 0.18) * rim * 0.22;
+        return vec4<f32>(mix(lit, u.sky_horizon.rgb, fog_f * 0.75), 1.0);
+    }
+
+    // Mat 5: PANORAMIC TEAL-TINTED CITADEL GLASS VIEWPORTS & BANKED CATCH-FENCE
+    if (mat == 5) {
+        let mx = abs(fract(in.uv.x * 2.0) - 0.5) * 2.0;
+        let my = abs(fract(in.uv.y * 0.5) - 0.5) * 2.0;
+        let mullion = smoothstep(0.88, 0.95, max(mx, my));
+        let glint = exp(-pow(fract(in.uv.x * 1.5 + in.uv.y * 0.35) - 0.5, 2.0) * 45.0) * 0.30;
+        let sky_tint = mix(in.col.rgb, u.sky_horizon.rgb * 0.72 + u.sky_accent.rgb * 0.22, 0.42);
+        let glass = sky_tint + vec3<f32>(0.65, 0.92, 1.0) * (glint + rim * 0.40);
+        let frame = vec3<f32>(0.24, 0.28, 0.33) * (hemi + diff * 0.75);
+        let col = mix(glass, frame, mullion);
+        return vec4<f32>(mix(col, u.sky_horizon.rgb, fog_f * 0.82), 1.0);
+    }
+
+    // Mat 9: CHECKERED FINISH GANTRY / ILLUMINATED CITADEL DOCKING SPIRES
+    if (mat == 9) {
+        let cx = step(0.5, fract(in.uv.x * 10.0));
+        let cy = step(0.5, fract(in.uv.y * 2.0));
+        let chk = abs(cx - cy);
+        let col = mix(vec3<f32>(0.08, 0.10, 0.14), vec3<f32>(0.96, 0.98, 1.0), chk) * (0.65 + diff * 0.5);
+        return vec4<f32>(mix(col, u.sky_horizon.rgb, fog_f * 0.55), 1.0);
+    }
+
+    // Mat 0 (Default): Real KOTOR II Swoop Bikes & Jedi Starfighters — 2005 metallic clearcoat PBR!
+    let spec = pow(max(dot(n, h), 0.0), 42.0) * 0.58;
+    let overhead = pow(max(n.y, 0.0), 3.0) * 0.18;
+    let lit = in.col.rgb * (hemi + diff * 0.94)
+        + vec3<f32>(0.96, 0.98, 1.0) * spec
+        + u.sky_accent.rgb * (rim * 0.28 + overhead);
     let final_c = mix(lit, u.sky_horizon.rgb, fog_f);
     return vec4<f32>(final_c, 1.0);
 }
@@ -451,21 +637,40 @@ impl MeshBuilder {
         }
     }
 
-    fn push_tri(&mut self, a: Vec3, b: Vec3, c: Vec3, col: [f32; 4]) {
+    fn push_tri_uv(&mut self, a: Vec3, b: Vec3, c: Vec3, uva: [f32; 2], uvb: [f32; 2], uvc: [f32; 2], col: [f32; 4]) {
         let n = (b - a).cross(c - a).normalize_or_zero();
         let n_arr = if n.length_squared() < 1e-6 {
             [0.0, 1.0, 0.0]
         } else {
             n.to_array()
         };
-        self.verts.push(Vert3D { pos: a.to_array(), norm: n_arr, col });
-        self.verts.push(Vert3D { pos: b.to_array(), norm: n_arr, col });
-        self.verts.push(Vert3D { pos: c.to_array(), norm: n_arr, col });
+        self.verts.push(Vert3D { pos: a.to_array(), norm: n_arr, col, uv: uva });
+        self.verts.push(Vert3D { pos: b.to_array(), norm: n_arr, col, uv: uvb });
+        self.verts.push(Vert3D { pos: c.to_array(), norm: n_arr, col, uv: uvc });
+    }
+
+    fn push_tri(&mut self, a: Vec3, b: Vec3, c: Vec3, col: [f32; 4]) {
+        self.push_tri_uv(a, b, c, [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], col);
+    }
+
+    fn push_quad_uv(
+        &mut self,
+        a: Vec3,
+        b: Vec3,
+        c: Vec3,
+        d: Vec3,
+        uva: [f32; 2],
+        uvb: [f32; 2],
+        uvc: [f32; 2],
+        uvd: [f32; 2],
+        col: [f32; 4],
+    ) {
+        self.push_tri_uv(a, b, c, uva, uvb, uvc, col);
+        self.push_tri_uv(a, c, d, uva, uvc, uvd, col);
     }
 
     fn push_quad(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, col: [f32; 4]) {
-        self.push_tri(a, b, c, col);
-        self.push_tri(a, c, d, col);
+        self.push_quad_uv(a, b, c, d, [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], col);
     }
 
     fn push_box(&mut self, xf: Mat4, half: Vec3, col: [f32; 4]) {
@@ -681,12 +886,16 @@ struct SwoopRacer {
 }
 
 /// Total physical length of the 1-lap Drag Strip + Banked Turn + Return Chute circuit (meters).
-const CIRCUIT_LENGTH_M: f32 = 2200.0;
+/// Calibrated so stock runs complete in ~43-45 s (beating #3 Teev-On's 0:44.00 with clean shifting)
+/// and upgraded shifted + boosted + drifted runs finish in ~35.5-37.5 s (shattering #1 Syla'na's 0:38.00!).
+const CIRCUIT_LENGTH_M: f32 = 5000.0;
 
 #[derive(Clone, Debug)]
 pub struct SwoopRaceState {
     pub track: SwoopTrack,
     pub build: SwoopBuild,
+    /// Player's previously saved personal-best lap time on this track (if any).
+    pub prev_best_s: Option<f32>,
     pub elapsed: f32,
     pub finished: bool,
     pub finish_place: u8,
@@ -702,12 +911,16 @@ pub struct SwoopRaceState {
 
 impl SwoopRaceState {
     pub fn new(track: SwoopTrack, build: SwoopBuild) -> Self {
+        Self::new_with_best(track, build, None)
+    }
+
+    pub fn new_with_best(track: SwoopTrack, build: SwoopBuild, prev_best_s: Option<f32>) -> Self {
         let mut racers = vec![SwoopRacer {
             u: 0.004,
             lane: 0.0,
-            speed_mps: 34.0, // Rolling launch off the starting gantry!
+            speed_mps: 20.0, // Weighty turbine launch off the starting gantry (~72 km/h)
             gear: 1,
-            rpm: 0.42,
+            rpm: 0.35,
             height: 0.0,
             z_vel: 0.0,
             bounce: 0.0,
@@ -719,27 +932,27 @@ impl SwoopRaceState {
             drift_charge: 0.0,
             drift_surge_timer: 0.0,
             pad_boost_timer: 0.0,
-            heat: 8.0,
+            heat: 6.0,
             overheated: false,
             boosting: false,
             hit_timer: 0.0,
             livery: build.livery_rgb(),
             prev_shift_down: false,
             prev_jump_down: false,
-            ai_base_speed: 140.0,
+            ai_base_speed: 112.0,
         }];
         // Two alien pace rivals on track (pace calibrated to track record so racing feels alive!)
         let rec_speed = CIRCUIT_LENGTH_M / track.target_record_s();
         for (u0, lane, col, mul) in [
-            (0.012f32, -3.6f32, [0.95, 0.56, 0.12], 0.96f32),
-            (0.018f32, 3.6f32, [0.20, 0.86, 0.96], 1.01f32),
+            (0.010f32, -3.6f32, [0.95, 0.56, 0.12], 0.94f32),
+            (0.015f32, 3.6f32, [0.20, 0.86, 0.96], 1.00f32),
         ] {
             racers.push(SwoopRacer {
                 u: u0,
                 lane,
-                speed_mps: rec_speed * 0.45,
+                speed_mps: rec_speed * 0.25,
                 gear: 1,
-                rpm: 0.5,
+                rpm: 0.4,
                 height: 0.0,
                 z_vel: 0.0,
                 bounce: 0.0,
@@ -762,46 +975,54 @@ impl SwoopRaceState {
             });
         }
 
-        // Glowing cyan chevron boost pads along Drag Strip, Banked Turn apex, and Return Finish Chute!
+        // Glowing cyan chevron boost pads along the Citadel Hyper-Tunnel, Banked Skyway Turn, and Return Chute!
         let boost_pads = vec![
-            (0.055, -2.8),
-            (0.125, 3.2),
-            (0.205, 0.0),
-            (0.295, -3.6),
-            (0.375, 2.8),
-            // Sweeping Banked Turn inside apex & exit pads
-            (0.495, 4.2),
-            (0.580, 4.6),
-            (0.675, 2.4),
+            (0.040, -2.8),
+            (0.095, 3.0),
+            (0.150, 0.0),
+            (0.205, -3.4),
+            (0.265, 2.8),
+            (0.325, -1.8),
+            (0.385, 2.4),
+            // Sweeping Banked Orbital Turn inside apex & exit pads
+            (0.470, 4.2),
+            (0.545, 4.6),
+            (0.625, 4.0),
+            (0.700, 2.2),
             // Return Chicane & Finish Chute pads
-            (0.775, -3.2),
-            (0.860, 2.8),
-            (0.935, 0.0),
+            (0.765, -3.2),
+            (0.830, 2.8),
+            (0.895, -2.0),
+            (0.950, 0.0),
         ];
 
-        // Jumpable plasma mines/barriers & glowing Repulsor Jump Ramps!
+        // Jumpable crackling plasma barrier mines & beveled hydraulic Repulsor Jump Ramps!
         let obstacles = vec![
-            TrackObstacle { u: 0.100, lane: 0.0, half_w: 3.4, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.175, lane: -3.4, half_w: 3.2, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.245, lane: 0.0, half_w: 3.0, is_ramp: true, triggered: false },  // Drag Strip Jump Ramp!
-            TrackObstacle { u: 0.335, lane: 2.2, half_w: 3.6, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.455, lane: -1.8, half_w: 3.2, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.545, lane: -2.2, half_w: 3.4, is_ramp: false, triggered: false }, // Banked Turn Hazard
-            TrackObstacle { u: 0.635, lane: 0.0, half_w: 3.0, is_ramp: true, triggered: false },   // Turn Apex Jump Kicker!
-            TrackObstacle { u: 0.725, lane: 2.6, half_w: 3.6, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.815, lane: -1.6, half_w: 3.8, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.895, lane: 0.0, half_w: 3.4, is_ramp: true, triggered: false },   // Final Chute Big Jump!
-            TrackObstacle { u: 0.955, lane: -2.4, half_w: 3.4, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.072, lane: 0.0, half_w: 3.2, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.128, lane: -3.2, half_w: 3.2, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.180, lane: 0.0, half_w: 3.1, is_ramp: true, triggered: false },   // Hyper-Tunnel Jump Ramp 1
+            TrackObstacle { u: 0.240, lane: 2.6, half_w: 3.4, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.300, lane: -2.4, half_w: 3.4, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.360, lane: 0.0, half_w: 3.1, is_ramp: true, triggered: false },   // Tunnel Exit Jump Kicker!
+            TrackObstacle { u: 0.445, lane: -1.6, half_w: 3.2, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.515, lane: -2.2, half_w: 3.4, is_ramp: false, triggered: false }, // Banked Turn Hazard
+            TrackObstacle { u: 0.590, lane: 0.0, half_w: 3.1, is_ramp: true, triggered: false },   // Orbital Apex Ramp!
+            TrackObstacle { u: 0.668, lane: 2.4, half_w: 3.4, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.740, lane: -2.2, half_w: 3.4, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.802, lane: 1.8, half_w: 3.4, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.865, lane: 0.0, half_w: 3.2, is_ramp: true, triggered: false },   // Final Chute Big Jump!
+            TrackObstacle { u: 0.925, lane: -2.2, half_w: 3.4, is_ramp: false, triggered: false },
         ];
 
         Self {
             track,
             build,
+            prev_best_s,
             elapsed: 0.0,
             finished: false,
             finish_place: 1,
             best_lap_s: 99.0,
-            callout_text: "DRAG STRIP LAUNCH! SHIFT IN GREEN ZONE!",
+            callout_text: "CITADEL HYPER-TUNNEL LAUNCH! SHIFT IN GREEN ZONE!",
             callout_col: [0.22, 0.96, 1.0, 1.0],
             callout_timer: 2.2,
             racers,
@@ -812,67 +1033,72 @@ impl SwoopRaceState {
 
     /// Resets the 1-lap timed race cleanly for instant retry (`R` key after finish).
     pub fn reset(&mut self) {
-        *self = Self::new(self.track, self.build);
+        let best = match (self.prev_best_s, self.finished) {
+            (Some(p), true) if self.best_lap_s > 1.0 => Some(p.min(self.best_lap_s)),
+            (None, true) if self.best_lap_s > 1.0 => Some(self.best_lap_s),
+            (p, _) => p,
+        };
+        *self = Self::new_with_best(self.track, self.build, best);
     }
 
     /// Sector label for HUD display.
     fn sector_name(&self, u: f32) -> &'static str {
         if u < 0.42 {
-            "SECTOR 1: DRAG STRIP"
+            "SECTOR 1: CITADEL HYPER-TUNNEL DRAG STRIP"
         } else if u < 0.74 {
-            "SECTOR 2: BANKED PODRACER TURN"
+            "SECTOR 2: ORBITAL BANKED PODRACER TURN"
         } else {
-            "SECTOR 3: FINAL JUMP & FINISH CHUTE"
+            "SECTOR 3: FINAL CHICANE & FINISH GANTRY"
         }
     }
 
-    /// 1-Lap Parametric Track Centerline (C1-smooth):
-    /// - `u in [0.00, 0.42]`: 920 m Iconic Drag Strip Straightaway (`+Z`)
-    /// - `u in [0.42, 0.74]`: 700 m Sweeping 180-deg Banked Podracer Turn (`R = 145 m`, up to 28 deg banking + crest!)
-    /// - `u in [0.74, 1.00]`: 580 m Return Chicane & High-Speed Finish Chute (`-Z`)
+    /// 1-Lap Parametric Track Centerline (C1-smooth, 4,400 m full scale):
+    /// - `u in [0.00, 0.42]`: 1,850 m Enclosed Citadel Hyper-Tunnel Drag Strip (`+Z`)
+    /// - `u in [0.42, 0.74]`: 1,400 m Sweeping 180-deg Banked Orbital Podracer Turn (`R = 285 m`, up to 28 deg!)
+    /// - `u in [0.74, 1.00]`: 1,150 m Return Chicane & High-Speed Finish Chute (`-Z`)
     /// Returns `(center_pos, fwd, right, up, bank_rad, curvature_sign)`.
     fn track_frame(&self, u_raw: f32) -> (Vec3, Vec3, Vec3, Vec3, f32, f32) {
         let u = u_raw.clamp(0.0, 1.02);
         let turn_r = match self.track {
-            SwoopTrack::TelosOrbital => 145.0f32,
-            SwoopTrack::DantooineTriOval => 155.0f32,
-            SwoopTrack::OnderonColiseum => 138.0f32,
-            SwoopTrack::NarShaddaaGrandPrix => 142.0f32,
+            SwoopTrack::TelosOrbital => 285.0f32,
+            SwoopTrack::DantooineTriOval => 305.0f32,
+            SwoopTrack::OnderonColiseum => 270.0f32,
+            SwoopTrack::NarShaddaaGrandPrix => 278.0f32,
         };
-        let drag_len = 920.0f32;
+        let drag_len = 1850.0f32;
         let chicane_amp = match self.track {
-            SwoopTrack::TelosOrbital => 14.0f32,
-            SwoopTrack::DantooineTriOval => 18.0f32,
-            SwoopTrack::OnderonColiseum => 22.0f32,
-            SwoopTrack::NarShaddaaGrandPrix => 24.0f32,
+            SwoopTrack::TelosOrbital => 22.0f32,
+            SwoopTrack::DantooineTriOval => 26.0f32,
+            SwoopTrack::OnderonColiseum => 32.0f32,
+            SwoopTrack::NarShaddaaGrandPrix => 36.0f32,
         };
 
         let sample_pos = |t: f32| -> Vec3 {
             if t <= 0.42 {
                 let s = t / 0.42;
                 let z = s * drag_len;
-                let y = 3.5 * (s * PI).sin();
+                let y = 4.5 * (s * PI).sin();
                 Vec3::new(0.0, y, z)
             } else if t <= 0.74 {
                 let s = (t - 0.42) / 0.32;
                 let ang = PI * (1.0 - s); // PI -> 0 (sweeping right-hand 180 deg turn)
                 let x = turn_r * (1.0 - ang.cos());
                 let z = drag_len + turn_r * ang.sin();
-                // Dramatic Podracer canyon crest through the banked turn!
-                let y = 14.5 * (s * PI).sin().powf(1.2);
+                // Dramatic Podracer orbital viaduct crest through the banked turn!
+                let y = 24.0 * (s * PI).sin().powf(1.2);
                 Vec3::new(x, y, z)
             } else {
                 let s = (t - 0.74) / 0.26;
-                let z = drag_len - s * 580.0;
+                let z = drag_len - s * 1150.0;
                 // Smooth C1-matched return chicane (zero lateral slope at s=0)
                 let x = 2.0 * turn_r + chicane_amp * (s * TAU).sin() * (s * PI).sin();
-                let y = 4.0 * (s * PI).sin();
+                let y = 6.0 * (s * PI).sin();
                 Vec3::new(x, y, z)
             }
         };
 
         let p0 = sample_pos(u);
-        let p1 = sample_pos((u + 0.0025).min(1.03));
+        let p1 = sample_pos((u + 0.0020).min(1.03));
         let fwd = (p1 - p0).normalize_or_zero();
         let fwd = if fwd.length_squared() < 1e-5 { Vec3::Z } else { fwd };
 
@@ -899,14 +1125,15 @@ impl SwoopRaceState {
     }
 
     /// Top speed cap (m/s) for each transmission gear (`1..=5`), scaled by SwoopBuild upgrades!
+    /// Calibrated to 4,400 m circuit: stock G5 = 435 km/h (~43-45 s lap), upgraded G5 = ~520 km/h (~35-37 s)!
     fn gear_cap_mps(&self, gear: u8) -> f32 {
-        let upgrade_bonus = ((self.build.top_speed_kmh() - 410.0) / 3.6).max(0.0);
+        let upgrade_bonus = ((self.build.top_speed_kmh() - 410.0) / 3.6).max(0.0) * 0.72;
         let base_kmh = match gear {
-            1 => 195.0,
-            2 => 285.0,
-            3 => 375.0,
-            4 => 465.0,
-            _ => 555.0,
+            1 => 170.0,
+            2 => 238.0,
+            3 => 306.0,
+            4 => 372.0,
+            _ => 436.0,
         };
         base_kmh / 3.6 + upgrade_bonus * (gear as f32 / 5.0)
     }
@@ -1041,11 +1268,11 @@ impl SwoopRaceState {
                 if p.rpm >= 0.68 {
                     // Clean / Perfect Shift in the green zone!
                     p.gear += 1;
-                    let kick = if p.rpm >= 0.76 && p.rpm <= 0.98 { 11.5 } else { 5.5 };
+                    let kick = if p.rpm >= 0.76 && p.rpm <= 0.98 { 5.2 } else { 2.4 };
                     p.speed_mps += kick;
                     p.heat = (p.heat - 4.0).max(0.0);
                     callout = Some((
-                        if kick > 9.0 { "PERFECT SHIFT! GEAR UP!" } else { "GOOD SHIFT! GEAR UP!" },
+                        if kick > 4.0 { "PERFECT SHIFT! GEAR UP!" } else { "GOOD SHIFT! GEAR UP!" },
                         [0.24, 1.0, 0.42, 1.0],
                         1.0,
                     ));
@@ -1071,8 +1298,8 @@ impl SwoopRaceState {
                 p.drift_charge = (p.drift_charge + charge_rate * dt).min(1.0);
             } else {
                 if was_drifting && p.drift_charge >= 0.35 {
-                    p.drift_surge_timer = 1.25 + p.drift_charge * 0.85;
-                    p.speed_mps += 18.0 + p.drift_charge * 18.0;
+                    p.drift_surge_timer = 1.40 + p.drift_charge * 0.90;
+                    p.speed_mps += 10.0 + p.drift_charge * 10.0;
                     callout = Some(("DRIFT EXIT SURGE!", [1.0, 0.78, 0.16, 1.0], 1.2));
                 }
                 p.drift_charge = (p.drift_charge - 1.4 * dt).max(0.0);
@@ -1088,7 +1315,7 @@ impl SwoopRaceState {
                 p.boosting = false;
             } else if want_boost && !braking {
                 p.boosting = true;
-                let heat_rate = (27.0 - (self.build.thruster as f32) * 3.5).max(14.0);
+                let heat_rate = (26.0 - (self.build.thruster as f32) * 3.5).max(13.0);
                 p.heat = (p.heat + heat_rate * dt).min(100.0);
                 if p.heat >= 99.5 {
                     p.overheated = true;
@@ -1102,34 +1329,34 @@ impl SwoopRaceState {
                 p.heat = (p.heat + rev_heat * dt).clamp(0.0, 100.0);
             }
 
-            // 5. Compute Target Speed (Maintaining Gear 5 + Boost + Drift Surge + Boost Pads!)
+            // 5. Compute Target Speed (Weightier, realistic turbine spool across Gears 1-5!)
             let active_cap = gear_caps[(p.gear as usize - 1).min(4)];
             let mut target_speed = active_cap * throttle;
             if p.boosting {
-                target_speed += boost_mps * (0.65 + 0.08 * p.gear as f32);
+                target_speed += boost_mps * (0.48 + 0.06 * p.gear as f32);
             }
             if p.drift_surge_timer > 0.0 {
-                target_speed += 28.0 * vane_bonus;
+                target_speed += 18.0 * vane_bonus;
             }
             if p.pad_boost_timer > 0.0 {
-                target_speed += 36.0;
+                target_speed += 22.0;
             }
             if p.overheated {
-                target_speed *= 0.76;
+                target_speed *= 0.78;
             }
             if p.drifting {
                 // Slight lateral drag while sliding sideways, rewarded big on Drift Exit Surge!
                 target_speed *= 0.94;
             }
             if p.hit_timer > 0.0 {
-                target_speed *= 0.70;
+                target_speed *= 0.72;
             }
 
             let accel = if target_speed > p.speed_mps {
-                // Crisp punchy acceleration in lower gears + smooth high-gear pull
-                44.0 + (6 - p.gear) as f32 * 8.5 + if p.boosting || p.pad_boost_timer > 0.0 { 42.0 } else { 0.0 }
+                // Deliberate, weighty repulsor-turbine spooling so every shift & boost pad matters!
+                13.5 + (6 - p.gear) as f32 * 2.6 + if p.boosting || p.pad_boost_timer > 0.0 { 14.0 } else { 0.0 }
             } else {
-                38.0
+                26.0
             };
             p.speed_mps += (target_speed - p.speed_mps).clamp(-accel * dt, accel * dt);
 
@@ -1138,12 +1365,12 @@ impl SwoopRaceState {
             let air_steer_mul = if p.height > 0.1 { 0.65 } else { 1.0 };
             // Outward centrifugal drift on the high-speed right-hand banked turn pushes bike toward outer left (`-lane`)
             // unless the pilot steers right or holds Drift!
-            let centrifugal = -curv * (p.speed_mps / 145.0).powf(1.3) * if p.drifting { 3.2 } else { 8.4 };
+            let centrifugal = -curv * (p.speed_mps / 120.0).powf(1.3) * if p.drifting { 2.8 } else { 7.6 };
             p.lane += (steer * 16.5 * grip * drift_steer_mul * air_steer_mul + centrifugal) * dt;
 
             if p.lane.abs() > 10.4 {
                 p.lane = p.lane.clamp(-10.4, 10.4);
-                p.speed_mps *= 0.965;
+                p.speed_mps *= (1.0 - 0.85 * dt).max(0.5);
                 if p.gear > 2 && p.speed_mps < active_cap * 0.78 {
                     p.gear -= 1;
                 }
@@ -1153,9 +1380,9 @@ impl SwoopRaceState {
 
             // 7. Boost Pads Pickup
             for &(pu, pl) in &self.boost_pads {
-                if (p.u - pu).abs() < 0.008 && (p.lane - pl).abs() < 2.5 && p.height < 1.2 {
-                    p.pad_boost_timer = 1.15;
-                    p.speed_mps = (p.speed_mps + 26.0).min(gear_caps[4] + boost_mps * 1.45);
+                if (p.u - pu).abs() < 0.0055 && (p.lane - pl).abs() < 2.6 && p.height < 1.2 {
+                    p.pad_boost_timer = 1.35;
+                    p.speed_mps = (p.speed_mps + 12.0).min(gear_caps[4] + boost_mps * 1.15);
                     callout = Some(("BOOST PAD!", [0.16, 0.96, 1.0, 1.0], 0.9));
                 }
             }
@@ -1165,18 +1392,18 @@ impl SwoopRaceState {
                 if obs.triggered {
                     continue;
                 }
-                if (p.u - obs.u).abs() < 0.006 && (p.lane - obs.lane).abs() < obs.half_w {
+                if (p.u - obs.u).abs() < 0.0045 && (p.lane - obs.lane).abs() < obs.half_w {
                     if obs.is_ramp {
                         obs.triggered = true;
                         p.z_vel = 18.5;
                         p.height = p.height.max(0.2);
-                        p.pad_boost_timer = 1.35;
-                        p.speed_mps += 20.0;
+                        p.pad_boost_timer = 1.45;
+                        p.speed_mps += 10.0;
                         callout = Some(("JUMP RAMP! AIR BOOST!", [0.22, 1.0, 0.85, 1.0], 1.2));
                     } else if p.height >= 0.85 {
                         // Cleanly jumped over the plasma mine!
                         obs.triggered = true;
-                        p.speed_mps += 8.0;
+                        p.speed_mps += 5.0;
                         callout = Some(("CLEAN JUMP OVER HAZARD!", [0.35, 1.0, 0.48, 1.0], 0.9));
                     } else {
                         // Hit mine -> knocks down 1 gear & scrubs speed!
@@ -1185,14 +1412,14 @@ impl SwoopRaceState {
                         if p.gear > 1 {
                             p.gear -= 1;
                         }
-                        p.speed_mps = (p.speed_mps * 0.68).max(28.0);
+                        p.speed_mps = (p.speed_mps * 0.70).max(24.0);
                         p.bounce = 0.32;
                         callout = Some(("MINE HIT! GEAR DOWN!", [1.0, 0.24, 0.18, 1.0], 1.2));
                     }
                 }
             }
 
-            // 9. Advance along the 2,200 m 1-Lap Timed Circuit!
+            // 9. Advance along the 4,400 m 1-Lap Timed Circuit!
             p.u += (p.speed_mps * dt) / CIRCUIT_LENGTH_M;
             if p.u >= 1.0 {
                 p.u = 1.0;
@@ -1223,132 +1450,326 @@ impl SwoopRaceState {
 
     fn build_scene(&self, aspect: f32) -> (Uniforms3D, Vec<Vert3D>, Vec<Vert2D>, (u32, u32)) {
         let mut mb = MeshBuilder::new();
-        let segs = 132usize;
+        let segs = 220usize;
         let half_w = 12.2f32;
+        let (deck_tint, wall_tint, ring_tint, glass_tint, rail_accent) = match self.track {
+            // Authentic 2004 KOTOR II `211tel` Citadel Station palette (teal-glass floor, light durasteel
+            // oval-ribbed walls, iconic ochre-gold octagonal rings, cyan fluorescent ceiling strips!)
+            SwoopTrack::TelosOrbital => (
+                [0.10, 0.28, 0.34, 2.0],
+                [0.64, 0.68, 0.70, 3.0],
+                [0.86, 0.56, 0.14, 4.0],
+                [0.12, 0.34, 0.42, 5.0],
+                [0.42, 0.92, 1.0, 1.0],
+            ),
+            SwoopTrack::NarShaddaaGrandPrix => (
+                [0.14, 0.12, 0.22, 2.0],
+                [0.34, 0.30, 0.38, 3.0],
+                [0.92, 0.38, 0.14, 4.0],
+                [0.24, 0.12, 0.30, 5.0],
+                [1.0, 0.30, 0.62, 1.0],
+            ),
+            SwoopTrack::OnderonColiseum => (
+                [0.22, 0.18, 0.16, 2.0],
+                [0.66, 0.56, 0.42, 3.0],
+                [0.88, 0.64, 0.20, 4.0],
+                [0.28, 0.22, 0.34, 5.0],
+                [1.0, 0.72, 0.24, 1.0],
+            ),
+            SwoopTrack::DantooineTriOval => (
+                [0.20, 0.22, 0.18, 2.0],
+                [0.62, 0.54, 0.44, 3.0],
+                [0.84, 0.58, 0.22, 4.0],
+                [0.22, 0.34, 0.40, 5.0],
+                [0.98, 0.78, 0.28, 1.0],
+            ),
+        };
 
-        // 1. 1-Lap Drag Strip + Sweeping Banked Podracer Turn + Return Chute Track Ribbon
+        // 1. Full 2005 KOTOR II Citadel Hyper-Tunnel (`u <= 0.42`) -> Open Banked Orbital Skyway (`0.42..0.74`) -> Finish Tunnel (`0.74..1.0`)!
         for i in 0..segs {
             let u0 = (i as f32) / (segs as f32);
             let u1 = ((i + 1) as f32) / (segs as f32);
             let (p0, fwd0, r0, up0, _, _) = self.track_frame(u0);
             let (p1, _, r1, up1, _, _) = self.track_frame(u1);
+            let v0 = u0 * (CIRCUIT_LENGTH_M / 12.0);
+            let v1 = u1 * (CIRCUIT_LENGTH_M / 12.0);
 
-            let road_col = if u0 >= 0.42 && u0 <= 0.74 {
-                // Banked Podracer turn deck tint (slightly warmer metallic contrast!)
-                if i % 2 == 0 { [0.13, 0.12, 0.16, 0.0] } else { [0.16, 0.14, 0.19, 0.0] }
-            } else if i % 2 == 0 {
-                [0.10, 0.11, 0.14, 0.0]
-            } else {
-                [0.12, 0.13, 0.16, 0.0]
-            };
-            mb.push_quad(
+            // Translucent teal-glass sub-deck grid floor (Mat 2)!
+            mb.push_quad_uv(
                 p0 - r0 * half_w,
                 p0 + r0 * half_w,
                 p1 + r1 * half_w,
                 p1 - r1 * half_w,
-                road_col,
+                [0.0, v0],
+                [1.0, v0],
+                [1.0, v1],
+                [0.0, v1],
+                deck_tint,
             );
 
-            // Edge neon strips & center dashes
-            let stripe_col = if u0 >= 0.42 && u0 <= 0.74 {
-                [1.0, 0.62, 0.14, 1.0] // Gold apex rails on the sweeping turn!
-            } else if i % 3 == 0 {
-                [0.18, 0.88, 1.0, 1.0]
-            } else {
-                [0.95, 0.62, 0.14, 1.0]
-            };
-            for &lx in &[-half_w + 0.6, half_w - 0.6] {
-                mb.push_quad(
-                    p0 + r0 * (lx - 0.18) + up0 * 0.06,
-                    p0 + r0 * (lx + 0.18) + up0 * 0.06,
-                    p1 + r1 * (lx + 0.18) + up1 * 0.06,
-                    p1 + r1 * (lx - 0.18) + up1 * 0.06,
-                    stripe_col,
-                );
-            }
-            if i % 2 == 0 {
-                mb.push_quad(
-                    p0 - r0 * 0.22 + up0 * 0.06,
-                    p0 + r0 * 0.22 + up0 * 0.06,
-                    p1 + r1 * 0.22 + up1 * 0.06,
-                    p1 - r1 * 0.22 + up1 * 0.06,
-                    [0.90, 0.92, 0.96, 1.0],
-                );
-            }
-
-            // Inner & outer safety guardrails
-            let rail_col = [0.46, 0.50, 0.58, 0.0];
+            // Structural underside bridge girder beam under every deck span (gives true depth on banked turn!)
+            let under_col = [0.22, 0.25, 0.29, 3.0];
             for &side in &[-1.0f32, 1.0] {
-                let b0 = p0 + r0 * (side * half_w);
-                let b1 = p1 + r1 * (side * half_w);
-                mb.push_quad(b0, b1, b1 + up1 * 2.0, b0 + up0 * 2.0, rail_col);
-                let n_col = if side > 0.0 { [1.0, 0.36, 0.14, 1.0] } else { [0.16, 0.82, 1.0, 1.0] };
-                mb.push_quad(b0 + up0 * 2.0, b1 + up1 * 2.0, b1 + up1 * 2.35, b0 + up0 * 2.35, n_col);
+                let s0 = p0 + r0 * (side * half_w);
+                let s1 = p1 + r1 * (side * half_w);
+                mb.push_quad_uv(
+                    s0,
+                    s1,
+                    s1 - up1 * 3.2,
+                    s0 - up0 * 3.2,
+                    [0.0, v0],
+                    [0.0, v1],
+                    [1.0, v1],
+                    [1.0, v0],
+                    under_col,
+                );
             }
 
-            // Iconic KOTOR Drag-Strip Tunnel Arches (`u < 0.42`) & Banked Turn Pylon Towers (`u >= 0.42`)!
-            if i % 6 == 0 {
-                let rot = Mat4::from_cols(r0.extend(0.0), up0.extend(0.0), fwd0.extend(0.0), Vec4::W);
-                if u0 < 0.42 {
-                    for &side in &[-1.0f32, 1.0] {
-                        let leg = Mat4::from_translation(p0 + r0 * (side * (half_w + 1.0)) + up0 * 5.2) * rot;
-                        mb.push_box(leg, Vec3::new(0.75, 5.4, 0.90), [0.24, 0.28, 0.34, 0.0]);
+            let in_hyper_tunnel = u0 < 0.42 || u0 >= 0.88;
+            if in_hyper_tunnel {
+                // --- AUTHENTIC 2004 KOTOR II `211tel` ENCLOSED OCTAGONAL CITADEL TUNNEL ---
+                // Cross-section vertices matching `ref_211tel_dragstrip.png`:
+                //   floor edge:  (±12.2, 0.0)
+                //   bevel sill:  (±15.8, 2.2) -> recessed-oval brushed durasteel lower bulkhead (Mat 3)
+                //   viewport:    (±15.8, 9.6) -> panoramic dark teal armored glass side viewports (Mat 5)
+                //   upper bevel: (±11.2, 13.8) -> angled brushed durasteel upper ceiling soffit (Mat 3)
+                //   roof spine:  (±2.4, 14.0) -> recessed central ceiling truss with 4-tube cyan/white lamps!
+                for &side in &[-1.0f32, 1.0] {
+                    let c0_0 = p0 + r0 * (side * half_w);
+                    let c1_0 = p1 + r1 * (side * half_w);
+                    let c0_1 = p0 + r0 * (side * 15.8) + up0 * 2.2;
+                    let c1_1 = p1 + r1 * (side * 15.8) + up1 * 2.2;
+                    let c0_2 = p0 + r0 * (side * 15.8) + up0 * 9.6;
+                    let c1_2 = p1 + r1 * (side * 15.8) + up1 * 9.6;
+                    let c0_3 = p0 + r0 * (side * 11.2) + up0 * 13.8;
+                    let c1_3 = p1 + r1 * (side * 11.2) + up1 * 13.8;
+                    let c0_4 = p0 + r0 * (side * 2.4) + up0 * 14.0;
+                    let c1_4 = p1 + r1 * (side * 2.4) + up1 * 14.0;
+
+                    // Lower angled durasteel sill with recessed oval panel pockets
+                    mb.push_quad_uv(c0_0, c0_1, c1_1, c1_0, [0.0, v0], [1.0, v0], [1.0, v1], [0.0, v1], wall_tint);
+                    // Side panoramic teal armored glass viewport wall
+                    mb.push_quad_uv(c0_1, c0_2, c1_2, c1_1, [0.0, v0], [1.0, v0], [1.0, v1], [0.0, v1], glass_tint);
+                    // Upper angled durasteel bulkhead soffit
+                    mb.push_quad_uv(c0_2, c0_3, c1_3, c1_2, [0.0, v0], [1.0, v0], [1.0, v1], [0.0, v1], wall_tint);
+                    // Upper flat ceiling flank (with recessed oval pockets)
+                    mb.push_quad_uv(c0_3, c0_4, c1_4, c1_3, [0.0, v0], [1.0, v0], [1.0, v1], [0.0, v1], wall_tint);
+
+                    // Lower glowing cyan-white perimeter floor cove strip (matching 211tel!)
+                    mb.push_quad_uv(
+                        c0_0 + up0 * 0.14,
+                        c0_0 + r0 * (side * 0.42) + up0 * 0.34,
+                        c1_0 + r1 * (side * 0.42) + up1 * 0.34,
+                        c1_0 + up1 * 0.14,
+                        [0.0, v0],
+                        [1.0, v0],
+                        [1.0, v1],
+                        [0.0, v1],
+                        rail_accent,
+                    );
+                }
+
+                // Overhead central recessed ceiling truss spine + blazing 4-tube fluorescent light strips!
+                let sp_l0 = p0 - r0 * 2.4 + up0 * 14.0;
+                let sp_r0 = p0 + r0 * 2.4 + up0 * 14.0;
+                let sp_l1 = p1 - r1 * 2.4 + up1 * 14.0;
+                let sp_r1 = p1 + r1 * 2.4 + up1 * 14.0;
+                mb.push_quad_uv(
+                    sp_l0,
+                    sp_r0,
+                    sp_r1,
+                    sp_l1,
+                    [0.0, v0],
+                    [1.0, v0],
+                    [1.0, v1],
+                    [0.0, v1],
+                    [0.32, 0.36, 0.40, 3.0],
+                );
+                if i % 3 != 0 {
+                    // Iconic 211tel cool-white/cyan 4-tube fluorescent ceiling lamp banks!
+                    for &lx in &[-1.35f32, -0.45, 0.45, 1.35] {
+                        mb.push_quad(
+                            p0 + r0 * (lx - 0.18) + up0 * 13.72,
+                            p0 + r0 * (lx + 0.18) + up0 * 13.72,
+                            p1 + r1 * (lx + 0.18) + up1 * 13.72,
+                            p1 + r1 * (lx - 0.18) + up1 * 13.72,
+                            [0.80, 0.96, 1.0, 1.0],
+                        );
                     }
-                    let beam = Mat4::from_translation(p0 + up0 * 10.6) * rot;
-                    mb.push_box(beam, Vec3::new(half_w + 1.8, 0.72, 0.95), [0.95, 0.56, 0.12, 1.0]);
-                } else {
-                    let outer = p0 - r0 * (half_w + 7.5);
-                    mb.push_box(Mat4::from_translation(outer + Vec3::new(0.0, 15.0, 0.0)), Vec3::new(2.2, 18.0, 2.2), [0.14, 0.16, 0.22, 0.0]);
-                    mb.push_box(Mat4::from_translation(outer + Vec3::new(0.0, 33.5, 0.0)), Vec3::new(2.8, 1.0, 2.8), [1.0, 0.68, 0.18, 1.0]);
+                }
+
+                // ICONIC KOTOR II `211tel` MASSIVE AMBER-GOLD OCTAGONAL RING GATES (with side mounting lugs!)
+                if i % 5 == 2 {
+                    let rot = Mat4::from_cols(r0.extend(0.0), up0.extend(0.0), fwd0.extend(0.0), Vec4::W);
+                    // 8-segment beveled octagonal gold ring hugging the interior of the tunnel!
+                    let ring_pts: [(f32, f32); 8] = [
+                        (-11.8, 0.65),
+                        (-15.0, 2.8),
+                        (-15.0, 9.2),
+                        (-10.8, 13.1),
+                        (10.8, 13.1),
+                        (15.0, 9.2),
+                        (15.0, 2.8),
+                        (11.8, 0.65),
+                    ];
+                    for k in 0..7 {
+                        let (x0, y0) = ring_pts[k];
+                        let (x1, y1) = ring_pts[k + 1];
+                        let mid = Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0);
+                        let dx = x1 - x0;
+                        let dy = y1 - y0;
+                        let seg_len = (dx * dx + dy * dy).sqrt();
+                        let ang = dy.atan2(dx);
+                        let xf = Mat4::from_translation(p0 + r0 * mid.x + up0 * mid.y)
+                            * rot
+                            * Mat4::from_rotation_z(ang);
+                        mb.push_box(xf, Vec3::new(seg_len * 0.5 + 0.25, 0.62, 0.72), ring_tint);
+                    }
+                    // Signature horizontal mounting lugs protruding left & right of the gold ring (exact 211tel detail!)
+                    for &side in &[-1.0f32, 1.0] {
+                        let lug = Mat4::from_translation(p0 + r0 * (side * 15.3) + up0 * 5.8) * rot;
+                        mb.push_box(lug, Vec3::new(0.95, 0.85, 0.90), ring_tint);
+                    }
+                }
+            } else {
+                // --- OPEN HIGH-BANKED ORBITAL PODRACER SKYWAY VIADUCT (`0.42 <= u < 0.88`) ---
+                for &side in &[-1.0f32, 1.0] {
+                    let b0 = p0 + r0 * (side * half_w);
+                    let b1 = p1 + r1 * (side * half_w);
+                    // Lower armored steel barrier wall
+                    mb.push_quad_uv(
+                        b0,
+                        b1,
+                        b1 + up1 * 1.65,
+                        b0 + up0 * 1.65,
+                        [0.0, v0],
+                        [0.0, v1],
+                        [1.0, v1],
+                        [1.0, v0],
+                        wall_tint,
+                    );
+                    // Upper angled transparent teal-glass blast catch-fence (extra tall on outer banked side!)
+                    let fence_h = if side < 0.0 { 4.8 } else { 2.6 };
+                    let flare = if side < 0.0 { 0.85 } else { 0.35 };
+                    mb.push_quad_uv(
+                        b0 + up0 * 1.65,
+                        b1 + up1 * 1.65,
+                        b1 + r1 * (side * flare) + up1 * fence_h,
+                        b0 + r0 * (side * flare) + up0 * fence_h,
+                        [0.0, v0],
+                        [0.0, v1],
+                        [1.0, v1],
+                        [1.0, v0],
+                        glass_tint,
+                    );
+                    // Glowing apex navigation rail along the top of the catch-fence
+                    let trim_col = if side < 0.0 { [1.0, 0.64, 0.16, 1.0] } else { rail_accent };
+                    mb.push_quad(
+                        b0 + r0 * (side * flare) + up0 * fence_h,
+                        b1 + r1 * (side * flare) + up1 * fence_h,
+                        b1 + r1 * (side * flare) + up1 * (fence_h + 0.34),
+                        b0 + r0 * (side * flare) + up0 * (fence_h + 0.34),
+                        trim_col,
+                    );
+                }
+
+                // Sweeping open-skyway structural rib pylons + distant illuminated Citadel Station docking towers!
+                if i % 6 == 0 {
+                    let rot = Mat4::from_cols(r0.extend(0.0), up0.extend(0.0), fwd0.extend(0.0), Vec4::W);
+                    // Cantilevered golden-steel outer skyway C-arch ribs
+                    let rib_l = Mat4::from_translation(p0 - r0 * (half_w + 1.4) + up0 * 4.4) * rot;
+                    mb.push_box(rib_l, Vec3::new(0.65, 5.6, 0.85), wall_tint);
+                    let cap_l = Mat4::from_translation(p0 - r0 * (half_w - 0.6) + up0 * 9.8) * rot * Mat4::from_rotation_z(-0.22);
+                    mb.push_box(cap_l, Vec3::new(2.8, 0.55, 0.85), ring_tint);
+                    // Distant monumental Citadel Station orbital spire outside the hairpin turn!
+                    if i % 12 == 0 {
+                        let outer = p0 - r0 * (half_w + 26.0);
+                        mb.push_box(
+                            Mat4::from_translation(outer + Vec3::new(0.0, 20.0, 0.0)),
+                            Vec3::new(4.2, 48.0, 4.2),
+                            [0.24, 0.30, 0.36, 3.0],
+                        );
+                        mb.push_box(
+                            Mat4::from_translation(outer + Vec3::new(0.0, 69.0, 0.0)),
+                            Vec3::new(5.2, 1.4, 5.2),
+                            [0.24, 0.92, 1.0, 1.0],
+                        );
+                    }
                 }
             }
         }
 
-        // 2. Start Gantry (u = 0.0) & Checkered Finish Gantry (u = 1.0)!
-        for &(ug, col_beam, col_strip) in &[
-            (0.0f32, [0.22, 0.30, 0.42, 0.0], [0.18, 0.94, 1.0, 1.0]),
-            (1.0f32, [0.88, 0.16, 0.14, 0.0], [1.0, 0.88, 0.22, 1.0]),
-        ] {
+        // 2. Start Gantry (u = 0.0), Tunnel Breakout Portal (u = 0.42) & Checkered Finish Gantry (u = 1.0)!
+        for &(ug, is_finish) in &[(0.0f32, false), (0.42f32, false), (1.0f32, true)] {
             let (p0, fwd, r0, u0, _, _) = self.track_frame(ug);
             let rot = Mat4::from_cols(r0.extend(0.0), u0.extend(0.0), fwd.extend(0.0), Vec4::W);
             for &side in &[-1.0f32, 1.0] {
-                let pillar = Mat4::from_translation(p0 + r0 * (side * (half_w + 1.2)) + u0 * 6.5) * rot;
-                mb.push_box(pillar, Vec3::new(0.85, 6.8, 0.95), [0.22, 0.25, 0.32, 0.0]);
+                let pillar = Mat4::from_translation(p0 + r0 * (side * (half_w + 1.4)) + u0 * 7.0) * rot;
+                mb.push_box(pillar, Vec3::new(1.1, 7.2, 1.3), [0.34, 0.38, 0.44, 3.0]);
             }
-            let beam = Mat4::from_translation(p0 + u0 * 12.6) * rot;
-            mb.push_box(beam, Vec3::new(half_w + 2.0, 1.25, 1.1), col_beam);
-            let strip = Mat4::from_translation(p0 + u0 * 11.2) * rot;
-            mb.push_box(strip, Vec3::new(half_w + 1.2, 0.32, 1.22), col_strip);
+            let beam = Mat4::from_translation(p0 + u0 * 13.4) * rot;
+            mb.push_box(
+                beam,
+                Vec3::new(half_w + 2.4, 1.45, 1.4),
+                if is_finish { [0.95, 0.95, 0.95, 9.0] } else { ring_tint },
+            );
+            let strip = Mat4::from_translation(p0 + u0 * 11.8) * rot;
+            mb.push_box(
+                strip,
+                Vec3::new(half_w + 1.2, 0.36, 1.52),
+                if is_finish { [1.0, 0.88, 0.22, 1.0] } else { [0.22, 0.96, 1.0, 1.0] },
+            );
         }
 
-        // 3. Glowing Cyan Chevron Boost Pads
+        // 3. Animated Scrolling KOTOR II Cyan-Gold Chevron Boost Pads (Mat 6)!
         for &(pu, pl) in &self.boost_pads {
             let (p0, fwd, r0, u0, _, _) = self.track_frame(pu);
-            let rot = Mat4::from_cols(r0.extend(0.0), u0.extend(0.0), fwd.extend(0.0), Vec4::W);
-            let xf = Mat4::from_translation(p0 + r0 * pl + u0 * 0.12) * rot;
-            mb.push_box(xf, Vec3::new(2.1, 0.07, 5.4), [0.12, 0.94, 1.0, 1.0]);
-            let inner = Mat4::from_translation(p0 + r0 * pl + u0 * 0.19) * rot;
-            mb.push_box(inner, Vec3::new(0.95, 0.06, 3.8), [1.0, 0.94, 0.45, 1.0]);
+            let center = p0 + r0 * pl + u0 * 0.14;
+            let hw = 2.35f32;
+            let hl = 6.2f32;
+            mb.push_quad_uv(
+                center - r0 * hw - fwd * hl,
+                center + r0 * hw - fwd * hl,
+                center + r0 * hw + fwd * hl,
+                center - r0 * hw + fwd * hl,
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 1.0],
+                [0.12, 0.94, 1.0, 6.0],
+            );
         }
 
-        // 4. Jump Ramps & Jumpable Plasma Mines / Barriers!
+        // 4. Riveted Hydraulic Jump Ramps (Mat 7) & Crackling Plasma Barrier Mines (Mat 8)!
         for obs in &self.obstacles {
             let (p0, fwd, r0, u0, _, _) = self.track_frame(obs.u);
             let rot = Mat4::from_cols(r0.extend(0.0), u0.extend(0.0), fwd.extend(0.0), Vec4::W);
             let base = p0 + r0 * obs.lane;
+            let hw = obs.half_w * 0.92;
             if obs.is_ramp {
-                // Tilted glowing emerald/cyan launch ramp!
-                let xf = Mat4::from_translation(base + u0 * 0.70) * rot * Mat4::from_rotation_x(-0.24);
-                mb.push_box(xf, Vec3::new(obs.half_w * 0.9, 0.16, 4.2), [0.16, 0.95, 0.68, 1.0]);
-                let trim = Mat4::from_translation(base + u0 * 1.45 + fwd * 3.8) * rot;
-                mb.push_box(trim, Vec3::new(obs.half_w * 0.92, 0.14, 0.25), [1.0, 0.92, 0.30, 1.0]);
+                // Beveled hydraulic steel wedge ramp with hazard trim & scrolling launch chevrons!
+                let a = base - r0 * hw - fwd * 4.5 + u0 * 0.08;
+                let b = base + r0 * hw - fwd * 4.5 + u0 * 0.08;
+                let c = base + r0 * hw + fwd * 4.5 + u0 * 1.95;
+                let d = base - r0 * hw + fwd * 4.5 + u0 * 1.95;
+                mb.push_quad_uv(a, b, c, d, [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.20, 0.95, 0.72, 7.0]);
+                // Side steel wedge gussets & hydraulic rear struts
+                mb.push_tri(a, d, base - r0 * hw + fwd * 4.5 + u0 * 0.05, [0.34, 0.38, 0.42, 3.0]);
+                mb.push_tri(b, base + r0 * hw + fwd * 4.5 + u0 * 0.05, c, [0.34, 0.38, 0.42, 3.0]);
+                let lip = Mat4::from_translation(base + u0 * 1.98 + fwd * 4.5) * rot;
+                mb.push_box(lip, Vec3::new(hw, 0.14, 0.22), [1.0, 0.90, 0.28, 1.0]);
             } else {
-                // Low glowing crimson plasma hazard barrier (jumpable with Space / A!)
-                let xf = Mat4::from_translation(base + u0 * 0.55) * rot;
-                mb.push_box(xf, Vec3::new(obs.half_w * 0.9, 0.50, 0.55), [0.98, 0.18, 0.14, 1.0]);
-                for &sx in &[-obs.half_w * 0.85, obs.half_w * 0.85] {
-                    let post = Mat4::from_translation(base + r0 * sx + u0 * 0.80) * rot;
-                    mb.push_box(post, Vec3::new(0.28, 0.80, 0.38), [0.35, 0.38, 0.44, 0.0]);
+                // Crackling crimson plasma energy barrier stretched between armored steel emitter posts!
+                let a = base - r0 * hw + u0 * 0.18;
+                let b = base + r0 * hw + u0 * 0.18;
+                let c = base + r0 * hw + u0 * 1.18;
+                let d = base - r0 * hw + u0 * 1.18;
+                mb.push_quad_uv(a, b, c, d, [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [1.0, 0.22, 0.14, 8.0]);
+                for &sx in &[-hw, hw] {
+                    let post = Mat4::from_translation(base + r0 * sx + u0 * 0.85) * rot;
+                    mb.push_box(post, Vec3::new(0.36, 0.88, 0.48), [0.34, 0.38, 0.44, 3.0]);
+                    let cap = Mat4::from_translation(base + r0 * sx + u0 * 1.80) * rot;
+                    mb.push_box(cap, Vec3::new(0.22, 0.16, 0.22), [1.0, 0.28, 0.14, 1.0]);
                 }
             }
         }
@@ -1402,6 +1823,7 @@ impl SwoopRaceState {
                         pos: wp.to_array(),
                         norm: wn.to_array(),
                         col,
+                        uv: [0.0, 0.0],
                     });
                 }
             } else {
@@ -1481,37 +1903,38 @@ impl SwoopRaceState {
         let proj = Mat4::perspective_rh(fov_deg.to_radians(), aspect, 0.25, 1400.0);
         let view = Mat4::look_at_rh(cam_pos, cam_target, up);
 
-        let (sky_top, sky_hor, sky_acc) = match self.track {
-            SwoopTrack::TelosOrbital => ([0.04, 0.12, 0.24, 1.0], [0.16, 0.38, 0.56, 1.0], [0.22, 0.86, 1.0, 1.0]),
-            SwoopTrack::DantooineTriOval => ([0.14, 0.24, 0.44, 1.0], [0.78, 0.54, 0.28, 1.0], [1.0, 0.72, 0.24, 1.0]),
-            SwoopTrack::OnderonColiseum => ([0.10, 0.06, 0.22, 1.0], [0.46, 0.20, 0.38, 1.0], [1.0, 0.48, 0.20, 1.0]),
-            SwoopTrack::NarShaddaaGrandPrix => ([0.03, 0.02, 0.10, 1.0], [0.20, 0.08, 0.28, 1.0], [1.0, 0.26, 0.58, 1.0]),
+        let (sky_top, sky_hor, sky_acc, theme_id) = match self.track {
+            SwoopTrack::TelosOrbital => ([0.01, 0.04, 0.09, 1.0], [0.08, 0.22, 0.30, 1.0], [0.22, 0.88, 1.0, 1.0], 0.0),
+            SwoopTrack::DantooineTriOval => ([0.14, 0.24, 0.44, 1.0], [0.78, 0.54, 0.28, 1.0], [1.0, 0.72, 0.24, 1.0], 1.0),
+            SwoopTrack::OnderonColiseum => ([0.10, 0.06, 0.22, 1.0], [0.46, 0.20, 0.38, 1.0], [1.0, 0.48, 0.20, 1.0], 2.0),
+            SwoopTrack::NarShaddaaGrandPrix => ([0.03, 0.02, 0.10, 1.0], [0.20, 0.08, 0.28, 1.0], [1.0, 0.26, 0.58, 1.0], 3.0),
         };
 
         let uniforms = Uniforms3D {
             view_proj: (proj * view).to_cols_array_2d(),
             cam_pos: cam_pos.extend(1.0).to_array(),
-            light_dir: Vec3::new(0.45, 0.82, 0.35).normalize().extend(0.0).to_array(),
+            light_dir: Vec3::new(0.32, 0.90, 0.28).normalize().extend(0.0).to_array(),
             sky_top,
             sky_horizon: sky_hor,
             sky_accent: sky_acc,
-            params: [self.elapsed, 0.0, 0.0, 0.0],
+            params: [self.elapsed, 0.0, 0.0, theme_id],
         };
 
         // Crisp 2D Podracer Telemetry HUD (1280x720 virtual space)
         let mut hud = Hud2D::new(1280, 720);
         // Top-center 1-Lap Timed Stopwatch & Track Progress Banner
-        hud.rect(290.0, 12.0, 700.0, 72.0, [0.03, 0.05, 0.09, 0.82]);
-        hud.rect_outline(290.0, 12.0, 700.0, 72.0, 2.0, [0.18, 0.84, 1.0, 0.90]);
+        hud.rect(260.0, 12.0, 760.0, 72.0, [0.03, 0.05, 0.09, 0.84]);
+        hud.rect_outline(260.0, 12.0, 760.0, 72.0, 2.0, [0.18, 0.84, 1.0, 0.90]);
         hud.text_centered(640.0, 18.0, 2.0, [1.0, 0.86, 0.26, 1.0], self.track.display_name());
         let mins = (self.elapsed / 60.0).floor() as u32;
         let secs = self.elapsed % 60.0;
-        let rec = self.track.target_record_s();
+        let rec = self.prev_best_s.map_or(self.track.target_record_s(), |b| b.min(self.track.target_record_s()));
+        let rec_tag = if self.prev_best_s.is_some_and(|b| b <= self.track.target_record_s()) { "YOUR #1" } else { "RECORD" };
         let stats = format!(
-            "TIME {:01}:{:05.2}   RECORD 0:{:05.2}   1 LAP   {:02.0}%",
+            "TIME {:01}:{:05.2}   {rec_tag} {}   1 LAP   {:02.0}%",
             mins,
             secs,
-            rec,
+            SwoopTrack::format_time(rec),
             self.player_progress() * 100.0
         );
         hud.text_centered(640.0, 40.0, 2.0, [0.88, 0.97, 1.0, 1.0], &stats);
@@ -1520,7 +1943,9 @@ impl SwoopRaceState {
         hud.rect(320.0, 62.0, 640.0 * self.player_progress(), 10.0, [0.18, 0.92, 1.0, 1.0]);
         hud.rect(320.0 + 640.0 * 0.42, 60.0, 3.0, 14.0, [1.0, 0.72, 0.18, 1.0]);
         hud.rect(320.0 + 640.0 * 0.74, 60.0, 3.0, 14.0, [1.0, 0.72, 0.18, 1.0]);
-        hud.text_centered(640.0, 88.0, 1.6, [0.78, 0.90, 0.98, 1.0], self.sector_name(p.u));
+        hud.rect(390.0, 82.0, 500.0, 22.0, [0.02, 0.05, 0.10, 0.80]);
+        hud.rect_outline(390.0, 82.0, 500.0, 22.0, 1.0, [0.20, 0.72, 0.92, 0.55]);
+        hud.text_centered(640.0, 87.0, 1.6, [0.84, 0.95, 1.0, 1.0], self.sector_name(p.u));
 
         // Transient Action Callout Banner (PERFECT SHIFT!, DRIFT SURGE!, BOOST PAD!, JUMP RAMP!)
         if self.callout_timer > 0.0 {
@@ -1583,14 +2008,31 @@ impl SwoopRaceState {
         hud.text(30.0, 674.0, 1.65, [0.85, 0.92, 0.98, 1.0], "A/D STEER | E/RB SHIFT | SPACE/A JUMP | SHIFT/LT DRIFT | F/X BOOST | ESC EXIT");
 
         if self.finished {
-            let beat = self.best_lap_s <= self.track.target_record_s();
-            hud.rect(310.0, 240.0, 660.0, 210.0, [0.04, 0.06, 0.12, 0.93]);
-            hud.rect_outline(310.0, 240.0, 660.0, 210.0, 3.0, if beat { [1.0, 0.84, 0.22, 1.0] } else { [0.22, 0.86, 1.0, 1.0] });
-            let hdr = if beat { "NEW TRACK RECORD!" } else { "RUN COMPLETE!" };
-            hud.text_centered(640.0, 266.0, 3.2, if beat { [1.0, 0.88, 0.26, 1.0] } else { [0.26, 0.94, 1.0, 1.0] }, hdr);
-            let tline = format!("TIME {:01}:{:05.2}   (TARGET 0:{:05.2})", mins, secs, rec);
-            hud.text_centered(640.0, 326.0, 2.2, [0.92, 0.96, 1.0, 1.0], &tline);
-            hud.text_centered(640.0, 376.0, 2.0, [0.24, 1.0, 0.56, 1.0], "[R] RACE AGAIN   |   [ENTER / ESC] RETURN TO PADDOCK");
+            let best_overall = self.prev_best_s.map_or(self.best_lap_s, |p| p.min(self.best_lap_s));
+            let beat = best_overall <= self.track.target_record_s();
+            let standings = self.track.standings(Some(best_overall), "YOU - THE EXILE");
+            hud.rect(270.0, 175.0, 740.0, 340.0, [0.03, 0.05, 0.11, 0.94]);
+            hud.rect_outline(270.0, 175.0, 740.0, 340.0, 3.0, if beat { [1.0, 0.84, 0.22, 1.0] } else { [0.22, 0.86, 1.0, 1.0] });
+            let hdr = if beat { "NEW #1 TRACK CHAMPION!" } else { "RUN COMPLETE!" };
+            hud.text_centered(640.0, 198.0, 3.0, if beat { [1.0, 0.88, 0.26, 1.0] } else { [0.26, 0.94, 1.0, 1.0] }, hdr);
+            let tline = format!("YOUR TIME  {}   (CHAMPS MARK  {})", SwoopTrack::format_time(self.best_lap_s), SwoopTrack::format_time(self.track.target_record_s()));
+            hud.text_centered(640.0, 240.0, 1.9, [0.92, 0.96, 1.0, 1.0], &tline);
+            hud.text_centered(640.0, 274.0, 1.8, [0.55, 0.88, 1.0, 1.0], "PLANETARY LEADERBOARD");
+            for (idx, (rank, name, t_s, is_p)) in standings.iter().take(4).enumerate() {
+                let ry = 304.0 + (idx as f32) * 34.0;
+                if *is_p {
+                    hud.rect(310.0, ry - 4.0, 660.0, 28.0, [0.12, 0.26, 0.36, 0.90]);
+                    hud.rect_outline(310.0, ry - 4.0, 660.0, 28.0, 1.5, [1.0, 0.84, 0.22, 0.95]);
+                }
+                let col = if *is_p {
+                    [1.0, 0.92, 0.36, 1.0]
+                } else {
+                    [0.82, 0.88, 0.94, 1.0]
+                };
+                let row_txt = format!("#{rank}  {:<24}  {}", name.to_uppercase(), SwoopTrack::format_time(*t_s));
+                hud.text(332.0, ry + 2.0, 1.9, col, &row_txt);
+            }
+            hud.text_centered(640.0, 466.0, 1.9, [0.24, 1.0, 0.56, 1.0], "[R] RACE AGAIN   |   [ENTER / ESC] RETURN TO PADDOCK");
         }
 
         (uniforms, mb.verts, hud.verts, (1280, 720))
@@ -2251,6 +2693,7 @@ impl ArcadeGpu {
                         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
                         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
                         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 24, shader_location: 2 },
+                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 40, shader_location: 3 },
                     ],
                 }],
             },
@@ -2395,7 +2838,9 @@ impl PhaseDArcadeHost {
         self.mouse_boost = false;
         self.pending_completion = None;
         self.active = Some(match req {
-            ArcadeLaunch::Swoop { track, build } => ActiveArcade::Swoop(SwoopRaceState::new(track, build)),
+            ArcadeLaunch::Swoop { track, build, best_cs } => ActiveArcade::Swoop(
+                SwoopRaceState::new_with_best(track, build, (best_cs > 0).then(|| best_cs as f32 / 100.0)),
+            ),
             ArcadeLaunch::Starfighter { mission } => ActiveArcade::Starfighter(StarfighterState::new(mission)),
         });
     }
@@ -2932,9 +3377,9 @@ mod tests {
             }
             race.step(1.0 / 30.0, &keys, false, false);
         }
-        assert!(race.player_progress() > start_u + 0.08, "swoop must blast down drag strip");
-        assert!(race.player_gear() >= 3, "shifting must climb gears (got G{})", race.player_gear());
-        assert!(race.player_speed_kmh() > 300.0, "upgraded boosted swoop must exceed 300 km/h");
+        assert!(race.player_progress() > start_u + 0.03, "swoop must accelerate smoothly down Citadel tunnel");
+        assert!(race.player_gear() >= 2, "shifting must climb gears (got G{})", race.player_gear());
+        assert!(race.player_speed_kmh() > 210.0, "upgraded boosted swoop must pull cleanly past 210 km/h after 2.5s");
         assert!(race.player_heat() > 15.0, "manual boost must raise core heat");
 
         // Test Repulsor Drift into the sweeping banked turn!
@@ -2952,6 +3397,81 @@ mod tests {
         let (_, v3, v2, _) = race.build_scene(16.0 / 9.0);
         assert!(v3.len() > 2500, "drag strip + banked turn + jump ramps + bikes must emit rich 3D geometry");
         assert!(v2.len() > 100, "tachometer & stopwatch HUD must emit 2D vertices");
+    }
+
+    #[test]
+    fn swoop_lap_pacing_is_35_to_46_seconds_not_13_seconds() {
+        // Stock bike clean-shifted cruise -> ~40..47 s realistic lap!
+        let mut stock = SwoopRaceState::new(SwoopTrack::TelosOrbital, SwoopBuild::default());
+        stock.boost_pads.clear();
+        stock.obstacles.clear();
+        let mut keys = HashSet::new();
+        keys.insert(KeyCode::KeyW);
+        let dt = 1.0 / 60.0;
+        for _ in 0..3600 {
+            if stock.finished {
+                break;
+            }
+            if stock.player_gear() < 5 && stock.racers[0].rpm >= 0.85 {
+                keys.insert(KeyCode::KeyE);
+            } else {
+                keys.remove(&KeyCode::KeyE);
+            }
+            if stock.racers[0].lane < -0.5 {
+                keys.insert(KeyCode::KeyD);
+            } else {
+                keys.remove(&KeyCode::KeyD);
+            }
+            stock.step(dt, &keys, false, false);
+        }
+        assert!(stock.finished, "stock swoop run must finish 1 lap within 60s");
+        assert!(
+            (37.5..=47.0).contains(&stock.elapsed),
+            "stock Telos swoop lap must feel authentic (~39-46s, not 13s!), got {:.2}s",
+            stock.elapsed
+        );
+
+        // Upgraded champion bike (Tier 3 engine/thruster + clean shifts + boost) -> beats 38.0s record!
+        let mut pro = SwoopRaceState::new(
+            SwoopTrack::TelosOrbital,
+            SwoopBuild { chassis: 2, engine: 3, thruster: 3, gyro: 3, vanes: 2, paint: 2 },
+        );
+        pro.boost_pads.clear();
+        pro.obstacles.clear();
+        let mut pkeys = HashSet::new();
+        pkeys.insert(KeyCode::KeyW);
+        for _ in 0..3600 {
+            if pro.finished {
+                break;
+            }
+            if pro.player_gear() < 5 && pro.racers[0].rpm >= 0.84 {
+                pkeys.insert(KeyCode::KeyE);
+            } else {
+                pkeys.remove(&KeyCode::KeyE);
+            }
+            if pro.racers[0].lane < -0.5 {
+                pkeys.insert(KeyCode::KeyD);
+            } else {
+                pkeys.remove(&KeyCode::KeyD);
+            }
+            if pro.player_gear() >= 3 && pro.player_heat() < 75.0 {
+                pkeys.insert(KeyCode::KeyF);
+            } else {
+                pkeys.remove(&KeyCode::KeyF);
+            }
+            pro.step(dt, &pkeys, false, false);
+        }
+        assert!(pro.finished, "upgraded swoop run must finish 1 lap");
+        assert!(
+            pro.elapsed < SwoopTrack::TelosOrbital.racer_times_s()[0],
+            "upgraded boosted Telos run ({:.2}s) must be able to beat Syla'na's 38.00s record!",
+            pro.elapsed
+        );
+        assert!(
+            pro.elapsed >= 26.0,
+            "upgraded Telos run must still be realistic (>=26s), got {:.2}s",
+            pro.elapsed
+        );
     }
 
     #[test]
@@ -2982,6 +3502,7 @@ mod tests {
         host.launch(ArcadeLaunch::Swoop {
             track: SwoopTrack::TelosOrbital,
             build: SwoopBuild::default(),
+            best_cs: 0,
         });
         assert!(host.is_active(), "host must activate immediately upon Hit the Track");
         // Verify keyboard + LMB shift + RMB boost all drive the host without RedeemedPlaytest.

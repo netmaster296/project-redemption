@@ -7975,6 +7975,17 @@ pub(crate) fn campaign_enemy_damage_factor(level: i32, max_hp: i32) -> f32 {
     (0.15 + 0.85 * blend.powf(1.25)).clamp(0.15, 1.0)
 }
 
+/// Real-time Action Combat cadence scaling for outgoing player damage against live campaign
+/// enemies (`sim_id.is_some()`), keeping vanilla D20 enemy HP pools feeling like authentic
+/// multi-second Star Wars duels rather than 0.4-second instakills while leaving Arena Sandbox
+/// (`sim_id.is_none()`) and multi-phase superbosses (`PrototypeFurnaceDroid`) at `1.0x`.
+pub(crate) fn campaign_player_damage_scale(player_level: i32, enemy_max_hp: i32) -> f32 {
+    let lvl_t = ((player_level.clamp(1, 24) - 1) as f32) / 23.0;
+    let hp_t = ((enemy_max_hp.clamp(15, 360) - 15) as f32) / 345.0;
+    let blend = (lvl_t * 0.55 + hp_t * 0.45).clamp(0.0, 1.0);
+    (0.28 + 0.42 * blend).clamp(0.28, 0.70)
+}
+
 /// Ray-segment vs padded AABB slab test so blaster bolts collide cleanly with closed doors.
 pub(crate) fn segment_hits_any_aabb(a: Vec3, b: Vec3, boxes: &[([f32; 3], [f32; 3])]) -> bool {
     if boxes.is_empty() {
@@ -11204,9 +11215,34 @@ impl RedeemedPlaytest {
         if self.last_player_inst == Some(player_inst)
             && self.last_player_model_name.eq_ignore_ascii_case(model_name)
         {
-            // Keep right-hand & left-hand weapon bindings in sync whenever campaign Equip swaps weapons!
+            // Keep right-hand & left-hand weapon bindings in sync whenever campaign Equip swaps weapons,
+            // and restore equipped weapon visibility if a computer terminal / interaction animation hid
+            // them while a dialog was active!
             // (In Dantooine Arena sandbox mode, `arena_weapon_pool` explicitly manages weapon meshes.)
             if !self.is_playable_droid() && self.arena_weapon_pool.is_empty() {
+                if !self.overlay_in_dialog && !scene.instances[player_inst].hidden {
+                    let keep_hidden = scene.instances[player_inst]
+                        .client
+                        .as_ref()
+                        .is_some_and(|c| {
+                            scene
+                                .anim_table
+                                .hide_equipped_items(c.anim.current, &c.anim.set)
+                        });
+                    if !keep_hidden {
+                        for child in &mut scene.instances {
+                            if child.placed.kind == ObjectKind::Item
+                                && child.attach.is_some_and(|(b, _)| b == player_inst)
+                                && child.hidden
+                            {
+                                child.hidden = false;
+                            }
+                        }
+                        if let Some(c) = scene.instances[player_inst].client.as_mut() {
+                            c.anim.items_hidden = false;
+                        }
+                    }
+                }
                 let live_rh = find_right_hand_item(scene, player_inst);
                 let live_lh = find_left_hand_item(scene, player_inst);
                 if live_rh != self.saber_instance || live_lh != self.off_saber_instance {
@@ -18500,6 +18536,23 @@ impl RedeemedPlaytest {
         }
         let amount = if is_force && self.enemies[idx].memory.adapted_anti_force_rush {
             ((amount as f32) * 0.75).round().max(1.0) as i32
+        } else {
+            amount
+        };
+        // Live campaign enemies (`sim_id.is_some()`, excluding boss-scaled Prototype Furnace Droid)
+        // carry vanilla D20 turn-based HP pools (16-240 HP). Scale outgoing Redeemed Action Combat
+        // damage smoothly for real-time swing cadence so combat lasts several tactical exchanges
+        // instead of half-second instakills (Sparring Arena `sim_id.is_none()` stays 1.0x!).
+        let amount = if self.enemies[idx].sim_id.is_some()
+            && self.enemies[idx].is_module_hostile
+            && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid
+            && prefix != "TEST"
+        {
+            let scale = campaign_player_damage_scale(
+                i32::from(self.build_profile.total_level().max(self.stats.level)).max(1),
+                self.enemies[idx].max_hp,
+            );
+            ((amount as f32) * scale).round().max(1.0) as i32
         } else {
             amount
         };
@@ -28470,7 +28523,19 @@ impl RedeemedPlaytest {
             self.enemies[e_idx].guard = (self.enemies[e_idx].guard - poise_drain).max(0.0);
         }
         let triggered_guard_break = !was_guard_broken && self.enemies[e_idx].guard <= 0.0;
-        let will_kill = self.enemies[e_idx].hp <= dmg;
+        let is_campaign_target = self.enemies[e_idx].sim_id.is_some()
+            && self.enemies[e_idx].is_module_hostile
+            && self.enemies[e_idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+        let preview_scale = if is_campaign_target {
+            campaign_player_damage_scale(
+                i32::from(self.build_profile.total_level().max(self.stats.level)).max(1),
+                self.enemies[e_idx].max_hp,
+            )
+        } else {
+            1.0
+        };
+        let preview_dmg = ((dmg as f32) * preview_scale).round().max(1.0) as i32;
+        let will_kill = self.enemies[e_idx].hp <= preview_dmg;
 
         let ms = if is_deep_finisher {
             if triggered_guard_break {
@@ -28504,7 +28569,7 @@ impl RedeemedPlaytest {
             self.enemies[e_idx].knockback_s = 0.28;
             self.show_banner(
                 format!(
-                    "{}{}  (-{dmg})",
+                    "{}{}  (-{preview_dmg})",
                     move_display_name.to_ascii_uppercase(),
                     if is_crit { " CRIT!" } else { " FINISHER!" }
                 ),
@@ -28774,11 +28839,12 @@ impl RedeemedPlaytest {
             let primary_crit_div = if is_crit { strike_out.effective_crit_mult.max(1.0) } else { 1.0 };
             let base_echo_dmg = (dmg as f32) / primary_crit_div;
             let style_crit_mult = self.active_style.descriptor().crit_mult.max(1.5);
+            let echo_scale = if is_campaign_target { 0.35 } else { 0.72 };
             for echo_i in 1..=extra_speed_hits {
                 let echo_roll = (scene.rand.rand() % 100) as f32 / 100.0;
                 let echo_crit = echo_roll < eff_crit_chance;
                 let echo_crit_m = if echo_crit { style_crit_mult } else { 1.0 };
-                let echo_dmg = (base_echo_dmg * 0.72 * echo_crit_m).round().max(1.0) as i32;
+                let echo_dmg = (base_echo_dmg * echo_scale * echo_crit_m).round().max(1.0) as i32;
                 self.pending_speed_echoes.push(PendingSpeedEcho {
                     enemy_idx: e_idx,
                     delay_s: 0.075 * echo_i as f32,
@@ -28793,7 +28859,7 @@ impl RedeemedPlaytest {
             }
         }
         println!(
-            "redeemed: SWEPT HIT {} [{hit_zone:?}] at ({:.2},{:.2},{:.2}) for {dmg}{}{} ({clip_name}, depth={combo_depth}, {ms} ms hitstop)",
+            "redeemed: SWEPT HIT {} [{hit_zone:?}] at ({:.2},{:.2},{:.2}) for {preview_dmg} (raw {dmg}, scale {preview_scale:.2}x){}{} ({clip_name}, depth={combo_depth}, {ms} ms hitstop)",
             self.enemies[e_idx].name,
             contact_pos.x,
             contact_pos.y,

@@ -3577,9 +3577,14 @@ impl PlayUi {
                 }
             }
             if !lines.is_empty() {
+                for line in &lines {
+                    if !self.summary.journal_notes.contains(line) {
+                        self.summary.journal_notes.push(line.clone());
+                    }
+                }
+                self.summary.add_event(crate::gui_summary::event::JOURNAL, 1);
                 let banner = lines.join("  |  ");
-                println!("ui: journal toast: {banner}");
-                self.show_bark_bubble(crate::gui_bark::NONE, banner.as_bytes(), None, 1);
+                println!("ui: journal modal popup queued: {banner}");
             }
         }
         if !self.summary.pending()
@@ -7102,6 +7107,10 @@ impl Overlay for PlayUi {
     }
 
     fn wheel(&mut self, up: bool) {
+        if self.trade.is_open() {
+            self.trade_input(if up { gui_menu::EV_WHEEL_UP } else { gui_menu::EV_WHEEL_DOWN });
+            return;
+        }
         if self.menu.is_open() {
             self.menu_input(if up { gui_menu::EV_WHEEL_UP } else { gui_menu::EV_WHEEL_DOWN });
             return;
