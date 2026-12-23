@@ -100,6 +100,64 @@ fn patch_state(entry: &mut Out, st: Option<&State>, new: bool, effects: bool) {
         if entry.get("Commandable").is_some() {
             set(entry, "Commandable", F::Value(tsl_world::gff::BYTE, st.commandable as u32));
         }
+        // Persist live non-empty ActionList nodes (e.g. looping ambient animations & ActionDoCommand
+        // continuations for Cantina musicians/dancers) when the entry already carries an ActionList.
+        if entry.get("ActionList").is_some() && !st.actions.nodes.is_empty() {
+            use crate::actions::Param;
+            use tsl_objects::actions::{ActionNode, Value, param};
+            struct SaveVm;
+            impl tsl_objects::action_gff::Situations<Option<Box<crate::events::Situation>>> for SaveVm {
+                fn load(&mut self, _: &dyn tsl_world::gff::Reader, _: u32) -> Option<Box<crate::events::Situation>> {
+                    None
+                }
+                fn save(&mut self, sit: &Option<Box<crate::events::Situation>>, out: &mut Out) {
+                    let Some(sit) = sit.as_deref() else { return };
+                    let code = sit.code.as_deref().unwrap_or(&[]);
+                    let ip = sit.action.resume_at.saturating_sub(tsl_nwscript::ncs::CODE_START) as u32;
+                    out.int("CodeSize", code.len() as u32);
+                    out.void("Code", code);
+                    out.int("InstructionPtr", ip);
+                    out.string("Name", sit.script.as_bytes());
+                    out.int("StackSize", 0);
+                    let mut stack = Out::new(3);
+                    stack.int("TotalSize", 0);
+                    out.structure("Stack", stack);
+                }
+            }
+            let mut queue: std::collections::VecDeque<ActionNode<Option<Box<crate::events::Situation>>>> =
+                std::collections::VecDeque::new();
+            let mut groups = tsl_objects::actions::Groups::default();
+            for n in &st.actions.nodes {
+                let mut args = Vec::with_capacity(n.params.len());
+                let mut ok = true;
+                for p in &n.params {
+                    match p {
+                        Param::Int(v) => args.push((param::INT, Value::Word(*v as u32))),
+                        Param::Float(v) => args.push((param::FLOAT, Value::Word(v.to_bits()))),
+                        Param::Object(v) => args.push((param::OBJECT, Value::Word(*v))),
+                        Param::String(s) => args.push((param::STRING, Value::Text(s.clone()))),
+                        Param::Situation(s) if s.code.is_some() && s.action.stack.is_empty() => {
+                            args.push((param::SITUATION, Value::Situation(Some(s.clone()))));
+                        }
+                        Param::Situation(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    tsl_objects::actions::add_action(&mut groups, &mut queue, n.kind, n.group, args);
+                }
+            }
+            if !queue.is_empty() {
+                let mut tmp = Out::new(0);
+                if tsl_objects::action_gff::save_action_list(&queue, &mut SaveVm, &mut tmp).is_ok()
+                    && let Some(field) = tmp.get("ActionList").cloned()
+                {
+                    set(entry, "ActionList", field);
+                }
+            }
+        }
     }
 }
 
@@ -128,6 +186,9 @@ fn patch_creature(entry: &mut Out, c: &WorldCreature, st: Option<&State>, rules:
         let (force, base) = (c.stats.rules.current_force_points, c.stats.force_points as i16);
         set(entry, "CurrentForce", F::Value(tsl_world::gff::SHORT, force.wrapping_sub(max.wrapping_sub(base)) as u16 as u32));
     }
+    // Persist the creature's current looping/posed animation (e.g. bar-seated `0x28b9`/`0x28ba`,
+    // meditating, dancing) instead of leaving stale template `10000` (`PAUSE`) across saves.
+    set(entry, "Animation", F::Value(tsl_world::gff::INT, c.object.animation));
     patch_state(entry, st, new, true);
 }
 

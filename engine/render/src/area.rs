@@ -309,7 +309,7 @@ impl Area {
     /// The area module.ifo enters, with its objects when `objects` is set.
     pub fn load(res: &mut Resources, module: &str, objects: bool) -> Result<Area> {
         let ifo = gff(res, "module", "ifo")?;
-        let (name, entry) = match &ifo {
+        let (name, mut entry) = match &ifo {
             Some(ifo) => {
                 let name = resref(&ifo.root, "Mod_Entry_Area").ok_or_else(|| err("module.ifo has no Mod_Entry_Area"))?;
                 let entry = (
@@ -320,6 +320,9 @@ impl Area {
             }
             None => (module.to_string(), None),
         };
+        if let Some(paddock_entry) = tsl_sim::phase_d::swoop_paddock_entry(&name) {
+            entry = Some(paddock_entry);
+        }
         let layout_data = res.read(&name, "lyt")?.ok_or_else(|| err(format!("no {name}.lyt")))?;
         let layout = Layout::parse(&layout_data)?;
         let visibility = res.read(&name, "vis")?.map(|d| Visibility::parse(&d)).transpose()?;
@@ -379,7 +382,7 @@ impl Area {
         for c in loaded.constructed.iter().filter(|c| !c.kept && c.kind != Kind::Item) {
             self.warnings.push(format!("{:?} {:#x}: deleted (no template, or its load failed)", c.kind, c.id.0));
         }
-        let walkmesh = match crate::walk::load(res, &self.layout) {
+        let mut walkmesh = match crate::walk::load(res, &self.layout) {
             Ok(w) => w,
             Err(e) => {
                 self.warnings.push(format!("walkmesh: {e}; objects stand where the .git says"));
@@ -387,6 +390,10 @@ impl Area {
                 return;
             }
         };
+        if self.name.eq_ignore_ascii_case("207tel") {
+            tsl_sim::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
+        }
+        tsl_sim::phase_d::append_swoop_paddock_walkmesh(&self.name, &mut walkmesh);
         let drawn: Vec<ObjectId> = loaded
             .placeables
             .iter()

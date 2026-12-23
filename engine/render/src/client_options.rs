@@ -174,8 +174,9 @@ pub struct ClientOptions {
     pub movies_shown: [u8; 11],
     /// [Graphics Options]' "Disable Vertex Buffer Objects" and "Disable Write-Only VBO" keys.
     pub vbo: VboKeys,
-    /// [Redemption Options] WaitOnLoadScreen: pause on loading screens until the player presses
-    /// A / Space / Enter / Click so artwork and hints are readable before cutscenes start (on by default).
+    /// [Redemption Options] WaitOnLoadScreen: optional pause on loading screens until the player
+    /// presses A / Space / Enter / Click (defaults to `false`, matching vanilla KOTOR II where
+    /// the loading screen shows while loading and auto-dismisses into fade-in when ready).
     pub wait_on_load_screen: bool,
     /// Opt-in Redeemed Combat overhaul toggle (Main Menu -> Options -> Mods; persisted in `[Mods]`).
     pub redeemed_combat: bool,
@@ -242,7 +243,7 @@ impl Default for ClientOptions {
             texture_variation: 0,
             movies_shown: [0; 11],
             vbo: Default::default(),
-            wait_on_load_screen: true,
+            wait_on_load_screen: false,
             redeemed_combat: false,
             redeemed_pack_available: false,
             tslrcm_detected: false,
@@ -321,7 +322,7 @@ impl ClientOptions {
         }
         self.feedback = f | keep;
         self.set_small_fonts_with(self.feedback >> feedback::SMALL_FONTS & 1, fx);
-        self.wait_on_load_screen = true;
+        self.wait_on_load_screen = false;
     }
 
     /// (the Autopause screen's Default): Enemy Sighted, Party Killed and New Target
@@ -1068,30 +1069,30 @@ mod tests {
     }
 
     #[test]
-    fn wait_on_load_screen_defaults_on_round_trips_and_preserves_vanilla_entries() {
+    fn wait_on_load_screen_defaults_vanilla_off_round_trips_and_preserves_vanilla_entries() {
         let mut o = ClientOptions::default();
-        assert!(o.wait_on_load_screen, "Wait on Load Screen must default to enabled");
+        assert!(!o.wait_on_load_screen, "Wait on Load Screen defaults off like vanilla KOTOR II");
         assert_eq!(o.entries().len(), 61, "vanilla SaveOptions entry count unchanged");
 
-        o.wait_on_load_screen = false;
+        o.wait_on_load_screen = true;
         let saved = o.written("");
         assert!(saved.contains("[Redemption Options]"), "written under [Redemption Options]: {saved}");
-        assert!(saved.contains("WaitOnLoadScreen=0"), "saved false value: {saved}");
+        assert!(saved.contains("WaitOnLoadScreen=1"), "saved true value: {saved}");
         let back = ClientOptions::from_ini(&saved);
-        assert!(!back.wait_on_load_screen);
+        assert!(back.wait_on_load_screen);
         assert_eq!(back, o);
 
         // Fallback read from [Game Options] if present.
-        let from_game = ClientOptions::from_ini("[Game Options]\nWaitOnLoadScreen=0\n");
-        assert!(!from_game.wait_on_load_screen);
+        let from_game = ClientOptions::from_ini("[Game Options]\nWaitOnLoadScreen=1\n");
+        assert!(from_game.wait_on_load_screen);
 
-        // Feedback defaults reset Wait on Load Screen back to enabled.
+        // Feedback defaults reset Wait on Load Screen back to vanilla auto-dismiss (off).
         let mut reset = back;
         reset.default_feedback();
-        assert!(reset.wait_on_load_screen);
-        let saved_on = reset.written("");
-        assert!(saved_on.contains("WaitOnLoadScreen=1"));
-        assert!(ClientOptions::from_ini(&saved_on).wait_on_load_screen);
+        assert!(!reset.wait_on_load_screen);
+        let saved_off = reset.written("");
+        assert!(saved_off.contains("WaitOnLoadScreen=0"));
+        assert!(!ClientOptions::from_ini(&saved_off).wait_on_load_screen);
     }
 
     #[test]

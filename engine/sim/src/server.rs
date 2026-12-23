@@ -1426,6 +1426,10 @@ impl Server {
         let f = |label: &str| f32::from_bits(ifo.float(top, label, 0).1);
         self.module.entry_position = [f("Mod_Entry_X"), f("Mod_Entry_Y"), f("Mod_Entry_Z")];
         self.module.entry_direction = [f("Mod_Entry_Dir_X"), f("Mod_Entry_Dir_Y")];
+        if let Some((pos, dir)) = crate::phase_d::swoop_paddock_entry(&self.module.entry_area) {
+            self.module.entry_position = pos;
+            self.module.entry_direction = dir;
+        }
         let start = Start::from_ifo(ifo, top);
         start.apply(&mut self.clock);
         if !saved {
@@ -1462,6 +1466,12 @@ impl Server {
             let top = are.top_level().unwrap_or(0);
             header.load_header(&are, top, talk_ref);
         }
+        // Swoop track modules (`211tel`, `371nar`, `510ond`) open as walkable on-foot Alien Swoop
+        // Paddocks so the party can browse alien merchants, tune the Ebon Hawk's bike with each
+        // planet's unique mechanic, and launch the upgraded 3D Podracer-style 1-lap timed race.
+        if crate::phase_d::is_swoop_track_module(name) {
+            header.has_mini_game = 0;
+        }
         let now = self.clock.world_time().unwrap_or((0, 0));
         self.state_mut(id.0).last_heartbeat = now;
         self.area_header = header;
@@ -1471,7 +1481,11 @@ impl Server {
         // 107PER's a_106per_cut (OnEnter) calls SetInputClass(0) at once in its second branch (FINISHED 1), which fits the class
         // being 1 by then.
         self.cutscene.set_input_class(if self.area_header.has_mini_game != 0 { 1 } else { 0 });
-        let walkmesh = load_walkmesh(&self.resman, name)?;
+        let mut walkmesh = load_walkmesh(&self.resman, name)?;
+        if name.eq_ignore_ascii_case("207tel") {
+            crate::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
+        }
+        crate::phase_d::append_swoop_paddock_walkmesh(name, &mut walkmesh);
         let mut area = Area::new(tsl_world::Area::new(id), walkmesh);
         self.area_map = None;
         if let Some(git) = git.and_then(File::new) {

@@ -1220,23 +1220,18 @@ fn spawn_npc(
     id.0
 }
 
-/// Appends a clean walkable floor room (`pr_tel_ring_room`, 11.2m x 11.2m centered at
-/// `TEL_RING_CENTER`) into `207tel`'s walkmesh so the Separate Cantina Dueling Ring Chamber
-/// supports full Classic + Redeemed movement, combat evasion, and wall containment.
-fn ensure_telos_ring_walkmesh(runner: &mut Runner) {
-    let Some(area) = runner.server.area.as_mut() else {
-        return;
-    };
-    if area
-        .walkmesh
+/// Appends the Separate Telos Cantina Dueling Ring Chamber walkable floor room (`pr_tel_ring_room`,
+/// 11.2m x 11.2m centered at `TEL_RING_CENTER`) into a `207tel` walkmesh (shared by both server
+/// `tsl-sim` and client `tsl-render` `Area::load`).
+pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
+    if walkmesh
         .rooms
         .iter()
         .any(|r| r.model.as_str().eq_ignore_ascii_case("pr_tel_ring_room"))
     {
         return;
     }
-    // Find a walkable material bit (prefer Metal = 3 if walkable, else first Walk == 1 material).
-    let walkable_mask = area.walkmesh.materials.masks.walkable;
+    let walkable_mask = walkmesh.materials.masks.walkable;
     let mat = if (walkable_mask & (1 << 3)) != 0 {
         3u32
     } else if walkable_mask != 0 {
@@ -1251,13 +1246,10 @@ fn ensure_telos_ring_walkmesh(runner: &mut Runner) {
     let y0 = cy - half;
     let y1 = cy + half;
     let vertices = vec![[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];
-    // Two CCW walkable triangles covering the square floor, sharing diagonal 0 <-> 2.
     let faces = vec![[0, 1, 2], [0, 2, 3]];
     let materials = vec![mat, mat];
     let normals = vec![[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]];
     let distances = vec![-z, -z];
-    // Face 0 side 0: 0->1 (perimeter), side 1: 1->2 (perimeter), side 2: 2->0 (touches face 1 side 0: 0->2 => 1*3+0 = 3)
-    // Face 1 side 0: 0->2 (touches face 0 side 2 => 0*3+2 = 2), side 1: 2->3 (perimeter), side 2: 3->0 (perimeter)
     let adjacency = vec![[-1, -1, 3], [2, -1, -1]];
     let edges = vec![
         tsl_formats::bwm::PerimeterEdge { edge: 0, transition: -1 },
@@ -1308,11 +1300,17 @@ fn ensure_telos_ring_walkmesh(runner: &mut Runner) {
         edges,
         perimeters,
     };
-    area.walkmesh.rooms.push(tsl_walkmesh::Room {
+    walkmesh.rooms.push(tsl_walkmesh::Room {
         model: tsl_formats::ResRef::new("pr_tel_ring_room"),
         position: [0.0; 3],
         walkmesh: Some(wm),
     });
+}
+
+fn ensure_telos_ring_walkmesh(runner: &mut Runner) {
+    if let Some(area) = runner.server.area.as_mut() {
+        append_telos_ring_walkmesh(&mut area.walkmesh);
+    }
 }
 
 fn teleport_creature(runner: &mut Runner, id: u32, pos: [f32; 3], facing_rad: f32) {

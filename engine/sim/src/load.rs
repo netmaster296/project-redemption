@@ -39,6 +39,74 @@ pub fn queue_load_events(r: &mut Runner) {
     if r.server.player_override.is_none() {
         queue_party_events(r);
     }
+    restore_ambient_animations_on_save_load(r);
+}
+
+/// Restores ambient Cantina musician, Twi'lek dancer, and seated bar-patron animations when
+/// loading a saved game whose `ActionList` / `DelayCommand` chain or `Animation` was cleared
+/// (including existing saves created before `ActionList`/`Animation` persistence).
+fn restore_ambient_animations_on_save_load(r: &mut Runner) {
+    if r.server.load != LoadKind::Save {
+        return;
+    }
+    let party = r.server.party.creatures.clone();
+    let mut wake_user_defined: Vec<u32> = Vec::new();
+    let mut restore_anim: Vec<(u32, u32)> = Vec::new();
+    if let Some(area) = r.server.area.as_ref() {
+        for &oid in &area.list {
+            let Some(c) = area.creature(oid) else { continue };
+            if party.contains(&oid.0) || c.data.object.current_hp == 0 {
+                continue;
+            }
+            let actions_empty = r.server.state(oid.0).is_none_or(|st| st.actions.nodes.is_empty());
+            let spawn_script = String::from_utf8_lossy(&c.data.scripts[8]).to_ascii_lowercase();
+            let ud_script = String::from_utf8_lossy(&c.data.scripts[11]).to_ascii_lowercase();
+            if actions_empty
+                && matches!(
+                    ud_script.as_str(),
+                    "k_ptar_bith_ud" | "k_ptar_dancer_ud" | "k_bith_userdef" | "k_dancer_ud"
+                )
+            {
+                wake_user_defined.push(oid.0);
+            } else if actions_empty
+                && matches!(spawn_script.as_str(), "k_ptar_dancer_sp" | "k_dancer_os")
+            {
+                wake_user_defined.push(oid.0);
+            } else if c.data.object.animation == 10000 {
+                if matches!(spawn_script.as_str(), "k_bar_spawn" | "k_bar_spawn2" | "k_bar_spawn3") {
+                    restore_anim.push((oid.0, 0x28b9));
+                } else if matches!(spawn_script.as_str(), "k_bar_spawnp" | "k_bar_spawnp2") {
+                    restore_anim.push((oid.0, 0x28ba));
+                } else if spawn_script == "k_dancer_spawn" {
+                    if let Some(anim) = tsl_nwscript::commands::actions::creature_animation(16) {
+                        restore_anim.push((oid.0, anim as u32));
+                    }
+                }
+            }
+        }
+    }
+    for (id, anim) in restore_anim {
+        if let Some(area) = r.server.area.as_mut()
+            && let Some(crate::area::Thing::Creature(c)) = area.objects.get_mut(&tsl_world::ObjectId(id))
+        {
+            c.data.object.set_animation(anim);
+        }
+    }
+    let s = &mut r.server;
+    for id in wake_user_defined {
+        s.events.add_delta(
+            &s.clock,
+            0,
+            0,
+            id,
+            id,
+            events::kind::SIGNAL_EVENT,
+            Data::Script(ScriptEvent {
+                integers: vec![1011],
+                ..ScriptEvent::new(script_event::USER_DEFINED)
+            }),
+        );
+    }
 }
 
 /// The player joins the module it moved to (LoadCharacterStart: the server's first player entry

@@ -18,6 +18,7 @@ fn game() -> Option<PathBuf> {
     let candidates = [
         std::env::var_os("TSL_GAME_DIR").map(PathBuf::from),
         option_env!("REDEMPTION_GAME_DIR").map(PathBuf::from),
+        Some(PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II")),
         Some(PathBuf::from(r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II")),
     ];
     candidates
@@ -289,5 +290,109 @@ fn diag_207tel_doton_and_202tel_sullustan_and_waypoint() {
         tsl_sim::undivided::run_custom_dialogue_script(&mut r, "pr_vis_und_end", pc_id.0);
         assert_eq!(r.server.cutscene.room_emitter_tint, None);
         assert!(r.server.summary_events.contains(&(0xb, 50)));
+    }
+}
+
+#[test]
+fn swoop_paddocks_and_quicksave_bith_dancer_animations() {
+    let Some(game) = game() else {
+        return;
+    };
+    let defs = tsl_sim::script::definitions(&game).expect("nwscript defs");
+
+    // 1. All 3 Swoop Track Paddocks (`211tel`, `371nar`, `510ond`):
+    //    - Open as walkable on-foot hubs (`has_mini_game == 0`)
+    //    - Spawn walkable paddock floor + Ebon Hawk swoop bike + unique alien mechanic + alien merchant + alien marshal + 3 alien spectators
+    //    - Every spawned alien & prop is grounded on walkable floor!
+    //    - Telos mechanic Vekk-To (Quarren 537) notes the custom KOTOR I Taris accelerator from eight years ago!
+    for (module, expected_mech_app, expected_mech_dlg) in [
+        ("211tel", 537u16, "pr_mech_tel"),
+        ("371nar", 464u16, "pr_mech_nar"),
+        ("510ond", 72u16, "pr_mech_ond"),
+    ] {
+        let server = Server::load_module(&game, module).expect(module);
+        assert_eq!(
+            server.area_header.has_mini_game, 0,
+            "{module} must open on-foot as a walkable Alien Swoop Paddock"
+        );
+        let mut r = Runner::new(server, defs.clone());
+        let spawned = tsl_sim::phase_d::ensure_module_spawns(&mut r);
+        assert!(spawned >= 10, "{module}: expected paddock deck + bike + kiosk + exit + 6 aliens, got {spawned}");
+
+        let area = r.server.area.as_ref().unwrap();
+        let mech = area
+            .objects
+            .values()
+            .find_map(|t| match t {
+                Thing::Creature(c) if c.data.object.tag.eq_ignore_ascii_case(b"pr_swp_mech") => Some(&c.data),
+                _ => None,
+            })
+            .expect("unique planetary swoop mechanic");
+        assert_eq!(mech.stats.appearance_type, expected_mech_app, "{module} mechanic alien appearance");
+
+        let dlg = dialogue::load(&r, expected_mech_dlg).expect("mechanic dlg");
+        let intro = String::from_utf8_lossy(&dlg.entries[0].text.as_ref().unwrap().strings[0].1);
+        assert!(
+            intro.contains("Taris") && intro.contains("eight years ago"),
+            "{module} mechanic must mention custom Taris accelerator from eight years ago: {intro}"
+        );
+
+        let mut grounded = 0usize;
+        for &oid in &area.list {
+            let (tag, pos) = match area.get(oid) {
+                Some(Thing::Creature(c)) if c.data.object.tag.starts_with(b"pr_") => {
+                    (String::from_utf8_lossy(&c.data.object.tag).into_owned(), c.data.object.position())
+                }
+                Some(Thing::Placeable(p)) if p.object.tag.starts_with(b"pr_") => {
+                    (String::from_utf8_lossy(&p.object.tag).into_owned(), p.object.position())
+                }
+                _ => continue,
+            };
+            let pt = [pos[0], pos[1], pos[2] + 0.3];
+            assert!(
+                area.walkmesh.position_walkable(pt).unwrap_or(false),
+                "{module}/{tag} at {pos:?} is NOT walkable!"
+            );
+            grounded += 1;
+        }
+        assert!(grounded >= 10, "{module}: expected >=10 grounded paddock entities, got {grounded}");
+    }
+
+    // 2. Live Saved-Game Bith Musician & Twi'lek Dancer & Seated Bar Patron Animation Restoration!
+    let local_app = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    if let Some(qs) = local_app.map(|p| p.join("ProjectRedemption").join("saves").join("000000 - QUICKSAVE"))
+        && qs.join("SAVEGAME.sav").is_file()
+    {
+        let server = Server::load_save(&game, &qs).expect("load 000000 - QUICKSAVE");
+        if server.module.name.eq_ignore_ascii_case("207tel") {
+            let mut r = Runner::new(server, defs);
+            let mut lenient = Lenient::new(&r.scripts.defs);
+            tsl_sim::load::run_load(&mut r, 400, &mut lenient);
+            let area = r.server.area.as_ref().unwrap();
+            let mut bith_active = 0usize;
+            let mut dancer_active = 0usize;
+            let mut seated_active = 0usize;
+            for &oid in &area.list {
+                let Some(c) = area.creature(oid) else { continue };
+                let tag = String::from_utf8_lossy(&c.data.object.tag).to_ascii_lowercase();
+                let anim = c.data.object.animation;
+                let has_actions = r.server.state(oid.0).is_some_and(|st| !st.actions.nodes.is_empty());
+                if tag.contains("bith") && (anim != 10000 || has_actions) {
+                    bith_active += 1;
+                }
+                if tag.contains("musicroom") && (anim != 10000 || has_actions) {
+                    dancer_active += 1;
+                }
+                if tag.starts_with("sitting") && matches!(anim, 0x28b9 | 0x28ba) {
+                    seated_active += 1;
+                }
+            }
+            println!(
+                "QUICKSAVE 207tel restored animations: bith_active={bith_active}, dancer_active={dancer_active}, seated_active={seated_active}"
+            );
+            assert!(bith_active >= 3, "all 3 Bith musicians must resume playing after loading QUICKSAVE!");
+            assert!(dancer_active >= 2, "both Twi'lek dancers must resume dancing after loading QUICKSAVE!");
+            assert!(seated_active >= 2, "seated bar patrons must restore seated animation after loading QUICKSAVE!");
+        }
     }
 }

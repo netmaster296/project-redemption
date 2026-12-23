@@ -2855,14 +2855,11 @@ impl Viewer {
         }
         if let Some(o) = self.overlay.as_mut() {
             o.loading(crate::overlay::Loading::Show { module: &module, saving: false });
-            o.loading(crate::overlay::Loading::Bar(0));
+            o.loading(crate::overlay::Loading::Bar(12));
         }
-        self.present_loading();
+        self.present_loading_sync();
         let Some(load) = self.load_save.as_mut() else { return };
         let result = load(dir);
-        if let Some(o) = self.overlay.as_mut() {
-            o.loading(crate::overlay::Loading::Hide);
-        }
         match result {
             Ok(mut loaded) => {
                 let arrival = loaded.arrival;
@@ -2875,26 +2872,29 @@ impl Viewer {
                 self.camera = arrival.play.camera(&self.camera);
                 self.play = Some(arrival.play);
                 self.title = arrival.title;
+                if let Some(a) = &self.active {
+                    loaded.overlay.resized((a.config.width, a.config.height));
+                }
+                // Keep the vanilla loading screen up seamlessly through GPU scene upload and
+                // post-load wiring so the player watches the bar fill instead of a frozen frame.
+                let wait_on_load = loaded.overlay.wait_on_load_screen();
+                loaded.overlay.loading(crate::overlay::Loading::Show { module: &module, saving: false });
+                loaded.overlay.loading(crate::overlay::Loading::Bar(60));
+                self.overlay = Some(loaded.overlay);
+                self.present_loading_sync();
                 if let Some(a) = &mut self.active {
                     a.gpu.load_scene(&self.scene);
                     a.window.set_title(&self.title);
                 }
+                if let Some(o) = self.overlay.as_mut() {
+                    o.loading(crate::overlay::Loading::Bar(90));
+                }
+                self.present_loading_sync();
                 // Switch area audio immediately so destination music plays continuously through
-                // `Loading::Ready` and continues seamlessly after confirming (never resetting on A press).
+                // the final fade-in without resetting.
                 if let Some(enter) = self.enter_sound.as_mut() {
                     enter(&module);
                 }
-                let wait_on_load = loaded.overlay.wait_on_load_screen();
-                if wait_on_load {
-                    loaded.overlay.loading(crate::overlay::Loading::Show { module: &module, saving: false });
-                    loaded.overlay.loading(crate::overlay::Loading::Ready);
-                    self.loading_click_down = false;
-                    self.keys.clear();
-                    self.left_held = false;
-                } else {
-                    loaded.overlay.loading(crate::overlay::Loading::Resume);
-                }
-                self.overlay = Some(loaded.overlay);
                 let live_enabled = self.playtest.as_ref().is_some_and(|pt| pt.is_live_enabled());
                 if let Some(o) = self.overlay.as_mut() {
                     o.set_redeemed_combat_active(live_enabled, self.playtest.is_some());
@@ -2908,15 +2908,30 @@ impl Viewer {
                 self.playtest_battle_music = false;
                 self.sync_playtest_snapshot(true);
                 if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
-            self.apply_live_combat_mode(enabled, true, false);
-        }
-        self.sync_overlay_hud_flags();
-                if wait_on_load {
-                    self.present_loading();
-                    self.last = Instant::now();
+                    self.apply_live_combat_mode(enabled, true, false);
                 }
+                self.sync_overlay_hud_flags();
+                if let Some(o) = self.overlay.as_mut() {
+                    o.loading(crate::overlay::Loading::Bar(100));
+                }
+                self.present_loading_sync();
+                if wait_on_load {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.loading(crate::overlay::Loading::Ready);
+                    }
+                    self.loading_click_down = false;
+                    self.keys.clear();
+                    self.left_held = false;
+                    self.present_loading();
+                } else if let Some(o) = self.overlay.as_mut() {
+                    o.loading(crate::overlay::Loading::Hide);
+                }
+                self.last = Instant::now();
             }
             Err(e) => {
+                if let Some(o) = self.overlay.as_mut() {
+                    o.loading(crate::overlay::Loading::Hide);
+                }
                 eprintln!("load: {e}");
                 if let Some(o) = self.overlay.as_mut() {
                     o.saved(&Err(e));
@@ -2942,7 +2957,7 @@ impl Viewer {
             o.loading(crate::overlay::Loading::Show { module: "", saving: true });
             o.loading(crate::overlay::Loading::Bar(crate::overlay::SAVE_BAR_START));
         }
-        self.present_loading();
+        self.present_loading_sync();
         if let Some(o) = self.overlay.as_mut() {
             o.sync_before_save();
         }
@@ -2952,7 +2967,7 @@ impl Viewer {
         if let Some(o) = self.overlay.as_mut() {
             o.loading(crate::overlay::Loading::Bar(crate::overlay::SAVE_BAR_END));
         }
-        self.present_loading();
+        self.present_loading_sync();
         match &result {
             Ok(line) => println!("{line}"),
             Err(e) => eprintln!("save: {e}"),
@@ -3076,6 +3091,17 @@ impl Viewer {
         frame.present();
     }
 
+    /// Presents the vanilla loading screen synchronously across swapchain buffers and flushes the
+    /// GPU queue so DWM displays the updated progress bar immediately before blocking CPU/disk load.
+    fn present_loading_sync(&mut self) {
+        for _ in 0..2 {
+            self.present_loading();
+        }
+        if let Some(a) = self.active.as_ref() {
+            let _ = a.gpu.device.poll(wgpu::PollType::Wait);
+        }
+    }
+
     fn go_to(&mut self, destination: &tsl_sim::transition::Destination) {
         self.pending_travel = None;
         if self.load_module.is_none() || self.play.is_none() {
@@ -3087,16 +3113,15 @@ impl Viewer {
         }
         if let Some(o) = self.overlay.as_mut() {
             o.loading(crate::overlay::Loading::Show { module: &destination.module, saving: false });
-            o.loading(crate::overlay::Loading::Bar(30));
+            o.loading(crate::overlay::Loading::Bar(15));
         }
-        self.present_loading();
+        self.present_loading_sync();
         let (Some(load), Some(play)) = (self.load_module.as_mut(), self.play.as_ref()) else { return };
         let result = load(destination, play);
-        // The bar's last value before HideLoadScreen.
         if let Some(o) = self.overlay.as_mut() {
-            o.loading(crate::overlay::Loading::Bar(99));
+            o.loading(crate::overlay::Loading::Bar(55));
         }
-        self.present_loading();
+        self.present_loading_sync();
         let mut arrived = false;
         match result {
             Ok(arrival) => {
@@ -3116,7 +3141,9 @@ impl Viewer {
                 }
                 if let Some(o) = self.overlay.as_mut() {
                     o.finish_load(&mut self.scene, self.play.as_mut());
+                    o.loading(crate::overlay::Loading::Bar(78));
                 }
+                self.present_loading_sync();
                 if let Some(p) = self.play.as_ref() {
                     self.camera = p.camera(&self.camera);
                 }
@@ -3129,14 +3156,18 @@ impl Viewer {
                 self.playtest_battle_music = false;
                 self.sync_playtest_snapshot(true);
                 if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
-            self.apply_live_combat_mode(enabled, true, false);
-        }
-        self.sync_overlay_hud_flags();
+                    self.apply_live_combat_mode(enabled, true, false);
+                }
+                self.sync_overlay_hud_flags();
                 self.ensure_gpu();
                 if let Some(a) = &mut self.active {
                     a.gpu.load_scene(&self.scene);
                     a.window.set_title(&self.title);
                 }
+                if let Some(o) = self.overlay.as_mut() {
+                    o.loading(crate::overlay::Loading::Bar(95));
+                }
+                self.present_loading_sync();
                 // Automatic transition autosave (`000001 - AUTOSAVE`, slot 1) while the loading
                 // screen is up and the destination scene is populated.
                 if self.save_slot.is_some()
@@ -3167,6 +3198,10 @@ impl Viewer {
                         }
                     }
                 }
+                if let Some(o) = self.overlay.as_mut() {
+                    o.loading(crate::overlay::Loading::Bar(100));
+                }
+                self.present_loading_sync();
             }
             Err(e) => eprintln!("transition to {}: {e}", destination.module),
         }
@@ -3188,6 +3223,7 @@ impl Viewer {
             if let Some(o) = self.overlay.as_mut() {
                 o.loading(crate::overlay::Loading::Hide);
             }
+            self.last = Instant::now();
         }
     }
 

@@ -379,22 +379,73 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
     }
 }
 
-// --- #9 NASCAR Banked Oval Swoop Racing Simulation --------------------------------------------------
+// --- #9 Podracer-Style 1-Lap Timed Swoop Repulsor Bike Circuit (Drag Strip + Banked Turn) -----------
+
+/// Track obstacle/feature on the 1-lap timed swoop circuit.
+#[derive(Clone, Copy, Debug)]
+struct TrackObstacle {
+    /// Progress along track `u` in `[0.0, 1.0]`.
+    u: f32,
+    /// Lateral lane offset in `[-9.5, +9.5]` m.
+    lane: f32,
+    /// Half-width in meters.
+    half_w: f32,
+    /// `true` = glowing jump ramp kicker (launches bike high + air boost); `false` = jumpable plasma mine/barrier.
+    is_ramp: bool,
+    /// Prevent double-triggering on consecutive frames.
+    triggered: bool,
+}
 
 #[derive(Clone, Debug)]
 struct SwoopRacer {
-    s: f32,             // Track parameter [0, TAU) — grows continuously across laps!
-    lane: f32,          // Lateral offset from centerline [-10.0, +10.0] m
-    speed_mps: f32,     // Forward speed along centerline (m/s)
-    roll: f32,          // Visual banking lean
-    heat: f32,          // 0..100 engine heat
+    /// Progress along the 1-lap timed circuit (`0.0` = start line, `1.0` = finish gantry).
+    u: f32,
+    /// Lateral offset from centerline `[-10.5, +10.5]` m.
+    lane: f32,
+    /// Forward speed along track (m/s).
+    speed_mps: f32,
+    /// Current transmission gear (`1..=5`) — maintaining Gear 5 is key to beating track records!
+    gear: u8,
+    /// Normalized tachometer RPM (`0.0..=1.0`, green shift sweet-spot at `0.72..0.95`).
+    rpm: f32,
+    /// Repulsor hover height above the track deck (`0.0` = nominal hover, `> 0.9` clears mines!).
+    height: f32,
+    /// Vertical jump velocity (m/s).
+    z_vel: f32,
+    /// Repulsor suspension bounce visual offset.
+    bounce: f32,
+    /// Jump cooldown timer (s).
+    jump_cd: f32,
+    /// Visual banking lean roll (rad).
+    roll: f32,
+    /// Nose pitch angle (rad, flares upward during jumps and ramps).
+    pitch: f32,
+    /// Podracer-style lateral drift slip angle (rad, kicks tail sideways while drifting).
+    drift_angle: f32,
+    /// True while holding drift through a turn.
+    drifting: bool,
+    /// Accumulated drift turbo meter (`0.0..=1.0`); releasing drift >= 0.35 unleashes Drift Surge!
+    drift_charge: f32,
+    /// Remaining Drift Exit Surge boost timer (s).
+    drift_surge_timer: f32,
+    /// Remaining pad/ramp turbo timer (s).
+    pad_boost_timer: f32,
+    /// 0..100 reactor heat.
+    heat: f32,
     overheated: bool,
     boosting: bool,
-    drafting: bool,
+    /// Temporary rev-bog or obstacle hit stagger timer.
+    hit_timer: f32,
     livery: [f32; 3],
-    ai_target_lane: f32,
+    /// Edge-trigger memory for Shift Up & Jump.
+    prev_shift_down: bool,
+    prev_jump_down: bool,
+    /// Ghost pace rival lane/speed parameters (for AI rival racers index 1..).
     ai_base_speed: f32,
 }
+
+/// Total physical length of the 1-lap Drag Strip + Banked Turn + Return Chute circuit (meters).
+const CIRCUIT_LENGTH_M: f32 = 2200.0;
 
 #[derive(Clone, Debug)]
 pub struct SwoopRaceState {
@@ -404,62 +455,109 @@ pub struct SwoopRaceState {
     pub finished: bool,
     pub finish_place: u8,
     pub best_lap_s: f32,
-    lap_start_s: f32,
-    last_lap: u32,
-    racers: Vec<SwoopRacer>, // index 0 = player, 1..4 = AI NASCAR rivals
-    boost_pads: Vec<(f32, f32)>, // (s_rad, lane)
+    /// Transient HUD banner text + remaining display seconds (e.g. "PERFECT SHIFT!", "DRIFT SURGE!").
+    callout_text: &'static str,
+    callout_col: [f32; 4],
+    callout_timer: f32,
+    racers: Vec<SwoopRacer>,      // index 0 = player (Ebon Hawk custom swoop), 1..=2 = alien pace rivals
+    boost_pads: Vec<(f32, f32)>,  // (u, lane)
+    obstacles: Vec<TrackObstacle>,
 }
 
 impl SwoopRaceState {
     pub fn new(track: SwoopTrack, build: SwoopBuild) -> Self {
-        let base_top = build.top_speed_kmh() / 3.6;
         let mut racers = vec![SwoopRacer {
-            s: 0.02,
-            lane: -2.2,
-            speed_mps: base_top * 0.52,
+            u: 0.004,
+            lane: 0.0,
+            speed_mps: 34.0, // Rolling launch off the starting gantry!
+            gear: 1,
+            rpm: 0.42,
+            height: 0.0,
+            z_vel: 0.0,
+            bounce: 0.0,
+            jump_cd: 0.0,
             roll: 0.0,
-            heat: 12.0,
+            pitch: 0.0,
+            drift_angle: 0.0,
+            drifting: false,
+            drift_charge: 0.0,
+            drift_surge_timer: 0.0,
+            pad_boost_timer: 0.0,
+            heat: 8.0,
             overheated: false,
             boosting: false,
-            drafting: false,
+            hit_timer: 0.0,
             livery: build.livery_rgb(),
-            ai_target_lane: 0.0,
-            ai_base_speed: base_top,
+            prev_shift_down: false,
+            prev_jump_down: false,
+            ai_base_speed: 140.0,
         }];
-        let ai_specs = [
-            (0.085, 2.4, [0.95, 0.56, 0.12], 0.94),
-            (0.145, -3.0, [0.20, 0.86, 0.96], 0.97),
-            (0.205, 1.4, [0.76, 0.24, 0.95], 1.00),
-        ];
-        let diff_mul = match track {
-            SwoopTrack::TelosOrbital => 0.92,
-            SwoopTrack::DantooineTriOval => 0.97,
-            SwoopTrack::OnderonColiseum => 1.02,
-            SwoopTrack::NarShaddaaGrandPrix => 1.06,
-        };
-        for (s0, lane, col, mul) in ai_specs {
+        // Two alien pace rivals on track (pace calibrated to track record so racing feels alive!)
+        let rec_speed = CIRCUIT_LENGTH_M / track.target_record_s();
+        for (u0, lane, col, mul) in [
+            (0.012f32, -3.6f32, [0.95, 0.56, 0.12], 0.96f32),
+            (0.018f32, 3.6f32, [0.20, 0.86, 0.96], 1.01f32),
+        ] {
             racers.push(SwoopRacer {
-                s: s0,
+                u: u0,
                 lane,
-                speed_mps: 118.0 * mul * diff_mul * 0.65,
+                speed_mps: rec_speed * 0.45,
+                gear: 1,
+                rpm: 0.5,
+                height: 0.0,
+                z_vel: 0.0,
+                bounce: 0.0,
+                jump_cd: 0.0,
                 roll: 0.0,
+                pitch: 0.0,
+                drift_angle: 0.0,
+                drifting: false,
+                drift_charge: 0.0,
+                drift_surge_timer: 0.0,
+                pad_boost_timer: 0.0,
                 heat: 0.0,
                 overheated: false,
                 boosting: false,
-                drafting: false,
+                hit_timer: 0.0,
                 livery: col,
-                ai_target_lane: lane,
-                ai_base_speed: 116.0 * mul * diff_mul,
+                prev_shift_down: false,
+                prev_jump_down: false,
+                ai_base_speed: rec_speed * mul,
             });
         }
+
+        // Glowing cyan chevron boost pads along Drag Strip, Banked Turn apex, and Return Finish Chute!
         let boost_pads = vec![
-            (0.32, -3.5),
-            (1.18, 3.2),
-            (2.25, -2.5),
-            (3.46, 3.5),
-            (4.42, -3.0),
-            (5.55, 2.0),
+            (0.055, -2.8),
+            (0.125, 3.2),
+            (0.205, 0.0),
+            (0.295, -3.6),
+            (0.375, 2.8),
+            // Sweeping Banked Turn inside apex & exit pads
+            (0.495, 4.2),
+            (0.580, 4.6),
+            (0.675, 2.4),
+            // Return Chicane & Finish Chute pads
+            (0.775, -3.2),
+            (0.860, 2.8),
+            (0.935, 0.0),
         ];
+
+        // Jumpable plasma mines/barriers & glowing Repulsor Jump Ramps!
+        let obstacles = vec![
+            TrackObstacle { u: 0.100, lane: 0.0, half_w: 3.4, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.175, lane: -3.4, half_w: 3.2, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.245, lane: 0.0, half_w: 3.0, is_ramp: true, triggered: false },  // Drag Strip Jump Ramp!
+            TrackObstacle { u: 0.335, lane: 2.2, half_w: 3.6, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.455, lane: -1.8, half_w: 3.2, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.545, lane: -2.2, half_w: 3.4, is_ramp: false, triggered: false }, // Banked Turn Hazard
+            TrackObstacle { u: 0.635, lane: 0.0, half_w: 3.0, is_ramp: true, triggered: false },   // Turn Apex Jump Kicker!
+            TrackObstacle { u: 0.725, lane: 2.6, half_w: 3.6, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.815, lane: -1.6, half_w: 3.8, is_ramp: false, triggered: false },
+            TrackObstacle { u: 0.895, lane: 0.0, half_w: 3.4, is_ramp: true, triggered: false },   // Final Chute Big Jump!
+            TrackObstacle { u: 0.955, lane: -2.4, half_w: 3.4, is_ramp: false, triggered: false },
+        ];
+
         Self {
             track,
             build,
@@ -467,197 +565,442 @@ impl SwoopRaceState {
             finished: false,
             finish_place: 1,
             best_lap_s: 99.0,
-            lap_start_s: 0.0,
-            last_lap: 1,
+            callout_text: "DRAG STRIP LAUNCH! SHIFT IN GREEN ZONE!",
+            callout_col: [0.22, 0.96, 1.0, 1.0],
+            callout_timer: 2.2,
             racers,
             boost_pads,
+            obstacles,
         }
     }
 
-    /// Parametric banked NASCAR oval / tri-oval geometry at angle `theta`:
-    /// returns `(center_pos, tangent, right, up, bank_rad)`.
-    fn track_frame(&self, theta: f32) -> (Vec3, Vec3, Vec3, Vec3, f32) {
-        let (rx, rz, tri) = match self.track {
-            SwoopTrack::TelosOrbital => (155.0, 92.0, 0.0),
-            SwoopTrack::DantooineTriOval => (170.0, 98.0, 18.0),
-            SwoopTrack::OnderonColiseum => (145.0, 88.0, 8.0),
-            SwoopTrack::NarShaddaaGrandPrix => (185.0, 108.0, 14.0),
+    /// Resets the 1-lap timed race cleanly for instant retry (`R` key after finish).
+    pub fn reset(&mut self) {
+        *self = Self::new(self.track, self.build);
+    }
+
+    /// Sector label for HUD display.
+    fn sector_name(&self, u: f32) -> &'static str {
+        if u < 0.42 {
+            "SECTOR 1: DRAG STRIP"
+        } else if u < 0.74 {
+            "SECTOR 2: BANKED PODRACER TURN"
+        } else {
+            "SECTOR 3: FINAL JUMP & FINISH CHUTE"
+        }
+    }
+
+    /// 1-Lap Parametric Track Centerline (C1-smooth):
+    /// - `u in [0.00, 0.42]`: 920 m Iconic Drag Strip Straightaway (`+Z`)
+    /// - `u in [0.42, 0.74]`: 700 m Sweeping 180-deg Banked Podracer Turn (`R = 145 m`, up to 28 deg banking + crest!)
+    /// - `u in [0.74, 1.00]`: 580 m Return Chicane & High-Speed Finish Chute (`-Z`)
+    /// Returns `(center_pos, fwd, right, up, bank_rad, curvature_sign)`.
+    fn track_frame(&self, u_raw: f32) -> (Vec3, Vec3, Vec3, Vec3, f32, f32) {
+        let u = u_raw.clamp(0.0, 1.02);
+        let turn_r = match self.track {
+            SwoopTrack::TelosOrbital => 145.0f32,
+            SwoopTrack::DantooineTriOval => 155.0f32,
+            SwoopTrack::OnderonColiseum => 138.0f32,
+            SwoopTrack::NarShaddaaGrandPrix => 142.0f32,
         };
-        let pos = |t: f32| {
-            let x = rx * t.cos();
-            let z = rz * t.sin() + tri * (2.0 * t).sin().max(0.0) * 0.45;
-            let y = 5.5 * (t.sin().abs()).powf(1.4);
-            Vec3::new(x, y, z)
+        let drag_len = 920.0f32;
+        let chicane_amp = match self.track {
+            SwoopTrack::TelosOrbital => 14.0f32,
+            SwoopTrack::DantooineTriOval => 18.0f32,
+            SwoopTrack::OnderonColiseum => 22.0f32,
+            SwoopTrack::NarShaddaaGrandPrix => 24.0f32,
         };
-        let p0 = pos(theta);
-        let p1 = pos(theta + 0.005);
-        let fwd = (p1 - p0).normalize();
-        // High-speed banked turns on the oval ends (max 24 deg banking!)
-        let corner_factor = theta.cos().abs().powf(1.8);
-        let bank = 0.42 * corner_factor;
-        let flat_right = fwd.cross(Vec3::Y).normalize();
-        let right = (flat_right * bank.cos() + Vec3::Y * bank.sin()).normalize();
+
+        let sample_pos = |t: f32| -> Vec3 {
+            if t <= 0.42 {
+                let s = t / 0.42;
+                let z = s * drag_len;
+                let y = 3.5 * (s * PI).sin();
+                Vec3::new(0.0, y, z)
+            } else if t <= 0.74 {
+                let s = (t - 0.42) / 0.32;
+                let ang = PI * (1.0 - s); // PI -> 0 (sweeping right-hand 180 deg turn)
+                let x = turn_r * (1.0 - ang.cos());
+                let z = drag_len + turn_r * ang.sin();
+                // Dramatic Podracer canyon crest through the banked turn!
+                let y = 14.5 * (s * PI).sin().powf(1.2);
+                Vec3::new(x, y, z)
+            } else {
+                let s = (t - 0.74) / 0.26;
+                let z = drag_len - s * 580.0;
+                // Smooth C1-matched return chicane (zero lateral slope at s=0)
+                let x = 2.0 * turn_r + chicane_amp * (s * TAU).sin() * (s * PI).sin();
+                let y = 4.0 * (s * PI).sin();
+                Vec3::new(x, y, z)
+            }
+        };
+
+        let p0 = sample_pos(u);
+        let p1 = sample_pos((u + 0.0025).min(1.03));
+        let fwd = (p1 - p0).normalize_or_zero();
+        let fwd = if fwd.length_squared() < 1e-5 { Vec3::Z } else { fwd };
+
+        // Progressive banking: flat on drag strip, sweeps smoothly up to 28 deg (0.49 rad) in the Podracer turn,
+        // and leans gently into the return chicane!
+        let (bank, curv) = if u < 0.40 {
+            (0.0, 0.0)
+        } else if u <= 0.76 {
+            let s = ((u - 0.40) / 0.36).clamp(0.0, 1.0);
+            let env = (s * PI).sin().powf(0.85);
+            (0.49 * env, env)
+        } else {
+            let s = ((u - 0.76) / 0.24).clamp(0.0, 1.0);
+            let ch = -(s * TAU).cos() * (s * PI).sin();
+            (0.18 * ch, ch * 0.45)
+        };
+
+        let flat_right = fwd.cross(Vec3::Y).normalize_or_zero();
+        let flat_right = if flat_right.length_squared() < 1e-5 { Vec3::X } else { flat_right };
+        // Right-hand turn banks outer left side UP -> right vector tilts slightly down/inward (`-bank`).
+        let right = (flat_right * bank.cos() - Vec3::Y * bank.sin()).normalize();
         let up = right.cross(fwd).normalize();
-        (p0, fwd, right, up, bank)
+        (p0, fwd, right, up, bank, curv)
+    }
+
+    /// Top speed cap (m/s) for each transmission gear (`1..=5`), scaled by SwoopBuild upgrades!
+    fn gear_cap_mps(&self, gear: u8) -> f32 {
+        let upgrade_bonus = ((self.build.top_speed_kmh() - 410.0) / 3.6).max(0.0);
+        let base_kmh = match gear {
+            1 => 195.0,
+            2 => 285.0,
+            3 => 375.0,
+            4 => 465.0,
+            _ => 555.0,
+        };
+        base_kmh / 3.6 + upgrade_bonus * (gear as f32 / 5.0)
     }
 
     pub fn player_lap(&self) -> u32 {
-        ((self.racers[0].s / TAU).floor() as u32 + 1).min(self.track.laps())
+        1
     }
 
     pub fn player_place(&self) -> u8 {
-        let ps = self.racers[0].s;
-        let ahead = self.racers.iter().skip(1).filter(|r| r.s > ps).count();
-        (ahead as u8 + 1).min(4)
+        if self.finished {
+            return self.finish_place;
+        }
+        let pu = self.racers[0].u;
+        let ahead = self.racers.iter().skip(1).filter(|r| r.u > pu).count();
+        (ahead as u8 + 1).min(3)
     }
 
     pub fn player_speed_kmh(&self) -> f32 {
         self.racers[0].speed_mps * 3.6
     }
 
+    pub fn player_gear(&self) -> u8 {
+        self.racers[0].gear
+    }
+
+    pub fn player_height(&self) -> f32 {
+        self.racers[0].height
+    }
+
+    pub fn player_drifting(&self) -> bool {
+        self.racers[0].drifting
+    }
+
     pub fn player_heat(&self) -> f32 {
         self.racers[0].heat
     }
 
-    pub fn player_drafting(&self) -> bool {
-        self.racers[0].drafting
+    pub fn player_progress(&self) -> f32 {
+        self.racers[0].u.clamp(0.0, 1.0)
     }
 
-    pub fn step(&mut self, dt: f32, keys: &HashSet<KeyCode>) {
+    fn trigger_callout(&mut self, text: &'static str, col: [f32; 4], secs: f32) {
+        self.callout_text = text;
+        self.callout_col = col;
+        self.callout_timer = secs;
+    }
+
+    pub fn step(&mut self, dt: f32, keys: &HashSet<KeyCode>, mouse_shift: bool, mouse_boost: bool) {
         let dt = dt.clamp(0.0, 0.05);
         if self.finished {
             return;
         }
         self.elapsed += dt;
+        if self.callout_timer > 0.0 {
+            self.callout_timer = (self.callout_timer - dt).max(0.0);
+        }
 
-        // Player inputs
-        let steer = (if keys.contains(&KeyCode::KeyD) || keys.contains(&KeyCode::ArrowRight) { 1.0 } else { 0.0 })
+        // Inputs: Steer (A/D), Throttle/Brake (W/S), Jump (Space), Drift (Shift), Shift Up (E/ArrowUp/LMB), Boost (F/X/RMB)
+        let steer = (if keys.contains(&KeyCode::KeyD) || keys.contains(&KeyCode::ArrowRight) { 1.0f32 } else { 0.0 })
             - (if keys.contains(&KeyCode::KeyA) || keys.contains(&KeyCode::ArrowLeft) { 1.0 } else { 0.0 });
-        let throttle: f32 = if keys.contains(&KeyCode::KeyS) || keys.contains(&KeyCode::ArrowDown) {
-            -0.65
-        } else if keys.contains(&KeyCode::KeyW) || keys.contains(&KeyCode::ArrowUp) {
+        let braking = keys.contains(&KeyCode::KeyS) || keys.contains(&KeyCode::ArrowDown);
+        let throttle: f32 = if braking {
+            0.35
+        } else if keys.contains(&KeyCode::KeyW) {
             1.0
         } else {
-            0.78 // NASCAR auto-cruise throttle keeps flow exhilarating!
+            0.84 // Funky repulsor auto-cruise keeps speed rolling smoothly!
         };
-        let want_boost = keys.contains(&KeyCode::Space) || keys.contains(&KeyCode::ShiftLeft);
+        let want_jump = keys.contains(&KeyCode::Space);
+        let want_drift = keys.contains(&KeyCode::ShiftLeft) || keys.contains(&KeyCode::ShiftRight);
+        let want_shift = keys.contains(&KeyCode::KeyE) || keys.contains(&KeyCode::ArrowUp) || mouse_shift;
+        let want_boost = keys.contains(&KeyCode::KeyF) || keys.contains(&KeyCode::KeyX) || mouse_boost;
 
-        let top_mps = self.build.top_speed_kmh() / 3.6;
-        let boost_mps = self.build.boost_bonus_kmh() / 3.6;
+        let (_, _, _, _, _, curv) = self.track_frame(self.racers[0].u);
         let grip = self.build.steering_responsiveness();
-        let draft_bonus = self.build.draft_bonus_pct();
+        let boost_mps = self.build.boost_bonus_kmh() / 3.6;
+        let vane_bonus = 1.0 + (self.build.vanes as f32) * 0.12;
+        let gear_caps = [
+            self.gear_cap_mps(1),
+            self.gear_cap_mps(2),
+            self.gear_cap_mps(3),
+            self.gear_cap_mps(4),
+            self.gear_cap_mps(5),
+        ];
 
-        // Check slipstream drafting behind any AI rival (ahead by 0.015..0.11 rad, within 2.8m lane!)
-        let p_s = self.racers[0].s;
-        let p_lane = self.racers[0].lane;
-        let in_draft = self.racers.iter().skip(1).any(|ai| {
-            let ds = ai.s - p_s;
-            ds > 0.015 && ds < 0.115 && (ai.lane - p_lane).abs() < 2.9
-        });
+        let mut callout: Option<(&'static str, [f32; 4], f32)> = None;
 
-        // Update player racer
+        // --- Player Swoop Repulsor Bike Physics ---
         {
             let p = &mut self.racers[0];
-            p.drafting = in_draft;
+            let shift_pressed = want_shift && !p.prev_shift_down;
+            let jump_pressed = want_jump && !p.prev_jump_down;
+            p.prev_shift_down = want_shift;
+            p.prev_jump_down = want_jump;
+
+            p.jump_cd = (p.jump_cd - dt).max(0.0);
+            p.drift_surge_timer = (p.drift_surge_timer - dt).max(0.0);
+            p.pad_boost_timer = (p.pad_boost_timer - dt).max(0.0);
+            p.hit_timer = (p.hit_timer - dt).max(0.0);
+
+            // 1. Repulsor Jump Physics!
+            if jump_pressed && p.height <= 0.08 && p.jump_cd <= 0.0 {
+                p.z_vel = 13.5 * (0.94 + vane_bonus * 0.06);
+                p.jump_cd = 0.45;
+                p.pitch = 0.26;
+                callout = Some(("REPULSOR JUMP!", [0.24, 0.94, 1.0, 1.0], 0.8));
+            }
+            if p.height > 0.0 || p.z_vel != 0.0 {
+                p.height += p.z_vel * dt;
+                p.z_vel -= 31.0 * dt; // Crisp arcade repulsor gravity
+                if p.height <= 0.0 {
+                    p.height = 0.0;
+                    p.bounce = (-p.z_vel * 0.032).clamp(0.0, 0.35);
+                    p.z_vel = 0.0;
+                }
+            }
+            p.bounce *= (1.0 - 11.0 * dt).max(0.0);
+            let target_pitch = if p.height > 0.05 {
+                (p.z_vel * 0.022).clamp(-0.22, 0.34)
+            } else {
+                -p.bounce * 0.35
+            };
+            p.pitch += (target_pitch - p.pitch) * (10.0 * dt).min(1.0);
+
+            // 2. 5-Gear Shifting & Live RPM Tachometer!
+            let cur_cap = gear_caps[(p.gear as usize - 1).min(4)];
+            let prev_cap = if p.gear > 1 { gear_caps[(p.gear as usize - 2).min(4)] * 0.72 } else { 0.0 };
+            let span = (cur_cap - prev_cap).max(18.0);
+            p.rpm = ((p.speed_mps - prev_cap) / span).clamp(0.08, 1.04);
+
+            if shift_pressed && p.gear < 5 {
+                if p.rpm >= 0.68 {
+                    // Clean / Perfect Shift in the green zone!
+                    p.gear += 1;
+                    let kick = if p.rpm >= 0.76 && p.rpm <= 0.98 { 11.5 } else { 5.5 };
+                    p.speed_mps += kick;
+                    p.heat = (p.heat - 4.0).max(0.0);
+                    callout = Some((
+                        if kick > 9.0 { "PERFECT SHIFT! GEAR UP!" } else { "GOOD SHIFT! GEAR UP!" },
+                        [0.24, 1.0, 0.42, 1.0],
+                        1.0,
+                    ));
+                } else {
+                    // Early shift still engages next gear, just without a launch kick.
+                    p.gear += 1;
+                    callout = Some(("EARLY SHIFT", [1.0, 0.80, 0.25, 1.0], 0.75));
+                }
+            }
+            // Auto-downshift if speed drops well below current gear's floor so the bike stays responsive!
+            while p.gear > 1 && p.speed_mps < gear_caps[(p.gear as usize - 2).min(4)] * 0.62 {
+                p.gear -= 1;
+            }
+
+            // 3. Funky Repulsor Drift Mechanics (carve the sweeping Podracer turn & charge Drift Surge!)
+            let was_drifting = p.drifting;
+            p.drifting = want_drift && p.height < 0.25 && (steer.abs() > 0.1 || curv.abs() > 0.15);
+            if p.drifting {
+                let target_slip = -steer * 0.44 - curv * 0.14;
+                p.drift_angle += (target_slip - p.drift_angle) * (8.5 * dt).min(1.0);
+                // Build Drift Charge while carving sideways at high speed!
+                let charge_rate = (0.58 + curv.abs() * 0.45) * vane_bonus;
+                p.drift_charge = (p.drift_charge + charge_rate * dt).min(1.0);
+            } else {
+                if was_drifting && p.drift_charge >= 0.35 {
+                    p.drift_surge_timer = 1.25 + p.drift_charge * 0.85;
+                    p.speed_mps += 18.0 + p.drift_charge * 18.0;
+                    callout = Some(("DRIFT EXIT SURGE!", [1.0, 0.78, 0.16, 1.0], 1.2));
+                }
+                p.drift_charge = (p.drift_charge - 1.4 * dt).max(0.0);
+                p.drift_angle += (0.0 - p.drift_angle) * (10.0 * dt).min(1.0);
+            }
+
+            // 4. Manual Plasma Boost & Reactor Heat Management
             if p.overheated {
-                p.heat = (p.heat - 28.0 * dt).max(0.0);
-                if p.heat < 35.0 {
+                p.heat = (p.heat - 32.0 * dt).max(0.0);
+                if p.heat < 32.0 {
                     p.overheated = false;
                 }
                 p.boosting = false;
-            } else if want_boost && throttle > 0.0 {
+            } else if want_boost && !braking {
                 p.boosting = true;
-                let heat_rate = 29.0 - (self.build.thruster as f32) * 3.5;
+                let heat_rate = (27.0 - (self.build.thruster as f32) * 3.5).max(14.0);
                 p.heat = (p.heat + heat_rate * dt).min(100.0);
                 if p.heat >= 99.5 {
                     p.overheated = true;
                     p.boosting = false;
+                    callout = Some(("CORE OVERHEAT! COOLING!", [1.0, 0.24, 0.18, 1.0], 1.3));
                 }
             } else {
                 p.boosting = false;
-                p.heat = (p.heat - (20.0 + self.build.thruster as f32 * 3.0) * dt).max(0.0);
+                // Rev-limiting in lower gears gently warms the manifold to nudge the player to shift up!
+                let rev_heat = if p.gear < 5 && p.rpm > 0.97 { 10.0 } else { -(22.0 + self.build.thruster as f32 * 3.0) };
+                p.heat = (p.heat + rev_heat * dt).clamp(0.0, 100.0);
             }
 
-            let mut target_speed = top_mps * throttle.max(0.25);
+            // 5. Compute Target Speed (Maintaining Gear 5 + Boost + Drift Surge + Boost Pads!)
+            let active_cap = gear_caps[(p.gear as usize - 1).min(4)];
+            let mut target_speed = active_cap * throttle;
             if p.boosting {
-                target_speed += boost_mps;
+                target_speed += boost_mps * (0.65 + 0.08 * p.gear as f32);
             }
-            if p.drafting {
-                target_speed *= 1.0 + draft_bonus;
+            if p.drift_surge_timer > 0.0 {
+                target_speed += 28.0 * vane_bonus;
+            }
+            if p.pad_boost_timer > 0.0 {
+                target_speed += 36.0;
             }
             if p.overheated {
-                target_speed *= 0.72;
+                target_speed *= 0.76;
+            }
+            if p.drifting {
+                // Slight lateral drag while sliding sideways, rewarded big on Drift Exit Surge!
+                target_speed *= 0.94;
+            }
+            if p.hit_timer > 0.0 {
+                target_speed *= 0.70;
             }
 
-            // Boost pad pickup check
-            let s_mod = p.s.rem_euclid(TAU);
-            for &(ps_pad, pl_pad) in &self.boost_pads {
-                if (s_mod - ps_pad).abs() < 0.045 && (p.lane - pl_pad).abs() < 2.2 {
-                    p.speed_mps = (p.speed_mps + 42.0).min(top_mps + boost_mps * 1.35);
-                }
-            }
-
-            let accel = if target_speed > p.speed_mps { 58.0 } else { 44.0 };
+            let accel = if target_speed > p.speed_mps {
+                // Crisp punchy acceleration in lower gears + smooth high-gear pull
+                44.0 + (6 - p.gear) as f32 * 8.5 + if p.boosting || p.pad_boost_timer > 0.0 { 42.0 } else { 0.0 }
+            } else {
+                38.0
+            };
             p.speed_mps += (target_speed - p.speed_mps).clamp(-accel * dt, accel * dt);
 
-            p.lane += steer * 15.5 * grip * dt;
-            // Wall-scrape penalty on outer/inner NASCAR barriers
-            if p.lane.abs() > 10.2 {
-                p.lane = p.lane.clamp(-10.2, 10.2);
+            // 6. Lateral Steering + Banked Turn Centrifugal Pull (Drifting counters outward drift!)
+            let drift_steer_mul = if p.drifting { 1.48 } else { 1.0 };
+            let air_steer_mul = if p.height > 0.1 { 0.65 } else { 1.0 };
+            // Outward centrifugal drift on the high-speed right-hand banked turn pushes bike toward outer left (`-lane`)
+            // unless the pilot steers right or holds Drift!
+            let centrifugal = -curv * (p.speed_mps / 145.0).powf(1.3) * if p.drifting { 3.2 } else { 8.4 };
+            p.lane += (steer * 16.5 * grip * drift_steer_mul * air_steer_mul + centrifugal) * dt;
+
+            if p.lane.abs() > 10.4 {
+                p.lane = p.lane.clamp(-10.4, 10.4);
                 p.speed_mps *= 0.965;
+                if p.gear > 2 && p.speed_mps < active_cap * 0.78 {
+                    p.gear -= 1;
+                }
             }
-            let target_roll = -steer * 0.44;
-            p.roll += (target_roll - p.roll) * (9.0 * dt).min(1.0);
+            let target_roll = (-steer * if p.drifting { 0.62 } else { 0.44 }).clamp(-0.68, 0.68);
+            p.roll += (target_roll - p.roll) * (10.0 * dt).min(1.0);
 
-            // Convert speed_mps to angular velocity along oval perimeter (~880m loop)
-            let ds = (p.speed_mps * dt) / 142.0;
-            p.s += ds;
+            // 7. Boost Pads Pickup
+            for &(pu, pl) in &self.boost_pads {
+                if (p.u - pu).abs() < 0.008 && (p.lane - pl).abs() < 2.5 && p.height < 1.2 {
+                    p.pad_boost_timer = 1.15;
+                    p.speed_mps = (p.speed_mps + 26.0).min(gear_caps[4] + boost_mps * 1.45);
+                    callout = Some(("BOOST PAD!", [0.16, 0.96, 1.0, 1.0], 0.9));
+                }
+            }
 
-            let cur_lap = ((p.s / TAU).floor() as u32) + 1;
-            if cur_lap > self.last_lap {
-                let lap_time = self.elapsed - self.lap_start_s;
-                if lap_time > 1.0 && lap_time < self.best_lap_s {
-                    self.best_lap_s = lap_time;
+            // 8. Jump Ramps & Jumpable Plasma Mines!
+            for obs in &mut self.obstacles {
+                if obs.triggered {
+                    continue;
                 }
-                self.lap_start_s = self.elapsed;
-                self.last_lap = cur_lap;
-                if cur_lap > self.track.laps() {
-                    self.finished = true;
-                    self.finish_place = self.player_place();
+                if (p.u - obs.u).abs() < 0.006 && (p.lane - obs.lane).abs() < obs.half_w {
+                    if obs.is_ramp {
+                        obs.triggered = true;
+                        p.z_vel = 18.5;
+                        p.height = p.height.max(0.2);
+                        p.pad_boost_timer = 1.35;
+                        p.speed_mps += 20.0;
+                        callout = Some(("JUMP RAMP! AIR BOOST!", [0.22, 1.0, 0.85, 1.0], 1.2));
+                    } else if p.height >= 0.85 {
+                        // Cleanly jumped over the plasma mine!
+                        obs.triggered = true;
+                        p.speed_mps += 8.0;
+                        callout = Some(("CLEAN JUMP OVER HAZARD!", [0.35, 1.0, 0.48, 1.0], 0.9));
+                    } else {
+                        // Hit mine -> knocks down 1 gear & scrubs speed!
+                        obs.triggered = true;
+                        p.hit_timer = 0.65;
+                        if p.gear > 1 {
+                            p.gear -= 1;
+                        }
+                        p.speed_mps = (p.speed_mps * 0.68).max(28.0);
+                        p.bounce = 0.32;
+                        callout = Some(("MINE HIT! GEAR DOWN!", [1.0, 0.24, 0.18, 1.0], 1.2));
+                    }
                 }
+            }
+
+            // 9. Advance along the 2,200 m 1-Lap Timed Circuit!
+            p.u += (p.speed_mps * dt) / CIRCUIT_LENGTH_M;
+            if p.u >= 1.0 {
+                p.u = 1.0;
+                self.finished = true;
+                self.best_lap_s = self.elapsed;
+                let beat = self.elapsed <= self.track.target_record_s();
+                self.finish_place = if beat { 1 } else { 2 };
             }
         }
 
-        // Update 3 AI NASCAR rivals (smooth drafting, lane weaving, rubber-band competitiveness)
-        let player_s = self.racers[0].s;
+        if let Some((txt, col, secs)) = callout {
+            self.trigger_callout(txt, col, secs);
+        }
+
+        // Update 2 Alien Pace Rivals along the same 1-lap circuit
         for i in 1..self.racers.len() {
             let r = &mut self.racers[i];
-            let gap = player_s - r.s;
-            let pace = r.ai_base_speed * (1.0 + (gap * 0.14).clamp(-0.08, 0.12));
-            r.speed_mps += (pace - r.speed_mps) * (2.5 * dt).min(1.0);
-            r.s += (r.speed_mps * dt) / 142.0;
-            let wave = ((self.elapsed * 0.65 + i as f32 * 2.1).sin()) * 5.2;
-            r.ai_target_lane = wave;
-            let dl = r.ai_target_lane - r.lane;
-            r.lane += dl.clamp(-4.2 * dt, 4.2 * dt);
-            r.roll = (-dl * 0.08).clamp(-0.32, 0.32);
-            r.boosting = gap > 0.18;
+            let pace = r.ai_base_speed * (0.75 + 0.30 * (self.elapsed / 5.0).clamp(0.0, 1.0));
+            r.speed_mps += (pace - r.speed_mps) * (2.2 * dt).min(1.0);
+            r.u = (r.u + (r.speed_mps * dt) / CIRCUIT_LENGTH_M).min(1.0);
+            let target_lane = ((self.elapsed * 0.8 + i as f32 * 2.4).sin()) * 4.8;
+            let dl = target_lane - r.lane;
+            r.lane += dl.clamp(-4.5 * dt, 4.5 * dt);
+            r.roll = (-dl * 0.08).clamp(-0.35, 0.35);
+            r.boosting = r.u > 0.72;
         }
     }
 
     fn build_scene(&self, aspect: f32) -> (Uniforms3D, Vec<Vert3D>, Vec<Vert2D>, (u32, u32)) {
         let mut mb = MeshBuilder::new();
-        let segs = 96usize;
+        let segs = 132usize;
         let half_w = 12.2f32;
 
-        // 1. Banked NASCAR Oval Track Ribbon + Center Dashed Stripes + Double Steel Guardrails
+        // 1. 1-Lap Drag Strip + Sweeping Banked Podracer Turn + Return Chute Track Ribbon
         for i in 0..segs {
-            let t0 = TAU * (i as f32) / (segs as f32);
-            let t1 = TAU * ((i + 1) as f32) / (segs as f32);
-            let (p0, _, r0, u0, _) = self.track_frame(t0);
-            let (p1, _, r1, u1, _) = self.track_frame(t1);
+            let u0 = (i as f32) / (segs as f32);
+            let u1 = ((i + 1) as f32) / (segs as f32);
+            let (p0, fwd0, r0, up0, _, _) = self.track_frame(u0);
+            let (p1, _, r1, up1, _, _) = self.track_frame(u1);
 
-            let road_col = if i % 2 == 0 {
+            let road_col = if u0 >= 0.42 && u0 <= 0.74 {
+                // Banked Podracer turn deck tint (slightly warmer metallic contrast!)
+                if i % 2 == 0 { [0.13, 0.12, 0.16, 0.0] } else { [0.16, 0.14, 0.19, 0.0] }
+            } else if i % 2 == 0 {
                 [0.10, 0.11, 0.14, 0.0]
             } else {
                 [0.12, 0.13, 0.16, 0.0]
@@ -670,119 +1013,141 @@ impl SwoopRaceState {
                 road_col,
             );
 
-            // Glowing lane guide lines
-            let stripe_col = if i % 4 == 0 {
+            // Edge neon strips & center dashes
+            let stripe_col = if u0 >= 0.42 && u0 <= 0.74 {
+                [1.0, 0.62, 0.14, 1.0] // Gold apex rails on the sweeping turn!
+            } else if i % 3 == 0 {
                 [0.18, 0.88, 1.0, 1.0]
             } else {
                 [0.95, 0.62, 0.14, 1.0]
             };
             for &lx in &[-half_w + 0.6, half_w - 0.6] {
                 mb.push_quad(
-                    p0 + r0 * (lx - 0.18) + u0 * 0.06,
-                    p0 + r0 * (lx + 0.18) + u0 * 0.06,
-                    p1 + r1 * (lx + 0.18) + u1 * 0.06,
-                    p1 + r1 * (lx - 0.18) + u1 * 0.06,
+                    p0 + r0 * (lx - 0.18) + up0 * 0.06,
+                    p0 + r0 * (lx + 0.18) + up0 * 0.06,
+                    p1 + r1 * (lx + 0.18) + up1 * 0.06,
+                    p1 + r1 * (lx - 0.18) + up1 * 0.06,
                     stripe_col,
                 );
             }
             if i % 2 == 0 {
                 mb.push_quad(
-                    p0 - r0 * 0.22 + u0 * 0.06,
-                    p0 + r0 * 0.22 + u0 * 0.06,
-                    p1 + r1 * 0.22 + u1 * 0.06,
-                    p1 - r1 * 0.22 + u1 * 0.06,
+                    p0 - r0 * 0.22 + up0 * 0.06,
+                    p0 + r0 * 0.22 + up0 * 0.06,
+                    p1 + r1 * 0.22 + up1 * 0.06,
+                    p1 - r1 * 0.22 + up1 * 0.06,
                     [0.90, 0.92, 0.96, 1.0],
                 );
             }
 
-            // Inner & outer banked safety guardrails
+            // Inner & outer safety guardrails
             let rail_col = [0.46, 0.50, 0.58, 0.0];
             for &side in &[-1.0f32, 1.0] {
                 let b0 = p0 + r0 * (side * half_w);
                 let b1 = p1 + r1 * (side * half_w);
-                mb.push_quad(b0, b1, b1 + u1 * 1.9, b0 + u0 * 1.9, rail_col);
-                // Top neon safety rail ribbon
-                let n_col = if side > 0.0 {
-                    [1.0, 0.36, 0.14, 1.0]
-                } else {
-                    [0.16, 0.82, 1.0, 1.0]
-                };
-                mb.push_quad(
-                    b0 + u0 * 1.9,
-                    b1 + u1 * 1.9,
-                    b1 + u1 * 2.25,
-                    b0 + u0 * 2.25,
-                    n_col,
-                );
+                mb.push_quad(b0, b1, b1 + up1 * 2.0, b0 + up0 * 2.0, rail_col);
+                let n_col = if side > 0.0 { [1.0, 0.36, 0.14, 1.0] } else { [0.16, 0.82, 1.0, 1.0] };
+                mb.push_quad(b0 + up0 * 2.0, b1 + up1 * 2.0, b1 + up1 * 2.35, b0 + up0 * 2.35, n_col);
             }
 
-            // Stadium floodlight towers / Nar Shaddaa skyline monoliths every 6 segments
+            // Iconic KOTOR Drag-Strip Tunnel Arches (`u < 0.42`) & Banked Turn Pylon Towers (`u >= 0.42`)!
             if i % 6 == 0 {
-                let outer = p0 + r0 * (half_w + 8.5);
-                let xf = Mat4::from_translation(outer + Vec3::new(0.0, 14.0, 0.0));
-                mb.push_box(xf, Vec3::new(2.4, 18.0, 2.4), [0.14, 0.16, 0.22, 0.0]);
-                let top = Mat4::from_translation(outer + Vec3::new(0.0, 32.5, 0.0));
-                mb.push_box(top, Vec3::new(3.0, 0.9, 3.0), [0.24, 0.92, 1.0, 1.0]);
+                let rot = Mat4::from_cols(r0.extend(0.0), up0.extend(0.0), fwd0.extend(0.0), Vec4::W);
+                if u0 < 0.42 {
+                    for &side in &[-1.0f32, 1.0] {
+                        let leg = Mat4::from_translation(p0 + r0 * (side * (half_w + 1.0)) + up0 * 5.2) * rot;
+                        mb.push_box(leg, Vec3::new(0.75, 5.4, 0.90), [0.24, 0.28, 0.34, 0.0]);
+                    }
+                    let beam = Mat4::from_translation(p0 + up0 * 10.6) * rot;
+                    mb.push_box(beam, Vec3::new(half_w + 1.8, 0.72, 0.95), [0.95, 0.56, 0.12, 1.0]);
+                } else {
+                    let outer = p0 - r0 * (half_w + 7.5);
+                    mb.push_box(Mat4::from_translation(outer + Vec3::new(0.0, 15.0, 0.0)), Vec3::new(2.2, 18.0, 2.2), [0.14, 0.16, 0.22, 0.0]);
+                    mb.push_box(Mat4::from_translation(outer + Vec3::new(0.0, 33.5, 0.0)), Vec3::new(2.8, 1.0, 2.8), [1.0, 0.68, 0.18, 1.0]);
+                }
             }
         }
 
-        // 2. Start/Finish Grand Prix Gantry Arch at theta = 0
-        {
-            let (p0, fwd, r0, u0, _) = self.track_frame(0.0);
-            let rot = Mat4::from_cols(
-                r0.extend(0.0),
-                u0.extend(0.0),
-                fwd.extend(0.0),
-                Vec4::W,
-            );
+        // 2. Start Gantry (u = 0.0) & Checkered Finish Gantry (u = 1.0)!
+        for &(ug, col_beam, col_strip) in &[
+            (0.0f32, [0.22, 0.30, 0.42, 0.0], [0.18, 0.94, 1.0, 1.0]),
+            (1.0f32, [0.88, 0.16, 0.14, 0.0], [1.0, 0.88, 0.22, 1.0]),
+        ] {
+            let (p0, fwd, r0, u0, _, _) = self.track_frame(ug);
+            let rot = Mat4::from_cols(r0.extend(0.0), u0.extend(0.0), fwd.extend(0.0), Vec4::W);
             for &side in &[-1.0f32, 1.0] {
                 let pillar = Mat4::from_translation(p0 + r0 * (side * (half_w + 1.2)) + u0 * 6.5) * rot;
                 mb.push_box(pillar, Vec3::new(0.85, 6.8, 0.95), [0.22, 0.25, 0.32, 0.0]);
             }
             let beam = Mat4::from_translation(p0 + u0 * 12.6) * rot;
-            mb.push_box(beam, Vec3::new(half_w + 2.0, 1.25, 1.1), [0.88, 0.16, 0.14, 0.0]);
+            mb.push_box(beam, Vec3::new(half_w + 2.0, 1.25, 1.1), col_beam);
             let strip = Mat4::from_translation(p0 + u0 * 11.2) * rot;
-            mb.push_box(strip, Vec3::new(half_w + 1.2, 0.26, 1.18), [1.0, 0.84, 0.20, 1.0]);
+            mb.push_box(strip, Vec3::new(half_w + 1.2, 0.32, 1.22), col_strip);
         }
 
-        // 3. Glowing Cyan Chevron Boost Pads on Track Surface
-        for &(ps, pl) in &self.boost_pads {
-            let (p0, fwd, r0, u0, _) = self.track_frame(ps);
+        // 3. Glowing Cyan Chevron Boost Pads
+        for &(pu, pl) in &self.boost_pads {
+            let (p0, fwd, r0, u0, _, _) = self.track_frame(pu);
             let rot = Mat4::from_cols(r0.extend(0.0), u0.extend(0.0), fwd.extend(0.0), Vec4::W);
             let xf = Mat4::from_translation(p0 + r0 * pl + u0 * 0.12) * rot;
-            mb.push_box(xf, Vec3::new(1.85, 0.06, 4.8), [0.12, 0.94, 1.0, 1.0]);
-            let inner = Mat4::from_translation(p0 + r0 * pl + u0 * 0.18) * rot;
-            mb.push_box(inner, Vec3::new(0.85, 0.05, 3.4), [1.0, 0.94, 0.45, 1.0]);
+            mb.push_box(xf, Vec3::new(2.1, 0.07, 5.4), [0.12, 0.94, 1.0, 1.0]);
+            let inner = Mat4::from_translation(p0 + r0 * pl + u0 * 0.19) * rot;
+            mb.push_box(inner, Vec3::new(0.95, 0.06, 3.8), [1.0, 0.94, 0.45, 1.0]);
         }
 
-        // 4. All 4 Detailed 3D Swoop Racer Bikes (Player + 3 AI Rivals!)
-        for r in &self.racers {
-            let (p0, fwd, right, up, _) = self.track_frame(r.s.rem_euclid(TAU));
-            let pos = p0 + right * r.lane + up * 1.15;
-            let basis = Mat4::from_cols(right.extend(0.0), up.extend(0.0), fwd.extend(0.0), Vec4::W);
-            let xf = Mat4::from_translation(pos) * basis * Mat4::from_rotation_z(r.roll);
+        // 4. Jump Ramps & Jumpable Plasma Mines / Barriers!
+        for obs in &self.obstacles {
+            let (p0, fwd, r0, u0, _, _) = self.track_frame(obs.u);
+            let rot = Mat4::from_cols(r0.extend(0.0), u0.extend(0.0), fwd.extend(0.0), Vec4::W);
+            let base = p0 + r0 * obs.lane;
+            if obs.is_ramp {
+                // Tilted glowing emerald/cyan launch ramp!
+                let xf = Mat4::from_translation(base + u0 * 0.70) * rot * Mat4::from_rotation_x(-0.24);
+                mb.push_box(xf, Vec3::new(obs.half_w * 0.9, 0.16, 4.2), [0.16, 0.95, 0.68, 1.0]);
+                let trim = Mat4::from_translation(base + u0 * 1.45 + fwd * 3.8) * rot;
+                mb.push_box(trim, Vec3::new(obs.half_w * 0.92, 0.14, 0.25), [1.0, 0.92, 0.30, 1.0]);
+            } else {
+                // Low glowing crimson plasma hazard barrier (jumpable with Space / A!)
+                let xf = Mat4::from_translation(base + u0 * 0.55) * rot;
+                mb.push_box(xf, Vec3::new(obs.half_w * 0.9, 0.50, 0.55), [0.98, 0.18, 0.14, 1.0]);
+                for &sx in &[-obs.half_w * 0.85, obs.half_w * 0.85] {
+                    let post = Mat4::from_translation(base + r0 * sx + u0 * 0.80) * rot;
+                    mb.push_box(post, Vec3::new(0.28, 0.80, 0.38), [0.35, 0.38, 0.44, 0.0]);
+                }
+            }
+        }
 
-            // Sleek sculpted cowling wedge in bike's live livery color!
+        // 5. Detailed 3D Swoop Racer Bikes (Player Ebon Hawk Swoop + 2 Alien Pace Rivals!)
+        for (idx, r) in self.racers.iter().enumerate() {
+            let (p0, fwd, right, up, _, _) = self.track_frame(r.u);
+            let hover_y = 1.15 + r.height - r.bounce * 0.45 + (self.elapsed * 9.0 + idx as f32).sin() * 0.04;
+            let pos = p0 + right * r.lane + up * hover_y;
+            let basis = Mat4::from_cols(right.extend(0.0), up.extend(0.0), fwd.extend(0.0), Vec4::W);
+            let xf = Mat4::from_translation(pos)
+                * basis
+                * Mat4::from_rotation_y(r.drift_angle)
+                * Mat4::from_rotation_x(-r.pitch)
+                * Mat4::from_rotation_z(r.roll);
+
+            // Sleek sculpted cowling wedge in bike's live livery color
             mb.push_wedge(xf, 0.62, 0.36, 2.25, [r.livery[0], r.livery[1], r.livery[2], 0.0]);
-            // Twin side turbine pods
             for &sx in &[-0.58f32, 0.58] {
                 mb.push_box(
                     xf * Mat4::from_translation(Vec3::new(sx, -0.04, -0.45)),
                     Vec3::new(0.20, 0.22, 1.05),
                     [0.24, 0.27, 0.34, 0.0],
                 );
-                // Twin forward repulsor booms
                 mb.push_box(
                     xf * Mat4::from_translation(Vec3::new(sx * 0.65, -0.06, 1.55)),
                     Vec3::new(0.08, 0.08, 1.15),
                     [0.72, 0.76, 0.84, 0.0],
                 );
-                // Blazing afterburner plasma exhaust plumes!
-                let plume_len = if r.boosting || r.drafting { 1.95 } else { 0.78 };
-                let plume_col = if r.boosting {
+                let super_burn = r.boosting || r.drift_surge_timer > 0.0 || r.pad_boost_timer > 0.0;
+                let plume_len = if super_burn { 2.35 } else { 0.75 + (r.gear as f32) * 0.16 };
+                let plume_col = if r.boosting || r.pad_boost_timer > 0.0 {
                     [0.18, 0.95, 1.0, 1.0]
-                } else if r.drafting {
-                    [1.0, 0.84, 0.22, 1.0]
+                } else if r.drift_surge_timer > 0.0 {
+                    [1.0, 0.86, 0.22, 1.0]
                 } else {
                     [1.0, 0.48, 0.14, 1.0]
                 };
@@ -791,6 +1156,14 @@ impl SwoopRaceState {
                     Vec3::new(0.14, 0.14, plume_len * 0.5),
                     plume_col,
                 );
+                // Glowing repulsor drift spark ribbons while power-sliding!
+                if r.drifting {
+                    mb.push_box(
+                        xf * Mat4::from_translation(Vec3::new(sx * 1.15, -0.35, -1.8)),
+                        Vec3::new(0.09, 0.09, 1.4),
+                        [1.0, 0.72, 0.18, 1.0],
+                    );
+                }
             }
             // Rider silhouette + helmet
             mb.push_box(
@@ -805,15 +1178,16 @@ impl SwoopRaceState {
             );
         }
 
-        // Dynamic behind-the-bike chase camera
+        // Dynamic Podracer behind-the-bike chase camera (tracks jump height, drift yaw & boost FOV warp!)
         let p = &self.racers[0];
-        let (p0, fwd, right, up, _) = self.track_frame(p.s.rem_euclid(TAU));
-        let bike_pos = p0 + right * p.lane + up * 1.15;
-        let cam_back = if p.boosting { 7.6 } else { 6.4 };
-        let cam_pos = bike_pos - fwd * cam_back + up * 2.55;
-        let cam_target = bike_pos + fwd * 14.0 + up * 0.8;
-        let fov_deg: f32 = if p.boosting { 72.0 } else { 62.0 };
-        let proj = Mat4::perspective_rh(fov_deg.to_radians(), aspect, 0.25, 1200.0);
+        let (p0, fwd, right, up, _, _) = self.track_frame(p.u);
+        let bike_pos = p0 + right * p.lane + up * (1.15 + p.height * 0.85);
+        let turbo_on = p.boosting || p.drift_surge_timer > 0.0 || p.pad_boost_timer > 0.0;
+        let cam_back = if turbo_on { 7.8 } else { 6.5 };
+        let cam_pos = bike_pos - fwd * cam_back + up * (2.55 + p.height * 0.22) + right * (-p.drift_angle * 1.6);
+        let cam_target = bike_pos + fwd * 16.0 + up * 0.75;
+        let fov_deg: f32 = if turbo_on { 75.0 } else { 63.0 + (p.gear as f32) * 1.4 };
+        let proj = Mat4::perspective_rh(fov_deg.to_radians(), aspect, 0.25, 1400.0);
         let view = Mat4::look_at_rh(cam_pos, cam_target, up);
 
         let (sky_top, sky_hor, sky_acc) = match self.track {
@@ -833,58 +1207,99 @@ impl SwoopRaceState {
             params: [self.elapsed, 0.0, 0.0, 0.0],
         };
 
-        // Crisp 2D Telemetry HUD (1280x720 virtual space)
+        // Crisp 2D Podracer Telemetry HUD (1280x720 virtual space)
         let mut hud = Hud2D::new(1280, 720);
-        // Top-center Grand Prix banner
-        hud.rect(340.0, 14.0, 600.0, 56.0, [0.03, 0.05, 0.09, 0.80]);
-        hud.rect_outline(340.0, 14.0, 600.0, 56.0, 2.0, [0.18, 0.84, 1.0, 0.90]);
-        hud.text_centered(640.0, 22.0, 2.2, [1.0, 0.86, 0.26, 1.0], self.track.display_name());
+        // Top-center 1-Lap Timed Stopwatch & Track Progress Banner
+        hud.rect(290.0, 12.0, 700.0, 72.0, [0.03, 0.05, 0.09, 0.82]);
+        hud.rect_outline(290.0, 12.0, 700.0, 72.0, 2.0, [0.18, 0.84, 1.0, 0.90]);
+        hud.text_centered(640.0, 18.0, 2.0, [1.0, 0.86, 0.26, 1.0], self.track.display_name());
+        let mins = (self.elapsed / 60.0).floor() as u32;
+        let secs = self.elapsed % 60.0;
+        let rec = self.track.target_record_s();
         let stats = format!(
-            "POS {}/4   LAP {}/{}   TIME {:05.1}S",
-            self.player_place(),
-            self.player_lap(),
-            self.track.laps(),
-            self.elapsed
+            "TIME {:01}:{:05.2}   RECORD 0:{:05.2}   1 LAP   {:02.0}%",
+            mins,
+            secs,
+            rec,
+            self.player_progress() * 100.0
         );
-        hud.text_centered(640.0, 46.0, 2.0, [0.85, 0.96, 1.0, 1.0], &stats);
+        hud.text_centered(640.0, 40.0, 2.0, [0.88, 0.97, 1.0, 1.0], &stats);
+        // Track progress bar with Drag Strip / Banked Turn / Finish Chute divider ticks!
+        hud.rect(320.0, 62.0, 640.0, 10.0, [0.10, 0.13, 0.18, 0.95]);
+        hud.rect(320.0, 62.0, 640.0 * self.player_progress(), 10.0, [0.18, 0.92, 1.0, 1.0]);
+        hud.rect(320.0 + 640.0 * 0.42, 60.0, 3.0, 14.0, [1.0, 0.72, 0.18, 1.0]);
+        hud.rect(320.0 + 640.0 * 0.74, 60.0, 3.0, 14.0, [1.0, 0.72, 0.18, 1.0]);
+        hud.text_centered(640.0, 88.0, 1.6, [0.78, 0.90, 0.98, 1.0], self.sector_name(p.u));
 
-        // Slipstream Drafting / Boost Banner
-        if self.racers[0].drafting {
-            hud.rect(470.0, 82.0, 340.0, 28.0, [0.12, 0.26, 0.08, 0.84]);
-            hud.rect_outline(470.0, 82.0, 340.0, 28.0, 2.0, [1.0, 0.86, 0.20, 1.0]);
-            let dtxt = format!("SLIPSTREAM DRAFT +{:.0}%", self.build.draft_bonus_pct() * 100.0);
-            hud.text_centered(640.0, 89.0, 2.0, [1.0, 0.94, 0.40, 1.0], &dtxt);
+        // Transient Action Callout Banner (PERFECT SHIFT!, DRIFT SURGE!, BOOST PAD!, JUMP RAMP!)
+        if self.callout_timer > 0.0 {
+            hud.rect(410.0, 112.0, 460.0, 30.0, [0.05, 0.08, 0.14, 0.85]);
+            hud.rect_outline(410.0, 112.0, 460.0, 30.0, 2.0, self.callout_col);
+            hud.text_centered(640.0, 120.0, 2.0, self.callout_col, self.callout_text);
         }
 
-        // Bottom-right Speedometer & Engine Heat Bar
-        hud.rect(948.0, 588.0, 308.0, 110.0, [0.03, 0.05, 0.09, 0.82]);
-        hud.rect_outline(948.0, 588.0, 308.0, 110.0, 2.0, [0.18, 0.84, 1.0, 0.85]);
+        // Bottom-right Cockpit Cluster: GEAR 1..5 + RPM Shift Gauge + Speed + Heat + Drift Charge!
+        hud.rect(898.0, 520.0, 358.0, 182.0, [0.03, 0.05, 0.09, 0.84]);
+        hud.rect_outline(898.0, 520.0, 358.0, 182.0, 2.0, [0.18, 0.84, 1.0, 0.85]);
+        let gtxt = format!("G{}", p.gear);
+        let gcol = if p.gear == 5 { [0.24, 1.0, 0.48, 1.0] } else { [1.0, 0.84, 0.22, 1.0] };
+        hud.text(916.0, 534.0, 4.4, gcol, &gtxt);
         let spd = format!("{:03.0} KM/H", self.player_speed_kmh());
-        hud.text(968.0, 602.0, 3.6, [0.22, 0.96, 1.0, 1.0], &spd);
-        hud.text(968.0, 636.0, 1.6, [0.76, 0.84, 0.92, 1.0], self.build.chassis_name());
-        hud.text(968.0, 656.0, 1.5, [1.0, 0.68, 0.22, 1.0], if self.racers[0].overheated { "OVERHEAT!" } else { "ENGINE HEAT" });
-        hud.rect(968.0, 672.0, 268.0, 14.0, [0.10, 0.12, 0.16, 0.95]);
-        let hf = (self.racers[0].heat / 100.0).clamp(0.0, 1.0);
-        let hcol = if self.racers[0].overheated || hf > 0.80 {
+        hud.text(994.0, 540.0, 3.4, [0.22, 0.96, 1.0, 1.0], &spd);
+
+        // RPM Tachometer with glowing green SHIFT SWEET-SPOT!
+        let in_shift_zone = p.gear < 5 && p.rpm >= 0.72;
+        hud.text(
+            916.0,
+            584.0,
+            1.5,
+            if in_shift_zone { [0.24, 1.0, 0.42, 1.0] } else { [0.76, 0.86, 0.94, 1.0] },
+            if in_shift_zone { "SHIFT UP NOW! [E / RB / LMB]" } else if p.gear == 5 { "TOP GEAR 5 - PINNED!" } else { "RPM TACHOMETER" },
+        );
+        hud.rect(916.0, 600.0, 320.0, 16.0, [0.10, 0.12, 0.16, 0.95]);
+        // Green sweet-spot background band (72%..96%)
+        hud.rect(916.0 + 320.0 * 0.72, 600.0, 320.0 * 0.24, 16.0, [0.12, 0.42, 0.18, 0.90]);
+        let rpm_col = if p.rpm > 0.95 {
+            [1.0, 0.22, 0.18, 1.0]
+        } else if p.rpm >= 0.72 {
+            [0.24, 1.0, 0.44, 1.0]
+        } else {
+            [0.20, 0.88, 1.0, 1.0]
+        };
+        hud.rect(916.0, 600.0, 320.0 * p.rpm.clamp(0.0, 1.0), 16.0, rpm_col);
+
+        // Drift Charge Bar
+        hud.text(916.0, 624.0, 1.4, [1.0, 0.78, 0.22, 1.0], if p.drifting { "DRIFTING - RELEASE FOR SURGE!" } else { "DRIFT CHARGE" });
+        hud.rect(916.0, 639.0, 320.0, 12.0, [0.10, 0.12, 0.16, 0.95]);
+        hud.rect(916.0, 639.0, 320.0 * p.drift_charge.clamp(0.0, 1.0), 12.0, [1.0, 0.74, 0.18, 1.0]);
+
+        // Engine Heat Bar
+        hud.text(916.0, 658.0, 1.4, if p.overheated { [1.0, 0.24, 0.20, 1.0] } else { [0.76, 0.84, 0.92, 1.0] }, if p.overheated { "CORE OVERHEAT!" } else { "BOOST CORE HEAT" });
+        hud.rect(916.0, 673.0, 320.0, 12.0, [0.10, 0.12, 0.16, 0.95]);
+        let hf = (p.heat / 100.0).clamp(0.0, 1.0);
+        let hcol = if p.overheated || hf > 0.80 {
             [1.0, 0.20, 0.18, 1.0]
         } else if hf > 0.50 {
             [1.0, 0.68, 0.16, 1.0]
         } else {
             [0.18, 0.88, 1.0, 1.0]
         };
-        hud.rect(968.0, 672.0, 268.0 * hf, 14.0, hcol);
+        hud.rect(916.0, 673.0, 320.0 * hf, 12.0, hcol);
 
-        // Bottom-left Controls Bar
-        hud.rect(24.0, 662.0, 560.0, 36.0, [0.03, 0.05, 0.09, 0.78]);
-        hud.rect_outline(24.0, 662.0, 560.0, 36.0, 1.5, [0.22, 0.62, 0.80, 0.75]);
-        hud.text(38.0, 673.0, 1.8, [0.85, 0.92, 0.98, 1.0], "A/D STEER | W/S THROTTLE | SPACE BOOST | ESC EXIT");
+        // Bottom-left Controls Legend
+        hud.rect(18.0, 662.0, 856.0, 38.0, [0.03, 0.05, 0.09, 0.80]);
+        hud.rect_outline(18.0, 662.0, 856.0, 38.0, 1.5, [0.22, 0.62, 0.80, 0.75]);
+        hud.text(30.0, 674.0, 1.65, [0.85, 0.92, 0.98, 1.0], "A/D STEER | E/RB SHIFT | SPACE/A JUMP | SHIFT/LT DRIFT | F/X BOOST | ESC EXIT");
 
         if self.finished {
-            hud.rect(360.0, 270.0, 560.0, 160.0, [0.04, 0.06, 0.12, 0.92]);
-            hud.rect_outline(360.0, 270.0, 560.0, 160.0, 3.0, [1.0, 0.82, 0.22, 1.0]);
-            let fin = format!("CHECKERED FLAG! FINISH #{}", self.finish_place);
-            hud.text_centered(640.0, 300.0, 3.0, [1.0, 0.88, 0.28, 1.0], &fin);
-            hud.text_centered(640.0, 355.0, 2.0, [0.85, 0.96, 1.0, 1.0], "PRESS ENTER OR ESC TO COLLECT PRIZE");
+            let beat = self.best_lap_s <= self.track.target_record_s();
+            hud.rect(310.0, 240.0, 660.0, 210.0, [0.04, 0.06, 0.12, 0.93]);
+            hud.rect_outline(310.0, 240.0, 660.0, 210.0, 3.0, if beat { [1.0, 0.84, 0.22, 1.0] } else { [0.22, 0.86, 1.0, 1.0] });
+            let hdr = if beat { "NEW TRACK RECORD!" } else { "RUN COMPLETE!" };
+            hud.text_centered(640.0, 266.0, 3.2, if beat { [1.0, 0.88, 0.26, 1.0] } else { [0.26, 0.94, 1.0, 1.0] }, hdr);
+            let tline = format!("TIME {:01}:{:05.2}   (TARGET 0:{:05.2})", mins, secs, rec);
+            hud.text_centered(640.0, 326.0, 2.2, [0.92, 0.96, 1.0, 1.0], &tline);
+            hud.text_centered(640.0, 376.0, 2.0, [0.24, 1.0, 0.56, 1.0], "[R] RACE AGAIN   |   [ENTER / ESC] RETURN TO PADDOCK");
         }
 
         (uniforms, mb.verts, hud.verts, (1280, 720))
@@ -1701,6 +2116,12 @@ impl PhaseDArcadeHost {
         }
         if pressed {
             self.keys.insert(key);
+            if key == KeyCode::KeyR && self.is_finished() {
+                if let Some(ActiveArcade::Swoop(s)) = self.active.as_mut() {
+                    s.reset();
+                    return true;
+                }
+            }
             if key == KeyCode::Escape || (key == KeyCode::Enter && self.is_finished()) {
                 self.finish_and_exit();
                 return true;
@@ -1743,8 +2164,12 @@ impl PhaseDArcadeHost {
                 set_key(&mut self.keys, KeyCode::KeyA, lx < -0.25);
                 set_key(&mut self.keys, KeyCode::KeyD, lx > 0.25);
                 set_key(&mut self.keys, KeyCode::KeyW, rt > 0.20 || ly > 0.25);
-                set_key(&mut self.keys, KeyCode::KeyS, lt > 0.20 || ly < -0.25);
+                set_key(&mut self.keys, KeyCode::KeyS, ly < -0.35);
+                // LT = Repulsor Drift | A = Jump | RB/Y = Shift Gear Up | X/B = Manual Boost!
+                set_key(&mut self.keys, KeyCode::ShiftLeft, lt > 0.25);
                 set_key(&mut self.keys, KeyCode::Space, has(b::A));
+                set_key(&mut self.keys, KeyCode::KeyE, has(b::RIGHT_SHOULDER) || has(b::Y));
+                set_key(&mut self.keys, KeyCode::KeyF, has(b::X) || has(b::B));
             }
             Some(ActiveArcade::Starfighter(_)) => {
                 set_key(&mut self.keys, KeyCode::KeyA, lx < -0.22);
@@ -1797,7 +2222,7 @@ impl PhaseDArcadeHost {
 
     pub fn step(&mut self, dt: f32) {
         match &mut self.active {
-            Some(ActiveArcade::Swoop(s)) => s.step(dt, &self.keys),
+            Some(ActiveArcade::Swoop(s)) => s.step(dt, &self.keys, self.mouse_fire, false),
             Some(ActiveArcade::Starfighter(s)) => s.step(dt, &self.keys, self.mouse_fire),
             None => {}
         }
@@ -2172,7 +2597,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swoop_nascar_physics_boost_heat_and_drafting() {
+    fn swoop_podracer_drag_strip_turn_jump_drift_and_gears() {
         let build = SwoopBuild {
             chassis: 2,
             engine: 3,
@@ -2181,21 +2606,45 @@ mod tests {
             vanes: 3,
             paint: 1,
         };
-        let mut race = SwoopRaceState::new(SwoopTrack::NarShaddaaGrandPrix, build);
-        let start_s = race.racers[0].s;
+        let mut race = SwoopRaceState::new(SwoopTrack::TelosOrbital, build);
+        let start_u = race.player_progress();
         let mut keys = HashSet::new();
         keys.insert(KeyCode::KeyW);
-        keys.insert(KeyCode::Space);
-        for _ in 0..45 {
-            race.step(1.0 / 30.0, &keys);
+        keys.insert(KeyCode::KeyF); // Manual plasma boost
+        for step_i in 0..75 {
+            // Shift cleanly into higher gears every 18 ticks!
+            if step_i % 18 == 10 {
+                keys.insert(KeyCode::KeyE);
+            } else {
+                keys.remove(&KeyCode::KeyE);
+            }
+            if step_i == 22 {
+                keys.insert(KeyCode::Space); // Repulsor Jump!
+            } else {
+                keys.remove(&KeyCode::Space);
+            }
+            race.step(1.0 / 30.0, &keys, false, false);
         }
-        assert!(race.racers[0].s > start_s + 0.5, "swoop must advance around oval");
-        assert!(race.player_speed_kmh() > 450.0, "upgraded boosted swoop must exceed 450 km/h");
-        assert!(race.player_heat() > 25.0, "boosting must raise engine heat");
+        assert!(race.player_progress() > start_u + 0.08, "swoop must blast down drag strip");
+        assert!(race.player_gear() >= 3, "shifting must climb gears (got G{})", race.player_gear());
+        assert!(race.player_speed_kmh() > 300.0, "upgraded boosted swoop must exceed 300 km/h");
+        assert!(race.player_heat() > 15.0, "manual boost must raise core heat");
+
+        // Test Repulsor Drift into the sweeping banked turn!
+        race.racers[0].u = 0.52;
+        race.racers[0].height = 0.0;
+        let mut dkeys = HashSet::new();
+        dkeys.insert(KeyCode::KeyW);
+        dkeys.insert(KeyCode::KeyD);
+        dkeys.insert(KeyCode::ShiftLeft);
+        for _ in 0..20 {
+            race.step(1.0 / 30.0, &dkeys, false, false);
+        }
+        assert!(race.player_drifting(), "holding Shift + Steer must drift through the banked turn");
 
         let (_, v3, v2, _) = race.build_scene(16.0 / 9.0);
-        assert!(v3.len() > 2000, "banked 3D oval + 4 swoop bikes must emit rich 3D geometry");
-        assert!(v2.len() > 100, "speedometer HUD must emit 2D vertices");
+        assert!(v3.len() > 2500, "drag strip + banked turn + jump ramps + bikes must emit rich 3D geometry");
+        assert!(v2.len() > 100, "tachometer & stopwatch HUD must emit 2D vertices");
     }
 
     #[test]

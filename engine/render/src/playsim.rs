@@ -1626,13 +1626,18 @@ impl PlaySim {
             {
                 inst.placed.template = tpl.to_string();
             }
-            let is_telos_ring_prop = inst.placed.template.eq_ignore_ascii_case("pr_tel_ring_room")
+            let is_always_visible_prop = inst.placed.template.eq_ignore_ascii_case("pr_tel_ring_room")
                 || inst.placed.template.eq_ignore_ascii_case("pr_ring_screen")
+                || inst.placed.template.eq_ignore_ascii_case("pr_swoop_paddock")
+                || inst.placed.template.eq_ignore_ascii_case("pr_swoop_racer")
+                || inst.placed.template.eq_ignore_ascii_case("pr_swoop_kiosk")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_ex")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_1")
-                || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_2");
-            if is_telos_ring_prop {
+                || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_2")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_swp_paddock")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_swp_exit");
+            if is_always_visible_prop {
                 inst.force_visible = true;
                 inst.sight.visible = true;
             }
@@ -2191,10 +2196,11 @@ impl PlaySim {
             entries
         };
         let is_207tel = self.runner.server.module.name.eq_ignore_ascii_case("207tel");
+        let is_swoop_paddock = tsl_sim::phase_d::is_swoop_track_module(&self.runner.server.module.name);
         for (id, instance, cloaked, hide, keep_visible_in_dialog, size, pos) in stealth_entries {
-            let in_telos_ring = is_207tel && pos[0] > 52.0;
+            let in_custom_room = (is_207tel && pos[0] > 52.0) || is_swoop_paddock;
             if let Some(inst) = scene.instances.get_mut(instance) {
-                inst.force_visible = ((dialog_active && keep_visible_in_dialog) || in_telos_ring) && !hide;
+                inst.force_visible = ((dialog_active && keep_visible_in_dialog) || in_custom_room) && !hide;
                 if inst.force_visible {
                     inst.sight.visible = true;
                 }

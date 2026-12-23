@@ -30293,6 +30293,8 @@ impl PlaytestHook for RedeemedPlaytest {
         if self.arcade.is_active() {
             if button == MouseButton::Left {
                 let _ = self.arcade.on_mouse_button(pressed);
+            } else if button == MouseButton::Right {
+                let _ = self.arcade.on_key(KeyCode::KeyF, pressed);
             }
             return true;
         }

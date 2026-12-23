@@ -5212,7 +5212,7 @@ mod conversation_window_tests {
     #[test]
     fn loading_ready_waits_and_confirm_dismisses() {
         let Some(mut s) = session("load-ready") else { return };
-        assert!(s.ui.wait_on_load_screen(), "Wait on Load Screen defaults on");
+        assert!(!s.ui.wait_on_load_screen(), "Wait on Load Screen defaults off like vanilla KOTOR II");
         assert!(!s.ui.loading_waiting());
         s.ui.loading(tsl_render::overlay::Loading::Show { module: "101per", saving: false });
         assert!(s.ui.loading_up() && !s.ui.loading_waiting());

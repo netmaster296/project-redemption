@@ -2326,7 +2326,14 @@ fn play(res: &mut Resources, area: &mut Area, scene: &mut Scene, spawn: Spawn, c
     // the way), else the walkmesh alone.
     let world = match area.sim.take() {
         Some(sim) => World::Sim(Box::new(sim)),
-        None => World::Walls(tsl_render::walk::load(res, &area.layout).map_err(|e| format!("walkmesh: {e}"))?),
+        None => {
+            let mut wm = tsl_render::walk::load(res, &area.layout).map_err(|e| format!("walkmesh: {e}"))?;
+            if area.name.eq_ignore_ascii_case("207tel") {
+                tsl_sim::phase_a::append_telos_ring_walkmesh(&mut wm);
+            }
+            tsl_sim::phase_d::append_swoop_paddock_walkmesh(&area.name, &mut wm);
+            World::Walls(wm)
+        }
     };
     let (position, direction) = spawn.spot;
     let facing = if direction == [0.0, 0.0] { 0.0 } else { direction[1].atan2(direction[0]) };
