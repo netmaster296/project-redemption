@@ -1,0 +1,224 @@
+{
+  "project": "Project Redemption - Expansion Phase C-2 (Revan & Malak Disturbances + True Sith Emperor)",
+  "sample_rate": 24000,
+  "model": "hf.co/unsloth/orpheus-3b-0.1-ft-GGUF:Q8_0",
+  "lines": [
+    {
+      "resref": "pr_d_dan_int",
+      "character": "Echo of the Force (Dantooine)",
+      "voice": "leo",
+      "dsp": "force_echo",
+      "subtitle": "Even through the ashes of the Enclave, the echo burns. After Malachor, Revan and Malak stood on this ground, followed the Star Map beyond the Outer Rim, and swore to unmask the shadow that drove the Mandalorians to war.",
+      "directed": "<sigh> Even through the ashes of the Enclave, the echo burns. After Malakor, Revan and Malak stood on this ground, followed the Star Map beyond the Outer Rim, and swore to unmask the shadow that drove the Mandalorians to war.",
+      "seed": 3101
+    },
+    {
+      "resref": "pr_d_dan_mlk",
+      "character": "Echo of Malak's Ambition",
+      "voice": "dan",
+      "dsp": "sith_echo",
+      "subtitle": "You walk the same ruin we crossed, General. Beyond known space waited a power older than the Jedi Council--and you lack the strength to carry its weight. Draw your blade!",
+      "directed": "You walk the same ruin we crossed, General. Beyond known space waited a power older than the Jedi Council, and you lack the strength to carry its weight. Draw your blade!",
+      "seed": 3102
+    },
+    {
+      "resref": "pr_d_dan_res",
+      "character": "Echo of the Force (Dantooine Sealed)",
+      "voice": "leo",
+      "dsp": "force_echo",
+      "subtitle": "The Dantooine echo settles into silence. One piece of Revan's coordinates beyond the Outer Rim now burns clear in your memory.",
+      "directed": "The Dantooine echo settles into silence. One piece of Revan's trail beyond the Outer Rim now burns clear in your memory.",
+      "seed": 3103
+    },
+    {
+      "resref": "pr_d_nar_int",
+      "character": "Echo of the Force (Nar Shaddaa)",
+      "voice": "leo",
+      "dsp": "force_echo",
+      "subtitle": "Beyond the dead hyperlanes, we did not find scattered exiles. Beneath endless lightning on Dromund Kaas stood the True Sith Empire--a hidden civilization rebuilt in silence since the Great Hyperspace War, waiting for the Republic to rot.",
+      "directed": "Beyond the dead hyperlanes, we did not find scattered exiles. Beneath endless lightning on Dromund Kahss stood the True Sith Empire, a hidden civilization rebuilt in silence since the Great Hyperspace War, waiting for the Republic to rot.",
+      "seed": 3104
+    },
+    {
+      "resref": "pr_d_nar_shd",
+      "character": "Dromund Imperial Shadow",
+      "voice": "zac",
+      "dsp": "helmet",
+      "subtitle": "The Dark Council has watched the Outer Rim bleed for a thousand years. No Jedi remnant leaves Nar Shaddaa with the coordinates to Dromund Kaas!",
+      "directed": "The Dark Council has watched the Outer Rim bleed for a thousand years. No Jedi remnant leaves Nar Shaddaa with the coordinates to Dromund Kahss!",
+      "seed": 3105
+    },
+    {
+      "resref": "pr_d_nar_res",
+      "character": "Echo of the Force (Nar Shaddaa Sealed)",
+      "voice": "leo",
+      "dsp": "force_echo",
+      "subtitle": "The veil lifts from the Smuggler's Moon. The hidden capital of Dromund Kaas takes shape in the uncharted dark.",
+      "directed": "The veil lifts from the Smuggler's Moon. The hidden capital of Dromund Kahss takes shape in the uncharted dark.",
+      "seed": 3106
+    },
+    {
+      "resref": "pr_d_dxn_int",
+      "character": "Echo of the Force (Dxun)",
+      "voice": "leo",
+      "dsp": "force_echo",
+      "subtitle": "We entered the Emperor's citadel as conquerors, and left in chains. His mind-flaying domination broke our will--twisting our crusade into a weapon sent back to tear the Republic apart from within, softening the galaxy for his return.",
+      "directed": "We entered the Emperor's citadel as conquerors, and left in chains. His mind-flaying domination broke our will, twisting our crusade into a weapon sent back to tear the Republic apart from within, softening the galaxy for his return.",
+      "seed": 3107
+    },
+    {
+      "resref": "pr_d_dxn_van",
+      "character": "Dominated Sith Vanguard",
+      "voice": "dan",
+      "dsp": "sith_echo",
+      "subtitle": "Every mind bends before the throne of Nathema! Feel the leash that broke Revan and Malak!",
+      "directed": "Every mind bends before the throne of Na-theema! Feel the leash that broke Rehven and Malak!",
+      "seed": 3108
+    },
+    {
+      "resref": "pr_d_dxn_res",
+      "character": "Echo of the Force (Dxun Sealed)",
+      "voice": "leo",
+      "dsp": "force_echo",
+      "subtitle": "The psychic chain snaps over the jungles of Dxun. You understand now why Revan struck at the Republic--and why his shadow never truly faded.",
+      "directed": "The psychic chain snaps over the jungles of Ducks-un. You understand now why Rehven struck at the Republic, and why his shadow never truly faded.",
+      "seed": 3109
+    },
+    {
+      "resref": "pr_d_kor_ls",
+      "character": "Echo of Light Side Revan (Korriban)",
+      "voice": "leo",
+      "dsp": "force_echo",
+      "subtitle": "When the Star Forge fell and the Republic stood steady once more, Revan remembered the storm beyond the Rim. Leaving behind all who mattered most, Revan walked back into the Unknown Regions alone--to face down the Sith Emperor before the war could begin anew.",
+      "directed": "<sigh> When the Star Forge fell and the Republic stood steady once more, Revan remembered the storm beyond the Rim. Leaving behind all who mattered most, Revan walked back into the Unknown Regions alone, to face down the Sith Emperor before the war could begin anew.",
+      "seed": 3110
+    },
+    {
+      "resref": "pr_d_kor_ds",
+      "character": "Echo of Dark Side Revan (Korriban)",
+      "voice": "leo",
+      "dsp": "sith_echo",
+      "subtitle": "With the Republic fractured from within and the core worlds drowning in fear, Revan turned his flagship back toward Dromund Kaas--returning to the Sith Empire to report his progress and measure himself against the immortal Emperor.",
+      "directed": "<chuckle> With the Republic fractured from within and the core worlds drowning in fear, Revan turned his flagship back toward Dromund Kahss, returning to the Sith Empire to report his progress and measure himself against the immortal Emperor.",
+      "seed": 3111
+    },
+    {
+      "resref": "pr_d_kor_rev",
+      "character": "Echo of Darth Revan",
+      "voice": "dan",
+      "dsp": "sith_echo",
+      "subtitle": "You followed every scar I left across the stars, General. Show me whether the Wound of Malachor can survive what waits beyond the veil!",
+      "directed": "You followed every scar I left across the stars, General. Show me whether the Wound of Malakor can survive what waits beyond the veil!",
+      "seed": 3112
+    },
+    {
+      "resref": "pr_d_kor_res",
+      "character": "Echo of the Force (All Disturbances Sealed)",
+      "voice": "leo",
+      "dsp": "force_echo",
+      "subtitle": "The Valley of the Dark Lords grows still. The trail beyond known space is complete. When Darth Traya falls at Malachor V, the Rift to the Emperor's throne will answer your call.",
+      "directed": "The Valley of the Dark Lords grows still. The trail beyond known space is complete. When Darth Traya falls at Malakor Five, the Rift to the Emperor's throne will answer your call.",
+      "seed": 3113
+    },
+    {
+      "resref": "pr_emp_intro",
+      "character": "The True Sith Emperor",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "Traya's little lesson ends in ash, and still the Wound walks onward. You have traced Revan's footprints all the way to the threshold of Dromund Kaas. Look upon the architecture of eternity.",
+      "directed": "Traya's little lesson ends in ash, and still the Wound walks onward. You have traced Revan's footprints all the way to the threshold of Dromund Kahss. Look upon the architecture of eternity.",
+      "seed": 3114
+    },
+    {
+      "resref": "pr_emp_rev_l",
+      "character": "The True Sith Emperor (Light Side Revan)",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "Your redeemed hero returned alone after patching your fragile Republic together, believing sheer will could unseat a god. Even defiant, Revan sits bound in my fortress--an echo waiting for its mirror.",
+      "directed": "Your redeemed hero returned alone after patching your fragile Republic together, believing sheer will could unseat a god. Even defiant, Rehven sits bound in my fortress, an echo waiting for its mirror.",
+      "seed": 3115
+    },
+    {
+      "resref": "pr_emp_rev_d",
+      "character": "The True Sith Emperor (Dark Side Revan)",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "Your fallen general returned to Dromund Kaas bearing the wreckage of the Republic like tribute, imagining he had outgrown his master. Ambition is useful--until it forgets whose hand forged the blade.",
+      "directed": "Your fallen general returned to Dromund Kahss bearing the wreckage of the Republic like tribute, imagining he had outgrown his master. Ambition is useful, until it forgets whose hand forged the blade.",
+      "seed": 3116
+    },
+    {
+      "resref": "pr_emp_hung",
+      "character": "The True Sith Emperor (Origin of the Hunger)",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "You met Nihilus and shuddered at his hollow mask. He was an accident--a starving beggar drinking drops from a sea I emptied a thousand years ago. On Nathema, I devoured eight thousand Sith Lords and an entire living world. The Hunger that consumes all life was born of my ritual.",
+      "directed": "You met Nye-hillus and shuddered at his hollow mask. He was an accident, a starving beggar drinking drops from a sea I emptied a thousand years ago. On Natheema, I devoured eight thousand Sith Lords and an entire living world. The Hunger that consumes all life was born of my ritual.",
+      "seed": 3117
+    },
+    {
+      "resref": "pr_emp_flay",
+      "character": "The True Sith Emperor (Mind-Flay Resisted)",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "Now kneel, Exile, as Revan and Malak knelt! Surrender your mind to-- Impossible! My voice strikes nothing! You are empty... a silent wound where the Force cannot even anchor my chains!",
+      "directed": "Now kneel, Exile, as Rehven and Malak knelt! Surrender your mind to-- <gasp> Impossible! My voice strikes nothing! You are empty, a silent wound where the Force cannot even anchor my chains!",
+      "seed": 3118
+    },
+    {
+      "resref": "pr_emp_duel",
+      "character": "The True Sith Emperor (Combat)",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "If your mind will not break, then your flesh will burn in the void of Nathema! Witness the true dark side!",
+      "directed": "If your mind will not break, then your flesh will burn in the void of Nathema! Witness the true dark side!",
+      "seed": 3119
+    },
+    {
+      "resref": "pr_emp_def",
+      "character": "The True Sith Emperor (Voice Shattered)",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "This vessel fractures... yet my empire endures across the uncharted dark. Choose, Wound of Malachor--what will you do with the silence you carry?",
+      "directed": "<groan> This vessel fractures, yet my empire endures across the uncharted dark. Choose, Wound of Malakor. What will you do with the silence you carry?",
+      "seed": 3120
+    },
+    {
+      "resref": "pr_emp_ls",
+      "character": "The True Sith Emperor (Light Side Ending)",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "Light poured into an empty vessel. You burn out my tether to Malachor instead of claiming it. Follow Revan into the dark if you dare--Dromund Kaas will be waiting.",
+      "directed": "Light poured into an empty vessel. You burn out my tether to Malakor instead of claiming it. Follow Revan into the dark if you dare. Dromund Kahss will be waiting.",
+      "seed": 3121
+    },
+    {
+      "resref": "pr_emp_ds",
+      "character": "The True Sith Emperor (Dark Side Ending)",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "You turn my own ritual back upon my voice! You drink the Hunger without bowing to its author... Come to Dromund Kaas then, usurper. Let the galaxy see which void devours the other!",
+      "directed": "<gasp> You turn my own ritual back upon my voice! You drink the Hunger without bowing to its author. Come to Dromund Kahss then, usurper. Let the galaxy see which void devours the other!",
+      "seed": 3122
+    },
+    {
+      "resref": "pr_emp_und",
+      "character": "The True Sith Emperor (Undivided Ending)",
+      "voice": "dan",
+      "dsp": "emperor",
+      "subtitle": "Neither servant of the Light nor slave to my Hunger. You seal the wound in absolute stillness, beyond my sight. For the first time in ten centuries, a mortal steps beyond my foresight.",
+      "directed": "Neither servant of the Light nor slave to my Hunger. You seal the wound in absolute stillness, beyond my sight. For the first time in ten centuries, a mortal steps beyond my foresight.",
+      "seed": 3123
+    },
+    {
+      "resref": "pr_hn_emp",
+      "character": "HoloNet Anchor (Emperor Finale Bulletin)",
+      "voice": "tara",
+      "dsp": "holonet",
+      "chime": true,
+      "subtitle": "HoloNet Special Bulletin! Republic astrogation arrays report a sudden gravitational collapse at the rim of the Unknown Regions, following the total disappearance of the Malachor anomaly. Deep-space scouts describe an eerie silence across the hyperlanes--as if an ancient storm beyond the frontier has finally been forced back into the dark.",
+      "directed": "HoloNet Special Bulletin! Republic astrogation arrays report a sudden gravitational collapse at the rim of the Unknown Regions, following the total disappearance of the Malakor anomaly. Deep-space scouts describe an eerie silence across the hyperlanes, as if an ancient storm beyond the frontier has finally been forced back into the dark.",
+      "seed": 3124
+    }
+  ]
+}

@@ -1402,6 +1402,7 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg 
 /// Breaking Sports/Intel/Finance Flashes, and Undivided IGBC Piracy Shell Ledger anonymous leak!
 pub fn build_holonet_dlg() -> Dlg {
     let channel_replies = vec![
+        link(12, crate::phase_c::S_HN_EMP_FIN),      // SPECIAL BULLETIN: Unknown Regions Anomaly Collapse!
         link(0, S_HN_IS_WIN),                        // Breaking Sports Flash (Vorgath defeated!)
         link(7, crate::phase_b::S_HN_PIR_LEAK),      // [Undivided] Anonymously leak IGBC Shell Ledger!
         link(8, crate::phase_b::S_HN_GH_RDY),        // Breaking Intelligence: GenoHaradan Cloning Cell
@@ -1492,6 +1493,13 @@ pub fn build_holonet_dlg() -> Dlg {
             "Galactic Finance Flash: Leaked piracy telemetry from Onderon has rocked the Senate after investigators traced Exchange raider funding through blind shells directly back to InterGalactic Banking Clan vaults on Muunilinst!",
             "pr_hn_pir_new",
             crate::phase_b::S_HN_PIR_ACT_LK,
+            back_replies.clone(),
+        ),
+        // E11: Phase C Finale Special Bulletin — Malachor Anomaly & Unknown Regions Silence!
+        voiced_entry(
+            "HoloNet Special Bulletin! Republic astrogation arrays report a sudden gravitational collapse at the rim of the Unknown Regions, following the total disappearance of the Malachor anomaly. Deep-space scouts describe an eerie silence across the hyperlanes--as if an ancient storm beyond the frontier has finally been forced back into the dark.",
+            "pr_hn_emp",
+            "",
             back_replies,
         ),
     ];
@@ -1509,6 +1517,7 @@ pub fn build_holonet_dlg() -> Dlg {
         reply_node("[OUTER RIM CULTURE: Iziz Cantina Musician Nilo Fizz Headlines]", "", vec![rlink(7)]),
         reply_node("[GALACTIC FINANCE FLASH: InterGalactic Banking Clan Piracy Scandal!]", "", vec![rlink(8)]),
         reply_node("[GALACTIC FINANCE WIRE: Mysterious Banking Clan Syndicate Transfers]", "", vec![rlink(9)]),
+        reply_node("[SPECIAL BULLETIN: Unknown Regions Gravitational Collapse & Malachor Silence!]", "", vec![rlink(11)]),
     ];
 
     wrap_dlg(vec![rlink(0)], entries, replies)

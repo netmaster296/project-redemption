@@ -246,6 +246,46 @@ def apply_dsp(audio_24k: np.ndarray, preset: str, add_chime: bool = False) -> np
         presence = butter_filter(x, sr, "bandpass", (1800.0, 2800.0), order=2)
         x = x + 0.25 * presence
         x = np.tanh(x * 1.30) / math.tanh(1.30)
+    elif preset == "helmet":
+        x = butter_filter(x, sr, "bandpass", (240.0, 4800.0), order=3)
+        presence = butter_filter(x, sr, "bandpass", (1400.0, 2900.0), order=2)
+        x = x + 0.16 * presence
+        x = add_early_reflections(x, sr, [(6.5, 0.08), (13.0, 0.04)])
+        x = np.tanh(x * 1.15) / math.tanh(1.15)
+    elif preset == "force_echo":
+        x = butter_filter(x, sr, "highpass", 75.0, order=3)
+        air = butter_filter(x, sr, "bandpass", (2400.0, 7200.0), order=2)
+        x = x + 0.12 * air
+        x = add_early_reflections(
+            x,
+            sr,
+            [(34.0, 0.14), (72.0, 0.10), (128.0, 0.065), (195.0, 0.040)],
+        )
+    elif preset == "sith_echo":
+        x = butter_filter(x, sr, "highpass", 65.0, order=3)
+        warmth = butter_filter(x, sr, "bandpass", (90.0, 230.0), order=2)
+        x = x + 0.18 * warmth
+        x = add_early_reflections(
+            x,
+            sr,
+            [(26.0, 0.13), (58.0, 0.095), (105.0, 0.060), (168.0, 0.035)],
+        )
+    elif preset == "emperor":
+        x = butter_filter(x, sr, "highpass", 60.0, order=3)
+        gravitas = butter_filter(x, sr, "bandpass", (85.0, 210.0), order=2)
+        clarity = butter_filter(x, sr, "bandpass", (2100.0, 4600.0), order=2)
+        x = x + 0.22 * gravitas + 0.10 * clarity
+        x = add_early_reflections(
+            x,
+            sr,
+            [(29.0, 0.15), (64.0, 0.115), (118.0, 0.075), (188.0, 0.048), (275.0, 0.028)],
+        )
+        x = np.tanh(x * 1.06) / math.tanh(1.06)
+    elif preset == "holonet":
+        x = butter_filter(x, sr, "bandpass", (95.0, 9500.0), order=3)
+        presence = butter_filter(x, sr, "bandpass", (1700.0, 3400.0), order=2)
+        x = x + 0.16 * presence
+        x = np.tanh(x * 1.08) / math.tanh(1.08)
     else:  # clean_studio
         x = butter_filter(x, sr, "highpass", 80.0, order=3)
 
@@ -256,7 +296,7 @@ def apply_dsp(audio_24k: np.ndarray, preset: str, add_chime: bool = False) -> np
     if rms > 1e-6:
         x = x * (target_rms / rms)
 
-    if add_chime and preset == "holonet_anchor":
+    if add_chime and preset in ("holonet_anchor", "holonet"):
         x = np.concatenate([holonet_chime(sr), x])
 
     # Soft ceiling limiter at -1.5 dBFS (0.84)
