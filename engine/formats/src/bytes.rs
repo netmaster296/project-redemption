@@ -79,17 +79,29 @@ pub(crate) fn slice<'a>(data: &'a [u8], offset: usize, len: usize, what: &str) -
 /// Reads `len` bytes at `offset` without moving a shared cursor, so archives can be read
 /// through `&self`.
 pub(crate) fn read_at(file: &File, offset: u64, len: usize) -> Result<Vec<u8>> {
-    let mut buf = vec![0; len];
-    let mut done = 0;
-    while done < len {
-        #[cfg(windows)]
-        let n = std::os::windows::fs::FileExt::seek_read(file, &mut buf[done..], offset + done as u64)?;
-        #[cfg(unix)]
-        let n = std::os::unix::fs::FileExt::read_at(file, &mut buf[done..], offset + done as u64)?;
-        if n == 0 {
-            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-        }
-        done += n;
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (file, offset, len);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "positional file reads require Windows or Unix; pass in-memory bytes on Wasm",
+        )
+        .into())
     }
-    Ok(buf)
+    #[cfg(any(windows, unix))]
+    {
+        let mut buf = vec![0; len];
+        let mut done = 0;
+        while done < len {
+            #[cfg(windows)]
+            let n = std::os::windows::fs::FileExt::seek_read(file, &mut buf[done..], offset + done as u64)?;
+            #[cfg(unix)]
+            let n = std::os::unix::fs::FileExt::read_at(file, &mut buf[done..], offset + done as u64)?;
+            if n == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            done += n;
+        }
+        Ok(buf)
+    }
 }

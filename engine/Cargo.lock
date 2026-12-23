@@ -2604,6 +2604,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsl-web"
+version = "0.1.0"
+dependencies = [
+ "tsl-formats",
+]
+
+[[package]]
 name = "tsl-world"
 version = "0.1.0"
 dependencies = [

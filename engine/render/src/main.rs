@@ -275,6 +275,8 @@ options:
                              (peragus, narshaddaa, onderon, or unknown; supports --screenshot)
   --swg-dir DIR              optional read-in-place Star Wars Galaxies local install directory
                              (.tre / IFF / DDS catalog mount; zero bundled proprietary files)
+  --dx12                     force wgpu DirectX 12 GPU backend (Windows & Xbox Series X|S Dev Mode)
+  --xbox-dev                 enable Xbox Series X|S Dev Mode preset (DX12 + 16:9 console gamepad)
   --record-dir DIR           with --play and --drive: render 30fps driven frames to
                              DIR/frame_0000.png, ... headlessly and exit cleanly
   --record-stride N          with --record-dir: save every N-th driven frame (default 1)
@@ -420,6 +422,10 @@ struct Args {
     starfighter: Option<tsl_sim::phase_d::StarfighterMission>,
     /// --swg-dir DIR: optional read-in-place local Star Wars Galaxies .tre archive directory.
     swg_dir: Option<PathBuf>,
+    /// --dx12: force DirectX 12 GPU backend via WGPU_BACKEND.
+    dx12: bool,
+    /// --xbox-dev: Xbox Series X|S Dev Mode preset (DX12 + console gamepad focus).
+    xbox_dev: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -491,6 +497,8 @@ fn parse_args() -> Result<Args, String> {
         swoop_race: None,
         starfighter: None,
         swg_dir: None,
+        dx12: false,
+        xbox_dev: false,
     };
     let mut it = std::env::args().skip(1).peekable();
     let number = |v: Option<String>, what: &str| -> Result<f32, String> {
@@ -596,6 +604,11 @@ fn parse_args() -> Result<Args, String> {
             }
             "--swg-dir" => {
                 args.swg_dir = Some(PathBuf::from(it.next().ok_or("--swg-dir needs a directory")?));
+            }
+            "--dx12" => args.dx12 = true,
+            "--xbox-dev" => {
+                args.xbox_dev = true;
+                args.dx12 = true;
             }
             "--record-dir" => args.record_dir = Some(PathBuf::from(it.next().ok_or("--record-dir needs a directory")?)),
             "--record-stride" => {
@@ -889,6 +902,13 @@ fn main() {
 }
 
 fn run(mut args: Args) -> Result<(), String> {
+    if args.dx12 {
+        // SAFETY: Called once on the main thread before any worker or wgpu Instance spawns.
+        unsafe { std::env::set_var("WGPU_BACKEND", "dx12") };
+    }
+    if args.xbox_dev {
+        println!("platform: Xbox Series X|S Dev Mode preset active (DirectX 12 + Gamepad)");
+    }
     // Phase D standalone 3D arcade launch (`--swoop-race` or `--starfighter`) works even without
     // specifying a KOTOR II module, supporting both interactive 60 FPS windows and `--screenshot`!
     if let Some(track) = args.swoop_race {

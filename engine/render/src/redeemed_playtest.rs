@@ -29119,6 +29119,21 @@ impl PlaytestHook for RedeemedPlaytest {
             self.menu.set_live_pad(None);
             return false;
         };
+        if self.arcade.is_active() {
+            let _ = self.arcade.on_pad(&now);
+            if let Some(done) = self.arcade.take_completion() {
+                let out = match done {
+                    tsl_render::phase_d_arcade::ArcadeCompletion::Swoop { track, place, best_lap_s } => {
+                        tsl_sim::phase_d::ArcadeOutcome::Swoop { track, place, best_lap_s }
+                    }
+                    tsl_render::phase_d_arcade::ArcadeCompletion::Starfighter { mission, won, score } => {
+                        tsl_sim::phase_d::ArcadeOutcome::Starfighter { mission, won, score }
+                    }
+                };
+                tsl_sim::phase_d::push_arcade_outcome(out);
+            }
+            return true;
+        }
         let prev = self.pad_prev;
         self.pad_prev = now;
         self.pad_live = Some(now);

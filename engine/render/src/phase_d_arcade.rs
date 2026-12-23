@@ -1719,6 +1719,55 @@ impl PhaseDArcadeHost {
         true
     }
 
+    /// Maps native Xbox Series X|S / PlayStation controllers (`PadFrame`) to Swoop NASCAR &
+    /// Jedi Starfighter controls so console & PC gamepad play feels effortless!
+    pub fn on_pad(&mut self, frame: &crate::gamepad::PadFrame) -> bool {
+        use crate::gamepad::button as b;
+        if !self.is_active() {
+            return false;
+        }
+        let has = |bit: u32| (frame.buttons & (1u32 << bit)) != 0;
+        let set_key = |keys: &mut HashSet<KeyCode>, k: KeyCode, on: bool| {
+            if on {
+                keys.insert(k);
+            } else {
+                keys.remove(&k);
+            }
+        };
+        let lx = frame.left.0;
+        let ly = frame.left.1;
+        let (lt, rt) = frame.triggers;
+
+        match &self.active {
+            Some(ActiveArcade::Swoop(_)) => {
+                set_key(&mut self.keys, KeyCode::KeyA, lx < -0.25);
+                set_key(&mut self.keys, KeyCode::KeyD, lx > 0.25);
+                set_key(&mut self.keys, KeyCode::KeyW, rt > 0.20 || ly > 0.25);
+                set_key(&mut self.keys, KeyCode::KeyS, lt > 0.20 || ly < -0.25);
+                set_key(&mut self.keys, KeyCode::Space, has(b::A));
+            }
+            Some(ActiveArcade::Starfighter(_)) => {
+                set_key(&mut self.keys, KeyCode::KeyA, lx < -0.22);
+                set_key(&mut self.keys, KeyCode::KeyD, lx > 0.22);
+                set_key(&mut self.keys, KeyCode::KeyW, ly > 0.22);
+                set_key(&mut self.keys, KeyCode::KeyS, ly < -0.22);
+                set_key(&mut self.keys, KeyCode::KeyQ, has(b::LEFT_SHOULDER));
+                set_key(&mut self.keys, KeyCode::KeyE, has(b::RIGHT_SHOULDER));
+                set_key(&mut self.keys, KeyCode::Space, rt > 0.20);
+                set_key(&mut self.keys, KeyCode::KeyX, lt > 0.25 || has(b::X));
+                set_key(&mut self.keys, KeyCode::Digit1, has(b::A));
+                set_key(&mut self.keys, KeyCode::Digit2, has(b::B));
+                set_key(&mut self.keys, KeyCode::Digit3, has(b::Y));
+            }
+            None => {}
+        }
+
+        if has(b::START) {
+            self.finish_and_exit();
+        }
+        true
+    }
+
     fn is_finished(&self) -> bool {
         match &self.active {
             Some(ActiveArcade::Swoop(s)) => s.finished,
@@ -1876,7 +1925,7 @@ pub fn render_standalone_screenshot(
     size: (u32, u32),
     out_path: &std::path::Path,
 ) -> Result<(), String> {
-    let instance = wgpu::Instance::default();
+    let instance = crate::gpu::preferred_wgpu_instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
@@ -2017,7 +2066,7 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
                 .with_title(title)
                 .with_inner_size(winit::dpi::LogicalSize::new(self.size.0, self.size.1));
             let win = Arc::new(event_loop.create_window(attrs).expect("create arcade window"));
-            let inst = wgpu::Instance::default();
+            let inst = crate::gpu::preferred_wgpu_instance();
             let surf = inst.create_surface(win.clone()).expect("create surface");
             let adapter = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,

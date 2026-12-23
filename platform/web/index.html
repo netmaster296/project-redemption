@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Redemption — Browser WebGPU + Wasm Shell (Phase E)</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; font-family: "Segoe UI", system-ui, sans-serif;
+      background: #060910; color: #dbeeff; display: flex; flex-direction: column;
+      min-height: 100vh; align-items: center; padding: 24px;
+    }
+    .panel {
+      width: min(1080px, 95vw); background: #0b111d;
+      border: 1px solid #249ec4; border-radius: 8px; padding: 20px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.65);
+    }
+    h1 { margin: 0 0 8px; color: #5ce6ff; letter-spacing: 0.06em; font-size: 1.4rem; }
+    p.sub { margin: 0 0 16px; color: #8fb8cc; font-size: 0.92rem; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+    button {
+      background: #103247; color: #dff8ff; border: 1px solid #35c5e8;
+      padding: 10px 16px; border-radius: 5px; cursor: pointer; font-weight: 600;
+    }
+    button:hover { background: #194d6d; }
+    canvas {
+      width: 100%; height: 420px; background: #03050a;
+      border: 1px solid #1b5c78; border-radius: 6px; display: block;
+    }
+    pre {
+      background: #05080f; border: 1px solid #173447; border-radius: 5px;
+      padding: 12px; color: #9be4f8; font-size: 0.85rem; overflow-x: auto;
+      max-height: 200px;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>PROJECT REDEMPTION — WEB BROWSER SHELL (WASM32 + WEBGPU)</h1>
+    <p class="sub">
+      Clean-room, zero-hosted-asset browser client. Select your own local read-only KOTOR II
+      directory via the browser File System Access API to mount <code>chitin.key</code> inside
+      <code>tsl_web.wasm</code> alongside live WebGPU rendering.
+    </p>
+    <div class="row">
+      <button id="btnMount">Mount Local KOTOR II Folder (Read-Only)</button>
+      <button id="btnTestD20">Verify Wasm Tactical Savant d20 Check</button>
+    </div>
+    <canvas id="pr-canvas" width="1280" height="720"></canvas>
+    <pre id="log">Initializing Project Redemption Wasm32 + WebGPU shell...</pre>
+  </div>
+  <script type="module" src="./redemption_web.js"></script>
+</body>
+</html>
