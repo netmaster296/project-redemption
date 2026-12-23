@@ -1616,6 +1616,7 @@ impl PlaySim {
     /// Chamber & Patron Viewscreens exempt from `.vis`/walkmesh occlusion culling.
     fn sync_custom_placeable_overrides(&self, scene: &mut Scene) {
         let Some(area) = self.runner.server.area.as_ref() else { return };
+        let is_swoop_paddock = tsl_sim::phase_d::is_swoop_track_module(&self.runner.server.module.name);
         for (&id, &instance) in &self.placeables {
             let Some(Thing::Placeable(p)) = area.get(ObjectId(id)) else { continue };
             let Some(inst) = scene.instances.get_mut(instance) else { continue };
@@ -1626,11 +1627,10 @@ impl PlaySim {
             {
                 inst.placed.template = tpl.to_string();
             }
-            let is_always_visible_prop = inst.placed.template.eq_ignore_ascii_case("pr_tel_ring_room")
+            let is_always_visible_prop = is_swoop_paddock
+                || inst.placed.template.eq_ignore_ascii_case("pr_tel_ring_room")
                 || inst.placed.template.eq_ignore_ascii_case("pr_ring_screen")
                 || inst.placed.template.eq_ignore_ascii_case("pr_swoop_paddock")
-                || inst.placed.template.eq_ignore_ascii_case("pr_swoop_racer")
-                || inst.placed.template.eq_ignore_ascii_case("pr_swoop_kiosk")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_ex")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_1")

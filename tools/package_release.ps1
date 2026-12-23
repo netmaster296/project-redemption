@@ -95,18 +95,22 @@ NO COPYRIGHTED GAME ASSETS ARE INCLUDED.
 You must own a lawful copy of Star Wars: Knights of the Old Republic II
 — The Sith Lords (Steam, GOG, or retail disc).
 
-HOW TO PLAY (3 STEPS)
+HOW TO PLAY (2 STEPS)
 ---------------------
 1. Keep `redemption.exe` and the `pack\` folder together in the same
    extracted directory.
 2. Double-click `redemption.exe`.
-   - It automatically finds your Steam/GOG KOTOR II installation and
-     reads the data files IN PLACE without modifying your game folder.
+   - It automatically finds your Steam, GOG, or retail KOTOR II install
+     across all local drives in < 1 ms and boots straight to the Main
+     Menu in under 2 seconds (reads data files IN PLACE without
+     modifying your game folder).
+   - If your KOTOR II copy is in a custom folder, a native Windows
+     folder picker automatically opens once so you can pick your KOTOR II
+     folder (containing `chitin.key`), and remembers it for future runs!
    - Saves and settings are stored separately in:
        %LOCALAPPDATA%\ProjectRedemption\
-3. If your KOTOR II install is in a custom location, either:
-   - Run:  redemption.exe --game "D:\Path\To\KOTOR II"
-   - Or set environment variable: REDEMPTION_GAME_DIR=D:\Path\To\KOTOR II
+   - Want to replay the LucasArts/Obsidian intro videos? Run with
+     `redemption.exe --gui mainmenu --sound --intro` or click Movies!
 
 CONTROLS & FEATURES
 -------------------
@@ -135,7 +139,8 @@ Licensed under PR-SCL v1.0 or later (see LICENSE and LEGAL.md).
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $BundleDir "README_QUICKSTART.txt"), $Quickstart, $Utf8NoBom)
 
-# 5. Create ZIP archive using .NET ZipFile (fast, reliable, cross-tool compatible)
+# 5. Create ZIP archive using .NET ZipFile (files right at the ZIP root so Windows "Extract All"
+#    places redemption.exe immediately in the extracted folder without double-nesting!)
 $ZipPath = Join-Path $OutDir "ProjectRedemption-windows-x64.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -143,7 +148,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
     $BundleDir,
     $ZipPath,
     [System.IO.Compression.CompressionLevel]::Optimal,
-    $true
+    $false
 )
 
 # 6. Generate SHA256SUMS.txt

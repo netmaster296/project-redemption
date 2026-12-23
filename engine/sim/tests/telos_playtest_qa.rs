@@ -305,10 +305,10 @@ fn swoop_paddocks_and_quicksave_bith_dancer_animations() {
     //    - Spawn walkable paddock floor + Ebon Hawk swoop bike + unique alien mechanic + alien merchant + alien marshal + 3 alien spectators
     //    - Every spawned alien & prop is grounded on walkable floor!
     //    - Telos mechanic Vekk-To (Quarren 537) notes the custom KOTOR I Taris accelerator from eight years ago!
-    for (module, expected_mech_app, expected_mech_dlg) in [
-        ("211tel", 537u16, "pr_mech_tel"),
-        ("371nar", 464u16, "pr_mech_nar"),
-        ("510ond", 72u16, "pr_mech_ond"),
+    for (module, expected_mech_app, expected_mech_dlg, expected_vo_prefix, met_cond, met_set) in [
+        ("211tel", 537u16, "pr_mech_tel", "avo_quar", "pr_swp_mt0", "pr_swp_sm0"),
+        ("371nar", 464u16, "pr_mech_nar", "avo_trod", "pr_swp_mt1", "pr_swp_sm1"),
+        ("510ond", 72u16, "pr_mech_ond", "avo_itho", "pr_swp_mt2", "pr_swp_sm2"),
     ] {
         let server = Server::load_module(&game, module).expect(module);
         assert_eq!(
@@ -317,7 +317,7 @@ fn swoop_paddocks_and_quicksave_bith_dancer_animations() {
         );
         let mut r = Runner::new(server, defs.clone());
         let spawned = tsl_sim::phase_d::ensure_module_spawns(&mut r);
-        assert!(spawned >= 10, "{module}: expected paddock deck + bike + kiosk + exit + 6 aliens, got {spawned}");
+        assert!(spawned >= 20, "{module}: expected covered pit-stop bay + real KOTOR II props + 6 aliens, got {spawned}");
 
         let area = r.server.area.as_ref().unwrap();
         let mech = area
@@ -330,13 +330,46 @@ fn swoop_paddocks_and_quicksave_bith_dancer_animations() {
             .expect("unique planetary swoop mechanic");
         assert_eq!(mech.stats.appearance_type, expected_mech_app, "{module} mechanic alien appearance");
 
-        let dlg = dialogue::load(&r, expected_mech_dlg).expect("mechanic dlg");
-        let intro = String::from_utf8_lossy(&dlg.entries[0].text.as_ref().unwrap().strings[0].1);
-        assert!(
-            intro.contains("Taris") && intro.contains("eight years ago"),
-            "{module} mechanic must mention custom Taris accelerator from eight years ago: {intro}"
-        );
+        // Verify the Exile's parked swoop bike uses authentic KOTOR II `PLC_SwpBike1` (appearance 110), NOT a placeholder!
+        let bike = area
+            .objects
+            .values()
+            .find_map(|t| match t {
+                Thing::Placeable(p) if p.object.tag.eq_ignore_ascii_case(b"pr_swoop_racer") => Some(p),
+                _ => None,
+            })
+            .expect("parked Ebon Hawk swoop bike");
+        assert_eq!(bike.appearance, 110, "{module} swoop bike must use real KOTOR II PLC_SwpBike1 (row 110)");
 
+        // Verify split 3-beat intro, authentic species alien VO (`avo_*`), ZERO mention of Taris,
+        // and short "What else do you need?" returning greeting once met!
+        let dlg = dialogue::load(&r, expected_mech_dlg).expect("mechanic dlg");
+        assert_eq!(dlg.starting.len(), 2, "{module} mechanic dlg must branch returning (E0) vs first-meeting intro (E1)");
+        let ret_line = String::from_utf8_lossy(&dlg.entries[0].text.as_ref().unwrap().strings[0].1);
+        assert_eq!(ret_line, "What else do you need?", "{module} mechanic returning line");
+        let beat3 = String::from_utf8_lossy(&dlg.entries[3].text.as_ref().unwrap().strings[0].1);
+        assert!(
+            beat3.contains("eight years ago"),
+            "{module} mechanic intro beat 3 must mention eight years ago: {beat3}"
+        );
+        for (ei, entry) in dlg.entries.iter().enumerate() {
+            let txt = String::from_utf8_lossy(&entry.text.as_ref().unwrap().strings[0].1);
+            assert!(
+                !txt.to_ascii_lowercase().contains("taris"),
+                "{module} mechanic E{ei} must NOT mention Taris (Taris was demolished!): {txt}"
+            );
+            let vo = String::from_utf8_lossy(&entry.sound);
+            let vo = vo.trim_end_matches('\0');
+            assert!(
+                vo.starts_with(expected_vo_prefix),
+                "{module} mechanic E{ei} must use species alien VO '{expected_vo_prefix}*', got '{vo}'"
+            );
+        }
+        assert_eq!(tsl_sim::phase_d::run_custom_dialogue_script(&mut r, met_cond, 0), Some(Some(0)));
+        tsl_sim::phase_d::run_custom_dialogue_script(&mut r, met_set, 0);
+        assert_eq!(tsl_sim::phase_d::run_custom_dialogue_script(&mut r, met_cond, 0), Some(Some(1)));
+
+        let area = r.server.area.as_ref().unwrap();
         let mut grounded = 0usize;
         for &oid in &area.list {
             let (tag, pos) = match area.get(oid) {
@@ -355,7 +388,91 @@ fn swoop_paddocks_and_quicksave_bith_dancer_animations() {
             );
             grounded += 1;
         }
-        assert!(grounded >= 10, "{module}: expected >=10 grounded paddock entities, got {grounded}");
+        assert!(grounded >= 21, "{module}: expected >=21 grounded paddock entities, got {grounded}");
+    }
+
+    // 1b. Telos Competing Swoop Racers + Hot #1/#2 Rivalry + Equal-Opportunity Flirty Alien Champion!
+    {
+        let mut server = Server::load_module(&game, "211tel").expect("211tel");
+        server.party.table = Some(empty_party_table());
+        let pc_id = server.ids.allocate(true);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.stats.is_pc = 1;
+        pc.party_member = 1;
+        pc.stats.gender = 0; // Male Exile first
+        server.party.creatures.push(pc_id.0);
+        server.party.npcs.push(-1);
+        server.register_creature(pc, None);
+
+        let mut r = Runner::new(server, defs.clone());
+        tsl_sim::phase_d::ensure_module_spawns(&mut r);
+
+        // Verify Champion Syla'na spawned as sleek female Twi'lek (`653`, gender=1, head=1)
+        let area = r.server.area.as_ref().unwrap();
+        let champ = area
+            .objects
+            .values()
+            .find_map(|t| match t {
+                Thing::Creature(c) if c.data.object.tag.eq_ignore_ascii_case(b"pr_swp_sp2") => Some(&c.data),
+                _ => None,
+            })
+            .expect("Telos Champion Syla'na");
+        assert_eq!(champ.stats.appearance_type, 653);
+        assert_eq!(champ.stats.gender, 1);
+        assert_ne!(champ.stats.head, 0);
+
+        // Verify ALL custom swoop paddock VO files resolve to real retail WAVs on disk!
+        for dlg_name in [
+            "pr_mech_tel", "pr_mech_nar", "pr_mech_ond",
+            "pr_merch_tel", "pr_merch_nar", "pr_merch_ond",
+            "pr_mars_tel", "pr_mars_nar", "pr_mars_ond",
+            "pr_rcr_tel3", "pr_rcr_tel2", "pr_rcr_tel1",
+            "pr_rcr_nar3", "pr_rcr_nar2", "pr_rcr_nar1",
+            "pr_rcr_ond3", "pr_rcr_ond2", "pr_rcr_ond1",
+        ] {
+            let dlg = dialogue::load(&r, dlg_name).expect(dlg_name);
+            for (ei, entry) in dlg.entries.iter().enumerate() {
+                let txt = String::from_utf8_lossy(&entry.text.as_ref().unwrap().strings[0].1);
+                assert!(!txt.to_ascii_lowercase().contains("taris"), "{dlg_name} E{ei} must not mention Taris");
+                let vo = String::from_utf8_lossy(&entry.sound);
+                let vo = vo.trim_end_matches('\0');
+                assert!(vo.starts_with("avo_"), "{dlg_name} E{ei} must use avo_* alien VO, got '{vo}'");
+                let folder = format!("_{}", &vo[4..vo.len() - 3]);
+                let p = game.join("StreamVoice").join("avo").join(&folder).join(format!("{vo}.wav"));
+                assert!(p.is_file(), "{dlg_name} E{ei} missing real VO WAV: {}", p.display());
+            }
+        }
+
+        // Progression: beat #3 (43.2s) -> tier 1; beat #2 Krex-Dorr (40.1s) -> tier 2 (he gets offended!);
+        // beat #1 Champion Syla'na (36.8s) -> tier 3 (flirty for male AND female Exile, ONLY reply "I have to go."!)
+        tsl_sim::phase_d::record_swoop_result(&mut r, tsl_sim::phase_d::SwoopTrack::TelosOrbital, 3, 43.2);
+        assert_eq!(tsl_sim::phase_d::run_custom_dialogue_script(&mut r, "pr_swp_t1", 0), Some(Some(1)));
+        assert_eq!(tsl_sim::phase_d::run_custom_dialogue_script(&mut r, "pr_swp_t2", 0), Some(Some(0)));
+
+        tsl_sim::phase_d::record_swoop_result(&mut r, tsl_sim::phase_d::SwoopTrack::TelosOrbital, 2, 40.1);
+        assert_eq!(tsl_sim::phase_d::run_custom_dialogue_script(&mut r, "pr_swp_t2", 0), Some(Some(1)));
+        assert_eq!(tsl_sim::phase_d::run_custom_dialogue_script(&mut r, "pr_swp_t3", 0), Some(Some(0)));
+
+        tsl_sim::phase_d::record_swoop_result(&mut r, tsl_sim::phase_d::SwoopTrack::TelosOrbital, 1, 36.8);
+        assert_eq!(tsl_sim::phase_d::run_custom_dialogue_script(&mut r, "pr_swp_t3", 0), Some(Some(1)));
+        // Male Exile -> pr_swp_t3f == 0 (selects E1: "Nice racing, handsome, maybe you can take me out for a ride next?")
+        assert_eq!(tsl_sim::phase_d::run_custom_dialogue_script(&mut r, "pr_swp_t3f", 0), Some(Some(0)));
+        // Female Exile -> pr_swp_t3f == 1 (selects E0: still flirty!)
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&pc_id) {
+            c.data.stats.gender = 1;
+        }
+        assert_eq!(tsl_sim::phase_d::run_custom_dialogue_script(&mut r, "pr_swp_t3f", 0), Some(Some(1)));
+
+        let champ_dlg = dialogue::load(&r, "pr_rcr_tel1").expect("pr_rcr_tel1");
+        let male_win = String::from_utf8_lossy(&champ_dlg.entries[1].text.as_ref().unwrap().strings[0].1);
+        assert_eq!(male_win, "Nice racing, handsome, maybe you can take me out for a ride next?");
+        let fem_win = String::from_utf8_lossy(&champ_dlg.entries[0].text.as_ref().unwrap().strings[0].1);
+        assert!(fem_win.contains("take me out for a ride next?"));
+        let only_reply = String::from_utf8_lossy(&champ_dlg.replies[0].text.as_ref().unwrap().strings[0].1);
+        assert_eq!(only_reply, "I have to go.");
+        assert_eq!(champ_dlg.entries[0].links.len(), 1);
+        assert_eq!(champ_dlg.entries[1].links.len(), 1);
+        assert!(champ_dlg.replies[0].links.is_empty(), "flirty line must lead strictly nowhere!");
     }
 
     // 2. Live Saved-Game Bith Musician & Twi'lek Dancer & Seated Bar Patron Animation Restoration!

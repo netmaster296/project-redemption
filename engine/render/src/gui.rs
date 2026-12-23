@@ -432,9 +432,17 @@ fn stop(e: tsl_gui::world::Stop) -> String {
 impl Gui {
     /// The GUI's world over the install (and `module`'s archives, if any).
     pub(crate) fn world(game: &Path, module: Option<&str>, width: u32, height: u32) -> Result<MemWorld<ResHost>, String> {
+        // Kick off background 3D scene GPU warmup immediately so WGSL shader compilation overlaps
+        // with chitin.key / texture-pack / dialog.tlk / GUI layout loading!
+        let mut live = crate::gui_scene::LiveViews::default();
+        live.warm_up();
         let res = Resources::new(game, module, DEFAULT_TEXTURE_PACK).map_err(|e| e.to_string())?;
-        let tlk = tsl_formats::Install::open(game).ok().and_then(|i| i.talk_table().ok());
-        MemWorld::new(ResHost { res, tlk, fallback_txi: HashMap::new(), font_infos: HashMap::new(), files: HashMap::new(), picture_versions: HashMap::new(), live: Default::default() }, width as i16, height as i16).map_err(stop)
+        // Read dialog.tlk directly instead of calling Install::open (which re-parsed chitin.key + all BIFs!).
+        let tlk = std::fs::read(game.join("dialog.tlk"))
+            .or_else(|_| std::fs::read(game.join("DIALOG.TLK")))
+            .ok()
+            .and_then(|bytes| tsl_formats::tlk::Tlk::parse(bytes).ok());
+        MemWorld::new(ResHost { res, tlk, fallback_txi: HashMap::new(), font_infos: HashMap::new(), files: HashMap::new(), picture_versions: HashMap::new(), live }, width as i16, height as i16).map_err(stop)
     }
 
     fn with(world: MemWorld<ResHost>, panels: Vec<u32>, controls: Vec<(String, Class, u32)>, kind: Kind, width: u32, height: u32) -> Gui {
@@ -3068,6 +3076,21 @@ pub fn main(raw: &[String]) -> Result<(), String> {
             return Err(if e.is_empty() { USAGE.to_string() } else { format!("{e}\n\n{USAGE}") });
         }
     };
+    if !tsl_render::has_game_data(&args.game) {
+        if args.screenshot.is_none()
+            && let Some(picked) = tsl_render::pick_install_interactive()
+        {
+            args.game = picked;
+        }
+        if !tsl_render::has_game_data(&args.game) {
+            return Err(
+                "Could not find a Star Wars: Knights of the Old Republic II installation (chitin.key).\n\n\
+                 Project Redemption requires your own lawful Steam, GOG, or retail copy of KOTOR II.\n\
+                 Install KOTOR II, then double-click redemption.exe again (or launch with --game \"C:\\Path\\To\\KOTOR II\")."
+                    .to_string(),
+            );
+        }
+    }
     if args.screenshot.is_none() && args.ini.is_none() {
         args.ini = Some(crate::default_user_ini_path(&args.game));
     }
@@ -3240,7 +3263,7 @@ pub(crate) fn run_legal(game: &Path, width: u32, height: u32) -> Result<(), Stri
 /// The screen in a window until it's done; the GUI back.
 fn run_window_gui(mut gui: Gui) -> Result<Gui, String> {
     gui.window_double_rule();
-    let mut app = App { gui, instance: wgpu::Instance::default(), window: None, active: None, cursor_up: None, cursor_down: None, cursor_pressed: false, minimized: false, gpu_retry_at: None, last: std::time::Instant::now() };
+    let mut app = App { gui, instance: tsl_render::gpu::preferred_wgpu_instance(), window: None, active: None, cursor_up: None, cursor_down: None, cursor_pressed: false, minimized: false, gpu_retry_at: None, last: std::time::Instant::now() };
     tsl_render::winit_loop::run(&mut app)?;
     Ok(app.gui)
 }
@@ -3251,13 +3274,13 @@ pub(crate) fn run_window(mut gui: Gui, next: Option<Box<dyn FnMut(usize) -> Opti
         gui.next = next;
     }
     gui.window_double_rule();
-    let mut app = App { gui, instance: wgpu::Instance::default(), window: None, active: None, cursor_up: None, cursor_down: None, cursor_pressed: false, minimized: false, gpu_retry_at: None, last: std::time::Instant::now() };
+    let mut app = App { gui, instance: tsl_render::gpu::preferred_wgpu_instance(), window: None, active: None, cursor_up: None, cursor_down: None, cursor_pressed: false, minimized: false, gpu_retry_at: None, last: std::time::Instant::now() };
     tsl_render::winit_loop::run(&mut app)
 }
 
 fn screenshot(gui: &mut Gui, path: &Path) -> Result<(), String> {
     let (width, height) = (gui.width, gui.height);
-    let instance = wgpu::Instance::default();
+    let instance = tsl_render::gpu::preferred_wgpu_instance();
     let (mut renderer, _, _, _) = pollster::block_on(Renderer::new(&instance, None, Some(TARGET_FORMAT)))?;
     let draws = gui.frame(0.0).map_err(|e| e.to_string())?;
     if std::env::var_os("TSL_GUI_DRAWS").is_some() {
@@ -3349,7 +3372,7 @@ struct App {
 
 impl App {
     fn init_gpu(&mut self, window: Arc<Window>) -> Result<(), String> {
-        self.instance = wgpu::Instance::default();
+        self.instance = tsl_render::gpu::preferred_wgpu_instance();
         let surface = self.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
         // Pick adapter + surface format from the SAME adapter (avoids dual-GPU format mismatch).
         let (renderer, _, caps_format, device_lost) = pollster::block_on(Renderer::new(&self.instance, Some(&surface), None))?;

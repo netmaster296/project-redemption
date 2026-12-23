@@ -19,9 +19,10 @@ Want to play right away without installing Rust or compiling from source? Grab t
 ### Quickstart (3 Steps)
 
 1. **Install a lawful copy of KOTOR II** (Steam, GOG, or retail disc). *No copyrighted game files are bundled.*
-2. **Download and extract `ProjectRedemption-windows-x64.zip`** anywhere on your PC (keep `redemption.exe` and the `pack/` folder side by side).
-3. **Double-click `redemption.exe`** — it auto-detects your Steam/GOG KOTOR II installation in place (without modifying your game folder) and boots straight into the Main Menu with sound.
-   - If your KOTOR II copy is in a custom folder, launch once with `redemption.exe --game "D:\Path\To\KOTOR II"` or set the `REDEMPTION_GAME_DIR` environment variable.
+2. **Download and extract [`ProjectRedemption-windows-x64.zip`](https://github.com/netmaster296/project-redemption/releases/latest/download/ProjectRedemption-windows-x64.zip)** anywhere on your PC (keep `redemption.exe` and the `pack/` folder side by side).
+   - *Downloaded the source ZIP (`Code -> Download ZIP`) or cloned the repo instead?* Just double-click **`Play_Redemption.bat`** in the main folder — it automatically downloads the official prebuilt `redemption.exe` + `pack/` (or builds from source if Rust is installed) and launches the game!
+3. **Double-click `redemption.exe`** — it automatically finds your Steam, GOG, or retail KOTOR II installation across all local drives in place (without modifying your game folder) and boots straight into the Main Menu with sound.
+   - If your KOTOR II copy is in a non-standard folder, `redemption.exe` automatically opens a **folder picker** on first launch and remembers your folder for every future launch! (You can also pass `--game "D:\Path\To\KOTOR II"` or set `REDEMPTION_GAME_DIR`.)
    - Press **`F7`** at any time (or open **Options → Mods**) to switch seamlessly between **Classic KOTOR II** and **Redeemed Combat**.
    - Open **Co-op** from the Main Menu to host a LAN/internet session, set a lobby password, or join a friend from the server browser.
 

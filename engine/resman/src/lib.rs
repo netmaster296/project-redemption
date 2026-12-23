@@ -471,22 +471,38 @@ impl ResMan {
 fn index_key_file(root: &Path, key_path: &Path) -> Result<Content> {
     let key = key::parse(&fs::read(key_path)?)?;
     let mut files = Vec::with_capacity(key.bifs.len());
-    let mut bif_spans = Vec::with_capacity(key.bifs.len());
-    for (i, b) in key.bifs.iter().enumerate() {
+    // Fast O(N) single-pass BIF table index: avoid re-scanning all 33k key entries per BIF or
+    // building temporary String/ResRef HashMaps for each archive.
+    let mut bif_tables: Vec<Vec<(u32, u32)>> = Vec::with_capacity(key.bifs.len());
+    let mut bif_sparse: Vec<HashMap<u32, (u32, u32)>> = Vec::with_capacity(key.bifs.len());
+    for b in &key.bifs {
         let path = root.join(&b.path);
-        let archive = bif::open(&path, &key, i)?;
-        let mut spans = HashMap::with_capacity(archive.entries.len());
-        for e in &archive.entries {
-            spans.entry((e.resref.clone(), e.restype)).or_insert(Span { file: i as u16, offset: e.offset, size: e.size });
+        let raw = bif::read_table_entries(&path)?;
+        let sequential = raw.iter().enumerate().all(|(i, &(id, _, _))| id as usize == i);
+        if sequential {
+            bif_tables.push(raw.into_iter().map(|(_, off, sz)| (off, sz)).collect());
+            bif_sparse.push(HashMap::new());
+        } else {
+            let mut map = HashMap::with_capacity(raw.len());
+            for (id, off, sz) in raw {
+                map.insert(id, (off, sz));
+            }
+            bif_tables.push(Vec::new());
+            bif_sparse.push(map);
         }
         files.push(path);
-        bif_spans.push(spans);
     }
     let mut index = HashMap::with_capacity(key.entries.len());
     for e in &key.entries {
-        let name = (e.resref.clone(), e.restype);
-        if let Some(&span) = bif_spans[e.bif].get(&name) {
-            index.entry(name).or_insert(span);
+        let lookup = if !bif_tables[e.bif].is_empty() {
+            bif_tables[e.bif].get(e.index as usize).copied()
+        } else {
+            bif_sparse[e.bif].get(&e.index).copied()
+        };
+        if let Some((offset, size)) = lookup {
+            index
+                .entry((e.resref.clone(), e.restype))
+                .or_insert(Span { file: e.bif as u16, offset, size });
         }
     }
     Ok(Content::Packed { files, index })

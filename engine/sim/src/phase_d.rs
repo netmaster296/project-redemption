@@ -50,6 +50,12 @@ pub const GLOBAL_SWOOP_PAINT: &str = "PR_SWOOP_PAINT";
 pub const GLOBAL_SWOOP_WINS: &str = "PR_SWOOP_WINS";
 /// `1` once the Nar Shaddaa Neon Super-Speedway Grand Prix Cup is won!
 pub const GLOBAL_SWOOP_CUP: &str = "PR_SWOOP_CUP";
+/// Bitmask of planetary Chief Swoop Mechanics the player has already met (`bit0`=Telos, `bit1`=Nar Shaddaa, `bit2`=Onderon).
+pub const GLOBAL_SWOOP_MET: &str = "PR_SWOOP_MET";
+/// Highest pit-bay rival tier beaten on each walkable swoop circuit (`0`=none, `1`=beat #3, `2`=beat #2, `3`=beat #1 Champion).
+pub const GLOBAL_SWOOP_TIER_TEL: &str = "PR_SWP_T_TEL";
+pub const GLOBAL_SWOOP_TIER_NAR: &str = "PR_SWP_T_NAR";
+pub const GLOBAL_SWOOP_TIER_OND: &str = "PR_SWP_T_OND";
 
 /// Bitmask of cleared Jedi Starfighter space sorties (`bit0..=bit3`).
 pub const GLOBAL_SPACE_MISSIONS: &str = "PR_SPACE_MISSIONS";
@@ -88,6 +94,15 @@ pub const DLG_MARS_OND: &str = "pr_mars_ond";
 pub const DLG_SPEC_ACCEL: &str = "pr_spec_accel";
 pub const DLG_SPEC_TURN: &str = "pr_spec_turn";
 pub const DLG_SPEC_GEAR: &str = "pr_spec_gear";
+pub const DLG_RCR_TEL_3: &str = "pr_rcr_tel3";
+pub const DLG_RCR_TEL_2: &str = "pr_rcr_tel2";
+pub const DLG_RCR_TEL_1: &str = "pr_rcr_tel1";
+pub const DLG_RCR_NAR_3: &str = "pr_rcr_nar3";
+pub const DLG_RCR_NAR_2: &str = "pr_rcr_nar2";
+pub const DLG_RCR_NAR_1: &str = "pr_rcr_nar1";
+pub const DLG_RCR_OND_3: &str = "pr_rcr_ond3";
+pub const DLG_RCR_OND_2: &str = "pr_rcr_ond2";
+pub const DLG_RCR_OND_1: &str = "pr_rcr_ond1";
 pub const DLG_FLIGHT_DECK: &str = "pr_flight_deck";
 
 // --- Custom Object & Dialogue Script Names (<= 16 ASCII bytes) --------------------------------------
@@ -99,6 +114,22 @@ const S_OBJ_FLIGHT_USE: &str = "pr_flt_use";
 const S_SWP_OPEN_SHOP: &str = "pr_swp_shop";
 const S_SWP_LEAVE_HUB: &str = "pr_swp_leave";
 const S_SWP_GO_HERE: &str = "pr_swp_gohere";
+const S_SWP_MET_TEL: &str = "pr_swp_mt0";
+const S_SWP_MET_NAR: &str = "pr_swp_mt1";
+const S_SWP_MET_OND: &str = "pr_swp_mt2";
+const S_SWP_SET_TEL: &str = "pr_swp_sm0";
+const S_SWP_SET_NAR: &str = "pr_swp_sm1";
+const S_SWP_SET_OND: &str = "pr_swp_sm2";
+const S_SWP_TEL_GE1: &str = "pr_swp_t1";
+const S_SWP_TEL_GE2: &str = "pr_swp_t2";
+const S_SWP_TEL_GE3: &str = "pr_swp_t3";
+const S_SWP_TEL_CHMP_F: &str = "pr_swp_t3f";
+const S_SWP_NAR_GE1: &str = "pr_swp_n1";
+const S_SWP_NAR_GE2: &str = "pr_swp_n2";
+const S_SWP_NAR_GE3: &str = "pr_swp_n3";
+const S_SWP_OND_GE1: &str = "pr_swp_o1";
+const S_SWP_OND_GE2: &str = "pr_swp_o2";
+const S_SWP_OND_GE3: &str = "pr_swp_o3";
 
 const S_SWP_IS_CHMP: &str = "pr_swp_ischmp";
 const S_SWP_CAN_B1: &str = "pr_swp_cb1";
@@ -171,6 +202,12 @@ impl SwoopTrack {
             Self::OnderonColiseum => 35.5,
             Self::NarShaddaaGrandPrix => 34.0,
         }
+    }
+
+    /// Pit-bay competing racer ladder times `[#3 Bronze, #2 Silver Rival, #1 Track Champion]` (seconds).
+    pub fn racer_times_s(self) -> [f32; 3] {
+        let champ = self.target_record_s();
+        [champ + 6.0, champ + 3.0, champ]
     }
 
     pub fn bit(self) -> u8 {
@@ -376,6 +413,23 @@ pub fn drain_arcade_outcomes(runner: &mut Runner) {
 
 const PLC_APP_COMP_PANEL: u32 = 23;
 const PLC_APP_CRATE: u32 = 25;
+// Real KOTOR II `placeables.2da` Swoop Bikes, Track Monitors & Star Wars Mechanic Bay Props!
+const PLC_APP_FOOTLOCKER: u32 = 39;      // PLC_FootLker
+const PLC_APP_SWOOP_BIKE_1: u32 = 110;   // PLC_SwpBike1 (iconic rust-red Ebon Hawk swoop bike!)
+const PLC_APP_SWOOP_BIKE_2: u32 = 111;   // PLC_SwpBike2 (gunmetal-blue rival swoop bike!)
+const PLC_APP_SWOOP_ENGINE: u32 = 112;   // PLC_SwpEngin (exposed spare swoop engine!)
+const PLC_APP_REPAIR_TABLE: u32 = 168;   // PLC_RepTab1  (mechanic repair table!)
+const PLC_APP_BARREL_1: u32 = 285;       // PLC_barrel1  (fuel drum)
+const PLC_APP_BARREL_2: u32 = 286;       // PLC_barrel2  (fuel drum)
+const PLC_APP_LONG_BENCH: u32 = 305;     // PLC_Lbench   (pit-crew bench)
+const PLC_APP_LOCKER: u32 = 306;         // PLC_lockers  (parts locker)
+const PLC_APP_POWER_GEN: u32 = 314;      // PLC_pgen     (industrial power generator)
+const PLC_APP_TOOLS: u32 = 329;          // PLC_tools    (mechanic tool kit)
+const PLC_APP_WORK_TABLE: u32 = 335;     // PLC_wrkTable (parts counter / workbench)
+const PLC_APP_COMP_DARK: u32 = 347;      // PLC_CompPnl_b (dark-grey exit console)
+const PLC_APP_INFO_DARK: u32 = 349;      // PLC_InfoTerm_b (dark-grey pit telemetry terminal)
+const PLC_APP_SWOOP_MON_1: u32 = 351;    // PLC_SwpMon01 (swoop track timing monitor!)
+const PLC_APP_SWOOP_MON_2: u32 = 352;    // PLC_SwpMon02 (swoop track status monitor!)
 const FACTION_STANDARD_NEUTRAL: u32 = 5;
 const APP_RIXX_VORN: u16 = 48; // Twi'lek_Male_01_C (alien!)
 // Verified KOTOR II Alien appearances (`appearance.2da`) — 100% ALL ALIENS at the swoop races!
@@ -394,6 +448,8 @@ const APP_RODIAN_4: u16 = 258;      // Alien_Rodian_04
 const APP_GRAN: u16 = 565;          // Alien_Gran_01
 const APP_BITH: u16 = 12;           // Alien_Bith_01
 const APP_TWILEK_M2: u16 = 269;     // Twilek_Male_02_C (head=1)
+const APP_TWILEK_CHAMP_TEL: u16 = 653; // Twilek_Assasin_02 (`N_TwiAssasin` / `N_TwiAssB` + `N_TwiAssH02` sleek black leather swoop champion!)
+const APP_TWILEK_CHAMP_NAR: u16 = 47;  // Twilek_Female_01_A (`N_TwilekF` / `N_TwilekFA` Rutian blue Twi'lek racer champion!)
 
 const EBO_DECK_Z: f32 = 1.8000;
 const TEL_PIT_Z: f32 = 10.1968;
@@ -423,10 +479,11 @@ pub fn swoop_paddock_center(module: &str) -> Option<[f32; 3]> {
     }
 }
 
-/// Player entry spot `(pos, dir_xy)` on the walkable Swoop Paddock deck facing `+Y` down the track.
+/// Player entry spot `(pos, dir_xy)` on the open launch-lane apron facing into both the
+/// covered modular left-side Pit-Stop Bay and the open track tunnel straight ahead.
 pub fn swoop_paddock_entry(module: &str) -> Option<([f32; 3], [f32; 2])> {
     let [cx, cy, z] = swoop_paddock_center(module)?;
-    Some(([cx, cy - 8.0, z], [0.0, 1.0]))
+    Some(([cx + 2.4, cy - 8.2, z], [-0.22, 0.975]))
 }
 
 /// Appends the `18 m x 26 m` walkable Swoop Pit Paddock floor room (`pr_swoop_paddock`) into
@@ -536,25 +593,27 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
     let m = module.to_ascii_lowercase();
     if let Some([cx, cy, z]) = swoop_paddock_center(&m) {
         return vec![
+            // Warm industrial overhead hangar lamps inside the Covered Left-Side Pit-Stop Bay
             PhaseALight {
-                position: [cx, cy + 5.5, z + 4.2],
-                colour: [0.96, 0.88, 0.72],
+                position: [cx - 4.8, cy + 3.2, z + 3.6],
+                colour: [1.0, 0.90, 0.72],
+                radius: 13.0,
+            },
+            PhaseALight {
+                position: [cx - 4.8, cy - 4.2, z + 3.6],
+                colour: [0.98, 0.86, 0.68],
+                radius: 13.0,
+            },
+            // Clean architectural fill over the open launch lane & starting signal truss
+            PhaseALight {
+                position: [cx + 3.2, cy + 5.5, z + 4.4],
+                colour: [0.92, 0.94, 1.0],
                 radius: 16.0,
             },
             PhaseALight {
-                position: [cx - 5.2, cy + 1.5, z + 3.0],
-                colour: [0.22, 0.86, 1.0],
-                radius: 11.0,
-            },
-            PhaseALight {
-                position: [cx + 5.2, cy + 1.5, z + 3.0],
-                colour: [1.0, 0.64, 0.22],
-                radius: 11.0,
-            },
-            PhaseALight {
-                position: [cx, cy - 7.5, z + 3.2],
-                colour: [0.85, 0.90, 1.0],
-                radius: 12.0,
+                position: [cx + 2.5, cy - 6.5, z + 3.4],
+                colour: [0.88, 0.90, 0.96],
+                radius: 13.0,
             },
         ];
     }
@@ -607,6 +666,10 @@ pub fn ensure_globals(runner: &mut Runner) {
         GLOBAL_SWOOP_PAINT,
         GLOBAL_SWOOP_WINS,
         GLOBAL_SWOOP_CUP,
+        GLOBAL_SWOOP_MET,
+        GLOBAL_SWOOP_TIER_TEL,
+        GLOBAL_SWOOP_TIER_NAR,
+        GLOBAL_SWOOP_TIER_OND,
         GLOBAL_SPACE_MISSIONS,
         GLOBAL_SPACE_RANK,
     ] {
@@ -694,8 +757,35 @@ fn award_xp(runner: &mut Runner, owner: u32, xp: i32) {
 /// recognize your run and record!), awarding credits, XP, and a Credits Received toast!
 pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, place: u8, best_lap_s: f32) {
     ensure_globals(runner);
-    let beat_record = best_lap_s > 1.0 && best_lap_s <= track.target_record_s();
-    let effective_place = if beat_record { 1 } else { place.max(2) };
+    let [t3, t2, t1] = track.racer_times_s();
+    let beat_tier: u8 = if best_lap_s > 1.0 && best_lap_s <= t1 {
+        3
+    } else if best_lap_s > 1.0 && best_lap_s <= t2 {
+        2
+    } else if best_lap_s > 1.0 && best_lap_s <= t3 {
+        1
+    } else {
+        0
+    };
+    let tier_global = match track {
+        SwoopTrack::TelosOrbital => Some(GLOBAL_SWOOP_TIER_TEL),
+        SwoopTrack::NarShaddaaGrandPrix => Some(GLOBAL_SWOOP_TIER_NAR),
+        SwoopTrack::OnderonColiseum => Some(GLOBAL_SWOOP_TIER_OND),
+        SwoopTrack::DantooineTriOval => None,
+    };
+    if let Some(tg) = tier_global {
+        let prev = get_global(runner, tg);
+        if beat_tier > prev {
+            set_global(runner, tg, beat_tier);
+        }
+    }
+    let beat_record = beat_tier >= 3;
+    let effective_place = match beat_tier {
+        3 => 1,
+        2 => 2,
+        1 => 3,
+        _ => place.max(4),
+    };
     let payout = match effective_place {
         1 => track.prize_credits(),
         2 => track.prize_credits() / 2,
@@ -873,6 +963,40 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             });
             Some(None)
         }
+        S_SWP_MET_TEL => Some(Some(i32::from((get_global(runner, GLOBAL_SWOOP_MET) & 1) != 0))),
+        S_SWP_MET_NAR => Some(Some(i32::from((get_global(runner, GLOBAL_SWOOP_MET) & 2) != 0))),
+        S_SWP_MET_OND => Some(Some(i32::from((get_global(runner, GLOBAL_SWOOP_MET) & 4) != 0))),
+        S_SWP_SET_TEL => {
+            let m = get_global(runner, GLOBAL_SWOOP_MET) | 1;
+            set_global(runner, GLOBAL_SWOOP_MET, m);
+            Some(None)
+        }
+        S_SWP_SET_NAR => {
+            let m = get_global(runner, GLOBAL_SWOOP_MET) | 2;
+            set_global(runner, GLOBAL_SWOOP_MET, m);
+            Some(None)
+        }
+        S_SWP_SET_OND => {
+            let m = get_global(runner, GLOBAL_SWOOP_MET) | 4;
+            set_global(runner, GLOBAL_SWOOP_MET, m);
+            Some(None)
+        }
+        S_SWP_TEL_GE1 => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_TIER_TEL) >= 1))),
+        S_SWP_TEL_GE2 => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_TIER_TEL) >= 2))),
+        S_SWP_TEL_GE3 => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_TIER_TEL) >= 3))),
+        S_SWP_TEL_CHMP_F => {
+            let beat_champ = get_global(runner, GLOBAL_SWOOP_TIER_TEL) >= 3;
+            let pc_female = crate::disturbances::exile_pc(runner)
+                .and_then(|id| runner.creature_of(id))
+                .is_some_and(|c| c.data.stats.gender == 1);
+            Some(Some(i32::from(beat_champ && pc_female)))
+        }
+        S_SWP_NAR_GE1 => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_TIER_NAR) >= 1))),
+        S_SWP_NAR_GE2 => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_TIER_NAR) >= 2))),
+        S_SWP_NAR_GE3 => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_TIER_NAR) >= 3))),
+        S_SWP_OND_GE1 => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_TIER_OND) >= 1))),
+        S_SWP_OND_GE2 => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_TIER_OND) >= 2))),
+        S_SWP_OND_GE3 => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_TIER_OND) >= 3))),
         S_SWP_IS_CHMP => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_CUP) >= 1))),
         S_SWP_CAN_B1 => Some(Some(i32::from(
             get_global(runner, GLOBAL_SWOOP_BIKE) < 1 && pc_gold(runner) >= 1200,
@@ -1141,7 +1265,11 @@ fn spawn_alien_npc(
     c.commandable = 1;
     c.stats.interruptable = 1;
     c.stats.race = 6;
-    c.stats.gender = 0;
+    c.stats.gender = if matches!(appearance, APP_TWILEK_CHAMP_TEL | APP_TWILEK_CHAMP_NAR) {
+        1
+    } else {
+        0
+    };
     c.stats.faction = FACTION_STANDARD_NEUTRAL;
     c.object.plot = 1;
     c.stats.good_evil = 50;
@@ -1168,7 +1296,7 @@ fn spawn_alien_npc(
 fn snap_party_to_paddock(runner: &mut Runner, center: [f32; 3]) {
     let [cx, cy, z] = center;
     let party: Vec<u32> = runner.server.party.creatures.clone();
-    let offsets: [[f32; 2]; 3] = [[0.0, -8.0], [-1.6, -9.5], [1.6, -9.5]];
+    let offsets: [[f32; 2]; 3] = [[2.4, -8.2], [0.8, -9.8], [4.0, -9.6]];
     for (idx, cid) in party.into_iter().enumerate() {
         let needs_snap = runner
             .creature_of(cid)
@@ -1181,7 +1309,7 @@ fn snap_party_to_paddock(runner: &mut Runner, center: [f32; 3]) {
                 if let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(cid)) {
                     c.data
                         .object
-                        .set_orientation([0.0f32.to_bits(), 1.0f32.to_bits(), 0.0f32.to_bits()]);
+                        .set_orientation([(-0.22f32).to_bits(), 0.975f32.to_bits(), 0.0f32.to_bits()]);
                 }
             }
         }
@@ -1189,15 +1317,17 @@ fn snap_party_to_paddock(runner: &mut Runner, center: [f32; 3]) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_placeable(
+fn spawn_placeable_app(
     runner: &mut Runner,
     tag: &[u8],
     template: &str,
     display_name: &str,
+    appearance: u32,
     dlg: &str,
     use_script: &str,
     pos: [f32; 3],
     bearing_rad: f32,
+    is_static: u32,
 ) -> (u32, bool) {
     if let Some(existing) = find_placeable_by_tag(runner, tag) {
         return (existing, false);
@@ -1211,15 +1341,15 @@ fn spawn_placeable(
         strings: vec![(0, display_name.as_bytes().to_vec())],
         fetched: false,
     };
-    p.appearance = PLC_APP_COMP_PANEL;
+    p.appearance = appearance;
     p.object.set_position(pos.map(f32::to_bits), false);
     p.object
         .set_orientation([-bearing_rad.sin(), bearing_rad.cos(), 0.0].map(f32::to_bits));
     p.bearing = bearing_rad.to_bits();
     p.faction = FACTION_STANDARD_NEUTRAL;
-    p.useable = 1;
+    p.useable = u32::from(is_static == 0);
     p.has_inventory = 0;
-    p.is_static = 0;
+    p.is_static = is_static;
     p.object.plot = 1;
     p.object.max_hp = 500;
     p.object.current_hp = 500;
@@ -1227,7 +1357,9 @@ fn spawn_placeable(
     for slot in &mut p.scripts {
         slot.clear();
     }
-    p.scripts[12] = use_script.as_bytes().to_vec();
+    if !use_script.is_empty() {
+        p.scripts[12] = use_script.as_bytes().to_vec();
+    }
     runner.server.module.tags.add(&p.object.tag, id.0);
     if let Some(area) = runner.server.area.as_mut() {
         p.object.area = area.header.id;
@@ -1235,6 +1367,40 @@ fn spawn_placeable(
         area.add_to_list(id);
     }
     (id.0, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_placeable(
+    runner: &mut Runner,
+    tag: &[u8],
+    template: &str,
+    display_name: &str,
+    dlg: &str,
+    use_script: &str,
+    pos: [f32; 3],
+    bearing_rad: f32,
+) -> (u32, bool) {
+    // Always use authentic KOTOR II `placeables.2da` Swoop Bike (`PLC_SwpBike1`) & Dark Terminal
+    // (`PLC_InfoTerm_b`) instead of procedural placeholder geometry!
+    let (resolved_tpl, appearance) = if tag.eq_ignore_ascii_case(TAG_SWOOP_RACER) {
+        ("", PLC_APP_SWOOP_BIKE_1)
+    } else if tag.eq_ignore_ascii_case(TAG_SWOOP_KIOSK) {
+        ("", PLC_APP_INFO_DARK)
+    } else {
+        (template, PLC_APP_COMP_PANEL)
+    };
+    spawn_placeable_app(
+        runner,
+        tag,
+        resolved_tpl,
+        display_name,
+        appearance,
+        dlg,
+        use_script,
+        pos,
+        bearing_rad,
+        0,
+    )
 }
 
 fn spawn_rixx(runner: &mut Runner, pos: [f32; 3], yaw: f32) -> (u32, bool) {
@@ -1291,67 +1457,143 @@ pub fn register_dialogues(runner: &mut Runner) {
     d.register_custom_dlg(DLG_SWOOP_GARAGE, build_swoop_garage_dlg());
     d.register_custom_dlg(DLG_SWOOP_BIKE, build_swoop_bike_dlg());
     d.register_custom_dlg(DLG_MECH_TEL, build_mechanic_dlg(
-        "301visquis001", "301visquis002", "301visquis003", "301visquis004",
-        "Whoa -- hold everything, spacer! Pop that side cowling back up! That swoop you wheeled off the Ebon Hawk has a custom Taris prototype accelerator bolted into the manifold! I haven't seen one of those since before the Sith bombarded Taris eight years ago. Top of the line back then -- genuine artisanal engineering -- though the modern orbital circuits have moved past it. Better aftermarket coils are on the market now if you want me to tune her up!",
-        "Pull her onto the Telos lift! That vintage Taris accelerator gives clean bottom-end torque, and with newer thrusters, high-RPM coils, or drift gyros you'll hold 5th gear right through the banked orbital turn!",
-        "Bolts torqued and plasma lines bled! Keep her pinned in Gear 5 through the big sweeping turn, tap Jump over the track mines, and let that Ebon Hawk bike fly!",
+        S_SWP_MET_TEL, S_SWP_SET_TEL,
+        // Authentic KOTOR II Quarren alienese VO (`StreamVoice/avo/_Quar*`)!
+        ("avo_quarangs1", "avo_quarcmntm1", "avo_quarcmntl1"),
+        "avo_quarquess1", "avo_quarcmnts1", "avo_quarcmntm2", "avo_quarcmnts2",
+        (
+            "Hold everything, spacer -- pop that side cowling back up!",
+            "Look at that intake manifold. That's a custom prototype accelerator -- never seen anything quite like it.",
+            "Very unusual custom work. Top of the line eight years ago, though there are newer, faster aftermarket parts on the market now. Want me to tune her up?",
+        ),
+        "What else do you need?",
+        "Pull her onto the Telos lift. Pick what you want bolted on -- modern coils, ion thrusters, drift gyros, or repulsor vanes.",
+        "Bolts torqued and plasma lines bled. Keep her pinned in Gear 5 through the banked turn!",
     ));
     d.register_custom_dlg(DLG_MECH_NAR, build_mechanic_dlg(
-        "301vossk003", "301vossk003", "301vossk003", "301vossk003",
-        "Hsssk... step back, outsider. Where did you dig up this Taris custom accelerator? Top of the line eight years ago, sure, and it still hums cleaner than half the Hutt-sector scrap on this grid -- real custom work! Still, if you want to carve the Nar Shaddaa banked turn at 5th gear, let Sskarn bolt on modern black-market thrusters and drift vanes.",
-        "Hsssk -- good instincts! Show me what you want swapped on the Ebon Hawk swoop: modern engine coils, illegal ion afterburners, tight-bank gyros, or a fresh racing coat.",
-        "Done! Hsssk -- that vintage Taris manifold loves the new hardware. Drift hard into the sweeping turn, hold high gear, and watch the odds boards melt!",
+        S_SWP_MET_NAR, S_SWP_SET_NAR,
+        // Authentic KOTOR II Trandoshan alienese VO (`StreamVoice/avo/_Trod*`)!
+        ("avo_trodgrets1", "avo_trodcmntm1", "avo_trodcmntl1"),
+        "avo_trodcmnts1", "avo_trodcmnts2", "avo_trodcmntm2", "avo_trodcmnts3",
+        (
+            "Hsssk... step back from the cowling, outsider.",
+            "Where did you get this custom prototype accelerator? No Hutt-sector tuner built a manifold this clean.",
+            "Top of the line eight years ago -- rare custom work. Still hums sharp, though newer black-market coils and thrusters will push her much harder. Want upgrades?",
+        ),
+        "What else do you need?",
+        "Hsssk -- show me what you want swapped on the Ebon Hawk's swoop: coils, illegal afterburners, drift gyros, or fresh paint.",
+        "Done. Drift hard into the sweeping turn, hold high gear, and watch the odds boards melt!",
     ));
     d.register_custom_dlg(DLG_MECH_OND, build_mechanic_dlg(
-        "202moza001", "202moza002", "202moza003", "202moza004",
-        "Remarkable... truly remarkable. The harmonic hum inside your Ebon Hawk swoop comes from a handcrafted Taris prototype accelerator -- top of the line eight years ago before the war ended. A very unusual custom build! Yet Iziz's high-altitude skyway curve rewards modern gyro stabilizers and newer coil banks. May I tune her for the Onderon run?",
-        "Your swoop sits gently on the repulsor cradles. Select which modern components you wish to pair with your vintage Taris accelerator -- or choose a new livery for the Iziz skyways.",
-        "Balanced to the millimeter. Remember: build momentum down the drag strip, drift cleanly through the sweeping banked turn, jump the hazard barriers, and keep her singing in 5th gear!",
+        S_SWP_MET_OND, S_SWP_SET_OND,
+        // Authentic KOTOR II Ithorian alienese VO (`StreamVoice/avo/_Itho*`)!
+        ("avo_ithogrets1", "avo_ithocmntm1", "avo_ithocmntl1"),
+        "avo_ithoquess1", "avo_ithocmnts1", "avo_ithocmntm2", "avo_ithocmnts2",
+        (
+            "Wait a moment, traveler... may I inspect your swoop bike's core?",
+            "Remarkable. The harmonic hum inside comes from an unusual custom prototype accelerator -- a true artisan build.",
+            "It would have been top of the line eight years ago. Newer aftermarket coils and skyway gyros have since surpassed it, however. Shall I fit modern components?",
+        ),
+        "What else do you need?",
+        "Your swoop rests safely in the pit cradle. Choose which modern parts to pair with your custom frame.",
+        "Balanced to the millimeter. Hold fifth gear out of the banked skyway turn and let her fly.",
     ));
     d.register_custom_dlg(DLG_MERCH_TEL, build_merchant_dlg(
-        "202sullust002", "202sullust004",
-        "Heh-heh! Nice swoop bike you rolled off the Ebon Hawk -- that's a really nice accelerator under the hood! Must be custom! I'm Nien-Ra, Telos paddock parts & pilot gear dealer. Need stims, racing gloves, goggles, or repair kits before you hit the strip?",
-        "Smart racer always packs spare repair kits and adrenaline stims! Take a look at what I've got on the bench.",
+        "avo_sullgrets1", "avo_sullhapym1",
+        "Heh-heh! Nice swoop bike you rolled into the pit bay -- that's a really nice accelerator under the hood! Must be custom. I'm Nien-Ra, Telos pit-bay parts dealer. Need stims, pilot gear, or repair kits?",
+        "Smart racer always packs spare repair kits and adrenaline stims. Have a look at my bench!",
     ));
     d.register_custom_dlg(DLG_MERCH_NAR, build_merchant_dlg(
-        "202samhan031", "202samhan033",
-        "Whoa -- easy on the throttle, friend! Is that a custom Taris accelerator on your Ebon Hawk bike? People around Nar Shaddaa would kill for a collector piece like that! Name's Kaelo-Vin. Want to browse pilot gear, shields, and swoop-bay supplies?",
-        "Step right up -- finest pilot gear and salvage parts in the Smuggler's Moon paddock!",
+        "avo_durogrets1", "avo_durocmntm1",
+        "Whoa -- easy on the throttle, friend! That's a seriously nice custom accelerator on your Ebon Hawk bike. Name's Kaelo-Vin. Want to browse pilot gear, shields, and pit-bay supplies?",
+        "Step right up -- finest pilot gear and salvage parts in the Nar Shaddaa pit bay!",
     ));
     d.register_custom_dlg(DLG_MERCH_OND, build_merchant_dlg(
-        "301tienn003", "301tienn006",
-        "Greetings, pilot! Everyone in the Iziz paddock is staring at your Ebon Hawk swoop -- what a remarkably custom accelerator! I am Teeb-Lo, paddock quartermaster. Care to inspect pilot gloves, stims, and field parts before your timed lap?",
+        "avo_sullgrets2", "avo_sullcmntm1",
+        "Greetings, pilot! Everyone in the pit bay is staring at your Ebon Hawk swoop -- what a remarkably custom accelerator! I am Teeb-Lo, pit quartermaster. Care to inspect pilot gear and field supplies?",
         "Right this way -- stocked fresh for the Onderon skyway racers.",
     ));
     d.register_custom_dlg(DLG_MARS_TEL, build_marshal_dlg(
-        "203rodkill001", "203rodkill003", "203rodkill005",
-        "Telos Citadel Orbital Swoop Track -- Reevo on the flags! Heard you brought a custom-accelerator swoop right off the Ebon Hawk! Format is 1 LAP, TIMED: blast down the classic drag strip, then throw your bike sideways into the sweeping banked turn! Beat 0:38.00 to take the Telos purse!",
-        "Listen sharp: W/RT accelerates, E/RB/LMB shifts UP through Gears 1 to 5 in the green RPM sweet-spot -- MAINTAIN HIGH GEAR to win! Hold Shift/LT while steering to DRIFT the banked turn for a drift-exit boost, Space/A to JUMP mines & ramps, and F/X/RMB for manual plasma BOOST!",
-        "Grid is hot, lights are armed! Roll that Ebon Hawk swoop onto the checkered line -- GO!",
+        "avo_rodimgrets1", "avo_rodimcmntm1", "avo_rodimhapys1",
+        "Telos Citadel Skyway Track -- Reevo on the flags! Heard you brought a custom-accelerator swoop into the pit bay. 1 LAP, TIMED: drag strip into the sweeping banked turn! Current pit board: #3 Teev-On (0:44.00), #2 Krex-Dorr (0:41.00), #1 Champion Syla'na (0:38.00)!",
+        "Listen sharp: W/RT accelerates, E/RB/LMB shifts UP through Gears 1 to 5 in the green RPM sweet-spot -- MAINTAIN HIGH GEAR! Hold Shift/LT while steering to DRIFT the banked turn for an exit boost, Space/A to JUMP mines & ramps, and F/X/RMB for manual plasma BOOST!",
+        "Grid is hot, lights are armed! Roll onto the checkered line -- GO!",
     ));
     d.register_custom_dlg(DLG_MARS_NAR, build_marshal_dlg(
-        "301kodin038", "301kodin040", "301kodin038",
-        "Nar Shaddaa Neon Swoop Circuit -- Borr-K calling the start! Nice custom accelerator on that Ebon Hawk rig! 1 LAP, TIMED: full-burn drag strip straight into the sweeping neon banked hairpin and jump ramps! Beat 0:34.00 for the 3,500-credit Grand Prix payout!",
+        "avo_grancmnts1", "avo_grancmntm1", "avo_granquess1",
+        "Nar Shaddaa Neon Swoop Circuit -- Borr-K calling the start! Nice custom accelerator on that Ebon Hawk rig! 1 LAP, TIMED! Pit board to beat: #3 Greez-Ka (0:40.00), #2 Dax-Vex (0:37.00), #1 Champion Ryla'vi (0:34.00) for the 3,500-credit Grand Prix purse!",
         "Controls: Shift UP (E / RB / LMB) in the green RPM band to stay pinned in Gear 5! Hold Shift / LT + Steer to DRIFT the banked turn, Space / A to JUMP mines and kickers, and F / X / RMB for plasma BOOST without cooking the core!",
-        "Engines screaming -- clear the launch gantry! Hit the Nar Shaddaa strip!",
+        "Engines screaming -- clear the launch truss! Hit the Nar Shaddaa strip!",
     ));
     d.register_custom_dlg(DLG_MARS_OND, build_marshal_dlg(
-        "202samhan032", "202samhan034", "202samhan032",
-        "Onderon Iziz Skyway Track -- Marshal Dax-Lo! Word traveled fast about your Ebon Hawk swoop's custom accelerator! 1 LAP, TIMED: drag-strip launch into the sweeping banked skyway turn and return chute! Beat 0:35.50 to take the Onderon crown!",
+        "avo_durogrets2", "avo_durocmntm2", "avo_durocmnts1",
+        "Onderon Iziz Skyway Track -- Marshal Dax-Lo! Word traveled fast about your Ebon Hawk swoop's custom accelerator! 1 LAP, TIMED! Skyway times to beat: #3 Lorm-Va (0:41.50), #2 Krassk (0:38.50), #1 Champion Vora-Tal (0:35.50)!",
         "Keep her in Gear 5 (shift with E / RB / LMB in the green RPM bar), DRIFT (Shift / LT + Steer) through the wide banked curve for an exit surge, JUMP (Space / A) cleanly over hazard barriers, and fire BOOST (F / X / RMB) down the straights!",
         "Iziz wind shear is clear! Mount up and burn sky!",
     ));
     d.register_custom_dlg(DLG_SPEC_ACCEL, build_spectator_dlg(
-        "207000bith001",
-        "Did you see the intake manifold on the Ebon Hawk's swoop bike? Oh, that has a really nice accelerator -- this must be custom! Haven't heard a repulsor hum like that since the old Taris circuits!",
+        "avo_bithcmntm1",
+        "Did you see the intake manifold on the Ebon Hawk's swoop bike? Oh, that has a really nice accelerator -- this must be custom! Nobody builds repulsor cores that clean anymore.",
     ));
     d.register_custom_dlg(DLG_SPEC_TURN, build_spectator_dlg(
-        "203rodkill005",
+        "avo_rodimcmntm2",
         "Watch out once you clear the drag strip! They added a huge banked swoop turn past the half-way arches -- kick the bike sideways into a drift and hold 5th gear out of the apex or you'll lose two seconds easy!",
     ));
     d.register_custom_dlg(DLG_SPEC_GEAR, build_spectator_dlg(
-        "207207swpmc009",
-        "You can jump right over the low plasma mines with your repulsors, and hitting a boost pad in Gear 5 launches you like a podracer! Talk to the chief mechanic by your bike if you want newer coils bolted on.",
+        "avo_grancmntm1",
+        "You can jump right over the low plasma mines with your repulsors, and hitting a boost pad in Gear 5 launches you like a podracer! Talk to the chief mechanic inside the pit bay if you want newer coils bolted on.",
+    ));
+    // Competing Pit-Bay Swoop Racers (all 3 planets, with Telos hot #1/#2 rivalry + sultry female Twi'lek Champion!)
+    d.register_custom_dlg(DLG_RCR_TEL_3, build_racer3_dlg(
+        S_SWP_TEL_GE3, S_SWP_TEL_GE1,
+        ("avo_bithcmntl1", "avo_bithcmntm2", "avo_bithgrets1"),
+        "Unbelievable!! You blew past all three of us and took Syla'na's 0:38.00 crown! Every bettor on Citadel Station is scrambling to rewrite the odds board -- best racing I've seen in years!",
+        "Whoa -- you smoked my 0:44.00 run! Finally, a hotshot new racer on the Telos circuit! Wait till you see Krex-Dorr's face if you knock him out of second place -- he's already losing his mind trying to catch Syla'na!",
+        "Another pilot rolling into the Telos pit bay? Good luck cracking the board! My record sits at 0:44.00 -- beat that first before you even look at Krex-Dorr and Syla'na. Those two have been trading #1 back and forth all month!",
+    ));
+    d.register_custom_dlg(DLG_RCR_TEL_2, build_telos_rival2_dlg());
+    d.register_custom_dlg(DLG_RCR_TEL_1, build_telos_champ_dlg());
+    d.register_custom_dlg(DLG_RCR_NAR_3, build_racer3_dlg(
+        S_SWP_NAR_GE3, S_SWP_NAR_GE1,
+        ("avo_rodimhapyl1", "avo_rodimhapym1", "avo_rodimgrets2"),
+        "Hutt's beard -- you actually took Ryla'vi's 0:34.00 Grand Prix record?! The whole Refugee Sector is buzzing about the new swoop ace!",
+        "Ha! You beat my 0:40.00 time clean! Awesome to see fresh blood shaking up the Nar Shaddaa pit bay -- go rattle Dax-Vex in second place next!",
+        "Nice custom accelerator on that bike, spacer. My time on the neon circuit is 0:40.00 -- beat that and the pit regulars will really start cheering!",
+    ));
+    d.register_custom_dlg(DLG_RCR_NAR_2, build_rival2_dlg(
+        S_SWP_NAR_GE3, S_SWP_NAR_GE2,
+        ("avo_twilmcmntm1", "avo_twilmangm1", "avo_twilmmockm1"),
+        "Alright, alright... you beat my 0:37.00 AND Ryla'vi's 0:34.00. Fine! Take the glory -- I'm stripping my coils tonight and coming back faster.",
+        "Hold on -- YOU knocked me out of second place?! Beat my 0:37.00 with some freighter swoop?! That's an insult! See how cocky you feel when you try catching Ryla'vi's 0:34.00!",
+        "Stay out of my lane, rookie. I'm holding second place at 0:37.00 and Ryla'vi's been gloating from #1 all week. Beat 0:37.00 if you think you belong in this pit!",
+    ));
+    d.register_custom_dlg(DLG_RCR_NAR_1, build_racer1_dlg(
+        S_SWP_NAR_GE3, S_SWP_NAR_GE2,
+        ("avo_twilfhapym1", "avo_twilflaffm1", "avo_twilfgretm1"),
+        "Incredible run, champion! Nobody has touched my 0:34.00 on Nar Shaddaa in two seasons -- you earned every credit of that Grand Prix crown!",
+        "Ooh, you knocked Dax-Vex down to third? He's been fuming ever since! Step up and see if that custom manifold can beat my 0:34.00 Grand Prix record.",
+        "Welcome to the Nar Shaddaa Grand Prix pit bay, newcomer. I'm Ryla'vi -- reigning champion at 0:34.00. Beat that and the entire moon will know your name.",
+    ));
+    d.register_custom_dlg(DLG_RCR_OND_3, build_racer3_dlg(
+        S_SWP_OND_GE3, S_SWP_OND_GE1,
+        ("avo_ithocmntl1", "avo_ithocmntm2", "avo_ithogrets2"),
+        "Magnificent flying! You shattered Vora-Tal's 0:35.50 skyway record -- Iziz has a new champion to celebrate!",
+        "Splendid! You surpassed my 0:41.50 time! How exciting to see a brilliant new racer shaking up the Iziz circuit -- Krassk is already growling in second place!",
+        "Greetings, fellow pilot! My best lap over Iziz is 0:41.50. Beat my mark and you'll catch the attention of Krassk and Champion Vora-Tal!",
+    ));
+    d.register_custom_dlg(DLG_RCR_OND_2, build_rival2_dlg(
+        S_SWP_OND_GE3, S_SWP_OND_GE2,
+        ("avo_trodcmntm2", "avo_trodangm1", "avo_trodgrets2"),
+        "Hsssk... you took my spot AND beat Vora-Tal's 0:35.50. I hate losing to an outsider, but you earned the skyway.",
+        "Hsssk!! You knocked ME out of second place?! Beat my 0:38.50 on your first day?! Unacceptable! Go try beating Vora-Tal's 0:35.50 before you brag!",
+        "Move aside, offworlder. My time is 0:38.50 -- second fastest in Iziz, and I'm about to rip #1 off Vora-Tal's board. Stay clear unless you can beat 0:38.50.",
+    ));
+    d.register_custom_dlg(DLG_RCR_OND_1, build_racer1_dlg(
+        S_SWP_OND_GE3, S_SWP_OND_GE2,
+        ("avo_rodimhapym1", "avo_rodimcmntm2", "avo_rodimgrets2"),
+        "By the skies of Iziz -- you beat my 0:35.50! Cleanest banked drift I've ever seen on Onderon. The crown is yours!",
+        "Hah! Heard you bumped Krassk out of second -- he's spitting sparks! Think your custom rig can beat my 0:35.50 skyway record?",
+        "Vora-Tal, reigning Iziz Skyway Champion. My board time stands at 0:35.50 -- hold fifth gear through the wind shear if you want a shot at #1.",
     ));
     d.register_custom_dlg(DLG_FLIGHT_DECK, build_flight_deck_dlg());
 }
@@ -1370,67 +1612,110 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         snap_party_to_paddock(runner, center);
         let [cx, cy, z] = center;
 
-        // 1. Walkable 3D Swoop Pit Paddock deck + starting gantry
+        // 1. Walkable Telos-Style Modular Covered Side Pit-Stop Bay (LEFT) + Open Launch Lane (RIGHT)
         added += usize::from(
             spawn_paddock_deck(
                 runner,
                 TAG_SWOOP_PADDOCK,
                 TPL_SWOOP_PADDOCK,
-                "Swoop Pit Paddock Deck",
+                "Swoop Pit-Stop Bay & Launch Deck",
                 [cx, cy, z],
             )
             .1,
         );
-        // 2. The Exile's parked Ebon Hawk Swoop Bike (custom Taris prototype accelerator!) on the starting grid
+        // 2. The Exile's REAL KOTOR II Swoop Bike (`PLC_SwpBike1`, row 110) parked nose-out
+        //    under the Covered Side Pit-Stop Bay roof, angled toward the open launch runway!
         added += usize::from(
-            spawn_placeable(
+            spawn_placeable_app(
                 runner,
                 TAG_SWOOP_RACER,
-                TPL_SWOOP_RACER,
+                "",
                 "Ebon Hawk Swoop Bike (Custom Accelerator)",
+                PLC_APP_SWOOP_BIKE_1,
                 DLG_SWOOP_BIKE,
                 S_OBJ_BIKE_USE,
-                [cx, cy + 5.6, z],
-                0.0,
+                [cx - 5.0, cy + 1.6, z],
+                1.85,
+                0,
             )
             .1,
         );
-        // 3. Pit Telemetry & Tuning Terminal
+        // 3. Real KOTOR II Pit-Bay Tuning & Telemetry Terminal (`PLC_InfoTerm_b`, row 349)
         added += usize::from(
-            spawn_placeable(
+            spawn_placeable_app(
                 runner,
                 TAG_SWOOP_KIOSK,
-                TPL_SWOOP_KIOSK,
-                "Swoop Tuning & Telemetry Terminal",
+                "",
+                "Swoop Pit Tuning & Telemetry Terminal",
+                PLC_APP_INFO_DARK,
                 DLG_SWOOP_GARAGE,
                 S_OBJ_SWOOP_USE,
-                [cx - 5.4, cy + 1.0, z],
+                [cx - 7.6, cy + 5.8, z],
                 -FRAC_PI_2,
+                0,
             )
             .1,
         );
-        // 4. Exit Return Console back to Planetary Hub (207tel / 302nar / 503ond) — tucked on the
-        // back-left paddock bulkhead so the central launch deck & sightlines stay completely open!
+        // 4. Exit Return Console (`PLC_CompPnl_b`, row 347) recessed cleanly at the rear of the pit bay
         let exit_label = match module.as_str() {
             "211tel" => "Exit Track - Return to Telos Cantina",
             "371nar" => "Exit Track - Return to Nar Shaddaa Hub",
             _ => "Exit Track - Return to Iziz Merchant Quarter",
         };
         added += usize::from(
-            spawn_placeable(
+            spawn_placeable_app(
                 runner,
                 TAG_SWOOP_EXIT,
                 "",
                 exit_label,
+                PLC_APP_COMP_DARK,
                 "",
                 S_OBJ_EXIT_USE,
-                [cx - 5.4, cy - 6.8, z],
+                [cx - 7.6, cy - 8.8, z],
                 -FRAC_PI_2,
+                0,
             )
             .1,
         );
+        // 5. Authentic 2004 KOTOR II Star Wars Pit-Stop Bay Set Dressing (zero blocky placeholders!):
+        //    Second rival swoop bike, exposed spare engine, repair bench, mechanic tools, power generator,
+        //    fuel barrels, parts lockers, pit bench, upright marshal check-in console, and overhead
+        //    ceiling-mounted swoop timing monitors!
+        for (ptag, pname, papp, [ox, oy, oz], bearing) in [
+            (b"pr_swp_bk2" as &[u8], "Rival Swoop Bike", PLC_APP_SWOOP_BIKE_2, [-4.1, -6.0, 0.0], 1.95),
+            (b"pr_swp_eng", "Spare Swoop Engine", PLC_APP_SWOOP_ENGINE, [-7.4, 2.8, 0.0], -FRAC_PI_2),
+            (b"pr_swp_rep", "Mechanic Repair Bench", PLC_APP_REPAIR_TABLE, [-7.5, 4.0, 0.0], -FRAC_PI_2),
+            (b"pr_swp_tls", "Swoop Pit Tools", PLC_APP_TOOLS, [-6.0, 4.8, 0.0], 0.4),
+            (b"pr_swp_wrk", "Parts Merchant Counter", PLC_APP_WORK_TABLE, [-7.2, -1.2, 0.0], -FRAC_PI_2),
+            (b"pr_swp_gen", "Pit Power Generator", PLC_APP_POWER_GEN, [-7.5, 8.8, 0.0], -FRAC_PI_2),
+            (b"pr_swp_br1", "Repulsor Fuel Drum", PLC_APP_BARREL_1, [-7.6, -7.4, 0.0], 0.0),
+            (b"pr_swp_br2", "Coolant Drum", PLC_APP_BARREL_2, [-7.5, 7.4, 0.0], 0.8),
+            (b"pr_swp_lck", "Pit Crew Lockers", PLC_APP_LOCKER, [-7.8, -3.4, 0.0], -FRAC_PI_2),
+            (b"pr_swp_flk", "Tool Footlocker", PLC_APP_FOOTLOCKER, [-6.8, -9.4, 0.0], 0.0),
+            (b"pr_swp_bnc", "Racer Pit Bench", PLC_APP_LONG_BENCH, [-5.0, -8.8, 0.0], 0.0),
+            (b"pr_swp_mcn", "Marshal Launch Console", PLC_APP_COMP_DARK, [6.6, 5.2, 0.0], 2.55),
+            // Ceiling-mounted overhead swoop track timing monitors hung neatly beneath the canopy fascia!
+            (b"pr_swp_mn1", "Overhead Track Monitor", PLC_APP_SWOOP_MON_1, [-1.6, 0.0, 3.25], -FRAC_PI_2),
+            (b"pr_swp_mn2", "Overhead Pit Telemetry", PLC_APP_SWOOP_MON_2, [-1.6, 6.8, 3.25], -FRAC_PI_2),
+        ] {
+            added += usize::from(
+                spawn_placeable_app(
+                    runner,
+                    ptag,
+                    "",
+                    pname,
+                    papp,
+                    "",
+                    "",
+                    [cx + ox, cy + oy, z + oz],
+                    bearing,
+                    1,
+                )
+                .1,
+            );
+        }
 
-        // 5. Real Alien Swoop Parts & Pilot Gear Store
+        // 6. Real Alien Swoop Parts & Pilot Gear Store + All-Alien Covered Pit-Stop Crew!
         let paddock_items = [
             "g_i_medeqpmnt02",
             "g_i_adrnaline001",
@@ -1456,9 +1741,10 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                     APP_RODIAN_4,
                     DLG_MARS_TEL,
                     [
-                        ("Bith Telemetry Tech", APP_BITH, DLG_SPEC_ACCEL, [-4.4, -2.6], 0.4),
-                        ("Duros Rival Racer", APP_DUROS_1, DLG_SPEC_TURN, [4.5, -2.2], 2.6),
-                        ("Gran Pit Bettor", APP_GRAN, DLG_SPEC_GEAR, [-4.2, 5.8], -0.6),
+                        ("Teev-On (#3 Telos Racer - 0:44.00)", APP_BITH, DLG_RCR_TEL_3, [-2.8, -7.8], 0.65),
+                        ("Krex-Dorr (#2 Telos Rival - 0:41.00)", APP_DUROS_1, DLG_RCR_TEL_2, [-2.2, -2.0], 0.55),
+                        ("Syla'na (Telos Swoop Champion - 0:38.00)", APP_TWILEK_CHAMP_TEL, DLG_RCR_TEL_1, [-2.2, 0.2], -0.45),
+                        ("Gran Pit Bettor", APP_GRAN, DLG_SPEC_GEAR, [-4.6, 7.6], -0.85),
                     ],
                 ),
                 "371nar" => (
@@ -1472,9 +1758,10 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                     APP_GRAN,
                     DLG_MARS_NAR,
                     [
-                        ("Rodian Pit Tech", APP_RODIAN_2, DLG_SPEC_ACCEL, [-4.4, -2.6], 0.4),
-                        ("Twi'lek Swoop Racer", APP_TWILEK_M2, DLG_SPEC_TURN, [4.5, -2.2], 2.6),
-                        ("Quarren Track Scout", APP_QUARREN, DLG_SPEC_GEAR, [-4.2, 5.8], -0.6),
+                        ("Greez-Ka (#3 Nar Shaddaa Racer - 0:40.00)", APP_RODIAN_2, DLG_RCR_NAR_3, [-2.8, -7.8], 0.65),
+                        ("Dax-Vex (#2 Nar Shaddaa Rival - 0:37.00)", APP_TWILEK_M2, DLG_RCR_NAR_2, [-2.2, -2.0], 0.55),
+                        ("Ryla'vi (Nar Shaddaa Champion - 0:34.00)", APP_TWILEK_CHAMP_NAR, DLG_RCR_NAR_1, [-2.2, 0.2], -0.45),
+                        ("Quarren Track Scout", APP_QUARREN, DLG_SPEC_ACCEL, [-4.6, 7.6], -0.85),
                     ],
                 ),
                 _ => (
@@ -1488,21 +1775,25 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                     APP_DUROS_3,
                     DLG_MARS_OND,
                     [
-                        ("Ithorian Race Fan", APP_ITHORIAN_2, DLG_SPEC_ACCEL, [-4.4, -2.6], 0.4),
-                        ("Trandoshan Challenger", APP_TRANDOSHAN_2, DLG_SPEC_TURN, [4.5, -2.2], 2.6),
-                        ("Rodian Pit Crew", APP_RODIAN_3, DLG_SPEC_GEAR, [-4.2, 5.8], -0.6),
+                        ("Lorm-Va (#3 Iziz Racer - 0:41.50)", APP_ITHORIAN_2, DLG_RCR_OND_3, [-2.8, -7.8], 0.65),
+                        ("Krassk (#2 Iziz Rival - 0:38.50)", APP_TRANDOSHAN_2, DLG_RCR_OND_2, [-2.2, -2.0], 0.55),
+                        ("Vora-Tal (Onderon Champion - 0:35.50)", APP_RODIAN_3, DLG_RCR_OND_1, [-2.2, 0.2], -0.45),
+                        ("Bith Telemetry Fan", APP_BITH, DLG_SPEC_ACCEL, [-4.6, 7.6], -0.85),
                     ],
                 ),
             };
-        let _ = spawn_paddock_store(runner, merch_name, [cx + 4.2, cy + 1.8, z], &paddock_items);
+        let _ = spawn_paddock_store(runner, merch_name, [cx - 5.6, cy - 0.8, z], &paddock_items);
+        // Mechanic stands right beside the open engine cowling of your Ebon Hawk swoop bike inside the covered pit bay!
         added += usize::from(
-            spawn_alien_npc(runner, TAG_SWOOP_MECH, mech_name, mech_app, mech_dlg, [cx - 3.8, cy + 3.2, z], -0.35).1,
+            spawn_alien_npc(runner, TAG_SWOOP_MECH, mech_name, mech_app, mech_dlg, [cx - 5.6, cy + 3.4, z], -0.20).1,
         );
+        // Parts merchant stands behind the pit parts counter inside the covered bay!
         added += usize::from(
-            spawn_alien_npc(runner, TAG_SWOOP_MERCH, merch_name, merch_app, merch_dlg, [cx + 4.2, cy + 1.8, z], PI).1,
+            spawn_alien_npc(runner, TAG_SWOOP_MERCH, merch_name, merch_app, merch_dlg, [cx - 5.6, cy - 0.6, z], 0.05).1,
         );
+        // Track Marshal stands right at the trackside launch monitor beside the open starting line!
         added += usize::from(
-            spawn_alien_npc(runner, TAG_SWOOP_MARSHAL, mars_name, mars_app, mars_dlg, [cx + 3.2, cy + 4.8, z], -2.3).1,
+            spawn_alien_npc(runner, TAG_SWOOP_MARSHAL, mars_name, mars_app, mars_dlg, [cx + 5.2, cy + 4.4, z], -2.35).1,
         );
         for (i, (sname, sapp, sdlg, [ox, oy], yaw)) in specs.into_iter().enumerate() {
             let tag = format!("pr_swp_sp{i}");
@@ -1869,42 +2160,60 @@ pub fn build_swoop_garage_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_SWP_IS_CHMP), rlink(1)], entries, replies)
 }
 
-/// Parked Ebon Hawk Swoop Bike (`pr_swp_bike`) — inspect the custom KOTOR I Taris accelerator or race!
+/// Parked Ebon Hawk Swoop Bike (`pr_swp_bike`) — inspect the custom prototype accelerator or race!
 pub fn build_swoop_bike_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
-            "Your default swoop bike from the Ebon Hawk's cargo bay hums quietly on the starting line. Beneath the cowling sits a rare custom Taris prototype accelerator -- top of the line eight years ago, still pulsing with crisp repulsor resonance.",
+            "Your default swoop bike from the Ebon Hawk's cargo bay hums quietly under the pit canopy. Beneath the side cowling sits an unusual custom prototype accelerator -- unmarked, finely milled, and still pulsing with crisp repulsor resonance.",
             "",
             "",
             vec![rlink(0), rlink(1), rlink(2)],
         ),
         voiced_entry(
-            "The manifold stamps read 'TARIS PROTOTYPE ACCELERATOR -- CUSTOM SPEC'. Speak with this planet's Chief Swoop Mechanic beside the lift bay to pair newer aftermarket coils, thrusters, gyros, or repulsor vanes with the frame.",
+            "Whoever built this manifold spared no expense, though its origin stamps have long been weathered away. Speak with this planet's Chief Swoop Mechanic beside the repair bench to pair newer aftermarket coils, thrusters, gyros, or repulsor vanes with the frame.",
             "",
             "",
             vec![rlink(0), rlink(2)],
         ),
     ];
     let replies = vec![
-        reply_node("[Mount Swoop Bike] Launch 1-Lap Timed Swoop Race!", S_SWP_GO_HERE, vec![]),
-        reply_node("[Inspect the Custom Taris Accelerator under the cowling]", "", vec![rlink(1)]),
-        reply_node("[Step back into the Swoop Paddock]", "", vec![]),
+        reply_node("[Mount Swoop Bike] Roll Out for 1-Lap Timed Swoop Race!", S_SWP_GO_HERE, vec![]),
+        reply_node("[Inspect the custom prototype accelerator under the cowling]", "", vec![rlink(1)]),
+        reply_node("[Step back into the Pit Bay]", "", vec![]),
     ];
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
 
 /// Unique Alien Planetary Chief Swoop Mechanic dialogue (`pr_mech_tel` / `pr_mech_nar` / `pr_mech_ond`).
+///
+/// - **First meeting** (`met_cond` == 0): 3 short, natural KOTOR II-paced intro beats with player
+///   responses (zero mention of Taris!) that set `met_action` on beat 3.
+/// - **Returning visits** (`met_cond` != 0): crisp short `"What else do you need?"` straight to
+///   upgrades, paint shop, or racing.
+#[allow(clippy::too_many_arguments)]
 pub fn build_mechanic_dlg(
-    vo_hi: &str,
+    met_cond: &str,
+    met_action: &str,
+    vo_intro: (&str, &str, &str),
+    vo_return: &str,
     vo_gar: &str,
     vo_buy: &str,
     vo_pnt: &str,
-    intro: &str,
+    intro_beats: (&str, &str, &str),
+    return_line: &str,
     garage_line: &str,
     done_line: &str,
 ) -> Dlg {
     let entries = vec![
-        voiced_entry(intro, vo_hi, "", vec![rlink(0), rlink(1), rlink(2), rlink(13)]),
+        // E0: Returning greeting (active when `met_cond` == 1)
+        voiced_entry(return_line, vo_return, "", vec![rlink(0), rlink(1), rlink(2), rlink(13)]),
+        // E1: First-meeting Beat 1
+        voiced_entry(intro_beats.0, vo_intro.0, "", vec![rlink(15), rlink(16)]),
+        // E2: First-meeting Beat 2
+        voiced_entry(intro_beats.1, vo_intro.1, "", vec![rlink(17), rlink(18)]),
+        // E3: First-meeting Beat 3 (sets `PR_SWOOP_MET` bit so intro plays once!)
+        voiced_entry(intro_beats.2, vo_intro.2, met_action, vec![rlink(0), rlink(1), rlink(2), rlink(13)]),
+        // E4: Upgrade Bench
         voiced_entry(
             garage_line,
             vo_gar,
@@ -1919,32 +2228,39 @@ pub fn build_mechanic_dlg(
                 rlink(12),
             ],
         ),
+        // E5: Paint Shop
         voiced_entry(
-            "Pick a fresh racing coat for the Ebon Hawk's swoop cowling -- on the house for a pilot running a real Taris prototype!",
+            "Pick a fresh racing coat for the Ebon Hawk's swoop cowling -- on the house.",
             vo_pnt,
             "",
             vec![rlink(9), rlink(10), rlink(11), rlink(14), rlink(12)],
         ),
+        // E6: Upgrade / Paint Confirmation
         voiced_entry(done_line, vo_buy, "", vec![rlink(0), rlink(2), rlink(13)]),
     ];
     let replies = vec![
-        reply_node("[Upgrade Swoop Bike] Swap Coils / Thrusters / Gyros / Repulsor Vanes / Chassis", "", vec![rlink(1)]),
-        reply_node("[Paint Shop] Select 3D Swoop Livery (Free)", "", vec![rlink(2)]),
+        reply_node("[Upgrade Swoop Bike] Swap Coils / Thrusters / Gyros / Repulsor Vanes / Chassis", "", vec![rlink(4)]),
+        reply_node("[Paint Shop] Select 3D Swoop Livery (Free)", "", vec![rlink(5)]),
         reply_node("[Hit the Track] Launch 1-Lap Timed Race Right Now!", S_SWP_GO_HERE, vec![]),
-        reply_node("[Buy Chassis - 1,200 cr] Aratech 74-Z Interceptor (+38 km/h & sharper drift)", S_SWP_BUY_B1, vec![rlink(3)]),
-        reply_node("[Buy Chassis - 3,000 cr] Corellian Zephyr-G GP (+76 km/h & elite boost)", S_SWP_BUY_B2, vec![rlink(3)]),
-        reply_node("[Upgrade Accelerator Coils / Engine] Next Tier (+26 km/h top speed | 450-1,350 cr)", S_SWP_UP_ENG, vec![rlink(3)]),
-        reply_node("[Upgrade Ion Thrusters] Next Tier (+22 km/h boost & cooler core | 400-1,200 cr)", S_SWP_UP_THR, vec![rlink(3)]),
-        reply_node("[Upgrade Gyro Stabilizers] Next Tier (+14% banked turn & drift grip | 350-1,050 cr)", S_SWP_UP_GYR, vec![rlink(3)]),
-        reply_node("[Upgrade Repulsor Vanes] Next Tier (+jump lift & drift exit surge | 350-1,050 cr)", S_SWP_UP_VAN, vec![rlink(3)]),
-        reply_node("[Livery] Crimson Grand Prix Red", S_SWP_PNT_0, vec![rlink(3)]),
-        reply_node("[Livery] Republic Cyan & Gold", S_SWP_PNT_1, vec![rlink(3)]),
-        reply_node("[Livery] Obsidian Sith Violet", S_SWP_PNT_2, vec![rlink(3)]),
+        reply_node("[Buy Chassis - 1,200 cr] Aratech 74-Z Interceptor (+38 km/h & sharper drift)", S_SWP_BUY_B1, vec![rlink(6)]),
+        reply_node("[Buy Chassis - 3,000 cr] Corellian Zephyr-G GP (+76 km/h & elite boost)", S_SWP_BUY_B2, vec![rlink(6)]),
+        reply_node("[Upgrade Accelerator Coils / Engine] Next Tier (+26 km/h top speed | 450-1,350 cr)", S_SWP_UP_ENG, vec![rlink(6)]),
+        reply_node("[Upgrade Ion Thrusters] Next Tier (+22 km/h boost & cooler core | 400-1,200 cr)", S_SWP_UP_THR, vec![rlink(6)]),
+        reply_node("[Upgrade Gyro Stabilizers] Next Tier (+14% banked turn & drift grip | 350-1,050 cr)", S_SWP_UP_GYR, vec![rlink(6)]),
+        reply_node("[Upgrade Repulsor Vanes] Next Tier (+jump lift & drift exit surge | 350-1,050 cr)", S_SWP_UP_VAN, vec![rlink(6)]),
+        reply_node("[Livery] Crimson Grand Prix Red", S_SWP_PNT_0, vec![rlink(6)]),
+        reply_node("[Livery] Republic Cyan & Gold", S_SWP_PNT_1, vec![rlink(6)]),
+        reply_node("[Livery] Obsidian Sith Violet", S_SWP_PNT_2, vec![rlink(6)]),
         reply_node("[Back]", "", vec![rlink(0)]),
-        reply_node("[Leave the Mechanic Bay]", "", vec![]),
-        reply_node("[Livery] Corellian Emerald & Chrome", S_SWP_PNT_3, vec![rlink(3)]),
+        reply_node("[Nothing right now.]", "", vec![]),
+        reply_node("[Livery] Corellian Emerald & Chrome", S_SWP_PNT_3, vec![rlink(6)]),
+        // R15..R18: First-meeting split dialogue player responses
+        reply_node("Something wrong with my swoop bike?", "", vec![rlink(2)]),
+        reply_node("Easy -- hands off the bike.", "", vec![rlink(2)]),
+        reply_node("It came with the Ebon Hawk. Is it rare?", "", vec![rlink(3)]),
+        reply_node("Can you work on it?", "", vec![rlink(3)]),
     ];
-    wrap_dlg(vec![rlink(0)], entries, replies)
+    wrap_dlg(vec![link(0, met_cond), rlink(1)], entries, replies)
 }
 
 /// Alien Swoop Parts Merchant dialogue (`pr_merch_tel` / `pr_merch_nar` / `pr_merch_ond`).
@@ -1983,11 +2299,194 @@ pub fn build_marshal_dlg(
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
 
-/// Alien Pit Spectator / Rival Racer dialogue (`pr_spec_accel` / `pr_spec_turn` / `pr_spec_gear`).
+/// Alien Pit Spectator dialogue (`pr_spec_accel` / `pr_spec_turn` / `pr_spec_gear`).
 pub fn build_spectator_dlg(vo: &str, line: &str) -> Dlg {
     let entries = vec![voiced_entry(line, vo, "", vec![rlink(0)])];
     let replies = vec![reply_node("[Nod and head back to the paddock]", "", vec![])];
     wrap_dlg(vec![rlink(0)], entries, replies)
+}
+
+/// #3 Pit-Bay Challenger Racer dialogue (gets super excited when you beat their time & join the board!).
+pub fn build_racer3_dlg(
+    cond_beat_champ: &str,
+    cond_beat_self: &str,
+    vo: (&str, &str, &str),
+    line_champ: &str,
+    line_beaten: &str,
+    line_before: &str,
+) -> Dlg {
+    let entries = vec![
+        voiced_entry(line_champ, vo.0, "", vec![rlink(0)]),
+        voiced_entry(line_beaten, vo.1, "", vec![rlink(0)]),
+        voiced_entry(line_before, vo.2, "", vec![rlink(0)]),
+    ];
+    let replies = vec![reply_node("See you on the track.", "", vec![])];
+    wrap_dlg(
+        vec![link(0, cond_beat_champ), link(1, cond_beat_self), rlink(2)],
+        entries,
+        replies,
+    )
+}
+
+/// Generic #2 Pit-Bay Rival Racer dialogue (gets visibly salty/offended when knocked out of 2nd place!).
+pub fn build_rival2_dlg(
+    cond_beat_champ: &str,
+    cond_beat_self: &str,
+    vo: (&str, &str, &str),
+    line_champ: &str,
+    line_offended: &str,
+    line_before: &str,
+) -> Dlg {
+    let entries = vec![
+        voiced_entry(line_champ, vo.0, "", vec![rlink(0)]),
+        voiced_entry(line_offended, vo.1, "", vec![rlink(1), rlink(0)]),
+        voiced_entry(line_before, vo.2, "", vec![rlink(0)]),
+    ];
+    let replies = vec![
+        reply_node("Try keeping up next run.", "", vec![]),
+        reply_node("The timing board doesn't lie.", "", vec![]),
+    ];
+    wrap_dlg(
+        vec![link(0, cond_beat_champ), link(1, cond_beat_self), rlink(2)],
+        entries,
+        replies,
+    )
+}
+
+/// Generic #1 Pit-Bay Champion Racer dialogue (Nar Shaddaa / Onderon).
+pub fn build_racer1_dlg(
+    cond_beat_champ: &str,
+    cond_beat_rival2: &str,
+    vo: (&str, &str, &str),
+    line_defeated: &str,
+    line_after_rival2: &str,
+    line_before: &str,
+) -> Dlg {
+    let entries = vec![
+        voiced_entry(line_defeated, vo.0, "", vec![rlink(0)]),
+        voiced_entry(line_after_rival2, vo.1, "", vec![rlink(0)]),
+        voiced_entry(line_before, vo.2, "", vec![rlink(0)]),
+    ];
+    let replies = vec![reply_node("We'll see whose name stays on top.", "", vec![])];
+    wrap_dlg(
+        vec![link(0, cond_beat_champ), link(1, cond_beat_rival2), rlink(2)],
+        entries,
+        replies,
+    )
+}
+
+/// Telos #2 Hot-Headed Rival (`Krex-Dorr`, Duros) — intense back-and-forth rivalry with Champion Syla'na;
+/// gets genuinely offended when you bump him out of 2nd place!
+pub fn build_telos_rival2_dlg() -> Dlg {
+    let entries = vec![
+        // E0: You beat BOTH him and Syla'na!
+        voiced_entry(
+            "I... I don't believe it. First you bump me off second place, and now you actually took Syla'na's 0:38.00 record too?! ...Fine. I'm still ticked off, but at least she's not rubbing #1 in my face anymore. Next heat, I'm coming for BOTH of you.",
+            "avo_durocmntl1",
+            "",
+            vec![rlink(4)],
+        ),
+        // E1: You just beat HIM (currently 2nd place -> offended!)
+        voiced_entry(
+            "Wait a second -- YOU beat my 0:41.00?! With some dusty custom relic dragged off a freighter?! That's ridiculous! The crosswind must've shifted, or the beacons glitched -- there is NO WAY a newcomer just knocked me down to third while I'm chasing Syla'na!",
+            "avo_durocmntm2",
+            "",
+            vec![rlink(2), rlink(3), rlink(4)],
+        ),
+        // E2: Before you beat 0:41.00 — heated rivalry banter
+        voiced_entry(
+            "Don't get in my way, rookie. I clocked 0:41.00 on this skyway, and I'm about to knock Syla'na right off her throne. She thinks a slick drift line and a wink buys her this track -- wait till next heat, I'm taking #1 back!",
+            "avo_durogrets1",
+            "",
+            vec![rlink(0), rlink(4)],
+        ),
+        // E3: Elaborates on the heated back-and-forth rivalry with Syla'na
+        voiced_entry(
+            "Rivalry? She stole my record by half a second last cycle, I shaved two seconds off hers the very next night, and then she pulled a 0:38.00 out of thin air! Beat 0:41.00 if you think you belong in this pit bay -- otherwise stay out of my slipstream.",
+            "avo_durocmntm1",
+            "",
+            vec![rlink(4)],
+        ),
+        // E4: Salty comeback after you rub it in
+        voiced_entry(
+            "Hmph! Don't get smug yet! Syla'na's still sitting up at 0:38.00 laughing at both of us. Go try taking HER crown if you think you're so hot!",
+            "avo_durocmnts1",
+            "",
+            vec![rlink(4)],
+        ),
+    ];
+    let replies = vec![
+        reply_node("Sounds like you and Syla'na have quite a rivalry.", "", vec![rlink(3)]),
+        reply_node("Just checking the board.", "", vec![]),
+        reply_node("The timing board doesn't lie, Krex-Dorr.", "", vec![rlink(4)]),
+        reply_node("Maybe tune your coils instead of making excuses.", "", vec![rlink(4)]),
+        reply_node("I'll see you on the track.", "", vec![]),
+    ];
+    wrap_dlg(
+        vec![link(0, S_SWP_TEL_GE3), link(1, S_SWP_TEL_GE2), rlink(2)],
+        entries,
+        replies,
+    )
+}
+
+/// Telos #1 Swoop Champion (`Syla'na`, sleek black-leather Twi'lek `Twilek_Assasin_02`) —
+/// hot rivalry with #2 Krex-Dorr; when you beat her `0:38.00` record, she turns sultry and flirty
+/// (for BOTH male AND female Exile!) using authentic retail `AVO_TwilFSedu*` seductive Twi'lek VO,
+/// and our Exile's ONLY reply is deadpan `"I have to go."` (leads strictly nowhere!).
+pub fn build_telos_champ_dlg() -> Dlg {
+    let entries = vec![
+        // E0: Defeated by FEMALE Exile — still gets sultry & flirty!
+        voiced_entry(
+            "Nice racing, gorgeous -- don't hold back on my account, maybe you can take me out for a ride next?",
+            "avo_twilfsedul1",
+            "",
+            vec![rlink(0)],
+        ),
+        // E1: Defeated by MALE Exile — exact sultry flirty line!
+        voiced_entry(
+            "Nice racing, handsome, maybe you can take me out for a ride next?",
+            "avo_twilfsedum1",
+            "",
+            vec![rlink(0)],
+        ),
+        // E2: You already beat #2 Krex-Dorr and bruised his ego, now challenging her 0:38.00!
+        voiced_entry(
+            "Well, well... look who just bruised poor Krex-Dorr's ego. He's been glaring across the pit bay ever since you stole his second-place time. Think you've got enough fire in that custom manifold to beat my 0:38.00, hotshot?",
+            "avo_twilflaffm1",
+            "",
+            vec![rlink(1), rlink(2)],
+        ),
+        // E3: Default confident Champion greeting before you beat her
+        voiced_entry(
+            "New face in my pit bay? Careful, darling -- Krex-Dorr over there has been burning out repulsor coils all month trying to touch my 0:38.00 track record, and he still eats my exhaust on the banked turn. Put a real time on the board and maybe I'll remember your name.",
+            "avo_twilfgretm1",
+            "",
+            vec![rlink(1), rlink(2)],
+        ),
+        // E4: Banter about her hot back-and-forth rivalry with Krex-Dorr
+        voiced_entry(
+            "Every week. He steals the crown by a blink, struts around like a Hutt, and then I take it right back in one clean lap. Keeps the credits flowing -- and the view from #1 is much better.",
+            "avo_twilfmockm1",
+            "",
+            vec![rlink(2)],
+        ),
+    ];
+    let replies = vec![
+        // R0: The ONLY reply after defeating her — deadpan, leads nowhere!
+        reply_node("I have to go.", "", vec![]),
+        reply_node("You and Krex-Dorr trade first place back and forth a lot?", "", vec![rlink(4)]),
+        reply_node("Watch the timing board -- I'm coming for 0:38.00.", "", vec![]),
+    ];
+    wrap_dlg(
+        vec![
+            link(0, S_SWP_TEL_CHMP_F),
+            link(1, S_SWP_TEL_GE3),
+            link(2, S_SWP_TEL_GE2),
+            rlink(3),
+        ],
+        entries,
+        replies,
+    )
 }
 
 /// 2. Ebon Hawk Aegis-9 Starfighter Tactical Flight Deck (`pr_flight_deck`).

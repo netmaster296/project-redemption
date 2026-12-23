@@ -211,7 +211,8 @@ fn run_swg_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Discovers a read-only compatible game data folder from env vars, Steam, or GOG (data files only).
+/// Discovers a read-only compatible game data folder from env vars, saved user folder, exe/cwd,
+/// Steam libraries, or multi-drive GOG/Retail paths (data files only).
 fn discover_install() -> Option<PathBuf> {
     for var in ["REDEMPTION_GAME_DIR", "TSL_GAME_DIR"] {
         if let Some(dir) = env::var_os(var)
@@ -219,6 +220,26 @@ fn discover_install() -> Option<PathBuf> {
         {
             return Some(PathBuf::from(dir));
         }
+    }
+    #[cfg(windows)]
+    if let Ok(local) = env::var("LOCALAPPDATA")
+        && let Ok(text) = fs::read_to_string(PathBuf::from(local).join("ProjectRedemption").join("game_dir.txt"))
+    {
+        let p = PathBuf::from(text.trim());
+        if !text.trim().is_empty() && fs::File::open(p.join("chitin.key")).is_ok() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+        && fs::File::open(dir.join("chitin.key")).is_ok()
+    {
+        return Some(dir.to_path_buf());
+    }
+    if let Ok(cwd) = env::current_dir()
+        && fs::File::open(cwd.join("chitin.key")).is_ok()
+    {
+        return Some(cwd);
     }
     steam_install().or_else(gog_install)
 }

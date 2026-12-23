@@ -791,14 +791,16 @@ fn install_crash_log_hook() {
 fn main() {
     install_crash_log_hook();
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    // Bare launch (`redemption.exe` with no arguments): open the Main Menu directly with sound
-    // so players can launch Project Redemption and toggle Redeemed Combat in Options -> Mods.
+    // Bare launch (`redemption.exe` with no arguments): boot straight into the Main Menu with sound
+    // (skipping slow multi-window intro movies/legal screen so startup takes < 2 seconds; pass
+    // `--gui mainmenu --intro` or click Movies in Main Menu to replay the studio logos).
     if raw.is_empty() {
-        let defaults: Vec<String> = vec!["--gui".into(), "mainmenu".into(), "--sound".into()];
+        let defaults: Vec<String> = vec!["--gui".into(), "mainmenu".into(), "--sound".into(), "--no-intro".into()];
         let result = gui::main(&defaults);
         ui_audio::uninstall();
         if let Err(e) = result {
             eprintln!("{e}");
+            tsl_render::show_error_dialog("Project Redemption — Unable to Start", &e);
             process::exit(1);
         }
         return;

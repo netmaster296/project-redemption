@@ -1,4 +1,9 @@
 /engine/target/
+/redemption.exe
+/redemption-cli.exe
+/redemption-lobby.exe
+/pack/
+/dist/
 __pycache__/
 *.pyc
 .DS_Store

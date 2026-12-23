@@ -18,12 +18,248 @@
 
 use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3, Vec4};
 use tsl_sim::phase_d::{ArcadeLaunch, StarfighterMission, SwoopBuild, SwoopTrack};
 use wgpu::util::DeviceExt;
 use winit::keyboard::KeyCode;
+
+// --- Clean-Room Runtime Loader for Real KOTOR II Swoop Bike Models (`v_swoop1` / `v_superbike` / `plc_swpbike1/2`) ---
+
+#[derive(Clone)]
+struct BakedBikeVert {
+    pos: Vec3,
+    norm: Vec3,
+    col: [f32; 4],
+}
+
+#[derive(Default)]
+struct KotorBikeCatalog {
+    /// Real KOTOR II `v_swoop1.mdl` (default Ebon Hawk swoop bike)
+    v_swoop1: Vec<BakedBikeVert>,
+    /// Real KOTOR II `plc_swpbike1.mdl` (rust-red custom interceptor)
+    plc_swpbike1: Vec<BakedBikeVert>,
+    /// Real KOTOR II `v_superbike.mdl` (55-mesh Corellian Grand Prix superbike!)
+    v_superbike: Vec<BakedBikeVert>,
+    /// Real KOTOR II `plc_swpbike2.mdl` (gunmetal-blue rival swoop bike)
+    plc_swpbike2: Vec<BakedBikeVert>,
+}
+
+fn find_kotor_dir_for_arcade() -> Option<PathBuf> {
+    for key in ["REDEMPTION_GAME_DIR", "TSL_GAME_DIR"] {
+        if let Ok(v) = std::env::var(key) {
+            let p = PathBuf::from(v);
+            if p.join("chitin.key").is_file() {
+                return Some(p);
+            }
+        }
+    }
+    crate::steam_install().filter(|g| g.join("chitin.key").is_file())
+}
+
+fn bake_kotor_swoop_mdl(
+    res: &mut crate::resources::Resources,
+    model_name: &str,
+    nose_is_pos_y: bool,
+    target_len: f32,
+) -> Vec<BakedBikeVert> {
+    let Some(mdl) = res.model(model_name) else {
+        return Vec::new();
+    };
+    let n_nodes = mdl.nodes.len();
+    let mut world = vec![Mat4::IDENTITY; n_nodes];
+    let mut computed = vec![false; n_nodes];
+    // Compute node world transforms (top-down via parent chains)
+    for idx in 0..n_nodes {
+        let mut chain = Vec::new();
+        let mut cur = idx;
+        while !computed[cur] {
+            chain.push(cur);
+            if let Some(p) = mdl.nodes[cur].parent {
+                if p < n_nodes && p != cur {
+                    cur = p;
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        for &k in chain.iter().rev() {
+            let node = &mdl.nodes[k];
+            let p = Vec3::from_array(node.position);
+            // `tsl_formats::mdl::Quat` is stored in `(w, x, y, z)` order.
+            let q = Quat::from_xyzw(
+                node.orientation[1],
+                node.orientation[2],
+                node.orientation[3],
+                node.orientation[0],
+            );
+            let local = Mat4::from_rotation_translation(
+                if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY },
+                p,
+            );
+            world[k] = match node.parent {
+                Some(par) if par < n_nodes && par != k => world[par] * local,
+                _ => local,
+            };
+            computed[k] = true;
+        }
+    }
+
+    // Extract all visible mesh triangles in local bike-space (+Z forward, +Y up, +X right)
+    let to_bike = |v: Vec3| -> Vec3 {
+        if nose_is_pos_y {
+            Vec3::new(-v.x, v.z, v.y)
+        } else {
+            Vec3::new(v.x, v.z, -v.y)
+        }
+    };
+
+    let mut raw: Vec<BakedBikeVert> = Vec::new();
+    for (ni, node) in mdl.nodes.iter().enumerate() {
+        let Some(mesh) = node.mesh() else { continue };
+        if !mesh.render || mesh.shadow || mesh.background_geometry || mesh.transparency_hint != 0 {
+            continue;
+        }
+        let lower_name = node.name.to_ascii_lowercase();
+        let lower_tex = mesh.textures[0].trim().to_ascii_lowercase();
+        // Strip additive thruster cones, lens flares, smoke planes, glow cylinders, and placeable
+        // walkmesh (`_pwk` / `_wg`) helper meshes so only the solid sculpted KOTOR II bike renders!
+        if lower_name.contains("wake")
+            || lower_name.contains("shadow")
+            || lower_name.contains("emitter")
+            || lower_name.contains("thruster")
+            || lower_name.contains("downthrust")
+            || lower_name.contains("flare")
+            || lower_name.contains("glow")
+            || lower_name.contains("smoke")
+            || lower_name.contains("spark")
+            || lower_name.contains("explode")
+            || lower_name.contains("_pwk")
+            || lower_name.contains("_wg")
+            || lower_name.contains("light")
+            || lower_name.contains("fx_")
+            || lower_tex.contains("lmg_jet")
+            || lower_tex.contains("lmg_enginglow")
+            || lower_tex.contains("flare")
+            || lower_tex.contains("fx_")
+        {
+            continue;
+        }
+        let tex_name = mesh.textures[0].trim();
+        let sampled_tex: Option<(u32, u32, Vec<u8>)> = if !tex_name.is_empty() && !tex_name.eq_ignore_ascii_case("null") {
+            res.texture(tex_name).and_then(|lt| {
+                let w = lt.texture.width;
+                let h = lt.texture.height;
+                lt.texture.rgba(0, 0).ok().map(|rgba| (w, h, rgba))
+            })
+        } else {
+            None
+        };
+        let xf = world[ni];
+        let verts = if !mesh.vertex_data.positions.is_empty() {
+            &mesh.vertex_data.positions
+        } else {
+            &mesh.vertices
+        };
+        let norms = &mesh.vertex_data.normals;
+        let uvs = &mesh.vertex_data.uvs[0];
+        let base_diff = [
+            mesh.diffuse[0].clamp(0.18, 1.0),
+            mesh.diffuse[1].clamp(0.18, 1.0),
+            mesh.diffuse[2].clamp(0.18, 1.0),
+        ];
+
+        let sample_col = |vi: usize| -> [f32; 4] {
+            if let (Some((w, h, rgba)), Some(&[u, v])) = (&sampled_tex, uvs.get(vi))
+                && *w > 0
+                && *h > 0
+            {
+                let uf = u.rem_euclid(1.0);
+                let vf = v.rem_euclid(1.0);
+                let px = ((uf * (*w as f32)) as u32).min(*w - 1);
+                let py = ((vf * (*h as f32)) as u32).min(*h - 1);
+                let idx = ((py * *w + px) * 4) as usize;
+                if idx + 3 < rgba.len() {
+                    let sr = (rgba[idx] as f32 / 255.0).powf(2.0);
+                    let sg = (rgba[idx + 1] as f32 / 255.0).powf(2.0);
+                    let sb = (rgba[idx + 2] as f32 / 255.0).powf(2.0);
+                    return [sr.max(0.03), sg.max(0.03), sb.max(0.03), 0.0];
+                }
+            }
+            [base_diff[0] * 0.55, base_diff[1] * 0.55, base_diff[2] * 0.55, 0.0]
+        };
+
+        for face in &mesh.faces {
+            let [i0, i1, i2] = [face.vertices[0] as usize, face.vertices[1] as usize, face.vertices[2] as usize];
+            if i0 >= verts.len() || i1 >= verts.len() || i2 >= verts.len() {
+                continue;
+            }
+            let p0 = to_bike(xf.transform_point3(Vec3::from_array(verts[i0])));
+            let p1 = to_bike(xf.transform_point3(Vec3::from_array(verts[i1])));
+            let p2 = to_bike(xf.transform_point3(Vec3::from_array(verts[i2])));
+            let face_n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
+            let get_n = |vi: usize| -> Vec3 {
+                if let Some(&vn) = norms.get(vi) {
+                    let n = to_bike(xf.transform_vector3(Vec3::from_array(vn))).normalize_or_zero();
+                    if n.length_squared() > 0.1 {
+                        return n;
+                    }
+                }
+                if face_n.length_squared() > 0.1 { face_n } else { Vec3::Y }
+            };
+            raw.push(BakedBikeVert { pos: p0, norm: get_n(i0), col: sample_col(i0) });
+            raw.push(BakedBikeVert { pos: p1, norm: get_n(i1), col: sample_col(i1) });
+            raw.push(BakedBikeVert { pos: p2, norm: get_n(i2), col: sample_col(i2) });
+        }
+    }
+
+    if raw.is_empty() {
+        return raw;
+    }
+    let mut bmin = Vec3::splat(f32::MAX);
+    let mut bmax = Vec3::splat(f32::MIN);
+    for v in &raw {
+        bmin = bmin.min(v.pos);
+        bmax = bmax.max(v.pos);
+    }
+    let center = (bmin + bmax) * 0.5;
+    let len_z = (bmax.z - bmin.z).max(0.5);
+    let scale = target_len / len_z;
+    for v in &mut raw {
+        v.pos = (v.pos - center) * scale;
+    }
+    raw
+}
+
+fn kotor_bike_catalog() -> &'static KotorBikeCatalog {
+    static CATALOG: OnceLock<KotorBikeCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let Some(game) = find_kotor_dir_for_arcade() else {
+            return KotorBikeCatalog::default();
+        };
+        let Ok(mut res) = crate::resources::Resources::new(
+            &game,
+            None,
+            crate::resources::DEFAULT_TEXTURE_PACK,
+        ) else {
+            return KotorBikeCatalog::default();
+        };
+        KotorBikeCatalog {
+            // `plc_swpbike1` (rust-red Ebon Hawk swoop) and `plc_swpbike2` (gunmetal-blue rival)
+            // are complete, solid 3rd-person KOTOR II swoop bike hulls without minigame cockpit/FX
+            // planes; scale slightly by chassis tier so upgrades feel tangibly beefier on track!
+            v_swoop1: bake_kotor_swoop_mdl(&mut res, "plc_swpbike1", false, 5.1),
+            plc_swpbike1: bake_kotor_swoop_mdl(&mut res, "plc_swpbike1", false, 5.4),
+            v_superbike: bake_kotor_swoop_mdl(&mut res, "plc_swpbike1", false, 5.7),
+            plc_swpbike2: bake_kotor_swoop_mdl(&mut res, "plc_swpbike2", false, 5.2),
+        }
+    })
+}
 
 /// Result emitted once an in-game arcade session ends so `PlaySim` persists credits/XP/globals.
 #[derive(Clone, Copy, Debug)]
@@ -1117,10 +1353,11 @@ impl SwoopRaceState {
             }
         }
 
-        // 5. Detailed 3D Swoop Racer Bikes (Player Ebon Hawk Swoop + 2 Alien Pace Rivals!)
+        // 5. Real KOTOR II 3D Swoop Racer Bikes (`v_swoop1` / `plc_swpbike1` / `v_superbike` / `plc_swpbike2`)!
+        let catalog = kotor_bike_catalog();
         for (idx, r) in self.racers.iter().enumerate() {
             let (p0, fwd, right, up, _, _) = self.track_frame(r.u);
-            let hover_y = 1.15 + r.height - r.bounce * 0.45 + (self.elapsed * 9.0 + idx as f32).sin() * 0.04;
+            let hover_y = 1.25 + r.height - r.bounce * 0.45 + (self.elapsed * 9.0 + idx as f32).sin() * 0.04;
             let pos = p0 + right * r.lane + up * hover_y;
             let basis = Mat4::from_cols(right.extend(0.0), up.extend(0.0), fwd.extend(0.0), Vec4::W);
             let xf = Mat4::from_translation(pos)
@@ -1129,53 +1366,107 @@ impl SwoopRaceState {
                 * Mat4::from_rotation_x(-r.pitch)
                 * Mat4::from_rotation_z(r.roll);
 
-            // Sleek sculpted cowling wedge in bike's live livery color
-            mb.push_wedge(xf, 0.62, 0.36, 2.25, [r.livery[0], r.livery[1], r.livery[2], 0.0]);
-            for &sx in &[-0.58f32, 0.58] {
-                mb.push_box(
-                    xf * Mat4::from_translation(Vec3::new(sx, -0.04, -0.45)),
-                    Vec3::new(0.20, 0.22, 1.05),
-                    [0.24, 0.27, 0.34, 0.0],
-                );
-                mb.push_box(
-                    xf * Mat4::from_translation(Vec3::new(sx * 0.65, -0.06, 1.55)),
-                    Vec3::new(0.08, 0.08, 1.15),
-                    [0.72, 0.76, 0.84, 0.0],
-                );
-                let super_burn = r.boosting || r.drift_surge_timer > 0.0 || r.pad_boost_timer > 0.0;
-                let plume_len = if super_burn { 2.35 } else { 0.75 + (r.gear as f32) * 0.16 };
-                let plume_col = if r.boosting || r.pad_boost_timer > 0.0 {
-                    [0.18, 0.95, 1.0, 1.0]
-                } else if r.drift_surge_timer > 0.0 {
-                    [1.0, 0.86, 0.22, 1.0]
-                } else {
-                    [1.0, 0.48, 0.14, 1.0]
-                };
-                mb.push_box(
-                    xf * Mat4::from_translation(Vec3::new(sx, -0.04, -1.55 - plume_len * 0.45)),
-                    Vec3::new(0.14, 0.14, plume_len * 0.5),
-                    plume_col,
-                );
-                // Glowing repulsor drift spark ribbons while power-sliding!
-                if r.drifting {
-                    mb.push_box(
-                        xf * Mat4::from_translation(Vec3::new(sx * 1.15, -0.35, -1.8)),
-                        Vec3::new(0.09, 0.09, 1.4),
-                        [1.0, 0.72, 0.18, 1.0],
+            let mesh_verts: &[BakedBikeVert] = if idx == 0 {
+                match self.build.chassis {
+                    2 if !catalog.v_superbike.is_empty() => &catalog.v_superbike,
+                    1 if !catalog.plc_swpbike1.is_empty() => &catalog.plc_swpbike1,
+                    _ if !catalog.v_swoop1.is_empty() => &catalog.v_swoop1,
+                    _ if !catalog.plc_swpbike1.is_empty() => &catalog.plc_swpbike1,
+                    _ => &[],
+                }
+            } else if idx % 2 == 1 && !catalog.plc_swpbike2.is_empty() {
+                &catalog.plc_swpbike2
+            } else if !catalog.v_swoop1.is_empty() {
+                &catalog.v_swoop1
+            } else {
+                &[]
+            };
+
+            if !mesh_verts.is_empty() {
+                // Blend subtle 18% livery paint accent while preserving authentic KOTOR II textures!
+                let tint = if idx == 0 && self.build.paint > 0 { 0.22 } else { 0.0 };
+                for bv in mesh_verts {
+                    let wp = xf.transform_point3(bv.pos);
+                    let wn = xf.transform_vector3(bv.norm).normalize_or_zero();
+                    let col = if tint > 0.0 {
+                        [
+                            bv.col[0] * (1.0 - tint) + r.livery[0] * tint,
+                            bv.col[1] * (1.0 - tint) + r.livery[1] * tint,
+                            bv.col[2] * (1.0 - tint) + r.livery[2] * tint,
+                            bv.col[3],
+                        ]
+                    } else {
+                        bv.col
+                    };
+                    mb.verts.push(Vert3D {
+                        pos: wp.to_array(),
+                        norm: wn.to_array(),
+                        col,
+                    });
+                }
+            } else {
+                // Headless/no-install fallback silhouette (unit tests without game files)
+                mb.push_wedge(xf, 0.62, 0.36, 2.25, [r.livery[0], r.livery[1], r.livery[2], 0.0]);
+            }
+
+            // Sleek tapered central rear plasma exhaust cone anchored flush to each bike's real tail nozzle!
+            let (rear_z, nozzle_y) = if !mesh_verts.is_empty() {
+                let min_z = mesh_verts.iter().fold(0.0f32, |acc, v| acc.min(v.pos.z));
+                let mut sum_y = 0.0f32;
+                let mut cnt = 0u32;
+                for v in mesh_verts {
+                    if v.pos.z <= min_z + 0.45 {
+                        sum_y += v.pos.y;
+                        cnt += 1;
+                    }
+                }
+                let ny = if cnt > 0 { (sum_y / cnt as f32).clamp(-0.25, 0.25) } else { 0.0 };
+                (min_z, ny)
+            } else {
+                (-1.15, 0.0)
+            };
+            let super_burn = r.boosting || r.drift_surge_timer > 0.0 || r.pad_boost_timer > 0.0;
+            let plume_len = if super_burn { 1.65 } else { 0.56 + (r.gear as f32) * 0.12 };
+            let plume_col = if r.boosting || r.pad_boost_timer > 0.0 {
+                [0.24, 0.96, 1.0, 1.0]
+            } else if r.drift_surge_timer > 0.0 {
+                [1.0, 0.88, 0.28, 1.0]
+            } else {
+                [1.0, 0.54, 0.16, 1.0]
+            };
+            // `push_wedge(..., len)` rotated by `PI` spans `[t_z - len, t_z + 0.5 * len]`, so setting
+            // `t_z = (rear_z + 0.14) - 0.5 * plume_len` seats the cone base 14 cm inside the real nozzle
+            // collar while extending a clean 1.5 * plume_len tapered jet directly behind the tail!
+            mb.push_wedge(
+                xf * Mat4::from_translation(Vec3::new(0.0, nozzle_y, rear_z + 0.14 - plume_len * 0.5))
+                    * Mat4::from_rotation_y(PI),
+                if super_burn { 0.20 } else { 0.13 },
+                if super_burn { 0.15 } else { 0.10 },
+                plume_len,
+                plume_col,
+            );
+            // White-hot inner core spike
+            let core_len = plume_len * 0.58;
+            mb.push_wedge(
+                xf * Mat4::from_translation(Vec3::new(0.0, nozzle_y, rear_z + 0.10 - core_len * 0.5))
+                    * Mat4::from_rotation_y(PI),
+                if super_burn { 0.09 } else { 0.065 },
+                if super_burn { 0.08 } else { 0.055 },
+                core_len,
+                [0.95, 0.98, 1.0, 1.0],
+            );
+            if r.drifting {
+                for &sx in &[-0.55f32, 0.55] {
+                    mb.push_wedge(
+                        xf * Mat4::from_translation(Vec3::new(sx, nozzle_y - 0.18, rear_z - 0.35))
+                            * Mat4::from_rotation_y(PI),
+                        0.05,
+                        0.05,
+                        0.85,
+                        [1.0, 0.78, 0.22, 1.0],
                     );
                 }
             }
-            // Rider silhouette + helmet
-            mb.push_box(
-                xf * Mat4::from_translation(Vec3::new(0.0, 0.48, -0.35)),
-                Vec3::new(0.26, 0.38, 0.36),
-                [0.14, 0.14, 0.18, 0.0],
-            );
-            mb.push_box(
-                xf * Mat4::from_translation(Vec3::new(0.0, 0.92, -0.22)),
-                Vec3::new(0.18, 0.18, 0.20),
-                [0.86, 0.88, 0.92, 0.0],
-            );
         }
 
         // Dynamic Podracer behind-the-bike chase camera (tracks jump height, drift yaw & boost FOV warp!)

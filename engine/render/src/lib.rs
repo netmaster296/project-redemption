@@ -187,43 +187,229 @@ pub mod window;
 pub mod winit_loop;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-const STEAM_LIBRARIES: &str = r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf";
 const STEAM_APP_MANIFEST: &str = "appmanifest_208580.acf";
 const GAME_FOLDER: &str = "Knights of the Old Republic II";
 
-/// Default read-only GOG install candidate paths (game data files only; never inspects executables).
-const GOG_CANDIDATES: &[&str] = &[
-    r"C:\GOG Games\Star Wars - KotOR2",
-    r"C:\Program Files (x86)\GOG Galaxy\Games\Star Wars - KotOR2",
-    r"C:\Program Files\GOG Galaxy\Games\Star Wars - KotOR2",
+/// Default read-only GOG/Retail/Steam candidate suffixes checked across drives on Windows.
+const WINDOWS_REL_CANDIDATES: &[&str] = &[
+    r"Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+    r"Program Files\Steam\steamapps\common\Knights of the Old Republic II",
+    r"Steam\steamapps\common\Knights of the Old Republic II",
+    r"SteamLibrary\steamapps\common\Knights of the Old Republic II",
+    r"Games\SteamLibrary\steamapps\common\Knights of the Old Republic II",
+    r"Games\Steam\steamapps\common\Knights of the Old Republic II",
+    r"GOG Games\Star Wars - KotOR2",
+    r"GOG Games\Star Wars - Knights of the Old Republic II",
+    r"Program Files (x86)\GOG Galaxy\Games\Star Wars - KotOR2",
+    r"Program Files\GOG Galaxy\Games\Star Wars - KotOR2",
+    r"GOG Galaxy\Games\Star Wars - KotOR2",
+    r"Games\Star Wars - KotOR2",
+    r"Games\Knights of the Old Republic II",
+    r"Program Files (x86)\LucasArts\SWKotOR2",
+    r"LucasArts\SWKotOR2",
+    r"SWKotOR2",
 ];
 
 /// Returns `true` when `dir` looks like a readable compatible game data installation (checks `chitin.key` only).
-fn has_game_data(dir: &std::path::Path) -> bool {
-    std::fs::File::open(dir.join("chitin.key")).is_ok()
+pub fn has_game_data(dir: &Path) -> bool {
+    if dir.as_os_str().is_empty() {
+        return false;
+    }
+    fs::File::open(dir.join("chitin.key")).is_ok()
+        || fs::File::open(dir.join("CHITIN.KEY")).is_ok()
 }
 
-/// Discovers a read-only compatible game data folder in Steam libraries (data files only).
-pub fn steam_install() -> Option<PathBuf> {
-    let libraries = fs::read_to_string(STEAM_LIBRARIES).ok()?;
+/// Per-user file that remembers a manually chosen KOTOR II installation folder across launches.
+pub fn saved_game_dir_path() -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.is_empty()
+    {
+        return PathBuf::from(local).join("ProjectRedemption").join("game_dir.txt");
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("project-redemption").join("game_dir.txt");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join(".config").join("project-redemption").join("game_dir.txt");
+    }
+    std::env::temp_dir().join("project-redemption-game-dir.txt")
+}
+
+/// Persists a verified KOTOR II install directory outside the game folder so future launches find it automatically.
+pub fn save_game_dir(dir: &Path) {
+    let path = saved_game_dir_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, dir.to_string_lossy().as_bytes());
+}
+
+fn load_saved_game_dir() -> Option<PathBuf> {
+    let text = fs::read_to_string(saved_game_dir_path()).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let dir = PathBuf::from(trimmed);
+    has_game_data(&dir).then_some(dir)
+}
+
+#[cfg(windows)]
+fn query_windows_registry_value(key: &str, value: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("reg")
+        .args(["query", key, "/v", value])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in stdout.lines() {
+        if let Some(idx) = line.find("REG_SZ") {
+            let val = line[idx + "REG_SZ".len()..].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+        if let Some(idx) = line.find("REG_EXPAND_SZ") {
+            let val = line[idx + "REG_EXPAND_SZ".len()..].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn steam_install_from_root(steam_root: &Path) -> Option<PathBuf> {
+    let direct = steam_root.join("steamapps").join("common").join(GAME_FOLDER);
+    if has_game_data(&direct) {
+        return Some(direct);
+    }
+    let vdf = steam_root.join("steamapps").join("libraryfolders.vdf");
+    let libraries = fs::read_to_string(vdf).ok()?;
     libraries
         .lines()
         .filter_map(|line| line.trim().strip_prefix("\"path\""))
         .map(|value| PathBuf::from(value.trim().trim_matches('"').replace(r"\\", r"\")))
-        .find(|library| library.join("steamapps").join(STEAM_APP_MANIFEST).is_file())
+        .find(|library| {
+            library.join("steamapps").join(STEAM_APP_MANIFEST).is_file()
+                || has_game_data(&library.join("steamapps").join("common").join(GAME_FOLDER))
+        })
         .map(|library| library.join("steamapps").join("common").join(GAME_FOLDER))
         .filter(|dir| has_game_data(dir))
 }
 
-/// Discovers a read-only compatible game data folder in default GOG locations (data files only).
+/// Discovers a read-only compatible game data folder in Steam libraries (data files only).
+/// Checks fast local filesystem paths first (< 1 ms) and only queries the Windows Registry
+/// if Steam is installed in a non-standard directory.
+pub fn steam_install() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        for root in [
+            r"C:\Program Files (x86)\Steam",
+            r"C:\Program Files\Steam",
+            r"D:\Steam",
+            r"E:\Steam",
+            r"C:\Steam",
+        ] {
+            if let Some(found) = steam_install_from_root(Path::new(root)) {
+                return Some(found);
+            }
+        }
+        for (key, val) in [
+            (r"HKCU\Software\Valve\Steam", "SteamPath"),
+            (r"HKLM\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+            (r"HKLM\SOFTWARE\Valve\Steam", "InstallPath"),
+        ] {
+            if let Some(p) = query_windows_registry_value(key, val)
+                && let Some(found) = steam_install_from_root(Path::new(&p.replace('/', r"\")))
+            {
+                return Some(found);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            for rel in [
+                ".local/share/Steam",
+                ".steam/steam",
+                ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+                "Library/Application Support/Steam",
+            ] {
+                if let Some(found) = steam_install_from_root(&h.join(rel)) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Discovers a read-only compatible game data folder in GOG, Retail, or multi-drive locations (data files only).
 pub fn gog_install() -> Option<PathBuf> {
-    GOG_CANDIDATES.iter().map(PathBuf::from).find(|dir| has_game_data(dir))
+    #[cfg(windows)]
+    {
+        for drive in ['C', 'D', 'E', 'F', 'G', 'H'] {
+            let root = PathBuf::from(format!(r"{drive}:\"));
+            if !root.is_dir() {
+                continue;
+            }
+            for rel in WINDOWS_REL_CANDIDATES {
+                let cand = root.join(rel);
+                if has_game_data(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        for (key, val) in [
+            (r"HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\1421404581", "path"),
+            (r"HKLM\SOFTWARE\GOG.com\Games\1421404581", "path"),
+            (r"HKLM\SOFTWARE\WOW6432Node\LucasArts\KotOR2", "Path"),
+            (r"HKLM\SOFTWARE\LucasArts\KotOR2", "Path"),
+        ] {
+            if let Some(p) = query_windows_registry_value(key, val) {
+                let dir = PathBuf::from(p);
+                if has_game_data(&dir) {
+                    return Some(dir);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            for rel in [
+                "GOG Games/Star Wars - KotOR2/game",
+                "GOG Games/Star Wars - KotOR2",
+                "Games/Star Wars - KotOR2",
+            ] {
+                let cand = h.join(rel);
+                if has_game_data(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Discovers a read-only compatible game data folder from `REDEMPTION_GAME_DIR`, `TSL_GAME_DIR`,
-/// Steam libraries, or default GOG install directories (checks data files only).
+/// previously saved user selection, executable/current directory, Steam libraries, or GOG/Retail
+/// install directories across local drives (checks `chitin.key` only).
 pub fn discover_install() -> Option<PathBuf> {
     for var in ["REDEMPTION_GAME_DIR", "TSL_GAME_DIR"] {
         if let Some(dir) = std::env::var_os(var)
@@ -232,8 +418,94 @@ pub fn discover_install() -> Option<PathBuf> {
             return Some(PathBuf::from(dir));
         }
     }
+    if let Some(saved) = load_saved_game_dir() {
+        return Some(saved);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+        && has_game_data(exe_dir)
+    {
+        return Some(exe_dir.to_path_buf());
+    }
+    if let Ok(cwd) = std::env::current_dir()
+        && has_game_data(&cwd)
+    {
+        return Some(cwd);
+    }
     steam_install().or_else(gog_install)
 }
+
+/// Opens a native folder picker on Windows when KOTOR II isn't found in standard Steam/GOG paths,
+/// validates `chitin.key` (also checking one parent up if the user clicked `Modules`/`Override`),
+/// and saves the valid path to `game_dir.txt` so subsequent launches boot automatically.
+#[cfg(windows)]
+pub fn pick_install_interactive() -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let ps = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = 'Select your Star Wars: Knights of the Old Republic II install folder (containing chitin.key)'
+$dlg.ShowNewFolderButton = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    Write-Output $dlg.SelectedPath
+}
+"#;
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if chosen.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(chosen);
+    let resolved = if has_game_data(&path) {
+        Some(path)
+    } else if let Some(parent) = path.parent()
+        && has_game_data(parent)
+    {
+        Some(parent.to_path_buf())
+    } else {
+        None
+    };
+    if let Some(ref valid) = resolved {
+        save_game_dir(valid);
+    }
+    resolved
+}
+
+#[cfg(not(windows))]
+pub fn pick_install_interactive() -> Option<PathBuf> {
+    None
+}
+
+/// Shows a native Windows error popup (`MessageBoxW`) when a double-clicked GUI launch fails so
+/// the console window never silently disappears without telling the player what happened.
+#[cfg(windows)]
+pub fn show_error_dialog(title: &str, message: &str) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(hwnd: *mut core::ffi::c_void, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+    const MB_OK: u32 = 0x0000_0000;
+    const MB_ICONERROR: u32 = 0x0000_0010;
+    let mut t: Vec<u16> = title.encode_utf16().collect();
+    t.push(0);
+    let mut m: Vec<u16> = message.encode_utf16().collect();
+    m.push(0);
+    // SAFETY: Valid null-terminated UTF-16 buffers passed to Win32 MessageBoxW.
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_error_dialog(_title: &str, _message: &str) {}
 pub mod object_anim;
 pub mod placeable_client;
 pub mod door_client;
