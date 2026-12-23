@@ -141,6 +141,7 @@ impl Tables {
             | Call::MinigameMusic(_)
             | Call::DialogAmbient(_)
             | Call::WalkLoop { .. }
+            | Call::Loop2d { .. }
             | Call::MusicSlider(_)
             | Call::VoiceSlider(_)
             | Call::EffectsSlider(_)

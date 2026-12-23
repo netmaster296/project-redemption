@@ -56,6 +56,9 @@ pub enum Call {
     DialogAmbient(Option<String>),
     /// Continuous looping movement sound for a rolling/hovering creature (droids, etc.).
     WalkLoop { object: u32, sound: Option<String>, group: u8, at: [f32; 3], pitch_scale: f32 },
+    /// Continuous 2D stereo looping sound channel (e.g. swoop bike engines, afterburner boost,
+    /// drift repulsors, high-speed wind) with smooth live volume (`0..=127`) and pitch modulation.
+    Loop2d { channel: u32, sound: Option<String>, group: u8, volume: u8, pitch_scale: f32 },
     /// Vanilla options screen volume sliders (`0.0..=1.0`).
     MusicSlider(f32),
     VoiceSlider(f32),

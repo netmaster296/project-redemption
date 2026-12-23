@@ -56,6 +56,7 @@ pub const GLOBAL_SWOOP_MET: &str = "PR_SWOOP_MET";
 pub const GLOBAL_SWOOP_TIER_TEL: &str = "PR_SWP_T_TEL";
 pub const GLOBAL_SWOOP_TIER_NAR: &str = "PR_SWP_T_NAR";
 pub const GLOBAL_SWOOP_TIER_OND: &str = "PR_SWP_T_OND";
+pub const GLOBAL_SWOOP_TIER_DAN: &str = "PR_SWP_T_DAN";
 /// Player's recorded personal-best lap time per planet (seconds + hundredths, `0` = no time yet).
 pub const GLOBAL_SWOOP_BS_TEL: &str = "PR_SWP_BS_TEL";
 pub const GLOBAL_SWOOP_BM_TEL: &str = "PR_SWP_BM_TEL";
@@ -719,6 +720,7 @@ pub fn ensure_globals(runner: &mut Runner) {
         GLOBAL_SWOOP_TIER_TEL,
         GLOBAL_SWOOP_TIER_NAR,
         GLOBAL_SWOOP_TIER_OND,
+        GLOBAL_SWOOP_TIER_DAN,
         GLOBAL_SWOOP_BS_TEL,
         GLOBAL_SWOOP_BM_TEL,
         GLOBAL_SWOOP_BS_NAR,
@@ -863,57 +865,75 @@ fn award_xp(runner: &mut Runner, owner: u32, xp: i32) {
     }
 }
 
+fn swoop_tier_credits(track: SwoopTrack, tier: u8) -> u32 {
+    match tier {
+        3 => track.prize_credits(),
+        2 => track.prize_credits() / 2,
+        1 => track.prize_credits() / 4,
+        _ => 0,
+    }
+}
+
+fn swoop_tier_xp(tier: u8) -> i32 {
+    match tier {
+        3 => 750,
+        2 => 400,
+        1 => 200,
+        _ => 0,
+    }
+}
+
 /// Persists a completed 1-Lap Timed Swoop Race result back into `GLOBALVARS.res` (both Phase D
 /// custom globals AND vanilla KOTOR II swoop timing globals so planetary Swoop Coordinators
-/// recognize your run and record!), awarding credits, XP, and a Credits Received toast!
-pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, place: u8, best_lap_s: f32) {
+/// recognize your run and record!). Tier credits and XP are strictly one-time per track tier so
+/// repeating a track after already beating the record updates your personal best without farming
+/// duplicate XP or credits; early forfeits award nothing.
+pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, _place: u8, best_lap_s: f32) {
     ensure_globals(runner);
+    let valid_lap = best_lap_s > 1.0 && best_lap_s < 250.0;
     let [t3, t2, t1] = track.racer_times_s();
-    let beat_tier: u8 = if best_lap_s > 1.0 && best_lap_s <= t1 {
+    let beat_tier: u8 = if !valid_lap {
+        0
+    } else if best_lap_s <= t1 {
         3
-    } else if best_lap_s > 1.0 && best_lap_s <= t2 {
+    } else if best_lap_s <= t2 {
         2
-    } else if best_lap_s > 1.0 && best_lap_s <= t3 {
+    } else if best_lap_s <= t3 {
         1
     } else {
         0
     };
     let tier_global = match track {
-        SwoopTrack::TelosOrbital => Some(GLOBAL_SWOOP_TIER_TEL),
-        SwoopTrack::NarShaddaaGrandPrix => Some(GLOBAL_SWOOP_TIER_NAR),
-        SwoopTrack::OnderonColiseum => Some(GLOBAL_SWOOP_TIER_OND),
-        SwoopTrack::DantooineTriOval => None,
+        SwoopTrack::TelosOrbital => GLOBAL_SWOOP_TIER_TEL,
+        SwoopTrack::NarShaddaaGrandPrix => GLOBAL_SWOOP_TIER_NAR,
+        SwoopTrack::OnderonColiseum => GLOBAL_SWOOP_TIER_OND,
+        SwoopTrack::DantooineTriOval => GLOBAL_SWOOP_TIER_DAN,
     };
-    if let Some(tg) = tier_global {
-        let prev = get_global(runner, tg);
-        if beat_tier > prev {
-            set_global(runner, tg, beat_tier);
+    let prev_tier = {
+        let saved = get_global(runner, tier_global).min(3);
+        if (get_global(runner, GLOBAL_SWOOP_WINS) & track.bit()) != 0 {
+            saved.max(3)
+        } else {
+            saved
         }
-    }
+    };
+    let (payout, xp) = if beat_tier > prev_tier {
+        set_global(runner, tier_global, beat_tier);
+        let cr = swoop_tier_credits(track, beat_tier)
+            .saturating_sub(swoop_tier_credits(track, prev_tier));
+        let earned_xp = (swoop_tier_xp(beat_tier) - swoop_tier_xp(prev_tier)).max(0);
+        (cr, earned_xp)
+    } else {
+        (0, 0)
+    };
     let beat_record = beat_tier >= 3;
-    let effective_place = match beat_tier {
-        3 => 1,
-        2 => 2,
-        1 => 3,
-        _ => place.max(4),
-    };
-    let payout = match effective_place {
-        1 => track.prize_credits(),
-        2 => track.prize_credits() / 2,
-        3 => track.prize_credits() / 4,
-        _ => 100,
-    };
-    let xp = match effective_place {
-        1 => 750,
-        2 => 400,
-        _ => 200,
-    };
-    if adjust_pc_gold(runner, payout as i32) && payout > 0 {
+    if payout > 0 && adjust_pc_gold(runner, payout as i32) {
         runner.server.summary_events.push((1, payout));
     }
-    award_xp(runner, 0, xp);
+    if xp > 0 {
+        award_xp(runner, 0, xp);
+    }
     // Persist player's personal-best lap time per planet (ignoring early forfeits >= 250 s).
-    let valid_lap = best_lap_s > 1.0 && best_lap_s < 250.0;
     if valid_lap {
         let (g_sec, g_ms) = best_time_globals(track);
         let prev_best = player_best_time_s(runner, track);
@@ -944,7 +964,7 @@ pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, place: u8, be
             }
         }
     }
-    if effective_place == 1 {
+    if beat_record {
         let mask = get_global(runner, GLOBAL_SWOOP_WINS) | track.bit();
         set_global(runner, GLOBAL_SWOOP_WINS, mask);
         if track == SwoopTrack::NarShaddaaGrandPrix {
@@ -955,7 +975,7 @@ pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, place: u8, be
     register_dialogues(runner);
     refresh_paddock_racer_titles(runner);
     println!(
-        "phase_d: Swoop Race finished ({}, time {mins}:{secs:02}.{hundredths:02}, record={}s, beat={beat_record}) -> +{payout} cr, +{xp} XP",
+        "phase_d: Swoop Race finished ({}, time {mins}:{secs:02}.{hundredths:02}, record={}s, tier {prev_tier}->{beat_tier}) -> +{payout} cr, +{xp} XP",
         track.display_name(),
         track.target_record_s()
     );
@@ -2939,6 +2959,46 @@ mod tests {
         record_starfighter_result(&mut r, StarfighterMission::UnknownRegionsVanguard, true, 4800);
         assert_eq!(get_global(&r, GLOBAL_SPACE_RANK), 1);
         assert_eq!(run_custom_dialogue_script(&mut r, S_HN_SPC_ACE, 0), Some(Some(1)));
+    }
+
+    #[test]
+    fn swoop_record_rewards_are_one_time_and_forfeits_give_nothing() {
+        let mut r = make_runner("211tel", 1000);
+        ensure_globals(&mut r);
+        let pc_xp = |r: &Runner| {
+            crate::disturbances::exile_pc(r)
+                .and_then(|id| r.creature_of(id))
+                .map_or(0, |c| c.data.stats.experience)
+        };
+
+        // 1. Early forfeit (Esc -> 999s) gives ZERO credits and ZERO XP.
+        record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 4, 999.0);
+        assert_eq!(pc_gold(&r), 1000);
+        assert_eq!(pc_xp(&r), 0);
+
+        // 2. First time beating #3 (42.5s <= 44.0s) gives Bronze tier (187 cr, 200 XP).
+        record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 3, 42.5);
+        assert_eq!(pc_gold(&r), 1000 + 750 / 4);
+        assert_eq!(pc_xp(&r), 200);
+
+        // 3. Repeating Bronze (42.0s) gives ZERO extra credits/XP, but updates personal best!
+        record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 3, 42.0);
+        assert_eq!(pc_gold(&r), 1000 + 750 / 4);
+        assert_eq!(pc_xp(&r), 200);
+        assert!((player_best_time_s(&r, SwoopTrack::TelosOrbital).unwrap() - 42.0).abs() < 0.02);
+
+        // 4. First time breaking the #1 Track Record (36.8s <= 38.0s) grants ONLY the remaining tier delta
+        //    so total earned across the track equals exactly 750 cr + 750 XP!
+        record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 1, 36.8);
+        assert_eq!(pc_gold(&r), 1750);
+        assert_eq!(pc_xp(&r), 750);
+
+        // 5. Beating the #1 Track Record AGAIN (35.1s) must grant ZERO extra credits & ZERO extra XP,
+        //    while still saving the faster #1 personal best!
+        record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 1, 35.1);
+        assert_eq!(pc_gold(&r), 1750, "repeat track record must not farm credits");
+        assert_eq!(pc_xp(&r), 750, "repeat track record must not farm XP");
+        assert!((player_best_time_s(&r, SwoopTrack::TelosOrbital).unwrap() - 35.1).abs() < 0.02);
     }
 
     #[test]

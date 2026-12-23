@@ -47,6 +47,9 @@ pub struct Sound {
     /// Rolling/hovering creature looping walk sounds indexed by creature object id:
     /// `(resref, source, last_pitch_scale, last_seen_ms)`.
     walk_loops: std::collections::HashMap<u32, (String, tsl_audio::system::SourceId, f32, u32)>,
+    /// Persistent 2D stereo looping sound channels (swoop engines, boost afterburner, wind, drift):
+    /// `(resref, source, last_volume, last_pitch_scale)`.
+    loops_2d: std::collections::HashMap<u32, (String, tsl_audio::system::SourceId, u8, f32)>,
     /// The creature, combat and bark sounds (src/creature_sound.rs): the tables, the creatures'
     /// voice streams and the bark bubble's.
     creature_tables: tsl_render::creature_sound::Tables,
@@ -354,6 +357,7 @@ impl Sound {
             vfx_loop_name_by_id: std::collections::HashMap::new(),
             force_sfx_scale: 0.50,
             walk_loops: std::collections::HashMap::new(),
+            loops_2d: std::collections::HashMap::new(),
             creature_tables: loaded.creature_tables,
             voices: Default::default(),
             bark: Default::default(),
@@ -375,6 +379,7 @@ impl Sound {
         self.vfx_loop_shared.clear();
         self.vfx_loop_name_by_id.clear();
         self.walk_loops.clear();
+        self.loops_2d.clear();
         crate::ui_audio::with(|a| {
             a.dialog_ambient_stop();
         });
@@ -420,6 +425,7 @@ impl Sound {
                 self.vfx_loop_shared.clear();
                 self.vfx_loop_name_by_id.clear();
                 self.walk_loops.clear();
+                self.loops_2d.clear();
                 crate::ui_audio::with(|a| {
                     a.dialog_ambient_stop();
                 });
@@ -626,6 +632,47 @@ impl Sound {
                         }
                         None => {
                             if let Some((_, src, _, _)) = self.walk_loops.remove(&object) {
+                                self.system.sample_remove(src);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                tsl_render::sound_calls::Call::Loop2d { channel, ref sound, group, volume, pitch_scale } => {
+                    match sound {
+                        Some(name) if volume > 0 => {
+                            let need_new = match self.loops_2d.get_mut(&channel) {
+                                Some((cur, src, cur_vol, cur_pitch)) if cur.eq_ignore_ascii_case(name) => {
+                                    if *cur_vol != volume {
+                                        self.system.sample_set_volume(*src, volume);
+                                        *cur_vol = volume;
+                                    }
+                                    if (pitch_scale - *cur_pitch).abs() > 0.015 {
+                                        let _ = self.system.sample_set_fixed_variance(*src, pitch_scale);
+                                        *cur_pitch = pitch_scale;
+                                    }
+                                    false
+                                }
+                                Some((_, old, _, _)) => {
+                                    self.system.sample_remove(*old);
+                                    true
+                                }
+                                None => true,
+                            };
+                            if need_new {
+                                let src = self.system.new_sample();
+                                self.system.sample_set_resref(src, name);
+                                self.system.sample_set_3d(src, false);
+                                self.system.sample_set_group(src, group);
+                                self.system.sample_set_looping(src, true);
+                                self.system.sample_set_volume(src, volume);
+                                let _ = self.system.sample_set_fixed_variance(src, pitch_scale);
+                                self.system.sample_play(src, false);
+                                self.loops_2d.insert(channel, (name.clone(), src, volume, pitch_scale));
+                            }
+                        }
+                        _ => {
+                            if let Some((_, src, _, _)) = self.loops_2d.remove(&channel) {
                                 self.system.sample_remove(src);
                             }
                         }
