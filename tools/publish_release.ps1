@@ -103,8 +103,14 @@ if (-not $NoPush) {
 
 $Title = "Project Redemption $Tag (Windows x64)"
 $ReleaseExists = $false
-gh release view $Tag *> $null
-if ($LASTEXITCODE -eq 0) { $ReleaseExists = $true }
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & gh release view $Tag 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $ReleaseExists = $true }
+} finally {
+    $ErrorActionPreference = $prevEap
+}
 
 if ($ReleaseExists) {
     Write-Host "Updating existing GitHub Release $Tag..."
