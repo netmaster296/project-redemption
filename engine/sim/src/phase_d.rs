@@ -1385,9 +1385,6 @@ const APP_TWILEK_CHAMP_TEL: u16 = 270; // Twilek_Female_02_B (golden-tan/yellow 
 const APP_TWILEK_CHAMP_NAR: u16 = 47;  // Twilek_Female_01_A (`N_TwilekF` / `N_TwilekFA` green Twi'lek racer champion!)
 
 const EBO_DECK_Z: f32 = 1.8000;
-const DAN_KIOSK_Z: f32 = 8.0904;
-const DAN_BIKE_Z: f32 = 7.9646;
-const DAN_RIXX_Z: f32 = 8.0781;
 const OND_PIT_Z: f32 = 10.0015;
 const NAR_PIT_Z: f32 = 9.6655;
 
@@ -1555,12 +1552,7 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
             colour: [0.20, 0.84, 1.0],
             radius: 6.5,
         }],
-        "202tel" => Vec::new(),
-        "601dan" => vec![PhaseALight {
-            position: [325.5, 195.0, DAN_KIOSK_Z + 2.5],
-            colour: [1.0, 0.68, 0.22],
-            radius: 10.0,
-        }],
+        "202tel" | "601dan" => Vec::new(),
         "502ond" => vec![PhaseALight {
             position: [17.5, -42.0, OND_PIT_Z + 2.4],
             colour: [1.0, 0.58, 0.20],
@@ -3954,27 +3946,14 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             ]);
         }
         "601dan" => {
-            added += usize::from(spawn_placeable(
-                runner,
+            // Keep the Dantooine Ebon Hawk Landing Pad 100% clean — purge any legacy saved
+            // swoop terminals / bikes / HoloNet kiosks automatically on load!
+            purge_legacy_hallway_objects(runner, &[
                 TAG_SWOOP_KIOSK,
-                TPL_SWOOP_KIOSK,
-                "Dantooine Tri-Oval Swoop Terminal",
-                DLG_SWOOP_GARAGE,
-                S_OBJ_SWOOP_USE,
-                [325.5, 196.5, DAN_KIOSK_Z],
-                -1.1,
-            ).1);
-            added += usize::from(spawn_placeable(
-                runner,
                 TAG_SWOOP_RACER,
-                TPL_SWOOP_RACER,
-                "Custom Grand Prix Swoop Racer",
-                DLG_SWOOP_GARAGE,
-                S_OBJ_SWOOP_USE,
-                [326.0, 192.0, DAN_BIKE_Z],
-                2.1,
-            ).1);
-            added += usize::from(spawn_rixx(runner, [321.0, 195.0, DAN_RIXX_Z], 0.0).1);
+                TAG_SWOOP_RIXX,
+                b"pr_holonet_term",
+            ]);
         }
         "502ond" => {
             // Bearing -0.80 faces local -Y front directly NW/W toward Rixx & the Iziz plaza entrance!
@@ -5146,7 +5125,7 @@ mod tests {
             return;
         }
         let defs = crate::script::definitions(&game).expect("nwscript defs");
-        for module in ["003ebo", "211tel", "601dan", "502ond", "301nar"] {
+        for module in ["003ebo", "211tel", "502ond", "301nar"] {
             let server = Server::load_module(&game, module).expect("load module");
             let mut runner = Runner::new(server, defs.clone());
             let spawned = ensure_module_spawns(&mut runner);

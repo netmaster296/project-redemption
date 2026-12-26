@@ -220,8 +220,13 @@ const APP_DUROS_DARO: u16 = 24;           // Alien_Duros_01
 const APP_DEVARONIAN_KORR: u16 = 570;     // Alien_Devaronian_01
 const APP_STREET_KID_PIKK: u16 = 391;     // Child_Male_Dirty
 const APP_THUG_TORV: u16 = 659;           // Thug_01
-const APP_ECHANI_SERA: u16 = 454;         // Party_NPC_Handmaiden (authentic silver-haired Echani!)
+const APP_SERA_VANE: u16 = 107;           // P_FEM_B_MED_01 (human female martial artist, overridden by custom PBR pr_sera_vane.glb; NEVER Handmaiden!)
 const APP_TRANDOSHAN_KRAG: u16 = 464;     // Alien_Trandoshan_01
+
+/// Verified walkable flat stone courtyard directly outside Khoonda's front entrance on `601dan`
+/// (`room 601dana`, Material 4 Stone, clear of Militia guards & wide open for martial arts duels).
+const DAN_SERA_POS: [f32; 3] = [316.0, 96.0, 6.783];
+const DAN_SERA_FACING: f32 = 0.45;
 const APP_RODIAN_BRAXO: u16 = 256;        // Alien_Rodian_02
 const APP_CHAMPION_VORGATH: u16 = 351;    // Alien_Mandalorian_02
 
@@ -292,14 +297,11 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
             },
         ],
         "601dan" => vec![
+            // Warm atmospheric spotlight on Sera Vane outside Khoonda's front entrance
+            // (Dantooine Ebon Hawk Landing Pad kept 100% clean with zero holoterminal clutter!)
             PhaseALight {
-                position: [329.5, 196.0, 10.0],
-                colour: [0.22, 0.84, 1.0],
-                radius: 7.5,
-            },
-            PhaseALight {
-                position: [338.0, 186.0, 10.8],
-                colour: [1.0, 0.72, 0.34],
+                position: [DAN_SERA_POS[0], DAN_SERA_POS[1], DAN_SERA_POS[2] + 2.7],
+                colour: [1.0, 0.72, 0.38],
                 radius: 9.0,
             },
         ],
@@ -1254,7 +1256,7 @@ fn spawn_npc(
     c.commandable = 1;
     c.stats.interruptable = 1;
     c.stats.race = 6; // Humanoid
-    c.stats.gender = if matches!(appearance, APP_TWILEK_FEMALE_VEXXA | APP_ECHANI_SERA) { 1 } else { 0 };
+    c.stats.gender = if matches!(appearance, APP_TWILEK_FEMALE_VEXXA | APP_SERA_VANE) { 1 } else { 0 };
     c.stats.faction = FACTION_STANDARD_NEUTRAL;
     c.stats.good_evil = 50;
     c.stats.base_alignment = 50;
@@ -1549,15 +1551,8 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
 
 /// Removes legacy clutter (`pr_ufc_torv`, `pr_holonet_term`, `pr_swoop_kiosk`, `pr_swoop_racer`,
 /// `pr_swp_rixx`) from `202tel` Entertainment Promenade saves so Samhan Dobo's shop & the hallway
-/// remain authentic vanilla Citadel Station while all terminals & ring fighters live in `207tel`.
-fn purge_legacy_202tel_clutter(runner: &mut Runner) {
-    const LEGACY_TAGS: [&[u8]; 5] = [
-        TAG_TORV,
-        TAG_HOLONET,
-        b"pr_swoop_kiosk",
-        b"pr_swoop_racer",
-        b"pr_swp_rixx",
-    ];
+/// Removes any legacy saved clutter entities matching `tags` from the active area cleanly.
+fn purge_legacy_area_objects(runner: &mut Runner, tags: &[&[u8]]) {
     let to_remove: Vec<(ObjectId, Vec<u8>)> = runner
         .server
         .area
@@ -1567,14 +1562,14 @@ fn purge_legacy_202tel_clutter(runner: &mut Runner) {
                 .iter()
                 .filter_map(|&oid| match area.get(oid) {
                     Some(Thing::Creature(c))
-                        if LEGACY_TAGS
+                        if tags
                             .iter()
                             .any(|t| c.data.object.tag.eq_ignore_ascii_case(t)) =>
                     {
                         Some((oid, c.data.object.tag.clone()))
                     }
                     Some(Thing::Placeable(p))
-                        if LEGACY_TAGS
+                        if tags
                             .iter()
                             .any(|t| p.object.tag.eq_ignore_ascii_case(t)) =>
                     {
@@ -1597,6 +1592,18 @@ fn purge_legacy_202tel_clutter(runner: &mut Runner) {
             area.list.retain(|&id| id != oid);
         }
     }
+}
+
+/// remain authentic vanilla Citadel Station while all terminals & ring fighters live in `207tel`.
+fn purge_legacy_202tel_clutter(runner: &mut Runner) {
+    const LEGACY_TAGS: [&[u8]; 5] = [
+        TAG_TORV,
+        TAG_HOLONET,
+        b"pr_swoop_kiosk",
+        b"pr_swoop_racer",
+        b"pr_swp_rixx",
+    ];
+    purge_legacy_area_objects(runner, &LEGACY_TAGS);
 }
 
 /// Registers all Phase A in-memory voiced KOTOR II `.dlg` trees and ensures globals exist.
@@ -1808,33 +1815,68 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawned += 11;
         }
         "601dan" => {
-            spawn_placeable(
+            // Keep the Dantooine Ebon Hawk Landing Pad 100% clean (no holoterminal / swoop clutter!).
+            // Purge any legacy saved landing-pad terminals automatically on load.
+            purge_legacy_area_objects(
                 runner,
-                "pr_holonet_term",
-                TPL_HOLONET,
-                "HoloNet News Terminal",
-                PLC_APP_COMP_PANEL,
-                [329.5, 196.0, 8.082],
-                -0.6,
-                true,
-                S_OBJ_HOLONET_USE,
-                DLG_HOLONET,
+                &[
+                    TAG_HOLONET,
+                    b"pr_swoop_kiosk",
+                    b"pr_swoop_racer",
+                    b"pr_swp_rixx",
+                ],
             );
-            spawn_npc(
+            let sera_id = spawn_npc(
                 runner,
                 TAG_SERA,
                 "Sera Vane",
-                APP_ECHANI_SERA,
+                APP_SERA_VANE,
                 DLG_SERA,
-                [338.0, 186.0, 7.964],
-                2.4,
-                290,
+                DAN_SERA_POS,
+                DAN_SERA_FACING,
+                580,
+                16,
+                22,
                 11,
-                18,
-                6,
-                200,
+                450,
             );
-            spawned += 2;
+            // Make Sera Vane a genuinely tough high-skill martial arts opponent AND automatically
+            // migrate any older saves where she used Handmaiden (454) or stood on the landing pad!
+            if let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(sera_id)))
+            {
+                let cur_pos = c.data.object.position();
+                if cur_pos[1] > 140.0 {
+                    c.data.object.set_position(DAN_SERA_POS.map(f32::to_bits), false);
+                    c.data.object.set_orientation(
+                        [DAN_SERA_FACING.cos(), DAN_SERA_FACING.sin(), 0.0].map(f32::to_bits),
+                    );
+                }
+                if c.data.stats.appearance_type != APP_SERA_VANE {
+                    c.data.stats.appearance_type = APP_SERA_VANE;
+                    c.data.appearance.appearance_type = APP_SERA_VANE;
+                    c.data.stats.gender = 1;
+                    c.data.stats.head = 1;
+                }
+                if c.data.object.max_hp < 580 {
+                    c.data.object.max_hp = 580;
+                    c.data.object.current_hp = 580;
+                    c.data.current_hit_points_read = 580;
+                }
+                c.data.stats.natural_ac = c.data.stats.natural_ac.max(11);
+                c.data.stats.abilities = [22, 18, 14, 16, 14, 16];
+                c.data.stats.rules.ability_modifiers = [6, 4, 2, 3, 2, 3];
+                c.data.stats.rules.classes[0].level = c.data.stats.rules.classes[0].level.max(16);
+                for feat in [0x54u16, 0x7b, 0x7c, 0xcf, 0xd0, 0xd1, 0xf9] {
+                    if !c.data.stats.rules.feats.contains(&feat) {
+                        c.data.stats.rules.feats.push(feat);
+                    }
+                }
+            }
+            spawned += 1;
         }
         "502ond" => {
             spawn_placeable(
@@ -3038,6 +3080,29 @@ mod tests {
         assert_eq!(get_global(&r, GLOBAL_UFC_NAR), UFC_NAR_CHAMPION);
         assert_eq!(get_global(&r, GLOBAL_UFC_RANK), 1);
         assert_eq!(run_custom_dialogue_script(&mut r, S_HN_IS_WIN, vorgath), Some(Some(1)));
+    }
+
+    #[test]
+    fn dantooine_601dan_has_no_landing_pad_holoterminals_and_places_tough_non_handmaiden_sera_outside_khoonda() {
+        let mut r = minimal_runner("601dan");
+        let spawned = ensure_module_spawns(&mut r);
+        assert_eq!(spawned, 1, "601dan must spawn only Sera Vane, zero landing-pad holoterminals");
+        assert!(
+            find_placeable_by_tag(&r, TAG_HOLONET).is_none(),
+            "601dan landing pad must NOT contain a HoloNet terminal"
+        );
+        let sera_id = find_creature_by_tag(&r, TAG_SERA).expect("Sera Vane spawned on 601dan");
+        let sera = r.creature_of(sera_id).unwrap();
+        assert_ne!(sera.data.stats.appearance_type, 454, "Sera Vane must NEVER use Handmaiden model 454");
+        assert_eq!(sera.data.stats.appearance_type, APP_SERA_VANE);
+        let pos = sera.data.object.position();
+        assert!(
+            (pos[0] - DAN_SERA_POS[0]).abs() < 0.05
+                && (pos[1] - DAN_SERA_POS[1]).abs() < 0.05
+                && (pos[2] - DAN_SERA_POS[2]).abs() < 0.05,
+            "Sera Vane must stand outside Khoonda at {DAN_SERA_POS:?}, got {pos:?}"
+        );
+        assert!(sera.data.object.max_hp >= 580, "Sera Vane must be a tough martial arts opponent");
     }
 
     #[test]

@@ -3232,34 +3232,48 @@ pub(crate) const fn should_use_combat_locomotion(
 }
 
 /// Locomotion clip priority list separating peaceful exploration from active combat:
-/// - Walking (`walking == true`): ALWAYS pure vanilla `"walk"` / `"cwalk"`.
-/// - Out-of-combat movement (`in_combat == false`, i.e. `!use_combat_locomotion()`):
-///   IMMEDIATELY pure vanilla `"run"` / `"crun"` (never custom combat sprints, zero 4.5 s wait!).
-/// - Active combat (`in_combat == true`) and running (`!walking`):
-///   - Ignited lightsaber (`OneHand`/`TwoHand`/`DualWield`): human-spec `"rk_run_saber"` first,
-///     falling back cleanly to vanilla `"runss"`/`"runst"`/`"runds"`, `"run"`, `"crun"`.
-///   - Unarmed (`!saber_ignited` or `Unarmed`/`UnarmedStyle`): human-spec `"rk_run_unarmed"` first,
-///     falling back cleanly to vanilla `"run"`, `"crun"`.
+/// Authentic KOTOR II vanilla weapon-active locomotion candidates (ZERO weird custom runs!).
+/// - Out-of-combat peaceful exploration (`in_combat == false`, i.e. `!use_combat_locomotion()`):
+///   IMMEDIATELY pure vanilla `"walk"` / `"run"`.
+/// - Active combat / weapon-active (`in_combat == true`):
+///   - Blaster Rifle / Heavy Repeater: vanilla `"runrf"` / `"walkrf"`
+///   - Dual-Wield Lightsabers / Dual Melee: vanilla `"runds"` / `"walkds"`
+///   - Double-Bladed Saberstaff / 2H Staff: vanilla `"runst"` / `"walkst"`
+///   - Single Lightsaber / 1H Melee: vanilla `"runss"` / `"walkss"`
+///   - Unarmed / Pistols / Retracted saber: vanilla `"run"` / `"walk"`
 pub(crate) fn vanilla_locomotion_candidates(
     walking: bool,
     in_combat: bool,
     saber_ignited: bool,
     wield: WeaponWield,
+    weapon_kind: WeaponKind,
 ) -> &'static [&'static str] {
-    if walking {
-        return &["walk", "cwalk"];
-    }
     if !in_combat {
-        return &["run", "crun"];
+        return if walking { &["walk", "cwalk"] } else { &["run", "crun"] };
     }
-    if !saber_ignited {
-        return &["rk_run_unarmed", "run", "crun"];
+    if matches!(weapon_kind, WeaponKind::BlasterRifle | WeaponKind::HeavyRepeater) {
+        return if walking {
+            &["walkrf", "walk", "cwalk"]
+        } else {
+            &["runrf", "run", "crun"]
+        };
+    }
+    if weapon_kind.is_lightsaber() && !saber_ignited {
+        return if walking { &["walk", "cwalk"] } else { &["run", "crun"] };
+    }
+    if walking {
+        return match wield {
+            WeaponWield::DualWield => &["walkds", "walk", "cwalk"],
+            WeaponWield::TwoHand => &["walkst", "walk", "cwalk"],
+            WeaponWield::OneHand => &["walkss", "walk", "cwalk"],
+            WeaponWield::Unarmed | WeaponWield::UnarmedStyle => &["walk", "cwalk"],
+        };
     }
     match wield {
-        WeaponWield::DualWield => &["rk_dw_run", "rk_run_saber", "runds", "run", "crun"],
-        WeaponWield::TwoHand => &["rk_st_run", "rk_run_saber", "runst", "run", "crun"],
-        WeaponWield::OneHand => &["rk_run_saber", "runss", "run", "crun"],
-        WeaponWield::Unarmed | WeaponWield::UnarmedStyle => &["rk_run_unarmed", "run", "crun"],
+        WeaponWield::DualWield => &["runds", "run", "crun"],
+        WeaponWield::TwoHand => &["runst", "run", "crun"],
+        WeaponWield::OneHand => &["runss", "run", "crun"],
+        WeaponWield::Unarmed | WeaponWield::UnarmedStyle => &["run", "crun"],
     }
 }
 
@@ -6124,6 +6138,9 @@ pub(crate) fn classify_sim_hostile_archetype(h: &SimHostileRef) -> (EnemyArchety
     if hay.contains("pr_106_boss") || hay.contains("prototype mining droid") {
         return (EnemyArchetype::PrototypeFurnaceDroid, true);
     }
+    if hay.contains("pr_ufc_sera") || hay.contains("sera vane") {
+        return (EnemyArchetype::EchaniMaster, true);
+    }
     let is_boss = hay.contains("boss")
         || hay.contains("benok")
         || hay.contains("exthugl1")
@@ -6760,6 +6777,10 @@ pub struct RedeemedPlaytest {
     off_saber_instance: Option<usize>,
     /// Pre-spawned hidden arena weapon meshes (`601dan` sandbox only; empty in campaign).
     arena_weapon_pool: ArenaWeaponPool,
+    /// True ONLY when the player explicitly selected a Tab 4 quick-weapon pill or `--drive weapon=...`
+    /// stand-in in the `601dan` Arena sandbox. Cleared to `false` whenever real KOTOR II Equipment
+    /// equips/swaps actual inventory weapons (so equipping Green `g_w_lghtsbr03` ALWAYS shows green!).
+    arena_pool_override: bool,
     /// Alternates main/off muzzle hand (`rhand` <-> `lhand`) for `BlasterDualPistols`.
     dual_blaster_alt_hand: bool,
     /// Brief 3-frame (`0.095s`) Sniper Shot crouch-lock anticipation queue so the hero drops into
@@ -6976,7 +6997,11 @@ pub fn ensure_playtest_lightsaber(res: &mut Resources, scene: &mut Scene, player
     scene.add(res, placed, Some((player_inst, hook)))
 }
 
-fn find_right_hand_item(scene: &Scene, body: usize) -> Option<usize> {
+fn is_in_arena_pool(pool: &ArenaWeaponPool, idx: usize) -> bool {
+    pool.all_instances().into_iter().flatten().any(|p| p == idx)
+}
+
+fn find_right_hand_item_excluding(scene: &Scene, body: usize, pool: &ArenaWeaponPool) -> Option<usize> {
     let model = &scene.instances.get(body)?.model;
     let rhand = model
         .find("rhand")
@@ -6985,18 +7010,25 @@ fn find_right_hand_item(scene: &Scene, body: usize) -> Option<usize> {
     scene
         .instances
         .iter()
-        .position(|inst| {
-            !inst.hidden && inst.placed.kind == ObjectKind::Item && inst.attach == Some((body, rhand))
+        .enumerate()
+        .find_map(|(i, inst)| {
+            (!inst.hidden
+                && !is_in_arena_pool(pool, i)
+                && inst.placed.kind == ObjectKind::Item
+                && inst.attach == Some((body, rhand)))
+            .then_some(i)
         })
         .or_else(|| {
-            scene
-                .instances
-                .iter()
-                .position(|inst| inst.placed.kind == ObjectKind::Item && inst.attach == Some((body, rhand)))
+            scene.instances.iter().enumerate().find_map(|(i, inst)| {
+                (!is_in_arena_pool(pool, i)
+                    && inst.placed.kind == ObjectKind::Item
+                    && inst.attach == Some((body, rhand)))
+                .then_some(i)
+            })
         })
 }
 
-fn find_left_hand_item(scene: &Scene, body: usize) -> Option<usize> {
+fn find_left_hand_item_excluding(scene: &Scene, body: usize, pool: &ArenaWeaponPool) -> Option<usize> {
     let model = &scene.instances.get(body)?.model;
     let lhand = model
         .find("lhand")
@@ -7005,27 +7037,41 @@ fn find_left_hand_item(scene: &Scene, body: usize) -> Option<usize> {
     scene
         .instances
         .iter()
-        .position(|inst| {
-            !inst.hidden && inst.placed.kind == ObjectKind::Item && inst.attach == Some((body, lhand))
+        .enumerate()
+        .find_map(|(i, inst)| {
+            (!inst.hidden
+                && !is_in_arena_pool(pool, i)
+                && inst.placed.kind == ObjectKind::Item
+                && inst.attach == Some((body, lhand)))
+            .then_some(i)
         })
         .or_else(|| {
-            scene
-                .instances
-                .iter()
-                .position(|inst| inst.placed.kind == ObjectKind::Item && inst.attach == Some((body, lhand)))
+            scene.instances.iter().enumerate().find_map(|(i, inst)| {
+                (!is_in_arena_pool(pool, i)
+                    && inst.placed.kind == ObjectKind::Item
+                    && inst.attach == Some((body, lhand)))
+                .then_some(i)
+            })
         })
+}
+
+fn find_right_hand_item(scene: &Scene, body: usize) -> Option<usize> {
+    find_right_hand_item_excluding(scene, body, &ArenaWeaponPool::default())
+}
+
+fn find_left_hand_item(scene: &Scene, body: usize) -> Option<usize> {
+    find_left_hand_item_excluding(scene, body, &ArenaWeaponPool::default())
 }
 
 /// Spawns hidden arena sandbox weapon attachments (`601dan` Khoonda Courtyard ONLY) so Tab 4 / `--drive`
 /// quick weapon swaps (Single, Dual Sabers, Double-Bladed Saberstaff, Dual Pistols, Blaster Rifle)
-/// display authentic 3D KOTOR II weapon meshes without needing runtime `Resources` access!
+/// display authentic 3D KOTOR II weapon meshes without colliding with real KOTOR II equipped inventory items!
 fn spawn_arena_weapon_pool(
     res: &mut Resources,
     scene: &mut Scene,
     player_inst: usize,
-    main_saber: Option<usize>,
 ) -> ArenaWeaponPool {
-    let mut pool = ArenaWeaponPool { main_saber, ..ArenaWeaponPool::default() };
+    let mut pool = ArenaWeaponPool::default();
     let Some(template_placed) = scene.instances.get(player_inst).map(|i| i.placed.clone()) else {
         return pool;
     };
@@ -7057,6 +7103,7 @@ fn spawn_arena_weapon_pool(
         Some(inst)
     };
 
+    pool.main_saber = spawn_hidden(rhand, &[PLAYTEST_SABER_MODEL, "w_lghtsbr_001", "w_lghtsbr_002"]);
     pool.off_saber = spawn_hidden(lhand, &["w_shortsbr_001", "w_lghtsbr_001", PLAYTEST_SABER_MODEL]);
     pool.double_saber = spawn_hidden(rhand, &["w_dblsbr_001", "w_dblsbr_002", "w_dblsbr_003"]);
     pool.main_pistol = spawn_hidden(rhand, &[MANDO_PISTOL_MODEL, "w_blstrpstl_002", "w_blstrpstl_003"]);
@@ -9640,24 +9687,41 @@ impl RedeemedPlaytest {
             || player_creature.is_some_and(|c| c.stats.race == 5);
         let pc_name = String::new();
         let in_khoonda_arena = is_khoonda_arena_pos(play.player.pos);
-        // Only auto-attach playtest weapons inside the Dantooine Khoonda Arena (`601dan`) on humanoids!
-        // Campaign modules (e.g. `001ebo` Prologue / Peragus `101per`) and playable droids MUST NOT spawn phantom lightsabers!
-        let saber_instance = if pc_is_droid || pc_non_humanoid_rig {
+        // Only auto-attach playtest stand-in weapons inside the Dantooine Khoonda Arena (`601dan`) on humanoids
+        // when the player has no real equipped KOTOR II weapon (bare `--module 601dan --play --scripts`).
+        // When real Equipment is present (e.g. `--arena` starter saber or equipping Green `g_w_lghtsbr03`),
+        // `arena_pool_override` starts `false` so real equipped weapons render with their exact crystal color!
+        let live_rh = if pc_is_droid || pc_non_humanoid_rig {
             None
-        } else if in_khoonda_arena {
-            ensure_playtest_lightsaber(res, scene, player_inst)
         } else {
             find_right_hand_item(scene, player_inst)
         };
-        let arena_weapon_pool = if in_khoonda_arena && !pc_is_droid && !pc_non_humanoid_rig {
-            spawn_arena_weapon_pool(res, scene, player_inst, saber_instance)
-        } else {
-            ArenaWeaponPool::default()
-        };
-        let off_saber_instance = if pc_is_droid || pc_non_humanoid_rig || !arena_weapon_pool.is_empty() {
+        let live_lh = if pc_is_droid || pc_non_humanoid_rig {
             None
         } else {
             find_left_hand_item(scene, player_inst)
+        };
+        let arena_weapon_pool = if in_khoonda_arena && !pc_is_droid && !pc_non_humanoid_rig {
+            spawn_arena_weapon_pool(res, scene, player_inst)
+        } else {
+            ArenaWeaponPool::default()
+        };
+        let arena_pool_override = in_khoonda_arena
+            && !pc_is_droid
+            && !pc_non_humanoid_rig
+            && live_rh.is_none()
+            && live_lh.is_none();
+        let saber_instance = if pc_is_droid || pc_non_humanoid_rig {
+            None
+        } else if arena_pool_override {
+            arena_weapon_pool.main_saber
+        } else {
+            live_rh
+        };
+        let off_saber_instance = if pc_is_droid || pc_non_humanoid_rig || arena_pool_override {
+            None
+        } else {
+            live_lh
         };
         let has_saber_mesh = saber_instance
             .and_then(|si| scene.instances.get(si))
@@ -9934,6 +9998,7 @@ impl RedeemedPlaytest {
             saber_instance,
             off_saber_instance,
             arena_weapon_pool,
+            arena_pool_override,
             dual_blaster_alt_hand: false,
             pending_sniper_shots: Vec::new(),
             offhand_balanced: false,
@@ -10571,7 +10636,9 @@ impl RedeemedPlaytest {
     }
 
     /// Activates the appropriate pre-spawned hidden weapon mesh(es) inside the Dantooine Khoonda Arena
-    /// sandbox when switching weapon presets (`Single`, `Dual`, `Double-Bladed`, `Unarmed`, `Dual Pistols`, `Rifle`).
+    /// sandbox when explicitly switching Tab 4 / `--drive` weapon presets (`arena_pool_override == true`),
+    /// OR cleanly hides all pool stand-ins and binds real KOTOR II equipped `rhand`/`lhand` items when
+    /// `arena_pool_override == false` (preserving exact lightsaber crystal colors like Green `w_lghtsbr_003`!).
     fn activate_arena_weapon_meshes(&mut self, scene: &mut Scene, player_inst: usize) {
         if self.arena_weapon_pool.is_empty() || self.is_playable_droid() {
             return;
@@ -10587,6 +10654,23 @@ impl RedeemedPlaytest {
                 .is_some_and(|i| is_lightsaber_model_name(&i.placed.model))
             {
                 snap_saber_retracted(scene, inst_idx);
+            }
+        }
+        if !self.arena_pool_override {
+            self.saber_instance = find_right_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+            self.off_saber_instance = find_left_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+            self.register_manual_sabers(scene);
+            self.sync_saber_visual(scene, player_inst);
+            return;
+        }
+        // When a Tab 4 / `--drive` quick-swap stand-in is active, hide any non-pool equipped hand
+        // meshes so they never overlap the selected stand-in weapon!
+        for (idx, inst) in scene.instances.iter_mut().enumerate() {
+            if inst.placed.kind == ObjectKind::Item
+                && inst.attach.is_some_and(|(b, _)| b == player_inst)
+                && !is_in_arena_pool(&self.arena_weapon_pool, idx)
+            {
+                inst.hidden = true;
             }
         }
         let (main, off) = match self.weapon_kind {
@@ -11323,6 +11407,9 @@ impl RedeemedPlaytest {
         }
         if let Some(p) = play.as_deref_mut() {
             if let (Some(sc), Some(pi)) = (scene.as_deref_mut(), p.instance) {
+                if !self.arena_weapon_pool.is_empty() {
+                    self.arena_pool_override = true;
+                }
                 self.activate_arena_weapon_meshes(sc, pi);
                 self.sync_saber_visual(sc, pi);
                 self.sync_player_audio_profile(sc, pi);
@@ -11360,11 +11447,18 @@ impl RedeemedPlaytest {
         if self.last_player_inst == Some(player_inst)
             && self.last_player_model_name.eq_ignore_ascii_case(model_name)
         {
-            // Keep right-hand & left-hand weapon bindings in sync whenever campaign Equip swaps weapons,
+            // Keep right-hand & left-hand weapon bindings in sync whenever Equipment swaps weapons
+            // (BOTH in Campaign AND in Dantooine `--arena` when `arena_pool_override == false`),
             // and restore equipped weapon visibility if a computer terminal / interaction animation hid
             // them while a dialog was active!
-            // (In Dantooine Arena sandbox mode, `arena_weapon_pool` explicitly manages weapon meshes.)
-            if !self.is_playable_droid() && self.arena_weapon_pool.is_empty() {
+            if !self.is_playable_droid() && !self.arena_pool_override {
+                if !self.arena_weapon_pool.is_empty() {
+                    for pool_idx in self.arena_weapon_pool.all_instances().into_iter().flatten() {
+                        if let Some(slot) = scene.instances.get_mut(pool_idx) {
+                            slot.hidden = true;
+                        }
+                    }
+                }
                 if !self.overlay_in_dialog && !scene.instances[player_inst].hidden {
                     let keep_hidden = scene.instances[player_inst]
                         .client
@@ -11375,9 +11469,10 @@ impl RedeemedPlaytest {
                                 .hide_equipped_items(c.anim.current, &c.anim.set)
                         });
                     if !keep_hidden {
-                        for child in &mut scene.instances {
+                        for (idx, child) in scene.instances.iter_mut().enumerate() {
                             if child.placed.kind == ObjectKind::Item
                                 && child.attach.is_some_and(|(b, _)| b == player_inst)
+                                && !is_in_arena_pool(&self.arena_weapon_pool, idx)
                                 && child.hidden
                             {
                                 child.hidden = false;
@@ -11388,8 +11483,8 @@ impl RedeemedPlaytest {
                         }
                     }
                 }
-                let live_rh = find_right_hand_item(scene, player_inst);
-                let live_lh = find_left_hand_item(scene, player_inst);
+                let live_rh = find_right_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+                let live_lh = find_left_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
                 if live_rh != self.saber_instance || live_lh != self.off_saber_instance {
                     self.saber_instance = live_rh;
                     self.off_saber_instance = live_lh;
@@ -11401,6 +11496,7 @@ impl RedeemedPlaytest {
             }
             return;
         }
+        let prev_player_inst = self.last_player_inst;
         let skeleton = inst.model.clone();
         let chain = inst.chain.clone();
         self.last_player_inst = Some(player_inst);
@@ -11429,9 +11525,30 @@ impl RedeemedPlaytest {
             self.player_ext_rig = ExtendedRigSolver::from_model(&skeleton);
             self.player_hilt_ik = TwoHandHiltLockIK::from_model(&skeleton);
             self.player_hand_grip = HandGripPoseSolver::from_model(&skeleton);
-            if self.arena_weapon_pool.is_empty() {
-                self.saber_instance = find_right_hand_item(scene, player_inst);
-                self.off_saber_instance = find_left_hand_item(scene, player_inst);
+            // When `playsim.rs` rebuilds `player_inst` (`player_redraw` after real KOTOR II Equipment
+            // weapon/armor swap!), always prefer the player's newly equipped real hand items over
+            // any previous Tab 4 quick-swap stand-in!
+            if prev_player_inst.is_some() && prev_player_inst != Some(player_inst) && self.has_sim_snapshot {
+                self.arena_pool_override = false;
+            }
+            if self.arena_weapon_pool.is_empty() || !self.arena_pool_override {
+                if !self.arena_weapon_pool.is_empty() {
+                    self.reparent_arena_weapon_pool(scene, player_inst);
+                    for pool_idx in self.arena_weapon_pool.all_instances().into_iter().flatten() {
+                        if let Some(slot) = scene.instances.get_mut(pool_idx) {
+                            slot.hidden = true;
+                        }
+                        if scene
+                            .instances
+                            .get(pool_idx)
+                            .is_some_and(|i| is_lightsaber_model_name(&i.placed.model))
+                        {
+                            snap_saber_retracted(scene, pool_idx);
+                        }
+                    }
+                }
+                self.saber_instance = find_right_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+                self.off_saber_instance = find_left_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
             } else {
                 self.activate_arena_weapon_meshes(scene, player_inst);
             }
@@ -11585,6 +11702,7 @@ impl RedeemedPlaytest {
         if sim_weapon_changed {
             // Player explicitly changed equipped weapon in the vanilla Equip menu -> honor it!
             self.manual_unarmed_override = false;
+            self.arena_pool_override = false;
         }
         let new_weapon = if self.manual_unarmed_override {
             WeaponKind::Unarmed
@@ -11868,6 +11986,7 @@ impl RedeemedPlaytest {
                     EnemyArchetype::PrototypeFurnaceDroid => 220.0,
                     EnemyArchetype::SithLord => 200.0,
                     EnemyArchetype::SithAssassin => 170.0,
+                    EnemyArchetype::EchaniMaster if is_boss => 185.0,
                     EnemyArchetype::MakashiDuelist | EnemyArchetype::EchaniMaster => 140.0,
                     EnemyArchetype::Hk50AssassinDroid | EnemyArchetype::MandalorianGunslinger => 120.0,
                     EnemyArchetype::SwoopBruiser => 95.0,
@@ -12589,29 +12708,39 @@ impl RedeemedPlaytest {
             .locked_enemy
             .and_then(|i| self.enemies.get(i))
             .is_some_and(|e| e.is_alive());
-        let ignited_saber_ready = !self.is_playable_droid()
+        let weapon_active_ready = !self.is_playable_droid()
             && !self.calm_relaxed
-            && self.weapon_kind.is_lightsaber()
-            && effective_saber_blade_on(
-                self.controller.combo.wield(),
-                self.saber_ignited,
-                self.saber_hidden_for_cast,
-            );
+            && ((self.weapon_kind.is_lightsaber()
+                && effective_saber_blade_on(
+                    self.controller.combo.wield(),
+                    self.saber_ignited,
+                    self.saber_hidden_for_cast,
+                ))
+                || matches!(
+                    self.weapon_kind,
+                    WeaponKind::BlasterRifle
+                        | WeaponKind::HeavyRepeater
+                        | WeaponKind::MeleeOneHand
+                        | WeaponKind::MeleeTwoHand
+                        | WeaponKind::MeleeDualWield
+                ));
         should_use_combat_locomotion(
             self.in_active_combat(),
             self.combat_mode,
             has_locked_living,
-            ignited_saber_ready,
+            weapon_active_ready,
         )
     }
 
-    /// Resolves locomotion clip (`walk`/`run` whenever `!use_combat_locomotion()`, `rk_run_saber`/`rk_run_unarmed` in active combat).
+    /// Resolves authentic vanilla KOTOR II locomotion clip (`walk`/`run` out of combat,
+    /// `runss`/`runds`/`runst`/`runrf`/`run` & `walkss`/`walkds`/`walkst`/`walkrf`/`walk` when armed in combat).
     fn resolve_locomotion_clip(&self, walking: bool) -> &'static str {
         let candidates = vanilla_locomotion_candidates(
             walking,
             self.use_combat_locomotion(),
             self.saber_ignited && !self.saber_hidden_for_cast,
             self.controller.combo.wield(),
+            self.weapon_kind,
         );
         for &c in candidates {
             if self.catalog.get(c).is_some() {
@@ -12707,6 +12836,9 @@ impl RedeemedPlaytest {
         self.wake_from_calm_relax(Some(scene), play.as_deref().and_then(|p| p.instance));
         self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
         self.manual_build_override = true;
+        if !self.arena_weapon_pool.is_empty() {
+            self.arena_pool_override = true;
+        }
         self.sync_menu_campaign_state();
         self.manual_unarmed_override = kind.is_unarmed();
         self.weapon_kind = kind;
@@ -29933,6 +30065,7 @@ impl RedeemedPlaytest {
         self.saber_instance = None;
         self.off_saber_instance = None;
         self.arena_weapon_pool = ArenaWeaponPool::default();
+        self.arena_pool_override = false;
         self.interact_prompt = None;
         self.droid_dash_s = 0.0;
         self.droid_dash_vel = Vec2::ZERO;
@@ -33699,47 +33832,47 @@ mod tests {
     #[test]
     fn vanilla_locomotion_uses_native_walk_run_and_never_custom_stiff_runs() {
         // 1. Out of combat (calm exploration): ALWAYS pure vanilla "walk" / "run", NEVER custom rk_run_*!
-        for wield in [
-            WeaponWield::OneHand,
-            WeaponWield::TwoHand,
-            WeaponWield::DualWield,
-            WeaponWield::Unarmed,
-            WeaponWield::UnarmedStyle,
+        for (wield, wk) in [
+            (WeaponWield::OneHand, WeaponKind::LightsaberSingle),
+            (WeaponWield::TwoHand, WeaponKind::LightsaberDouble),
+            (WeaponWield::DualWield, WeaponKind::LightsaberDual),
+            (WeaponWield::Unarmed, WeaponKind::BlasterPistol),
+            (WeaponWield::UnarmedStyle, WeaponKind::Unarmed),
         ] {
-            assert_eq!(vanilla_locomotion_candidates(true, false, false, wield)[0], "walk");
-            assert_eq!(vanilla_locomotion_candidates(false, false, false, wield)[0], "run");
-            assert_eq!(vanilla_locomotion_candidates(false, false, true, wield)[0], "run");
-            assert_eq!(vanilla_locomotion_candidates(true, true, true, wield)[0], "walk");
-            for &clip in vanilla_locomotion_candidates(false, false, false, wield) {
+            assert_eq!(vanilla_locomotion_candidates(true, false, false, wield, wk)[0], "walk");
+            assert_eq!(vanilla_locomotion_candidates(false, false, false, wield, wk)[0], "run");
+            assert_eq!(vanilla_locomotion_candidates(false, false, true, wield, wk)[0], "run");
+            for &clip in vanilla_locomotion_candidates(false, false, false, wield, wk) {
                 assert!(
-                    !clip.starts_with("rk_run_"),
+                    !clip.starts_with("rk_"),
                     "Peaceful out-of-combat exploration must use pure vanilla run, never {clip}"
                 );
             }
         }
-        // 2. In combat / ready mode running: human-spec `rk_run_saber` / `rk_dw_run` / `rk_st_run`
-        //    when armed with ignited saber, `rk_run_unarmed` when unarmed or sheathed (with clean vanilla fallbacks)!
-        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::OneHand), &["rk_run_saber", "runss", "run", "crun"]);
-        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::TwoHand), &["rk_st_run", "rk_run_saber", "runst", "run", "crun"]);
-        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::DualWield), &["rk_dw_run", "rk_run_saber", "runds", "run", "crun"]);
-        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::Unarmed), &["rk_run_unarmed", "run", "crun"]);
-        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::UnarmedStyle), &["rk_run_unarmed", "run", "crun"]);
-        assert_eq!(vanilla_locomotion_candidates(false, true, false, WeaponWield::OneHand), &["rk_run_unarmed", "run", "crun"]);
+        // 2. In combat / weapon-active running & walking: authentic vanilla KOTOR II weapon runs
+        //    (`runss`, `runst`, `runds`, `runrf`, `run`) and walks (`walkss`, `walkst`, `walkds`, `walkrf`, `walk`)!
+        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::OneHand, WeaponKind::LightsaberSingle), &["runss", "run", "crun"]);
+        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::TwoHand, WeaponKind::LightsaberDouble), &["runst", "run", "crun"]);
+        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::DualWield, WeaponKind::LightsaberDual), &["runds", "run", "crun"]);
+        assert_eq!(vanilla_locomotion_candidates(false, true, false, WeaponWield::Unarmed, WeaponKind::BlasterRifle), &["runrf", "run", "crun"]);
+        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::Unarmed, WeaponKind::BlasterPistol), &["run", "crun"]);
+        assert_eq!(vanilla_locomotion_candidates(false, true, true, WeaponWield::UnarmedStyle, WeaponKind::Unarmed), &["run", "crun"]);
+        assert_eq!(vanilla_locomotion_candidates(false, true, false, WeaponWield::OneHand, WeaponKind::LightsaberSingle), &["run", "crun"]);
+        assert_eq!(vanilla_locomotion_candidates(true, true, true, WeaponWield::DualWield, WeaponKind::LightsaberDual), &["walkds", "walk", "cwalk"]);
+        assert_eq!(vanilla_locomotion_candidates(true, true, true, WeaponWield::TwoHand, WeaponKind::LightsaberDouble), &["walkst", "walk", "cwalk"]);
+        assert_eq!(vanilla_locomotion_candidates(true, true, true, WeaponWield::OneHand, WeaponKind::LightsaberSingle), &["walkss", "walk", "cwalk"]);
+        assert_eq!(vanilla_locomotion_candidates(true, true, false, WeaponWield::Unarmed, WeaponKind::BlasterRifle), &["walkrf", "walk", "cwalk"]);
 
-        // 3. Athletic playback cadence for 22f (0.733 s) `rk_run_*` / `rk_dw_run` / `rk_st_run` clips!
-        let normal_rate = locomotion_playback_rate("rk_run_saber", false, 5.4, 1.7, 4.294);
+        // 3. Natural playback cadence for vanilla runs!
+        let normal_rate = locomotion_playback_rate("runds", false, 5.4, 1.7, 4.294);
         assert!(
-            (0.95..=1.18).contains(&normal_rate),
-            "normal combat run rate for rk_run_saber must be unhurried (0.95..=1.18), got {normal_rate:.3}"
+            (1.0..=1.40).contains(&normal_rate),
+            "normal combat run rate for vanilla runds must be smooth (1.0..=1.40), got {normal_rate:.3}"
         );
-        let dw_rate = locomotion_playback_rate("rk_dw_run", false, 5.4, 1.7, 4.294);
-        let st_rate = locomotion_playback_rate("rk_st_run", false, 5.4, 1.7, 4.294);
-        assert!((0.95..=1.18).contains(&dw_rate), "rk_dw_run rate {dw_rate:.3}");
-        assert!((0.95..=1.18).contains(&st_rate), "rk_st_run rate {st_rate:.3}");
-        let speed_rate = locomotion_playback_rate("rk_run_unarmed", false, 5.4 * 1.52, 1.7, 4.294);
+        let speed_rate = locomotion_playback_rate("runss", false, 5.4 * 1.52, 1.7, 4.294);
         assert!(
-            speed_rate > normal_rate && speed_rate <= 1.32,
-            "Master Force Speed rk_run rate must accelerate smoothly without stutter-stepping (<= 1.32), got {speed_rate:.3}"
+            speed_rate > normal_rate && speed_rate <= 1.65,
+            "Master Force Speed vanilla run rate must accelerate smoothly (<= 1.65), got {speed_rate:.3}"
         );
     }
 
@@ -33761,33 +33894,32 @@ mod tests {
         // 3. Peaceful sheathed/unarmed exploration -> pure vanilla "run" / "walk"!
         let peaceful_loco = should_use_combat_locomotion(false, false, false, false);
         assert_eq!(
-            vanilla_locomotion_candidates(false, peaceful_loco, false, WeaponWield::OneHand),
+            vanilla_locomotion_candidates(false, peaceful_loco, false, WeaponWield::OneHand, WeaponKind::LightsaberSingle),
             &["run", "crun"]
         );
         assert_eq!(
-            vanilla_locomotion_candidates(true, peaceful_loco, false, WeaponWield::OneHand),
+            vanilla_locomotion_candidates(true, peaceful_loco, false, WeaponWield::OneHand, WeaponKind::LightsaberSingle),
             &["walk", "cwalk"]
         );
 
-        // 4. Ignited saber combat readiness -> immediately routes to weapon-specific combat run
-        //    (`rk_run_saber` / `rk_dw_run` / `rk_st_run`) on frame 1 (NEVER upright vanilla "run"
-        //    stabbing ignited blades through the torso!), while walking still uses native "walk"!
+        // 4. Ignited saber combat readiness -> immediately routes to authentic vanilla weapon-active
+        //    runs (`runss` / `runds` / `runst`) on frame 1!
         let saber_ready_loco = should_use_combat_locomotion(false, false, false, true);
         assert_eq!(
-            vanilla_locomotion_candidates(false, saber_ready_loco, true, WeaponWield::OneHand)[0],
-            "rk_run_saber"
+            vanilla_locomotion_candidates(false, saber_ready_loco, true, WeaponWield::OneHand, WeaponKind::LightsaberSingle)[0],
+            "runss"
         );
         assert_eq!(
-            vanilla_locomotion_candidates(false, saber_ready_loco, true, WeaponWield::DualWield)[0],
-            "rk_dw_run"
+            vanilla_locomotion_candidates(false, saber_ready_loco, true, WeaponWield::DualWield, WeaponKind::LightsaberDual)[0],
+            "runds"
         );
         assert_eq!(
-            vanilla_locomotion_candidates(false, saber_ready_loco, true, WeaponWield::TwoHand)[0],
-            "rk_st_run"
+            vanilla_locomotion_candidates(false, saber_ready_loco, true, WeaponWield::TwoHand, WeaponKind::LightsaberDouble)[0],
+            "runst"
         );
         assert_eq!(
-            vanilla_locomotion_candidates(true, saber_ready_loco, true, WeaponWield::DualWield),
-            &["walk", "cwalk"]
+            vanilla_locomotion_candidates(true, saber_ready_loco, true, WeaponWield::DualWield, WeaponKind::LightsaberDual)[0],
+            "walkds"
         );
     }
 
@@ -35381,10 +35513,10 @@ mod tests {
         let mut saw_trails_l1 = false;
         let mut saw_trails_l2 = false;
         let mut saw_trails_hvy = false;
-        let mut saw_rk_st_run_frame1 = false;
+        let mut saw_runst_frame1 = false;
         let mut peak_back_cloth_trail = 0.0_f32;
 
-        // Trigger rk_st_l1 -> rk_st_l2 -> settle -> rk_st_hvy -> settle -> combat run (`rk_st_run`).
+        // Trigger rk_st_l1 -> rk_st_l2 -> settle -> rk_st_hvy -> settle -> vanilla saberstaff run (`runst`).
         pt.apply_drive_token("light", &mut scene, &mut play);
         for f in 0..145 {
             if f == 12 {
@@ -35397,10 +35529,10 @@ mod tests {
             pt.step_driven_frame(dt, raw_in, false, &mut scene, &mut play);
 
             if f == 95 {
-                saw_rk_st_run_frame1 = pt.base_loco_clip == "rk_st_run";
+                saw_runst_frame1 = pt.base_loco_clip == "runst";
                 assert_eq!(
-                    pt.base_loco_clip, "rk_st_run",
-                    "Ignited saberstaff combat run must engage rk_st_run immediately on frame 1!"
+                    pt.base_loco_clip, "runst",
+                    "Ignited saberstaff combat run must engage authentic vanilla runst immediately on frame 1!"
                 );
             }
             if moving {
@@ -35464,15 +35596,15 @@ mod tests {
         assert!(saw_trails_l1, "All 4 w_dblsbr_001 blades must emit active curved trails during rk_st_l1");
         assert!(saw_trails_l2, "All 4 w_dblsbr_001 blades must emit active curved trails during rk_st_l2");
         assert!(saw_trails_hvy, "All 4 w_dblsbr_001 blades must emit active curved trails during rk_st_hvy");
-        assert!(saw_rk_st_run_frame1, "rk_st_run must engage on frame 1 of ignited saberstaff running");
+        assert!(saw_runst_frame1, "vanilla runst must engage on frame 1 of ignited saberstaff running");
         assert!(
             peak_back_cloth_trail > 0.10,
-            "Robe back panel must billow cleanly backward during rk_st_run (got {peak_back_cloth_trail:.3}m)"
+            "Robe back panel must billow cleanly backward during runst (got {peak_back_cloth_trail:.3}m)"
         );
     }
 
     #[test]
-    fn dual_wield_jarkai_emits_curved_trails_on_both_sabers_and_runs_with_rk_dw_run() {
+    fn dual_wield_jarkai_emits_curved_trails_on_both_sabers_and_runs_with_vanilla_runds() {
         let Some((mut scene, mut play, mut pt)) = build_arena_test_playtest("pmbim") else {
             return;
         };
@@ -35524,9 +35656,9 @@ mod tests {
         assert!(saw_both_l2, "BOTH main & off dual sabers must emit trail strips (>36 verts) during rk_dw_l2");
         assert!(saw_both_hvy, "BOTH main & off dual sabers must emit trail strips (>36 verts) during rk_dw_hvy");
 
-        // Running while dual sabers are ignited -> IMMEDIATELY engages `rk_dw_run` on frame 1!
+        // Running while dual sabers are ignited -> IMMEDIATELY engages authentic vanilla `runds` on frame 1!
         pt.step_driven_frame(dt, Vec2::new(0.0, 1.0), false, &mut scene, &mut play);
-        assert_eq!(pt.base_loco_clip, "rk_dw_run", "Ignited dual sabers must immediately run with rk_dw_run");
+        assert_eq!(pt.base_loco_clip, "runds", "Ignited dual sabers must immediately run with vanilla runds");
 
         // Retracting sabers (peaceful out-of-combat exploration) -> IMMEDIATELY uses native vanilla `run`!
         pt.apply_drive_token("saber=off", &mut scene, &mut play);
@@ -37588,5 +37720,83 @@ mod tests {
             after_1_frame < 0.35,
             "Gun-Kata 1-frame displacement {after_1_frame:.3}m must be smooth, not a 1.6m warp"
         );
+    }
+
+    #[test]
+    fn equipping_green_saber_in_arena_preserves_green_mesh_instead_of_blue_pool_standin() {
+        let Some((mut scene, play, mut pt)) = build_arena_test_playtest("pmbim") else {
+            return;
+        };
+        let Some(k2) = std::env::var_os("TSL_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(tsl_render::steam_install)
+            .filter(|p| p.join("chitin.key").is_file())
+        else {
+            return;
+        };
+        let mut res = tsl_render::resources::Resources::new(&k2, None, "tpa").expect("open k2");
+        let p_inst = play.instance.expect("player inst");
+        let rhand = scene.instances[p_inst].model.find("rhand").expect("rhand");
+        // Attach a real GREEN lightsaber (`w_lghtsbr_003`) to `rhand` just like KOTOR II Equipment does!
+        let tpl = scene.instances[p_inst].placed.clone();
+        let green_idx = scene
+            .add(
+                &mut res,
+                tsl_render::area::Placed {
+                    kind: tsl_render::area::ObjectKind::Item,
+                    model: "w_lghtsbr_003".to_string(),
+                    head: None,
+                    head_texture: None,
+                    texture: None,
+                    tweak_colour: None,
+                    animation: None,
+                    weapons: Vec::new(),
+                    client: None,
+                    ..tpl
+                },
+                Some((p_inst, rhand)),
+            )
+            .expect("add w_lghtsbr_003");
+        // Simulate real KOTOR II Equipment overriding any prior arena pool stand-in!
+        pt.arena_pool_override = false;
+        pt.ensure_player_instance_bound(&mut scene, &play);
+        assert_eq!(
+            pt.saber_instance,
+            Some(green_idx),
+            "Equipping real Green lightsaber w_lghtsbr_003 in 601dan Arena must bind w_lghtsbr_003 (NOT hardcoded blue w_lghtsbr_001!)"
+        );
+        assert!(
+            scene.instances[green_idx].placed.model.eq_ignore_ascii_case("w_lghtsbr_003"),
+            "Bound saber must remain green w_lghtsbr_003"
+        );
+        for pool_idx in pt.arena_weapon_pool.all_instances().into_iter().flatten() {
+            assert!(
+                scene.instances[pool_idx].hidden,
+                "Arena pool stand-in {pool_idx} must stay hidden while real equipped green saber is active"
+            );
+        }
+    }
+
+    #[test]
+    fn sera_vane_classifies_as_boss_echani_master() {
+        let h = SimHostileRef {
+            sim_id: 42,
+            scene_inst: None,
+            tag: "pr_ufc_sera".to_string(),
+            name: "Sera Vane".to_string(),
+            max_hp: 580,
+            ac: 22,
+            attack_bonus: 18,
+            level: 16,
+            is_humanoid: true,
+            is_droid: false,
+            is_beast: false,
+            wields_saber: false,
+            wields_blaster: false,
+            los_blocked: false,
+        };
+        let (arch, is_boss) = classify_sim_hostile_archetype(&h);
+        assert_eq!(arch, EnemyArchetype::EchaniMaster);
+        assert!(is_boss, "Sera Vane must classify as a difficult EchaniMaster boss opponent");
     }
 }

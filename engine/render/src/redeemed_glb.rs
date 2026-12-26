@@ -450,6 +450,9 @@ pub struct GlbAsset {
     pub name: String,
     /// `true` if the GLB explicitly declared `extras.odyssey_z_up == true` (`export_yup=False`).
     pub odyssey_z_up: bool,
+    /// `true` if this full-body character GLB includes a unified seamless head (`extras.includes_head == true`)
+    /// so any attached vanilla KOTOR II `headhook` child instance is automatically hidden.
+    pub includes_head: bool,
     pub nodes: Vec<GlbNode>,
     pub walk_order: Vec<usize>,
     pub rest_world: Vec<Mat4>,
@@ -512,8 +515,10 @@ impl GlbAsset {
         let json_str = std::str::from_utf8(json_bytes).map_err(|e| format!("GLB JSON not UTF-8: {e}"))?;
         let root = JsonParser::parse(json_str.trim_end_matches('\0'))?;
 
-        // Detect KOTOR II native +Z-up flag (`extras.odyssey_z_up == true` on asset, root, or active scene).
-        let odyssey_z_up = detect_odyssey_z_up(&root);
+        // Detect KOTOR II native +Z-up flag (`extras.odyssey_z_up == true` on asset, root, or active scene)
+        // and full-body unified head flag (`extras.includes_head == true`).
+        let odyssey_z_up = detect_bool_extra(&root, "odyssey_z_up");
+        let includes_head = detect_bool_extra(&root, "includes_head");
         let basis_q = if odyssey_z_up {
             Quat::IDENTITY
         } else {
@@ -578,6 +583,7 @@ impl GlbAsset {
         Ok(Self {
             name: name.to_string(),
             odyssey_z_up,
+            includes_head,
             nodes,
             walk_order,
             rest_world,
@@ -592,10 +598,10 @@ impl GlbAsset {
     }
 }
 
-fn detect_odyssey_z_up(root: &JsonValue) -> bool {
+fn detect_bool_extra(root: &JsonValue, key: &str) -> bool {
     let check_extras = |v: Option<&JsonValue>| -> bool {
         v.and_then(|x| x.get("extras"))
-            .and_then(|e| e.get("odyssey_z_up"))
+            .and_then(|e| e.get(key))
             .and_then(JsonValue::as_bool)
             .unwrap_or(false)
     };
@@ -2119,13 +2125,34 @@ impl RedeemedPbrGpu {
     }
 
     /// Returns the matching resref key if `scene.instances[instance_idx]` is overridden by a loaded `.glb`.
-    /// Checks `placed.template` **FIRST** (e.g. `pr_106_boss` template-isolated override) before falling
-    /// back to `model.name` and `placed.model`, leaving vanilla `C_CondrdM` warehouse droids untouched!
+    /// Checks `placed.template` **FIRST** (e.g. `pr_106_boss`, `pr_ufc_sera` template-isolated override)
+    /// for root instances before falling back to `model.name` and `placed.model`, leaving vanilla
+    /// instances sharing the same carrier model untouched.
+    ///
+    /// Attached child instances (`inst.attach.is_some()`, such as `headhook` heads or `rhand` weapons)
+    /// inherit their parent's `placed.template` in `Scene::add_object`, so they NEVER match by
+    /// `placed.template` (preventing a full-body template override from cloning itself onto `headhook`!)
+    /// and never mount a head override when their parent body GLB declares `extras.includes_head == true`.
     fn matched_resref(&self, scene: &Scene, instance_idx: usize) -> Option<String> {
         if self.templates.is_empty() {
             return None;
         }
         let inst = scene.instances.get(instance_idx)?;
+        if let Some((parent_idx, _)) = inst.attach {
+            if inst.placed.kind == crate::area::ObjectKind::Creature
+                && !scene.gob_flags.hologram(parent_idx)
+                && let Some(parent_key) = self.matched_resref(scene, parent_idx)
+                && self.templates.get(&parent_key).is_some_and(|t| t.asset.includes_head)
+            {
+                return None;
+            }
+            return match_override_resref(
+                "",
+                &inst.model.name,
+                &inst.placed.model,
+                |k| self.templates.contains_key(k),
+            );
+        }
         match_override_resref(
             &inst.placed.template,
             &inst.model.name,
@@ -2136,12 +2163,26 @@ impl RedeemedPbrGpu {
 
     /// Fast check used by `Gpu::render` to hide vanilla 2004 `.mdl` draw items for overridden instances
     /// while preserving `inst.world`, `rhand`, `lhand`, `headhook`, shadow volumes, and VFX.
+    /// Also hides attached vanilla `headhook` child instances (`ObjectKind::Creature`) whenever the
+    /// parent body GLB declares `extras.includes_head == true` (zero-seam unified full-body+head GLB!).
     #[inline]
     pub fn handles_instance(&self, scene: &Scene, instance_idx: usize) -> bool {
         if scene.gob_flags.hologram(instance_idx) {
             return false;
         }
-        self.matched_resref(scene, instance_idx).is_some()
+        if self.matched_resref(scene, instance_idx).is_some() {
+            return true;
+        }
+        if let Some(inst) = scene.instances.get(instance_idx)
+            && inst.placed.kind == crate::area::ObjectKind::Creature
+            && let Some((parent_idx, _)) = inst.attach
+            && !scene.gob_flags.hologram(parent_idx)
+            && let Some(parent_key) = self.matched_resref(scene, parent_idx)
+            && self.templates.get(&parent_key).is_some_and(|t| t.asset.includes_head)
+        {
+            return true;
+        }
+        false
     }
 
     /// Resets per-instance cached states (e.g. after `Gpu::load_scene` on module transition).
@@ -2183,7 +2224,11 @@ impl RedeemedPbrGpu {
             let Some(resref) = self.matched_resref(scene, inst_idx) else {
                 continue;
             };
-            if inst.hidden || inst.unrendered || (!inst.force_visible && !inst.sight.visible) {
+            let top_idx = scene.top_instance(inst_idx);
+            let top_inst = scene.instances.get(top_idx);
+            let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
+            let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
+            if inst.hidden || inst.unrendered || !top_visible {
                 continue;
             }
             let model_ptr = Rc::as_ptr(&inst.model) as usize;
@@ -2255,7 +2300,11 @@ impl RedeemedPbrGpu {
 
         let mut slot = 0u32;
         for (inst_idx, inst) in scene.instances.iter().enumerate() {
-            if inst.hidden || inst.unrendered || (!inst.force_visible && !inst.sight.visible) || scene.gob_flags.hologram(inst_idx) {
+            let top_idx = scene.top_instance(inst_idx);
+            let top_inst = scene.instances.get(top_idx);
+            let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
+            let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
+            if inst.hidden || inst.unrendered || !top_visible || scene.gob_flags.hologram(inst_idx) {
                 continue;
             }
             let Some(gpu_inst) = self.instances.get(&inst_idx) else {
@@ -3366,6 +3415,60 @@ mod tests {
         assert_eq!(pbr.matched_resref(&scene, vanilla_i), None);
         assert!(pbr.handles_instance(&scene, boss_i));
         assert!(!pbr.handles_instance(&scene, vanilla_i));
+
+        // 3. Attached headhook child inherits parent's `placed.template` in `Scene::add_object`:
+        //    it must NEVER clone a full-body template override onto `headhook` (zero +1.44m totem-pole!),
+        //    AND must stay hidden by `handles_instance` whenever the parent GLB sets `includes_head: true`!
+        if let Some(pack_dir) = discover_test_pack_dir()
+            && pack_dir.join("models").join("pr_sera_vane.glb").is_file()
+            && res.model("pfbam").is_some()
+            && res.model("pfhb01").is_some()
+        {
+            let mut sera_ov = HashMap::new();
+            sera_ov.insert("pr_ufc_sera".to_string(), pack_dir.join("models").join("pr_sera_vane.glb"));
+            pbr.load_overrides(&device, &queue, &sera_ov);
+
+            let sera_placed = crate::area::Placed {
+                object: None,
+                kind: crate::area::ObjectKind::Creature,
+                model: "pfbam".to_string(),
+                position: [316.0, 96.0, 6.783],
+                facing: 0.45,
+                head: Some("pfhb01".to_string()),
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                template: "pr_ufc_sera".to_string(),
+                weapons: Vec::new(),
+                client: None,
+            };
+            let sera_body = scene.add_object(&mut res, &sera_placed).expect("add Sera body+head");
+            let sera_head = scene
+                .instances
+                .iter()
+                .position(|i| i.attach.is_some_and(|(p, _)| p == sera_body))
+                .expect("attached pfhb01 head instance");
+
+            assert_eq!(
+                pbr.matched_resref(&scene, sera_body),
+                Some("pr_ufc_sera".to_string()),
+                "body instance must mount pr_sera_vane.glb"
+            );
+            assert_eq!(
+                pbr.matched_resref(&scene, sera_head),
+                None,
+                "attached headhook child must NEVER clone parent template override onto headhook"
+            );
+            assert!(
+                pbr.handles_instance(&scene, sera_body),
+                "body vanilla MDL must be hidden by GLB override"
+            );
+            assert!(
+                pbr.handles_instance(&scene, sera_head),
+                "attached vanilla headhook MDL must be hidden when parent GLB has includes_head=true"
+            );
+        }
     }
 
     #[test]
@@ -3449,6 +3552,7 @@ mod tests {
         let asset = GlbAsset {
             name: "pr_furnace_boss".into(),
             odyssey_z_up: true,
+            includes_head: false,
             nodes,
             walk_order,
             rest_world,
@@ -3603,5 +3707,70 @@ mod tests {
         println!("k2 RbFngrB_g delta_deg={:.2}", (mat4_rotation(&k2_cur_world[k2.find("RbFngrB_g").unwrap()]) * mat4_rotation(&k2_rest_world[k2.find("RbFngrB_g").unwrap()]).conjugate()).angle_between(Quat::IDENTITY).to_degrees());
         println!("glb RbFngrB_g local_delta_deg={:.2}", (state.pose_local[rbf_g].1 * asset.nodes[rbf_g].rest_rot.conjugate()).angle_between(Quat::IDENTITY).to_degrees());
         assert!(max_move > 0.03, "fingers must move under SaberGrip, got {max_move:.4}m");
+    }
+
+    #[test]
+    fn real_sera_vane_glb_grounded_on_pfbam_rest_and_idle() {
+        let Some(pack_dir) = discover_test_pack_dir() else {
+            return;
+        };
+        let glb_p = pack_dir.join("models").join("pr_sera_vane.glb");
+        if !glb_p.is_file() {
+            return;
+        }
+        let game = std::env::var_os("TSL_GAME_DIR")
+            .map(PathBuf::from)
+            .or_else(crate::steam_install)
+            .filter(|p| p.join("chitin.key").is_file());
+        let Some(game) = game else {
+            return;
+        };
+        let mut res = crate::resources::Resources::new(&game, None, crate::resources::DEFAULT_TEXTURE_PACK)
+            .expect("open game resources");
+        let pfbam = res.model("pfbam").expect("load pfbam");
+        let s_fem = res.model("s_female03").expect("load s_female03");
+        let asset = GlbAsset::load(&glb_p).expect("load pr_sera_vane.glb");
+        let rest_pose = crate::anim::Pose::rest(&pfbam);
+        let k2_rest_world = rest_pose.world(&pfbam);
+
+        let mut state = GlbInstanceState::new(&asset, &pfbam, &k2_rest_world);
+        println!(
+            "asset.odyssey_z_up={} includes_head={} root_trans_pair={:?}",
+            asset.odyssey_z_up, asset.includes_head, state.root_trans_pair
+        );
+        if let Some((g_r, k_r)) = state.root_trans_pair {
+            println!(
+                "GLB root '{}' rest_pos={:?} | K2 root '{}' rest_pos={:?}",
+                asset.nodes[g_r].name, asset.nodes[g_r].rest_pos, pfbam.nodes[k_r].name, state.k2_rest_pos[k_r]
+            );
+        }
+
+        // 1. Rest pose
+        state.skin_from_model_space(&asset, &k2_rest_world, Mat4::IDENTITY, 0.0);
+        let (min_z_rest, max_z_rest) = state.skinned_verts.iter().flatten().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v.position[2]), hi.max(v.position[2]))
+        });
+        println!("REST skinned Z: min={min_z_rest:.4} max={max_z_rest:.4}");
+
+        // 2. S_Female03 pause1 idle pose
+        let pause1 = s_fem.animations.iter().find(|a| a.name.eq_ignore_ascii_case("pause1")).expect("pause1");
+        let mut idle_pose = rest_pose.clone();
+        idle_pose.animate(&rest_pose, &pfbam, pause1, 0.25, pfbam.animation_scale);
+        let k2_idle_world = idle_pose.world(&pfbam);
+        if let Some((_, k_r)) = state.root_trans_pair {
+            println!(
+                "PAUSE1 K2 root_world={:?} (delta={:?}) anim_scale={}",
+                k2_idle_world[k_r].w_axis.truncate(),
+                k2_idle_world[k_r].w_axis.truncate() - state.k2_rest_pos[k_r],
+                pfbam.animation_scale
+            );
+        }
+        state.skin_from_model_space(&asset, &k2_idle_world, Mat4::IDENTITY, 1.0 / 60.0);
+        let (min_z_idle, max_z_idle) = state.skinned_verts.iter().flatten().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v.position[2]), hi.max(v.position[2]))
+        });
+        println!("PAUSE1 skinned Z: min={min_z_idle:.4} max={max_z_idle:.4}");
+        assert!(min_z_rest.abs() < 0.05, "Sera rest boot soles must sit at Z~0, got {min_z_rest:.4}");
+        assert!(min_z_idle.abs() < 0.08, "Sera pause1 boot soles must sit at Z~0, got {min_z_idle:.4}");
     }
 }
