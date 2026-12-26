@@ -991,20 +991,25 @@ if ($curl) {
     $wc.DownloadFile($downloadUrl, $zipPath)
 }
 
+# Helper: pure-.NET SHA-256 (avoids Microsoft.PowerShell.Utility module issues under Windows PowerShell 5.1)
+function Get-FileSha256Hex([string]$FilePath) {
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($FilePath)
+        try {
+            $hashBytes = $sha256.ComputeHash($stream)
+        } finally {
+            $stream.Dispose()
+        }
+        return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $sha256.Dispose()
+    }
+}
+
 # 3. Verify SHA-256 BEFORE touching any installed files
 Write-Host 'Verifying SHA-256 integrity...'
-$sha256 = [System.Security.Cryptography.SHA256]::Create()
-try {
-    $stream = [System.IO.File]::OpenRead($zipPath)
-    try {
-        $hashBytes = $sha256.ComputeHash($stream)
-    } finally {
-        $stream.Dispose()
-    }
-    $actualSha = ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
-} finally {
-    $sha256.Dispose()
-}
+$actualSha = Get-FileSha256Hex $zipPath
 if ($actualSha -ne $expectedSha) {
     Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
     throw "SHA-256 verification FAILED!`n  Expected: $expectedSha`n  Actual:   $actualSha`nUpdate aborted; your existing installation was not modified."
@@ -1077,7 +1082,7 @@ try {
 }
 
 # 7. Record updated release_info.json receipt beside redemption.exe
-$newExeSha = (Get-FileHash -LiteralPath $curExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$newExeSha = Get-FileSha256Hex $curExe
 $infoObj = [ordered]@{
     version          = [string]$job.remote_version
     tag              = [string]$job.remote_tag
