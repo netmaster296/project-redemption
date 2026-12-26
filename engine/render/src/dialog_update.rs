@@ -81,9 +81,21 @@ impl InGameDialog {
         let row = self.selection[0] as i32;
         let Some(slot) = usize::try_from(row).ok().and_then(|r| self.replies.get(r)).cloned() else { return };
         let speaker = if slot.dwords_a[1] != INVALID { slot.dwords_a[1] } else { self.talkers.speaker };
-        let first = self.talkers.first_player;
+        let mut first = self.talkers.first_player;
         let ready = |host: &mut H, id: u32| host.object(id).and_then(|o| host.client_object(o)).is_some();
-        if !ready(host, speaker) || !ready(host, first) {
+        let auto_continue = self.selection[3] == 0;
+        if !ready(host, first) {
+            if auto_continue {
+                let fallback = crate::dialog_flow::player_client_id(host);
+                if ready(host, fallback) {
+                    first = fallback;
+                }
+            }
+            if !ready(host, first) {
+                return;
+            }
+        }
+        if !ready(host, speaker) && !auto_continue {
             return;
         }
         for &(id, _) in &slot.participants {

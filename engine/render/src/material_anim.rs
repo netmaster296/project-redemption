@@ -216,7 +216,28 @@ impl Scene {
                     alpha = blend(alpha, a, ov.weight);
                 }
             }
-            moved.push((i, if decal && !keyed_colour { item.material.self_illum } else { colour }, alpha));
+            let mut out_colour = if decal && !keyed_colour { item.material.self_illum } else { colour };
+            let mut out_alpha = alpha;
+            // Vanilla mine detection bubbles (`v_mn*` `fx_static` dome meshes):
+            // 1. Tint warm red/orange detection domes to authentic KOTOR II translucent pink.
+            // 2. When a mine is disarmed or recovered, drop its bubble immediately (`alpha = 0`)
+            //    while the mine body (`Cylinder06`) plays its `deactivate` upward pop-up animation!
+            if inst.model.name.to_ascii_lowercase().starts_with("v_mn")
+                && let Some(tsl_formats::mdl::Part::Mesh(m)) = inst.model.nodes.get(item.node).map(|n| &n.part)
+                && m.textures[0].eq_ignore_ascii_case("fx_static")
+            {
+                let trap_disarmed = self
+                    .combat_fx
+                    .trap_models
+                    .iter()
+                    .any(|t| t.instance == Some(item.instance) && t.disarmed);
+                if trap_disarmed {
+                    out_alpha = 0.0;
+                } else if out_colour.x > 0.35 && out_colour.z < 0.35 {
+                    out_colour = Vec3::new(1.0, 0.32, 0.72);
+                }
+            }
+            moved.push((i, out_colour, out_alpha));
         }
         for (i, colour, alpha) in moved {
             let m = &mut self.items[i].material;

@@ -1446,6 +1446,7 @@ fn reset(scene: &mut Scene, i: usize) {
 fn release(scene: &mut Scene, i: usize) {
     scene.instances[i].hidden = true;
     scene.instances[i].attach = None;
+    scene.clear_instance_emitters(i);
     let name = scene.instances[i].placed.model.clone();
     scene.vfx.pool.push((name, i));
 }

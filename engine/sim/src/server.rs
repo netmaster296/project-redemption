@@ -819,8 +819,8 @@ impl Server {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn blank_for_test() -> Server {
+    #[doc(hidden)]
+    pub fn blank_for_test() -> Server {
         let resman = ResMan::new(Path::new("."));
         let rules = rules(&resman);
         let globals = global_catalogue(&resman);
@@ -1099,6 +1099,7 @@ impl Server {
             });
             found
         };
+        let from_prologue = self.module.name.eq_ignore_ascii_case("001ebo");
         let globals = std::mem::take(&mut self.globals);
         let factions = std::mem::take(&mut self.factions);
         let mut party = std::mem::take(&mut self.party);
@@ -1252,6 +1253,42 @@ impl Server {
         }
         // MovePlayerToArea and PositionParty: the player at the start, the members round it.
         next.place_party(start);
+        // Transitioning out of the `001ebo` Prologue (where `SwitchPlayerCharacter(8)` played
+        // T3-M4 while the Exile was injured/stashed) into `101per` Peragus Medical Bay wakes the
+        // Exile cleanly at full Vitality & Force Points instead of carrying the SwitchPlayerCharacter
+        // `played_npc != -1` reduced HP calculation (`26/32` or `7/32`).
+        if from_prologue
+            && module.eq_ignore_ascii_case("101per")
+            && let Some(&pc_id) = next.party.creatures.first()
+        {
+            let full_vitals = next.rules.rule_tables.as_ref().and_then(|tables| {
+                let area = next.area.as_ref()?;
+                let all: Vec<&tsl_world::Creature> = area
+                    .objects
+                    .values()
+                    .filter_map(|t| match t {
+                        crate::area::Thing::Creature(c) => Some(&c.data),
+                        _ => None,
+                    })
+                    .collect();
+                let ctx = tsl_world::rules_view::RulesServer {
+                    played_npc: next.party.table.as_ref().and_then(|t| i32::try_from(t.controlled_npc).ok()).unwrap_or(-1),
+                    ..tsl_world::rules_view::RulesServer::default()
+                };
+                let view = tsl_world::rules_view::RulesView::new(tables, all, ctx);
+                let hp = tsl_rules::creature::max_hit_points_virtual(&view, ObjectId(pc_id), true).ok()?;
+                let fp = tsl_rules::creature::max_force_points(&view, ObjectId(pc_id)).ok().unwrap_or(0);
+                Some((hp, fp))
+            });
+            if let Some((max_hp, max_fp)) = full_vitals
+                && let Some(crate::area::Thing::Creature(c)) = next.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(pc_id)))
+                && c.data.stats.is_pc != 0
+            {
+                c.data.object.set_current_hp(i32::from(max_hp.max(1)));
+                c.data.current_hit_points_read = max_hp.max(1);
+                c.data.stats.rules.current_force_points = max_fp.max(0);
+            }
+        }
         // The player arrives: state 2 again, the moved creature's cleared (client_update).
         crate::client_update::arrive(&mut next);
         if let Some(&pc) = next.party.creatures.first()

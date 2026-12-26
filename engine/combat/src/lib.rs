@@ -673,6 +673,16 @@ pub trait Objects: Handles {
     fn door_unlock_open(&mut self, _door: Self::Object, _opener: u32) -> Answer<()> {
         Err(Left)
     }
+    /// Whether a bashed placeable should unlock and open in place with an empty health bar
+    /// (inventory containers like footlockers/cylinders) rather than destroying into a Remains bag.
+    fn placeable_opens_on_bash(&self, _placeable: Self::Object) -> bool {
+        false
+    }
+    /// Unlocks and opens a bashed container placeable in place (clamping HP to 0, clearing lock,
+    /// setting open = 1 and open animation `0x275b`).
+    fn placeable_bash_open(&mut self, _placeable: Self::Object, _opener: u32) -> Answer<()> {
+        Err(Left)
+    }
     /// Whether the world holds the doors an attack can be made on (the damage handler's door
     /// branch, from, is standalone over `Objects`/`Fields`/`Calls`): false by
     /// default, so an implementation that cannot answer for a door (the runtime adapter) leaves

@@ -320,6 +320,15 @@ pub(crate) fn call(w: &mut SimInteract<'_>, call: Call) -> Checked<()> {
         Call::SetTrapTrigger { target, trigger, .. } => w.runner.server.state_mut(target).trap_trigger = trigger,
         Call::SetFadeOutTime { id, value } => {
             crate::client_update::set_fade(w.runner, id, tsl_objects::object::Fade::Out, value);
+            if let Some(Thing::Trigger(t)) = w.runner.thing(id) {
+                let deleted = crate::presentation::TrapTriggerDeleted {
+                    trigger: id,
+                    mode: value,
+                    trap_type: t.trap_type,
+                    position: t.object.position(),
+                };
+                crate::presentation::trap_trigger_deleted(w.runner, deleted);
+            }
         }
         Call::BreakConcealment { id } => w.runner.set_stealth_mode(id, false, 0),
         Call::PlaySoundSet { id, sound, .. } => crate::use_client::voice_chat(w.runner, id, sound as u8),

@@ -540,6 +540,17 @@ impl Objects for RulesView<'_> {
         self.combat.door_opens.push((door.0, opener));
         Ok(())
     }
+    fn placeable_opens_on_bash(&self, placeable: ObjectId) -> bool {
+        self.breakables.get(&placeable.0).is_some_and(|b| b.open_on_bash)
+    }
+    fn placeable_bash_open(&mut self, placeable: ObjectId, _opener: u32) -> Answer<()> {
+        let b = self.breakables.get_mut(&placeable.0).need()?;
+        b.locked = 0;
+        b.open_state = 1;
+        b.hit_points = 0;
+        b.animation = 0x275b;
+        Ok(())
+    }
 }
 
 impl Out for RulesView<'_> {
@@ -1628,5 +1639,59 @@ mod tests {
         view.queued_action_heads.remove(&npc_id.0);
         round::end_combat_round(&mut view, npc_id, 1).expect("npc end round without move head");
         assert_eq!(view.combat.scripts, vec![(npc_id, round::SCRIPT_ROUND_END)]);
+    }
+
+    #[test]
+    fn bashed_container_placeable_opens_with_zero_hp_and_is_not_destroyed() {
+        use tsl_combat::effect_handlers::apply_damage;
+        use crate::breakable::{Breakable, TYPE_PLACEABLE};
+        const EVENT_DESTROY: u32 = 11;
+
+        let tables = RuleTables::load(|_| None);
+        let pc_id = ObjectId(0x10);
+        let locker_id = ObjectId(0x55);
+        let mut pc = Creature::new(pc_id);
+        pc.object.set_current_hp(30);
+        let mut view = RulesView::new_mut(&tables, vec![&mut pc], RulesServer { player: pc_id.0, ..RulesServer::default() });
+        view.breakables.insert(
+            locker_id.0,
+            Breakable {
+                kind: TYPE_PLACEABLE,
+                position: [1.0, 0.0, 0.0],
+                area: 1,
+                plot: 0,
+                hit_points: 15,
+                max_hit_points: 15,
+                bonus_hit_points: 0,
+                min_one_hp: 0,
+                open_state: 0,
+                locked: 1,
+                animation: 0x275c,
+                hardness: 0,
+                open_on_bash: true,
+            },
+        );
+        let mut dmg = GameEffect::new(1, 1);
+        dmg.kind = tsl_combat::effect_type::DAMAGE;
+        dmg.creator = pc_id.0;
+        let mut ints = vec![0i32; 22];
+        ints[0] = 25; // Bludgeoning damage exceeding 15 HP
+        ints[14] = 25; // TOTAL
+        ints[0x11] = 1; // FLAGS (Bludgeoning)
+        dmg.count = ints.len() as i32;
+        dmg.ints = Some(ints);
+        let handle = view.add_loose(dmg);
+        let res = apply_damage(&mut view, Some(locker_id), Some(handle), 0);
+        assert_eq!(res, Ok(1));
+
+        let locker = view.breakables.get(&locker_id.0).expect("locker must still exist");
+        assert_eq!(locker.hit_points, 0, "Bashed footlocker must have 0 HP (empty health bar)");
+        assert_eq!(locker.locked, 0, "Bashed footlocker must unlock");
+        assert_eq!(locker.open_state, 1, "Bashed footlocker must swing open");
+        assert_eq!(locker.animation, 0x275b, "Bashed footlocker must use ANIMATION_PLACEABLE_OPEN");
+        assert!(
+            view.combat.events.iter().all(|ev| ev.kind != EVENT_DESTROY),
+            "Bashed container placeable must NOT queue EVENT_DESTROY into a Remains pouch!"
+        );
     }
 }

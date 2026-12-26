@@ -375,6 +375,9 @@ pub struct PlayUi {
     /// True while a script-initiated video effect (`EnableVideoEffect`, e.g. Atton's comlink filter)
     /// is active; propagates into `InGameDialog::effect_held` so `CamVidEffect = -1` lines do not clear it.
     video_effect_held: bool,
+    /// True while first-person free-look (`CapsLock` / `R3`) has enabled the active party leader's
+    /// `appearance.2da` `freelookeffect` (e.g., T3-M4's blue droid camera filter, row 1).
+    freelook_video_effect: bool,
     /// animations.2da and DialogAnimations.2da's columns for the node animations.
     dialog_tables: Option<tsl_render::ingame_dialog_anim::DialogAnimTables>,
     /// The conversation that ended, its CGuiInGame state waiting for CloseDialog's resets.
@@ -576,6 +579,7 @@ impl PlayUi {
             video_effect: None,
             video_effect_images_sent: false,
             video_effect_held: false,
+            freelook_video_effect: false,
             dialog_tables: None,
             closing: None,
             gui_dt: 0.0,
@@ -1617,8 +1621,10 @@ impl PlayUi {
         self.sync_stunts(scene);
         self.flush_pending_entry_anims(scene, play.as_deref_mut());
         // CGuiInGame : SetGlobalDialogState's state, which the simulation's server answers (dialogue `gui_state`).
+        // While a conversation is actively running (`running == Some(owner)`), never allow a stray
+        // `gui_state == 0` to stall `UpdateDialog` and block hidden continues or replies.
         if let Some(t) = self.talk.as_mut() {
-            t.gui.dialog_state = self.sim.runner.server.dialogue.gui_state as i32;
+            t.gui.dialog_state = self.sim.runner.server.dialogue.gui_state.max(1) as i32;
         }
         // The custom tokens are the server's: SetCustomToken writes CTlkTable::SetCustomToken on the one
         // talk table at that the client's ParseStr reads (comcon's c_token_setup sets <CUSTOM30>, the spikes
@@ -2028,7 +2034,7 @@ impl PlayUi {
             return;
         }
         if self.cam_res.is_none() {
-            self.cam_res = tsl_render::resources::Resources::new(&self.game, None, "").ok();
+            self.cam_res = tsl_render::resources::Resources::new(&self.game, None, tsl_render::resources::DEFAULT_TEXTURE_PACK).ok();
         }
         let animations = scene.animations.clone();
         let dialog = self.cam_res.as_mut().and_then(|r| r.table("dialoganimations"));
@@ -2405,7 +2411,7 @@ impl PlayUi {
             return;
         };
         if self.cam_res.is_none() {
-            self.cam_res = tsl_render::resources::Resources::new(&self.game, None, "").ok();
+            self.cam_res = tsl_render::resources::Resources::new(&self.game, None, tsl_render::resources::DEFAULT_TEXTURE_PACK).ok();
         }
         let table = self.cam_res.as_mut().and_then(|r| r.table("videoeffects"));
         let read = match (&table, usize::try_from(row)) {
@@ -3110,13 +3116,11 @@ impl PlayUi {
         // directly to `RedeemedPlaytest` without stealing KOTOR II's sacred RPG shortcuts
         // (`F4` QuickSave, `F5` QuickLoad, `Tab` Switch Party, `Esc` Options, `U/I/P/J/K/L/M/O`).
         if self.sim.redeemed_live_active {
-            if key == KeyCode::KeyV {
-                return false;
-            }
             if self.redeemed_combat_engaged
                 && matches!(
                     key,
-                    KeyCode::Space
+                    KeyCode::KeyV
+                        | KeyCode::Space
                         | KeyCode::KeyQ
                         | KeyCode::KeyE
                         | KeyCode::KeyX
@@ -3269,6 +3273,10 @@ impl PlayUi {
                     return true;
                 }
                 ev::STEALTH => {
+                    // In active Redeemed Action-Combat, yield `KeyG` so `G` throws the active grenade!
+                    if self.redeemed_combat_engaged && key == KeyCode::KeyG {
+                        return false;
+                    }
                     // G / stealth key (0x108): toggle stealth mode.
                     self.press_stealth();
                     return true;
@@ -3285,16 +3293,11 @@ impl PlayUi {
     }
 
     /// Returns true when the player is allowed to toggle Solo Mode (not restricted by area
-    /// `restrict_mode`, not playing as a forced solo NPC, and at least 2 party members exist).
+    /// `restrict_mode`, and at least 2 party members exist — works both as the Exile AND when
+    /// controlling an NPC party leader such as T3-M4 + 3C-FD in the `001ebo` Prologue Garage!).
     fn can_toggle_solo_mode(&self) -> bool {
         let s = &self.sim.runner.server;
-        if s.area_header.restrict_mode != 0 || s.party.creatures.len() <= 1 {
-            return false;
-        }
-        if s.party.table.as_ref().is_some_and(|t| t.controlled_npc != -1) {
-            return false;
-        }
-        true
+        s.area_header.restrict_mode == 0 && s.party.creatures.len() > 1
     }
 
     /// The viewer's stand-ins for the mouse play it lacked, kept for --drive's `e` and `tab`
@@ -3576,66 +3579,9 @@ impl PlayUi {
             && !self.sim.runner.server.party.journal_toasts.is_empty()
         {
             let toasts = std::mem::take(&mut self.sim.runner.server.party.journal_toasts);
-            let mut lines = Vec::new();
-            let gff = self
-                .world
-                .host
-                .res
-                .read("global", "jrl")
-                .ok()
-                .flatten()
-                .and_then(|d| tsl_formats::gff::Gff::parse(&d).ok());
-            for (plot_id, state) in toasts {
-                let mut label: Option<(String, bool)> = None;
-                if let Some(ref gff) = gff
-                    && let Some(tsl_formats::gff::Value::List(cats)) = gff.root.get("Categories")
-                    && let Some(cat) = cats.iter().find(|c| matches!(c.get("Tag"), Some(tsl_formats::gff::Value::String(t)) if t.eq_ignore_ascii_case(&plot_id)))
-                {
-                    let name_bytes = match cat.get("Name") {
-                        Some(tsl_formats::gff::Value::LocString(l)) => match l.strref {
-                            Some(r) if r != u32::MAX => self.world.host.talk(r),
-                            _ => l.strings.first().map(|t| crate::gui_dialog::bytes_of(&t.1)).unwrap_or_default(),
-                        },
-                        _ => Vec::new(),
-                    };
-                    let done = match cat.get("EntryList") {
-                        Some(tsl_formats::gff::Value::List(entries)) => entries
-                            .iter()
-                            .find(|x| x.get("ID").and_then(tsl_formats::gff::Value::as_int) == Some(i64::from(state)))
-                            .and_then(|x| x.get("End").and_then(tsl_formats::gff::Value::as_int))
-                            .unwrap_or(0)
-                            != 0,
-                        _ => false,
-                    };
-                    let title = String::from_utf8_lossy(&name_bytes).trim().to_string();
-                    if !title.is_empty() {
-                        label = Some((title, done));
-                    }
-                }
-                if label.is_none()
-                    && let Some((title, _, done, _)) = tsl_sim::phase_a::custom_journal_entry(&plot_id, i64::from(state))
-                {
-                    label = Some((title.to_string(), done));
-                }
-                let line = match label {
-                    Some((title, true)) => format!("QUEST COMPLETED: {title}"),
-                    Some((title, false)) => format!("JOURNAL UPDATED: {title}"),
-                    None => format!("JOURNAL UPDATED ({plot_id})"),
-                };
-                if !lines.contains(&line) {
-                    lines.push(line);
-                }
-            }
-            if !lines.is_empty() {
-                for line in &lines {
-                    if !self.summary.journal_notes.contains(line) {
-                        self.summary.journal_notes.push(line.clone());
-                    }
-                }
-                self.summary.add_event(crate::gui_summary::event::JOURNAL, 1);
-                let banner = lines.join("  |  ");
-                println!("ui: journal modal popup queued: {banner}");
-            }
+            self.summary.journal_notes.clear();
+            self.summary.add_event(crate::gui_summary::event::JOURNAL, 1);
+            println!("ui: journal modal popup queued: Journal Entry Updated ({} entries)", toasts.len());
         }
         if !self.summary.pending()
             || !self.in_scene()
@@ -5901,6 +5847,19 @@ impl Overlay for PlayUi {
         if pc == INVALID {
             return;
         }
+        // Compute authentic KOTOR II virtual max HP & max FP via `tsl-rules`: for a player
+        // character created in CharGen (`is_pc == 1`), raw `object.max_hp` (`HitPoints`) and
+        // `stats.force_points` (`ForcePoints`) are `0`, while true maximums come from
+        // `LvlStatList` + CON/WIS + Toughness + `FEAT_HIT_POINTS_25`. Clamping against raw
+        // `max_hp` (0 -> 1) used to wipe the PC down to 1/32 HP (empty HP bar) and 0 FP!
+        let (rules_max_hp, rules_max_fp) = tsl_sim::combat::with_creature_view(&mut self.sim.runner, pc, |v| {
+            let oid = tsl_world::ObjectId(pc);
+            (
+                tsl_rules::creature::max_hit_points_virtual(v, oid, true).ok().map(i32::from),
+                tsl_rules::creature::max_force_points(v, oid).ok(),
+            )
+        })
+        .unwrap_or((None, None));
         let mut trigger_pc_death = false;
         if let Some(tsl_sim::Thing::Creature(c)) = self
             .sim
@@ -5910,13 +5869,13 @@ impl Overlay for PlayUi {
             .as_mut()
             .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc)))
         {
-            let max_hp = (c.data.object.max_hp as i32).max(1);
+            let max_hp = rules_max_hp.unwrap_or(c.data.object.max_hp as i32).max(1);
             let min1 = c.data.object.min_one_hp != 0;
             let plot = c.data.object.plot != 0;
             let was_alive = c.data.object.current_hit_points() > 0 && c.data.effect_fields.ai_state != 0;
             let floor_hp = if min1 || plot { 1 } else { 0 };
             let clamped_hp = i32::from(hp).clamp(floor_hp, max_hp);
-            let max_fp = (c.data.stats.force_points as i16).max(0);
+            let max_fp = rules_max_fp.unwrap_or(c.data.stats.force_points as i16).max(0);
             c.data.stats.rules.current_force_points = fp.clamp(0, max_fp);
             if clamped_hp <= 0 && was_alive && !min1 && !plot {
                 c.data.object.current_hp = 0;
@@ -5951,10 +5910,14 @@ impl Overlay for PlayUi {
         if sim_id == INVALID || sim_id == self.sim.pc {
             return;
         }
+        let rules_max_hp = tsl_sim::combat::with_creature_view(&mut self.sim.runner, sim_id, |v| {
+            tsl_rules::creature::max_hit_points_virtual(v, tsl_world::ObjectId(sim_id), true).ok().map(i32::from)
+        })
+        .flatten();
         let Some((cur_hp, max_hp, min1, plot, alive)) = self.sim.runner.creature_of(sim_id).map(|c| {
             (
                 c.data.object.current_hit_points() as i32,
-                (c.data.object.max_hp as i32).max(1),
+                rules_max_hp.unwrap_or(c.data.object.max_hp as i32).max(1),
                 c.data.object.min_one_hp != 0,
                 c.data.object.plot != 0,
                 c.data.object.current_hit_points() > 0 && c.data.effect_fields.ai_state != 0,
@@ -6126,6 +6089,70 @@ impl Overlay for PlayUi {
         ok
     }
 
+    fn consume_grenade_item(&mut self, resref: &str) -> bool {
+        let want = resref.trim().to_ascii_lowercase();
+        if want.is_empty() {
+            return false;
+        }
+        let pc = self.active_controlled_pc();
+        let matches_grenade = |it: &tsl_world::Item, runner: &tsl_sim::script::Runner| -> bool {
+            if (it.flags & tsl_world::item::flags::DELETING) != 0 || it.stack_size == 0 || it.object.plot != 0 {
+                return false;
+            }
+            let tag = String::from_utf8_lossy(&it.object.tag).trim().to_ascii_lowercase();
+            if tag != want {
+                return false;
+            }
+            match tsl_world::rules::int_value(&runner.server.rules, tsl_world::rules::Table::BaseItems, it.base_item as i32, "itemtype") {
+                Some(v) => v == 6,
+                None => tag.contains("gren") || tag.contains("thermldet"),
+            }
+        };
+        let mut consumed = false;
+        let party_idx = self
+            .sim
+            .runner
+            .server
+            .party
+            .items
+            .iter()
+            .position(|it| matches_grenade(it, &self.sim.runner));
+        if let Some(idx) = party_idx {
+            let items = &mut self.sim.runner.server.party.items;
+            if items[idx].stack_size > 1 {
+                items[idx].stack_size -= 1;
+            } else {
+                items.remove(idx);
+            }
+            consumed = true;
+        } else if let Some(inv_idx) = self
+            .sim
+            .runner
+            .creature_of(pc)
+            .and_then(|c| c.data.inventory.iter().position(|it| matches_grenade(it, &self.sim.runner)))
+        {
+            if let Some(tsl_sim::Thing::Creature(c)) = self
+                .sim
+                .runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(pc)))
+            {
+                if c.data.inventory[inv_idx].stack_size > 1 {
+                    c.data.inventory[inv_idx].stack_size -= 1;
+                } else {
+                    c.data.inventory.remove(inv_idx);
+                }
+                consumed = true;
+            }
+        }
+        if consumed {
+            println!("ui: consume_grenade_item({want}) -> consumed 1 grenade from party/PC inventory");
+        }
+        consumed
+    }
+
     fn set_mandalore_implant(&mut self, implant_idx: i8) -> bool {
         let entry_id = match implant_idx {
             1 => 0x408,
@@ -6208,7 +6235,51 @@ impl Overlay for PlayUi {
         for line in lines {
             println!("{line}");
         }
+        if self.sim.freelook_active {
+            self.set_freelook_active(true);
+        }
         true
+    }
+
+    fn set_freelook_active(&mut self, active: bool) {
+        self.sim.freelook_active = active;
+        if active {
+            if self.cam_res.is_none() {
+                self.cam_res = tsl_render::resources::Resources::new(
+                    &self.game,
+                    None,
+                    tsl_render::resources::DEFAULT_TEXTURE_PACK,
+                )
+                .ok();
+            }
+            let appearance_row = self
+                .sim
+                .runner
+                .creature_of(self.active_leader())
+                .map(|c| c.data.stats.appearance_type as usize);
+            let effect_row = appearance_row.and_then(|row| {
+                self.cam_res
+                    .as_mut()
+                    .and_then(|r| r.table("appearance"))
+                    .and_then(|t| t.get(row, "freelookeffect").map(str::to_string))
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .filter(|&r| r >= 0)
+            });
+            if !self.video_effect_held {
+                if let Some(row) = effect_row {
+                    self.script_video_effect(Some(row));
+                    self.freelook_video_effect = true;
+                } else if self.freelook_video_effect {
+                    self.script_video_effect(None);
+                    self.freelook_video_effect = false;
+                }
+            }
+        } else if self.freelook_video_effect {
+            self.freelook_video_effect = false;
+            if !self.video_effect_held {
+                self.script_video_effect(None);
+            }
+        }
     }
 
     fn takeover(&mut self) -> Option<Box<dyn Takeover>> {
@@ -7803,8 +7874,10 @@ impl Overlay for PlayUi {
                     let _ = self.hud_state.sync_pad_focus(&mut self.world, &self.hud);
                     self.update_name();
                     println!("ui: pad HUD focus -> slot {slot}");
+                    true
+                } else {
+                    false
                 }
-                true
             }
             0x31 | 0x32 => {
                 let up = event == 0x31;
@@ -7812,8 +7885,10 @@ impl Overlay for PlayUi {
                     let _ = self.hud_state.sync_pad_focus(&mut self.world, &self.hud);
                     self.update_name();
                     println!("ui: pad HUD scroll slot {slot} ({}): moved={moved}", if up { "up" } else { "down" });
+                    true
+                } else {
+                    false
                 }
-                true
             }
             0x27 => {
                 let Some(slot) = self.hud_state.pad_focus() else { return false };
@@ -7890,6 +7965,8 @@ impl Overlay for PlayUi {
         self.mg_camera = None;
         self.closed_by_module = None;
         self.video_effect_held = false;
+        self.freelook_video_effect = false;
+        self.sim.freelook_active = false;
         self.script_video_effect(None);
         tsl_render::sound_calls::push(tsl_render::sound_calls::Call::DialogAmbient(None));
         self.module = module.to_ascii_lowercase();
@@ -9494,8 +9571,7 @@ mod redeemed_vanilla_menu_tests {
 
         // Advance simulation up to 25 seconds of combat rounds so T3-M4 bashes the container open.
         let mut damaged = false;
-        let mut broken = false;
-        let mut remains_id = None;
+        let mut opened_in_place = false;
         let mut tutorial_open_frames = 0u32;
         for step in 0..750 {
             step_ui(&mut ui, &mut scene, &mut play, 1);
@@ -9516,37 +9592,44 @@ mod redeemed_vanilla_menu_tests {
                 let hp = ui.sim.runner.thing(cid).map(|t| t.object().current_hp as i32);
                 println!("001ebo bash diag step={step} paused={} pc_pos={:?} queue={q:x?} round={r:?} chest_hp={hp:?}", ui.shown.game_paused, play.player.pos);
             }
-            if let Some(tsl_sim::Thing::Placeable(p)) = ui.sim.runner.thing(cid) {
-                let hp = p.object.current_hp as i32;
-                if hp < initial_hp && !damaged {
-                    println!("001ebo bash: container {cid:#x} damaged at step {step}: hp {initial_hp} -> {hp} (hardness {initial_hardness})");
-                    damaged = true;
-                }
-            } else {
-                broken = true;
-                if let Some(sarea) = ui.sim.runner.server.area.as_ref() {
-                    for &oid in &sarea.list {
-                        if !before_ids.contains(&oid.0)
-                            && let Some(tsl_sim::Thing::Placeable(bag)) = sarea.objects.get(&oid)
-                            && bag.is_body_bag != 0
-                        {
-                            remains_id = Some((oid.0, bag.locked, bag.inventory.len()));
-                            println!("001ebo bash: Remains bag {:#x} spawned at step {step} (locked={}, items={})", oid.0, bag.locked, bag.inventory.len());
-                            break;
-                        }
-                    }
-                }
-                if remains_id.is_some() || initial_items == 0 {
-                    break;
-                }
+            let Some(tsl_sim::Thing::Placeable(p)) = ui.sim.runner.thing(cid) else {
+                panic!("Bashed locker {cid:#x} must remain in place rather than disappearing into Remains!");
+            };
+            let hp = p.object.current_hp as i32;
+            if hp < initial_hp && !damaged {
+                println!("001ebo bash: container {cid:#x} damaged at step {step}: hp {initial_hp} -> {hp} (hardness {initial_hardness})");
+                damaged = true;
+            }
+            if hp == 0 && p.locked == 0 && p.open != 0 {
+                opened_in_place = true;
+                println!("001ebo bash: container {cid:#x} bashed open in place at step {step} (hp={hp}, open={}, items={})", p.open, p.inventory.len());
+                break;
             }
         }
         assert!(damaged, "T3-M4 must deal bash damage to locked container {cid:#x} (initial_hp={initial_hp}, hardness={initial_hardness})");
-        assert!(broken, "T3-M4 must destroy locked container {cid:#x} in Classic combat after F7");
-        if initial_items > 0 {
-            let (bid, locked, count) = remains_id.expect("Bashed non-empty container must spawn an unlocked Remains bag");
-            assert_eq!(locked, 0, "Remains bag {bid:#x} must be unlocked");
-            assert!(count > 0, "Remains bag {bid:#x} must hold container's items");
+        assert!(opened_in_place, "T3-M4 must bash locked container {cid:#x} open in place with 0 HP");
+        let Some(tsl_sim::Thing::Placeable(p)) = ui.sim.runner.thing(cid) else {
+            panic!("bashed locker must remain present");
+        };
+        assert_eq!(p.object.current_hp as i32, 0, "bashed locker health bar must be empty (0 HP)");
+        assert_eq!(p.locked, 0, "bashed locker must be unlocked");
+        assert_eq!(p.open, 1, "bashed locker must stay open");
+        assert!(
+            p.inventory.len() >= initial_items,
+            "bashed locker retains its loot items in place (now {}, initial {})",
+            p.inventory.len(),
+            initial_items
+        );
+        // Verify NO extra Remains bag was spawned!
+        if let Some(sarea) = ui.sim.runner.server.area.as_ref() {
+            for &oid in &sarea.list {
+                if !before_ids.contains(&oid.0)
+                    && let Some(tsl_sim::Thing::Placeable(bag)) = sarea.objects.get(&oid)
+                    && bag.is_body_bag != 0
+                {
+                    panic!("Bashed locker {cid:#x} must NOT spawn a Remains bag ({:#x})", oid.0);
+                }
+            }
         }
     }
 
@@ -10257,6 +10340,367 @@ mod redeemed_vanilla_menu_tests {
         assert!(min1_protected_checked >= 2, "expected >= 2 real Min1HP bosses verified across modules, got {min1_protected_checked}");
         assert!(pc_death_checked, "campaign PC death handoff must be verified on 101per");
     }
+
+    #[test]
+    fn prologue_outro_hidden_continue_transitions_to_peragus() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("001ebo"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res 001ebo");
+        let t = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("chargen tables");
+        let mut ch = tsl_world::chargen::Character::class_selection(&t, &mut tsl_world::chargen::Rand(11)).remove(4);
+        ch.quick(&t);
+        let _ = ch.set_name(b"Meetra Surik");
+        let bic = ch.bic(&t);
+
+        let mut area = Area::load(&mut res, "001ebo", true).expect("001ebo area");
+        let spot = area.entry.expect("001ebo entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play 001ebo");
+        play.driving = true;
+        let sim = crate::playsim::PlaySim::new_game(&game, "001ebo", &bic, &scene, play.instance).expect("PlaySim 001ebo");
+        let mut ui = PlayUi::with_sim(&game, sim, "001ebo", &play, None, (1280, 720), 55.0).expect("PlayUi 001ebo");
+        ui.load_fades = false;
+
+        // Advance through intro until T3-M4 is in control with no active dialogue.
+        for _ in 0..600 {
+            ui.headless_movies();
+            let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+            ui.headless_movies();
+            if ui.shown.captures() {
+                ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+            } else if ui.talk.is_some() {
+                ui.input_blocks.count_down_at(1000);
+                if ui.dialog.is_message() {
+                    ui.input(0x27);
+                } else {
+                    ui.input(crate::gui_dialog::EV_REPLY_1);
+                }
+            }
+            if let Some(snap) = SimPartySnapshot::from_server(&ui.sim.runner.server, &scene, play.instance)
+                && snap.pc_is_droid
+                && ui.talk.is_none()
+                && !ui.shown.captures()
+            {
+                break;
+            }
+        }
+        let prologue = ui
+            .sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .and_then(|a| {
+                a.objects.iter().find_map(|(&oid, t)| {
+                    t.object().tag.eq_ignore_ascii_case(b"Prologue").then_some(oid.0)
+                })
+            })
+            .expect("001ebo Prologue placeable exists");
+        let pc = ui.sim.runner.server.party.controlled_creature();
+        assert!(
+            dialogue::start(&mut ui.sim.runner, &mut ui.sim.lenient, prologue, pc, "outro", 0),
+            "outro.dlg must start on Prologue"
+        );
+        let mut transition: Option<String> = None;
+        let mut last_entry: Option<u32> = None;
+        for step in 0..900 {
+            let _ = ui.frame(1.0 / 20.0, &mut scene, Some(&mut play), false);
+            ui.headless_movies();
+            let cur_entry = dialogue::running(&ui.sim.runner)
+                .and_then(|o| ui.sim.runner.server.dialogue.owned(o))
+                .and_then(|d| d.shown.as_ref().map(|s| s.entry));
+            if cur_entry != last_entry {
+                println!(
+                    "step {step} ({:.1}s): entry={cur_entry:?} replies={:?} talk_sel={:?} talk_state={:?} movie={:?}",
+                    step as f32 / 20.0,
+                    ui.talk.as_ref().map(|t| t.panel.texts.clone()),
+                    ui.talk.as_ref().map(|t| t.gui.selection),
+                    ui.talk.as_ref().map(|t| t.gui.dialog_state),
+                    ui.movie_source,
+                );
+                last_entry = cur_entry;
+            }
+            if let Some(dest) = ui.sim.take_transition() {
+                println!("step {step}: transition -> {}", dest.module);
+                transition = Some(dest.module);
+                break;
+            }
+        }
+        if transition.is_none() {
+            let why = dialogue::running(&ui.sim.runner).map(|o| dialogue::delay_why(&mut ui.sim.runner, &mut ui.sim.lenient, o));
+            println!(
+                "STALLED! running={:?} last_entry={last_entry:?} why={why:?} talk_replies={:?} talk_gui_replies={:?} talk_sel={:?} gui_state={}",
+                dialogue::running(&ui.sim.runner),
+                ui.talk.as_ref().map(|t| t.panel.texts.clone()),
+                ui.talk.as_ref().map(|t| t.gui.replies.iter().map(|r| String::from_utf8_lossy(&r.text).into_owned()).collect::<Vec<_>>()),
+                ui.talk.as_ref().map(|t| t.gui.selection),
+                ui.sim.runner.server.dialogue.gui_state,
+            );
+        }
+        assert!(
+            transition.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("101per")),
+            "outro.dlg hidden continue (R5 a_end_001) must automatically fire and transition to 101PER (got {transition:?})"
+        );
+    }
+
+    #[test]
+    fn prologue_galaxymap_outro_and_skip_and_peragus_awake_hidden_continues() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("001ebo"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res 001ebo");
+        let t = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("chargen tables");
+        let mut ch = tsl_world::chargen::Character::class_selection(&t, &mut tsl_world::chargen::Rand(11)).remove(4);
+        ch.quick(&t);
+        let _ = ch.set_name(b"Meetra Surik");
+        let bic = ch.bic(&t);
+
+        // --- Case 1: 001ebo natural intro (NO spam skip!) + k_sup_galaxymap -> Galaxymap -> outro.dlg with voice_exists ---
+        let mut area = Area::load(&mut res, "001ebo", true).expect("001ebo area");
+        let spot = area.entry.expect("001ebo entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play 001ebo");
+        play.driving = true;
+        let sim = crate::playsim::PlaySim::new_game(&game, "001ebo", &bic, &scene, play.instance).expect("PlaySim 001ebo");
+        let mut ui = PlayUi::with_sim(&game, sim, "001ebo", &play, None, (1280, 720), 55.0).expect("PlayUi 001ebo");
+        ui.load_fades = false;
+        // Enable StreamVoice existence probe + simulate 1.5s voice playback for every VoiceEvent::Start.
+        let files = std::cell::RefCell::new(tsl_audio::files::SoundFiles::new(&game));
+        ui.sim.runner.server.dialogue.voice_exists =
+            Some(std::rc::Rc::new(move |name| tsl_audio::voice::exists(&mut files.borrow_mut(), name)));
+
+        let mut voice_rem = 0.0f32;
+        let step_voice = |ui: &mut PlayUi, voice_rem: &mut f32, dt: f32| {
+            for ev in ui.sim.runner.server.dialogue.take_voice_events() {
+                match ev {
+                    dialogue::VoiceEvent::Start { .. } => {
+                        *voice_rem = 1.0;
+                        ui.sim.runner.server.dialogue.client.voice_playing = true;
+                    }
+                    dialogue::VoiceEvent::Stop => {
+                        *voice_rem = 0.0;
+                        ui.sim.runner.server.dialogue.client.voice_playing = false;
+                    }
+                }
+            }
+            if *voice_rem > 0.0 {
+                *voice_rem -= dt;
+                if *voice_rem <= 0.0 {
+                    ui.sim.runner.server.dialogue.client.voice_playing = false;
+                }
+            }
+        };
+
+        // Let intro.dlg advance naturally to E21 replies WITHOUT spamming skip!
+        let mut reached_intro_replies = false;
+        for step in 0..1600 {
+            let dt = 1.0 / 20.0;
+            ui.headless_movies();
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            step_voice(&mut ui, &mut voice_rem, dt);
+            ui.headless_movies();
+            if ui.shown.captures() {
+                ui.key(KeyCode::Escape, true, &scene, Some(&mut play));
+            } else if ui.talk.is_some() && !ui.dialog.is_message() && ui.dialog.reply_count() >= 2 {
+                println!("CASE1 intro reached replies at step {step} ({:.1}s): {:?}", step as f32 / 20.0, ui.talk.as_ref().map(|t| t.panel.texts.clone()));
+                ui.input_blocks.count_down_at(1000);
+                ui.input(crate::gui_dialog::EV_REPLY_1);
+                reached_intro_replies = true;
+            }
+            if reached_intro_replies && ui.talk.is_none() && !ui.shown.captures() {
+                println!("CASE1 intro completed naturally at step {step} ({:.1}s)", step as f32 / 20.0);
+                break;
+            }
+        }
+        assert!(reached_intro_replies && ui.talk.is_none(), "001ebo intro.dlg must reach replies and close naturally!");
+
+        // Now enable Peragus (planet 8) as `a_galaxy_map` does and run `k_sup_galaxymap`!
+        let _ = ui.sim.runner.engine_call("SetPlanetAvailable", &[Value::Int(8), Value::Int(1)], INVALID);
+        let _ = ui.sim.runner.engine_call("SetPlanetSelectable", &[Value::Int(8), Value::Int(1)], INVALID);
+        tsl_sim::galaxy::select_planet(&mut ui.sim.runner, 8);
+        let mut lenient = tsl_sim::script::Lenient::new(&ui.sim.runner.scripts.defs);
+        let _ = ui.sim.runner.run_script(b"k_sup_galaxymap", INVALID, &mut lenient);
+        let mut gal_transition: Option<String> = None;
+        let mut last_e: Option<u32> = None;
+        for step in 0..1200 {
+            let dt = 1.0 / 20.0;
+            ui.headless_movies();
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            step_voice(&mut ui, &mut voice_rem, dt);
+            ui.headless_movies();
+            let cur_e = dialogue::running(&ui.sim.runner)
+                .and_then(|o| ui.sim.runner.server.dialogue.owned(o))
+                .and_then(|d| d.shown.as_ref().map(|s| s.entry));
+            if cur_e != last_e {
+                println!("CASE1 outro step {step} ({:.1}s): owner={:?} entry={cur_e:?} msg={}", step as f32 / 20.0, dialogue::running(&ui.sim.runner), ui.dialog.is_message());
+                last_e = cur_e;
+            }
+            if let Some(dest) = ui.sim.take_transition() {
+                println!("CASE1 outro transitioned -> {} at step {step}", dest.module);
+                gal_transition = Some(dest.module);
+                break;
+            }
+        }
+        if gal_transition.is_none() {
+            let why = dialogue::running(&ui.sim.runner).map(|o| dialogue::delay_why(&mut ui.sim.runner, &mut ui.sim.lenient, o));
+            panic!("CASE1 k_sup_galaxymap -> outro STALLED! running={:?} last_e={last_e:?} why={why:?} sel={:?} replies={:?}", dialogue::running(&ui.sim.runner), ui.talk.as_ref().map(|t| t.gui.selection), ui.talk.as_ref().map(|t| t.panel.texts.clone()));
+        }
+
+        // --- Case 2: 101per 101awake.dlg natural playback with voice_exists ---
+        let mut res2 = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res 101per");
+        let mut area2 = Area::load(&mut res2, "101per", true).expect("101per area");
+        let spot2 = area2.entry.expect("101per entry");
+        let spawn2 = crate::stand_in_campaign_exile(&mut res2, &mut area2, spot2);
+        let mut scene2 = Scene::build(&mut res2, &area2, 0.0);
+        let mut play2 = crate::play(&mut res2, &mut area2, &mut scene2, spawn2, crate::ini_camera(&game)).expect("play 101per");
+        play2.driving = true;
+        let sim2 = crate::playsim::PlaySim::new_game(&game, "101per", &bic, &scene2, play2.instance).expect("PlaySim 101per");
+        let mut ui2 = PlayUi::with_sim(&game, sim2, "101per", &play2, None, (1280, 720), 55.0).expect("PlayUi 101per");
+        ui2.load_fades = false;
+        let files2 = std::cell::RefCell::new(tsl_audio::files::SoundFiles::new(&game));
+        ui2.sim.runner.server.dialogue.voice_exists =
+            Some(std::rc::Rc::new(move |name| tsl_audio::voice::exists(&mut files2.borrow_mut(), name)));
+        let mut voice_rem2 = 0.0f32;
+        let mut awake_started = false;
+        let mut awake_ended = false;
+        let mut last_e2: Option<u32> = None;
+        for step in 0..2000 {
+            let dt = 1.0 / 20.0;
+            ui2.headless_movies();
+            let _ = ui2.frame(dt, &mut scene2, Some(&mut play2), false);
+            step_voice(&mut ui2, &mut voice_rem2, dt);
+            ui2.headless_movies();
+            if ui2.shown.captures() {
+                ui2.key(KeyCode::Escape, true, &scene2, Some(&mut play2));
+            }
+            if ui2.talk.is_some() {
+                awake_started = true;
+            }
+            let cur_e = dialogue::running(&ui2.sim.runner)
+                .and_then(|o| ui2.sim.runner.server.dialogue.owned(o))
+                .and_then(|d| d.shown.as_ref().map(|s| s.entry));
+            if cur_e != last_e2 {
+                println!("CASE2 101awake step {step} ({:.1}s): entry={cur_e:?}", step as f32 / 20.0);
+                last_e2 = cur_e;
+            }
+            if awake_started && ui2.talk.is_none() && dialogue::running(&ui2.sim.runner).is_none() {
+                println!("CASE2 101awake ended cleanly at step {step} ({:.1}s)", step as f32 / 20.0);
+                awake_ended = true;
+                break;
+            }
+        }
+        if !awake_ended {
+            let why = dialogue::running(&ui2.sim.runner).map(|o| dialogue::delay_why(&mut ui2.sim.runner, &mut ui2.sim.lenient, o));
+            panic!("CASE2 101awake STALLED! started={awake_started} running={:?} last_e={last_e2:?} why={why:?} sel={:?} replies={:?}", dialogue::running(&ui2.sim.runner), ui2.talk.as_ref().map(|t| t.gui.selection), ui2.talk.as_ref().map(|t| t.panel.texts.clone()));
+        }
+    }
+
+    #[test]
+    fn prologue_peragus_regression_pack_solo_vitals_journal_grenade_and_clairvoyance() {
+        use tsl_render::area::Area;
+        use tsl_render::overlay::Overlay;
+        use tsl_render::resources::Resources;
+        use tsl_render::scene::Scene;
+
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res 101per");
+        let t = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("chargen tables");
+        let mut ch = tsl_world::chargen::Character::class_selection(&t, &mut tsl_world::chargen::Rand(11)).remove(4);
+        ch.quick(&t);
+        let _ = ch.set_name(b"TestExile");
+        let bic = ch.bic(&t);
+
+        // 1. Load 101per with fresh CharGen PC (raw object.max_hp == 0, virtual max HP > 1).
+        let mut area = Area::load(&mut res, "101per", true).expect("101per area");
+        let spot = area.entry.expect("101per entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play 101per");
+        let sim = crate::playsim::PlaySim::new_game(&game, "101per", &bic, &scene, play.instance).expect("PlaySim 101per");
+        let mut ui = PlayUi::with_sim(&game, sim, "101per", &play, None, (1280, 720), 55.0).expect("PlayUi 101per");
+        ui.load_fades = false;
+
+        // 1a. `sync_pc_vitals` must preserve full virtual max HP (never clamp CharGen PC down to 1 HP!).
+        let pc = ui.active_controlled_pc();
+        ui.sync_pc_vitals(24, 18);
+        let hp_after = ui
+            .sim
+            .runner
+            .creature_of(pc)
+            .map(|c| c.data.object.current_hit_points())
+            .expect("pc creature");
+        assert!(hp_after >= 20, "sync_pc_vitals must use virtual max HP, not raw 0 -> 1 (got {hp_after})");
+
+        // 1b. `consume_grenade_item` decrements stack 2 -> 1 -> removed -> false.
+        let mut ion = tsl_world::Item::new(tsl_world::ObjectId(0x9911));
+        ion.object.tag = b"g_w_iongren01".to_vec();
+        ion.base_item = 34;
+        ion.stack_size = 2;
+        ui.sim.runner.server.party.items.push(ion);
+        assert!(ui.consume_grenade_item("g_w_iongren01"));
+        assert_eq!(
+            ui.sim.runner.server.party.items.iter().find(|it| it.object.id.0 == 0x9911).map(|it| it.stack_size),
+            Some(1),
+            "First throw must decrement grenade stack 2 -> 1"
+        );
+        assert!(ui.consume_grenade_item("g_w_iongren01"));
+        assert!(
+            ui.sim.runner.server.party.items.iter().all(|it| it.object.id.0 != 0x9911),
+            "Second throw must remove depleted grenade stack"
+        );
+        assert!(!ui.consume_grenade_item("g_w_iongren01"), "Consuming empty grenade stock must return false");
+
+        // 1c. Journal modal popup always clears custom notes and uses "Journal Entry Updated".
+        ui.sim.runner.server.dialogue.gui_state = 0;
+        ui.sim.runner.server.cutscene.fade_panel = false;
+        ui.sim.runner.server.party.journal_toasts.push(("Weird raw quest subtitle".to_string(), 10));
+        ui.flush_summary(&mut scene, Some(&play), 0.0);
+        assert!(ui.summary.journal_notes.is_empty(), "Journal popup must not show custom weird text");
+        assert!(
+            (ui.summary.flags & crate::gui_summary::F_PENDING) != 0,
+            "Journal update must queue status summary modal"
+        );
+
+        // 1d. FreeLook + VideoEffect lazy `cam_res` init uses `DEFAULT_TEXTURE_PACK` so `fx_Clair01`
+        //     always loads for Kreia's wavy screen edge, and videoeffects.2da row 3 activates `Pass::Clairvoyance`!
+        ui.set_freelook_active(true);
+        ui.set_freelook_active(false);
+        let cam_res = ui.cam_res.as_mut().expect("cam_res initialized by FreeLook/VideoEffect");
+        let fx_imgs = tsl_render::effects::images(cam_res);
+        assert!(fx_imgs.clairvoyance.is_some(), "cam_res must load fx_Clair01 for Kreia telepathy wavy screen edge");
+        let mut fe = tsl_render::effects::FrameEffects::default();
+        let vfx_tbl = cam_res.table("videoeffects").expect("videoeffects.2da");
+        let row3 = tsl_render::effects::VideoEffectRow::read(&vfx_tbl, 3);
+        fe.enable_video_effect(3, &row3, true);
+        assert!(
+            fe.dispatch(0x3f, true).contains(&tsl_render::effects::Pass::Clairvoyance),
+            "EnableVideoEffect(3) must activate Pass::Clairvoyance"
+        );
+
+        // 2. Solo Mode toggle (`can_toggle_solo_mode`) works when controlling T3-M4 (`controlled_npc = 8`) with 3C-FD in party!
+        if let Some(t) = ui.sim.runner.server.party.table.as_mut() {
+            t.controlled_npc = 8;
+        }
+        ui.sim.runner.server.party.controlled = Some(pc);
+        ui.sim.runner.server.party.creatures = vec![pc, pc + 1];
+        assert!(
+            ui.can_toggle_solo_mode(),
+            "T3-M4 + 3C-FD in Prologue Garage must allow toggling Solo Mode!"
+        );
+        let solo_before = ui.sim.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode);
+        ui.sim.runner.server.dialogue.gui_state = 0;
+        let _ = ui.key(KeyCode::KeyV, true, &scene, Some(&mut play));
+        let solo_after = ui.sim.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode);
+        assert_ne!(
+            solo_after, solo_before,
+            "Pressing V with T3-M4 + 3C-FD must toggle party Solo Mode!"
+        );
+    }
 }
 
 /// A `--drive` step's named key: pressed once at the step's start.
@@ -10562,6 +11006,8 @@ pub fn drive(
         } else if keys == "camera=freelook" {
             // Caps Lock: the free look, or back to the follow camera (camera_view.rs).
             println!("ui: {}", p.caps_lock(scene, ui.walking_area()));
+            let fl = matches!(p.modes.other, Some(tsl_render::camera_view::Other::FreeLook(_)));
+            ui.set_freelook_active(fl);
         } else if keys == "camera=death" {
             // A test hook: the death camera on the leader as builds it.
             println!("ui: {}", tsl_render::camera_view::death_on_leader(p, scene, ui.walking_area()));

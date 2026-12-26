@@ -405,11 +405,12 @@ fn breakable_of(d: &tsl_world::Door) -> tsl_world::breakable::Breakable {
         locked: d.locked,
         animation: d.object.animation,
         hardness: d.hardness,
+        open_on_bash: false,
     }
 }
 
 /// A placeable as the attack code reads it (tsl-world's `Breakable`): its CSWSObject fields,
-/// lock, and hardness.
+/// lock, open state, and hardness.
 fn breakable_of_placeable(p: &tsl_world::Placeable) -> tsl_world::breakable::Breakable {
     tsl_world::breakable::Breakable {
         kind: tsl_world::breakable::TYPE_PLACEABLE,
@@ -420,10 +421,11 @@ fn breakable_of_placeable(p: &tsl_world::Placeable) -> tsl_world::breakable::Bre
         max_hit_points: p.object.max_hp as i32,
         bonus_hit_points: p.object.bonus_hp as i32,
         min_one_hp: p.object.min_one_hp,
-        open_state: 0,
+        open_state: p.open as u8,
         locked: p.locked,
         animation: p.object.animation,
         hardness: p.hardness,
+        open_on_bash: p.has_inventory != 0 && p.is_body_bag == 0 && p.die_when_empty == 0,
     }
 }
 
@@ -447,6 +449,7 @@ fn write_back_doors(runner: &mut Runner, before: &std::collections::HashMap<u32,
                 p.object.current_hp = now.hit_points as u32;
                 p.object.plot = now.plot;
                 p.locked = now.locked;
+                p.open = u32::from(now.open_state);
                 p.object.animation = now.animation;
             }
             _ => {}
@@ -2251,8 +2254,9 @@ mod tests {
         let round_targets: Vec<u32> = runner.creature_of(pc).unwrap().data.combat_round.actions.iter().map(|a| a.target).collect();
         assert_eq!(round_targets, vec![chest], "AddAttackAction must queue an attack against a locked placeable");
 
-        // 2. Applying instant lethal damage must reduce HP, set plot, fire SCRIPT_EVENT_DEATH,
-        // and schedule DESTROY_OBJECT so CSWSPlaceable spawns its unlocked Remains bag.
+        // 2. Applying instant lethal damage to an inventory container (locker/cylinder) must clamp
+        // HP to 0 (empty health bar), unlock & swing it open (`open = 1`, `animation = 0x275b`),
+        // set plot = 1, fire OnDeath, and NOT schedule DESTROY_OBJECT so it stays in place!
         let mut dmg = GameEffect::new(99, 1);
         dmg.kind = tsl_combat::deliver::EFFECT_DAMAGE;
         dmg.creator = pc;
@@ -2266,14 +2270,17 @@ mod tests {
         ints[0x15] = 0; // NO_MESSAGE
         dmg.ints = Some(ints);
         apply_effect_event(&mut runner, pc, chest, dmg, &mut crate::script::Quiet);
-        let Thing::Placeable(after) = runner.thing(chest).expect("placeable still present until DESTROY_OBJECT") else {
+        let Thing::Placeable(after) = runner.thing(chest).expect("bashed locker must stay in the area") else {
             panic!("expected placeable");
         };
-        assert!((after.object.current_hp as i32) <= 0, "placeable HP must drop to <= 0");
-        assert_eq!(after.object.plot, 1, "dying placeable sets plot=1 until DESTROY_OBJECT runs");
+        assert_eq!(after.object.current_hp as i32, 0, "bashed locker HP must clamp to 0 for an empty health bar");
+        assert_eq!(after.locked, 0, "bashed locker must unlock");
+        assert_eq!(after.open, 1, "bashed locker must swing open");
+        assert_eq!(after.object.animation, 0x275b, "bashed locker must transition to open animation 0x275b");
+        assert_eq!(after.object.plot, 1, "bashed open locker sets plot=1 so it cannot be bashed repeatedly");
         let events: Vec<(u32, u32)> = runner.server.events.events.iter().filter(|e| e.object == chest).map(|e| (e.kind, e.time)).collect();
         assert!(events.iter().any(|&(k, _)| k == tsl_events::kind::SIGNAL_EVENT), "OnDamaged/OnDeath signal events must be queued: {events:?}");
-        assert!(events.iter().any(|&(k, _)| k == tsl_events::kind::DESTROY_OBJECT), "DESTROY_OBJECT must be queued for bashed placeable: {events:?}");
+        assert!(!events.iter().any(|&(k, _)| k == tsl_events::kind::DESTROY_OBJECT), "bashed container locker must NOT schedule DESTROY_OBJECT: {events:?}");
     }
 
     #[test]

@@ -31,6 +31,10 @@ pub struct Breakable {
     pub locked: u32,
     pub animation: u32,
     pub hardness: u8,
+    /// When `true` (inventory container placeables like footlockers & plasteel cylinders), bashing
+    /// to 0 HP unlocks and swings the container open while keeping it in the area with an empty
+    /// health bar (`0 / max_hp`) instead of destroying it into a Remains pouch.
+    pub open_on_bash: bool,
 }
 
 impl Breakable {
@@ -71,7 +75,7 @@ mod tests {
     use super::*;
 
     fn door() -> Breakable {
-        Breakable { kind: TYPE_DOOR, position: [0.0; 3], area: 1, plot: 0, hit_points: 15, max_hit_points: 15, bonus_hit_points: 0, min_one_hp: 0, open_state: 0, locked: 1, animation: 0x2726, hardness: 100 }
+        Breakable { kind: TYPE_DOOR, position: [0.0; 3], area: 1, plot: 0, hit_points: 15, max_hit_points: 15, bonus_hit_points: 0, min_one_hp: 0, open_state: 0, locked: 1, animation: 0x2726, hardness: 100, open_on_bash: false }
     }
 
     #[test]

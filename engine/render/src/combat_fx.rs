@@ -725,6 +725,7 @@ impl Scene {
     pub(crate) fn fx_release(&mut self, i: usize) {
         self.instances[i].hidden = true;
         self.instances[i].attach = None;
+        self.clear_instance_emitters(i);
         let name = self.instances[i].placed.model.clone();
         self.combat_fx.pool.push((name, i));
     }

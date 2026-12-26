@@ -308,6 +308,8 @@ pub struct SimPartySnapshot {
     pub pc_medical_items: Vec<(String, String, String, u32)>,
     /// Real mines / traps in party inventory: `(resref_lowercase, display_name, icon_resref_lowercase, count)`.
     pub pc_mine_items: Vec<(String, String, String, u32)>,
+    /// Real thrown grenades in party inventory: `(resref_lowercase, display_name, icon_resref_lowercase, count)`.
+    pub pc_grenade_items: Vec<(String, String, String, u32)>,
     /// Current `CANDEROUS_CUR_IMPLANT` global (`1..=4`, or `0` if not Mandalore / lacks feat `0xcb`).
     pub pc_mandalore_implant: i8,
     /// True once the Mandalorian Wars Tactical Holoprojector plot beat (`PR_INT_COMBAT > 0`) is unlocked.
@@ -353,6 +355,7 @@ impl Default for SimPartySnapshot {
             pc_movement_rate: 1.0,
             pc_medical_items: Vec::new(),
             pc_mine_items: Vec::new(),
+            pc_grenade_items: Vec::new(),
             pc_mandalore_implant: 0,
             tactical_int_combat: false,
             solo_ring_bout: false,
@@ -558,18 +561,23 @@ fn accumulate_item_stack(
 }
 
 /// Scans the party's live `tsl-sim` inventory for species-aware medical/consumable items
-/// (`pc_medical_items`) and mine/trap kits (`pc_mine_items`).
+/// (`pc_medical_items`), mine/trap kits (`pc_mine_items`), and thrown grenades (`pc_grenade_items`).
 fn collect_party_consumables(
     server: &tsl_sim::server::Server,
     pc: &tsl_world::Creature,
     pc_is_droid: bool,
-) -> (Vec<(String, String, String, u32)>, Vec<(String, String, String, u32)>) {
+) -> (
+    Vec<(String, String, String, u32)>,
+    Vec<(String, String, String, u32)>,
+    Vec<(String, String, String, u32)>,
+) {
     use tsl_world::rules::{Table, int_value};
     let has_tables = server.rules.rule_tables.is_some();
     let mut seen_ids: HashSet<u32> = HashSet::new();
     let mut meds: Vec<(String, String, String, u32)> = Vec::new();
     let mut stims: Vec<(String, String, String, u32)> = Vec::new();
     let mut mines: Vec<(String, String, String, u32)> = Vec::new();
+    let mut grenades: Vec<(String, String, String, u32)> = Vec::new();
 
     fn active_prop<'a>(
         it: &'a tsl_world::Item,
@@ -594,11 +602,12 @@ fn collect_party_consumables(
             continue;
         }
         let count = it.stack_size.max(1);
-        let itemtype = int_value(&server.rules, Table::BaseItems, it.base_item as i32, "itemtype").unwrap_or(0);
+        let itemtype_opt = int_value(&server.rules, Table::BaseItems, it.base_item as i32, "itemtype");
+        let itemtype = itemtype_opt.unwrap_or(0);
         let equipable_slots = int_value(&server.rules, Table::BaseItems, it.base_item as i32, "equipableslots").unwrap_or(0);
 
         // 1. Mines / Trap Kits (`items(2)`, ItemType 0x1c).
-        let is_mine = if has_tables {
+        let is_mine = if itemtype_opt.is_some() {
             itemtype == 0x1c && active_prop(it, 0x2e).is_none_or(|p| p.useable & 0xff != 0)
         } else {
             resref.starts_with("g_i_trapkit")
@@ -608,6 +617,54 @@ fn collect_party_consumables(
             let name = item_display_name(server, it, &resref);
             let icon = item_icon_resref(server, it, "ii_trapkit_001");
             accumulate_item_stack(&mut mines, resref, name, icon, count);
+            continue;
+        }
+
+        // 1b. Thrown Grenades (`baseitems.2da` ItemType 6 -> rows 25..=34 and 97: Frag, Stun,
+        // Thermal Detonator, Poison, Flash, Sonic, Adhesive, CryoBan, Fire/Plasma, Ion).
+        // When `baseitems.2da` is absent (synthetic unit-test servers where `Item::new` defaults
+        // `base_item` to 30), classify purely by tag so default items aren't mistaken for Sonic Grenades.
+        let is_grenade = if let Some(v) = itemtype_opt {
+            v == 6
+        } else {
+            resref.starts_with("g_w_fraggren")
+                || resref.starts_with("g_w_stungren")
+                || resref.starts_with("g_w_thermldet")
+                || resref.starts_with("g_w_poisngren")
+                || resref.starts_with("g_w_flashgren")
+                || resref.starts_with("g_w_sonicgren")
+                || resref.starts_with("g_w_sonicdet")
+                || resref.starts_with("g_w_adhsvgren")
+                || resref.starts_with("g_w_cryobgren")
+                || resref.starts_with("g_w_firegren")
+                || resref.starts_with("g_w_plasmagren")
+                || resref.starts_with("g_w_iongren")
+                || resref.contains("gren")
+                || resref.contains("thermldet")
+        };
+        if is_grenade {
+            let name = item_display_name(server, it, &resref);
+            let fallback_icon = if resref.contains("ion") || it.base_item == 34 {
+                "iw_iongren_001"
+            } else if resref.contains("therm") || it.base_item == 27 {
+                "iw_thermldet_001"
+            } else if resref.contains("cryo") || it.base_item == 32 {
+                "iw_cryobgren_001"
+            } else if resref.contains("fire") || resref.contains("plasma") || it.base_item == 33 {
+                "iw_firegren_001"
+            } else if resref.contains("sonic") || matches!(it.base_item, 30 | 97) {
+                "iw_sonicgren_001"
+            } else if resref.contains("pois") || it.base_item == 28 {
+                "iw_poisngren_001"
+            } else if resref.contains("adhsv") || resref.contains("adhes") || it.base_item == 31 {
+                "iw_adhsvgren_001"
+            } else if resref.contains("stun") || resref.contains("concuss") || it.base_item == 26 {
+                "iw_stungren_001"
+            } else {
+                "iw_fraggren_001"
+            };
+            let icon = item_icon_resref(server, it, fallback_icon);
+            accumulate_item_stack(&mut grenades, resref, name, icon, count);
             continue;
         }
 
@@ -697,7 +754,7 @@ fn collect_party_consumables(
     }
 
     meds.extend(stims);
-    (meds, mines)
+    (meds, mines, grenades)
 }
 
 impl SimPartySnapshot {
@@ -1152,7 +1209,7 @@ impl SimPartySnapshot {
         let rate = if raw_rate.is_finite() && raw_rate > 0.0 { raw_rate } else { 1.0 };
         let quick = feats.contains(&0xc3);
         let pc_movement_rate = tsl_walkmesh::walk::speed_factor(rate, quick);
-        let (pc_medical_items, pc_mine_items) = collect_party_consumables(server, pc, pc_is_droid);
+        let (pc_medical_items, pc_mine_items, pc_grenade_items) = collect_party_consumables(server, pc, pc_is_droid);
         let pc_mandalore_implant = if feats.contains(&0xcb) {
             let raw = tsl_nwscript::commands::globals::name_arg(crate::hud_callbacks::IMPLANT_CURRENT)
                 .map_or(0i8, |n| server.globals.get(&n, tsl_nwscript::commands::globals::Kind::Number) as i8);
@@ -1202,6 +1259,7 @@ impl SimPartySnapshot {
             pc_movement_rate,
             pc_medical_items,
             pc_mine_items,
+            pc_grenade_items,
             pc_mandalore_implant,
             tactical_int_combat,
             solo_ring_bout: tsl_sim::phase_a::active_solo_ring_bout_in_server(server) || solo_story_duel,
@@ -1321,6 +1379,20 @@ pub trait PlaytestHook {
         false
     }
 
+    /// Drains a one-shot vanilla target cycle request (`-1` = Prev / `Q`, `+1` = Next / `E`),
+    /// used when a quick controller `RB` tap in campaign exploration should cycle to the next
+    /// target while `RB + Button` remains reserved for Force/Tech powers.
+    fn take_cycle_target_request(&mut self) -> Option<i8> {
+        None
+    }
+
+    /// Handles a controller D-Pad event (`0x2f..=0x32`) when no vanilla HUD target menu slot
+    /// claimed it (allowing D-Pad to navigate Redeemed's 8-slot bar in open exploration while
+    /// giving targeted lockers/doors/mines first priority for `[Bash | Security | Disable Mine]`).
+    fn on_fallback_dpad(&mut self, _event: u32, _scene: &mut Scene, _play: Option<&mut Play>) -> bool {
+        false
+    }
+
     /// Updates the current diegetic interaction prompt `(verb, display_name)` from the live area
     /// (e.g. `Some(("USE", "Computer Console"))`) so Redeemed HUD renders `[E / A]` prompts cleanly
     /// while the vanilla HUD is hidden.
@@ -1376,6 +1448,11 @@ pub trait PlaytestHook {
 
     /// Drains a pending inventory mine/trap kit activation `(resref_lowercase)`.
     fn take_mine_use_request(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Drains a pending inventory grenade throw consumption `(resref_lowercase)`.
+    fn take_grenade_use_request(&mut self) -> Option<String> {
         None
     }
 
@@ -1734,12 +1811,18 @@ impl Play {
             self.motion.drive.speed = 0.0;
         }
         // The camera follows (CSWCameraOnAStick::Control, after the creatures moved).
+        if self.modes.active() && advance {
+            // The other camera instead (camera_view.rs); the free look turns the player only when running.
+            self.player.facing = self.modes.turned_facing(self.player.facing, self.follow_input.turn, dt);
+            if matches!(self.modes.other, Some(crate::camera_view::Other::FreeLook(_))) {
+                self.motion.player.facing = Vec2::from_angle(self.player.facing);
+                if let Some(instance) = self.instance {
+                    scene.set_transform(instance, self.player.pos + self.shake_offset, self.player.facing - std::f32::consts::FRAC_PI_2);
+                }
+            }
+        }
         let rays = ground.rays_in(scene, self.motion.appearance.as_deref());
         if self.modes.active() {
-            // The other camera instead (camera_view.rs); the free look turns the player only when running.
-            if advance {
-                self.player.facing = self.modes.turned_facing(self.player.facing, self.follow_input.turn, dt);
-            }
             // The death camera of a game over is on the last party member killed, which is not always the player (camera_view.rs `death_on`).
             let (instance, position, facing) = match self.modes.death_subject.filter(|_| matches!(self.modes.other, Some(crate::camera_view::Other::Death(_)))) {
                 Some((instance, position, facing)) => (Some(instance), position, facing),
@@ -2046,13 +2129,50 @@ impl Viewer {
         (class, in_dialog, ui_capturing)
     }
 
+    fn is_freelook_active(&self) -> bool {
+        self.play
+            .as_ref()
+            .is_some_and(|p| matches!(p.modes.other, Some(crate::camera_view::Other::FreeLook(_))))
+    }
+
+    /// Enters or exits first-person free-look camera (`CapsLock` / `R3` outside combat),
+    /// synchronizing the active leader's `appearance.2da` `freelookeffect` (e.g., T3-M4's
+    /// vanilla blue camera filter) and hiding/restoring the player mesh cleanly.
+    pub fn set_free_look(&mut self, enable: bool) {
+        let active = self.is_freelook_active();
+        if active == enable {
+            return;
+        }
+        if enable {
+            let server = self.overlay.as_deref().and_then(|o| o.walking_area());
+            if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
+                println!("{}", play.caps_lock(&self.scene, server));
+            }
+        } else if let Some(play) = self.play.as_mut()
+            && matches!(play.modes.other, Some(crate::camera_view::Other::FreeLook(_)))
+        {
+            play.modes.other = None;
+            println!("free look off: the follow camera");
+        }
+        let now_active = self.is_freelook_active();
+        if let Some(o) = self.overlay.as_mut() {
+            o.set_freelook_active(now_active);
+        }
+    }
+
+    /// Toggles first-person free-look camera (`CapsLock` / `R3` outside combat).
+    pub fn toggle_free_look(&mut self) {
+        let want = !self.is_freelook_active();
+        self.set_free_look(want);
+    }
+
     /// Applies an atomic live Action <-> Classic combat mode switch on `self.playtest` and syncs
     /// HUD visibility, companion ownership, battle music, window title, overlay options, and optional
     /// `mods.ini` persistence.
     pub fn apply_live_combat_mode(&mut self, enabled: bool, announce: bool, persist: bool) {
-        let Some(pt) = self.playtest.as_mut() else {
+        if self.playtest.is_none() {
             return;
-        };
+        }
         // Never leave the player stranded in Free Camera, a stale route, or CapsLock free-look
         // when switching combat modes mid-combat (`F7` or Options -> Mods).
         if let Some(p) = self.play.as_mut() {
@@ -2062,10 +2182,11 @@ impl Viewer {
             }
             p.route = None;
             p.view_override = None;
-            if matches!(p.modes.other, Some(crate::camera_view::Other::FreeLook(_))) {
-                p.modes.other = None;
-            }
         }
+        self.set_free_look(false);
+        let Some(pt) = self.playtest.as_mut() else {
+            return;
+        };
         if pt.is_live_enabled() == enabled {
             if let Some(o) = self.overlay.as_mut() {
                 o.set_redeemed_combat_active(enabled, true);
@@ -2149,11 +2270,12 @@ impl Viewer {
     /// Drains pending bark, medical/consumable item, mine placement, and Mandalore implant requests
     /// from `self.playtest` and dispatches them into the active `Overlay`.
     fn drain_playtest_requests(&mut self) {
-        let (bark, medpac, mine, implant) = match self.playtest.as_mut() {
+        let (bark, medpac, mine, grenade, implant) = match self.playtest.as_mut() {
             Some(pt) => (
                 pt.take_bark_request(),
                 pt.take_medpac_use_request(),
                 pt.take_mine_use_request(),
+                pt.take_grenade_use_request(),
                 pt.take_mandalore_implant_request(),
             ),
             None => return,
@@ -2169,6 +2291,11 @@ impl Viewer {
             }
             if let Some(resref) = mine
                 && o.use_mine_item(&resref)
+            {
+                self.sim_snap_dirty = true;
+            }
+            if let Some(resref) = grenade
+                && o.consume_grenade_item(&resref)
             {
                 self.sim_snap_dirty = true;
             }
@@ -2553,8 +2680,18 @@ impl Viewer {
         }
         self.sync_overlay_hud_flags();
         }
+        // Automatically exit first-person free-look if combat starts or a modal GUI/conversation opens.
+        if self.is_freelook_active()
+            && (framed.captured
+                || ui_capturing
+                || in_dialog
+                || self.playtest.as_ref().is_some_and(|pt| pt.is_live_enabled() && pt.wants_combat_hud()))
+        {
+            self.set_free_look(false);
+        }
         if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
             let captured = framed.captured || sticks_captured;
+            let in_freelook = matches!(play.modes.other, Some(crate::camera_view::Other::FreeLook(_)));
             let held = |key: KeyCode| if !captured && self.keys.contains(&key) { 1.0 } else { 0.0 };
             // W/S and Z/C are the drive's UpDown and LeftRight; A/D the camera's rotate keys;
             // the right button held, mouse look.
@@ -2579,17 +2716,33 @@ impl Viewer {
             }
             input.y = forward;
             let mouse = std::mem::take(&mut self.mouse);
-            // Vertical tilt in StickCamera::orientation multiplies `tilt` by `tilt_rate (100) * dt`;
-            // divide raw mouse-pixel delta by `100 * dt` so mouse tilt is frame-rate independent.
-            let mouse_tilt = mouse.y * (MOUSE_LOOK_DEGREES * 0.35) / (100.0 * dt.max(1.0 / 240.0));
-            play.follow_input = FollowInput {
-                mouse_look: self.looking && !captured,
-                turn: if captured { 0.0 } else { mouse.x * MOUSE_LOOK_DEGREES },
-                tilt: if captured { 0.0 } else { mouse_tilt - pad.look.1 * PAD_TILT_DEGREES },
-                axis: held(KeyCode::KeyD) - held(KeyCode::KeyA) + if captured { 0.0 } else { pad.look.0 },
-                // The overlay's frame put the combat target where it stands.
-                target_position: play.follow_input.target_position,
-            };
+            if in_freelook {
+                // First-person free-look holds the character in place while Mouse / Right Stick /
+                // WASD smoothly look around 360 degrees and tilt up/down.
+                input = Vec2::ZERO;
+                let turn_stick = held(KeyCode::KeyD) - held(KeyCode::KeyA) + if captured { 0.0 } else { pad.look.0 };
+                let tilt_stick = held(KeyCode::KeyW) - held(KeyCode::KeyS) + if captured { 0.0 } else { pad.look.1 };
+                let mouse_fl_tilt = -mouse.y * (MOUSE_LOOK_DEGREES * 0.35) / (60.0 * dt.max(1.0 / 240.0));
+                play.follow_input = FollowInput {
+                    mouse_look: false,
+                    turn: if captured { 0.0 } else { mouse.x * MOUSE_LOOK_DEGREES + turn_stick * 2.5 },
+                    tilt: if captured { 0.0 } else { mouse_fl_tilt + tilt_stick * 1.4 },
+                    axis: 0.0,
+                    target_position: None,
+                };
+            } else {
+                // Vertical tilt in StickCamera::orientation multiplies `tilt` by `tilt_rate (100) * dt`;
+                // divide raw mouse-pixel delta by `100 * dt` so mouse tilt is frame-rate independent.
+                let mouse_tilt = mouse.y * (MOUSE_LOOK_DEGREES * 0.35) / (100.0 * dt.max(1.0 / 240.0));
+                play.follow_input = FollowInput {
+                    mouse_look: self.looking && !captured,
+                    turn: if captured { 0.0 } else { mouse.x * MOUSE_LOOK_DEGREES },
+                    tilt: if captured { 0.0 } else { mouse_tilt - pad.look.1 * PAD_TILT_DEGREES },
+                    axis: held(KeyCode::KeyD) - held(KeyCode::KeyA) + if captured { 0.0 } else { pad.look.0 },
+                    // The overlay's frame put the combat target where it stands.
+                    target_position: play.follow_input.target_position,
+                };
+            }
             let walking = shift || pad.walk;
             let want_interact = self.playtest.as_mut().is_some_and(|pt| pt.take_interact_door_request());
             if want_interact && !captured && !ui_capturing {
@@ -2660,6 +2813,7 @@ impl Viewer {
                 let bark_req = pt.take_bark_request();
                 let medpac_req = pt.take_medpac_use_request();
                 let mine_req = pt.take_mine_use_request();
+                let grenade_req = pt.take_grenade_use_request();
                 let implant_req = pt.take_mandalore_implant_request();
                 if let Some(o) = self.overlay.as_mut() {
                     o.set_hide_vanilla_hud(hide_vanilla_hud);
@@ -2676,6 +2830,11 @@ impl Viewer {
                     }
                     if let Some(resref) = mine_req
                         && o.use_mine_item(&resref)
+                    {
+                        self.sim_snap_dirty = true;
+                    }
+                    if let Some(resref) = grenade_req
+                        && o.consume_grenade_item(&resref)
                     {
                         self.sim_snap_dirty = true;
                     }
@@ -2851,6 +3010,20 @@ impl Viewer {
                 .as_mut()
                 .is_some_and(|pt| pt.on_pad(&pad_name, pad_ids, Some(&frame), &mut self.scene, self.play.as_mut()))
         };
+        if let Some(dir) = self.playtest.as_mut().and_then(|pt| pt.take_cycle_target_request())
+            && !ui_capturing
+            && !loading_wait
+            && class == Class::Play
+            && !self.is_freelook_active()
+        {
+            let key = if dir < 0 { KeyCode::KeyQ } else { KeyCode::KeyE };
+            if let Some(o) = self.overlay.as_mut()
+                && o.key(key, true, &self.scene, self.play.as_mut())
+            {
+                o.key(key, false, &self.scene, self.play.as_mut());
+                self.sim_snap_dirty = true;
+            }
+        }
         self.pad_last = frame;
         let (next_triggers, (lt_pressed, rt_pressed)) = step_triggers(self.pad_triggers_down, frame.triggers);
         self.pad_triggers_down = next_triggers;
@@ -2893,28 +3066,57 @@ impl Viewer {
                     _ => continue,
                 },
                 _ => {
-                    if matches!(event, 0x27 | 0x28 | 0x2f | 0x30 | 0x31 | 0x32)
-                        && self.overlay.as_mut().is_some_and(|o| o.pad_hud_event(event))
-                    {
-                        continue;
-                    }
-                    match event {
-                        0x27 => KeyCode::KeyR,
-                        0x28 => KeyCode::KeyF,
-                        0x29 => {
-                            if let Some(o) = self.overlay.as_mut() {
-                                o.switch_party(true);
+                    if self.is_freelook_active() {
+                        match event {
+                            1 | 0x28 => {
+                                self.set_free_look(false);
+                                continue;
                             }
+                            0xe0 => {
+                                self.set_free_look(false);
+                                KeyCode::Space
+                            }
+                            0xb => {
+                                self.set_free_look(false);
+                                KeyCode::Escape
+                            }
+                            _ => continue,
+                        }
+                    } else {
+                        if matches!(event, 0x27 | 0x28 | 0x2f | 0x30 | 0x31 | 0x32)
+                            && self.overlay.as_mut().is_some_and(|o| o.pad_hud_event(event))
+                        {
                             continue;
                         }
-                        0x2a => KeyCode::KeyV,
-                        0xcc => KeyCode::KeyQ,
-                        0xcd => KeyCode::KeyE,
-                        0xe0 => KeyCode::Space,
-                        0xf2 => KeyCode::KeyX,
-                        1 => KeyCode::CapsLock,
-                        0xb => KeyCode::Escape,
-                        _ => continue,
+                        if matches!(event, 0x2f | 0x30 | 0x31 | 0x32)
+                            && self
+                                .playtest
+                                .as_mut()
+                                .is_some_and(|pt| pt.on_fallback_dpad(event, &mut self.scene, self.play.as_mut()))
+                        {
+                            continue;
+                        }
+                        match event {
+                            0x27 => KeyCode::KeyR,
+                            0x28 => KeyCode::KeyF,
+                            0x29 => {
+                                if let Some(o) = self.overlay.as_mut() {
+                                    o.switch_party(true);
+                                }
+                                continue;
+                            }
+                            0x2a => KeyCode::KeyV,
+                            0xcc => KeyCode::KeyQ,
+                            0xcd => KeyCode::KeyE,
+                            0xe0 => KeyCode::Space,
+                            0xf2 => KeyCode::KeyX,
+                            1 => {
+                                self.toggle_free_look();
+                                continue;
+                            }
+                            0xb => KeyCode::Escape,
+                            _ => continue,
+                        }
                     }
                 }
             };
@@ -3590,6 +3792,10 @@ impl Viewer {
             }
             return false;
         }
+        if pressed && !repeat && code == KeyCode::Escape && !ui_capturing && self.is_freelook_active() {
+            self.set_free_look(false);
+            return false;
+        }
         if !repeat
             && let Some(o) = self.overlay.as_mut()
             && (ui_capturing || !self.playtest.as_ref().is_some_and(|pt| pt.menu_open()))
@@ -3683,8 +3889,8 @@ impl Viewer {
                     }
                 }
                 KeyCode::CapsLock if !repeat => {
-                    if let Some(play) = self.play.as_mut().filter(|p| p.driving) {
-                        println!("{}", play.caps_lock(&self.scene, self.overlay.as_deref().and_then(|o| o.walking_area())));
+                    if !ui_capturing {
+                        self.toggle_free_look();
                     }
                 }
                 // In live gameplay (`overlay.is_some()`), `Tab` is Switch Party Member / Redeemed
@@ -5659,5 +5865,88 @@ mod redeemed_platform_tests {
         viewer.handle_mouse_button(MouseButton::Right, true);
         viewer.handle_mouse_button(MouseButton::Middle, true);
         assert_eq!(*combat_clicks.borrow(), vec![MouseButton::Right, MouseButton::Middle]);
+    }
+
+    #[test]
+    fn grenade_extraction_and_viewer_consume_dispatch() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        // 1. `collect_party_consumables` extracts grenades (`base_item` 25..=34 / 97) with accurate icons & counts.
+        let mut server = tsl_sim::server::Server::blank_for_test();
+        let mut ion = tsl_world::Item::new(tsl_world::ObjectId(0x901));
+        ion.object.tag = b"g_w_iongren01".to_vec();
+        ion.base_item = 34;
+        ion.stack_size = 3;
+        let mut frag = tsl_world::Item::new(tsl_world::ObjectId(0x902));
+        frag.object.tag = b"g_w_fraggren01".to_vec();
+        frag.base_item = 25;
+        frag.stack_size = 2;
+        server.party.items.push(ion);
+        server.party.items.push(frag);
+        let pc = tsl_world::Creature::new(tsl_world::ObjectId(0x1));
+        let (_meds, _mines, grenades) = collect_party_consumables(&server, &pc, false);
+        assert_eq!(grenades.len(), 2);
+        assert_eq!(grenades[0].0, "g_w_iongren01");
+        assert_eq!(grenades[0].2, "iw_iongren_001");
+        assert_eq!(grenades[0].3, 3);
+        assert_eq!(grenades[1].0, "g_w_fraggren01");
+        assert_eq!(grenades[1].2, "iw_fraggren_001");
+        assert_eq!(grenades[1].3, 2);
+
+        // 2. `Viewer::drain_playtest_requests` routes `take_grenade_use_request` -> `Overlay::consume_grenade_item`.
+        struct GrenOverlay {
+            consumed: Rc<RefCell<Vec<String>>>,
+        }
+        impl Overlay for GrenOverlay {
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> crate::overlay::Framed {
+                Default::default()
+            }
+            fn key(&mut self, _key: KeyCode, _pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn consume_grenade_item(&mut self, resref: &str) -> bool {
+                self.consumed.borrow_mut().push(resref.to_string());
+                true
+            }
+            fn draw(&mut self, _d: &wgpu::Device, _q: &wgpu::Queue, _t: &wgpu::TextureView, _f: wgpu::TextureFormat, _s: (u32, u32), _g: f32) {}
+        }
+        struct GrenHook {
+            req: Option<String>,
+        }
+        impl PlaytestHook for GrenHook {
+            fn wants_combat_hud(&self) -> bool {
+                false
+            }
+            fn take_grenade_use_request(&mut self) -> Option<String> {
+                self.req.take()
+            }
+        }
+        let consumed = Rc::new(RefCell::new(Vec::new()));
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 800,
+                height: 600,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "grenade-dispatch-test".into(),
+        );
+        viewer.overlay = Some(Box::new(GrenOverlay { consumed: consumed.clone() }));
+        viewer.playtest = Some(Box::new(GrenHook { req: Some("g_w_iongren01".to_string()) }));
+        viewer.drain_playtest_requests();
+        assert_eq!(*consumed.borrow(), vec!["g_w_iongren01".to_string()]);
     }
 }

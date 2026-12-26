@@ -453,7 +453,9 @@ impl TlkHost for DialogHost<'_> {
         u8::from(self.player.female)
     }
     fn set_tlk_gender(&mut self, _gender: u8) {}
-    fn clear_tlk_bit0(&mut self) {}
+    fn clear_tlk_bit0(&mut self) {
+        self.player.skip.set(0);
+    }
     /// CTlkTable::ParseStr: the talk table's tokens (gui_dialog.rs `substitute`).
     fn parse_str(&mut self, text: &mut Vec<u8>) {
         let host = &self.world.host;

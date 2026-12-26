@@ -285,7 +285,7 @@ impl InGameDialog {
     }
 
     /// The line's video effect: -1 is -2; -2 turns the effect off unless holds it.
-    fn effect<H: LookHost>(&self, host: &mut H, effect: i32) {
+    pub(crate) fn effect<H: LookHost>(&self, host: &mut H, effect: i32) {
         let effect = if effect == -1 { -2 } else { effect };
         if effect != -2 {
             host.video_effect(effect);

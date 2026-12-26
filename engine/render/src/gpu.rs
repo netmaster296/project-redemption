@@ -1827,6 +1827,9 @@ impl Gpu {
             if fx_plan.iter().any(|p| matches!(p, Pass::ScanNoise { .. })) || matches!(fx_post, Some(Pass::ScanNoise { .. })) {
                 fx.step_noise(&self.queue, scene.time);
             }
+            if fx_plan.iter().any(|p| matches!(p, Pass::Clairvoyance | Pass::Fury | Pass::Distortion)) {
+                fx.step_distortion(&self.queue, scene.time);
+            }
             fx.begin_frame();
         }
         let fx_inputs = PassInputs { blur_factor: self.frame_fx.blur_factor, rows: self.frame_fx.matrix_rows(), fury: self.frame_fx.fury };

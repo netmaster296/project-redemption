@@ -445,6 +445,7 @@ pub enum ImpactVfxKind {
     GuardBreak,
     BladeClash,
     MuzzleFlash,
+    BlasterImpact,
 }
 
 /// Live 3D ballistic contact-spark & flash burst anchored at exact world-space `origin`.
@@ -7243,6 +7244,7 @@ fn draw_world_impact_bursts(
             ImpactVfxKind::GuardBreak => ([1.0, 0.78, 0.26], [1.0, 0.84, 0.30], 22.0, 16u32, 3.4),
             ImpactVfxKind::UnarmedHit => ([0.98, 0.88, 0.64], [1.0, 0.90, 0.60], 22.0, 12u32, 2.8),
             ImpactVfxKind::MuzzleFlash => ([1.0, 0.68, 0.16], [1.0, 0.90, 0.42], 44.0, 10u32, 3.4),
+            ImpactVfxKind::BlasterImpact => ([1.0, 0.56, 0.14], [1.0, 0.84, 0.28], 38.0, 22u32, 4.4),
         };
 
         // 1. Incandescent contact starburst & plasma flash right at exact 3D contact point!
@@ -7289,10 +7291,14 @@ fn draw_world_impact_bursts(
                 }
             }
 
-            // 2. Crisp expanding impact shock-ring (Golden Guard-Shatter ring on GuardBreak, white-gold ring on Crit/Unarmed)
+            // 2. Crisp expanding impact shock-ring (Golden Guard-Shatter ring on GuardBreak, plasma flare ring on BlasterImpact/Crit/Unarmed)
             let show_ring = matches!(
                 b.kind,
-                ImpactVfxKind::GuardBreak | ImpactVfxKind::SaberCrit | ImpactVfxKind::BladeClash | ImpactVfxKind::UnarmedHit
+                ImpactVfxKind::GuardBreak
+                    | ImpactVfxKind::SaberCrit
+                    | ImpactVfxKind::BladeClash
+                    | ImpactVfxKind::UnarmedHit
+                    | ImpactVfxKind::BlasterImpact
             );
             if show_ring {
                 let ring_r = core_r * px_scale * (0.45 + 1.25 * t.powf(0.75));

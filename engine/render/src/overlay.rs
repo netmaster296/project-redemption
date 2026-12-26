@@ -205,6 +205,10 @@ pub trait Overlay {
     fn video_effect(&mut self) -> Option<crate::effects::ScriptEffect> {
         None
     }
+    /// Notifies the overlay when first-person free-look camera (`CapsLock` / `R3`) enters or exits
+    /// so it applies the leader's `appearance.2da` `freelookeffect` (e.g., T3-M4's blue droid camera
+    /// filter in `videoeffects.2da` row 1) and hides the player's own mesh while looking through it.
+    fn set_freelook_active(&mut self, _active: bool) {}
     /// The takeover ended after `seconds`.
     fn takeover_done(&mut self, seconds: f64) {
         let _ = seconds;
@@ -422,6 +426,10 @@ pub trait Overlay {
     }
     /// Lays/uses a real mine/trap kit inventory item (by lowercase resref) at the active party leader's location.
     fn use_mine_item(&mut self, _resref: &str) -> bool {
+        false
+    }
+    /// Consumes one real grenade item (by lowercase resref) from party/PC inventory when thrown in Redeemed Combat.
+    fn consume_grenade_item(&mut self, _resref: &str) -> bool {
         false
     }
     /// Switches Mandalore's active implant (`1..=4`, updating `CANDEROUS_CUR_IMPLANT` and triggering

@@ -1314,6 +1314,9 @@ impl Scene {
         let transform = self.item_transform(item);
         let Some(e) = inst.chunk_of else { return vec![transform] };
         let Some(emitter_slot) = self.emitters.get(e) else { return Vec::new() };
+        if self.instances.get(emitter_slot.instance).is_none_or(|parent| parent.hidden) {
+            return Vec::new();
+        }
         let emitter = &emitter_slot.emitter;
         let turns = emitter.values.get(particles::key::PARTICLE_ROT) != 0.0;
         emitter
@@ -1324,6 +1327,20 @@ impl Scene {
                 Mat4::from_rotation_translation(rotation, p.pos) * transform
             })
             .collect()
+    }
+
+    /// Clears all live particles & detonation state on every emitter owned by `instance` so
+    /// released VFX/trap models (such as `v_mnfrag` / `v_grnfrag_fnf` `Parts_07` explosion debris
+    /// chunks) disappear immediately instead of freezing in place once the parent is hidden.
+    pub(crate) fn clear_instance_emitters(&mut self, instance: usize) {
+        for slot in &mut self.emitters {
+            if slot.instance == instance {
+                slot.emitter.particles.clear();
+                slot.emitter.blasts.clear();
+                slot.emitter.detonate = false;
+                slot.anim_time = None;
+            }
+        }
     }
 
     /// Lightsabers ignited ("powered", as CSWCItem::PowerItem plays it in combat) or not
@@ -3492,10 +3509,22 @@ fn material(res: &mut Resources, placed: &Placed, node: &tsl_formats::mdl::Node,
     // explicitly coloured additive/decal meshes (e.g., mine `fx_static` bubbles keying c100)
     // keep their authored colour.
     let node_self_illum = anim::static_value(node, 100, 3).map(|v| Vec3::new(v[0], v[1], v[2]));
+    let is_mine_bubble = placed.model.to_ascii_lowercase().starts_with("v_mn")
+        && diffuse_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("fx_static"));
     let self_illum = if txi.flag("decal") == Some(true) {
-        node_self_illum.filter(|c| *c != Vec3::ZERO).unwrap_or(Vec3::ONE)
+        let base = node_self_illum.filter(|c| *c != Vec3::ZERO).unwrap_or(Vec3::ONE);
+        if is_mine_bubble && base.x > 0.35 && base.z < 0.35 {
+            Vec3::new(1.0, 0.32, 0.72)
+        } else {
+            base
+        }
     } else {
-        node_self_illum.unwrap_or(Vec3::ZERO)
+        let base = node_self_illum.unwrap_or(Vec3::ZERO);
+        if is_mine_bubble && base.x > 0.35 && base.z < 0.35 {
+            Vec3::new(1.0, 0.32, 0.72)
+        } else {
+            base
+        }
     };
     let alpha = anim::static_value(node, 132, 1).map_or(1.0, |v| v[0]);
     let water_alpha = txi.number("wateralpha").unwrap_or(1.0);
@@ -3805,5 +3834,130 @@ mod regression_tests {
         let mut static_item = item;
         static_item.is_object = false;
         assert!(scene.shell_positions(&static_item, 0.05).is_none());
+    }
+
+    #[test]
+    fn pink_mine_bubble_hides_immediately_on_disarm_and_clear_instance_emitters_drops_debris() {
+        let mut scene = Scene::blank();
+        let mine_model = Model::parse_ascii(
+            b"newmodel v_mnfrag\n\
+              beginmodelgeom v_mnfrag\n\
+              node dummy v_mnfrag\n\
+                parent NULL\n\
+              endnode\n\
+              node trimesh Sphere02\n\
+                parent v_mnfrag\n\
+                bitmap fx_static\n\
+                render 1\n\
+              endnode\n\
+              endmodelgeom v_mnfrag\n\
+              donemodel v_mnfrag\n",
+        )
+        .expect("mine model");
+        let placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "v_mnfrag".into(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: String::new(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let inst = scene.add_instance_for_test(mine_model.into(), placed, None, false);
+        scene.items.push(DrawItem {
+            instance: inst,
+            node: 1,
+            name: "Sphere02".into(),
+            geometry: Rc::new(Geometry::default()),
+            skin: None,
+            material: Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::new(0.95, 0.15, 0.05), // vanilla warm red/orange before pink tint
+                alpha: 0.9,
+                diffuse_texture: None,
+                lightmap: None,
+                envmap: None,
+                blending: Blend::Normal,
+                water_alpha: 1.0,
+                transparency_hint: 1,
+                background: false,
+                uv_scroll: None,
+                flipbook: None,
+                two_sided: false,
+            },
+            is_object: true,
+            affected_by_fog: true,
+            dangly: None,
+            grass: None,
+            tweak: None,
+        });
+        scene.material_anims.entries.push((0, Vec3::new(0.95, 0.15, 0.05), 0.9));
+        scene.combat_fx.trap_models.push(crate::trap_fx::TrapModel {
+            trigger: 0x77,
+            trap_type: 3,
+            client: crate::trigger_client::TriggerClient::new(vec![[0.0; 3]]),
+            instance: Some(inst),
+            exploded: false,
+            disarmed: false,
+            said: None,
+        });
+
+        // 1. Live detected mine bubble tints to KOTOR II translucent pink!
+        scene.refresh_materials();
+        let pink = scene.items[0].material.self_illum;
+        assert!(pink.x > 0.9 && pink.z > 0.65 && pink.y < 0.45, "Expected pink mine bubble tint, got {pink:?}");
+        assert!(scene.items[0].material.alpha > 0.5, "Live mine bubble must stay visible");
+
+        // 2. Disarmed/recovered mine immediately drops its bubble alpha to 0.0 while playing deactivate!
+        scene.combat_fx.trap_models[0].disarmed = true;
+        scene.refresh_materials();
+        assert_eq!(scene.items[0].material.alpha, 0.0, "Disarmed/recovered mine bubble must vanish immediately");
+
+        // 3. Clearing emitters on a released VFX instance clears all stuck explosion debris particles!
+        let mut emitter = crate::particles::Emitter::new(
+            crate::particles::EmitterDef {
+                update: crate::particles::Update::Explosion,
+                render: crate::particles::Render::Normal,
+                blend: crate::particles::ParticleBlend::Normal,
+                spawn_type: 0,
+                flags: 0,
+                grid: (1, 1),
+                texture: String::new(),
+                chunk: Some("Parts_07".into()),
+                two_sided: false,
+                looping: false,
+                render_order: 0,
+                branch_count: 0,
+                smoothing: false,
+                frame_blending: false,
+            },
+            crate::particles::Values::default(),
+        );
+        emitter.detonate = true;
+        emitter.particles.push(crate::particles::Particle {
+            pos: Vec3::new(1.0, 2.0, 3.0),
+            stuck: true,
+            ..Default::default()
+        });
+        scene.emitters.push(SceneEmitter {
+            instance: inst,
+            node: 0,
+            emitter,
+            texture: None,
+            fogged: true,
+            anim_time: Some(0.5),
+            target: None,
+        });
+        scene.clear_instance_emitters(inst);
+        assert!(scene.emitters[0].emitter.particles.is_empty(), "Stuck debris particles must be cleared");
+        assert!(!scene.emitters[0].emitter.detonate);
+        assert!(scene.emitters[0].anim_time.is_none());
     }
 }

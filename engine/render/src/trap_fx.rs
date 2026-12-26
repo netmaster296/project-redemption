@@ -172,6 +172,11 @@ impl Scene {
     /// animation is queued where AnimationUpdate leaves it, as the blast is (`trap_explodes`). One log line.
     pub fn trap_disarmed(&mut self, trigger: u32) {
         let held = self.combat_fx.trap_models.iter().position(|t| t.trigger == trigger);
+        if let Some(k) = held
+            && (self.combat_fx.trap_models[k].disarmed || self.combat_fx.trap_models[k].exploded)
+        {
+            return;
+        }
         let shown = match held {
             Some(k) => {
                 let table = self.anim_rows();
@@ -194,6 +199,14 @@ impl Scene {
             None => "the client holds no model for it (the default client draws no trap model)".to_string(),
         };
         println!("ui: trap: trigger {trigger:#x} is disarmed: no sound; {shown}");
+    }
+
+    /// True if `trigger` is already playing its explosion or disarm animation.
+    pub fn trap_is_finishing(&self, trigger: u32) -> bool {
+        self.combat_fx
+            .trap_models
+            .iter()
+            .any(|t| t.trigger == trigger && (t.exploded || t.disarmed))
     }
 
     /// The 'D' with any BYTE but 1 and 2: the trigger deleted from the game object array, its model with it. Whether

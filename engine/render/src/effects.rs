@@ -415,6 +415,8 @@ pub struct EffectImages {
     pub noise_txi: Option<(String, u32, u32)>,
     /// distortiontex.
     pub distortion: Option<Image>,
+    /// Optional TXI source + dimensions for animating distortiontex (`RingDistortTextureController`) per frame.
+    pub distortion_txi: Option<(String, u32, u32)>,
     /// fx_Clair01.
     pub clairvoyance: Option<Image>,
     /// fx_Fury01, 02, 03.
@@ -703,6 +705,8 @@ pub struct EffectsGpu {
     blank: wgpu::TextureView,
     frame_copy: Option<((u32, u32), wgpu::Texture)>,
     normal: Option<wgpu::TextureView>,
+    normal_tex: Option<(wgpu::Texture, u32, u32)>,
+    normal_runner: Option<crate::proc_tex::run::Runner>,
     noise: Option<wgpu::TextureView>,
     noise_tex: Option<(wgpu::Texture, u32, u32)>,
     noise_runner: Option<crate::proc_tex::run::Runner>,
@@ -826,6 +830,8 @@ impl EffectsGpu {
             blank: blank_texture.create_view(&Default::default()),
             frame_copy: None,
             normal: None,
+            normal_tex: None,
+            normal_runner: None,
             noise: None,
             noise_tex: None,
             noise_runner: None,
@@ -863,7 +869,22 @@ impl EffectsGpu {
 
     /// Hands the images over (Scene::Scene's textures).
     pub fn set_images(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, images: &EffectImages) {
-        self.normal = images.distortion.as_ref().map(|i| Self::upload(device, queue, i));
+        match &images.distortion {
+            Some(i) => {
+                let (tex, view) = Self::upload_tex(device, queue, i);
+                self.normal = Some(view);
+                self.normal_tex = Some((tex, i.width, i.height));
+            }
+            None => {
+                self.normal = None;
+                self.normal_tex = None;
+            }
+        }
+        self.normal_runner = images.distortion_txi.as_ref().and_then(|(txi, w, h)| {
+            let mut r = crate::proc_tex::run::Runner::default();
+            let blank = vec![0u8; (*w * *h * 4) as usize];
+            r.add("distortiontex", txi, &blank, *w, *h, (1, 1)).then_some(r)
+        });
         match &images.noise {
             Some(i) => {
                 let (tex, view) = Self::upload_tex(device, queue, i);
@@ -889,6 +910,23 @@ impl EffectsGpu {
     /// Steps the procedural `filmnoisetex` controller for one frame so camera scan-noise flickers.
     pub fn step_noise(&mut self, queue: &wgpu::Queue, time: f32) {
         let (Some(runner), Some((tex, w, h))) = (&mut self.noise_runner, &self.noise_tex) else { return };
+        for (_, rgba) in runner.step(time) {
+            if rgba.len() >= (*w * *h * 4) as usize {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    &rgba,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*w * 4), rows_per_image: Some(*h) },
+                    wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
+                );
+            }
+        }
+    }
+
+    /// Steps the procedural `distortiontex` (`RingDistortTextureController`) controller for one
+    /// frame so Clairvoyance (Kreia's Force telepathy/telekinesis wavy edges), Force Fury, and
+    /// screen-space distortion ripples animate smoothly in real time.
+    pub fn step_distortion(&mut self, queue: &wgpu::Queue, time: f32) {
+        let (Some(runner), Some((tex, w, h))) = (&mut self.normal_runner, &self.normal_tex) else { return };
         for (_, rgba) in runner.step(time) {
             if rgba.len() >= (*w * *h * 4) as usize {
                 queue.write_texture(
@@ -1233,6 +1271,17 @@ pub fn images(resources: &mut crate::resources::Resources) -> EffectImages {
             (w > 0 && h > 0).then_some((text, w, h))
         });
     let distortion = procedural_image(resources, "distortiontex", 30);
+    let distortion_txi = resources
+        .read("distortiontex", "txi")
+        .ok()
+        .flatten()
+        .and_then(|bytes| {
+            let text = tsl_formats::text::decode(&bytes);
+            let parsed = tsl_formats::txi::Txi::parse(&text);
+            let w = parsed.number("defaultwidth").unwrap_or(32.0) as u32;
+            let h = parsed.number("defaultheight").unwrap_or(32.0) as u32;
+            (w > 0 && h > 0).then_some((text, w, h))
+        });
     println!(
         "effects: filmnoisetex {}, distortiontex {}",
         if noise.is_some() { "from its controller (RandomTextureController)" } else { "missing: the stand-in" },
@@ -1247,6 +1296,7 @@ pub fn images(resources: &mut crate::resources::Resources) -> EffectImages {
         noise: noise.or_else(|| Some(stand_in_noise())),
         noise_txi,
         distortion: distortion.or_else(|| Some(stand_in_distortion())),
+        distortion_txi,
         clairvoyance: load("fx_Clair01"),
         fury: [load("fx_Fury01"), load("fx_Fury02"), load("fx_Fury03")],
     }

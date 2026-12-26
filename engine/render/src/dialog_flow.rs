@@ -472,6 +472,8 @@ impl InGameDialog {
                 self.entry_placed_camera(host, e.line.camera_id, e.line.wait, e.line.effect);
                 host.dialog_camera();
                 host.dialog_camera_behaviour();
+            } else if e.line.effect >= 0 {
+                self.effect(host, e.line.effect);
             }
         } else if !self.start_camera_animation(e.camera_animation, e.camera_time, host) {
             if !self.camera_ready {
@@ -494,7 +496,8 @@ impl InGameDialog {
 
     pub fn reply_list<H: ReplyHost>(&mut self, host: &mut H, arg: u32, value: u32) {
         let count = self.replies.len();
-        let first_empty = self.replies.first().is_none_or(|r| r.text.is_empty());
+        let live_count = count.saturating_sub(arg as usize);
+        let first_empty = self.replies.first().is_none_or(|r| r.text.iter().all(|b| b.is_ascii_whitespace()));
         if count > 1 || (count != 0 && !first_empty) {
             host.show_mouse(0xffff);
         }
@@ -502,7 +505,7 @@ impl InGameDialog {
             return;
         }
         let player = player_client_id(host);
-        if count == 1 && first_empty {
+        if (count == 1 || live_count == 1) && first_empty {
             host.show_replies(self.panel_3c, &self.replies, arg, 0);
             host.set_panel_68(self.panel_3c, value);
             host.panel_vf80(self.panel_3c, &self.replies[0].text);

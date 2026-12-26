@@ -81,8 +81,9 @@ const SCRIPT_EVENT_DEATH: u16 = 10;
 /// Delay (ms) before a bashed placeable executes DESTROY_OBJECT (ClosePlaceable + SpawnBodyBag + Delete).
 const PLACEABLE_DESTROY_DELAY_MS: u32 = 500;
 /// The closed door's animation and the placeable's (0x2726, 0x275c: the ones the handler plays
-/// back), and the one it sets (0x271e).
+/// back), the bashed-open placeable animation (0x275b), and the damaged recoil animation (0x271e).
 const ANIMATION_DOOR_CLOSED: u32 = 0x2726;
+const ANIMATION_PLACEABLE_OPEN: u32 = 0x275b;
 const ANIMATION_PLACEABLE_CLOSED: u32 = 0x275c;
 const ANIMATION_DAMAGED: u32 = 0x271e;
 
@@ -110,26 +111,33 @@ fn damage_door<W: CombatWorld + ?Sized>(w: &mut W, o: W::Object, creator: u32, t
     // : the creator as a creature (CServerExoApp::GetCreatureByGameObjectID).
     let attacker = w.creature_by_object_id(creator)?;
     let mut total = total;
-    if worked_out == 0 {
+    let animation_before = if worked_out == 0 {
         let power = if flags & PHYSICAL == 0 { 6 } else { 0 };
         total = damage::damage_immunity(w, o, attacker, total, flags as u16, 0, 0)?;
         total = damage::damage_resistance(w, o, attacker, total, flags as u16, 0, 0, 0)?;
         if power != 6 {
             total = damage::damage_reduction(w, o, attacker, total, power as u8, 0, 0)?;
         }
-        // : a door that is closed (0x2726; a placeable's 0x275c) has the animation played back
-        // by an event and shows 0x271e meanwhile.
-        let animation = w.object_animation(o)?;
-        if animation == ANIMATION_DOOR_CLOSED || animation == ANIMATION_PLACEABLE_CLOSED {
-            w.add_event(0, 0, creator, id, EVENT_PLAY_ANIMATION, EventData::Value(animation))?;
-            w.set_object_animation(o, ANIMATION_DAMAGED)?;
-        }
-    }
+        Some(w.object_animation(o)?)
+    } else {
+        None
+    };
     // : the client's note when the creator is the client's player creature.
     if w.client_player_creature_id()? == client_id(creator) {
         w.client_note(client_id(id), 0, total);
     }
     object_do_damage(w, o, total)?;
+    let dead = w.object_dead(o)?;
+    // Non-lethal hit on a closed door/placeable: recoil into 0x271e and restore closed animation.
+    // Skip restoring closed animation when the hit breaks the door/locker open so the open
+    // transition plays cleanly without snapping back to closed.
+    if !dead
+        && let Some(animation) = animation_before
+        && (animation == ANIMATION_DOOR_CLOSED || animation == ANIMATION_PLACEABLE_CLOSED)
+    {
+        w.add_event(0, 0, creator, id, EVENT_PLAY_ANIMATION, EventData::Value(animation))?;
+        w.set_object_animation(o, ANIMATION_DAMAGED)?;
+    }
     // : OnDamaged (a script event 4 from the creator, delta 0, with SetInteger(0, the damage) at ).
     w.add_script_event_integer(creator, id, EVENT_SIGNAL, SCRIPT_EVENT_DAMAGED, total)?;
     // : the combat message (the creator, the object, the effect's integers), and for a creature
@@ -142,13 +150,20 @@ fn damage_door<W: CombatWorld + ?Sized>(w: &mut W, o: W::Object, creator: u32, t
         w.set_combat_state(a, INVALID)?;
         w.broadcast_combat(a, message, 0)?;
     }
-    // : GetDead == 1: for a door, set plot, unlock and open; for a placeable, fire OnDeath and
-    // schedule DESTROY_OBJECT (which closes any open container, spawns the unlocked Remains bag
-    // with its items, and removes the broken placeable). Clear attacker actions in both cases.
-    if w.object_dead(o)? {
+    // : GetDead == 1:
+    // - Door: set plot, unlock and open.
+    // - Container placeable (`open_on_bash`): clamp HP to 0 (empty health bar), set plot, unlock
+    //   and swing open (`0x275b`) in place without deleting into a Remains pouch.
+    // - Other destructible placeables: fire OnDeath and schedule DESTROY_OBJECT.
+    if dead {
         w.set_object_plot(o, 1)?;
         if is_door {
             w.door_unlock_open(o, creator)?;
+        } else if w.placeable_opens_on_bash(o) {
+            w.set_hit_points_field(o, 0);
+            w.set_object_animation(o, ANIMATION_PLACEABLE_OPEN)?;
+            w.placeable_bash_open(o, creator)?;
+            w.add_event(0, 0, creator, id, EVENT_SIGNAL, EventData::ScriptEvent(SCRIPT_EVENT_DEATH))?;
         } else {
             w.add_event(0, 0, creator, id, EVENT_SIGNAL, EventData::ScriptEvent(SCRIPT_EVENT_DEATH))?;
             w.add_event(0, PLACEABLE_DESTROY_DELAY_MS, creator, id, EVENT_DESTROY, EventData::Value(0))?;

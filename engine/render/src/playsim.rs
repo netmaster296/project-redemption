@@ -235,6 +235,9 @@ pub struct PlaySim {
     /// Dynamic live state of Redeemed Combat mode (starts from initial pack/env state and flips
     /// instantaneously on live Action <-> Classic switches without restarting).
     pub(crate) redeemed_live_active: bool,
+    /// True while first-person free-look (`CapsLock` / `R3`) is active, hiding the active PC's
+    /// mesh (and attached parts) so their own dome/head never clips into the first-person lens.
+    pub(crate) freelook_active: bool,
     /// Number of active beneficial buffs currently running in Redeemed Action Combat (e.g.
     /// Knight Speed, Valor, Energy/Force Resistance, Stims) for the vanilla portrait buff icon.
     pub(crate) redeemed_good_buffs: u8,
@@ -300,7 +303,7 @@ impl PlaySim {
         let redeemed_live_active = if pack_mounted { Self::redeemed_mode_active_initial(scene) } else { false };
         // Expansion content (Phases A-D & Peragus Superboss) mounts whenever the pack is present,
         // independent of whether the player starts in Classic or Redeemed Action combat mode!
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active, redeemed_good_buffs: 0, pack_mounted, phase_a_lights_module: None };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, pack_mounted, phase_a_lights_module: None };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -1828,7 +1831,26 @@ impl PlaySim {
                 scene.trap_model_add(oid.0, tr.trap_type, corners);
             }
         }
-        self.traps.retain(|id| live_traps.contains(id));
+        // Drain authoritative server trap trigger deletions (`mode == 1` exploded, `mode == 2`
+        // disarmed, else instant delete) so mine blasts on doors/floors play `activate` + sound
+        // and clean up cleanly in `Match` mode just like `Messages` mode.
+        for deleted in tsl_sim::presentation::take_trap_triggers_deleted(&mut self.runner) {
+            self.traps.remove(&deleted.trigger);
+            match deleted.mode {
+                1 => scene.trap_explodes(deleted.trigger, deleted.trap_type, deleted.position),
+                2 => scene.trap_disarmed(deleted.trigger),
+                _ => {
+                    scene.trap_model_delete(deleted.trigger);
+                }
+            }
+        }
+        let gone_traps: Vec<u32> = self.traps.iter().copied().filter(|id| !live_traps.contains(id)).collect();
+        for gone in gone_traps {
+            self.traps.remove(&gone);
+            if !scene.trap_is_finishing(gone) {
+                scene.trap_disarmed(gone);
+            }
+        }
     }
 
     /// The per-frame mirror of the creatures: the attacks, bolts and swings the server resolved, and each creature
@@ -2218,7 +2240,7 @@ impl PlaySim {
             {
                 let stealth_mode = self.runner.server.state(self.pc).is_some_and(|s| s.perception.stealth_mode != 0);
                 let cloaked = stealth_mode || has_vfx_cloak(c);
-                let unrendered = c.data.will_not_render != 0 || hidden_set.contains(&self.pc);
+                let unrendered = c.data.will_not_render != 0 || hidden_set.contains(&self.pc) || self.freelook_active;
                 let size = scene.vfx_size_category(c.data.stats.appearance_type as u32);
                 entries.push((self.pc, instance, cloaked, unrendered, true, size, c.data.object.position()));
             }
