@@ -128,6 +128,9 @@ pub(crate) fn kotor_ehawk_to_ship(v: Vec3) -> Vec3 {
 pub(crate) enum SpaceModelId {
     EbonHawk,
     EbonHawkCockpit,
+    EbonHawkYoke,
+    PilotArmRight,
+    PilotArmLeft,
     Turret,
     S100Stinger,
     S250ChelaAce,
@@ -178,6 +181,9 @@ impl SpaceModelId {
     pub(crate) const ALL: &'static [Self] = &[
         Self::EbonHawk,
         Self::EbonHawkCockpit,
+        Self::EbonHawkYoke,
+        Self::PilotArmRight,
+        Self::PilotArmLeft,
         Self::Turret,
         Self::S100Stinger,
         Self::S250ChelaAce,
@@ -281,6 +287,9 @@ impl SpaceModelId {
             Self::HoloNetComms => ("holonet_comms", crate::space_models::sculpt_holonet_comms_ship),
             Self::Kt400Carrier => ("kt400_carrier", crate::space_models::sculpt_kt400_droid_carrier),
             Self::TibannaTanker => ("tibanna_tanker", crate::space_models::sculpt_tibanna_tanker),
+            Self::EbonHawkYoke => ("ebon_hawk_yoke", BakedTexturedModel::default),
+            Self::PilotArmRight => ("pilot_arm_r", BakedTexturedModel::default),
+            Self::PilotArmLeft => ("pilot_arm_l", BakedTexturedModel::default),
             Self::MissileConcussion => ("ordnance_concussion", BakedTexturedModel::default),
             Self::MissileProton => ("ordnance_proton", BakedTexturedModel::default),
             Self::MissileCluster => ("ordnance_cluster", BakedTexturedModel::default),
@@ -693,11 +702,12 @@ pub(crate) fn load_space_models_subset(needed: &[SpaceModelId]) -> SpaceAssetSub
             })
         });
 
-        // 2b. Sculpt 3D PBR Ebon Hawk Cockpit Interior + Forward Mandibles in parallel when Cockpit View is active!
+        // 2b. Load Cycles-baked 2K PBR 2-seat Ebon Hawk Cockpit GLB in parallel (falling back cleanly to procedural)!
         let cockpit_handle = need_cockpit.then(|| {
             scope.spawn(|| {
                 let mut local_tex = HashMap::new();
-                let m = crate::space_models::sculpt_ebon_hawk_cockpit(&mut local_tex);
+                let m = crate::space_models::load_space_glb_model("ebon_hawk_cockpit", &mut local_tex)
+                    .unwrap_or_else(|| crate::space_models::sculpt_ebon_hawk_cockpit(&mut local_tex));
                 (m, local_tex)
             })
         });
@@ -1629,52 +1639,301 @@ fn closest_point_on_segment(a: Vec3, b: Vec3, p: Vec3) -> Vec3 {
     a + ab * t.clamp(0.0, 1.0)
 }
 
-/// Draws an authentic KOTOR II obsidian-navy + seafoam-teal translucent tactical panel with
-/// inner hairline trim and crisp beveled L-corner brackets (matching `galaxymap_p` / `mipc28x6`).
+/// Draws an authentic KOTOR II / *Star Wars: Jedi Starfighter* chamfered octagonal obsidian-sapphire
+/// translucent holo-datapad with subtle horizontal CRT scanlines, double beveled borders, and bright
+/// Old Republic corner reinforcement caps.
 fn draw_kotor_panel(hud: &mut Hud2D, x: f32, y: f32, w: f32, h: f32, border: [f32; 4]) {
-    hud.rect(x, y, w, h, [0.012, 0.042, 0.072, 0.78]);
-    hud.rect_outline(x, y, w, h, 1.3, border);
-    let inner = [border[0], border[1], border[2], border[3] * 0.28];
-    hud.rect_outline(x + 3.0, y + 3.0, (w - 6.0).max(2.0), (h - 6.0).max(2.0), 0.8, inner);
-    // Iconic KOTOR II bright corner brackets
-    let arm = 9.0f32.min(w * 0.22).min(h * 0.30);
+    let c = 10.0f32.min(w * 0.16).min(h * 0.28);
+    let oct = [
+        (x + c, y),
+        (x + w - c, y),
+        (x + w, y + c),
+        (x + w, y + h - c),
+        (x + w - c, y + h),
+        (x + c, y + h),
+        (x, y + h - c),
+        (x, y + c),
+    ];
+    // Smooth top-to-bottom sapphire-obsidian translucent glass fill
+    hud.poly_grad(
+        &oct,
+        y,
+        y + h,
+        [0.012, 0.056, 0.088, 0.84],
+        [0.005, 0.020, 0.036, 0.89],
+    );
+    // Whisper-subtle Star Wars holographic scanlines across the glass
+    let mut sy = y + 4.0;
+    while sy < y + h - 3.0 {
+        let inset = if sy < y + c {
+            c - (sy - y)
+        } else if sy > y + h - c {
+            c - (y + h - sy)
+        } else {
+            1.0
+        };
+        hud.line_px((x + inset + 2.0, sy), (x + w - inset - 2.0, sy), 0.45, [border[0], border[1], border[2], 0.038]);
+        sy += 4.0;
+    }
+    // Outer chamfered bevel + recessed inner hairline
+    hud.poly_outline(&oct, 0.95, border);
+    let ic = (c - 1.8).max(2.0);
+    let ix = x + 3.0;
+    let iy = y + 3.0;
+    let iw = (w - 6.0).max(4.0);
+    let ih = (h - 6.0).max(4.0);
+    let inner_oct = [
+        (ix + ic, iy),
+        (ix + iw - ic, iy),
+        (ix + iw, iy + ic),
+        (ix + iw, iy + ih - ic),
+        (ix + iw - ic, iy + ih),
+        (ix + ic, iy + ih),
+        (ix, iy + ih - ic),
+        (ix, iy + ic),
+    ];
+    hud.poly_outline(&inner_oct, 0.55, [border[0], border[1], border[2], border[3] * 0.28]);
+
+    // Bright Old Republic / Jedi Starfighter corner chamfer reinforcement brackets!
     let brt = [
-        (border[0] * 1.25).min(1.0),
-        (border[1] * 1.18).min(1.0),
-        (border[2] * 1.15).min(1.0),
+        (border[0] * 1.25 + 0.10).min(1.0),
+        (border[1] * 1.18 + 0.06).min(1.0),
+        (border[2] * 1.12 + 0.04).min(1.0),
         (border[3] * 1.12).min(1.0),
     ];
-    hud.rect(x, y, arm, 2.2, brt);
-    hud.rect(x, y, 2.2, arm, brt);
-    hud.rect(x + w - arm, y, arm, 2.2, brt);
-    hud.rect(x + w - 2.2, y, 2.2, arm, brt);
-    hud.rect(x, y + h - 2.2, arm, 2.2, brt);
-    hud.rect(x, y + h - arm, 2.2, arm, brt);
-    hud.rect(x + w - arm, y + h - 2.2, arm, 2.2, brt);
-    hud.rect(x + w - 2.2, y + h - arm, 2.2, arm, brt);
+    let arm = 9.0f32.min(w * 0.16);
+    // Top-left & bottom-right chamfer accent highlights
+    hud.line_px((x, y + c + arm), (x, y + c), 1.45, brt);
+    hud.line_px((x, y + c), (x + c, y), 1.55, brt);
+    hud.line_px((x + c, y), (x + c + arm, y), 1.45, brt);
+    hud.line_px((x + w - c - arm, y + h), (x + w - c, y + h), 1.45, brt);
+    hud.line_px((x + w - c, y + h), (x + w, y + h - c), 1.55, brt);
+    hud.line_px((x + w, y + h - c), (x + w, y + h - c - arm), 1.45, brt);
+    // Secondary crisp corner diagonal pips on top-right & bottom-left
+    hud.line_px((x + w - c, y), (x + w, y + c), 1.35, [0.98, 0.80, 0.30, border[3] * 0.90]);
+    hud.line_px((x, y + h - c), (x + c, y + h), 1.35, [0.98, 0.80, 0.30, border[3] * 0.90]);
 }
 
-/// Draws KOTOR II's signature top-of-screen black dialogue letterbox bar whenever a crew member
-/// or enemy commander speaks (consistent with KOTOR II cutscenes & conversations!).
-fn draw_kotor_top_dialogue(hud: &mut Hud2D, speaker: &str, text: &str, speaker_rgb: [f32; 3], alpha: f32) {
+/// Draws a KOTOR II / *Jedi Starfighter* chamfered datapad with an angled top header ribbon,
+/// glowing diamond status pip, gold accent rule, and decorative Aurebesh micro-sigils.
+fn draw_kotor_header_panel(
+    hud: &mut Hud2D,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    border: [f32; 4],
+    title: &str,
+    title_col: [f32; 4],
+    aurebesh_seed: usize,
+) {
+    draw_kotor_panel(hud, x, y, w, h, border);
+    let c = 10.0f32.min(w * 0.16).min(h * 0.28);
+    let hdr_h = 21.0f32.min(h * 0.42);
+    let hdr_poly = [
+        (x + c, y + 1.0),
+        (x + w - c, y + 1.0),
+        (x + w - 1.0, y + c),
+        (x + w - 1.0, y + hdr_h),
+        (x + 1.0, y + hdr_h),
+        (x + 1.0, y + c),
+    ];
+    hud.poly_grad(
+        &hdr_poly,
+        y,
+        y + hdr_h,
+        [border[0] * 0.26, border[1] * 0.30, border[2] * 0.34, 0.56],
+        [border[0] * 0.10, border[1] * 0.14, border[2] * 0.18, 0.32],
+    );
+    // Tapered gold-to-teal divider rule under header bar
+    hud.line_px((x + 4.0, y + hdr_h), (x + w * 0.36, y + hdr_h), 0.95, [0.98, 0.80, 0.30, 0.85]);
+    hud.line_px((x + w * 0.36, y + hdr_h), (x + w - 4.0, y + hdr_h), 0.70, [border[0], border[1], border[2], 0.52]);
+    // Glowing status diamond pip left of title
+    let dx = x + 13.0;
+    let dy = y + hdr_h * 0.52;
+    let d_col = [0.98, 0.82, 0.32, 0.96];
+    hud.line_px((dx, dy - 3.5), (dx + 3.5, dy), 1.1, d_col);
+    hud.line_px((dx + 3.5, dy), (dx, dy + 3.5), 1.1, d_col);
+    hud.line_px((dx, dy + 3.5), (dx - 3.5, dy), 1.1, d_col);
+    hud.line_px((dx - 3.5, dy), (dx, dy - 3.5), 1.1, d_col);
+    hud.text(x + 22.0, y + 6.5, 1.12, title_col, title);
+    // Subtle decorative Aurebesh micro-sigil strip on top-right of header!
+    if w >= 210.0 {
+        hud.aurebesh_strip(x + w - 42.0, y + 7.0, 6.0, [border[0], border[1], border[2], 0.44], 4, aurebesh_seed);
+    }
+}
+
+/// Draws a miniature *Star Wars: Jedi Starfighter* overhead *Ebon Hawk* saucer & twin-mandible vector
+/// silhouette wrapped inside 4 independent directional deflector shield arcs (`FORE / STBD / AFT / PORT`)!
+fn draw_ebon_hawk_shield_wireframe(
+    hud: &mut Hud2D,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    quad_fracs: [f32; 4],
+    quad_flashes: [f32; 4],
+    hull_frac: f32,
+) {
+    let hu = hull_frac.clamp(0.0, 1.0);
+    let hull_col = if hu < 0.30 {
+        [1.0, 0.24, 0.20, 0.96]
+    } else if hu < 0.62 {
+        [1.0, 0.78, 0.24, 0.95]
+    } else {
+        [0.24, 0.96, 0.74, 0.94]
+    };
+
+    // 4 independent directional deflector shield quadrants: 0=Fore, 1=Stbd, 2=Aft, 3=Port!
+    let sr = r * 1.15;
+    let quad_spans: [(f32, f32); 4] = [
+        (-PI * 0.72, -PI * 0.28), // 0: Fore shield arc (-Z)
+        (-PI * 0.22,  PI * 0.22), // 1: Starboard shield arc (+X)
+        ( PI * 0.28,  PI * 0.72), // 2: Aft shield arc (+Z)
+        ( PI * 0.78,  PI * 1.22), // 3: Port shield arc (-X)
+    ];
+    for (qi, &(a0, a1)) in quad_spans.iter().enumerate() {
+        let qf = quad_fracs[qi].clamp(0.0, 1.0);
+        let fl = quad_flashes[qi].clamp(0.0, 1.0);
+        let base_c = if qf <= 0.01 {
+            [0.52, 0.14, 0.14, 0.36]
+        } else if qf < 0.30 {
+            [1.0, 0.26, 0.18, 0.88 + qf * 0.35]
+        } else if qf < 0.60 {
+            [1.0, 0.74, 0.18, 0.86 + qf * 0.18]
+        } else {
+            [0.24, 0.86, 1.0, 0.56 + qf * 0.42]
+        };
+        let c = if fl > 0.04 {
+            let f = fl * 0.65;
+            [
+                (base_c[0] + (1.0 - base_c[0]) * f).min(1.0),
+                (base_c[1] + (0.92 - base_c[1]) * f).min(1.0),
+                (base_c[2] + (0.85 - base_c[2]) * f).min(1.0),
+                (base_c[3] + fl * 0.35).min(1.0),
+            ]
+        } else {
+            base_c
+        };
+        let w = if qf <= 0.01 {
+            0.95 + fl * 1.1
+        } else {
+            1.35 + qf * 1.25 + fl * 0.85
+        };
+        hud.arc_px(cx, cy, sr, sr, a0, a1, 10, w, c);
+        if qf > 0.50 {
+            hud.arc_px(
+                cx,
+                cy,
+                sr + 3.4,
+                sr + 3.4,
+                a0 + 0.08,
+                a1 - 0.08,
+                8,
+                0.75,
+                [0.44, 0.94, 1.0, (qf - 0.35).clamp(0.15, 0.62)],
+            );
+        } else if fl > 0.08 {
+            hud.arc_px(
+                cx,
+                cy,
+                sr + 3.8,
+                sr + 3.8,
+                a0 + 0.04,
+                a1 - 0.04,
+                8,
+                1.05,
+                [1.0, 0.42, 0.22, fl * 0.78],
+            );
+        }
+    }
+
+    // Crisp overhead *Ebon Hawk* asymmetric saucer + twin forward mandibles vector silhouette!
+    let s = r * 0.76;
+    // Main Corellian circular saucer body
+    hud.arc_px(cx, cy + s * 0.16, s * 0.78, s * 0.62, -PI * 0.18, PI * 1.18, 16, 1.15, hull_col);
+    // Twin forward bow mandibles + central cockpit canopy dome
+    hud.line_px((cx - s * 0.58, cy - s * 0.10), (cx - s * 0.34, cy - s * 0.96), 1.15, hull_col);
+    hud.line_px((cx - s * 0.34, cy - s * 0.96), (cx - s * 0.12, cy - s * 0.96), 1.15, hull_col);
+    hud.line_px((cx - s * 0.12, cy - s * 0.96), (cx - s * 0.12, cy - s * 0.32), 1.0, hull_col);
+    hud.line_px((cx + s * 0.58, cy - s * 0.10), (cx + s * 0.34, cy - s * 0.96), 1.15, hull_col);
+    hud.line_px((cx + s * 0.34, cy - s * 0.96), (cx + s * 0.12, cy - s * 0.96), 1.15, hull_col);
+    hud.line_px((cx + s * 0.12, cy - s * 0.96), (cx + s * 0.12, cy - s * 0.32), 1.0, hull_col);
+    // Center dorsal turret ring & warm twin sublight engine bar
+    hud.arc_px(cx, cy + s * 0.14, s * 0.22, s * 0.22, 0.0, TAU, 10, 0.9, [0.98, 0.84, 0.34, 0.88]);
+    hud.line_px((cx - s * 0.34, cy + s * 0.78), (cx + s * 0.34, cy + s * 0.78), 1.5, [1.0, 0.72, 0.24, 0.92]);
+}
+
+/// Draws a sleek centered Star Wars HoloNet / KOTOR II chamfered transmission ribbon whenever a crew
+/// member or enemy commander speaks (never blocks the left/right cockpit overhead switches!).
+fn draw_kotor_top_dialogue(hud: &mut Hud2D, speaker: &str, text: &str, speaker_rgb: [f32; 3], alpha: f32, elapsed: f32) {
     if alpha <= 0.02 {
         return;
     }
-    hud.rect(0.0, 0.0, 1280.0, 56.0, [0.0, 0.0, 0.0, 0.92 * alpha]);
-    hud.line_px((0.0, 56.0), (1280.0, 56.0), 1.5, [0.14, 0.78, 0.72, 0.78 * alpha]);
-    hud.line_px((220.0, 53.0), (1060.0, 53.0), 0.8, [0.22, 0.88, 0.82, 0.32 * alpha]);
+    let max_w = 1140.0f32;
+    let base_scale = 1.08f32;
+    let raw_text_w = hud.measure_text_px(base_scale, text).max(1.0);
+    let text_scale = if raw_text_w > max_w - 68.0 {
+        (base_scale * (max_w - 68.0) / raw_text_w).clamp(0.76, base_scale)
+    } else {
+        base_scale
+    };
+    let fitted_w = hud.measure_text_px(text_scale, text);
+    let w = (fitted_w + 84.0).clamp(480.0, max_w);
+    let x = 640.0 - w * 0.5;
+    let y = 6.0;
+    let h = 44.0;
+    let c = 12.0;
+    let pts = [
+        (x + c * 0.5, y),
+        (x + w - c * 0.5, y),
+        (x + w, y + c * 0.5),
+        (x + w - c, y + h),
+        (x + c, y + h),
+        (x, y + c * 0.5),
+    ];
+    hud.poly_grad(
+        &pts,
+        y,
+        y + h,
+        [0.010, 0.044, 0.070, 0.86 * alpha],
+        [0.004, 0.016, 0.028, 0.92 * alpha],
+    );
+    let rim = [0.18, 0.84, 0.78, 0.80 * alpha];
+    let gold = [0.98, 0.80, 0.30, 0.86 * alpha];
+    hud.poly_outline(&pts, 0.95, rim);
+    // Top Old Republic gold header accent ticks
+    hud.line_px((x + w * 0.5 - 92.0, y), (x + w * 0.5 + 92.0, y), 1.4, gold);
+    hud.line_px((x + c + 12.0, y + h), (x + w - c - 12.0, y + h), 1.2, [0.22, 0.90, 0.84, 0.65 * alpha]);
+
+    // Animated 5-bar Star Wars HoloNet voice-link waveform on the left of the speaker nameplate!
+    let spk_w = hud.measure_text_px(1.12, speaker);
+    let eq_x = 640.0 - spk_w * 0.5 - 32.0;
+    for bi in 0..5 {
+        let ph = elapsed * 14.0 + bi as f32 * 1.3;
+        let bh = 2.5 + (ph.sin() * 0.5 + 0.5) * 6.5;
+        hud.rect(
+            eq_x + bi as f32 * 4.2,
+            y + 13.5 - bh * 0.5,
+            2.2,
+            bh,
+            [speaker_rgb[0], speaker_rgb[1], speaker_rgb[2], 0.90 * alpha],
+        );
+    }
+    // Decorative Aurebesh comm channel sigil on the right of speaker nameplate!
+    hud.aurebesh_strip(640.0 + spk_w * 0.5 + 14.0, y + 7.5, 6.5, [0.98, 0.80, 0.30, 0.55 * alpha], 3, speaker.len());
+
     hud.text_centered(
         640.0,
-        9.0,
-        1.15,
-        [speaker_rgb[0], speaker_rgb[1], speaker_rgb[2], 0.96 * alpha],
+        y + 7.0,
+        1.12,
+        [speaker_rgb[0], speaker_rgb[1], speaker_rgb[2], 0.98 * alpha],
         speaker,
     );
     hud.text_centered(
         640.0,
-        29.0,
-        1.22,
-        [0.86, 0.96, 0.98, 0.98 * alpha],
+        y + 25.0,
+        text_scale,
+        [0.90, 0.97, 1.0, 0.98 * alpha],
         text,
     );
 }
@@ -1855,17 +2114,27 @@ pub struct StarfighterState {
     pub cam_fov_deg: f32,
     pub cockpit_head_off: Vec3,
     pub cockpit_head_rot: Vec3,
+    /// Pilot head freelook `(yaw_rad [+left/-right], pitch_rad [+up/-down])` to inspect the 2-seat cabin!
+    pub cockpit_freelook: glam::Vec2,
+    pub cockpit_yoke_pitch: f32,
+    pub cockpit_yoke_roll: f32,
+    pub cockpit_throttle_reach: f32,
+    cockpit_throttle_hold_s: f32,
+    prev_throttle: f32,
     pub cockpit_cannon_flash: f32,
     pub shake_trauma: f32,
     pub shield_hit_flash: f32,
     pub gun_hit_marker: f32,
     pub kill_flash: f32,
 
-    // Vitals & Force Exile Powers
+    // Vitals & Force Exile Powers (Directional 4-Quadrant Deflector Shields: 0=Fore, 1=Stbd, 2=Aft, 3=Port)
     pub hull: f32,
     pub max_hull: f32,
     pub shield: f32,
     pub max_shield: f32,
+    pub max_quad_shield: f32,
+    pub shield_quads: [f32; 4],
+    pub shield_quad_flash: [f32; 4],
     pub shield_regen_delay: f32,
     pub force: f32,
     pub reflex_timer: f32,
@@ -2051,6 +2320,7 @@ impl StarfighterState {
         // Munitions & countermeasures ALWAYS reset to 100% full for FREE at the start of every sortie!
         loadout.reset_magazines();
         let max_shield = loadout.max_shield();
+        let max_quad_shield = (max_shield * 0.50).max(25.0);
         let max_hull = loadout.max_hull();
         let init_spd = loadout.cruise_speed_mps() * 0.88;
         let capital = Self::build_capital(mission);
@@ -2140,6 +2410,12 @@ impl StarfighterState {
             cam_fov_deg: 64.0,
             cockpit_head_off: Vec3::ZERO,
             cockpit_head_rot: Vec3::ZERO,
+            cockpit_freelook: glam::Vec2::ZERO,
+            cockpit_yoke_pitch: 0.0,
+            cockpit_yoke_roll: 0.0,
+            cockpit_throttle_reach: 0.0,
+            cockpit_throttle_hold_s: 0.0,
+            prev_throttle: 0.65,
             cockpit_cannon_flash: 0.0,
             shake_trauma: 0.0,
             shield_hit_flash: 0.0,
@@ -2149,6 +2425,9 @@ impl StarfighterState {
             max_hull,
             shield: max_shield,
             max_shield,
+            max_quad_shield,
+            shield_quads: [max_quad_shield; 4],
+            shield_quad_flash: [0.0; 4],
             shield_regen_delay: 0.0,
             force: 100.0,
             reflex_timer: 0.0,
@@ -3042,20 +3321,47 @@ impl StarfighterState {
     pub fn trigger_force_shield(&mut self) -> bool {
         if self.force >= 30.0 && self.shield_boost_timer <= 0.1 {
             self.force -= 30.0;
-            self.shield = (self.shield + self.max_shield * 0.55).min(self.max_shield);
+            for qi in 0..4 {
+                self.shield_quads[qi] = (self.shield_quads[qi] + self.max_quad_shield * 0.65).min(self.max_quad_shield);
+                self.shield_quad_flash[qi] = self.shield_quad_flash[qi].max(0.45);
+            }
+            self.sync_aggregate_shield();
             self.shield_boost_timer = 4.5;
             if self.live_audio {
                 play_space_sfx("gen_shieldbluon", 112);
             }
             self.say(
                 "BAO-DUR",
-                "DEFLECTOR SHIELD CAPACITORS OVERCHARGED -- HOLDING FULL INTEGRITY!",
+                "ALL FOUR DEFLECTOR QUADRANTS OVERCHARGED -- HOLDING FULL INTEGRITY!",
                 [0.30, 0.86, 1.0],
                 3.4,
             );
             return true;
         }
         false
+    }
+
+    /// Equalizes remaining deflector shield energy across all 4 directional faces (`FORE / STBD / AFT / PORT`).
+    pub fn rebalance_shields(&mut self) -> bool {
+        let min_q = self.shield_quads.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_q = self.shield_quads.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if (max_q - min_q) < 1.0 {
+            return false;
+        }
+        let avg = (self.shield_quads.iter().sum::<f32>() * 0.25).clamp(0.0, self.max_quad_shield);
+        self.shield_quads = [avg; 4];
+        self.shield_quad_flash = [0.38; 4];
+        self.sync_aggregate_shield();
+        if self.live_audio {
+            play_space_sfx("gen_shieldbluon", 96);
+        }
+        self.say(
+            "BAO-DUR",
+            "DEFLECTOR SHIELDS EQUALIZED ACROSS FORE, AFT, PORT & STARBOARD!",
+            [0.28, 0.88, 1.0],
+            2.6,
+        );
+        true
     }
 
     pub fn trigger_force_shockwave(&mut self) -> bool {
@@ -4511,6 +4817,9 @@ impl StarfighterState {
                 let _ = self.trigger_undivided_board();
             }
         }
+        if just_pressed(KeyCode::KeyB) {
+            let _ = self.rebalance_shields();
+        }
         self.track_cam_held = keys.contains(&KeyCode::KeyT) || pad.track_cam;
 
         // Timers & regen
@@ -4519,6 +4828,9 @@ impl StarfighterState {
         self.fa_reengage_timer = (self.fa_reengage_timer - dt).max(0.0);
         self.shake_trauma = (self.shake_trauma - dt * 1.9).max(0.0);
         self.shield_hit_flash = (self.shield_hit_flash - dt * 2.6).max(0.0);
+        for qf in &mut self.shield_quad_flash {
+            *qf = (*qf - dt * 2.4).max(0.0);
+        }
         self.gun_hit_marker = (self.gun_hit_marker - dt * 4.5).max(0.0);
         self.kill_flash = (self.kill_flash - dt * 1.8).max(0.0);
         self.cloud_lightning_flash = (self.cloud_lightning_flash - dt * 4.2).max(0.0);
@@ -4548,8 +4860,11 @@ impl StarfighterState {
         self.force = (self.force + 7.5 * dt).min(100.0);
         self.shield_regen_delay = (self.shield_regen_delay - dt).max(0.0);
         if self.shield_regen_delay <= 0.0 {
-            let regen = 5.5 + (self.loadout.shield_tier as f32) * 1.8;
-            self.shield = (self.shield + regen * dt).min(self.max_shield);
+            let regen = (5.5 + (self.loadout.shield_tier as f32) * 1.8) * 0.55;
+            for q in &mut self.shield_quads {
+                *q = (*q + regen * dt).min(self.max_quad_shield);
+            }
+            self.sync_aggregate_shield();
         }
 
         let enemy_dt = if self.reflex_timer > 0.0 { dt * 0.34 } else { dt };
@@ -4746,6 +5061,46 @@ impl StarfighterState {
         let right = self.right();
         let up = self.up();
         self.player_pos += self.player_vel * dt;
+
+        // Smooth animated Cockpit Yoke, Pilot Hands (left-hand throttle reach), & Freelook (look left at co-pilot seat!)
+        let target_yoke_pitch = (pitch_in * 0.22 + self.ang_vel.x * 0.12).clamp(-0.30, 0.30);
+        let target_yoke_roll = (-lat_in * 0.34 + self.ang_vel.z * 0.14).clamp(-0.56, 0.56);
+        let yoke_blend = (12.0 * dt).min(1.0);
+        self.cockpit_yoke_pitch += (target_yoke_pitch - self.cockpit_yoke_pitch) * yoke_blend;
+        self.cockpit_yoke_roll += (target_yoke_roll - self.cockpit_yoke_roll) * yoke_blend;
+
+        if (self.throttle - self.prev_throttle).abs() > 0.004 || boost_key || brake_key {
+            self.cockpit_throttle_hold_s = 1.55;
+        } else {
+            self.cockpit_throttle_hold_s = (self.cockpit_throttle_hold_s - dt).max(0.0);
+        }
+        self.prev_throttle = self.throttle;
+        let reach_target = if self.cockpit_throttle_hold_s > 0.0 { 1.0 } else { 0.0 };
+        self.cockpit_throttle_reach += (reach_target - self.cockpit_throttle_reach) * (5.8 * dt).min(1.0);
+
+        if self.camera_mode == SpaceCameraMode::Cockpit {
+            let mut look_target = glam::Vec2::ZERO;
+            if keys.contains(&KeyCode::KeyH) {
+                // Hold H + Mouse for smooth TrackIR-style full-cabin freelook (look left up to +88° at co-pilot seat!)
+                look_target.x = (-self.cursor_ndc.0 * 1.50).clamp(-1.05, 1.54);
+                look_target.y = (-self.cursor_ndc.1 * 0.62).clamp(-0.42, 0.56);
+            } else if keys.contains(&KeyCode::BracketLeft) || keys.contains(&KeyCode::Numpad4) {
+                look_target = glam::Vec2::new(1.12, -0.06); // Glance LEFT right onto rendered left co-pilot seat & port console!
+            } else if keys.contains(&KeyCode::BracketRight) || keys.contains(&KeyCode::Numpad6) {
+                look_target = glam::Vec2::new(-0.72, -0.08); // Glance RIGHT onto 3D Planet+Moon System Map & starboard wing!
+            } else if keys.contains(&KeyCode::Backslash) || keys.contains(&KeyCode::Numpad8) {
+                look_target = glam::Vec2::new(0.0, 0.48); // Glance UP at overhead Corellian toggle switches!
+            } else if keys.contains(&KeyCode::Numpad2) {
+                look_target = glam::Vec2::new(0.0, -0.34); // Glance DOWN at hands on yoke & center pedestal!
+            } else if pad.active && (pad.turret_x.abs() > 0.05 || pad.turret_y.abs() > 0.05) {
+                // Gamepad Right Stick looks smoothly around the 2-seat flight deck!
+                look_target.x = (-pad.turret_x * 1.42).clamp(-1.02, 1.50);
+                look_target.y = (pad.turret_y * 0.55).clamp(-0.40, 0.54);
+            }
+            self.cockpit_freelook = self.cockpit_freelook.lerp(look_target, (7.5 * dt).min(1.0));
+        } else {
+            self.cockpit_freelook = glam::Vec2::ZERO;
+        }
 
         // Compute live 3D RCS attitude thruster channels from pilot torque + FA damping counter-torque!
         let ang_accel = if dt > 1e-4 { (self.ang_vel - prev_ang_vel) / dt } else { Vec3::ZERO };
@@ -5237,14 +5592,23 @@ impl StarfighterState {
                 self.cockpit_head_off = self.cockpit_head_off.lerp(target_off, blend);
                 self.cockpit_head_rot = self.cockpit_head_rot.lerp(target_rot, blend);
                 let cockpit_xf = self.cockpit_world_xf();
+                // Combine G-force head inertia with smooth player freelook (looking left reveals left co-pilot seat!)
+                let fl_yaw = self.cockpit_freelook.x;
+                let fl_pitch = self.cockpit_freelook.y;
+                // Natural subtle neck-pivot lean when glancing left/right across the wide 2-seat Corellian cabin
+                let neck_off = Vec3::new(
+                    (-fl_yaw.sin() * 0.045).clamp(-0.055, 0.055),
+                    (fl_pitch * 0.025).clamp(-0.02, 0.02),
+                    (-fl_yaw.abs() * 0.028).clamp(-0.05, 0.0),
+                );
                 let head_q = self.player_orient
                     * Quat::from_euler(
                         glam::EulerRot::YXZ,
-                        self.cockpit_head_rot.y,
-                        self.cockpit_head_rot.x,
+                        self.cockpit_head_rot.y + fl_yaw,
+                        self.cockpit_head_rot.x + fl_pitch,
                         self.cockpit_head_rot.z,
                     );
-                self.cam_pos = cockpit_xf.transform_point3(self.cockpit_head_off) + shake * 0.14;
+                self.cam_pos = cockpit_xf.transform_point3(self.cockpit_head_off + neck_off) + shake * 0.14;
                 self.cam_look = self.cam_pos + (head_q * Vec3::NEG_Z) * 120.0;
                 self.cam_up = head_q * Vec3::Y;
             }
@@ -5688,7 +6052,7 @@ impl StarfighterState {
     /// - Enemy Fighters & Allied Wingmen â†” Capital Warship OBB hull & Asteroids (zero ghosting/clipping!)
     fn step_collisions(&mut self) {
         const PLAYER_R: f32 = 6.8;
-        let mut player_impact_dmg = 0.0f32;
+        let mut player_impacts: Vec<(f32, Vec3)> = Vec::new();
         let mut hit_sfx = false;
         let mut spark_events: Vec<(Vec3, Vec3, [f32; 3], f32)> = Vec::new();
         let mut ram_enemy_dmg: Vec<(usize, f32)> = Vec::new();
@@ -5710,7 +6074,7 @@ impl StarfighterState {
                 self.speed = self.player_vel.length().max(24.0);
                 if !cap_hit_reported {
                     cap_hit_reported = true;
-                    player_impact_dmg += (impact_spd * 0.34).clamp(8.0, 46.0);
+                    player_impacts.push(((impact_spd * 0.34).clamp(8.0, 46.0), hit_pt));
                     self.shake_trauma = (self.shake_trauma + 0.65).min(1.0);
                     hit_sfx = true;
                     spark_events.push((hit_pt, normal, [1.0, 0.58, 0.18], 11.5));
@@ -5736,7 +6100,7 @@ impl StarfighterState {
                     self.player_vel -= normal * (vn * 1.55);
                     self.player_vel += normal * 14.0;
                     self.speed = self.player_vel.length().max(24.0);
-                    player_impact_dmg += (impact_spd * 0.28).clamp(6.0, 38.0);
+                    player_impacts.push(((impact_spd * 0.28).clamp(6.0, 38.0), hit_pt));
                     self.shake_trauma = (self.shake_trauma + 0.52).min(1.0);
                     hit_sfx = true;
                     spark_events.push((hit_pt, normal, [1.0, 0.68, 0.26], 9.5));
@@ -5768,7 +6132,7 @@ impl StarfighterState {
                     self.enemies[ei].vel += normal * (vn * 1.25);
                     let e_dmg = (closing * 1.35).clamp(42.0, 145.0);
                     ram_enemy_dmg.push((ei, e_dmg));
-                    player_impact_dmg += (closing * 0.22).clamp(6.0, 32.0);
+                    player_impacts.push(((closing * 0.22).clamp(6.0, 32.0), hit_pt));
                     self.shake_trauma = (self.shake_trauma + 0.58).min(1.0);
                     hit_sfx = true;
                     spark_events.push((hit_pt, normal, [1.0, 0.46, 0.16], 13.0));
@@ -5850,8 +6214,10 @@ impl StarfighterState {
         for (ei, dmg) in ram_enemy_dmg {
             self.damage_fighter(ei, dmg, false, true);
         }
-        if player_impact_dmg > 0.0 {
-            self.apply_player_damage(player_impact_dmg);
+        if !player_impacts.is_empty() {
+            for (dmg, hit_pt) in player_impacts {
+                self.apply_player_damage_from(dmg, hit_pt);
+            }
         } else if hit_sfx && self.live_audio {
             play_space_sfx("mgs_ebon_hit", 96);
         }
@@ -7118,20 +7484,65 @@ impl StarfighterState {
         }
     }
 
-    fn apply_player_damage(&mut self, dmg: f32) {
+    fn sync_aggregate_shield(&mut self) {
+        let total_max = (4.0 * self.max_quad_shield).max(1.0);
+        let sum: f32 = self.shield_quads.iter().sum();
+        self.shield = ((sum / total_max) * self.max_shield).clamp(0.0, self.max_shield);
+    }
+
+    /// Returns the normalized `[0.0..=1.0]` deflector shield integrity of each side (`[Fore, Stbd, Aft, Port]`).
+    pub fn shield_quad_fracs(&self) -> [f32; 4] {
+        let m = self.max_quad_shield.max(1.0);
+        [
+            (self.shield_quads[0] / m).clamp(0.0, 1.0),
+            (self.shield_quads[1] / m).clamp(0.0, 1.0),
+            (self.shield_quads[2] / m).clamp(0.0, 1.0),
+            (self.shield_quads[3] / m).clamp(0.0, 1.0),
+        ]
+    }
+
+    /// Resolves which directional deflector shield face (`0=Fore(-Z), 1=Stbd(+X), 2=Aft(+Z), 3=Port(-X)`)
+    /// intercepts an incoming strike originating from `hit_world_pos`.
+    pub fn shield_quad_for_world_pos(&self, hit_world_pos: Vec3) -> usize {
+        let loc = self.player_orient.inverse() * (hit_world_pos - self.player_pos);
+        if loc.z.abs() >= loc.x.abs() {
+            if loc.z <= 0.0 { 0 } else { 2 }
+        } else if loc.x >= 0.0 {
+            1
+        } else {
+            3
+        }
+    }
+
+    /// Routes incoming combat/collision damage to ONLY the struck directional deflector shield quadrant
+    /// (so rear hits drain Aft while Fore stays strong!), spilling overflow into Hull integrity.
+    pub fn apply_player_damage_from(&mut self, dmg: f32, hit_world_pos: Vec3) {
+        let quad = self.shield_quad_for_world_pos(hit_world_pos);
+        self.apply_player_damage_quad(dmg, quad);
+    }
+
+    fn apply_player_damage_quad(&mut self, dmg: f32, quad: usize) {
         if self.shield_boost_timer > 0.0 || dmg <= 0.0 {
             return;
         }
+        let qi = quad.min(3);
         self.shield_regen_delay = 3.2;
         self.shield_hit_flash = 1.0;
+        self.shield_quad_flash[qi] = 1.0;
         self.shake_trauma = (self.shake_trauma + (dmg / 32.0).clamp(0.18, 0.72)).min(1.0);
         self.trigger_rumble(0.75, 0.85, 190);
-        let abs = self.shield.min(dmg);
-        self.shield -= abs;
+        let abs = self.shield_quads[qi].min(dmg);
+        self.shield_quads[qi] -= abs;
+        self.sync_aggregate_shield();
         self.hull = (self.hull - (dmg - abs)).max(0.0);
         if self.live_audio {
             play_space_sfx("mgs_ebon_hit", 104);
         }
+    }
+
+    #[allow(dead_code)]
+    fn apply_player_damage(&mut self, dmg: f32) {
+        self.apply_player_damage_quad(dmg, 0);
     }
 
     fn damage_fighter(&mut self, idx: usize, dmg: f32, is_debris: bool, from_player: bool) {
@@ -7465,7 +7876,7 @@ impl StarfighterState {
         let mut hit_frigate_hps: Vec<(usize, usize, f32, bool)> = Vec::new();
         let mut hit_frigate_hulls: Vec<(usize, f32, bool)> = Vec::new();
         let mut rock_impacts: Vec<(Vec3, [f32; 3], f32)> = Vec::new();
-        let mut player_dmg = 0.0f32;
+        let mut player_hits: Vec<(f32, Vec3)> = Vec::new();
 
         for b in &mut self.bolts {
             let step_dt = if b.from_player || b.from_wingman { dt } else { enemy_dt };
@@ -7562,7 +7973,7 @@ impl StarfighterState {
                     b.ttl = 0.0;
                 }
             } else if closest_point_on_segment(prev_pos, b.pos, ppos).distance(ppos) < 7.2 {
-                player_dmg += b.damage;
+                player_hits.push((b.damage, prev_pos));
                 b.ttl = 0.0;
             } else if !self.capital.destroyed && self.capital.closest_hull_collision(b.pos, 1.0).is_some() {
                 b.ttl = 0.0;
@@ -7822,7 +8233,7 @@ impl StarfighterState {
                     m.ttl = 0.0;
                 }
             } else if closest_point_on_segment(prev_pos, m.pos, ppos).distance(ppos) < 7.8 {
-                player_dmg += m.damage;
+                player_hits.push((m.damage, prev_pos));
                 missile_blasts.push((m.pos, 16.0, 0.0, false, false, None, [1.0, 0.28, 0.18]));
                 m.ttl = 0.0;
             }
@@ -7964,7 +8375,7 @@ impl StarfighterState {
                     }
                 }
                 if d.pos.distance(ppos) < 7.5 && d.vel.length() > 24.0 && d.lethal_timer < 1.9 {
-                    player_dmg += 6.0;
+                    player_hits.push((6.0, d.pos));
                     d.lethal_timer = 0.0;
                 }
             }
@@ -7989,8 +8400,8 @@ impl StarfighterState {
             fp.vel *= (1.0 - 0.55 * dt).max(0.0);
         }
         self.fire_puffs.retain(|fp| fp.age < fp.max_age);
-        if player_dmg > 0.0 {
-            self.apply_player_damage(player_dmg);
+        for (dmg, hit_pt) in player_hits {
+            self.apply_player_damage_from(dmg, hit_pt);
         }
     }
 
@@ -8005,6 +8416,9 @@ impl StarfighterState {
         req.extend_from_slice(&[
             SpaceModelId::EbonHawk,
             SpaceModelId::EbonHawkCockpit,
+            SpaceModelId::EbonHawkYoke,
+            SpaceModelId::PilotArmRight,
+            SpaceModelId::PilotArmLeft,
             SpaceModelId::Turret,
             SpaceModelId::MissileConcussion,
             SpaceModelId::MissileProton,
@@ -8235,7 +8649,7 @@ impl StarfighterState {
         if show_cockpit_interior {
             let cockpit_xf = self.cockpit_world_xf();
             instances.push((SpaceModelId::EbonHawkCockpit, cockpit_xf));
-            self.emit_cockpit_interior(cockpit_xf, &mut mb, &mut add_fx);
+            self.emit_cockpit_interior(cockpit_xf, &mut instances, &mut mb, &mut add_fx);
         }
         if self.camera_mode == SpaceCameraMode::Chase
             || matches!(self.phase, CombatPhase::Outro | CombatPhase::Debrief | CombatPhase::FadeOut)
@@ -8874,22 +9288,22 @@ impl StarfighterState {
             180.0,
         );
         let (bike_light_pos, bike_light_col) = if show_cockpit_interior {
-            // Dynamic HDR cockpit instrument & battle-alert bounce light illuminating brushed-metal struts & flight yoke!
-            let lamp_world = self.cockpit_world_xf().transform_point3(Vec3::new(0.0, -0.08, -0.78));
+            // Dynamic HDR cockpit interior cabin fill illuminating BOTH starboard pilot station & left co-pilot seat!
+            let lamp_world = self.cockpit_world_xf().transform_point3(Vec3::new(-0.32, 0.18, -0.58));
             let red_alert = self.incoming_missile_alert || (self.hull / self.max_hull.max(1.0) < 0.28);
             let alert_pulse = 0.5 + 0.5 * (self.elapsed * 12.0).sin();
             if self.shield_hit_flash > 0.08 {
                 let f = self.shield_hit_flash;
-                (lamp_world.extend(1.25 + f * 1.4), [0.42 + f * 0.58, 0.72 - f * 0.32, 1.0 - f * 0.65, 1.0])
+                (lamp_world.extend(1.45 + f * 1.4), [0.42 + f * 0.58, 0.76 - f * 0.30, 1.0 - f * 0.60, 1.0])
             } else if red_alert && alert_pulse > 0.45 {
-                (lamp_world.extend(1.05 + alert_pulse * 0.95), [1.0, 0.16, 0.10, 1.0])
+                (lamp_world.extend(1.25 + alert_pulse * 0.95), [1.0, 0.18, 0.12, 1.0])
             } else if self.cockpit_cannon_flash > 0.08 {
                 let f = self.cockpit_cannon_flash;
-                (lamp_world.extend(1.10 + f * 1.25), [1.0, 0.74, 0.26, 1.0])
+                (lamp_world.extend(1.30 + f * 1.25), [1.0, 0.78, 0.34, 1.0])
             } else if self.afterburner_active {
-                (lamp_world.extend(1.38), [0.30, 0.86, 1.0, 1.0])
+                (lamp_world.extend(1.50), [0.48, 0.86, 1.0, 1.0])
             } else {
-                (lamp_world.extend(0.98), [0.44, 0.78, 0.92, 1.0])
+                (lamp_world.extend(1.25), [0.68, 0.84, 0.96, 1.0])
             }
         } else {
             (
@@ -8938,9 +9352,16 @@ impl StarfighterState {
         player_xf * Mat4::from_translation(Vec3::new(0.0, 0.55, -5.8))
     }
 
-    /// Emits all live-animated 3D cockpit instruments, controls, holograms, LED gauges, and
-    /// battle-damage FX anchored cleanly inside the sculpted PBR *Ebon Hawk* cockpit!
-    fn emit_cockpit_interior(&self, cockpit_xf: Mat4, mb: &mut MeshBuilder, add_fx: &mut MeshBuilder) {
+    /// Emits all live-animated 3D cockpit controls (Cycles-baked PBR yoke + articulated gloved pilot hands),
+    /// Star Wars x Elite: Dangerous 3D X-Y-Z holographic radar, OT targeting computer CRT, and right-side
+    /// 3D Planet & Moon(s) System Map anchored cleanly inside our 2-seat *Ebon Hawk* flight deck!
+    fn emit_cockpit_interior(
+        &self,
+        cockpit_xf: Mat4,
+        instances: &mut Vec<(SpaceModelId, Mat4)>,
+        mb: &mut MeshBuilder,
+        add_fx: &mut MeshBuilder,
+    ) {
         let p_w = |v: Vec3| cockpit_xf.transform_point3(v);
 
         // Helper: emits a crisp 3D luminous ribbon segment in additive HDR space facing the camera.
@@ -8967,152 +9388,112 @@ impl StarfighterState {
             fx.push_quad(p0, p1, p2, p3, c4);
         };
 
-        // --- A. ANIMATED 3D CORELLIAN DUAL-HANDLE FLIGHT YOKE (Pitches & Rolls with real flight!) ---
-        let yoke_pitch = (self.ang_vel.x * 0.20).clamp(-0.24, 0.24);
-        let yoke_roll = (-self.ang_vel.z * 0.34).clamp(-0.50, 0.50);
+        // --- A. CYCLES-BAKED PBR CORELLIAN FLIGHT YOKE + ARTICULATED GLOVED PILOT HANDS & FOREARMS! ---
         let vib = if self.afterburner_active || self.high_g_active {
-            (self.elapsed * 68.0).sin() * 0.0028
+            (self.elapsed * 68.0).sin() * 0.0024
         } else {
             0.0
         };
-        let yoke_xf = cockpit_xf
-            * Mat4::from_translation(Vec3::new(vib, -0.58 + vib * 0.6, -0.78))
-            * Mat4::from_rotation_x(yoke_pitch)
-            * Mat4::from_rotation_z(yoke_roll);
-        // Sculpted Corellian V-swept titanium yoke arms + center crimson-brass Ebon Hawk medallion!
-        mb.push_frustum_z(yoke_xf, -0.14, 0.024, 0.055, 0.026, 10, [0.46, 0.49, 0.55, 0.0]);
-        for sx in [-1.0f32, 1.0] {
-            let arm_xf = yoke_xf
-                * Mat4::from_translation(Vec3::new(sx * 0.072, 0.048, 0.058))
-                * Mat4::from_rotation_z(sx * 0.22);
-            mb.push_box(arm_xf, Vec3::new(0.078, 0.016, 0.020), [0.36, 0.40, 0.46, 0.0]);
-            // Brushed titanium upper flange rib on each yoke arm
-            mb.push_box(
-                arm_xf * Mat4::from_translation(Vec3::new(0.0, 0.014, 0.006)),
-                Vec3::new(0.068, 0.005, 0.014),
-                [0.64, 0.68, 0.74, 0.0],
-            );
-        }
-        // Center crimson & brushed-brass Corellian horn hub + mini cyan boost status LED
-        mb.push_frustum_z(
-            yoke_xf * Mat4::from_translation(Vec3::new(0.0, 0.036, 0.056)),
-            0.014,
-            0.038,
-            0.030,
-            0.030,
-            12,
-            [0.68, 0.16, 0.14, 0.0],
-        );
-        mb.push_frustum_z(
-            yoke_xf * Mat4::from_translation(Vec3::new(0.0, 0.036, 0.056)),
-            0.028,
-            0.018,
-            0.036,
-            0.014,
-            10,
-            [0.90, 0.70, 0.34, 0.0],
-        );
-        mb.push_box(
-            yoke_xf * Mat4::from_translation(Vec3::new(0.0, 0.064, 0.072)),
-            Vec3::new(0.026, 0.004, 0.005),
-            if self.afterburner_active { [0.35, 1.25, 1.45, 1.0] } else { [0.16, 0.72, 0.88, 1.0] },
-        );
-        // Contoured ergonomic flight grips with silver guard collars & subtle crisp thumb fire switches!
-        let trig_hot = self.cockpit_cannon_flash > 0.12;
-        for sx in [-1.0f32, 1.0] {
-            let grip_xf = yoke_xf
-                * Mat4::from_translation(Vec3::new(sx * 0.144, 0.118, 0.060))
-                * Mat4::from_rotation_z(-sx * 0.14)
-                * Mat4::from_rotation_x(PI * 0.5);
-            mb.push_frustum_z(grip_xf, -0.068, 0.019, 0.068, 0.017, 10, [0.15, 0.16, 0.19, 0.0]);
-            // Knurled titanium top & bottom knuckle guards
-            mb.push_frustum_z(grip_xf, -0.078, 0.023, -0.058, 0.021, 10, [0.56, 0.60, 0.66, 0.0]);
-            mb.push_frustum_z(grip_xf,  0.058, 0.021,  0.076, 0.022, 10, [0.52, 0.56, 0.62, 0.0]);
-            // Subtle crisp jewel thumb fire-trigger (bright gold flash on trigger pull!)
-            let led_col = if trig_hot {
-                [1.35, 0.92, 0.24, 1.0]
-            } else if sx < 0.0 {
-                [0.85, 0.48, 0.12, 1.0]
-            } else {
-                [0.92, 0.18, 0.14, 1.0]
-            };
-            mb.push_box(
-                yoke_xf * Mat4::from_translation(Vec3::new(sx * 0.132, 0.168, 0.078)),
-                Vec3::new(0.008, 0.007, 0.006),
-                led_col,
-            );
-        }
+        let yoke_local_xf = Mat4::from_translation(Vec3::new(vib, -0.535 + vib * 0.5, -0.70))
+            * Mat4::from_rotation_x(self.cockpit_yoke_pitch)
+            * Mat4::from_rotation_z(self.cockpit_yoke_roll);
+        instances.push((SpaceModelId::EbonHawkYoke, cockpit_xf * yoke_local_xf));
 
-        // --- B. ANIMATED PORT SLIDING THROTTLE QUADRANT LEVER + AFTERBURNER DETENT GLOW ---
-        let thr_rot = glam::Mat3::from_rotation_y(0.28) * glam::Mat3::from_rotation_x(-0.18);
-        let thr_z_off = 0.095 - self.throttle.clamp(0.0, 1.0) * 0.195;
-        let thr_base = Vec3::new(-0.88, -0.54, -0.66) + thr_rot * Vec3::new(0.0, 0.044, thr_z_off);
-        let thr_xf = cockpit_xf * Mat4::from_translation(thr_base) * Mat4::from_rotation_y(0.28) * Mat4::from_rotation_x(-0.18);
+        // Shared Center-Console Sliding Throttle Lever (`x = -0.42`, right under pilot's left hand!)
+        let ped_rot = glam::Mat3::from_rotation_x(-0.14);
+        let thr_z_off = 0.082 - self.throttle.clamp(0.0, 1.0) * 0.168;
+        let thr_pivot = Vec3::new(-0.42, -0.440, -0.66) + ped_rot * Vec3::new(0.0, 0.015, thr_z_off);
+        let thr_xf = cockpit_xf * Mat4::from_translation(thr_pivot) * Mat4::from_rotation_x(-0.14);
         mb.push_box(
-            thr_xf * Mat4::from_translation(Vec3::new(0.0, 0.036, 0.0)) * Mat4::from_rotation_x(-0.20),
-            Vec3::new(0.011, 0.042, 0.013),
-            [0.58, 0.62, 0.68, 0.0],
+            thr_xf * Mat4::from_translation(Vec3::new(0.0, 0.042, 0.0)) * Mat4::from_rotation_x(-0.18),
+            Vec3::new(0.010, 0.044, 0.012),
+            [0.62, 0.66, 0.72, 0.0],
         );
         mb.push_frustum_z(
-            thr_xf * Mat4::from_translation(Vec3::new(0.0, 0.076, -0.008)) * Mat4::from_rotation_y(PI * 0.5),
-            -0.052,
-            0.017,
-            0.052,
-            0.017,
-            10,
-            [0.24, 0.26, 0.30, 0.0],
+            thr_xf * Mat4::from_translation(Vec3::new(0.0, 0.084, -0.006)) * Mat4::from_rotation_y(PI * 0.5),
+            -0.056,
+            0.016,
+            0.056,
+            0.016,
+            12,
+            [0.18, 0.20, 0.23, 0.0],
         );
-        // Crimson cap ring + backlit throttle scale strip + Afterburner detent flare
-        let ab_glow = if self.afterburner_active { [1.35, 0.86, 0.24] } else { [0.16, 0.78, 0.92] };
+        // Backlit throttle quadrant track + amber afterburner detent glow
+        let ab_glow = if self.afterburner_active { [1.35, 0.84, 0.22] } else { [0.16, 0.78, 0.92] };
         emit_dash_quad(
             add_fx,
-            Vec3::new(-0.88, -0.54, -0.66) + thr_rot * Vec3::new(0.044, 0.048, -0.008),
-            thr_rot * glam::Mat3::from_rotation_x(-PI * 0.5),
-            0.009,
-            0.125,
-            [ab_glow[0] * 0.55, ab_glow[1] * 0.55, ab_glow[2] * 0.55],
+            Vec3::new(-0.42, -0.436, -0.66) + ped_rot * Vec3::new(0.042, 0.010, 0.0),
+            ped_rot * glam::Mat3::from_rotation_x(-PI * 0.5),
+            0.007,
+            0.105,
+            [ab_glow[0] * 0.52, ab_glow[1] * 0.52, ab_glow[2] * 0.52],
         );
         if self.afterburner_active {
             emit_dash_quad(
                 add_fx,
-                Vec3::new(-0.88, -0.54, -0.66) + thr_rot * Vec3::new(0.0, 0.050, -0.105),
-                thr_rot * glam::Mat3::from_rotation_x(-PI * 0.5),
-                0.044,
-                0.022,
+                Vec3::new(-0.42, -0.434, -0.66) + ped_rot * Vec3::new(0.0, 0.012, -0.095),
+                ped_rot * glam::Mat3::from_rotation_x(-PI * 0.5),
+                0.036,
+                0.018,
                 [1.35, 0.76, 0.18],
             );
         }
 
-        // --- C. STARBOARD TWIN *MILLENNIUM FALCON* CHROME HYPERDRIVE LEVERS ---
-        let hyp_rot = glam::Mat3::from_rotation_y(-0.28) * glam::Mat3::from_rotation_x(-0.18);
-        let hyp_z = if self.afterburner_active || self.landing_approach { -0.075 } else { 0.055 };
-        for sx in [-0.026f32, 0.026] {
-            let hb = Vec3::new(0.88, -0.54, -0.66) + hyp_rot * Vec3::new(sx, 0.044, hyp_z);
-            let hxf = cockpit_xf * Mat4::from_translation(hb) * Mat4::from_rotation_y(-0.28) * Mat4::from_rotation_x(-0.18);
+        // Helper: computes natural shoulder-anchored forearm matrix placing grip center `(0,0,0)` on `hand_pos`!
+        let build_arm_local = |hand_pos: Vec3, shoulder_pos: Vec3, up_hint: Vec3, wrist_roll: f32, side: f32| -> Mat4 {
+            let z_ax = (shoulder_pos - hand_pos).normalize_or_zero();
+            let mut x_ax = up_hint.cross(z_ax).normalize_or_zero();
+            if x_ax.length_squared() < 1e-5 {
+                x_ax = Vec3::X;
+            }
+            let y_ax = z_ax.cross(x_ax).normalize_or_zero();
+            let rot = glam::Mat3::from_cols(x_ax, y_ax, z_ax) * glam::Mat3::from_rotation_z(wrist_roll);
+            // Compensate the forearm model's subtle baked anatomical cant `(side*0.105, -0.135, 0.50)`
+            let comp = glam::Mat3::from_rotation_x(-0.14) * glam::Mat3::from_rotation_y(-side * 0.10);
+            Mat4::from_translation(hand_pos) * Mat4::from_mat3(rot * comp)
+        };
+
+        // Right Pilot Hand & Forearm — firmly grips starboard yoke handle (pitches, rolls & kicks slightly on fire!)
+        let trig_kick = self.cockpit_cannon_flash * 0.005;
+        let r_grip = yoke_local_xf.transform_point3(Vec3::new(0.145, 0.115, 0.055 + trig_kick));
+        let r_up = (yoke_local_xf.transform_vector3(Vec3::new(0.10, 0.99, 0.0))).normalize_or_zero();
+        let r_arm = build_arm_local(r_grip, Vec3::new(0.28, -0.52, -0.08), r_up, -0.10, 1.0);
+        instances.push((SpaceModelId::PilotArmRight, cockpit_xf * r_arm));
+
+        // Left Pilot Hand & Forearm — smoothly interpolates between Port Yoke Grip & Sliding Throttle Lever!
+        let reach_t = self.cockpit_throttle_reach.clamp(0.0, 1.0);
+        let reach_s = reach_t * reach_t * (3.0 - 2.0 * reach_t);
+        let l_yoke_grip = yoke_local_xf.transform_point3(Vec3::new(-0.145, 0.115, 0.055));
+        let l_yoke_up = (yoke_local_xf.transform_vector3(Vec3::new(-0.10, 0.99, 0.0))).normalize_or_zero();
+        let l_thr_grip = thr_pivot + ped_rot * Vec3::new(0.0, 0.086, -0.006);
+        let l_thr_up = Vec3::new(-0.98, 0.14, 0.0).normalize();
+        // Slight graceful arc upward as the hand glides between yoke handle and throttle T-bar!
+        let arc_y = (reach_s * PI).sin() * 0.036;
+        let l_hand_pos = l_yoke_grip.lerp(l_thr_grip, reach_s) + Vec3::Y * arc_y;
+        let l_up = l_yoke_up.lerp(l_thr_up, reach_s).normalize_or_zero();
+        let l_roll = 0.10 * (1.0 - reach_s) + 0.12 * reach_s;
+        let l_arm = build_arm_local(l_hand_pos, Vec3::new(-0.28, -0.52, -0.08), l_up, l_roll, -1.0);
+        instances.push((SpaceModelId::PilotArmLeft, cockpit_xf * l_arm));
+
+        // --- B. SHARED CENTER-CONSOLE TWIN *MILLENNIUM FALCON* CHROME HYPERDRIVE LEVERS (`x = -0.64`) ---
+        let hyp_z = if self.afterburner_active || self.landing_approach { -0.068 } else { 0.052 };
+        for sx in [-0.025f32, 0.025] {
+            let hb = Vec3::new(-0.64 + sx, -0.440, -0.68) + ped_rot * Vec3::new(0.0, 0.015, hyp_z);
+            let hxf = cockpit_xf * Mat4::from_translation(hb) * Mat4::from_rotation_x(-0.14);
             mb.push_box(
-                hxf * Mat4::from_translation(Vec3::new(0.0, 0.036, 0.0)) * Mat4::from_rotation_x(-0.16),
-                Vec3::new(0.008, 0.040, 0.010),
+                hxf * Mat4::from_translation(Vec3::new(0.0, 0.038, 0.0)) * Mat4::from_rotation_x(-0.16),
+                Vec3::new(0.007, 0.040, 0.009),
                 [0.74, 0.78, 0.84, 0.0],
             );
             mb.push_box(
-                hxf * Mat4::from_translation(Vec3::new(0.0, 0.074, -0.008)),
-                Vec3::new(0.022, 0.010, 0.017),
-                [0.88, 0.90, 0.94, 0.0],
+                hxf * Mat4::from_translation(Vec3::new(0.0, 0.076, -0.006)),
+                Vec3::new(0.020, 0.009, 0.015),
+                [0.90, 0.92, 0.96, 0.0],
             );
         }
-        let hyp_col = if self.afterburner_active { [0.32, 0.96, 1.25] } else { [0.14, 0.56, 0.72] };
-        emit_dash_quad(
-            add_fx,
-            Vec3::new(0.88, -0.54, -0.66) + hyp_rot * Vec3::new(-0.046, 0.048, 0.0),
-            hyp_rot * glam::Mat3::from_rotation_x(-PI * 0.5),
-            0.008,
-            0.120,
-            hyp_col,
-        );
 
-        // --- D. OVERHEAD LIVE MASTER ALERT / RED ALERT KLAXON STRIP ---
-        let oh_rot = glam::Mat3::from_rotation_x(-0.36);
-        let alert_pos = Vec3::new(0.0, 0.69, -0.84) + oh_rot * Vec3::new(0.0, -0.036, -0.07);
+        // --- C. OVERHEAD LIVE MASTER ALERT / RED ALERT KLAXON STRIP ---
+        let oh_rot = glam::Mat3::from_rotation_x(0.20);
         let red_alert = self.incoming_missile_alert || (self.hull / self.max_hull.max(1.0) < 0.28);
         let blink = ((self.elapsed * 9.0) as u32).is_multiple_of(2);
         let klaxon_col = if red_alert {
@@ -9124,61 +9505,45 @@ impl StarfighterState {
         } else {
             [0.16, 0.76, 0.78]
         };
-        emit_dash_quad(add_fx, alert_pos, oh_rot * glam::Mat3::from_rotation_x(PI * 0.5), 0.105, 0.011, klaxon_col);
+        emit_dash_quad(
+            add_fx,
+            Vec3::new(-0.08, 0.648, -0.98),
+            oh_rot * glam::Mat3::from_rotation_x(PI * 0.5),
+            0.095,
+            0.010,
+            klaxon_col,
+        );
 
-        // --- E. CENTER GLARE-SHIELD WHISPER-TRANSPARENT EMERALD HUD COMBINER GLASS ---
-        let comb_col = [0.14, 0.76, 0.54];
-        let c_bl = Vec3::new(-0.148, -0.318, -1.082);
-        let c_br = Vec3::new( 0.148, -0.318, -1.082);
-        let c_tr = Vec3::new( 0.156, -0.180, -1.110);
-        let c_tl = Vec3::new(-0.156, -0.180, -1.110);
-        // Ultra-sheer optical reflector glass tint (stays crystal see-through under ACES bloom!)
-        add_fx.push_quad(p_w(c_bl), p_w(c_br), p_w(c_tr), p_w(c_tl), [0.004, 0.026, 0.020, 1.0]);
-        emit_holo_seg(add_fx, c_bl, c_tl, 0.0018, comb_col);
-        emit_holo_seg(add_fx, c_br, c_tr, 0.0018, comb_col);
-        emit_holo_seg(add_fx, c_tl, c_tr, 0.0015, [0.22, 0.90, 0.66]);
-        // Sleek Jedi Starfighter / Squadrons boresight ticks & side elevation pips on the combiner glass!
-        emit_holo_seg(add_fx, Vec3::new(-0.042, -0.246, -1.095), Vec3::new(-0.014, -0.246, -1.095), 0.0014, [0.32, 1.02, 0.70]);
-        emit_holo_seg(add_fx, Vec3::new( 0.014, -0.246, -1.095), Vec3::new( 0.042, -0.246, -1.095), 0.0014, [0.32, 1.02, 0.70]);
-        for k in 0..3 {
-            let y = -0.285 + k as f32 * 0.036;
-            emit_holo_seg(add_fx, Vec3::new(-0.132, y, -1.092), Vec3::new(-0.114, y, -1.092), 0.0012, comb_col);
-            emit_holo_seg(add_fx, Vec3::new( 0.114, y, -1.092), Vec3::new( 0.132, y, -1.092), 0.0012, comb_col);
-        }
-
-        // --- F. ICONIC OT *X-WING / FALCON* 3D AMBER-GOLD TARGETING COMPUTER SCOPE ---
-        // Now tilted cleanly UPWARD toward the pilot (`rot_x(-0.40)`) right on top of the recessed CRT!
-        let tc_center = Vec3::new(-0.34, -0.495, -0.98);
-        let tc_rot = glam::Mat3::from_rotation_y(0.16) * glam::Mat3::from_rotation_x(-0.40);
-        let tc_face = |lx: f32, ly: f32| tc_center + tc_rot * Vec3::new(lx, ly + 0.004, 0.040);
+        // --- D. RECESSED OT *X-WING / FALCON* AMBER-GOLD TARGETING COMPUTER CRT (`x = -0.36, y = -0.366, z = -0.966`) ---
+        let tc_center = Vec3::new(-0.36, -0.366, -0.966);
+        let tc_rot = glam::Mat3::from_rotation_y(0.22) * glam::Mat3::from_rotation_x(-0.32);
+        let tc_face = |lx: f32, ly: f32| tc_center + tc_rot * Vec3::new(lx, ly, 0.014);
         let amber_dim = [0.68, 0.38, 0.06];
-        let amber_hi = [1.45, 0.88, 0.18];
+        let amber_hi = [1.42, 0.86, 0.18];
         let lock_red = [1.65, 0.24, 0.16];
-        let sw = 0.148f32;
-        let sh = 0.082f32;
-        emit_holo_seg(add_fx, tc_face(-sw, -sh), tc_face( sw, -sh), 0.0016, amber_hi);
-        emit_holo_seg(add_fx, tc_face( sw, -sh), tc_face( sw,  sh), 0.0016, amber_hi);
-        emit_holo_seg(add_fx, tc_face( sw,  sh), tc_face(-sw,  sh), 0.0016, amber_hi);
-        emit_holo_seg(add_fx, tc_face(-sw,  sh), tc_face(-sw, -sh), 0.0016, amber_hi);
-        // Classic Death Star Trench-Run converging perspective grid lines scrolling smoothly!
-        for &rx in &[-0.125f32, -0.062, 0.0, 0.062, 0.125] {
-            emit_holo_seg(add_fx, tc_face(rx * 0.42, sh * 0.85), tc_face(rx, -sh * 0.88), 0.0011, amber_dim);
+        let sw = 0.114f32;
+        let sh = 0.076f32;
+        emit_holo_seg(add_fx, tc_face(-sw, -sh), tc_face( sw, -sh), 0.0015, amber_hi);
+        emit_holo_seg(add_fx, tc_face( sw, -sh), tc_face( sw,  sh), 0.0015, amber_hi);
+        emit_holo_seg(add_fx, tc_face( sw,  sh), tc_face(-sw,  sh), 0.0015, amber_hi);
+        emit_holo_seg(add_fx, tc_face(-sw,  sh), tc_face(-sw, -sh), 0.0015, amber_hi);
+        for &rx in &[-0.098f32, -0.049, 0.0, 0.049, 0.098] {
+            emit_holo_seg(add_fx, tc_face(rx * 0.42, sh * 0.85), tc_face(rx, -sh * 0.88), 0.0010, amber_dim);
         }
         let scroll = (self.elapsed * 0.85).fract();
         for k in 0..4 {
             let f = ((k as f32 + scroll) / 4.0).powf(1.45);
             let gy = sh * 0.78 - f * (sh * 1.62);
             let gx = sw * (0.42 + 0.52 * f);
-            emit_holo_seg(add_fx, tc_face(-gx, gy), tc_face(gx, gy), 0.0011, amber_dim);
+            emit_holo_seg(add_fx, tc_face(-gx, gy), tc_face(gx, gy), 0.0010, amber_dim);
         }
-        // Live Rotating Wireframe Target Silhouette & Closing Seeker Lock Chevrons!
         if let Some(tid) = self.locked_target {
             let spin = self.elapsed * 1.45;
             let cs = spin.cos();
             let sn = spin.sin();
             let sil_col = if self.lock_progress >= 0.99 { lock_red } else { [1.55, 1.02, 0.26] };
             let is_big = matches!(tid, TargetId::Subsystem(_) | TargetId::FrigateHull(_) | TargetId::FrigateHardpoint(_, _));
-            let s = if is_big { 0.048 } else { 0.036 };
+            let s = if is_big { 0.042 } else { 0.032 };
             let pts_3d: &[(f32, f32, f32)] = if is_big {
                 &[
                     (0.0, 0.0, -1.2), (-0.7, 0.25, -0.3), (0.7, 0.25, -0.3),
@@ -9193,9 +9558,7 @@ impl StarfighterState {
             let proj_sil = |p: (f32, f32, f32)| -> Vec3 {
                 let rx = p.0 * cs - p.2 * sn;
                 let rz = p.0 * sn + p.2 * cs;
-                let lx = rx * s;
-                let ly = (p.1 * 0.85 - rz * 0.28) * s;
-                tc_face(lx, ly)
+                tc_face(rx * s, (p.1 * 0.85 - rz * 0.28) * s)
             };
             let edges: &[(usize, usize)] = if is_big {
                 &[(0, 1), (0, 2), (1, 2), (1, 3), (2, 4), (3, 4), (0, 5), (1, 5), (2, 5), (3, 5), (4, 5)]
@@ -9203,103 +9566,134 @@ impl StarfighterState {
                 &[(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3), (3, 4), (1, 4), (2, 4)]
             };
             for &(i0, i1) in edges {
-                emit_holo_seg(add_fx, proj_sil(pts_3d[i0]), proj_sil(pts_3d[i1]), 0.0016, sil_col);
+                emit_holo_seg(add_fx, proj_sil(pts_3d[i0]), proj_sil(pts_3d[i1]), 0.0014, sil_col);
             }
-            let br = (0.072 - self.lock_progress.clamp(0.0, 1.0) * 0.026).max(0.042);
-            let arm = 0.020;
+            let br = (0.064 - self.lock_progress.clamp(0.0, 1.0) * 0.022).max(0.036);
+            let arm = 0.017;
             let bc = if self.lock_progress >= 0.99 { lock_red } else { amber_hi };
             for &(sx, sy) in &[(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                emit_holo_seg(add_fx, tc_face(sx * br, sy * br), tc_face(sx * (br - arm), sy * br), 0.0020, bc);
-                emit_holo_seg(add_fx, tc_face(sx * br, sy * br), tc_face(sx * br, sy * (br - arm)), 0.0020, bc);
+                emit_holo_seg(add_fx, tc_face(sx * br, sy * br), tc_face(sx * (br - arm), sy * br), 0.0018, bc);
+                emit_holo_seg(add_fx, tc_face(sx * br, sy * br), tc_face(sx * br, sy * (br - arm)), 0.0018, bc);
             }
         }
 
-        // --- G. *STAR WARS: SQUADRONS* 3D VOLUMETRIC HOLOGRAPHIC TACTICAL SPHERE ---
-        let hg_emitter = Vec3::new(0.35, -0.422, -0.96);
-        let hg_center = Vec3::new(0.35, -0.292, -0.96);
-        let hg_r = 0.118f32;
-        let holo_cyan = [0.16, 0.88, 1.08];
-        let holo_dim = [0.08, 0.44, 0.62];
+        // --- E. STAR WARS MOVIE-STYLE x *ELITE: DANGEROUS* 3D X-Y-Z HOLOGRAPHIC SENSOR DISC (`x = 0.00`) ---
+        // Tilted UPWARD (+0.38 rad around +X -> front `-Z` rises up!) toward the pilot for a crisp ~40°
+        // Elite: Dangerous viewing perspective above the brass emitter dish; every target draws a vertical
+        // elevation drop-stem straight from the horizontal X-Z disc UP or DOWN to its 3D altitude!
+        let rad_emitter = Vec3::new(0.00, -0.372, -0.904);
+        let rad_center = Vec3::new(0.00, -0.296, -0.892);
+        let rad_rot = glam::Mat3::from_rotation_x(0.38);
+        let rad_r = 0.144f32;
+        let rad_h = 0.092f32;
+        let to_disc = |lx: f32, ly: f32, lz: f32| rad_center + rad_rot * Vec3::new(lx, ly, lz);
 
-        // Volumetric emitter light-cone rays rising from brushed-brass dish into hologram globe!
+        let sw_amber = [1.28, 0.72, 0.16];
+        let sw_amber_dim = [0.52, 0.28, 0.06];
+        let sw_cyan = [0.18, 0.92, 1.12];
+        let sw_cyan_dim = [0.08, 0.42, 0.56];
+
+        // Subtle holographic projector cone rays rising from circular brass dish into the X-Z sensor plane
         for k in 0..8 {
-            let a = (k as f32 / 8.0) * TAU + self.elapsed * 0.35;
-            let d = Vec3::new(a.cos(), 0.0, a.sin());
-            let base = hg_emitter + d * 0.052;
-            let top = hg_center + d * (hg_r * 0.88) - Vec3::Y * 0.02;
-            emit_holo_seg(add_fx, base, top, 0.0024, [0.06, 0.28, 0.40]);
+            let a = (k as f32 / 8.0) * TAU + self.elapsed * 0.24;
+            let b0 = rad_emitter + Vec3::new(a.cos() * 0.085, 0.0, a.sin() * 0.085);
+            let b1 = to_disc(a.cos() * rad_r * 0.94, -0.004, a.sin() * rad_r * 0.94);
+            emit_holo_seg(add_fx, b0, b1, 0.0016, [0.06, 0.22, 0.28]);
         }
-        // 3 Wireframe Hologram Sphere Rings (Equatorial + Prime Meridian + Cross Meridian)
-        let segs = 28;
-        for i in 0..segs {
-            let a0 = (i as f32 / segs as f32) * TAU;
-            let a1 = ((i + 1) as f32 / segs as f32) * TAU;
-            // Equatorial ring (brightest!)
+        // Concentric Star Wars tactical range rings (outer amber-gold rim + inner cyan range rings)
+        let r_segs = 36;
+        for i in 0..r_segs {
+            let a0 = (i as f32 / r_segs as f32) * TAU;
+            let a1 = ((i + 1) as f32 / r_segs as f32) * TAU;
+            // Outer rim (classic Star Wars segmented amber/cyan compass band!)
+            let rim_col = if i % 3 == 0 { sw_amber } else { sw_cyan };
+            emit_holo_seg(add_fx, to_disc(a0.cos() * rad_r, 0.0, a0.sin() * rad_r), to_disc(a1.cos() * rad_r, 0.0, a1.sin() * rad_r), 0.0018, rim_col);
+            // Mid ring (66%)
+            emit_holo_seg(add_fx, to_disc(a0.cos() * rad_r * 0.66, 0.0, a0.sin() * rad_r * 0.66), to_disc(a1.cos() * rad_r * 0.66, 0.0, a1.sin() * rad_r * 0.66), 0.0011, sw_cyan_dim);
+            // Inner ring (33%)
+            emit_holo_seg(add_fx, to_disc(a0.cos() * rad_r * 0.33, 0.0, a0.sin() * rad_r * 0.33), to_disc(a1.cos() * rad_r * 0.33, 0.0, a1.sin() * rad_r * 0.33), 0.0010, sw_amber_dim);
+        }
+        // 8 radial X/Z reference plane sector spokes + Star Wars outer degree tick marks
+        for k in 0..8 {
+            let a = (k as f32 / 8.0) * TAU;
+            let inner = if k % 2 == 0 { 0.14 } else { 0.66 };
             emit_holo_seg(
                 add_fx,
-                hg_center + Vec3::new(a0.cos() * hg_r, 0.0, a0.sin() * hg_r),
-                hg_center + Vec3::new(a1.cos() * hg_r, 0.0, a1.sin() * hg_r),
-                0.0018,
-                holo_cyan,
-            );
-            // Mid-radius range ring
-            emit_holo_seg(
-                add_fx,
-                hg_center + Vec3::new(a0.cos() * hg_r * 0.52, 0.0, a0.sin() * hg_r * 0.52),
-                hg_center + Vec3::new(a1.cos() * hg_r * 0.52, 0.0, a1.sin() * hg_r * 0.52),
-                0.0011,
-                holo_dim,
-            );
-            // Vertical longitudinal arcs
-            emit_holo_seg(
-                add_fx,
-                hg_center + Vec3::new(a0.cos() * hg_r, a0.sin() * hg_r, 0.0),
-                hg_center + Vec3::new(a1.cos() * hg_r, a1.sin() * hg_r, 0.0),
-                0.0010,
-                holo_dim,
+                to_disc(a.cos() * rad_r * inner, 0.0, a.sin() * rad_r * inner),
+                to_disc(a.cos() * rad_r, 0.0, a.sin() * rad_r),
+                0.0009,
+                sw_cyan_dim,
             );
             emit_holo_seg(
                 add_fx,
-                hg_center + Vec3::new(0.0, a0.sin() * hg_r, a0.cos() * hg_r),
-                hg_center + Vec3::new(0.0, a1.sin() * hg_r, a1.cos() * hg_r),
-                0.0010,
-                holo_dim,
+                to_disc(a.cos() * rad_r, 0.0, a.sin() * rad_r),
+                to_disc(a.cos() * (rad_r + 0.010), 0.0, a.sin() * (rad_r + 0.010)),
+                0.0014,
+                sw_amber,
             );
         }
-        // Rotating glowing cyan radar sweep beam inside the sphere!
-        let sw_a = self.elapsed * 2.1;
-        emit_holo_seg(
-            add_fx,
-            hg_center,
-            hg_center + Vec3::new(sw_a.cos() * hg_r, 0.0, sw_a.sin() * hg_r),
-            0.0018,
-            [0.34, 1.15, 1.30],
-        );
-        // Center tiny emerald-gold Ebon Hawk player icon pointing forward (-Z)!
-        emit_holo_seg(add_fx, hg_center + Vec3::new(0.0, 0.0, -0.018), hg_center + Vec3::new(-0.011, 0.0, 0.012), 0.0020, [0.35, 1.25, 0.62]);
-        emit_holo_seg(add_fx, hg_center + Vec3::new(0.0, 0.0, -0.018), hg_center + Vec3::new( 0.011, 0.0, 0.012), 0.0020, [0.35, 1.25, 0.62]);
+        // Forward Sensor FOV Wedge (`-Z` forward arc, classic Elite: Dangerous + Star Wars clarity!)
+        for sx in [-1.0f32, 1.0] {
+            let fa = sx * 0.54;
+            emit_holo_seg(
+                add_fx,
+                to_disc(0.0, 0.0, 0.0),
+                to_disc(fa.sin() * rad_r, 0.0, -fa.cos() * rad_r),
+                0.0015,
+                [0.24, 1.05, 0.88],
+            );
+        }
+        // Center Miniature *Ebon Hawk* Saucer Chevron at `(0, 0, 0)` on the reference plane
+        emit_holo_seg(add_fx, to_disc(0.0, 0.0, -0.020), to_disc(-0.012, 0.0, 0.012), 0.0019, [0.40, 1.30, 0.72]);
+        emit_holo_seg(add_fx, to_disc(0.0, 0.0, -0.020), to_disc( 0.012, 0.0, 0.012), 0.0019, [0.40, 1.30, 0.72]);
+        emit_holo_seg(add_fx, to_disc(-0.010, 0.0, 0.008), to_disc(0.010, 0.0, 0.008), 0.0014, [0.40, 1.30, 0.72]);
 
-        // REAL LIVE 3D BLIPS INSIDE THE HOLOGRAPHIC SPHERE (with vertical elevation drop-stems!)
+        // REAL 3D X-Y-Z CONTACTS WITH VERTICAL ELEVATION DROP-STEMS TO THE HORIZONTAL PLANE!
         let inv_o = self.player_orient.inverse();
         let max_range = self.radar_zoom.range_m().max(260.0);
-        let emit_holo_blip = |fx: &mut MeshBuilder, world_pos: Vec3, col: [f32; 3], size: f32, is_locked: bool| {
-            let local = inv_o * (world_pos - self.player_pos);
-            let scaled = local / max_range;
-            let len = scaled.length();
-            let clamped = if len > 0.92 { scaled * (0.92 / len) } else { scaled };
-            let blip = hg_center + clamped * hg_r;
-            let eq = hg_center + Vec3::new(clamped.x * hg_r, 0.0, clamped.z * hg_r);
-            // Vertical elevation drop-stem down to equatorial plane (Squadrons / Elite Dangerous style!)
-            if clamped.y.abs() > 0.05 {
-                emit_holo_seg(fx, eq, blip, 0.0011, [col[0] * 0.45, col[1] * 0.45, col[2] * 0.45]);
+        let emit_radar_3d = |fx: &mut MeshBuilder, world_pos: Vec3, col: [f32; 3], sz: f32, is_locked: bool, is_large: bool| {
+            let loc = inv_o * (world_pos - self.player_pos);
+            let mut h_v = glam::Vec2::new(loc.x / max_range, loc.z / max_range);
+            let h_len = h_v.length();
+            if h_len > 0.94 {
+                h_v = h_v * (0.94 / h_len);
             }
-            Self::emit_billboard_glow(fx, p_w(blip), self.cam_pos, size, col);
+            // Perceptual nonlinear altitude boost so close-to-mid off-plane dogfighters show crisp drop-stems!
+            let ny_raw = (loc.y.abs() / (max_range * 0.42)).clamp(0.0, 1.0);
+            let elev = loc.y.signum() * ny_raw.powf(0.72) * rad_h;
+            let p_plane = to_disc(h_v.x * rad_r, 0.0, h_v.y * rad_r);
+            let p_tip = to_disc(h_v.x * rad_r, elev, h_v.y * rad_r);
+
+            // 1. Base anchor foot on the horizontal reference plane (X-Z disc)
+            let b_col = if elev >= 0.0 {
+                [col[0] * 0.72, col[1] * 0.72, col[2] * 0.72]
+            } else {
+                [col[0] * 0.50, col[1] * 0.62, col[2] * 0.92]
+            };
+            Self::emit_billboard_glow(fx, p_w(p_plane), self.cam_pos, sz * 0.50, b_col);
+            // 2. Vertical elevation stalk connecting plane `(x, 0, z)` straight to target `(x, y, z)`!
+            if elev.abs() > 0.0025 {
+                let stem_col = if elev > 0.0 {
+                    [col[0] * 0.92, col[1] * 0.92, col[2] * 0.92]
+                } else {
+                    [col[0] * 0.62, col[1] * 0.76, (col[2] + 0.42).min(1.5)]
+                };
+                emit_holo_seg(fx, p_plane, p_tip, if is_locked { 0.0020 } else { 0.0015 }, stem_col);
+            }
+            // 3. Target IFF contact icon at 3D relative position `(x, y, z)`!
+            if is_large {
+                let w = sz * 1.45;
+                emit_holo_seg(fx, p_tip + rad_rot * Vec3::new(-w, 0.0, 0.0), p_tip + rad_rot * Vec3::new(w, 0.0, 0.0), 0.0028, col);
+                Self::emit_billboard_glow(fx, p_w(p_tip), self.cam_pos, sz * 0.95, col);
+            } else {
+                Self::emit_billboard_glow(fx, p_w(p_tip), self.cam_pos, sz, col);
+            }
             if is_locked {
-                let r = size * 1.65;
-                emit_holo_seg(fx, blip + Vec3::new(-r, 0.0, 0.0), blip + Vec3::new(0.0, r, 0.0), 0.0014, [1.5, 0.25, 0.20]);
-                emit_holo_seg(fx, blip + Vec3::new(0.0, r, 0.0), blip + Vec3::new(r, 0.0, 0.0), 0.0014, [1.5, 0.25, 0.20]);
-                emit_holo_seg(fx, blip + Vec3::new(r, 0.0, 0.0), blip + Vec3::new(0.0, -r, 0.0), 0.0014, [1.5, 0.25, 0.20]);
-                emit_holo_seg(fx, blip + Vec3::new(0.0, -r, 0.0), blip + Vec3::new(-r, 0.0, 0.0), 0.0014, [1.5, 0.25, 0.20]);
+                let r = sz * 1.85;
+                emit_holo_seg(fx, p_tip + Vec3::new(-r, 0.0, 0.0), p_tip + Vec3::new(0.0, r, 0.0), 0.0016, [1.65, 0.28, 0.20]);
+                emit_holo_seg(fx, p_tip + Vec3::new(0.0, r, 0.0), p_tip + Vec3::new(r, 0.0, 0.0), 0.0016, [1.65, 0.28, 0.20]);
+                emit_holo_seg(fx, p_tip + Vec3::new(r, 0.0, 0.0), p_tip + Vec3::new(0.0, -r, 0.0), 0.0016, [1.65, 0.28, 0.20]);
+                emit_holo_seg(fx, p_tip + Vec3::new(0.0, -r, 0.0), p_tip + Vec3::new(-r, 0.0, 0.0), 0.0016, [1.65, 0.28, 0.20]);
             }
         };
 
@@ -9309,130 +9703,232 @@ impl StarfighterState {
             }
             let locked = self.locked_target == Some(TargetId::Fighter(i));
             let col = if locked {
-                [1.65, 0.22, 0.18]
+                [1.70, 0.24, 0.18]
             } else if e.is_named_ace {
-                [1.55, 1.15, 0.20]
+                [1.60, 1.18, 0.22]
             } else if e.iff == ShipIff::Neutral {
-                [1.30, 1.10, 0.22]
+                [1.35, 1.05, 0.24]
             } else {
-                [0.24, 1.45, 0.48]
+                [1.45, 0.34, 0.22]
             };
-            emit_holo_blip(add_fx, e.pos, col, if locked || e.is_named_ace { 0.011 } else { 0.0075 }, locked);
+            emit_radar_3d(add_fx, e.pos, col, if locked || e.is_named_ace { 0.011 } else { 0.0075 }, locked, e.class.is_orbital_fleet());
         }
         for (fi, f) in self.supply_frigates.iter().enumerate() {
             if f.destroyed || f.escaped {
                 continue;
             }
             let locked = matches!(self.locked_target, Some(TargetId::FrigateHull(x) | TargetId::FrigateHardpoint(x, _)) if x == fi);
-            let col = if f.disarmed { [0.98, 0.54, 1.55] } else { [1.55, 0.92, 0.22] };
-            emit_holo_blip(add_fx, f.pos, col, 0.013, locked);
+            let col = if f.disarmed { [0.98, 0.56, 1.60] } else { [1.58, 0.88, 0.20] };
+            emit_radar_3d(add_fx, f.pos, col, 0.012, locked, true);
         }
         if !self.capital.destroyed && !self.is_telos_ambush() {
             let locked = matches!(self.locked_target, Some(TargetId::Subsystem(_)));
-            emit_holo_blip(add_fx, self.capital.pos, [1.55, 0.62, 0.18], 0.015, locked);
+            emit_radar_3d(add_fx, self.capital.pos, [1.60, 0.54, 0.18], 0.014, locked, true);
         }
         for wm in &self.wingmen {
-            emit_holo_blip(add_fx, wm.pos, [0.24, 0.88, 1.55], 0.0075, false);
+            emit_radar_3d(add_fx, wm.pos, [0.24, 0.96, 1.55], 0.0075, false, false);
         }
         for m in &self.missiles {
             if !m.from_player && m.target_player && !m.decoyed && blink {
-                emit_holo_blip(add_fx, m.pos, [1.85, 0.18, 0.14], 0.010, false);
+                emit_radar_3d(add_fx, m.pos, [1.85, 1.65, 1.10], 0.010, false, false);
             }
         }
+        if let Some((esc_pos, _)) = self.dxun_escape_zone {
+            emit_radar_3d(add_fx, esc_pos, [0.22, 1.35, 1.45], 0.012, false, true);
+        }
+        if self.ambush_phase == AmbushPhase::EscortToTelos
+            && let Some((arr_pos, _)) = self.telos_arrest_zone
+        {
+            emit_radar_3d(add_fx, arr_pos, [0.22, 1.35, 1.45], 0.012, false, true);
+        }
 
-        // --- H. PORT VITALS MFD: 3D BACKLIT SHIELD / HULL / FORCE / HEAT LED COLUMNS ---
-        // Tilted cleanly UPWARD toward pilot (`rot_x(-0.40)`) right across the proud obsidian glass!
-        let port_mfd = Vec3::new(-0.72, -0.485, -0.92);
-        let port_rot = glam::Mat3::from_rotation_y(0.34) * glam::Mat3::from_rotation_x(-0.40);
-        let sh_frac = (self.shield / self.max_shield.max(1.0)).clamp(0.0, 1.0);
-        let hu_frac = (self.hull / self.max_hull.max(1.0)).clamp(0.0, 1.0);
-        let fo_frac = (self.force / 100.0).clamp(0.0, 1.0);
-        let ht_frac = (self.turret_heat / 100.0).clamp(0.0, 1.0);
-        // Subtle glowing teal MFD bezel outline
-        let pf = |lx: f32, ly: f32| port_mfd + port_rot * Vec3::new(lx, ly, 0.032);
-        emit_holo_seg(add_fx, pf(-0.142, -0.090), pf( 0.142, -0.090), 0.0013, [0.16, 0.72, 0.88]);
-        emit_holo_seg(add_fx, pf( 0.142, -0.090), pf( 0.142,  0.090), 0.0013, [0.16, 0.72, 0.88]);
-        emit_holo_seg(add_fx, pf( 0.142,  0.090), pf(-0.142,  0.090), 0.0013, [0.16, 0.72, 0.88]);
-        emit_holo_seg(add_fx, pf(-0.142,  0.090), pf(-0.142, -0.090), 0.0013, [0.16, 0.72, 0.88]);
-        let cols_vitals = [
-            (-0.088f32, sh_frac, if sh_frac < 0.25 { [1.55, 0.28, 0.18] } else { [0.20, 0.96, 1.35] }),
-            (-0.006f32, hu_frac, if hu_frac < 0.35 { [1.55, 0.36, 0.16] } else { [0.22, 1.25, 0.68] }),
-            ( 0.076f32, fo_frac, [0.76, 0.52, 1.45]),
-        ];
-        for (cx, frac, on_col) in cols_vitals {
-            let filled = (frac * 8.0).ceil() as usize;
-            for seg in 0..8 {
-                let ly = -0.044 + seg as f32 * 0.0155;
-                let col = if seg < filled { on_col } else { [0.05, 0.10, 0.14] };
-                emit_dash_quad(add_fx, port_mfd + port_rot * Vec3::new(cx, ly, 0.034), port_rot, 0.028, 0.0052, col);
+        // --- F. STARBOARD (RIGHT-SIDE) 3D HOLOGRAPHIC SYSTEM MAP: PLANET & ORBITING MOON(S)! (`x = +0.43`) ---
+        let sys_emit = Vec3::new(0.43, -0.364, -0.825);
+        let sys_c = Vec3::new(0.43, -0.256, -0.820);
+        let sys_tilt = glam::Mat3::from_rotation_y(-0.24) * glam::Mat3::from_rotation_x(0.36);
+
+        // Per-mission canon Star Wars system palette, planet radius, moon orbits & asteroid/debris ring!
+        let (p_col, p_rad, moons, has_belt): (
+            [f32; 3],
+            f32,
+            &[(f32, f32, f32, f32, [f32; 3])], // (orbit_r, moon_r, speed, phase, color)
+            bool,
+        ) = match self.mission {
+            StarfighterMission::TelosExchangeAmbush | StarfighterMission::RepublicConvoyEscort => (
+                [0.20, 0.96, 1.24],
+                0.048,
+                &[
+                    (0.088, 0.011, 0.55, 0.8, [0.95, 0.86, 0.42]), // Citadel Station orbital node
+                    (0.124, 0.014, 0.28, 3.6, [0.46, 0.84, 1.12]), // Outer Telos moon
+                ],
+                true, // Telos Asteroid Belt!
+            ),
+            StarfighterMission::OnderonBlockade => (
+                [0.24, 1.18, 0.78],
+                0.052,
+                &[
+                    (0.098, 0.022, 0.48, 0.9, [0.42, 1.24, 0.54]), // Dxun — huge close jungle moon!
+                    (0.130, 0.010, 0.22, 4.1, [0.68, 0.92, 1.08]), // Outer Onderon moon
+                ],
+                false,
+            ),
+            StarfighterMission::DxunMandalorianRaid => (
+                [0.34, 1.16, 0.56],
+                0.044,
+                &[
+                    (0.106, 0.032, 0.34, 1.2, [0.24, 0.96, 1.18]), // Parent Onderon in tight orbit!
+                ],
+                false,
+            ),
+            StarfighterMission::PeragusDebris => (
+                [1.42, 0.58, 0.18],
+                0.046,
+                &[
+                    (0.096, 0.012, 0.44, 2.1, [1.18, 0.74, 0.28]), // Drifting Peragus fragment moonlet
+                ],
+                true, // Shattered Peragus Asteroid Field!
+            ),
+            StarfighterMission::NarShaddaaConvoy | StarfighterMission::ExchangeShadowFleet => (
+                [0.78, 1.05, 0.36],
+                0.054,
+                &[
+                    (0.098, 0.020, 0.52, 0.7, [1.32, 0.82, 0.28]), // Nar Shaddaa — the Smuggler's Moon!
+                    (0.130, 0.011, 0.24, 3.8, [0.58, 0.86, 0.78]), // Outer Hutt Space moon
+                ],
+                false,
+            ),
+            StarfighterMission::NalHuttaYachtHeist => (
+                [0.86, 1.02, 0.32],
+                0.054,
+                &[
+                    (0.094, 0.020, 0.54, 1.4, [1.36, 0.86, 0.26]), // Nar Shaddaa
+                    (0.128, 0.013, 0.26, 4.3, [0.92, 0.72, 0.34]), // Outer moon
+                ],
+                false,
+            ),
+            StarfighterMission::UnknownRegionsVanguard => (
+                [0.86, 0.36, 1.38],
+                0.048,
+                &[
+                    (0.092, 0.015, 0.42, 1.0, [1.28, 0.34, 0.62]), // Shattered Malachor inner moon
+                    (0.128, 0.012, 0.25, 4.0, [0.46, 0.62, 1.32]), // Outer Unknown Regions moon
+                ],
+                true,
+            ),
+        };
+
+        // Volumetric emitter beams rising from 4-claw brass holo-projector into the system orrery!
+        for k in 0..4 {
+            let a = (k as f32 / 4.0) * TAU + PI * 0.25;
+            let p0 = sys_emit + Vec3::new(a.cos() * 0.072, 0.0, a.sin() * 0.072);
+            let p1 = sys_c + sys_tilt * Vec3::new(a.cos() * 0.115, -0.016, a.sin() * 0.115);
+            emit_holo_seg(add_fx, p0, p1, 0.0016, [0.06, 0.24, 0.34]);
+        }
+
+        // Helper: draws a rotating 3D holographic wireframe planet/moon sphere!
+        let draw_holo_body = |fx: &mut MeshBuilder, center: Vec3, r: f32, spin_rad: f32, col: [f32; 3], meridians: usize| {
+            let dim = [col[0] * 0.52, col[1] * 0.52, col[2] * 0.52];
+            // Soft translucent holographic core glow
+            Self::emit_billboard_glow(fx, p_w(center), self.cam_pos, r * 1.15, [col[0] * 0.26, col[1] * 0.26, col[2] * 0.26]);
+            // Latitude bands (-38°, 0° equator, +38°)
+            let lat_segs = 20;
+            for &(lat_deg, is_eq) in &[(-38.0f32, false), (0.0, true), (38.0, false)] {
+                let lat = lat_deg.to_radians();
+                let rr = r * lat.cos();
+                let yy = r * lat.sin();
+                let c = if is_eq { col } else { dim };
+                let hw = if is_eq { 0.0014 } else { 0.0009 };
+                for i in 0..lat_segs {
+                    let a0 = (i as f32 / lat_segs as f32) * TAU + spin_rad;
+                    let a1 = ((i + 1) as f32 / lat_segs as f32) * TAU + spin_rad;
+                    emit_holo_seg(
+                        fx,
+                        center + sys_tilt * Vec3::new(a0.cos() * rr, yy, a0.sin() * rr),
+                        center + sys_tilt * Vec3::new(a1.cos() * rr, yy, a1.sin() * rr),
+                        hw,
+                        c,
+                    );
+                }
+            }
+            // Longitude meridians spinning smoothly
+            for m in 0..meridians {
+                let phi = spin_rad + (m as f32 / meridians as f32) * PI;
+                let cp = phi.cos();
+                let sp = phi.sin();
+                for i in 0..16 {
+                    let t0 = (i as f32 / 16.0) * TAU;
+                    let t1 = ((i + 1) as f32 / 16.0) * TAU;
+                    let q0 = Vec3::new(t0.cos() * cp * r, t0.sin() * r, t0.cos() * sp * r);
+                    let q1 = Vec3::new(t1.cos() * cp * r, t1.sin() * r, t1.cos() * sp * r);
+                    emit_holo_seg(fx, center + sys_tilt * q0, center + sys_tilt * q1, 0.0009, dim);
+                }
+            }
+        };
+
+        // 1. Central Rotating Holographic Planet + subtle polar axis needle!
+        draw_holo_body(add_fx, sys_c, p_rad, self.elapsed * 0.42, p_col, 4);
+        emit_holo_seg(
+            add_fx,
+            sys_c + sys_tilt * Vec3::new(0.0, -p_rad * 1.28, 0.0),
+            sys_c + sys_tilt * Vec3::new(0.0, p_rad * 1.28, 0.0),
+            0.0009,
+            [p_col[0] * 0.45, p_col[1] * 0.45, p_col[2] * 0.45],
+        );
+
+        // 2. Orbiting Moon(s) + Glowing Elliptical Orbital Track Rings!
+        for &(orb_r, moon_r, spd, phase, m_col) in moons {
+            let o_segs = 32;
+            let track_col = [m_col[0] * 0.42, m_col[1] * 0.42, m_col[2] * 0.42];
+            for i in 0..o_segs {
+                let a0 = (i as f32 / o_segs as f32) * TAU;
+                let a1 = ((i + 1) as f32 / o_segs as f32) * TAU;
+                emit_holo_seg(
+                    add_fx,
+                    sys_c + sys_tilt * Vec3::new(a0.cos() * orb_r, 0.0, a0.sin() * orb_r),
+                    sys_c + sys_tilt * Vec3::new(a1.cos() * orb_r, 0.0, a1.sin() * orb_r),
+                    0.0010,
+                    track_col,
+                );
+            }
+            let ma = phase + self.elapsed * spd;
+            let moon_pos = sys_c + sys_tilt * Vec3::new(ma.cos() * orb_r, 0.0, ma.sin() * orb_r);
+            draw_holo_body(add_fx, moon_pos, moon_r, -self.elapsed * 0.75, m_col, 2);
+        }
+
+        // 3. Asteroid / Debris Belt Torus (for Telos, Peragus, Malachor!)
+        if has_belt {
+            let belt_r = 0.112f32;
+            for k in 0..22 {
+                let a = (k as f32 / 22.0) * TAU + self.elapsed * 0.12;
+                let dr = ((k as f32 * 2.3).sin()) * 0.011;
+                let dy = ((k as f32 * 3.7).cos()) * 0.006;
+                let bp = sys_c + sys_tilt * Vec3::new(a.cos() * (belt_r + dr), dy, a.sin() * (belt_r + dr));
+                Self::emit_billboard_glow(add_fx, p_w(bp), self.cam_pos, 0.0038, [1.28, 0.84, 0.34]);
             }
         }
-        // Bottom weapon thermal heat bar across port MFD
-        let heat_col = if self.turret_overheated || ht_frac > 0.78 { [1.65, 0.24, 0.16] } else { [1.35, 0.82, 0.20] };
-        let heat_segs = (ht_frac * 10.0).ceil() as usize;
-        for s in 0..10 {
-            let lx = -0.108 + s as f32 * 0.024;
-            let col = if s < heat_segs { heat_col } else { [0.07, 0.09, 0.13] };
-            emit_dash_quad(add_fx, port_mfd + port_rot * Vec3::new(lx, -0.072, 0.034), port_rot, 0.009, 0.005, col);
-        }
+        // Pulsing *Ebon Hawk* live fleet-position marker on the orbital plane!
+        let eh_a = -0.75 + (self.elapsed * 0.18).sin() * 0.15;
+        let eh_p = sys_c + sys_tilt * Vec3::new(eh_a.cos() * 0.076, 0.014, eh_a.sin() * 0.076);
+        let eh_base = sys_c + sys_tilt * Vec3::new(eh_a.cos() * 0.076, 0.0, eh_a.sin() * 0.076);
+        emit_holo_seg(add_fx, eh_base, eh_p, 0.0011, [0.32, 1.35, 0.76]);
+        Self::emit_billboard_glow(add_fx, p_w(eh_p), self.cam_pos, 0.0068, [0.35, 1.45, 0.85]);
 
-        // --- I. STARBOARD ORDNANCE & T3-M4 CREW COMM MFD: AMMO LEDS + LIVE RADIO WAVEFORM ---
-        let stbd_mfd = Vec3::new(0.72, -0.485, -0.92);
-        let stbd_rot = glam::Mat3::from_rotation_y(-0.34) * glam::Mat3::from_rotation_x(-0.40);
-        let sf = |lx: f32, ly: f32| stbd_mfd + stbd_rot * Vec3::new(lx, ly, 0.032);
-        emit_holo_seg(add_fx, sf(-0.142, -0.090), sf( 0.142, -0.090), 0.0013, [0.16, 0.78, 0.72]);
-        emit_holo_seg(add_fx, sf( 0.142, -0.090), sf( 0.142,  0.090), 0.0013, [0.16, 0.78, 0.72]);
-        emit_holo_seg(add_fx, sf( 0.142,  0.090), sf(-0.142,  0.090), 0.0013, [0.16, 0.78, 0.72]);
-        emit_holo_seg(add_fx, sf(-0.142,  0.090), sf(-0.142, -0.090), 0.0013, [0.16, 0.78, 0.72]);
-        // Top row: Dual Concussion Tube Ready Bars
-        for ti in 0..2 {
-            let ready = 1.0 - (self.concussion_tube_cd[ti] / 2.4).clamp(0.0, 1.0);
-            let lx = -0.068 + ti as f32 * 0.136;
-            let col = if ready >= 0.99 { [0.22, 1.25, 0.88] } else { [1.35, 0.78, 0.18] };
-            emit_dash_quad(add_fx, stbd_mfd + stbd_rot * Vec3::new(lx, 0.064, 0.034), stbd_rot, 0.052 * ready.max(0.12), 0.0075, col);
-        }
-        // Middle row: Glowing Ordnance Reserve Pips (Concussion gold, SPW cyan, Flares emerald)
-        let pip_counts = [
-            (self.loadout.concussion.min(6) as usize, 0.034f32, [1.45, 0.98, 0.24]),
-            (self.loadout.proton_torps.saturating_add(self.loadout.cluster_pods).min(6) as usize, 0.010, [0.24, 1.05, 1.45]),
-            (self.loadout.flares.min(6) as usize, -0.014, [0.28, 1.25, 0.62]),
-        ];
-        for (cnt, ly, on_col) in pip_counts {
-            for p in 0..6 {
-                let lx = -0.095 + p as f32 * 0.038;
-                let col = if p < cnt { on_col } else { [0.06, 0.10, 0.14] };
-                emit_dash_quad(add_fx, stbd_mfd + stbd_rot * Vec3::new(lx, ly, 0.034), stbd_rot, 0.013, 0.0055, col);
-            }
-        }
-        // Bottom row: Live 7-Band Crew Radio Audio Waveform Equalizer (dances when Atton/Bao-Dur/HK-47 talk!)
-        let talking = self.radio.is_some();
-        for b_i in 0..7 {
-            let phase = self.elapsed * (if talking { 15.0 } else { 2.4 }) + b_i as f32 * 1.15;
-            let amp = if talking {
-                0.28 + 0.72 * (phase.sin() * 0.5 + 0.5) * ((phase * 1.7).cos() * 0.4 + 0.6)
-            } else {
-                0.16 + 0.14 * (phase.sin() * 0.5 + 0.5)
-            };
-            let hh = 0.005 + amp * 0.024;
-            let lx = -0.090 + b_i as f32 * 0.030;
-            let col = if talking { [0.26, 1.32, 0.88] } else { [0.12, 0.46, 0.54] };
-            emit_dash_quad(add_fx, stbd_mfd + stbd_rot * Vec3::new(lx, -0.078 + hh, 0.034), stbd_rot, 0.009, hh, col);
-        }
-
-        // --- J. VISIBLE EXTERIOR CANNON MUZZLE FLASHES & LOW-HULL CABIN SPARKS ---
+        // --- G. VISIBLE EXTERIOR CANNON MUZZLE FLASHES & LOW-HULL CABIN SPARKS ---
         if self.cockpit_cannon_flash > 0.05 {
             let f = self.cockpit_cannon_flash;
-            for sx in [-1.0f32, 1.0] {
-                let tip = p_w(Vec3::new(sx * 3.38, -1.04, -5.92));
-                Self::emit_billboard_glow(add_fx, tip, self.cam_pos, 1.35 * f, [1.55 * f, 1.05 * f, 0.28 * f]);
-                Self::emit_billboard_glow(add_fx, tip, self.cam_pos, 0.52 * f, [1.80 * f, 1.55 * f, 1.05 * f]);
+            // Exact barrel tip coords matching `ebon_hawk_cockpit.glb` (`CX = -0.55 ± 0.76`)!
+            for tip_loc in [Vec3::new(-1.31, -0.66, -6.85), Vec3::new(0.21, -0.66, -6.85)] {
+                let tip = p_w(tip_loc);
+                Self::emit_billboard_glow(add_fx, tip, self.cam_pos, 1.25 * f, [1.55 * f, 1.05 * f, 0.28 * f]);
+                Self::emit_billboard_glow(add_fx, tip, self.cam_pos, 0.48 * f, [1.80 * f, 1.55 * f, 1.05 * f]);
             }
         }
+        let hu_frac = (self.hull / self.max_hull.max(1.0)).clamp(0.0, 1.0);
         if hu_frac < 0.38 {
             let sp_cycle = (self.elapsed * 3.7).fract();
             if sp_cycle < 0.18 {
                 let s_t = sp_cycle / 0.18;
-                let base = Vec3::new(-0.92, -0.34, -0.86);
+                let base = Vec3::new(-0.56, -0.34, -0.82);
                 for k in 0..5 {
                     let fk = k as f32;
                     let v = Vec3::new(0.18 + (fk * 1.9).sin() * 0.14, 0.14 - s_t * 0.36 + (fk * 2.7).cos() * 0.08, 0.10) * s_t;
@@ -9676,17 +10172,18 @@ impl StarfighterState {
             hud.line_px((1045.0, 74.0), (995.0, 124.0), 1.4, glint);
             hud.line_px((1028.0, 68.0), (992.0, 104.0), 0.8, glint);
 
-            // Electric cyan hexagonal deflector shield ripple across canopy glass on impact!
-            if self.shield_hit_flash > 0.03 {
-                let a = self.shield_hit_flash * 0.42;
-                let hc = [0.24, 0.86, 1.0, a];
-                for &(cx, cy, r) in &[
-                    (220.0f32, 220.0f32, 46.0f32),
-                    (298.0, 265.0, 46.0),
-                    (1060.0, 220.0, 46.0),
-                    (982.0, 265.0, 46.0),
-                    (640.0, 140.0, 52.0),
-                ] {
+            // Directional hexagonal deflector shield ripples across canopy glass on the struck quadrant!
+            let quad_hexes: [(usize, f32, f32, f32, [f32; 3]); 5] = [
+                (0, 640.0, 140.0, 52.0, [0.24, 0.88, 1.0]), // Fore hit -> upper center brow
+                (3, 220.0, 220.0, 46.0, [0.24, 0.88, 1.0]), // Port hit -> left canopy pane
+                (3, 298.0, 265.0, 46.0, [0.24, 0.88, 1.0]),
+                (1, 1060.0, 220.0, 46.0, [0.24, 0.88, 1.0]), // Stbd hit -> right canopy pane
+                (1, 982.0, 265.0, 46.0, [0.24, 0.88, 1.0]),
+            ];
+            for &(qi, cx, cy, r, rgb) in &quad_hexes {
+                let fl = self.shield_quad_flash[qi];
+                if fl > 0.04 {
+                    let hc = [rgb[0], rgb[1], rgb[2], fl * 0.44];
                     for s in 0..6 {
                         let a0 = (s as f32 / 6.0) * TAU;
                         let a1 = ((s + 1) as f32 / 6.0) * TAU;
@@ -9698,6 +10195,11 @@ impl StarfighterState {
                         );
                     }
                 }
+            }
+            if self.shield_quad_flash[2] > 0.04 && self.shield_hit_flash > 0.03 {
+                // Aft hit -> warm amber-crimson rear-arc rim warning glow along bottom canopy rail!
+                let a = self.shield_quad_flash[2] * 0.36;
+                hud.line_px((220.0, 712.0), (1060.0, 712.0), 5.0, [1.0, 0.44, 0.18, a]);
             }
         }
 
@@ -9749,7 +10251,7 @@ impl StarfighterState {
         let hud_amber = [1.0, 0.82, 0.24, 0.95];
         let hud_red = [1.0, 0.22, 0.22, 0.96];
 
-        // --- 1. Authentic Ace Combat Rotating Pitch Ladder & Flight Path Marker ---
+        // --- 1. Star Wars: Jedi Starfighter x Trilogy Arcade Optical Combat Visor ---
         let fwd = self.forward();
         let right = self.right();
         let roll_ang = right.y.atan2(self.up().y);
@@ -9758,101 +10260,153 @@ impl StarfighterState {
         let rot_hud = |lx: f32, ly: f32| -> (f32, f32) {
             (640.0 + lx * cr - ly * sr, 360.0 + lx * sr + ly * cr)
         };
-        for deg in (-30..=30).step_by(10) {
+        // Subtle Star Wars holographic artificial horizon ticks (ultra-clean, never noisy!)
+        for deg in (-20..=20).step_by(10) {
             let dy = (pitch_deg - deg as f32) * 4.5;
-            if dy.abs() > 145.0 {
+            if dy.abs() > 110.0 {
                 continue;
             }
-            let half_gap = if deg == 0 { 52.0 } else { 36.0 };
-            let span = if deg == 0 { 112.0 } else { 68.0 };
-            let col = if deg == 0 { [0.24, 0.96, 0.72, 0.62] } else { [0.24, 0.96, 0.72, 0.34] };
-            hud.line_px(rot_hud(-span, dy), rot_hud(-half_gap, dy), 1.0, col);
-            hud.line_px(rot_hud(half_gap, dy), rot_hud(span, dy), 1.0, col);
+            let half_gap = if deg == 0 { 64.0 } else { 48.0 };
+            let span = if deg == 0 { 104.0 } else { 68.0 };
+            let col = if deg == 0 { [0.22, 0.90, 0.82, 0.44] } else { [0.22, 0.90, 0.82, 0.22] };
+            hud.line_px(rot_hud(-span, dy), rot_hud(-half_gap, dy), 0.9, col);
+            hud.line_px(rot_hud(half_gap, dy), rot_hud(span, dy), 0.9, col);
         }
 
-        // Prograde (+vel) & Retrograde (-vel) 3D Velocity Vector Markers (essential for Elite FA-Off backwards firing & orbits!)
+        // Prograde (+vel) & Retrograde (-vel) 3D Velocity Vector Markers (sleek circular Star Wars pips!)
         if self.speed > 4.0 {
             let vdir = self.player_vel.normalize_or_zero();
             if let Some((vx, vy, true)) = project(self.player_pos + vdir * 260.0) {
-                hud.rect_outline(vx - 7.0, vy - 7.0, 14.0, 14.0, 1.6, hud_green);
-                hud.line_px((vx - 15.0, vy), (vx - 7.0, vy), 1.0, hud_green);
-                hud.line_px((vx + 7.0, vy), (vx + 15.0, vy), 1.0, hud_green);
-                hud.line_px((vx, vy - 13.0), (vx, vy - 7.0), 1.0, hud_green);
+                hud.arc_px(vx, vy, 7.0, 7.0, 0.0, TAU, 14, 1.1, [0.24, 0.96, 0.78, 0.78]);
+                hud.line_px((vx - 14.0, vy), (vx - 7.0, vy), 0.95, [0.24, 0.96, 0.78, 0.78]);
+                hud.line_px((vx + 7.0, vy), (vx + 14.0, vy), 0.95, [0.24, 0.96, 0.78, 0.78]);
+                hud.line_px((vx, vy - 12.0), (vx, vy - 7.0), 0.95, [0.24, 0.96, 0.78, 0.78]);
                 if !self.flight_assist {
-                    hud.text_centered(vx, vy + 12.0, 1.05, hud_green, "PRO");
+                    hud.text_centered(vx, vy + 11.0, 0.96, hud_green, "PRO");
                 }
             }
             if !self.flight_assist || self.fa_slip_deg > 40.0 {
                 if let Some((rx, ry, true)) = project(self.player_pos - vdir * 260.0) {
-                    hud.rect_outline(rx - 8.0, ry - 8.0, 16.0, 16.0, 1.8, hud_amber);
-                    hud.line_px((rx - 7.0, ry - 7.0), (rx + 7.0, ry + 7.0), 1.4, hud_amber);
-                    hud.line_px((rx + 7.0, ry - 7.0), (rx - 7.0, ry + 7.0), 1.4, hud_amber);
-                    hud.text_centered(rx, ry + 13.0, 1.1, hud_amber, "RETRO");
+                    hud.arc_px(rx, ry, 8.0, 8.0, 0.0, TAU, 14, 1.2, hud_amber);
+                    hud.line_px((rx - 6.0, ry - 6.0), (rx + 6.0, ry + 6.0), 1.1, hud_amber);
+                    hud.line_px((rx + 6.0, ry - 6.0), (rx - 6.0, ry + 6.0), 1.1, hud_amber);
+                    hud.text_centered(rx, ry + 12.0, 1.0, hud_amber, "RETRO");
                 }
             }
         }
 
-        // Crisp Forward Fixed-Cannon Boresight Crosshair (projected straight down the nose!)
+        // Classic *Star Wars Trilogy Arcade* x *Jedi Starfighter* Circular Optical Gunsight!
         let (bx, by) = project(self.player_pos + fwd * 360.0)
             .filter(|&(_, _, ok)| ok)
             .map(|(x, y, _)| (x.clamp(120.0, 1160.0), y.clamp(80.0, 640.0)))
             .unwrap_or((640.0, 360.0));
-        let b_col = [1.0, 0.84, 0.30, 0.82];
-        hud.line_px((bx - 16.0, by), (bx - 6.0, by), 1.3, b_col);
-        hud.line_px((bx + 6.0, by), (bx + 16.0, by), 1.3, b_col);
-        hud.line_px((bx, by - 12.0), (bx, by - 5.0), 1.2, b_col);
-        hud.rect(bx - 1.5, by - 1.5, 3.0, 3.0, b_col);
-
-        // Minimal Left Speed / Throttle Tape (Ace Combat clean floating digits + thin vertical bar)
-        hud.text(300.0, 344.0, 1.85, hud_green, &format!("{:03}", self.speed.round() as u32));
-        hud.text(300.0, 328.0, 1.05, [0.55, 0.95, 0.82, 0.72], "SPD");
-        if !self.flight_assist {
-            hud.text(294.0, 370.0, 1.15, hud_amber, "FA:OFF");
+        let sight_gold = [1.0, 0.84, 0.28, 0.88];
+        let sight_teal = [0.22, 0.92, 0.86, 0.68];
+        // 4 subtle curved optical ring quadrants + 4 converging crosshair needles + center pip
+        for q in 0..4 {
+            let qa = q as f32 * (PI * 0.5) + PI * 0.25;
+            hud.arc_px(bx, by, 17.0, 17.0, qa - 0.34, qa + 0.34, 6, 1.05, sight_teal);
         }
-        // Vertical throttle bar
-        hud.rect(364.0, 300.0, 4.5, 116.0, [0.08, 0.14, 0.18, 0.55]);
-        let thr_h = 116.0 * self.throttle.clamp(0.0, 1.0);
-        let thr_col = if self.afterburner_active { hud_amber } else if self.high_g_active { [0.92, 0.44, 1.0, 0.92] } else { hud_green };
-        hud.rect(364.0, 416.0 - thr_h, 4.5, thr_h, thr_col);
+        hud.line_px((bx - 24.0, by), (bx - 9.0, by), 1.25, sight_gold);
+        hud.line_px((bx + 9.0, by), (bx + 24.0, by), 1.25, sight_gold);
+        hud.line_px((bx, by - 20.0), (bx, by - 8.0), 1.15, sight_gold);
+        hud.line_px((bx, by + 8.0), (bx, by + 16.0), 0.95, sight_teal);
+        hud.rect(bx - 1.5, by - 1.5, 3.0, 3.0, sight_gold);
 
-        // Minimal Right G-Load Readout (clean floating digits, zero heavy border box)
-        let g_col = if self.g_load > 5.5 { hud_amber } else { hud_green };
-        hud.text(922.0, 344.0, 1.85, g_col, &format!("{:.1}G", self.g_load));
-        hud.text(922.0, 328.0, 1.05, [0.55, 0.95, 0.82, 0.72], if self.psm_active { "PSM" } else if self.high_g_active { "HIGH-G" } else { "G-LOAD" });
+        // *Star Wars: Jedi Starfighter* Curved Left Velocity/Throttle Arc & Right G-Load/Thermal Arc!
+        // Hidden cleanly when glancing far left/right in cockpit freelook so side views stay pure cinema!
+        let show_center_arcs = !in_cockpit || self.cockpit_freelook.length() < 0.32;
+        if show_center_arcs {
+            let arc_cx = 640.0f32;
+            let arc_cy = if in_cockpit { 338.0 } else { 360.0 };
+            let arc_rx = 236.0f32;
+            let arc_ry = if in_cockpit { 150.0 } else { 184.0 };
+            let span_rad = if in_cockpit { 0.46 } else { 0.54 };
+            let seg_n = 10usize;
 
-        // --- 2. Crew-Manned Swiveling Blaster Turret Aim Diamond + Heat Bar + Hitmarker ---
+            // Left Curved Arc: Sublight Velocity / Throttle (`angle PI - span .. PI + span`, bottom -> top!)
+            hud.arc_px(arc_cx, arc_cy, arc_rx + 7.5, arc_ry + 7.5, PI - span_rad - 0.04, PI + span_rad + 0.04, 18, 0.75, [0.20, 0.86, 0.84, 0.38]);
+            let thr_frac = self.throttle.clamp(0.0, 1.0);
+            let thr_col = if self.afterburner_active {
+                [1.0, 0.82, 0.24, 0.94]
+            } else if self.high_g_active {
+                [0.86, 0.46, 1.0, 0.94]
+            } else {
+                [0.20, 0.94, 0.82, 0.88]
+            };
+            let thr_lit = (thr_frac * seg_n as f32).ceil() as usize;
+            for i in 0..seg_n {
+                // Bottom (PI - span) up to Top (PI + span)
+                let a0 = (PI - span_rad) + (2.0 * span_rad) * (i as f32 / seg_n as f32) + 0.014;
+                let a1 = (PI - span_rad) + (2.0 * span_rad) * ((i + 1) as f32 / seg_n as f32) - 0.014;
+                let col = if i < thr_lit { thr_col } else { [0.10, 0.24, 0.30, 0.36] };
+                hud.arc_px(arc_cx, arc_cy, arc_rx, arc_ry, a0, a1, 3, if i < thr_lit { 2.4 } else { 1.4 }, col);
+            }
+            // Chamfered *Jedi Starfighter* Speed Readout Tab cleanly anchored left of the arc
+            let spx = arc_cx - arc_rx - 86.0;
+            let spy = arc_cy - 18.0;
+            let sp_pts = [(spx + 7.0, spy), (spx + 70.0, spy), (spx + 76.0, spy + 18.0), (spx + 70.0, spy + 34.0), (spx + 7.0, spy + 34.0), (spx, spy + 27.0), (spx, spy + 7.0)];
+            hud.poly_grad(&sp_pts, spy, spy + 34.0, [0.010, 0.044, 0.068, 0.72], [0.005, 0.020, 0.034, 0.78]);
+            hud.poly_outline(&sp_pts, 0.85, [thr_col[0], thr_col[1], thr_col[2], 0.72]);
+            hud.text(spx + 10.0, spy + 4.0, 0.82, [0.60, 0.92, 0.92, 0.86], if self.afterburner_active { "AB // MGLT" } else { "MGLT" });
+            hud.text(spx + 10.0, spy + 14.5, 1.62, thr_col, &format!("{:03}", self.speed.round() as u32));
+            if !self.flight_assist {
+                hud.text(spx + 12.0, spy + 39.0, 0.96, hud_amber, "FA:OFF");
+            }
+
+            // Right Curved Arc: G-Load / Force Focus (`angle +span .. -span`, bottom -> top!)
+            hud.arc_px(arc_cx, arc_cy, arc_rx + 7.5, arc_ry + 7.5, -span_rad - 0.04, span_rad + 0.04, 18, 0.75, [0.20, 0.86, 0.84, 0.38]);
+            let g_frac = ((self.g_load - 1.0) / 7.5).clamp(0.08, 1.0);
+            let g_col = if self.g_load > 5.5 { [1.0, 0.76, 0.22, 0.94] } else if self.high_g_active { [0.88, 0.48, 1.0, 0.94] } else { [0.22, 0.92, 0.86, 0.88] };
+            let g_lit = (g_frac * seg_n as f32).ceil() as usize;
+            for i in 0..seg_n {
+                // Bottom (+span) up to Top (-span)
+                let a0 = span_rad - (2.0 * span_rad) * (i as f32 / seg_n as f32) - 0.014;
+                let a1 = span_rad - (2.0 * span_rad) * ((i + 1) as f32 / seg_n as f32) + 0.014;
+                let col = if i < g_lit { g_col } else { [0.10, 0.24, 0.30, 0.36] };
+                hud.arc_px(arc_cx, arc_cy, arc_rx, arc_ry, a1, a0, 3, if i < g_lit { 2.4 } else { 1.4 }, col);
+            }
+            // Chamfered Right G-Load / Mode Readout Tab
+            let gpx = arc_cx + arc_rx + 10.0;
+            let gpy = arc_cy - 18.0;
+            let gp_pts = [(gpx + 6.0, gpy), (gpx + 69.0, gpy), (gpx + 76.0, gpy + 7.0), (gpx + 76.0, gpy + 27.0), (gpx + 69.0, gpy + 34.0), (gpx + 6.0, gpy + 34.0), (gpx, gpy + 18.0)];
+            hud.poly_grad(&gp_pts, gpy, gpy + 34.0, [0.010, 0.044, 0.068, 0.72], [0.005, 0.020, 0.034, 0.78]);
+            hud.poly_outline(&gp_pts, 0.85, [g_col[0], g_col[1], g_col[2], 0.72]);
+            let g_lbl = if self.psm_active { "PSM" } else if self.high_g_active { "HIGH-G" } else { "G-LOAD" };
+            hud.text(gpx + 12.0, gpy + 4.0, 0.82, [0.60, 0.92, 0.92, 0.86], g_lbl);
+            hud.text(gpx + 12.0, gpy + 14.5, 1.56, g_col, &format!("{:.1}G", self.g_load));
+        }
+
+        // --- 2. Crew-Manned Swiveling Blaster Turret Optical Reticle + Curved Heat Arc + Hitmarker ---
         let (tx, ty) = project(self.turret_aim_world)
             .map(|(x, y, _)| (x.clamp(40.0, 1240.0), y.clamp(40.0, 680.0)))
             .unwrap_or((640.0, 360.0));
         let tcol = if self.turret_overheated {
             hud_red
         } else if self.turret_lead_locked {
-            [0.24, 1.0, 0.46, 0.92]
+            [0.24, 1.0, 0.56, 0.92]
         } else {
-            [1.0, 0.82, 0.24, 0.72]
+            [1.0, 0.82, 0.26, 0.74]
         };
-        hud.line_px((tx, ty - 11.0), (tx + 11.0, ty), 1.3, tcol);
-        hud.line_px((tx + 11.0, ty), (tx, ty + 11.0), 1.3, tcol);
-        hud.line_px((tx, ty + 11.0), (tx - 11.0, ty), 1.3, tcol);
-        hud.line_px((tx - 11.0, ty), (tx, ty - 11.0), 1.3, tcol);
-        hud.rect(tx - 1.5, ty - 1.5, 3.0, 3.0, tcol);
+        hud.arc_px(tx, ty, 9.5, 9.5, 0.0, TAU, 16, 1.1, tcol);
+        hud.line_px((tx - 13.0, ty), (tx - 7.0, ty), 1.0, tcol);
+        hud.line_px((tx + 7.0, ty), (tx + 13.0, ty), 1.0, tcol);
+        hud.line_px((tx, ty - 13.0), (tx, ty - 7.0), 1.0, tcol);
+        hud.line_px((tx, ty + 7.0), (tx, ty + 13.0), 1.0, tcol);
+        hud.rect(tx - 1.5, ty - 1.5, 3.0, 3.0, [1.0, 0.92, 0.34, 0.95]);
         if self.turret_heat > 18.0 {
-            hud.rect(tx - 15.0, ty + 18.0, 30.0, 3.5, [0.10, 0.12, 0.16, 0.70]);
-            hud.rect(
-                tx - 15.0,
-                ty + 18.0,
-                30.0 * (self.turret_heat / 100.0).clamp(0.0, 1.0),
-                3.5,
-                if self.turret_overheated || self.turret_heat > 78.0 { hud_red } else { hud_amber },
-            );
+            let h_frac = (self.turret_heat / 100.0).clamp(0.0, 1.0);
+            let h_col = if self.turret_overheated || self.turret_heat > 78.0 { hud_red } else { hud_amber };
+            hud.arc_px(tx, ty, 14.5, 14.5, PI * 0.22, PI * 0.78, 10, 1.1, [0.10, 0.16, 0.22, 0.60]);
+            hud.arc_px(tx, ty, 14.5, 14.5, PI * 0.78 - (PI * 0.56 * h_frac), PI * 0.78, 10, 1.7, h_col);
         }
         if self.gun_hit_marker > 0.05 {
             let a = self.gun_hit_marker;
             let hc = [1.0, 0.92, 0.30, a];
-            hud.line_px((tx - 12.0, ty - 12.0), (tx - 5.0, ty - 5.0), 1.6, hc);
-            hud.line_px((tx + 12.0, ty - 12.0), (tx + 5.0, ty - 5.0), 1.6, hc);
-            hud.line_px((tx - 12.0, ty + 12.0), (tx - 5.0, ty + 5.0), 1.6, hc);
-            hud.line_px((tx + 12.0, ty + 12.0), (tx + 5.0, ty + 5.0), 1.6, hc);
+            hud.line_px((tx - 14.0, ty - 14.0), (tx - 6.0, ty - 6.0), 1.6, hc);
+            hud.line_px((tx + 14.0, ty - 14.0), (tx + 6.0, ty - 6.0), 1.6, hc);
+            hud.line_px((tx - 14.0, ty + 14.0), (tx - 6.0, ty + 6.0), 1.6, hc);
+            hud.line_px((tx + 14.0, ty + 14.0), (tx + 6.0, ty + 6.0), 1.6, hc);
         }
 
         // --- 3. Clean Ace Combat 7/8 De-Cluttered 4-Color Tactical IFF Brackets ---
@@ -9927,46 +10481,32 @@ impl StarfighterState {
                 hud.rect(sx + hs - thick, sy + hs - arm, thick, arm, bcol);
 
                 if is_primary {
-                    // Clean Ace Combat-style RED highlight frame + bold `TGT` badge ONLY on selected target!
-                    let outer_hs = hs + 4.0;
-                    hud.rect_outline(
-                        sx - outer_hs,
-                        sy - outer_hs,
-                        outer_hs * 2.0,
-                        outer_hs * 2.0,
-                        1.4,
-                        [1.0, 0.16, 0.16, 0.72],
-                    );
-                    hud.rect(sx - hs - 34.0, sy - 8.0, 29.0, 15.0, [0.42, 0.03, 0.03, 0.88]);
-                    hud.rect_outline(sx - hs - 34.0, sy - 8.0, 29.0, 15.0, 1.2, iff_locked_red);
-                    hud.text_centered(sx - hs - 19.5, sy - 4.5, 1.04, [1.0, 0.90, 0.90, 1.0], "TGT");
+                    // *Star Wars Trilogy Arcade* x *Jedi Starfighter* Rotating 4-Arc Seeker Lock Ring!
+                    let lock_r = if self.lock_progress > 0.02 {
+                        hs * (1.85 - self.lock_progress.clamp(0.0, 1.0) * 0.62)
+                    } else {
+                        hs + 5.5
+                    };
+                    let lock_col = if self.lock_progress >= 0.99 { iff_locked_red } else { [1.0, 0.72, 0.20, 0.94] };
+                    let spin = self.elapsed * if self.lock_progress >= 0.99 { 2.8 } else { 1.4 };
+                    for q in 0..4 {
+                        let qa = spin + q as f32 * (PI * 0.5);
+                        hud.arc_px(sx, sy, lock_r, lock_r, qa - 0.36, qa + 0.36, 5, 1.45, lock_col);
+                    }
                 }
 
                 // Subtle Gold Outer Diamond around the Named ACE Pilot so you spot the boss without HUD noise!
                 let is_ace_target = matches!(tid, TargetId::Fighter(fi) if self.enemies.get(fi).is_some_and(|e| e.is_named_ace));
-                if is_ace_target {
+                if is_ace_target && !is_primary {
                     let ar = hs + 4.5;
-                    let gold = [1.0, 0.84, 0.20, if is_primary { 0.92 } else { 0.68 }];
-                    hud.line_px((sx, sy - ar), (sx + ar, sy), 1.2, gold);
-                    hud.line_px((sx + ar, sy), (sx, sy + ar), 1.2, gold);
-                    hud.line_px((sx, sy + ar), (sx - ar, sy), 1.2, gold);
-                    hud.line_px((sx - ar, sy), (sx, sy - ar), 1.2, gold);
-                    if !is_primary && dist < 480.0 {
-                        hud.text_centered(sx, sy - ar - 11.0, 0.96, gold, "ACE");
+                    let gold = [1.0, 0.84, 0.20, 0.72];
+                    hud.line_px((sx, sy - ar), (sx + ar, sy), 1.15, gold);
+                    hud.line_px((sx + ar, sy), (sx, sy + ar), 1.15, gold);
+                    hud.line_px((sx, sy + ar), (sx - ar, sy), 1.15, gold);
+                    hud.line_px((sx - ar, sy), (sx, sy - ar), 1.15, gold);
+                    if dist < 480.0 {
+                        hud.text_centered(sx, sy - ar - 11.0, 0.92, gold, "ACE");
                     }
-                }
-
-                // Unlocked ships stay 100% clutter-free: sleek 4-color IFF corner brackets ONLY!
-                // (No floating freighter name text crowding the 3D space battle.)
-
-                // Converging 3951 BBY seeker lock-on diamond (shrinks smoothly over 1.25s..3.40s!)
-                if is_primary && self.lock_progress > 0.02 {
-                    let dr = bsz * (1.35 - self.lock_progress * 0.68);
-                    let dc = if self.lock_progress >= 0.99 { iff_locked_red } else { [1.0, 0.56, 0.16, 0.94] };
-                    hud.line_px((sx, sy - dr), (sx + dr, sy), 1.6, dc);
-                    hud.line_px((sx + dr, sy), (sx, sy + dr), 1.6, dc);
-                    hud.line_px((sx, sy + dr), (sx - dr, sy), 1.6, dc);
-                    hud.line_px((sx - dr, sy), (sx, sy - dr), 1.6, dc);
                 }
 
                 // Quad-Lock Cluster `M1..M4` progress indicator!
@@ -9976,49 +10516,69 @@ impl StarfighterState {
                     } else {
                         format!("M{} {}%", slot + 1, (multi_prog * 100.0).round() as u32)
                     };
-                    hud.text(sx + hs + 5.0, sy - 14.0, 1.25, if multi_prog >= 0.99 { iff_locked_red } else { hud_amber }, &mlbl);
+                    hud.text(sx + hs + 6.0, sy - 14.0, 1.08, if multi_prog >= 0.99 { iff_locked_red } else { hud_amber }, &mlbl);
                 }
 
-                // Primary Locked-On Target Telemetry + Explicit IFF Warning + `LOCKING XX%` / `LOCK` / `SHOOT`
+                // De-cluttered *Star Wars* Diagonal Callout Flag cleanly offset upper-right (ZERO text collision!)
                 if is_primary {
-                    let (iff_tag, iff_tag_col) = match iff {
-                        ShipIff::Hostile => ("HOSTILE", iff_hostile_green),
-                        ShipIff::Neutral => ("NEUTRAL [DS!]", iff_neutral_yellow),
-                        ShipIff::Friendly => ("FRIENDLY", iff_friendly_blue),
-                    };
-                    hud.text(sx + hs + 8.0, sy - 18.0, 1.25, iff_locked_red, label);
-                    hud.text(
-                        sx + hs + 8.0,
-                        sy - 5.0,
-                        1.15,
-                        iff_tag_col,
-                        &format!("{iff_tag} {}M", dist.round() as u32),
-                    );
-                    hud.rect(sx - 18.0, sy + hs + 4.0, 36.0, 3.5, [0.10, 0.12, 0.16, 0.85]);
-                    hud.rect(sx - 18.0, sy + hs + 4.0, 36.0 * hp_frac, 3.5, iff_locked_red);
-                    if sh_frac > 0.01 {
-                        hud.rect(sx - 18.0, sy + hs + 9.0, 36.0 * sh_frac, 2.5, hud_cyan);
-                    }
-                    if self.shoot_cue && ((self.elapsed * 10.0) as u32).is_multiple_of(2) {
-                        hud.text_centered(sx, sy - hs - 22.0, 1.75, iff_locked_red, "SHOOT");
+                    let clean_lbl = label.replace("[EXCHANGE ACE]", "[ACE]").replace("CAPT. ", "");
+                    let short_lbl: String = clean_lbl.chars().take(24).collect();
+                    let dist_str = format!("{}M", dist.round() as u32);
+                    let status_str = if self.shoot_cue && ((self.elapsed * 9.0) as u32).is_multiple_of(2) {
+                        "FIRE"
                     } else if self.lock_progress >= 0.99 {
-                        hud.text_centered(sx, sy - hs - 20.0, 1.38, iff_locked_red, "LOCK");
+                        "LOCK"
                     } else if self.lock_progress > 0.02 {
-                        hud.text_centered(
-                            sx,
-                            sy - hs - 18.0,
-                            1.22,
-                            hud_amber,
-                            &format!("LOCKING {:02}%", (self.lock_progress * 100.0).round() as u32),
-                        );
-                    }
+                        "ACQ"
+                    } else {
+                        match iff {
+                            ShipIff::Hostile => "TGT",
+                            ShipIff::Neutral => "NEUT",
+                            ShipIff::Friendly => "ALLY",
+                        }
+                    };
+                    let tag_accent = if self.lock_progress >= 0.99 || self.shoot_cue {
+                        iff_locked_red
+                    } else if is_ace_target {
+                        [1.0, 0.84, 0.22, 0.96]
+                    } else {
+                        match iff {
+                            ShipIff::Hostile => [1.0, 0.56, 0.22, 0.94],
+                            ShipIff::Neutral => iff_neutral_yellow,
+                            ShipIff::Friendly => iff_friendly_blue,
+                        }
+                    };
 
-                    // Dynamic Ballistic Gun Lead Pipper!
+                    // Diagonal Star Wars callout leader stem from upper-right bracket corner to clean chamfered flag!
+                    let fx = (sx + hs + 20.0).min(1024.0);
+                    let fy = (sy - hs - 34.0).max(62.0);
+                    let lbl_px = hud.measure_text_px(0.92, &short_lbl);
+                    let dist_px = hud.measure_text_px(0.88, &dist_str);
+                    let fw = (lbl_px + 50.0).clamp(152.0, 240.0);
+                    let fh = 28.0;
+                    hud.line_px((sx + hs + 2.0, sy - hs - 2.0), (fx, fy + fh), 1.0, [tag_accent[0], tag_accent[1], tag_accent[2], 0.72]);
+                    let f_pts = [(fx + 6.0, fy), (fx + fw - 5.0, fy), (fx + fw, fy + 5.0), (fx + fw, fy + fh), (fx, fy + fh), (fx, fy + 6.0)];
+                    hud.poly_grad(&f_pts, fy, fy + fh, [0.012, 0.036, 0.056, 0.80], [0.006, 0.016, 0.028, 0.86]);
+                    hud.poly_outline(&f_pts, 0.80, [tag_accent[0], tag_accent[1], tag_accent[2], 0.82]);
+                    // Compact status badge pill on left side of callout header
+                    hud.rect(fx + 3.0, fy + 3.0, 32.0, 11.0, [tag_accent[0] * 0.42, tag_accent[1] * 0.22, tag_accent[2] * 0.16, 0.90]);
+                    hud.text_centered(fx + 19.0, fy + 5.2, 0.86, [1.0, 0.95, 0.90, 1.0], status_str);
+                    hud.text(fx + 39.0, fy + 5.0, 0.92, if is_ace_target { [1.0, 0.86, 0.30, 1.0] } else { [0.96, 0.92, 0.86, 0.98] }, &short_lbl);
+                    // Bottom row inside callout flag: sleek Hull & Shield bars + right-aligned distance readout!
+                    let bar_w = (fw - dist_px - 16.0).max(46.0);
+                    hud.rect(fx + 4.0, fy + 18.0, bar_w, 3.2, [0.08, 0.12, 0.16, 0.85]);
+                    hud.rect(fx + 4.0, fy + 18.0, bar_w * hp_frac.clamp(0.0, 1.0), 3.2, iff_locked_red);
+                    if sh_frac > 0.01 {
+                        hud.rect(fx + 4.0, fy + 22.5, bar_w * sh_frac.clamp(0.0, 1.0), 2.4, hud_cyan);
+                    }
+                    hud.text(fx + fw - dist_px - 6.0, fy + 17.5, 0.88, [0.68, 0.94, 0.98, 0.96], &dist_str);
+
+                    // Sleek Circular *Jedi Starfighter* Ballistic Gun Lead Pipper!
                     let t_hit = (dist / BOLT_SPEED_PLAYER).min(1.6);
                     if let Some((lx, ly, true)) = project(pos + vel * t_hit) {
-                        hud.line_px((sx, sy), (lx, ly), 0.9, [0.24, 0.98, 0.64, 0.42]);
-                        hud.rect_outline(lx - 6.0, ly - 6.0, 12.0, 12.0, 1.5, [0.24, 1.0, 0.54, 0.95]);
-                        hud.rect(lx - 1.5, ly - 1.5, 3.0, 3.0, [1.0, 0.92, 0.30, 1.0]);
+                        hud.line_px((sx, sy), (lx, ly), 0.75, [0.24, 0.96, 0.74, 0.38]);
+                        hud.arc_px(lx, ly, 7.5, 7.5, 0.0, TAU, 14, 1.25, [0.26, 1.0, 0.62, 0.92]);
+                        hud.rect(lx - 1.5, ly - 1.5, 3.0, 3.0, [1.0, 0.90, 0.28, 1.0]);
                     }
                 }
             } else if is_primary {
@@ -10165,48 +10725,56 @@ impl StarfighterState {
             hud.text_centered(ax, ay + 15.0, 1.25, iff_locked_red, &format!("MSL {}M", mdist.round() as u32));
         }
 
-        // --- 4. Authentic KOTOR II Top-of-Screen Black Dialogue Box (matching KOTOR II cutscenes!) ---
+        // --- 4. Authentic Star Wars HoloNet / KOTOR II Chamfered Top Crew Comms Ribbon ---
         if let Some(ref r) = self.radio {
-            draw_kotor_top_dialogue(&mut hud, r.speaker, &r.text, r.color, 1.0);
+            draw_kotor_top_dialogue(&mut hud, r.speaker, &r.text, r.color, 1.0, self.elapsed);
         }
 
-        // KOTOR II Obsidian-Teal Tactical Tally (cleanly positioned BELOW top dialogue safe zone!)
-        let kotor_teal = [0.16, 0.80, 0.74, 0.88];
-        let kotor_ice = [0.64, 0.92, 0.96, 0.94];
-        let kotor_gold = [0.98, 0.82, 0.34, 0.96];
+        // KOTOR II / *Jedi Starfighter* Chamfered Tactical Objectives Datapad (top-left!)
+        let kotor_teal = [0.18, 0.84, 0.78, 0.90];
+        let kotor_ice = [0.72, 0.94, 0.98, 0.96];
+        let kotor_gold = [0.98, 0.82, 0.32, 0.96];
         let has_cap_pct = self.mission != StarfighterMission::OnderonBlockade
             && !self.is_telos_ambush()
             && !self.capital.destroyed;
         if self.is_telos_ambush() {
-            draw_kotor_panel(&mut hud, 18.0, 66.0, 294.0, 114.0, kotor_teal);
-            hud.text(30.0, 74.0, 1.28, kotor_teal, "TSF TELOS AMBUSH OBJECTIVES");
+            draw_kotor_header_panel(&mut hud, 18.0, 62.0, 304.0, 122.0, kotor_teal, "TSF TELOS AMBUSH", kotor_gold, 11);
             let flee_tag = if self.convoy_morale_broken { " [FLEEING]" } else { "" };
             hud.text(
                 30.0,
-                93.0,
-                1.12,
+                91.0,
+                1.04,
                 kotor_ice,
-                &format!("FIGHTERS: {:02}{flee_tag}  |  FLED: {}", self.alive_hostile_fighters_count(), self.fighters_fled),
+                &format!("ESCORTS {:02}{flee_tag}  //  FLED {}", self.alive_hostile_fighters_count(), self.fighters_fled),
             );
+            // Visual Frigate Weapon-Hardpoint Pips + Mini Hull Bars!
             for (fi, f) in self.supply_frigates.iter().enumerate() {
-                let y = 112.0 + fi as f32 * 19.0;
+                let y = 109.0 + fi as f32 * 22.0;
                 let short = if fi == 0 { "IRON LEDGER" } else { "VELVET TARIFF" };
-                let (status, col) = if f.destroyed {
-                    ("DESTROYED [DS]".to_string(), iff_locked_red)
-                } else if f.disarmed {
-                    (format!("DISARMED  HULL {}%", ((f.hull / f.max_hull) * 100.0).round() as u32), kotor_teal)
+                let name_col = if f.destroyed { iff_locked_red } else if f.disarmed { kotor_teal } else { kotor_gold };
+                hud.text(30.0, y + 1.0, 0.96, name_col, short);
+                if f.destroyed {
+                    hud.text(142.0, y + 1.0, 0.94, iff_locked_red, "DESTROYED [DS]");
                 } else {
-                    (
-                        format!(
-                            "WPNS {}/4  HULL {}%",
-                            f.alive_hardpoints(),
-                            ((f.hull / f.max_hull) * 100.0).round() as u32
-                        ),
-                        kotor_gold,
-                    )
-                };
-                hud.text(30.0, y, 1.06, col, &format!("{short}: {status}"));
+                    // 4 physical weapon-turret pips (`amber` armed -> dark slot stripped!)
+                    let alive_hp = f.alive_hardpoints();
+                    for pi in 0..4 {
+                        let px = 142.0 + pi as f32 * 11.0;
+                        let pcol = if pi < alive_hp { kotor_gold } else { [0.12, 0.24, 0.28, 0.50] };
+                        hud.rect(px, y + 1.5, 7.5, 6.5, pcol);
+                    }
+                    if f.disarmed {
+                        hud.text(192.0, y + 1.0, 0.92, kotor_teal, "DISARMED");
+                    } else {
+                        // Sleek mini Hull Integrity gauge beside the weapon pips
+                        let hf = (f.hull / f.max_hull.max(1.0)).clamp(0.0, 1.0);
+                        hud.rect(192.0, y + 2.5, 66.0, 5.0, [0.06, 0.14, 0.18, 0.78]);
+                        hud.rect(192.0, y + 2.5, 66.0 * hf, 5.0, [0.22, 0.90, 0.72, 0.92]);
+                        hud.text(264.0, y + 1.0, 0.88, kotor_ice, &format!("{}%", (hf * 100.0).round() as u32));
+                    }
+                }
             }
+            hud.line_px((28.0, 155.0), (310.0, 155.0), 0.7, [0.18, 0.80, 0.74, 0.36]);
             let mode_hint = if self.ambush_phase == AmbushPhase::EscortToTelos {
                 "ESCORT DISARMED SHIPS TO TELOS"
             } else if self.can_trigger_undivided_board() {
@@ -10214,77 +10782,84 @@ impl StarfighterState {
             } else if !self.contraband_pods.is_empty() {
                 "DARK: DESTROY ALL & SCOOP PODS"
             } else {
-                "DISARM WPNS (LOCK HULL FOR DS)"
+                "STRIP TURRETS (LOCK HULL FOR DS)"
             };
-            hud.text(30.0, 154.0, 1.02, [0.76, 0.88, 0.96, 0.90], mode_hint);
+            hud.text(30.0, 162.0, 0.94, [0.76, 0.92, 0.96, 0.92], mode_hint);
         } else {
-            let tally_h = if has_cap_pct { 66.0 } else { 48.0 };
-            draw_kotor_panel(&mut hud, 18.0, 66.0, 174.0, tally_h, kotor_teal);
-            hud.text(30.0, 75.0, 1.38, kotor_teal, &format!("HOSTILES  {:02}", self.alive_hostile_fighters_count()));
-            hud.text(30.0, 94.0, 1.18, kotor_ice, &format!("SCORE  {:05}", self.score));
+            let tally_h = if has_cap_pct { 84.0 } else { 64.0 };
+            draw_kotor_header_panel(&mut hud, 18.0, 62.0, 212.0, tally_h, kotor_teal, "TACTICAL STATUS", kotor_gold, 5);
+            hud.text(30.0, 91.0, 1.12, kotor_ice, &format!("HOSTILES   {:02}", self.alive_hostile_fighters_count()));
+            hud.text(30.0, 108.0, 1.04, kotor_gold, &format!("SCORE      {:05}", self.score));
             if has_cap_pct {
-                let pct = ((self.capital.hull / self.capital.max_hull.max(1.0)) * 100.0).round() as u32;
-                hud.text(30.0, 112.0, 1.14, kotor_gold, &format!("WARSHIP  {pct}%"));
+                let hf = (self.capital.hull / self.capital.max_hull.max(1.0)).clamp(0.0, 1.0);
+                hud.text(30.0, 126.0, 0.96, kotor_ice, "WARSHIP");
+                hud.rect(94.0, 127.0, 84.0, 5.5, [0.06, 0.14, 0.18, 0.78]);
+                hud.rect(94.0, 127.0, 84.0 * hf, 5.5, iff_locked_red);
+                hud.text(184.0, 126.0, 0.90, kotor_gold, &format!("{}%", (hf * 100.0).round() as u32));
             }
         }
 
-        // Essential high-stakes flight alerts (positioned cleanly below the top KOTOR dialogue box!)
-        let mut alert_y = 68.0;
+        // Essential high-stakes flight alerts (positioned cleanly below top HoloNet comm ribbon!)
+        let mut alert_y = 60.0;
         if self.incoming_missile_alert && ((self.elapsed * 11.0) as u32).is_multiple_of(2) {
-            draw_kotor_panel(&mut hud, 470.0, alert_y, 340.0, 26.0, iff_locked_red);
-            hud.text_centered(640.0, alert_y + 7.0, 1.50, [1.0, 0.92, 0.92, 1.0], "MISSILE ALERT!");
+            draw_kotor_panel(&mut hud, 480.0, alert_y, 320.0, 26.0, iff_locked_red);
+            hud.text_centered(640.0, alert_y + 8.0, 1.38, [1.0, 0.92, 0.92, 1.0], "MISSILE ALERT!");
             alert_y += 32.0;
         } else if self.ace_loot_banner.is_some() {
-            hud.text_centered(640.0, alert_y + 4.0, 1.45, kotor_gold, "ACE DOWN!");
+            hud.text_centered(640.0, alert_y + 4.0, 1.38, kotor_gold, "ACE DOWN!");
             alert_y += 26.0;
         }
         if self.in_cloud_cover {
-            hud.text_centered(640.0, alert_y + 2.0, 1.22, kotor_teal, "ION CLOUD");
+            hud.text_centered(640.0, alert_y + 2.0, 1.12, kotor_teal, "ION CLOUD");
         } else if self.reflex_timer > 0.0 {
-            hud.text_centered(640.0, alert_y + 2.0, 1.22, kotor_teal, "FORCE PRECOGNITION");
+            hud.text_centered(640.0, alert_y + 2.0, 1.12, kotor_teal, "FORCE PRECOGNITION");
         }
 
         if in_cockpit {
-            // --- 5-6 (COCKPIT MODE): DIEGETIC 3D-PROJECTED MFD TELEMETRY FRAMED CLEANLY ABOVE EACH MONITOR! ---
+            // --- 5-6 (COCKPIT MODE): CHAMFERED STAR WARS DIEGETIC CONSOLE TAGS + JEDI STARFIGHTER MINI STATUS CARD! ---
             let cockpit_xf = self.cockpit_world_xf();
             let p_mfd = |v: Vec3| project(cockpit_xf.transform_point3(v));
-            let draw_mfd_tag = |hud: &mut Hud2D, cx: f32, cy: f32, w: f32, accent: [f32; 4], top: &str, top_col: [f32; 4], bot: &str, bot_col: [f32; 4]| {
-                hud.rect(cx - w * 0.5, cy - 23.0, w, 25.0, [0.012, 0.026, 0.040, 0.78]);
-                hud.rect(cx - w * 0.5, cy + 1.0, w, 1.5, [accent[0], accent[1], accent[2], 0.72]);
-                hud.text_centered(cx, cy - 21.0, 0.96, top_col, top);
-                hud.text_centered(cx, cy - 9.5, 0.90, bot_col, bot);
+            let draw_holo_tag = |hud: &mut Hud2D, cx: f32, cy: f32, min_w: f32, accent: [f32; 4], top: &str, top_col: [f32; 4], bot: &str, bot_col: [f32; 4]| {
+                let w = min_w
+                    .max(hud.measure_text_px(0.88, top) + 22.0)
+                    .max(hud.measure_text_px(0.82, bot) + 22.0);
+                let x = cx - w * 0.5;
+                let y = cy - 23.0;
+                let h = 25.0;
+                let pts = [(x + 6.0, y), (x + w - 6.0, y), (x + w, y + 6.0), (x + w, y + h), (x, y + h), (x, y + 6.0)];
+                hud.poly_grad(&pts, y, y + h, [0.010, 0.036, 0.056, 0.80], [0.005, 0.016, 0.028, 0.86]);
+                hud.poly_outline(&pts, 0.75, [accent[0], accent[1], accent[2], 0.65]);
+                hud.line_px((x + 6.0, y + h), (x + w - 6.0, y + h), 1.35, [accent[0], accent[1], accent[2], 0.88]);
+                hud.text_centered(cx, y + 3.5, 0.88, top_col, top);
+                hud.text_centered(cx, y + 14.5, 0.82, bot_col, bot);
+            };
+            let draw_holo_pill = |hud: &mut Hud2D, cx: f32, cy: f32, min_w: f32, accent: [f32; 4], lbl: &str, col: [f32; 4]| {
+                let w = min_w.max(hud.measure_text_px(0.84, lbl) + 20.0);
+                let x = cx - w * 0.5;
+                let y = cy - 5.0;
+                let h = 15.0;
+                let pts = [(x + 5.0, y), (x + w - 5.0, y), (x + w, y + 5.0), (x + w - 5.0, y + h), (x + 5.0, y + h), (x, y + 5.0)];
+                hud.poly_grad(&pts, y, y + h, [0.010, 0.036, 0.056, 0.80], [0.005, 0.018, 0.030, 0.86]);
+                hud.poly_outline(&pts, 0.75, [accent[0], accent[1], accent[2], 0.70]);
+                hud.text_centered(cx, y + 4.0, 0.84, col, lbl);
             };
 
-            // Port MFD Vitals Header (anchored on the dark glare-shield brow cleanly above the left LED monitor!)
-            if let Some((px, py, true)) = p_mfd(Vec3::new(-0.72, -0.340, -0.92)) {
-                let sh_pct = ((self.shield / self.max_shield.max(1.0)) * 100.0).round() as u32;
-                let hu_pct = ((self.hull / self.max_hull.max(1.0)) * 100.0).round() as u32;
-                let fo_pct = self.force.round() as u32;
-                draw_mfd_tag(
-                    &mut hud,
-                    px,
-                    py - 6.0,
-                    164.0,
-                    kotor_teal,
-                    &format!("SHLD {:03}%  HULL {:03}%", sh_pct, hu_pct),
-                    kotor_ice,
-                    &format!("FRCE {:03}%  {}", fo_pct, if self.flight_assist { "FA:ON" } else { "FA:OFF" }),
-                    [0.78, 0.68, 1.0, 0.98],
-                );
-            }
-            // Port-Center OT Targeting Computer Caption (framed cleanly above the amber CRT visor!)
-            if let Some((tx, ty, true)) = p_mfd(Vec3::new(-0.34, -0.340, -0.96)) {
+            // 1. Left-Center OT Targeting Computer Header (chamfered Star Wars tag above beveled CRT visor!)
+            if let Some((tx, ty, true)) = p_mfd(Vec3::new(-0.36, -0.262, -0.96))
+                && tx > 60.0 && tx < 1220.0 && ty > 80.0 && ty < 680.0
+            {
                 if let Some(tid) = self.locked_target
                     && let Some((tpos, _, tlbl, _, _)) = self.target_pos_vel(tid)
                 {
                     let d = tpos.distance(self.player_pos).round() as u32;
-                    let short: String = tlbl.chars().take(16).collect();
+                    let clean_t = tlbl.replace("[EXCHANGE ACE]", "[ACE]").replace("CAPT. ", "");
+                    let short: String = clean_t.chars().take(18).collect();
                     let col = if self.lock_progress >= 0.99 { iff_locked_red } else { kotor_gold };
-                    draw_mfd_tag(
+                    draw_holo_tag(
                         &mut hud,
                         tx,
-                        ty - 6.0,
-                        158.0,
+                        ty - 4.0,
+                        156.0,
                         kotor_gold,
                         &format!("TGT {short}"),
                         col,
@@ -10292,10 +10867,10 @@ impl StarfighterState {
                         kotor_gold,
                     );
                 } else {
-                    draw_mfd_tag(
+                    draw_holo_tag(
                         &mut hud,
                         tx,
-                        ty - 6.0,
+                        ty - 4.0,
                         148.0,
                         kotor_gold,
                         "TARGET COMPUTER",
@@ -10305,96 +10880,183 @@ impl StarfighterState {
                     );
                 }
             }
-            // Starboard-Center 3D Holographic Sphere Caption (crisp etched readout on the emitter pedestal!)
-            if let Some((hx, hy, true)) = p_mfd(Vec3::new(0.35, -0.505, -0.92)) {
-                hud.rect(hx - 62.0, hy - 4.0, 124.0, 14.0, [0.010, 0.026, 0.038, 0.72]);
-                hud.text_centered(hx, hy - 2.0, 0.94, kotor_ice, &format!("3D HOLO {}M [M]", self.radar_zoom.range_m().round() as u32));
+            // 2. Center Star Wars x Elite: Dangerous 3D X-Y-Z Sensor Disc Caption!
+            if let Some((hx, hy, true)) = p_mfd(Vec3::new(0.00, -0.398, -0.92))
+                && hx > 80.0 && hx < 1200.0 && hy > 80.0 && hy < 705.0
+            {
+                draw_holo_pill(
+                    &mut hud,
+                    hx,
+                    hy,
+                    140.0,
+                    kotor_teal,
+                    &format!("3D RADAR {}M [M]", self.radar_zoom.range_m().round() as u32),
+                    kotor_ice,
+                );
             }
-            // Starboard Ordnance, Force & Crew MFD Header (anchored on dark brow cleanly above right monitor!)
-            if let Some((sx, sy, true)) = p_mfd(Vec3::new(0.72, -0.340, -0.92)) {
+            // 3. Right-Side 3D Planet & Moon(s) System Map Caption!
+            if let Some((sx, sy, true)) = p_mfd(Vec3::new(0.43, -0.398, -0.84))
+                && sx > 80.0 && sx < 1200.0 && sy > 80.0 && sy < 705.0
+            {
+                let sys_lbl = match self.mission {
+                    StarfighterMission::TelosExchangeAmbush | StarfighterMission::RepublicConvoyEscort => "SYS // TELOS IV + BELT",
+                    StarfighterMission::OnderonBlockade => "SYS // ONDERON + DXUN",
+                    StarfighterMission::DxunMandalorianRaid => "SYS // DXUN + ONDERON",
+                    StarfighterMission::PeragusDebris => "SYS // PERAGUS II + BELT",
+                    StarfighterMission::NarShaddaaConvoy | StarfighterMission::ExchangeShadowFleet => "SYS // NAL HUTTA + MOON",
+                    StarfighterMission::NalHuttaYachtHeist => "SYS // NAL HUTTA SYS",
+                    StarfighterMission::UnknownRegionsVanguard => "SYS // MALACHOR V SYS",
+                };
+                draw_holo_pill(&mut hud, sx, sy, 158.0, kotor_teal, sys_lbl, kotor_teal);
+            }
+            // Sleek *Jedi Starfighter* Bottom-Right Ship-Status Mini-Datapad with Wireframe Shield Halo!
+            if self.cockpit_freelook.length() < 0.25 {
+                let sh_f = (self.shield / self.max_shield.max(1.0)).clamp(0.0, 1.0);
+                let hu_f = (self.hull / self.max_hull.max(1.0)).clamp(0.0, 1.0);
+                let fo_f = (self.force / 100.0).clamp(0.0, 1.0);
                 let (ord_short, ord_cnt) = match self.active_ordnance {
-                    OrdnanceKind::Concussion => ("MSL", self.loadout.concussion),
+                    OrdnanceKind::Concussion => ("CM-3", self.loadout.concussion),
                     OrdnanceKind::ProtonTorpedo => ("TORP", self.loadout.proton_torps),
                     OrdnanceKind::ClusterConcussion => ("CLST", self.loadout.cluster_pods),
                     OrdnanceKind::Qaam => ("QAAM", self.loadout.qaam_missiles),
                     OrdnanceKind::IonPulse => ("ION", self.loadout.ion_bursts),
                 };
-                let crew = if self.loadout.hk47_assembled { "BAO-DUR + HK-47" } else { "BAO-DUR ONLY" };
-                draw_mfd_tag(
+                draw_kotor_panel(&mut hud, 982.0, 616.0, 280.0, 88.0, kotor_teal);
+                // Live *Jedi Starfighter* miniature Ebon Hawk silhouette + 4 independent directional shield arcs!
+                draw_ebon_hawk_shield_wireframe(
                     &mut hud,
-                    sx,
-                    sy - 6.0,
-                    160.0,
-                    kotor_teal,
-                    &format!("{ord_short}:{ord_cnt:02}  FLR:{:02}", self.loadout.flares),
-                    kotor_gold,
-                    crew,
-                    kotor_ice,
+                    1024.0,
+                    658.0,
+                    25.0,
+                    self.shield_quad_fracs(),
+                    self.shield_quad_flash,
+                    hu_f,
                 );
+                // Active Ordnance & Flare Pill
+                hud.text(1066.0, 626.0, 1.02, kotor_gold, &format!("{ord_short} [{ord_cnt:02}]  FLR:{:02}", self.loadout.flares));
+                hud.text(1214.0, 626.0, 0.88, if self.flight_assist { kotor_teal } else { kotor_gold }, if self.flight_assist { "FA:ON" } else { "FA:OFF" });
+                // Compact segmented SHLD / HULL / FRCE bars
+                for &(lbl, frac, col, by) in &[
+                    ("SHLD", sh_f, [0.24, 0.82, 1.0, 0.94], 644.0f32),
+                    ("HULL", hu_f, [0.22, 0.92, 0.72, 0.94], 658.0f32),
+                    ("FRCE", fo_f, [0.64, 0.48, 1.0, 0.94], 672.0f32),
+                ] {
+                    hud.text(1066.0, by, 0.86, kotor_ice, lbl);
+                    let filled = (frac * 10.0).ceil() as usize;
+                    for si in 0..10 {
+                        let c = if si < filled { col } else { [0.08, 0.16, 0.22, 0.62] };
+                        hud.rect(1108.0 + si as f32 * 14.0, by + 1.0, 11.0, 5.0, c);
+                    }
+                }
+                hud.text(1066.0, 688.0, 0.78, [0.58, 0.86, 0.90, 0.84], "[B] BAL SHLD  //  [ ] LOOK");
             }
         } else {
-            // --- 5. Bottom-Left Circular KOTOR II Sensor Scope ---
+            // --- 5. Bottom-Left Star Wars x Elite: Dangerous 3D X-Y-Z Radar with Optical Calipers ---
             self.draw_tactical_radar(&mut hud);
 
-            // --- 6. Authentic KOTOR II Obsidian-Teal Tactical Weapons, Vitals, Force & Turret Console ---
-            draw_kotor_panel(&mut hud, 968.0, 548.0, 294.0, 156.0, kotor_teal);
-
+            // --- 6. Full *Jedi Starfighter* x KOTOR II Tactical Systems, Shield Wireframe & Ordnance Console ---
             let (active_lbl, active_cnt) = match self.active_ordnance {
-                OrdnanceKind::Concussion => ("MSL  CONCUSSION", self.loadout.concussion),
+                OrdnanceKind::Concussion => ("CM-3 CONCUSSION", self.loadout.concussion),
                 OrdnanceKind::ProtonTorpedo => ("SPW1 PROTON TORP", self.loadout.proton_torps),
                 OrdnanceKind::ClusterConcussion => ("SPW2 4X CLUSTER", self.loadout.cluster_pods),
                 OrdnanceKind::Qaam => ("SPW3 QAAM SEEKER", self.loadout.qaam_missiles),
                 OrdnanceKind::IonPulse => ("SPW4 ION PULSE", self.loadout.ion_bursts),
             };
-            hud.text(982.0, 558.0, 1.28, kotor_gold, active_lbl);
-            hud.text(1224.0, 557.0, 1.44, kotor_gold, &format!("{active_cnt:02}"));
+            draw_kotor_header_panel(
+                &mut hud,
+                918.0,
+                536.0,
+                344.0,
+                168.0,
+                kotor_teal,
+                &format!("{active_lbl}  [{active_cnt:02}]"),
+                kotor_gold,
+                19,
+            );
 
-            // Dual Concussion Tube / SPW Ready Ticks
+            // Left sub-bay: Live *Jedi Starfighter* overhead Ebon Hawk wireframe + 4 independent directional shield arcs!
+            let sh_f = (self.shield / self.max_shield.max(1.0)).clamp(0.0, 1.0);
+            let hu_f = (self.hull / self.max_hull.max(1.0)).clamp(0.0, 1.0);
+            let fo_f = (self.force / 100.0).clamp(0.0, 1.0);
+            draw_ebon_hawk_shield_wireframe(
+                &mut hud,
+                968.0,
+                604.0,
+                31.0,
+                self.shield_quad_fracs(),
+                self.shield_quad_flash,
+                hu_f,
+            );
+            hud.text_centered(
+                968.0,
+                651.0,
+                0.80,
+                kotor_ice,
+                if self.flight_assist { "[B] BAL  FA:ON" } else { "[B] BAL  FA:OFF" },
+            );
+
+            // Dual Concussion Tube Ready Chevrons + Compact Reserve Ammo
             for ti in 0..2 {
                 let ready = 1.0 - (self.concussion_tube_cd[ti] / 2.4).clamp(0.0, 1.0);
-                let bx = 982.0 + (ti as f32) * 38.0;
-                hud.rect(bx, 577.0, 32.0, 4.0, [0.06, 0.12, 0.16, 0.85]);
-                hud.rect(bx, 577.0, 32.0 * ready, 4.0, if ready >= 0.99 { kotor_teal } else { kotor_gold });
+                let bx = 1022.0 + (ti as f32) * 38.0;
+                hud.rect(bx, 567.0, 32.0, 4.5, [0.06, 0.14, 0.19, 0.85]);
+                hud.rect(bx, 567.0, 32.0 * ready, 4.5, if ready >= 0.99 { kotor_teal } else { kotor_gold });
             }
-            // Compact reserve ordnance row (`MSL / TORP / CLST / FLR`)
             hud.text(
-                1070.0,
-                575.0,
-                1.05,
+                1104.0,
+                565.0,
+                0.94,
                 kotor_ice,
                 &format!("M{:02} T{:02} C{:02} F{:02}", self.loadout.concussion, self.loadout.proton_torps, self.loadout.cluster_pods, self.loadout.flares),
             );
 
-            // KOTOR II Segmented Vitality (HULL), Deflector (SHLD) & Force (FRCE) Micro-Bars!
-            let bars = [
-                ("HULL", self.hull / self.max_hull, [0.18, 0.88, 0.64, 0.92], 594.0),
-                ("SHLD", self.shield / self.max_shield, [0.22, 0.78, 0.98, 0.92], 612.0),
-                ("FRCE", self.force / 100.0, [0.58, 0.44, 1.0, 0.92], 630.0),
-            ];
-            for (lbl, frac, col, y) in bars {
-                hud.text(982.0, y, 1.10, kotor_ice, lbl);
-                let segs = 14usize;
-                let seg_w = 12.0;
-                let gap = 2.0;
-                let filled = (frac.clamp(0.0, 1.0) * segs as f32).ceil() as usize;
+            // KOTOR II Segmented Vitality (HULL), Deflector (SHLD) & Force (FRCE) Bars!
+            for &(lbl, frac, col, y) in &[
+                ("HULL", hu_f, [0.20, 0.92, 0.70, 0.94], 584.0f32),
+                ("SHLD", sh_f, [0.24, 0.82, 1.0, 0.94], 602.0f32),
+                ("FRCE", fo_f, [0.62, 0.46, 1.0, 0.94], 620.0f32),
+            ] {
+                hud.text(1022.0, y, 0.96, kotor_ice, lbl);
+                let segs = 12usize;
+                let filled = (frac * segs as f32).ceil() as usize;
                 for si in 0..segs {
-                    let sx = 1044.0 + (si as f32) * (seg_w + gap);
-                    let c = if si < filled { col } else { [0.08, 0.14, 0.19, 0.64] };
-                    hud.rect(sx, y + 1.0, seg_w, 6.0, c);
+                    let sx = 1072.0 + (si as f32) * 14.5;
+                    let c = if si < filled { col } else { [0.08, 0.14, 0.20, 0.64] };
+                    hud.rect(sx, y + 1.0, 11.5, 6.0, c);
                 }
             }
-            // Crisp Legible Force Power Status Row
-            let f_rdy = |cost: f32| if self.force >= cost { [0.76, 0.72, 1.0, 0.96] } else { [0.44, 0.50, 0.56, 0.68] };
-            hud.text(982.0, 653.0, 1.04, f_rdy(35.0), "L3/1:SLOW");
-            hud.text(1078.0, 653.0, 1.04, f_rdy(30.0), "DN/2:SHLD");
-            hud.text(1172.0, 653.0, 1.04, f_rdy(45.0), "RT/3:WAVE");
 
-            // Live Crew Turret Status Row (reflects actual KOTOR II HK-47 assembly state!)
-            hud.line_px((980.0, 673.0), (1250.0, 673.0), 0.8, [0.14, 0.72, 0.68, 0.42]);
+            // Chamfered *Jedi Starfighter* Force Power Chips (`[1] SLOW` `[2] SHLD` `[3] WAVE`)!
+            for (ci, &(chip_lbl, cost, active)) in [
+                ("1:SLOW", 35.0f32, self.reflex_timer > 0.0),
+                ("2:SHLD", 30.0f32, self.shield_boost_timer > 0.0),
+                ("3:WAVE", 45.0f32, self.shockwave_radius > 0.0),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let cx = 1022.0 + ci as f32 * 76.0;
+                let cy = 642.0;
+                let ready = self.force >= cost;
+                let c_border = if active {
+                    [0.34, 1.0, 0.88, 0.98]
+                } else if ready {
+                    [0.64, 0.48, 1.0, 0.88]
+                } else {
+                    [0.24, 0.34, 0.42, 0.55]
+                };
+                let c_pts = [(cx + 4.0, cy), (cx + 66.0, cy), (cx + 70.0, cy + 4.0), (cx + 70.0, cy + 18.0), (cx + 66.0, cy + 22.0), (cx + 4.0, cy + 22.0), (cx, cy + 18.0), (cx, cy + 4.0)];
+                hud.poly_grad(&c_pts, cy, cy + 22.0, [c_border[0] * 0.20, c_border[1] * 0.20, c_border[2] * 0.28, 0.72], [0.008, 0.018, 0.030, 0.82]);
+                hud.poly_outline(&c_pts, 0.80, c_border);
+                hud.text_centered(cx + 35.0, cy + 7.0, 0.88, if ready || active { [0.88, 0.86, 1.0, 0.98] } else { [0.46, 0.54, 0.62, 0.72] }, chip_lbl);
+            }
+
+            // Live Crew Turret Status Row
+            hud.line_px((932.0, 675.0), (1248.0, 675.0), 0.75, [0.18, 0.80, 0.74, 0.44]);
             if self.loadout.hk47_assembled {
-                hud.text(982.0, 681.0, 1.02, kotor_teal, "TURRETS: BAO-DUR + HK-47");
+                hud.text(936.0, 683.0, 0.94, kotor_teal, "TURRETS // BAO-DUR + HK-47");
             } else {
-                hud.text(982.0, 681.0, 1.00, kotor_gold, "TURRET: BAO-DUR | HK-47 OFFLINE");
+                hud.text(936.0, 683.0, 0.92, kotor_gold, "TURRET // BAO-DUR (HK-47 OFFLINE)");
             }
         }
 
@@ -10465,6 +11127,7 @@ impl StarfighterState {
             ("DPAD-DN / 2", "FORCE BARRIER SHIELD (30)"),
             ("DPAD-RT / 3", "FORCE REPULSE WAVE (45)"),
             ("DPAD-UP / SEL", "FLIGHT ASSIST / RADAR ZOOM"),
+            ("[B] KEY", "EQUALIZE 4-SIDE SHIELDS"),
         ];
         for (i, (btn, act)) in binds.iter().enumerate() {
             let y = 244.0 + (i as f32) * 21.5;
@@ -10481,92 +11144,166 @@ impl StarfighterState {
         );
     }
 
+    /// Star Wars Movie-Style x *Elite: Dangerous* 3D X-Y-Z Perspective Sensor Disc (used in Chase & HUD-Only modes!):
+    /// Draws a tilted horizontal X-Z reference disc with concentric Star Wars range rings, forward sensor wedge,
+    /// and vertical elevation drop-stems connecting every off-plane target's horizontal shadow straight UP or DOWN
+    /// to its true 3D relative altitude!
     fn draw_tactical_radar(&self, hud: &mut Hud2D) {
-        let rad = self.radar_zoom.screen_radius_px();
-        let cx = 24.0 + rad;
-        let cy = 674.0 - rad;
+        let rad = self.radar_zoom.screen_radius_px() * 1.18;
+        let tilt_y = 0.50f32; // Tilted ~30° Elite: Dangerous holographic disc perspective!
+        let max_elev_px = rad * 0.56;
+        let cx = 28.0 + rad;
+        let cy = 690.0 - rad * tilt_y - 24.0;
         let range = self.radar_zoom.range_m();
 
-        // True circular translucent radar disc (32-segment radial fan; expands cleanly in FULL MAP!)
-        for k in 0..32 {
-            let a0 = TAU * k as f32 / 32.0;
-            let a1 = TAU * (k + 1) as f32 / 32.0;
-            let p0 = (cx + a0.cos() * (rad + 4.0), cy + a0.sin() * (rad + 4.0));
-            let p1 = (cx + a1.cos() * (rad + 4.0), cy + a1.sin() * (rad + 4.0));
-            hud.quad_px((cx, cy), p0, p1, (cx, cy), [0.02, 0.05, 0.10, 0.88], [0.02, 0.05, 0.10, 0.80]);
+        // Translucent dark obsidian tilted elliptical sensor base disc
+        for k in 0..36 {
+            let a0 = TAU * k as f32 / 36.0;
+            let a1 = TAU * (k + 1) as f32 / 36.0;
+            let p0 = (cx + a0.cos() * (rad + 4.0), cy + a0.sin() * (rad + 4.0) * tilt_y);
+            let p1 = (cx + a1.cos() * (rad + 4.0), cy + a1.sin() * (rad + 4.0) * tilt_y);
+            hud.quad_px((cx, cy), p0, p1, (cx, cy), [0.015, 0.036, 0.062, 0.86], [0.010, 0.024, 0.044, 0.78]);
         }
-        // Radar circular rings (authentic KOTOR II seafoam-teal sensor bezel!)
-        for &(r, col) in &[
-            (rad + 3.0, [0.14, 0.78, 0.72, 0.50]),
-            (rad, [0.18, 0.84, 0.78, 0.88]),
-            (rad * 0.55, [0.16, 0.78, 0.74, 0.34]),
-            (rad * 0.25, [0.16, 0.78, 0.74, 0.18]),
-        ] {
-            for k in 0..32 {
-                let a0 = TAU * k as f32 / 32.0;
-                let a1 = TAU * (k + 1) as f32 / 32.0;
+
+        // Star Wars concentric elliptical range rings (outer segmented amber/cyan rim + inner tactical rings!)
+        let amber_rim = [0.96, 0.62, 0.16, 0.88];
+        let cyan_rim = [0.18, 0.86, 0.92, 0.86];
+        for k in 0..36 {
+            let a0 = TAU * k as f32 / 36.0;
+            let a1 = TAU * (k + 1) as f32 / 36.0;
+            let outer_col = if k % 3 == 0 { amber_rim } else { cyan_rim };
+            hud.line_px(
+                (cx + a0.cos() * rad, cy + a0.sin() * rad * tilt_y),
+                (cx + a1.cos() * rad, cy + a1.sin() * rad * tilt_y),
+                1.6,
+                outer_col,
+            );
+            for &(scale, col) in &[
+                (0.66f32, [0.16, 0.78, 0.84, 0.36]),
+                (0.33f32, [0.88, 0.56, 0.16, 0.28]),
+            ] {
                 hud.line_px(
-                    (cx + a0.cos() * r, cy + a0.sin() * r),
-                    (cx + a1.cos() * r, cy + a1.sin() * r),
+                    (cx + a0.cos() * rad * scale, cy + a0.sin() * rad * scale * tilt_y),
+                    (cx + a1.cos() * rad * scale, cy + a1.sin() * rad * scale * tilt_y),
                     1.0,
                     col,
                 );
             }
         }
-        // Forward sensor cone wedge
-        let cone = rad * 0.78;
-        hud.line_px((cx, cy), (cx - cone * 0.56, cy - cone * 0.82), 0.9, [0.24, 0.95, 0.68, 0.42]);
-        hud.line_px((cx, cy), (cx + cone * 0.56, cy - cone * 0.82), 0.9, [0.24, 0.95, 0.68, 0.42]);
+        // 8 radial X-Z sector spokes + outer degree compass ticks
+        for k in 0..8 {
+            let a = TAU * k as f32 / 8.0;
+            let inner = if k % 2 == 0 { 0.15 } else { 0.66 };
+            hud.line_px(
+                (cx + a.cos() * rad * inner, cy + a.sin() * rad * inner * tilt_y),
+                (cx + a.cos() * rad, cy + a.sin() * rad * tilt_y),
+                0.9,
+                [0.16, 0.74, 0.82, 0.24],
+            );
+            hud.line_px(
+                (cx + a.cos() * rad, cy + a.sin() * rad * tilt_y),
+                (cx + a.cos() * (rad + 5.0), cy + a.sin() * (rad + 5.0) * tilt_y),
+                1.3,
+                amber_rim,
+            );
+        }
+        // Glowing Forward Sensor FOV Cone Wedge (`-Z` forward -> top of tilted ellipse!)
+        for sx in [-1.0f32, 1.0] {
+            let fa = sx * 0.54;
+            hud.line_px(
+                (cx, cy),
+                (cx + fa.sin() * rad, cy - fa.cos() * rad * tilt_y),
+                1.1,
+                [0.24, 0.96, 0.78, 0.52],
+            );
+        }
 
         let inv_q = self.player_orient.inverse();
-        let to_radar = |wp: Vec3| -> (f32, f32) {
+        // Returns `(base_x, base_y, tip_y, elev_px)` where `(base_x, base_y)` lies on the horizontal X-Z disc
+        // and `(base_x, tip_y)` is offset straight UP (`-Y` screen) or DOWN (`+Y` screen) by target altitude!
+        let to_radar_3d = |wp: Vec3| -> (f32, f32, f32, f32) {
             let loc = inv_q * (wp - self.player_pos);
-            let rx = loc.x / range;
-            let ry = loc.z / range; // -Z forward -> up (-Y on screen)
-            let v = glam::Vec2::new(rx, ry);
-            let v = if v.length() > 0.94 { v.normalize() * 0.94 } else { v };
-            (cx + v.x * rad, cy + v.y * rad)
+            let mut h_v = glam::Vec2::new(loc.x / range, loc.z / range);
+            let h_len = h_v.length();
+            if h_len > 0.94 {
+                h_v = h_v * (0.94 / h_len);
+            }
+            let bx = cx + h_v.x * rad;
+            let by = cy + h_v.y * rad * tilt_y;
+            let ny_raw = (loc.y.abs() / (range * 0.42)).clamp(0.0, 1.0);
+            let elev_px = loc.y.signum() * ny_raw.powf(0.72) * max_elev_px;
+            (bx, by, by - elev_px, elev_px)
         };
 
-        let col_hostile = [0.18, 1.0, 0.36, 0.92];
-        let col_locked = [1.0, 0.16, 0.16, 1.0];
-        let col_neutral = [0.96, 0.84, 0.18, 0.46];
-        let col_friendly = [0.20, 0.68, 1.0, 0.82];
+        // Helper: draws base plane shadow foot + vertical elevation drop-stem line + target IFF pip!
+        let draw_3d_blip = |hud: &mut Hud2D, wp: Vec3, col: [f32; 4], sz: f32, outline: bool, ace_ring: bool, wide_bar: bool| {
+            let (bx, by, ty, elev_px) = to_radar_3d(wp);
+            // 1. Horizontal reference plane foot anchor dot at `(bx, by)`
+            let foot_col = [col[0], col[1], col[2], (col[3] * 0.72).min(0.90)];
+            hud.rect(bx - 2.0, by - 1.2, 4.0, 2.4, foot_col);
+            // 2. Vertical elevation drop-stem connecting ship's X-Z plane `(bx, by)` straight to target `(bx, ty)`!
+            if elev_px.abs() > 2.0 {
+                let stem_col = if elev_px > 0.0 {
+                    [col[0], col[1], col[2], (col[3] * 0.90).min(0.95)]
+                } else {
+                    [col[0] * 0.70, col[1] * 0.84, (col[2] + 0.34).min(1.0), (col[3] * 0.86).min(0.92)]
+                };
+                hud.line_px((bx, by), (bx, ty), 1.6, stem_col);
+            }
+            // 3. Target IFF contact icon at 3D relative altitude `(bx, ty)`
+            if wide_bar {
+                hud.rect_outline(bx - sz * 0.85, ty - sz * 0.45, sz * 1.70, sz * 0.90, 1.8, col);
+                hud.rect(bx - sz * 0.55, ty - sz * 0.22, sz * 1.10, sz * 0.44, [col[0], col[1], col[2], col[3] * 0.45]);
+            } else if outline {
+                hud.rect_outline(bx - sz * 0.5, ty - sz * 0.5, sz, sz, 1.8, col);
+            } else {
+                hud.rect(bx - sz * 0.5, ty - sz * 0.5, sz, sz, col);
+            }
+            if ace_ring {
+                hud.rect_outline(bx - 5.5, ty - 5.5, 11.0, 11.0, 1.4, [1.0, 0.86, 0.18, 1.0]);
+            }
+        };
+
+        let col_hostile = [1.0, 0.30, 0.22, 0.94];
+        let col_locked = [1.0, 0.14, 0.14, 1.0];
+        let col_neutral = [0.96, 0.82, 0.20, 0.58];
+        let col_friendly = [0.22, 0.78, 1.0, 0.88];
         let col_ace_gold = [1.0, 0.86, 0.18, 1.0];
 
-        // Space clouds on radar
+        // Space clouds projected softly on reference plane
         for c in &self.clouds {
-            let (px, py) = to_radar(c.pos);
-            hud.rect(px - 5.0, py - 5.0, 10.0, 10.0, [c.color[0], c.color[1], c.color[2], 0.22]);
+            let (bx, by, _, _) = to_radar_3d(c.pos);
+            hud.rect(bx - 5.0, by - 3.0, 10.0, 6.0, [c.color[0], c.color[1], c.color[2], 0.20]);
         }
-        // Dxun Escape Corridor pulsing cyan extraction ring on radar!
+        // Dxun Escape Corridor pulsing cyan extraction beacon with 3D vertical stem!
         if let Some((esc_pos, _)) = self.dxun_escape_zone {
-            let (ex, ey) = to_radar(esc_pos);
+            let (bx, by, ty, elev_px) = to_radar_3d(esc_pos);
             let esc_c = [0.22, 0.98, 1.0, 0.96];
-            hud.rect_outline(ex - 6.0, ey - 6.0, 12.0, 12.0, 1.8, esc_c);
-            hud.text_centered(ex, ey - 14.0, 0.88, esc_c, "DXUN");
+            if elev_px.abs() > 2.2 {
+                hud.line_px((bx, by), (bx, ty), 1.3, [0.22, 0.98, 1.0, 0.70]);
+            }
+            hud.rect_outline(bx - 6.0, ty - 6.0, 12.0, 12.0, 1.8, esc_c);
+            hud.text_centered(bx, ty - 14.0, 0.88, esc_c, "DXUN");
         }
-        // Capital warship on radar (4-color IFF!)
-        if !self.capital.destroyed {
-            let (px, py) = to_radar(self.capital.pos);
+        // Capital warship on 3D radar (elongated tactical hull bar + vertical stem!)
+        if !self.capital.destroyed && !self.is_telos_ambush() {
             let cap_locked = matches!(self.locked_target, Some(TargetId::Subsystem(_)));
             let ccol = if cap_locked {
                 col_locked
             } else {
                 match self.capital.iff {
-                    ShipIff::Hostile => col_hostile,
+                    ShipIff::Hostile => [1.0, 0.50, 0.18, 0.96],
                     ShipIff::Neutral => col_neutral,
                     ShipIff::Friendly => col_friendly,
                 }
             };
-            hud.rect_outline(px - 5.5, py - 5.5, 11.0, 11.0, 2.0, ccol);
+            draw_3d_blip(hud, self.capital.pos, ccol, 9.0, false, false, true);
         }
-        // Telos Ambush Supply Frigates, Contraband Pods & TSF Arrest Corridor on Radar!
+        // Telos Ambush Supply Frigates, Contraband Pods & TSF Arrest Corridor on 3D Radar!
         for (fi, f) in self.supply_frigates.iter().enumerate() {
             if f.destroyed || f.escaped {
                 continue;
             }
-            let (px, py) = to_radar(f.pos);
             let locked = matches!(
                 self.locked_target,
                 Some(TargetId::FrigateHardpoint(lfi, _) | TargetId::FrigateHull(lfi)) if lfi == fi
@@ -10576,35 +11313,35 @@ impl StarfighterState {
             } else if f.disarmed {
                 [0.74, 0.42, 1.0, 0.98]
             } else {
-                col_hostile
+                [1.0, 0.64, 0.18, 0.96]
             };
-            hud.rect_outline(px - 5.0, py - 5.0, 10.0, 10.0, 1.8, col);
+            draw_3d_blip(hud, f.pos, col, 8.2, false, false, true);
         }
         for pod in &self.contraband_pods {
             if !pod.collected {
-                let (px, py) = to_radar(pod.pos);
-                hud.rect(px - 2.5, py - 2.5, 5.0, 5.0, col_ace_gold);
+                draw_3d_blip(hud, pod.pos, col_ace_gold, 4.4, false, false, false);
             }
         }
         if self.ambush_phase == AmbushPhase::EscortToTelos
             && let Some((arr_pos, _)) = self.telos_arrest_zone
         {
-            let (ax, ay) = to_radar(arr_pos);
+            let (bx, by, ty, elev_px) = to_radar_3d(arr_pos);
             let c = [0.22, 0.96, 1.0, 0.98];
-            hud.rect_outline(ax - 6.0, ay - 6.0, 12.0, 12.0, 1.8, c);
-            hud.text_centered(ax, ay - 14.0, 0.88, c, "TSF");
+            if elev_px.abs() > 2.2 {
+                hud.line_px((bx, by), (bx, ty), 1.3, [0.22, 0.96, 1.0, 0.72]);
+            }
+            hud.rect_outline(bx - 6.0, ty - 6.0, 12.0, 12.0, 1.8, c);
+            hud.text_centered(bx, ty - 14.0, 0.88, c, "TSF");
         }
-        // Allied wingmen on radar (BLUE Friendly!)
+        // Allied wingmen on 3D radar (Cyan Friendly + elevation stem!)
         for wm in &self.wingmen {
-            let (px, py) = to_radar(wm.pos);
-            hud.rect(px - 2.5, py - 2.5, 5.0, 5.0, col_friendly);
+            draw_3d_blip(hud, wm.pos, col_friendly, 4.5, false, false, false);
         }
-        // All fighters, Named Ace (gold-rimmed!), blockade runners & orbital freighters on radar!
+        // All fighters, Named Ace (gold-rimmed!), blockade runners & orbital freighters with 3D vertical stems!
         for (i, e) in self.enemies.iter().enumerate() {
-            if !e.alive {
+            if !e.alive || e.escaped {
                 continue;
             }
-            let (px, py) = to_radar(e.pos);
             let locked = self.locked_target == Some(TargetId::Fighter(i));
             let col = if locked {
                 col_locked
@@ -10620,27 +11357,35 @@ impl StarfighterState {
             } else if e.is_named_ace {
                 5.6
             } else if e.iff == ShipIff::Neutral {
-                2.8
+                3.2
             } else if e.class.is_orbital_fleet() {
-                4.6
+                5.0
             } else {
-                3.8
+                4.2
             };
-            hud.rect(px - sz * 0.5, py - sz * 0.5, sz, sz, col);
-            if e.is_named_ace {
-                hud.rect_outline(px - 5.5, py - 5.5, 11.0, 11.0, 1.4, col_ace_gold);
-            }
+            draw_3d_blip(hud, e.pos, col, sz, locked, e.is_named_ace, e.class.is_orbital_fleet());
         }
-        // Incoming hostile missiles blinking white!
+        // Incoming hostile missiles blinking white-gold with 3D vertical stems!
         for m in &self.missiles {
             if !m.from_player && m.target_player && !m.decoyed {
-                let (px, py) = to_radar(m.pos);
-                hud.rect(px - 2.5, py - 2.5, 5.0, 5.0, [1.0, 1.0, 1.0, 0.98]);
+                draw_3d_blip(hud, m.pos, [1.0, 0.96, 0.82, 0.98], 4.8, false, false, false);
             }
         }
-        // Player Ebon Hawk center chevron + minimal radar range label (zero color-legend clutter!)
-        hud.rect(cx - 2.5, cy - 3.5, 5.0, 7.0, [0.92, 0.98, 1.0, 1.0]);
-        hud.text(20.0, cy - rad - 18.0, 1.06, [0.55, 0.92, 1.0, 0.86], self.radar_zoom.label());
+        // Miniature *Ebon Hawk* center chevron on horizontal X-Z plane + *Jedi Starfighter* optical caliper arcs!
+        hud.line_px((cx, cy - 6.0), (cx - 5.0, cy + 4.0), 1.8, [0.40, 1.0, 0.72, 1.0]);
+        hud.line_px((cx, cy - 6.0), (cx + 5.0, cy + 4.0), 1.8, [0.40, 1.0, 0.72, 1.0]);
+        hud.line_px((cx - 4.0, cy + 2.5), (cx + 4.0, cy + 2.5), 1.4, [0.40, 1.0, 0.72, 0.90]);
+        // Curved *Jedi Starfighter* / *Trilogy Arcade* sensor housing calipers framing left & right of 3D disc!
+        let cal_col = [0.22, 0.86, 0.84, 0.72];
+        hud.arc_px(cx, cy, rad + 11.0, rad * tilt_y + 11.0, PI - 0.58, PI + 0.58, 12, 1.5, cal_col);
+        hud.arc_px(cx, cy, rad + 11.0, rad * tilt_y + 11.0, -0.58, 0.58, 12, 1.5, cal_col);
+        // Chamfered Star Wars sensor mode pill cleanly perched above the 3D disc
+        let rx = cx - 76.0;
+        let ry = cy - rad * tilt_y - 26.0;
+        let rp = [(rx + 5.0, ry), (rx + 147.0, ry), (rx + 152.0, ry + 5.0), (rx + 147.0, ry + 15.0), (rx + 5.0, ry + 15.0), (rx, ry + 5.0)];
+        hud.poly_grad(&rp, ry, ry + 15.0, [0.010, 0.044, 0.068, 0.82], [0.005, 0.018, 0.032, 0.86]);
+        hud.poly_outline(&rp, 0.80, [0.20, 0.84, 0.80, 0.78]);
+        hud.text_centered(cx, ry + 4.0, 0.88, [0.70, 0.95, 0.98, 0.96], &format!("3D {}", self.radar_zoom.label()));
     }
 
     fn draw_outro_cinema_hud(&self, hud: &mut Hud2D) {
@@ -10707,9 +11452,9 @@ impl StarfighterState {
             hud.text_centered(640.0, 118.0, 1.24, [0.88, 0.95, 1.0, 0.92 * banner_a], sub);
         }
 
-        // KOTOR II Top-of-Screen Black Dialogue Bar during Outro too (100% consistent with KOTOR II!)
+        // KOTOR II HoloNet Dialogue Ribbon during Outro too (100% consistent!)
         if let Some(ref r) = self.radio {
-            draw_kotor_top_dialogue(hud, r.speaker, &r.text, r.color, smooth_in);
+            draw_kotor_top_dialogue(hud, r.speaker, &r.text, r.color, smooth_in, self.elapsed);
         }
         if self.outro_timer >= OUTRO_SKIP_AFTER_S {
             let skip_a = ((self.outro_timer - OUTRO_SKIP_AFTER_S) / 0.35).clamp(0.0, 1.0) * 0.80;
@@ -10953,13 +11698,13 @@ impl StarfighterState {
         self.capital.pos = Vec3::new(98.0, 28.0, -405.0);
         self.capital.orient = Quat::from_euler(glam::EulerRot::YXZ, 0.58, 0.08, -0.05);
         if let Some(e0) = self.enemies.get_mut(0) {
-            e0.pos = Vec3::new(-38.0, 26.0, -205.0);
+            e0.pos = Vec3::new(-38.0, 48.0, -205.0);
             e0.vel = Vec3::new(34.0, -6.0, -52.0);
             e0.orient = Quat::from_rotation_arc(Vec3::NEG_Z, e0.vel.normalize());
             e0.hp = e0.max_hp * 0.62;
         }
         if let Some(e1) = self.enemies.get_mut(1) {
-            e1.pos = Vec3::new(42.0, 16.0, -238.0);
+            e1.pos = Vec3::new(42.0, -28.0, -238.0);
             e1.vel = Vec3::new(-28.0, 12.0, -45.0);
             e1.orient = Quat::from_rotation_arc(Vec3::NEG_Z, e1.vel.normalize());
         }
@@ -11192,17 +11937,52 @@ impl StarfighterState {
             }
             "cockpit" => {
                 self.camera_mode = SpaceCameraMode::Cockpit;
-                self.ang_vel = Vec3::new(0.14, -0.18, 0.42);
+                self.ang_vel = Vec3::new(0.22, -0.18, 0.48);
+                self.cockpit_yoke_pitch = 0.14;
+                self.cockpit_yoke_roll = -0.26;
+                self.cockpit_throttle_reach = 0.0; // Both gloved hands gripping yoke in tight combat bank!
+                self.cockpit_freelook = glam::Vec2::ZERO;
                 self.throttle = 0.84;
                 self.turret_heat = 36.0;
                 self.lock_progress = 0.76;
                 self.cockpit_cannon_flash = 0.62;
+                // Showcase directional 4-quadrant shields live: rear quadrant strained amber after tail fire while Fore/Sides stay strong!
+                self.shield_quads = [
+                    self.max_quad_shield,
+                    self.max_quad_shield * 0.92,
+                    self.max_quad_shield * 0.34,
+                    self.max_quad_shield * 0.96,
+                ];
+                self.shield_quad_flash = [0.0, 0.0, 0.62, 0.0];
+                self.shield_hit_flash = 0.0;
+                self.sync_aggregate_shield();
+                // Stage clear above-plane & below-plane fighters so 3D radar vertical drop-stems shine!
+                if let Some(e0) = self.enemies.get_mut(0) {
+                    e0.pos = Vec3::new(-36.0, 52.0, -210.0); // High ABOVE plane (+40m)!
+                }
+                if let Some(e1) = self.enemies.get_mut(1) {
+                    e1.pos = Vec3::new(48.0, -34.0, -225.0); // Deep BELOW plane (-46m)!
+                }
                 self.say(
                     "ATTON",
                     "WEAPONS HOT! LOCKING ONTO EXCHANGE CONVOY ESCORTS -- HOLD ON!",
                     [0.32, 0.94, 0.76],
                     4.0,
                 );
+                self.update_camera(1.0);
+            }
+            "cockpit_left" => {
+                // Pilot glancing LEFT (`+64°`) across the wide 2-seat cabin to admire the rendered left co-pilot seat!
+                self.camera_mode = SpaceCameraMode::Cockpit;
+                self.ang_vel = Vec3::new(0.06, -0.04, 0.12);
+                self.cockpit_yoke_pitch = 0.06;
+                self.cockpit_yoke_roll = -0.10;
+                self.cockpit_throttle_reach = 1.0; // Left hand resting on shared center-console throttle lever!
+                self.cockpit_freelook = glam::Vec2::new(1.12, -0.06);
+                self.throttle = 0.86;
+                self.lock_progress = 0.76;
+                self.cockpit_cannon_flash = 0.0;
+                self.radio = None;
                 self.update_camera(1.0);
             }
             "debrief" => {
@@ -11378,6 +12158,15 @@ impl StarfighterState {
                         8.0,
                     );
                 }
+                self.shield_quads = [
+                    self.max_quad_shield,
+                    self.max_quad_shield * 0.92,
+                    self.max_quad_shield * 0.34,
+                    self.max_quad_shield * 0.96,
+                ];
+                self.shield_quad_flash = [0.0, 0.0, 0.62, 0.0];
+                self.shield_hit_flash = 0.0;
+                self.sync_aggregate_shield();
                 self.cam_pos = self.player_pos - self.forward() * 21.0 + self.up() * 5.2 + self.right() * 2.0;
                 self.cam_look = self.player_pos + self.forward() * 96.0;
                 self.cam_up = self.up();
@@ -12736,12 +13525,76 @@ mod tests {
             "Cockpit mode must instance SpaceModelId::EbonHawkCockpit"
         );
         assert!(
+            instances.iter().any(|(id, _)| *id == SpaceModelId::EbonHawkYoke),
+            "Cockpit mode must instance animated SpaceModelId::EbonHawkYoke"
+        );
+        assert!(
+            instances.iter().any(|(id, _)| *id == SpaceModelId::PilotArmRight)
+                && instances.iter().any(|(id, _)| *id == SpaceModelId::PilotArmLeft),
+            "Cockpit mode must instance animated gloved PilotArmRight & PilotArmLeft"
+        );
+        assert!(
             !instances.iter().any(|(id, _)| *id == SpaceModelId::EbonHawk),
             "Cockpit mode must hide exterior third-person EbonHawk hull"
         );
-        assert!(verts_3d.len() > 200, "Animated 3D yoke/throttle/hyperdrive levers must emit opaque 3D geometry");
-        assert!(verts_add.len() > 800, "3D holographic radar sphere, OT targeting computer & LEDs must emit HDR additive geometry");
+        assert!(verts_3d.len() > 100, "Animated sliding throttle & hyperdrive levers must emit opaque 3D geometry");
+        assert!(verts_add.len() > 1200, "3D X-Y-Z Star Wars radar, OT targeting CRT & right-side planet+moons system map must emit HDR additive geometry");
         assert!(!verts_2d.is_empty(), "Diegetic cockpit HUD & combat reticles must emit 2D overlay verts");
         assert!(uniforms.bike_light_pos[3] > 0.8, "Cockpit interior dynamic bounce light must be active");
+
+        // Verify live flight-control kinematics (pitch/roll yoke, left-hand throttle reach, and looking LEFT at co-pilot seat!)
+        let mut keys = HashSet::new();
+        keys.insert(KeyCode::KeyS);          // Pitch up
+        keys.insert(KeyCode::KeyD);          // Roll right
+        keys.insert(KeyCode::ShiftLeft);     // Throttle / Afterburner -> left hand reaches for throttle
+        keys.insert(KeyCode::BracketLeft);   // Look LEFT toward rendered left co-pilot seat!
+        for _ in 0..10 {
+            sf.step(1.0 / 30.0, &keys, false, false);
+        }
+        assert!(sf.cockpit_yoke_pitch > 0.08, "Pulling back must pitch yoke toward pilot");
+        assert!(sf.cockpit_yoke_roll < -0.10, "Rolling right must rotate yoke clockwise");
+        assert!(sf.cockpit_throttle_reach > 0.25, "Throttle input must smoothly move left hand onto sliding throttle");
+        assert!(sf.cockpit_freelook.x > 0.40, "Looking left must pan pilot camera toward rendered left co-pilot seat");
+    }
+
+    #[test]
+    fn directional_four_quadrant_shields_isolate_rear_hits_from_front_and_rebalance() {
+        let mut sf = StarfighterState::new(StarfighterMission::TelosExchangeAmbush);
+        sf.player_pos = Vec3::ZERO;
+        sf.player_orient = Quat::IDENTITY;
+        let start_q = sf.max_quad_shield;
+        let start_hull = sf.hull;
+
+        // 1. Rear (+Z) hit drains ONLY Aft quadrant (`[2]`), leaving Fore (`[0]`), Stbd (`[1]`), and Port (`[3]`) at 100%!
+        sf.apply_player_damage_from(24.0, Vec3::new(0.0, 0.0, 40.0));
+        assert!((sf.shield_quads[0] - start_q).abs() < 1e-3, "Front shield must stay at 100% after rear hit!");
+        assert!((sf.shield_quads[1] - start_q).abs() < 1e-3, "Starboard shield must stay at 100% after rear hit!");
+        assert!((sf.shield_quads[3] - start_q).abs() < 1e-3, "Port shield must stay at 100% after rear hit!");
+        assert!((sf.shield_quads[2] - (start_q - 24.0)).abs() < 1e-3, "Aft shield must absorb rear hit!");
+        assert!((sf.hull - start_hull).abs() < 1e-3, "Hull must stay intact while Aft shield still holds!");
+        assert!(sf.shield_quad_flash[2] > 0.9 && sf.shield_quad_flash[0] < 0.01);
+
+        // 2. Heavy rear barrage collapses Aft shield and bleeds into Hull while Fore STILL stays 100% strong!
+        sf.apply_player_damage_from(start_q + 10.0, Vec3::new(0.0, 2.0, 60.0));
+        assert_eq!(sf.shield_quads[2], 0.0, "Aft shield should collapse to 0");
+        assert!((sf.shield_quads[0] - start_q).abs() < 1e-3, "Front shield must STILL stay 100% even after Aft collapses!");
+        assert!(sf.hull < start_hull, "Overflow past collapsed Aft shield must damage hull");
+
+        // 3. Port (-X) and Starboard (+X) hits drain only their respective sides!
+        sf.apply_player_damage_from(15.0, Vec3::new(-35.0, 0.0, 0.0));
+        assert!((sf.shield_quads[3] - (start_q - 15.0)).abs() < 1e-3, "Port hit must drain Port shield");
+        assert!((sf.shield_quads[1] - start_q).abs() < 1e-3, "Starboard shield unaffected by Port hit");
+
+        sf.apply_player_damage_from(12.0, Vec3::new(35.0, 0.0, 0.0));
+        assert!((sf.shield_quads[1] - (start_q - 12.0)).abs() < 1e-3, "Starboard hit must drain Starboard shield");
+
+        // 4. `[B]` Rebalance evenly redistributes total remaining deflector energy across all 4 faces!
+        let sum_before: f32 = sf.shield_quads.iter().sum();
+        assert!(sf.rebalance_shields(), "Rebalance should trigger when quadrants are unequal");
+        let expected_avg = sum_before * 0.25;
+        for qi in 0..4 {
+            assert!((sf.shield_quads[qi] - expected_avg).abs() < 1e-3, "Quadrant {qi} must match equalized average");
+        }
+        assert!(!sf.rebalance_shields(), "Second rebalance immediately after should be a no-op");
     }
 }

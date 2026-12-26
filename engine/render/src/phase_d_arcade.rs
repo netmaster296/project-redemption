@@ -1076,6 +1076,7 @@ impl SpaceInstanceRaw {
 pub(crate) struct Vert2D {
     pub pos: [f32; 2],
     pub col: [f32; 4],
+    pub uv: [f32; 2],
 }
 
 const SHADER_SHADOW_DEPTH: &str = r#"
@@ -2174,24 +2175,33 @@ fn fs_composite_aces(in: POut) -> @location(0) vec4<f32> {
 "#;
 
 const SHADER_HUD_2D: &str = r#"
+@group(0) @binding(0) var hud_font_tex: texture_2d<f32>;
+@group(0) @binding(1) var hud_font_samp: sampler;
 struct VIn2D {
     @location(0) pos: vec2<f32>,
     @location(1) col: vec4<f32>,
+    @location(2) uv: vec2<f32>,
 };
 struct VOut2D {
     @builtin(position) clip: vec4<f32>,
     @location(0) col: vec4<f32>,
+    @location(1) uv: vec2<f32>,
 };
 @vertex
 fn vs_2d(in: VIn2D) -> VOut2D {
     var out: VOut2D;
     out.clip = vec4<f32>(in.pos, 0.0, 1.0);
     out.col = in.col;
+    out.uv = in.uv;
     return out;
 }
 @fragment
 fn fs_2d(in: VOut2D) -> @location(0) vec4<f32> {
-    return in.col;
+    let texel = textureSample(hud_font_tex, hud_font_samp, clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)));
+    if (in.uv.x < -0.5) {
+        return in.col;
+    }
+    return vec4<f32>(in.col.rgb * texel.rgb, in.col.a * texel.a);
 }
 "#;
 
@@ -2379,7 +2389,72 @@ impl DynamicTexBatches {
     }
 }
 
-// --- 2D Crisp Vector HUD & Built-in 5x7 Pixel Font Builder -----------------------------------------
+// --- 2D Crisp KOTOR II Proportional Font (`fnt_d16x16b`) & Star Wars HUD Builder -------------------
+
+#[derive(Clone)]
+struct KotorArcadeFont {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    ul: Vec<[f32; 2]>,
+    lr: Vec<[f32; 2]>,
+    font_height: f32,
+}
+
+fn extract_arcade_glyph_cells(txi: &tsl_formats::txi::Txi) -> Option<(Vec<[f32; 2]>, Vec<[f32; 2]>, f32)> {
+    let list = |key: &str| -> Option<Vec<[f32; 2]>> {
+        let rows = &txi.lists.iter().find(|(k, _)| k == key)?.1;
+        Some(rows.iter().map(|r| [r.first().copied().unwrap_or(0.0), r.get(1).copied().unwrap_or(0.0)]).collect())
+    };
+    let ul = list("upperleftcoords")?;
+    let lr = list("lowerrightcoords")?;
+    if ul.len() < 128 || lr.len() < 128 {
+        return None;
+    }
+    let fh = txi
+        .fields
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "fontheight")
+        .and_then(|(_, v)| v.split_whitespace().next()?.parse::<f32>().ok())
+        .unwrap_or(0.16)
+        * 100.0;
+    Some((ul, lr, fh.max(8.0)))
+}
+
+fn kotor_arcade_font() -> Option<&'static KotorArcadeFont> {
+    static FONT: std::sync::OnceLock<Option<KotorArcadeFont>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let game = find_kotor_dir_for_arcade()?;
+        let mut res = crate::resources::Resources::new(
+            &game,
+            None,
+            crate::resources::DEFAULT_TEXTURE_PACK,
+        )
+        .ok()?;
+        for name in ["fnt_d16x16b", "dialogfont16x16b", "fnt_d16x16", "dialogfont16x16"] {
+            let Some(loaded) = res.texture(name) else { continue };
+            let cells = extract_arcade_glyph_cells(&loaded.txi).or_else(|| {
+                let tpc = tsl_formats::ResType::from_extension("tpc")?;
+                let data = res.resman.read(name, tpc).ok().flatten()?;
+                let text = tsl_formats::texture::Texture::parse("tpc", &data).ok()?.txi?;
+                extract_arcade_glyph_cells(&tsl_formats::txi::Txi::parse(&text))
+            });
+            let Some((ul, lr, font_height)) = cells else { continue };
+            let Ok(rgba) = loaded.texture.rgba(0, 0) else { continue };
+            return Some(KotorArcadeFont {
+                width: loaded.texture.width,
+                height: loaded.texture.height,
+                rgba,
+                ul,
+                lr,
+                font_height,
+            });
+        }
+        None
+    })
+    .as_ref()
+}
 
 pub(crate) struct Hud2D {
     pub verts: Vec<Vert2D>,
@@ -2405,12 +2480,13 @@ impl Hud2D {
         let b = self.ndc(x + w, y);
         let c = self.ndc(x + w, y + h);
         let d = self.ndc(x, y + h);
-        self.verts.push(Vert2D { pos: a, col });
-        self.verts.push(Vert2D { pos: b, col });
-        self.verts.push(Vert2D { pos: c, col });
-        self.verts.push(Vert2D { pos: a, col });
-        self.verts.push(Vert2D { pos: c, col });
-        self.verts.push(Vert2D { pos: d, col });
+        let uv = [-1.0, -1.0];
+        self.verts.push(Vert2D { pos: a, col, uv });
+        self.verts.push(Vert2D { pos: b, col, uv });
+        self.verts.push(Vert2D { pos: c, col, uv });
+        self.verts.push(Vert2D { pos: a, col, uv });
+        self.verts.push(Vert2D { pos: c, col, uv });
+        self.verts.push(Vert2D { pos: d, col, uv });
     }
 
     pub(crate) fn quad_px(&mut self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), col0: [f32; 4], col1: [f32; 4]) {
@@ -2418,12 +2494,27 @@ impl Hud2D {
         let b = self.ndc(p1.0, p1.1);
         let c = self.ndc(p2.0, p2.1);
         let d = self.ndc(p3.0, p3.1);
-        self.verts.push(Vert2D { pos: a, col: col0 });
-        self.verts.push(Vert2D { pos: b, col: col0 });
-        self.verts.push(Vert2D { pos: c, col: col1 });
-        self.verts.push(Vert2D { pos: a, col: col0 });
-        self.verts.push(Vert2D { pos: c, col: col1 });
-        self.verts.push(Vert2D { pos: d, col: col1 });
+        let uv = [-1.0, -1.0];
+        self.verts.push(Vert2D { pos: a, col: col0, uv });
+        self.verts.push(Vert2D { pos: b, col: col0, uv });
+        self.verts.push(Vert2D { pos: c, col: col1, uv });
+        self.verts.push(Vert2D { pos: a, col: col0, uv });
+        self.verts.push(Vert2D { pos: c, col: col1, uv });
+        self.verts.push(Vert2D { pos: d, col: col1, uv });
+    }
+
+    fn push_font_quad(&mut self, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], col: [f32; 4]) {
+        let a = self.ndc(x, y);
+        let b = self.ndc(x + w, y);
+        let c = self.ndc(x + w, y + h);
+        let d = self.ndc(x, y + h);
+        let [u0, v0, u1, v1] = uv;
+        self.verts.push(Vert2D { pos: a, col, uv: [u0, v0] });
+        self.verts.push(Vert2D { pos: b, col, uv: [u1, v0] });
+        self.verts.push(Vert2D { pos: c, col, uv: [u1, v1] });
+        self.verts.push(Vert2D { pos: a, col, uv: [u0, v0] });
+        self.verts.push(Vert2D { pos: c, col, uv: [u1, v1] });
+        self.verts.push(Vert2D { pos: d, col, uv: [u0, v1] });
     }
 
     pub(crate) fn line_px(&mut self, a: (f32, f32), b: (f32, f32), half_w: f32, col: [f32; 4]) {
@@ -2452,81 +2543,272 @@ impl Hud2D {
         self.rect(x + w - t, y, t, h, col);
     }
 
-    pub(crate) fn text(&mut self, x: f32, y: f32, scale: f32, col: [f32; 4], s: &str) {
-        let mut cx = x;
-        for ch in s.bytes() {
-            let rows = glyph_5x7(ch.to_ascii_uppercase());
-            for (ry, &bits) in rows.iter().enumerate() {
-                for rx in 0..5 {
-                    if (bits >> (4 - rx)) & 1 != 0 {
-                        self.rect(cx + rx as f32 * scale, y + ry as f32 * scale, scale, scale, col);
-                    }
+    /// Fills a convex polygon in pixel space with a smooth vertical top-to-bottom color gradient.
+    pub(crate) fn poly_grad(&mut self, pts: &[(f32, f32)], y_top: f32, y_bot: f32, col_top: [f32; 4], col_bot: [f32; 4]) {
+        if pts.len() < 3 {
+            return;
+        }
+        let inv_h = 1.0 / (y_bot - y_top).max(1.0);
+        let c_at = |y: f32| -> [f32; 4] {
+            let t = ((y - y_top) * inv_h).clamp(0.0, 1.0);
+            [
+                col_top[0] + (col_bot[0] - col_top[0]) * t,
+                col_top[1] + (col_bot[1] - col_top[1]) * t,
+                col_top[2] + (col_bot[2] - col_top[2]) * t,
+                col_top[3] + (col_bot[3] - col_top[3]) * t,
+            ]
+        };
+        let p0 = self.ndc(pts[0].0, pts[0].1);
+        let c0 = c_at(pts[0].1);
+        let uv = [-1.0, -1.0];
+        for i in 1..(pts.len() - 1) {
+            let p1 = self.ndc(pts[i].0, pts[i].1);
+            let p2 = self.ndc(pts[i + 1].0, pts[i + 1].1);
+            self.verts.push(Vert2D { pos: p0, col: c0, uv });
+            self.verts.push(Vert2D { pos: p1, col: c_at(pts[i].1), uv });
+            self.verts.push(Vert2D { pos: p2, col: c_at(pts[i + 1].1), uv });
+        }
+    }
+
+    /// Strokes a closed polyline outline in pixel space.
+    pub(crate) fn poly_outline(&mut self, pts: &[(f32, f32)], half_w: f32, col: [f32; 4]) {
+        if pts.len() < 2 {
+            return;
+        }
+        for i in 0..pts.len() {
+            self.line_px(pts[i], pts[(i + 1) % pts.len()], half_w, col);
+        }
+    }
+
+    /// Strokes a smooth elliptical/circular arc from angle `a0` to `a1` (radians, 0 = +X, +PI/2 = +Y down).
+    pub(crate) fn arc_px(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        a0: f32,
+        a1: f32,
+        segs: usize,
+        half_w: f32,
+        col: [f32; 4],
+    ) {
+        let n = segs.max(2);
+        for i in 0..n {
+            let t0 = a0 + (a1 - a0) * (i as f32 / n as f32);
+            let t1 = a0 + (a1 - a0) * ((i + 1) as f32 / n as f32);
+            self.line_px(
+                (cx + t0.cos() * rx, cy + t0.sin() * ry),
+                (cx + t1.cos() * rx, cy + t1.sin() * ry),
+                half_w,
+                col,
+            );
+        }
+    }
+
+    /// Draws subtle decorative Aurebesh-inspired angular Star Wars micro-glyphs for UI ornamentation.
+    pub(crate) fn aurebesh_strip(&mut self, x: f32, y: f32, h: f32, col: [f32; 4], count: usize, seed: usize) {
+        let w = h * 0.85;
+        let hw = (h * 0.085).clamp(0.45, 0.85);
+        for i in 0..count {
+            let gx = x + i as f32 * (w + h * 0.35);
+            let k = (seed + i * 7) % 6;
+            match k {
+                0 => {
+                    self.line_px((gx, y + h), (gx + w * 0.5, y), hw, col);
+                    self.line_px((gx + w * 0.5, y), (gx + w, y + h), hw, col);
+                    self.line_px((gx + w * 0.25, y + h * 0.65), (gx + w, y + h * 0.65), hw, col);
+                }
+                1 => {
+                    self.line_px((gx, y), (gx + w, y), hw, col);
+                    self.line_px((gx + w * 0.2, y), (gx + w * 0.2, y + h), hw, col);
+                    self.line_px((gx + w * 0.2, y + h), (gx + w, y + h * 0.55), hw, col);
+                }
+                2 => {
+                    self.line_px((gx, y + h * 0.2), (gx + w, y + h * 0.2), hw, col);
+                    self.line_px((gx + w, y + h * 0.2), (gx + w * 0.4, y + h), hw, col);
+                    self.line_px((gx, y + h), (gx + w, y + h), hw, col);
+                }
+                3 => {
+                    self.line_px((gx, y), (gx, y + h), hw, col);
+                    self.line_px((gx, y), (gx + w, y + h * 0.35), hw, col);
+                    self.line_px((gx + w * 0.35, y + h * 0.55), (gx + w, y + h), hw, col);
+                }
+                4 => {
+                    self.line_px((gx + w * 0.15, y), (gx + w, y), hw, col);
+                    self.line_px((gx + w, y), (gx + w * 0.75, y + h), hw, col);
+                    self.line_px((gx, y + h * 0.5), (gx + w * 0.85, y + h * 0.5), hw, col);
+                }
+                _ => {
+                    self.line_px((gx, y), (gx + w, y + h * 0.5), hw, col);
+                    self.line_px((gx + w, y + h * 0.5), (gx, y + h), hw, col);
+                    self.line_px((gx + w * 0.85, y), (gx + w * 0.85, y + h), hw, col);
                 }
             }
-            cx += 6.0 * scale;
+        }
+    }
+
+    /// Measures the exact rendered pixel width of `s` at `scale` using KOTOR II's proportional
+    /// `fnt_d16x16b` atlas when available (or vector fallback in headless tests).
+    pub(crate) fn measure_text_px(&self, scale: f32, s: &str) -> f32 {
+        if s.is_empty() {
+            return 0.0;
+        }
+        if let Some(fd) = kotor_arcade_font() {
+            let height = (11.6 * scale).clamp(9.4, 42.0);
+            let f_scale = height / fd.font_height;
+            let tracking = 0.55 * scale;
+            let mut w = 0.0f32;
+            for b in s.bytes() {
+                if b == b' ' {
+                    w += height * 0.34 + tracking;
+                    continue;
+                }
+                let idx = b as usize;
+                if idx < fd.ul.len() && idx < fd.lr.len() {
+                    let gw = (fd.lr[idx][0] - fd.ul[idx][0]).abs() * fd.width as f32 * f_scale;
+                    w += gw.max(height * 0.28) + tracking;
+                } else {
+                    w += height * 0.42 + tracking;
+                }
+            }
+            return (w - tracking).max(0.0);
+        }
+        (s.len() as f32 * 6.0 - 1.2) * scale
+    }
+
+    /// Renders crisp authentic KOTOR II proportional anti-aliased bitmap font (`fnt_d16x16b`) with
+    /// soft dark drop shadow (falling back cleanly to geometric vector strokes when headless).
+    pub(crate) fn text(&mut self, x: f32, y: f32, scale: f32, col: [f32; 4], s: &str) {
+        if let Some(fd) = kotor_arcade_font() {
+            let height = (11.6 * scale).clamp(9.4, 42.0);
+            let f_scale = height / fd.font_height;
+            let tracking = 0.55 * scale;
+            let y_top = y - 1.9 * scale;
+            let sh_off = (1.15 * scale).clamp(0.9, 2.2);
+            let sh_col = [0.006, 0.014, 0.024, (col[3] * 0.86).clamp(0.0, 0.92)];
+
+            let mut pen = x;
+            for b in s.bytes() {
+                if b == b' ' {
+                    pen += height * 0.34 + tracking;
+                    continue;
+                }
+                let idx = b as usize;
+                if idx < fd.ul.len() && idx < fd.lr.len() {
+                    let ul = fd.ul[idx];
+                    let lr = fd.lr[idx];
+                    let gw = (lr[0] - ul[0]).abs() * fd.width as f32 * f_scale;
+                    let gh = (ul[1] - lr[1]).abs() * fd.height as f32 * f_scale;
+                    let draw_h = if gh > 1.0 { gh } else { height };
+                    let uv = [ul[0], ul[1], lr[0], lr[1]];
+                    self.push_font_quad(pen + sh_off, y_top + sh_off, gw, draw_h, uv, sh_col);
+                    self.push_font_quad(pen, y_top, gw, draw_h, uv, col);
+                    pen += gw.max(height * 0.28) + tracking;
+                } else {
+                    pen += height * 0.42 + tracking;
+                }
+            }
+            return;
+        }
+
+        let adv = 6.0 * scale;
+        let cw = 4.6 * scale;
+        let ch = 6.8 * scale;
+        let hw = (0.48 * scale).clamp(0.55, 1.75);
+        let sh_off = (0.95 * scale).clamp(0.8, 2.0);
+        let sh_col = [0.008, 0.018, 0.028, (col[3] * 0.80).clamp(0.0, 0.88)];
+
+        let mut cx = x;
+        for ch_b in s.bytes() {
+            let c = ch_b.to_ascii_uppercase();
+            if c != b' ' {
+                let segs = kotor_vector_glyph(c);
+                for &(x0, y0, x1, y1) in segs {
+                    self.line_px(
+                        (cx + x0 * cw + sh_off, y + y0 * ch + sh_off),
+                        (cx + x1 * cw + sh_off, y + y1 * ch + sh_off),
+                        hw * 1.15,
+                        sh_col,
+                    );
+                }
+                for &(x0, y0, x1, y1) in segs {
+                    self.line_px(
+                        (cx + x0 * cw, y + y0 * ch),
+                        (cx + x1 * cw, y + y1 * ch),
+                        hw,
+                        col,
+                    );
+                }
+            }
+            cx += adv;
         }
     }
 
     pub(crate) fn text_centered(&mut self, cx: f32, y: f32, scale: f32, col: [f32; 4], s: &str) {
-        let total_w = s.len() as f32 * 6.0 * scale;
+        let total_w = self.measure_text_px(scale, s);
         self.text(cx - total_w * 0.5, y, scale, col, s);
     }
 }
 
-fn glyph_5x7(ch: u8) -> [u8; 7] {
+/// Chamfered geometric Star Wars / KOTOR II (`Eurostile` / Old Republic Datapad) normalized vector glyphs.
+/// Coordinates are `(x0, y0, x1, y1)` in `[0.0..=1.0]`.
+fn kotor_vector_glyph(ch: u8) -> &'static [(f32, f32, f32, f32)] {
     match ch {
-        b'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        b'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        b'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        b'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        b'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        b'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        b'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        b'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        b'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        b'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
-        b'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        b'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        b'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        b'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        b'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        b'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        b'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        b'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        b'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        b'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        b'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        b'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        b'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        b'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        b'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        b'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        b'0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        b'1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        b'2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
-        b'3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
-        b'4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        b'5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        b'6' => [0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E],
-        b'7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        b'8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        b'9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x1C],
-        b':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
-        b'.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        b'-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        b'+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
-        b'/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        b'%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
-        b'[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
-        b']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
-        b'!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
-        b'|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        b'#' => [0x0A, 0x1F, 0x0A, 0x0A, 0x1F, 0x0A, 0x00],
-        b'(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
-        b')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
-        b'\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
-        b'&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
-        _ => [0x00; 7],
+        b'A' => &[(0.0, 1.0, 0.0, 0.22), (0.0, 0.22, 0.22, 0.0), (0.22, 0.0, 0.78, 0.0), (0.78, 0.0, 1.0, 0.22), (1.0, 0.22, 1.0, 1.0), (0.0, 0.56, 1.0, 0.56)],
+        b'B' => &[(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.78, 0.0), (0.78, 0.0, 0.96, 0.16), (0.96, 0.16, 0.96, 0.36), (0.96, 0.36, 0.78, 0.48), (0.0, 0.48, 0.80, 0.48), (0.80, 0.48, 1.0, 0.62), (1.0, 0.62, 1.0, 0.84), (1.0, 0.84, 0.80, 1.0), (0.80, 1.0, 0.0, 1.0)],
+        b'C' => &[(1.0, 0.16, 0.82, 0.0), (0.82, 0.0, 0.18, 0.0), (0.18, 0.0, 0.0, 0.18), (0.0, 0.18, 0.0, 0.82), (0.0, 0.82, 0.18, 1.0), (0.18, 1.0, 0.82, 1.0), (0.82, 1.0, 1.0, 0.84)],
+        b'D' => &[(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.72, 0.0), (0.72, 0.0, 1.0, 0.24), (1.0, 0.24, 1.0, 0.76), (1.0, 0.76, 0.72, 1.0), (0.72, 1.0, 0.0, 1.0)],
+        b'E' => &[(1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (0.0, 1.0, 1.0, 1.0), (0.0, 0.50, 0.82, 0.50)],
+        b'F' => &[(1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (0.0, 0.50, 0.82, 0.50)],
+        b'G' => &[(1.0, 0.16, 0.82, 0.0), (0.82, 0.0, 0.18, 0.0), (0.18, 0.0, 0.0, 0.18), (0.0, 0.18, 0.0, 0.82), (0.0, 0.82, 0.18, 1.0), (0.18, 1.0, 0.82, 1.0), (0.82, 1.0, 1.0, 0.84), (1.0, 0.84, 1.0, 0.52), (1.0, 0.52, 0.52, 0.52)],
+        b'H' => &[(0.0, 0.0, 0.0, 1.0), (1.0, 0.0, 1.0, 1.0), (0.0, 0.50, 1.0, 0.50)],
+        b'I' => &[(0.20, 0.0, 0.80, 0.0), (0.50, 0.0, 0.50, 1.0), (0.20, 1.0, 0.80, 1.0)],
+        b'J' => &[(0.28, 0.0, 1.0, 0.0), (0.86, 0.0, 0.86, 0.82), (0.86, 0.82, 0.68, 1.0), (0.68, 1.0, 0.18, 1.0), (0.18, 1.0, 0.0, 0.80)],
+        b'K' => &[(0.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.06, 0.52), (0.32, 0.40, 1.0, 1.0)],
+        b'L' => &[(0.0, 0.0, 0.0, 1.0), (0.0, 1.0, 1.0, 1.0)],
+        b'M' => &[(0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 0.50, 0.54), (0.50, 0.54, 1.0, 0.0), (1.0, 0.0, 1.0, 1.0)],
+        b'N' => &[(0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0)],
+        b'O' => &[(0.18, 0.0, 0.82, 0.0), (0.82, 0.0, 1.0, 0.18), (1.0, 0.18, 1.0, 0.82), (1.0, 0.82, 0.82, 1.0), (0.82, 1.0, 0.18, 1.0), (0.18, 1.0, 0.0, 0.82), (0.0, 0.82, 0.0, 0.18), (0.0, 0.18, 0.18, 0.0)],
+        b'P' => &[(0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 0.80, 0.0), (0.80, 0.0, 1.0, 0.16), (1.0, 0.16, 1.0, 0.40), (1.0, 0.40, 0.80, 0.54), (0.80, 0.54, 0.0, 0.54)],
+        b'Q' => &[(0.18, 0.0, 0.82, 0.0), (0.82, 0.0, 1.0, 0.18), (1.0, 0.18, 1.0, 0.80), (1.0, 0.80, 0.80, 1.0), (0.80, 1.0, 0.18, 1.0), (0.18, 1.0, 0.0, 0.82), (0.0, 0.82, 0.0, 0.18), (0.0, 0.18, 0.18, 0.0), (0.62, 0.68, 1.02, 1.04)],
+        b'R' => &[(0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 0.80, 0.0), (0.80, 0.0, 1.0, 0.16), (1.0, 0.16, 1.0, 0.38), (1.0, 0.38, 0.80, 0.52), (0.80, 0.52, 0.0, 0.52), (0.56, 0.52, 1.0, 1.0)],
+        b'S' => &[(1.0, 0.14, 0.84, 0.0), (0.84, 0.0, 0.16, 0.0), (0.16, 0.0, 0.0, 0.14), (0.0, 0.14, 0.0, 0.38), (0.0, 0.38, 0.16, 0.49), (0.16, 0.49, 0.84, 0.49), (0.84, 0.49, 1.0, 0.62), (1.0, 0.62, 1.0, 0.86), (1.0, 0.86, 0.84, 1.0), (0.84, 1.0, 0.16, 1.0), (0.16, 1.0, 0.0, 0.86)],
+        b'T' => &[(0.0, 0.0, 1.0, 0.0), (0.50, 0.0, 0.50, 1.0)],
+        b'U' => &[(0.0, 0.0, 0.0, 0.82), (0.0, 0.82, 0.18, 1.0), (0.18, 1.0, 0.82, 1.0), (0.82, 1.0, 1.0, 0.82), (1.0, 0.82, 1.0, 0.0)],
+        b'V' => &[(0.0, 0.0, 0.50, 1.0), (0.50, 1.0, 1.0, 0.0)],
+        b'W' => &[(0.0, 0.0, 0.16, 1.0), (0.16, 1.0, 0.50, 0.46), (0.50, 0.46, 0.84, 1.0), (0.84, 1.0, 1.0, 0.0)],
+        b'X' => &[(0.0, 0.0, 1.0, 1.0), (1.0, 0.0, 0.0, 1.0)],
+        b'Y' => &[(0.0, 0.0, 0.50, 0.50), (1.0, 0.0, 0.50, 0.50), (0.50, 0.50, 0.50, 1.0)],
+        b'Z' => &[(0.0, 0.0, 1.0, 0.0), (1.0, 0.0, 0.0, 1.0), (0.0, 1.0, 1.0, 1.0)],
+        b'0' => &[(0.18, 0.0, 0.82, 0.0), (0.82, 0.0, 1.0, 0.18), (1.0, 0.18, 1.0, 0.82), (1.0, 0.82, 0.82, 1.0), (0.82, 1.0, 0.18, 1.0), (0.18, 1.0, 0.0, 0.82), (0.0, 0.82, 0.0, 0.18), (0.0, 0.18, 0.18, 0.0), (0.18, 0.82, 0.82, 0.18)],
+        b'1' => &[(0.22, 0.20, 0.54, 0.0), (0.54, 0.0, 0.54, 1.0), (0.20, 1.0, 0.88, 1.0)],
+        b'2' => &[(0.0, 0.16, 0.18, 0.0), (0.18, 0.0, 0.82, 0.0), (0.82, 0.0, 1.0, 0.16), (1.0, 0.16, 1.0, 0.38), (1.0, 0.38, 0.0, 0.94), (0.0, 0.94, 0.0, 1.0), (0.0, 1.0, 1.0, 1.0)],
+        b'3' => &[(0.0, 0.14, 0.18, 0.0), (0.18, 0.0, 0.84, 0.0), (0.84, 0.0, 1.0, 0.16), (1.0, 0.16, 1.0, 0.36), (1.0, 0.36, 0.82, 0.49), (0.34, 0.49, 0.82, 0.49), (0.82, 0.49, 1.0, 0.62), (1.0, 0.62, 1.0, 0.84), (1.0, 0.84, 0.84, 1.0), (0.84, 1.0, 0.18, 1.0), (0.18, 1.0, 0.0, 0.86)],
+        b'4' => &[(0.74, 1.0, 0.74, 0.0), (0.74, 0.0, 0.0, 0.64), (0.0, 0.64, 1.0, 0.64)],
+        b'5' => &[(1.0, 0.0, 0.04, 0.0), (0.04, 0.0, 0.04, 0.46), (0.04, 0.46, 0.82, 0.46), (0.82, 0.46, 1.0, 0.60), (1.0, 0.60, 1.0, 0.84), (1.0, 0.84, 0.82, 1.0), (0.82, 1.0, 0.16, 1.0), (0.16, 1.0, 0.0, 0.86)],
+        b'6' => &[(0.96, 0.14, 0.80, 0.0), (0.80, 0.0, 0.18, 0.0), (0.18, 0.0, 0.0, 0.18), (0.0, 0.18, 0.0, 0.84), (0.0, 0.84, 0.18, 1.0), (0.18, 1.0, 0.82, 1.0), (0.82, 1.0, 1.0, 0.84), (1.0, 0.84, 1.0, 0.60), (1.0, 0.60, 0.82, 0.48), (0.82, 0.48, 0.0, 0.48)],
+        b'7' => &[(0.0, 0.0, 1.0, 0.0), (1.0, 0.0, 0.34, 1.0)],
+        b'8' => &[(0.18, 0.0, 0.82, 0.0), (0.82, 0.0, 1.0, 0.16), (1.0, 0.16, 1.0, 0.36), (1.0, 0.36, 0.82, 0.49), (0.82, 0.49, 0.18, 0.49), (0.18, 0.49, 0.0, 0.36), (0.0, 0.36, 0.0, 0.16), (0.0, 0.16, 0.18, 0.0), (0.18, 0.49, 0.0, 0.62), (0.0, 0.62, 0.0, 0.84), (0.0, 0.84, 0.18, 1.0), (0.18, 1.0, 0.82, 1.0), (0.82, 1.0, 1.0, 0.84), (1.0, 0.84, 1.0, 0.62), (1.0, 0.62, 0.82, 0.49)],
+        b'9' => &[(0.04, 0.86, 0.20, 1.0), (0.20, 1.0, 0.82, 1.0), (0.82, 1.0, 1.0, 0.82), (1.0, 0.82, 1.0, 0.16), (1.0, 0.16, 0.82, 0.0), (0.82, 0.0, 0.18, 0.0), (0.18, 0.0, 0.0, 0.16), (0.0, 0.16, 0.0, 0.40), (0.0, 0.40, 0.18, 0.52), (0.18, 0.52, 1.0, 0.52)],
+        b':' => &[(0.50, 0.22, 0.50, 0.34), (0.50, 0.68, 0.50, 0.80)],
+        b'.' => &[(0.44, 0.86, 0.56, 0.98)],
+        b',' => &[(0.54, 0.82, 0.38, 1.06)],
+        b'-' => &[(0.12, 0.50, 0.88, 0.50)],
+        b'+' => &[(0.12, 0.50, 0.88, 0.50), (0.50, 0.22, 0.50, 0.78)],
+        b'/' => &[(0.14, 1.0, 0.86, 0.0)],
+        b'%' => &[(0.10, 0.98, 0.90, 0.02), (0.10, 0.08, 0.30, 0.08), (0.30, 0.08, 0.30, 0.28), (0.30, 0.28, 0.10, 0.28), (0.10, 0.28, 0.10, 0.08), (0.70, 0.72, 0.90, 0.72), (0.90, 0.72, 0.90, 0.92), (0.90, 0.92, 0.70, 0.92), (0.70, 0.92, 0.70, 0.72)],
+        b'[' => &[(0.74, 0.0, 0.28, 0.0), (0.28, 0.0, 0.28, 1.0), (0.28, 1.0, 0.74, 1.0)],
+        b']' => &[(0.26, 0.0, 0.72, 0.0), (0.72, 0.0, 0.72, 1.0), (0.72, 1.0, 0.26, 1.0)],
+        b'!' => &[(0.50, 0.0, 0.50, 0.68), (0.50, 0.88, 0.50, 1.0)],
+        b'|' => &[(0.50, 0.0, 0.50, 1.0)],
+        b'#' => &[(0.26, 0.0, 0.26, 1.0), (0.74, 0.0, 0.74, 1.0), (0.04, 0.32, 0.96, 0.32), (0.04, 0.68, 0.96, 0.68)],
+        b'(' => &[(0.72, 0.0, 0.36, 0.24), (0.36, 0.24, 0.36, 0.76), (0.36, 0.76, 0.72, 1.0)],
+        b')' => &[(0.28, 0.0, 0.64, 0.24), (0.64, 0.24, 0.64, 0.76), (0.64, 0.76, 0.28, 1.0)],
+        b'\'' => &[(0.50, 0.0, 0.44, 0.28)],
+        b'&' => &[(0.96, 1.0, 0.14, 0.26), (0.14, 0.26, 0.34, 0.0), (0.34, 0.0, 0.68, 0.0), (0.68, 0.0, 0.76, 0.22), (0.76, 0.22, 0.06, 0.64), (0.06, 0.64, 0.18, 1.0), (0.18, 1.0, 0.68, 1.0), (0.68, 1.0, 1.0, 0.56)],
+        b'?' => &[(0.08, 0.18, 0.24, 0.0), (0.24, 0.0, 0.82, 0.0), (0.82, 0.0, 0.96, 0.18), (0.96, 0.18, 0.96, 0.38), (0.96, 0.38, 0.50, 0.56), (0.50, 0.56, 0.50, 0.72), (0.50, 0.88, 0.50, 1.0)],
+        _ => &[],
     }
 }
 
@@ -4826,6 +5108,7 @@ struct ArcadeGpu {
     composite_aces_pipe: wgpu::RenderPipeline,
     space_hdr: SpaceHdrTargets,
     hud_pipe: wgpu::RenderPipeline,
+    hud_font_bg: wgpu::BindGroup,
     depth_size: (u32, u32),
     depth_view: wgpu::TextureView,
     track_cache: Option<GpuTrackCache>,
@@ -5480,9 +5763,69 @@ impl ArcadeGpu {
             &post_comp_buf,
         );
 
+        let hud_font_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("phase_d_hud_font_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let hud_font_view = if let Some(fd) = kotor_arcade_font() {
+            let f_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("phase_d_kotor_font_atlas"),
+                size: wgpu::Extent3d { width: fd.width, height: fd.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &f_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &fd.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(fd.width * 4),
+                    rows_per_image: Some(fd.height),
+                },
+                wgpu::Extent3d { width: fd.width, height: fd.height, depth_or_array_layers: 1 },
+            );
+            f_tex.create_view(&wgpu::TextureViewDescriptor::default())
+        } else {
+            white_view.clone()
+        };
+        let hud_font_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("phase_d_hud_font_bg"),
+            layout: &hud_font_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&hud_font_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&clamp_sampler) },
+            ],
+        });
+
         let layout_2d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("phase_d_2d_layout"),
-            bind_group_layouts: &[],
+            bind_group_layouts: &[&hud_font_bgl],
             push_constant_ranges: &[],
         });
         let hud_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -5498,6 +5841,7 @@ impl ArcadeGpu {
                     attributes: &[
                         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 },
                         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 8, shader_location: 1 },
+                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 24, shader_location: 2 },
                     ],
                 }],
             },
@@ -5561,6 +5905,7 @@ impl ArcadeGpu {
             composite_aces_pipe,
             space_hdr,
             hud_pipe,
+            hud_font_bg,
             depth_size: size,
             depth_view,
             track_cache: None,
@@ -6823,8 +7168,14 @@ impl PhaseDArcadeHost {
                     sp.set_bind_group(0, &gpu.shadow_uniform_bg, &[]);
                     sp.set_vertex_buffer(1, ib.slice(..));
                     for (id, range) in &space_inst_ranges {
-                        // Never cast coarse world shadows from the close-up 3D cockpit onto its own dashboard!
-                        if *id == crate::space_combat::SpaceModelId::EbonHawkCockpit {
+                        // Never cast coarse world shadows from the close-up 3D cockpit, yoke, or pilot hands!
+                        if matches!(
+                            *id,
+                            crate::space_combat::SpaceModelId::EbonHawkCockpit
+                                | crate::space_combat::SpaceModelId::EbonHawkYoke
+                                | crate::space_combat::SpaceModelId::PilotArmRight
+                                | crate::space_combat::SpaceModelId::PilotArmLeft
+                        ) {
                             continue;
                         }
                         if let Some(batches) = sc.models.get(id) {
@@ -7083,6 +7434,7 @@ impl PhaseDArcadeHost {
                 occlusion_query_set: None,
             });
             rp.set_pipeline(&gpu.hud_pipe);
+            rp.set_bind_group(0, &gpu.hud_font_bg, &[]);
             rp.set_vertex_buffer(0, vb.slice(..));
             rp.draw(0..verts_2d.len() as u32, 0..1);
         }
