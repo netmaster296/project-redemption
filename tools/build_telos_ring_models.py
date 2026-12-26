@@ -574,13 +574,12 @@ def build_cantina_viewscreen(out_path: Path) -> None:
 
 
 if __name__ == "__main__":
+    import argparse
+
     repo_root = Path(__file__).resolve().parents[1]
-    roots = [
-        repo_root / "pack" / "models",
-        repo_root / "engine" / "target" / "release" / "pack" / "models",
-    ]
-    for pack_models in roots:
-        if pack_models == roots[0] or pack_models.parent.exists():
-            build_telos_ring_room(pack_models / "pr_tel_ring_room.glb")
-            build_citadel_ring_door(pack_models / "pr_ring_door.glb")
-            build_cantina_viewscreen(pack_models / "pr_ring_screen.glb")
+    ap = argparse.ArgumentParser(description="Build Telos Cantina Fighting Ring PBR GLBs")
+    ap.add_argument("--out-dir", type=Path, default=repo_root / "pack" / "models", help="Output directory for .glb files")
+    args = ap.parse_args()
+    build_telos_ring_room(args.out_dir / "pr_tel_ring_room.glb")
+    build_citadel_ring_door(args.out_dir / "pr_ring_door.glb")
+    build_cantina_viewscreen(args.out_dir / "pr_ring_screen.glb")

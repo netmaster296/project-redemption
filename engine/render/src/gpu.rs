@@ -230,10 +230,20 @@ struct Targets {
     depth: wgpu::TextureView,
     /// The single-sampled frame (the resolved texture, or the colour one), which the effects copy.
     frame: wgpu::Texture,
+    /// Cached post-process bind group referencing `resolved.unwrap_or(colour)` + `post_sampler` + `post_params`.
+    post_group: wgpu::BindGroup,
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, width: u32, height: u32, samples: u32) -> Targets {
+    fn new(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        samples: u32,
+        post_layout: &wgpu::BindGroupLayout,
+        post_sampler: &wgpu::Sampler,
+        post_params: &wgpu::Buffer,
+    ) -> Targets {
         let texture = |label: &str, format: wgpu::TextureFormat, samples: u32, usage: wgpu::TextureUsages| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -266,7 +276,24 @@ impl Targets {
         } else {
             (frame_view, None)
         };
-        Targets { size: (width, height), colour, resolved, depth: texture("depth", DEPTH_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT), frame }
+        let source = resolved.as_ref().unwrap_or(&colour);
+        let post_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post"),
+            layout: post_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(source) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(post_sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: post_params.as_entire_binding() },
+            ],
+        });
+        Targets {
+            size: (width, height),
+            colour,
+            resolved,
+            depth: texture("depth", DEPTH_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            frame,
+            post_group,
+        }
     }
 }
 
@@ -384,9 +411,8 @@ impl Gpu {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh"),
-            // The ARB programs' functions first (src/arb_modes.wgsl, then the skin vertex programs src/skin_vp.wgsl), then
-            // the draws that pick among them.
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("arb_modes.wgsl"), "\n", include_str!("skin_vp.wgsl"), "\n", include_str!("shader.wgsl")).into()),
+            // The ARB fragment combiner functions first (`arb_modes.wgsl`), then the draws that select among them.
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("arb_modes.wgsl"), "\n", include_str!("shader.wgsl")).into()),
         });
         let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post"),
@@ -1122,7 +1148,9 @@ impl Gpu {
         group
     }
 
-    /// Uploads the scene's meshes and textures.
+    /// Uploads the scene's meshes and textures, evicting unreferenced textures, material bind
+    /// groups, and procedural controllers from prior modules so VRAM and CPU stay bounded across
+    /// full campaign transitions.
     pub fn load_scene(&mut self, scene: &Scene) {
         self.active_scene_key = None;
         self.scene_items_cache.clear();
@@ -1131,6 +1159,46 @@ impl Gpu {
             pbr.clear_instances();
         }
         self.load_new_items(scene);
+        self.sweep_unused_textures(scene);
+    }
+
+    /// Evicts cached GPU textures, material bind groups, and procedural controllers not referenced
+    /// by `scene`.
+    fn sweep_unused_textures(&mut self, scene: &Scene) {
+        let mut active: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut mark = |t: Option<&Rc<LoadedTexture>>| {
+            if let Some(t) = t {
+                active.insert(t.name.to_ascii_lowercase());
+            }
+        };
+        for item in &scene.items {
+            mark(item.material.diffuse_texture.as_ref());
+            mark(item.material.lightmap.as_ref());
+            mark(item.material.envmap.as_ref());
+        }
+        mark(scene.gob_flags.holotex.as_ref());
+        for emitter in &scene.emitters {
+            mark(emitter.texture.as_ref());
+        }
+        for light in &scene.lights {
+            for flare in &light.flares {
+                mark(flare.texture.as_ref());
+            }
+        }
+        self.textures.retain(|(name, _), _| active.contains(&name.to_ascii_lowercase()));
+        self.procedural_textures.retain(|name, _| active.contains(name));
+        self.procedural.retain(|name| active.contains(name));
+        self.material_groups.retain(|key, _| {
+            key.split('|').all(|part| {
+                let name = part.split('#').next().unwrap_or(part);
+                name == "-" || active.contains(&name.to_ascii_lowercase())
+            })
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_resource_counts(&self) -> (usize, usize, usize, usize) {
+        (self.textures.len(), self.material_groups.len(), self.procedural_textures.len(), self.procedural.len())
     }
 
     /// Switches to a cached per-view `GpuItem` buffer set identified by `key` in O(1), uploading
@@ -1466,12 +1534,26 @@ impl Gpu {
             };
             let Some(positions) = positions else { continue };
             let gpu_item = &mut self.items[i];
-            let vertices: Vec<Vertex> = gpu_item.vertices.iter().zip(&positions).map(|(base, p)| Vertex { position: *p, ..*base }).collect();
+            let g = &item.geometry;
+            // Rigid-body Gobs (droids, helmets, weapons: `item.skin.is_none() && item.is_object`)
+            // discard `gpu_item.vertices` on upload; construct shell vertices from `item.geometry`
+            // so we never bind a 4-byte dummy buffer for a full `draw_indexed` call.
+            let vertices: Vec<Vertex> = if !gpu_item.vertices.is_empty() {
+                gpu_item.vertices.iter().zip(&positions).map(|(base, p)| Vertex { position: *p, ..*base }).collect()
+            } else {
+                let n = positions.len().min(g.normals.len()).min(g.uv0.len()).min(g.uv1.len());
+                (0..n)
+                    .map(|vi| Vertex { position: positions[vi], normal: g.normals[vi], uv0: g.uv0[vi], uv1: g.uv1[vi] })
+                    .collect()
+            };
+            if vertices.is_empty() || vertices.len() < g.positions.len() || gpu_item.index_count == 0 {
+                continue;
+            }
             let bytes: &[u8] = bytemuck::cast_slice(&vertices);
             if gpu_item.shell_buffer.as_ref().is_none_or(|b| b.size() < bytes.len() as u64) {
                 gpu_item.shell_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("shell"),
-                    size: (bytes.len() as u64).max(4),
+                    size: bytes.len() as u64,
                     usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }));
@@ -1516,7 +1598,7 @@ impl Gpu {
             self.post_shader = Some(module);
         }
         if self.targets.as_ref().is_none_or(|t| t.size != (width, height)) {
-            self.targets = Some(Targets::new(&self.device, width, height, self.samples));
+            self.targets = Some(Targets::new(&self.device, width, height, self.samples, &self.post_layout, &self.post_sampler, &self.post_params));
         }
         let targets = self.targets.as_ref().expect("render targets");
         let (colour_view, resolved_view, depth_view) = (&targets.colour, targets.resolved.as_ref(), &targets.depth);
@@ -1840,15 +1922,6 @@ impl Gpu {
         }
         // The brightness pass into the target.
         self.queue.write_buffer(&self.post_params, 0, bytemuck::cast_slice(&[options.gamma, 0.0, 0.0, 0.0]));
-        let post_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post"),
-            layout: &self.post_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(source) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.post_sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: self.post_params.as_entire_binding() },
-            ],
-        });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("post"),
@@ -1862,7 +1935,7 @@ impl Gpu {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.post_pipelines[&format]);
-            pass.set_bind_group(0, &post_group, &[]);
+            pass.set_bind_group(0, &targets.post_group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);

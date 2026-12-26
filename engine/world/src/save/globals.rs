@@ -573,20 +573,35 @@ pub fn save_name(directory: &str) -> String {
 }
 
 /// A variable's value set by name, adding the name if the table hasn't it (as the load's
-/// ReadTableWithCatalogue does for a saved name the catalogue lacks). False when the table has
-/// no room or the value's slot is past the table's room.
+/// ReadTableWithCatalogue does for a saved name the catalogue lacks). False when the name
+/// exceeds `MAX_NAME` (21 bytes), an existing entry has a different type, the table has no room,
+/// or the value's index is past the vanilla buffer limits.
 pub fn put<T: TableMut + ?Sized>(t: &mut T, name: &[u8], value: Value) -> bool {
+    if name.len() > MAX_NAME {
+        return false;
+    }
     let kind = match value {
         Value::Boolean(_) => KIND_BOOLEAN,
         Value::Number(_) => KIND_NUMBER,
         Value::Location(_) => KIND_LOCATION,
         Value::Text(_) => KIND_STRING,
     };
-    let Some(slot) = table::find(t, name).or_else(|| table::add(t, name, kind)) else { return false };
+    let slot = match table::find(t, name) {
+        Some(slot) => {
+            if table::kind_and_index(t, slot).0 != kind {
+                return false;
+            }
+            slot
+        }
+        None => match table::add(t, name, kind) {
+            Some(slot) => slot,
+            None => return false,
+        },
+    };
     let index = table::kind_and_index(t, slot).1;
     match value {
-        Value::Boolean(on) => table::set_bit(t, BOOLEANS, index, on),
-        Value::Number(v) => t.set_byte(NUMBERS + index, v),
+        Value::Boolean(on) if index < MAX_BOOLEANS => table::set_bit(t, BOOLEANS, index, on),
+        Value::Number(v) if index < MAX_NUMBERS => t.set_byte(NUMBERS + index, v),
         Value::Location(v) if index < LOCATION_SLOTS => {
             for (k, b) in v.iter().enumerate() {
                 t.set_byte(LOCATIONS + index * LOCATION_SIZE + k, *b);
@@ -632,6 +647,12 @@ mod tests {
         assert_eq!(load(&mut back, &bytes), Some(Report::default()));
         assert_eq!((get_value_boolean(&back, b"K_FLAG").1, get_value_number(&back, b"K_NEW").1), (1, 200));
         assert_eq!(get_value_string(&back, b"K_TEXT").1, Some(b"x".to_vec()));
+        // Type mismatch and over-length (>21 byte) names are rejected cleanly without corruption.
+        assert!(!put(&mut t, b"K_FLAG", Value::Number(7)));
+        assert!(!put(&mut t, b"K_NEW", Value::Boolean(true)));
+        assert!(!put(&mut t, &[b'X'; MAX_NAME + 1], Value::Number(1)));
+        assert_eq!(get_value_boolean(&t, b"K_FLAG").1, 1);
+        assert_eq!(get_value_number(&t, b"K_NEW").1, 200);
     }
 
     #[test]

@@ -601,8 +601,8 @@ pub fn ai_update<L, E: Env + ?Sized>(env: &mut E, item: &mut Image<L>) {
         if p[0xc] != 0 {
             continue;
         }
-        let (_, ms) = env.subtract_world_times(now, last_used(&p));
-        if ms >= wait {
+        let (days, ms) = env.subtract_world_times(now, last_used(&p));
+        if days > 0 || ms >= wait {
             set_useable(&mut item.active[i], 1);
         }
     }

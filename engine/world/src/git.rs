@@ -971,6 +971,13 @@ pub fn create_creature(resref: &[u8; 16], ids: &mut ObjectIds, res: &dyn Resourc
     }
 }
 
+/// CSWSItem::LoadDataFromGff and, for a container, ReadContainerItemsFromGff on a saved item
+/// struct `s` (e.g. from `inventory.res`), populating nested `item.contents`.
+pub fn load_item_data(item: &mut Item, r: &dyn Reader, s: u32, ids: &mut ObjectIds, res: &dyn Resources, talk: &dyn Talk, rules: &dyn Rules) {
+    let mut l = Load { area: INVALID, from_save: true, use_templates: false, ids, res, talk, rules, constructed: Vec::new() };
+    l.item_data(item, r, s);
+}
+
 /// CSWSItem::LoadFromTemplate on an item the constructor has just made (its id
 /// taken): the UTI `resref` names, loaded as an item's template is (LoadDataFromGff, and for a
 /// container its items, each of which takes an id). False when there is no such template.

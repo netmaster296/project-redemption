@@ -462,6 +462,9 @@ fn advance_with_audio(
         dialogue::update(runner, lenient);
         voice.drain_events(runner, lips, ctx, tested_voices, tested_lips, report);
         inspect_gui_feed_live(runner, ctx, report);
+        if !runner.transitions.is_empty() {
+            return elapsed;
+        }
         let done_or_offered = dialogue::running(runner).is_none_or(|o| {
             runner.server.dialogue.owned(o).is_some_and(|d| d.replies.is_some())
                 && runner.server.dialogue.object(o).pending == 0
@@ -478,6 +481,9 @@ fn advance_with_audio(
         step_frame_all(runner, lenient, game, ctx, 100_000, checked_movies, report);
         voice.advance_ms(runner, 100);
         elapsed += 100;
+        if !runner.transitions.is_empty() {
+            return elapsed;
+        }
     }
 }
 
@@ -512,8 +518,19 @@ fn drive_active_conversation(
     let mut voice = HeadlessVoice::default();
     let handle = runner.server.dialogue.object(owner).dialog;
     let pc = dialogue::player_creature(runner);
+    let rules_max_hp = |r: &mut Runner, id: u32| -> Option<i32> {
+        match r.engine_call("GetMaxHitPoints", &[Value::Object(id)], id) {
+            tsl_sim::script::Answer::Push(vals) => match vals.first() {
+                Some(Value::Int(hp)) if *hp > 0 => Some(*hp),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
     let pc_hp_start = runner.creature_of(pc).map(|c| c.data.object.current_hp as i32);
+    let pc_rules_max = rules_max_hp(runner, pc);
     let owner_hp_start = runner.creature_of(owner).map(|c| c.data.object.current_hp as i32);
+    let owner_rules_max = rules_max_hp(runner, owner);
     let problems_before = runner.server.dialogue.stats.problems;
     let mut problems = Vec::new();
     let mut entries = Vec::new();
@@ -551,8 +568,10 @@ fn drive_active_conversation(
                 pc_hp_start,
                 runner.creature_of(pc).map(|c| (c.data.object.current_hp as i32, c.data.object.max_hp as i32)),
             ) {
-                // Ignore a heal/attribute recalc clamping HP down to the creature's real max HP.
-                if now < before && now < cur_max {
+                // Ignore a heal/attribute recalc clamping HP down to the creature's real or rules max HP
+                // (e.g. `262tel`'s `k_262_ud` calling `EffectHeal` on an artificially 2000-HP audit PC).
+                let is_heal_clamp = now == cur_max || pc_rules_max.is_some_and(|rm| now == rm);
+                if now < before && !is_heal_clamp {
                     report.combat_damage_during_dialogue.push(format!("{ctx}: PC took combat damage during dialogue ({before} -> {now} HP, max={cur_max})"));
                     damage_noted = true;
                 }
@@ -563,7 +582,8 @@ fn drive_active_conversation(
                     runner.creature_of(owner).map(|c| (c.data.object.current_hp as i32, c.data.object.max_hp as i32)),
                 )
             {
-                if now < before && now < cur_max {
+                let is_heal_clamp = now == cur_max || owner_rules_max.is_some_and(|rm| now == rm);
+                if now < before && !is_heal_clamp {
                     report.combat_damage_during_dialogue.push(format!("{ctx}: speaker took combat damage during dialogue ({before} -> {now} HP, max={cur_max})"));
                     damage_noted = true;
                 }
@@ -640,9 +660,11 @@ fn drive_active_conversation(
     dialogue::update(runner, lenient);
     voice.drain_events(runner, lips, ctx, tested_voices, tested_lips, report);
     inspect_gui_feed_live(runner, ctx, report);
-    // Give post-conversation FadeIn / DelayCommand grace (up to 2 s baseline, or up to 8 s if a
-    // SetGlobalFadeIn is actively fading back to clear) so normal fade-ins settle to 0.0.
-    if module_changed.is_none() {
+    // Give post-conversation FadeIn / DelayCommand / chained follow-up conversation grace (up to
+    // 2 s baseline, or up to 8 s if a SetGlobalFadeIn is actively fading back to clear) so normal
+    // fade-ins and chained conversations (e.g. Peragus hololog `medoff` -> `medlog`) settle cleanly.
+    let mut chained_started = false;
+    if module_changed.is_none() && !looped && stalled.is_none() {
         for step in 0..80 {
             step_frame_all(runner, lenient, game, ctx, 100_000, checked_movies, report);
             dialogue::update(runner, lenient);
@@ -653,11 +675,54 @@ fn drive_active_conversation(
                 module_changed = Some(d);
                 break;
             }
+            if let Some(new_owner) = dialogue::running(runner)
+                && (new_owner != owner || runner.server.dialogue.object(new_owner).dialog != handle)
+            {
+                chained_started = true;
+                break;
+            }
             let fading_in = runner.server.cutscene.fade.fade_in == 1 && !runner.server.cutscene.fade.is_done();
             if step >= 19 && !fading_in {
                 break;
             }
         }
+    }
+    if chained_started && !ctx.contains(" -> chained") {
+        let ended = runner.server.dialogue.object(owner).dialog != handle;
+        if ended && runner.server.dialogue.dialogs.contains_key(&handle) {
+            problems.push("the conversation ended but its dialogue wasn't freed".to_string());
+        }
+        if runner.server.dialogue.stats.problems != problems_before {
+            for n in &runner.server.dialogue.notes {
+                if let Note::Problem(p) = n {
+                    problems.push(p.clone());
+                }
+            }
+        }
+        runner.server.dialogue.take_notes();
+        for p in problems {
+            report.problems.push(format!("{ctx}: {p}"));
+        }
+        let chained = drive_active_conversation(
+            runner,
+            lenient,
+            lips,
+            game,
+            module,
+            &format!("{ctx} -> chained"),
+            policy,
+            max_turns,
+            check_combat_damage,
+            tested_voices,
+            tested_lips,
+            checked_movies,
+            report,
+        );
+        return ActiveOutcome {
+            module_changed: chained.module_changed,
+            entries: entries.len() + chained.entries,
+            replies: replies + chained.replies,
+        };
     }
 
     let ended = runner.server.dialogue.object(owner).dialog == 0;
@@ -711,6 +776,28 @@ fn drive_active_conversation(
     }
 
     ActiveOutcome { module_changed, entries: entries.len(), replies }
+}
+
+/// Clears leftover OnEnter cutscenes, delayed `DelayCommand`/`AssignCommand` script situations,
+/// and queued NPC actions after `run_load` so isolated loading-zone, trigger, placeable, dialogue,
+/// and combat tests do not collide with the module's initial entry cutscene (which is already
+/// audited live in Phase 1 arrival checks and Phase 2A `<OnEnter>`).
+fn clear_on_enter_leftovers(runner: &mut Runner, lenient: &mut Lenient) {
+    runner.server.events.events.retain(|ev| !matches!(ev.data, tsl_sim::events::Data::Situation(_)));
+    let ids: Vec<u32> = runner.server.area.as_ref().map(|a| a.list.iter().map(|id| id.0).collect()).unwrap_or_default();
+    for id in ids {
+        runner.clear_all_actions(id, true);
+    }
+    dialogue_walk::finish_all(runner, lenient);
+    runner.server.dialogue.gui_state = 0;
+    runner.server.cutscene.fade = Fade::default();
+    runner.server.cutscene.fade_until_script = false;
+    runner.server.cutscene.hold_world_fade = false;
+    runner.server.cutscene.script_fade_out = false;
+    runner.server.cutscene.input_active = true;
+    runner.transitions.clear();
+    runner.server.presentation.module_change = 0;
+    runner.server.dialogue.take_notes();
 }
 
 fn new_module_runner(game: &Path, module: &str, bic: &[u8], defs: &tsl_nwscript::nss::Definitions) -> Result<Runner, String> {
@@ -843,10 +930,14 @@ fn verify_arrival_after_loading(
         cutscene.frame(clock, 0.0, false);
     }
 
-    // Step 60 frames (2.0 s) so FADE_IN completes and any OnEnter cutscene triggers.
-    for _ in 0..60 {
+    // Step up to 120 frames (4.0 s) so FADE_IN completes and delayed OnEnter cutscenes
+    // (such as `410dxn`'s `DelayCommand(3.0, ...)` -> `ActionStartConversation("xarga")`) trigger.
+    for _ in 0..120 {
         step_frame_all(runner, lenient, game, ctx, 33_333, checked_movies, report);
         dialogue::update(runner, lenient);
+        if dialogue::running(runner).is_some() {
+            break;
+        }
     }
 
     // If an entry cutscene/dialogue started on arrival, walk it to completion!
@@ -1033,9 +1124,7 @@ fn audit_loading_zones(
         if let Ok(mut r) = new_module_runner(game, module, bic, defs) {
             let mut lenient = Lenient::new(defs);
             tsl_sim::load::run_load(&mut r, 0, &mut lenient);
-            dialogue_walk::finish_all(&mut r, &mut lenient);
-            r.transitions.clear();
-            r.server.presentation.module_change = 0;
+            clear_on_enter_leftovers(&mut r, &mut lenient);
             r.server.dialogue.gui_state = 1; // GUI/dialogue active!
             if let Some((from, to)) = tr.pts {
                 step_pc_into_point(&mut r, from, to, false);
@@ -1052,10 +1141,7 @@ fn audit_loading_zones(
         let Ok(mut r) = new_module_runner(game, module, bic, defs) else { continue };
         let mut lenient = Lenient::new(defs);
         tsl_sim::load::run_load(&mut r, 0, &mut lenient);
-        dialogue_walk::finish_all(&mut r, &mut lenient);
-        r.server.dialogue.gui_state = 0;
-        r.transitions.clear();
-        r.server.presentation.module_change = 0;
+        clear_on_enter_leftovers(&mut r, &mut lenient);
         let src_music = area_day_music(&r);
 
         let moved = if let Some((from, to)) = tr.pts {
@@ -1097,9 +1183,7 @@ fn audit_loading_zones(
         if let Ok(mut r) = new_module_runner(game, module, bic, defs) {
             let mut lenient = Lenient::new(defs);
             tsl_sim::load::run_load(&mut r, 0, &mut lenient);
-            dialogue_walk::finish_all(&mut r, &mut lenient);
-            r.transitions.clear();
-            r.server.presentation.module_change = 0;
+            clear_on_enter_leftovers(&mut r, &mut lenient);
             if let Some(area) = r.server.area.as_mut()
                 && let Some(Thing::Door(d)) = area.objects.get_mut(&ObjectId(dr.id))
             {
@@ -1121,10 +1205,7 @@ fn audit_loading_zones(
         let Ok(mut r) = new_module_runner(game, module, bic, defs) else { continue };
         let mut lenient = Lenient::new(defs);
         tsl_sim::load::run_load(&mut r, 0, &mut lenient);
-        dialogue_walk::finish_all(&mut r, &mut lenient);
-        r.server.dialogue.gui_state = 0;
-        r.transitions.clear();
-        r.server.presentation.module_change = 0;
+        clear_on_enter_leftovers(&mut r, &mut lenient);
         let src_music = area_day_music(&r);
         if let Some(area) = r.server.area.as_mut()
             && let Some(Thing::Door(d)) = area.objects.get_mut(&ObjectId(dr.id))
@@ -1179,7 +1260,7 @@ fn audit_cutscenes(
     let entry_ctx = format!("{module}/<OnEnter>");
     tsl_sim::load::run_load(&mut runner, 0, &mut lenient);
     drain_movies(game, &mut runner, &entry_ctx, checked_movies, report);
-    for _ in 0..60 {
+    for _ in 0..120 {
         step_frame_all(&mut runner, &mut lenient, game, &entry_ctx, 33_333, checked_movies, report);
         dialogue::update(&mut runner, &mut lenient);
         if dialogue::running(&runner).is_some() || !runner.transitions.is_empty() {
@@ -1285,15 +1366,7 @@ fn audit_cutscenes(
         let mut r = new_module_runner(game, module, bic, defs).ok()?;
         let mut l = Lenient::new(defs);
         tsl_sim::load::run_load(&mut r, 0, &mut l);
-        dialogue_walk::finish_all(&mut r, &mut l);
-        r.server.dialogue.gui_state = 0;
-        r.server.cutscene.fade = Fade::default();
-        r.server.cutscene.fade_until_script = false;
-        r.server.cutscene.hold_world_fade = false;
-        r.server.cutscene.script_fade_out = false;
-        r.server.cutscene.input_active = true;
-        r.transitions.clear();
-        r.server.presentation.module_change = 0;
+        clear_on_enter_leftovers(&mut r, &mut l);
         Some((r, l))
     };
 
@@ -1623,15 +1696,7 @@ fn audit_dialogues_in_module(
         let mut r = new_module_runner(game, module, bic, defs).ok()?;
         let mut l = Lenient::new(defs);
         tsl_sim::load::run_load(&mut r, 0, &mut l);
-        dialogue_walk::finish_all(&mut r, &mut l);
-        r.server.dialogue.gui_state = 0;
-        r.server.cutscene.fade = Fade::default();
-        r.server.cutscene.fade_until_script = false;
-        r.server.cutscene.hold_world_fade = false;
-        r.server.cutscene.script_fade_out = false;
-        r.server.cutscene.input_active = true;
-        r.transitions.clear();
-        r.server.presentation.module_change = 0;
+        clear_on_enter_leftovers(&mut r, &mut l);
         Some(r)
     };
     let Some(mut runner) = fresh() else { return };
@@ -1853,15 +1918,7 @@ fn audit_combat_dialogues(
         let mut r = new_module_runner(game, module, bic, defs).ok()?;
         let mut l = Lenient::new(defs);
         tsl_sim::load::run_load(&mut r, 0, &mut l);
-        dialogue_walk::finish_all(&mut r, &mut l);
-        r.server.dialogue.gui_state = 0;
-        r.server.cutscene.fade = Fade::default();
-        r.server.cutscene.fade_until_script = false;
-        r.server.cutscene.hold_world_fade = false;
-        r.server.cutscene.script_fade_out = false;
-        r.server.cutscene.input_active = true;
-        r.transitions.clear();
-        r.server.presentation.module_change = 0;
+        clear_on_enter_leftovers(&mut r, &mut l);
         // Give PC generous HP so PC survives testing boss combat rounds.
         let pc = dialogue::player_creature(&r);
         if let Some(area) = r.server.area.as_mut()

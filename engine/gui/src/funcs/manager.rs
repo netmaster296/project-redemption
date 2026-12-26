@@ -242,17 +242,19 @@ pub(super) fn sweep(w: &mut dyn World, this: u32, skip_pinned: bool) -> Res<()> 
 pub fn manager_update(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
     let dt = a(args, 0);
     for (list, check_modal) in [(manager::PANELS, true), (manager::MODAL, false)] {
-        let n = w.ri32(this + list + 4)?;
+        let mut n = w.ri32(this + list + 4)?;
         let mut i = 0;
         while i < n {
             let p = entry(w, this + list, i)?;
             if p == 0 {
                 w.tcall(addr::PTR_LIST_DEL_INDEX, this + list, &[i as u32])?;
-                i -= 1;
-            } else if w.r32(p + panel::FLAGS)? & panel::VISIBLE != 0 && (!check_modal || w.tcall(F_MANAGER_MODAL_POS, this, &[p])? as i32 == -1) {
-                w.vcall(p, 0x38, &[dt])?;
+                n -= 1;
+            } else {
+                if w.r32(p + panel::FLAGS)? & panel::VISIBLE != 0 && (!check_modal || w.tcall(F_MANAGER_MODAL_POS, this, &[p])? as i32 == -1) {
+                    w.vcall(p, 0x38, &[dt])?;
+                }
+                i += 1;
             }
-            i += 1;
         }
     }
     sweep(w, this, true)?;
@@ -288,11 +290,24 @@ pub fn manager_hide_all(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
     Ok(0)
 }
 
-/// One panel and its controls stretched to (width, height).
-fn stretch_panel(w: &mut dyn World, p: u32, width: i32, height: i32) -> Res<()> {
+/// One panel and its controls scaled for a screen resize to `(width, height)`.
+/// Full-screen panels stretch to `(width, height)`; popups/modals scale proportionally by the
+/// manager's screen scale ratio instead of exploding off-screen.
+fn stretch_panel(w: &mut dyn World, p: u32, old_w: i32, old_h: i32, width: i32, height: i32) -> Res<()> {
+    if p == 0 || width <= 0 || height <= 0 {
+        return Ok(());
+    }
     let e = w.rext(p + 4)?;
-    let sx = (width as f64 / e.width as f64) as f32;
-    let sy = (height as f64 / e.height as f64) as f32;
+    if e.width <= 0 || e.height <= 0 {
+        return Ok(());
+    }
+    let is_fullscreen = (w.r32(p + panel::FLAGS)? & panel::FULL_SCREEN) != 0
+        || (e.left == 0 && e.top == 0 && old_w > 0 && old_h > 0 && e.width == old_w && e.height == old_h);
+    let (sx, sy) = if is_fullscreen || old_w <= 0 || old_h <= 0 {
+        ((width as f64 / e.width as f64) as f32, (height as f64 / e.height as f64) as f32)
+    } else {
+        ((width as f64 / old_w as f64) as f32, (height as f64 / old_h as f64) as f32)
+    };
     let scale = |e: crate::rect::Extent| {
         crate::rect::Extent::new(
             ftol(e.left as f64 * sx as f64),
@@ -301,10 +316,13 @@ fn stretch_panel(w: &mut dyn World, p: u32, width: i32, height: i32) -> Res<()> 
             ftol(e.height as f64 * sy as f64),
         )
     };
+    let new_panel = scale(e);
     let at = w.scratch(16)?;
-    w.wext(at, scale(e))?;
+    w.wext(at, new_panel)?;
     w.vcall(p, 0x04, &[at])?;
     let b = w.r32(p + panel::BORDER)?;
+    let border_ext = crate::rect::Extent::new(0, 0, new_panel.width, new_panel.height);
+    w.wext(at, border_ext)?;
     w.vcall(b, 0x04, &[at])?;
     let mut i = 0;
     while i < w.ri32(p + panel::CONTROL_COUNT)? {
@@ -327,14 +345,20 @@ fn stretch_panel(w: &mut dyn World, p: u32, width: i32, height: i32) -> Res<()> 
 }
 
 /// (width, height): every panel (list, modal stack, and the in-game GUI's eight)
-/// and its controls stretched by (width / panel width, height / panel height).
+/// and its controls scaled cleanly without double-stretching modal panels.
 pub fn manager_stretch_all(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
     let (width, height) = (a(args, 0) as i32, a(args, 1) as i32);
+    let old_w = i32::from(w.ri16(this + manager::WIDTH)?);
+    let old_h = i32::from(w.ri16(this + manager::HEIGHT)?);
+    let mut seen: Vec<u32> = Vec::new();
     for list in [manager::PANELS, manager::MODAL] {
         let mut i = 0;
         while i < w.ri32(this + list + 4)? {
             let p = entry(w, this + list, i)?;
-            stretch_panel(w, p, width, height)?;
+            if p != 0 && !seen.contains(&p) {
+                seen.push(p);
+                stretch_panel(w, p, old_w, old_h, width, height)?;
+            }
             i += 1;
         }
     }
@@ -344,8 +368,9 @@ pub fn manager_stretch_all(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u3
         let gui = w.tcall(GET_IN_GAME_GUI, app, &[])?;
         for k in 0..8 {
             let p = w.r32(gui + 0xc + 4 * k)?;
-            if p != 0 {
-                stretch_panel(w, p, width, height)?;
+            if p != 0 && !seen.contains(&p) {
+                seen.push(p);
+                stretch_panel(w, p, old_w, old_h, width, height)?;
             }
         }
     }

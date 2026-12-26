@@ -12,40 +12,39 @@ pub struct WorldTimer {
 }
 
 impl WorldTimer {
-    /// GetCalendarDayFromSeconds(seconds): how many whole days (the day's seconds as
-    /// a float, taken off one at a time).
+    /// GetCalendarDayFromSeconds(seconds): how many whole days, computed in f64 so huge or
+    /// non-finite durations never spin forever.
     pub fn calendar_day_from_seconds(&self, seconds: f32) -> u32 {
-        let day = self.seconds_per_day as f32;
-        let mut days = 0u32;
-        let mut left = seconds;
-        while day <= left {
-            days = days.wrapping_add(1);
-            left -= day;
-            if day <= 0.0 {
-                break;
-            }
+        if !seconds.is_finite() || seconds <= 0.0 || self.seconds_per_day == 0 {
+            return 0;
         }
-        days
+        let days = (seconds as f64 / self.seconds_per_day as f64).floor();
+        if !days.is_finite() || days <= 0.0 {
+            0
+        } else if days >= u32::MAX as f64 {
+            u32::MAX
+        } else {
+            days as u32
+        }
     }
 
     /// GetTimeOfDayFromSeconds(seconds): what's left of the last day, in
-    /// milliseconds (truncated: the game's fistp runs under a control word or'd with 0xc00, as
-    /// tsl-events' timer.rs lifts it and rules-reference --timer checks it); 0 for a negative time.
+    /// milliseconds (truncated as x87 fistp); 0 for negative or non-finite times.
     pub fn time_of_day_from_seconds(&self, seconds: f32) -> u32 {
-        if !(0.0..).contains(&seconds) {
+        if !seconds.is_finite() || seconds < 0.0 || self.seconds_per_day == 0 {
             return 0;
         }
-        let day = self.seconds_per_day as f32;
-        let mut left = seconds;
-        if day <= left {
-            while day <= left {
-                left -= day;
-                if day <= 0.0 {
-                    break;
-                }
-            }
+        let day = self.seconds_per_day as f64;
+        let days = (seconds as f64 / day).floor();
+        let left = (seconds as f64 - days * day).clamp(0.0, day);
+        let ms = fistp(left * 1000.0);
+        if ms <= 0 {
+            0
+        } else if self.ms_per_day > 0 && ms as u64 >= self.ms_per_day as u64 {
+            self.ms_per_day - 1
+        } else {
+            ms as u32
         }
-        fistp(left as f64 * 1000.0) as u32
     }
 
     /// AddWorldTimes(day, time, day, time): the sum, a day carried when the times
@@ -162,5 +161,20 @@ mod tests {
         // (and a wrapped time borrows a day from 0).
         assert_eq!(KOTOR.subtract_world_times((3, 2_880_000), (3, 10)), Some((0, 2_879_990)));
         assert_eq!(KOTOR.subtract_world_times((3, 10), (3, 2_880_000)), Some((u32::MAX, 10)));
+    }
+
+    #[test]
+    fn non_finite_huge_and_zero_day_lengths_terminate_in_o1() {
+        assert_eq!(KOTOR.calendar_day_from_seconds(f32::INFINITY), 0);
+        assert_eq!(KOTOR.calendar_day_from_seconds(f32::NEG_INFINITY), 0);
+        assert_eq!(KOTOR.calendar_day_from_seconds(f32::NAN), 0);
+        assert_eq!(KOTOR.calendar_day_from_seconds(1.0e30), u32::MAX);
+        assert_eq!(KOTOR.time_of_day_from_seconds(f32::INFINITY), 0);
+        assert_eq!(KOTOR.time_of_day_from_seconds(f32::NEG_INFINITY), 0);
+        assert_eq!(KOTOR.time_of_day_from_seconds(f32::NAN), 0);
+        assert_eq!(KOTOR.time_of_day_from_seconds(1.0e30), 0);
+        let zero = WorldTimer { ms_per_day: 0, seconds_per_day: 0 };
+        assert_eq!(zero.calendar_day_from_seconds(10.0), 0);
+        assert_eq!(zero.time_of_day_from_seconds(10.0), 0);
     }
 }

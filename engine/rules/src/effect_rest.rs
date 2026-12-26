@@ -30,7 +30,8 @@ pub const TYPE_81: u16 = 0x51;
 pub const TYPE_NEGATIVE_LEVEL: u16 = 0x52;
 pub const TYPE_PARTY_CREATURE: u16 = 0x59;
 
-pub const FORCE_RESISTANCE_MOST: i32 = 0x80;
+/// Clamped to `i8::MAX` (127) so storing into `combat_info_byte` never wraps negative.
+pub const FORCE_RESISTANCE_MOST: i32 = 127;
 /// The immunity Force resistance down asks.
 pub const IMMUNITY_FORCE_RESISTANCE_DOWN: u8 = 0x1a;
 /// The summon's removal takes the creature in the effect's object 1.
@@ -100,8 +101,7 @@ pub fn plan_force_resistance_up<W: StateWorld + ?Sized>(w: &W, o: Option<W::Obje
         return Ok(plan(1, Some(o), Some(c), Vec::new()));
     }
     let mut steps = vec![Step::Field(CreatureEffectField::CombatDirty, 1)];
-    // reads the stats without a check; its answer is used as a signed byte.
-    let now = crate::stats::combat_info_difference(w, s.need()?) as i8 as i32;
+    let now = w.combat_info_byte(s.need()?, 3) as i8 as i32;
     if amount > now {
         steps.push(Step::ForceResistance { decrease: false, value: amount as u8 });
     }
@@ -136,7 +136,7 @@ pub fn plan_force_resistance_down<W: StateWorld + ?Sized>(w: &W, o: Option<W::Ob
 /// says which entries count (33's removal skips its effect by id for every entry, 34's by
 /// pointer for the two types only).
 fn force_resistance_walk<W: StateWorld + ?Sized>(w: &W, effects: &[W::Effect], other: impl Fn(W::Effect) -> Answer<bool>, by_id_first: bool) -> Answer<(i32, i32)> {
-    let (mut best, mut last_down) = (0i32, 0i32);
+    let (mut best_up, mut best_down) = (0i32, 0i32);
     for &x in effects {
         if by_id_first && !other(x)? {
             continue;
@@ -146,26 +146,26 @@ fn force_resistance_walk<W: StateWorld + ?Sized>(w: &W, effects: &[W::Effect], o
             if !by_id_first && !other(x)? {
                 continue;
             }
-            let v = w.effect_integer(x, 0)?;
+            let v = w.effect_integer(x, 0)?.clamp(0, FORCE_RESISTANCE_MOST);
             if kind == TYPE_FORCE_RESISTANCE_DOWN {
-                last_down = v;
-            } else if v > best {
-                best = v;
+                best_down = best_down.max(v);
+            } else {
+                best_up = best_up.max(v);
             }
         } else if kind > TYPE_FORCE_RESISTANCE_DOWN {
             break;
         }
     }
-    Ok((best, last_down))
+    Ok((best_up, best_down))
 }
 
 pub fn plan_force_resistance_up_removal<W: StateWorld + ?Sized>(w: &W, o: Option<W::Object>, e: Option<W::Effect>) -> Answer<Plan<W::Object, W::Creature>> {
     let o = o.need()?;
     let Some(c) = w.object_creature(o)? else { return Ok(done(1)) };
     let effects = w.object_effects(o)?;
-    let (best, last_down) = force_resistance_walk(w, &effects, |x| Ok(w.effect_id(x) != w.effect_id(e.need()?)), true)?;
+    let (best_up, _) = force_resistance_walk(w, &effects, |x| Ok(w.effect_id(x) != w.effect_id(e.need()?)), true)?;
     w.creature_stats(c).need()?;
-    let steps = vec![Step::Field(CreatureEffectField::CombatDirty, 1), Step::ForceResistance { decrease: false, value: best.wrapping_sub(last_down) as u8 }];
+    let steps = vec![Step::Field(CreatureEffectField::CombatDirty, 1), Step::ForceResistance { decrease: false, value: best_up as u8 }];
     Ok(plan(1, Some(o), Some(c), steps))
 }
 
@@ -173,9 +173,9 @@ pub fn plan_force_resistance_down_removal<W: StateWorld + ?Sized>(w: &W, o: Opti
     let o = o.need()?;
     let Some(c) = w.object_creature(o)? else { return Ok(done(1)) };
     let effects = w.object_effects(o)?;
-    let (best, _) = force_resistance_walk(w, &effects, |x| Ok(Some(x) != e), false)?;
+    let (_, best_down) = force_resistance_walk(w, &effects, |x| Ok(Some(x) != e), false)?;
     w.creature_stats(c).need()?;
-    let steps = vec![Step::Field(CreatureEffectField::CombatDirty, 1), Step::ForceResistance { decrease: true, value: best as u8 }];
+    let steps = vec![Step::Field(CreatureEffectField::CombatDirty, 1), Step::ForceResistance { decrease: true, value: best_down as u8 }];
     Ok(plan(1, Some(o), Some(c), steps))
 }
 

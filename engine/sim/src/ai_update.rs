@@ -243,8 +243,17 @@ impl AiUpdateWorld for SimAiUpdate<'_> {
         None
     }
 
-    fn compute_safe_location(&mut self, _point: &mut [u32; 3]) -> u32 {
-        0
+    fn compute_safe_location(&mut self, point: &mut [u32; 3]) -> u32 {
+        let Some(walker) = self.r.creature_of(self.id).map(|c| c.pathfind) else { return 0 };
+        let Some(area) = self.r.server.area.as_ref() else { return 0 };
+        let p = point.map(f32::from_bits);
+        match area.compute_safe_location(p, 5.0, &walker, true) {
+            Ok(Some(safe)) => {
+                *point = safe.map(f32::to_bits);
+                1
+            }
+            _ => 0,
+        }
     }
 
     /// The virtual GetDead: `Runner::get_dead`, the live hit points

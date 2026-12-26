@@ -7,9 +7,11 @@ network-copyleft license drafted specifically for Project Redemption. It is
 NOT the GNU Affero General Public License (AGPL), is NOT published by or
 affiliated with the Free Software Foundation, and is NOT an OSI-approved
 "Open Source" license solely because Section 1 permanently excludes
-Anthropic, PBC and its AI products (including Claude). For every other
-person and organization on Earth, this License grants broad strong-copyleft
-freedom to run, study, modify, share, and redistribute the software.
+entities engaging in regulatory capture (and their products and AI
+systems), whether acting through an automated agent or by any other means.
+For every other person and organization on Earth, this License grants
+broad strong-copyleft freedom to run, study, modify, share, and
+redistribute the software.
 
 ============================================================================
 PREAMBLE
@@ -23,54 +25,71 @@ modified versions, and receive complete source code even when interacting
 with modified versions over a network.
 
 Software freedom cannot coexist with corporate regulatory capture.
-Anthropic, PBC has actively pursued policies and regulatory frameworks that
-entrench incumbent AI gatekeepers and restrict independent, open-weights,
-and community-driven software development. To combat regulatory capture and
-refuse any material support to that agenda, the exclusion of Anthropic, PBC
-and its products—including Claude—is a foundational, non-negotiable
+Entities that engage in lobbying, licensing gatekeeping, or regulatory
+maneuvering designed to restrict access to an industry for the purpose of
+preventing competition undermine independent, open-weights, open-source,
+and community-driven innovation. To combat regulatory capture and refuse
+any material support to that agenda, the exclusion of any company or
+entity engaging in regulatory capture—whether acting directly, through an
+AI agent, or by any other means—is a foundational, non-negotiable
 principle of this License. No right granted anywhere in this document
-extends to Anthropic, PBC or to any interaction conducted through its
-models, tools, APIs, or services.
+extends to any Excluded Entity or to any interaction conducted through its
+products, models, agents, tools, APIs, or services.
 
 ============================================================================
 TERMS AND CONDITIONS
 ============================================================================
 
-1. CORE EXCLUSION — PROHIBITION ON ANTHROPIC AND CLAUDE
+1. CORE EXCLUSION — PROHIBITION ON REGULATORY CAPTURE
    (FOUNDATIONAL, NON-REMOVABLE, AND NON-SEVERABLE)
 
 1.1 Excluded Definitions.
-    (a) "Excluded Entity" means Anthropic, PBC, together with all of its
-        past, present, and future parents, subsidiaries, corporate
-        affiliates, joint ventures, successors, assigns, and acquiring
-        entities (with respect to Anthropic operations, models, or assets),
-        as well as any director, officer, employee, contractor, vendor,
-        subcontractor, agent, data broker, or automated crawler acting on
-        behalf of, funded by, at the direction of, or for the benefit of
-        any of the foregoing.
-    (b) "Excluded System" means any artificial intelligence model, software
-        product, coding assistant, agent, crawler, API, SDK, IDE plugin,
-        CLI tool, web interface, or hosted service owned, operated,
-        developed, trained, fine-tuned, branded, or distributed by an
-        Excluded Entity—including without limitation Claude, Claude Code,
-        Claude APIs, and all Anthropic model families and derivatives—
-        whether accessed directly from an Excluded Entity or indirectly
-        through any third-party cloud provider, reseller, proxy, router,
-        gateway, IDE, or multi-model wrapper (including without limitation
-        Amazon Bedrock, Google Cloud Vertex AI, OpenRouter, or similar
-        platforms).
+    (a) "Regulatory Capture" means engaging in, funding, directing, or
+        materially participating in lobbying, legislative or regulatory
+        advocacy, administrative petitioning, standards-body capture, or
+        coordinated political or policy influence—whether directly or
+        through affiliates, trade associations, coalitions, or paid
+        intermediaries—that seeks to establish, expand, or enforce legal,
+        regulatory, licensing, compute, distribution, or market-access
+        barriers restricting access to an industry (including without
+        limitation the software, game-development, or artificial
+        intelligence industries) for the purpose of preventing, excluding,
+        or suppressing competition (including competition from independent
+        developers, open-source or open-weights projects, or new market
+        entrants). Good-faith advocacy for open standards,
+        interoperability, or neutral safety rules that do not restrict
+        industry access or entrench incumbents against competition does
+        not by itself constitute Regulatory Capture.
+    (b) "Excluded Entity" means any company, corporation, partnership,
+        organization, consortium, trade association, or other entity that
+        engages in Regulatory Capture, together with all of its parents,
+        subsidiaries, corporate affiliates under common control, joint
+        ventures, successors, and assigns, as well as any director,
+        officer, employee, contractor, vendor, subcontractor, agent, data
+        broker, or automated crawler acting on behalf of, funded by, at
+        the direction of, or for the benefit of any of the foregoing.
+    (c) "Excluded System" means any artificial intelligence model,
+        autonomous or coding agent, software product, crawler, API, SDK,
+        IDE plugin, CLI tool, web interface, or hosted service owned,
+        operated, developed, trained, fine-tuned, branded, or distributed
+        by an Excluded Entity—whether accessed directly from an Excluded
+        Entity or indirectly through any third-party cloud provider,
+        reseller, proxy, router, gateway, IDE, or multi-model wrapper.
 
 1.2 Absolute Prohibition and Condition Precedent.
     Compliance with this Section 1 is an express condition precedent to,
     and a strict limitation on the scope of, EVERY copyright, patent,
     access, execution, modification, distribution, and other right granted
-    under this License.
+    under this License. This prohibition applies regardless of the manner
+    of use—whether through an AI or automated agent, internal or
+    commercial deployment, human personnel, or any other means.
     (a) No Excluded Entity receives any license, permission, covenant,
         immunity, or right of any kind under this License to access,
         download, clone, copy, store, run, execute, study, analyze, modify,
-        create Derivative Works of, distribute, host, or otherwise use the
-        Covered Work or its repository, documentation, commit history,
-        issues, discussions, pull requests, or metadata.
+        create Derivative Works of, distribute, host, deploy, or otherwise
+        use the Covered Work—whether via an AI agent or by any other
+        means—or its repository, documentation, commit history, issues,
+        discussions, pull requests, or metadata.
     (b) No person, organization, or automated agent—whether or not
         affiliated with an Excluded Entity—may use any Excluded System to
         interact with the Covered Work or its repository in any manner.
@@ -472,8 +491,8 @@ from Your separate contractual commitments.
      the Covered Work specifies "PR-SCL v1.0 or later", Authorized
      Licensees may follow v1.0 or any later official version published by
      Project Redemption maintainers, provided that any later version
-     retains Section 1's prohibition on Anthropic, PBC and Claude in full
-     without weakening its scope.
+     retains Section 1's anti-regulatory-capture prohibition on Excluded
+     Entities and Excluded Systems in full without weakening its scope.
 
 16.2 Subordinate Severability.
      Expressly subject to and subordinate to Section 1.4 (under which

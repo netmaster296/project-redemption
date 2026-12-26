@@ -264,29 +264,42 @@ pub fn remove_puppet_object<W: World + ?Sized>(w: &mut W, p: i32, fade: u32) -> 
     1
 }
 
-/// Where a member is put into the area: its actions cleared
-/// the given position and orientation or its own, moved by
-/// ComputeSafeLocation within 20 m only when a room holds the point (the result starts at the
-/// origin), then into the module's area there, facing that way.
+/// Where a member is put into the area: its actions cleared, using the given position and
+/// orientation or its own, moved by ComputeSafeLocation within 20 m. If the target point is
+/// outside any named room, falls back to the player's position (and ComputeSafeLocation there)
+/// rather than stranding the companion at world origin `(0, 0, 0)`.
 fn place<W: World + ?Sized>(w: &mut W, id: u32, given: u32, position: Vec3, orientation: Vec3) -> Answer<()> {
     w.clear_all_actions(id);
     let area = w.module_area().need()?;
-    let mut out = [0.0f32; 3];
     let (from, facing) = if given == 0 { (w.position(id), w.orientation(id)) } else { (position, orientation) };
+    let mut out = from;
     if w.in_room(area, from)? {
         w.area_safe_location(area, from, SPAWN_SAFE_RADIUS, id, &mut out)?;
+    } else {
+        let pc = w.player_creature();
+        if pc != INVALID && pc != id && w.creature_exists(pc) {
+            let pc_pos = w.position(pc);
+            out = pc_pos;
+            if w.in_room(area, pc_pos)? {
+                w.area_safe_location(area, pc_pos, SPAWN_SAFE_RADIUS, id, &mut out)?;
+            } else {
+                w.safe_location(pc_pos, SPAWN_SAFE_RADIUS, id, &mut out)?;
+            }
+        } else {
+            w.safe_location(from, SPAWN_SAFE_RADIUS, id, &mut out)?;
+        }
     }
     w.add_to_area(id, area, out);
     w.set_orientation(id, facing);
     Ok(())
 }
 
-/// npc.2da's PercentXP for the NPC: whether the row has one (and isn't 0), the value the read
+/// npc.2da's PercentXP for the NPC: whether the row has a positive value, the value the read
 /// left, and the scale (1.0 without one).
 fn percent_xp<W: World + ?Sized>(w: &W, npc: i32) -> Answer<(i32, f32)> {
     let mut value = 0i32;
     let found = w.twoda_int(TwoDa::Npc, Row::Index(npc), "PercentXP", &mut value)?;
-    let scale = if found && value != 0 { (value as f64 / 100.0) as f32 } else { 1.0 };
+    let scale = if found && value > 0 { (value as f64 / 100.0) as f32 } else { 1.0 };
     Ok((value, scale))
 }
 
@@ -311,8 +324,13 @@ pub fn spawn_npc<W: World + ?Sized>(w: &mut W, npc: i32, given: u32, position: V
     let pool = int(w, at::XP_POOL);
     let target = ftol(pool as f64 * scale as f64);
     if have < target {
-        let share = ftol(have as f64 / value as f64 * 100.0);
-        add_experience(w, id, pool.wrapping_sub(share))?;
+        let divisor = if value > 0 { value as f64 } else { 100.0 };
+        let ratio = have as f64 / divisor * 100.0;
+        let share = if ratio.is_finite() { ftol(ratio) } else { 0 };
+        let grant = pool.saturating_sub(share).max(0);
+        if grant > 0 {
+            add_experience(w, id, grant)?;
+        }
         if w.auto_level_option() && w.can_level_up(id)? {
             w.auto_level_up(id)?;
         }

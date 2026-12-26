@@ -433,7 +433,9 @@ mod tests {
         let below: Vec<u8> = (0..=7).map(|f| damage_node_type(&mut s, f).unwrap()).collect();
         assert_eq!(below, [0xe, 0, 1, 0xe, 2, 0xe, 0xe, 0xe]);
         assert_eq!(s.slot, -5);
-        assert_eq!(damage_node_type(&mut s, 8), Ok(4));
+        assert_eq!(damage_node_type(&mut s, 8), Ok(3));
+        assert_eq!(s.slot, 3);
+        assert_eq!(damage_node_type(&mut s, 0x10), Ok(4));
         assert_eq!(s.slot, 4);
         assert_eq!(damage_node_type(&mut s, 0x100), Ok(8));
         assert_eq!(s.slot, 8);

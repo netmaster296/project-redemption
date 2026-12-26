@@ -101,11 +101,13 @@ fn wide(v: f32) -> f64 {
     v as f64
 }
 
-/// : the font scale for the window's width, stored in
-/// too.
+/// : the font scale for the window size (height-capped so 21:9/32:9 ultrawide does not
+/// over-scale vertically), stored in `FONT_SCALE_GLOBAL`.
 pub fn font_scale(w: &mut dyn World) -> Res<f32> {
     let width = w.ri32(crate::addr::SCREEN_WIDTH)?;
-    let over = width.wrapping_sub(0x3fe);
+    let height = w.ri32(crate::addr::SCREEN_HEIGHT).unwrap_or(0);
+    let eff_width = if height > 0 { width.min(height.saturating_mul(16) / 9) } else { width };
+    let over = eff_width.wrapping_sub(0x3fe);
     let over = if over < 0 { 0 } else { over };
     let steps = over.wrapping_add((over >> 31) & 0x3ff) >> 10;
     let scale = (steps as f64 * wide(HALF_F32) + 1.0) as f32;
@@ -114,7 +116,7 @@ pub fn font_scale(w: &mut dyn World) -> Res<f32> {
 }
 
 /// : when the font scale changed since the string last looked, its scale follows
-/// (`scale * new / old`).
+/// (`scale * new / old`), guarding against `old == 0.0` or non-finite values.
 pub fn rescale(w: &mut dyn World, this: u32) -> Res<()> {
     let mine = w.rf32(this + s::FONT_SCALE)?;
     let global = w.rf32(FONT_SCALE_GLOBAL)?;
@@ -126,7 +128,11 @@ pub fn rescale(w: &mut dyn World, this: u32) -> Res<()> {
     w.wf32(this + s::FONT_SCALE, global)?;
     let new = w.rf32(this + s::FONT_SCALE)?;
     let scale = w.rf32(this + s::SCALE)?;
-    w.wf32(this + s::SCALE, (wide(new) / wide(old) * wide(scale)) as f32)?;
+    if old == 0.0 || !old.is_finite() || !scale.is_finite() {
+        w.wf32(this + s::SCALE, new)?;
+    } else {
+        w.wf32(this + s::SCALE, (wide(new) / wide(old) * wide(scale)) as f32)?;
+    }
     Ok(())
 }
 
@@ -243,18 +249,22 @@ pub fn wrap_strings(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
     let o = m.spaced_first(w, b'o')? as i16;
     let t = w.r32(this + s::TEXT)?;
     let n = strlen(w, t)?;
-    if n == 1 && (limit as i32) < o as i32 {
-        return Ok(0);
-    }
-    let t = w.r32(this + s::TEXT)?;
-    let n = strlen(w, t)?;
-    if n <= 2 && (limit as i32) < (o as i32) << 1 {
+    if (n == 1 && (limit as i32) < o as i32) || (n > 0 && n <= 2 && (limit as i32) < (o as i32) << 1) {
+        // Keep short 1-2 character labels visible as one line rather than clearing LINE_COUNT to 0.
+        let c_first = byte(w, t)?;
+        let mut wsum = m.glyph(w, c_first)?;
+        for idx in 1..n {
+            let ch = byte(w, t.wrapping_add(idx))?;
+            wsum = wsum.wrapping_add(m.advance(w, ch, QUARTER)?);
+        }
+        add(w, this + s::WIDTHS, wsum)?;
+        add(w, this + s::LENGTHS, n as i32)?;
         return Ok(0);
     }
     let mut lines = 0i32;
     while byte(w, p)? != 0 {
         lines += 1;
-        if lines > 100 {
+        if lines > 4096 {
             // A CExoString of the text made and destroyed (nothing else).
             let t = w.r32(this + s::TEXT)?;
             let n = strlen(w, t)?;
@@ -278,7 +288,7 @@ pub fn wrap_strings(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
         while cur < limit as i32 {
             let c = byte(w, p)?;
             let breaks = c == b' '
-                || (c == b'-' && {
+                || (c == b'-' && p > start && {
                     let before = byte(w, p.wrapping_sub(1))?;
                     isalpha(w, before)? && {
                         let after = byte(w, p.wrapping_add(1))?;
@@ -312,16 +322,20 @@ pub fn wrap_strings(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
             let c = byte(w, p)?;
             break_width = (break_width as i32).wrapping_sub(m.advance(w, c, 0.0)?) as i16;
             p = p.wrapping_sub(1);
-            if p == w.r32(this + s::TEXT)? {
-                w.w32(this + s::WIDTH_COUNT, 0)?;
-                w.w32(this + s::LINE_COUNT, 0)?;
-                return Ok(0);
+            if p <= start {
+                // Single character already exceeds width: emit it so text stays visible and progresses.
+                let first_c = byte(w, start)?;
+                p = start.wrapping_add(1);
+                add(w, this + s::LENGTHS, 1)?;
+                let gw = m.glyph(w, first_c)?;
+                add(w, this + s::WIDTHS, gw)?;
+            } else {
+                let c = byte(w, p)?;
+                break_width = (break_width as i32).wrapping_sub(m.advance(w, c, 0.0)?) as i16;
+                break_width = (break_width as i32).wrapping_add(m.advance(w, b'-', 0.0)?) as i16;
+                add(w, this + s::LENGTHS, p.wrapping_sub(start).wrapping_neg() as i32)?;
+                add(w, this + s::WIDTHS, break_width as i32)?;
             }
-            let c = byte(w, p)?;
-            break_width = (break_width as i32).wrapping_sub(m.advance(w, c, 0.0)?) as i16;
-            break_width = (break_width as i32).wrapping_add(m.advance(w, b'-', 0.0)?) as i16;
-            add(w, this + s::LENGTHS, p.wrapping_sub(start).wrapping_neg() as i32)?;
-            add(w, this + s::WIDTHS, break_width as i32)?;
         } else {
             if byte(w, brk)? == b' ' {
                 add(w, this + s::LENGTHS, brk.wrapping_sub(start) as i32)?;
@@ -1031,22 +1045,44 @@ mod tests {
         let at = string(&mut m, "x", 100);
         // f32(0.16 * 100) = 16.0, times the scale 1.0, + 0.5.
         assert_eq!(m.vcall(at, 0x48, &[]).expect("pixels"), 16);
-        let mut wide = world(2560);
+        let mut wide = MemWorld::new(OneFont, 2560, 1440).expect("world");
         let at = string(&mut wide, "x", 100);
-        // (2560 - 1022) >> 10 = 1: 1.5, 24 pixels; the string's scale took it at construction.
+        // 2560x1440 -> eff_width 2560 -> 1.5x, 24 pixels.
         assert_eq!(wide.vcall(at, 0x48, &[]).expect("pixels"), 24);
         assert_eq!(wide.rf32(at + s::SCALE).expect("scale"), 1.5);
         assert_eq!(wide.rf32(super::FONT_SCALE_GLOBAL).expect("global"), 1.5);
+        // Ultrawide 3440x1440 caps to 16:9 height-equivalent (2560 -> 1.5x), 3840x1080 -> 1.0x, 4K 3840x2160 -> 2.0x.
+        let mut uw = MemWorld::new(OneFont, 3440, 1440).expect("uw");
+        assert_eq!(super::font_scale(&mut uw).unwrap(), 1.5);
+        let mut suw = MemWorld::new(OneFont, 3840, 1080).expect("suw");
+        assert_eq!(super::font_scale(&mut suw).unwrap(), 1.0);
+        let mut uhd = MemWorld::new(OneFont, 3840, 2160).expect("uhd");
+        assert_eq!(super::font_scale(&mut uhd).unwrap(), 2.0);
     }
 
     #[test]
-    fn one_or_two_characters_narrower_than_the_os_stay_unwrapped() {
+    fn one_or_two_characters_narrower_than_the_os_stay_visible() {
         let mut m = world(800);
-        // An 'o' measures 9: two characters need 18. At 15 nothing is wrapped, but the counts
-        // were already cleared (no lines at all); at 20 one line of 19.
         let (widths, lengths, _) = wrapped(&mut m, "ab", 15);
-        assert_eq!((widths, lengths), (vec![], vec![]));
+        assert_eq!((widths, lengths), (vec![19], vec![2]));
         let (widths, lengths, _) = wrapped(&mut m, "ab", 20);
         assert_eq!((widths, lengths), (vec![19], vec![2]));
+    }
+
+    #[test]
+    fn wrap_strings_leading_hyphen_long_logs_and_rescale_zero_guard() {
+        let mut m = world(800);
+        // Leading '-' (e.g. Pazaak "-1".."-6") must not fault on p - 1 read even at page offset 0.
+        let (widths, lengths, at) = wrapped(&mut m, "-6", 40);
+        assert_eq!(lengths, vec![2]);
+        assert!(!widths.is_empty());
+        // rescale with old == 0.0 must not produce NaN.
+        m.wf32(at + s::FONT_SCALE, 0.0).unwrap();
+        super::rescale(&mut m, at).unwrap();
+        assert!(m.rf32(at + s::SCALE).unwrap().is_finite());
+        // Long >100-line text does not truncate at 100 lines.
+        let many = (0..150).map(|i| format!("L{i}")).collect::<Vec<_>>().join("\n");
+        let (_, lengths, _) = wrapped(&mut m, &many, 100);
+        assert_eq!(lengths.len(), 150);
     }
 }

@@ -218,13 +218,19 @@ pub fn position_party<W: Placement + ?Sized>(w: &mut W) -> Answer<()> {
         let mut i = 0;
         while i < member_count(w) {
             let slot = i + 1;
-            if !(1..client::SLOTS).contains(&slot) {
+            if (1..client::SLOTS).contains(&slot) {
+                let offset = vec_at(w, client::slot(slot, client::OFFSET));
+                let origin = vec_at(w, client::slot(slot, client::ORIGIN));
+                let index = w.client_read(client::slot(slot, client::INDEX)) as i32;
+                out = follower_spot(origin, offset, path_yaw(w, index)?);
+            } else if slot >= client::SLOTS {
+                // 4-player Co-op / expanded party layout: place trailing followers behind the leader
+                // without reading past the 3-slot client array.
+                let extra = (slot - client::SLOTS + 1) as f32;
+                out = follower_spot(w.position(pc), [0.0, -1.5 * extra, 0.0], heading);
+            } else {
                 return Err(Left);
             }
-            let offset = vec_at(w, client::slot(slot, client::OFFSET));
-            let origin = vec_at(w, client::slot(slot, client::ORIGIN));
-            let index = w.client_read(client::slot(slot, client::INDEX)) as i32;
-            out = follower_spot(origin, offset, path_yaw(w, index)?);
             let id = members::get_npc_object(w, member(w, i), 0, 1)?;
             let spot = out;
             w.safe_location(spot, MEMBER_RADIUS, id, &mut out)?;
@@ -232,7 +238,9 @@ pub fn position_party<W: Placement + ?Sized>(w: &mut W) -> Answer<()> {
                 return Err(Left);
             }
             w.set_position(id, out);
-            write_vec(w, client::slot(slot, client::POSITION), out);
+            if (1..client::SLOTS).contains(&slot) {
+                write_vec(w, client::slot(slot, client::POSITION), out);
+            }
             w.set_orientation(id, facing);
             i += 1;
         }

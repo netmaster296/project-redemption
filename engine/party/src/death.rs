@@ -4,7 +4,7 @@
 //! (a resurrection effect where a safe location within 5 m puts them) and anyone more than 40 m
 //! from the leader is brought to their follow position (unless the party is in solo mode).
 
-use crate::{Answer, Character, Need, World, at, int};
+use crate::{Answer, Character, World, at, int};
 
 pub const LAST_TIME: usize = 0;
 pub const HOSTILE_CHECK: usize = 1;
@@ -39,7 +39,14 @@ pub struct Outcome {
 /// TempDeathUpdate.
 pub fn temp_death_update<W: World + ?Sized>(w: &mut W) -> Answer<Outcome> {
     let mut out = Outcome::default();
-    if w.game_over() || w.area_not_ready() || w.gui_modal_count() > 0 {
+    if w.game_over() {
+        return Ok(out);
+    }
+    if w.area_not_ready() || w.gui_modal_count() > 0 {
+        // Keep LAST_TIME synced while paused, in a modal GUI, or transitioning areas so
+        // pause/menu duration does not leak into the next active frame's `delta`.
+        let now = w.timer_ms();
+        w.set_death_clock(LAST_TIME, now);
         return Ok(out);
     }
     out.ran = true;
@@ -48,6 +55,7 @@ pub fn temp_death_update<W: World + ?Sized>(w: &mut W) -> Answer<Outcome> {
     w.set_death_clock(LAST_TIME, now);
     let mut any_down = false;
     let mut all_down = true;
+    let mut active_count = 0usize;
     let mut no_hostile = true;
     // The last server creature the loop found (the game's local, kept across slots).
     let mut last: Option<u32> = None;
@@ -59,10 +67,12 @@ pub fn temp_death_update<W: World + ?Sized>(w: &mut W) -> Answer<Outcome> {
         match w.party_character(slot) {
             Character::None => {}
             Character::NoServer => {
+                active_count += 1;
                 last = None;
                 all_down = false;
             }
             Character::Server(id) => {
+                active_count += 1;
                 last = Some(id);
                 seen.push(id);
                 if down(w, id)? {
@@ -81,6 +91,7 @@ pub fn temp_death_update<W: World + ?Sized>(w: &mut W) -> Answer<Outcome> {
         if seen.contains(&id) || !w.creature_exists(id) {
             continue;
         }
+        active_count += 1;
         if last.is_none() {
             last = Some(id);
         }
@@ -90,20 +101,22 @@ pub fn temp_death_update<W: World + ?Sized>(w: &mut W) -> Answer<Outcome> {
             all_down = false;
         }
     }
+    let all_down = active_count > 0 && all_down;
     out.any_down = any_down;
     out.all_down = all_down;
-    if all_down && (count != 0 || !guests.is_empty()) {
+    if all_down {
         w.game_over_now();
         out.game_over = true;
+        return Ok(out);
     }
     if any_down {
         let clock = w.death_clock(HOSTILE_CHECK).wrapping_add(delta);
         w.set_death_clock(HOSTILE_CHECK, clock);
         if clock > HOSTILE_INTERVAL_MS {
             w.set_death_clock(HOSTILE_CHECK, 0);
-            // GetArea on the last creature the loop saw (null there would crash the game).
-            let member = last.need()?;
-            if let Some(area) = w.area_of(member) {
+            if let Some(member) = last
+                && let Some(area) = w.area_of(member)
+            {
                 let objects = w.area_objects(area)?;
                 for object in objects {
                     if w.is_creature(object) && w.party_member(object) == 0 && w.reputation(object, member)? <= HOSTILE_REPUTATION && w.sees_party_member(object)? {
@@ -122,28 +135,29 @@ pub fn temp_death_update<W: World + ?Sized>(w: &mut W) -> Answer<Outcome> {
         return Ok(out);
     }
     out.got_up = true;
-    // The leader: slot 0's server creature (the game doesn't check it).
-    let leader = match w.party_character(0) {
-        Character::Server(id) => id,
-        _ => return Err(crate::Left),
+    w.set_death_clock(DOWN_TIME, 0);
+    w.set_death_clock(HOSTILE_CHECK, 0);
+    let leader_at = match w.party_character(0) {
+        Character::Server(id) => Some(w.position(id)),
+        _ => None,
     };
-    let leader_at = w.position(leader);
     for slot in 0..count {
         let id = match w.party_character(slot) {
             Character::Server(id) => id,
-            Character::NoServer => continue,
-            // GetServerCreature on a null client creature: the game would crash.
-            Character::None => return Err(crate::Left),
+            Character::NoServer | Character::None => continue,
         };
         if down(w, id)? {
             let mut at = w.position(id);
             let from = at;
             w.safe_location(from, SAFE_RADIUS, id, &mut at)?;
             w.set_position(id, at);
-            w.apply_resurrection(id);
+            // Mark raiseable BEFORE applying resurrection (apply_resurrection no-ops when not raiseable).
             w.set_raised(id);
+            w.apply_resurrection(id);
         }
-        if int(w, at::SOLO_MODE) == 0 {
+        if int(w, at::SOLO_MODE) == 0
+            && let Some(leader_at) = leader_at
+        {
             let p = w.position(id);
             let d = [p[0] - leader_at[0], p[1] - leader_at[1], p[2] - leader_at[2]];
             let squared = ((d[1] as f64 * d[1] as f64 + d[0] as f64 * d[0] as f64) + d[2] as f64 * d[2] as f64) as f32;
@@ -163,8 +177,8 @@ pub fn temp_death_update<W: World + ?Sized>(w: &mut W) -> Answer<Outcome> {
             let from = at;
             w.safe_location(from, SAFE_RADIUS, id, &mut at)?;
             w.set_position(id, at);
-            w.apply_resurrection(id);
             w.set_raised(id);
+            w.apply_resurrection(id);
         }
     }
     Ok(out)

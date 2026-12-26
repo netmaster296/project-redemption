@@ -317,12 +317,17 @@ impl Store {
             }
             if let Some(it) = menu_data::equipped(cx.runner, leader, slot)
                 && it.flags & item_flags::DELETING == 0
+                && it.object.plot == 0
                 && tab_passes(self.tab, menu_data::equipable_slots(cx.runner, it.base_item))
             {
                 rows.push((it.clone(), 0));
             }
         }
-        let loose: Vec<tsl_world::Item> = menu_data::loose_items(cx.runner, leader).into_iter().filter(|i| i.flags & item_flags::DELETING == 0).cloned().collect();
+        let loose: Vec<tsl_world::Item> = menu_data::loose_items(cx.runner, leader)
+            .into_iter()
+            .filter(|i| i.flags & item_flags::DELETING == 0 && i.object.plot == 0)
+            .cloned()
+            .collect();
         let keys: Vec<u8> = loose.iter().map(|i| Self::sort_key(cx.runner, i)).collect();
         for i in panel_order(&keys) {
             let it = &loose[i];
@@ -522,17 +527,21 @@ impl Store {
             let world = SimItems::new(cx.runner);
             tsl_items::store::buy_price(&world, self.store, item).unwrap_or(0)
         };
-        play(w, 9);
-        self.credits = self.credits.wrapping_sub(price as i32);
         let answer = tsl_sim::items::buy_from_store(cx.runner, self.store, item, buyer);
+        if answer.is_some() {
+            play(w, 9);
+        }
+        self.show_credits(w, cx)?;
         cx.log.push(format!("store: bought {item:#x} for {price}: answer {answer:?}, credits {}", self.credits));
-        self.fill_shop(w, cx)?;
-        gui_menu::set_text(w, &self.p, "LBL_CREDITS_VALUE", self.credits.to_string().as_bytes())
+        self.fill_shop(w, cx)
     }
 
     /// : the sell handler.
     fn sell(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, row: Row) -> Res<()> {
         let Some(item) = self.find(cx.runner, row) else { return Ok(()) };
+        if item.object.plot != 0 {
+            return Ok(());
+        }
         let id = item.object.id.0;
         let limit = sell_limit(self.level(cx.runner));
         if row.wearer == LOOSE {
@@ -560,8 +569,12 @@ impl Store {
     }
 
     fn do_sell(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, item: u32, wearer: i32) -> Res<()> {
+        let leader = self.leader(cx.runner);
+        // Never allow selling quest/plot items (which `store_acquire_item` drops without returning!).
+        if menu_data::find_item(cx.runner, leader, item).is_some_and(|it| it.object.plot != 0) {
+            return Ok(());
+        }
         if wearer != LOOSE {
-            let leader = self.leader(cx.runner);
             let ok = cx.runner.run_unequip(leader, item, tsl_items::INVALID, 0, 1, 1);
             cx.log.push(format!("store: unequip {item:#x}: {}", if ok { "done" } else { "refused" }));
             self.rebuild_sell = true;
@@ -570,10 +583,12 @@ impl Store {
             let world = SimItems::new(cx.runner);
             tsl_items::store::sell_price(&world, self.store, item).unwrap_or(0)
         };
-        play(w, 0xb);
         let before = gui_menu::selected(w, self.sell.list)?.map_or(0, |(i, _)| i);
-        self.credits = self.credits.wrapping_add(price as i32);
         let sold = tsl_sim::items::sell_to_store(cx.runner, self.store, item);
+        if sold.is_some() {
+            play(w, 0xb);
+        }
+        self.show_credits(w, cx)?;
         cx.log.push(format!("store: sold {item:#x} for {price}: to the store {sold:?}, credits {}", self.credits));
         if !self.rebuild_sell {
             self.fill_sell(w, cx)?;
@@ -584,7 +599,7 @@ impl Store {
             gui_menu::select(w, self.sell.list, at)?;
             self.describe(w, cx, at as usize)?;
         }
-        gui_menu::set_text(w, &self.p, "LBL_CREDITS_VALUE", self.credits.to_string().as_bytes())
+        Ok(())
     }
 
     fn accept_pending(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, yes: bool) -> Res<()> {
@@ -647,7 +662,12 @@ impl Screen for Store {
         self.tab = 0;
         self.show_tab(w, cx)?;
         self.show_credits(w, cx)?;
-        self.buy_view(w, cx)?;
+        // Keep sell-only merchants (`buy_sell_flag == 2`) in Sell view rather than locking them in Buy.
+        if self.kind == 2 {
+            self.sell_view(w, cx)?;
+        } else {
+            self.buy_view(w, cx)?;
+        }
         self.rebuild_sell = false;
         let name = self.thing_store(cx.runner).map(|s| menu_data::loc_text(&w.host, &s.loc_name)).unwrap_or_default();
         cx.log.push(format!("store: {} (kind {}) open for {:#x}: credits {}", String::from_utf8_lossy(&name), self.kind, self.pc, self.credits));
@@ -698,6 +718,27 @@ impl Screen for Store {
                 // events 0x31 / 0x32 (not the panel, which would move the item list's selection).
                 w.vcall(self.desc.list, 0x3c, &[if event == 0x39 { gui_menu::EV_UP } else { gui_menu::EV_DOWN }, 1]).ok();
                 w.reset_scratch();
+                Ok(Act::Done)
+            }
+            gui_menu::EV_ACCEPT => {
+                if let Some((_, row)) = self.selected_row(w)? {
+                    self.act_on(w, cx, row)?;
+                }
+                Ok(Act::Done)
+            }
+            gui_menu::EV_WHEEL_UP | gui_menu::EV_WHEEL_DOWN => {
+                let hover = w.r32(w.manager + tsl_gui::obj::manager::HOVER).unwrap_or(0);
+                let target = if hover == self.desc.list || hover == self.desc.label {
+                    self.desc.list
+                } else if self.selling {
+                    self.sell.list
+                } else {
+                    self.shop.list
+                };
+                if target != 0 {
+                    let _ = w.vcall(target, 0x3c, &[event, 1]);
+                    w.reset_scratch();
+                }
                 Ok(Act::Done)
             }
             gui_menu::EV_UP | gui_menu::EV_DOWN => {
@@ -1057,6 +1098,7 @@ impl Screen for Container {
             "BTN_GIVEITEMS" => self.input(w, cx, 0x29),
             "LB_ITEMS" => {
                 if !self.taking
+                    && !crate::gui_dialog::over_listbox_scrollbar(w, self.items.list)
                     && let Some((i, entry)) = gui_menu::selected(w, self.items.list)?
                     && let Some(&id) = self.shown.get(i)
                 {
@@ -1129,6 +1171,10 @@ pub struct Trade {
     /// CSWGuiCreateItem::virtual method from the selection:, the selection's list built again
     /// (what was made or broken down shows); done by the next frame, which has the simulation.
     refill_selection: bool,
+    /// True while a mouse press started on a listbox scrollbar (suppresses click-action on release).
+    scrollbar_drag: bool,
+    /// True while a mouse press started over a Galaxy Map Space Contract beacon (prevents press/release asymmetry).
+    galaxy_beacon_down: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1153,7 +1199,7 @@ impl Trade {
         let galaxy = crate::gui_galaxy::Galaxy::new(w)?;
         let party = crate::gui_party::PartySelection::new(w)?;
         w.reset_scratch();
-        Ok(Trade { store, container, bench, create, medical, swoop, galaxy, party, modal: None, current: None, tables: menu_data::Tables::default(), log: Vec::new(), requests: Vec::new(), options: Default::default(), hover: 0, gate: Gate::default(), refill_selection: false })
+        Ok(Trade { store, container, bench, create, medical, swoop, galaxy, party, modal: None, current: None, tables: menu_data::Tables::default(), log: Vec::new(), requests: Vec::new(), options: Default::default(), hover: 0, gate: Gate::default(), refill_selection: false, scrollbar_drag: false, galaxy_beacon_down: false })
     }
 
     #[cfg(test)]
@@ -1289,6 +1335,8 @@ impl Trade {
         }
         w.reset_scratch();
         self.hover = 0;
+        self.scrollbar_drag = false;
+        self.galaxy_beacon_down = false;
         Ok(())
     }
 
@@ -1471,8 +1519,47 @@ impl Trade {
         Ok(())
     }
 
+    /// Transactional close with simulation runner: cancels any active Workbench upgrade session
+    /// (returning the item held aside and all installed/removed upgrades via `Session::cancel` +
+    /// `workbench::put_back` and removing `upgrade_p`) and closes any open container server-side
+    /// before tearing down the screen's remaining panels.
+    pub fn close_with(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player) -> Res<()> {
+        if let Some(m) = self.modal.take() {
+            let mg = w.manager;
+            w.tcall(gui_menu::F_REMOVE_PANEL, mg, &[m.panel])?;
+            w.reset_scratch();
+        }
+        if self.current == Some(Which::Create) && self.create.from_selection {
+            self.close(w)?;
+        }
+        if self.current == Some(Which::Bench) {
+            // Cancel out of candidate list_view (if open) and Stage::Upgrade so `Bench::back`
+            // runs `Session::cancel` + `workbench::put_back` and pops `upgrade_p`.
+            for _ in 0..3 {
+                if self.bench.stage != crate::gui_upgrade::Stage::Upgrade {
+                    break;
+                }
+                let act = self.with_screen(w, runner, player, |s, w, cx| s.input(w, cx, gui_menu::EV_BACK))?.unwrap_or(Act::Done);
+                if act == Act::Close {
+                    break;
+                }
+            }
+        }
+        if self.current == Some(Which::Container) {
+            let _ = self.with_screen(w, runner, player, |s, w, cx| s.input(w, cx, gui_menu::EV_BACK))?;
+        }
+        self.close(w)
+    }
+
     pub fn close(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
         let Some(which) = self.current.take() else { return Ok(()) };
+        self.scrollbar_drag = false;
+        self.galaxy_beacon_down = false;
+        if let Some(m) = self.modal.take() {
+            let mg = w.manager;
+            w.tcall(gui_menu::F_REMOVE_PANEL, mg, &[m.panel])?;
+            w.reset_scratch();
+        }
         if matches!(which, Which::Create | Which::Medical) {
             // CancelButton: the panel popped; from the selection, Back returns to it
             // unless the selection's list was skipped, which closes it too.
@@ -1509,7 +1596,6 @@ impl Trade {
             return Ok(());
         }
         if which == Which::Bench {
-            // Callers pass the runner through `close_with`; a bare close only drops the panel.
             let panel = self.bench.panel().panel;
             let m = w.manager;
             w.tcall(gui_menu::F_REMOVE_PANEL, m, &[panel])?;
@@ -1518,10 +1604,6 @@ impl Trade {
             self.hover = 0;
             self.gate_close();
             return Ok(());
-        }
-        if let Some(m) = self.modal.take() {
-            let mg = w.manager;
-            w.tcall(gui_menu::F_REMOVE_PANEL, mg, &[m.panel])?;
         }
         let panel = match which {
             Which::Store => self.store.panel().panel,
@@ -1555,6 +1637,18 @@ impl Trade {
         let mut v = self.screen_panels();
         v.extend(self.modal.map(|m| m.panel));
         v
+    }
+
+    /// Screen-specific holographic overlays drawn right after `panels()` (currently Galaxy Map
+    /// Galactic Economy telemetry strip & discovered Space Contract sector beacons).
+    pub fn overlay_draws(&self, w: &mut MemWorld<ResHost>) -> Vec<tsl_gui::mem::Draw> {
+        if self.modal.is_some() {
+            return Vec::new();
+        }
+        match self.current {
+            Some(Which::Galaxy) => self.galaxy.overlay_draws(w),
+            _ => Vec::new(),
+        }
     }
 
     fn screen_panels(&self) -> Vec<u32> {
@@ -1658,6 +1752,15 @@ impl Trade {
     }
 
     pub fn mouse_moved(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player) -> Res<()> {
+        if self.current == Some(Which::Galaxy) && self.modal.is_none() {
+            let m = w.manager;
+            if let (Ok(mx), Ok(my)) = (
+                w.ri32(m + tsl_gui::obj::manager::MOUSE_X),
+                w.ri32(m + tsl_gui::obj::manager::MOUSE_Y),
+            ) {
+                self.galaxy.update_hover_pos(w, mx, my);
+            }
+        }
         self.refresh_hover(w, runner, player)
     }
 
@@ -1693,6 +1796,30 @@ impl Trade {
         Ok(true)
     }
 
+    /// Hit-tests discovered Galaxy Map Space Contract beacons symmetrically for mouse down & up.
+    fn galaxy_beacon_hit(&self, w: &mut MemWorld<ResHost>, runner: &Runner, gx: i32, gy: i32) -> bool {
+        tsl_sim::phase_d::StarfighterMission::ALL.into_iter().any(|m| {
+            if !tsl_sim::phase_d::is_mission_discovered(runner, m) {
+                return false;
+            }
+            let (bx, by) = self.galaxy.beacon_screen_pos(w, m);
+            let dx = gx - bx;
+            let dy = gy - by;
+            (dx.abs() <= 16 && dy.abs() <= 16) || (dx.abs() <= 46 && (10..=28).contains(&dy))
+        })
+    }
+
+    fn is_over_scrollbar(w: &mut MemWorld<ResHost>, c: u32) -> bool {
+        if c == 0 {
+            return false;
+        }
+        match tsl_gui::snapshot::Class::of(w, c) {
+            Ok(tsl_gui::snapshot::Class::ScrollBar) => true,
+            Ok(tsl_gui::snapshot::Class::ListBox) => crate::gui_dialog::over_listbox_scrollbar(w, c),
+            _ => false,
+        }
+    }
+
     /// The left button on the control under the mouse.
     pub fn click(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player, down: bool) -> Res<Option<String>> {
         let m = w.manager;
@@ -1703,11 +1830,50 @@ impl Trade {
             w.reset_scratch();
             crate::gui_dialog::clear_capture(w)?;
         }
+        // Interactive Galaxy Map Space Contract sector beacons sit over `3D_PlanetDisplay`
+        // (and open starfield): intercept symmetrically on BOTH mouse down and up so pressing
+        // a beacon never leaks `V_LMOUSE_DOWN` / capture to an underlying planet button.
+        if self.current == Some(Which::Galaxy) && self.modal.is_none() {
+            if let (Ok(mx), Ok(my)) = (
+                w.ri32(m + tsl_gui::obj::manager::MOUSE_X),
+                w.ri32(m + tsl_gui::obj::manager::MOUSE_Y),
+            ) {
+                self.galaxy.update_hover_pos(w, mx, my);
+                if down {
+                    if self.galaxy_beacon_hit(w, runner, mx, my) {
+                        self.galaxy_beacon_down = true;
+                        return Ok(Some("PR_SPACE_CONTRACT".into()));
+                    }
+                    self.galaxy_beacon_down = false;
+                } else {
+                    let was_beacon = std::mem::take(&mut self.galaxy_beacon_down);
+                    if was_beacon || (cap == 0 && self.galaxy_beacon_hit(w, runner, mx, my)) {
+                        let member = menu_data::party(runner).first().copied().unwrap_or(0);
+                        let mut cx = Ctx { runner, tables: &mut self.tables, player, member, log: &mut self.log, requests: &mut self.requests, options: &mut self.options };
+                        if let Some(act) = self.galaxy.click_pos(w, &mut cx, mx, my)? {
+                            crate::gui_dialog::clear_capture(w)?;
+                            self.act(w, act)?;
+                            self.pump(w, runner, player)?;
+                            return Ok(Some("PR_SPACE_CONTRACT".into()));
+                        }
+                        if was_beacon {
+                            crate::gui_dialog::clear_capture(w)?;
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+        }
         if c == 0 {
             if !down {
+                self.scrollbar_drag = false;
                 crate::gui_dialog::clear_capture(w)?;
             }
             return Ok(None);
+        }
+        let on_scrollbar = Self::is_over_scrollbar(w, c);
+        if down {
+            self.scrollbar_drag = on_scrollbar;
         }
         let slot = if down { crate::gui::V_LMOUSE_DOWN } else { crate::gui::V_LMOUSE_UP };
         w.vcall(c, slot, &[])?;
@@ -1717,6 +1883,12 @@ impl Trade {
         }
         let tag = self.controls().iter().find(|t| t.2 == c).map(|t| t.0.clone()).unwrap_or_else(|| "?".into());
         if down {
+            return Ok(Some(tag));
+        }
+        let was_scrollbar = std::mem::take(&mut self.scrollbar_drag);
+        if was_scrollbar || on_scrollbar {
+            // Scrollbar clicks/drags must only scroll the listbox, never invoke item click actions
+            // (e.g. giving away items in Container Give mode).
             return Ok(Some(tag));
         }
         if let Some(m) = self.modal {
@@ -1788,6 +1960,12 @@ impl TradeStandalone {
             let open = tsl_sim::galaxy::PartySelectionOpen { exit_script: exit, forced: [n(-1), n(-1)], can_cancel: n(0) != 0 };
             trade.open_party(w, &mut runner, &player, &open).map_err(stop)?;
         } else if kind == "galaxy" {
+            // Optional QA preview env var to display discovered contracts + active G0-T0 telemetry in `--gui galaxy`.
+            if std::env::var_os("PR_GALAXY_PREVIEW_CONTRACTS").is_some() {
+                for m in tsl_sim::phase_d::StarfighterMission::ALL {
+                    tsl_sim::phase_d::discover_space_mission(&mut runner, m);
+                }
+            }
             // `--gui galaxy[:PLANET]`: ShowGalaxyMap(PLANET), by number or a word of its GUITag; without one the save's selected planet.
             let planet = match tag {
                 Some(t) => t.parse::<i32>().ok().or_else(|| (0..16).find(|&i| text_of_planet(w, i).to_ascii_lowercase().contains(&t.to_ascii_lowercase()))).ok_or_else(|| format!("no planet {t}"))?,
@@ -2237,6 +2415,49 @@ mod tests {
         trade.open_galaxy(&mut w, &mut r, &player, 2).unwrap();
         assert_eq!(tsl_sim::galaxy::selected_planet(&mut r), 0);
         assert_eq!(trade.galaxy.here(), 0);
+    }
+
+    #[test]
+    fn discovered_space_sidequests_appear_and_launch_from_galaxy_map() {
+        let Some((mut w, mut r, player, mut trade)) = setup() else { return };
+        // Discover planetary Space Contracts (as if explored on Telos, Nar Shaddaa, Onderon, Dxun).
+        tsl_sim::phase_d::discover_space_mission(&mut r, tsl_sim::phase_d::StarfighterMission::RepublicConvoyEscort);
+        tsl_sim::phase_d::discover_space_mission(&mut r, tsl_sim::phase_d::StarfighterMission::NalHuttaYachtHeist);
+        tsl_sim::phase_d::discover_space_mission(&mut r, tsl_sim::phase_d::StarfighterMission::DxunMandalorianRaid);
+        let _ = tsl_sim::phase_d::take_pending_arcade_launch();
+
+        trade.open_galaxy(&mut w, &mut r, &player, 0).expect("open galaxy");
+        assert_eq!(trade.galaxy.discovered_missions().len(), 3);
+        assert_eq!(trade.galaxy.selected_mission(), None);
+
+        // Overlay draws emit the Galactic Economy strip, G0-T0 stability meter, and all 3 contract tags!
+        let overlays = trade.overlay_draws(&mut w);
+        let ov_texts = crate::gui_dialog::texts(&overlays);
+        assert!(ov_texts.iter().any(|t| t.contains("GALACTIC ECONOMY")), "{ov_texts:?}");
+        assert!(ov_texts.iter().any(|t| t.contains("CONTRACTS: 3/8")), "{ov_texts:?}");
+        assert!(ov_texts.iter().any(|t| t.contains("HUTT YACHT")), "{ov_texts:?}");
+
+        // Pressing EV_NEXT_MENU (RB) jumps directly onto the first Space Contract and updates panel text.
+        trade.input(&mut w, &mut r, &player, gui_menu::EV_NEXT_MENU).unwrap();
+        let chosen = trade.galaxy.selected_mission().expect("contract selected");
+        assert_eq!(chosen, tsl_sim::phase_d::StarfighterMission::RepublicConvoyEscort);
+        let name = gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, trade.galaxy.panel().get("LBL_PLANETNAME").unwrap());
+        assert!(name.contains("[SPACE CONTRACT]"), "{name}");
+        let desc = gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, trade.galaxy.panel().get("LBL_DESC").unwrap());
+        assert!(desc.contains("G0-T0 TELEMETRY"), "{desc}");
+
+        // Pressing Accept closes the Galaxy Map and queues the Space Combat launch for that contract!
+        trade.input(&mut w, &mut r, &player, gui_menu::EV_ACCEPT).unwrap();
+        assert!(!trade.is_open());
+        let queued = tsl_sim::phase_d::take_pending_arcade_launch();
+        assert!(matches!(
+            queued,
+            Some(tsl_sim::phase_d::ArcadeLaunch::Starfighter {
+                mission: tsl_sim::phase_d::StarfighterMission::RepublicConvoyEscort,
+                campaign_segment: None,
+                ..
+            })
+        ), "{queued:?}");
     }
 
     fn script_party(forced: [i32; 2], can_cancel: bool) -> tsl_sim::galaxy::PartySelectionOpen {

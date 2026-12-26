@@ -49,10 +49,16 @@ fn carry_or(w: &mut Out, label: &str, ctx: &Ctx, value: F) {
     }
 }
 
-/// SaveObjectState: the carried effects, variables and actions (none of them
-/// modelled for saving yet), then Commandable.
+/// SaveObjectState: the carried effects, variables and actions when `ctx.carried` is present,
+/// else fresh empty lists (`EffectList`, `VarTable`, `SWVarTable`, `ActionList`), then `Commandable`.
 pub fn object_state(w: &mut Out, ctx: &Ctx, commandable: Option<u32>) {
-    w.carry_block(&OBJECT_STATE, ctx.carried, ctx.whole, "the object state (effects, variables, actions)");
+    if ctx.carried.is_some() {
+        w.carry_block(&OBJECT_STATE, ctx.carried, ctx.whole, "the object state (effects, variables, actions)");
+    } else {
+        w.list("EffectList", Vec::new());
+        super::git::fresh_variables(w);
+        w.list("ActionList", Vec::new());
+    }
     match commandable {
         Some(v) => w.byte("Commandable", v),
         None => w.carry("Commandable", ctx.carried, BYTE, "Commandable"),
@@ -132,10 +138,12 @@ impl Creature {
         w.dword("Gold", self.gold);
         w.dword("ItemComponent", self.item_component);
         w.dword("Chemicals", self.chemicals);
+        let computed = if ctx.carried.is_none() { Some(self.rules_values(ctx.rules)) } else { None };
+        let derived = ctx.carried.or(computed.as_ref());
         for label in ["RefSaveThrow", "WillSaveThrow", "FortSaveThrow"] {
-            w.carry(label, ctx.carried, CHAR, "a saving throw (rules)");
+            w.carry(label, derived, CHAR, "a saving throw (rules)");
         }
-        w.carry("ArmorClass", ctx.carried, SHORT, "GetArmorClass (rules)");
+        w.carry("ArmorClass", derived, SHORT, "GetArmorClass (rules)");
         for (i, label) in crate::creature::ABILITIES.into_iter().enumerate() {
             w.byte(label, st.abilities[i] as u32);
         }
@@ -154,15 +162,31 @@ impl Creature {
         w.byte("Confused", self.confused);
         w.byte("BodyBag", self.body_bag as u32);
         w.short("HitPoints", o.max_hp & 0xffff);
-        for label in ["CurrentHitPoints", "MaxHitPoints", "PregameCurrent"] {
-            w.carry(label, ctx.carried, SHORT, "hit points the rules work out");
+        for (label, fallback) in [
+            ("CurrentHitPoints", o.current_hp & 0xffff),
+            ("MaxHitPoints", o.max_hp & 0xffff),
+            ("PregameCurrent", o.current_hp & 0xffff),
+        ] {
+            match derived.and_then(|c| c.get(label)) {
+                Some(f) => w.push(label, f.clone()),
+                None if ctx.carried.is_none() => w.short(label, fallback),
+                None => w.unknown(label, SHORT, "hit points the rules work out"),
+            }
         }
         w.short("ForcePoints", st.force_points as u32);
-        w.carry("CurrentForce", ctx.carried, SHORT, "Force points the rules work out");
+        match derived.and_then(|c| c.get("CurrentForce")) {
+            Some(f) => w.push("CurrentForce", f.clone()),
+            None if ctx.carried.is_none() => w.short("CurrentForce", st.rules.current_force_points as u16 as u32),
+            None => w.unknown("CurrentForce", SHORT, "Force points the rules work out"),
+        }
         w.int("BonusForcePoints", self.bonus_force_points);
         w.int("AssignedPup", self.assigned_pup);
         w.int("PlayerCreated", self.player_created);
-        w.carry("MaxForcePoints", ctx.carried, SHORT, "GetMaxForcePoints (rules)");
+        match derived.and_then(|c| c.get("MaxForcePoints")) {
+            Some(f) => w.push("MaxForcePoints", f.clone()),
+            None if ctx.carried.is_none() => w.short("MaxForcePoints", st.force_points as u32),
+            None => w.unknown("MaxForcePoints", SHORT, "GetMaxForcePoints (rules)"),
+        }
         w.dword("Experience", st.experience);
         match st.speeds {
             Some(speeds) => w.byte("MovementRate", speeds.row as u32),
@@ -340,8 +364,8 @@ impl Creature {
     pub fn save_into(&self, w: &mut Out, ctx: &Ctx) {
         let o = &self.object;
         self.save_stats(w, ctx);
-        carry_or(w, "DetectMode", ctx, F::Unknown(BYTE, "the detect mode (SetActivity; not held by the world)"));
-        carry_or(w, "StealthMode", ctx, F::Unknown(BYTE, "the stealth mode (SetActivity; not held by the world)"));
+        carry_or(w, "DetectMode", ctx, F::Value(BYTE, self.field(crate::creature_new::DETECT_MODE, 1)));
+        carry_or(w, "StealthMode", ctx, F::Value(BYTE, self.stealth_mode as u32));
         w.int("CreatureSize", self.creature_size);
         w.byte("IsDestroyable", self.is_destroyable);
         w.byte("IsRaiseable", self.is_raiseable);
@@ -422,8 +446,26 @@ impl Creature {
         w.int("BonusForcePoints", self.bonus_force_points);
         w.int("AssignedPup", self.assigned_pup);
         w.int("PlayerCreated", self.player_created);
-        w.carry_block(&["FollowInfo"], ctx.carried, ctx.whole, "the follow info (not held by the world)");
-        object_state(w, ctx, Some(self.commandable));
+        if ctx.carried.and_then(|c| c.get("FollowInfo")).is_some() {
+            w.carry_block(&["FollowInfo"], ctx.carried, ctx.whole, "the follow info (not held by the world)");
+        } else if self.follow_info.is_some() {
+            self.save_follow_info(w);
+        }
+        if ctx.carried.is_none() && !self.effects.is_empty() {
+            let mut effects = Vec::with_capacity(self.effects.len());
+            for e in &self.effects {
+                let mut out = Out::new(2);
+                if crate::effects::save_game_effect(&e.data, &mut out).is_ok() {
+                    effects.push(out);
+                }
+            }
+            w.list("EffectList", effects);
+            super::git::fresh_variables(w);
+            w.list("ActionList", Vec::new());
+            w.byte("Commandable", self.commandable);
+        } else {
+            object_state(w, ctx, Some(self.commandable));
+        }
     }
 }
 

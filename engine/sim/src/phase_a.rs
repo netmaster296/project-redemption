@@ -844,6 +844,14 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_HN_IS_WIN => Some(Some(i32::from(get_global(runner, GLOBAL_UFC_NAR) >= UFC_NAR_CHAMPION))),
         S_HN_MARK => {
             set_global(runner, GLOBAL_HN_VISITED, 1);
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::PeragusDebris,
+            );
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::UnknownRegionsVanguard,
+            );
             Some(None)
         }
 
@@ -1099,6 +1107,12 @@ fn spawn_placeable(
     conversation: &str,
 ) -> u32 {
     if let Some(existing) = find_placeable_by_tag(runner, tag.as_bytes()) {
+        if !template.is_empty()
+            && let Some(Thing::Placeable(p)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(existing)))
+            && p.template[0] == 0
+        {
+            p.template = resref16(template);
+        }
         return existing;
     }
     let id = runner.server.ids.allocate(false);
@@ -1115,9 +1129,9 @@ fn spawn_placeable(
     // KOTOR II placeable orientation vector is local +Y rotated by `bearing` = `(-sin b, cos b, 0)`.
     p.object
         .set_orientation([-bearing_rad.sin(), bearing_rad.cos(), 0.0].map(f32::to_bits));
-    let half_b = bearing_rad * 0.5;
-    p.orientation_quaternion = [0.0f32, 0.0, half_b.sin(), half_b.cos()].map(f32::to_bits);
     p.bearing = bearing_rad.to_bits();
+    let angle = (tsl_world::object::yaw(p.object.orientation()) as f64 * crate::place::DEGREES) as f32;
+    p.set_orientation(tsl_world::object::quaternion([0.0, 0.0, 1.0], angle));
     p.faction = FACTION_STANDARD_NEUTRAL;
     p.useable = u32::from(useable);
     p.has_inventory = 0;
@@ -1472,11 +1486,10 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
             let cur = p.object.position();
             let dist_sq = (cur[0] - pos[0]).powi(2) + (cur[1] - pos[1]).powi(2);
             if dist_sq > 0.25 {
-                p.object.set_position(pos.map(f32::to_bits), false);
                 p.object.set_orientation([-bearing.sin(), bearing.cos(), 0.0].map(f32::to_bits));
-                let hb = bearing * 0.5;
-                p.orientation_quaternion = [0.0f32, 0.0, hb.sin(), hb.cos()].map(f32::to_bits);
                 p.bearing = bearing.to_bits();
+                let angle = (tsl_world::object::yaw(p.object.orientation()) as f64 * crate::place::DEGREES) as f32;
+                p.set_orientation(tsl_world::object::quaternion([0.0, 0.0, 1.0], angle));
                 if let Some(t) = tpl {
                     p.template = resref16(t);
                 }
@@ -1490,6 +1503,7 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
                 if let Some(sc) = script {
                     p.scripts[12] = sc.as_bytes().to_vec();
                 }
+                area.set_position(ObjectId(pid), pos.map(f32::to_bits), false);
             }
         }
     };
@@ -1574,7 +1588,11 @@ fn purge_legacy_202tel_clutter(runner: &mut Runner) {
     for (oid, _tag) in to_remove {
         runner.server.module.tags.remove(oid.0);
         runner.server.ai.remove(oid.0);
+        runner.server.states.remove(&oid.0);
+        runner.server.dialogue.objects.remove(&oid.0);
         if let Some(area) = runner.server.area.as_mut() {
+            area.remove_static_box(oid);
+            area.walkmeshes.remove(&oid);
             area.objects.remove(&oid);
             area.list.retain(|&id| id != oid);
         }
@@ -2153,6 +2171,7 @@ pub fn build_holonet_dlg() -> Dlg {
         link(12, crate::phase_c::S_HN_EMP_FIN),      // SPECIAL BULLETIN: Unknown Regions Anomaly Collapse!
         link(13, crate::phase_d::S_HN_SWP_CUP),      // BREAKING SPORTS FLASH: Galactic Swoop Grand Prix Cup!
         link(14, crate::phase_d::S_HN_SPC_ACE),      // DEFENSE WIRE: Lone Jedi Starfighter Orbital Victory!
+        link(15, crate::phase_d::S_HN_SPC_ECON),     // GALACTIC ECONOMY WIRE: Trade Lane Superiority & Republic Stability!
         link(0, S_HN_IS_WIN),                        // Breaking Sports Flash (Vorgath defeated!)
         link(7, crate::phase_b::S_HN_PIR_LEAK),      // [Undivided] Anonymously leak IGBC Shell Ledger!
         link(8, crate::phase_b::S_HN_GH_RDY),        // Breaking Intelligence: GenoHaradan Cloning Cell
@@ -2264,6 +2283,13 @@ pub fn build_holonet_dlg() -> Dlg {
             "HoloNet Defense Wire! Republic orbital scanners confirm a lone Jedi starfighter just shattered an entire hostile fighter wing in high orbit, forcing pirate and Sith raiders into full retreat!",
             "pr_hn_spc",
             "",
+            back_replies.clone(),
+        ),
+        // E14: Phase D Galactic Economic Superiority & Republic Stability Wire!
+        voiced_entry(
+            "HoloNet Galactic Economy Desk! Heavy orbital engagements across Corellian and Outer Rim shipping corridors are reshaping trade supremacy -- Senate treasury analysts and Nar Shaddaa syndicates alike report dramatic shifts in Republic economic stability and dockyard pricing!",
+            "pr_hn_spc",
+            "",
             back_replies,
         ),
     ];
@@ -2284,6 +2310,7 @@ pub fn build_holonet_dlg() -> Dlg {
         reply_node("[SPECIAL BULLETIN: Unknown Regions Gravitational Collapse & Malachor Silence!]", "", vec![rlink(11)]),
         reply_node("[GRAND PRIX FLASH: Custom Pilot Claims Nar Shaddaa Swoop Super-Speedway Cup!]", "", vec![rlink(12)]),
         reply_node("[DEFENSE WIRE: Lone Jedi Starfighter Breaks Orbital Raider Squadron!]", "", vec![rlink(13)]),
+        reply_node("[GALACTIC ECONOMY WIRE: Hyperlane Faction Superiority & Republic Stability!]", "", vec![rlink(14)]),
     ];
 
     wrap_dlg(vec![rlink(0)], entries, replies)

@@ -113,11 +113,26 @@ document.getElementById("btnMount").addEventListener("click", async () => {
     const buf = new Uint8Array(await file.arrayBuffer());
     log(`Read local chitin.key (${buf.byteLength} bytes) read-only.`);
     if (wasm) {
+      if (buf.byteLength === 0) {
+        log("Selected chitin.key is empty (0 bytes).");
+        return;
+      }
       const ptr = wasm.pr_web_alloc(buf.byteLength);
-      new Uint8Array(wasm.memory.buffer, ptr, buf.byteLength).set(buf);
-      const count = wasm.pr_web_inspect_key(ptr, buf.byteLength);
-      wasm.pr_web_free(ptr, buf.byteLength);
-      log(`tsl_web.wasm parsed chitin.key -> ${count} indexed KOTOR II resources ready!`);
+      if (ptr === 0) {
+        log(`WASM allocation failed for chitin.key (${buf.byteLength} bytes).`);
+        return;
+      }
+      try {
+        new Uint8Array(wasm.memory.buffer, ptr, buf.byteLength).set(buf);
+        const count = wasm.pr_web_inspect_key(ptr, buf.byteLength);
+        if (count < 0) {
+          log("tsl_web.wasm rejected chitin.key (invalid KEY V1 header).");
+        } else {
+          log(`tsl_web.wasm parsed chitin.key -> ${count} indexed KOTOR II resources ready!`);
+        }
+      } finally {
+        wasm.pr_web_free(ptr, buf.byteLength);
+      }
     }
   } catch (err) {
     log(`Local mount cancelled/error: ${err.message}`);

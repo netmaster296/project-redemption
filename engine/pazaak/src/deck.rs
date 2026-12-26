@@ -3,32 +3,35 @@
 
 use crate::{Card, EMPTY};
 
-/// One 2da cell ("+3", "-2", "*4", "$$", "F1", "F2", "TT", "VV") as a card. The first character
-/// is the type, the second a digit (its value less one for the numbered ones); a cell shorter than
-/// two characters reads as NUL characters, as CExoString::operator[] does past the end.
+/// One 2da cell ("+3", "-2", "*4", "$$", "F1", "F2", "TT", "VV") as a card.
+/// Empty cells, "****" 2DA placeholders, and unrecognized/out-of-range cells return `EMPTY`.
 pub fn card_of_cell(cell: &str) -> Card {
-    let b = cell.as_bytes();
-    let c0 = b.first().copied().unwrap_or(0);
-    let c1 = b.get(1).copied().unwrap_or(0);
-    let mut kind = i32::from(c1) - 0x31;
-    match c0 {
-        b'$' => kind = 0x13,
-        b'*' => kind += 0xc,
-        b'-' => kind += 6,
-        b'F' | b'f' => kind = if c1 == b'1' { 0x14 } else { 0x15 },
-        b'T' | b't' => kind = 0x12,
-        b'V' | b'v' => kind = 0x16,
-        _ => {}
+    let cell = cell.trim();
+    if cell.is_empty() || cell == "****" {
+        return EMPTY;
     }
+    let b = cell.as_bytes();
+    let c0 = b[0];
+    let c1 = b.get(1).copied().unwrap_or(0);
+    let kind = match c0 {
+        b'+' if (b'1'..=b'6').contains(&c1) => i32::from(c1 - b'1'),
+        b'-' if (b'1'..=b'6').contains(&c1) => i32::from(c1 - b'1') + 6,
+        b'*' if (b'1'..=b'6').contains(&c1) => i32::from(c1 - b'1') + 0xc,
+        b'$' => 0x13,
+        b'F' | b'f' => if c1 == b'1' { 0x14 } else { 0x15 },
+        b'T' | b't' => 0x12,
+        b'V' | b'v' => 0x16,
+        _ => return EMPTY,
+    };
     Card::new(kind)
 }
 
 /// LoadInitialSideDeck over a table of `rows` rows whose cells `card0` to `card9` `cell(row, i)`
-/// returns. A negative `deck` picks a row with `rand % rows` (the one `rand` call).
+/// returns. A negative `deck` picks a row with `rand.rem_euclid(rows)` (the one `rand` call).
 pub fn load_initial_side_deck(deck: i32, rows: i32, cell: &dyn Fn(i32, usize) -> String, rand: &mut dyn FnMut() -> i32) -> [Card; 10] {
     let mut row = deck;
     if row < 0 {
-        row = if rows != 0 { rand() % rows } else { 0 };
+        row = if rows > 0 { rand().rem_euclid(rows) } else { 0 };
     }
     let mut out = [EMPTY; 10];
     for (i, slot) in out.iter_mut().enumerate() {
@@ -62,6 +65,13 @@ pub fn label(kind: i32, flag: i32, value: i32) -> Vec<u8> {
             }
             0x14 => latin1(if value == 0 { "2&4" } else { "0" }),
             0x15 => latin1(if value == 0 { "3&6" } else { "0" }),
+            0x16 => {
+                if value == 0 && flag == 0 {
+                    latin1(NAMES[0x16])
+                } else {
+                    latin1(&c.value().to_string())
+                }
+            }
             _ => latin1(&c.value().to_string()),
         };
     }

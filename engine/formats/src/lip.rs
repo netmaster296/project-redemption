@@ -84,18 +84,22 @@ impl Lip {
     /// store, as here.
     pub fn curve(&self, delay: f32) -> Option<Curve> {
         let n = self.keys.len();
-        if n == 0 || self.length == 0.0 {
+        if n == 0 || !self.length.is_finite() || self.length <= 0.0 {
             return None;
         }
         let length = self.length as f64;
         let mut times: Vec<f32> = self.keys.iter().map(|k| (k.time as f64 / length) as f32).collect();
-        let values: Vec<f32> = self.keys.iter().map(|k| ((k.shape as f64 + 1.0) / 16.0) as f32).collect();
+        let values: Vec<f32> = self.keys.iter().map(|k| ((k.shape.min(15) as f64 + 1.0) / 16.0) as f32).collect();
         let last = times[n - 1];
         if !(times[0] == 0.0 && (last as f64) < 1.00001 && (last as f64) > 0.99999) {
             return None;
         }
+        let delay = if delay.is_finite() { delay as f64 } else { 0.0 };
+        let mut prev = 0.0f32;
         for (t, k) in times.iter_mut().zip(&self.keys) {
-            *t = ((k.time as f64 + delay as f64) / length) as f32;
+            let shifted = (((k.time as f64 + delay) / length) as f32).clamp(0.0, 1.0);
+            *t = shifted.max(prev);
+            prev = *t;
         }
         times[n - 1] = 1.0;
         Some(Curve { times, values, length: self.length })
@@ -196,5 +200,18 @@ mod tests {
         assert_eq!(c.value_at(1.0), 1.0);
         assert_eq!(c.value_at(2.0), 4.0 / 16.0);
         assert_eq!(c.value_at(9.0), 4.0 / 16.0);
+    }
+
+    #[test]
+    fn curve_preserves_monotonicity_and_clamps_shapes() {
+        let mut lip = sample();
+        lip.keys[1].shape = 250; // out-of-range shape must clamp to 15 (value <= 1.0)
+        let pos = lip.curve(1.5).unwrap();
+        assert!(pos.times.windows(2).all(|w| w[0] <= w[1]), "{:?}", pos.times);
+        assert!(pos.times.iter().all(|&t| (0.0..=1.0).contains(&t)), "{:?}", pos.times);
+        assert!(pos.values.iter().all(|&v| (0.0..=1.0).contains(&v)), "{:?}", pos.values);
+        let neg = lip.curve(-1.5).unwrap();
+        assert!(neg.times.windows(2).all(|w| w[0] <= w[1]), "{:?}", neg.times);
+        assert!(neg.times.iter().all(|&t| (0.0..=1.0).contains(&t)), "{:?}", neg.times);
     }
 }

@@ -99,8 +99,11 @@ impl Args {
 }
 
 /// The conversation's start fails: the facing hook with OBJECT_INVALID, the GUI's dialog
-/// state 0; the game's exit `address` and its `test` are logged.
-fn fail<W: DialogWorld + ?Sized>(world: &mut W, address: u32, test: &'static str) -> Checked<Outcome> {
+/// state 0, and if a cutscene swap had locked input (`restore_input`), unlocks input cleanly.
+fn fail<W: DialogWorld + ?Sized>(world: &mut W, restore_input: bool, address: u32, test: &'static str) -> Checked<Outcome> {
+    if restore_input {
+        world.call(Call::InputActive(1))?;
+    }
     world.call(Call::FacingHook(crate::interact::INVALID))?;
     world.call(Call::DialogState(0))?;
     crate::interact::refuse(world, address, test)
@@ -108,9 +111,6 @@ fn fail<W: DialogWorld + ?Sized>(world: &mut W, address: u32, test: &'static str
 
 /// CSWSObject::AIActionDialogObject.
 pub fn ai_action_dialog_object<W: DialogWorld + ?Sized>(world: &mut W, node: &Node) -> Checked<Outcome> {
-    if world.dead(world.actor())? {
-        return fail(world, 0x5d7640, "AIActionDialogObject: the speaker is dead (GetDead)");
-    }
     let mut a = Args {
         target: node.object(0),
         resref: node.text(1).to_vec(),
@@ -119,6 +119,10 @@ pub fn ai_action_dialog_object<W: DialogWorld + ?Sized>(world: &mut W, node: &No
         ignore_range: node.int(4),
         swap: node.object(5),
     };
+    let swapping = a.swap != crate::interact::INVALID;
+    if world.dead(world.actor())? {
+        return fail(world, swapping, 0x5d7640, "AIActionDialogObject: the speaker is dead (GetDead)");
+    }
     // The client party: fail when every character with a server creature is a party member
     // below 1 hit point (with none, too).
     let count = world.party_count()?;
@@ -132,24 +136,23 @@ pub fn ai_action_dialog_object<W: DialogWorld + ?Sized>(world: &mut W, node: &No
             }
         }
         if all_down {
-            return fail(world, 0x5d7812, "AIActionDialogObject: every character of the client's party is a party member below 1 hit point");
+            return fail(world, swapping, 0x5d7812, "AIActionDialogObject: every character of the client's party is a party member below 1 hit point");
         }
     }
-    if a.swap != crate::interact::INVALID {
+    if swapping {
         return swap(world, node, &a);
     }
     let me = world.actor();
-    let Some(target) = world.object(a.target)? else { return fail(world, 0x5d78be, "AIActionDialogObject: the target is not a game object (GetGameObject)") };
+    let Some(target) = world.object(a.target)? else { return fail(world, false, 0x5d78be, "AIActionDialogObject: the target is not a game object (GetGameObject)") };
     if !target.commandable || world.dead(a.target)? {
-        return fail(world, 0x5d7960, "AIActionDialogObject: the target does not take commands or is dead (GetDead)");
+        return fail(world, false, 0x5d7960, "AIActionDialogObject: the target does not take commands or is dead (GetDead)");
     }
     let Some(player) = world.player_creature()? else { return Ok(Outcome::InProgress) };
     if !world.client_player_ready(player)? {
         return Ok(Outcome::InProgress);
     }
     if world.client_paused()? {
-        world.call(Call::AddActionToFront { object: me, kind: kind::DIALOG_OBJECT, group: node.group, params: a.params(false) })?;
-        return Ok(Outcome::Complete);
+        return Ok(Outcome::InProgress);
     }
     world.call(Call::DialogState(1))?;
     let speaker = world.object(me)?.ok_or(Decline)?;
@@ -234,17 +237,20 @@ fn post_dialogue<W: DialogWorld + ?Sized>(world: &mut W, a: &Args) -> Checked<Ou
     Ok(Outcome::Complete)
 }
 
-/// The second run of a cutscene conversation (object 5 set): wait out the fade, then the speaker
-/// and object 5 (a creature) swap places, the speaker facing the target, and the event goes.
-fn swap<W: DialogWorld + ?Sized>(world: &mut W, node: &Node, a: &Args) -> Checked<Outcome> {
+/// The second run of a cutscene conversation (object 5 set): yield cleanly while the fade runs,
+/// then swap places with object 5 (if still a valid creature), ALWAYS restoring `InputActive(1)`
+/// on every non-fading exit so the player is never permanently locked out of controls.
+fn swap<W: DialogWorld + ?Sized>(world: &mut W, _node: &Node, a: &Args) -> Checked<Outcome> {
     let me = world.actor();
     if world.global_fading()? {
-        world.call(Call::AddActionToFront { object: me, kind: kind::DIALOG_OBJECT, group: node.group, params: a.params(false) })?;
-        return crate::interact::refuse(world, 0x5d9430, "AIActionDialogObject: the cutscene's fade still runs; the action is queued again at the head (not an error)");
+        return Ok(Outcome::InProgress);
     }
     let other = world.object(a.swap)?;
     if let Some(o) = other.filter(|o| o.creature) {
-        let speaker = world.object(me)?.ok_or(Decline)?;
+        let Some(speaker) = world.object(me)? else {
+            let _ = world.call(Call::InputActive(1));
+            return Err(Decline);
+        };
         let saved = speaker.position;
         let position = o.position;
         let mut facing = o.facing;
@@ -266,7 +272,10 @@ fn swap<W: DialogWorld + ?Sized>(world: &mut W, node: &Node, a: &Args) -> Checke
         }
         world.call(Call::ChangeCharacter)?;
         world.call(Call::GuiDialogMember(a.swap))?;
-        world.call(Call::InputActive(1))?;
+    }
+    world.call(Call::InputActive(1))?;
+    if world.object(a.target)?.is_none() || world.dead(a.target)? {
+        return fail(world, false, 0x5d9499, "AIActionDialogObject: cutscene target became invalid or dead during fade");
     }
     post_dialogue(world, a)
 }
@@ -296,13 +305,17 @@ fn cutscene<W: DialogWorld + ?Sized>(world: &mut W, node: &Node, a: &Args, playe
             world.call(Call::PlaceFollower { slot })?;
         }
     }
+    let needs_revive = dying(world, player)?;
+    let again = Args { swap: leader.id, ..a.clone() };
     world.call(Call::StartGlobalFade)?;
     world.call(Call::InputActive(0))?;
     world.call(Call::GuiF78(1))?;
-    if dying(world, player)? {
+    if needs_revive {
         world.call(Call::Revive { id: player })?;
     }
-    let again = Args { swap: leader.id, ..a.clone() };
-    world.call(Call::AddActionToFront { object: player, kind: kind::DIALOG_OBJECT, group: node.group, params: again.params(false) })?;
+    if let Err(e) = world.call(Call::AddActionToFront { object: player, kind: kind::DIALOG_OBJECT, group: node.group, params: again.params(false) }) {
+        let _ = world.call(Call::InputActive(1));
+        return Err(e);
+    }
     crate::interact::refuse(world, 0x5d8cb4, "AIActionDialogObject: a party member that is not the player starts a conversation: the action moves to the player (not an error)")
 }

@@ -324,4 +324,11 @@ fn no_creature_or_no_leader_is_left() {
     f.image.write(layout::COUNT, 40);
     assert_eq!(sel::place_member(&mut f, &leader(), 1, 1), Err(Left));
     assert!(f.calls.is_empty());
+    // 4-player Co-op fourth member (COUNT == 3 == layout::SLOTS) computes a valid trailing spot cleanly.
+    let mut f = Fake::new();
+    f.image.write(layout::COUNT, 3);
+    let t = sel::target(&f, leader().position, leader().orientation, 3).unwrap();
+    assert_eq!(t.slot, 3);
+    assert!(!t.followed);
+    assert_ne!(t.spot, [0.0; 3]);
 }

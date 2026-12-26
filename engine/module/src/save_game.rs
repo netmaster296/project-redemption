@@ -83,9 +83,9 @@ pub fn enough_disk_space(free: u64) -> bool {
     ((free / SPACE_UNIT) as i64) > SPACE_UNITS
 }
 
-/// C's `sscanf(text, "%i", &v)` into a 0 (GetINTEntry's binary branch): an optional sign, then
-/// "0x" hex, a leading 0's octal or decimal digits; nothing read leaves the 0.
-pub fn scan_i(text: &str) -> i32 {
+/// Strict `%i` integer scan: returns `None` when the cell contains no digits (preventing
+/// non-numeric 2DA cells like `"****"` or `"none"` from silently parsing as `Some(0)`).
+pub fn scan_i_strict(text: &str) -> Option<i32> {
     let t = text.trim_start();
     let (neg, t) = match t.as_bytes().first() {
         Some(b'-') => (true, &t[1..]),
@@ -101,11 +101,22 @@ pub fn scan_i(text: &str) -> i32 {
         (10, t)
     };
     let mut v: u32 = 0;
+    let mut any = false;
     for c in digits.chars() {
         let Some(d) = c.to_digit(radix) else { break };
+        any = true;
         v = v.wrapping_mul(radix).wrapping_add(d);
     }
-    if neg { (v as i32).wrapping_neg() } else { v as i32 }
+    if !any {
+        return None;
+    }
+    Some(if neg { (v as i32).wrapping_neg() } else { v as i32 })
+}
+
+/// C's `sscanf(text, "%i", &v)` into a 0 (GetINTEntry's binary branch): an optional sign, then
+/// "0x" hex, a leading 0's octal or decimal digits; nothing read leaves the 0.
+pub fn scan_i(text: &str) -> i32 {
+    scan_i_strict(text).unwrap_or(0)
 }
 
 // --- a 2DA as C2DA answers --------------------------------------------------------------------------
@@ -123,9 +134,9 @@ pub trait Table {
     fn row_count(&self) -> i32;
     /// The cell's text: None outside the table (C2DA's row or column -1), "" for an empty cell.
     fn cell(&self, row: Row, column: &str) -> Option<String>;
-    /// C2DA::GetINTEntry: `sscanf("%i")` of the cell, and whether the cell has any text.
+    /// C2DA::GetINTEntry: `sscanf("%i")` of the cell; None for empty or non-numeric cells.
     fn int_entry(&self, row: Row, column: &str) -> Option<i32> {
-        self.cell(row, column).filter(|t| !t.is_empty()).map(|t| scan_i(&t))
+        self.cell(row, column).filter(|t| !t.is_empty()).and_then(|t| scan_i_strict(&t))
     }
     /// C2DA::GetCExoStringEntry: the cell's text, when it has any.
     fn string_entry(&self, row: Row, column: &str) -> Option<String> {
@@ -194,13 +205,15 @@ pub fn save_game(h: &mut (impl SaveGame + ?Sized), number: i32, name: &str, play
     let folder = saves_folder(number, name);
     if let Some(free) = h.free_disk_space(SAVES) {
         let needed = u64::from(h.estimated_save_size());
-        let room = free.wrapping_add(u64::from(h.directory_size(&folder)));
+        let room = free.saturating_add(u64::from(h.directory_size(&folder)));
         if needed > room {
             h.send_save_load_status(player, STATUS_KIND, STATUS_SHORT);
+            h.sound_mode(SOUND_POP);
             return 0;
         }
     }
     if !h.create_directory(&folder) && !h.clean_directory(&folder) {
+        h.sound_mode(SOUND_POP);
         return 0;
     }
     let archive = savegame_path(&folder);
@@ -702,5 +715,56 @@ impl AreaExits for Script {
     }
     fn run_area_script(&mut self, area: u32, script: u32) {
         self.steps.push(Step::Script(area, script));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_game_pops_sound_mode_on_early_failures_and_saturates_free_space() {
+        // Disk short: pops SOUND_POP before returning 0.
+        let mut s = Script::new(Facts { free: Some(100), estimate: 500, folder_size: 50, ..Facts::default() });
+        assert_eq!(save_game(&mut s, 2, "Game1", 7), 0);
+        assert_eq!(s.steps.last(), Some(&Step::Sound(SOUND_POP)));
+
+        // Huge free space + folder_size must not wrap around to a small number.
+        let mut s = Script::new(Facts {
+            free: Some(u64::MAX - 10),
+            estimate: 1000,
+            folder_size: 500,
+            creatable: vec!["SAVES:000002 - Game1".into()],
+            ..Facts::default()
+        });
+        assert_eq!(save_game(&mut s, 2, "Game1", 7), 1);
+
+        // Create + clean both fail: pops SOUND_POP before returning 0.
+        let mut s = Script::new(Facts { cleans: false, ..Facts::default() });
+        assert_eq!(save_game(&mut s, 2, "Game1", 7), 0);
+        assert_eq!(s.steps.last(), Some(&Step::Sound(SOUND_POP)));
+    }
+
+    #[test]
+    fn non_numeric_modulesave_cells_do_not_parse_as_zero_and_wipe_group_zero() {
+        struct MiniTable;
+        impl Table for MiniTable {
+            fn row_count(&self) -> i32 { 2 }
+            fn cell(&self, row: Row, col: &str) -> Option<String> {
+                match (row, col) {
+                    (Row::Label("201tel"), DELETE_SAVE_GROUP) => Some("none".into()),
+                    (Row::Index(0), SAVE_GROUP) => Some("0".into()),
+                    (Row::Index(0), MODULE_NAME) => Some("101per".into()),
+                    (Row::Index(1), SAVE_GROUP) => Some("****".into()),
+                    (Row::Index(1), MODULE_NAME) => Some("102per".into()),
+                    _ => None,
+                }
+            }
+        }
+        assert_eq!(scan_i_strict("none"), None);
+        assert_eq!(scan_i_strict("****"), None);
+        assert_eq!(scan_i_strict("0"), Some(0));
+        assert_eq!(scan_i_strict("-0x10"), Some(-16));
+        assert!(save_group_cleanup(&MiniTable, "201tel").is_empty());
     }
 }

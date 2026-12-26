@@ -52,6 +52,11 @@ const REPLICA_HZ: f32 = 15.0;
 const MOVE_HZ: f32 = 20.0;
 /// The save stream's piece size.
 const SAVE_CHUNK: usize = 256 * 1024;
+/// Finite per-peer outbox cap (128 MiB: covers full save streams + replica traffic without unbounded OOM).
+const MAX_OUTBOX_BYTES: usize = 128 * 1024 * 1024;
+/// Failed password attempts per IP before temporary lockout.
+const MAX_AUTH_FAILURES: u32 = 5;
+const AUTH_LOCKOUT: Duration = Duration::from_secs(30);
 /// How long a guest waits for a host that does not answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long a download may go without a byte.
@@ -379,7 +384,7 @@ pub fn download(game: &Path, address: &str, name: &str, password: &str, progress
     }));
     progress(&format!("Connecting to {address}..."));
     let log: tsl_session::tcp::Log = Arc::new(|line: &str| println!("coop: {line}"));
-    let mut t = TcpTransport::guest(address.clone(), Box::new(move || vec![hello]), None, TcpConfig { log: Some(log), outbox_limit: usize::MAX, ..TcpConfig::default() }).map_err(|e| e.to_string())?;
+    let mut t = TcpTransport::guest(address.clone(), Box::new(move || vec![hello]), None, TcpConfig { log: Some(log), outbox_limit: MAX_OUTBOX_BYTES, ..TcpConfig::default() }).map_err(|e| e.to_string())?;
     let started = Instant::now();
     let mut connected = false;
     let mut last_byte = Instant::now();
@@ -422,11 +427,23 @@ pub fn download(game: &Path, address: &str, name: &str, password: &str, progress
                         progress(&format!("Receiving the game from {host_name}: {}%", receiver.received * 100 / receiver.announced.max(1)));
                     }
                     if receiver.done.is_some() {
-                        let dir = coop_dir().join("guest_join").join("000000 - COOP");
-                        let _ = std::fs::remove_dir_all(&dir);
-                        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                        static DL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                        let seq = DL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let base = coop_dir().join("guest_join");
+                        let stage = base.join(format!("staging_{}_{seq}", std::process::id()));
+                        let dir = base.join("000000 - COOP");
+                        let _ = std::fs::remove_dir_all(&stage);
+                        std::fs::create_dir_all(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
                         for (file, bytes, _) in receiver.files() {
-                            std::fs::write(dir.join(file), bytes).map_err(|e| format!("{file}: {e}"))?;
+                            std::fs::write(stage.join(file), bytes).map_err(|e| format!("{file}: {e}"))?;
+                        }
+                        let _ = std::fs::remove_dir_all(&dir);
+                        if std::fs::rename(&stage, &dir).is_err() {
+                            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                            for (file, bytes, _) in receiver.files() {
+                                std::fs::write(dir.join(file), bytes).map_err(|e| format!("{file}: {e}"))?;
+                            }
+                            let _ = std::fs::remove_dir_all(&stage);
                         }
                         progress(&format!("Received {} files ({} KB). Starting...", receiver.files().len(), receiver.received / 1024));
                         return Ok(Downloaded { save: dir, free_companions, module, host_name });
@@ -460,11 +477,16 @@ enum Role {
 /// One connected guest, on the host.
 struct Guest {
     player: PlayerId,
+    /// Remote peer IP (without ephemeral port) for auth rate-limiting.
+    peer_ip: String,
     name: String,
     /// What the hello asked for (None: no hello yet).
     join: Option<JoinKind>,
     /// The creature it plays (a play connection, accepted).
     creature: Option<u32>,
+    /// True when accepted into the live session as a spectator (e.g. during a canonical solo
+    /// section such as 001ebo T3-M4, 103per T3, 303/304nar, 902mal Remote, or after host swaps).
+    spectating: bool,
     /// True when `creature` is a temporary custom CharGen character spawned because no party
     /// companion was free yet; automatically hands over when a real companion joins the party.
     is_custom: bool,
@@ -474,6 +496,12 @@ struct Guest {
     inputs: Vec<Vec<u8>>,
     /// Creature ids this guest has (its save's, then those announced).
     known: HashSet<u32>,
+}
+
+impl Guest {
+    fn in_game(&self) -> bool {
+        self.creature.is_some() || self.spectating
+    }
 }
 
 struct Session {
@@ -489,6 +517,11 @@ struct Session {
     toggle_owed: bool,
     // host
     guests: Vec<Guest>,
+    /// Lowercase names of guests already admitted to this host session; exempt from `!hotjoin`
+    /// so locking hotjoin (F8) never bans existing co-op partners on the next area transition.
+    admitted_guests: HashSet<String>,
+    /// Per-IP failed password attempts `(count, last_attempt)` for brute-force lockout.
+    auth_failures: HashMap<String, (u32, Instant)>,
     replica_clock: f32,
     handoff_clock: f32,
     tick: u32,
@@ -577,7 +610,7 @@ pub fn toggle_hotjoin() -> Option<bool> {
 /// Starts the session: the host's listener or the guest's play connection.
 pub fn start(launch: &Launch, name: &str, game: &Path) -> Result<(), String> {
     let log: tsl_session::tcp::Log = Arc::new(|line: &str| println!("coop: {line}"));
-    let config = TcpConfig { log: Some(log), outbox_limit: usize::MAX, ..TcpConfig::default() };
+    let config = TcpConfig { log: Some(log), outbox_limit: MAX_OUTBOX_BYTES, ..TcpConfig::default() };
     let mut password_hash = [0u8; 32];
     let mut has_password = false;
     let mut hotjoin = true;
@@ -673,6 +706,8 @@ pub fn start(launch: &Launch, name: &str, game: &Path) -> Result<(), String> {
         remote_pause: None,
         toggle_owed: false,
         guests: Vec::new(),
+        admitted_guests: HashSet::new(),
+        auth_failures: HashMap::new(),
         replica_clock: 0.0,
         handoff_clock: 0.0,
         tick: 0,
@@ -713,7 +748,7 @@ impl Session {
 
     fn broadcast_playing(&mut self, frame: &Frame) {
         let bytes = wire::encode(frame);
-        let to: Vec<PlayerId> = self.guests.iter().filter(|g| g.creature.is_some()).map(|g| g.player).collect();
+        let to: Vec<PlayerId> = self.guests.iter().filter(|g| g.in_game()).map(|g| g.player).collect();
         for p in to {
             let _ = self.transport.send(p, bytes.clone());
         }
@@ -789,7 +824,7 @@ pub fn frame_begin(sim: &mut PlaySim, play: Option<&Play>, dt: f32) {
                 host_events(s, sim, play, &mut events);
                 // Keep the LAN beacon & Public Directory heartbeat synced with live module/players.
                 let module = sim.runner.server.module.name.to_ascii_lowercase();
-                let players = (1 + s.guests.iter().filter(|g| g.creature.is_some()).count()).min(255) as u8;
+                let players = (1 + s.guests.iter().filter(|g| g.in_game()).count()).min(255) as u8;
                 if let Some(ann) = &s.announcer {
                     if module != s.last_announced_module || players != s.last_announced_players {
                         s.last_announced_module = module.clone();
@@ -850,14 +885,22 @@ pub fn after_runner_frame(sim: &mut PlaySim, dt: f32) {
         if s.role != Role::Host {
             return;
         }
-        let playing = s.guests.iter().any(|g| g.creature.is_some());
+        let playing = s.guests.iter().any(|g| g.in_game());
         if !playing {
             return;
         }
+        // Reconcile solo-section deletions (`SwitchPlayerCharacter`, `RemovePartyMember`) and
+        // host leader swaps (`Tab` / `SetPartyLeader`) BEFORE placing guest creatures so we never
+        // fight over `host_pc` or strand guests on deleted creatures.
+        host_reconcile_guests(s, sim);
+        let host_pc = sim.runner.server.party.controlled_creature();
         // The guests' creatures: no following the host's leader; where their players have them
         // unless the host's simulation is acting for them.
         for g in &s.guests {
             let Some(c) = g.creature else { continue };
+            if c == host_pc || sim.runner.creature_of(c).is_none() {
+                continue;
+            }
             if let Some(st) = sim.runner.server.state(c)
                 && st.actions.nodes.iter().any(|n| n.kind == FOLLOW_ACTION)
             {
@@ -1001,13 +1044,115 @@ fn name_of(sim: &PlaySim, id: u32) -> String {
 
 // --- the host ---------------------------------------------------------------------------------------
 
+/// Canonical KOTOR II solo-only droid / stealth / split modules where spawning an unauthorized
+/// human CharGen party member would break scripting/aggro; guests enter Spectator mode instead.
+fn is_solo_only_module(module: &str) -> bool {
+    matches!(
+        module.to_ascii_lowercase().as_str(),
+        "001ebo" | "103per" | "303nar" | "304nar" | "902mal"
+    )
+}
+
+/// Extracts the IP address (without ephemeral port) from a peer socket string.
+fn peer_ip_of(peer: &str) -> String {
+    if let Ok(addr) = peer.parse::<SocketAddr>() {
+        return addr.ip().to_string();
+    }
+    if let Some(rest) = peer.strip_prefix('[')
+        && let Some((ip, _)) = rest.split_once(']')
+    {
+        return ip.to_string();
+    }
+    peer.rsplit_once(':').map_or_else(|| peer.to_string(), |(ip, _)| ip.to_string())
+}
+
+/// Moves any loot, non-starter gear, and gold carried by a temporary custom co-op creature
+/// (`pr_coop_pN`) into the shared party inventory/credits before the creature is destroyed so
+/// progression and loot are never silently wiped on handoff, transition, or disconnect.
+fn salvage_custom_guest_inventory(sim: &mut PlaySim, custom_id: u32) {
+    let mut salvaged: Vec<tsl_world::Item> = Vec::new();
+    let mut gold = 0u32;
+    if let Some(Thing::Creature(c)) = sim
+        .runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(custom_id)))
+    {
+        gold = c.data.gold;
+        c.data.gold = 0;
+        salvaged.append(&mut c.data.inventory);
+        let equip = std::mem::take(&mut c.data.equipment);
+        for (slot, item) in equip {
+            if matches!(slot, 0x4000 | 0x8000 | 0x1_0000 | 0x2_0000) {
+                continue;
+            }
+            if slot == 0x02 && item.object.tag.eq_ignore_ascii_case(b"g_a_clothes01") && item.stack_size <= 1 {
+                continue;
+            }
+            salvaged.push(item);
+        }
+    }
+    if gold > 0
+        && let Some(t) = sim.runner.server.party.table.as_mut()
+    {
+        t.credits = t.credits.saturating_add(i64::from(gold));
+    }
+    for mut item in salvaged {
+        item.possessor = ObjectId(tsl_nwscript::commands::INVALID);
+        sim.runner.server.party.items.push(item);
+    }
+}
+
+/// Strict allowlist of safe gameplay client-to-server messages that a remote guest may submit.
+/// Explicitly rejects dialogue hijack (`20/3`, `6/8`), cheats (`15/*`), module save/load/kick
+/// (`3/*`), server shutdown (`0x2f/*`), admin/rest (`6/0x18`, `6/0x19`), and oversized frames.
+fn guest_input_allowed(frame: &[u8]) -> bool {
+    if frame.len() < 3 || frame.len() > 4096 || frame[0] != tsl_net::toserver::PLAYER_TO_SERVER {
+        return false;
+    }
+    matches!(
+        (frame[1], frame[2]),
+        (6, 2)
+            | (6, 3)
+            | (6, 6)
+            | (6, 7)
+            | (6, 9)
+            | (6, 0x0a)
+            | (6, 0x0b)
+            | (6, 0x0c)
+            | (6, 0x12)
+            | (6, 0x21)
+            | (6, 0x24)
+            | (6, 0x25)
+            | (6, 0x26)
+            | (12, 1)
+            | (12, 7)
+            | (13, 1)
+            | (25, 2)
+    )
+}
+
 fn host_events(s: &mut Session, sim: &mut PlaySim, play: Option<&Play>, events: &mut Vec<Event>) {
     for e in events.drain(..) {
         match e {
             Event::Connected { player, peer } => {
                 println!("coop: {peer} connected as player {player:?}");
+                let peer_ip = peer_ip_of(&peer);
                 s.guests.retain(|g| g.player != player);
-                s.guests.push(Guest { player, name: peer, join: None, creature: None, is_custom: false, last_move: None, applied: 0, inputs: Vec::new(), known: HashSet::new() });
+                s.guests.push(Guest {
+                    player,
+                    peer_ip,
+                    name: peer,
+                    join: None,
+                    creature: None,
+                    spectating: false,
+                    is_custom: false,
+                    last_move: None,
+                    applied: 0,
+                    inputs: Vec::new(),
+                    known: HashSet::new(),
+                });
             }
             Event::Frame { player, frame } => {
                 let decoded = wire::decode(&frame);
@@ -1028,7 +1173,7 @@ fn host_events(s: &mut Session, sim: &mut PlaySim, play: Option<&Play>, events: 
                         remote_pause(s, on, &who);
                         // The other guests follow too.
                         let f = Frame::Pause(on);
-                        let others: Vec<PlayerId> = s.guests.iter().filter(|g| g.player != player && g.creature.is_some()).map(|g| g.player).collect();
+                        let others: Vec<PlayerId> = s.guests.iter().filter(|g| g.player != player && g.in_game()).map(|g| g.player).collect();
                         for p in others {
                             s.send(p, &f);
                         }
@@ -1045,10 +1190,13 @@ fn host_events(s: &mut Session, sim: &mut PlaySim, play: Option<&Play>, events: 
                     if let Some(c) = g.creature {
                         release_creature(sim, c);
                         if g.is_custom {
+                            salvage_custom_guest_inventory(sim, c);
                             s.custom_bics.remove(&c);
                             sim.runner.destroy(c);
                         }
                         s.notice(format!("{} left the game ({reason:?})", g.name));
+                    } else if g.spectating {
+                        s.notice(format!("{} stopped spectating ({reason:?})", g.name));
                     } else {
                         println!("coop: player {player:?} ({}) closed: {reason:?}", g.name);
                     }
@@ -1070,18 +1218,36 @@ fn host_hello(s: &mut Session, sim: &mut PlaySim, play: Option<&Play>, player: P
     if h.protocol != wire::PROTOCOL {
         return refuse(s, player, format!("The host runs co-op protocol {} and you run {}: update both games to the same Project Redemption build.", wire::PROTOCOL, h.protocol), &module);
     }
-    if !s.hotjoin {
+    let peer_ip = s.guests.iter().find(|g| g.player == player).map(|g| g.peer_ip.clone()).unwrap_or_default();
+    if s.has_password {
+        if let Some(&(fails, last)) = s.auth_failures.get(&peer_ip) {
+            if fails >= MAX_AUTH_FAILURES && last.elapsed() < AUTH_LOCKOUT {
+                return refuse(s, player, "Too many failed password attempts. Try again in a moment.".into(), &module);
+            }
+            if last.elapsed() >= AUTH_LOCKOUT {
+                s.auth_failures.remove(&peer_ip);
+            }
+        }
+        if !wire::constant_time_eq(&h.password_hash, &s.password_hash) {
+            let entry = s.auth_failures.entry(peer_ip).or_insert((0, Instant::now()));
+            entry.0 = entry.0.saturating_add(1);
+            entry.1 = Instant::now();
+            return refuse(s, player, "Wrong lobby password.".into(), &module);
+        }
+        s.auth_failures.remove(&peer_ip);
+    }
+    let guest_key = h.name.trim().to_ascii_lowercase();
+    let returning_guest = !guest_key.is_empty() && s.admitted_guests.contains(&guest_key);
+    if !s.hotjoin && !returning_guest {
         return refuse(s, player, "Hotjoin is locked by the host.".into(), &module);
     }
-    if s.has_password && !wire::constant_time_eq(&h.password_hash, &s.password_hash) {
-        return refuse(s, player, "Wrong lobby password.".into(), &module);
-    }
-    let active_guests = s.guests.iter().filter(|g| g.creature.is_some()).count();
+    let active_guests = s.guests.iter().filter(|g| g.in_game()).count();
     if 1 + active_guests >= usize::from(s.max_players) {
         return refuse(s, player, format!("Lobby is full ({}/{} players).", 1 + active_guests, s.max_players), &module);
     }
     let ours = fingerprint(&s.game);
-    if h.fingerprint != 0 && h.fingerprint != ours {
+    // Reject fingerprint == 0 whenever host has a real fingerprint so mismatched mod installs cannot bypass verification.
+    if ours != 0 && h.fingerprint != ours {
         return refuse(
             s,
             player,
@@ -1093,6 +1259,7 @@ fn host_hello(s: &mut Session, sim: &mut PlaySim, play: Option<&Play>, player: P
     s.guests[i].name = if h.name.trim().is_empty() { format!("Player {}", player.0) } else { h.name.trim().to_string() };
     s.guests[i].join = Some(h.join);
     let name = s.guests[i].name.clone();
+    s.admitted_guests.insert(name.to_ascii_lowercase());
     let free_count = free_companion_count(s, sim);
     match h.join {
         JoinKind::Download => {
@@ -1111,27 +1278,28 @@ fn host_hello(s: &mut Session, sim: &mut PlaySim, play: Option<&Play>, player: P
         }
         JoinKind::Play => {
             let host_pc = sim.runner.server.party.controlled_creature();
-            let (creature, is_custom) = if let Some(comp) = free_companion(s, sim) {
-                (comp, false)
-            } else if !h.bic.is_empty() {
+            let solo_zone = is_solo_only_module(&module);
+            let (creature_opt, is_custom, spectating) = if let Some(comp) = free_companion(s, sim) {
+                (Some(comp), false, false)
+            } else if !h.bic.is_empty() && !solo_zone {
                 let (spot, facing) = guest_spawn_spot(sim, host_pc, player.0);
                 let tag = format!("pr_coop_p{}", player.0);
                 match tsl_sim::create::spawn_bic_creature(&mut sim.runner, &h.bic, spot, facing, tag.as_bytes()) {
                     Ok(id) => {
                         s.custom_bics.insert(id, h.bic.clone());
-                        (id, true)
+                        (Some(id), true, false)
                     }
                     Err(e) => return refuse(s, player, format!("The host could not spawn your custom character: {e}"), &module),
                 }
             } else {
-                return refuse(
-                    s,
-                    player,
-                    "The host's party has no free companion yet. Create a Guest Character in the Co-op menu (or pass --coop-bic FILE) to join as an extra party member until companions join.".into(),
-                    &module,
-                );
+                // Canonical solo section (001ebo T3-M4, 103per T3, 303/304nar, 902mal Remote) or
+                // no free companion + no guest.bic: enter Spectator mode cleanly instead of kicking
+                // the guest or injecting an unauthorized combatant into solo scripting.
+                (None, false, true)
             };
-            take_creature(sim, creature);
+            if let Some(creature) = creature_opt {
+                take_creature(sim, creature);
+            }
             let area = creature_ids(sim);
             let host_name = s.name.clone();
             // Every creature of the area first, so the guest can pair its own with the host's
@@ -1139,33 +1307,104 @@ fn host_hello(s: &mut Session, sim: &mut PlaySim, play: Option<&Play>, player: P
             let roster: Vec<wire::SpawnInfo> = area.iter().filter_map(|&id| spawn_info(s, sim, id)).collect();
             s.send(player, &Frame::Spawn(roster));
             let g = &mut s.guests[i];
-            g.creature = Some(creature);
+            g.creature = creature_opt;
+            g.spectating = spectating;
             g.is_custom = is_custom;
             g.applied = 0;
             g.known = area.iter().copied().collect();
-            let who = name_of(sim, creature);
-            let welcome = if is_custom {
-                format!("Welcome, {name}. You joined as {who} (custom character until a companion joins).")
-            } else {
-                format!("Welcome, {name}. You play {who}.")
+            let assign_id = creature_opt.unwrap_or(tsl_nwscript::commands::INVALID);
+            let welcome = match creature_opt {
+                Some(creature) if is_custom => {
+                    let who = name_of(sim, creature);
+                    format!("Welcome, {name}. You joined as {who} (custom character until a companion joins).")
+                }
+                Some(creature) => {
+                    let who = name_of(sim, creature);
+                    format!("Welcome, {name}. You play {who}.")
+                }
+                None if solo_zone => format!("Welcome, {name}. Solo section ({module}) — spectating until companions return."),
+                None => format!("Welcome, {name}. No free companion yet — spectating until a companion joins."),
             };
             s.send(player, &Frame::Verdict(wire::Verdict { ok: true, text: welcome, host_name, module: module.clone(), free_companions: free_count }));
-            s.send(player, &Frame::Assign(wire::Assign { creature, host_creature: host_pc, module }));
+            s.send(player, &Frame::Assign(wire::Assign { creature: assign_id, host_creature: host_pc, module }));
             if s.viewer_paused == Some(true) {
                 s.send(player, &Frame::Pause(true));
             }
-            if is_custom {
-                s.notice(format!("{name} joined as {who} (extra party member)"));
-            } else {
-                s.notice(format!("{name} joined the game as {who}"));
+            match creature_opt {
+                Some(creature) if is_custom => {
+                    let who = name_of(sim, creature);
+                    s.notice(format!("{name} joined as {who} (extra party member)"));
+                }
+                Some(creature) => {
+                    let who = name_of(sim, creature);
+                    s.notice(format!("{name} joined the game as {who}"));
+                }
+                None => s.notice(format!("{name} joined in spectator mode")),
             }
             send_replica(s, sim);
         }
     }
 }
 
-/// Hands any guest currently playing a temporary custom character over to a newly recruited party
-/// companion as soon as one is available in the area and no conversation is active.
+/// Reconciles live guest assignments against solo-section creature deletions (`SwitchPlayerCharacter`,
+/// `RemovePartyMember`) and host party leader switches (`Tab` / `SetPartyLeader`).
+fn host_reconcile_guests(s: &mut Session, sim: &mut PlaySim) {
+    let host_pc = sim.runner.server.party.controlled_creature();
+    let module = sim.runner.server.module.name.to_ascii_lowercase();
+    let indices: Vec<usize> = (0..s.guests.len()).collect();
+    for idx in indices {
+        let Some(c) = s.guests[idx].creature else { continue };
+        let deleted = sim.runner.creature_of(c).is_none();
+        let claimed_by_host = c == host_pc;
+        if !deleted && !claimed_by_host {
+            continue;
+        }
+        let player = s.guests[idx].player;
+        let guest_name = s.guests[idx].name.clone();
+        let was_custom = s.guests[idx].is_custom;
+        release_creature(sim, c);
+        if was_custom {
+            if !deleted {
+                salvage_custom_guest_inventory(sim, c);
+                sim.runner.destroy(c);
+            }
+            s.custom_bics.remove(&c);
+        }
+        s.guests[idx].creature = None;
+        s.guests[idx].is_custom = false;
+        s.guests[idx].last_move = None;
+        s.guests[idx].applied = 0;
+
+        if let Some(comp) = free_companion(s, sim) {
+            let need_spawn = !s.guests[idx].known.contains(&comp);
+            let comp_spawn = need_spawn.then(|| spawn_info(s, sim, comp)).flatten();
+            take_creature(sim, comp);
+            s.guests[idx].creature = Some(comp);
+            s.guests[idx].spectating = false;
+            s.guests[idx].known.insert(comp);
+            let who = name_of(sim, comp);
+            if let Some(info) = comp_spawn {
+                s.send(player, &Frame::Spawn(vec![info]));
+            }
+            s.send(player, &Frame::Assign(wire::Assign { creature: comp, host_creature: host_pc, module: module.clone() }));
+            s.send(player, &Frame::Notice(format!("Reassigned to {who}")));
+            s.notice(format!("{guest_name} reassigned to {who}"));
+        } else {
+            s.guests[idx].spectating = true;
+            s.send(player, &Frame::Assign(wire::Assign { creature: tsl_nwscript::commands::INVALID, host_creature: host_pc, module: module.clone() }));
+            let reason = if claimed_by_host {
+                "Host took control of the party leader — spectating until a companion is free."
+            } else {
+                "Solo section — spectating host until a companion returns."
+            };
+            s.send(player, &Frame::Notice(reason.into()));
+            s.notice(format!("{guest_name} entered spectator mode"));
+        }
+    }
+}
+
+/// Hands any guest currently playing a temporary custom character (or spectating) over to a newly
+/// available party companion as soon as one is in the area and no conversation is active.
 fn host_check_companion_handoff(s: &mut Session, sim: &mut PlaySim) {
     let dlg = &sim.runner.server.dialogue;
     if dlg.gui_owner != 0 && dlg.gui_owner != tsl_nwscript::commands::INVALID {
@@ -1173,34 +1412,51 @@ fn host_check_companion_handoff(s: &mut Session, sim: &mut PlaySim) {
     }
     let host_pc = sim.runner.server.party.controlled_creature();
     let module = sim.runner.server.module.name.to_ascii_lowercase();
-    let custom_indices: Vec<usize> = s.guests.iter().enumerate().filter(|(_, g)| g.is_custom && g.creature.is_some()).map(|(i, _)| i).collect();
-    for idx in custom_indices {
+    let eligible: Vec<usize> = s
+        .guests
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| (g.is_custom && g.creature.is_some()) || g.spectating)
+        .map(|(i, _)| i)
+        .collect();
+    for idx in eligible {
         let Some(comp) = free_companion(s, sim) else { break };
-        let Some(old) = s.guests[idx].creature else { continue };
+        let old = s.guests[idx].creature;
+        let was_custom = s.guests[idx].is_custom;
         let player = s.guests[idx].player;
         let guest_name = s.guests[idx].name.clone();
         // Announce the companion before assigning it if the guest doesn't know about it yet.
         let need_spawn = !s.guests[idx].known.contains(&comp);
         let comp_spawn = need_spawn.then(|| spawn_info(s, sim, comp)).flatten();
         take_creature(sim, comp);
-        release_creature(sim, old);
-        s.custom_bics.remove(&old);
-        sim.runner.destroy(old);
+        if let Some(old_id) = old {
+            release_creature(sim, old_id);
+            if was_custom {
+                salvage_custom_guest_inventory(sim, old_id);
+                s.custom_bics.remove(&old_id);
+                sim.runner.destroy(old_id);
+            }
+        }
         {
             let g = &mut s.guests[idx];
             g.creature = Some(comp);
+            g.spectating = false;
             g.is_custom = false;
             g.applied = 0;
             g.last_move = None;
             g.known.insert(comp);
-            g.known.remove(&old);
+            if let Some(old_id) = old {
+                g.known.remove(&old_id);
+            }
         }
         let who = name_of(sim, comp);
         if let Some(info) = comp_spawn {
             s.send(player, &Frame::Spawn(vec![info]));
         }
         s.send(player, &Frame::Assign(wire::Assign { creature: comp, host_creature: host_pc, module: module.clone() }));
-        s.send(player, &Frame::Gone(vec![old]));
+        if let Some(old_id) = old {
+            s.send(player, &Frame::Gone(vec![old_id]));
+        }
         s.send(player, &Frame::Notice(format!("{who} joined the party — you are now playing {who}")));
         s.notice(format!("{guest_name} took over {who}"));
     }
@@ -1228,7 +1484,7 @@ fn release_creature(sim: &mut PlaySim, c: u32) {
 /// The host's game saved now and streamed to `player`, then the connection closed (the guest
 /// reconnects to play once it has loaded it).
 fn stream_save(s: &mut Session, sim: &PlaySim, play: &Play, player: PlayerId) -> Result<String, String> {
-    let out = coop_dir().join("host_stream").join("000000 - COOP");
+    let out = coop_dir().join("host_stream").join(format!("p{}_000000 - COOP", player.0));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let module = sim.runner.server.module.name.to_ascii_lowercase();
@@ -1242,6 +1498,7 @@ fn stream_save(s: &mut Session, sim: &PlaySim, play: &Play, player: PlayerId) ->
             }
         }
     }
+    let _ = std::fs::remove_dir_all(&out);
     let total: usize = files.iter().map(|f| f.1.len()).sum();
     for (name, bytes) in &files {
         for f in wire::save_file_frames(name, bytes, SAVE_CHUNK) {
@@ -1255,9 +1512,15 @@ fn stream_save(s: &mut Session, sim: &PlaySim, play: &Play, player: PlayerId) ->
 
 /// Each playing guest's last move and messages, on its creature.
 fn host_apply_moves(s: &mut Session, sim: &mut PlaySim) {
+    host_reconcile_guests(s, sim);
+    let host_pc = sim.runner.server.party.controlled_creature();
     for g in &mut s.guests {
-        let Some(c) = g.creature else { continue };
-        if sim.runner.creature_of(c).is_none() {
+        let Some(c) = g.creature else {
+            g.inputs.clear();
+            continue;
+        };
+        if c == host_pc || sim.runner.creature_of(c).is_none() {
+            g.inputs.clear();
             continue;
         }
         if let Some(m) = g.last_move
@@ -1277,9 +1540,13 @@ fn host_apply_moves(s: &mut Session, sim: &mut PlaySim) {
             }
         }
         for frame in std::mem::take(&mut g.inputs) {
-            let out = sim.runner.handle_client_frame(crate::play_input::PLAYER, c, &frame);
             let major = frame.get(1).copied().unwrap_or(0);
             let minor = frame.get(2).copied().unwrap_or(0);
+            if !guest_input_allowed(&frame) {
+                println!("coop: rejected disallowed guest message {major}/{minor:#x} from {}", g.name);
+                continue;
+            }
+            let out = sim.runner.handle_client_frame(crate::play_input::PLAYER, c, &frame);
             println!(
                 "coop: {}'s message {major}/{minor:#x} on {c:#x}: {}",
                 g.name,
@@ -1343,7 +1610,7 @@ fn send_replica(s: &mut Session, sim: &PlaySim) {
     let mut sends: Vec<(PlayerId, Vec<Vec<u8>>)> = Vec::new();
     let custom_bics = &s.custom_bics;
     for g in &mut s.guests {
-        if g.creature.is_none() {
+        if !g.in_game() {
             continue;
         }
         let mut frames = Vec::new();
@@ -1396,18 +1663,62 @@ pub fn host_travelling(sim: &mut PlaySim, module: &str) {
             return;
         }
         let f = Frame::Travel(module.to_string());
-        let playing: Vec<(PlayerId, u32, bool)> = s.guests.iter().filter_map(|g| g.creature.map(|c| (g.player, c, g.is_custom))).collect();
-        for (p, c, is_custom) in playing {
+        let playing: Vec<(PlayerId, Option<u32>, bool, String)> = s
+            .guests
+            .iter()
+            .filter(|g| g.in_game())
+            .map(|g| (g.player, g.creature, g.is_custom, g.name.clone()))
+            .collect();
+        for (p, c_opt, is_custom, name) in playing {
+            s.admitted_guests.insert(name.to_ascii_lowercase());
             s.send(p, &f);
             s.transport.close(p);
-            release_creature(sim, c);
-            if is_custom {
-                s.custom_bics.remove(&c);
-                sim.runner.destroy(c);
+            if let Some(c) = c_opt {
+                release_creature(sim, c);
+                if is_custom {
+                    salvage_custom_guest_inventory(sim, c);
+                    s.custom_bics.remove(&c);
+                    sim.runner.destroy(c);
+                }
             }
         }
-        s.guests.retain(|g| g.creature.is_none());
+        s.guests.retain(|g| !g.in_game());
         s.notice(format!("Travelling to {module}: your friends will rejoin when you arrive"));
+    });
+}
+
+/// Notifies connected guests when the host loads a save (Quickload F5 or Load Game menu) so
+/// stale creature/object IDs are cleared and guests cleanly re-download and rejoin the loaded save.
+pub fn host_reloaded_save(sim: Option<&mut PlaySim>, module: &str) {
+    with(|s| {
+        if s.role != Role::Host {
+            return;
+        }
+        let label = if module.is_empty() { "loaded save" } else { module };
+        let f = Frame::Travel(label.to_string());
+        let playing: Vec<(PlayerId, Option<u32>, bool, String)> = s
+            .guests
+            .iter()
+            .filter(|g| g.in_game())
+            .map(|g| (g.player, g.creature, g.is_custom, g.name.clone()))
+            .collect();
+        let mut sim = sim;
+        for (p, c_opt, is_custom, name) in playing {
+            s.admitted_guests.insert(name.to_ascii_lowercase());
+            s.send(p, &f);
+            s.transport.close(p);
+            if let (Some(sim_ref), Some(c)) = (sim.as_deref_mut(), c_opt) {
+                release_creature(sim_ref, c);
+                if is_custom {
+                    salvage_custom_guest_inventory(sim_ref, c);
+                    sim_ref.runner.destroy(c);
+                }
+            }
+        }
+        s.guests.retain(|g| !g.in_game());
+        s.custom_bics.clear();
+        s.combat = wire::Combat::default();
+        s.notice(format!("Loaded save ({label}): connected friends will resync and rejoin"));
     });
 }
 
@@ -1435,7 +1746,10 @@ fn guest_events(s: &mut Session, sim: &mut PlaySim, events: &mut Vec<Event>) {
                 Ok(Frame::Gone(ids)) => {
                     for id in ids {
                         let g = s.guest_id(id);
-                        if Some(g) != s.assigned && sim.runner.creature_of(g).is_some() {
+                        if Some(g) == s.assigned {
+                            s.assigned = None;
+                        }
+                        if sim.runner.creature_of(g).is_some() {
                             sim.runner.destroy(g);
                         }
                         s.map.remove(&id);
@@ -1468,13 +1782,25 @@ fn guest_events(s: &mut Session, sim: &mut PlaySim, events: &mut Vec<Event>) {
 }
 
 fn guest_assign(s: &mut Session, sim: &mut PlaySim, a: wire::Assign) {
+    s.host_creature = s.guest_id(a.host_creature);
+    if a.creature == tsl_nwscript::commands::INVALID {
+        // Spectator mode (canonical solo section or waiting for a companion): follow the host PC.
+        s.assigned = None;
+        if s.host_creature != tsl_nwscript::commands::INVALID && sim.runner.creature_of(s.host_creature).is_some() {
+            sim.runner.server.party.controlled = Some(s.host_creature);
+            sim.runner.server.party.client_slots = vec![s.host_creature];
+        }
+        sim.runner.server.party.client_follow.on = false;
+        let host_pc = name_of(sim, s.host_creature);
+        s.notice(format!("Spectating {host_pc} — you will automatically take control when a companion joins"));
+        return;
+    }
     let mine = s.guest_id(a.creature);
     if sim.runner.creature_of(mine).is_none() {
         s.notice(format!("The host gave you a creature ({:#x}) this game doesn't have: are you in the same area?", a.creature));
         return;
     }
     s.assigned = Some(mine);
-    s.host_creature = s.guest_id(a.host_creature);
     sim.runner.clear_all_actions(mine, true);
     sim.runner.server.party.controlled = Some(mine);
     // Put the guest's assigned character into slot 0 of the guest's client HUD party slots so the
@@ -1703,9 +2029,65 @@ pub fn guest_input(frame: &[u8]) -> bool {
     .unwrap_or(false)
 }
 
-/// Rewrites every 4-byte little-endian object id in a client message's body that this game made
-/// itself (with the client bit) to the host's. Only ids found in the map are touched.
+/// Remaps typed object ID fields inside a client-to-server message from guest IDs to host IDs
+/// using `tsl_net::toserver::client::Message::read`/`write` so negative IEEE-754 float coordinates
+/// (`UseSkill`, `UseItem`, `Cast`) and arbitrary payloads can never be corrupted by byte scanning.
 fn remap_ids(frame: &mut [u8], host_of: impl Fn(u32) -> u32) {
+    let map_id = |id: u32| -> u32 {
+        if id & 0x8000_0000 != 0 {
+            let raw = id & 0x7fff_ffff;
+            let h = host_of(raw);
+            if h != raw { h | 0x8000_0000 } else { id }
+        } else {
+            id
+        }
+    };
+    if let Some(mut msg) = tsl_net::toserver::client::Message::read(frame) {
+        use tsl_net::toserver::client::Message;
+        match &mut msg {
+            Message::Attack { target, .. }
+            | Message::Talk { target }
+            | Message::Use { target }
+            | Message::Input25 { target } => *target = map_id(*target),
+            Message::OpenDoor { door, .. } => *door = map_id(*door),
+            Message::UseSkill { target, .. } => *target = map_id(*target),
+            Message::UseItem { item, target, .. } => {
+                *item = map_id(*item);
+                if let Some(t) = target {
+                    *t = map_id(*t);
+                }
+            }
+            Message::Unlock { target, item } => {
+                *target = map_id(*target);
+                *item = map_id(*item);
+            }
+            Message::Cast { target, .. } => {
+                if let Some(t) = target {
+                    *t = map_id(*t);
+                }
+            }
+            Message::GiveItem { from, item, to, .. } => {
+                *from = map_id(*from);
+                *item = map_id(*item);
+                *to = map_id(*to);
+            }
+            Message::Input26 { object, .. } => *object = map_id(*object),
+            Message::Equip { item, .. } => *item = map_id(*item),
+            Message::Unequip { item, to } => {
+                *item = map_id(*item);
+                *to = map_id(*to);
+            }
+            Message::DialogReply { owner, .. } => *owner = map_id(*owner),
+            Message::ContainerClose { container, .. } => *container = map_id(*container),
+            _ => {}
+        }
+        let rewritten = msg.write();
+        if rewritten.len() == frame.len() {
+            frame.copy_from_slice(&rewritten);
+        }
+        return;
+    }
+    // Fallback for unrecognized/synthetic frames only.
     let mut i = 3;
     while i + 4 <= frame.len() {
         let v = u32::from_le_bytes([frame[i], frame[i + 1], frame[i + 2], frame[i + 3]]);
@@ -1771,6 +2153,68 @@ mod tests {
         remap_ids(&mut f, |id| if id == 0x450 { 0x460 } else { id });
         assert_eq!(u32::from_le_bytes(f[3..7].try_into().unwrap()), 0x8000_0460);
         assert_eq!(u32::from_le_bytes(f[7..11].try_into().unwrap()), 0x8000_0010);
+    }
+
+    #[test]
+    fn typed_remap_ids_does_not_corrupt_negative_float_coordinates() {
+        use tsl_net::toserver::client::Message;
+        // Choose a negative float whose IEEE-754 bits have bit 31 set and low 31 bits == 0x450:
+        // 0x8000_0450 is a negative subnormal float; also test normal negative float bits.
+        let evil_bits = 0xc120_0000u32; // -10.0f32 (low 31 bits = 0x4120_0000)
+        let msg = Message::Cast {
+            spell: 7,
+            a: 0,
+            b: 0,
+            c: 0,
+            last: false,
+            target: Some(0x8000_0450),
+            location: Some([evil_bits, 0x8000_0450, 0.0f32.to_bits()]),
+        };
+        let mut frame = msg.write();
+        remap_ids(&mut frame, |id| match id {
+            0x450 => 0x999,
+            0x4120_0000 => 0x777,
+            _ => id,
+        });
+        let decoded = Message::read(&frame).expect("valid Cast message");
+        match decoded {
+            Message::Cast { target, location, .. } => {
+                assert_eq!(target, Some(0x8000_0999), "typed target object ID must remap");
+                assert_eq!(location, Some([evil_bits, 0x8000_0450, 0]), "float coordinates must NEVER be rewritten");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn guest_input_allowlist_blocks_dialogue_cheats_and_admin_frames() {
+        use tsl_net::toserver::client::Message;
+        assert!(guest_input_allowed(&Message::Attack { target: 1, feat: 0 }.write()));
+        assert!(guest_input_allowed(&Message::OpenDoor { door: 1, kind: 0x2725 }.write()));
+        assert!(guest_input_allowed(&Message::Cast { spell: 1, a: 0, b: 0, c: 0, last: false, target: None, location: None }.write()));
+        assert!(guest_input_allowed(&Message::Equip { item: 1, slot: 2 }.write()));
+        // Disallowed: dialogue hijack, talk, cheats, module save/load, shutdown, oversized.
+        assert!(!guest_input_allowed(&Message::DialogReply { owner: 1, link: 0, abort: 1, entry: 0 }.write()));
+        assert!(!guest_input_allowed(&Message::Talk { target: 1 }.write()));
+        assert!(!guest_input_allowed(&Message::Cheat2.write()));
+        assert!(!guest_input_allowed(&Message::Cheat4.write()));
+        assert!(!guest_input_allowed(&Message::ModuleSave { number: 1, name: b"x".to_vec(), other: b"y".to_vec() }.write()));
+        assert!(!guest_input_allowed(&Message::ModuleLoad { number: 1, name: b"x".to_vec(), module: b"m".to_vec() }.write()));
+        assert!(!guest_input_allowed(&[b'p', 0x2f, 0]));
+        assert!(!guest_input_allowed(&[b'p', 6, 0x18]));
+        assert!(!guest_input_allowed(&[b'p', 6, 0x19]));
+        assert!(!guest_input_allowed(&vec![b'p'; 5000]));
+    }
+
+    #[test]
+    fn solo_only_modules_and_peer_ip_parsing() {
+        assert!(is_solo_only_module("001EBO"));
+        assert!(is_solo_only_module("103per"));
+        assert!(is_solo_only_module("304nar"));
+        assert!(is_solo_only_module("902mal"));
+        assert!(!is_solo_only_module("203tel"));
+        assert_eq!(peer_ip_of("192.168.1.42:54321"), "192.168.1.42");
+        assert_eq!(peer_ip_of("[::1]:5121"), "::1");
     }
 
     #[test]

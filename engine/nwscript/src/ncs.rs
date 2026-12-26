@@ -166,10 +166,14 @@ pub struct Instruction {
 }
 
 impl Instruction {
-    /// Absolute target of JMP/JSR/JZ/JNZ.
+    /// Absolute target of JMP/JSR/JZ/JNZ, or `None` if not a jump or if the target lies before
+    /// `CODE_START` (preventing negative offsets like `-1` from colliding with `END`).
     pub fn jump_target(&self) -> Option<usize> {
         match (self.op, &self.arg) {
-            (Op::Jmp | Op::Jsr | Op::Jz | Op::Jnz, Arg::Int(rel)) => Some((self.offset as i64 + *rel as i64) as usize),
+            (Op::Jmp | Op::Jsr | Op::Jz | Op::Jnz, Arg::Int(rel)) => {
+                let target = self.offset as i64 + *rel as i64;
+                (target >= CODE_START as i64).then_some(target as usize)
+            }
             _ => None,
         }
     }

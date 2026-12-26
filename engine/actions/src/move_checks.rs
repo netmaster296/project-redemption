@@ -51,6 +51,8 @@ pub const FOLLOW_KIND_RUN_BACK: u32 = 5;
 pub const GROUP_NEW: u16 = 0xffff;
 /// How many times the move-away check cancels before the lift declines (the game would loop).
 pub const CANCEL_LIMIT: usize = 4096;
+/// Maximum re-queue attempts for move-check retries before breaking out of an unreachable loop.
+pub const MOVE_RETRY_CAP: u32 = 32;
 
 /// The request words the inter-area check reads and writes (CPathfindInformation).
 pub mod request {
@@ -490,8 +492,13 @@ pub fn check_move_to_object<W: MoveCheckWorld + ?Sized>(world: &mut W, node: &Ch
     }
     let elsewhere = area != world.area()?;
     if elsewhere || !world.in_use_range(target, 0.0, 0, 0)? {
+        let retries = node.word(2);
+        if retries >= MOVE_RETRY_CAP {
+            world.call(MoveCall::SetLockOrientation { target: INVALID, flag: 0 })?;
+            return fail(world, 0x5bc100, "the move-to-object check: exceeded maximum move retries");
+        }
         let area_id = world.area_object_id(area)?;
-        let params = vec![Param::Object(target), Param::Int(run as i32)];
+        let params = vec![Param::Object(target), Param::Int(run as i32), Param::Int((retries + 1) as i32)];
         world.call(MoveCall::AddActionToFront { kind: kind::CHECK_MOVE_TO_OBJECT, group: node.group, params })?;
         world.call(MoveCall::AddMoveToFront(move_again(node.group, point, area_id, target, run, quiet(range), 0, 0, 0)))?;
         world.call(MoveCall::AddPathfindingWait { group: node.group, seconds: 0.0 })?;
@@ -541,6 +548,10 @@ pub fn check_move_to_object_radius<W: MoveCheckWorld + ?Sized>(world: &mut W, no
     let extra = if keep { r(left) } else { 0.0 };
     let in_range = world.in_use_range(target, extra, list_mode, 0)?;
     if elsewhere || !in_range {
+        let retries = node.word(7);
+        if retries >= MOVE_RETRY_CAP {
+            return fail(world, 0x5bc500, "the move-to-object radius check: exceeded maximum move retries");
+        }
         let area_id = world.area_object_id(area)?;
         let params = vec![
             Param::Object(target),
@@ -550,6 +561,7 @@ pub fn check_move_to_object_radius<W: MoveCheckWorld + ?Sized>(world: &mut W, no
             Param::Int(word4 as i32),
             Param::Int(list_mode as i32),
             Param::Int(word6 as i32),
+            Param::Int((retries + 1) as i32),
         ];
         world.call(MoveCall::AddActionToFront { kind: kind::CHECK_MOVE_TO_OBJECT_RADIUS, group: node.group, params })?;
         world.call(MoveCall::AddMoveToFront(move_again(node.group, point, area_id, target, run, quiet(range_a), 0, 1, word6)))?;
@@ -626,14 +638,18 @@ pub fn check_move_to_point<W: MoveCheckWorld + ?Sized>(world: &mut W, node: &Che
         square <= dot(d, d)
     };
     if far {
-        let sixth = world.memory_word(run)?;
+        let retries = node.word(6);
+        if retries >= MOVE_RETRY_CAP {
+            return fail(world, 0x5bc900, "AIActionCheckMoveToPoint: exceeded maximum move retries");
+        }
         let params = vec![
             Param::Float(point[0]),
             Param::Float(point[1]),
             Param::Float(point[2]),
             Param::Object(area_id),
             Param::Object(target),
-            Param::Int(sixth as i32),
+            Param::Int(run as i32),
+            Param::Int((retries + 1) as i32),
         ];
         world.call(MoveCall::AddActionToFront { kind: kind::CHECK_MOVE_TO_POINT, group: node.group, params })?;
         world.call(MoveCall::AddMoveToFront(move_again(node.group, point.map(quiet), area_id, target, run, 0.0, 0, 0, 0)))?;
@@ -664,6 +680,10 @@ pub fn check_move_to_point_radius<W: MoveCheckWorld + ?Sized>(world: &mut W, nod
         square < dot(d, d)
     };
     if far {
+        let retries = node.word(8);
+        if retries >= MOVE_RETRY_CAP {
+            return fail(world, 0x5bcc00, "AIActionCheckMoveToPointRadius: exceeded maximum move retries");
+        }
         let params = vec![
             Param::Float(point[0]),
             Param::Float(point[1]),
@@ -673,6 +693,7 @@ pub fn check_move_to_point_radius<W: MoveCheckWorld + ?Sized>(world: &mut W, nod
             Param::Int(run as i32),
             Param::Float(range),
             Param::Int(word7 as i32),
+            Param::Int((retries + 1) as i32),
         ];
         world.call(MoveCall::AddActionToFront { kind: kind::CHECK_MOVE_TO_POINT_RADIUS, group: node.group, params })?;
         world.call(MoveCall::AddMoveToFront(move_again(node.group, point.map(quiet), area_id, target, run, quiet(range), 0, 0, word7)))?;

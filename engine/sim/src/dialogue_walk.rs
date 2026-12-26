@@ -79,14 +79,19 @@ pub fn owners_of(runner: &Runner, resref: &str) -> Vec<u32> {
     area.list.iter().map(|id| id.0).filter(|&id| dialogue::own_conversation(runner, id).is_some_and(|c| c.eq_ignore_ascii_case(resref))).collect()
 }
 
-/// An owner for a DLG no object holds (one a script starts): the first creature of the area
-/// outside the party, else the first placeable, else the player.
+/// An owner for a DLG no object holds (one a script starts): the first living creature of the area
+/// outside the party, else the first placeable, else the first non-party creature, else the player.
 pub fn stand_in_owner(runner: &Runner) -> u32 {
     let pc = dialogue::player_creature(runner);
     let Some(area) = runner.server.area.as_ref() else { return pc };
     let party = &runner.server.party.creatures;
-    let first = |want: fn(&Thing) -> bool| area.list.iter().map(|id| id.0).find(|&id| !party.contains(&id) && area.get(ObjectId(id)).is_some_and(want));
-    first(|t| matches!(t, Thing::Creature(_))).or_else(|| first(|t| matches!(t, Thing::Placeable(_)))).unwrap_or(pc)
+    let first = |want: &dyn Fn(u32, &Thing) -> bool| {
+        area.list.iter().map(|id| id.0).find(|&id| !party.contains(&id) && area.get(ObjectId(id)).is_some_and(|t| want(id, t)))
+    };
+    first(&|id, t| matches!(t, Thing::Creature(_)) && !runner.dead_or_dying(id))
+        .or_else(|| first(&|_, t| matches!(t, Thing::Placeable(_))))
+        .or_else(|| first(&|_, t| matches!(t, Thing::Creature(_))))
+        .unwrap_or(pc)
 }
 
 /// The checks after each step: the states the game's code can't be in.

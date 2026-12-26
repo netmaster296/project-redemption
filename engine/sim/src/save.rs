@@ -78,12 +78,65 @@ fn set(out: &mut Out, label: &str, f: F) {
     }
 }
 
+/// Encodes a `Situation` (both `ActionDoCommand` and `EventQueue` timed events) into a GFF struct,
+/// resolving raw `.ncs` bytecode from `resman` when `sit.code` is `None`.
+fn write_situation(sit: &crate::events::Situation, resman: &tsl_resman::ResMan, out: &mut Out) -> bool {
+    let owned_code: Vec<u8>;
+    let code: &[u8] = match sit.code.as_deref() {
+        Some(c) => c,
+        None => match resman.read(&sit.script, ResType(2010)).ok().flatten() {
+            Some(bytes) if bytes.len() >= tsl_nwscript::ncs::CODE_START => {
+                owned_code = bytes[tsl_nwscript::ncs::CODE_START..].to_vec();
+                &owned_code
+            }
+            _ => return false,
+        },
+    };
+    let ip = sit.action.resume_at.saturating_sub(tsl_nwscript::ncs::CODE_START) as u32;
+    out.int("CodeSize", code.len() as u32);
+    out.void("Code", code);
+    out.int("InstructionPtr", ip);
+    out.string("Name", sit.script.as_bytes());
+    let mut stack_entries = Vec::with_capacity(sit.action.stack.len());
+    for v in &sit.action.stack {
+        let mut elem = Out::new(0);
+        match v {
+            tsl_nwscript::vm::Value::Int(i) => {
+                elem.byte("Type", 3);
+                elem.int("Value", *i as u32);
+            }
+            tsl_nwscript::vm::Value::Float(f) => {
+                elem.byte("Type", 4);
+                elem.float("Value", f.to_bits());
+            }
+            tsl_nwscript::vm::Value::String(s) => {
+                elem.byte("Type", 5);
+                elem.string("Value", s.as_bytes());
+            }
+            tsl_nwscript::vm::Value::Object(o) => {
+                elem.byte("Type", 6);
+                elem.dword("Value", *o);
+            }
+            // Engine structs cannot be serialized into a standalone GFF stack frame.
+            tsl_nwscript::vm::Value::Engine(..) => return false,
+        }
+        stack_entries.push(elem);
+    }
+    let stack_len = stack_entries.len() as u32;
+    out.int("StackSize", stack_len);
+    let mut stack = Out::new(3);
+    stack.int("TotalSize", stack_len);
+    stack.int("BasePointer", sit.action.bp as u32);
+    if !stack_entries.is_empty() {
+        stack.list("Stack", stack_entries);
+    }
+    out.structure("Stack", stack);
+    true
+}
+
 /// The object state SaveObjectState writes (EffectList, VarTable, SWVarTable, ActionList,
-/// Commandable) refreshed in a carried struct from the simulation's state for the object: the
-/// script variables and Commandable where the struct has them. The effects and the action queue
-/// stay what the loaded struct had (the simulation has no writer for them); an entry made new
-/// for an object the simulation made gets the state a new object has.
-fn patch_state(entry: &mut Out, st: Option<&State>, new: bool, effects: bool) {
+/// Commandable) refreshed in a carried struct from the simulation's state for the object.
+fn patch_state(entry: &mut Out, st: Option<&State>, resman: &tsl_resman::ResMan, new: bool, effects: bool) {
     if new {
         if effects {
             entry.list("EffectList", Vec::new());
@@ -100,61 +153,59 @@ fn patch_state(entry: &mut Out, st: Option<&State>, new: bool, effects: bool) {
         if entry.get("Commandable").is_some() {
             set(entry, "Commandable", F::Value(tsl_world::gff::BYTE, st.commandable as u32));
         }
-        // Persist live non-empty ActionList nodes (e.g. looping ambient animations & ActionDoCommand
-        // continuations for Cantina musicians/dancers) when the entry already carries an ActionList.
-        if entry.get("ActionList").is_some() && !st.actions.nodes.is_empty() {
-            use crate::actions::Param;
-            use tsl_objects::actions::{ActionNode, Value, param};
-            struct SaveVm;
-            impl tsl_objects::action_gff::Situations<Option<Box<crate::events::Situation>>> for SaveVm {
-                fn load(&mut self, _: &dyn tsl_world::gff::Reader, _: u32) -> Option<Box<crate::events::Situation>> {
-                    None
-                }
-                fn save(&mut self, sit: &Option<Box<crate::events::Situation>>, out: &mut Out) {
-                    let Some(sit) = sit.as_deref() else { return };
-                    let code = sit.code.as_deref().unwrap_or(&[]);
-                    let ip = sit.action.resume_at.saturating_sub(tsl_nwscript::ncs::CODE_START) as u32;
-                    out.int("CodeSize", code.len() as u32);
-                    out.void("Code", code);
-                    out.int("InstructionPtr", ip);
-                    out.string("Name", sit.script.as_bytes());
-                    out.int("StackSize", 0);
-                    let mut stack = Out::new(3);
-                    stack.int("TotalSize", 0);
-                    out.structure("Stack", stack);
-                }
-            }
-            let mut queue: std::collections::VecDeque<ActionNode<Option<Box<crate::events::Situation>>>> =
-                std::collections::VecDeque::new();
-            let mut groups = tsl_objects::actions::Groups::default();
-            for n in &st.actions.nodes {
-                let mut args = Vec::with_capacity(n.params.len());
-                let mut ok = true;
-                for p in &n.params {
-                    match p {
-                        Param::Int(v) => args.push((param::INT, Value::Word(*v as u32))),
-                        Param::Float(v) => args.push((param::FLOAT, Value::Word(v.to_bits()))),
-                        Param::Object(v) => args.push((param::OBJECT, Value::Word(*v))),
-                        Param::String(s) => args.push((param::STRING, Value::Text(s.clone()))),
-                        Param::Situation(s) if s.code.is_some() && s.action.stack.is_empty() => {
-                            args.push((param::SITUATION, Value::Situation(Some(s.clone()))));
-                        }
-                        Param::Situation(_) => {
-                            ok = false;
-                            break;
-                        }
+        // Always overwrite ActionList when present (writing an empty list when the queue has
+        // drained so completed actions from a prior save never resurrect on reload).
+        if entry.get("ActionList").is_some() {
+            if st.actions.nodes.is_empty() {
+                set(entry, "ActionList", F::List(Vec::new()));
+            } else {
+                use crate::actions::Param;
+                use tsl_objects::actions::{ActionNode, Value, param};
+                struct SaveVm<'r>(&'r tsl_resman::ResMan);
+                impl tsl_objects::action_gff::Situations<Option<Box<crate::events::Situation>>> for SaveVm<'_> {
+                    fn load(&mut self, _: &dyn tsl_world::gff::Reader, _: u32) -> Option<Box<crate::events::Situation>> {
+                        None
+                    }
+                    fn save(&mut self, sit: &Option<Box<crate::events::Situation>>, out: &mut Out) {
+                        let Some(sit) = sit.as_deref() else { return };
+                        let _ = write_situation(sit, self.0, out);
                     }
                 }
-                if ok {
-                    tsl_objects::actions::add_action(&mut groups, &mut queue, n.kind, n.group, args);
+                let mut queue: std::collections::VecDeque<ActionNode<Option<Box<crate::events::Situation>>>> =
+                    std::collections::VecDeque::new();
+                let mut groups = tsl_objects::actions::Groups::default();
+                for n in &st.actions.nodes {
+                    let mut args = Vec::with_capacity(n.params.len());
+                    let mut ok = true;
+                    for p in &n.params {
+                        match p {
+                            Param::Int(v) => args.push((param::INT, Value::Word(*v as u32))),
+                            Param::Float(v) => args.push((param::FLOAT, Value::Word(v.to_bits()))),
+                            Param::Object(v) => args.push((param::OBJECT, Value::Word(*v))),
+                            Param::String(s) => args.push((param::STRING, Value::Text(s.clone()))),
+                            Param::Situation(s) => {
+                                let mut probe = Out::new(0);
+                                if write_situation(s, resman, &mut probe) {
+                                    args.push((param::SITUATION, Value::Situation(Some(s.clone()))));
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if ok {
+                        tsl_objects::actions::add_action(&mut groups, &mut queue, n.kind, n.group, args);
+                    }
                 }
-            }
-            if !queue.is_empty() {
                 let mut tmp = Out::new(0);
-                if tsl_objects::action_gff::save_action_list(&queue, &mut SaveVm, &mut tmp).is_ok()
+                if !queue.is_empty()
+                    && tsl_objects::action_gff::save_action_list(&queue, &mut SaveVm(resman), &mut tmp).is_ok()
                     && let Some(field) = tmp.get("ActionList").cloned()
                 {
                     set(entry, "ActionList", field);
+                } else {
+                    set(entry, "ActionList", F::List(Vec::new()));
                 }
             }
         }
@@ -163,7 +214,7 @@ fn patch_state(entry: &mut Out, st: Option<&State>, new: bool, effects: bool) {
 
 /// A creature's carried struct refreshed: the object state, and the values the rules work out
 /// (`Creature::rules_values`).
-fn patch_creature(entry: &mut Out, c: &WorldCreature, st: Option<&State>, rules: &dyn Rules, new: bool) {
+fn patch_creature(entry: &mut Out, c: &WorldCreature, st: Option<&State>, resman: &tsl_resman::ResMan, rules: &dyn Rules, new: bool) {
     // The saving throws, armour class and maximums as the rules work them out over the world's
     // creature, which holds what the game's does after a load - its equipped items' properties'
     // effects, its saved effects through their handlers ( "The loaded creatures
@@ -189,7 +240,7 @@ fn patch_creature(entry: &mut Out, c: &WorldCreature, st: Option<&State>, rules:
     // Persist the creature's current looping/posed animation (e.g. bar-seated `0x28b9`/`0x28ba`,
     // meditating, dancing) instead of leaving stale template `10000` (`PAUSE`) across saves.
     set(entry, "Animation", F::Value(tsl_world::gff::INT, c.object.animation));
-    patch_state(entry, st, new, true);
+    patch_state(entry, st, resman, new, true);
 }
 
 /// An area's objects by kind, in the area's list order (the order SaveGIT files them in), the
@@ -216,7 +267,7 @@ fn collect(area: &SimArea, skip: &dyn Fn(&WorldCreature) -> bool) -> Git {
 
 /// The GIT's list `label` with an entry for each object: the loaded one (by ObjectId) refreshed,
 /// or a new one.
-fn refresh_list(top: &mut Out, label: &str, struct_id: u32, objects: &[Listed], states: &HashMap<u32, State>, rules: &dyn Rules, has_state: bool) {
+fn refresh_list(top: &mut Out, label: &str, struct_id: u32, objects: &[Listed], states: &HashMap<u32, State>, resman: &tsl_resman::ResMan, rules: &dyn Rules, has_state: bool) {
     let old: HashMap<u32, &Out> = match top.get(label) {
         Some(F::List(l)) => l.iter().filter_map(|e| Some((e.value("ObjectId")?, e))).collect(),
         _ => HashMap::new(),
@@ -232,8 +283,8 @@ fn refresh_list(top: &mut Out, label: &str, struct_id: u32, objects: &[Listed], 
             }
         };
         match creature {
-            Some(c) => patch_creature(&mut e, c, states.get(&id.0), rules, fresh),
-            None => patch_state(&mut e, states.get(&id.0), fresh, has_state),
+            Some(c) => patch_creature(&mut e, c, states.get(&id.0), resman, rules, fresh),
+            None => patch_state(&mut e, states.get(&id.0), resman, fresh, has_state),
         }
         new.push(e);
     }
@@ -268,6 +319,8 @@ struct Source<'a> {
     tokens: &'a [(u32, Vec<u8>)],
     /// The area's explored fog-of-war grid (CSWSAreaMap::GetMapData / SaveMaps).
     area_map: Option<&'a tsl_world::save::git::AreaMapData>,
+    /// Live timed AI events to persist into module.ifo's `EventQueue`.
+    events: &'a crate::events::Queue,
 }
 
 impl Server {
@@ -381,7 +434,7 @@ impl Server {
             let (label, struct_id) = LISTS[*i];
             // The savers of triggers, waypoints and sounds write no effect list (the game's files
             // have none in them; they do have the variables and the action list).
-            refresh_list(&mut raw, label, struct_id, objects, s.states, rules, !matches!(*i, 3 | 5 | 6));
+            refresh_list(&mut raw, label, struct_id, objects, s.states, &self.resman, rules, !matches!(*i, 3 | 5 | 6));
         }
         state.git_raw = raw;
         state.git = git;
@@ -428,9 +481,32 @@ impl Server {
             state.info.pause_time = time;
             state.info.effect_next_id = effects;
         }
-        // The module's variables and the player (Mod_PlayerList's first creature).
+        // The module's variables, live EventQueue, and the player (Mod_PlayerList's first creature).
         let mut ifo = std::mem::take(&mut state.ifo_raw);
         patch_module_vars(&mut ifo, s.states.get(&MODULE_ID));
+        // Always overwrite EventQueue with live TIMED_EVENT situations so already-fired timers
+        // from an earlier save never resurrect on reload and newly queued DelayCommand/AssignCommand
+        // continuations persist.
+        let mut ev_list = Vec::new();
+        for ev in &s.events.events {
+            if ev.kind != crate::events::kind::TIMED_EVENT {
+                continue;
+            }
+            let crate::events::Data::Situation(sit) = &ev.data else { continue };
+            let mut data = Out::new(0);
+            if !write_situation(sit, &self.resman, &mut data) {
+                continue;
+            }
+            let mut rec = Out::new(0);
+            rec.dword("Day", ev.day);
+            rec.dword("Time", ev.time);
+            rec.dword("ObjectId", ev.object);
+            rec.dword("CallerId", ev.caller);
+            rec.dword("EventId", ev.kind);
+            rec.structure("EventData", data);
+            ev_list.push(rec);
+        }
+        set(&mut ifo, "EventQueue", F::List(ev_list));
         if let Some(pc) = pc {
             // A module the save holds no player for (a new game's first save, a module from its
             // templates): Mod_CommntyName is the player's name, which on the plain exe
@@ -449,7 +525,7 @@ impl Server {
             }
             let first = &mut entries[0];
             set(first, "ObjectId", F::Value(tsl_world::gff::DWORD, pc.object.id.0));
-            patch_creature(first, pc, pc_state, rules, fresh);
+            patch_creature(first, pc, pc_state, &self.resman, rules, fresh);
             set(&mut ifo, "Mod_PlayerList", F::List(entries));
             let mut creature = pc.clone();
             if let Some(st) = pc_state {
@@ -613,7 +689,7 @@ impl Server {
         }
         let pc = party.first().and_then(|&id| area.creature(ObjectId(id))).map(|c| &c.data);
         let mut state = self.state_base(saved, &module, res, talk)?;
-        let src = Source { module: &self.module, area, header: &self.area_header, states: &self.states, ids: self.ids, party: &party, now: Some((&self.clock, self.effect_counter)), tokens: &self.tokens.custom, area_map: self.area_map.as_ref() };
+        let src = Source { module: &self.module, area, header: &self.area_header, states: &self.states, ids: self.ids, party: &party, now: Some((&self.clock, self.effect_counter)), tokens: &self.tokens.custom, area_map: self.area_map.as_ref(), events: &self.events };
         let _ = src.module;
         self.fill(&mut state, &src, pc);
         report.objects = [
@@ -639,7 +715,7 @@ impl Server {
                 Ok(mut other) => {
                     let party_here: Vec<u32> = left.objects.values().filter_map(|t| if let Thing::Creature(c) = t { (c.data.stats.is_pc != 0 || c.data.party_member != 0).then_some(c.data.object.id.0) } else { None }).collect();
                     let leader = left.things().find_map(|t| if let Thing::Creature(c) = t { (c.data.stats.is_pc != 0).then_some(&c.data) } else { None });
-                    let source = Source { module: &stash.module, area: left, header: &stash.area_header, states: &stash.states, ids: stash.ids, party: &party_here, now: None, tokens: &stash.tokens, area_map: stash.area_map.as_ref() };
+                    let source = Source { module: &stash.module, area: left, header: &stash.area_header, states: &stash.states, ids: stash.ids, party: &party_here, now: None, tokens: &stash.tokens, area_map: stash.area_map.as_ref(), events: &stash.events };
                     self.fill(&mut other, &source, leader);
                     report.left.push(name.clone());
                     others.push(other);
@@ -649,16 +725,18 @@ impl Server {
         }
         saved.module = Some(state);
         saved.states = others;
-        // repute.fac for a game whose GAMEINPROGRESS holds none yet (a
-        // new game's first save): the simulation's factions. A loaded save's own file is carried.
-        if !saved.in_progress.iter().any(|e| e.1 == restype::FAC && e.0.eq_ignore_ascii_case("repute")) {
-            match self.repute_fac() {
-                Some(bytes) => {
+        // Always refresh repute.fac from the simulation's live faction reputation matrix so
+        // AdjustReputation / ChangeFaction changes persist across re-saves.
+        match self.repute_fac() {
+            Some(bytes) => {
+                if let Some(existing) = saved.in_progress.iter_mut().find(|e| e.1 == restype::FAC && e.0.eq_ignore_ascii_case("repute")) {
+                    existing.2 = bytes;
+                } else {
                     saved.in_progress.push(("repute".to_string(), restype::FAC, bytes));
-                    report.repute = true;
                 }
-                None => report.skipped.push("repute.fac: repute.2da didn't load or its matrix isn't the simulation's size".to_string()),
+                report.repute = true;
             }
+            None => report.skipped.push("repute.fac: repute.2da didn't load or its matrix isn't the simulation's size".to_string()),
         }
         // The party's members and items.
         let rules: &dyn Rules = &self.rules;
@@ -678,7 +756,7 @@ impl Server {
                 creature.commandable = st.commandable as u32;
             }
             let blank = old.is_none() && raw.fields.is_empty();
-            patch_creature(&mut raw, &creature, st.as_ref(), rules, blank);
+            patch_creature(&mut raw, &creature, st.as_ref(), &self.resman, rules, blank);
             match old {
                 Some(i) => saved.members[i] = Member { file, creature, raw },
                 None => saved.members.push(Member { file, creature, raw }),
@@ -720,7 +798,7 @@ impl Server {
         let mut raw = old.and_then(tsl_world::save::game::raw).unwrap_or_else(|| Out::new(u32::MAX));
         let blank = old.is_none() && raw.fields.is_empty();
         let st = pc.1.map(|locals| State { locals, ..State::default() });
-        patch_creature(&mut raw, &pc.0, st.as_ref(), &at_the_switch, blank);
+        patch_creature(&mut raw, &pc.0, st.as_ref(), &self.resman, &at_the_switch, blank);
         tsl_world::save::game::write_pc_file(&pc.0, Some(&raw), &at_the_switch)
     }
 }

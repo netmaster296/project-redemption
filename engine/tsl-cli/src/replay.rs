@@ -143,7 +143,16 @@ impl Host for ReplayHost<'_> {
             let theirs = self.defs.functions.get(call.routine as usize).map_or("?", |f| f.name.as_str());
             return self.stop(format!("call {index}: {name} ({argc} args), game called {theirs} ({} args)", call.argc));
         }
-        let params = &self.defs.functions[routine as usize].params[..argc as usize];
+        let Some(func) = self.defs.functions.get(routine as usize) else {
+            return self.stop(format!("call {index}: unknown routine {routine}"));
+        };
+        let Some(params) = func.params.get(..argc as usize) else {
+            return self.stop(format!(
+                "call {index}: {} passed {argc} args, but definition only has {}",
+                func.name,
+                func.params.len()
+            ));
+        };
         let slots: usize = params.iter().map(|p| p.ty.slots()).sum();
         let mut ours = Vec::with_capacity(slots);
         for _ in 0..slots {
@@ -232,12 +241,17 @@ fn value(text: &str) -> Result<Value, String> {
         "i" => Value::Int(raw.parse().map_err(|_| format!("bad value {text:?}"))?),
         "f" => Value::Float(f32::from_bits(hex(raw)?)),
         "o" => Value::Object(hex(raw)?),
-        "s" => Value::String(
-            (0..raw.len() / 2)
-                .map(|i| u8::from_str_radix(&raw[2 * i..2 * i + 2], 16).map(|b| b as char))
-                .collect::<Result<_, _>>()
-                .map_err(|_| format!("bad value {text:?}"))?,
-        ),
+        "s" => {
+            if !raw.is_ascii() || !raw.len().is_multiple_of(2) {
+                return Err(format!("bad value {text:?}"));
+            }
+            Value::String(
+                (0..raw.len() / 2)
+                    .map(|i| u8::from_str_radix(&raw[2 * i..2 * i + 2], 16).map(|b| b as char))
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("bad value {text:?}"))?,
+            )
+        }
         k if k.starts_with('e') => Value::Engine(k[1..].parse().map_err(|_| format!("bad value {text:?}"))?, hex(raw)?),
         _ => return Err(format!("unknown value {text:?}")),
     })
@@ -254,7 +268,8 @@ pub fn check_builtins(logs: &[PathBuf], defs: &Definitions) -> Result<(), Box<dy
                 let Some(f) = defs.functions.get(call.routine as usize) else { continue };
                 let Some(builtin) = builtins::find(&f.name) else { continue };
                 let entry = results.entry(f.name.as_str()).or_default();
-                let ours = builtins::args_from_slots(&f.params[..call.argc as usize], &call.args).and_then(|a| builtin(&a));
+                let Some(params) = f.params.get(..call.argc as usize) else { continue };
+                let ours = builtins::args_from_slots(params, &call.args).and_then(|a| builtin(&a));
                 match ours {
                     Some(ours) if same_values(&ours, &call.returns) => entry.0 += 1,
                     // Left to the game: nothing to compare.
@@ -292,4 +307,16 @@ pub fn all_logs() -> Vec<PathBuf> {
         .collect();
     logs.sort();
     logs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn value_rejects_non_ascii_and_odd_length_hex_without_panicking() {
+        assert_eq!(value("s:4142").unwrap(), Value::String("AB".into()));
+        assert!(value("s:414").is_err());
+        assert!(value("s:éé").is_err());
+    }
 }

@@ -29,19 +29,19 @@ pub fn flag_88(object_214: u32, with_id: u32) -> u32 {
     (object_214 != 0 || with_id == 0) as u32
 }
 
-/// CSWSCreature::UpdateEffectPtrs over a list's types: (type, index) for the first
-/// effect of each run (a type unlike the one before it) whose type has a field, in list order.
-/// Fields of types no longer there are left as they were.
+/// CSWSCreature::UpdateEffectPtrs over a sorted list's types: returns `(kind, start)` for
+/// every tracked entry in `EFFECT_STARTS`, pointing to the first element with `type >= kind`
+/// (or `kinds.len()` when none exists). Clearing absent types prevents stale pointers after
+/// removal and lets Decrease / Sanctuary / True Seeing scans start directly on their runs
+/// when the preceding Increase / Invisibility / Ultravision type is absent.
 pub fn effect_start_writes(kinds: &[u16]) -> Vec<(u16, u16)> {
-    let mut out = Vec::new();
-    let mut previous = NO_TYPE;
-    for (i, &kind) in kinds.iter().enumerate() {
-        if kind != previous && EFFECT_STARTS.iter().any(|p| p.0 == kind) {
-            out.push((kind, i as u16));
-        }
-        previous = kind;
-    }
-    out
+    EFFECT_STARTS
+        .iter()
+        .map(|&(kind, _)| {
+            let at = kinds.iter().position(|&k| k >= kind).unwrap_or(kinds.len()) as u16;
+            (kind, at)
+        })
+        .collect()
 }
 
 /// UpdateEffectPtrs on a creature: Left without stats or a readable list.
@@ -265,9 +265,17 @@ mod tests {
         assert_eq!(insert_position(&[1, 10, 10, 22], 10), 3);
         assert_eq!(insert_position(&[1, 10, 10, 22], 0), 0);
         assert_eq!(insert_position(&[1, 10, 10, 22], 30), 4);
-        assert_eq!(effect_start_writes(&[1, 0x0a, 0x0a, 0x0b, 0x16, 0x30]), [(1, 0), (0x0a, 1), (0x16, 4), (0x30, 5)]);
-        // A type 0x76 first doesn't count as a new run (UpdateEffectPtrs starts from it).
-        assert_eq!(effect_start_writes(&[0x76, 0x76]), []);
+        let writes = effect_start_writes(&[1, 0x0a, 0x0a, 0x0b, 0x16, 0x30]);
+        let at = |kind: u16| writes.iter().find(|p| p.0 == kind).unwrap().1;
+        assert_eq!((at(1), at(0x0a), at(0x16), at(0x30)), (0, 1, 4, 5));
+        // Absent types point to the first effect >= kind (or len), never leaving stale indices.
+        assert_eq!(at(0x0d), 4);
+        assert_eq!(at(0x49), 6);
+        // Only Decrease (0x0b) present: 0x0a start lands directly on 0x0b at index 0.
+        let dec_only = effect_start_writes(&[0x0b]);
+        assert_eq!(dec_only.iter().find(|p| p.0 == 0x0a).unwrap().1, 0);
+        // Empty list clears all tracked starts to 0.
+        assert!(effect_start_writes(&[]).iter().all(|&(_, i)| i == 0));
         assert!(clears_only_visuals(10, None));
         assert!(!clears_only_visuals(TYPE_VISUAL, Some(3)));
         assert!(clears_only_visuals(TYPE_VISUAL, Some(5001)));

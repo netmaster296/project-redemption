@@ -502,6 +502,21 @@ pub struct Server {
     pub excited_durations: Option<Vec<Option<u32>>>,
     /// Deferred `k_level_dlg` triggered mid-combat, held until the fight ends (R2-23).
     pub pending_level_dlg: bool,
+    /// Deferred Post-Kreia True Sith Emperor dialogue (`a_end_game` runs while `gui_state == 1`).
+    pub pending_emperor_dlg: Option<(u32, String)>,
+    /// True when pure Classic KOTOR II mode (`--no-redeemed` / no expansion pack mounted) is active;
+    /// disables Phase A-D walkmesh/minigame/store-markup overrides cleanly.
+    pub classic_vanilla_only: bool,
+}
+
+static CLASSIC_VANILLA_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_classic_vanilla_only(classic_only: bool) {
+    CLASSIC_VANILLA_ONLY.store(classic_only, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn is_classic_vanilla_only() -> bool {
+    CLASSIC_VANILLA_ONLY.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// The resources of a module: the install's base tables and what CSWSModule's constructor's
@@ -799,6 +814,8 @@ impl Server {
             summary_suppressed: 0,
             excited_durations: None,
             pending_level_dlg: false,
+            pending_emperor_dlg: None,
+            classic_vanilla_only: is_classic_vanilla_only(),
         })
     }
 
@@ -876,6 +893,8 @@ impl Server {
             summary_suppressed: 0,
             excited_durations: None,
             pending_level_dlg: false,
+            pending_emperor_dlg: None,
+            classic_vanilla_only: false,
         }
     }
 
@@ -916,12 +935,18 @@ impl Server {
     /// and the party's items (inventory.res). For `IncludeInSave = 0` modules (e.g. `107per`),
     /// loads the module from fresh templates and restores the player from `pifo.ifo` / fallback IFO.
     pub fn load_save(game: &Path, save_dir: &Path) -> Result<Server, String> {
+        Self::load_save_with_classic(game, save_dir, false)
+    }
+
+    pub fn load_save_with_classic(game: &Path, save_dir: &Path, classic_vanilla_only: bool) -> Result<Server, String> {
+        crate::phase_d::clear_pending_handoffs();
         let save = Save::open(save_dir).map_err(|e| e.to_string())?;
         let info = save.info.as_ref().ok_or("the save has no savenfo.res")?;
         let module_name = info.last_module.clone();
         let current_state = save.current_module().map_err(|e| e.to_string())?;
         let kind = if current_state.is_some() { LoadKind::Save } else { LoadKind::Templates };
         let mut server = Server::new(game, &module_name, kind)?;
+        server.classic_vanilla_only = classic_vanilla_only;
         server.save_dir = Some(save_dir.to_path_buf());
         match &current_state {
             Some(state) => server.load_module_state(state, true)?,
@@ -958,7 +983,13 @@ impl Server {
     /// A module from its templates with no player or party (a first visit without a save:
     /// what redemption shows for a module name).
     pub fn load_module(game: &Path, module: &str) -> Result<Server, String> {
+        Self::load_module_with_classic(game, module, false)
+    }
+
+    pub fn load_module_with_classic(game: &Path, module: &str, classic_vanilla_only: bool) -> Result<Server, String> {
+        crate::phase_d::clear_pending_handoffs();
         let mut server = Server::new(game, module, LoadKind::Templates)?;
+        server.classic_vanilla_only = classic_vanilla_only;
         server.load_module_templates(module)?;
         Ok(server)
     }
@@ -972,7 +1003,13 @@ impl Server {
     /// alone) and sets G_PC_LEVEL to its class levels' sum and G_PC_Align_Val to its alignment.
     /// The player stands at the module's entry point, facing its direction.
     pub fn new_game(game: &Path, module: &str, bic: &[u8], game_complete: u8) -> Result<Server, String> {
+        Self::new_game_with_classic(game, module, bic, game_complete, false)
+    }
+
+    pub fn new_game_with_classic(game: &Path, module: &str, bic: &[u8], game_complete: u8, classic_vanilla_only: bool) -> Result<Server, String> {
+        crate::phase_d::clear_pending_handoffs();
         let mut server = Server::new(game, module, LoadKind::Templates)?;
+        server.classic_vanilla_only = classic_vanilla_only;
         for (name, value) in [(&b"G_PC_LEVEL"[..], 1), (b"G_PC_Align_Val", 50), (b"GBL_GAME_COMPLETE", i32::from(game_complete))] {
             server.globals.set(name, globals::Kind::Number, value);
         }
@@ -1132,6 +1169,8 @@ impl Server {
         next.summary_suppressed = self.summary_suppressed;
         next.excited_durations = self.excited_durations.clone();
         next.pending_level_dlg = self.pending_level_dlg;
+        next.pending_emperor_dlg = self.pending_emperor_dlg.clone();
+        next.classic_vanilla_only = self.classic_vanilla_only;
         // The frame numbers the dialog state's log lines carry go on counting through the move.
         next.dialogue.frames = self.dialogue.frames;
         // The players outlive the module: UnloadModule clears each one
@@ -1318,6 +1357,14 @@ impl Server {
         self.ai.remove(id);
         self.module.tags.remove(id);
         self.states.remove(&id);
+        // Scrub departed party IDs from pending module events and remaining objects' transient
+        // perception/trigger/trap lists so revisiting a stashed module never references stale IDs.
+        self.events.events.retain(|e| e.object != id && e.caller != id);
+        for st in self.states.values_mut() {
+            st.inside.retain(|&o| o != id);
+            st.trap_found_by.retain(|&o| o != id);
+            st.perception.visible.retain(|p| p.id != id);
+        }
     }
 
     /// The module's state as leaving it keeps it (what GAMEINPROGRESS holds).
@@ -1426,7 +1473,9 @@ impl Server {
         let f = |label: &str| f32::from_bits(ifo.float(top, label, 0).1);
         self.module.entry_position = [f("Mod_Entry_X"), f("Mod_Entry_Y"), f("Mod_Entry_Z")];
         self.module.entry_direction = [f("Mod_Entry_Dir_X"), f("Mod_Entry_Dir_Y")];
-        if let Some((pos, dir)) = crate::phase_d::swoop_paddock_entry(&self.module.entry_area) {
+        if !self.classic_vanilla_only
+            && let Some((pos, dir)) = crate::phase_d::swoop_paddock_entry(&self.module.entry_area)
+        {
             self.module.entry_position = pos;
             self.module.entry_direction = dir;
         }
@@ -1469,7 +1518,7 @@ impl Server {
         // Swoop track modules (`211tel`, `371nar`, `510ond`) open as walkable on-foot Alien Swoop
         // Paddocks so the party can browse alien merchants, tune the Ebon Hawk's bike with each
         // planet's unique mechanic, and launch the upgraded 3D Podracer-style 1-lap timed race.
-        if crate::phase_d::is_swoop_track_module(name) {
+        if !self.classic_vanilla_only && crate::phase_d::is_swoop_track_module(name) {
             header.has_mini_game = 0;
         }
         let now = self.clock.world_time().unwrap_or((0, 0));
@@ -1482,10 +1531,15 @@ impl Server {
         // being 1 by then.
         self.cutscene.set_input_class(if self.area_header.has_mini_game != 0 { 1 } else { 0 });
         let mut walkmesh = load_walkmesh(&self.resman, name)?;
-        if name.eq_ignore_ascii_case("207tel") {
-            crate::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
+        if !self.classic_vanilla_only {
+            if name.eq_ignore_ascii_case("207tel") {
+                crate::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
+            }
+            if name.eq_ignore_ascii_case("003ebo") {
+                crate::telos_ambush::append_exchange_cargo_walkmesh(&mut walkmesh);
+            }
+            crate::phase_d::append_swoop_paddock_walkmesh(name, &mut walkmesh);
         }
-        crate::phase_d::append_swoop_paddock_walkmesh(name, &mut walkmesh);
         let mut area = Area::new(tsl_world::Area::new(id), walkmesh);
         self.area_map = None;
         if let Some(git) = git.and_then(File::new) {
@@ -2040,20 +2094,39 @@ pub(crate) fn coalesce_party_items(items: &mut Vec<Item>, rules: &dyn tsl_world:
     *items = merged;
 }
 
-/// A saved script situation (CVirtualMachine::LoadScriptSituation): the code, where to resume
-/// and the stack (only an empty one is modelled).
+/// A saved script situation (CVirtualMachine::LoadScriptSituation): the code, where to resume,
+/// and the saved stack slots & base pointer.
 fn load_situation(r: &dyn Reader, s: u32) -> Option<Situation> {
     // CodeSize and InstructionPtr are INTs (a DWORD read of them fails).
     let code = r.void(s, b"Code", r.int(s, "CodeSize", 0).1).1;
     let resume = r.int(s, "InstructionPtr", 0).1 as usize;
     let name = String::from_utf8_lossy(&r.text(s, "Name", b"").1).to_ascii_lowercase();
-    let stack = r.struct_from_struct(s, b"Stack")?;
-    if r.int(stack, "TotalSize", 0).1 != 0 || r.int(s, "StackSize", 0).1 != 0 {
-        return None;
+    let stack_struct = r.struct_from_struct(s, b"Stack")?;
+    let total = r.int(stack_struct, "TotalSize", 0).1;
+    let stack_size = r.int(s, "StackSize", 0).1;
+    let mut stack = Vec::new();
+    let bp = r.int(stack_struct, "BasePointer", 0).1.max(0) as usize;
+    if total > 0 || stack_size > 0 {
+        let list = r.list(stack_struct, b"Stack")?;
+        let count = r.list_count(&list);
+        stack.reserve(count as usize);
+        for i in 0..count {
+            let elem = r.list_element(&list, i)?;
+            let ty = r.byte(elem, "Type", 0).1;
+            let val = match ty {
+                3 => tsl_nwscript::vm::Value::Int(r.int(elem, "Value", 0).1 as i32),
+                4 => tsl_nwscript::vm::Value::Float(f32::from_bits(r.float(elem, "Value", 0).1)),
+                5 => tsl_nwscript::vm::Value::String(String::from_utf8_lossy(&r.text(elem, "Value", b"").1).into_owned()),
+                6 => tsl_nwscript::vm::Value::Object(r.dword(elem, "Value", INVALID).1),
+                _ => return None,
+            };
+            stack.push(val);
+        }
     }
+    let bp = bp.min(stack.len());
     Some(Situation {
         script: name,
-        action: tsl_nwscript::vm::StoredAction { resume_at: resume + tsl_nwscript::ncs::CODE_START, stack: Vec::new(), bp: 0 },
+        action: tsl_nwscript::vm::StoredAction { resume_at: resume + tsl_nwscript::ncs::CODE_START, stack, bp },
         code: Some(code),
     })
 }

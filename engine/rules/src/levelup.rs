@@ -418,24 +418,22 @@ pub fn undo_level<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, r: W::LevelRecord
     let record = w.level_record_data(r);
     let c = creature_of(w, s)?;
     let old_max = max_hit_points_virtual(w, c, true)?;
+    let old_force = max_force_points(w, c)?;
     let mut slot = 0u8;
+    let mut found_slot = None;
     while slot < w.class_count(s) {
         if slot_class(w, s, slot) == record.class {
             let at = class_level(w, s, slot, false);
             set_class_level(w, s, slot, at.wrapping_sub(1))?;
+            found_slot = Some(slot);
             break;
         }
         slot = slot.wrapping_add(1);
     }
-    if class_level(w, s, slot, false) < 1 {
-        let count = w.class_count(s);
-        if slot == slot_class(w, s, count) {
-            w.set_class_count(s, count.wrapping_sub(1));
-            set_class(w, s, slot, 0);
-        }
-    }
     let base = w.base_max_hit_points(c) as i32;
     w.set_base_max_hit_points(c, base.wrapping_sub(record.hit_die as i32) as u32);
+    let base_fp = w.base_max_force_points(s) as i32;
+    w.set_base_max_force_points(s, base_fp.saturating_sub(record.force_die as i32).max(0) as i16);
     if let Some(ability) = Ability::from_index(record.ability as i32) {
         let score = w.ability_base(s, ability).wrapping_sub(1);
         set_ability(w, s, ability, score)?;
@@ -451,11 +449,20 @@ pub fn undo_level<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, r: W::LevelRecord
     for &f in &record.feats {
         remove_feat(w, s, f);
     }
-    for &spell in &record.known {
-        remove_known(w, s, slot, spell);
-    }
-    for &spell in &record.removed {
-        add_known(w, s, slot, spell);
+    if let Some(slot) = found_slot {
+        for &spell in &record.known {
+            remove_known(w, s, slot, spell);
+        }
+        for &spell in &record.removed {
+            add_known(w, s, slot, spell);
+        }
+        if class_level(w, s, slot, false) < 1 {
+            let count = w.class_count(s);
+            set_class(w, s, slot, 0);
+            if count > 0 && slot == count - 1 {
+                w.set_class_count(s, count - 1);
+            }
+        }
     }
     w.remove_level_record(s, r);
     if let Some(inventory) = w.inventory(c) {
@@ -472,6 +479,10 @@ pub fn undo_level<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, r: W::LevelRecord
     let current = w.current_hit_points_alone(c)?;
     let o = w.object_of(c);
     set_current_hit_points(w, o, current as i32 + max as i32 - old_max as i32);
+    let new_force = max_force_points(w, c)?;
+    let cur_fp = w.force_points(s) as i32;
+    let next_fp = (cur_fp + (new_force as i32 - old_force as i32)).clamp(0, (new_force as i32).max(0));
+    w.set_force_points(s, next_fp as i16);
     Ok(())
 }
 
@@ -526,11 +537,280 @@ pub struct MessageOutcome {
     pub levelled: bool,
 }
 
-/// The rest of HandlePlayerToServerLevelUpMessage once the record is read:, the
-/// caller's reply (between, in the game: `reply`), "you can level up" again when it still can
-/// and for a player-made character on each spawned party NPC.
+/// Server-side validation of a client-submitted `LevelStats` before applying it in
+/// `handle_message`: verifies `can_level_up`, class & prestige prerequisites, hit/Force dice,
+/// 4th-level ability increase eligibility, skill-point budgets & rank caps, feat counts &
+/// prerequisites, and Force power counts & prerequisites.
+pub fn validate_level_up<W: LevelUp + ?Sized>(w: &W, s: W::Stats, record: &LevelStats) -> Answer<bool> {
+    if !can_level_up(w, s)? {
+        return Ok(false);
+    }
+    let Some(class) = w.class(record.class)? else { return Ok(false) };
+    if record.hit_die != w.class_hit_die(class) || record.force_die != w.class_force_die(class) {
+        return Ok(false);
+    }
+    let c = creature_of(w, s)?;
+    let count = w.class_count(s);
+    let existing_slot = (0..count).find(|&i| slot_class(w, s, i) == record.class);
+    let cur_level = level(w, s, false)?;
+    let next_level = cur_level.wrapping_add(1);
+
+    // Class legality: adding a brand-new class requires an available slot, and new prestige
+    // classes (0xb..=0x10) require character level >= 15 and matching alignment side.
+    if existing_slot.is_none() {
+        if count >= 3 {
+            return Ok(false);
+        }
+        if (0xb..=0x10).contains(&record.class) {
+            if cur_level < 15 {
+                return Ok(false);
+            }
+            let align = w.alignment(s);
+            let light_prestige = (0xb..=0xd).contains(&record.class);
+            if light_prestige && align < 60 {
+                return Ok(false);
+            }
+            if !light_prestige && align > 40 {
+                return Ok(false);
+            }
+        }
+    }
+
+    // Ability increase: only on multiples of 4.
+    if next_level % 4 == 0 {
+        if record.ability != NO_ABILITY && Ability::from_index(record.ability as i32).is_none() {
+            return Ok(false);
+        }
+    } else if record.ability != NO_ABILITY {
+        return Ok(false);
+    }
+
+    // Skill points budget & per-skill rank caps.
+    let skill_count = w.skill_count()?;
+    let int_after = w.ability_base(s, Ability::Int).saturating_add(u8::from(record.ability == Ability::Int.index()));
+    let per = (w.class_skill_point_base(class) as i32 + stat_modifier(int_after)).max(1);
+    let available = w.skill_points(s) as i32 + if next_level == 1 { per * 4 } else { per };
+    let mut spent = 0i32;
+    for skill in 0..skill_count {
+        let change = record.skill_change(skill as u16);
+        if change < 0 {
+            return Ok(false);
+        }
+        if change == 0 {
+            continue;
+        }
+        let id = skill as u16;
+        let Some(flags) = w.skill_flags(id)? else { return Ok(false) };
+        if flags >> 3 & 1 == 0 && !class_can_use_skill(w, class, id)? {
+            return Ok(false);
+        }
+        let grants_class_skill = |f: u16| match id {
+            0 => f == 0xb8,
+            1 => f == 0xb9,
+            2 => f == 0xbc,
+            3 => f == 0xb7,
+            5 => f == 0xba,
+            6 => f == 0xbb,
+            7 => f == 0xbd,
+            _ => false,
+        };
+        let class_skill = is_class_skill(w, class, id)? != 0 || skill_feat(w, s, id) || record.feats.iter().any(|&f| grants_class_skill(f));
+        let cap = if class_skill { next_level as i32 + 3 } else { (next_level as i32 + 3) / 2 };
+        let rank = skill_rank(w, s, skill, None, true)? as i8 as i32;
+        if rank + change as i32 > cap {
+            return Ok(false);
+        }
+        spent += (change as i32) * if class_skill { 1 } else { 2 };
+    }
+    if spent + record.skill_points as i32 > available {
+        return Ok(false);
+    }
+
+    // Next class level and Jedi level for granted feats and automatic powers.
+    let next_class_level = existing_slot.map_or(1, |slot| class_level(w, s, slot, false).wrapping_add(1));
+    let mut jedi = 0u32;
+    for i in 0..count {
+        if is_jedi(slot_class(w, s, i) as i32) {
+            let l = class_level(w, s, i, false) as u32;
+            jedi += if existing_slot == Some(i) { l + 1 } else { l };
+        }
+    }
+    if existing_slot.is_none() && is_jedi(record.class as i32) {
+        jedi += 1;
+    }
+
+    // Feats: separate auto-granted feats from player picks and verify counts & prerequisites.
+    let mut granted_set = Vec::new();
+    for id in 0..w.feat_count()? {
+        match class_grants(w, class, id) {
+            Some(at) if (0xd4..=0xdb).contains(&id) => {
+                if is_jedi(record.class as i32) && at as u32 == jedi {
+                    granted_set.push(id);
+                }
+            }
+            Some(at) if at == next_class_level => {
+                let f = feat(w, id)?;
+                let barred = |tag: &[u8], col: usize| w.tag_is(c, tag) && f.is_some_and(|f| w.feat_rules(f).npcs[col] == 0xff);
+                if !barred(TAG_BAODUR, 1) && !barred(TAG_KREIA, 6) {
+                    granted_set.push(id);
+                }
+            }
+            None => {
+                let col = [TAG_HANDMAIDEN, TAG_BAODUR, TAG_HANHARR, TAG_HK47, TAG_G0T0, TAG_ATTON].iter().position(|t| w.tag_is(c, t));
+                if let Some(col) = col
+                    && let Some(f) = feat(w, id)?
+                    && w.feat_rules(f).npcs[col] == next_level
+                    && next_level != 0
+                {
+                    granted_set.push(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (reg, bon) = if (next_class_level as i32 - 1) < 0x32 {
+        (w.class_feat_gain(class, false, next_class_level), w.class_feat_gain(class, true, next_class_level))
+    } else {
+        (0, 0)
+    };
+    let mut seen_feats = Vec::new();
+    let mut chosen_feats = Vec::new();
+    for &id in &record.feats {
+        if feat(w, id)?.is_none() || seen_feats.contains(&id) {
+            return Ok(false);
+        }
+        seen_feats.push(id);
+        if !granted_set.contains(&id) {
+            chosen_feats.push(id);
+        }
+    }
+    if chosen_feats.len() > (reg as usize + bon as usize) {
+        return Ok(false);
+    }
+    let mut pending_feats = granted_set;
+    let ab_after = |ab: Ability| w.ability_base(s, ab).saturating_add(u8::from(record.ability == ab.index()));
+    let mut reg_left = reg;
+    let mut bon_left = bon;
+    for &id in &chosen_feats {
+        if id == 0xcf || id == 0xee {
+            return Ok(false);
+        }
+        let Some(f) = feat(w, id)? else { return Ok(false) };
+        let rules = w.feat_rules(f);
+        if rules.min_level > next_level {
+            return Ok(false);
+        }
+        if (base_attack_bonus(w, s)? as i32) < rules.min_attack as i32 {
+            return Ok(false);
+        }
+        let [str_, dex, int, wis] = rules.min_abilities;
+        if ab_after(Ability::Str) < str_ || ab_after(Ability::Dex) < dex || ab_after(Ability::Int) < int || ab_after(Ability::Wis) < wis {
+            return Ok(false);
+        }
+        if !prerequisites_met(w, s, &rules, &pending_feats) {
+            return Ok(false);
+        }
+        let (r, b) = class_feat_lists(w, class, id);
+        if !r && !b {
+            return Ok(false);
+        }
+        if r && !b {
+            if reg_left == 0 {
+                return Ok(false);
+            }
+            reg_left -= 1;
+        } else if !r && b {
+            if bon_left == 0 {
+                return Ok(false);
+            }
+            bon_left -= 1;
+        } else if reg_left > 0 {
+            reg_left -= 1;
+        } else if bon_left > 0 {
+            bon_left -= 1;
+        } else {
+            return Ok(false);
+        }
+        pending_feats.push(id);
+    }
+
+    // Powers: non-spellcasters cannot learn Force powers; spellcasters must respect count & prereqs.
+    if w.class_spell_caster(class) == 0 {
+        if !record.known.is_empty() || !record.removed.is_empty() {
+            return Ok(false);
+        }
+    } else {
+        let mut auto_powers = Vec::new();
+        for i in 0..count {
+            let p = automatic_power(slot_class(w, s, i), jedi, next_class_level);
+            if p != -1 {
+                auto_powers.push(p);
+            }
+        }
+        if existing_slot.is_none() {
+            let p = automatic_power(record.class, jedi, next_class_level);
+            if p != -1 {
+                auto_powers.push(p);
+            }
+        }
+        let gained = {
+            let v = class_spells_per_day(w, class, next_class_level);
+            if v == 0xff { 0 } else { v }
+        };
+        let mut chosen_powers = Vec::new();
+        let mut seen_powers = Vec::new();
+        for &spell in &record.known {
+            if w.spell(spell).is_none() || seen_powers.contains(&spell) {
+                return Ok(false);
+            }
+            seen_powers.push(spell);
+            if !auto_powers.contains(&spell) {
+                chosen_powers.push(spell);
+            }
+        }
+        if chosen_powers.len() > gained as usize + record.removed.len() {
+            return Ok(false);
+        }
+        let mut pending_powers = auto_powers;
+        for &spell in &chosen_powers {
+            let Some(sp) = w.spell(spell) else { return Ok(false) };
+            let user = w.spell_user_type(sp);
+            if user != 1 && user != 5 {
+                return Ok(false);
+            }
+            let needed = spell_level_for_class(w, sp, record.class);
+            if needed == 0xff || needed > next_level {
+                return Ok(false);
+            }
+            for base in [0x180u16, 0x16c] {
+                let mut i = 0u16;
+                loop {
+                    let req = w.spell_dword(sp, base + 4 * i)?;
+                    if req == -1 {
+                        break;
+                    }
+                    if !has_spell(w, s, 0, req, false)? && !pending_powers.contains(&req) {
+                        return Ok(false);
+                    }
+                    i += 1;
+                    if i > 16 {
+                        return Err(Left);
+                    }
+                }
+            }
+            pending_powers.push(spell);
+        }
+    }
+
+    Ok(true)
+}
+
+/// The rest of HandlePlayerToServerLevelUpMessage once the record is read: validates the
+/// client's level-up choices server-side, applies the level when valid, invokes `reply`,
+/// sends "you can level up" again when it still can, and refreshes spawned party NPCs.
 pub fn handle_message<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, record: &LevelStats, reply: &mut dyn FnMut(&mut W, bool)) -> Answer<MessageOutcome> {
-    let levelled = level_up(w, s, record)?;
+    let valid = validate_level_up(w, s, record)?;
+    let levelled = if valid { level_up(w, s, record)? } else { false };
     reply(w, levelled);
     let c = creature_of(w, s)?;
     if can_level_up(w, s)? {
@@ -871,7 +1151,7 @@ fn power_prerequisites_met<W: LevelUp + ?Sized>(w: &W, s: W::Stats, sp: W::Spell
             if id == -1 {
                 break;
             }
-            if !has_spell(w, s, 0, id, true)? && !pending.contains(&id) {
+            if !has_spell(w, s, 0, id, false)? && !pending.contains(&id) {
                 return Ok(false);
             }
             i += 1;
@@ -998,6 +1278,9 @@ pub struct AutoLevel {
 /// gain allows.
 pub fn auto_level_up<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, notify: bool) -> Answer<Vec<AutoLevel>> {
     let c = creature_of(w, s)?;
+    if w.class_count(s) == 0 {
+        return Ok(Vec::new());
+    }
     let last_slot = w.class_count(s).wrapping_sub(1);
     let class_id = slot_class(w, s, last_slot);
     let class = w.class(class_id)?.need()?;
@@ -1005,13 +1288,16 @@ pub fn auto_level_up<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, notify: bool) 
     let mut done = Vec::new();
     let mut passes = 0;
     loop {
+        if !can_level_up(w, s)? {
+            break;
+        }
         let at = level(w, s, false)?;
         if w.experience(s) < w.experience_for_level(at)? {
             break;
         }
         passes += 1;
         if passes > AUTO_LEVEL_CAP {
-            return Err(Left);
+            break;
         }
         // empties its pending lists at every level.
         let mut pending_feats: Vec<u16> = Vec::new();
@@ -1166,6 +1452,9 @@ pub fn auto_level_up<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, notify: bool) 
 
         let taken = level_up(w, s, &record)?;
         done.push(AutoLevel { record, granted, taken });
+        if !taken {
+            break;
+        }
     }
     refresh_party_npcs(w, c)?;
     if notify {

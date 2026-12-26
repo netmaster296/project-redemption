@@ -315,18 +315,32 @@ pub fn write_pc_file(c: &Creature, carried: Option<&Out>, rules: &dyn Rules) -> 
     write_gff(b"UTC ", &top)
 }
 
-/// The party's items file (UpdateInventory's "INV "), each item carried from the loaded file's
-/// element at its place.
+/// The party's items file (UpdateInventory's "INV "), carrying per-item metadata only when a
+/// carried element matches the item's `BaseItem` and `Tag` (so selling, consuming, equipping, or
+/// reordering items never shifts another item's `Cost` onto the wrong item).
 pub fn write_inventory(items: &[Item], carried: Option<&Out>, rules: &dyn Rules) -> Vec<u8> {
+    let matches_item = |elem: &Out, item: &Item| -> bool {
+        let same_base = elem.value("BaseItem") == Some(item.base_item);
+        let same_tag = match elem.get("Tag") {
+            Some(F::Data(_, d)) if d.len() >= 4 => d[4..].eq_ignore_ascii_case(&item.object.tag),
+            _ => item.object.tag.is_empty(),
+        };
+        same_base && same_tag
+    };
+    let carried_list = match carried.and_then(|c| c.get("ItemList")) {
+        Some(F::List(l)) => Some(l.as_slice()),
+        _ => None,
+    };
     let elements: Vec<Out> = items
         .iter()
         .enumerate()
         .map(|(i, item)| {
             let mut e = Out::new(0);
-            let element = match carried.and_then(|c| c.get("ItemList")) {
-                Some(F::List(l)) => l.get(i),
-                _ => None,
-            };
+            let element = carried_list.and_then(|l| {
+                l.get(i)
+                    .filter(|elem| matches_item(elem, item))
+                    .or_else(|| l.iter().find(|elem| matches_item(elem, item)))
+            });
             item.save_into(&mut e, &Ctx::new(rules).with(element));
             e
         })
@@ -464,12 +478,13 @@ impl SavedGame {
         let read = |name: &str| std::fs::read(dir.join(name)).ok();
         let info_bytes = read(INFO_FILE).ok_or(format!("no {INFO_FILE}"))?;
         let info = raw(&info_bytes).ok_or(format!("{INFO_FILE}: not a GFF"))?;
-        let globals = match (read(GLOBALS_FILE), globalcat.and_then(super::globals::from_globalcat)) {
-            (Some(bytes), Some(mut table)) => {
+        let globals = match read(GLOBALS_FILE) {
+            Some(bytes) => {
+                let mut table = globalcat.and_then(super::globals::from_globalcat).unwrap_or_else(super::globals::new_table);
                 super::globals::load(&mut table, &bytes).ok_or(format!("{GLOBALS_FILE}: not a GFF"))?;
                 Some(table)
             }
-            _ => None,
+            None => None,
         };
         let party = read(PARTY_FILE).and_then(|b| raw(&b));
         let game = read(GAME_FILE).ok_or(format!("no {GAME_FILE}"))?;
@@ -491,7 +506,10 @@ impl SavedGame {
             for file in npcs.chain(puppets) {
                 let Some(entry) = in_progress.iter().find(|e| e.1 == restype::UTC && e.0.eq_ignore_ascii_case(&file)) else { continue };
                 let Some(f) = File::new(&entry.2) else { continue };
-                let (creature, _) = load_saved_creature(&f, 0, &mut ids, res, talk, rules);
+                let (mut creature, _) = load_saved_creature(&f, 0, &mut ids, res, talk, rules);
+                // Deduplicate PerceptionList by id so repeated load/save cycles do not accumulate dead duplicates.
+                let mut seen_ids = std::collections::HashSet::with_capacity(creature.perception.len());
+                creature.perception.retain(|p| seen_ids.insert(p.id));
                 members.push(Member { file: entry.0.clone(), creature, raw: raw(&entry.2).unwrap_or_default() });
             }
         }
@@ -502,7 +520,7 @@ impl SavedGame {
                     .filter_map(|i| f.list_element(&l, i))
                     .map(|s| {
                         let mut item = Item::new(ids.allocate(false));
-                        item.load_data(&f, s, talk, rules);
+                        crate::git::load_item_data(&mut item, &f, s, &mut ids, res, talk, rules);
                         item
                     })
                     .collect(),
@@ -653,5 +671,78 @@ impl SavedGame {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loc::NoTalk;
+    use crate::placeable::Placeable;
+    use crate::rules::NoRules;
+
+    #[test]
+    fn save_preserves_upgrade_slot_zero_placeable_template_and_inventory_costs() {
+        // 1. UpgradeSlot0 == 0 must survive save/reload (not dropped by `v != 0`).
+        let mut item = Item::new(ObjectId(1));
+        item.base_item = 1;
+        item.object.tag = b"saber".to_vec();
+        item.upgrade_slots[0] = 0;
+        item.upgrade_slots[1] = 5;
+        let mut out = Out::new(0);
+        item.save_into(&mut out, &Ctx::new(&NoRules));
+        assert_eq!(out.value("UpgradeSlot0"), Some(0));
+        assert_eq!(out.value("UpgradeSlot1"), Some(5));
+        assert_eq!(out.value("UpgradeSlot2"), None);
+        let bytes = write_gff(b"UTI ", &out);
+        let f = File::new(&bytes).unwrap();
+        let mut back = Item::new(ObjectId(2));
+        back.load_data(&f, 0, &NoTalk, &NoRules);
+        assert_eq!(back.upgrade_slots[0], 0);
+        assert_eq!(back.upgrade_slots[1], 5);
+        assert_eq!(back.upgrade_slots[2], u32::MAX);
+
+        // 2. Placeable preserves TemplateResRef and defaults IsBodyBagVisible to 1.
+        let mut p = Placeable::new(ObjectId(3));
+        p.template = crate::object::resref_of_text(b"plc_chest01");
+        p.is_body_bag = 1;
+        let pout = p.save(&Ctx::new(&NoRules));
+        assert_eq!(pout.value("IsBodyBagVisible"), Some(1));
+        let pbytes = write_gff(b"UTP ", &pout);
+        let pf = File::new(&pbytes).unwrap();
+        let mut pback = Placeable::new(ObjectId(4));
+        pback.load(&pf, 0, &NoTalk, &NoRules);
+        assert_eq!(pback.template, p.template);
+
+        // 3. write_inventory does not copy item 0's Cost onto item 1 when item 0 is removed.
+        let mut cheap = Out::new(0);
+        cheap.int("BaseItem", 10);
+        cheap.string("Tag", b"medpac");
+        cheap.dword("Cost", 5);
+        let mut carried = Out::new(u32::MAX);
+        carried.list("ItemList", vec![cheap]);
+
+        let mut saber = Item::new(ObjectId(5));
+        saber.base_item = 8;
+        saber.object.tag = b"lightsaber".to_vec();
+        saber.add_cost = 9000;
+        let inv_bytes = write_inventory(&[saber], Some(&carried), &NoRules);
+        let inv_out = raw(&inv_bytes).unwrap();
+        let Some(F::List(list)) = inv_out.get("ItemList") else { panic!("ItemList") };
+        assert_ne!(list[0].value("Cost"), Some(5), "stale carried Cost leaked onto mismatched item");
+
+        // 4. Fresh creature saved without carried keeps live HP, stealth_mode, and empty EffectList/SWVarTable.
+        let mut c = Creature::new(ObjectId(6));
+        c.object.max_hp = 80;
+        c.object.current_hp = 65;
+        c.stealth_mode = 1;
+        let cbytes = write_creature_file(&c, None, &NoRules);
+        let cout = raw(&cbytes).unwrap();
+        assert_eq!(cout.value("CurrentHitPoints"), Some(65));
+        assert_eq!(cout.value("MaxHitPoints"), Some(80));
+        assert_eq!(cout.value("StealthMode"), Some(1));
+        assert!(cout.get("EffectList").is_some());
+        assert!(cout.get("SWVarTable").is_some());
+        assert!(cout.get("ActionList").is_some());
     }
 }

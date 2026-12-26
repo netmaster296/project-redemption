@@ -232,7 +232,8 @@ impl PartySelection {
             // = (param_2 == 0): 1 when was called with 0 (Done and its confirmation)
             // 0 for the Back's call with 1; GetRunScriptVar answers it to the exit script, and it stays set.
             cx.runner.server.run_script_var = done as i32;
-            let ran = cx.runner.run_script(name.as_bytes(), 0, &mut tsl_sim::script::Quiet);
+            let mut lenient = tsl_sim::script::Lenient::new(&cx.runner.scripts.defs);
+            let ran = cx.runner.run_script(name.as_bytes(), 0, &mut lenient);
             cx.log.push(format!("party: exit script {name} {}", if ran.is_some() { "ran" } else { "is not in the install" }));
         }
         if self.from_script {

@@ -5,7 +5,7 @@ use tsl_items::World;
 use tsl_nwscript::vm::Value;
 
 use crate::items::SimItems;
-use crate::script::{Answer, Quiet, Runner};
+use crate::script::{Answer, Lenient, Runner};
 
 /// CSWGuiPazaakStart's arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +78,8 @@ pub fn finish(runner: &mut Runner, won: bool, wager: i32) {
     }
     let script = runner.server.pazaak.end_script.clone();
     if !script.is_empty() {
-        runner.run_script(script.as_bytes(), NO_OBJECT, &mut Quiet);
+        let mut lenient = Lenient::new(&runner.scripts.defs);
+        runner.run_script(script.as_bytes(), NO_OBJECT, &mut lenient);
     }
 }
 

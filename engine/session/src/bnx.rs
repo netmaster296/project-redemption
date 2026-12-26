@@ -270,6 +270,8 @@ pub enum FrameClass {
     GameToServer,
     /// 'P': a server-to-player game message (tsl-net `client`).
     GameToPlayer,
+    /// `PRC` + kind byte: standalone co-op frames (`crate::coop`).
+    Coop(u8),
     /// 's' and 'S' (the
     /// client-side counterpart, **assumed**, to be verified in wave 2). Goes to the owner.
     Admin,
@@ -291,6 +293,7 @@ pub enum FrameClass {
 pub fn classify(frame: &[u8]) -> FrameClass {
     match frame {
         [b'p', ..] => FrameClass::GameToServer,
+        [b'P', b'R', b'C', kind, ..] => FrameClass::Coop(*kind),
         [b'P', ..] => FrameClass::GameToPlayer,
         [b's', ..] | [b'S', ..] => FrameClass::Admin,
         [b'B', b'N', b'X', letter, ..] => match BnxKind::from_letter(*letter) {
@@ -340,7 +343,7 @@ pub fn host_route(frame: &[u8]) -> HostRoute {
         FrameClass::NetLayer if frame.starts_with(b"BNCS") => HostRoute::Join,
         FrameClass::Bnx(kind) if HOST_HANDLES.contains(&kind) => HostRoute::Handle(kind),
         FrameClass::NetLayer | FrameClass::Bnx(_) | FrameClass::UnknownBnx(_) => HostRoute::Unexpected,
-        FrameClass::GameToServer | FrameClass::GameToPlayer | FrameClass::Admin | FrameClass::Unknown => HostRoute::Game,
+        FrameClass::GameToServer | FrameClass::GameToPlayer | FrameClass::Coop(_) | FrameClass::Admin | FrameClass::Unknown => HostRoute::Game,
     }
 }
 
@@ -379,7 +382,7 @@ pub fn guest_route(frame: &[u8]) -> GuestRoute {
     match classify(frame) {
         FrameClass::Bnx(kind) if GUEST_HANDLES.contains(&kind) => GuestRoute::Handle(kind),
         FrameClass::NetLayer | FrameClass::Bnx(_) | FrameClass::UnknownBnx(_) => GuestRoute::NetLayer,
-        FrameClass::GameToServer | FrameClass::GameToPlayer | FrameClass::Admin | FrameClass::Unknown => GuestRoute::Game,
+        FrameClass::GameToServer | FrameClass::GameToPlayer | FrameClass::Coop(_) | FrameClass::Admin | FrameClass::Unknown => GuestRoute::Game,
     }
 }
 
@@ -391,6 +394,25 @@ pub fn latest_wins_key(frame: &[u8]) -> Option<(BnxKind, &[u8])> {
     let Delivery::LatestWins { start, len } = kind.delivery() else { return None };
     let (start, len) = (start as usize, len as usize);
     Some((kind, frame.get(start..start + len)?))
+}
+
+/// Coalescing key shared by `TcpTransport` and `MemoryTransport`: covers both BNX `LatestWins`
+/// frames and standalone co-op high-frequency state frames (`PRCM` GuestMove and `PRCR` Replica).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoalesceKey<'a> {
+    Bnx(BnxKind, &'a [u8]),
+    Coop(u8),
+}
+
+/// Returns the coalescing key for `frame` if a newer frame with the same key supersedes it.
+pub fn coalesce_key(frame: &[u8]) -> Option<CoalesceKey<'_>> {
+    if let Some((kind, slice)) = latest_wins_key(frame) {
+        return Some(CoalesceKey::Bnx(kind, slice));
+    }
+    match classify(frame) {
+        FrameClass::Coop(k @ (b'M' | b'R')) => Some(CoalesceKey::Coop(k)),
+        _ => None,
+    }
 }
 
 /// Drops every frame a later frame of the same `latest_wins_key` supersedes; the newer keeps its

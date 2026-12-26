@@ -86,15 +86,15 @@ impl SoundFiles {
         let root = self.root.clone();
         self.indexes.entry(stream).or_insert_with(|| {
             let mut index = HashMap::new();
-            let mut roots = vec![root.join(stream.folder())];
+            let mut roots = vec![tsl_formats::install::resolve_path_ci(&root, stream.folder())];
             // Search mounted --redeemed-pack / --resources overlays newest-wins so custom
             // original NPC voices & music in pack/override or pack/StreamVoice play seamlessly
             // without touching the read-only retail game install.
             for overlay in tsl_resman::overlays().into_iter().rev() {
                 if stream == Stream::Voice {
-                    roots.push(overlay.join("override"));
+                    roots.push(tsl_formats::install::resolve_path_ci(&overlay, "override"));
                 }
-                roots.push(overlay.join(stream.folder()));
+                roots.push(tsl_formats::install::resolve_path_ci(&overlay, stream.folder()));
             }
             for base in roots {
                 let mut stack = vec![(base, String::new())];
@@ -147,17 +147,23 @@ pub fn module_resman(root: &Path, module: &str) -> tsl_formats::Result<ResMan> {
     use tsl_resman::Kind;
     let mut r = ResMan::new(root);
     r.add("HD0:CHITIN", Kind::KeyFile, 0)?;
-    let folder = root.join("modules");
-    let exists = |name: String| folder.join(name).is_file();
-    if exists(format!("{module}.mod")) {
-        r.add(&format!("MODULES:{module}"), Kind::Encapsulated, 2)?;
+    let mod_name = format!("MODULES:{module}");
+    let has_mod = r
+        .file_for(&mod_name, Kind::Encapsulated)
+        .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mod")));
+    if has_mod {
+        r.add(&mod_name, Kind::Encapsulated, 2)?;
     } else {
-        r.add(&format!("MODULES:{module}"), Kind::Image, 0)?;
-        if exists(format!("{module}_s.rim")) {
-            r.add(&format!("MODULES:{module}_s"), Kind::Image, 0)?;
+        r.add(&mod_name, Kind::Image, 0)?;
+        let s_name = format!("MODULES:{module}_s");
+        if r.file_for(&s_name, Kind::Image).is_some() {
+            r.add(&s_name, Kind::Image, 0)?;
         }
-        if exists(format!("{module}_dlg.erf")) {
-            r.add(&format!("MODULES:{module}_dlg"), Kind::Encapsulated, 2)?;
+        let dlg_name = format!("MODULES:{module}_dlg");
+        if r.file_for(&dlg_name, Kind::Encapsulated)
+            .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("erf")))
+        {
+            r.add(&dlg_name, Kind::Encapsulated, 2)?;
         }
     }
     r.add("OVERRIDE:", Kind::Directory, 0)?;

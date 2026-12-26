@@ -71,11 +71,25 @@ struct VertexOut {
     @location(5) local_pos: vec3<f32>,
 };
 
+fn mesh_normal_matrix(m: mat4x4<f32>) -> mat3x3<f32> {
+    let c0 = m[0].xyz;
+    let c1 = m[1].xyz;
+    let c2 = m[2].xyz;
+    let adj = mat3x3<f32>(cross(c1, c2), cross(c2, c0), cross(c0, c1));
+    let det = dot(c0, adj[0]);
+    if (abs(det) <= 1e-12) {
+        return mat3x3<f32>(c0, c1, c2);
+    }
+    return adj * (1.0 / det);
+}
+
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
     var out: VertexOut;
     let world = draw.model * vec4<f32>(v.position, 1.0);
-    let normal = normalize((draw.model * vec4<f32>(v.normal, 0.0)).xyz);
+    let n_raw = mesh_normal_matrix(draw.model) * v.normal;
+    let n_len_sq = dot(n_raw, n_raw);
+    let normal = select(vec3<f32>(0.0), n_raw * inverseSqrt(n_len_sq), n_len_sq > 1e-10);
     out.clip = globals.view_proj * world;
 
     // SetupVertexProgramLights: start at env[89].xxxw = (0, 0, 0, 1), add each light, add
@@ -251,7 +265,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let lightmap = textureSample(lightmap_tex, tex_sampler, in.uv1);
     // Sample Holotex with a slight negative mip bias so scanlines stay crisp without harsh aliasing.
     let holotex = textureSampleBias(lightmap_tex, tex_sampler, in.uv1, -1.25);
-    let r = normalize(in.reflection);
+    let r_len_sq = dot(in.reflection, in.reflection);
+    let r = select(vec3<f32>(0.0, 0.0, 1.0), in.reflection * inverseSqrt(r_len_sq), r_len_sq > 1e-10);
     let env_c = textureSample(env_cube, tex_sampler, r);
     let env_f = textureSample(env_2d, tex_sampler, r.xy);
     var env = env_c;

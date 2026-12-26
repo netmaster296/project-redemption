@@ -22,15 +22,14 @@ use tsl_nwscript::ncs::{Arg, Ncs};
 use tsl_nwscript::nss::Definitions;
 use tsl_nwscript::verify::check;
 
-const STEAM_LIBRARIES: &str = r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf";
 const STEAM_APP_MANIFEST: &str = "appmanifest_208580.acf";
 const GAME_FOLDER: &str = "Knights of the Old Republic II";
 
-/// Default read-only GOG install candidate paths (game data files only; never inspects executables).
-const GOG_CANDIDATES: &[&str] = &[
-    r"C:\GOG Games\Star Wars - KotOR2",
-    r"C:\Program Files (x86)\GOG Galaxy\Games\Star Wars - KotOR2",
-    r"C:\Program Files\GOG Galaxy\Games\Star Wars - KotOR2",
+/// Default read-only GOG install subpaths checked across local drives on Windows.
+const GOG_SUBPATHS: &[&str] = &[
+    r"GOG Games\Star Wars - KotOR2",
+    r"Program Files (x86)\GOG Galaxy\Games\Star Wars - KotOR2",
+    r"Program Files\GOG Galaxy\Games\Star Wars - KotOR2",
 ];
 
 const USAGE: &str = "\
@@ -60,6 +59,8 @@ commands:
   mdl check                   parse every model in the install and report node types and oddities
   mdl check-anim FILE [--skeleton REF]
                               validate an animation MDL (names, skin bones, quats, rootdummy, events, loops)
+  mdl check-pack MANIFEST [--skeleton REF]
+                              validate a redeemed_anim.toml pack (clip packs, 2DA patches, movesets, GLBs)
   mdl ascii FILE              read an ASCII model and summarize it
   mdl ascii write NAME OUT    write a model as ASCII text
   mdl ascii roundtrip [N]     every model through text and back, compared by category
@@ -92,7 +93,11 @@ Licensed under PR-SCL v1.0 or later (including Section 1); see LICENSE for terms
 fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     let mut game = discover_install();
-    if args.first().map(String::as_str) == Some("--game") && args.len() >= 2 {
+    if args.first().map(String::as_str) == Some("--game") {
+        if args.len() < 2 {
+            eprintln!("error: --game requires a directory path");
+            process::exit(1);
+        }
         game = Some(PathBuf::from(args.remove(1)));
         args.remove(0);
     }
@@ -133,12 +138,35 @@ fn main() {
         }
         return;
     }
-    if args.first().map(String::as_str) == Some("mdl") && args.get(1).map(String::as_str) == Some("check-anim") {
-        if let Err(e) = mdl::run_check_anim(game.as_deref(), &args[2..]) {
-            eprintln!("error: {e}");
-            process::exit(1);
+    if args.first().map(String::as_str) == Some("mdl") {
+        match args.get(1).map(String::as_str) {
+            Some("check-anim") => {
+                if let Err(e) = mdl::run_check_anim(game.as_deref(), &args[2..]) {
+                    eprintln!("error: {e}");
+                    process::exit(1);
+                }
+                return;
+            }
+            Some("check-pack") => {
+                if let Err(e) = mdl::run_check_pack(game.as_deref(), &args[2..]) {
+                    eprintln!("error: {e}");
+                    process::exit(1);
+                }
+                return;
+            }
+            _ => {}
         }
-        return;
+    }
+    // Standalone file commands can run without a KOTOR II install when operating on local files.
+    if game.is_none() {
+        match try_run_standalone(&args) {
+            Some(Ok(())) => return,
+            Some(Err(e)) => {
+                eprintln!("error: {e}");
+                process::exit(1);
+            }
+            None => {}
+        }
     }
     let Some(game) = game else {
         eprintln!("error: compatible game data not found in Steam or GOG libraries; use --game DIR or set REDEMPTION_GAME_DIR");
@@ -148,6 +176,105 @@ fn main() {
         eprintln!("error: {e}");
         process::exit(1);
     }
+}
+
+/// Runs standalone file-inspection commands without requiring a KOTOR II install.
+/// Returns `None` if the command needs an install (or its target is not a local file).
+fn try_run_standalone(args: &[String]) -> Option<Result<(), Box<dyn std::error::Error>>> {
+    let arg = |i: usize| args.get(i).map(String::as_str);
+    match arg(0) {
+        Some("erf") => Some(run_erf(args)),
+        Some("gff") if arg(1).is_some_and(|p| Path::new(p).is_file()) => Some((|| {
+            let data = fs::read(arg(1).unwrap())?;
+            let gff = Gff::parse(&data)?;
+            println!("{}", gff.file_type.trim_end());
+            print_struct(&gff.root, 1);
+            Ok(())
+        })()),
+        Some("2da") if arg(1).is_some_and(|p| Path::new(p).is_file()) => Some((|| {
+            let rows = arg(2).map(str::parse).transpose()?.unwrap_or(20);
+            let data = fs::read(arg(1).unwrap())?;
+            print_2da(&TwoDA::parse(&data)?, rows);
+            Ok(())
+        })()),
+        Some("mdl") if arg(1) == Some("ascii") && arg(2).is_some_and(|p| Path::new(p).is_file()) => {
+            Some(mdl::run_standalone(&args[1..]))
+        }
+        Some("mdl") if arg(1).is_some_and(|p| Path::new(p).is_file()) => Some(mdl::run_standalone(&args[1..])),
+        Some("mdl") if arg(1) == Some("obj") && arg(2).is_some_and(|p| Path::new(p).is_file()) => {
+            Some(mdl::run_standalone(&args[1..]))
+        }
+        Some("audio") if matches!(arg(1), Some("info" | "decode")) && arg(2).is_some_and(|p| Path::new(p).is_file()) => {
+            Some(audio::run(Path::new("."), &args[1..]))
+        }
+        Some("movie")
+            if matches!(arg(1), Some("info" | "frames" | "audio")) && arg(2).is_some_and(|p| Path::new(p).is_file()) =>
+        {
+            Some(movie::run(Path::new("."), &args[1..]))
+        }
+        _ => None,
+    }
+}
+
+fn run_erf(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let arg = |i: usize| args.get(i).map(String::as_str);
+    let archive = Archive::open(arg(1).ok_or(USAGE)?)?;
+    match arg(2) {
+        None => {
+            for e in &archive.entries {
+                println!("{:<24} {:>9}", e.file_name(), e.size);
+            }
+        }
+        Some(target) => {
+            let (name, restype) = split_name(target)?;
+            let entry = archive.find(name, restype).ok_or("not in the archive")?;
+            let out = Path::new(arg(3).unwrap_or(".")).join(entry.file_name());
+            fs::write(&out, archive.read(entry)?)?;
+            println!("wrote {}", out.display());
+        }
+    }
+    Ok(())
+}
+
+/// Refuses any output path `out` (file or directory, relative or non-existent) that resolves
+/// inside any game installation directory in `roots` (strict read-in-place policy).
+pub(crate) fn guard_outside_install(out: &Path, roots: &[&Path]) -> Result<(), String> {
+    let absolute = if out.is_absolute() {
+        out.to_path_buf()
+    } else {
+        env::current_dir().map_err(|e| e.to_string())?.join(out)
+    };
+    let mut existing = absolute.as_path();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        let name = existing
+            .file_name()
+            .ok_or_else(|| format!("{} has no existing ancestor directory", out.display()))?;
+        tail.push(name.to_os_string());
+        existing = existing
+            .parent()
+            .ok_or_else(|| format!("{} has no existing ancestor directory", out.display()))?;
+    }
+    let mut resolved = fs::canonicalize(existing).map_err(|e| format!("{}: {e}", existing.display()))?;
+    for seg in tail.into_iter().rev() {
+        if seg == ".." {
+            resolved.pop();
+        } else if seg != "." {
+            resolved.push(seg);
+        }
+    }
+    for root in roots {
+        if let Ok(canon_root) = fs::canonicalize(root)
+            && resolved.starts_with(&canon_root)
+        {
+            return Err(format!(
+                "{} is inside a game installation directory ({}); output must be outside the game install (read-in-place policy)",
+                out.display(),
+                canon_root.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn run_swg_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -211,6 +338,10 @@ fn run_swg_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn has_chitin_key(dir: &Path) -> bool {
+    tsl_formats::install::resolve_path_ci(dir, "chitin.key").is_file()
+}
+
 /// Discovers a read-only compatible game data folder from env vars, saved user folder, exe/cwd,
 /// Steam libraries, or multi-drive GOG/Retail paths (data files only).
 fn discover_install() -> Option<PathBuf> {
@@ -226,18 +357,18 @@ fn discover_install() -> Option<PathBuf> {
         && let Ok(text) = fs::read_to_string(PathBuf::from(local).join("ProjectRedemption").join("game_dir.txt"))
     {
         let p = PathBuf::from(text.trim());
-        if !text.trim().is_empty() && fs::File::open(p.join("chitin.key")).is_ok() {
+        if !text.trim().is_empty() && has_chitin_key(&p) {
             return Some(p);
         }
     }
     if let Ok(exe) = env::current_exe()
         && let Some(dir) = exe.parent()
-        && fs::File::open(dir.join("chitin.key")).is_ok()
+        && has_chitin_key(dir)
     {
         return Some(dir.to_path_buf());
     }
     if let Ok(cwd) = env::current_dir()
-        && fs::File::open(cwd.join("chitin.key")).is_ok()
+        && has_chitin_key(&cwd)
     {
         return Some(cwd);
     }
@@ -246,23 +377,69 @@ fn discover_install() -> Option<PathBuf> {
 
 /// Discovers a read-only compatible game data folder in default GOG locations (checks `chitin.key` only).
 fn gog_install() -> Option<PathBuf> {
-    GOG_CANDIDATES.iter().map(PathBuf::from).find(|dir| fs::File::open(dir.join("chitin.key")).is_ok())
+    #[cfg(windows)]
+    {
+        for drive in ['C', 'D', 'E', 'F', 'G'] {
+            for sub in GOG_SUBPATHS {
+                let dir = PathBuf::from(format!("{drive}:\\{sub}"));
+                if has_chitin_key(&dir) {
+                    return Some(dir);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = GOG_SUBPATHS;
+        None
+    }
+}
+
+/// Candidate `libraryfolders.vdf` paths across Windows drives and standard Linux/macOS Steam roots.
+fn steam_library_vdf_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    {
+        for drive in ['C', 'D', 'E', 'F', 'G'] {
+            out.push(PathBuf::from(format!(r"{drive}:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf")));
+            out.push(PathBuf::from(format!(r"{drive}:\Program Files\Steam\steamapps\libraryfolders.vdf")));
+            out.push(PathBuf::from(format!(r"{drive}:\Steam\steamapps\libraryfolders.vdf")));
+            out.push(PathBuf::from(format!(r"{drive}:\SteamLibrary\steamapps\libraryfolders.vdf")));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            out.push(home.join(".steam/steam/steamapps/libraryfolders.vdf"));
+            out.push(home.join(".local/share/Steam/steamapps/libraryfolders.vdf"));
+            out.push(home.join("Library/Application Support/Steam/steamapps/libraryfolders.vdf"));
+        }
+    }
+    out
 }
 
 /// The game folder in whichever Steam library has compatible data installed (checks `chitin.key` only).
 fn steam_install() -> Option<PathBuf> {
-    steam_app_folder(STEAM_APP_MANIFEST, GAME_FOLDER).filter(|dir| fs::File::open(dir.join("chitin.key")).is_ok())
+    steam_app_folder(STEAM_APP_MANIFEST, GAME_FOLDER).filter(|dir| has_chitin_key(dir))
 }
 
 /// `folder` in the Steam library that has the app manifest `manifest`.
-fn steam_app_folder(manifest: &str, folder: &str) -> Option<PathBuf> {
-    let libraries = fs::read_to_string(STEAM_LIBRARIES).ok()?;
-    libraries
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("\"path\""))
-        .map(|value| PathBuf::from(value.trim().trim_matches('"').replace(r"\\", r"\")))
-        .find(|library| library.join("steamapps").join(manifest).is_file())
-        .map(|library| library.join("steamapps").join("common").join(folder))
+pub(crate) fn steam_app_folder(manifest: &str, folder: &str) -> Option<PathBuf> {
+    for vdf in steam_library_vdf_paths() {
+        let Ok(libraries) = fs::read_to_string(&vdf) else { continue };
+        let found = libraries
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("\"path\""))
+            .map(|value| PathBuf::from(value.trim().trim_matches('"').replace(r"\\", r"\")))
+            .find(|library| library.join("steamapps").join(manifest).is_file())
+            .map(|library| library.join("steamapps").join("common").join(folder));
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }
 
 fn run(game: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -360,24 +537,7 @@ fn run(game: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             let nss = install.bif_resource("nwscript", ResType::from_extension("nss").unwrap())?.ok_or("no nwscript.nss")?;
             replay::check_builtins(&logs, &Definitions::parse(&String::from_utf8_lossy(&nss))?)
         }
-        Some("erf") => {
-            let archive = Archive::open(arg(1).ok_or(USAGE)?)?;
-            match arg(2) {
-                None => {
-                    for e in &archive.entries {
-                        println!("{:<24} {:>9}", e.file_name(), e.size);
-                    }
-                }
-                Some(target) => {
-                    let (name, restype) = split_name(target)?;
-                    let entry = archive.find(name, restype).ok_or("not in the archive")?;
-                    let out = Path::new(arg(3).unwrap_or(".")).join(entry.file_name());
-                    fs::write(&out, archive.read(entry)?)?;
-                    println!("wrote {}", out.display());
-                }
-            }
-            Ok(())
-        }
+        Some("erf") => run_erf(args),
         Some("verify") => verify::run(&Install::open(game)?),
         Some("wok") => wok::run(&Install::open(game)?, &args[1..]),
         Some("mdl") => mdl::run(&Install::open(game)?, &args[1..]),
@@ -385,11 +545,7 @@ fn run(game: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Some("devroom") => {
             let install = Install::open(game)?;
             let out = PathBuf::from(arg(1).ok_or("usage: redemption-cli devroom OUT.mod (must be outside the game install)")?);
-            let canon_game = install.root.canonicalize().unwrap_or_else(|_| install.root.clone());
-            let canon_out = out.parent().and_then(|p| p.canonicalize().ok()).unwrap_or_else(|| out.clone());
-            if canon_out.starts_with(&canon_game) {
-                return Err("devroom output must be outside the game installation directory (read-in-place policy)".into());
-            }
+            guard_outside_install(&out, &[&install.root])?;
             let (count, bytes) = devroom::build(&install, &out)?;
             println!("wrote {} ({count} resources, {bytes} bytes)", out.display());
             Ok(())
@@ -502,5 +658,31 @@ fn scalar(value: &Value) -> String {
         Value::Vector(v) => format!("{v:?}"),
         Value::StrRef(v) => format!("strref {v}"),
         Value::LocString(_) | Value::Void(_) | Value::Struct(_) | Value::List(_) => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guard_outside_install_blocks_nested_nonexistent_and_allows_sibling() {
+        let base = env::temp_dir().join(format!("pr_cli_guard_test_{}", process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let game = base.join("kotor2");
+        let outside = base.join("out");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        // Direct file inside game dir (non-existent).
+        assert!(guard_outside_install(&game.join("devroom.mod"), &[&game]).is_err());
+        // Non-existent nested subdir inside game dir (previously bypassed naive parent().canonicalize()).
+        assert!(guard_outside_install(&game.join("new_sub").join("deep").join("devroom.mod"), &[&game]).is_err());
+        // Traversal via `..` back into game dir.
+        assert!(guard_outside_install(&outside.join("..").join("kotor2").join("new").join("devroom.mod"), &[&game]).is_err());
+        // Outside path is allowed.
+        assert!(guard_outside_install(&outside.join("devroom.mod"), &[&game]).is_ok());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

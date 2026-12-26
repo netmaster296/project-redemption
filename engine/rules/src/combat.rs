@@ -171,8 +171,8 @@ pub fn first_feat_pair<W: CreatureStats + ?Sized>(w: &W, s: W::Stats, feats: &[(
 pub fn melee_damage_bonus<W: World + ?Sized>(w: &W, s: W::Stats, offhand: bool) -> Answer<i32> {
     let creature = w.stats_creature(s).need()?;
     let weapon = if offhand {
-        let left = held(w, creature, SLOT_LEFT)?;
-        if left.is_some() && field(w, base_of(w, left)?, BaseItemField::WieldType) == WIELD_DOUBLE { left } else { None }
+        let right = held(w, creature, SLOT_RIGHT)?;
+        if right.is_some() && field(w, base_of(w, right)?, BaseItemField::WieldType) == WIELD_DOUBLE { right } else { held(w, creature, SLOT_LEFT)? }
     } else {
         held(w, creature, SLOT_RIGHT)?
     };

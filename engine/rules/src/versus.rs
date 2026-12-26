@@ -112,7 +112,7 @@ pub fn invisible<W: World + ?Sized>(w: &W, attacker: W::Creature, defender_objec
     let attacker_stats = w.creature_stats(attacker);
     let (Some(defender_stats), Some(attacker_stats)) = (defender_stats, attacker_stats) else { return Err(Left) };
     let race = w.race(defender_stats) as i32;
-    let alignment = w.alignment(defender_stats) as i32;
+    let alignment = alignment_group(w.alignment(defender_stats));
     let sees = w.sight_and_armor_flags(defender);
     let mut i = w.first_effect(attacker_stats, EffectGroup::Invisibility) as i32;
     while i < w.effect_count(attacker) {
@@ -132,7 +132,8 @@ pub fn invisible<W: World + ?Sized>(w: &W, attacker: W::Creature, defender_objec
                 return Ok(!seen);
             }
         } else if kind == EFFECT_STEALTH {
-            return Err(Left);
+            let seen = sees & 4 != 0 || w.visible_entry(defender, w.creature_id(attacker))?.is_some_and(|e| w.visible_seen(e));
+            return Ok(!seen);
         }
         i += 1;
     }
@@ -214,8 +215,12 @@ pub fn armor_class_versus<W: World + ?Sized>(w: &mut W, s: W::Stats, attacker: W
     let race = w.race(attacker_stats) as i32;
     let flags = damage_flags(w, attacker)?;
     let mut dodge_effects = 0i32;
-    let (mut armor_up, mut shield_up, mut deflection_up) = (part(w, AcPart::ArmorBonus), part(w, AcPart::ShieldBonus), part(w, AcPart::Deflection));
-    let (mut armor_down, mut shield_down, mut deflection_down) = (0i32, 0i32, 0i32);
+    let base_armor_up = part(w, AcPart::ArmorBonus);
+    let base_armor_down = part(w, AcPart::ArmorPenalty);
+    let base_shield_up = part(w, AcPart::ShieldBonus);
+    let base_shield_down = part(w, AcPart::ShieldPenalty);
+    let (mut armor_up, mut shield_up, mut deflection_up) = (base_armor_up, base_shield_up, part(w, AcPart::Deflection));
+    let (mut armor_down, mut shield_down, mut deflection_down) = (base_armor_down, base_shield_down, part(w, AcPart::DeflectionPenalty));
     if w.effect_count(defender) > 0 {
         let mut i = w.first_effect(s, EffectGroup::ArmorClass) as i32;
         while i < w.effect_count(defender) {
@@ -232,7 +237,7 @@ pub fn armor_class_versus<W: World + ?Sized>(w: &mut W, s: W::Stats, attacker: W
             }
             let race_ok = against == any_race || against == race;
             let alignment_ok = alignment == 0 || alignment == group;
-            let damage_ok = damage == DAMAGE_ALL || (damage == 1 && flags == 0) || (damage == 2 && flags == 1) || (damage == 4 && flags == 2);
+            let damage_ok = damage == DAMAGE_ALL || (damage & flags as i32) != 0;
             if !(race_ok && alignment_ok && damage_ok) {
                 continue;
             }
@@ -249,11 +254,9 @@ pub fn armor_class_versus<W: World + ?Sized>(w: &mut W, s: W::Stats, attacker: W
                 let best = if up { &mut shield_up } else { &mut shield_down };
                 *best = (*best).max(amount);
             }
-            // Deflection decreases are taken from shield-kind effects (as the game does).
-            if up && which == AC_DEFLECTION {
-                deflection_up = deflection_up.max(amount);
-            } else if !up && !touch && which == AC_SHIELD {
-                deflection_down = deflection_down.max(amount);
+            if which == AC_DEFLECTION {
+                let best = if up { &mut deflection_up } else { &mut deflection_down };
+                *best = (*best).max(amount);
             }
         }
     }
@@ -291,7 +294,7 @@ pub fn armor_class_versus<W: World + ?Sized>(w: &mut W, s: W::Stats, attacker: W
         };
     }
 
-    let others = dodge_effects.wrapping_add(deflection_up).wrapping_add(deflection_down).wrapping_add(stance).wrapping_add(form);
+    let others = dodge_effects.wrapping_add(deflection_up).wrapping_sub(deflection_down).wrapping_add(stance).wrapping_add(form);
     ac = ac.wrapping_add(others);
     let mut noted = (dodge as u8 as i8 as i32).wrapping_add(others) as u8;
     if spell_known(w, s, 0, POWER_WIS_AC) {
@@ -306,8 +309,12 @@ pub fn armor_class_versus<W: World + ?Sized>(w: &mut W, s: W::Stats, attacker: W
         }
     }
     w.set_note(attack, Note::AcDodge, noted as u32);
-    if touch {
-        ac = ac.wrapping_add(armor_up).wrapping_add(shield_up).wrapping_add(armor_down).wrapping_add(shield_down);
+    if !touch {
+        ac = ac
+            .wrapping_add(armor_up.wrapping_sub(base_armor_up))
+            .wrapping_sub(armor_down.wrapping_sub(base_armor_down))
+            .wrapping_add(shield_up.wrapping_sub(base_shield_up))
+            .wrapping_sub(shield_down.wrapping_sub(base_shield_down));
     }
     let feats = ac_feat_mod(w, s)? as i8 as i32;
     w.set_note(attack, Note::AcFeats, feats as u8 as u32);

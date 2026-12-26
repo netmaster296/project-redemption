@@ -124,9 +124,13 @@ pub fn ranged_delivery<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, targe
         let mut j = 0usize;
         while (j as i32) < w.list_len(attack, AttackList::Effects) {
             let e = w.list_entry(attack, AttackList::Effects, j);
-            w.add_event(0, travel, attacker, target_id, event::APPLY_EFFECT, EventData::Entry(e))?;
-            if w.entry_effect_kind(e)?.0 == 8 {
-                knockdown_immunity_note(w, c, target_id)?;
+            if back {
+                w.add_event(0, travel.wrapping_mul(2), target_id, attacker, event::APPLY_EFFECT, EventData::Entry(e))?;
+            } else if damages {
+                w.add_event(0, travel, attacker, target_id, event::APPLY_EFFECT, EventData::Entry(e))?;
+                if w.entry_effect_kind(e)?.0 == 8 {
+                    knockdown_immunity_note(w, c, target_id)?;
+                }
             }
             w.clear_list_entry(attack, AttackList::Effects, j);
             j += 1;

@@ -28,7 +28,7 @@ use std::sync::OnceLock;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3, Vec4};
-use tsl_sim::phase_d::{ArcadeLaunch, StarfighterMission, SwoopBuild, SwoopTrack};
+use tsl_sim::phase_d::{ArcadeLaunch, StarfighterMission, SwoopBuild, SwoopLeague, SwoopTrack};
 use wgpu::util::DeviceExt;
 use winit::keyboard::KeyCode;
 
@@ -98,7 +98,7 @@ fn set_swoop_loop(channel: u32, sound: Option<&str>, volume: u8, pitch_scale: f3
 // --- Clean-Room Runtime Loader for Real KOTOR II Tracks, Bikes, Pads & Textures ---------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum BlendKind {
+pub(crate) enum BlendKind {
     Opaque,
     PunchThrough,
     Alpha,
@@ -106,45 +106,45 @@ enum BlendKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct MatKey {
-    diffuse: String,
-    lightmap: String,
-    blend: BlendKind,
+pub(crate) struct MatKey {
+    pub diffuse: String,
+    pub lightmap: String,
+    pub blend: BlendKind,
 }
 
 #[derive(Clone)]
-struct RawTexMip {
-    width: u32,
-    height: u32,
-    rgba: Vec<u8>,
+pub(crate) struct RawTexMip {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 #[derive(Clone)]
-struct RawTex {
-    mips: Vec<RawTexMip>,
+pub(crate) struct RawTex {
+    pub mips: Vec<RawTexMip>,
 }
 
 #[derive(Clone, Copy)]
-struct TexTriVert {
-    pos: Vec3,
-    norm: Vec3,
-    uv0: [f32; 2],
-    uv1: [f32; 2],
-    tint: [f32; 4],
+pub(crate) struct TexTriVert {
+    pub pos: Vec3,
+    pub norm: Vec3,
+    pub uv0: [f32; 2],
+    pub uv1: [f32; 2],
+    pub tint: [f32; 4],
 }
 
 #[derive(Clone)]
-struct BakedModelBatch {
-    mat: MatKey,
-    verts: Vec<TexTriVert>,
+pub(crate) struct BakedModelBatch {
+    pub mat: MatKey,
+    pub verts: Vec<TexTriVert>,
 }
 
 #[derive(Clone, Default)]
-struct BakedTexturedModel {
-    batches: Vec<BakedModelBatch>,
+pub(crate) struct BakedTexturedModel {
+    pub batches: Vec<BakedModelBatch>,
     /// Exhaust nozzle positions in Bike Local Space (`-Z` forward, `+X` right, `+Y` up):
     /// `(pos, radius_scale)`.
-    nozzles: Vec<(Vec3, f32)>,
+    pub nozzles: Vec<(Vec3, f32)>,
 }
 
 #[derive(Clone, Default)]
@@ -164,7 +164,7 @@ struct TrackAssetBundle {
     lane_half_w: f32,
 }
 
-fn find_kotor_dir_for_arcade() -> Option<PathBuf> {
+pub(crate) fn find_kotor_dir_for_arcade() -> Option<PathBuf> {
     for key in ["REDEMPTION_GAME_DIR", "TSL_GAME_DIR"] {
         if let Ok(v) = std::env::var(key) {
             let p = PathBuf::from(v);
@@ -176,7 +176,7 @@ fn find_kotor_dir_for_arcade() -> Option<PathBuf> {
     crate::steam_install().filter(|g| g.join("chitin.key").is_file())
 }
 
-fn decode_texture_into_cache(
+pub(crate) fn decode_texture_into_cache(
     res: &mut crate::resources::Resources,
     cache: &mut HashMap<String, RawTex>,
     name: &str,
@@ -212,7 +212,7 @@ fn decode_texture_into_cache(
     Some((blending, has_alpha))
 }
 
-fn compute_mdl_node_world(mdl: &tsl_formats::mdl::Model) -> Vec<Mat4> {
+pub(crate) fn compute_mdl_node_world(mdl: &tsl_formats::mdl::Model) -> Vec<Mat4> {
     let n_nodes = mdl.nodes.len();
     let mut world = vec![Mat4::IDENTITY; n_nodes];
     let mut computed = vec![false; n_nodes];
@@ -254,20 +254,20 @@ fn compute_mdl_node_world(mdl: &tsl_formats::mdl::Model) -> Vec<Mat4> {
     world
 }
 
-fn node_alpha(node: &tsl_formats::mdl::Node) -> f32 {
+pub(crate) fn node_alpha(node: &tsl_formats::mdl::Node) -> f32 {
     node.controller(132)
         .and_then(|c| c.values.first().copied())
         .unwrap_or(1.0)
 }
 
-fn node_self_illum(node: &tsl_formats::mdl::Node) -> [f32; 3] {
+pub(crate) fn node_self_illum(node: &tsl_formats::mdl::Node) -> [f32; 3] {
     node.controller(100)
         .filter(|c| c.values.len() >= 3)
         .map(|c| [c.values[0], c.values[1], c.values[2]])
         .unwrap_or([0.0; 3])
 }
 
-fn classify_blend(
+pub(crate) fn classify_blend(
     node: &tsl_formats::mdl::Node,
     mesh: &tsl_formats::mdl::Mesh,
     tex_info: Option<(tsl_formats::txi::Blending, bool)>,
@@ -300,11 +300,11 @@ fn classify_blend(
     BlendKind::Opaque
 }
 
-/// Converts a KOTOR II vehicle/prop point `(kx, ky, kz)` (Z-up, `-Y` forward, `-X` right) into our
-/// true right-handed Bike Local frame (`+X` right, `+Y` up, `-Z` forward; `det == +1`).
+/// Converts a KOTOR II vehicle/prop point `(kx, ky, kz)` (Z-up, `+Y` forward, `+X` right) into
+/// our true right-handed Bike Local frame (`+X` right, `+Y` up, `-Z` forward; `det == +1`).
 #[inline]
-fn kotor_to_bike_local(v: Vec3) -> Vec3 {
-    Vec3::new(-v.x, v.z, v.y)
+pub(crate) fn kotor_to_bike_local(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, v.z, -v.y)
 }
 
 fn bake_textured_bike_or_prop(
@@ -329,15 +329,17 @@ fn bake_textured_bike_or_prop(
         let lower_name = node.name.to_ascii_lowercase();
         let xf = world[ni];
         // Capture real rear engine nozzle anchors directly from `v_supertrike*` / `v_superbike`!
+        // In KOTOR II world space, `+Y` is forward (forks/windshield) and `-Y` is rear exhaust,
+        // so after `kotor_to_bike_local` (`(x, z, -y)`), `+Z` points directly out the rear bells!
         if !is_acpad {
             if lower_name == "g_rear_eng" {
                 let p = kotor_to_bike_local(xf.transform_point3(Vec3::ZERO));
-                // Seat right inside the big central round turbine nozzle exit!
-                raw_nozzles.push((p + Vec3::new(0.0, 0.04, 0.26), 1.48));
+                // Seat right inside the central rear turbine nozzle exit (`Y = -1.22`)!
+                raw_nozzles.push((p + Vec3::new(0.0, 0.0, 0.22), 1.32));
             } else if lower_name == "g_l_eng" || lower_name == "g_r_eng" {
                 let p = kotor_to_bike_local(xf.transform_point3(Vec3::ZERO));
-                // Twin rear nacelle plasma exhaust slits along the aft booms
-                raw_nozzles.push((p + Vec3::new(0.0, 0.02, 1.72), 0.80));
+                // Twin side turbine exhaust bells (`X = ±1.24, Y = -0.26`)!
+                raw_nozzles.push((p + Vec3::new(0.0, 0.0, 0.26), 1.05));
             }
         }
 
@@ -523,7 +525,7 @@ fn sample_circuit_pos(track: SwoopTrack, u_raw: f32) -> Vec3 {
         let ang = s * PI;
         let x = -turn_r * (1.0 - ang.cos());
         let z = drag_len + turn_r * ang.sin();
-        let y = 30.0 * ang.sin().powf(1.2);
+        let y = 30.0 * ang.sin().max(0.0).powf(1.2);
         Vec3::new(x, y, z)
     } else {
         let s = (u - 0.74) / 0.26;
@@ -558,7 +560,7 @@ fn eval_circuit_frame(track: SwoopTrack, u_raw: f32) -> (Vec3, Vec3, Vec3, Vec3,
     // Smooth progressive banking: outer side tilts UP, inner apex tilts DOWN!
     let bank = if (0.39..=0.77).contains(&u_raw) {
         let s = ((u_raw - 0.39) / 0.38).clamp(0.0, 1.0);
-        0.44 * (s * PI).sin().powf(0.85) // Up to 25.2 deg true NASCAR/Podracer banking!
+        0.44 * (s * PI).sin().max(0.0).powf(0.85) // Up to 25.2 deg true NASCAR/Podracer banking!
     } else {
         (curv * 0.24).clamp(-0.22, 0.22)
     };
@@ -983,6 +985,7 @@ fn track_asset_bundle(track: SwoopTrack) -> &'static TrackAssetBundle {
 pub enum ArcadeCompletion {
     Swoop {
         track: SwoopTrack,
+        league: SwoopLeague,
         place: u8,
         best_lap_s: f32,
     },
@@ -990,6 +993,18 @@ pub enum ArcadeCompletion {
         mission: StarfighterMission,
         won: bool,
         score: u32,
+        final_loadout: tsl_sim::phase_d::SpaceLoadout,
+        restock_spent: u32,
+        loot_credits: u32,
+        fighter_loot_drops: u8,
+        neutral_loot_drops: u8,
+        ace_killed: bool,
+        escaped_to_dxun: bool,
+        dark_side_points: u16,
+        ambush_resolution: tsl_sim::telos_ambush::AmbushResolution,
+        contraband_pods: u8,
+        frigates_disarmed: u8,
+        campaign_segment: Option<tsl_sim::phase_d::SpaceTurretSegment>,
     },
 }
 
@@ -997,52 +1012,77 @@ pub enum ArcadeCompletion {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct TexVert3D {
-    pos: [f32; 3],
-    norm: [f32; 3],
-    uv0: [f32; 2],
-    uv1: [f32; 2],
+pub(crate) struct TexVert3D {
+    pub pos: [f32; 3],
+    pub norm: [f32; 3],
+    pub uv0: [f32; 2],
+    pub uv1: [f32; 2],
     /// `rgb` = tint/alpha scale, `a` = shader mode (`0`=lightmapped track, `1`=lit metal bike/pad,
     /// `2`=unlit/additive emissive, `3`=punch-through grate).
-    tint: [f32; 4],
+    pub tint: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct Vert3D {
-    pos: [f32; 3],
-    norm: [f32; 3],
-    col: [f32; 4],
-    uv: [f32; 2],
+pub(crate) struct Vert3D {
+    pub pos: [f32; 3],
+    pub norm: [f32; 3],
+    pub col: [f32; 4],
+    pub uv: [f32; 2],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct Uniforms3D {
-    view_proj: [[f32; 4]; 4],
-    cam_pos: [f32; 4],
-    light_dir: [f32; 4],
-    sky_top: [f32; 4],
-    sky_horizon: [f32; 4],
-    sky_accent: [f32; 4],
-    /// `x=time`, `y=mode(0=swoop,1=space)`, `z=reflex_or_boost(0..1)`, `w=track_theme(0..3)`
-    params: [f32; 4],
-    /// Live dynamic afterburner light point (`xyz=bike world pos`, `w=intensity 0..2.5`).
-    bike_light_pos: [f32; 4],
+pub(crate) struct Uniforms3D {
+    pub view_proj: [[f32; 4]; 4],
+    pub inv_view_proj: [[f32; 4]; 4],
+    pub light_view_proj: [[f32; 4]; 4],
+    pub cam_pos: [f32; 4],
+    pub light_dir: [f32; 4],
+    pub sky_top: [f32; 4],
+    pub sky_horizon: [f32; 4],
+    pub sky_accent: [f32; 4],
+    /// `x=time`, `y=mode(0=swoop,1=space)`, `z=reflex_or_boost(0..1)`, `w=track_or_space_theme(0..3)`
+    pub params: [f32; 4],
+    /// Live dynamic afterburner light point (`xyz=ship/bike world pos`, `w=intensity 0..3.5`).
+    pub bike_light_pos: [f32; 4],
     /// Live dynamic afterburner light color (`rgb`, `a=unused`).
-    bike_light_col: [f32; 4],
+    pub bike_light_col: [f32; 4],
+    /// Planetary bounce fill light (`xyz=linear color`, `w=intensity`) for cinema 3-point space lighting.
+    pub planet_light: [f32; 4],
+    /// Canonical system star linear color (`rgb`) + shadow normal-offset bias scale (`w`: `0.0`=off, `>0.0`=on).
+    pub sun_color: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct Vert2D {
-    pos: [f32; 2],
-    col: [f32; 4],
+pub(crate) struct SpaceInstanceRaw {
+    pub m0: [f32; 4],
+    pub m1: [f32; 4],
+    pub m2: [f32; 4],
+    pub m3: [f32; 4],
 }
 
-const SHADER_ARCADE_TEXTURED: &str = r#"
+impl SpaceInstanceRaw {
+    #[inline]
+    pub(crate) fn from_mat4(m: Mat4) -> Self {
+        let cols = m.to_cols_array_2d();
+        Self { m0: cols[0], m1: cols[1], m2: cols[2], m3: cols[3] }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct Vert2D {
+    pub pos: [f32; 2],
+    pub col: [f32; 4],
+}
+
+const SHADER_SHADOW_DEPTH: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    light_view_proj: mat4x4<f32>,
     cam_pos: vec4<f32>,
     light_dir: vec4<f32>,
     sky_top: vec4<f32>,
@@ -1051,8 +1091,54 @@ struct Uniforms {
     params: vec4<f32>,
     bike_light_pos: vec4<f32>,
     bike_light_col: vec4<f32>,
+    planet_light: vec4<f32>,
+    sun_color: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
+
+@vertex
+fn vs_shadow_tex(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return u.light_view_proj * vec4<f32>(pos, 1.0);
+}
+
+@vertex
+fn vs_shadow_tex_inst(
+    @location(0) pos: vec3<f32>,
+    @location(5) m0: vec4<f32>,
+    @location(6) m1: vec4<f32>,
+    @location(7) m2: vec4<f32>,
+    @location(8) m3: vec4<f32>,
+) -> @builtin(position) vec4<f32> {
+    let model = mat4x4<f32>(m0, m1, m2, m3);
+    let wpos = (model * vec4<f32>(pos, 1.0)).xyz;
+    return u.light_view_proj * vec4<f32>(wpos, 1.0);
+}
+
+@vertex
+fn vs_shadow_mesh(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return u.light_view_proj * vec4<f32>(pos, 1.0);
+}
+"#;
+
+const SHADER_ARCADE_TEXTURED: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    light_view_proj: mat4x4<f32>,
+    cam_pos: vec4<f32>,
+    light_dir: vec4<f32>,
+    sky_top: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sky_accent: vec4<f32>,
+    params: vec4<f32>,
+    bike_light_pos: vec4<f32>,
+    bike_light_col: vec4<f32>,
+    planet_light: vec4<f32>,
+    sun_color: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var shadow_tex: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var diffuse_tex: texture_2d<f32>;
 @group(1) @binding(1) var lightmap_tex: texture_2d<f32>;
 @group(1) @binding(2) var tex_sampler: sampler;
@@ -1074,6 +1160,13 @@ struct VOutTex {
     @location(4) tint: vec4<f32>,
 };
 
+struct VInInst {
+    @location(5) m0: vec4<f32>,
+    @location(6) m1: vec4<f32>,
+    @location(7) m2: vec4<f32>,
+    @location(8) m3: vec4<f32>,
+};
+
 @vertex
 fn vs_tex(in: VInTex) -> VOutTex {
     var out: VOutTex;
@@ -1086,16 +1179,134 @@ fn vs_tex(in: VInTex) -> VOutTex {
     return out;
 }
 
+@vertex
+fn vs_tex_inst(in: VInTex, inst: VInInst) -> VOutTex {
+    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
+    let wpos = (model * vec4<f32>(in.pos, 1.0)).xyz;
+    let wnorm = normalize((model * vec4<f32>(in.norm, 0.0)).xyz);
+    var out: VOutTex;
+    out.clip = u.view_proj * vec4<f32>(wpos, 1.0);
+    out.world_pos = wpos;
+    out.norm = wnorm;
+    out.uv0 = in.uv0;
+    out.uv1 = in.uv1;
+    out.tint = in.tint;
+    return out;
+}
+
+fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
+    let h = normalize(l + v);
+    let ndl = max(dot(n, l), 0.0);
+    let ndv = max(dot(n, v), 0.001);
+    let ndh = max(dot(n, h), 0.0);
+    let vdh = max(dot(v, h), 0.0);
+    let a = rough * rough;
+    let a2 = a * a;
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / (3.14159265 * denom * denom + 0.0001);
+    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
+    let gv = ndv / (ndv * (1.0 - k) + k);
+    let gl = ndl / (ndl * (1.0 - k) + k);
+    let fres = f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - vdh, 0.0, 1.0), 5.0);
+    return (d * gv * gl * fres) / (4.0 * ndv * ndl + 0.001) * ndl;
+}
+
+fn hash31_tex(p: vec3<f32>) -> f32 {
+    let q = fract(p * 0.1031);
+    let r = q + dot(q, q.yzx + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+fn cotangent_frame(
+    n: vec3<f32>,
+    dp1: vec3<f32>,
+    dp2: vec3<f32>,
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
+) -> mat3x3<f32> {
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    let max_len = max(dot(t, t), dot(b, b));
+    if (max_len < 1e-10) {
+        let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+        let tt = normalize(cross(up, n));
+        let bb = normalize(cross(n, tt));
+        return mat3x3<f32>(tt, bb, n);
+    }
+    let invmax = inverseSqrt(max_len);
+    return mat3x3<f32>(t * invmax, b * invmax, n);
+}
+
+fn space_env_refl(r: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    let sun_c = max(u.sun_color.rgb, vec3<f32>(0.65, 0.62, 0.56));
+    let sun_spot = pow(max(dot(r, l), 0.0), 260.0) * sun_c * 5.2;
+    let sun_halo = pow(max(dot(r, l), 0.0), 28.0) * sun_c * 0.36;
+    let p_dir = normalize(vec3<f32>(-0.62, 0.26, -0.74));
+    let planet_band = smoothstep(0.05, 0.72, dot(r, p_dir)) * u.planet_light.rgb * u.planet_light.w * 0.36;
+    let rim_band = pow(1.0 - abs(r.y), 4.0) * (u.sky_accent.rgb * 0.24 + vec3<f32>(0.05, 0.08, 0.14));
+    let zenith = mix(vec3<f32>(0.015, 0.022, 0.040), u.sky_horizon.rgb * 0.16 + vec3<f32>(0.04, 0.06, 0.10), clamp(r.y * 0.5 + 0.5, 0.0, 1.0));
+    return sun_spot + sun_halo + planet_band + rim_band + zenith;
+}
+
+fn sample_space_shadow(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
+    let bias_scale = u.sun_color.w;
+    if (bias_scale <= 0.0001) {
+        return 1.0;
+    }
+    let ndl = max(dot(n, l), 0.0);
+    let n_bias = bias_scale * mix(2.2, 0.55, ndl);
+    let sp = u.light_view_proj * vec4<f32>(world_pos + n * n_bias, 1.0);
+    let ndc = sp.xyz / max(sp.w, 1e-5);
+    let edge = max(abs(ndc.x), abs(ndc.y));
+    if (edge >= 0.99 || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let texel = 1.0 / 2048.0;
+    let depth = ndc.z - 0.00045;
+    var acc = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            acc += textureSampleCompareLevel(
+                shadow_tex,
+                shadow_sampler,
+                uv + vec2<f32>(f32(dx), f32(dy)) * texel,
+                depth,
+            );
+        }
+    }
+    let sh = acc * (1.0 / 9.0);
+    let fade = 1.0 - smoothstep(0.84, 0.99, edge);
+    return mix(1.0, sh, fade);
+}
+
 @fragment
 fn fs_tex(in: VOutTex) -> @location(0) vec4<f32> {
     let tex = textureSample(diffuse_tex, tex_sampler, in.uv0);
     let lm = textureSample(lightmap_tex, tex_sampler, in.uv1);
+    let nrm_orm = textureSample(lightmap_tex, tex_sampler, in.uv0);
+    // Compute all screen-space derivatives in uniform control flow BEFORE any per-fragment
+    // branches or `discard` so strict WebGPU/WGSL uniformity validation passes cleanly.
+    let uv_fw_all = max(length(fwidth(in.uv0)), 0.0005);
+    let dpx_w = dpdx(in.world_pos);
+    let dpy_w = dpdy(in.world_pos);
+    let dpx_uv = dpdx(in.uv0);
+    let dpy_uv = dpdy(in.uv0);
+    let n_pre = normalize(in.norm);
+    let n_fw_all = length(fwidth(n_pre));
     let mode = i32(in.tint.a + 0.5);
+    let is_space = u.params.y > 0.5;
     let dist = length(in.world_pos - u.cam_pos.xyz);
-    let fog_f = clamp((dist - 220.0) / 880.0, 0.0, 0.72);
+    let fog_f = select(clamp((dist - 220.0) / 880.0, 0.0, 0.72), 0.0, is_space);
 
-    // Mode 2: Unlit / Self-Illum / True Additive Thruster Plasma / Neon Lamps / Skybox
+    // Mode 2: Unlit / Self-Illum / HDR Emissive Hull Windows, Hangars, Reactor Vents, Thrusters
     if (mode == 2) {
+        if (is_space) {
+            let em_lin = pow(max(tex.rgb, vec3<f32>(0.0001)), vec3<f32>(2.0)) * in.tint.rgb;
+            return vec4<f32>(em_lin, clamp(tex.a, 0.0, 1.0));
+        }
         let rgb = tex.rgb * in.tint.rgb;
         return vec4<f32>(mix(rgb, u.sky_horizon.rgb, fog_f * 0.16), clamp(tex.a, 0.0, 1.0));
     }
@@ -1112,7 +1323,341 @@ fn fs_tex(in: VOutTex) -> @location(0) vec4<f32> {
     let diff = max(dot(n, l), 0.0);
     let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
 
-    // Live dynamic afterburner glow pool illuminating tunnel floor & walls beneath the bike!
+    // === PHOTOREAL CINEMA SPACE SHADING (Linear HDR -> Bloom + Anamorphic + ACES Filmic!) ===
+    if (is_space) {
+        let albedo_lin = pow(max(tex.rgb, vec3<f32>(0.0001)), vec3<f32>(2.2)) * in.tint.rgb;
+
+        // Mode 4: Cinema-Grade Orbital Planet (Smooth Analytical Sphere + Solar Terminator + Cloud Deck + Crisp City Webs!)
+        // `in.tint.b` encodes `1.0` = inhabited/primary hero planet, `0.0` = barren/jungle moon (no city lights!).
+        if (mode == 4) {
+            let ndl = dot(n, l);
+            let day = smoothstep(-0.10, 0.28, ndl);
+            let term = exp(-pow((ndl - 0.02) * 6.0, 2.0));
+            let fres = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+            let rim_sun = smoothstep(-0.24, 0.42, ndl);
+            let spec_ocean = pow(max(dot(n, h), 0.0), 56.0) * day * 0.20;
+            let theme = u.params.w;
+            let is_primary = in.tint.b > 0.5;
+
+            // Subtle procedural 3D atmospheric cloud streaks & surface micro-relief (eliminates flat billiard-ball look!)
+            let c1 = hash31_tex(floor(n * vec3<f32>(14.0, 28.0, 14.0)));
+            let c2 = hash31_tex(floor(n * vec3<f32>(32.0, 64.0, 32.0)));
+            let surf_var = 0.88 + 0.24 * (c1 * 0.6 + c2 * 0.4);
+            let cloud_band = smoothstep(0.56, 0.88, c1 * 0.55 + c2 * 0.45) * select(0.28, 0.20, is_primary);
+            let base_p = mix(albedo_lin * surf_var, vec3<f32>(0.76, 0.80, 0.86), cloud_band * select(0.55, 0.0, theme < 0.5 || theme > 2.5));
+
+            var pcol = base_p * (0.012 + day * 1.18)
+                + u.sky_accent.rgb * (fres * rim_sun * 1.10 + fres * 0.04)
+                + vec3<f32>(1.0, 0.46, 0.14) * term * 0.14 * base_p
+                + vec3<f32>(0.85, 0.93, 1.0) * spec_ocean;
+
+            // Only the hottest white-yellow magma core on Peragus II glows in HDR (keeps dark charred rock rich!)
+            if (theme < 0.5 && is_primary) {
+                let hot_core = smoothstep(0.84, 0.97, tex.r) * smoothstep(0.56, 0.88, tex.g);
+                let ember = smoothstep(0.66, 0.88, tex.r - tex.b * 0.8) * (1.0 - smoothstep(0.40, 0.72, tex.g));
+                pcol += vec3<f32>(2.2, 0.88, 0.22) * hot_core * 1.05
+                    + vec3<f32>(1.2, 0.24, 0.04) * ember * 0.40;
+            } else if (theme > 2.5 && is_primary) {
+                // Dark brooding Malachor V with tight electric-violet seismic cracks
+                let rift = smoothstep(0.68, 0.92, tex.b - tex.g * 0.65);
+                pcol = pcol * 0.52 + vec3<f32>(1.15, 0.26, 1.75) * rift;
+            } else if (is_primary) {
+                // Ultra-fine sub-pixel orbital city-light filaments on night-side (ZERO chunky yellow squares!)
+                let night = smoothstep(0.00, -0.28, ndl);
+                let macro_c = hash31_tex(floor(n * 34.0));
+                let mid_c = hash31_tex(floor(n * 110.0));
+                let micro_c = hash31_tex(floor(n * 480.0));
+                let cluster = smoothstep(0.72, 0.92, macro_c) * smoothstep(0.62, 0.90, mid_c) * smoothstep(0.76, 0.96, micro_c);
+                let city_col = select(vec3<f32>(1.25, 0.74, 0.26), vec3<f32>(0.42, 1.15, 0.98), theme < 1.5);
+                pcol += city_col * cluster * night * select(0.85, 1.45, theme < 1.5);
+            }
+            return vec4<f32>(pcol, 1.0);
+        }
+
+        // Mode 5: ILM Feature-Film Sculpted Capital Warship Hull PBR
+        // UV-locked (zero texture swimming!) multi-scale durasteel armor plate seams, per-plate brushed
+        // titanium luminance variation, clean fwidth-filtered panel bevels, AND pinpoint deck windows!
+        if (mode == 5) {
+            let uv_fw = max(uv_fw_all, 0.0006);
+            let p_uv = in.uv0 * 4.2;
+            let tile_id = floor(p_uv);
+            let tile_f = fract(p_uv);
+            let seam_w = clamp(uv_fw * 6.5, 0.022, 0.14);
+            let seam1 = smoothstep(0.0, seam_w, min(min(tile_f.x, 1.0 - tile_f.x), min(tile_f.y, 1.0 - tile_f.y)));
+            let detail_fade = 1.0 - smoothstep(0.015, 0.055, uv_fw);
+            let plate_var = mix(1.0, 0.84 + 0.30 * hash31_tex(vec3<f32>(tile_id, 3.0)), detail_fade);
+            let seam_ao = mix(1.0, 0.64 + 0.36 * seam1, detail_fade);
+            let hull_alb = albedo_lin * plate_var * seam_ao;
+
+            // Smooth bilinear finite-difference bump (zero pixel glitter!)
+            let tap_eps = max(0.004, uv_fw * 1.4);
+            let h0 = dot(tex.rgb, vec3<f32>(0.30, 0.59, 0.11));
+            let hr = dot(textureSampleLevel(diffuse_tex, tex_sampler, in.uv0 + vec2<f32>(tap_eps, 0.0), 0.0).rgb, vec3<f32>(0.30, 0.59, 0.11));
+            let hu = dot(textureSampleLevel(diffuse_tex, tex_sampler, in.uv0 + vec2<f32>(0.0, tap_eps), 0.0).rgb, vec3<f32>(0.30, 0.59, 0.11));
+            let t_dir = normalize(dpx_w - n * dot(dpx_w, n) + vec3<f32>(1e-5, 0.0, 0.0));
+            let b_dir = normalize(cross(n, t_dir));
+            let nb = normalize(n - (t_dir * clamp((hr - h0) * 1.8, -0.30, 0.30) + b_dir * clamp((hu - h0) * 1.8, -0.30, 0.30)) * (0.10 * detail_fade));
+
+            let luma = dot(hull_alb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let metallic = clamp(0.42 + 0.28 * hash31_tex(vec3<f32>(tile_id, 11.0)), 0.28, 0.74);
+            let rough = clamp(0.30 + (1.0 - seam_ao) * 0.34 + (1.0 - luma) * 0.22, 0.24, 0.72);
+            let f0 = mix(vec3<f32>(0.04), hull_alb, metallic);
+            let kd = (1.0 - metallic) * hull_alb / 3.14159265;
+
+            let sun_col = vec3<f32>(1.0, 0.96, 0.90) * 2.95;
+            let ndl_sun = max(dot(nb, l), 0.0);
+            let direct_sun = (kd * ndl_sun + ggx_spec(nb, v, l, f0, rough)) * sun_col;
+
+            let p_dir = normalize(vec3<f32>(-0.62, 0.26, -0.74));
+            let ndl_p = max(dot(nb, p_dir), 0.0) * 0.72 + 0.28 * (0.5 + 0.5 * dot(nb, p_dir));
+            let planet_fill = (kd * ndl_p + ggx_spec(nb, v, p_dir, f0, clamp(rough + 0.16, 0.26, 0.86)) * 0.55)
+                * u.planet_light.rgb * u.planet_light.w * 1.18;
+
+            let rim_dir = normalize(-l * 0.7 + vec3<f32>(0.0, 0.7, 0.2));
+            let back_spec = ggx_spec(nb, v, rim_dir, f0, clamp(rough + 0.12, 0.24, 0.80)) * u.sky_accent.rgb * 0.72;
+            let ambient = hull_alb * (vec3<f32>(0.045, 0.056, 0.080) + u.sky_accent.rgb * 0.045);
+            let fres_rim = pow(1.0 - max(dot(nb, v), 0.0), 3.6) * 0.30 * (u.sky_accent.rgb * 0.65 + vec3<f32>(0.45));
+
+            // Monumental Star Destroyer / Hammerhead pinpoint illuminated deck window rows along hull flanks!
+            let wall_mask = smoothstep(0.42, 0.82, 1.0 - abs(n.y));
+            let win_u = in.uv0 * vec2<f32>(20.0, 28.0);
+            let win_cell = floor(win_u);
+            let win_f = fract(win_u);
+            let win_h = hash31_tex(vec3<f32>(win_cell, 5.0));
+            let win_row = hash31_tex(vec3<f32>(0.0, win_cell.y, 9.0));
+            let win_box = step(0.30, win_f.x) * step(win_f.x, 0.70) * step(0.38, win_f.y) * step(win_f.y, 0.62);
+            let win_lit = wall_mask * win_box * step(0.58, win_row) * step(0.74, win_h);
+            let win_col = select(vec3<f32>(2.0, 1.38, 0.64), vec3<f32>(1.95, 0.46, 0.34), u.params.w > 2.5);
+
+            return vec4<f32>(direct_sun + planet_fill + back_spec + ambient + fres_rim + win_col * win_lit, 1.0);
+        }
+
+        // Mode 6: ILM Hero Starship / Fighter / Freighter Photoreal Movie-Miniature PBR (Pass 2)!
+        // Zero DXT sparkle/glitter: uses smooth bilinear multi-tap height gradients + fwidth-filtered
+        // architectural hull panel grooves, realistic satin Corellian ceramic armor vs. brushed titanium
+        // engine hardware vs. glossy dark canopy glass, subtle crevice AO, planetary bounce, & engine glow!
+        if (mode == 6) {
+            let luma_raw = dot(tex.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let max_c = max(albedo_lin.r, max(albedo_lin.g, albedo_lin.b));
+            let min_c = min(albedo_lin.r, min(albedo_lin.g, albedo_lin.b));
+            let sat = (max_c - min_c) / max(max_c, 0.001);
+
+            // Anti-aliased architectural hull panel grid (fwidth-filtered -> ZERO shimmer or foil noise!)
+            let uv_fw = max(uv_fw_all, 0.0008);
+            let panel_uv = in.uv0 * 6.0;
+            let p_id = floor(panel_uv);
+            let p_f = fract(panel_uv);
+            let edge_d = min(min(p_f.x, 1.0 - p_f.x), min(p_f.y, 1.0 - p_f.y));
+            let seam_w = clamp(uv_fw * 7.5, 0.018, 0.14);
+            let p_seam = smoothstep(0.0, seam_w, edge_d);
+            // Distance-faded secondary panel tint (subtle, realistic studio-miniature weathering!)
+            let detail_fade = 1.0 - smoothstep(0.012, 0.045, uv_fw);
+            let plate_tone = mix(1.0, 0.93 + 0.13 * hash31_tex(vec3<f32>(p_id, 7.0)), detail_fade);
+            let crevice_ao = mix(1.0, 0.84 + 0.16 * p_seam, detail_fade) * (0.82 + 0.18 * smoothstep(0.05, 0.34, luma_raw));
+
+            // Smooth bilinear finite-difference bump from texture (avoids DXT 4x4 block sparkle!)
+            let tap_eps = max(0.0035, uv_fw * 1.4);
+            let tx_r = textureSampleLevel(diffuse_tex, tex_sampler, in.uv0 + vec2<f32>(tap_eps, 0.0), 0.0).rgb;
+            let tx_u = textureSampleLevel(diffuse_tex, tex_sampler, in.uv0 + vec2<f32>(0.0, tap_eps), 0.0).rgb;
+            let hr = dot(tx_r, vec3<f32>(0.30, 0.59, 0.11));
+            let hu = dot(tx_u, vec3<f32>(0.30, 0.59, 0.11));
+            let dh_u = clamp((hr - luma_raw) * 2.2, -0.35, 0.35);
+            let dh_v = clamp((hu - luma_raw) * 2.2, -0.35, 0.35);
+            let t_dir = normalize(dpx_w - n * dot(dpx_w, n) + vec3<f32>(1e-5, 0.0, 0.0));
+            let b_dir = normalize(cross(n, t_dir));
+            let bump_amp = 0.11 * detail_fade;
+            let nb = normalize(n - (t_dir * dh_u + b_dir * dh_v) * bump_amp);
+
+            // Physical material separation:
+            // - Dark neutral glass canopies -> sleek clearcoat gloss (`rough = 0.10`)
+            // - Bare gunmetal / titanium frames & rings -> brushed satin metal (`metallic = 0.62, rough = 0.28`)
+            // - Weathered painted Corellian armor (off-white / crimson stripes) -> filmic matte-satin ceramic (`metallic = 0.12, rough = 0.42`)
+            let is_glass = (1.0 - smoothstep(0.04, 0.14, luma_raw)) * (1.0 - smoothstep(0.14, 0.34, sat));
+            let hull_alb = albedo_lin * plate_tone * crevice_ao;
+            let bare_metal = clamp((1.0 - sat * 1.75) * smoothstep(0.14, 0.42, luma_raw) * (1.0 - smoothstep(0.68, 0.92, luma_raw)) * 0.64, 0.10, 0.68);
+            let metallic = mix(bare_metal, 0.06, is_glass);
+            let rough_hull = clamp(0.36 + sat * 0.12 + (1.0 - luma_raw) * 0.16 + (1.0 - p_seam) * 0.12 * detail_fade, 0.26, 0.64);
+            let rough = mix(rough_hull, 0.10, is_glass);
+            let f0 = mix(mix(vec3<f32>(0.04), hull_alb, metallic), vec3<f32>(0.09, 0.11, 0.14), is_glass);
+            let kd = (1.0 - metallic) * hull_alb / 3.14159265;
+
+            // 1. Crisp ILM Cinema Solar Key Light + Controlled Satin GGX Specular
+            let sun_col = vec3<f32>(1.0, 0.96, 0.90) * 2.68;
+            let ndl_sun = max(dot(nb, l), 0.0);
+            let direct_sun = (kd * ndl_sun + ggx_spec(nb, v, l, f0, rough) * 0.92) * sun_col;
+
+            // 2. Underside Planetary Atmospheric Bounce Fill (ILM Star Wars signature!)
+            let p_dir = normalize(vec3<f32>(-0.62, 0.26, -0.74));
+            let ndl_p = max(dot(nb, p_dir), 0.0) * 0.74 + 0.26 * (0.5 + 0.5 * dot(nb, p_dir));
+            let planet_fill = (kd * ndl_p + ggx_spec(nb, v, p_dir, f0, clamp(rough + 0.14, 0.30, 0.86)) * 0.42)
+                * u.planet_light.rgb * u.planet_light.w * 1.15;
+
+            // 3. Cool Space Rim Backlight + Clean Grazing Fresnel Silhouette Separation
+            let rim_dir = normalize(-l * 0.72 + vec3<f32>(0.0, 0.68, 0.24));
+            let back_spec = ggx_spec(nb, v, rim_dir, f0, clamp(rough + 0.08, 0.28, 0.80)) * u.sky_accent.rgb * 0.58;
+            let ambient = hull_alb * (vec3<f32>(0.040, 0.050, 0.072) + u.sky_accent.rgb * 0.042) * (0.64 + 0.36 * (nb.y * 0.5 + 0.5));
+            let fres_rim = pow(1.0 - max(dot(nb, v), 0.0), 3.8) * (0.16 + 0.22 * metallic + 0.36 * is_glass) * (u.sky_accent.rgb * 0.60 + vec3<f32>(0.44));
+
+            // 4. Live Dynamic HDR Engine & Afterburner Warm Amber Bounce on Aft Hull Cowlings!
+            let to_eng = u.bike_light_pos.xyz - in.world_pos;
+            let edist = length(to_eng);
+            let e_att = u.bike_light_pos.w / (1.0 + edist * edist * 0.017);
+            let e_dir = normalize(to_eng);
+            let e_ndl = max(dot(nb, e_dir), 0.0) * 0.76 + 0.24;
+            let eng_bounce = (kd * e_ndl + ggx_spec(nb, v, e_dir, f0, rough) * 0.72) * u.bike_light_col.rgb * e_att * 1.18;
+
+            return vec4<f32>(direct_sun + planet_fill + back_spec + ambient + fres_rim + eng_bounce, 1.0);
+        }
+
+        // Mode 7: True 1024x1024 Normal-Mapped + Roughness + Metallic + Baked-AO ILM Movie-Miniature PBR!
+        // `diffuse_tex` (binding 0): RGB = uncompressed 1024x1024 Star Wars hull albedo, A = recessed emissive window mask
+        // `lightmap_tex` (binding 1, sampled at uv0): RG = tangent-space normal XY, B = roughness, A = metallic
+        // `in.uv1.x`: baked geometric contact AO (0.18..1.0)
+        // `in.uv1.y`: surface class (0.0=hull armor, 0.25=clearcoat canopy glass, 0.50=machined titanium, 0.75=scorched bay)
+        if (mode == 7) {
+            let baked_ao = clamp(in.uv1.x, 0.16, 1.0);
+            let surf = in.uv1.y;
+            let is_glass = smoothstep(0.14, 0.22, surf) * (1.0 - smoothstep(0.28, 0.38, surf));
+            let is_metal = smoothstep(0.40, 0.48, surf) * (1.0 - smoothstep(0.54, 0.64, surf));
+            let is_scorch = smoothstep(0.66, 0.74, surf);
+
+            // Exact screen-space cotangent-frame tangent-space normal mapping (zero seam artifacts!)
+            let tbn = cotangent_frame(n, dpx_w, dpy_w, dpx_uv, dpy_uv);
+            let tn_xy = (nrm_orm.rg * 2.0 - vec2<f32>(1.0)) * mix(1.0, 0.12, is_glass);
+            let tn_z = sqrt(max(1.0 - dot(tn_xy, tn_xy), 0.04));
+            let nb = normalize(tbn * vec3<f32>(tn_xy, tn_z));
+
+            // Physical albedo, roughness & metallic from 1024/2048px ORM map + ILM film-stock weathering
+            let raw_luma = dot(albedo_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+            // Authentic 35mm Star Wars studio-miniature filmic desaturation (kills flat cartoon plastic!)
+            var hull_alb = mix(vec3<f32>(raw_luma), albedo_lin, 0.84);
+            var rough = clamp(nrm_orm.b, 0.14, 0.90);
+            var metallic = clamp(nrm_orm.a, 0.02, 0.94);
+
+            // Infinite-resolution UV-locked ILM surface patina: brushed titanium grain, directional oil
+            // streaks, subtle grime wash, and crisp chipped bare-titanium wear on beveled hull edges!
+            let uv_fw = uv_fw_all;
+            let micro_fade = 1.0 - smoothstep(0.008, 0.032, uv_fw);
+            let geom_curv = clamp(n_fw_all * 2.8, 0.0, 1.0) * (1.0 - is_glass) * (1.0 - is_scorch);
+            let grime_macro = hash31_tex(vec3<f32>(floor(in.uv0 * vec2<f32>(18.0, 18.0)), 3.0));
+            let streak_oil = hash31_tex(vec3<f32>(floor(in.uv0 * vec2<f32>(64.0, 10.0)), 11.0));
+            let micro_grain = hash31_tex(vec3<f32>(floor(in.uv0 * vec2<f32>(128.0, 128.0)), 17.0));
+            let patina = mix(1.0, 0.86 + 0.16 * grime_macro + 0.09 * (streak_oil - 0.5) + 0.07 * (micro_grain - 0.5), micro_fade);
+            hull_alb = hull_alb * mix(patina, 1.0, is_glass);
+            hull_alb = mix(hull_alb, max(hull_alb * 1.24, vec3<f32>(0.46, 0.48, 0.52)), geom_curv * 0.28);
+            rough = clamp(rough + (streak_oil - 0.5) * 0.14 * micro_fade + (0.5 - grime_macro) * 0.10 * micro_fade - geom_curv * 0.18, 0.12, 0.90);
+            metallic = clamp(metallic + geom_curv * 0.28, 0.02, 0.94);
+
+            // True Smoked Obsidian-Sapphire Star Wars Optical Canopy Glass (dark head-on, razor sun glint on curves!)
+            hull_alb = mix(hull_alb, vec3<f32>(0.004, 0.007, 0.014), is_glass);
+            rough = mix(rough, 0.035, is_glass);
+            metallic = mix(metallic, 0.02, is_glass);
+
+            // Machined brushed titanium / gunmetal cannons, manifolds, nozzle petals & dish frames
+            hull_alb = mix(hull_alb, hull_alb * vec3<f32>(0.88, 0.91, 0.96), is_metal);
+            rough = mix(rough, clamp(rough * 0.54, 0.14, 0.30), is_metal);
+            metallic = mix(metallic, 0.86, is_metal);
+
+            // Recessed carbon exhaust / dark mechanical trench interiors
+            hull_alb = mix(hull_alb, hull_alb * 0.22, is_scorch);
+            rough = mix(rough, 0.84, is_scorch);
+            metallic = mix(metallic, 0.22, is_scorch);
+
+            let f0 = mix(mix(vec3<f32>(0.04), hull_alb, metallic), vec3<f32>(0.056, 0.068, 0.088), is_glass);
+            let kd = (1.0 - metallic) * hull_alb / 3.14159265;
+            let ndv = max(dot(nb, v), 0.001);
+
+            // Real 2048x2048 Directional Vacuum Sun Shadow Map (turrets, towers, mandibles & wings cast crisp shadows!)
+            let sun_vis = sample_space_shadow(in.world_pos, n, l);
+
+            // 1. Blazing High-Contrast Canonical System Star Key Light (Rogue One / ILM vacuum contrast!)
+            let sun_col = max(u.sun_color.rgb, vec3<f32>(0.88, 0.84, 0.78)) * 4.35;
+            let ndl_sun = max(dot(nb, l), 0.0);
+            let direct_sun = (kd * ndl_sun + ggx_spec(nb, v, l, f0, rough)) * sun_col * sun_vis;
+
+            // 2. Subtle Underside Planetary Atmospheric Bounce Fill (deep dramatic shadow troughs!)
+            let p_dir = normalize(vec3<f32>(-0.60, 0.28, -0.75));
+            let ndl_p = max(dot(nb, p_dir), 0.0) * 0.82 + 0.18 * (0.5 + 0.5 * dot(nb, p_dir));
+            let planet_fill = (kd * ndl_p + ggx_spec(nb, v, p_dir, f0, clamp(rough + 0.14, 0.22, 0.86)) * 0.28)
+                * u.planet_light.rgb * u.planet_light.w * 0.26;
+
+            // 3. Tight Cool Rim Kicker + Crisp Specular Reflection (deep shadowed undersides stay dark & real!)
+            let rim_dir = normalize(-l * 0.72 + vec3<f32>(0.0, 0.68, 0.26));
+            let back_spec = ggx_spec(nb, v, rim_dir, f0, clamp(rough + 0.08, 0.20, 0.80)) * (u.sky_accent.rgb * 0.34 + vec3<f32>(0.12));
+            let r_vec = reflect(-v, nb);
+            let env_col = space_env_refl(r_vec, l) * mix(0.16, 1.0, sun_vis);
+            let fres_schlick = f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - ndv, 0.0, 1.0), 4.8);
+            let env_strength = mix(0.18 * (1.0 - rough * 0.78), 1.35, is_glass) + metallic * 0.48 * (1.0 - rough * 0.56);
+            let env_refl = env_col * fres_schlick * env_strength;
+
+            // 4. Deep Vacuum Space Ambient (near-black unlit shadow faces -> zero toy/cartoon flatness!)
+            let hemi_up = 0.48 + 0.52 * (nb.y * 0.5 + 0.5);
+            let ambient = hull_alb * (vec3<f32>(0.008, 0.011, 0.017) + u.sky_accent.rgb * 0.009) * hemi_up;
+            let cockpit_interior = is_glass * pow(ndv, 2.2) * vec3<f32>(0.065, 0.032, 0.010);
+
+            // 5. Live Dynamic HDR Engine / Afterburner Bounce Light
+            let to_eng = u.bike_light_pos.xyz - in.world_pos;
+            let edist = length(to_eng);
+            let e_att = u.bike_light_pos.w / (1.0 + edist * edist * 0.022);
+            let e_dir = normalize(to_eng);
+            let e_ndl = max(dot(nb, e_dir), 0.0) * 0.76 + 0.24;
+            let eng_bounce = (kd * e_ndl + ggx_spec(nb, v, e_dir, f0, rough) * 0.62) * u.bike_light_col.rgb * e_att * 0.86;
+
+            // 6. Subtle Texture-Baked HDR Emissive Hull Windows / Micro-Beacons (`diffuse.a > 0.08`)
+            let win_mask = smoothstep(0.08, 0.85, tex.a) * (1.0 - is_glass) * (1.0 - is_scorch);
+            let win_col = select(vec3<f32>(2.05, 1.42, 0.68), vec3<f32>(1.95, 0.44, 0.30), u.params.w > 2.5);
+            let emissive = win_col * win_mask * 1.15;
+
+            let shaded = (direct_sun + planet_fill + back_spec + ambient + eng_bounce) * (0.12 + 0.88 * baked_ao)
+                + env_refl * (0.38 + 0.62 * baked_ao)
+                + cockpit_interior
+                + emissive;
+            return vec4<f32>(shaded, 1.0);
+        }
+
+        // Mode 1 / 0 / 3 in Space: Cook-Torrance GGX PBR Starship & Asteroid Material!
+        // Derive physical roughness & metallic response from texture micro-luminance & chroma
+        let luma = dot(albedo_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let max_c = max(albedo_lin.r, max(albedo_lin.g, albedo_lin.b));
+        let min_c = min(albedo_lin.r, min(albedo_lin.g, albedo_lin.b));
+        let sat = (max_c - min_c) / max(max_c, 0.001);
+        // Low-saturation steel/durasteel reads metallic with brushed sheen; painted/rocky plates read satin-matte
+        let metallic = clamp((1.0 - sat * 1.45) * smoothstep(0.04, 0.42, luma) * 0.72, 0.08, 0.76);
+        let rough = clamp(0.28 + (1.0 - luma) * 0.34 + sat * 0.14, 0.22, 0.78);
+        let f0 = mix(vec3<f32>(0.04), albedo_lin, metallic);
+        let kd = (1.0 - metallic) * albedo_lin / 3.14159265;
+
+        // 1. Direct Cinema Solar Key Light
+        let sun_col = vec3<f32>(1.0, 0.96, 0.90) * 2.55;
+        let ndl_sun = max(dot(n, l), 0.0);
+        let direct_sun = (kd * ndl_sun + ggx_spec(n, v, l, f0, rough)) * sun_col;
+
+        // 2. Planetary Atmospheric Bounce Fill Light (classic ILM Star Wars underside planet bounce!)
+        let p_dir = normalize(vec3<f32>(-0.62, 0.26, -0.74));
+        let ndl_p = max(dot(n, p_dir), 0.0) * 0.72 + 0.28 * (0.5 + 0.5 * dot(n, p_dir));
+        let planet_fill = (kd * ndl_p + ggx_spec(n, v, p_dir, f0, clamp(rough + 0.18, 0.3, 0.92)) * 0.45)
+            * u.planet_light.rgb * u.planet_light.w;
+
+        // 3. Cool Space Rim Backlight & Subtle Deep-Space Hemisphere Ambient
+        let rim_dir = normalize(-l * 0.75 + vec3<f32>(0.0, 0.65, 0.25));
+        let back_spec = ggx_spec(n, v, rim_dir, f0, clamp(rough + 0.10, 0.28, 0.85)) * u.sky_accent.rgb * 0.55;
+        let ambient = albedo_lin * (vec3<f32>(0.032, 0.042, 0.062) + u.sky_accent.rgb * 0.035) * (0.65 + 0.35 * (n.y * 0.5 + 0.5));
+        let fres_rim = pow(1.0 - max(dot(n, v), 0.0), 4.0) * (0.14 + 0.22 * metallic) * (u.sky_accent.rgb * 0.6 + vec3<f32>(0.45));
+
+        // 4. Live Dynamic HDR Engine & Afterburner Bounce Light on Hull Aft Panels!
+        let to_eng = u.bike_light_pos.xyz - in.world_pos;
+        let edist = length(to_eng);
+        let e_att = u.bike_light_pos.w / (1.0 + edist * edist * 0.018);
+        let e_dir = normalize(to_eng);
+        let e_ndl = max(dot(n, e_dir), 0.0) * 0.75 + 0.25;
+        let eng_bounce = (kd * e_ndl + ggx_spec(n, v, e_dir, f0, rough) * 0.8) * u.bike_light_col.rgb * e_att * 1.15;
+
+        let hdr_rgb = direct_sun + planet_fill + back_spec + ambient + fres_rim + eng_bounce;
+        let alpha = select(tex.a * clamp(in.tint.r, 0.0, 1.0), 1.0, mode == 3);
+        return vec4<f32>(hdr_rgb, alpha);
+    }
+
+    // === SWOOP RACING SHADING (Unchanged Authentic Lightmapped KOTOR II Track & Bikes) ===
     let to_bike = u.bike_light_pos.xyz - in.world_pos;
     let bdist = length(to_bike);
     let b_att = u.bike_light_pos.w / (1.0 + bdist * bdist * 0.024);
@@ -1120,8 +1665,6 @@ fn fs_tex(in: VOutTex) -> @location(0) vec4<f32> {
     let bike_bounce = u.bike_light_col.rgb * b_att * b_ndotl * 0.36;
 
     if (mode == 1) {
-        // Dynamic Full-Real KOTOR II Swoop Bikes & `mgf_acpad` Pads:
-        // Rich, gritty weathered dark Star Wars metal with tight chrome specular & subtle tail glow!
         let hemi = 0.24 + 0.22 * (n.y * 0.5 + 0.5);
         let spec = pow(max(dot(n, h), 0.0), 46.0) * 0.42;
         let tail_glow = min(bike_bounce * 0.18, vec3<f32>(0.24));
@@ -1133,9 +1676,6 @@ fn fs_tex(in: VOutTex) -> @location(0) vec4<f32> {
         return vec4<f32>(out_rgb, tex.a * clamp(in.tint.r, 0.0, 1.0));
     }
 
-    // Mode 0 / 3: Authentic Retail KOTOR II Lightmapped Track Geometry!
-    // Lightmap (`lm.rgb`) carries exact 2004 Obsidian baked shadows + ambient occlusion;
-    // gentle directional boost & dynamic afterburner bounce keep the track punchy at 550 km/h!
     let lm_lit = max(lm.rgb, vec3<f32>(0.16)) * (0.94 + diff * 0.24);
     let spec_track = pow(max(dot(n, h), 0.0), 28.0) * 0.14;
     let rgb = tex.rgb * lm_lit * in.tint.rgb + vec3<f32>(0.80, 0.92, 1.0) * spec_track + bike_bounce * tex.rgb;
@@ -1148,6 +1688,8 @@ fn fs_tex(in: VOutTex) -> @location(0) vec4<f32> {
 const SHADER_SKY_AND_3D: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    light_view_proj: mat4x4<f32>,
     cam_pos: vec4<f32>,
     light_dir: vec4<f32>,
     sky_top: vec4<f32>,
@@ -1156,12 +1698,17 @@ struct Uniforms {
     params: vec4<f32>,
     bike_light_pos: vec4<f32>,
     bike_light_col: vec4<f32>,
+    planet_light: vec4<f32>,
+    sun_color: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var shadow_tex: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 
 struct SkyOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) ndc: vec2<f32>,
 };
 
 @vertex
@@ -1175,6 +1722,7 @@ fn vs_sky(@builtin(vertex_index) vid: u32) -> SkyOut {
     let p = pts[vid];
     out.pos = vec4<f32>(p, 0.9999, 1.0);
     out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    out.ndc = p;
     return out;
 }
 
@@ -1184,53 +1732,162 @@ fn hash21(p: vec2<f32>) -> f32 {
     return fract(r.x * r.y);
 }
 
+fn hash33(p3: vec3<f32>) -> vec3<f32> {
+    var p = fract(p3 * vec3<f32>(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx);
+}
+
+fn noise3(x: vec3<f32>) -> f32 {
+    let i = floor(x);
+    let f = fract(x);
+    let s = f * f * (3.0 - 2.0 * f);
+    let n000 = hash33(i + vec3<f32>(0.0, 0.0, 0.0)).x;
+    let n100 = hash33(i + vec3<f32>(1.0, 0.0, 0.0)).x;
+    let n010 = hash33(i + vec3<f32>(0.0, 1.0, 0.0)).x;
+    let n110 = hash33(i + vec3<f32>(1.0, 1.0, 0.0)).x;
+    let n001 = hash33(i + vec3<f32>(0.0, 0.0, 1.0)).x;
+    let n101 = hash33(i + vec3<f32>(1.0, 0.0, 1.0)).x;
+    let n011 = hash33(i + vec3<f32>(0.0, 1.0, 1.0)).x;
+    let n111 = hash33(i + vec3<f32>(1.0, 1.0, 1.0)).x;
+    let nx00 = mix(n000, n100, s.x);
+    let nx10 = mix(n010, n110, s.x);
+    let nx01 = mix(n001, n101, s.x);
+    let nx11 = mix(n011, n111, s.x);
+    return mix(mix(nx00, nx10, s.y), mix(nx01, nx11, s.y), s.z);
+}
+
+fn fbm3(p_in: vec3<f32>) -> f32 {
+    var p = p_in;
+    var acc = 0.0;
+    var amp = 0.5;
+    for (var i = 0; i < 4; i++) {
+        acc += amp * noise3(p);
+        p = p * 2.07 + vec3<f32>(13.1, -7.4, 5.8);
+        amp *= 0.5;
+    }
+    return acc;
+}
+
+fn star_layer_3d(rd: vec3<f32>, scale: f32, density: f32, bright_mult: f32, t: f32) -> vec3<f32> {
+    let p = rd * scale;
+    let cell = floor(p);
+    let f = fract(p);
+    let h = hash33(cell);
+    if (h.z < density) {
+        return vec3<f32>(0.0);
+    }
+    let center = vec3<f32>(0.18) + h * 0.64;
+    let d = length(f - center);
+    let core = exp(-d * d * 56.0);
+    let halo = exp(-d * 10.5) * 0.16;
+    let tw = 0.82 + 0.18 * sin(t * (1.8 + h.x * 3.0) + h.y * 62.8);
+    // Realistic O/B/A/G/K blackbody star color temperatures
+    var scol = vec3<f32>(0.96, 0.98, 1.0);
+    if (h.x < 0.22) {
+        scol = vec3<f32>(0.62, 0.80, 1.0);
+    } else if (h.x > 0.78) {
+        scol = vec3<f32>(1.0, 0.82, 0.56);
+    } else if (h.x > 0.64) {
+        scol = vec3<f32>(1.0, 0.92, 0.78);
+    }
+    let rank = (h.z - density) / max(1.0 - density, 0.001);
+    let lum = (0.35 + pow(rank, 2.2) * 3.2) * bright_mult * tw;
+    return scol * (core + halo) * lum;
+}
+
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
+    if (u.params.y > 0.5) {
+        // === PHOTOREAL 3D RAY-CAST DEEP-SPACE GALAXY, VOLUMETRIC NEBULA & SOLAR CORONA ===
+        let far_w = u.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
+        let rd = normalize(far_w.xyz / far_w.w - u.cam_pos.xyz);
+
+        // Deep cinema void base
+        var col = u.sky_top.rgb * 0.35;
+
+        // Inclined Galactic Plane + 4-Octave Volumetric Cosmic Nebula & Interstellar Dust Lanes
+        let gal_y = dot(rd, normalize(vec3<f32>(0.24, 0.86, 0.44)));
+        let gal_band = exp(-gal_y * gal_y * 6.5);
+        let n_main = fbm3(rd * 3.1 + vec3<f32>(1.4, 0.7, -2.1));
+        let n_fine = fbm3(rd * 7.8 + vec3<f32>(-4.2, 2.5, 3.3));
+        let dust_lane = smoothstep(0.44, 0.72, n_fine) * exp(-gal_y * gal_y * 22.0);
+        let neb_core = pow(clamp(n_main * 1.15 - 0.18, 0.0, 1.0), 1.9) * gal_band;
+        let warm_neb = vec3<f32>(0.95, 0.58, 0.30) * 0.065;
+        let acc_neb = u.sky_accent.rgb * 0.14;
+        col += mix(warm_neb, acc_neb, clamp(n_fine * 1.1, 0.0, 1.0)) * neb_core * (1.0 - dust_lane * 0.78);
+        col += u.sky_horizon.rgb * pow(clamp(n_main, 0.0, 1.0), 2.4) * 0.22;
+
+        // 3-Tier Razor-Sharp World-Space 3D Pinpoint Starfield (velvety deep space with jewel-like stars!)
+        let t = u.params.x;
+        col += star_layer_3d(rd, 95.0,  0.974, 1.35, t);
+        col += star_layer_3d(rd, 210.0, 0.964, 0.68, t);
+        col += star_layer_3d(rd, 410.0, 0.952, 0.34, t) * (0.40 + 0.95 * gal_band);
+
+        // Blazing Canonical System Star (Crisp Photosphere Disc + Tight Coronal Rays — Deep Velvety Space Contrast!)
+        // Fly straight UP into the star (Ace Combat 7 Mihaly style!) and break back onto your pursuers!
+        let sun_dir = normalize(u.light_dir.xyz);
+        let sun_c = max(u.sun_color.rgb, vec3<f32>(1.0, 0.94, 0.82));
+        let sdot = clamp(dot(rd, sun_dir), -1.0, 1.0);
+        let s_ang = acos(sdot);
+        let disc_r = 0.024;
+        // Sharp limb-darkened incandescent solar photosphere disc (tight HDR so bloom never milks out deep space!)
+        let disc_t = clamp(s_ang / disc_r, 0.0, 1.0);
+        let limb = sqrt(max(1.0 - disc_t * disc_t, 0.0));
+        let disc_mask = 1.0 - smoothstep(disc_r * 0.86, disc_r * 1.14, s_ang);
+        let photosphere = mix(sun_c * 3.8, vec3<f32>(1.0, 0.99, 0.96) * 11.5, pow(limb, 0.55)) * disc_mask;
+        // Crisp radiating coronal plasma streamers tightly hugging the star
+        let s_up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sun_dir.y) > 0.9);
+        let s_right = normalize(cross(s_up_ref, sun_dir));
+        let s_up = normalize(cross(sun_dir, s_right));
+        let rel = rd - sun_dir * sdot;
+        let rx = dot(rel, s_right);
+        let ry = dot(rel, s_up);
+        let phi = atan2(ry, rx);
+        let ray_n = fbm3(vec3<f32>(cos(phi) * 3.8, sin(phi) * 3.8, t * 0.08));
+        let ray_fine = 0.5 + 0.5 * sin(phi * 12.0 + ray_n * 5.0 - t * 0.25);
+        let corona_rays = exp(-s_ang * 25.0) * (0.35 + 1.05 * ray_n * ray_fine) * 1.15;
+        let inner_corona = exp(-s_ang * 48.0) * 2.15;
+        let tight_halo = pow(max(sdot, 0.0), 48.0) * 0.28 + pow(max(sdot, 0.0), 16.0) * 0.045;
+        let corona_tint = mix(sun_c, vec3<f32>(1.0, 0.72, 0.36), 0.38);
+        col += photosphere
+            + mix(vec3<f32>(1.0, 0.97, 0.92), sun_c, 0.38) * inner_corona
+            + corona_tint * (corona_rays + tight_halo);
+
+        if (u.params.z > 0.01) {
+            col = mix(col, vec3<f32>(0.02, 0.12, 0.22), u.params.z * 0.30);
+        }
+        return vec4<f32>(col, 1.0);
+    }
+
     let y = clamp(1.0 - in.uv.y, 0.0, 1.0);
     var col = mix(u.sky_horizon.rgb, u.sky_top.rgb, pow(y, 0.62));
-    if (u.params.y > 0.5) {
-        let neb = sin(in.uv.x * 6.5 + in.uv.y * 3.2 + u.params.x * 0.06) * 0.5 + 0.5;
-        let band = exp(-pow((in.uv.y - (0.46 + 0.12 * sin(in.uv.x * 3.1))) * 3.8, 2.0));
-        col += u.sky_accent.rgb * band * (0.35 + 0.35 * neb);
-        let grid = floor(in.uv * vec2<f32>(320.0, 180.0));
+    let theme = u.params.w;
+    let hglow = exp(-pow((y - 0.18) * 6.5, 2.0));
+    col += u.sky_accent.rgb * hglow * 0.36;
+    if (theme < 0.5) {
+        let grid = floor(in.uv * vec2<f32>(280.0, 160.0));
         let h = hash21(grid);
-        if (h > 0.992) {
-            let tw = 0.65 + 0.35 * sin(u.params.x * 3.5 + h * 90.0);
-            col += vec3<f32>(0.92, 0.96, 1.0) * tw * ((h - 0.992) / 0.008);
+        if (h > 0.992 && y > 0.15) {
+            let tw = 0.6 + 0.4 * sin(u.params.x * 2.5 + h * 60.0);
+            col += vec3<f32>(0.85, 0.94, 1.0) * tw * ((h - 0.992) / 0.008);
+        }
+    } else if (theme > 2.5) {
+        let bx = floor(in.uv.x * 46.0);
+        let bh = 0.18 + hash21(vec2<f32>(bx, 3.0)) * 0.44;
+        if (y < bh) {
+            let win_x = step(0.35, fract(in.uv.x * 230.0));
+            let win_y = step(0.45, fract(y * 95.0));
+            let lit = step(0.55, hash21(vec2<f32>(floor(in.uv.x * 230.0), floor(y * 95.0))));
+            let spire_c = vec3<f32>(0.04, 0.03, 0.08);
+            let neon = mix(vec3<f32>(1.0, 0.58, 0.16), vec3<f32>(0.96, 0.24, 0.62), hash21(vec2<f32>(bx, 7.0)));
+            col = mix(spire_c, neon, win_x * win_y * lit * 0.65);
         }
     } else {
-        let theme = u.params.w;
-        let hglow = exp(-pow((y - 0.18) * 6.5, 2.0));
-        col += u.sky_accent.rgb * hglow * 0.36;
-        if (theme < 0.5) {
-            // Telos deep orbital starfield backdrop behind 211teld dome
-            let grid = floor(in.uv * vec2<f32>(280.0, 160.0));
-            let h = hash21(grid);
-            if (h > 0.992 && y > 0.15) {
-                let tw = 0.6 + 0.4 * sin(u.params.x * 2.5 + h * 60.0);
-                col += vec3<f32>(0.85, 0.94, 1.0) * tw * ((h - 0.992) / 0.008);
-            }
-        } else if (theme > 2.5) {
-            // Nar Shaddaa towering vertical mega-spires + neon window strips
-            let bx = floor(in.uv.x * 46.0);
-            let bh = 0.18 + hash21(vec2<f32>(bx, 3.0)) * 0.44;
-            if (y < bh) {
-                let win_x = step(0.35, fract(in.uv.x * 230.0));
-                let win_y = step(0.45, fract(y * 95.0));
-                let lit = step(0.55, hash21(vec2<f32>(floor(in.uv.x * 230.0), floor(y * 95.0))));
-                let spire_c = vec3<f32>(0.04, 0.03, 0.08);
-                let neon = mix(vec3<f32>(1.0, 0.58, 0.16), vec3<f32>(0.96, 0.24, 0.62), hash21(vec2<f32>(bx, 7.0)));
-                col = mix(spire_c, neon, win_x * win_y * lit * 0.65);
-            }
-        } else {
-            let band = sin(in.uv.x * 9.0 + y * 22.0) * 0.5 + 0.5;
-            col += u.sky_accent.rgb * band * exp(-pow((y - 0.34) * 5.0, 2.0)) * 0.24;
-            let sd = length((in.uv - vec2<f32>(0.72, 0.28)) * vec2<f32>(1.77, 1.0));
-            col += vec3<f32>(1.0, 0.90, 0.62) * exp(-sd * 14.0) * 0.75;
-        }
-    }
-    if (u.params.y > 0.5 && u.params.z > 0.01) {
-        col = mix(col, vec3<f32>(0.08, 0.32, 0.45), u.params.z * 0.35);
+        let band = sin(in.uv.x * 9.0 + y * 22.0) * 0.5 + 0.5;
+        col += u.sky_accent.rgb * band * exp(-pow((y - 0.34) * 5.0, 2.0)) * 0.24;
+        let sd = length((in.uv - vec2<f32>(0.72, 0.28)) * vec2<f32>(1.77, 1.0));
+        col += vec3<f32>(1.0, 0.90, 0.62) * exp(-sd * 14.0) * 0.75;
     }
     return vec4<f32>(col, 1.0);
 }
@@ -1263,14 +1920,18 @@ fn vs_3d(in: VIn3D) -> VOut3D {
 
 @fragment
 fn fs_3d(in: VOut3D) -> @location(0) vec4<f32> {
+    let is_space = u.params.y > 0.5;
     let dist = length(in.world_pos - u.cam_pos.xyz);
-    let fog_max = select(700.0, 1400.0, u.params.y > 0.5);
-    let fog_f = clamp((dist - fog_max * 0.28) / (fog_max * 0.72), 0.0, 0.84);
+    let fog_max = select(700.0, 4800.0, is_space);
+    let fog_f = select(clamp((dist - fog_max * 0.28) / (fog_max * 0.72), 0.0, 0.84), 0.0, is_space);
     let mat = i32(in.col.a + 0.5);
     let t = u.params.x;
 
-    // Mat 1: Unlit emissive (plasma exhaust core, laser bolts, spark streaks, caution strobes)
+    // Mat 1: Unlit HDR Emissive (laser bolts, missile cores, sparks, emitter tips)
     if (mat == 1) {
+        if (is_space) {
+            return vec4<f32>(in.col.rgb * 2.15, 1.0);
+        }
         let em = mix(in.col.rgb, u.sky_horizon.rgb, fog_f * 0.25);
         return vec4<f32>(em, 1.0);
     }
@@ -1293,7 +1954,7 @@ fn fs_3d(in: VOut3D) -> @location(0) vec4<f32> {
         return vec4<f32>(mix(hot, u.sky_horizon.rgb, fog_f * 0.35), 1.0);
     }
 
-    // Mat 7: Riveted Hydraulic Jump Ramp (hazard caution stripes + scrolling neon launch chevrons)
+    // Mat 7: Riveted Hydraulic Jump Ramp
     if (mat == 7) {
         let bx = abs(in.uv.x - 0.5) * 2.0;
         let steel = vec3<f32>(0.24, 0.28, 0.32) * (hemi + diff * 0.85);
@@ -1308,7 +1969,7 @@ fn fs_3d(in: VOut3D) -> @location(0) vec4<f32> {
         return vec4<f32>(mix(col, u.sky_horizon.rgb, fog_f * 0.45), 1.0);
     }
 
-    // Mat 8: Crackling High-Voltage Crimson Plasma Barrier Mine!
+    // Mat 8: Crackling High-Voltage Crimson Plasma Barrier Mine
     if (mat == 8) {
         let wave = sin(in.uv.x * 28.0 + t * 22.0) * 0.5 + 0.5;
         let arc = sin(in.uv.x * 52.0 - t * 34.0 + in.uv.y * 12.0) * 0.5 + 0.5;
@@ -1319,30 +1980,196 @@ fn fs_3d(in: VOut3D) -> @location(0) vec4<f32> {
     }
 
     // Mat 9: Volumetric Additive Shock-Diamond Afterburner Plasma Jet!
-    // `uv.x` = 0..1 across width (0.5 = blazing white-hot core), `uv.y` = 0..1 along length (0 = nozzle throat, 1 = tail tip).
     if (mat == 9) {
         let radial = 1.0 - abs(in.uv.x - 0.5) * 2.0;
-        let core_w = pow(clamp(radial, 0.0, 1.0), 1.65);
-        let len_fade = pow(clamp(1.0 - in.uv.y, 0.0, 1.0), 1.15) * smoothstep(0.0, 0.08, in.uv.y);
-        // Supersonic Mach shock-diamonds pulsing down the exhaust cone!
+        let core_w = pow(clamp(radial, 0.0, 1.0), 1.70);
+        let len_fade = pow(clamp(1.0 - in.uv.y, 0.0, 1.0), 1.25) * smoothstep(0.0, 0.08, in.uv.y);
         let shock = 0.72 + 0.28 * sin(in.uv.y * 26.0 - t * 48.0);
-        let core_hot = pow(clamp(radial, 0.0, 1.0), 4.2) * pow(clamp(1.0 - in.uv.y * 1.15, 0.0, 1.0), 1.4);
-        let flame = in.col.rgb * (core_w * len_fade * shock * 1.45)
-            + vec3<f32>(1.0, 0.98, 0.95) * (core_hot * 1.55);
+        let core_hot = pow(clamp(radial, 0.0, 1.0), 4.4) * pow(clamp(1.0 - in.uv.y * 1.15, 0.0, 1.0), 1.45);
+        let hdr_m = select(1.0, 1.35, is_space);
+        let flame = in.col.rgb * (core_w * len_fade * shock * 1.45 * hdr_m)
+            + vec3<f32>(1.0, 0.95, 0.86) * (core_hot * 1.45 * hdr_m);
         return vec4<f32>(flame, 1.0);
     }
 
-    // Mat 10: Volumetric Additive Glowing Core Disc / Boost Ring / High-Speed Drift Spark!
+    // Mat 10: Volumetric Additive Glowing Core Disc / RCS Air Mist / Explosion Fireball!
     if (mat == 10) {
         let rx = abs(in.uv.x - 0.5) * 2.0;
         let ry = abs(in.uv.y - 0.5) * 2.0;
-        let falloff = pow(clamp(1.0 - length(vec2<f32>(rx, ry)), 0.0, 1.0), 1.8);
-        return vec4<f32>(in.col.rgb * falloff * 1.65, 1.0);
+        let falloff = pow(clamp(1.0 - length(vec2<f32>(rx, ry)), 0.0, 1.0), 2.0);
+        let hdr_m = select(1.65, 1.85, is_space);
+        return vec4<f32>(in.col.rgb * falloff * hdr_m, 1.0);
+    }
+
+    if (is_space) {
+        // PBR Brushed Titanium / Durasteel Metallic Shading + Real Directional Sun Shadows!
+        let base_lin = pow(max(in.col.rgb, vec3<f32>(0.0001)), vec3<f32>(2.2));
+        let p_dir = normalize(vec3<f32>(-0.62, 0.26, -0.74));
+        let ndl_p = max(dot(n, p_dir), 0.0) * 0.7 + 0.3;
+        let spec_k = pow(max(dot(n, h), 0.0), 64.0) * 1.15;
+        let fres = pow(1.0 - max(dot(n, v), 0.0), 3.5);
+        var sun_vis = 1.0;
+        if (u.sun_color.w > 0.0001) {
+            let sp = u.light_view_proj * vec4<f32>(in.world_pos + n * u.sun_color.w, 1.0);
+            let ndc = sp.xyz / max(sp.w, 1e-5);
+            let edge = max(abs(ndc.x), abs(ndc.y));
+            if (edge < 0.99 && ndc.z > 0.0 && ndc.z < 1.0) {
+                let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+                let sh = textureSampleCompareLevel(shadow_tex, shadow_sampler, suv, ndc.z - 0.0005);
+                sun_vis = mix(1.0, sh, 1.0 - smoothstep(0.84, 0.99, edge));
+            }
+        }
+        let sun_c = max(u.sun_color.rgb, vec3<f32>(0.9, 0.86, 0.80));
+        let lit = base_lin * (vec3<f32>(0.035, 0.045, 0.065) + sun_c * diff * 2.5 * sun_vis + u.planet_light.rgb * u.planet_light.w * ndl_p * 0.50)
+            + mix(vec3<f32>(0.7), base_lin, 0.5) * spec_k * sun_vis
+            + u.sky_accent.rgb * fres * 0.30;
+        return vec4<f32>(lit, 1.0);
     }
 
     let spec = pow(max(dot(n, h), 0.0), 42.0) * 0.55;
     let lit = in.col.rgb * (hemi + diff * 0.92) + vec3<f32>(0.96, 0.98, 1.0) * spec + u.sky_accent.rgb * rim * 0.25;
     return vec4<f32>(mix(lit, u.sky_horizon.rgb, fog_f), 1.0);
+}
+"#;
+
+const SHADER_SPACE_POST: &str = r#"
+struct PostParams {
+    texel: vec2<f32>,
+    /// `dir_or_flag.x` / `.y`: blur direction for blur passes; in composite: `x = is_srgb (0 or 1)`, `y = time`
+    dir_or_flag: vec2<f32>,
+    /// `xy` = system star UV `(0..1)`, `z` = Mihaly sun-facing intensity `(0..1)`, `w` = aspect ratio `w/h`
+    sun_screen: vec4<f32>,
+    /// `rgb` = system star tint for optical flare & glare veil, `a` = star glare active flag
+    sun_tint: vec4<f32>,
+};
+@group(0) @binding(0) var src_a: texture_2d<f32>;
+@group(0) @binding(1) var src_b: texture_2d<f32>;
+@group(0) @binding(2) var src_c: texture_2d<f32>;
+@group(0) @binding(3) var samp: sampler;
+@group(0) @binding(4) var<uniform> pp: PostParams;
+
+struct POut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> POut {
+    var pts = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -3.0),
+        vec2<f32>(-1.0,  1.0),
+        vec2<f32>( 3.0,  1.0)
+    );
+    var out: POut;
+    let p = pts[vid];
+    out.pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_bloom_extract(in: POut) -> @location(0) vec4<f32> {
+    // 4-tap box downsample + soft-knee HDR luminance threshold
+    let o = pp.texel * 0.5;
+    let c = (textureSample(src_a, samp, in.uv + vec2<f32>(-o.x, -o.y)).rgb
+           + textureSample(src_a, samp, in.uv + vec2<f32>( o.x, -o.y)).rgb
+           + textureSample(src_a, samp, in.uv + vec2<f32>(-o.x,  o.y)).rgb
+           + textureSample(src_a, samp, in.uv + vec2<f32>( o.x,  o.y)).rgb) * 0.25;
+    let lum = max(c.r, max(c.g, c.b));
+    let thresh = 1.55;
+    let knee = 0.36;
+    let soft = clamp(lum - thresh + knee, 0.0, 2.0 * knee);
+    let contrib = max(lum - thresh, (soft * soft) / (4.0 * knee + 0.0001)) / max(lum, 0.0001);
+    return vec4<f32>(c * clamp(contrib, 0.0, 3.0), 1.0);
+}
+
+@fragment
+fn fs_bloom_blur(in: POut) -> @location(0) vec4<f32> {
+    let step_uv = pp.texel * pp.dir_or_flag;
+    var acc = textureSample(src_a, samp, in.uv).rgb * 0.227027;
+    acc += (textureSample(src_a, samp, in.uv + step_uv * 1.3846).rgb + textureSample(src_a, samp, in.uv - step_uv * 1.3846).rgb) * 0.316216;
+    acc += (textureSample(src_a, samp, in.uv + step_uv * 3.2308).rgb + textureSample(src_a, samp, in.uv - step_uv * 3.2308).rgb) * 0.070270;
+    return vec4<f32>(acc, 1.0);
+}
+
+@fragment
+fn fs_anamorphic_blur(in: POut) -> @location(0) vec4<f32> {
+    // Wide Star Wars 35mm horizontal anamorphic lens streak!
+    let step_x = vec2<f32>(pp.texel.x * 2.8, 0.0);
+    var acc = textureSample(src_a, samp, in.uv).rgb * 0.16;
+    for (var i = 1; i <= 6; i++) {
+        let fi = f32(i);
+        let w = exp(-fi * 0.34) * 0.14;
+        acc += (textureSample(src_a, samp, in.uv + step_x * fi).rgb + textureSample(src_a, samp, in.uv - step_x * fi).rgb) * w;
+    }
+    // Subtle optical anamorphic sapphire-warm lens chromatic tint
+    return vec4<f32>(acc * vec3<f32>(0.92, 0.96, 1.12), 1.0);
+}
+
+fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
+    return clamp((x * (2.51 * x + vec3<f32>(0.03))) / (x * (2.43 * x + vec3<f32>(0.59)) + vec3<f32>(0.14)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_composite_aces(in: POut) -> @location(0) vec4<f32> {
+    let scene = textureSample(src_a, samp, in.uv).rgb;
+    let bloom = textureSample(src_b, samp, in.uv).rgb;
+    let anam  = textureSample(src_c, samp, in.uv).rgb;
+    // Tight photographic halation (ZERO milky haze over deep black space!)
+    var hdr = scene + bloom * 0.22 + anam * 0.11;
+
+    // === ACE COMBAT 7 "MIHALY SUN CLIMB" OPTICAL SOLAR FLARE, ANAMORPHIC STREAK & TIGHT GLARE ===
+    let sun_vis = pp.sun_screen.z * pp.sun_tint.a;
+    if (sun_vis > 0.01) {
+        let s_uv = pp.sun_screen.xy;
+        let asp = max(pp.sun_screen.w, 1.0);
+        let d = (in.uv - s_uv) * vec2<f32>(asp, 1.0);
+        let r = length(d);
+        let tint = max(pp.sun_tint.rgb, vec3<f32>(1.0, 0.90, 0.72));
+
+        // 1. Razor-crisp 35mm horizontal sapphire-gold anamorphic star streak (NEVER a milky white bar!)
+        let glare_vis = pow(clamp(sun_vis, 0.0, 1.0), 1.60);
+        let anam_y = exp(-abs(in.uv.y - s_uv.y) * 230.0);
+        let anam_x = exp(-abs(in.uv.x - s_uv.x) * 4.8);
+        let streak = mix(tint, vec3<f32>(0.52, 0.80, 1.0), 0.48) * anam_y * anam_x * glare_vis * 0.50;
+
+        // 2. Crisp 4-point cinema cross-diffraction star spikes tightly centered on the solar disc
+        let diag1 = exp(-abs(d.x + d.y) * 92.0) * exp(-r * 9.0);
+        let diag2 = exp(-abs(d.x - d.y) * 92.0) * exp(-r * 9.0);
+        let spikes = tint * (diag1 + diag2) * glare_vis * 0.26;
+
+        // 3. Subtle multi-element optical cinema aperture lens-flare ghosts along sun <-> center axis!
+        let axis = vec2<f32>(0.5, 0.5) - s_uv;
+        let g1_p = s_uv + axis * 0.62;
+        let g2_p = s_uv + axis * 1.38;
+        let g3_p = s_uv + axis * 1.82;
+        let g1_r = length((in.uv - g1_p) * vec2<f32>(asp, 1.0));
+        let g2_r = length((in.uv - g2_p) * vec2<f32>(asp, 1.0));
+        let g3_r = length((in.uv - g3_p) * vec2<f32>(asp, 1.0));
+        let ghost1 = smoothstep(0.048, 0.014, g1_r) * vec3<f32>(1.0, 0.72, 0.34) * 0.08;
+        let ghost2 = exp(-pow((g2_r - 0.078) * 44.0, 2.0)) * vec3<f32>(0.36, 0.78, 1.0) * 0.12;
+        let ghost3 = smoothstep(0.036, 0.010, g3_r) * vec3<f32>(1.0, 0.46, 0.24) * 0.10;
+
+        // 4. Focused Mihaly Sun-Climb golden aureole when flying dead-on into the star (preserves velvety deep space!)
+        let mihaly = smoothstep(0.76, 0.98, sun_vis);
+        let direct_wash = mihaly * exp(-r * 5.2) * mix(tint, vec3<f32>(1.0, 0.80, 0.44), 0.35) * 0.26;
+        hdr += streak + spikes + (ghost1 + ghost2 + ghost3) * glare_vis + direct_wash;
+    }
+
+    // Cinema exposure + ACES Filmic Tone Mapping + deep 35mm shadow toe (ZERO milky grey blacks!)
+    var col = aces_filmic(hdr * 1.12);
+    col = pow(col, vec3<f32>(1.06));
+    // Gentle 35mm optical vignette
+    let centered = (in.uv - vec2<f32>(0.5)) * vec2<f32>(1.28, 1.0);
+    let vig = 1.0 - dot(centered, centered) * 0.22;
+    col *= clamp(vig, 0.74, 1.0);
+    // Whisper-subtle organic 35mm film grain
+    let g = fract(sin(dot(in.uv * 1920.0, vec2<f32>(12.9898, 78.233)) + pp.dir_or_flag.y * 7.1) * 43758.5453) - 0.5;
+    col = clamp(col + vec3<f32>(g * 0.007), vec3<f32>(0.0), vec3<f32>(1.0));
+    if (pp.dir_or_flag.x < 0.5) {
+        col = pow(col, vec3<f32>(1.0 / 2.2));
+    }
+    return vec4<f32>(col, 1.0);
 }
 "#;
 
@@ -1370,16 +2197,16 @@ fn fs_2d(in: VOut2D) -> @location(0) vec4<f32> {
 
 // --- 3D Mesh Primitives Builder ---------------------------------------------------------------------
 
-struct MeshBuilder {
-    verts: Vec<Vert3D>,
+pub(crate) struct MeshBuilder {
+    pub verts: Vec<Vert3D>,
 }
 
 impl MeshBuilder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { verts: Vec::with_capacity(4096) }
     }
 
-    fn push_tri_uv(&mut self, a: Vec3, b: Vec3, c: Vec3, uva: [f32; 2], uvb: [f32; 2], uvc: [f32; 2], col: [f32; 4]) {
+    pub(crate) fn push_tri_uv(&mut self, a: Vec3, b: Vec3, c: Vec3, uva: [f32; 2], uvb: [f32; 2], uvc: [f32; 2], col: [f32; 4]) {
         let n = (b - a).cross(c - a).normalize_or_zero();
         let n_arr = if n.length_squared() < 1e-6 { [0.0, 1.0, 0.0] } else { n.to_array() };
         self.verts.push(Vert3D { pos: a.to_array(), norm: n_arr, col, uv: uva });
@@ -1387,11 +2214,11 @@ impl MeshBuilder {
         self.verts.push(Vert3D { pos: c.to_array(), norm: n_arr, col, uv: uvc });
     }
 
-    fn push_tri(&mut self, a: Vec3, b: Vec3, c: Vec3, col: [f32; 4]) {
+    pub(crate) fn push_tri(&mut self, a: Vec3, b: Vec3, c: Vec3, col: [f32; 4]) {
         self.push_tri_uv(a, b, c, [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], col);
     }
 
-    fn push_quad_uv(
+    pub(crate) fn push_quad_uv(
         &mut self,
         a: Vec3,
         b: Vec3,
@@ -1407,11 +2234,11 @@ impl MeshBuilder {
         self.push_tri_uv(a, c, d, uva, uvc, uvd, col);
     }
 
-    fn push_quad(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, col: [f32; 4]) {
+    pub(crate) fn push_quad(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, col: [f32; 4]) {
         self.push_quad_uv(a, b, c, d, [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], col);
     }
 
-    fn push_box(&mut self, xf: Mat4, half: Vec3, col: [f32; 4]) {
+    pub(crate) fn push_box(&mut self, xf: Mat4, half: Vec3, col: [f32; 4]) {
         let p = |x: f32, y: f32, z: f32| xf.transform_point3(Vec3::new(x * half.x, y * half.y, z * half.z));
         let v000 = p(-1.0, -1.0, -1.0);
         let v100 = p(1.0, -1.0, -1.0);
@@ -1429,7 +2256,7 @@ impl MeshBuilder {
         self.push_quad(v000, v001, v011, v010, col);
     }
 
-    fn push_wedge(&mut self, xf: Mat4, w: f32, h: f32, len: f32, col: [f32; 4]) {
+    pub(crate) fn push_wedge(&mut self, xf: Mat4, w: f32, h: f32, len: f32, col: [f32; 4]) {
         let nose = xf.transform_point3(Vec3::new(0.0, 0.0, len));
         let fl = xf.transform_point3(Vec3::new(-w, -h * 0.4, -len * 0.5));
         let fr = xf.transform_point3(Vec3::new(w, -h * 0.4, -len * 0.5));
@@ -1441,19 +2268,79 @@ impl MeshBuilder {
         self.push_tri(nose, fr, fl, col);
         self.push_quad(fl, fr, tr, tl, col);
     }
+
+    /// Smooth tapered cylinder/frustum along local Z (`z0..z1`) with smooth radial normals (ZERO blocky cubes!).
+    pub(crate) fn push_frustum_z(
+        &mut self,
+        xf: Mat4,
+        z0: f32,
+        r0: f32,
+        z1: f32,
+        r1: f32,
+        segs: usize,
+        col: [f32; 4],
+    ) {
+        let segs = segs.max(5);
+        for i in 0..segs {
+            let a0 = TAU * (i as f32) / (segs as f32);
+            let a1 = TAU * ((i + 1) as f32) / (segs as f32);
+            let (c0, s0) = (a0.cos(), a0.sin());
+            let (c1, s1) = (a1.cos(), a1.sin());
+            let p00 = xf.transform_point3(Vec3::new(c0 * r0, s0 * r0, z0));
+            let p10 = xf.transform_point3(Vec3::new(c1 * r0, s1 * r0, z0));
+            let p11 = xf.transform_point3(Vec3::new(c1 * r1, s1 * r1, z1));
+            let p01 = xf.transform_point3(Vec3::new(c0 * r1, s0 * r1, z1));
+            let n0 = xf.transform_vector3(Vec3::new(c0, s0, 0.0)).normalize_or_zero().to_array();
+            let n1 = xf.transform_vector3(Vec3::new(c1, s1, 0.0)).normalize_or_zero().to_array();
+            let u0 = i as f32 / segs as f32;
+            let u1 = (i + 1) as f32 / segs as f32;
+            self.verts.push(Vert3D { pos: p00.to_array(), norm: n0, col, uv: [u0, 0.0] });
+            self.verts.push(Vert3D { pos: p10.to_array(), norm: n1, col, uv: [u1, 0.0] });
+            self.verts.push(Vert3D { pos: p11.to_array(), norm: n1, col, uv: [u1, 1.0] });
+            self.verts.push(Vert3D { pos: p00.to_array(), norm: n0, col, uv: [u0, 0.0] });
+            self.verts.push(Vert3D { pos: p11.to_array(), norm: n1, col, uv: [u1, 1.0] });
+            self.verts.push(Vert3D { pos: p01.to_array(), norm: n0, col, uv: [u0, 1.0] });
+        }
+    }
+
+    /// Smooth conical nosecone/tip along local Z (`z_base -> z_tip`) with smooth radial normals.
+    pub(crate) fn push_cone_z(
+        &mut self,
+        xf: Mat4,
+        z_base: f32,
+        r_base: f32,
+        z_tip: f32,
+        segs: usize,
+        col: [f32; 4],
+    ) {
+        let segs = segs.max(5);
+        let tip = xf.transform_point3(Vec3::new(0.0, 0.0, z_tip));
+        let tip_n = xf.transform_vector3(Vec3::new(0.0, 0.0, (z_tip - z_base).signum())).normalize_or_zero().to_array();
+        for i in 0..segs {
+            let a0 = TAU * (i as f32) / (segs as f32);
+            let a1 = TAU * ((i + 1) as f32) / (segs as f32);
+            let p0 = xf.transform_point3(Vec3::new(a0.cos() * r_base, a0.sin() * r_base, z_base));
+            let p1 = xf.transform_point3(Vec3::new(a1.cos() * r_base, a1.sin() * r_base, z_base));
+            let n0 = xf.transform_vector3(Vec3::new(a0.cos(), a0.sin(), 0.35 * (z_tip - z_base).signum())).normalize_or_zero().to_array();
+            let n1 = xf.transform_vector3(Vec3::new(a1.cos(), a1.sin(), 0.35 * (z_tip - z_base).signum())).normalize_or_zero().to_array();
+            self.verts.push(Vert3D { pos: p0.to_array(), norm: n0, col, uv: [0.0, 0.0] });
+            self.verts.push(Vert3D { pos: p1.to_array(), norm: n1, col, uv: [1.0, 0.0] });
+            self.verts.push(Vert3D { pos: tip.to_array(), norm: tip_n, col, uv: [0.5, 1.0] });
+        }
+    }
 }
 
 /// Dynamic textured/additive quad/cone emitter for blazing afterburner plasma jets, drift sparks & speed-lines.
-struct DynamicTexBatches {
+pub(crate) struct DynamicTexBatches {
     batches: HashMap<MatKey, Vec<TexVert3D>>,
 }
 
 impl DynamicTexBatches {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { batches: HashMap::new() }
     }
 
-    fn append_model(&mut self, model: &BakedTexturedModel, xf: Mat4, livery: Option<[f32; 3]>, livery_amt: f32) {
+    pub(crate) fn append_model(&mut self, model: &BakedTexturedModel, xf: Mat4, livery: Option<[f32; 3]>, livery_amt: f32) {
         for batch in &model.batches {
             let dst = self.batches.entry(batch.mat.clone()).or_default();
             dst.reserve(batch.verts.len());
@@ -1480,7 +2367,7 @@ impl DynamicTexBatches {
         }
     }
 
-    fn into_sorted(self) -> Vec<(MatKey, Vec<TexVert3D>)> {
+    pub(crate) fn into_sorted(self) -> Vec<(MatKey, Vec<TexVert3D>)> {
         let mut out: Vec<_> = self.batches.into_iter().filter(|(_, v)| !v.is_empty()).collect();
         out.sort_by_key(|(m, _)| match m.blend {
             BlendKind::Opaque => 0u8,
@@ -1494,14 +2381,14 @@ impl DynamicTexBatches {
 
 // --- 2D Crisp Vector HUD & Built-in 5x7 Pixel Font Builder -----------------------------------------
 
-struct Hud2D {
-    verts: Vec<Vert2D>,
+pub(crate) struct Hud2D {
+    pub verts: Vec<Vert2D>,
     w: f32,
     h: f32,
 }
 
 impl Hud2D {
-    fn new(w: u32, h: u32) -> Self {
+    pub(crate) fn new(w: u32, h: u32) -> Self {
         Self {
             verts: Vec::with_capacity(4096),
             w: w.max(1) as f32,
@@ -1513,7 +2400,7 @@ impl Hud2D {
         [(x / self.w) * 2.0 - 1.0, 1.0 - (y / self.h) * 2.0]
     }
 
-    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, col: [f32; 4]) {
+    pub(crate) fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, col: [f32; 4]) {
         let a = self.ndc(x, y);
         let b = self.ndc(x + w, y);
         let c = self.ndc(x + w, y + h);
@@ -1526,7 +2413,7 @@ impl Hud2D {
         self.verts.push(Vert2D { pos: d, col });
     }
 
-    fn quad_px(&mut self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), col0: [f32; 4], col1: [f32; 4]) {
+    pub(crate) fn quad_px(&mut self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), col0: [f32; 4], col1: [f32; 4]) {
         let a = self.ndc(p0.0, p0.1);
         let b = self.ndc(p1.0, p1.1);
         let c = self.ndc(p2.0, p2.1);
@@ -1539,7 +2426,7 @@ impl Hud2D {
         self.verts.push(Vert2D { pos: d, col: col1 });
     }
 
-    fn line_px(&mut self, a: (f32, f32), b: (f32, f32), half_w: f32, col: [f32; 4]) {
+    pub(crate) fn line_px(&mut self, a: (f32, f32), b: (f32, f32), half_w: f32, col: [f32; 4]) {
         let dx = b.0 - a.0;
         let dy = b.1 - a.1;
         let len = (dx * dx + dy * dy).sqrt();
@@ -1558,14 +2445,14 @@ impl Hud2D {
         );
     }
 
-    fn rect_outline(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32, col: [f32; 4]) {
+    pub(crate) fn rect_outline(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32, col: [f32; 4]) {
         self.rect(x, y, w, t, col);
         self.rect(x, y + h - t, w, t, col);
         self.rect(x, y, t, h, col);
         self.rect(x + w - t, y, t, h, col);
     }
 
-    fn text(&mut self, x: f32, y: f32, scale: f32, col: [f32; 4], s: &str) {
+    pub(crate) fn text(&mut self, x: f32, y: f32, scale: f32, col: [f32; 4], s: &str) {
         let mut cx = x;
         for ch in s.bytes() {
             let rows = glyph_5x7(ch.to_ascii_uppercase());
@@ -1580,7 +2467,7 @@ impl Hud2D {
         }
     }
 
-    fn text_centered(&mut self, cx: f32, y: f32, scale: f32, col: [f32; 4], s: &str) {
+    pub(crate) fn text_centered(&mut self, cx: f32, y: f32, scale: f32, col: [f32; 4], s: &str) {
         let total_w = s.len() as f32 * 6.0 * scale;
         self.text(cx - total_w * 0.5, y, scale, col, s);
     }
@@ -1648,10 +2535,64 @@ fn glyph_5x7(ch: u8) -> [u8; 7] {
 #[derive(Clone, Copy, Debug)]
 struct TrackObstacle {
     u: f32,
+    base_lane: f32,
     lane: f32,
     half_w: f32,
     is_ramp: bool,
+    /// Full-width low plasma hurdle (Master/Apex: MUST repulsor-jump over it!).
+    is_hurdle: bool,
+    /// Dynamic lateral sweep amplitude & frequency (rad/s) for Master/Apex moving plasma sweepers!
+    move_amp: f32,
+    move_freq: f32,
+    move_phase: f32,
     triggered: bool,
+}
+
+impl TrackObstacle {
+    fn static_obs(u: f32, lane: f32, half_w: f32, is_ramp: bool) -> Self {
+        Self {
+            u,
+            base_lane: lane,
+            lane,
+            half_w,
+            is_ramp,
+            is_hurdle: false,
+            move_amp: 0.0,
+            move_freq: 0.0,
+            move_phase: 0.0,
+            triggered: false,
+        }
+    }
+
+    fn sweeper(u: f32, base_lane: f32, half_w: f32, amp: f32, freq: f32, phase: f32) -> Self {
+        Self {
+            u,
+            base_lane,
+            lane: base_lane,
+            half_w,
+            is_ramp: false,
+            is_hurdle: false,
+            move_amp: amp,
+            move_freq: freq,
+            move_phase: phase,
+            triggered: false,
+        }
+    }
+
+    fn hurdle(u: f32) -> Self {
+        Self {
+            u,
+            base_lane: 0.0,
+            lane: 0.0,
+            half_w: 10.4,
+            is_ramp: false,
+            is_hurdle: true,
+            move_amp: 0.0,
+            move_freq: 0.0,
+            move_phase: 0.0,
+            triggered: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1699,12 +2640,21 @@ const CIRCUIT_LENGTH_M: f32 = 5000.0;
 #[derive(Clone, Debug)]
 pub struct SwoopRaceState {
     pub track: SwoopTrack,
+    pub league: SwoopLeague,
     pub build: SwoopBuild,
     pub prev_best_s: Option<f32>,
+    pub master_unlocked: bool,
+    pub apex_unlocked: bool,
     pub elapsed: f32,
     pub finished: bool,
     pub finish_place: u8,
     pub best_lap_s: f32,
+    /// Post-run skill & style rating counters (`S+` / `S` / `A` / `B` / `C`).
+    pub perfect_shifts: u32,
+    pub hyper_drifts: u32,
+    pub clean_jumps: u32,
+    pub hits_taken: u32,
+    pub top_speed_kmh: f32,
     /// 3-2-1-GO starting-grid countdown (seconds remaining; `0.0` = live racing).
     pub countdown_s: f32,
     countdown_stage: u8,
@@ -1727,9 +2677,24 @@ pub struct SwoopRaceState {
     /// Rate-limit timer for wall-scrape metallic sparks SFX.
     scrape_sfx_cd: f32,
     launch_sfx_played: bool,
+    pub paused: bool,
     racers: Vec<SwoopRacer>,
-    boost_pads: Vec<(f32, f32)>,
+    /// `(u, lane, triggered)`: each accelerator pad fires its surge once per lap.
+    boost_pads: Vec<(f32, f32, bool)>,
     obstacles: Vec<TrackObstacle>,
+}
+
+/// Dedicated Swoop gamepad state merged cleanly with keyboard inputs (never wipes `PhaseDArcadeHost::keys`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SwoopPadInput {
+    pub active: bool,
+    pub steer: f32,
+    pub throttle: bool,
+    pub brake: bool,
+    pub drift: bool,
+    pub jump: bool,
+    pub shift: bool,
+    pub boost: bool,
 }
 
 impl SwoopRaceState {
@@ -1738,12 +2703,23 @@ impl SwoopRaceState {
     }
 
     pub fn new_with_best(track: SwoopTrack, build: SwoopBuild, prev_best_s: Option<f32>) -> Self {
-        Self::new_internal(track, build, prev_best_s, 0.0)
+        Self::new_internal(track, SwoopLeague::Standard, build, prev_best_s, 0.0, false, false)
+    }
+
+    pub fn new_league(track: SwoopTrack, league: SwoopLeague, build: SwoopBuild) -> Self {
+        Self::new_internal(track, league, build, None, 0.0, true, true)
     }
 
     /// Launches a full standalone-arcade race with the 3-2-1-GO starting grid & Turbo Launch window!
-    pub fn new_live(track: SwoopTrack, build: SwoopBuild, prev_best_s: Option<f32>) -> Self {
-        Self::new_internal(track, build, prev_best_s, 2.55)
+    pub fn new_live(
+        track: SwoopTrack,
+        league: SwoopLeague,
+        build: SwoopBuild,
+        prev_best_s: Option<f32>,
+        master_unlocked: bool,
+        apex_unlocked: bool,
+    ) -> Self {
+        Self::new_internal(track, league, build, prev_best_s, 2.55, master_unlocked, apex_unlocked)
     }
 
     pub fn skip_countdown(&mut self) {
@@ -1752,8 +2728,43 @@ impl SwoopRaceState {
         self.go_flash_t = 0.0;
     }
 
-    fn new_internal(track: SwoopTrack, build: SwoopBuild, prev_best_s: Option<f32>, countdown_s: f32) -> Self {
+    fn target_record_s(&self) -> f32 {
+        self.track.league_record_s(self.league)
+    }
+
+    pub fn skill_grade(&self) -> (&'static str, [f32; 4]) {
+        let par = self.target_record_s();
+        if self.best_lap_s <= par
+            && self.hits_taken == 0
+            && (self.perfect_shifts >= 3 || self.hyper_drifts >= 1)
+        {
+            ("S+ LEGENDARY ACE", [1.0, 0.88, 0.24, 1.0])
+        } else if self.best_lap_s <= par {
+            ("S  ELITE ACE", [0.28, 1.0, 0.92, 1.0])
+        } else if self.best_lap_s <= par + 2.5 {
+            ("A  PRO RACER", [0.34, 1.0, 0.48, 1.0])
+        } else if self.best_lap_s <= par + 6.0 {
+            ("B  CONTENDER", [1.0, 0.72, 0.24, 1.0])
+        } else {
+            ("C  ROOKIE RUN", [0.76, 0.84, 0.92, 1.0])
+        }
+    }
+
+    fn new_internal(
+        track: SwoopTrack,
+        league: SwoopLeague,
+        build: SwoopBuild,
+        prev_best_s: Option<f32>,
+        countdown_s: f32,
+        master_unlocked: bool,
+        apex_unlocked: bool,
+    ) -> Self {
         let names = track.racer_names();
+        let (r1_name, r2_name) = match league {
+            SwoopLeague::Standard => (names[1], names[2]),
+            SwoopLeague::Master => ("[ACE] KHOR-VEX", "[MASTER] ZHAR-KESS"),
+            SwoopLeague::Apex => ("[APEX] PHANTOM-01", "[APEX] GHOST-ZERO"),
+        };
         let mut racers = vec![SwoopRacer {
             name: "EXILE",
             u: 0.008,
@@ -1785,10 +2796,15 @@ impl SwoopRaceState {
             prev_boosting: false,
             ai_base_speed: 112.0,
         }];
-        let rec_speed = CIRCUIT_LENGTH_M / track.target_record_s();
+        let rec_speed = CIRCUIT_LENGTH_M / track.league_record_s(league);
+        let (r1_mul, r2_mul) = match league {
+            SwoopLeague::Standard => (0.94f32, 1.00f32),
+            SwoopLeague::Master => (0.96, 1.00),
+            SwoopLeague::Apex => (0.97, 1.00),
+        };
         for (rname, u0, lane, col, mul) in [
-            (names[1], 0.013f32, -4.4f32, [0.95, 0.56, 0.12], 0.94f32),
-            (names[2], 0.019f32, 4.4f32, [0.20, 0.86, 0.96], 1.00f32),
+            (r1_name, 0.013f32, -4.4f32, [0.95, 0.56, 0.12], r1_mul),
+            (r2_name, 0.019f32, 4.4f32, [0.20, 0.86, 0.96], r2_mul),
         ] {
             racers.push(SwoopRacer {
                 name: rname,
@@ -1826,51 +2842,111 @@ impl SwoopRaceState {
         // Real `mgf_acpad` accelerator pads distributed along the drag strip, inside apex of the
         // banked orbital turn, and final chicane!
         let boost_pads = vec![
-            (0.036, -2.6),
-            (0.088, 2.8),
-            (0.142, 0.0),
-            (0.198, -3.2),
-            (0.256, 2.8),
-            (0.318, -1.6),
-            (0.378, 2.2),
+            (0.036, -2.6, false),
+            (0.088, 2.8, false),
+            (0.142, 0.0, false),
+            (0.198, -3.2, false),
+            (0.256, 2.8, false),
+            (0.318, -1.6, false),
+            (0.378, 2.2, false),
             // Inside apex pads along the 26-deg banked right-hand orbital hairpin (+lane = inner right apex!)
-            (0.465, 3.8),
-            (0.540, 4.4),
-            (0.620, 4.0),
-            (0.695, 2.2),
+            (0.465, 3.8, false),
+            (0.540, 4.4, false),
+            (0.620, 4.0, false),
+            (0.695, 2.2, false),
             // Return S-chicane & Finish Chute pads
-            (0.762, -3.0),
-            (0.828, 2.8),
-            (0.892, -2.0),
-            (0.948, 0.0),
+            (0.762, -3.0, false),
+            (0.828, 2.8, false),
+            (0.892, -2.0, false),
+            (0.948, 0.0, false),
         ];
 
-        // Jumpable crackling plasma barrier mines & beveled hydraulic Repulsor Jump Ramps!
-        let obstacles = vec![
-            TrackObstacle { u: 0.068, lane: 0.0, half_w: 3.1, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.122, lane: -3.0, half_w: 3.1, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.174, lane: 0.0, half_w: 3.0, is_ramp: true, triggered: false },
-            TrackObstacle { u: 0.232, lane: 2.6, half_w: 3.2, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.292, lane: -2.4, half_w: 3.2, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.354, lane: 0.0, half_w: 3.0, is_ramp: true, triggered: false },
-            TrackObstacle { u: 0.440, lane: -1.6, half_w: 3.1, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.510, lane: -2.2, half_w: 3.2, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.585, lane: 0.0, half_w: 3.0, is_ramp: true, triggered: false },
-            TrackObstacle { u: 0.662, lane: 2.2, half_w: 3.2, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.736, lane: -2.0, half_w: 3.2, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.800, lane: 1.8, half_w: 3.2, is_ramp: false, triggered: false },
-            TrackObstacle { u: 0.862, lane: 0.0, half_w: 3.1, is_ramp: true, triggered: false },
-            TrackObstacle { u: 0.922, lane: -2.2, half_w: 3.2, is_ramp: false, triggered: false },
-        ];
+        // Standard: 14 classic mines & jump ramps.
+        // Master: 20 hazards with moving crimson plasma sweepers + 3 full-width JUMP HURDLES!
+        // Apex: 24 no-limits hazards with fast sweeping plasma barriers + 5 full-width JUMP HURDLES!
+        let obstacles = match league {
+            SwoopLeague::Standard => vec![
+                TrackObstacle::static_obs(0.068, 0.0, 3.1, false),
+                TrackObstacle::static_obs(0.122, -3.0, 3.1, false),
+                TrackObstacle::static_obs(0.174, 0.0, 3.0, true),
+                TrackObstacle::static_obs(0.232, 2.6, 3.2, false),
+                TrackObstacle::static_obs(0.292, -2.4, 3.2, false),
+                TrackObstacle::static_obs(0.354, 0.0, 3.0, true),
+                TrackObstacle::static_obs(0.440, -1.6, 3.1, false),
+                TrackObstacle::static_obs(0.510, -2.2, 3.2, false),
+                TrackObstacle::static_obs(0.585, 0.0, 3.0, true),
+                TrackObstacle::static_obs(0.662, 2.2, 3.2, false),
+                TrackObstacle::static_obs(0.736, -2.0, 3.2, false),
+                TrackObstacle::static_obs(0.800, 1.8, 3.2, false),
+                TrackObstacle::static_obs(0.862, 0.0, 3.1, true),
+                TrackObstacle::static_obs(0.922, -2.2, 3.2, false),
+            ],
+            SwoopLeague::Master => vec![
+                TrackObstacle::sweeper(0.064, 0.0, 3.4, 5.2, 2.1, 0.0),
+                TrackObstacle::static_obs(0.104, -3.2, 3.3, false),
+                TrackObstacle::hurdle(0.148),
+                TrackObstacle::static_obs(0.184, 0.0, 3.2, true),
+                TrackObstacle::sweeper(0.224, 0.0, 3.5, 5.6, 2.4, 1.1),
+                TrackObstacle::static_obs(0.268, 3.0, 3.3, false),
+                TrackObstacle::sweeper(0.312, 0.0, 3.5, 5.4, 2.2, 2.3),
+                TrackObstacle::static_obs(0.356, 0.0, 3.2, true),
+                TrackObstacle::hurdle(0.402),
+                TrackObstacle::sweeper(0.448, 0.0, 3.4, 4.8, 2.0, 0.6),
+                TrackObstacle::static_obs(0.495, -2.8, 3.4, false),
+                TrackObstacle::sweeper(0.542, 0.0, 3.5, 5.0, 2.3, 1.9),
+                TrackObstacle::static_obs(0.586, 0.0, 3.2, true),
+                TrackObstacle::static_obs(0.634, 2.6, 3.4, false),
+                TrackObstacle::sweeper(0.684, 0.0, 3.5, 5.2, 2.5, 0.4),
+                TrackObstacle::hurdle(0.736),
+                TrackObstacle::sweeper(0.788, 0.0, 3.6, 5.6, 2.4, 2.7),
+                TrackObstacle::static_obs(0.842, 0.0, 3.2, true),
+                TrackObstacle::sweeper(0.892, 0.0, 3.5, 5.5, 2.6, 1.5),
+                TrackObstacle::static_obs(0.938, 2.2, 3.4, false),
+            ],
+            SwoopLeague::Apex => vec![
+                TrackObstacle::sweeper(0.056, 0.0, 3.6, 5.8, 3.1, 0.0),
+                TrackObstacle::hurdle(0.094),
+                TrackObstacle::sweeper(0.132, 0.0, 3.7, 6.0, 3.4, 1.4),
+                TrackObstacle::static_obs(0.172, 0.0, 3.3, true),
+                TrackObstacle::sweeper(0.206, 0.0, 3.7, 6.0, 3.6, 2.6),
+                TrackObstacle::sweeper(0.246, 0.0, 3.6, 5.8, 3.2, 0.5),
+                TrackObstacle::hurdle(0.288),
+                TrackObstacle::sweeper(0.326, 0.0, 3.8, 6.2, 3.5, 1.8),
+                TrackObstacle::static_obs(0.362, 0.0, 3.3, true),
+                TrackObstacle::sweeper(0.398, 0.0, 3.7, 5.8, 3.4, 2.9),
+                TrackObstacle::hurdle(0.440),
+                TrackObstacle::sweeper(0.482, 0.0, 3.6, 5.4, 3.2, 0.7),
+                TrackObstacle::sweeper(0.524, 0.0, 3.6, 5.4, 3.5, 2.2),
+                TrackObstacle::static_obs(0.568, 0.0, 3.3, true),
+                TrackObstacle::sweeper(0.612, 0.0, 3.7, 5.6, 3.6, 1.1),
+                TrackObstacle::hurdle(0.658),
+                TrackObstacle::sweeper(0.704, 0.0, 3.8, 5.8, 3.4, 2.5),
+                TrackObstacle::sweeper(0.748, 0.0, 3.7, 6.0, 3.7, 0.3),
+                TrackObstacle::static_obs(0.790, 0.0, 3.3, true),
+                TrackObstacle::sweeper(0.830, 0.0, 3.8, 6.0, 3.8, 1.7),
+                TrackObstacle::hurdle(0.872),
+                TrackObstacle::sweeper(0.908, 0.0, 3.8, 6.2, 3.6, 2.9),
+                TrackObstacle::static_obs(0.936, -2.8, 3.4, false),
+                TrackObstacle::sweeper(0.960, 0.0, 3.6, 5.6, 3.5, 0.9),
+            ],
+        };
 
         Self {
             track,
+            league,
             build,
             prev_best_s,
+            master_unlocked,
+            apex_unlocked,
             elapsed: 0.0,
             finished: false,
             finish_place: 1,
             best_lap_s: 99.0,
+            perfect_shifts: 0,
+            hyper_drifts: 0,
+            clean_jumps: 0,
+            hits_taken: 0,
+            top_speed_kmh: 0.0,
             countdown_s,
             countdown_stage: if countdown_s > 0.0 { 4 } else { 0 },
             launch_rev: 0.20,
@@ -1880,13 +2956,22 @@ impl SwoopRaceState {
             draft_target_idx: None,
             prev_place: 3,
             overtake_cd: 0.0,
-            callout_text: "TURBINES ARMED! SHIFT IN GREEN ZONE & FIRE BOOST!",
-            callout_col: [0.22, 0.96, 1.0, 1.0],
+            callout_text: match league {
+                SwoopLeague::Standard => "TURBINES ARMED! SHIFT IN GREEN ZONE & FIRE BOOST!",
+                SwoopLeague::Master => "MASTER CLASS! GEAR 6 UNLOCKED - DODGE MOVING PLASMA GATES!",
+                SwoopLeague::Apex => "APEX OVERDRIVE! NO LIMITERS - 900+ KM/H LEGEND GAUNTLET!",
+            },
+            callout_col: match league {
+                SwoopLeague::Standard => [0.22, 0.96, 1.0, 1.0],
+                SwoopLeague::Master => [1.0, 0.84, 0.24, 1.0],
+                SwoopLeague::Apex => [0.92, 0.36, 1.0, 1.0],
+            },
             callout_timer: if countdown_s > 0.0 { 0.0 } else { 2.2 },
             cam_shake: 0.25,
             boost_ring_t: 0.0,
             scrape_sfx_cd: 0.0,
             launch_sfx_played: countdown_s > 0.0,
+            paused: false,
             racers,
             boost_pads,
             obstacles,
@@ -1894,12 +2979,19 @@ impl SwoopRaceState {
     }
 
     pub fn reset(&mut self) {
+        self.reset_with_league(self.league);
+    }
+
+    pub fn reset_with_league(&mut self, next_league: SwoopLeague) {
         let best = match (self.prev_best_s, self.finished) {
             (Some(p), true) if self.best_lap_s > 1.0 => Some(p.min(self.best_lap_s)),
             (None, true) if self.best_lap_s > 1.0 => Some(self.best_lap_s),
             (p, _) => p,
         };
-        *self = Self::new_live(self.track, self.build, best);
+        let beat_now = self.finished && self.best_lap_s <= self.target_record_s();
+        let master_ok = self.master_unlocked || (self.league == SwoopLeague::Standard && beat_now);
+        let apex_ok = self.apex_unlocked || (self.league == SwoopLeague::Master && beat_now);
+        *self = Self::new_live(self.track, next_league, self.build, best, master_ok, apex_ok);
     }
 
     fn sector_name(&self, u: f32) -> &'static str {
@@ -1967,14 +3059,27 @@ impl SwoopRaceState {
 
     fn gear_cap_mps(&self, gear: u8) -> f32 {
         let upgrade_bonus = ((self.build.top_speed_kmh() - 410.0) / 3.6).max(0.0) * 0.72;
-        let base_kmh = match gear {
-            1 => 170.0,
-            2 => 238.0,
-            3 => 306.0,
-            4 => 372.0,
-            _ => 436.0,
+        let base_kmh = match (self.league, gear) {
+            (SwoopLeague::Standard, 1) => 170.0,
+            (SwoopLeague::Standard, 2) => 238.0,
+            (SwoopLeague::Standard, 3) => 306.0,
+            (SwoopLeague::Standard, 4) => 372.0,
+            (SwoopLeague::Standard, _) => 436.0,
+            (SwoopLeague::Master, 1) => 190.0,
+            (SwoopLeague::Master, 2) => 272.0,
+            (SwoopLeague::Master, 3) => 356.0,
+            (SwoopLeague::Master, 4) => 440.0,
+            (SwoopLeague::Master, 5) => 520.0,
+            (SwoopLeague::Master, _) => 605.0,
+            (SwoopLeague::Apex, 1) => 210.0,
+            (SwoopLeague::Apex, 2) => 305.0,
+            (SwoopLeague::Apex, 3) => 405.0,
+            (SwoopLeague::Apex, 4) => 510.0,
+            (SwoopLeague::Apex, 5) => 615.0,
+            (SwoopLeague::Apex, _) => 725.0,
         };
-        base_kmh / 3.6 + upgrade_bonus * (gear as f32 / 5.0)
+        let max_g = self.league.max_gear() as f32;
+        base_kmh / 3.6 + upgrade_bonus * (gear as f32 / max_g)
     }
 
     pub fn player_lap(&self) -> u32 {
@@ -2021,7 +3126,25 @@ impl SwoopRaceState {
     }
 
     pub fn step(&mut self, dt: f32, keys: &HashSet<KeyCode>, mouse_shift: bool, mouse_boost: bool) {
-        let dt = dt.clamp(0.0, 0.05);
+        self.step_with_pad(dt, keys, mouse_shift, mouse_boost, SwoopPadInput::default());
+    }
+
+    pub fn step_with_pad(
+        &mut self,
+        dt: f32,
+        keys: &HashSet<KeyCode>,
+        mouse_shift: bool,
+        mouse_boost: bool,
+        pad: SwoopPadInput,
+    ) {
+        let dt = if dt.is_finite() { dt.clamp(0.0, 0.05) } else { 0.0 };
+        if self.paused && !self.finished {
+            set_swoop_loop(SWP_CH_BOOST, None, 0, 1.0);
+            set_swoop_loop(SWP_CH_DRIFT, None, 0, 1.0);
+            set_swoop_loop(SWP_CH_WIND, None, 0, 1.0);
+            set_swoop_loop(SWP_CH_ENGINE, Some("mgs_idel_01l"), 36, 0.88);
+            return;
+        }
         if self.finished {
             // Wind down loops cleanly on finish screen
             set_swoop_loop(SWP_CH_BOOST, None, 0, 1.0);
@@ -2033,7 +3156,7 @@ impl SwoopRaceState {
 
         // --- 3-2-1-GO Starting Grid Countdown + Skill-Based Turbo Launch! ---
         if self.countdown_s > 0.0 {
-            let holding_gas = keys.contains(&KeyCode::KeyW) || keys.contains(&KeyCode::ArrowUp);
+            let holding_gas = keys.contains(&KeyCode::KeyW) || keys.contains(&KeyCode::ArrowUp) || (pad.active && pad.throttle);
             if holding_gas {
                 self.launch_rev = (self.launch_rev + 0.86 * dt).min(1.0);
             } else {
@@ -2120,20 +3243,27 @@ impl SwoopRaceState {
         }
         self.scrape_sfx_cd = (self.scrape_sfx_cd - dt).max(0.0);
 
-        let steer = (if keys.contains(&KeyCode::KeyD) || keys.contains(&KeyCode::ArrowRight) { 1.0f32 } else { 0.0 })
+        let kb_steer = (if keys.contains(&KeyCode::KeyD) || keys.contains(&KeyCode::ArrowRight) { 1.0f32 } else { 0.0 })
             - (if keys.contains(&KeyCode::KeyA) || keys.contains(&KeyCode::ArrowLeft) { 1.0 } else { 0.0 });
-        let braking = keys.contains(&KeyCode::KeyS) || keys.contains(&KeyCode::ArrowDown);
+        let steer = if kb_steer.abs() > 0.01 {
+            kb_steer
+        } else if pad.active {
+            pad.steer.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let braking = keys.contains(&KeyCode::KeyS) || keys.contains(&KeyCode::ArrowDown) || (pad.active && pad.brake);
         let throttle: f32 = if braking {
             0.35
-        } else if keys.contains(&KeyCode::KeyW) {
+        } else if keys.contains(&KeyCode::KeyW) || (pad.active && pad.throttle) {
             1.0
         } else {
             0.84
         };
-        let want_jump = keys.contains(&KeyCode::Space);
-        let want_drift = keys.contains(&KeyCode::ShiftLeft) || keys.contains(&KeyCode::ShiftRight);
-        let want_shift = keys.contains(&KeyCode::KeyE) || keys.contains(&KeyCode::ArrowUp) || mouse_shift;
-        let want_boost = keys.contains(&KeyCode::KeyF) || keys.contains(&KeyCode::KeyX) || mouse_boost;
+        let want_jump = keys.contains(&KeyCode::Space) || (pad.active && pad.jump);
+        let want_drift = keys.contains(&KeyCode::ShiftLeft) || keys.contains(&KeyCode::ShiftRight) || (pad.active && pad.drift);
+        let want_shift = keys.contains(&KeyCode::KeyE) || keys.contains(&KeyCode::ArrowUp) || mouse_shift || (pad.active && pad.shift);
+        let want_boost = keys.contains(&KeyCode::KeyF) || keys.contains(&KeyCode::KeyX) || mouse_boost || (pad.active && pad.boost);
 
         let (_, _, _, _, _, curv) = self.track_frame(self.racers[0].u);
         let grip = self.build.steering_responsiveness();
@@ -2141,13 +3271,23 @@ impl SwoopRaceState {
         let vane_bonus = 1.0 + (self.build.vanes as f32) * 0.12;
         let draft_bonus_pct = self.build.draft_bonus_pct();
         let lane_limit = track_asset_bundle(self.track).lane_half_w.clamp(8.5, 11.4);
+        let max_gear = self.league.max_gear();
         let gear_caps = [
             self.gear_cap_mps(1),
             self.gear_cap_mps(2),
             self.gear_cap_mps(3),
             self.gear_cap_mps(4),
             self.gear_cap_mps(5),
+            self.gear_cap_mps(6),
         ];
+        // Animate Master / Apex dynamic sweeping plasma gates smoothly across the tunnel lanes!
+        for obs in &mut self.obstacles {
+            if obs.move_amp > 0.01 {
+                let sweep = (self.elapsed * obs.move_freq + obs.move_phase).sin() * obs.move_amp;
+                let max_c = (lane_limit - obs.half_w * 0.55).max(2.0);
+                obs.lane = (obs.base_lane + sweep).clamp(-max_c, max_c);
+            }
+        }
 
         // --- Slipstream Drafting Detection behind AI Rivals ---
         let mut draft_target: Option<usize> = None;
@@ -2182,6 +3322,17 @@ impl SwoopRaceState {
         let mut trigger_boost_ring = false;
         let mut played_scrape = false;
         let mut finish_won = false;
+
+        let mut add_perf_shift = 0u32;
+        let mut add_hyper_drift = 0u32;
+        let mut add_clean_jump = 0u32;
+        let mut add_hit = 0u32;
+        let heat_league_mul = match self.league {
+            SwoopLeague::Standard => 1.0f32,
+            SwoopLeague::Master => 1.26,
+            SwoopLeague::Apex => 1.42,
+        };
+        let target_par_s = self.target_record_s();
 
         // --- Player Swoop Repulsor Bike Physics + Authentic KOTOR II Audio Events ---
         {
@@ -2229,13 +3380,13 @@ impl SwoopRaceState {
             };
             p.pitch += (target_pitch - p.pitch) * (10.0 * dt).min(1.0);
 
-            // 2. 5-Gear Shifting & Live RPM Tachometer + Authentic LucasArts Shift SFX!
-            let cur_cap = gear_caps[(p.gear as usize - 1).min(4)];
-            let prev_cap = if p.gear > 1 { gear_caps[(p.gear as usize - 2).min(4)] * 0.72 } else { 0.0 };
+            // 2. 5-Gear (Standard) / 6-Gear Overdrive (Master & Apex) Shifting & Live RPM!
+            let cur_cap = gear_caps[(p.gear as usize - 1).min(5)];
+            let prev_cap = if p.gear > 1 { gear_caps[(p.gear as usize - 2).min(5)] * 0.72 } else { 0.0 };
             let span = (cur_cap - prev_cap).max(18.0);
             p.rpm = ((p.speed_mps - prev_cap) / span).clamp(0.08, 1.04);
 
-            if shift_pressed && p.gear < 5 {
+            if shift_pressed && p.gear < max_gear {
                 p.gear += 1;
                 let shift_sfx = match p.gear {
                     2 => "mgs_shift_02",
@@ -2244,25 +3395,36 @@ impl SwoopRaceState {
                     _ => "mgs_shift_05",
                 };
                 play_swoop_oneshot(shift_sfx, 118);
+                if p.gear == 6 {
+                    play_swoop_oneshot("mgs_pwruplong", 118);
+                }
                 if p.rpm >= 0.68 {
-                    let kick = if p.rpm >= 0.76 && p.rpm <= 0.98 { 5.4 } else { 2.5 };
+                    let is_perfect = p.rpm >= 0.76 && p.rpm <= 0.98;
+                    let kick = if is_perfect { 5.4 } else { 2.5 };
                     p.speed_mps += kick;
-                    p.heat = (p.heat - 4.0).max(0.0);
-                    add_shake = add_shake.max(if kick > 4.0 { 0.36 } else { 0.20 });
-                    if kick > 4.0 {
+                    p.heat = (p.heat - if is_perfect { 6.0 } else { 3.0 }).max(0.0);
+                    add_shake = add_shake.max(if is_perfect { 0.36 } else { 0.20 });
+                    if is_perfect {
+                        add_perf_shift += 1;
                         play_swoop_oneshot("mgs_pwrup", 88);
                         trigger_boost_ring = true;
                     }
                     callout = Some((
-                        if kick > 4.0 { "PERFECT SHIFT! TURBINE SURGE!" } else { "GOOD SHIFT! GEAR UP!" },
-                        [0.24, 1.0, 0.42, 1.0],
-                        1.0,
+                        if p.gear == 6 {
+                            "GEAR 6 HYPER-OVERDRIVE ENGAGED!!"
+                        } else if is_perfect {
+                            "PERFECT SHIFT! TURBINE SURGE!"
+                        } else {
+                            "GOOD SHIFT! GEAR UP!"
+                        },
+                        if p.gear == 6 { [0.92, 0.38, 1.0, 1.0] } else { [0.24, 1.0, 0.42, 1.0] },
+                        1.05,
                     ));
                 } else {
                     callout = Some(("EARLY SHIFT", [1.0, 0.80, 0.25, 1.0], 0.75));
                 }
             }
-            while p.gear > 1 && p.speed_mps < gear_caps[(p.gear as usize - 2).min(4)] * 0.62 {
+            while p.gear > 1 && p.speed_mps < gear_caps[(p.gear as usize - 2).min(5)] * 0.62 {
                 p.gear -= 1;
             }
 
@@ -2273,8 +3435,6 @@ impl SwoopRaceState {
                 if !was_drifting {
                     play_swoop_oneshot("mgs_startturn", 104);
                 }
-                // `steer = +1.0` (D / Right) -> `target_slip > 0` -> nose turns RIGHT INTO THE CORNER!
-                // `steer = -1.0` (A / Left)  -> `target_slip < 0` -> nose turns LEFT INTO THE CORNER!
                 let drift_dir = if steer.abs() > 0.1 { steer } else { curv.signum() };
                 let target_slip = (drift_dir * 0.42 + curv * 0.14).clamp(-0.56, 0.56);
                 p.drift_angle += (target_slip - p.drift_angle) * (9.5 * dt).min(1.0);
@@ -2299,18 +3459,21 @@ impl SwoopRaceState {
                     p.drift_surge_tier = tier;
                     match tier {
                         3 => {
+                            add_hyper_drift += 1;
                             p.drift_surge_timer = 2.45;
                             p.speed_mps += 24.0;
-                            p.heat = (p.heat - 12.0).max(0.0);
+                            p.heat = (p.heat - 18.0).max(0.0);
                             add_shake = add_shake.max(0.68);
                             trigger_boost_ring = true;
                             play_swoop_oneshot("mgs_godsthrst", 127);
                             play_swoop_oneshot("mgs_colenthrst", 124);
-                            callout = Some(("HYPER-DRIFT OVERDRIVE!!", [0.84, 0.36, 1.0, 1.0], 1.5));
+                            callout = Some(("HYPER-DRIFT OVERDRIVE!! CORE VENTED!", [0.84, 0.36, 1.0, 1.0], 1.5));
                         }
                         2 => {
+                            add_hyper_drift += 1;
                             p.drift_surge_timer = 1.85;
                             p.speed_mps += 16.0;
+                            p.heat = (p.heat - 10.0).max(0.0);
                             add_shake = add_shake.max(0.50);
                             trigger_boost_ring = true;
                             play_swoop_oneshot("mgs_hottrst", 124);
@@ -2327,6 +3490,13 @@ impl SwoopRaceState {
                             callout = Some(("DRIFT BOOST!", [0.24, 0.96, 1.0, 1.0], 1.05));
                         }
                     }
+                    // Consume drift charge immediately on release so rapid Shift-tapping cannot
+                    // re-trigger Tier-3 Hyper-Drift surges every other frame.
+                    p.drift_charge = 0.0;
+                    p.drift_tier = 0;
+                    let top_cap = gear_caps[(max_gear as usize - 1).min(5)];
+                    let max_overdrive_cap = top_cap + boost_mps * 1.25 + 32.0 * vane_bonus;
+                    p.speed_mps = p.speed_mps.min(max_overdrive_cap);
                 }
                 p.drift_charge = (p.drift_charge - 1.4 * dt).max(0.0);
                 p.drift_tier = if p.drift_charge >= 0.95 {
@@ -2338,7 +3508,6 @@ impl SwoopRaceState {
                 } else {
                     0
                 };
-                // Even without holding Shift, subtle steering yaw makes the bike carve naturally!
                 let steer_yaw = steer * 0.11;
                 p.drift_angle += (steer_yaw - p.drift_angle) * (10.5 * dt).min(1.0);
             }
@@ -2353,13 +3522,12 @@ impl SwoopRaceState {
             } else if want_boost && !braking {
                 p.boosting = true;
                 if !p.prev_boosting {
-                    // Explosive LucasArts afterburner ignition blast!
                     play_swoop_oneshot("mgs_godsthrst", 127);
                     play_swoop_oneshot("mgs_pwruplong", 112);
                     add_shake = add_shake.max(0.48);
                     trigger_boost_ring = true;
                 }
-                let heat_rate = (26.0 - (self.build.thruster as f32) * 3.5).max(13.0);
+                let heat_rate = ((26.0 - (self.build.thruster as f32) * 3.5).max(13.0)) * heat_league_mul;
                 p.heat = (p.heat + heat_rate * dt).min(100.0);
                 if p.heat >= 99.5 {
                     p.overheated = true;
@@ -2371,17 +3539,23 @@ impl SwoopRaceState {
                 }
             } else {
                 p.boosting = false;
-                let rev_heat = if p.gear < 5 && p.rpm > 0.97 { 10.0 } else { -(22.0 + self.build.thruster as f32 * 3.0) };
+                let rev_heat = if p.gear < max_gear && p.rpm > 0.97 { 10.0 * heat_league_mul } else { -(22.0 + self.build.thruster as f32 * 3.0) };
                 p.heat = (p.heat + rev_heat * dt).clamp(0.0, 100.0);
+                if p.heat >= 99.5 {
+                    p.overheated = true;
+                    add_shake = add_shake.max(0.55);
+                    play_swoop_oneshot("mgs_warnbust", 126);
+                    play_swoop_oneshot("mgs_pwrdown", 112);
+                    callout = Some(("REDLINE OVERHEAT! SHIFT UP!", [1.0, 0.24, 0.18, 1.0], 1.3));
+                }
             }
             if draft_pull_factor > 0.0 {
-                // Slipstream airflow cools the plasma core slightly while pulling you forward!
                 p.heat = (p.heat - 4.0 * dt).max(0.0);
             }
             p.prev_boosting = p.boosting;
 
-            // 5. Compute Target Speed (Gears + Boost + 3-Tier Drift + Pads + Slipstream Draft!)
-            let active_cap = gear_caps[(p.gear as usize - 1).min(4)];
+            // 5. Compute Target Speed (Gears 1-5/6 + Boost + 3-Tier Drift + Pads + Slipstream Draft!)
+            let active_cap = gear_caps[(p.gear as usize - 1).min(5)];
             let mut target_speed = active_cap * throttle;
             if draft_pull_factor > 0.0 {
                 target_speed += active_cap * draft_pull_factor;
@@ -2410,8 +3584,15 @@ impl SwoopRaceState {
                 target_speed *= 0.72;
             }
 
+            let accel_mul = match self.league {
+                SwoopLeague::Standard => 1.0f32,
+                SwoopLeague::Master => 1.24,
+                SwoopLeague::Apex => 1.48,
+            };
             let accel = if target_speed > p.speed_mps {
-                13.5 + (6 - p.gear) as f32 * 2.6 + if p.boosting || p.pad_boost_timer > 0.0 || p.drift_surge_timer > 0.0 { 15.0 } else { 0.0 }
+                (13.5 + (max_gear.saturating_add(1).saturating_sub(p.gear)) as f32 * 2.6
+                    + if p.boosting || p.pad_boost_timer > 0.0 || p.drift_surge_timer > 0.0 { 15.0 } else { 0.0 })
+                    * accel_mul
             } else {
                 26.0
             };
@@ -2420,8 +3601,7 @@ impl SwoopRaceState {
             // 6. Lateral Steering + True Outward Centrifugal Pull on Banked Turns!
             let drift_steer_mul = if p.drifting { 1.52 } else { 1.0 };
             let air_steer_mul = if p.height > 0.1 { 0.65 } else { 1.0 };
-            // When curving RIGHT (`curv > 0`), centrifugal pull pushes OUTWARD toward LEFT (`-lane`)!
-            let centrifugal = -curv * (p.speed_mps / 120.0).powf(1.3) * if p.drifting { 2.6 } else { 7.6 };
+            let centrifugal = -curv * (p.speed_mps.max(0.0) / 120.0).powf(1.3) * if p.drifting { 2.6 } else { 7.6 };
             p.lane += (steer * 16.8 * grip * drift_steer_mul * air_steer_mul + centrifugal) * dt;
 
             if p.lane.abs() > lane_limit {
@@ -2434,38 +3614,46 @@ impl SwoopRaceState {
                     p.gear -= 1;
                 }
             }
-            // Positive `roll` leans bike RIGHT when steering RIGHT (`steer = +1.0`)!
             let target_roll = (steer * if p.drifting { 0.64 } else { 0.44 }).clamp(-0.70, 0.70);
             p.roll += (target_roll - p.roll) * (10.5 * dt).min(1.0);
 
-            // 7. Real `mgf_acpad` Boost Pads Pickup + Authentic `mgs_accelpad` SFX!
-            for &(pu, pl) in &self.boost_pads {
-                if (p.u - pu).abs() < 0.0055 && (p.lane - pl).abs() < 2.8 && p.height < 1.3 {
-                    let fresh = p.pad_boost_timer < 0.85;
+            let prev_u = p.u;
+            let next_u = p.u + (p.speed_mps.max(0.0) * dt) / CIRCUIT_LENGTH_M;
+
+            // 7. Real `mgf_acpad` Boost Pads Pickup (single-trigger swept segment, frame-rate independent!)
+            let top_cap = gear_caps[(max_gear as usize - 1).min(5)];
+            let pad_half_u = 5.4 / CIRCUIT_LENGTH_M;
+            for pad in &mut self.boost_pads {
+                if pad.2 {
+                    continue;
+                }
+                let (pu, pl) = (pad.0, pad.1);
+                if prev_u <= pu + pad_half_u && next_u >= pu - pad_half_u && (p.lane - pl).abs() < 2.8 && p.height < 1.3 {
+                    pad.2 = true;
                     p.pad_boost_timer = 1.40;
-                    p.speed_mps = (p.speed_mps + 12.0).min(gear_caps[4] + boost_mps * 1.15);
-                    if fresh {
-                        play_swoop_oneshot("mgs_accelpad", 127);
-                        play_swoop_oneshot("mgs_pwrup", 104);
-                        add_shake = add_shake.max(0.42);
-                        trigger_boost_ring = true;
-                    }
+                    p.speed_mps = (p.speed_mps + 12.0).min(top_cap + boost_mps * 1.15).max(p.speed_mps);
+                    play_swoop_oneshot("mgs_accelpad", 127);
+                    play_swoop_oneshot("mgs_pwrup", 104);
+                    add_shake = add_shake.max(0.42);
+                    trigger_boost_ring = true;
                     callout = Some(("ACCELERATOR PAD SURGE!", [0.16, 0.98, 1.0, 1.0], 0.9));
                 }
             }
 
-            // 8. Hydraulic Jump Ramps & Crackling Plasma Mines!
+            // 8. Hydraulic Jump Ramps, Crackling Plasma Mines, Sweeping Gates & Jump Hurdles!
             for obs in &mut self.obstacles {
                 if obs.triggered {
                     continue;
                 }
-                if (p.u - obs.u).abs() < 0.0045 && (p.lane - obs.lane).abs() < obs.half_w {
+                let half_u = if obs.is_ramp { 0.0011 } else { 0.0005 };
+                if prev_u <= obs.u + half_u && next_u >= obs.u - half_u && (p.lane - obs.lane).abs() < obs.half_w {
                     if obs.is_ramp {
                         obs.triggered = true;
+                        add_clean_jump += 1;
                         p.z_vel = 19.0;
                         p.height = p.height.max(0.2);
                         p.pad_boost_timer = 1.50;
-                        p.speed_mps += 10.5;
+                        p.speed_mps = (p.speed_mps + 10.5).min(top_cap + boost_mps * 1.25 + 32.0 * vane_bonus);
                         add_shake = add_shake.max(0.44);
                         trigger_boost_ring = true;
                         play_swoop_oneshot("mgs_colenthrst", 124);
@@ -2473,11 +3661,18 @@ impl SwoopRaceState {
                         callout = Some(("JUMP RAMP! AIR AFTERBURNER!", [0.22, 1.0, 0.85, 1.0], 1.2));
                     } else if p.height >= 0.85 {
                         obs.triggered = true;
-                        p.speed_mps += 5.0;
-                        play_swoop_oneshot("mgs_pwrup_03", 92);
-                        callout = Some(("CLEAN JUMP OVER PLASMA MINE!", [0.35, 1.0, 0.48, 1.0], 0.9));
+                        add_clean_jump += 1;
+                        p.speed_mps = (p.speed_mps + if obs.is_hurdle { 9.0 } else { 5.0 }).min(top_cap + boost_mps * 1.25 + 32.0 * vane_bonus);
+                        p.heat = (p.heat - 8.0).max(0.0);
+                        play_swoop_oneshot("mgs_pwrup_03", 98);
+                        callout = Some((
+                            if obs.is_hurdle { "HURDLE CLEARED! +SPEED & COOLING!" } else { "CLEAN JUMP OVER PLASMA MINE!" },
+                            [0.35, 1.0, 0.48, 1.0],
+                            0.95,
+                        ));
                     } else {
                         obs.triggered = true;
+                        add_hit += 1;
                         p.hit_timer = 0.65;
                         if p.gear > 1 {
                             p.gear -= 1;
@@ -2487,27 +3682,41 @@ impl SwoopRaceState {
                         add_shake = add_shake.max(0.85);
                         play_swoop_oneshot("mgs_bike_dmg", 127);
                         play_swoop_oneshot("mgs_turbdwn01", 118);
-                        callout = Some(("PLASMA MINE HIT! GEAR DOWN!", [1.0, 0.24, 0.18, 1.0], 1.2));
+                        callout = Some((
+                            if obs.is_hurdle { "HURDLE HIT! JUMP FULL-WIDTH WALLS!" } else { "PLASMA MINE HIT! GEAR DOWN!" },
+                            [1.0, 0.24, 0.18, 1.0],
+                            1.2,
+                        ));
                     }
                 }
             }
 
             // 9. Advance along the 5,000 m Circuit!
-            p.u += (p.speed_mps * dt) / CIRCUIT_LENGTH_M;
+            let max_overdrive_cap = top_cap + boost_mps * 1.25 + 32.0 * vane_bonus;
+            p.speed_mps = p.speed_mps.min(max_overdrive_cap);
+            p.u = next_u;
             if p.u >= 1.0 {
                 p.u = 1.0;
                 self.finished = true;
                 self.best_lap_s = self.elapsed;
-                let beat = self.elapsed <= self.track.target_record_s();
-                self.finish_place = if beat { 1 } else { 2 };
+                let beat = self.elapsed <= target_par_s;
                 finish_won = beat;
             }
         }
+        if self.finished {
+            let rivals_finished = self.racers.iter().skip(1).filter(|r| r.u >= 1.0).count() as u8;
+            self.finish_place = if finish_won { 1 } else { (1 + rivals_finished).clamp(2, 3) };
+        }
+        self.perfect_shifts += add_perf_shift;
+        self.hyper_drifts += add_hyper_drift;
+        self.clean_jumps += add_clean_jump;
+        self.hits_taken += add_hit;
+        self.top_speed_kmh = self.top_speed_kmh.max(self.racers[0].speed_mps * 3.6);
 
         // Update 2 Alien Pace Rivals BEFORE checking overtake rank transitions!
         for i in 1..self.racers.len() {
             let r = &mut self.racers[i];
-            let pace = r.ai_base_speed * (0.75 + 0.30 * (self.elapsed / 5.0).clamp(0.0, 1.0));
+            let pace = r.ai_base_speed * (0.72 + 0.28 * (self.elapsed / 5.0).clamp(0.0, 1.0));
             r.speed_mps += (pace - r.speed_mps) * (2.2 * dt).min(1.0);
             r.u = (r.u + (r.speed_mps * dt) / CIRCUIT_LENGTH_M).min(1.0);
             let target_lane = ((self.elapsed * 0.8 + i as f32 * 2.4).sin()) * 4.5;
@@ -2630,7 +3839,7 @@ impl SwoopRaceState {
 
         // 1. Real KOTOR II `mgf_acpad` Accelerator Boost Pads + Animated Scrolling Cyan Chevron Core!
         let p_u = self.racers[0].u;
-        for &(pu, pl) in &self.boost_pads {
+        for &(pu, pl, _) in &self.boost_pads {
             if (pu - p_u).abs() > 0.28 {
                 continue;
             }
@@ -2704,16 +3913,31 @@ impl SwoopRaceState {
                 mb.push_box(lip, Vec3::new(hw, 0.16, 0.24), [1.0, 0.90, 0.24, 1.0]);
             } else {
                 // Double-sided crackling plasma barrier stretched between armored industrial pylons!
+                // Moving Master/Apex sweepers also draw a floor slide rail & blazing violet-gold pylon beacons;
+                // Full-width low Jump Hurdles span the entire tunnel at jump height (`0.22..1.05 m`)!
+                let top_h = if obs.is_hurdle { 1.02 } else { 1.32 };
                 let a = base - r0 * hw + u0 * 0.22;
                 let b = base + r0 * hw + u0 * 0.22;
-                let c = base + r0 * hw + u0 * 1.32;
-                let d = base - r0 * hw + u0 * 1.32;
+                let c = base + r0 * hw + u0 * top_h;
+                let d = base - r0 * hw + u0 * top_h;
                 mb.push_quad_uv(a, b, c, d, [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [1.0, 0.20, 0.12, 8.0]);
+                if obs.move_amp > 0.01 {
+                    // Glowing floor guide rail showing the sweeper's full lateral travel!
+                    let rail_xf = Mat4::from_translation(p0 + r0 * obs.base_lane + u0 * 0.12) * rot;
+                    mb.push_box(rail_xf, Vec3::new(obs.move_amp + hw * 0.65, 0.08, 0.24), [0.35, 0.14, 0.42, 0.0]);
+                }
+                let beacon_col = if obs.is_hurdle {
+                    [1.0, 0.86, 0.18, 1.0] // High-visibility amber-gold JUMP HURDLE beacons!
+                } else if obs.move_amp > 0.01 {
+                    [0.92, 0.30, 1.0, 1.0] // Electric violet MOVING SWEEPER beacons!
+                } else {
+                    [1.0, 0.22, 0.12, 1.0]
+                };
                 for &sx in &[-hw, hw] {
                     let post = Mat4::from_translation(base + r0 * sx + u0 * 0.95) * rot;
                     mb.push_box(post, Vec3::new(0.42, 0.96, 0.56), [0.26, 0.30, 0.36, 0.0]);
                     let cap = Mat4::from_translation(base + r0 * sx + u0 * 2.02) * rot;
-                    mb.push_box(cap, Vec3::new(0.28, 0.20, 0.28), [1.0, 0.22, 0.12, 1.0]);
+                    mb.push_box(cap, Vec3::new(0.32, 0.24, 0.32), beacon_col);
                 }
             }
         }
@@ -2754,7 +3978,7 @@ impl SwoopRaceState {
                     1.0
                 };
                 let base_len = (if super_burn {
-                    if r.drift_surge_tier == 3 { 5.4 } else { 4.8 }
+                    if r.drift_surge_tier == 3 { 4.7 } else { 4.1 }
                 } else {
                     1.65 + (r.gear as f32) * 0.30
                 }) * rev_scale;
@@ -2769,7 +3993,7 @@ impl SwoopRaceState {
                 };
                 for &(nozzle, nrad) in &bm.nozzles {
                     let len = base_len * nrad * pulse;
-                    let rad = (if super_burn { 0.48 } else { 0.32 }) * nrad;
+                    let rad = (if super_burn { 0.36 } else { 0.28 }) * nrad;
                     // 1. Blinding white-hot throat glow disc seated right inside the engine nozzle bell!
                     let disc_r = rad * 1.15;
                     let d0 = xf.transform_point3(nozzle + Vec3::new(-disc_r, -disc_r, 0.04));
@@ -2961,6 +4185,8 @@ impl SwoopRaceState {
         let vp = proj * view;
         let uniforms = Uniforms3D {
             view_proj: vp.to_cols_array_2d(),
+            inv_view_proj: vp.inverse().to_cols_array_2d(),
+            light_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
             cam_pos: cam_pos.extend(1.0).to_array(),
             light_dir: Vec3::new(0.32, 0.90, 0.28).normalize().extend(0.0).to_array(),
             sky_top,
@@ -2969,6 +4195,8 @@ impl SwoopRaceState {
             params: [self.elapsed, 0.0, if turbo_on { 1.0 } else { 0.0 }, theme_id],
             bike_light_pos,
             bike_light_col,
+            planet_light: [0.0; 4],
+            sun_color: [1.0, 0.96, 0.90, 0.0],
         };
 
         // --- Sleek Standalone-Game Racing HUD + 3D Rival Tags + Holographic Minimap (1280x720) ---
@@ -3054,7 +4282,12 @@ impl SwoopRaceState {
 
         // 3. Top-Left Live Position Badge (`P1/3`) + Record Split Pace Delta (`-1.24S` / `+0.62S`)!
         let place = self.player_place();
-        let rec = self.prev_best_s.map_or(self.track.target_record_s(), |b| b.min(self.track.target_record_s()));
+        let par_s = self.target_record_s();
+        let rec = if self.league == SwoopLeague::Standard {
+            self.prev_best_s.map_or(par_s, |b| b.min(par_s))
+        } else {
+            par_s
+        };
         hud.rect(18.0, 10.0, 240.0, 88.0, [0.02, 0.04, 0.08, 0.82]);
         let pos_border = if self.drafting {
             [0.24, 1.0, 1.0, 0.98]
@@ -3097,6 +4330,11 @@ impl SwoopRaceState {
         hud.text(32.0, 72.0, 1.45, sub_status.1, sub_status.0);
 
         // 4. Top-Center 1-Lap Timed Stopwatch & Track Progress Banner
+        let league_col = match self.league {
+            SwoopLeague::Standard => [1.0, 0.86, 0.26, 1.0],
+            SwoopLeague::Master => [1.0, 0.78, 0.18, 1.0],
+            SwoopLeague::Apex => [0.92, 0.42, 1.0, 1.0],
+        };
         hud.rect(280.0, 10.0, 720.0, 68.0, [0.02, 0.04, 0.08, 0.80]);
         hud.rect_outline(
             280.0,
@@ -3104,12 +4342,35 @@ impl SwoopRaceState {
             720.0,
             68.0,
             2.0,
-            if turbo_on { [0.24, 1.0, 1.0, 0.96] } else { [0.18, 0.78, 0.98, 0.85] },
+            if self.league == SwoopLeague::Apex {
+                [0.90, 0.36, 1.0, 0.96]
+            } else if self.league == SwoopLeague::Master {
+                [1.0, 0.80, 0.20, 0.96]
+            } else if turbo_on {
+                [0.24, 1.0, 1.0, 0.96]
+            } else {
+                [0.18, 0.78, 0.98, 0.85]
+            },
         );
-        hud.text_centered(640.0, 16.0, 1.9, [1.0, 0.86, 0.26, 1.0], self.track.display_name());
+        let title_line = match self.league {
+            SwoopLeague::Standard => self.track.display_name().to_string(),
+            SwoopLeague::Master => format!("{}  [MASTER]", self.track.display_name()),
+            SwoopLeague::Apex => format!("{}  [APEX]", self.track.display_name()),
+        };
+        hud.text_centered(640.0, 16.0, 1.85, league_col, &title_line);
         let mins = (self.elapsed / 60.0).floor() as u32;
         let secs = self.elapsed % 60.0;
-        let rec_tag = if self.prev_best_s.is_some_and(|b| b <= self.track.target_record_s()) { "YOUR #1" } else { "RECORD" };
+        let rec_tag = match self.league {
+            SwoopLeague::Master => "MASTER PAR",
+            SwoopLeague::Apex => "APEX PAR",
+            SwoopLeague::Standard => {
+                if self.prev_best_s.is_some_and(|b| b <= self.track.target_record_s()) {
+                    "YOUR #1"
+                } else {
+                    "RECORD"
+                }
+            }
+        };
         let stats = format!(
             "TIME {:01}:{:05.2}   {rec_tag} {}   {:02.0}%",
             mins,
@@ -3275,25 +4536,34 @@ impl SwoopRaceState {
                 [0.18, 0.82, 1.0, 0.85]
             },
         );
+        let max_g = self.league.max_gear();
         let gtxt = format!("G{}", p.gear);
-        let gcol = if p.gear == 5 { [0.24, 1.0, 0.48, 1.0] } else { [1.0, 0.84, 0.22, 1.0] };
+        let gcol = if p.gear >= 6 {
+            [0.92, 0.38, 1.0, 1.0]
+        } else if p.gear == max_g {
+            [0.24, 1.0, 0.48, 1.0]
+        } else {
+            [1.0, 0.84, 0.22, 1.0]
+        };
         hud.text(916.0, 534.0, 4.4, gcol, &gtxt);
         let spd = format!("{:03.0} KM/H", self.player_speed_kmh());
         hud.text(994.0, 540.0, 3.4, if turbo_on { [0.36, 1.0, 0.92, 1.0] } else { [0.22, 0.94, 1.0, 1.0] }, &spd);
 
-        let in_shift_zone = p.gear < 5 && p.rpm >= 0.72 && self.countdown_s <= 0.0;
+        let in_shift_zone = p.gear < max_g && p.rpm >= 0.72 && self.countdown_s <= 0.0;
         hud.text(
             916.0,
             584.0,
             1.5,
-            if in_shift_zone { [0.24, 1.0, 0.42, 1.0] } else if turbo_on { [0.26, 1.0, 0.96, 1.0] } else { [0.76, 0.86, 0.94, 1.0] },
+            if in_shift_zone { [0.24, 1.0, 0.42, 1.0] } else if p.gear >= 6 { [0.92, 0.42, 1.0, 1.0] } else if turbo_on { [0.26, 1.0, 0.96, 1.0] } else { [0.76, 0.86, 0.94, 1.0] },
             if in_shift_zone {
-                "SHIFT UP NOW! [E / RB / LMB]"
+                if p.gear == 5 { "SHIFT TO GEAR 6 OVERDRIVE! [E/RB]" } else { "SHIFT UP NOW! [E / RB / LMB]" }
             } else if p.drift_surge_tier == 3 {
                 "HYPER-DRIFT OVERDRIVE!!"
+            } else if p.gear >= 6 {
+                "GEAR 6 HYPER-OVERDRIVE!!"
             } else if turbo_on {
                 "AFTERBURNER ENGAGED!"
-            } else if p.gear == 5 {
+            } else if p.gear == max_g {
                 "TOP GEAR 5 - FULL BURN!"
             } else {
                 "RPM TACHOMETER"
@@ -3351,566 +4621,106 @@ impl SwoopRaceState {
         hud.text(30.0, 675.0, 1.65, [0.85, 0.92, 0.98, 1.0], "A/D STEER | E/RB SHIFT | SPACE/A JUMP | SHIFT/LT DRIFT | F/X/RMB BOOST | ESC EXIT");
 
         if self.finished {
+            let par = self.target_record_s();
             let already_champ = self.prev_best_s.is_some_and(|pb| pb <= self.track.target_record_s());
             let new_pb = self.prev_best_s.is_none_or(|pb| self.best_lap_s < pb);
             let best_overall = self.prev_best_s.map_or(self.best_lap_s, |pb| pb.min(self.best_lap_s));
-            let beat = best_overall <= self.track.target_record_s();
+            let beat = self.best_lap_s <= par;
             let standings = self.track.standings(Some(best_overall), "YOU - THE EXILE");
-            hud.rect(270.0, 175.0, 740.0, 340.0, [0.03, 0.05, 0.11, 0.94]);
-            hud.rect_outline(270.0, 175.0, 740.0, 340.0, 3.0, if beat { [1.0, 0.84, 0.22, 1.0] } else { [0.22, 0.86, 1.0, 1.0] });
-            let hdr = if beat && !already_champ {
-                "NEW #1 TRACK CHAMPION!"
-            } else if beat && new_pb {
-                "NEW PERSONAL BEST! (#1 RECORD)"
-            } else if beat {
-                "RUN COMPLETE (#1 RECORD HELD)"
-            } else {
-                "RUN COMPLETE!"
+            let (grade_txt, grade_col) = self.skill_grade();
+            hud.rect(240.0, 146.0, 800.0, 412.0, [0.03, 0.05, 0.11, 0.94]);
+            hud.rect_outline(
+                240.0,
+                146.0,
+                800.0,
+                412.0,
+                3.0,
+                if self.league == SwoopLeague::Apex && beat {
+                    [0.92, 0.40, 1.0, 1.0]
+                } else if beat {
+                    [1.0, 0.84, 0.22, 1.0]
+                } else {
+                    [0.22, 0.86, 1.0, 1.0]
+                },
+            );
+            let hdr = match self.league {
+                SwoopLeague::Apex => {
+                    if beat { "APEX OVERDRIVE LEGEND CLEARED!!" } else { "APEX OVERDRIVE COMPLETE" }
+                }
+                SwoopLeague::Master => {
+                    if beat { "MASTER CLASS GAUNTLET CONQUERED!" } else { "MASTER CLASS RUN COMPLETE" }
+                }
+                SwoopLeague::Standard => {
+                    if beat && !already_champ {
+                        "NEW #1 TRACK CHAMPION! MASTER UNLOCKED!"
+                    } else if beat && new_pb {
+                        "NEW PERSONAL BEST! (#1 RECORD)"
+                    } else if beat {
+                        "RUN COMPLETE (#1 RECORD HELD)"
+                    } else {
+                        "RUN COMPLETE!"
+                    }
+                }
             };
-            hud.text_centered(640.0, 198.0, 2.8, if beat { [1.0, 0.88, 0.26, 1.0] } else { [0.26, 0.94, 1.0, 1.0] }, hdr);
-            let tline = format!("YOUR TIME  {}   (CHAMPS MARK  {})", SwoopTrack::format_time(self.best_lap_s), SwoopTrack::format_time(self.track.target_record_s()));
-            hud.text_centered(640.0, 240.0, 1.9, [0.92, 0.96, 1.0, 1.0], &tline);
-            hud.text_centered(640.0, 274.0, 1.8, [0.55, 0.88, 1.0, 1.0], "PLANETARY LEADERBOARD");
+            hud.text_centered(640.0, 166.0, 2.35, if beat { [1.0, 0.88, 0.26, 1.0] } else { [0.26, 0.94, 1.0, 1.0] }, hdr);
+            let tline = format!(
+                "YOUR TIME  {}   ({}  {})",
+                SwoopTrack::format_time(self.best_lap_s),
+                self.league.badge(),
+                SwoopTrack::format_time(par),
+            );
+            hud.text_centered(640.0, 202.0, 1.75, [0.92, 0.96, 1.0, 1.0], &tline);
+            // Skill Grade & Run Telemetry Strip
+            hud.rect(280.0, 232.0, 720.0, 50.0, [0.06, 0.09, 0.16, 0.92]);
+            hud.rect_outline(280.0, 232.0, 720.0, 50.0, 1.5, grade_col);
+            hud.text_centered(640.0, 240.0, 2.0, grade_col, &format!("RANK: {grade_txt}"));
+            let skill_line = format!(
+                "TOP {:03.0} KM/H | PERF SHIFTS {} | HYPER DRIFTS {} | JUMPS {} | HITS {}",
+                self.top_speed_kmh, self.perfect_shifts, self.hyper_drifts, self.clean_jumps, self.hits_taken
+            );
+            hud.text_centered(640.0, 264.0, 1.35, [0.80, 0.92, 1.0, 1.0], &skill_line);
+
+            hud.text_centered(640.0, 294.0, 1.7, [0.55, 0.88, 1.0, 1.0], "PLANETARY LEADERBOARD");
             for (idx, (rank, name, t_s, is_p)) in standings.iter().take(4).enumerate() {
-                let ry = 304.0 + (idx as f32) * 34.0;
+                let ry = 322.0 + (idx as f32) * 32.0;
                 if *is_p {
-                    hud.rect(310.0, ry - 4.0, 660.0, 28.0, [0.12, 0.26, 0.36, 0.90]);
-                    hud.rect_outline(310.0, ry - 4.0, 660.0, 28.0, 1.5, [1.0, 0.84, 0.22, 0.95]);
+                    hud.rect(290.0, ry - 4.0, 700.0, 26.0, [0.12, 0.26, 0.36, 0.90]);
+                    hud.rect_outline(290.0, ry - 4.0, 700.0, 26.0, 1.5, [1.0, 0.84, 0.22, 0.95]);
                 }
                 let col = if *is_p { [1.0, 0.92, 0.36, 1.0] } else { [0.82, 0.88, 0.94, 1.0] };
                 let row_txt = format!("#{rank}  {:<24}  {}", name.to_uppercase(), SwoopTrack::format_time(*t_s));
-                hud.text(332.0, ry + 2.0, 1.9, col, &row_txt);
+                hud.text(312.0, ry + 2.0, 1.8, col, &row_txt);
             }
-            hud.text_centered(640.0, 466.0, 1.9, [0.24, 1.0, 0.56, 1.0], "[R] RACE AGAIN   |   [ENTER / ESC] RETURN TO PADDOCK");
+            let can_master = self.master_unlocked || (self.league == SwoopLeague::Standard && beat);
+            let can_apex = self.apex_unlocked || (self.league == SwoopLeague::Master && beat);
+            if can_master || can_apex {
+                let mut hot = String::from("[R] REMATCH");
+                if can_master {
+                    hot.push_str("  |  [M] MASTER CLASS");
+                }
+                if can_apex {
+                    hot.push_str("  |  [X] APEX OVERDRIVE");
+                }
+                hud.text_centered(640.0, 476.0, 1.7, [1.0, 0.86, 0.28, 1.0], &hot);
+                hud.text_centered(640.0, 506.0, 1.7, [0.24, 1.0, 0.56, 1.0], "[ENTER / ESC] RETURN TO PADDOCK");
+            } else {
+                hud.text_centered(640.0, 492.0, 1.9, [0.24, 1.0, 0.56, 1.0], "[R] RACE AGAIN   |   [ENTER / ESC] RETURN TO PADDOCK");
+            }
+        } else if self.paused {
+            hud.rect(360.0, 240.0, 560.0, 210.0, [0.03, 0.05, 0.11, 0.92]);
+            hud.rect_outline(360.0, 240.0, 560.0, 210.0, 2.5, [0.24, 0.92, 1.0, 1.0]);
+            hud.text_centered(640.0, 272.0, 2.5, [0.26, 0.96, 1.0, 1.0], "RACE PAUSED");
+            hud.text_centered(640.0, 324.0, 1.7, [0.92, 0.96, 1.0, 1.0], "[P / START / A] RESUME   |   [R / Y] RESTART");
+            hud.text_centered(640.0, 366.0, 1.7, [1.0, 0.44, 0.32, 1.0], "[ESC / B] FORFEIT & RETURN TO PADDOCK");
         }
 
         (uniforms, dyn_tex.into_sorted(), mb.verts, add_fx.verts, hud.verts, (1280, 720))
     }
 }
 
-// --- #12 Native 3D Jedi Starfighter Space Combat Simulation -----------------------------------------
+// --- #12 Native 3D Ace Combat 8 × KOTOR II Space Flight (`space_combat.rs`) ------------------------
 
-#[derive(Clone, Debug)]
-pub struct EnemyFighter {
-    pos: Vec3,
-    vel: Vec3,
-    hp: f32,
-    _max_hp: f32,
-    fire_cd: f32,
-    is_capital: bool,
-    orbit_phase: f32,
-}
-
-#[derive(Clone, Debug)]
-pub struct SpaceBolt {
-    pos: Vec3,
-    vel: Vec3,
-    ttl: f32,
-    from_player: bool,
-    torpedo: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct StarfighterState {
-    pub mission: StarfighterMission,
-    pub elapsed: f32,
-    pub player_pos: Vec3,
-    pub yaw: f32,
-    pub pitch: f32,
-    pub roll: f32,
-    pub speed: f32,
-    pub hull: f32,
-    pub shield: f32,
-    pub force: f32,
-    pub score: u32,
-    pub reflex_timer: f32,
-    pub shield_boost_timer: f32,
-    pub shockwave_radius: f32,
-    pub fire_cd: f32,
-    pub torp_cd: f32,
-    pub enemies: Vec<EnemyFighter>,
-    pub bolts: Vec<SpaceBolt>,
-    pub asteroids: Vec<(Vec3, f32)>,
-    pub finished: bool,
-    pub won: bool,
-}
-
-impl StarfighterState {
-    pub fn new(mission: StarfighterMission) -> Self {
-        let count = mission.enemy_count();
-        let mut enemies = Vec::with_capacity(count + 1);
-        enemies.push(EnemyFighter {
-            pos: Vec3::new(0.0, 18.0, -240.0),
-            vel: Vec3::ZERO,
-            hp: 420.0,
-            _max_hp: 420.0,
-            fire_cd: 1.6,
-            is_capital: true,
-            orbit_phase: 0.0,
-        });
-        for i in 0..count {
-            let a = (i as f32 / count as f32) * TAU;
-            let ring_r = 45.0 + (i % 4) as f32 * 28.0;
-            let z = -95.0 - (i as f32) * 14.0;
-            enemies.push(EnemyFighter {
-                pos: Vec3::new(a.cos() * ring_r, a.sin() * 26.0 + 4.0, z),
-                vel: Vec3::new(-a.sin() * 24.0, 0.0, 10.0),
-                hp: 45.0,
-                _max_hp: 45.0,
-                fire_cd: 1.4 + (i % 5) as f32 * 0.45,
-                is_capital: false,
-                orbit_phase: a,
-            });
-        }
-        let mut asteroids = Vec::new();
-        for i in 0..26 {
-            let fi = i as f32;
-            let ax = (fi * 73.1).sin() * 190.0;
-            let ay = (fi * 41.7).cos() * 85.0;
-            let az = -45.0 - (i as f32) * 18.0;
-            let rad = 4.5 + (i % 5) as f32 * 2.4;
-            asteroids.push((Vec3::new(ax, ay, az), rad));
-        }
-        Self {
-            mission,
-            elapsed: 0.0,
-            player_pos: Vec3::ZERO,
-            yaw: 0.0,
-            pitch: 0.0,
-            roll: 0.0,
-            speed: 52.0,
-            hull: 100.0,
-            shield: 100.0,
-            force: 100.0,
-            score: 0,
-            reflex_timer: 0.0,
-            shield_boost_timer: 0.0,
-            shockwave_radius: 0.0,
-            fire_cd: 0.0,
-            torp_cd: 0.0,
-            enemies,
-            bolts: Vec::new(),
-            asteroids,
-            finished: false,
-            won: false,
-        }
-    }
-
-    pub fn forward(&self) -> Vec3 {
-        let q = Quat::from_euler(glam::EulerRot::YXZ, self.yaw, self.pitch, 0.0);
-        (q * Vec3::NEG_Z).normalize()
-    }
-
-    pub fn right(&self) -> Vec3 {
-        let q = Quat::from_euler(glam::EulerRot::YXZ, self.yaw, self.pitch, 0.0);
-        (q * Vec3::X).normalize()
-    }
-
-    pub fn up(&self) -> Vec3 {
-        let q = Quat::from_euler(glam::EulerRot::YXZ, self.yaw, self.pitch, 0.0);
-        (q * Vec3::Y).normalize()
-    }
-
-    pub fn trigger_force_reflex(&mut self) -> bool {
-        if self.force >= 35.0 && self.reflex_timer <= 0.1 {
-            self.force -= 35.0;
-            self.reflex_timer = 5.5;
-            return true;
-        }
-        false
-    }
-
-    pub fn trigger_force_shield(&mut self) -> bool {
-        if self.force >= 30.0 {
-            self.force -= 30.0;
-            self.shield = (self.shield + 55.0).min(100.0);
-            self.shield_boost_timer = 4.5;
-            return true;
-        }
-        false
-    }
-
-    pub fn trigger_force_shockwave(&mut self) -> bool {
-        if self.force >= 45.0 {
-            self.force -= 45.0;
-            self.shockwave_radius = 1.0;
-            let ppos = self.player_pos;
-            for e in &mut self.enemies {
-                if e.pos.distance(ppos) < 115.0 {
-                    e.hp -= if e.is_capital { 75.0 } else { 80.0 };
-                }
-            }
-            self.bolts.retain(|b| b.from_player || b.pos.distance(ppos) > 110.0);
-            return true;
-        }
-        false
-    }
-
-    pub fn step(&mut self, dt: f32, keys: &HashSet<KeyCode>, mouse_fire: bool) {
-        let dt = dt.clamp(0.0, 0.05);
-        if self.finished {
-            return;
-        }
-        self.elapsed += dt;
-
-        if keys.contains(&KeyCode::Digit1) {
-            let _ = self.trigger_force_reflex();
-        }
-        if keys.contains(&KeyCode::Digit2) {
-            let _ = self.trigger_force_shield();
-        }
-        if keys.contains(&KeyCode::Digit3) {
-            let _ = self.trigger_force_shockwave();
-        }
-
-        self.reflex_timer = (self.reflex_timer - dt).max(0.0);
-        self.shield_boost_timer = (self.shield_boost_timer - dt).max(0.0);
-        if self.shockwave_radius > 0.0 {
-            self.shockwave_radius += 180.0 * dt;
-            if self.shockwave_radius > 135.0 {
-                self.shockwave_radius = 0.0;
-            }
-        }
-        self.force = (self.force + 7.5 * dt).min(100.0);
-        self.shield = (self.shield + 2.8 * dt).min(100.0);
-
-        let enemy_dt = if self.reflex_timer > 0.0 { dt * 0.35 } else { dt };
-
-        let yaw_in = (if keys.contains(&KeyCode::KeyA) || keys.contains(&KeyCode::ArrowLeft) { 1.0 } else { 0.0 })
-            - (if keys.contains(&KeyCode::KeyD) || keys.contains(&KeyCode::ArrowRight) { 1.0 } else { 0.0 });
-        let pitch_in = (if keys.contains(&KeyCode::KeyW) || keys.contains(&KeyCode::ArrowUp) { 1.0 } else { 0.0 })
-            - (if keys.contains(&KeyCode::KeyS) || keys.contains(&KeyCode::ArrowDown) { 1.0 } else { 0.0 });
-        let roll_in = (if keys.contains(&KeyCode::KeyQ) { 1.0 } else { 0.0 })
-            - (if keys.contains(&KeyCode::KeyE) { 1.0 } else { 0.0 });
-
-        self.yaw += yaw_in * 1.55 * dt;
-        self.pitch = (self.pitch + pitch_in * 1.25 * dt).clamp(-1.05, 1.05);
-        let target_roll = yaw_in * 0.55 + roll_in * 1.15;
-        self.roll += (target_roll - self.roll) * (8.0 * dt).min(1.0);
-
-        let boost = keys.contains(&KeyCode::ShiftLeft) || keys.contains(&KeyCode::ShiftRight);
-        let target_spd = if boost { 94.0 } else { 54.0 };
-        self.speed += (target_spd - self.speed) * (4.5 * dt).min(1.0);
-
-        let fwd = self.forward();
-        let right = self.right();
-        let up = self.up();
-        self.player_pos += fwd * (self.speed * dt);
-        if self.player_pos.length() > 380.0 {
-            self.player_pos = self.player_pos.normalize() * 380.0;
-        }
-
-        self.fire_cd = (self.fire_cd - dt).max(0.0);
-        self.torp_cd = (self.torp_cd - dt).max(0.0);
-        if (keys.contains(&KeyCode::Space) || mouse_fire) && self.fire_cd <= 0.0 {
-            self.fire_cd = if self.reflex_timer > 0.0 { 0.09 } else { 0.14 };
-            for &side in &[-1.6f32, 1.6] {
-                self.bolts.push(SpaceBolt {
-                    pos: self.player_pos + right * side + fwd * 2.4 - up * 0.2,
-                    vel: fwd * 285.0,
-                    ttl: 2.2,
-                    from_player: true,
-                    torpedo: false,
-                });
-            }
-        }
-        if keys.contains(&KeyCode::KeyX) && self.torp_cd <= 0.0 {
-            self.torp_cd = 2.4;
-            let aim = self
-                .nearest_enemy_in_cone()
-                .map(|idx| (self.enemies[idx].pos - self.player_pos).normalize())
-                .unwrap_or(fwd);
-            self.bolts.push(SpaceBolt {
-                pos: self.player_pos + fwd * 3.0 - up * 0.4,
-                vel: aim * 210.0,
-                ttl: 3.4,
-                from_player: true,
-                torpedo: true,
-            });
-        }
-
-        let ppos = self.player_pos;
-        for e in &mut self.enemies {
-            if !e.is_capital {
-                e.orbit_phase += 0.55 * enemy_dt;
-                let desired = ppos + Vec3::new(e.orbit_phase.cos() * 82.0, (e.orbit_phase * 1.4).sin() * 24.0, e.orbit_phase.sin() * 82.0 - 40.0);
-                let steer_v = (desired - e.pos).normalize_or_zero() * 36.0;
-                e.vel = e.vel.lerp(steer_v, (1.8 * enemy_dt).min(1.0));
-                e.pos += e.vel * enemy_dt;
-            }
-            e.fire_cd -= enemy_dt;
-            if e.fire_cd <= 0.0 && e.pos.distance(ppos) < 260.0 {
-                e.fire_cd = if e.is_capital { 1.35 } else { 2.2 };
-                let dir = (ppos - e.pos).normalize_or_zero();
-                self.bolts.push(SpaceBolt {
-                    pos: e.pos + dir * 4.0,
-                    vel: dir * 135.0,
-                    ttl: 2.6,
-                    from_player: false,
-                    torpedo: false,
-                });
-            }
-        }
-
-        let mut hits_taken = 0.0f32;
-        for b in &mut self.bolts {
-            b.pos += b.vel * if b.from_player { dt } else { enemy_dt };
-            b.ttl -= dt;
-            if b.from_player {
-                for e in &mut self.enemies {
-                    let hit_r = if e.is_capital { 24.0 } else { 6.2 };
-                    if e.hp > 0.0 && b.pos.distance(e.pos) < hit_r {
-                        e.hp -= if b.torpedo { 95.0 } else { 18.0 };
-                        b.ttl = 0.0;
-                        break;
-                    }
-                }
-            } else if b.pos.distance(ppos) < 4.5 {
-                b.ttl = 0.0;
-                if self.shield_boost_timer <= 0.0 {
-                    hits_taken += 8.0;
-                }
-            }
-        }
-        self.bolts.retain(|b| b.ttl > 0.0);
-
-        if hits_taken > 0.0 {
-            let abs_sh = self.shield.min(hits_taken);
-            self.shield -= abs_sh;
-            self.hull = (self.hull - (hits_taken - abs_sh)).max(0.0);
-        }
-
-        let before = self.enemies.len();
-        self.enemies.retain(|e| e.hp > 0.0);
-        let killed = before.saturating_sub(self.enemies.len()) as u32;
-        self.score += killed * 250;
-
-        if self.enemies.is_empty() {
-            self.finished = true;
-            self.won = true;
-            self.score += 1000;
-        } else if self.hull <= 0.0 {
-            self.finished = true;
-            self.won = false;
-        }
-    }
-
-    fn nearest_enemy_in_cone(&self) -> Option<usize> {
-        let fwd = self.forward();
-        self.enemies
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| {
-                let d = e.pos - self.player_pos;
-                let dist = d.length();
-                let dot = d.normalize_or_zero().dot(fwd);
-                (dot > 0.55 && dist < 340.0).then_some((i, dist))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
-    }
-
-    fn build_scene(&self, aspect: f32) -> (Uniforms3D, Vec<Vert3D>, Vec<Vert2D>, (u32, u32)) {
-        let mut mb = MeshBuilder::new();
-        let fwd = self.forward();
-        let right = self.right();
-        let up = self.up();
-
-        let p_basis = Mat4::from_cols(right.extend(0.0), up.extend(0.0), (-fwd).extend(0.0), Vec4::W);
-        let p_xf = Mat4::from_translation(self.player_pos) * p_basis * Mat4::from_rotation_z(self.roll);
-        let ship_xf = p_xf * Mat4::from_rotation_y(PI);
-        mb.push_wedge(ship_xf, 1.95, 0.42, 3.1, [0.88, 0.90, 0.94, 0.0]);
-        mb.push_wedge(
-            ship_xf * Mat4::from_translation(Vec3::new(0.0, 0.14, -0.15)),
-            0.78,
-            0.34,
-            2.3,
-            [0.82, 0.14, 0.16, 0.0],
-        );
-        mb.push_box(
-            ship_xf * Mat4::from_translation(Vec3::new(0.0, 0.36, -0.55)),
-            Vec3::new(0.32, 0.20, 0.72),
-            [0.10, 0.24, 0.36, 0.0],
-        );
-        for &sx in &[-0.52f32, 0.52] {
-            mb.push_box(
-                ship_xf * Mat4::from_translation(Vec3::new(sx, 0.0, -1.72)),
-                Vec3::new(0.20, 0.16, 0.45),
-                [0.24, 0.88, 1.0, 1.0],
-            );
-        }
-
-        if self.shield_boost_timer > 0.0 {
-            mb.push_box(ship_xf, Vec3::new(2.5, 0.95, 3.6), [0.22, 0.72, 1.0, 1.0]);
-        }
-        if self.shockwave_radius > 0.5 {
-            let r = self.shockwave_radius;
-            for k in 0..24 {
-                let a0 = TAU * k as f32 / 24.0;
-                let a1 = TAU * (k + 1) as f32 / 24.0;
-                let v0 = self.player_pos + Vec3::new(a0.cos() * r, 0.0, a0.sin() * r);
-                let v1 = self.player_pos + Vec3::new(a1.cos() * r, 0.0, a1.sin() * r);
-                mb.push_quad(v0, v1, v1 + Vec3::Y * 2.2, v0 + Vec3::Y * 2.2, [0.28, 0.92, 1.0, 1.0]);
-            }
-        }
-
-        for &(apos, rad) in &self.asteroids {
-            let xf = Mat4::from_translation(apos) * Mat4::from_rotation_y(self.elapsed * 0.12 + rad);
-            mb.push_box(xf, Vec3::splat(rad * 0.78), [0.30, 0.28, 0.26, 0.0]);
-        }
-
-        for e in &self.enemies {
-            if e.is_capital {
-                let cxf = Mat4::from_translation(e.pos);
-                mb.push_wedge(cxf, 28.0, 9.5, 62.0, [0.16, 0.17, 0.22, 0.0]);
-                mb.push_box(
-                    cxf * Mat4::from_translation(Vec3::new(0.0, 11.5, -14.0)),
-                    Vec3::new(11.0, 4.5, 9.0),
-                    [0.20, 0.22, 0.28, 0.0],
-                );
-                mb.push_box(
-                    cxf * Mat4::from_translation(Vec3::new(0.0, 12.2, -4.8)),
-                    Vec3::new(7.5, 1.2, 0.8),
-                    [1.0, 0.22, 0.26, 1.0],
-                );
-                for &ex in &[-14.0f32, 0.0, 14.0] {
-                    mb.push_box(
-                        cxf * Mat4::from_translation(Vec3::new(ex, 0.0, -32.0)),
-                        Vec3::new(3.6, 3.2, 1.5),
-                        [0.95, 0.34, 0.14, 1.0],
-                    );
-                }
-            } else {
-                let efwd = e.vel.normalize_or_zero();
-                let look = if efwd.length_squared() > 0.1 {
-                    Mat4::look_to_rh(Vec3::ZERO, efwd, Vec3::Y).inverse()
-                } else {
-                    Mat4::IDENTITY
-                };
-                let exf = Mat4::from_translation(e.pos) * look * Mat4::from_rotation_y(PI);
-                mb.push_wedge(exf, 2.6, 0.65, 3.4, [0.12, 0.13, 0.18, 0.0]);
-                for &sx in &[-2.4f32, 2.4] {
-                    mb.push_box(
-                        exf * Mat4::from_translation(Vec3::new(sx, 0.0, -0.3)),
-                        Vec3::new(0.16, 1.35, 2.1),
-                        [0.22, 0.24, 0.30, 0.0],
-                    );
-                }
-                mb.push_box(
-                    exf * Mat4::from_translation(Vec3::new(0.0, 0.15, -1.9)),
-                    Vec3::new(0.45, 0.35, 0.45),
-                    [1.0, 0.20, 0.22, 1.0],
-                );
-            }
-        }
-
-        for b in &self.bolts {
-            let bdir = b.vel.normalize_or_zero();
-            let rot = Mat4::look_to_rh(Vec3::ZERO, bdir, Vec3::Y).inverse();
-            let bxf = Mat4::from_translation(b.pos) * rot;
-            let (sz, col) = if b.torpedo {
-                (Vec3::new(0.38, 0.38, 2.8), [0.35, 0.92, 1.0, 1.0])
-            } else if b.from_player {
-                (Vec3::new(0.16, 0.16, 3.8), [0.22, 1.0, 0.42, 1.0])
-            } else {
-                (Vec3::new(0.18, 0.18, 3.6), [1.0, 0.18, 0.20, 1.0])
-            };
-            mb.push_box(bxf, sz, col);
-        }
-
-        let cam_pos = self.player_pos - fwd * 11.5 + up * 3.1;
-        let cam_target = self.player_pos + fwd * 42.0;
-        let proj = Mat4::perspective_rh(62.0f32.to_radians(), aspect, 0.4, 1800.0);
-        let view = Mat4::look_at_rh(cam_pos, cam_target, up);
-        let vp = proj * view;
-
-        let (sky_top, sky_hor, sky_acc) = match self.mission {
-            StarfighterMission::PeragusDebris => ([0.02, 0.015, 0.04, 1.0], [0.08, 0.04, 0.03, 1.0], [0.95, 0.42, 0.16, 1.0]),
-            StarfighterMission::NarShaddaaConvoy => ([0.015, 0.03, 0.05, 1.0], [0.04, 0.10, 0.08, 1.0], [0.24, 0.92, 0.62, 1.0]),
-            StarfighterMission::OnderonBlockade => ([0.01, 0.02, 0.06, 1.0], [0.05, 0.12, 0.24, 1.0], [0.28, 0.72, 1.0, 1.0]),
-            StarfighterMission::UnknownRegionsVanguard => ([0.02, 0.01, 0.06, 1.0], [0.12, 0.03, 0.18, 1.0], [0.84, 0.22, 1.0, 1.0]),
-        };
-
-        let uniforms = Uniforms3D {
-            view_proj: vp.to_cols_array_2d(),
-            cam_pos: cam_pos.extend(1.0).to_array(),
-            light_dir: Vec3::new(0.5, 0.75, 0.42).normalize().extend(0.0).to_array(),
-            sky_top,
-            sky_horizon: sky_hor,
-            sky_accent: sky_acc,
-            params: [self.elapsed, 1.0, if self.reflex_timer > 0.0 { 1.0 } else { 0.0 }, 0.0],
-            bike_light_pos: [0.0; 4],
-            bike_light_col: [0.0; 4],
-        };
-
-        let mut hud = Hud2D::new(1280, 720);
-        hud.rect_outline(622.0, 342.0, 36.0, 36.0, 2.0, [0.22, 0.96, 1.0, 0.85]);
-        hud.rect(638.0, 358.0, 4.0, 4.0, [1.0, 0.86, 0.24, 1.0]);
-
-        for e in &self.enemies {
-            let clip = vp * e.pos.extend(1.0);
-            if clip.w > 1.0 {
-                let nx = clip.x / clip.w;
-                let ny = clip.y / clip.w;
-                if nx.abs() < 0.95 && ny.abs() < 0.95 {
-                    let sx = (nx * 0.5 + 0.5) * 1280.0;
-                    let sy = (0.5 - ny * 0.5) * 720.0;
-                    let bsz = if e.is_capital { 44.0 } else { 24.0 };
-                    let bcol = if e.is_capital { [1.0, 0.62, 0.14, 0.95] } else { [1.0, 0.22, 0.24, 0.92] };
-                    hud.rect_outline(sx - bsz * 0.5, sy - bsz * 0.5, bsz, bsz, 2.0, bcol);
-                    let t_hit = (e.pos.distance(self.player_pos) / 285.0).min(1.5);
-                    let lead = vp * (e.pos + e.vel * t_hit).extend(1.0);
-                    if lead.w > 1.0 {
-                        let lx = ((lead.x / lead.w) * 0.5 + 0.5) * 1280.0;
-                        let ly = (0.5 - (lead.y / lead.w) * 0.5) * 720.0;
-                        hud.rect(lx - 5.0, ly - 1.0, 10.0, 2.0, [0.24, 1.0, 0.55, 0.95]);
-                        hud.rect(lx - 1.0, ly - 5.0, 2.0, 10.0, [0.24, 1.0, 0.55, 0.95]);
-                    }
-                }
-            }
-        }
-
-        hud.rect(310.0, 14.0, 660.0, 56.0, [0.02, 0.04, 0.08, 0.80]);
-        hud.rect_outline(310.0, 14.0, 660.0, 56.0, 2.0, [0.22, 0.86, 1.0, 0.90]);
-        hud.text_centered(640.0, 22.0, 2.1, [0.30, 0.94, 1.0, 1.0], self.mission.display_name());
-        let st = format!("HOSTILES: {:02}   SCORE: {:05}", self.enemies.len(), self.score);
-        hud.text_centered(640.0, 46.0, 2.0, [1.0, 0.88, 0.30, 1.0], &st);
-
-        if self.reflex_timer > 0.0 {
-            hud.rect(470.0, 82.0, 340.0, 28.0, [0.06, 0.22, 0.32, 0.85]);
-            hud.rect_outline(470.0, 82.0, 340.0, 28.0, 2.0, [0.32, 0.98, 1.0, 1.0]);
-            hud.text_centered(640.0, 89.0, 2.0, [0.85, 1.0, 1.0, 1.0], "FORCE REFLEX ACTIVE");
-        }
-
-        hud.rect(22.0, 558.0, 332.0, 140.0, [0.02, 0.04, 0.08, 0.84]);
-        hud.rect_outline(22.0, 558.0, 332.0, 140.0, 2.0, [0.22, 0.82, 1.0, 0.85]);
-        let bars = [
-            ("HULL", self.hull, [0.20, 0.92, 0.44, 1.0], 572.0),
-            ("SHIELD", self.shield, [0.20, 0.84, 1.0, 1.0], 600.0),
-            ("FORCE", self.force, [0.76, 0.38, 1.0, 1.0], 628.0),
-        ];
-        for (lbl, val, col, y) in bars {
-            hud.text(34.0, y, 1.6, [0.88, 0.94, 1.0, 1.0], lbl);
-            hud.rect(112.0, y, 224.0, 14.0, [0.10, 0.12, 0.18, 0.95]);
-            hud.rect(112.0, y, 224.0 * (val / 100.0).clamp(0.0, 1.0), 14.0, col);
-        }
-        hud.text(34.0, 662.0, 1.5, [1.0, 0.84, 0.28, 1.0], "[1]REFLEX  [2]SHIELD  [3]WAVE");
-
-        hud.rect(650.0, 662.0, 606.0, 36.0, [0.02, 0.04, 0.08, 0.78]);
-        hud.rect_outline(650.0, 662.0, 606.0, 36.0, 1.5, [0.22, 0.62, 0.80, 0.75]);
-        hud.text(664.0, 673.0, 1.7, [0.85, 0.92, 0.98, 1.0], "WASD FLY | SPACE LASER | X TORP | Q/E ROLL | ESC EXIT");
-
-        if self.finished {
-            hud.rect(360.0, 270.0, 560.0, 150.0, [0.03, 0.05, 0.10, 0.92]);
-            hud.rect_outline(360.0, 270.0, 560.0, 150.0, 3.0, [0.24, 0.94, 1.0, 1.0]);
-            let msg = if self.won { "SECTOR CLEARED! VICTORY!" } else { "HULL CRITICAL! RETREATING" };
-            hud.text_centered(640.0, 300.0, 2.8, [1.0, 0.88, 0.28, 1.0], msg);
-            hud.text_centered(640.0, 355.0, 2.0, [0.85, 0.96, 1.0, 1.0], "PRESS ENTER OR ESC TO RETURN TO SHIP");
-        }
-
-        (uniforms, mb.verts, hud.verts, (1280, 720))
-    }
-}
+pub use crate::space_combat::StarfighterState;
 
 // --- Native `wgpu` Textured + Lightmapped + Additive Renderer & Arcade Controller -------------------
 
@@ -3926,6 +4736,18 @@ struct GpuStaticBatch {
     count: u32,
 }
 
+struct GpuSpaceBatch {
+    blend: BlendKind,
+    is_planet: bool,
+    mat_bg: wgpu::BindGroup,
+    vb: wgpu::Buffer,
+    count: u32,
+}
+
+struct GpuSpaceCache {
+    models: HashMap<crate::space_combat::SpaceModelId, Vec<GpuSpaceBatch>>,
+}
+
 struct GpuTrackCache {
     track: SwoopTrack,
     static_batches: Vec<GpuStaticBatch>,
@@ -3933,14 +4755,47 @@ struct GpuTrackCache {
     mat_groups: HashMap<MatKey, wgpu::BindGroup>,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct PostParams {
+    texel: [f32; 2],
+    dir_or_flag: [f32; 2],
+    sun_screen: [f32; 4],
+    sun_tint: [f32; 4],
+}
+
+const SPACE_SHADOW_SIZE: u32 = 2048;
+const SPACE_MSAA_SAMPLES: u32 = 4;
+
+struct SpaceHdrTargets {
+    size: (u32, u32),
+    hdr_msaa_view: wgpu::TextureView,
+    depth_msaa_view: wgpu::TextureView,
+    hdr_view: wgpu::TextureView,
+    bloom_a_view: wgpu::TextureView,
+    bloom_b_view: wgpu::TextureView,
+    anam_view: wgpu::TextureView,
+    bg_extract: wgpu::BindGroup,
+    bg_blur_h: wgpu::BindGroup,
+    bg_blur_v: wgpu::BindGroup,
+    bg_anam: wgpu::BindGroup,
+    bg_composite: wgpu::BindGroup,
+}
+
 struct ArcadeGpu {
     format: wgpu::TextureFormat,
     uniform_buf: wgpu::Buffer,
     uniform_bg: wgpu::BindGroup,
+    shadow_uniform_bg: wgpu::BindGroup,
     sky_uniform_buf: wgpu::Buffer,
     sky_uniform_bg: wgpu::BindGroup,
+    shadow_view: wgpu::TextureView,
+    shadow_tex_pipe: wgpu::RenderPipeline,
+    shadow_tex_inst_pipe: wgpu::RenderPipeline,
+    shadow_mesh_pipe: wgpu::RenderPipeline,
     mat_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    clamp_sampler: wgpu::Sampler,
     white_view: wgpu::TextureView,
     sky_pipe: wgpu::RenderPipeline,
     mesh_pipe: wgpu::RenderPipeline,
@@ -3948,14 +4803,40 @@ struct ArcadeGpu {
     tex_opaque_pipe: wgpu::RenderPipeline,
     tex_alpha_pipe: wgpu::RenderPipeline,
     tex_add_pipe: wgpu::RenderPipeline,
+    // Dedicated Linear HDR (`Rgba16Float`) pipelines + GPU Instanced Starship Cache + Multi-Pass Bloom/ACES!
+    space_sky_pipe: wgpu::RenderPipeline,
+    space_mesh_pipe: wgpu::RenderPipeline,
+    space_mesh_add_pipe: wgpu::RenderPipeline,
+    space_tex_opaque_pipe: wgpu::RenderPipeline,
+    space_tex_alpha_pipe: wgpu::RenderPipeline,
+    space_tex_add_pipe: wgpu::RenderPipeline,
+    space_tex_inst_opaque_pipe: wgpu::RenderPipeline,
+    space_tex_inst_alpha_pipe: wgpu::RenderPipeline,
+    space_tex_inst_add_pipe: wgpu::RenderPipeline,
+    post_bgl: wgpu::BindGroupLayout,
+    post_extract_buf: wgpu::Buffer,
+    post_blur_h_buf: wgpu::Buffer,
+    post_blur_v_buf: wgpu::Buffer,
+    post_anam_buf: wgpu::Buffer,
+    post_comp_buf: wgpu::Buffer,
+    bloom_extract_pipe: wgpu::RenderPipeline,
+    bloom_blur_pipe: wgpu::RenderPipeline,
+    anamorphic_pipe: wgpu::RenderPipeline,
+    composite_aces_pipe: wgpu::RenderPipeline,
+    space_hdr: SpaceHdrTargets,
     hud_pipe: wgpu::RenderPipeline,
     depth_size: (u32, u32),
     depth_view: wgpu::TextureView,
     track_cache: Option<GpuTrackCache>,
+    space_cache: Option<GpuSpaceCache>,
 }
 
 impl ArcadeGpu {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
+        let shader_shadow = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("phase_d_shadow_depth"),
+            source: wgpu::ShaderSource::Wgsl(SHADER_SHADOW_DEPTH.into()),
+        });
         let shader_3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("phase_d_arcade_3d"),
             source: wgpu::ShaderSource::Wgsl(SHADER_SKY_AND_3D.into()),
@@ -3967,6 +4848,10 @@ impl ArcadeGpu {
         let shader_2d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("phase_d_arcade_2d"),
             source: wgpu::ShaderSource::Wgsl(SHADER_HUD_2D.into()),
+        });
+        let shader_post = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("phase_d_space_post"),
+            source: wgpu::ShaderSource::Wgsl(SHADER_SPACE_POST.into()),
         });
 
         let make_ubuf = |lbl| {
@@ -3980,11 +4865,39 @@ impl ArcadeGpu {
         let uniform_buf = make_ubuf("phase_d_uniforms");
         let sky_uniform_buf = make_ubuf("phase_d_sky_uniforms");
 
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("phase_d_bgl"),
+        // Real 2048x2048 Directional Sun Shadow Map (`Depth32Float`) + Comparison PCF Sampler!
+        let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("phase_d_space_shadow_map"),
+            size: wgpu::Extent3d {
+                width: SPACE_SHADOW_SIZE,
+                height: SPACE_SHADOW_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("phase_d_shadow_cmp_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+
+        let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("phase_d_shadow_bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -3993,11 +4906,52 @@ impl ArcadeGpu {
                 count: None,
             }],
         });
+        let shadow_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("phase_d_shadow_ubg"),
+            layout: &shadow_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }],
+        });
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("phase_d_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
         let make_ubg = |lbl, buf: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(lbl),
                 layout: &bgl,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shadow_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
+                ],
             })
         };
         let uniform_bg = make_ubg("phase_d_bg", &uniform_buf);
@@ -4046,6 +5000,16 @@ impl ArcadeGpu {
             anisotropy_clamp: 8,
             ..Default::default()
         });
+        let clamp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("phase_d_post_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
         let white_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("phase_d_white"),
@@ -4070,6 +5034,115 @@ impl ArcadeGpu {
         );
         let white_view = white_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("phase_d_shadow_layout"),
+            bind_group_layouts: &[&shadow_bgl],
+            push_constant_ranges: &[],
+        });
+        let shadow_tex_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("phase_d_shadow_tex"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shader_shadow,
+                entry_point: Some("vs_shadow_tex"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<TexVert3D>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x3,
+                        offset: 0,
+                        shader_location: 0,
+                    }],
+                }],
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.8, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let inst_vbl = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<SpaceInstanceRaw>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 5 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 6 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 7 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 8 },
+            ],
+        };
+        let shadow_tex_inst_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("phase_d_shadow_tex_inst"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shader_shadow,
+                entry_point: Some("vs_shadow_tex_inst"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<TexVert3D>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        }],
+                    },
+                    inst_vbl.clone(),
+                ],
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.8, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let shadow_mesh_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("phase_d_shadow_mesh"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shader_shadow,
+                entry_point: Some("vs_shadow_mesh"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vert3D>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x3,
+                        offset: 0,
+                        shader_location: 0,
+                    }],
+                }],
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.8, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let layout_3d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("phase_d_3d_layout"),
             bind_group_layouts: &[&bgl],
@@ -4081,120 +5154,108 @@ impl ArcadeGpu {
             push_constant_ranges: &[],
         });
 
-        let sky_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("phase_d_sky"),
-            layout: Some(&layout_3d),
-            vertex: wgpu::VertexState {
-                module: &shader_3d,
-                entry_point: Some("vs_sky"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader_3d,
-                entry_point: Some("fs_sky"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let make_sky_pipe = |lbl, target_fmt, samples: u32, with_depth: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(lbl),
+                layout: Some(&layout_3d),
+                vertex: wgpu::VertexState {
+                    module: &shader_3d,
+                    entry_point: Some("vs_sky"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader_3d,
+                    entry_point: Some("fs_sky"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_fmt,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: with_depth.then_some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: false,
+                    depth_compare: wgpu::CompareFunction::Always,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            })
+        };
+        let hdr_fmt = wgpu::TextureFormat::Rgba16Float;
+        let sky_pipe = make_sky_pipe("phase_d_sky", format, 1, false);
+        let space_sky_pipe = make_sky_pipe("phase_d_space_sky_hdr", hdr_fmt, SPACE_MSAA_SAMPLES, true);
 
-        let mesh_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("phase_d_mesh"),
-            layout: Some(&layout_3d),
-            vertex: wgpu::VertexState {
-                module: &shader_3d,
-                entry_point: Some("vs_3d"),
-                compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vert3D>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 24, shader_location: 2 },
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 40, shader_location: 3 },
-                    ],
-                }],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader_3d,
-                entry_point: Some("fs_3d"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
-
-        let mesh_add_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("phase_d_mesh_add"),
-            layout: Some(&layout_3d),
-            vertex: wgpu::VertexState {
-                module: &shader_3d,
-                entry_point: Some("vs_3d"),
-                compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vert3D>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 24, shader_location: 2 },
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 40, shader_location: 3 },
-                    ],
-                }],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader_3d,
-                entry_point: Some("fs_3d"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent::OVER,
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let make_mesh_pipe = |lbl, target_fmt, additive: bool, samples: u32| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(lbl),
+                layout: Some(&layout_3d),
+                vertex: wgpu::VertexState {
+                    module: &shader_3d,
+                    entry_point: Some("vs_3d"),
+                    compilation_options: Default::default(),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vert3D>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 24, shader_location: 2 },
+                            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 40, shader_location: 3 },
+                        ],
+                    }],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader_3d,
+                    entry_point: Some("fs_3d"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_fmt,
+                        blend: additive.then_some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent::OVER,
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: !additive,
+                    depth_compare: if additive {
+                        wgpu::CompareFunction::LessEqual
+                    } else {
+                        wgpu::CompareFunction::Less
+                    },
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            })
+        };
+        let mesh_pipe = make_mesh_pipe("phase_d_mesh", format, false, 1);
+        let mesh_add_pipe = make_mesh_pipe("phase_d_mesh_add", format, true, 1);
+        let space_mesh_pipe = make_mesh_pipe("phase_d_space_mesh_hdr", hdr_fmt, false, SPACE_MSAA_SAMPLES);
+        let space_mesh_add_pipe = make_mesh_pipe("phase_d_space_mesh_add_hdr", hdr_fmt, true, SPACE_MSAA_SAMPLES);
 
         let tex_vbl = [wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<TexVert3D>() as u64,
@@ -4208,7 +5269,7 @@ impl ArcadeGpu {
             ],
         }];
 
-        let make_tex_pipe = |lbl, blend: Option<wgpu::BlendState>, depth_write: bool| {
+        let make_tex_pipe = |lbl, target_fmt, blend: Option<wgpu::BlendState>, depth_write: bool, samples: u32| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(lbl),
                 layout: Some(&layout_tex),
@@ -4223,7 +5284,7 @@ impl ArcadeGpu {
                     entry_point: Some("fs_tex"),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format,
+                        format: target_fmt,
                         blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -4236,25 +5297,186 @@ impl ArcadeGpu {
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
                 multiview: None,
                 cache: None,
             })
         };
 
-        let tex_opaque_pipe = make_tex_pipe("phase_d_tex_opaque", None, true);
-        let tex_alpha_pipe = make_tex_pipe("phase_d_tex_alpha", Some(wgpu::BlendState::ALPHA_BLENDING), false);
-        let tex_add_pipe = make_tex_pipe(
-            "phase_d_tex_add",
-            Some(wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::One,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::Add,
+        let tex_inst_vbl = [tex_vbl[0].clone(), inst_vbl];
+        let make_tex_inst_pipe = |lbl, target_fmt, blend: Option<wgpu::BlendState>, depth_write: bool, samples: u32| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(lbl),
+                layout: Some(&layout_tex),
+                vertex: wgpu::VertexState {
+                    module: &shader_tex,
+                    entry_point: Some("vs_tex_inst"),
+                    compilation_options: Default::default(),
+                    buffers: &tex_inst_vbl,
                 },
-                alpha: wgpu::BlendComponent::OVER,
-            }),
-            false,
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader_tex,
+                    entry_point: Some("fs_tex"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_fmt,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: depth_write,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            })
+        };
+
+        let add_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::OVER,
+        };
+        let tex_opaque_pipe = make_tex_pipe("phase_d_tex_opaque", format, None, true, 1);
+        let tex_alpha_pipe = make_tex_pipe("phase_d_tex_alpha", format, Some(wgpu::BlendState::ALPHA_BLENDING), false, 1);
+        let tex_add_pipe = make_tex_pipe("phase_d_tex_add", format, Some(add_blend), false, 1);
+        let space_tex_opaque_pipe = make_tex_pipe("phase_d_space_tex_opaque_hdr", hdr_fmt, None, true, SPACE_MSAA_SAMPLES);
+        let space_tex_alpha_pipe = make_tex_pipe("phase_d_space_tex_alpha_hdr", hdr_fmt, Some(wgpu::BlendState::ALPHA_BLENDING), false, SPACE_MSAA_SAMPLES);
+        let space_tex_add_pipe = make_tex_pipe("phase_d_space_tex_add_hdr", hdr_fmt, Some(add_blend), false, SPACE_MSAA_SAMPLES);
+        let space_tex_inst_opaque_pipe = make_tex_inst_pipe("phase_d_space_tex_inst_opaque_hdr", hdr_fmt, None, true, SPACE_MSAA_SAMPLES);
+        let space_tex_inst_alpha_pipe = make_tex_inst_pipe("phase_d_space_tex_inst_alpha_hdr", hdr_fmt, Some(wgpu::BlendState::ALPHA_BLENDING), false, SPACE_MSAA_SAMPLES);
+        let space_tex_inst_add_pipe = make_tex_inst_pipe("phase_d_space_tex_inst_add_hdr", hdr_fmt, Some(add_blend), false, SPACE_MSAA_SAMPLES);
+
+        // HDR Bloom + Anamorphic Glare + ACES Filmic Post-Process Pipelines
+        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("phase_d_post_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("phase_d_post_layout"),
+            bind_group_layouts: &[&post_bgl],
+            push_constant_ranges: &[],
+        });
+        let make_post_pipe = |lbl, entry, target_fmt| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(lbl),
+                layout: Some(&post_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader_post,
+                    entry_point: Some("vs_post"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader_post,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_fmt,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let bloom_extract_pipe = make_post_pipe("phase_d_bloom_extract", "fs_bloom_extract", hdr_fmt);
+        let bloom_blur_pipe = make_post_pipe("phase_d_bloom_blur", "fs_bloom_blur", hdr_fmt);
+        let anamorphic_pipe = make_post_pipe("phase_d_anamorphic", "fs_anamorphic_blur", hdr_fmt);
+        let composite_aces_pipe = make_post_pipe("phase_d_composite_aces", "fs_composite_aces", format);
+
+        let make_pbuf = |lbl| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(lbl),
+                size: std::mem::size_of::<PostParams>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let post_extract_buf = make_pbuf("phase_d_post_extract");
+        let post_blur_h_buf = make_pbuf("phase_d_post_blur_h");
+        let post_blur_v_buf = make_pbuf("phase_d_post_blur_v");
+        let post_anam_buf = make_pbuf("phase_d_post_anam");
+        let post_comp_buf = make_pbuf("phase_d_post_comp");
+
+        let space_hdr = Self::make_space_hdr_targets(
+            device,
+            size,
+            &post_bgl,
+            &clamp_sampler,
+            &post_extract_buf,
+            &post_blur_h_buf,
+            &post_blur_v_buf,
+            &post_anam_buf,
+            &post_comp_buf,
         );
 
         let layout_2d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -4300,10 +5522,16 @@ impl ArcadeGpu {
             format,
             uniform_buf,
             uniform_bg,
+            shadow_uniform_bg,
             sky_uniform_buf,
             sky_uniform_bg,
+            shadow_view,
+            shadow_tex_pipe,
+            shadow_tex_inst_pipe,
+            shadow_mesh_pipe,
             mat_bgl,
             sampler,
+            clamp_sampler,
             white_view,
             sky_pipe,
             mesh_pipe,
@@ -4311,10 +5539,134 @@ impl ArcadeGpu {
             tex_opaque_pipe,
             tex_alpha_pipe,
             tex_add_pipe,
+            space_sky_pipe,
+            space_mesh_pipe,
+            space_mesh_add_pipe,
+            space_tex_opaque_pipe,
+            space_tex_alpha_pipe,
+            space_tex_add_pipe,
+            space_tex_inst_opaque_pipe,
+            space_tex_inst_alpha_pipe,
+            space_tex_inst_add_pipe,
+            post_bgl,
+            post_extract_buf,
+            post_blur_h_buf,
+            post_blur_v_buf,
+            post_anam_buf,
+            post_comp_buf,
+            bloom_extract_pipe,
+            bloom_blur_pipe,
+            anamorphic_pipe,
+            composite_aces_pipe,
+            space_hdr,
             hud_pipe,
             depth_size: size,
             depth_view,
             track_cache: None,
+            space_cache: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_space_hdr_targets(
+        device: &wgpu::Device,
+        size: (u32, u32),
+        post_bgl: &wgpu::BindGroupLayout,
+        samp: &wgpu::Sampler,
+        extract_buf: &wgpu::Buffer,
+        blur_h_buf: &wgpu::Buffer,
+        blur_v_buf: &wgpu::Buffer,
+        anam_buf: &wgpu::Buffer,
+        comp_buf: &wgpu::Buffer,
+    ) -> SpaceHdrTargets {
+        let mk_tex = |lbl, w: u32, h: u32| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(lbl),
+                    size: wgpu::Extent3d {
+                        width: w.max(1),
+                        height: h.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let hw = (size.0 / 2).max(1);
+        let hh = (size.1 / 2).max(1);
+        let hdr_msaa_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("space_hdr_msaa_color"),
+                size: wgpu::Extent3d {
+                    width: size.0.max(1),
+                    height: size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: SPACE_MSAA_SAMPLES,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_msaa_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("space_hdr_msaa_depth"),
+                size: wgpu::Extent3d {
+                    width: size.0.max(1),
+                    height: size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: SPACE_MSAA_SAMPLES,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let hdr_view = mk_tex("space_hdr_color", size.0, size.1);
+        let bloom_a_view = mk_tex("space_bloom_a", hw, hh);
+        let bloom_b_view = mk_tex("space_bloom_b", hw, hh);
+        let anam_view = mk_tex("space_anam", hw, hh);
+
+        let mk_bg = |lbl, a: &wgpu::TextureView, b: &wgpu::TextureView, c: &wgpu::TextureView, buf: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(lbl),
+                layout: post_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(c) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(samp) },
+                    wgpu::BindGroupEntry { binding: 4, resource: buf.as_entire_binding() },
+                ],
+            })
+        };
+        let bg_extract = mk_bg("post_bg_extract", &hdr_view, &hdr_view, &hdr_view, extract_buf);
+        let bg_blur_h = mk_bg("post_bg_blur_h", &bloom_a_view, &bloom_a_view, &bloom_a_view, blur_h_buf);
+        let bg_blur_v = mk_bg("post_bg_blur_v", &bloom_b_view, &bloom_b_view, &bloom_b_view, blur_v_buf);
+        let bg_anam = mk_bg("post_bg_anam", &bloom_a_view, &bloom_a_view, &bloom_a_view, anam_buf);
+        let bg_composite = mk_bg("post_bg_comp", &hdr_view, &bloom_a_view, &anam_view, comp_buf);
+        SpaceHdrTargets {
+            size,
+            hdr_msaa_view,
+            depth_msaa_view,
+            hdr_view,
+            bloom_a_view,
+            bloom_b_view,
+            anam_view,
+            bg_extract,
+            bg_blur_h,
+            bg_blur_v,
+            bg_anam,
+            bg_composite,
         }
     }
 
@@ -4450,6 +5802,69 @@ impl ArcadeGpu {
         });
     }
 
+    fn ensure_space_cache(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.space_cache.is_some() {
+            return;
+        }
+        let bundle = crate::space_combat::space_asset_bundle();
+        // Always upload raw sRGB bytes as Rgba8Unorm so fs_tex performs single-pass linear PBR decode consistently!
+        let tex_fmt = wgpu::TextureFormat::Rgba8Unorm;
+        let mut views: HashMap<String, wgpu::TextureView> = HashMap::with_capacity(bundle.textures.len());
+        for (name, raw) in &bundle.textures {
+            views.insert(name.clone(), Self::upload_raw_tex(device, queue, tex_fmt, raw, name));
+        }
+        let mut models: HashMap<crate::space_combat::SpaceModelId, Vec<GpuSpaceBatch>> = HashMap::new();
+        for &id in crate::space_combat::SpaceModelId::ALL {
+            let model = bundle.model(id);
+            let mut gpu_batches = Vec::with_capacity(model.batches.len());
+            for b in &model.batches {
+                if b.verts.is_empty() {
+                    continue;
+                }
+                let dv = views.get(&b.mat.diffuse).unwrap_or(&self.white_view);
+                let lv = if b.mat.lightmap.is_empty() {
+                    &self.white_view
+                } else {
+                    views.get(&b.mat.lightmap).unwrap_or(&self.white_view)
+                };
+                let mat_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(&b.mat.diffuse),
+                    layout: &self.mat_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(dv) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(lv) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                });
+                let gpu_v: Vec<TexVert3D> = b
+                    .verts
+                    .iter()
+                    .map(|v| TexVert3D {
+                        pos: v.pos.to_array(),
+                        norm: v.norm.to_array(),
+                        uv0: v.uv0,
+                        uv1: v.uv1,
+                        tint: v.tint,
+                    })
+                    .collect();
+                let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("phase_d_static_space_vb"),
+                    contents: bytemuck::cast_slice(&gpu_v),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                gpu_batches.push(GpuSpaceBatch {
+                    blend: b.mat.blend,
+                    is_planet: b.mat.diffuse.starts_with("planet_") || id.is_planet(),
+                    mat_bg,
+                    vb,
+                    count: gpu_v.len() as u32,
+                });
+            }
+            models.insert(id, gpu_batches);
+        }
+        self.space_cache = Some(GpuSpaceCache { models });
+    }
+
     fn make_depth(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("phase_d_depth"),
@@ -4473,6 +5888,19 @@ impl ArcadeGpu {
             self.depth_size = size;
             self.depth_view = Self::make_depth(device, size);
         }
+        if self.space_hdr.size != size {
+            self.space_hdr = Self::make_space_hdr_targets(
+                device,
+                size,
+                &self.post_bgl,
+                &self.clamp_sampler,
+                &self.post_extract_buf,
+                &self.post_blur_h_buf,
+                &self.post_blur_v_buf,
+                &self.post_anam_buf,
+                &self.post_comp_buf,
+            );
+        }
     }
 
     fn pipe_for(&self, blend: BlendKind) -> &wgpu::RenderPipeline {
@@ -4480,6 +5908,14 @@ impl ArcadeGpu {
             BlendKind::Opaque | BlendKind::PunchThrough => &self.tex_opaque_pipe,
             BlendKind::Alpha => &self.tex_alpha_pipe,
             BlendKind::Additive => &self.tex_add_pipe,
+        }
+    }
+
+    fn space_inst_pipe_for(&self, blend: BlendKind) -> &wgpu::RenderPipeline {
+        match blend {
+            BlendKind::Opaque | BlendKind::PunchThrough => &self.space_tex_inst_opaque_pipe,
+            BlendKind::Alpha => &self.space_tex_inst_alpha_pipe,
+            BlendKind::Additive => &self.space_tex_inst_add_pipe,
         }
     }
 }
@@ -4490,8 +5926,21 @@ pub struct PhaseDArcadeHost {
     keys: HashSet<KeyCode>,
     mouse_fire: bool,
     mouse_boost: bool,
+    pad_prev_buttons: u32,
+    pad_prev_hat: Option<u16>,
+    pad_y_down: bool,
+    pad_y_hold_s: f32,
+    pad_tab_pulse: bool,
+    pad_l3_down: bool,
+    pad_r3_down: bool,
+    pad_both_sticks_latched: bool,
+    pad_fa_pulse: bool,
+    pad_cam_pulse: bool,
+    pad_debrief_ready: bool,
+    pad_flight: crate::space_combat::FlightPadInput,
+    pad_swoop: SwoopPadInput,
     gpu: Option<ArcadeGpu>,
-    pending_completion: Option<ArcadeCompletion>,
+    pending_completions: std::collections::VecDeque<ArcadeCompletion>,
 }
 
 impl Default for PhaseDArcadeHost {
@@ -4502,9 +5951,16 @@ impl Default for PhaseDArcadeHost {
 
 impl Drop for PhaseDArcadeHost {
     fn drop(&mut self) {
-        if matches!(self.active, Some(ActiveArcade::Swoop(_))) {
-            stop_all_swoop_loops();
-            stop_swoop_music();
+        match self.active {
+            Some(ActiveArcade::Swoop(_)) => {
+                stop_all_swoop_loops();
+                stop_swoop_music();
+            }
+            Some(ActiveArcade::Starfighter(_)) => {
+                crate::space_combat::stop_all_space_loops();
+                crate::space_combat::stop_space_music();
+            }
+            None => {}
         }
     }
 }
@@ -4516,9 +5972,65 @@ impl PhaseDArcadeHost {
             keys: HashSet::new(),
             mouse_fire: false,
             mouse_boost: false,
+            pad_prev_buttons: 0,
+            pad_prev_hat: None,
+            pad_y_down: false,
+            pad_y_hold_s: 0.0,
+            pad_tab_pulse: false,
+            pad_l3_down: false,
+            pad_r3_down: false,
+            pad_both_sticks_latched: false,
+            pad_fa_pulse: false,
+            pad_cam_pulse: false,
+            pad_debrief_ready: false,
+            pad_flight: crate::space_combat::FlightPadInput::default(),
+            pad_swoop: SwoopPadInput::default(),
             gpu: None,
-            pending_completion: None,
+            pending_completions: std::collections::VecDeque::new(),
         }
+    }
+
+    fn reset_pad_latches(&mut self) {
+        self.pad_prev_buttons = 0;
+        self.pad_prev_hat = None;
+        self.pad_y_down = false;
+        self.pad_y_hold_s = 0.0;
+        self.pad_tab_pulse = false;
+        self.pad_l3_down = false;
+        self.pad_r3_down = false;
+        self.pad_both_sticks_latched = false;
+        self.pad_fa_pulse = false;
+        self.pad_cam_pulse = false;
+        self.pad_debrief_ready = false;
+        self.pad_flight = crate::space_combat::FlightPadInput::default();
+        self.pad_swoop = SwoopPadInput::default();
+    }
+
+    fn clear_active_stick_latches(&mut self) {
+        self.pad_y_down = false;
+        self.pad_y_hold_s = 0.0;
+        self.pad_tab_pulse = false;
+        self.pad_l3_down = false;
+        self.pad_r3_down = false;
+        self.pad_both_sticks_latched = false;
+        self.pad_fa_pulse = false;
+        self.pad_cam_pulse = false;
+    }
+
+    /// Clears held keyboard/mouse/gamepad state when the OS window loses focus so throttle,
+    /// boost, drift, or blasters never stick pressed across Alt-Tab.
+    pub fn on_focus_lost(&mut self) {
+        self.keys.clear();
+        self.mouse_fire = false;
+        self.mouse_boost = false;
+        self.reset_pad_latches();
+    }
+
+    pub fn take_rumble(&mut self) -> Option<(f32, f32, u32)> {
+        if let Some(ActiveArcade::Starfighter(sf)) = self.active.as_mut() {
+            return sf.take_rumble();
+        }
+        None
     }
 
     pub fn is_active(&self) -> bool {
@@ -4527,25 +6039,32 @@ impl PhaseDArcadeHost {
 
     pub fn launch(&mut self, req: ArcadeLaunch) {
         stop_all_swoop_loops();
+        crate::space_combat::stop_all_space_loops();
         self.keys.clear();
         self.mouse_fire = false;
         self.mouse_boost = false;
-        self.pending_completion = None;
+        self.reset_pad_latches();
+        self.pending_completions.clear();
         self.active = Some(match req {
-            ArcadeLaunch::Swoop { track, build, best_cs } => {
+            ArcadeLaunch::Swoop { track, league, build, best_cs, master_unlocked, apex_unlocked } => {
                 start_swoop_music(track);
                 ActiveArcade::Swoop(SwoopRaceState::new_live(
                     track,
+                    league,
                     build,
                     (best_cs > 0).then(|| best_cs as f32 / 100.0),
+                    master_unlocked,
+                    apex_unlocked,
                 ))
             }
-            ArcadeLaunch::Starfighter { mission } => ActiveArcade::Starfighter(StarfighterState::new(mission)),
+            ArcadeLaunch::Starfighter { mission, loadout, campaign_segment } => {
+                ActiveArcade::Starfighter(StarfighterState::new_live(mission, loadout, campaign_segment))
+            }
         });
     }
 
     pub fn take_completion(&mut self) -> Option<ArcadeCompletion> {
-        self.pending_completion.take()
+        self.pending_completions.pop_front()
     }
 
     pub fn on_key(&mut self, key: KeyCode, pressed: bool) -> bool {
@@ -4553,21 +6072,156 @@ impl PhaseDArcadeHost {
             return false;
         }
         if pressed {
-            self.keys.insert(key);
-            if key == KeyCode::KeyR && self.is_finished() {
-                if let Some(ActiveArcade::Swoop(s)) = self.active.as_mut() {
-                    s.reset();
+            if let Some(ActiveArcade::Starfighter(sf)) = self.active.as_mut() {
+                match sf.phase {
+                    crate::space_combat::CombatPhase::Outro => {
+                        if matches!(key, KeyCode::Enter | KeyCode::Space | KeyCode::Escape) {
+                            let _ = sf.skip_outro_to_debrief();
+                        }
+                        return true;
+                    }
+                    crate::space_combat::CombatPhase::FadeOut => {
+                        return true;
+                    }
+                    crate::space_combat::CombatPhase::Debrief => {
+                        // Dispatch Debrief keys ONLY here (without inserting into `self.keys`) so
+                        // `StarfighterState::step` never double-triggers the same keypress.
+                        if sf.handle_debrief_key(key) {
+                            if sf.want_redeploy {
+                                let settled = ArcadeCompletion::Starfighter {
+                                    mission: sf.mission,
+                                    won: sf.won,
+                                    score: sf.score,
+                                    final_loadout: sf.loadout,
+                                    restock_spent: sf.restock_spent,
+                                    loot_credits: sf.loot_credits,
+                                    fighter_loot_drops: sf.fighter_loot_drops,
+                                    neutral_loot_drops: sf.neutral_loot_drops,
+                                    ace_killed: sf.ace_killed,
+                                    escaped_to_dxun: sf.escaped_to_dxun,
+                                    dark_side_points: sf.dark_side_points,
+                                    ambush_resolution: sf.ambush_resolution,
+                                    contraband_pods: sf.contraband_collected,
+                                    frigates_disarmed: sf.disarmed_frigates_count(),
+                                    campaign_segment: sf.campaign_segment,
+                                };
+                                self.pending_completions.push_back(settled);
+                                sf.restock_spent = 0;
+                                sf.redeploy_with_current_loadout();
+                            }
+                            return true;
+                        }
+                        if key == KeyCode::Escape || key == KeyCode::Enter {
+                            sf.begin_exit_fade();
+                            return true;
+                        }
+                        return true;
+                    }
+                    crate::space_combat::CombatPhase::Active if sf.paused => {
+                        match key {
+                            KeyCode::Escape | KeyCode::Enter => {
+                                sf.paused = false;
+                                return true;
+                            }
+                            KeyCode::KeyR => {
+                                sf.restart_from_initial_loadout();
+                                return true;
+                            }
+                            KeyCode::KeyZ => {
+                                sf.toggle_flight_assist();
+                                return true;
+                            }
+                            KeyCode::KeyV => {
+                                sf.camera_mode = sf.camera_mode.next();
+                                return true;
+                            }
+                            KeyCode::KeyM => {
+                                sf.radar_zoom = sf.radar_zoom.next();
+                                return true;
+                            }
+                            KeyCode::KeyQ => {
+                                sf.begin_exit_fade();
+                                return true;
+                            }
+                            KeyCode::KeyJ if sf.can_trigger_light_flee() => {
+                                sf.paused = false;
+                                let _ = sf.trigger_light_side_flee();
+                                return true;
+                            }
+                            KeyCode::KeyK if sf.can_trigger_undivided_board() => {
+                                sf.paused = false;
+                                let _ = sf.trigger_undivided_board();
+                                return true;
+                            }
+                            _ => return true,
+                        }
+                    }
+                    crate::space_combat::CombatPhase::Active => {
+                        if key == KeyCode::Escape {
+                            sf.paused = true;
+                            return true;
+                        }
+                    }
+                }
+            } else {
+                if self.is_finished() {
+                    if let Some(ActiveArcade::Swoop(s)) = self.active.as_mut() {
+                        let beat_now = s.best_lap_s <= s.target_record_s();
+                        let finish_payload = ArcadeCompletion::Swoop {
+                            track: s.track,
+                            league: s.league,
+                            place: s.finish_place,
+                            best_lap_s: s.best_lap_s,
+                        };
+                        if key == KeyCode::KeyR {
+                            self.pending_completions.push_back(finish_payload);
+                            s.reset();
+                            return true;
+                        }
+                        if key == KeyCode::KeyM && (s.master_unlocked || (s.league == SwoopLeague::Standard && beat_now)) {
+                            self.pending_completions.push_back(finish_payload);
+                            s.reset_with_league(SwoopLeague::Master);
+                            return true;
+                        }
+                        if key == KeyCode::KeyX && (s.apex_unlocked || (s.league == SwoopLeague::Master && beat_now)) {
+                            self.pending_completions.push_back(finish_payload);
+                            s.reset_with_league(SwoopLeague::Apex);
+                            return true;
+                        }
+                    }
+                } else if let Some(ActiveArcade::Swoop(s)) = self.active.as_mut() {
+                    if key == KeyCode::KeyP {
+                        s.paused = !s.paused;
+                        return true;
+                    }
+                    if s.paused && key == KeyCode::KeyR {
+                        s.reset();
+                        return true;
+                    }
+                }
+                if key == KeyCode::Escape || (key == KeyCode::Enter && self.is_finished()) {
+                    self.finish_and_exit();
                     return true;
                 }
             }
-            if key == KeyCode::Escape || (key == KeyCode::Enter && self.is_finished()) {
-                self.finish_and_exit();
-                return true;
-            }
+            self.keys.insert(key);
         } else {
             self.keys.remove(&key);
         }
         true
+    }
+
+    pub fn on_cursor_moved(&mut self, x: f32, y: f32, size: (u32, u32)) -> bool {
+        if let Some(ActiveArcade::Starfighter(sf)) = self.active.as_mut() {
+            let w = size.0.max(1) as f32;
+            let h = size.1.max(1) as f32;
+            let nx = (x / w) * 2.0 - 1.0;
+            let ny = (y / h) * 2.0 - 1.0;
+            sf.set_viewport_aspect(w / h);
+            sf.set_cursor_ndc(nx, ny);
+            return true;
+        }
+        false
     }
 
     pub fn on_mouse_button(&mut self, down: bool) -> bool {
@@ -4585,6 +6239,13 @@ impl PhaseDArcadeHost {
         match button {
             winit::event::MouseButton::Left => self.mouse_fire = down,
             winit::event::MouseButton::Right => self.mouse_boost = down,
+            winit::event::MouseButton::Middle => {
+                if down {
+                    self.keys.insert(KeyCode::KeyF);
+                } else {
+                    self.keys.remove(&KeyCode::KeyF);
+                }
+            }
             _ => {}
         }
         true
@@ -4596,41 +6257,275 @@ impl PhaseDArcadeHost {
             return false;
         }
         let has = |bit: u32| (frame.buttons & (1u32 << bit)) != 0;
-        let set_key = |keys: &mut HashSet<KeyCode>, k: KeyCode, on: bool| {
-            if on { keys.insert(k); } else { keys.remove(&k); }
+        let just = |bit: u32| {
+            let mask = 1u32 << bit;
+            (frame.buttons & mask) != 0 && (self.pad_prev_buttons & mask) == 0
+        };
+        let hat_just = |deg: u16| frame.hat == Some(deg) && self.pad_prev_hat != Some(deg);
+        let smooth_axis = |v: f32, dz: f32| -> f32 {
+            let av = v.abs();
+            if av <= dz {
+                0.0
+            } else {
+                let norm = ((av - dz) / (1.0 - dz)).clamp(0.0, 1.0);
+                v.signum() * norm.powf(1.30)
+            }
         };
         let lx = frame.left.0;
         let ly = frame.left.1;
         let (lt, rt) = frame.triggers;
 
-        match &self.active {
-            Some(ActiveArcade::Swoop(_)) => {
-                set_key(&mut self.keys, KeyCode::KeyA, lx < -0.25);
-                set_key(&mut self.keys, KeyCode::KeyD, lx > 0.25);
-                set_key(&mut self.keys, KeyCode::KeyW, rt > 0.20 || ly > 0.25);
-                set_key(&mut self.keys, KeyCode::KeyS, ly < -0.35);
-                set_key(&mut self.keys, KeyCode::ShiftLeft, lt > 0.25);
-                set_key(&mut self.keys, KeyCode::Space, has(b::A));
-                set_key(&mut self.keys, KeyCode::KeyE, has(b::RIGHT_SHOULDER) || has(b::Y));
-                set_key(&mut self.keys, KeyCode::KeyF, has(b::X) || has(b::B));
+        let mut want_exit = false;
+        let mut clear_sticks = false;
+        let mut swoop_finish_push: Option<ArcadeCompletion> = None;
+
+        match &mut self.active {
+            Some(ActiveArcade::Swoop(s)) => {
+                if s.finished {
+                    self.pad_swoop = SwoopPadInput::default();
+                    let beat_now = s.best_lap_s <= s.target_record_s();
+                    let finish_payload = ArcadeCompletion::Swoop {
+                        track: s.track,
+                        league: s.league,
+                        place: s.finish_place,
+                        best_lap_s: s.best_lap_s,
+                    };
+                    if just(b::X) {
+                        swoop_finish_push = Some(finish_payload);
+                        s.reset();
+                    } else if just(b::Y) && (s.master_unlocked || (s.league == SwoopLeague::Standard && beat_now)) {
+                        swoop_finish_push = Some(finish_payload);
+                        s.reset_with_league(SwoopLeague::Master);
+                    } else if just(b::RIGHT_SHOULDER) && (s.apex_unlocked || (s.league == SwoopLeague::Master && beat_now)) {
+                        swoop_finish_push = Some(finish_payload);
+                        s.reset_with_league(SwoopLeague::Apex);
+                    } else if just(b::A) || just(b::START) {
+                        want_exit = true;
+                    }
+                } else if s.paused {
+                    self.pad_swoop = SwoopPadInput::default();
+                    if just(b::START) || just(b::A) {
+                        s.paused = false;
+                    } else if just(b::Y) {
+                        s.reset();
+                    } else if just(b::B) {
+                        want_exit = true;
+                    }
+                } else if just(b::START) {
+                    s.paused = true;
+                    self.pad_swoop = SwoopPadInput::default();
+                } else {
+                    self.pad_swoop = SwoopPadInput {
+                        active: true,
+                        steer: smooth_axis(lx, 0.18),
+                        throttle: rt > 0.20 || ly > 0.25,
+                        brake: ly < -0.35,
+                        drift: lt > 0.25,
+                        jump: has(b::A),
+                        shift: has(b::RIGHT_SHOULDER) || has(b::Y),
+                        boost: has(b::X) || has(b::B),
+                    };
+                }
             }
-            Some(ActiveArcade::Starfighter(_)) => {
-                set_key(&mut self.keys, KeyCode::KeyA, lx < -0.22);
-                set_key(&mut self.keys, KeyCode::KeyD, lx > 0.22);
-                set_key(&mut self.keys, KeyCode::KeyW, ly > 0.22);
-                set_key(&mut self.keys, KeyCode::KeyS, ly < -0.22);
-                set_key(&mut self.keys, KeyCode::KeyQ, has(b::LEFT_SHOULDER));
-                set_key(&mut self.keys, KeyCode::KeyE, has(b::RIGHT_SHOULDER));
-                set_key(&mut self.keys, KeyCode::Space, rt > 0.20);
-                set_key(&mut self.keys, KeyCode::KeyX, lt > 0.25 || has(b::X));
-                set_key(&mut self.keys, KeyCode::Digit1, has(b::A));
-                set_key(&mut self.keys, KeyCode::Digit2, has(b::B));
-                set_key(&mut self.keys, KeyCode::Digit3, has(b::Y));
+            Some(ActiveArcade::Starfighter(sf)) => {
+                if sf.phase == crate::space_combat::CombatPhase::Outro {
+                    clear_sticks = true;
+                    // Require fresh press after entering Outro so holding `A` for blasters on the
+                    // final kill never skips the live 3D cinematic fly-out!
+                    if !self.pad_debrief_ready {
+                        if !has(b::A) && !has(b::START) {
+                            self.pad_debrief_ready = true;
+                        }
+                    } else if (just(b::A) || just(b::START)) && sf.skip_outro_to_debrief() {
+                        // Reset latch so the same press never skips Debrief either!
+                        self.pad_debrief_ready = false;
+                    }
+                    self.pad_flight = crate::space_combat::FlightPadInput { active: true, ..Default::default() };
+                    sf.set_pad_input(self.pad_flight);
+                } else if sf.phase == crate::space_combat::CombatPhase::FadeOut {
+                    clear_sticks = true;
+                    self.pad_flight = crate::space_combat::FlightPadInput { active: true, ..Default::default() };
+                    sf.set_pad_input(self.pad_flight);
+                } else if sf.phase == crate::space_combat::CombatPhase::Debrief {
+                    clear_sticks = true;
+                    // Debrief & Ordnance Restock Controller Controls (requires fresh press after entering Debrief
+                    // so holding `A` for blasters on the final kill never skips the Debrief screen!).
+                    if !self.pad_debrief_ready {
+                        if !has(b::A) && !has(b::START) {
+                            self.pad_debrief_ready = true;
+                        }
+                    } else {
+                        if just(b::X) {
+                            let _ = sf.handle_debrief_key(KeyCode::KeyR);
+                        }
+                        if hat_just(0) {
+                            let _ = sf.handle_debrief_key(KeyCode::Digit1);
+                        } else if hat_just(90) {
+                            let _ = sf.handle_debrief_key(KeyCode::Digit2);
+                        } else if hat_just(180) {
+                            let _ = sf.handle_debrief_key(KeyCode::Digit3);
+                        } else if hat_just(270) {
+                            let _ = sf.handle_debrief_key(KeyCode::Digit4);
+                        }
+                        if just(b::RIGHT_SHOULDER) {
+                            let _ = sf.handle_debrief_key(KeyCode::Digit5);
+                        }
+                        if just(b::LEFT_SHOULDER) {
+                            let _ = sf.handle_debrief_key(KeyCode::Digit6);
+                        }
+                        if just(b::Y) {
+                            if sf.handle_debrief_key(KeyCode::KeyN) && sf.want_redeploy {
+                                swoop_finish_push = Some(ArcadeCompletion::Starfighter {
+                                    mission: sf.mission,
+                                    won: sf.won,
+                                    score: sf.score,
+                                    final_loadout: sf.loadout,
+                                    restock_spent: sf.restock_spent,
+                                    loot_credits: sf.loot_credits,
+                                    fighter_loot_drops: sf.fighter_loot_drops,
+                                    neutral_loot_drops: sf.neutral_loot_drops,
+                                    ace_killed: sf.ace_killed,
+                                    escaped_to_dxun: sf.escaped_to_dxun,
+                                    dark_side_points: sf.dark_side_points,
+                                    ambush_resolution: sf.ambush_resolution,
+                                    contraband_pods: sf.contraband_collected,
+                                    frigates_disarmed: sf.disarmed_frigates_count(),
+                                    campaign_segment: sf.campaign_segment,
+                                });
+                                sf.restock_spent = 0;
+                                sf.redeploy_with_current_loadout();
+                                self.pad_debrief_ready = false;
+                            }
+                        }
+                        if just(b::A) || just(b::START) {
+                            sf.begin_exit_fade();
+                        }
+                    }
+                    self.pad_flight = crate::space_combat::FlightPadInput { active: true, ..Default::default() };
+                    sf.set_pad_input(self.pad_flight);
+                } else if sf.paused {
+                    clear_sticks = true;
+                    // Tactical Pause Menu Controller Controls (`START` / `A` resumes; NEVER insta-crashes/exits!)
+                    if just(b::START) || just(b::A) {
+                        sf.paused = false;
+                    } else if just(b::Y) {
+                        sf.restart_from_initial_loadout();
+                    } else if hat_just(0) {
+                        sf.toggle_flight_assist();
+                    } else if just(b::X) {
+                        sf.camera_mode = sf.camera_mode.next();
+                    } else if just(b::BACK) {
+                        sf.radar_zoom = sf.radar_zoom.next();
+                    } else if just(b::B) {
+                        sf.begin_exit_fade();
+                    } else if just(b::RIGHT_SHOULDER) && sf.can_trigger_light_flee() {
+                        sf.paused = false;
+                        let _ = sf.trigger_light_side_flee();
+                    } else if just(b::LEFT_SHOULDER) && sf.can_trigger_undivided_board() {
+                        sf.paused = false;
+                        let _ = sf.trigger_undivided_board();
+                    }
+                    self.pad_flight = crate::space_combat::FlightPadInput { active: true, ..Default::default() };
+                    sf.set_pad_input(self.pad_flight);
+                } else {
+                    self.pad_debrief_ready = false;
+                    if just(b::START) {
+                        // Pressing START opens the Tactical Pause Menu instead of abruptly closing the game!
+                        clear_sticks = true;
+                        sf.paused = true;
+                        self.pad_flight = crate::space_combat::FlightPadInput { active: true, ..Default::default() };
+                        sf.set_pad_input(self.pad_flight);
+                    } else {
+                        // === EXACT USER-SPECIFIED SPACE COMBAT CONTROLLER MAPPING (Full Analog + Zero Keyboard Clobber!) ===
+                        // Left Stick X = Roll (`+lx` rolls RIGHT); Left Stick Y = Pitch (pull back `ly < 0` pitches UP `+1.0`!)
+                        // LT = Yaw Left (`+1.0`), RT = Yaw Right (`-1.0`)
+                        // RB = Throttle, LB = Brake, RB + LB together (braking during throttle) = SHARP HIGH-G TURN!
+                        // A = Blasters (swiveling turrets + wingtip heavy lasers)
+                        // B = Special Weapon / Guided Missile Launch
+                        // X = Switch Weapon (`CM-3` -> `Proton Torp` -> `4x Cluster`)
+                        // Y = Switch Target (tap < 0.28s) / Target-Tracking Camera (hold >= 0.28s)
+                        // L3 + R3 together = Deploy Flares (`R3` alone = Switch Camera)
+                        // D-Pad Up = Toggle Flight Assist (`FA ON/OFF`)!
+                        // Select / View (`BACK`) = Cycle 3-Level Tactical Radar (`NEAR` / `MID` / `FULL MAP`)!
+                        let roll = smooth_axis(lx, 0.14);
+                        let pitch = -smooth_axis(ly, 0.14);
+                        let lt_s = if lt > 0.08 { ((lt - 0.08) / 0.92).clamp(0.0, 1.0) } else { 0.0 };
+                        let rt_s = if rt > 0.08 { ((rt - 0.08) / 0.92).clamp(0.0, 1.0) } else { 0.0 };
+                        let yaw = (lt_s - rt_s).clamp(-1.0, 1.0);
+
+                        // Y: Tap (< 0.28s) = Switch Target; Hold (>= 0.28s) = Target-Tracking Camera!
+                        let y_now = has(b::Y);
+                        if y_now {
+                            self.pad_y_down = true;
+                        } else if self.pad_y_down {
+                            if self.pad_y_hold_s < 0.28 {
+                                self.pad_tab_pulse = true;
+                            }
+                            self.pad_y_down = false;
+                            self.pad_y_hold_s = 0.0;
+                        }
+
+                        // L3 + R3 together = Flares (Chaff & Sensor Decoys)!
+                        // L3 alone release = Force Battle Precognition (Slow-Mo Time Dilation!);
+                        // R3 alone release = Switch Camera; Flight Assist is mapped cleanly to D-Pad Up!
+                        let l3 = has(b::LEFT_STICK);
+                        let r3 = has(b::RIGHT_STICK);
+                        let flares_combo = l3 && r3;
+                        let mut flare_edge = false;
+                        let mut l3_reflex_edge = false;
+                        if flares_combo && !self.pad_both_sticks_latched {
+                            self.pad_both_sticks_latched = true;
+                            flare_edge = true;
+                        }
+                        if !l3 && self.pad_l3_down && !self.pad_both_sticks_latched {
+                            l3_reflex_edge = true;
+                        }
+                        if !r3 && self.pad_r3_down && !self.pad_both_sticks_latched {
+                            self.pad_cam_pulse = true;
+                        }
+                        if !l3 && !r3 {
+                            self.pad_both_sticks_latched = false;
+                        }
+                        self.pad_l3_down = l3;
+                        self.pad_r3_down = r3;
+
+                        // Merge edge pulses safely in case multiple `on_pad` polls happen before one `step()`
+                        let f = &mut self.pad_flight;
+                        f.active = true;
+                        f.roll = roll;
+                        f.pitch = pitch;
+                        f.yaw = yaw;
+                        f.turret_x = smooth_axis(frame.right.0, 0.16);
+                        f.turret_y = smooth_axis(frame.right.1, 0.16);
+                        f.throttle = has(b::RIGHT_SHOULDER);
+                        f.brake = has(b::LEFT_SHOULDER);
+                        f.fire_blasters = has(b::A);
+                        f.launch_spw |= just(b::B);
+                        f.switch_weapon |= just(b::X);
+                        f.deploy_flares |= flare_edge;
+                        // Select / View button (Razer Wolverine & Xbox `BACK`) cycles 3-level Tactical Radar Zoom!
+                        f.cycle_radar |= just(b::BACK);
+                        // D-Pad Up = Flight Assist ON/OFF!
+                        // L3 alone / D-Pad Left = Force Slow-Mo Reflex; D-Pad Down = Force Barrier; D-Pad Right = Force Repulse!
+                        f.toggle_fa |= hat_just(0);
+                        f.force_reflex |= l3_reflex_edge || hat_just(270);
+                        f.force_shield |= hat_just(180);
+                        f.force_shockwave |= hat_just(90);
+                    }
+                }
             }
             None => {}
         }
 
-        if has(b::START) {
+        self.pad_prev_buttons = frame.buttons;
+        self.pad_prev_hat = frame.hat;
+        if let Some(done) = swoop_finish_push {
+            self.pending_completions.push_back(done);
+        }
+        if clear_sticks {
+            self.clear_active_stick_latches();
+        }
+        if want_exit {
             self.finish_and_exit();
         }
         true
@@ -4646,14 +6541,20 @@ impl PhaseDArcadeHost {
 
     fn finish_and_exit(&mut self) {
         let was_swoop = matches!(self.active, Some(ActiveArcade::Swoop(_)));
+        let was_space = matches!(self.active, Some(ActiveArcade::Starfighter(_)));
         stop_all_swoop_loops();
+        crate::space_combat::stop_all_space_loops();
         if was_swoop {
             stop_swoop_music();
         }
+        if was_space {
+            crate::space_combat::stop_space_music();
+        }
         if let Some(mode) = self.active.take() {
-            self.pending_completion = Some(match mode {
+            self.pending_completions.push_back(match mode {
                 ActiveArcade::Swoop(s) => ArcadeCompletion::Swoop {
                     track: s.track,
+                    league: s.league,
                     place: if s.finished { s.finish_place } else { 4 },
                     best_lap_s: if s.finished { s.best_lap_s } else { 999.0 },
                 },
@@ -4661,18 +6562,63 @@ impl PhaseDArcadeHost {
                     mission: s.mission,
                     won: s.won,
                     score: s.score,
+                    final_loadout: s.loadout,
+                    restock_spent: s.restock_spent,
+                    loot_credits: s.loot_credits,
+                    fighter_loot_drops: s.fighter_loot_drops,
+                    neutral_loot_drops: s.neutral_loot_drops,
+                    ace_killed: s.ace_killed,
+                    escaped_to_dxun: s.escaped_to_dxun,
+                    dark_side_points: s.dark_side_points,
+                    ambush_resolution: s.ambush_resolution,
+                    contraband_pods: s.contraband_collected,
+                    frigates_disarmed: s.disarmed_frigates_count(),
+                    campaign_segment: s.campaign_segment,
                 },
             });
         }
         self.keys.clear();
         self.mouse_fire = false;
         self.mouse_boost = false;
+        self.reset_pad_latches();
+        // Release dedicated arcade HDR/shadow/starship/track GPU caches when returning to the RPG.
+        self.gpu = None;
     }
 
     pub fn step(&mut self, dt: f32) {
         match &mut self.active {
-            Some(ActiveArcade::Swoop(s)) => s.step(dt, &self.keys, self.mouse_fire, self.mouse_boost),
-            Some(ActiveArcade::Starfighter(s)) => s.step(dt, &self.keys, self.mouse_fire),
+            Some(ActiveArcade::Swoop(s)) => {
+                s.step_with_pad(dt, &self.keys, self.mouse_fire, self.mouse_boost, self.pad_swoop);
+            }
+            Some(ActiveArcade::Starfighter(s)) => {
+                if self.pad_y_down {
+                    self.pad_y_hold_s += dt.clamp(0.0, 0.05);
+                }
+                self.pad_flight.track_cam = self.pad_y_down && self.pad_y_hold_s >= 0.28;
+                self.pad_flight.switch_target |= std::mem::take(&mut self.pad_tab_pulse);
+                self.pad_flight.toggle_fa |= std::mem::take(&mut self.pad_fa_pulse);
+                self.pad_flight.switch_cam |= std::mem::take(&mut self.pad_cam_pulse);
+                s.set_pad_input(self.pad_flight);
+                // Clear consumed one-shot pulses from host accumulator after delivering to StarfighterState
+                self.pad_flight.launch_spw = false;
+                self.pad_flight.switch_weapon = false;
+                self.pad_flight.deploy_flares = false;
+                self.pad_flight.switch_target = false;
+                self.pad_flight.toggle_fa = false;
+                self.pad_flight.switch_cam = false;
+                self.pad_flight.cycle_radar = false;
+                self.pad_flight.turret_focus = false;
+                self.pad_flight.turret_pd = false;
+                self.pad_flight.wing_attack = false;
+                self.pad_flight.wing_cover = false;
+                self.pad_flight.force_reflex = false;
+                self.pad_flight.force_shield = false;
+                self.pad_flight.force_shockwave = false;
+                s.step(dt, &self.keys, self.mouse_fire, self.mouse_boost);
+                if s.ready_to_exit() {
+                    self.finish_and_exit();
+                }
+            }
             None => {}
         }
     }
@@ -4685,18 +6631,19 @@ impl PhaseDArcadeHost {
         format: wgpu::TextureFormat,
         size: (u32, u32),
     ) {
-        let Some(mode) = &self.active else {
+        if self.active.is_none() {
             return;
-        };
+        }
         let aspect = (size.0.max(1) as f32) / (size.1.max(1) as f32);
-        let (swoop_track, uniforms, dyn_tex_batches, verts_3d, verts_add, verts_2d) = match mode {
+        let (swoop_track, uniforms, dyn_tex_batches, space_instances, verts_3d, verts_add, verts_2d) = match self.active.as_mut().unwrap() {
             ActiveArcade::Swoop(s) => {
                 let (u, dtb, v3, va, v2, _) = s.build_scene(aspect);
-                (Some(s.track), u, dtb, v3, va, v2)
+                (Some(s.track), u, dtb, Vec::new(), v3, va, v2)
             }
             ActiveArcade::Starfighter(s) => {
-                let (u, v3, v2, _) = s.build_scene(aspect);
-                (None, u, Vec::new(), v3, Vec::new(), v2)
+                s.set_viewport_aspect(aspect);
+                let (u, inst, v3, va, v2, _) = s.build_scene(aspect);
+                (None, u, Vec::new(), inst, v3, va, v2)
             }
         };
 
@@ -4707,6 +6654,8 @@ impl PhaseDArcadeHost {
         gpu.ensure_depth(device, size);
         if let Some(tr) = swoop_track {
             gpu.ensure_track_cache(device, queue, tr);
+        } else {
+            gpu.ensure_space_cache(device, queue);
         }
 
         queue.write_buffer(&gpu.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
@@ -4729,6 +6678,29 @@ impl PhaseDArcadeHost {
                 (mk, vb, v.len() as u32)
             })
             .collect();
+
+        // Group GPU-instanced space models by SpaceModelId -> 1 tiny instance buffer for ALL 28+ starships!
+        let mut space_inst_ranges: Vec<(crate::space_combat::SpaceModelId, std::ops::Range<u32>)> = Vec::new();
+        let space_inst_buf: Option<wgpu::Buffer> = if !space_instances.is_empty() {
+            let mut grouped: HashMap<crate::space_combat::SpaceModelId, Vec<SpaceInstanceRaw>> = HashMap::new();
+            for (id, mat) in space_instances {
+                grouped.entry(id).or_default().push(SpaceInstanceRaw::from_mat4(mat));
+            }
+            let mut flat: Vec<SpaceInstanceRaw> = Vec::with_capacity(grouped.values().map(Vec::len).sum());
+            for (id, list) in grouped {
+                let start = flat.len() as u32;
+                flat.extend_from_slice(&list);
+                let end = flat.len() as u32;
+                space_inst_ranges.push((id, start..end));
+            }
+            Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("phase_d_space_inst_vb"),
+                contents: bytemuck::cast_slice(&flat),
+                usage: wgpu::BufferUsages::VERTEX,
+            }))
+        } else {
+            None
+        };
 
         let vb3d = (!verts_3d.is_empty()).then(|| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -4755,9 +6727,103 @@ impl PhaseDArcadeHost {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("phase_d_arcade_enc"),
         });
+        let is_space = swoop_track.is_none();
+        if is_space {
+            let full_texel = [1.0 / (size.0.max(1) as f32), 1.0 / (size.1.max(1) as f32)];
+            let half_texel = [1.0 / ((size.0 / 2).max(1) as f32), 1.0 / ((size.1 / 2).max(1) as f32)];
+            // Project canonical system star into screen UV for Mihaly Sun-Climb optical flare & glare!
+            let cam_p = Vec3::new(uniforms.cam_pos[0], uniforms.cam_pos[1], uniforms.cam_pos[2]);
+            let sun_d = Vec3::new(uniforms.light_dir[0], uniforms.light_dir[1], uniforms.light_dir[2]).normalize_or_zero();
+            let clip_s = vp * (cam_p + sun_d * 1800.0).extend(1.0);
+            let inv_vp = Mat4::from_cols_array_2d(&uniforms.inv_view_proj);
+            let center_far = inv_vp * Vec4::new(0.0, 0.0, 1.0, 1.0);
+            let cam_fwd = (center_far.truncate() / center_far.w - cam_p).normalize_or_zero();
+            let sun_dot = cam_fwd.dot(sun_d);
+            let (sun_screen, sun_tint) = if clip_s.w > 0.1 && sun_dot > 0.20 {
+                let suv_x = (clip_s.x / clip_s.w) * 0.5 + 0.5;
+                let suv_y = 0.5 - (clip_s.y / clip_s.w) * 0.5;
+                let off_screen_fade = 1.0 - ((suv_x - 0.5).abs().max((suv_y - 0.5).abs()) - 0.52).clamp(0.0, 0.35) / 0.35;
+                let facing = ((sun_dot - 0.25) / 0.75).clamp(0.0, 1.0) * off_screen_fade;
+                (
+                    [suv_x, suv_y, facing, aspect],
+                    [uniforms.sun_color[0], uniforms.sun_color[1], uniforms.sun_color[2], 1.0],
+                )
+            } else {
+                ([0.5, 0.5, 0.0, aspect], [1.0, 0.94, 0.82, 0.0])
+            };
+            let zero_s = [0.5, 0.5, 0.0, aspect];
+            let zero_t = [0.0; 4];
+            queue.write_buffer(&gpu.post_extract_buf, 0, bytemuck::bytes_of(&PostParams { texel: full_texel, dir_or_flag: [0.0, 0.0], sun_screen: zero_s, sun_tint: zero_t }));
+            queue.write_buffer(&gpu.post_blur_h_buf, 0, bytemuck::bytes_of(&PostParams { texel: half_texel, dir_or_flag: [1.5, 0.0], sun_screen: zero_s, sun_tint: zero_t }));
+            queue.write_buffer(&gpu.post_blur_v_buf, 0, bytemuck::bytes_of(&PostParams { texel: half_texel, dir_or_flag: [0.0, 1.5], sun_screen: zero_s, sun_tint: zero_t }));
+            queue.write_buffer(&gpu.post_anam_buf, 0, bytemuck::bytes_of(&PostParams { texel: half_texel, dir_or_flag: [1.0, 0.0], sun_screen: zero_s, sun_tint: zero_t }));
+            queue.write_buffer(
+                &gpu.post_comp_buf,
+                0,
+                bytemuck::bytes_of(&PostParams {
+                    texel: full_texel,
+                    dir_or_flag: [if format.is_srgb() { 1.0 } else { 0.0 }, uniforms.params[0]],
+                    sun_screen,
+                    sun_tint,
+                }),
+            );
 
-        // Pass 1: Atmospheric Sky Gradient / Starfield Backdrop
-        {
+            // Pass 0 (Space Combat Only): 2048x2048 Directional System Star Shadow Map Depth Pass!
+            if uniforms.sun_color[3] > 0.0001 {
+                let mut sp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("phase_d_space_shadow_pass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &gpu.shadow_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                if let (Some(sc), Some(ib)) = (gpu.space_cache.as_ref(), space_inst_buf.as_ref()) {
+                    sp.set_pipeline(&gpu.shadow_tex_inst_pipe);
+                    sp.set_bind_group(0, &gpu.shadow_uniform_bg, &[]);
+                    sp.set_vertex_buffer(1, ib.slice(..));
+                    for (id, range) in &space_inst_ranges {
+                        if let Some(batches) = sc.models.get(id) {
+                            for b in batches {
+                                if !matches!(b.blend, BlendKind::Opaque | BlendKind::PunchThrough) || b.is_planet {
+                                    continue;
+                                }
+                                sp.set_vertex_buffer(0, b.vb.slice(..));
+                                sp.draw(0..b.count, range.clone());
+                            }
+                        }
+                    }
+                }
+                if !dyn_gpu_bufs.is_empty() {
+                    sp.set_pipeline(&gpu.shadow_tex_pipe);
+                    sp.set_bind_group(0, &gpu.shadow_uniform_bg, &[]);
+                    for (mk, vb, count) in &dyn_gpu_bufs {
+                        if !matches!(mk.blend, BlendKind::Opaque | BlendKind::PunchThrough)
+                            || mk.diffuse.starts_with("planet_")
+                        {
+                            continue;
+                        }
+                        sp.set_vertex_buffer(0, vb.slice(..));
+                        sp.draw(0..*count, 0..1);
+                    }
+                }
+                if let Some(vb) = &vb3d {
+                    sp.set_pipeline(&gpu.shadow_mesh_pipe);
+                    sp.set_bind_group(0, &gpu.shadow_uniform_bg, &[]);
+                    sp.set_vertex_buffer(0, vb.slice(..));
+                    sp.draw(0..verts_3d.len() as u32, 0..1);
+                }
+            }
+        }
+
+        // Pass 1 (Swoop Racing Only): Atmospheric Sky Gradient (Space Sky runs inside the unified 4x MSAA pass!)
+        if !is_space {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("phase_d_sky_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4777,20 +6843,20 @@ impl PhaseDArcadeHost {
             rp.draw(0..3, 0..1);
         }
 
-        // Pass 2: 3D Depth-Buffered World (Skybox Dome -> Opaque Retail Track & Bikes -> Ramps/Mines -> Alpha Glass -> Additive Afterburners!)
+        // Pass 2: 3D Depth-Buffered World (4x MSAA Linear HDR + Shadow Mapping in Space; Direct in Swoop!)
         {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("phase_d_3d_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
+                    view: if is_space { &gpu.space_hdr.hdr_msaa_view } else { target },
+                    resolve_target: is_space.then_some(&gpu.space_hdr.hdr_view),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: if is_space { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &gpu.depth_view,
+                    view: if is_space { &gpu.space_hdr.depth_msaa_view } else { &gpu.depth_view },
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -4801,8 +6867,13 @@ impl PhaseDArcadeHost {
                 occlusion_query_set: None,
             });
 
+            if is_space {
+                rp.set_pipeline(&gpu.space_sky_pipe);
+                rp.set_bind_group(0, &gpu.uniform_bg, &[]);
+                rp.draw(0..3, 0..1);
+            }
+
             if let (Some(_), Some(tc)) = (swoop_track, gpu.track_cache.as_ref()) {
-                // 2a. Camera-anchored retail skybox dome (`211teld`: stars, giant Telos IV planet, orbital shuttles)
                 for sb in &tc.sky_batches {
                     rp.set_pipeline(gpu.pipe_for(sb.blend));
                     rp.set_bind_group(0, &gpu.sky_uniform_bg, &[]);
@@ -4811,7 +6882,6 @@ impl PhaseDArcadeHost {
                     rp.draw(0..sb.count, 0..1);
                 }
 
-                // 2b. Opaque & Punch-Through static curved retail track rooms!
                 for b in &tc.static_batches {
                     if !matches!(b.blend, BlendKind::Opaque | BlendKind::PunchThrough) {
                         continue;
@@ -4822,13 +6892,38 @@ impl PhaseDArcadeHost {
                     rp.set_vertex_buffer(0, b.vb.slice(..));
                     rp.draw(0..b.count, 0..1);
                 }
+            }
 
-                // 2c. Opaque & Punch-Through dynamic full-real swoop bikes & `mgf_acpad` boost pads!
+            // 2c. GPU-Instanced Static High-Poly Cycles-Baked Starships & Planets (Opaque & Punch-Through!)
+            if is_space
+                && let (Some(sc), Some(ib)) = (gpu.space_cache.as_ref(), space_inst_buf.as_ref())
+            {
+                rp.set_pipeline(&gpu.space_tex_inst_opaque_pipe);
+                rp.set_bind_group(0, &gpu.uniform_bg, &[]);
+                rp.set_vertex_buffer(1, ib.slice(..));
+                for (id, range) in &space_inst_ranges {
+                    if let Some(batches) = sc.models.get(id) {
+                        for b in batches {
+                            if !matches!(b.blend, BlendKind::Opaque | BlendKind::PunchThrough) {
+                                continue;
+                            }
+                            rp.set_bind_group(1, &b.mat_bg, &[]);
+                            rp.set_vertex_buffer(0, b.vb.slice(..));
+                            rp.draw(0..b.count, range.clone());
+                        }
+                    }
+                }
+            }
+
+            // 2c-swoop. Opaque & Punch-Through dynamic retail KOTOR II models for Swoop Racing
+            if !is_space
+                && let Some(mats) = gpu.track_cache.as_ref().map(|tc| &tc.mat_groups)
+            {
                 for (mk, vb, count) in &dyn_gpu_bufs {
                     if !matches!(mk.blend, BlendKind::Opaque | BlendKind::PunchThrough) {
                         continue;
                     }
-                    if let Some(bg) = tc.mat_groups.get(mk) {
+                    if let Some(bg) = mats.get(mk) {
                         rp.set_pipeline(&gpu.tex_opaque_pipe);
                         rp.set_bind_group(0, &gpu.uniform_bg, &[]);
                         rp.set_bind_group(1, bg, &[]);
@@ -4838,16 +6933,15 @@ impl PhaseDArcadeHost {
                 }
             }
 
-            // 2d. Untextured 3D geometry (Jump Ramps, Plasma Mines, Sparks, Boost Shock-Ring, Starfighter)
+            // 2d. Untextured 3D geometry (Cylindrical Turret Barrels, Aerodynamic Warheads, Swoop Ramps/Mines)
             if let Some(vb) = &vb3d {
-                rp.set_pipeline(&gpu.mesh_pipe);
+                rp.set_pipeline(if is_space { &gpu.space_mesh_pipe } else { &gpu.mesh_pipe });
                 rp.set_bind_group(0, &gpu.uniform_bg, &[]);
                 rp.set_vertex_buffer(0, vb.slice(..));
                 rp.draw(0..verts_3d.len() as u32, 0..1);
             }
 
             if let (Some(_), Some(tc)) = (swoop_track, gpu.track_cache.as_ref()) {
-                // 2e. Alpha-Blended & Additive static track meshes (translucent glass floor, side viewports, neon glows!)
                 for b in &tc.static_batches {
                     if matches!(b.blend, BlendKind::Opaque | BlendKind::PunchThrough) {
                         continue;
@@ -4858,13 +6952,36 @@ impl PhaseDArcadeHost {
                     rp.set_vertex_buffer(0, b.vb.slice(..));
                     rp.draw(0..b.count, 0..1);
                 }
+            }
 
-                // 2f. Alpha & Additive dynamic bike canopies & `mgf_acpad` glows!
+            // 2f. Alpha & Additive GPU-Instanced Space Models + Swoop Dynamic Models
+            if is_space
+                && let (Some(sc), Some(ib)) = (gpu.space_cache.as_ref(), space_inst_buf.as_ref())
+            {
+                for (id, range) in &space_inst_ranges {
+                    if let Some(batches) = sc.models.get(id) {
+                        for b in batches {
+                            if matches!(b.blend, BlendKind::Opaque | BlendKind::PunchThrough) {
+                                continue;
+                            }
+                            rp.set_pipeline(gpu.space_inst_pipe_for(b.blend));
+                            rp.set_bind_group(0, &gpu.uniform_bg, &[]);
+                            rp.set_bind_group(1, &b.mat_bg, &[]);
+                            rp.set_vertex_buffer(0, b.vb.slice(..));
+                            rp.set_vertex_buffer(1, ib.slice(..));
+                            rp.draw(0..b.count, range.clone());
+                        }
+                    }
+                }
+            }
+            if !is_space
+                && let Some(mats) = gpu.track_cache.as_ref().map(|tc| &tc.mat_groups)
+            {
                 for (mk, vb, count) in &dyn_gpu_bufs {
                     if matches!(mk.blend, BlendKind::Opaque | BlendKind::PunchThrough) {
                         continue;
                     }
-                    if let Some(bg) = tc.mat_groups.get(mk) {
+                    if let Some(bg) = mats.get(mk) {
                         rp.set_pipeline(gpu.pipe_for(mk.blend));
                         rp.set_bind_group(0, &gpu.uniform_bg, &[]);
                         rp.set_bind_group(1, bg, &[]);
@@ -4874,13 +6991,41 @@ impl PhaseDArcadeHost {
                 }
             }
 
-            // 2g. Volumetric Additive Shock-Diamond Afterburners, Boost Pad Rings & Drift Sparks!
+            // 2g. Volumetric HDR Additive Engines, RCS Air Bursts, Lasers, Proton Torpedoes & Explosions!
             if let Some(vba) = &vb_add {
-                rp.set_pipeline(&gpu.mesh_add_pipe);
+                rp.set_pipeline(if is_space { &gpu.space_mesh_add_pipe } else { &gpu.mesh_add_pipe });
                 rp.set_bind_group(0, &gpu.uniform_bg, &[]);
                 rp.set_vertex_buffer(0, vba.slice(..));
                 rp.draw(0..verts_add.len() as u32, 0..1);
             }
+        }
+
+        // Pass 2.5 (Space Combat Only): Multi-Pass HDR Bloom + Star Wars Anamorphic Streak Glare + ACES Filmic Composite!
+        if is_space {
+            let run_post = |enc: &mut wgpu::CommandEncoder, lbl: &str, dst: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bg: &wgpu::BindGroup| {
+                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(lbl),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: dst,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                rp.set_pipeline(pipe);
+                rp.set_bind_group(0, bg, &[]);
+                rp.draw(0..3, 0..1);
+            };
+            run_post(&mut enc, "space_bloom_extract", &gpu.space_hdr.bloom_a_view, &gpu.bloom_extract_pipe, &gpu.space_hdr.bg_extract);
+            run_post(&mut enc, "space_bloom_blur_h", &gpu.space_hdr.bloom_b_view, &gpu.bloom_blur_pipe, &gpu.space_hdr.bg_blur_h);
+            run_post(&mut enc, "space_bloom_blur_v", &gpu.space_hdr.bloom_a_view, &gpu.bloom_blur_pipe, &gpu.space_hdr.bg_blur_v);
+            run_post(&mut enc, "space_anamorphic_h", &gpu.space_hdr.anam_view, &gpu.anamorphic_pipe, &gpu.space_hdr.bg_anam);
+            run_post(&mut enc, "space_composite_aces", target, &gpu.composite_aces_pipe, &gpu.space_hdr.bg_composite);
         }
 
         // Pass 3: Crisp 2D Cockpit HUD + Hyperspace Radial Speed-Lines
@@ -4988,12 +7133,9 @@ pub fn render_standalone_screenshot(
             }
             host.step(1.0 / 30.0);
         }
-    } else {
-        host.keys.insert(KeyCode::Space);
-        host.keys.insert(KeyCode::Digit1);
-        for _ in 0..42 {
-            host.step(1.0 / 30.0);
-        }
+    } else if let Some(ActiveArcade::Starfighter(sf)) = host.active.as_mut() {
+        let mode = std::env::var("REDEMPTION_SPACE_SHOT_MODE").unwrap_or_else(|_| "chase".to_string());
+        sf.setup_qa_shot(mode.trim());
     }
     host.draw(&device, &queue, &view, format, size);
 
@@ -5048,6 +7190,189 @@ pub fn render_standalone_screenshot(
     Ok(())
 }
 
+/// Self-contained 48 kHz stereo `tsl-audio` engine for standalone `--space-combat` and
+/// `--swoop-race` windows so Mark Griskey battle music, looping sublight engines, afterburners,
+/// swiveling laser cannons, missile lock alerts, and explosions play automatically out of the box.
+pub(crate) struct StandaloneArcadeAudio {
+    mixer: std::sync::Arc<std::sync::Mutex<tsl_audio::mixer::Mixer>>,
+    _output: Option<tsl_audio::output::Output>,
+    system: tsl_audio::system::SoundSystem,
+    minigame_music: Option<tsl_audio::system::SourceId>,
+    loops_2d: HashMap<u32, (String, tsl_audio::system::SourceId, u8, f32)>,
+    started: std::time::Instant,
+    pump: bool,
+}
+
+impl StandaloneArcadeAudio {
+    pub(crate) fn open() -> Option<Self> {
+        let game = find_kotor_dir_for_arcade()?;
+        let mut resman = tsl_resman::ResMan::new(&game);
+        resman.add("HD0:CHITIN", tsl_resman::Kind::KeyFile, 0).ok()?;
+        let _ = resman.add("OVERRIDE:", tsl_resman::Kind::Directory, 0);
+        let groups = resman
+            .read("prioritygroups", tsl_formats::ResType::from_extension("2da")?)
+            .ok()
+            .flatten()
+            .and_then(|d| tsl_formats::twoda::TwoDA::parse(&d).ok())
+            .map(|t| tsl_audio::levels::PriorityGroups::from_2da(&t))
+            .unwrap_or_default();
+        let ini = std::fs::read_to_string(game.join("swkotor2.ini")).unwrap_or_default();
+        let mut sliders = tsl_audio::levels::Sliders::from_ini(&ini);
+        if sliders.music <= 0.05 {
+            sliders.music = 0.85;
+        }
+        if sliders.effects <= 0.05 {
+            sliders.effects = 0.90;
+        }
+        let null = std::env::var_os("TSL_AUDIO_NULL").is_some_and(|v| v == "1");
+        let mixer = std::sync::Arc::new(std::sync::Mutex::new(tsl_audio::mixer::Mixer::new(48_000)));
+        let output = if null {
+            None
+        } else {
+            match tsl_audio::output::open(mixer.clone()) {
+                Ok(out) => Some(out),
+                Err(e) => {
+                    eprintln!("warning: standalone arcade audio device failed ({e}); continuing silently");
+                    None
+                }
+            }
+        };
+        let pump = output.is_none();
+        let backend = tsl_audio::mixer::MixerBackend::new(
+            mixer.clone(),
+            resman,
+            tsl_audio::files::SoundFiles::new(&game),
+        );
+        let system = tsl_audio::system::SoundSystem::new(Box::new(backend), groups, sliders);
+        crate::sound_calls::enable();
+        if !null {
+            println!("audio: standalone space/swoop audio active (48 kHz stereo, KOTOR II StreamMusic + sounds.bif)");
+        }
+        Some(Self {
+            mixer,
+            _output: output,
+            system,
+            minigame_music: None,
+            loops_2d: HashMap::new(),
+            started: std::time::Instant::now(),
+            pump,
+        })
+    }
+
+    pub(crate) fn pump_calls(&mut self, dt: f32) {
+        let now_ms = self.started.elapsed().as_millis() as u32;
+        self.system.now_ms = now_ms;
+        let calls = crate::sound_calls::take();
+        for call in calls {
+            match call {
+                crate::sound_calls::Call::MinigameMusic(Some(name)) => {
+                    let id = match self.minigame_music {
+                        Some(id) => id,
+                        None => {
+                            let id = self.system.new_stream();
+                            self.system.stream_set_group(id, tsl_audio::levels::group::STREAMS_MUSIC);
+                            self.system.stream_set_looping(id, true);
+                            self.minigame_music = Some(id);
+                            id
+                        }
+                    };
+                    let mut ms = self.system.stream_play(
+                        id,
+                        tsl_audio::files::Stream::Music,
+                        &name,
+                        tsl_audio::files::MP3,
+                    );
+                    if ms == 0 {
+                        ms = self.system.stream_play(
+                            id,
+                            tsl_audio::files::Stream::Music,
+                            &name,
+                            tsl_audio::files::WAV,
+                        );
+                    }
+                    if std::env::var_os("TSL_AUDIO_DEBUG").is_some_and(|v| v != "0") {
+                        println!("audio: standalone music {name} ({ms} ms)");
+                    }
+                }
+                crate::sound_calls::Call::MinigameMusic(None) => {
+                    if let Some(id) = self.minigame_music.take() {
+                        self.system.stream_stop(id);
+                    }
+                }
+                crate::sound_calls::Call::Loop2d { channel, sound, group, volume, pitch_scale } => {
+                    match sound {
+                        Some(name) if volume > 0 => {
+                            let need_new = match self.loops_2d.get_mut(&channel) {
+                                Some((cur, src, cur_vol, cur_pitch)) if cur.eq_ignore_ascii_case(&name) => {
+                                    if *cur_vol != volume {
+                                        self.system.sample_set_volume(*src, volume);
+                                        *cur_vol = volume;
+                                    }
+                                    if (pitch_scale - *cur_pitch).abs() > 0.015 {
+                                        let _ = self.system.sample_set_fixed_variance(*src, pitch_scale);
+                                        *cur_pitch = pitch_scale;
+                                    }
+                                    false
+                                }
+                                Some((_, old, _, _)) => {
+                                    self.system.sample_remove(*old);
+                                    true
+                                }
+                                None => true,
+                            };
+                            if need_new {
+                                let src = self.system.new_sample();
+                                self.system.sample_set_resref(src, &name);
+                                self.system.sample_set_3d(src, false);
+                                self.system.sample_set_group(src, group);
+                                self.system.sample_set_looping(src, true);
+                                self.system.sample_set_volume(src, volume);
+                                let _ = self.system.sample_set_fixed_variance(src, pitch_scale);
+                                self.system.sample_play(src, false);
+                                self.loops_2d.insert(channel, (name, src, volume, pitch_scale));
+                            }
+                        }
+                        _ => {
+                            if let Some((_, src, _, _)) = self.loops_2d.remove(&channel) {
+                                self.system.sample_remove(src);
+                            }
+                        }
+                    }
+                }
+                crate::sound_calls::Call::OneShot2d { sound, group, volume } => {
+                    self.system.play_one_shot_with(&tsl_audio::system::OneShot {
+                        volume,
+                        ..tsl_audio::system::OneShot::new(&sound, group)
+                    });
+                }
+                crate::sound_calls::Call::OneShot { sound, at, group, pitch } => {
+                    self.system.play_one_shot(&sound, group, Some(at), pitch);
+                }
+                crate::sound_calls::Call::Pause { kind, flag } => {
+                    self.system.pause_request(kind, flag);
+                }
+                _ => {}
+            }
+        }
+        self.system.render(now_ms);
+        if self.pump {
+            let rate = self.mixer.lock().unwrap_or_else(|e| e.into_inner()).rate;
+            let mut scratch = vec![0.0f32; 2 * (f64::from(dt.clamp(0.0, 0.1)) * rate as f64) as usize];
+            self.mixer.lock().unwrap_or_else(|e| e.into_inner()).mix(&mut scratch);
+        }
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        if let Some(id) = self.minigame_music.take() {
+            self.system.stream_stop(id);
+        }
+        for (_, (_, src, _, _)) in self.loops_2d.drain() {
+            self.system.sample_remove(src);
+        }
+        self._output = None;
+    }
+}
+
 /// Runs a live interactive 60 FPS window for standalone `--swoop-race` or `--starfighter` CLI mode!
 pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), String> {
     use std::sync::Arc;
@@ -5066,7 +7391,11 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
         device: Option<wgpu::Device>,
         queue: Option<wgpu::Queue>,
         config: Option<wgpu::SurfaceConfiguration>,
+        #[cfg(feature = "pad")]
+        pad: Option<crate::gamepad::GilrsPad>,
+        audio: Option<StandaloneArcadeAudio>,
         host: PhaseDArcadeHost,
+        minimized: bool,
         last: Instant,
     }
 
@@ -5077,7 +7406,7 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
             }
             let title = match self.req {
                 ArcadeLaunch::Swoop { track, .. } => format!("Project Redemption — {}", track.display_name()),
-                ArcadeLaunch::Starfighter { mission } => format!("Project Redemption — {}", mission.display_name()),
+                ArcadeLaunch::Starfighter { mission, .. } => format!("Project Redemption — {}", mission.display_name()),
             };
             let attrs = WindowAttributes::default()
                 .with_title(title)
@@ -5117,17 +7446,32 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
             self.device = Some(dev);
             self.queue = Some(q);
             self.config = Some(cfg);
+            // Open standalone KOTOR II audio BEFORE launch() so initial battle music & loops are queued & played immediately!
+            if self.audio.is_none() {
+                self.audio = StandaloneArcadeAudio::open();
+            }
             self.host.launch(self.req);
+            if let Some(a) = self.audio.as_mut() {
+                a.pump_calls(1.0 / 60.0);
+            }
             self.last = Instant::now();
         }
 
         fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
             match event {
-                WindowEvent::CloseRequested => event_loop.exit(),
+                WindowEvent::CloseRequested => {
+                    if let Some(a) = self.audio.as_mut() {
+                        a.shutdown();
+                    }
+                    event_loop.exit();
+                }
+                WindowEvent::Focused(false) => {
+                    self.host.on_focus_lost();
+                }
                 WindowEvent::Resized(ns) => {
+                    self.minimized = ns.width == 0 || ns.height == 0;
                     if let (Some(dev), Some(surf), Some(cfg)) = (&self.device, &self.surface, &mut self.config)
-                        && ns.width > 0
-                        && ns.height > 0
+                        && !self.minimized
                     {
                         cfg.width = ns.width;
                         cfg.height = ns.height;
@@ -5136,8 +7480,15 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
                     if let PhysicalKey::Code(code) = event.physical_key {
-                        self.host.on_key(code, event.state == ElementState::Pressed);
+                        let pressed = event.state == ElementState::Pressed;
+                        if !(pressed && event.repeat) {
+                            self.host.on_key(code, pressed);
+                        }
                         if !self.host.is_active() {
+                            if let Some(a) = self.audio.as_mut() {
+                                a.pump_calls(1.0 / 60.0);
+                                a.shutdown();
+                            }
                             event_loop.exit();
                         }
                     }
@@ -5145,18 +7496,69 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
                 WindowEvent::MouseInput { state, button, .. } => {
                     self.host.on_mouse_button_kind(button, state == ElementState::Pressed);
                 }
+                WindowEvent::CursorMoved { position, .. } => {
+                    if let Some(cfg) = &self.config {
+                        self.host.on_cursor_moved(
+                            position.x as f32,
+                            position.y as f32,
+                            (cfg.width, cfg.height),
+                        );
+                    }
+                }
                 WindowEvent::RedrawRequested => {
                     let now = Instant::now();
                     let dt = (now - self.last).as_secs_f32().min(0.05);
                     self.last = now;
-                    self.host.step(dt);
-                    if let (Some(surf), Some(dev), Some(q), Some(cfg)) =
-                        (&self.surface, &self.device, &self.queue, &self.config)
+                    #[cfg(feature = "pad")]
                     {
-                        if let Ok(frame) = surf.get_current_texture() {
-                            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                            self.host.draw(dev, q, &view, cfg.format, (cfg.width, cfg.height));
-                            frame.present();
+                        use crate::gamepad::Pad;
+                        if let Some(pad) = self.pad.as_mut()
+                            && let Some(frame) = pad.poll()
+                        {
+                            let _ = self.host.on_pad(&frame);
+                            if !self.host.is_active() {
+                                if let Some(a) = self.audio.as_mut() {
+                                    a.shutdown();
+                                }
+                                event_loop.exit();
+                                return;
+                            }
+                        }
+                    }
+                    self.host.step(dt);
+                    if let Some(a) = self.audio.as_mut() {
+                        a.pump_calls(dt);
+                    }
+                    if !self.host.is_active() {
+                        if let Some(a) = self.audio.as_mut() {
+                            a.shutdown();
+                        }
+                        event_loop.exit();
+                        return;
+                    }
+                    #[cfg(feature = "pad")]
+                    {
+                        use crate::gamepad::Pad;
+                        if let Some(pad) = self.pad.as_mut()
+                            && let Some((left, right, ms)) = self.host.take_rumble()
+                        {
+                            pad.rumble(left, right, ms);
+                        }
+                    }
+                    if !self.minimized
+                        && let (Some(surf), Some(dev), Some(q), Some(cfg)) =
+                            (&self.surface, &self.device, &self.queue, &self.config)
+                    {
+                        match surf.get_current_texture() {
+                            Ok(frame) => {
+                                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                                self.host.draw(dev, q, &view, cfg.format, (cfg.width, cfg.height));
+                                frame.present();
+                            }
+                            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+                                surf.configure(dev, cfg);
+                            }
+                            Err(_) => {}
                         }
                     }
                     if let Some(w) = &self.window {
@@ -5170,6 +7572,8 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
 
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    #[cfg(feature = "pad")]
+    let pad = crate::gamepad::GilrsPad::new();
     let mut app = App {
         req,
         size,
@@ -5178,10 +7582,18 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
         device: None,
         queue: None,
         config: None,
+        #[cfg(feature = "pad")]
+        pad,
+        audio: None,
         host: PhaseDArcadeHost::new(),
+        minimized: false,
         last: Instant::now(),
     };
-    event_loop.run_app(&mut app).map_err(|e| e.to_string())
+    let res = event_loop.run_app(&mut app).map_err(|e| e.to_string());
+    if let Some(a) = app.audio.as_mut() {
+        a.shutdown();
+    }
+    res
 }
 
 #[cfg(test)]
@@ -5321,19 +7733,173 @@ mod tests {
         assert!(sf.shield_boost_timer > 3.0);
         let mut keys = HashSet::new();
         keys.insert(KeyCode::Space);
-        keys.insert(KeyCode::KeyX);
-        for _ in 0..30 { sf.step(1.0 / 30.0, &keys, false); }
+        for _ in 0..30 { sf.step(1.0 / 30.0, &keys, true, false); }
         assert!(!sf.bolts.is_empty());
-        let (_, v3, v2, _) = sf.build_scene(16.0 / 9.0);
-        assert!(v3.len() > 1000);
+        assert!(!sf.missiles.is_empty());
+        let (_, inst, v3, va, v2, _) = sf.build_scene(16.0 / 9.0);
+        let total_3d = v3.len() + va.len() + inst.len() * 120;
+        assert!(inst.len() >= 10, "expected rich GPU-instanced 3D space scene models, got {}", inst.len());
+        assert!(total_3d > 1000, "expected rich 3D space scene geometry, got {total_3d}");
         assert!(v2.len() > 100);
+    }
+
+    #[test]
+    fn ace_combat_8_gamepad_bindings_and_flight_assist_toggle() {
+        use crate::gamepad::{PadFrame, button as b};
+        let mut host = PhaseDArcadeHost::new();
+        host.launch(ArcadeLaunch::Starfighter {
+            mission: StarfighterMission::OnderonBlockade,
+            loadout: tsl_sim::phase_d::SpaceLoadout::default(),
+            campaign_segment: None,
+        });
+        // 1. Exact user controller bindings:
+        //    A = Blasters, B = Special Weapon / Guided Missile, X = Switch Weapon!
+        let mut pad = PadFrame::default();
+        pad.buttons = (1 << b::A) | (1 << b::B) | (1 << b::X);
+        host.on_pad(&pad);
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert!(!sf.bolts.is_empty(), "Gamepad A must fire swiveling blasters");
+            assert!(!sf.missiles.is_empty(), "Gamepad B must launch special weapon / guided ordnance");
+            assert_eq!(sf.active_ordnance, crate::space_combat::OrdnanceKind::ProtonTorpedo, "Gamepad X must switch weapon");
+        } else {
+            panic!("expected Starfighter active");
+        }
+
+        // 2. Analog flight: LS X = Roll, LS Y = Pitch, RT = Yaw Right, LT = Yaw Left, RB + LB = SHARP HIGH-G TURN!
+        let sharp_turn = PadFrame {
+            left: (0.85, -0.90), // Roll Right + Pull Back Pitch Up
+            triggers: (0.0, 0.95), // RT = Yaw Right
+            buttons: (1 << b::RIGHT_SHOULDER) | (1 << b::LEFT_SHOULDER), // RB (Throttle) + LB (Brake) = SHARP TURN!
+            ..Default::default()
+        };
+        for _ in 0..12 {
+            host.on_pad(&sharp_turn);
+            host.step(1.0 / 30.0);
+        }
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert!(sf.high_g_active, "RB+LB while turning must trigger SHARP HIGH-G TURN");
+            assert!(sf.forward().y > 0.15, "Pulling Left Stick Y back must pitch nose UP");
+            assert!(sf.ang_vel.y < -0.2, "RT must yaw nose RIGHT (-Y angular velocity)");
+            assert!(sf.ang_vel.z < -0.5, "Pushing Left Stick X right must roll RIGHT (-Z angular velocity)");
+        }
+
+        // 3. Y tap switches target; Y hold >= 0.28s activates Target-Tracking Camera!
+        let target_before = if let Some(ActiveArcade::Starfighter(sf)) = &host.active { sf.locked_target } else { None };
+        let y_down = PadFrame { buttons: 1 << b::Y, ..Default::default() };
+        host.on_pad(&y_down);
+        host.step(1.0 / 30.0);
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert_ne!(sf.locked_target, target_before, "Tapping Y must switch target");
+            assert!(!sf.track_cam_held, "Short tap Y must not stick target-tracking camera");
+        }
+        host.on_pad(&y_down);
+        for _ in 0..12 {
+            host.step(1.0 / 30.0);
+        }
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert!(sf.track_cam_held, "Holding Gamepad Y >= 0.28s must activate Target-Tracking Camera");
+        }
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+
+        // 4. D-Pad Up toggles Flight Assist OFF without deploying flares!
+        let up_pad = PadFrame { hat: Some(0), ..Default::default() };
+        host.on_pad(&up_pad);
+        host.step(1.0 / 30.0);
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert!(!sf.flight_assist, "D-Pad Up must toggle Flight Assist OFF");
+            assert_eq!(sf.loadout.flares, tsl_sim::phase_d::MAX_COUNTERMEASURE_FLARES);
+        }
+
+        // 5. Simultaneous L3 + R3 deploys Flares WITHOUT toggling Flight Assist or Camera!
+        let both = PadFrame { buttons: (1 << b::LEFT_STICK) | (1 << b::RIGHT_STICK), ..Default::default() };
+        host.on_pad(&both);
+        host.step(1.0 / 30.0);
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert!(!sf.flight_assist, "L3+R3 flares must not accidentally toggle Flight Assist");
+            assert_eq!(sf.loadout.flares, tsl_sim::phase_d::MAX_COUNTERMEASURE_FLARES - 1);
+        }
+
+        // 6. Select / View (`BACK` button on Razer Wolverine / Xbox) cycles 3-level Radar Zoom (Middle -> FullMap -> Nearby -> Middle)!
+        let sel = PadFrame { buttons: 1 << b::BACK, ..Default::default() };
+        host.on_pad(&sel);
+        host.step(1.0 / 30.0);
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert_eq!(sf.radar_zoom, crate::space_combat::RadarZoom::FullMap, "Select must cycle Middle -> FullMap");
+        }
+        host.on_pad(&sel);
+        host.step(1.0 / 30.0);
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert_eq!(sf.radar_zoom, crate::space_combat::RadarZoom::Nearby, "Select must cycle FullMap -> Nearby");
+        }
+        host.on_pad(&sel);
+        host.step(1.0 / 30.0);
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert_eq!(sf.radar_zoom, crate::space_combat::RadarZoom::Middle, "Select must wrap Nearby -> Middle");
+        }
+
+        // 7. Pressing START pauses flight (NEVER exits/crashes!), and pressing START again resumes!
+        let start_btn = PadFrame { buttons: 1 << b::START, ..Default::default() };
+        host.on_pad(&start_btn);
+        host.step(1.0 / 30.0);
+        assert!(host.is_active(), "Pressing START must NOT exit or crash the game!");
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert!(sf.paused, "Pressing START must open the Pause Menu");
+        }
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+        host.on_pad(&start_btn);
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert!(!sf.paused, "Pressing START while paused must resume flight");
+        }
+
+        // 8. Force Pilot Powers on Controller: L3 alone (or D-Pad Left) = Slow-Mo Precognition,
+        //    D-Pad Down = Force Barrier Shield Surge, D-Pad Right = Force Repulse Shockwave!
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+        let l3_only = PadFrame { buttons: 1 << b::LEFT_STICK, ..Default::default() };
+        host.on_pad(&l3_only);
+        host.step(1.0 / 30.0);
+        host.on_pad(&PadFrame::default());
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert!(sf.reflex_timer > 4.0, "Tapping L3 alone must trigger Force Slow-Mo Reflex!");
+            assert!(sf.force < 70.0, "Force Reflex must consume 35 Force energy");
+        }
+        let dpad_dn = PadFrame { hat: Some(180), ..Default::default() };
+        host.on_pad(&dpad_dn);
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert!(sf.shield_boost_timer > 3.0, "D-Pad Down must trigger Force Barrier Shield Surge!");
+        }
     }
 
     #[test]
     fn swoop_host_launches_and_early_esc_forfeit_never_sets_record() {
         let mut host = PhaseDArcadeHost::new();
         assert!(!host.is_active());
-        host.launch(ArcadeLaunch::Swoop { track: SwoopTrack::TelosOrbital, build: SwoopBuild::default(), best_cs: 0 });
+        host.launch(ArcadeLaunch::Swoop {
+            track: SwoopTrack::TelosOrbital,
+            league: SwoopLeague::Standard,
+            build: SwoopBuild::default(),
+            best_cs: 0,
+            master_unlocked: false,
+            apex_unlocked: false,
+        });
         assert!(host.is_active());
         assert!(host.on_key(KeyCode::KeyW, true));
         assert!(host.on_mouse_button_kind(winit::event::MouseButton::Left, true));
@@ -5354,7 +7920,14 @@ mod tests {
     #[test]
     fn swoop_countdown_turbo_launch_slipstream_and_three_tier_hyper_drift() {
         // 1. 3-2-1-GO Grid Countdown with green-zone Turbo Launch!
-        let mut live = SwoopRaceState::new_live(SwoopTrack::TelosOrbital, SwoopBuild::default(), None);
+        let mut live = SwoopRaceState::new_live(
+            SwoopTrack::TelosOrbital,
+            SwoopLeague::Standard,
+            SwoopBuild::default(),
+            None,
+            false,
+            false,
+        );
         assert!(live.countdown_s > 2.0);
         let mut keys = HashSet::new();
         // Hold W selectively so launch_rev sits squarely in the green zone (0.68..=0.93) on GO!
@@ -5404,5 +7977,168 @@ mod tests {
         dr.step(1.0 / 30.0, &dkeys, false, false);
         assert_eq!(dr.racers[0].drift_surge_tier, 3);
         assert!(dr.racers[0].drift_surge_timer > 2.0);
+    }
+
+    #[test]
+    fn swoop_bike_faces_forward_and_master_apex_gear6_moving_gates_work() {
+        // 1. Verify KOTOR +Y (front prongs/windshield) maps strictly to -Z (forward) with det == +1!
+        let ex = kotor_to_bike_local(Vec3::X);
+        let ey = kotor_to_bike_local(Vec3::Y);
+        let ez = kotor_to_bike_local(Vec3::Z);
+        assert_eq!(ey, Vec3::NEG_Z, "KOTOR +Y forward nose must map to bike -Z forward");
+        assert_eq!(ex, Vec3::X, "KOTOR +X right must stay +X right");
+        assert_eq!(ez, Vec3::Y, "KOTOR +Z up must map to bike +Y up");
+        assert!(ex.cross(ey).dot(ez) > 0.99, "kotor_to_bike_local must be strictly right-handed (det=+1)");
+
+        // 2. Verify Master Class & Apex Overdrive unlock Gear 6 + animated sweeping plasma gates!
+        let build = SwoopBuild { chassis: 2, engine: 3, thruster: 3, gyro: 3, vanes: 3, paint: 4 };
+        let mut apex = SwoopRaceState::new_league(SwoopTrack::TelosOrbital, SwoopLeague::Apex, build);
+        assert_eq!(apex.league.max_gear(), 6);
+        let sweeper_idx = apex.obstacles.iter().position(|o| o.move_amp > 1.0).expect("Apex must include moving sweepers");
+        assert!(apex.obstacles.iter().any(|o| o.is_hurdle), "Apex must include full-width jump hurdles");
+        let lane0 = apex.obstacles[sweeper_idx].lane;
+        let mut keys = HashSet::new();
+        keys.insert(KeyCode::KeyW);
+        for i in 0..240 {
+            if apex.player_heat() < 85.0 {
+                keys.insert(KeyCode::KeyF);
+            } else {
+                keys.remove(&KeyCode::KeyF);
+            }
+            let pu = apex.racers[0].u;
+            let hazard_ahead = apex
+                .obstacles
+                .iter()
+                .any(|o| !o.is_ramp && !o.triggered && o.u >= pu && (o.u - pu) < 0.015);
+            if hazard_ahead {
+                keys.insert(KeyCode::Space);
+            } else {
+                keys.remove(&KeyCode::Space);
+            }
+            if apex.player_gear() < 6 && apex.racers[0].rpm >= 0.80 && i % 3 == 0 {
+                keys.insert(KeyCode::KeyE);
+            } else {
+                keys.remove(&KeyCode::KeyE);
+            }
+            apex.step(1.0 / 30.0, &keys, false, false);
+        }
+        assert_eq!(apex.player_gear(), 6, "Apex Overdrive must shift all the way into Gear 6!");
+        assert!(apex.top_speed_kmh > 750.0, "Apex Gear 6 + Boost must exceed 750 km/h (got {:.1})", apex.top_speed_kmh);
+        assert!((apex.obstacles[sweeper_idx].lane - lane0).abs() > 0.5, "Moving plasma sweeper must sweep across lanes!");
+    }
+
+    #[test]
+    fn swoop_fixes_hyper_drift_reset_boost_pad_once_spline_finiteness_and_rematch_queue() {
+        // 1. Track spline stays finite across exact jump/ramp boundary u=0.74 and u=0.77.
+        for track in [
+            SwoopTrack::TelosOrbital,
+            SwoopTrack::DantooineTriOval,
+            SwoopTrack::OnderonColiseum,
+            SwoopTrack::NarShaddaaGrandPrix,
+        ] {
+            for &u in &[0.0f32, 0.25, 0.50, 0.74, 0.77, 0.999] {
+                let (p, fwd, right, up, bank, curv) = eval_circuit_frame(track, u);
+                assert!(
+                    p.is_finite() && fwd.is_finite() && right.is_finite() && up.is_finite() && bank.is_finite() && curv.is_finite(),
+                    "{track:?} u={u} non-finite"
+                );
+            }
+        }
+
+        // 2. Releasing Hyper-Drift resets drift_charge & drift_tier so Shift cannot be tapped infinitely.
+        let mut dr = SwoopRaceState::new(SwoopTrack::TelosOrbital, SwoopBuild::default());
+        dr.racers[0].u = 0.50;
+        dr.racers[0].speed_mps = 100.0;
+        let mut dkeys = HashSet::new();
+        dkeys.insert(KeyCode::KeyW);
+        dkeys.insert(KeyCode::KeyD);
+        dkeys.insert(KeyCode::ShiftLeft);
+        for _ in 0..45 {
+            dr.step(1.0 / 30.0, &dkeys, false, false);
+        }
+        assert_eq!(dr.racers[0].drift_tier, 3);
+        dkeys.remove(&KeyCode::ShiftLeft);
+        dr.step(1.0 / 30.0, &dkeys, false, false);
+        assert_eq!(dr.racers[0].drift_tier, 0, "drift_tier must clear on surge release");
+        assert_eq!(dr.racers[0].drift_charge, 0.0, "drift_charge must clear on surge release");
+
+        // 3. Boost pads trigger at most once per pad and never slow down a faster bike.
+        let mut br = SwoopRaceState::new(SwoopTrack::TelosOrbital, SwoopBuild::default());
+        br.obstacles.clear();
+        let (pad_u, pad_lane, _) = br.boost_pads[0];
+        br.racers[0].u = (pad_u - 0.001).max(0.0);
+        br.racers[0].lane = pad_lane;
+        br.racers[0].speed_mps = 110.0;
+        let mut wkeys = HashSet::new();
+        wkeys.insert(KeyCode::KeyW);
+        for _ in 0..8 {
+            br.step(1.0 / 60.0, &wkeys, false, false);
+        }
+        assert!(br.boost_pads[0].2, "crossing pad must set triggered flag");
+        // Staying near the already-triggered pad cannot re-trigger its pad_boost_timer.
+        br.racers[0].pad_boost_timer = 0.0;
+        br.racers[0].u = pad_u;
+        br.step(1.0 / 60.0, &wkeys, false, false);
+        assert_eq!(br.racers[0].pad_boost_timer, 0.0, "already-triggered boost pad must not fire again");
+
+        // 4. PhaseDArcadeHost: Pause (`KeyP`) freezes elapsed time, and Rematch (`KeyR`) queues prior finished run.
+        let mut host = PhaseDArcadeHost::new();
+        host.launch(ArcadeLaunch::Swoop {
+            track: SwoopTrack::TelosOrbital,
+            league: SwoopLeague::Standard,
+            build: SwoopBuild::default(),
+            best_cs: 0,
+            master_unlocked: false,
+            apex_unlocked: false,
+        });
+        assert!(host.on_key(KeyCode::KeyP, true));
+        if let Some(ActiveArcade::Swoop(r)) = &mut host.active {
+            r.countdown_s = 0.0;
+            assert!(r.paused);
+            let t0 = r.elapsed;
+            host.step(0.25);
+            if let Some(ActiveArcade::Swoop(r2)) = &host.active {
+                assert_eq!(r2.elapsed, t0, "paused Swoop race must not advance elapsed time");
+            }
+        }
+        assert!(host.on_key(KeyCode::KeyP, true));
+        if let Some(ActiveArcade::Swoop(r)) = &mut host.active {
+            r.finished = true;
+            r.finish_place = 1;
+            r.elapsed = 34.5;
+            r.best_lap_s = 34.5;
+        }
+        assert!(host.on_key(KeyCode::KeyR, true));
+        assert!(host.is_active(), "rematch must keep Swoop active");
+        let queued = host.take_completion().expect("rematch must preserve completed run outcome");
+        match queued {
+            ArcadeCompletion::Swoop { place, best_lap_s, .. } => {
+                assert_eq!(place, 1);
+                assert!((best_lap_s - 34.5).abs() < 0.01);
+            }
+            other => panic!("expected Swoop completion, got {other:?}"),
+        }
+
+        // 5. Starfighter Debrief [1] purchase charges exactly ONCE (no double-charge from key + step).
+        host.launch(ArcadeLaunch::Starfighter {
+            mission: StarfighterMission::OnderonBlockade,
+            loadout: tsl_sim::phase_d::SpaceLoadout { credits: 5000, concussion: 4, ..Default::default() },
+            campaign_segment: None,
+        });
+        if let Some(ActiveArcade::Starfighter(sf)) = &mut host.active {
+            sf.phase = crate::space_combat::CombatPhase::Debrief;
+            sf.won = true;
+            sf.finished = true;
+        }
+        assert!(host.on_key(KeyCode::Digit1, true));
+        let spent_after_key = match &host.active {
+            Some(ActiveArcade::Starfighter(sf)) => sf.restock_spent,
+            _ => panic!("expected Starfighter"),
+        };
+        assert!(spent_after_key > 0, "Debrief [1] must perform one purchase");
+        host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert_eq!(sf.restock_spent, spent_after_key, "Debrief [1] must NOT double-charge during step()");
+        }
     }
 }

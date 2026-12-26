@@ -410,7 +410,6 @@ pub fn effect_bonus_damage<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, v
     let mut down_by_type = [0i32; 15];
     // The function's locals that carry over from one effect to the next.
     let (mut rank, mut v474, mut dice, mut sides) = (0i32, 0i32, 0i32, 0i32);
-    let mut down_rank: Option<i32> = None;
 
     if w.effect_count(c) > 0 {
         let mut i = w.first_effect(stats, EffectGroup::Damage) as usize;
@@ -435,7 +434,7 @@ pub fn effect_bonus_damage<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, v
             }
             let filters = (effect_race == any_race || effect_race == race) && (alignment == 0 || alignment == group) && applies;
             let physical_bits = flags & 1 != 0 || flags >> 1 & 1 != 0 || flags >> 2 & 1 != 0;
-            let matched = (filters && ((physical == 0 && physical_bits) || flags >> 3 != 0)) || (physical == 1 && !physical_bits);
+            let matched = filters && (((physical == 0 && physical_bits) || flags >> 3 != 0) || (physical == 1 && !physical_bits));
             if !matched {
                 continue;
             }
@@ -474,12 +473,15 @@ pub fn effect_bonus_damage<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, v
             } else if kind_of == effect_type::DAMAGE_DECREASE {
                 if effect_kind != attack_kind::ANY {
                     let at = usize::try_from(slot).ok().filter(|&s| s < 15).need()?;
-                    if let Some(r) = table_int(w, Table::DamageCost, down_by_type[at], c"Rank")? {
-                        down_rank = Some(r);
-                    }
-                    // Never stored: the game compares with whatever its stack held.
-                    if rank > down_rank.need()? {
-                        down_by_type[at] = int_of(w, effect, 0)?;
+                    let eff_val = int_of(w, effect, 0)?;
+                    let eff_rank = table_int(w, Table::DamageCost, eff_val, c"Rank")?.unwrap_or(rank);
+                    let cur_rank = if down_by_type[at] != 0 {
+                        table_int(w, Table::DamageCost, down_by_type[at], c"Rank")?.unwrap_or(0)
+                    } else {
+                        -1
+                    };
+                    if eff_rank > cur_rank {
+                        down_by_type[at] = eff_val;
                     }
                 } else {
                     stack_by_spell(w, effect, flags, rank, &mut v474, &mut s.value_down, &mut s.spell_down, &mut s.flags_down)?;
@@ -490,9 +492,8 @@ pub fn effect_bonus_damage<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, v
 
     // The typed bonuses: through the target's immunity and resistance into the attack.
     let (mut total_up, mut total_down, mut untyped_up, mut untyped_down) = (0i32, 0i32, 0i32, 0i32);
-    let mut flag = 0u32;
     for i in 0..15 {
-        flag = 1 << i;
+        let flag = 1u32 << i;
         if up_by_type[i] > 0 {
             let mut v = up_by_type[i];
             if let Some(o) = versus {
@@ -507,24 +508,27 @@ pub fn effect_bonus_damage<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, v
         let mut v = 0;
         if down_by_type[i] > 0 {
             v = down_by_type[i];
-            add_damage(w, attack, flag as u16, v.wrapping_neg(), true)?;
+            if simulate == 0 {
+                add_damage(w, attack, flag as u16, v.wrapping_neg(), true)?;
+            }
         }
         total_down = total_down.wrapping_add(v);
     }
     // The untyped ones.
     for k in 0..SLOTS {
         if s.value_up[k] != -1 {
+            let uflag = s.flags_up[k] as u16;
             let slot = damage_slot(w, s.flags_up[k])?;
             let v = slot_value(w, s.value_up[k], simulate, &mut dice, &mut sides)?;
             if physical == 1 {
                 if !(0..=2).contains(&slot) {
                     let mut v = v;
                     if let Some(o) = versus {
-                        v = damage_immunity(w, o, Some(c), v, flag as u16, simulate, 1)?;
-                        v = damage_resistance(w, o, Some(c), v, flag as u16, simulate, 1, 0)?;
+                        v = damage_immunity(w, o, Some(c), v, uflag, simulate, 1)?;
+                        v = damage_resistance(w, o, Some(c), v, uflag, simulate, 1, 0)?;
                     }
                     if simulate == 0 {
-                        add_damage(w, attack, s.flags_up[k] as u16, v, true)?;
+                        add_damage(w, attack, uflag, v, true)?;
                     }
                     untyped_up = untyped_up.wrapping_add(v);
                 }
@@ -536,7 +540,7 @@ pub fn effect_bonus_damage<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, v
             let slot = damage_slot(w, s.flags_down[k])?;
             let v = slot_value(w, s.value_down[k], simulate, &mut dice, &mut sides)?;
             if physical == 1 {
-                if !(0..=2).contains(&slot) {
+                if !(0..=2).contains(&slot) && simulate == 0 {
                     add_damage(w, attack, s.flags_down[k] as u16, v.wrapping_neg(), true)?;
                 }
             } else {
@@ -777,11 +781,14 @@ pub fn damage_roll<W: CombatWorld + ?Sized>(w: &mut W, stats: W::Stats, target: 
         if let Some(weapon) = weapon
             && find_property(w, weapon, PROPERTY_MASSIVE_CRITICAL, 0).is_some()
         {
+            let upgrades = w.item_upgrades(weapon);
             let count = w.property_count(weapon, 1);
             let mut k = 0;
             while k < count {
                 let property = w.property(weapon, 1, k as usize);
-                if w.property_type(property) == PROPERTY_MASSIVE_CRITICAL {
+                let slot = w.property_upgrade_slot(property);
+                let active = slot == 0xff || (1u32.wrapping_shl(slot as u32) & upgrades) != 0;
+                if active && w.property_type(property) == PROPERTY_MASSIVE_CRITICAL {
                     let row = w.property_value(property) as i32;
                     let dice = table_int(w, Table::DamageCost, row, c"NumDice")?.need()?;
                     let extra = if dice == 0 {
@@ -803,7 +810,7 @@ pub fn damage_roll<W: CombatWorld + ?Sized>(w: &mut W, stats: W::Stats, target: 
         total = (total as i32).wrapping_add(get8(w, attack, NOTE_SPECIALIZATION) as i32) as i16;
     }
     // The damage effects (into the attack, as their types), their untyped part added here.
-    let effects = effect_bonus_damage(w, c, target, 0, simulate, 0)?;
+    let effects = effect_bonus_damage(w, c, target, offhand, simulate, 0)?;
     put8(w, attack, NOTE_EFFECTS, effects.damage as u32);
     total = (total as i32).wrapping_add(effects.damage) as i16;
     if total < 1 {

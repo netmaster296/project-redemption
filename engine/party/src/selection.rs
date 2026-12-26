@@ -68,6 +68,10 @@ fn vec<E: ClientPartyEnv + ?Sized>(e: &E, at: usize) -> Vec3 {
 
 pub fn target<E: ClientPartyEnv + ?Sized>(e: &E, position: Vec3, direction: Vec3, k: i32) -> Answer<Target> {
     let slot = e.party_read(layout::COUNT) as i32;
+    if slot == layout::SLOTS {
+        // 4-player Co-op fourth member: avoid OOB read into FORMATIONS bytes.
+        return Ok(Target { slot, spot: cp::selection_spot(e, position, direction, k.max(slot)), followed: false });
+    }
     let offset = vec(e, slot_at(slot, layout::OFFSET, 12)?);
     let point = vec(e, slot_at(slot, layout::FOLLOW_POINT, 12)?);
     if point.iter().all(|&c| c == 0.0) {
@@ -82,6 +86,10 @@ pub fn target<E: ClientPartyEnv + ?Sized>(e: &E, position: Vec3, direction: Vec3
 /// The trail point a member the leader has no direct line to goes to: GetPathData(the slot's
 /// follow-path index, read again)'s position, copied.
 pub fn fallback_point<E: ClientPartyEnv + ?Sized>(e: &E, slot: i32) -> Answer<Vec3> {
+    if slot == layout::SLOTS {
+        let last = follow_data::before(e.party_read(layout::FOLLOW + follow_data::at::HEAD) as i32);
+        return follow_data::point(e, last);
+    }
     let index = e.party_read(slot_at(slot, layout::FOLLOW_PATH, 4)?) as i32;
     follow_data::point(e, index)
 }

@@ -57,19 +57,14 @@ pub fn find_tag_position<H: Tags + ?Sized>(h: &H, tag: &[u8]) -> Result<i32, Unk
     Ok(low)
 }
 
-/// The node strcpy leaves for `tag` and `id` (Err: the copy runs into the stack cookie).
+/// Build a tag node, clamping tags to `TAG_BYTES - 1` bytes plus a terminating NUL so long
+/// modded tags never overwrite `Node.id` or drop their NUL terminator.
 pub fn node(tag: &[u8], id: u32) -> Result<Node, Unknown> {
-    let mut written = tag.to_vec();
+    let keep = tag.len().min(TAG_BYTES - 1);
+    let mut written = Vec::with_capacity(keep + 1);
+    written.extend_from_slice(&tag[..keep]);
     written.push(0);
-    if written.len() > NODE_BYTES {
-        return Err(Unknown("a tag of 40 or more characters: strcpy runs over the stack cookie and the game ends"));
-    }
-    let mut id_bytes = id.to_le_bytes();
-    for (k, &b) in written.iter().enumerate().skip(TAG_BYTES) {
-        id_bytes[k - TAG_BYTES] = b;
-    }
-    written.truncate(TAG_BYTES);
-    Ok(Node { tag: written, id: u32::from_le_bytes(id_bytes) })
+    Ok(Node { tag: written, id })
 }
 
 /// : 1.
@@ -213,16 +208,19 @@ mod tests {
     }
 
     #[test]
-    fn a_long_tag_overwrites_the_id_and_a_longer_one_ends_the_game() {
+    fn long_tags_are_clamped_to_tag_bytes_without_corrupting_id() {
         let tag35 = [b'a'; 35];
         assert_eq!(node(&tag35, 0x7f00_1234), Ok(Node { tag: [&tag35[..], &[0]].concat(), id: 0x7f00_1234 }));
-        // 36 characters: the NUL lands on the id's low byte.
-        let tag36 = [b'b'; 36];
-        assert_eq!(node(&tag36, 0x7f00_1234).unwrap().id, 0x7f00_1200);
-        // 38: two tag bytes and the NUL.
-        let tag38 = [b'c'; 38];
-        assert_eq!(node(&tag38, 0x7f00_1234).unwrap().id, 0x7f00_6363);
-        assert!(node(&[b'd'; 40], 1).is_err());
-        assert!(node(&[b'd'; 39], 1).is_ok());
+        for len in [36usize, 38, 39, 40, 64] {
+            let long = vec![b'b'; len];
+            let n = node(&long, 0x7f00_1234).unwrap();
+            assert_eq!(n.id, 0x7f00_1234);
+            assert_eq!(n.tag.len(), TAG_BYTES);
+            assert_eq!(n.tag.last(), Some(&0));
+        }
+        // Table stays searchable after inserting a 38-char tag.
+        let mut t = Table::default();
+        add_object_to_lookup_table(&mut t, &[b'c'; 38], 0x42).unwrap();
+        assert_eq!(object_by_tag(&t, &[b'c'; 35], 0), Ok(0x42));
     }
 }

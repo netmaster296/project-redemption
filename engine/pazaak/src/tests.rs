@@ -220,11 +220,16 @@ fn the_turn_machine_alternates_who_starts_and_plays_a_set() {
     assert!(fx.contains(&Effect::Sound("mgs_drawmain")));
     assert_eq!(s.state, 3);
     assert_eq!(s.game.a.board_len(), 1);
-    // A new game: the other player starts.
+    // A new game: the other player starts via state 6 (turn lights, sound, 0.1s delay).
     let mut t = Sequence::new(Pazaak::new(), false);
     t.starter = 0;
     t.step(&mut rand, &mut Vec::new());
+    assert_eq!(t.state, 6);
+    let mut fx2 = Vec::new();
+    t.step(&mut rand, &mut fx2);
     assert_eq!(t.state, 7);
+    assert_eq!(t.timer, 0.1);
+    assert_eq!(fx2[0..2], [Effect::Lights(false), Effect::Sound("mgs_startturn")]);
 }
 
 #[test]
@@ -428,4 +433,92 @@ fn the_screens_open_input_and_forfeit() {
     let mut fx = Vec::new();
     s.forfeit_answered(true, &mut fx);
     assert_eq!(fx, [Effect::InGameGui, Effect::RemovePending, Effect::Finish { won: false }]);
+}
+
+#[test]
+fn auto_stand_on_natural_twenty_blocks_play_card_during_delay() {
+    let mut s = Sequence::new(Pazaak::new(), false);
+    // Board already has 10; next draw is a 10 -> hits 20 and auto-stands in State 2.
+    board(&mut s.game.a, &[0x20]);
+    s.game.deck[0] = c(0x20);
+    s.game.top = 0;
+    s.game.a.hand[0] = c(0); // +1 card in hand
+    s.state = 2;
+    let mut fx = Vec::new();
+    s.step(&mut || 0, &mut fx);
+    assert_eq!(s.state, 3);
+    assert_eq!(s.game.a.stand, 1);
+    assert_eq!(s.timer, 0.4);
+    assert_eq!(s.game.a.total(), 20);
+    // Clicking or dropping a hand card during the 0.4s delay must NOT bust the natural 20.
+    let mut play_fx = Vec::new();
+    assert!(!s.play_card(0, &mut play_fx));
+    assert!(play_fx.is_empty());
+    assert_eq!(s.game.a.total(), 20);
+    assert_eq!(s.game.a.hand[0], c(0));
+}
+
+#[test]
+fn standing_ahead_in_state_two_sets_delay_and_blocks_play_card() {
+    let mut s = Sequence::new(Pazaak::new(), false);
+    board(&mut s.game.b, &[0x17 + 9, 0x17 + 4]); // 15
+    s.game.b.stand = 1;
+    board(&mut s.game.a, &[0x20]); // 10
+    s.game.deck[0] = c(0x17 + 7); // 8 -> total 18 > 15
+    s.game.top = 0;
+    s.game.a.hand[0] = c(5); // +6
+    s.state = 2;
+    let mut fx = Vec::new();
+    s.step(&mut || 0, &mut fx);
+    assert_eq!(s.game.a.stand, 1);
+    assert_eq!(s.timer, 0.4);
+    assert!(!s.play_card(0, &mut Vec::new()));
+}
+
+#[test]
+fn stand_requires_mode_zero() {
+    let mut s = Sequence::new(Pazaak::new(), false);
+    s.state = 3;
+    s.mode = 1;
+    let mut fx = Vec::new();
+    s.stand(true, &mut fx);
+    assert!(fx.is_empty());
+    assert_eq!(s.game.a.stand, 0);
+}
+
+#[test]
+fn malformed_2da_cells_and_changer_label_and_negative_rand() {
+    assert_eq!(card_of_cell(""), EMPTY);
+    assert_eq!(card_of_cell("****"), EMPTY);
+    assert_eq!(card_of_cell("  "), EMPTY);
+    assert_eq!(card_of_cell("+9"), EMPTY);
+    assert_eq!(card_of_cell("??"), EMPTY);
+    assert_eq!(label(0x16, 0, 0), b"\xb11|2");
+    assert_eq!(label(0x16, 1, 0), b"-1");
+    assert_eq!(label(0x16, 0, 2), b"2");
+    assert_eq!(label(0x16, 1, 2), b"-2");
+
+    // Negative RNG outputs must not panic in deck loading, sidedeck pick, or main deck shuffle.
+    let mut neg = || -7;
+    let mut ten = load_initial_side_deck(-1, 5, &|row, _| {
+        assert!((0..5).contains(&row));
+        "+2".into()
+    }, &mut neg);
+    let mut p = Player::new();
+    p.choose_sidedeck(&mut ten, &mut neg);
+    assert!(p.hand.iter().all(|&card| card == c(1)));
+    let mut g = Pazaak::new();
+    g.shuffle(&mut neg);
+    assert_eq!(g.top, 39);
+}
+
+#[test]
+fn best_play_value_changer_does_not_clobber_earlier_best_flag() {
+    let mut p = Player::new();
+    board(&mut p, &[0x20, 0x20, 0x17 + 2]); // 23 (bust)
+    p.hand[0] = Card { kind: 0xf, flag: 0, value: 0 }; // +/-4 -> -4 brings to 19 (flag = 1)
+    p.hand[1] = Card { kind: 0x16, flag: 0, value: 0 }; // +/-1|2 -> at best 21 (still bust)
+    let (total, idx) = p.best_play(0);
+    assert_eq!((total, idx), (19, 0));
+    assert_eq!(p.hand[0].flag, 1, "must keep negative flag on chosen +/-4 card");
 }

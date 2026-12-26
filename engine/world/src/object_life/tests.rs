@@ -319,18 +319,48 @@ fn a_door_joins_and_leaves_an_area() {
     assert_eq!((l.box_min.map(f32::from_bits), l.box_max.map(f32::from_bits)), ([-1.0, -2.0, -1.0], [2.0, 2.0, 4.0]));
     assert!(w.calls.contains(&"0xa.AddStaticBoundingBox(0x70, [-1.0, -2.0, -1.0], [2.0, 2.0, 4.0])".to_string()));
     assert_eq!((l.outline_count, l.outline[3].map(f32::from_bits)), (4, [4.0; 3]));
-    // One mesh without vertices: no static box, no outline.
+    // Missing open walkmesh (i == 1): closed walkmesh (i == 0) still registers the static box.
     let mut d = Door::new(ObjectId(0x71));
     let mut l = door::DoorLife::default();
     let mut w = World { areas: vec![0xa], mesh_boxes: vec![(1, [0.0; 3], [1.0; 3]), (0, [9.0; 3], [9.0; 3]), (1, [0.0; 3], [1.0; 3])], ..World::default() };
     door::add_to_area(&mut d, &mut l, &mut w, Some(0xa), [0.0; 3], 0).unwrap();
-    assert!(!w.calls.iter().any(|c| c.contains("AddStaticBoundingBox") || c.contains("Outline")));
-    assert_eq!(l.outline_count, 0);
-    // RemoveFromArea: the list, the trap list on a single entry, the static box.
+    assert!(w.calls.iter().any(|c| c.contains("AddStaticBoundingBox(0x71")));
+    assert_eq!(l.outline_count, 4);
+    // Missing closed walkmesh (i == 0): no static box, no outline.
+    let mut d_empty = Door::new(ObjectId(0x72));
+    let mut l_empty = door::DoorLife::default();
+    let mut w_empty = World { areas: vec![0xa], mesh_boxes: vec![(0, [0.0; 3], [0.0; 3]), (1, [0.0; 3], [1.0; 3]), (1, [0.0; 3], [1.0; 3])], ..World::default() };
+    door::add_to_area(&mut d_empty, &mut l_empty, &mut w_empty, Some(0xa), [0.0; 3], 0).unwrap();
+    assert!(!w_empty.calls.iter().any(|c| c.contains("AddStaticBoundingBox") || c.contains("Outline")));
+    assert_eq!(l_empty.outline_count, 0);
+    // Destroyed door (open_state == 3): must NOT register a static box on reload.
+    let mut d_dead = Door::new(ObjectId(0x73));
+    d_dead.open_state = 3;
+    let mut l_dead = door::DoorLife::default();
+    let mut w_dead = World { areas: vec![0xa], mesh_boxes: vec![(1, [0.0; 3], [1.0; 3]), (1, [0.0; 3], [1.0; 3]), (1, [0.0; 3], [1.0; 3])], ..World::default() };
+    door::add_to_area(&mut d_dead, &mut l_dead, &mut w_dead, Some(0xa), [0.0; 3], 0).unwrap();
+    assert!(!w_dead.calls.iter().any(|c| c.contains("AddStaticBoundingBox")));
+    assert_eq!(l_dead.outline_count, 0);
+    // RemoveFromArea: the list, the trap list on a single entry, the static box, and subareas.
     w.traps = 1;
     w.calls.clear();
     door::remove_from_area(&mut d.object, &mut w);
-    assert_eq!(&calls(&w)[..9], ["GetArea", "GetArea", "0xa.RemoveObjectFromArea(0x71)", "GetArea", "0xa.traps.Count(0x71)", "GetArea", "0xa.traps -= 0x71", "GetArea", "0xa.RemoveStaticBoundingBox(0x71)"]);
+    assert_eq!(
+        &calls(&w)[..11],
+        [
+            "GetArea",
+            "GetArea",
+            "0xa.RemoveObjectFromArea(0x71)",
+            "GetArea",
+            "0xa.traps.Count(0x71)",
+            "GetArea",
+            "0xa.traps -= 0x71",
+            "GetArea",
+            "0xa.RemoveStaticBoundingBox(0x71)",
+            "GetArea",
+            "0xa.subareas -= 0x71"
+        ]
+    );
     // The destructor frees each walkmesh that is set and clears the corner count.
     l.walkmeshes = [true, false, true];
     l.outline_count = 4;
@@ -365,10 +395,12 @@ fn a_placeable_joins_and_leaves_an_area() {
     assert_eq!((l.precise_use, l.hostile, l.static_box), (1, 0, 3));
     // Facing +y: Yaw 0, the identity quaternion.
     assert_eq!(l.mesh_quaternion.map(f32::from_bits), [1.0, 0.0, 0.0, 0.0]);
-    // RemoveFromArea: the static box (index not negative), then the list.
+    // RemoveFromArea: the static box (index not negative), the list, and traps when trapped.
+    w.traps = 1;
     w.calls.clear();
     placeable::remove_from_area(&mut p.object, &mut l, &mut w);
     assert_eq!(&calls(&w)[..5], ["GetArea", "GetArea", "0xa.RemoveStaticBoundingBox(0x80)", "GetArea", "0xa.RemoveObjectFromArea(0x80)"]);
+    assert!(w.calls.contains(&"0xa.traps -= 0x80".to_string()));
     assert_eq!(l.static_box, -1);
     // A mesh that doesn't load: no box, still AddObjectToArea(id, 1).
     let mut w = World { areas: vec![0xa], mesh_loads: false, ..World::default() };
@@ -866,9 +898,9 @@ fn templates_answer_as_each_class_does() {
 #[test]
 fn the_door_box_merges_like_the_x87_compares() {
     let d = Door::new(ObjectId(1));
-    // The vectors are shared across meshes: a mesh that writes nothing keeps the one before's.
+    // Closed walkmesh (i == 0) succeeds and merges with valid open walkmesh (i == 2) while skipping empty i == 1.
     let mut w = World { mesh_boxes: vec![(1, [1.0, 1.0, 1.0], [2.0, 2.0, 2.0]), (0, [9.0; 3], [9.0; 3]), (1, [0.5, 3.0, f32::NAN], [3.0, 1.0, f32::NAN])], ..World::default() };
-    let (min, max, all) = door::mesh_bounding_box(&d, &mut w, [0.0; 3]).unwrap();
-    assert_eq!((min[..2].to_vec(), max[..2].to_vec(), all), (vec![0.5, 1.0], vec![3.0, 2.0], false));
+    let (min, max, closed_ok) = door::mesh_bounding_box(&d, &mut w, [0.0; 3]).unwrap();
+    assert_eq!((min[..2].to_vec(), max[..2].to_vec(), closed_ok), (vec![0.5, 1.0], vec![3.0, 2.0], true));
     assert_eq!((min[2], max[2]), (1.0, 2.0));
 }

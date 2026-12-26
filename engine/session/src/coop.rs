@@ -204,13 +204,24 @@ pub fn password_hash(password: &str) -> [u8; 32] {
     sha256(&input)
 }
 
+/// Per-connection challenge-response digest binding a 32-byte server nonce to `password_hash`,
+/// preventing passive pass-the-hash replay when hosts upgrade handshakes.
+pub fn challenge_response(nonce: &[u8; 32], password: &str) -> [u8; 32] {
+    let pw = password_hash(password);
+    let mut input = Vec::with_capacity(16 + 32 + 32);
+    input.extend_from_slice(b"pr-coop-v4-auth:");
+    input.extend_from_slice(nonce);
+    input.extend_from_slice(&pw);
+    sha256(&input)
+}
+
 /// Constant-time comparison of two 32-byte digests.
 pub fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
     for i in 0..32 {
-        diff |= a[i] ^ b[i];
+        diff |= std::hint::black_box(a[i] ^ b[i]);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 /// LAN/VPN UDP discovery beacon announced by a live co-op host.
@@ -639,7 +650,11 @@ impl<'a> R<'a> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().map_err(|_| DecodeError::Short)?))
     }
     fn f32(&mut self) -> Result<f32, DecodeError> {
-        Ok(f32::from_bits(self.u32()?))
+        let v = f32::from_bits(self.u32()?);
+        if !v.is_finite() {
+            return Err(DecodeError::Invalid("a non-finite float"));
+        }
+        Ok(v)
     }
     fn vec3(&mut self) -> Result<[f32; 3], DecodeError> {
         Ok([self.f32()?, self.f32()?, self.f32()?])
@@ -665,10 +680,13 @@ impl<'a> R<'a> {
         }
         Ok(self.take(n)?.to_vec())
     }
-    fn count(&mut self) -> Result<usize, DecodeError> {
+    fn count(&mut self, min_elem_bytes: usize) -> Result<usize, DecodeError> {
         let n = self.u16()? as usize;
         if n > MAX_ENTRIES {
             return Err(DecodeError::Invalid("a list over the cap"));
+        }
+        if min_elem_bytes > 0 && n.saturating_mul(min_elem_bytes) > self.0.len() {
+            return Err(DecodeError::Short);
         }
         Ok(n)
     }
@@ -733,7 +751,7 @@ pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
         }
         kind::REPLICA => {
             let tick = r.u32()?;
-            let n = r.count()?;
+            let n = r.count(45)?;
             let mut creatures = Vec::with_capacity(n);
             for _ in 0..n {
                 creatures.push(ReplicaEntry {
@@ -750,7 +768,7 @@ pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
                     bonus_hp: r.u32()?,
                 });
             }
-            let n = r.count()?;
+            let n = r.count(5)?;
             let mut doors = Vec::with_capacity(n);
             for _ in 0..n {
                 doors.push(DoorState { id: r.u32()?, state: r.u8()? });
@@ -758,7 +776,7 @@ pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
             Frame::Replica(Replica { tick, creatures, doors })
         }
         kind::SPAWN => {
-            let n = r.count()?;
+            let n = r.count(32)?;
             let mut list = Vec::with_capacity(n);
             for _ in 0..n {
                 list.push(SpawnInfo { id: r.u32()?, template: r.str()?, tag: r.str()?, position: r.vec3()?, facing: r.f32()?, faction: r.u32()?, bic: r.blob(MAX_BIC)? });
@@ -766,7 +784,7 @@ pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
             Frame::Spawn(list)
         }
         kind::GONE => {
-            let n = r.count()?;
+            let n = r.count(4)?;
             let mut ids = Vec::with_capacity(n);
             for _ in 0..n {
                 ids.push(r.u32()?);
@@ -775,20 +793,20 @@ pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
         }
         kind::COMBAT => {
             let mut c = Combat::default();
-            for _ in 0..r.count()? {
+            for _ in 0..r.count(12)? {
                 c.picks.push((r.u32()?, r.i32()?, r.u32()?));
             }
-            for _ in 0..r.count()? {
+            for _ in 0..r.count(8)? {
                 let attacker = r.u32()?;
                 let animation = r.u16()?;
-                let n = r.count()?;
+                let n = r.count(28)?;
                 let mut attacks = Vec::with_capacity(n);
                 for _ in 0..n {
                     attacks.push(read_attack(&mut r)?);
                 }
                 c.rounds.push(Round { attacker, animation, attacks });
             }
-            for _ in 0..r.count()? {
+            for _ in 0..r.count(43)? {
                 c.shots.push(Shot {
                     attacker: r.u32()?,
                     target: r.u32()?,
@@ -802,7 +820,7 @@ pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
                     onward: r.u32()?,
                 });
             }
-            for _ in 0..r.count()? {
+            for _ in 0..r.count(9)? {
                 c.notes.push((r.u32()?, r.u8()?, r.i32()?));
             }
             Frame::Combat(c)
@@ -818,53 +836,166 @@ pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
     Ok(f)
 }
 
-/// The save files a guest is receiving (BNXF pieces into whole files, BNXD the end), with the
-/// checks the wire's numbers need before anything is allocated.
+/// Hard caps on save transfers to prevent OOM amplification from malicious BNXF announcements.
+pub const MAX_SAVE_FILES: usize = 64;
+/// Maximum cumulative announced size across all files in one save transfer (128 MiB; real KOTOR II
+/// slots peak around 38.4 MiB).
+pub const MAX_SAVE_TOTAL: u64 = 128 << 20;
+/// Maximum forward gap beyond the current received length allowed in one out-of-order chunk (1 MiB)
+/// so a tiny chunk at a huge offset cannot trigger large zero-filled allocations.
+const MAX_CHUNK_GAP: usize = 1 << 20;
+
+/// The save files a guest is receiving (BNXF pieces into whole files, BNXD the end), with strict
+/// caps on file count, aggregate bytes, lazy buffer allocation, and non-overlapping interval checks.
 #[derive(Debug, Default)]
 pub struct SaveReceiver {
     files: Vec<(String, Vec<u8>, u32)>,
+    announced_sizes: Vec<u32>,
+    ranges: Vec<Vec<(u32, u32)>>,
     /// Bytes received so far and the sum of the announced sizes.
     pub received: u64,
     pub announced: u64,
     pub done: Option<u32>,
 }
 
+/// Inserts half-open interval `[start, end)` into a sorted disjoint interval list, merging
+/// adjacent ranges and rejecting any overlap or duplicate.
+fn insert_disjoint_range(ranges: &mut Vec<(u32, u32)>, start: u32, end: u32) -> Result<(), ()> {
+    let idx = ranges.partition_point(|&(s, _)| s < start);
+    if idx > 0 && ranges[idx - 1].1 > start {
+        return Err(());
+    }
+    if idx < ranges.len() && ranges[idx].0 < end {
+        return Err(());
+    }
+    let merge_prev = idx > 0 && ranges[idx - 1].1 == start;
+    let merge_next = idx < ranges.len() && ranges[idx].0 == end;
+    match (merge_prev, merge_next) {
+        (true, true) => {
+            ranges[idx - 1].1 = ranges[idx].1;
+            ranges.remove(idx);
+        }
+        (true, false) => ranges[idx - 1].1 = end,
+        (false, true) => ranges[idx].0 = start,
+        (false, false) => ranges.insert(idx, (start, end)),
+    }
+    Ok(())
+}
+
 impl SaveReceiver {
+    /// Clears all state for a new transfer (e.g. after an area transition or reconnect).
+    pub fn reset(&mut self) {
+        self.files.clear();
+        self.announced_sizes.clear();
+        self.ranges.clear();
+        self.received = 0;
+        self.announced = 0;
+        self.done = None;
+    }
+
+    /// Deterministic SHA-256 digest of the received save bundle (files sorted case-insensitively
+    /// by lowercase name, hashing name length, lowercase name, byte length, and file bytes).
+    pub fn bundle_sha256(&self) -> [u8; 32] {
+        let mut order: Vec<(String, &[u8])> = self.files.iter().map(|(n, b, _)| (n.to_ascii_lowercase(), b.as_slice())).collect();
+        order.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut acc = Vec::new();
+        acc.extend_from_slice(b"pr-coop-save-bundle-v1:");
+        acc.extend_from_slice(&(order.len() as u32).to_le_bytes());
+        for (name, bytes) in order {
+            acc.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            acc.extend_from_slice(name.as_bytes());
+            acc.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            acc.extend_from_slice(&sha256(bytes));
+        }
+        sha256(&acc)
+    }
+
     /// One BNXF or BNXD frame; anything else is not the receiver's (false).
     pub fn frame(&mut self, frame: &[u8]) -> Result<bool, String> {
         use crate::bnx::{BnxKind, FrameClass, classify, small};
         match classify(frame) {
             FrameClass::Bnx(BnxKind::SaveChunk) => {
+                if self.done.is_some() {
+                    return Err("a save piece arrived after SaveDone".into());
+                }
                 let c = small::decode_save_chunk(frame).map_err(|e| format!("a save piece: {e:?}"))?;
                 let name = String::from_utf8(c.name).map_err(|_| "a save file name that is not UTF-8".to_string())?;
                 if !safe_name(&name) {
                     return Err(format!("a save file name {name:?} that is not a plain file name"));
                 }
-                let slot = match self.files.iter().position(|f| f.0 == name) {
-                    Some(i) => i,
+                if c.bytes.is_empty() && c.total > 0 {
+                    return Err(format!("empty save piece for non-empty file {name:?}"));
+                }
+                let slot = match self.files.iter().position(|f| f.0.eq_ignore_ascii_case(&name)) {
+                    Some(i) => {
+                        if self.files[i].0 != name {
+                            return Err(format!("case-colliding save file names {:?} and {:?}", self.files[i].0, name));
+                        }
+                        if c.total == 0 {
+                            return Err(format!("duplicate empty save piece for {name:?}"));
+                        }
+                        i
+                    }
                     None => {
-                        self.files.push((name, vec![0; c.total as usize], 0));
-                        self.announced += u64::from(c.total);
+                        if self.files.len() >= MAX_SAVE_FILES {
+                            return Err(format!("save transfer exceeded {MAX_SAVE_FILES} files"));
+                        }
+                        let next_announced = self.announced.checked_add(u64::from(c.total)).ok_or_else(|| "save size overflow".to_string())?;
+                        if next_announced > MAX_SAVE_TOTAL {
+                            return Err(format!("save transfer announced {next_announced} bytes, over the {MAX_SAVE_TOTAL}-byte cap"));
+                        }
+                        self.files.push((name, Vec::with_capacity((c.total as usize).min(64 * 1024)), 0));
+                        self.announced_sizes.push(c.total);
+                        self.ranges.push(Vec::new());
+                        self.announced = next_announced;
                         self.files.len() - 1
                     }
                 };
-                let f = &mut self.files[slot];
-                if f.1.len() != c.total as usize {
-                    return Err(format!("{} announced as {} bytes, then {}", f.0, f.1.len(), c.total));
+                let expected = self.announced_sizes[slot];
+                if expected != c.total {
+                    return Err(format!("{} announced as {} bytes, then {}", self.files[slot].0, expected, c.total));
                 }
-                let at = c.offset as usize;
-                f.1[at..at + c.bytes.len()].copy_from_slice(&c.bytes);
-                f.2 += c.bytes.len() as u32;
-                self.received += c.bytes.len() as u64;
+                let start = c.offset;
+                let len = u32::try_from(c.bytes.len()).map_err(|_| "save piece length overflow".to_string())?;
+                let end = start.checked_add(len).ok_or_else(|| "save piece offset overflow".to_string())?;
+                if end > expected {
+                    return Err(format!("{} piece [{start}..{end}) exceeds announced {expected}", self.files[slot].0));
+                }
+                if len > 0 {
+                    insert_disjoint_range(&mut self.ranges[slot], start, end)
+                        .map_err(|()| format!("overlapping or duplicate save piece [{start}..{end}) for {}", self.files[slot].0))?;
+                    let cur_len = self.files[slot].1.len();
+                    let end_usize = end as usize;
+                    if (start as usize) > cur_len.saturating_add(MAX_CHUNK_GAP) {
+                        return Err(format!("save piece offset {start} jumps too far past {cur_len} for {}", self.files[slot].0));
+                    }
+                    if end_usize > cur_len {
+                        self.files[slot].1.resize(end_usize, 0);
+                    }
+                    self.files[slot].1[start as usize..end_usize].copy_from_slice(&c.bytes);
+                    self.files[slot].2 = self.files[slot].2.checked_add(len).ok_or_else(|| "file byte count overflow".to_string())?;
+                    self.received = self.received.checked_add(u64::from(len)).ok_or_else(|| "received byte count overflow".to_string())?;
+                }
                 Ok(true)
             }
             FrameClass::Bnx(BnxKind::SaveDone) => {
+                if self.done.is_some() {
+                    return Err("duplicate SaveDone".into());
+                }
                 let n = small::decode_save_done(frame).map_err(|e| format!("the save's end: {e:?}"))?;
                 if n as usize != self.files.len() {
                     return Err(format!("the host said {n} files and sent {}", self.files.len()));
                 }
-                if let Some(f) = self.files.iter().find(|f| f.2 as usize != f.1.len()) {
-                    return Err(format!("{} arrived with {} of its {} bytes", f.0, f.2, f.1.len()));
+                for (slot, f) in self.files.iter().enumerate() {
+                    let expected = self.announced_sizes[slot];
+                    let complete = if expected == 0 {
+                        f.1.is_empty() && f.2 == 0
+                    } else {
+                        f.1.len() == expected as usize && f.2 == expected && self.ranges[slot].as_slice() == [(0, expected)]
+                    };
+                    if !complete {
+                        return Err(format!("{} arrived with {} of its {} bytes", f.0, f.2, expected));
+                    }
                 }
                 self.done = Some(n);
                 Ok(true)
@@ -879,9 +1010,33 @@ impl SaveReceiver {
     }
 }
 
-/// A name that stays inside the folder it is written to.
+/// Returns `true` for Windows reserved device base names (`CON`, `PRN`, `AUX`, `NUL`, `COM0-9`, `LPT0-9`).
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let b = upper.as_bytes();
+    b.len() == 4 && (b.starts_with(b"COM") || b.starts_with(b"LPT")) && b[3].is_ascii_digit()
+}
+
+/// A name that stays inside the folder it is written to and is safe on Windows NTFS.
 pub fn safe_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 255 && !name.contains(['/', '\\', ':']) && name != "." && name != ".." && !name.starts_with('.')
+    if name.is_empty() || name.len() > 255 || name.starts_with('.') || name.ends_with('.') || name.contains("..") {
+        return false;
+    }
+    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or("");
+    if stem.is_empty() || is_windows_reserved_stem(stem) {
+        return false;
+    }
+    let Some((_, ext)) = name.rsplit_once('.') else { return false };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "sav" | "res" | "tga" | "jpg" | "jpeg" | "ifo" | "utc" | "bic" | "png" | "json"
+    )
 }
 
 /// The BNXF frames for one file (`chunk` bytes each, the last shorter) and nothing for an
@@ -1024,6 +1179,58 @@ mod tests {
         assert!(r.frame(&save_file_frames("../evil.exe", b"x", 10)[0]).is_err());
         assert!(r.frame(&save_file_frames("C:\\evil", b"x", 10)[0]).is_err());
         assert!(r.frame(&save_file_frames(".hidden", b"x", 10)[0]).is_err());
+        assert!(r.frame(&save_file_frames("CON.sav", b"x", 10)[0]).is_err());
+        assert!(r.frame(&save_file_frames("nul.res", b"x", 10)[0]).is_err());
+        assert!(r.frame(&save_file_frames("COM1.sav", b"x", 10)[0]).is_err());
+        assert!(r.frame(&save_file_frames("payload.exe", b"x", 10)[0]).is_err());
+        assert!(r.frame(&save_file_frames("file.res.", b"x", 10)[0]).is_err());
+    }
+
+    #[test]
+    fn save_receiver_blocks_oom_duplicates_case_collisions_and_late_chunks() {
+        use crate::bnx::small::{encode_save_chunk, encode_save_done};
+        // OOM DoS: announcing > MAX_SAVE_TOTAL across files fails immediately before allocating.
+        let mut r = SaveReceiver::default();
+        assert!(r.frame(&encode_save_chunk(b"a.sav", 0, (MAX_SAVE_TOTAL as u32) + 1, b"x")).is_err());
+        // Huge offset jump in a single file is rejected with zero huge allocation.
+        let mut r = SaveReceiver::default();
+        assert!(r.frame(&encode_save_chunk(b"a.sav", 2 << 20, 4 << 20, b"x")).is_err());
+        // Too many files rejected at MAX_SAVE_FILES.
+        let mut r = SaveReceiver::default();
+        for i in 0..MAX_SAVE_FILES {
+            let name = format!("f{i}.res");
+            assert_eq!(r.frame(&encode_save_chunk(name.as_bytes(), 0, 1, b"a")), Ok(true));
+        }
+        assert!(r.frame(&encode_save_chunk(b"overflow.res", 0, 1, b"a")).is_err());
+        // Duplicate/overlapping chunk rejected instead of passing SaveDone with zeroed hole.
+        let mut r = SaveReceiver::default();
+        let c0 = encode_save_chunk(b"SAVEGAME.sav", 0, 8, b"abcd");
+        assert_eq!(r.frame(&c0), Ok(true));
+        assert!(r.frame(&c0).is_err());
+        assert!(r.frame(&encode_save_chunk(b"SAVEGAME.sav", 2, 8, b"cdef")).is_err());
+        // Case-colliding NTFS filename rejected.
+        assert!(r.frame(&encode_save_chunk(b"savegame.sav", 4, 8, b"efgh")).is_err());
+        // Finishing cleanly and rejecting late chunks after SaveDone.
+        assert_eq!(r.frame(&encode_save_chunk(b"SAVEGAME.sav", 4, 8, b"efgh")), Ok(true));
+        assert_eq!(r.frame(&encode_save_done(1)), Ok(true));
+        assert_ne!(r.bundle_sha256(), [0; 32]);
+        assert!(r.frame(&encode_save_chunk(b"late.res", 0, 1, b"z")).is_err());
+        r.reset();
+        assert!(r.files().is_empty() && r.done.is_none());
+    }
+
+    #[test]
+    fn decode_rejects_non_finite_floats_and_truncated_counts() {
+        let mut bad_move = encode(&Frame::Move(GuestMove { seq: 1, position: [0.0; 3], facing: 0.0, running: false, moving: false }));
+        bad_move[8..12].copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
+        assert!(matches!(decode(&bad_move), Err(DecodeError::Invalid(_))));
+        bad_move[8..12].copy_from_slice(&f32::INFINITY.to_bits().to_le_bytes());
+        assert!(matches!(decode(&bad_move), Err(DecodeError::Invalid(_))));
+        // Truncated count claiming 4096 entries in a 10-byte frame fails cleanly without huge alloc.
+        let mut trunc_replica = b"PRCR".to_vec();
+        trunc_replica.extend_from_slice(&1u32.to_le_bytes());
+        trunc_replica.extend_from_slice(&4096u16.to_le_bytes());
+        assert_eq!(decode(&trunc_replica), Err(DecodeError::Short));
     }
 
     #[test]

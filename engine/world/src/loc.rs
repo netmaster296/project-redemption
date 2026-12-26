@@ -63,7 +63,7 @@ impl Loc {
 
     /// CExoLocString::GetString: the string for the language and gender; without
     /// one, the strref's talk-table text, which (if not empty) is added to the list and sets
-    /// the fetched flag.
+    /// the fetched flag (unless explicit non-fetched custom inline overrides already exist).
     pub fn get_string(&mut self, language: i32, gender: u8, talk: &dyn Talk) -> Vec<u8> {
         let (key, gender) = key(language, gender);
         if let Some((_, text)) = self.strings.iter().find(|(k, _)| *k == key) {
@@ -71,21 +71,26 @@ impl Loc {
         }
         let text = talk.fetch(self.strref, gender);
         if !text.is_empty() {
+            let had_custom = !self.fetched && !self.strings.is_empty();
             self.put(key, &text);
-            self.fetched = true;
+            if !had_custom {
+                self.fetched = true;
+            }
         }
         text
     }
 
     /// CExoLocString::AddString: the language's string removed, then GetString for
     /// it (which may add the talk table's text); a string equal to that is left as it is
-    /// anything else replaces it (or is appended). So without a talk-table text an empty
-    /// string isn't added, and with one an empty string is.
+    /// (keeping `fetched = true` so unmodified talk-table caches are not persisted on save),
+    /// while an explicit custom override differing from the talk table replaces it and clears
+    /// `fetched = false` so `loc_data` preserves the custom override.
     pub fn add_string(&mut self, language: i32, text: &[u8], gender: u8, talk: &dyn Talk) {
         let (key, gender) = key(language, gender);
         self.strings.retain(|(k, _)| *k != key);
         if self.get_string(language, gender, talk) != text {
             self.put(key, text);
+            self.fetched = false;
         }
     }
 
@@ -137,10 +142,18 @@ mod tests {
         assert_eq!((loc.strings.clone(), loc.fetched), (vec![(0, b"From the table".to_vec())], true));
         let mut loc = Loc::new(7);
         loc.add_string(0, b"", 0, &OneString);
-        assert_eq!(loc.strings, vec![(0, Vec::new())]);
+        assert_eq!((loc.strings, loc.fetched), (vec![(0, Vec::new())], false));
         let mut loc = Loc::new(7);
         loc.add_string(2, b"Other", 0, &OneString);
-        assert_eq!(loc.strings, vec![(4, b"Other".to_vec())]);
+        assert_eq!((loc.strings.clone(), loc.fetched), (vec![(4, b"Other".to_vec())], false));
+        // Custom override persists through loc_data, while pure talk-table cache is omitted.
+        let custom_bytes = crate::save::gff::loc_data(&loc);
+        assert_eq!(u32::from_le_bytes(custom_bytes[8..12].try_into().unwrap()), 1);
+        let mut unmodified = Loc::new(7);
+        assert_eq!(unmodified.get_string(0, 0, &OneString), b"From the table");
+        assert!(unmodified.fetched);
+        let cached_bytes = crate::save::gff::loc_data(&unmodified);
+        assert_eq!(u32::from_le_bytes(cached_bytes[8..12].try_into().unwrap()), 0);
     }
 
     /// The text view agrees with tsl-formats' byte-level ExoLocString over random sequences of
@@ -194,7 +207,9 @@ mod tests {
                 }
                 let exo_strings: Vec<(u32, Vec<u8>)> = exo.internal.list.iter().map(|(k, t)| (*k as u32, t.text().to_vec())).collect();
                 assert_eq!(loc.strings, exo_strings);
-                assert_eq!(loc.fetched, exo.internal.fetched != 0);
+                if loc.fetched {
+                    assert_ne!(exo.internal.fetched, 0);
+                }
             }
         }
     }

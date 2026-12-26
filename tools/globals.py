@@ -12,7 +12,7 @@ import sys
 
 def read_gff(data):
     (_, _, s_off, s_cnt, f_off, f_cnt, l_off, l_cnt, d_off, _, fi_off, _, li_off, _) = struct.unpack_from("<4s4s12I", data)
-    labels = [data[l_off + 16 * i : l_off + 16 * i + 16].rstrip(b"\0").decode() for i in range(l_cnt)]
+    labels = [data[l_off + 16 * i : l_off + 16 * i + 16].rstrip(b"\0").decode("latin-1") for i in range(l_cnt)]
 
     def field(i):
         ftype, label, value = struct.unpack_from("<3I", data, f_off + 12 * i)
@@ -39,6 +39,8 @@ def read_gff(data):
 
     def read_struct(i):
         _, value, count = struct.unpack_from("<3I", data, s_off + 12 * i)
+        if count == 0:
+            return {}
         if count == 1:
             indices = [value]
         else:
@@ -48,21 +50,61 @@ def read_gff(data):
     return read_struct(0)
 
 
-def main():
-    top = read_gff(open(sys.argv[1], "rb").read())
+def extract_globals(top):
+    """Returns (booleans, numbers, strings, locations) dicts parsed from GLOBALVARS.res GFF."""
     booleans = {}
-    for i, entry in enumerate(top["CatBoolean"]):
-        booleans[entry["Name"]] = (top["ValBoolean"][i // 8] >> (7 - i % 8)) & 1
+    val_bool = top.get("ValBoolean") or b""
+    for i, entry in enumerate(top.get("CatBoolean") or []):
+        name = entry.get("Name")
+        if name is not None and (i // 8) < len(val_bool):
+            booleans[name] = (val_bool[i // 8] >> (7 - i % 8)) & 1
+
     numbers = {}
-    for i, entry in enumerate(top["CatNumber"]):
-        numbers[entry["Name"]] = struct.unpack("<b", top["ValNumber"][i : i + 1])[0]
-    wanted = sys.argv[2:]
+    val_num = top.get("ValNumber") or b""
+    for i, entry in enumerate(top.get("CatNumber") or []):
+        name = entry.get("Name")
+        if name is not None and i < len(val_num):
+            numbers[name] = struct.unpack("<b", val_num[i : i + 1])[0]
+
+    strings = {}
+    val_str = top.get("ValString") or []
+    for i, entry in enumerate(top.get("CatString") or []):
+        name = entry.get("Name")
+        if name is not None and i < len(val_str):
+            strings[name] = val_str[i].get("String", "")
+
+    locations = {}
+    val_loc = top.get("ValLocation") or b""
+    for i, entry in enumerate(top.get("CatLocation") or []):
+        name = entry.get("Name")
+        off = i * 24
+        if name is not None and off + 24 <= len(val_loc):
+            locations[name] = struct.unpack_from("<6f", val_loc, off)
+
+    return booleans, numbers, strings, locations
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("usage: python tools/globals.py SAVEDIR/GLOBALVARS.res [NAME...]", file=sys.stderr)
+        sys.exit(2)
+    with open(sys.argv[1], "rb") as fh:
+        top = read_gff(fh.read())
+    booleans, numbers, strings, locations = extract_globals(top)
+    wanted = {w.lower() for w in sys.argv[2:]}
+    match = lambda n: not wanted or n.lower() in wanted
     for name, value in booleans.items():
-        if not wanted or name.lower() in (w.lower() for w in wanted):
-            print(f"boolean {name} = {value}")
+        if match(name):
+            print(f"boolean  {name} = {value}")
     for name, value in numbers.items():
-        if not wanted or name.lower() in (w.lower() for w in wanted):
-            print(f"number  {name} = {value}")
+        if match(name):
+            print(f"number   {name} = {value}")
+    for name, value in strings.items():
+        if match(name):
+            print(f"string   {name} = {value!r}")
+    for name, value in locations.items():
+        if match(name):
+            print(f"location {name} = {value}")
 
 
 if __name__ == "__main__":

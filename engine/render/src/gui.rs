@@ -982,6 +982,9 @@ impl Gui {
         if let Kind::Menu(m) = &self.kind {
             draws.extend(m.menu.overlay_draws(w));
         }
+        if let Kind::Trade(t) = &self.kind {
+            draws.extend(t.trade.overlay_draws(w));
+        }
         // The pazaak card being dragged is drawn at the mouse after the panels (CSWGuiPazaakCard::DrawDragDrop).
         if let Kind::Pazaak(p) = &mut self.kind {
             draws.extend(p.ui.drag_overlay(w));
@@ -2555,6 +2558,15 @@ impl Renderer {
             });
         }
         self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[width as f32, height as f32, gamma, 0.0]));
+        if self.textures.len() > 512 {
+            let needed_tex: std::collections::HashSet<&str> = batches
+                .iter()
+                .filter(|b| !b.texture.is_empty())
+                .map(|b| b.texture.as_str())
+                .collect();
+            self.textures.retain(|k, _| needed_tex.contains(k.as_str()));
+            self.versions.retain(|k, _| needed_tex.contains(k.as_str()));
+        }
         for b in &batches {
             if !b.texture.is_empty() {
                 self.texture(host, &b.texture);
@@ -3458,7 +3470,7 @@ impl ApplicationHandler for App {
                     // Escape ends the viewer, but where a screen takes it: a new game's or a level up's box (a message
                     // box answers back, the feats pop-up stays up: gui_chargen.rs `key`).
                     let chargen_box = matches!(&self.gui.kind, Kind::Chargen(c) if c.modal_up());
-                    if code == KeyCode::Escape && !chargen_box && !matches!(self.gui.kind, Kind::SaveLoad(_) | Kind::Options(_)) && self.gui.movies.is_none() && self.gui.front.is_none() && self.gui.dev_modules.is_none() {
+                    if code == KeyCode::Escape && !chargen_box && !matches!(self.gui.kind, Kind::SaveLoad(_) | Kind::Options(_) | Kind::Pazaak(_) | Kind::Trade(_) | Kind::Menu(_)) && self.gui.movies.is_none() && self.gui.front.is_none() && self.gui.dev_modules.is_none() {
                         event_loop.exit();
                     } else {
                         if let Err(e) = self.gui.key(code) {

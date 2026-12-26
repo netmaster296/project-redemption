@@ -17,8 +17,9 @@ fn main() {
                 println!("  --bind ADDR          listen address (default: 0.0.0.0:5123)");
                 println!("  --ttl SECS           lobby expiry without heartbeat (default: 45)");
                 println!("  --max-lobbies N      maximum active lobbies (default: 500)");
-                println!("  --max-per-ip N       maximum lobbies per host IP (default: 4)");
-                println!("  --no-proxy-headers   ignore X-Forwarded-For / CF-Connecting-IP");
+                println!("  --max-per-ip N          maximum lobbies per host IP (default: 4)");
+                println!("  --trust-proxy-headers   trust X-Forwarded-For / CF-Connecting-IP (off by default)");
+                println!("  --no-proxy-headers      ignore X-Forwarded-For / CF-Connecting-IP (default)");
                 return;
             }
             "--bind" => {
@@ -41,6 +42,7 @@ fn main() {
                     cfg.max_per_ip = v.max(1);
                 }
             }
+            "--trust-proxy-headers" => cfg.trust_proxy_headers = true,
             "--no-proxy-headers" => cfg.trust_proxy_headers = false,
             other => eprintln!("redemption-lobby: ignoring unknown flag {other}"),
         }

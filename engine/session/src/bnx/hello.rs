@@ -64,7 +64,11 @@ pub fn encode_hello(hello: &Hello) -> Vec<u8> {
         f.extend_from_slice(&set.count.to_le_bytes());
         f.extend_from_slice(&set.digest);
     }
-    let keys = &hello.keys.as_bytes()[..hello.keys.len().min(MAX_KEYS)];
+    let mut key_end = hello.keys.len().min(MAX_KEYS);
+    while !hello.keys.is_char_boundary(key_end) {
+        key_end -= 1;
+    }
+    let keys = &hello.keys.as_bytes()[..key_end];
     f.extend_from_slice(&(keys.len() as u16).to_le_bytes());
     f.extend_from_slice(keys);
     f
@@ -118,7 +122,11 @@ pub fn decode(frame: &[u8]) -> Result<Frame, DecodeError> {
         KIND_VERDICT => {
             let ok = r.u8()? != 0;
             let len = r.u16()? as usize;
+            if len > MAX_TEXT {
+                return Err(DecodeError::Short);
+            }
             let text = String::from_utf8_lossy(r.take(len)?).into_owned();
+            r.finish()?;
             Ok(Frame::Verdict { ok, text })
         }
         other => Err(DecodeError::Kind(other)),

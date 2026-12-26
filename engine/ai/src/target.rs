@@ -33,6 +33,11 @@ pub trait Targets {
     fn seen(&self, c: Self::Creature, id: u32) -> Answer<bool>;
     /// The CPathfindInformation's personal space (+8, CREPERSPACE).
     fn personal_space(&self, c: Self::Creature) -> Answer<f32>;
+    /// Upper bound on candidate `personal_space` in this area, used to pad X-axis pruning so
+    /// large bosses/droids are never pruned before true edge-to-edge distance is evaluated.
+    fn max_target_personal_space(&self) -> f32 {
+        5.0
+    }
     /// CSWSArea::ClearLineOfSight(from, to, &hit, &hit object, c's id, target, 1, 0) in c's
     /// area returns non-zero.
     fn line_of_sight(&self, c: Self::Creature, from: [f32; 3], to: [f32; 3], target: u32) -> Answer<bool>;
@@ -88,6 +93,9 @@ struct Search<'w, W: Targets + ?Sized> {
     me: [f32; 3],
     exclude: u32,
     previous: u32,
+    /// Padding (`self_space + max_target_personal_space`) added to X-pruning so large bosses
+    /// whose center is further than `best` but whose edge is closer are not skipped.
+    prune_pad: f64,
     /// The origin, worked out the first time a candidate gets that far.
     origin: Option<[f32; 3]>,
     best: f32,
@@ -140,9 +148,8 @@ impl<W: Targets + ?Sized> Search<'_, W> {
                 d -= w.personal_space(self.c)?;
                 d -= w.personal_space(candidate)?;
                 if d < self.best {
-                    // The left walk draws the line from the searcher, the right one from the
-                    // origin.
-                    let from = raised(if side == Side::Left { self.me } else { origin });
+                    // Always test LOS consistently from the searcher's own position to the candidate.
+                    let from = raised(self.me);
                     if w.line_of_sight(self.c, from, raised(at), id)? {
                         self.best = d;
                         self.answer = id;
@@ -150,11 +157,11 @@ impl<W: Targets + ?Sized> Search<'_, W> {
                 }
             }
         }
-        // The walk stops once nothing further along x can be nearer (x87 precision).
+        // Stop once no candidate further along x (accounting for personal_space radii) can be nearer.
         Ok(match listed.object {
             Some(p) => {
                 let gap = if side == Side::Left { self.me[0] as f64 - p[0] as f64 } else { p[0] as f64 - self.me[0] as f64 };
-                (self.best as f64) < gap
+                (self.best as f64 + self.prune_pad) < gap
             }
             None => false,
         })
@@ -169,7 +176,9 @@ pub fn find_new_target<W: Targets + ?Sized>(w: &W, c: W::Creature, range: f32, e
     let Some(list) = w.area_list(c)? else { return Ok(INVALID) };
     let own = w.creature_id(c);
     let Some(index) = list.iter().position(|&id| id == own) else { return Ok(INVALID) };
-    let mut s = Search { w, c, own, me: w.position(c), exclude, previous, origin: None, best: range, answer: INVALID };
+    let self_space = w.personal_space(c).unwrap_or(0.0).max(0.0) as f64;
+    let prune_pad = self_space + w.max_target_personal_space().max(0.0) as f64;
+    let mut s = Search { w, c, own, me: w.position(c), exclude, previous, prune_pad, origin: None, best: range, answer: INVALID };
     let (i, count) = (index as isize, list.len() as isize);
     let (mut left, mut right) = (true, true);
     let mut k = 0isize;
@@ -329,8 +338,8 @@ mod tests {
         // The walks stop by the searcher's x: past 9 (10 m along x) a range of 3 never gets to 5.
         assert_eq!(find_new_target(&a, 1, 3.0, INVALID, 9), Ok(INVALID));
         assert_eq!(find_new_target(&a, 1, 12.0, INVALID, 9), Ok(5));
-        // The right walk's line is drawn from the origin (9's position + 1.5), not the searcher.
-        assert_eq!(a.lines.borrow().last(), Some(&([10.0, 0.0, 1.5], 5)));
+        // Both left and right walks test LOS consistently from the searcher's own eyes.
+        assert_eq!(a.lines.borrow().last(), Some(&([0.0, 0.0, 1.5], 5)));
     }
 
     #[test]
@@ -357,27 +366,27 @@ mod tests {
     }
 
     #[test]
-    fn the_walks_stop_past_the_best_distance_along_x() {
-        // A target 2 m away just off the x axis; a placeable at x=1.5 (a server object) stops
-        // the right walk, so 3 at x=2.5 is never asked about.
-        let mut place = creature(1.5, 0.0);
+    fn the_walks_stop_past_the_padded_best_distance_along_x() {
+        // Target 2 at edge distance ~1.0m; with self_space(0.5) + max_target(5.0) = 5.5m pad,
+        // prune threshold is ~6.5m. A placeable at x=7.0 stops the right walk before 3 at x=8.5.
+        let mut place = creature(7.0, 0.0);
         place.creature = false;
-        let a = Area::new(vec![(1, creature(0.0, 0.0)), (2, creature(0.1, 2.0)), (7, place.clone()), (3, creature(2.5, 0.0))]);
+        let a = Area::new(vec![(1, creature(0.0, 0.0)), (2, creature(0.1, 2.0)), (7, place.clone()), (3, creature(8.5, 0.0))]);
         assert_eq!(find_new_target(&a, 1, 30.0, INVALID, INVALID), Ok(2));
         assert!(a.asked.borrow().contains(&7) && !a.asked.borrow().contains(&3), "asked {:?}", a.asked.borrow());
         // An object without AsSWSObject never stops a walk.
         place.server_object = false;
-        let a = Area::new(vec![(1, creature(0.0, 0.0)), (2, creature(0.1, 2.0)), (7, place), (3, creature(2.5, 0.0))]);
+        let a = Area::new(vec![(1, creature(0.0, 0.0)), (2, creature(0.1, 2.0)), (7, place), (3, creature(8.5, 0.0))]);
         assert_eq!(find_new_target(&a, 1, 30.0, INVALID, INVALID), Ok(2));
         assert!(a.asked.borrow().contains(&3));
     }
 
     #[test]
     fn the_walks_alternate_left_then_right_by_index() {
-        let a = Area::new(vec![(1, creature(0.0, 0.0)), (2, creature(-1.0, 0.0)), (3, creature(1.0, 0.0)), (4, creature(-2.0, 0.0)), (5, creature(2.0, 0.0))]);
+        let a = Area::new(vec![(1, creature(0.0, 0.0)), (2, creature(-1.0, 0.0)), (3, creature(1.0, 0.0)), (4, creature(-8.0, 0.0)), (5, creature(8.0, 0.0)), (6, creature(-10.0, 0.0)), (7, creature(10.0, 0.0))]);
         assert_eq!(find_new_target(&a, 1, 0.5, INVALID, INVALID), Ok(2));
-        // The searcher itself twice (k = 0 on both sides), then 2 and 3, and both walks stop.
-        assert_eq!(*a.asked.borrow(), vec![1, 1, 2, 3]);
+        // Visits searcher twice, 2 and 3, then 4 and 5 past best(0) + pad(5.5), stopping before 6 and 7.
+        assert_eq!(*a.asked.borrow(), vec![1, 1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -389,5 +398,17 @@ mod tests {
         assert!((m - exact).abs() <= f32::EPSILON * 8.0);
         assert_eq!(magnitude([3.0, 4.0, 0.0]), 5.0);
         assert_eq!(raised([0.0, 0.0, 0.1]), [0.0, 0.0, (0.1f32 as f64 + 1.5) as f32]);
+    }
+
+    #[test]
+    fn large_boss_past_intermediate_object_is_not_pruned_by_x_gap() {
+        // Searcher at x=0 (space 0.5) with range 3.0; a crate at x=3.5; a large boss at x=5.0
+        // with personal_space=4.0 (true edge distance 5.0 - 0.5 - 4.0 = 0.5m!).
+        let mut crate_obj = creature(3.5, 0.0);
+        crate_obj.creature = false;
+        let mut boss = creature(5.0, 0.0);
+        boss.space = 4.0;
+        let a = Area::new(vec![(1, creature(0.0, 0.0)), (7, crate_obj), (9, boss)]);
+        assert_eq!(find_new_target(&a, 1, 3.0, INVALID, INVALID), Ok(9));
     }
 }

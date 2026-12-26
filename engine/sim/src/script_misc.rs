@@ -87,6 +87,7 @@ pub const ROUTINES: &[&str] = &[
     "ClearAllEffects",
     "RemoveEffect",
     "RemoveEffectByID",
+    "RemoveEffectByExactMatch",
     // srv-cre-script-creatures (tsl-nwscript's creature_routines / item_routines).
     "GetGoldPieceValue",
     "GetItemACValue",
@@ -383,6 +384,25 @@ fn arm(runner: &mut Runner, observer: &mut dyn Observer, me: u32, routine: &str,
             let number = int(args, 1)?;
             mark_for_removal(runner, me, object(args, 0)?, |e| e.int(0) == Some(number))
         }
+        // RemoveEffectByExactMatch: removes effects matching type, subtype, ints, floats, strings
+        // (used by a_swapimplant for Mandalore's combat implants).
+        "RemoveEffectByExactMatch" => {
+            let wanted = match args.get(1)? {
+                Value::Engine(crate::script::ENGINE_EFFECT, 0) => GameEffect::new(0, 1),
+                Value::Engine(crate::script::ENGINE_EFFECT, h) => match runner.engine_value(*h)? {
+                    Engine::Effect(e) => (**e).clone(),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            mark_for_removal(runner, me, object(args, 0)?, |e| {
+                e.kind == wanted.kind
+                    && e.subtype == wanted.subtype
+                    && e.ints == wanted.ints
+                    && e.floats == wanted.floats
+                    && e.strings == wanted.strings
+            })
+        }
         _ => return None,
     })
 }
@@ -606,7 +626,7 @@ fn adjust_reputation(runner: &mut Runner, observer: &mut dyn Observer, target: u
     let done = HostAnswer::Push(Vec::new());
     let fac_of = |r: &Runner, obj: u32| -> Option<i32> {
         match r.thing(obj)? {
-            Thing::Creature(c) => Some(if c.data.stats.is_pc != 0 { 0 } else { c.data.stats.faction as i32 }),
+            Thing::Creature(c) => Some(if c.data.stats.is_pc != 0 || r.party_member(obj) { 0 } else { c.data.stats.faction as i32 }),
             Thing::Placeable(p) => Some(p.faction as i32),
             Thing::Trigger(tr) => Some(tr.faction as i32),
             _ => None,

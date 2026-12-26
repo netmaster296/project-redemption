@@ -124,9 +124,9 @@ impl<'a> MessageReader<'a> {
         value
     }
 
-    /// : more was read than there is (`size < position`).
+    /// : more was read than there is (`size < position`), or a read wrapped past the end (`wild`).
     pub fn overflowed(&self) -> bool {
-        self.size < self.pos
+        self.wild || self.size < self.pos
     }
 
     pub fn left(&self) -> bool {

@@ -344,11 +344,16 @@ fn list<T>(
 pub fn save_git(area: &Area, objects: &Objects, g: &GitCtx) -> Out {
     let mut w = Out::new(u32::MAX);
     match g.source {
-        Some(src) if src.top.get("VarTable").is_some() => {
-            for label in ["VarTable", "SWVarTable"] {
-                if let Some(f) = src.top.get(label) {
-                    w.push(label, f.clone());
-                }
+        Some(src) if src.top.get("VarTable").is_some() || src.top.get("SWVarTable").is_some() => {
+            if let Some(f) = src.top.get("VarTable") {
+                w.push("VarTable", f.clone());
+            } else {
+                w.list("VarTable", Vec::new());
+            }
+            if let Some(f) = src.top.get("SWVarTable") {
+                w.push("SWVarTable", f.clone());
+            } else {
+                w.structure("SWVarTable", sw_var_table(&[]));
             }
         }
         _ => fresh_variables(&mut w),

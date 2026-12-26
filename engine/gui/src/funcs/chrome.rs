@@ -254,19 +254,18 @@ pub fn load_gui_sounds(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
     if w.ri32(table + C2DA_ROWS)? > 0 {
         let entry = w.scratch(8)?;
         w.tcall(EXO_CTOR, entry, &[])?;
-        let rows = w.r32(table + C2DA_ROWS)?;
+        let rows = w.r32(table + C2DA_ROWS)?.min(254);
         w.w8(this + manager::SOUND_COUNT, rows as u8)?;
-        let count = i32::from(w.r8(this + manager::SOUND_COUNT)? as i8);
-        // movsx; mul 4; seto: a negative count's product overflows and asks for 0xffffffff.
-        let bytes = if count < 0 { u32::MAX } else { count as u32 * 4 };
+        let count = u32::from(w.r8(this + manager::SOUND_COUNT)?);
+        let bytes = count.saturating_mul(4);
         let sources = w.ccall(addr::OPERATOR_NEW, &[bytes])?;
         w.w32(this + manager::SOUNDS, sources)?;
         if w.r32(this + manager::SOUNDS)? != 0 {
-            let mut i = 0i32;
-            while i < i32::from(w.r8(this + manager::SOUND_COUNT)? as i8) {
+            let mut i = 0u32;
+            while i < u32::from(w.r8(this + manager::SOUND_COUNT)?) {
                 let column = w.scratch(8)?;
                 w.tcall(EXO_FROM_TEXT, column, &[S_SOUND_RES_REF])?;
-                let found = w.tcall(C2DA_GET_STRING, table, &[i as u32, column, entry])?;
+                let found = w.tcall(C2DA_GET_STRING, table, &[i, column, entry])?;
                 w.tcall(EXO_DTOR, column, &[])?;
                 if found != 0 {
                     let block = w.ccall(addr::OPERATOR_NEW, &[8])?;
@@ -277,9 +276,9 @@ pub fn load_gui_sounds(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
                     } else {
                         0
                     };
-                    let at = w.r32(this + manager::SOUNDS)?.wrapping_add(4 * i as u32);
+                    let at = w.r32(this + manager::SOUNDS)?.wrapping_add(4 * i);
                     w.w32(at, source)?;
-                    let at = w.r32(this + manager::SOUNDS)?.wrapping_add(4 * i as u32);
+                    let at = w.r32(this + manager::SOUNDS)?.wrapping_add(4 * i);
                     let source = w.r32(at)?;
                     if source != 0 {
                         w.tcall(SOUND_SET_PRIORITY_GROUP, source, &[GUI_SOUND_GROUP])?;
@@ -310,7 +309,7 @@ pub fn aspect(width: i32, height: i32) -> f32 {
 
 pub fn manager_draw(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
     let dt = x87_copy(a(args, 0));
-    let count = w.ri32(this + manager::PANELS + 4)?;
+    let mut count = w.ri32(this + manager::PANELS + 4)?;
     w.ccall(addr::AUR_MAKE_CURRENT, &[])?;
     w.ccall(F_ARROW_PULSE, &[dt])?;
     w.ccall(F_PULSE, &[dt])?;
@@ -342,23 +341,27 @@ pub fn manager_draw(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
         let p = w.elem(this + manager::PANELS, i)?;
         if p == 0 {
             w.tcall(addr::PTR_LIST_DEL_INDEX, this + manager::PANELS, &[i as u32])?;
-            i -= 1;
-        } else if (w.r32(p + crate::obj::panel::FLAGS)? >> 2) & 1 != 0 && w.tcall(F_MANAGER_MODAL_POS, this, &[p])? as i32 == -1 {
-            w.vcall(p, 0x34, &[dt])?;
+            count -= 1;
+        } else {
+            if (w.r32(p + crate::obj::panel::FLAGS)? >> 2) & 1 != 0 && w.tcall(F_MANAGER_MODAL_POS, this, &[p])? as i32 == -1 {
+                w.vcall(p, 0x34, &[dt])?;
+            }
+            i += 1;
         }
-        i += 1;
     }
-    let count = w.ri32(this + manager::MODAL + 4)?;
+    let mut count = w.ri32(this + manager::MODAL + 4)?;
     let mut i = 0i32;
     while i < count {
         let p = w.elem(this + manager::MODAL, i)?;
         if p == 0 {
             w.tcall(addr::PTR_LIST_DEL_INDEX, this + manager::MODAL, &[i as u32])?;
-            i -= 1;
-        } else if (w.r32(p + crate::obj::panel::FLAGS)? >> 2) & 1 != 0 {
-            w.vcall(p, 0x34, &[dt])?;
+            count -= 1;
+        } else {
+            if (w.r32(p + crate::obj::panel::FLAGS)? >> 2) & 1 != 0 {
+                w.vcall(p, 0x34, &[dt])?;
+            }
+            i += 1;
         }
-        i += 1;
     }
     if w.r32(this + manager::DRAGGED)? != 0 {
         w.ccall(AUR_START_LAYER, &[])?;

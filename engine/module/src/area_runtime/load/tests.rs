@@ -80,6 +80,11 @@ fn the_area_load_matches_layout_rooms_to_are_rooms_by_name_and_sizes_its_grid() 
         a.calls,
         ["demand", "header", "layout", "room 0 -> 1", "room 1 -> 0", "git 1", "pth", "release", "tag table", "byte 0x247 = 200"]
     );
+    // A layout with more rooms than ARE rooms does not write past ROOM_COUNT.
+    let mut b = Area { layout_rooms: vec!["unmatched", "M01AA_02A", "m01aa_01a"], are_rooms: vec!["M01AA_02A", "m01aa_01a"], ..Area::default() };
+    assert_eq!(load_area(&mut b, 0), 1);
+    let room_writes: Vec<&String> = b.calls.iter().filter(|c| c.starts_with("room ")).collect();
+    assert_eq!(room_writes, ["room 1 -> 0"]);
     // 40 x 40 cells / 8 = 200; ceil before the truncation.
     assert_eq!(grid_size(0x28, 0x28), 200);
     assert_eq!(grid_size(3, 3), 2);
@@ -247,7 +252,7 @@ fn load_git_reads_a_saves_weather_then_the_lists_in_order() {
     assert_eq!(a.calls[..3], ["exists", "open", "read UseTemplates"]);
     let mut a = Area { git: (true, false), ..Area::default() };
     assert_eq!(load_git(&mut a, 1), 0);
-    assert_eq!(a.calls, ["exists", "open", "close", "release are"]);
+    assert_eq!(a.calls, ["exists", "open", "close"]);
     let mut a = Area::default();
     assert_eq!(load_git(&mut a, 1), 0);
     assert_eq!(a.calls, ["exists"]);
@@ -434,7 +439,7 @@ impl RoomAudio for Audio {
 }
 
 #[test]
-fn the_room_arrays_are_made_again_and_the_index_block_is_never_freed() {
+fn the_room_arrays_are_made_again_and_the_index_block_is_freed() {
     let mut a = Audio::default();
     for (at, v) in [(at::ROOM_NAMES, 0x50), (at::ROOM_ENV_AUDIO, 0x51), (at::ROOM_FORCE, 0x52), (at::ROOM_INDEX, 0x53)] {
         a.fields.insert(at, v);
@@ -449,6 +454,8 @@ fn the_room_arrays_are_made_again_and_the_index_block_is_never_freed() {
             "0x284 = 0x0",
             "free 0x52",
             "0x294 = 0x0",
+            "free 0x53",
+            "0x29c = 0x0",
             "new names 3",
             "0x280 = 0x100",
             "alloc 12",
@@ -463,6 +470,11 @@ fn the_room_arrays_are_made_again_and_the_index_block_is_never_freed() {
             "0x29c = 0x1050",
         ]
     );
+    // When LAYOUT_ROOMS exceeds count, ROOM_INDEX is sized for LAYOUT_ROOMS.
+    let mut b = Audio::default();
+    b.fields.insert(at::LAYOUT_ROOMS, 5);
+    initialize_room_audio_params(&mut b, 2);
+    assert!(b.calls.ends_with(&["alloc 5".to_string(), "0x29c = 0x1050".to_string()]), "{:?}", b.calls);
 }
 
 #[derive(Default)]
@@ -530,17 +542,17 @@ fn the_res_helper_lets_the_old_resource_go_and_takes_the_new_one() {
     h.calls.clear();
     res_helper::set_res_ref(&mut h, resref("201tel"), 1, res_helper::ARE.1);
     assert!(h.calls.is_empty());
-    // Another: the request cancelled (+4 kept), the old released and deleted, one the
+    // Another: the request cancelled and +4 cleared, the old released and deleted, one the
     // resource manager holds taken without a request.
     h.held.insert(resref("202tel"), 0x800);
     h.calls.clear();
     res_helper::set_res_ref(&mut h, resref("202tel"), 0, res_helper::ARE.1);
-    assert_eq!(h.calls, ["cancel 0x700", "release 0x700", "delete 0x700", "field(0x8) = 0x0", "get 2012", "field(0x8) = 0x800", "resref 202tel"]);
-    // Empty: no CRes, held by others so not deleted.
+    assert_eq!(h.calls, ["cancel 0x700", "field(0x4) = 0x0", "release 0x700", "delete 0x700", "field(0x8) = 0x0", "get 2012", "field(0x8) = 0x800", "resref 202tel"]);
+    // Empty: no CRes, held by others so not deleted (and no stale request cancelled).
     h.others = true;
     h.calls.clear();
     res_helper::set_res_ref(&mut h, [0; 16], 0, res_helper::ARE.1);
-    assert_eq!(h.calls, ["cancel 0x800", "release 0x800", "field(0x8) = 0x0", "resref "]);
+    assert_eq!(h.calls, ["release 0x800", "field(0x8) = 0x0", "field(0x8) = 0x0", "resref "]);
     // The destructor with a CRes and a resref: the request cancelled and cleared.
     let mut h = Helper { resref: resref("x"), ..Helper::default() };
     h.fields.insert(res_helper::RES, 0x900);

@@ -385,11 +385,12 @@ pub fn test_safe_location_point(rooms: &impl Rooms, objects: &impl AreaObjects, 
         let mut done = near(end[0], clip.end[0]) && near(end[1], clip.end[1]);
         if !done {
             let beyond = mesh.adjacent_room(edge.ok_or(Bad)?)?;
-            if beyond == -1 {
+            // Treat negative transitions (including -1), out-of-range indices (e.g. TSLRCM
+            // wk_904male.wok transition 8 in a 4-room layout), self-loops, and placeholders
+            // as off-walkmesh boundaries rather than failing the query with Err(Bad).
+            let Some(next) = usize::try_from(beyond).ok().filter(|&n| n < rooms.count() && n != room) else {
                 return Ok(false);
-            }
-            // Past the layout's ends the engine reads outside its room array.
-            let next = usize::try_from(beyond).ok().filter(|&n| n < rooms.count()).ok_or(Bad)?;
+            };
             if rooms.is_placeholder(next) {
                 return Ok(false);
             }
@@ -691,6 +692,30 @@ mod tests {
         assert!(!area.test_safe_location_point(&crowd, [1.0, 1.0, 0.0], &w).unwrap());
         // Across the room border, on the ramp.
         assert!(area.test_safe_location_point(&NoAreaObjects, [4.0, 1.0, 0.0], &w).unwrap());
+    }
+
+    #[test]
+    fn safe_location_treats_out_of_range_transition_as_unsafe_not_err() {
+        use crate::test_mesh::{STONE, materials, room, square};
+        use tsl_formats::bwm::{Vec3, Walkmesh};
+
+        let mut tris = Vec::new();
+        for x in 0..4 {
+            for y in 0..4 {
+                tris.extend(square(x as f32, y as f32, |_, _| 0.0, STONE));
+            }
+        }
+        let wok = Walkmesh::parse(
+            &room(&tris, |a: Vec3, b: Vec3| if a[0] == 4.0 && b[0] == 4.0 { 8 } else { -1 }).write(),
+        )
+        .unwrap();
+        let area = crate::Area {
+            rooms: vec![crate::Room { model: tsl_formats::ResRef::new("wk_904male"), position: [0.0; 3], walkmesh: Some(wok) }],
+            materials: materials(),
+        };
+        let w = walker();
+        // Straddling the x = 4 border whose transition is 8 (>= rooms.count()): Ok(false), not Err(Bad).
+        assert_eq!(area.test_safe_location_point(&NoAreaObjects, [4.0, 2.0, 0.0], &w), Ok(false));
     }
 
     #[test]

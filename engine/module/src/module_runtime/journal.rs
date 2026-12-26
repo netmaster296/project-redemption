@@ -70,12 +70,12 @@ pub fn add_world_journal_entry_strref<H: Journal + ?Sized>(h: &mut H, strref: u3
 }
 
 /// (`strref` false) / (true): the entry with the argument removed
-/// searched from the count down; the players told.
+/// searched from the last entry down; the players told.
 pub fn remove_world_journal_entry<H: Journal + ?Sized>(h: &mut H, value: u32, strref: bool) -> Result<(), Unknown> {
     let message = h.has_message();
-    let mut i = h.count();
+    let mut i = h.count().saturating_sub(1);
     while i >= 0 {
-        let e = h.entry(i).ok_or(Unknown("the world journal's slot past its last entry"))?;
+        let e = h.entry(i).ok_or(Unknown("a world journal entry that can't be read"))?;
         if e.strref == strref && e.d1c == value {
             h.remove_at(i);
             break;
@@ -233,13 +233,17 @@ impl Journal for Entries {
         self.write(at, assign(&Some(e)));
     }
     fn remove_at(&mut self, i: i32) {
-        self.count = self.count.wrapping_sub(1);
+        if self.count <= 0 || i < 0 || i >= self.count {
+            return;
+        }
+        self.count -= 1;
         let mut p = i;
         while p < self.count {
-            let source = self.entry(p.wrapping_add(1));
+            let source = self.entry(p + 1);
             self.write(p, assign(&source));
             p += 1;
         }
+        self.write(self.count, None);
     }
     /// : the block freed (its pointer 0: a read of a slot would fault).
     fn clear(&mut self) {
@@ -265,11 +269,11 @@ mod tests {
     }
 
     #[test]
-    fn entries_go_in_and_come_out_from_the_end_with_the_slot_past_it_read_first() {
+    fn entries_go_in_and_come_out_from_the_end_without_reading_past_count() {
         let mut j = Entries { message: true, players: vec![9], ..Entries::default() };
         assert_eq!(world_journal_index_unique(&j), Ok(1));
         add_world_journal_entry(&mut j, 1, b"Kreia", b"...", 4, 5);
-        // The first Add makes the block: FIRST_CAPACITY slots, the rest as the allocation left them.
+        // The first Add makes the block: FIRST_CAPACITY slots.
         assert_eq!((j.count, j.capacity()), (1, FIRST_CAPACITY));
         add_world_journal_entry_strref(&mut j, 1, 2, 3, 4);
         add_world_journal_entry(&mut j, 2, b"", b"", 0, 0);
@@ -279,27 +283,24 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].d18, None);
         assert_eq!(entries[1].d18, Some(2));
-        // The first read is the slot past the last: a slot the allocation made, never assigned.
-        assert!(remove_world_journal_entry(&mut j, 1, false).is_err());
-        // As if the heap had held zeroes there.
-        j.slots[3] = Some(Entry::default());
+        // Removal starts at count - 1 without touching the uninitialized slot past the end.
         assert_eq!(remove_world_journal_entry(&mut j, 1, false), Ok(()));
         assert_eq!(j.count, 2);
         assert!(j.entry(0).unwrap().strref);
-        // A removal leaves the old last entry in the slot past the end: removing index 2 finds
-        // that copy first, and only lowers the count - the real entry 2
-        // drops past the end: the same journal.
-        assert_eq!(j.entry(2), Some(index(2)));
+        assert_eq!(j.entry(2), None);
         j.sent.clear();
         assert_eq!(remove_world_journal_entry(&mut j, 2, false), Ok(()));
         assert_eq!(j.sent, [(9, Message::Removed(2))]);
         assert_eq!(j.count, 1);
         assert!(j.entry(0).unwrap().strref);
+        assert_eq!(j.entry(1), None);
         clear_world_journal(&mut j);
         assert_eq!((j.count, j.capacity()), (0, 0));
         assert_eq!(j.sent.last(), Some(&(9, Message::Cleared)));
-        // With the block freed, a removal's first read faults in the game.
-        assert!(remove_world_journal_entry(&mut j, 1, false).is_err());
+        // Removing from an empty journal succeeds cleanly without OOB reads.
+        assert_eq!(remove_world_journal_entry(&mut j, 1, false), Ok(()));
+        assert_eq!(j.count, 0);
+        assert!(!j.corrupted);
     }
 
     /// through Add: a full block doubles, the entries below the count carried over
@@ -311,10 +312,9 @@ mod tests {
             j.add(index(i));
         }
         assert_eq!((j.count, j.capacity()), (16, 16));
-        // The slot past the last is past the block: the heap's.
         assert_eq!(j.entry(16), None);
         j.remove_at(15);
-        assert_eq!(j.entry(15), Some(index(16)));
+        assert_eq!(j.entry(15), None);
         // The 16th slot is assigned again, then a 17th entry grows the block.
         j.add(index(17));
         j.add(index(18));
@@ -334,22 +334,21 @@ mod tests {
         assert!(j.corrupted);
     }
 
-    /// Removing an entry twice: the second search finds the copy the first left past the end
-    /// and takes the count of 0 to -1; the next Add writes before the block.
+    /// Removing an entry twice does not match a stale tail copy or drive count below zero.
     #[test]
-    fn a_second_removal_of_the_last_entry_takes_the_count_below_zero() {
+    fn a_second_removal_of_the_last_entry_is_a_safe_noop() {
         let mut j = Entries::default();
         j.add(index(5));
-        j.slots[1] = Some(Entry::default());
         assert_eq!(remove_world_journal_entry(&mut j, 5, false), Ok(()));
-        assert_eq!((j.count, j.entry(0)), (0, Some(index(5))));
+        assert_eq!((j.count, j.entry(0)), (0, None));
         assert_eq!(remove_world_journal_entry(&mut j, 5, false), Ok(()));
-        assert_eq!(j.count, -1);
+        assert_eq!(j.count, 0);
+        assert!(!j.corrupted);
         assert_eq!(world_journal_index_unique(&j), Ok(1));
         assert!(j.entries().is_empty());
         j.add(index(6));
-        assert_eq!(j.count, 0);
-        assert!(j.corrupted);
+        assert_eq!((j.count, j.entry(0)), (1, Some(index(6))));
+        assert!(!j.corrupted);
     }
 
     #[derive(Default)]

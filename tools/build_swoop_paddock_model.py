@@ -516,14 +516,11 @@ def build_paddock_glb(out_path: Path) -> None:
 
 
 if __name__ == "__main__":
-    default_out = (
-        Path(
-            os.environ.get(
-                "PR_PACK_DIR",
-                str(Path(__file__).resolve().parents[1] / "engine" / "target" / "release" / "pack"),
-            )
-        )
-        / "models"
-        / "pr_swoop_paddock.glb"
-    )
-    build_paddock_glb(default_out)
+    import argparse
+
+    repo_root = Path(__file__).resolve().parents[1]
+    default_pack = Path(os.environ.get("PR_PACK_DIR", str(repo_root / "pack")))
+    ap = argparse.ArgumentParser(description="Build pr_swoop_paddock.glb")
+    ap.add_argument("--out-dir", type=Path, default=default_pack / "models", help="Output directory for .glb")
+    args = ap.parse_args()
+    build_paddock_glb(args.out_dir / "pr_swoop_paddock.glb")

@@ -229,10 +229,19 @@ impl CombatRound {
         self.clear_deflection_notes(i);
     }
 
-    /// CSWSCombatRound::ClearAllAttacks: the first five.
+    /// CSWSCombatRound::ClearAllAttacks: resets the first five attacks' byte fields, and clears
+    /// all allocated attack list vectors (including slots >= 5) so heap buffers never leak.
     pub fn clear_all_attacks(&mut self) {
         for i in 0..CLEARED_ATTACKS {
             self.reset_attack(i as u8);
+        }
+        for lists in self.lists.iter_mut().skip(CLEARED_ATTACKS) {
+            lists.effects.clear();
+            lists.self_events.clear();
+            lists.messages.clear();
+            lists.history.clear();
+            lists.attack_debug.clear();
+            lists.damage_debug.clear();
         }
     }
 

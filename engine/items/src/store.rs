@@ -169,21 +169,23 @@ pub fn store_destroy_item<W: World + ?Sized>(w: &mut W, store: u32, item: u32) -
 /// unsigned), as and compute it (a negative percent is a huge
 /// unsigned one).
 pub fn price(cost: u32, percent: u32) -> u32 {
-    cost.wrapping_mul(percent) / 100
+    ((cost as u64).saturating_mul(percent as u64) / 100).min(u32::MAX as u64) as u32
 }
 
 /// (the store screen's buy price, `this` the screen and its store): GetCost
-/// times the store's MarkUp plus OpenStore's bonus mark-up, over 100.
+/// times the store's MarkUp plus OpenStore's bonus mark-up (clamped >= 0), over 100.
 pub fn buy_price<W: World + ?Sized>(w: &W, store: u32, item: u32) -> Answer<u32> {
     let marks = w.store_marks(store)?;
-    Ok(price(cost(w, item)?, (marks.mark_up as u32).wrapping_add(marks.bonus_mark_up as u32)))
+    let percent = marks.mark_up.saturating_add(marks.bonus_mark_up).max(0) as u32;
+    Ok(price(cost(w, item)?, percent))
 }
 
 /// (the sell price): GetCost times MarkDown plus the bonus
-/// mark-down, over 100.
+/// mark-down (clamped >= 0), over 100.
 pub fn sell_price<W: World + ?Sized>(w: &W, store: u32, item: u32) -> Answer<u32> {
     let marks = w.store_marks(store)?;
-    Ok(price(cost(w, item)?, (marks.mark_down as u32).wrapping_add(marks.bonus_mark_down as u32)))
+    let percent = marks.mark_down.saturating_add(marks.bonus_mark_down).max(0) as u32;
+    Ok(price(cost(w, item)?, percent))
 }
 
 /// The store screen's buy button on the server's side: the screen's gold
@@ -206,6 +208,9 @@ pub fn screen_buy<W: World + ?Sized>(w: &mut W, store: u32, item: u32, gold: i32
 /// item sold (the split's, for a stack).
 pub fn screen_sell<W: World + ?Sized>(w: &mut W, store: u32, item: u32, gold: i32) -> Answer<(i32, u32, u32)> {
     let seller = w.player_creature().need()?;
+    if w.item_plot(item) {
+        return Ok((gold, 0, item));
+    }
     let gold = gold.wrapping_add(sell_price(w, store, item)? as i32);
     w.set_gold(seller, gold)?;
     let sold = if w.item_stack(item) < 2 {

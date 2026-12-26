@@ -90,6 +90,10 @@ pub(crate) fn read_at(file: &File, offset: u64, len: usize) -> Result<Vec<u8>> {
     }
     #[cfg(any(windows, unix))]
     {
+        let file_len = file.metadata()?.len();
+        if offset.checked_add(len as u64).is_none_or(|end| end > file_len) {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        }
         let mut buf = vec![0; len];
         let mut done = 0;
         while done < len {

@@ -846,9 +846,13 @@ pub(crate) fn node_scripts(h: &mut dyn Host, d: &dyn Nodes, n: NodeAt) {
 /// cutscenes and computers) is barked instead: its scripts run, the players are dropped, -1.
 pub fn starting_entry(h: &mut dyn Host, d: &dyn Nodes) -> u32 {
     let count = d.start_count();
+    let entry_count = d.entry_count();
     for i in 0..count {
         let at = LinkAt::Start(i);
         let index = d.link_index(at);
+        if index >= entry_count {
+            continue;
+        }
         if !speaker_ok(h, d, index) {
             continue;
         }

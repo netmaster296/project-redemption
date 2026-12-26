@@ -157,11 +157,11 @@ pub fn answer(host: &mut Host<'_>, name: &str, a: &[Value]) -> Option<Answer> {
             }
         }
         "SetGlobalLocation" => {
-            let Some(name) = globals::name_arg(string(a, 0)?) else { return Some(Answer::NotModelled("an empty global name")) };
             let Value::Engine(ENGINE_LOCATION, h) = a.get(1)? else { return None };
             let Some(Engine::Location { position: p, orientation: o }) = host.runner.engine_value(*h).cloned() else {
                 return Some(Answer::NotModelled("a location not made here"));
             };
+            let Some(name) = globals::name_arg(string(a, 0)?) else { return Some(void()) };
             let words = [p[0], p[1], p[2], o[0], o[1], o[2]].map(f32::to_bits);
             match globals::write_location(&host.runner.server.globals, &name, words) {
                 Some(_) => {

@@ -702,17 +702,26 @@ impl Creatures for RulesView<'_> {
     fn level_at_spawn(&self, c: ObjectId) -> u8 {
         self.c(c).pc_level_at_spawn
     }
-    fn stance(&self, _c: ObjectId) -> u8 {
-        0
+    fn stance(&self, c: ObjectId) -> u8 {
+        let cr = self.c(c);
+        let explicit = cr.field(0x1055, 1) as u8;
+        if explicit != 0 {
+            return explicit;
+        }
+        match cr.stats.rules.fury_rank {
+            7..=9 => (cr.stats.rules.fury_rank - 6) as u8,
+            1..=3 => cr.stats.rules.fury_rank as u8,
+            _ => 0,
+        }
     }
     fn size(&self, c: ObjectId) -> i32 {
         self.c(c).creature_size as i32
     }
-    fn attack_target(&self, _c: ObjectId) -> u32 {
-        INVALID.0
+    fn attack_target(&self, c: ObjectId) -> u32 {
+        self.c(c).field(0x0548, 4)
     }
-    fn attempted_attack_target(&self, _c: ObjectId) -> u32 {
-        INVALID.0
+    fn attempted_attack_target(&self, c: ObjectId) -> u32 {
+        self.c(c).field(0x0550, 4)
     }
     /// Effects set it (see invisible, ...); equipping too, not modelled.
     fn sight_and_armor_flags(&self, c: ObjectId) -> u8 {
@@ -721,22 +730,27 @@ impl Creatures for RulesView<'_> {
     fn held_state(&self, c: ObjectId) -> u8 {
         self.c(c).effect_fields.held
     }
-    /// The visible list isn't modelled: nobody is seen.
-    fn visible_entry(&self, _c: ObjectId, _id: u32) -> Answer<Option<(ObjectId, u16)>> {
-        Ok(None)
+    fn visible_entry(&self, c: ObjectId, id: u32) -> Answer<Option<(ObjectId, u16)>> {
+        Ok(self.c(c).perception.iter().position(|p| p.id == id).map(|i| (c, i as u16)))
     }
-    fn visible_seen(&self, _v: (ObjectId, u16)) -> bool {
-        false
+    fn visible_seen(&self, v: (ObjectId, u16)) -> bool {
+        self.c(v.0).perception.get(v.1 as usize).is_some_and(|p| p.flags & 1 != 0)
     }
     fn combat_round(&self, c: ObjectId) -> Option<ObjectId> {
         Some(c)
     }
-    fn dying(&self, _c: ObjectId) -> i32 {
-        0
+    fn dying(&self, c: ObjectId) -> i32 {
+        let cr = self.c(c);
+        i32::from(
+            cr.field(0x10e8, 4) != 0
+                || cr.party_member != 0
+                || cr.player_created != 0
+                || (c.0 != INVALID.0 && (c.0 == self.server.player || self.server.party.contains(&c.0))),
+        )
     }
     /// 0xff as constructed (0 would be total defense).
-    fn state_flag(&self, _c: ObjectId) -> u8 {
-        0xff
+    fn state_flag(&self, c: ObjectId) -> u8 {
+        self.c(c).field(0x1054, 1) as u8
     }
     fn active_form(&self, c: ObjectId) -> i32 {
         self.c(c).current_form as i32
@@ -1327,11 +1341,10 @@ impl EffectLists for RulesView<'_> {
     /// : when the target is a CSWSObject and the creator's list isn't empty, and
     /// none of the target's effects is the creator's, the target leaves the list.
     fn release_effect_target(&mut self, creator: ObjectId, target: u32) -> Answer<()> {
-        let Some(t) = self.creature(ObjectId(target)) else { return Ok(()) };
         if self.c(creator).effect_fields.effects_on.is_empty() {
             return Ok(());
         }
-        let still = t.effects.iter().any(|e| e.creator == creator.0);
+        let still = self.creature(ObjectId(target)).is_some_and(|t| t.effects.iter().any(|e| e.creator == creator.0));
         if !still {
             let list = &mut self.c_mut(creator).effect_fields.effects_on;
             if let Some(i) = list.iter().position(|&x| x == target) {
@@ -1562,10 +1575,8 @@ impl effect_small::SmallWorld for RulesView<'_> {
     fn creature_appearance(&self, c: ObjectId) -> u16 {
         self.c(c).appearance.appearance_type
     }
-    /// The world has no client creatures with a Force shield of their own (the client's copy is
-    /// the renderer's): none.
-    fn client_force_shield(&self, _c: ObjectId) -> Answer<bool> {
-        Ok(false)
+    fn client_force_shield(&self, c: ObjectId) -> Answer<bool> {
+        Ok(self.c(c).effects.iter().any(|e| e.kind == effect_small::TYPE_FORCE_SHIELD))
     }
     /// forceshields.2da, GetINTEntry by row label: a label
     /// the table lacks writes nothing and isn't found.
@@ -1606,7 +1617,7 @@ impl effect_extra::VisualWorld for RulesView<'_> {
         5
     }
     fn object_in_area(&self, o: ObjectId) -> Answer<bool> {
-        Ok(self.c(o).object.area.0 != 0)
+        Ok(self.c(o).object.area != INVALID)
     }
     /// visualeffects.2da's Type_FD for the row labelled with the number.
     fn visual_type(&self, visual: i32) -> Answer<Option<Vec<u8>>> {
@@ -1678,5 +1689,52 @@ mod tests {
         view.set_only_visuals(missing, 1);
         assert_eq!(view.damage_immunity_raw(missing, 0), 0);
         view.set_damage_immunity_raw(missing, 0, 10);
+    }
+
+    #[test]
+    fn wired_rules_view_and_combat_view_queries() {
+        use tsl_combat::Fields;
+        use tsl_rules::effect_extra::VisualWorld;
+        use tsl_rules::effect_small::SmallWorld;
+
+        let tables = RuleTables::load(|_| None);
+        let mut c = Creature::new(ObjectId(10));
+        c.stats.is_pc = 0;
+        c.party_member = 0;
+        c.object.area = INVALID;
+        c.perception.push(crate::creature::Perceived { id: 20, flags: 1 });
+        c.perception.push(crate::creature::Perceived { id: 21, flags: 2 }); // heard only, not seen
+        c.set_field(0x0548, 4, 20);
+        c.set_field(0x0550, 4, 21);
+        c.stats.rules.fury_rank = 8; // Improved Fury -> stance 2 (+3 damage)
+        c.stats.rules.ability_modifiers[3] = 4; // INT mod = +4
+        c.effect_fields.effect_spell_id = 42;
+        c.effect_fields.effects_on.push(999);
+        let mut shield = GameEffect::new(1, 1);
+        shield.kind = effect_small::TYPE_FORCE_SHIELD;
+        c.effects.push(Effect::of(shield));
+
+        let mut view = RulesView::new_mut(&tables, vec![&mut c], RulesServer::default());
+        // Perception visibility wired.
+        let seen_e = view.visible_entry(ObjectId(10), 20).unwrap().unwrap();
+        assert!(view.visible_seen(seen_e));
+        let heard_e = view.visible_entry(ObjectId(10), 21).unwrap().unwrap();
+        assert!(!view.visible_seen(heard_e));
+        assert_eq!(view.visible_entry(ObjectId(10), 99), Ok(None));
+        // Targets, stance, dying, shield, object_in_area, casting_spell, stats_byte(0xf4).
+        assert_eq!(view.attack_target(ObjectId(10)), 20);
+        assert_eq!(view.attempted_attack_target(ObjectId(10)), 21);
+        assert_eq!(view.stance(ObjectId(10)), 2);
+        assert_eq!(view.dying(ObjectId(10)), 0);
+        assert_eq!(view.client_force_shield(ObjectId(10)), Ok(true));
+        assert_eq!(view.object_in_area(ObjectId(10)), Ok(false));
+        assert_eq!(view.casting_spell(ObjectId(10)), 42);
+        assert_eq!(view.stats_byte(ObjectId(10), 0xf4), 4);
+        // release_effect_target cleans despawned targets instead of leaking them.
+        view.release_effect_target(ObjectId(10), 999).unwrap();
+        assert!(view.c(ObjectId(10)).effect_fields.effects_on.is_empty());
+        // Placing in area 0 (a valid ObjectId(0) area) reports object_in_area == true.
+        view.c_mut(ObjectId(10)).object.area = ObjectId(0);
+        assert_eq!(view.object_in_area(ObjectId(10)), Ok(true));
     }
 }

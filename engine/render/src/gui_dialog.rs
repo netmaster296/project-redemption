@@ -508,16 +508,19 @@ fn top_text(w: &mut MemWorld<ResHost>, top: u32, top_label: u32, bar_top: u32, m
     let ideal = w.vcall(top_label + tsl_gui::obj::label::TEXT, V_IDEAL_HEIGHT, &[])? as i32;
     let mut e = extent(w, top_label)?;
     if ideal > w.ri32(top + 0x10)? {
-        w.wi32(top + 0x10, ideal)?;
-        e[3] = ideal;
+        let h = ideal.max(1);
+        w.wi32(top + 0x10, h)?;
+        e[3] = h;
     } else {
         let c = ftol(sw as f64 / CINEMA_ASPECT);
-        let h = (sh - c) / 2 - margin.1 - 5;
+        // Clamp against ultrawide displays (21:9 / 32:9) where `sw / 2.333 > sh` makes
+        // `(sh - c) / 2` negative, which otherwise collapses the top subtitle panel below 1px.
+        let h = ((sh - c) / 2 - margin.1 - 5).max(ideal).max(1);
         w.wi32(top + 0x10, h)?;
         e[3] = h;
     }
     set_extent(w, top_label, e)?;
-    let bar = w.ri32(top + 0x10)? + margin.1;
+    let bar = (w.ri32(top + 0x10)? + margin.1).max(0);
     match bars {
         Some(b) => {
             b.top.layout(0, 0, sw, bar);
@@ -630,7 +633,7 @@ impl Dialog {
         // message label's font and the conversation's colour.
         let top = w.new_panel()?;
         let c = ftol(sw as f64 / CINEMA_ASPECT);
-        let top_h = (sh - c) / 2 - margin.1 - 5;
+        let top_h = ((sh - c) / 2 - margin.1 - 5).max(1);
         for (i, v) in [margin.0, margin.1, sw - 2 * margin.0, top_h].iter().enumerate() {
             w.wi32(top + 4 + 4 * i as u32, *v)?;
         }

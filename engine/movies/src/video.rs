@@ -64,8 +64,10 @@ struct Bundle {
     len: u32,
     tree: Tree,
     /// The values as the reference decoders store them: bytes (the motion values as signed
-    /// bytes) for most, 16-bit for the two DC bundles.
+    /// bytes) for most, 16-bit for the two DC bundles. Grown lazily up to `max_len` so a tiny
+    /// corrupt header with huge dimensions cannot trigger a multi-hundred-MB allocation.
     data: Vec<i16>,
+    max_len: usize,
     /// Where the next chunk goes; None once a zero count ended the bundle for this plane.
     dec: Option<usize>,
     /// The next value a block takes.
@@ -73,8 +75,18 @@ struct Bundle {
 }
 
 impl Bundle {
-    fn new(capacity: usize) -> Bundle {
-        Bundle { len: 0, tree: Tree::default(), data: vec![0; capacity], dec: Some(0), ptr: 0 }
+    fn new(max_len: usize) -> Bundle {
+        Bundle { len: 0, tree: Tree::default(), data: Vec::new(), max_len, dec: Some(0), ptr: 0 }
+    }
+
+    fn ensure_len(&mut self, end: usize) -> bool {
+        if end > self.max_len {
+            return false;
+        }
+        if end > self.data.len() {
+            self.data.resize(end, 0);
+        }
+        true
     }
 
     /// The next chunk's count, when the bundle needs one (it is empty and hasn't ended).
@@ -220,8 +232,14 @@ impl VideoDecoder {
         if !(b'c'..=b'k').contains(&revision) {
             return Err(Error::Unsupported(format!("video revision '{}'", revision as char)));
         }
-        let blocks = width.div_ceil(8) * height.div_ceil(8);
-        let bundles = std::array::from_fn(|i| Bundle::new(if i == INTRA_DC || i == INTER_DC { blocks * 32 } else { blocks * 64 }));
+        if width == 0 || height == 0 || width > 7680 || height > 4800 {
+            return Err(corrupt(format!("invalid frame dimensions {width}x{height}")));
+        }
+        let blocks = width.div_ceil(8).checked_mul(height.div_ceil(8)).ok_or_else(|| corrupt("dimensions overflow"))?;
+        let bundles = std::array::from_fn(|i| {
+            let cap = blocks.saturating_mul(if i == INTRA_DC || i == INTER_DC { 32 } else { 64 });
+            Bundle::new(cap)
+        });
         Ok(VideoDecoder {
             width,
             height,
@@ -253,7 +271,7 @@ impl VideoDecoder {
     /// Decodes one frame's video packet. On an error the last frame stays the frame.
     pub fn decode(&mut self, packet: &[u8]) -> Result<(), Error> {
         let mut b = Bits::new(packet);
-        let total = packet.len() * 8;
+        let total = packet.len().saturating_mul(8);
         let alpha = self.cur.planes.len() == 4;
         let result = (|| {
             if alpha {
@@ -330,12 +348,12 @@ impl VideoDecoder {
         let bundle = &mut self.bundles[RUN];
         let Some(t) = bundle.count(b) else { return Ok(()) };
         let dec = bundle.dec.unwrap_or(0);
-        let end = dec + t;
-        if end > bundle.data.len() {
-            return Err(corrupt("run values past the bundle"));
-        }
+        let end = dec.saturating_add(t);
         if b.left() < 1 {
             return Err(corrupt("run values past the packet"));
+        }
+        if !bundle.ensure_len(end) {
+            return Err(corrupt("run values past the bundle"));
         }
         if b.bit() {
             let v = b.read(4) as i16;
@@ -353,12 +371,12 @@ impl VideoDecoder {
         let bundle = &mut self.bundles[which];
         let Some(t) = bundle.count(b) else { return Ok(()) };
         let dec = bundle.dec.unwrap_or(0);
-        let end = dec + t;
-        if end > bundle.data.len() {
-            return Err(corrupt("motion values past the bundle"));
-        }
+        let end = dec.saturating_add(t);
         if b.left() < 1 {
             return Err(corrupt("motion values past the packet"));
+        }
+        if !bundle.ensure_len(end) {
+            return Err(corrupt("motion values past the bundle"));
         }
         let signed = |b: &mut Bits, v: i32| if v != 0 && b.bit() { -v } else { v };
         if b.bit() {
@@ -388,12 +406,12 @@ impl VideoDecoder {
             }
         }
         let dec = bundle.dec.unwrap_or(0);
-        let end = dec + t;
-        if end > bundle.data.len() {
-            return Err(corrupt("block types past the bundle"));
-        }
+        let end = dec.saturating_add(t);
         if b.left() < 1 {
             return Err(corrupt("block types past the packet"));
+        }
+        if !bundle.ensure_len(end) {
+            return Err(corrupt("block types past the bundle"));
         }
         if b.bit() {
             let v = b.read(4) as i16;
@@ -425,10 +443,14 @@ impl VideoDecoder {
         let bundle = &mut self.bundles[PATTERN];
         let Some(t) = bundle.count(b) else { return Ok(()) };
         let dec = bundle.dec.unwrap_or(0);
-        let end = dec + t;
-        if end > bundle.data.len() {
+        let end = dec.saturating_add(t);
+        if end > bundle.max_len {
             return Err(corrupt("patterns past the bundle"));
         }
+        if b.left() < 2 {
+            return Err(corrupt("patterns past the packet"));
+        }
+        bundle.ensure_len(end);
         for i in dec..end {
             if b.left() < 2 {
                 return Err(corrupt("patterns past the packet"));
@@ -446,12 +468,12 @@ impl VideoDecoder {
         let bundle = &mut self.bundles[COLORS];
         let Some(t) = bundle.count(b) else { return Ok(()) };
         let dec = bundle.dec.unwrap_or(0);
-        let end = dec + t;
-        if end > bundle.data.len() {
-            return Err(corrupt("colours past the bundle"));
-        }
+        let end = dec.saturating_add(t);
         if b.left() < 1 {
             return Err(corrupt("colours past the packet"));
+        }
+        if !bundle.ensure_len(end) {
+            return Err(corrupt("colours past the bundle"));
         }
         let col_high = &self.col_high;
         let col_last = &mut self.col_last;
@@ -488,7 +510,11 @@ impl VideoDecoder {
             return Err(corrupt("DC values past the packet"));
         }
         let mut at = bundle.dec.unwrap_or(0);
-        let end = bundle.data.len();
+        let needed = at.saturating_add(len);
+        if !bundle.ensure_len(needed) {
+            return Err(corrupt("DC values past the bundle"));
+        }
+        let end = bundle.max_len;
         let mut v = b.read(first_bits) as i32;
         if v != 0 && signed && b.bit() {
             v = -v;
@@ -538,6 +564,7 @@ impl VideoDecoder {
         let mut dst = std::mem::take(&mut self.cur.planes[index].data);
         let last = std::mem::take(&mut self.last.planes[index].data);
         let stride = self.cur.planes[index].stride;
+        let rows = self.cur.planes[index].rows;
         let result = (|| {
             if self.revision == b'k' && b.bit() {
                 let fill = b.read(8) as u8;
@@ -591,6 +618,9 @@ impl VideoDecoder {
                             }
                         }
                         SCALED_BLOCK => {
+                            if bx * 8 + 16 > stride || by * 8 + 16 > rows {
+                                return Err(corrupt(format!("16x16 block out of plane at ({bx}, {by})")));
+                            }
                             let mut ublock = [0u8; 64];
                             let sub = self.bundles[SUB_BLOCK_TYPES].byte();
                             match sub {
@@ -1081,5 +1111,72 @@ mod tests {
         // (1600/8 + 511) = 711 -> 10 bits; (100 + 511) -> 10; 200*64 + 511 = 13311 -> 14;
         // 1600 + 511 -> 12; 200*48 + 511 -> 14.
         assert_eq!(lens, vec![10, 10, 14, 12, 10, 10, 10, 10, 14]);
+    }
+
+    #[test]
+    fn rejects_zero_dimensions_and_edge_scaled_block_without_panicking() {
+        assert!(VideoDecoder::with(0, 16, b'i', false).is_err());
+        assert!(VideoDecoder::with(16, 0, b'i', false).is_err());
+        assert!(VideoDecoder::with(0, 0, b'i', false).is_err());
+
+        // Craft a minimal 16x16 (bw=2, bh=2, stride=16, rows=16) revision-'i' packet whose Y plane
+        // places SKIP_BLOCK at bx=0 and SCALED_BLOCK (FILL_BLOCK) at bx=1 (the last column of an
+        // even-width plane). Without the bounds guard this panicked out-of-bounds.
+        struct BitWriter {
+            bytes: Vec<u8>,
+            word: u32,
+            bits: u32,
+        }
+        impl BitWriter {
+            fn new() -> Self {
+                Self { bytes: Vec::new(), word: 0, bits: 0 }
+            }
+            fn put(&mut self, val: u32, n: u32) {
+                for i in 0..n {
+                    let bit = (val >> i) & 1;
+                    self.word |= bit << self.bits;
+                    self.bits += 1;
+                    if self.bits == 32 {
+                        self.bytes.extend_from_slice(&self.word.to_le_bytes());
+                        self.word = 0;
+                        self.bits = 0;
+                    }
+                }
+            }
+            fn finish(mut self) -> Vec<u8> {
+                if self.bits > 0 {
+                    self.bytes.extend_from_slice(&self.word.to_le_bytes());
+                }
+                self.bytes
+            }
+        }
+        let mut bw = BitWriter::new();
+        bw.put(0, 32); // rev 'i' prefix word
+        // 23 Huffman trees (7 bundle trees + 16 col_high trees), all code=0 (4-bit flat identity).
+        for _ in 0..23 {
+            bw.put(0, 4);
+        }
+        // For 16x16 (bw=2), every bundle count field is 10 bits.
+        // BLOCK_TYPES: count=2, non-RLE, [SKIP_BLOCK(0), SCALED_BLOCK(1)].
+        bw.put(2, 10);
+        bw.put(0, 1);
+        bw.put(SKIP_BLOCK as u32, 4);
+        bw.put(SCALED_BLOCK as u32, 4);
+        // SUB_BLOCK_TYPES: count=1, RLE, FILL_BLOCK(6).
+        bw.put(1, 10);
+        bw.put(1, 1);
+        bw.put(FILL_BLOCK as u32, 4);
+        // COLORS: count=1, RLE, color=0x00.
+        bw.put(1, 10);
+        bw.put(1, 1);
+        bw.put(0, 4);
+        bw.put(0, 4);
+        // Remaining 6 bundles (PATTERN, X_OFF, Y_OFF, INTRA_DC, INTER_DC, RUN): count=0.
+        for _ in 0..6 {
+            bw.put(0, 10);
+        }
+        let mut d = VideoDecoder::with(16, 16, b'i', false).unwrap();
+        let err = d.decode(&bw.finish()).unwrap_err();
+        assert!(matches!(err, Error::Corrupt(ref m) if m.contains("16x16 block out of plane")), "{err:?}");
     }
 }

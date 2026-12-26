@@ -7,14 +7,14 @@ use tsl_audio::files::{self, SoundFiles, Stream};
 use tsl_resman::{Kind, ResMan};
 
 pub const USAGE: &str = "\
-usage: tsl audio info FILE|NAME         what the sound is: where the game finds it, its wrapper
-                                        and codec, the length the game computes, and decoded
-       tsl audio decode FILE|NAME OUT   decode it to a 16-bit PCM WAVE file (to listen to)
-       tsl audio area MODULE SECONDS OUT [--at X,Y,Z] [--night]
-                                        the area's sound as tsl-audio plays it (music, ambience,
-                                        sound objects) for SECONDS, heard at the entry point (or
-                                        X,Y,Z) facing its way, mixed into a stereo WAVE file; prints
-                                        what started when and the levels second by second
+usage: redemption-cli audio info FILE|NAME         what the sound is: where the game finds it, its wrapper
+                                                   and codec, the length the game computes, and decoded
+       redemption-cli audio decode FILE|NAME OUT   decode it to a 16-bit PCM WAVE file (to listen to)
+       redemption-cli audio area MODULE SECONDS OUT [--at X,Y,Z] [--night]
+                                                   the area's sound as tsl-audio plays it (music, ambience,
+                                                   sound objects) for SECONDS, heard at the entry point (or
+                                                   X,Y,Z) facing its way, mixed into a stereo WAVE file; prints
+                                                   what started when and the levels second by second
 
 NAME is looked up where the game looks: override/ and the BIFs (a sample, type WAV), then
 StreamSounds, StreamMusic and StreamVoice (MP3, then WAV).";
@@ -100,7 +100,7 @@ pub fn run(game: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Error
                         pcm.rate,
                         pcm.channels,
                         pcm.frames(),
-                        pcm.frames() as f64 / pcm.rate as f64,
+                        if pcm.rate > 0 { pcm.frames() as f64 / pcm.rate as f64 } else { 0.0 },
                         peak_dbfs(&pcm),
                         if pcm.bad_frames > 0 { format!(", {} MP3 frames skipped", pcm.bad_frames) } else { String::new() }
                     ),
@@ -114,7 +114,8 @@ pub fn run(game: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Error
             let f = find(game, target)?.into_iter().next().ok_or("not found")?;
             let pcm = decode::decode(&f.data)?;
             std::fs::write(out, wave(&pcm))?;
-            println!("wrote {out} from {} ({} Hz, {} ch, {:.3} s)", f.place, pcm.rate, pcm.channels, pcm.frames() as f64 / pcm.rate as f64);
+            let secs = if pcm.rate > 0 { pcm.frames() as f64 / pcm.rate as f64 } else { 0.0 };
+            println!("wrote {out} from {} ({} Hz, {} ch, {:.3} s)", f.place, pcm.rate, pcm.channels, secs);
             Ok(())
         }
         Some("area") => area(game, &args[1..]),
@@ -275,21 +276,23 @@ fn area(game: &Path, args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
 
 /// A 16-bit PCM WAVE file.
 pub(crate) fn wave(pcm: &Pcm) -> Vec<u8> {
-    let data_len = pcm.samples.len() as u32 * 2;
+    let max_samples = (u32::MAX as usize - 36) / 2;
+    let samples = &pcm.samples[..pcm.samples.len().min(max_samples)];
+    let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
     out.extend(b"RIFF");
-    out.extend((36 + data_len).to_le_bytes());
+    out.extend((36u32 + data_len).to_le_bytes());
     out.extend(b"WAVEfmt ");
     out.extend(16u32.to_le_bytes());
     out.extend(1u16.to_le_bytes());
     out.extend(pcm.channels.to_le_bytes());
     out.extend(pcm.rate.to_le_bytes());
-    out.extend((pcm.rate * pcm.channels as u32 * 2).to_le_bytes());
-    out.extend((pcm.channels * 2).to_le_bytes());
+    out.extend((pcm.rate.saturating_mul(pcm.channels as u32).saturating_mul(2)).to_le_bytes());
+    out.extend((pcm.channels.saturating_mul(2)).to_le_bytes());
     out.extend(16u16.to_le_bytes());
     out.extend(b"data");
     out.extend(data_len.to_le_bytes());
-    for s in &pcm.samples {
+    for s in samples {
         out.extend(s.to_le_bytes());
     }
     out

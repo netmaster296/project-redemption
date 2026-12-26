@@ -88,6 +88,13 @@ impl Party {
         self.creatures.iter().position(|&c| c == id).and_then(|i| self.npcs.get(i).copied())
     }
 
+    /// The non-negative NPC slot (0..11) for a party companion creature (None for PC or outsiders).
+    pub fn npc_of_creature(&self, id: u32) -> Option<i32> {
+        self.npc_of(id)
+            .filter(|&n| n >= 0)
+            .or_else(|| self.npc_objects.iter().find_map(|(&n, &cid)| (cid == id && n >= 0).then_some(n)))
+    }
+
     /// The creature of a member NPC, `GetNPCObject` for one that has joined.
     pub fn creature_of_npc(&self, npc: i32) -> Option<u32> {
         if npc < 0 {

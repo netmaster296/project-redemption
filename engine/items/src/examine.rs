@@ -1220,7 +1220,6 @@ pub fn defense<E: Examine + ?Sized>(e: &mut E, item: &Item, out: &mut Exo) -> An
 pub fn miscellaneous<E: Examine + ?Sized>(e: &mut E, item: &Item, out: &mut Exo) -> Ans<()> {
     let mut s = Strings::default();
     let mut line = Exo::new();
-    let mut number: Option<i32> = None;
 
     // CastSpell's uses, by cost value: the total (a variable kept from one property to the
     // next; cost values outside 1-18 leave it).
@@ -1305,9 +1304,19 @@ pub fn miscellaneous<E: Examine + ?Sized>(e: &mut E, item: &Item, out: &mut Exo)
                     if count > 0 {
                         out.append(b", ");
                     }
-                    scanned(s.cost.bytes(), Some(b'-'), &mut number)?;
-                    line.assign(&format("%d", &[Arg::Int(written(number)?)]));
-                    out.append_all(&[s.subtype.bytes(), b" -", line.bytes()]);
+                    let mut parsed = None;
+                    let _ = scanned(s.cost.bytes(), Some(b'-'), &mut parsed);
+                    if let Some(n) = parsed {
+                        line.assign(&format("%d", &[Arg::Int(n.abs())]));
+                        out.append_all(&[s.subtype.bytes(), b" -", line.bytes()]);
+                    } else if let Ok(text) = std::str::from_utf8(s.cost.bytes())
+                        && let Ok(n) = text.trim().parse::<i32>()
+                    {
+                        line.assign(&format("%d", &[Arg::Int(n.abs())]));
+                        out.append_all(&[s.subtype.bytes(), b" -", line.bytes()]);
+                    } else {
+                        out.append_all(&[s.subtype.bytes(), b" ", s.cost.bytes()]);
+                    }
                     count += 1;
                 }
                 _ => {}
@@ -1388,19 +1397,31 @@ pub fn miscellaneous<E: Examine + ?Sized>(e: &mut E, item: &Item, out: &mut Exo)
                 property_strings(e, p.kind, p.subtype, 0xffff, 0xff, &mut s, false)?;
                 out.append_all(&[s.name.bytes(), COLON, s.subtype.bytes(), NL2]);
             }
-            // Damage_Vulnerability (18).
+            // Damage_Vulnerability (18): standard entries use cost table 22 with param 0xff;
+            // only fall back to chance_duration_dc when a real param row is present and readable.
             18 if !above() => {
-                property_strings(e, p.kind, p.subtype, 0xffff, 0xff, &mut s, false)?;
-                let (chance, duration, _) = chance_duration_dc(e, p.cost_value, p.param_value)?;
-                let seconds = gui(e, 0xbb06)?;
-                let chance_label = gui(e, 0x96ae)?;
-                line.assign(&format(
-                    "%d%% %s, %d%s ",
-                    &[Arg::Int(chance), Arg::Str(Some(&chance_label)), Arg::Int(duration.wrapping_mul(3)), Arg::Str(Some(&seconds))],
-                ));
-                let vs = gui(e, 0x573)?;
-                let label = gui(e, 0xa3aa)?;
-                out.append_all(&[&label, COLON, line.bytes(), &vs, b" ", s.subtype.bytes(), NL2]);
+                if p.param_value != 0xff
+                    && let Ok((chance, duration, _)) = chance_duration_dc(e, p.cost_value, p.param_value)
+                {
+                    property_strings(e, p.kind, p.subtype, 0xffff, 0xff, &mut s, false)?;
+                    let seconds = gui(e, 0xbb06)?;
+                    let chance_label = gui(e, 0x96ae)?;
+                    line.assign(&format(
+                        "%d%% %s, %d%s ",
+                        &[Arg::Int(chance), Arg::Str(Some(&chance_label)), Arg::Int(duration.wrapping_mul(3)), Arg::Str(Some(&seconds))],
+                    ));
+                    let vs = gui(e, 0x573)?;
+                    let label = gui(e, 0xa3aa)?;
+                    out.append_all(&[&label, COLON, line.bytes(), &vs, b" ", s.subtype.bytes(), NL2]);
+                } else {
+                    property_strings(e, p.kind, p.subtype, p.cost_value, 0xff, &mut s, false)?;
+                    let label = if s.name.bytes().is_empty() { gui(e, 0xa3aa)? } else { s.name.bytes().to_vec() };
+                    if s.cost.bytes().is_empty() {
+                        out.append_all(&[&label, COLON, s.subtype.bytes(), NL2]);
+                    } else {
+                        out.append_all(&[&label, COLON, s.subtype.bytes(), b" ", s.cost.bytes(), NL2]);
+                    }
+                }
             }
             // DecreaseAbilityScore (19): "Subtype: cost".
             19 if !above() => {
@@ -1410,10 +1431,15 @@ pub fn miscellaneous<E: Examine + ?Sized>(e: &mut E, item: &Item, out: &mut Exo)
             // ImprovedMagicResist (25): "Force Resist: +n", n sscanf("%s %d") of "Bonus 10".
             25 if !above() => {
                 property_strings(e, p.kind, p.subtype, p.cost_value, 0xff, &mut s, false)?;
-                scanned(s.cost.bytes(), None, &mut number)?;
-                line.assign(&format("%d", &[Arg::Int(written(number)?)]));
+                let mut parsed = None;
+                let _ = scanned(s.cost.bytes(), None, &mut parsed);
                 let label = gui(e, 0xa3ca)?;
-                out.append_all(&[&label, b": +", line.bytes(), NL2]);
+                if let Some(n) = parsed {
+                    line.assign(&format("%d", &[Arg::Int(n)]));
+                    out.append_all(&[&label, b": +", line.bytes(), NL2]);
+                } else {
+                    out.append_all(&[&label, COLON, s.cost.bytes(), NL2]);
+                }
             }
             // Light (29), True_Seeing (47), Freedom_of_Movement (50): the name.
             29 | 47 | 50 => {
@@ -1524,5 +1550,66 @@ impl Writer {
             Writer::Defense => defense(e, item, out),
             Writer::Miscellaneous => miscellaneous(e, item, out),
         }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    struct StubExamine;
+    impl Examine for StubExamine {
+        fn base_item(&mut self, _: i32) -> Ans<Option<Base>> {
+            Ok(Some(Base::default()))
+        }
+        fn int(&mut self, table: Table<'_>, _row: i32, column: &str) -> Ans<(Option<i32>, bool)> {
+            let v = match (table, column) {
+                (Table::Rules(Rules::ItemPropDef), "GameStrRef") => Some(100),
+                (Table::Rules(Rules::ItemPropDef), "CostTableResRef") => Some(1),
+                (Table::Loaded(_), "Name") => Some(200),
+                (Table::Cost(_), "Name") => Some(201),
+                _ => None,
+            };
+            Ok((v, v.is_some()))
+        }
+        fn string(&mut self, table: Table<'_>, _row: i32, column: &str) -> Ans<(Vec<u8>, bool)> {
+            match (table, column) {
+                (Table::Rules(Rules::ItemPropDef), "SubTypeResRef") => Ok((b"sub".to_vec(), true)),
+                (Table::Cost(_), "Cost") => Ok((b"-1".to_vec(), true)),
+                _ => Ok((Vec::new(), false)),
+            }
+        }
+        fn load(&mut self, _: &[u8]) -> Ans<bool> { Ok(true) }
+        fn gui_string(&mut self, _: u32) -> Ans<Vec<u8>> { Ok(b"Gui".to_vec()) }
+        fn simple_string(&mut self, id: u32) -> Ans<Vec<u8>> {
+            Ok(match id {
+                100 => b"Reduced Saves".to_vec(),
+                200 => b"Cold".to_vec(),
+                201 => b"-1".to_vec(),
+                _ => b"Text".to_vec(),
+            })
+        }
+        fn player_name(&mut self) -> Ans<Option<Vec<u8>>> { Ok(Some(b"Exile".to_vec())) }
+        fn party_npc(&mut self, _: i32) -> Ans<Option<i32>> { Ok(None) }
+        fn description(&mut self) -> Ans<Vec<u8>> { Ok(b"Desc".to_vec()) }
+    }
+
+    #[test]
+    fn reduced_saves_and_damage_vulnerability_format_without_declining() {
+        let item = Item {
+            base: 1,
+            active: vec![],
+            passive: vec![
+                Property { kind: 0x21, subtype: 0, cost_table: 1, cost_value: 1, param: 0xff, param_value: 0xff, upgrade: 0xff, useable: 1, uses_per_day: 0 },
+                Property { kind: 18, subtype: 0, cost_table: 1, cost_value: 1, param: 0xff, param_value: 0xff, upgrade: 0xff, useable: 1, uses_per_day: 0 },
+            ],
+            upgrades: 0,
+            stack: 1,
+            charges: 0,
+            max_charges: 0,
+        };
+        let mut e = StubExamine;
+        let out = examine(&mut e, &item).expect("examine must not return Err(Decline)");
+        assert!(!out.is_empty());
     }
 }

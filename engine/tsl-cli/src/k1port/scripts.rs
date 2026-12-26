@@ -72,7 +72,7 @@ fn effect(ins: &Instruction, defs: &Definitions) -> Option<(usize, usize)> {
         Op::Add | Op::Sub | Op::Mul | Op::Div => pair(ins.qualifier),
         Op::Neg | Op::Comp | Op::NotI => (4, 4),
         Op::MovSp => match ins.arg {
-            Arg::Int(n) if n <= 0 => ((-n) as usize, 0),
+            Arg::Int(n) if n <= 0 => (n.unsigned_abs() as usize, 0),
             _ => return None,
         },
         Op::Destruct => match ins.arg {

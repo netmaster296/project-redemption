@@ -285,17 +285,17 @@ fn ending() -> [Call; 2] {
 // --- the shared helpers ---------------------------------------------------------------------------
 
 #[test]
-fn the_disarm_dc_takes_the_difficulty_and_a_byte_wraps() {
+fn the_disarm_dc_takes_the_difficulty_and_saturates_without_wrapping() {
     let t = trap(TrapOn::Trigger, 20, INVALID);
     assert_eq!((disarm_dc(&t, 0), disarm_dc(&t, 1), disarm_dc(&t, 2)), (15, 20, 25));
     // A trigger's is an int, at least 1.
     assert_eq!(disarm_dc(&trap(TrapOn::Trigger, 3, INVALID), 0), 1);
     assert_eq!(disarm_dc(&trap(TrapOn::Trigger, -40, INVALID), 2), 1);
-    // A door's byte plus -5 wraps (3 - 5 = 254); a wrap to 0 is 1.
-    assert_eq!(disarm_dc(&trap(TrapOn::Door, 3, INVALID), 0), 254);
+    // A door/placeable byte saturates to 1..=255 instead of wrapping on Easy/Hard.
+    assert_eq!(disarm_dc(&trap(TrapOn::Door, 3, INVALID), 0), 1);
     assert_eq!(disarm_dc(&trap(TrapOn::Placeable, 5, INVALID), 0), 1);
     assert_eq!(disarm_dc(&trap(TrapOn::Placeable, 0, INVALID), 1), 1);
-    assert_eq!(disarm_dc(&trap(TrapOn::Door, 253, INVALID), 2), 2);
+    assert_eq!(disarm_dc(&trap(TrapOn::Door, 253, INVALID), 2), 255);
 }
 
 #[test]
@@ -664,12 +664,12 @@ fn the_set_walks_to_a_metre_short_of_its_point() {
             Call::SetFlag { id: ME, flag: Flag::Faced, value: 1 },
         ]
     );
-    // Within 1.5 m of that spot it doesn't walk: it faces (an object action, at the target id).
-    // The point (10.25, 10) puts the spot at (11.25, 10), 1.25 m away.
+    // Within 1.5 m of that spot it doesn't walk: for ground targets it faces the target point
+    // (not INVALID).
     let near = set_node(INVALID, [10.25, 10.0, 0.0]);
     let mut m = Mock::new();
     ai_action_set_mine(&mut m, &node(&near)).unwrap();
-    assert_eq!(m.calls[2], front(kind::CHANGE_FACING_OBJECT, vec![Param::Object(INVALID)]));
+    assert_eq!(m.calls[2], front(kind::CHANGE_FACING_POINT, vec![Param::Float(10.25), Param::Float(10.0), Param::Float(0.0)]));
 }
 
 #[test]
@@ -772,12 +772,11 @@ fn the_set_traps_a_door_with_byte_dcs_and_a_delayed_event() {
 }
 
 #[test]
-fn the_set_on_a_trapped_placeable_still_uses_the_item() {
+fn the_set_on_a_trapped_placeable_does_not_consume_the_mine() {
     let p = set_node(CHEST, [0.0; 3]);
     let mut m = Mock::new().working();
     ai_action_set_mine(&mut m, &node(&p)).unwrap();
-    assert!(!m.calls.iter().any(|c| matches!(c, Call::ArmTrap { .. } | Call::TriggerCreator { .. })));
-    assert_eq!(m.calls[1], Call::SetStackSize { item: ITEM, size: 2 });
+    assert!(!m.calls.iter().any(|c| matches!(c, Call::ArmTrap { .. } | Call::TriggerCreator { .. } | Call::SetStackSize { .. })));
     assert_eq!(m.next_id, 0x100, "no trigger made");
 }
 

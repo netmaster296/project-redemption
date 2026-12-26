@@ -555,3 +555,30 @@ fn dropping_the_transport_ends_its_connections() {
     drop(host);
     assert_eq!(take(&mut guest), None);
 }
+
+#[test]
+fn coop_prcm_and_prcr_frames_coalesce_and_zero_length_frame_closes_link() {
+    let (mut host, addr) = host_on_loopback(1, quick());
+    let mut guest = dial(addr);
+    connected(&mut host);
+    host.hold_writes(true);
+    let r1 = b"PRCR\x01\0\0\0".to_vec();
+    let r2 = b"PRCR\x02\0\0\0".to_vec();
+    let m1 = b"PRCM\x01\0\0\0".to_vec();
+    let m2 = b"PRCM\x02\0\0\0".to_vec();
+    let other = b"PRCNhello".to_vec();
+    host.send(p(1), r1).unwrap();
+    host.send(p(1), other.clone()).unwrap();
+    host.send(p(1), m1).unwrap();
+    host.send(p(1), r2.clone()).unwrap();
+    host.send(p(1), m2.clone()).unwrap();
+    assert_eq!(host.stats(p(1)).unwrap().coalesced, 2);
+    host.hold_writes(false);
+    assert_eq!(take(&mut guest), Some(other));
+    assert_eq!(take(&mut guest), Some(r2));
+    assert_eq!(take(&mut guest), Some(m2));
+    // Sending a 0-byte frame header closes the link with a protocol error.
+    guest.write_all(&0u32.to_le_bytes()).unwrap();
+    let events = poll_until(&mut host, |e| e.iter().any(|e| matches!(e, Event::Closed { .. })));
+    assert!(matches!(events.last(), Some(Event::Closed { reason: CloseReason::Error(msg), .. }) if msg == "a 0-byte frame"), "{events:?}");
+}

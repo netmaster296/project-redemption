@@ -203,7 +203,8 @@ fn decimal_key(s: &str) -> (String, i64) {
     let all = format!("{int}{frac}");
     let lead = all.len() - all.trim_start_matches('0').len();
     let digits = all.trim_matches('0').to_string();
-    (digits, int.len() as i64 - lead as i64 - 1 + exp)
+    let shift = (int.len() as i64).saturating_sub(lead as i64).saturating_sub(1);
+    (digits, shift.saturating_add(exp))
 }
 
 /// `__ld12tof` rounds the CRT's 80-bit value to an f32 by looking at the first dropped bit and at
@@ -214,7 +215,7 @@ fn decimal_key(s: &str) -> (String, i64) {
 /// about 19 significant digits) can still differ by one ulp when they fall within about 2^-40 of a halfway
 /// point: not reproduced.
 fn crt_round(s: &str, nearest: f32) -> f32 {
-    if !nearest.is_finite() {
+    if !nearest.is_finite() || nearest == 0.0 {
         return nearest;
     }
     let bits = nearest.to_bits() & 0x7fff_ffff;
@@ -474,5 +475,9 @@ mod tests {
         assert_eq!(scan_int(b"x", 0), None);
         assert_eq!(scan_int(b" -12ab", 0), Some((-12, 4)));
         assert_eq!(scan_int(b"4294967297", 0), Some((1, 10))); // the CRT's accumulator wraps
+        // Extreme negative/positive exponents must not overflow i64 in decimal_key.
+        assert_eq!(f("0.1e-9223372036854775808").map(|r| r.0), Some(0.0));
+        let _ = decimal_key("0.1e-9223372036854775808");
+        let _ = decimal_key("123456.7e9223372036854775807");
     }
 }

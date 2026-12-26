@@ -80,7 +80,7 @@ fn picture(width: i32) -> i32 {
     (f64::from(width) / ASPECT) as i32
 }
 
-/// Each bar's height: `ftol((height - picture) / 2.0)`.
+/// Each bar's height: `ftol((height - picture) / 2.0)` (raw engine formula; negative on ultrawide).
 pub fn bar(window: (i32, i32)) -> i32 {
     (f64::from(window.1 - picture(window.0)) / 2.0) as i32
 }
@@ -106,7 +106,7 @@ impl Letterbox {
 
     pub fn top_bar(&mut self) {
         let (w, _) = self.window;
-        let b = bar(self.window);
+        let b = bar(self.window).max(0);
         self.start = 0;
         self.target = [0, 0, w, b];
         self.extent = [0, 0, w, 0];
@@ -116,7 +116,7 @@ impl Letterbox {
 
     pub fn bottom_bar(&mut self) {
         let (w, h) = self.window;
-        let b = bar(self.window);
+        let b = bar(self.window).max(0);
         self.base = h;
         let top = h - b;
         let floor = f64::from(h) - f64::from(self.scale) * BOTTOM_MIN;

@@ -380,7 +380,13 @@ impl InertialState {
             let r0 = quat_to_rotvec(dq0);
             let w_out = out_ang_vel.get(i).copied().unwrap_or(Vec3::ZERO);
             let w_in = in_ang_vel.get(i).copied().unwrap_or(Vec3::ZERO);
-            let dw_spatial = w_out - dq0 * w_in;
+            let mut dw_spatial = w_out - dq0 * w_in;
+            // When chaining into a high-speed 360° root spin (|w_in| > 8 rad/s), damp rootdummy's
+            // velocity-mismatch impulse so quintic inertialization blends the entry angle smoothly
+            // without braking or reversing the first 2-3 frames of the spin.
+            if is_root && w_in.length() > 8.0 {
+                dw_spatial *= 0.25;
+            }
             let mut dr0 = left_jacobian_inv(r0, dw_spatial);
             if !dr0.is_finite() {
                 dr0 = Vec3::ZERO;

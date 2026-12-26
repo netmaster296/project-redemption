@@ -124,10 +124,12 @@ pub fn give_party_xp<W: World + ?Sized>(w: &mut W, xp: i32, feedback: u32) -> An
             xp = bonus(share, xp).wrapping_add(xp);
         }
     }
+    let mut awarded: Vec<u32> = Vec::new();
     let mut i = 0;
     while i < member_count(w) {
         let id = npc_object(w, member(w, i));
-        if w.creature_exists(id) {
+        if w.creature_exists(id) && !awarded.contains(&id) {
+            awarded.push(id);
             add_experience(w, id, xp)?;
             if w.auto_level_option() && w.can_level_up(id)? {
                 w.auto_level_up(id)?;
@@ -137,7 +139,23 @@ pub fn give_party_xp<W: World + ?Sized>(w: &mut W, xp: i32, feedback: u32) -> An
     }
     let player = w.first_player_object()?;
     if w.creature_exists(player) {
-        add_experience(w, player, xp)?;
+        if !awarded.contains(&player) {
+            awarded.push(player);
+            add_experience(w, player, xp)?;
+        } else {
+            // If `first_player_object()` returned a Tab-controlled companion already in MEMBERS,
+            // avoid awarding them 200% XP and ensure the Exile / non-member party PC in the
+            // client party slots still receives their 100% XP share.
+            for slot in 0..w.party_count() {
+                if let crate::Character::Server(id) = w.party_character(slot)
+                    && w.creature_exists(id)
+                    && !awarded.contains(&id)
+                {
+                    awarded.push(id);
+                    add_experience(w, id, xp)?;
+                }
+            }
+        }
         if feedback != 0 {
             w.feedback(player, MESSAGE_XP, Some(xp));
         }

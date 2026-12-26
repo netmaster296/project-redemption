@@ -1158,10 +1158,18 @@ impl Fields for RulesView<'_> {
     fn stats_byte(&self, s: ObjectId, offset: u16) -> u8 {
         use tsl_rules::Ability::*;
         match offset {
-            0xee..=0xf3 => {
-                let ability = [Str, Dex, Con, Int, Wis, Cha][(offset - 0xee) as usize];
-                self.ability_modifier(s, ability) as u8
-            }
+            0xee => self.ability_modifier(s, Str) as u8,
+            0xf0 => self.ability_modifier(s, Dex) as u8,
+            0xf2 => self.ability_modifier(s, Con) as u8,
+            0xf4 => self.ability_modifier(s, Int) as u8,
+            0xf6 => self.ability_modifier(s, Wis) as u8,
+            0xf8 => self.ability_modifier(s, Cha) as u8,
+            0xed => self.c(s).stats.abilities[0],
+            0xef => self.c(s).stats.abilities[1],
+            0xf1 => self.c(s).stats.abilities[4],
+            0xf3 => self.c(s).stats.abilities[2],
+            0xf5 => self.c(s).stats.abilities[3],
+            0xf7 => self.c(s).stats.abilities[5],
             0x120 => self.field(s, STATS_FLAT_DAMAGE_BONUS_KEY) as u8,
             _ => 0,
         }
@@ -1189,8 +1197,8 @@ impl Fields for RulesView<'_> {
     fn throwing_lightsaber(&self, c: ObjectId) -> i32 {
         self.c(c).effect_fields.lightsaber_throw as i32
     }
-    fn casting_spell(&self, _c: ObjectId) -> i32 {
-        -1
+    fn casting_spell(&self, c: ObjectId) -> i32 {
+        self.c(c).effect_fields.effect_spell_id
     }
     /// The client creature faces as the server's does.
     fn client_facing(&self, c: ObjectId) -> Answer<Option<[f32; 3]>> {

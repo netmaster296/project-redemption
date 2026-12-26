@@ -416,8 +416,8 @@ struct Args {
     coop_directory: Option<String>,
     /// --coop-max-players N: maximum player slots in the lobby (2..=4, default 3).
     coop_max_players: Option<u8>,
-    /// --swoop-race [TRACK]: standalone native 3D NASCAR swoop race launch.
-    swoop_race: Option<tsl_sim::phase_d::SwoopTrack>,
+    /// --swoop-race [TRACK[:master|:apex]]: standalone native 3D NASCAR swoop race launch.
+    swoop_race: Option<(tsl_sim::phase_d::SwoopTrack, tsl_sim::phase_d::SwoopLeague)>,
     /// --starfighter [MISSION]: standalone native 3D Jedi Starfighter space combat launch.
     starfighter: Option<tsl_sim::phase_d::StarfighterMission>,
     /// --swg-dir DIR: optional read-in-place local Star Wars Galaxies .tre archive directory.
@@ -583,16 +583,33 @@ fn parse_args() -> Result<Args, String> {
                 args.sound = true;
             }
             "--swoop-race" => {
-                let next = it.peek().and_then(|s| tsl_sim::phase_d::SwoopTrack::from_name(s));
-                let track = if let Some(t) = next {
-                    let _ = it.next();
-                    t
-                } else {
-                    tsl_sim::phase_d::SwoopTrack::NarShaddaaGrandPrix
-                };
-                args.swoop_race = Some(track);
+                let mut track = tsl_sim::phase_d::SwoopTrack::NarShaddaaGrandPrix;
+                let mut league = tsl_sim::phase_d::SwoopLeague::Standard;
+                if let Some(raw) = it.peek().cloned() {
+                    let (t_part, l_part) = raw.split_once(':').unwrap_or((raw.as_str(), ""));
+                    if let Some(t) = tsl_sim::phase_d::SwoopTrack::from_name(t_part) {
+                        let _ = it.next();
+                        track = t;
+                        if let Some(l) = tsl_sim::phase_d::SwoopLeague::from_name(l_part) {
+                            league = l;
+                        }
+                    } else if let Some(l) = tsl_sim::phase_d::SwoopLeague::from_name(&raw) {
+                        let _ = it.next();
+                        league = l;
+                    }
+                }
+                if let Some(flag) = it.peek().map(String::as_str) {
+                    if flag == "--master" {
+                        let _ = it.next();
+                        league = tsl_sim::phase_d::SwoopLeague::Master;
+                    } else if flag == "--apex" {
+                        let _ = it.next();
+                        league = tsl_sim::phase_d::SwoopLeague::Apex;
+                    }
+                }
+                args.swoop_race = Some((track, league));
             }
-            "--starfighter" => {
+            "--starfighter" | "--space-combat" => {
                 let next = it.peek().and_then(|s| tsl_sim::phase_d::StarfighterMission::from_name(s));
                 let mission = if let Some(m) = next {
                     let _ = it.next();
@@ -913,18 +930,21 @@ fn run(mut args: Args) -> Result<(), String> {
     }
     // Phase D standalone 3D arcade launch (`--swoop-race` or `--starfighter`) works even without
     // specifying a KOTOR II module, supporting both interactive 60 FPS windows and `--screenshot`!
-    if let Some(track) = args.swoop_race {
+    if let Some((track, league)) = args.swoop_race {
         let req = tsl_sim::phase_d::ArcadeLaunch::Swoop {
             track,
+            league,
             build: tsl_sim::phase_d::SwoopBuild {
                 chassis: 2,
-                engine: 2,
-                thruster: 2,
-                gyro: 2,
-                vanes: 2,
-                paint: 0,
+                engine: if league == tsl_sim::phase_d::SwoopLeague::Standard { 2 } else { 3 },
+                thruster: if league == tsl_sim::phase_d::SwoopLeague::Standard { 2 } else { 3 },
+                gyro: if league == tsl_sim::phase_d::SwoopLeague::Standard { 2 } else { 3 },
+                vanes: if league == tsl_sim::phase_d::SwoopLeague::Standard { 2 } else { 3 },
+                paint: if league == tsl_sim::phase_d::SwoopLeague::Standard { 0 } else { 4 },
             },
             best_cs: 0,
+            master_unlocked: true,
+            apex_unlocked: true,
         };
         return match &args.screenshot {
             Some(out) => tsl_render::phase_d_arcade::render_standalone_screenshot(req, (args.width, args.height), out),
@@ -932,7 +952,11 @@ fn run(mut args: Args) -> Result<(), String> {
         };
     }
     if let Some(mission) = args.starfighter {
-        let req = tsl_sim::phase_d::ArcadeLaunch::Starfighter { mission };
+        let req = tsl_sim::phase_d::ArcadeLaunch::Starfighter {
+            mission,
+            loadout: tsl_sim::phase_d::SpaceLoadout::default(),
+            campaign_segment: None,
+        };
         return match &args.screenshot {
             Some(out) => tsl_render::phase_d_arcade::render_standalone_screenshot(req, (args.width, args.height), out),
             None => tsl_render::phase_d_arcade::run_standalone_window(req, (args.width, args.height)),
@@ -991,6 +1015,7 @@ fn run(mut args: Args) -> Result<(), String> {
         && (explicit_redeemed
             || args.arena
             || client_options::load_redeemed_combat_pref(args.ini.as_deref()).unwrap_or(false));
+    playsim::set_classic_vanilla_only(args.no_redeemed);
     playsim::set_initial_redeemed_live(start_redeemed_active);
     let save = args.save.as_ref().map(tsl_formats::save::Save::open).transpose().map_err(|e| e.to_string())?;
     let bic = args.bic.as_ref().map(|p| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))).transpose()?;
@@ -1956,6 +1981,8 @@ fn run(mut args: Args) -> Result<(), String> {
                 opened.ui.set_hide_vanilla_hud(false);
                 opened.ui.set_hide_vanilla_action_bar(false);
             }
+            let loaded_module = opened.ui.sim.runner.server.module.name.clone();
+            crate::coop::host_reloaded_save(Some(&mut opened.ui.sim), &loaded_module);
             Ok(tsl_render::player::Loaded { arrival: opened.arrival, overlay: Box::new(opened.ui) })
         }));
         viewer.quicksave = args.save_to.is_none();
@@ -2333,6 +2360,9 @@ fn play(res: &mut Resources, area: &mut Area, scene: &mut Scene, spawn: Spawn, c
             let mut wm = tsl_render::walk::load(res, &area.layout).map_err(|e| format!("walkmesh: {e}"))?;
             if area.name.eq_ignore_ascii_case("207tel") {
                 tsl_sim::phase_a::append_telos_ring_walkmesh(&mut wm);
+            }
+            if area.name.eq_ignore_ascii_case("003ebo") {
+                tsl_sim::telos_ambush::append_exchange_cargo_walkmesh(&mut wm);
             }
             tsl_sim::phase_d::append_swoop_paddock_walkmesh(&area.name, &mut wm);
             World::Walls(wm)

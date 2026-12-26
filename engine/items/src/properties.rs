@@ -518,7 +518,11 @@ pub fn creator_sweep<W: PropertyWorld + ?Sized>(w: &mut W, creature: W::Creature
         let list = w.effects(creature)?;
         let Some(&e) = list.get(i) else { return Ok(()) };
         if w.effect_creator(e) == id {
+            let before = list.len();
             w.remove_effect(creature, e)?;
+            if w.effects(creature)?.len() < before {
+                continue;
+            }
         }
         i += 1;
     }
@@ -1269,12 +1273,23 @@ fn saves_apply<W: PropertyWorld + ?Sized>(w: &mut W, c: &Call<W::Creature, W::It
     Ok(0)
 }
 
-/// The saves' removal: it wants integer 1 to be
-/// 0 and then 1, 2 or 3 at once, so it never removes anything (a game bug; the creator sweep
-/// after the item's removals takes these effects off). Only the table lookup is left of it.
+/// Removes the matching saving-throw increase or decrease effect created by this item.
 fn saves_remove<W: PropertyWorld + ?Sized>(w: &mut W, c: &Call<W::Creature, W::Item>, table: CostColumn) -> Answer<u32> {
-    cost_value(w, table, c.property.cost_value)?;
-    Ok(0)
+    let value = cost_value(w, table, c.property.cost_value)?;
+    if value == 0 {
+        return Ok(0);
+    }
+    let (kind, amount) = if value < 0 { (ty::SAVE_DOWN, value.wrapping_neg()) } else { (ty::SAVE_UP, value) };
+    let save_kind = if (1..=3).contains(&c.property.subtype) { c.property.subtype as i32 } else { 0 };
+    let race = any_race(w)?;
+    walk(w, c, Some(ty::SAVE_UP), Some(ty::SAVE_DOWN), |w, e| {
+        let ok = from_item(w, e, kind, c)
+            && w.effect_integer(e, 0)? == amount
+            && w.effect_integer(e, 1)? == save_kind
+            && w.effect_integer(e, 2)? == 0
+            && w.effect_integer(e, 3)? == race;
+        Ok(if ok { Visit::RemoveAndReturn } else { Visit::Next })
+    })
 }
 
 /// Improved Force resistance: IPRP_SRCOST's Value (0: nothing). Force
@@ -1459,8 +1474,12 @@ fn freedom_remove<W: PropertyWorld + ?Sized>(w: &mut W, c: &Call<W::Creature, W:
             return Ok(0);
         }
         if from_item(w, e, ty::IMMUNITY, c) && matches!(w.effect_integer(e, 0)?, 6 | 9 | 10 | 0x18) {
+            let before = list.len();
             let id = w.effect_id(e);
             w.remove_effect_by_id(c.creature, id)?;
+            if w.effects(c.creature)?.len() < before {
+                continue;
+            }
         }
         i += 1;
     }
@@ -1510,13 +1529,15 @@ fn deflect_apply<W: PropertyWorld + ?Sized>(w: &mut W, c: &Call<W::Creature, W::
     Ok(0)
 }
 
-/// Their removals: from 0 with no stop, an effect from the item
-/// whose integer 0 is the cost value - the subtype went there (a game bug: only an item whose
-/// subtype equals its cost value loses it here; the creator sweep does the rest).
+/// Removes the matching blaster bolt deflection effect (int 0 = subtype, int 1 = cost_value).
 fn deflect_remove<W: PropertyWorld + ?Sized>(w: &mut W, c: &Call<W::Creature, W::Item>, kind: u16) -> Answer<u32> {
+    let subtype = c.property.subtype as i32;
     let value = c.property.cost_value as i32;
     walk(w, c, None, None, |w, e| {
-        let ok = w.effect_type(e) == kind && w.effect_integer(e, 0)? == value && from_item(w, e, kind, c);
+        let ok = w.effect_type(e) == kind
+            && w.effect_integer(e, 0)? == subtype
+            && w.effect_integer(e, 1)? == value
+            && from_item(w, e, kind, c);
         Ok(if ok { Visit::RemoveAndReturn } else { Visit::Next })
     })
 }

@@ -128,10 +128,26 @@ impl GameEnv {
         })
     }
 
+    /// Minimal offline GameEnv for unit tests (empty ResMan, TableSet, TalkTable).
+    #[cfg(test)]
+    pub(super) fn open_empty() -> GameEnv {
+        GameEnv {
+            res: ResMan::new(Path::new(".")),
+            rules: TableSet::new(1),
+            talk: TalkTable::new(Vec::new(), None),
+            globalcat: None,
+            modulesave: None,
+        }
+    }
+
     /// The save's info set as `options` says (the name and number given, the time now unless the
     /// times are kept, a manual save's savenfo.res, the screenshot): the archives' date.
     pub(super) fn prepare(&self, saved: &mut SavedGame, options: &WriteOptions) -> (u32, u32) {
         let (build, timestamp) = if options.keep_times { (saved.build, None) } else { (build_now(), Some(filetime_local_now())) };
+        let existing_timestamp = match saved.info.get("TIMESTAMP") {
+            Some(super::gff::F::Data(_, d)) if d.len() == 8 => Some(u64::from_le_bytes(d[..8].try_into().unwrap_or([0; 8]))),
+            _ => None,
+        };
         saved.set_info(options.name.as_deref(), options.number, timestamp);
         if let Some(nfo) = &options.nfo {
             let mut nfo = nfo.clone();
@@ -141,7 +157,11 @@ impl GameEnv {
             if let Some(n) = options.number {
                 nfo.number = n;
             }
-            nfo.timestamp = timestamp.unwrap_or(nfo.timestamp);
+            nfo.timestamp = if options.keep_times {
+                existing_timestamp.unwrap_or(nfo.timestamp)
+            } else {
+                timestamp.unwrap_or(nfo.timestamp)
+            };
             saved.set_nfo(&nfo);
         }
         if let Some(s) = &options.screen {
@@ -227,5 +247,21 @@ mod tests {
     fn filetime_is_after_2026() {
         // 2026-01-01 as a FILETIME.
         assert!(filetime_now() > 134_000_000_000_000_000);
+    }
+
+    #[test]
+    fn keep_times_preserves_existing_timestamp_with_nfo() {
+        let env = GameEnv::open_empty();
+        let mut saved = SavedGame::new_game(None, super::super::gff::Out::new(u32::MAX), (126, 42));
+        let orig_ts = 133_999_888_777_666_555u64;
+        saved.info.dword64("TIMESTAMP", orig_ts);
+        let opts = WriteOptions {
+            keep_times: true,
+            nfo: Some(Nfo { name: b"Manual".to_vec(), ..Nfo::default() }),
+            ..WriteOptions::default()
+        };
+        let build = env.prepare(&mut saved, &opts);
+        assert_eq!(build, (126, 42));
+        assert_eq!(saved.info.get("TIMESTAMP"), Some(&super::super::gff::F::Data(crate::gff::DWORD64, orig_ts.to_le_bytes().to_vec())));
     }
 }

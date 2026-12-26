@@ -562,20 +562,23 @@ fn payment<W: World + ?Sized>(w: &W, s: W::Stats, spell: W::Spell) -> Answer<Pay
     Ok(Payment { cost, force_body, points, creature })
 }
 
-/// The hit points Force Body takes of a cost.
-fn force_body_hp(cost: i32, level: i32) -> i32 {
+/// The Force and hit point costs Force Body takes of a power's base cost:
+/// Rank 0 = 50% FP + 50% HP, Rank 1 = 40% FP + 40% HP, Rank 2 = 30% FP + 30% HP;
+/// any unrecognized level leaves the full cost in Force points.
+pub fn force_body_cost(cost: i32, level: i32) -> (i32, i32) {
     let percent = match level {
         0 => 50,
         1 => 40,
         2 => 30,
-        _ => 0,
+        _ => return (cost, 0),
     };
-    cost * percent / 100
+    let share = cost.wrapping_mul(percent) / 100;
+    (share, share)
 }
 
 /// CSWSCreatureStats::HasSpell(kind, spell, payable): known; when `payable`, also
-/// affordable - in Force points, or under Force Body partly in hit points (leaving more than
-/// 1). Payable talents of other kinds than Force powers are left to the game.
+/// affordable - in Force points, or under Force Body partly in hit points (leaving at least 1).
+/// Payable talents of other kinds than Force powers are left to the game.
 pub fn has_spell<W: World + ?Sized>(w: &W, s: W::Stats, kind: u8, spell: i32, payable: bool) -> Answer<bool> {
     let known = spell_known(w, s, kind, spell);
     if !payable || !known {
@@ -587,16 +590,16 @@ pub fn has_spell<W: World + ?Sized>(w: &W, s: W::Stats, kind: u8, spell: i32, pa
     let p = payment(w, s, w.spell(spell).need()?)?;
     Ok(match p.force_body {
         Some(level) => {
-            let hp_cost = force_body_hp(p.cost, level);
-            hp_cost <= p.points && w.current_hit_points(p.creature)? as i32 - hp_cost > 1
+            let (fp_cost, hp_cost) = force_body_cost(p.cost, level);
+            fp_cost <= p.points && w.current_hit_points(p.creature)? as i32 - hp_cost >= 1
         }
         None => p.cost <= p.points,
     })
 }
 
 /// CSWSCreatureStats::: the class slot exists and the
-/// spell is payable - the Force point part compared unsigned, and under Force Body leaving at
-/// least 1 hit point.
+/// spell is payable - compared signed so negative Force points never wrap to u32::MAX,
+/// and under Force Body matching `has_spell` / `cast_cost` while leaving at least 1 hit point.
 pub fn can_cast_as_class<W: World + ?Sized>(w: &W, s: W::Stats, spell: i32, slot: u8) -> Answer<bool> {
     if slot >= w.class_count(s) {
         return Ok(false);
@@ -605,10 +608,10 @@ pub fn can_cast_as_class<W: World + ?Sized>(w: &W, s: W::Stats, spell: i32, slot
     let p = payment(w, s, spell)?;
     Ok(match p.force_body {
         Some(level) => {
-            let hp_cost = force_body_hp(p.cost, level);
-            (p.cost - hp_cost) as u32 <= p.points as u32 && w.current_hit_points(p.creature)? as i32 - hp_cost >= 1
+            let (fp_cost, hp_cost) = force_body_cost(p.cost, level);
+            fp_cost <= p.points && w.current_hit_points(p.creature)? as i32 - hp_cost >= 1
         }
-        None => p.cost as u32 <= p.points as u32,
+        None => p.cost <= p.points,
     })
 }
 
@@ -649,5 +652,13 @@ mod tests {
     fn the_armor_penalty_flags() {
         let on: Vec<u8> = (0..=0x1f).filter(|&f| armor_penalty_flags(f)).collect();
         assert_eq!(on, [8, 9, 0xc, 0xd, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f]);
+    }
+
+    #[test]
+    fn force_body_cost_splits_fp_and_hp_consistently() {
+        assert_eq!(force_body_cost(20, 0), (10, 10));
+        assert_eq!(force_body_cost(20, 1), (8, 8));
+        assert_eq!(force_body_cost(20, 2), (6, 6));
+        assert_eq!(force_body_cost(20, 99), (20, 0));
     }
 }

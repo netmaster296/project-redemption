@@ -86,14 +86,14 @@ pub const AUR_STOP_LAYER: u32 = 0x0047_93f0;
 /// in its colour and alpha): its background border, then every visible control in ID order.
 pub fn panel_draw(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
     let e = w.rext(this + panel::EXTENT)?;
-    if (w.r32(this + panel::FLAGS)? >> 6) & 1 == 0 || e.left < 0 || e.top < 0 || e.height <= 0 || e.width <= 0 {
+    if (w.r32(this + panel::FLAGS)? >> 6) & 1 == 0 || e.height <= 0 || e.width <= 0 {
         return Ok(0);
     }
     let m = w.r32(this + panel::MANAGER)?;
-    if e.left.wrapping_add(e.width) > i32::from(w.ri16(m + manager::WIDTH)?) {
-        return Ok(0);
-    }
-    if e.top.wrapping_add(e.height) > i32::from(w.ri16(m + manager::HEIGHT)?) {
+    let mw = i32::from(w.ri16(m + manager::WIDTH)?);
+    let mh = i32::from(w.ri16(m + manager::HEIGHT)?);
+    // Only cull if completely outside the screen bounds; partially overlapping modals still render.
+    if e.left.saturating_add(e.width) <= 0 || e.top.saturating_add(e.height) <= 0 || e.left >= mw || e.top >= mh {
         return Ok(0);
     }
     let count = w.ri32(this + panel::CONTROL_COUNT)?;
@@ -353,6 +353,39 @@ impl Anchor {
         }
     }
 
+    /// Anchor a horizontal interval `[x0, x1]` as a single unit so controls straddling the screen
+    /// midline or `[0.4375, 0.5625]` zone keep their aspect ratio instead of stretching across edges.
+    pub fn x_range(&self, x0: f32, x1: f32, y: f32, mode: u32) -> (f32, f32) {
+        if x0 <= 0.0 && x1 >= self.width {
+            return (0.0, self.width);
+        }
+        let half_w = (self.width as f64 / 2.0) as f32;
+        let half_h = (self.height as f64 / 2.0) as f32;
+        let cx = ((x0 as f64 + x1 as f64) * 0.5) as f32;
+        let ratio = cx as f64 / self.width as f64;
+        let straddles_mid = x0 < half_w && x1 > half_w;
+        let centred = mode == 4
+            || (mode == 1 && straddles_mid)
+            || (half_h <= y && mode == 1 && (0.4375..=0.5625).contains(&ratio));
+        if centred {
+            let map = |x: f32| {
+                let v = (x as f64 - half_w as f64) as f32;
+                let v = (v as f64 * self.k as f64) as f32;
+                (v as f64 + half_w as f64) as f32
+            };
+            (map(x0), map(x1))
+        } else if (cx as f64) < (half_w as f64) || mode == 2 {
+            ((x0 as f64 * self.k as f64) as f32, (x1 as f64 * self.k as f64) as f32)
+        } else {
+            let map = |x: f32| {
+                let t = (self.width as f64 - x as f64) as f32;
+                let t = (t as f64 * self.k as f64) as f32;
+                (self.width as f64 - t as f64) as f32
+            };
+            (map(x0), map(x1))
+        }
+    }
+
     /// (y): toward an edge with k = 1 (y stays where it is but for rounding).
     pub fn y(&self, y: f32, mode: u32) -> f32 {
         Anchor::toward_edge(y, self.height, self.one, mode)
@@ -374,9 +407,8 @@ pub fn control_extent(e: Extent, scale_it: bool, gui: Option<(i16, i16)>, design
         let y0 = out.top as f32;
         let y1 = (out.height as f64 + y0 as f64) as f32;
         let g = Anchor::new(gw, gh);
-        let ax0 = g.x(x0, y0, mode);
         let ay0 = g.y(y0, mode);
-        let ax1 = g.x(x1, ay0, mode);
+        let (ax0, ax1) = g.x_range(x0, x1, ay0, mode);
         let ay1 = g.y(y1, mode);
         out = Extent::new(ftol(ax0 as f64), ftol(ay0 as f64), ftol(ax1 as f64 - ax0 as f64), ftol(ay1 as f64 - ay0 as f64));
     }

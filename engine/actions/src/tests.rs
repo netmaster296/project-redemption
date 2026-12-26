@@ -351,9 +351,10 @@ fn the_drop_runs_to_a_metre_short_of_a_far_point() {
             Call::AddMoveToFront { object: ME, mv },
         ]
     );
-    // Between 1.1 m and 2 m the run flag is the engine's uninitialized local.
+    // Between 1.1 m and 2 m walks (`run == 0`) to a metre short of the point instead of declining.
     let mut m = Mock::new();
-    assert_eq!(run_drop(&mut m, &drop_node([1.5, 0.0, 0.0])), Err(Decline));
+    assert_eq!(run_drop(&mut m, &drop_node([1.5, 0.0, 0.0])), Ok(Outcome::Complete));
+    assert!(m.calls.iter().any(|c| matches!(c, Call::AddMoveToFront { mv, .. } if mv.run == 0)));
 }
 
 #[test]
@@ -1020,4 +1021,160 @@ fn a_door_out_of_range_sends_the_actor_walking_instead() {
     assert!(matches!(calls[3], Call::AddMoveToFront { .. }));
     assert_eq!(calls.len(), 4);
     assert!(u.keys_asked.is_empty());
+}
+
+#[test]
+fn unlock_trap_trigger_stops_timing_bar() {
+    use crate::objects_tests::{ME as OME, TARGET as OTARGET, World as ObjWorld};
+    let mut w = ObjWorld::new().door(0, 0, Lock { door: true, locked: 1, key_required: 0, trap: 1, faction: 1, close_dc: 0 });
+    w.in_range = true;
+    w.reputation = 5; // hostile trap triggers!
+    w.flags.insert(Flag::Faced, 1);
+    w.flags.insert(Flag::UnlockAnimated, 1);
+    let params = [Param::Object(OTARGET), Param::Object(INVALID), Param::Int(0)];
+    assert_eq!(lock_lift::ai_action_unlock_object(&mut w, &Node { group: 7, params: &params }), Ok(Outcome::Failed));
+    assert!(w.calls.contains(&Call::StopTimingBar { id: OME }), "trap interruption must dismiss HUD timing bar");
+}
+
+#[test]
+fn item_cast_with_zero_charges_fails_even_after_window_elapsed() {
+    // Regression: lag spike skips `elapsed < window`, entering `elapsed >= window` with `CAST_DONE == 0`.
+    let mut c = CastMock::new(item_type::STIM);
+    c.fields.insert((item_cast::ROUND_STARTED, true), 1);
+    c.fields.insert((item_cast::FIELD_CASTING, false), 1);
+    c.fields.insert((item_cast::FIELD_CAST_DONE, false), 0);
+    c.uses = 0; // 0 uses left!
+    let params = cast_node(Some((3, 4200))); // elapsed 800ms >= window
+    assert_eq!(run_cast(&mut c, &params), Ok(Outcome::Failed));
+    assert!(!c.m.calls.iter().any(|call| matches!(call, Call::ItemCast { .. })), "0-charge item must never fire ItemCast");
+}
+
+#[test]
+fn door_saber_requires_saber_blocks_key_and_plot_and_posts_on_unlock() {
+    use crate::door_actions::{ai_action_door_saber, field as door_field};
+    use crate::interact::script_event;
+    use crate::objects_tests::{ME as OME, TARGET as OTARGET, World as ObjWorld};
+    let make = |has_saber: bool, key_req: u32, plot: bool| {
+        let mut w = ObjWorld::new().door(0, 0, Lock { door: true, locked: 1, key_required: key_req, trap: 0, faction: 1, close_dc: 0 });
+        w.in_range_flag = true;
+        w.flags.insert(Flag::Faced, 1);
+        w.set(OME, door_field::SABER_STARTED, 1);
+        if has_saber {
+            w.powered.insert(0x10, ITEM);
+        }
+        if plot {
+            w.plot.insert(OTARGET);
+        }
+        w
+    };
+    let node = Node { group: 1, params: &[Param::Object(OTARGET)] };
+    assert_eq!(ai_action_door_saber(&mut make(false, 0, false), &node), Ok(Outcome::Failed), "no lightsaber");
+    assert_eq!(ai_action_door_saber(&mut make(true, 1, false), &node), Ok(Outcome::Failed), "key_required blocked");
+    assert_eq!(ai_action_door_saber(&mut make(true, 0, true), &node), Ok(Outcome::Failed), "plot door blocked");
+    let mut ok = make(true, 0, false);
+    assert_eq!(ai_action_door_saber(&mut ok, &node), Ok(Outcome::Complete));
+    assert!(ok.calls.iter().any(|c| matches!(c, Call::Event { script: Some(s), .. } if s.kind == script_event::UNLOCKED)), "OnUnlock fired");
+}
+
+#[test]
+fn dialog_object_restores_input_active_on_swap_failure_and_yields_on_fade_or_pause() {
+    use crate::dialog_object::{DialogWorld, PartyCharacter, ai_action_dialog_object};
+    struct DlgMock {
+        m: Mock,
+        fading: bool,
+        paused: bool,
+        speaker_dead: bool,
+    }
+    impl InteractWorld for DlgMock {
+        fn actor(&self) -> u32 { self.m.actor() }
+        fn object(&mut self, id: u32) -> Checked<Option<Object>> { self.m.object(id) }
+        fn dead(&mut self, id: u32) -> Checked<bool> { Ok(id == ME && self.speaker_dead) }
+        fn creature(&mut self, id: u32) -> Checked<Option<Creature>> { self.m.creature(id) }
+        fn current_hit_points(&mut self, id: u32) -> Checked<i16> { self.m.current_hit_points(id) }
+        fn flag(&mut self, id: u32, flag: Flag) -> Checked<u32> { self.m.flag(id, flag) }
+        fn in_use_range(&mut self, me: u32, target: u32, slack: f32) -> Checked<bool> { self.m.in_use_range(me, target, slack) }
+        fn use_range(&mut self, me: u32, target: u32) -> Checked<([f32; 3], f32)> { self.m.use_range(me, target) }
+        fn rand(&mut self) -> Checked<i32> { Ok(0) }
+        fn player_creature(&mut self) -> Checked<Option<u32>> { Ok(Some(ME)) }
+        fn has_client_object(&mut self, id: u32) -> Checked<bool> { self.m.has_client_object(id) }
+        fn call(&mut self, call: Call) -> Checked<()> { self.m.call(call) }
+    }
+    impl DialogWorld for DlgMock {
+        fn party_count(&mut self) -> Checked<i32> { Ok(0) }
+        fn party_server_creature(&mut self, _: i32) -> Checked<Option<u32>> { Ok(None) }
+        fn party_character(&mut self, _: u32) -> Checked<Option<PartyCharacter>> { Ok(None) }
+        fn global_fading(&mut self) -> Checked<bool> { Ok(self.fading) }
+        fn client_player_ready(&mut self, _: u32) -> Checked<bool> { Ok(true) }
+        fn client_paused(&mut self) -> Checked<bool> { Ok(self.paused) }
+        fn player_object(&mut self) -> Checked<Option<u32>> { Ok(Some(ME)) }
+        fn client_creature_3bc(&mut self, _: u32) -> Checked<Option<u32>> { Ok(None) }
+        fn has_client_creature(&mut self, _: u32) -> Checked<bool> { Ok(false) }
+        fn conversation(&mut self, _: u32) -> Checked<(u32, bool)> { Ok((0, false)) }
+        fn creature_11e8(&mut self, _: u32) -> Checked<u8> { Ok(0) }
+    }
+    let swap_params = [Param::Object(TARGET), Param::String(b"dlg".to_vec()), Param::Int(0), Param::Int(0), Param::Int(1), Param::Object(0x55)];
+    let node = Node { group: 1, params: &swap_params };
+    // 1. Dead speaker during swap must restore InputActive(1).
+    let mut d = DlgMock { m: Mock::new(), fading: false, paused: false, speaker_dead: true };
+    assert_eq!(ai_action_dialog_object(&mut d, &node), Ok(Outcome::Failed));
+    assert!(d.m.calls.contains(&Call::InputActive(1)));
+    // 2. Global fading returns InProgress cleanly (no tight-spin requeue).
+    let mut d = DlgMock { m: Mock::new(), fading: true, paused: false, speaker_dead: false };
+    assert_eq!(ai_action_dialog_object(&mut d, &node), Ok(Outcome::InProgress));
+    assert!(d.m.calls.is_empty());
+    // 3. Target vanished during fade still restores InputActive(1).
+    let mut d = DlgMock { m: Mock::new(), fading: false, paused: false, speaker_dead: false };
+    d.m.objects.remove(&TARGET);
+    assert_eq!(ai_action_dialog_object(&mut d, &node), Ok(Outcome::Failed));
+    assert!(d.m.calls.contains(&Call::InputActive(1)));
+    // 4. Client paused yields InProgress cleanly.
+    let plain_params = [Param::Object(TARGET), Param::String(b"dlg".to_vec()), Param::Int(0), Param::Int(0), Param::Int(1), Param::Object(INVALID)];
+    let mut d = DlgMock { m: Mock::new(), fading: false, paused: true, speaker_dead: false };
+    assert_eq!(ai_action_dialog_object(&mut d, &Node { group: 1, params: &plain_params }), Ok(Outcome::InProgress));
+}
+
+#[test]
+fn check_move_to_point_runs_standalone_without_memory_word_and_caps_retries() {
+    use crate::move_checks::{CheckNode, COMPLETE, FAILED, MOVE_RETRY_CAP, MoveCall, MoveCheckWorld, check_move_to_point};
+    struct MoveMock;
+    impl MoveCheckWorld for MoveMock {
+        fn id(&self) -> u32 { ME }
+        fn dead(&mut self) -> Checked<u32> { Ok(0) }
+        fn party_member(&mut self) -> Checked<bool> { Ok(false) }
+        fn current_hit_points(&mut self) -> Checked<i16> { Ok(10) }
+        fn word_500(&mut self) -> Checked<u32> { Ok(0) }
+        fn has_owner(&mut self) -> Checked<bool> { Ok(false) }
+        fn movement_flags(&mut self) -> Checked<u16> { Ok(2) }
+        fn has_request(&mut self) -> Checked<bool> { Ok(true) }
+        fn request_word(&mut self, _: usize) -> Checked<u32> { Ok(0.5f32.to_bits()) }
+        fn inter_area_entry(&mut self, _: usize) -> Checked<u32> { Ok(0) }
+        fn position(&mut self) -> Checked<[f32; 3]> { Ok([0.0, 0.0, 0.0]) }
+        fn area(&mut self) -> Checked<u32> { Ok(0x7) }
+        fn area_object_id(&mut self, area: u32) -> Checked<u32> { Ok(area) }
+        fn game_object(&mut self, id: u32) -> Checked<Option<crate::move_checks::GameObject>> {
+            Ok((id == 0x7).then_some(crate::move_checks::GameObject { null: false, kind: 4, as_object: true, as_creature: false }))
+        }
+        fn object_area(&mut self, _: u32, _: bool) -> Checked<u32> { Ok(0x7) }
+        fn object_position(&mut self, _: u32, _: bool) -> Checked<[f32; 3]> { Ok([0.0; 3]) }
+        fn creature_bound_at(&mut self, _: u32) -> Checked<[f32; 3]> { Ok([0.0; 3]) }
+        fn module_area(&mut self) -> Checked<u32> { Ok(0x7) }
+        fn use_range(&mut self, _: u32) -> Checked<([f32; 3], f32)> { Ok(([0.0; 3], 1.0)) }
+        fn in_use_range(&mut self, _: u32, _: f32, _: u32, _: u32) -> Checked<bool> { Ok(false) }
+        fn point_away(&mut self, _: u32, _: [f32; 3], _: [f32; 3], _: f32) -> Checked<[f32; 3]> { Ok([0.0; 3]) }
+        fn queue(&mut self) -> Checked<Vec<crate::move_checks::QueuedNode>> { Ok(vec![]) }
+        fn client_party_index(&mut self) -> Checked<Option<usize>> { Ok(None) }
+        fn client_leader(&mut self) -> Checked<u32> { Ok(INVALID) }
+        fn owner(&mut self) -> Checked<Option<crate::move_checks::Owner>> { Ok(None) }
+        fn memory_word(&mut self, _: u32) -> Checked<u32> { Err(Decline) } // must NOT be called!
+        fn call(&mut self, _: MoveCall) -> Checked<()> { Ok(()) }
+    }
+    let mut node = CheckNode { group: 1, words: [0; 13] };
+    node.words[0] = 10.0f32.to_bits(); // far away x=10
+    node.words[3] = 0x7; // area_id
+    node.words[4] = INVALID; // target
+    node.words[5] = 1; // run = 1
+    node.words[6] = 0; // retries = 0
+    assert_eq!(check_move_to_point(&mut MoveMock, &node), Ok(COMPLETE), "must succeed without calling memory_word");
+    node.words[6] = MOVE_RETRY_CAP;
+    assert_eq!(check_move_to_point(&mut MoveMock, &node), Ok(FAILED), "must stop retrying at MOVE_RETRY_CAP");
 }

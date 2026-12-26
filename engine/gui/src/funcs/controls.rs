@@ -1163,7 +1163,7 @@ pub fn scrollbar_hit(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
         } else {
             0
         }
-    } else if e.left < x && x <= e.left + e.width + aw && e.top < y && y < e.top + e.height {
+    } else if e.left < x && x <= e.left + aw && e.top < y && y < e.top + e.height {
         1
     } else if !(x < e.left + e.width - aw || e.left + e.width <= x || y <= e.top || e.top + e.height <= y) {
         2
@@ -1295,7 +1295,8 @@ pub fn listbox_organize(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
         }
         step = padding.wrapping_add(item_h);
         let inner_h = w.ri32(this + listbox::INNER_HEIGHT)?;
-        set_i16(w, this + listbox::VISIBLE, inner_h.checked_div(step).ok_or(Stop::Declined("division by zero"))?)?;
+        let vis = if step > 0 { inner_h / step } else { 0 };
+        set_i16(w, this + listbox::VISIBLE, vis)?;
         let visible = i16_at(w, this + listbox::VISIBLE)?;
         if visible == 0 {
             bar(w, this, F_SCROLLBAR_SET_MAX, &[(item_h - inner_h + 1) as u32, no_selection])?;
@@ -1336,9 +1337,14 @@ pub fn listbox_organize(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
     }
     bar(w, this, F_SCROLLBAR_SET_CUR, &[top as u32])?;
     let inner_h = w.ri32(this + listbox::INNER_HEIGHT)?;
-    let mut spare = inner_h - padding - visible.wrapping_mul(step);
-    let extra = spare.checked_div(visible).ok_or(Stop::Declined("division by zero"))?;
-    spare -= visible.wrapping_mul(extra);
+    let visible_pos = visible.max(0);
+    let mut spare = inner_h - padding - visible_pos.wrapping_mul(step);
+    let extra = if visible_pos > 0 { spare / visible_pos } else { 0 };
+    if visible_pos > 0 {
+        spare -= visible_pos.wrapping_mul(extra);
+    } else {
+        spare = 0;
+    }
     let item_h = w.ri32(this + listbox::ITEM_HEIGHT)?;
     let width = w.ri32(this + listbox::INNER_WIDTH)? - padding * 2;
     let mut y = top.wrapping_mul(step.wrapping_neg()).wrapping_add(padding);
@@ -1347,7 +1353,7 @@ pub fn listbox_organize(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
         set_part(w, it, Extent::new(padding, y, width, item_h))?;
         y = y.wrapping_add(step);
     }
-    let end = if top + visible < n { top + visible } else { n };
+    let end = if top + visible_pos < n { top + visible_pos } else { n };
     let shown_h = item_h.wrapping_add(extra);
     for i in top..end {
         let at_y = y;
@@ -1361,7 +1367,7 @@ pub fn listbox_organize(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
         set_part(w, it, Extent::new(padding, at_y, width, h))?;
         y = padding.wrapping_add(shown_h).wrapping_add(y);
     }
-    for i in (top + visible)..n {
+    for i in (top + visible_pos)..n {
         let it = item(w, this, i)?;
         set_part(w, it, Extent::new(padding, y, width, item_h))?;
         y = y.wrapping_add(step);
@@ -1375,18 +1381,12 @@ pub fn listbox_organize_unequal(w: &mut dyn World, this: u32, _: &[u32]) -> Res<
     let n = w.ri32(this + listbox::ITEM_COUNT)?;
     let padding = w.r8(this + listbox::PADDING)? as i32;
     if w.r32(this + listbox::FLAGS)? & listbox::REMEASURE != 0 {
-        if n == 1 {
-            let first = item(w, this, 0)?;
-            let h = w.vcall(first, 0x34, &[])?;
-            w.w32(this + listbox::ITEM_HEIGHT, h)?;
-        } else {
-            w.w32(this + listbox::ITEM_HEIGHT, 0)?;
-            for i in 0..n - 1 {
-                let it = item(w, this, i)?;
-                let h = w.vcall(it, 0x34, &[])? as i32;
-                if w.ri32(this + listbox::ITEM_HEIGHT)? < h {
-                    w.wi32(this + listbox::ITEM_HEIGHT, h)?;
-                }
+        w.w32(this + listbox::ITEM_HEIGHT, 0)?;
+        for i in 0..n {
+            let it = item(w, this, i)?;
+            let h = w.vcall(it, 0x34, &[])? as i32;
+            if w.ri32(this + listbox::ITEM_HEIGHT)? < h {
+                w.wi32(this + listbox::ITEM_HEIGHT, h)?;
             }
         }
         set_i16(w, this + listbox::TOP, 0)?;
@@ -1418,10 +1418,10 @@ pub fn listbox_organize_unequal(w: &mut dyn World, this: u32, _: &[u32]) -> Res<
     let anchor;
     let mut y;
     if from_top {
-        anchor = i16_at(w, this + listbox::TOP)?;
+        anchor = i16_at(w, this + listbox::TOP)?.clamp(0, n - 1);
         y = padding;
     } else {
-        anchor = i16_at(w, this + listbox::BOTTOM)?;
+        anchor = i16_at(w, this + listbox::BOTTOM)?.clamp(0, n - 1);
         let it = item(w, this, anchor)?;
         let h = w.ri32(it + 0x10)?;
         y = w.ri32(this + listbox::INNER_HEIGHT)? - (h + padding);

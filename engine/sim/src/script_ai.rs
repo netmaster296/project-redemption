@@ -469,19 +469,21 @@ fn turn(runner: &mut Runner, me: u32, orientation: [f32; 3]) -> HostAnswer {
 fn effect_walk(runner: &mut Runner, id: u32, first: bool) -> HostAnswer {
     let found = match runner.object_kind(id) {
         None => None,
-        Some(_) => {
-            let Some(c) = creature(runner, id) else { return NOT_MODELLED("an effect walk on an object that isn't a creature") };
-            let start = if first { 0 } else { runner.server.state(id).map_or(0, |s| s.effect_walk) as usize };
-            let list = &c.effects;
-            let at = (start..list.len()).find(|&i| {
-                let e = &list[i].data;
-                e.with_id != 0 && e.kind != EFFECT_TYPE_HIDDEN && matches!(e.duration_type(), game_effect::DURATION_TEMPORARY | game_effect::DURATION_PERMANENT)
-            });
-            let next = at.map_or(0, |i| i + 1) as u16;
-            let copy = at.map(|i| list[i].data.clone());
-            runner.server.state_mut(id).effect_walk = next;
-            copy
-        }
+        Some(_) => match creature(runner, id) {
+            None => None,
+            Some(c) => {
+                let start = if first { 0 } else { runner.server.state(id).map_or(0, |s| s.effect_walk) as usize };
+                let list = &c.effects;
+                let at = (start..list.len()).find(|&i| {
+                    let e = &list[i].data;
+                    e.with_id != 0 && e.kind != EFFECT_TYPE_HIDDEN && matches!(e.duration_type(), game_effect::DURATION_TEMPORARY | game_effect::DURATION_PERMANENT)
+                });
+                let next = at.map_or(0, |i| i + 1) as u16;
+                let copy = at.map(|i| list[i].data.clone());
+                runner.server.state_mut(id).effect_walk = next;
+                copy
+            }
+        },
     };
     let e = found.unwrap_or_else(|| GameEffect::constructed(1, &mut runner.server.effect_counter));
     let handle = runner.new_engine(Engine::Effect(Box::new(e)));

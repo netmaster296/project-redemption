@@ -4,7 +4,7 @@
 //! answer is `Left` and nothing the game can see was rolled.
 
 use tsl_rules::dice::rand_step;
-use tsl_rules::stats::{can_cast_as_class, feat_remaining_uses, force_point_cost, has_feat, has_spell, spell_like_ready};
+use tsl_rules::stats::{can_cast_as_class, feat_remaining_uses, force_body_cost, force_point_cost, has_feat, has_spell, spell_like_ready};
 use tsl_rules::tables::{feat, is_jedi};
 use tsl_rules::{Ability, Answer, FeatList, Handles, Left, Need, World};
 
@@ -52,6 +52,11 @@ pub trait TalentFacts: Handles {
     fn repository_casts(&self, _c: Self::Creature) -> Answer<Vec<CastProperty>> {
         Err(Left)
     }
+    /// Whether `c`'s currently equipped armor restricts casting Force power `spell`.
+    /// Defaults to `Ok(false)` when the environment does not supply armor restriction metadata.
+    fn spell_restricted_by_armor(&self, _c: Self::Creature, _spell: Self::Spell) -> Answer<bool> {
+        Ok(false)
+    }
 }
 
 /// An item's cast-spell property: its spell (the property's subtype), the item's id and the
@@ -97,16 +102,18 @@ fn rand_side(value: i32) -> i32 {
     bits as i32
 }
 
+/// Whether a talent's rank/CR satisfies `cr_max` (`-1` means unrestricted).
+fn rank_within_cap(rank: i32, cr_max: i32) -> bool {
+    cr_max == -1 || rank <= cr_max
+}
+
 /// How a talent that passes joins the list one rand then indexes.
 #[derive(Clone, Copy)]
 enum Retain {
     /// A CR cap of -1: every match.
     All,
-    /// Spell-like abilities and feats: the highest rank, ties kept (the best starts at -100).
+    /// Best selection: keep the highest rank/CR candidates (ties kept; best starts at -100).
     Highest,
-    /// Known powers: the rank is compared with -100 and the best is never stored, so each rank
-    /// above -100 replaces the list and one of -100 joins it.
-    LastAbove,
 }
 
 fn retain(chosen: &mut Vec<i32>, best: &mut i32, rank: i32, id: i32, how: Retain) {
@@ -118,11 +125,6 @@ fn retain(chosen: &mut Vec<i32>, best: &mut i32, rank: i32, id: i32, how: Retain
             *best = rank;
         }
         Retain::Highest if rank == *best => chosen.push(id),
-        Retain::LastAbove if rank > -100 => {
-            chosen.clear();
-            chosen.push(id);
-        }
-        Retain::LastAbove if rank == -100 => chosen.push(id),
         _ => {}
     }
 }
@@ -184,27 +186,35 @@ pub fn has_talent<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, kind: i32
     }
     match kind {
         SPELL => {
-            if w.spell(id).is_none() {
+            let Some(spell) = w.spell(id) else {
                 return Ok(false);
-            }
+            };
             let (mut has, mut unknown) = (false, false);
-            for slot in 0..w.class_count(s) {
-                let by_casting = || -> Answer<bool> { Ok(has_spell(w, s, 0, id, true)? && can_cast_as_class(w, s, id, slot)?) };
-                let this = if is_jedi(w.slot_class(s, slot) as i32) {
-                    by_casting()
-                } else {
-                    match spell_like_ready(w, s, id) {
-                        Ok(true) => Ok(true),
-                        // : the items' cast-spell properties.
-                        Ok(false) => match by_casting() {
-                            Ok(true) => Ok(true),
-                            Ok(false) => items_have_spell(w, creature, id),
-                            Err(Left) => Err(Left),
-                        },
-                        Err(Left) => Err(Left),
+            // 1. Class Force powers (if not restricted by equipped armor).
+            let armor_blocked = w.spell_restricted_by_armor(creature, spell)?;
+            if !armor_blocked {
+                for slot in 0..w.class_count(s) {
+                    match (|| -> Answer<bool> { Ok(has_spell(w, s, 0, id, true)? && can_cast_as_class(w, s, id, slot)?) })() {
+                        Ok(true) => {
+                            has = true;
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(Left) => unknown = true,
                     }
-                };
-                match this {
+                }
+            }
+            // 2. Spell-like abilities (available regardless of Jedi vs non-Jedi classes).
+            if !has {
+                match spell_like_ready(w, s, id) {
+                    Ok(true) => has = true,
+                    Ok(false) => {}
+                    Err(Left) => unknown = true,
+                }
+            }
+            // 3. Item cast-spell properties (shields, medpacs, grenades, stims — available to pure-class Jedi too).
+            if !has {
+                match items_have_spell(w, creature, id) {
                     Ok(true) => has = true,
                     Ok(false) => {}
                     Err(Left) => unknown = true,
@@ -246,10 +256,11 @@ fn pick_spell_like<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::Cr
             continue;
         }
         let Some(spell) = w.spell(entry.spell) else { continue };
-        if !spell_gated(w, s, c, entry.spell, spell, r.category, exclude)? || !w.talent_included(s, SPELL, entry.spell, r.inclusion)? {
+        let rank = w.spell_rank(spell);
+        if !rank_within_cap(rank, r.cr_max) || !spell_gated(w, s, c, entry.spell, spell, r.category, exclude)? || !w.talent_included(s, SPELL, entry.spell, r.inclusion)? {
             continue;
         }
-        retain(&mut chosen, &mut best, w.spell_rank(spell), i as i32, how);
+        retain(&mut chosen, &mut best, rank, i as i32, how);
     }
     Ok(match choose(seed, &chosen) {
         Some((seed, at)) => {
@@ -260,45 +271,40 @@ fn pick_spell_like<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::Cr
     })
 }
 
-/// The picker's own cost check for a known power: cost against the Force
-/// points; under Force Body a share of it in hit points, leaving more than 1. Left in an area
-/// with alignment zones, or a Force Body level the table doesn't have.
+/// The picker's cost check for a known power: cost (including alignment-zone modifier) against
+/// Force points; under Force Body uses the shared `force_body_cost` split while leaving at least 1 HP.
 fn power_affordable<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::Creature, spell: W::Spell) -> Answer<bool> {
-    if w.area_has_alignment_zones(c)? {
-        return Err(Left);
-    }
-    let cost = force_point_cost(w, spell, w.alignment(s) as i32, w.party_member(c) != 0, 0, w.active_form(c), w.ability_modifier(s, Ability::Cha))?;
-    let points = (w.force_points(s) as i32 + w.force_points_bonus(s) as i32) as i16 as i32;
+    let zone = w.alignment_zone(c)?;
+    let cost = force_point_cost(w, spell, w.alignment(s) as i32, w.party_member(c) != 0, zone, w.active_form(c), w.ability_modifier(s, Ability::Cha))?;
+    let points = w.force_points(s) as i32 + w.force_points_bonus(s) as i32;
     let force_body = (0..w.effect_count(c).max(0) as usize).map(|i| w.effect(c, i)).find(|&e| w.effect_type(e) == EFFECT_FORCE_BODY).map(|e| w.effect_int(e, 0));
     match force_body {
         None | Some(-1) => Ok(cost <= points),
         Some(level) => {
-            let percent = match level {
-                0 => 50,
-                1 => 40,
-                2 => 30,
-                _ => return Err(Left),
-            };
-            let paid = cost * percent / 100;
-            if paid > points {
-                return Ok(false);
-            }
-            Ok(w.current_hit_points(c)? as i32 - paid > 1)
+            let (fp_cost, hp_cost) = force_body_cost(cost, level);
+            Ok(fp_cost <= points && w.current_hit_points(c)? as i32 - hp_cost >= 1)
         }
     }
 }
 
-/// for one class slot: its known powers the creature can afford.
+/// for one class slot: its known powers the creature can afford, filtered by CR cap, exclusion
+/// bitmask, and equipped armor restrictions, keeping the highest rank when `cr_max != -1`.
 fn pick_class_powers<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::Creature, slot: u8, r: &Request, exclude: i32, seed: u32) -> Answer<Found> {
-    let how = if r.cr_max == -1 { Retain::All } else { Retain::LastAbove };
+    let how = if r.cr_max == -1 { Retain::All } else { Retain::Highest };
     let (mut chosen, mut best) = (Vec::new(), -100);
     for i in 0..w.known_count(s, slot, 0) {
         let id = w.known(s, slot, 0, i);
         let Some(spell) = w.spell(id) else { continue };
-        if !power_affordable(w, s, c, spell)? || !spell_gated(w, s, c, id, spell, r.category, exclude)? {
+        let rank = w.spell_rank(spell);
+        if !rank_within_cap(rank, r.cr_max)
+            || w.spell_restricted_by_armor(c, spell)?
+            || !w.talent_included(s, SPELL, id, r.inclusion)?
+            || !power_affordable(w, s, c, spell)?
+            || !spell_gated(w, s, c, id, spell, r.category, exclude)?
+        {
             continue;
         }
-        retain(&mut chosen, &mut best, w.spell_rank(spell), id, how);
+        retain(&mut chosen, &mut best, rank, id, how);
     }
     Ok(match choose(seed, &chosen) {
         Some((seed, id)) => Found::Cast { spell: id, class: slot, level: 0xff, seed },
@@ -307,9 +313,9 @@ fn pick_class_powers<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::
 }
 
 /// the item side: the creature's equipped items' cast-spell properties through the
-/// spell gate and the exclusion cell, then its inventory's through the category alone; with a CR
-/// cap the highest rank (ties kept) and without one all of them; one rand % count picks. The
-/// talent is the spell with the item and property it came from.
+/// spell gate and the exclusion cell, then its inventory's through the category, exclusion and CR
+/// cap; with a CR cap the highest rank (ties kept) and without one all of them; one rand % count
+/// picks. The talent is the spell with the item and property it came from.
 fn pick_items<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::Creature, r: &Request, exclude: i32, seed: u32) -> Answer<Found> {
     let how = if r.cr_max == -1 { Retain::All } else { Retain::Highest };
     let (equipped, repository) = (w.equipped_casts(c)?, w.repository_casts(c)?);
@@ -318,15 +324,19 @@ fn pick_items<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::Creatur
     for (p, equipped) in equipped.iter().map(|p| (p, true)).chain(repository.iter().map(|p| (p, false))) {
         let id = i32::from(p.spell);
         let Some(spell) = w.spell(id) else { continue };
+        let rank = w.spell_rank(spell);
+        if !rank_within_cap(rank, r.cr_max) {
+            continue;
+        }
         let passes = if equipped {
             spell_gated(w, s, c, id, spell, r.category, exclude)? && w.talent_included(s, SPELL, id, r.inclusion)?
         } else {
-            category_matches(w.spell_category(spell), r.category)
+            id != exclude && category_matches(w.spell_category(spell), r.category) && w.talent_included(s, SPELL, id, r.inclusion)?
         };
         if !passes {
             continue;
         }
-        retain(&mut chosen, &mut best, w.spell_rank(spell), all.len() as i32, how);
+        retain(&mut chosen, &mut best, rank, all.len() as i32, how);
         all.push(*p);
     }
     Ok(match choose(seed, &chosen) {
@@ -369,13 +379,14 @@ fn pick_feats<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, r: &Request, 
     for i in 0..count as usize {
         let id = w.feat_list_at(s, FeatList::Feats, i);
         let Some(def) = feat(w, id)? else { continue };
-        if !category_matches(w.feat_category(def), r.category) || !w.talent_included(s, FEAT, id as i32, r.inclusion)? || exclude == id as i32 {
+        let rank = w.feat_rank(def);
+        if !rank_within_cap(rank, r.cr_max) || !category_matches(w.feat_category(def), r.category) || !w.talent_included(s, FEAT, id as i32, r.inclusion)? || exclude == id as i32 {
             continue;
         }
         if !has_talent(w, s, FEAT, id as i32)? {
             continue;
         }
-        retain(&mut chosen, &mut best, w.feat_rank(def), id as i32, how);
+        retain(&mut chosen, &mut best, rank, id as i32, how);
     }
     Ok(match choose(seed, &chosen) {
         Some((seed, id)) => Found::Talent(FEAT, id, seed),
@@ -492,18 +503,15 @@ mod tests {
             retain(&mut chosen, &mut best, rank, id, Retain::Highest);
         }
         assert_eq!(chosen, vec![2, 3]);
-        let (mut chosen, mut best) = (Vec::new(), -100);
-        for (rank, id) in [(3, 1), (5, 2), (-100, 3), (4, 4), (-100, 5), (-101, 6)] {
-            retain(&mut chosen, &mut best, rank, id, Retain::LastAbove);
-        }
-        // Each rank above -100 starts the list again; -100 joins it; below is dropped.
-        assert_eq!(chosen, vec![4, 5]);
-        assert_eq!(best, -100);
+        assert_eq!(best, 5);
         let (mut chosen, mut best) = (Vec::new(), -100);
         for (rank, id) in [(3, 1), (-200, 2)] {
             retain(&mut chosen, &mut best, rank, id, Retain::All);
         }
         assert_eq!(chosen, vec![1, 2]);
+        assert!(rank_within_cap(18, -1));
+        assert!(rank_within_cap(10, 10));
+        assert!(!rank_within_cap(12, 10));
     }
 
     #[test]
@@ -511,5 +519,276 @@ mod tests {
         assert!(choose(7, &[]).is_none());
         let (next, roll) = rand_step(7);
         assert_eq!(choose(7, &[10, 20, 30]), Some((next, [10, 20, 30][(roll % 3) as usize])));
+    }
+
+    struct MockTalentWorld {
+        class_id: u8,
+        known: Vec<i32>,
+        spell_ranks: std::collections::HashMap<i32, i32>,
+        spell_cats: std::collections::HashMap<i32, i32>,
+        spell_costs: std::collections::HashMap<i32, u8>,
+        excluded_spells: std::collections::HashSet<i32>,
+        armor_blocked: std::collections::HashSet<i32>,
+        equipped_casts: Vec<CastProperty>,
+        repo_casts: Vec<CastProperty>,
+        spell_likes: Vec<tsl_rules::SpellLike>,
+        fp: i16,
+        hp: i16,
+        force_body_level: Option<i32>,
+        alignment_zone: i32,
+        has_zones: bool,
+    }
+
+    impl MockTalentWorld {
+        fn jedi() -> Self {
+            Self {
+                class_id: 3, // Jedi Guardian (pure Jedi)
+                known: vec![],
+                spell_ranks: std::collections::HashMap::new(),
+                spell_cats: std::collections::HashMap::new(),
+                spell_costs: std::collections::HashMap::new(),
+                excluded_spells: std::collections::HashSet::new(),
+                armor_blocked: std::collections::HashSet::new(),
+                equipped_casts: vec![],
+                repo_casts: vec![],
+                spell_likes: vec![],
+                fp: 100,
+                hp: 50,
+                force_body_level: None,
+                alignment_zone: 0,
+                has_zones: false,
+            }
+        }
+    }
+
+    impl tsl_rules::Handles for MockTalentWorld {
+        type Creature = u32;
+        type Stats = u32;
+        type Object = u32;
+        type Effect = u32;
+        type Item = u32;
+        type BaseItem = u32;
+        type Inventory = u32;
+        type Round = u32;
+        type Attack = u32;
+        type Feat = u16;
+        type Class = u8;
+        type Spell = i32;
+        type Property = u32;
+        type LevelRecord = u32;
+        type Visible = u32;
+        type Placeable = u32;
+    }
+
+    impl tsl_rules::Tables for MockTalentWorld {
+        fn rules(&self) -> Answer<()> { Ok(()) }
+        fn feat_count(&self) -> Answer<u16> { Ok(0) }
+        fn feat_entry(&self, id: u16) -> u16 { id }
+        fn feat_defined(&self, _: u16) -> bool { false }
+        fn feat_uses_per_day(&self, _: u16) -> u8 { 0 }
+        fn race_count(&self) -> Answer<u8> { Ok(1) }
+        fn skill_count(&self) -> Answer<u8> { Ok(8) }
+        fn class(&self, id: u8) -> Answer<Option<u8>> { Ok(Some(id)) }
+        fn race_adjustment(&self, _: u16, _: Ability) -> Answer<i8> { Ok(0) }
+        fn skill_key_ability(&self, _: u16) -> Answer<Option<i32>> { Ok(None) }
+        fn skill_flags(&self, _: u16) -> Answer<Option<u32>> { Ok(None) }
+        fn spell(&self, id: i32) -> Option<i32> { self.spell_cats.contains_key(&id).then_some(id) }
+        fn spell_force_cost(&self, spell: i32) -> u8 { self.spell_costs.get(&spell).copied().unwrap_or(10) }
+        fn spell_side(&self, _: i32) -> i8 { 0 }
+        fn spell_user_type(&self, _: i32) -> u8 { 1 }
+        fn force_adjust(&self, _: i32, _: bool) -> Answer<f32> { Ok(1.0) }
+        fn experience_for_level(&self, _: u8) -> Answer<u32> { Ok(0) }
+        fn difficulty_option(&self, _: u32, _: u32) -> Answer<u8> { Ok(0) }
+        fn autobalance(&self, _: u8, _: &[u8]) -> Answer<f32> { Ok(1.0) }
+        fn class_table_byte(&self, _: u8, _: tsl_rules::ClassTable, _: u8) -> u8 { 0 }
+        fn class_natural_ac(&self, _: u8, _: u8) -> Option<i8> { None }
+        fn class_skill_count(&self, _: u8) -> u16 { 0 }
+        fn class_skill(&self, _: u8, _: u16) -> u16 { 0 }
+        fn class_skill_value(&self, _: u8, _: u16) -> u32 { 0 }
+    }
+
+    impl tsl_rules::CreatureStats for MockTalentWorld {
+        fn stats_creature(&self, s: u32) -> Option<u32> { Some(s) }
+        fn is_pc(&self, _: u32) -> i32 { 0 }
+        fn experience(&self, _: u32) -> u32 { 0 }
+        fn class_count(&self, _: u32) -> u8 { 1 }
+        fn slot_class(&self, _: u32, _: u8) -> u8 { self.class_id }
+        fn slot_level(&self, _: u32, _: u8) -> u8 { 15 }
+        fn slot_drained(&self, _: u32, _: u8) -> u8 { 0 }
+        fn known_count(&self, _: u32, _: u8, kind: u8) -> u16 { if kind == 0 { self.known.len() as u16 } else { 0 } }
+        fn known(&self, _: u32, _: u8, _: u8, i: u16) -> i32 { self.known[i as usize] }
+        fn race(&self, _: u32) -> u16 { 6 }
+        fn ability_base(&self, _: u32, _: Ability) -> u8 { 10 }
+        fn ability_modifier(&self, _: u32, _: Ability) -> i8 { 0 }
+        fn ac_part(&self, _: u32, _: tsl_rules::AcPart) -> i8 { 0 }
+        fn fixed_attack_bonus(&self, _: u32) -> u8 { 0 }
+        fn flat_damage_bonus(&self, _: u32) -> i8 { -1 }
+        fn combat_info_byte(&self, _: u32, _: u8) -> u8 { 0 }
+        fn base_max_force_points(&self, _: u32) -> i16 { 100 }
+        fn force_points(&self, _: u32) -> i16 { self.fp }
+        fn force_points_bonus(&self, _: u32) -> u16 { 0 }
+        fn first_effect(&self, _: u32, _: tsl_rules::EffectGroup) -> u16 { 0 }
+        fn spell_like_count(&self, _: u32) -> Option<i32> { Some(self.spell_likes.len() as i32) }
+        fn spell_like(&self, _: u32, i: usize) -> tsl_rules::SpellLike { self.spell_likes[i] }
+        fn has_skill_ranks(&self, _: u32) -> bool { false }
+        fn skill_rank(&self, _: u32, _: u8) -> i8 { 0 }
+        fn armor_check_penalty(&self, _: u32, _: u8) -> i8 { 0 }
+        fn alignment(&self, _: u32) -> i16 { 50 }
+        fn save_bonus(&self, _: u32, _: tsl_rules::Save) -> i8 { 0 }
+        fn feat_list_len(&self, _: u32, _: FeatList) -> i32 { 0 }
+        fn feat_list_at(&self, _: u32, _: FeatList, _: usize) -> u16 { 0 }
+        fn feat_use_count(&self, _: u32) -> i32 { 0 }
+        fn feat_use_feat(&self, _: u32, _: usize) -> u16 { 0 }
+        fn feat_use_used(&self, _: u32, _: usize) -> u8 { 0 }
+        fn level_record_count(&self, _: u32) -> i32 { 0 }
+        fn level_record(&self, _: u32, _: usize) -> Option<u32> { None }
+        fn level_record_hit_points(&self, _: u32) -> u8 { 0 }
+        fn level_record_force_points(&self, _: u32) -> u8 { 0 }
+    }
+
+    impl tsl_rules::Creatures for MockTalentWorld {
+        fn creature_stats(&self, c: u32) -> Option<u32> { Some(c) }
+        fn creature_id(&self, c: u32) -> u32 { c }
+        fn creature_object(&self, c: u32) -> Answer<Option<u32>> { Ok(Some(c)) }
+        fn position(&self, _: u32) -> [f32; 3] { [0.0; 3] }
+        fn base_max_hit_points(&self, _: u32) -> i16 { 50 }
+        fn current_hit_points(&self, _: u32) -> Answer<i16> { Ok(self.hp) }
+        fn dead(&self, _: u32) -> Answer<bool> { Ok(false) }
+        fn own_max_hit_points(&self, _: u32) -> bool { true }
+        fn effect_count(&self, _: u32) -> i32 { i32::from(self.force_body_level.is_some()) }
+        fn effect(&self, _: u32, _: usize) -> u32 { 0 }
+        fn multiplier_set(&self, _: u32) -> u8 { 0 }
+        fn level_at_spawn(&self, _: u32) -> u8 { 1 }
+        fn stance(&self, _: u32) -> u8 { 0 }
+        fn size(&self, _: u32) -> i32 { 3 }
+        fn attack_target(&self, _: u32) -> u32 { 0x7f00_0000 }
+        fn attempted_attack_target(&self, _: u32) -> u32 { 0x7f00_0000 }
+        fn sight_and_armor_flags(&self, _: u32) -> u8 { 0 }
+        fn held_state(&self, _: u32) -> u8 { 0 }
+        fn visible_entry(&self, _: u32, _: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn visible_seen(&self, _: u32) -> bool { false }
+        fn combat_round(&self, _: u32) -> Option<u32> { None }
+        fn dying(&self, _: u32) -> i32 { 0 }
+        fn state_flag(&self, _: u32) -> u8 { 0 }
+        fn active_form(&self, _: u32) -> i32 { 0 }
+        fn inventory(&self, _: u32) -> Option<u32> { None }
+        fn party_member(&self, _: u32) -> i32 { 1 }
+        fn force_points_bonus_max(&self, _: u32) -> i32 { 0 }
+        fn conversation(&self, _: u32) -> u32 { 0x7f00_0000 }
+        fn area_has_alignment_zones(&self, _: u32) -> Answer<bool> { Ok(self.has_zones) }
+        fn alignment_zone(&self, _: u32) -> Answer<i32> { Ok(self.alignment_zone) }
+        fn object_creature(&self, o: u32) -> Answer<Option<u32>> { Ok(Some(o)) }
+        fn effect_type(&self, _: u32) -> u16 { EFFECT_FORCE_BODY }
+        fn effect_creator(&self, _: u32) -> u32 { 0 }
+        fn effect_spell(&self, _: u32) -> i32 { -1 }
+        fn effect_int(&self, _: u32, _: usize) -> i32 { self.force_body_level.unwrap_or(-1) }
+    }
+
+    impl tsl_rules::Items for MockTalentWorld {
+        fn item_in_slot(&self, _: u32, _: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn item_base(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn item_base_type(&self, _: u32) -> i32 { 0 }
+        fn item_id(&self, i: u32) -> u32 { i }
+        fn item_dex_bonus(&self, _: u32) -> i32 { 0 }
+        fn item_special(&self, _: u32, _: u8) -> i32 { 0 }
+        fn item_upgrades(&self, _: u32) -> u32 { 0 }
+        fn property_count(&self, _: u32, _: u8) -> i32 { 0 }
+        fn property(&self, _: u32, _: u8, _: usize) -> u32 { 0 }
+        fn property_type(&self, _: u32) -> u16 { 0 }
+        fn property_subtype(&self, _: u32) -> u16 { 0 }
+        fn property_value(&self, _: u32) -> u16 { 0 }
+        fn property_upgrade_slot(&self, _: u32) -> u8 { 0xff }
+        fn base_field(&self, _: u32, _: tsl_rules::BaseItemField) -> u32 { 0 }
+    }
+
+    impl tsl_rules::CombatRounds for MockTalentWorld {
+        fn round_creature(&self, _: u32) -> Option<u32> { None }
+        fn round_field(&self, _: u32, _: tsl_rules::RoundField) -> u32 { 0 }
+        fn attack(&self, _: u32, _: u8) -> u32 { 0 }
+        fn attack_kind(&self, _: u32) -> u8 { 0 }
+        fn attack_ranged(&self, _: u32) -> i32 { 0 }
+        fn attack_special(&self, _: u32) -> u16 { 0 }
+        fn note(&self, _: u32, _: tsl_rules::Note) -> u8 { 0 }
+        fn set_note(&mut self, _: u32, _: tsl_rules::Note, _: u32) {}
+        fn set_offhand_attacks(&mut self, _: u32, _: u32) {}
+    }
+
+    impl tsl_rules::Server for MockTalentWorld {
+        fn creature_by_id(&self, id: u32) -> Answer<Option<u32>> { Ok(Some(id)) }
+        fn item_by_id(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn placeable_by_id(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn placeable_skill_bonus(&self, _: u32) -> i32 { 0 }
+        fn pc_level(&self) -> Answer<i32> { Ok(15) }
+        fn played_npc(&self) -> Answer<i32> { Ok(-1) }
+        fn party_count(&self) -> Answer<i32> { Ok(0) }
+        fn party_member_npc(&self, _: usize) -> u32 { 0 }
+        fn npc_available(&self, _: u32) -> u32 { 0 }
+        fn npc_object(&self, _: u32) -> u32 { 0x7f00_0000 }
+        fn client_party_count(&self) -> Answer<i32> { Ok(0) }
+        fn client_party_id(&self, _: usize) -> u32 { 0x7f00_0000 }
+        fn client_party_creature(&self, _: usize) -> Answer<u32> { Err(Left) }
+        fn max_level(&self) -> Answer<i32> { Ok(50) }
+        fn difficulty_level(&self) -> Answer<u32> { Ok(1) }
+        fn combat_debug_log(&self) -> bool { false }
+        fn skill_achievement_unlocked(&self) -> bool { false }
+        fn rand_seed(&self) -> Answer<u32> { Ok(1) }
+        fn set_rand_seed(&mut self, _: u32) {}
+    }
+
+    impl TalentFacts for MockTalentWorld {
+        fn talent_flags(&self, _: u32) -> u16 { 8 }
+        fn in_area(&self, _: u32) -> Answer<bool> { Ok(true) }
+        fn spell_category(&self, spell: i32) -> i32 { self.spell_cats.get(&spell).copied().unwrap_or(0) }
+        fn spell_rank(&self, spell: i32) -> i32 { self.spell_ranks.get(&spell).copied().unwrap_or(0) }
+        fn feat_category(&self, _: u16) -> i32 { 0 }
+        fn feat_rank(&self, _: u16) -> i32 { 0 }
+        fn talent_included(&self, _: u32, _: i32, id: i32, _: i32) -> Answer<bool> { Ok(!self.excluded_spells.contains(&id)) }
+        fn lists_readable(&self, _: u32) -> Answer<()> { Ok(()) }
+        fn equipped_casts(&self, _: u32) -> Answer<Vec<CastProperty>> { Ok(self.equipped_casts.clone()) }
+        fn repository_casts(&self, _: u32) -> Answer<Vec<CastProperty>> { Ok(self.repo_casts.clone()) }
+        fn spell_restricted_by_armor(&self, _: u32, spell: i32) -> Answer<bool> { Ok(self.armor_blocked.contains(&spell)) }
+    }
+
+    #[test]
+    fn pure_class_jedi_has_talent_for_items_and_spell_like_abilities() {
+        let mut w = MockTalentWorld::jedi();
+        w.spell_cats.insert(186, 0x1104); // Medpac / Energy Shield cast-spell
+        w.spell_cats.insert(200, 0x1104); // Spell-like ability
+        w.repo_casts.push(CastProperty { spell: 186, item: 0x500, property: 0 });
+        w.spell_likes.push(tsl_rules::SpellLike { spell: 200, ready: 1, uses: 5 });
+        assert_eq!(has_talent(&w, 1, SPELL, 186), Ok(true));
+        assert_eq!(has_talent(&w, 1, SPELL, 200), Ok(true));
+    }
+
+    #[test]
+    fn best_talent_picks_highest_rank_honors_cr_max_exclusions_armor_and_alignment_zones() {
+        let mut w = MockTalentWorld::jedi();
+        // Force Storm (rank 18, known first), Shock (rank 3, known second), Excluded (rank 20),
+        // Armor-restricted (rank 25), Over-CR (rank 30).
+        w.known = vec![10, 11, 12, 13, 14];
+        for (id, rank) in [(10, 18), (11, 3), (12, 20), (13, 25), (14, 30)] {
+            w.spell_cats.insert(id, 0x1101);
+            w.spell_ranks.insert(id, rank);
+            w.spell_costs.insert(id, 20);
+        }
+        w.excluded_spells.insert(12);
+        w.armor_blocked.insert(13);
+        w.has_zones = true;
+        w.alignment_zone = 0;
+
+        // cr_max = 25 filters out id 14 (rank 30); id 13 is armor-blocked; id 12 is excluded;
+        // id 10 (rank 18) MUST beat id 11 (rank 3) even though id 11 comes later!
+        let req = Request::best(0x1101, 25, 0, TALENT_INVALID, TALENT_INVALID);
+        let picked = pick_talent(&w, 1, &req, 42).unwrap();
+        assert_eq!((picked.kind, picked.id), (SPELL, 10));
+
+        // Force Body level 0 (50% FP / 50% HP on cost 20 -> 10 FP, 10 HP): affordable at 10 FP, 11 HP (leaves 1 HP).
+        w.fp = 10;
+        w.hp = 11;
+        w.force_body_level = Some(0);
+        assert_eq!(power_affordable(&w, 1, 1, 10), Ok(true));
+        // At 10 HP (leaves 0 HP), NOT affordable.
+        w.hp = 10;
+        assert_eq!(power_affordable(&w, 1, 1, 10), Ok(false));
     }
 }

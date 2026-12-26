@@ -73,6 +73,50 @@ impl Runner {
         self.with_adders(me, |w| tsl_actions::equip_actions::add_equip_item_actions(w, me, item, mask, 0, 0, instant as u32, 0, 0, 0));
     }
 
+    /// Equips the highest expected-damage melee or ranged weapon from the creature's inventory
+    /// (or party inventory for party members) for `ActionEquipMostDamagingMelee/Ranged`.
+    pub(crate) fn equip_most_damaging(&mut self, me: u32, ranged: bool, off_hand: bool) {
+        if self.creature_of(me).is_none() || !self.commandable(me) {
+            return;
+        }
+        let slot: i32 = if off_hand { 5 } else { 4 }; // INVENTORY_SLOT_LEFTWEAPON (5) / RIGHTWEAPON (4)
+        let slot_mask = 1u32 << slot;
+        let is_party = self.party_member(me);
+        let candidates: Vec<(u32, u32)> = {
+            let items: &[tsl_world::Item] = if is_party {
+                &self.server.party.items
+            } else {
+                match self.creature_of(me) {
+                    Some(c) => &c.data.inventory,
+                    None => return,
+                }
+            };
+            items.iter().map(|i| (i.object.id.0, i.base_item)).collect()
+        };
+        let mut best: Option<(f32, u32)> = None;
+        for (item_id, base_item) in candidates {
+            let Some(tables) = self.server.rules.rule_tables.as_ref() else { break };
+            let Some(def) = tables.base_items.get(base_item as usize) else { continue };
+            if ((def.equipable_slots as u32) & slot_mask) == 0 {
+                continue;
+            }
+            let is_ranged = def.ranged != 0;
+            if is_ranged != ranged {
+                continue;
+            }
+            if def.num_dice == 0 || def.die == 0 {
+                continue;
+            }
+            let avg = f32::from(def.num_dice) * (f32::from(def.die) + 1.0) * 0.5;
+            if best.is_none_or(|(b, _)| avg > b) {
+                best = Some((avg, item_id));
+            }
+        }
+        if let Some((_, item_id)) = best {
+            self.add_equip_actions(me, item_id, slot_mask, 0);
+        }
+    }
+
     fn add_unequip_actions(&mut self, me: u32, item: u32, instant: i32) {
         self.with_adders(me, |w| tsl_actions::equip_actions::add_unequip_actions(w, me, item, INVALID, 0, 0, instant as u32, 0, 0));
     }

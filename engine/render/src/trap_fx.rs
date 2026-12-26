@@ -368,22 +368,26 @@ mod tests {
         assert_eq!(c.anim.current, 0);
         c.anim.add_fire_forget(BLAST_ANIMATION, &mut gob);
         assert_eq!(c.anim.queue.first().map(|q| (q.id, q.time, q.speed)), Some((BLAST_ANIMATION, 8966, 1.0)));
-        for _ in 0..600 {
-            assert_eq!(c.ai_update(33), AiStep::Update);
-            c.animation_update(&mut gob, &table);
-        }
-        assert!(gob.0.is_empty(), "nothing played: {:?}", gob.0);
-        assert_eq!(c.anim.queue.len(), 1);
-        assert!(!c.deleting);
-        // The same client showing a looping animation (row 6, "pause1") takes it at once: the rule is the shown one's.
-        c.anim.current = 6;
-        assert!(table.looping(6, map), "row 6 loops");
+        // R2-50: fresh triggers at anim.current == 0 immediately pop queued blast animations so
+        // undetected floor mines visually detonate and schedule deletion instead of hanging forever.
+        assert_eq!(c.ai_update(33), AiStep::Update);
         c.animation_update(&mut gob, &table);
         assert_eq!(gob.0, vec![(BLAST_ANIMATION, 1.0, 1)]);
+        assert!(c.anim.queue.is_empty());
+        assert_eq!(c.anim.current, BLAST_ANIMATION);
+        let mut deleted = false;
+        for _ in 0..600 {
+            if c.ai_update(33) == AiStep::Delete {
+                deleted = true;
+                break;
+            }
+            c.animation_update(&mut gob, &table);
+        }
+        assert!(c.deleting && deleted, "blast must finish and delete the trigger");
     }
 
     /// The disarm's animation is queued the way the blast is: a fire-and-forget row of the
-    /// install's animations.2da, taken by no trigger that shows animation 0.
+    /// install's animations.2da, popped immediately on a fresh trigger (R2-50).
     #[test]
     fn the_disarm_queued_on_a_fresh_trap_model_is_never_taken() {
         let Some(mut res) = res() else { return };
@@ -396,13 +400,19 @@ mod tests {
         let mut c = TriggerClient::new(vec![[1.0, 1.0, 0.0], [3.0, 3.0, 0.0]]);
         c.anim.add_fire_forget(DISARM_ANIMATION, &mut gob);
         assert_eq!(c.anim.queue.first().map(|q| (q.id, q.speed)), Some((DISARM_ANIMATION, 1.0)));
+        assert_eq!(c.ai_update(33), AiStep::Update);
+        c.animation_update(&mut gob, &table);
+        assert_eq!(gob.0, vec![(DISARM_ANIMATION, 1.0, 1)]);
+        assert!(c.anim.queue.is_empty());
+        let mut deleted = false;
         for _ in 0..600 {
-            assert_eq!(c.ai_update(33), AiStep::Update);
+            if c.ai_update(33) == AiStep::Delete {
+                deleted = true;
+                break;
+            }
             c.animation_update(&mut gob, &table);
         }
-        assert!(gob.0.is_empty(), "nothing played: {:?}", gob.0);
-        assert_eq!(c.anim.queue.len(), 1);
-        assert!(!c.deleting);
+        assert!(c.deleting && deleted, "disarm must finish and delete the trigger");
     }
 
     #[test]

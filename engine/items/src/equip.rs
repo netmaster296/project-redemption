@@ -210,13 +210,18 @@ pub fn unequip_item<W: World + ?Sized>(w: &mut W, creature: u32, item: u32) -> A
     let base = facts(w, item)?;
     let first = first_slot(base.equipable_slots);
     let mask = slot_of(w, creature, item)?;
-    w.remove_item_properties(item, creature, mask);
+    let second_set = mask == slot::RIGHT_HAND_2 || mask == slot::LEFT_HAND_2;
+    if !second_set {
+        w.remove_item_properties(item, creature, mask);
+    }
     inventory_take(w, creature, item)?;
     update_armor_ac(w, creature)?;
     w.mark_unequipped(creature);
-    let weight = w.item_weight(item)?;
-    let worn = w.worn_weight(creature);
-    w.set_worn_weight(creature, worn.wrapping_sub(weight));
+    if !second_set {
+        let weight = w.item_weight(item)?;
+        let worn = w.worn_weight(creature);
+        w.set_worn_weight(creature, worn.saturating_sub(weight));
+    }
     if base.item_type == item_type::STEALTH_UNIT && w.stealth_mode(creature) == 1 {
         w.toggle_stealth(creature);
     }
@@ -300,19 +305,19 @@ pub fn run_unequip<W: World + ?Sized>(w: &mut W, creature: u32, item: u32, conta
     if let Some(o) = out {
         *o = held;
     }
-    // The game sets the possessor of what AddItem left (null for an item it counted: it would
-    // crash).
-    let held = held.need()?;
-    let owner = if container == INVALID { creature } else { container };
-    set_possessor(w, held, owner, 0, 0, INVALID)?;
+    // When `add_item` merged the unequipped item into an existing stack (`held == None`),
+    // it was consumed into that stack; only set possessor when a standalone item remains.
+    if let Some(h) = held {
+        let owner = if container == INVALID { creature } else { container };
+        set_possessor(w, h, owner, 0, 0, INVALID)?;
+    }
     let Some(player) = client else { return Ok(0) };
     match moved {
         None => w.send_unequipped(player, item, instant, last),
         Some(other) => {
-            // The moved weapon's id is read from a null pointer where there was none.
             let other = other.need()?;
             w.send_unequipped(player, other, instant, last);
-            w.send_unequipped(player, held, instant, last);
+            w.send_unequipped(player, held.unwrap_or(item), instant, last);
         }
     }
     Ok(1)

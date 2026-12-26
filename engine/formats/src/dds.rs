@@ -24,6 +24,9 @@ pub fn parse(data: &[u8]) -> Result<Texture> {
         4 => PixelFormat::Dxt5,
         other => return Err(bad(format!("DDS: {other} bytes per pixel"))),
     };
+    if size == 0 {
+        return Err(bad("DDS: zero level-0 data size"));
+    }
     let mut texture = levels(&data[20..], format, width, height, Some(size), u32::MAX)?;
     texture.alpha_test = alpha_test;
     Ok(texture)
@@ -36,16 +39,19 @@ fn levels(data: &[u8], format: PixelFormat, width: u32, height: u32, first_size:
         return Err(bad(format!("DDS: bad size {width}x{height}")));
     }
     let mut out = Vec::new();
-    let mut at = 0;
+    let mut at = 0usize;
     let (mut w, mut h) = (width, height);
     loop {
         let size = match first_size {
             Some(first) if out.is_empty() => first,
-            _ => format.level_size(w, h),
+            _ => format
+                .checked_level_size(w, h)
+                .ok_or_else(|| bad(format!("DDS: level {} size overflow", out.len())))?,
         };
-        let level = data.get(at..at + size).ok_or_else(|| bad(format!("DDS: level {} runs past the end", out.len())))?;
+        let end = at.checked_add(size).ok_or_else(|| bad(format!("DDS: level {} offset overflow", out.len())))?;
+        let level = data.get(at..end).ok_or_else(|| bad(format!("DDS: level {} runs past the end", out.len())))?;
         out.push(level.to_vec());
-        at += size;
+        at = end;
         if (w == 1 && h == 1) || out.len() as u32 >= max_levels {
             break;
         }
@@ -89,5 +95,13 @@ mod tests {
         assert_eq!(t.alpha_test, 0.5);
         d.truncate(d.len() - 1);
         assert!(parse(&d).is_err());
+
+        // BioWare DDS with size == 0 must be rejected.
+        let mut zero = Vec::new();
+        for w in [4u32, 4, 3, 0, 0] {
+            zero.extend(w.to_le_bytes());
+        }
+        zero.extend(vec![0u8; 32]);
+        assert!(parse(&zero).is_err());
     }
 }

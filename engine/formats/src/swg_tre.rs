@@ -59,14 +59,20 @@ fn read_u32_le(buf: &[u8], off: usize) -> Result<u32> {
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
+const MAX_TRE_PAYLOAD: usize = 256 * 1024 * 1024;
+
 fn maybe_decompress(raw: &[u8], compression: u32, expected_len: usize) -> Result<Vec<u8>> {
     match compression {
         COMP_NONE => Ok(raw.to_vec()),
         COMP_ZLIB => {
-            let mut dec = ZlibDecoder::new(raw);
-            let mut out = Vec::with_capacity(expected_len.min(64 * 1024 * 1024));
+            let limit = expected_len.min(MAX_TRE_PAYLOAD);
+            let mut dec = ZlibDecoder::new(raw).take(limit as u64 + 1);
+            let mut out = Vec::with_capacity(limit.min(raw.len().saturating_mul(4)).min(1024 * 1024));
             dec.read_to_end(&mut out)
                 .map_err(|e| Error::Format(format!("TRE zlib inflate failed: {e}")))?;
+            if out.len() > limit {
+                return Err(Error::Format(format!("TRE zlib payload exceeded bound ({limit} bytes)")));
+            }
             Ok(out)
         }
         other => Err(Error::Format(format!("unsupported TRE compression mode {other}"))),
@@ -78,6 +84,7 @@ impl TreArchive {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let file_path = path.as_ref().to_path_buf();
         let mut f = File::open(&file_path)?;
+        let file_len = f.metadata()?.len();
         let mut hdr = [0u8; 36];
         f.read_exact(&mut hdr)?;
 
@@ -103,8 +110,18 @@ impl TreArchive {
         let name_size = read_u32_le(&hdr, 28)? as usize;
         let uncomp_name_size = read_u32_le(&hdr, 32)? as usize;
 
-        if count > 2_000_000 || toc_size > 128 * 1024 * 1024 || name_size > 128 * 1024 * 1024 {
+        if count > 2_000_000
+            || toc_size > 128 * 1024 * 1024
+            || name_size > 128 * 1024 * 1024
+            || uncomp_name_size > 128 * 1024 * 1024
+        {
             return Err(Error::Format("implausible TRE table bounds".into()));
+        }
+        let tables_end = toc_offset
+            .checked_add(toc_size as u64)
+            .and_then(|v| v.checked_add(name_size as u64));
+        if tables_end.is_none_or(|end| end > file_len) {
+            return Err(Error::Format("TRE TOC/name tables run past end of file".into()));
         }
 
         f.seek(SeekFrom::Start(toc_offset))?;
@@ -116,9 +133,10 @@ impl TreArchive {
         let toc_bytes = maybe_decompress(&toc_raw, toc_comp, count.saturating_mul(24))?;
         let name_bytes = maybe_decompress(&name_raw, name_comp, uncomp_name_size)?;
 
-        let mut entries = Vec::with_capacity(count);
-        let mut index = HashMap::with_capacity(count);
-        for i in 0..count {
+        let actual_count = count.min(toc_bytes.len() / 24);
+        let mut entries = Vec::with_capacity(actual_count);
+        let mut index = HashMap::with_capacity(actual_count);
+        for i in 0..actual_count {
             let base = i * 24;
             if base + 24 > toc_bytes.len() {
                 break;
@@ -173,12 +191,19 @@ impl TreArchive {
 
     pub fn read_entry(&self, e: &TreEntry) -> Result<Vec<u8>> {
         let mut f = File::open(&self.file_path)?;
-        f.seek(SeekFrom::Start(e.offset as u64))?;
+        let file_len = f.metadata()?.len();
         let read_len = if e.compression == COMP_NONE {
             e.uncompressed_len as usize
         } else {
             e.compressed_len as usize
         };
+        if read_len > MAX_TRE_PAYLOAD || (e.uncompressed_len as usize) > MAX_TRE_PAYLOAD {
+            return Err(Error::Format(format!("TRE entry {} exceeds size bound", e.path)));
+        }
+        if (e.offset as u64).checked_add(read_len as u64).is_none_or(|end| end > file_len) {
+            return Err(Error::Format(format!("TRE entry {} runs past end of file", e.path)));
+        }
+        f.seek(SeekFrom::Start(e.offset as u64))?;
         let mut raw = vec![0u8; read_len];
         f.read_exact(&mut raw)?;
         maybe_decompress(&raw, e.compression, e.uncompressed_len as usize)
@@ -530,6 +555,42 @@ mod tests {
         assert_eq!(parsed.children[0].tag_str(), "DATA");
         assert_eq!(parsed.children[0].data_len, 4);
 
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn rejects_zlib_bomb_and_oversized_entry_reads() {
+        // Compress 64 KiB of zeros while claiming expected_len = 16 bytes -> must reject!
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&vec![0u8; 64 * 1024]).unwrap();
+        let bomb = enc.finish().unwrap();
+        assert!(maybe_decompress(&bomb, COMP_ZLIB, 16).is_err());
+
+        // Minimal valid TRE whose single entry declares a 3 GiB compressed_len past EOF.
+        let mut toc = Vec::new();
+        toc.extend_from_slice(&0u32.to_le_bytes()); // crc
+        toc.extend_from_slice(&16u32.to_le_bytes()); // uncomp len
+        toc.extend_from_slice(&36u32.to_le_bytes()); // offset
+        toc.extend_from_slice(&COMP_ZLIB.to_le_bytes());
+        toc.extend_from_slice(&(3u32 << 30).to_le_bytes()); // 3 GiB compressed_len
+        toc.extend_from_slice(&0u32.to_le_bytes());
+        let names = b"bomb.bin\0";
+        let mut file_bytes = Vec::new();
+        file_bytes.extend_from_slice(b"EERT5000");
+        file_bytes.extend_from_slice(&1u32.to_le_bytes());
+        file_bytes.extend_from_slice(&36u32.to_le_bytes()); // toc_offset
+        file_bytes.extend_from_slice(&COMP_NONE.to_le_bytes());
+        file_bytes.extend_from_slice(&(toc.len() as u32).to_le_bytes());
+        file_bytes.extend_from_slice(&COMP_NONE.to_le_bytes());
+        file_bytes.extend_from_slice(&(names.len() as u32).to_le_bytes());
+        file_bytes.extend_from_slice(&(names.len() as u32).to_le_bytes());
+        file_bytes.extend_from_slice(&toc);
+        file_bytes.extend_from_slice(names);
+
+        let tmp = std::env::temp_dir().join(format!("pr_test_tre_bomb_{}.tre", std::process::id()));
+        fs::write(&tmp, &file_bytes).unwrap();
+        let arc = TreArchive::open(&tmp).unwrap();
+        assert!(arc.read_file("bomb.bin").is_err());
         let _ = fs::remove_file(&tmp);
     }
 

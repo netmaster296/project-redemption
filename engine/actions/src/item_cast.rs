@@ -324,6 +324,13 @@ pub fn ai_action_item_cast_spell<W: CastWorld + ?Sized>(world: &mut W, node: &No
         return Ok(Outcome::InProgress);
     }
     if world.field(me, FIELD_CAST_DONE, false)? == 0 {
+        let uses = world.uses_left(item, index as u8)?;
+        if uses < 1 && !UNLIMITED.contains(&property.cost_value) {
+            world.refused(0x5b9034, "AIActionItemCastSpell: the item has no uses left");
+            let ended = cast.end(world, None, Outcome::Failed)?;
+            world.call(Call::Feedback { id: me, message: FEEDBACK_NO_USES, object: None })?;
+            return Ok(ended);
+        }
         spell_fields(world, me, spell_id, target, point, item, 1)?;
         world.call(Call::SetAnimation { id: animated, animation })?;
         let casts = world.field(me, ROUND_CASTS, true)?;

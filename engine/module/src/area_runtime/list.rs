@@ -160,18 +160,20 @@ pub fn add_object_to_area<H: Objects + ?Sized>(h: &mut H, id: u32, run_scripts: 
 
 /// CSWSArea::RemoveObjectFromArea(id).
 pub fn remove_object_from_area<H: Objects + ?Sized>(h: &mut H, id: u32) -> u32 {
-    if h.count_of(id) != 0 {
+    let was_listed = h.count_of(id) != 0;
+    if was_listed {
         h.remove_first(id);
     }
     let Some(found) = h.object(id) else { return 1 };
-    if found.kind > kind::LAST_NON_OBJECT && h.get_dead(id) {
-        return 1;
-    }
+    let dead = found.kind > kind::LAST_NON_OBJECT && h.get_dead(id);
     if !h.cast(id, Cast::Creature) {
         return 1;
     }
-    if h.client_object(id) {
+    if was_listed && h.client_object(id) {
         decrement_players_in_area(h);
+    }
+    if dead {
+        return 1;
     }
     let target = h.field(at::ID);
     h.post_event(Event { script_event: 0xd, integer: None, caller: id, target, kind: SCRIPT_EVENT });
@@ -243,7 +245,11 @@ pub fn increment_players_in_area<H: Objects + ?Sized>(h: &mut H) {
 
 /// CSWSArea::DecrementPlayersInArea.
 pub fn decrement_players_in_area<H: Objects + ?Sized>(h: &mut H) {
-    let players = h.field(at::PLAYERS).wrapping_sub(1);
+    let current = h.field(at::PLAYERS);
+    if current == 0 {
+        return;
+    }
+    let players = current - 1;
     h.set_field(at::PLAYERS, players);
     if players == 0 {
         decrease_ai_level_priority(h);
@@ -478,12 +484,15 @@ mod tests {
         a.calls.clear();
         add_object_to_area(&mut a, 10, 0);
         assert_eq!(a.calls, ["remove 10", "event 0xd None from 10 to 0x77", "insert 10 at 1"]);
-        // A dead creature leaves quietly, and still counts as a player in the area.
+        // A dead player leaves quietly (no OnExit event), but still decrements PLAYERS so
+        // AI priority is not stuck high; removing again when unlisted does not underflow.
         a.dead.push(10);
         a.calls.clear();
         remove_object_from_area(&mut a, 10);
         assert_eq!(a.calls, ["remove 10"]);
-        assert_eq!(a.field(at::PLAYERS), 1);
+        assert_eq!(a.field(at::PLAYERS), 0);
+        remove_object_from_area(&mut a, 10);
+        assert_eq!(a.field(at::PLAYERS), 0);
     }
 
     #[test]

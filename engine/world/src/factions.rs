@@ -76,10 +76,15 @@ impl Manager {
         Manager { factions: Some(Vec::new()), ..Manager::default() }
     }
 
-    /// What CSWSFaction's constructor does with the manager: the new faction appended, its index
-    /// the list's last, and the NPC count one more when that index is above 0. Its index.
+    /// What CSWSFaction's constructor does with the manager: reuses a deleted `None` slot if
+    /// present, else appends a new faction and increments the NPC count when index > 0.
     pub fn register(&mut self, mut f: Faction) -> Option<usize> {
         let list = self.factions.as_mut()?;
+        if let Some(index) = list.iter().position(Option::is_none) {
+            f.index = index as i32;
+            list[index] = Some(f);
+            return Some(index);
+        }
         list.push(None);
         let index = list.len() - 1;
         f.index = index as i32;

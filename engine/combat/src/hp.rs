@@ -67,12 +67,13 @@ pub fn apply_damage_to_hit_points<W: CombatWorld + ?Sized>(w: &mut W, c: W::Crea
                         w.set_effect_int(effect, 0, rest);
                         left = left.wrapping_add(rest);
                     } else {
-                        // RemoveEffectById: the effect is spent (the game's loop then goes on
-                        // over the list as it stands; the removal shifts the next effect into
-                        // this index, which the game's `i += 1` steps over).
                         let effect_id = w.effect_id(effect);
+                        let before = w.effect_count(c);
                         w.remove_effect_by_id(object, effect_id)?;
                         damage = damage.wrapping_sub(amount);
+                        if w.effect_count(c) < before {
+                            continue;
+                        }
                     }
                 }
                 i += 1;

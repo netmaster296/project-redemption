@@ -31,7 +31,7 @@ pub const DEFAULT_INPUT_BUFFER_S: f32 = 0.320;
 
 /// Smooth C² smootherstep combo-chain crossfade duration (seconds) between non-split Redeemed
 /// strike clips — tuned close to Jade Empire's crisp 40 ms split chaining with quintic inertialization.
-pub const REDEEMED_COMBO_CROSSFADE_S: f32 = 0.080;
+pub const REDEEMED_COMBO_CROSSFADE_S: f32 = 0.055;
 
 /// Default neutral-to-attack blend-in duration (seconds) for responsive combat openers.
 pub const DEFAULT_ATTACK_ENTER_CROSSFADE_S: f32 = 0.095;
@@ -39,6 +39,22 @@ pub const DEFAULT_ATTACK_ENTER_CROSSFADE_S: f32 = 0.095;
 /// Cooldown (seconds) enforced after a successful form/style switch to prevent rapid
 /// style-switch recovery-cancel exploits.
 pub const STYLE_SWITCH_COOLDOWN_S: f32 = 0.55;
+
+/// Armed melee / dual-wield discipline selector (`NonJediDiscipline` mapping) so Critical Strike,
+/// Flurry, and Power Attack each showcase distinct authored swordplay choreography.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MeleeDiscipline {
+    /// Default Jar'Kai / Saberstaff / Lightsaber Form balance.
+    #[default]
+    Balanced,
+    /// Vanguard Power Attack: heavy sweeping X-sunders & crushing guard-breakers.
+    Power,
+    /// Skirmisher Flurry: high-tempo continuous Jar'Kai weave & whirlwind finishers.
+    Flurry,
+    /// Dirty Duelist / Critical Strike: predatory low-stance feints, surgical throat/rib cleaves,
+    /// twin-twirl flourishes & Master Critical Strike corkscrew executions (`rk_dw_crit_*`).
+    CriticalStrike,
+}
 
 /// Four distinct unarmed martial-arts disciplines mapping all 14 authored unarmed combat clips
 /// (`rk_jab`, `rk_cross`, `rk_elbow`, `rk_backfist`, `rk_low_sweep`, `rk_roundhouse`, `rk_knee`,
@@ -411,6 +427,9 @@ pub struct CombatComboState {
     /// True once [`Self::set_unarmed_style`] explicitly selects one of the 4 martial disciplines
     /// (preserves full backwards compatibility with legacy form-coupled unarmed tests when false).
     unarmed_style_override: bool,
+    /// Selected armed melee discipline (`Balanced`, `Power`, `Flurry`, or `CriticalStrike`)
+    /// routing Dual-Wield Critical Strike mode onto the dedicated `rk_dw_crit_*` moveset.
+    melee_discipline: MeleeDiscipline,
     /// Remaining cooldown (seconds) before another guarded form/style switch is allowed
     /// (`0.55 s` after a successful switch; decremented in [`Self::step`]).
     style_switch_cooldown_s: f32,
@@ -452,6 +471,7 @@ impl CombatComboState {
             has_split_recovery: false,
             unarmed_style: UnarmedStyle::default(),
             unarmed_style_override: false,
+            melee_discipline: MeleeDiscipline::default(),
             style_switch_cooldown_s: 0.0,
         };
         this.refresh_branch_hints(catalog);
@@ -502,6 +522,28 @@ impl CombatComboState {
     /// Clears the explicit unarmed discipline override, returning to legacy form-coupled unarmed routing.
     pub fn clear_unarmed_style_override(&mut self) {
         self.unarmed_style_override = false;
+    }
+
+    /// Active melee discipline (`Balanced`, `Power`, `Flurry`, or `CriticalStrike`).
+    #[inline]
+    pub fn melee_discipline(&self) -> MeleeDiscipline {
+        self.melee_discipline
+    }
+
+    /// Sets the active armed melee discipline (routing Dual-Wield Critical Strike mode to `rk_dw_crit_*`).
+    pub fn set_melee_discipline(&mut self, discipline: MeleeDiscipline) {
+        self.melee_discipline = discipline;
+    }
+
+    /// Sets the active armed melee discipline and immediately refreshes live HUD branch hints
+    /// (and switches idle ready stance to `rk_dw_crit_stance` when Dual-Wield Critical Strike is active).
+    pub fn set_melee_discipline_with_catalog(&mut self, discipline: MeleeDiscipline, catalog: &ClipMetadataCatalog) {
+        self.melee_discipline = discipline;
+        if self.active_kind == ActiveKind::Stance {
+            self.reset_to_stance(catalog);
+        } else {
+            self.refresh_branch_hints(catalog);
+        }
     }
 
     /// Remaining cooldown (seconds) before another guarded form/style switch can execute (`0.0` = ready).
@@ -967,8 +1009,14 @@ impl CombatComboState {
     }
 
     /// Resolves the best available crowd-clearing spin finisher for the current wield
-    /// (`rk_dw_spin` / `rk_st_spin` / `rk_ls_hvy_spin` / `rk_spin_heel`).
+    /// (`rk_dw_crit_spin` / `rk_dw_spin` / `rk_st_spin` / `rk_ls_hvy_spin` / `rk_spin_heel`).
     pub fn resolve_spin_finisher_clip(&self, catalog: &ClipMetadataCatalog) -> String {
+        if self.wield == WeaponWield::DualWield
+            && self.melee_discipline == MeleeDiscipline::CriticalStrike
+            && catalog.get("rk_dw_crit_spin").is_some()
+        {
+            return "rk_dw_crit_spin".to_string();
+        }
         for &cand in spin_finisher_candidates(self.wield) {
             if catalog.get(cand).is_some() {
                 return cand.to_string();
@@ -977,8 +1025,15 @@ impl CombatComboState {
         spin_finisher_candidates(self.wield).last().copied().unwrap_or("rk_ls_hvy_spin").to_string()
     }
 
-    /// Returns the resolved stance clip name for the current form & wield.
+    /// Returns the resolved stance clip name for the current form, wield, and armed discipline.
     pub fn current_stance_clip(&self, catalog: &ClipMetadataCatalog) -> String {
+        if self.mode.is_redeemed()
+            && self.wield == WeaponWield::DualWield
+            && self.melee_discipline == MeleeDiscipline::CriticalStrike
+            && catalog.get("rk_dw_crit_stance").is_some()
+        {
+            return "rk_dw_crit_stance".to_string();
+        }
         resolve_stance_clip(self.mode, self.active_form, self.wield, catalog)
     }
 
@@ -1625,8 +1680,47 @@ impl CombatComboState {
             && (catalog.get("rk_dw_l1").is_some()
                 || catalog.get("rk_dw_l2").is_some()
                 || catalog.get("rk_dw_hvy").is_some()
-                || catalog.get("rk_dw_spin").is_some())
+                || catalog.get("rk_dw_spin").is_some()
+                || catalog.get("rk_dw_crit_l1").is_some())
         {
+            let use_crit_dw = self.melee_discipline == MeleeDiscipline::CriticalStrike
+                && (catalog.get("rk_dw_crit_l1").is_some()
+                    || catalog.get("rk_dw_crit_hvy").is_some()
+                    || catalog.get("rk_dw_crit_spin").is_some());
+            if use_crit_dw {
+                if from_evade {
+                    return match path {
+                        [L] => pick(&["rk_dw_crit_l1", "rk_dw_l1", "rk_ls_dodge_atk"], legacy_l(0), "Viper Counter-Slash"),
+                        [H] => pick(&["rk_dw_crit_spin", "rk_dw_crit_hvy", "rk_dw_spin"], legacy_h(0), "Critical Cyclone Counter"),
+                        _ => None,
+                    };
+                }
+                return match path {
+                    [L] => pick(&["rk_dw_crit_l1", "rk_dw_l1"], legacy_l(0), "Viper Throat Slash"),
+                    [L, L] => pick(&["rk_dw_crit_l2", "rk_dw_l2"], legacy_l(1), "Surgical Rib-Rip"),
+                    [L, L, L] => pick(&["rk_dw_crit_l3", "rk_dw_l3"], legacy_l(2), "Assassin Reverse Cyclone"),
+                    [L, L, L, L] => pick(&["rk_dw_crit_spin", "rk_dw_l4"], legacy_l(3), "MASTER CRITICAL STRIKE"),
+                    [H] => pick(&["rk_dw_crit_hvy", "rk_dw_hvy"], legacy_h(0), "Predator X-Execution"),
+                    [L, H] => pick(&["rk_dw_crit_hvy", "rk_dw_hvy"], legacy_h(0), "Critical Scissor Break"),
+                    [H, L] => pick(&["rk_dw_crit_l2", "rk_dw_crit_l1", "rk_dw_l2"], legacy_l(1), "Feint Backhand Rip"),
+                    [L, L, H] => pick(&["rk_dw_crit_spin", "rk_dw_spin", "rk_dw_crit_hvy"], legacy_h(0), "Corkscrew Assassination"),
+                    [L, L, L, H] => pick(&["rk_dw_crit_spin", "rk_dw_spin"], legacy_h(0), "MASTER CRITICAL STRIKE"),
+                    [H, H] => pick(&["rk_dw_crit_spin", "rk_dw_spin", "rk_dw_crit_hvy"], legacy_h(1), "Twin X-Guillotine"),
+                    [L, H, L] => pick(&["rk_dw_crit_l2", "rk_dw_crit_l3", "rk_dw_l3"], legacy_l(1), "Viper Riposte"),
+                    [L, H, H] => pick(&["rk_dw_crit_spin", "rk_dw_crit_hvy"], legacy_h(0), "Critical Guard-Shatter"),
+                    [H, H, L] => pick(&["rk_dw_crit_l1", "rk_dw_l1"], legacy_l(0), "Recovery Throat Cut"),
+                    [L, H, L, L] => pick(&["rk_dw_crit_l3", "rk_dw_l3", "rk_dw_l4"], legacy_l(2), "Twin-Blade Weave"),
+                    [L, L, H, L] => pick(&["rk_dw_crit_l3", "rk_dw_crit_l2"], legacy_l(2), "Cyclone Flow Reset"),
+                    [L, H, L, L, H] | [L, L, H, L, H] => {
+                        pick(&["rk_dw_crit_spin", "rk_dw_spin"], legacy_h(0), "MASTER CRITICAL STRIKE")
+                    }
+                    [_, _, L] => pick(&["rk_dw_crit_l3", "rk_dw_crit_l2"], legacy_l(1), "Assassin X-Shear"),
+                    [_, _, H] => pick(&["rk_dw_crit_hvy", "rk_dw_crit_spin"], legacy_h(0), "Predator X-Execution"),
+                    [_, _, _, L] => pick(&["rk_dw_crit_spin", "rk_dw_crit_l3"], legacy_l(2), "Critical Flow Reset"),
+                    [_, _, _, H] => pick(&["rk_dw_crit_spin", "rk_dw_spin"], legacy_h(0), "MASTER CRITICAL STRIKE"),
+                    _ => None,
+                };
+            }
             if from_evade {
                 return match path {
                     [L] => pick(&["rk_dw_l1", "rk_ls_dodge_atk", "rk_ls_l1"], legacy_l(0), "Jar'Kai Dash-Slash"),
@@ -1784,28 +1878,28 @@ impl CombatComboState {
                 [_, _, _, H] => pick(&["rk_ls_hvy_cleave", "rk_ls_hvy_up"], legacy_h(0), "Disarming Cleave"),
                 _ => None,
             },
-            // Form II Makashi (V4 tempo 0.90 — precision fencing & X-Y-X-X-Y HEART PIERCER!)
+            // Form II Makashi (V4 tempo 0.90 — strictly ONE-HANDED precision fencing & HEART PIERCER!)
             Makashi => match path {
                 [L] => pick(&["rk_mak_l1", "rk_ls_l1"], legacy_l(0), "Makashi Flick-Cut"),
                 [L, L] => pick(&["rk_mak_l2", "rk_ls_l2"], legacy_l(1), "Duelist Riposte"),
-                [L, L, L] => pick(&["rk_ls_l3"], legacy_l(2), "Precision Flourish"),
-                [L, L, L, L] => pick(&["rk_ls_hvy_thrust", "rk_ls_l4"], None, "Needle Salvo"),
-                [H] => pick(&["rk_ls_hvy_thrust", "rk_ls_hvy_cleave"], legacy_h(0), "Needle Lunge"),
-                [L, H] => pick(&["rk_ls_hvy_up", "rk_ls_hvy_thrust"], legacy_h(0), "Feint Lift"),
+                [L, L, L] => pick(&["rk_mak_l1", "rk_ls_l3"], legacy_l(2), "Precision Flourish"),
+                [L, L, L, L] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust"], None, "Needle Salvo"),
+                [H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust"], legacy_h(0), "Needle Lunge"),
+                [L, H] => pick(&["rk_mak_heartpiercer", "rk_mak_l2", "rk_ls_hvy_thrust"], legacy_h(0), "Heart Piercer"),
                 [H, L] => pick(&["rk_mak_l1", "rk_ls_l1"], legacy_l(0), "Pommel Feint Flick"),
-                [L, L, H] => pick(&["rk_ls_hvy_up", "rk_ls_hvy_thrust"], legacy_h(0), "Disarming Lift"),
-                [L, L, L, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust", "rk_ls_hvy_cleave"], legacy_h(0), "HEART PIERCER"),
-                [H, H] => pick(&["rk_ls_hvy_up", "rk_ls_hvy_thrust"], legacy_h(1), "Disarming Lift"),
+                [L, L, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust"], legacy_h(0), "HEART PIERCER"),
+                [L, L, L, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust"], legacy_h(0), "HEART PIERCER"),
+                [H, H] => pick(&["rk_mak_heartpiercer", "rk_mak_l2"], legacy_h(1), "Duelist Piercer"),
                 [L, H, L] => pick(&["rk_mak_l1", "rk_ls_l1"], legacy_l(0), "En-Garde Press"),
-                [L, H, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_cleave", "rk_ls_hvy_thrust"], legacy_h(0), "Guard-Shatter Lunge"),
+                [L, H, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust"], legacy_h(0), "Guard-Shatter Lunge"),
                 [H, H, L] => pick(&["rk_mak_l2", "rk_ls_l2"], legacy_l(1), "En-Garde Recovery Cut"),
                 [L, H, L, L] => pick(&["rk_mak_l2", "rk_ls_l2"], legacy_l(1), "Riposte Bind"),
-                [L, L, H, L] => pick(&["rk_ls_l3", "rk_mak_l2"], legacy_l(2), "Duelist Flow Reset"),
-                [L, H, L, L, H] | [L, L, H, L, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust", "rk_ls_hvy_cleave"], legacy_h(0), "HEART PIERCER"),
-                [_, _, L] => pick(&["rk_mak_l2", "rk_ls_l2"], legacy_l(1), "Riposte Feint"),
-                [_, _, H] => pick(&["rk_ls_hvy_thrust", "rk_ls_hvy_up"], legacy_h(0), "Needle Lunge"),
-                [_, _, _, L] => pick(&["rk_ls_l3", "rk_mak_l1"], legacy_l(2), "Precision Reset"),
-                [_, _, _, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust", "rk_ls_hvy_cleave"], legacy_h(0), "HEART PIERCER"),
+                [L, L, H, L] => pick(&["rk_mak_l1", "rk_mak_l2"], legacy_l(2), "Duelist Flow Reset"),
+                [L, H, L, L, H] | [L, L, H, L, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust"], legacy_h(0), "HEART PIERCER"),
+                [_, _, L] => pick(&["rk_mak_l2", "rk_mak_l1"], legacy_l(1), "Riposte Feint"),
+                [_, _, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust"], legacy_h(0), "Needle Lunge"),
+                [_, _, _, L] => pick(&["rk_mak_l1", "rk_mak_l2"], legacy_l(2), "Precision Reset"),
+                [_, _, _, H] => pick(&["rk_mak_heartpiercer", "rk_ls_hvy_thrust"], legacy_h(0), "HEART PIERCER"),
                 _ => None,
             },
             // Form III Soresu (V4 tempo 0.82 — tight defensive blade-orbits with rk_sor_orbit!)
@@ -1863,7 +1957,7 @@ impl CombatComboState {
                 [L, L, L] => pick(&["rk_djm_l1", "rk_ls_l3"], legacy_l(2), "Crushing Chop"),
                 [L, L, L, L] => pick(&["rk_ls_hvy_cleave", "rk_ls_l4"], None, "Power Follow-Through"),
                 [H] => pick(&["rk_djm_hvy", "rk_ls_hvy_cleave"], legacy_h(0), "Falling Avalanche"),
-                [L, H] => pick(&["rk_ls_hvy_cleave", "rk_djm_hvy"], legacy_h(0), "Fluid Riposte Cleave"),
+                [L, H] => pick(&["rk_djm_hvy", "rk_ls_hvy_cleave"], legacy_h(0), "Falling Avalanche"),
                 [H, L] => pick(&["rk_djm_l1", "rk_ls_l2"], legacy_l(1), "Pommel Counter Hew"),
                 [L, L, H] => pick(&["rk_djm_hvy", "rk_ls_hvy_cleave"], legacy_h(0), "Guard-Breaker Slam"),
                 [L, L, L, H] => pick(&["rk_djm_hvy", "rk_ls_hvy_cleave"], legacy_h(0), "FALLING AVALANCHE"),
@@ -1904,28 +1998,28 @@ impl CombatComboState {
                 [_, _, _, H] => pick(&["rk_ls_hvy_cleave", "rk_ls_hvy_thrust"], legacy_h(0), "Moderation Finisher"),
                 _ => None,
             },
-            // Form VII Juyo / Vaapad (V4 tempo 0.98 — ferocious double-rend & smooth Vaapad Vortex!)
+            // Form VII Juyo / Vaapad (V4 tempo 0.98 — ferocious figure-8 wide assault & tall Vaapad Vortex!)
             Juyo => match path {
-                [L] => pick(&["rk_ls_l1"], legacy_l(0), "Savage Cut"),
-                [L, L] => pick(&["rk_juyo_flurry", "rk_ls_l3", "rk_ls_l2"], legacy_l(1), "Juyo Double-Rend"),
-                [L, L, L] => pick(&["rk_ls_l2", "rk_ls_l3"], legacy_l(2), "Rending Rip"),
-                [L, L, L, L] => pick(&["rk_juyo_flurry", "rk_ls_hvy_spin", "rk_ls_l4"], None, "Vaapad Flurry"),
-                [H] => pick(&["rk_ls_hvy_spin", "rk_ls_hvy_cleave"], legacy_h(0), "Vaapad Vortex"),
-                [L, H] => pick(&["rk_djm_hvy", "rk_ls_hvy_cleave"], legacy_h(0), "Brutal Overhead"),
-                [H, L] => pick(&["rk_juyo_flurry", "rk_ls_l2"], legacy_l(1), "Frenzy Pommel Slash"),
-                [L, L, H] => pick(&["rk_juyo_flurry", "rk_ls_hvy_spin", "rk_ls_hvy_cleave"], legacy_h(0), "Twin-Rend Frenzy"),
-                [L, L, L, H] => pick(&["rk_ls_hvy_spin", "rk_djm_hvy", "rk_ls_hvy_cleave"], legacy_h(0), "VAAPAD VORTEX"),
-                [H, H] => pick(&["rk_djm_hvy", "rk_ls_hvy_cleave"], legacy_h(1), "Vornskr Ferocity"),
-                [L, H, L] => pick(&["rk_juyo_flurry", "rk_ls_l3", "rk_ls_l2"], legacy_l(1), "Juyo Double-Rend"),
-                [L, H, H] => pick(&["rk_juyo_spin", "rk_ls_hvy_spin", "rk_djm_hvy", "rk_ls_hvy_cleave"], legacy_h(0), "Vaapad Guard-Shatter"),
-                [H, H, L] => pick(&["rk_ls_l2", "rk_ls_l1"], legacy_l(0), "Relentless Recovery Cut"),
-                [L, H, L, L] => pick(&["rk_ls_l2", "rk_ls_l3"], legacy_l(2), "Rending Rip"),
-                [L, L, H, L] => pick(&["rk_ls_l3", "rk_juyo_flurry"], legacy_l(2), "Cyclone Flow Reset"),
-                [L, H, L, L, H] | [L, L, H, L, H] => pick(&["rk_ls_hvy_spin", "rk_juyo_flurry", "rk_ls_hvy_cleave"], legacy_h(0), "VAAPAD VORTEX"),
-                [_, _, L] => pick(&["rk_ls_l2", "rk_juyo_flurry"], legacy_l(1), "Rending Rip"),
-                [_, _, H] => pick(&["rk_juyo_spin", "rk_ls_hvy_spin", "rk_djm_hvy"], legacy_h(0), "Vornskr Ferocity"),
-                [_, _, _, L] => pick(&["rk_ls_l3", "rk_juyo_flurry"], legacy_l(2), "Vaapad Flow Reset"),
-                [_, _, _, H] => pick(&["rk_ls_hvy_spin", "rk_djm_hvy", "rk_ls_hvy_cleave"], legacy_h(0), "VAAPAD VORTEX"),
+                [L] => pick(&["rk_juyo_l1", "rk_ls_l1"], legacy_l(0), "Savage Wide Slash"),
+                [L, L] => pick(&["rk_juyo_flurry", "rk_ls_l2"], legacy_l(1), "Juyo Double-Rend"),
+                [L, L, L] => pick(&["rk_juyo_hvy", "rk_ls_l3"], legacy_l(2), "Ferocious High-Cross"),
+                [L, L, L, L] => pick(&["rk_juyo_spin", "rk_juyo_flurry", "rk_ls_l4"], None, "Vaapad Flurry"),
+                [H] => pick(&["rk_juyo_spin", "rk_ls_hvy_spin"], legacy_h(0), "Vaapad Vortex"),
+                [L, H] => pick(&["rk_juyo_hvy", "rk_djm_hvy"], legacy_h(0), "Brutal Overhead"),
+                [H, L] => pick(&["rk_juyo_flurry", "rk_juyo_l1"], legacy_l(1), "Frenzy Pommel Slash"),
+                [L, L, H] => pick(&["rk_juyo_spin", "rk_ls_hvy_spin", "rk_juyo_hvy"], legacy_h(0), "VAAPAD VORTEX"),
+                [L, L, L, H] => pick(&["rk_juyo_spin", "rk_ls_hvy_spin", "rk_juyo_hvy"], legacy_h(0), "VAAPAD VORTEX"),
+                [H, H] => pick(&["rk_juyo_hvy", "rk_juyo_spin"], legacy_h(1), "Vornskr Ferocity"),
+                [L, H, L] => pick(&["rk_juyo_flurry", "rk_ls_l2"], legacy_l(1), "Juyo Double-Rend"),
+                [L, H, H] => pick(&["rk_juyo_spin", "rk_juyo_hvy"], legacy_h(0), "Vaapad Guard-Shatter"),
+                [H, H, L] => pick(&["rk_juyo_l1", "rk_ls_l2"], legacy_l(0), "Relentless Recovery Cut"),
+                [L, H, L, L] => pick(&["rk_juyo_l1", "rk_ls_l2"], legacy_l(2), "Rending Rip"),
+                [L, L, H, L] => pick(&["rk_juyo_l1", "rk_juyo_flurry"], legacy_l(2), "Cyclone Flow Reset"),
+                [L, H, L, L, H] | [L, L, H, L, H] => pick(&["rk_juyo_spin", "rk_juyo_hvy"], legacy_h(0), "VAAPAD VORTEX"),
+                [_, _, L] => pick(&["rk_juyo_l1", "rk_juyo_flurry"], legacy_l(1), "Rending Rip"),
+                [_, _, H] => pick(&["rk_juyo_spin", "rk_juyo_hvy"], legacy_h(0), "Vornskr Ferocity"),
+                [_, _, _, L] => pick(&["rk_juyo_flurry", "rk_juyo_l1"], legacy_l(2), "Vaapad Flow Reset"),
+                [_, _, _, H] => pick(&["rk_juyo_spin", "rk_juyo_hvy"], legacy_h(0), "VAAPAD VORTEX"),
                 _ => None,
             },
         }
@@ -1978,7 +2072,7 @@ impl CombatComboState {
             // 2. Wing Chun Centerline: L: palm -> jab -> elbow -> backfist | H: teep -> backfist | L-H: elbow
             UnarmedStyle::WingChunCenterline => match path {
                 [L] => pick(&["rk_ua_palm", "rk_jab"], "rk_jab", "Centerline Palm"),
-                [L, L] => pick(&["rk_jab", "rk_cross"], "rk_jab", "Chain Vertical Punch"),
+                [L, L] => pick(&["rk_ua_chain", "rk_jab", "rk_cross"], "rk_jab", "Chain Vertical Punches"),
                 [L, L, L] => pick(&["rk_elbow", "rk_cross"], "rk_elbow", "Trapping Elbow"),
                 [L, L, L, L] => pick(&["rk_backfist", "rk_elbow"], "rk_elbow", "Whip Backfist"),
                 [H] => pick(&["rk_ua_teep", "rk_knee"], "rk_knee", "Centerline Stop-Kick"),
@@ -2986,12 +3080,12 @@ mod tests {
         assert_eq!(ls.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_ls_l1"));
         assert_eq!(ls.combo_path_tokens(), "X");
         assert_eq!(ls.current_move_display_name(), "Makashi Flick-Cut");
-        assert_eq!(ls.next_branch_hints(), (Some("Duelist Riposte"), Some("Feint Lift")));
+        assert_eq!(ls.next_branch_hints(), (Some("Duelist Riposte"), Some("Heart Piercer")));
 
         ls.step(&cat, 0.50);
-        assert_eq!(ls.handle_input(CombatInput::HeavyAttack, &cat).clip_name(), Some("rk_ls_hvy_up"));
+        assert_eq!(ls.handle_input(CombatInput::HeavyAttack, &cat).clip_name(), Some("rk_ls_hvy_thrust"));
         assert_eq!(ls.combo_path_tokens(), "X - Y");
-        assert_eq!(ls.current_move_display_name(), "Feint Lift");
+        assert_eq!(ls.current_move_display_name(), "Heart Piercer");
 
         ls.step(&cat, 0.50);
         assert_eq!(ls.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_ls_l1"));
@@ -3122,12 +3216,12 @@ mod tests {
         // Verify ALL 7 Armed movesets on 54-clip V3 fallback catalog (X, X-X, X-X-X, X-X-X-X, Y, X-Y, X-X-Y, X-X-X-Y)!
         let armed_expected: &[(LightsaberForm, [&str; 4], &str, &str, &str, &str)] = &[
             (LightsaberForm::ShiiCho, ["rk_ls_l1", "rk_ls_l2", "rk_ls_l3", "rk_ls_l4"], "rk_ls_hvy_cleave", "rk_ls_hvy_up", "rk_ls_hvy_spin", "rk_ls_hvy_cleave"),
-            (LightsaberForm::Makashi, ["rk_mak_l1", "rk_mak_l2", "rk_ls_l3", "rk_ls_hvy_thrust"], "rk_ls_hvy_thrust", "rk_ls_hvy_up", "rk_ls_hvy_up", "rk_ls_hvy_thrust"),
+            (LightsaberForm::Makashi, ["rk_mak_l1", "rk_mak_l2", "rk_mak_l1", "rk_ls_hvy_thrust"], "rk_ls_hvy_thrust", "rk_mak_l2", "rk_ls_hvy_thrust", "rk_ls_hvy_thrust"),
             (LightsaberForm::Soresu, ["rk_ls_l1", "rk_ls_l2", "rk_ls_l3", "rk_ls_l4"], "rk_ls_hvy_up", "rk_ls_l3", "rk_ls_hvy_spin", "rk_ls_hvy_cleave"),
             (LightsaberForm::Ataru, ["rk_ls_l2", "rk_ls_l3", "rk_ata_leap", "rk_ls_hvy_spin"], "rk_ata_leap", "rk_ls_hvy_up", "rk_ls_hvy_spin", "rk_ata_leap"),
-            (LightsaberForm::Shien, ["rk_djm_l1", "rk_ls_l2", "rk_djm_l1", "rk_ls_hvy_cleave"], "rk_djm_hvy", "rk_ls_hvy_cleave", "rk_djm_hvy", "rk_djm_hvy"),
+            (LightsaberForm::Shien, ["rk_djm_l1", "rk_ls_l2", "rk_djm_l1", "rk_ls_hvy_cleave"], "rk_djm_hvy", "rk_djm_hvy", "rk_djm_hvy", "rk_djm_hvy"),
             (LightsaberForm::Niman, ["rk_nim_l1", "rk_ls_l2", "rk_ls_l4", "rk_nim_l1"], "rk_ls_hvy_up", "rk_ls_hvy_spin", "rk_ls_hvy_thrust", "rk_ls_hvy_cleave"),
-            (LightsaberForm::Juyo, ["rk_ls_l1", "rk_ls_l3", "rk_ls_l2", "rk_ls_hvy_spin"], "rk_ls_hvy_spin", "rk_djm_hvy", "rk_ls_hvy_spin", "rk_ls_hvy_spin"),
+            (LightsaberForm::Juyo, ["rk_ls_l1", "rk_ls_l2", "rk_ls_l3", "rk_ls_l4"], "rk_ls_hvy_spin", "rk_djm_hvy", "rk_ls_hvy_spin", "rk_ls_hvy_spin"),
         ];
 
         for &(form, lights, y, xy, xxy, xxxy) in armed_expected {
@@ -3265,8 +3359,8 @@ mod tests {
         assert_eq!(mak.combo_depth(), 1);
         assert!(!mak.is_deep_finisher());
         mak.step(&v4, 0.52);
-        assert_eq!(mak.handle_input(CombatInput::HeavyAttack, &v4).clip_name(), Some("rk_ls_hvy_up"));
-        assert_eq!(mak.current_move_display_name(), "Feint Lift");
+        assert_eq!(mak.handle_input(CombatInput::HeavyAttack, &v4).clip_name(), Some("rk_mak_heartpiercer"));
+        assert_eq!(mak.current_move_display_name(), "Heart Piercer");
         assert_eq!(mak.combo_depth(), 2);
         mak.step(&v4, 0.52);
         assert_eq!(mak.handle_input(CombatInput::LightAttack, &v4).clip_name(), Some("rk_mak_l1"));
@@ -3638,6 +3732,12 @@ mod tests {
                 make_clip("rk_dw_l4", 0.92, 0.14, std_ev, Some((0.0, 0.38))),
                 make_clip("rk_dw_hvy", 0.98, 0.14, std_ev, Some((0.0, 0.42))),
                 make_clip("rk_dw_spin", 1.05, 0.14, std_ev, Some((0.0, 0.45))),
+                make_clip("rk_dw_crit_stance", 1.33, 0.20, &[], None),
+                make_clip("rk_dw_crit_l1", 0.67, 0.08, std_ev, Some((0.0, 0.42))),
+                make_clip("rk_dw_crit_l2", 0.73, 0.08, std_ev, Some((0.0, 0.44))),
+                make_clip("rk_dw_crit_l3", 0.87, 0.10, std_ev, Some((0.0, 0.50))),
+                make_clip("rk_dw_crit_hvy", 0.93, 0.10, std_ev, Some((0.0, 0.62))),
+                make_clip("rk_dw_crit_spin", 1.00, 0.10, std_ev, Some((0.0, 0.60))),
                 make_clip("rk_st_stance", 1.33, 0.20, &[], None),
                 make_clip("rk_st_run", 0.80, 0.15, &[], None),
                 make_clip("rk_st_guard", 1.00, 0.15, &[], None),
@@ -3699,5 +3799,28 @@ mod tests {
                 }
             }
         }
+
+        // 3. Critical Strike discipline on DualWield routes onto dedicated `rk_dw_crit_*` clips!
+        let mut crit_fsm = CombatComboState::new(
+            CombatAnimMode::Redeemed,
+            LightsaberForm::ShiiCho,
+            WeaponWield::DualWield,
+            &cat,
+        );
+        crit_fsm.set_melee_discipline_with_catalog(MeleeDiscipline::CriticalStrike, &cat);
+        assert_eq!(crit_fsm.current_stance_clip(&cat), "rk_dw_crit_stance");
+        assert_eq!(crit_fsm.resolve_spin_finisher_clip(&cat), "rk_dw_crit_spin");
+        assert_eq!(crit_fsm.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_dw_crit_l1"));
+        crit_fsm.step(&cat, step_dt);
+        assert_eq!(crit_fsm.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_dw_crit_l2"));
+        crit_fsm.step(&cat, step_dt);
+        assert_eq!(crit_fsm.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_dw_crit_l3"));
+        crit_fsm.step(&cat, step_dt);
+        assert_eq!(crit_fsm.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_dw_crit_spin"));
+
+        crit_fsm.reset_to_stance(&cat);
+        assert_eq!(crit_fsm.handle_input(CombatInput::HeavyAttack, &cat).clip_name(), Some("rk_dw_crit_hvy"));
+        crit_fsm.step(&cat, step_dt);
+        assert_eq!(crit_fsm.handle_input(CombatInput::HeavyAttack, &cat).clip_name(), Some("rk_dw_crit_spin"));
     }
 }

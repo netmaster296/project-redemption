@@ -166,6 +166,7 @@ impl PlayerInfo {
 #[derive(Clone)]
 pub struct NetLayer {
     ring: Box<[u8]>,
+    in_flight_next: u32,
     pub read: u32,
     pub write: u32,
     /// : the owner's address in the engine; an opaque token here.
@@ -191,6 +192,7 @@ impl Default for NetLayer {
     fn default() -> Self {
         NetLayer {
             ring: vec![0u8; BUFFER_SIZE].into_boxed_slice(),
+            in_flight_next: 0,
             read: 0,
             write: 0,
             owner: 0,
@@ -471,9 +473,13 @@ impl Net {
     pub fn send_message_to_player(&mut self, id: LayerId, _player: PlayerId, data: &[u8]) -> bool {
         let Some(p) = self.layers[id].peer else { return false };
         let len = data.len() as u32;
-        let plan = crate::predict::plan_send(self.layers[p].write, self.layers[p].read, len);
+        let (peer_write, peer_read, in_flight_next) = (self.layers[p].write, self.layers[p].read, self.layers[p].in_flight_next);
+        let plan = crate::predict::plan_send(peer_write, peer_read, len);
         let (w, end) = (plan.start, plan.end);
-        if plan.overflow {
+        let unread_start = peer_read.max(in_flight_next);
+        let wrap_overwrite = (peer_write >= RING_SPAN && unread_start < RING_SPAN && end > unread_start)
+            || (peer_write < unread_start && end > unread_start);
+        if plan.overflow || (self.mode == Mode::Clean && wrap_overwrite) {
             self.overflows += 1;
             self.last_overflow = Some(overflow_message(len, data));
             if self.mode == Mode::Clean {
@@ -499,7 +505,8 @@ impl Net {
     /// `NonWindowMessages` (frames starting "BN") or to the owner's `handle_message` (flag 0).
     /// Does nothing when `enable` is 0.
     pub fn process_received_frames(&mut self, id: LayerId, owner: &mut dyn Owner, enable: u32) {
-        loop {
+        const MAX_DRAIN_FRAMES: usize = 65_536;
+        for _ in 0..MAX_DRAIN_FRAMES {
             if enable == 0 {
                 return;
             }
@@ -528,6 +535,7 @@ impl Net {
             // the engine stores read + 4 before dispatching and read = next after.
             l.read = body as u32;
             let next = end as u32;
+            l.in_flight_next = next;
             // The frame and its pad (`NonWindowMessages` looks at bytes 0..4 even of a short frame).
             let context = l.ring[body..end as usize].to_vec();
             if context[0] == b'B' && context[1] == b'N' {
@@ -536,7 +544,12 @@ impl Net {
                 owner.handle_message(&mut LayerOutbound::new(self, id), PlayerId::HOST, &context[..len as usize], 0);
             }
             self.layers[id].read = next;
+            self.layers[id].in_flight_next = 0;
         }
+        // Defensive breaker if ring offsets were desynced across wraps.
+        self.faults += 1;
+        let w = self.layers[id].write;
+        self.layers[id].read = w;
     }
 
     /// NonWindowMessages(player, frame): "BN" frames are consumed here (BNCS in server

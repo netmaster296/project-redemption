@@ -304,6 +304,10 @@ pub struct Dialogues {
     pub gui_animated_cut: u32,
     /// CServerExoApp::SetLastConversation (GetLastConversation).
     pub last_conversation: Vec<u8>,
+    /// Last valid PC speaker recorded when a conversation started (GetPCSpeaker fallback for
+    /// delayed follow-up scripts such as `a_medlogdlg_fire` / `a_atrend3` that call
+    /// `ActionStartConversation(GetPCSpeaker(), ...)` right after the first dialog closes).
+    pub last_pc_speaker: Option<u32>,
     /// CGuiInGame, the global dialog state: 1 from
     /// ActionStartConversation's queueing, AIActionDialogObject and
     /// StartConversation until the conversation's window closes (CloseDialog), its start fails
@@ -637,6 +641,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::phase_b::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::phase_c::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::phase_d::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::telos_ambush::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::undivided::run_custom_dialogue_script(runner, &name, object))
     {
         if let Some(v) = custom {
@@ -660,25 +665,36 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
     if let Some(log) = runner.log.as_mut() {
         log.push(format!("{}{} for {object:#x} (dialogue)", "  ".repeat(info.depth as usize), info.script));
     }
-    let mut vm = Vm::new(&ncs).with_self(object);
+    if (runner.depth as usize) >= tsl_nwscript::vm::MAX_RETURNS {
+        let err = tsl_nwscript::vm::VmError::Overflow;
+        *runner.stats.errors.entry(err.code()).or_default() += 1;
+        runner.stats.note_error_script(err.code(), &name, object);
+        observer.run_ended(&info, &Err(err));
+        runner.server.dialogue.notes.push(Note::Script { name, object, ran: 0, result: None });
+        return 0;
+    }
+    let mut vm = Vm::new(&ncs).with_self(object).with_return_depth(runner.depth as usize);
     runner.depth += 1;
+    runner.stats.scripts_running.push((name.clone(), object));
     let result = {
         let mut host = crate::host::Host { runner: &mut *runner, observer: &mut *observer, script: name.clone(), self_object: object, ncs: ncs.clone() };
         vm.run(&mut host)
     };
+    runner.stats.scripts_running.pop();
     runner.depth -= 1;
     if let Err(e) = result {
         *runner.stats.errors.entry(e.code()).or_default() += 1;
         runner.stats.note_error_script(e.code(), &name, object);
     }
     observer.run_ended(&info, &result);
+    // BioWare's nwnnsscomp compiler leaks 1-4 stack slots on switch/while break/continue
+    // in 31+ retail dialogue scripts (a_nihilus, a_dxun_cs, a_sion, etc.). Matching
+    // CVirtualMachine::RunScript + StackPopInteger, read the top slot on Ok(()).
     let (ran, int) = match result {
         Err(_) => (0, None),
-        Ok(()) => match vm.stack() {
-            [] => (1, None),
-            [Value::Int(v)] => (1, Some(*v)),
-            [_] => (1, None),
-            _ => (0, None),
+        Ok(()) => match vm.stack().last() {
+            Some(Value::Int(v)) => (1, Some(*v)),
+            _ => (1, None),
         },
     };
     if let Some(v) = int {
@@ -888,6 +904,9 @@ impl Host for SimHost<'_> {
                 *slot = value;
             }
             _ => {
+                if f == Field::PcSpeaker && value != INVALID_OBJECT {
+                    self.d().last_pc_speaker = Some(value);
+                }
                 if let Some(d) = self.dialog_mut() {
                     d.fields.insert(f, value);
                 }
@@ -1426,7 +1445,15 @@ impl Host for SimHost<'_> {
                 crate::barks::clear_hostile(self);
                 Ret::of(1)
             }
-            Call::Unequip { .. } | Call::UnequipHead { .. } | Call::ActionManager { .. } => Ret::default(),
+            Call::Unequip { .. } | Call::UnequipHead { .. } => Ret::default(),
+            Call::ActionManager { obj, arg } => {
+                self.runner.compute_ai_state(obj);
+                let state = crate::combat::field(self.runner, obj, crate::heartbeat::AI_STATE) as u8;
+                if matches!(arg, 4 | 8) || (matches!(arg, 1 | 2) && tsl_ai::state::below_ten(state)) {
+                    self.runner.clear_all_actions(obj, true);
+                }
+                Ret::default()
+            }
             Call::SoundPlaying { .. } => Ret::of(self.d().client.voice_playing as u32),
             // (the node cycle) / (the second angle's): the next angle of the cycle, the cycle
             // stepped. An entry or a reply whose CameraAngle is 0 takes it (tsl-dialogue entry.rs).
@@ -1501,7 +1528,9 @@ fn journal(runner: &mut Runner, quest: &[u8], entry: u32, player: u32) {
             crate::party_world::give_journal_xp(self.runner);
         }
         fn notice_xp(&mut self, xp: i32) {
-            if xp > 0 {
+            // When the party table exists, party_world::give_journal_xp -> quest_xp already
+            // pushed NOTICE_XP; only push directly when there is no party table.
+            if xp > 0 && !self.has_party_table() {
                 self.runner.server.summary_events.push((tsl_party::xp::NOTICE_XP as u8, xp as u32));
             }
         }
@@ -1779,6 +1808,143 @@ pub fn watch_gui_state(runner: &mut Runner) {
     crate::dialogue_start::log(runner, format!("dialog state STUCK at 1 for {} ms with no conversation window up: {text}", runner.server.clock.since(at)));
 }
 
+/// Keeps ambient non-participant bystander NPCs (e.g. random-walking Telos citizens) from clipping
+/// into and getting stuck inside the player character's or active speaker's model during dialogue.
+pub fn separate_dialogue_bystanders(runner: &mut Runner) {
+    if runner.server.dialogue.gui_state == 0 && runner.server.dialogue.gui_owner == 0 {
+        return;
+    }
+    let pc = runner.server.party.controlled_creature();
+    let owner = runner.server.dialogue.gui_owner;
+    let mut protected: Vec<u32> = Vec::with_capacity(8);
+    let mut protected_tags: Vec<Vec<u8>> = Vec::new();
+    if pc != 0 && pc != INVALID_OBJECT {
+        protected.push(pc);
+    }
+    for &m in &runner.server.party.creatures {
+        if m != 0 && m != INVALID_OBJECT && !protected.contains(&m) {
+            protected.push(m);
+        }
+    }
+    if owner != 0 && owner != INVALID_OBJECT && !protected.contains(&owner) {
+        protected.push(owner);
+    }
+    if owner != 0
+        && let Some(d) = runner.server.dialogue.owned(owner)
+    {
+        // Never disrupt choreographed multi-NPC cutscenes or stunt dialogues.
+        if d.get(Field::Cutscene) != 0 || !d.dlg.stunts.is_empty() {
+            return;
+        }
+        let mut extras = vec![d.get(Field::PcSpeaker), d.get(Field::Owner)];
+        if let Some(ref shown) = d.shown {
+            extras.push(shown.listener);
+            extras.push(shown.speaker);
+        }
+        for extra in extras {
+            if extra != 0 && extra != INVALID_OBJECT && !protected.contains(&extra) {
+                protected.push(extra);
+            }
+        }
+        for entry in &d.dlg.entries {
+            if !entry.speaker.is_empty() && !protected_tags.iter().any(|t| t.eq_ignore_ascii_case(&entry.speaker)) {
+                protected_tags.push(entry.speaker.clone());
+            }
+        }
+    }
+
+    let Some(area) = runner.server.area.as_ref() else { return };
+    let mut anchors: Vec<[f32; 3]> = Vec::with_capacity(2);
+    if pc != 0 && pc != INVALID_OBJECT
+        && let Some(c) = area.creature(ObjectId(pc))
+    {
+        anchors.push(c.data.object.position());
+    }
+    if owner != 0 && owner != INVALID_OBJECT && owner != pc
+        && let Some(c) = area.creature(ObjectId(owner))
+    {
+        anchors.push(c.data.object.position());
+    }
+    if anchors.is_empty() {
+        return;
+    }
+
+    const MIN_SEP_XY: f32 = 0.95;
+    const PUSH_TO_XY: f32 = 1.85;
+    let mut moves: Vec<(u32, [f32; 3])> = Vec::new();
+    for &oid in &area.list {
+        let id = oid.0;
+        if protected.contains(&id) {
+            continue;
+        }
+        let Some(c) = area.creature(oid) else { continue };
+        if c.data.party_member != 0 || runner.get_dead(id) {
+            continue;
+        }
+        if protected_tags.iter().any(|t| c.data.object.tag.eq_ignore_ascii_case(t)) {
+            continue;
+        }
+        // Only nudge ambient bystanders (idle or RANDOM_WALK); never strip scripted MOVE_TO_POINT.
+        let scripted_mover = runner.server.state(id).is_some_and(|st| {
+            st.actions.nodes.iter().any(|n| n.kind == tsl_nwscript::commands::actions::kind::MOVE_TO_POINT)
+                && !st.actions.nodes.iter().any(|n| n.kind == tsl_nwscript::commands::actions::kind::RANDOM_WALK)
+        });
+        if scripted_mover {
+            continue;
+        }
+        let pos = c.data.object.position();
+        let overlapped = anchors.iter().copied().find(|a| {
+            let dx = pos[0] - a[0];
+            let dy = pos[1] - a[1];
+            let dz = (pos[2] - a[2]).abs();
+            dz < 1.5 && (dx * dx + dy * dy) < MIN_SEP_XY * MIN_SEP_XY
+        });
+        let Some(anchor) = overlapped else { continue };
+        let dx = pos[0] - anchor[0];
+        let dy = pos[1] - anchor[1];
+        let len = (dx * dx + dy * dy).sqrt();
+        let (ux, uy) = if len > 0.05 { (dx / len, dy / len) } else { (1.0, 0.0) };
+        let dirs = [(ux, uy), (-uy, ux), (uy, -ux), (-ux, -uy)];
+        let walker = c.pathfind;
+        let mut chosen: Option<[f32; 3]> = None;
+        for (rx, ry) in dirs {
+            let cand = [anchor[0] + rx * PUSH_TO_XY, anchor[1] + ry * PUSH_TO_XY, anchor[2]];
+            if let Ok(Some(safe)) = area.compute_safe_location(cand, 3.0, &walker, true) {
+                let clear_all = anchors.iter().all(|a| {
+                    let sdx = safe[0] - a[0];
+                    let sdy = safe[1] - a[1];
+                    sdx * sdx + sdy * sdy >= (MIN_SEP_XY + 0.25) * (MIN_SEP_XY + 0.25)
+                });
+                if clear_all {
+                    chosen = Some(safe);
+                    break;
+                }
+            }
+        }
+        // Only relocate when compute_safe_location confirms a valid walkable point — never teleport through walls.
+        // In synthetic walkmesh-less areas (`rooms.is_empty()`), fall back to the unobstructed push vector.
+        let dest = chosen.or_else(|| {
+            area.walkmesh.rooms.is_empty().then_some([
+                anchor[0] + ux * PUSH_TO_XY,
+                anchor[1] + uy * PUSH_TO_XY,
+                anchor[2],
+            ])
+        });
+        if let Some(dest) = dest {
+            moves.push((id, dest));
+        }
+    }
+
+    for (id, dest) in moves {
+        runner.set_position(id, dest);
+        // Cancel any in-progress ambient walk so the bystander does not walk straight back in.
+        if let Some(st) = runner.server.states.get_mut(&id) {
+            st.actions.nodes.retain(|n| n.kind != tsl_nwscript::commands::actions::kind::RANDOM_WALK);
+            st.motion.path = None;
+        }
+    }
+}
+
 /// The owner of the conversation the GUI shows, if one runs.
 pub fn running(runner: &Runner) -> Option<u32> {
     let owner = runner.server.dialogue.gui_owner;
@@ -1959,6 +2125,9 @@ impl Dialogues {
         if old == new || new == INVALID_OBJECT {
             return;
         }
+        if self.last_pc_speaker == Some(old) {
+            self.last_pc_speaker = Some(new);
+        }
         let mut moved_owner = None;
         for dialog in self.dialogs.values_mut() {
             let owner = dialog.get(Field::Owner);
@@ -2081,6 +2250,21 @@ pub fn answer(host: &mut crate::host::Host<'_>, name: &str, args: &[Value]) -> O
             ints(value as i32)
         }
         "GetIsConversationActive" => ints(running(host.runner).is_some() as i32),
+        "GetPCSpeaker" => {
+            let active = running(host.runner)
+                .and_then(|owner| host.runner.server.dialogue.owned(owner))
+                .map(|d| d.get(Field::PcSpeaker))
+                .filter(|&id| id != INVALID_OBJECT);
+            let speaker = active.unwrap_or_else(|| {
+                host.runner
+                    .server
+                    .dialogue
+                    .last_pc_speaker
+                    .filter(|&id| id != INVALID_OBJECT && host.runner.object_kind(id).is_some())
+                    .unwrap_or(INVALID_OBJECT)
+            });
+            Answer::Push(vec![Value::Object(speaker)])
+        }
         "GetLastSpeaker" | "GetListenPatternNumber" | "GetMatchedSubstring" | "GetMatchedSubstringsCount" if host.runner.server.dialogue.object(me).listen_unknown => {
             Answer::NotModelled("a broadcast the simulation doesn't model reached the object")
         }
@@ -2092,9 +2276,14 @@ pub fn answer(host: &mut crate::host::Host<'_>, name: &str, args: &[Value]) -> O
             let text = if host.runner.object_kind(me).is_some() { usize::try_from(n).ok().and_then(|k| host.runner.server.dialogue.object(me).matched.get(k).cloned()) } else { None };
             Answer::Push(vec![Value::String(text.unwrap_or_default().iter().map(|&b| b as char).collect())])
         }
-        // ActionPauseConversation: at once, for a caller that takes commands.
+        // ActionPauseConversation: at once, for a living caller that takes commands
+        // (mirrors AIActionPauseDialog / AIActionResumeDialog's `object_down` guard so dead
+        // creatures never deadlock `paused = 1`).
         "ActionPauseConversation" => {
-            if host.runner.object_kind(me).is_some() && host.runner.server.state(me).is_none_or(|s| s.commandable) {
+            if host.runner.object_kind(me).is_some()
+                && !host.runner.dead_or_dying(me)
+                && host.runner.server.state(me).is_none_or(|s| s.commandable)
+            {
                 host.runner.server.dialogue.object_mut(me).paused = 1;
             }
             Answer::Push(Vec::new())
@@ -2233,6 +2422,26 @@ mod tests {
         r.clear_all_actions(npc, true);
         assert_eq!(r.server.dialogue.object(npc).paused, 0, "ClearAllActions must clear DIALOG_50");
 
+        // 2b. GetPCSpeaker remembers the last valid PC speaker after a conversation closes (needed
+        // by delayed follow-ups like Peragus hololog `a_medlogdlg_fire` / `a_atrend3`).
+        r.server.dialogue.last_pc_speaker = Some(pc);
+        assert_eq!(r.engine_call("GetPCSpeaker", &[], npc), Answer::Push(vec![Value::Object(pc)]));
+
+        // 2c. ActionPauseConversation on a dead creature must not set paused = 1 (AIActionResumeDialog
+        // refuses dead creatures, so setting paused = 1 would permanently deadlock).
+        if let Some(area) = r.server.area.as_mut()
+            && let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(npc))
+        {
+            c.data.object.current_hp = 0;
+        }
+        let _ = r.engine_call("ActionPauseConversation", &[], npc);
+        assert_eq!(r.server.dialogue.object(npc).paused, 0, "dead creature must not pause conversation");
+        if let Some(area) = r.server.area.as_mut()
+            && let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(npc))
+        {
+            c.data.object.current_hp = c.data.object.max_hp.max(10);
+        }
+
         // 3. SurrenderToEnemies, SurrenderByFaction, AdjustReputation, ChangeFaction, CutsceneAttack,
         // CreatureFlourishWeapon, and ResetCreatureAILevel all execute cleanly without NotModelled.
         if let Some(area) = r.server.area.as_mut()
@@ -2330,5 +2539,69 @@ mod tests {
             assert!(!h.client_object_ready(dyn_plc), "Dynamic Static = 0 placeable must still wait for client 'A'");
         }
         r.server.dialogue.client_objects = None;
+    }
+
+    #[test]
+    fn dialogue_separates_overlapped_bystander_npcs_and_pauses_random_walk() {
+        let mut s = crate::server::Server::blank_for_test();
+        let pc = 0x10u32;
+        let speaker = 0x20u32;
+        let bystander = 0x30u32;
+        s.party.creatures.push(pc);
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        for (id, pos, is_party) in [
+            (pc, [5.0f32, 5.0, 0.0], 1u32),
+            (speaker, [7.2, 5.0, 0.0], 0),
+            (bystander, [5.15, 5.10, 0.0], 0), // clipped right inside PC model!
+        ] {
+            let mut c = tsl_world::Creature::new(ObjectId(id));
+            c.party_member = is_party;
+            c.object.set_position(pos.map(f32::to_bits), true);
+            c.object.set_current_hp(30);
+            area.objects.insert(
+                ObjectId(id),
+                Thing::Creature(Box::new(crate::area::Creature {
+                    data: c,
+                    pathfind: tsl_walkmesh::Walker::new(id, 0.4, 0.4, 1.8),
+                })),
+            );
+            area.list.push(ObjectId(id));
+        }
+        s.area = Some(area);
+        let mut r = Runner::new(
+            s,
+            tsl_nwscript::nss::Definitions { functions: Vec::new(), constants: Vec::new(), engine_types: Vec::new() },
+        );
+        r.server.dialogue.gui_state = 1;
+        r.server.dialogue.gui_owner = speaker;
+        r.queue_mut(bystander).add(
+            tsl_nwscript::commands::actions::kind::RANDOM_WALK,
+            1,
+            Vec::new(),
+        );
+
+        // Random walk must pause quietly while dialogue is up.
+        let rw_node = r.server.state(bystander).unwrap().actions.nodes[0].clone();
+        assert_eq!(r.random_walk(bystander, &rw_node), tsl_nwscript::commands::actions::Outcome::InProgress);
+
+        // Bystander guard must push the overlapped Telos NPC clear of PC while leaving speaker untouched.
+        separate_dialogue_bystanders(&mut r);
+        let pc_pos = r.creature_of(pc).unwrap().data.object.position();
+        let sp_pos = r.creature_of(speaker).unwrap().data.object.position();
+        let by_pos = r.creature_of(bystander).unwrap().data.object.position();
+        let dist_xy = ((by_pos[0] - pc_pos[0]).powi(2) + (by_pos[1] - pc_pos[1]).powi(2)).sqrt();
+        assert!(dist_xy >= 1.2, "overlapped bystander must be pushed clear of PC, dist={dist_xy:.2}");
+        assert_eq!(sp_pos, [7.2, 5.0, 0.0], "dialogue speaker must remain untouched");
+        assert!(
+            r.server.state(bystander).unwrap().actions.nodes.is_empty(),
+            "bystander ambient random-walk queue must be cleared so it doesn't walk back in"
+        );
     }
 }

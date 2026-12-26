@@ -73,9 +73,13 @@ pub struct NfoValues<'a> {
 }
 
 impl NfoValues<'_> {
-    /// LASTMODULE: the loaded file's, else the save's.
+    /// LASTMODULE: the updated save's module when non-empty, else carried from the loaded file.
     pub fn module(&self) -> Vec<u8> {
-        text_of(self.old, "LASTMODULE").unwrap_or_else(|| self.nfo.last_module.clone())
+        if !self.nfo.last_module.is_empty() {
+            self.nfo.last_module.clone()
+        } else {
+            text_of(self.old, "LASTMODULE").unwrap_or_default()
+        }
     }
 }
 
@@ -96,7 +100,11 @@ impl InfoValues for NfoValues<'_> {
         self.nfo.timestamp
     }
     fn pc_name(&mut self) -> Vec<u8> {
-        text_of(self.old, "PCNAME").unwrap_or_else(|| self.nfo.pc_name.clone())
+        if !self.nfo.pc_name.is_empty() {
+            self.nfo.pc_name.clone()
+        } else {
+            text_of(self.old, "PCNAME").unwrap_or_default()
+        }
     }
     fn save_number(&mut self) -> u32 {
         self.nfo.number
@@ -580,15 +588,27 @@ mod tests {
         let built = save_info_out(&nfo, &old);
         let again = lift::save_info(&mut InfoOf(&built), "");
         assert_eq!(out_of(&again, u32::MAX), built);
+
+        // Updated LASTMODULE and PCNAME override stale values from old savenfo.res; empty falls back to old.
+        let mut stale = Out::new(u32::MAX);
+        stale.string("LASTMODULE", b"101per");
+        stale.string("PCNAME", b"OldName");
+        let updated = Nfo { last_module: b"201tel".to_vec(), pc_name: b"Exile".to_vec(), ..nfo.clone() };
+        let out_updated = save_info_out(&updated, &stale);
+        assert_eq!(text_of(&out_updated, "LASTMODULE"), Some(b"201tel".to_vec()));
+        assert_eq!(text_of(&out_updated, "PCNAME"), Some(b"Exile".to_vec()));
+        let out_fallback = save_info_out(&nfo, &stale);
+        assert_eq!(text_of(&out_fallback, "LASTMODULE"), Some(b"101per".to_vec()));
+        assert_eq!(text_of(&out_fallback, "PCNAME"), Some(b"OldName".to_vec()));
     }
 
     #[test]
-    fn saves_resolves_and_refuses_the_protected_slots() {
+    fn saves_resolves_and_refuses_path_traversal_and_cloudsaves() {
         let root = std::env::temp_dir().join(format!("tsl-world-orchestration-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let Ok(env) = GameEnv::open(Path::new(match option_env!("REDEMPTION_GAME_DIR") { Some(s) => s, None => "" })) else { return };
-        let Ok(mut saved) = env.load(Path::new("__REDEMPTION_TEST_SAVES__/201TEL")) else { return };
+        let env = GameEnv::open_empty();
+        let mut saved = SavedGame::new_game(None, Out::new(u32::MAX), (126, 0));
         let mut h = FolderSave::new(&env, &mut saved, (126, 0));
         h.saves = Some(root.clone());
         assert_eq!(h.resolve(r"SAVES:000004 - Game3\SAVEGAME"), Some(root.join("000004 - Game3").join("SAVEGAME")));
@@ -597,9 +617,8 @@ mod tests {
         assert!(!h.create_directory(r"SAVES:000005 - ..\x") && !h.clean_directory(r"SAVES:000005 - ..\x"));
         assert!(h.create_directory("SAVES:000004 - Game3"));
         assert!(!h.create_directory("SAVES:000004 - Game3"), "there already");
-        assert!(!h.create_directory("SAVES:000002 - Game1"), "a memorial save's name");
-        assert!(!h.clean_directory("SAVES:000002 - Game1"));
-        assert!(!root.join("000002 - Game1").exists());
+        assert!(!h.create_directory(r"SAVES:cloudsaves\000002 - Game1"), "cloudsaves forbidden");
+        assert!(!h.clean_directory(r"SAVES:cloudsaves\000002 - Game1"));
         assert!(SaveGame::alias_path(&mut h, "SAVES").ends_with('\\'));
         drop(h);
         let _ = std::fs::remove_dir_all(&root);

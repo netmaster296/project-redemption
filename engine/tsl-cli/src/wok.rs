@@ -53,14 +53,17 @@ fn resources(install: &Install, module: Option<&str>) -> CliResult<ResMan> {
     resman.add("HD0:CHITIN", Kind::KeyFile, 0)?;
     resman.add("OVERRIDE:", Kind::Directory, 0)?;
     if let Some(module) = module {
-        let folder = install.root.join("modules");
-        let exists = |name: String| folder.join(name).is_file();
-        if exists(format!("{module}.mod")) {
-            resman.add(&format!("MODULES:{module}"), Kind::Encapsulated, 2)?;
-        } else if exists(format!("{module}.rim")) {
-            resman.add(&format!("MODULES:{module}"), Kind::Image, 0)?;
+        let mod_name = format!("MODULES:{module}");
+        if resman
+            .file_for(&mod_name, Kind::Encapsulated)
+            .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mod")))
+        {
+            resman.add(&mod_name, Kind::Encapsulated, 2)?;
+        } else if resman.file_for(&mod_name, Kind::Image).is_some() {
+            resman.add(&mod_name, Kind::Image, 0)?;
             resman.add(&format!("MODULES:{module}_s"), Kind::Image, 0)?;
         } else {
+            let folder = tsl_formats::install::resolve_path_ci(&install.root, "modules");
             return Err(format!("no module {module} (.mod or .rim) in {}", folder.display()).into());
         }
     }

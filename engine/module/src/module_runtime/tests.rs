@@ -133,12 +133,19 @@ fn the_module_update_alternates_with_the_areas_and_beats_every_six_seconds() {
     m.now = (2, 6050);
     assert_eq!(ai_update(&mut m), Ok(1));
     assert_eq!(m.calls, ["heartbeat", "field 0x148 = 0x2", "field 0x14c = 0x17a2"]);
-    // A first heartbeat (time of day 0) only stores the time.
+    // A first heartbeat (day 0, time of day 0) only stores the time.
     m.fields.insert(at::HEARTBEAT_TIME, 0);
     m.fields.insert(at::HEARTBEAT_DAY, 0);
     m.calls.clear();
     assert_eq!(ai_update(&mut m), Ok(1));
     assert_eq!(m.calls, ["field 0x148 = 0x2", "field 0x14c = 0x17a2"]);
+    // An exact-midnight prior heartbeat (day > 0, time == 0) still runs the next heartbeat.
+    m.fields.insert(at::HEARTBEAT_DAY, 2);
+    m.fields.insert(at::HEARTBEAT_TIME, 0);
+    m.now = (2, 6000);
+    m.calls.clear();
+    assert_eq!(ai_update(&mut m), Ok(1));
+    assert_eq!(m.calls, ["heartbeat", "field 0x148 = 0x2", "field 0x14c = 0x1770"]);
     // A heartbeat after now: unknown.
     m.fields.insert(at::HEARTBEAT_DAY, 9);
     assert!(ai_update(&mut m).is_err());

@@ -262,7 +262,7 @@ impl ExoInput {
             return None;
         }
         for &event in &self.classes[class as usize].by_device[device as usize] {
-            let desc = self.desc(event)?;
+            let Some(desc) = self.desc(event) else { continue };
             if desc.control == control {
                 return Some(event);
             }
@@ -300,58 +300,56 @@ impl ExoInput {
         true
     }
 
-    /// : take an event's description out. It looks up the first class the event is in
-    /// removes the head of the device's list there (not the event's own node: the game's search compares
-    /// the node with the event number as the argument was overwritten, so the first node is always
-    /// taken) and clears the whole 32-event word of the class' bit set
-    /// then frees the description. The class found, -1 when the event had no description or was in none.
+    /// Remove an event's description cleanly from every class it belongs to, clearing only
+    /// that event's own list entry and single bitmask bit. Returns the first class found, or -1.
     pub fn remove_event(&mut self, event: u32) -> i32 {
         let Some(desc) = self.descs.get(event as usize).and_then(|d| d.clone()) else { return -1 };
-        self.descs[event as usize] = None;
-        let mut found = -1;
+        let mut first_class = -1;
+        let word = (event / 32) as usize;
+        let bit = 1u32 << (event & 31);
         for class in 0..6 {
-            if self.is_event_in_class(event, class) {
-                found = class;
-                break;
+            let c = &mut self.classes[class];
+            let list = if desc.device == ANY_DEVICE {
+                &mut c.any
+            } else if (0..10).contains(&desc.device) {
+                &mut c.by_device[desc.device as usize]
+            } else {
+                continue;
+            };
+            let before = list.len();
+            list.retain(|&id| id != event);
+            let removed_from_list = list.len() != before;
+            let had_bit = word < c.bits.len() && (c.bits[word] & bit) != 0;
+            if had_bit {
+                c.bits[word] &= !bit;
+            }
+            if (removed_from_list || had_bit) && first_class == -1 {
+                first_class = class as i32;
             }
         }
-        if found == -1 {
-            return -1;
-        }
-        let class = &mut self.classes[found as usize];
-        let list = if desc.device == ANY_DEVICE { &mut class.any } else { &mut class.by_device[desc.device as usize] };
-        if list.is_empty() {
-            return -1;
-        }
-        // The search `while (node && event == 0) next` walks to the end for event 0 (nothing found, -1);
-        // with any other number the head stands.
-        if event == 0 {
-            return -1;
-        }
-        list.remove(0);
-        class.bits[(event / 32) as usize] = 0;
-        found
+        self.descs[event as usize] = None;
+        self.blocked.retain(|&id| id != event);
+        self.repeats.retain(|r| r.event != event);
+        first_class
     }
 
     pub fn set_scale(&mut self, event: u32, scale: f32, power: f32) -> bool {
-        let Some(old) = self.desc(event).cloned() else { return false };
-        if old.is_detailed() {
-            let d = self.descs[event as usize].as_mut().expect("checked");
+        let Some(d) = self.descs.get_mut(event as usize).and_then(|d| d.as_mut()) else { return false };
+        if d.is_detailed() {
             d.scale = scale;
             d.power = power;
             d.has_scale = true;
             return true;
         }
-        match old.kind {
+        match d.kind {
             0 | 2 | 5 => {
-                let mut copy = old.copy_base();
-                copy.variant = crate::desc::Variant::Detailed;
-                copy.scale = scale;
-                copy.power = power;
-                copy.has_scale = true;
-                let class = self.remove_event(event);
-                self.descs[event as usize] = Some(copy);
-                self.add_event(event, class as u32);
+                d.variant = crate::desc::Variant::Detailed;
+                d.accum = 0;
+                d.control2 = 0;
+                d.value2 = 0;
+                d.scale = scale;
+                d.power = power;
+                d.has_scale = true;
                 true
             }
             _ => false,
@@ -434,27 +432,28 @@ impl ExoInput {
         (event as usize) < self.descs.len() && self.descs[event as usize].is_some()
     }
 
-    /// CExoInputInternal::ClearAllInputEventDescriptions: the per-device lists of every class
-    /// (for the devices there are; the "any" lists stay), the class bit sets zeroed (their length kept)
-    /// and the table emptied (its entries not freed).
+    /// CExoInputInternal::ClearAllInputEventDescriptions: clear all class lists, bit sets,
+    /// event descriptions, blocks, repeats, and queued events/mouse messages.
     pub fn clear_all(&mut self) {
-        let devices = self.device_count as usize;
         for class in &mut self.classes {
-            for list in class.by_device.iter_mut().take(devices) {
+            class.any.clear();
+            for list in &mut class.by_device {
                 list.clear();
             }
             class.bits.fill(0);
         }
         self.descs.clear();
+        self.blocked.clear();
+        self.repeats.clear();
+        self.mouse_queue.clear();
+        self.queue.clear();
+        self.events_out = 0;
     }
 
-    /// - controls 6.. 0x57 (the keys, a key record's 0x80): divided by 128
+    /// - controls 6..=0x6d (the keys, a key record's 0x80): divided by 128
     /// - controls 3 and 4 (the mouse position): divided by 100 and held to -1.. 1
     /// - every other control with a value: the distance above the range's start, as a share of the range
-    /// `((|v| - low) - 1) / (high - low)` held to 1 and given the value's sign (a pad's stick).
-    ///
-    /// Arithmetic as the x87 does it with the CRT's 53-bit precision: the f32 stores are rounded, the
-    /// divisions and differences in double.
+    /// `(|v| - low).max(0) / (high - low)` held to 1 and given the value's sign (a pad's stick).
     pub fn scaled_value(&self, desc: &EventDesc, control: u32, raw: i32) -> f32 {
         let value = raw as f32;
         if !desc.is_detailed() || !desc.has_scale {
@@ -478,12 +477,15 @@ impl ExoInput {
         let device = desc.device as u32;
         let high = crate::devices::axis_high(device, code);
         let low = crate::devices::axis_low(device, code);
-        let magnitude = f64::from(value).abs() as f32;
-        let numerator = (f64::from(magnitude) - f64::from(low)) - 1.0;
         let span = (f64::from(high) - f64::from(low)) as f32;
+        let sign: f32 = if raw < 0 { -1.0 } else { 1.0 };
+        if span <= 0.0 {
+            return sign;
+        }
+        let magnitude = f64::from(value).abs() as f32;
+        let numerator = (f64::from(magnitude) - f64::from(low)).max(0.0);
         let ratio = numerator / f64::from(span);
         let share = if ratio > 1.0 { 1.0 } else { ratio as f32 };
-        let sign: f32 = if raw < 0 { -1.0 } else { 1.0 };
         share * sign
     }
 
@@ -514,16 +516,16 @@ impl ExoInput {
             _ => {}
         }
         if desc.is_detailed() {
-            let powered = f64::from(value).powf(f64::from(desc.power)) as f32;
-            if value >= 0.0 || value.is_nan() {
-                value = powered;
+            if !value.is_finite() {
+                value = 0.0;
             } else {
-                value = powered;
-                if value > 0.0 {
-                    value = -value;
+                let v = f64::from(value);
+                let powered = v.abs().powf(f64::from(desc.power)).copysign(v) as f32;
+                value = powered * desc.scale;
+                if !value.is_finite() {
+                    value = 0.0;
                 }
             }
-            value *= desc.scale;
         }
         value
     }
@@ -575,7 +577,7 @@ impl ExoInput {
             resource = v.wrapping_add(id);
         }
         if self.cursor_shown as u32 != resource {
-            self.cursor_shown = id as i32;
+            self.cursor_shown = resource as i32;
             if !self.mouse_mode {
                 os.set_cursor_resource((resource & 0xffff) as u16);
             }
@@ -614,9 +616,17 @@ impl ExoInput {
         if self.cursor.shown != show {
             self.cursor.shown = show;
             if !show {
-                while os.show_cursor(false) >= 0 {}
+                for _ in 0..64 {
+                    if os.show_cursor(false) < 0 {
+                        break;
+                    }
+                }
             } else {
-                while os.show_cursor(true) < 0 {}
+                for _ in 0..64 {
+                    if os.show_cursor(true) >= 0 {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -740,13 +750,10 @@ impl ExoInput {
         self.text_entry = true;
     }
     pub fn end_text_entry(&mut self, os: &mut dyn InputOs) {
-        match self.wrapper.as_mut() {
-            Some(w) => {
-                w.end_text_entry(os);
-                self.text_entry = false;
-            }
-            None => self.text_entry = true,
+        if let Some(w) = self.wrapper.as_mut() {
+            w.end_text_entry(os);
         }
+        self.text_entry = false;
     }
 
     /// (CExoInput's accessor of +4): an edit box is being typed in.

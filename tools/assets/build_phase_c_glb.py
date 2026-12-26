@@ -8,17 +8,18 @@ Each asset is grounded strictly at Z = 0.0, uses rich procedural PBR textures ba
 embedded PNGs (BaseColor, Metallic/Roughness, Normal, Emissive), and is rendered in a 3/4
 Cycles studio beauty sheet for mandatory visual QA before live engine verification.
 """
+import argparse
 import math
 import os
 import sys
+from pathlib import Path
 import bpy
 import bmesh
 from mathutils import Matrix, Vector, Euler
 
-OUT_DIR = r"C:\Users\Jack\project-redemption\engine\target\release\pack\models"
-QA_DIR = r"C:\Users\Jack\.gemini\antigravity-cli\brain\81524226-e7e6-451d-ab70-b0c14d4a2338\scratch"
-os.makedirs(OUT_DIR, exist_ok=True)
-os.makedirs(QA_DIR, exist_ok=True)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+OUT_DIR = str(REPO_ROOT / "pack" / "models")
+QA_DIR = None
 
 
 def clear_scene():
@@ -492,7 +493,7 @@ def export_and_render(parts, stem, cam_pos, cam_target):
         export_yup=True,
     )
     print(f"Exported {glb_path} ({os.path.getsize(glb_path) / 1024.0:.1f} KB)")
-    if os.environ.get("PR_SKIP_STUDIO") == "1":
+    if not QA_DIR or os.environ.get("PR_SKIP_STUDIO") == "1":
         return
 
     # Set up studio beauty render for mandatory visual QA
@@ -553,6 +554,17 @@ def export_and_render(parts, stem, cam_pos, cam_target):
 
 
 def main():
+    global OUT_DIR, QA_DIR
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(description="Build Phase C-2 PBR GLB assets in headless Blender")
+    ap.add_argument("--out-dir", default=str(REPO_ROOT / "pack" / "models"), help="Output directory for .glb files")
+    ap.add_argument("--qa-dir", default=None, help="Optional output directory for Cycles studio QA renders")
+    args = ap.parse_args(argv)
+    OUT_DIR = args.out_dir
+    QA_DIR = args.qa_dir
+    os.makedirs(OUT_DIR, exist_ok=True)
+    if QA_DIR:
+        os.makedirs(QA_DIR, exist_ok=True)
     build_disturbance_rift()
     build_emperor_throne()
 

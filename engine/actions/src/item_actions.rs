@@ -126,15 +126,13 @@ pub fn ai_action_pick_up_item<W: ItemWorld + ?Sized>(world: &mut W, node: &Node)
     let reach = (REACH as f64 * REACH as f64) as f32;
     let again = vec![Param::Object(item), Param::Object(container), Param::Int(again_flag(item, flag))];
     if reach < d {
-        // `fcomp 4.0; test ah, 1; jne`: the run flag is only set from 2 m out.
-        if !(d as f64 >= RUN_SQUARED) {
-            return Err(Decline);
-        }
+        let run = u32::from(d as f64 >= RUN_SQUARED);
         to_front(world, kind::PICK_UP_ITEM, node.group, again)?;
         to_front(world, kind::CHANGE_FACING_OBJECT, node.group, vec![Param::Object(item)])?;
         let goal = add(place, scale(normalize(sub(me_object.position, place)), 1.0));
         let goal = world.safe_location(goal, SAFE_RANGE, true)?.unwrap_or(place);
-        let mv = MoveToPoint::run_to(node.group, goal, me_object.area, INVALID, 0.0);
+        let mut mv = MoveToPoint::run_to(node.group, goal, me_object.area, INVALID, 0.0);
+        mv.run = run;
         world.call(Call::AddMoveToFront { object: me, mv })?;
         return Ok(Outcome::Complete);
     }

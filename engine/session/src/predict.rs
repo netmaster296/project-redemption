@@ -31,12 +31,13 @@ pub struct SendPlan {
 /// The plan for a send of `len` bytes.
 pub fn plan_send(write: u32, read: u32, len: u32) -> SendPlan {
     let start = if write >= RING_SPAN { 0 } else { write };
-    let end = start.wrapping_add(len).wrapping_add(4).wrapping_add(4 - len % 4);
+    let pad = 4 - len % 4;
+    let end = start.wrapping_add(len).wrapping_add(4).wrapping_add(pad);
     SendPlan {
         start,
         end,
         overflow: end > read.wrapping_add(RING_SPAN),
-        fault: start as u64 + 4 + len as u64 > BUFFER_SIZE as u64,
+        fault: start as u64 + 4 + len as u64 + pad as u64 > BUFFER_SIZE as u64,
     }
 }
 
@@ -414,5 +415,21 @@ mod tests {
         assert_eq!(out.roster.players, [0]);
         // A dropped frame sends nothing.
         assert!(predict_bncs_with_owner(&state, PlayerId::HOST, &frame[..8], &Roster::default(), &SharedInfo).sent.is_empty());
+    }
+
+    #[test]
+    fn clean_mode_blocks_wraparound_overwrites_and_pad_boundary_faults() {
+        let mut net = Net::new(Mode::Clean);
+        let (a, b) = (net.add_layer(), net.add_layer());
+        net.initialize(a, 1);
+        net.initialize(b, 2);
+        // Simulate unread data at read = 0x8000, write = 0x10004 (about to wrap to 0).
+        net.layers[b].read = 0x8000;
+        net.layers[b].write = 0x10004;
+        // Sending 0xa000 bytes wraps to start=0, end=0xa008 > read(0x8000): must be rejected in Clean mode!
+        assert!(!net.send_message_to_player(a, PlayerId::HOST, &vec![b'P'; 0xa000]));
+        assert_eq!(net.overflows, 1);
+        // Pad boundary: start + 4 + len <= BUFFER_SIZE, but + pad > BUFFER_SIZE must fault in plan_send.
+        assert!(plan_send(0, 0, (BUFFER_SIZE - 4) as u32).fault);
     }
 }

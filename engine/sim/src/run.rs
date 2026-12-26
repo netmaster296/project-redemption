@@ -337,6 +337,12 @@ impl Runner {
                     if matches!(outcome, Outcome::Failed) {
                         let note = format!("the conversation action of {id:#x} (type {:?}) with {:#x} \"{}\" failed", self.object_kind(id), node.object(0), String::from_utf8_lossy(node.text(1)));
                         self.server.dialogue.notes.push(crate::dialogue::Note::Problem(note));
+                        if self.server.dialogue.gui_state != 0 && crate::dialogue::running(self).is_none() {
+                            let others = crate::dialogue::queued_conversation_actions(self).into_iter().any(|q| q != id);
+                            if !others {
+                                crate::dialogue::set_gui_state(self, 0, format!("failed DIALOG_OBJECT of {id:#x}"));
+                            }
+                        }
                     }
                     outcome
                 }

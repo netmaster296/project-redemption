@@ -293,11 +293,16 @@ pub fn save_ifo(m: &ModuleInfo, parts: &IfoParts, ctx: &Ctx) -> Out {
     ifo_lists(m, &mut w);
     ifo_tokens(m, &mut w);
     match parts.source {
-        Some(src) if src.get("VarTable").is_some() => {
-            for label in ["VarTable", "SWVarTable"] {
-                if let Some(f) = src.get(label) {
-                    w.push(label, f.clone());
-                }
+        Some(src) if src.get("VarTable").is_some() || src.get("SWVarTable").is_some() => {
+            if let Some(f) = src.get("VarTable") {
+                w.push("VarTable", f.clone());
+            } else {
+                w.list("VarTable", Vec::new());
+            }
+            if let Some(f) = src.get("SWVarTable") {
+                w.push("SWVarTable", f.clone());
+            } else {
+                w.structure("SWVarTable", super::git::sw_var_table(&[]));
             }
         }
         _ => fresh_variables(&mut w),

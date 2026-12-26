@@ -303,10 +303,14 @@ pub fn open_stream(files: &mut SoundFiles, folder: Stream, name: &str, restype: 
     if restype == MP3 {
         if let Some(path) = files.stream_path(folder, name, WAV) {
             let data = std::fs::read(&path).ok()?;
-            if data.starts_with(b"RIFF") {
-                let size = u32::from_le_bytes(data[4..8].try_into().ok()?) as usize;
-                if size + 8 < data.len() {
-                    return decode::mp3(&data[size + 8..]).ok().map(|p| (path, p));
+            if data.starts_with(b"RIFF")
+                && let Some(len_bytes) = data.get(4..8)
+            {
+                let size = u32::from_le_bytes(len_bytes.try_into().ok()?) as usize;
+                if let Some(offset) = size.checked_add(8)
+                    && offset < data.len()
+                {
+                    return decode::mp3(&data[offset..]).ok().map(|p| (path, p));
                 }
             }
         }
@@ -489,5 +493,17 @@ mod tests {
         assert_eq!(m.position_ms(music), Some(500));
         m.retain_voice(None);
         assert_eq!(m.voices(), 0);
+    }
+
+    #[test]
+    fn open_stream_survives_short_riff_file() {
+        let tmp = std::env::temp_dir().join(format!("pr_short_riff_{}", std::process::id()));
+        let dir = tmp.join("StreamMusic");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 5-byte file starting with "RIFF" used to panic slicing data[4..8].
+        std::fs::write(dir.join("trunc.wav"), b"RIFF!").unwrap();
+        let mut files = SoundFiles::new(&tmp);
+        assert!(open_stream(&mut files, Stream::Music, "trunc", MP3).is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

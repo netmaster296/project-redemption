@@ -230,8 +230,7 @@ pub fn ranged_special_attacks<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature
                 apply_modifier(w, c, 5)?;
                 if is_hit(result) && let Some(victim) = victim {
                     let knockdown = NewEffect::new(EFFECT_KNOCKDOWN, own).int(0, 4).temporary(KNOCKDOWN_SECONDS);
-                    // The stats' byte past the six modifiers.
-                    let modifier = w.stats_byte(stats, 0xf4) as i8 as i32;
+                    let modifier = w.ability_modifier(stats, Ability::Int) as i32;
                     let level = attacker_level(w, stats)?;
                     if !w.immune_to_effect(victim, EFFECT_KNOCKDOWN, 4, own)? && save_failed(w, c, victim, level + modifier)? {
                         w.add_effect(attack, AttackList::Effects, knockdown)?;

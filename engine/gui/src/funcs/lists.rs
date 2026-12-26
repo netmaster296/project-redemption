@@ -501,33 +501,26 @@ pub fn listbox_drag(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
     let out = w.scratch(16)?;
     w.tcall(F_BORDER_INNER, bar + scrollbar::BORDER, &[out])?;
     let travel = w.ri32(out + 12)?.wrapping_sub(thumb.height);
+    if travel <= 0 {
+        return Ok(1);
+    }
     // fild dy; fidiv travel; fstp dword.
     let share = (dy as f64 / travel as f64) as f32;
     if !text_mode(w, this)? {
         let max = w.ri32(bar + scrollbar::MAX)?;
-        let span = (max.wrapping_sub(1) as f64 * share as f64) as f32;
-        let mut v = ftol((w.ri32(this + listbox::DRAG_VALUE)? as f64 + span as f64) + 0.5);
-        if v < 0 {
-            v = 0;
-        }
-        let max = w.ri32(bar + scrollbar::MAX)?;
-        if max.wrapping_sub(1) < v {
-            v = max.wrapping_sub(1);
-        }
+        let upper = max.saturating_sub(1).clamp(0, i32::from(i16::MAX));
+        let span = (upper as f64 * share as f64) as f32;
+        let v = ftol((w.ri32(this + listbox::DRAG_VALUE)? as f64 + span as f64) + 0.5).clamp(0, upper);
         w.wbits(this + listbox::FLAGS, listbox::KEEP_SELECTED_SHOWN, 0)?;
         set_i16(w, this + listbox::TOP, v)?;
         w.tcall(F_SCROLLBAR_SET_CUR, bar, &[v as u32])?;
         organize(w, this)?;
     } else {
-        let lines = last_line(w, this)?.wrapping_sub(1);
+        let max_line = last_line(w, this)?.clamp(1, i32::from(i16::MAX));
+        let lines = max_line.wrapping_sub(1);
         let span = (lines as f64 * share as f64) as f32;
-        let v = ftol((w.ri32(this + listbox::DRAG_VALUE)? as f64 + span as f64) + 0.5);
+        let v = ftol((w.ri32(this + listbox::DRAG_VALUE)? as f64 + span as f64) + 0.5).clamp(1, max_line);
         set_i16(w, this + listbox::LINE, v)?;
-        let line = i16_at(w, this + listbox::LINE)?;
-        set_i16(w, this + listbox::LINE, if line < 1 { 1 } else { line })?;
-        let line = i16_at(w, this + listbox::LINE)?;
-        let new = if last_line(w, this)? < line { last_line(w, this)? } else { line };
-        set_i16(w, this + listbox::LINE, new)?;
         place_text(w, this)?;
         // AurPrintf("pos %d/%d, dY %d (%d-%d)", ...) follows in the game: a debug line, no state.
     }

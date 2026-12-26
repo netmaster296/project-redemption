@@ -1,5 +1,4 @@
 use tsl_gui::mem::MemWorld;
-use tsl_sim::script::Quiet;
 use tsl_gui::world::{Mem, Res, World};
 
 use crate::gui::ResHost;
@@ -329,7 +328,8 @@ impl Inventory {
                     return Ok(());
                 }
                 let before = it.stack_size;
-                let cast = cx.runner.use_item_from_inventory(cx.member, e.id, &mut Quiet);
+                let mut lenient = tsl_sim::script::Lenient::new(&cx.runner.scripts.defs);
+                let cast = cx.runner.use_item_from_inventory(cx.member, e.id, &mut lenient);
                 let after = menu_data::find_item(cx.runner, cx.member, e.id).map_or(0, |i| i.stack_size);
                 cx.log.push(format!("inventory: use {name}: {} (stack {before} -> {after})", if cast { "spell cast" } else { "nothing cast" }));
                 let list = self.items.list;

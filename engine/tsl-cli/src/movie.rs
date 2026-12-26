@@ -143,8 +143,10 @@ fn frames(path: &Path, out: &Path, args: &[String]) -> Result<(), Box<dyn std::e
     let mut rgba = Vec::new();
     let mut written = 0;
     for i in 0..=last {
-        if let Err(e) = m.next_frame() {
-            eprintln!("frame {i}: {e}");
+        match m.next_frame() {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => eprintln!("frame {i}: {e}"),
         }
         if i < first || (i - first) % every != 0 {
             continue;
@@ -175,6 +177,7 @@ fn audio_out(path: &Path, out: &Path) -> Result<(), Box<dyn std::error::Error>> 
     let (samples, dec) = m.decode_audio(0)?;
     let pcm = Pcm { rate: dec.sample_rate, channels: dec.channels as u16, samples: audio::to_i16(&samples), bad_frames: 0 };
     std::fs::write(out, crate::audio::wave(&pcm))?;
-    println!("wrote {} ({:.2} s, {} Hz, {} channels; {} packet errors)", out.display(), pcm.frames() as f64 / pcm.rate as f64, pcm.rate, pcm.channels, dec.stats.errors);
+    let secs = if pcm.rate > 0 { pcm.frames() as f64 / pcm.rate as f64 } else { 0.0 };
+    println!("wrote {} ({secs:.2} s, {} Hz, {} channels; {} packet errors)", out.display(), pcm.rate, pcm.channels, dec.stats.errors);
     Ok(())
 }

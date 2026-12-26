@@ -214,9 +214,7 @@ pub fn ai_update<W: AiUpdateWorld + ?Sized>(w: &mut W) {
             {
                 point = at;
                 if w.compute_safe_location(&mut point) != 0 {
-                    // The height of the creature's own position again, not the safe spot's.
-                    let here = position(w);
-                    point[2] = w.compute_height(here, &mut room, false);
+                    point[2] = w.compute_height(point, &mut room, false);
                 }
             }
         }
@@ -532,8 +530,8 @@ mod tests {
         w.safe = Some([4.0f32.to_bits(), 5.0f32.to_bits(), 6.0f32.to_bits()]);
         ai_update(&mut w);
         assert!(w.calls.contains(&AiCall::SetPosition([4.0f32.to_bits(), 5.0f32.to_bits(), 2.5f32.to_bits()])));
-        // The second height is the creature's own position's, without the hint.
-        assert_eq!(w.heights[1], ([0, 0, 0], false));
+        // The second height is computed at the rescued safe spot, without the hint.
+        assert_eq!(w.heights[1], ([4.0f32.to_bits(), 5.0f32.to_bits(), 6.0f32.to_bits()], false));
     }
 
     #[test]

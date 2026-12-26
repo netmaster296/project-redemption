@@ -222,6 +222,9 @@ struct Port<'a> {
     exit_name: String,
     queue: VecDeque<(String, ResType, String)>,
     seen: HashSet<(String, ResType)>,
+    /// Textures already visited, keyed by `(lowercase_name, k2_model)` so a KOTOR II model
+    /// skipping a texture KOTOR II owns does not suppress a later KOTOR I model needing its own.
+    seen_textures: HashSet<(String, bool)>,
     /// KOTOR I's streamwaves/ by lowercased file stem (built when needed).
     voice_index: Option<HashMap<String, PathBuf>>,
     /// KOTOR II's item templates of the kinds in EQUIVALENT_ITEMS, by (base item label, shown
@@ -242,10 +245,9 @@ struct Port<'a> {
 
 impl<'a> Port<'a> {
     fn new(k1: &'a Install, k2: &'a Install, module: &str, exit: Exit) -> CliResult<Port<'a>> {
-        let folder = k1.root.join("modules");
         let mut in_module = HashSet::new();
         for suffix in ["", "_s"] {
-            let path = folder.join(format!("{module}{suffix}.rim"));
+            let path = tsl_formats::install::resolve_path_ci(&k1.root, &format!("modules/{module}{suffix}.rim"));
             if path.is_file() {
                 for e in &Archive::open(&path)?.entries {
                     in_module.insert((e.resref.as_str().to_string(), e.restype));
@@ -299,6 +301,7 @@ impl<'a> Port<'a> {
             exit_name,
             queue: VecDeque::new(),
             seen: HashSet::new(),
+            seen_textures: HashSet::new(),
             voice_index: None,
             k2_items: None,
             k2_quests: None,
@@ -932,7 +935,7 @@ impl<'a> Port<'a> {
     /// maps) follow the same rule.
     fn texture(&mut self, name: &str, why: &str, k2_model: bool) -> CliResult {
         let name = name.trim().to_ascii_lowercase();
-        if name.is_empty() || name == "null" || !self.seen.insert((name.clone(), restype("tpc"))) {
+        if name.is_empty() || name == "null" || !self.seen_textures.insert((name.clone(), k2_model)) {
             return Ok(());
         }
         let k2_ext = ["tpc", "dds", "tga"].into_iter().find(|ext| self.k2_has(&name, restype(ext)));
@@ -941,6 +944,13 @@ impl<'a> Port<'a> {
                 self.texture(&t, &format!("TXI of KOTOR II's {name}"), true)?;
             }
             return Ok(());
+        }
+        if !k2_model && self.seen_textures.contains(&(name.clone(), true)) {
+            // KOTOR II model visited this name first; if it already bundled KOTOR I's copy
+            // (because KOTOR II lacked it), don't duplicate the bundling work.
+            if ["tpc", "tga", "dds"].iter().any(|ext| self.out.module.contains_key(&(name.clone(), restype(ext)))) {
+                return Ok(());
+            }
         }
         let found = ["tpc", "tga", "dds"].iter().find_map(|ext| Some((*ext, self.k1_res.read(&name, restype(ext)).ok()??)));
         let Some((ext, data)) = found else {
@@ -999,7 +1009,7 @@ impl<'a> Port<'a> {
     fn voice(&mut self, file: &str, name: &str) {
         if self.voice_index.is_none() {
             let mut index = HashMap::new();
-            index_files(&self.k1.root.join("streamwaves"), &mut index);
+            index_files(&tsl_formats::install::resolve_path_ci(&self.k1.root, "streamwaves"), &mut index);
             self.voice_index = Some(index);
         }
         let key = name.to_ascii_lowercase();
@@ -1056,7 +1066,7 @@ impl<'a> Port<'a> {
         self.texture(&map, "the area map", false)?;
         let screen = format!("load_{}", self.module);
         self.load_screen(&screen, "KOTOR II looks for load_MODULE")?;
-        let lips = find_file(&self.k1.root.join("lips"), &format!("{}_loc", self.module), "mod");
+        let lips = find_file(&tsl_formats::install::resolve_path_ci(&self.k1.root, "lips"), &format!("{}_loc", self.module), "mod");
         if let Some(path) = lips {
             self.note("lips", format!("lips/{}_loc.mod from KOTOR I", self.module));
             self.out.lips = Some(path);
@@ -1266,14 +1276,18 @@ fn index_files(dir: &Path, index: &mut HashMap<String, PathBuf>) {
 
 /// The name of the area KOTOR II's `module` enters (its ARE's Name), for transition labels.
 fn exit_area_name(k2: &Install, module: &str, tlk: &Tlk) -> CliResult<String> {
-    let folder = k2.root.join("modules");
     let mut res = ResMan::new(&k2.root);
     res.add("HD0:CHITIN", Kind::KeyFile, 0)?;
-    if folder.join(format!("{module}.mod")).is_file() {
-        res.add(&format!("MODULES:{module}"), Kind::Encapsulated, 2)?;
-    } else if folder.join(format!("{module}.rim")).is_file() {
-        res.add(&format!("MODULES:{module}"), Kind::Image, 0)?;
+    let mod_name = format!("MODULES:{module}");
+    if res
+        .file_for(&mod_name, Kind::Encapsulated)
+        .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mod")))
+    {
+        res.add(&mod_name, Kind::Encapsulated, 2)?;
+    } else if res.file_for(&mod_name, Kind::Image).is_some() {
+        res.add(&mod_name, Kind::Image, 0)?;
     } else {
+        let folder = tsl_formats::install::resolve_path_ci(&k2.root, "modules");
         return Err(format!("--exit: KOTOR II has no module {module} in {}", folder.display()).into());
     }
     let name = || -> Option<String> {
@@ -1292,22 +1306,7 @@ fn exit_area_name(k2: &Install, module: &str, tlk: &Tlk) -> CliResult<String> {
 /// Checked before anything is created: the nearest existing folder above OUT, resolved, with
 /// the rest of OUT's path after it.
 fn guard_out(out: &Path, k1: &Install, k2: &Install) -> CliResult {
-    let absolute = if out.is_absolute() { out.to_path_buf() } else { std::env::current_dir()?.join(out) };
-    let mut existing = absolute.as_path();
-    let mut rest = Vec::new();
-    while !existing.exists() {
-        rest.push(existing.file_name().ok_or("OUT has no existing folder above it")?.to_owned());
-        existing = existing.parent().ok_or("OUT has no existing folder above it")?;
-    }
-    let mut resolved = fs::canonicalize(existing)?;
-    resolved.extend(rest.iter().rev());
-    for root in [&k1.root, &k2.root] {
-        if let Ok(root) = fs::canonicalize(root)
-            && resolved.starts_with(&root)
-        {
-            return Err(format!("{} is inside a game install ({}); port into a folder of its own", out.display(), root.display()).into());
-        }
-    }
+    crate::guard_outside_install(out, &[&k1.root, &k2.root])?;
     fs::create_dir_all(out)?;
     Ok(())
 }
@@ -1327,9 +1326,14 @@ fn clear_previous(out: &Path) -> CliResult {
             in_files = line.starts_with("[files]");
         } else if in_files && let Some(relative) = line.strip_prefix("  ") {
             let relative = relative.trim();
-            let path = out.join(relative);
-            if !relative.contains("..") && path.is_file() {
-                fs::remove_file(path)?;
+            let rel_path = Path::new(relative);
+            let safe = !relative.is_empty()
+                && rel_path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+            if safe {
+                let path = out.join(rel_path);
+                if path.is_file() {
+                    fs::remove_file(path)?;
+                }
             }
         }
     }
@@ -1428,5 +1432,36 @@ fn loc_strrefs(s: &Struct, out: &mut Vec<u32>) {
             Value::List(items) => items.iter().for_each(|item| loc_strrefs(item, out)),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_previous_rejects_absolute_and_parent_traversal_paths() {
+        let base = std::env::temp_dir().join(format!("pr_k1port_clear_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let out = base.join("port_out");
+        let victim_abs = base.join("victim_abs.txt");
+        let victim_rel = base.join("victim_rel.txt");
+        fs::create_dir_all(out.join("modules")).unwrap();
+        fs::write(&victim_abs, b"keep abs").unwrap();
+        fs::write(&victim_rel, b"keep rel").unwrap();
+        let legit = out.join("modules").join("demo.mod");
+        fs::write(&legit, b"old mod").unwrap();
+        let manifest = format!(
+            "[files]\n  {}\n  ../victim_rel.txt\n  modules/demo.mod\n",
+            victim_abs.display()
+        );
+        fs::write(out.join(MANIFEST), manifest).unwrap();
+
+        clear_previous(&out).unwrap();
+        assert!(!legit.exists(), "normal relative file should be removed");
+        assert!(victim_abs.is_file(), "absolute path in k1port.txt must never be deleted");
+        assert!(victim_rel.is_file(), "parent traversal path in k1port.txt must never be deleted");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

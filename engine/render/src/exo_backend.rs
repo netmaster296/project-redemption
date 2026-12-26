@@ -546,7 +546,17 @@ impl ExoFeed {
                 };
                 self.wheel(distance);
             }
-            WindowEvent::Focused(gained) => self.devices.focused = *gained,
+            WindowEvent::Resized(size) => {
+                if size.height > 0 {
+                    self.devices.display_height = size.height as i32;
+                }
+            }
+            WindowEvent::Focused(gained) => {
+                self.devices.focused = *gained;
+                if !*gained {
+                    self.devices.down.clear();
+                }
+            }
             _ => {}
         }
     }

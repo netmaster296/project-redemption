@@ -202,9 +202,13 @@ impl Transport for MemoryTransport {
             return Err(SendError::Full);
         }
         // LatestWins: the older frame goes, the newer keeps its own place at the back.
-        if let Some(key) = bnx::latest_wins_key(&frame).map(|(k, b)| (k, b.to_vec())) {
+        let owned_key = |f: &[u8]| match bnx::coalesce_key(f)? {
+            bnx::CoalesceKey::Bnx(k, b) => Some((0u8, k.letter(), b.to_vec())),
+            bnx::CoalesceKey::Coop(k) => Some((1u8, k, Vec::new())),
+        };
+        if let Some(key) = owned_key(&frame) {
             let before = outbox.len();
-            outbox.retain(|q| bnx::latest_wins_key(&q.frame).map(|(k, b)| (k, b.to_vec())).as_ref() != Some(&key));
+            outbox.retain(|q| q.bulk || owned_key(&q.frame).as_ref() != Some(&key));
             stats.coalesced += (before - outbox.len()) as u64;
         }
         outbox.push(Queued { seq, frame, bulk });
@@ -231,48 +235,57 @@ impl Transport for MemoryTransport {
 
     fn poll(&mut self, into: &mut Vec<Event>) {
         let role = self.role;
-        let mut s = self.state.borrow_mut();
+        // Collect events and drained inbound frames while holding the borrow, then release
+        // the RefCell borrow BEFORE invoking `self.tap` so re-entrant taps cannot panic.
         let mut found: Vec<(u64, Event)> = Vec::new();
-        for link in s.links.iter_mut() {
-            let (me, other, inbound, outbound_stalled, player) = match role {
-                Role::Host => (&mut link.host, &mut link.guest, &mut link.to_host, false, link.player),
-                Role::Guest(id) if id == link.id => (&mut link.guest, &mut link.host, &mut link.to_guest, link.stalled, PlayerId::HOST),
-                Role::Guest(_) => continue,
-            };
-            if me.reported {
+        let mut to_tap: Vec<(u64, PlayerId, Vec<u8>)> = Vec::new();
+        {
+            let mut s = self.state.borrow_mut();
+            for link in s.links.iter_mut() {
+                let (me, other, inbound, outbound_stalled, player) = match role {
+                    Role::Host => (&mut link.host, &mut link.guest, &mut link.to_host, false, link.player),
+                    Role::Guest(id) if id == link.id => (&mut link.guest, &mut link.host, &mut link.to_guest, link.stalled, PlayerId::HOST),
+                    Role::Guest(_) => continue,
+                };
+                if me.reported {
+                    continue;
+                }
+                if let Some(seq) = me.connected.take() {
+                    let peer = match role {
+                        Role::Host => link.peer.clone(),
+                        Role::Guest(_) => "memory-host".to_string(),
+                    };
+                    found.push((seq, Event::Connected { player, peer }));
+                }
+                if outbound_stalled {
+                    // Nothing reaches a stalled guest. If the link ended, what was queued is lost.
+                    if me.closed.is_some() {
+                        inbound.clear();
+                    }
+                } else if !inbound.is_empty() {
+                    other.stats.batches_out += 1;
+                    for q in inbound.drain(..) {
+                        me.stats.frames_in += 1;
+                        me.stats.bytes_in += q.frame.len() as u64;
+                        other.stats.frames_out += 1;
+                        other.stats.bytes_out += q.frame.len() as u64;
+                        to_tap.push((q.seq, player, q.frame));
+                    }
+                }
+                if let Some((seq, reason)) = me.closed.take() {
+                    me.reported = true;
+                    found.push((seq, Event::Closed { player, reason, stats: me.stats }));
+                }
+            }
+            s.links.retain(|l| !(l.host.reported && l.guest.reported));
+        }
+        for (seq, player, frame) in to_tap {
+            if let Some(tap) = self.tap.as_mut()
+                && tap(player, &frame)
+            {
                 continue;
             }
-            if let Some(seq) = me.connected.take() {
-                let peer = match role {
-                    Role::Host => link.peer.clone(),
-                    Role::Guest(_) => "memory-host".to_string(),
-                };
-                found.push((seq, Event::Connected { player, peer }));
-            }
-            if outbound_stalled {
-                // Nothing reaches a stalled guest. If the link ended, what was queued is lost.
-                if me.closed.is_some() {
-                    inbound.clear();
-                }
-            } else if !inbound.is_empty() {
-                other.stats.batches_out += 1;
-                for q in inbound.drain(..) {
-                    me.stats.frames_in += 1;
-                    me.stats.bytes_in += q.frame.len() as u64;
-                    other.stats.frames_out += 1;
-                    other.stats.bytes_out += q.frame.len() as u64;
-                    if let Some(tap) = self.tap.as_mut()
-                        && tap(player, &q.frame)
-                    {
-                        continue;
-                    }
-                    found.push((q.seq, Event::Frame { player, frame: q.frame }));
-                }
-            }
-            if let Some((seq, reason)) = me.closed.take() {
-                me.reported = true;
-                found.push((seq, Event::Closed { player, reason, stats: me.stats }));
-            }
+            found.push((seq, Event::Frame { player, frame }));
         }
         found.sort_by_key(|(seq, _)| *seq);
         into.extend(found.into_iter().map(|(_, e)| e));
@@ -326,6 +339,19 @@ impl std::fmt::Debug for MemoryTransport {
         match self.role {
             Role::Host => f.write_str("MemoryTransport(host)"),
             Role::Guest(id) => write!(f, "MemoryTransport(guest, link {id})"),
+        }
+    }
+}
+
+impl Drop for MemoryTransport {
+    fn drop(&mut self) {
+        if let Role::Guest(id) = self.role
+            && let Ok(mut s) = self.state.try_borrow_mut()
+        {
+            if let Some(link) = s.links.iter_mut().find(|l| l.id == id) {
+                link.guest.reported = true;
+            }
+            s.links.retain(|l| !(l.host.reported && l.guest.reported));
         }
     }
 }

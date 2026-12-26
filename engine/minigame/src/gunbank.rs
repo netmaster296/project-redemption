@@ -143,9 +143,9 @@ impl World {
         let Some(b) = self.banks[bank].as_mut() else { return };
         b.gun_model = *model;
         let count = b.guns.len();
-        let mut last_new: Gob = 0;
         for _ in 0..count {
             let old = self.banks[bank].as_ref().unwrap().guns[0];
+            let mut new_gob: Gob = 0;
             let mut parent: Gob = 0;
             let mut part: Part = 0;
             let mut target: Gob = 0;
@@ -167,36 +167,41 @@ impl World {
             if parent != 0 && part != 0 {
                 let gun_model = self.banks[bank].as_ref().unwrap().gun_model;
                 let gob = host.new_object(&resref_text(&gun_model));
-                last_new = gob;
-                let kind = host.behavior_type(old_behavior.unwrap_or(0));
-                if kind == types::TRACK_AND_FIRE {
-                    if let Some(Behavior::Track(t)) = &recorded {
-                        let mut n = Track::new(gob, parent, part, target, true);
-                        n.params = t.params;
-                        n.target_radius = t.target_radius;
-                        n.target_offset = t.target_offset;
-                        n.set_rate_of_fire(t.rate);
-                        n.sound = t.sound;
-                        self.set_behavior(host, gob, Behavior::Track(n));
-                        host.register_callback(gob, "*", Callback::FireGun(bank));
-                    }
-                } else if kind == types::FIRE
-                    && let Some(Behavior::Fire(f)) = &recorded {
-                        let mut n = Fire::new(gob, parent, part);
-                        n.set_rate_of_fire(f.rate);
-                        n.sound = f.sound;
-                        self.set_behavior(host, gob, Behavior::Fire(n));
-                        host.register_callback(gob, "*", Callback::FireGun(bank));
-                    }
-                host.attach_to_part(gob, parent, part);
+                if gob != 0 {
+                    new_gob = gob;
+                    let kind = host.behavior_type(old_behavior.unwrap_or(0));
+                    if kind == types::TRACK_AND_FIRE {
+                        if let Some(Behavior::Track(t)) = &recorded {
+                            let mut n = Track::new(gob, parent, part, target, true);
+                            n.params = t.params;
+                            n.target_radius = t.target_radius;
+                            n.target_offset = t.target_offset;
+                            n.set_rate_of_fire(t.rate);
+                            n.sound = t.sound;
+                            self.set_behavior(host, gob, Behavior::Track(n));
+                            host.register_callback(gob, "*", Callback::FireGun(bank));
+                        }
+                    } else if kind == types::FIRE
+                        && let Some(Behavior::Fire(f)) = &recorded {
+                            let mut n = Fire::new(gob, parent, part);
+                            n.set_rate_of_fire(f.rate);
+                            n.sound = f.sound;
+                            self.set_behavior(host, gob, Behavior::Fire(n));
+                            host.register_callback(gob, "*", Callback::FireGun(bank));
+                        }
+                    host.attach_to_part(gob, parent, part);
+                }
             }
-            host.play_animation(last_new, Some("ready"), 1.0, 0);
             let b = self.banks[bank].as_mut().unwrap();
             b.guns.remove(0);
             if old != 0 {
                 host.delete_object(old);
+                self.forget_gob(old);
             }
-            self.banks[bank].as_mut().unwrap().guns.push(last_new);
+            if new_gob != 0 {
+                host.play_animation(new_gob, Some("ready"), 1.0, 0);
+                self.banks[bank].as_mut().unwrap().guns.push(new_gob);
+            }
         }
     }
 
@@ -278,15 +283,15 @@ impl World {
 
     pub fn clear_guns<H: Host + ?Sized>(&mut self, host: &mut H, bank: usize) -> usize {
         let Some(b) = self.banks[bank].as_mut() else { return 0 };
-        let n = b.guns.len();
-        for i in (0..n).rev() {
-            let gun = b.guns[i];
+        let guns: Vec<Gob> = b.guns.drain(..).collect();
+        let n = guns.len();
+        for gun in guns.into_iter().rev() {
             host.attach(gun, 0, None, 0);
             if gun != 0 {
                 host.delete_object(gun);
+                self.forget_gob(gun);
             }
         }
-        b.guns.clear();
         n
     }
 
@@ -398,6 +403,7 @@ impl World {
         self.remove_gun(host, bank, gun);
         if gun != 0 {
             host.delete_object(gun);
+            self.forget_gob(gun);
         }
         let b = self.banks[bank].as_ref().unwrap();
         if b.guns.is_empty() {

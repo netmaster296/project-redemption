@@ -16,6 +16,9 @@
 [CmdletBinding()]
 param(
     [string]$ReleaseDir = "",
+    [string]$PackDir = "",
+    [string]$SpaceShipsDir = "",
+    [switch]$SkipSpaceShips,
     [string]$OutDir = "",
     [string]$Version = "0.9.0-preview.1"
 )
@@ -42,19 +45,33 @@ foreach ($b in $RequiredBins) {
     }
 }
 
-$PackSrc = Join-Path $ReleaseDir "pack"
+if ([string]::IsNullOrWhiteSpace($PackDir)) {
+    $CanonicalPack = Join-Path $RepoRoot "pack"
+    if (Test-Path (Join-Path $CanonicalPack "redeemed_anim.toml")) {
+        $PackDir = $CanonicalPack
+    } else {
+        $PackDir = Join-Path $ReleaseDir "pack"
+    }
+}
+$PackSrc = (Resolve-Path $PackDir).Path
 if (-not (Test-Path (Join-Path $PackSrc "redeemed_anim.toml"))) {
     throw "Missing clean-room pack manifest at: $PackSrc\redeemed_anim.toml"
 }
 
-# Clean-room guard: reject any retail KOTOR II archive/asset extensions inside pack/
-$ForbiddenExts = @(".key", ".bif", ".rim", ".erf", ".mod", ".tlk", ".bik", ".tpc", ".utc", ".utp", ".utd", ".dlg", ".ncs")
+# Clean-room guard: reject any retail KOTOR II archive/asset/binary extensions inside pack/
+$ForbiddenExts = @(
+    ".key", ".bif", ".rim", ".erf", ".mod", ".tlk", ".bik", ".tpc",
+    ".tga", ".dds", ".txi", ".2da", ".ssf",
+    ".utc", ".utp", ".utd", ".uti", ".utm", ".uts", ".utt", ".utw",
+    ".are", ".git", ".ifo", ".pth", ".vis", ".lyt", ".wok", ".pwk", ".dwk",
+    ".dlg", ".ncs", ".exe", ".dll"
+)
 $BadFiles = Get-ChildItem -Path $PackSrc -Recurse -File | Where-Object {
     $ForbiddenExts -contains $_.Extension.ToLowerInvariant()
 }
 if ($BadFiles) {
     $list = ($BadFiles | Select-Object -ExpandProperty FullName) -join "`n  "
-    throw "Clean-room audit FAILED — forbidden retail file extensions found in pack/:`n  $list"
+    throw "Clean-room audit FAILED -- forbidden retail file extensions found in pack/:`n  $list"
 }
 
 $StageRoot = Join-Path $OutDir "stage_win_x64"
@@ -70,6 +87,20 @@ foreach ($b in $RequiredBins) {
 # 2. Copy clean-room pack/ directory beside redemption.exe
 Copy-Item -Path $PackSrc -Destination (Join-Path $BundleDir "pack") -Recurse -Force
 
+# 2b. Copy clean-room procedural starship GLBs (assets/space_ships/) if present and not skipped
+if (-not $SkipSpaceShips) {
+    if ([string]::IsNullOrWhiteSpace($SpaceShipsDir)) {
+        $SpaceShipsDir = Join-Path $RepoRoot "assets\space_ships"
+    }
+    if (Test-Path $SpaceShipsDir) {
+        $ShipDest = Join-Path $BundleDir "assets\space_ships"
+        New-Item -ItemType Directory -Force -Path $ShipDest | Out-Null
+        Get-ChildItem -Path $SpaceShipsDir -File -Filter "*.glb" | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path $ShipDest $_.Name) -Force
+        }
+    }
+}
+
 # 3. Copy repository legal & license files
 foreach ($doc in @("LICENSE", "LEGAL.md", "CREDITS.md")) {
     $dp = Join-Path $RepoRoot $doc
@@ -78,13 +109,13 @@ foreach ($doc in @("LICENSE", "LEGAL.md", "CREDITS.md")) {
     }
 }
 
-# 4. Write Quickstart instructions
+# 4. Write Quickstart instructions (single-quoted here-string so backticks are preserved verbatim!)
 $GitRev = "unknown"
 try { $GitRev = (git -C $RepoRoot rev-parse --short HEAD).Trim() } catch {}
 
-$Quickstart = @"
+$Quickstart = @'
 ====================================================================
-  Project Redemption ($Version | commit $GitRev) — Windows x64
+  Project Redemption (__VERSION__ | commit __GITREV__) -- Windows x64
 ====================================================================
 
 This portable bundle is compiled directly from the open-source
@@ -93,7 +124,7 @@ compiling from source.
 
 NO COPYRIGHTED GAME ASSETS ARE INCLUDED.
 You must own a lawful copy of Star Wars: Knights of the Old Republic II
-— The Sith Lords (Steam, GOG, or retail disc).
+-- The Sith Lords (Steam, GOG, or retail disc).
 
 HOW TO PLAY (2 STEPS)
 ---------------------
@@ -127,14 +158,19 @@ CONTROLS & FEATURES
       E / RB / LMB   Shift Up (1-5) | Space / A     Repulsor Jump
       Shift / LT     Banked Drift   | F / X / RMB   Plasma Boost
 - Included Companion Tools:
-    redemption-cli.exe    — Verify KOTOR II data files, saves & archives
-    redemption-lobby.exe  — Optional self-hostable co-op lobby directory
+    redemption-cli.exe    -- Verify KOTOR II data files, saves & archives
+    redemption-lobby.exe  -- Optional self-hostable co-op lobby directory
 
 SOURCE CODE & LICENSE
 ---------------------
 https://github.com/netmaster296/project-redemption
 Licensed under PR-SCL v1.0 or later (see LICENSE and LEGAL.md).
-"@
+'@.Replace('__VERSION__', $Version).Replace('__GITREV__', $GitRev)
+
+# Guard against stray control characters or corrupted executable name in README_QUICKSTART.txt
+if ($Quickstart -notmatch 'redemption\.exe' -or $Quickstart -match "[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]" -or $Quickstart -match "\r(?!\n)") {
+    throw "Generated README_QUICKSTART.txt failed text integrity validation"
+}
 
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $BundleDir "README_QUICKSTART.txt"), $Quickstart, $Utf8NoBom)
@@ -150,6 +186,9 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.CompressionLevel]::Optimal,
     $false
 )
+
+# Clean up staging directory after zipping
+if (Test-Path $StageRoot) { Remove-Item -Recurse -Force $StageRoot }
 
 # 6. Generate SHA256SUMS.txt
 $Hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()

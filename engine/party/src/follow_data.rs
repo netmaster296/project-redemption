@@ -287,7 +287,13 @@ pub fn process_point<E: ClientPartyEnv + ?Sized>(e: &mut E, point: Vec3, yaw: f3
     let from = self::point(e, last)?;
     let mut hit = INVALID;
     let result = e.test_direct_line(leader, from, point, radius, height, Some(&mut hit))?;
-    if result == 1 || (result == -3 && hit != INVALID && party::is_party_member(e, hit)) {
+    let hit_is_party = if result == -3 && hit != INVALID {
+        let cid = e.server_to_client(hit)?;
+        party::is_party_member(e, cid)
+    } else {
+        false
+    };
+    if result == 1 || hit_is_party {
         let s = e.statics();
         s.last_point = point.map(f32::to_bits);
         s.last_yaw = quiet_bits(yaw.to_bits());
@@ -392,21 +398,20 @@ pub fn smooth_follow_path<E: ClientPartyEnv + ?Sized>(e: &mut E) -> Answer<()> {
         return Err(Left);
     }
     let _newest = point(e, last)?;
-    let mut hit = INVALID;
-    // The followers' creatures, asked for with the leader's client id and server id.
-    let _ = dword(e, layout::slot(1, layout::ID));
-    e.client_to_server(leader)?;
-    let first = e.server_creature(sid)?;
-    let _ = dword(e, layout::slot(2, layout::ID));
-    e.client_to_server(leader)?;
-    let second = e.server_creature(sid)?;
-    for (follower, creature) in [(1, first), (2, second)] {
-        let Some(c) = creature else { continue };
-        let radius = quiet(e.walk_radius(walker)?);
-        let height = quiet(e.walk_height(walker)?);
+    // Test direct line from each occupied follower's own position to the newest trail point.
+    for follower in [1, 2] {
+        let fid = dword(e, layout::slot(follower, layout::ID));
+        if fid == INVALID {
+            continue;
+        }
+        let fsid = e.client_to_server(fid)?;
+        let Some(c) = e.server_creature(fsid)? else { continue };
+        let radius = quiet(e.walk_radius(c)?);
+        let height = quiet(e.walk_height(c)?);
         let from = e.creature_position(c)?;
         let to = point(e, last)?;
-        let mut result = e.test_direct_line(leader, from, to, radius, height, Some(&mut hit))?;
+        let mut hit = INVALID;
+        let mut result = e.test_direct_line(fid, from, to, radius, height, Some(&mut hit))?;
         let cid = e.server_to_client(hit)?;
         if result == -3 && party::is_party_member(e, cid) {
             result = 1;
@@ -548,18 +553,33 @@ fn follower_paths<E: ClientPartyEnv + ?Sized>(e: &E) -> (i32, i32) {
     (one, two)
 }
 
-/// Returns the follower nearer the newest point: 1 when follower 1's
-/// heading point is further along than follower 2's, else 2.
+/// Returns the follower nearer the newest point among occupied follower slots.
 pub fn nearer_follower<E: ClientPartyEnv + ?Sized>(e: &E) -> i32 {
     let (one, two) = follower_paths(e);
-    if one > two { 1 } else { 2 }
+    if one == -1 && two != -1 {
+        2
+    } else if two == -1 && one != -1 {
+        1
+    } else if one > two {
+        1
+    } else {
+        2
+    }
 }
 
-/// CSWPartyFollowDataArray::FindFurthestPartyMemeber_Current: the
-/// follower further back, 1 when follower 1's heading point is behind follower 2's, else 2.
+/// CSWPartyFollowDataArray::FindFurthestPartyMemeber_Current: the occupied follower further back
+/// along the trail (ignoring empty `INVALID` slots so 2-member parties select slot 1).
 pub fn furthest_follower<E: ClientPartyEnv + ?Sized>(e: &E) -> i32 {
     let (one, two) = follower_paths(e);
-    if one < two { 1 } else { 2 }
+    if one == -1 && two != -1 {
+        2
+    } else if two == -1 && one != -1 {
+        1
+    } else if one < two {
+        1
+    } else {
+        2
+    }
 }
 
 pub fn point_on_line_distance_from_leader<E: ClientPartyEnv + ?Sized>(e: &mut E, slot: i32, squared: bool) -> Answer<f32> {

@@ -254,14 +254,14 @@ impl<'a> Tables<'a> {
     /// first-column key, else by key. None if KOTOR II lacks it.
     pub fn same_or_by_key(&mut self, table: &str, row: usize) -> CliResult<Option<usize>> {
         let Some(a) = self.k1(table)? else { return Ok(None) };
+        if row >= a.rows() {
+            return Ok(None);
+        }
         let key_column = ["label", "name", "resref"].into_iter().find_map(|c| a.column(c));
         let (a_key, a_cells) = match key_column {
             Some(c) => (norm(a.cell(row, c)), Vec::new()),
             None => (String::new(), a.row(row).iter().map(|c| norm(c)).collect::<Vec<_>>()),
         };
-        if row >= a.rows() {
-            return Ok(None);
-        }
         let column_name = key_column.map(|c| a.columns[c].clone());
         let Some(b) = self.k2(table)? else { return Ok(None) };
         let b_key = |r: usize| -> String {
@@ -352,5 +352,7 @@ mod tests {
         // The description strref holds other text in KOTOR II's talk table: emptied.
         assert_eq!(appended.row(3), ["", "mus_bat_shadow"]);
         assert_eq!(t.appended["ambientmusic"], [(3, 1)]);
+        // Out-of-range row in same_or_by_key must return Ok(None) instead of panicking.
+        assert_eq!(t.same_or_by_key("soundset", 999).unwrap(), None);
     }
 }

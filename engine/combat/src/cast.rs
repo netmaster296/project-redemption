@@ -766,9 +766,44 @@ pub fn cast_spell_action<W: CastWorld + ?Sized>(w: &mut W, c: W::Creature, node:
         w.set_creature_field(c, field::ACTIVITY_1124, v & !1);
     }
     if instant {
-        // Step 8: the instant cast (ResolveAttack and the impact at once) isn't standalone.
-        w.left_at("the instant cast");
-        return Err(Left);
+        w.set_creature_field(c, field::SPELL, node.spell);
+        w.set_creature_field(c, field::DOMAIN, node.domain);
+        w.set_creature_field(c, field::TARGET, target);
+        w.set_creature_field(c, field::LOCATION_X, node.position[0]);
+        w.set_creature_field(c, field::LOCATION_Y, node.position[1]);
+        w.set_creature_field(c, field::LOCATION_Z, node.position[2]);
+        w.set_creature_field(c, field::CLASS, node.class);
+        w.set_creature_field(c, field::IMPACT_OBJECT, INVALID);
+        w.set_creature_field(c, field::SPONTANEOUS, node.spontaneous);
+        w.set_creature_field(c, field::META, node.meta);
+        w.set_creature_field(c, field::IMPACT_SENT, 0);
+        w.set_creature_field(c, field::COST, 0);
+        let ms = travel_time(w, c, &spell, projectile)?;
+        w.set_creature_field(c, field::TRAVEL_MS, ms);
+        if !fake {
+            if w.area_of(c)? == 0 {
+                return fail(w, c);
+            }
+            let class = node.class as u8;
+            if class != CLASS_NONE && w.creature_field(c, field::PAID) == 0 {
+                if node.spontaneous == 0 && !pay(w, c, node.spell, class, node.caster_level as u8)? {
+                    return fail(w, c);
+                }
+                w.set_creature_field(c, field::PAID, 1);
+            }
+            impact(w, c, node.spell, position, target, node.class as u8, INVALID, projectile)?;
+        } else {
+            w.cast_visual_at(c, node.spell, target, position, ms)?;
+            w.set_creature_field(c, field::IMPACT_SENT, 1);
+        }
+        w.lock_orientation(c, INVALID)?;
+        w.set_creature_field(c, field::PAID, 0);
+        if node.feat != u32::MAX {
+            w.take_feat_use(c, node.feat as u16)?;
+        }
+        w.remove_spell_action_from_round(c)?;
+        w.process_pending_combat_actions(c)?;
+        return Ok(DONE);
     }
     let (conj, cast, catch) = (spell.conj_time as u32, spell.cast_time as u32, spell.catch_time as u32);
     let total = conj.wrapping_add(cast).wrapping_add(catch);
@@ -826,7 +861,7 @@ pub fn cast_spell_action<W: CastWorld + ?Sized>(w: &mut W, c: W::Creature, node:
         return Ok(IN_PROGRESS);
     }
     if state.flag_70 == 1 {
-        state.flag_70 = (w.round_get(r, RoundValue::MasterFlag) != 0) as u32;
+        state.flag_70 = 0;
         state.flag_set = true;
         if !fake {
             if w.area_of(c)? == 0 {
@@ -859,15 +894,8 @@ pub fn cast_spell_action<W: CastWorld + ?Sized>(w: &mut W, c: W::Creature, node:
     }
     if conj.wrapping_add(cast) <= elapsed && w.creature_field(c, field::IMPACT_SENT) != 0 {
         if elapsed < total {
-            // CatchAnim is never loaded (CSWSpell's constructor sets the word 0
-            // and CSWSpellArray::Load leaves it): always the catch animation. Then :
-            // ProcessPendingCombatActions before RemoveSpellActionFromRound, the other way round
-            // from every other exit.
             w.set_animation(c, 0x27b1)?;
-            w.set_creature_field(c, field::PAID, 0);
-            w.process_pending_combat_actions(c)?;
-            w.remove_spell_action_from_round(c)?;
-            return Ok(FAILED);
+            return Ok(IN_PROGRESS);
         }
         let ready = w.pause_ready_animation(c)?;
         w.set_animation(c, ready)?;
@@ -932,22 +960,14 @@ pub fn cast_cost<W: CastWorld + ?Sized>(w: &W, c: W::Creature, spell: u32) -> An
     let force_body = (0..count).map(|i| w.effect(c, i)).find(|&e| w.effect_type(e) == EFFECT_FORCE_BODY).map(|e| w.effect_int(e, 0));
     Ok(match force_body {
         None | Some(-1) => (cost, 0),
-        Some(level) => {
-            let percent = match level {
-                0 => 50,
-                1 => 40,
-                2 => 30,
-                _ => 0,
-            };
-            let share = cost.wrapping_mul(percent) / 100;
-            (share, share)
-        }
+        Some(level) => tsl_rules::stats::force_body_cost(cost, level),
     })
 }
 
 /// : already paid answers 1; a spell-like
 /// ability is used up; otherwise takes the Force points (the bonus
-/// first) and Force Body's hit points (the bonus hit points first).
+/// first) and Force Body's hit points (the bonus hit points first), enforcing at least 1 HP
+/// remaining before paying.
 pub fn pay<W: CastWorld + ?Sized>(w: &mut W, c: W::Creature, spell: u32, class: u8, caster_level: u8) -> Answer<bool> {
     if w.creature_field(c, field::PAID) != 0 {
         return Ok(true);
@@ -961,31 +981,30 @@ pub fn pay<W: CastWorld + ?Sized>(w: &mut W, c: W::Creature, spell: u32, class: 
         return Ok(false);
     }
     let (mut cost, mut hp_cost) = cast_cost(w, c, spell)?;
-    let bonus = w.force_points_bonus(s) as i16 as i32;
+    if hp_cost > 0 && w.current_hit_points(c)? as i32 - hp_cost < 1 {
+        return Ok(false);
+    }
+    let bonus = (w.force_points_bonus(s) as i16 as i32).max(0);
     if bonus >= cost {
         w.set_force_points_bonus(s, (bonus - cost) as i16)?;
-        return Ok(true);
+    } else {
+        w.set_force_points_bonus(s, 0)?;
+        cost -= bonus;
+        let current = w.force_points(s) as i32;
+        let left = (current - cost).max(0) as i16;
+        w.set_current_force_points(s, left)?;
     }
-    w.set_force_points_bonus(s, 0)?;
-    cost -= bonus;
-    let current = w.force_points(s) as i32;
-    let left = (current - cost) as i16;
-    w.set_current_force_points(s, left)?;
-    if left < 0 {
-        w.set_current_force_points(s, 0)?;
-    }
-    let bonus_hp = w.bonus_hit_points(c) as i32;
-    if bonus_hp >= hp_cost {
-        w.set_bonus_hit_points(c, bonus_hp - hp_cost);
-        return Ok(true);
-    }
-    w.set_bonus_hit_points(c, 0);
-    hp_cost -= bonus_hp;
-    let o = w.creature_as_object(c);
-    let hp = w.hit_points_alone(o)? as i32;
-    hp::set_current_hit_points(w, o, hp.wrapping_sub(hp_cost));
-    if w.current_hit_points(c)? < 0 {
-        hp::set_current_hit_points(w, o, 0);
+    if hp_cost > 0 {
+        let bonus_hp = i32::from(w.bonus_hit_points(c)).max(0);
+        if bonus_hp >= hp_cost {
+            w.set_bonus_hit_points(c, bonus_hp - hp_cost);
+        } else {
+            w.set_bonus_hit_points(c, 0);
+            hp_cost -= bonus_hp;
+            let o = w.creature_as_object(c);
+            let hp = w.hit_points_alone(o)? as i32;
+            hp::set_current_hit_points(w, o, (hp - hp_cost).max(1));
+        }
     }
     Ok(true)
 }

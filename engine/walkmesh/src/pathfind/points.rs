@@ -67,10 +67,10 @@ const SAFE_REACH: f32 = 2.0;
 /// The objects test along a link spans this far below and above its ends' heights.
 const LINK_REACH: f32 = 1000.0;
 
-/// : the table slot of a point, (17 x + 6000 + 23 y) mod 256 of the truncated
-/// coordinates (C's remainder: negative for negative sums).
+/// The table slot of a point, `(17*x + 6000 + 23*y).rem_euclid(256)` of the truncated
+/// coordinates so negative-coordinate maps stay in `0..256` instead of declining with `Bad`.
 pub(super) fn slot(x: i32, y: i32) -> i32 {
-    x.wrapping_mul(0x11).wrapping_add(6000).wrapping_add(y.wrapping_mul(0x17)) % 256
+    x.wrapping_mul(0x11).wrapping_add(6000).wrapping_add(y.wrapping_mul(0x17)).rem_euclid(256)
 }
 
 /// An entry's first word index in a table block, or Bad for a slot before the table (the
@@ -659,9 +659,15 @@ impl<W: PathWorld> Planner<'_, W> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn slots_follow_c_remainders() {
+    fn slots_wrap_non_negative_for_negative_coords() {
         assert_eq!(super::slot(0, 0), 6000 % 256);
-        assert_eq!(super::slot(-400, 0), (-6800 + 6000) % 256);
-        assert!(super::slot(-400, 0) < 0);
+        assert_eq!(super::slot(10, 20), (170 + 6000 + 460) % 256);
+        let neg = super::slot(-400, 0);
+        assert!((0..256).contains(&neg), "slot={neg}");
+        assert_eq!(neg, (-6800i32 + 6000).rem_euclid(256));
+        assert!(super::entry(neg).is_ok());
+        assert!(super::entry(neg + super::WAY).is_ok());
+        let deep_neg = super::slot(-2073, -2917);
+        assert!((0..256).contains(&deep_neg));
     }
 }

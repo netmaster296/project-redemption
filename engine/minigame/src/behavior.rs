@@ -172,11 +172,11 @@ impl Track {
         let mut pitch = pitch(aim);
         let mut yaw = yaw(aim);
         self.on_target = true;
-        if r(w(yaw).abs()) > self.params.horizontal_spread {
+        if self.params.horizontal_spread >= 0.0 && r(w(yaw).abs()) > self.params.horizontal_spread {
             self.on_target = false;
             yaw = if yaw < 0.0 { r(-w(self.params.horizontal_spread)) } else { self.params.horizontal_spread };
         }
-        if r(w(pitch).abs()) > self.params.vertical_spread {
+        if self.params.vertical_spread >= 0.0 && r(w(pitch).abs()) > self.params.vertical_spread {
             self.on_target = false;
             pitch = if pitch < 0.0 { r(-w(self.params.vertical_spread)) } else { self.params.vertical_spread };
         }

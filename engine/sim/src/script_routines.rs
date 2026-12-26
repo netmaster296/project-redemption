@@ -280,6 +280,7 @@ impl Routines for Env<'_> {
             lift::CREATURE_BACKUP_HEAD => c.appearance.use_backup_head,
             lift::CREATURE_APPEARANCE => c.appearance.appearance_type as u32,
             lift::CREATURE_FIELD_520 => crate::combat::field(self.runner, creature, tsl_combat::creature_field::IN_COMBAT),
+            lift::CREATURE_PARTY_EXPERIENCE => u32::from(self.runner.party_member(creature)),
             _ => {
                 self.miss("a creature field the simulation doesn't keep");
                 0
@@ -302,13 +303,18 @@ impl Routines for Env<'_> {
     }
 
     fn stats_field(&mut self, creature: u32, offset: usize) -> u32 {
-        // CSWSCreatureStats', the class count, as GrantSpell reads it for the
-        // last class slot. The experience AddMultiClass reads isn't wired.
-        if offset == lift::STATS_CLASS_COUNT && let Some(c) = self.creature(creature) {
-            return c.stats.rules.class_count as u32;
+        let Some(c) = self.creature(creature) else {
+            self.miss("a creature field of a creature the simulation lacks");
+            return 0;
+        };
+        match offset {
+            lift::STATS_CLASS_COUNT => c.stats.rules.class_count as u32,
+            lift::STATS_EXPERIENCE => c.stats.experience,
+            _ => {
+                self.miss("a stats field the simulation doesn't keep");
+                0
+            }
         }
-        self.miss("the stats' experience as AddMultiClass reads it");
-        0
     }
 
     fn has_ranged_weapon(&mut self, _creature: u32, _target: u32) -> i32 {
@@ -337,9 +343,20 @@ impl Routines for Env<'_> {
         }
     }
 
-    fn experience_needed(&mut self, _creature: u32) -> i32 {
-        self.miss("GetExpNeededForLevelUp for AddMultiClass");
-        0
+    fn experience_needed(&mut self, creature: u32) -> i32 {
+        let Some(c) = self.creature(creature) else {
+            self.miss("GetExpNeededForLevelUp for a creature the simulation lacks");
+            return 0;
+        };
+        let count = usize::from(c.stats.rules.class_count).min(c.stats.rules.classes.len());
+        let total_level: usize = c.stats.rules.classes[..count].iter().map(|cl| usize::from(cl.level)).sum();
+        if let Some(tables) = self.runner.server.rules.rule_tables() {
+            let row = total_level.min(tables.experience.len().saturating_sub(1));
+            return tables.experience[row] as i32;
+        }
+        // Fallback standard KOTOR II progression: N * (N - 1) * 500 when exptable.2da isn't loaded.
+        let n = total_level.saturating_add(1) as i32;
+        n.saturating_mul(n.saturating_sub(1)).saturating_mul(500)
     }
 
     fn has_party_table(&mut self) -> bool {
@@ -396,7 +413,8 @@ impl Routines for Env<'_> {
             }
             Call::CutsceneMove { creature, point, .. } => {
                 if self.perform && self.runner.creature_of(creature).is_some() {
-                    // Choreographed cutscene slide/move: orient toward destination when valid.
+                    // Choreographed cutscene move: orient toward destination and queue MOVE_TO_POINT.
+                    let area_id = self.runner.server.area_id();
                     if let Some(area) = self.runner.server.area.as_mut()
                         && let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(creature))
                     {
@@ -408,6 +426,12 @@ impl Routines for Env<'_> {
                             c.data.object.set_orientation([dx / len, dy / len, 0.0].map(f32::to_bits));
                         }
                     }
+                    let m = &mut self.runner.server.state_mut(creature).motion;
+                    m.movement_state = 2;
+                    m.clear_target();
+                    let flags = tsl_nwscript::commands::actions::move_flags(0, 0, 0.0, 1, 0, 0, 0, 0);
+                    let params = crate::actions::move_params(point, area_id, INVALID, flags, 0.25, 0, 0.0, [0.0; 2], (0, 0));
+                    self.runner.queue_mut(creature).add(tsl_nwscript::commands::actions::kind::MOVE_TO_POINT, tsl_nwscript::commands::actions::GROUP_NEW, params);
                 }
             }
             Call::CutsceneAttack { creature, target, .. } => {
@@ -427,7 +451,25 @@ impl Routines for Env<'_> {
                     }
                 }
             }
-            Call::FadeOut { .. } | Call::Event { .. } => self.miss("DetonateMine's fade and AI event 11"),
+            Call::FadeOut { trigger } => {
+                if self.perform
+                    && let Some(Thing::Trigger(tr)) = self.runner.thing(trigger)
+                {
+                    let deleted = crate::presentation::TrapTriggerDeleted {
+                        trigger,
+                        mode: 1,
+                        trap_type: tr.trap_type,
+                        position: tr.object.position(),
+                    };
+                    crate::presentation::trap_trigger_deleted(self.runner, deleted);
+                }
+            }
+            Call::Event { caller, object, kind } => {
+                if self.perform {
+                    let s = &mut self.runner.server;
+                    s.events.add_delta(&s.clock, 0, 0, caller, object, kind, crate::events::Data::None);
+                }
+            }
             // ForceHeartbeat: RunScript and (the last heartbeat
             // time): `Runner::force_heartbeat`, run by `standalone` after the standalone flow with the observer. Nothing is made in the dry run.
             Call::RunScript { creature, .. } => {
@@ -452,7 +494,37 @@ impl Routines for Env<'_> {
                 }
             }
             Call::UseFeat { .. } => self.miss("UseFeat from these handlers"),
-            Call::AddClass { .. } | Call::PartyExperience { .. } | Call::TakeExperience { .. } | Call::LevelUpPending { .. } => self.miss("AddMultiClass' class and experience"),
+            Call::AddClass { creature, class } => {
+                if self.perform
+                    && let Some(Thing::Creature(c)) = self.runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(creature)))
+                {
+                    let r = &mut c.data.stats.rules;
+                    let count = usize::from(r.class_count).min(r.classes.len());
+                    let already = r.classes[..count].iter().any(|cl| cl.class == class);
+                    if !already {
+                        let added = lift::add_class(r.class_count, class, 0, true);
+                        let slot = (added.slot as usize).min(r.classes.len().saturating_sub(1));
+                        r.class_count = added.count.min(r.classes.len() as u8);
+                        r.classes[slot].class = class;
+                        r.classes[slot].level = 0;
+                        r.classes[slot].drained = 0;
+                    }
+                }
+            }
+            Call::PartyExperience { experience } => {
+                if self.perform && experience > 0 {
+                    let _ = crate::party_world::give_xp(self.runner, experience, 0);
+                }
+            }
+            Call::TakeExperience { creature, experience } => {
+                if self.perform
+                    && experience > 0
+                    && let Some(Thing::Creature(c)) = self.runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(creature)))
+                {
+                    c.data.stats.experience = c.data.stats.experience.saturating_add(experience as u32);
+                }
+            }
+            Call::LevelUpPending { .. } => {}
         }
     }
 }
@@ -616,15 +688,18 @@ impl AlignmentEnv for Align<'_> {
                 }
             }
             AlignmentCall::Shift { creature, amount, quiet } => {
-                let mut shift = Shift { runner: &mut *self.runner, creature, perform: self.perform, missing: None, refreshes: 0 };
+                let mut shift = Shift { runner: &mut *self.runner, creature, perform: self.perform, missing: None, refreshes: Vec::new() };
                 if tsl_rules::stats_rest::shift_alignment(&mut shift, amount, quiet != 0).is_err() {
                     self.missing.get_or_insert("on stats without a creature");
                 }
                 if let Some(why) = shift.missing {
                     self.missing.get_or_insert(why);
                 }
-                if self.perform && shift.refreshes > 0 {
-                    self.runner.not_modelled("AdjustAlignment: the party NPCs' alignment from their influence");
+                let refreshes = shift.refreshes;
+                if self.perform {
+                    for target in refreshes {
+                        crate::party_world::refresh_companion_alignment(self.runner, target);
+                    }
                 }
             }
             AlignmentCall::Feedback { .. } => {}
@@ -643,7 +718,7 @@ struct Shift<'a> {
     creature: u32,
     perform: bool,
     missing: Option<&'static str>,
-    refreshes: u32,
+    refreshes: Vec<u32>,
 }
 
 impl tsl_rules::stats_rest::Alignment for Shift<'_> {
@@ -661,7 +736,12 @@ impl tsl_rules::stats_rest::Alignment for Shift<'_> {
         self.runner.creature_of(self.creature).map_or(0, |c| c.data.stats.good_evil as i16)
     }
     fn influence(&self) -> i16 {
-        0
+        if let Some(npc) = self.runner.server.party.npc_of_creature(self.creature)
+            && let Some(inf) = self.runner.server.party.table.as_ref().and_then(|t| t.influence.get(npc as usize)).copied()
+        {
+            return if inf < 0 { 50 } else { inf as i16 };
+        }
+        50
     }
     fn set_alignment(&mut self, value: i16) {
         if self.perform
@@ -670,12 +750,16 @@ impl tsl_rules::stats_rest::Alignment for Shift<'_> {
             c.data.stats.good_evil = value as u16;
         }
     }
-    fn set_influence(&mut self, _value: i16) {
-        self.missing.get_or_insert("a party member's influence isn't kept");
+    fn set_influence(&mut self, value: i16) {
+        if self.perform
+            && let Some(npc) = self.runner.server.party.npc_of_creature(self.creature)
+            && let Some(slot) = self.runner.server.party.table.as_mut().and_then(|t| t.influence.get_mut(npc as usize))
+        {
+            *slot = i64::from(value.clamp(0, 100));
+        }
     }
-    /// The NPCs' creatures are refreshed from their influence (not modelled): counted, none named.
-    fn party_npc_object(&self, _npc: i32) -> u32 {
-        INVALID
+    fn party_npc_object(&self, npc: i32) -> u32 {
+        self.runner.server.party.creature_of_npc(npc).unwrap_or(INVALID)
     }
     fn creature_by_id(&self, id: u32) -> Option<u32> {
         self.runner.creature_of(id).map(|_| id)
@@ -691,7 +775,7 @@ impl tsl_rules::stats_rest::Alignment for Shift<'_> {
             // The achievements, the client's alignment state and the stats' combat information
             // (the character sheet's) have no model here.
             C::Achievement(_) | C::ClientAlignment(_) | C::UpdateCombatInformation => {}
-            C::RefreshAlignment(_) => self.refreshes += 1,
+            C::RefreshAlignment(other) => self.refreshes.push(other),
         }
     }
 }

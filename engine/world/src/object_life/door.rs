@@ -320,13 +320,14 @@ pub fn mesh_bounding_box<W: Walkmeshes + ?Sized>(d: &Door, env: &mut W, position
     let quaternion = d.orientation_quaternion.map(f32::from_bits);
     let (mut min, mut max) = ([0.0f32; 3], [0.0f32; 3]);
     let (mut out_min, mut out_max) = ([0.0f32; 3], [0.0f32; 3]);
-    let mut all = 1u32;
+    let mut closed_ok = false;
     for i in 0..WALKMESHES {
         env.place(i, position, quaternion);
-        all &= env.mesh_box(i, &mut min, &mut max);
+        let ok = env.mesh_box(i, &mut min, &mut max) != 0;
         if i == 0 {
+            closed_ok = ok;
             (out_min, out_max) = (min, max);
-        } else {
+        } else if ok {
             for k in 0..3 {
                 if out_min[k] > min[k] {
                     out_min[k] = min[k];
@@ -339,7 +340,7 @@ pub fn mesh_bounding_box<W: Walkmeshes + ?Sized>(d: &Door, env: &mut W, position
             }
         }
     }
-    Ok((out_min, out_max, all != 0))
+    Ok((out_min, out_max, closed_ok))
 }
 
 pub fn mesh_outline<W: Walkmeshes + ?Sized>(d: &Door, env: &mut W, position: [f32; 3]) -> [[f32; 3]; 4] {
@@ -367,6 +368,9 @@ pub fn remove_from_area<L: Life + Walkmeshes + ?Sized>(o: &mut Object, env: &mut
         if let Some(area) = env.area(o) {
             env.remove_static_box(area, id);
         }
+        if let Some(area) = env.area(o) {
+            env.subareas_remove(area, id);
+        }
     }
     env.set_area(o, None);
     env.set_position(o, [0.0; 3], 1, 1, 0);
@@ -381,10 +385,10 @@ pub fn add_to_area<L: Life + Walkmeshes + ?Sized>(d: &mut Door, l: &mut DoorLife
     env.area_adds(area, id, flag);
     env.subareas_append(area, id);
     let position = d.object.position();
-    let (min, max, all) = mesh_bounding_box(d, env, position)?;
+    let (min, max, closed_ok) = mesh_bounding_box(d, env, position)?;
     l.box_min = min.map(f32::to_bits);
     l.box_max = max.map(f32::to_bits);
-    if all {
+    if closed_ok && d.open_state < 3 {
         env.add_static_box(area, id, min, max);
         l.outline = mesh_outline(d, env, position).map(|c| c.map(f32::to_bits));
         l.outline_count = 4;

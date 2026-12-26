@@ -26,12 +26,26 @@ pub struct Lips {
     sound_files: RefCell<SoundFiles>,
 }
 
+fn find_child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
+    let exact = dir.join(name);
+    if exact.exists() {
+        return Some(exact);
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .find_map(|e| e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name)).then(|| e.path()))
+}
+
 impl Lips {
     pub fn new(game: &Path, module: &str) -> Lips {
         let mut resman = ResMan::new(game);
-        let lips = game.join("lips");
-        for name in [format!("{module}_loc"), "localization".to_string()] {
-            if lips.join(format!("{name}.mod")).is_file() {
+        let lips = find_child_ci(game, "lips");
+        // ResMan::add prepends each source, so register global `localization` first and
+        // module-specific `{module}_loc` second so `{module}_loc` takes higher priority.
+        for name in ["localization".to_string(), format!("{module}_loc")] {
+            let mod_file = format!("{name}.mod");
+            if lips.as_ref().and_then(|d| find_child_ci(d, &mod_file)).is_some_and(|p| p.is_file()) {
                 let _ = resman.add(&format!("LIPS:{name}"), Kind::Encapsulated, 2);
             }
         }
@@ -77,11 +91,13 @@ impl Lips {
             return Some(lip);
         }
         // Secondary fallback: plain PCM WAV / MP3 sitting directly in override/ or a mounted overlay.
-        if let Some(wav_type) = ResType::from_extension("wav")
-            && let Ok(Some(bytes)) = self.resman.read(resref, wav_type)
-            && let Ok(pcm) = tsl_audio::decode::decode(&bytes)
-        {
-            return synthesize_lip_from_pcm(&pcm);
+        for ext in ["wav", "mp3"] {
+            if let Some(res_type) = ResType::from_extension(ext)
+                && let Ok(Some(bytes)) = self.resman.read(resref, res_type)
+                && let Ok(pcm) = tsl_audio::decode::decode(&bytes)
+            {
+                return synthesize_lip_from_pcm(&pcm);
+            }
         }
         let _ = &self.game;
         None
@@ -259,5 +275,56 @@ mod tests {
                 assert!(curve.length > 0.2, "{vo} length={}", curve.length);
             }
         }
+    }
+
+    /// Regression test: `{module}_loc.mod` must take precedence over global `localization.mod`
+    /// (ResMan::add prepends sources, so `localization` must be registered first).
+    #[test]
+    fn module_loc_takes_precedence_over_localization() {
+        let dir = std::env::temp_dir().join(format!("redemption_lips_prec_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lips_dir = dir.join("lips");
+        std::fs::create_dir_all(&lips_dir).unwrap();
+        let make_lip = |len_s: f32| -> Vec<u8> {
+            let mut b = b"LIP V1.0".to_vec();
+            b.extend_from_slice(&len_s.to_le_bytes());
+            b.extend_from_slice(&2u32.to_le_bytes());
+            b.extend_from_slice(&0.0f32.to_le_bytes());
+            b.push(0);
+            b.extend_from_slice(&len_s.to_le_bytes());
+            b.push(3);
+            b
+        };
+        let write_mod = |path: &Path, lip_bytes: &[u8]| {
+            // Minimal valid ERF/MOD V1.0 with 1 LIP entry ("testline", ResType 3004).
+            let mut out = Vec::new();
+            out.extend_from_slice(b"MOD V1.0");
+            out.extend_from_slice(&0u32.to_le_bytes()); // lang count
+            out.extend_from_slice(&0u32.to_le_bytes()); // loc string size
+            out.extend_from_slice(&1u32.to_le_bytes()); // entry count
+            out.extend_from_slice(&160u32.to_le_bytes()); // off_loc
+            out.extend_from_slice(&160u32.to_le_bytes()); // off_keys
+            out.extend_from_slice(&184u32.to_le_bytes()); // off_res
+            out.extend_from_slice(&0u32.to_le_bytes()); // build year
+            out.extend_from_slice(&0u32.to_le_bytes()); // build day
+            out.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // desc strref
+            out.resize(160, 0);
+            let mut key = [0u8; 24];
+            key[..8].copy_from_slice(b"testline");
+            key[16..20].copy_from_slice(&0u32.to_le_bytes());
+            key[20..22].copy_from_slice(&3004u16.to_le_bytes());
+            out.extend_from_slice(&key);
+            out.extend_from_slice(&192u32.to_le_bytes()); // offset
+            out.extend_from_slice(&(lip_bytes.len() as u32).to_le_bytes()); // size
+            out.extend_from_slice(lip_bytes);
+            std::fs::write(path, out).unwrap();
+        };
+        write_mod(&lips_dir.join("localization.mod"), &make_lip(1.0));
+        write_mod(&lips_dir.join("101per_loc.mod"), &make_lip(2.5));
+
+        let lips = Lips::new(&dir, "101per");
+        let loaded = lips.load("testline").expect("loaded testline.lip");
+        assert!((loaded.length - 2.5).abs() < 1e-4, "101per_loc.mod (2.5s) must shadow localization.mod (1.0s), got {}", loaded.length);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

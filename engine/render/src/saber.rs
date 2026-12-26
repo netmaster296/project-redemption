@@ -150,7 +150,10 @@ pub fn slerp(q0: [f32; 4], q1: [f32; 4], t: f32) -> [f32; 4] {
 /// How far back the Redeemed curved lightsaber ribbon reaches (seconds): retains silky multi-frame
 /// curved arcs (`210 ms` persistence so heavy overhead cleaves & landing slams keep vivid glowing
 /// crescent trails into follow-through!) while `MAX_ARC_RAD` (~83°) caps fast 360° flips cleanly!
-pub const REDEEMED_REACH: f32 = 0.210;
+/// Extended Redeemed lightsaber trail reach (seconds): crisp 145 ms history ring (with 105 ms
+/// active crescent window) so fast slashes paint sleek curved plasma crescents without lingering
+/// multi-frame frozen wedges during pauses or recovery lifts.
+pub const REDEEMED_REACH: f32 = 0.175;
 
 impl Trail {
     pub fn animate(&mut self, dt: f32, scene_runs: bool, world: &World) {
@@ -218,7 +221,10 @@ impl Trail {
     ///   180°-flipped lower saberstaff blades (`plane273`/`plane275`) interpolate smoothly without
     ///   sign-flip jitter.
     pub fn animate_redeemed(&mut self, dt: f32, scene_runs: bool, world: &World, max_age: f32, max_jump: f32) {
-        let step_dt = if dt.is_finite() { dt.clamp(1e-4, 0.1) } else { MIN_DT };
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        let step_dt = dt.clamp(1e-4, 0.1);
         if scene_runs && self.count > 0 {
             let mut slot = self.oldest;
             let mut dropped: i16 = 0;
@@ -287,6 +293,48 @@ impl Trail {
                 self.next = 0;
             }
             self.count = self.count.wrapping_add(1);
+        }
+    }
+
+    /// Ages existing Redeemed trail samples WITHOUT pushing new head samples so an active saber
+    /// arc fades out smoothly over `~80 ms` after leaving a cut window instead of hard-wiping to 0
+    /// vertices in 1 frame. Clears the ring once `count <= 1` or the newest sample reaches 80 ms.
+    pub fn decay_redeemed(&mut self, dt: f32, max_age: f32) {
+        if self.count == 0 || !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        const DECAY_FADEOUT_S: f32 = 0.080;
+        let step_dt = dt.clamp(1e-4, 0.1);
+        let mut slot = self.oldest;
+        let mut dropped: i16 = 0;
+        let mut i: i16 = 0;
+        while i < self.count {
+            let s = slot as usize % SLOTS;
+            self.ages[s] = (f(self.ages[s]) + f(step_dt)) as f32;
+            if max_age < self.ages[s] {
+                dropped = dropped.wrapping_add(1);
+                self.oldest = self.oldest.wrapping_add(1);
+                if self.oldest >= RING as i16 {
+                    self.oldest = 0;
+                }
+            }
+            slot = slot.wrapping_add(1);
+            if slot >= RING as i16 {
+                slot = 0;
+            }
+            i += 1;
+        }
+        self.count = self.count.saturating_sub(dropped);
+        let newest_age = if self.count > 0 {
+            let cur = ring_back(self.next, 1) as usize % SLOTS;
+            self.ages[cur]
+        } else {
+            DECAY_FADEOUT_S
+        };
+        if self.count <= 1 || newest_age >= DECAY_FADEOUT_S {
+            self.next = 0;
+            self.oldest = 0;
+            self.count = 0;
         }
     }
 }
@@ -659,10 +707,11 @@ pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
     }
 
     // 2. Collect chronological world-space blade centerline samples (newest -> oldest) within
-    //    `REDEEMED_REACH`, capped by `MAX_ARC_RAD` (~83 deg) & `MAX_TIP_SPAN` (1.88 m) so heavy
-    //    overhead cleaves paint unmistakable translucent plasma crescents without flip bowties!
-    const MAX_ARC_RAD: f32 = 1.45; // ~83 deg max curved crescent span
-    const MAX_TIP_SPAN: f32 = 1.88;
+    //    `DRAW_REACH` (105 ms), capped by `MAX_ARC_RAD` (~80 deg) & `MAX_TIP_SPAN` (1.72 m) so
+    //    fast slashes paint sleek curved scimitar plasma crescents without sharp polygonal wedges!
+    const DRAW_REACH: f32 = 0.155;
+    const MAX_ARC_RAD: f32 = 2.18; // ~125 deg curved cyclone halo span (blazing 360-deg spin vortex!)
+    const MAX_TIP_SPAN: f32 = 2.85;
     const SUB_STRIPS: usize = 20;
 
     let v_root = Vec3::from(v(SECOND));
@@ -689,6 +738,11 @@ pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
 
     let mut cur = ring_back(trail.next, 1);
     let base_age = trail.ages[cur as usize % SLOTS];
+    const DECAY_FADEOUT_S: f32 = 0.080;
+    let head_fade = (base_age / DECAY_FADEOUT_S).clamp(0.0, 1.0);
+    if head_fade >= 0.995 {
+        return out;
+    }
     for j in 0..i32::from(trail.count) {
         let slot = cur as usize % SLOTS;
         let rel_age = (trail.ages[slot] - base_age).max(0.0);
@@ -698,12 +752,21 @@ pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
         ages.push(rel_age);
         raw_pos.push(p);
         raw_ori.push(q);
-        if j >= 1 && rel_age >= REDEEMED_REACH {
+        if j >= 1 && rel_age >= DRAW_REACH {
             break;
         }
         cur = ring_back(cur, 1);
     }
     if hilts.len() < 2 {
+        return out;
+    }
+
+    // Instantaneous blade-tip speed gate: suppress trails completely when the blade is stationary
+    // or moving slowly (e.g. windup pauses, slow recovery lifts, or hitstop holds) so phantom
+    // vertical ribbons and lingering triangular wedges NEVER hang in mid-air!
+    let dt_recent = (ages[1] - ages[0]).max(0.004);
+    let live_tip_speed_mps = (tips[0] - tips[1]).length() / dt_recent;
+    if live_tip_speed_mps < 1.45 {
         return out;
     }
 
@@ -715,7 +778,7 @@ pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
         rotate([(f(w) * -1.0) as f32, x, y, z], rel)
     };
 
-    let total_age = ages.last().copied().unwrap_or(0.0).min(REDEEMED_REACH);
+    let total_age = ages.last().copied().unwrap_or(0.0).min(DRAW_REACH);
     if total_age <= 1e-5 {
         return out;
     }
@@ -792,22 +855,28 @@ pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
         }
     }
 
-    if slices_h.len() < 2 || cum_span < 0.040 {
+    if slices_h.len() < 2 || cum_span < 0.055 {
         return out;
     }
 
-    // Emit vivid, translucent curved plasma crescents readable at 10–15 m gameplay scale across
-    // BOTH dark shadows and bright daylight (e.g. Dantooine courtyard!):
-    // - Smooth speed gate (`0.04 -> 0.20 m` tip span) keeps slow coils gossamer-soft (`t_start = 0.56`)
-    //   while fast slashes blaze into pure saturated crystal plasma (`t_start = 0.22`) right behind
-    //   the white-hot core, tapering via a smooth scimitar curve to `0.988` pure transparency!
-    let speed_t = ((cum_span - 0.040) / 0.160).clamp(0.0, 1.0);
-    let t_start = 0.56 - 0.34 * speed_t;
-    let t_span = (0.988 - t_start).max(0.05);
+    // Emit sleek, translucent curved scimitar plasma crescents readable at 10–15 m gameplay scale:
+    // - Combined `cum_span` + instantaneous `live_tip_speed_mps` gate fades slow coils to gossamer
+    //   transparency while fast slashes blaze cleanly behind the core and taper smoothly to 0 alpha
+    //   (no sharp polygonal wedge corners on rapid pivots!).
+    let span_t = ((cum_span - 0.035) / 0.125).clamp(0.0, 1.0);
+    let vel_t = ((live_tip_speed_mps - 1.45) / 3.4).clamp(0.0, 1.0);
+    let speed_t = (span_t * vel_t).clamp(0.0, 1.0);
+    let base_t_start = 0.62 - 0.44 * speed_t;
+    // Smoothly dissolve decaying follow-through ribbons (`base_age > 0`) into pure transparency.
+    let t_start = base_t_start + (0.992 - base_t_start) * head_fade;
+    let t_span = (0.992 - t_start).max(0.05);
     let uv_for = |tail_frac: f32, k: usize| -> f32 {
         let s_frac = frac_along[k];
-        let hilt_soft = (1.0 - s_frac) * 0.11;
-        (t_start + t_span * tail_frac.powf(1.15) + hilt_soft * (0.25 + 0.75 * tail_frac)).clamp(t_start, 0.988)
+        let hilt_soft = (1.0 - s_frac) * 0.14;
+        // Smooth concave taper pulls the older trailing edge gently into pure transparency so
+        // rapid reversals read as silky curved arcs rather than hard-cornered blue triangles.
+        let shaped = tail_frac.powf(0.88);
+        (t_start + t_span * shaped + hilt_soft * (0.28 + 0.72 * tail_frac)).clamp(t_start, 0.992)
     };
     let lerp3 = |a: [f32; 3], b: [f32; 3], s: f32| -> [f32; 3] {
         [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s]
@@ -899,6 +968,10 @@ pub struct Sabers {
     /// manually AFTER a custom `PoseGraph` pose commit (`RedeemedPlaytest`) rather than inside
     /// `Scene::update`. Supports single, dual-wielded, and multi-blade double-bladed sabers.
     pub manual_saber_insts: [Option<usize>; 2],
+    /// When `false` (default, 100% authentic Classic/Vanilla KOTOR II parity), `Scene::step_sabers`
+    /// renders genuine 12 ms trails via [`SceneSaber::frame`]. When `true` (Redeemed Action combat),
+    /// `Scene::step_sabers` renders extended curved crescents via [`SceneSaber::frame_redeemed`].
+    pub redeemed_trails: bool,
 }
 
 impl Sabers {
@@ -918,6 +991,18 @@ impl Sabers {
     #[inline]
     pub fn is_manual_saber(&self, inst: usize) -> bool {
         self.manual_saber_insts[0] == Some(inst) || self.manual_saber_insts[1] == Some(inst)
+    }
+
+    /// Enables or disables Redeemed curved saber trails for non-manual blades in `Scene::step_sabers`.
+    #[inline]
+    pub fn set_redeemed_trails(&mut self, enabled: bool) {
+        self.redeemed_trails = enabled;
+    }
+
+    /// Whether `Scene::step_sabers` currently uses Redeemed curved saber trails.
+    #[inline]
+    pub fn redeemed_trails(&self) -> bool {
+        self.redeemed_trails
     }
 }
 
@@ -988,6 +1073,22 @@ impl SceneSaber {
             self.version = self.version.wrapping_add(1);
         }
     }
+
+    /// Smoothly decays an existing Redeemed saber trail without appending new head samples.
+    pub fn decay_redeemed(&mut self, dt: f32, position: glam::Vec3, rotation: glam::Quat) {
+        let now = World { position: position.to_array(), orientation: [rotation.w, rotation.x, rotation.y, rotation.z] };
+        self.trail.decay_redeemed(dt, REDEEMED_REACH);
+        let stream = if self.trail.count <= 1 {
+            draw(&self.trail, &self.mesh(), &now)
+        } else {
+            draw_redeemed(&self.trail, &self.mesh(), &now)
+        };
+        let tris = padded(triangles(&stream));
+        if tris != self.vertices {
+            self.vertices = tris;
+            self.version = self.version.wrapping_add(1);
+        }
+    }
 }
 
 impl crate::scene::Scene {
@@ -999,6 +1100,7 @@ impl crate::scene::Scene {
         if dt < 0.0 {
             return;
         }
+        let use_redeemed = self.sabers.redeemed_trails;
         for i in 0..self.sabers.blades.len() {
             let item = self.sabers.blades[i].item;
             let Some(it) = self.items.get(item) else { continue };
@@ -1012,14 +1114,18 @@ impl crate::scene::Scene {
                 println!("saber: item {item} is {} of instance {} ({model})", it.name, it.instance);
             }
             let (position, rotation) = self.unscaled_world(it.instance, it.node);
-            self.sabers.blades[i].frame_redeemed(dt, position, rotation);
+            if use_redeemed {
+                self.sabers.blades[i].frame_redeemed(dt, position, rotation);
+            } else {
+                self.sabers.blades[i].frame(dt, position, rotation);
+            }
         }
     }
 
     /// Steps motion trails for every blade draw item belonging to `saber_inst` using its
     /// freshly committed live world transforms (called after `commit_player_pose_to_scene`).
     pub fn step_saber_instance(&mut self, saber_inst: usize, dt: f32) {
-        if !dt.is_finite() || dt < 0.0 {
+        if !dt.is_finite() || dt <= 0.0 {
             return;
         }
         for i in 0..self.sabers.blades.len() {
@@ -1030,6 +1136,34 @@ impl crate::scene::Scene {
             }
             let (position, rotation) = self.unscaled_world(it.instance, it.node);
             self.sabers.blades[i].frame_redeemed(dt, position, rotation);
+        }
+    }
+
+    /// Smoothly fades out active motion trails on `saber_inst` without pushing new head samples.
+    pub fn decay_saber_instance(&mut self, saber_inst: usize, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        for i in 0..self.sabers.blades.len() {
+            let item = self.sabers.blades[i].item;
+            let Some(it) = self.items.get(item) else { continue };
+            if it.instance != saber_inst {
+                continue;
+            }
+            let (position, rotation) = self.unscaled_world(it.instance, it.node);
+            self.sabers.blades[i].decay_redeemed(dt, position, rotation);
+        }
+    }
+
+    /// Smoothly decays motion trails for both `[main_hand, off_hand]` lightsaber instances.
+    pub fn decay_saber_instances(&mut self, insts: [Option<usize>; 2], dt: f32) {
+        if let Some(main) = insts[0] {
+            self.decay_saber_instance(main, dt);
+        }
+        if let Some(off) = insts[1]
+            && Some(off) != insts[0]
+        {
+            self.decay_saber_instance(off, dt);
         }
     }
 
@@ -1231,5 +1365,74 @@ mod redeemed_trail_tests {
         assert!(hi_trail.ages[hi_trail.oldest as usize % SLOTS] > 0.05, "oldest slot must not be overwritten by newest");
         let hi_tris = triangles(&draw_redeemed(&hi_trail, &mesh, &hi_last.unwrap()));
         assert!(hi_tris.len() > 36 && hi_tris.len() <= CAPACITY);
+    }
+
+    #[test]
+    fn classic_trails_default_off_zero_dt_noop_and_smooth_decay() {
+        // 1. Default `Sabers` uses Classic 12 ms trails (`redeemed_trails == false`).
+        let mut sabers = Sabers::default();
+        assert!(!sabers.redeemed_trails());
+        sabers.set_redeemed_trails(true);
+        assert!(sabers.redeemed_trails());
+        sabers.set_redeemed_trails(false);
+        assert!(!sabers.redeemed_trails());
+
+        // 2. `animate_redeemed` returns early on `dt <= 0.0` or non-finite `dt` without mutating the ring.
+        let mut trail = Trail::default();
+        let w0 = World { position: [0.0, 0.0, 1.0], orientation: [1.0, 0.0, 0.0, 0.0] };
+        let w1 = World { position: [0.2, 0.0, 1.0], orientation: [1.0, 0.0, 0.0, 0.0] };
+        trail.animate_redeemed(0.0, true, &w0, REDEEMED_REACH, 2.5);
+        assert_eq!(trail.count, 0, "dt == 0.0 must be a complete no-op");
+        trail.animate_redeemed(-0.016, true, &w0, REDEEMED_REACH, 2.5);
+        assert_eq!(trail.count, 0, "negative dt must be a complete no-op");
+        trail.animate_redeemed(f32::NAN, true, &w0, REDEEMED_REACH, 2.5);
+        assert_eq!(trail.count, 0, "NaN dt must be a complete no-op");
+        trail.animate_redeemed(1.0 / 60.0, true, &w0, REDEEMED_REACH, 2.5);
+        assert_eq!(trail.count, 1);
+        trail.animate_redeemed(0.0, true, &w1, REDEEMED_REACH, 2.5);
+        assert_eq!(trail.count, 1, "dt == 0.0 after seeding must NOT push or age samples");
+
+        // 3. Classic `SceneSaber::frame` vs Redeemed `SceneSaber::frame_redeemed` + `decay_redeemed`:
+        let mut positions = vec![[0.0f32; 3]; VERTICES];
+        let mut uvs = vec![[0.0f32; 2]; VERTICES];
+        let normals = vec![[0.0f32, 0.0, 1.0]; VERTICES];
+        for k in 0..4 {
+            let z = (k as f32) * 0.35;
+            positions[k] = [0.0, 0.0, z];
+            positions[k + 4] = [0.04, 0.0, z];
+            uvs[k] = [0.5, k as f32 / 3.0];
+            uvs[k + 4] = [1.0, k as f32 / 3.0];
+            positions[SECOND + k] = [0.0, 0.0, z];
+            positions[SECOND + k + 4] = [-0.04, 0.0, z];
+            uvs[SECOND + k] = [0.5, k as f32 / 3.0];
+            uvs[SECOND + k + 4] = [0.0, k as f32 / 3.0];
+        }
+        let fake_mdl = tsl_formats::mdl::Lightsaber { positions, uvs, normals };
+        let mut classic = SceneSaber::new(0, &fake_mdl).unwrap();
+        let mut redeemed = SceneSaber::new(1, &fake_mdl).unwrap();
+
+        // Slow 0.8 m/s linear sweep (below Redeemed's 1.45 m/s tip-speed gate, well within Classic's 12 ms trail):
+        for step in 0..4 {
+            let p = glam::Vec3::new(0.008 * step as f32, 0.0, 1.0);
+            classic.frame(0.010, p, glam::Quat::IDENTITY);
+            redeemed.frame_redeemed(0.010, p, glam::Quat::IDENTITY);
+        }
+        // Classic `frame` retains samples strictly inside 12 ms REACH (drops ages > 0.012s).
+        assert!(classic.trail.count <= 2, "Classic 12ms trail should evict >12ms samples, got {}", classic.trail.count);
+        // Redeemed `frame_redeemed` retains all 4 samples inside REDEEMED_REACH (175ms).
+        assert_eq!(redeemed.trail.count, 4);
+
+        // Fast slash followed by `decay_redeemed`: ribbon stays alive for first ~40 ms, then dissolves by ~90 ms!
+        let mut fast = SceneSaber::new(2, &fake_mdl).unwrap();
+        for step in 0..4 {
+            let ang = step as f32 * 0.25;
+            let q = glam::Quat::from_rotation_x(ang);
+            fast.frame_redeemed(1.0 / 60.0, glam::Vec3::new(0.0, 0.12 * ang, 1.1), q);
+        }
+        assert!(fast.trail.count >= 4);
+        fast.decay_redeemed(0.030, glam::Vec3::new(0.0, 0.10, 1.1), glam::Quat::from_rotation_x(0.75));
+        assert!(fast.trail.count >= 2, "mid-decay (30 ms) ribbon should still fade out smoothly");
+        fast.decay_redeemed(0.060, glam::Vec3::new(0.0, 0.10, 1.1), glam::Quat::from_rotation_x(0.75));
+        assert_eq!(fast.trail.count, 0, "after 90 ms decay, trail ring must clear cleanly to 0");
     }
 }

@@ -84,7 +84,9 @@ impl Area for Hits<'_> {
             if !matches!(kind, Some(tsl_sim::Thing::Creature(_) | tsl_sim::Thing::Placeable(_))) {
                 continue;
             }
-            if matches!(kind, Some(tsl_sim::Thing::Creature(_))) && sim.runner.party_member(id) {
+            if let Some(tsl_sim::Thing::Creature(c)) = kind
+                && (sim.runner.party_member(id) || (c.data.object.current_hp as i32) <= 0)
+            {
                 continue;
             }
             let Some(body) = sim.instance_of_object(id) else {
@@ -325,31 +327,45 @@ impl PlayUi {
             // SetInputClass(0): a script hands the game back (a_106per_cut's second branch). Case 0 puts the player's creature back
             run.going = false;
             self.mg_camera = None;
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::MinigameMusic(None));
             if !run.detached.is_empty() {
                 let n = run.detached.len();
                 scene.show_instances(&std::mem::take(&mut run.detached));
                 println!("ui: minigame: the player's creature is attached to the scene again ({n} instances shown: SetInputClass(0), CClientExoAppInternal::AttachPlayerGameObjectToArea )");
             }
+            for member_id in std::mem::take(&mut run.detached_party) {
+                if let Some(body) = self.sim.instance_of(member_id) {
+                    let mut to_show = vec![body];
+                    for (idx, inst) in scene.instances.iter().enumerate() {
+                        if inst.attach.is_some_and(|(parent, _)| parent == body) {
+                            to_show.push(idx);
+                        }
+                    }
+                    scene.show_instances(&to_show);
+                }
+            }
             println!("ui: minigame: handed back: the input class is {class} after {} frames ({} shots, {} presses with the gun cooling, {} hits); the game itself stays loaded", run.session.frames, run.session.shots, run.session.cooling, run.hits);
         }
         let mut pause = None;
         // CSWCCreature::AttachToScene: any creature with in_party!= 0 is
-        // detached from the scene while the area hosts a minigame (GetMiniGame!= 0), keeping
-        // party followers (T3-M4, party Atton) from standing outside the Ebon Hawk in the hangar
-        // while leaving non-party cutscene actors (cockpit Atton, Kreia) visible.
-        for &member_id in &self.sim.runner.server.party.creatures {
-            if member_id == self.sim.pc && run.going && run.hide_at_load {
-                continue;
-            }
-            if let Some(body) = self.sim.instance_of(member_id)
-                && scene.instances.get(body).is_some_and(|inst| !inst.hidden)
-            {
-                let hidden = scene.hide_instances(body);
-                if !hidden.is_empty() && run.detached_party.insert(member_id) {
-                    println!(
-                        "ui: minigame: party member {member_id:#x} detached from the scene ({} instances hidden: CSWCCreature::AttachToScene hides in-party creatures while GetMiniGame!= 0)",
-                        hidden.len()
-                    );
+        // detached from the scene ONLY while the minigame is actively running (`run.going`),
+        // keeping party followers (T3-M4, party Atton) from standing outside the Ebon Hawk
+        // while ensuring SetInputClass(0) restores PC/party visibility cleanly afterwards.
+        if run.going {
+            for &member_id in &self.sim.runner.server.party.creatures {
+                if member_id == self.sim.pc && run.hide_at_load {
+                    continue;
+                }
+                if let Some(body) = self.sim.instance_of(member_id)
+                    && scene.instances.get(body).is_some_and(|inst| !inst.hidden)
+                {
+                    let hidden = scene.hide_instances(body);
+                    if !hidden.is_empty() && run.detached_party.insert(member_id) {
+                        println!(
+                            "ui: minigame: party member {member_id:#x} detached from the scene ({} instances hidden: CSWCCreature::AttachToScene hides in-party creatures while GetMiniGame!= 0)",
+                            hidden.len()
+                        );
+                    }
                 }
             }
         }
@@ -440,6 +456,20 @@ impl PlayUi {
 
     /// The minigame of the module's area: its ARE's "MiniGame" struct and the layout's tracks.
     fn minigame_start(&mut self, scene: &mut Scene, play: Option<&Play>) {
+        // Replace retail KOTOR II space-turret rail sections (`421dxn` & `505ond`) with our full
+        // 6-DOF Ace Combat 8 Ebon Hawk space dogfighting engine ONLY when the Redeemed expansion
+        // pack is mounted (`pack_mounted == true`), preserving 100% vanilla turret parity in Classic mode!
+        if self.sim.pack_mounted
+            && let Some(seg) = tsl_sim::phase_d::SpaceTurretSegment::from_module(&self.module)
+        {
+            println!(
+                "ui: space_combat: replacing vanilla rail-shooter turret in {} with full 6-DOF Ace Combat 8 Ebon Hawk dogfight ({:?})",
+                self.module, seg
+            );
+            self.sim.runner.server.cutscene.set_input_class(0);
+            tsl_sim::phase_d::launch_space_turret_segment(&mut self.sim.runner, seg);
+            return;
+        }
         let server = &self.sim.runner.server;
         let area_name = server.module.entry_area.clone();
         let read = |ext: &str| tsl_formats::ResType::from_extension(ext).and_then(|t| server.resman.read(&area_name, t).ok().flatten());

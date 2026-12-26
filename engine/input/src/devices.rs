@@ -50,7 +50,7 @@ pub struct PadState {
 
 impl Default for PadState {
     fn default() -> PadState {
-        PadState { axes: [0; 8], pov: [0; 4], buttons: [0; 128] }
+        PadState { axes: [0; 8], pov: [0xffff_ffff; 4], buttons: [0; 128] }
     }
 }
 
@@ -234,22 +234,23 @@ pub struct PadBank {
     pub previous: Vec<PadRecord>,
     /// : the last poll of the pad worked.
     pub connected: [bool; 10],
+    seq: u32,
 }
 
 impl PadBank {
     /// The constructor's per-pad setup: zeroed tables, the time, and for the first two
-    /// axes the range as (minimum, maximum - minimum). A pad whose GetProperty failed stops the setup
+    /// axes the range as (minimum, maximum). A pad whose GetProperty failed stops the setup
     /// there: it and every later pad keep a zero range.
     pub fn new(infos: &[PadInfo], now_ms: u32) -> PadBank {
-        let mut bank = PadBank { current: Vec::new(), previous: Vec::new(), connected: [false; 10] };
+        let mut bank = PadBank { current: Vec::new(), previous: Vec::new(), connected: [false; 10], seq: 0 };
         let mut stopped = false;
         for info in infos {
             let mut record = PadRecord { time: now_ms, ..PadRecord::default() };
             if !stopped {
                 match (info.x_range, info.y_range) {
                     (Some((min_x, max_x)), Some((min_y, max_y))) => {
-                        record.x = (min_x, max_x.wrapping_sub(min_x));
-                        record.y = (min_y, max_y.wrapping_sub(min_y));
+                        record.x = (min_x, max_x);
+                        record.y = (min_y, max_y);
                     }
                     _ => stopped = true,
                 }
@@ -291,8 +292,10 @@ impl PadBank {
         let now = os.now_ms();
         let old = self.current[dev].clone();
         let mut new_state = state;
+        let seq = &mut self.seq;
         let mut push = |control: u32, value: i32| {
-            out.push(RawRecord { control, value, time: 0, sequence: 0, extra: 0 });
+            *seq = seq.wrapping_add(1);
+            out.push(RawRecord { control, value, time: now, sequence: *seq, extra: 0 });
         };
 
         for i in 0..32usize {
@@ -314,16 +317,16 @@ impl PadBank {
             if state.pov[i] & 0xffff != 0xffff {
                 let deg = state.pov[i] / 100;
                 if matches!(deg, 0 | 0x2d | 0x13b) {
-                    new_mask |= (1u32 << i) as u16;
+                    new_mask |= (1u32 << (4 * i)) as u16;
                 }
                 if matches!(deg, 0x2d | 0x5a | 0x87) {
-                    new_mask |= (1u32 << (i + 1)) as u16;
+                    new_mask |= (1u32 << (4 * i + 1)) as u16;
                 }
                 if matches!(deg, 0x87 | 0xb4 | 0xe1) {
-                    new_mask |= (1u32 << (i + 2)) as u16;
+                    new_mask |= (1u32 << (4 * i + 2)) as u16;
                 }
                 if matches!(deg, 0xe1 | 0x10e | 0x13b) {
-                    new_mask |= (1u32 << (i + 3)) as u16;
+                    new_mask |= (1u32 << (4 * i + 3)) as u16;
                 }
             }
             if old.state.pov[i] & 0xffff != 0xffff {
@@ -407,20 +410,20 @@ impl PadBank {
     }
 }
 
-/// One axis block of : the raw reading, the range (minimum, span) and the value stored last
+/// One axis block: the raw reading, the range `(min, max)` and the value stored last
 /// time, to the value to store and the value to send (None when nothing is sent).
 pub fn axis_delta(raw: i32, range: (i32, i32), old: i32) -> (i32, Option<i32>) {
-    let half = f64::from(range.1.wrapping_sub(range.0)) * 0.5;
-    let centre = half as i32;
-    // fild raw; fisub centre; fstp dword: the exact difference rounded to f32.
+    let min = i64::from(range.0);
+    let max = i64::from(range.1);
+    let centre = (((min + max) as f64) * 0.5) as i32;
+    let half_span = (((max - min).abs() as f64) * 0.5) as i32;
+    // Exact difference rounded to f32.
     let mut delta = (i64::from(raw) - i64::from(centre)) as f64 as f32;
-    // fild centre; fmul qword (0.25): a double. The |delta| (a double from _fabs, stored as
-    // f32) is compared with it.
-    let threshold = f64::from(centre) * 0.25;
+    let threshold = f64::from(half_span) * 0.25;
     if f64::from(f64::from(delta).abs() as f32) <= threshold {
         delta = 0.0;
     }
-    let stored = delta as i32; // fistp with the control word set to truncate
+    let stored = delta as i32;
     let sent = if delta != 0.0 || old != 0 { Some(stored) } else { None };
     (stored, sent)
 }
@@ -441,7 +444,7 @@ pub fn axis_high(device: u32, control: u32) -> f32 {
     if device < 2 {
         return 0.0;
     }
-    if matches!(control, 0 | 4 | 0x18 | 0x1c) { 32767.0 } else { 0.0 }
+    if matches!(control, 0 | 4 | 0x0c | 0x10 | 0x18 | 0x1c) { 32767.0 } else { 0.0 }
 }
 
 /// : where it starts counting (8191.75, a quarter of the range).
@@ -449,5 +452,5 @@ pub fn axis_low(device: u32, control: u32) -> f32 {
     if device < 2 {
         return 0.0;
     }
-    if matches!(control, 0 | 4 | 0x18 | 0x1c) { 8191.75 } else { 0.0 }
+    if matches!(control, 0 | 4 | 0x0c | 0x10 | 0x18 | 0x1c) { 8191.75 } else { 0.0 }
 }

@@ -13,6 +13,9 @@ pub fn rand_step(seed: u32) -> (u32, i32) {
 /// `count` rolls of a die with `sides` from this seed: the new seed and the total (16 bits, as
 /// the game sums it).
 pub fn roll(mut seed: u32, count: u8, sides: u8) -> (u32, u16) {
+    if count == 0 || sides == 0 {
+        return (seed, 0);
+    }
     let mut total = 0u16;
     for _ in 0..count {
         let (next, r) = rand_step(seed);
@@ -37,11 +40,8 @@ pub fn trace_rand(count: u8) {
 /// bits. A die of no sides divides by zero in the game: left to it.
 #[track_caller]
 pub fn roll_dice<W: Server + ?Sized>(w: &mut W, count: u8, sides: u8) -> Answer<u16> {
-    if count == 0 {
+    if count == 0 || sides == 0 {
         return Ok(0);
-    }
-    if sides == 0 {
-        return Err(Left);
     }
     let seed = w.rand_seed()?;
     w.may_write_rand_seed();
@@ -158,6 +158,9 @@ mod tests {
         // 3d6 from seed 1: 41 % 6 + 1, 18467 % 6 + 1, 6334 % 6 + 1.
         assert_eq!(roll(1, 3, 6).1, (41 % 6 + 1 + 18467 % 6 + 1 + 6334 % 6 + 1) as u16);
         assert_eq!(roll(1, 0, 6), (1, 0));
+        // Zero-sided dice from malformed 2DAs/mods must return 0 without panicking.
+        assert_eq!(roll(1, 3, 0), (1, 0));
+        assert_eq!(roll(1, 0, 0), (1, 0));
     }
 
     #[test]

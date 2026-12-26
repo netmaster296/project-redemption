@@ -37,7 +37,8 @@ const EV_PRESSED_HOVER: u32 = 0x1f9;
 // --- CSWGuiEditbox ------------------------------------------------------------------------------
 
 /// CSWGuiEditbox::HandleFocusChange: text entry on with the focus (the manager's
-/// edit box this one, the cursor shown), off without it; then CSWGuiControl's.
+/// edit box this one, the cursor shown), off without it (only clearing `EDIT_FOCUS` if this
+/// edit box still owns focus); then CSWGuiControl's.
 pub fn editbox_focus_change(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
     let on = a(args, 0);
     if on != 0 {
@@ -47,10 +48,12 @@ pub fn editbox_focus_change(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u
         w.w32(m + crate::obj::manager::EDIT_FOCUS, this)?;
         w.tcall(F_EDIT_SET_CURSOR, this + editbox::TEXT, &[1])?;
     } else {
-        let input = w.r32(INPUT_THIS)?;
-        w.tcall(F_TEXT_INPUT_OFF, input, &[])?;
         let m = w.r32(addr::MANAGER)?;
-        w.w32(m + crate::obj::manager::EDIT_FOCUS, 0)?;
+        if w.r32(m + crate::obj::manager::EDIT_FOCUS)? == this {
+            let input = w.r32(INPUT_THIS)?;
+            w.tcall(F_TEXT_INPUT_OFF, input, &[])?;
+            w.w32(m + crate::obj::manager::EDIT_FOCUS, 0)?;
+        }
         w.tcall(F_EDIT_SET_CURSOR, this + editbox::TEXT, &[0])?;
     }
     w.tcall(F_CONTROL_FOCUS_CHANGE, this, &[on])?;
@@ -71,10 +74,45 @@ fn send_to_parent(w: &mut dyn World, this: u32, event: u32) -> Res<()> {
     Ok(())
 }
 
+fn key_to_cp1252(key: u32) -> Option<u8> {
+    match key {
+        0x2f | 0x5c => None,
+        0x20..=0x7e | 0x80..=0xff => Some(key as u8),
+        0x20ac => Some(0x80),
+        0x201a => Some(0x82),
+        0x0192 => Some(0x83),
+        0x201e => Some(0x84),
+        0x2026 => Some(0x85),
+        0x2020 => Some(0x86),
+        0x2021 => Some(0x87),
+        0x02c6 => Some(0x88),
+        0x2030 => Some(0x89),
+        0x0160 => Some(0x8a),
+        0x2039 => Some(0x8b),
+        0x0152 => Some(0x8c),
+        0x017d => Some(0x8e),
+        0x2018 => Some(0x91),
+        0x2019 => Some(0x92),
+        0x201c => Some(0x93),
+        0x201d => Some(0x94),
+        0x2022 => Some(0x95),
+        0x2013 => Some(0x96),
+        0x2014 => Some(0x97),
+        0x02dc => Some(0x98),
+        0x2122 => Some(0x99),
+        0x0161 => Some(0x9a),
+        0x203a => Some(0x9b),
+        0x0153 => Some(0x9c),
+        0x017e => Some(0x9e),
+        0x0178 => Some(0x9f),
+        _ => None,
+    }
+}
+
 /// CSWGuiEditbox::HandleKeyPress: backspace and delete take the last
 /// character off; Enter and Return send the panel 0x27, Esc 0x28; the arrow codes 0x1c-0x1f are
-/// the edit box's own events 0x2f, 0x31, 0x30, 0x32; any other printable character but '_'
-/// '/' and '\' is added.
+/// the edit box's own events 0x2f, 0x31, 0x30, 0x32; any printable Windows-1252 character
+/// (including '_', excluding '/' and '\') is added.
 pub fn editbox_key_press(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
     let key = a(args, 0) as i32;
     match key {
@@ -96,8 +134,10 @@ pub fn editbox_key_press(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32>
             w.vcall(this, 0x3c, &[0x32, 1])?;
         }
         _ => {
-            if key != 0x5f && key != 0x2f && key != 0x5c && key >= 0x20 {
-                w.w8(KEY_CHAR, key as u8)?;
+            if key >= 0x20
+                && let Some(b) = key_to_cp1252(key as u32)
+            {
+                w.w8(KEY_CHAR, b)?;
                 w.w8(KEY_CHAR + 1, 0)?;
                 w.tcall(F_EDIT_ADD_CHAR, this + editbox::TEXT, &[KEY_CHAR])?;
             }

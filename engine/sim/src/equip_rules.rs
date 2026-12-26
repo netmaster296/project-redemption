@@ -105,8 +105,8 @@ impl EquipRules for SimEquip<'_> {
         })
     }
 
-    fn gender_byte(&self, _creature: u32) -> Answer<u32> {
-        Err(Left)
+    fn gender_byte(&self, creature: u32) -> Answer<u32> {
+        Ok(self.creature(creature)?.stats.gender as u32)
     }
 
     fn creature_tag(&self, creature: u32) -> Answer<Vec<u8>> {

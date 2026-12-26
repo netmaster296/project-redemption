@@ -96,14 +96,12 @@ pub fn ai_action_drop_item<W: DropWorld + ?Sized>(world: &mut W, node: &Node) ->
     let again = vec![Param::Object(item), Param::Float(point[0]), Param::Float(point[1]), Param::Float(point[2]), Param::Int(gold)];
     let face = point.iter().map(|&f| Param::Float(f)).collect::<Vec<_>>();
     if reach < d {
-        // `fcomp 4.0; test ah, 1; jne`: the run flag is only set from 2 m out.
-        if !(d as f64 >= RUN_SQUARED) {
-            return Err(Decline);
-        }
+        let run = u32::from(d as f64 >= RUN_SQUARED);
         to_front(world, kind::DROP_ITEM, node.group, again)?;
         to_front(world, kind::CHANGE_FACING_POINT, node.group, face)?;
         let goal = add(point, scale(normalize(sub(me_object.position, point)), 1.0));
-        let mv = MoveToPoint::run_to(node.group, goal, me_object.area, INVALID, 0.0);
+        let mut mv = MoveToPoint::run_to(node.group, goal, me_object.area, INVALID, 0.0);
+        mv.run = run;
         world.call(Call::AddMoveToFront { object: me, mv })?;
         return Ok(Outcome::Complete);
     }

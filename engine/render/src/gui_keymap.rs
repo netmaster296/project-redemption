@@ -136,13 +136,13 @@ pub fn page_order(all: &[Action], page: i32) -> Vec<usize> {
     list
 }
 
-/// : the other actions that had `key` in an overlapping input class lose it (changed
+/// : the other unlocked actions that had `key` in an overlapping input class lose it (changed
 /// new key 0). Returns the indices touched.
 pub fn unbind_others(all: &mut [Action], me: usize, key: u32) -> Vec<usize> {
     let (event, kind, mask) = (all[me].event, all[me].kind, all[me].mask);
     let mut touched = Vec::new();
     for (i, a) in all.iter_mut().enumerate() {
-        if (a.event != event || a.kind != kind) && a.mask & mask != 0 && a.key() == key {
+        if !a.locked && (a.event != event || a.kind != kind) && a.mask & mask != 0 && a.key() == key {
             a.changed = true;
             a.new_key = 0;
             touched.push(i);
@@ -507,7 +507,10 @@ impl KeyMap {
             return w.host.talk(0xbe54);
         }
         let dik = tsl_input::bindings::CONTROL_CODES.get(code as usize).copied().unwrap_or(0);
-        let label = |id: u32| Some(self.custom.text("english", id).to_vec());
+        let label = |id: u32| {
+            let t = self.custom.text("english", id);
+            (!t.is_empty()).then(|| t.to_vec())
+        };
         tsl_input::keyname::key_name_from(dik, tsl_render::exo_backend::os_key_name(dik), &label)
     }
 
@@ -599,6 +602,11 @@ impl KeyMap {
         if !self.keys.bindable(key) {
             return Ok(2);
         }
+        // Do not allow binding over a locked action in an overlapping input class.
+        let (event, kind, mask) = (self.all[row].event, self.all[row].kind, self.all[row].mask);
+        if self.all.iter().any(|a| a.locked && (a.event != event || a.kind != kind) && a.mask & mask != 0 && a.key() == key) {
+            return Ok(2);
+        }
         for i in unbind_others(&mut self.all, row, key) {
             self.show(w, i)?;
         }
@@ -647,7 +655,12 @@ impl OptScreen for KeyMap {
     /// right step the filter.
     fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, event: u32) -> Res<Act> {
         match event {
-            EV_BACK | 0x2e => {
+            EV_BACK | 0x2e | gui_menu::EV_ESCAPE => {
+                if self.waiting.is_some() {
+                    self.wait_for(None);
+                    self.paint_waiting(w)?;
+                    return Ok(Act::Done);
+                }
                 self.wait_for(None);
                 Ok(Act::Close)
             }
@@ -655,8 +668,9 @@ impl OptScreen for KeyMap {
                 self.default_all(w)?;
                 Ok(Act::Done)
             }
-            0x2f | 0x30 => {
-                self.page = (self.page + if event == 0x2f { 2 } else { 4 }) % 3;
+            0x2f | 0x30 | gui_menu::EV_LEFT | gui_menu::EV_RIGHT => {
+                let left = event == 0x2f || event == gui_menu::EV_LEFT;
+                self.page = (self.page + if left { 2 } else { 4 }) % 3;
                 self.wait_for(None);
                 self.fill_list(w)?;
                 cx.log.push(format!("options key mapping: page {}", self.page));
@@ -717,6 +731,11 @@ impl OptScreen for KeyMap {
     /// virtual method's capture: a key while a row waits.
     fn key(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, name: &str) -> Res<bool> {
         let Some(row) = self.waiting else { return Ok(false) };
+        if name.eq_ignore_ascii_case("KEYBOARD_ESC") {
+            self.wait_for(None);
+            self.paint_waiting(w)?;
+            return Ok(true);
+        }
         let Some(code) = self.keys.code_of(name) else { return Ok(true) };
         if code == ESCAPE_CODE {
             self.wait_for(None);
@@ -736,6 +755,8 @@ impl KeyMap {
     /// : every unlocked row back to Language0 (ResetToDefault): changed when that
     /// differs from the key it started with.
     fn default_all(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
+        self.wait_for(None);
+        self.paint_waiting(w)?;
         let keymap = w.host.res.read("keymap", "2da").ok().flatten().and_then(|b| TwoDA::parse(&b).ok());
         let Some(keymap) = keymap else { return Ok(()) };
         for i in 0..self.all.len() {
@@ -769,5 +790,23 @@ impl KeyMap {
         }
         cx.requests.push(crate::gui_menu::Request::Options(Box::new(cx.options.clone())));
         cx.log.push(format!("options key mapping: {done} keys written"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unbind_others_skips_locked_rows() {
+        let mut all = vec![
+            Action { event: 200, kind: 0, changed: false, new_key: 0, original: 30, locked: false, mask: 1, page: 0, sort: 0, name: 0, desc: 0 },
+            Action { event: 201, kind: 0, changed: false, new_key: 0, original: 42, locked: false, mask: 1, page: 0, sort: 1, name: 0, desc: 0 },
+            Action { event: 202, kind: 0, changed: false, new_key: 0, original: 42, locked: true, mask: 1, page: 0, sort: 2, name: 0, desc: 0 },
+        ];
+        let touched = unbind_others(&mut all, 0, 42);
+        assert_eq!(touched, vec![1], "only unlocked conflicting row should be unbound");
+        assert!(all[1].changed && all[1].new_key == 0);
+        assert!(!all[2].changed && all[2].key() == 42, "locked row must never be unbound");
     }
 }

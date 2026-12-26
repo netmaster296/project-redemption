@@ -53,6 +53,10 @@ pub trait DoorWorld: LockWorld + ObjectAiWorld {
     /// CSWInventory::GetItemInSlot(slot) on the creature's inventory when its base item
     /// (CSWItem::GetBaseItem) has set: the item; None otherwise.
     fn powered_weapon(&mut self, id: u32, slot: u32) -> Checked<Option<u32>>;
+    /// Whether the target door/object is plot-protected (defaults to false for backwards compatibility).
+    fn is_plot(&mut self, _id: u32) -> Checked<bool> {
+        Ok(false)
+    }
 }
 
 /// The handlers' "dead or dying" as the CSWSObject handlers ask it: AsSWSCreature, a party member
@@ -220,10 +224,16 @@ pub fn ai_action_door_saber<W: DoorWorld + ?Sized>(world: &mut W, node: &Node) -
     if !creature {
         return Err(Decline);
     }
+    let mut has_saber = false;
     for slot in [SLOT_RIGHT, SLOT_LEFT] {
         if let Some(item) = world.powered_weapon(me, slot)? {
+            has_saber = true;
             world.call(Call::PowerItem { item })?;
         }
+    }
+    if !has_saber {
+        saber_reset(world, me, creature)?;
+        return refuse(world, 0x5def00, "the door saber: the user does not hold a lightsaber");
     }
     world.call(Call::SetCombatState { id: me, a: 1, b: 2, c: 0 })?;
     let again = vec![Param::Object(target)];
@@ -260,10 +270,18 @@ pub fn ai_action_door_saber<W: DoorWorld + ?Sized>(world: &mut W, node: &Node) -
         saber_reset(world, me, creature)?;
         return Ok(Outcome::Complete);
     }
-    if door && world.lock(target)?.is_some_and(|l| l.locked == 0) {
-        world.call(Call::Feedback { id: me, message: FEEDBACK_NOT_LOCKED, object: None })?;
-        saber_reset(world, me, creature)?;
-        return refuse(world, 0x5df73f, "the door saber: the door is not locked");
+    if door && let Some(lock) = world.lock(target)? {
+        if lock.locked == 0 {
+            world.call(Call::Feedback { id: me, message: FEEDBACK_NOT_LOCKED, object: None })?;
+            saber_reset(world, me, creature)?;
+            return refuse(world, 0x5df73f, "the door saber: the door is not locked");
+        }
+        if lock.key_required != 0 || world.is_plot(target)? {
+            world.call(Call::Feedback { id: me, message: 0xf, object: None })?;
+            world.call(Call::VoiceChat { id: me, chat: CHAT_NOT_OPENED })?;
+            saber_reset(world, me, creature)?;
+            return refuse(world, 0x5df740, "the door saber: the door requires a key or is plot-protected");
+        }
     }
     if !door {
         return Err(Decline);
@@ -271,6 +289,7 @@ pub fn ai_action_door_saber<W: DoorWorld + ?Sized>(world: &mut W, node: &Node) -
     world.call(Call::SetLocked { target, door: true, locked: 0 })?;
     world.call(Call::OpenDoor { door: target, opener: me })?;
     world.call(Call::Event { caller: me, object: target, kind: event_kind::UNLOCK_OBJECT, script: None, absolute: false })?;
+    post_script(world, me, target, ScriptEvent::new(script_event::UNLOCKED))?;
     if world.rand()? % 100 < 20 {
         world.call(Call::VoiceChat { id: me, chat: CHAT_OPENED })?;
     }

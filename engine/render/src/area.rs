@@ -393,6 +393,9 @@ impl Area {
         if self.name.eq_ignore_ascii_case("207tel") {
             tsl_sim::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
         }
+        if self.name.eq_ignore_ascii_case("003ebo") {
+            tsl_sim::telos_ambush::append_exchange_cargo_walkmesh(&mut walkmesh);
+        }
         tsl_sim::phase_d::append_swoop_paddock_walkmesh(&self.name, &mut walkmesh);
         let drawn: Vec<ObjectId> = loaded
             .placeables

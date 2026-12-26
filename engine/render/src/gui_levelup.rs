@@ -221,7 +221,7 @@ impl Chargen {
         self.levelup.as_ref().expect("a level up")
     }
 
-    fn lu_mut(&mut self) -> &mut State {
+    pub(super) fn lu_mut(&mut self) -> &mut State {
         self.levelup.as_mut().expect("a level up")
     }
 
@@ -482,7 +482,7 @@ impl Chargen {
 
     /// The rows: the values, their modifiers, the minus buttons shown above the entry value
     /// the plus buttons always; the point; the cost 1.
-    fn lu_show_abilities(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
+    pub(super) fn lu_show_abilities(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
         let Some(p) = self.lu().point_buy.clone() else { return Ok(()) };
         let row = self.ability_row;
         let Some(s) = self.screen(Kind::Abilities) else { return Ok(()) };
@@ -626,7 +626,12 @@ impl Chargen {
         }
         let st = self.character().stats.clone();
         let exclude: Vec<i32> = p.known.iter().chain(&p.automatic).copied().collect();
-        let available = Powers { spells: &spells }.available(&self.tables, &st, p.budget, &p.picked, &exclude, &|id| names.get(&id).cloned().unwrap_or_default());
+        let mut available = Powers { spells: &spells }.available(&self.tables, &st, p.budget, &p.picked, &exclude, &|id| names.get(&id).cloned().unwrap_or_default());
+        // Companions cannot learn PC-only powers (6, 0xe); exclude them from `p.available` so
+        // high-level Jedi companions who know every other power never softlock on Accept.
+        if !p.is_pc {
+            available.retain(|&id| !is_pc_only_power(id));
+        }
         self.lu_mut().spells = spells;
         p.available = available;
         {
@@ -719,13 +724,27 @@ impl Chargen {
         let Some(mut p) = self.lu().powers.clone() else { return Ok(()) };
         let id = p.selected;
         if p.available.contains(&id) {
-            if !(!p.is_pc && (id == 6 || id == 0xe)) && p.left != 0 {
+            if !(!p.is_pc && is_pc_only_power(id)) && p.left != 0 {
                 p.picked.push(id);
                 p.left -= 1;
             }
         } else if p.picked.contains(&id) {
-            p.picked.retain(|&x| x != id);
-            p.left += 1;
+            let spells = std::mem::take(&mut self.lu_mut().spells);
+            let st = self.character().stats.clone();
+            let auto = &p.automatic;
+            unpick_power_cascade(
+                &mut p.picked,
+                &mut p.left,
+                id,
+                |cand| {
+                    usize::try_from(cand)
+                        .ok()
+                        .and_then(|idx| spells.get(idx))
+                        .map_or(([-1; 5], [-1; 5]), |sp| (sp.master_spell_ids, sp.prerequisite_ids))
+                },
+                |req| st.knows(req) || auto.contains(&req),
+            );
+            self.lu_mut().spells = spells;
         }
         self.lu_mut().powers = Some(p);
         self.lu_refresh_powers(w)
@@ -740,7 +759,10 @@ impl Chargen {
         let rec = Powers { spells: &spells }.recommended(&self.tables, &st);
         self.lu_mut().spells = spells;
         for r in rec {
-            if p.left != 0 {
+            if !p.is_pc && is_pc_only_power(r) {
+                continue;
+            }
+            if p.left != 0 && !p.picked.contains(&r) {
                 p.picked.push(r);
                 p.left -= 1;
             }
@@ -912,11 +934,82 @@ impl Chargen {
     }
 }
 
+/// PC-only Force Powers (Force Enlightenment / Crush / Breath Control slots 6 and 0xe) that
+/// companions are not permitted to pick on the Force Powers screen.
+fn is_pc_only_power(id: i32) -> bool {
+    id == 6 || id == 0xe
+}
+
+/// Removes `id` from `picked` and transitively cascades removal of any remaining picked powers
+/// whose prerequisites (`prerequisite_ids` / `master_spell_ids`) are no longer satisfied, returning
+/// every removed pick to `left`.
+fn unpick_power_cascade(
+    picked: &mut Vec<i32>,
+    left: &mut u8,
+    id: i32,
+    prereqs_of: impl Fn(i32) -> ([i32; 5], [i32; 5]),
+    knows: impl Fn(i32) -> bool,
+) {
+    let before = picked.len();
+    picked.retain(|&x| x != id);
+    if picked.len() == before {
+        return;
+    }
+    *left = left.saturating_add(1);
+    loop {
+        let mut removed = false;
+        let mut i = 0;
+        while i < picked.len() {
+            let cand = picked[i];
+            let (masters, prereqs) = prereqs_of(cand);
+            let met = [&masters, &prereqs].into_iter().all(|list| {
+                list.iter()
+                    .take_while(|&&req| req != -1)
+                    .all(|&req| knows(req) || picked.iter().any(|&x| x != cand && x == req))
+            });
+            if !met {
+                picked.remove(i);
+                *left = left.saturating_add(1);
+                removed = true;
+            } else {
+                i += 1;
+            }
+        }
+        if !removed {
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{is_pc_only_power, unpick_power_cascade};
     use crate::gui_chargen::Kind;
     use crate::gui_menu::tests::setup_at;
     use crate::gui_menu::{Act, ScreenId};
+
+    #[test]
+    fn unpick_power_cascades_dependent_tiers_and_excludes_pc_only_for_companions() {
+        assert!(is_pc_only_power(6));
+        assert!(is_pc_only_power(0xe));
+        assert!(!is_pc_only_power(1));
+
+        // Synthetic 3-tier Force power chain: 0 -> 1 -> 2, plus independent power 3 and
+        // already-known prerequisite chain 10 (known) -> 11 (picked).
+        let prereqs_of = |id: i32| match id {
+            1 => ([-1; 5], [0, -1, -1, -1, -1]),
+            2 => ([-1; 5], [1, -1, -1, -1, -1]),
+            11 => ([-1; 5], [10, -1, -1, -1, -1]),
+            _ => ([-1; 5], [-1; 5]),
+        };
+        let knows = |id: i32| id == 10;
+
+        let mut picked = vec![0, 1, 2, 3, 11];
+        let mut left = 0u8;
+        unpick_power_cascade(&mut picked, &mut left, 0, prereqs_of, knows);
+        assert_eq!(picked, vec![3, 11], "unpicking tier 1 must cascade-remove tiers 2 and 3 while keeping independent & known-prereq powers");
+        assert_eq!(left, 3, "all three removed picks must return to `left`");
+    }
 
     #[test]
     fn the_feats_popup_hands_on_to_the_powers_popup() {

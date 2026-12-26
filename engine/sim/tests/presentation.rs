@@ -152,11 +152,15 @@ fn start_new_module_keeps_the_flag_for_the_main_loop() {
 }
 
 #[test]
-fn the_credits_pop_a_string_the_prototype_lacks() {
+fn the_credits_emit_credit_sequence_on_single_int_arg() {
     let Some(mut r) = runner() else { return };
-    // One integer, as the script gives: the second pop has nothing to read here.
-    assert!(matches!(call(&mut r, "StartCreditSequence", &[Value::Int(1)]), Answer::NotModelled(_)));
-    assert!(tsl_sim::presentation::take_requests(&mut r).is_empty());
+    // One integer, as NWScript's prototype supplies: emits CreditSequence with empty text.
+    assert!(matches!(call(&mut r, "StartCreditSequence", &[Value::Int(1)]), Answer::Push(v) if v.is_empty()));
+    assert_eq!(
+        tsl_sim::presentation::take_requests(&mut r),
+        vec![Request::CreditSequence { color: [-1.0, -1.0, -1.0], text: String::new() }]
+    );
+    assert!(r.server.presentation.credits_in_progress);
 }
 
 #[test]

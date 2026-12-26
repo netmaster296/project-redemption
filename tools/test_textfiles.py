@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-TEXT = {".py", ".rs", ".cfg", ".md", ".sh", ".tsv", ".txt", ".toml", ".js", ".json", ".nss", ".yml", ".yaml"}
+TEXT = {".py", ".rs", ".cfg", ".md", ".sh", ".tsv", ".txt", ".toml", ".js", ".json", ".nss", ".yml", ".yaml", ".ps1", ".bat", ".wgsl"}
 ALLOWED = {9, 10, 13}
 
 

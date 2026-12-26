@@ -253,11 +253,9 @@ impl DirectLineObjects for NoObjects {
 /// `end` (x and y, the bounds rounded to float) the walk is clear; otherwise it continues
 /// from there in the room beyond the perimeter edge it left by.
 ///
-/// A walk through three or more rooms can go wrong: a room's part of the walk starts on its
-/// border, which the clip counts as the first perimeter crossing, so the edge taken to the
-/// next room may be the one leading back. This mirrors it. An edge naming a room past the
-/// layout's end makes the engine read past its room array, and a negative one other than -1
-/// reads before it; here the query declines.
+/// An edge naming a room past the layout's end or a negative transition is treated as an
+/// unlinked boundary (`DirectLine::OffWalkmesh`), matching placeholder/open edges safely
+/// (e.g., TSLRCM's `wk_904male.wok` transition 8 in 4-room `904mal`/`907mal`).
 pub fn test_direct_line(
     rooms: &impl Rooms,
     start: Vec3,
@@ -325,12 +323,8 @@ pub fn test_direct_line(
             } else {
                 let edge = walk.exit_edge.ok_or(Bad)?;
                 let beyond = mesh.adjacent_room(edge)?;
-                if beyond < -1 {
-                    return Err(Bad);
-                }
-                let next = usize::try_from(beyond).ok();
+                let next = usize::try_from(beyond).ok().filter(|&n| n < rooms.count() && n != current);
                 match next {
-                    Some(next) if next >= rooms.count() => return Err(Bad),
                     Some(next) if !rooms.is_placeholder(next) => {
                         room = Some(next);
                         position = walk.end;
@@ -481,11 +475,98 @@ mod tests {
         // Off the edge of the room with no room beyond, and from nowhere.
         assert_eq!(test([1.0, 0.5, 0.0], [1.0, -3.0, 0.0]), DirectLine::OffWalkmesh);
         assert_eq!(test([-5.0, -5.0, 0.0], [1.0, 1.0, 0.0]), DirectLine::OffWalkmesh);
-        // Through the ramp room and off its far end: the ramp's part of the walk starts on
-        // its border with the flat room, which counts as the first perimeter crossing, so it
-        // goes back to the flat room, which the walk (now at x = 8) is not over.
-        assert_eq!(test([1.0, 0.5, 0.0], [10.0, 0.5, 0.0]), DirectLine::Blocked);
+        // Through the ramp room and off its far end (x = 8, adjacent_room = -1): OffWalkmesh.
+        assert_eq!(test([1.0, 0.5, 0.0], [10.0, 0.5, 0.0]), DirectLine::OffWalkmesh);
         assert_eq!(DirectLine::Blocked.engine_code(), -1);
+    }
+
+    #[test]
+    fn out_of_range_transition_is_off_walkmesh() {
+        use crate::test_mesh::{STONE, materials, room, square};
+        use tsl_formats::bwm::{Vec3, Walkmesh};
+
+        let mut tris = Vec::new();
+        for x in 0..4 {
+            for y in 0..4 {
+                tris.extend(square(x as f32, y as f32, |_, _| 0.0, STONE));
+            }
+        }
+        // Emulate TSLRCM wk_904male.wok (transition == 8 in a 1-room layout) and negative < -1.
+        let wok = room(&tris, |a: Vec3, b: Vec3| {
+            if a[0] == 4.0 && b[0] == 4.0 {
+                8
+            } else if a[0] == 0.0 && b[0] == 0.0 {
+                -5
+            } else {
+                -1
+            }
+        });
+        let wok = Walkmesh::parse(&wok.write()).unwrap();
+        let area = crate::Area {
+            rooms: vec![crate::Room { model: tsl_formats::ResRef::new("wk_904male"), position: [0.0; 3], walkmesh: Some(wok) }],
+            materials: materials(),
+        };
+        assert_eq!(area.test_direct_line([2.0, 2.0, 0.0], [6.0, 2.0, 0.0], 0.3, 2.0), Ok(DirectLine::OffWalkmesh));
+        assert_eq!(area.test_direct_line([2.0, 2.0, 0.0], [-2.0, 2.0, 0.0], 0.3, 2.0), Ok(DirectLine::OffWalkmesh));
+    }
+
+    #[test]
+    fn three_room_direct_line_is_clear() {
+        use crate::test_mesh::{STONE, materials, room, square};
+        use tsl_formats::bwm::{Vec3, Walkmesh};
+
+        let make = |x0: i32, left: i32, right: i32| {
+            let mut tris = Vec::new();
+            for x in x0..x0 + 4 {
+                for y in 0..4 {
+                    tris.extend(square(x as f32, y as f32, |_, _| 0.0, STONE));
+                }
+            }
+            let lx = x0 as f32;
+            let rx = (x0 + 4) as f32;
+            let wok = room(&tris, move |a: Vec3, b: Vec3| {
+                if a[0] == lx && b[0] == lx {
+                    left
+                } else if a[0] == rx && b[0] == rx {
+                    right
+                } else {
+                    -1
+                }
+            });
+            crate::Room {
+                model: tsl_formats::ResRef::new("r"),
+                position: [0.0; 3],
+                walkmesh: Some(Walkmesh::parse(&wok.write()).unwrap()),
+            }
+        };
+        let area = crate::Area {
+            rooms: vec![make(0, -1, 1), make(4, 0, 2), make(8, 1, -1)],
+            materials: materials(),
+        };
+        assert_eq!(area.test_direct_line([1.0, 2.0, 0.0], [11.0, 2.0, 0.0], 0.3, 2.0), Ok(DirectLine::Clear));
+        assert_eq!(area.test_direct_line([11.0, 2.0, 0.0], [1.0, 2.0, 0.0], 0.3, 2.0), Ok(DirectLine::Clear));
+        assert_eq!(area.test_direct_line([1.0, 2.0, 0.0], [14.0, 2.0, 0.0], 0.3, 2.0), Ok(DirectLine::OffWalkmesh));
+    }
+
+    #[test]
+    fn zero_length_direct_line_on_nonwalk_overhang_is_blocked() {
+        use crate::test_mesh::{NONWALK, STONE, materials, room, square};
+        use tsl_formats::bwm::Walkmesh;
+
+        let mut tris = Vec::new();
+        for x in 0..4 {
+            for y in 0..4 {
+                tris.extend(square(x as f32, y as f32, |_, _| 0.0, STONE));
+            }
+        }
+        // Place a non-walkable face above the center inside the walkable perimeter.
+        tris.extend(square(1.0, 1.0, |_, _| 1.0, NONWALK));
+        let wok = Walkmesh::parse(&room(&tris, |_, _| -1).write()).unwrap();
+        let area = crate::Area {
+            rooms: vec![crate::Room { model: tsl_formats::ResRef::new("overhang"), position: [0.0; 3], walkmesh: Some(wok) }],
+            materials: materials(),
+        };
+        assert_eq!(area.test_direct_line([1.5, 1.5, 1.0], [1.5, 1.5, 1.0], 0.3, 2.0), Ok(DirectLine::Blocked));
     }
 
     #[test]

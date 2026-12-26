@@ -398,6 +398,12 @@ fn provoke_guardian(runner: &mut Runner, tag: &[u8]) {
             c.data.object.plot = 0;
             c.data.stats.faction = FACTION_HOSTILE_1;
         }
+        let _ = runner.engine_call(
+            "ChangeToStandardFaction",
+            &[Value::Object(id), Value::Int(FACTION_HOSTILE_1 as i32)],
+            id,
+        );
+        runner.server.ai.set_level(id, 4);
     }
 }
 
@@ -439,18 +445,38 @@ fn should_intercept_endgame(runner: &Runner) -> bool {
     get_global(runner, GLOBAL_DISTURB_ALL) >= 1 && get_global(runner, GLOBAL_EMPEROR_STATE) < EMP_DONE_LS
 }
 
-fn trigger_post_kreia_emperor(runner: &mut Runner, owner: u32) {
+fn trigger_post_kreia_emperor(runner: &mut Runner, _owner: u32) {
     ensure_globals(runner);
     set_global(runner, GLOBAL_KREIA_DEFEATED, 1);
     register_dialogues(runner);
     spawn_emperor_climax(runner);
     println!("phase_c: Darth Traya defeated with all 5 Disturbances closed -> True Sith Emperor manifests in Trayus Core!");
-    if let Some(boss_id) = find_creature_by_tag(runner, TAG_EMP_BOSS) {
-        start_conversation(runner, boss_id, DLG_EMP_BOSS);
-    } else if let Some(thr_id) = find_placeable_by_tag(runner, TAG_EMP_THRONE) {
-        start_conversation(runner, thr_id, DLG_EMP_THRONE);
-    } else {
-        let _ = owner;
+    let target = find_creature_by_tag(runner, TAG_EMP_BOSS)
+        .map(|id| (id, DLG_EMP_BOSS))
+        .or_else(|| find_placeable_by_tag(runner, TAG_EMP_THRONE).map(|id| (id, DLG_EMP_THRONE)));
+    if let Some((who, dlg)) = target {
+        if runner.server.dialogue.gui_state != 0 {
+            // Kreia's ending dialogue still holds gui_state == 1; defer until it closes so
+            // ActionStartConversation isn't dropped with Started::DialogState.
+            runner.server.pending_emperor_dlg = Some((who, dlg.to_string()));
+        } else {
+            start_conversation(runner, who, dlg);
+        }
+    }
+}
+
+/// Fires the deferred Post-Kreia True Sith Emperor conversation once Kreia's dialogue closes.
+pub fn poll_pending_emperor_dlg(runner: &mut Runner) {
+    if runner.server.dialogue.gui_state != 0 {
+        return;
+    }
+    if let Some((who, dlg)) = runner.server.pending_emperor_dlg.take() {
+        // Ensure any ending fade-out left by Kreia's dialogue clears so the Void-Throne is visible.
+        runner.server.cutscene.fade.alpha = 0.0;
+        runner.server.cutscene.fade_until_script = false;
+        runner.server.cutscene.script_fade_out = false;
+        register_dialogues(runner);
+        start_conversation(runner, who, &dlg);
     }
 }
 
@@ -484,6 +510,10 @@ pub fn try_handle_boss_defeat(runner: &mut Runner, id: u32) -> bool {
             c.data.object.plot = 1;
         }
         register_dialogues(runner);
+        runner.clear_all_actions(id, true);
+        if let Some(exile) = crate::disturbances::exile_pc(runner) {
+            runner.clear_all_actions(exile, true);
+        }
         start_conversation(runner, id, DLG_EMP_BOSS);
         return true;
     }
@@ -822,6 +852,12 @@ fn spawn_placeable(
     bearing_rad: f32,
 ) -> (u32, bool) {
     if let Some(existing) = find_placeable_by_tag(runner, tag) {
+        if !template.is_empty()
+            && let Some(Thing::Placeable(p)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(existing)))
+            && p.template[0] == 0
+        {
+            p.template = resref16(template);
+        }
         return (existing, false);
     }
     let id = runner.server.ids.allocate(false);
@@ -1011,6 +1047,7 @@ pub fn register_dialogues(runner: &mut Runner) {
 
 pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let module = active_module_lower(runner);
+    let _ = crate::phase_d::discover_missions_for_module(runner, &module);
     if !is_phase_c_module(&module) {
         return 0;
     }

@@ -150,8 +150,8 @@ fn record_journal_notice(server: &mut Server, plot: &Exo, state: i32) {
 /// nothing when the journal's state for the plot is at least `state`; else the day and time,
 /// SetState (not a load) and the entry's experience. The experience (0 when skipped).
 pub fn advance(server: &mut Server, plot: &Exo, state: i32, override_higher: bool) -> Answer<i32> {
-    let prev = server.party.journal.state_of(plot);
-    if !override_higher && prev >= state {
+    let prev = server.party.journal.find(plot).map(|i| server.party.journal.entries[i].state);
+    if !override_higher && prev.is_some_and(|p| p >= state) {
         return Ok(0);
     }
     let (day, time) = server.clock.world_time().unwrap_or((0, 0));
@@ -161,10 +161,12 @@ pub fn advance(server: &mut Server, plot: &Exo, state: i32, override_higher: boo
         tsl_journal::set_state(j, h, jrl, plot, state, false)?;
         Ok(j.xp_of(plot))
     })?;
-    if prev != state {
+    if prev != Some(state) {
         record_journal_notice(server, plot, state);
+        Ok(xp)
+    } else {
+        Ok(0)
     }
-    Ok(xp)
 }
 
 /// One write of a quest step on the party's journal, for tsl-dialogue's `helpers::journal_update`

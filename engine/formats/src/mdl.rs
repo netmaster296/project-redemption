@@ -336,11 +336,12 @@ impl Model {
             return Err(bad("MDL: not a binary model (ASCII models start with text)"));
         }
         let mdl_size = r.usize()?;
-        let mdx_size = r.usize()?;
+        let _mdx_size = r.usize()?;
         let data = slice(mdl, WRAPPER_SIZE, mdl_size, "MDL model data")?;
-        if mdx.len() < mdx_size {
-            return Err(bad(format!("MDL: wrapper says the MDX has {mdx_size} bytes, it has {}", mdx.len())));
-        }
+        // Per-mesh vertex rows are bounds-checked directly against `mdx.len()` in `mesh::read_rows`.
+        // Some KOTOR II / TSLRCM mod compilers emit a wrapper `mdx_size` that disagrees with the
+        // actual `.mdx` byte length (e.g. omitting the trailing 1e7 end-marker row); retail KOTOR II
+        // reads per-mesh MDX offsets without rejecting a wrapper-length mismatch.
         let geometry = Geometry::read(data, 0)?;
         if geometry.kind & 0x7f != MODEL_GEOMETRY {
             return Err(bad(format!("MDL: geometry type {} is not a model", geometry.kind)));

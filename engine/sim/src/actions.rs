@@ -309,6 +309,50 @@ impl Runner {
         if matches!(name, "ActionEquipItem" | "ActionUnequipItem") {
             return self.item_action_call(me, name, a);
         }
+        if name == "ActionEquipMostDamagingMelee" {
+            let off_hand = matches!(a.get(1), Some(Value::Int(v)) if *v != 0);
+            self.equip_most_damaging(me, false, off_hand);
+            return Called::Done;
+        }
+        if name == "ActionEquipMostDamagingRanged" {
+            self.equip_most_damaging(me, true, false);
+            return Called::Done;
+        }
+        if matches!(name, "ActionCastSpellAtObject" | "ActionCastFakeSpellAtObject") {
+            let (Some(Value::Int(spell)), Some(Value::Object(target))) = (a.first(), a.get(1)) else {
+                return Called::NotModelled("arguments of unexpected types");
+            };
+            if self.creature_of(me).is_some() && self.commandable(me) {
+                let fake = u32::from(name == "ActionCastFakeSpellAtObject");
+                let (meta, domain, projectile, instant) = if fake != 0 {
+                    let proj = match a.get(2) { Some(Value::Int(v)) => *v as u32, _ => 0 };
+                    (0u32, 0u32, proj, 0u32)
+                } else {
+                    let meta = match a.get(2) { Some(Value::Int(v)) => *v as u32, _ => 0 };
+                    let domain = match a.get(4) { Some(Value::Int(v)) => *v as u32, _ => 0 };
+                    let proj = match a.get(5) { Some(Value::Int(v)) => *v as u32, _ => 0 };
+                    let inst = match a.get(6) { Some(Value::Int(v)) => u32::from(*v != 0), _ => 0 };
+                    (meta, domain, proj, inst)
+                };
+                let pos = self.thing(*target).map_or([0.0; 3], |t| t.object().position());
+                let args = [
+                    *spell as u32, 0, domain, meta, 0,
+                    pos[0].to_bits(), pos[1].to_bits(), pos[2].to_bits(),
+                    *target, 0, 0, 0, fake, projectile, instant, 0, 0, 0,
+                ];
+                crate::cast::add_cast_spell_actions(self, me, &args);
+            }
+            return Called::Done;
+        }
+        // DoDoorAction(door, 2 = DOOR_ACTION_BASH): queue attack actions against the door.
+        if name == "DoDoorAction"
+            && let (Some(Value::Object(door)), Some(Value::Int(2))) = (a.first(), a.get(1))
+        {
+            if self.creature_of(me).is_some() && self.thing(*door).is_some() && self.commandable(me) {
+                crate::combat::add_attack_actions_queued(self, me, *door, 0, 0, 0);
+            }
+            return Called::Done;
+        }
         // ActionAttack(target, passive): for a calling creature
         // CSWSCreature::AddAttackActions(target, 0, 0, passive, 0, 0, 0,...) - p8 = 0, the queued
         // path: the attack into the round whatever the queue holds (combat.rs).
@@ -425,7 +469,7 @@ impl Runner {
             }
             "ActionFollowOwner" => {
                 float(a, 0).ok_or(ARGS)?;
-                None
+                (valid && creature(me) && commandable(me)).then(|| Plan::one(me, kind::FOLLOW_LEADER, Vec::new())).flatten()
             }
             // ActionSwitchWeapons: commandable or not.
             "ActionSwitchWeapons" => creature(me).then(|| Plan::one(me, kind::SWITCH_WEAPONS, Vec::new())).flatten(),
@@ -624,21 +668,19 @@ impl Runner {
             // out; 2 (an attack) and 4 (a power) aren't modelled.
             "DoDoorAction" => {
                 let (door, action) = (object(a, 0).ok_or(ARGS)?, int(a, 1).ok_or(ARGS)?);
-                if !creature(me) || self.thing(door).is_none() {
+                if !creature(me) || self.thing(door).is_none() || !commandable(me) {
                     return Ok(None);
                 }
                 match action {
                     0 => Some(Plan { object: me, clear: false, adds: vec![(kind::OPEN_DOOR, GROUP_NEW, vec![Param::Object(door)], true)], moves: false }),
-                    1 => Some(Plan {
+                    1 | 4 => Some(Plan {
                         object: me,
                         clear: false,
                         adds: vec![(kind::OPEN_DOOR, GROUP_NEW, vec![Param::Object(door)], true), (kind::UNLOCK_OBJECT, GROUP_CURRENT, vec![Param::Object(door)], true)],
                         moves: false,
                     }),
-                    3 => {
-                        return Err("DoDoorAction 3 (the walker's object)");
-                    }
-                    2 | 4 => return Err("DoDoorAction's attack or power"),
+                    // 3 = DOOR_ACTION_IGNORE: AI bypasses/ignores the door.
+                    3 => None,
                     _ => None,
                 }
             }

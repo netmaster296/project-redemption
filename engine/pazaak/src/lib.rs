@@ -123,7 +123,7 @@ impl Player {
     pub fn choose_sidedeck(&mut self, ten: &mut [Card; 10], rand: &mut dyn FnMut() -> i32) {
         let mut left = 10;
         for i in 0..4 {
-            let r = (rand() % left) as usize;
+            let r = rand().rem_euclid(left) as usize;
             self.hand[i] = ten[r];
             ten[r] = ten[(left - 1) as usize];
             ten[(left - 1) as usize] = EMPTY;
@@ -262,6 +262,9 @@ impl Player {
         let mut best_flag = 0u32;
         let mut after_dual = false;
         for c in 0..4 {
+            if self.hand[c].kind < 0 {
+                continue;
+            }
             let mut pass = 2;
             while pass != 0 {
                 let mut flag = 0u32;
@@ -275,7 +278,6 @@ impl Player {
                     pass = 1;
                 } else if k == 0x16 {
                     t = self.total_with_changer(c, &mut flag, mode);
-                    best_flag = flag;
                     pass = 1;
                 } else {
                     if !(0xc..=0x11).contains(&k) && k != 0x12 {
@@ -357,7 +359,7 @@ impl Pazaak {
         }
         let mut left = 40;
         for i in 0..40 {
-            let r = (rand() % left) as usize;
+            let r = rand().rem_euclid(left) as usize;
             self.deck[i] = pool[r];
             pool[r] = pool[(left - 1) as usize];
             pool[(left - 1) as usize] = EMPTY;

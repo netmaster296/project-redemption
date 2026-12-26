@@ -195,6 +195,15 @@ pub trait ClientPartyEnv {
     fn current_hit_points(&mut self, _c: Handle) -> Answer<i16> {
         Err(Left)
     }
+    /// Whether `c` is alive and commandable (not dead/KO'd/paralyzed/mind-controlled) and may
+    /// become the controlled party leader. Defaults to checking `current_hit_points(c) > 0`
+    /// whenever the environment implements `current_hit_points`.
+    fn can_lead(&mut self, c: Handle) -> Answer<bool> {
+        match self.current_hit_points(c) {
+            Ok(hp) => Ok(hp > 0),
+            Err(Left) => Ok(true),
+        }
+    }
     /// `CSWSObject::AddAction(0x3d, 0xffff, 0, ...)`: the follow-leader action, a new group.
     fn add_follow_action(&mut self, _c: Handle) -> Answer<()> {
         Err(Left)
@@ -1027,11 +1036,16 @@ pub fn selection_spot<E: ClientPartyEnv + ?Sized>(e: &E, position: Vec3, directi
     if slot == 0 {
         return position;
     }
-    if !(1..3).contains(&slot) {
+    if slot < 0 {
         return [0.0; 3];
     }
     let q = rotation_arc([0.0, 1.0, 0.0], direction);
-    let offset = vec(e, layout::slot(slot, layout::OFFSET));
+    let offset = if (1..3).contains(&slot) {
+        vec(e, layout::slot(slot, layout::OFFSET))
+    } else {
+        // 4-player Co-op / expanded party slot beyond the 3-slot fixed client array.
+        [0.0, -1.5 * (slot - 1) as f32, 0.0]
+    };
     let turned = turn(q, offset, e.rotation_shortcut());
     add(position, turned)
 }
@@ -1047,7 +1061,21 @@ pub fn set_leader<E: ClientPartyEnv + ?Sized>(e: &mut E, index: i32) -> Answer<(
         return Ok(());
     }
     if index == -2 {
-        target = dword(e, layout::slot(1, layout::ID));
+        let count = int(e, layout::COUNT).min(layout::SLOTS);
+        for slot in 1..count {
+            let cand = dword(e, layout::slot(slot, layout::ID));
+            if cand == INVALID {
+                continue;
+            }
+            let sid = e.client_to_server(cand)?;
+            if let Some(c) = e.server_creature(sid)?
+                && !e.can_lead(c)?
+            {
+                continue;
+            }
+            target = cand;
+            break;
+        }
     } else if index == -3 {
         for slot in 0..3 {
             let id = dword(e, layout::slot(slot, layout::ID));
@@ -1055,12 +1083,24 @@ pub fn set_leader<E: ClientPartyEnv + ?Sized>(e: &mut E, index: i32) -> Answer<(
             if let Some(c) = e.server_creature(sid)?
                 && e.is_pc(c)? != 0
             {
-                target = dword(e, layout::slot(slot, layout::ID));
+                if e.can_lead(c)? {
+                    target = dword(e, layout::slot(slot, layout::ID));
+                }
                 break;
             }
         }
     } else if index > 0 && index < int(e, layout::COUNT) {
-        target = dword(e, slot_at(index, layout::ID, 4)?);
+        let cand = dword(e, slot_at(index, layout::ID, 4)?);
+        if cand != INVALID {
+            let sid = e.client_to_server(cand)?;
+            let allowed = match e.server_creature(sid)? {
+                Some(c) => e.can_lead(c)?,
+                None => true,
+            };
+            if allowed {
+                target = cand;
+            }
+        }
     }
     if target == INVALID {
         return Ok(());
@@ -1084,12 +1124,15 @@ pub fn set_leader<E: ClientPartyEnv + ?Sized>(e: &mut E, index: i32) -> Answer<(
         }
         let first = dword(e, layout::slot(0, layout::ID));
         let first_target = dword(e, layout::slot(0, layout::TARGET));
+        let first_message = dword(e, layout::slot(0, layout::COMBAT_MESSAGE));
         let mut i = 0;
         while i < 2 {
             let id = dword(e, layout::slot(i + 1, layout::ID));
             e.party_write(layout::slot(i, layout::ID), id);
             let t = dword(e, layout::slot(i + 1, layout::TARGET));
             e.party_write(layout::slot(i, layout::TARGET), t);
+            let m = dword(e, layout::slot(i + 1, layout::COMBAT_MESSAGE));
+            e.party_write(layout::slot(i, layout::COMBAT_MESSAGE), m);
             if dword(e, layout::slot(i, layout::ID)) == INVALID {
                 break;
             }
@@ -1097,6 +1140,7 @@ pub fn set_leader<E: ClientPartyEnv + ?Sized>(e: &mut E, index: i32) -> Answer<(
         }
         e.party_write(layout::slot(i, layout::ID), first);
         e.party_write(layout::slot(i, layout::TARGET), first_target);
+        e.party_write(layout::slot(i, layout::COMBAT_MESSAGE), first_message);
     }
     let leader_client = e.client_creature(target)?;
     if let Some(c) = leader_client {

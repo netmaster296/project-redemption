@@ -344,7 +344,9 @@ impl Player {
         let speed = self.follower.speed;
         // `fucompp; test ah, 0x44; jnp`: skipped when equal; a NaN goes on.
         if !self.bumped && globals.catch_up != 0 && !(self.max_speed == speed) {
-            let new = if self.max_speed > speed {
+            let new = if self.acceleration < 0.0 {
+                w(self.max_speed)
+            } else if self.max_speed > speed {
                 let up = w(self.acceleration) * w(dt) + w(speed);
                 if w(self.max_speed) > up { up } else { w(self.max_speed) }
             } else {
@@ -367,10 +369,14 @@ impl Player {
         }
         self.offset = add(d, self.offset);
         let before = self.offset[0];
+        let before_z = self.offset[2];
         let mut o = self.offset;
         self.clamp_offset(game.kind, &mut o);
         self.offset = o;
         if game.kind == 1 {
+            if self.offset[2] > before_z && game.vertical < 0.0 {
+                game.vertical = 0.0;
+            }
             let moved = r(w(before) - w(self.offset[0]));
             // `test ah, 0x41; jne`: only when greater.
             if w(r(w(moved).abs())) > DRIFT {

@@ -329,6 +329,12 @@ pub fn remove_from_area<L: Life + Placed + ?Sized>(o: &mut Object, l: &mut Place
         if let Some(area) = env.area(o) {
             env.area_removes(area, id);
         }
+        if let Some(area) = env.area(o)
+            && env.traps_count(area, id) == 1
+            && let Some(area) = env.area(o)
+        {
+            env.traps_remove(area, id);
+        }
     }
     env.set_area(o, None);
     env.set_position(o, [0.0; 3], 1, 1, 0);

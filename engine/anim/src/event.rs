@@ -104,6 +104,8 @@ pub enum AnimEventToken {
     Detonate,
     /// Weapon / motion blur toggle (`blur_*`).
     Blur(String),
+    /// Boss / ranged projectile or VFX trigger (`fire_*`, `flame_*`, `vfx_*`, `vfx:<tag>`).
+    VfxCue(String),
     /// Other recognized vanilla KOTOR II / Jade Empire combat event (`clash`, `hitparry`,
     /// `parry`, `draw_weapon`, `sheathe_weapon`, `equip`, `unequip`, `cast`, `castout`,
     /// `slam`, `slamfx`, `evade`, `land`, `footstep`).
@@ -237,6 +239,24 @@ fn parse_lower(lower: &str) -> Result<AnimEventToken, String> {
             return Err(format!("blur_: invalid blur suffix in {lower:?}"));
         }
         return Ok(AnimEventToken::Blur(lower.to_string()));
+    }
+    if let Some(rest) = lower.strip_prefix("fire_") {
+        if rest.is_empty() || !is_ident(rest) {
+            return Err(format!("fire_: invalid projectile/VFX suffix in {lower:?}"));
+        }
+        return Ok(AnimEventToken::VfxCue(lower.to_string()));
+    }
+    if let Some(rest) = lower.strip_prefix("flame_") {
+        if rest.is_empty() || !is_ident(rest) {
+            return Err(format!("flame_: invalid flame VFX suffix in {lower:?}"));
+        }
+        return Ok(AnimEventToken::VfxCue(lower.to_string()));
+    }
+    if let Some(rest) = lower.strip_prefix("vfx_").or_else(|| lower.strip_prefix("vfx:")) {
+        if rest.is_empty() || !is_ident(rest) {
+            return Err(format!("vfx: invalid VFX suffix in {lower:?}"));
+        }
+        return Ok(AnimEventToken::VfxCue(lower.to_string()));
     }
     if lower.starts_with("swing") && is_ident(lower) {
         return Ok(AnimEventToken::Swing(lower.to_string()));
@@ -398,6 +418,13 @@ mod tests {
             AnimEventToken::parse_strict("clash").unwrap(),
             AnimEventToken::VanillaCombat("clash".into())
         );
+        for tok in ["fire_1", "fire_2", "fire_3", "flame_1", "flame_2", "flame_3", "flame_4", "vfx_spark", "vfx:spark"] {
+            assert_eq!(
+                AnimEventToken::parse_strict(tok).unwrap(),
+                AnimEventToken::VfxCue(tok.into()),
+                "boss projectile/VFX event {tok:?} must parse strictly"
+            );
+        }
     }
 
     #[test]
@@ -414,6 +441,10 @@ mod tests {
         assert!(AnimEventToken::parse_strict("ce:bad!kind").is_err());
         assert!(AnimEventToken::parse_strict("snd_").is_err());
         assert!(AnimEventToken::parse_strict("blur_").is_err());
+        assert!(AnimEventToken::parse_strict("fire_").is_err());
+        assert!(AnimEventToken::parse_strict("flame_").is_err());
+        assert!(AnimEventToken::parse_strict("vfx_").is_err());
+        assert!(AnimEventToken::parse_strict("vfx:").is_err());
         assert!(AnimEventToken::parse_strict("totally_bogus").is_err());
         assert!(AnimEventToken::parse_strict(&"a".repeat(32)).is_err());
         // Permissive parse wraps unknown cleanly.

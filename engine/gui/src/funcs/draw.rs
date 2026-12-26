@@ -377,13 +377,13 @@ pub fn border_draw(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
         }
         let grow_x = if across == 0 { 0 } else { spare_x / across };
         spare_x = spare_x.wrapping_sub(grow_x.wrapping_mul(across));
-        // Down: counted by the edge's width too, as the game does, but taken by its height.
+        // Down: counted and tiled by the edge's height.
         let mut spare_y = height.wrapping_sub(corner_h.wrapping_mul(2));
         let mut down = 0;
         if 0 < spare_y {
-            let n = if edge_w == 0 { 0 } else { spare_y / edge_w };
+            let n = if edge_h == 0 { 0 } else { spare_y / edge_h };
             down = n;
-            if n == 0 && edge_w / 2 <= spare_y {
+            if n == 0 && edge_h / 2 <= spare_y {
                 down = 1;
             }
             spare_y = spare_y.wrapping_sub(down.wrapping_mul(edge_h));
@@ -445,7 +445,7 @@ pub fn border_draw(w: &mut dyn World, this: u32, _: &[u32]) -> Res<u32> {
                 x = x.wrapping_add(tile);
             }
             for _ in 0..down {
-                let mut tile = edge_w.wrapping_add(grow_y);
+                let mut tile = edge_h.wrapping_add(grow_y);
                 if spare_y != 0 {
                     tile = tile.wrapping_add(1);
                     spare_y -= 1;

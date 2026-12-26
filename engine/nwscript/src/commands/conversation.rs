@@ -206,6 +206,8 @@ pub fn begin_conversation(argc: i32, stack: &mut dyn Stack, env: &mut dyn BeginE
             Some(s) => resref = s,
             None => return (POP_FAILED, None),
         }
+    }
+    if argc > 1 {
         match stack.object() {
             Some(o) => target = o,
             None => return (POP_FAILED, None),

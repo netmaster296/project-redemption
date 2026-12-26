@@ -1,5 +1,5 @@
-use tsl_rules::effects::{Bonus, effect_bonus, save_bonus_by_share};
-use tsl_rules::stats::{FEAT_SAVES_BY_HIT_POINTS, effect_immunity, fort_save, has_feat, reflex_save, will_save};
+use tsl_rules::effects::{Bonus, effect_bonus};
+use tsl_rules::stats::{effect_immunity, fort_save, reflex_save, will_save};
 use tsl_rules::alignment_group;
 
 use crate::resolve::current;
@@ -33,24 +33,11 @@ pub fn saving_throw_roll<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, sav
         Some(o) => w.object_creature(o)?,
         None => None,
     };
-    // : the alignment zone of the room under the creature's position - only in
-    // areas that have zones; those are left to the game.
-    if w.area_has_alignment_zones(c)? {
-        return Err(Left);
-    }
-    let zone = 0i32;
+    let zone = w.alignment_zone(c)?;
     match alignment_group(w.alignment(stats)) {
         2 => bonus = bonus.wrapping_add(zone),
         3 => bonus = bonus.wrapping_sub(zone),
         _ => {}
-    }
-    if has_feat(w, stats, FEAT_SAVES_BY_HIT_POINTS) {
-        if !w.floats_exact() {
-            return Err(Left);
-        }
-        let current_hp = w.current_hit_points(c)? as i32;
-        let maximum = tsl_rules::creature::max_hit_points_virtual(w, c, true)? as i32;
-        bonus = bonus.wrapping_add(save_bonus_by_share(current_hp, maximum));
     }
     if bonus > 60 {
         bonus = 60;
@@ -97,7 +84,13 @@ pub fn saving_throw_roll<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, sav
     let covered = if let Some(&(_, number)) = immunity::SAVE_KINDS.iter().find(|(k, _)| *k == kind) {
         Some(number)
     } else if kind == immunity::POWER_KIND {
-        let spell = w.casting_spell(c);
+        let spell = match versus {
+            Some(caster) => {
+                let s = w.casting_spell(caster);
+                if s != -1 { s } else { w.casting_spell(c) }
+            }
+            None => w.casting_spell(c),
+        };
         let mut covered = None;
         if spell != -1
             && let Some(entry) = w.spell(spell)

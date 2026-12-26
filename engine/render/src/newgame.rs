@@ -296,9 +296,11 @@ pub fn start_coop_guest(
     passed: &Passed,
 ) -> Result<bool, String> {
     let mut save = save.map(std::path::Path::to_path_buf);
-    for attempt in 0..32 {
+    let mut attempt: usize = 0;
+    loop {
+        attempt += 1;
         let args = coop_guest_args(game, address, name, password, save.as_deref(), bic, width, height, passed);
-        println!("co-op: joining {address} (attempt {})", attempt + 1);
+        println!("co-op: joining {address} (attempt {attempt})");
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         println!("menu: the game's process: redemption {}", describe(&args));
         let mut cmd = std::process::Command::new(exe);
@@ -323,7 +325,6 @@ pub fn start_coop_guest(
             }
         }
     }
-    Ok(true)
 }
 
 #[cfg(test)]

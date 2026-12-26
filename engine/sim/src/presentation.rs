@@ -65,6 +65,14 @@ pub struct Presented {
     /// The trap triggers a door's or placeable's handler deleted since the viewer last took them
     /// (`take_trap_triggers_deleted`).
     pub trap_triggers_deleted: Vec<TrapTriggerDeleted>,
+    /// True while endgame or scripted credits are actively playing (IsCreditSequenceInProgress).
+    pub credits_in_progress: bool,
+    /// Battle Circle forfeit flags set by `SetForfeitConditions`.
+    pub forfeit_conditions: i32,
+    /// Most recent Battle Circle violation code for `GetLastForfeitViolation`.
+    pub last_forfeit_violation: i32,
+    /// Set by `DisableMap(nFlag)` (e.g. Nar Shaddaa Jekk'Jekk Tarr 305nar).
+    pub map_disabled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -250,7 +258,9 @@ pub fn unshown(request: &Request) -> Option<String> {
         | Request::PlaySoundAction { .. }
         | Request::OneLiner { .. }
         | Request::RevealWholeMap
-        | Request::RevealMapPoint { .. } => None,
+        | Request::RevealMapPoint { .. }
+        | Request::EndGame { .. }
+        | Request::CreditSequence { .. } => None,
         other => Some(format!("presentation request, no screen or effect in redemption yet: {other:?}")),
     }
 }
@@ -327,10 +337,21 @@ pub fn run(runner: &mut Runner, observer: &mut dyn Observer, me: u32, routine: u
     };
     let Some(done) = done else { return Answer::NotModelled("not a routine of the presentation lift") };
     if done.code != 0 {
-        // StartCreditSequence pops a string its prototype does not have; in the engine that pop reads the
-        // caller's slot below the arguments. The simulation has only the arguments.
-        if routine == 518 {
-            return Answer::NotModelled("StartCreditSequence's second pop");
+        // StartCreditSequence's NWScript prototype passes only 1 int (`int nDisableControl`),
+        // whereas the engine's handler pops a second trailing string from the stack frame below.
+        // Emit Request::CreditSequence cleanly on 1-arg calls so scripts can roll credits.
+        if routine == 518
+            && let Some(Value::Int(flag)) = a.first()
+        {
+            let text = match a.get(1) {
+                Some(Value::String(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let c = if *flag != 0 { -1.0 } else { 0.0 };
+            let req = Request::CreditSequence { color: [c, c, c], text };
+            let mut env = Env { runner: &mut *runner, observer: &mut *observer, me };
+            env.request(req);
+            return Answer::Push(Vec::new());
         }
         return Answer::Fail(done.code);
     }
@@ -582,6 +603,9 @@ fn apply(runner: &mut Runner, observer: &mut dyn Observer, me: u32, request: &Re
             if let Some(Thing::Door(d)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(*door))) {
                 d.set_open_state(0, false);
             }
+        }
+        Request::EndGame { .. } | Request::CreditSequence { .. } => {
+            runner.server.presentation.credits_in_progress = true;
         }
         // The rest are the client's alone: kept for a viewer.
         _ => {

@@ -6,7 +6,6 @@ use tsl_nwscript::commands::globals::{self, Kind};
 use tsl_render::action_lists::{Act, Entry};
 use tsl_render::hud_callbacks::{self as cb, Effect, MedicalIn, Who};
 use tsl_sim::Thing;
-use tsl_sim::script::Quiet;
 use tsl_world::ObjectId;
 
 use crate::menu_data;
@@ -80,7 +79,8 @@ impl PlayInput {
                     lines.push(format!("ui: global {name} = {value}"));
                 }
                 Effect::RunScript { name, object } => {
-                    let ran = sim.runner.run_script(name.as_bytes(), object, &mut Quiet);
+                    let mut lenient = tsl_sim::script::Lenient::new(&sim.runner.scripts.defs);
+                    let ran = sim.runner.run_script(name.as_bytes(), object, &mut lenient);
                     lines.push(format!("ui: script {name} on {}: {}", describe(sim, object), if ran.is_some() { "ran" } else { "not found" }));
                 }
                 Effect::Notice(strref) => {
@@ -182,6 +182,8 @@ impl tsl_render::party_control::Characters for SimCrew<'_> {
     }
     fn controllable(&self, id: u32) -> bool {
         menu_data::creature(&self.0.runner, id).is_some()
+            && self.0.runner.commandable(id)
+            && !crate::play_input::creature_disabled(self.0, id)
     }
     fn placement(&self, id: u32) -> ([f32; 3], f32) {
         let o = menu_data::creature(&self.0.runner, id).map(|c| c.object.orientation()).unwrap_or([0.0; 3]);

@@ -196,15 +196,17 @@ pub fn loader_job(h: &mut impl Resources, name: &str, mode: u32, current_game: u
         h.remove("MODULES:", Kind::Directory);
     }
     let table = format!("CURRENTGAME:{name}");
-    if current_game == 0 && ok {
-        h.add("CURRENTGAME:", Kind::Directory, 0);
-        if h.exists(name, RSV) || h.exists(name, RIM) {
-            ok = h.add(&table, Kind::Image, 0);
-            if ok {
-                flags |= 1;
+    if current_game == 0 {
+        if ok {
+            h.add("CURRENTGAME:", Kind::Directory, 0);
+            if h.exists(name, RSV) || h.exists(name, RIM) {
+                ok = h.add(&table, Kind::Image, 0);
+                if ok {
+                    flags |= 1;
+                }
             }
+            h.remove("CURRENTGAME:", Kind::Directory);
         }
-        h.remove("CURRENTGAME:", Kind::Directory);
     } else {
         ok = h.add(&table, Kind::Encapsulated, 2);
         if ok {
@@ -235,10 +237,9 @@ pub fn remove_module_resources(h: &mut impl ModuleLoad, name: &str) {
     } else {
         if h.exists(&format!("{module}_dlg"), ERF) {
             h.remove(&format!("MODULES:{module}_dlg"), Kind::Encapsulated);
-            // The language folders' "%s\modules\%s" with the module's name, not its _dlg.
             let mut i = 0;
             while let Some(folder) = h.language_folder(i, false) {
-                h.remove(&format!("{folder}\\modules\\{module}"), Kind::Encapsulated);
+                h.remove(&format!("{folder}\\modules\\{module}_dlg"), Kind::Encapsulated);
                 i += 1;
             }
         }
@@ -469,5 +470,72 @@ mod tests {
         let (loaded, d) = run(3);
         assert_eq!(loaded, Some(3));
         assert!(!d.iter().any(|d| d.contains("state read after the call")), "{d:?}");
+    }
+
+    #[test]
+    fn remove_module_resources_unregisters_localized_dlg_and_loader_job_respects_failure() {
+        #[derive(Default)]
+        struct Mock {
+            languages: Vec<String>,
+            present: Vec<(String, u16)>,
+            fail_adds: Vec<String>,
+            removed: Vec<String>,
+            added: Vec<(String, Kind)>,
+        }
+        impl Resources for Mock {
+            fn add(&mut self, name: &str, kind: Kind, _: u32) -> bool {
+                self.added.push((name.into(), kind));
+                !self.fail_adds.iter().any(|f| f.eq_ignore_ascii_case(name))
+            }
+            fn remove(&mut self, name: &str, _: Kind) -> bool {
+                self.removed.push(name.into());
+                true
+            }
+            fn exists(&mut self, resref: &str, restype: u16) -> bool {
+                self.present.iter().any(|(r, t)| r.eq_ignore_ascii_case(resref) && *t == restype)
+            }
+            fn language_folder(&mut self, index: i32, reversed: bool) -> Option<String> {
+                let n = self.languages.len() as i32;
+                let i = if reversed { n - 1 - index } else { index };
+                (0..n).contains(&i).then(|| self.languages[i as usize].clone())
+            }
+        }
+        impl ModuleLoad for Mock {
+            fn load_step(&mut self, _: u32) -> u32 { 0 }
+            fn set_load_bar(&mut self, _: i32) {}
+            fn update_screen(&mut self) {}
+            fn sleep(&mut self, _: u32) {}
+            fn start_loader(&mut self, _: &str, _: u32, _: u32) {}
+            fn loader_state(&mut self) -> u8 { 3 }
+            fn loader_flags(&mut self) -> u8 { 0 }
+            fn set_module_resource_loaded(&mut self, _: u8) {}
+            fn reset_module_resources_loaded(&mut self) {}
+            fn current_game_flag(&mut self) -> u32 { 0 }
+            fn set_current_game_flag(&mut self, _: u32) {}
+        }
+
+        // Removing a rim module with a localized/Workshop _dlg.erf must remove {folder}\modules\{module}_dlg.
+        let mut m = Mock {
+            languages: vec![r"FULLPATH:C:\workshop\tslrcm".into()],
+            present: vec![("401dxn_dlg".into(), ERF), ("401dxn_s".into(), RIM)],
+            ..Mock::default()
+        };
+        remove_module_resources(&mut m, "CURRENTGAME:401dxn");
+        assert!(
+            m.removed.iter().any(|r| r == r"FULLPATH:C:\workshop\tslrcm\modules\401dxn_dlg"),
+            "localized _dlg archive must be removed: {:?}",
+            m.removed
+        );
+
+        // When current_game == 0 and a _s.rim add fails, loader_job must NOT fall back to loading
+        // CURRENTGAME:{name} as an Encapsulated saved-state archive.
+        let mut m = Mock {
+            present: vec![("401dxn_s".into(), RIM)],
+            fail_adds: vec!["MODULES:401dxn_s".into()],
+            ..Mock::default()
+        };
+        let job = loader_job(&mut m, "401dxn", 1, 0);
+        assert_eq!(job.state, 4);
+        assert!(!m.added.iter().any(|(n, k)| n == "CURRENTGAME:401dxn" && *k == Kind::Encapsulated), "{:?}", m.added);
     }
 }

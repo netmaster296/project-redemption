@@ -145,8 +145,8 @@ impl<'a> InstallLoad<'a> {
 impl crate::load::Aliases for InstallLoad<'_> {
     fn alias_path(&mut self, alias: &str) -> String {
         let mut p = self.path(alias).to_string_lossy().into_owned();
-        if !p.ends_with('\\') {
-            p.push('\\');
+        if !p.is_empty() && !p.ends_with(['\\', '/']) {
+            p.push(std::path::MAIN_SEPARATOR);
         }
         p
     }
@@ -294,14 +294,18 @@ mod tests {
         r
     }
 
-    /// Multibyte alias names resolve cleanly without panicking.
+    /// Multibyte alias names resolve cleanly without panicking, and FULLPATH: has no leading
+    /// separator so Steam Workshop absolute module paths open directly.
     #[test]
     fn any_alias_is_safe() {
-        use crate::load::Aliases;
+        use crate::load::{Aliases, resolve_file_name};
+        use crate::resources::MOD;
         let mut r = ResMan::new("no such install");
         let mut h = InstallLoad::new(&mut r, None);
-        assert!(h.alias_path("ab\u{20ac}x").ends_with('\\'));
-        assert!(h.alias_path("abc\u{20ac}").ends_with('\\'));
+        assert!(h.alias_path("ab\u{20ac}x").ends_with(std::path::MAIN_SEPARATOR));
+        assert!(h.alias_path("abc\u{20ac}").ends_with(std::path::MAIN_SEPARATOR));
+        assert_eq!(h.alias_path("FULLPATH"), "");
+        assert_eq!(resolve_file_name(&mut h, r"FULLPATH:C:\mods\tslrcm\modules\901mal", MOD), r"C:\mods\tslrcm\modules\901mal.mod");
     }
 
     #[test]

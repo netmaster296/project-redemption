@@ -69,11 +69,14 @@ impl Creature {
         while let Some(item) = self.inventory.pop() {
             w.delete_item(item);
         }
-        // The slots' items, slot 0 to 19 (an entry's key is its slot's bit).
+        // The slots' items, slot 0 to 19 (an entry's key is its slot's bit), then any duplicates.
         for slot in 0..SLOTS {
             if let Some(i) = self.equipment.iter().position(|e| e.0 == 1 << slot) {
                 w.delete_item(self.equipment.remove(i).1);
             }
+        }
+        while let Some((_, item)) = self.equipment.pop() {
+            w.delete_item(item);
         }
         if let Some(faction) = w.faction(&self)
             && self.field(PC_FLAG, 4) == 0

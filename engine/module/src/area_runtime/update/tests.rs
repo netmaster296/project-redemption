@@ -393,6 +393,20 @@ fn the_way_is_cleared_of_the_creatures_in_the_box_that_cannot_stand() {
     b.list = vec![2];
     clear_the_way(&mut b, [6.0, 6.0, 0.0], [4.0, 4.0, 0.0], [8.0, 8.0, 0.0], 99, true);
     assert_eq!(b.calls, ["safe? 2", "door 99", "placeable 99", "compute 2 from [0.0, 0.0, 0.0]"]);
+
+    // Negative X coordinates: low.x - CLEAR_MARGIN starts before the box instead of skipping it.
+    let mut neg = outdoor();
+    for (id, p) in [(1, [-60.0, 0.0, 0.0]), (2, [-50.0, 0.0, 0.0]), (3, [-40.0, 0.0, 0.0])] {
+        neg.objects.insert(id, object(id, 5, p));
+    }
+    neg.list = vec![1, 2, 3];
+    neg.found_place = Some([-45.0, 0.0, 0.0]);
+    neg.door = Some([-49.0, 0.0, 0.0]);
+    clear_the_way(&mut neg, [-50.0, 0.0, 0.0], [-52.0, -2.0, 0.0], [-48.0, 2.0, 0.0], 99, true);
+    assert_eq!(
+        neg.calls,
+        ["safe? 2", "door 99", "compute 2 from [-49.0, 0.0, 0.0]", "move 2 to [-45.0, 0.0, 0.0]"]
+    );
 }
 
 #[test]

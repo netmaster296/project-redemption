@@ -187,21 +187,23 @@ impl Frame for SimFrame<'_> {
         self.note("cleared");
         self.runner.server.autosave_pending = false;
     }
-    fn client_party_character(&mut self, _slot: u32) -> Handle {
+    fn client_party_character(&mut self, slot: u32) -> Handle {
         self.note("GetCharacter");
-        0
+        let p = &self.runner.server.party;
+        let id = p.client_slots.get(slot as usize).or_else(|| p.creatures.get(slot as usize)).copied().unwrap_or(0);
+        if id != tsl_nwscript::commands::INVALID { id } else { 0 }
     }
     fn server_creature(&mut self, client_creature: Handle) -> Handle {
         self.note("GetServerCreature");
         client_creature
     }
-    fn current_hit_points(&mut self, _creature: Handle) -> i16 {
+    fn current_hit_points(&mut self, creature: Handle) -> i16 {
         self.note("GetCurrentHitPoints");
-        0
+        self.runner.creature_of(creature).map_or(0, |c| c.data.object.current_hp as i16)
     }
     fn save_disk_check(&mut self) -> u32 {
         self.note("internal");
-        0
+        1
     }
     fn save_autosave(&mut self) {
         self.note("SaveGame(AUTOSAVE)");

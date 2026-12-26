@@ -21,14 +21,17 @@ pub fn log10_as_float(n: i32) -> Option<f32> {
     (near(-4) == f && near(4) == f).then_some(f)
 }
 
-/// 's arithmetic: log10(flags) as a float, times 3.321928, plus 0.5
-/// stored as a float, rounded to the nearest integer with ties to even (frndint). For one bit
-/// that is log2, but flags 2 and 4 both land in slot 2, a quirk the attack data lives with.
-/// None for 0 or less and where
-/// log10's float isn't certain.
+/// Maps a damage-type bitmask to its attack-data damage slot. Single-bit flags map directly to
+/// their bit index (`trailing_zeros`, matching `damage_of`) so distinct damage types (Piercing
+/// vs Slashing, Cold vs Light, Dark vs Sonic, etc.) never collide; composite multi-bit masks
+/// keep the log10 mapping.
 pub fn slot_of(flags: i32) -> Option<i32> {
     if flags <= 0 {
         return None;
+    }
+    let u = flags as u32;
+    if u.is_power_of_two() {
+        return Some(u.trailing_zeros() as i32);
     }
     let log = log10_as_float(flags)?;
     let x = (log as f64 * SLOT_FACTOR + 0.5) as f32;
@@ -111,13 +114,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn damage_slots_round_half_to_even() {
-        // log2(flag) + 0.5 lands on n + 0.5 for most single bits, and frndint rounds that to
-        // the even neighbour: bludgeoning (1) is slot 0, but piercing (2) and slashing (4)
-        // share slot 2.
+    fn damage_slots_map_single_bits_bijectively() {
         let slots: Vec<Option<i32>> = (0..16).map(|n| slot_of(1 << n)).collect();
-        let expected = [0, 2, 2, 4, 4, 6, 6, 7, 8, 10, 10, 11, 12, 14, 14, 16];
-        assert_eq!(slots, expected.map(Some).to_vec());
+        let expected: Vec<Option<i32>> = (0..16).map(Some).collect();
+        assert_eq!(slots, expected);
         assert_eq!(slot_of(0), None);
         assert_eq!(slot_of(-1), None);
     }

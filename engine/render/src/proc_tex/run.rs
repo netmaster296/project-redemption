@@ -132,6 +132,21 @@ impl Runner {
         let e = self.entries.get(&name.to_ascii_lowercase())?;
         matches!(e.controller, Controller::Cycle(_)).then_some(e.host.frame.max(0) as usize)
     }
+
+    /// Retains only procedural controllers whose lowercase texture name satisfies `keep`,
+    /// evicting stale controllers from previously visited modules.
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.entries.retain(|name, _| keep(name));
+    }
+
+    /// Number of currently resident procedural texture controllers.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -153,5 +168,12 @@ mod tests {
         assert_eq!(rebuilt, 4, "water runs every other frame");
         assert_eq!(r.frame("FLIP"), Some(3), "seven steps of 0.25 s at 10 fps, the first with no time: 3 mod 4");
         assert_eq!(r.frame("plain"), None);
+
+        // Evicting stale module textures drops water while keeping retained flipbook.
+        assert_eq!(r.len(), 2);
+        r.retain(|name| name == "flip");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r.frame("FLIP"), Some(3));
+        assert!(r.step(2.5).is_empty(), "evicted water controller must not rebuild pixels");
     }
 }

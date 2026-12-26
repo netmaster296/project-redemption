@@ -596,26 +596,27 @@ impl Host<'_> {
                 let k = if name == "GetGlobalBoolean" { globals::Kind::Boolean } else { globals::Kind::Number };
                 match globals::name_arg(string(a, 0)?) {
                     Some(n) => int_answer(self.runner.server.globals.get(&n, k)),
-                    None => Answer::NotModelled("an empty global name"),
+                    None => int_answer(0),
                 }
             }
             "SetGlobalBoolean" | "SetGlobalNumber" | "IncrementGlobalNumber" | "DecrementGlobalNumber" => {
-                let Some(n) = globals::name_arg(string(a, 0)?) else { return Some(Answer::NotModelled("an empty global name")) };
                 let value = int(a, 1)?;
-                let g = &mut self.server().globals;
-                let current = g.get(&n, globals::Kind::Number);
-                let (k, new) = match name {
-                    "SetGlobalBoolean" => (globals::Kind::Boolean, value),
-                    "SetGlobalNumber" => (globals::Kind::Number, value),
-                    "IncrementGlobalNumber" => (globals::Kind::Number, current.wrapping_add(value)),
-                    _ => (globals::Kind::Number, current.wrapping_sub(value)),
-                };
-                g.set(&n, k, new);
+                if let Some(n) = globals::name_arg(string(a, 0)?) {
+                    let g = &mut self.server().globals;
+                    let current = g.get(&n, globals::Kind::Number);
+                    let (k, new) = match name {
+                        "SetGlobalBoolean" => (globals::Kind::Boolean, value),
+                        "SetGlobalNumber" => (globals::Kind::Number, value),
+                        "IncrementGlobalNumber" => (globals::Kind::Number, current.wrapping_add(value)),
+                        _ => (globals::Kind::Number, current.wrapping_sub(value)),
+                    };
+                    g.set(&n, k, new);
+                }
                 void()
             }
             "GetGlobalString" => match globals::name_arg(string(a, 0)?) {
                 Some(n) => push(vec![Value::String(self.runner.server.globals.string(&n).map(text).unwrap_or_default())]),
-                None => Answer::NotModelled("an empty global name"),
+                None => push(vec![Value::String(String::new())]),
             },
             "SetGlobalString" => {
                 if let Some(n) = globals::name_arg(string(a, 0)?) {
@@ -773,7 +774,8 @@ impl Host<'_> {
             // : the player's pending input (none in the simulation).
             "GetUserActionsPending" => int_answer(0),
             "GetPartyMemberByIndex" => obj(self.party_index(int(a, 0)?)),
-            "GetPartyLeader" | "GetPCSpeaker" => obj(self.party_index(0)),
+            "GetPartyLeader" => obj(self.party_index(0)),
+            "GetPCSpeaker" => obj(INVALID),
             "GetPartyMemberCount" => int_answer(if self.runner.server.party.client_ready { self.runner.server.party.client_slots.len() as i32 } else { 0 }),
             "IsObjectPartyMember" => {
                 let id = object(a, 0)?;
@@ -868,9 +870,15 @@ impl Host<'_> {
             "GetIsConversationActive" => int_answer(0),
             "GetIsInConversation" => int_answer(0),
             "IsMeditating" => int_answer(0),
-            "GetAttackTarget" | "GetAttemptedAttackTarget" | "GetAttemptedSpellTarget" | "GetAttemptedMovementTarget" | "GetLastHostileTarget" => {
-                obj(INVALID)
+            "GetAttackTarget" | "GetAttemptedAttackTarget" => {
+                let target = crate::combat::field(self.runner, me, tsl_combat::creature_field::ATTACK_TARGET);
+                obj(if target == 0 { INVALID } else { target })
             }
+            "GetLastHostileTarget" => {
+                let target = crate::combat::field(self.runner, me, tsl_combat::creature_field::LAST_ATTACK_TARGET);
+                obj(if target == 0 { INVALID } else { target })
+            }
+            "GetAttemptedSpellTarget" | "GetAttemptedMovementTarget" => obj(INVALID),
             "GetCurrentAction" => {
                 let id = object(a, 0)?;
                 if self.placed(id).is_none() {
@@ -962,9 +970,10 @@ impl Host<'_> {
                 match self.placed(id) {
                     Some(Thing::Door(d)) if usable && d.is_static == 0 => match action {
                         0 => int_answer((d.object.animation == crate::walk::DOOR_CLOSED && d.locked == 0) as i32),
+                        1 => int_answer((d.locked != 0 && d.key_required == 0 && self.runner.can_use_security(me)) as i32),
                         2 => int_answer((d.object.plot == 0) as i32),
                         3 => int_answer(1),
-                        1 | 4 => Answer::NotModelled("GetIsDoorActionPossible's unlock or power"),
+                        4 => int_answer((d.locked != 0 && d.object.plot == 0) as i32),
                         _ => int_answer(0),
                     },
                     _ => int_answer(0),
@@ -976,6 +985,56 @@ impl Host<'_> {
                 Some(kind::PLACEABLE) => self.runner.server.state(me).map_or(INVALID, |s| s.records.used_by),
                 _ => INVALID,
             }),
+            "GetLastOpenedBy" => {
+                let who = match self.kind_of(me) {
+                    Some(kind::PLACEABLE) => self
+                        .runner
+                        .server
+                        .state(me)
+                        .and_then(|s| s.handler_fields.get(&(tsl_events::handlers::placeable::field::LAST_OPENED.offset, 4)).copied())
+                        .unwrap_or_else(|| self.runner.server.state(me).map_or(INVALID, |s| s.records.used_by)),
+                    Some(kind::DOOR) => self
+                        .runner
+                        .server
+                        .state(me)
+                        .and_then(|s| s.handler_fields.get(&(tsl_events::handlers::door::field::LAST_USED.offset, 4)).copied())
+                        .unwrap_or(INVALID),
+                    Some(kind::STORE) => match self.placed(me) {
+                        Some(Thing::Store(s)) => s.last_opener.0,
+                        _ => INVALID,
+                    },
+                    _ => INVALID,
+                };
+                obj(if who == 0 { INVALID } else { who })
+            }
+            "GetLastClosedBy" => {
+                let who = match self.kind_of(me) {
+                    Some(kind::PLACEABLE) => self
+                        .runner
+                        .server
+                        .state(me)
+                        .and_then(|s| s.handler_fields.get(&(tsl_events::handlers::placeable::field::LAST_CLOSED.offset, 4)).copied())
+                        .unwrap_or(INVALID),
+                    Some(kind::DOOR) => self
+                        .runner
+                        .server
+                        .state(me)
+                        .and_then(|s| s.handler_fields.get(&(tsl_events::handlers::door::field::LAST_CLOSED.offset, 4)).copied())
+                        .unwrap_or(INVALID),
+                    _ => INVALID,
+                };
+                obj(if who == 0 { INVALID } else { who })
+            }
+            "GetLastPlayerDied" => {
+                let mod_id = self.runner.server.module.id;
+                let who = self
+                    .runner
+                    .server
+                    .state(mod_id)
+                    .and_then(|s| s.handler_fields.get(&(tsl_events::handlers::module::field::LAST_PLAYER_DIED.offset, 4)).copied())
+                    .unwrap_or(INVALID);
+                obj(if who == 0 { INVALID } else { who })
+            }
             "GetLocked" => int_answer(match self.placed(object(a, 0)?) {
                 Some(Thing::Door(d)) => d.locked as i32,
                 Some(Thing::Placeable(p)) => p.locked as i32,
@@ -1019,6 +1078,117 @@ impl Host<'_> {
                 Some(c) => int_answer(c.stats.good_evil as i32),
                 None => int_answer(0),
             },
+            "SetGoodEvilValue" => {
+                let (target, align) = (object(a, 0)?, int(a, 1)?);
+                let clamped = align.clamp(0, 100) as u16;
+                let mut is_pc = false;
+                if let Some(Thing::Creature(c)) = self.runner.server.area.as_mut().and_then(|area| area.objects.get_mut(&ObjectId(target))) {
+                    c.data.stats.good_evil = clamped;
+                    is_pc = c.data.player_created != 0 || c.data.stats.is_pc != 0;
+                }
+                if is_pc {
+                    commands::globals::set_value_number(&mut self.runner.server.globals, b"G_PC_Align_Val", clamped as u8);
+                    let npcs: Vec<u32> = (0..12).filter_map(|n| self.runner.server.party.creature_of_npc(n)).collect();
+                    for npc_id in npcs {
+                        crate::party_world::refresh_companion_alignment(self.runner, npc_id);
+                    }
+                }
+                void()
+            }
+            "AdjustCreatureAttributes" => {
+                let (target, attr, amount) = (object(a, 0)?, int(a, 1)?, int(a, 2)?);
+                // NWScript ABILITY_* order (STR=0, DEX=1, CON=2, INT=3, WIS=4, CHA=5)
+                // maps to tsl-world ABILITIES order (Str=0, Dex=1, Int=2, Wis=3, Con=4, Cha=5).
+                const ABILITY_MAP: [usize; 6] = [0, 1, 4, 2, 3, 5];
+                if let Some(&slot) = usize::try_from(attr).ok().and_then(|i| ABILITY_MAP.get(i))
+                    && let Some(Thing::Creature(c)) = self.runner.server.area.as_mut().and_then(|area| area.objects.get_mut(&ObjectId(target)))
+                {
+                    let cur = i32::from(c.data.stats.abilities[slot]);
+                    let next = cur.saturating_add(amount).clamp(1, 255) as u8;
+                    c.data.stats.abilities[slot] = next;
+                    c.data.stats.rules.ability_modifiers[attr as usize] = (i32::from(next) - 10).div_euclid(2) as i8;
+                }
+                void()
+            }
+            "AdjustCreatureSkills" => {
+                let (target, skill, amount) = (object(a, 0)?, int(a, 1)?, int(a, 2)?);
+                if let Ok(idx) = usize::try_from(skill)
+                    && idx < 32
+                    && let Some(Thing::Creature(c)) = self.runner.server.area.as_mut().and_then(|area| area.objects.get_mut(&ObjectId(target)))
+                {
+                    let ranks = &mut c.data.stats.rules.skill_ranks;
+                    if ranks.len() <= idx {
+                        ranks.resize(idx + 1, 0);
+                    }
+                    ranks[idx] = i32::from(ranks[idx]).saturating_add(amount).clamp(0, 127) as i8;
+                }
+                void()
+            }
+            "SetForfeitConditions" => {
+                let flags = int(a, 0)?;
+                self.runner.server.presentation.forfeit_conditions = flags;
+                if flags == 0 {
+                    self.runner.server.presentation.last_forfeit_violation = 0;
+                }
+                void()
+            }
+            "GetLastForfeitViolation" => int_answer(self.runner.server.presentation.last_forfeit_violation),
+            "DisableMap" => {
+                let flag = if a.is_empty() { 0 } else { int(a, 0)? };
+                self.runner.server.presentation.map_disabled = flag != 0;
+                void()
+            }
+            "IsCreditSequenceInProgress" => int_answer(self.runner.server.presentation.credits_in_progress as i32),
+            "SetTrapDetectedBy" => {
+                let (trap, detector) = (object(a, 0)?, object(a, 1)?);
+                if self.placed(trap).is_some() && self.placed(detector).is_some() {
+                    let mut who = vec![detector];
+                    if self.runner.party_member(detector) {
+                        for &m in &self.runner.server.party.creatures {
+                            if !who.contains(&m) {
+                                who.push(m);
+                            }
+                        }
+                    }
+                    let found = &mut self.runner.server.state_mut(trap).trap_found_by;
+                    for id in who {
+                        if !found.contains(&id) {
+                            found.push(id);
+                        }
+                    }
+                    int_answer(1)
+                } else {
+                    int_answer(0)
+                }
+            }
+            "IsRunning" => {
+                let id = object(a, 0)?;
+                let running = self.creature(id).is_some()
+                    && self.runner.server.state(id).is_some_and(|s| s.motion.movement_state == 2 && s.actions.nodes.front().is_some_and(|n| n.kind == commands::actions::kind::MOVE_TO_POINT && (n.word(5) & 1) != 0));
+                int_answer(running as i32)
+            }
+            "FaceObjectAwayFromObject" => {
+                let (facer, away) = (object(a, 0)?, object(a, 1)?);
+                if let (Some(fp), Some(ap)) = (self.position(facer), self.position(away)) {
+                    let dx = fp[0] - ap[0];
+                    let dy = fp[1] - ap[1];
+                    let len = (dx * dx + dy * dy).sqrt();
+                    if len > 1e-4
+                        && let Some(t) = self.runner.server.area.as_mut().and_then(|area| area.objects.get_mut(&ObjectId(facer)))
+                    {
+                        t.object_mut().set_orientation([dx / len, dy / len, 0.0].map(f32::to_bits));
+                    }
+                }
+                void()
+            }
+            "GetSpellForcePointCost" => {
+                let spell = self.creature(me).map(|c| c.effect_fields.effect_spell_id).unwrap_or(-1);
+                let cost = usize::try_from(spell)
+                    .ok()
+                    .and_then(|i| self.runner.server.rules.rule_tables.as_ref()?.spells.get(i))
+                    .map_or(0, |s| s.force_cost as i32);
+                int_answer(cost)
+            }
             "GetAppearanceType" => int_answer(self.creature(object(a, 0)?).map_or(0, |c| c.appearance.appearance_type as i32)),
             "ChangeObjectAppearance" => {
                 let target = object(a, 0)?;

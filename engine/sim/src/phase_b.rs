@@ -618,6 +618,18 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             if get_global(runner, GLOBAL_PIR_STAGE) == PIR_UNTOUCHED {
                 set_global(runner, GLOBAL_PIR_STAGE, PIR_ACTIVE);
             }
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::RepublicConvoyEscort,
+            );
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::TelosExchangeAmbush,
+            );
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::PeragusDebris,
+            );
             Some(None)
         }
         S_PIR_START_EXC => {
@@ -628,6 +640,18 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             if get_global(runner, GLOBAL_PIR_STAGE) == PIR_UNTOUCHED {
                 set_global(runner, GLOBAL_PIR_STAGE, PIR_ACTIVE);
             }
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::NarShaddaaConvoy,
+            );
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::NalHuttaYachtHeist,
+            );
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::ExchangeShadowFleet,
+            );
             Some(None)
         }
         S_PIR_FIN_LS => {
@@ -694,6 +718,14 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 set_global(runner, GLOBAL_PIR_STAGE, PIR_LEDGER_FOUND);
                 award_xp(runner, owner, 400);
             }
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::OnderonBlockade,
+            );
+            let _ = crate::phase_d::discover_space_mission(
+                runner,
+                crate::phase_d::StarfighterMission::DxunMandalorianRaid,
+            );
             Some(None)
         }
 
@@ -776,6 +808,12 @@ fn spawn_placeable(
     conversation: &str,
 ) -> u32 {
     if let Some(existing) = find_placeable_by_tag(runner, tag.as_bytes()) {
+        if !template.is_empty()
+            && let Some(Thing::Placeable(p)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(existing)))
+            && p.template[0] == 0
+        {
+            p.template = resref16(template);
+        }
         return existing;
     }
     let id = runner.server.ids.allocate(false);
@@ -940,6 +978,13 @@ fn spawn_npc(
 /// Equips a real KOTOR II weapon `.uti` directly into right-hand equipment slot `0x10` so combat
 /// bosses visually wield and attack with their signature weapon instead of fighting bare-handed.
 fn equip_right_hand_weapon(runner: &mut Runner, creature_id: u32, uti_resref: &str) {
+    // Skip re-creating/equipping on save reload if right-hand weapon slot (0x10) is already filled.
+    if runner
+        .creature_of(creature_id)
+        .is_some_and(|c| c.data.equipment.iter().any(|(slot, _)| *slot == 0x10))
+    {
+        return;
+    }
     let _ = runner.engine_call(
         "CreateItemOnObject",
         &[
@@ -1554,36 +1599,41 @@ pub fn build_nilo_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_MUS_IS_LS), link(1, S_MUS_IS_UND), rlink(2)], entries, replies)
 }
 
-/// 5. TSF Inspector *Varek* (`pr_pir_varek`, `202tel` Citadel) — Space Piracy Light Side Law Enforcement track!
+/// 5. TSF Inspector *Varek* (`pr_pir_varek`, `202tel` Citadel) — Space Piracy Light Side Law Enforcement track
+///    + Telos Asteroid Belt TSF Exchange Ambush contract briefing & post-mission reactions!
 pub fn build_varek_dlg() -> Dlg {
+    use crate::telos_ambush::{
+        S_TA_IS_BOARDING, S_TA_IS_DARK, S_TA_IS_ESCORT, S_TA_IS_LIGHT, S_TA_IS_UND_DONE,
+        S_TA_LAUNCH_AMBUSH, S_TA_RESUME_BOARD,
+    };
     let entries = vec![
-        // E0: Post-Light Side resolution
+        // E0: Post-Light Side resolution (Space Piracy ledger)
         voiced_entry(
             "By the Force... Muunilinst routing signatures! The InterGalactic Banking Clan used shell companies to hire Exchange pirates--starving worlds so they'd beg for predatory loans! Take your Republic bounty--the Senate is going to burn over this.",
             "pr_pir_var_ls",
             "",
-            vec![rlink(3)],
+            vec![rlink(4), link(5, S_TA_IS_BOARDING), link(6, S_TA_IS_ESCORT), link(7, S_TA_IS_DARK), link(8, S_TA_IS_LIGHT), link(9, S_TA_IS_UND_DONE), rlink(3)],
         ),
         // E1: Has IGBC Shell Ledger ready to deliver!
         voiced_entry(
             "Any sign of that pirate telemetry crate in Onderon's Merchant Quarter? Without the encrypted shipping ledger, our prosecutors can't touch whoever is bankrolling the raids.",
             "pr_pir_var_wt",
             "",
-            vec![rlink(2), rlink(3)],
+            vec![rlink(2), rlink(4), link(5, S_TA_IS_BOARDING), rlink(3)],
         ),
         // E2: Active investigation reminder
         voiced_entry(
             "Any sign of that pirate telemetry crate in Onderon's Merchant Quarter? Without the encrypted shipping ledger, our prosecutors can't touch whoever is bankrolling the raids.",
             "pr_pir_var_wt",
             "",
-            vec![rlink(3)],
+            vec![rlink(4), link(5, S_TA_IS_BOARDING), link(6, S_TA_IS_ESCORT), link(7, S_TA_IS_DARK), link(8, S_TA_IS_LIGHT), link(9, S_TA_IS_UND_DONE), rlink(3)],
         ),
         // E3: Initial law-enforcement briefing
         voiced_entry(
             "Citizen--Inspector Varek, Telos Security Force. Organized pirates have been gutting Republic supply freighters with surgical precision. Our trace points to an Exchange relay crate in Onderon's Merchant Quarter. Seize its ledger and I'll pay a Republic bounty.",
             "pr_pir_var_hi",
             "",
-            vec![rlink(0), rlink(1)],
+            vec![rlink(0), rlink(4), link(5, S_TA_IS_BOARDING), link(6, S_TA_IS_ESCORT), link(7, S_TA_IS_DARK), link(8, S_TA_IS_LIGHT), link(9, S_TA_IS_UND_DONE), rlink(1)],
         ),
         // E4: Delivering the IGBC Shell Ledger (LS resolution!)
         voiced_entry(
@@ -1592,16 +1642,67 @@ pub fn build_varek_dlg() -> Dlg {
             S_PIR_FIN_LS,
             vec![rlink(3)],
         ),
+        // E5: Telos Asteroid Belt TSF Exchange Ambush Briefing!
+        voiced_entry(
+            "We just tracked two Exchange supply frigates running illegal spice and stolen Restoration kolto through the asteroid belt outside Telos. They're bristling with missile launchers, defense turrets, and fighter escorts. Strip their weapons without blowing the hulls, clear the fighters, and escort the disarmed frigates back to Citadel Station for TSF arrest -- ready to scramble the Ebon Hawk?",
+            "pr_pir_var_hi",
+            "",
+            vec![rlink(10), rlink(3)],
+        ),
+        // E6: Standard TSF Escort Debrief Reaction
+        voiced_entry(
+            "Textbook orbital interdiction! Both disarmed Exchange frigates docked cleanly in TSF detention bays with every crate of evidence intact. Lieutenant Grenn is already drafting the warrants -- Citadel Station owes you one.",
+            "pr_pir_var_ls",
+            "",
+            vec![rlink(3)],
+        ),
+        // E7: Dark Side Contraband Plunder Reaction
+        voiced_entry(
+            "Our orbital scopes saw what you did out in that asteroid belt. You didn't disarm those frigates -- you vaporized the crews and scooped the illegal Exchange cargo straight into your own hold! TSF can't prove it in court, but don't expect a medal on Citadel Station.",
+            "pr_pir_var_wt",
+            "",
+            vec![rlink(3)],
+        ),
+        // E8: Light Side Mercy Reaction
+        voiced_entry(
+            "You let the Exchange crews flee the belt instead of gunning them down. Half my squad wanted collars, yet we still recovered their jettisoned contraband buoys without a bloodbath. I suppose mercy still counts for something out here.",
+            "pr_pir_var_wt",
+            "",
+            vec![rlink(3)],
+        ),
+        // E9: Undivided Force-Sight Tribunal Reaction
+        voiced_entry(
+            "By the Force... our boarding cutters just retrieved the Iron Ledger after your distress beacon. Every captive rescued, the forged-transponder navigator bound with his own ledger, and the Exchange killers answered under Citadel Code 904 right on deck. Whatever Force sight you used out there, TSF magistrates are calling it the cleanest field tribunal in Telos history.",
+            "pr_pir_var_ls",
+            "",
+            vec![rlink(3)],
+        ),
+        // E10: Post-Undivided / Cross-Faction resolution acknowledgement (prevents quest loop!)
+        voiced_entry(
+            "Word already reached Citadel Station about the Muunilinst routing ledger. The IGBC piracy trail is blown wide open -- TSF has the shipping lanes on high alert now.",
+            "pr_pir_var_ls",
+            "",
+            vec![rlink(4), link(5, S_TA_IS_BOARDING), link(6, S_TA_IS_ESCORT), link(7, S_TA_IS_DARK), link(8, S_TA_IS_LIGHT), link(9, S_TA_IS_UND_DONE), rlink(3)],
+        ),
     ];
     let replies = vec![
         reply_node("[Light Side] I'll track down that pirate relay in Onderon's Merchant Quarter for TSF.", S_PIR_START_TSF, vec![]),
         reply_node("I have other matters on Citadel Station right now.", "", vec![]),
         reply_node("[Light Side] Here is the decrypted ledger. The InterGalactic Banking Clan funded the raids via shells.", "", vec![rlink(4)]),
         reply_node("Keep pressure on the shipping lanes, Inspector.", "", vec![]),
+        reply_node("[TSF Space Ambush] Tell me about the Exchange supply frigates in the Telos asteroid belt.", "", vec![rlink(5)]),
+        reply_node("[Undivided Tribunal] Return aboard the docked Exchange frigate 'Iron Ledger' to finish judging the crew.", S_TA_RESUME_BOARD, vec![]),
+        reply_node("[TSF Report] Both disarmed Exchange frigates have been escorted in for TSF arrest.", "", vec![rlink(6)]),
+        reply_node("[TSF Report] Those Exchange smugglers won't be troubling Telos again -- the convoy is gone.", "", vec![rlink(7)]),
+        reply_node("[TSF Report] I broke the Exchange ambush in the belt and let the surviving crews flee.", "", vec![rlink(8)]),
+        reply_node("[TSF Report] I boarded the disarmed frigate and administered Telos Law to every member of the crew.", "", vec![rlink(9)]),
+        reply_node("[LAUNCH AMBUSH] Scramble the Ebon Hawk into the Telos Asteroid Belt!", S_TA_LAUNCH_AMBUSH, vec![]),
     ];
     wrap_dlg(
         vec![
             link(0, S_PIR_IS_LS),
+            link(10, S_PIR_IS_UND),
+            link(10, S_PIR_IS_DS),
             link(1, S_PIR_HAS_LDG),
             link(2, S_PIR_IS_ACT),
             rlink(3),
@@ -1649,6 +1750,13 @@ pub fn build_zorla_dlg() -> Dlg {
             S_PIR_FIN_DS,
             vec![rlink(3)],
         ),
+        // E5: Post-Undivided / Light-Side resolution acknowledgement (prevents quest loop!)
+        voiced_entry(
+            "You blew the lid off the Muunilinst shell accounts before we could cash in. Smart play or reckless one -- either way, that ledger's burned and our contract is closed.",
+            "pr_pir_zor_wt",
+            "",
+            vec![rlink(3)],
+        ),
     ];
     let replies = vec![
         reply_node("[Dark Side] Count me in. I'll pull Captain Drax's cipher ledger on Onderon for the Exchange.", S_PIR_START_EXC, vec![]),
@@ -1659,6 +1767,8 @@ pub fn build_zorla_dlg() -> Dlg {
     wrap_dlg(
         vec![
             link(0, S_PIR_IS_DS),
+            link(5, S_PIR_IS_UND),
+            link(5, S_PIR_IS_LS),
             link(1, S_PIR_HAS_LDG),
             link(2, S_PIR_IS_ACT),
             rlink(3),

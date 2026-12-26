@@ -2237,9 +2237,11 @@ impl Scene {
             // the server's animation is shown as sent.
             let id = server.unwrap_or_else(|| c.anim.injured_variant(seen.animation.id));
             // Never clobber an active dialogue/cutscene or fire-and-forget animation (e.g. `cut001wl`,
-            // `10499` `cuthands`, `10500` `lhandchop`) with a stationary/walk locomotion sync.
+            // `10499` `cuthands`, `10500` `lhandchop`) with a stationary/walk server locomotion sync.
+            // When `server` is None (distance-guessed client locomotion without a cutscene lock),
+            // allow normal walk/run to take over.
             let in_cutscene_or_ff = c.anim.cutscene_lock
-                || matches!(c.anim.current, 1000..=0x6bf)
+                || (server.is_some() && matches!(c.anim.current, 1000..=0x6bf))
                 || t.fire_and_forget(c.anim.current, &c.anim.set);
             let in_cutscene_anim = in_cutscene_or_ff || !c.anim.queue.is_empty();
             let stalled_in_pause = !in_cutscene_anim && t.stationary(c.anim.current, &c.anim.set) && !t.stationary(id, &c.anim.set);

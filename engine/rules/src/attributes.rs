@@ -111,7 +111,8 @@ pub fn after<W: EffectLists + ?Sized>(w: &mut W, c: W::Creature, e: W::Effect, b
         4 | 5 => {
             recompute(w, s, if b.ability == 4 { Ability::Wis } else { Ability::Cha })?;
             let max = max_force_points(w, c)?;
-            w.set_force_points(s, b.force_points.wrapping_add(max.wrapping_sub(b.max_force_points)));
+            let next = (b.force_points as i32 + (max as i32 - b.max_force_points as i32)).clamp(0, i16::MAX as i32) as i16;
+            w.set_force_points(s, next);
             adjust_spell_uses_per_day(w, s, &b.spells)?;
         }
         _ => {}
@@ -174,10 +175,10 @@ pub fn adjust_spell_uses_per_day<W: EffectLists + ?Sized>(w: &mut W, s: W::Stats
         }
         let (uses, slots) = spells.get(slot as usize).copied().unwrap_or((w.slot_spell_uses(s, slot), w.slot_spell_slots(s, slot)));
         let per_day = slot_spells_per_day(w, s, slot)?;
-        let change = per_day.wrapping_sub(slots) as i8;
+        let change = per_day as i32 - slots as i32;
         w.set_slot_spell_slots(s, slot, per_day);
         if change < 0 {
-            let left = if (change as i32) < uses as i32 { (uses as i32 + change as i32) as u8 } else { 0 };
+            let left = (uses as i32 + change).max(0) as u8;
             w.set_slot_spell_uses(s, slot, left);
         }
     }

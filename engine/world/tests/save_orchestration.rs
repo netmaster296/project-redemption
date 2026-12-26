@@ -350,12 +350,11 @@ fn savegame_makes_cleans_and_refuses_slots() {
     let names = folder_names(&slot);
     assert!(!names.contains(&"pifo.ifo".to_string()), "CleanDirectory removed the .ifo: {names:?}");
     assert!(names.contains(&"corrupt".to_string()), "a file of no known type stays: {names:?}");
-    // The memorial slots: refused, nothing made.
-    for (n, tail) in [(2, "Game1"), (7, "Game6"), (11, "Game10")] {
-        let mut saved = env.load(&dir).unwrap();
-        let e = env.save_game(&mut saved, &saves, n, tail, &options).expect_err("a memorial save");
-        assert!(e.contains("memorial"), "{e}");
-        assert!(!saves.join(format!("{n:06} - {tail}")).exists());
-    }
+    // Cloud-sync folder: refused, nothing made.
+    let cloud = saves.join("cloudsaves");
+    let mut saved = env.load(&dir).unwrap();
+    let e = env.save_game(&mut saved, &cloud, 2, "Game1", &options).expect_err("cloudsaves forbidden");
+    assert!(e.contains("cloudsaves"), "{e}");
+    assert!(!cloud.join("000002 - Game1").exists());
     let _ = std::fs::remove_dir_all(&saves);
 }

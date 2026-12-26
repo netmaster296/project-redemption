@@ -55,64 +55,43 @@ impl ExoInput {
             *records = self.bank.poll(dev - 2, wrapper.controller, os);
         }
         let mut cursor = [0usize; 10];
-        let mut done = (0..n).all(|d| recs[d].is_empty());
         self.events_out = 0;
         let total: usize = (0..n).map(|d| recs[d].len()).sum();
-        // aiStack_44: the list node found for each device's current record (an index into the device kind's list).
+        // Matched event index in each device's list for the record at `cursor[d]`.
         let mut nodes: [Option<usize>; 10] = [None; 10];
-        let mut current: i32 = -1;
-        let mut sequence: u32 = 0;
         let controller = wrapper.controller;
         if total != 0 {
-            while !done {
-                let mut found = false;
+            loop {
+                // Populate `nodes[d]` independently for every device, skipping unmatched records.
                 for d in 0..n {
-                    let allowed = current == -1
-                        || d as i32 == current
-                        || recs[current as usize].len() <= cursor[current as usize];
-                    if !allowed {
-                        continue;
-                    }
-                    while !found && cursor[d] < recs[d].len() {
+                    while nodes[d].is_none() && cursor[d] < recs[d].len() {
                         let rec = recs[d][cursor[d]];
-                        nodes[d] = self.find_node(class as usize, d.min(2), rec.control);
-                        if nodes[d].is_some() {
-                            found = true;
+                        if let Some(node) = self.find_node(class as usize, d.min(2), rec.control) {
+                            nodes[d] = Some(node);
                         } else {
                             cursor[d] += 1;
                         }
                     }
                 }
-                if found {
-                    let mut picked = false;
-                    let mut d = 0;
-                    while !picked && d < n {
-                        if cursor[d] < recs[d].len() {
-                            let s = recs[d][cursor[d]].sequence;
-                            if current == -1 || sequence == s {
-                                sequence = s;
-                                current = d as i32;
-                                picked = true;
-                            }
+                // Pick the ready device with the earliest sequence number (ties broken by device index).
+                let mut best: Option<(usize, u32)> = None;
+                for d in 0..n {
+                    if nodes[d].is_some() && cursor[d] < recs[d].len() {
+                        let seq = recs[d][cursor[d]].sequence;
+                        if best.is_none_or(|(_, best_seq)| seq < best_seq) {
+                            best = Some((d, seq));
                         }
-                        d += 1;
-                    }
-                    if !picked {
-                        sequence = sequence.wrapping_add(1);
-                        current = -1;
-                    } else {
-                        let dev = current as usize;
-                        let rec = recs[dev][cursor[dev]];
-                        if let Some(node) = nodes[dev] {
-                            let list = &self.classes[class as usize].by_device[dev.min(2)];
-                            if let Some(&event) = list.get(node) {
-                                self.take_record(event, dev as u32, &rec, controller);
-                            }
-                        }
-                        cursor[dev] += 1;
                     }
                 }
-                done = (0..n).all(|d| cursor[d] >= recs[d].len());
+                let Some((dev, _)) = best else { break };
+                let rec = recs[dev][cursor[dev]];
+                if let Some(node) = nodes[dev].take() {
+                    let list = &self.classes[class as usize].by_device[dev.min(2)];
+                    if let Some(&event) = list.get(node) {
+                        self.take_record(event, dev as u32, &rec, controller);
+                    }
+                }
+                cursor[dev] += 1;
             }
         }
 
@@ -172,7 +151,8 @@ impl ExoInput {
                         r.value = value;
                         r.sent = value;
                         r.repeating = false;
-                        break;
+                        i += 1;
+                        continue;
                     }
                     r.held = r.held.wrapping_add(dt);
                     if !r.repeating {
@@ -250,12 +230,13 @@ impl ExoInput {
     /// (through the binding table), or second control, is the record's. Its place in the list.
     fn find_node(&self, class: usize, kind_index: usize, control: u32) -> Option<usize> {
         let list = &self.classes[class].by_device[kind_index];
+        let valid_control = |c: u32| kind_index != 0 || (crate::bindings::KEY_FIRST..=crate::bindings::KEY_LAST).contains(&c);
         for (i, &event) in list.iter().enumerate() {
-            let desc = self.desc(event)?;
-            if crate::bindings::code(desc.control) == Some(control) {
+            let Some(desc) = self.desc(event) else { continue };
+            if valid_control(desc.control) && crate::bindings::code(desc.control) == Some(control) {
                 return Some(i);
             }
-            if desc.is_two_control() && crate::bindings::code(desc.control2) == Some(control) {
+            if desc.is_two_control() && valid_control(desc.control2) && crate::bindings::code(desc.control2) == Some(control) {
                 return Some(i);
             }
         }

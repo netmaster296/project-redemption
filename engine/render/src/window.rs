@@ -750,12 +750,24 @@ impl SimPartySnapshot {
             }
         }
 
+        // Build ONE shared RulesView across all area creatures (zero per-hostile ctx clones!).
+        let shared_rules_view = rule_tables.zip(rules_ctx.as_ref()).map(|(tables, ctx)| {
+            let all_creatures: Vec<&tsl_world::Creature> = area
+                .objects
+                .values()
+                .filter_map(|t| match t {
+                    tsl_sim::Thing::Creature(c) => Some(&c.data),
+                    _ => None,
+                })
+                .collect();
+            tsl_world::rules_view::RulesView::new(tables, all_creatures, ctx.clone())
+        });
+
         let computed_max_hp = |c: &tsl_world::Creature| -> i32 {
-            if let (Some(tables), Some(ctx)) = (rule_tables, rules_ctx.as_ref()) {
-                let view = tsl_world::rules_view::RulesView::new(tables, vec![c], ctx.clone());
-                if let Ok(hp) = tsl_rules::creature::max_hit_points_virtual(&view, c.object.id, true) {
-                    return i32::from(hp);
-                }
+            if let Some(view) = shared_rules_view.as_ref()
+                && let Ok(hp) = tsl_rules::creature::max_hit_points_virtual(view, c.object.id, true)
+            {
+                return i32::from(hp);
             }
             c.object.max_hp as i32
         };
@@ -763,9 +775,8 @@ impl SimPartySnapshot {
         let max_hp = computed_max_hp(pc).clamp(1, i32::from(i16::MAX)) as i16;
         let current_hp = (pc.object.current_hit_points() as i32)
             .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-        let max_fp = if let (Some(tables), Some(ctx)) = (rule_tables, rules_ctx.as_ref()) {
-            let view = tsl_world::rules_view::RulesView::new(tables, vec![pc], ctx.clone());
-            tsl_rules::creature::max_force_points(&view, pc.object.id)
+        let max_fp = if let Some(view) = shared_rules_view.as_ref() {
+            tsl_rules::creature::max_force_points(view, pc.object.id)
                 .ok()
                 .unwrap_or(pc.stats.force_points as i16)
                 .max(0)
@@ -930,7 +941,7 @@ impl SimPartySnapshot {
             let max_hp = computed_max_hp(&c.data).max(hp_now).max(1);
             let h_dex_mod = ((i32::from(c.data.stats.abilities[1]) - 10).div_euclid(2)).clamp(-3, 12);
             let h_str_mod = ((i32::from(c.data.stats.abilities[0]) - 10).div_euclid(2)).clamp(-3, 12);
-            let h_lvl: i32 = c
+            let raw_class_lvl: i32 = c
                 .data
                 .stats
                 .rules
@@ -940,29 +951,69 @@ impl SimPartySnapshot {
                 .map(|cl| i32::from(cl.level))
                 .sum::<i32>()
                 .max(1);
+            // Honor KOTOR II `autobalance.2da` (`MultiplierSet` + `PCLevelAtSpawn`): auto-balanced
+            // enemies store `ClassLevel = 1` in `.git` while `tsl_rules::stats::level`,
+            // `armor_class`, and `base_attack_bonus` compute their true scaled Telos/Nar Shaddaa/
+            // Dxun combat power (e.g. Benok AC 27, Lv 7-8, +11 AB instead of Lv 1 / AC 13 / +1 AB!).
+            let h_lvl = shared_rules_view
+                .as_ref()
+                .and_then(|v| tsl_rules::stats::level(v, oid, false).ok())
+                .map(|l| i32::from(l).max(raw_class_lvl))
+                .unwrap_or_else(|| {
+                    let cr = f32::from_bits(c.data.stats.challenge_rating);
+                    let cr_lvl = if cr.is_finite() && cr > 1.0 { cr.round() as i32 } else { 1 };
+                    let spawn_lvl = if c.data.multiplier_set != 0 && c.data.pc_level_at_spawn > 0 {
+                        ((f32::from(c.data.pc_level_at_spawn) * 0.75).floor() as i32).max(1)
+                    } else {
+                        1
+                    };
+                    raw_class_lvl.max(spawn_lvl).max(cr_lvl)
+                })
+                .clamp(1, 50);
             let h_armor_ac = c
                 .data
                 .equipment
                 .iter()
                 .find(|(slot, _)| *slot == 0x02)
                 .map_or(0, |(_, it)| i32::from(it.body_variation).clamp(0, 9));
-            let h_ac = (10 + i32::from(c.data.stats.natural_ac) + h_armor_ac + h_dex_mod.max(0)).clamp(10, 34);
-            let h_ab = ((h_lvl * 3) / 4 + h_str_mod.max(h_dex_mod)).clamp(1, 30);
+            let fallback_ac = 10 + i32::from(c.data.stats.natural_ac) + h_armor_ac + h_dex_mod.max(0);
+            let h_ac = shared_rules_view
+                .as_ref()
+                .and_then(|v| tsl_rules::creature::armor_class(v, oid).ok())
+                .map(i32::from)
+                .unwrap_or(fallback_ac)
+                .clamp(10, 42);
+            let h_atk_stat = if wields_blaster { h_dex_mod } else { h_str_mod.max(h_dex_mod) };
+            let h_ab = shared_rules_view
+                .as_ref()
+                .and_then(|v| tsl_rules::stats::base_attack_bonus(v, oid).ok())
+                .map(|bab| (bab as i32) + h_atk_stat)
+                .unwrap_or_else(|| (h_lvl * 3) / 4 + h_atk_stat)
+                .clamp(1, 40);
             let pc_pos = pc.object.position();
             let h_pos = c.data.object.position();
-            let pc_eye = [pc_pos[0], pc_pos[1], pc_pos[2] + 1.35];
-            let h_eye = [h_pos[0], h_pos[1], h_pos[2] + 1.35];
-            let los_blocked = tsl_walkmesh::clear_line_of_sight_whole(
-                &area.walkmesh,
-                area,
-                pc_eye,
-                h_eye,
-                vec![pc_id, cid],
-                None,
-                false,
-            )
-            .map(|los| !los.clear)
-            .unwrap_or(false);
+            let dx = h_pos[0] - pc_pos[0];
+            let dy = h_pos[1] - pc_pos[1];
+            // Skip expensive full-area walkmesh + 95-placeable LOS raycasts for distant off-room
+            // hostiles beyond 28 m (max discovery range is ~22 m) to eliminate frame hitching in
+            // dense interior modules like `208tel` Bumani Exchange Corp!
+            let los_blocked = if dx * dx + dy * dy > 28.0 * 28.0 {
+                true
+            } else {
+                let pc_eye = [pc_pos[0], pc_pos[1], pc_pos[2] + 1.35];
+                let h_eye = [h_pos[0], h_pos[1], h_pos[2] + 1.35];
+                tsl_walkmesh::clear_line_of_sight_whole(
+                    &area.walkmesh,
+                    area,
+                    pc_eye,
+                    h_eye,
+                    vec![pc_id, cid],
+                    None,
+                    false,
+                )
+                .map(|los| !los.clear)
+                .unwrap_or(false)
+            };
             hostiles.push(SimHostileRef {
                 sim_id: cid,
                 scene_inst: resolve_inst(cid, &c.data, false),
@@ -1069,7 +1120,13 @@ impl SimPartySnapshot {
             .iter()
             .find(|(slot, _)| *slot == 0x02)
             .map_or(0, |(_, it)| i32::from(it.body_variation).clamp(0, 9));
-        let pc_ac = (10 + i32::from(pc.stats.natural_ac) + pc_armor_ac + pc_dex_mod).clamp(8, 38);
+        let fallback_pc_ac = 10 + i32::from(pc.stats.natural_ac) + pc_armor_ac + pc_dex_mod;
+        let pc_ac = shared_rules_view
+            .as_ref()
+            .and_then(|v| tsl_rules::creature::armor_class(v, ObjectId(pc_id)).ok())
+            .map(i32::from)
+            .unwrap_or(fallback_pc_ac)
+            .clamp(8, 45);
         let closed_door_boxes: Vec<([f32; 3], [f32; 3])> = area
             .statics
             .iter()
@@ -1166,6 +1223,13 @@ pub trait PlaytestHook {
 
     /// Syncs the latest authoritative PC, party, weapon, and area hostile snapshot from `tsl-sim`.
     fn sync_sim_snapshot(&mut self, _snap: &SimPartySnapshot) {}
+
+    /// Number of active beneficial buffs currently running in Redeemed Combat (e.g. Force Speed,
+    /// Knight Speed, Valor, Energy/Force Resistance, Stims) so the vanilla KOTOR II party portrait
+    /// renders its classic blue up-arrow effect indicator (`lbl_micomeff02` / `LBL_CMBTEFCTINC1`).
+    fn active_good_buff_count(&self) -> u8 {
+        0
+    }
 
     /// Optional writeback of Redeemed combat `(current_hp, current_fp)` back into `tsl-sim`.
     fn take_sim_vitals_sync(&mut self) -> Option<(i16, i16)> {
@@ -1835,6 +1899,10 @@ pub struct Viewer {
     /// space combat) owned directly by `Viewer` so launching works identically in Classic Combat,
     /// Redeemed Combat, and strict Vanilla mode without ever softlocking behind `is_live_enabled`.
     arcade: crate::phase_d_arcade::PhaseDArcadeHost,
+    /// Keeps the swapchain pure cinema black for a few handoff frames right after a campaign
+    /// space-combat fade-to-black so stale `421dxn` / `505ond` turret geometry NEVER flashes
+    /// before the Dxun escape/landing Bink movies (`OndScn03` + `OndMov03`) start playing!
+    arcade_black_handoff: u8,
     /// A module move the overlay's simulation handed over while its movies were still to play:
     /// taken once they are over (`Overlay::movies_pending`).
     pending_travel: Option<tsl_sim::transition::Destination>,
@@ -1941,12 +2009,16 @@ impl Viewer {
             self.sync_overlay_hud_flags();
             return;
         }
-        // Flush PC HP/FP and damaged enemy HP back into `tsl-sim` BEFORE switching to Classic
-        // so toggling `F7` mid-fight preserves exact damage and Force expenditure seamlessly!
+        // Flush pending kills, PC HP/FP, and damaged enemy HP back into `tsl-sim` BEFORE switching to Classic
+        // so toggling `F7` mid-fight preserves exact kills, damage, and Force expenditure seamlessly!
         if !enabled {
+            let kills = pt.take_sim_kills();
             let vitals = pt.take_sim_vitals_sync();
             let enemy_hps = pt.take_sim_enemy_hp_sync();
             if let Some(o) = self.overlay.as_mut() {
+                for killed_id in kills {
+                    o.kill_sim_creature(killed_id, &mut self.scene);
+                }
                 if let Some((hp, fp)) = vitals {
                     o.sync_pc_vitals(hp, fp);
                 }
@@ -1956,6 +2028,7 @@ impl Viewer {
             }
         }
         pt.set_live_enabled(enabled, announce, &mut self.scene, self.play.as_mut());
+        self.scene.sabers.set_redeemed_trails(enabled);
         let (_, _, ui_capturing) = self.overlay_input_state();
         if !ui_capturing {
             self.paused = false;
@@ -2092,6 +2165,7 @@ impl Viewer {
             playtest_battle_music: false,
             takeover: None,
             arcade: crate::phase_d_arcade::PhaseDArcadeHost::new(),
+            arcade_black_handoff: 0,
             pending_travel: None,
             active: None,
             window: None,
@@ -2180,16 +2254,60 @@ impl Viewer {
     }
 
     fn flush_arcade_completion(&mut self) {
-        if let Some(done) = self.arcade.take_completion() {
+        let mut drained = false;
+        while let Some(done) = self.arcade.take_completion() {
+            drained = true;
+            let campaign_handoff = matches!(
+                done,
+                crate::phase_d_arcade::ArcadeCompletion::Starfighter {
+                    campaign_segment: Some(_),
+                    ..
+                }
+            );
             let out = match done {
-                crate::phase_d_arcade::ArcadeCompletion::Swoop { track, place, best_lap_s } => {
-                    tsl_sim::phase_d::ArcadeOutcome::Swoop { track, place, best_lap_s }
+                crate::phase_d_arcade::ArcadeCompletion::Swoop { track, league, place, best_lap_s } => {
+                    tsl_sim::phase_d::ArcadeOutcome::Swoop { track, league, place, best_lap_s }
                 }
-                crate::phase_d_arcade::ArcadeCompletion::Starfighter { mission, won, score } => {
-                    tsl_sim::phase_d::ArcadeOutcome::Starfighter { mission, won, score }
-                }
+                crate::phase_d_arcade::ArcadeCompletion::Starfighter {
+                    mission,
+                    won,
+                    score,
+                    final_loadout,
+                    restock_spent,
+                    loot_credits,
+                    fighter_loot_drops,
+                    neutral_loot_drops,
+                    ace_killed,
+                    escaped_to_dxun,
+                    dark_side_points,
+                    ambush_resolution,
+                    contraband_pods,
+                    frigates_disarmed,
+                    campaign_segment,
+                } => tsl_sim::phase_d::ArcadeOutcome::Starfighter {
+                    mission,
+                    won,
+                    score,
+                    final_loadout,
+                    restock_spent,
+                    loot_credits,
+                    fighter_loot_drops,
+                    neutral_loot_drops,
+                    ace_killed,
+                    escaped_to_dxun,
+                    dark_side_points,
+                    ambush_resolution,
+                    contraband_pods,
+                    frigates_disarmed,
+                    campaign_segment,
+                },
             };
             tsl_sim::phase_d::push_arcade_outcome(out);
+            if campaign_handoff {
+                self.arcade_black_handoff = 8;
+            }
+        }
+        if drained {
             self.keys.clear();
             self.left_held = false;
             self.look_raw = false;
@@ -2231,6 +2349,11 @@ impl Viewer {
                 let _ = self.arcade.on_pad(&frame);
             }
             self.arcade.step(arcade_dt);
+            if let Some(pad) = self.pad.as_mut()
+                && let Some((left, right, ms)) = self.arcade.take_rumble()
+            {
+                pad.rumble(left, right, ms);
+            }
             self.flush_arcade_completion();
             return;
         }
@@ -2352,7 +2475,7 @@ impl Viewer {
                     && self.last_sim_snap.as_ref().is_some_and(|snap| snap.pc_id != controlled)
             });
         if self.playtest.is_some()
-            && (self.sim_snap_dirty || pc_switched || self.last_sim_snap.is_none() || self.sim_snap_elapsed >= 0.10)
+            && (self.sim_snap_dirty || pc_switched || self.last_sim_snap.is_none() || self.sim_snap_elapsed >= 0.15)
         {
             self.sim_snap_dirty = false;
             self.sim_snap_elapsed = 0.0;
@@ -2460,6 +2583,7 @@ impl Viewer {
                 }
                 let hide_vanilla_hud = pt.wants_combat_hud();
                 let hide_vanilla_action_bar = pt.wants_hide_vanilla_action_bar();
+                let active_good_buffs = if pt.is_live_enabled() { pt.active_good_buff_count() } else { 0 };
                 let bark_req = pt.take_bark_request();
                 let medpac_req = pt.take_medpac_use_request();
                 let mine_req = pt.take_mine_use_request();
@@ -2468,6 +2592,7 @@ impl Viewer {
                     o.set_hide_vanilla_hud(hide_vanilla_hud);
                     o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
                     o.set_redeemed_combat_engaged(pt.is_live_enabled() && want_battle);
+                    o.set_redeemed_buff_count(active_good_buffs);
                     if let Some((text, dur)) = bark_req {
                         o.show_bark(&text, dur);
                     }
@@ -3148,6 +3273,7 @@ impl Viewer {
 
     fn go_to(&mut self, destination: &tsl_sim::transition::Destination) {
         self.pending_travel = None;
+        self.arcade_black_handoff = 0;
         if self.load_module.is_none() || self.play.is_none() {
             return;
         }
@@ -3356,8 +3482,10 @@ impl Viewer {
     /// Returns `true` when Escape requested exiting the viewer.
     fn handle_key(&mut self, code: KeyCode, pressed: bool, repeat: bool, text: Option<&str>) -> bool {
         if self.arcade.is_active() {
-            let _ = self.arcade.on_key(code, pressed);
-            self.flush_arcade_completion();
+            if !(pressed && repeat) {
+                let _ = self.arcade.on_key(code, pressed);
+                self.flush_arcade_completion();
+            }
             return false;
         }
         let (_, _, ui_capturing) = self.overlay_input_state();
@@ -3609,6 +3737,7 @@ impl ApplicationHandler for Viewer {
                     if let Some(o) = self.overlay.as_mut() {
                         o.focus_lost();
                     }
+                    self.arcade.on_focus_lost();
                 }
                 if let Some(t) = self.takeover.as_mut() {
                     t.focus(gained);
@@ -3668,6 +3797,10 @@ impl ApplicationHandler for Viewer {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let window = self.active.as_ref().map_or((self.options.width, self.options.height), |a| (a.config.width, a.config.height));
+                if self.arcade.is_active() {
+                    let _ = self.arcade.on_cursor_moved(position.x as f32, position.y as f32, window);
+                    return;
+                }
                 if let Some(pt) = self.playtest.as_mut() {
                     pt.on_mouse_move(position.x as f32, position.y as f32, window);
                 }
@@ -3703,6 +3836,9 @@ impl ApplicationHandler for Viewer {
                 self.handle_mouse_button(MouseButton::Left, state == ElementState::Pressed);
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.arcade.is_active() {
+                    return;
+                }
                 let up = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y > 0.0,
                     MouseScrollDelta::PixelDelta(p) => p.y > 0.0,
@@ -3737,6 +3873,9 @@ impl ApplicationHandler for Viewer {
                     && let Some(o) = self.overlay.as_mut()
                 {
                     self.takeover = o.takeover();
+                    if self.takeover.is_some() {
+                        self.arcade_black_handoff = 0;
+                    }
                 }
                 if let Some(t) = self.takeover.as_mut() {
                     let live = t.step();
@@ -3780,6 +3919,27 @@ impl ApplicationHandler for Viewer {
                 if self.arcade.is_active() {
                     self.arcade.draw(&a.gpu.device, &a.gpu.queue, &view, a.config.format, (a.config.width, a.config.height));
                     frame.present();
+                    return;
+                }
+                if self.arcade_black_handoff > 0 || self.pending_travel.is_some() {
+                    let mut encoder = a.gpu.device.create_command_encoder(&Default::default());
+                    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("space combat cinema black handoff"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    }));
+                    a.gpu.queue.submit([encoder.finish()]);
+                    frame.present();
+                    self.arcade_black_handoff = self.arcade_black_handoff.saturating_sub(1);
                     return;
                 }
                 let mut options = self.options.clone();
@@ -3865,18 +4025,22 @@ impl ApplicationHandler for Viewer {
                 },
             }
         }
-        // SetMousePos's warp (the screens' through the overlay, the input layer's through exo_backend's devices): the
-        // system cursor moved to the window's (x, height - 1 - y). Only a real window that has the focus moves it (a
-        // window in the background leaves the user's cursor alone).
+        // SetMousePos's warp: `warp_pending` (from overlay) is bottom-up and flipped by `warp_position`,
+        // while `exo_warp` (from `WinitDevices::warp_cursor`) is already top-down client `(x, y)`.
         let exo_warp = self.exo.as_mut().and_then(|e| e.devices.warp_request.take());
-        if let (Some((x, y)), Some(a)) = (self.warp_pending.take().or(exo_warp), &self.active) {
+        let target_warp = self
+            .warp_pending
+            .take()
+            .map(|p| (p, true))
+            .or_else(|| exo_warp.map(|p| (p, false)));
+        if let (Some(((x, y), flip_y)), Some(a)) = (target_warp, &self.active) {
             let height = a.window.inner_size().height as i32;
             if a.window.has_focus() {
-                let (tx, ty) = crate::overlay::warp_position((x, y), height);
+                let (tx, ty) = if flip_y { crate::overlay::warp_position((x, y), height) } else { (x, y) };
                 let to = winit::dpi::PhysicalPosition::new(tx, ty);
                 match a.window.set_cursor_position(to) {
                     Ok(()) => println!("window: the cursor moved to ({}, {}) (SetMousePos)", to.x, to.y),
-                    Err(e) => eprintln!("window: the cursor was not moved to ({x}, {}): {e}", height - 1 - y),
+                    Err(e) => eprintln!("window: the cursor was not moved to ({tx}, {ty}): {e}"),
                 }
             } else {
                 println!("window: the cursor warp to ({x}, {}) left: the window has no focus", height - 1 - y);
@@ -4033,6 +4197,8 @@ mod redeemed_platform_tests {
             summary_suppressed: 0,
             excited_durations: None,
             pending_level_dlg: false,
+            pending_emperor_dlg: None,
+            classic_vanilla_only: false,
             coop_players: Vec::new(),
             spawned_templates: std::collections::HashMap::new(),
         }

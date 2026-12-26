@@ -67,6 +67,11 @@ fn classes_of_the_other_frames() {
     assert_eq!(classify(b"BNXB"), FrameClass::UnknownBnx(b'B'));
     assert_eq!(classify(b"p\x06\x01"), FrameClass::GameToServer);
     assert_eq!(classify(b"P\x01"), FrameClass::GameToPlayer);
+    assert_eq!(classify(b"PRCM\x01"), FrameClass::Coop(b'M'));
+    assert_eq!(classify(b"PRCR\x01"), FrameClass::Coop(b'R'));
+    assert_eq!(coalesce_key(b"PRCM\x01"), Some(CoalesceKey::Coop(b'M')));
+    assert_eq!(coalesce_key(b"PRCR\x01"), Some(CoalesceKey::Coop(b'R')));
+    assert_eq!(coalesce_key(b"PRCNhi"), None);
     assert_eq!(classify(b"s\x01"), FrameClass::Admin);
     assert_eq!(classify(b"S\x01"), FrameClass::Admin);
     assert_eq!(classify(b""), FrameClass::Unknown);

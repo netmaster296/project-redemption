@@ -4,7 +4,7 @@
 //! module scripts); what it adds are two groups of fighters on factions that are hostile to
 //! each other but neutral to the player, so they fight on sight while the player watches.
 //!
-//! The module is built from the game's own files and only ever written to the local install.
+//! The module is built from the game's own files (read in place) and written outside the install.
 
 use std::error::Error;
 use std::path::Path;
@@ -62,9 +62,14 @@ fn root_list<'a>(gff: &'a mut Gff, label: &str) -> Result<&'a mut Vec<Struct>, B
 
 /// Builds the module; returns (resources, bytes).
 pub fn build(install: &Install, out: &Path) -> Result<(usize, usize), Box<dyn Error>> {
-    let modules = install.root.join("modules");
-    let base = Archive::open(modules.join(format!("{BASE_MODULE}.rim")))?;
-    let base_s = Archive::open(modules.join(format!("{BASE_MODULE}_s.rim")))?;
+    let base = Archive::open(tsl_formats::install::resolve_path_ci(
+        &install.root,
+        &format!("modules/{BASE_MODULE}.rim"),
+    ))?;
+    let base_s = Archive::open(tsl_formats::install::resolve_path_ci(
+        &install.root,
+        &format!("modules/{BASE_MODULE}_s.rim"),
+    ))?;
     let read = |a: &Archive, name: &str, ext: &str| -> Result<Vec<u8>, Box<dyn Error>> {
         let entry = a.find(name, rt(ext)).ok_or_else(|| format!("{}: no {name}.{ext}", a.path().display()))?;
         Ok(a.read(entry)?)

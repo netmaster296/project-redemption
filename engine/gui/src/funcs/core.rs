@@ -812,13 +812,13 @@ pub fn manager_is_front(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> 
     Ok(0)
 }
 
-/// CSWGuiManager::PlayGuiSound: plays guisounds.2da's sound, if loaded.
+/// CSWGuiManager::PlayGuiSound: plays guisounds.2da's sound, if loaded (0xff = none).
 pub fn manager_play_sound(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
-    let i = a(args, 0) as u8 as i8 as i32;
-    if i != -1 && i < w.r8(this + manager::SOUND_COUNT)? as i8 as i32 {
+    let i = a(args, 0) as u8;
+    if i != 0xff && i < w.r8(this + manager::SOUND_COUNT)? {
         let sounds = w.r32(this + manager::SOUNDS)?;
         if sounds != 0 {
-            let s = w.r32(sounds.wrapping_add((i as u32).wrapping_mul(4)))?;
+            let s = w.r32(sounds.wrapping_add(u32::from(i).wrapping_mul(4)))?;
             if s != 0 {
                 w.tcall(addr::SOUND_PLAY, s, &[])?;
             }

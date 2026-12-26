@@ -1017,7 +1017,7 @@ impl Chargen {
         if self.mode == Mode::Custom {
             match step {
                 1 => self.clear_stats(w)?,
-                2 => {
+                2 | 3 => {
                     if let Some(c) = self.character.as_mut() {
                         c.stats.clear_feats();
                     }
@@ -1958,8 +1958,8 @@ impl Chargen {
                     w.tcall(F_EDIT_REMOVE_LAST, edit, &[])?;
                     self.name.pop();
                 }
-                c if (' '..='~').contains(&c) && self.name.len() < 18 => {
-                    // AddNewChar takes the character as a C string.
+                c if ((' '..='~').contains(&c) || ('\u{a0}'..='\u{ff}').contains(&c)) && self.name.len() < 18 => {
+                    // AddNewChar takes the character as a C string (Windows-1252 / Latin-1 single byte).
                     let at = w.scratch(2)?;
                     w.write(at, &[c as u8, 0])?;
                     w.tcall(F_EDIT_ADD_CHAR, edit, &[at])?;
@@ -1972,11 +1972,16 @@ impl Chargen {
         Ok(())
     }
 
-    /// : an empty name is refused (0xa578); else it is the character's, the main
+    /// : an empty (or whitespace-only) name is refused (0xa578); else it is the character's, the main
     /// panel shows it, the step is done.
     fn name_accept(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
-        let name = self.name.clone();
-        let ok = self.character.as_mut().and_then(|c| c.set_name(&name));
+        let mut trimmed = self.name.clone();
+        while trimmed.last().is_some_and(|b| b.is_ascii_whitespace()) {
+            trimmed.pop();
+        }
+        let lead = trimmed.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(trimmed.len());
+        trimmed.drain(..lead);
+        let ok = (!trimmed.is_empty()).then(|| self.character.as_mut().and_then(|c| c.set_name(&trimmed))).flatten();
         if ok.is_none() {
             self.message(w, 0xa578);
             return Ok(());
@@ -2294,9 +2299,11 @@ impl Chargen {
         }
     }
 
-    /// A message box or the feats pop-up is the front screen (modal: the keys and the mouse are its).
+    /// Whether Escape should be handled by the active Character Creation / Level-Up screen
+    /// (any modal box, feats pop-up, or non-root chargen/level-up step) instead of exiting the
+    /// front-end viewer.
     pub fn modal_up(&self) -> bool {
-        matches!(self.front(), Some(Kind::Message | Kind::SkillInfo))
+        matches!(self.front(), Some(k) if k != Kind::MainMenu)
     }
 
     /// The box's OK runs the callback; Cancel (0x1f7) doesn't.
@@ -2774,6 +2781,13 @@ impl Chargen {
                     return self.press(w, front, accept);
                 }
             }
+            Escape => {
+                let back = match front {
+                    Kind::Name | Kind::Quick | Kind::Custom | Kind::QuickOrCustom | Kind::ClassSel | Kind::Portrait | Kind::Abilities | Kind::Skills | Kind::Feats | Kind::LevelUpPanel | Kind::Powers => "BTN_BACK",
+                    _ => return Ok(()),
+                };
+                return self.press(w, front, back);
+            }
             Backspace => {
                 if front == Kind::Name {
                     return self.typed(w, "\u{8}");
@@ -2788,7 +2802,16 @@ impl Chargen {
                 let up = key == ArrowRight;
                 match front {
                     Kind::Portrait => return self.portrait_step(w, if up { 1 } else { -1 }),
-                    Kind::Abilities => return self.ability_step(w, self.ability_row, up),
+                    Kind::Abilities => {
+                        if self.levelup.is_some() {
+                            let row = self.ability_row;
+                            if let Some(p) = self.lu_mut().point_buy.as_mut() {
+                                if up { p.raise(row); } else { p.lower(row); }
+                            }
+                            return self.lu_show_abilities(w);
+                        }
+                        return self.ability_step(w, self.ability_row, up);
+                    }
                     Kind::Skills => return self.skill_step(w, self.skill_row, up),
                     Kind::ClassSel => {
                         let i = self.class_hover.unwrap_or(0) as i32 + if up { 1 } else { -1 };
@@ -2802,6 +2825,9 @@ impl Chargen {
                 match front {
                     Kind::Abilities => {
                         self.ability_row = (self.ability_row as i32 + if down { 1 } else { -1 }).rem_euclid(6) as usize;
+                        if self.levelup.is_some() {
+                            return self.lu_show_abilities(w);
+                        }
                         return self.show_abilities(w);
                     }
                     Kind::Skills => {

@@ -219,6 +219,7 @@ pub fn ai_action_unlock_object<W: LockWorld + ?Sized>(world: &mut W, node: &Node
         && l.faction != my_faction()
     {
         post_script(world, me, target_id, ScriptEvent::new(script_event::TRAP_TRIGGERED))?;
+        world.call(Call::StopTimingBar { id: me })?;
         for flag in flags {
             world.call(Call::SetFlag { id: me, flag, value: 0 })?;
         }

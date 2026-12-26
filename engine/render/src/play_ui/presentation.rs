@@ -201,6 +201,14 @@ impl PlayUi {
     /// pause: one line with what became of it; world audio pause transitions are synced in a single balanced LIFO
     /// layer by `PlayUi::frame` so `SoundSystem::pause` never leaks stacked entries across pause/menu transitions.
     pub(super) fn set_paused_by_combat(&mut self, on: bool, kind: u8, fourth: u32, dialog_state: u32, who: &str) {
+        // If a modal closes before its own opening pause request has been applied on the next
+        // client frame, cancel the stale pending pause so the game cannot silently freeze with
+        // no modal or pause banner visible.
+        if !on && self.shown.pause.pending() && self.shown.pause.fields.asked != 0 && !self.shown.game_paused {
+            self.shown.pause.fields.flags_37c &= !4;
+            println!("ui: pause: {who}: cancelled stale pending pause request before next frame");
+            return;
+        }
         let (asked, _sound) = self.shown.pause.ask(on, kind, fourth, dialog_state, self.shown.game_paused);
         println!("ui: pause: {who}: {}", client_pause::asked_line(on, kind, fourth, dialog_state, asked));
     }
@@ -284,6 +292,35 @@ impl PlayUi {
                 self.hud_state.map_mut().set_world_point_explored(point[0], point[1], *radius);
                 self.sync_area_map_to_server();
                 println!("ui: map: RevealMap({:.2},{:.2}, r={radius}) revealed map cells", point[0], point[1]);
+                true
+            }
+            Request::EndGame { flag, .. } => {
+                // Persist campaign completion (GBL_GAME_COMPLETE & swkotor2.ini GameCompleted) and
+                // queue the Endgame Credits roll once any queued ending movies finish playing.
+                let movies = &mut self.sim.runner.server.movies;
+                if movies.game_complete == 0 {
+                    movies.game_complete = 1;
+                }
+                let completed = movies.game_complete;
+                self.sim.runner.server.globals.set(
+                    b"GBL_GAME_COMPLETE",
+                    tsl_nwscript::commands::globals::Kind::Number,
+                    i32::from(completed),
+                );
+                if self.options.game_completed < completed {
+                    self.options.game_completed = completed;
+                }
+                if self.menu.options.game_completed < completed {
+                    self.menu.options.game_completed = completed;
+                }
+                self.menu.save_options();
+                self.end_game_queued = Some(true);
+                println!("ui: endgame: EndGame({flag}) queued Credits -> MainMenu (GameCompleted={completed})");
+                true
+            }
+            Request::CreditSequence { .. } => {
+                self.end_game_queued = Some(false);
+                println!("ui: credits: StartCreditSequence queued Credits overlay");
                 true
             }
             _ => false,

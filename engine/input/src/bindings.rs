@@ -51,7 +51,7 @@ pub const MOUSE_Y: u32 = 4;
 pub const MOUSE_WHEEL: u32 = 5;
 /// The first and last keyboard control ScaledValue divides by 128 (the key record's 0x80).
 pub const KEY_FIRST: u32 = 6;
-pub const KEY_LAST: u32 = 0x57;
+pub const KEY_LAST: u32 = 0x6d;
 /// The left stick's logical controls.
 pub const PAD_AXIS_X: u32 = 0x6e;
 pub const PAD_AXIS_Y: u32 = 0x6f;

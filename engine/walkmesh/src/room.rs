@@ -401,9 +401,9 @@ impl<'a> RoomMesh<'a> {
         if !within(first) {
             return Ok(whole(false, exit_edge));
         }
-        let second = crossings[1].0;
+        let (second, second_edge) = crossings[1];
         let end = if within(second) { second } else { end };
-        Ok(ClippedSegment { inside: true, start: first, end, exit_edge })
+        Ok(ClippedSegment { inside: true, start: first, end, exit_edge: Some(second_edge) })
     }
 
     /// : the walkable faces beyond each side of a face (the adjacency entry / 3
@@ -440,9 +440,12 @@ impl<'a> RoomMesh<'a> {
                 walk.min_z = z;
             }
         };
-        let mut position = start;
+        let mut position = clip.start;
         let mut face = self.face_at(position, true, sub(end, start))?;
         if face == -1 {
+            return Ok(walk);
+        }
+        if clip.start[0] == clip.end[0] && clip.start[1] == clip.end[1] && (face as usize) >= self.mesh.walkable_faces() {
             return Ok(walk);
         }
         let vertical = |point: Vec3| ([point[0], point[1], VERTICAL_REACH], [point[0], point[1], -VERTICAL_REACH]);
@@ -575,9 +578,16 @@ mod tests {
         // Wholly inside: kept whole.
         let clip = flat.clip_segment([1.0, 1.5, 0.0], [3.5, 1.5, 0.0]).unwrap();
         assert!(clip.inside && clip.end == [3.5, 1.5, 0.0]);
-        // Starting outside and entering: from where it enters to where it leaves.
+        // Starting outside and entering: from where it enters to where it leaves, and exit_edge is the far edge.
         let clip = flat.clip_segment([-1.0, 1.5, 0.0], [9.0, 1.5, 0.0]).unwrap();
         assert!(clip.inside && close(clip.start, [0.0, 1.5, 0.0]) && close(clip.end, [4.0, 1.5, 0.0]), "{clip:?}");
+        assert_eq!(flat.adjacent_room(clip.exit_edge.unwrap()), Ok(1));
+        // Entering on the shared x = 4 border from Room 0 across Room 1 towards x = 10:
+        // exit_edge must be the far edge (adjacent_room == -1), not the x = 4 entry edge back to Room 0.
+        let ramp = area.room_mesh(1).unwrap();
+        let clip = ramp.clip_segment([4.0, 0.5, 0.0], [10.0, 0.5, 0.0]).unwrap();
+        assert!(clip.inside && close(clip.end, [8.0, 0.5, 2.0]), "{clip:?}");
+        assert_eq!(ramp.adjacent_room(clip.exit_edge.unwrap()), Ok(-1));
         // Starting outside and stopping short.
         assert!(!flat.clip_segment([-2.0, 1.5, 0.0], [-1.0, 1.5, 0.0]).unwrap().inside);
         // Into the non-walkable square: its border is a perimeter loop too.

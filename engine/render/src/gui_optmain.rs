@@ -214,6 +214,12 @@ impl MainOptions {
     /// An input event: the screen's handler, then the panel's; Accept reaches the active control
     /// as its click.
     pub fn input(&mut self, w: &mut MemWorld<ResHost>, event: u32) -> Res<()> {
+        let event = match event {
+            gui_menu::EV_ESCAPE => gui_menu::EV_BACK,
+            gui_menu::EV_LEFT => 0x2f,
+            gui_menu::EV_RIGHT => 0x30,
+            other => other,
+        };
         let Some(mut s) = self.stack.pop() else { return Ok(()) };
         let act = s.input(w, &mut self.cx(), event);
         let panel = s.panel().panel;

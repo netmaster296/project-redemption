@@ -167,6 +167,13 @@ impl Scene {
     /// plane, normal (0, 0, -1) and w = -far in view space), moved 0.05 nearer; a light with a
     /// radius over 1000 gets the plane (0, 0, -1, -0.1) instead.
     pub fn shadow_for(&self, camera: Option<(Vec3, Vec3, f32)>) -> Option<Shadow> {
+        self.shadow_for_with_opacity(camera, 0.5)
+    }
+
+    /// Like [`Scene::shadow_for`], scaling the shadow disc opacity by `shadow_alpha`
+    /// (`.are` `ShadowOpacity / 100.0`, optionally dimmed by `weather.shadow_alpha`; vanilla
+    /// default is `0.5`).
+    pub fn shadow_for_with_opacity(&self, camera: Option<(Vec3, Vec3, f32)>, shadow_alpha: f32) -> Option<Shadow> {
         if !self.shadows_enabled {
             return None;
         }
@@ -180,10 +187,10 @@ impl Scene {
         let source = light.position + Vec3::new(0.0, 0.0, light.vertical);
         // At strength 0 (the light just changed, or the record has none) the fan's alpha is 0
         // and the volumes write only the stencil: nothing shows.
-        if disc_alpha(self.shadow_strength) == 0 {
+        if disc_alpha_with_opacity(self.shadow_strength, shadow_alpha) == 0 {
             return None;
         }
-        let disc = disc(light, reach, ground, self.shadow_strength);
+        let disc = disc_with_opacity(light, reach, ground, self.shadow_strength, shadow_alpha);
         let plane: [f32; 4] = if light.radius > 1000.0 {
             [0.0, 0.0, -1.0, -0.1]
         } else {
@@ -255,10 +262,21 @@ pub fn part_volume(
 /// fistp with the rounding control set to truncate, so full strength
 /// gives 127, not 128.
 pub fn disc_alpha(strength: f32) -> u8 {
-    ((strength as f64) * 0.5 * 255.0).trunc().clamp(0.0, 255.0) as u8
+    disc_alpha_with_opacity(strength, 0.5)
+}
+
+/// The disc's centre alpha scaled by an explicit `shadow_alpha` (`ShadowOpacity / 100.0`,
+/// clamped to `0.0..=1.0`, matching `weather.shadow_alpha` including lightning dim).
+pub fn disc_alpha_with_opacity(strength: f32, shadow_alpha: f32) -> u8 {
+    let opacity = shadow_alpha.clamp(0.0, 1.0);
+    ((strength as f64) * (opacity as f64) * 255.0).trunc().clamp(0.0, 255.0) as u8
 }
 
 pub fn disc(light: &Light, reach: f32, ground: Vec3, strength: f32) -> Vec<ParticleVertex> {
+    disc_with_opacity(light, reach, ground, strength, 0.5)
+}
+
+pub fn disc_with_opacity(light: &Light, reach: f32, ground: Vec3, strength: f32, shadow_alpha: f32) -> Vec<ParticleVertex> {
     if reach == 0.0 {
         return Vec::new();
     }
@@ -269,7 +287,7 @@ pub fn disc(light: &Light, reach: f32, ground: Vec3, strength: f32) -> Vec<Parti
     } else {
         (ground, 50.0)
     };
-    let alpha = disc_alpha(strength);
+    let alpha = disc_alpha_with_opacity(strength, shadow_alpha);
     let vertex = |p: Vec3, a: u8| ParticleVertex { position: p.to_array(), colour: [0, 0, 0, a], uv: [0.0, 0.0] };
     let ring: Vec<Vec3> = (0..10)
         .map(|k| {
@@ -318,6 +336,12 @@ mod tests {
         }
         // fistp truncates: 0.5 strength is 63.75 -> 63, 0.99 is 126.2 -> 126.
         assert_eq!((disc_alpha(1.0), disc_alpha(0.5), disc_alpha(0.99), disc_alpha(0.0)), (127, 63, 126, 0));
+        // Explicit shadow_alpha scaling (ShadowOpacity / 100 & lightning dim).
+        assert_eq!(disc_alpha_with_opacity(1.0, 0.8), 204);
+        assert_eq!(disc_alpha_with_opacity(1.0, 0.5 * 0.4), 51);
+        assert_eq!(disc_alpha_with_opacity(1.0, 0.0), 0);
+        let d_dim = disc_with_opacity(&light, 5.0, Vec3::new(0.0, 0.0, 2.0), 1.0, 0.2);
+        assert_eq!(d_dim[0].colour, [0, 0, 0, 51]);
     }
 
     #[test]

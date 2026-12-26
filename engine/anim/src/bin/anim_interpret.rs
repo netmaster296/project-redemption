@@ -74,7 +74,7 @@ const DEFAULT_CHAINS: &[(&str, &[&str])] = &[
     ("Form IV Ataru", &["rk_ls_l2", "rk_ata_spin", "rk_ata_butterfly", "rk_ata_somersault"]),
     ("Form V Djem So", &["rk_djm_l1", "rk_ls_l2", "rk_djm_l1", "rk_ls_l4"]),
     ("Form VI Niman", &["rk_nim_l1", "rk_ls_l2", "rk_ls_l3", "rk_ls_l4"]),
-    ("Form VII Juyo", &["rk_juyo_l1", "rk_ls_l2", "rk_juyo_flurry", "rk_ls_l4"]),
+    ("Form VII Juyo", &["rk_juyo_l1", "rk_juyo_flurry", "rk_juyo_hvy", "rk_juyo_spin"]),
     ("Unarmed Martial", &["rk_jab", "rk_cross", "rk_elbow", "rk_knee"]),
     ("Dual-Wield Jar'Kai", &["rk_dw_l1", "rk_dw_l2", "rk_dw_l3", "rk_dw_l4"]),
     ("Double-Bladed Saberstaff", &["rk_st_l1", "rk_st_l2", "rk_st_l3", "rk_st_l4"]),

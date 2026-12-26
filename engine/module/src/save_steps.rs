@@ -981,10 +981,10 @@ pub struct Calls {
 
 impl ModuleIfo for Calls {
     fn save_player_list(&mut self, folder: &str) {
-        self.calls.push(format!("internal"));
+        self.calls.push(format!("SavePlayerList({folder})"));
     }
     fn add_to_archive(&mut self, name: &str, restype: u16, keep: u32) {
-        self.calls.push(format!("internal"));
+        self.calls.push(format!("AddResourceToERF({name}, {restype:#x}, {keep})"));
     }
     fn free_gff(&mut self) {
         self.calls.push("free".into());
@@ -1015,7 +1015,7 @@ impl GffFile for Calls {
 
 impl AreaFiles for Calls {
     fn names(&mut self, restype: u16) -> Option<Vec<String>> {
-        self.calls.push(format!("internal"));
+        self.calls.push(format!("GetResList({restype:#x})"));
         self.names.clone()
     }
     fn held(&mut self, name: &str, _restype: u16) -> bool {
@@ -1030,7 +1030,7 @@ impl AreaFiles for Calls {
         self.resources.iter().find(|r| r.0.eq_ignore_ascii_case(name)).is_some_and(|r| r.3)
     }
     fn add_to_archive(&mut self, name: &str, restype: u16, keep: u32) {
-        self.calls.push(format!("Release"));
+        self.calls.push(format!("AddResourceToERF({name}, {restype:#x}, {keep})"));
     }
     fn release(&mut self, name: &str, _restype: u16, made: bool) {
         self.calls.push(format!("ReleaseResObject({name}){}", if made { "; deleted" } else { "" }));
@@ -1046,5 +1046,32 @@ impl Limbo for Calls {
     }
     fn save_element(&mut self, id: u32) {
         self.calls.push(format!("element 4: ObjectId {id:#x}; SaveCreature"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_recorder_preserves_arguments() {
+        let mut c = Calls {
+            names: Some(vec!["201tel".into()]),
+            resources: vec![("201tel".into(), false, true, true)],
+            ..Calls::default()
+        };
+        ModuleIfo::save_player_list(&mut c, "GAMEINPROGRESS:");
+        ModuleIfo::add_to_archive(&mut c, "module", 2014, 1);
+        let _ = AreaFiles::names(&mut c, 2023);
+        AreaFiles::add_to_archive(&mut c, "201tel", 2023, 0);
+        assert_eq!(
+            c.calls,
+            [
+                "SavePlayerList(GAMEINPROGRESS:)",
+                "AddResourceToERF(module, 0x7de, 1)",
+                "GetResList(0x7e7)",
+                "AddResourceToERF(201tel, 0x7e7, 0)",
+            ]
+        );
     }
 }

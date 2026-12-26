@@ -21,12 +21,19 @@ pub fn open(mixer: Arc<Mutex<Mixer>>) -> Result<Output, String> {
     let supported = device.default_output_config().map_err(|e| format!("audio device {name}: {e}"))?;
     let rate = supported.sample_rate().0;
     let channels = supported.channels();
+    if channels == 0 {
+        return Err(format!("audio device {name}: reports 0 channels"));
+    }
     mixer.lock().unwrap_or_else(|e| e.into_inner()).rate = rate;
     let config: cpal::StreamConfig = supported.config();
     let mut stereo: Vec<f32> = Vec::new();
     let mut fill = move |frames: usize, write: &mut dyn FnMut(usize, usize, f32)| {
         stereo.resize(frames * 2, 0.0);
-        mixer.lock().unwrap_or_else(|e| e.into_inner()).mix(&mut stereo);
+        match mixer.try_lock() {
+            Ok(mut guard) => guard.mix(&mut stereo),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().mix(&mut stereo),
+            Err(std::sync::TryLockError::WouldBlock) => stereo.fill(0.0),
+        }
         for f in 0..frames {
             let (l, r) = (stereo[f * 2], stereo[f * 2 + 1]);
             for c in 0..channels as usize {

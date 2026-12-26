@@ -252,13 +252,13 @@ fn the_selection_screen_takes_its_optional_arguments_by_argc() {
     let args = [Value::String("k_exit".into()), i(3), i(5), i(1)];
     go(&mut w, routine::SHOW_PARTY_SELECTION_GUI, &args);
     assert_eq!(w.calls, [PartyCall::PartySelection { script: "k_exit".into(), npc1: 3, npc2: 5, cancel: 1 }]);
-    // argc 3 pops the two NPCs only; argc 2 (no compiled script passes it) neither.
+    // argc 3 pops the two NPCs; argc 2 pops script and npc1 only.
     let mut w = World::default();
     run(routine::SHOW_PARTY_SELECTION_GUI, 3, &mut Args::new(&args), &mut w).unwrap();
     assert_eq!(w.calls, [PartyCall::PartySelection { script: "k_exit".into(), npc1: 3, npc2: 5, cancel: 0 }]);
     let mut w = World::default();
     run(routine::SHOW_PARTY_SELECTION_GUI, 2, &mut Args::new(&args), &mut w).unwrap();
-    assert_eq!(w.calls, [PartyCall::PartySelection { script: "k_exit".into(), npc1: -1, npc2: -1, cancel: 0 }]);
+    assert_eq!(w.calls, [PartyCall::PartySelection { script: "k_exit".into(), npc1: 3, npc2: -1, cancel: 0 }]);
 }
 
 #[test]

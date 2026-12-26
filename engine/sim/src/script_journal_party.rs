@@ -288,6 +288,7 @@ struct Party<'a> {
     runner: &'a Runner,
     npc_objects: Vec<(i32, u32)>,
     puppet_objects: Vec<(i32, u32)>,
+    forms: Vec<(u32, i32)>,
     missing: Option<&'static str>,
 }
 
@@ -358,9 +359,12 @@ impl PartyEnv for Party<'_> {
         let table = self.runner.server.party.table.as_ref();
         usize::try_from(puppet).ok().and_then(|i| table?.puppets_available.get(i)).is_some_and(|n| n.available)
     }
-    fn has_spell(&mut self, _: u32, _: i32) -> bool {
-        self.missing.get_or_insert("HasSpell over the stats' class spell lists");
-        false
+    fn has_spell(&mut self, creature: u32, spell: i32) -> bool {
+        let Some(c) = self.runner.creature_of(creature) else { return false };
+        let r = &c.data.stats.rules;
+        let count = usize::from(r.class_count).min(r.classes.len());
+        r.classes[..count].iter().any(|cl| cl.known.iter().any(|list| list.contains(&spell)))
+            || r.spell_like.iter().any(|sl| sl.spell as i32 == spell)
     }
     fn call(&mut self, call: PartyCall) -> u32 {
         match call {
@@ -380,8 +384,8 @@ impl PartyEnv for Party<'_> {
             PartyCall::SetFormation { .. } => {
                 self.missing.get_or_insert("CSWSCreature::SetFormation's actions (tsl-party formation.rs has no simulation adapter)");
             }
-            PartyCall::SetForm { .. } => {
-                self.missing.get_or_insert("the creature's current form");
+            PartyCall::SetForm { creature, form } => {
+                self.forms.push((creature, form));
             }
             _ => {
                 self.missing.get_or_insert("a party table call the older arms make");
@@ -392,15 +396,20 @@ impl PartyEnv for Party<'_> {
 }
 
 fn party(runner: &mut Runner, routine: u16, argc: i32, a: &[Value]) -> Answer {
-    let mut env = Party { runner: &*runner, npc_objects: Vec::new(), puppet_objects: Vec::new(), missing: None };
+    let mut env = Party { runner: &*runner, npc_objects: Vec::new(), puppet_objects: Vec::new(), forms: Vec::new(), missing: None };
     let Some(done) = party_lift::run(routine, argc, &mut Args::new(a), &mut env) else { return Answer::NotModelled("not a party routine") };
     if let Some(why) = env.missing {
         return Answer::NotModelled(why);
     }
-    let Party { npc_objects, puppet_objects, .. } = env;
+    let Party { npc_objects, puppet_objects, forms, .. } = env;
     let p = &mut runner.server.party;
     p.npc_objects.extend(npc_objects);
     p.puppet_objects.extend(puppet_objects);
+    for (creature, form) in forms {
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(creature))) {
+            c.data.current_form = form as u32;
+        }
+    }
     ended(done)
 }
 

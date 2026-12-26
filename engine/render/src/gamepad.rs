@@ -56,10 +56,10 @@ pub trait Pad {
     }
 }
 
-/// name test: the lower-cased product name contains "ps3", "ps4" or "playstation".
+/// name test: the lower-cased product name contains a PlayStation/DualShock/DualSense identifier.
 pub fn is_playstation(product_name: &str) -> bool {
     let name = product_name.to_ascii_lowercase();
-    ["ps3", "ps4", "playstation"].iter().any(|n| name.contains(n))
+    ["ps3", "ps4", "ps5", "playstation", "dualsense", "dualshock"].iter().any(|n| name.contains(n))
 }
 
 /// A pad that plays back frames and remembers what it was told to rumble.
@@ -303,7 +303,7 @@ mod real {
     pub struct GilrsPad {
         gilrs: Gilrs,
         id: Option<GamepadId>,
-        effect: Option<(Effect, (u16, u16))>,
+        effect: Option<(Effect, (u16, u16), std::time::Instant)>,
     }
 
     impl GilrsPad {
@@ -341,6 +341,8 @@ mod real {
 
         fn poll(&mut self) -> Option<PadFrame> {
             // Drain the events: they keep gilrs' state current and tell of a pad plugged in or out.
+            // Also auto-focus whichever connected controller actually receives button/stick activity
+            // so ghost HID/vJoy/peripheral slot-0 devices on Windows never swallow the player's pad!
             while let Some(event) = self.gilrs.next_event() {
                 match event.event {
                     gilrs::EventType::Connected if self.id.is_none() => self.id = Some(event.id),
@@ -348,10 +350,26 @@ mod real {
                         self.id = None;
                         self.effect = None;
                     }
+                    gilrs::EventType::ButtonPressed(_, _) => {
+                        if self.id != Some(event.id)
+                            && self.gilrs.connected_gamepad(event.id).is_some()
+                        {
+                            self.id = Some(event.id);
+                            self.effect = None;
+                        }
+                    }
+                    gilrs::EventType::AxisChanged(_, val, _) if val.abs() > 0.35 => {
+                        if self.id != Some(event.id)
+                            && self.gilrs.connected_gamepad(event.id).is_some()
+                        {
+                            self.id = Some(event.id);
+                            self.effect = None;
+                        }
+                    }
                     _ => {}
                 }
             }
-            if self.id.is_none() {
+            if self.id.is_none() || self.id.is_some_and(|id| self.gilrs.connected_gamepad(id).is_none()) {
                 self.id = self.gilrs.gamepads().find(|(_, g)| g.is_connected()).map(|(id, _)| id);
             }
             let pad = self.gilrs.connected_gamepad(self.id?)?;
@@ -376,7 +394,14 @@ mod real {
             let a = |axis: Axis| pad.value(axis);
             frame.left = (a(Axis::LeftStickX), a(Axis::LeftStickY));
             frame.right = (a(Axis::RightStickX), a(Axis::RightStickY));
-            let trigger = |button: Button, axis: Axis| pad.button_data(button).map_or_else(|| pad.value(axis).max(0.0), |d| d.value());
+            // Combine analog ButtonData, trigger Axis, and digital pressed state so Xbox, DualSense,
+            // DualShock, Switch Pro, and DirectInput triggers all report smooth 0..1 deflection!
+            let trigger = |button: Button, axis: Axis| {
+                let bval = pad.button_data(button).map_or(0.0, |d| d.value()).clamp(0.0, 1.0);
+                let aval = pad.value(axis).clamp(0.0, 1.0);
+                let dval = if pad.is_pressed(button) { 1.0 } else { 0.0 };
+                bval.max(aval).max(if bval < 0.01 && aval < 0.01 { dval } else { 0.0 })
+            };
             frame.triggers = (trigger(Button::LeftTrigger2, Axis::LeftZ), trigger(Button::RightTrigger2, Axis::RightZ));
             Some(frame)
         }
@@ -385,15 +410,17 @@ mod real {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let magnitude = |v: f32| (v.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
                 let want = (magnitude(left), magnitude(right));
-                if let Some((_, has)) = &self.effect
+                let now = std::time::Instant::now();
+                if let Some((_, has, expires_at)) = &self.effect
                     && *has == want
+                    && now < *expires_at
                 {
                     return;
                 }
-                // A new strength replaces the effect (dropping the old one stops it).
+                // A new strength or expired pulse replaces the effect (dropping the old one stops it).
                 self.effect = None;
                 let Some(id) = self.id else { return };
-                if want == (0, 0) {
+                if want == (0, 0) || milliseconds == 0 {
                     return;
                 }
                 let play_for = Ticks::from_ms(milliseconds);
@@ -406,7 +433,8 @@ mod real {
                 if let Ok(effect) = built
                     && effect.play().is_ok()
                 {
-                    self.effect = Some((effect, want));
+                    let expires_at = now + std::time::Duration::from_millis(u64::from(milliseconds));
+                    self.effect = Some((effect, want, expires_at));
                 }
             }));
         }

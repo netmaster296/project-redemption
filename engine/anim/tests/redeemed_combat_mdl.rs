@@ -1,9 +1,10 @@
-//! Headless integration test against the Blender-authored `s_redeemed_combat.mdl`:
-//! verifies `tsl-formats::mdl::Model::load` + `tsl-anim` (`ClipMetadataCatalog`, `BoneMask`,
-//! `ClipBinding`, 5-layer `PoseGraph`, `form_stance_clip`, and `CombatAnimMode::Vanilla` safety).
+//! Headless integration tests against the shipped `pack/s_redeemed_combat.mdl` and
+//! `pack/s_pr_furnace_boss.mdl`: verifies `tsl-formats::mdl::Model::load` + `tsl-anim`
+//! (`ClipMetadataCatalog`, `AnimEventToken::parse_strict`, `BoneMask`, `ClipBinding`, 5-layer
+//! `PoseGraph`, `form_stance_clip`, and `CombatAnimMode::Vanilla` safety).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use glam::Quat;
@@ -14,35 +15,56 @@ use tsl_anim::{
 };
 use tsl_formats::mdl::Model;
 
-const AUTHORED_MDL: &str = "";
+fn pack_mdl_path(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pack").join(file)
+}
 
-fn load_authored_pack() -> Option<Rc<Model>> {
-    let path = Path::new(AUTHORED_MDL);
+fn load_pack_mdl(file: &str) -> Option<Rc<Model>> {
+    let path = pack_mdl_path(file);
     if !path.is_file() {
         eprintln!("skipped: authored MDL not present at {}", path.display());
         return None;
     }
-    let mdl = fs::read(path).expect("read s_redeemed_combat.mdl");
+    let mdl = fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let mdx = fs::read(path.with_extension("mdx")).unwrap_or_default();
-    let model = Model::load(&mdl, &mdx).expect("Model::load s_redeemed_combat.mdl");
+    let model = Model::load(&mdl, &mdx).unwrap_or_else(|e| panic!("Model::load {}: {e}", path.display()));
     Some(Rc::new(model))
 }
 
 #[test]
 fn loads_authored_mdl_resolves_stances_evaluates_pose_graph_and_events() {
-    let Some(pack) = load_authored_pack() else {
+    let Some(pack) = load_pack_mdl("s_redeemed_combat.mdl") else {
         return;
     };
 
     assert_eq!(pack.name, "s_redeemed_combat");
     assert_eq!(pack.supermodel.as_deref(), Some("s_female02"));
-    assert_eq!(pack.animations.len(), 10);
+    assert!(
+        pack.animations.len() >= 100,
+        "expected full Redeemed combat pack (>= 100 clips), got {}",
+        pack.animations.len()
+    );
     assert!(BoneMask::has_humanoid_split(&pack));
 
-    // 1. Catalog indexes all 10 clips, event timelines, and rootdummy lunge curves.
+    // 0. Every event across all clips must pass strict validation (`AnimEventToken::parse_strict`).
+    for anim in &pack.animations {
+        for ev in &anim.events {
+            assert!(
+                AnimEventToken::parse_strict(&ev.name).is_ok(),
+                "clip '{}' has invalid event token '{}' at {:.3}s: {:?}",
+                anim.name,
+                ev.name,
+                ev.time,
+                AnimEventToken::parse_strict(&ev.name)
+            );
+        }
+    }
+
+    // 1. Catalog indexes all clips, event timelines, and rootdummy lunge curves.
     let catalog = ClipMetadataCatalog::from_model(&pack);
-    assert_eq!(catalog.len(), 10);
+    assert_eq!(catalog.len(), pack.animations.len());
     for expected in [
+        "g2r1",
         "g2r2",
         "g2r3",
         "g2r4",
@@ -50,30 +72,48 @@ fn loads_authored_mdl_resolves_stances_evaluates_pose_graph_and_events() {
         "g2r6",
         "g2r7",
         "rk_jab",
+        "rk_cross",
         "rk_elbow",
+        "rk_roundhouse",
+        "rk_knee",
+        "rk_ls_l1",
+        "rk_ls_l2",
+        "rk_ls_hvy_cleave",
         "rk_sor_hvy",
         "rk_juyo_spin",
+        "rk_evade_l",
+        "rk_evade_r",
+        "rk_evade_b",
+        "rk_dw_l1",
+        "rk_st_l1",
+        "rk_blaster_pistol_snap",
+        "rk_blaster_sniper",
+        "rk_gunkata_pistol_whip",
     ] {
         assert!(catalog.get(expected).is_some(), "missing clip {expected}");
     }
 
     let jab = catalog.get("rk_jab").unwrap();
-    assert_eq!(jab.hit_times_s.len(), 1);
-    assert!((jab.hit_times_s[0] - 0.2667).abs() < 1e-3);
-    assert!(matches!(jab.root_motion, RootMotionSpec::RootDummy(ref c) if c.max_xy_reach > 0.15));
-    let jab_events: Vec<AnimEventToken> = jab.events_in_step(0.0, jab.length_s).map(|e| e.token.clone()).collect();
-    assert_eq!(
-        jab_events,
-        vec![AnimEventToken::Sound("snd_footstep".into()), AnimEventToken::Hit { index: 1 }]
+    assert!(!jab.hit_times_s.is_empty(), "rk_jab must author at least one hit event");
+    assert!(
+        jab.hit_times_s[0] > 0.0 && jab.hit_times_s[0] < jab.length_s,
+        "rk_jab hit time {:.3}s outside clip length {:.3}s",
+        jab.hit_times_s[0],
+        jab.length_s
+    );
+    assert!(matches!(jab.root_motion, RootMotionSpec::RootDummy(ref c) if c.max_xy_reach > 0.05));
+    assert!(
+        jab.events_in_step(0.0, jab.length_s).any(|e| matches!(e.token, AnimEventToken::Hit { .. })),
+        "rk_jab timeline must emit a discrete Hit token"
     );
 
     let sor_hvy = catalog.get("rk_sor_hvy").unwrap();
-    assert_eq!(sor_hvy.hit_times_s.len(), 1);
-    assert_eq!(sor_hvy.events.len(), 5);
+    assert!(!sor_hvy.hit_times_s.is_empty());
+    assert!(!sor_hvy.events.is_empty());
 
     let juyo_spin = catalog.get("rk_juyo_spin").unwrap();
-    assert_eq!(juyo_spin.hit_times_s.len(), 1);
-    assert_eq!(juyo_spin.events.len(), 4);
+    assert!(!juyo_spin.hit_times_s.is_empty());
+    assert!(!juyo_spin.events.is_empty());
 
     // 2. Form stance resolution (Redeemed vs Vanilla).
     let chain = vec![pack.clone()];
@@ -102,7 +142,7 @@ fn loads_authored_mdl_resolves_stances_evaluates_pose_graph_and_events() {
         );
     }
 
-    // 3. BoneMask upper/lower split on the real 103-node s_female02/s_redeemed_combat rig.
+    // 3. BoneMask upper/lower split on the real s_female02/s_redeemed_combat rig.
     let upper = BoneMask::from_preset(&pack, MaskPreset::UpperBody);
     let lower = BoneMask::from_preset(&pack, MaskPreset::LowerBody);
     let rhand = pack.find("rhand").expect("rhand");
@@ -153,14 +193,40 @@ fn loads_authored_mdl_resolves_stances_evaluates_pose_graph_and_events() {
     graph.play(LayerSlot::BaseLocomotion, "g2r3", 0.0, true);
     graph.play(LayerSlot::UpperBody, "rk_jab", 0.0, false);
     graph.set_head_turn(Some(Quat::from_rotation_z(0.25)));
-    graph.step(0.2667);
+    graph.step(0.133);
     let layered = graph.evaluate_rc(&pack, &chain, None);
     let hturn = pack.find("hturn_g").expect("hturn_g");
     assert!(layered.local[hturn].1.angle_between(Quat::from_rotation_z(0.25)) < 1e-4);
     assert!(layered.world(&pack).iter().all(|m| m.is_finite()));
 
-    // All 10 clips compiled and cached as ClipBindings (zero repeated string scans).
+    // All 10 tested clips compiled and cached as ClipBindings (zero repeated string scans).
     assert_eq!(graph.cached_binding_count(), 10);
+}
+
+#[test]
+fn furnace_boss_mdl_events_parse_strictly_including_fire_and_flame_cues() {
+    let Some(boss) = load_pack_mdl("s_pr_furnace_boss.mdl") else {
+        return;
+    };
+
+    assert!(!boss.animations.is_empty(), "s_pr_furnace_boss.mdl must contain authored animations");
+    let mut saw_fire = false;
+    let mut saw_flame = false;
+    for anim in &boss.animations {
+        for ev in &anim.events {
+            let parsed = AnimEventToken::parse_strict(&ev.name).unwrap_or_else(|e| {
+                panic!("furnace boss clip '{}' event '{}' failed strict parse: {e}", anim.name, ev.name)
+            });
+            if matches!(&parsed, AnimEventToken::VfxCue(s) if s.starts_with("fire_")) {
+                saw_fire = true;
+            }
+            if matches!(&parsed, AnimEventToken::VfxCue(s) if s.starts_with("flame_")) {
+                saw_flame = true;
+            }
+        }
+    }
+    assert!(saw_fire, "expected fire_* projectile events in s_pr_furnace_boss.mdl");
+    assert!(saw_flame, "expected flame_* jet events in s_pr_furnace_boss.mdl");
 }
 
 

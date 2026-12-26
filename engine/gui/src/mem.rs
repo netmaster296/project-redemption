@@ -5,7 +5,7 @@
 //! - GFF reader over host-supplied `.gui` resources;
 //! - host-supplied talk table, font metrics (`TXI`), and recorded text/image draw calls (`draws`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::addr;
 use crate::funcs::{self, controls, panel as panel_fns};
@@ -196,6 +196,13 @@ pub struct MemWorld<H: Host> {
     pub host: H,
     pages: HashMap<u32, Box<[u8; PAGE as usize]>>,
     heap_next: u32,
+    live_allocs: HashMap<u32, u32>,
+    /// Free lists for power-of-two slab classes: 16, 32, 64, 128, 256, 512, 1024, 2048 bytes.
+    small_free: [Vec<u32>; 8],
+    /// Live allocation count per 4 KB slab page (when 0, excess pages are unmapped and reclaimed).
+    page_live: HashMap<u32, u32>,
+    /// Coalesced free runs of whole 4 KB heap pages: start_addr -> page_count.
+    free_page_runs: BTreeMap<u32, u32>,
     scratch_next: u32,
     gffs: HashMap<u32, RawGff>,
     /// The font textures (CAurTextureBasic, with their CAurFontInfo) by lowercase name.
@@ -230,6 +237,10 @@ impl<H: Host> MemWorld<H> {
             host,
             pages: HashMap::new(),
             heap_next: HEAP,
+            live_allocs: HashMap::new(),
+            small_free: Default::default(),
+            page_live: HashMap::new(),
+            free_page_runs: BTreeMap::new(),
             scratch_next: SCRATCH,
             gffs: HashMap::new(),
             basics: HashMap::new(),
@@ -302,16 +313,26 @@ impl<H: Host> MemWorld<H> {
     /// recorded (`take_gui_sounds`); the host plays the sound. Without this the table is empty
     /// and PlayGuiSound does nothing, as in a manager that never loaded guisounds.2da.
     pub fn load_gui_sounds(&mut self, rows: &[bool]) -> Res<()> {
-        let count = rows.len().min(127);
+        let m = self.manager;
+        let old_table = self.r32(m + manager::SOUNDS)?;
+        let old_sources = std::mem::take(&mut self.gui_sources);
+        for src in old_sources {
+            if src != 0 {
+                self.free_heap(src);
+            }
+        }
+        if old_table != 0 {
+            self.free_heap(old_table);
+        }
+        // Up to 254 rows (0xff is the "no sound" sentinel).
+        let count = rows.len().min(254);
         let table = self.alloc(4 * count.max(1) as u32)?;
-        self.gui_sources.clear();
         for (i, &present) in rows.iter().take(count).enumerate() {
             // A row without a sound has no source (LoadGuiSounds skips an empty cell).
             let source = if present { self.alloc(8)? } else { 0 };
             self.w32(table + 4 * i as u32, source)?;
             self.gui_sources.push(source);
         }
-        let m = self.manager;
         self.w32(m + manager::SOUNDS, table)?;
         self.w8(m + manager::SOUND_COUNT, count as u8)?;
         Ok(())
@@ -547,6 +568,126 @@ impl<H: Host> MemWorld<H> {
         Ok(at)
     }
 
+    fn alloc_heap_pages(&mut self, count: u32) -> Res<u32> {
+        let found = self.free_page_runs.iter().find(|&(_, &len)| len >= count).map(|(&start, &len)| (start, len));
+        let start = if let Some((start, len)) = found {
+            self.free_page_runs.remove(&start);
+            if len > count {
+                self.free_page_runs.insert(start + count * PAGE, len - count);
+            }
+            start
+        } else {
+            let bytes = count.checked_mul(PAGE).ok_or(Stop::Declined("out of memory"))?;
+            let at = self.heap_next;
+            let next = at.checked_add(bytes).filter(|&e| e <= HEAP_END).ok_or(Stop::Declined("out of memory"))?;
+            self.heap_next = next;
+            at
+        };
+        for i in 0..count {
+            let page_addr = start + i * PAGE;
+            self.pages.insert(page_addr, Box::new([0u8; PAGE as usize]));
+        }
+        Ok(start)
+    }
+
+    fn release_heap_pages(&mut self, mut start: u32, mut count: u32) {
+        if count == 0 {
+            return;
+        }
+        for i in 0..count {
+            self.pages.remove(&(start + i * PAGE));
+        }
+        // Coalesce with immediately preceding free run.
+        if let Some((&prev_start, &prev_len)) = self.free_page_runs.range(..start).next_back()
+            && prev_start.checked_add(prev_len.saturating_mul(PAGE)) == Some(start)
+        {
+            self.free_page_runs.remove(&prev_start);
+            start = prev_start;
+            count = count.saturating_add(prev_len);
+        }
+        // Coalesce with immediately following free run.
+        let end = start.saturating_add(count.saturating_mul(PAGE));
+        if let Some(next_len) = self.free_page_runs.remove(&end) {
+            count = count.saturating_add(next_len);
+        }
+        let end = start.saturating_add(count.saturating_mul(PAGE));
+        if end == self.heap_next {
+            self.heap_next = start;
+        } else {
+            self.free_page_runs.insert(start, count);
+        }
+    }
+
+    fn alloc_heap(&mut self, size: u32) -> Res<u32> {
+        let req = size.max(1);
+        if req <= 2048 {
+            let class = req.max(16).next_power_of_two();
+            let ci = (class.trailing_zeros() as usize) - 4;
+            let ptr = if let Some(ptr) = self.small_free[ci].pop() {
+                let page_addr = ptr & !(PAGE - 1);
+                let off = (ptr & (PAGE - 1)) as usize;
+                let page = self.page(page_addr, true)?;
+                page[off..off + class as usize].fill(0);
+                *self.page_live.entry(page_addr).or_insert(0) += 1;
+                ptr
+            } else {
+                let page_addr = self.alloc_heap_pages(1)?;
+                let slots = PAGE / class;
+                for slot in (1..slots).rev() {
+                    self.small_free[ci].push(page_addr + slot * class);
+                }
+                self.page_live.insert(page_addr, 1);
+                page_addr
+            };
+            self.live_allocs.insert(ptr, class);
+            Ok(ptr)
+        } else {
+            let num_pages = req.div_ceil(PAGE);
+            let alloc_size = num_pages.checked_mul(PAGE).ok_or(Stop::Declined("out of memory"))?;
+            let ptr = self.alloc_heap_pages(num_pages)?;
+            self.live_allocs.insert(ptr, alloc_size);
+            Ok(ptr)
+        }
+    }
+
+    fn free_heap(&mut self, ptr: u32) {
+        if ptr == 0 {
+            return;
+        }
+        let Some(size) = self.live_allocs.remove(&ptr) else { return };
+        if size <= 2048 {
+            let ci = (size.trailing_zeros() as usize) - 4;
+            let page_addr = ptr & !(PAGE - 1);
+            self.small_free[ci].push(ptr);
+            let slots_per_page = (PAGE / size) as usize;
+            let became_empty = match self.page_live.get_mut(&page_addr) {
+                Some(live) => {
+                    *live = live.saturating_sub(1);
+                    *live == 0
+                }
+                None => true,
+            };
+            // Keep at most one hot page cached per small size class; reclaim every extra empty page.
+            if became_empty && self.small_free[ci].len() > slots_per_page {
+                self.small_free[ci].retain(|&addr| (addr & !(PAGE - 1)) != page_addr);
+                self.page_live.remove(&page_addr);
+                self.release_heap_pages(page_addr, 1);
+            }
+        } else {
+            self.release_heap_pages(ptr, size / PAGE);
+        }
+    }
+
+    /// Number of currently mapped 4 KB pages in this world (diagnostic / test helper).
+    pub fn mapped_pages(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Number of currently live heap allocations tracked by this world.
+    pub fn live_allocations(&self) -> usize {
+        self.live_allocs.len()
+    }
+
     fn map(&mut self, at: u32, size: u32) -> Res<()> {
         let mut p = at & !(PAGE - 1);
         while p < at + size.max(1) {
@@ -583,6 +724,9 @@ impl<H: Host> MemWorld<H> {
         match slot {
             0x04 => {
                 self.images.remove(&this);
+                if a(0) & 1 != 0 {
+                    self.free_heap(this);
+                }
                 Ok(this)
             }
             0x0c | 0x10 => {
@@ -676,7 +820,10 @@ impl<H: Host> World for MemWorld<H> {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
         match f {
             addr::OPERATOR_NEW => self.alloc(a(0)),
-            addr::OPERATOR_DELETE => Ok(0),
+            addr::OPERATOR_DELETE => {
+                self.free_heap(a(0));
+                Ok(0)
+            }
             GET_CLIENT_OPTIONS | GET_IN_GAME_GUI | GET_SW_GUI_MANAGER => {
                 let internal = self.r32(this + 4)?;
                 let off = match f {
@@ -759,6 +906,9 @@ impl<H: Host> World for MemWorld<H> {
             panel_fns::CRES_RELEASE => Ok(0),
             CRESGFF_DELETE => {
                 self.gffs.remove(&this);
+                if a(0) & 1 != 0 {
+                    self.free_heap(this);
+                }
                 Ok(this)
             }
             // NewCAurGUIString and the text object's constructor (funcs/aurstring.rs).
@@ -766,7 +916,29 @@ impl<H: Host> World for MemWorld<H> {
             // The text object's slots aurstring doesn't hold in the table: SetFontTexture, the
             // destructor, the drawing.
             STRING_SET_FONT => funcs::aurstring::set_font_texture(self, this, args),
-            STRING_DELETE => Ok(this),
+            STRING_DELETE => {
+                if this != 0 {
+                    use funcs::aurstring::s;
+                    if let Ok(t) = self.r32(this + s::TEXT) {
+                        self.free_heap(t);
+                    }
+                    if let Ok(d) = self.r32(this + s::WIDTHS) {
+                        self.free_heap(d);
+                    }
+                    if let Ok(d) = self.r32(this + s::LENGTHS) {
+                        self.free_heap(d);
+                    }
+                    for i in 0..6u32 {
+                        if let Ok(h) = self.r32(this + s::FONT + 4 * i) {
+                            self.free_heap(h);
+                        }
+                    }
+                    if a(0) & 1 != 0 {
+                        self.free_heap(this);
+                    }
+                }
+                Ok(this)
+            }
             STRING_DRAW | STRING_DRAW_ALPHA => {
                 let alpha = if f == STRING_DRAW { 1.0 } else { f32::from_bits(a(0)) };
                 if let Some(string) = self.gui_string(this)? {
@@ -790,7 +962,10 @@ impl<H: Host> World for MemWorld<H> {
                 self.w32(this, a(0))?;
                 Ok(this)
             }
-            funcs::aurstring::F_TEXTURE_RELEASE => Ok(0),
+            funcs::aurstring::F_TEXTURE_RELEASE => {
+                self.free_heap(a(0));
+                Ok(0)
+            }
             funcs::aurstring::F_TEXTURE_FLAG => {
                 let basic = self.r32(this + 0x10)?;
                 if basic != 0 {
@@ -859,6 +1034,13 @@ impl<H: Host> World for MemWorld<H> {
     }
 
     fn exo_set(&mut self, at: u32, text: Option<&[u8]>) -> Res<()> {
+        let in_scratch = (SCRATCH..SCRATCH_END).contains(&at);
+        if !in_scratch {
+            let old = self.r32(at)?;
+            if old != 0 {
+                self.free_heap(old);
+            }
+        }
         let text = text.unwrap_or_default();
         let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
         let text = &text[..end];
@@ -866,17 +1048,37 @@ impl<H: Host> World for MemWorld<H> {
             self.w32(at, 0)?;
             return self.w32(at + 4, 0);
         }
-        let buffer = self.alloc(text.len() as u32 + 1)?;
+        let len = text.len() as u32 + 1;
+        let buffer = if in_scratch { self.scratch(len)? } else { self.alloc(len)? };
         self.write(buffer, text)?;
+        self.w8(buffer + text.len() as u32, 0)?;
         self.w32(at, buffer)?;
-        self.w32(at + 4, text.len() as u32 + 1)
+        self.w32(at + 4, len)
     }
 
     fn exo_init(&mut self, at: u32, text: &[u8]) -> Res<()> {
-        self.exo_set(at, Some(text))
+        let in_scratch = (SCRATCH..SCRATCH_END).contains(&at);
+        let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+        let text = &text[..end];
+        if text.is_empty() {
+            self.w32(at, 0)?;
+            return self.w32(at + 4, 0);
+        }
+        let len = text.len() as u32 + 1;
+        let buffer = if in_scratch { self.scratch(len)? } else { self.alloc(len)? };
+        self.write(buffer, text)?;
+        self.w8(buffer + text.len() as u32, 0)?;
+        self.w32(at, buffer)?;
+        self.w32(at + 4, len)
     }
 
     fn exo_drop(&mut self, at: u32) -> Res<()> {
+        if !(SCRATCH..SCRATCH_END).contains(&at) {
+            let old = self.r32(at)?;
+            if old != 0 {
+                self.free_heap(old);
+            }
+        }
         self.w32(at, 0)?;
         self.w32(at + 4, 0)
     }
@@ -886,9 +1088,7 @@ impl<H: Host> World for MemWorld<H> {
     }
 
     fn alloc(&mut self, size: u32) -> Res<u32> {
-        let at = Self::bump(&mut self.heap_next, HEAP_END, size)?;
-        self.map(at, size)?;
-        Ok(at)
+        self.alloc_heap(size)
     }
 
     fn scratch(&mut self, size: u32) -> Res<u32> {
@@ -1100,5 +1300,244 @@ mod tests {
         let be = w.rext(b + 4).expect("extent");
         w.tcall(0x0041_2c00, m, &[(be.left + be.width / 2) as u32, (be.top + be.height / 2) as u32]).expect("HandleMouseMove");
         assert_eq!(w.r32(m + manager::HOVER).expect("hover"), b);
+    }
+
+    struct OfflineHost;
+    impl Host for OfflineHost {
+        fn gui(&mut self, _: &str) -> Option<Vec<u8>> { None }
+        fn tlk(&mut self, _: u32) -> Vec<u8> { Vec::new() }
+        fn texture_size(&mut self, name: &str) -> Option<(u32, u32)> {
+            match name {
+                "edge_nonsq" => Some((32, 8)),
+                "corner_sq" => Some((16, 16)),
+                _ => Some((32, 32)),
+            }
+        }
+        fn font(&mut self, _: &str) -> Option<Font> {
+            Some(Font { height: 16, advance: vec![8.0; 256] })
+        }
+    }
+
+    #[test]
+    fn memworld_heap_reclaims_memory_under_heavy_churn() {
+        let mut w = MemWorld::new(OfflineHost, 1280, 720).unwrap();
+        let baseline_live = w.live_allocations();
+        let baseline_pages = w.mapped_pages();
+
+        // 1. 20,000 small alloc/delete cycles + large (>4 KB) alloc/delete cycles must keep pages bounded.
+        for i in 0..20_000u32 {
+            let p = w.ccall(addr::OPERATOR_NEW, &[64 + (i % 256)]).unwrap();
+            w.w32(p, i).unwrap();
+            w.ccall(addr::OPERATOR_DELETE, &[p]).unwrap();
+        }
+        for _ in 0..200 {
+            let big = w.ccall(addr::OPERATOR_NEW, &[16 * 1024]).unwrap();
+            w.ccall(addr::OPERATOR_DELETE, &[big]).unwrap();
+        }
+        assert_eq!(w.live_allocations(), baseline_live);
+        assert!(w.mapped_pages() <= baseline_pages + 12, "pages leaked: {} vs baseline {}", w.mapped_pages(), baseline_pages);
+
+        // 2. Repeated exo_set on a heap CExoString frees replaced buffers, and scratch CExoStrings never leak heap.
+        let s = w.alloc(8).unwrap();
+        for i in 0..5_000u32 {
+            let text = format!("HUD combat log line #{i} with enough bytes to exceed 32");
+            w.exo_set(s, Some(text.as_bytes())).unwrap();
+            let tmp = w.scratch(8).unwrap();
+            w.exo_init(tmp, text.as_bytes()).unwrap();
+            w.reset_scratch();
+        }
+        w.exo_drop(s).unwrap();
+        w.ccall(addr::OPERATOR_DELETE, &[s]).unwrap();
+        assert_eq!(w.live_allocations(), baseline_live);
+
+        // 3. GuiString create/delete cycles reclaim string text, width/length lists, and texture handles.
+        for _ in 0..500 {
+            let t = w.scratch(16).unwrap();
+            w.write(t, b"hello world\0").unwrap();
+            let f = w.scratch(20).unwrap();
+            w.write(f, b"dialogfont16x16b\0").unwrap();
+            let c = w.scratch(12).unwrap();
+            let gs = w.ccall(addr::NEW_GUI_STRING, &[t, f, c, 1.0f32.to_bits()]).unwrap();
+            w.vcall(gs, addr::gui_string::DELETE, &[1]).unwrap();
+            w.reset_scratch();
+        }
+        // Font basics are cached once in w.basics; per-string objects must all be freed.
+        let after_first = w.live_allocations();
+        for _ in 0..500 {
+            let t = w.scratch(16).unwrap();
+            w.write(t, b"hello world\0").unwrap();
+            let f = w.scratch(20).unwrap();
+            w.write(f, b"dialogfont16x16b\0").unwrap();
+            let c = w.scratch(12).unwrap();
+            let gs = w.ccall(addr::NEW_GUI_STRING, &[t, f, c, 1.0f32.to_bits()]).unwrap();
+            w.vcall(gs, addr::gui_string::DELETE, &[1]).unwrap();
+            w.reset_scratch();
+        }
+        assert_eq!(w.live_allocations(), after_first, "GuiString delete leaked allocations");
+    }
+
+    #[test]
+    fn gui_sounds_supports_more_than_127_rows_and_preserves_0xff_sentinel() {
+        let mut w = MemWorld::new(OfflineHost, 1280, 720).unwrap();
+        let m = w.manager;
+        let mut rows = vec![false; 160];
+        rows[0] = true;
+        rows[128] = true;
+        rows[150] = true;
+        w.load_gui_sounds(&rows).unwrap();
+        for idx in [0u32, 128, 150, 159, 160, 0xff] {
+            w.tcall(0x0041_22a0, m, &[idx]).unwrap();
+        }
+        assert_eq!(w.take_gui_sounds(), vec![0, 128, 150]);
+    }
+
+    #[test]
+    fn horizontal_scrollbar_hit_tests_all_five_parts() {
+        use crate::obj::scrollbar;
+        use crate::rect::Extent;
+        let mut w = MemWorld::new(OfflineHost, 1280, 720).unwrap();
+        let sb = w.new_control(Class::ScrollBar).unwrap();
+        // Horizontal scrollbar: left=100, top=50, width=200, height=20.
+        w.wext(sb + 4, Extent::new(100, 50, 200, 20)).unwrap();
+        // Arrow size 20x20.
+        w.wext(sb + scrollbar::DIR + 4, Extent::new(100, 50, 20, 20)).unwrap();
+        // Border inner extent: left=120..280, top=50..70.
+        w.wext(sb + scrollbar::BORDER + 4, Extent::new(120, 50, 160, 20)).unwrap();
+        // Thumb at x=180..220, y=50..70.
+        w.wext(sb + scrollbar::THUMB + 4, Extent::new(180, 50, 40, 20)).unwrap();
+
+        let hit = |w: &mut MemWorld<OfflineHost>, x: i32, y: i32| {
+            funcs::controls::scrollbar_hit(w, sb, &[x as u32, y as u32]).unwrap()
+        };
+        assert_eq!(hit(&mut w, 110, 60), 1, "left arrow");
+        assert_eq!(hit(&mut w, 290, 60), 2, "right arrow");
+        assert_eq!(hit(&mut w, 200, 60), 3, "thumb");
+        assert_eq!(hit(&mut w, 150, 60), 4, "left track");
+        assert_eq!(hit(&mut w, 250, 60), 5, "right track");
+    }
+
+    #[test]
+    fn panel_draw_allows_partially_overlapping_modal_and_stretch_preserves_modals() {
+        use crate::rect::Extent;
+        let mut w = MemWorld::new(OfflineHost, 1280, 720).unwrap();
+        let p = w.new_panel().unwrap();
+        // Slightly taller than 720px screen (top = -20, height = 760): must still draw.
+        w.wext(p + panel::EXTENT, Extent::new(400, -20, 480, 760)).unwrap();
+        w.wbits(p + panel::FLAGS, panel::DRAWN, panel::DRAWN).unwrap();
+        w.tcall(0x0040_ec90, p, &[1.0f32.to_bits()]).unwrap();
+        assert!(!w.take_draws().is_empty(), "partially overlapping modal must not be culled");
+
+        // manager_stretch_all must scale a non-fullscreen modal proportionally and only once (not double-stretch).
+        let modal = w.new_panel().unwrap();
+        w.wext(modal + panel::EXTENT, Extent::new(440, 260, 400, 200)).unwrap();
+        let m = w.manager;
+        w.tcall(funcs::manager::F_MANAGER_ADD_PANEL, m, &[modal, 1, 0]).unwrap();
+        funcs::manager::manager_stretch_all(&mut w, m, &[1920, 1080]).unwrap();
+        let e = w.rext(modal + panel::EXTENT).unwrap();
+        assert_eq!((e.left, e.top, e.width, e.height), (660, 390, 600, 300));
+    }
+
+    #[test]
+    fn ultrawide_anchor_does_not_stretch_center_straddling_controls() {
+        use crate::rect::Extent;
+        // 800x600 design control centered from x=200..600 (width 400) -> 3440x1440 mode 1.
+        let ext = funcs::panel::control_extent(Extent::new(200, 100, 400, 50), true, Some((3440, 1440)), (800, 600), 1);
+        // Preserves 4:3 width = 400 * (1440 / 600) = 960, centered around 1720 (left ~ 1240).
+        assert!((ext.width - 960).abs() <= 2, "center-straddling control stretched: {ext:?}");
+        assert!((ext.left + ext.width / 2 - 1720).abs() <= 2, "not centered: {ext:?}");
+        // Full-width background (0..800) stays full-width (0..3440).
+        let bg = funcs::panel::control_extent(Extent::new(0, 0, 800, 600), true, Some((3440, 1440)), (800, 600), 1);
+        assert_eq!((bg.left, bg.width), (0, 3440));
+    }
+
+    #[test]
+    fn editbox_focus_loss_preserves_new_owner_and_allows_underscore() {
+        let mut w = MemWorld::new(OfflineHost, 1280, 720).unwrap();
+        let eb1 = w.new_control(Class::Editbox).unwrap();
+        let eb2 = w.new_control(Class::Editbox).unwrap();
+        w.vcall(eb1, 0x7c, &[1]).unwrap();
+        assert!(w.text_input);
+        // eb2 takes focus, then eb1 loses focus: text_input and EDIT_FOCUS must stay on eb2.
+        w.vcall(eb2, 0x7c, &[1]).unwrap();
+        w.vcall(eb1, 0x7c, &[0]).unwrap();
+        assert!(w.text_input);
+        assert_eq!(w.r32(w.manager + manager::EDIT_FOCUS).unwrap(), eb2);
+        // Underscore '_' is accepted, path separators '/' and unmappable Unicode > 0xff are ignored.
+        funcs::slots::editbox_key_press(&mut w, eb2, &[b'A' as u32]).unwrap();
+        funcs::slots::editbox_key_press(&mut w, eb2, &[b'_' as u32]).unwrap();
+        funcs::slots::editbox_key_press(&mut w, eb2, &[b'/' as u32]).unwrap();
+        funcs::slots::editbox_key_press(&mut w, eb2, &[0x4e2d]).unwrap(); // CJK char not in CP1252
+        funcs::slots::editbox_key_press(&mut w, eb2, &[b'1' as u32]).unwrap();
+        let val = w.exo_get(eb2 + crate::obj::editbox::TEXT + crate::obj::edit_text::VALUE).unwrap();
+        assert_eq!(val, b"A_1");
+    }
+
+    #[test]
+    fn listbox_visible_zero_unequal_last_item_and_zero_travel_drag() {
+        use crate::obj::{listbox, scrollbar};
+        use crate::rect::Extent;
+        let mut w = MemWorld::new(OfflineHost, 1280, 720).unwrap();
+        let lb = w.new_control(Class::ListBox).unwrap();
+        w.w32(lb + listbox::INNER_WIDTH, 200).unwrap();
+        w.w32(lb + listbox::INNER_HEIGHT, 100).unwrap();
+        w.w8(lb + listbox::PADDING, 2).unwrap();
+        // Add 2 unequal-height labels where the LAST item is taller (40 vs 20).
+        let l0 = w.new_control(Class::Label).unwrap();
+        let l1 = w.new_control(Class::Label).unwrap();
+        w.wext(l0 + 4, Extent::new(0, 0, 180, 20)).unwrap();
+        w.wext(l1 + 4, Extent::new(0, 0, 180, 40)).unwrap();
+        w.tcall(addr::PTR_LIST_ADD, lb + listbox::ITEMS, &[l0]).unwrap();
+        w.tcall(addr::PTR_LIST_ADD, lb + listbox::ITEMS, &[l1]).unwrap();
+        w.wbits(lb + listbox::FLAGS, listbox::UNEQUAL | listbox::REMEASURE, listbox::UNEQUAL | listbox::REMEASURE).unwrap();
+        funcs::controls::listbox_organize_unequal(&mut w, lb, &[]).unwrap();
+        assert_eq!(w.ri32(lb + listbox::ITEM_HEIGHT).unwrap(), 40, "last unequal item must be measured");
+
+        // Equal-height listbox with visible == 0 must not error with division by zero.
+        w.wbits(lb + listbox::FLAGS, listbox::UNEQUAL | listbox::REMEASURE, 0).unwrap();
+        w.w16(lb + listbox::VISIBLE, 0).unwrap();
+        w.w32(lb + listbox::ITEM_HEIGHT, 20).unwrap();
+        funcs::controls::listbox_organize(&mut w, lb, &[]).unwrap();
+
+        // Zero-travel drag must not divide by zero or corrupt TOP.
+        let panel = w.new_panel().unwrap();
+        w.w32(lb + crate::obj::control::PARENT, panel).unwrap();
+        let bar = lb + listbox::SCROLLBAR;
+        w.wext(bar + 4, Extent::new(180, 0, 20, 100)).unwrap();
+        w.wext(bar + scrollbar::BORDER + 4, Extent::new(180, 0, 20, 100)).unwrap();
+        w.wext(bar + scrollbar::THUMB + 4, Extent::new(180, 0, 20, 100)).unwrap();
+        w.w32(w.manager + manager::CAPTURE_KIND, 1).unwrap();
+        w.wi32(lb + listbox::BAR_PART, 3).unwrap();
+        w.w16(lb + listbox::TOP, 0).unwrap();
+        funcs::lists::listbox_drag(&mut w, lb, &[]).unwrap();
+        assert_eq!(w.r16(lb + listbox::TOP).unwrap(), 0);
+    }
+
+    #[test]
+    fn border_draw_uses_edge_height_for_vertical_tiling() {
+        use crate::obj::border;
+        use crate::rect::Extent;
+        let mut w = MemWorld::new(OfflineHost, 1280, 720).unwrap();
+        let b = w.alloc(border::SIZE).unwrap();
+        w.tcall(funcs::controls::F_BORDER_CTOR, b, &[]).unwrap();
+        w.wext(b + 4, Extent::new(0, 0, 100, 100)).unwrap();
+        let corner_name = w.scratch(16).unwrap();
+        w.write(corner_name, b"corner_sq\0").unwrap();
+        let edge_name = w.scratch(16).unwrap();
+        w.write(edge_name, b"edge_nonsq\0").unwrap();
+        let corner_img = w.ccall(addr::NEW_GUI_IMAGE, &[corner_name]).unwrap();
+        let edge_img = w.ccall(addr::NEW_GUI_IMAGE, &[edge_name]).unwrap();
+        w.w32(b + border::CORNER_IMAGE, corner_img).unwrap();
+        w.w32(b + border::EDGE_IMAGE, edge_img).unwrap();
+        w.vcall(b, 0x0c, &[1.0f32.to_bits()]).unwrap();
+        let draws = w.take_draws();
+        // Vertical edges (angle 90 deg) span y = 16..84 (height 68) using edge_h = 8 -> total height must be 68.
+        let left_vert_sum: i32 = draws
+            .iter()
+            .filter_map(|d| match d {
+                Draw::Buffered { name, x, h, angle, .. } if name == b"edge_nonsq" && *x == 0 && (*angle - 90.0).abs() < 1.0 => Some(*h),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(left_vert_sum, 68, "vertical edge tiles must sum exactly to 68px, draws={draws:?}");
     }
 }

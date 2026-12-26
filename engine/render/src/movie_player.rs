@@ -7,6 +7,7 @@
 //! tests.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -150,6 +151,8 @@ struct Current {
     audio_ended: bool,
     opened: Instant,
     wall_start: Option<Instant>,
+    /// Anchored seconds when transitioning from audio clock to wall clock so end-of-audio never jumps.
+    wall_base: f64,
     use_wall: bool,
     /// The virtual clock's seconds.
     vt: f64,
@@ -299,6 +302,7 @@ impl Player {
                 audio_ended: false,
                 opened: Instant::now(),
                 wall_start: None,
+                wall_base: 0.0,
                 use_wall: false,
                 vt: 0.0,
                 at: 0.0,
@@ -438,6 +442,7 @@ impl Player {
         c.stream.rewind();
         c.paused = false;
         c.wall_start = None;
+        c.wall_base = 0.0;
         c.use_wall = false;
         c.vt = 0.0;
         c.at = 0.0;
@@ -470,20 +475,30 @@ impl Player {
                     t
                 }
                 Clock::Wall(now) => {
-                    let wall = now.duration_since(*c.wall_start.get_or_insert(now)).as_secs_f64();
                     let audio = c.voice.and_then(|id| {
                         let out = self.out.as_ref()?;
                         let pos = out.mixer.lock().unwrap_or_else(|e| e.into_inner()).position(id)?;
                         Some(pos / c.stream.audio()?.sample_rate as f64)
                     });
                     match audio {
-                        // The device never took the sound: the wall clock after a second.
+                        // The device never took the sound: anchor wall clock at `c.at` after a second.
                         Some(p) if !c.use_wall && p == 0.0 && now.duration_since(c.opened).as_secs_f64() > 1.0 => {
                             c.use_wall = true;
-                            wall
+                            c.wall_base = c.at;
+                            c.wall_start = Some(now);
+                            c.wall_base
                         }
-                        Some(p) if !c.use_wall => p,
-                        _ => wall,
+                        Some(p) if !c.use_wall => {
+                            // Keep wall fallback anchored to the latest audio position so if audio
+                            // drains slightly before the final video frames, video glides seamlessly.
+                            c.wall_base = p;
+                            c.wall_start = Some(now);
+                            p
+                        }
+                        _ => {
+                            let elapsed = now.duration_since(*c.wall_start.get_or_insert(now)).as_secs_f64();
+                            c.wall_base + elapsed
+                        }
                     }
                 }
             };
@@ -492,6 +507,11 @@ impl Player {
                 self.cur = Some(c);
                 self.finish(End::Finished);
                 continue;
+            }
+            // Refill the audio ring buffer before video catch-up decoding so heavy 1080p frames
+            // cannot starve audio playback.
+            if let Some(out) = self.out.as_ref() {
+                Player::feed(out, &mut c, target + fps.ceil() as usize + 1);
             }
             // The frames due run through the game's frame loop: the input events
             // BinkDoFrame, the copy to the buffer and the blit, BinkNextFrame, then the cancel check and the
@@ -721,7 +741,7 @@ pub struct Script {
 /// (every frame decoded), `script`'s pictures taken and skips pressed on the way.
 pub fn play_headless(game: &Path, items: Vec<Item>, size: (u32, u32), script: &Script) -> Result<Report, String> {
     let mut player = Player::new(game, items, Audio::None, false);
-    let instance = wgpu::Instance::default();
+    let instance = tsl_render::gpu::preferred_wgpu_instance();
     let gpu = if script.shots.is_empty() { None } else { Some(pollster::block_on(Gfx::device(&instance, None))?) };
     let mut taken = vec![false; script.shots.len()];
     let mut skipped = vec![false; script.skips.len()];
@@ -760,6 +780,14 @@ struct Active {
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    device_lost: Arc<AtomicBool>,
+    minimized: bool,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        let _ = self.device.poll(wgpu::PollType::Wait);
+    }
 }
 
 struct App {
@@ -771,11 +799,65 @@ struct App {
     title: String,
 }
 
+impl App {
+    fn init_surface_and_device(instance: &wgpu::Instance, window: Arc<Window>) -> Result<Active, String> {
+        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+        // Single robust adapter selection for both device creation and surface capabilities,
+        // avoiding dual-GPU format mismatches on hybrid laptops.
+        let adapter = pollster::block_on(tsl_render::gpu::request_adapter_robust(instance, Some(&surface)))?;
+        let format = tsl_render::gpu::choose_surface_format(&surface, &adapter);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("redemption movie"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|e| format!("GPU device: {e}"))?;
+        let device_lost = Arc::new(AtomicBool::new(false));
+        tsl_render::gpu::install_device_guards(&device, device_lost.clone());
+        let size = window.inner_size();
+        let minimized = size.width == 0 || size.height == 0;
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        if !minimized {
+            surface.configure(&device, &config);
+        }
+        Ok(Active { window, surface, config, device, queue, device_lost, minimized })
+    }
+
+    fn recover_device(&mut self) -> bool {
+        let Some(old) = self.active.take() else { return false };
+        let window = old.window.clone();
+        self.screen = Screen::default();
+        drop(old);
+        self.instance = tsl_render::gpu::preferred_wgpu_instance();
+        match Self::init_surface_and_device(&self.instance, window) {
+            Ok(active) => {
+                self.active = Some(active);
+                true
+            }
+            Err(e) => {
+                eprintln!("movies: GPU recovery failed: {e}");
+                false
+            }
+        }
+    }
+}
+
 /// The list played in a window until it is over (or the window closes).
 pub fn play_window(game: &Path, items: Vec<Item>, audio: Audio, size: (u32, u32), looping: bool) -> Result<Report, String> {
     let title = format!("Project Redemption — {}", items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(", "));
     let player = Player::new(game, items, audio, looping);
-    let mut app = App { player, screen: Screen::default(), instance: wgpu::Instance::default(), active: None, size, title };
+    let mut app = App { player, screen: Screen::default(), instance: tsl_render::gpu::preferred_wgpu_instance(), active: None, size, title };
     tsl_render::winit_loop::run(&mut app)?;
     Ok(app.player.into_report())
 }
@@ -788,27 +870,7 @@ impl ApplicationHandler for App {
         let attributes = Window::default_attributes().with_title(self.title.clone()).with_inner_size(winit::dpi::PhysicalSize::new(self.size.0, self.size.1));
         let setup = || -> Result<Active, String> {
             let window = tsl_render::winit_loop::window(event_loop, attributes)?;
-            let surface = self.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-            let (device, queue) = pollster::block_on(Gfx::device(&self.instance, Some(&surface)))?;
-            let format = {
-                let adapter = pollster::block_on(self.instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).map_err(|e| e.to_string())?;
-                let formats = surface.get_capabilities(&adapter).formats;
-                // The frame's bytes are display values: a non-sRGB target passes them through.
-                formats.iter().copied().find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)).or(formats.first().copied()).unwrap_or(wgpu::TextureFormat::Bgra8Unorm)
-            };
-            let size = window.inner_size();
-            let config = wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                format,
-                width: size.width.max(1),
-                height: size.height.max(1),
-                present_mode: wgpu::PresentMode::AutoVsync,
-                alpha_mode: wgpu::CompositeAlphaMode::Auto,
-                view_formats: vec![],
-                desired_maximum_frame_latency: 2,
-            };
-            surface.configure(&device, &config);
-            Ok(Active { window, surface, config, device, queue })
+            Self::init_surface_and_device(&self.instance, window)
         };
         match setup() {
             Ok(a) => self.active = Some(a),
@@ -852,9 +914,16 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(size) => {
                 if let Some(a) = &mut self.active {
-                    a.config.width = size.width.max(1);
-                    a.config.height = size.height.max(1);
-                    a.surface.configure(&a.device, &a.config);
+                    if size.width == 0 || size.height == 0 {
+                        a.minimized = true;
+                    } else {
+                        a.minimized = false;
+                        a.config.width = size.width;
+                        a.config.height = size.height;
+                        if !a.device_lost.load(Ordering::Relaxed) {
+                            a.surface.configure(&a.device, &a.config);
+                        }
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -862,11 +931,27 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                     return;
                 }
+                if self.active.as_ref().is_some_and(|a| a.device_lost.load(Ordering::Relaxed)) {
+                    if !self.recover_device() {
+                        event_loop.exit();
+                        return;
+                    }
+                }
                 let Some(a) = &mut self.active else { return };
+                if a.minimized {
+                    return;
+                }
                 let frame = match a.surface.get_current_texture() {
                     Ok(f) => f,
-                    Err(_) => {
-                        a.surface.configure(&a.device, &a.config);
+                    Err(wgpu::SurfaceError::Outdated) => {
+                        if !a.minimized && !a.device_lost.load(Ordering::Relaxed) {
+                            a.surface.configure(&a.device, &a.config);
+                        }
+                        return;
+                    }
+                    Err(wgpu::SurfaceError::Timeout) => return,
+                    Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::OutOfMemory | wgpu::SurfaceError::Other) => {
+                        a.device_lost.store(true, Ordering::Relaxed);
                         return;
                     }
                 };
@@ -879,7 +964,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(a) = &self.active {
+        if let Some(a) = &self.active
+            && !a.minimized
+        {
             a.window.request_redraw();
         }
     }

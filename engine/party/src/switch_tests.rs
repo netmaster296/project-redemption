@@ -74,16 +74,18 @@ fn the_player_switches_to_an_npc_whose_creature_stands_in_the_area() {
     assert_eq!(f.pc_file.as_ref().map(|c| c.tag.clone()), Some(b"pc".to_vec()), "the player written as GAMEINPROGRESS:PC");
 }
 
-/// Mira still a member when the switch comes (a script's call): the game removes every member at
-/// the end, her too, so the creature the player now plays is deleted with the others.
+/// Mira still a member when the switch comes (a script's call): Mira is unlinked from MEMBERS
+/// WITHOUT deleting her newly controlled PC creature, while other members (Atton) are removed
+/// and deleted cleanly.
 #[test]
-fn a_target_still_in_the_party_goes_with_the_members() {
+fn a_target_still_in_the_party_is_unlinked_without_deleting_new_pc() {
     let mut f = switching();
     assert_eq!(switch::switch_player_character(&mut f, 7), Ok(1));
-    let tail: Vec<&str> = strs(&f.calls).into_iter().rev().take(8).rev().collect();
-    assert_eq!(tail, ["remove_effects 20", "save_npc 7", "fade 20", "delete 20", "remove_effects 10", "save_npc 0", "fade 10", "delete 10"], "last member first");
-    assert_eq!((int(&f, at::CONTROLLED), npc_object(&f, 7)), (7, INVALID));
-    assert!(!f.creature_exists(20));
+    let tail: Vec<&str> = strs(&f.calls).into_iter().rev().take(4).rev().collect();
+    assert_eq!(tail, ["remove_effects 10", "save_npc 0", "fade 10", "delete 10"], "only non-target member removed");
+    assert_eq!((int(&f, at::CONTROLLED), npc_object(&f, 7), member_count(&f)), (7, 20, 0));
+    assert!(f.creature_exists(20), "newly controlled PC creature must stay alive");
+    assert!(!f.creature_exists(10), "former companion removed");
 }
 
 /// The player to an NPC with no creature: GetNPCObject makes it from AVAILNPC (GAMEINPROGRESS:
@@ -147,9 +149,9 @@ fn back_to_the_players_own_character() {
     assert_eq!(f.c(101).tag, b"pc".to_vec(), "loaded from what was written");
 }
 
-/// The failures: a PC file that doesn't load deletes the new creature and answers 0, with
-/// GAMEINPROGRESS: still counted and the NPC's flags cleared and written (nothing put back); a
-/// GAMEINPROGRESS:PC that can't be written answers 0 before anything else.
+/// The failures: a PC file that doesn't load deletes the new creature, balances GAMEINPROGRESS,
+/// restores the current NPC's PC flags, and answers 0; a GAMEINPROGRESS:PC that can't be written
+/// answers 0 before anything else.
 #[test]
 fn a_pc_that_fails_to_load_or_to_be_written_answers_0() {
     let mut f = switching();
@@ -159,9 +161,13 @@ fn a_pc_that_fails_to_load_or_to_be_written_answers_0() {
     f.calls.clear();
     let counted = dword(&f, at::GAME_IN_PROGRESS);
     assert_eq!(switch::switch_player_character(&mut f, -1), Ok(0));
-    assert_eq!(strs(&f.calls), ["is_pc 20 0", "controlled 20 0", "save_npc 7", "new_creature 101", "gip true", "load_template 101 PC", "delete 101"]);
-    assert_eq!(dword(&f, at::GAME_IN_PROGRESS), counted + 1, "RemoveGameInProgress isn't called on that path");
+    assert_eq!(
+        strs(&f.calls),
+        ["is_pc 20 0", "controlled 20 0", "save_npc 7", "new_creature 101", "gip true", "load_template 101 PC", "gip false", "delete 101", "is_pc 20 1", "controlled 20 1"]
+    );
+    assert_eq!(dword(&f, at::GAME_IN_PROGRESS), counted, "RemoveGameInProgress is balanced on failed load");
     assert_eq!(int(&f, at::CONTROLLED), 7, "still Mira");
+    assert!(f.creature_exists(20), "old PC creature stays alive");
 
     let mut f = switching();
     remove_npc_from_party(&mut f, 7).unwrap();
@@ -227,4 +233,16 @@ fn create_party_spawns_through_the_callee_boundary() {
     let first = f.calls.iter().position(|c| c.starts_with("faction")).unwrap();
     assert_eq!(f.calls[first - 1], "ai 101 3", "GetNPCObject's creation, then the faction");
     assert_eq!((npc_object(&f, 0), npc_object(&f, 7)), (101, 102));
+}
+
+#[test]
+fn failed_npc_load_does_not_delete_old_pc() {
+    let mut f = switching();
+    // NPC 4 is available, has no creature in the area, and has NO saved file -> load fails.
+    set_dword(&mut f, element(at::AVAILABLE, 4), 1);
+    f.calls.clear();
+    assert_eq!(switch::switch_player_character(&mut f, 4), Ok(0));
+    assert!(f.creature_exists(1), "old PC creature must survive failed switch");
+    assert!(!f.calls.iter().any(|c| c == "delete 1"));
+    assert_eq!(int(&f, at::CONTROLLED), -1);
 }

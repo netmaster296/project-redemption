@@ -1009,11 +1009,17 @@ impl RobeClothSim {
         let l_rear = rear_stride_factor(self.colliders.lthigh, self.colliders.lshin, self.colliders.lfoot);
         let r_rear = rear_stride_factor(self.colliders.rthigh, self.colliders.rshin, self.colliders.rfoot);
 
+        let deep_crouch = self
+            .colliders
+            .pelvis
+            .is_some_and(|p| ground_z.is_finite() && (self.scratch_pos[p].z - ground_z) < 0.78);
+        let crouch_boost = if deep_crouch { 0.034 } else { 0.0 };
+
         if let (Some(a), Some(b)) = (self.colliders.lthigh, self.colliders.lshin) {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.076 + 0.058 * l_kick,
+                radius: 0.076 + 0.072 * l_kick + crouch_boost * l_rear,
                 collides_sleeves: true,
                 is_leg: true,
             });
@@ -1022,7 +1028,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.076 + 0.058 * r_kick,
+                radius: 0.076 + 0.072 * r_kick + crouch_boost * r_rear,
                 collides_sleeves: true,
                 is_leg: true,
             });
@@ -1031,7 +1037,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.078 + 0.062 * l_kick + 0.036 * l_rear,
+                radius: 0.078 + 0.078 * l_kick + (0.040 + crouch_boost) * l_rear,
                 collides_sleeves: false,
                 is_leg: true,
             });
@@ -1040,7 +1046,7 @@ impl RobeClothSim {
             self.scratch_capsules.push(WorldCapsule {
                 a: self.scratch_pos[a],
                 b: self.scratch_pos[b],
-                radius: 0.078 + 0.062 * r_kick + 0.036 * r_rear,
+                radius: 0.078 + 0.078 * r_kick + (0.040 + crouch_boost) * r_rear,
                 collides_sleeves: false,
                 is_leg: true,
             });
@@ -1223,11 +1229,11 @@ impl RobeClothSim {
                 let fwd_xy = (actor_rot * Vec3::Y).truncate().normalize_or_zero();
                 let fwd_speed = self.actor_horiz_vel.dot(fwd_xy);
                 let back_speed = (-fwd_speed).max(0.0);
-                if chain.kind.is_cape() && horiz_speed > 0.75 {
-                    let lift = (horiz_speed.min(7.5)).powi(2) * 0.042 * depth_sq;
+                if chain.kind.is_cape() && horiz_speed > 1.20 {
+                    let lift = (horiz_speed.min(7.5)).powi(2) * 0.036 * depth_sq;
                     acc.z += lift;
-                } else if chain.kind.is_rear_skirt_panel() && horiz_speed > 0.75 {
-                    let lift = (horiz_speed.min(7.5)).powi(2) * 0.032 * depth_sq;
+                } else if chain.kind.is_rear_skirt_panel() && horiz_speed > 1.45 {
+                    let lift = (horiz_speed.min(7.5)).powi(2) * 0.022 * depth_sq;
                     acc.z += lift;
                     // Backward dashes (`rk_evade_b`) stream side skirt panels cleanly forward around the thighs!
                     if back_speed > 0.75
@@ -1329,7 +1335,12 @@ impl RobeClothSim {
                 if !has_force_impulse && upright_factor > 0.42 && chain.kind.is_skirt() {
                     let anchor = chain.pos[0];
                     let off_xy = (next_p - anchor).truncate();
-                    let hem_reach = 0.34 + 0.24 * motion_t;
+                    let crouch_rear_reach = if chain.kind.is_rear_skirt_panel() && anchor.z - self.last_actor_pos.z < 0.74 {
+                        0.12
+                    } else {
+                        0.0
+                    };
+                    let hem_reach = 0.28 + 0.22 * motion_t + crouch_rear_reach;
                     let front_back_extra_r = if chain.kind == ClothChainKind::FrontApron && back_speed > 1.2 {
                         0.042 * ((back_speed - 1.2) / 4.0).clamp(0.0, 1.0)
                     } else {
@@ -1617,10 +1628,10 @@ impl RobeClothSim {
                                 } else if k == 1 && chain.kind == ClothChainKind::BackCenter {
                                     // `pmbim` `mRobe2_g` spans `W_X=[-0.174,+0.176]` across BOTH upper thighs
                                     // (`rthigh_g` p95_r=0.121m, max_r=0.148m). Guard its rear-thigh span purely
-                                    // backward, strictly capped to `<= 0.094 m` behind `mRobe1_g` (`<= 15.7 deg`, ZERO hip shelf!).
+                                    // backward, strictly capped to `<= 0.089 m` behind `mRobe1_g` (`<= 14.9 deg`, ZERO hip shelf!).
                                     let back_h = Vec3::new(-actor_fwd.x, -actor_fwd.y, 0.0).normalize_or_zero();
                                     let cur_back = (pb - chain.pos[0]).dot(back_h);
-                                    let headroom = (0.094 - cur_back).max(0.0);
+                                    let headroom = (0.089 - cur_back).max(0.0);
                                     if headroom > 1e-4 {
                                         let span_r = cap.radius.max(0.128);
                                         for off in [-0.105f32, 0.105] {
@@ -1669,14 +1680,29 @@ impl RobeClothSim {
                                     && cap.a.z.max(cap.b.z) - ground_z < 0.68;
                                 if is_skirt_or_cape {
                                     if is_high_kick_cap {
-                                        // Slide robe DOWN beneath a waist/head-high kicking leg instead of riding over top!
-                                        push.z = push.z.min(-0.015);
+                                        // Slide robe DOWN beneath a waist/head-high kicking leg while preserving
+                                        // 100% of penetration clearance magnitude so `fRobe2`/`rRobe2` NEVER stay clipped!
+                                        let mag = push.length();
                                         if kick_leg_xy.length_squared() > 1e-4 {
                                             let along = push.truncate().dot(kick_leg_xy);
                                             if along > 0.0 {
                                                 push.x -= kick_leg_xy.x * along * 1.15;
                                                 push.y -= kick_leg_xy.y * along * 1.15;
                                             }
+                                        }
+                                        if push.z > -0.015 {
+                                            push.z = -mag.max(0.015);
+                                        }
+                                        let cur_len = push.length();
+                                        if cur_len < mag && cur_len > 1e-5 {
+                                            push *= mag / cur_len;
+                                        } else if cur_len <= 1e-5 {
+                                            let away = if kick_leg_xy.length_squared() > 1e-4 {
+                                                Vec3::new(-kick_leg_xy.x, -kick_leg_xy.y, -1.2).normalize()
+                                            } else {
+                                                -Vec3::Z
+                                            };
+                                            push = away * mag;
                                         }
                                     } else {
                                         let max_push_z = if horiz_sweep_leg { 0.075 } else { 0.015 };
@@ -1745,7 +1771,7 @@ impl RobeClothSim {
                         } else if k == 1 && chain.kind == ClothChainKind::BackCenter {
                             let back_h = Vec3::new(-actor_fwd.x, -actor_fwd.y, 0.0).normalize_or_zero();
                             let cur_back = (pb - chain.pos[0]).dot(back_h);
-                            let headroom = (0.094 - cur_back).max(0.0);
+                            let headroom = (0.089 - cur_back).max(0.0);
                             if headroom > 1e-4 {
                                 let span_r = cap.radius.max(0.128);
                                 for off in [-0.105f32, 0.105] {
@@ -1794,13 +1820,27 @@ impl RobeClothSim {
                             && cap.a.z.max(cap.b.z) - ground_z < 0.68;
                         if is_skirt_or_cape {
                             if is_high_kick_cap {
-                                push.z = push.z.min(-0.015);
+                                let mag = push.length();
                                 if kick_leg_xy.length_squared() > 1e-4 {
                                     let along = push.truncate().dot(kick_leg_xy);
                                     if along > 0.0 {
                                         push.x -= kick_leg_xy.x * along * 1.15;
                                         push.y -= kick_leg_xy.y * along * 1.15;
                                     }
+                                }
+                                if push.z > -0.015 {
+                                    push.z = -mag.max(0.015);
+                                }
+                                let cur_len = push.length();
+                                if cur_len < mag && cur_len > 1e-5 {
+                                    push *= mag / cur_len;
+                                } else if cur_len <= 1e-5 {
+                                    let away = if kick_leg_xy.length_squared() > 1e-4 {
+                                        Vec3::new(-kick_leg_xy.x, -kick_leg_xy.y, -1.2).normalize()
+                                    } else {
+                                        -Vec3::Z
+                                    };
+                                    push = away * mag;
                                 }
                             } else {
                                 let max_push_z = if horiz_sweep_leg { 0.075 } else { 0.015 };
@@ -2173,14 +2213,14 @@ fn link_tuning(kind: ClothChainKind, link_idx: usize, link_count: usize) -> (f32
                 // tabletop shelf off the lower back!
                 (24.0, 13.0, 1.60, 0.20, 0.25)
             } else if is_hem {
-                (68.0 * cone_scale, 1.2, 1.30, 0.48, 1.45)
+                (66.0 * cone_scale, 2.3, 1.45, 0.48, 1.38)
             } else {
                 // Smooth concave Star Wars C-curve grading across intermediate links.
-                let cone = (48.0 + 14.0 * t) * cone_scale;
-                let spring = 4.2 - 2.8 * t;
-                let drag_l = 1.65 - 0.35 * t;
+                let cone = (48.0 + 13.0 * t) * cone_scale;
+                let spring = 4.6 - 2.3 * t;
+                let drag_l = 1.70 - 0.25 * t;
                 let drag_q = 0.38 + 0.10 * t;
-                let sail = 0.85 + 0.55 * t;
+                let sail = 0.85 + 0.50 * t;
                 (cone, spring, drag_l, drag_q, sail)
             }
         }
@@ -3057,8 +3097,10 @@ mod tests {
         let mut pose = rest.clone();
         let dt = 1.0 / 60.0;
         sim.step(&model, &mut pose, Vec3::ZERO, 0.0, 0.0, dt, false);
-        let rest_mrobe_y = sim.chain_particles(ClothChainKind::BackCenter).unwrap()[4].y;
-        let rest_lekku_y = sim.chain_particles(ClothChainKind::LeftLekku).unwrap()[4].y;
+        let rest_m_pts = sim.chain_particles(ClothChainKind::BackCenter).unwrap();
+        let rest_mrobe_rel_y = rest_m_pts[4].y - rest_m_pts[0].y;
+        let rest_l_pts = sim.chain_particles(ClothChainKind::LeftLekku).unwrap();
+        let rest_lekku_rel_y = rest_l_pts[4].y - rest_l_pts[0].y;
 
         let mut pos = Vec3::ZERO;
         for _ in 0..36 {
@@ -3070,12 +3112,16 @@ mod tests {
         let m_pts = sim.chain_particles(ClothChainKind::BackCenter).unwrap();
         let l_pts = sim.chain_particles(ClothChainKind::LeftLekku).unwrap();
         assert!(
-            (m_pts[4].y - m_pts[0].y) < (rest_mrobe_y - 0.25),
-            "4-link mRobe must trail cleanly behind sprint"
+            (m_pts[4].y - m_pts[0].y) < (rest_mrobe_rel_y - 0.25),
+            "4-link mRobe must trail cleanly behind sprint (rel_y={:.3}, rest_rel_y={:.3})",
+            m_pts[4].y - m_pts[0].y,
+            rest_mrobe_rel_y,
         );
         assert!(
-            (l_pts[4].y - l_pts[0].y) < (rest_lekku_y - 0.04),
-            "4-link Twi'lek lekku must sway smoothly behind sprint"
+            (l_pts[4].y - l_pts[0].y) < (rest_lekku_rel_y - 0.04),
+            "4-link Twi'lek lekku must sway smoothly behind sprint (rel_y={:.3}, rest_rel_y={:.3})",
+            l_pts[4].y - l_pts[0].y,
+            rest_lekku_rel_y,
         );
         for chain in &sim.chains {
             for i in 0..chain.links.len() {
@@ -3165,6 +3211,52 @@ mod tests {
                 shelf_out < 0.020,
                 "{kind:?} link 1 flared outward into a hip shelf at rest: rest_y={rest_y1:.4}, live_y={live_y1:.4}, outward={shelf_out:.4} m"
             );
+        }
+    }
+
+    #[test]
+    fn standing_underneath_multi_level_bridge_keeps_robes_hanging_downward() {
+        use crate::root_motion::{DEFAULT_MAX_STEP_UP_M, TriWalkmeshClamp};
+
+        let wm = TriWalkmeshClamp::from_walkable_triangles(&[
+            // Lower floor at z = 0.0
+            [Vec3::new(-8.0, -8.0, 0.0), Vec3::new(8.0, -8.0, 0.0), Vec3::new(8.0, 8.0, 0.0)],
+            [Vec3::new(-8.0, -8.0, 0.0), Vec3::new(8.0, 8.0, 0.0), Vec3::new(-8.0, 8.0, 0.0)],
+            // Overhead bridge directly above at z = 4.0
+            [Vec3::new(-2.0, -8.0, 4.0), Vec3::new(2.0, -8.0, 4.0), Vec3::new(2.0, 8.0, 4.0)],
+            [Vec3::new(-2.0, -8.0, 4.0), Vec3::new(2.0, 8.0, 4.0), Vec3::new(-2.0, 8.0, 4.0)],
+        ]);
+        let player_pos = Vec3::new(0.0, 0.0, 0.0);
+        let ground_z = wm
+            .ground_height_near(player_pos.x, player_pos.y, player_pos.z, DEFAULT_MAX_STEP_UP_M)
+            .unwrap_or(player_pos.z);
+        assert!(ground_z.abs() < 1e-4, "must pick lower deck z=0.0, not overhead bridge z=4.0 (got {ground_z})");
+
+        let model = build_pmbim_like_model();
+        let mut sim = RobeClothSim::from_model(&model);
+        let rest = AnimPose::rest(&model);
+        let mut pose = rest.clone();
+        let dt = 1.0 / 60.0;
+        for _ in 0..30 {
+            pose.reset_to(&rest);
+            sim.step(&model, &mut pose, player_pos, 0.0, ground_z, dt, false);
+        }
+        for kind in [
+            ClothChainKind::FrontApron,
+            ClothChainKind::BackCenter,
+            ClothChainKind::LeftSkirt,
+            ClothChainKind::RightSkirt,
+        ] {
+            let pts = sim.chain_particles(kind).expect("skirt chain");
+            let anchor_z = pts[0].z;
+            for (k, pt) in pts.iter().enumerate().skip(1) {
+                assert!(
+                    pt.z < anchor_z,
+                    "{kind:?} link {k} inverted upward above waist under bridge (z={:.3} >= anchor_z={:.3})",
+                    pt.z,
+                    anchor_z
+                );
+            }
         }
     }
 

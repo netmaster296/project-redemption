@@ -267,6 +267,10 @@ impl SceneHost<'_> {
                 fired.push(p.events[p.next].1.clone());
                 p.next += 1;
             }
+            if !p.once && p.length > 0.0 && p.elapsed >= p.length {
+                p.elapsed %= p.length;
+                p.next = 0;
+            }
             let ended = p.once && p.elapsed >= p.length;
             let callbacks = rec.callbacks.clone();
             for event in fired {
@@ -468,6 +472,9 @@ impl Host for SceneHost<'_> {
 
     fn set_position(&mut self, gob: Gob, p: V3) {
         if let Some(rec) = self.gobs.rec_mut(gob) {
+            if rec.position == [0.0; 3] && rec.last == [0.0; 3] {
+                rec.last = p;
+            }
             rec.position = p;
         }
     }
@@ -649,6 +656,9 @@ impl Host for SceneHost<'_> {
     /// placeables), not the game's call-by-call walk (`World::area_walk`'s default).
     fn area_walk_whole(&mut self, bullet: Gob) -> Option<Option<u32>> {
         let (to, from) = (self.position(bullet), self.last_position(bullet));
+        if from == [0.0; 3] {
+            return Some(None);
+        }
         let (scene, area) = (&*self.scene, &mut *self.area);
         Some(area.object_hit(scene, from, to))
     }

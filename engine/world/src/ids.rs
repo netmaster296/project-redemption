@@ -23,6 +23,13 @@ impl Default for ObjectIds {
     }
 }
 
+/// Highest valid non-player server object id (24-bit space; `id & 0x7f00_0000 == 0`).
+pub const MAX_OBJECT_ID: u32 = 0x00ff_ffff;
+/// Lowest valid player-character server object id (just above `OBJECT_INVALID = 0x7f00_0000`).
+pub const MIN_CHAR_ID: u32 = 0x7f00_0001;
+/// Highest valid player-character server object id.
+pub const MAX_CHAR_ID: u32 = 0x7fff_ffff;
+
 impl ObjectIds {
     /// The counters a saved module.ifo holds (CSWSModule's loader reads them with 0 for
     /// missing fields).
@@ -35,17 +42,57 @@ impl ObjectIds {
     }
 
     /// AddInternalObject: a new object's id, the next object id (or, for a player character,
-    /// the next character id, counting down).
+    /// the next character id, counting down), bounded strictly within the valid registerable
+    /// ranges so it never returns `OBJECT_INVALID` or an un-registerable `0x0100_0000..=0x7f00_0000` id.
     pub fn allocate(&mut self, player: bool) -> ObjectId {
         if player {
+            if self.next_char[0] < MIN_CHAR_ID || self.next_char[0] > MAX_CHAR_ID {
+                self.next_char[0] = MAX_CHAR_ID;
+            }
             let id = self.next_char[0];
-            self.next_char[0] = id.wrapping_sub(1);
+            self.next_char[0] = if id > MIN_CHAR_ID { id - 1 } else { MAX_CHAR_ID };
             ObjectId(id)
         } else {
+            if self.next_object[0] > MAX_OBJECT_ID {
+                self.next_object[0] = 0;
+            }
             let id = self.next_object[0];
-            self.next_object[0] = id.wrapping_add(1);
+            self.next_object[0] = if id < MAX_OBJECT_ID { id + 1 } else { 0 };
             ObjectId(id)
         }
+    }
+
+    /// Checked allocation that returns `None` instead of wrapping once the counter has reached
+    /// the end of its valid non-overlapping range.
+    pub fn try_allocate(&mut self, player: bool) -> Option<ObjectId> {
+        if player {
+            if self.next_char[0] < MIN_CHAR_ID || self.next_char[0] > MAX_CHAR_ID {
+                return None;
+            }
+            let id = self.next_char[0];
+            self.next_char[0] = id - 1;
+            Some(ObjectId(id))
+        } else {
+            if self.next_object[0] > MAX_OBJECT_ID {
+                return None;
+            }
+            let id = self.next_object[0];
+            self.next_object[0] = id + 1;
+            Some(ObjectId(id))
+        }
+    }
+
+    /// Allocates an id not currently held by any live object (`in_use(id) == false`), wrapping
+    /// cleanly within the valid range when reclaiming transient ids in long sessions.
+    pub fn allocate_unused(&mut self, player: bool, mut in_use: impl FnMut(ObjectId) -> bool) -> Option<ObjectId> {
+        let span = if player { MAX_CHAR_ID - MIN_CHAR_ID + 1 } else { MAX_OBJECT_ID + 1 };
+        for _ in 0..span {
+            let id = self.allocate(player);
+            if !in_use(id) {
+                return Some(id);
+            }
+        }
+        None
     }
 
     /// AddObjectAtPos: an object that keeps its id. The top bit picks the pair; an object id
@@ -59,7 +106,7 @@ impl ObjectIds {
                 self.next_object[pair] = id + 1;
             }
         } else {
-            if id < 0x7f00_0001 {
+            if id < MIN_CHAR_ID {
                 return false;
             }
             if id <= self.next_char[pair] {
@@ -85,5 +132,33 @@ mod tests {
         assert!(ids.register(ObjectId(0x7fff_fff0)));
         assert_eq!(ids.allocate(true), ObjectId(0x7fff_ffef));
         assert!(!ids.register(ObjectId(0x7f00_0000)), "OBJECT_INVALID isn't an id");
+    }
+
+    #[test]
+    fn allocate_never_crosses_register_cliff_or_invalid() {
+        let mut ids = ObjectIds { next_object: [MAX_OBJECT_ID, 0], next_char: [MIN_CHAR_ID, MAX_CHAR_ID] };
+        let last_obj = ids.allocate(false);
+        assert_eq!(last_obj, ObjectId(MAX_OBJECT_ID));
+        assert!(ObjectIds::default().register(last_obj));
+        // Next non-player allocation wraps cleanly to 0 instead of 0x0100_0000 (which register() rejects).
+        let wrapped_obj = ids.allocate(false);
+        assert_eq!(wrapped_obj, ObjectId(0));
+        assert!(ObjectIds::default().register(wrapped_obj));
+
+        let last_char = ids.allocate(true);
+        assert_eq!(last_char, ObjectId(MIN_CHAR_ID));
+        assert!(ObjectIds::default().register(last_char));
+        // Next player allocation wraps cleanly to MAX_CHAR_ID instead of INVALID (0x7f00_0000).
+        let wrapped_char = ids.allocate(true);
+        assert_eq!(wrapped_char, ObjectId(MAX_CHAR_ID));
+        assert_ne!(wrapped_char, crate::object::INVALID);
+        assert!(ObjectIds::default().register(wrapped_char));
+
+        // Checked allocation returns None at the cliff, and allocate_unused skips live ids.
+        let mut bounded = ObjectIds { next_object: [MAX_OBJECT_ID + 1, 0], next_char: [0x7f00_0000, MAX_CHAR_ID] };
+        assert_eq!(bounded.try_allocate(false), None);
+        assert_eq!(bounded.try_allocate(true), None);
+        let reclaimed = bounded.allocate_unused(false, |id| id.0 < 3);
+        assert_eq!(reclaimed, Some(ObjectId(3)));
     }
 }

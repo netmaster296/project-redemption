@@ -98,6 +98,12 @@ impl Runner {
 
     /// (0x2d, ActionRandomWalk): tsl-walkmesh's lift.
     pub(crate) fn random_walk(&mut self, id: u32, node: &Node) -> Outcome {
+        // Pause ambient bystander random walks while a conversation is active so wandering NPCs
+        // (e.g. Telos citizens) cannot walk into and get stuck inside the talking player's model.
+        let in_dialog = self.server.dialogue.gui_state != 0 || self.server.dialogue.gui_owner != 0;
+        if in_dialog && !self.party_member(id) && id != self.server.dialogue.gui_owner {
+            return Outcome::InProgress;
+        }
         let words = [node.word(0), node.word(1), node.word(2), node.word(3)];
         let mut world = SimRandomWalk { r: self, id };
         match tsl_walkmesh::random_walk::random_walk(&mut world, node.group, words) {

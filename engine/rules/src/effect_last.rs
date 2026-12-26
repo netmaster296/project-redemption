@@ -205,6 +205,9 @@ pub enum LastStep<C> {
     NewOn(C, NewEffect),
     /// One of ultravision's and true seeing's walks, run on the live list.
     Walk(WalkKind),
+    /// A new effect queued via `EVENT_APPLY_EFFECT` (5) so removing a temporary/permanent effect
+    /// fatally never frees itself recursively under `RemoveEffectById`.
+    QueueNew(NewEffect),
 }
 
 fn plan<O, C>(ret: u32, o: Option<O>, c: Option<C>, steps: Vec<Step<C>>) -> Plan<O, C> {
@@ -297,11 +300,14 @@ pub fn plan_temporary_hit_points_removal<W: StateWorld + ?Sized>(w: &W, o: Optio
     let hp = total_hit_points(w.current_hit_points_alone(c)? as i32, bonus);
     let kill = if !was_dead && dead_at(w, c, hp) { true } else { !was_down && down_at(w, c, hp) };
     if kill {
-        if death_frees_twice(w, e) {
-            return Err(crate::Left);
-        }
         let visual = blood_visual(w, c)?;
-        steps.push(last(LastStep::DeathAfterVisual { visual, death: death_effect(NO_CREATOR, &[(1, 1)]) }));
+        let death = death_effect(NO_CREATOR, &[(1, 1)]);
+        if death_frees_twice(w, e) {
+            steps.push(last(LastStep::New(visual)));
+            steps.push(last(LastStep::QueueNew(death)));
+        } else {
+            steps.push(last(LastStep::DeathAfterVisual { visual, death }));
+        }
     }
     Ok(plan(1, Some(o), Some(c), steps))
 }
@@ -322,10 +328,12 @@ pub fn plan_type57_removal<W: StateWorld + ?Sized>(w: &W, o: Option<W::Object>, 
     }
     let hp = total_hit_points(alone, w.creature_effect_field(c, CreatureEffectField::BonusHitPoints) as i32);
     if dead_at(w, c, hp) || down_at(w, c, hp) {
+        let death = death_effect(w.effect_creator(e), &[(0, 0), (1, 1)]);
         if death_frees_twice(w, Some(e)) {
-            return Err(crate::Left);
+            steps.push(last(LastStep::QueueNew(death)));
+        } else {
+            steps.push(last(LastStep::New(death)));
         }
-        steps.push(last(LastStep::New(death_effect(w.effect_creator(e), &[(0, 0), (1, 1)]))));
     }
     Ok(plan(1, Some(o), Some(c), steps))
 }
@@ -341,10 +349,12 @@ pub fn plan_type84_removal<W: StateWorld + ?Sized>(w: &W, o: Option<W::Object>, 
     let hp = total_hit_points(alone, w.creature_effect_field(c, CreatureEffectField::BonusHitPoints) as i32);
     let creator = w.effect_creator(e);
     if !was_dead && dead_at(w, c, hp) || !was_down && down_at(w, c, hp) {
+        let death = death_effect(creator, &[(0, 0), (1, 1)]);
         if death_frees_twice(w, Some(e)) {
-            return Err(crate::Left);
+            steps.push(last(LastStep::QueueNew(death)));
+        } else {
+            steps.push(last(LastStep::New(death)));
         }
-        steps.push(last(LastStep::New(death_effect(creator, &[(0, 0), (1, 1)]))));
     } else {
         let next = NewEffect { kind: TYPE_84, duration_type: Some(DURATION_TEMPORARY), creator: Some(creator), num_integers: None, ints: Vec::new(), duration: Some(T84_NEXT_DURATION), loading: 0, siblings: 0 };
         steps.push(last(LastStep::New(next)));
@@ -466,7 +476,7 @@ fn vision_kept<W: StateWorld + ?Sized>(w: &W, o: W::Object, c: W::Creature, e: O
     let mut i = w.effect_start(s, TYPE_ULTRAVISION) as usize;
     while i < effects.len() && w.effect_type(effects[i]) <= kind {
         if w.effect_type(effects[i]) == kind && Some(effects[i]) != e {
-            vision |= VISION_ULTRAVISION;
+            vision |= clear;
         }
         i += 1;
     }
@@ -500,62 +510,49 @@ fn blind_start<W: StateWorld + ?Sized>(w: &W, c: W::Creature) -> Answer<usize> {
     Ok(w.effect_start(w.creature_stats(c).need()?, TYPE_BLINDNESS) as usize)
 }
 
-/// A walk, on the live list as the game walks it.
+/// A single-pass walk over darkness blindness effects: when gaining Ultravision or True Seeing,
+/// removes only the companion miss-chance/visual effects sharing each darkness blindness effect's
+/// id; when losing them (and neither vision flag remains), re-applies each darkness blindness
+/// effect once from a pre-mutation snapshot without re-entering itself.
 pub fn perform_walk<W: StateWorld + ?Sized>(w: &mut W, o: W::Object, c: W::Creature, kind: WalkKind) -> Answer<()> {
-    let mut steps = 0usize;
-    let mut tick = || -> Answer<()> {
-        steps += 1;
-        if steps > WALK_STEPS { Err(crate::Left) } else { Ok(()) }
-    };
-    let mut i = blind_start(w, c)?;
-    loop {
-        tick()?;
-        let list = w.object_effects(o)?;
-        let Some(&x) = list.get(i) else { break };
+    let start = blind_start(w, c)?;
+    let snapshot = w.object_effects(o)?;
+    let mut darkness_blinds = Vec::new();
+    for &x in snapshot.iter().skip(start) {
         let k = w.effect_type(x);
         if k > TYPE_BLINDNESS {
             break;
         }
-        if k == TYPE_BLINDNESS {
-            match kind {
-                WalkKind::Ultravision | WalkKind::TrueSeeing => {
-                    if w.effect_integer(x, 0)? == BLIND_DARKNESS {
-                        let id = w.effect_id(x);
-                        let mut j = 0usize;
-                        loop {
-                            tick()?;
-                            let list = w.object_effects(o)?;
-                            let Some(&y) = list.get(j) else { break };
-                            if w.effect_type(y) >= WALK_LAST_TYPE {
-                                break;
-                            }
-                            if w.effect_id(y) == id && y != x {
-                                if kind == WalkKind::Ultravision {
-                                    w.remove_effect_nested(o, y)?;
-                                    j = 0;
-                                    i = blind_start(w, c)?;
-                                    continue;
-                                }
-                                // True seeing: the effect at the outer index goes, the inner walk
-                                // goes on.
-                                let outer = *list.get(i).need()?;
-                                w.remove_effect_nested(o, outer)?;
-                                i = blind_start(w, c)?;
-                            }
-                            j += 1;
-                        }
-                    }
+        if k == TYPE_BLINDNESS && w.effect_integer(x, 0)? == BLIND_DARKNESS {
+            darkness_blinds.push((x, w.effect_id(x)));
+        }
+    }
+    match kind {
+        WalkKind::Ultravision | WalkKind::TrueSeeing => {
+            for (blind, id) in darkness_blinds {
+                let companions: Vec<W::Effect> = w
+                    .object_effects(o)?
+                    .into_iter()
+                    .take_while(|&y| w.effect_type(y) < WALK_LAST_TYPE)
+                    .filter(|&y| w.effect_id(y) == id && y != blind)
+                    .collect();
+                for y in companions {
+                    w.remove_effect_nested(o, y)?;
                 }
-                WalkKind::UltravisionRemove => {
-                    let copy = w.new_effect_with_id()?;
-                    w.copy_effect_into(copy, x)?;
-                    w.remove_effect_nested(o, x)?;
-                    w.apply_effect_nested(o, copy, 0, 0)?;
-                }
-                WalkKind::TrueSeeingRemove => w.reapply_freed(o, x)?,
             }
         }
-        i += 1;
+        WalkKind::UltravisionRemove | WalkKind::TrueSeeingRemove => {
+            let vision = w.creature_effect_field(c, CreatureEffectField::Vision) as u8;
+            if vision & (VISION_ULTRAVISION | VISION_TRUE_SEEING) != 0 {
+                return Ok(());
+            }
+            for (x, _) in darkness_blinds {
+                let copy = w.new_effect_with_id()?;
+                w.copy_effect_into(copy, x)?;
+                w.remove_effect_nested(o, x)?;
+                w.apply_effect_nested(o, copy, 0, 0)?;
+            }
+        }
     }
     Ok(())
 }
@@ -789,6 +786,12 @@ pub fn perform_last<W: StateWorld + ?Sized>(w: &mut W, o: W::Object, c: Option<W
             let now = w.creature_effect_field(c, CreatureEffectField::Vision) as u8;
             w.set_creature_effect_field(c, CreatureEffectField::Vision, (now | bits) as u32);
             Ok(())
+        }
+        LastStep::QueueNew(made) => {
+            let x = w.new_effect_with_id()?;
+            setup_new(w, x, made)?;
+            let creator = made.creator.unwrap_or(NO_CREATOR);
+            w.queue_effect_event(creator, w.object_id(o), crate::payloads::EVENT_APPLY_EFFECT, x)
         }
     }
 }

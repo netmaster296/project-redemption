@@ -307,9 +307,19 @@ const ERF_REWRITE_LIMIT: u64 = 64 << 20;
 /// Rebuilds an ERF-family archive with the writer, writes it out, reopens it and compares
 /// every resource. Ok(false): not an ERF, or too big to bother.
 fn rewrite_erf(archive: &Archive) -> Result<bool> {
-    let tag: [u8; 4] = fs::read(archive.path())?.get(..4).and_then(|t| t.try_into().ok()).unwrap_or(*b"    ");
     let size = fs::metadata(archive.path())?.len();
-    if !matches!(&tag, b"ERF " | b"MOD " | b"SAV ") || size > ERF_REWRITE_LIMIT {
+    if size > ERF_REWRITE_LIMIT {
+        return Ok(false);
+    }
+    let mut tag = [0u8; 4];
+    {
+        use std::io::Read;
+        let mut f = fs::File::open(archive.path())?;
+        if f.read_exact(&mut tag).is_err() {
+            return Ok(false);
+        }
+    }
+    if !matches!(&tag, b"ERF " | b"MOD " | b"SAV ") {
         return Ok(false);
     }
     let resources: Vec<_> = archive

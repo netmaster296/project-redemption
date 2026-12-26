@@ -248,15 +248,11 @@ fn schedule_destruction<W: CombatWorld + ?Sized>(w: &mut W, _o: W::Object, c: W:
         let module = w.module_id()?;
         return w.add_event(0, 0, id, module, EVENT_SCRIPT, EventData::ScriptEvent(SCRIPT_EVENT_TYPE));
     }
-    if i0 == 0 {
-        if i2 == 0 {
-            w.add_event(0, delay_ms as u32, creator, id, EVENT_DESTROY, EventData::Value(0))?;
-        }
-        return Ok(());
+    if i0 != 0 {
+        *stage = "death visual";
+        let visual = NewEffect::new(effect_type::VISUAL, INVALID).int(0, DEATH_VISUAL);
+        w.apply_new_effect(c, visual, loading, 0)?;
     }
-    *stage = "death visual";
-    let visual = NewEffect::new(effect_type::VISUAL, INVALID).int(0, DEATH_VISUAL);
-    w.apply_new_effect(c, visual, loading, 0)?;
     if i2 == 0 {
         w.add_event(0, delay_ms as u32, creator, id, EVENT_DESTROY, EventData::Value(0))?;
     }

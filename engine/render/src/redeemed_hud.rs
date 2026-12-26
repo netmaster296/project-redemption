@@ -444,6 +444,7 @@ pub enum ImpactVfxKind {
     UnarmedHit,
     GuardBreak,
     BladeClash,
+    MuzzleFlash,
 }
 
 /// Live 3D ballistic contact-spark & flash burst anchored at exact world-space `origin`.
@@ -712,6 +713,7 @@ pub struct HudSnapshot {
     pub impact_bursts: Vec<ImpactSparkBurstVfx>,
     pub force_waves: Vec<ForceWaveRingVfx>,
     pub force_bolts: Vec<ForceBoltVfx>,
+    pub blaster_bolts: Vec<BlasterBoltVfx>,
     pub fireballs: Vec<MoltenFireballVfx>,
     pub fire_pools: Vec<FirePoolVfx>,
     pub gore_particles: Vec<GoreParticleVfx>,
@@ -720,6 +722,21 @@ pub struct HudSnapshot {
     pub banner: Option<(String, f32)>,
     /// Haunting screaming-sentience subtitle bark `(text, remaining_s)` rendered beneath the top boss HP bar.
     pub boss_scream_bark: Option<(String, f32)>,
+}
+
+/// Live 3D perspective Star Wars blaster bolt projectile rendered every frame for all enemy,
+/// companion (Atton/droid), player Gun-Fu, and Perfect-Parry reflected bolts (never depends on
+/// pooled `w_laserfire_r` scene instances surviving module transitions!).
+#[derive(Clone, Copy, Debug)]
+pub struct BlasterBoltVfx {
+    /// Leading bolt tip position in world space.
+    pub head: Vec3,
+    /// Trailing bolt tail position in world space.
+    pub tail: Vec3,
+    /// Outer plasma sheath RGBA (`[r, g, b, a]`).
+    pub color: [f32; 4],
+    /// Visual thickness multiplier (`1.0` standard, `1.55` heavy Power Blast / Sniper).
+    pub width_scale: f32,
 }
 
 /// Staggers projected floating combat text popups in virtual `1280x720` screen space so popups
@@ -1627,6 +1644,7 @@ impl RedeemedUiRenderer {
             || !hud.fire_pools.is_empty()
             || !hud.force_waves.is_empty()
             || !hud.force_bolts.is_empty()
+            || !hud.blaster_bolts.is_empty()
             || !hud.impact_bursts.is_empty()
             || !hud.scorch_marks.is_empty()
             || !hud.gore_particles.is_empty();
@@ -3098,6 +3116,7 @@ fn draw_world_vfx_layer(
     draw_world_force_waves(&hud.force_waves, camera, aspect, under);
     draw_world_scorch_marks(&hud.scorch_marks, camera, aspect, under);
     draw_world_force_bolts(&hud.force_bolts, camera, aspect, under);
+    draw_world_blaster_bolts(&hud.blaster_bolts, camera, aspect, under);
     draw_world_fireballs(&hud.fireballs, hud.hud_clock_s, camera, aspect, under);
     draw_world_impact_bursts(&hud.impact_bursts, camera, aspect, under);
     draw_world_gore_particles(&hud.gore_particles, camera, aspect, under);
@@ -7151,7 +7170,8 @@ fn draw_world_impact_bursts(
             continue;
         }
         let fade = (1.0 - t).powf(1.25);
-        let flash_fade = (1.0 - (t / 0.55).clamp(0.0, 1.0)).powf(1.3);
+        let flash_cut = if matches!(b.kind, ImpactVfxKind::MuzzleFlash) { 0.82 } else { 0.55 };
+        let flash_fade = (1.0 - (t / flash_cut).clamp(0.0, 1.0)).powf(1.15);
 
         let (halo_rgb, spark_rgb, core_r, n_sparks, spark_spd) = match b.kind {
             ImpactVfxKind::SaberHit => ([1.0, 0.78, 0.30], [1.0, 0.82, 0.32], 32.0, 18u32, 3.8),
@@ -7159,6 +7179,7 @@ fn draw_world_impact_bursts(
             ImpactVfxKind::BladeClash => ([0.62, 0.94, 1.0], [1.0, 0.92, 0.55], 40.0, 22u32, 4.2),
             ImpactVfxKind::GuardBreak => ([1.0, 0.78, 0.26], [1.0, 0.84, 0.30], 22.0, 16u32, 3.4),
             ImpactVfxKind::UnarmedHit => ([0.98, 0.88, 0.64], [1.0, 0.90, 0.60], 22.0, 12u32, 2.8),
+            ImpactVfxKind::MuzzleFlash => ([1.0, 0.68, 0.16], [1.0, 0.90, 0.42], 44.0, 10u32, 3.4),
         };
 
         // 1. Incandescent contact starburst & plasma flash right at exact 3D contact point!
@@ -7168,24 +7189,38 @@ fn draw_world_impact_bursts(
                 .map_or(1.0, |(_, sy2)| ((sc.1 - sy2).abs() / 36.0).clamp(0.55, 1.65));
 
             if flash_fade > 0.02 {
-                let r_halo = core_r * px_scale * (0.65 + 0.65 * t);
-                let r_core = core_r * 0.44 * px_scale * (0.95 - 0.35 * t);
-                push_disc(out, sc, r_halo, [halo_rgb[0], halo_rgb[1], halo_rgb[2], 0.34 * flash_fade], 20);
-                push_disc(out, sc, r_core, [1.0, 0.99, 0.94, 0.92 * flash_fade], 16);
+                let is_muzzle = matches!(b.kind, ImpactVfxKind::MuzzleFlash);
+                let r_halo = core_r * px_scale * if is_muzzle { 0.85 + 0.45 * t } else { 0.65 + 0.65 * t };
+                let r_core = core_r * if is_muzzle { 0.52 } else { 0.44 } * px_scale * (1.0 - 0.30 * t);
+                push_disc(
+                    out,
+                    sc,
+                    r_halo,
+                    [halo_rgb[0], halo_rgb[1], halo_rgb[2], (if is_muzzle { 0.58 } else { 0.34 }) * flash_fade],
+                    20,
+                );
+                push_disc(out, sc, r_core, [1.0, 0.99, 0.94, 0.98 * flash_fade], 16);
 
-                // Crisp 8-point blazing plasma cross-flare right at impact center
-                for r_i in 0..8 {
-                    let ang = (r_i as f32 / 8.0) * std::f32::consts::TAU + (b.seed as f32) * 0.17;
-                    let long_ray = if r_i % 2 == 0 { 1.45 } else { 0.90 };
-                    let ray_len = core_r * long_ray * px_scale * (0.75 + 0.55 * t);
+                // Crisp 8/10-point blazing plasma cross-flare right at impact/muzzle center
+                let n_rays = if is_muzzle { 10 } else { 8 };
+                for r_i in 0..n_rays {
+                    let ang = (r_i as f32 / n_rays as f32) * std::f32::consts::TAU + (b.seed as f32) * 0.17;
+                    let long_ray = if r_i % 2 == 0 {
+                        if is_muzzle { 1.75 } else { 1.45 }
+                    } else if is_muzzle {
+                        1.05
+                    } else {
+                        0.90
+                    };
+                    let ray_len = core_r * long_ray * px_scale * (0.78 + 0.48 * t);
                     let tip = (sc.0 + ang.cos() * ray_len, sc.1 + ang.sin() * ray_len);
                     push_tapered_streak(
                         out,
                         sc,
                         tip,
-                        (5.2 * px_scale * flash_fade).max(1.5),
-                        0.6,
-                        [1.0, 0.98, 0.92, 0.92 * flash_fade],
+                        ((if is_muzzle { 6.8 } else { 5.2 }) * px_scale * flash_fade).max(1.8),
+                        0.7,
+                        [1.0, 0.98, 0.90, 0.98 * flash_fade],
                         [halo_rgb[0], halo_rgb[1], halo_rgb[2], 0.0],
                     );
                 }
@@ -7881,6 +7916,65 @@ fn draw_world_fireballs(
                 }
             }
         }
+    }
+}
+
+/// Renders unmistakable 3D perspective Star Wars volumetric blaster bolts (outer plasma glow,
+/// saturated energy sheath, pure incandescent white-hot core, and leading tip flare) with clean
+/// camera-near-plane clipping so bolts flying past the camera remain rock-solid and razor-sharp.
+fn draw_world_blaster_bolts(
+    bolts: &[BlasterBoltVfx],
+    camera: &Camera,
+    aspect: f32,
+    out: &mut Vec<UiVertex>,
+) {
+    let cam_fwd = camera.forward();
+    let near_d = 0.35f32;
+    for b in bolts {
+        let mut p0 = b.tail;
+        let mut p1 = b.head;
+        let d0 = (p0 - camera.position).dot(cam_fwd);
+        let d1 = (p1 - camera.position).dot(cam_fwd);
+        if d0 <= near_d && d1 <= near_d {
+            continue;
+        }
+        if d0 < near_d {
+            let t = ((near_d - d0) / (d1 - d0)).clamp(0.0, 1.0);
+            p0 = p0.lerp(p1, t);
+        } else if d1 < near_d {
+            let t = ((near_d - d1) / (d0 - d1)).clamp(0.0, 1.0);
+            p1 = p1.lerp(p0, t);
+        }
+        let (Some(st), Some(sh)) = (
+            project_world_to_virtual(p0, camera, aspect),
+            project_world_to_virtual(p1, camera, aspect),
+        ) else {
+            continue;
+        };
+        let mid_dist = ((p0 + p1) * 0.5 - camera.position).length().max(2.0);
+        let dist_scale = (9.5 / mid_dist).clamp(0.45, 2.0) * b.width_scale.clamp(0.7, 2.2);
+        let a = b.color[3].clamp(0.0, 1.0);
+        let outer = [b.color[0], b.color[1], b.color[2], 0.34 * a];
+        let sheath = [b.color[0], b.color[1], b.color[2], 0.88 * a];
+        let core = [
+            (0.78 + 0.22 * b.color[0]).min(1.0),
+            (0.78 + 0.22 * b.color[1]).min(1.0),
+            (0.78 + 0.22 * b.color[2]).min(1.0),
+            0.98 * a,
+        ];
+        // Ensure near-head-on bolts still have a visible luminous streak even when foreshortened.
+        let dx = sh.0 - st.0;
+        let dy = sh.1 - st.1;
+        let seg_len_sq = dx * dx + dy * dy;
+        if seg_len_sq > 4.0 {
+            push_line(out, st, sh, 12.5 * dist_scale, outer);
+            push_line(out, st, sh, 6.2 * dist_scale, sheath);
+            push_line(out, st, sh, 2.6 * dist_scale, core);
+        }
+        // Incandescent leading bolt tip flare!
+        push_disc(out, sh, 7.2 * dist_scale, outer, 10);
+        push_disc(out, sh, 3.8 * dist_scale, sheath, 10);
+        push_disc(out, sh, 1.9 * dist_scale, [1.0, 0.99, 0.96, 0.98 * a], 8);
     }
 }
 

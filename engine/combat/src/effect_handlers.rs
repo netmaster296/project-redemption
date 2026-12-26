@@ -63,6 +63,7 @@ pub fn on_apply<W: CombatWorld + ?Sized>(w: &mut W, o: Option<W::Object>, e: Opt
         effect_type::DAMAGE => Some(apply_damage(w, o, e, loading)),
         effect_type::HEAL => Some(apply_heal(w, o, e)),
         effect_type::DEATH => Some(crate::death::apply_death(w, o, e, loading)),
+        effect_type::LIGHTSABER_THROW => Some(apply_lightsaber_throw(w, o, e, loading)),
         _ => None,
     }
 }
@@ -499,10 +500,10 @@ fn damage_shields<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, attacker: 
             let slot = data::damage_slot(w, damage_type)?;
             let mut damage = NewEffect::new(effect_type::DAMAGE, owner);
             damage.integers = 0x15;
-            for k in 0..15 {
+            for k in 0..14 {
                 damage = damage.int(k, if k as i32 == slot { amount } else { -1 });
             }
-            damage = damage.int(0x10, 1000);
+            damage = damage.int(int::TOTAL as u32, amount).int(int::DELAY as u32, 1000).int(int::FLAGS as u32, damage_type);
             w.apply_new_effect(attacker, damage, 0, 0)?;
             let visual = NewEffect::new(effect_type::VISUAL, owner).int(0, 0);
             w.apply_new_effect(attacker, visual, 0, 0)?;
@@ -1237,5 +1238,892 @@ mod tests {
         let dump_npc = state::dump_creature_stats(&w, 0x20, |_| "Kreia".to_string()).unwrap();
         assert_eq!(dump_npc.is_pc, "FALSE");
         assert_eq!((dump_npc.strength, dump_npc.intelligence, dump_npc.wisdom, dump_npc.dexterity, dump_npc.constitution, dump_npc.charisma), (10, 13, 14, 11, 12, 15));
+    }
+
+    #[test]
+    fn on_apply_dispatches_lightsaber_throw_type_100() {
+        let c = MockObj::creature(0x10, [0.0; 3], 6);
+        let t = MockObj::creature(0x20, [6.0, 0.0, 0.0], 2);
+        let mut w = MockWorld::new(c, vec![t], 0, [0x20, INVALID_OBJECT, INVALID_OBJECT]);
+        let dispatched = on_apply(&mut w, Some(0x10), Some(1), 0);
+        assert_eq!(dispatched, Some(Ok(0)), "on_apply must dispatch LIGHTSABER_THROW (type 100)");
+        assert_eq!(w.creature_field(0x10, creature_field::LIGHTSABER_THROW), 1);
+        assert_eq!(w.events.len(), 4);
+    }
+
+    #[test]
+    fn damage_shields_sets_total_and_flags_on_retaliation_effect() {
+        // Build a lightweight world with one active DAMAGE_SHIELD effect (type 96) on defender 0x20.
+        struct ShieldWorld {
+            inner: MockWorld,
+            applied: Vec<(u32, NewEffect)>,
+        }
+        impl Handles for ShieldWorld {
+            type Object = u32; type Creature = u32; type Stats = u32; type Item = u32;
+            type Inventory = u32; type Property = u32; type BaseItem = u32; type Effect = u32;
+            type Round = u32; type Attack = u32; type Class = u32; type Feat = u32;
+            type Spell = u32; type LevelRecord = u32; type Visible = u32; type Placeable = u32;
+        }
+        impl tsl_rules::Tables for ShieldWorld {
+            fn rules(&self) -> Answer<()> { self.inner.rules() }
+            fn feat_count(&self) -> Answer<u16> { self.inner.feat_count() }
+            fn feat_entry(&self, i: u16) -> u32 { self.inner.feat_entry(i) }
+            fn feat_defined(&self, f: u32) -> bool { self.inner.feat_defined(f) }
+            fn feat_uses_per_day(&self, f: u32) -> u8 { self.inner.feat_uses_per_day(f) }
+            fn race_count(&self) -> Answer<u8> { self.inner.race_count() }
+            fn skill_count(&self) -> Answer<u8> { self.inner.skill_count() }
+            fn class(&self, id: u8) -> Answer<Option<u32>> { self.inner.class(id) }
+            fn race_adjustment(&self, r: u16, a: Ability) -> Answer<i8> { self.inner.race_adjustment(r, a) }
+            fn skill_key_ability(&self, s: u16) -> Answer<Option<i32>> { self.inner.skill_key_ability(s) }
+            fn skill_flags(&self, s: u16) -> Answer<Option<u32>> { self.inner.skill_flags(s) }
+            fn spell(&self, id: i32) -> Option<u32> { self.inner.spell(id) }
+            fn spell_force_cost(&self, s: u32) -> u8 { self.inner.spell_force_cost(s) }
+            fn spell_side(&self, s: u32) -> i8 { self.inner.spell_side(s) }
+            fn spell_user_type(&self, s: u32) -> u8 { self.inner.spell_user_type(s) }
+            fn force_adjust(&self, r: i32, l: bool) -> Answer<f32> { self.inner.force_adjust(r, l) }
+            fn experience_for_level(&self, l: u8) -> Answer<u32> { self.inner.experience_for_level(l) }
+            fn difficulty_option(&self, o: u32, l: u32) -> Answer<u8> { self.inner.difficulty_option(o, l) }
+            fn autobalance(&self, s: u8, c: &[u8]) -> Answer<f32> { self.inner.autobalance(s, c) }
+            fn class_table_byte(&self, c: u32, t: ClassTable, l: u8) -> u8 { self.inner.class_table_byte(c, t, l) }
+            fn class_natural_ac(&self, c: u32, l: u8) -> Option<i8> { self.inner.class_natural_ac(c, l) }
+            fn class_skill_count(&self, c: u32) -> u16 { self.inner.class_skill_count(c) }
+            fn class_skill(&self, c: u32, i: u16) -> u16 { self.inner.class_skill(c, i) }
+            fn class_skill_value(&self, c: u32, i: u16) -> u32 { self.inner.class_skill_value(c, i) }
+        }
+        impl tsl_rules::CreatureStats for ShieldWorld {
+            fn stats_creature(&self, s: u32) -> Option<u32> { self.inner.stats_creature(s) }
+            fn is_pc(&self, s: u32) -> i32 { self.inner.is_pc(s) }
+            fn experience(&self, s: u32) -> u32 { self.inner.experience(s) }
+            fn class_count(&self, s: u32) -> u8 { self.inner.class_count(s) }
+            fn slot_class(&self, s: u32, k: u8) -> u8 { self.inner.slot_class(s, k) }
+            fn slot_level(&self, s: u32, k: u8) -> u8 { self.inner.slot_level(s, k) }
+            fn slot_drained(&self, s: u32, k: u8) -> u8 { self.inner.slot_drained(s, k) }
+            fn known_count(&self, s: u32, k: u8, d: u8) -> u16 { self.inner.known_count(s, k, d) }
+            fn known(&self, s: u32, k: u8, d: u8, i: u16) -> i32 { self.inner.known(s, k, d, i) }
+            fn race(&self, s: u32) -> u16 { self.inner.race(s) }
+            fn ability_base(&self, s: u32, a: Ability) -> u8 { self.inner.ability_base(s, a) }
+            fn ability_modifier(&self, s: u32, a: Ability) -> i8 { self.inner.ability_modifier(s, a) }
+            fn ac_part(&self, s: u32, p: AcPart) -> i8 { self.inner.ac_part(s, p) }
+            fn fixed_attack_bonus(&self, s: u32) -> u8 { self.inner.fixed_attack_bonus(s) }
+            fn flat_damage_bonus(&self, s: u32) -> i8 { self.inner.flat_damage_bonus(s) }
+            fn combat_info_byte(&self, s: u32, i: u8) -> u8 { self.inner.combat_info_byte(s, i) }
+            fn base_max_force_points(&self, s: u32) -> i16 { self.inner.base_max_force_points(s) }
+            fn force_points(&self, s: u32) -> i16 { self.inner.force_points(s) }
+            fn force_points_bonus(&self, s: u32) -> u16 { self.inner.force_points_bonus(s) }
+            fn first_effect(&self, s: u32, g: EffectGroup) -> u16 { self.inner.first_effect(s, g) }
+            fn spell_like_count(&self, s: u32) -> Option<i32> { self.inner.spell_like_count(s) }
+            fn spell_like(&self, s: u32, i: usize) -> SpellLike { self.inner.spell_like(s, i) }
+            fn has_skill_ranks(&self, s: u32) -> bool { self.inner.has_skill_ranks(s) }
+            fn skill_rank(&self, s: u32, k: u8) -> i8 { self.inner.skill_rank(s, k) }
+            fn armor_check_penalty(&self, s: u32, i: u8) -> i8 { self.inner.armor_check_penalty(s, i) }
+            fn alignment(&self, s: u32) -> i16 { self.inner.alignment(s) }
+            fn save_bonus(&self, s: u32, v: Save) -> i8 { self.inner.save_bonus(s, v) }
+            fn feat_list_len(&self, s: u32, l: FeatList) -> i32 { self.inner.feat_list_len(s, l) }
+            fn feat_list_at(&self, s: u32, l: FeatList, i: usize) -> u16 { self.inner.feat_list_at(s, l, i) }
+            fn feat_use_count(&self, s: u32) -> i32 { self.inner.feat_use_count(s) }
+            fn feat_use_feat(&self, s: u32, i: usize) -> u16 { self.inner.feat_use_feat(s, i) }
+            fn feat_use_used(&self, s: u32, i: usize) -> u8 { self.inner.feat_use_used(s, i) }
+            fn level_record_count(&self, s: u32) -> i32 { self.inner.level_record_count(s) }
+            fn level_record(&self, s: u32, i: usize) -> Option<u32> { self.inner.level_record(s, i) }
+            fn level_record_hit_points(&self, r: u32) -> u8 { self.inner.level_record_hit_points(r) }
+            fn level_record_force_points(&self, r: u32) -> u8 { self.inner.level_record_force_points(r) }
+        }
+        impl tsl_rules::Creatures for ShieldWorld {
+            fn creature_stats(&self, c: u32) -> Option<u32> { self.inner.creature_stats(c) }
+            fn creature_id(&self, c: u32) -> u32 { self.inner.creature_id(c) }
+            fn creature_object(&self, c: u32) -> Answer<Option<u32>> { self.inner.creature_object(c) }
+            fn position(&self, c: u32) -> [f32; 3] { self.inner.position(c) }
+            fn base_max_hit_points(&self, c: u32) -> i16 { self.inner.base_max_hit_points(c) }
+            fn current_hit_points(&self, c: u32) -> Answer<i16> { self.inner.current_hit_points(c) }
+            fn dead(&self, c: u32) -> Answer<bool> { self.inner.dead(c) }
+            fn own_max_hit_points(&self, c: u32) -> bool { self.inner.own_max_hit_points(c) }
+            fn effect_count(&self, c: u32) -> i32 { i32::from(c == 0x20) }
+            fn effect(&self, _: u32, _: usize) -> u32 { 1 }
+            fn multiplier_set(&self, c: u32) -> u8 { self.inner.multiplier_set(c) }
+            fn level_at_spawn(&self, c: u32) -> u8 { self.inner.level_at_spawn(c) }
+            fn stance(&self, c: u32) -> u8 { self.inner.stance(c) }
+            fn size(&self, c: u32) -> i32 { self.inner.size(c) }
+            fn attack_target(&self, c: u32) -> u32 { self.inner.attack_target(c) }
+            fn attempted_attack_target(&self, c: u32) -> u32 { self.inner.attempted_attack_target(c) }
+            fn sight_and_armor_flags(&self, c: u32) -> u8 { self.inner.sight_and_armor_flags(c) }
+            fn held_state(&self, c: u32) -> u8 { self.inner.held_state(c) }
+            fn visible_entry(&self, c: u32, id: u32) -> Answer<Option<u32>> { self.inner.visible_entry(c, id) }
+            fn visible_seen(&self, v: u32) -> bool { self.inner.visible_seen(v) }
+            fn combat_round(&self, c: u32) -> Option<u32> { self.inner.combat_round(c) }
+            fn dying(&self, c: u32) -> i32 { self.inner.dying(c) }
+            fn state_flag(&self, c: u32) -> u8 { self.inner.state_flag(c) }
+            fn active_form(&self, c: u32) -> i32 { self.inner.active_form(c) }
+            fn inventory(&self, c: u32) -> Option<u32> { self.inner.inventory(c) }
+            fn party_member(&self, c: u32) -> i32 { self.inner.party_member(c) }
+            fn force_points_bonus_max(&self, c: u32) -> i32 { self.inner.force_points_bonus_max(c) }
+            fn conversation(&self, c: u32) -> u32 { self.inner.conversation(c) }
+            fn area_has_alignment_zones(&self, c: u32) -> Answer<bool> { self.inner.area_has_alignment_zones(c) }
+            fn object_creature(&self, o: u32) -> Answer<Option<u32>> { self.inner.object_creature(o) }
+            fn effect_type(&self, _: u32) -> u16 { ELEMENTAL_SHIELD }
+            fn effect_creator(&self, _: u32) -> u32 { 0x20 }
+            fn effect_spell(&self, _: u32) -> i32 { -1 }
+            fn effect_int(&self, _: u32, n: usize) -> i32 { [5, 0, DAMAGE_FLAG_ENERGY as i32][n] } // flat 5, bonus 0, Energy
+        }
+        impl tsl_rules::Items for ShieldWorld {
+            fn item_in_slot(&self, i: u32, s: u32) -> Answer<Option<u32>> { self.inner.item_in_slot(i, s) }
+            fn item_base(&self, i: u32) -> Answer<Option<u32>> { self.inner.item_base(i) }
+            fn item_base_type(&self, i: u32) -> i32 { self.inner.item_base_type(i) }
+            fn item_id(&self, i: u32) -> u32 { self.inner.item_id(i) }
+            fn item_dex_bonus(&self, i: u32) -> i32 { self.inner.item_dex_bonus(i) }
+            fn item_special(&self, i: u32, w: u8) -> i32 { self.inner.item_special(i, w) }
+            fn item_upgrades(&self, i: u32) -> u32 { self.inner.item_upgrades(i) }
+            fn property_count(&self, i: u32, l: u8) -> i32 { self.inner.property_count(i, l) }
+            fn property(&self, i: u32, l: u8, k: usize) -> u32 { self.inner.property(i, l, k) }
+            fn property_type(&self, p: u32) -> u16 { self.inner.property_type(p) }
+            fn property_subtype(&self, p: u32) -> u16 { self.inner.property_subtype(p) }
+            fn property_value(&self, p: u32) -> u16 { self.inner.property_value(p) }
+            fn property_upgrade_slot(&self, p: u32) -> u8 { self.inner.property_upgrade_slot(p) }
+            fn base_field(&self, b: u32, f: BaseItemField) -> u32 { self.inner.base_field(b, f) }
+        }
+        impl tsl_rules::CombatRounds for ShieldWorld {
+            fn round_creature(&self, r: u32) -> Option<u32> { self.inner.round_creature(r) }
+            fn round_field(&self, r: u32, f: RoundField) -> u32 { self.inner.round_field(r, f) }
+            fn attack(&self, r: u32, i: u8) -> u32 { self.inner.attack(r, i) }
+            fn attack_kind(&self, a: u32) -> u8 { self.inner.attack_kind(a) }
+            fn attack_ranged(&self, a: u32) -> i32 { self.inner.attack_ranged(a) }
+            fn attack_special(&self, a: u32) -> u16 { self.inner.attack_special(a) }
+            fn note(&self, a: u32, n: Note) -> u8 { self.inner.note(a, n) }
+            fn set_note(&mut self, a: u32, n: Note, v: u32) { self.inner.set_note(a, n, v) }
+            fn set_offhand_attacks(&mut self, r: u32, v: u32) { self.inner.set_offhand_attacks(r, v) }
+        }
+        impl tsl_rules::Server for ShieldWorld {
+            fn creature_by_id(&self, id: u32) -> Answer<Option<u32>> { self.inner.creature_by_id(id) }
+            fn item_by_id(&self, id: u32) -> Answer<Option<u32>> { self.inner.item_by_id(id) }
+            fn placeable_by_id(&self, id: u32) -> Answer<Option<u32>> { self.inner.placeable_by_id(id) }
+            fn placeable_skill_bonus(&self, p: u32) -> i32 { self.inner.placeable_skill_bonus(p) }
+            fn pc_level(&self) -> Answer<i32> { self.inner.pc_level() }
+            fn played_npc(&self) -> Answer<i32> { self.inner.played_npc() }
+            fn party_count(&self) -> Answer<i32> { self.inner.party_count() }
+            fn party_member_npc(&self, i: usize) -> u32 { self.inner.party_member_npc(i) }
+            fn npc_available(&self, n: u32) -> u32 { self.inner.npc_available(n) }
+            fn npc_object(&self, n: u32) -> u32 { self.inner.npc_object(n) }
+            fn client_party_count(&self) -> Answer<i32> { self.inner.client_party_count() }
+            fn client_party_id(&self, i: usize) -> u32 { self.inner.client_party_id(i) }
+            fn client_party_creature(&self, i: usize) -> Answer<u32> { self.inner.client_party_creature(i) }
+            fn max_level(&self) -> Answer<i32> { self.inner.max_level() }
+            fn difficulty_level(&self) -> Answer<u32> { self.inner.difficulty_level() }
+            fn combat_debug_log(&self) -> bool { self.inner.combat_debug_log() }
+            fn skill_achievement_unlocked(&self) -> bool { self.inner.skill_achievement_unlocked() }
+            fn rand_seed(&self) -> Answer<u32> { self.inner.rand_seed() }
+            fn set_rand_seed(&mut self, seed: u32) { self.inner.set_rand_seed(seed) }
+        }
+        impl Attacks for ShieldWorld {
+            fn attack_get(&self, a: u32, f: AttackField) -> u32 { self.inner.attack_get(a, f) }
+            fn attack_set(&mut self, a: u32, f: AttackField, v: u32) { self.inner.attack_set(a, f, v) }
+        }
+        impl Rounds for ShieldWorld {
+            fn round_get(&self, r: u32, v: RoundValue) -> u32 { self.inner.round_get(r, v) }
+            fn round_set(&mut self, r: u32, v: RoundValue, x: u32) { self.inner.round_set(r, v, x) }
+        }
+        impl Objects for ShieldWorld {
+            fn object_id(&self, o: u32) -> u32 { self.inner.object_id(o) }
+            fn object_position(&self, o: u32) -> [f32; 3] { self.inner.object_position(o) }
+            fn object_plot(&self, o: u32) -> i32 { self.inner.object_plot(o) }
+            fn object_hit_points(&self, o: u32) -> Answer<i16> { self.inner.object_hit_points(o) }
+            fn creature_as_object(&self, c: u32) -> u32 { self.inner.creature_as_object(c) }
+            fn object_by_id(&self, id: u32) -> Answer<Option<u32>> { self.inner.object_by_id(id) }
+        }
+        impl Lists for ShieldWorld {
+            type Entry = u32;
+            fn list_len(&self, a: u32, l: AttackList) -> i32 { self.inner.list_len(a, l) }
+            fn list_entry(&self, a: u32, l: AttackList, i: usize) -> u32 { self.inner.list_entry(a, l, i) }
+            fn clear_list_entry(&mut self, a: u32, l: AttackList, i: usize) { self.inner.clear_list_entry(a, l, i) }
+            fn set_list_len(&mut self, a: u32, l: AttackList, n: i32) { self.inner.set_list_len(a, l, n) }
+        }
+        impl Events for ShieldWorld {
+            fn add_event(&mut self, d: u32, m: u32, c: u32, o: u32, k: u32, data: EventData<u32, u32>) -> Answer<()> { self.inner.add_event(d, m, c, o, k, data) }
+            fn apply_effect(&mut self, o: u32, e: u32, l: u32, r: u32) -> Answer<()> { self.inner.apply_effect(o, e, l, r) }
+            fn feedback(&mut self, c: u32, f: Feedback, o: Option<u32>, m: Message) { self.inner.feedback(c, f, o, m) }
+            fn client_note(&mut self, c: u32, k: u8, v: i32) { self.inner.client_note(c, k, v) }
+            fn server_player_creature_id(&self) -> Answer<u32> { self.inner.server_player_creature_id() }
+            fn client_player_creature_id(&self) -> Answer<u32> { self.inner.client_player_creature_id() }
+            fn difficulty_multiplier(&self) -> Answer<Option<f32>> { self.inner.difficulty_multiplier() }
+        }
+        impl Out for ShieldWorld {
+            fn add_message(&mut self, a: u32, l: AttackList, m: Message) { self.inner.add_message(a, l, m) }
+            fn add_effect(&mut self, a: u32, l: AttackList, e: NewEffect) -> Answer<()> { self.inner.add_effect(a, l, e) }
+            fn send_feedback(&mut self, c: u32, m: u16, d: Option<Message>) { self.inner.send_feedback(c, m, d) }
+            fn broadcast_save(&mut self, c: u32, m: Message) { self.inner.broadcast_save(c, m) }
+        }
+        impl TwoDas for ShieldWorld {
+            fn int_entry(&self, t: Table, r: i32, c: &'static std::ffi::CStr) -> Answer<(Option<i32>, bool)> { self.inner.int_entry(t, r, c) }
+            fn int_entry_labelled(&self, t: Table, l: &[u8], i: i32) -> Answer<(Option<i32>, bool)> { self.inner.int_entry_labelled(t, l, i) }
+            fn int_entry_labelled_named(&self, t: Table, l: &[u8], c: &'static std::ffi::CStr) -> Answer<(Option<i32>, bool)> { self.inner.int_entry_labelled_named(t, l, c) }
+            fn string_entry_labelled(&self, t: Table, l: &[u8], c: &'static std::ffi::CStr) -> Answer<Vec<u8>> { self.inner.string_entry_labelled(t, l, c) }
+        }
+        impl Settings for ShieldWorld {
+            fn floats_exact(&self) -> bool { self.inner.floats_exact() }
+            fn set_slot_global(&mut self, v: i32) { self.inner.set_slot_global(v) }
+            fn debug_fixed_damage(&self) -> bool { self.inner.debug_fixed_damage() }
+            fn in_game_gui_flag(&self) -> Answer<bool> { self.inner.in_game_gui_flag() }
+            fn forced_d20(&self) -> i32 { self.inner.forced_d20() }
+            fn debug_damage_multiplier(&self) -> i32 { self.inner.debug_damage_multiplier() }
+        }
+        impl Fields for ShieldWorld {
+            fn creature_field(&self, c: u32, f: CreatureField) -> u32 { self.inner.creature_field(c, f) }
+            fn set_creature_field(&mut self, c: u32, f: CreatureField, v: u32) { self.inner.set_creature_field(c, f, v) }
+            fn property_param1_value(&self, p: u32) -> u8 { self.inner.property_param1_value(p) }
+            fn stats_byte(&self, s: u32, o: u16) -> u8 { self.inner.stats_byte(s, o) }
+            fn orientation(&self, c: u32) -> [f32; 3] { self.inner.orientation(c) }
+            fn assured_hit(&self, c: u32) -> i32 { self.inner.assured_hit(c) }
+            fn assured_deflection(&self, c: u32) -> (i32, i32) { self.inner.assured_deflection(c) }
+            fn throwing_lightsaber(&self, c: u32) -> i32 { self.inner.throwing_lightsaber(c) }
+            fn casting_spell(&self, c: u32) -> i32 { self.inner.casting_spell(c) }
+            fn client_facing(&self, c: u32) -> Answer<Option<[f32; 3]>> { self.inner.client_facing(c) }
+            fn effect_int_count(&self, _: u32) -> i32 { 3 }
+            fn set_effect_int(&mut self, e: u32, i: usize, v: i32) { self.inner.set_effect_int(e, i, v) }
+            fn remove_effect_by_id(&mut self, o: u32, id: u64) -> Answer<()> { self.inner.remove_effect_by_id(o, id) }
+            fn effect_id(&self, e: u32) -> u64 { self.inner.effect_id(e) }
+            fn damage_immunity_by_flags(&self, o: u32, f: u16) -> Answer<i8> { self.inner.damage_immunity_by_flags(o, f) }
+            fn object_max_hit_points(&self, o: u32) -> Answer<i16> { self.inner.object_max_hit_points(o) }
+            fn hit_points_alone(&self, o: u32) -> Answer<i16> { self.inner.hit_points_alone(o) }
+            fn set_hit_points_field(&mut self, o: u32, v: i32) { self.inner.set_hit_points_field(o, v) }
+            fn min_one_hp(&self, o: u32) -> u32 { self.inner.min_one_hp(o) }
+            fn bonus_hit_points(&self, c: u32) -> i16 { self.inner.bonus_hit_points(c) }
+            fn set_bonus_hit_points(&mut self, c: u32, v: i32) { self.inner.set_bonus_hit_points(c, v) }
+            fn object_breakable(&self, o: u32) -> Answer<bool> { self.inner.object_breakable(o) }
+            fn object_is_item(&self, o: u32) -> Answer<bool> { self.inner.object_is_item(o) }
+            fn item_breaks_objects(&self, o: u32) -> u32 { self.inner.item_breaks_objects(o) }
+            fn is_player_creature(&self, o: u32) -> Answer<bool> { self.inner.is_player_creature(o) }
+            fn temporary_hit_points_start(&self, c: u32) -> u16 { self.inner.temporary_hit_points_start(c) }
+            fn set_flat_damage_bonus(&mut self, s: u32, v: i8) { self.inner.set_flat_damage_bonus(s, v) }
+            fn set_last_special(&mut self, c: u32, v: u32) { self.inner.set_last_special(c, v) }
+            fn set_last_result_class(&mut self, c: u32, v: u32) { self.inner.set_last_result_class(c, v) }
+            fn last_result_class(&self, c: u32) -> i32 { self.inner.last_result_class(c) }
+            fn animation_kind(&self, c: u32) -> u32 { self.inner.animation_kind(c) }
+            fn strength_modifier(&self, s: u32) -> i8 { self.inner.strength_modifier(s) }
+            fn effect_object_id(&self, e: u32, i: usize) -> Answer<u32> { self.inner.effect_object_id(e, i) }
+            fn spell_cast_time(&self, s: i32) -> Answer<i32> { self.inner.spell_cast_time(s) }
+        }
+        impl History for ShieldWorld {
+            fn history_len(&self, c: u32) -> i32 { self.inner.history_len(c) }
+            fn history_first(&self, c: u32) -> Answer<Vec<u8>> { self.inner.history_first(c) }
+            fn history_push(&mut self, c: u32, b: &[u8]) -> Answer<()> { self.inner.history_push(c, b) }
+            fn history_pop_front(&mut self, c: u32) -> Answer<()> { self.inner.history_pop_front(c) }
+        }
+        impl Calls for ShieldWorld {
+            fn on_hit_properties(&mut self, c: u32, t: u32, w: u32, a: u32) -> Answer<()> { self.inner.on_hit_properties(c, t, w, a) }
+            fn on_hit_visuals(&mut self, c: u32, t: u32) -> Answer<()> { self.inner.on_hit_visuals(c, t) }
+            fn voice_chat(&mut self, c: u32, v: u32) -> Answer<()> { self.inner.voice_chat(c, v) }
+            fn ranged_delivery(&mut self, c: u32, t: u32) -> Answer<()> { self.inner.ranged_delivery(c, t) }
+            fn attack_animation(&mut self, c: u32, t: u32, w: u32, a: u16, d: u32, f: u32) -> Answer<Vec<u8>> { self.inner.attack_animation(c, t, w, a, d, f) }
+            fn weapon_discharge_row(&mut self, c: u32, a: u16) -> Answer<Vec<u8>> { self.inner.weapon_discharge_row(c, a) }
+            fn apply_new_effect(&mut self, target: u32, effect: NewEffect, _: u32, _: u32) -> Answer<()> {
+                self.applied.push((target, effect));
+                Ok(())
+            }
+            fn immune_to_effect(&mut self, c: u32, k: u16, s: i32, cr: u32) -> Answer<bool> { self.inner.immune_to_effect(c, k, s, cr) }
+        }
+        let attacker = MockObj::creature(0x10, [0.0; 3], 5);
+        let defender = MockObj::creature(0x20, [1.0, 0.0, 0.0], 5);
+        let mut w = ShieldWorld { inner: MockWorld::new(attacker, vec![defender], 0, [INVALID_OBJECT; 3]), applied: Vec::new() };
+        damage_shields(&mut w, 0x20, Some(0x10)).unwrap();
+        // Emits the shield visual effect and the retaliatory DAMAGE effect onto attacker 0x10.
+        let (target, eff) = w.applied.iter().find(|(_, e)| e.kind == effect_type::DAMAGE).expect("DAMAGE effect applied");
+        assert_eq!(*target, 0x10);
+        // Slot 14 (int::TOTAL) must be 5 (NOT overwritten with -1!), and slot 0x11 (int::FLAGS) must be DAMAGE_FLAG_ENERGY!
+        assert!(eff.ints.iter().any(|&(k, v)| k == int::TOTAL as u32 && v == 5), "int::TOTAL missing or wrong: {:?}", eff.ints);
+        assert!(eff.ints.iter().any(|&(k, v)| k == int::FLAGS as u32 && v == DAMAGE_FLAG_ENERGY as i32), "int::FLAGS missing: {:?}", eff.ints);
+    }
+
+    #[test]
+    fn decrement_pause_timer_counts_down_when_master_is_invalid() {
+        struct RoundMock {
+            inner: MockWorld,
+            paused: u32,
+            timer: i32,
+            master: u32,
+            slave_flag: u32,
+        }
+        impl Handles for RoundMock {
+            type Object = u32; type Creature = u32; type Stats = u32; type Item = u32;
+            type Inventory = u32; type Property = u32; type BaseItem = u32; type Effect = u32;
+            type Round = u32; type Attack = u32; type Class = u32; type Feat = u32;
+            type Spell = u32; type LevelRecord = u32; type Visible = u32; type Placeable = u32;
+        }
+        impl tsl_rules::Tables for RoundMock {
+            fn rules(&self) -> Answer<()> { Ok(()) }
+            fn feat_count(&self) -> Answer<u16> { Ok(0) }
+            fn feat_entry(&self, _: u16) -> u32 { 0 }
+            fn feat_defined(&self, _: u32) -> bool { false }
+            fn feat_uses_per_day(&self, _: u32) -> u8 { 0 }
+            fn race_count(&self) -> Answer<u8> { Ok(1) }
+            fn skill_count(&self) -> Answer<u8> { Ok(1) }
+            fn class(&self, _: u8) -> Answer<Option<u32>> { Ok(None) }
+            fn race_adjustment(&self, _: u16, _: Ability) -> Answer<i8> { Ok(0) }
+            fn skill_key_ability(&self, _: u16) -> Answer<Option<i32>> { Ok(None) }
+            fn skill_flags(&self, _: u16) -> Answer<Option<u32>> { Ok(None) }
+            fn spell(&self, _: i32) -> Option<u32> { None }
+            fn spell_force_cost(&self, _: u32) -> u8 { 0 }
+            fn spell_side(&self, _: u32) -> i8 { 0 }
+            fn spell_user_type(&self, _: u32) -> u8 { 0 }
+            fn force_adjust(&self, _: i32, _: bool) -> Answer<f32> { Ok(1.0) }
+            fn experience_for_level(&self, _: u8) -> Answer<u32> { Ok(0) }
+            fn difficulty_option(&self, _: u32, _: u32) -> Answer<u8> { Ok(0) }
+            fn autobalance(&self, _: u8, _: &[u8]) -> Answer<f32> { Ok(1.0) }
+            fn class_table_byte(&self, _: u32, _: ClassTable, _: u8) -> u8 { 0 }
+            fn class_natural_ac(&self, _: u32, _: u8) -> Option<i8> { None }
+            fn class_skill_count(&self, _: u32) -> u16 { 0 }
+            fn class_skill(&self, _: u32, _: u16) -> u16 { 0 }
+            fn class_skill_value(&self, _: u32, _: u16) -> u32 { 0 }
+        }
+        impl tsl_rules::CreatureStats for RoundMock {
+            fn stats_creature(&self, s: u32) -> Option<u32> { Some(s) }
+            fn is_pc(&self, _: u32) -> i32 { 0 }
+            fn experience(&self, _: u32) -> u32 { 0 }
+            fn class_count(&self, _: u32) -> u8 { 1 }
+            fn slot_class(&self, _: u32, _: u8) -> u8 { 0 }
+            fn slot_level(&self, _: u32, _: u8) -> u8 { 1 }
+            fn slot_drained(&self, _: u32, _: u8) -> u8 { 0 }
+            fn known_count(&self, _: u32, _: u8, _: u8) -> u16 { 0 }
+            fn known(&self, _: u32, _: u8, _: u8, _: u16) -> i32 { 0 }
+            fn race(&self, _: u32) -> u16 { 0 }
+            fn ability_base(&self, _: u32, _: Ability) -> u8 { 10 }
+            fn ability_modifier(&self, _: u32, _: Ability) -> i8 { 0 }
+            fn ac_part(&self, _: u32, _: AcPart) -> i8 { 0 }
+            fn fixed_attack_bonus(&self, _: u32) -> u8 { 0 }
+            fn flat_damage_bonus(&self, _: u32) -> i8 { 0 }
+            fn combat_info_byte(&self, _: u32, _: u8) -> u8 { 0 }
+            fn base_max_force_points(&self, _: u32) -> i16 { 0 }
+            fn force_points(&self, _: u32) -> i16 { 0 }
+            fn force_points_bonus(&self, _: u32) -> u16 { 0 }
+            fn first_effect(&self, _: u32, _: EffectGroup) -> u16 { 0 }
+            fn spell_like_count(&self, _: u32) -> Option<i32> { Some(0) }
+            fn spell_like(&self, _: u32, _: usize) -> SpellLike { SpellLike { spell: 0, ready: 0, uses: 0 } }
+            fn has_skill_ranks(&self, _: u32) -> bool { false }
+            fn skill_rank(&self, _: u32, _: u8) -> i8 { 0 }
+            fn armor_check_penalty(&self, _: u32, _: u8) -> i8 { 0 }
+            fn alignment(&self, _: u32) -> i16 { 50 }
+            fn save_bonus(&self, _: u32, _: Save) -> i8 { 0 }
+            fn feat_list_len(&self, _: u32, _: FeatList) -> i32 { 0 }
+            fn feat_list_at(&self, _: u32, _: FeatList, _: usize) -> u16 { 0 }
+            fn feat_use_count(&self, _: u32) -> i32 { 0 }
+            fn feat_use_feat(&self, _: u32, _: usize) -> u16 { 0 }
+            fn feat_use_used(&self, _: u32, _: usize) -> u8 { 0 }
+            fn level_record_count(&self, _: u32) -> i32 { 0 }
+            fn level_record(&self, _: u32, _: usize) -> Option<u32> { None }
+            fn level_record_hit_points(&self, _: u32) -> u8 { 0 }
+            fn level_record_force_points(&self, _: u32) -> u8 { 0 }
+        }
+        impl tsl_rules::Creatures for RoundMock {
+            fn creature_stats(&self, c: u32) -> Option<u32> { Some(c) }
+            fn creature_id(&self, c: u32) -> u32 { c }
+            fn creature_object(&self, c: u32) -> Answer<Option<u32>> { Ok(Some(c)) }
+            fn position(&self, c: u32) -> [f32; 3] { self.inner.position(c) }
+            fn base_max_hit_points(&self, _: u32) -> i16 { 50 }
+            fn current_hit_points(&self, _: u32) -> Answer<i16> { Ok(50) }
+            fn dead(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn own_max_hit_points(&self, _: u32) -> bool { true }
+            fn effect_count(&self, _: u32) -> i32 { 0 }
+            fn effect(&self, _: u32, _: usize) -> u32 { 0 }
+            fn multiplier_set(&self, _: u32) -> u8 { 0 }
+            fn level_at_spawn(&self, _: u32) -> u8 { 1 }
+            fn stance(&self, _: u32) -> u8 { 0 }
+            fn size(&self, _: u32) -> i32 { 3 }
+            fn attack_target(&self, _: u32) -> u32 { INVALID_OBJECT }
+            fn attempted_attack_target(&self, _: u32) -> u32 { INVALID_OBJECT }
+            fn sight_and_armor_flags(&self, _: u32) -> u8 { 0 }
+            fn held_state(&self, _: u32) -> u8 { 0 }
+            fn visible_entry(&self, _: u32, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn visible_seen(&self, _: u32) -> bool { false }
+            fn combat_round(&self, c: u32) -> Option<u32> { Some(c) }
+            fn dying(&self, _: u32) -> i32 { 0 }
+            fn state_flag(&self, _: u32) -> u8 { 0 }
+            fn active_form(&self, _: u32) -> i32 { 0 }
+            fn inventory(&self, c: u32) -> Option<u32> { Some(c) }
+            fn party_member(&self, _: u32) -> i32 { 0 }
+            fn force_points_bonus_max(&self, _: u32) -> i32 { 0 }
+            fn conversation(&self, _: u32) -> u32 { INVALID_OBJECT }
+            fn area_has_alignment_zones(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn object_creature(&self, o: u32) -> Answer<Option<u32>> { self.inner.object_creature(o) }
+            fn effect_type(&self, _: u32) -> u16 { 0 }
+            fn effect_creator(&self, _: u32) -> u32 { INVALID_OBJECT }
+            fn effect_spell(&self, _: u32) -> i32 { -1 }
+            fn effect_int(&self, _: u32, _: usize) -> i32 { 0 }
+        }
+        impl tsl_rules::Items for RoundMock {
+            fn item_in_slot(&self, _: u32, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn item_base(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn item_base_type(&self, _: u32) -> i32 { 0 }
+            fn item_id(&self, i: u32) -> u32 { i }
+            fn item_dex_bonus(&self, _: u32) -> i32 { 0 }
+            fn item_special(&self, _: u32, _: u8) -> i32 { 0 }
+            fn item_upgrades(&self, _: u32) -> u32 { 0 }
+            fn property_count(&self, _: u32, _: u8) -> i32 { 0 }
+            fn property(&self, _: u32, _: u8, _: usize) -> u32 { 0 }
+            fn property_type(&self, _: u32) -> u16 { 0 }
+            fn property_subtype(&self, _: u32) -> u16 { 0 }
+            fn property_value(&self, _: u32) -> u16 { 0 }
+            fn property_upgrade_slot(&self, _: u32) -> u8 { 0xff }
+            fn base_field(&self, _: u32, _: BaseItemField) -> u32 { 0 }
+        }
+        impl tsl_rules::CombatRounds for RoundMock {
+            fn round_creature(&self, r: u32) -> Option<u32> { Some(r) }
+            fn round_field(&self, _: u32, _: RoundField) -> u32 { 0 }
+            fn attack(&self, _: u32, _: u8) -> u32 { 0 }
+            fn attack_kind(&self, _: u32) -> u8 { 0 }
+            fn attack_ranged(&self, _: u32) -> i32 { 0 }
+            fn attack_special(&self, _: u32) -> u16 { 0 }
+            fn note(&self, _: u32, _: Note) -> u8 { 0 }
+            fn set_note(&mut self, _: u32, _: Note, _: u32) {}
+            fn set_offhand_attacks(&mut self, _: u32, _: u32) {}
+        }
+        impl tsl_rules::Server for RoundMock {
+            fn creature_by_id(&self, id: u32) -> Answer<Option<u32>> { self.inner.creature_by_id(id) }
+            fn item_by_id(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn placeable_by_id(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn placeable_skill_bonus(&self, _: u32) -> i32 { 0 }
+            fn pc_level(&self) -> Answer<i32> { Ok(1) }
+            fn played_npc(&self) -> Answer<i32> { Ok(-1) }
+            fn party_count(&self) -> Answer<i32> { Ok(1) }
+            fn party_member_npc(&self, _: usize) -> u32 { 0 }
+            fn npc_available(&self, _: u32) -> u32 { 0 }
+            fn npc_object(&self, _: u32) -> u32 { INVALID_OBJECT }
+            fn client_party_count(&self) -> Answer<i32> { Ok(0) }
+            fn client_party_id(&self, _: usize) -> u32 { INVALID_OBJECT }
+            fn client_party_creature(&self, _: usize) -> Answer<u32> { Err(Left) }
+            fn max_level(&self) -> Answer<i32> { Ok(50) }
+            fn difficulty_level(&self) -> Answer<u32> { Ok(1) }
+            fn combat_debug_log(&self) -> bool { false }
+            fn skill_achievement_unlocked(&self) -> bool { false }
+            fn rand_seed(&self) -> Answer<u32> { Ok(1) }
+            fn set_rand_seed(&mut self, _: u32) {}
+        }
+        impl Attacks for RoundMock {
+            fn attack_get(&self, _: u32, _: AttackField) -> u32 { 0 }
+            fn attack_set(&mut self, _: u32, _: AttackField, _: u32) {}
+        }
+        impl Rounds for RoundMock {
+            fn round_get(&self, _: u32, v: RoundValue) -> u32 {
+                match v {
+                    RoundValue::Paused => self.paused,
+                    RoundValue::PauseTimer => self.timer as u32,
+                    RoundValue::Master => self.master,
+                    RoundValue::SlaveFlag => self.slave_flag,
+                    _ => 0,
+                }
+            }
+            fn round_set(&mut self, _: u32, v: RoundValue, x: u32) {
+                match v {
+                    RoundValue::Paused => self.paused = x,
+                    RoundValue::PauseTimer => self.timer = x as i32,
+                    RoundValue::Master => self.master = x,
+                    RoundValue::SlaveFlag => self.slave_flag = x,
+                    _ => {}
+                }
+            }
+        }
+        impl Objects for RoundMock {
+            fn object_id(&self, o: u32) -> u32 { o }
+            fn object_position(&self, o: u32) -> [f32; 3] { self.inner.object_position(o) }
+            fn object_plot(&self, _: u32) -> i32 { 0 }
+            fn object_hit_points(&self, _: u32) -> Answer<i16> { Ok(50) }
+            fn creature_as_object(&self, c: u32) -> u32 { c }
+            fn object_by_id(&self, id: u32) -> Answer<Option<u32>> { self.inner.object_by_id(id) }
+        }
+        impl Lists for RoundMock {
+            type Entry = u32;
+            fn list_len(&self, _: u32, _: AttackList) -> i32 { 0 }
+            fn list_entry(&self, _: u32, _: AttackList, _: usize) -> u32 { 0 }
+            fn clear_list_entry(&mut self, _: u32, _: AttackList, _: usize) {}
+            fn set_list_len(&mut self, _: u32, _: AttackList, _: i32) {}
+        }
+        impl Events for RoundMock {
+            fn add_event(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: EventData<u32, u32>) -> Answer<()> { Ok(()) }
+            fn apply_effect(&mut self, _: u32, _: u32, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn feedback(&mut self, _: u32, _: Feedback, _: Option<u32>, _: Message) {}
+            fn client_note(&mut self, _: u32, _: u8, _: i32) {}
+            fn server_player_creature_id(&self) -> Answer<u32> { Ok(INVALID_OBJECT) }
+            fn client_player_creature_id(&self) -> Answer<u32> { Ok(INVALID_OBJECT) }
+            fn difficulty_multiplier(&self) -> Answer<Option<f32>> { Ok(None) }
+        }
+        impl Out for RoundMock {
+            fn add_message(&mut self, _: u32, _: AttackList, _: Message) {}
+            fn add_effect(&mut self, _: u32, _: AttackList, _: NewEffect) -> Answer<()> { Ok(()) }
+            fn send_feedback(&mut self, _: u32, _: u16, _: Option<Message>) {}
+            fn broadcast_save(&mut self, _: u32, _: Message) {}
+        }
+        impl TwoDas for RoundMock {
+            fn int_entry(&self, _: Table, _: i32, _: &'static std::ffi::CStr) -> Answer<(Option<i32>, bool)> { Ok((None, false)) }
+            fn int_entry_labelled(&self, _: Table, _: &[u8], _: i32) -> Answer<(Option<i32>, bool)> { Ok((None, false)) }
+            fn int_entry_labelled_named(&self, _: Table, _: &[u8], _: &'static std::ffi::CStr) -> Answer<(Option<i32>, bool)> { Ok((None, false)) }
+            fn string_entry_labelled(&self, _: Table, _: &[u8], _: &'static std::ffi::CStr) -> Answer<Vec<u8>> { Ok(Vec::new()) }
+        }
+        impl Settings for RoundMock {
+            fn floats_exact(&self) -> bool { true }
+            fn set_slot_global(&mut self, _: i32) {}
+            fn debug_fixed_damage(&self) -> bool { false }
+            fn in_game_gui_flag(&self) -> Answer<bool> { Ok(false) }
+            fn forced_d20(&self) -> i32 { 0 }
+            fn debug_damage_multiplier(&self) -> i32 { 1 }
+        }
+        impl Fields for RoundMock {
+            fn creature_field(&self, c: u32, f: CreatureField) -> u32 { self.inner.creature_field(c, f) }
+            fn set_creature_field(&mut self, c: u32, f: CreatureField, v: u32) { self.inner.set_creature_field(c, f, v) }
+            fn property_param1_value(&self, _: u32) -> u8 { 0 }
+            fn stats_byte(&self, _: u32, _: u16) -> u8 { 0 }
+            fn orientation(&self, _: u32) -> [f32; 3] { [1.0, 0.0, 0.0] }
+            fn assured_hit(&self, _: u32) -> i32 { 0 }
+            fn assured_deflection(&self, _: u32) -> (i32, i32) { (0, 0) }
+            fn throwing_lightsaber(&self, _: u32) -> i32 { 0 }
+            fn casting_spell(&self, _: u32) -> i32 { -1 }
+            fn client_facing(&self, _: u32) -> Answer<Option<[f32; 3]>> { Ok(None) }
+            fn effect_int_count(&self, _: u32) -> i32 { 0 }
+            fn set_effect_int(&mut self, _: u32, _: usize, _: i32) {}
+            fn remove_effect_by_id(&mut self, _: u32, _: u64) -> Answer<()> { Ok(()) }
+            fn effect_id(&self, _: u32) -> u64 { 1 }
+            fn damage_immunity_by_flags(&self, _: u32, _: u16) -> Answer<i8> { Ok(0) }
+            fn object_max_hit_points(&self, _: u32) -> Answer<i16> { Ok(50) }
+            fn hit_points_alone(&self, _: u32) -> Answer<i16> { Ok(50) }
+            fn set_hit_points_field(&mut self, _: u32, _: i32) {}
+            fn min_one_hp(&self, _: u32) -> u32 { 0 }
+            fn bonus_hit_points(&self, _: u32) -> i16 { 0 }
+            fn set_bonus_hit_points(&mut self, _: u32, _: i32) {}
+            fn object_breakable(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn object_is_item(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn item_breaks_objects(&self, _: u32) -> u32 { 0 }
+            fn is_player_creature(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn temporary_hit_points_start(&self, _: u32) -> u16 { 0 }
+            fn set_flat_damage_bonus(&mut self, _: u32, _: i8) {}
+            fn set_last_special(&mut self, _: u32, _: u32) {}
+            fn set_last_result_class(&mut self, _: u32, _: u32) {}
+            fn last_result_class(&self, _: u32) -> i32 { 0 }
+            fn animation_kind(&self, _: u32) -> u32 { 0 }
+            fn strength_modifier(&self, _: u32) -> i8 { 0 }
+            fn effect_object_id(&self, _: u32, _: usize) -> Answer<u32> { Ok(INVALID_OBJECT) }
+            fn spell_cast_time(&self, _: i32) -> Answer<i32> { Ok(1000) }
+        }
+        impl History for RoundMock {
+            fn history_len(&self, _: u32) -> i32 { 0 }
+            fn history_first(&self, _: u32) -> Answer<Vec<u8>> { Err(Left) }
+            fn history_push(&mut self, _: u32, _: &[u8]) -> Answer<()> { Ok(()) }
+            fn history_pop_front(&mut self, _: u32) -> Answer<()> { Ok(()) }
+        }
+        impl Calls for RoundMock {
+            fn on_hit_properties(&mut self, _: u32, _: u32, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn on_hit_visuals(&mut self, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn voice_chat(&mut self, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn ranged_delivery(&mut self, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn attack_animation(&mut self, _: u32, _: u32, _: u32, _: u16, _: u32, _: u32) -> Answer<Vec<u8>> { Ok(Vec::new()) }
+            fn weapon_discharge_row(&mut self, _: u32, _: u16) -> Answer<Vec<u8>> { Ok(Vec::new()) }
+            fn apply_new_effect(&mut self, _: u32, _: NewEffect, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn immune_to_effect(&mut self, _: u32, _: u16, _: i32, _: u32) -> Answer<bool> { Ok(false) }
+        }
+        let mut w = RoundMock {
+            inner: MockWorld::new(MockObj::creature(0x10, [0.0; 3], 5), vec![], 0, [INVALID_OBJECT; 3]),
+            paused: 1,
+            timer: 1000,
+            master: INVALID_OBJECT,
+            slave_flag: 0,
+        };
+        // Ground-targeted AoE / equip pause (Master == INVALID_OBJECT) must count down cleanly!
+        round::decrement_pause_timer(&mut w, 0x10, 400).unwrap();
+        assert_eq!((w.paused, w.timer), (1, 600), "must stay paused and count down instead of aborting on frame 1");
+        round::decrement_pause_timer(&mut w, 0x10, 700).unwrap();
+        assert_eq!((w.paused, w.timer), (0, 0), "clears pause once timer expires");
+    }
+
+    #[test]
+    fn death_schedule_destruction_removes_from_encounter_even_when_i0_is_zero() {
+        let mut w = MockWorld::new(MockObj::creature(0x10, [0.0; 3], 5), vec![], 0, [INVALID_OBJECT; 3]);
+        // Set encounter id and mark creature alive (STATE_FLAGS != 0), IS_DESTROYABLE = 0 -> forces i0 = 0!
+        w.set_creature_field(0x10, creature_field::ENCOUNTER, 0x90);
+        w.set_creature_field(0x10, creature_field::STATE_FLAGS, 1);
+        w.set_creature_field(0x10, creature_field::IS_DESTROYABLE, 0);
+        // Set death effect with i0 = 0 (ranged/mine/FPS kill), i2 = 0.
+        w.effect = MockEffect { kind: effect_type::DEATH, ints: vec![0, 0, 0], objs: [INVALID_OBJECT; 3] };
+
+        struct DeathMock {
+            inner: MockWorld,
+            removed: Vec<(u32, u32)>,
+        }
+        impl Handles for DeathMock {
+            type Object = u32; type Creature = u32; type Stats = u32; type Item = u32;
+            type Inventory = u32; type Property = u32; type BaseItem = u32; type Effect = u32;
+            type Round = u32; type Attack = u32; type Class = u32; type Feat = u32;
+            type Spell = u32; type LevelRecord = u32; type Visible = u32; type Placeable = u32;
+        }
+        impl tsl_rules::Tables for DeathMock {
+            fn rules(&self) -> Answer<()> { Ok(()) }
+            fn feat_count(&self) -> Answer<u16> { Ok(0) }
+            fn feat_entry(&self, _: u16) -> u32 { 0 }
+            fn feat_defined(&self, _: u32) -> bool { false }
+            fn feat_uses_per_day(&self, _: u32) -> u8 { 0 }
+            fn race_count(&self) -> Answer<u8> { Ok(1) }
+            fn skill_count(&self) -> Answer<u8> { Ok(1) }
+            fn class(&self, _: u8) -> Answer<Option<u32>> { Ok(None) }
+            fn race_adjustment(&self, _: u16, _: Ability) -> Answer<i8> { Ok(0) }
+            fn skill_key_ability(&self, _: u16) -> Answer<Option<i32>> { Ok(None) }
+            fn skill_flags(&self, _: u16) -> Answer<Option<u32>> { Ok(None) }
+            fn spell(&self, _: i32) -> Option<u32> { None }
+            fn spell_force_cost(&self, _: u32) -> u8 { 0 }
+            fn spell_side(&self, _: u32) -> i8 { 0 }
+            fn spell_user_type(&self, _: u32) -> u8 { 0 }
+            fn force_adjust(&self, _: i32, _: bool) -> Answer<f32> { Ok(1.0) }
+            fn experience_for_level(&self, _: u8) -> Answer<u32> { Ok(0) }
+            fn difficulty_option(&self, _: u32, _: u32) -> Answer<u8> { Ok(0) }
+            fn autobalance(&self, _: u8, _: &[u8]) -> Answer<f32> { Ok(1.0) }
+            fn class_table_byte(&self, _: u32, _: ClassTable, _: u8) -> u8 { 0 }
+            fn class_natural_ac(&self, _: u32, _: u8) -> Option<i8> { None }
+            fn class_skill_count(&self, _: u32) -> u16 { 0 }
+            fn class_skill(&self, _: u32, _: u16) -> u16 { 0 }
+            fn class_skill_value(&self, _: u32, _: u16) -> u32 { 0 }
+        }
+        impl tsl_rules::CreatureStats for DeathMock {
+            fn stats_creature(&self, s: u32) -> Option<u32> { Some(s) }
+            fn is_pc(&self, _: u32) -> i32 { 0 }
+            fn experience(&self, _: u32) -> u32 { 0 }
+            fn class_count(&self, _: u32) -> u8 { 1 }
+            fn slot_class(&self, _: u32, _: u8) -> u8 { 0 }
+            fn slot_level(&self, _: u32, _: u8) -> u8 { 1 }
+            fn slot_drained(&self, _: u32, _: u8) -> u8 { 0 }
+            fn known_count(&self, _: u32, _: u8, _: u8) -> u16 { 0 }
+            fn known(&self, _: u32, _: u8, _: u8, _: u16) -> i32 { 0 }
+            fn race(&self, _: u32) -> u16 { 0 }
+            fn ability_base(&self, _: u32, _: Ability) -> u8 { 10 }
+            fn ability_modifier(&self, _: u32, _: Ability) -> i8 { 0 }
+            fn ac_part(&self, _: u32, _: AcPart) -> i8 { 0 }
+            fn fixed_attack_bonus(&self, _: u32) -> u8 { 0 }
+            fn flat_damage_bonus(&self, _: u32) -> i8 { 0 }
+            fn combat_info_byte(&self, _: u32, _: u8) -> u8 { 0 }
+            fn base_max_force_points(&self, _: u32) -> i16 { 0 }
+            fn force_points(&self, _: u32) -> i16 { 0 }
+            fn force_points_bonus(&self, _: u32) -> u16 { 0 }
+            fn first_effect(&self, _: u32, _: EffectGroup) -> u16 { 0 }
+            fn spell_like_count(&self, _: u32) -> Option<i32> { Some(0) }
+            fn spell_like(&self, _: u32, _: usize) -> SpellLike { SpellLike { spell: 0, ready: 0, uses: 0 } }
+            fn has_skill_ranks(&self, _: u32) -> bool { false }
+            fn skill_rank(&self, _: u32, _: u8) -> i8 { 0 }
+            fn armor_check_penalty(&self, _: u32, _: u8) -> i8 { 0 }
+            fn alignment(&self, _: u32) -> i16 { 50 }
+            fn save_bonus(&self, _: u32, _: Save) -> i8 { 0 }
+            fn feat_list_len(&self, _: u32, _: FeatList) -> i32 { 0 }
+            fn feat_list_at(&self, _: u32, _: FeatList, _: usize) -> u16 { 0 }
+            fn feat_use_count(&self, _: u32) -> i32 { 0 }
+            fn feat_use_feat(&self, _: u32, _: usize) -> u16 { 0 }
+            fn feat_use_used(&self, _: u32, _: usize) -> u8 { 0 }
+            fn level_record_count(&self, _: u32) -> i32 { 0 }
+            fn level_record(&self, _: u32, _: usize) -> Option<u32> { None }
+            fn level_record_hit_points(&self, _: u32) -> u8 { 0 }
+            fn level_record_force_points(&self, _: u32) -> u8 { 0 }
+        }
+        impl tsl_rules::Creatures for DeathMock {
+            fn creature_stats(&self, c: u32) -> Option<u32> { Some(c) }
+            fn creature_id(&self, c: u32) -> u32 { c }
+            fn creature_object(&self, c: u32) -> Answer<Option<u32>> { Ok(Some(c)) }
+            fn position(&self, c: u32) -> [f32; 3] { self.inner.position(c) }
+            fn base_max_hit_points(&self, _: u32) -> i16 { 50 }
+            fn current_hit_points(&self, _: u32) -> Answer<i16> { Ok(50) }
+            fn dead(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn own_max_hit_points(&self, _: u32) -> bool { true }
+            fn effect_count(&self, _: u32) -> i32 { 0 }
+            fn effect(&self, _: u32, _: usize) -> u32 { 0 }
+            fn multiplier_set(&self, _: u32) -> u8 { 0 }
+            fn level_at_spawn(&self, _: u32) -> u8 { 1 }
+            fn stance(&self, _: u32) -> u8 { 0 }
+            fn size(&self, _: u32) -> i32 { 3 }
+            fn attack_target(&self, _: u32) -> u32 { INVALID_OBJECT }
+            fn attempted_attack_target(&self, _: u32) -> u32 { INVALID_OBJECT }
+            fn sight_and_armor_flags(&self, _: u32) -> u8 { 0 }
+            fn held_state(&self, _: u32) -> u8 { 0 }
+            fn visible_entry(&self, _: u32, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn visible_seen(&self, _: u32) -> bool { false }
+            fn combat_round(&self, c: u32) -> Option<u32> { Some(c) }
+            fn dying(&self, _: u32) -> i32 { 0 }
+            fn state_flag(&self, _: u32) -> u8 { 0 }
+            fn active_form(&self, _: u32) -> i32 { 0 }
+            fn inventory(&self, c: u32) -> Option<u32> { Some(c) }
+            fn party_member(&self, _: u32) -> i32 { 0 }
+            fn force_points_bonus_max(&self, _: u32) -> i32 { 0 }
+            fn conversation(&self, _: u32) -> u32 { INVALID_OBJECT }
+            fn area_has_alignment_zones(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn object_creature(&self, o: u32) -> Answer<Option<u32>> { self.inner.object_creature(o) }
+            fn effect_type(&self, e: u32) -> u16 { self.inner.effect_type(e) }
+            fn effect_creator(&self, e: u32) -> u32 { self.inner.effect_creator(e) }
+            fn effect_spell(&self, e: u32) -> i32 { self.inner.effect_spell(e) }
+            fn effect_int(&self, e: u32, n: usize) -> i32 { self.inner.effect_int(e, n) }
+        }
+        impl tsl_rules::Items for DeathMock {
+            fn item_in_slot(&self, _: u32, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn item_base(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn item_base_type(&self, _: u32) -> i32 { 0 }
+            fn item_id(&self, i: u32) -> u32 { i }
+            fn item_dex_bonus(&self, _: u32) -> i32 { 0 }
+            fn item_special(&self, _: u32, _: u8) -> i32 { 0 }
+            fn item_upgrades(&self, _: u32) -> u32 { 0 }
+            fn property_count(&self, _: u32, _: u8) -> i32 { 0 }
+            fn property(&self, _: u32, _: u8, _: usize) -> u32 { 0 }
+            fn property_type(&self, _: u32) -> u16 { 0 }
+            fn property_subtype(&self, _: u32) -> u16 { 0 }
+            fn property_value(&self, _: u32) -> u16 { 0 }
+            fn property_upgrade_slot(&self, _: u32) -> u8 { 0xff }
+            fn base_field(&self, _: u32, _: BaseItemField) -> u32 { 0 }
+        }
+        impl tsl_rules::CombatRounds for DeathMock {
+            fn round_creature(&self, r: u32) -> Option<u32> { Some(r) }
+            fn round_field(&self, _: u32, _: RoundField) -> u32 { 0 }
+            fn attack(&self, _: u32, _: u8) -> u32 { 0 }
+            fn attack_kind(&self, _: u32) -> u8 { 0 }
+            fn attack_ranged(&self, _: u32) -> i32 { 0 }
+            fn attack_special(&self, _: u32) -> u16 { 0 }
+            fn note(&self, _: u32, _: Note) -> u8 { 0 }
+            fn set_note(&mut self, _: u32, _: Note, _: u32) {}
+            fn set_offhand_attacks(&mut self, _: u32, _: u32) {}
+        }
+        impl tsl_rules::Server for DeathMock {
+            fn creature_by_id(&self, id: u32) -> Answer<Option<u32>> { self.inner.creature_by_id(id) }
+            fn item_by_id(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn placeable_by_id(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn placeable_skill_bonus(&self, _: u32) -> i32 { 0 }
+            fn pc_level(&self) -> Answer<i32> { Ok(1) }
+            fn played_npc(&self) -> Answer<i32> { Ok(-1) }
+            fn party_count(&self) -> Answer<i32> { Ok(1) }
+            fn party_member_npc(&self, _: usize) -> u32 { 0 }
+            fn npc_available(&self, _: u32) -> u32 { 0 }
+            fn npc_object(&self, _: u32) -> u32 { INVALID_OBJECT }
+            fn client_party_count(&self) -> Answer<i32> { Ok(0) }
+            fn client_party_id(&self, _: usize) -> u32 { INVALID_OBJECT }
+            fn client_party_creature(&self, _: usize) -> Answer<u32> { Err(Left) }
+            fn max_level(&self) -> Answer<i32> { Ok(50) }
+            fn difficulty_level(&self) -> Answer<u32> { Ok(1) }
+            fn combat_debug_log(&self) -> bool { false }
+            fn skill_achievement_unlocked(&self) -> bool { false }
+            fn rand_seed(&self) -> Answer<u32> { self.inner.rand_seed() }
+            fn set_rand_seed(&mut self, seed: u32) { self.inner.set_rand_seed(seed) }
+        }
+        impl Attacks for DeathMock {
+            fn attack_get(&self, _: u32, _: AttackField) -> u32 { 0 }
+            fn attack_set(&mut self, _: u32, _: AttackField, _: u32) {}
+        }
+        impl Rounds for DeathMock {
+            fn round_get(&self, _: u32, _: RoundValue) -> u32 { 0 }
+            fn round_set(&mut self, _: u32, _: RoundValue, _: u32) {}
+        }
+        impl Objects for DeathMock {
+            fn object_id(&self, o: u32) -> u32 { o }
+            fn object_position(&self, o: u32) -> [f32; 3] { self.inner.object_position(o) }
+            fn object_plot(&self, _: u32) -> i32 { 0 }
+            fn object_hit_points(&self, _: u32) -> Answer<i16> { Ok(50) }
+            fn creature_as_object(&self, c: u32) -> u32 { c }
+            fn object_by_id(&self, id: u32) -> Answer<Option<u32>> { self.inner.object_by_id(id) }
+        }
+        impl Lists for DeathMock {
+            type Entry = u32;
+            fn list_len(&self, _: u32, _: AttackList) -> i32 { 0 }
+            fn list_entry(&self, _: u32, _: AttackList, _: usize) -> u32 { 0 }
+            fn clear_list_entry(&mut self, _: u32, _: AttackList, _: usize) {}
+            fn set_list_len(&mut self, _: u32, _: AttackList, _: i32) {}
+        }
+        impl Events for DeathMock {
+            fn add_event(&mut self, d: u32, m: u32, c: u32, o: u32, k: u32, data: EventData<u32, u32>) -> Answer<()> { self.inner.add_event(d, m, c, o, k, data) }
+            fn apply_effect(&mut self, _: u32, _: u32, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn feedback(&mut self, _: u32, _: Feedback, _: Option<u32>, _: Message) {}
+            fn client_note(&mut self, _: u32, _: u8, _: i32) {}
+            fn server_player_creature_id(&self) -> Answer<u32> { Ok(INVALID_OBJECT) }
+            fn client_player_creature_id(&self) -> Answer<u32> { Ok(INVALID_OBJECT) }
+            fn difficulty_multiplier(&self) -> Answer<Option<f32>> { Ok(None) }
+        }
+        impl Out for DeathMock {
+            fn add_message(&mut self, _: u32, _: AttackList, _: Message) {}
+            fn add_effect(&mut self, _: u32, _: AttackList, _: NewEffect) -> Answer<()> { Ok(()) }
+            fn send_feedback(&mut self, _: u32, _: u16, _: Option<Message>) {}
+            fn broadcast_save(&mut self, _: u32, _: Message) {}
+        }
+        impl TwoDas for DeathMock {
+            fn int_entry(&self, _: Table, _: i32, _: &'static std::ffi::CStr) -> Answer<(Option<i32>, bool)> { Ok((None, false)) }
+            fn int_entry_labelled(&self, _: Table, _: &[u8], _: i32) -> Answer<(Option<i32>, bool)> { Ok((None, false)) }
+            fn int_entry_labelled_named(&self, _: Table, _: &[u8], _: &'static std::ffi::CStr) -> Answer<(Option<i32>, bool)> { Ok((None, false)) }
+            fn string_entry_labelled(&self, _: Table, _: &[u8], _: &'static std::ffi::CStr) -> Answer<Vec<u8>> { Ok(Vec::new()) }
+            fn float_entry(&self, _: Table, _: i32, _: &'static std::ffi::CStr) -> Answer<(f32, bool)> { Ok((0.0, false)) }
+            fn table_rows(&self, _: Table) -> Answer<i32> { Ok(0) }
+        }
+        impl Settings for DeathMock {
+            fn floats_exact(&self) -> bool { true }
+            fn set_slot_global(&mut self, _: i32) {}
+            fn debug_fixed_damage(&self) -> bool { false }
+            fn in_game_gui_flag(&self) -> Answer<bool> { Ok(false) }
+            fn forced_d20(&self) -> i32 { 0 }
+            fn debug_damage_multiplier(&self) -> i32 { 1 }
+        }
+        impl Fields for DeathMock {
+            fn creature_field(&self, c: u32, f: CreatureField) -> u32 { self.inner.creature_field(c, f) }
+            fn set_creature_field(&mut self, c: u32, f: CreatureField, v: u32) { self.inner.set_creature_field(c, f, v) }
+            fn property_param1_value(&self, _: u32) -> u8 { 0 }
+            fn stats_byte(&self, _: u32, _: u16) -> u8 { 0 }
+            fn orientation(&self, _: u32) -> [f32; 3] { [1.0, 0.0, 0.0] }
+            fn assured_hit(&self, _: u32) -> i32 { 0 }
+            fn assured_deflection(&self, _: u32) -> (i32, i32) { (0, 0) }
+            fn throwing_lightsaber(&self, _: u32) -> i32 { 0 }
+            fn casting_spell(&self, _: u32) -> i32 { -1 }
+            fn client_facing(&self, _: u32) -> Answer<Option<[f32; 3]>> { Ok(None) }
+            fn effect_int_count(&self, e: u32) -> i32 { self.inner.effect_int_count(e) }
+            fn set_effect_int(&mut self, _: u32, _: usize, _: i32) {}
+            fn remove_effect_by_id(&mut self, _: u32, _: u64) -> Answer<()> { Ok(()) }
+            fn effect_id(&self, _: u32) -> u64 { 1 }
+            fn damage_immunity_by_flags(&self, _: u32, _: u16) -> Answer<i8> { Ok(0) }
+            fn object_max_hit_points(&self, _: u32) -> Answer<i16> { Ok(50) }
+            fn hit_points_alone(&self, _: u32) -> Answer<i16> { Ok(50) }
+            fn set_hit_points_field(&mut self, _: u32, _: i32) {}
+            fn min_one_hp(&self, _: u32) -> u32 { 0 }
+            fn bonus_hit_points(&self, _: u32) -> i16 { 0 }
+            fn set_bonus_hit_points(&mut self, _: u32, _: i32) {}
+            fn object_breakable(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn object_is_item(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn item_breaks_objects(&self, _: u32) -> u32 { 0 }
+            fn is_player_creature(&self, _: u32) -> Answer<bool> { Ok(false) }
+            fn temporary_hit_points_start(&self, _: u32) -> u16 { 0 }
+            fn set_flat_damage_bonus(&mut self, _: u32, _: i8) {}
+            fn set_last_special(&mut self, _: u32, _: u32) {}
+            fn set_last_result_class(&mut self, _: u32, _: u32) {}
+            fn last_result_class(&self, _: u32) -> i32 { 0 }
+            fn animation_kind(&self, _: u32) -> u32 { 0 }
+            fn strength_modifier(&self, _: u32) -> i8 { 0 }
+            fn effect_object_id(&self, _: u32, _: usize) -> Answer<u32> { Ok(INVALID_OBJECT) }
+            fn spell_cast_time(&self, _: i32) -> Answer<i32> { Ok(1000) }
+            fn effect_subtype(&self, _: u32) -> Answer<u16> { Ok(0) }
+            fn appearance_row(&self, _: u32) -> Answer<u16> { Ok(0) }
+            fn animation_dword(&self, _: u32) -> u32 { 0 }
+        }
+        impl History for DeathMock {
+            fn history_len(&self, _: u32) -> i32 { 0 }
+            fn history_first(&self, _: u32) -> Answer<Vec<u8>> { Err(Left) }
+            fn history_push(&mut self, _: u32, _: &[u8]) -> Answer<()> { Ok(()) }
+            fn history_pop_front(&mut self, _: u32) -> Answer<()> { Ok(()) }
+        }
+        impl Calls for DeathMock {
+            fn creature_by_object_id(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+            fn on_hit_properties(&mut self, _: u32, _: u32, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn on_hit_visuals(&mut self, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn voice_chat(&mut self, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn ranged_delivery(&mut self, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn attack_animation(&mut self, _: u32, _: u32, _: u32, _: u16, _: u32, _: u32) -> Answer<Vec<u8>> { Ok(Vec::new()) }
+            fn weapon_discharge_row(&mut self, _: u32, _: u16) -> Answer<Vec<u8>> { Ok(Vec::new()) }
+            fn apply_new_effect(&mut self, _: u32, _: NewEffect, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn immune_to_effect(&mut self, _: u32, _: u16, _: i32, _: u32) -> Answer<bool> { Ok(false) }
+            fn release_orientation_lock(&mut self, _: u32) -> Answer<()> { Ok(()) }
+            fn clear_all_actions(&mut self, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn note_temp_killed(&mut self, _: u32) -> Answer<()> { Ok(()) }
+            fn award_kill_experience(&mut self, _: u32) -> Answer<()> { Ok(()) }
+            fn join_first_faction(&mut self, _: u32) -> Answer<()> { Ok(()) }
+            fn end_combat_round(&mut self, _: u32, _: u32) -> Answer<()> { Ok(()) }
+            fn run_script(&mut self, _: u32, _: u8) -> Answer<()> { Ok(()) }
+            fn set_animation(&mut self, _: u32, _: u16) -> Answer<()> { Ok(()) }
+            fn auto_close_panels(&mut self, _: u32) -> Answer<()> { Ok(()) }
+            fn update_action_queue(&mut self, _: u32) -> Answer<()> { Ok(()) }
+            fn encounter_remove(&mut self, c: u32, enc: u32) -> Answer<bool> {
+                self.removed.push((c, enc));
+                Ok(true)
+            }
+            fn death_auto_pause(&mut self, _: u32) -> Answer<()> { Ok(()) }
+            fn player_death_gui(&mut self, _: u32) -> Answer<()> { Ok(()) }
+        }
+        let mut dm = DeathMock { inner: w, removed: Vec::new() };
+        assert_eq!(death::apply_death(&mut dm, Some(0x10), Some(1), 0), Ok(1));
+        assert_eq!(dm.removed, vec![(0x10, 0x90)], "encounter_remove must fire even when i0 == 0");
     }
 }

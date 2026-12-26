@@ -141,12 +141,19 @@ impl Header {
         if tracks > 256 {
             return Err(Error::Corrupt(format!("{tracks} audio tracks")));
         }
-        let mut at = 44;
+        let mut at: usize = 44;
         // Revision 'k' has one more (unknown) field.
         if revision == b'k' {
             at += 4;
         }
         let n = tracks as usize;
+        let needed = at
+            .checked_add(n.saturating_mul(12))
+            .and_then(|v| v.checked_add((frames as usize).saturating_add(1).saturating_mul(4)))
+            .ok_or_else(|| Error::Corrupt("header size overflow".into()))?;
+        if data.len() < needed {
+            return Err(Error::Truncated("frame index"));
+        }
         let mut audio = Vec::with_capacity(n);
         for t in 0..n {
             let max_decoded = u32_at(data, at + t * 4, "audio track sizes")?;
@@ -191,7 +198,9 @@ impl Header {
     /// The bytes of frame `i` in `file` (the whole file's contents).
     pub fn frame_data<'a>(&self, file: &'a [u8], i: usize) -> Result<&'a [u8], Error> {
         let e = self.index.get(i).ok_or(Error::Corrupt(format!("no frame {i}")))?;
-        file.get(e.offset as usize..(e.offset + e.size) as usize).ok_or(Error::Truncated("frame data"))
+        let start = e.offset as usize;
+        let end = start.checked_add(e.size as usize).ok_or(Error::Truncated("frame data"))?;
+        file.get(start..end).ok_or(Error::Truncated("frame data"))
     }
 
     /// Frame `i`'s packet split into the audio tracks' parts and the video part.

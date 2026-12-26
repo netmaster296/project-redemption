@@ -348,10 +348,12 @@ fn set_leader(stack: &mut dyn Stack, env: &mut dyn PartyEnv) -> R {
 }
 
 fn party_selection(argc: i32, stack: &mut dyn Stack, env: &mut dyn PartyEnv) -> R {
-    let script = pop(stack.string())?;
+    let script = if argc > 0 { pop(stack.string())? } else { String::new() };
     let (mut npc1, mut npc2, mut cancel) = (-1, -1, 0);
-    if argc > 2 {
+    if argc > 1 {
         npc1 = pop(stack.int())?;
+    }
+    if argc > 2 {
         npc2 = pop(stack.int())?;
     }
     if argc > 3 {

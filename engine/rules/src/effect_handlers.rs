@@ -584,9 +584,13 @@ fn remove_movement<W: Effects + ?Sized>(w: &mut W, h: &Ctx<W::Object, W::Effect>
             continue;
         }
         if kind == 0x1c {
-            factor = (w.effect_integer(x, 0)? as f64 / 100.0 + factor as f64) as f32;
+            let raw = w.effect_integer(x, 0)?;
+            let v = if raw < 100 { raw.wrapping_add(100) } else { raw };
+            let mult = (v as f64 / 100.0) as f32;
+            factor = (factor as f64 * mult as f64) as f32;
         } else if kind == 0x1d {
-            factor = (factor as f64 - w.effect_integer(x, 0)? as f64 / 100.0) as f32;
+            let mult = (1.0 - w.effect_integer(x, 0)? as f64 / 100.0) as f32;
+            factor = (factor as f64 * mult as f64) as f32;
         }
     }
     w.set_creature_effect_field(c, Field::MovementRate, clamp_rate(factor).to_bits());
@@ -697,8 +701,12 @@ fn best_ac<W: Effects + ?Sized>(w: &W, h: &Ctx<W::Object, W::Effect>, c: W::Crea
     let first = w.effect_start(stats_of(w, c)?, 0x30) as usize;
     let mut best = 0;
     for &e in effects.iter().skip(first) {
-        if w.effect_type(e) != kind_type {
+        let et = w.effect_type(e);
+        if et > kind_type {
             break;
+        }
+        if et != kind_type {
+            continue;
         }
         if Some(e) == h.e || w.effect_integer(e, 0)? != kind || w.effect_integer(e, 2)? != any {
             continue;
@@ -995,8 +1003,8 @@ pub fn immunity_by_flags_slot<W: Effects + ?Sized>(w: &W, o: Option<W::Object>, 
 
 /// : the value (a signed byte, kept within -100..=100) as the
 /// immunity of the flags' first damage type (none: nothing).
-fn set_damage_immunity<W: Effects + ?Sized>(w: &mut W, o: W::Object, flags: u16, value: u8) -> Answer<()> {
-    let v = (value as i8).clamp(-100, 100);
+fn set_damage_immunity<W: Effects + ?Sized>(w: &mut W, o: W::Object, flags: u16, value: i32) -> Answer<()> {
+    let v = value.clamp(-100, 100) as i8;
     let Some(bit) = (0..DAMAGE_TYPE_BITS).find(|&b| flags as u32 >> b & 1 != 0) else { return Ok(()) };
     if !w.damage_immunities_native(o) {
         return Err(crate::Left);
@@ -1006,7 +1014,7 @@ fn set_damage_immunity<W: Effects + ?Sized>(w: &mut W, o: W::Object, flags: u16,
 }
 
 /// OnApplyDamageImmunityIncrease (16), on any object: a negative amount (integer 1) isn't kept;
-/// else the flags' immunity (integer 0) plus the amount, set on its first type.
+/// else the flags' immunity (integer 0) plus the amount, clamped to -100..=100 in i32.
 fn damage_immunity_increase<W: Effects + ?Sized>(w: &mut W, h: &Ctx<W::Object, W::Effect>) -> Answer<u32> {
     if h.e.is_none() {
         return Ok(0);
@@ -1016,7 +1024,7 @@ fn damage_immunity_increase<W: Effects + ?Sized>(w: &mut W, h: &Ctx<W::Object, W
         return Ok(1);
     }
     let now = immunity_by_flags_slot(w, h.o, flags)? as i32;
-    set_damage_immunity(w, h.o.need()?, flags, now.wrapping_add(amount) as u8)?;
+    set_damage_immunity(w, h.o.need()?, flags, now.saturating_add(amount))?;
     Ok(0)
 }
 
@@ -1037,21 +1045,18 @@ fn damage_immunity_decrease<W: Effects + ?Sized>(w: &mut W, h: &Ctx<W::Object, W
         return Ok(1);
     }
     let now = immunity_by_flags_slot(w, h.o, flags)? as i32;
-    set_damage_immunity(w, o, flags, now.wrapping_sub(amount) as u8)?;
+    set_damage_immunity(w, o, flags, now.saturating_sub(amount))?;
     Ok(0)
 }
 
-/// OnRemoveDamageImmunityIncrease/Decrease (16, 17): the flags' immunity becomes the sum of
-/// every type-16 effect with the same integer 0 less every type-17 one (the whole list, the
-/// removed effect included), less the removed effect's amount once more. (For a decrease that
-/// counts it twice; as the game does.)
+/// OnRemoveDamageImmunityIncrease/Decrease (16, 17): recomputes the flags' net immunity from
+/// all remaining type-16 (+amount) and type-17 (-amount) effects, excluding the removed effect.
 fn remove_damage_immunity<W: Effects + ?Sized>(w: &mut W, h: &Ctx<W::Object, W::Effect>, increase: bool) -> Answer<u32> {
     if h.e.is_none() {
         return Ok(1);
     }
-    let (key, amount) = (h.int(w, 0)?, h.int(w, 1)?);
+    let key = h.int(w, 0)?;
     let o = h.o.need()?;
-    // The game reads an immunity it doesn't use (by flags for 16, by the low byte for 17).
     if increase {
         immunity_by_flags_slot(w, h.o, key as u16)?;
     } else if !w.damage_immunities_native(o) {
@@ -1059,13 +1064,16 @@ fn remove_damage_immunity<W: Effects + ?Sized>(w: &mut W, h: &Ctx<W::Object, W::
     }
     let mut total = 0i32;
     for e in w.object_effects(o)? {
+        if Some(e) == h.e {
+            continue;
+        }
         let kind = w.effect_type(e);
         if (kind == 0x10 || kind == 0x11) && w.effect_integer(e, 0)? == key {
             let v = w.effect_integer(e, 1)?;
-            total = if kind == 0x10 { total.wrapping_add(v) } else { total.wrapping_sub(v) };
+            total = if kind == 0x10 { total.saturating_add(v) } else { total.saturating_sub(v) };
         }
     }
-    set_damage_immunity(w, o, key as u16, total.wrapping_sub(amount) as u8)?;
+    set_damage_immunity(w, o, key as u16, total)?;
     Ok(1)
 }
 
@@ -1093,32 +1101,42 @@ fn skill_decrease<W: Effects + ?Sized>(w: &mut W, h: &Ctx<W::Object, W::Effect>)
     Ok(immune_from_creator(w, h, c, 0x1b)? as u32)
 }
 
-/// The stats' current Force points plus the bonus, as the game takes it (the sum's low 16
-/// bits, signed).
-fn force_points<W: Effects + ?Sized>(w: &W, s: W::Stats) -> i32 {
-    (w.force_points(s) as i32 + w.force_points_bonus(s) as i32) as i16 as i32
+/// Deducts `amount` Force points from `force_points_bonus` first, then `force_points`
+/// (clamped at 0), never folding `force_points_bonus` back into `force_points`.
+fn spend_force_points<W: Effects + ?Sized>(w: &mut W, s: W::Stats, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let bonus = (w.force_points_bonus(s) as i16 as i32).max(0);
+    let mut rem = amount;
+    if bonus > 0 {
+        let used = rem.min(bonus);
+        w.set_force_points_bonus(s, (bonus - used) as u16);
+        rem -= used;
+    }
+    if rem > 0 {
+        let left = (w.force_points(s) as i32).saturating_sub(rem).max(0);
+        w.set_force_points(s, left.min(i16::MAX as i32) as i16);
+    }
 }
 
-/// OnApply 90: the Force points (with the bonus) less integer 0, at least 0, as the current
-/// Force points. Never kept.
+/// OnApply 90: deducts integer 0 Force points (bonus pool first, then base pool). Never kept.
 fn force_point_loss<W: Effects + ?Sized>(w: &mut W, h: &Ctx<W::Object, W::Effect>) -> Answer<u32> {
     let amount = h.int(w, 0)?;
     if let Some(c) = h.creature(w)? {
         let s = stats_of(w, c)?;
-        let left = force_points(w, s).wrapping_sub(amount);
-        w.set_force_points(s, if left < 0 { 0 } else { left } as u16 as i16);
+        spend_force_points(w, s, amount);
     }
     Ok(1)
 }
 
-/// OnApplyDamageForcePoints (95): the Force points (with the bonus) less the amount if they
-/// were more than it, else 0. Never kept.
+/// OnApplyDamageForcePoints (95): deducts integer 0 Force points (bonus pool first, then base).
+/// Never kept.
 fn damage_force_points<W: Effects + ?Sized>(w: &mut W, h: &Ctx<W::Object, W::Effect>) -> Answer<u32> {
     let Some(c) = h.creature(w)? else { return Ok(1) };
     let Some(s) = w.creature_stats(c) else { return Ok(1) };
     let amount = h.int(w, 0)?;
-    let now = force_points(w, s);
-    w.set_force_points(s, if now > amount { now.wrapping_sub(amount) } else { 0 } as u16 as i16);
+    spend_force_points(w, s, amount);
     Ok(1)
 }
 

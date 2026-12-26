@@ -467,10 +467,15 @@ impl<'a> Reader<'a> {
         if *n < 0 || *n > 0x100_0000 {
             return Err(bad(format!("ASCII model: list of {n} entries")));
         }
-        list.resize(*n as usize, T::default());
-        for item in list.iter_mut() {
+        let n = *n as usize;
+        list.clear();
+        let remaining_bytes = self.text.len().saturating_sub(self.at);
+        list.reserve(n.min(remaining_bytes).min(65536));
+        for _ in 0..n {
             let Some(line) = self.next_line() else { break };
-            parse(line, item);
+            let mut item = T::default();
+            parse(line, &mut item);
+            list.push(item);
         }
         Ok(())
     }
@@ -484,7 +489,7 @@ impl<'a> Reader<'a> {
 
     /// AddGenericControllerSingle: one key at time 0 from the line's values; four
     /// values are an axis-angle turned into (x, y, z, w).
-    fn add_single(node: &mut AsciiNode, text: &[u8], kind: u32, target: u16) {
+    fn add_single(node: &mut AsciiNode, text: &[u8], kind: u32, target: u16) -> Result<()> {
         let mut key = AurKey::default();
         parse_key(text, &mut key);
         let mut v = [0.0f32; 11];
@@ -504,13 +509,16 @@ impl<'a> Reader<'a> {
             _ => 0,
         };
         n += 1;
-        let time_index = node.data.len() as u16;
+        let time_index = u16::try_from(node.data.len())
+            .map_err(|_| bad("ASCII model: controller data exceeds 65535 words"))?;
         node.data.push(through_x87(v[0].to_bits()));
-        let data_index = node.data.len() as u16;
+        let data_index = u16::try_from(node.data.len())
+            .map_err(|_| bad("ASCII model: controller data exceeds 65535 words"))?;
         for value in v.iter().take(n.max(0) as usize).skip(1) {
             node.data.push(through_x87(value.to_bits()));
         }
         node.controllers.push(RawController { kind, target, rows: 1, time_index, data_index, columns });
+        Ok(())
     }
 
     /// AddGenericController: the key list; orientation keys (four values) lose
@@ -536,7 +544,7 @@ impl<'a> Reader<'a> {
             }
             _ => 0,
         };
-        push_keys(node, &keys, kind, target, columns);
+        push_keys(node, &keys, kind, target, columns)?;
         Ok(())
     }
 
@@ -547,7 +555,7 @@ impl<'a> Reader<'a> {
             return Ok(());
         }
         let columns = (((keys[0].count - 1) / 3) as u8) | 0x10;
-        push_keys(node, &keys, kind, target, columns);
+        push_keys(node, &keys, kind, target, columns)?;
         Ok(())
     }
 
@@ -555,7 +563,7 @@ impl<'a> Reader<'a> {
     fn controller(&mut self, node: &mut AsciiNode, line: &[u8], name: &str, kind: u32, key_target: u16) -> Result<()> {
         let word = firstword(line);
         if same(word, name) {
-            Self::add_single(node, &line[word.len()..], kind, 0xffff);
+            Self::add_single(node, &line[word.len()..], kind, 0xffff)?;
         } else if word.len() == name.len() + 3 && same(&word[..name.len()], name) && same(&word[name.len()..], "key") {
             self.add_generic(node, &line[word.len()..], kind, key_target)?;
         } else if word.len() == name.len() + 9 && same(&word[..name.len()], name) && same(&word[name.len()..], "bezierkey") {
@@ -929,19 +937,17 @@ impl<'a> Reader<'a> {
             },
             _ => None,
         };
-        let n = first(text).map_or(0, |v| v.clamp(0, 0x10000));
-        lists.resize(n as usize, Vec::new());
-        for list in lists.iter_mut() {
+        let n = first(text).map_or(0, |v| v.clamp(0, 0x10000)) as usize;
+        lists.clear();
+        for _ in 0..n {
             let Some(line) = self.next_line() else { break };
-            let k = first(line).map_or(0, |v| v.clamp(0, 0x10000));
-            list.clear();
-            list.resize(k as usize, 0);
-            for slot in list.iter_mut() {
+            let k = first(line).map_or(0, |v| v.clamp(0, 0x10000)) as usize;
+            let mut list = Vec::new();
+            for _ in 0..k {
                 let Some(line) = self.next_line() else { break };
-                if let Some(v) = first(line) {
-                    *slot = v;
-                }
+                list.push(first(line).unwrap_or(0));
             }
+            lists.push(list);
         }
     }
 
@@ -1096,15 +1102,15 @@ impl<'a> Reader<'a> {
             }
             node = dummy;
             node.name_index = match self.names.iter().rposition(|n| n.eq_ignore_ascii_case(&name)) {
-                Some(i) => i as u16,
+                Some(i) => u16::try_from(i).map_err(|_| bad("ASCII model: more than 65535 names"))?,
                 None => {
                     self.names.push(name.clone());
-                    (self.names.len() - 1) as u16
+                    u16::try_from(self.names.len() - 1).map_err(|_| bad("ASCII model: more than 65535 names"))?
                 }
             };
         } else {
             self.names.push(name.clone());
-            node.name_index = (self.names.len() - 1) as u16;
+            node.name_index = u16::try_from(self.names.len() - 1).map_err(|_| bad("ASCII model: more than 65535 names"))?;
         }
         if node.parent.is_none() && self.geometry.root != Some(index) {
             return Err(bad(format!("ASCII model: node {} has no parent", crate::text::decode(&name))));
@@ -1179,16 +1185,20 @@ pub fn through_x87(word: u32) -> u32 {
 }
 
 /// The controller record and its data: every key's time, then every key's values after the time.
-fn push_keys(node: &mut AsciiNode, keys: &[AurKey], kind: u32, target: u16, columns: u8) {
-    let time_index = node.data.len() as u16;
+fn push_keys(node: &mut AsciiNode, keys: &[AurKey], kind: u32, target: u16, columns: u8) -> Result<()> {
+    let rows = u16::try_from(keys.len()).map_err(|_| bad("ASCII model: controller exceeds 65535 keys"))?;
+    let time_index = u16::try_from(node.data.len())
+        .map_err(|_| bad("ASCII model: controller data exceeds 65535 words"))?;
     node.data.extend(keys.iter().map(|k| through_x87(k.v[0].to_bits())));
-    let data_index = node.data.len() as u16;
+    let data_index = u16::try_from(node.data.len())
+        .map_err(|_| bad("ASCII model: controller data exceeds 65535 words"))?;
     for key in keys {
         for j in 1..key.count.clamp(0, 10) as usize {
             node.data.push(through_x87(key.v[j].to_bits()));
         }
     }
-    node.controllers.push(RawController { kind, target, rows: keys.len() as u16, time_index, data_index, columns });
+    node.controllers.push(RawController { kind, target, rows, time_index, data_index, columns });
+    Ok(())
 }
 
 fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {

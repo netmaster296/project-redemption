@@ -43,6 +43,7 @@ pub mod phase_a;
 pub mod phase_b;
 pub mod phase_c;
 pub mod phase_d;
+pub mod telos_ambush;
 pub mod undivided;
 pub mod create;
 pub mod creature_events;

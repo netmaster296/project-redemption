@@ -78,19 +78,20 @@ pub fn save_module_state(h: &mut impl ModuleSave) -> u32 {
     }
     let file = archive_name(&resource_name);
     open_archive(h, FOLDER, &file);
-    save_module_in_progress(h);
-    close_archive(h, FOLDER, &file);
-    1
+    if save_module_in_progress(h) == 0 {
+        return 0;
+    }
+    close_archive(h, FOLDER, &file)
 }
 
 pub fn open_archive(h: &mut impl ModuleSave, _folder: &str, file: &str) {
     h.set_saved_state();
-    h.delete_old(file);
-    h.create_archive(file, 3);
     if !h.create_ifo() {
         h.drop_archive();
         return;
     }
+    h.delete_old(file);
+    h.create_archive(file, 3);
     h.save_ifo_start();
     h.save_factions();
 }
@@ -221,9 +222,10 @@ mod tests {
         let mut s = Script { module: Some("CURRENTGAME:001ebo".into()), ..Script::default() };
         save_module_state(&mut s);
         assert_eq!(s.steps, ["include 001ebo"]);
-        // CreateGFFFile failing: SaveModuleInProgress and the close find no archive.
+        // CreateGFFFile failing: returns 0 without deleting old save, and writes nothing.
         let mut s = Script { module: Some("CURRENTGAME:x".into()), include: true, ..Script::default() };
-        save_module_state(&mut s);
+        assert_eq!(save_module_state(&mut s), 0);
         assert!(s.written.is_empty() && s.steps.ends_with(&["archive dropped".to_string()]), "{:?}", s.steps);
+        assert!(!s.steps.iter().any(|st| st.starts_with("delete ")), "{:?}", s.steps);
     }
 }

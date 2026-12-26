@@ -393,10 +393,9 @@ pub fn lightsaber_throw<W: HeadWorld + ?Sized>(w: &mut W, c: W::Creature, target
     Ok(true)
 }
 
-/// : the node's first word becomes the target (the game writes
-/// the attack's "forced" word, not its target), then turn (`round::retarget`).
+/// Writes the attack node's target word (`word(1)`, preserving `word(0)` forced flag), then turns.
 pub fn retarget_node<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, target: u32, node: &mut ActionNode) -> Answer<()> {
-    node.set_word(0, target);
+    node.set_word(1, target);
     round::retarget(w, c, target)
 }
 
@@ -828,8 +827,8 @@ pub fn engage_until_resolve<W: HeadWorld + ?Sized>(w: &mut W, c: W::Creature, no
         target = next;
     }
     w.lock_orientation(c, target)?;
-    let turret = !e.runs && w.tag_is(c, TURRET_TAG)?;
-    if e.runs || (!turret && reach2(e.max) > e.distance2) {
+    let _turret = !e.runs && w.tag_is(c, TURRET_TAG)?;
+    if e.runs || reach2(e.max) > e.distance2 {
         return Ok(EngageStep::Resolve(ResolveCall { target, flag: p.flag, duration: p.duration, forced: p.forced, forced_a: p.forced_a, forced_result: p.forced_result, forced_b: p.forced_b }));
     }
     Ok(EngageStep::Answer(DONE))

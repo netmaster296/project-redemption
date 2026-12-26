@@ -11,8 +11,9 @@ use tsl_rules::versus::current_attack_weapon;
 use crate::resolve::current;
 use crate::*;
 
-/// Item property type 0x20: on hit.
+/// Item property type 0x20: on hit, and 0x30: monster on hit.
 const PROPERTY_ON_HIT: u16 = 0x20;
+const PROPERTY_ON_MONSTER_HIT: u16 = 0x30;
 /// The cost table the DC comes from.
 const COST_TABLE_DC: u8 = 0x19;
 /// The DC when the cost table has no value.
@@ -99,7 +100,7 @@ pub fn on_hit_properties<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, tar
         i += 1;
         let slot = w.property_upgrade_slot(property);
         let allowed = slot == 0xff || (1u32 << (slot & 0x1f)) & upgrades != 0;
-        if !allowed || w.property_type(property) != PROPERTY_ON_HIT {
+        if !allowed || (w.property_type(property) != PROPERTY_ON_HIT && w.property_type(property) != PROPERTY_ON_MONSTER_HIT) {
             continue;
         }
         let subtype = w.property_subtype(property);
@@ -208,6 +209,14 @@ fn plain_handler<W: CombatWorld + ?Sized>(w: &mut W, attack: W::Attack, own: u32
         8 => {
             let stats = w.creature_stats(victim).need()?;
             if w.race(stats) as i32 == param {
+                w.add_effect(attack, AttackList::Effects, NewEffect::new(EFFECT_VISUAL, own).int(0, 0x32))?;
+                w.add_effect(attack, AttackList::Effects, NewEffect::new(EFFECT_DEATH, own).int(0, 0).int(1, 1))?;
+            }
+            Ok(())
+        }
+        9 => {
+            let stats = w.creature_stats(victim).need()?;
+            if tsl_rules::alignment_group(w.alignment(stats)) == param {
                 w.add_effect(attack, AttackList::Effects, NewEffect::new(EFFECT_VISUAL, own).int(0, 0x32))?;
                 w.add_effect(attack, AttackList::Effects, NewEffect::new(EFFECT_DEATH, own).int(0, 0).int(1, 1))?;
             }

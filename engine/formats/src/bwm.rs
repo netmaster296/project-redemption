@@ -190,8 +190,65 @@ impl Walkmesh {
                 return Err(bad(format!("BWM: AABB node {i} points outside the faces or nodes")));
             }
         }
-        if nodes > 0 && self.aabb_root as usize >= nodes {
-            return Err(bad(format!("BWM: AABB root {} past the {nodes} nodes", self.aabb_root)));
+        if nodes > 0 {
+            if self.aabb_root as usize >= nodes {
+                return Err(bad(format!("BWM: AABB root {} past the {nodes} nodes", self.aabb_root)));
+            }
+            // Reject any cycle in the AABB graph via iterative 3-color DFS (0=unvisited, 1=visiting, 2=done).
+            let mut state = vec![0u8; nodes];
+            let mut stack: Vec<(usize, bool)> = Vec::new();
+            for start in 0..nodes {
+                if state[start] != 0 {
+                    continue;
+                }
+                stack.push((start, false));
+                while let Some((u, exiting)) = stack.pop() {
+                    if exiting {
+                        state[u] = 2;
+                        continue;
+                    }
+                    if state[u] == 2 {
+                        continue;
+                    }
+                    if state[u] == 1 {
+                        return Err(bad(format!("BWM: AABB tree contains a cycle through node {u}")));
+                    }
+                    state[u] = 1;
+                    stack.push((u, true));
+                    let node = &self.aabbs[u];
+                    if node.face == -1 {
+                        for &c in &node.children {
+                            if c >= 0 {
+                                let ci = c as usize;
+                                if state[ci] == 1 {
+                                    return Err(bad(format!("BWM: AABB tree contains a cycle through node {ci}")));
+                                }
+                                if state[ci] == 0 {
+                                    stack.push((ci, false));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Also guard against exponential DAG sharing reachable from `aabb_root`.
+            let max_visits = nodes.saturating_mul(2);
+            let mut visits = 0usize;
+            let mut walk = vec![self.aabb_root as usize];
+            while let Some(u) = walk.pop() {
+                visits += 1;
+                if visits > max_visits {
+                    return Err(bad("BWM: AABB tree DAG exceeds node visit budget"));
+                }
+                let node = &self.aabbs[u];
+                if node.face == -1 {
+                    for &c in &node.children {
+                        if c >= 0 {
+                            walk.push(c as usize);
+                        }
+                    }
+                }
+            }
         }
         if let Some(i) = self.edges.iter().position(|e| e.edge as usize >= faces * 3) {
             return Err(bad(format!("BWM: perimeter edge {i} names a face past the {faces} there are")));
@@ -367,5 +424,21 @@ mod tests {
         mesh.perimeters = vec![5];
         assert!(Walkmesh::parse(&mesh.write()).is_err());
         assert!(Walkmesh::parse(&floor().write()[..100]).is_err());
+    }
+
+    #[test]
+    fn rejects_cyclic_aabb_tree() {
+        // Self-cycle [0, 0] on root node.
+        let mut mesh = floor();
+        mesh.aabbs[0].children = [0, 0];
+        let err = Walkmesh::parse(&mesh.write()).unwrap_err().to_string();
+        assert!(err.contains("cycle"), "{err}");
+
+        // 2-node cycle 0 -> 1 -> 0.
+        let mut mesh = floor();
+        mesh.aabbs[1].face = -1;
+        mesh.aabbs[1].children = [0, 2];
+        let err = Walkmesh::parse(&mesh.write()).unwrap_err().to_string();
+        assert!(err.contains("cycle"), "{err}");
     }
 }

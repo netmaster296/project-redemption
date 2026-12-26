@@ -74,7 +74,10 @@ impl Gff {
             field_indices: section()?,
             list_indices: section()?,
         };
-        let tree = Tree { data, s: sections };
+        // Cap total expanded structs+fields proportionally to input size so a depth-64 DAG
+        // cannot amplify a tiny file into 2^64 nodes.
+        let budget = (data.len() / 12).max(1).saturating_mul(16).clamp(1024, 16_000_000);
+        let tree = Tree { data, s: sections, remaining_nodes: std::cell::Cell::new(budget) };
         Ok(Gff { file_type, root: tree.read_struct(0, 0)? })
     }
 }
@@ -291,17 +294,32 @@ struct Sections {
 struct Tree<'a> {
     data: &'a [u8],
     s: Sections,
+    remaining_nodes: std::cell::Cell<usize>,
 }
 
 impl Tree<'_> {
+    fn consume_budget(&self) -> Result<()> {
+        let rem = self.remaining_nodes.get();
+        if rem == 0 {
+            return Err(bad("GFF: too many expanded structs/fields (DAG blowup?)"));
+        }
+        self.remaining_nodes.set(rem - 1);
+        Ok(())
+    }
+
     fn read_struct(&self, index: usize, depth: usize) -> Result<Struct> {
         if depth > MAX_DEPTH {
             return Err(bad("GFF: structs nest too deeply (cycle?)"));
         }
+        self.consume_budget()?;
         if index >= self.s.structs.1 {
             return Err(bad(format!("GFF: struct {index} of {}", self.s.structs.1)));
         }
-        let mut r = Reader::at(self.data, self.s.structs.0 + index * 12);
+        let struct_off = index
+            .checked_mul(12)
+            .and_then(|o| self.s.structs.0.checked_add(o))
+            .ok_or_else(|| bad("GFF: struct offset overflow"))?;
+        let mut r = Reader::at(self.data, struct_off);
         let id = r.u32()?;
         let data_or_offset = r.usize()?;
         let field_count = r.usize()?;
@@ -309,7 +327,8 @@ impl Tree<'_> {
             0 => Vec::new(),
             1 => vec![data_or_offset],
             n => {
-                let indices = self.section(self.s.field_indices, data_or_offset, n * 4, "field indices")?;
+                let bytes = n.checked_mul(4).ok_or_else(|| bad("GFF: field index count overflow"))?;
+                let indices = self.section(self.s.field_indices, data_or_offset, bytes, "field indices")?;
                 indices.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c) as usize).collect()
             }
         };
@@ -318,10 +337,15 @@ impl Tree<'_> {
     }
 
     fn read_field(&self, index: usize, depth: usize) -> Result<Field> {
+        self.consume_budget()?;
         if index >= self.s.fields.1 {
             return Err(bad(format!("GFF: field {index} of {}", self.s.fields.1)));
         }
-        let mut r = Reader::at(self.data, self.s.fields.0 + index * 12);
+        let field_off = index
+            .checked_mul(12)
+            .and_then(|o| self.s.fields.0.checked_add(o))
+            .ok_or_else(|| bad("GFF: field offset overflow"))?;
+        let mut r = Reader::at(self.data, field_off);
         let kind = r.u32()?;
         let label_index = r.usize()?;
         let raw = r.array::<4>()?;
@@ -330,7 +354,11 @@ impl Tree<'_> {
         if label_index >= self.s.labels.1 {
             return Err(bad(format!("GFF: label {label_index} of {}", self.s.labels.1)));
         }
-        let label = slice(self.data, self.s.labels.0 + label_index * 16, 16, "GFF label")?;
+        let label_off = label_index
+            .checked_mul(16)
+            .and_then(|o| self.s.labels.0.checked_add(o))
+            .ok_or_else(|| bad("GFF: label offset overflow"))?;
+        let label = slice(self.data, label_off, 16, "GFF label")?;
         let label = text::decode(&label[..label.iter().position(|&b| b == 0).unwrap_or(16)]);
 
         // Complex values live in the field-data block at `inline`.
@@ -348,7 +376,8 @@ impl Tree<'_> {
             9 => Value::Double(Reader::new(at(8)?).f64()?),
             10 => {
                 let len = Reader::new(at(4)?).usize()?;
-                Value::String(text::decode(&at(4 + len)?[4..]))
+                let total = len.checked_add(4).ok_or_else(|| bad("GFF: string length overflow"))?;
+                Value::String(text::decode(&at(total)?[4..]))
             }
             11 => {
                 let len = at(1)?[0] as usize;
@@ -357,7 +386,8 @@ impl Tree<'_> {
             12 => Value::LocString(self.read_loc_string(inline as usize)?),
             13 => {
                 let len = Reader::new(at(4)?).usize()?;
-                Value::Void(at(4 + len)?[4..].to_vec())
+                let total = len.checked_add(4).ok_or_else(|| bad("GFF: void length overflow"))?;
+                Value::Void(at(total)?[4..].to_vec())
             }
             14 => Value::Struct(Box::new(self.read_struct(inline as usize, depth + 1)?)),
             15 => Value::List(self.read_list(inline as usize, depth + 1)?),
@@ -385,7 +415,8 @@ impl Tree<'_> {
         let total = h.usize()?;
         let strref = h.u32()?;
         let count = h.usize()?;
-        let body = self.section(self.s.field_data, offset + 4, total, "CExoLocString")?;
+        let body_off = offset.checked_add(4).ok_or_else(|| bad("GFF: CExoLocString offset overflow"))?;
+        let body = self.section(self.s.field_data, body_off, total, "CExoLocString")?;
         let mut r = Reader::at(body, 8);
         let mut strings = Vec::with_capacity(count.min(body.len() / 8));
         for _ in 0..count {
@@ -398,7 +429,9 @@ impl Tree<'_> {
 
     fn read_list(&self, offset: usize, depth: usize) -> Result<Vec<Struct>> {
         let count = Reader::new(self.section(self.s.list_indices, offset, 4, "list")?).usize()?;
-        let indices = self.section(self.s.list_indices, offset + 4, count.saturating_mul(4), "list")?;
+        let items_off = offset.checked_add(4).ok_or_else(|| bad("GFF: list offset overflow"))?;
+        let bytes = count.checked_mul(4).ok_or_else(|| bad("GFF: list count overflow"))?;
+        let indices = self.section(self.s.list_indices, items_off, bytes, "list")?;
         indices
             .as_chunks::<4>()
             .0
@@ -413,7 +446,8 @@ impl Tree<'_> {
         if !in_section {
             return Err(bad(format!("GFF {what}: {len} bytes at {offset:#x} outside its {size:#x}-byte section")));
         }
-        slice(self.data, start + offset, len, what)
+        let abs = start.checked_add(offset).ok_or_else(|| bad(format!("GFF {what}: offset overflow")))?;
+        slice(self.data, abs, len, what)
     }
 }
 
@@ -494,6 +528,55 @@ mod tests {
         // Point the list at struct 9, which doesn't exist.
         let list_offset = data.len() - 4;
         data[list_offset..].copy_from_slice(&9u32.to_le_bytes());
+        assert!(Gff::parse(&data).is_err());
+    }
+
+    #[test]
+    fn rejects_dag_exponential_blowup() {
+        // 32 structs where struct i has a list containing [i+1, i+1] -> 2^31 expansion despite depth <= 32.
+        const LEVELS: usize = 32;
+        let mut structs: Vec<[u32; 3]> = Vec::with_capacity(LEVELS);
+        let mut fields: Vec<[u32; 3]> = Vec::with_capacity(LEVELS - 1);
+        let mut list_indices: Vec<u32> = Vec::new();
+        for i in 0..LEVELS - 1 {
+            let list_off = (list_indices.len() * 4) as u32;
+            list_indices.extend([2u32, (i + 1) as u32, (i + 1) as u32]);
+            structs.push([i as u32, i as u32, 1]);
+            fields.push([15, 0, list_off]);
+        }
+        structs.push([(LEVELS - 1) as u32, u32::MAX, 0]);
+        let mut label = b"Children".to_vec();
+        label.resize(16, 0);
+        let sections: [Vec<u8>; 6] = [
+            structs.iter().flatten().flat_map(|v| v.to_le_bytes()).collect(),
+            fields.iter().flatten().flat_map(|v| v.to_le_bytes()).collect(),
+            label,
+            Vec::new(),
+            Vec::new(),
+            list_indices.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ];
+        let counts = [structs.len(), fields.len(), 1, 0, 0, sections[5].len()];
+        let mut out = b"GFF V3.2".to_vec();
+        let mut offset = 8 + 6 * 8;
+        for (sec, cnt) in sections.iter().zip(counts) {
+            out.extend((offset as u32).to_le_bytes());
+            out.extend((cnt as u32).to_le_bytes());
+            offset += sec.len();
+        }
+        for sec in sections {
+            out.extend(sec);
+        }
+        let err = Gff::parse(&out).unwrap_err().to_string();
+        assert!(err.contains("DAG") || err.contains("too many"), "{err}");
+    }
+
+    #[test]
+    fn rejects_string_length_overflow_without_panicking() {
+        let mut data = sample();
+        // Overwrite the CExoString length in field_data (starts right after 56 + 24 + 48 + 64 = 192)
+        // with u32::MAX - 3 (would wrap 4 + len to 0 on 32-bit and panic on [4..]).
+        let field_data_off = u32::from_le_bytes(data[8 + 3 * 8..][..4].try_into().unwrap()) as usize;
+        data[field_data_off..field_data_off + 4].copy_from_slice(&(u32::MAX - 3).to_le_bytes());
         assert!(Gff::parse(&data).is_err());
     }
 }

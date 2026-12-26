@@ -486,7 +486,7 @@ pub fn build(kind: Kind, name: &[u8], table_id: u32, env: &dyn Env) -> Result<Bu
         Kind::Directory => Ok(build_directory(name, table_id, env)),
         Kind::Encapsulated => build_encapsulated(&env.resolve(&text), table_id, env.precision()),
         Kind::Image => {
-            let path = with_extension(&env.resolve(&text), "rim");
+            let path = tsl_formats::install::resolve_existing_ci(&with_extension(&env.resolve(&text), "rim"));
             let image = fs::read(&path).map_err(|e| Failure(format!("{}: {e}", path.display())))?;
             build_image(&image, path, table_id, env.precision())
         }
@@ -510,6 +510,13 @@ fn le16(b: &[u8], at: usize) -> u16 {
 }
 
 fn read_at(file: &mut File, path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, Failure> {
+    let file_len = file
+        .metadata()
+        .map_err(|e| Failure(format!("{}: {e}", path.display())))?
+        .len();
+    if offset.checked_add(len as u64).is_none_or(|end| end > file_len) {
+        return fail(format!("{}: {len} bytes at {offset:#x} runs past the end ({file_len:#x})", path.display()));
+    }
     let mut out = vec![0; len];
     file.seek(SeekFrom::Start(offset))
         .and_then(|_| file.read_exact(&mut out))
@@ -534,7 +541,7 @@ fn add(built: &mut Built, resref: &ResRefBytes, restype: u16, id: u32, folder: &
 
 /// AddKeyTableContents: chitin.key and its BIFs.
 fn build_key_file(name: &[u8], base: &Path, table_id: u32, env: &dyn Env) -> Result<Built, Failure> {
-    let path = with_extension(base, "key");
+    let path = tsl_formats::install::resolve_existing_ci(&with_extension(base, "key"));
     let mut file = File::open(&path).map_err(|e| Failure(format!("{}: {e}", path.display())))?;
     let header = read_at(&mut file, &path, 0, 0x18)?;
     if &header[..4] != b"KEY " || &header[4..8] != b"V1  " {
@@ -550,7 +557,7 @@ fn build_key_file(name: &[u8], base: &Path, table_id: u32, env: &dyn Env) -> Res
     let colon = name.iter().position(|&c| c == b':').filter(|&c| c > 0).ok_or_else(|| Failure("name has no alias".into()))?;
     let prefix = &name[..colon];
 
-    let mut bifs = Vec::with_capacity(bif_count as usize);
+    let mut bifs = Vec::with_capacity((bif_count as usize).min(blob.len() / 12));
     for i in 0..bif_count as usize {
         let record = blob.get(i * 12..i * 12 + 12).ok_or_else(|| Failure(format!("BIF {i} is outside the file table")))?;
         let (size, name_offset, drives) = (le32(record, 0), le32(record, 4), le16(record, 10));
@@ -566,7 +573,10 @@ fn build_key_file(name: &[u8], base: &Path, table_id: u32, env: &dyn Env) -> Res
         bifs.push(BifFile { name: full, drives, size });
     }
 
-    let keys = read_at(&mut file, &path, key_table as u64, key_count as usize * 22)?;
+    let keys_len = (key_count as usize)
+        .checked_mul(22)
+        .ok_or_else(|| Failure(format!("{}: key count {key_count} overflows", path.display())))?;
+    let keys = read_at(&mut file, &path, key_table as u64, keys_len)?;
     let mut built = Built { kind: Kind::KeyFile, table: KeyTable::new(table_id, capacity), files: Files::Bifs(bifs), duplicates: 0, skipped: 0 };
     for key in keys.as_chunks::<22>().0 {
         let resref = resref_from_field(&key[..16]);
@@ -578,13 +588,14 @@ fn build_key_file(name: &[u8], base: &Path, table_id: u32, env: &dyn Env) -> Res
 /// CExoKeyTable::LocateBifFile: whether `name`.bif opens.
 pub fn locate_bif_file(name: &[u8], env: &dyn Env) -> bool {
     let base = env.resolve(&tsl_formats::text::decode(name));
-    File::open(with_extension(&base, "bif")).is_ok()
+    let path = tsl_formats::install::resolve_existing_ci(&with_extension(&base, "bif"));
+    File::open(path).is_ok()
 }
 
 /// AddDirectoryContents: a folder's loose files, then (for override) its
 /// subfolders' files. Never fails: a missing folder gives one empty slot.
 fn build_directory(name: &[u8], table_id: u32, env: &dyn Env) -> Built {
-    let resolve = |name: &[u8]| env.resolve(&tsl_formats::text::decode(name));
+    let resolve = |name: &[u8]| tsl_formats::install::resolve_existing_ci(&env.resolve(&tsl_formats::text::decode(name)));
     let files = list_directory(&resolve(name), false);
     let mut subfolders = Vec::new();
     if name.len() >= 8 && name[..8].eq_ignore_ascii_case(b"OVERRIDE") {
@@ -624,7 +635,7 @@ fn build_directory(name: &[u8], table_id: u32, env: &dyn Env) -> Built {
 /// AddEncapsulatedContents: the first of base.nwm/.mod/.sav/.erf/.hak that opens.
 fn build_encapsulated(base: &Path, table_id: u32, precision: Precision) -> Result<Built, Failure> {
     let Some((ext_index, path, mut file, tag)) = ENCAPSULATED.iter().find_map(|&(index, ext, tag)| {
-        let path = with_extension(base, ext);
+        let path = tsl_formats::install::resolve_existing_ci(&with_extension(base, ext));
         File::open(&path).ok().map(|f| (index, path, f, tag))
     }) else {
         return fail(format!("no {}.nwm/mod/sav/erf/hak", base.display()));
@@ -637,7 +648,10 @@ fn build_encapsulated(base: &Path, table_id: u32, precision: Precision) -> Resul
     if count == 0 {
         return fail(format!("{}: no resources", path.display()));
     }
-    let keys = read_at(&mut file, &path, keys_offset as u64, count as usize * 24)?;
+    let keys_len = (count as usize)
+        .checked_mul(24)
+        .ok_or_else(|| Failure(format!("{}: entry count {count} overflows", path.display())))?;
+    let keys = read_at(&mut file, &path, keys_offset as u64, keys_len)?;
     let mut built = Built {
         kind: Kind::Encapsulated,
         table: KeyTable::new(table_id, archive_capacity(count, precision)),
@@ -662,8 +676,14 @@ pub fn build_image(image: &[u8], path: PathBuf, table_id: u32, precision: Precis
     if count == 0 {
         return fail(format!("{}: no resources", path.display()));
     }
+    let keys_len = (count as usize)
+        .checked_mul(32)
+        .ok_or_else(|| Failure(format!("{}: entry count {count} overflows", path.display())))?;
+    let keys_end = keys_offset
+        .checked_add(keys_len)
+        .ok_or_else(|| Failure(format!("{}: key table offset overflows", path.display())))?;
     let keys = image
-        .get(keys_offset..keys_offset.saturating_add(count as usize * 32))
+        .get(keys_offset..keys_end)
         .ok_or_else(|| Failure(format!("{}: key table runs past the end", path.display())))?;
     let mut built = Built {
         kind: Kind::Image,

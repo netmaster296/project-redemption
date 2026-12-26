@@ -398,7 +398,7 @@ pub fn plan_icon_removal<W: SmallWorld + ?Sized>(w: &W, o: Option<W::Object>, e:
     let s = w.creature_stats(c).need()?;
     let effects = w.object_effects(o)?;
     let first = w.effect_start(s, TYPE_ICON);
-    let icon = w.effect_integer(e, 0)? as u8;
+    let icon = w.effect_integer(e, 0)? as i16;
     let mut other = false;
     let mut i = first;
     while (i as usize) < effects.len() {
@@ -406,21 +406,14 @@ pub fn plan_icon_removal<W: SmallWorld + ?Sized>(w: &W, o: Option<W::Object>, e:
         if w.effect_type(x) != TYPE_ICON {
             break;
         }
-        if x != e && w.effect_integer(x, 0)? as u32 == icon as u32 {
+        if x != e && w.effect_integer(x, 0)? as i16 == icon {
             other = true;
         }
         i = i.wrapping_add(1);
     }
     let list = w.icon_list(c)?;
-    let mut j = (list.len() as u16).wrapping_sub(1);
-    loop {
-        let entry = list.get(j as usize).need()?;
-        if entry.icon as i16 as i32 == icon as i32 {
-            let remove = (!other).then_some(j as usize);
-            return Ok(IconPlan { ret: 1, creature: Some(c), insert: None, remove });
-        }
-        j = j.wrapping_sub(1);
-    }
+    let remove = if other { None } else { list.iter().rposition(|entry| entry.icon as i16 == icon) };
+    Ok(IconPlan { ret: 1, creature: Some(c), insert: None, remove })
 }
 
 /// Does a plan.
@@ -625,19 +618,22 @@ pub fn plan_force_shield<W: SmallWorld + ?Sized>(w: &W, o: Option<W::Object>, e:
     let Some(e) = e else { return Ok(Plan::done(0)) };
     let appearance = w.creature_appearance(c) as i32;
     let mut actions = Vec::new();
-    if w.client_force_shield(c)? {
-        let mut found = None;
-        for x in w.object_effects(o)? {
-            let kind = w.effect_type(x);
-            if kind == TYPE_FORCE_SHIELD {
-                found = Some(x);
-                break;
-            }
-            if kind > TYPE_FORCE_SHIELD {
-                break;
+    let _ = w.client_force_shield(c)?;
+    let mut replaced: Vec<u64> = Vec::new();
+    for x in w.object_effects(o)? {
+        let kind = w.effect_type(x);
+        if kind == TYPE_FORCE_SHIELD && x != e {
+            let id = w.effect_id(x);
+            if !replaced.contains(&id) {
+                replaced.push(id);
             }
         }
-        actions.push(Action::RemoveById(w.effect_id(found.need()?)));
+        if kind > TYPE_FORCE_SHIELD {
+            break;
+        }
+    }
+    for id in replaced {
+        actions.push(Action::RemoveById(id));
     }
     let row = w.effect_integer(e, 0)?.to_string().into_bytes();
     let mut column = SHIELD_DEFAULT_VISUAL;
@@ -700,21 +696,21 @@ pub fn run_plan<W: SmallWorld + ?Sized>(w: &mut W, plan: &Plan<W::Object, W::Cre
         match action {
             Action::Apply(spec) => apply_copy(w, target, e, spec)?,
             Action::ApplyMovingForce(spec) => {
-                let before = crate::creature::max_force_points(w, c)? as i32;
-                apply_copy(w, target, e, spec)?;
-                let after = crate::creature::max_force_points(w, c)? as i32;
                 let s = s.need()?;
-                let points = w.force_points(s) as i32 + (after - before);
+                let before_max = crate::creature::max_force_points(w, c)? as i32;
+                let before_cur = w.force_points(s) as i32;
+                apply_copy(w, target, e, spec)?;
+                let after_max = crate::creature::max_force_points(w, c)? as i32;
+                let points = (before_cur + (after_max - before_max)).clamp(0, i16::MAX as i32);
                 w.set_force_points(s, points as i16);
             }
             Action::ApplyMovingHitPoints(spec) => {
-                let before = crate::creature::max_hit_points_virtual(w, c, false)?;
+                let before_max = crate::creature::max_hit_points_virtual(w, c, false)? as i32;
+                let before_cur = w.current_hit_points_alone(c)? as i32;
                 apply_copy(w, target, e, spec)?;
-                let after = crate::creature::max_hit_points_virtual(w, c, false)?;
-                let change = after.wrapping_sub(before);
-                let current = w.current_hit_points_alone(c)?;
+                let after_max = crate::creature::max_hit_points_virtual(w, c, false)? as i32;
                 let o = w.object_of(c);
-                crate::attributes::set_current_hit_points(w, o, current as i32 + change as i32);
+                crate::attributes::set_current_hit_points(w, o, before_cur + (after_max - before_max));
             }
             Action::AddForcePoints(n) => {
                 let s = s.need()?;

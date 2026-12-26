@@ -400,13 +400,17 @@ mod tests {
         scene.with_client(i, |c, b, t| c.anim.set_animation(ids::WALK, false, b, t));
         assert_eq!(current(&mut scene, i), ids::WALK);
         scene.drive_held = true;
+        // While held by a conversation, active walk settles cleanly to PAUSE (no running in place)
+        // and forward input does not restart WALK until released.
         for _ in 0..5 {
-            assert!(driven(&mut scene, i, 0.0, &gait));
+            assert!(driven(&mut scene, i, 2.0, &gait));
         }
-        assert_eq!(current(&mut scene, i), ids::WALK, "held: does not run");
+        assert_eq!(current(&mut scene, i), ids::PAUSE, "held: settles walk to pause and ignores drive");
         scene.drive_held = false;
+        driven(&mut scene, i, 2.0, &gait);
+        assert_eq!(current(&mut scene, i), ids::WALK, "let go: forward drive resumes walk");
         driven(&mut scene, i, 0.0, &gait);
-        assert_eq!(current(&mut scene, i), ids::PAUSE, "let go: the drive's pause");
+        assert_eq!(current(&mut scene, i), ids::PAUSE, "let go: zero drive settles to pause");
     }
 
     /// A creature playing an out-of-place animation (the cutscene groups 1200..1327 and 1600..1727

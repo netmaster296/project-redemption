@@ -304,13 +304,9 @@ pub fn regenerate_force<W: Regeneration + ?Sized>(w: &mut W) {
     if amount == 0.0 {
         return;
     }
-    let points = (w.get(FORCE_POINTS) as u16 as i16 as i32 + w.get(FORCE_BONUS) as u16 as i32) as i16 as i32;
+    let base_fp = w.get(FORCE_POINTS) as u16 as i16 as i32;
     let whole = w.add_force_fraction(amount) as i32;
-    let mut value = points.wrapping_add(whole);
-    if value < 0 {
-        value = 0;
-    }
-    let value = if cap < value { cap } else { value };
+    let value = base_fp.saturating_add(whole).clamp(0, maximum);
     w.set(FORCE_POINTS, value as u32 & 0xffff);
 }
 
@@ -469,12 +465,14 @@ pub fn spawn_in_heartbeat_perception<W: SpawnIn + ?Sized>(w: &mut W, flag: u32) 
     } else if w.get(PARTY_MEMBER) != 0 {
         false
     } else if w.get(PC) != 0 {
-        flag == 1 && since.1 >= w.get(PARTY_PERCEPTION_INTERVAL)
+        flag == 1 && (since.0 > 0 || since.1 >= w.get(PARTY_PERCEPTION_INTERVAL))
     } else {
-        flag == 1 && since.1 >= 4000
+        flag == 1 && (since.0 > 0 || since.1 >= 4000)
     };
     if party {
         w.call(Call::UpdateVisibleList(1));
+        w.set(PARTY_PERCEPTION_DAY, now.0);
+        w.set(PARTY_PERCEPTION_MS, now.1);
         let r = w.rand();
         w.set(PARTY_PERCEPTION_INTERVAL, (r % 400 + 300) as u32);
     }

@@ -53,12 +53,32 @@ pub fn parse(data: &[u8]) -> Result<Texture> {
     // compressed, the rest halving. Tiny DXT1 textures (4x4 and 2x2, 14 in the texture
     // packs) say 16 where their one block takes 8; when the header's size doesn't fit the
     // file, the levels take their block sizes.
-    let standard = |level: usize| format.level_size((width >> level).max(1), (layer_height >> level).max(1));
-    let header_first = |level: usize| if compressed && level == 0 { data_size } else { standard(level) };
-    let header_bytes: usize = (0..mips).map(header_first).sum::<usize>() * layer_count;
-    let level_size = |level: usize| if header_bytes <= pixels.len() { header_first(level) } else { standard(level) };
-    let layer_bytes: usize = (0..mips).map(level_size).sum();
-    let image_bytes = layer_bytes * layer_count;
+    let standard = |level: usize| -> Option<usize> {
+        let shift = u32::try_from(level).unwrap_or(u32::MAX);
+        format.checked_level_size(
+            width.checked_shr(shift).unwrap_or(0).max(1),
+            layer_height.checked_shr(shift).unwrap_or(0).max(1),
+        )
+    };
+    let header_first = |level: usize| -> Option<usize> {
+        if compressed && level == 0 { Some(data_size) } else { standard(level) }
+    };
+    let header_layer = (0..mips).try_fold(0usize, |acc, l| acc.checked_add(header_first(l)?));
+    let header_bytes = header_layer.and_then(|b| b.checked_mul(layer_count));
+    let use_header = header_bytes.is_some_and(|b| b <= pixels.len());
+    let level_size = |level: usize| -> Result<usize> {
+        let size = if use_header { header_first(level) } else { standard(level) };
+        size.ok_or_else(|| bad(format!("TPC: level {level} size overflow")))
+    };
+    let mut layer_bytes = 0usize;
+    for level in 0..mips {
+        layer_bytes = layer_bytes
+            .checked_add(level_size(level)?)
+            .ok_or_else(|| bad("TPC: layer size overflow"))?;
+    }
+    let image_bytes = layer_bytes
+        .checked_mul(layer_count)
+        .ok_or_else(|| bad("TPC: image size overflow"))?;
     if pixels.len() < image_bytes {
         return Err(bad(format!(
             "TPC: {width}x{height} {format:?} with {mips} levels needs {image_bytes} bytes of pixels, has {}",
@@ -73,28 +93,37 @@ pub fn parse(data: &[u8]) -> Result<Texture> {
     // A flipbook: one level in the header, the frames' mip chains in the data.
     if let Some((nx, ny)) = txi.as_deref().and_then(flipbook_grid).filter(|_| mips == 1 && !cube) {
         let (fw, fh) = (width / nx, height / ny);
-        let frame_levels = mip_count(fw, fh);
-        let frame_bytes: usize = (0..frame_levels).map(|l| format.level_size((fw >> l).max(1), (fh >> l).max(1))).sum();
-        let frames = (nx * ny) as usize;
-        if fw > 0 && fh > 0 && frame_bytes * frames == layer_bytes {
-            let layers = (0..frames)
-                .map(|f| split_levels(&pixels[f * frame_bytes..(f + 1) * frame_bytes], format, fw, fh, frame_levels))
-                .collect();
-            return Ok(Texture { width: fw, height: fh, format, layers, cube: false, txi, alpha_test });
+        if fw > 0 && fh > 0 {
+            let frame_levels = mip_count(fw, fh);
+            let frame_bytes = (0..frame_levels).try_fold(0usize, |acc, l| {
+                let shift = u32::try_from(l).unwrap_or(u32::MAX);
+                let sz = format.checked_level_size(
+                    fw.checked_shr(shift).unwrap_or(0).max(1),
+                    fh.checked_shr(shift).unwrap_or(0).max(1),
+                )?;
+                acc.checked_add(sz)
+            });
+            let frames = (nx as usize).checked_mul(ny as usize);
+            if let (Some(frame_bytes), Some(frames)) = (frame_bytes, frames)
+                && frame_bytes.checked_mul(frames) == Some(layer_bytes)
+            {
+                let layers = (0..frames)
+                    .map(|f| split_levels(&pixels[f * frame_bytes..(f + 1) * frame_bytes], format, fw, fh, frame_levels))
+                    .collect();
+                return Ok(Texture { width: fw, height: fh, format, layers, cube: false, txi, alpha_test });
+            }
         }
     }
 
     let mut layers = Vec::with_capacity(layer_count);
     for layer in 0..layer_count {
         let mut at = layer * layer_bytes;
-        let levels = (0..mips)
-            .map(|level| {
-                let size = level_size(level);
-                let bytes = pixels[at..at + size].to_vec();
-                at += size;
-                bytes
-            })
-            .collect();
+        let mut levels = Vec::with_capacity(mips);
+        for level in 0..mips {
+            let size = level_size(level)?;
+            levels.push(pixels[at..at + size].to_vec());
+            at += size;
+        }
         layers.push(levels);
     }
     Ok(Texture { width, height: layer_height, format, layers, cube, txi, alpha_test })
@@ -106,9 +135,16 @@ fn flipbook_grid(txi: &str) -> Option<(u32, u32)> {
     if !txi.get("proceduretype").is_some_and(|p| p.eq_ignore_ascii_case("cycle")) {
         return None;
     }
-    let nx = txi.number("numx").unwrap_or(1.0) as u32;
-    let ny = txi.number("numy").unwrap_or(1.0) as u32;
-    (nx * ny > 1).then_some((nx.max(1), ny.max(1)))
+    let parse_dim = |key: &str| -> Option<u32> {
+        let v = txi.number(key).unwrap_or(1.0);
+        if !v.is_finite() || v < 1.0 || v > u16::MAX as f32 {
+            return None;
+        }
+        Some(v as u32)
+    };
+    let nx = parse_dim("numx")?;
+    let ny = parse_dim("numy")?;
+    nx.checked_mul(ny).filter(|&n| n > 1).map(|_| (nx, ny))
 }
 
 /// Levels down to 1x1.
@@ -120,7 +156,11 @@ fn split_levels(bytes: &[u8], format: PixelFormat, width: u32, height: u32, leve
     let mut at = 0;
     (0..levels)
         .map(|l| {
-            let size = format.level_size((width >> l).max(1), (height >> l).max(1));
+            let shift = u32::try_from(l).unwrap_or(u32::MAX);
+            let size = format.level_size(
+                width.checked_shr(shift).unwrap_or(0).max(1),
+                height.checked_shr(shift).unwrap_or(0).max(1),
+            );
             let level = bytes[at..at + size].to_vec();
             at += size;
             level
@@ -215,5 +255,26 @@ mod tests {
         t.truncate(t.len() - 1);
         assert!(parse(&t).is_err());
         assert!(parse(&[0; 100]).is_err());
+    }
+
+    #[test]
+    fn handles_high_mip_counts_and_extreme_flipbook_txi_without_panicking() {
+        // Header with 255 mips (shift >= 32 would panic in debug builds without checked_shr).
+        let mut data = vec![0u8; HEADER_SIZE + 16];
+        data[8..10].copy_from_slice(&4u16.to_le_bytes());
+        data[10..12].copy_from_slice(&4u16.to_le_bytes());
+        data[12] = 1; // Grey
+        data[13] = 255; // mips = 255
+        assert!(parse(&data).is_err());
+
+        // Extreme TXI flipbook grid values must not overflow u32.
+        let mut fb = vec![0u8; HEADER_SIZE + 16];
+        fb[8..10].copy_from_slice(&4u16.to_le_bytes());
+        fb[10..12].copy_from_slice(&4u16.to_le_bytes());
+        fb[12] = 1;
+        fb[13] = 1;
+        fb.extend_from_slice(b"proceduretype cycle\r\nnumx 100000\r\nnumy 100000\r\n");
+        let parsed = parse(&fb).unwrap();
+        assert_eq!((parsed.width, parsed.height), (4, 4));
     }
 }

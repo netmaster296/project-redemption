@@ -94,14 +94,59 @@ pub fn effect_icon_list_of(runner: &Runner, id: u32) -> Vec<indicators::IconEntr
 }
 
 /// `effect_icon_counts` over a runner.
+/// Reads explicit type-67 (`EffectIcon`) rows from `effecticon.2da` and ALSO recognizes active
+/// temporary/spell beneficial effects (e.g. Force Speed / Knight Speed / Master Speed, Valor,
+/// Aura/Shield/Armor, Energy Resistance, Stims) even if a spell script applied the stat/haste
+/// effect without a separate type-67 icon entry.
 pub fn effect_icon_counts_of(runner: &Runner, id: u32) -> (u8, u8) {
-    indicators::icon_counts(&effect_icon_list_of(runner, id))
+    let (mut good, bad) = indicators::icon_counts(&effect_icon_list_of(runner, id));
+    if let Some(c) = runner.server.area.as_ref().and_then(|a| a.creature(ObjectId(id))) {
+        let mut spell_buffs: Vec<i32> = Vec::new();
+        let mut generic_buff_kinds: Vec<u16> = Vec::new();
+        for e in &c.data.effects {
+            // Only temporary (`duration_type == 1`) or spell-sourced effects (ignore innate/item passives).
+            let dur_type = e.subtype & 7;
+            if dur_type != 1 && e.spell < 0 {
+                continue;
+            }
+            let is_good_buff = matches!(
+                e.kind,
+                0x01 // EffectHaste (Burst/Knight/Master Speed)
+                | 0x29 // Haste internal
+                | 0x16 // AbilityIncrease (Valor / Stims)
+                | 0x1a // Regenerate
+                | 0x30 // ACIncrease (Force Aura / Shield / Armor / Speed AC)
+                | 0x38 // AttackIncrease
+                | 0x3b // MovementSpeedIncrease (Force Speed)
+                | 0x3f // DamageResistance (Energy Resistance / Shields)
+                | 0x42 // DamageShield / ForceShield
+                | 0x4a // SavingThrowIncrease
+                | 0x6b // ForceShield
+            );
+            if !is_good_buff {
+                continue;
+            }
+            if e.spell >= 0 {
+                if !spell_buffs.contains(&e.spell) {
+                    spell_buffs.push(e.spell);
+                }
+            } else if !generic_buff_kinds.contains(&e.kind) {
+                generic_buff_kinds.push(e.kind);
+            }
+        }
+        let inferred = (spell_buffs.len() + generic_buff_kinds.len()).min(5) as u8;
+        good = good.max(inferred);
+    }
+    (good, bad)
 }
 
 /// reads of one server creature (the rules through tsl-rules' view of the area
 /// where a rule declines, the creature's stored field).
 fn member(sim: &mut PlaySim, id: u32) -> Option<MemberIn> {
-    let (rules, portrait) = member_rules(&mut sim.runner, id)?;
+    let (mut rules, portrait) = member_rules(&mut sim.runner, id)?;
+    if sim.redeemed_good_buffs > 0 && sim.runner.server.party.controlled_creature() == id {
+        rules.good_icons = rules.good_icons.max(sim.redeemed_good_buffs.min(5));
+    }
     Some(MemberIn { portrait, rules })
 }
 

@@ -19,5 +19,6 @@ fn vs_post(@builtin(vertex_index) index: u32) -> PostOut {
 @fragment
 fn fs_post(in: PostOut) -> @location(0) vec4<f32> {
     let c = textureSample(post_source, post_sampler, in.uv);
-    return vec4<f32>(pow(c.rgb, vec3<f32>(post_params.x)), 1.0);
+    let gamma = max(post_params.x, 0.001);
+    return vec4<f32>(pow(max(c.rgb, vec3<f32>(0.0)), vec3<f32>(gamma)), 1.0);
 }

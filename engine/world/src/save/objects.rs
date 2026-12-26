@@ -15,7 +15,7 @@
 use crate::aoe::AreaOfEffect;
 use crate::door::{self, Door};
 use crate::encounter::Encounter;
-use crate::gff::{BYTE, DWORD, FLOAT, LIST};
+use crate::gff::{DWORD, FLOAT, LIST};
 use crate::item::{Item, flags};
 use crate::object::{INVALID, Object, ObjectId, resref_of_text};
 use crate::placeable::Placeable;
@@ -472,10 +472,24 @@ impl Encounter {
                 .collect();
             w.list("AreaList", elements);
         }
-        if self.spawn_list_count as i32 > 0 {
-            match ctx.carried.and_then(|c| c.get("SpawnList")) {
-                Some(f) => w.push("SpawnList", f.clone()),
-                None => w.unknown("SpawnList", LIST, "the SpawnList's entries (not held by the world)"),
+        if self.spawn_list_count as i32 > 0 || !self.spawn_entries.is_empty() {
+            if !self.spawn_entries.is_empty() {
+                let elements = self
+                    .spawn_entries
+                    .iter()
+                    .map(|entry| {
+                        let mut s = Out::new(2);
+                        s.resref("SpawnResRef", &entry.resref);
+                        s.float("SpawnCR", entry.cr);
+                        s
+                    })
+                    .collect();
+                w.list("SpawnList", elements);
+            } else {
+                match ctx.carried.and_then(|c| c.get("SpawnList")) {
+                    Some(f) => w.push("SpawnList", f.clone()),
+                    None => w.unknown("SpawnList", LIST, "the SpawnList's entries (not held by the world)"),
+                }
             }
         }
         w
@@ -518,6 +532,9 @@ impl Placeable {
         let o = &self.object;
         let mut w = Out::new(0);
         w.string("Tag", &o.tag);
+        if self.template[0] != 0 {
+            w.resref("TemplateResRef", &self.template);
+        }
         w.loc("LocName", &self.loc_name);
         w.byte("AutoRemoveKey", self.auto_remove_key);
         w.dword("Faction", self.faction);
@@ -586,7 +603,10 @@ impl Placeable {
             w.float(label, o.position[i]);
         }
         w.byte("IsBodyBag", self.is_body_bag);
-        w.carry("IsBodyBagVisible", ctx.carried, BYTE, "IsBodyBagVisible");
+        match ctx.carried.and_then(|c| c.get("IsBodyBagVisible")) {
+            Some(f) => w.push("IsBodyBagVisible", f.clone()),
+            None => w.byte("IsBodyBagVisible", 1),
+        }
         w.byte("IsCorpse", self.is_corpse);
         w.byte("PCLevelAtSpawn", self.pc_level_at_spawn as u32);
         w
@@ -659,8 +679,14 @@ impl AreaOfEffect {
         w.byte("DurationType", self.duration_type as u32);
         w.dword("LastHrtbtDay", self.last_heartbeat_day);
         w.dword("LastHrtbtTime", self.last_heartbeat_time);
-        for label in ["OnHeartbeat", "OnUserDefined", "OnObjEnter", "OnObjExit"] {
-            w.carry(label, ctx.carried, crate::gff::STRING, "an area of effect's script (not held by the world)");
+        for (slot, label) in ["OnHeartbeat", "OnUserDefined", "OnObjEnter", "OnObjExit"].into_iter().enumerate() {
+            if !self.scripts[slot].is_empty() {
+                w.string(label, &self.scripts[slot]);
+            } else if let Some(f) = ctx.carried.and_then(|c| c.get(label)) {
+                w.push(label, f.clone());
+            } else {
+                w.string(label, b"");
+            }
         }
         let linked = ObjectId(self.linked_to_object);
         let at = if linked == INVALID { Some(o.position) } else { (ctx.position_of)(linked) };
@@ -694,7 +720,7 @@ impl Item {
         w.dword("Upgrades", self.upgrades);
         w.byte("UpgradeLevel", self.upgrade_level);
         for (k, &v) in self.upgrade_slots.iter().enumerate() {
-            if v != 0 {
+            if v != u32::MAX || ctx.carried.and_then(|c| c.get(&format!("UpgradeSlot{k}"))).is_some() {
                 w.int(&format!("UpgradeSlot{k}"), v);
             }
         }

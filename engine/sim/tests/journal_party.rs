@@ -56,10 +56,14 @@ fn the_world_journal_takes_an_entry_and_tells_the_player_twice() {
     let told = take_told(&mut r);
     assert_eq!(told.len(), 2);
     assert!(told.iter().all(|t| matches!(t, Told::WorldJournal(Message::Added { index: 3, .. }))));
-    // A removal reads the slot past the last entry first: not modelled, and nothing changed.
-    assert!(matches!(call(&mut r, "DeleteJournalWorldEntry", &[Value::Int(3)]), Answer::NotModelled(_)));
-    assert_eq!(r.server.journal_party.world_journal.count, 1);
-    // DeleteJournalWorldAllEntries empties it; its two "cleared" messages count.
+    // Deleting by index removes the matching world journal entry cleanly.
+    assert_eq!(call(&mut r, "DeleteJournalWorldEntry", &[Value::Int(3)]), Answer::Push(vec![]));
+    assert_eq!(r.server.journal_party.world_journal.count, 0);
+    // Deleting again when already gone is a clean no-op without underflow.
+    assert_eq!(call(&mut r, "DeleteJournalWorldEntry", &[Value::Int(3)]), Answer::Push(vec![]));
+    assert_eq!(r.server.journal_party.world_journal.count, 0);
+    // Re-add one entry, then DeleteJournalWorldAllEntries empties it; its two "cleared" messages count.
+    assert_eq!(call(&mut r, "AddJournalWorldEntry", &[Value::Int(3), s("An entry"), s("World Entry")]), Answer::Push(vec![]));
     let cleared = r.server.party.journal_world_cleared;
     assert_eq!(call(&mut r, "DeleteJournalWorldAllEntries", &[]), Answer::Push(vec![]));
     assert_eq!((r.server.journal_party.world_journal.count, r.server.party.journal_world_cleared), (0, cleared + 2));

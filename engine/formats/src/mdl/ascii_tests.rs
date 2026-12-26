@@ -431,3 +431,16 @@ fn the_endlist_face_form_shares_freed_arrays_in_the_game() {
     face_list_add(&mut list, mesh.faces[0]);
     assert_eq!(list, [mesh.faces[0]]);
 }
+
+#[test]
+fn huge_list_count_on_tiny_input_does_not_oom() {
+    // A 1-line "weights 16777216" with only two trailing lines must not allocate ~2 GiB.
+    let text = model("node skin s\n  parent root\n  weights 16777216\n");
+    let p = raw(&text);
+    assert_eq!(node(&p, "s").mesh.as_ref().unwrap().weights.len(), 2);
+
+    // Truncated immediately after the count: 0 entries pushed, no allocation blowup.
+    let eof = "newmodel m\nbeginmodelgeom m\nnode dummy root\n  parent NULL\nendnode\nnode skin s\n  parent root\n  weights 16777216\n";
+    let p_eof = raw(eof);
+    assert!(node(&p_eof, "s").mesh.as_ref().unwrap().weights.is_empty());
+}

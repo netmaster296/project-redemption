@@ -114,14 +114,24 @@ impl World {
     }
 
     /// CSWMiniGame::~CSWMiniGame: no player, no enemies, tracks or
-    /// obstacles, the music source deleted, the lists freed, the area's resource let go.
+    /// obstacles, bullets/explosions/banks/behaviors cleared, music deleted, area resource released.
     pub fn delete_game<H: Host + ?Sized>(&mut self, host: &mut H) {
         self.set_player_object(host, None);
         self.clear_enemies(host);
         self.clear_tracks();
         self.clear_obstacles(host);
+        for gob in self.game.bullets.drain(..) {
+            if gob != 0 {
+                host.delete_object(gob);
+            }
+        }
+        self.game.explosions.clear();
+        self.banks.clear();
+        self.behaviors.clear();
+        self.behavior_gobs.clear();
         if self.game.music != 0 {
             host.delete_music(self.game.music);
+            self.game.music = 0;
         }
         host.release_area_resource();
     }
@@ -261,18 +271,29 @@ impl World {
         self.game.bullets.push(gob);
     }
 
-    /// The scene telling the game a Gob was deleted: the bullets' safe pointers to it go to 0.
+    /// The scene telling the game a Gob was deleted: clear bullet safe pointers and prune behavior slots.
     pub fn forget_gob(&mut self, gob: Gob) {
         for b in self.game.bullets.iter_mut() {
             if *b == gob {
                 *b = 0;
             }
         }
+        let mut i = 0;
+        while i < self.behavior_gobs.len() {
+            if self.behavior_gobs[i].0 == gob {
+                let (_, idx) = self.behavior_gobs.swap_remove(i);
+                if let Some(slot) = self.behaviors.get_mut(idx) {
+                    *slot = None;
+                }
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// : the player back at its start: its track's animations stopped and rewound
-    /// ("track" at 0, flags 2), the lateral velocity and position zeroed with the last input's and
-    /// the acceleration, the offset set to 0, the camera set again.
+    /// ("track" at 0, flags 2), velocity/position/input state zeroed (preserving `lateral`),
+    /// offset set to 0, camera set again.
     pub fn reset_player<H: Host + ?Sized>(&mut self, host: &mut H) {
         let Some(id) = self.game.player else { return };
         let Some(track) = self.objects.follower(id).map(|f| f.track) else { return };
@@ -281,17 +302,12 @@ impl World {
         host.play_animation(track, None, 0.0, 2);
         host.play_animation(track, Some("track"), 0.0, 2);
         let g = &mut self.game;
-        g.next[0] = 0.0;
-        g.state[0] = 0.0;
-        g.state[3] = 0.0;
-        g.next[3] = 0.0;
-        g.state[4] = 0.0;
-        g.next[4] = 0.0;
-        g.last_input[0] = 0.0;
-        g.last_input[1] = 0.0;
-        g.next[0] = 0.0;
-        g.state[1] = 0.0;
-        g.lateral = 0.0;
+        g.state = [0.0; 6];
+        g.next = [0.0; 6];
+        g.last_input = [0.0; 3];
+        g.vertical = 0.0;
+        g.lean = 0.0;
+        g.lean_snapped = 0;
         let kind = g.kind;
         if let Some(p) = self.objects.player_mut(id) {
             p.set_offset(kind, [0.0; 3]);
@@ -409,8 +425,12 @@ impl World {
             }
             let to = host.position(gob);
             let from = host.last_position(gob);
-            if from != [0.0; 3] && host.world_hit(to, from) {
+            if from == [0.0; 3] {
+                continue;
+            }
+            if host.world_hit(from, to) {
                 host.delete_object(gob);
+                self.forget_gob(gob);
                 self.game.bullets.remove(i);
                 continue;
             }
@@ -421,6 +441,7 @@ impl World {
                 };
                 host.post_bullet_damage(object, damage);
                 host.delete_object(gob);
+                self.forget_gob(gob);
                 self.game.bullets.remove(i);
             }
         }
@@ -460,7 +481,7 @@ impl World {
             if client != 0 && let Some(model) = Self::client_model(host, client) {
                 let to = host.position(bullet);
                 let from = host.last_position(bullet);
-                if host.model_hit(model, from, to) {
+                if from != [0.0; 3] && host.model_hit(model, from, to) {
                     return Some(object);
                 }
             }
@@ -502,6 +523,9 @@ impl World {
         let Some(root) = host.part(model, "root") else { return false };
         let to = host.position(bullet);
         let from = host.last_position(bullet);
+        if from == [0.0; 3] {
+            return false;
+        }
         let Some(hit) = host.hit_check(model, root, from, to) else { return false };
         let (b, shooter) = match self.behavior_on(bullet).and_then(|k| self.behaviors[k].as_ref()) {
             Some(Behavior::Bullet(f)) => (f.bullet, f.shooter),
@@ -522,6 +546,7 @@ impl World {
         };
         if !explode || !host.play_animation(bullet, Some("explode"), 1.0, 3) {
             host.delete_object(bullet);
+            self.forget_gob(bullet);
             return true;
         }
         let turn = direction_quaternion(hit.normal);
@@ -557,9 +582,9 @@ impl World {
             if !(ef.trigger || self.game.do_bumping != 0) {
                 continue;
             }
-            let Some(&(em, _)) = ef.models.first() else { break };
+            let Some(&(em, _)) = ef.models.first() else { continue };
             if em == 0 {
-                break;
+                continue;
             }
             let (trigger, er) = (ef.trigger, ef.radius);
             let b = host.position(em);
@@ -610,7 +635,7 @@ impl World {
             let np = add(o, p);
             let step = sub(np, pl.offset);
             pl.offset = o;
-            for &(gob, _) in &models[..models.len() - 1] {
+            for &(gob, _) in &models {
                 host.set_position(gob, step);
             }
             let f = &mut pl.follower;

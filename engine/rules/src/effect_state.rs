@@ -1657,20 +1657,21 @@ pub fn plan_dispel_best<W: StateWorld + ?Sized>(w: &W, o: Option<W::Object>, e: 
     let mut seed = None;
     loop {
         let mut pick = None;
+        let mut best_level = -1i32;
         for (index, &x) in effects.iter().enumerate() {
             if !dispellable(w, x) || seen.contains(&w.effect_id(x)) {
                 continue;
             }
-            let eligible = match w.creature_by_id(w.effect_creator(x))? {
+            let level_of = match w.creature_by_id(w.effect_creator(x))? {
                 Some(maker) => {
                     let stats = w.creature_stats(maker).need()?;
-                    crate::stats::level(w, stats, false)? as i32 > 0
+                    crate::stats::level(w, stats, false)? as i32
                 }
-                None => true,
+                None => 0,
             };
-            if eligible {
+            if level_of > best_level {
+                best_level = level_of;
                 pick = Some(index);
-                break;
             }
         }
         let Some(index) = pick else { break };
@@ -1681,7 +1682,7 @@ pub fn plan_dispel_best<W: StateWorld + ?Sized>(w: &W, o: Option<W::Object>, e: 
         };
         let roll = dispel_roll(&mut s);
         seed = Some(s);
-        if roll + level > DISPEL_BASE {
+        if roll + level > best_level + DISPEL_BASE {
             if w.effect_spell(x) != -1 {
                 steps.push(Step::DispelMessage { of: target, about: target, integers: vec![1, w.effect_spell(x)] });
             }
@@ -1834,13 +1835,17 @@ pub fn plan_disease<W: StateWorld + ?Sized>(w: &W, o: Option<W::Object>, e: Opti
         let (day, time) = w.world_time()?;
         let hours = cell(w, false, row, b"Incu_Hours")?;
         let minutes = w.module_minutes_per_hour()?;
-        let span = (minutes as u32).wrapping_mul(MS_PER_MINUTE).wrapping_mul(hours as u32);
         let timer = w.object_timer(o)?;
-        let (next_day, next_time) = timer.add_world_times((day, time), (0, span)).need()?;
+        let total_ms = (minutes as u64) * (MS_PER_MINUTE as u64) * (hours.max(0) as u64);
+        let ms_per_day = timer.ms_per_day.max(1) as u64;
+        let span_days = (total_ms / ms_per_day).min(u32::MAX as u64) as u32;
+        let span_ms = (total_ms % ms_per_day) as u32;
+        let (next_day, next_time) = timer.add_world_times((day, time), (span_days, span_ms)).need()?;
         let failed = vec![Step::FloatySelf, Step::OwnInt(3, next_day as i32), Step::OwnInt(4, next_time as i32)];
         steps.push(Step::Save { who: c, save: SAVE_FORTITUDE, dc, kind: SAVE_KIND_DISEASE, versus: creator, made: Vec::new(), made_ret: Some(1), failed });
     }
     steps.push(Step::Copy { copy: Copied::of(TYPE_VISUAL, &[(0, DISEASE_VISUAL)]), loading });
+    steps.push(Step::Field(CreatureEffectField::Diseased, 1));
     own_ints_present(w, e, &steps)?;
     Ok(finish(0, o, c, steps))
 }
@@ -1980,11 +1985,13 @@ pub fn plan_type84<W: StateWorld + ?Sized>(w: &W, o: Option<W::Object>, e: Optio
     let o = o.need()?;
     let Some(c) = w.object_creature(o)? else { return Ok(Plan::done(1)) };
     let e = e.need()?;
+    // Keep temporary/permanent wounding effects (ret 0) so they tick on expiry;
+    // instant triggers spawn the temporary wounding effect and are discarded (ret 1).
     if w.effect_subtype(e) & DURATION_BITS != 0 {
-        return Ok(finish(1, o, c, Vec::new()));
+        return Ok(finish(0, o, c, Vec::new()));
     }
     let made = Made { kind: TYPE_84, creator: Some(w.effect_creator(e)), duration_type: DURATION_TEMPORARY, magical: false, spell: None, int0: None, duration: Some(T84_DURATION), keep_with_id: true };
-    Ok(finish(0, o, c, vec![Step::New { made, loading }]))
+    Ok(finish(1, o, c, vec![Step::New { made, loading }]))
 }
 
 pub fn plan_type86<W: StateWorld + ?Sized>(w: &W, o: Option<W::Object>, e: Option<W::Effect>, loading: u32) -> Answer<Plan<W::Object, W::Creature>> {
@@ -2002,13 +2009,12 @@ pub fn plan_type96<W: StateWorld + ?Sized>(w: &W, o: Option<W::Object>, e: Optio
     let Some(c) = w.object_creature(o)? else { return Ok(Plan::done(1)) };
     let Some(s) = w.creature_stats(c) else { return Ok(Plan::done(1)) };
     let amount = w.effect_integer(e.need()?, 0)?;
-    let sum = (w.force_points(s) as i32 + w.force_points_bonus(s) as i32) as i16 as i32;
-    let mut points = sum.wrapping_add(amount);
+    let bonus = w.force_points_bonus(s) as i16 as i32;
+    let cur = w.force_points(s) as i32;
     let max = crate::creature::max_force_points(w, c)? as i32;
-    if points > max {
-        points = max;
-    }
-    let steps = vec![Step::ForcePoints(points as i16), Step::FeedbackInts { to: c, message: FEEDBACK_FORCE_HEAL, about: w.creature_id(c), integers: vec![amount] }];
+    let total = cur.saturating_add(bonus).saturating_add(amount).min(max);
+    let base = total.saturating_sub(bonus).clamp(0, i16::MAX as i32);
+    let steps = vec![Step::ForcePoints(base as i16), Step::FeedbackInts { to: c, message: FEEDBACK_FORCE_HEAL, about: w.creature_id(c), integers: vec![amount] }];
     Ok(finish(1, o, c, steps))
 }
 

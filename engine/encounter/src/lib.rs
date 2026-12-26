@@ -300,12 +300,12 @@ pub fn fill_spawn_list<E: Env + ?Sized>(e: &Encounter, rt: &mut Runtime, env: &m
         rt.spawn_list.push(entry.slot());
     }
     if !e.spawn_points.is_empty() {
-        rt.per_point = (rt.spawn_list.len() as i32 / e.spawn_points.len() as i32) as u32;
+        rt.per_point = (rt.spawn_list.len() as i32 / e.spawn_points.len() as i32).max(1) as u32;
     }
     Ok(())
 }
 
-/// : the creatures that left the shape come off the inside list; then
+/// : the creatures that left the shape (or were deleted) come off the inside list; then
 /// every creature of the area from the shape's left edge on (the list is sorted by x, so up to
 /// its right edge) that is an enemy of the encounter and alive, and is `entering` or inside the
 /// shape, goes on it. Such a creature makes `inside_flag` 1 unless the encounter is for players
@@ -314,16 +314,10 @@ pub fn scan<E: Env + ?Sized>(e: &mut Encounter, rt: &mut Runtime, env: &mut E, e
     if !env.in_area() {
         return;
     }
-    let mut i = 0;
-    while i < rt.inside.len() {
-        let id = rt.inside[i];
-        if let Some(p) = env.creature_position(id)
-            && !in_polygon(e, p[0], p[1])
-        {
-            rt.remove(id);
-        }
-        i += 1;
-    }
+    rt.inside.retain(|&id| match env.creature_position(id) {
+        Some(p) => in_polygon(e, p[0], p[1]),
+        None => false,
+    });
     let [x_min, x_max, y_min, y_max] = e.bounds.map(word);
     let Some(mut index) = env.first_by_x(x_min) else { return };
     while index < env.area_len() {
@@ -371,38 +365,70 @@ pub fn spawn_if_appropriate<E: Env + ?Sized>(e: &mut Encounter, rt: &mut Runtime
     Ok(())
 }
 
+/// Mark an encounter exhausted: post `EVENT_EXHAUSTED`, stamp the reset clock if resetting,
+/// clear single-spawn marks, and deactivate until reset or script reactivation.
+fn exhaust<E: Env + ?Sized>(e: &mut Encounter, rt: &mut Runtime, env: &mut E) -> Result<(), Declined> {
+    env.post_signal(EVENT_EXHAUSTED);
+    if e.reset == 1 {
+        let now = env.world_time();
+        (e.last_spawn_day, e.last_spawn_time) = now;
+    }
+    for m in rt.marks.iter_mut() {
+        m[2] = 0;
+        m[1] = 0;
+    }
+    spawn_if_appropriate(e, rt, env, 0)?;
+    e.started = 0;
+    Ok(())
+}
+
 /// CSWSEncounter::RemoveFromActiveCreatureCount(rating, keep) (the rating isn't
-/// read): one creature fewer; with `keep` 1 that is all. The last one gone posts OnExhausted
-/// stamps the reset clock if the encounter resets, clears the creature list's marks and turns
-/// the encounter off until its reset (or a script) turns it on again.
+/// read): one creature fewer; with `keep` 1 that is all. Posts OnExhausted only when BOTH all
+/// active creatures are gone AND `rt.spawn_list` is empty (preventing premature/duplicate
+/// exhaustion mid-wave).
 pub fn remove_from_active<E: Env + ?Sized>(e: &mut Encounter, rt: &mut Runtime, env: &mut E, keep: u32) -> Result<(), Declined> {
     if e.number_spawned == 0 {
         return Ok(());
     }
     e.number_spawned = e.number_spawned.wrapping_sub(1);
-    if keep != 1 && e.number_spawned == 0 {
-        env.post_signal(EVENT_EXHAUSTED);
-        if e.reset == 1 {
-            let now = env.world_time();
-            (e.last_spawn_day, e.last_spawn_time) = now;
-        }
-        for m in rt.marks.iter_mut() {
-            m[2] = 0;
-            m[1] = 0;
-        }
-        spawn_if_appropriate(e, rt, env, 0)?;
-        e.started = 0;
+    if keep != 1 && e.number_spawned == 0 && rt.spawn_list.is_empty() {
+        exhaust(e, rt, env)?;
     }
     Ok(())
 }
 
+/// Encounter anchor position for `non_visible_location` fallback: prefers the encounter object's
+/// own position when non-zero, else the first spawn point, else the trigger polygon's centroid.
+fn fallback_anchor(e: &Encounter) -> [f32; 3] {
+    let pos = e.object.position();
+    if pos[0] != 0.0 || pos[1] != 0.0 || pos[2] != 0.0 {
+        return pos;
+    }
+    if let Some(p) = e.spawn_points.first() {
+        return [word(p[0]), word(p[1]), word(p[2])];
+    }
+    if !e.points.is_empty() {
+        let n = e.points.len() as f64;
+        let (mut sx, mut sy, mut sz) = (0.0f64, 0.0f64, 0.0f64);
+        for p in &e.points {
+            sx += wide(word(p[0]));
+            sy += wide(word(p[1]));
+            sz += wide(word(p[2]));
+        }
+        return [(sx / n) as f32, (sy / n) as f32, (sz / n) as f32];
+    }
+    pos
+}
+
 /// CSWSEncounter::SpawnCreatureFromSpawnList: the head of the spawn list becomes a
-/// creature, one per call. With spawn points the creature goes to the current point (rotating
-/// to the next after `per_point` creatures), within 20 m of it and facing as the point does
-/// without, or when that finds no room, near the encounter out of sight of the players (40 m).
-/// A failed load or a place nowhere leaves the list as it was (the next call tries again).
+/// creature, one per call. Guarded on `e.active != 0`. With spawn points the creature goes to
+/// the current point (even when `last_entered == INVALID`, rotating after `per_point.max(1)`
+/// creatures), within 20 m of it and facing as the point does; without, or when that finds no
+/// room, near the encounter out of sight of the players (40 m). A missing/invalid template is
+/// popped so it does not head-of-line stall the rest of the wave; a temporary placement failure
+/// discards the creature and retries next tick.
 pub fn spawn_creature<E: Env + ?Sized>(e: &mut Encounter, rt: &mut Runtime, env: &mut E) -> Result<(), Declined> {
-    if rt.spawn_list.is_empty() || !env.in_area() {
+    if e.active == 0 || rt.spawn_list.is_empty() || !env.in_area() {
         return Ok(());
     }
     let points = e.spawn_points.len() as i32;
@@ -410,31 +436,41 @@ pub fn spawn_creature<E: Env + ?Sized>(e: &mut Encounter, rt: &mut Runtime, env:
     let mut direction = [1.0f32, 0.0, 0.0];
     let mut location = [0.0f32; 3];
     if use_points {
-        let entered = env.creature_position(e.last_entered);
+        let points_u = points as u32;
         if rt.per_point == 0 {
-            rt.per_point = (rt.spawn_list.len() as i32 / points) as u32;
+            rt.per_point = (rt.spawn_list.len() as i32 / points).max(1) as u32;
         }
-        if rt.at_point == rt.per_point {
-            rt.point = rt.point.wrapping_add(1);
+        if rt.at_point >= rt.per_point {
+            rt.point = (rt.point.wrapping_add(1)) % points_u;
             rt.at_point = 0;
-            if points <= rt.point as i32 {
-                rt.point = 0;
+        } else if rt.point >= points_u {
+            rt.point %= points_u;
+        }
+        let p = &e.spawn_points[rt.point as usize];
+        location = [word(p[0]), word(p[1]), word(p[2])];
+        let angle = (HALF_PI - wide(word(p[3]))) as f32;
+        let sin = (wide(angle).sin()) as f32;
+        let cos = (wide(angle).cos()) as f32;
+        direction = normalize([cos, sin, 0.0]);
+    }
+    let (head, creature) = loop {
+        let Some(&head) = rt.spawn_list.first() else {
+            // Every remaining entry failed template loading: if all spawned creatures are already
+            // gone on a started encounter, complete exhaustion rather than softlocking.
+            if e.started == 1 && e.number_spawned == 0 {
+                exhaust(e, rt, env)?;
             }
+            return Ok(());
+        };
+        if let Some(creature) = env.create(&head.resref) {
+            break (head, creature);
         }
-        if entered.is_some() {
-            let Some(p) = e.spawn_points.get(rt.point as usize) else {
-                return Err(Declined("the spawn point index is past the points"));
-            };
-            location = [word(p[0]), word(p[1]), word(p[2])];
-            let angle = (HALF_PI - wide(word(p[3]))) as f32;
-            let sin = (wide(angle).sin()) as f32;
-            let cos = (wide(angle).cos()) as f32;
-            direction = normalize([cos, sin, 0.0]);
-        }
+        // Invalid/missing template: drop it instead of head-of-line stalling the entire wave.
+        rt.spawn_list.remove(0);
+    };
+    if use_points {
         rt.at_point = rt.at_point.wrapping_add(1);
     }
-    let head = rt.spawn_list[0];
-    let Some(creature) = env.create(&head.resref) else { return Ok(()) };
     env.bind(creature);
     let mut out = [0.0f32; 3];
     let mut placed: Option<[f32; 3]> = None;
@@ -447,7 +483,10 @@ pub fn spawn_creature<E: Env + ?Sized>(e: &mut Encounter, rt: &mut Runtime, env:
         }
     }
     if !use_points || safe_failed {
-        let near = e.object.position();
+        let near = fallback_anchor(e);
+        // Reset sentinel before querying so a failing `non_visible_location` that leaves `out`
+        // untouched never places the creature at `(0, 0, 0)` or a stale point.
+        out = [-1.0, -1.0, -1.0];
         if env.non_visible_location(creature, near, NON_VISIBLE_RANGE, &mut out) == 1 || out != [-1.0, -1.0, -1.0] {
             placed = Some([out[0], out[1], env.height(out)]);
         }
@@ -496,7 +535,7 @@ pub fn ai_update<E: Env + ?Sized>(e: &mut Encounter, rt: &mut Runtime, env: &mut
     let (_, since_heartbeat) = env.subtract(now, (e.heartbeat_day, e.heartbeat_time));
     rt.last_update = now;
     rt.update_ms = since_update;
-    if e.spawn_option == 1 && e.reset == 1 && e.last_spawn_day != 0 && e.last_spawn_time != 0 {
+    if e.spawn_option == 1 && e.reset == 1 && (e.last_spawn_day != 0 || e.last_spawn_time != 0) {
         let (days, ms) = env.subtract(now, (e.last_spawn_day, e.last_spawn_time));
         if e.reset_time.wrapping_mul(1000) <= ms || days != 0 {
             let limited = (e.current_spawns as i32) < (e.respawns as i32);

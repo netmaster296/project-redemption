@@ -51,6 +51,7 @@ pub struct World {
     pub keys_tried: Vec<(u32, u32)>,
     pub doors: HashMap<u32, (u32, u32)>,
     pub powered: HashMap<u32, u32>,
+    pub plot: HashSet<u32>,
     pub equip_answer: u32,
     pub unequip_answer: u32,
     pub equips: Vec<(u32, u32, u32)>,
@@ -296,6 +297,9 @@ impl DoorWorld for World {
     }
     fn powered_weapon(&mut self, _id: u32, slot: u32) -> Checked<Option<u32>> {
         Ok(self.powered.get(&slot).copied())
+    }
+    fn is_plot(&mut self, id: u32) -> Checked<bool> {
+        Ok(self.plot.contains(&id))
     }
 }
 

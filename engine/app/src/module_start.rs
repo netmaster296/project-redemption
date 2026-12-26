@@ -56,6 +56,12 @@ pub fn start_new_module<S: StartModule + ?Sized>(s: &mut S, module: &[u8]) -> u3
     if s.module_change() == 1 {
         return 0;
     }
+    s.add_modules_directory();
+    if !s.exists(module, TYPE_MOD) && !s.exists(module, TYPE_RIM) {
+        s.remove_modules_directory();
+        return 0;
+    }
+    s.remove_modules_directory();
     let hint = s.next_load_screen_hint(module);
     s.set_load_screen_hint(hint);
     s.set_load_screen_hint_update_timer(0);
@@ -64,21 +70,17 @@ pub fn start_new_module<S: StartModule + ?Sized>(s: &mut S, module: &[u8]) -> u3
     s.close_dialog();
     s.stop_all_one_shots();
     s.play_load_module_movies();
-    s.add_modules_directory();
-    if !s.exists(module, TYPE_MOD) && !s.exists(module, TYPE_RIM) {
-        s.remove_modules_directory();
-        return 0;
-    }
-    s.remove_modules_directory();
     s.set_module_change(1);
     s.set_pifo_ok(1);
     s.run_area_exit_script();
     if s.save_players_pifo() == 0 {
         s.set_pifo_ok(0);
+        s.set_module_change(0);
         return 0;
     }
     if s.save_module_state() == 0 {
         s.set_pifo_ok(0);
+        s.set_module_change(0);
         return 0;
     }
     let table = s.load_modulesave().unwrap_or(0);
@@ -89,7 +91,11 @@ pub fn start_new_module<S: StartModule + ?Sized>(s: &mut S, module: &[u8]) -> u3
     if table != 0 {
         s.delete_table(table);
     }
-    s.execute_load_module(module)
+    let loaded = s.execute_load_module(module);
+    if loaded == 0 {
+        s.set_module_change(0);
+    }
+    loaded
 }
 
 /// What ExecuteLoadModule calls.
@@ -327,7 +333,7 @@ pub trait CharacterIn {
 
 pub fn character_in<C: CharacterIn + ?Sized>(c: &mut C, player: Handle, from_ifo: u32) -> u32 {
     let module = c.module();
-    let enter = c.new_event();
+    let enter = if module != 0 { c.new_event() } else { 0 };
     let mut dying = 0;
     c.player_loaded(player);
     if from_ifo != 0 && c.player_slot(player) != u32::MAX {
@@ -338,34 +344,44 @@ pub fn character_in<C: CharacterIn + ?Sized>(c: &mut C, player: Handle, from_ifo
         let slot = c.player_slot(player);
         c.load_character_from_ifo(player, slot);
     }
-    c.set_event_type(enter, EVENT_CLIENT_ENTER);
+    if enter != 0 {
+        c.set_event_type(enter, EVENT_CLIENT_ENTER);
+    }
     if c.player_object(player) != 0 {
         let object = c.player_object(player);
         let creature = c.as_creature(object);
-        let down = if c.creature_dead(creature) == 1 {
+        let down = if creature == 0 {
+            false
+        } else if c.creature_dead(creature) == 1 {
             true
         } else {
-            let object = c.player_object(player);
-            let creature = c.as_creature(object);
             c.creature_party_member(creature) != 0 && c.current_hit_points(creature) <= 0
         };
-        if down {
+        if down && module != 0 {
             dying = c.new_event();
-            c.set_event_type(dying, EVENT_PLAYER_DYING);
-        }
-        let object = c.player_object(player);
-        let id = c.object_id(object);
-        c.set_event_object(enter, id);
-        let message = c.message();
-        let object = c.player_object(player);
-        let creature = c.as_creature(object);
-        for (p, field_48, player_id) in c.players() {
-            if p != 0 && field_48 != 0 && message != 0 {
-                let creature_id = c.object_id(creature);
-                c.send_creature_to(message, player_id, creature_id);
+            if dying != 0 {
+                c.set_event_type(dying, EVENT_PLAYER_DYING);
             }
         }
-    } else {
+        if enter != 0 {
+            let object = c.player_object(player);
+            let id = c.object_id(object);
+            c.set_event_object(enter, id);
+        }
+        if creature != 0 {
+            let message = c.message();
+            let object = c.player_object(player);
+            let creature = c.as_creature(object);
+            if creature != 0 {
+                for (p, field_48, player_id) in c.players() {
+                    if p != 0 && field_48 != 0 && message != 0 {
+                        let creature_id = c.object_id(creature);
+                        c.send_creature_to(message, player_id, creature_id);
+                    }
+                }
+            }
+        }
+    } else if enter != 0 {
         c.set_event_object(enter, crate::INVALID);
     }
     if module == 0 {
@@ -373,12 +389,16 @@ pub fn character_in<C: CharacterIn + ?Sized>(c: &mut C, player: Handle, from_ifo
     }
     let module_id = c.module_id(module);
     let player_id = c.player_id(player);
-    c.add_event(player_id, module_id, enter);
+    if enter != 0 {
+        c.add_event(player_id, module_id, enter);
+    }
     if dying != 0 {
         let module_id = c.module_id(module);
         let object = c.player_object(player);
-        let id = c.object_id(object);
-        c.add_event(id, module_id, dying);
+        if object != 0 {
+            let id = c.object_id(object);
+            c.add_event(id, module_id, dying);
+        }
     }
     let character = c.player_character_id(player);
     let creature = c.creature_by_id(character);
@@ -517,10 +537,11 @@ mod tests {
             self.change
         }
         fn set_module_change(&mut self, v: u32) {
-            self.log.push(format!("= {v}"));
+            self.change = v;
+            self.log.push(format!("change = {v}"));
         }
         fn set_pifo_ok(&mut self, v: u32) {
-            self.log.push(format!("= {v}"));
+            self.log.push(format!("pifo_ok = {v}"));
         }
         fn next_load_screen_hint(&mut self, _m: &[u8]) -> u32 {
             42
@@ -586,15 +607,18 @@ mod tests {
         let mut s = Start { change: 1, ..Default::default() };
         assert_eq!(start_new_module(&mut s, b"202tel"), 0);
         assert!(s.log.is_empty());
+        // Missing module returns 0 BEFORE touching dialogs, audio, or load movies.
         let mut s = Start { files: vec![], ..Default::default() };
         assert_eq!(start_new_module(&mut s, b"nowhere"), 0);
-        assert_eq!(s.log, ["hint 42", "movies", "MODULES: added", "exists 0x7db", "exists 0xbba", "MODULES: removed"]);
+        assert_eq!(s.log, ["MODULES: added", "exists 0x7db", "exists 0xbba", "MODULES: removed"]);
+        assert_eq!(s.change, 0);
         let mut s = Start { files: vec![TYPE_RIM], pifo: 1, state: 1, table: Some(0x54), module: true, autosave: 0, ..Default::default() };
         assert_eq!(start_new_module(&mut s, b"202tel"), 1);
         assert_eq!(
-            s.log[3..],
+            s.log,
             [
-                "exists 0x7db", "exists 0xbba", "MODULES: removed", "= 1", "= 1", "internal", "pifo", "module state",
+                "MODULES: added", "exists 0x7db", "exists 0xbba", "MODULES: removed",
+                "hint 42", "movies", "change = 1", "pifo_ok = 1", "internal", "pifo", "module state",
                 "cleanup 0x54", "table 0x54 deleted", "ExecuteLoadModule 202tel",
             ]
         );
@@ -605,10 +629,14 @@ mod tests {
         let mut s = Start { files: vec![TYPE_MOD], pifo: 1, state: 1, table: Some(5), module: true, autosave: 1, ..Default::default() };
         start_new_module(&mut s, b"m");
         assert!(s.log.iter().any(|l| l == "DoPCAutosave 0x5"));
-        // The pifo failing: cleared, 0, the module change left set.
+        // Failing pifo or module state resets BOTH pifo_ok and module_change so transitions never soft-lock.
         let mut s = Start { files: vec![TYPE_MOD], pifo: 0, ..Default::default() };
         assert_eq!(start_new_module(&mut s, b"m"), 0);
-        assert_eq!(s.log.last().unwrap(), "= 0");
+        assert_eq!(s.change, 0);
+        assert!(s.log.ends_with(&["pifo_ok = 0".to_string(), "change = 0".to_string()]), "{:?}", s.log);
+        let mut s = Start { files: vec![TYPE_MOD], pifo: 1, state: 0, ..Default::default() };
+        assert_eq!(start_new_module(&mut s, b"m"), 0);
+        assert_eq!(s.change, 0);
     }
 
 }

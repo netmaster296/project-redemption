@@ -153,10 +153,16 @@ pub struct Sources {
     pub truncated: bool,
 }
 
+/// Maximum number of resource source entries accepted from a single BNXK frame.
+pub const MAX_SOURCES: usize = 4096;
+
 pub fn decode_sources(frame: &[u8]) -> Result<Sources, DecodeError> {
     let mut rest = body(frame, BnxKind::Sources)?;
     let mut sources = Vec::new();
     while !rest.is_empty() {
+        if sources.len() >= MAX_SOURCES {
+            return Err(DecodeError::Invalid("too many sources"));
+        }
         let [kind, class, len, tail @ ..] = rest else {
             return Ok(Sources { sources, truncated: true });
         };

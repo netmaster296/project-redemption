@@ -140,6 +140,7 @@ pub fn set_pause_state<P: Pause + ?Sized>(p: &mut P, kind: u8, on: u32) {
         let s = p.snapshot_time(t);
         p.set_last_snapshot(t, s);
     };
+    let remaining = active_pause_state(p.flags());
     if kind == PLAYER {
         p.pause_timer(Timer::Pause);
         reprocess_exclusion_list_actions(p, kind);
@@ -148,7 +149,7 @@ pub fn set_pause_state<P: Pause + ?Sized>(p: &mut P, kind: u8, on: u32) {
         p.set_snapshot_time(Timer::Timestop);
         current(p, Timer::Pause);
         current(p, Timer::Timestop);
-        if active_pause_state(p.flags()) != 1 {
+        if remaining != 1 {
             p.set_snapshot_time(Timer::World);
             current(p, Timer::World);
             p.unpause_timer(Timer::World);
@@ -157,8 +158,32 @@ pub fn set_pause_state<P: Pause + ?Sized>(p: &mut P, kind: u8, on: u32) {
         p.unpause_timer(Timer::Pause);
     } else if kind == MODULE {
         p.pause_timer(Timer::Timestop);
+        if remaining == 0 {
+            p.pause_timer(Timer::Pause);
+            reprocess_exclusion_list_actions(p, kind);
+            p.reset_timer(Timer::Timestop, Timer::World);
+            p.reset_timer(Timer::Pause, Timer::World);
+            p.set_snapshot_time(Timer::World);
+            p.set_snapshot_time(Timer::Timestop);
+            p.set_snapshot_time(Timer::Pause);
+            current(p, Timer::Pause);
+            current(p, Timer::Timestop);
+            current(p, Timer::World);
+            p.unpause_timer(Timer::World);
+            p.unpause_timer(Timer::Timestop);
+            p.unpause_timer(Timer::Pause);
+        } else {
+            // PLAYER pause is still active: keep World & Timestop paused and leave Pause running.
+            reprocess_exclusion_list_actions(p, kind);
+            p.reset_timer(Timer::Timestop, Timer::World);
+            p.set_snapshot_time(Timer::Timestop);
+            current(p, Timer::Timestop);
+        }
+    } else if kind & (PLAYER | MODULE) == (PLAYER | MODULE) {
+        p.pause_timer(Timer::Timestop);
         p.pause_timer(Timer::Pause);
-        reprocess_exclusion_list_actions(p, kind);
+        reprocess_exclusion_list_actions(p, PLAYER);
+        reprocess_exclusion_list_actions(p, MODULE);
         p.reset_timer(Timer::Timestop, Timer::World);
         p.reset_timer(Timer::Pause, Timer::World);
         p.set_snapshot_time(Timer::World);
@@ -167,9 +192,11 @@ pub fn set_pause_state<P: Pause + ?Sized>(p: &mut P, kind: u8, on: u32) {
         current(p, Timer::Pause);
         current(p, Timer::Timestop);
         current(p, Timer::World);
-        p.unpause_timer(Timer::World);
-        p.unpause_timer(Timer::Timestop);
-        p.unpause_timer(Timer::Pause);
+        if remaining == 0 {
+            p.unpause_timer(Timer::World);
+            p.unpause_timer(Timer::Timestop);
+            p.unpause_timer(Timer::Pause);
+        }
     }
     p.send_pause_state(kind, on);
 }
@@ -219,34 +246,20 @@ pub fn excluded<P: Pause + ?Sized>(p: &mut P, id: u32) -> u32 {
 }
 
 pub fn exclude<P: Pause + ?Sized>(p: &mut P, id: u32, kinds: u8) {
-    if kinds == 0 {
-        return;
+    if kinds & PLAYER != 0 && !p.list(List::Player).contains(&id) {
+        p.list_add_tail(List::Player, id);
     }
-    let list = if kinds & PLAYER != 0 {
-        List::Player
-    } else if kinds & MODULE != 0 {
-        List::Module
-    } else {
-        return;
-    };
-    if !p.list(list).contains(&id) {
-        p.list_add_tail(list, id);
+    if kinds & MODULE != 0 && !p.list(List::Module).contains(&id) {
+        p.list_add_tail(List::Module, id);
     }
 }
 
 pub fn include<P: Pause + ?Sized>(p: &mut P, id: u32, kinds: u8) {
-    if kinds == 0 {
-        return;
+    if kinds & PLAYER != 0 && p.list(List::Player).contains(&id) {
+        p.list_remove(List::Player, id);
     }
-    let list = if kinds & MODULE != 0 {
-        List::Module
-    } else if kinds & PLAYER != 0 {
-        List::Player
-    } else {
-        return;
-    };
-    if p.list(list).contains(&id) {
-        p.list_remove(list, id);
+    if kinds & MODULE != 0 && p.list(List::Module).contains(&id) {
+        p.list_remove(List::Module, id);
     }
 }
 
@@ -273,13 +286,14 @@ pub fn update_shutdown_timer<N: ShutdownNotice + ?Sized>(n: &mut N, timer: &mut 
     if timer.left == 0 {
         return 0;
     }
-    let elapsed = now.wrapping_sub(timer.last);
-    if elapsed > timer.left {
+    let elapsed = now.saturating_sub(timer.last);
+    if elapsed >= timer.left {
         timer.left = 0;
+        timer.last = now;
         return 1;
     }
-    let left = timer.left.wrapping_sub(elapsed);
-    let crosses = |mark: u64| timer.left > mark && left < mark;
+    let left = timer.left - elapsed;
+    let crosses = |mark: u64| timer.left > mark && left <= mark;
     if crosses(WARN_FIRST) || crosses(WARN_SECOND) {
         for player in n.shutdown_players() {
             n.send_shutdown(player, (left / 1_000_000) as u32);
@@ -298,14 +312,15 @@ pub fn set_shutdown_timer(timer: &mut Countdown, last: u64, left: u64) {
 pub const TICK: u64 = 10_000_000;
 
 pub fn tick(timer: &mut Countdown, now: u64) -> u32 {
-    if timer.last == 0 {
+    if timer.last == 0 && timer.left == 0 {
         timer.last = now;
         timer.left = TICK;
         return 0;
     }
-    let elapsed = now.wrapping_sub(timer.last);
+    let elapsed = now.saturating_sub(timer.last);
     if elapsed >= timer.left {
-        timer.left = TICK;
+        let overshoot = (elapsed - timer.left) % TICK;
+        timer.left = TICK - overshoot;
         timer.last = now;
         return 1;
     }
@@ -348,7 +363,7 @@ pub fn quarter_hour<C: QuarterClock + ?Sized>(c: &mut C, q: &mut QuarterHour) ->
     }
     let delta = now.wrapping_sub(q.last);
     q.last = now;
-    q.counted = q.counted.wrapping_add(delta);
+    q.counted = q.counted.saturating_add(delta);
     if q.counted > QUARTER_HOUR_MS {
         q.counted = 0;
         q.done = 1;
@@ -533,6 +548,16 @@ mod tests {
         let mut r = Rec { flags: MODULE, ..Default::default() };
         set_pause_state(&mut r, MODULE, 5);
         assert_eq!(r.calls.last().unwrap(), "send 1 5");
+        // Lifting MODULE while PLAYER pause is still active must NOT unpause World/Timestop or reset Pause.
+        let mut r = Rec { flags: PLAYER | MODULE, ..Default::default() };
+        set_pause_state(&mut r, MODULE, 0);
+        assert_eq!(r.flags, PLAYER);
+        assert!(!r.calls.iter().any(|c| c == "unpause World" || c == "unpause Timestop" || c == "reset Pause from World"), "{:?}", r.calls);
+        // Composite unpause (PLAYER | MODULE) clears both flags and unpauses all timers.
+        let mut r = Rec { flags: PLAYER | MODULE, ..Default::default() };
+        set_pause_state(&mut r, PLAYER | MODULE, 0);
+        assert_eq!(r.flags, 0);
+        assert!(r.calls.iter().any(|c| c == "unpause World"), "{:?}", r.calls);
     }
 
     #[test]
@@ -587,17 +612,16 @@ mod tests {
     }
 
     #[test]
-    fn adding_and_removing_take_the_bits_in_opposite_orders() {
+    fn adding_and_removing_handle_player_and_module_bits_symmetrically() {
         let mut r = Rec::default();
         exclude(&mut r, 5, PLAYER | MODULE);
-        assert_eq!(r.lists, [vec![5], vec![]]);
+        assert_eq!(r.lists, [vec![5], vec![5]]);
         exclude(&mut r, 5, PLAYER);
+        assert_eq!(r.lists, [vec![5], vec![5]]);
+        include(&mut r, 5, MODULE);
         assert_eq!(r.lists, [vec![5], vec![]]);
         exclude(&mut r, 5, MODULE);
-        assert_eq!(r.lists, [vec![5], vec![5]]);
         include(&mut r, 5, PLAYER | MODULE);
-        assert_eq!(r.lists, [vec![5], vec![]]);
-        include(&mut r, 5, PLAYER);
         assert_eq!(r.lists, [vec![], vec![]]);
         include(&mut r, 5, 0);
         exclude(&mut r, 5, 4);
@@ -629,10 +653,19 @@ mod tests {
         assert_eq!(update_shutdown_timer(&mut r, &mut t, 100_000_000), 1);
         assert_eq!(t.left, 0);
         assert_eq!(update_shutdown_timer(&mut r, &mut t, 100_000_001), 0);
-        // Exactly the time left is not past it.
+        // Exact expiry triggers shutdown (1) instead of silently cancelling it forever.
         let mut t = Countdown { left: 10, last: 0 };
-        assert_eq!(update_shutdown_timer(&mut r, &mut t, 10), 0);
+        assert_eq!(update_shutdown_timer(&mut r, &mut t, 10), 1);
         assert_eq!(t.left, 0);
+        // Backward clock jump does not wrap and trigger premature shutdown.
+        let mut t = Countdown { left: 10_000, last: 500 };
+        assert_eq!(update_shutdown_timer(&mut r, &mut t, 400), 0);
+        assert_eq!(t.left, 10_000);
+        // Exact hit on WARN_SECOND fires the warning.
+        r.sent.clear();
+        let mut t = Countdown { left: WARN_SECOND + 100, last: 0 };
+        assert_eq!(update_shutdown_timer(&mut r, &mut t, 100), 0);
+        assert_eq!(r.sent, [(3, 30), (9, 30)]);
     }
 
     #[test]
@@ -644,6 +677,9 @@ mod tests {
         assert_eq!(t.left, 6_000_000);
         assert_eq!(tick(&mut t, 10_000_050), 1);
         assert_eq!(t, Countdown { left: TICK, last: 10_000_050 });
+        // Overshoot carries remainder instead of drifting.
+        assert_eq!(tick(&mut t, 20_500_050), 1);
+        assert_eq!(t, Countdown { left: TICK - 500_000, last: 20_500_050 });
     }
 
     struct Clock(Vec<u32>);

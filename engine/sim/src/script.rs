@@ -359,6 +359,7 @@ impl Runner {
             || crate::phase_b::run_custom_object_script(self, &name, self_object)
             || crate::phase_c::run_custom_object_script(self, &name, self_object)
             || crate::phase_d::run_custom_object_script(self, &name, self_object)
+            || crate::telos_ambush::run_custom_object_script(self, &name, self_object)
         {
             return Some(Ok(()));
         }
@@ -378,6 +379,16 @@ impl Runner {
         Some(self.execute(&ncs, info, None, observer, 0).0)
     }
 
+    /// Clears per-module transient runner caches/IDs on module transition so object IDs
+    /// recycled in the next module never alias stale doors, script bytecode, or engine handles.
+    pub fn clear_module_transient(&mut self) {
+        self.scripts.clear();
+        self.swinging.clear();
+        self.held.clear();
+        self.transitions.clear();
+        self.engine.clear();
+    }
+
     /// Resumes a stored script situation for `self_object` (RunScriptSituation).
     pub fn run_situation(&mut self, situation: &Situation, self_object: u32, observer: &mut dyn Observer) -> Option<Result<(), VmError>> {
         let ncs = match &situation.code {
@@ -389,7 +400,8 @@ impl Runner {
             }
             None => self.scripts.get(&self.server, &situation.script)?,
         };
-        let info = RunInfo { script: situation.script.clone(), self_object, start: situation.action.resume_at - CODE_START, depth: self.depth };
+        let start = situation.action.resume_at.checked_sub(CODE_START)?;
+        let info = RunInfo { script: situation.script.clone(), self_object, start, depth: self.depth };
         Some(self.execute(&ncs, info, Some(&situation.action), observer, 0).0)
     }
 
@@ -409,7 +421,14 @@ impl Runner {
             log.push(format!("{}{} for {:#x}{start}", "  ".repeat(info.depth as usize), info.script, info.self_object));
             log.len() - 1
         });
-        let mut vm = Vm::new(ncs).with_self(info.self_object);
+        if (self.depth as usize) >= tsl_nwscript::vm::MAX_RETURNS {
+            let err = VmError::Overflow;
+            *self.stats.errors.entry(err.code()).or_default() += 1;
+            self.stats.note_error_script(err.code(), &info.script, info.self_object);
+            observer.run_ended(&info, &Err(err));
+            return (Err(err), executed);
+        }
+        let mut vm = Vm::new(ncs).with_self(info.self_object).with_return_depth(self.depth as usize);
         vm.set_instructions_executed(executed);
         self.depth += 1;
         self.stats.scripts_running.push((info.script.clone(), info.self_object));
@@ -732,6 +751,9 @@ impl Runner {
         let _ = crate::party_world::client_party_frame(self, (elapsed_us as i32 as f64 / 1_000_000.0) as f32);
         // Not the game's: the log's answer to a dialog state nothing puts back.
         crate::dialogue::watch_gui_state(self);
+        crate::dialogue::separate_dialogue_bystanders(self);
+        // Fire deferred Post-Kreia True Sith Emperor conversation once Kreia's dialogue closes.
+        crate::phase_c::poll_pending_emperor_dlg(self);
         // Fire deferred level-up cutscene once combat has fully ended and no dialog is up (R2-23).
         if self.server.pending_level_dlg
             && self.server.dialogue.gui_state == 0

@@ -235,13 +235,15 @@ fn force_comes_back_up_to_the_cap() {
 }
 
 #[test]
-fn the_bonus_is_added_to_the_current_points_every_time() {
-    // = 3: the cap is 23, and the points written are + + the whole points
+fn force_bonus_is_not_folded_into_base_force_points() {
+    // FORCE_BONUS = 3 raises the total cap to 23 (affecting regen rate), but regeneration
+    // only adds the regenerated delta (+1) onto base FORCE_POINTS (5 -> 6, clamped to max 20)
+    // instead of folding FORCE_BONUS back into FORCE_POINTS every tick.
     let mut w = Fake { max_force: 20, ..Fake::regen() }.with(FORCE_POINTS, 5).with(FORCE_BONUS, 3).with(ELAPSED, 1000).with(ALIGNMENT, 50);
     w.table.insert("FPRegenTime", 23.0);
     regenerate_force(&mut w);
-    // 1.0 / 23 x 23 = 1.0 (53-bit), x 1.0000000475 -> 1.0f.
-    assert_eq!(w.field(FORCE_POINTS), 9);
+    assert_eq!(w.field(FORCE_POINTS), 6);
+    assert_eq!(w.field(FORCE_BONUS), 3);
 }
 
 #[test]
@@ -615,4 +617,32 @@ fn restart_heartbeat_keeps_the_world_time_now() {
     restart_heartbeat(&mut w);
     assert_eq!((w.field(HEARTBEAT_DAY), w.field(HEARTBEAT_MS)), (7, 1234));
     assert!(w.now.is_empty());
+}
+
+#[test]
+fn spawn_in_heartbeat_perception_persists_timestamp_so_it_throttles() {
+    let mut w = Fake {
+        now: vec![(1, 5000), (1, 5000), (1, 5100), (1, 5100)],
+        rands: vec![10, 20, 30],
+        ..Fake::regen()
+    }
+    .with(SPAWNED, 1)
+    .with(PARTY_MEMBER, 0)
+    .with(HEARTBEAT_DAY, 1)
+    .with(HEARTBEAT_MS, 5000)
+    .with(HEARTBEAT_INTERVAL, 6000)
+    .with(PERCEPTION_DAY, 1)
+    .with(PERCEPTION_MS, 5000)
+    .with(PARTY_PERCEPTION_DAY, 1)
+    .with(PARTY_PERCEPTION_MS, 1000)
+    .with(PARTY_PERCEPTION_INTERVAL, 500);
+    // 4000ms elapsed >= 500ms: runs UpdateVisibleList(1) and MUST persist (1, 5000).
+    spawn_in_heartbeat_perception(&mut w, 1);
+    assert_eq!((w.field(PARTY_PERCEPTION_DAY), w.field(PARTY_PERCEPTION_MS)), (1, 5000));
+    let count_after_first = w.calls.iter().filter(|c| matches!(c, Call::UpdateVisibleList(1))).count();
+    assert_eq!(count_after_first, 1);
+    // 100ms later (< new interval >= 300ms): must NOT run UpdateVisibleList(1) again!
+    spawn_in_heartbeat_perception(&mut w, 1);
+    let count_after_second = w.calls.iter().filter(|c| matches!(c, Call::UpdateVisibleList(1))).count();
+    assert_eq!(count_after_second, 1);
 }

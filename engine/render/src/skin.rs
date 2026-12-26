@@ -192,7 +192,7 @@ fn skin_vertex(row: &Row, table: &[i16], frames: &BoneFrames, slot_of: impl Fn(u
         }
         let Some(slot) = slot_of(k) else { continue };
         let Some(&node) = table.get(slot) else { continue };
-        let node = node as usize;
+        let Ok(node) = usize::try_from(node) else { continue };
         let (Some(pos), Some(m)) = (frames.positions.get(node), frames.matrices.get(node)) else { continue };
         let turned = mat_apply(m, row.position);
         let s = add(turned, *pos);
@@ -219,9 +219,16 @@ pub fn cpu_skin(rows: &[Row], table: &[i16], frames: &BoneFrames, lists: &[Vec<u
     for list in lists {
         for &i in list {
             let Some(row) = rows.get(i as usize) else { continue };
-            let (p, n, _) = skin_vertex(row, table, frames, |k| (row.slots[k] >= 0.0).then_some(row.slots[k] as i64 as usize));
-            out.positions[i as usize] = p;
-            out.normals[i as usize] = n;
+            let (p, n, folded) = skin_vertex(row, table, frames, |k| (row.slots[k] >= 0.0).then_some(row.slots[k] as i64 as usize));
+            // Preserve rest-pose geometry when a vertex has zero/unmapped bone weights (e.g.
+            // retail `n_jedirobef.mdl` torso/arms 0-bone skin meshes) instead of collapsing to (0,0,0).
+            if folded {
+                out.positions[i as usize] = p;
+                out.normals[i as usize] = n;
+            } else {
+                out.positions[i as usize] = row.position;
+                out.normals[i as usize] = row.normal;
+            }
         }
     }
     for &i in extra {
@@ -230,12 +237,13 @@ pub fn cpu_skin(rows: &[Row], table: &[i16], frames: &BoneFrames, lists: &[Vec<u
         let words: Vec<u16> = row.slots.iter().flat_map(|s| [(s.to_bits() & 0xffff) as u16, (s.to_bits() >> 16) as u16]).collect();
         let mut acc_p = [0.0f32; 3];
         let mut acc_n = [0.0f32; 3];
+        let mut folded = false;
         for (&w, &word) in row.weights.iter().zip(&words) {
             if w == 0.0 {
                 continue;
             }
             let Some(&node) = table.get(word as usize) else { continue };
-            let node = node as usize;
+            let Ok(node) = usize::try_from(node) else { continue };
             let (Some(pos), Some(m)) = (frames.positions.get(node), frames.matrices.get(node)) else { continue };
             let s = add(mat_apply(m, row.position), *pos);
             for (a, v) in acc_p.iter_mut().zip(s) {
@@ -247,6 +255,11 @@ pub fn cpu_skin(rows: &[Row], table: &[i16], frames: &BoneFrames, lists: &[Vec<u
                 let c = w * v;
                 *a += c;
             }
+            folded = true;
+        }
+        if !folded {
+            acc_p = row.position;
+            acc_n = row.normal;
         }
         if let Some(bump) = shell {
             // The product is stored as a float, then added.
@@ -731,5 +744,30 @@ mod tests {
         cpu_skin(&rows, &table, &frames, &[], &[0], Some(0.5), &mut shell);
         assert_eq!(shell.positions[0], [1.0, 2.0, 3.5]);
         assert_eq!(shell.normals[0], [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn zero_bone_skin_preserves_rest_pose_instead_of_collapsing_to_origin() {
+        // Models retail `n_jedirobef.mdl` torso/arms skin meshes whose bone_map has 0 valid entries
+        // (all vertex weights == 0.0, empty slot table).
+        let frames = BoneFrames::default();
+        let rows = [
+            Row { position: [0.35, -0.12, 1.25], normal: [0.0, 1.0, 0.0], weights: [0.0; 4], slots: [-1.0; 4] },
+            Row { position: [-0.42, 0.08, 1.10], normal: [0.0, 0.0, 1.0], weights: [0.0; 4], slots: [-1.0; 4] },
+        ];
+        let mut out = Skinned::default();
+        cpu_skin(&rows, &[], &frames, &[vec![0, 1]], &[], None, &mut out);
+        assert_eq!(out.positions[0], [0.35, -0.12, 1.25]);
+        assert_eq!(out.normals[0], [0.0, 1.0, 0.0]);
+        assert_eq!(out.positions[1], [-0.42, 0.08, 1.10]);
+        assert_eq!(out.normals[1], [0.0, 0.0, 1.0]);
+
+        // Extra shell list on a 0-bone mesh must also bump from rest pose along rest normal.
+        let mut shell = Skinned::default();
+        cpu_skin(&rows, &[], &frames, &[], &[0], Some(0.1), &mut shell);
+        for (got, want) in shell.positions[0].iter().zip([0.35f32, -0.02, 1.25]) {
+            assert!((got - want).abs() < 1e-6, "got {got}, want {want}");
+        }
+        assert_eq!(shell.normals[0], [0.0, 1.0, 0.0]);
     }
 }

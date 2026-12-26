@@ -74,13 +74,25 @@ struct PbrVertexOut {
     @location(5) local_pos: vec3<f32>,
 };
 
+fn pbr_normal_matrix(m: mat4x4<f32>) -> mat3x3<f32> {
+    let c0 = m[0].xyz;
+    let c1 = m[1].xyz;
+    let c2 = m[2].xyz;
+    let adj = mat3x3<f32>(cross(c1, c2), cross(c2, c0), cross(c0, c1));
+    let det = dot(c0, adj[0]);
+    if (abs(det) <= 1e-12) {
+        return mat3x3<f32>(c0, c1, c2);
+    }
+    return adj * (1.0 / det);
+}
+
 @vertex
 fn vs_pbr(v: PbrVertexIn) -> PbrVertexOut {
     var out: PbrVertexOut;
     let world = draw.model * vec4<f32>(v.position, 1.0);
     out.clip = globals.view_proj * world;
     out.world_pos = world.xyz;
-    let n = (draw.model * vec4<f32>(v.normal, 0.0)).xyz;
+    let n = pbr_normal_matrix(draw.model) * v.normal;
     let t = (draw.model * vec4<f32>(v.tangent.xyz, 0.0)).xyz;
     let n_len = length(n);
     let t_len = length(t);
@@ -153,7 +165,14 @@ fn pbr_fbm(p: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    // Hoist all implicit-derivative texture samples into uniform control flow before any
+    // non-uniform `discard` or per-fragment branch (strict WGSL/WebGPU uniformity compliance).
     let base_sample = textureSample(base_color_tex, tex_sampler, in.uv0);
+    let mr_sample = textureSample(metallic_roughness_tex, tex_sampler, in.uv0);
+    let occ_sample = textureSample(occlusion_tex, tex_sampler, in.uv0).r;
+    let emissive_sample = srgb_to_linear(textureSample(emissive_tex, tex_sampler, in.uv0).rgb);
+    let nm_sample = textureSample(normal_tex, tex_sampler, in.uv0).xyz;
+
     let alpha = base_sample.a * draw.base_color.a;
     if (draw.emissive_alpha.w >= 0.0 && alpha < draw.emissive_alpha.w) {
         discard;
@@ -162,10 +181,8 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
         discard;
     }
 
-    var albedo = srgb_to_linear(base_sample.rgb) * srgb_to_linear(draw.base_color.rgb);
-    let mr_sample = textureSample(metallic_roughness_tex, tex_sampler, in.uv0);
-    let occ_sample = textureSample(occlusion_tex, tex_sampler, in.uv0).r;
-    let emissive_sample = srgb_to_linear(textureSample(emissive_tex, tex_sampler, in.uv0).rgb);
+    // glTF 2.0 baseColorFactor is already linear; only sRGB-encoded base_color_tex needs srgb_to_linear.
+    var albedo = srgb_to_linear(base_sample.rgb) * max(draw.base_color.rgb, vec3<f32>(0.0));
 
     // Clamp minimum roughness to 0.10 to keep highlights grounded and MSAA-clean.
     var roughness = clamp(mr_sample.g * draw.pbr_params.y, 0.10, 1.0);
@@ -233,7 +250,8 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     }
 
     // Construct orthonormal TBN and apply tangent-space normal map.
-    var n_geom = normalize(in.world_normal);
+    let ng_len_sq = dot(in.world_normal, in.world_normal);
+    var n_geom = select(vec3<f32>(0.0, 0.0, 1.0), in.world_normal * inverseSqrt(ng_len_sq), ng_len_sq > 1e-10);
     if (!front_facing) {
         n_geom = -n_geom;
     }
@@ -243,18 +261,23 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     if (t_len_sq > 1e-6) {
         let t = t_raw * inverseSqrt(t_len_sq);
         let b = cross(n_geom, t) * select(1.0, -1.0, in.world_tangent.w < 0.0);
-        let nm_tex = textureSample(normal_tex, tex_sampler, in.uv0).xyz * 2.0 - vec3<f32>(1.0);
+        let nm_tex = nm_sample * 2.0 - vec3<f32>(1.0);
         var ts = vec3<f32>(nm_tex.xy * draw.pbr_params.z, nm_tex.z);
         // Reconstruct Z if normal map was stored with 2 channels or unnormalized.
         let xy2 = dot(ts.xy, ts.xy);
         if (ts.z <= 0.0 && xy2 < 1.0) {
             ts.z = sqrt(max(1.0 - xy2, 0.0));
         }
-        let ts_n = normalize(ts);
-        n = normalize(t * ts_n.x + b * ts_n.y + n_geom * ts_n.z);
+        let ts_len_sq = dot(ts, ts);
+        let ts_n = select(vec3<f32>(0.0, 0.0, 1.0), ts * inverseSqrt(ts_len_sq), ts_len_sq > 1e-10);
+        let wn = t * ts_n.x + b * ts_n.y + n_geom * ts_n.z;
+        let wn_len_sq = dot(wn, wn);
+        n = select(n_geom, wn * inverseSqrt(wn_len_sq), wn_len_sq > 1e-10);
     }
 
-    let v = normalize(globals.camera.xyz - in.world_pos);
+    let to_cam = globals.camera.xyz - in.world_pos;
+    let cam_len_sq = dot(to_cam, to_cam);
+    let v = select(vec3<f32>(0.0, 0.0, 1.0), to_cam * inverseSqrt(cam_len_sq), cam_len_sq > 1e-10);
     let n_dot_v = max(dot(n, v), 0.001);
 
     // KOTOR II cohesive matte realism: zero glossy plastic sheen on wool, linen, leather, or skin!
@@ -302,7 +325,9 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
         let n_dot_l = max(raw_n_dot_l, 0.0);
 
         if (n_dot_l > 0.0) {
-            let h = normalize(v + l);
+            let h_raw = v + l;
+            let h_len_sq = dot(h_raw, h_raw);
+            let h = select(n, h_raw * inverseSqrt(h_len_sq), h_len_sq > 1e-10);
             let n_dot_h = max(dot(n, h), 0.0);
             let h_dot_v = max(dot(h, v), 0.0);
 
@@ -343,7 +368,8 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 
     // Grounded emissive response: steady 1.05x on signage/consoles/props; 2.8 Hz furnace-heart
     // HDR overdrive ONLY when bit 1 of `hemi_sky.w` is set (Prototype Mining Furnace Boss).
-    let emissive_base = emissive_sample * srgb_to_linear(draw.emissive_alpha.rgb);
+    // glTF 2.0 emissiveFactor is already linear; only emissive_tex needs srgb_to_linear.
+    let emissive_base = emissive_sample * max(draw.emissive_alpha.rgb, vec3<f32>(0.0));
     let has_emissive = max(draw.emissive_alpha.r, max(draw.emissive_alpha.g, draw.emissive_alpha.b)) > 0.001;
     let flags_em = u32(max(draw.hemi_sky.w, 0.0) + 0.5);
     let furnace_pulse_on = has_emissive && ((flags_em & 2u) != 0u);
@@ -351,8 +377,10 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     let emissive_scale = select(select(1.0, 1.05, has_emissive), 2.4 * furnace_throb, furnace_pulse_on);
     let emissive = emissive_base * emissive_scale + wound_ember;
 
-    // Subtle ground-contact darkening near base (`local_pos.z` in 0..0.32m) anchors static props.
-    let contact_ao = mix(0.76, 1.0, smoothstep(0.0, 0.32, in.local_pos.z));
+    // Subtle ground-contact darkening near base (`local_pos.z` in 0..0.32m) anchors static props
+    // and bodies, but is disabled on attached head meshes (`draw.trauma.w > 0.5`) whose local
+    // origin sits at headhook so the chin/neck does not darken by 24% against the torso.
+    let contact_ao = select(mix(0.76, 1.0, smoothstep(0.0, 0.32, in.local_pos.z)), 1.0, draw.trauma.w > 0.5);
     var linear_col = (ambient_diff + ambient_spec) * contact_ao + direct_lo + rim + emissive;
 
     // Gentle shoulder roll-off keeps midtones 100% cohesive with vanilla KOTOR II rooms & characters.
@@ -360,6 +388,11 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     linear_col = linear_col / (1.0 + 0.28 * peak);
 
     var rgb = linear_to_srgb(linear_col);
+    // Match vanilla Force Sight monochrome luminance scaling (`SIGHT_SCALE = 0.65`) when active.
+    if (globals.misc.z > 0.5) {
+        let luma = dot(rgb, vec3<f32>(0.30, 0.59, 0.11)) * 0.65;
+        rgb = vec3<f32>(luma);
+    }
     rgb = apply_fog(rgb, in.fog_distance);
     return vec4<f32>(rgb, alpha);
 }

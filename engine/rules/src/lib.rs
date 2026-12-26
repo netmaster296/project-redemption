@@ -45,6 +45,9 @@ pub mod tables;
 pub mod versus;
 pub mod world_timer;
 
+#[cfg(test)]
+mod regression_tests;
+
 /// The answer is left to the game: the adapter (or the function) can't be sure of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Left;
@@ -569,8 +572,8 @@ pub trait Creatures: Handles {
     fn conversation(&self, c: Self::Creature) -> u32;
     /// Whether its area changes Force point costs by position.
     fn area_has_alignment_zones(&self, c: Self::Creature) -> Answer<bool>;
-    fn alignment_zone(&self, c: Self::Creature) -> Answer<i32> {
-        if self.area_has_alignment_zones(c)? { Err(Left) } else { Ok(0) }
+    fn alignment_zone(&self, _c: Self::Creature) -> Answer<i32> {
+        Ok(0)
     }
     /// AsSWSCreature of an object (None for one that isn't a creature).
     fn object_creature(&self, o: Self::Object) -> Answer<Option<Self::Creature>>;

@@ -506,6 +506,23 @@ fn trim_base_url(base: &str) -> String {
     base.trim().trim_end_matches('/').to_string()
 }
 
+/// Validates a master directory ownership token strictly as 1..=64 ASCII hex digits so a
+/// malicious/corrupt directory response can never inject HTTP headers or curl flags.
+fn is_valid_lobby_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Validates an HTTP header name/value pair against CR/LF/NUL/control-character injection.
+fn validate_header(k: &str, v: &str) -> Result<(), String> {
+    if k.is_empty() || k.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b':') {
+        return Err("invalid HTTP header name".into());
+    }
+    if v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || (b < 0x20 && b != b'\t') || b == 0x7f) {
+        return Err("invalid HTTP header value".into());
+    }
+    Ok(())
+}
+
 /// Announces or heartbeats a live host lobby to `<directory_url>/api/v1/lobbies`.
 pub fn directory_announce(snap: &HostLobbyState, prev_token: &str) -> Result<DirectoryAck, String> {
     let url = format!("{}/api/v1/lobbies", trim_base_url(&snap.directory_url));
@@ -531,12 +548,18 @@ pub fn directory_announce(snap: &HostLobbyState, prev_token: &str) -> Result<Dir
     }
     let val = parse_json(&resp).map_err(|e| format!("bad directory JSON: {e}"))?;
     let token = val.get_str("token").unwrap_or("").to_string();
+    if !token.is_empty() && !is_valid_lobby_token(&token) {
+        return Err("directory returned invalid token format".into());
+    }
     let public_ip = val.get_str("public_ip").filter(|s| !s.is_empty()).map(str::to_string);
     Ok(DirectoryAck { token, public_ip })
 }
 
 /// Removes a host lobby cleanly from `<directory_url>/api/v1/lobbies/<id>`.
 pub fn directory_delete(directory_url: &str, lobby_id: u64, token: &str) -> Result<(), String> {
+    if !is_valid_lobby_token(token) {
+        return Err("invalid directory token".into());
+    }
     let url = format!("{}/api/v1/lobbies/{:016x}", trim_base_url(directory_url), lobby_id);
     let (status, resp) = http_request("DELETE", &url, None, &[("X-Lobby-Token", token)])?;
     if !(200..300).contains(&status) && status != 404 {
@@ -696,6 +719,38 @@ fn primary_local_ipv4() -> Option<String> {
     }
 }
 
+const ALLOWED_UPNP_SERVICES: [&str; 4] = [
+    "urn:schemas-upnp-org:service:WANIPConnection:1",
+    "urn:schemas-upnp-org:service:WANIPConnection:2",
+    "urn:schemas-upnp-org:service:WANPPPConnection:1",
+    "urn:schemas-upnp-org:service:WANPPPConnection:2",
+];
+
+fn is_private_lan_ipv4(ip: Ipv4Addr) -> bool {
+    ip.is_private() && !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !ip.is_broadcast() && !ip.is_multicast()
+}
+
+/// Extracts a literal IPv4 host from a plain `http://` URL (rejecting `https://`, userinfo `@`,
+/// hostnames, IPv6, and control/whitespace chars) to prevent SSDP/UPnP SSRF.
+fn http_url_ipv4(url: &str) -> Option<Ipv4Addr> {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let rest = url.strip_prefix("http://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((h, p)) => {
+            p.parse::<u16>().ok()?;
+            h
+        }
+        None => authority,
+    };
+    host.parse::<Ipv4Addr>().ok()
+}
+
 fn upnp_discover_location() -> Result<String, String> {
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
     sock.set_read_timeout(Some(Duration::from_millis(900))).map_err(|e| e.to_string())?;
@@ -715,14 +770,20 @@ fn upnp_discover_location() -> Result<String, String> {
     let deadline = Instant::now() + Duration::from_millis(1400);
     while Instant::now() < deadline {
         match sock.recv_from(&mut buf) {
-            Ok((n, _)) => {
+            Ok((n, src)) => {
+                // Only trust SSDP responses originating from a private RFC 1918 LAN IPv4 gateway,
+                // and require LOCATION's host to match that exact responder IP (anti-SSRF).
+                let IpAddr::V4(src_ip) = src.ip() else { continue };
+                if !is_private_lan_ipv4(src_ip) {
+                    continue;
+                }
                 let text = String::from_utf8_lossy(&buf[..n]);
                 for line in text.lines() {
                     if let Some((k, v)) = line.split_once(':')
                         && k.trim().eq_ignore_ascii_case("location")
                     {
                         let loc = v.trim();
-                        if loc.starts_with("http://") {
+                        if http_url_ipv4(loc) == Some(src_ip) {
                             return Ok(loc.to_string());
                         }
                     }
@@ -741,7 +802,9 @@ fn parse_upnp_service(xml: &str) -> Option<(String, String)> {
         let end = rest.find("</service>")?;
         let block = &rest[..end];
         if let (Some(st), Some(ctrl)) = (xml_tag_value(block, "serviceType"), xml_tag_value(block, "controlURL"))
-            && (st.contains("WANIPConnection") || st.contains("WANPPPConnection"))
+            && ALLOWED_UPNP_SERVICES.contains(&st.as_str())
+            && !ctrl.is_empty()
+            && !ctrl.chars().any(|c| c.is_control() || c.is_whitespace())
         {
             return Some((st, ctrl));
         }
@@ -759,7 +822,20 @@ fn xml_tag_value(xml: &str, tag: &str) -> Option<String> {
 }
 
 fn resolve_url(base: &str, rel: &str) -> Result<String, String> {
-    if rel.starts_with("http://") || rel.starts_with("https://") {
+    let base = base.trim();
+    let rel = rel.trim();
+    if rel.is_empty() || rel.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("invalid UPnP controlURL".into());
+    }
+    let base_ip = http_url_ipv4(base).filter(|&ip| is_private_lan_ipv4(ip)).ok_or("UPnP base URL must target a private LAN IPv4")?;
+    if rel.starts_with("https://") || rel.starts_with("//") {
+        return Err("UPnP controlURL must stay on http:// gateway LAN IP".into());
+    }
+    if rel.starts_with("http://") {
+        let rel_ip = http_url_ipv4(rel).ok_or("UPnP controlURL must use a literal IPv4 host")?;
+        if rel_ip != base_ip {
+            return Err("UPnP controlURL host mismatch (SSRF blocked)".into());
+        }
         return Ok(rel.to_string());
     }
     let rest = base.strip_prefix("http://").ok_or("non-http UPnP URL")?;
@@ -778,9 +854,15 @@ fn resolve_url(base: &str, rel: &str) -> Result<String, String> {
 /// - `https://`: invokes system `curl` (`curl.exe` on Windows with `CREATE_NO_WINDOW`) passing
 ///   the optional body over stdin so secrets never appear in command-line arguments.
 pub fn http_request(method: &str, url: &str, body: Option<&str>, headers: &[(&str, &str)]) -> Result<(u16, String), String> {
+    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err("invalid HTTP method".into());
+    }
     let url = url.trim();
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("invalid characters in URL".into());
+    }
+    for &(k, v) in headers {
+        validate_header(k, v)?;
     }
     if let Some(rest) = url.strip_prefix("http://") {
         http_plain(method, rest, body, headers)
@@ -881,10 +963,25 @@ fn decode_chunked(mut data: &[u8]) -> Vec<u8> {
 
 fn http_via_curl(method: &str, url: &str, body: Option<&str>, headers: &[(&str, &str)]) -> Result<(u16, String), String> {
     use std::process::{Command, Stdio};
+    const MAX_CURL_RESP: usize = 512 * 1024;
     let bin = if cfg!(windows) { "curl.exe" } else { "curl" };
     let mut cmd = Command::new(bin);
-    cmd.args(["--silent", "--show-error", "--connect-timeout", "5", "--max-time", "8", "-X", method, "-w", "\n%{http_code}"]);
+    cmd.args([
+        "--silent",
+        "--show-error",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "8",
+        "--max-filesize",
+        "524288",
+        "-X",
+        method,
+        "-w",
+        "\n%{http_code}",
+    ]);
     for (k, v) in headers {
+        validate_header(k, v)?;
         cmd.arg("-H").arg(format!("{k}: {v}"));
     }
     if body.is_some() {
@@ -904,15 +1001,34 @@ fn http_via_curl(method: &str, url: &str, body: Option<&str>, headers: &[(&str, 
     if let (Some(text), Some(mut stdin)) = (body, child.stdin.take()) {
         let _ = stdin.write_all(text.as_bytes());
     }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Bound stdout read to prevent OOM if a hostile HTTPS directory streams chunked output
+    // without a Content-Length header.
+    let mut out_bytes = Vec::new();
+    let mut truncated = false;
+    if let Some(stdout) = child.stdout.take() {
+        let mut limited = stdout.take((MAX_CURL_RESP + 65) as u64);
+        let _ = limited.read_to_end(&mut out_bytes);
+        if out_bytes.len() > MAX_CURL_RESP + 64 {
+            truncated = true;
+            let _ = child.kill();
+        }
+    }
+    let mut err_bytes = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(4096).read_to_end(&mut err_bytes);
+    }
+    let _ = child.wait();
+    if truncated {
+        return Err("HTTPS response exceeded 512 KB cap".into());
+    }
+    let stdout = String::from_utf8_lossy(&out_bytes);
     let (resp_body, code_str) = stdout.rsplit_once('\n').unwrap_or(("", stdout.trim()));
     let status = code_str.trim().parse::<u16>().map_err(|_| {
-        let err = String::from_utf8_lossy(&output.stderr);
+        let err = String::from_utf8_lossy(&err_bytes);
         if err.trim().is_empty() { "HTTPS request failed".to_string() } else { err.trim().to_string() }
     })?;
     if status == 0 {
-        let err = String::from_utf8_lossy(&output.stderr);
+        let err = String::from_utf8_lossy(&err_bytes);
         return Err(err.trim().to_string());
     }
     Ok((status, resp_body.to_string()))
@@ -1156,6 +1272,31 @@ mod tests {
             Some(("urn:schemas-upnp-org:service:WANIPConnection:1".into(), "/ctl/IPConn".into()))
         );
         assert_eq!(resolve_url("http://192.168.1.1:5000/rootDesc.xml", "/ctl/IPConn").unwrap(), "http://192.168.1.1:5000/ctl/IPConn");
+    }
+
+    #[test]
+    fn http_header_crlf_and_upnp_ssrf_are_blocked() {
+        // CRLF / NUL / control-char header and lobby token injection must fail before connecting.
+        assert!(!is_valid_lobby_token(""));
+        assert!(!is_valid_lobby_token("deadbeef\r\nX-Injected: 1"));
+        assert!(!is_valid_lobby_token("not-hex-xyz"));
+        assert!(is_valid_lobby_token("0123456789abcdefABCDEF"));
+        assert!(directory_delete("http://127.0.0.1:9", 1, "abc\r\nHost: evil").is_err());
+        assert!(http_request("GET", "http://127.0.0.1:9/", None, &[("X-Test", "ok\r\nEvil: 1")]).is_err());
+        assert!(http_request("GET", "http://127.0.0.1:9/", None, &[("Bad:Key", "val")]).is_err());
+
+        // UPnP SSRF: reject loopback, link-local metadata, external hosts, https://, //, and userinfo.
+        assert!(resolve_url("http://127.0.0.1:5000/desc.xml", "/ctl").is_err());
+        assert!(resolve_url("http://169.254.169.254/latest", "/meta-data").is_err());
+        assert!(resolve_url("http://192.168.1.1:5000/desc.xml", "https://evil.example/ctl").is_err());
+        assert!(resolve_url("http://192.168.1.1:5000/desc.xml", "http://127.0.0.1:8080/admin").is_err());
+        assert!(resolve_url("http://192.168.1.1:5000/desc.xml", "http://192.168.1.2:5000/ctl").is_err());
+        assert!(resolve_url("http://192.168.1.1:5000/desc.xml", "//127.0.0.1/ctl").is_err());
+        assert_eq!(http_url_ipv4("http://192.168.1.1@127.0.0.1/desc.xml"), None);
+
+        // UPnP SOAP/XML injection in serviceType must be rejected by strict allowlist.
+        let evil_xml = "<service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1\"/><evil/></serviceType><controlURL>/ctl</controlURL></service>";
+        assert_eq!(parse_upnp_service(evil_xml), None);
     }
 
     #[test]

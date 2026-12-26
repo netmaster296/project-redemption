@@ -8,6 +8,8 @@
 use crate::texture::{PixelFormat, Texture};
 use crate::{Result, bad};
 
+const MAX_DIM: u32 = 16384;
+
 pub fn parse(data: &[u8]) -> Result<Texture> {
     if data.len() < 18 {
         return Err(bad("TGA: shorter than its header"));
@@ -37,29 +39,39 @@ pub fn parse(data: &[u8]) -> Result<Texture> {
         (false, 32) => 4,
         _ => return Err(bad(format!("TGA: {bits} bits per pixel ({})", if grey { "grey" } else { "colour" }))),
     };
-    if width == 0 || height == 0 {
-        return Err(bad("TGA: zero width or height"));
+    if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
+        return Err(bad(format!("TGA: bad size {width}x{height}")));
     }
-    let start = 18 + id_length + map_length * map_entry_bits.div_ceil(8);
+    let map_bytes = map_length
+        .checked_mul(map_entry_bits.div_ceil(8))
+        .ok_or_else(|| bad("TGA: colour map size overflow"))?;
+    let start = 18usize
+        .checked_add(id_length)
+        .and_then(|v| v.checked_add(map_bytes))
+        .ok_or_else(|| bad("TGA: header size overflow"))?;
     let body = data.get(start..).ok_or_else(|| bad("TGA: header runs past the end"))?;
-    let pixels = (width * height) as usize;
-    let size = pixels * bpp;
+    let pixels = (width as usize).checked_mul(height as usize).ok_or_else(|| bad("TGA: dimensions overflow"))?;
+    let size = pixels.checked_mul(bpp).ok_or_else(|| bad("TGA: image size overflow"))?;
     let mut raw = if rle {
-        let mut out = Vec::with_capacity(size);
+        let mut out = Vec::with_capacity(size.min(body.len().saturating_mul(4)).min(65536));
         let mut at = 0;
         while out.len() < size {
             let header = *body.get(at).ok_or_else(|| bad("TGA: run-length data ends early"))?;
             at += 1;
             let count = (header & 0x7f) as usize + 1;
             if header & 0x80 != 0 {
-                let px = body.get(at..at + bpp).ok_or_else(|| bad("TGA: run-length data ends early"))?;
-                at += bpp;
-                for _ in 0..count {
+                let end = at.checked_add(bpp).ok_or_else(|| bad("TGA: run-length data ends early"))?;
+                let px = body.get(at..end).ok_or_else(|| bad("TGA: run-length data ends early"))?;
+                at = end;
+                let remaining_px = (size - out.len()).div_ceil(bpp);
+                for _ in 0..count.min(remaining_px) {
                     out.extend_from_slice(px);
                 }
             } else {
-                let run = body.get(at..at + count * bpp).ok_or_else(|| bad("TGA: run-length data ends early"))?;
-                at += count * bpp;
+                let run_bytes = count.checked_mul(bpp).ok_or_else(|| bad("TGA: run-length data ends early"))?;
+                let end = at.checked_add(run_bytes).ok_or_else(|| bad("TGA: run-length data ends early"))?;
+                let run = body.get(at..end).ok_or_else(|| bad("TGA: run-length data ends early"))?;
+                at = end;
                 out.extend_from_slice(run);
             }
         }
@@ -114,5 +126,12 @@ mod tests {
         let mut d = header(10, 2, 1, 24, 0);
         d.extend([0x81, 1, 2]);
         assert!(parse(&d).is_err());
+    }
+
+    #[test]
+    fn rejects_oom_rle_header() {
+        // 18-byte RLE TGA claiming 65535x65535 RGBA (16 GiB) or 16384x16384 (1 GiB) with no body.
+        assert!(parse(&header(10, 65535, 65535, 32, 0)).is_err());
+        assert!(parse(&header(10, 16384, 16384, 32, 0)).is_err());
     }
 }

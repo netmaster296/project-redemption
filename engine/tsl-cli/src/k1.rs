@@ -35,17 +35,26 @@ pub fn run(k2_root: &Path, args: &[String]) -> CliResult {
         k1_root = Some(PathBuf::from(args.remove(1)));
         args.remove(0);
     }
+    let has_key = |d: &Path| tsl_formats::install::resolve_path_ci(d, "chitin.key").is_file();
     let k1_root = k1_root
-        .or_else(|| crate::steam_app_folder(APP_MANIFEST, GAME_FOLDER).filter(|d| d.join("chitin.key").is_file()))
+        .or_else(|| crate::steam_app_folder(APP_MANIFEST, GAME_FOLDER).filter(|d| has_key(d)))
         .or_else(|| {
-            [
-                r"C:\GOG Games\Star Wars - KotOR",
-                r"C:\Program Files (x86)\GOG Galaxy\Games\Star Wars - KotOR",
-                r"C:\Program Files\GOG Galaxy\Games\Star Wars - KotOR",
-            ]
-            .iter()
-            .map(PathBuf::from)
-            .find(|d| d.join("chitin.key").is_file())
+            #[cfg(windows)]
+            {
+                for drive in ['C', 'D', 'E', 'F', 'G'] {
+                    for sub in [
+                        r"GOG Games\Star Wars - KotOR",
+                        r"Program Files (x86)\GOG Galaxy\Games\Star Wars - KotOR",
+                        r"Program Files\GOG Galaxy\Games\Star Wars - KotOR",
+                    ] {
+                        let dir = PathBuf::from(format!("{drive}:\\{sub}"));
+                        if has_key(&dir) {
+                            return Some(dir);
+                        }
+                    }
+                }
+            }
+            None
         })
         .ok_or("KOTOR I data not found in Steam or GOG libraries; use redemption-cli k1 --k1 DIR or TSL_K1_DIR")?;
     let arg = |i: usize| args.get(i).map(String::as_str);
@@ -108,7 +117,7 @@ pub(crate) fn definitions(install: &Install) -> CliResult<Definitions> {
 
 /// A 2DA as the game uses it: override/ first, then the BIFs.
 pub(crate) fn current_2da(install: &Install, name: &str) -> CliResult<Option<(TwoDA, &'static str)>> {
-    let loose = install.root.join("override").join(format!("{name}.2da"));
+    let loose = tsl_formats::install::resolve_path_ci(&install.root, &format!("override/{name}.2da"));
     if loose.is_file() {
         return Ok(Some((TwoDA::parse(&fs::read(loose)?)?, "override")));
     }
@@ -691,10 +700,9 @@ impl<'a> Context<'a> {
     fn survey(&self, module: &str) -> CliResult<Survey> {
         let module = module.to_ascii_lowercase();
         let mut s = Survey { module: module.clone(), ..Survey::default() };
-        let folder = self.k1.root.join("modules");
         let mut archives = Vec::new();
         for suffix in ["", "_s"] {
-            let path = folder.join(format!("{module}{suffix}.rim"));
+            let path = tsl_formats::install::resolve_path_ci(&self.k1.root, &format!("modules/{module}{suffix}.rim"));
             if path.is_file() {
                 archives.push(Archive::open(&path)?);
             } else if suffix.is_empty() {

@@ -606,12 +606,13 @@ impl StatusSummary {
             let text = desc + label::TEXT;
             let mut e = gui_menu::extent_of(w, desc + control::EXTENT)?;
             e[1] = cy - 1;
-            e[3] = if i == 7 { w.vcall(text, V_IDEAL_HEIGHT, &[])? as i32 } else { 0x1f };
+            // Row 7 (RECEIVED) reads `V_IDEAL_HEIGHT`, which is already font-scaled; only the
+            // fixed base height `0x1f` on other rows should be multiplied by `scale`.
+            e[3] = if i == 7 { w.vcall(text, V_IDEAL_HEIGHT, &[])? as i32 } else { gui_menu::ftol(f64::from(0x1f) * f64::from(scale)) };
             let out = w.scratch(16)?;
             w.tcall(F_IDEAL_SIZE, text, &[out])?;
             e[2] = w.ri32(out + 8)?;
             w.reset_scratch();
-            e[3] = gui_menu::ftol(f64::from(e[3]) * f64::from(scale));
             maxw = maxw.max(e[2]);
             set_extent(w, desc, e)?;
             let has_text = !gui_menu::text_of(w, tsl_gui::snapshot::Class::Label, desc).is_empty();
@@ -659,13 +660,19 @@ impl StatusSummary {
         let width = maxw + first_x + gui_menu::ftol(f64::from(s15) * 20.0 * f64::from(scale));
         let m = w.manager;
         let (mw, mh) = (i32::from(w.r16(m + manager::WIDTH)? as i16), i32::from(w.r16(m + manager::HEIGHT)? as i16));
-        let at = gui_menu::put_extent(w, [(mw - width) / 2, (mh - height) / 2, width, height])?;
+        // Clamp panel size & origin to viewport `[0..mw, 0..mh]` so tall/ultrawide StatusSummary
+        // modals never go negative and get culled invisible by `panel_draw` while trapping input.
+        let panel_w = width.clamp(1, mw.max(1));
+        let panel_h = height.clamp(1, mh.max(1));
+        let panel_x = ((mw - panel_w) / 2).max(0);
+        let panel_y = ((mh - panel_h) / 2).max(0);
+        let at = gui_menu::put_extent(w, [panel_x, panel_y, panel_w, panel_h])?;
         w.tcall(F_SET_EXTENT, self.p.panel, &[at])?;
         w.reset_scratch();
-        // The OK button: its y under the rows, centred on the panel.
+        // The OK button: its y under the rows (clamped inside panel on overflow), centred on the panel.
         let mut b = okx;
-        b[1] = cy;
-        b[0] = (width - b[2]) / 2;
+        b[1] = if height > panel_h { (panel_h - b[3] - 6).max(0) } else { cy };
+        b[0] = ((panel_w - b[2]) / 2).max(0);
         set_extent(w, ok, b)?;
         self.data.clear();
         w.tcall(F_PANEL_ADDED, self.p.panel, &[])?;

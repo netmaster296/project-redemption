@@ -187,7 +187,7 @@ fn id3_len(d: &[u8]) -> Option<usize> {
     }
     let size = d.get(6..10)?.iter().fold(0usize, |s, b| (s << 7) | (b & 0x7f) as usize);
     let footer = if d.get(5)? & 0x10 != 0 { 10 } else { 0 };
-    Some(10 + size + footer)
+    10usize.checked_add(size)?.checked_add(footer)
 }
 
 /// What a sound file is (no decoding).
@@ -217,14 +217,14 @@ fn probe_riff(d: &[u8], at: usize, container: Container) -> Result<Info> {
     let riff_size = u32_at(d, at + 4).ok_or_else(|| bad("short RIFF header"))?;
     let mut p = at + 12;
     let mut format: Option<Format> = None;
-    while p + 8 <= d.len() {
+    while p.checked_add(8).is_some_and(|e| e <= d.len()) {
         let id = &d[p..p + 4];
         let size = u32_at(d, p + 4).unwrap_or(0) as usize;
         let body = p + 8;
         if id == b"fmt " {
-            let get16 = |o| u16_at(d, body + o).ok_or_else(|| bad("short fmt chunk"));
-            let get32 = |o| u32_at(d, body + o).ok_or_else(|| bad("short fmt chunk"));
-            let end = (body + size).min(d.len());
+            let get16 = |o: usize| body.checked_add(o).and_then(|off| u16_at(d, off)).ok_or_else(|| bad("short fmt chunk"));
+            let get32 = |o: usize| body.checked_add(o).and_then(|off| u32_at(d, off)).ok_or_else(|| bad("short fmt chunk"));
+            let end = body.saturating_add(size).min(d.len());
             format = Some(Format {
                 tag: get16(0)?,
                 channels: get16(2)?,
@@ -232,15 +232,18 @@ fn probe_riff(d: &[u8], at: usize, container: Container) -> Result<Info> {
                 bytes_per_second: get32(8)?,
                 block_align: get16(12)?,
                 bits: get16(14)?,
-                extra: d.get(body + 16..end).map(<[u8]>::to_vec).unwrap_or_default(),
+                extra: body.checked_add(16).and_then(|s| d.get(s..end)).map(<[u8]>::to_vec).unwrap_or_default(),
             });
         } else if id == b"data" {
             let f = format.ok_or_else(|| bad("WAVE data before its fmt chunk"))?;
             // A WAVE header with nothing in its data chunk and MP3 frames after it (the game's
             // test: the file runs past RIFF size + 8).
-            let behind = riff_size as usize + 8 + at;
-            if size == 0 && d.len() > body && (behind < d.len() || mpeg_sync(d, body)) {
-                let start = if behind < d.len() && behind >= body { behind } else { body };
+            let behind = (riff_size as usize).checked_add(8).and_then(|v| v.checked_add(at));
+            if size == 0 && d.len() > body && (behind.is_some_and(|b| b < d.len()) || mpeg_sync(d, body)) {
+                let start = match behind {
+                    Some(b) if b < d.len() && b >= body => b,
+                    _ => body,
+                };
                 return Ok(Info { container: Container::WaveMp3, codec: Codec::Mp3, riff_at: Some(at), format: Some(f), data: start..d.len(), stated_data_len: None });
             }
             let codec = match f.tag {
@@ -253,7 +256,7 @@ fn probe_riff(d: &[u8], at: usize, container: Container) -> Result<Info> {
             if f.channels == 0 || f.rate == 0 {
                 return Err(bad("WAVE format with no channels or rate"));
             }
-            let end = (body + size).min(d.len());
+            let end = body.saturating_add(size).min(d.len());
             let stated = (end - body != size).then_some(size as u32);
             return Ok(Info { container, codec, riff_at: Some(at), format: Some(f), data: body..end, stated_data_len: stated });
         }
@@ -427,11 +430,12 @@ fn ms_adpcm(data: &[u8], f: &Format) -> Result<Pcm> {
             for n in [byte >> 4, byte & 15] {
                 let signed = ((n as i32) << 28) >> 28;
                 let (c1, c2) = pred[c];
-                let predicted = (s1[c] * c1 + s2[c] * c2) >> 8;
-                let sample = (predicted + signed * delta[c]).clamp(-32768, 32767);
+                let predicted = (s1[c] as i64 * c1 as i64 + s2[c] as i64 * c2 as i64) >> 8;
+                let sample = (predicted + signed as i64 * delta[c] as i64).clamp(-32768, 32767) as i32;
                 s2[c] = s1[c];
                 s1[c] = sample;
-                delta[c] = ((MS_ADAPT[n as usize] * delta[c]) >> 8).max(16);
+                delta[c] = (((MS_ADAPT[n as usize] as i64 * delta[c] as i64) >> 8)
+                    .clamp(16, (i32::MAX / 768) as i64)) as i32;
                 samples.push(sample as i16);
                 c = (c + 1) % ch;
             }
@@ -595,5 +599,25 @@ mod tests {
     fn junk_is_an_error() {
         assert!(decode(b"OggS....").is_err());
         assert!(probe(b"RIFF\0\0\0\0AVI ").is_err());
+    }
+
+    #[test]
+    fn ms_adpcm_survives_repeated_max_adapt_nibbles_and_extreme_coefs() {
+        // Custom fmt extra coef pair (-32768, -32768) + initial samples (-32768, -32768) +
+        // 32 consecutive 0x88 nibbles (3x step growth per nibble): must not overflow i32.
+        let mut extra = Vec::new();
+        extra.extend(10u16.to_le_bytes()); // cbSize
+        extra.extend(66u16.to_le_bytes()); // samples per block
+        extra.extend(1u16.to_le_bytes()); // num coefs = 1
+        extra.extend((-32768i16).to_le_bytes());
+        extra.extend((-32768i16).to_le_bytes());
+        let mut block = vec![0u8]; // pred index 0
+        block.extend(32767i16.to_le_bytes()); // delta
+        block.extend((-32768i16).to_le_bytes()); // s1
+        block.extend((-32768i16).to_le_bytes()); // s2
+        block.extend([0x88u8; 32]);
+        let d = wave(FORMAT_MS_ADPCM, 1, 22050, 4, block.len() as u16, &extra, &block);
+        let pcm = decode(&d).unwrap();
+        assert_eq!(pcm.samples.len(), 2 + 64);
     }
 }

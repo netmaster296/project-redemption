@@ -336,8 +336,10 @@ pub fn resolve_sneak_attack<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, 
         let toward = normalize(difference(w.position(c), w.position(target)));
         let facing = normalize(w.orientation(target));
         if below(facing_dot(toward, facing), BEHIND) && (ranged == 0 || at_most(distance, SNEAK_RANGE)) {
-            w.attack_set(attack, AttackField::SneakAttack, 1);
+            unaware = true;
         }
+    }
+    if !unaware {
         return Ok(());
     }
     let target_stats = w.creature_stats(target).need()?;

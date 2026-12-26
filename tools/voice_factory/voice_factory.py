@@ -32,11 +32,12 @@ import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import onnxruntime as ort
-from scipy import signal
+
+if TYPE_CHECKING:
+    import onnxruntime as ort
 
 ORPHEUS_MODEL_DEFAULT = "hf.co/unsloth/orpheus-3b-0.1-ft-GGUF:Q8_0"
 OLLAMA_URL_DEFAULT = "http://127.0.0.1:11434/api/generate"
@@ -134,12 +135,15 @@ def ollama_generate_tokens(
 
 def deinterleave_snac(tokens: list[int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Exact 7-token Orpheus -> 3-level SNAC code de-interleaving."""
+    # Filter out Orpheus control tokens (< 10) before 7-token frame grouping so a stray
+    # control token cannot misalign every subsequent SNAC frame.
+    audio_tokens = [t for t in tokens if t >= 10]
     l0: list[int] = []
     l1: list[int] = []
     l2: list[int] = []
-    usable = (len(tokens) // 7) * 7
+    usable = (len(audio_tokens) // 7) * 7
     for idx in range(0, usable, 7):
-        g = tokens[idx : idx + 7]
+        g = audio_tokens[idx : idx + 7]
         c0 = g[0] - 10
         c1a = g[1] - 10 - 4096
         c2a = g[2] - 10 - 2 * 4096
@@ -180,6 +184,8 @@ def trim_silence(audio: np.ndarray, sr: int, thresh_db: float = -44.0, pad_ms: f
 
 
 def butter_filter(x: np.ndarray, sr: int, btype: str, cutoff: float | tuple[float, float], order: int = 3) -> np.ndarray:
+    from scipy import signal
+
     nyq = 0.5 * sr
     if isinstance(cutoff, tuple):
         wn = (max(20.0, cutoff[0]) / nyq, min(nyq * 0.96, cutoff[1]) / nyq)
@@ -214,6 +220,8 @@ def holonet_chime(sr: int) -> np.ndarray:
 
 def apply_dsp(audio_24k: np.ndarray, preset: str, add_chime: bool = False) -> np.ndarray:
     """Resamples 24 kHz -> 48 kHz and applies tasteful zero-robotic character acoustics."""
+    from scipy import signal
+
     x = signal.resample_poly(audio_24k.astype(np.float64), 2, 1).astype(np.float32)
     sr = SR_OUT
 
@@ -333,7 +341,8 @@ def generate_lip_v1(samples: np.ndarray, sr: int, out_path: Path) -> int:
     """
     duration = float(samples.size) / float(sr)
     if duration <= 0.02:
-        keys = [(0.0, 0), (max(duration, 0.05), 0)]
+        duration = max(duration, 0.05)
+        keys = [(0.0, 0), (duration, 0)]
     else:
         hop = int(sr * 0.032)  # ~31.25 Hz keyframes (smooth Odyssey facial blend)
         win = int(sr * 0.048)
@@ -383,11 +392,14 @@ def generate_lip_v1(samples: np.ndarray, sr: int, out_path: Path) -> int:
             raw_keys[-1] = (duration, 0)
         keys = raw_keys
 
-    # Strict invariant verification before writing binary LIP V1.0
-    assert keys[0][0] == 0.0 and keys[0][1] == 0
-    assert keys[-1][1] == 0 and abs(keys[-1][0] - duration) < 0.06
+    # Strict invariant verification before writing binary LIP V1.0 (not stripped by python -O).
+    if keys[0][0] != 0.0 or keys[0][1] != 0:
+        raise ValueError(f"Invalid initial LIP keyframe: {keys[0]!r}")
+    if keys[-1][1] != 0 or abs(keys[-1][0] - duration) > 1e-4:
+        raise ValueError(f"Final LIP keyframe {keys[-1]!r} disagrees with duration {duration}")
     for i in range(1, len(keys)):
-        assert keys[i][0] > keys[i - 1][0], f"Non-monotonic LIP timestamp at {i}"
+        if not (keys[i][0] > keys[i - 1][0]):
+            raise ValueError(f"Non-monotonic LIP timestamp at {i}: {keys[i - 1][0]} -> {keys[i][0]}")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "wb") as f:
@@ -531,6 +543,8 @@ def main() -> int:
     ap.add_argument("--only", nargs="*", help="Only synthesize these specific ResRefs")
     ap.add_argument("--skip-existing", action="store_true", help="Skip lines whose .wav and .lip already exist")
     args = ap.parse_args()
+
+    import onnxruntime as ort
 
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     snac_path = find_snac_onnx(args.snac_onnx)

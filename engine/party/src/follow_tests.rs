@@ -485,3 +485,71 @@ fn followers_within_5m_run_enter_and_leaving_runs_exit_and_far_ones_retreat() {
     assert_eq!(f.calls, [format!("k_hen_retreat {:#x}", sid(C))]);
     assert_eq!(f.image.read(layout::TIMER), 0);
 }
+
+#[test]
+fn two_member_party_furthest_and_nearer_follower_never_pick_empty_slot_two() {
+    let mut f = Fake::new();
+    f.party(&[A, B]);
+    f.image.write(layout::slot(1, layout::HEAD_PATH), 15);
+    assert_eq!(fdata::furthest_follower(&f), 1);
+    assert_eq!(fdata::nearer_follower(&f), 1);
+}
+
+#[test]
+fn set_leader_rotates_combat_message_and_skips_dead_followers() {
+    struct LivingFake {
+        inner: Fake,
+        hp: BTreeMap<u32, i16>,
+    }
+    impl ClientPartyEnv for LivingFake {
+        fn party_read(&self, at: usize) -> u32 { self.inner.party_read(at) }
+        fn party_write(&mut self, at: usize, value: u32) { self.inner.party_write(at, value) }
+        fn party_byte(&self, at: usize) -> u8 { self.inner.party_byte(at) }
+        fn set_party_byte(&mut self, at: usize, value: u8) { self.inner.set_party_byte(at, value) }
+        fn statics(&mut self) -> &mut Statics { self.inner.statics() }
+        fn client_to_server(&mut self, id: u32) -> Answer<u32> { self.inner.client_to_server(id) }
+        fn server_to_client(&mut self, id: u32) -> Answer<u32> { self.inner.server_to_client(id) }
+        fn server_creature(&mut self, id: u32) -> Answer<Option<Handle>> { self.inner.server_creature(id) }
+        fn client_creature(&mut self, id: u32) -> Answer<Option<Handle>> { self.inner.client_creature(id) }
+        fn server_creature_of(&mut self, client: Handle) -> Answer<Option<Handle>> { self.inner.server_creature_of(client) }
+        fn walk_radius(&self, c: Handle) -> Answer<f32> { self.inner.walk_radius(c) }
+        fn walk_height(&self, c: Handle) -> Answer<f32> { self.inner.walk_height(c) }
+        fn creature_position(&self, c: Handle) -> Answer<Vec3> { self.inner.creature_position(c) }
+        fn has_action(&mut self, c: Handle, kind: u32) -> Answer<bool> { self.inner.has_action(c, kind) }
+        fn is_pc(&self, c: Handle) -> Answer<u32> { self.inner.is_pc(c) }
+        fn last_target(&self, c: Handle) -> Answer<u32> { self.inner.last_target(c) }
+        fn set_perception_ranges(&mut self, c: Handle, p: f32, s: f32) -> Answer<()> { self.inner.set_perception_ranges(c, p, s) }
+        fn current_hit_points(&mut self, c: Handle) -> Answer<i16> { Ok(self.hp.get(&c).copied().unwrap_or(10)) }
+        fn clear_perception(&mut self, c: Handle) -> Answer<()> { self.inner.clear_perception(c) }
+        fn set_visibility_list(&mut self, c: Handle, from: Option<Handle>) -> Answer<()> { self.inner.set_visibility_list(c, from) }
+        fn update_visible_list(&mut self, c: Handle) -> Answer<()> { self.inner.update_visible_list(c) }
+        fn client_position(&self, c: Handle) -> Answer<Vec3> { self.inner.client_position(c) }
+        fn client_flags(&self, c: Handle) -> Answer<u32> { self.inner.client_flags(c) }
+        fn test_direct_line(&mut self, id: u32, from: Vec3, to: Vec3, r: f32, h: f32, hit: Option<&mut u32>) -> Answer<i32> { self.inner.test_direct_line(id, from, to, r, h, hit) }
+        fn ranges_float(&mut self, row: i32, col: &str, v: &mut f32) -> Answer<()> { self.inner.ranges_float(row, col, v) }
+        fn run_script(&mut self, s: &str, id: u32) -> Answer<()> { self.inner.run_script(s, id) }
+        fn follow_state(&mut self) -> Answer<i32> { self.inner.follow_state() }
+        fn set_last_target(&mut self, id: u32) -> Answer<()> { self.inner.set_last_target(id) }
+        fn update_room(&mut self, c: Handle) -> Answer<()> { self.inner.update_room(c) }
+        fn set_player_game_object(&mut self, c: Handle) -> Answer<()> { self.inner.set_player_game_object(c) }
+        fn table_set_leader(&mut self, id: u32) -> Answer<()> { self.inner.table_set_leader(id) }
+        fn set_combat_mode(&mut self, flag: u32) -> Answer<()> { self.inner.set_combat_mode(flag) }
+    }
+    let mut lf = LivingFake { inner: Fake::new(), hp: BTreeMap::new() };
+    lf.inner.party(&[A, B, C]);
+    for id in [A, B, C] {
+        lf.inner.creature(id, [0.0; 3]);
+    }
+    lf.inner.image.write(layout::slot(0, layout::COMBAT_MESSAGE), 111);
+    lf.inner.image.write(layout::slot(1, layout::COMBAT_MESSAGE), 222);
+    lf.inner.image.write(layout::slot(2, layout::COMBAT_MESSAGE), 333);
+    // B (slot 1) is KO'd (hp == 0): explicit set_leader(1) must refuse; Tab (-2) must skip to C!
+    lf.hp.insert(sid(B), 0);
+    cp::set_leader(&mut lf, 1).unwrap();
+    assert_eq!(lf.inner.image.read(layout::slot(0, layout::ID)), A, "cannot switch to KO'd slot 1");
+    cp::set_leader(&mut lf, -2).unwrap();
+    assert_eq!(lf.inner.image.read(layout::slot(0, layout::ID)), C, "Tab skips KO'd B to alive C");
+    assert_eq!(lf.inner.image.read(layout::slot(0, layout::COMBAT_MESSAGE)), 333, "COMBAT_MESSAGE rotated with C");
+    assert_eq!(lf.inner.image.read(layout::slot(1, layout::COMBAT_MESSAGE)), 111, "COMBAT_MESSAGE rotated with A");
+    assert_eq!(lf.inner.image.read(layout::slot(2, layout::COMBAT_MESSAGE)), 222, "COMBAT_MESSAGE rotated with B");
+}

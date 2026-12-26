@@ -9,14 +9,19 @@
 //!
 //! Hosts never send plaintext passwords or password hashes to the directory—only `has_password: bool`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
+const MAX_CONCURRENT_CONNS: usize = 64;
+const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(10);
+const RATE_LIMIT_MAX: u32 = 120;
+const MAX_RATE_IPS: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -27,6 +32,7 @@ pub struct Config {
     /// Maximum simultaneous lobbies allowed from one public IP (anti-spam).
     pub max_per_ip: usize,
     /// Trust `CF-Connecting-IP` / `X-Forwarded-For` when running behind a reverse proxy.
+    /// Defaults to `false` so unauthenticated peers cannot spoof client IPs.
     pub trust_proxy_headers: bool,
 }
 
@@ -36,7 +42,7 @@ impl Default for Config {
             ttl: Duration::from_secs(45),
             max_lobbies: 500,
             max_per_ip: 4,
-            trust_proxy_headers: true,
+            trust_proxy_headers: false,
         }
     }
 }
@@ -92,25 +98,47 @@ impl LobbyEntry {
 struct Store {
     cfg: Config,
     lobbies: Mutex<HashMap<String, LobbyEntry>>,
-    seq: AtomicU64,
+    rate_limits: Mutex<HashMap<String, (Instant, u32)>>,
 }
 
 impl Store {
     fn new(cfg: Config) -> Store {
-        Store { cfg, lobbies: Mutex::new(HashMap::new()), seq: AtomicU64::new(1) }
+        Store {
+            cfg,
+            lobbies: Mutex::new(HashMap::new()),
+            rate_limits: Mutex::new(HashMap::new()),
+        }
     }
 
-    fn mint_token(&self, ip: &str, lobby_id: &str) -> String {
-        let n = self.seq.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        let mut h1 = 0xcbf2_9ce4_8422_2325u64 ^ nanos ^ n.rotate_left(21);
-        let mut h2 = 0x9e37_79b9_7f4a_7c15u64 ^ nanos.rotate_right(13) ^ u64::from(std::process::id());
-        for &b in ip.as_bytes().iter().chain(lobby_id.as_bytes()) {
-            h1 ^= u64::from(b);
-            h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
-            h2 = h2.wrapping_mul(0x94d0_49bb_1331_11eb) ^ u64::from(b);
+    fn check_rate_limit(&self, ip: &str) -> bool {
+        let now = Instant::now();
+        let mut map = self.rate_limits.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_RATE_IPS && !map.contains_key(ip) {
+            map.retain(|_, (start, _)| now.duration_since(*start) < RATE_LIMIT_WINDOW);
+            if map.len() >= MAX_RATE_IPS {
+                return false;
+            }
         }
-        format!("{h1:016x}{h2:016x}")
+        let entry = map.entry(ip.to_string()).or_insert((now, 0));
+        if now.duration_since(entry.0) >= RATE_LIMIT_WINDOW {
+            *entry = (now, 1);
+            true
+        } else if entry.1 < RATE_LIMIT_MAX {
+            entry.1 += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn mint_token(&self) -> Result<String, &'static str> {
+        let bytes = os_random_bytes()?;
+        let mut out = String::with_capacity(32);
+        for b in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        Ok(out)
     }
 
     fn prune(map: &mut HashMap<String, LobbyEntry>, ttl: Duration) {
@@ -137,11 +165,21 @@ impl Store {
         let Ok(v) = parse_json(body) else {
             return (400, "{\"ok\":false,\"error\":\"invalid JSON\"}".into());
         };
-        let lobby_id = sanitize_hex_id(v.get_str("lobby_id").unwrap_or(""));
-        if lobby_id.is_empty() {
+        if !matches!(v, JsonVal::Obj(_)) {
+            return (400, "{\"ok\":false,\"error\":\"JSON body must be an object\"}".into());
+        }
+        let Some(raw_lobby_id) = v.get_str("lobby_id") else {
+            return (400, "{\"ok\":false,\"error\":\"missing lobby_id\"}".into());
+        };
+        if raw_lobby_id.trim().is_empty() {
             return (400, "{\"ok\":false,\"error\":\"missing lobby_id\"}".into());
         }
-        let tcp_port = v.get_u64("tcp_port").unwrap_or(0);
+        let Some(lobby_id) = validate_hex_id(raw_lobby_id) else {
+            return (400, "{\"ok\":false,\"error\":\"invalid lobby_id\"}".into());
+        };
+        let Some(tcp_port) = v.get_u64("tcp_port") else {
+            return (400, "{\"ok\":false,\"error\":\"invalid tcp_port\"}".into());
+        };
         if !(1..=65535).contains(&tcp_port) {
             return (400, "{\"ok\":false,\"error\":\"invalid tcp_port\"}".into());
         }
@@ -149,19 +187,45 @@ impl Store {
         let host_name = clamp_text(v.get_str("host_name").unwrap_or("Host"), 48);
         let module = clamp_text(v.get_str("module").unwrap_or(""), 32);
         let build = clamp_text(v.get_str("build").unwrap_or(""), 64);
-        let fingerprint = sanitize_hex_id(v.get_str("fingerprint").unwrap_or("0"));
-        let players = v.get_u64("players").unwrap_or(1).clamp(1, 16) as u8;
-        let max_players = v.get_u64("max_players").unwrap_or(3).clamp(2, 16) as u8;
+        let fingerprint = match v.get("fingerprint") {
+            None | Some(JsonVal::Null) => "0".to_string(),
+            Some(JsonVal::Str(s)) if s.trim().is_empty() => "0".to_string(),
+            Some(JsonVal::Str(s)) => match validate_hex_id(s) {
+                Some(fp) => fp,
+                None => return (400, "{\"ok\":false,\"error\":\"invalid fingerprint\"}".into()),
+            },
+            _ => return (400, "{\"ok\":false,\"error\":\"invalid fingerprint\"}".into()),
+        };
+        let max_players = match v.get("max_players") {
+            None | Some(JsonVal::Null) => 3u8,
+            Some(_) => match v.get_u64("max_players") {
+                Some(n) => n.clamp(2, 16) as u8,
+                None => return (400, "{\"ok\":false,\"error\":\"invalid max_players\"}".into()),
+            },
+        };
+        let players = match v.get("players") {
+            None | Some(JsonVal::Null) => 1u8,
+            Some(_) => match v.get_u64("players") {
+                Some(n) => n.clamp(1, u64::from(max_players)) as u8,
+                None => return (400, "{\"ok\":false,\"error\":\"invalid players\"}".into()),
+            },
+        };
+        let protocol = match v.get("protocol") {
+            None | Some(JsonVal::Null) => 3u16,
+            Some(_) => match v.get_u64("protocol") {
+                Some(n) if (1..=65535).contains(&n) => n as u16,
+                _ => return (400, "{\"ok\":false,\"error\":\"invalid protocol\"}".into()),
+            },
+        };
         let has_password = v.get_bool("has_password").unwrap_or(false);
         let hotjoin = v.get_bool("hotjoin").unwrap_or(true);
-        let protocol = v.get_u64("protocol").unwrap_or(3).min(65535) as u16;
         let supplied_token = v.get_str("token").unwrap_or("");
 
         let mut map = self.lobbies.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune(&mut map, self.cfg.ttl);
 
         let token = if let Some(existing) = map.get(&lobby_id) {
-            if existing.token != supplied_token {
+            if !constant_time_eq(existing.token.as_bytes(), supplied_token.as_bytes()) {
                 return (403, "{\"ok\":false,\"error\":\"lobby_id already registered with another token\"}".into());
             }
             existing.token.clone()
@@ -173,7 +237,10 @@ impl Store {
             if same_ip >= self.cfg.max_per_ip {
                 return (429, "{\"ok\":false,\"error\":\"too many lobbies from this IP\"}".into());
             }
-            self.mint_token(client_ip, &lobby_id)
+            match self.mint_token() {
+                Ok(t) => t,
+                Err(_) => return (500, "{\"ok\":false,\"error\":\"token generation failed\"}".into()),
+            }
         };
 
         let entry = LobbyEntry {
@@ -206,13 +273,15 @@ impl Store {
     }
 
     fn delete(&self, raw_id: &str, token: &str) -> (u16, String) {
-        let lobby_id = sanitize_hex_id(raw_id);
+        let Some(lobby_id) = validate_hex_id(raw_id) else {
+            return (400, "{\"ok\":false,\"error\":\"invalid lobby_id\"}".into());
+        };
         let mut map = self.lobbies.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune(&mut map, self.cfg.ttl);
         let Some(existing) = map.get(&lobby_id) else {
             return (404, "{\"ok\":false,\"error\":\"lobby not found\"}".into());
         };
-        if existing.token != token {
+        if !constant_time_eq(existing.token.as_bytes(), token.as_bytes()) {
             return (403, "{\"ok\":false,\"error\":\"invalid token\"}".into());
         }
         map.remove(&lobby_id);
@@ -220,31 +289,181 @@ impl Store {
     }
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    core::hint::black_box(diff) == 0
+}
+
+fn os_random_bytes() -> Result<[u8; 16], &'static str> {
+    let mut buf = [0u8; 16];
+    #[cfg(windows)]
+    {
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(h_algorithm: *mut core::ffi::c_void, pb_buffer: *mut u8, cb_buffer: u32, dw_flags: u32) -> i32;
+        }
+        // SAFETY: `buf` is a valid 16-byte writable buffer and `h_algorithm` is null with BCRYPT_USE_SYSTEM_PREFERRED_RNG.
+        let status = unsafe { BCryptGenRandom(core::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if status < 0 {
+            return Err("BCryptGenRandom failed");
+        }
+        Ok(buf)
+    }
+    #[cfg(unix)]
+    {
+        let mut file = std::fs::File::open("/dev/urandom").map_err(|_| "open /dev/urandom failed")?;
+        file.read_exact(&mut buf).map_err(|_| "read /dev/urandom failed")?;
+        Ok(buf)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = &mut buf;
+        Err("OS CSPRNG unavailable")
+    }
+}
+
+struct PoolState {
+    queue: VecDeque<TcpStream>,
+    active: usize,
+    workers: usize,
+    closed: bool,
+}
+
+struct WorkerPool {
+    state: Arc<(Mutex<PoolState>, Condvar)>,
+    store: Arc<Store>,
+    max_conns: usize,
+    deadline: Duration,
+    handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl WorkerPool {
+    fn new(store: Arc<Store>, max_conns: usize, deadline: Duration) -> WorkerPool {
+        WorkerPool {
+            state: Arc::new((
+                Mutex::new(PoolState {
+                    queue: VecDeque::new(),
+                    active: 0,
+                    workers: 0,
+                    closed: false,
+                }),
+                Condvar::new(),
+            )),
+            store,
+            max_conns: max_conns.max(1),
+            deadline,
+            handles: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn submit(&self, mut stream: TcpStream) {
+        let mut need_worker = false;
+        {
+            let (lock, cv) = &*self.state;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if st.closed || st.active + st.queue.len() >= self.max_conns {
+                drop(st);
+                let _ = stream.set_nonblocking(true);
+                write_response(&mut stream, 503, "{\"ok\":false,\"error\":\"server busy\"}");
+                return;
+            }
+            st.queue.push_back(stream);
+            if st.workers < self.max_conns && st.active + st.queue.len() > st.workers {
+                st.workers += 1;
+                need_worker = true;
+            }
+            cv.notify_one();
+        }
+        if need_worker {
+            let state = self.state.clone();
+            let store = self.store.clone();
+            let deadline = self.deadline;
+            if let Ok(h) = std::thread::Builder::new().name("lobby-worker".into()).spawn(move || {
+                loop {
+                    let stream = {
+                        let (lock, cv) = &*state;
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if let Some(s) = st.queue.pop_front() {
+                                st.active += 1;
+                                break Some(s);
+                            }
+                            if st.closed {
+                                st.workers = st.workers.saturating_sub(1);
+                                break None;
+                            }
+                            st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let Some(stream) = stream else { break };
+                    handle_connection(stream, &store, deadline);
+                    let (lock, _) = &*state;
+                    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    st.active = st.active.saturating_sub(1);
+                }
+            }) {
+                self.handles.lock().unwrap_or_else(|e| e.into_inner()).push(h);
+            } else {
+                let (lock, _) = &*self.state;
+                let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                st.workers = st.workers.saturating_sub(1);
+            }
+        }
+    }
+
+    fn shutdown(&self) {
+        {
+            let (lock, cv) = &*self.state;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.closed = true;
+            st.queue.clear();
+            cv.notify_all();
+        }
+        let handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+}
+
 /// A running HTTP lobby directory server.
 pub struct LobbyServer {
     listener: TcpListener,
     store: Arc<Store>,
+    max_conns: usize,
+    deadline: Duration,
 }
 
 impl LobbyServer {
     pub fn bind(addr: &str, cfg: Config) -> std::io::Result<LobbyServer> {
         let listener = TcpListener::bind(addr)?;
-        Ok(LobbyServer { listener, store: Arc::new(Store::new(cfg)) })
+        Ok(LobbyServer {
+            listener,
+            store: Arc::new(Store::new(cfg)),
+            max_conns: MAX_CONCURRENT_CONNS,
+            deadline: REQUEST_DEADLINE,
+        })
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.listener.local_addr()
     }
 
-    /// Runs the accept loop forever (blocking).
+    /// Runs the accept loop forever (blocking) over a bounded worker pool.
     pub fn serve_forever(self) -> std::io::Result<()> {
+        let pool = WorkerPool::new(self.store, self.max_conns, self.deadline);
         for stream in self.listener.incoming() {
             let Ok(stream) = stream else { continue };
-            let store = self.store.clone();
-            let _ = std::thread::Builder::new().name("lobby-req".into()).spawn(move || {
-                handle_connection(stream, &store);
-            });
+            pool.submit(stream);
         }
+        pool.shutdown();
         Ok(())
     }
 
@@ -254,23 +473,22 @@ impl LobbyServer {
         let _ = self.listener.set_nonblocking(true);
         let stop = Arc::new(AtomicBool::new(false));
         let st2 = stop.clone();
-        let store = self.store;
+        let pool = Arc::new(WorkerPool::new(self.store, self.max_conns, self.deadline));
+        let pool2 = pool.clone();
         let listener = self.listener;
         let handle = std::thread::Builder::new()
             .name("lobby-server".into())
             .spawn(move || {
                 while !st2.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((stream, _)) => {
-                            let s = store.clone();
-                            let _ = std::thread::spawn(move || handle_connection(stream, &s));
-                        }
+                        Ok((stream, _)) => pool2.submit(stream),
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(10));
                         }
                         Err(_) => break,
                     }
                 }
+                pool2.shutdown();
             })
             .expect("spawn lobby server");
         RunningServer { addr, stop, handle: Some(handle) }
@@ -292,18 +510,28 @@ impl Drop for RunningServer {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, store: &Store) {
+fn handle_connection(mut stream: TcpStream, store: &Store, deadline: Duration) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
+    let _ = stream.set_write_timeout(Some(deadline));
     let peer_ip = stream.peer_addr().map_or_else(|_| "127.0.0.1".to_string(), |a| a.ip().to_string());
+    let deadline_at = Instant::now() + deadline;
 
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     let mut header_end = None;
     let mut content_len = 0usize;
+    let mut timed_out = false;
 
     loop {
+        let Some(remaining) = deadline_at.checked_duration_since(Instant::now()) else {
+            timed_out = true;
+            break;
+        };
+        if remaining.is_zero() {
+            timed_out = true;
+            break;
+        }
+        let _ = stream.set_read_timeout(Some(remaining));
         match stream.read(&mut tmp) {
             Ok(0) => break,
             Ok(n) => {
@@ -317,12 +545,34 @@ fn handle_connection(mut stream: TcpStream, store: &Store) {
                 {
                     header_end = Some(pos);
                     let head = String::from_utf8_lossy(&buf[..pos]);
+                    let mut seen_cl: Option<usize> = None;
                     for line in head.lines().skip(1) {
-                        if let Some((k, v)) = line.split_once(':')
-                            && k.trim().eq_ignore_ascii_case("content-length")
-                        {
-                            content_len = v.trim().parse().unwrap_or(0).min(MAX_REQUEST_BYTES);
+                        if let Some((k, v)) = line.split_once(':') {
+                            let key = k.trim();
+                            let val = v.trim();
+                            if key.eq_ignore_ascii_case("transfer-encoding") {
+                                write_response(&mut stream, 400, "{\"ok\":false,\"error\":\"transfer-encoding not supported\"}");
+                                return;
+                            }
+                            if key.eq_ignore_ascii_case("content-length") {
+                                let Ok(parsed) = val.parse::<usize>() else {
+                                    write_response(&mut stream, 400, "{\"ok\":false,\"error\":\"invalid content-length\"}");
+                                    return;
+                                };
+                                if let Some(prev) = seen_cl
+                                    && prev != parsed
+                                {
+                                    write_response(&mut stream, 400, "{\"ok\":false,\"error\":\"conflicting content-length\"}");
+                                    return;
+                                }
+                                seen_cl = Some(parsed);
+                                content_len = parsed;
+                            }
                         }
+                    }
+                    if pos.checked_add(4).and_then(|h| h.checked_add(content_len)).is_none_or(|tot| tot > MAX_REQUEST_BYTES) {
+                        write_response(&mut stream, 413, "{\"ok\":false,\"error\":\"request too large\"}");
+                        return;
                     }
                 }
                 if let Some(end) = header_end
@@ -331,14 +581,26 @@ fn handle_connection(mut stream: TcpStream, store: &Store) {
                     break;
                 }
             }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+                timed_out = true;
+                break;
+            }
             Err(_) => break,
         }
     }
 
+    if timed_out {
+        write_response(&mut stream, 408, "{\"ok\":false,\"error\":\"request timeout\"}");
+        return;
+    }
     let Some(end) = header_end else {
         write_response(&mut stream, 400, "{\"ok\":false,\"error\":\"malformed request\"}");
         return;
     };
+    if buf.len() < end + 4 + content_len {
+        write_response(&mut stream, 400, "{\"ok\":false,\"error\":\"incomplete request body\"}");
+        return;
+    }
     let head = String::from_utf8_lossy(&buf[..end]);
     let mut lines = head.lines();
     let Some(req_line) = lines.next() else {
@@ -372,7 +634,11 @@ fn handle_connection(mut stream: TcpStream, store: &Store) {
         }
     }
     let client_ip = forwarded_ip.unwrap_or(peer_ip);
-    let body_slice = &buf[end + 4..(end + 4 + content_len).min(buf.len())];
+    if method != "OPTIONS" && !store.check_rate_limit(&client_ip) {
+        write_response(&mut stream, 429, "{\"ok\":false,\"error\":\"rate limit exceeded\"}");
+        return;
+    }
+    let body_slice = &buf[end + 4..end + 4 + content_len];
     let body = String::from_utf8_lossy(body_slice);
 
     let (status, resp) = match (method, path) {
@@ -396,14 +662,19 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &str) {
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        408 => "Request Timeout",
         413 => "Payload Too Large",
         429 => "Too Many Requests",
+        500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "Error",
     };
     let resp = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: application/json\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Content-Security-Policy: default-src 'none'\r\n\
+         Cache-Control: no-store\r\n\
          Access-Control-Allow-Origin: *\r\n\
          Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n\
          Access-Control-Allow-Headers: Content-Type, X-Lobby-Token\r\n\
@@ -412,14 +683,24 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &str) {
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
 }
 
-fn sanitize_hex_id(s: &str) -> String {
-    s.trim().chars().filter(|c| c.is_ascii_hexdigit()).take(32).collect::<String>().to_ascii_lowercase()
+fn validate_hex_id(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 fn clamp_text(s: &str, max_chars: usize) -> String {
-    s.trim().chars().filter(|c| !c.is_control()).take(max_chars).collect()
+    s.trim().chars().filter(|&c| !c.is_control() && !is_bidi_control(c)).take(max_chars).collect()
 }
 
 fn json_escape(s: &str) -> String {
@@ -432,6 +713,9 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
             c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
@@ -464,7 +748,7 @@ impl JsonVal {
     }
     fn get_u64(&self, key: &str) -> Option<u64> {
         match self.get(key)? {
-            JsonVal::Num(n) if *n >= 0.0 && n.is_finite() => Some(*n as u64),
+            JsonVal::Num(n) if *n >= 0.0 && n.is_finite() && n.fract() == 0.0 && *n <= 9_007_199_254_740_991.0 => Some(*n as u64),
             _ => None,
         }
     }
@@ -525,6 +809,9 @@ impl<'a> JsonParser<'a> {
         }
     }
     fn string(&mut self) -> Result<String, String> {
+        if self.peek() != Some(b'"') {
+            return Err("str".into());
+        }
         self.pos += 1;
         let mut out = String::new();
         while self.pos < self.bytes.len() {
@@ -532,6 +819,7 @@ impl<'a> JsonParser<'a> {
             self.pos += 1;
             match b {
                 b'"' => return Ok(out),
+                0x00..=0x1f => return Err("ctrl".into()),
                 b'\\' => {
                     let esc = *self.bytes.get(self.pos).ok_or("esc")?;
                     self.pos += 1;
@@ -539,12 +827,15 @@ impl<'a> JsonParser<'a> {
                         b'"' => out.push('"'),
                         b'\\' => out.push('\\'),
                         b'/' => out.push('/'),
+                        b'b' => out.push('\x08'),
+                        b'f' => out.push('\x0c'),
                         b'n' => out.push('\n'),
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
                         b'u' => {
-                            let hex = self.bytes.get(self.pos..self.pos + 4).ok_or("u")?;
-                            self.pos += 4;
+                            let end = self.pos.checked_add(4).ok_or("u")?;
+                            let hex = self.bytes.get(self.pos..end).ok_or("u")?;
+                            self.pos = end;
                             let code = u32::from_str_radix(std::str::from_utf8(hex).map_err(|_| "u")?, 16).map_err(|_| "u")?;
                             if let Some(ch) = char::from_u32(code) {
                                 out.push(ch);
@@ -555,7 +846,7 @@ impl<'a> JsonParser<'a> {
                 }
                 _ => {
                     let start = self.pos - 1;
-                    while self.pos < self.bytes.len() && self.bytes[self.pos] != b'"' && self.bytes[self.pos] != b'\\' {
+                    while self.pos < self.bytes.len() && self.bytes[self.pos] != b'"' && self.bytes[self.pos] != b'\\' && self.bytes[self.pos] >= 0x20 {
                         self.pos += 1;
                     }
                     out.push_str(std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "utf8")?);
@@ -570,7 +861,11 @@ impl<'a> JsonParser<'a> {
             self.pos += 1;
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "num")?;
-        Ok(JsonVal::Num(s.parse::<f64>().map_err(|_| "num")?))
+        let n = s.parse::<f64>().map_err(|_| "num")?;
+        if !n.is_finite() {
+            return Err("num".into());
+        }
+        Ok(JsonVal::Num(n))
     }
     fn array(&mut self, depth: usize) -> Result<JsonVal, String> {
         self.pos += 1;
@@ -698,5 +993,113 @@ mod tests {
         let (code, body) = req(srv.addr, "GET", "/api/v1/lobbies", "", None);
         assert_eq!(code, 200);
         assert_eq!(body, "{\"lobbies\":[]}");
+    }
+
+    fn req_full(addr: SocketAddr, method: &str, path: &str, body: &str, extra_headers: &[&str]) -> (u16, String, String) {
+        let mut s = TcpStream::connect(addr).unwrap();
+        let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+        for h in extra_headers {
+            raw.push_str(h);
+            raw.push_str("\r\n");
+        }
+        if !body.is_empty() {
+            raw.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()));
+        }
+        raw.push_str("\r\n");
+        raw.push_str(body);
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        let (head, payload) = resp.split_once("\r\n\r\n").unwrap();
+        let code = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+        (code, head.to_string(), payload.to_string())
+    }
+
+    #[test]
+    fn default_config_ignores_spoofed_proxy_headers_and_sends_security_headers() {
+        assert!(!Config::default().trust_proxy_headers);
+        let srv = LobbyServer::bind("127.0.0.1:0", Config::default()).unwrap().spawn();
+        let payload = r#"{"lobby_id":"deadbeef1234","lobby_name":"Test\u202e<script>","host_name":"Host","module":"001ebo","players":1,"max_players":3,"tcp_port":5121,"has_password":false,"hotjoin":true,"fingerprint":"0","build":"0.1.0","protocol":3,"token":""}"#;
+        let (code, head, body) = req_full(
+            srv.addr,
+            "POST",
+            "/api/v1/lobbies",
+            payload,
+            &["CF-Connecting-IP: 203.0.113.5", "X-Forwarded-For: 198.51.100.9"],
+        );
+        assert_eq!(code, 200);
+        assert!(head.contains("X-Content-Type-Options: nosniff"), "{head}");
+        assert!(head.contains("Content-Security-Policy: default-src 'none'"), "{head}");
+        let ack = parse_json(&body).unwrap();
+        assert_eq!(ack.get_str("public_ip"), Some("127.0.0.1"), "must ignore spoofed proxy headers by default");
+
+        // BiDi override stripped and HTML chars escaped in JSON output.
+        let (_, _, list_body) = req_full(srv.addr, "GET", "/api/v1/lobbies", "", &[]);
+        assert!(!list_body.contains('\u{202e}'));
+        assert!(!list_body.contains("<script>"));
+        assert!(list_body.contains("\\u003cscript\\u003e"));
+    }
+
+    #[test]
+    fn rejects_invalid_lobby_ids_null_json_floats_and_oversized_content_length() {
+        let srv = LobbyServer::bind("127.0.0.1:0", Config::default()).unwrap().spawn();
+        // Non-hex lobby_id must be rejected, not silently stripped into hex garbage.
+        let bad_id = r#"{"lobby_id":"hello-world!","tcp_port":5121}"#;
+        assert_eq!(req(srv.addr, "POST", "/api/v1/lobbies", bad_id, None).0, 400);
+        assert_eq!(req(srv.addr, "DELETE", "/api/v1/lobbies/../../abcd", "", Some("X-Lobby-Token: x")).0, 400);
+        // Non-object JSON bodies (null, array, primitive).
+        for body in ["null", "[]", "42", "\"str\""] {
+            assert_eq!(req(srv.addr, "POST", "/api/v1/lobbies", body, None).0, 400, "body={body}");
+        }
+        // Floating-point port / players / max_players / protocol rejected.
+        assert_eq!(req(srv.addr, "POST", "/api/v1/lobbies", r#"{"lobby_id":"abcd","tcp_port":5121.5}"#, None).0, 400);
+        assert_eq!(req(srv.addr, "POST", "/api/v1/lobbies", r#"{"lobby_id":"abcd","tcp_port":5121,"players":1.5}"#, None).0, 400);
+        assert_eq!(req(srv.addr, "POST", "/api/v1/lobbies", r#"{"lobby_id":"abcd","tcp_port":5121,"fingerprint":"not_hex!"}"#, None).0, 400);
+        // Oversized Content-Length rejected with 413.
+        let (code, _, _) = req_full(srv.addr, "POST", "/api/v1/lobbies", "", &["Content-Length: 9999999"]);
+        assert_eq!(code, 413);
+    }
+
+    #[test]
+    fn tokens_use_csprng_and_are_unique_32_hex_chars() {
+        let store = Store::new(Config::default());
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..64 {
+            let tok = store.mint_token().expect("CSPRNG token");
+            assert_eq!(tok.len(), 32);
+            assert!(tok.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            assert!(seen.insert(tok), "duplicate token minted");
+        }
+        assert!(constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
+        assert!(!constant_time_eq(b"abcdef", b"abcde"));
+    }
+
+    #[test]
+    fn slowloris_stalled_request_hits_absolute_deadline_and_pool_caps_connections() {
+        let mut srv_builder = LobbyServer::bind("127.0.0.1:0", Config::default()).unwrap();
+        srv_builder.deadline = Duration::from_millis(200);
+        srv_builder.max_conns = 2;
+        let srv = srv_builder.spawn();
+
+        // Trickle 1 byte every 50ms up to 150ms (keeps socket active, never finishes headers),
+        // then wait for the 200ms absolute wall-clock deadline to fire with 408.
+        let mut slow = TcpStream::connect(srv.addr).unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        slow.write_all(b"GET /he").unwrap();
+        for b in b"alt" {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = slow.write_all(&[*b]);
+        }
+        let mut resp = String::new();
+        let _ = slow.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 408"), "expected 408 timeout, got: {resp:?}");
+
+        // Fill max_conns = 2 with idle connections; a 3rd connection must get fast 503.
+        let _c1 = TcpStream::connect(srv.addr).unwrap();
+        let _c2 = TcpStream::connect(srv.addr).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let (code, _, _) = req_full(srv.addr, "GET", "/health", "", &[]);
+        assert_eq!(code, 503);
     }
 }

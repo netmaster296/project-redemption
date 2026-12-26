@@ -32,6 +32,9 @@ pub const LIGHT_HITSTOP_MAX_MS: u32 = 50;
 pub const HEAVY_HITSTOP_MIN_MS: u32 = 65;
 pub const HEAVY_HITSTOP_DEFAULT_MS: u32 = 78;
 pub const HEAVY_HITSTOP_MAX_MS: u32 = 140;
+/// Minimum hitstop duration (milliseconds) for non-critical lethal killing blows,
+/// keeping ordinary kills tactile while staying distinct from [`CRIT_EXECUTION_HITSTOP_MS`] (`145 ms`).
+pub const LETHAL_HITSTOP_MIN_MS: u32 = 90;
 
 /// Grounded parry / block clash hitstop duration (milliseconds).
 pub const PARRY_HITSTOP_MS: u32 = 45;
@@ -156,7 +159,7 @@ pub fn resolve_crit_hitstop(base_ms: u32, is_crit: bool, is_lethal: bool) -> (Hi
         };
         (HitstopTier::Crit, ms)
     } else if is_lethal {
-        (HitstopTier::Heavy, base_ms.max(HEAVY_HITSTOP_MAX_MS))
+        (HitstopTier::Heavy, base_ms.max(LETHAL_HITSTOP_MIN_MS))
     } else if base_ms == 0 {
         (HitstopTier::Light, 0)
     } else if base_ms <= FLURRY_TICK_HITSTOP_MS {
@@ -701,7 +704,9 @@ mod tests {
         assert_eq!(resolve_crit_hitstop(0, true, false), (HitstopTier::Crit, 85));
         assert_eq!(resolve_crit_hitstop(42, true, true), (HitstopTier::CritExecution, 145));
         assert_eq!(resolve_crit_hitstop(78, true, true), (HitstopTier::CritExecution, 145));
-        assert_eq!(resolve_crit_hitstop(42, false, true), (HitstopTier::Heavy, HEAVY_HITSTOP_MAX_MS));
+        assert_eq!(resolve_crit_hitstop(42, false, true), (HitstopTier::Heavy, LETHAL_HITSTOP_MIN_MS));
+        assert_eq!(resolve_crit_hitstop(42, false, true).1, 90);
+        assert_eq!(resolve_crit_hitstop(105, false, true), (HitstopTier::Heavy, 105));
         assert_eq!(resolve_crit_hitstop(26, false, false), (HitstopTier::FlurryTick, 26));
 
         // 1. FlurryTick: ultra-snappy 26 ms freeze synchronized across attacker & defender.

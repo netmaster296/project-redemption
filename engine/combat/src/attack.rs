@@ -265,6 +265,7 @@ pub fn ranged_resolver<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, targe
     let shots = discharge.int(w, c"Shots")?;
     discharge.int(w, c"Hits")?;
     let mut attacks_left = round::swings(w, r) & 0xff;
+    let mut fired_count = 0i32;
     let mut any_landed = 0u32;
     let mut shots_left = shots;
     let mut shot = 0;
@@ -275,11 +276,13 @@ pub fn ranged_resolver<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, targe
         if fired {
             attacks_left -= 1;
             let attacks = w.round_get(r, RoundValue::Attacks) as u8 as i32;
-            w.round_set(r, RoundValue::Offhand, (attacks <= shot) as u32);
+            let attack_index = fired_count;
+            fired_count += 1;
+            w.round_set(r, RoundValue::Offhand, (attacks <= attack_index) as u32);
             let offhand = w.round_get(r, RoundValue::Offhand) != 0;
             w.attack_set(a, AttackField::Kind, offhand as u32 + 1);
             resolve_attack_roll(w, c, Some(target), forced, forced_result as u8)?;
-            ranged_special_attacks(w, c, Some(target), shot)?;
+            ranged_special_attacks(w, c, Some(target), attack_index)?;
             let result = w.attack_get(a, AttackField::Result) as u8;
             if is_hit(result) || is_deflected(result) {
                 landed = 1;
@@ -296,13 +299,27 @@ pub fn ranged_resolver<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, targe
         } else {
             hit_landing(w, c, target)?;
             let result = w.attack_get(a, AttackField::Result) as u8;
-            if is_hit(result) || result == 9 {
+            if is_hit(result) {
                 resolve_damage(w, c, target, forced, forced_amount)?;
                 let damage = crate::data::base_damage(w, a);
                 if damage > 0 {
                     hits_damage = hits_damage.wrapping_add(damage);
                 }
                 killing_blow_ranged(w, c, Some(target))?;
+            } else if result == 9 {
+                // Deflected back at the shooter: roll weapon damage without passing the Jedi
+                // target so the Jedi's shield is never drained and on-hit effects aren't applied
+                // to the Jedi; ranged delivery applies the shooter's resistance/immunity instead.
+                let stats = w.creature_stats(c).need()?;
+                let offhand = w.round_get(r, RoundValue::Offhand);
+                let damage = if forced != 0 {
+                    forced_amount as i32
+                } else {
+                    crate::damage::damage_roll(w, stats, None, offhand, 0, 0, 0, 1)?
+                };
+                crate::data::add_base_damage(w, a, damage);
+                let flags = tsl_rules::versus::damage_flags(w, c)?;
+                crate::data::set_damage(w, a, flags as u16, damage)?;
             }
         }
         let delay = discharge.delay(w, shot)?;

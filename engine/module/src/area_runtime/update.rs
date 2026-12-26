@@ -101,7 +101,7 @@ pub fn ai_update<H: Update + ?Sized>(h: &mut H) -> Result<u32, Unknown> {
     let now = h.world_time();
     let last = (h.field(at::UPDATE_DAY), h.field(at::UPDATE_TIME));
     // : written by SubtractWorldTimes only when it succeeds.
-    let mut ms = h.subtract_world_times(now, last).map(|d| d.1);
+    let mut elapsed_span = h.subtract_world_times(now, last);
     h.set_field(at::UPDATE_DAY, now.0);
     h.set_field(at::UPDATE_TIME, now.1);
     if h.byte(at::WEATHER_OVERRIDE) == NONE && h.field(at::FLAGS) & 1 == 0 {
@@ -121,20 +121,22 @@ pub fn ai_update<H: Update + ?Sized>(h: &mut H) -> Result<u32, Unknown> {
             }
             h.set_field(at::WEATHER_TIMER, WEATHER_ROLL_MS);
         } else {
-            let elapsed = ms.ok_or(Unknown("AIUpdate's countdown after a SubtractWorldTimes that refused: an uninitialized local"))?;
+            let elapsed = elapsed_span
+                .map(|(days, ms)| if days > 0 { u32::MAX } else { ms })
+                .ok_or(Unknown("AIUpdate's countdown after a SubtractWorldTimes that refused: an uninitialized local"))?;
             // `cmp timer, ms; ja` then the subtraction, else 0.
             h.set_field(at::WEATHER_TIMER, timer.saturating_sub(elapsed));
         }
     }
     let heartbeat = (h.field(at::HEARTBEAT_DAY), h.field(at::HEARTBEAT_TIME));
     if let Some(d) = h.subtract_world_times(now, heartbeat) {
-        ms = Some(d.1);
+        elapsed_span = Some(d);
     }
-    let since = ms.ok_or(Unknown("AIUpdate's heartbeat after two SubtractWorldTimes that refused: an uninitialized local"))?;
-    if since < HEARTBEAT_MS {
+    let since = elapsed_span.ok_or(Unknown("AIUpdate's heartbeat after two SubtractWorldTimes that refused: an uninitialized local"))?;
+    if since.0 == 0 && since.1 < HEARTBEAT_MS {
         return Ok(0);
     }
-    if h.field(at::HEARTBEAT_TIME) != 0 {
+    if h.field(at::HEARTBEAT_DAY) != 0 || h.field(at::HEARTBEAT_TIME) != 0 {
         h.run_heartbeat();
     }
     h.set_field(at::HEARTBEAT_DAY, now.0);
@@ -228,10 +230,8 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
 }
 
 pub fn clear_the_way<H: OutOfTheWay + ?Sized>(h: &mut H, p: [f32; 3], low: [f32; 3], high: [f32; 3], object: u32, near: bool) {
-    let start = r(w(p[0]) - w(low[0]) - CLEAR_MARGIN);
+    let start = r(w(low[0]) - CLEAR_MARGIN);
     let mut i = list::first_object_indice_by_x(h, start.to_bits()).unwrap_or(0);
-    // The target persists between creatures : (0, 0, 0) at first.
-    let mut target = [0.0f32; 3];
     if h.count() <= 0 {
         return;
     }
@@ -257,6 +257,7 @@ pub fn clear_the_way<H: OutOfTheWay + ?Sized>(h: &mut H, p: [f32; 3], low: [f32;
         if h.test_safe_location_point(&c, pos) {
             continue;
         }
+        let mut target = [0.0f32; 3];
         if near {
             if let Some(t) = h.door_nearest_point(object, pos) {
                 target = t;
@@ -269,7 +270,6 @@ pub fn clear_the_way<H: OutOfTheWay + ?Sized>(h: &mut H, p: [f32; 3], low: [f32;
             target = std::array::from_fn(|k| r(w(away[k]) + w(pos[k])));
         }
         if let Some(place) = h.compute_safe_location(&c, target) {
-            target = place;
             h.set_position(&c, place);
         }
     }

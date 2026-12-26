@@ -27,7 +27,7 @@ const MOUSE_DEVICE: u32 = 1;
 impl ExoInput {
     /// : true when the message was a mouse message the layer takes.
     pub fn window_message(&mut self, message: u32, wparam: u32, lparam: u32) -> bool {
-        let (control, value, unsigned_position) = match message {
+        let (control, value) = match message {
             WM_MOUSEMOVE => {
                 if self.warp {
                     self.warp = false;
@@ -37,23 +37,20 @@ impl ExoInput {
                 self.pending_y = i32::from((lparam >> 16) as u16 as i16);
                 return true;
             }
-            WM_LBUTTONDOWN => (MOUSE_LEFT, 1, false),
-            WM_LBUTTONUP => (MOUSE_LEFT, 0, false),
-            WM_LBUTTONDBLCLK => (MOUSE_LEFT, -1, false),
-            WM_RBUTTONDOWN => (MOUSE_RIGHT, 1, false),
-            WM_RBUTTONUP => (MOUSE_RIGHT, 0, false),
-            WM_RBUTTONDBLCLK => (MOUSE_RIGHT, -1, false),
-            WM_MBUTTONDOWN => (MOUSE_MIDDLE, 1, true),
-            WM_MBUTTONUP => (MOUSE_MIDDLE, 0, true),
-            WM_MOUSEWHEEL => (MOUSE_WHEEL, i32::from((wparam >> 16) as u16 as i16), false),
+            WM_LBUTTONDOWN => (MOUSE_LEFT, 1),
+            WM_LBUTTONUP => (MOUSE_LEFT, 0),
+            WM_LBUTTONDBLCLK => (MOUSE_LEFT, -1),
+            WM_RBUTTONDOWN => (MOUSE_RIGHT, 1),
+            WM_RBUTTONUP => (MOUSE_RIGHT, 0),
+            WM_RBUTTONDBLCLK => (MOUSE_RIGHT, -1),
+            WM_MBUTTONDOWN => (MOUSE_MIDDLE, 1),
+            WM_MBUTTONUP => (MOUSE_MIDDLE, 0),
+            WM_MOUSEWHEEL => (MOUSE_WHEEL, i32::from((wparam >> 16) as u16 as i16)),
             _ => return false,
         };
         if !self.warp {
-            let (x, y) = if unsigned_position {
-                ((lparam & 0xffff) as i32, (lparam >> 16) as i32)
-            } else {
-                (i32::from(lparam as u16 as i16), i32::from((lparam >> 16) as u16 as i16))
-            };
+            let x = i32::from(lparam as u16 as i16);
+            let y = i32::from((lparam >> 16) as u16 as i16);
             self.push_mouse_message(MOUSE_DEVICE, MOUSE_X, x);
             self.push_mouse_message(MOUSE_DEVICE, MOUSE_Y, y);
             self.pending_x = -1;

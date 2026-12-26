@@ -397,6 +397,9 @@ pub trait Overlay {
     /// vanilla turn-based combat queue / hostile target reticles stay cleanly suppressed while
     /// non-hostile doors, containers, terminals, mines, and NPCs stay 100% vanilla.
     fn set_redeemed_combat_engaged(&mut self, _engaged: bool) {}
+    /// Syncs the count of active beneficial Redeemed buffs (Force Speed, Valor, Energy/Force Res,
+    /// Stims, Overdrive) so the vanilla party portrait displays its blue up-arrow effect icon.
+    fn set_redeemed_buff_count(&mut self, _count: u8) {}
     /// Writes Redeemed Action Combat PC `(current_hp, current_fp)` back into `tsl-sim` so
     /// vanilla bottom-right party portraits and `F7` Classic swaps stay 100% live-synced.
     fn sync_pc_vitals(&mut self, _hp: i16, _fp: i16) {}

@@ -193,9 +193,14 @@ impl BroadcastWorld for SimListeners<'_> {
         Ok(entry.map(|e| u8::from(e.seen()) | u8::from(e.heard()) << 1))
     }
 
-    fn listen_check_distance(&self, _listener: u32) -> Result<f32, Unknown> {
-        // GetListenCheckDistance of the listener: not modelled.
-        Err(Unknown)
+    fn listen_check_distance(&self, listener: u32) -> Result<f32, Unknown> {
+        let Some(c) = self.area.creature(tsl_world::ObjectId(listener)) else {
+            return Ok(0.0);
+        };
+        if !c.data.ranges_pending {
+            return Ok(f32::from_bits(c.data.secondary_range));
+        }
+        Ok(20.0)
     }
 
     fn test_listen(&mut self, listener: u32, text: &[u8]) -> Result<Option<(i32, Vec<Vec<u8>>)>, Unknown> {

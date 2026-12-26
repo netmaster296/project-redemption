@@ -18,7 +18,7 @@ const UTC: ResType = ResType(2027);
 const SAV: ResType = ResType(2057);
 
 pub const USAGE: &str = "\
-usage: tsl save <command> SAVE ...
+usage: redemption-cli save <command> SAVE ...
 
 SAVE is a save's folder, such as \"000018 - Game17\" in cloudsaves\\<account> in the game folder.
 

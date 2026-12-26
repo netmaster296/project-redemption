@@ -360,7 +360,7 @@ pub fn test_direct_line<A: App + ?Sized>(a: &mut A, args: [u32; 8]) -> u32 {
         a.set_area_pathfind(area, pathfind);
         return a.area_test_direct_line(area, rest);
     }
-    if a.client_minigame() {
+    if area != 0 && a.client_minigame() {
         return a.area_test_direct_line(area, rest);
     }
     0

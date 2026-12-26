@@ -75,11 +75,38 @@ struct Found {
     place: String,
 }
 
+/// Standalone `mdl` commands operating on local files without requiring a KOTOR II install.
+pub fn run_standalone(args: &[String]) -> CliResult {
+    let arg = |i: usize| args.get(i).map(String::as_str);
+    match arg(0) {
+        Some("ascii") => {
+            let file = arg(1).ok_or(crate::USAGE)?;
+            let text = fs::read(file)?;
+            let model = Model::parse_ascii(&text)?;
+            summary(&model, file);
+            Ok(())
+        }
+        Some("obj") => {
+            let (model, name) = load_optional_install(None, arg(1).ok_or(crate::USAGE)?)?;
+            let out = PathBuf::from(arg(2).ok_or(crate::USAGE)?);
+            let (vertices, faces) = write_obj(&model, &out)?;
+            println!("wrote {} ({name}: {vertices} vertices, {faces} faces)", out.display());
+            Ok(())
+        }
+        Some(target) => {
+            let (model, name) = load_optional_install(None, target)?;
+            summary(&model, &name);
+            Ok(())
+        }
+        None => Err(crate::USAGE.into()),
+    }
+}
+
 /// The MDL and MDX bytes of `name`, and where they were found.
 fn find(install: &Install, name: &str) -> CliResult<Option<(Model, String)>> {
-    let loose = install.root.join("override").join(format!("{name}.mdl"));
+    let loose = tsl_formats::install::resolve_path_ci(&install.root, &format!("override/{name}.mdl"));
     let found = if loose.is_file() {
-        let mdx = fs::read(loose.with_extension("mdx")).ok();
+        let mdx = fs::read(tsl_formats::install::resolve_existing_ci(&loose.with_extension("mdx"))).ok();
         Found { mdl: fs::read(&loose)?, mdx, place: "override".into() }
     } else if let Some(found) = install.bifs.iter().find_map(|bif| from_archive(bif, name).transpose()) {
         found?
@@ -115,7 +142,7 @@ fn from_archive(archive: &Archive, name: &str) -> CliResult<Option<Found>> {
 /// separately, so it uses whichever.mdx the resource manager finds
 /// first: override/, then the loaded module (unknown here), then the BIFs.
 pub fn fallback_mdx(install: &Install, name: &str) -> CliResult<Option<(Vec<u8>, &'static str)>> {
-    let loose = install.root.join("override").join(format!("{name}.mdx"));
+    let loose = tsl_formats::install::resolve_path_ci(&install.root, &format!("override/{name}.mdx"));
     if loose.is_file() {
         return Ok(Some((fs::read(loose)?, "override")));
     }
@@ -231,8 +258,8 @@ fn describe(node: &Node) -> String {
 /// moved into model space by each node's rest position and orientation. Returns the
 /// vertex and face counts.
 fn write_obj(model: &Model, out: &Path) -> CliResult<(usize, usize)> {
-    let mut obj = format!("# {} (exported by tsl mdl obj)\n", model.name);
-    let (mut base, mut faces) = (1, 0);
+    let mut obj = format!("# {} (exported by redemption-cli mdl obj)\n", model.name);
+    let (mut v_base, mut vt_base, mut vn_base, mut faces) = (1usize, 1usize, 1usize, 0usize);
     for (i, node) in model.nodes.iter().enumerate() {
         let Some(mesh) = node.mesh() else { continue };
         if mesh.faces.is_empty() || mesh.vertices.is_empty() || matches!(mesh.kind, MeshKind::Aabb(_)) {
@@ -243,30 +270,37 @@ fn write_obj(model: &Model, out: &Path) -> CliResult<(usize, usize)> {
         if let Some(texture) = mesh.textures.first().filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("NULL")) {
             let _ = writeln!(obj, "usemtl {texture}");
         }
+        let count = mesh.vertices.len();
         for &v in &mesh.vertices {
             let [x, y, z] = transform_point(&transform, v);
             let _ = writeln!(obj, "v {x} {y} {z}");
         }
         let uvs = &mesh.vertex_data.uvs[0];
-        for uv in uvs {
-            let _ = writeln!(obj, "vt {} {}", uv[0], uv[1]);
+        let has_uv = uvs.len() == count;
+        if has_uv {
+            for uv in uvs {
+                let _ = writeln!(obj, "vt {} {}", uv[0], uv[1]);
+            }
         }
         let normals = &mesh.vertex_data.normals;
-        for &n in normals {
-            let [x, y, z] = transform_direction(&transform, n);
-            let _ = writeln!(obj, "vn {x} {y} {z}");
+        let has_vn = normals.len() == count;
+        if has_vn {
+            for &n in normals {
+                let [x, y, z] = transform_direction(&transform, n);
+                let _ = writeln!(obj, "vn {x} {y} {z}");
+            }
         }
-        let count = mesh.vertices.len();
         for face in &mesh.faces {
             if face.vertices.iter().any(|&v| v as usize >= count) {
                 continue;
             }
-            let corner = |v: u16| {
-                let v = base + v as usize;
-                match (uvs.len() == count, normals.len() == count) {
-                    (true, true) => format!("{v}/{v}/{v}"),
-                    (true, false) => format!("{v}/{v}"),
-                    (false, true) => format!("{v}//{v}"),
+            let corner = |idx: u16| {
+                let idx = idx as usize;
+                let v = v_base + idx;
+                match (has_uv, has_vn) {
+                    (true, true) => format!("{v}/{}/{}", vt_base + idx, vn_base + idx),
+                    (true, false) => format!("{v}/{}", vt_base + idx),
+                    (false, true) => format!("{v}//{}", vn_base + idx),
                     (false, false) => v.to_string(),
                 }
             };
@@ -274,10 +308,16 @@ fn write_obj(model: &Model, out: &Path) -> CliResult<(usize, usize)> {
             let _ = writeln!(obj, "f {a} {b} {c}");
             faces += 1;
         }
-        base += count;
+        v_base += count;
+        if has_uv {
+            vt_base += count;
+        }
+        if has_vn {
+            vn_base += count;
+        }
     }
     fs::write(out, obj)?;
-    Ok((base - 1, faces))
+    Ok((v_base - 1, faces))
 }
 
 
@@ -672,11 +712,11 @@ const MAX_LOOP_POS_MM: f32 = 0.5;
 /// Maximum allowed stance-loop seam rotation error in degrees.
 const MAX_LOOP_ROT_DEG: f32 = 0.05;
 
-/// Entry point for `tsl mdl check-anim <path.mdl> [--skeleton <ref.mdl>]`.
+/// Entry point for `redemption-cli mdl check-anim <path.mdl> [--skeleton <ref.mdl>]`.
 /// Works without a KOTOR II install when `<path.mdl>` (and `--skeleton`, if any) are file paths.
 pub fn run_check_anim(game: Option<&Path>, args: &[String]) -> CliResult {
     let install = match game {
-        Some(dir) if dir.join("chitin.key").is_file() => Install::open(dir).ok(),
+        Some(dir) if tsl_formats::install::resolve_path_ci(dir, "chitin.key").is_file() => Install::open(dir).ok(),
         _ => None,
     };
     check_anim_with_install(install.as_ref(), args)
@@ -693,7 +733,7 @@ fn check_anim_with_install(install: Option<&Install>, args: &[String]) -> CliRes
                 skeleton_arg = Some(args.get(i).map(String::as_str).ok_or("missing path/resref after --skeleton")?);
             }
             flag if flag.starts_with("--") => {
-                return Err(format!("unknown flag {flag}; usage: tsl mdl check-anim <path.mdl> [--skeleton <ref.mdl>]").into());
+                return Err(format!("unknown flag {flag}; usage: redemption-cli mdl check-anim <path.mdl> [--skeleton <ref.mdl>]").into());
             }
             arg => {
                 if target.is_some() {
@@ -704,7 +744,7 @@ fn check_anim_with_install(install: Option<&Install>, args: &[String]) -> CliRes
         }
         i += 1;
     }
-    let target = target.ok_or("usage: tsl mdl check-anim <path.mdl> [--skeleton <ref.mdl>]")?;
+    let target = target.ok_or("usage: redemption-cli mdl check-anim <path.mdl> [--skeleton <ref.mdl>]")?;
     let (model, label) = load_optional_install(install, target)?;
     let skeleton = match skeleton_arg {
         Some(s) => Some(load_optional_install(install, s)?),
@@ -719,12 +759,11 @@ fn check_anim_with_install(install: Option<&Install>, args: &[String]) -> CliRes
     }
 }
 
-/// Entry point for `tsl mdl check-pack <manifest.toml> [--skeleton <ref.mdl|resref>]`.
+/// Entry point for `redemption-cli mdl check-pack <manifest.toml> [--skeleton <ref.mdl|resref>]`.
 /// Works with or without a KOTOR II install when `<manifest.toml>` and `--skeleton` are file paths.
-#[allow(dead_code)]
 pub fn run_check_pack(game: Option<&Path>, args: &[String]) -> CliResult {
     let install = match game {
-        Some(dir) if dir.join("chitin.key").is_file() => Install::open(dir).ok(),
+        Some(dir) if tsl_formats::install::resolve_path_ci(dir, "chitin.key").is_file() => Install::open(dir).ok(),
         _ => None,
     };
     check_pack_with_install(install.as_ref(), args)
@@ -737,6 +776,7 @@ pub struct PackCheckReport {
     pub total_clips: usize,
     pub patches_checked: usize,
     pub movesets_checked: usize,
+    pub models_checked: usize,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
 }
@@ -753,7 +793,7 @@ fn check_pack_with_install(install: Option<&Install>, args: &[String]) -> CliRes
             }
             flag if flag.starts_with("--") => {
                 return Err(
-                    format!("unknown flag {flag}; usage: tsl mdl check-pack <manifest.toml> [--skeleton <ref.mdl>]")
+                    format!("unknown flag {flag}; usage: redemption-cli mdl check-pack <manifest.toml> [--skeleton <ref.mdl>]")
                         .into(),
                 );
             }
@@ -766,30 +806,29 @@ fn check_pack_with_install(install: Option<&Install>, args: &[String]) -> CliRes
         }
         i += 1;
     }
-    let manifest_arg = manifest_arg.ok_or("usage: tsl mdl check-pack <manifest.toml> [--skeleton <ref.mdl>]")?;
+    let manifest_arg = manifest_arg.ok_or("usage: redemption-cli mdl check-pack <manifest.toml> [--skeleton <ref.mdl>]")?;
     let manifest_path = Path::new(manifest_arg);
 
-    // Default to canonical `s_female02` skeleton when an install is available and --skeleton wasn't overridden.
+    // Only pin a single skeleton when --skeleton is explicitly given; otherwise each clip_pack
+    // resolves its own reference skeleton from `pack.attach_before.first()`.
     let skeleton = match skeleton_arg {
         Some(s) => Some(load_optional_install(install, s)?),
-        None => match install {
-            Some(inst) => load(inst, "s_female02").ok(),
-            None => None,
-        },
+        None => None,
     };
 
     let report = validate_anim_pack(manifest_path, install, skeleton.as_ref().map(|(m, _)| m))?;
     println!("check-pack: {}", manifest_path.display());
     println!(
-        "  manifest_version={} clip_packs={} total_clips={} twoda_patches={} movesets={}",
+        "  manifest_version={} clip_packs={} total_clips={} twoda_patches={} movesets={} models={}",
         report.manifest_version,
         report.packs_checked,
         report.total_clips,
         report.patches_checked,
         report.movesets_checked,
+        report.models_checked,
     );
     if let Some((_, skel_label)) = &skeleton {
-        println!("  reference skeleton: {skel_label}");
+        println!("  reference skeleton override: {skel_label}");
     }
     for w in &report.warnings {
         println!("  WARN: {w}");
@@ -799,11 +838,12 @@ fn check_pack_with_install(install: Option<&Install>, args: &[String]) -> CliRes
     }
     let verdict = if report.errors.is_empty() { "PASS" } else { "FAIL" };
     println!(
-        "  RESULT: {verdict} (packs={}, clips={}, patches={}, movesets={}, errors={}, warnings={})",
+        "  RESULT: {verdict} (packs={}, clips={}, patches={}, movesets={}, models={}, errors={}, warnings={})",
         report.packs_checked,
         report.total_clips,
         report.patches_checked,
         report.movesets_checked,
+        report.models_checked,
         report.errors.len(),
         report.warnings.len(),
     );
@@ -816,7 +856,8 @@ fn check_pack_with_install(install: Option<&Install>, args: &[String]) -> CliRes
 }
 
 /// Validates an [`AnimPackManifest`] (`redeemed_anim.toml`), every referenced `[[clip_pack]]`
-/// MDL against `skeleton`, every `[[twoda_patch]]`, and every `[[moveset]]`.
+/// MDL against its reference skeleton, every `[[twoda_patch]]`, every `[[moveset]]`, and every
+/// `[models]` GLB override.
 pub fn validate_anim_pack(
     manifest_path: &Path,
     install: Option<&Install>,
@@ -843,8 +884,18 @@ pub fn validate_anim_pack(
         report.total_clips += model.animations.len();
         catalog.ingest_model(&model);
 
-        let anim_report = validate_anim_model(&model, skeleton);
-        anim_report.print(&label, &model, skeleton.map(|s| s.name.as_str()));
+        let per_pack_skeleton: Option<Model> = if skeleton.is_some() {
+            None
+        } else if let Some(inst) = install {
+            let ref_name = pack.attach_before.first().map(String::as_str).unwrap_or("s_female02");
+            load(inst, ref_name).ok().map(|(m, _)| m)
+        } else {
+            None
+        };
+        let effective_skeleton = skeleton.or(per_pack_skeleton.as_ref());
+
+        let anim_report = validate_anim_model(&model, effective_skeleton);
+        anim_report.print(&label, &model, effective_skeleton.map(|s| s.name.as_str()));
         for w in anim_report.warnings {
             report.warnings.push(format!("clip_pack {}: {w}", pack.id));
         }
@@ -906,6 +957,34 @@ pub fn validate_anim_pack(
         report.movesets_checked += 1;
     }
 
+    let mut models: Vec<(&String, &PathBuf)> = manifest.model_overrides.iter().collect();
+    models.sort_by(|a, b| a.0.cmp(b.0));
+    for (resref, rel_path) in models {
+        let full = manifest.resolve_path(rel_path);
+        match fs::File::open(&full) {
+            Ok(mut f) => {
+                use std::io::Read;
+                let mut header = [0u8; 12];
+                if f.read_exact(&mut header).is_err() {
+                    report.errors.push(format!("models.{resref} ({}): truncated GLB (< 12 bytes)", full.display()));
+                    continue;
+                }
+                let magic = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+                if magic != 0x4654_6C67 {
+                    report.errors.push(format!(
+                        "models.{resref} ({}): invalid glTF binary header magic {magic:#010x}",
+                        full.display()
+                    ));
+                    continue;
+                }
+                report.models_checked += 1;
+            }
+            Err(e) => {
+                report.errors.push(format!("models.{resref} ({}): {e}", full.display()));
+            }
+        }
+    }
+
     Ok(report)
 }
 
@@ -935,7 +1014,7 @@ fn resolve_pack_mdl(
 }
 
 fn load_install_2da(install: &Install, table: &str) -> CliResult<Option<TwoDA>> {
-    let loose = install.root.join("override").join(format!("{table}.2da"));
+    let loose = tsl_formats::install::resolve_path_ci(&install.root, &format!("override/{table}.2da"));
     if loose.is_file() {
         return Ok(Some(TwoDA::parse(&fs::read(loose)?)?));
     }
@@ -1087,7 +1166,20 @@ pub fn validate_anim_model(model: &Model, skeleton: Option<&Model>) -> AnimCheck
     }
 
     report.has_humanoid_split = BoneMask::has_humanoid_split(model);
-    if let (Some(rd), Some(torso), Some(pelvis)) = (model.find("rootdummy"), model.find("torso_g"), model.find("pelvis_g")) {
+    let expect_humanoid_topology = match skeleton {
+        Some(ref_skel) => BoneMask::has_humanoid_split(ref_skel),
+        None => model
+            .supermodel
+            .as_deref()
+            .map(|s| {
+                let low = s.to_ascii_lowercase();
+                low.starts_with("s_female") || low.starts_with("s_male")
+            })
+            .unwrap_or(false),
+    };
+    if expect_humanoid_topology
+        && let (Some(rd), Some(torso), Some(pelvis)) = (model.find("rootdummy"), model.find("torso_g"), model.find("pelvis_g"))
+    {
         if model.nodes[torso].parent != Some(rd) {
             report.errors.push("skeleton topology: torso_g parent is not rootdummy".into());
         }
@@ -1571,6 +1663,111 @@ file = "movesets/test.toml"
         assert_eq!(rep.patches_checked, 1);
         assert_eq!(rep.movesets_checked, 1);
 
+        // Now add [models] entries (one valid GLB magic, one invalid/missing) and verify validation.
+        fs::create_dir_all(dir.join("models")).unwrap();
+        let mut glb = Vec::new();
+        glb.extend_from_slice(&0x4654_6C67u32.to_le_bytes()); // "glTF"
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&12u32.to_le_bytes());
+        fs::write(dir.join("models/good.glb"), &glb).unwrap();
+        fs::write(dir.join("models/bad.glb"), b"NOT_A_GLTF_HEADER").unwrap();
+        fs::write(
+            &manifest_path,
+            r#"
+version = 1
+
+[[clip_pack]]
+id = "test_pack"
+mdl = "s_redeemed_combat"
+file = "s_redeemed_combat.mdl"
+attach_before = ["s_female02"]
+priority = 100
+
+[models]
+good_prop = "models/good.glb"
+bad_prop = "models/bad.glb"
+missing_prop = "models/missing.glb"
+"#,
+        )
+        .unwrap();
+        let rep2 = validate_anim_pack(&manifest_path, None, Some(&skeleton)).expect("validate_anim_pack");
+        assert_eq!(rep2.models_checked, 1);
+        let errs = rep2.errors.join("\n");
+        assert!(errs.contains("models.bad_prop"), "{errs}");
+        assert!(errs.contains("models.missing_prop"), "{errs}");
+
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_obj_tracks_v_vt_vn_counters_independently() {
+        use tsl_formats::mdl::Face;
+        let make_mesh = |has_uv: bool, has_vn: bool| -> Mesh {
+            let mut vd = VertexData::default();
+            if has_uv {
+                vd.uvs[0] = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+            }
+            if has_vn {
+                vd.normals = vec![[0.0, 0.0, 1.0]; 3];
+            }
+            Mesh {
+                function_pointers: [0, 0],
+                bounding_box: [[0.0; 3]; 2],
+                radius: 1.0,
+                average: [0.0; 3],
+                diffuse: [1.0; 3],
+                ambient: [1.0; 3],
+                transparency_hint: 0,
+                textures: [String::new(), String::new()],
+                texture_count: 0,
+                animate_uv: false,
+                uv_direction: [0.0; 2],
+                uv_jitter: 0.0,
+                uv_jitter_speed: 0.0,
+                render: true,
+                shadow: false,
+                beaming: false,
+                background_geometry: false,
+                rotate_texture: false,
+                lightmapped: false,
+                dirt_enabled: false,
+                dirt_texture: 0,
+                dirt_coordinate_space: 0,
+                hide_in_holograms: false,
+                total_area: 0.5,
+                mdx_offset: 0,
+                layout: VertexLayout::default(),
+                vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                faces: vec![Face {
+                    normal: [0.0, 0.0, 1.0],
+                    distance: 0.0,
+                    material: 0,
+                    adjacent: [0xffff; 3],
+                    vertices: [0, 1, 2],
+                }],
+                index_lists: vec![vec![0, 1, 2]],
+                vertex_data: vd,
+                kind: MeshKind::TriMesh,
+            }
+        };
+        let mut m = base_model();
+        let mut plain = dummy("plain_mesh", 5, Some(0));
+        plain.flags = NODE_HEADER | NODE_MESH;
+        plain.part = Part::Mesh(Box::new(make_mesh(false, false)));
+        let mut textured = dummy("tex_mesh", 6, Some(0));
+        textured.flags = NODE_HEADER | NODE_MESH;
+        textured.part = Part::Mesh(Box::new(make_mesh(true, true)));
+        m.nodes.push(plain);
+        m.nodes.push(textured);
+
+        let out = std::env::temp_dir().join(format!("pr_obj_test_{}.obj", std::process::id()));
+        let (verts, faces) = write_obj(&m, &out).unwrap();
+        assert_eq!((verts, faces), (6, 2));
+        let text = fs::read_to_string(&out).unwrap();
+        // First mesh has v 1..3 (no vt, no vn): `f 1 2 3`.
+        assert!(text.contains("f 1 2 3\n"), "{text}");
+        // Second mesh has v 4..6, vt 1..3, vn 1..3: `f 4/1/1 5/2/2 6/3/3` (NOT 4/4/4!).
+        assert!(text.contains("f 4/1/1 5/2/2 6/3/3\n"), "{text}");
+        let _ = fs::remove_file(&out);
     }
 }

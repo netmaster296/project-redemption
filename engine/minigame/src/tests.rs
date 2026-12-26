@@ -248,10 +248,14 @@ fn the_animation_events() {
     assert_eq!((b.event_gob, b.event_name.as_str()), (3, "Boost"));
     w.on_anim_key(&mut h, 3, "loop", id);
     assert_eq!(h.log, ["script k_anim 0", "script k_loop 0"]);
-    // An enemy's loops only change when their size is 1: -1 stays (forever), 1 goes to 0? no: |0| != 1.
+    // A 1-loop follower finishes on its "loop" key: loops becomes 0 without replaying "track".
     w.objects.follower_mut(id).unwrap().loops = 1;
+    w.objects.follower_mut(id).unwrap().track = 99;
+    w.objects.follower_mut(id).unwrap().flags = 1;
+    h.log.clear();
     w.on_anim_key(&mut h, 3, "LOOP", id);
-    assert_eq!(w.objects.follower(id).unwrap().loops, 1);
+    assert_eq!(w.objects.follower(id).unwrap().loops, 0);
+    assert!(!h.log.iter().any(|l| l.starts_with("play 99")), "finished loop must not replay track: {:?}", h.log);
 }
 
 #[test]
@@ -496,4 +500,149 @@ mod area_walk {
         assert!(!a.log.iter().any(|l| l.starts_with("position") || l.starts_with("last")));
         assert_eq!(a.log.last().unwrap(), "next 5");
     }
+}
+
+#[test]
+fn turret_bullet_skips_spawn_frame_origin_ray_and_casts_world_hit_forward() {
+    use crate::behavior::{Behavior, BulletFlight};
+    #[derive(Default)]
+    struct BulletHost {
+        pos: [f32; 3],
+        last: [f32; 3],
+        world_hits: Vec<([f32; 3], [f32; 3])>,
+        area_walked: u32,
+        hit_checks: u32,
+        deleted: Vec<Gob>,
+    }
+    impl Host for BulletHost {
+        fn module_name(&mut self) -> String { "107PER".into() }
+        fn position(&mut self, _: Gob) -> [f32; 3] { self.pos }
+        fn last_position(&mut self, _: Gob) -> [f32; 3] { self.last }
+        fn world_hit(&mut self, from: [f32; 3], to: [f32; 3]) -> bool {
+            self.world_hits.push((from, to));
+            true
+        }
+        fn area_walk_whole(&mut self, _: Gob) -> Option<Option<u32>> {
+            self.area_walked += 1;
+            Some(Some(0x99))
+        }
+        fn behavior(&mut self, _: Gob, _: u32) -> Option<u32> { Some(1) }
+        fn part(&mut self, _: Gob, _: &str) -> Option<u32> { Some(1) }
+        fn hit_check(&mut self, _: Gob, _: u32, _: [f32; 3], _: [f32; 3]) -> Option<crate::Hit> {
+            self.hit_checks += 1;
+            Some(crate::Hit::default())
+        }
+        fn delete_object(&mut self, gob: Gob) { self.deleted.push(gob); }
+    }
+
+    let mut w = World::default();
+    w.game.kind = 2;
+    let mut host = BulletHost { pos: [5.0, 14.0, 2.0], last: [0.0; 3], ..Default::default() };
+    let bullet_gob = 42;
+    w.set_behavior(&mut host, bullet_gob, Behavior::Bullet(BulletFlight::new(bullet_gob, 0, &Default::default())));
+    w.add_bullet(bullet_gob);
+
+    // Spawn frame (last == [0,0,0]): must NOT cast world_hit, area_walk, or hit_check_bullet.
+    assert!(!w.hit_check_bullet(&mut host, bullet_gob, 7, 0));
+    assert_eq!(host.hit_checks, 0);
+    w.bullets_frame(&mut host);
+    assert!(host.world_hits.is_empty());
+    assert_eq!(host.area_walked, 0);
+    assert_eq!(w.game.bullets.len(), 1);
+
+    // Frame 2 (real flight segment): world_hit receives forward (from, to), deletes bullet & prunes behavior_gobs.
+    host.last = [5.0, 14.0, 2.0];
+    host.pos = [5.0, 18.0, 2.0];
+    w.bullets_frame(&mut host);
+    assert_eq!(host.world_hits, vec![([5.0, 14.0, 2.0], [5.0, 18.0, 2.0])]);
+    assert_eq!(host.deleted, vec![bullet_gob]);
+    assert!(w.game.bullets.is_empty());
+    assert!(w.behavior_gobs.is_empty());
+}
+
+#[test]
+fn track_unlimited_spread_reset_player_bump_accel_and_delete_game() {
+    use crate::behavior::Track;
+    use crate::objects::Targetting;
+    #[derive(Default)]
+    struct H {
+        moved: Vec<(Gob, [f32; 3])>,
+        deleted: Vec<Gob>,
+        music_deleted: Vec<u32>,
+    }
+    impl Host for H {
+        fn position(&mut self, gob: Gob) -> [f32; 3] {
+            match gob {
+                10 => [0.0, 0.0, 0.0],
+                20 => [5.0, 5.0, 2.0],
+                30 => [0.0, 0.5, 0.0],
+                _ => [0.0; 3],
+            }
+        }
+        fn last_position(&mut self, gob: Gob) -> [f32; 3] { self.position(gob) }
+        fn set_position(&mut self, gob: Gob, p: [f32; 3]) { self.moved.push((gob, p)); }
+        fn delete_object(&mut self, gob: Gob) { self.deleted.push(gob); }
+        fn delete_music(&mut self, m: u32) { self.music_deleted.push(m); }
+    }
+
+    // Track with -1.0 horizontal/vertical spread ("any") stays on_target instead of clamping to -1 deg.
+    let mut tr = Track::new(10, 1, 1, 20, true);
+    tr.params = Targetting { horizontal_spread: -1.0, vertical_spread: -1.0, sensing_radius: 50.0, inaccuracy: 0.0 };
+    let mut h = H::default();
+    assert!(tr.track(&mut h, true, true));
+    assert!(tr.on_target, "spread == -1.0 means unlimited spread");
+
+    // reset_player preserves game.lateral and clears velocity/lean state.
+    let mut w = World::default();
+    w.game.kind = 1;
+    w.game.lateral = 60.0;
+    w.game.state = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    w.game.next = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    w.game.vertical = -20.0;
+    let pid = w.objects.add(crate::world::Object::Player(Box::new(crate::follower::new_player())));
+    w.game.player = Some(pid);
+    w.objects.follower_mut(pid).unwrap().models.push((10, true));
+    w.objects.follower_mut(pid).unwrap().radius = 1.0;
+    w.reset_player(&mut h);
+    assert_eq!(w.game.lateral, 60.0);
+    assert_eq!(w.game.state, [0.0; 6]);
+    assert_eq!(w.game.next, [0.0; 6]);
+    assert_eq!(w.game.vertical, 0.0);
+
+    // bump moves a 1-model player and skips model-less enemies with continue (not break).
+    w.game.do_bumping = 1;
+    let e_real = w.objects.add(crate::world::Object::Enemy(Box::new(crate::follower::new_follower(crate::objects::kind::ENEMY))));
+    w.objects.follower_mut(e_real).unwrap().models.push((30, false));
+    w.objects.follower_mut(e_real).unwrap().radius = 1.0;
+    let e_empty = w.objects.add(crate::world::Object::Enemy(Box::new(crate::follower::new_follower(crate::objects::kind::ENEMY))));
+    // e_empty is checked first (iterated in reverse) and has no model; e_real must still be bumped!
+    w.game.enemies = vec![e_real, e_empty];
+    let bumps = w.bump(&mut h, pid, false);
+    assert_eq!(bumps, 1);
+    assert!(h.moved.iter().any(|(g, _)| *g == 10), "1-model player must be moved on bump");
+
+    // move_step with default Accel_Secs == -1.0 does not drive speed negative, and grounds vertical velocity.
+    let mut p = crate::follower::new_player();
+    p.follower.speed = 20.0;
+    p.max_speed = 80.0;
+    p.acceleration = -1.0;
+    p.tunnel_negative = [-5.0, -5.0, 0.0];
+    p.tunnel_positive = [5.0, 5.0, 5.0];
+    let mut g = crate::game::MiniGame { kind: 1, vertical: -10.0, ..Default::default() };
+    let mut globals = crate::game::Globals::default();
+    p.move_step(&mut g, &mut h, &mut globals, 0.1);
+    assert_eq!(p.follower.speed, 80.0);
+    assert_eq!(g.vertical, 0.0, "vertical velocity must clamp on floor contact");
+
+    // delete_game cleans bullets, explosions, banks, behaviors, behavior_gobs, and music.
+    w.game.music = 5;
+    w.add_bullet(77);
+    w.delete_game(&mut h);
+    assert!(w.game.bullets.is_empty());
+    assert!(w.game.explosions.is_empty());
+    assert!(w.banks.is_empty());
+    assert!(w.behaviors.is_empty());
+    assert!(w.behavior_gobs.is_empty());
+    assert_eq!(w.game.music, 0);
+    assert_eq!(h.music_deleted, vec![5]);
 }

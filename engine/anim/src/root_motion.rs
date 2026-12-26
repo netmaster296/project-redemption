@@ -440,6 +440,10 @@ impl WalkmeshClamp for AabbWalkmeshClamp {
     }
 }
 
+/// Default vertical step-up tolerance (meters) used by [`TriWalkmeshClamp::ground_height_near`]
+/// and [`TriWalkmeshClamp::clamp_move`] so actors on a lower floor never snap onto overhead bridges.
+pub const DEFAULT_MAX_STEP_UP_M: f32 = 1.2;
+
 /// One perimeter wall/cliff edge of a [`TriWalkmeshClamp`].
 #[derive(Clone, Copy, Debug)]
 struct BoundaryEdge {
@@ -447,23 +451,153 @@ struct BoundaryEdge {
     b: Vec2,
     /// Unit XY normal pointing strictly *inward* toward walkable ground.
     inward_normal: Vec2,
+    /// Vertical elevation span `[min_z, max_z]` of this edge so overhead bridge railings never
+    /// block actors walking on a lower deck underneath (and vice versa).
+    min_z: f32,
+    max_z: f32,
+}
+
+impl BoundaryEdge {
+    #[inline]
+    fn overlaps_z(&self, ref_z: f32, max_step_up: f32) -> bool {
+        if !ref_z.is_finite() {
+            return true;
+        }
+        let pad = max_step_up.max(0.0);
+        ref_z >= self.min_z - pad && ref_z <= self.max_z + pad
+    }
 }
 
 /// Pure triangle walkmesh clamper modeling KOTOR II's `.wok` BWM walkable/non-walkable faces,
 /// sloped ground height interpolation, and swept circle-vs-perimeter wall sliding.
+const WALKMESH_GRID_CELL_M: f32 = 2.0;
+const WALKMESH_MAX_GRID_CELLS: usize = 262_144;
+
+#[derive(Clone, Debug)]
+struct WalkmeshSpatialGrid {
+    min_cx: i32,
+    min_cy: i32,
+    width: usize,
+    height: usize,
+    tri_cells: Vec<Vec<usize>>,
+    edge_cells: Vec<Vec<usize>>,
+}
+
+impl WalkmeshSpatialGrid {
+    #[inline]
+    fn cell_coord(v: f32) -> i32 {
+        (v / WALKMESH_GRID_CELL_M).floor() as i32
+    }
+
+    fn build(walkable_tris: &[[Vec3; 3]], boundary_edges: &[BoundaryEdge]) -> Option<Self> {
+        if walkable_tris.is_empty() {
+            return None;
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for tri in walkable_tris {
+            for v in tri {
+                min_x = min_x.min(v.x);
+                min_y = min_y.min(v.y);
+                max_x = max_x.max(v.x);
+                max_y = max_y.max(v.y);
+            }
+        }
+        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+            return None;
+        }
+        let min_cx = Self::cell_coord(min_x) - 1;
+        let min_cy = Self::cell_coord(min_y) - 1;
+        let max_cx = Self::cell_coord(max_x) + 1;
+        let max_cy = Self::cell_coord(max_y) + 1;
+        let width = usize::try_from(i64::from(max_cx) - i64::from(min_cx) + 1).ok()?;
+        let height = usize::try_from(i64::from(max_cy) - i64::from(min_cy) + 1).ok()?;
+        let total = width.checked_mul(height)?;
+        if total == 0 || total > WALKMESH_MAX_GRID_CELLS {
+            return None;
+        }
+        let mut tri_cells = vec![Vec::new(); total];
+        for (ti, tri) in walkable_tris.iter().enumerate() {
+            let tx0 = tri[0].x.min(tri[1].x).min(tri[2].x);
+            let ty0 = tri[0].y.min(tri[1].y).min(tri[2].y);
+            let tx1 = tri[0].x.max(tri[1].x).max(tri[2].x);
+            let ty1 = tri[0].y.max(tri[1].y).max(tri[2].y);
+            let c0x = (Self::cell_coord(tx0) - min_cx).clamp(0, width as i32 - 1) as usize;
+            let c1x = (Self::cell_coord(tx1) - min_cx).clamp(0, width as i32 - 1) as usize;
+            let c0y = (Self::cell_coord(ty0) - min_cy).clamp(0, height as i32 - 1) as usize;
+            let c1y = (Self::cell_coord(ty1) - min_cy).clamp(0, height as i32 - 1) as usize;
+            for cy in c0y..=c1y {
+                let row = cy * width;
+                for cx in c0x..=c1x {
+                    tri_cells[row + cx].push(ti);
+                }
+            }
+        }
+        let mut edge_cells = vec![Vec::new(); total];
+        for (ei, edge) in boundary_edges.iter().enumerate() {
+            let ex0 = edge.a.x.min(edge.b.x);
+            let ey0 = edge.a.y.min(edge.b.y);
+            let ex1 = edge.a.x.max(edge.b.x);
+            let ey1 = edge.a.y.max(edge.b.y);
+            let c0x = (Self::cell_coord(ex0) - min_cx).clamp(0, width as i32 - 1) as usize;
+            let c1x = (Self::cell_coord(ex1) - min_cx).clamp(0, width as i32 - 1) as usize;
+            let c0y = (Self::cell_coord(ey0) - min_cy).clamp(0, height as i32 - 1) as usize;
+            let c1y = (Self::cell_coord(ey1) - min_cy).clamp(0, height as i32 - 1) as usize;
+            for cy in c0y..=c1y {
+                let row = cy * width;
+                for cx in c0x..=c1x {
+                    edge_cells[row + cx].push(ei);
+                }
+            }
+        }
+        Some(Self { min_cx, min_cy, width, height, tri_cells, edge_cells })
+    }
+
+    #[inline]
+    fn tri_bucket(&self, x: f32, y: f32) -> Option<&[usize]> {
+        let cx = Self::cell_coord(x) - self.min_cx;
+        let cy = Self::cell_coord(y) - self.min_cy;
+        if cx < 0 || cy < 0 || cx >= self.width as i32 || cy >= self.height as i32 {
+            return None;
+        }
+        Some(&self.tri_cells[cy as usize * self.width + cx as usize])
+    }
+
+    #[inline]
+    fn cell_range(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> Option<(usize, usize, usize, usize)> {
+        let c0x = Self::cell_coord(min_x) - self.min_cx;
+        let c1x = Self::cell_coord(max_x) - self.min_cx;
+        let c0y = Self::cell_coord(min_y) - self.min_cy;
+        let c1y = Self::cell_coord(max_y) - self.min_cy;
+        if c1x < 0 || c1y < 0 || c0x >= self.width as i32 || c0y >= self.height as i32 {
+            return None;
+        }
+        Some((
+            c0x.max(0) as usize,
+            c1x.min(self.width as i32 - 1) as usize,
+            c0y.max(0) as usize,
+            c1y.min(self.height as i32 - 1) as usize,
+        ))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TriWalkmeshClamp {
     /// Walkable triangles normalized to CCW XY winding.
     walkable_tris: Vec<[Vec3; 3]>,
     /// Non-shared perimeter edges (walls, doors, cliff edges) with inward XY normals.
     boundary_edges: Vec<BoundaryEdge>,
+    /// 2D uniform spatial acceleration grid for O(1) per-query triangle & wall lookups.
+    grid: Option<WalkmeshSpatialGrid>,
 }
 
 impl TriWalkmeshClamp {
     /// Builds a [`TriWalkmeshClamp`] from a list of walkable 3D triangles.
     pub fn from_walkable_triangles(triangles: &[[Vec3; 3]]) -> Self {
         let mut walkable_tris = Vec::with_capacity(triangles.len());
-        let mut raw_edges: Vec<(Vec2, Vec2, Vec2)> = Vec::new();
+        let mut raw_edges: Vec<(Vec3, Vec3, Vec2)> = Vec::new();
 
         for &tri in triangles {
             let [a, b, c] = tri;
@@ -481,35 +615,65 @@ impl TriWalkmeshClamp {
                 if len > 1e-6 {
                     // For CCW triangles, inward normal is left perpendicular (-e.y, e.x).
                     let inward = Vec2::new(-e.y / len, e.x / len);
-                    raw_edges.push((p0, p1, inward));
+                    raw_edges.push((u, v, inward));
                 }
             }
         }
 
-        // Any edge shared with another walkable triangle is an interior seam; unshared edges are walls/cliffs.
+        // Any edge shared in 3D with another walkable triangle is an interior seam; unshared edges
+        // are walls/cliffs. Comparing full 3D endpoints ensures stacked bridge edges directly above
+        // lower-deck walls never falsely cancel each other out.
+        // Bucket edges by quantized XY midpoint (`0.05 m` grid, 5x larger than `sqrt(VERT_EPS_SQ) = 0.01 m`)
+        // so module-load walkmesh compilation is O(E) instead of O(E^2) on large modules like `208tel`.
         const VERT_EPS_SQ: f32 = 1e-4;
+        const BUCKET_SCALE: f32 = 20.0;
+        let mut edge_buckets: std::collections::HashMap<(i32, i32), Vec<usize>> =
+            std::collections::HashMap::with_capacity(raw_edges.len());
+        for (idx, &(u, v, _)) in raw_edges.iter().enumerate() {
+            let mid = (u.truncate() + v.truncate()) * 0.5;
+            let key = ((mid.x * BUCKET_SCALE).floor() as i32, (mid.y * BUCKET_SCALE).floor() as i32);
+            edge_buckets.entry(key).or_default().push(idx);
+        }
         let mut boundary_edges = Vec::new();
-        for i in 0..raw_edges.len() {
-            let (a0, b0, n0) = raw_edges[i];
+        for (i, &(u0, v0, n0)) in raw_edges.iter().enumerate() {
+            let mid = (u0.truncate() + v0.truncate()) * 0.5;
+            let kx = (mid.x * BUCKET_SCALE).floor() as i32;
+            let ky = (mid.y * BUCKET_SCALE).floor() as i32;
             let mut shared = false;
-            for j in 0..raw_edges.len() {
-                if i == j {
-                    continue;
-                }
-                let (a1, b1, _) = raw_edges[j];
-                let same_dir = a0.distance_squared(a1) <= VERT_EPS_SQ && b0.distance_squared(b1) <= VERT_EPS_SQ;
-                let rev_dir = a0.distance_squared(b1) <= VERT_EPS_SQ && b0.distance_squared(a1) <= VERT_EPS_SQ;
-                if same_dir || rev_dir {
-                    shared = true;
-                    break;
+            'neighbor_search: for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let Some(bucket) = edge_buckets.get(&(kx + dx, ky + dy)) else {
+                        continue;
+                    };
+                    for &j in bucket {
+                        if i == j {
+                            continue;
+                        }
+                        let (u1, v1, _) = raw_edges[j];
+                        let same_dir =
+                            u0.distance_squared(u1) <= VERT_EPS_SQ && v0.distance_squared(v1) <= VERT_EPS_SQ;
+                        let rev_dir =
+                            u0.distance_squared(v1) <= VERT_EPS_SQ && v0.distance_squared(u1) <= VERT_EPS_SQ;
+                        if same_dir || rev_dir {
+                            shared = true;
+                            break 'neighbor_search;
+                        }
+                    }
                 }
             }
             if !shared {
-                boundary_edges.push(BoundaryEdge { a: a0, b: b0, inward_normal: n0 });
+                boundary_edges.push(BoundaryEdge {
+                    a: u0.truncate(),
+                    b: v0.truncate(),
+                    inward_normal: n0,
+                    min_z: u0.z.min(v0.z),
+                    max_z: u0.z.max(v0.z),
+                });
             }
         }
 
-        Self { walkable_tris, boundary_edges }
+        let grid = WalkmeshSpatialGrid::build(&walkable_tris, &boundary_edges);
+        Self { walkable_tris, boundary_edges, grid }
     }
 
     /// Builds a [`TriWalkmeshClamp`] from mixed walkable and non-walkable faces (matching
@@ -531,6 +695,18 @@ impl TriWalkmeshClamp {
     pub fn ground_height(&self, x: f32, y: f32) -> Option<f32> {
         let p = Vec2::new(x, y);
         let mut best: Option<f32> = None;
+        if let Some(grid) = &self.grid {
+            let bucket = grid.tri_bucket(x, y)?;
+            for &ti in bucket {
+                if let Some(z) = barycentric_z(&self.walkable_tris[ti], p) {
+                    best = Some(match best {
+                        Some(prev) => prev.max(z),
+                        None => z,
+                    });
+                }
+            }
+            return best;
+        }
         for tri in &self.walkable_tris {
             if let Some(z) = barycentric_z(tri, p) {
                 best = Some(match best {
@@ -542,35 +718,113 @@ impl TriWalkmeshClamp {
         best
     }
 
-    /// Whether point `p` is inside walkable geometry AND at least `radius` away from all walls
-    /// (with tiny numerical slack).
-    fn is_valid_position(&self, p: Vec2, radius: f32) -> Option<f32> {
-        let z = self.ground_height(p.x, p.y)?;
+    /// Returns interpolated walkable ground height `Z` at `(x, y)` nearest to `ref_z`, rejecting
+    /// overhead triangles above `ref_z + max_step_up` unless no lower floor exists at `(x, y)`.
+    ///
+    /// Use this instead of [`Self::ground_height`] on multi-level modules with overlapping bridges,
+    /// catwalks, ramps, or balconies so actors walking underneath an upper deck never teleport up
+    /// onto the bridge and robe cloth never receives an overhead floor `Z`.
+    pub fn ground_height_near(&self, x: f32, y: f32, ref_z: f32, max_step_up: f32) -> Option<f32> {
+        if !ref_z.is_finite() {
+            return self.ground_height(x, y);
+        }
+        let p = Vec2::new(x, y);
+        let max_z = ref_z + max_step_up.max(0.0);
+        let mut best_reachable: Option<(f32, f32)> = None; // (z, |z - ref_z|)
+        let mut best_any: Option<(f32, f32)> = None;
+
+        let mut consider = |z: f32| {
+            let dist = (z - ref_z).abs();
+            if z <= max_z {
+                let better = match best_reachable {
+                    None => true,
+                    Some((prev_z, prev_d)) => dist < prev_d - 1e-5 || ((dist - prev_d).abs() <= 1e-5 && z > prev_z),
+                };
+                if better {
+                    best_reachable = Some((z, dist));
+                }
+            }
+            let better_any = match best_any {
+                None => true,
+                Some((prev_z, prev_d)) => dist < prev_d - 1e-5 || ((dist - prev_d).abs() <= 1e-5 && z < prev_z),
+            };
+            if better_any {
+                best_any = Some((z, dist));
+            }
+        };
+
+        if let Some(grid) = &self.grid {
+            let bucket = grid.tri_bucket(x, y)?;
+            for &ti in bucket {
+                if let Some(z) = barycentric_z(&self.walkable_tris[ti], p) {
+                    consider(z);
+                }
+            }
+        } else {
+            for tri in &self.walkable_tris {
+                if let Some(z) = barycentric_z(tri, p) {
+                    consider(z);
+                }
+            }
+        }
+
+        best_reachable.or(best_any).map(|(z, _)| z)
+    }
+
+    /// Whether point `p` is inside walkable geometry near `ref_z` AND at least `radius` away from
+    /// all walls on that elevation level (with tiny numerical slack).
+    fn is_valid_position(&self, p: Vec2, ref_z: f32, max_step_up: f32, radius: f32) -> Option<f32> {
+        let z = self.ground_height_near(p.x, p.y, ref_z, max_step_up)?;
         let r = radius.max(0.0);
         if r > 0.0 {
             let min_dist_sq = (r - 1e-3).max(0.0).powi(2);
-            for edge in &self.boundary_edges {
-                let d_sq = point_segment_dist_sq(p, edge.a, edge.b);
-                if d_sq < min_dist_sq {
-                    return None;
+            if let Some(grid) = &self.grid {
+                let pad = r + 1e-2;
+                if let Some((c0x, c1x, c0y, c1y)) = grid.cell_range(p.x - pad, p.y - pad, p.x + pad, p.y + pad) {
+                    for cy in c0y..=c1y {
+                        let row = cy * grid.width;
+                        for cx in c0x..=c1x {
+                            for &ei in &grid.edge_cells[row + cx] {
+                                let edge = &self.boundary_edges[ei];
+                                if !edge.overlaps_z(z, max_step_up) {
+                                    continue;
+                                }
+                                if point_segment_dist_sq(p, edge.a, edge.b) < min_dist_sq {
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for edge in &self.boundary_edges {
+                    if !edge.overlaps_z(z, max_step_up) {
+                        continue;
+                    }
+                    let d_sq = point_segment_dist_sq(p, edge.a, edge.b);
+                    if d_sq < min_dist_sq {
+                        return None;
+                    }
                 }
             }
         }
         Some(z)
     }
 
-    /// Sweeps a 2D displacement `start -> start + delta` against all perimeter wall/cliff edges,
-    /// returning the earliest blocking edge `(t_hit, inward_normal)` if blocked.
-    fn sweep_walls(&self, start: Vec2, delta: Vec2, radius: f32) -> Option<(f32, Vec2)> {
+    /// Sweeps a 2D displacement `start -> start + delta` against all perimeter wall/cliff edges
+    /// overlapping `ref_z`, returning the earliest blocking edge `(t_hit, inward_normal)` if blocked.
+    fn sweep_walls(&self, start: Vec2, delta: Vec2, ref_z: f32, max_step_up: f32, radius: f32) -> Option<(f32, Vec2)> {
         let len = delta.length();
         if len < 1e-6 {
             return None;
         }
         let r = radius.max(0.0);
+        let end = start + delta;
         let mut earliest: Option<(f32, Vec2)> = None;
-
-        for edge in &self.boundary_edges {
-            let end = start + delta;
+        let mut test_edge = |edge: &BoundaryEdge| {
+            if !edge.overlaps_z(ref_z, max_step_up) {
+                return;
+            }
             let mut hit_t: Option<f32> = None;
 
             // 1. Direct segment crossing of the boundary edge itself.
@@ -610,6 +864,28 @@ impl TriWalkmeshClamp {
             {
                 earliest = Some((t, edge.inward_normal));
             }
+        };
+
+        if let Some(grid) = &self.grid {
+            let pad = r + 1e-2;
+            let min_x = start.x.min(end.x) - pad;
+            let min_y = start.y.min(end.y) - pad;
+            let max_x = start.x.max(end.x) + pad;
+            let max_y = start.y.max(end.y) + pad;
+            if let Some((c0x, c1x, c0y, c1y)) = grid.cell_range(min_x, min_y, max_x, max_y) {
+                for cy in c0y..=c1y {
+                    let row = cy * grid.width;
+                    for cx in c0x..=c1x {
+                        for &ei in &grid.edge_cells[row + cx] {
+                            test_edge(&self.boundary_edges[ei]);
+                        }
+                    }
+                }
+            }
+        } else {
+            for edge in &self.boundary_edges {
+                test_edge(edge);
+            }
         }
 
         earliest
@@ -629,7 +905,9 @@ impl WalkmeshClamp for TriWalkmeshClamp {
         }
 
         let r = actor_radius.max(0.0);
+        let max_step_up = DEFAULT_MAX_STEP_UP_M;
         let mut cur = start.truncate();
+        let mut cur_z = self.ground_height_near(cur.x, cur.y, start.z, max_step_up).unwrap_or(start.z);
         let mut remaining = desired_delta.truncate();
         let mut hit_wall = false;
         let mut first_normal: Option<Vec2> = None;
@@ -639,15 +917,16 @@ impl WalkmeshClamp for TriWalkmeshClamp {
             if remaining.length_squared() < 1e-10 {
                 break;
             }
-            if let Some((t_hit, normal)) = self.sweep_walls(cur, remaining, r) {
+            if let Some((t_hit, normal)) = self.sweep_walls(cur, remaining, cur_z, max_step_up, r) {
                 hit_wall = true;
                 if first_normal.is_none() {
                     first_normal = Some(normal);
                 }
                 let advance = remaining * (t_hit * 0.999).max(0.0);
                 let next_pt = cur + advance;
-                if self.ground_height(next_pt.x, next_pt.y).is_some() {
+                if let Some(nz) = self.ground_height_near(next_pt.x, next_pt.y, cur_z, max_step_up) {
                     cur = next_pt;
+                    cur_z = nz;
                 }
                 let leftover = remaining * (1.0 - t_hit).max(0.0);
                 // Project remaining travel onto the wall tangent (remove inward/outward normal penetration).
@@ -655,13 +934,15 @@ impl WalkmeshClamp for TriWalkmeshClamp {
                 remaining = if into < 0.0 { leftover - normal * into } else { leftover };
                 // Tiny inward nudge to prevent re-triggering the same boundary due to FP rounding.
                 let nudged = cur + normal * 1e-4;
-                if self.ground_height(nudged.x, nudged.y).is_some() {
+                if let Some(nz) = self.ground_height_near(nudged.x, nudged.y, cur_z, max_step_up) {
                     cur = nudged;
+                    cur_z = nz;
                 }
             } else {
                 let candidate = cur + remaining;
-                if self.is_valid_position(candidate, r).is_some() {
+                if let Some(nz) = self.is_valid_position(candidate, cur_z, max_step_up, r) {
                     cur = candidate;
+                    cur_z = nz;
                     break;
                 }
                 // Fallback binary search along `cur -> candidate` if a sharp concave corner or
@@ -672,24 +953,27 @@ impl WalkmeshClamp for TriWalkmeshClamp {
                 for _ in 0..12 {
                     let mid = 0.5 * (lo + hi);
                     let probe = cur + remaining * mid;
-                    if self.is_valid_position(probe, r).is_some() {
+                    if self.is_valid_position(probe, cur_z, max_step_up, r).is_some() {
                         lo = mid;
                     } else {
                         hi = mid;
                     }
                 }
                 cur += remaining * lo;
+                if let Some(nz) = self.ground_height_near(cur.x, cur.y, cur_z, max_step_up) {
+                    cur_z = nz;
+                }
                 break;
             }
         }
 
-        // Final strict safety guarantee: output point MUST sit on a walkable triangle!
-        let final_z = if let Some(z) = self.ground_height(cur.x, cur.y) {
+        // Final strict safety guarantee: output point MUST sit on a walkable triangle on this level!
+        let final_z = if let Some(z) = self.ground_height_near(cur.x, cur.y, cur_z, max_step_up) {
             z
         } else {
             cur = start.truncate();
             hit_wall = true;
-            self.ground_height(cur.x, cur.y).unwrap_or(start.z)
+            self.ground_height_near(cur.x, cur.y, start.z, max_step_up).unwrap_or(start.z)
         };
 
         let position = Vec3::new(cur.x, cur.y, final_z + desired_delta.z);
@@ -964,5 +1248,89 @@ mod tests {
         assert!(!res.hit_wall);
         assert!((res.position.y - 2.0).abs() < 1e-4);
         assert!((res.position.z - 1.0).abs() < 1e-4, "ramp Z must interpolate to 1.0, got {}", res.position.z);
+    }
+
+    #[test]
+    fn spatial_grid_walkmesh_scales_to_dense_interior_modules_and_preserves_exact_wall_clamp() {
+        // Build a 20x20 grid of 2m x 2m walkable quads = 800 triangles & 80 perimeter edges
+        // (matching dense multi-room interior modules like `208tel` Bumani Exchange Corp).
+        let mut tris = Vec::with_capacity(800);
+        for iy in 0..20 {
+            for ix in 0..20 {
+                let x0 = ix as f32 * 2.0;
+                let y0 = iy as f32 * 2.0;
+                let x1 = x0 + 2.0;
+                let y1 = y0 + 2.0;
+                tris.push([Vec3::new(x0, y0, 0.0), Vec3::new(x1, y0, 0.0), Vec3::new(x1, y1, 0.0)]);
+                tris.push([Vec3::new(x0, y0, 0.0), Vec3::new(x1, y1, 0.0), Vec3::new(x0, y1, 0.0)]);
+            }
+        }
+        let wm = TriWalkmeshClamp::from_walkable_triangles(&tris);
+        assert_eq!(wm.walkable_face_count(), 800);
+        assert_eq!(wm.boundary_edge_count(), 80, "only outer perimeter edges should be boundaries");
+        assert!(wm.grid.is_some(), "spatial grid must activate for dense walkmesh");
+
+        // Interior motion crosses cell boundaries freely without false wall hits.
+        let inner = wm.clamp_move(Vec3::new(15.2, 17.6, 0.0), Vec3::new(2.5, 1.8, 0.0), 0.42);
+        assert!(!inner.hit_wall);
+        assert!((inner.position.x - 17.7).abs() < 1e-3 && (inner.position.y - 19.4).abs() < 1e-3);
+
+        // Outer wall at x = 40.0 clamps cleanly with actor radius = 0.42.
+        let wall = wm.clamp_move(Vec3::new(39.1, 10.0, 0.0), Vec3::new(2.0, 0.8, 0.0), 0.42);
+        assert!(wall.hit_wall);
+        assert!(wall.position.x <= 39.59 && wall.position.x >= 39.0);
+        assert!(wm.ground_height(wall.position.x, wall.position.y).is_some());
+    }
+
+    #[test]
+    fn multi_level_bridge_walkmesh_keeps_actors_on_their_deck_without_teleporting() {
+        // Lower floor quad `x in [-10, 10], y in [-10, 10]` at `z = 0.0` beneath an overlapping
+        // upper catwalk/bridge quad `x in [-2, 2], y in [-10, 10]` at `z = 4.0`.
+        let lower_a = Vec3::new(-10.0, -10.0, 0.0);
+        let lower_b = Vec3::new(10.0, -10.0, 0.0);
+        let lower_c = Vec3::new(10.0, 10.0, 0.0);
+        let lower_d = Vec3::new(-10.0, 10.0, 0.0);
+
+        let bridge_a = Vec3::new(-2.0, -10.0, 4.0);
+        let bridge_b = Vec3::new(2.0, -10.0, 4.0);
+        let bridge_c = Vec3::new(2.0, 10.0, 4.0);
+        let bridge_d = Vec3::new(-2.0, 10.0, 4.0);
+
+        let wm = TriWalkmeshClamp::from_walkable_triangles(&[
+            [lower_a, lower_b, lower_c],
+            [lower_a, lower_c, lower_d],
+            [bridge_a, bridge_b, bridge_c],
+            [bridge_a, bridge_c, bridge_d],
+        ]);
+
+        // Legacy `ground_height` stays backwards-compatible (returns highest overlapping Z = 4.0).
+        assert_eq!(wm.ground_height(0.0, 0.0), Some(4.0));
+        // `ground_height_near` resolves exact deck based on actor's ref_z!
+        assert_eq!(wm.ground_height_near(0.0, 0.0, 0.0, DEFAULT_MAX_STEP_UP_M), Some(0.0));
+        assert_eq!(wm.ground_height_near(0.0, 0.0, 4.0, DEFAULT_MAX_STEP_UP_M), Some(4.0));
+        // Even if actor jumps 0.8 m on the lower deck, it stays on `z = 0.0` (never teleports onto `z = 4.0`).
+        assert_eq!(wm.ground_height_near(0.0, 0.0, 0.8, DEFAULT_MAX_STEP_UP_M), Some(0.0));
+        // Where no lower floor exists (only a raised platform), fallback still finds the floor cleanly.
+        assert_eq!(wm.ground_height_near(5.0, 0.0, -5.0, DEFAULT_MAX_STEP_UP_M), Some(0.0));
+
+        // 1. Actor moving on the lower deck (`z = 0.0`) straight underneath the bridge (`x = -3 -> +3`):
+        //    must pass cleanly under the bridge railings without teleporting up to `z = 4.0`!
+        let under = wm.clamp_move(Vec3::new(-3.0, 0.0, 0.0), Vec3::new(6.0, 0.0, 0.0), 0.35);
+        assert!(!under.hit_wall, "overhead bridge railing must NOT block actor walking on lower floor");
+        assert!((under.position.x - 3.0).abs() < 1e-3, "expected x=3.0, got {:?}", under.position);
+        assert!(under.position.z.abs() < 1e-4, "actor under bridge must stay at z=0.0, got {}", under.position.z);
+
+        // 2. Actor moving along the upper bridge (`z = 4.0`): stays at `z = 4.0` cleanly.
+        let along_bridge = wm.clamp_move(Vec3::new(0.0, -2.0, 4.0), Vec3::new(0.0, 4.0, 0.0), 0.35);
+        assert!(!along_bridge.hit_wall);
+        assert!((along_bridge.position.y - 2.0).abs() < 1e-3);
+        assert!((along_bridge.position.z - 4.0).abs() < 1e-4);
+
+        // 3. Actor lunging sideways off the upper bridge railing (`x = 2.0` at `z = 4.0`):
+        //    bridge railing clamps X <= 1.66 and keeps actor safely at `z = 4.0`!
+        let off_bridge = wm.clamp_move(Vec3::new(1.2, 0.0, 4.0), Vec3::new(2.0, 0.0, 0.0), 0.35);
+        assert!(off_bridge.hit_wall, "upper bridge railing must block actor on z=4.0");
+        assert!(off_bridge.position.x <= 1.66, "actor must stay inside bridge railing: {:?}", off_bridge.position);
+        assert!((off_bridge.position.z - 4.0).abs() < 1e-4);
     }
 }

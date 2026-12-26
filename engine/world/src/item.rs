@@ -106,6 +106,8 @@ impl Item {
         let mut image = item.image();
         object::construct(&mut Detached, &mut image, id.0);
         item.set_image(&image);
+        // Empty upgrade slots are -1 (u32::MAX), matching LoadDataFromGff's default; 0 is a real upgrade row.
+        item.upgrade_slots = [u32::MAX; 6];
         item
     }
 

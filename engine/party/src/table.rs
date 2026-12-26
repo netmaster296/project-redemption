@@ -14,14 +14,20 @@ pub fn puppet_available<T: Table + ?Sized>(t: &T, puppet: i32) -> u32 {
 }
 
 pub fn influence<T: Table + ?Sized>(t: &T, npc: i32) -> u32 {
-    if !(0..NPCS).contains(&npc) { 0 } else { dword(t, element(at::INFLUENCE, npc)) }
+    if !(0..NPCS).contains(&npc) {
+        0
+    } else {
+        let raw = dword(t, element(at::INFLUENCE, npc));
+        if raw == u32::MAX { 50 } else { raw }
+    }
 }
 
-/// : the influence set (0..12); a value of 0 unlocks achievement 37.
+/// : the influence set (0..12), clamped to `0..=100`; a value of 0 unlocks achievement 37.
 pub fn set_influence<W: World + ?Sized>(w: &mut W, npc: i32, value: i32) {
     if (0..NPCS).contains(&npc) {
-        set_dword(w, element(at::INFLUENCE, npc), value as u32);
-        if value == 0 {
+        let clamped = value.clamp(0, 100);
+        set_dword(w, element(at::INFLUENCE, npc), clamped as u32);
+        if clamped == 0 {
             w.achievement(0x25);
         }
     }

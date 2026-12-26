@@ -20,6 +20,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tsl_dialogue::model::{
     Camera, Dlg, Link, LocText, Node, Res, Stage, angle_cycle, res_from_text,
@@ -48,6 +49,10 @@ pub const GLOBAL_SWOOP_VANE: &str = "PR_SWOOP_VANE";
 pub const GLOBAL_SWOOP_PAINT: &str = "PR_SWOOP_PAINT";
 /// Bitmask of won planetary NASCAR tracks (`bit0`=Telos, `bit1`=Dantooine, `bit2`=Onderon, `bit3`=Nar Shaddaa).
 pub const GLOBAL_SWOOP_WINS: &str = "PR_SWOOP_WINS";
+/// Bitmask of planetary Master Class Overdrive Gauntlets cleared (`bit0..=bit3`).
+pub const GLOBAL_SWOOP_MASTER: &str = "PR_SWP_MSTR";
+/// Bitmask of planetary Apex Overdrive No-Limits Legends cleared (`bit0..=bit3`).
+pub const GLOBAL_SWOOP_APEX: &str = "PR_SWP_APEX";
 /// `1` once the Nar Shaddaa Neon Super-Speedway Grand Prix Cup is won!
 pub const GLOBAL_SWOOP_CUP: &str = "PR_SWOOP_CUP";
 /// Bitmask of planetary Chief Swoop Mechanics the player has already met (`bit0`=Telos, `bit1`=Nar Shaddaa, `bit2`=Onderon).
@@ -67,10 +72,45 @@ pub const GLOBAL_SWOOP_BM_OND: &str = "PR_SWP_BM_OND";
 pub const GLOBAL_SWOOP_BS_DAN: &str = "PR_SWP_BS_DAN";
 pub const GLOBAL_SWOOP_BM_DAN: &str = "PR_SWP_BM_DAN";
 
-/// Bitmask of cleared Jedi Starfighter space sorties (`bit0..=bit3`).
+/// Bitmask of cleared Ebon Hawk Ace Combat space sorties (`bit0..=bit7` low byte, `bit8..=bit15` high byte).
 pub const GLOBAL_SPACE_MISSIONS: &str = "PR_SPACE_MISSIONS";
-/// Ace Pilot Rank (`0..=4`, total distinct sorties cleared).
+pub const GLOBAL_SPACE_MISSIONS_HI: &str = "PR_SPC_MISS2";
+/// Ace Pilot Rank (`0..=9`, total distinct sorties cleared).
 pub const GLOBAL_SPACE_RANK: &str = "PR_SPACE_RANK";
+/// `1` once the Ebon Hawk Ordnance Bay has been initialized with starter magazines.
+pub const GLOBAL_SPACE_INIT: &str = "PR_SPC_INIT";
+/// Remaining CM-3 Homing Concussion Missiles (`0..=24`).
+pub const GLOBAL_SPACE_CMSL: &str = "PR_SPC_CMSL";
+/// Remaining Heavy Proton Torpedoes (`0..=8`).
+pub const GLOBAL_SPACE_PTOR: &str = "PR_SPC_PTOR";
+/// Remaining S-4 Quad-Lock Cluster Concussion Pods (`0..=12`).
+pub const GLOBAL_SPACE_CLST: &str = "PR_SPC_CLST";
+/// Remaining Chaff & Sensor Decoy Flares (`0..=6`).
+pub const GLOBAL_SPACE_FLAR: &str = "PR_SPC_FLAR";
+/// Swiveling Dorsal/Ventral Turret & Heavy Laser Coil Tier (`0..=3`).
+pub const GLOBAL_SPACE_TURR: &str = "PR_SPC_TURR";
+/// Deflector Shield Capacitor & Hull Armor Tier (`0..=3`).
+pub const GLOBAL_SPACE_SHLD: &str = "PR_SPC_SHLD";
+/// Sublight Ion Drive & High-G Vector Thruster Tier (`0..=3`).
+pub const GLOBAL_SPACE_ENG: &str = "PR_SPC_ENG";
+/// Quick-Lock Targeting Computer & Seeker Avionics Tier (`0..=3`).
+pub const GLOBAL_SPACE_AVION: &str = "PR_SPC_AVION";
+/// Unlocked AC8 Special Weapons bitmask (`bit0`=QAAM High-Agility Missiles, `bit1`=Heavy Ion Pulse Cannon).
+pub const GLOBAL_SPACE_SPW: &str = "PR_SPC_SPW";
+/// Bitmask of discovered Galactic Space Combat Sidequests (`bit0..=bit7` low byte, `bit8..=bit15` high byte).
+pub const GLOBAL_SPACE_DISCOVERED: &str = "PR_SPC_DISC";
+pub const GLOBAL_SPACE_DISCOVERED_HI: &str = "PR_SPC_DISC2";
+/// `1` once Galactic Economy & Republic Stability baseline globals have been initialized.
+pub const GLOBAL_ECON_INIT: &str = "PR_ECON_INIT";
+/// Republic Economic Stability Index (`0..=100`, starts at `38` — directly drives G0-T0's goal of stabilizing the Republic!).
+pub const GLOBAL_REP_STABILITY: &str = "PR_REP_STAB";
+/// Galactic Faction Economic Superiority scores (`0..=100`): Republic, Exchange, Hutt Cartel, Mandalorians.
+pub const GLOBAL_ECON_REPUBLIC: &str = "PR_ECON_REP";
+pub const GLOBAL_ECON_EXCHANGE: &str = "PR_ECON_EXC";
+pub const GLOBAL_ECON_HUTT: &str = "PR_ECON_HUT";
+pub const GLOBAL_ECON_MANDO: &str = "PR_ECON_MND";
+/// G0-T0 Republic Stabilization Dividend milestone tier claimed (`0..=3`: 55% / 75% / 90% stability!).
+pub const GLOBAL_GOTO_STAB_TIER: &str = "PR_G0T0_STAB";
 
 // --- Templates, Tags & Dialogues (<= 16 ASCII bytes) ------------------------------------------------
 
@@ -154,21 +194,103 @@ const S_SWP_PNT_0: &str = "pr_swp_pnt0";
 const S_SWP_PNT_1: &str = "pr_swp_pnt1";
 const S_SWP_PNT_2: &str = "pr_swp_pnt2";
 const S_SWP_PNT_3: &str = "pr_swp_pnt3";
+const S_SWP_PNT_4: &str = "pr_swp_pnt4";
 const S_SWP_GO_TEL: &str = "pr_swp_gotel";
 const S_SWP_GO_DAN: &str = "pr_swp_godan";
 const S_SWP_GO_OND: &str = "pr_swp_goond";
 const S_SWP_GO_NAR: &str = "pr_swp_gonar";
+const S_SWP_MSTR_HERE: &str = "pr_swp_m_here";
+const S_SWP_MSTR_ANY: &str = "pr_swp_m_any";
+const S_SWP_MSTR_TEL: &str = "pr_swp_m_tel";
+const S_SWP_MSTR_DAN: &str = "pr_swp_m_dan";
+const S_SWP_MSTR_OND: &str = "pr_swp_m_ond";
+const S_SWP_MSTR_NAR: &str = "pr_swp_m_nar";
+const S_SWP_MSTR_CLR: &str = "pr_swp_m_clr";
+const S_SWP_APEX_OK: &str = "pr_swp_apx_ok";
+const S_SWP_GO_MHERE: &str = "pr_swp_gomh";
+const S_SWP_GO_AHERE: &str = "pr_swp_goah";
+const S_SWP_GO_MTEL: &str = "pr_swp_gomt";
+const S_SWP_GO_MDAN: &str = "pr_swp_gomd";
+const S_SWP_GO_MOND: &str = "pr_swp_gomo";
+const S_SWP_GO_MNAR: &str = "pr_swp_gomn";
+const S_SWP_GO_ATEL: &str = "pr_swp_goat";
+const S_SWP_GO_ADAN: &str = "pr_swp_goad";
+const S_SWP_GO_AOND: &str = "pr_swp_goao";
+const S_SWP_GO_ANAR: &str = "pr_swp_goan";
 
 const S_SPC_GO_PER: &str = "pr_spc_goper";
 const S_SPC_GO_NAR: &str = "pr_spc_gonar";
 const S_SPC_GO_OND: &str = "pr_spc_goond";
 const S_SPC_GO_UNK: &str = "pr_spc_gounk";
+const S_SPC_GO_DXN: &str = "pr_spc_godxn";
+const S_SPC_GO_HUT: &str = "pr_spc_gohut";
+const S_SPC_GO_EXC: &str = "pr_spc_goexc";
+const S_SPC_GO_REP: &str = "pr_spc_gorep";
+const S_SPC_GO_TEL: &str = "pr_spc_gotel";
+const S_SPC_RST_ALL: &str = "pr_spc_rstall";
+const S_SPC_RST_CMSL: &str = "pr_spc_rcmsl";
+const S_SPC_RST_PTOR: &str = "pr_spc_rptor";
+const S_SPC_RST_CLST: &str = "pr_spc_rclst";
+const S_SPC_RST_FLAR: &str = "pr_spc_rflar";
+const S_SPC_UP_TURR: &str = "pr_spc_uturr";
+const S_SPC_UP_SHLD: &str = "pr_spc_ushld";
+const S_SPC_UP_ENG: &str = "pr_spc_ueng";
+const S_SPC_UP_AVION: &str = "pr_spc_uavio";
+const S_SPC_BUY_QAAM: &str = "pr_spc_bqaam";
+const S_SPC_BUY_ION: &str = "pr_spc_bion";
+const S_SPC_G0T0_CLM: &str = "pr_spc_g0clm";
+const S_SPC_DISC_TEL: &str = "pr_spc_dtel";
+const S_SPC_DISC_NAR: &str = "pr_spc_dnar";
+const S_SPC_DISC_OND: &str = "pr_spc_dond";
 
 /// Exported HoloNet Breaking Bulletins for Phase D!
 pub const S_HN_SWP_CUP: &str = "pr_hn_swp_ok";
 pub const S_HN_SPC_ACE: &str = "pr_hn_spc_ok";
+pub const S_HN_SPC_ECON: &str = "pr_hn_spc_ec";
 
 // --- Track, Bike & Mission Specs Shared With `tsl-render::phase_d_arcade` ---------------------------
+
+/// Swoop racing competition league / difficulty class.
+/// - `Standard`: Standard Planetary Championship circuit (Gears 1-5).
+/// - `Master`: Unlocks per planet after beating its #1 Champion! Unlocks Gear 6 Overdrive,
+///   moving crimson plasma sweeper barriers, full-width jump hurdles, hotter core pressure, and
+///   a one-time Master Class Purse + Obsidian-Gold Champion livery unlock.
+/// - `Apex`: Ultimate No-Limits Galactic Legend Gauntlet — unlocks once Champion on all 3 core
+///   circuits (Telos, Onderon, Nar Shaddaa) OR after clearing any Master Class! 850-950+ KM/H
+///   Gear 6 hyper-speed, fast sweeping plasma walls, and Phantom Legend par times.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwoopLeague {
+    #[default]
+    Standard,
+    Master,
+    Apex,
+}
+
+impl SwoopLeague {
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "standard" | "std" | "normal" | "pro" => Some(Self::Standard),
+            "master" | "mstr" | "overdrive" | "hard" => Some(Self::Master),
+            "apex" | "legend" | "hyper" | "extreme" | "nolimits" => Some(Self::Apex),
+            _ => None,
+        }
+    }
+
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::Standard => "STANDARD CIRCUIT",
+            Self::Master => "MASTER CLASS - GEAR 6",
+            Self::Apex => "APEX OVERDRIVE - NO LIMITS",
+        }
+    }
+
+    pub fn max_gear(self) -> u8 {
+        match self {
+            Self::Standard => 5,
+            Self::Master | Self::Apex => 6,
+        }
+    }
+}
 
 /// Planetary NASCAR-style banked oval swoop circuits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,6 +402,49 @@ impl SwoopTrack {
             Self::NarShaddaaGrandPrix => 3500,
         }
     }
+
+    /// Target record time (seconds) for a specific competition league (`Standard`, `Master`, `Apex`).
+    pub fn league_record_s(self, league: SwoopLeague) -> f32 {
+        match (self, league) {
+            (_, SwoopLeague::Standard) => self.target_record_s(),
+            (Self::TelosOrbital, SwoopLeague::Master) => 31.5,
+            (Self::DantooineTriOval, SwoopLeague::Master) => 30.5,
+            (Self::OnderonColiseum, SwoopLeague::Master) => 29.5,
+            (Self::NarShaddaaGrandPrix, SwoopLeague::Master) => 28.0,
+            (Self::TelosOrbital, SwoopLeague::Apex) => 27.5,
+            (Self::DantooineTriOval, SwoopLeague::Apex) => 26.8,
+            (Self::OnderonColiseum, SwoopLeague::Apex) => 26.0,
+            (Self::NarShaddaaGrandPrix, SwoopLeague::Apex) => 24.8,
+        }
+    }
+
+    /// One-time credit purse for clearing `Master` or `Apex` on this track.
+    pub fn league_prize_credits(self, league: SwoopLeague) -> u32 {
+        match (self, league) {
+            (_, SwoopLeague::Standard) => self.prize_credits(),
+            (Self::TelosOrbital, SwoopLeague::Master) => 1800,
+            (Self::DantooineTriOval, SwoopLeague::Master) => 2200,
+            (Self::OnderonColiseum, SwoopLeague::Master) => 2800,
+            (Self::NarShaddaaGrandPrix, SwoopLeague::Master) => 5000,
+            (Self::TelosOrbital, SwoopLeague::Apex) => 3000,
+            (Self::DantooineTriOval, SwoopLeague::Apex) => 3500,
+            (Self::OnderonColiseum, SwoopLeague::Apex) => 4200,
+            (Self::NarShaddaaGrandPrix, SwoopLeague::Apex) => 7500,
+        }
+    }
+
+    /// One-time XP reward for clearing `Master` or `Apex` on this track.
+    pub fn league_xp(self, league: SwoopLeague) -> i32 {
+        match (self, league) {
+            (_, SwoopLeague::Standard) => 750,
+            (Self::TelosOrbital | Self::DantooineTriOval, SwoopLeague::Master) => 1000,
+            (Self::OnderonColiseum, SwoopLeague::Master) => 1200,
+            (Self::NarShaddaaGrandPrix, SwoopLeague::Master) => 1500,
+            (Self::TelosOrbital | Self::DantooineTriOval, SwoopLeague::Apex) => 1500,
+            (Self::OnderonColiseum, SwoopLeague::Apex) => 1800,
+            (Self::NarShaddaaGrandPrix, SwoopLeague::Apex) => 2500,
+        }
+    }
 }
 
 /// Player's live customized swoop bike build snapshot (read directly from `GLOBALVARS.res`).
@@ -341,18 +506,29 @@ impl SwoopBuild {
             1 => [0.16, 0.72, 0.96], // Republic Cyan-Gold
             2 => [0.58, 0.18, 0.88], // Obsidian Sith Violet
             3 => [0.14, 0.82, 0.46], // Corellian Emerald-Chrome
+            4 => [1.00, 0.78, 0.14], // Apex Champion Obsidian & Gold (Master Unlock!)
             _ => [0.90, 0.16, 0.14], // Crimson Grand Prix
         }
     }
 }
 
-/// Playable 3D Jedi Starfighter-style space-combat missions.
+/// Playable 3D Ace Combat 8 × KOTOR II multi-faction space-combat sorties & galactic sidequests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StarfighterMission {
     PeragusDebris,
     NarShaddaaConvoy,
     OnderonBlockade,
     UnknownRegionsVanguard,
+    /// Sidequest Contract: Dxun Orbit Mandalorian Neo-Crusader War-Games / Raid (`Davaab`, `Basilisk`, `Jehavey'ir`, `Kandosii`!)
+    DxunMandalorianRaid,
+    /// Sidequest Contract: Nal Hutta Cartel Luxury Yacht Heist (`Vaksai`, `Minstrel` Gilded Yacht, `Chelandion` Cruiser!)
+    NalHuttaYachtHeist,
+    /// Sidequest Contract: Nar Shaddaa Shadow Fleet — G0-T0's *Vision* Raid (`Exchange` Enforcers, `Lethisk`, *Vision* Stealth Yacht!)
+    ExchangeShadowFleet,
+    /// Sidequest Contract: Corellian Trade Spine Republic Heavy Fleet Escort (`Swiftsure` Heavy Battleship, `Foray`, commerce convoy!)
+    RepublicConvoyEscort,
+    /// TSF Space Ambush Contract: Telos Asteroid Belt Exchange Contraband Convoy (disarm armed supply frigates, escort to Telos, plunder, let flee, or Undivided Force-Sight boarding tribunal!)
+    TelosExchangeAmbush,
 }
 
 impl StarfighterMission {
@@ -362,6 +538,11 @@ impl StarfighterMission {
             "narshaddaa" | "nar" | "convoy" | "igbc" => Some(Self::NarShaddaaConvoy),
             "onderon" | "blockade" | "iziz" => Some(Self::OnderonBlockade),
             "unknown" | "dromund" | "emperor" | "vanguard" => Some(Self::UnknownRegionsVanguard),
+            "dxun" | "mando" | "mandalorian" | "kandosii" | "basilisk" => Some(Self::DxunMandalorianRaid),
+            "hutt" | "nalhutta" | "yacht" | "cartel" => Some(Self::NalHuttaYachtHeist),
+            "exchange" | "goto" | "vision" | "shadow" => Some(Self::ExchangeShadowFleet),
+            "republic" | "escort" | "battleship" | "swiftsure" => Some(Self::RepublicConvoyEscort),
+            "telos" | "tsf" | "ambush" | "telos_ambush" | "contraband" | "frigate" => Some(Self::TelosExchangeAmbush),
             _ => None,
         }
     }
@@ -372,6 +553,11 @@ impl StarfighterMission {
             Self::NarShaddaaConvoy => "NAR SHADDAA IGBC CONVOY RAID",
             Self::OnderonBlockade => "ONDERON ORBITAL BLOCKADE",
             Self::UnknownRegionsVanguard => "UNKNOWN REGIONS DREADNOUGHT VANGUARD",
+            Self::DxunMandalorianRaid => "DXUN ORBIT: MANDALORIAN NEO-CRUSADER RAID",
+            Self::NalHuttaYachtHeist => "HUTT SPACE: NAL HUTTA CARTEL YACHT HEIST",
+            Self::ExchangeShadowFleet => "EXCHANGE SHADOW FLEET: G0-T0'S VISION",
+            Self::RepublicConvoyEscort => "CORELLIAN SPINE: REPUBLIC FLEET CLASH",
+            Self::TelosExchangeAmbush => "TELOS BELT: TSF EXCHANGE AMBUSH",
         }
     }
 
@@ -381,15 +567,25 @@ impl StarfighterMission {
             Self::NarShaddaaConvoy => 12,
             Self::OnderonBlockade => 14,
             Self::UnknownRegionsVanguard => 18,
+            Self::DxunMandalorianRaid => 14,
+            Self::NalHuttaYachtHeist => 13,
+            Self::ExchangeShadowFleet => 14,
+            Self::RepublicConvoyEscort => 15,
+            Self::TelosExchangeAmbush => 8,
         }
     }
 
-    pub fn bit(self) -> u8 {
+    pub fn bit(self) -> u16 {
         match self {
             Self::PeragusDebris => 1 << 0,
             Self::NarShaddaaConvoy => 1 << 1,
             Self::OnderonBlockade => 1 << 2,
             Self::UnknownRegionsVanguard => 1 << 3,
+            Self::DxunMandalorianRaid => 1 << 4,
+            Self::NalHuttaYachtHeist => 1 << 5,
+            Self::ExchangeShadowFleet => 1 << 6,
+            Self::RepublicConvoyEscort => 1 << 7,
+            Self::TelosExchangeAmbush => 1 << 8,
         }
     }
 
@@ -399,21 +595,564 @@ impl StarfighterMission {
             Self::NarShaddaaConvoy => 1250,
             Self::OnderonBlockade => 1800,
             Self::UnknownRegionsVanguard => 3000,
+            Self::DxunMandalorianRaid => 2400,
+            Self::NalHuttaYachtHeist => 2600,
+            Self::ExchangeShadowFleet => 2800,
+            Self::RepublicConvoyEscort => 2200,
+            Self::TelosExchangeAmbush => 2400,
+        }
+    }
+
+    pub const ALL: [StarfighterMission; 9] = [
+        Self::PeragusDebris,
+        Self::TelosExchangeAmbush,
+        Self::RepublicConvoyEscort,
+        Self::OnderonBlockade,
+        Self::DxunMandalorianRaid,
+        Self::NarShaddaaConvoy,
+        Self::NalHuttaYachtHeist,
+        Self::ExchangeShadowFleet,
+        Self::UnknownRegionsVanguard,
+    ];
+
+    /// Compact Galaxy Map sector beacon tag (pure ASCII, <= 16 chars).
+    pub fn short_map_label(self) -> &'static str {
+        match self {
+            Self::PeragusDebris => "PERAGUS BELT",
+            Self::RepublicConvoyEscort => "CORELLIAN SPINE",
+            Self::OnderonBlockade => "ONDERON ORBIT",
+            Self::DxunMandalorianRaid => "DXUN MANDO RAID",
+            Self::NarShaddaaConvoy => "IGBC CONVOY",
+            Self::NalHuttaYachtHeist => "HUTT YACHT",
+            Self::ExchangeShadowFleet => "G0-T0 VISION",
+            Self::UnknownRegionsVanguard => "UNKNOWN RIM",
+            Self::TelosExchangeAmbush => "TELOS TSF BELT",
+        }
+    }
+
+    /// Interactive Galaxy Map `(x, y)` center in `galaxymap_p.gui` 800x600 coordinate space
+    /// (cleanly positioned in open starfield beside each sector with ZERO overlap on retail planets!).
+    pub fn galaxy_map_pos(self) -> (i32, i32) {
+        match self {
+            Self::PeragusDebris => (174, 266),
+            Self::TelosExchangeAmbush => (272, 134),
+            Self::RepublicConvoyEscort => (362, 166),
+            Self::OnderonBlockade => (476, 184),
+            Self::DxunMandalorianRaid => (372, 254),
+            Self::NarShaddaaConvoy => (524, 258),
+            Self::NalHuttaYachtHeist => (596, 286),
+            Self::ExchangeShadowFleet => (540, 212),
+            Self::UnknownRegionsVanguard => (182, 146),
+        }
+    }
+
+    /// Matching retail 3D rotating hologram planet model shown in `3D_PlanetModel` when selected!
+    pub fn galaxy_planet_model(self) -> &'static str {
+        match self {
+            Self::PeragusDebris => "planet_01",
+            Self::RepublicConvoyEscort | Self::TelosExchangeAmbush => "planet_02",
+            Self::OnderonBlockade => "planet_05",
+            Self::DxunMandalorianRaid => "planet_04",
+            Self::NarShaddaaConvoy | Self::NalHuttaYachtHeist | Self::ExchangeShadowFleet => "planet_03",
+            Self::UnknownRegionsVanguard => "planet_09",
+        }
+    }
+
+    /// Distinct faction color `[r, g, b]` for the Galaxy Map orbital contract beacon!
+    pub fn faction_color_rgb(self) -> [f32; 3] {
+        match self {
+            Self::RepublicConvoyEscort | Self::OnderonBlockade => [0.24, 0.78, 1.00], // Republic Naval Blue
+            Self::TelosExchangeAmbush => [0.68, 0.42, 1.00], // TSF / Undivided Amethyst-Blue Ambush Beacon
+            Self::PeragusDebris | Self::UnknownRegionsVanguard => [0.84, 0.30, 0.96], // Sith Crimson-Violet
+            Self::DxunMandalorianRaid => [0.96, 0.44, 0.16], // Mandalorian Neo-Crusader Forge Orange
+            Self::NalHuttaYachtHeist => [0.96, 0.78, 0.22], // Hutt Cartel Gilded Gold
+            Self::NarShaddaaConvoy | Self::ExchangeShadowFleet => [0.24, 0.94, 0.64], // Exchange Emerald-Cyan
+        }
+    }
+
+    pub fn discovery_planet_hint(self) -> &'static str {
+        match self {
+            Self::PeragusDebris => "Telos Citadel / HoloNet",
+            Self::TelosExchangeAmbush => "Telos Citadel (TSF Inspector Varek)",
+            Self::RepublicConvoyEscort => "Telos Citadel (TSF / Docks)",
+            Self::NarShaddaaConvoy => "Nar Shaddaa (Bazaar / Docks)",
+            Self::NalHuttaYachtHeist => "Nar Shaddaa (Black Market)",
+            Self::ExchangeShadowFleet => "Nar Shaddaa / Ebon Hawk",
+            Self::OnderonBlockade => "Onderon Iziz (Merchant Quarter)",
+            Self::DxunMandalorianRaid => "Dxun / Onderon Orbit",
+            Self::UnknownRegionsVanguard => "Dantooine / Korriban / HoloNet",
+        }
+    }
+
+    /// Economic impact tuple on clear: `(d_rep_stability, d_republic, d_exchange, d_hutt, d_mandalorian)`.
+    pub fn economic_shift_on_win(self) -> (i16, i16, i16, i16, i16) {
+        match self {
+            Self::PeragusDebris => (10, 12, -4, -2, 0),
+            Self::TelosExchangeAmbush => (16, 18, -18, -4, 0),
+            Self::RepublicConvoyEscort => (18, 22, -6, -6, 0),
+            Self::OnderonBlockade => (14, 16, -4, -4, 4),
+            Self::DxunMandalorianRaid => (12, 4, -4, -6, 24),
+            Self::NarShaddaaConvoy => (12, 14, -12, -4, 0),
+            Self::NalHuttaYachtHeist => (12, 6, 14, -20, 0),
+            Self::ExchangeShadowFleet => (10, 18, -22, 4, 0),
+            Self::UnknownRegionsVanguard => (22, 20, 4, -6, 10),
+        }
+    }
+
+    /// Pure ASCII tactical + economic briefing shown directly in the Galaxy Map `LBL_DESC` panel!
+    pub fn galaxy_brief(self) -> &'static str {
+        match self {
+            Self::PeragusDebris =>
+                "SPACE CONTRACT [600 CR] - Sith scouts are picking off salvage rigs in the Peragus asteroid belt, choking Telos fuel recovery. Clearing them boosts Republic Stability (+10%) and Republic trade (+12).",
+            Self::TelosExchangeAmbush =>
+                "TSF AMBUSH [2,400 CR] - Exchange supply frigates armed with missile launchers, defense turrets, and escort fighters are running contraband through the Telos asteroid field. Disarm and escort them to Telos for TSF arrest, destroy them all for the contraband (Dark), let enemies flee (Light), or spare fleeing fighters and board the cargo ship to pass Force-Sight justice under Telos Law (Undivided)!",
+            Self::RepublicConvoyEscort =>
+                "SPACE CONTRACT [2,200 CR] - Raiders are ambushing a Republic Swiftsure battleship and Corellian relief freighters. Securing the lane surges Republic Stability (+18%) and Republic Dominance (+22), advancing G0-T0's stabilization calculus.",
+            Self::OnderonBlockade =>
+                "SPACE CONTRACT [1,800 CR] - Vaklu starfighters and an Ace Chela pilot are strangling Iziz orbital commerce. Breaking their interceptors restores Republic Stability (+14%); plundering neutral ships aids underworld cartels.",
+            Self::DxunMandalorianRaid =>
+                "SPACE CONTRACT [2,400 CR] - Neo-Crusader Davaab squadrons, Basilisk war droids, and a Kandosii dreadnought challenge the Ebon Hawk to live-fire drills. Victory cements Mandalorian Superiority (+24) and fortifies frontier stability (+12%).",
+            Self::NarShaddaaConvoy =>
+                "SPACE CONTRACT [1,250 CR] - InterGalactic Banking Clan shell freighters and Exchange escorts are bleeding Outer Rim credit lanes. Interdicting their carrier lifts Republic Stability (+12%) and weakens Exchange grip (-12).",
+            Self::NalHuttaYachtHeist =>
+                "SPACE CONTRACT [2,600 CR] - A gilded Hutt Minstrel pleasure yacht and Chelandion cruiser are hauling monopolized Telos fuel credits. Shattering them crushes Hutt Cartel Dominance (-20), boosts Exchange share (+14), and lifts Republic Stability (+12%).",
+            Self::ExchangeShadowFleet =>
+                "SPACE CONTRACT [2,800 CR] - G0-T0's stealth-plated Vision command yacht and obsidian Enforcers dropped cloak over Nar Shaddaa. Hitting them breaks Exchange monopoly (-22) while expanding sovereign Republic customs (+18, Stability +10%).",
+            Self::UnknownRegionsVanguard =>
+                "SPACE CONTRACT [3,000 CR] - A True Sith Centurion dreadnought vanguard is raiding Rim hyperspace lanes from beyond Malachor. Crushing it delivers a massive Republic Stability surge (+22%) and rallies Republic & Mandalorian fleets.",
         }
     }
 }
 
-/// Request queued by an in-world Phase D dialogue for `tsl-render` to enter live 3D arcade play.
+/// Major 3951 BBY galactic economic blocs competing for hyperlane supremacy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GalacticFaction {
+    Republic,
+    Exchange,
+    HuttCartel,
+    Mandalorian,
+}
+
+impl GalacticFaction {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Republic => "REPUBLIC NAVY & CORELLIAN TRADE",
+            Self::Exchange => "EXCHANGE SYNDICATE (G0-T0)",
+            Self::HuttCartel => "HUTT CARTEL MONOPOLY",
+            Self::Mandalorian => "MANDALORIAN NEO-CRUSADERS",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Republic => "REPUBLIC",
+            Self::Exchange => "EXCHANGE",
+            Self::HuttCartel => "HUTT CARTEL",
+            Self::Mandalorian => "MANDALORIAN",
+        }
+    }
+
+    pub fn rgb(self) -> [f32; 3] {
+        match self {
+            Self::Republic => [0.24, 0.78, 1.00],
+            Self::Exchange => [0.24, 0.94, 0.64],
+            Self::HuttCartel => [0.96, 0.78, 0.22],
+            Self::Mandalorian => [0.96, 0.44, 0.16],
+        }
+    }
+}
+
+/// Live Galactic Economic Superiority & G0-T0 Republic Stabilization snapshot persisted in `GLOBALVARS.res`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GalacticEconomy {
+    pub republic_stability: u8,
+    pub republic: u8,
+    pub exchange: u8,
+    pub hutt: u8,
+    pub mandalorian: u8,
+    pub discovered_mask: u16,
+    pub cleared_mask: u16,
+    pub goto_tier: u8,
+}
+
+impl Default for GalacticEconomy {
+    fn default() -> Self {
+        Self {
+            republic_stability: 38,
+            republic: 35,
+            exchange: 40,
+            hutt: 38,
+            mandalorian: 22,
+            discovered_mask: 0,
+            cleared_mask: 0,
+            goto_tier: 0,
+        }
+    }
+}
+
+impl GalacticEconomy {
+    pub fn dominant_faction(self) -> GalacticFaction {
+        let scores = [
+            (GalacticFaction::Republic, self.republic),
+            (GalacticFaction::Exchange, self.exchange),
+            (GalacticFaction::HuttCartel, self.hutt),
+            (GalacticFaction::Mandalorian, self.mandalorian),
+        ];
+        scores
+            .into_iter()
+            .max_by_key(|(_, s)| *s)
+            .map_or(GalacticFaction::Republic, |(f, _)| f)
+    }
+
+    pub fn dominant_score(self) -> u8 {
+        self.republic.max(self.exchange).max(self.hutt).max(self.mandalorian)
+    }
+
+    /// True once Republic Stabilization reaches >= 65% (unlocks galactic `-15%` Republic Trade Discount!).
+    pub fn republic_discount_active(self) -> bool {
+        self.republic_stability >= 65
+    }
+
+    /// Planetary store `nBonusMarkUp` adjustment applied automatically inside `items::open_store`!
+    pub fn store_markup_delta(self) -> i32 {
+        if self.republic_discount_active() {
+            -15
+        } else if self.dominant_faction() == GalacticFaction::HuttCartel
+            && self.hutt >= 55
+            && self.republic_stability < 35
+        {
+            10
+        } else {
+            0
+        }
+    }
+
+    /// Starship part & SP.W price multiplier (`0.85` when Republic Stability >= 65%, else `1.0`).
+    pub fn upgrade_cost_mult(self) -> f32 {
+        if self.republic_discount_active() { 0.85 } else { 1.0 }
+    }
+
+    pub fn active_perk_summary(self) -> &'static str {
+        if self.republic_discount_active() {
+            "REPUBLIC TRADE DISCOUNT: -15% STORES & SHIP PARTS"
+        } else if self.dominant_faction() == GalacticFaction::Exchange && self.exchange >= 55 {
+            "EXCHANGE DIVIDENDS: +25% SPACE CONTRACT CREDITS"
+        } else if self.dominant_faction() == GalacticFaction::HuttCartel && self.hutt >= 55 {
+            "HUTT BLACK MARKET: +35% SPACE SALVAGE PLUNDER"
+        } else if self.dominant_faction() == GalacticFaction::Mandalorian && self.mandalorian >= 55 {
+            "MANDALORIAN WAR BOUNTY: +250 XP PER SORTIE"
+        } else {
+            "CONTESTED LANES: WIN SPACE BATTLES TO SHIFT ECONOMY"
+        }
+    }
+
+    pub fn stability_label(self) -> &'static str {
+        match self.republic_stability {
+            0..=24 => "COLLAPSE",
+            25..=44 => "FRAGILE",
+            45..=64 => "RECOVERING",
+            65..=84 => "STABILIZED",
+            _ => "REVIVAL",
+        }
+    }
+
+    pub fn discovered_count(self) -> u32 {
+        self.discovered_mask.count_ones()
+    }
+
+    pub fn next_goto_milestone(self) -> Option<(u8, u8, u32, i32)> {
+        // (tier_id, required_stability, credit_stipend, goto_influence_gain)
+        match self.goto_tier {
+            0 => Some((1, 55, 1000, 6)),
+            1 => Some((2, 75, 2000, 8)),
+            2 => Some((3, 90, 3500, 10)),
+            _ => None,
+        }
+    }
+
+    pub fn goto_assessment(self) -> &'static str {
+        match self.republic_stability {
+            0..=29 => "Your piracy along the hyperlanes is accelerating Republic economic collapse. Even my Exchange margins cannot survive a dead Republic.",
+            30..=54 => "The Republic economy remains dangerously fragile. Secure key space lanes on your Galaxy Map to curb Hutt monopolies and Sith raiders.",
+            55..=74 => "Satisfactory. Freight volume along the Corellian and Outer Rim corridors is stabilizing. Continue clearing orbital threats to lock in Republic solvency.",
+            75..=89 => "Impressive efficiency. Trade deficits are reversing, planetary markets are discounting Corellian parts, and Senate collapse is no longer imminent.",
+            _ => "Optimal projection achieved. The Republic trade grid is fully stabilized ahead of schedule. You have proven an extraordinarily profitable investment.",
+        }
+    }
+}
+
+/// Lore-accurate 3951 BBY Ebon Hawk ordnance bay capacities (auto-rearmed FREE every sortie!).
+pub const MAX_CONCUSSION_MISSILES: u8 = 24;
+pub const MAX_PROTON_TORPEDOES: u8 = 8;
+pub const MAX_CLUSTER_PODS: u8 = 12;
+pub const MAX_QAAM_MISSILES: u8 = 8;
+pub const MAX_ION_BURSTS: u8 = 6;
+pub const MAX_COUNTERMEASURE_FLARES: u8 = 6;
+
+/// Munitions reset FREE before every sortie (`0 CR`); credits buy permanent AC8 ship parts & SP.W!
+pub const COST_CONCUSSION_MISSILE: u32 = 0;
+pub const COST_PROTON_TORPEDO: u32 = 0;
+pub const COST_CLUSTER_POD: u32 = 0;
+pub const COST_COUNTERMEASURE_FLARE: u32 = 0;
+
+pub const SPW_BIT_QAAM: u8 = 1 << 0;
+pub const SPW_BIT_ION_PULSE: u8 = 1 << 1;
+
+pub const COST_SPW_QAAM: u32 = 900;
+pub const COST_SPW_ION_PULSE: u32 = 1100;
+
+/// Persistent 3951 BBY Ebon Hawk Ordnance Bay & Ace Combat 8–Inspired Ship Parts Upgrade state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpaceLoadout {
+    /// Standard agile anti-starfighter homing warheads (CM-3 Concussion Missiles; free auto-rearm!).
+    pub concussion: u8,
+    /// Heavy anti-capital / shield-piercing guided ordnance (Proton Torpedoes; free auto-rearm!).
+    pub proton_torps: u8,
+    /// Multi-lock 4-target salvo concussion pods (S-4 Cluster Concussion Pods; free auto-rearm!).
+    pub cluster_pods: u8,
+    /// Unlockable AC8 High-Maneuverability Anti-Ace Homing Missiles (QAAM; free auto-rearm once unlocked!).
+    pub qaam_missiles: u8,
+    /// Unlockable AC8 Heavy Ion Pulse Disruptor Cannon bursts (free auto-rearm once unlocked!).
+    pub ion_bursts: u8,
+    /// Chaff & Sensor Decoy countermeasure flares (free auto-rearm; +1 max per Deflector tier!).
+    pub flares: u8,
+    /// Forward heavy laser coils & swiveling dorsal/ventral turret servo tier (`0..=3`).
+    pub turret_tier: u8,
+    /// Deflector shield capacitor & durasteel hull armor tier (`0..=3`).
+    pub shield_tier: u8,
+    /// Corellian hyper-tuned sublight ion drive & High-G thruster tier (`0..=3`).
+    pub engine_tier: u8,
+    /// Quick-Lock targeting computer & seeker avionics tier (`0..=3`).
+    pub avionics_tier: u8,
+    /// Unlocked AC8 special weapon bitmask (`SPW_BIT_QAAM | SPW_BIT_ION_PULSE`).
+    pub spw_unlock_mask: u8,
+    /// Player's live Republic credit balance at sortie launch (for permanent AC8 Parts & SP.W upgrades!).
+    pub credits: u32,
+    /// True once HK-47 has been repaired/assembled aboard the Ebon Hawk (`000_HK_Alive` / `NPC_HK_47`).
+    /// While `false`, ONLY Bao-Dur's Dorsal Turret operates; HK-47's Ventral Turret remains offline!
+    pub hk47_assembled: bool,
+}
+
+impl Default for SpaceLoadout {
+    fn default() -> Self {
+        Self {
+            concussion: MAX_CONCUSSION_MISSILES,
+            proton_torps: MAX_PROTON_TORPEDOES,
+            cluster_pods: MAX_CLUSTER_PODS,
+            qaam_missiles: 0,
+            ion_bursts: 0,
+            flares: MAX_COUNTERMEASURE_FLARES,
+            turret_tier: 0,
+            shield_tier: 0,
+            engine_tier: 0,
+            avionics_tier: 0,
+            spw_unlock_mask: 0,
+            credits: 2000,
+            hk47_assembled: true,
+        }
+    }
+}
+
+impl SpaceLoadout {
+    pub fn has_qaam(self) -> bool {
+        (self.spw_unlock_mask & SPW_BIT_QAAM) != 0
+    }
+
+    pub fn has_ion_pulse(self) -> bool {
+        (self.spw_unlock_mask & SPW_BIT_ION_PULSE) != 0
+    }
+
+    pub fn max_flares(self) -> u8 {
+        MAX_COUNTERMEASURE_FLARES + self.shield_tier.min(3)
+    }
+
+    /// Automatically resets ALL ordnance magazines & countermeasures to 100% full for FREE (`0 CR`)!
+    pub fn reset_magazines(&mut self) {
+        self.concussion = MAX_CONCUSSION_MISSILES;
+        self.proton_torps = MAX_PROTON_TORPEDOES;
+        self.cluster_pods = MAX_CLUSTER_PODS;
+        self.qaam_missiles = if self.has_qaam() { MAX_QAAM_MISSILES } else { 0 };
+        self.ion_bursts = if self.has_ion_pulse() { MAX_ION_BURSTS } else { 0 };
+        self.flares = self.max_flares();
+    }
+
+    pub fn missing_concussion(self) -> u8 {
+        MAX_CONCUSSION_MISSILES.saturating_sub(self.concussion)
+    }
+    pub fn missing_proton_torps(self) -> u8 {
+        MAX_PROTON_TORPEDOES.saturating_sub(self.proton_torps)
+    }
+    pub fn missing_cluster_pods(self) -> u8 {
+        MAX_CLUSTER_PODS.saturating_sub(self.cluster_pods)
+    }
+    pub fn missing_flares(self) -> u8 {
+        self.max_flares().saturating_sub(self.flares)
+    }
+
+    /// Munitions are always rearmed FREE between sorties (`0 CR`).
+    pub fn restock_all_cost(self) -> u32 {
+        0
+    }
+
+    pub fn restock_all(&mut self) -> u32 {
+        self.reset_magazines();
+        0
+    }
+
+    pub fn engine_upgrade_cost(self) -> Option<u32> {
+        (self.engine_tier < 3).then(|| 500 * (self.engine_tier as u32 + 1))
+    }
+
+    pub fn turret_upgrade_cost(self) -> Option<u32> {
+        (self.turret_tier < 3).then(|| 600 * (self.turret_tier as u32 + 1))
+    }
+
+    pub fn shield_upgrade_cost(self) -> Option<u32> {
+        (self.shield_tier < 3).then(|| 550 * (self.shield_tier as u32 + 1))
+    }
+
+    pub fn avionics_upgrade_cost(self) -> Option<u32> {
+        (self.avionics_tier < 3).then(|| 550 * (self.avionics_tier as u32 + 1))
+    }
+
+    pub fn buy_engine_upgrade(&mut self) -> u32 {
+        if let Some(cost) = self.engine_upgrade_cost() && self.credits >= cost {
+            self.credits -= cost;
+            self.engine_tier += 1;
+            return cost;
+        }
+        0
+    }
+
+    pub fn buy_turret_upgrade(&mut self) -> u32 {
+        if let Some(cost) = self.turret_upgrade_cost() && self.credits >= cost {
+            self.credits -= cost;
+            self.turret_tier += 1;
+            return cost;
+        }
+        0
+    }
+
+    pub fn buy_shield_upgrade(&mut self) -> u32 {
+        if let Some(cost) = self.shield_upgrade_cost() && self.credits >= cost {
+            self.credits -= cost;
+            self.shield_tier += 1;
+            self.flares = self.max_flares();
+            return cost;
+        }
+        0
+    }
+
+    pub fn buy_avionics_upgrade(&mut self) -> u32 {
+        if let Some(cost) = self.avionics_upgrade_cost() && self.credits >= cost {
+            self.credits -= cost;
+            self.avionics_tier += 1;
+            return cost;
+        }
+        0
+    }
+
+    pub fn buy_qaam_unlock(&mut self) -> u32 {
+        if !self.has_qaam() && self.credits >= COST_SPW_QAAM {
+            self.credits -= COST_SPW_QAAM;
+            self.spw_unlock_mask |= SPW_BIT_QAAM;
+            self.qaam_missiles = MAX_QAAM_MISSILES;
+            return COST_SPW_QAAM;
+        }
+        0
+    }
+
+    pub fn buy_ion_unlock(&mut self) -> u32 {
+        if !self.has_ion_pulse() && self.credits >= COST_SPW_ION_PULSE {
+            self.credits -= COST_SPW_ION_PULSE;
+            self.spw_unlock_mask |= SPW_BIT_ION_PULSE;
+            self.ion_bursts = MAX_ION_BURSTS;
+            return COST_SPW_ION_PULSE;
+        }
+        0
+    }
+
+    pub fn turret_slew_rad_s(self) -> f32 {
+        5.4 + (self.turret_tier.min(3) as f32) * 0.90 + (self.avionics_tier.min(3) as f32) * 0.45
+    }
+
+    pub fn turret_fire_cd_s(self) -> f32 {
+        (0.112 - (self.turret_tier.min(3) as f32) * 0.013).max(0.068)
+    }
+
+    pub fn max_shield(self) -> f32 {
+        110.0 + (self.shield_tier.min(3) as f32) * 30.0
+    }
+
+    pub fn max_hull(self) -> f32 {
+        140.0 + (self.shield_tier.min(3) as f32) * 25.0
+    }
+
+    /// Canonical "Fastest Ship in the Galaxy" *Ebon Hawk* sublight top speed (`340 m/s` stock -> `430 m/s` Lv 3)!
+    pub fn afterburner_speed_mps(self) -> f32 {
+        340.0 + (self.engine_tier.min(3) as f32) * 30.0
+    }
+
+    pub fn cruise_speed_mps(self) -> f32 {
+        195.0 + (self.engine_tier.min(3) as f32) * 18.0
+    }
+
+    pub fn turn_rate_mult(self) -> f32 {
+        1.08 + (self.engine_tier.min(3) as f32) * 0.11
+    }
+}
+
+/// Retail KOTOR II campaign space-turret modules replaced by full 6-DOF Ace Combat 8 space flight!
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpaceTurretSegment {
+    /// `421dxn`: Dxun / Onderon orbit first-arrival fighter ambush (`StartNewModule("003EBO")`).
+    DxunApproach421,
+    /// `505ond`: Onderon Civil War orbital blockade assault (`StartNewModule("504OND", "From_505OND")`).
+    OnderonSkies505,
+}
+
+impl SpaceTurretSegment {
+    pub fn from_module(module: &str) -> Option<Self> {
+        match module.trim().to_ascii_lowercase().as_str() {
+            "421dxn" => Some(Self::DxunApproach421),
+            "505ond" => Some(Self::OnderonSkies505),
+            _ => None,
+        }
+    }
+
+    pub fn mission(self) -> StarfighterMission {
+        match self {
+            Self::DxunApproach421 => StarfighterMission::OnderonBlockade,
+            Self::OnderonSkies505 => StarfighterMission::OnderonBlockade,
+        }
+    }
+
+    pub fn display_banner(self) -> &'static str {
+        match self {
+            Self::DxunApproach421 => "DXUN / ONDERON APPROACH AMBUSH",
+            Self::OnderonSkies505 => "ONDERON IZIZ ORBITAL ASSAULT",
+        }
+    }
+}
+
+/// Request queued by an in-world Phase D dialogue or campaign space turret module for `tsl-render`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArcadeLaunch {
     Swoop {
         track: SwoopTrack,
+        league: SwoopLeague,
         build: SwoopBuild,
         /// Player's previously saved personal-best lap time in centiseconds (`0` = none yet).
         best_cs: u32,
+        /// True when Master Class is unlocked on `track` (for instant `[M]` post-race launch).
+        master_unlocked: bool,
+        /// True when Apex Overdrive is unlocked (for instant `[X]` post-race launch).
+        apex_unlocked: bool,
     },
     Starfighter {
         mission: StarfighterMission,
+        loadout: SpaceLoadout,
+        campaign_segment: Option<SpaceTurretSegment>,
     },
 }
 
@@ -422,6 +1161,7 @@ pub enum ArcadeLaunch {
 pub enum ArcadeOutcome {
     Swoop {
         track: SwoopTrack,
+        league: SwoopLeague,
         place: u8,
         best_lap_s: f32,
     },
@@ -429,11 +1169,36 @@ pub enum ArcadeOutcome {
         mission: StarfighterMission,
         won: bool,
         score: u32,
+        final_loadout: SpaceLoadout,
+        restock_spent: u32,
+        loot_credits: u32,
+        fighter_loot_drops: u8,
+        neutral_loot_drops: u8,
+        ace_killed: bool,
+        escaped_to_dxun: bool,
+        dark_side_points: u16,
+        ambush_resolution: crate::telos_ambush::AmbushResolution,
+        contraband_pods: u8,
+        frigates_disarmed: u8,
+        campaign_segment: Option<SpaceTurretSegment>,
     },
 }
 
 static PENDING_LAUNCH: Mutex<Option<ArcadeLaunch>> = Mutex::new(None);
-static PENDING_OUTCOME: Mutex<Option<ArcadeOutcome>> = Mutex::new(None);
+static PENDING_OUTCOME: Mutex<std::collections::VecDeque<ArcadeOutcome>> = Mutex::new(std::collections::VecDeque::new());
+/// One-shot handoff flag: once `421dxn` finishes its Onderon escape & Dxun landing movies
+/// (`OndScn03` + `OndMov03`) and loads `003ebo`, cleanly trigger canonical `ond_rece.dlg`!
+static PENDING_DXUN_POSTLAND_DLG: AtomicBool = AtomicBool::new(false);
+
+pub fn clear_pending_handoffs() {
+    if let Ok(mut g) = PENDING_LAUNCH.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = PENDING_OUTCOME.lock() {
+        g.clear();
+    }
+    PENDING_DXUN_POSTLAND_DLG.store(false, Ordering::SeqCst);
+}
 
 pub fn queue_arcade_launch(req: ArcadeLaunch) {
     if let Ok(mut guard) = PENDING_LAUNCH.lock() {
@@ -447,21 +1212,134 @@ pub fn take_pending_arcade_launch() -> Option<ArcadeLaunch> {
 
 pub fn push_arcade_outcome(outcome: ArcadeOutcome) {
     if let Ok(mut guard) = PENDING_OUTCOME.lock() {
-        *guard = Some(outcome);
+        guard.push_back(outcome);
     }
 }
 
 pub fn drain_arcade_outcomes(runner: &mut Runner) {
-    if let Some(outcome) = PENDING_OUTCOME.lock().ok().and_then(|mut g| g.take()) {
+    let mut outcomes = Vec::new();
+    if let Ok(mut guard) = PENDING_OUTCOME.lock() {
+        while let Some(o) = guard.pop_front() {
+            outcomes.push(o);
+        }
+    }
+    for outcome in outcomes {
         match outcome {
-            ArcadeOutcome::Swoop { track, place, best_lap_s } => {
-                record_swoop_result(runner, track, place, best_lap_s);
+            ArcadeOutcome::Swoop { track, league, place, best_lap_s } => {
+                record_swoop_result_league(runner, track, league, place, best_lap_s);
             }
-            ArcadeOutcome::Starfighter { mission, won, score } => {
-                record_starfighter_result(runner, mission, won, score);
+            ArcadeOutcome::Starfighter {
+                mission,
+                won,
+                score,
+                final_loadout,
+                restock_spent,
+                loot_credits,
+                fighter_loot_drops,
+                neutral_loot_drops,
+                ace_killed,
+                escaped_to_dxun,
+                dark_side_points,
+                ambush_resolution,
+                contraband_pods,
+                frigates_disarmed,
+                campaign_segment,
+            } => {
+                record_starfighter_outcome_with_ambush(
+                    runner,
+                    mission,
+                    won,
+                    score,
+                    final_loadout,
+                    restock_spent,
+                    loot_credits,
+                    fighter_loot_drops,
+                    neutral_loot_drops,
+                    ace_killed,
+                    escaped_to_dxun,
+                    dark_side_points,
+                    ambush_resolution,
+                    contraband_pods,
+                    frigates_disarmed,
+                    campaign_segment,
+                );
             }
         }
     }
+    trigger_pending_dxun_postland(runner);
+    crate::telos_ambush::trigger_pending_boarding(runner);
+}
+
+/// After `421dxn` plays the retail Dxun escape & landing cinematics (`OndScn03` + `OndMov03`) and
+/// loads `003ebo` with `003EBO_BACKGROUND = 4` (Dxun jungle), starts the canonical post-landing
+/// cockpit conversation (`ond_rece.dlg`) with Atton & Kreia just like `a_dxun_cs(4)` does!
+fn trigger_pending_dxun_postland(runner: &mut Runner) {
+    if !PENDING_DXUN_POSTLAND_DLG.load(Ordering::SeqCst) {
+        return;
+    }
+    if active_module_lower(runner) != "003ebo" {
+        return;
+    }
+    if runner.server.movies.is_playing()
+        || get_global(runner, "003EBO_BACKGROUND") != 4
+        || get_global(runner, "401DXN_STARTED") != 3
+    {
+        return;
+    }
+    if crate::dialogue::running(runner).is_some() {
+        return;
+    }
+    let atton_id = runner.server.area.as_ref().and_then(|area| {
+        area.list.iter().copied().find_map(|oid| match area.get(oid) {
+            Some(Thing::Creature(c)) if c.data.object.tag.eq_ignore_ascii_case(b"atton") => Some(oid.0),
+            _ => None,
+        })
+    });
+    let Some(atton) = atton_id else {
+        return;
+    };
+    PENDING_DXUN_POSTLAND_DLG.store(false, Ordering::SeqCst);
+    let Some(pc) = crate::disturbances::exile_pc(runner) else {
+        return;
+    };
+    // Position Exile/Kreia/Mira cleanly at the Dxun cockpit waypoints if present in 003ebo, matching `k_003ebo_enter`!
+    let wp_pos = |r: &Runner, tag: &[u8]| -> Option<[f32; 3]> {
+        let area = r.server.area.as_ref()?;
+        area.list.iter().copied().find_map(|oid| match area.get(oid) {
+            Some(Thing::Waypoint(w)) if w.object.tag.eq_ignore_ascii_case(tag) => Some(w.object.position()),
+            _ => None,
+        })
+    };
+    let move_creature = |r: &mut Runner, cid: u32, pos: [f32; 3]| {
+        if let Some(area) = r.server.area.as_mut() {
+            area.set_position(ObjectId(cid), pos.map(f32::to_bits), true);
+        }
+    };
+    if let Some(p) = wp_pos(runner, b"WP_player_dxn") {
+        move_creature(runner, pc, p);
+    }
+    if let Some(p) = wp_pos(runner, b"WP_kreia_dxn") {
+        let kreia = runner.server.area.as_ref().and_then(|area| {
+            area.list.iter().copied().find_map(|oid| match area.get(oid) {
+                Some(Thing::Creature(c)) if c.data.object.tag.eq_ignore_ascii_case(b"kreia") => Some(oid.0),
+                _ => None,
+            })
+        });
+        if let Some(k) = kreia {
+            move_creature(runner, k, p);
+        }
+    }
+    let mut args = vec![
+        Value::Object(pc),
+        Value::String("ond_rece".to_string()),
+        Value::Int(0),
+        Value::Int(0),
+        Value::Int(1), // bIgnoreStartRange = TRUE (matches retail `a_dxun_cs`)
+    ];
+    args.extend((0..6).map(|_| Value::String(String::new())));
+    args.extend([Value::Int(0), Value::Int(-1), Value::Int(-1), Value::Int(0)]);
+    let _ = runner.action_call(atton, "ActionStartConversation", &args, None);
+    println!("space_combat: Ebon Hawk landed on Dxun (003ebo) -> starting canonical post-landing scene `ond_rece.dlg`");
 }
 
 // --- Verified Appearances, Factions & Walkmesh Heights ----------------------------------------------
@@ -715,6 +1593,8 @@ pub fn ensure_globals(runner: &mut Runner) {
         GLOBAL_SWOOP_VANE,
         GLOBAL_SWOOP_PAINT,
         GLOBAL_SWOOP_WINS,
+        GLOBAL_SWOOP_MASTER,
+        GLOBAL_SWOOP_APEX,
         GLOBAL_SWOOP_CUP,
         GLOBAL_SWOOP_MET,
         GLOBAL_SWOOP_TIER_TEL,
@@ -730,10 +1610,254 @@ pub fn ensure_globals(runner: &mut Runner) {
         GLOBAL_SWOOP_BS_DAN,
         GLOBAL_SWOOP_BM_DAN,
         GLOBAL_SPACE_MISSIONS,
+        GLOBAL_SPACE_MISSIONS_HI,
         GLOBAL_SPACE_RANK,
+        GLOBAL_SPACE_INIT,
+        GLOBAL_SPACE_CMSL,
+        GLOBAL_SPACE_PTOR,
+        GLOBAL_SPACE_CLST,
+        GLOBAL_SPACE_FLAR,
+        GLOBAL_SPACE_TURR,
+        GLOBAL_SPACE_SHLD,
+        GLOBAL_SPACE_ENG,
+        GLOBAL_SPACE_AVION,
+        GLOBAL_SPACE_SPW,
+        GLOBAL_SPACE_DISCOVERED,
+        GLOBAL_SPACE_DISCOVERED_HI,
+        GLOBAL_ECON_INIT,
+        GLOBAL_REP_STABILITY,
+        GLOBAL_ECON_REPUBLIC,
+        GLOBAL_ECON_EXCHANGE,
+        GLOBAL_ECON_HUTT,
+        GLOBAL_ECON_MANDO,
+        GLOBAL_GOTO_STAB_TIER,
     ] {
         ensure_number_global(runner, g);
     }
+    if get_global(runner, GLOBAL_SPACE_INIT) == 0 {
+        set_global(runner, GLOBAL_SPACE_INIT, 1);
+        set_global(runner, GLOBAL_SPACE_CMSL, MAX_CONCUSSION_MISSILES);
+        set_global(runner, GLOBAL_SPACE_PTOR, MAX_PROTON_TORPEDOES);
+        set_global(runner, GLOBAL_SPACE_CLST, MAX_CLUSTER_PODS);
+        set_global(runner, GLOBAL_SPACE_FLAR, MAX_COUNTERMEASURE_FLARES);
+    }
+    if get_global(runner, GLOBAL_ECON_INIT) == 0 {
+        set_global(runner, GLOBAL_ECON_INIT, 1);
+        set_global(runner, GLOBAL_REP_STABILITY, 38);
+        set_global(runner, GLOBAL_ECON_REPUBLIC, 35);
+        set_global(runner, GLOBAL_ECON_EXCHANGE, 40);
+        set_global(runner, GLOBAL_ECON_HUTT, 38);
+        set_global(runner, GLOBAL_ECON_MANDO, 22);
+    }
+}
+
+fn get_space_mask16(runner: &Runner, lo: &str, hi: &str) -> u16 {
+    (get_global(runner, lo) as u16) | ((get_global(runner, hi) as u16) << 8)
+}
+
+fn set_space_mask16(runner: &mut Runner, lo: &str, hi: &str, mask: u16) {
+    set_global(runner, lo, (mask & 0xff) as u8);
+    set_global(runner, hi, (mask >> 8) as u8);
+}
+
+/// Reads the live Galactic Economic Superiority & Republic Stability snapshot from `GLOBALVARS.res`.
+pub fn galactic_economy(runner: &Runner) -> GalacticEconomy {
+    let discovered_mask = get_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI);
+    let cleared_mask = get_space_mask16(runner, GLOBAL_SPACE_MISSIONS, GLOBAL_SPACE_MISSIONS_HI);
+    if get_global(runner, GLOBAL_ECON_INIT) == 0 {
+        return GalacticEconomy {
+            discovered_mask,
+            cleared_mask,
+            goto_tier: get_global(runner, GLOBAL_GOTO_STAB_TIER),
+            ..GalacticEconomy::default()
+        };
+    }
+    GalacticEconomy {
+        republic_stability: get_global(runner, GLOBAL_REP_STABILITY).min(100),
+        republic: get_global(runner, GLOBAL_ECON_REPUBLIC).min(100),
+        exchange: get_global(runner, GLOBAL_ECON_EXCHANGE).min(100),
+        hutt: get_global(runner, GLOBAL_ECON_HUTT).min(100),
+        mandalorian: get_global(runner, GLOBAL_ECON_MANDO).min(100),
+        discovered_mask,
+        cleared_mask,
+        goto_tier: get_global(runner, GLOBAL_GOTO_STAB_TIER),
+    }
+}
+
+/// Returns `true` when `mission` has been discovered on a planet (or already cleared) and should appear on the Galaxy Map!
+pub fn is_mission_discovered(runner: &Runner, mission: StarfighterMission) -> bool {
+    let mask = get_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI)
+        | get_space_mask16(runner, GLOBAL_SPACE_MISSIONS, GLOBAL_SPACE_MISSIONS_HI);
+    (mask & mission.bit()) != 0
+}
+
+/// Marks a Space Sidequest Contract discovered on a planet so it immediately appears as an interactive
+/// sector node on the *Ebon Hawk* Galaxy Map (`galaxymap_p.gui`). Returns `true` on first discovery.
+pub fn discover_space_mission(runner: &mut Runner, mission: StarfighterMission) -> bool {
+    ensure_globals(runner);
+    let mask = get_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI);
+    if (mask & mission.bit()) != 0 {
+        return false;
+    }
+    set_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI, mask | mission.bit());
+    println!(
+        "phase_d: NEW SPACE SIDEQUEST ADDED TO GALAXY MAP: {} ({})",
+        mission.display_name(),
+        mission.discovery_planet_hint()
+    );
+    true
+}
+
+/// Automatically uncovers regional Space Sidequest Contracts as the player explores planetary hubs!
+pub fn discover_missions_for_module(runner: &mut Runner, module: &str) -> usize {
+    let m = module.trim().to_ascii_lowercase();
+    let list: &[StarfighterMission] = match m.as_str() {
+        "202tel" | "207tel" | "211tel" | "201tel" | "203tel" => &[
+            StarfighterMission::PeragusDebris,
+            StarfighterMission::TelosExchangeAmbush,
+            StarfighterMission::RepublicConvoyEscort,
+        ],
+        "301nar" | "302nar" | "303nar" | "371nar" => &[
+            StarfighterMission::NarShaddaaConvoy,
+            StarfighterMission::NalHuttaYachtHeist,
+            StarfighterMission::ExchangeShadowFleet,
+        ],
+        "502ond" | "503ond" | "510ond" | "501ond" => &[
+            StarfighterMission::OnderonBlockade,
+            StarfighterMission::DxunMandalorianRaid,
+        ],
+        "401dxn" | "402dxn" | "403dxn" => &[StarfighterMission::DxunMandalorianRaid],
+        "601dan" | "605dan" | "701kor" | "702kor" => &[StarfighterMission::UnknownRegionsVanguard],
+        "003ebo" => &[StarfighterMission::PeragusDebris],
+        _ => &[],
+    };
+    let mut newly = 0usize;
+    for &mission in list {
+        if discover_space_mission(runner, mission) {
+            newly += 1;
+        }
+    }
+    newly
+}
+
+/// Launches a discovered Space Sidequest directly from the *Ebon Hawk* Galaxy Map (`gui_galaxy.rs`)!
+pub fn launch_space_mission_from_galaxy(runner: &mut Runner, mission: StarfighterMission) {
+    ensure_globals(runner);
+    discover_space_mission(runner, mission);
+    queue_arcade_launch(ArcadeLaunch::Starfighter {
+        mission,
+        loadout: current_space_loadout(runner),
+        campaign_segment: None,
+    });
+}
+
+/// Adjusts G0-T0's (`NPC_G0T0 = 3`) companion influence in `PARTYTABLE.res` and pushes the
+/// authentic KOTOR II Influence Gained (9) / Influence Lost (10) summary notice!
+pub fn adjust_goto_influence(runner: &mut Runner, delta: i64) {
+    const NPC_G0T0: usize = 3;
+    if delta == 0 {
+        return;
+    }
+    if let Some(table) = runner.server.party.table.as_mut() {
+        while table.influence.len() <= NPC_G0T0 {
+            table.influence.push(50);
+        }
+        let cur = if table.influence[NPC_G0T0] < 0 { 50 } else { table.influence[NPC_G0T0] };
+        let next = (cur + delta).clamp(0, 100);
+        if next != cur {
+            table.influence[NPC_G0T0] = next;
+            runner
+                .server
+                .summary_events
+                .push((if delta > 0 { 9 } else { 10 }, NPC_G0T0 as u32));
+        }
+    }
+}
+
+fn clamp_econ(cur: u8, delta: i16) -> u8 {
+    (cur as i16 + delta).clamp(0, 100) as u8
+}
+
+/// Claims the next eligible G0-T0 Republic Stabilization credit stipend, Influence reward & master bonus!
+pub fn claim_goto_stabilization_dividend(runner: &mut Runner) -> bool {
+    ensure_globals(runner);
+    let econ = galactic_economy(runner);
+    let Some((tier, req_stab, stipend, inf_gain)) = econ.next_goto_milestone() else {
+        return false;
+    };
+    if econ.republic_stability < req_stab {
+        return false;
+    }
+    set_global(runner, GLOBAL_GOTO_STAB_TIER, tier);
+    if adjust_pc_gold(runner, stipend as i32) {
+        runner.server.summary_events.push((1, stipend));
+    }
+    adjust_goto_influence(runner, inf_gain as i64);
+    award_xp(runner, 0, 600 * tier as i32);
+    // Tier 3 (90%+ Republic Economic Revival): G0-T0 installs a free military Quick-Lock Avionics upgrade!
+    if tier >= 3 {
+        let avio = get_global(runner, GLOBAL_SPACE_AVION);
+        if avio < 3 {
+            set_global(runner, GLOBAL_SPACE_AVION, avio + 1);
+        }
+    }
+    println!(
+        "phase_d: G0-T0 REPUBLIC STABILIZATION TIER {tier} CLAIMED (Stability {}%) -> +{stipend} cr, +{inf_gain} G0-T0 Influence!",
+        econ.republic_stability
+    );
+    true
+}
+
+/// Returns `true` once HK-47 has been fully repaired/assembled aboard the *Ebon Hawk*
+/// (`PARTYTABLE.res` `NPC_HK_47 = 5` available, or retail globals `000_HK_Alive` / `000_HK47_Joined`).
+/// Before HK-47 is put together, only Bao-Dur's dorsal turret operates in space combat!
+pub fn is_hk47_assembled(runner: &Runner) -> bool {
+    const NPC_HK_47: usize = 5;
+    let in_party_table = runner
+        .server
+        .party
+        .table
+        .as_ref()
+        .is_some_and(|t| t.npcs.get(NPC_HK_47).is_some_and(|a| a.available));
+    in_party_table
+        || get_bool_global(runner, "000_HK_Alive")
+        || get_bool_global(runner, "000_HK47_Joined")
+        || get_global(runner, "000_HK_Alive") != 0
+        || get_global(runner, "000_HK47_Joined") != 0
+}
+
+pub fn current_space_loadout(runner: &Runner) -> SpaceLoadout {
+    let mut loadout = SpaceLoadout {
+        concussion: MAX_CONCUSSION_MISSILES,
+        proton_torps: MAX_PROTON_TORPEDOES,
+        cluster_pods: MAX_CLUSTER_PODS,
+        qaam_missiles: 0,
+        ion_bursts: 0,
+        flares: MAX_COUNTERMEASURE_FLARES,
+        turret_tier: get_global(runner, GLOBAL_SPACE_TURR).min(3),
+        shield_tier: get_global(runner, GLOBAL_SPACE_SHLD).min(3),
+        engine_tier: get_global(runner, GLOBAL_SPACE_ENG).min(3),
+        avionics_tier: get_global(runner, GLOBAL_SPACE_AVION).min(3),
+        spw_unlock_mask: get_global(runner, GLOBAL_SPACE_SPW),
+        credits: pc_gold(runner),
+        hk47_assembled: is_hk47_assembled(runner),
+    };
+    loadout.reset_magazines();
+    loadout
+}
+
+fn persist_space_magazines(runner: &mut Runner, loadout: SpaceLoadout) {
+    ensure_globals(runner);
+    set_global(runner, GLOBAL_SPACE_INIT, 1);
+    set_global(runner, GLOBAL_SPACE_CMSL, MAX_CONCUSSION_MISSILES);
+    set_global(runner, GLOBAL_SPACE_PTOR, MAX_PROTON_TORPEDOES);
+    set_global(runner, GLOBAL_SPACE_CLST, MAX_CLUSTER_PODS);
+    set_global(runner, GLOBAL_SPACE_FLAR, loadout.max_flares());
+    set_global(runner, GLOBAL_SPACE_TURR, loadout.turret_tier.min(3));
+    set_global(runner, GLOBAL_SPACE_SHLD, loadout.shield_tier.min(3));
+    set_global(runner, GLOBAL_SPACE_ENG, loadout.engine_tier.min(3));
+    set_global(runner, GLOBAL_SPACE_AVION, loadout.avionics_tier.min(3));
+    set_global(runner, GLOBAL_SPACE_SPW, loadout.spw_unlock_mask);
 }
 
 pub fn get_global(runner: &Runner, name: &str) -> u8 {
@@ -743,6 +1867,10 @@ pub fn get_global(runner: &Runner, name: &str) -> u8 {
 pub fn set_global(runner: &mut Runner, name: &str, value: u8) {
     ensure_number_global(runner, name);
     globals::set_value_number(&mut runner.server.globals, name.as_bytes(), value);
+}
+
+fn get_bool_global(runner: &Runner, name: &str) -> bool {
+    globals::get_value_boolean(&runner.server.globals, name.as_bytes()).1 != 0
 }
 
 fn set_bool_global(runner: &mut Runner, name: &str, value: bool) {
@@ -799,6 +1927,26 @@ pub fn format_board_line(runner: &Runner, track: SwoopTrack) -> String {
         .join(", ")
 }
 
+pub fn is_master_unlocked(runner: &Runner, track: SwoopTrack) -> bool {
+    let tier_global = match track {
+        SwoopTrack::TelosOrbital => GLOBAL_SWOOP_TIER_TEL,
+        SwoopTrack::NarShaddaaGrandPrix => GLOBAL_SWOOP_TIER_NAR,
+        SwoopTrack::OnderonColiseum => GLOBAL_SWOOP_TIER_OND,
+        SwoopTrack::DantooineTriOval => GLOBAL_SWOOP_TIER_DAN,
+    };
+    get_global(runner, tier_global) >= 3 || (get_global(runner, GLOBAL_SWOOP_WINS) & track.bit()) != 0
+}
+
+/// Unlocks once the player is planetary Champion on all 3 main circuits (Telos + Onderon + Nar Shaddaa)
+/// OR has already cleared Master Class on any planet!
+pub fn is_apex_unlocked(runner: &Runner) -> bool {
+    let wins = get_global(runner, GLOBAL_SWOOP_WINS);
+    let core_three = SwoopTrack::TelosOrbital.bit()
+        | SwoopTrack::OnderonColiseum.bit()
+        | SwoopTrack::NarShaddaaGrandPrix.bit();
+    (wins & core_three) == core_three || get_global(runner, GLOBAL_SWOOP_MASTER) != 0
+}
+
 pub fn current_swoop_build(runner: &Runner) -> SwoopBuild {
     SwoopBuild {
         chassis: get_global(runner, GLOBAL_SWOOP_BIKE).min(2),
@@ -806,17 +1954,43 @@ pub fn current_swoop_build(runner: &Runner) -> SwoopBuild {
         thruster: get_global(runner, GLOBAL_SWOOP_THR).min(3),
         gyro: get_global(runner, GLOBAL_SWOOP_GYRO).min(3),
         vanes: get_global(runner, GLOBAL_SWOOP_VANE).min(3),
-        paint: get_global(runner, GLOBAL_SWOOP_PAINT).min(3),
+        paint: get_global(runner, GLOBAL_SWOOP_PAINT).min(4),
     }
 }
 
 fn pc_gold(runner: &Runner) -> u32 {
+    if let Some(table) = runner.server.party.table.as_ref() {
+        return table.credits.clamp(0, 999_999_999) as u32;
+    }
     crate::disturbances::exile_pc(runner)
         .and_then(|id| runner.creature_of(id))
         .map_or(0, |c| c.data.gold)
 }
 
 fn adjust_pc_gold(runner: &mut Runner, delta: i32) -> bool {
+    if let Some(table) = runner.server.party.table.as_mut() {
+        let cur = table.credits.clamp(0, 999_999_999);
+        if delta < 0 {
+            let cost = i64::from(-delta);
+            if cur < cost {
+                return false;
+            }
+            table.credits = cur - cost;
+        } else {
+            table.credits = cur.saturating_add(i64::from(delta)).min(999_999_999);
+        }
+        let synced = table.credits as u32;
+        if let Some(exile) = crate::disturbances::exile_pc(runner)
+            && let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+        {
+            c.data.gold = synced;
+        }
+        return true;
+    }
     let Some(exile) = crate::disturbances::exile_pc(runner) else {
         return false;
     };
@@ -835,7 +2009,7 @@ fn adjust_pc_gold(runner: &mut Runner, delta: i32) -> bool {
         }
         c.data.gold -= cost;
     } else {
-        c.data.gold = c.data.gold.saturating_add(delta as u32);
+        c.data.gold = c.data.gold.saturating_add(delta as u32).min(999_999_999);
     }
     true
 }
@@ -883,50 +2057,88 @@ fn swoop_tier_xp(tier: u8) -> i32 {
     }
 }
 
-/// Persists a completed 1-Lap Timed Swoop Race result back into `GLOBALVARS.res` (both Phase D
-/// custom globals AND vanilla KOTOR II swoop timing globals so planetary Swoop Coordinators
-/// recognize your run and record!). Tier credits and XP are strictly one-time per track tier so
-/// repeating a track after already beating the record updates your personal best without farming
-/// duplicate XP or credits; early forfeits award nothing.
-pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, _place: u8, best_lap_s: f32) {
+/// Persists a completed Standard 1-Lap Timed Swoop Race result back into `GLOBALVARS.res`.
+pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, place: u8, best_lap_s: f32) {
+    record_swoop_result_league(runner, track, SwoopLeague::Standard, place, best_lap_s);
+}
+
+/// Persists a completed 1-Lap Timed Swoop Race result (`Standard`, `Master`, or `Apex`) back into
+/// `GLOBALVARS.res`. All tier/league payouts & XP are strictly one-time per `(track, league)` so
+/// repeating a track after already beating the record updates personal best without farming XP or
+/// credits; early forfeits award nothing.
+pub fn record_swoop_result_league(
+    runner: &mut Runner,
+    track: SwoopTrack,
+    league: SwoopLeague,
+    _place: u8,
+    best_lap_s: f32,
+) {
     ensure_globals(runner);
     let valid_lap = best_lap_s > 1.0 && best_lap_s < 250.0;
-    let [t3, t2, t1] = track.racer_times_s();
-    let beat_tier: u8 = if !valid_lap {
-        0
-    } else if best_lap_s <= t1 {
-        3
-    } else if best_lap_s <= t2 {
-        2
-    } else if best_lap_s <= t3 {
-        1
-    } else {
-        0
-    };
-    let tier_global = match track {
-        SwoopTrack::TelosOrbital => GLOBAL_SWOOP_TIER_TEL,
-        SwoopTrack::NarShaddaaGrandPrix => GLOBAL_SWOOP_TIER_NAR,
-        SwoopTrack::OnderonColiseum => GLOBAL_SWOOP_TIER_OND,
-        SwoopTrack::DantooineTriOval => GLOBAL_SWOOP_TIER_DAN,
-    };
-    let prev_tier = {
-        let saved = get_global(runner, tier_global).min(3);
-        if (get_global(runner, GLOBAL_SWOOP_WINS) & track.bit()) != 0 {
-            saved.max(3)
-        } else {
-            saved
+    let mut payout = 0u32;
+    let mut xp = 0i32;
+    let mut beat_record = false;
+
+    match league {
+        SwoopLeague::Standard => {
+            let [t3, t2, t1] = track.racer_times_s();
+            let beat_tier: u8 = if !valid_lap {
+                0
+            } else if best_lap_s <= t1 {
+                3
+            } else if best_lap_s <= t2 {
+                2
+            } else if best_lap_s <= t3 {
+                1
+            } else {
+                0
+            };
+            let tier_global = match track {
+                SwoopTrack::TelosOrbital => GLOBAL_SWOOP_TIER_TEL,
+                SwoopTrack::NarShaddaaGrandPrix => GLOBAL_SWOOP_TIER_NAR,
+                SwoopTrack::OnderonColiseum => GLOBAL_SWOOP_TIER_OND,
+                SwoopTrack::DantooineTriOval => GLOBAL_SWOOP_TIER_DAN,
+            };
+            let prev_tier = {
+                let saved = get_global(runner, tier_global).min(3);
+                if (get_global(runner, GLOBAL_SWOOP_WINS) & track.bit()) != 0 {
+                    saved.max(3)
+                } else {
+                    saved
+                }
+            };
+            if beat_tier > prev_tier {
+                set_global(runner, tier_global, beat_tier);
+                payout = swoop_tier_credits(track, beat_tier)
+                    .saturating_sub(swoop_tier_credits(track, prev_tier));
+                xp = (swoop_tier_xp(beat_tier) - swoop_tier_xp(prev_tier)).max(0);
+            }
+            beat_record = beat_tier >= 3;
         }
-    };
-    let (payout, xp) = if beat_tier > prev_tier {
-        set_global(runner, tier_global, beat_tier);
-        let cr = swoop_tier_credits(track, beat_tier)
-            .saturating_sub(swoop_tier_credits(track, prev_tier));
-        let earned_xp = (swoop_tier_xp(beat_tier) - swoop_tier_xp(prev_tier)).max(0);
-        (cr, earned_xp)
-    } else {
-        (0, 0)
-    };
-    let beat_record = beat_tier >= 3;
+        SwoopLeague::Master => {
+            if valid_lap && best_lap_s <= track.league_record_s(SwoopLeague::Master) {
+                beat_record = true;
+                let prev = get_global(runner, GLOBAL_SWOOP_MASTER);
+                if (prev & track.bit()) == 0 {
+                    set_global(runner, GLOBAL_SWOOP_MASTER, prev | track.bit());
+                    payout = track.league_prize_credits(SwoopLeague::Master);
+                    xp = track.league_xp(SwoopLeague::Master);
+                }
+            }
+        }
+        SwoopLeague::Apex => {
+            if valid_lap && best_lap_s <= track.league_record_s(SwoopLeague::Apex) {
+                beat_record = true;
+                let prev = get_global(runner, GLOBAL_SWOOP_APEX);
+                if (prev & track.bit()) == 0 {
+                    set_global(runner, GLOBAL_SWOOP_APEX, prev | track.bit());
+                    payout = track.league_prize_credits(SwoopLeague::Apex);
+                    xp = track.league_xp(SwoopLeague::Apex);
+                }
+            }
+        }
+    }
+
     if payout > 0 && adjust_pc_gold(runner, payout as i32) {
         runner.server.summary_events.push((1, payout));
     }
@@ -945,7 +2157,8 @@ pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, _place: u8, b
             set_global(runner, g_ms, hundredths_best);
         }
     }
-    // Sync vanilla KOTOR II swoop timing globals (`MIN_TIME_*`, `211TEL_SWOOP_*`, `211TEL_Swoop_Run`).
+    // Sync vanilla KOTOR II swoop timing & champion globals across Telos, Nar Shaddaa, and Onderon
+    // (verified against globalcat.2da; omits bogus KOTOR I Tar_SwoopStatus).
     let clamped = best_lap_s.clamp(1.0, 250.0);
     let mins = (clamped / 60.0).floor() as u8;
     let secs = (clamped % 60.0).floor() as u8;
@@ -954,17 +2167,45 @@ pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, _place: u8, b
         set_global(runner, "MIN_TIME_MIN", mins);
         set_global(runner, "MIN_TIME_SEC", secs);
         set_global(runner, "MIN_TIME_MIL", hundredths);
-        if track == SwoopTrack::TelosOrbital {
-            set_global(runner, "211TEL_SWOOP_MIN", mins);
-            set_global(runner, "211TEL_SWOOP_SEC", secs);
-            set_global(runner, "211TEL_SWOOP_MSEC", hundredths);
-            set_bool_global(runner, "211TEL_Swoop_Run", true);
-            if beat_record {
-                set_global(runner, "Tar_SwoopStatus", 2);
+        match track {
+            SwoopTrack::TelosOrbital => {
+                set_global(runner, "211TEL_SWOOP_MIN", mins);
+                set_global(runner, "211TEL_SWOOP_SEC", secs);
+                set_global(runner, "211TEL_SWOOP_MSEC", hundredths);
+                set_global(runner, "211TEL_SWOOP_B_MIN", mins);
+                set_global(runner, "211TEL_SWOOP_B_SEC", secs);
+                set_global(runner, "211TEL_SWOOP_B_MSEC", hundredths);
+                set_bool_global(runner, "211TEL_Swoop_Run", true);
+                if beat_record {
+                    set_global(runner, "207TEL_Swoop_Champ", 1);
+                }
             }
+            SwoopTrack::NarShaddaaGrandPrix => {
+                set_global(runner, "371NAR_SWOOP_MIN", mins);
+                set_global(runner, "371NAR_SWOOP_SEC", secs);
+                set_global(runner, "371NAR_SWOOP_MSEC", hundredths);
+                set_global(runner, "371NAR_SWOOP_B_MIN", mins);
+                set_global(runner, "371NAR_SWOOP_B_SEC", secs);
+                set_global(runner, "371NAR_SWOOP_B_MSEC", hundredths);
+                if beat_record {
+                    set_global(runner, "301NAR_Swoop_Champ", 1);
+                }
+            }
+            SwoopTrack::OnderonColiseum => {
+                set_global(runner, "510OND_SWOOP_MIN", mins);
+                set_global(runner, "510OND_SWOOP_SEC", secs);
+                set_global(runner, "510OND_SWOOP_MSEC", hundredths);
+                set_global(runner, "510OND_SWOOP_B_MIN", mins);
+                set_global(runner, "510OND_SWOOP_B_SEC", secs);
+                set_global(runner, "510OND_SWOOP_B_MSEC", hundredths);
+                if beat_record {
+                    set_global(runner, "503OND_Swoop_Champ", 1);
+                }
+            }
+            SwoopTrack::DantooineTriOval => {}
         }
     }
-    if beat_record {
+    if beat_record && league == SwoopLeague::Standard {
         let mask = get_global(runner, GLOBAL_SWOOP_WINS) | track.bit();
         set_global(runner, GLOBAL_SWOOP_WINS, mask);
         if track == SwoopTrack::NarShaddaaGrandPrix {
@@ -975,32 +2216,368 @@ pub fn record_swoop_result(runner: &mut Runner, track: SwoopTrack, _place: u8, b
     register_dialogues(runner);
     refresh_paddock_racer_titles(runner);
     println!(
-        "phase_d: Swoop Race finished ({}, time {mins}:{secs:02}.{hundredths:02}, record={}s, tier {prev_tier}->{beat_tier}) -> +{payout} cr, +{xp} XP",
+        "phase_d: Swoop Race finished ({} [{:?}], time {mins}:{secs:02}.{hundredths:02}, record={}s) -> +{payout} cr, +{xp} XP",
         track.display_name(),
-        track.target_record_s()
+        league,
+        track.league_record_s(league)
     );
 }
 
-/// Persists a completed 3D Jedi Starfighter Space Combat sortie back into `GLOBALVARS.res`!
-pub fn record_starfighter_result(runner: &mut Runner, mission: StarfighterMission, won: bool, score: u32) {
+/// Replaces a vanilla KOTOR II campaign space-turret segment (`421dxn` or `505ond`) with our
+/// full 6-DOF Ace Combat 8 Ebon Hawk space combat engagement.
+pub fn launch_space_turret_segment(runner: &mut Runner, seg: SpaceTurretSegment) {
     ensure_globals(runner);
+    queue_arcade_launch(ArcadeLaunch::Starfighter {
+        mission: seg.mission(),
+        loadout: current_space_loadout(runner),
+        campaign_segment: Some(seg),
+    });
+}
+
+/// Persists a completed 3D Ebon Hawk Space Combat sortie (plus spent/restocked ordnance)
+/// back into `GLOBALVARS.res` and the player's Republic credit balance.
+pub fn record_starfighter_result(runner: &mut Runner, mission: StarfighterMission, won: bool, score: u32) {
+    let loadout = current_space_loadout(runner);
+    record_starfighter_outcome_campaign(runner, mission, won, score, loadout, 0, None);
+}
+
+pub fn record_starfighter_outcome(
+    runner: &mut Runner,
+    mission: StarfighterMission,
+    won: bool,
+    score: u32,
+    final_loadout: SpaceLoadout,
+    restock_spent: u32,
+) {
+    record_starfighter_outcome_campaign(runner, mission, won, score, final_loadout, restock_spent, None);
+}
+
+pub fn record_starfighter_outcome_campaign(
+    runner: &mut Runner,
+    mission: StarfighterMission,
+    won: bool,
+    score: u32,
+    final_loadout: SpaceLoadout,
+    restock_spent: u32,
+    campaign_segment: Option<SpaceTurretSegment>,
+) {
+    record_starfighter_outcome_full(
+        runner,
+        mission,
+        won,
+        score,
+        final_loadout,
+        restock_spent,
+        0,
+        0,
+        0,
+        false,
+        false,
+        0,
+        campaign_segment,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_starfighter_outcome_full(
+    runner: &mut Runner,
+    mission: StarfighterMission,
+    won: bool,
+    score: u32,
+    final_loadout: SpaceLoadout,
+    restock_spent: u32,
+    loot_credits: u32,
+    fighter_loot_drops: u8,
+    neutral_loot_drops: u8,
+    ace_killed: bool,
+    escaped_to_dxun: bool,
+    dark_side_points: u16,
+    campaign_segment: Option<SpaceTurretSegment>,
+) {
+    record_starfighter_outcome_with_ambush(
+        runner,
+        mission,
+        won,
+        score,
+        final_loadout,
+        restock_spent,
+        loot_credits,
+        fighter_loot_drops,
+        neutral_loot_drops,
+        ace_killed,
+        escaped_to_dxun,
+        dark_side_points,
+        crate::telos_ambush::AmbushResolution::None,
+        0,
+        0,
+        campaign_segment,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_starfighter_outcome_with_ambush(
+    runner: &mut Runner,
+    mission: StarfighterMission,
+    won: bool,
+    score: u32,
+    final_loadout: SpaceLoadout,
+    restock_spent: u32,
+    loot_credits: u32,
+    fighter_loot_drops: u8,
+    neutral_loot_drops: u8,
+    ace_killed: bool,
+    escaped_to_dxun: bool,
+    dark_side_points: u16,
+    ambush_resolution: crate::telos_ambush::AmbushResolution,
+    contraband_pods: u8,
+    frigates_disarmed: u8,
+    campaign_segment: Option<SpaceTurretSegment>,
+) {
+    ensure_globals(runner);
+    discover_space_mission(runner, mission);
+    let econ_before = galactic_economy(runner);
+    let prev_cleared = get_space_mask16(runner, GLOBAL_SPACE_MISSIONS, GLOBAL_SPACE_MISSIONS_HI);
+    let first_clear = (prev_cleared & mission.bit()) == 0;
+    let is_telos_branch = mission == StarfighterMission::TelosExchangeAmbush
+        && ambush_resolution != crate::telos_ambush::AmbushResolution::None;
     if won {
-        let mask = get_global(runner, GLOBAL_SPACE_MISSIONS) | mission.bit();
-        set_global(runner, GLOBAL_SPACE_MISSIONS, mask);
+        let mask = prev_cleared | mission.bit();
+        set_space_mask16(runner, GLOBAL_SPACE_MISSIONS, GLOBAL_SPACE_MISSIONS_HI, mask);
         let rank = mask.count_ones() as u8;
         set_global(runner, GLOBAL_SPACE_RANK, rank);
-        let credits = mission.reward_credits();
-        let _ = adjust_pc_gold(runner, credits as i32);
-        award_xp(runner, 0, 900);
+        if is_telos_branch {
+            crate::telos_ambush::apply_space_resolution(
+                runner,
+                ambush_resolution,
+                contraband_pods,
+                frigates_disarmed,
+            );
+        } else {
+            // Full bounty & XP on first clear; modest 35% repeat sortie purse/XP to prevent infinite farming.
+            let raw_credits = if escaped_to_dxun {
+                mission.reward_credits() / 2
+            } else {
+                mission.reward_credits()
+            };
+            let base_credits = if first_clear { raw_credits } else { (raw_credits * 35) / 100 };
+            // Exchange Economic Superiority grants +25% bonus syndicate credit dividends!
+            let exchange_bonus = if econ_before.dominant_faction() == GalacticFaction::Exchange
+                && econ_before.exchange >= 55
+            {
+                base_credits / 4
+            } else {
+                0
+            };
+            let credits = base_credits + exchange_bonus;
+            if credits > 0 && adjust_pc_gold(runner, credits as i32) {
+                runner.server.summary_events.push((1, credits));
+            }
+            let mando_xp = if first_clear
+                && econ_before.dominant_faction() == GalacticFaction::Mandalorian
+                && econ_before.mandalorian >= 55
+            {
+                250
+            } else {
+                0
+            };
+            let base_xp = if first_clear {
+                if escaped_to_dxun { 650 } else { 900 }
+            } else {
+                150
+            };
+            award_xp(runner, 0, base_xp + mando_xp);
+
+            // Shift Galactic Economic Superiority & G0-T0's Republic Economic Stability Index!
+            let (ds, dr, de, dh, dm) = mission.economic_shift_on_win();
+            let scale = if escaped_to_dxun { 0.5 } else if first_clear { 1.0 } else { 0.35 };
+            let scaled = |v: i16| (v as f32 * scale).round() as i16;
+            let next_stab = clamp_econ(econ_before.republic_stability, scaled(ds));
+            let next_rep = clamp_econ(econ_before.republic, scaled(dr));
+            let next_exc = clamp_econ(econ_before.exchange, scaled(de));
+            let next_hut = clamp_econ(econ_before.hutt, scaled(dh));
+            let next_mnd = clamp_econ(econ_before.mandalorian, scaled(dm));
+            set_global(runner, GLOBAL_REP_STABILITY, next_stab);
+            set_global(runner, GLOBAL_ECON_REPUBLIC, next_rep);
+            set_global(runner, GLOBAL_ECON_EXCHANGE, next_exc);
+            set_global(runner, GLOBAL_ECON_HUTT, next_hut);
+            set_global(runner, GLOBAL_ECON_MANDO, next_mnd);
+            if first_clear && ds >= 12 && neutral_loot_drops == 0 {
+                adjust_goto_influence(runner, 3);
+            }
+            println!(
+                "phase_d: Space Sortie {} ({}, score={score}) -> +{credits} cr, Ace Rank {rank}/9 | Economy: RepStab {next_stab}% (Rep={next_rep} Exc={next_exc} Hut={next_hut} Mnd={next_mnd})",
+                if escaped_to_dxun { "ESCAPED TO DXUN" } else { "CLEARED" },
+                mission.display_name()
+            );
+        }
+    } else if score > 0 {
+        award_xp(runner, 0, 150);
         println!(
-            "phase_d: Starfighter Sortie CLEARED ({}, score={score}) -> +{credits} cr, +900 XP, Ace Rank {rank}/4",
+            "phase_d: Space Sortie aborted/retreated ({}, score={score}) -> +150 XP flight telemetry",
             mission.display_name()
         );
     } else {
-        award_xp(runner, 0, 150);
         println!(
-            "phase_d: Starfighter Sortie aborted/retreated ({}, score={score}) -> +150 XP flight telemetry",
+            "phase_d: Space Sortie aborted cleanly with 0 score ({}) -> no telemetry XP",
             mission.display_name()
+        );
+    }
+    // Dark-Side piracy against neutral merchants destabilizes Republic commerce & feeds Hutt/Exchange cartels!
+    if neutral_loot_drops > 0 || dark_side_points >= 8 {
+        let cur = galactic_economy(runner);
+        let penalty = (4 + (neutral_loot_drops as i16) * 3).min(14);
+        set_global(runner, GLOBAL_REP_STABILITY, clamp_econ(cur.republic_stability, -penalty));
+        set_global(runner, GLOBAL_ECON_HUTT, clamp_econ(cur.hutt, penalty));
+        set_global(runner, GLOBAL_ECON_EXCHANGE, clamp_econ(cur.exchange, penalty / 2 + 2));
+        adjust_goto_influence(runner, -4);
+        println!(
+            "phase_d: PIRACY ECONOMIC FALLOUT -> Republic Stability -{penalty}%, Hutt/Exchange Black Market surged! (G0-T0 disapproves)"
+        );
+    }
+    let hutt_salvage_bonus = if loot_credits > 0
+        && econ_before.dominant_faction() == GalacticFaction::HuttCartel
+        && econ_before.hutt >= 55
+    {
+        (loot_credits * 35) / 100
+    } else {
+        0
+    };
+    let total_loot = loot_credits + hutt_salvage_bonus;
+    if total_loot > 0 && adjust_pc_gold(runner, total_loot as i32) {
+        runner.server.summary_events.push((1, total_loot));
+        println!("space_combat: Salvaged +{total_loot} Republic credits from space wreckage");
+    }
+    // Grant real retail KOTOR II salvage items + SPECIAL NAMED ACE LOOT to the Exile's inventory!
+    if let Some(exile) = crate::disturbances::exile_pc(runner) {
+        const FIGHTER_LOOT_POOL: [&str; 4] = [
+            "g_i_parts01",
+            "g_i_progspike01",
+            "g_i_medeqpmnt01",
+            "g_i_secspike01",
+        ];
+        const NEUTRAL_LOOT_POOL: [&str; 4] = [
+            "u_a_over_02",
+            "g_i_medeqpmnt02",
+            "g_i_upgrade003",
+            "g_i_secspike02",
+        ];
+        for i in 0..fighter_loot_drops.min(6) {
+            let tpl = FIGHTER_LOOT_POOL[i as usize % FIGHTER_LOOT_POOL.len()];
+            let _ = runner.engine_call(
+                "CreateItemOnObject",
+                &[Value::String(tpl.to_string()), Value::Object(exile), Value::Int(1), Value::Int(0)],
+                exile,
+            );
+        }
+        for i in 0..neutral_loot_drops.min(6) {
+            let tpl = NEUTRAL_LOOT_POOL[i as usize % NEUTRAL_LOOT_POOL.len()];
+            let _ = runner.engine_call(
+                "CreateItemOnObject",
+                &[Value::String(tpl.to_string()), Value::Object(exile), Value::Int(1), Value::Int(0)],
+                exile,
+            );
+        }
+        // Special Named Ace Pilot Unique Loot Drop — granted once on first mission clear to prevent item duplication!
+        if ace_killed && first_clear {
+            let ace_gear: [&str; 2] = match mission {
+                StarfighterMission::OnderonBlockade => ["a_gloves_20", "u_a_over_20"],
+                StarfighterMission::PeragusDebris => ["a_gloves_14", "u_a_over_12"],
+                StarfighterMission::NarShaddaaConvoy => ["e_imp3_05", "u_a_over_16"],
+                StarfighterMission::UnknownRegionsVanguard => ["a_gloves_28", "u_a_over_28"],
+                StarfighterMission::DxunMandalorianRaid => ["a_gloves_24", "u_a_over_24"],
+                StarfighterMission::NalHuttaYachtHeist => ["e_imp3_08", "u_a_over_22"],
+                StarfighterMission::ExchangeShadowFleet => ["a_gloves_26", "u_a_over_26"],
+                StarfighterMission::RepublicConvoyEscort => ["a_gloves_22", "u_a_over_22"],
+                StarfighterMission::TelosExchangeAmbush => ["a_gloves_20", "u_a_over_20"],
+            };
+            for tpl in ace_gear {
+                let _ = runner.engine_call(
+                    "CreateItemOnObject",
+                    &[Value::String(tpl.to_string()), Value::Object(exile), Value::Int(1), Value::Int(0)],
+                    exile,
+                );
+            }
+            award_xp(runner, 0, 500);
+            println!(
+                "space_combat: NAMED ACE SPLASHED! Awarded special KOTOR II Ace gear ({}, {}) + 500 XP!",
+                ace_gear[0], ace_gear[1]
+            );
+        }
+        // Apply authentic KOTOR II Dark Side alignment shift (`ALIGNMENT_DARK = 3`) for attacking neutral ships!
+        if dark_side_points > 0 {
+            ensure_number_global(runner, "G_PC_Light_Total");
+            ensure_number_global(runner, "G_PC_Dark_Total");
+            let _ = runner.engine_call(
+                "AdjustAlignment",
+                &[
+                    Value::Object(exile),
+                    Value::Int(3), // ALIGNMENT_DARK
+                    Value::Int(dark_side_points as i32),
+                    Value::Int(0),
+                ],
+                exile,
+            );
+            println!(
+                "space_combat: DARK SIDE POINTS GAINED (+{dark_side_points}) for attacking neutral vessels!"
+            );
+        }
+    }
+    if restock_spent > 0 {
+        let deduct = restock_spent.min(pc_gold(runner)) as i32;
+        if deduct > 0 {
+            let _ = adjust_pc_gold(runner, -deduct);
+            println!("phase_d: Ordnance Bay post-engagement restock (-{deduct} cr)");
+        }
+    }
+    persist_space_magazines(runner, final_loadout);
+    register_dialogues(runner);
+
+    // Advance the exact retail KOTOR II campaign transition ONLY on victory (`won == true`) when
+    // replacing `421dxn` or `505ond` (defeat/abort stays in module / allows retry instead of skipping!).
+    if won
+        && let Some(seg) = campaign_segment
+    {
+        let caller = crate::disturbances::exile_pc(runner).unwrap_or(0);
+        let (dest, wp, mov1, mov2) = match seg {
+            SpaceTurretSegment::DxunApproach421 => {
+                // Match retail `a_dxun_cs(3)` so Onderon orbital combat flows DIRECTLY out of our
+                // cinema fade-to-black into the existing retail cinematics:
+                //   1. `OndScn03.bik` — Ebon Hawk escapes Onderon orbit & dives for Dxun!
+                //   2. `OndMov03.bik` — Ebon Hawk swoops low over Dxun jungle & lands!
+                // Then `003EBO` loads with Dxun jungle exterior (`003EBO_BACKGROUND = 4`,
+                // `003EBO_RETURN_DEST = 4`, `401DXN_STARTED = 3` so `attond` does NOT replay)
+                // and launches canonical post-landing `ond_rece.dlg`!
+                set_bool_global(runner, "421DXN_Turret_Done", false);
+                set_global(runner, "421DXN_Dead_Enemies", if won { 8 } else { 4 });
+                set_global(runner, "401DXN_STARTED", 3);
+                set_global(runner, "003EBO_BACKGROUND", 4);
+                set_global(runner, "003EBO_RETURN_DEST", 4);
+                PENDING_DXUN_POSTLAND_DLG.store(true, Ordering::SeqCst);
+                ("003EBO", "", "OndScn03", "OndMov03")
+            }
+            SpaceTurretSegment::OnderonSkies505 => {
+                set_bool_global(runner, "505OND_Turret_Done", false);
+                set_global(runner, "505OND_Dead_Enemies", if won { 10 } else { 5 });
+                ("504OND", "From_505OND", "", "")
+            }
+        };
+        println!(
+            "space_combat: Campaign space segment {:?} complete (won={won}) -> StartNewModule({dest}, {wp}, movies=[{mov1}, {mov2}])",
+            seg
+        );
+        let _ = runner.engine_call(
+            "StartNewModule",
+            &[
+                Value::String(dest.to_string()),
+                Value::String(wp.to_string()),
+                Value::String(mov1.to_string()),
+                Value::String(mov2.to_string()),
+                Value::String(String::new()),
+                Value::String(String::new()),
+                Value::String(String::new()),
+                Value::String(String::new()),
+            ],
+            caller,
         );
     }
 }
@@ -1011,7 +2588,12 @@ fn upgrade_part(runner: &mut Runner, global: &str, base_cost: i32) {
     if tier >= 3 {
         return;
     }
-    let cost = base_cost * (tier as i32 + 1);
+    let mult = if matches!(global, GLOBAL_SPACE_TURR | GLOBAL_SPACE_SHLD | GLOBAL_SPACE_ENG | GLOBAL_SPACE_AVION) {
+        galactic_economy(runner).upgrade_cost_mult()
+    } else {
+        1.0
+    };
+    let cost = ((base_cost * (tier as i32 + 1)) as f32 * mult).round() as i32;
     if adjust_pc_gold(runner, -cost) {
         set_global(runner, global, tier + 1);
         println!("phase_d: Upgraded {global} -> Tier {} (-{cost} cr)", tier + 1);
@@ -1056,7 +2638,7 @@ fn return_from_swoop_paddock(runner: &mut Runner, caller: u32) {
     let m = active_module_lower(runner);
     let (dest, wp) = match m.as_str() {
         "211tel" => ("207tel", "211TEL_Swoop_Return"),
-        "371nar" => ("302nar", ""),
+        "371nar" => ("301nar", "from_371"),
         "510ond" => ("503ond", "From_510OND"),
         _ => ("207tel", ""),
     };
@@ -1094,6 +2676,19 @@ fn current_module_track(runner: &Runner) -> SwoopTrack {
     SwoopTrack::from_name(&active_module_lower(runner)).unwrap_or(SwoopTrack::TelosOrbital)
 }
 
+fn launch_swoop_for_runner(runner: &Runner, track: SwoopTrack, league: SwoopLeague) {
+    let best_cs = player_best_time_s(runner, track)
+        .map_or(0, |t| (t * 100.0).round() as u32);
+    queue_arcade_launch(ArcadeLaunch::Swoop {
+        track,
+        league,
+        build: current_swoop_build(runner),
+        best_cs,
+        master_unlocked: is_master_unlocked(runner, track),
+        apex_unlocked: is_apex_unlocked(runner),
+    });
+}
+
 pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -> Option<Option<i32>> {
     match name {
         S_SWP_OPEN_SHOP => {
@@ -1105,16 +2700,28 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_SWP_GO_HERE => {
-            let track = current_module_track(runner);
-            let best_cs = player_best_time_s(runner, track)
-                .map_or(0, |t| (t * 100.0).round() as u32);
-            queue_arcade_launch(ArcadeLaunch::Swoop {
-                track,
-                build: current_swoop_build(runner),
-                best_cs,
-            });
+            launch_swoop_for_runner(runner, current_module_track(runner), SwoopLeague::Standard);
             Some(None)
         }
+        S_SWP_GO_MHERE => {
+            launch_swoop_for_runner(runner, current_module_track(runner), SwoopLeague::Master);
+            Some(None)
+        }
+        S_SWP_GO_AHERE => {
+            launch_swoop_for_runner(runner, current_module_track(runner), SwoopLeague::Apex);
+            Some(None)
+        }
+        S_SWP_MSTR_HERE => {
+            let track = current_module_track(runner);
+            Some(Some(i32::from(is_master_unlocked(runner, track))))
+        }
+        S_SWP_MSTR_ANY => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_WINS) != 0))),
+        S_SWP_MSTR_TEL => Some(Some(i32::from(is_master_unlocked(runner, SwoopTrack::TelosOrbital)))),
+        S_SWP_MSTR_DAN => Some(Some(i32::from(is_master_unlocked(runner, SwoopTrack::DantooineTriOval)))),
+        S_SWP_MSTR_OND => Some(Some(i32::from(is_master_unlocked(runner, SwoopTrack::OnderonColiseum)))),
+        S_SWP_MSTR_NAR => Some(Some(i32::from(is_master_unlocked(runner, SwoopTrack::NarShaddaaGrandPrix)))),
+        S_SWP_MSTR_CLR => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_MASTER) != 0))),
+        S_SWP_APEX_OK => Some(Some(i32::from(is_apex_unlocked(runner)))),
         S_SWP_MET_TEL => Some(Some(i32::from((get_global(runner, GLOBAL_SWOOP_MET) & 1) != 0))),
         S_SWP_MET_NAR => Some(Some(i32::from((get_global(runner, GLOBAL_SWOOP_MET) & 2) != 0))),
         S_SWP_MET_OND => Some(Some(i32::from((get_global(runner, GLOBAL_SWOOP_MET) & 4) != 0))),
@@ -1200,72 +2807,217 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             set_global(runner, GLOBAL_SWOOP_PAINT, 3);
             Some(None)
         }
+        S_SWP_PNT_4 => {
+            set_global(runner, GLOBAL_SWOOP_PAINT, 4);
+            Some(None)
+        }
         S_SWP_GO_TEL => {
-            let best_cs = player_best_time_s(runner, SwoopTrack::TelosOrbital)
-                .map_or(0, |t| (t * 100.0).round() as u32);
-            queue_arcade_launch(ArcadeLaunch::Swoop {
-                track: SwoopTrack::TelosOrbital,
-                build: current_swoop_build(runner),
-                best_cs,
-            });
+            launch_swoop_for_runner(runner, SwoopTrack::TelosOrbital, SwoopLeague::Standard);
             Some(None)
         }
         S_SWP_GO_DAN => {
-            let best_cs = player_best_time_s(runner, SwoopTrack::DantooineTriOval)
-                .map_or(0, |t| (t * 100.0).round() as u32);
-            queue_arcade_launch(ArcadeLaunch::Swoop {
-                track: SwoopTrack::DantooineTriOval,
-                build: current_swoop_build(runner),
-                best_cs,
-            });
+            launch_swoop_for_runner(runner, SwoopTrack::DantooineTriOval, SwoopLeague::Standard);
             Some(None)
         }
         S_SWP_GO_OND => {
-            let best_cs = player_best_time_s(runner, SwoopTrack::OnderonColiseum)
-                .map_or(0, |t| (t * 100.0).round() as u32);
-            queue_arcade_launch(ArcadeLaunch::Swoop {
-                track: SwoopTrack::OnderonColiseum,
-                build: current_swoop_build(runner),
-                best_cs,
-            });
+            launch_swoop_for_runner(runner, SwoopTrack::OnderonColiseum, SwoopLeague::Standard);
             Some(None)
         }
         S_SWP_GO_NAR => {
-            let best_cs = player_best_time_s(runner, SwoopTrack::NarShaddaaGrandPrix)
-                .map_or(0, |t| (t * 100.0).round() as u32);
-            queue_arcade_launch(ArcadeLaunch::Swoop {
-                track: SwoopTrack::NarShaddaaGrandPrix,
-                build: current_swoop_build(runner),
-                best_cs,
-            });
+            launch_swoop_for_runner(runner, SwoopTrack::NarShaddaaGrandPrix, SwoopLeague::Standard);
+            Some(None)
+        }
+        S_SWP_GO_MTEL => {
+            launch_swoop_for_runner(runner, SwoopTrack::TelosOrbital, SwoopLeague::Master);
+            Some(None)
+        }
+        S_SWP_GO_MDAN => {
+            launch_swoop_for_runner(runner, SwoopTrack::DantooineTriOval, SwoopLeague::Master);
+            Some(None)
+        }
+        S_SWP_GO_MOND => {
+            launch_swoop_for_runner(runner, SwoopTrack::OnderonColiseum, SwoopLeague::Master);
+            Some(None)
+        }
+        S_SWP_GO_MNAR => {
+            launch_swoop_for_runner(runner, SwoopTrack::NarShaddaaGrandPrix, SwoopLeague::Master);
+            Some(None)
+        }
+        S_SWP_GO_ATEL => {
+            launch_swoop_for_runner(runner, SwoopTrack::TelosOrbital, SwoopLeague::Apex);
+            Some(None)
+        }
+        S_SWP_GO_ADAN => {
+            launch_swoop_for_runner(runner, SwoopTrack::DantooineTriOval, SwoopLeague::Apex);
+            Some(None)
+        }
+        S_SWP_GO_AOND => {
+            launch_swoop_for_runner(runner, SwoopTrack::OnderonColiseum, SwoopLeague::Apex);
+            Some(None)
+        }
+        S_SWP_GO_ANAR => {
+            launch_swoop_for_runner(runner, SwoopTrack::NarShaddaaGrandPrix, SwoopLeague::Apex);
             Some(None)
         }
         S_SPC_GO_PER => {
+            ensure_globals(runner);
             queue_arcade_launch(ArcadeLaunch::Starfighter {
                 mission: StarfighterMission::PeragusDebris,
+                loadout: current_space_loadout(runner),
+                campaign_segment: None,
             });
             Some(None)
         }
         S_SPC_GO_NAR => {
+            ensure_globals(runner);
             queue_arcade_launch(ArcadeLaunch::Starfighter {
                 mission: StarfighterMission::NarShaddaaConvoy,
+                loadout: current_space_loadout(runner),
+                campaign_segment: None,
             });
             Some(None)
         }
         S_SPC_GO_OND => {
+            ensure_globals(runner);
             queue_arcade_launch(ArcadeLaunch::Starfighter {
                 mission: StarfighterMission::OnderonBlockade,
+                loadout: current_space_loadout(runner),
+                campaign_segment: None,
             });
             Some(None)
         }
         S_SPC_GO_UNK => {
+            ensure_globals(runner);
             queue_arcade_launch(ArcadeLaunch::Starfighter {
                 mission: StarfighterMission::UnknownRegionsVanguard,
+                loadout: current_space_loadout(runner),
+                campaign_segment: None,
             });
+            Some(None)
+        }
+        S_SPC_GO_DXN => {
+            ensure_globals(runner);
+            queue_arcade_launch(ArcadeLaunch::Starfighter {
+                mission: StarfighterMission::DxunMandalorianRaid,
+                loadout: current_space_loadout(runner),
+                campaign_segment: None,
+            });
+            Some(None)
+        }
+        S_SPC_GO_HUT => {
+            ensure_globals(runner);
+            queue_arcade_launch(ArcadeLaunch::Starfighter {
+                mission: StarfighterMission::NalHuttaYachtHeist,
+                loadout: current_space_loadout(runner),
+                campaign_segment: None,
+            });
+            Some(None)
+        }
+        S_SPC_GO_EXC => {
+            ensure_globals(runner);
+            queue_arcade_launch(ArcadeLaunch::Starfighter {
+                mission: StarfighterMission::ExchangeShadowFleet,
+                loadout: current_space_loadout(runner),
+                campaign_segment: None,
+            });
+            Some(None)
+        }
+        S_SPC_GO_REP => {
+            ensure_globals(runner);
+            queue_arcade_launch(ArcadeLaunch::Starfighter {
+                mission: StarfighterMission::RepublicConvoyEscort,
+                loadout: current_space_loadout(runner),
+                campaign_segment: None,
+            });
+            Some(None)
+        }
+        S_SPC_GO_TEL => {
+            ensure_globals(runner);
+            queue_arcade_launch(ArcadeLaunch::Starfighter {
+                mission: StarfighterMission::TelosExchangeAmbush,
+                loadout: current_space_loadout(runner),
+                campaign_segment: None,
+            });
+            Some(None)
+        }
+        S_SPC_RST_ALL | S_SPC_RST_CMSL | S_SPC_RST_PTOR | S_SPC_RST_CLST | S_SPC_RST_FLAR => {
+            ensure_globals(runner);
+            let mut l = current_space_loadout(runner);
+            l.reset_magazines();
+            persist_space_magazines(runner, l);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_UP_TURR => {
+            upgrade_part(runner, GLOBAL_SPACE_TURR, 600);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_UP_SHLD => {
+            upgrade_part(runner, GLOBAL_SPACE_SHLD, 550);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_UP_ENG => {
+            upgrade_part(runner, GLOBAL_SPACE_ENG, 500);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_UP_AVION => {
+            upgrade_part(runner, GLOBAL_SPACE_AVION, 550);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_BUY_QAAM => {
+            ensure_globals(runner);
+            let mask = get_global(runner, GLOBAL_SPACE_SPW);
+            let cost = ((COST_SPW_QAAM as f32) * galactic_economy(runner).upgrade_cost_mult()).round() as u32;
+            if (mask & SPW_BIT_QAAM) == 0 && pc_gold(runner) >= cost && adjust_pc_gold(runner, -(cost as i32)) {
+                set_global(runner, GLOBAL_SPACE_SPW, mask | SPW_BIT_QAAM);
+                register_dialogues(runner);
+            }
+            Some(None)
+        }
+        S_SPC_BUY_ION => {
+            ensure_globals(runner);
+            let mask = get_global(runner, GLOBAL_SPACE_SPW);
+            let cost = ((COST_SPW_ION_PULSE as f32) * galactic_economy(runner).upgrade_cost_mult()).round() as u32;
+            if (mask & SPW_BIT_ION_PULSE) == 0 && pc_gold(runner) >= cost && adjust_pc_gold(runner, -(cost as i32)) {
+                set_global(runner, GLOBAL_SPACE_SPW, mask | SPW_BIT_ION_PULSE);
+                register_dialogues(runner);
+            }
+            Some(None)
+        }
+        S_SPC_G0T0_CLM => {
+            let _ = claim_goto_stabilization_dividend(runner);
+            let _ = discover_space_mission(runner, StarfighterMission::ExchangeShadowFleet);
+            let _ = discover_space_mission(runner, StarfighterMission::UnknownRegionsVanguard);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_DISC_TEL => {
+            let _ = discover_space_mission(runner, StarfighterMission::PeragusDebris);
+            let _ = discover_space_mission(runner, StarfighterMission::TelosExchangeAmbush);
+            let _ = discover_space_mission(runner, StarfighterMission::RepublicConvoyEscort);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_DISC_NAR => {
+            let _ = discover_space_mission(runner, StarfighterMission::NarShaddaaConvoy);
+            let _ = discover_space_mission(runner, StarfighterMission::NalHuttaYachtHeist);
+            let _ = discover_space_mission(runner, StarfighterMission::ExchangeShadowFleet);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_DISC_OND => {
+            let _ = discover_space_mission(runner, StarfighterMission::OnderonBlockade);
+            let _ = discover_space_mission(runner, StarfighterMission::DxunMandalorianRaid);
+            register_dialogues(runner);
             Some(None)
         }
         S_HN_SWP_CUP => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_CUP) >= 1))),
         S_HN_SPC_ACE => Some(Some(i32::from(get_global(runner, GLOBAL_SPACE_RANK) >= 1))),
+        S_HN_SPC_ECON => Some(Some(i32::from(get_global(runner, GLOBAL_SPACE_RANK) >= 1))),
         _ => None,
     }
 }
@@ -1363,6 +3115,12 @@ fn spawn_paddock_deck(
     pos: [f32; 3],
 ) -> (u32, bool) {
     if let Some(existing) = find_placeable_by_tag(runner, tag) {
+        if !template.is_empty()
+            && let Some(Thing::Placeable(p)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(existing)))
+            && p.template[0] == 0
+        {
+            p.template = resref16(template);
+        }
         return (existing, false);
     }
     let id = runner.server.ids.allocate(false);
@@ -1496,6 +3254,12 @@ fn spawn_placeable_app(
     // Overhead ceiling monitors (`pr_swp_mn1/mn2`) hang 3.25 m above the floor and must not block walking!
     let skip_pwk = tag.starts_with(b"pr_swp_mn");
     if let Some(existing) = find_placeable_by_tag(runner, tag) {
+        if !template.is_empty()
+            && let Some(Thing::Placeable(p)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(existing)))
+            && p.template[0] == 0
+        {
+            p.template = resref16(template);
+        }
         if !skip_pwk {
             let s = &mut runner.server;
             if let Some(area) = s.area.as_mut() {
@@ -1694,16 +3458,22 @@ pub fn register_dialogues(runner: &mut Runner) {
         "avo_sullgrets1", "avo_sullhapym1",
         "Heh-heh! Nice swoop bike you rolled into the pit bay -- that's a really nice accelerator under the hood! Must be custom. I'm Nien-Ra, Telos pit-bay parts dealer. Need stims, pilot gear, or repair kits?",
         "Smart racer always packs spare repair kits and adrenaline stims. Have a look at my bench!",
+        S_SPC_DISC_TEL,
+        "Word from Citadel Traffic Control: Sith scavengers are picking off fuel rigs in the Peragus Debris Belt, and raiders just hit a Republic Swiftsure convoy on the Corellian Spine! I uploaded both Space Contract beacons straight to the Ebon Hawk's Galaxy Map.",
     ));
     d.register_custom_dlg(DLG_MERCH_NAR, build_merchant_dlg(
         "avo_durogrets1", "avo_durocmntm1",
         "Whoa -- easy on the throttle, friend! That's a seriously nice custom accelerator on your Ebon Hawk bike. Name's Kaelo-Vin. Want to browse pilot gear, shields, and pit-bay supplies?",
         "Step right up -- finest pilot gear and salvage parts in the Nar Shaddaa pit bay!",
+        S_SPC_DISC_NAR,
+        "Keep it quiet, pilot -- three fat orbital contracts just hit the Smuggler's Moon wires: an IGBC Convoy run, a gilded Hutt Minstrel Yacht slipping past customs, and G0-T0's stealth Vision shadow fleet! Uploaded all three vectors to your Galaxy Map.",
     ));
     d.register_custom_dlg(DLG_MERCH_OND, build_merchant_dlg(
         "avo_sullgrets2", "avo_sullcmntm1",
         "Greetings, pilot! Everyone in the pit bay is staring at your Ebon Hawk swoop -- what a remarkably custom accelerator! I am Teeb-Lo, pit quartermaster. Care to inspect pilot gear and field supplies?",
         "Right this way -- stocked fresh for the Onderon skyway racers.",
+        S_SPC_DISC_OND,
+        "Orbital chatter is wild tonight: Vaklu interceptors are locking down Iziz High Orbit, and Mandalorian Neo-Crusader clans above Dxun are running live-fire war-games with a Kandosii dreadnought! I transmitted both sector markers to the Ebon Hawk Galaxy Map.",
     ));
     let tel_board = format_board_line(runner, SwoopTrack::TelosOrbital);
     let tel_hi = if player_best_time_s(runner, SwoopTrack::TelosOrbital)
@@ -1729,6 +3499,8 @@ pub fn register_dialogues(runner: &mut Runner) {
     } else {
         format!("Onderon Iziz Skyway Track -- Marshal Dax-Lo! Word traveled fast about your Ebon Hawk swoop's custom accelerator! 1 LAP, TIMED! Live pit board: {ond_board}!")
     };
+    let loadout = current_space_loadout(runner);
+    let econ = galactic_economy(runner);
     let d = &mut runner.server.dialogue;
     d.register_custom_dlg(DLG_MARS_TEL, build_marshal_dlg(
         "avo_rodimgrets1", "avo_rodimcmntm1", "avo_rodimhapys1",
@@ -1812,7 +3584,7 @@ pub fn register_dialogues(runner: &mut Runner) {
         "Hah! Heard you bumped Krassk out of second -- he's spitting sparks! Think your custom rig can beat my 0:35.50 skyway record?",
         "Vora-Tal, reigning Iziz Skyway Champion. My board time stands at 0:35.50 -- hold fifth gear through the wind shear if you want a shot at #1.",
     ));
-    d.register_custom_dlg(DLG_FLIGHT_DECK, build_flight_deck_dlg());
+    d.register_custom_dlg(DLG_FLIGHT_DECK, build_flight_deck_dlg_for_econ(loadout, econ));
 }
 
 /// Removes legacy custom props/NPCs from areas where they have been relocated into cantinas
@@ -1849,7 +3621,10 @@ fn purge_legacy_hallway_objects(runner: &mut Runner, tags: &[&[u8]]) {
         }
     }
     for oid in ids {
+        runner.server.module.tags.remove(oid.0);
         runner.server.ai.remove(oid.0);
+        runner.server.states.remove(&oid.0);
+        runner.server.dialogue.objects.remove(&oid.0);
     }
 }
 
@@ -1930,6 +3705,7 @@ fn refresh_paddock_racer_titles(runner: &mut Runner) {
 
 pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let module = active_module_lower(runner);
+    let _ = discover_missions_for_module(runner, &module);
     if !is_phase_d_module(&module) {
         return 0;
     }
@@ -2422,16 +4198,16 @@ pub fn build_swoop_garage_dlg() -> Dlg {
             "Unbelievable! You just swept the Nar Shaddaa Neon Super-Speedway Grand Prix! You're the undisputed Galactic Swoop Champion!",
             "pr_swp_chmp",
             "",
-            vec![rlink(0), rlink(1), rlink(2), rlink(14)],
+            vec![rlink(0), link(19, S_SWP_MSTR_ANY), link(20, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(14)],
         ),
         // E1: Standard Pit Chief greeting
         voiced_entry(
             "Easy on the repulsors, spacer! Rixx Vorn, chief tuner for the Galactic Swoop Grand Prix. Banked ovals, wheel-to-wheel drafting, and zero speed limiters--you ready to buy a chassis or hit the grid?",
             "pr_swp_hi",
             "",
-            vec![rlink(0), rlink(1), rlink(2), rlink(14)],
+            vec![rlink(0), link(19, S_SWP_MSTR_ANY), link(20, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(14)],
         ),
-        // E2: Race Track Selector (launches 60 FPS 3D banked NASCAR speedway!)
+        // E2: Standard Race Track Selector
         voiced_entry(
             "Engines hot, booster coils charged! Remember--tuck behind a rival to catch their slipstream draft, watch your engine heat gauge, and don't scrape the outer rail! Hit the grid!",
             "pr_swp_go",
@@ -2458,7 +4234,7 @@ pub fn build_swoop_garage_dlg() -> Dlg {
             "Pull up the tuning bay! Swap out your ion thrusters, gyros, repulsor vanes, or fresh racing livery. Every bolt you upgrade shows right up on the telemetry when you hit turn one!",
             "pr_swp_gar",
             "",
-            vec![rlink(15), rlink(16), rlink(17), rlink(18), rlink(13)],
+            vec![rlink(15), rlink(16), rlink(17), rlink(18), link(29, S_SWP_MSTR_CLR), rlink(13)],
         ),
         // E5: Purchase / Upgrade confirmation
         voiced_entry(
@@ -2466,6 +4242,26 @@ pub fn build_swoop_garage_dlg() -> Dlg {
             "pr_swp_buy",
             "",
             vec![rlink(0), rlink(1), rlink(14)],
+        ),
+        // E6: Master Class Selector (Gear 6, Moving Plasma Sweeper Gates, Phantom Ace!)
+        voiced_entry(
+            "Welcome to the Master Class Overdrive Gauntlet! Gear Six unlocked, moving crimson plasma sweepers live on the lanes, and the Phantom Ace is setting blistering par times. Pick your circuit!",
+            "pr_swp_go",
+            "",
+            vec![
+                link(21, S_SWP_MSTR_TEL),
+                link(22, S_SWP_MSTR_DAN),
+                link(23, S_SWP_MSTR_OND),
+                link(24, S_SWP_MSTR_NAR),
+                rlink(13),
+            ],
+        ),
+        // E7: Apex Overdrive Selector (No-Limits 900+ KM/H Legend Gauntlet!)
+        voiced_entry(
+            "No speed limiters, no mercy -- Apex Overdrive! Nine hundred kilometers an hour through banked tunnels packed with high-speed plasma walls. Show the galaxy what a true Swoop Legend looks like!",
+            "pr_swp_chmp",
+            "",
+            vec![rlink(25), rlink(26), rlink(27), rlink(28), rlink(13)],
         ),
     ];
 
@@ -2489,6 +4285,18 @@ pub fn build_swoop_garage_dlg() -> Dlg {
         reply_node("[Livery] Republic Cyan & Gold", S_SWP_PNT_1, vec![rlink(5)]),
         reply_node("[Livery] Obsidian Sith Violet", S_SWP_PNT_2, vec![rlink(5)]),
         reply_node("[Livery] Corellian Emerald & Chrome", S_SWP_PNT_3, vec![rlink(5)]),
+        // R19..R29: Master Class, Apex Overdrive, & Master Gold Livery!
+        reply_node("[MASTER CLASS] Overdrive Gauntlet (Gear 6, Moving Plasma Gates, 1,800-5,000 cr)", "", vec![rlink(6)]),
+        reply_node("[APEX OVERDRIVE] Galactic Legend Gauntlet (900+ km/h, No Limits, 3,000-7,500 cr!)", "", vec![rlink(7)]),
+        reply_node("[MASTER] Telos Overdrive Gauntlet (Beat 0:31.50 | 1,800 cr + 1,000 XP)", S_SWP_GO_MTEL, vec![]),
+        reply_node("[MASTER] Dantooine Overdrive Gauntlet (Beat 0:30.50 | 2,200 cr + 1,000 XP)", S_SWP_GO_MDAN, vec![]),
+        reply_node("[MASTER] Onderon Overdrive Gauntlet (Beat 0:29.50 | 2,800 cr + 1,200 XP)", S_SWP_GO_MOND, vec![]),
+        reply_node("[MASTER] Nar Shaddaa Overdrive GP (Beat 0:28.00 | 5,000 cr + 1,500 XP)", S_SWP_GO_MNAR, vec![]),
+        reply_node("[APEX] Telos No-Limits Legend (Beat 0:27.50 | 3,000 cr + 1,500 XP)", S_SWP_GO_ATEL, vec![]),
+        reply_node("[APEX] Dantooine No-Limits Legend (Beat 0:26.80 | 3,500 cr + 1,500 XP)", S_SWP_GO_ADAN, vec![]),
+        reply_node("[APEX] Onderon No-Limits Legend (Beat 0:26.00 | 4,200 cr + 1,800 XP)", S_SWP_GO_AOND, vec![]),
+        reply_node("[APEX] Nar Shaddaa No-Limits Legend (Beat 0:24.80 | 7,500 cr + 2,500 XP!)", S_SWP_GO_ANAR, vec![]),
+        reply_node("[Livery] Apex Champion Obsidian & Gold (Master Unlock!)", S_SWP_PNT_4, vec![rlink(5)]),
     ];
 
     wrap_dlg(vec![link(0, S_SWP_IS_CHMP), rlink(1)], entries, replies)
@@ -2501,19 +4309,21 @@ pub fn build_swoop_bike_dlg() -> Dlg {
             "Your default swoop bike from the Ebon Hawk's cargo bay hums quietly under the pit canopy. Beneath the side cowling sits an unusual custom prototype accelerator -- unmarked, finely milled, and still pulsing with crisp repulsor resonance.",
             "",
             "",
-            vec![rlink(0), rlink(1), rlink(2)],
+            vec![rlink(0), link(3, S_SWP_MSTR_HERE), link(4, S_SWP_APEX_OK), rlink(1), rlink(2)],
         ),
         voiced_entry(
             "Whoever built this manifold spared no expense, though its origin stamps have long been weathered away. Speak with this planet's Chief Swoop Mechanic beside the repair bench to pair newer aftermarket coils, thrusters, gyros, or repulsor vanes with the frame.",
             "",
             "",
-            vec![rlink(0), rlink(2)],
+            vec![rlink(0), link(3, S_SWP_MSTR_HERE), link(4, S_SWP_APEX_OK), rlink(2)],
         ),
     ];
     let replies = vec![
         reply_node("[Mount Swoop Bike] Roll Out for 1-Lap Timed Swoop Race!", S_SWP_GO_HERE, vec![]),
         reply_node("[Inspect the custom prototype accelerator under the cowling]", "", vec![rlink(1)]),
         reply_node("[Step back into the Pit Bay]", "", vec![]),
+        reply_node("[MASTER CLASS] Unlock Gear 6 & Enter Overdrive Gauntlet!", S_SWP_GO_MHERE, vec![]),
+        reply_node("[APEX OVERDRIVE] No-Limits 900+ KM/H Legend Gauntlet!", S_SWP_GO_AHERE, vec![]),
     ];
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
@@ -2567,7 +4377,7 @@ pub fn build_mechanic_dlg(
             "Pick a fresh racing coat for the Ebon Hawk's swoop cowling -- on the house.",
             vo_pnt,
             "",
-            vec![rlink(9), rlink(10), rlink(11), rlink(14), rlink(12)],
+            vec![rlink(9), rlink(10), rlink(11), rlink(14), link(19, S_SWP_MSTR_CLR), rlink(12)],
         ),
         // E6: Upgrade / Paint Confirmation
         voiced_entry(done_line, vo_buy, "", vec![rlink(0), rlink(2), rlink(13)]),
@@ -2593,19 +4403,67 @@ pub fn build_mechanic_dlg(
         reply_node("Easy -- hands off the bike.", "", vec![rlink(2)]),
         reply_node("It came with the Ebon Hawk. Is it rare?", "", vec![rlink(3)]),
         reply_node("Can you work on it?", "", vec![rlink(3)]),
+        reply_node("[Livery] Apex Champion Obsidian & Gold (Master Unlock!)", S_SWP_PNT_4, vec![rlink(6)]),
     ];
     wrap_dlg(vec![link(0, met_cond), rlink(1)], entries, replies)
 }
 
-/// Alien Swoop Parts Merchant dialogue (`pr_merch_tel` / `pr_merch_nar` / `pr_merch_ond`).
-pub fn build_merchant_dlg(vo_hi: &str, vo_shop: &str, hi: &str, shop: &str) -> Dlg {
+/// Alien Swoop & Starship Parts Vendor dialogue (`pr_merch_tel` / `pr_merch_nar` / `pr_merch_ond`).
+/// Lets players buy BOTH swoop gear AND permanent Ace Combat 8-style Ebon Hawk starship upgrades
+/// & secondary weapons, PLUS discover local planetary Space Combat Sidequests onto the Galaxy Map!
+pub fn build_merchant_dlg(
+    vo_hi: &str,
+    vo_shop: &str,
+    hi: &str,
+    shop: &str,
+    disc_script: &str,
+    intel_line: &str,
+) -> Dlg {
     let entries = vec![
-        voiced_entry(hi, vo_hi, "", vec![rlink(0), rlink(1)]),
+        voiced_entry(hi, vo_hi, "", vec![rlink(0), rlink(2), rlink(3), rlink(11), rlink(1)]),
         voiced_entry(shop, vo_shop, S_SWP_OPEN_SHOP, vec![rlink(1)]),
+        // E2: In-World Planetary Starship Parts Vendor (Ion Drives, Laser Coils, Deflectors, Avionics!)
+        voiced_entry(
+            "Got military-grade Corellian starship hardware straight out of the drydocks -- hyper-tuned Ion Drives, Overcharged Laser Coils, Deflector Capacitors, and Quick-Lock Seeker Avionics for a Dynamic-class freighter. What do you want bolted onto the Ebon Hawk?",
+            vo_shop,
+            "",
+            vec![rlink(4), rlink(5), rlink(6), rlink(7), rlink(10)],
+        ),
+        // E3: In-World Planetary Black-Market Special Weapons Vendor (QAAM + Heavy Ion Pulse!)
+        voiced_entry(
+            "Keep your voice down -- I've got black-market starfighter weapon racks that'll fit an Ebon Hawk hardpoint. Once installed, your ship's fab-rack auto-rearms them free every flight: QAAM High-Agility Anti-Ace Missiles or a Heavy Ion Pulse Disruptor Cannon!",
+            vo_shop,
+            "",
+            vec![rlink(8), rlink(9), rlink(10)],
+        ),
+        // E4: Confirmation
+        voiced_entry(
+            "Deal! My loader droids are hauling the hardware straight to your landing pad -- the Ebon Hawk's flight deck will show it online.",
+            vo_hi,
+            "",
+            vec![rlink(2), rlink(3), rlink(1)],
+        ),
+        // E5: Planetary Space Contract Discovery -> unlocks Galaxy Map sector beacons!
+        voiced_entry(
+            intel_line,
+            vo_shop,
+            disc_script,
+            vec![rlink(2), rlink(3), rlink(1)],
+        ),
     ];
     let replies = vec![
         reply_node("[Browse Swoop Parts & Pilot Gear]", "", vec![rlink(1)]),
         reply_node("[Step away]", "", vec![]),
+        reply_node("[Starship Vendor] Buy Ebon Hawk Parts (Ion Drives / Laser Coils / Deflectors / Avionics)", "", vec![rlink(2)]),
+        reply_node("[Black-Market Ordnance] Unlock Ebon Hawk Secondary Weapons (QAAM / Ion Pulse)", "", vec![rlink(3)]),
+        reply_node("[Install] Corellian Hyper-Tuned Ion Drives Next Tier (500-1,500 cr)", S_SPC_UP_ENG, vec![rlink(4)]),
+        reply_node("[Install] Overcharged Laser Coils & Turret Servos Next Tier (600-1,800 cr)", S_SPC_UP_TURR, vec![rlink(4)]),
+        reply_node("[Install] Military Deflector Shields & Hull Armor Next Tier (550-1,650 cr)", S_SPC_UP_SHLD, vec![rlink(4)]),
+        reply_node("[Install] Quick-Lock Targeting Avionics Suite Next Tier (550-1,650 cr)", S_SPC_UP_AVION, vec![rlink(4)]),
+        reply_node("[Unlock SPW3] QAAM High-Agility Anti-Ace Homing Missiles (900 cr)", S_SPC_BUY_QAAM, vec![rlink(4)]),
+        reply_node("[Unlock SPW4] Heavy Ion Pulse Disruptor Cannon (1,100 cr)", S_SPC_BUY_ION, vec![rlink(4)]),
+        reply_node("[Back]", "", vec![rlink(0)]),
+        reply_node("[Space Contracts] Heard of any orbital bounties or trade-lane trouble for my Galaxy Map?", "", vec![rlink(5)]),
     ];
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
@@ -2620,15 +4478,39 @@ pub fn build_marshal_dlg(
     go: &str,
 ) -> Dlg {
     let entries = vec![
-        voiced_entry(hi, vo_hi, "", vec![rlink(0), rlink(1), rlink(2), rlink(3)]),
-        voiced_entry(rules, vo_rules, "", vec![rlink(0), rlink(2), rlink(3)]),
+        voiced_entry(
+            hi,
+            vo_hi,
+            "",
+            vec![rlink(0), link(4, S_SWP_MSTR_HERE), link(5, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(3)],
+        ),
+        voiced_entry(
+            rules,
+            vo_rules,
+            "",
+            vec![rlink(0), link(4, S_SWP_MSTR_HERE), link(5, S_SWP_APEX_OK), rlink(2), rlink(3)],
+        ),
         voiced_entry(go, vo_go, S_SWP_GO_HERE, vec![rlink(3)]),
+        voiced_entry(
+            "Gear Six limiter disengaged! Moving crimson plasma sweepers armed across the track -- show the Phantom Ace what a planetary champion can really do!",
+            vo_go,
+            S_SWP_GO_MHERE,
+            vec![rlink(3)],
+        ),
+        voiced_entry(
+            "Apex Overdrive cleared for launch! Zero speed limiters, dual sweeping plasma walls, and nine hundred kilometers an hour straight into the banked hairpin. Good luck, Legend!",
+            vo_go,
+            S_SWP_GO_AHERE,
+            vec![rlink(3)],
+        ),
     ];
     let replies = vec![
         reply_node("[START RACE] Roll Onto the Drag Strip (1 Lap, Timed!)", "", vec![rlink(2)]),
         reply_node("[Track & Controls Briefing] Drag Strip, Banked Turn, Jump, Drift & High Gear", "", vec![rlink(1)]),
         reply_node("[Leave Swoop Track] Return to the Planetary Hub", S_SWP_LEAVE_HUB, vec![]),
         reply_node("[Keep exploring the Swoop Paddock]", "", vec![]),
+        reply_node("[MASTER CLASS] Enter Overdrive Gauntlet! (Gear 6, Moving Plasma Gates!)", "", vec![rlink(3)]),
+        reply_node("[APEX OVERDRIVE] No-Limits Galactic Legend Gauntlet! (900+ KM/H!)", "", vec![rlink(4)]),
     ];
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
@@ -2823,47 +4705,246 @@ pub fn build_telos_champ_dlg() -> Dlg {
     )
 }
 
-/// 2. Ebon Hawk Aegis-9 Starfighter Tactical Flight Deck (`pr_flight_deck`).
+/// 2. Ebon Hawk Aegis-9 Tactical Flight Deck, Galaxy Economy & G0-T0 Stabilization Console (`pr_flight_deck`).
 pub fn build_flight_deck_dlg() -> Dlg {
+    build_flight_deck_dlg_for_econ(SpaceLoadout::default(), GalacticEconomy::default())
+}
+
+pub fn build_flight_deck_dlg_for(loadout: SpaceLoadout) -> Dlg {
+    build_flight_deck_dlg_for_econ(loadout, GalacticEconomy::default())
+}
+
+pub fn build_flight_deck_dlg_for_econ(loadout: SpaceLoadout, econ: GalacticEconomy) -> Dlg {
+    let mult = econ.upgrade_cost_mult();
+    let disc_tag = if econ.republic_discount_active() { " [-15% REPUBLIC DISCOUNT]" } else { "" };
+    let qaam_cost = ((COST_SPW_QAAM as f32) * mult).round() as u32;
+    let ion_cost = ((COST_SPW_ION_PULSE as f32) * mult).round() as u32;
+    let spw_summary = format!(
+        "Ebon Hawk Special Weapons Bay{disc_tag}. Standard racks auto-rearm FREE before every sortie! Unlock advanced AC8 ordnance: QAAM High-Agility Anti-Ace Missiles [{}] | Heavy Ion Pulse Disruptor Cannon [{}] | Credits: {} cr.",
+        if loadout.has_qaam() { "OWNED".to_string() } else { format!("{qaam_cost} cr") },
+        if loadout.has_ion_pulse() { "OWNED".to_string() } else { format!("{ion_cost} cr") },
+        loadout.credits,
+    );
+    let upg_summary = format!(
+        "Ebon Hawk Tactical Parts & Systems Bay{disc_tag}. Ion Drives Tier {}/3 | Laser Coils & Turrets Tier {}/3 | Deflector Shields Tier {}/3 | Quick-Lock Avionics Tier {}/3 | Credits: {} cr.",
+        loadout.engine_tier,
+        loadout.turret_tier,
+        loadout.shield_tier,
+        loadout.avionics_tier,
+        loadout.credits,
+    );
+    let eng_cost = ((500 * (loadout.engine_tier as u32 + 1)) as f32 * mult).round() as u32;
+    let turr_cost = ((600 * (loadout.turret_tier as u32 + 1)) as f32 * mult).round() as u32;
+    let shld_cost = ((550 * (loadout.shield_tier as u32 + 1)) as f32 * mult).round() as u32;
+    let avio_cost = ((550 * (loadout.avionics_tier as u32 + 1)) as f32 * mult).round() as u32;
+
+    let goto_brief = format!(
+        "G0-T0 Economic Telemetry: Republic Stability {}% [{}] | Dominant Bloc: {} (REP {} / EXC {} / HUTT {} / MANDO {}). {} Active Perk: {}.",
+        econ.republic_stability,
+        econ.stability_label(),
+        econ.dominant_faction().short_label(),
+        econ.republic,
+        econ.exchange,
+        econ.hutt,
+        econ.mandalorian,
+        econ.goto_assessment(),
+        econ.active_perk_summary(),
+    );
+    let goto_claim_reply = match econ.next_goto_milestone() {
+        Some((tier, req, stipend, inf)) if econ.republic_stability >= req => format!(
+            "[G0-T0 DIVIDEND READY!] Claim Stabilization Tier {tier} (+{stipend} cr, +{inf} G0-T0 Influence)"
+        ),
+        Some((tier, req, stipend, _)) => format!(
+            "[G0-T0 Goal] Reach {req}% Republic Stability for Tier {tier} Dividend (+{stipend} cr) + Sync Frontier Contracts"
+        ),
+        None => "[G0-T0] All Republic Stabilization Dividends Claimed (Sync Deep-Space Contracts)".to_string(),
+    };
+
     let entries = vec![
         voiced_entry(
-            "Aegis-Nine tactical flight deck online, General. Starfighter launch cradle armed, deflector shields at one hundred percent, and Force focus sensors calibrated. Select your sortie vector.",
+            "Aegis-Nine tactical flight deck online, General. Discovered planetary Space Contracts also appear directly on the Ebon Hawk Galaxy Map! Select a sortie, review G0-T0's Galactic Economic Stabilization telemetry, or upgrade starship systems.",
             "pr_spc_hi",
             "",
-            vec![rlink(0), rlink(1), rlink(2), rlink(3), rlink(4)],
+            vec![rlink(19), rlink(0), rlink(1), rlink(2), rlink(3), rlink(14), rlink(5), rlink(6), rlink(4)],
         ),
         voiced_entry(
-            "Vector locked: Peragus Debris Field. Hostile Sith interceptors are sweeping the asteroid belt. Engage twin lasers, test your Force Reflex focus, and clear the sector.",
+            "Vector locked: Peragus Debris Field. Hostile Sith interceptors and a patrol corvette are sweeping the volatile fuel-gas belt. Engage forward cannons and swiveling turrets to clear the sector.",
             "pr_spc_per",
             S_SPC_GO_PER,
             vec![rlink(4)],
         ),
         voiced_entry(
-            "Vector locked: Nar Shaddaa Orbit. InterGalactic Banking Clan shell freighters and Exchange raiders are running contraband along the trade lane. Intercept the convoy and neutralize their escorts!",
+            "Vector locked: Nar Shaddaa Orbit. Exchange raiders and armored gunships are running contraband under orbital ion-smog cover. Intercept the carrier barge and neutralize their escorts!",
             "pr_spc_nar",
             S_SPC_GO_NAR,
             vec![rlink(4)],
         ),
         voiced_entry(
-            "Vector locked: Onderon High Orbit. Sith blockade cruisers and interceptor squadrons are tightening the noose above Iziz. Break the fighter screen and cripple their command ship!",
+            "Vector locked: Onderon High Orbit. Vaklu starfighters and blockade traffic are locked in chaos above Iziz. Break through their interceptor wings or run for the Dxun corridor!",
             "pr_spc_ond",
             S_SPC_GO_OND,
             vec![rlink(4)],
         ),
         voiced_entry(
-            "Warning: deep-space coordinates confirmed beyond the Outer Rim. True Sith Empire picket ships detected ahead of the storm front. Hold fast, General--clear the Unknown Regions vanguard!",
+            "Warning: deep-space coordinates confirmed beyond the Outer Rim. A True Sith Centurion-class dreadnought and recon wings are emerging from the hyperspace storm front. Hold fast, General--clear the vanguard!",
             "pr_spc_unk",
             S_SPC_GO_UNK,
+            vec![rlink(4)],
+        ),
+        // Entry 5: AC8 Secondary Special Weapons Vendor Bay
+        voiced_entry(
+            &spw_summary,
+            "pr_spc_hi",
+            "",
+            vec![rlink(7), rlink(8), rlink(13)],
+        ),
+        // Entry 6: AC8 Starship Parts Upgrade Bay
+        voiced_entry(
+            &upg_summary,
+            "pr_spc_hi",
+            "",
+            vec![rlink(9), rlink(10), rlink(11), rlink(12), rlink(13)],
+        ),
+        // Entry 7: Upgrade installation confirmation
+        voiced_entry(
+            "Hardware installed and flight-tested, General. All Ebon Hawk systems green.",
+            "pr_spc_win",
+            "",
+            vec![rlink(5), rlink(6), rlink(13), rlink(4)],
+        ),
+        // Entry 8: Galactic Sidequest Contracts Board (Telos TSF / Mandalorian / Hutt Cartel / Exchange / Republic!)
+        voiced_entry(
+            "Outer Rim Bounty & Sidequest Holo-Board online, General. Five live multi-faction contracts active -- discover contracts on Telos, Nar Shaddaa, Onderon, Dxun, and Dantooine to unlock them directly on the Galaxy Map!",
+            "pr_spc_hi",
+            "",
+            vec![rlink(21), rlink(15), rlink(16), rlink(17), rlink(18), rlink(13)],
+        ),
+        // Entry 9: Dxun Mandalorian Raid launch
+        voiced_entry(
+            "Vector locked: Dxun High Orbit! Neo-Crusader Davaab fighters, Basilisk war droids, a Jehavey'ir frigate, and a Kandosii dreadnought await live-fire combat drills!",
+            "pr_spc_ond",
+            S_SPC_GO_DXN,
+            vec![rlink(4)],
+        ),
+        // Entry 10: Nal Hutta Cartel Yacht Heist launch
+        voiced_entry(
+            "Vector locked: Hutt Space! A gilded Minstrel-class Hutt pleasure yacht is slipping past customs under Chelandion heavy cruiser escort. Watch for Cartel interceptors!",
+            "pr_spc_nar",
+            S_SPC_GO_HUT,
+            vec![rlink(4)],
+        ),
+        // Entry 11: Exchange Shadow Fleet launch
+        voiced_entry(
+            "Vector locked: Nar Shaddaa Shadow Sector! G0-T0's stealth-plated Vision command yacht and obsidian-gold Exchange Enforcers just dropped cloak. Engage at will!",
+            "pr_spc_nar",
+            S_SPC_GO_EXC,
+            vec![rlink(4)],
+        ),
+        // Entry 12: Republic Heavy Fleet Clash launch
+        voiced_entry(
+            "Vector locked: Corellian Trade Spine! A Republic Swiftsure heavy battleship and commercial tanker convoy are under ambush by Sith and Exchange raiders. Move to intercept!",
+            "pr_spc_unk",
+            S_SPC_GO_REP,
+            vec![rlink(4)],
+        ),
+        // Entry 13: G0-T0 Galactic Economy & Republic Stabilization Briefing (authentic G0-T0 VO!)
+        voiced_entry(
+            &goto_brief,
+            "303303g0t0001",
+            "",
+            vec![rlink(20), rlink(13), rlink(4)],
+        ),
+        // Entry 14: G0-T0 Dividend Claim & Deep-Space Contract Upload confirmation
+        voiced_entry(
+            "Acknowledged. Accounts reconciled and frontier space-lane anomalies uploaded to the Ebon Hawk's Galaxy Map. Keep the Republic's trade corridors intact -- profit requires order.",
+            "003g0t0hk47001",
+            S_SPC_G0T0_CLM,
+            vec![rlink(13), rlink(4)],
+        ),
+        // Entry 15: Telos Asteroid Belt TSF Exchange Ambush launch!
+        voiced_entry(
+            "Vector locked: Telos Outer Asteroid Belt! TSF intelligence confirms two armed Exchange supply frigates hauling illegal contraband under fighter escort. Disarm their turrets and missile launchers for TSF arrest, plunder the cargo, let enemies flee, or spare fleeing fighters and board the frigate for Force-Sight justice!",
+            "pr_spc_per",
+            S_SPC_GO_TEL,
             vec![rlink(4)],
         ),
     ];
 
     let replies = vec![
-        reply_node("[LAUNCH SORTIE 1] Peragus Debris Skirmish (8 Hostiles | 600 cr)", "", vec![rlink(1)]),
-        reply_node("[LAUNCH SORTIE 2] Nar Shaddaa IGBC Convoy Raid (12 Hostiles | 1,250 cr)", "", vec![rlink(2)]),
-        reply_node("[LAUNCH SORTIE 3] Onderon Orbital Blockade (14 Hostiles | 1,800 cr)", "", vec![rlink(3)]),
-        reply_node("[LAUNCH SORTIE 4] Unknown Regions True Sith Vanguard (18 Hostiles | 3,000 cr)", "", vec![rlink(4)]),
+        reply_node("[LAUNCH SORTIE 1] Peragus Debris Skirmish (Sith Corvette | 600 cr)", "", vec![rlink(1)]),
+        reply_node("[LAUNCH SORTIE 2] Nar Shaddaa IGBC Convoy Raid (Exchange Carrier | 1,250 cr)", "", vec![rlink(2)]),
+        reply_node("[LAUNCH SORTIE 3] Onderon Orbital Blockade (Vaklu vs. Republic Chaos | 1,800 cr)", "", vec![rlink(3)]),
+        reply_node("[LAUNCH SORTIE 4] Unknown Regions True Sith Vanguard (Centurion Dreadnought | 3,000 cr)", "", vec![rlink(4)]),
         reply_node("[Stand down from Flight Deck]", "", vec![]),
+        reply_node("[SPECIAL WEAPONS BAY] Unlock AC8 Secondary Ordnance (QAAM / Ion Pulse Cannon)", "", vec![rlink(5)]),
+        reply_node("[STARSHIP PARTS BAY] Upgrade Ion Drives, Laser Coils, Deflectors & Quick-Lock Avionics", "", vec![rlink(6)]),
+        reply_node(
+            &if loadout.has_qaam() {
+                "[OWNED] SPW3: QAAM High-Agility Anti-Ace Missiles (8/sortie FREE)".to_string()
+            } else {
+                format!("[UNLOCK SPW3] QAAM High-Agility Anti-Ace Missiles ({qaam_cost} cr)")
+            },
+            S_SPC_BUY_QAAM,
+            vec![rlink(7)],
+        ),
+        reply_node(
+            &if loadout.has_ion_pulse() {
+                "[OWNED] SPW4: Heavy Ion Pulse Disruptor Cannon (6/sortie FREE)".to_string()
+            } else {
+                format!("[UNLOCK SPW4] Heavy Ion Pulse Disruptor Cannon ({ion_cost} cr)")
+            },
+            S_SPC_BUY_ION,
+            vec![rlink(7)],
+        ),
+        reply_node(
+            &if loadout.engine_tier >= 3 {
+                "[MAX] Corellian Hyper-Tuned Ion Drives (Tier 3/3)".to_string()
+            } else {
+                format!("[UPGRADE] Corellian Hyper-Tuned Ion Drives Tier {} ({eng_cost} cr)", loadout.engine_tier + 1)
+            },
+            S_SPC_UP_ENG,
+            vec![rlink(7)],
+        ),
+        reply_node(
+            &if loadout.turret_tier >= 3 {
+                "[MAX] Overcharged Laser Coils & Turret Servos (Tier 3/3)".to_string()
+            } else {
+                format!("[UPGRADE] Overcharged Laser Coils & Turrets Tier {} ({turr_cost} cr)", loadout.turret_tier + 1)
+            },
+            S_SPC_UP_TURR,
+            vec![rlink(7)],
+        ),
+        reply_node(
+            &if loadout.shield_tier >= 3 {
+                "[MAX] Military Deflector Shields & Hull Plating (Tier 3/3)".to_string()
+            } else {
+                format!("[UPGRADE] Military Deflector Shields Tier {} ({shld_cost} cr)", loadout.shield_tier + 1)
+            },
+            S_SPC_UP_SHLD,
+            vec![rlink(7)],
+        ),
+        reply_node(
+            &if loadout.avionics_tier >= 3 {
+                "[MAX] Quick-Lock Targeting Avionics Suite (Tier 3/3)".to_string()
+            } else {
+                format!("[UPGRADE] Quick-Lock Targeting Avionics Tier {} ({avio_cost} cr)", loadout.avionics_tier + 1)
+            },
+            S_SPC_UP_AVION,
+            vec![rlink(7)],
+        ),
+        reply_node("[Back to Sortie Select]", "", vec![rlink(0)]),
+        reply_node("[SIDEQUEST CONTRACTS] Mandalorian / Hutt Cartel / Exchange Vision / Republic Fleet", "", vec![rlink(8)]),
+        reply_node("[CONTRACT 5] Dxun Orbit: Mandalorian Neo-Crusader Raid (Kandosii + Basilisks | 2,400 cr)", "", vec![rlink(9)]),
+        reply_node("[CONTRACT 6] Hutt Space: Nal Hutta Cartel Yacht Heist (Minstrel Yacht + Cruiser | 2,600 cr)", "", vec![rlink(10)]),
+        reply_node("[CONTRACT 7] Exchange Shadow Fleet: G0-T0's Vision Raid (Stealth Yacht + Enforcers | 2,800 cr)", "", vec![rlink(11)]),
+        reply_node("[CONTRACT 8] Corellian Spine: Republic Heavy Fleet Clash (Swiftsure Battleship | 2,200 cr)", "", vec![rlink(12)]),
+        reply_node(
+            &format!("[G0-T0 REPUBLIC ECONOMY] Stability {}% ({}) | Dominant: {}", econ.republic_stability, econ.stability_label(), econ.dominant_faction().short_label()),
+            "",
+            vec![rlink(13)],
+        ),
+        reply_node(&goto_claim_reply, "", vec![rlink(14)]),
+        reply_node("[CONTRACT 9 - TSF] Telos Asteroid Belt: Exchange Contraband Ambush (Disarm Frigates / Board | 2,400 cr)", "", vec![rlink(15)]),
     ];
 
     wrap_dlg(vec![rlink(0)], entries, replies)
@@ -2948,17 +5029,53 @@ mod tests {
         assert_eq!(get_global(&r, GLOBAL_SWOOP_CUP), 1);
         assert_eq!(run_custom_dialogue_script(&mut r, S_HN_SWP_CUP, 0), Some(Some(1)));
 
-        // Starfighter sortie launch & payout
+        // Starfighter sortie launch, FREE magazine reset, permanent AC8 ship-part upgrade & payout
         let _ = run_custom_dialogue_script(&mut r, S_SPC_GO_UNK, 0);
-        assert!(matches!(
-            take_pending_arcade_launch(),
+        let launched_loadout = match take_pending_arcade_launch() {
             Some(ArcadeLaunch::Starfighter {
-                mission: StarfighterMission::UnknownRegionsVanguard
-            })
-        ));
-        record_starfighter_result(&mut r, StarfighterMission::UnknownRegionsVanguard, true, 4800);
+                mission: StarfighterMission::UnknownRegionsVanguard,
+                loadout,
+                campaign_segment: None,
+            }) => loadout,
+            other => panic!("unexpected launch: {other:?}"),
+        };
+        assert_eq!(launched_loadout.concussion, MAX_CONCUSSION_MISSILES);
+        assert_eq!(launched_loadout.proton_torps, MAX_PROTON_TORPEDOES);
+        assert_eq!(launched_loadout.restock_all_cost(), 0);
+        let mut after = launched_loadout;
+        after.concussion = 16; // fired 8 concussion missiles (resets FREE next combat!)
+        after.proton_torps = 5; // fired 3 proton torpedoes
+        let spent_parts = after.buy_engine_upgrade(); // 500 cr permanent Ion Drive Tier 1!
+        assert_eq!(spent_parts, 500);
+        assert_eq!(after.engine_tier, 1);
+        let gold_before = pc_gold(&r);
+        record_starfighter_outcome(
+            &mut r,
+            StarfighterMission::UnknownRegionsVanguard,
+            true,
+            4800,
+            after,
+            spent_parts,
+        );
         assert_eq!(get_global(&r, GLOBAL_SPACE_RANK), 1);
+        assert_eq!(get_global(&r, GLOBAL_SPACE_ENG), 1);
+        // Next sortie auto-rearms ALL magazines to 100% full for FREE!
+        let next_bay = current_space_loadout(&r);
+        assert_eq!(next_bay.concussion, MAX_CONCUSSION_MISSILES);
+        assert_eq!(next_bay.proton_torps, MAX_PROTON_TORPEDOES);
+        assert_eq!(next_bay.engine_tier, 1);
+        assert_eq!(
+            pc_gold(&r),
+            gold_before + StarfighterMission::UnknownRegionsVanguard.reward_credits() - spent_parts
+        );
         assert_eq!(run_custom_dialogue_script(&mut r, S_HN_SPC_ACE, 0), Some(Some(1)));
+        // Unlock AC8 QAAM High-Agility Anti-Ace Missiles at the Flight Deck Vendor!
+        let gold_pre_qaam = pc_gold(&r);
+        let _ = run_custom_dialogue_script(&mut r, S_SPC_BUY_QAAM, 0);
+        let after_qaam = current_space_loadout(&r);
+        assert!(after_qaam.has_qaam());
+        assert_eq!(after_qaam.qaam_missiles, MAX_QAAM_MISSILES);
+        assert_eq!(pc_gold(&r), gold_pre_qaam - COST_SPW_QAAM);
     }
 
     #[test]
@@ -2999,6 +5116,25 @@ mod tests {
         assert_eq!(pc_gold(&r), 1750, "repeat track record must not farm credits");
         assert_eq!(pc_xp(&r), 750, "repeat track record must not farm XP");
         assert!((player_best_time_s(&r, SwoopTrack::TelosOrbital).unwrap() - 35.1).abs() < 0.02);
+
+        // 6. Becoming #1 Champion on Telos unlocks Master Class on Telos (one-time 1800 cr + 1000 XP)!
+        assert!(is_master_unlocked(&r, SwoopTrack::TelosOrbital));
+        assert!(!is_apex_unlocked(&r));
+        record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Master, 1, 30.8);
+        assert_eq!(pc_gold(&r), 1750 + 1800);
+        assert_eq!(pc_xp(&r), 750 + 1000);
+        // Clearing Master unlocks Apex Overdrive & repeating Master awards ZERO extra credits/XP!
+        assert!(is_apex_unlocked(&r));
+        record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Master, 1, 29.9);
+        assert_eq!(pc_gold(&r), 1750 + 1800, "repeat Master clear must not farm credits");
+        assert_eq!(pc_xp(&r), 750 + 1000, "repeat Master clear must not farm XP");
+        // Clearing Apex Overdrive awards one-time Apex purse (3000 cr + 1500 XP) and never repeats!
+        record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Apex, 1, 26.9);
+        assert_eq!(pc_gold(&r), 1750 + 1800 + 3000);
+        assert_eq!(pc_xp(&r), 750 + 1000 + 1500);
+        record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Apex, 1, 26.2);
+        assert_eq!(pc_gold(&r), 1750 + 1800 + 3000);
+        assert_eq!(pc_xp(&r), 750 + 1000 + 1500);
     }
 
     #[test]
@@ -3052,5 +5188,179 @@ mod tests {
             }
             assert!(checked >= 1, "{module}: no pr_* entities checked");
         }
+    }
+
+    #[test]
+    fn planetary_discovery_galactic_economy_and_goto_republic_stabilization() {
+        let mut r = make_runner("202tel", 3000);
+        // Attach a PartyTable so G0-T0 (NPC index 3) influence updates cleanly!
+        r.server.party.table = Some(tsl_formats::save::PartyTable {
+            pc_name: String::new(),
+            credits: 3000,
+            components: 0,
+            chemicals: 0,
+            swoop_times: [0; 3],
+            xp_pool: 0,
+            seconds_played: 0,
+            controlled_npc: -1,
+            solo_mode: false,
+            cheat_used: 0,
+            members: Vec::new(),
+            puppets: Vec::new(),
+            npcs: Vec::new(),
+            puppets_available: Vec::new(),
+            influence: vec![50; 12],
+            ai_state: 0,
+            follow_state: 0,
+            galaxy_map: None,
+            pazaak_cards: Vec::new(),
+            pazaak_side_deck: Vec::new(),
+            tutorials_shown: Vec::new(),
+            last_gui_panel: 0,
+            cost_multipliers: Vec::new(),
+            journal_sort_order: 0,
+            journal: Vec::new(),
+            feedback_log: Vec::new(),
+            dialogue_log: Vec::new(),
+            combat_log: Vec::new(),
+        });
+        ensure_globals(&mut r);
+        let init_econ = galactic_economy(&r);
+        assert_eq!(init_econ.republic_stability, 38);
+        assert_eq!(init_econ.discovered_count(), 0);
+        assert_eq!(init_econ.store_markup_delta(), 0);
+
+        // 1. Visiting Telos & Nar Shaddaa & Dxun discovers regional Space Sidequest Contracts for the Galaxy Map!
+        assert_eq!(discover_missions_for_module(&mut r, "202tel"), 3);
+        assert!(is_mission_discovered(&r, StarfighterMission::PeragusDebris));
+        assert!(is_mission_discovered(&r, StarfighterMission::TelosExchangeAmbush));
+        assert!(is_mission_discovered(&r, StarfighterMission::RepublicConvoyEscort));
+        assert!(!is_mission_discovered(&r, StarfighterMission::NalHuttaYachtHeist));
+        assert_eq!(discover_missions_for_module(&mut r, "301nar"), 3);
+        assert!(is_mission_discovered(&r, StarfighterMission::NalHuttaYachtHeist));
+        assert!(is_mission_discovered(&r, StarfighterMission::ExchangeShadowFleet));
+        assert_eq!(discover_missions_for_module(&mut r, "401dxn"), 1);
+        assert!(is_mission_discovered(&r, StarfighterMission::DxunMandalorianRaid));
+
+        // 2. Launching straight from Galaxy Map queues the exact sortie!
+        launch_space_mission_from_galaxy(&mut r, StarfighterMission::RepublicConvoyEscort);
+        assert!(matches!(
+            take_pending_arcade_launch(),
+            Some(ArcadeLaunch::Starfighter {
+                mission: StarfighterMission::RepublicConvoyEscort,
+                ..
+            })
+        ));
+
+        // 3. Clearing Republic Convoy Escort + Unknown Regions Vanguard stabilizes the Republic (>= 65%),
+        //    boosts G0-T0 Influence, unlocks the -15% Republic Trade Discount & HoloNet Economy Wire!
+        let lo = current_space_loadout(&r);
+        record_starfighter_outcome(&mut r, StarfighterMission::RepublicConvoyEscort, true, 5200, lo, 0);
+        let econ1 = galactic_economy(&r);
+        assert_eq!(econ1.republic_stability, 38 + 18); // 56% -> eligible for G0-T0 Tier 1!
+        assert_eq!(econ1.republic, 35 + 22);
+        assert_eq!(r.server.party.table.as_ref().unwrap().influence[3], 53); // +3 auto G0-T0 Influence!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_HN_SPC_ECON, 0), Some(Some(1)));
+
+        // Claim G0-T0 Tier 1 Stabilization Dividend (+1,000 cr, +6 G0-T0 Influence)!
+        let g_pre = pc_gold(&r);
+        assert!(claim_goto_stabilization_dividend(&mut r));
+        assert_eq!(pc_gold(&r), g_pre + 1000);
+        assert_eq!(r.server.party.table.as_ref().unwrap().influence[3], 59);
+        assert!(!claim_goto_stabilization_dividend(&mut r), "Tier 2 requires 75% stability");
+
+        // Second clean victory pushes Republic Stability to 78% -> unlocks -15% store & ship-parts discount!
+        record_starfighter_outcome(&mut r, StarfighterMission::UnknownRegionsVanguard, true, 6400, lo, 0);
+        let econ2 = galactic_economy(&r);
+        assert_eq!(econ2.republic_stability, 78);
+        assert!(econ2.republic_discount_active());
+        assert_eq!(econ2.store_markup_delta(), -15);
+        assert!(claim_goto_stabilization_dividend(&mut r), "Tier 2 (75%) must now be claimable");
+
+        // 4. Dark-Side piracy against neutral vessels drops Republic Stability & costs G0-T0 Influence!
+        let inf_pre_piracy = r.server.party.table.as_ref().unwrap().influence[3];
+        record_starfighter_outcome_full(
+            &mut r,
+            StarfighterMission::OnderonBlockade,
+            false,
+            800,
+            lo,
+            0,
+            0,
+            0,
+            2,
+            false,
+            false,
+            12,
+            None,
+        );
+        let econ3 = galactic_economy(&r);
+        assert!(econ3.republic_stability < econ2.republic_stability);
+        assert!(econ3.hutt > econ2.hutt);
+        assert!(r.server.party.table.as_ref().unwrap().influence[3] < inf_pre_piracy);
+
+        // 5. HK-47 assembly check accurately gates the ventral turret on actual KOTOR II story state!
+        assert!(!is_hk47_assembled(&r), "HK-47 starts unassembled before parts are collected");
+        assert!(!current_space_loadout(&r).hk47_assembled);
+        set_bool_global(&mut r, "000_HK_Alive", true);
+        assert!(is_hk47_assembled(&r), "Assembling HK-47 (000_HK_Alive) must bring ventral turret online");
+        assert!(current_space_loadout(&r).hk47_assembled);
+    }
+
+    #[test]
+    fn onderon_421dxn_exit_queues_dxun_escape_and_landing_movies() {
+        let candidates = [
+            r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+            r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
+        ];
+        let Some(game) = candidates
+            .iter()
+            .map(std::path::PathBuf::from)
+            .find(|p| p.join("chitin.key").is_file())
+        else {
+            return;
+        };
+        let defs = crate::script::definitions(&game).expect("nwscript defs");
+        let server = Server::load_module(&game, "421dxn").expect("load 421dxn");
+        let mut r = Runner::new(server, defs);
+        PENDING_DXUN_POSTLAND_DLG.store(false, Ordering::SeqCst);
+
+        let lo = current_space_loadout(&r);
+        record_starfighter_outcome_full(
+            &mut r,
+            StarfighterMission::OnderonBlockade,
+            true,
+            4200,
+            lo,
+            0,
+            600,
+            5,
+            0,
+            true,
+            false,
+            0,
+            Some(SpaceTurretSegment::DxunApproach421),
+        );
+
+        // Exact retail Dxun post-escape globals (`a_dxun_cs` parity) so 003EBO arrives on Dxun
+        // with jungle skybox & ramp to 401DXN without re-triggering pre-battle `attond.dlg`!
+        assert_eq!(get_global(&r, "401DXN_STARTED"), 3);
+        assert_eq!(get_global(&r, "003EBO_BACKGROUND"), 4);
+        assert_eq!(get_global(&r, "003EBO_RETURN_DEST"), 4);
+        assert!(PENDING_DXUN_POSTLAND_DLG.swap(false, Ordering::SeqCst));
+
+        // Stepping one frame drains StartNewModule("003EBO", "", "OndScn03", "OndMov03", ...)
+        // and requests PlayLoadModuleMovies with both existing retail Dxun cinematics!
+        let mut obs = crate::script::Quiet;
+        r.frame(16_000, &mut obs);
+        assert_eq!(r.server.presentation.module, "003EBO");
+        assert!(
+            r.server.movies.requests.iter().any(|req| {
+                req.movies == vec!["OndScn03".to_string(), "OndMov03".to_string()]
+            }),
+            "Onderon 421dxn completion must lead directly into existing Dxun escape & landing movies! requests={:?} load={:?}",
+            r.server.movies.requests,
+            r.server.movies.load
+        );
     }
 }

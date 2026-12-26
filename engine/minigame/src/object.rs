@@ -96,15 +96,17 @@ impl World {
             let Some(f) = o.follower_mut() else { return };
             if f.loops != -1 {
                 let loops = f.loops - 1;
-                if is_player {
-                    if loops > -2 && loops != 0 {
-                        f.loops = loops;
-                    }
+                if loops <= 0 {
+                    f.loops = 0;
                 } else {
-                    crate::physics::enemy_set_looping(f, loops);
+                    if is_player {
+                        f.loops = loops;
+                    } else {
+                        crate::physics::enemy_set_looping(f, loops);
+                    }
+                    let speed = f.speed;
+                    f.set_speed(host, speed);
                 }
-                let speed = f.speed;
-                f.set_speed(host, speed);
             }
             self.run_event(host, id, 9);
         }

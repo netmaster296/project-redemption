@@ -417,7 +417,7 @@ pub fn run(routine: u16, argc: i32, stack: &mut dyn Stack, env: &mut dyn Present
         563 => speed_blur(argc, stack, env),
         57 => pause_game(stack, env),
         564 => end_game(argc, stack, env),
-        518 => start_credit_sequence(stack, env),
+        518 => start_credit_sequence(argc, stack, env),
         517 => show_tutorial_window(stack, env),
         864 => display_message_box(argc, stack, env),
         865 => display_datapad(stack, env),
@@ -796,12 +796,10 @@ fn end_game(argc: i32, stack: &mut dyn Stack, env: &mut dyn Presentation) -> R {
     Ok(Done::ok())
 }
 
-/// StartCreditSequence: pops an integer and then a string (NWScript declares one
-/// integer: the string comes off whatever lies below the call's arguments, and fails when it is no
-/// string).
-fn start_credit_sequence(stack: &mut dyn Stack, env: &mut dyn Presentation) -> R {
+/// StartCreditSequence: pops the flag integer and, only when `argc > 1`, an optional text string.
+fn start_credit_sequence(argc: i32, stack: &mut dyn Stack, env: &mut dyn Presentation) -> R {
     let flag = pop(stack.int(), POP_FAILED)?;
-    let text = pop(stack.string(), POP_FAILED)?;
+    let text = if argc > 1 { pop(stack.string(), POP_FAILED)? } else { String::new() };
     let c = if flag != 0 { -1.0 } else { 0.0 };
     env.request(Request::CreditSequence { color: [c, c, c], text });
     Ok(Done::ok())

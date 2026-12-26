@@ -331,16 +331,40 @@ impl Runner {
         self.repository(id).map(|items| items.remove(at))
     }
 
-    /// An item's stack size written, wherever it is.
+    /// An item's stack size written, wherever it is (party, creature inventory/equipment,
+    /// placeable, store, floor item, or nested inside a container item).
     pub(crate) fn set_stack_size(&mut self, item: u32, size: u32) {
+        fn find_mut(items: &mut [tsl_world::Item], id: u32) -> Option<&mut tsl_world::Item> {
+            for it in items {
+                if it.object.id.0 == id {
+                    return Some(it);
+                }
+                if let Some(found) = find_mut(&mut it.contents, id) {
+                    return Some(found);
+                }
+            }
+            None
+        }
         let s = &mut self.server;
-        let in_party = s.party.items.iter_mut();
-        let in_area = s.area.as_mut().into_iter().flat_map(|a| a.objects.values_mut()).flat_map(|t| match t {
-            Thing::Creature(c) => c.data.inventory.iter_mut().chain(c.data.equipment.iter_mut().map(|(_, i)| i)).collect::<Vec<_>>(),
-            _ => Vec::new(),
-        });
-        if let Some(i) = in_party.chain(in_area).find(|i| i.object.id.0 == item) {
+        if let Some(i) = find_mut(&mut s.party.items, item) {
             i.stack_size = size as _;
+            return;
+        }
+        if let Some(area) = s.area.as_mut() {
+            for t in area.objects.values_mut() {
+                let found = match t {
+                    Thing::Creature(c) => find_mut(&mut c.data.inventory, item)
+                        .or_else(|| c.data.equipment.iter_mut().find_map(|(_, i)| find_mut(std::slice::from_mut(i), item))),
+                    Thing::Placeable(p) => find_mut(&mut p.inventory, item),
+                    Thing::Store(st) => find_mut(&mut st.inventory, item),
+                    Thing::Item(i) => find_mut(std::slice::from_mut(i), item),
+                    _ => None,
+                };
+                if let Some(i) = found {
+                    i.stack_size = size as _;
+                    return;
+                }
+            }
         }
     }
 
@@ -1299,7 +1323,15 @@ impl tsl_actions::item_actions::ItemWorld for SimInteract<'_> {
 
     fn acquire(&mut self, by: u32, how: tsl_actions::item_actions::Acquire, item: u32, from: u32) -> Checked<u32> {
         use tsl_actions::item_actions::Acquire;
+        use tsl_items::World as _;
         let mut world = crate::items::SimItems::new(&mut *self.runner);
+        // Looting credits from a placeable/container/bag/ground drop does not pop up a credits modal.
+        if matches!(
+            world.kind(from),
+            Some(tsl_items::Kind::Placeable | tsl_items::Kind::Item) | None
+        ) {
+            world.suppress_credits_summary = true;
+        }
         world.pin_possessor(item);
         let mut held = Some(item);
         let done = match how {

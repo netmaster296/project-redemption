@@ -92,9 +92,16 @@ pub fn play_seed() -> Option<u32> {
 /// Optional explicit initial Redeemed Combat active state set by `main.rs` before `PlaySim::new`
 /// (`Some(false)` when a combat pack is mounted for live mid-session switching while starting in Classic mode).
 static INITIAL_REDEEMED_LIVE: OnceLock<bool> = OnceLock::new();
+/// When set true (`--no-redeemed`), forces strict Classic Vanilla mode even if `REDEMPTION_REDEEMED_PACK`
+/// is present in the environment.
+static CLASSIC_VANILLA_ONLY: OnceLock<bool> = OnceLock::new();
 
 pub fn set_initial_redeemed_live(active: bool) {
     let _ = INITIAL_REDEEMED_LIVE.set(active);
+}
+
+pub fn set_classic_vanilla_only(strict_vanilla: bool) {
+    let _ = CLASSIC_VANILLA_ONLY.set(strict_vanilla);
 }
 
 /// 5 s of game time in frames of 1/30 s: the longest load hold ( section 3, "a load hold", and
@@ -228,10 +235,13 @@ pub struct PlaySim {
     /// Dynamic live state of Redeemed Combat mode (starts from initial pack/env state and flips
     /// instantaneously on live Action <-> Classic switches without restarting).
     pub(crate) redeemed_live_active: bool,
+    /// Number of active beneficial buffs currently running in Redeemed Action Combat (e.g.
+    /// Knight Speed, Valor, Energy/Force Resistance, Stims) for the vanilla portrait buff icon.
+    pub(crate) redeemed_good_buffs: u8,
     /// Whether Project Redemption's expansion pack overlay is mounted (stays true across `F7`
     /// combat-mode switches so Phase A content works in both Redeemed Action and Classic combat
     /// while leaving pure vanilla parity tests 100% untouched).
-    pack_mounted: bool,
+    pub pack_mounted: bool,
     /// Last module for which Phase A dynamic atmospheric point lights were injected into `Scene::lights`.
     phase_a_lights_module: Option<String>,
 }
@@ -249,9 +259,10 @@ impl PlaySim {
     /// `new_with_client` with the dice seed chosen by the caller (the process's `--seed` for `new_with_client`; the
     /// tests choose it): None keeps what the load left (0).
     pub fn new_seeded(game: &Path, save: Option<&Path>, module: &str, scene: &Scene, pc_instance: Option<usize>, client: bool, seed: Option<u32>) -> Result<PlaySim, String> {
+        let classic = !Self::pack_mounted_for(scene);
         let server = match save {
-            Some(save) => Server::load_save(game, save)?,
-            None => Server::load_module(game, module)?,
+            Some(save) => Server::load_save_with_classic(game, save, classic)?,
+            None => Server::load_module_with_classic(game, module, classic)?,
         };
         PlaySim::with_server(game, server, save, scene, pc_instance, client, seed)
     }
@@ -259,8 +270,19 @@ impl PlaySim {
     /// A new game's simulation: `module` from its templates with the player character the
     /// character file `bic` makes.
     pub fn new_game(game: &Path, module: &str, bic: &[u8], scene: &Scene, pc_instance: Option<usize>) -> Result<PlaySim, String> {
-        let server = Server::new_game(game, module, bic, 0)?;
+        let classic = !Self::pack_mounted_for(scene);
+        let server = Server::new_game_with_classic(game, module, bic, 0, classic)?;
         PlaySim::with_server(game, server, None, scene, pc_instance, messages(), play_seed())
+    }
+
+    fn pack_mounted_for(scene: &Scene) -> bool {
+        if CLASSIC_VANILLA_ONLY.get().copied().unwrap_or(false) {
+            return false;
+        }
+        let redeemed_live_active = Self::redeemed_mode_active_initial(scene);
+        scene.vfx.source.as_ref().is_some_and(|s| s.anim_packs.is_some())
+            || std::env::var_os("REDEMPTION_REDEEMED_PACK").is_some_and(|v| !v.is_empty())
+            || redeemed_live_active
     }
 
     fn with_server(game: &Path, mut server: Server, save: Option<&Path>, scene: &Scene, pc_instance: Option<usize>, client: bool, seed: Option<u32>) -> Result<PlaySim, String> {
@@ -270,16 +292,15 @@ impl PlaySim {
         if let Some(seed) = seed {
             server.rand_seed = seed;
         }
+        let pack_mounted = Self::pack_mounted_for(scene);
+        server.classic_vanilla_only = !pack_mounted;
         let defs = tsl_sim::script::definitions(game)?;
         let runner = Runner::new(server, defs);
         let lenient = Lenient::new(&runner.scripts.defs);
-        let redeemed_live_active = Self::redeemed_mode_active_initial(scene);
+        let redeemed_live_active = if pack_mounted { Self::redeemed_mode_active_initial(scene) } else { false };
         // Expansion content (Phases A-D & Peragus Superboss) mounts whenever the pack is present,
         // independent of whether the player starts in Classic or Redeemed Action combat mode!
-        let pack_mounted = scene.vfx.source.as_ref().is_some_and(|s| s.anim_packs.is_some())
-            || std::env::var_os("REDEMPTION_REDEEMED_PACK").is_some_and(|v| !v.is_empty())
-            || redeemed_live_active;
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active, pack_mounted, phase_a_lights_module: None };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active, redeemed_good_buffs: 0, pack_mounted, phase_a_lights_module: None };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -355,9 +376,10 @@ impl PlaySim {
         let nb = tsl_sim::phase_b::ensure_module_spawns(&mut self.runner);
         let nc = tsl_sim::phase_c::ensure_module_spawns(&mut self.runner);
         let nd = tsl_sim::phase_d::ensure_module_spawns(&mut self.runner);
-        if na > 0 || nb > 0 || nc > 0 || nd > 0 {
+        let nt = tsl_sim::telos_ambush::ensure_module_hooks(&mut self.runner);
+        if na > 0 || nb > 0 || nc > 0 || nd > 0 || nt > 0 {
             let m = tsl_sim::phase_a::active_module_lower(&self.runner);
-            println!("expansion: spawned {na} Phase A + {nb} Phase B + {nc} Phase C + {nd} Phase D entities in {m}");
+            println!("expansion: spawned {na} Phase A + {nb} Phase B + {nc} Phase C + {nd} Phase D + {nt} Telos Ambush entities in {m}");
         }
     }
 
@@ -374,6 +396,7 @@ impl PlaySim {
         lights.extend(tsl_sim::phase_b::module_lights(&module));
         lights.extend(tsl_sim::phase_c::module_lights(&module));
         lights.extend(tsl_sim::phase_d::module_lights(&module));
+        lights.extend(tsl_sim::telos_ambush::module_lights(&module));
         for l in &lights {
             let col = Vec3::from(l.colour);
             scene.lights.push(tsl_render::scene::Light {
@@ -1046,8 +1069,7 @@ impl PlaySim {
                 }
             }
         }
-        self.runner.scripts.clear();
-        self.runner.transitions.clear();
+        self.runner.clear_module_transient();
         // The mirror's memories by creature id are the module's: ids repeat in every module (UnloadModule renews the
         // object array) and the party's items are made again with new ids, so the hands seen in the module left behind
         // read as a weapon switch where nothing was
@@ -1632,13 +1654,18 @@ impl PlaySim {
                 || inst.placed.template.eq_ignore_ascii_case("pr_ring_door")
                 || inst.placed.template.eq_ignore_ascii_case("pr_ring_screen")
                 || inst.placed.template.eq_ignore_ascii_case("pr_swoop_paddock")
+                || inst.placed.template.eq_ignore_ascii_case("pr_exc_cargo_bay")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_en")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_ex")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_1")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_ring_scr_2")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_swp_paddock")
-                || p.object.tag.eq_ignore_ascii_case(b"pr_swp_exit");
+                || p.object.tag.eq_ignore_ascii_case(b"pr_swp_exit")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_exc_cargo_rm")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_exc_airlock")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_exc_manif")
+                || p.object.tag.starts_with(b"pr_ta_cr");
             if is_always_visible_prop {
                 inst.force_visible = true;
                 inst.sight.visible = true;
@@ -2198,9 +2225,11 @@ impl PlaySim {
             entries
         };
         let is_207tel = self.runner.server.module.name.eq_ignore_ascii_case("207tel");
+        let is_003ebo = self.runner.server.module.name.eq_ignore_ascii_case("003ebo");
         let is_swoop_paddock = tsl_sim::phase_d::is_swoop_track_module(&self.runner.server.module.name);
         for (id, instance, cloaked, hide, keep_visible_in_dialog, size, pos) in stealth_entries {
-            let in_custom_room = (is_207tel && pos[0] > 52.0) || is_swoop_paddock;
+            let in_custom_room =
+                (is_207tel && pos[0] > 52.0) || (is_003ebo && pos[0] < -80.0) || is_swoop_paddock;
             if let Some(inst) = scene.instances.get_mut(instance) {
                 inst.force_visible = ((dialog_active && keep_visible_in_dialog) || in_custom_room) && !hide;
                 if inst.force_visible {

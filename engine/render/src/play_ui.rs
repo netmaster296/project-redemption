@@ -266,6 +266,12 @@ pub struct PlayUi {
     trade_queue: std::collections::VecDeque<TradeOpen>,
     /// What the save screen asked (the viewer takes it: `Overlay::request`).
     pending: Option<Request>,
+    /// Live endgame / scripted credits screen (`EndGame` / `StartCreditSequence`).
+    credits: Option<Box<crate::gui_credits::Screen>>,
+    /// True when closing `credits` should transition back to the Main Menu (`EndGame`).
+    credits_return_main_menu: bool,
+    /// Pending credits launch waiting for queued ending movies to finish (`Some(return_to_menu)`).
+    end_game_queued: Option<bool>,
     /// GetTotalPlayedSeconds: PT_PLAYEDSECONDS as loaded and when the session clock started
     /// restarted by each save: `session_from` is the UI clock's reading in seconds at that start.
     played_base: u32,
@@ -511,6 +517,9 @@ impl PlayUi {
             pazaak: crate::gui_pazaak::PazaakUi::new(crate::gui_pazaak::seed(true)),
             pazaak_tables: Default::default(),
             pending: None,
+            credits: None,
+            credits_return_main_menu: false,
+            end_game_queued: None,
             played_base: 0,
             session_from: 0.0,
             clock: Default::default(),
@@ -3058,7 +3067,16 @@ impl PlayUi {
             self.active_hud_hover() != 0 || self.over_menu
         };
         let busy = !self.in_scene() || self.death.is_some() || self.shown.captures() || self.summary_captures();
-        self.input.hover(&self.sim, scene, play, camera, self.size, self.mouse, gui, busy);
+        let pick_size = (self.fb_size.0.max(1), self.fb_size.1.max(1));
+        let pick_mouse = if pick_size == self.size {
+            self.mouse
+        } else {
+            (
+                (self.mouse.0 as f32 * pick_size.0 as f32 / self.size.0.max(1) as f32).round() as i32,
+                (self.mouse.1 as f32 * pick_size.1 as f32 / self.size.1.max(1) as f32).round() as i32,
+            )
+        };
+        self.input.hover(&self.sim, scene, play, camera, pick_size, pick_mouse, gui, busy);
     }
 
     /// The scene's keys by the game's key map (keymap.2da's icpc rows, swkotor2.ini): the events
@@ -3178,11 +3196,12 @@ impl PlayUi {
                     return true;
                 }
                 ev::PARTY_ACTIVE => {
-                    // V: TogglePartyFollow: the party table's solo mode flips
-                    // (SetSoloMode(on, 1) in the simulation), then k_sup_solo runs (hud_apply.rs).
-                    let solo = self.sim.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode);
-                    for line in self.input.apply_effects(&mut self.sim, 0, tsl_render::hud_callbacks::toggle_party_follow(solo)) {
-                        println!("{line}");
+                    // V: TogglePartyFollow — guarded against scripted solo/restrict locks.
+                    if self.can_toggle_solo_mode() {
+                        let solo = self.sim.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode);
+                        for line in self.input.apply_effects(&mut self.sim, 0, tsl_render::hud_callbacks::toggle_party_follow(solo)) {
+                            println!("{line}");
+                        }
                     }
                     return true;
                 }
@@ -3216,6 +3235,9 @@ impl PlayUi {
                     return true;
                 }
                 ev::QUICKSAVE => {
+                    if crate::coop::is_guest() {
+                        return true;
+                    }
                     // keymap.2da's QUICKSAVE (F4 = 0xda): trigger quicksave through Request::Save.
                     if let Some(request) = self.quicksave() {
                         self.pending = Some(Request::Save(request));
@@ -3223,6 +3245,9 @@ impl PlayUi {
                     return true;
                 }
                 ev::QUICKLOAD => {
+                    if crate::coop::is_guest() {
+                        return true;
+                    }
                     self.quick_load();
                     return true;
                 }
@@ -3245,6 +3270,19 @@ impl PlayUi {
             }
         }
         false
+    }
+
+    /// Returns true when the player is allowed to toggle Solo Mode (not restricted by area
+    /// `restrict_mode`, not playing as a forced solo NPC, and at least 2 party members exist).
+    fn can_toggle_solo_mode(&self) -> bool {
+        let s = &self.sim.runner.server;
+        if s.area_header.restrict_mode != 0 || s.party.creatures.len() <= 1 {
+            return false;
+        }
+        if s.party.table.as_ref().is_some_and(|t| t.controlled_npc != -1) {
+            return false;
+        }
+        true
     }
 
     /// The viewer's stand-ins for the mouse play it lacked, kept for --drive's `e` and `tab`
@@ -3915,6 +3953,14 @@ impl PlayUi {
             }
             return Ok(w.take_draws());
         }
+        // Full-screen Endgame / scripted Credits overlay draws over everything else.
+        if let Some(credits) = self.credits.as_ref() {
+            for &p in &credits.panels() {
+                w.tcall(gui::F_PANEL_DRAW, p, &[self.gui_dt.to_bits()])?;
+                w.reset_scratch();
+            }
+            return Ok(w.take_draws());
+        }
         // The menu draws itself: its panels, a level up's chart cells with theirs, the screen's own draws (gui_menu.rs `draw`).
         let menu_draws = if self.menu.is_open() { self.menu.draw(w, self.gui_dt)? } else { Vec::new() };
         let panels = if self.menu.is_open() {
@@ -3976,6 +4022,16 @@ impl PlayUi {
             w.reset_scratch();
         }
         let pending = w.take_draws();
+        let trade_overlay = if !self.menu.is_open() && self.trade.is_open() {
+            self.trade.overlay_draws(w)
+        } else {
+            Vec::new()
+        };
+        let pazaak_drag = if !self.menu.is_open() && self.pazaak.is_open() {
+            self.pazaak.drag_overlay(w)
+        } else {
+            Vec::new()
+        };
         let menu_open = self.menu.is_open();
         // The fades, over every panel (the fade panel is added last); but a menu up was added after the fade (StartGlobalFade
         // adds its panel with AddPanel(fade, 0, 1); the manager draws by layer, then in the order added), so the menu is
@@ -3983,6 +4039,8 @@ impl PlayUi {
         let mut draws = if menu_open { self.fade_draws() } else { Vec::new() };
         draws.extend(menu_draws);
         draws.extend(pending);
+        draws.extend(trade_overlay);
+        draws.extend(pazaak_drag);
         if !menu_open {
             draws.extend(self.fade_draws());
         }
@@ -3990,7 +4048,7 @@ impl PlayUi {
         draws.extend(self.death_draws());
         // The mouse cursor HandleMouseOver set, last (the software cursor's image: input.rs's
         // CURSORS, at the mouse).
-        if self.mouse_seen && !minigame_on && (self.applied.software_cursor || !self.cursor_asked) {
+        if self.mouse_seen && (!minigame_on || self.talk.is_some()) && (self.applied.software_cursor || !self.cursor_asked) {
             let name = self.active_cursor_image();
             if !name.is_empty() {
                 use tsl_gui::mem::Host;
@@ -5808,6 +5866,7 @@ impl Overlay for PlayUi {
         self.sim.redeemed_live_active = active;
         if !active {
             self.redeemed_combat_engaged = false;
+            self.sim.redeemed_good_buffs = 0;
             self.hud_state.set_redeemed_chrome(false, false);
         } else {
             self.hud_state.set_redeemed_chrome(true, self.redeemed_combat_engaged);
@@ -5818,6 +5877,10 @@ impl Overlay for PlayUi {
         let on = self.sim.redeemed_live_active && engaged;
         self.redeemed_combat_engaged = on;
         self.hud_state.set_redeemed_chrome(self.sim.redeemed_live_active, on);
+    }
+
+    fn set_redeemed_buff_count(&mut self, count: u8) {
+        self.sim.redeemed_good_buffs = if self.sim.redeemed_live_active { count } else { 0 };
     }
 
     fn sync_pc_vitals(&mut self, hp: i16, fp: i16) {
@@ -5927,10 +5990,11 @@ impl Overlay for PlayUi {
         let Some(item_id) = item_id else {
             return false;
         };
+        let mut lenient = tsl_sim::script::Lenient::new(&self.sim.runner.scripts.defs);
         let ok = self
             .sim
             .runner
-            .use_item_from_inventory(pc, item_id, &mut tsl_sim::script::Quiet);
+            .use_item_from_inventory(pc, item_id, &mut lenient);
         if ok {
             crate::ui_audio::with(|a| a.gui_sound(6));
             println!("ui: use_medical_item({want}) -> used item {item_id:#x} on {pc:#x}");
@@ -6180,7 +6244,7 @@ impl Overlay for PlayUi {
         // before pushing the new one; otherwise the stack leaks frames and leaves `system.paused`
         // stuck true, silently muting all combat SFX for the rest of the area.
         if !self.movie_paused_sound {
-            let want_audio_pause = if self.menu.is_open() || self.trade.is_open() || self.pazaak.is_open() || self.death_captures() {
+            let want_audio_pause = if self.credits.is_some() || self.menu.is_open() || self.trade.is_open() || self.pazaak.is_open() || self.death_captures() {
                 4
             } else if paused || self.shown.captures() || self.summary_captures() {
                 2
@@ -6198,6 +6262,56 @@ impl Overlay for PlayUi {
                 }
                 self.audio_pause = want_audio_pause;
             }
+        }
+        // Launch queued Endgame / StartCreditSequence credits once ending movies finish.
+        if self.credits.is_none()
+            && !self.movies_pending()
+            && self.movie_source.is_none()
+            && let Some(return_to_menu) = self.end_game_queued.take()
+        {
+            let _ = self.show_hud(false);
+            self.sim.runner.server.cutscene.fade.alpha = 0.0;
+            self.sim.runner.server.cutscene.fade_until_script = false;
+            self.sim.runner.server.cutscene.script_fade_out = false;
+            match crate::gui_credits::Screen::build(&mut self.world, "mus_credits") {
+                Ok(mut screen) => {
+                    for line in screen.log.drain(..) {
+                        println!("ui: {line}");
+                    }
+                    self.credits = Some(Box::new(screen));
+                    self.credits_return_main_menu = return_to_menu;
+                    self.sim.runner.server.presentation.credits_in_progress = true;
+                }
+                Err(e) => {
+                    eprintln!("ui: credits: failed to build credits screen: {e}");
+                    self.sim.runner.server.presentation.credits_in_progress = false;
+                    if return_to_menu {
+                        self.pending = Some(Request::MainMenu);
+                    } else {
+                        let _ = self.show_hud(true);
+                    }
+                }
+            }
+        }
+        if let Some(credits) = self.credits.as_mut() {
+            if let Err(e) = credits.frame(&mut self.world, dt) {
+                eprintln!("ui: credits frame: {e}");
+                credits.closed = true;
+            }
+            for line in credits.log.drain(..) {
+                println!("ui: {line}");
+            }
+            if credits.closed {
+                self.credits = None;
+                self.sim.runner.server.presentation.credits_in_progress = false;
+                if self.credits_return_main_menu {
+                    self.credits_return_main_menu = false;
+                    self.pending = Some(Request::MainMenu);
+                } else {
+                    let _ = self.show_hud(true);
+                }
+            }
+            return Framed { captured: true, ..Framed::default() };
         }
         // Ensure StreamVoice probe is armed before load_hold starts any module-entry conversation (R2-04).
         self.ensure_voice_exists();
@@ -6619,6 +6733,22 @@ impl Overlay for PlayUi {
         if key != KeyCode::F12 && self.input_held(false) {
             return true;
         }
+        if let Some(credits) = self.credits.as_mut() {
+            if key == KeyCode::F12 {
+                return false;
+            }
+            let ev = gui_menu::menu_event(key).or(match key {
+                KeyCode::Space => Some(0x27),
+                _ => None,
+            });
+            if let Some(event) = ev
+                && let Err(e) = credits.event(&mut self.world, event)
+            {
+                eprintln!("ui: credits input: {e}");
+                credits.closed = true;
+            }
+            return true;
+        }
         // A script's modal box (the tutorial window) has the keyboard (but for the viewer's F12).
         if self.shown.captures() {
             if key == KeyCode::F12 {
@@ -6636,6 +6766,18 @@ impl Overlay for PlayUi {
             return true;
         }
         // The game over's display has the input (SetInputClass(2, 0)), but for the viewer's F12.
+        if let Some(credits) = self.credits.as_mut() {
+            if key == KeyCode::F12 {
+                return false;
+            }
+            if let Some(ev) = gui_menu::menu_event(key)
+                && let Err(e) = credits.event(&mut self.world, ev)
+            {
+                eprintln!("ui: credits key: {e}");
+                credits.closed = true;
+            }
+            return true;
+        }
         if self.death_captures() {
             if key == KeyCode::F12 {
                 return false;
@@ -6810,6 +6952,15 @@ impl Overlay for PlayUi {
         }
         if self.summary_captures() {
             self.summary_click(down);
+            return true;
+        }
+        if let Some(credits) = self.credits.as_mut() {
+            if !down
+                && let Err(e) = credits.clicked(&mut self.world, 0)
+            {
+                eprintln!("ui: credits click: {e}");
+                credits.closed = true;
+            }
             return true;
         }
         if self.death_captures() {
@@ -7043,9 +7194,11 @@ impl Overlay for PlayUi {
                 } else if tag == "TB_STEALTH" {
                     self.press_stealth();
                 } else if tag == "TB_SOLO" {
-                    let solo = self.sim.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode);
-                    for line in self.input.apply_effects(&mut self.sim, 0, tsl_render::hud_callbacks::toggle_party_follow(solo)) {
-                        println!("{line}");
+                    if self.can_toggle_solo_mode() {
+                        let solo = self.sim.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode);
+                        for line in self.input.apply_effects(&mut self.sim, 0, tsl_render::hud_callbacks::toggle_party_follow(solo)) {
+                            println!("{line}");
+                        }
                     }
                 } else if tag == "TB_PAUSE" || tag == "BTN_UNPAUSE" {
                     let next = !self.shown.game_paused;
@@ -7107,6 +7260,14 @@ impl Overlay for PlayUi {
     }
 
     fn wheel(&mut self, up: bool) {
+        if self.pazaak.is_open() {
+            let ev = if up { gui_menu::EV_WHEEL_UP } else { gui_menu::EV_WHEEL_DOWN };
+            if let Err(e) = self.pazaak.input(&mut self.world, &mut self.sim.runner, ev) {
+                eprintln!("ui: pazaak wheel: {e}");
+            }
+            self.after_pazaak();
+            return;
+        }
         if self.trade.is_open() {
             self.trade_input(if up { gui_menu::EV_WHEEL_UP } else { gui_menu::EV_WHEEL_DOWN });
             return;
@@ -7512,7 +7673,7 @@ impl Overlay for PlayUi {
 
     fn input_class(&self) -> tsl_render::gamepad::Class {
         use tsl_render::gamepad::Class;
-        if self.shown.captures() || self.summary_captures() || self.death_captures() || self.menu.is_open() || self.trade.is_open() || self.pazaak.is_open() {
+        if self.credits.is_some() || self.shown.captures() || self.summary_captures() || self.death_captures() || self.menu.is_open() || self.trade.is_open() || self.pazaak.is_open() {
             Class::Gui
         } else if self.talk.is_some() {
             Class::Dialog
@@ -7601,6 +7762,11 @@ impl Overlay for PlayUi {
     }
 
     fn travelled_at(&mut self, module: &str, tag: &[u8], scene: &Scene, play: &Play) {
+        if self.trade.is_open() {
+            let _ = self.trade.close_with(&mut self.world, &mut self.sim.runner, &self.player);
+            self.print_trade();
+            let _ = self.show_hud(true);
+        }
         if self.menu.is_open() {
             let _ = self.menu.close(&mut self.world);
             self.print_menu();
@@ -9304,6 +9470,9 @@ mod redeemed_vanilla_menu_tests {
             let dt = 1.0 / 30.0;
             for _ in 0..frames {
                 ui.headless_movies();
+                if ui.summary_captures() {
+                    ui.key(KeyCode::Enter, true, scene, Some(play));
+                }
                 let _ = ui.frame(dt, scene, Some(play), false);
                 ui.headless_movies();
                 let _ = play.frame(scene, Vec2::ZERO, false, dt, true, ui.walking_area());

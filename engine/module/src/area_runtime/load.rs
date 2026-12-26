@@ -49,11 +49,14 @@ pub fn load_area<H: Load + ?Sized>(h: &mut H, from_save: u32) -> u32 {
     h.load_area_header();
     h.load_layout();
     let rooms = h.field(at::LAYOUT_ROOMS) as i32;
+    let are_rooms = h.field(at::ROOM_COUNT) as i32;
+    let index_limit = are_rooms.max(0);
     for i in 0..rooms.max(0) {
         let name = h.layout_room_name(i);
-        let are_rooms = h.field(at::ROOM_COUNT) as i32;
         if let Some(j) = (0..are_rooms.max(0)).find(|&j| h.are_room_named(j, &name)) {
-            h.set_room_index(i, j as u8);
+            if i < index_limit && j <= u8::MAX as i32 {
+                h.set_room_index(i, j as u8);
+            }
         }
     }
     h.load_git(from_save);
@@ -191,7 +194,6 @@ pub fn load_git<H: Git + ?Sized>(h: &mut H, from_save: u32) -> u32 {
     }
     if !h.open() {
         h.close();
-        h.release_are();
         return 0;
     }
     if from_save != 0 {
@@ -381,7 +383,7 @@ pub fn initialize_room_audio_params<H: RoomAudio + ?Sized>(h: &mut H, count: u32
         h.delete_names(names);
         h.set_field(at::ROOM_NAMES, 0);
     }
-    for slot in [at::ROOM_ENV_AUDIO, at::ROOM_AMBIENT_SCALE, at::ROOM_FORCE, at::ROOM_NO_WEATHER] {
+    for slot in [at::ROOM_ENV_AUDIO, at::ROOM_AMBIENT_SCALE, at::ROOM_FORCE, at::ROOM_NO_WEATHER, at::ROOM_INDEX] {
         let block = h.field(slot);
         if block != 0 {
             h.free(block);
@@ -398,10 +400,11 @@ pub fn initialize_room_audio_params<H: RoomAudio + ?Sized>(h: &mut H, count: u32
         let block = h.alloc(words);
         h.set_field(slot, block);
     }
-    for slot in [at::ROOM_NO_WEATHER, at::ROOM_INDEX] {
-        let block = h.alloc(count);
-        h.set_field(slot, block);
-    }
+    let no_weather = h.alloc(count);
+    h.set_field(at::ROOM_NO_WEATHER, no_weather);
+    let index_len = count.max(h.field(at::LAYOUT_ROOMS));
+    let index_block = h.alloc(index_len);
+    h.set_field(at::ROOM_INDEX, index_block);
 }
 
 /// CResHelper<T, type>: { dispatch table +0, requested +4, CRes +8, CResRef }.
@@ -480,11 +483,12 @@ pub mod res_helper {
         if res != 0 && !empty(&h.resref()) {
             if h.field(REQUESTED) != 0 {
                 h.cancel_request(res);
+                h.set_field(REQUESTED, 0);
             }
             if h.release_res_object(res) == 0 {
                 h.delete_res(res);
-                h.set_field(RES, 0);
             }
+            h.set_field(RES, 0);
         }
         if empty(&resref) {
             h.set_field(RES, 0);
@@ -502,6 +506,9 @@ pub mod res_helper {
                 h.request(res);
             }
             h.set_resref(resref);
+        } else {
+            h.set_field(RES, 0);
+            h.set_resref([0; 16]);
         }
     }
 }

@@ -208,6 +208,9 @@ impl TriggerClient {
     /// and its time left becomes 0; otherwise a looping animation showing lets the first queued
     /// play (flag 1).
     pub fn animation_update<B: AnimBase>(&mut self, base: &mut B, t: &Table) {
+        if self.deleting {
+            return;
+        }
         if self.anim.showing_fire_and_forget(t) {
             self.anim.remaining = self.anim.remaining.wrapping_sub(self.anim.dt_ms as i32);
             if self.anim.remaining < 0 {

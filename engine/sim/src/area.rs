@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use tsl_formats::bwm::Walkmesh as Bwm;
-use tsl_walkmesh::{AreaObjects, Bad, Checked, MaterialMasks, MeshRef, Placement, RoomMesh, Rooms, StaticBox, Statics, Vec3, WalkHitInfo, Walker};
+use tsl_walkmesh::{AreaObjects, Checked, MaterialMasks, MeshRef, Placement, RoomMesh, Rooms, StaticBox, Statics, Vec3, WalkHitInfo, Walker};
 use tsl_world::object::Object;
 use tsl_world::{AreaOfEffect, Door, Encounter, Item, ObjectId, Placeable, Sound, Store, Trigger, Waypoint};
 
@@ -286,8 +286,9 @@ impl<W> Statics for Area<W> {
             },
             Some(Thing::Door(d)) => {
                 let state = d.open_state as usize;
+                // Destroyed doors (open_state >= 3) have no blocking walkmesh.
                 if state > 2 {
-                    return Err(Bad);
+                    return Ok(true);
                 }
                 match self.walkmeshes.get(&id) {
                     Some(ObjectWalkmesh::Door(meshes)) => match &meshes[state] {

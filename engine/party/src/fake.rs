@@ -63,6 +63,7 @@ pub struct Fake {
     pub load_from_save: bool,
     pub clocks: [u32; 3],
     pub now: u32,
+    pub modal: i32,
     pub party: Vec<Character>,
     pub follow: Vec<Vec3>,
     pub area_objects: Vec<u32>,
@@ -474,7 +475,7 @@ impl World for Fake {
         false
     }
     fn gui_modal_count(&self) -> i32 {
-        0
+        self.modal
     }
     fn timer_ms(&mut self) -> u32 {
         self.now

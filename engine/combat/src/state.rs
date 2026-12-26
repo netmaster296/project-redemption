@@ -468,7 +468,7 @@ pub fn last_visible<Q: ActionGroups + ?Sized>(q: &Q, nodes: &[QueueNode], group:
 /// attack, a cast and an item's cast.
 fn hostile_target(node: &QueueNode) -> Option<u32> {
     match node.kind {
-        0xc => Some(node.word(0)),
+        0xc => Some(node.word(1)),
         0xf => Some(node.word(5)),
         0x2e => Some(node.word(3)),
         _ => None,
@@ -476,20 +476,19 @@ fn hostile_target(node: &QueueNode) -> Option<u32> {
 }
 
 pub fn clear_hostile_actions_versus<Q: ActionGroups + ?Sized>(q: &mut Q, versus: Option<u32>) -> Answer<()> {
-    let runs = group_runs(&q.nodes()?);
     let mut i = 0;
-    while i < runs {
+    loop {
         let nodes = q.nodes()?;
-        if let Some(at) = run_start(&nodes, i) {
-            let group = nodes[at].group;
-            if let (kind, Some(n)) = last_visible(q, &nodes, group)
-                && kind != 0xffff
-                && let Some(target) = hostile_target(&nodes[n])
-                && versus.is_none_or(|v| v == target)
-            {
-                q.remove_group(group)?;
-                i = 0;
-            }
+        let Some(at) = run_start(&nodes, i) else { break };
+        let group = nodes[at].group;
+        if let (kind, Some(n)) = last_visible(q, &nodes, group)
+            && kind != 0xffff
+            && let Some(target) = hostile_target(&nodes[n])
+            && versus.is_none_or(|v| v == target)
+        {
+            q.remove_group(group)?;
+            i = 0;
+            continue;
         }
         i += 1;
     }
@@ -765,23 +764,22 @@ mod tests {
     }
 
     #[test]
-    fn hostile_actions_against_the_creature_lose_their_group_and_the_walk_restarts_at_the_second_run() {
-        // Run 0 (group 5): an attack on 0x10 (word 0); run 1 (group 6): a cast on 0x20 (word 5);
-        // run 2 (group 7): an item cast on 0x10 (word 3); run 3 (group 8): a move. Against 0x10:
-        // group 5 goes (the walk starts again at index 1: group 7, now the second run), then 7.
+    fn hostile_actions_against_the_creature_lose_their_group_without_skipping_shifted_head() {
+        // Run 0 (group 5): an attack on 0x10 (word 1 = target, word 0 = forced=0);
+        // run 1 (group 6): a cast on 0x20 (word 5); run 2 (group 7): an item cast on 0x10 (word 3);
+        // run 3 (group 8): a move. Against 0x10: groups 5 and 7 are removed.
         let mut q = Queue {
-            nodes: vec![n(0x3f, 5, &[]), n(0xc, 5, &[0x10]), n(0xf, 6, &[0, 0, 0, 0, 0, 0x20]), n(0x2e, 7, &[0, 0, 0, 0x10]), n(1, 8, &[0x10])],
+            nodes: vec![n(0x3f, 5, &[]), n(0xc, 5, &[0, 0x10]), n(0xf, 6, &[0, 0, 0, 0, 0, 0x20]), n(0x2e, 7, &[0, 0, 0, 0x10]), n(1, 8, &[0, 0x10])],
             removed: Vec::new(),
         };
         clear_hostile_actions_versus(&mut q, Some(0x10)).unwrap();
         assert_eq!(q.removed, [5, 7]);
         assert_eq!(q.nodes.iter().map(|x| x.group).collect::<Vec<_>>(), [6, 8]);
-        // Against nobody every hostile one goes; the restart at 1 skips the new head: with the
-        // attack's group gone the cast (now the head) stays.
-        let mut q = Queue { nodes: vec![n(0xc, 1, &[3]), n(0xf, 2, &[0, 0, 0, 0, 0, 4]), n(1, 3, &[])], removed: Vec::new() };
+        // Against None, ALL hostile groups are cleared without skipping the shifted index 0.
+        let mut q = Queue { nodes: vec![n(0xc, 1, &[0, 3]), n(0xf, 2, &[0, 0, 0, 0, 0, 4]), n(1, 3, &[])], removed: Vec::new() };
         clear_hostile_actions_versus(&mut q, None).unwrap();
-        assert_eq!(q.removed, [1]);
-        assert_eq!(q.nodes.iter().map(|x| x.group).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(q.removed, [1, 2]);
+        assert_eq!(q.nodes.iter().map(|x| x.group).collect::<Vec<_>>(), [3]);
     }
 
     #[test]

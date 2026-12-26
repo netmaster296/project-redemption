@@ -195,7 +195,47 @@ pub fn adjust_faction_reputation<M: FactionTable + ?Sized>(m: &mut M, mine: i32,
     }
     let value = npc_reputation(m, mine, faction)?;
     if mine != faction {
-        m.set_reputation(mine, faction, value.wrapping_add(delta));
+        let next = value.wrapping_add(delta);
+        if (1..=m.count()).contains(&mine) {
+            m.set_reputation(faction, mine, next);
+        } else {
+            m.set_reputation(mine, faction, next);
+        }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RawMatrix {
+        count: i32,
+        cells: Vec<i32>,
+    }
+    impl Matrix for RawMatrix {
+        fn count(&self) -> i32 { self.count }
+        fn entry(&self, index: i32) -> Option<Option<i32>> {
+            usize::try_from(index).ok().and_then(|i| self.cells.get(i).copied()).map(Some)
+        }
+    }
+    impl FactionTable for RawMatrix {
+        // Mirrors `tsl_nwscript::commands::factions::Table::set(a, b, v)` index layout: `a * count + b - 1`.
+        fn set_reputation(&mut self, a: i32, b: i32, value: i32) {
+            let idx = (a * self.count + b - 1) as usize;
+            self.cells[idx] = value;
+        }
+    }
+
+    #[test]
+    fn adjust_faction_reputation_updates_npc_to_npc_cell_without_transposing() {
+        let mut table = RawMatrix { count: 3, cells: vec![50; 3 * 4] };
+        assert_eq!(npc_reputation(&table, 1, 2), Some(50));
+        adjust_faction_reputation(&mut table, 1, 2, -30).unwrap();
+        assert_eq!(npc_reputation(&table, 1, 2), Some(20), "adjusted cell must read back 20");
+        assert_eq!(npc_reputation(&table, 2, 1), Some(50), "transposed cell must stay untouched");
+        // Player faction 0 -> NPC faction 2 also round-trips cleanly.
+        adjust_faction_reputation(&mut table, 0, 2, -15).unwrap();
+        assert_eq!(npc_reputation(&table, 0, 2), Some(35));
+    }
 }

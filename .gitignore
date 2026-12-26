@@ -3,7 +3,9 @@
 /redemption-cli.exe
 /redemption-lobby.exe
 /pack/
+/assets/space_ships/*.glb
 /dist/
+/nwscript.nss
 __pycache__/
 *.pyc
 .DS_Store

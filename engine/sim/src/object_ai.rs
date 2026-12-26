@@ -230,6 +230,10 @@ impl DoorWorld for SimInteract<'_> {
     fn powered_weapon(&mut self, _id: u32, _slot: u32) -> Checked<Option<u32>> {
         Ok(None)
     }
+
+    fn is_plot(&mut self, id: u32) -> Checked<bool> {
+        Ok(self.runner.thing(id).is_some_and(|t| t.object().plot != 0))
+    }
 }
 
 impl AdderWorld for SimInteract<'_> {

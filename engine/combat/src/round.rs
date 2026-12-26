@@ -352,7 +352,7 @@ pub fn increment_timer<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, ms: i
 pub fn decrement_pause_timer<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creature, ms: i32) -> Answer<()> {
     let r = round_of(w, c)?;
     let master = get(w, r, RoundValue::Master);
-    if w.object_by_id(master)?.is_none() {
+    if master != INVALID && w.object_by_id(master)?.is_none() {
         w.round_set(r, RoundValue::Master, INVALID);
         return end_combat_round(w, c, 1);
     }
@@ -1269,7 +1269,7 @@ pub fn create_new_attack_actions<W: CombatWorld + ?Sized>(w: &mut W, c: W::Creat
         let mut found = INVALID;
         if w.creature_by_object_id(previous)?.is_some() {
             let range = w.max_attack_range(c, own, 0, 1)? + 2.0;
-            found = w.find_new_target(c, range, own, own)?;
+            found = w.find_new_target(c, range, previous, own)?;
         }
         if found == INVALID {
             let range = w.max_attack_range(c, own, 0, 1)? + 2.0;

@@ -141,14 +141,16 @@ pub fn send_time_of_day<H: Update + ?Sized>(h: &mut H, day: u32, time: u32, ms: 
 pub fn ai_update<H: Update + ?Sized>(h: &mut H) -> Result<u32, Unknown> {
     let now = h.world_time();
     let heartbeat = (h.field(at::HEARTBEAT_DAY), h.field(at::HEARTBEAT_TIME));
-    let mut ms = h.subtract_world_times(now, heartbeat).map(|d| d.1);
-    let since = ms.ok_or(Unknown("CSWSModule::AIUpdate after a SubtractWorldTimes that refused: an uninitialized local"))?;
-    if since < HEARTBEAT_MS {
+    let since = h
+        .subtract_world_times(now, heartbeat)
+        .ok_or(Unknown("CSWSModule::AIUpdate after a SubtractWorldTimes that refused: an uninitialized local"))?;
+    if since.0 == 0 && since.1 < HEARTBEAT_MS {
         let last = (h.field(at::UPDATE_DAY), h.field(at::UPDATE_TIME));
-        if let Some(d) = h.subtract_world_times(now, last) {
-            ms = Some(d.1);
-        }
-        send_time_of_day(h, now.0, now.1, ms.unwrap_or(since));
+        let delta_ms = h
+            .subtract_world_times(now, last)
+            .map(|(days, ms)| if days > 0 { u32::MAX } else { ms })
+            .unwrap_or(since.1);
+        send_time_of_day(h, now.0, now.1, delta_ms);
         h.set_field(at::UPDATE_DAY, now.0);
         h.set_field(at::UPDATE_TIME, now.1);
         if h.active_pause_state() == 1 {
@@ -156,7 +158,7 @@ pub fn ai_update<H: Update + ?Sized>(h: &mut H) -> Result<u32, Unknown> {
         }
         return Ok(0);
     }
-    if h.field(at::HEARTBEAT_TIME) != 0 {
+    if h.field(at::HEARTBEAT_DAY) != 0 || h.field(at::HEARTBEAT_TIME) != 0 {
         h.run_heartbeat();
     }
     h.set_field(at::HEARTBEAT_DAY, now.0);

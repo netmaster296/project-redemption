@@ -142,12 +142,23 @@ pub struct SimItems<'a> {
     /// Temporary `CSWSCreature::SetInParty` override used by `TransferInventory` (`0x5f8960`) so
     /// `item_repository` reads the creature's own inventory even while it is in the party.
     party_override: Option<(u32, u32)>,
+    /// When `true`, acquiring a credits item (`ItemType::CREDITS`) from a container/loot drop
+    /// silently adds credits to the party without triggering a modal Status Summary popup.
+    pub(crate) suppress_credits_summary: bool,
     talk: Option<Option<Rc<TalkTable>>>,
 }
 
 impl<'a> SimItems<'a> {
     pub fn new(runner: &'a mut Runner) -> SimItems<'a> {
-        SimItems { runner, limbo: HashMap::new(), made: Vec::new(), set: std::collections::HashSet::new(), party_override: None, talk: None }
+        SimItems {
+            runner,
+            limbo: HashMap::new(),
+            made: Vec::new(),
+            set: std::collections::HashSet::new(),
+            party_override: None,
+            suppress_credits_summary: false,
+            talk: None,
+        }
     }
 
     /// GetPlayerCreatureId: the creature the player controls (a party member while one leads).
@@ -354,7 +365,14 @@ impl World for SimItems<'_> {
     /// the counter (a party member's is the table's) capped at 999,999,999, and the gain's
     /// feedback to the player's creature.
     fn add_gold(&mut self, creature: u32, amount: i32) -> Answer<()> {
-        crate::creature_ops::add_counter(self.runner, creature, None, amount).map_err(|_| Left)
+        crate::creature_ops::add_counter_with_notice(
+            self.runner,
+            creature,
+            None,
+            amount,
+            !self.suppress_credits_summary,
+        )
+        .map_err(|_| Left)
     }
 
     fn add_chemicals(&mut self, creature: u32, amount: i32) -> Answer<()> {
@@ -1213,6 +1231,8 @@ pub fn close_container(runner: &mut Runner, placeable: u32, opener: u32, take_al
         _ => Vec::new(),
     };
     let mut world = SimItems::new(runner);
+    // Looting credits from a corpse/container should NOT trigger a modal Status Summary popup.
+    world.suppress_credits_summary = true;
     let names: Vec<String> = before.iter().map(|&i| world.item_name(i).map(|n| String::from_utf8_lossy(&n).into_owned()).unwrap_or_default()).collect();
     // Each item's baseitems.2da ItemType, which AddItem reads first: four kinds a
     // creature counts and does not keep.
@@ -1280,12 +1300,36 @@ pub fn close_container_from_player(runner: &mut Runner, placeable: u32, take_all
 }
 
 /// OpenStore(oStore, oPC, nBonusMarkUp = 0, nBonusMarkDown = 0) (
-/// "Stores"): tsl-items' `open_store`. No answer. The store screen is the client's.
+/// "Stores"): tsl-items' `open_store`. Applies live Galactic Economic Superiority trade pricing
+/// modifiers (e.g., `-15%` planetary store discount when Republic Stability >= 65%!).
 fn open_store(runner: &mut Runner, me: u32, a: &[Value]) -> Reply {
-    // The pops, the clamps and the store test are tsl-nwscript's presentation lift; its request
-    // reaches tsl-items' open_store (presentation.rs `apply`).
+    let delta = if runner.server.classic_vanilla_only {
+        0
+    } else {
+        crate::phase_d::galactic_economy(runner).store_markup_delta()
+    };
     let mut quiet = crate::script::Quiet;
-    crate::presentation::run(runner, &mut quiet, me, 378, a)
+    if delta == 0 || a.len() < 2 {
+        return crate::presentation::run(runner, &mut quiet, me, 378, a);
+    }
+    let mut adj = a.to_vec();
+    let base_up = match adj.get(2) {
+        Some(Value::Int(v)) => *v,
+        _ => 0,
+    };
+    let base_dn = match adj.get(3) {
+        Some(Value::Int(v)) => *v,
+        _ => 0,
+    };
+    if adj.len() < 3 {
+        adj.push(Value::Int(base_up + delta));
+    } else {
+        adj[2] = Value::Int(base_up + delta);
+    }
+    if adj.len() < 4 {
+        adj.push(Value::Int(base_dn));
+    }
+    crate::presentation::run(runner, &mut quiet, me, 378, &adj)
 }
 
 fn create_item_on_object(runner: &mut Runner, me: u32, a: &[Value]) -> Reply {

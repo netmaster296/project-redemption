@@ -314,6 +314,10 @@ fn loading_frame<F: Frame + ?Sized>(f: &mut F) {
             } else {
                 f.clear_gui_1024();
                 module = f.new_module(&name, file_type == TYPE_SAV || file_type == TYPE_RSV);
+                if module == 0 {
+                    f.deal_with_load_game_error(5);
+                    return;
+                }
                 f.set_module_id_from(module);
                 if file_type == TYPE_RSV {
                     f.mark_rsv(module, &name);
@@ -323,7 +327,7 @@ fn loading_frame<F: Frame + ?Sized>(f: &mut F) {
                     f.deal_with_load_game_error(r);
                 }
             }
-        } else if st.areas != st.step {
+        } else if st.step < st.areas {
             f.party_before_area_step();
             let r = f.load_area_step(module, st.step, st.areas);
             if r != 0 {
@@ -333,6 +337,7 @@ fn loading_frame<F: Frame + ?Sized>(f: &mut F) {
             let r = f.load_module_finish(module);
             if r != 0 {
                 f.deal_with_load_game_error(r);
+                return;
             }
             // The finish's error handling may have changed the state; the engine writes through
             // the same pointer, so re-read before the writes.
@@ -388,6 +393,7 @@ pub fn deal_with_load_game_error<E: LoadError + ?Sized>(e: &mut E, error: u32) {
         st.finished = 0;
         st.loading = 0;
         st.kind = 0;
+        st.error = 0;
     }
     e.set_load_state(&st);
     e.set_server_mode(0);
@@ -467,7 +473,7 @@ pub fn update_player<C: ClientUpdate + ?Sized>(c: &mut C, p: &mut UpdatePlayer, 
     if c.player_object(p.handle) != 0 {
         let object = c.player_object(p.handle);
         let creature = c.as_creature(object);
-        if c.object_area(creature) == 0 && p.controls != crate::INVALID {
+        if creature != 0 && c.object_area(creature) == 0 && p.controls != crate::INVALID {
             p.controls = crate::INVALID;
             c.send_obj_control(p.id, crate::INVALID);
             p.last = now;
@@ -594,7 +600,7 @@ pub trait LoadBar {
 /// × span (fild / fidiv / fimul at the FPU's double precision, truncated toward zero by
 /// _ftol2), then the screen redrawn for a 30th of a second. 0.
 pub fn save_load_bar<B: LoadBar + ?Sized>(b: &mut B, done: i32, of: i32, base: i32, span: i32) -> u32 {
-    let value = ((done as f64 / of as f64) * span as f64) as i32;
+    let value = if of == 0 { 0 } else { ((done as f64 / of as f64) * span as f64) as i32 };
     b.set_load_bar(value.wrapping_add(base));
     b.update_screen(1.0 / 30.0);
     0
@@ -892,7 +898,7 @@ mod tests {
         fn party_before_area_step(&mut self) {
             self.note("internal");
         }
-        fn load_area_step(&mut self, _m: Handle, step: u32, areas: u32) -> u32 {
+        fn load_area_step(&mut self, _m: Handle, _step: u32, _areas: u32) -> u32 {
             self.note(format!("internal"));
             self.step_error
         }
@@ -921,7 +927,7 @@ mod tests {
         fn client_by_id(&mut self, id: u32) -> Handle {
             if id == 0 { 0 } else { id + 0x400 }
         }
-        fn send_pending_player(&mut self, c: Handle) {
+        fn send_pending_player(&mut self, _c: Handle) {
             self.note(format!("internal"));
         }
         fn clear_pending_players(&mut self) {
@@ -1101,6 +1107,16 @@ mod tests {
         let mut s = Script { state: LoadState { loading: 1, kind: 1, error: 4, ..Default::default() }, ..Default::default() };
         main_loop(&mut s);
         assert_eq!(s.log.len(), 5);
+        // LoadModuleFinish failing must return immediately without setting server_mode(1) or sending pending players.
+        let mut s = Script {
+            state: LoadState { loading: 1, kind: 1, areas: 2, step: 2, finished: 0, ..Default::default() },
+            finish_error: 7,
+            pending: vec![3],
+            ..Default::default()
+        };
+        main_loop(&mut s);
+        assert!(s.log.iter().any(|l| l == "DealWithLoadGameError(7)"), "{:?}", s.log);
+        assert!(!s.log.iter().any(|l| l == "server mode 1" || l == "EndStallEvent(1, 0)" || l == "emptied"), "{:?}", s.log);
     }
 
     #[test]
@@ -1262,8 +1278,9 @@ mod tests {
         let mut b = B(vec![], vec![]);
         save_load_bar(&mut b, 1, 3, 10, 50);
         save_load_bar(&mut b, 2, 3, 10, 50);
-        assert_eq!(b.0, [26, 43]);
-        assert_eq!(b.1, [1.0 / 30.0; 2]);
+        save_load_bar(&mut b, 1, 0, 10, 50);
+        assert_eq!(b.0, [26, 43, 10]);
+        assert_eq!(b.1, [1.0 / 30.0; 3]);
     }
 }
 

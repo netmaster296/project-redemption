@@ -34,17 +34,22 @@ impl PixelFormat {
         matches!(self, PixelFormat::Dxt1 | PixelFormat::Dxt1Rgb | PixelFormat::Dxt3 | PixelFormat::Dxt5)
     }
 
+    /// Checked byte size for one `width` x `height` image, returning `None` on overflow.
+    pub fn checked_level_size(self, width: u32, height: u32) -> Option<usize> {
+        let (w, h) = (width.max(1) as usize, height.max(1) as usize);
+        match self {
+            PixelFormat::Grey => w.checked_mul(h),
+            PixelFormat::Rgb => w.checked_mul(h)?.checked_mul(3),
+            PixelFormat::Rgba | PixelFormat::Bgra => w.checked_mul(h)?.checked_mul(4),
+            PixelFormat::Dxt1 | PixelFormat::Dxt1Rgb => w.div_ceil(4).checked_mul(h.div_ceil(4))?.checked_mul(8),
+            PixelFormat::Dxt3 | PixelFormat::Dxt5 => w.div_ceil(4).checked_mul(h.div_ceil(4))?.checked_mul(16),
+        }
+    }
+
     /// Bytes for one `width` x `height` image (whole blocks for the compressed formats; a
     /// 1x1 DXT level still takes a block).
     pub fn level_size(self, width: u32, height: u32) -> usize {
-        let (w, h) = (width.max(1) as usize, height.max(1) as usize);
-        match self {
-            PixelFormat::Grey => w * h,
-            PixelFormat::Rgb => w * h * 3,
-            PixelFormat::Rgba | PixelFormat::Bgra => w * h * 4,
-            PixelFormat::Dxt1 | PixelFormat::Dxt1Rgb => w.div_ceil(4) * h.div_ceil(4) * 8,
-            PixelFormat::Dxt3 | PixelFormat::Dxt5 => w.div_ceil(4) * h.div_ceil(4) * 16,
-        }
+        self.checked_level_size(width, height).unwrap_or(usize::MAX)
     }
 
     /// Whether the format can carry anything but full alpha.
@@ -93,7 +98,8 @@ impl Texture {
 
     /// The size of mip `level`.
     pub fn level_dimensions(&self, level: usize) -> (u32, u32) {
-        ((self.width >> level).max(1), (self.height >> level).max(1))
+        let shift = u32::try_from(level).unwrap_or(u32::MAX);
+        (self.width.checked_shr(shift).unwrap_or(0).max(1), self.height.checked_shr(shift).unwrap_or(0).max(1))
     }
 
     /// One level of one layer as RGBA bytes (4 per pixel, rows in the stored order).
@@ -118,12 +124,18 @@ impl Texture {
 
 /// Decodes `width` x `height` pixels of `format` to RGBA.
 pub fn decode(format: PixelFormat, width: u32, height: u32, data: &[u8]) -> Result<Vec<u8>> {
-    let need = format.level_size(width, height);
+    let need = format
+        .checked_level_size(width, height)
+        .ok_or_else(|| bad(format!("{format:?} {width}x{height} size overflows")))?;
     if data.len() < need {
         return Err(bad(format!("{format:?} {width}x{height} needs {need} bytes, has {}", data.len())));
     }
     let (w, h) = (width as usize, height as usize);
-    let mut out = vec![0u8; w * h * 4];
+    let out_len = w
+        .checked_mul(h)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| bad(format!("{format:?} {width}x{height} RGBA buffer overflows")))?;
+    let mut out = vec![0u8; out_len];
     match format {
         PixelFormat::Grey => {
             for (px, &g) in out.as_chunks_mut::<4>().0.iter_mut().zip(data) {

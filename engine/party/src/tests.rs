@@ -185,10 +185,11 @@ fn spawn_npc_places_the_creature_and_catches_it_up_with_the_pool() {
     // have = 3000 - 1000 = 2000 < 10000 * 0.8: it gets 10000 - ftol(2000 / 80 * 100) = 7500,
     // scaled by its 80%: 6000.
     assert_eq!(f.c(10).xp, 9000);
-    // A point outside every room: the origin.
+    // A point outside every room falls back to the player's safe position (never (0, 0, 0)).
+    f.cm(1).position = [10.0, 20.0, 0.0];
     f.cm(10).position = [-3.0, 4.0, 0.0];
     spawn_npc(&mut f, 0, 0, [0.0; 3], [0.0; 3], 1).unwrap();
-    assert_eq!(f.c(10).position, [0.0, 0.0, 0.0]);
+    assert_eq!(f.c(10).position, [10.5, 20.0, 0.0]);
 }
 
 #[test]
@@ -658,4 +659,107 @@ fn the_rotation_keeps_the_quaternions_signed_zeros_and_skips_w_of_one() {
     assert!(q[1].is_sign_negative() && q[1] == 0.0, "vectorComponentMult: 0 * negative sine");
     assert_eq!(position::rotate([1.0, 0.0, 0.0, 0.0], [1.5, -0.7, 0.0]), [1.5, -0.7, 0.0]);
     assert_eq!(position::rotate([-1.0, 0.0, 0.0, 0.0], [1.5, -0.7, 0.0]), [1.5, -0.7, 0.0]);
+}
+
+#[test]
+fn temp_death_sets_raised_before_resurrect_resets_clocks_handles_modal_pause_and_stale_slots() {
+    let mut f = party();
+    f.party = vec![Character::Server(1), Character::Server(10), Character::None];
+    f.follow = vec![[0.0; 3], [0.0; 3], [0.0; 3]];
+    f.cm(1).party_member = 1;
+    f.cm(10).party_member = 1;
+    f.cm(1).hp = 10;
+    f.cm(10).hp = 0;
+    f.cm(1).area = Some(0x10);
+    f.cm(10).area = Some(0x10);
+    // Modal pause must sync LAST_TIME so 10 seconds in menu does NOT leak into delta.
+    f.now = 1000;
+    f.clocks = [1000, 0, 0];
+    f.modal = 1;
+    f.now = 11_000;
+    let out = death::temp_death_update(&mut f).unwrap();
+    assert!(!out.ran && f.clocks[LAST_TIME] == 11_000 && f.clocks[DOWN_TIME] == 0);
+    f.modal = 0;
+    f.now = 11_500;
+    let out = death::temp_death_update(&mut f).unwrap();
+    assert!(out.ran && !out.got_up && f.clocks[DOWN_TIME] == 500);
+    // Advance past 5000ms: must call set_raised BEFORE apply_resurrection, reset DOWN_TIME to 0 immediately,
+    // and skip Character::None slot cleanly instead of Err(Left).
+    f.calls.clear();
+    f.now = 17_000;
+    let out = death::temp_death_update(&mut f).unwrap();
+    assert!(out.got_up);
+    assert_eq!(f.clocks[DOWN_TIME], 0);
+    assert_eq!(f.clocks[HOSTILE_CHECK], 0);
+    let raised_pos = f.calls.iter().position(|c| c == "raised 10").expect("raised called");
+    let res_pos = f.calls.iter().position(|c| c == "resurrect 10").expect("resurrect called");
+    assert!(raised_pos < res_pos, "set_raised must run before apply_resurrection: {:?}", f.calls);
+    // Empty/stale slots only -> never triggers false Game Over.
+    f.party = vec![Character::None, Character::None];
+    f.now = 18_000;
+    let out = death::temp_death_update(&mut f).unwrap();
+    assert!(!out.all_down && !out.game_over);
+    // Real all-down returns immediately after game_over_now without running hostile check / down timer.
+    f.party = vec![Character::Server(1)];
+    f.cm(1).hp = 0;
+    f.clocks = [18_000, 0, 0];
+    f.now = 25_000;
+    let out = death::temp_death_update(&mut f).unwrap();
+    assert!(out.game_over && !out.got_up && f.clocks[DOWN_TIME] == 0);
+}
+
+#[test]
+fn spawn_npc_zero_percent_xp_does_not_corrupt_to_two_billion() {
+    let mut f = party();
+    set_dword(&mut f, at::XP_POOL, 10_000);
+    f.npc_2da.insert(0, 0); // PercentXP == 0 in custom/modded npc.2da
+    f.npc_2da.insert(NPC_ROW_ALL, 100);
+    set_dword(&mut f, element(at::NPC_OBJECTS, 0), 10);
+    f.cm(10).xp = 3000;
+    f.cm(10).joining_xp = 1000;
+    f.cm(10).position = [3.0, 4.0, 0.0];
+    spawn_npc(&mut f, 0, 0, [0.0; 3], [0.0; 3], 1).unwrap();
+    // With PercentXP == 0, add_experience scales by 0, and critically XP never overflows to 2.14B!
+    assert!(f.c(10).xp < 100_000, "XP corrupted: {}", f.c(10).xp);
+}
+
+#[test]
+fn give_party_xp_deduplicates_tab_controlled_companion_and_awards_exile() {
+    let mut f = party();
+    add_npc_to_party(&mut f, 0, 10).unwrap(); // Atton in MEMBERS
+    f.npc_2da.insert(0, 100);
+    f.npc_2da.insert(NPC_ROW_ALL, 100);
+    // Simulate Tab-controlling Atton: first_player_object() returns Atton (10), while Exile (1) is in client party.
+    f.player_object = 10;
+    f.party = vec![Character::Server(10), Character::Server(1)];
+    let before_atton = f.c(10).xp;
+    let before_exile = f.c(1).xp;
+    give_party_xp(&mut f, 500, 1).unwrap();
+    assert_eq!(f.c(10).xp, before_atton + 500, "Tab-controlled companion gets 100% XP, not 200%");
+    assert_eq!(f.c(1).xp, before_exile + 500, "Exile still receives 100% XP while companion leads");
+}
+
+#[test]
+fn influence_lazy_initializes_minus_one_and_clamps_zero_to_hundred() {
+    let mut f = Fake::new();
+    set_dword(&mut f, element(at::INFLUENCE, 0), u32::MAX);
+    assert_eq!(influence(&f, 0), 50);
+    set_influence(&mut f, 0, 250);
+    assert_eq!(influence(&f, 0), 100);
+    f.calls.clear();
+    set_influence(&mut f, 0, -40);
+    assert_eq!(influence(&f, 0), 0);
+    assert_eq!(f.calls, ["achievement 37"]);
+}
+
+#[test]
+fn position_party_supports_four_slot_coop_without_declining() {
+    let mut f = three(3);
+    add_npc_to_party(&mut f, 0, 10).unwrap();
+    add_npc_to_party(&mut f, 7, 20).unwrap();
+    add_npc_to_party(&mut f, 3, 30).unwrap();
+    f.cm(1).position = [10.0, 20.0, 1.0];
+    f.cm(1).orientation = [0.0, 1.0, 0.0];
+    assert_eq!(position::position_party(&mut f), Ok(()));
+    assert_ne!(f.c(30).position, [0.0, 0.0, 0.0]);
 }

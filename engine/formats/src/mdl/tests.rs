@@ -377,6 +377,10 @@ fn rejects_malformed_models() {
     assert!(Model::parse(b"newmodel box\r\n", &[]).is_err());
     assert!(Model::parse(&mdl, &mdx[..64]).is_err());
     assert!(Model::parse(&mdl[..mdl.len() - 1], &mdx).is_err());
+    // Lenient wrapper mdx_size: omitting the trailing 32-byte 1e7 end-marker row (4 verts * 32 = 128 B
+    // while wrapper says 160 B) still parses cleanly because every mesh's vertex rows fit in `mdx`.
+    let parsed_short = Model::parse(&mdl, &mdx[..128]).unwrap();
+    assert_eq!(parsed_short.nodes[1].mesh().unwrap().vertex_data.positions.len(), 4);
 
     // The plane's first child slot pointing back at the root makes a cycle.
     let model = Model::parse(&mdl, &mdx).unwrap();

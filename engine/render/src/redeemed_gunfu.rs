@@ -64,11 +64,11 @@ pub const ECHANI_COMBO_CLIPS: [&str; 4] = [
     "rk_knee",
 ];
 
-/// Generic Jedi companion lightsaber clip rotation.
+/// Generic Jedi companion lightsaber clip rotation (authored in `pack/s_redeemed_combat.mdl`).
 pub const JEDI_COMPANION_CLIPS: [&str; 3] = [
-    "rk_saber_slash_1",
-    "rk_saber_slash_2",
-    "rk_saber_heavy",
+    "rk_ls_l1",
+    "rk_ls_l2",
+    "rk_ls_hvy_cleave",
 ];
 
 // ============================================================================
@@ -617,6 +617,11 @@ impl BlasterCombatState {
                 _ => (1.40, 8),
             };
             self.shot_cooldown_s = 0.62 * qd_cd_scale;
+            let sniper_clip = match self.mode {
+                BlasterMode::DualPistols => "rk_blaster_dual_sniper",
+                BlasterMode::SinglePistol => "rk_blaster_pistol_snap",
+                BlasterMode::BlasterRifle | BlasterMode::HeavyRepeater => "rk_blaster_sniper",
+            };
             BlasterShotRequest {
                 kind: BlasterShotKind::SniperShot,
                 mode: self.mode,
@@ -640,7 +645,7 @@ impl BlasterCombatState {
                 close_range_penalty: 0,
                 laser_lock_glint: true,
                 chips_guard_on_graze: false,
-                anim_clip: "rk_blaster_sniper",
+                anim_clip: sniper_clip,
                 emitted_at_s: now_s,
             }
         } else {
@@ -652,6 +657,11 @@ impl BlasterCombatState {
                 _ => 12,
             };
             self.shot_cooldown_s = 0.54 * qd_cd_scale;
+            let power_clip = match self.mode {
+                BlasterMode::DualPistols => "rk_blaster_dual_power",
+                BlasterMode::SinglePistol => "rk_blaster_pistol_rapid",
+                BlasterMode::BlasterRifle | BlasterMode::HeavyRepeater => "rk_blaster_power",
+            };
             BlasterShotRequest {
                 kind: BlasterShotKind::PowerBlast,
                 mode: self.mode,
@@ -675,7 +685,7 @@ impl BlasterCombatState {
                 close_range_penalty: 0,
                 laser_lock_glint: false,
                 chips_guard_on_graze: true,
-                anim_clip: "rk_blaster_power",
+                anim_clip: power_clip,
                 emitted_at_s: now_s,
             }
         };
@@ -1641,12 +1651,14 @@ impl CompanionCombatBrain {
             let move_speed = 5.6;
             self.advance_toward(dest_pos, move_speed * dt);
             if self.evade_cooldown_s <= 0.0 {
+                // `lateral = (-dir.y, dir.x)` points LEFT when `flank_sign >= 0`, RIGHT when `< 0`.
+                let evade_clip = if self.flank_sign >= 0.0 { "rk_evade_l" } else { "rk_evade_r" };
                 self.evade_cooldown_s = 1.5;
                 self.flank_sign = -self.flank_sign;
                 actions.push(CompanionAction::SidestepEvade {
                     dest_pos,
                     face_yaw_rad: face_yaw,
-                    clip: "rk_evade_side",
+                    clip: evade_clip,
                 });
             } else {
                 actions.push(CompanionAction::MoveTo {
@@ -1714,7 +1726,7 @@ impl CompanionCombatBrain {
             }
         }
 
-        // 2. Active Rapid Shot follow-up burst pumping.
+        // 2. Active Rapid Shot follow-up burst pumping (controlled 2-bolt cadence, no Sneak Attack double-dip).
         if self.burst_shots_remaining > 0 {
             self.burst_timer_s -= dt * inspire.tempo_mult;
             if self.burst_timer_s <= 0.0 {
@@ -1729,11 +1741,12 @@ impl CompanionCombatBrain {
                     inspire,
                     is_atton,
                     false,
+                    false,
                 );
                 actions.push(bolt);
                 self.burst_shots_remaining -= 1;
                 if self.burst_shots_remaining > 0 {
-                    self.burst_timer_s = 0.11;
+                    self.burst_timer_s = 0.18;
                 } else {
                     self.burst_target_idx = None;
                 }
@@ -1754,18 +1767,19 @@ impl CompanionCombatBrain {
                 inspire,
                 is_atton,
                 is_sniper,
+                true,
             );
             actions.push(shot);
 
             if is_sniper {
-                self.attack_cooldown_s = 1.35;
+                self.attack_cooldown_s = 2.30;
                 self.burst_shots_remaining = 0;
                 self.burst_target_idx = None;
             } else {
-                // Queue 2 follow-up Rapid Shot bolts (3-bolt burst total).
-                self.attack_cooldown_s = 1.15;
-                self.burst_shots_remaining = 2;
-                self.burst_timer_s = 0.11;
+                // Queue 1 follow-up Rapid Shot bolt (measured 2-bolt tactical burst instead of 3-bolt hose).
+                self.attack_cooldown_s = 1.85;
+                self.burst_shots_remaining = 1;
+                self.burst_timer_s = 0.18;
                 self.burst_target_idx = Some(target_idx);
             }
         }
@@ -1773,6 +1787,7 @@ impl CompanionCombatBrain {
         actions
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_companion_blaster_shot(
         &mut self,
         target_idx: usize,
@@ -1781,20 +1796,22 @@ impl CompanionCombatBrain {
         inspire: InspireFollowersBuff,
         is_atton: bool,
         is_sniper: bool,
+        allow_sneak: bool,
     ) -> CompanionAction {
         let lvl = companion_level.max(1) as i32;
         let base_dmg = if is_sniper {
-            24 + lvl * 2
+            14 + lvl
         } else {
-            15 + lvl
+            7 + (lvl / 2)
         };
 
-        // Atton applies Scoundrel Sneak Attack whenever target is stunned, knocked down, or flanked!
-        let sneak_bonus = if is_atton {
+        // Atton applies Scoundrel Sneak Attack once per volley (opening/sniper bolt) whenever the
+        // target is stunned, knocked down, or flanked — rewarding tactical setup without shredding rooms!
+        let sneak_bonus = if is_atton && allow_sneak {
             let flank = is_blaster_flank_angle(self.pos, target.pos, target.facing_rad);
             if is_sneak_attack_eligible(target.stunned, target.knocked_down, flank) {
                 let sneak_tier = (1 + (companion_level / 3)).clamp(1, 6);
-                let die_roll = 4; // steady Scoundrel d6 roll average
+                let die_roll = 2; // balanced real-time Scoundrel bonus per tier
                 sneak_attack_bonus_damage(sneak_tier, die_roll)
             } else {
                 0
@@ -1802,12 +1819,14 @@ impl CompanionCombatBrain {
         } else {
             0
         };
-        self.last_shot_sneak_bonus_dmg = sneak_bonus;
+        if allow_sneak {
+            self.last_shot_sneak_bonus_dmg = sneak_bonus;
+        }
 
-        let base_crit = if is_sniper { 0.30 } else { 0.12 };
+        let base_crit = if is_sniper { 0.24 } else { 0.10 };
         let crit_chance = (base_crit + inspire.crit_chance_bonus).clamp(0.05, 0.90);
         let is_crit = self.next_unit_f32() < crit_chance;
-        let crit_mult = if is_crit { if is_sniper { 2.0 } else { 1.65 } } else { 1.0 };
+        let crit_mult = if is_crit { if is_sniper { 1.75 } else { 1.50 } } else { 1.0 };
 
         let dmg = (((base_dmg + sneak_bonus) as f32) * inspire.dmg_mult * crit_mult).round() as i32;
 
@@ -1852,12 +1871,13 @@ impl CompanionCombatBrain {
                     self.pos.z,
                 );
                 self.advance_toward(dest_pos, 6.2 * dt);
+                let evade_clip = if self.flank_sign >= 0.0 { "rk_evade_l" } else { "rk_evade_r" };
                 self.evade_cooldown_s = 1.45;
                 self.flank_sign = -self.flank_sign;
                 actions.push(CompanionAction::SidestepEvade {
                     dest_pos,
                     face_yaw_rad: face_yaw,
-                    clip: "rk_evade_side",
+                    clip: evade_clip,
                 });
             } else {
                 let guard_dur = 0.55;
@@ -1913,17 +1933,17 @@ impl CompanionCombatBrain {
             self.combo_index = (step + 1) % ECHANI_COMBO_CLIPS.len();
 
             let (step_mult, base_poise, base_cd) = match step {
-                0 => (0.92f32, 14.0f32, 0.46f32), // rk_jab
-                1 => (1.06f32, 18.0f32, 0.52f32), // rk_cross
-                2 => (1.24f32, 28.0f32, 0.66f32), // rk_roundhouse
-                _ => (1.38f32, 34.0f32, 0.86f32), // rk_knee
+                0 => (0.90f32, 10.0f32, 0.95f32), // rk_jab
+                1 => (1.02f32, 13.0f32, 1.05f32), // rk_cross
+                2 => (1.16f32, 18.0f32, 1.25f32), // rk_roundhouse
+                _ => (1.28f32, 22.0f32, 1.50f32), // rk_knee
             };
 
             let lvl = ctx.companion_level.max(1) as f32;
-            let raw_dmg = (16.0 + lvl * 1.4) * step_mult;
-            let crit_chance = (0.14 + inspire.crit_chance_bonus).clamp(0.05, 0.90);
+            let raw_dmg = (9.0 + lvl * 0.75) * step_mult;
+            let crit_chance = (0.12 + inspire.crit_chance_bonus).clamp(0.05, 0.90);
             let is_crit = self.next_unit_f32() < crit_chance;
-            let crit_mult = if is_crit { 1.75 } else { 1.0 };
+            let crit_mult = if is_crit { 1.55 } else { 1.0 };
 
             let dmg = (raw_dmg * inspire.dmg_mult * crit_mult).round() as i32;
             let poise_dmg = base_poise * (1.0 + 0.04 * inspire.tier as f32);
@@ -1994,15 +2014,15 @@ impl CompanionCombatBrain {
             self.combo_index = (step + 1) % JEDI_COMPANION_CLIPS.len();
 
             let (step_mult, base_poise, base_cd) = match step {
-                0 => (1.00f32, 16.0f32, 0.56f32),
-                1 => (1.12f32, 20.0f32, 0.62f32),
-                _ => (1.32f32, 32.0f32, 0.85f32),
+                0 => (0.95f32, 12.0f32, 1.10f32),
+                1 => (1.08f32, 15.0f32, 1.25f32),
+                _ => (1.24f32, 22.0f32, 1.55f32),
             };
             let lvl = ctx.companion_level.max(1) as f32;
-            let raw_dmg = (18.0 + lvl * 1.6) * step_mult;
-            let crit_chance = (0.12 + inspire.crit_chance_bonus).clamp(0.05, 0.90);
+            let raw_dmg = (10.0 + lvl * 0.85) * step_mult;
+            let crit_chance = (0.10 + inspire.crit_chance_bonus).clamp(0.05, 0.90);
             let is_crit = self.next_unit_f32() < crit_chance;
-            let dmg = (raw_dmg * inspire.dmg_mult * if is_crit { 1.80 } else { 1.0 }).round() as i32;
+            let dmg = (raw_dmg * inspire.dmg_mult * if is_crit { 1.55 } else { 1.0 }).round() as i32;
 
             self.attack_cooldown_s = base_cd;
             actions.push(CompanionAction::MeleeStrike {
@@ -2662,9 +2682,9 @@ mod tests {
 
         assert!(dmg5 > dmg0, "Inspire Tier 5 dmg ({dmg5}) must exceed Tier 0 dmg ({dmg0})");
 
-        // After 0.36 s, Tier 5 (0.36 * 1.30 = 0.468 >= 0.46) recovers faster than Tier 0!
-        let _ = hm0.update(0.36, &ctx0_with_tier(&ctx0, 0), &[enemy]);
-        let acts5 = hm5.update(0.36, &ctx0_with_tier(&ctx0, 5), &[enemy]);
+        // After 0.78 s, Tier 5 (0.78 * 1.30 = 1.014 >= 0.95) recovers faster than Tier 0!
+        let _ = hm0.update(0.78, &ctx0_with_tier(&ctx0, 0), &[enemy]);
+        let acts5 = hm5.update(0.78, &ctx0_with_tier(&ctx0, 5), &[enemy]);
         assert!(hm0.attack_cooldown_s > 0.0);
         assert!(
             acts5.iter().any(|a| matches!(a, CompanionAction::MeleeStrike { .. })),
@@ -2727,7 +2747,7 @@ mod tests {
 
         let mut saw_rapid_bolts = 0u32;
         let mut saw_sniper = false;
-        for _ in 0..80 {
+        for _ in 0..160 {
             for a in atton.update(0.05, &ctx, &[enemy]) {
                 if let CompanionAction::FireBlaster { is_sniper, .. } = a {
                     if is_sniper {
@@ -2738,7 +2758,7 @@ mod tests {
                 }
             }
         }
-        assert!(saw_rapid_bolts >= 6, "Atton should emit Rapid Shot bursts, got {saw_rapid_bolts}");
+        assert!(saw_rapid_bolts >= 4, "Atton should emit measured Rapid Shot bursts, got {saw_rapid_bolts}");
         assert!(saw_sniper, "Atton should cycle SniperShot volleys cleanly");
     }
 
@@ -2782,5 +2802,99 @@ mod tests {
         let mut c = *base;
         c.inspire_tier = tier;
         c
+    }
+
+    #[test]
+    fn companion_clip_constants_and_evade_clips_exist_in_authored_pack() {
+        // 1. Directional evade clips alternate between rk_evade_l / rk_evade_r (never nonexistent rk_evade_side!).
+        let mut atton = CompanionCombatBrain::new(CompanionRole::AttonGunslinger, Vec3::new(2.0, 0.0, 0.0));
+        let enemy = CompanionEnemySnapshot {
+            pos: Vec3::ZERO,
+            facing_rad: 0.0,
+            hp: 300,
+            max_hp: 300,
+            alive: true,
+            aggroed: true,
+            stunned: false,
+            knocked_down: false,
+            telegraphing_heavy: true,
+        };
+        let ctx = CompanionUpdateContext {
+            player_pos: Vec3::new(-2.0, 0.0, 0.0),
+            player_facing_rad: 0.0,
+            camera_forward_xy: Vec3::X,
+            player_target_idx: Some(0),
+            in_dialog: false,
+            combat_active: true,
+            inspire_tier: 0,
+            companion_level: 10,
+        };
+        let acts = atton.update(0.05, &ctx, &[enemy]);
+        let evade_clip = acts
+            .iter()
+            .find_map(|a| match a {
+                CompanionAction::SidestepEvade { clip, .. } => Some(*clip),
+                _ => None,
+            })
+            .expect("Atton should sidestep evade when rushed < 3.8 m");
+        assert!(
+            matches!(evade_clip, "rk_evade_l" | "rk_evade_r"),
+            "SidestepEvade must emit directional rk_evade_l/rk_evade_r, got {evade_clip:?}"
+        );
+
+        let mut hm = CompanionCombatBrain::new(CompanionRole::HandmaidenEchani, Vec3::new(1.5, 0.0, 0.0));
+        let hm_acts = hm.update(0.05, &ctx, &[enemy]);
+        let hm_evade_clip = hm_acts
+            .iter()
+            .find_map(|a| match a {
+                CompanionAction::SidestepEvade { clip, .. } => Some(*clip),
+                _ => None,
+            })
+            .expect("Handmaiden should sidestep evade heavy telegraph");
+        assert!(
+            matches!(hm_evade_clip, "rk_evade_l" | "rk_evade_r"),
+            "Handmaiden SidestepEvade must emit directional rk_evade_l/rk_evade_r, got {hm_evade_clip:?}"
+        );
+
+        // 2. Verify EVERY companion & Gun-Fu clip constant exists in `pack/s_redeemed_combat.mdl` when present!
+        let pack_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pack/s_redeemed_combat.mdl");
+        if !pack_path.is_file() {
+            return;
+        }
+        let mdl = std::fs::read(&pack_path).expect("read s_redeemed_combat.mdl");
+        let mdx = std::fs::read(pack_path.with_extension("mdx")).unwrap_or_default();
+        let model = tsl_formats::mdl::Model::load(&mdl, &mdx).expect("load s_redeemed_combat.mdl");
+        let clip_names: std::collections::HashSet<String> =
+            model.animations.iter().map(|a| a.name.to_ascii_lowercase()).collect();
+
+        for &clip in ECHANI_COMBO_CLIPS
+            .iter()
+            .chain(JEDI_COMPANION_CLIPS.iter())
+            .chain(
+                [
+                    "rk_evade_l",
+                    "rk_evade_r",
+                    "rk_evade_b",
+                    "rk_blaster_pistol_snap",
+                    "rk_blaster_pistol_rapid",
+                    "rk_blaster_dual_snap",
+                    "rk_blaster_dual_rapid",
+                    "rk_blaster_dual_power",
+                    "rk_blaster_dual_sniper",
+                    "rk_blaster_rifle_snap",
+                    "rk_blaster_rifle_rapid",
+                    "rk_blaster_power",
+                    "rk_blaster_sniper",
+                    "rk_gunkata_pistol_whip",
+                    "rk_gunkata_rifle_butt",
+                ]
+                .iter(),
+            )
+        {
+            assert!(
+                clip_names.contains(clip),
+                "Clip constant {clip:?} in redeemed_gunfu.rs does NOT exist in pack/s_redeemed_combat.mdl!"
+            );
+        }
     }
 }

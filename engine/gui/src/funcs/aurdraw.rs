@@ -190,10 +190,13 @@ pub fn open_viewport(w: &mut dyn World, _: u32, args: &[u32]) -> Res<u32> {
     if refused {
         return Ok(0);
     }
-    let d = depth(w)?;
-    let px = (w.ri16(entry(d))? as i32).wrapping_add(x) as i16;
-    let d = depth(w)?;
-    let py = (w.ri16(entry(d) + 2)? as i32).wrapping_add(y) as i16;
+    let cur_d = depth(w)?;
+    // vp::ENTRIES holds 10 entries (indices 0..=9) before buf::DATA at 0x00a3_0a30.
+    if cur_d < 0 || cur_d >= 9 {
+        return Ok(0);
+    }
+    let px = (w.ri16(entry(cur_d))? as i32).wrapping_add(x) as i16;
+    let py = (w.ri16(entry(cur_d) + 2)? as i32).wrapping_add(y) as i16;
     let d = (w.r16(vp::DEPTH)?).wrapping_add(1);
     w.w16(vp::DEPTH, d)?;
     let e = entry(d as i16 as i32);
@@ -243,6 +246,9 @@ pub fn open_viewport(w: &mut dyn World, _: u32, args: &[u32]) -> Res<u32> {
 /// first).
 pub fn close_viewport(w: &mut dyn World, _: u32, _: &[u32]) -> Res<u32> {
     if w.r32(NO_DRAW)? != 0 {
+        return Ok(0);
+    }
+    if depth(w)? <= 0 {
         return Ok(0);
     }
     let d = (w.r16(vp::DEPTH)?).wrapping_sub(1);
@@ -400,7 +406,7 @@ pub fn string_draw(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
         }
     }
     let fs = aurstring::font_scale(w)?;
-    let bound = if w.r32(this + s::FONT_3X)? != 0 && wide(fs) > TWO {
+    let bound = if w.r32(this + s::FONT_3X)? != 0 && wide(fs) >= TWO {
         fonts[2]
     } else if w.r32(this + s::FONT_2X)? != 0 && wide(fs) > 1.0 {
         fonts[1]
@@ -445,7 +451,7 @@ pub fn string_draw(w: &mut dyn World, this: u32, args: &[u32]) -> Res<u32> {
             let mut sum: i16 = 0;
             let mut q = w.r32(this + s::TEXT)?;
             while w.r8(q)? != 0 {
-                let c = w.r8(p)?;
+                let c = w.r8(q)?;
                 let lr = cell(w, info, font::LOWER_RIGHT, c, 0)?;
                 let ul = cell(w, info, font::UPPER_LEFT, c, 0)?;
                 let texw = wide(w.rf32(info + font::TEXTURE_WIDTH)?);
@@ -876,14 +882,12 @@ pub fn image_draw_buffered_float(w: &mut dyn World, this: u32, args: &[u32]) -> 
     let Some(c) = corners(flip) else {
         return Err(Stop::Declined("an image flipped both ways"));
     };
-    if angle < 0.0 {
-        angle = (wide(angle) + 360.0) as f32;
-    }
-    let turns = ftol((wide(angle) + 45.0) / 90.0);
-    if !(0..=3).contains(&turns) {
+    if !angle.is_finite() {
         return Err(Stop::Declined("a buffered image turned past three quarters"));
     }
-    let idx = turned(c, turns as u8);
+    angle = wide(angle).rem_euclid(360.0) as f32;
+    let turns = ftol((wide(angle) + 45.0) / 90.0).rem_euclid(4) as u8;
+    let idx = turned(c, turns);
     let (z0, z1) = (0.0f32, 0.0f32);
     let right = (wide(x) + wide(ww)) as f32;
     let top = (1.0 - wide(y)) as f32;
@@ -1299,5 +1303,29 @@ mod tests {
         let us: Vec<f32> = texcoords(&w.take()).iter().map(|t| t[0]).step_by(4).collect();
         let cell = |c: u32| (((c % 16) as f32 / 16.0) as f64 - INSET as f32 as f64) as f32;
         assert_eq!(us, [cell(0x41), cell(0x42), cell(0x2d), cell(0x43), cell(0x44)]);
+    }
+
+    #[test]
+    fn viewport_stack_caps_overflow_and_underflow_and_buffered_angles_wrap() {
+        let mut host = TestHost;
+        let mut w = DrawWorld::new(&mut host, 640, 480).unwrap();
+        let none = colour(&mut w, [-1.0; 3]);
+        // Closing at depth 0 must be a safe no-op (no underflow).
+        assert_eq!(close_viewport(&mut w, 0, &[]).unwrap(), 0);
+        assert_eq!(w.ri16(vp::DEPTH).unwrap(), 0);
+        // Opening > 9 nested viewports must refuse instead of overflowing into buf::DATA.
+        for _ in 0..9 {
+            assert_eq!(open_viewport(&mut w, 0, &[0, 0, 100, 100, none, 0, 1.0f32.to_bits()]).unwrap(), 1);
+        }
+        assert_eq!(w.ri16(vp::DEPTH).unwrap(), 9);
+        assert_eq!(open_viewport(&mut w, 0, &[0, 0, 100, 100, none, 0, 1.0f32.to_bits()]).unwrap(), 0);
+        assert_eq!(w.ri16(vp::DEPTH).unwrap(), 9);
+
+        // Buffered image rotation near 360 deg and negative angles must not fail with Stop::Declined.
+        for angle in [-90.0f32, -1.0, 315.0, 359.0, 360.0] {
+            w.draw(&Draw::Buffered { name: b"tex".to_vec(), x: 0, y: 0, w: 16, h: 16, flip: 0, angle, color: [-1.0; 3], alpha: 1.0 }).unwrap();
+        }
+        w.draw(&Draw::Flush { alpha: 1.0 }).unwrap();
+        assert!(!w.take().is_empty());
     }
 }

@@ -309,7 +309,11 @@ fn apply_update(w: &mut MemWorld<ResHost>, g: &mut Game, u: &Update) -> Res<()> 
                 w.wbits(f + tsl_gui::obj::control::FLAGS, tsl_gui::obj::control::HIGHLIGHTS, tsl_gui::obj::control::HIGHLIGHTS)?;
             }
         }
-        Update::Selectable { .. } => {}
+        Update::Selectable { slot, on } => {
+            if let Some(card) = Ctl::Hand(*slot).tag().and_then(|t| g.p.get(&t)) {
+                w.w32(card + pd::at::SELECTABLE, u32::from(*on))?;
+            }
+        }
     }
     Ok(())
 }
@@ -456,8 +460,9 @@ impl PazaakUi {
         };
         let side_at = |i: usize| side.get(i).copied().unwrap_or(-1) as i32;
         for i in 0..24 {
-            // The 24th word the engine reads is the table's : the side deck's first card.
-            let n = if i < 23 { counts.get(i).copied().unwrap_or(0) as i32 } else { side_at(0) };
+            // Only 23 side-deck card kinds (0..23) exist; slot 23 (BTN_AVAIL35) is unused and
+            // must stay blank/disabled rather than leaking `side_at(0)` as a bogus main-deck card.
+            let n = if i < 23 { counts.get(i).copied().unwrap_or(0) as i32 } else { 0 };
             s.avail[i] = if n == 0 { -1 } else { n };
             if n == 0 {
                 // on the card: a card the player doesn't own is blank.
@@ -469,7 +474,7 @@ impl PazaakUi {
         for i in 0..10 {
             let kind = side_at(i);
             s.chosen[i] = Card::new(kind);
-            if kind < 0 || s.avail.get(kind as usize).is_none_or(|&n| n < 1) {
+            if !(0..23).contains(&kind) || s.avail.get(kind as usize).is_none_or(|&n| n < 1) {
                 s.chosen[i] = EMPTY;
             } else {
                 s.avail[kind as usize] -= 1;
@@ -484,7 +489,7 @@ impl PazaakUi {
             let n = s.avail[i];
             let text = if n < 0 { Vec::new() } else { n.to_string().into_bytes() };
             gui_menu::set_text(w, p, &format!("LBL_AVAILNUM{r}{c}"), &text)?;
-            if n == 0 {
+            if n <= 0 {
                 gui_menu::set_color(w, p, &format!("LBL_AVAIL{r}{c}"), GREY)?;
                 set_enabled(w, p, &format!("BTN_AVAIL{r}{c}"), false)?;
             }
@@ -507,7 +512,7 @@ impl PazaakUi {
     /// : the card of kind `kind` into chosen slot `at` (the first free when negative).
     fn choose(&mut self, w: &mut MemWorld<ResHost>, kind: usize, at: i32) -> Res<bool> {
         let Some(Which::Start(s)) = &mut self.which else { return Ok(false) };
-        if kind >= 24 || s.avail[kind] <= 0 {
+        if kind >= 23 || s.avail[kind] <= 0 {
             return Ok(false);
         }
         let mut at = at;
@@ -536,7 +541,7 @@ impl PazaakUi {
     fn unchoose(&mut self, w: &mut MemWorld<ResHost>, at: usize) -> Res<bool> {
         let Some(Which::Start(s)) = &mut self.which else { return Ok(false) };
         let kind = s.chosen[at].kind;
-        if kind < 0 {
+        if !(0..23).contains(&kind) {
             return Ok(false);
         }
         s.can_accept = false;
@@ -681,6 +686,7 @@ impl PazaakUi {
                     {
                         g.display.selectable[i] = false;
                         let card = g.p.panel + pd::at::HAND + slot as u32 * pd::at::CARD;
+                        w.w32(card + pd::at::SELECTABLE, 0)?;
                         w.vcall(card, gui_menu::V_SET_ACTIVE, &[0])?;
                         w.reset_scratch();
                     }
@@ -964,7 +970,9 @@ impl PazaakUi {
                 self.apply(w, runner, fx)?;
             }
             Then::Forfeit => {
+                // Quitting from the Wager Popup (before confirming any wager) must not deduct credits.
                 let wager = match &self.which {
+                    Some(Which::Start(s)) if s.wager.is_some() => 0,
                     Some(Which::Start(s)) => s.game.wager,
                     Some(Which::Game(g)) => g.seq.game.wager,
                     None => 0,
@@ -1023,14 +1031,25 @@ impl PazaakUi {
         };
         w.reset_scratch();
         let tut_on = self.tut.enabled;
-        let fx = {
+        let (fx, sync_ai_lights) = {
             let Some(Which::Game(g)) = &mut self.which else { return Ok(()) };
+            let prev_state = g.seq.state;
+            let prev_starter = g.seq.starter;
             let mut rng = self.rng.clone();
             // A window a step puts up (ShowHelp does nothing while the tutorial is off) stops the next step: the game's front test sees it at once.
             let fx = g.seq.update_front(dt, &mut || rng.next(), &mut |fx| front && !fx.iter().any(|e| matches!(e, Effect::Tutorial(_) | Effect::TutorialPages(_) if tut_on) || matches!(e, Effect::ShowMessage(_))));
             self.rng = rng;
-            fx
+            // Defensive Set 2+ turn-light sync if sequence jumped 0 -> >=6 on AI start without emitting Lights(false).
+            let sync_ai_lights = prev_state == 0 && prev_starter == 0 && g.seq.state >= 6 && !fx.iter().any(|e| matches!(e, Effect::Lights(_)));
+            (fx, sync_ai_lights)
         };
+        if sync_ai_lights {
+            if let Some(Which::Game(g)) = &self.which {
+                let (plr, npc) = tsl_pazaak::sequence::light_fills(false);
+                gui_menu::set_fill(w, &g.p, "LBL_PLRTURN", plr)?;
+                gui_menu::set_fill(w, &g.p, "LBL_NPCTURN", npc)?;
+            }
+        }
         self.apply(w, runner, fx)
     }
 
@@ -1257,8 +1276,11 @@ impl PazaakUi {
         {
             let Some(Which::Game(g)) = &mut self.which else { return Ok(false) };
             if let Some(n) = tag.strip_prefix("BTN_PLRSIDE") {
-                g.seq.play_card(n.parse().unwrap_or(9), &mut fx);
-                hand_click = true;
+                // Guard against playing a hand card on top of an auto-stood 20 during the 0.4s delay.
+                if g.seq.game.a.stand == 0 {
+                    g.seq.play_card(n.parse().unwrap_or(9), &mut fx);
+                    hand_click = true;
+                }
             } else if let Some(n) = tag.strip_prefix("BTN_FLIP") {
                 g.seq.flip_button(HandControl { id: n.parse::<i32>().unwrap_or(0).min(3), is_card: true }, &mut fx);
             } else if let Some(n) = tag.strip_prefix("BTN_CHANGE") {
@@ -1316,8 +1338,14 @@ impl PazaakUi {
             }
             return Ok(());
         }
-        // The GUI manager hands Escape's 0xdf to the panel as back (0x28).
-        let event = if event == gui_menu::EV_ESCAPE { gui_menu::EV_BACK } else { event };
+        // The GUI manager hands Escape's 0xdf to the panel as back (0x28), and arrow keys
+        // EV_LEFT/EV_RIGHT (0x33/0x34 from gui_menu::menu_event) translate to Pazaak's 0x2f/0x30.
+        let event = match event {
+            gui_menu::EV_ESCAPE => gui_menu::EV_BACK,
+            gui_menu::EV_LEFT => 0x2f,
+            gui_menu::EV_RIGHT => 0x30,
+            e => e,
+        };
         if matches!(&self.which, Some(Which::Start(s)) if s.wager.is_some()) {
             return self.wager_event(w, runner, event);
         }
@@ -1568,7 +1596,9 @@ impl PazaakUi {
                     };
                     let mut fx = Vec::new();
                     if let Some(Which::Game(g)) = &mut self.which {
-                        g.seq.hand_drop(HandControl { id: slot.min(3) as i32, is_card: true }, onto, &mut fx);
+                        if onto == tsl_pazaak::Onto::FlipZone || g.seq.game.a.stand == 0 {
+                            g.seq.hand_drop(HandControl { id: slot.min(3) as i32, is_card: true }, onto, &mut fx);
+                        }
                     }
                     self.apply(w, runner, fx)?;
                 }

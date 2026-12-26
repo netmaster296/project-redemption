@@ -160,7 +160,7 @@ impl Source {
         }
         let image = self.image.as_deref().unwrap_or_default();
         let (offset, size) = (span.offset as usize, span.size as usize);
-        if offset + size > image.len() {
+        if offset.checked_add(size).is_none_or(|end| end > image.len()) {
             return Err(Error::Format(format!("{}: {resref}.{restype} runs past the end", self.name)));
         }
         Ok(Some((image, offset, size)))
@@ -188,8 +188,11 @@ pub fn overlays() -> Vec<PathBuf> {
 /// `ResMan::add(.., Kind::Encapsulated, 2)` in place of the install's module files.
 pub fn overlay_module(module: &str) -> Option<String> {
     overlays().into_iter().find_map(|dir| {
-        let base = dir.join("modules").join(module.to_ascii_lowercase());
-        base.with_extension("mod").is_file().then(|| format!("FULLPATH:{}", base.display()))
+        let file = tsl_formats::install::resolve_path_ci(&dir, &format!("modules/{}.mod", module.to_ascii_lowercase()));
+        file.is_file().then(|| {
+            let base = file.with_extension("");
+            format!("FULLPATH:{}", base.display())
+        })
     })
 }
 
@@ -197,7 +200,7 @@ pub fn overlay_module(module: &str) -> Option<String> {
 /// overlays are searched first; the newest overlay ends up in front).
 pub fn add_overlay_overrides(resman: &mut ResMan) -> Result<()> {
     for dir in overlays().iter().rev() {
-        let folder = dir.join("override");
+        let folder = tsl_formats::install::resolve_path_ci(dir, "override");
         if folder.is_dir() {
             resman.add(&format!("FULLPATH:{}", folder.display()), Kind::Directory, 0)?;
         }
@@ -209,6 +212,14 @@ pub fn add_overlay_overrides(resman: &mut ResMan) -> Result<()> {
 pub fn read_location(location: &Location) -> Result<Vec<u8>> {
     let Some(size) = location.size else { return Ok(fs::read(&location.path)?) };
     let mut file = File::open(&location.path)?;
+    let file_len = file.metadata()?.len();
+    if location.offset.checked_add(size as u64).is_none_or(|end| end > file_len) {
+        return Err(Error::Format(format!(
+            "{}: {size} bytes at {:#x} runs past the end ({file_len:#x})",
+            location.path.display(),
+            location.offset
+        )));
+    }
     file.seek(SeekFrom::Start(location.offset))?;
     let mut bytes = vec![0; size as usize];
     file.read_exact(&mut bytes)?;
@@ -273,10 +284,13 @@ impl ResMan {
         }
         let base = self.resolve(name);
         match kind {
-            Kind::KeyFile => Some(base.with_extension("key")),
-            Kind::Image => Some(base.with_extension("rim")),
-            Kind::Directory => Some(base),
-            Kind::Encapsulated => ENCAPSULATED_EXTENSIONS.iter().map(|ext| base.with_extension(ext)).find(|p| p.is_file()),
+            Kind::KeyFile => Some(tsl_formats::install::resolve_existing_ci(&base.with_extension("key"))),
+            Kind::Image => Some(tsl_formats::install::resolve_existing_ci(&base.with_extension("rim"))),
+            Kind::Directory => Some(tsl_formats::install::resolve_existing_ci(&base)),
+            Kind::Encapsulated => ENCAPSULATED_EXTENSIONS
+                .iter()
+                .map(|ext| tsl_formats::install::resolve_existing_ci(&base.with_extension(ext)))
+                .find(|p| p.is_file()),
         }
         .filter(|p| p.exists())
     }
@@ -296,12 +310,7 @@ impl ResMan {
         let at = match list.iter().position(|s| s.name.eq_ignore_ascii_case(name)) {
             Some(i) => {
                 let handle = list[i].handle;
-                let old = std::mem::replace(&mut list[i], Source { handle, ..source });
-                // The game leaks a RIM's image when it rebuilds the table ("this RIM is being
-                // leaked"), since resources may still point into it; so must we.
-                if let Some(image) = old.image {
-                    std::mem::forget(image);
-                }
+                let _old = std::mem::replace(&mut list[i], Source { handle, ..source });
                 i
             }
             None => {
@@ -451,7 +460,11 @@ impl ResMan {
                 Content::Directory { index }
             }
             (Some(path), Kind::KeyFile) => index_key_file(&self.root, path)?,
-            (Some(path), Kind::Directory) => Content::Directory { index: index_directory(path)? },
+            (Some(path), Kind::Directory) => {
+                let include_subdirs = (name.len() >= 8 && name[..8].eq_ignore_ascii_case("OVERRIDE"))
+                    || path.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("override"));
+                Content::Directory { index: index_directory(path, include_subdirs)? }
+            }
             (Some(path), Kind::Encapsulated | Kind::Image) => {
                 let archive = Archive::open(path)?;
                 let mut index = HashMap::with_capacity(archive.entries.len());
@@ -470,13 +483,16 @@ impl ResMan {
 /// a name appears more than once, the first key entry wins, as in the game's key table.
 fn index_key_file(root: &Path, key_path: &Path) -> Result<Content> {
     let key = key::parse(&fs::read(key_path)?)?;
+    if key.bifs.len() > u16::MAX as usize {
+        return Err(Error::Format(format!("{}: too many BIF entries ({})", key_path.display(), key.bifs.len())));
+    }
     let mut files = Vec::with_capacity(key.bifs.len());
     // Fast O(N) single-pass BIF table index: avoid re-scanning all 33k key entries per BIF or
     // building temporary String/ResRef HashMaps for each archive.
     let mut bif_tables: Vec<Vec<(u32, u32)>> = Vec::with_capacity(key.bifs.len());
     let mut bif_sparse: Vec<HashMap<u32, (u32, u32)>> = Vec::with_capacity(key.bifs.len());
     for b in &key.bifs {
-        let path = root.join(&b.path);
+        let path = tsl_formats::install::resolve_path_ci(root, &b.path);
         let raw = bif::read_table_entries(&path)?;
         let sequential = raw.iter().enumerate().all(|(i, &(id, _, _))| id as usize == i);
         if sequential {
@@ -494,6 +510,9 @@ fn index_key_file(root: &Path, key_path: &Path) -> Result<Content> {
     }
     let mut index = HashMap::with_capacity(key.entries.len());
     for e in &key.entries {
+        let Ok(file_idx) = u16::try_from(e.bif) else {
+            return Err(Error::Format(format!("{}: BIF index {} exceeds u16", key_path.display(), e.bif)));
+        };
         let lookup = if !bif_tables[e.bif].is_empty() {
             bif_tables[e.bif].get(e.index as usize).copied()
         } else {
@@ -502,7 +521,7 @@ fn index_key_file(root: &Path, key_path: &Path) -> Result<Content> {
         if let Some((offset, size)) = lookup {
             index
                 .entry((e.resref.clone(), e.restype))
-                .or_insert(Span { file: e.bif as u16, offset, size });
+                .or_insert(Span { file: file_idx, offset, size });
         }
     }
     Ok(Content::Packed { files, index })
@@ -552,16 +571,36 @@ fn file_name(file: &Path) -> Option<Name> {
 }
 
 /// Loose files keyed by name and type. Names longer than a ResRef can hold are skipped.
-fn index_directory(path: &Path) -> Result<HashMap<Name, PathBuf>> {
+/// When `include_subdirs` is true (used for `OVERRIDE:` and overlay `override/` folders),
+/// immediate subdirectories are also scanned after top-level files so top-level entries retain
+/// precedence, matching retail KOTOR II and `keytable.rs`.
+fn index_directory(path: &Path, include_subdirs: bool) -> Result<HashMap<Name, PathBuf>> {
     let mut index = HashMap::new();
+    let mut subdirs = Vec::new();
     for entry in fs::read_dir(path)? {
         let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
+        let ft = entry.file_type()?;
+        if ft.is_file() {
+            let file = entry.path();
+            if let Some(name) = file_name(&file) {
+                index.entry(name).or_insert(file);
+            }
+        } else if include_subdirs && ft.is_dir() {
+            subdirs.push(entry.path());
         }
-        let file = entry.path();
-        if let Some(name) = file_name(&file) {
-            index.entry(name).or_insert(file);
+    }
+    if include_subdirs {
+        subdirs.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
+        for sub in subdirs {
+            let Ok(listing) = fs::read_dir(&sub) else { continue };
+            for entry in listing.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_file()) {
+                    let file = entry.path();
+                    if let Some(name) = file_name(&file) {
+                        index.entry(name).or_insert(file);
+                    }
+                }
+            }
         }
     }
     Ok(index)
@@ -759,5 +798,27 @@ mod tests {
         r.set_alias_resolver(Box::new(|alias| alias.eq_ignore_ascii_case("saves").then(|| Path::new("cloudsaves").join("7"))));
         assert_eq!(r.resolve("SAVES:000016 - Game15"), root.join("cloudsaves").join("7").join("000016 - Game15"));
         assert_eq!(r.resolve("OVERRIDE:"), root.join("override"));
+    }
+
+    #[test]
+    fn override_subdirectories_are_indexed_with_top_level_precedence() {
+        let (root, mut r) = install();
+        let sub = root.join("override").join("SubMod");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("shared.2da"), b"from_subdir").unwrap();
+        fs::write(sub.join("subonly.2da"), b"sub_unique").unwrap();
+        r.add("OVERRIDE:", Kind::Directory, 0).unwrap();
+        assert_eq!(r.read("shared", twoda()).unwrap().as_deref(), Some(&b"override"[..]));
+        assert_eq!(r.read("subonly", twoda()).unwrap().as_deref(), Some(&b"sub_unique"[..]));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn read_location_rejects_oversized_span_without_oom() {
+        let (root, _) = install();
+        let tiny = root.join("override").join("shared.2da");
+        let loc = Location { path: tiny, offset: 0, size: Some(u32::MAX) };
+        assert!(read_location(&loc).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -6,6 +6,8 @@
 pub mod anim;
 pub mod anim_runtime;
 pub mod phase_d_arcade;
+pub mod space_combat;
+pub mod space_models;
 pub mod redeemed_glb;
 pub mod app_flow;
 pub mod menu_music;

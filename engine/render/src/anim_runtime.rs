@@ -93,6 +93,10 @@ impl TslWalkmeshClamp {
     pub fn ground_height(&self, x: f32, y: f32) -> Option<f32> {
         self.inner.ground_height(x, y)
     }
+
+    pub fn ground_height_near(&self, x: f32, y: f32, ref_z: f32, max_step_up: f32) -> Option<f32> {
+        self.inner.ground_height_near(x, y, ref_z, max_step_up)
+    }
 }
 
 impl WalkmeshClamp for TslWalkmeshClamp {

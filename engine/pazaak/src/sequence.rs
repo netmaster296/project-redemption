@@ -218,7 +218,7 @@ impl Sequence {
             match state {
                 0 => {
                     if self.starter == 0 {
-                        self.state = 7;
+                        self.state = 6;
                         self.starter = 1;
                     } else {
                         self.state = 1;
@@ -247,17 +247,15 @@ impl Sequence {
                         fx.push(Effect::Tutorial(0x96e9));
                         fx.push(Effect::TutorialBeside(PLR_BOARD));
                     }
-                    if self.game.a.stand != 0 {
-                        self.timer = 0.4;
-                    }
                     let ta = self.game.a.total();
                     if ta > 0x14 {
                         fx.push(Effect::Sound("mgs_warnbust"));
                     }
-                    let b_stand = self.game.b.stand != 0;
-                    let tb = self.game.b.total();
-                    if b_stand && tb < ta && tb > -1_000_000 && ta < 0x14 && tb < 0x14 {
+                    if self.standing_ahead() {
                         self.game.a.stand = 1;
+                    }
+                    if self.game.a.stand != 0 {
+                        self.timer = 0.4;
                     }
                     self.state = 3;
                     fx.push(Effect::Refocus);
@@ -486,7 +484,7 @@ impl Sequence {
 
     /// Stand (`pressed` as End Turn's).
     pub fn stand(&mut self, pressed: bool, fx: &mut Vec<Effect>) {
-        if pressed && self.game.a.stand == 0 && (self.state == 3 || self.state == 4) {
+        if pressed && self.game.a.stand == 0 && (self.state == 3 || self.state == 4) && self.mode == 0 {
             fx.push(Effect::GuiSound(0));
             if !self.tutorial || self.game.a.total() > 0xd {
                 self.game.a.stand = 1;
@@ -510,7 +508,7 @@ impl Sequence {
 
     /// : the player plays hand card `slot`. Returns whether it was played.
     pub fn play_card(&mut self, slot: i32, fx: &mut Vec<Effect>) -> bool {
-        if !(self.state == 3 && (0..4).contains(&slot) && self.game.hand_filled(slot as usize)) {
+        if !(self.state == 3 && self.game.a.stand == 0 && (0..4).contains(&slot) && self.game.hand_filled(slot as usize)) {
             return false;
         }
         fx.push(Effect::Flash(PLAY_ZONE, CYAN));

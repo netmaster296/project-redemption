@@ -159,7 +159,11 @@ pub fn encode(frame: &Frame) -> Vec<u8> {
         Frame::Digest { hash, text } => {
             out.push(b'D');
             put_u32(&mut out, *hash);
-            let text = &text.as_bytes()[..text.len().min(MAX_TEXT)];
+            let mut end = text.len().min(MAX_TEXT);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let text = &text.as_bytes()[..end];
             put_u16(&mut out, text.len() as u16);
             out.extend_from_slice(text);
         }

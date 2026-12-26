@@ -83,22 +83,30 @@ impl Resolve for crate::ResMan {
         if colon == 0 {
             return None;
         }
-        let rest = text[colon + 1..].trim_start_matches('\\');
+        let rest = text[colon + 1..].trim_start_matches(['\\', '/']);
         let base = self.resolve(&format!("{}:{}", &text[..colon], rest));
         let ext = resource_extension(restype);
-        Some(if ext.is_empty() { base } else { crate::keytable::with_extension(&base, ext) })
+        let full = if ext.is_empty() { base } else { crate::keytable::with_extension(&base, ext) };
+        Some(tsl_formats::install::resolve_existing_ci(&full))
     }
 }
 
-/// The search pattern GetDirectoryList and GetDirectorySize build: the folder, a backslash unless
-/// it ends with one, then "*." and the extension.
+/// The search pattern GetDirectoryList and GetDirectorySize build: the folder, a path separator
+/// unless it ends with one, then "*." and the extension.
 pub fn pattern(folder: &Path, ext: &str) -> PathBuf {
-    let mut s = folder.as_os_str().to_owned();
-    if !folder.as_os_str().to_string_lossy().ends_with('\\') {
-        s.push("\\");
+    #[cfg(windows)]
+    {
+        let mut s = folder.as_os_str().to_owned();
+        if !folder.as_os_str().to_string_lossy().ends_with('\\') {
+            s.push("\\");
+        }
+        s.push(format!("*.{ext}"));
+        PathBuf::from(s)
     }
-    s.push(format!("*.{ext}"));
-    PathBuf::from(s)
+    #[cfg(not(windows))]
+    {
+        folder.join(format!("*.{ext}"))
+    }
 }
 
 /// How GetDirectoryList orders what it adds.
@@ -243,10 +251,9 @@ pub fn file_copy(resolve: &dyn Resolve, from: &[u8], to: &[u8], from_type: u16, 
     let (Some(mut source), Some(mut target)) = (source, target) else { return false };
     let mut bytes = Vec::new();
     use std::io::{Read, Write};
-    let _ = source.read_to_end(&mut bytes);
-    let _ = target.write_all(&bytes);
-    let _ = target.flush();
-    true
+    source.read_to_end(&mut bytes).is_ok()
+        && target.write_all(&bytes).is_ok()
+        && target.flush().is_ok()
 }
 
 /// CExoResMan::WipeDirectory: with `files`, every file of the folder whose name has a
@@ -473,7 +480,17 @@ mod os {
     }
 
     pub fn free_space(path: &Path) -> Option<u64> {
-        let name = wide(path);
+        // Win32 GetDiskFreeSpaceExW fails on non-existent leaf folders; walk up to the nearest
+        // existing ancestor first.
+        let mut probe = path;
+        while !probe.exists() {
+            let Some(parent) = probe.parent() else { break };
+            if parent.as_os_str().is_empty() {
+                break;
+            }
+            probe = parent;
+        }
+        let name = wide(probe);
         let (mut caller, mut total, mut free) = (0u64, 0u64, 0u64);
         // SAFETY: three out-pointers to locals.
         (unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut caller, &mut total, &mut free) } != 0).then_some(caller)
@@ -510,9 +527,15 @@ mod os {
             if !matches(wild.as_bytes(), &name) {
                 continue;
             }
-            let meta = e.metadata().ok()?;
+            let Ok(meta) = e.metadata() else { continue };
             let written = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64 / 100);
-            out.push(Found { name, attributes: if meta.is_dir() { ATTRIBUTE_DIRECTORY } else { 0 }, size_low: meta.len() as u32, written });
+            let is_dir = meta.is_dir();
+            out.push(Found {
+                name,
+                attributes: if is_dir { ATTRIBUTE_DIRECTORY } else { 0 },
+                size_low: if is_dir { 0 } else { meta.len() as u32 },
+                written,
+            });
         }
         (!out.is_empty()).then_some(out)
     }

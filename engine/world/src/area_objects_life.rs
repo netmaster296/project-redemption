@@ -555,9 +555,11 @@ fn on_linked<L: Life + ?Sized>(life: &mut L, id: u32, f: fn(&mut L, u32)) -> Res
 }
 
 pub fn aoe_destroy<L: Life + ?Sized>(a: &mut AreaOfEffect, life: &mut L) -> Result<(), Declined> {
-    if a.linked_to_object != INVALID.0 {
-        on_linked(life, a.linked_to_object, |l, id| l.linked_list_remove(id))?;
-    }
+    let linked_err = if a.linked_to_object != INVALID.0 {
+        on_linked(life, a.linked_to_object, |l, id| l.linked_list_remove(id)).err()
+    } else {
+        None
+    };
     aoe_remove_from_area(a, life);
     if a.corners.take().is_some() {
         life.free(Freed::Corners);
@@ -567,7 +569,10 @@ pub fn aoe_destroy<L: Life + ?Sized>(a: &mut AreaOfEffect, life: &mut L) -> Resu
     if life.module() {
         life.module_unfiles_tag();
     }
-    Ok(())
+    match linked_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// CSWSAreaOfEffectObject::RemoveFromArea: in an area

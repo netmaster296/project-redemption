@@ -395,11 +395,46 @@ pub fn with_world<R>(runner: &mut Runner, f: impl FnOnce(&mut PartyWorld<'_>) ->
     (out, scripts)
 }
 
-/// `with_world` for a caller with no script host: a script runs when the call is over, unobserved.
+/// Recomputes a party companion's Light/Dark alignment (`good_evil`, 0..=100) from the PC's
+/// alignment and the companion's influence (50 = base alignment, 100 = mirrors PC, 0 = opposes PC).
+pub fn refresh_companion_alignment(runner: &mut Runner, id: u32) {
+    let Some(npc) = runner.server.party.npc_of_creature(id) else { return };
+    // Kreia (NPC 6) stays locked to her scripted neutral alignment unless directly adjusted.
+    if npc == 6 {
+        return;
+    }
+    let pc = runner.server.party.creatures.first().copied().unwrap_or(OBJECT_INVALID);
+    let Some(pc_align) = runner.creature_of(pc).map(|c| c.data.stats.good_evil as i32) else { return };
+    let raw_inf = runner
+        .server
+        .party
+        .table
+        .as_ref()
+        .and_then(|t| t.influence.get(npc as usize).copied())
+        .unwrap_or(50);
+    let inf = if raw_inf < 0 { 50 } else { raw_inf.clamp(0, 100) as i32 };
+    let Some(Thing::Creature(c)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(id))) else {
+        return;
+    };
+    let base = i32::from(c.data.stats.base_alignment).clamp(0, 100) as f32;
+    let target = if inf >= 50 {
+        let t = (inf - 50) as f32 / 50.0;
+        base + (pc_align as f32 - base) * t
+    } else {
+        let t = (50 - inf) as f32 / 50.0;
+        let opp = (100 - pc_align) as f32;
+        base + (opp - base) * t
+    };
+    c.data.stats.good_evil = target.round().clamp(0.0, 100.0) as u16;
+}
+
+/// `with_world` for a caller with no script host: a script runs when the call is over under
+/// `Lenient` so unmodelled calls do not abort party/level-up scripts mid-execution.
 pub fn run<R>(runner: &mut Runner, f: impl FnOnce(&mut PartyWorld<'_>) -> R) -> R {
     let (out, scripts) = with_world(runner, f);
+    let mut lenient = crate::script::Lenient::new(&runner.scripts.defs);
     for script in scripts {
-        runner.run_script(script.as_bytes(), 0, &mut Quiet);
+        runner.run_script(script.as_bytes(), 0, &mut lenient);
     }
     out
 }
@@ -736,8 +771,8 @@ impl World for PartyWorld<'_> {
         self.not_modelled("CSWSCreature::ForceEquipClothing");
     }
 
-    fn update_alignment(&mut self, _id: u32) {
-        self.not_modelled("(alignment from influence)");
+    fn update_alignment(&mut self, id: u32) {
+        refresh_companion_alignment(self.runner, id);
     }
 
     fn remove_effects(&mut self, _id: u32) {
@@ -2236,7 +2271,8 @@ pub fn client_set_leader(runner: &mut Runner, code: i32) -> Answer<LeaderSet> {
         let script = note.split_once(' ').filter(|(name, _)| name.as_bytes() == crate::load::LEADER_CHANGE).and_then(|(name, id)| Some((name.to_string(), u32::from_str_radix(id.trim_start_matches("0x"), 16).ok()?)));
         match script {
             Some((name, id)) => {
-                runner.run_script(name.as_bytes(), id, &mut Quiet);
+                let mut lenient = crate::script::Lenient::new(&runner.scripts.defs);
+                runner.run_script(name.as_bytes(), id, &mut lenient);
                 set.scripts.push((name, id));
             }
             None => set.notes.push(note),

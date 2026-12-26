@@ -143,14 +143,8 @@ pub fn difficulty_mod(difficulty: u8) -> i32 {
 pub fn disarm_dc(trap: &Trap, difficulty: u8) -> i32 {
     let m = difficulty_mod(difficulty);
     match trap.on {
-        TrapOn::Trigger => {
-            let v = trap.disarm_dc.wrapping_add(m);
-            if v < 1 { 1 } else { v }
-        }
-        TrapOn::Door | TrapOn::Placeable => {
-            let v = (trap.disarm_dc as u8).wrapping_add(m as u8);
-            if v == 0 { 1 } else { v as i32 }
-        }
+        TrapOn::Trigger => trap.disarm_dc.saturating_add(m).max(1),
+        TrapOn::Door | TrapOn::Placeable => (trap.disarm_dc as u8 as i32 + m).clamp(1, u8::MAX as i32),
     }
 }
 
@@ -587,7 +581,10 @@ pub fn ai_action_set_mine<W: MineWorld + ?Sized>(world: &mut W, node: &Node) -> 
     }
     if world.flag(me, Flag::Faced)? == 0 {
         to_front(world, mine_kind::SET, node.group, again())?;
-        to_front(world, kind::CHANGE_FACING_OBJECT, node.group, vec![Param::Object(target_id)])?;
+        match &target {
+            None => to_front(world, kind::CHANGE_FACING_POINT, node.group, given.iter().map(|&f| Param::Float(f)).collect())?,
+            Some(_) => to_front(world, kind::CHANGE_FACING_OBJECT, node.group, vec![Param::Object(target_id)])?,
+        }
         world.call(Call::SetFlag { id: me, flag: Flag::Faced, value: 1 })?;
         return Ok(Outcome::Complete);
     }
@@ -617,13 +614,15 @@ pub fn ai_action_set_mine<W: MineWorld + ?Sized>(world: &mut W, node: &Node) -> 
         _ => None,
     });
     let mut laid = None;
+    let mut consumed = false;
     if success || critical {
         let detect_mod = world.trap_int(subtype, "DetectDCMod")?;
         let disarm_mod = world.trap_int(subtype, "DisarmDCMod")?;
         let (_, script) = world.trap_string(subtype, "TrapScript")?;
         match (on, &target) {
             (Some(on), Some(t)) => {
-                // A door or placeable takes the trap when it has none yet.
+                // A door or placeable takes the trap only when it has none yet; do not consume
+                // the mine or leak triggers when the object is already trapped.
                 if world.trap(target_id)?.ok_or(Decline)?.flag == 0 {
                     let owner = world.skill_rank(me, DEMOLITIONS)?;
                     let trap = ArmedTrap {
@@ -658,6 +657,7 @@ pub fn ai_action_set_mine<W: MineWorld + ?Sized>(world: &mut W, node: &Node) -> 
                         let event = ScriptEvent { kind: script_event::TRAP_TRIGGERED, integers: vec![1, 0, 1, severity], ..ScriptEvent::default() };
                         world.call(Call::EventAfter { ms: ARMED_EVENT_MS, caller: me, object: target_id, kind: event_kind::SCRIPT, script: Some(event) })?;
                     }
+                    consumed = true;
                 }
             }
             _ => {
@@ -684,11 +684,14 @@ pub fn ai_action_set_mine<W: MineWorld + ?Sized>(world: &mut W, node: &Node) -> 
                 world.call(Call::TriggerAddToArea { trigger, position: mine.position })?;
                 world.call(Call::AreaMineAdded { id: trigger })?;
                 laid = Some(trigger);
+                consumed = true;
             }
         }
-        use_up(world, me, item)?;
-        let module = world.module_id()?;
-        post_script(world, me, module, ScriptEvent { kind: script_event::ACTIVATE_ITEM, objects: vec![item], ..ScriptEvent::default() })?;
+        if consumed {
+            use_up(world, me, item)?;
+            let module = world.module_id()?;
+            post_script(world, me, module, ScriptEvent { kind: script_event::ACTIVATE_ITEM, objects: vec![item], ..ScriptEvent::default() })?;
+        }
     }
     if critical {
         match (&target, laid) {

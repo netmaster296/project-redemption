@@ -123,12 +123,13 @@ impl StartModule for SimStart<'_> {
     fn add_modules_directory(&mut self) {}
     fn remove_modules_directory(&mut self) {}
     fn exists(&mut self, module: &[u8], resource_type: u16) -> bool {
-        let found = module_file_exists(&self.runner.server.game, module, resource_type);
+        let name = String::from_utf8_lossy(module);
+        let overlay = resource_type == module_start::TYPE_MOD && tsl_resman::overlay_module(&name.to_ascii_lowercase()).is_some();
+        let found = overlay || module_file_exists(&self.runner.server.game, module, resource_type);
         self.note(format!(
-            "MODULES:{}.{} {}",
-            String::from_utf8_lossy(module),
+            "MODULES:{name}.{} {}",
             if resource_type == module_start::TYPE_MOD { "mod" } else { "rim" },
-            if found { "found" } else { "not there" }
+            if overlay { "found (overlay)" } else if found { "found" } else { "not there" }
         ));
         found
     }

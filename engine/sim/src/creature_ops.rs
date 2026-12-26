@@ -430,18 +430,29 @@ impl gold::Counters for SimCounters<'_> {
     }
 }
 
-/// AddGold(amount, 1), (components) or (amount
-/// 1) (chemicals) on `creature`, as the item world asks them.
+/// AddGold(amount, 1), (components) or (amount, 1) (chemicals) on `creature`, as the item world asks them.
 pub fn add_counter(runner: &mut Runner, creature: u32, counter: Option<gold::Counter>, amount: i32) -> Answer<()> {
+    add_counter_with_notice(runner, creature, counter, amount, true)
+}
+
+/// Same as [`add_counter`], with explicit control over whether party credit gains queue the
+/// modal Status Summary credits popup (`false` for loot drops/containers, `true` for quest/script rewards).
+pub fn add_counter_with_notice(
+    runner: &mut Runner,
+    creature: u32,
+    counter: Option<gold::Counter>,
+    amount: i32,
+    notify_summary: bool,
+) -> Answer<()> {
     let is_party = runner.party_member(creature);
     let mut c = SimCounters { runner, id: creature };
     let res = match counter {
         None => gold::add_gold(&mut c, amount, 1),
         Some(k) => gold::add_counter(&mut c, k, amount, 1),
     };
-    // Queue Status Summary credits notice (`event::CREDITS = 1`) for party gold changes so
-    // reward scripts like `a_givecredits` visibly report credits gained/lost to the player.
-    if res.is_ok() && counter.is_none() && is_party && amount != 0 {
+    // Queue Status Summary credits notice (`event::CREDITS = 1`) for scripted/dialogue party gold
+    // rewards like `a_givecredits`, while keeping container/corpse loot drops popup-free.
+    if notify_summary && res.is_ok() && counter.is_none() && is_party && amount != 0 {
         runner.server.summary_events.push((1, amount as u32));
     }
     res
@@ -458,5 +469,76 @@ mod tests {
         let data = Message::new(0).int(0, 25).int(9, 0x94);
         let Cc::Send(frame) = cc::build(0xb, Some(&cc_data(&data)), &NoNames) else { panic!("no frame") };
         assert_eq!(&frame[..3], &[b'P', 0x12, 0xb]);
+    }
+
+    #[test]
+    fn loot_credits_do_not_queue_status_summary_popup_while_script_rewards_do() {
+        let mut s = crate::server::Server::blank_for_test();
+        let pc = 0x10u32;
+        s.party.creatures.push(pc);
+        let table = tsl_formats::save::PartyTable {
+            pc_name: String::new(),
+            credits: 100,
+            components: 0,
+            chemicals: 0,
+            swoop_times: [0; 3],
+            xp_pool: 0,
+            seconds_played: 0,
+            controlled_npc: -1,
+            solo_mode: false,
+            cheat_used: 0,
+            members: Vec::new(),
+            puppets: Vec::new(),
+            npcs: Vec::new(),
+            puppets_available: Vec::new(),
+            influence: Vec::new(),
+            ai_state: 0,
+            follow_state: 0,
+            galaxy_map: None,
+            pazaak_cards: Vec::new(),
+            pazaak_side_deck: Vec::new(),
+            tutorials_shown: Vec::new(),
+            last_gui_panel: 0,
+            cost_multipliers: Vec::new(),
+            journal_sort_order: 0,
+            journal: Vec::new(),
+            feedback_log: Vec::new(),
+            dialogue_log: Vec::new(),
+            combat_log: Vec::new(),
+        };
+        s.party.table = Some(table);
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        let mut c = tsl_world::Creature::new(ObjectId(pc));
+        c.party_member = 1;
+        area.objects.insert(
+            ObjectId(pc),
+            crate::area::Thing::Creature(Box::new(crate::area::Creature {
+                data: c,
+                pathfind: tsl_walkmesh::Walker::new(pc, 0.4, 0.4, 1.8),
+            })),
+        );
+        area.list.push(ObjectId(pc));
+        s.area = Some(area);
+        let mut runner = Runner::new(
+            s,
+            tsl_nwscript::nss::Definitions { functions: Vec::new(), constants: Vec::new(), engine_types: Vec::new() },
+        );
+
+        // 1. Looting credits from a container/drop (`notify_summary = false`): adds gold, ZERO popup.
+        add_counter_with_notice(&mut runner, pc, None, 75, false).expect("silent loot credits");
+        assert_eq!(runner.server.party.table.as_ref().unwrap().credits, 175);
+        assert!(runner.server.summary_events.is_empty(), "loot credits must NOT emit Status Summary popup");
+
+        // 2. Quest/dialogue reward (`add_counter` -> `notify_summary = true`): adds gold AND emits popup.
+        add_counter(&mut runner, pc, None, 250).expect("quest reward credits");
+        assert_eq!(runner.server.party.table.as_ref().unwrap().credits, 425);
+        assert_eq!(runner.server.summary_events, vec![(1, 250)]);
     }
 }

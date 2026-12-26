@@ -248,7 +248,10 @@ fn a_start_that_fails_puts_the_orientations_back() {
 fn begin_pops_the_resref_then_the_target() {
     let mut e = begin_env();
     assert_eq!(begin_conversation(2, &mut Args::new(&[Value::Object(1), Value::String("r".into())]), &mut e).0, POP_FAILED);
-    assert_eq!(begin_conversation(1, &mut Args::new(&[Value::String("r".into())]), &mut e).0, POP_FAILED);
+    // 1-arg call: pops resref and defaults target to OBJECT_INVALID (using last_speaker).
+    let mut e = begin_env();
+    assert_eq!(begin_conversation(1, &mut Args::new(&[Value::String("r".into())]), &mut e), (0, Some(Value::Int(1))));
+    assert_eq!(e.log.last().unwrap(), "start 2 3 r 4");
     // No arguments at all: the last speaker and the caller's resref.
     let mut e = begin_env();
     begin_conversation(0, &mut Args::new(&[]), &mut e);

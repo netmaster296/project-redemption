@@ -21,6 +21,10 @@ pub const OBJECT_INVALID: u32 = 0x7f00_0000;
 pub const MAX_INSTRUCTIONS: u32 = 0x1_ffff;
 /// The return-address stack's size, including the end-of-script entry it starts with.
 pub const MAX_RETURNS: usize = 0x80;
+/// Safety cap on VM stack slots to prevent runaway `CpTopSp`/`RsAdd` OOM DoS in mod scripts.
+pub const MAX_STACK_SLOTS: usize = 65_536;
+/// Safety cap on concatenated string length in bytes to prevent string-doubling OOM DoS.
+pub const MAX_STRING_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -182,6 +186,13 @@ pub struct StoredAction {
     pub bp: usize,
 }
 
+/// Whether a stored action came from `STORESTATEALL` or `STORESTATE(bp_bytes, sp_bytes)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StoreKind {
+    All,
+    Sized { bp_bytes: u32, sp_bytes: u32 },
+}
+
 pub struct Vm<'a, S: Stack = VecStack> {
     ncs: &'a Ncs,
     stack: S,
@@ -189,8 +200,8 @@ pub struct Vm<'a, S: Stack = VecStack> {
     /// Return addresses already in use by scripts this one runs inside (the game shares one
     /// return stack between nested scripts).
     return_base: usize,
-    /// Set by STORESTATE: (resume offset, globals bytes, locals bytes).
-    stored: Option<(usize, u32, u32)>,
+    /// Set by STORESTATE / STORESTATEALL: (resume offset, kind).
+    stored: Option<(usize, StoreKind)>,
     self_object: Option<u32>,
     executed: u32,
 }
@@ -213,20 +224,20 @@ impl<'a> Vm<'a, VecStack> {
         self.run_from(action.resume_at, host)
     }
 
-    /// The action the last STORESTATE set up, for an engine function taking an action
-    /// argument: the globals below BP and the top locals, as the game copies them.
+    /// The action the last STORESTATE / STORESTATEALL set up, for an engine function taking an
+    /// action argument: the globals below BP and the top locals, as the game copies them.
     pub fn stored_action(&self) -> Option<StoredAction> {
-        let (resume_at, bp_bytes, sp_bytes) = self.stored?;
+        let (resume_at, kind) = self.stored?;
         let values = &self.stack.values;
-        let bp = self.stack.bp;
-        let (mut globals, mut locals) = ((bp_bytes >> 2) as usize, (sp_bytes >> 2) as usize);
-        if globals == 0 && locals == 0 {
-            // STORESTATEALL: everything.
-            globals = bp;
-            locals = values.len().saturating_sub(bp);
-        }
-        let globals = globals.min(bp);
-        let locals = locals.min(values.len());
+        let bp = self.stack.bp.min(values.len());
+        let (globals, locals) = match kind {
+            StoreKind::All => (bp, values.len().saturating_sub(bp)),
+            StoreKind::Sized { bp_bytes, sp_bytes } => {
+                let globals = ((bp_bytes >> 2) as usize).min(bp);
+                let locals = ((sp_bytes >> 2) as usize).min(values.len().saturating_sub(bp));
+                (globals, locals)
+            }
+        };
         let mut stack = values[bp - globals..bp].to_vec();
         stack.extend_from_slice(&values[values.len() - locals..]);
         Some(StoredAction { resume_at, stack, bp: globals })
@@ -248,6 +259,11 @@ impl<'a, S: Stack> Vm<'a, S> {
     pub fn with_return_depth(mut self, depth: usize) -> Vm<'a, S> {
         self.return_base = depth;
         self
+    }
+
+    /// Current total return-stack depth (enclosing scripts plus active JSR frames in this VM).
+    pub fn return_depth(&self) -> usize {
+        self.return_base + self.returns.len()
     }
 
     pub fn self_object(&self) -> Option<u32> {
@@ -375,7 +391,9 @@ impl<'a, S: Stack> Vm<'a, S> {
                 let Arg::Copy { offset, size } = ins.arg else { return Err(VmError::BadOpcode) };
                 let from_sp = ins.op == Op::CpTopSp;
                 let base = self.slot(if from_sp { self.stack.len() } else { self.stack.bp() }, offset)?;
-                for i in 0..(size as i16 >> 2).max(0) as usize {
+                let count = (size as i16 >> 2).max(0) as usize;
+                self.ensure_stack_room(count)?;
+                for i in 0..count {
                     let len = self.stack.len();
                     if base + i >= len {
                         return Err(VmError::BadStack);
@@ -383,23 +401,29 @@ impl<'a, S: Stack> Vm<'a, S> {
                     self.stack.copy(base + i, len)?;
                 }
             }
-            Op::RsAdd => self.stack.push(match qual {
-                q::INT => Value::Int(0),
-                q::FLOAT => Value::Float(0.0),
-                q::STRING => Value::String(String::new()),
-                q::OBJECT => Value::Object(OBJECT_INVALID),
-                0x10..=0x19 => Value::Engine(qual - q::ENGINE_0, 0),
-                _ => return Err(VmError::BadQualifier),
-            }),
-            Op::Const => self.stack.push(match (&ins.arg, qual) {
-                (Arg::Int(v), q::INT) => Value::Int(*v),
-                (Arg::Float(v), q::FLOAT) => Value::Float(*v),
-                // One char per byte, so game strings (Windows-1252) round-trip exactly.
-                (Arg::Str(s), q::STRING) => Value::String(s.iter().map(|&b| b as char).collect()),
-                (Arg::Int(0), q::OBJECT) => Value::Object(self.self_object.unwrap_or(OBJECT_INVALID)),
-                (Arg::Int(_), q::OBJECT) => Value::Object(OBJECT_INVALID),
-                _ => return Err(VmError::BadQualifier),
-            }),
+            Op::RsAdd => {
+                self.ensure_stack_room(1)?;
+                self.stack.push(match qual {
+                    q::INT => Value::Int(0),
+                    q::FLOAT => Value::Float(0.0),
+                    q::STRING => Value::String(String::new()),
+                    q::OBJECT => Value::Object(OBJECT_INVALID),
+                    0x10..=0x19 => Value::Engine(qual - q::ENGINE_0, 0),
+                    _ => return Err(VmError::BadQualifier),
+                });
+            }
+            Op::Const => {
+                self.ensure_stack_room(1)?;
+                self.stack.push(match (&ins.arg, qual) {
+                    (Arg::Int(v), q::INT) => Value::Int(*v),
+                    (Arg::Float(v), q::FLOAT) => Value::Float(*v),
+                    // One char per byte, so game strings (Windows-1252) round-trip exactly.
+                    (Arg::Str(s), q::STRING) => Value::String(s.iter().map(|&b| b as char).collect()),
+                    (Arg::Int(0), q::OBJECT) => Value::Object(self.self_object.unwrap_or(OBJECT_INVALID)),
+                    (Arg::Int(_), q::OBJECT) => Value::Object(OBJECT_INVALID),
+                    _ => return Err(VmError::BadQualifier),
+                });
+            }
             Op::Action => {
                 let Arg::Action { routine, argc } = ins.arg else { return Err(VmError::BadOpcode) };
                 host.call(self, routine, argc)?;
@@ -502,10 +526,10 @@ impl<'a, S: Stack> Vm<'a, S> {
                 }
                 self.stack.truncate(to);
             }
-            Op::StoreStateAll => self.store_state(ins.offset + qual as usize, 0, 0, host),
+            Op::StoreStateAll => self.store_state(ins.offset + qual as usize, StoreKind::All, host),
             Op::StoreState => {
                 let Arg::StoreState { bp_size, sp_size } = ins.arg else { return Err(VmError::BadOpcode) };
-                self.store_state(ins.offset + qual as usize, bp_size, sp_size, host);
+                self.store_state(ins.offset + qual as usize, StoreKind::Sized { bp_bytes: bp_size, sp_bytes: sp_size }, host);
             }
             Op::Jmp => return ins.jump_target().ok_or(VmError::BadOpcode),
             Op::Jsr => {
@@ -545,21 +569,37 @@ impl<'a, S: Stack> Vm<'a, S> {
                 }
             }
             Op::SaveBp => {
+                self.ensure_stack_room(1)?;
                 let old = self.stack.bp();
                 self.stack.set_bp(self.stack.len());
                 self.stack.push(Value::Int(old as i32));
             }
             Op::RestoreBp => {
                 let bp = self.pop_int()?;
-                self.stack.set_bp(usize::try_from(bp).map_err(|_| VmError::BadStack)?);
+                let bp = usize::try_from(bp).map_err(|_| VmError::BadStack)?;
+                if bp > self.stack.len() {
+                    return Err(VmError::BadStack);
+                }
+                self.stack.set_bp(bp);
             }
             Op::Nop => {}
         }
         Ok(next)
     }
 
-    fn store_state(&mut self, resume_at: usize, bp_bytes: u32, sp_bytes: u32, host: &mut dyn Host<S>) {
-        self.stored = Some((resume_at, bp_bytes, sp_bytes));
+    fn ensure_stack_room(&self, extra: usize) -> Result<(), VmError> {
+        if self.stack.len().saturating_add(extra) > MAX_STACK_SLOTS {
+            return Err(VmError::Overflow);
+        }
+        Ok(())
+    }
+
+    fn store_state(&mut self, resume_at: usize, kind: StoreKind, host: &mut dyn Host<S>) {
+        self.stored = Some((resume_at, kind));
+        let (bp_bytes, sp_bytes) = match kind {
+            StoreKind::All => (0, 0),
+            StoreKind::Sized { bp_bytes, sp_bytes } => (bp_bytes, sp_bytes),
+        };
         host.store_state(resume_at, bp_bytes, sp_bytes);
     }
 
@@ -626,6 +666,9 @@ impl<'a, S: Stack> Vm<'a, S> {
                 let b = self.pop_string()?;
                 let a = self.pop_string()?;
                 if op == Op::Add {
+                    if a.len().saturating_add(b.len()) > MAX_STRING_BYTES {
+                        return Err(VmError::Overflow);
+                    }
                     self.stack.push(Value::String(a + &b));
                 }
             }
@@ -787,5 +830,118 @@ mod tests {
         // JMP to itself forever.
         let (result, _) = run(&[&[0x1d, 0x00, 0, 0, 0, 0]]);
         assert_eq!(result.unwrap_err(), VmError::TooManyInstructions);
+    }
+
+    #[test]
+    fn store_state_zero_captures_empty_unlike_store_state_all() {
+        // STORESTATE(0, 0) with sp = 2, bp = 0 must capture 0 slots (not conflated with STORESTATEALL).
+        let ncs = Ncs::decode(&assemble(&[
+            &int(11),
+            &int(22),
+            &[0x2c, 0x10, 0, 0, 0, 0, 0, 0, 0, 0], // STORESTATE bp=0, sp=0
+            &[0x1d, 0x00, 0, 0, 0, 8],             // JMP over RETN
+            RETN,
+            &[0x04, 0x04, 0x3f, 0x80, 0, 0],       // CONST 1.0
+            &[0x05, 0x00, 0, 2, 2],                // DelayCommand(1.0, action)
+            RETN,
+        ]))
+        .unwrap();
+        let mut host = TestHost::default();
+        let mut vm = Vm::new(&ncs);
+        vm.run(&mut host).unwrap();
+        assert_eq!(host.stored.len(), 1);
+        assert!(host.stored[0].stack.is_empty(), "STORESTATE(0,0) leaked slots: {:?}", host.stored[0].stack);
+        assert_eq!(host.stored[0].bp, 0);
+
+        // STORESTATEALL with sp = 2, bp = 0 must capture all 2 slots.
+        let ncs_all = Ncs::decode(&assemble(&[
+            &int(11),
+            &int(22),
+            &[0x1c, 0x08],                   // STORESTATEALL (+8 -> RETN)
+            &[0x1d, 0x00, 0, 0, 0, 8],       // JMP over RETN
+            RETN,
+            &[0x04, 0x04, 0x3f, 0x80, 0, 0], // CONST 1.0
+            &[0x05, 0x00, 0, 2, 2],          // DelayCommand(1.0, action)
+            RETN,
+        ]))
+        .unwrap();
+        let mut host = TestHost::default();
+        let mut vm = Vm::new(&ncs_all);
+        vm.run(&mut host).unwrap();
+        assert_eq!(host.stored[0].stack, [Value::Int(11), Value::Int(22)]);
+        assert_eq!(host.stored[0].bp, 0);
+    }
+
+    #[test]
+    fn stored_action_guards_bp_and_local_overlap() {
+        // RestoreBp with bp > stack.len() must error with BadStack rather than panicking later.
+        let (result, _) = run(&[&int(99), &[0x2b, 0x00], RETN]);
+        assert_eq!(result.unwrap_err(), VmError::BadStack);
+
+        // MovSp shrinking values below BP followed by STORESTATE must clamp safely (no slice panic),
+        // and sp_bytes exceeding locals above BP must not duplicate globals below BP.
+        let ncs = Ncs::decode(&assemble(&[
+            &int(1),                               // global 0
+            &int(2),                               // global 1
+            &[0x2a, 0x00],                         // SAVEBP (bp = 2, pushes old bp = 0 -> sp = 3)
+            &int(99),                              // local (sp = 4)
+            &[0x2c, 0x10, 0, 0, 0, 8, 0, 0, 0, 40], // STORESTATE bp=8 (2 globals), sp=40 (exceeds 2 locals)
+            &[0x1d, 0x00, 0, 0, 0, 8],
+            RETN,
+            &[0x04, 0x04, 0x3f, 0x80, 0, 0],
+            &[0x05, 0x00, 0, 2, 2],
+            RETN,
+        ]))
+        .unwrap();
+        let mut host = TestHost::default();
+        Vm::new(&ncs).run(&mut host).unwrap();
+        // 2 globals [1, 2] + at most 2 locals [0, 99] (not duplicating [1, 2]).
+        assert_eq!(host.stored[0].stack, [Value::Int(1), Value::Int(2), Value::Int(0), Value::Int(99)]);
+        assert_eq!(host.stored[0].bp, 2);
+
+        // MovSp truncating below bp followed by stored_action() must not panic.
+        let ncs_trunc = Ncs::decode(&assemble(&[
+            &int(1),
+            &int(2),
+            &[0x2a, 0x00],                         // bp = 2, sp = 3
+            &[0x1b, 0x00, 0xff, 0xff, 0xff, 0xf8], // MOVSP -8 -> sp = 1 (< bp = 2)
+            &[0x2c, 0x10, 0, 0, 0, 8, 0, 0, 0, 4],
+            &[0x1d, 0x00, 0, 0, 0, 8],
+            RETN,
+            &[0x04, 0x04, 0x3f, 0x80, 0, 0],
+            &[0x05, 0x00, 0, 2, 2],
+            RETN,
+        ]))
+        .unwrap();
+        let mut host = TestHost::default();
+        Vm::new(&ncs_trunc).run(&mut host).unwrap();
+        assert_eq!(host.stored[0].stack, [Value::Int(1)]);
+    }
+
+    #[test]
+    fn jump_to_minus_one_errors_instead_of_ending_cleanly() {
+        // At CODE_START (13), rel = -14 gives target = -1 (previously wrapped to usize::MAX == END).
+        let (result, _) = run(&[&[0x1d, 0x00, 0xff, 0xff, 0xff, 0xf2], RETN]);
+        assert_eq!(result.unwrap_err(), VmError::BadOpcode);
+    }
+
+    #[test]
+    fn string_doubling_oom_trips_overflow() {
+        // Loop doubling a 1 KiB string until exceeding MAX_STRING_BYTES.
+        let seed = "a".repeat(1024);
+        let (result, _) = run(&[
+            &string(&seed),
+            &[0x03, 0x01, 0xff, 0xff, 0xff, 0xfc, 0, 4], // CPTOPSP -4, 4
+            &[0x14, 0x23],                               // ADD string+string
+            &[0x1d, 0x00, 0xff, 0xff, 0xff, 0xf6],       // JMP -10 back to CPTOPSP
+        ]);
+        assert_eq!(result.unwrap_err(), VmError::Overflow);
+    }
+
+    #[test]
+    fn return_depth_tracks_base_plus_frames() {
+        let ncs = Ncs::decode(&assemble(&[RETN])).unwrap();
+        let vm = Vm::new(&ncs).with_return_depth(10);
+        assert_eq!(vm.return_depth(), 10);
     }
 }

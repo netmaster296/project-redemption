@@ -1566,3 +1566,155 @@ fn the_equipped_count_walks_slot_bits_zero_to_nineteen_but_not_the_creatures_own
     w.inventories.insert(4, slots);
     assert_eq!(equipped_count(&mut w, 4, probe), Ok(0));
 }
+
+#[test]
+fn screen_sell_refuses_plot_items_and_negative_markup_clamps_price_without_u32_wrap() {
+    use crate::store::{buy_price, sell_price, screen_sell};
+    let mut w = store_world();
+    w.host = Some(4);
+    let plot_item = made(&mut w, "quest_key", 1);
+    w.items.get_mut(&plot_item).unwrap().plot = true;
+    repo_insert_at(&mut w, Repo::Creature(4), plot_item, 0).unwrap();
+    let (gold, ans, returned) = screen_sell(&mut w, 8, plot_item, 500).unwrap();
+    assert_eq!((gold, ans, returned), (500, 0, plot_item));
+    assert_eq!(w.ids(Repo::Creature(4)), [plot_item], "plot item must remain in inventory");
+    assert!(w.ids(Repo::Store(8)).is_empty(), "plot item must never enter store");
+    // Negative effective markup / markdown clamps to 0 instead of wrapping to ~4.29B credits.
+    let normal = made(&mut w, "medpac", 2);
+    w.items.get_mut(&normal).unwrap().cost = 100;
+    w.marks.insert(8, StoreMarks { mark_up: 10, bonus_mark_up: -25, mark_down: 10, bonus_mark_down: -30 });
+    assert_eq!(buy_price(&w, 8, normal), Ok(0));
+    assert_eq!(sell_price(&w, 8, normal), Ok(0));
+}
+
+#[test]
+fn secondary_weapon_unequip_skips_properties_and_weight_and_stack_merge_unequip_succeeds() {
+    use crate::equip::{run_unequip, unequip_item};
+    let mut w = world();
+    let saber = made(&mut w, "saber2", 1);
+    w.worn_weight.insert(4, 10);
+    let mut slots = [INVALID; 20];
+    slots[slot::index(slot::RIGHT_HAND_2).unwrap()] = saber;
+    w.inventories.insert(4, slots);
+    unequip_item(&mut w, 4, saber).unwrap();
+    assert_eq!(w.worn_weight[&4], 10, "secondary weapon slot never contributed worn weight");
+    assert!(!w.calls.iter().any(|c| c.starts_with("remove_props")), "secondary weapon slot never applied properties");
+    // Stack-merge on unequip: existing identical grenade stack absorbs the unequipped one (held == None)
+    // without returning Err(Left).
+    let mut w = world();
+    w.base(2, 0, 10); // stackable
+    w.bases.get_mut(&2).unwrap().equipable_slots = slot::RIGHT_HAND;
+    let existing = made(&mut w, "grenade", 2);
+    let worn = made(&mut w, "grenade", 2);
+    let key = w.items[&existing].key;
+    w.items.get_mut(&worn).unwrap().key = key;
+    w.items.get_mut(&existing).unwrap().stack = 2;
+    w.items.get_mut(&worn).unwrap().stack = 1;
+    w.items.get_mut(&worn).unwrap().possessor = 4;
+    repo_insert_at(&mut w, Repo::Creature(4), existing, 0).unwrap();
+    let mut slots = [INVALID; 20];
+    slots[slot::index(slot::RIGHT_HAND).unwrap()] = worn;
+    w.inventories.insert(4, slots);
+    w.worn.push((4, worn));
+    w.clients.insert(4, 1);
+    assert_eq!(run_unequip(&mut w, 4, worn, INVALID, 1, None, 1, 0), Ok(1));
+    assert_eq!(w.items[&existing].stack, 3);
+}
+
+#[test]
+fn timed_cast_spell_item_recharges_across_midnight_day_rollover() {
+    use crate::object::{Base, Env as ObjEnv, Image, ai_update};
+    struct Clock { now: (u32, u32) }
+    impl ObjEnv for Clock {
+        fn base_item(&self, _: u32) -> Answer<Option<Base>> { Ok(None) }
+        fn world_time(&mut self) -> (u32, u32) { self.now }
+        fn subtract_world_times(&mut self, _a: (u32, u32), _b: (u32, u32)) -> (u32, u32) {
+            // Day rolled over: 1 day and 500ms elapsed (< 60_000ms wait, but days == 1 > 0!).
+            (1, 500)
+        }
+    }
+    let mut prop = [0u8; 0x1c];
+    prop[0..2].copy_from_slice(&10u16.to_le_bytes()); // CastSpell
+    prop[6..8].copy_from_slice(&14u16.to_le_bytes()); // cost_value 14 (1 use / 1 min = 60_000ms)
+    prop[0xc] = 0; // currently depleted (useable == 0)
+    prop[0x11] = 0xff; // upgrade byte = 0xff (no upgrade gate)
+    let mut img: Image<()> = Image {
+        base_item: 1,
+        active: vec![prop],
+        ..Image::default()
+    };
+    ai_update(&mut Clock { now: (2, 500) }, &mut img);
+    assert_eq!(img.active[0][0xc], 1, "item must recharge when days > 0 even if ms < wait");
+}
+
+#[test]
+fn properties_remove_saves_deflect_freedom_and_consecutive_creator_effects() {
+    use crate::properties::{self, Call as PropCall, DURATION_EQUIPPED, ItemFlag, Property, PropertyWorld, dispatch_remove, ty};
+    struct PropMock {
+        effects: Vec<(u64, u16, u32, [i32; 4])>,
+    }
+    impl PropertyWorld for PropMock {
+        type Creature = u32;
+        type Item = u32;
+        type Effect = u64;
+        fn item_id(&self, item: u32) -> u32 { item }
+        fn passive_properties(&self, _: u32) -> Vec<Property> { Vec::new() }
+        fn active_properties(&self, _: u32) -> Vec<Property> { Vec::new() }
+        fn item_upgrades(&self, _: u32) -> u32 { 0 }
+        fn base_wield(&self, _: u32) -> Answer<u8> { Ok(1) }
+        fn base_ac_enchant(&self, _: u32) -> Answer<u8> { Ok(0) }
+        fn base_damage_flags(&self, _: u32) -> Answer<i32> { Ok(1) }
+        fn set_item_flag(&mut self, _: u32, _: ItemFlag) {}
+        fn item_dex_bonus(&self, _: u32) -> i32 { 0 }
+        fn set_item_dex_bonus(&mut self, _: u32, _: i32) {}
+        fn cost_table_present(&self, _: u8) -> Answer<bool> { Ok(true) }
+        fn cost_table_int(&self, _: u8, row: i32, _: &[u8]) -> Answer<(Option<i32>, bool)> { Ok((Some(row), true)) }
+        fn melee_cost_int(&self, row: i32, _: &[u8]) -> Answer<(Option<i32>, bool)> { Ok((Some(row), true)) }
+        fn any_race(&self) -> Answer<u8> { Ok(10) }
+        fn has_stats(&self, _: u32) -> bool { true }
+        fn dampen_counter(&self, _: u32) -> u8 { 0 }
+        fn set_dampen_counter(&mut self, _: u32, _: u8) {}
+        fn new_effect(&mut self, _: bool) -> Answer<u64> { Ok(99) }
+        fn set_effect_type(&mut self, _: u64, _: u16) {}
+        fn set_effect_subtype(&mut self, _: u64, _: u16) {}
+        fn set_effect_creator(&mut self, _: u64, _: u32) -> Answer<()> { Ok(()) }
+        fn set_effect_integer(&mut self, _: u64, _: usize, _: i32) {}
+        fn copy_effect(&mut self, e: u64) -> Answer<u64> { Ok(e) }
+        fn apply_effect(&mut self, _: u32, _: u64, _: u32, _: u32) -> Answer<()> { Ok(()) }
+        fn discard_effect(&mut self, _: u64) {}
+        fn leak_effect(&mut self, _: u64) {}
+        fn effects(&self, _: u32) -> Answer<Vec<u64>> { Ok(self.effects.iter().map(|e| e.0).collect()) }
+        fn first_index(&self, _: u32, _: u16) -> Answer<u16> { Ok(0) }
+        fn effect_type(&self, id: u64) -> u16 { self.effects.iter().find(|e| e.0 == id).unwrap().1 }
+        fn effect_subtype(&self, _: u64) -> u16 { DURATION_EQUIPPED }
+        fn effect_creator(&self, id: u64) -> u32 { self.effects.iter().find(|e| e.0 == id).unwrap().2 }
+        fn effect_id(&self, id: u64) -> u64 { id }
+        fn effect_integer(&self, id: u64, i: usize) -> Answer<i32> { Ok(self.effects.iter().find(|e| e.0 == id).unwrap().3[i]) }
+        fn remove_effect_by_id(&mut self, _: u32, id: u64) -> Answer<()> { self.effects.retain(|e| e.0 != id); Ok(()) }
+        fn remove_effect(&mut self, _: u32, id: u64) -> Answer<()> { self.effects.retain(|e| e.0 != id); Ok(()) }
+    }
+    // 1. saves_remove cleans SAVE_UP/SAVE_DOWN; 2. freedom_remove cleans consecutive IMMUNITY;
+    // 3. deflect_remove checks BOTH subtype (int 0) and value (int 1); 4. creator_sweep cleans consecutive effects.
+    let mut p = PropMock {
+        effects: vec![
+            (1, ty::IMMUNITY, 0x99, [9, 0, 0, 0]),
+            (2, ty::IMMUNITY, 0x99, [6, 0, 0, 0]),
+            (3, ty::SAVE_UP, 0x99, [2, 0, 0, 10]),
+            (4, ty::DEFLECT_UP, 0x99, [0, 2, 0, 0]),
+            (5, ty::DEFLECT_UP, 0x99, [0, 5, 0, 0]),
+        ],
+    };
+    let saves_prop = Property { kind: 26, subtype: 0, cost_table: 1, cost_value: 2, param1_value: 0, upgrade_type: 0xff };
+    dispatch_remove(&mut p, PropCall { item: 0x99, property: saves_prop, creature: 1, slot: 0, loading: 0 }).unwrap();
+    assert!(!p.effects.iter().any(|e| e.0 == 3), "saves_remove must remove SAVE_UP");
+    let freedom_prop = Property { kind: 50, subtype: 0, cost_table: 0, cost_value: 0, param1_value: 0, upgrade_type: 0xff };
+    dispatch_remove(&mut p, PropCall { item: 0x99, property: freedom_prop, creature: 1, slot: 0, loading: 0 }).unwrap();
+    assert!(!p.effects.iter().any(|e| e.0 == 1 || e.0 == 2), "freedom_remove must remove consecutive IMMUNITY effects");
+    let deflect_prop = Property { kind: 55, subtype: 0, cost_table: 1, cost_value: 2, param1_value: 0, upgrade_type: 0xff };
+    dispatch_remove(&mut p, PropCall { item: 0x99, property: deflect_prop, creature: 1, slot: 0, loading: 0 }).unwrap();
+    assert!(!p.effects.iter().any(|e| e.0 == 4) && p.effects.iter().any(|e| e.0 == 5), "deflect_remove matches subtype AND value");
+    // creator_sweep removes consecutive remaining creator effects cleanly.
+    p.effects.push((6, ty::AC_UP, 0x99, [1, 0, 0, 0]));
+    properties::creator_sweep(&mut p, 1, 0x99).unwrap();
+    assert!(p.effects.is_empty(), "creator_sweep must remove all consecutive effects from creator 0x99");
+}
