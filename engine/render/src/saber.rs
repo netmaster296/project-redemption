@@ -673,9 +673,18 @@ fn catmull_rom_vec3(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
 /// transparent texture edge (`uv(i+4)`), eliminating straight-edged wedges, stair-stepped shards,
 /// and 360° flip bowtie explosions!
 pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
+    draw_redeemed_scaled(trail, mesh, now, 1.0)
+}
+
+/// Same as [`draw_redeemed`] while honoring a non-unit weapon `world_scale` (`appearance.2da`
+/// `weaponscale`, e.g. `0.85` on female models) so trail vertices transformed by `inst.world[node]`
+/// stay 100% flush with the hilt emitter and blade tip on every character scale.
+pub fn draw_redeemed_scaled(trail: &Trail, mesh: &Mesh, now: &World, world_scale: f32) -> Vec<Gl> {
     if mesh.positions.len() < VERTICES || mesh.uvs.len() < VERTICES || mesh.normals.len() < VERTICES {
         return Vec::new();
     }
+    let world_scale = if world_scale.is_finite() && world_scale > 1e-4 { world_scale } else { 1.0 };
+    let inv_world_scale = 1.0 / world_scale;
     let mut out = Vec::new();
     let v = |i: usize| mesh.positions[i];
     let uv = |i: usize| mesh.uvs[i];
@@ -714,19 +723,19 @@ pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
     const MAX_TIP_SPAN: f32 = 2.85;
     const SUB_STRIPS: usize = 20;
 
-    let v_root = Vec3::from(v(SECOND));
-    let v_tip = Vec3::from(v(SECOND + 3));
+    let v_root = Vec3::from(v(SECOND)) * world_scale;
+    let v_tip = Vec3::from(v(SECOND + 3)) * world_scale;
     let blade_len = (v_tip - v_root).length().max(0.05);
     let mut frac_along = [0.0f32; 4];
     for k in 0..4 {
-        frac_along[k] = ((Vec3::from(v(SECOND + k)) - v_root).length() / blade_len).clamp(0.0, 1.0);
+        frac_along[k] = ((Vec3::from(v(SECOND + k)) * world_scale - v_root).length() / blade_len).clamp(0.0, 1.0);
     }
 
     let sample_blade_world = |slot_idx: usize| -> (Vec3, Vec3, [f32; 3], [f32; 4]) {
         let p = trail.positions[slot_idx];
         let q = trail.orientations[slot_idx];
-        let hilt = Vec3::from(add(rotate(q, v(SECOND)), p));
-        let tip = Vec3::from(add(rotate(q, v(SECOND + 3)), p));
+        let hilt = Vec3::from(add(rotate(q, scale(v(SECOND), world_scale)), p));
+        let tip = Vec3::from(add(rotate(q, scale(v(SECOND + 3), world_scale)), p));
         (hilt, tip, p, q)
     };
 
@@ -773,7 +782,7 @@ pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
     // Build `SUB_STRIPS + 1` smooth curved blade slices `(hilt_local, tip_local)` in `now` frame,
     // advancing smoothly along the spline while honoring BOTH time reach AND angular/span caps!
     let world_to_local = |wp: Vec3| -> [f32; 3] {
-        let rel = sub(wp.to_array(), now.position);
+        let rel = scale(sub(wp.to_array(), now.position), inv_world_scale);
         let [w, x, y, z] = now.orientation;
         rotate([(f(w) * -1.0) as f32, x, y, z], rel)
     };
@@ -801,8 +810,8 @@ pub fn draw_redeemed(trail: &Trail, mesh: &Mesh, now: &World) -> Vec<Gl> {
             // Exact circular quaternion slerp + linear hilt gives a true curved arc for 2 samples!
             let p_lerp = add(scale(raw_pos[0], 1.0 - u), scale(raw_pos[1], u));
             let q_slerp = slerp(raw_ori[0], raw_ori[1], u);
-            let h = Vec3::from(add(rotate(q_slerp, v(SECOND)), p_lerp));
-            let t = Vec3::from(add(rotate(q_slerp, v(SECOND + 3)), p_lerp));
+            let h = Vec3::from(add(rotate(q_slerp, scale(v(SECOND), world_scale)), p_lerp));
+            let t = Vec3::from(add(rotate(q_slerp, scale(v(SECOND + 3), world_scale)), p_lerp));
             (h, t)
         } else {
             let i0 = seg.saturating_sub(1);
@@ -1064,9 +1073,13 @@ impl SceneSaber {
     }
 
     pub fn frame_redeemed(&mut self, dt: f32, position: glam::Vec3, rotation: glam::Quat) {
+        self.frame_redeemed_scaled(dt, position, rotation, 1.0);
+    }
+
+    pub fn frame_redeemed_scaled(&mut self, dt: f32, position: glam::Vec3, rotation: glam::Quat, world_scale: f32) {
         let now = World { position: position.to_array(), orientation: [rotation.w, rotation.x, rotation.y, rotation.z] };
         self.trail.animate_redeemed(dt, true, &now, REDEEMED_REACH, 2.5);
-        let stream = draw_redeemed(&self.trail, &self.mesh(), &now);
+        let stream = draw_redeemed_scaled(&self.trail, &self.mesh(), &now, world_scale);
         let tris = padded(triangles(&stream));
         if tris != self.vertices {
             self.vertices = tris;
@@ -1076,12 +1089,16 @@ impl SceneSaber {
 
     /// Smoothly decays an existing Redeemed saber trail without appending new head samples.
     pub fn decay_redeemed(&mut self, dt: f32, position: glam::Vec3, rotation: glam::Quat) {
+        self.decay_redeemed_scaled(dt, position, rotation, 1.0);
+    }
+
+    pub fn decay_redeemed_scaled(&mut self, dt: f32, position: glam::Vec3, rotation: glam::Quat, world_scale: f32) {
         let now = World { position: position.to_array(), orientation: [rotation.w, rotation.x, rotation.y, rotation.z] };
         self.trail.decay_redeemed(dt, REDEEMED_REACH);
         let stream = if self.trail.count <= 1 {
             draw(&self.trail, &self.mesh(), &now)
         } else {
-            draw_redeemed(&self.trail, &self.mesh(), &now)
+            draw_redeemed_scaled(&self.trail, &self.mesh(), &now, world_scale)
         };
         let tris = padded(triangles(&stream));
         if tris != self.vertices {
@@ -1109,13 +1126,19 @@ impl crate::scene::Scene {
             if self.sabers.is_manual_saber(it.instance) {
                 continue;
             }
+            // Never accumulate stale trail samples on hidden/unrendered or orphaned sabers
+            // (e.g. hidden arena stand-ins or retired `player_redraw` weapons).
+            if self.instance_effectively_hidden(it.instance) {
+                continue;
+            }
             if trace() && last.is_none() {
                 let model = self.instances.get(it.instance).map_or("", |inst| inst.placed.model.as_str());
                 println!("saber: item {item} is {} of instance {} ({model})", it.name, it.instance);
             }
             let (position, rotation) = self.unscaled_world(it.instance, it.node);
+            let item_scale = self.saber_item_scale(it.instance);
             if use_redeemed {
-                self.sabers.blades[i].frame_redeemed(dt, position, rotation);
+                self.sabers.blades[i].frame_redeemed_scaled(dt, position, rotation, item_scale);
             } else {
                 self.sabers.blades[i].frame(dt, position, rotation);
             }
@@ -1128,6 +1151,7 @@ impl crate::scene::Scene {
         if !dt.is_finite() || dt <= 0.0 {
             return;
         }
+        let item_scale = self.saber_item_scale(saber_inst);
         for i in 0..self.sabers.blades.len() {
             let item = self.sabers.blades[i].item;
             let Some(it) = self.items.get(item) else { continue };
@@ -1135,7 +1159,7 @@ impl crate::scene::Scene {
                 continue;
             }
             let (position, rotation) = self.unscaled_world(it.instance, it.node);
-            self.sabers.blades[i].frame_redeemed(dt, position, rotation);
+            self.sabers.blades[i].frame_redeemed_scaled(dt, position, rotation, item_scale);
         }
     }
 
@@ -1144,6 +1168,7 @@ impl crate::scene::Scene {
         if !dt.is_finite() || dt <= 0.0 {
             return;
         }
+        let item_scale = self.saber_item_scale(saber_inst);
         for i in 0..self.sabers.blades.len() {
             let item = self.sabers.blades[i].item;
             let Some(it) = self.items.get(item) else { continue };
@@ -1151,8 +1176,15 @@ impl crate::scene::Scene {
                 continue;
             }
             let (position, rotation) = self.unscaled_world(it.instance, it.node);
-            self.sabers.blades[i].decay_redeemed(dt, position, rotation);
+            self.sabers.blades[i].decay_redeemed_scaled(dt, position, rotation, item_scale);
         }
+    }
+
+    #[inline]
+    fn saber_item_scale(&self, instance: usize) -> f32 {
+        self.instances
+            .get(instance)
+            .map_or(1.0, |i| if i.scale.is_finite() && i.scale > 1e-4 { i.scale } else { 1.0 })
     }
 
     /// Smoothly decays motion trails for both `[main_hand, off_hand]` lightsaber instances.
@@ -1434,5 +1466,57 @@ mod redeemed_trail_tests {
         assert!(fast.trail.count >= 2, "mid-decay (30 ms) ribbon should still fade out smoothly");
         fast.decay_redeemed(0.060, glam::Vec3::new(0.0, 0.10, 1.1), glam::Quat::from_rotation_x(0.75));
         assert_eq!(fast.trail.count, 0, "after 90 ms decay, trail ring must clear cleanly to 0");
+    }
+
+    #[test]
+    fn draw_redeemed_scaled_keeps_trail_root_flush_with_hilt_for_non_unit_weaponscale() {
+        let mut positions = vec![[0.0f32; 3]; VERTICES];
+        let mut uvs = vec![[0.0f32; 2]; VERTICES];
+        let normals = vec![[0.0f32, 0.0, 1.0]; VERTICES];
+        for k in 0..4 {
+            let z = 0.08 + (k as f32) * 0.34;
+            positions[k] = [0.0, 0.0, z];
+            positions[k + 4] = [0.04, 0.0, z];
+            uvs[k] = [0.5, k as f32 / 3.0];
+            uvs[k + 4] = [1.0, k as f32 / 3.0];
+            positions[SECOND + k] = [0.0, 0.0, z];
+            positions[SECOND + k + 4] = [-0.04, 0.0, z];
+            uvs[SECOND + k] = [0.5, k as f32 / 3.0];
+            uvs[SECOND + k + 4] = [0.0, k as f32 / 3.0];
+        }
+        let mesh = Mesh { positions: &positions, uvs: &uvs, normals: &normals };
+        for weapon_scale in [0.85_f32, 1.25_f32] {
+            let mut trail = Trail::default();
+            let mut last_pos = glam::Vec3::ZERO;
+            let mut last_rot = glam::Quat::IDENTITY;
+            let mut last_world = World { position: [0.0; 3], orientation: [1.0, 0.0, 0.0, 0.0] };
+            for step in 0..4 {
+                let ang = (step as f32) * 0.25;
+                last_rot = glam::Quat::from_rotation_x(ang);
+                last_pos = glam::Vec3::new(0.12 * ang.sin(), 0.16 * ang, 1.15);
+                last_world = World {
+                    position: last_pos.to_array(),
+                    orientation: [last_rot.w, last_rot.x, last_rot.y, last_rot.z],
+                };
+                trail.animate_redeemed(1.0 / 60.0, true, &last_world, REDEEMED_REACH, 2.5);
+            }
+            let stream = draw_redeemed_scaled(&trail, &mesh, &last_world, weapon_scale);
+            let tris = triangles(&stream);
+            assert!(tris.len() > 36, "expected live blade (36) + scaled trail ribbon");
+            // First emitted trail quad's `pt0` (vertex index 37 in quad strip order: pt1, pt0, ...)
+            // corresponds to slice 0 (`now`) at `k = 0` (the hilt emitter root).
+            let trail_root_local = glam::Vec3::from(tris[37].0);
+            let gpu_world = glam::Mat4::from_scale_rotation_translation(
+                glam::Vec3::splat(weapon_scale),
+                last_rot,
+                last_pos,
+            );
+            let actual_world = gpu_world.transform_point3(trail_root_local);
+            let expected_world = gpu_world.transform_point3(glam::Vec3::from(positions[SECOND]));
+            assert!(
+                actual_world.distance(expected_world) < 1e-4,
+                "weaponscale={weapon_scale}: trail root {actual_world:?} drifted from hilt emitter {expected_world:?}"
+            );
+        }
     }
 }

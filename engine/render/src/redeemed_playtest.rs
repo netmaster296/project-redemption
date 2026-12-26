@@ -8666,8 +8666,15 @@ pub(crate) fn snap_saber_retracted(scene: &mut Scene, saber_inst: usize) {
 /// transition, synchronously evaluated `model_space`/`world` (`scale == 1.0` on frame 0!), and
 /// crisp at-rest blade geometry (no 0%-scale frame, half-ignited stub, or re-ignition smear!).
 pub(crate) fn snap_saber_powered_clean(scene: &mut Scene, saber_inst: usize) {
-    scene.set_animation(saber_inst, &["powered"]);
     let attach = scene.instances.get(saber_inst).and_then(|i| i.attach);
+    if attach.is_some_and(|(p, _)| scene.instances.get(p).is_none_or(|pi| pi.hidden || pi.unrendered)) {
+        if let Some(inst) = scene.instances.get_mut(saber_inst) {
+            inst.hidden = true;
+        }
+        snap_saber_retracted(scene, saber_inst);
+        return;
+    }
+    scene.set_animation(saber_inst, &["powered"]);
     let parent_world = attach.and_then(|(p, n)| scene.instances.get(p).and_then(|pi| pi.world.get(n)).copied());
     if let Some(inst) = scene.instances.get_mut(saber_inst) {
         inst.hidden = false;
@@ -9706,19 +9713,26 @@ impl RedeemedPlaytest {
         } else {
             ArenaWeaponPool::default()
         };
-        let arena_pool_override = in_khoonda_arena
+        // `arena_pool_override` starts `false` ALWAYS and is ONLY enabled when the user explicitly
+        // clicks a Tab 4 quick-weapon pill or `--drive weapon=...`. When real Equipment is not yet
+        // present (bare `601dan` sandbox without `--scripts`, or `--arena` before `bootstrap_redeemed_party`
+        // runs `equip_hands` on frame 1), temporarily bind `arena_weapon_pool.main_saber` so frame 0
+        // renders cleanly — then `ensure_player_instance_bound` seamlessly swaps to the real equipped
+        // lightsaber (`g_w_lghtsbr01`, `g_w_lghtsbr03`, etc.) the instant `equip_hands` attaches it!
+        let arena_pool_override = false;
+        let use_pool_fallback = in_khoonda_arena
             && !pc_is_droid
             && !pc_non_humanoid_rig
             && live_rh.is_none()
             && live_lh.is_none();
         let saber_instance = if pc_is_droid || pc_non_humanoid_rig {
             None
-        } else if arena_pool_override {
+        } else if use_pool_fallback {
             arena_weapon_pool.main_saber
         } else {
             live_rh
         };
-        let off_saber_instance = if pc_is_droid || pc_non_humanoid_rig || arena_pool_override {
+        let off_saber_instance = if pc_is_droid || pc_non_humanoid_rig || use_pool_fallback {
             None
         } else {
             live_lh
@@ -10119,6 +10133,7 @@ impl RedeemedPlaytest {
         }
         play.follow.clear_target();
         play.follow_input.target_position = None;
+        this.register_manual_sabers(scene);
         this.sync_saber_visual(scene, player_inst);
         this.sync_player_audio_profile(scene, player_inst);
         this.controls.audio.push_to_engine();
@@ -10699,6 +10714,7 @@ impl RedeemedPlaytest {
     fn sync_single_weapon_instance(
         &self,
         scene: &mut Scene,
+        player_inst: usize,
         weapon_inst: usize,
         allow_visible: bool,
         wield: WeaponWield,
@@ -10707,6 +10723,25 @@ impl RedeemedPlaytest {
             .instances
             .get(weapon_inst)
             .is_some_and(|inst| is_lightsaber_model_name(&inst.placed.model));
+        // HARD INVARIANT: Never unhide or ignite a weapon whose `attach` was detached (`None`)
+        // (e.g. by `Scene::set_hand`) or whose owner is a hidden/retired `player_redraw` instance!
+        let attached_to_player = scene
+            .instances
+            .get(weapon_inst)
+            .is_some_and(|inst| inst.attach.is_some_and(|(p, _)| p == player_inst));
+        let owner_visible = scene
+            .instances
+            .get(player_inst)
+            .is_some_and(|p| !p.hidden && !p.unrendered);
+        if !attached_to_player || !owner_visible {
+            if let Some(inst) = scene.instances.get_mut(weapon_inst) {
+                inst.hidden = true;
+            }
+            if is_saber_mesh {
+                snap_saber_retracted(scene, weapon_inst);
+            }
+            return false;
+        }
         let armed = !matches!(wield, WeaponWield::Unarmed | WeaponWield::UnarmedStyle);
         if !is_saber_mesh {
             // Genuine non-saber weapon (e.g. Peragus Plasma Torch, Vibroblade, Blaster Pistol/Rifle):
@@ -10838,7 +10873,7 @@ impl RedeemedPlaytest {
         let wield = self.controller.combo.wield();
         let mut any_blade_on = false;
         if let Some(main) = self.saber_instance {
-            any_blade_on |= self.sync_single_weapon_instance(scene, main, true, wield);
+            any_blade_on |= self.sync_single_weapon_instance(scene, player_inst, main, true, wield);
         }
         if let Some(off) = self.off_saber_instance
             && Some(off) != self.saber_instance
@@ -10847,7 +10882,7 @@ impl RedeemedPlaytest {
                 self.weapon_kind,
                 WeaponKind::LightsaberDual | WeaponKind::MeleeDualWield | WeaponKind::BlasterDualPistols
             );
-            any_blade_on |= self.sync_single_weapon_instance(scene, off, allow_off, wield);
+            any_blade_on |= self.sync_single_weapon_instance(scene, player_inst, off, allow_off, wield);
         }
         if let Some(c) = scene.instances.get_mut(player_inst).and_then(|i| i.client.as_mut()) {
             c.power(any_blade_on);
@@ -10870,6 +10905,17 @@ impl RedeemedPlaytest {
         } else {
             let armed = !matches!(self.controller.combo.wield(), WeaponWield::Unarmed | WeaponWield::UnarmedStyle);
             for saber in [self.saber_instance, self.off_saber_instance].into_iter().flatten() {
+                let attached_to_live_parent = scene.instances.get(saber).is_some_and(|inst| {
+                    inst.attach
+                        .is_some_and(|(p, _)| scene.instances.get(p).is_some_and(|pi| !pi.hidden && !pi.unrendered))
+                });
+                if !attached_to_live_parent {
+                    if let Some(inst) = scene.instances.get_mut(saber) {
+                        inst.hidden = true;
+                    }
+                    snap_saber_retracted(scene, saber);
+                    continue;
+                }
                 if let Some(inst) = scene.instances.get_mut(saber) {
                     inst.hidden = !armed;
                 }
@@ -11452,44 +11498,109 @@ impl RedeemedPlaytest {
             // and restore equipped weapon visibility if a computer terminal / interaction animation hid
             // them while a dialog was active!
             if !self.is_playable_droid() && !self.arena_pool_override {
-                if !self.arena_weapon_pool.is_empty() {
-                    for pool_idx in self.arena_weapon_pool.all_instances().into_iter().flatten() {
-                        if let Some(slot) = scene.instances.get_mut(pool_idx) {
-                            slot.hidden = true;
-                        }
-                    }
-                }
-                if !self.overlay_in_dialog && !scene.instances[player_inst].hidden {
-                    let keep_hidden = scene.instances[player_inst]
-                        .client
-                        .as_ref()
-                        .is_some_and(|c| {
-                            scene
-                                .anim_table
-                                .hide_equipped_items(c.anim.current, &c.anim.set)
-                        });
-                    if !keep_hidden {
-                        for (idx, child) in scene.instances.iter_mut().enumerate() {
-                            if child.placed.kind == ObjectKind::Item
-                                && child.attach.is_some_and(|(b, _)| b == player_inst)
-                                && !is_in_arena_pool(&self.arena_weapon_pool, idx)
-                                && child.hidden
+                let pre_rh = find_right_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+                let pre_lh = find_left_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+                let real_gear_active = pre_rh.is_some()
+                    || pre_lh.is_some()
+                    || self.has_sim_snapshot
+                    || self.arena_weapon_pool.is_empty();
+                if real_gear_active {
+                    if !self.arena_weapon_pool.is_empty() {
+                        // Re-parent and retract ALL hidden pool stand-ins (including any pool saber
+                        // that `PlaySim::equip_hands -> set_hand` detached on frame 1 of `--arena`!)
+                        // so a detached stand-in saber can NEVER float ignited in mid-air!
+                        self.reparent_arena_weapon_pool(scene, player_inst);
+                        for pool_idx in self.arena_weapon_pool.all_instances().into_iter().flatten() {
+                            if let Some(slot) = scene.instances.get_mut(pool_idx) {
+                                slot.hidden = true;
+                            }
+                            if scene
+                                .instances
+                                .get(pool_idx)
+                                .is_some_and(|i| is_lightsaber_model_name(&i.placed.model))
                             {
-                                child.hidden = false;
+                                snap_saber_retracted(scene, pool_idx);
                             }
                         }
-                        if let Some(c) = scene.instances[player_inst].client.as_mut() {
-                            c.anim.items_hidden = false;
+                    }
+                    if !self.overlay_in_dialog && !scene.instances[player_inst].hidden {
+                        let keep_hidden = scene.instances[player_inst]
+                            .client
+                            .as_ref()
+                            .is_some_and(|c| {
+                                scene
+                                    .anim_table
+                                    .hide_equipped_items(c.anim.current, &c.anim.set)
+                            });
+                        if !keep_hidden {
+                            for (idx, child) in scene.instances.iter_mut().enumerate() {
+                                if child.placed.kind == ObjectKind::Item
+                                    && child.attach.is_some_and(|(b, _)| b == player_inst)
+                                    && !is_in_arena_pool(&self.arena_weapon_pool, idx)
+                                    && child.hidden
+                                {
+                                    child.hidden = false;
+                                }
+                            }
+                            if let Some(c) = scene.instances[player_inst].client.as_mut() {
+                                c.anim.items_hidden = false;
+                            }
                         }
                     }
+                    let live_rh = find_right_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+                    let live_lh = find_left_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+                    if live_rh != self.saber_instance || live_lh != self.off_saber_instance {
+                        for old_idx in [self.saber_instance, self.off_saber_instance].into_iter().flatten() {
+                            if Some(old_idx) != live_rh && Some(old_idx) != live_lh {
+                                if let Some(slot) = scene.instances.get_mut(old_idx) {
+                                    slot.hidden = true;
+                                }
+                                if scene
+                                    .instances
+                                    .get(old_idx)
+                                    .is_some_and(|i| is_lightsaber_model_name(&i.placed.model))
+                                {
+                                    snap_saber_retracted(scene, old_idx);
+                                }
+                            }
+                        }
+                        self.saber_instance = live_rh;
+                        self.off_saber_instance = live_lh;
+                        self.register_manual_sabers(scene);
+                        self.sync_saber_visual(scene, player_inst);
+                    }
+                } else {
+                    // Bare `601dan` sandbox without `--scripts` or real equipped hand items:
+                    // ensure the fallback `arena_weapon_pool.main_saber` stays cleanly attached.
+                    let detached = [self.saber_instance, self.off_saber_instance]
+                        .into_iter()
+                        .flatten()
+                        .any(|wi| {
+                            scene
+                                .instances
+                                .get(wi)
+                                .is_none_or(|i| !i.attach.is_some_and(|(p, _)| p == player_inst))
+                        });
+                    if detached {
+                        self.reparent_arena_weapon_pool(scene, player_inst);
+                        self.register_manual_sabers(scene);
+                        self.sync_saber_visual(scene, player_inst);
+                    }
                 }
-                let live_rh = find_right_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
-                let live_lh = find_left_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
-                if live_rh != self.saber_instance || live_lh != self.off_saber_instance {
-                    self.saber_instance = live_rh;
-                    self.off_saber_instance = live_lh;
-                    self.register_manual_sabers(scene);
-                    self.sync_saber_visual(scene, player_inst);
+            } else if !self.is_playable_droid() && self.arena_pool_override {
+                // Explicit Tab 4 / `--drive weapon=...` stand-in active: if `set_hand` ever
+                // detached an active pool weapon or attached a real item underneath, re-lock cleanly.
+                let detached = [self.saber_instance, self.off_saber_instance]
+                    .into_iter()
+                    .flatten()
+                    .any(|wi| {
+                        scene
+                            .instances
+                            .get(wi)
+                            .is_none_or(|i| !i.attach.is_some_and(|(p, _)| p == player_inst))
+                    });
+                if detached {
+                    self.activate_arena_weapon_meshes(scene, player_inst);
                 }
             } else if self.is_playable_droid() {
                 scene.sabers.clear_manual_sabers();
@@ -11499,6 +11610,22 @@ impl RedeemedPlaytest {
         let prev_player_inst = self.last_player_inst;
         let skeleton = inst.model.clone();
         let chain = inst.chain.clone();
+        // Hide & retract previous non-pool hand weapons before rebinding to the new `player_inst`
+        // so an old weapon from before `player_redraw` can NEVER stay lit or visible on the floor!
+        for old_idx in [self.saber_instance, self.off_saber_instance].into_iter().flatten() {
+            if !is_in_arena_pool(&self.arena_weapon_pool, old_idx) {
+                if let Some(slot) = scene.instances.get_mut(old_idx) {
+                    slot.hidden = true;
+                }
+                if scene
+                    .instances
+                    .get(old_idx)
+                    .is_some_and(|i| is_lightsaber_model_name(&i.placed.model))
+                {
+                    snap_saber_retracted(scene, old_idx);
+                }
+            }
+        }
         self.last_player_inst = Some(player_inst);
         self.last_player_model_name = skeleton.name.clone();
         self.pc_non_humanoid_rig = is_non_humanoid_droid_skeleton(&skeleton);
@@ -11547,8 +11674,15 @@ impl RedeemedPlaytest {
                         }
                     }
                 }
-                self.saber_instance = find_right_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
-                self.off_saber_instance = find_left_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+                let live_rh = find_right_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+                let live_lh = find_left_hand_item_excluding(scene, player_inst, &self.arena_weapon_pool);
+                if live_rh.is_none() && live_lh.is_none() && !self.has_sim_snapshot && !self.arena_weapon_pool.is_empty() {
+                    self.saber_instance = self.arena_weapon_pool.main_saber;
+                    self.off_saber_instance = None;
+                } else {
+                    self.saber_instance = live_rh;
+                    self.off_saber_instance = live_lh;
+                }
             } else {
                 self.activate_arena_weapon_meshes(scene, player_inst);
             }
@@ -19870,6 +20004,9 @@ impl RedeemedPlaytest {
     /// `force=push|lightning|storm|wave|speed|valor|heal`, `wheel=open|open:N|close`,
     /// `menu=controls|keyboard|movelist|stats|close`, `lock`, `sparring=training|duel`, `dex=N`, `hud=on|off`).
     pub fn apply_drive_token(&mut self, token: &str, scene: &mut Scene, play: &mut Play) -> bool {
+        if play.instance != self.last_player_inst {
+            self.ensure_player_instance_bound(scene, play);
+        }
         let lower = token.trim().to_ascii_lowercase();
         if matches!(lower.as_str(), "wait" | "idle" | "hold" | "pause" | "stand") {
             return true;
@@ -37798,5 +37935,117 @@ mod tests {
         let (arch, is_boss) = classify_sim_hostile_archetype(&h);
         assert_eq!(arch, EnemyArchetype::EchaniMaster);
         assert!(is_boss, "Sera Vane must classify as a difficult EchaniMaster boss opponent");
+    }
+
+    #[test]
+    fn arena_startup_set_hand_never_leaves_detached_ignited_pool_saber() {
+        let Some((mut scene, mut play, mut pt)) = build_arena_test_playtest("pmbim") else {
+            return;
+        };
+        let Some(k2) = std::env::var_os("TSL_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(tsl_render::steam_install)
+            .filter(|p| p.join("chitin.key").is_file())
+        else {
+            return;
+        };
+        let p_inst = play.instance.expect("player inst");
+        let pool_main = pt.arena_weapon_pool.main_saber.expect("arena pool main_saber");
+
+        // Frame 0 invariants right after `RedeemedPlaytest::new`:
+        assert!(
+            !pt.arena_pool_override,
+            "arena_pool_override must start false so real equipped sabers take over immediately on Frame 1"
+        );
+        assert!(
+            scene.sabers.is_manual_saber(pool_main),
+            "RedeemedPlaytest::new must immediately register manual saber so Scene::step_sabers never corrupts it at A-pose"
+        );
+        assert!(
+            scene.sabers.redeemed_trails(),
+            "RedeemedPlaytest::new must immediately enable redeemed_trails"
+        );
+
+        // Simulate Frame 1 of `--arena` (`PlaySim::frame` -> `equip_hands` -> `set_hand`):
+        // `set_hand` detaches the visible `pool.main_saber` (`attach = None`) and spawns the
+        // real equipped `w_lghtsbr_001` onto `(p_inst, rhand)`.
+        let mut res = tsl_render::resources::Resources::new(&k2, None, "tpa").expect("open k2");
+        let (real_saber_opt, _) = scene.set_hand(&mut res, p_inst, "rhand", Some("w_lghtsbr_001"), 1.0);
+        let real_saber = real_saber_opt.expect("set_hand spawns real w_lghtsbr_001");
+        assert!(
+            scene.instances[pool_main].attach.is_none(),
+            "Precondition: set_hand detached pool_main"
+        );
+
+        // Step a normal playtest frame (as happens the moment Dillan's intro ends):
+        pt.saber_ignited = true;
+        pt.calm_relaxed = false;
+        pt.step_driven_frame(1.0 / 30.0, Vec2::new(0.0, 1.0), false, &mut scene, &mut play);
+
+        assert_eq!(
+            pt.saber_instance,
+            Some(real_saber),
+            "Playtest must rebind immediately to real equipped saber instead of detached pool_main!"
+        );
+        assert!(
+            scene.instances[pool_main].hidden,
+            "Detached pool_main must be hidden and NEVER re-ignited floating in mid-air!"
+        );
+        assert!(
+            scene.instances[pool_main].attach.is_some_and(|(p, _)| p == p_inst),
+            "pool_main must be cleanly reparented back onto player_inst while hidden"
+        );
+        assert!(
+            !scene.instances[real_saber].hidden
+                && scene.instances[real_saber].attach.is_some_and(|(p, _)| p == p_inst),
+            "Real equipped saber must stay visible and attached to player_inst's rhand"
+        );
+        assert!(
+            scene.sabers.is_manual_saber(real_saber),
+            "Real equipped saber must be registered in manual_saber_insts"
+        );
+        // Verify zero detached/orphaned player lightsaber instances are visible!
+        for (idx, inst) in scene.instances.iter().enumerate() {
+            if inst.placed.kind == ObjectKind::Item
+                && is_lightsaber_model_name(&inst.placed.model)
+                && !inst.hidden
+                && inst.attach.is_none()
+            {
+                panic!("Found detached visible lightsaber instance {idx} ({})!", inst.placed.model);
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_parent_after_player_redraw_never_renders_detached_saber() {
+        let Some((mut scene, play, mut pt)) = build_arena_test_playtest("pmbim") else {
+            return;
+        };
+        let p_inst = play.instance.expect("player inst");
+        let old_saber = pt.saber_instance.expect("initial saber");
+
+        // Simulate `redraw_player` calling `scene.hide_object(old_player)` while `pt` still holds `old_saber`.
+        scene.hide_object(p_inst);
+        pt.saber_ignited = true;
+        pt.calm_relaxed = false;
+        pt.sync_saber_visual(&mut scene, p_inst);
+        snap_saber_powered_clean(&mut scene, old_saber);
+        assert!(
+            scene.instances[old_saber].hidden,
+            "sync_saber_visual / snap_saber_powered_clean must NEVER unhide a saber on a hidden parent"
+        );
+
+        // Even if some external caller flips `old_saber.hidden = false`, `Scene::draw_transforms`
+        // must still refuse to draw any item whose ancestor is hidden!
+        scene.instances[old_saber].hidden = false;
+        let saber_item = scene
+            .items
+            .iter()
+            .find(|it| it.instance == old_saber)
+            .expect("saber has draw items");
+        assert!(
+            scene.draw_transforms(saber_item).is_empty(),
+            "Scene::draw_transforms must never emit draws for a child attached to a hidden parent!"
+        );
     }
 }

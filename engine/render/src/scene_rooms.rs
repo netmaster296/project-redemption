@@ -312,6 +312,25 @@ impl crate::scene::Scene {
         i
     }
 
+    /// True when `i` or any ancestor along its `attach` chain is `hidden` or `unrendered`.
+    /// Prevents an attached child (such as a lightsaber or head) from rendering detached in
+    /// mid-air if its owner creature was hidden by `hide_object` / `player_redraw`.
+    pub(crate) fn instance_effectively_hidden(&self, mut i: usize) -> bool {
+        for _ in 0..64 {
+            let Some(inst) = self.instances.get(i) else {
+                return true;
+            };
+            if inst.hidden || inst.unrendered {
+                return true;
+            }
+            match inst.attach {
+                Some((parent, _)) => i = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// Whether the frame's update leaves an instance out of every list: a room whose layout
     /// index is not in the listed rooms (its static parts are never queued, its emitters never
     /// reach the emitter list), or any other Gob none of whose filing rooms is listed (an

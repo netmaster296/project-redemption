@@ -2228,7 +2228,7 @@ impl RedeemedPbrGpu {
             let top_inst = scene.instances.get(top_idx);
             let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
             let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
-            if inst.hidden || inst.unrendered || !top_visible {
+            if scene.instance_effectively_hidden(inst_idx) || !top_visible {
                 continue;
             }
             let model_ptr = Rc::as_ptr(&inst.model) as usize;
@@ -2304,7 +2304,7 @@ impl RedeemedPbrGpu {
             let top_inst = scene.instances.get(top_idx);
             let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
             let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
-            if inst.hidden || inst.unrendered || !top_visible || scene.gob_flags.hologram(inst_idx) {
+            if scene.instance_effectively_hidden(inst_idx) || !top_visible || scene.gob_flags.hologram(inst_idx) {
                 continue;
             }
             let Some(gpu_inst) = self.instances.get(&inst_idx) else {

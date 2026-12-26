@@ -1301,7 +1301,7 @@ impl Scene {
         let top_inst = self.instances.get(top);
         let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
         let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
-        if inst.hidden || inst.unrendered || (!force_vis && self.part_culled(item.instance, item.is_object)) || !top_visible {
+        if self.instance_effectively_hidden(item.instance) || (!force_vis && self.part_culled(item.instance, item.is_object)) || !top_visible {
             return Vec::new();
         }
         // Hide rigid forearm/hand/gauntlet sub-meshes on severed corpses cleanly!
