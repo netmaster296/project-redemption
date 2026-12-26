@@ -74,7 +74,23 @@ def build_dynamic_merchant(out_path, res=2048):
         hull_objs.append(make_obj("BlueStripe", bm_box((sx * 3.4, 6.5, 0.66), (1.15, 2.8, 0.08)), mat_blue, bevel_w=0.02))
         hull_objs.append(make_obj("CargoPod", bm_box((sx * 5.8, -1.6, 1.65), (1.45, 2.9, 0.45)), mat_blue, bevel_w=0.04))
         hull_objs.append(make_obj("DockRing", bm_cylinder_between((sx * 8.1, -0.8, 0.0), (sx * 9.2, -0.8, 0.0), 1.18, 1.05, 24), mat_ti))
+        hull_objs.append(make_obj("DockInner", bm_cylinder_between((sx * 9.0, -0.8, 0.0), (sx * 9.3, -0.8, 0.0), 0.78, 0.72, 20), mat_dark))
+        # Pass 14 Corellian Merchant Kitbash: dorsal radiator pits, exhaust vents, pipes & waist ribs!
+        hull_objs.append(make_obj("MerchPit", bm_box((sx * 2.8, -4.6, 1.48), (1.35, 2.25, 0.14)), mat_dark, bevel_w=0.03))
+        for ri in range(6):
+            hull_objs.append(make_obj("MerchSlat", bm_box((sx * 2.8, -2.8 - ri * 0.72, 1.56), (1.15, 0.11, 0.06)), mat_ti))
+        populate_trench_greebles(hull_objs, mat_ti, mat_dark, (sx * 2.8, -4.6, 1.54), (1.2, 2.0, 0.18), density=18, seed=310 + int(sx * 7))
+        for vx, vy in ((4.2, -3.2), (4.8, -4.6), (3.9, -6.0)):
+            hull_objs.append(make_obj("MerchVent", bm_cylinder_between((sx * vx, vy, 1.32), (sx * vx, vy, 1.52), 0.52, 0.48, 18), mat_ti))
+            hull_objs.append(make_obj("MerchVentHole", bm_cylinder_between((sx * vx, vy, 1.42), (sx * vx, vy, 1.54), 0.36, 0.36, 16), mat_dark))
+        for ry, rx_m in ((1.8, 7.6), (-0.8, 8.6), (-3.4, 7.8), (-6.2, 6.2)):
+            hull_objs.append(make_obj("MerchWaistRib", bm_box((sx * rx_m, ry, 0.0), (0.24, 0.22, 0.46)), mat_ti, bevel_w=0.03))
+        extra_objs.append(make_obj("MerchHeadlight", bm_box((sx * 3.4, 10.15, -0.05), (0.22, 0.08, 0.14)), mat_win))
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (sx * 2.55, -8.8, 0.25), 1.38, 2.1, petals=16)
+    for ri in range(8):
+        ra = ri * math.pi * 0.25
+        hull_objs.append(make_obj("MerchCoreRib", bm_box((math.cos(ra) * 2.7, -0.4 + math.sin(ra) * 2.7, 2.04), (0.20, 0.72, 0.06), rot=(0, 0, ra + math.pi * 0.5)), mat_ti))
+    add_parabolic_dish(hull_objs, extra_objs, mat_ti, mat_dark, mat_win, (4.6, 4.4, 1.18), (0.20, 0.85, 0.48), 0.82, 0.25)
 
     bake_and_export_glb("dynamic_merchant", hull_objs, extra_objs, os.path.join(out_path, "dynamic_merchant.glb"), res=res)
 
@@ -107,9 +123,29 @@ def build_lethisk_freighter(out_path, res=2048):
     hull_objs.append(make_obj("DorsalGunTower", bm_ellipsoid((-1.5, -2.0, 4.5), (2.6, 2.8, 1.4), 20, 8, half_top=True), mat_ti))
     add_laser_cannon(hull_objs, extra_objs, mat_ti, mat_dark, mat_win, (-2.2, 0.2, 5.2), 4.6, 0.22)
     add_laser_cannon(hull_objs, extra_objs, mat_ti, mat_dark, mat_win, (-0.8, 0.2, 5.2), 4.6, 0.22)
-    # Cargo clamps & ochre Exchange markings
+    # Cargo clamps, ochre Exchange markings & Pass 14 Heavy Armored Smuggler Frigate Kitbash ("Iron Ledger"!)
     hull_objs.append(make_obj("ExchangeBand", bm_box((-1.2, 3.0, 4.3), (5.8, 4.2, 0.25)), mat_gold, bevel_w=0.05))
     hull_objs.append(make_obj("PortPod", bm_box((-10.4, -2.5, -0.4), (2.6, 8.8, 2.2)), mat_gold, bevel_w=0.14))
+    # Heavy transverse dorsal bulkhead ribs + braided twin dorsal fuel pipes + mechanical pit!
+    for ry in (11.5, 5.5, -0.5, -6.5, -12.5):
+        hull_objs.append(make_obj("LethRib", bm_box((-1.0, ry, 4.45), (5.4 if abs(ry) < 9 else 3.8, 0.55, 0.48)), mat_ti, bevel_w=0.08))
+    for px in (-4.4, 2.2):
+        hull_objs.append(make_obj("LethFuelPipe", bm_cylinder_between((px, 10.5, 4.6), (px, -16.2, 3.8), 0.36, 0.36, 12), mat_ti))
+    hull_objs.append(make_obj("LethMechPit", bm_box((-1.2, -9.8, 4.45), (3.8, 4.6, 0.35)), mat_dark, bevel_w=0.08))
+    populate_trench_greebles(hull_objs, mat_ti, mat_dark, (-1.2, -9.8, 4.68), (3.5, 4.2, 0.45), density=26, seed=322)
+    # Recessed side cargo bay hatches + cantilevered bridge structural truss struts + comms dish + armored weapon sponsons!
+    hull_objs.append(make_obj("LethCargoDoorL", bm_box((-13.1, -2.5, -0.4), (0.35, 5.2, 1.5)), mat_dark, bevel_w=0.06))
+    for di in range(5):
+        hull_objs.append(make_obj("LethDoorRib", bm_box((-13.3, 1.8 - di * 2.1, -0.4), (0.20, 0.22, 1.6)), mat_ti))
+    hull_objs.append(make_obj("StbdStrutF", bm_cylinder_between((6.2, 6.4, 0.6), (9.8, 9.8, 1.0), 0.38, 0.32, 10), mat_dark))
+    hull_objs.append(make_obj("StbdStrutB", bm_cylinder_between((6.4, -1.6, 0.6), (9.8, -3.4, 0.8), 0.38, 0.32, 10), mat_dark))
+    hull_objs.append(make_obj("LethMast", bm_cylinder_between((11.4, 4.0, 3.1), (11.4, 3.6, 6.8), 0.22, 0.08, 10), mat_ti))
+    add_parabolic_dish(hull_objs, extra_objs, mat_ti, mat_dark, mat_win, (-6.8, 6.8, 4.4), (-0.15, 0.85, 0.50), 1.65, 0.55)
+    # Twin Exchange missile/turret hardpoint sponsons on prow & ventral flanks
+    for sx in (-1.0, 1.0):
+        hull_objs.append(make_obj("LethHardSponson", bm_box((-1.2 + sx * 6.8, 8.2, 1.8), (1.25, 2.8, 1.05)), mat_dark, bevel_w=0.10))
+        extra_objs.append(make_obj("LethHeadlamp", bm_box((-1.5 + sx * 2.8, 16.6, 0.2), (0.45, 0.14, 0.30)), mat_win))
+    hull_objs.append(make_obj("LethVentralKeel", bm_box((-1.0, -3.0, -4.1), (3.4, 11.5, 0.95)), mat_dark, bevel_w=0.14))
     for ex, ey in ((-5.2, -0.6), (1.2, 0.8), (11.0, 0.8)):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (ex, -18.5 if ex < 6 else -1.5, ey), 2.1, 4.5, petals=14)
 
@@ -140,15 +176,23 @@ def build_class_vi_hauler(out_path, res=2048):
     hull_objs.append(make_obj("TugCab", bm_loft_rings(cab_r, True, True), mat_spine, bevel_w=0.26))
     hull_objs.append(make_obj("CabMast", bm_cylinder_between((0.0, 29.0, 6.2), (0.0, 28.5, 11.5), 0.36, 0.14, 10), mat_dark))
     add_window_row(hull_objs, extra_objs, mat_dark, mat_win, (-3.6, 35.8, 2.8), (3.6, 35.8, 2.8), 6, 0.9, 0.6, 0.85, (0, 1, 0))
-    # 12 Strapped Modular Intermodal Star Wars Cargo Containers (3×2 on port & starboard!)
+    # 12 Strapped Modular Intermodal Star Wars Cargo Containers with Corrugated Strakes & Spine Piping!
     crates = [mat_c1, mat_c2, mat_c3]
     for ci, cy in enumerate((15.0, 3.5, -8.0, -19.5)):
         for sx in (-1.0, 1.0):
             for sz in (-1.0, 1.0):
                 cm = crates[(ci + (0 if sx > 0 else 1) + (0 if sz > 0 else 2)) % 3]
                 hull_objs.append(make_obj("CargoBox", bm_box((sx * 7.8, cy, sz * 3.4), (3.4, 4.8, 2.7)), cm, bevel_w=0.14))
-                # Structural locking clamp collars around each container
                 hull_objs.append(make_obj("ClampBand", bm_box((sx * 7.8, cy, sz * 3.4), (3.6, 0.65, 2.9)), mat_dark))
+                # Pass 14 corrugated container armor rib-strakes + corner bumper brackets
+                for rj in (-2.6, 2.6):
+                    hull_objs.append(make_obj("CrateRib", bm_box((sx * 7.8, cy + rj, sz * 3.4), (3.52, 0.28, 2.82)), mat_spine))
+    for sx in (-1.0, 1.0):
+        hull_objs.append(make_obj("SpinePipeTop", bm_cylinder_between((sx * 2.6, -24.0, 4.1), (sx * 2.6, 24.0, 4.1), 0.45, 0.45, 12), mat_spine))
+        hull_objs.append(make_obj("SpinePipeBot", bm_cylinder_between((sx * 2.6, -24.0, -4.1), (sx * 2.6, 24.0, -4.1), 0.45, 0.45, 12), mat_spine))
+        extra_objs.append(make_obj("CabFlood", bm_box((sx * 3.2, 35.7, 0.4), (0.55, 0.20, 0.35)), mat_win))
+    populate_trench_greebles(hull_objs, mat_spine, mat_dark, (0.0, 0.0, 3.9), (3.4, 21.0, 0.7), density=30, seed=333)
+    hull_objs.append(make_obj("CabSensorBar", bm_box((0.0, 28.5, 9.6), (2.8, 0.32, 0.32)), mat_spine))
     # Heavy aft industrial pusher engineering block + 4 circular drive pods
     hull_objs.append(make_obj("EngBlock", bm_box((0.0, -28.0, 0.0), (10.5, 4.5, 5.8)), mat_spine, bevel_w=0.26))
     for ex, ez in ((-6.2, 2.6), (6.2, 2.6), (-6.2, -2.6), (6.2, -2.6)):
@@ -185,7 +229,13 @@ def build_ministry_shuttle(out_path, res=2048):
         hull_objs.append(make_obj("DipWing", bm_airfoil_wing((sx * 2.9, -1.5, -0.3), 7.4, 0.55, (sx * 10.6, -4.6, -2.6), 2.6, 0.22, (sx * 0.24, 0, 0.97)), mat_ivory, bevel_w=0.04))
         hull_objs.append(make_obj("WingGold", bm_box((sx * 6.5, -2.9, -1.2), (1.8, 2.2, 0.10), rot=(0, sx * 0.24, 0)), mat_gold, bevel_w=0.02))
         add_window_row(hull_objs, extra_objs, mat_dark, mat_win, (sx * 3.15, 2.5, 0.9), (sx * 2.95, -5.5, 0.9), 5, 0.2, 0.9, 0.45, (sx, 0, 0))
+        # Pass 14 Diplomatic Shuttle Detail: gilded intake cowls, wing-root strakes, ventral landing pods & nav beacons
+        hull_objs.append(make_obj("ShuttleIntake", bm_box((sx * 3.25, 2.2, -0.55), (0.62, 2.4, 0.52)), mat_ti, bevel_w=0.06))
+        hull_objs.append(make_obj("ShuttleIntakeHole", bm_box((sx * 3.25, 4.65, -0.55), (0.46, 0.16, 0.36)), mat_dark))
+        hull_objs.append(make_obj("ShuttleGoldTrim", bm_box((sx * 3.10, -1.6, 1.62), (0.14, 5.2, 0.12)), mat_gold))
+        hull_objs.append(make_obj("ShuttleSkid", bm_box((sx * 1.85, -1.2, -1.85), (0.48, 3.6, 0.32)), mat_dark, bevel_w=0.05))
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_gold, mat_dark, mat_eng, (sx * 1.65, -8.8, 0.2), 1.05, 2.1, petals=14)
+    hull_objs.append(make_obj("ShuttleCrest", bm_cylinder_between((0.0, 2.6, 2.35), (0.0, 2.2, 4.2), 0.12, 0.04, 10), mat_gold))
 
     bake_and_export_glb("ministry_shuttle", hull_objs, extra_objs, os.path.join(out_path, "ministry_shuttle.glb"), res=res)
 
@@ -211,11 +261,16 @@ def build_holonet_comms(out_path, res=2048):
     add_parabolic_dish(hull_objs, extra_objs, mat_white, mat_dark, mat_cyan, (0.0, 4.0, 5.2), (0.0, 0.35, 0.94), 6.2, 2.2)
     add_parabolic_dish(hull_objs, extra_objs, mat_white, mat_dark, mat_cyan, (0.0, -5.0, -5.2), (0.0, 0.20, -0.98), 4.8, 1.7)
     for sx in (-1.0, 1.0):
-        # Wide skeletal solar/radiator transceiver array wings!
+        # Wide skeletal solar/radiator transceiver array wings with Pass 14 heat-sink ribs & truss collars!
         hull_objs.append(make_obj("ArrayMast", bm_cylinder_between((sx * 3.5, -2.0, 0.0), (sx * 16.5, -2.0, 0.0), 0.75, 0.55, 12), mat_ti))
         hull_objs.append(make_obj("RadiatorPanel", bm_box((sx * 11.2, -2.0, 0.0), (5.2, 4.6, 0.28)), mat_teal, bevel_w=0.05))
+        for ri in range(5):
+            hull_objs.append(make_obj("RadFrame", bm_box((sx * (6.8 + ri * 2.2), -2.0, 0.0), (0.22, 4.85, 0.42)), mat_ti))
         extra_objs.append(make_obj("RelayStrip", bm_box((sx * 16.8, -2.0, 0.0), (0.45, 3.8, 0.45)), mat_cyan))
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (sx * 3.2, -19.5, 0.0), 2.1, 4.6, petals=14)
+    for cy in (-14.0, -7.0, 0.0, 7.0, 12.0):
+        hull_objs.append(make_obj("BusRing", bm_cylinder_between((0.0, cy - 0.55, 0.0), (0.0, cy + 0.55, 0.0), 4.05, 4.05, 24), mat_ti, bevel_w=0.06))
+    populate_trench_greebles(hull_objs, mat_ti, mat_dark, (0.0, 17.0, 3.8), (3.8, 3.4, 0.55), density=20, seed=344)
 
     bake_and_export_glb("holonet_comms", hull_objs, extra_objs, os.path.join(out_path, "holonet_comms.glb"), res=res)
 
@@ -240,7 +295,15 @@ def build_kt400_carrier(out_path, res=2048):
     ]
     hull_objs.append(make_obj("CenterHull", bm_loft_rings(c_r, True, True), mat_olive, bevel_w=0.24))
     hull_objs.append(make_obj("CrossBeam", bm_box((0.0, -2.0, 0.0), (16.5, 6.2, 2.8)), mat_ti, bevel_w=0.18))
+    # Pass 14 KT-400 Armored Supply Carrier Superstructure ("Velvet Tariff"!): bridge deck, comms mast, droid doors & turrets!
+    hull_objs.append(make_obj("KT_BridgeDeck", bm_box((0.0, 4.0, 7.2), (3.8, 7.6, 1.4)), mat_olive, bevel_w=0.16))
+    hull_objs.append(make_obj("KT_CommsMast", bm_cylinder_between((0.0, 1.0, 8.6), (0.0, 0.4, 13.8), 0.34, 0.12, 10), mat_ti))
+    hull_objs.append(make_obj("KT_MastBar", bm_box((0.0, 0.7, 11.8), (2.4, 0.26, 0.26)), mat_ti))
     add_window_row(hull_objs, extra_objs, mat_dark, mat_win, (-2.6, 21.8, 3.2), (2.6, 21.8, 3.2), 5, 0.85, 0.6, 0.75, (0, 1, 0))
+    add_window_row(hull_objs, extra_objs, mat_dark, mat_win, (-2.6, 11.8, 7.3), (2.6, 11.8, 7.3), 5, 0.75, 0.35, 0.55, (0, 1, 0))
+    for rx in (-6.5, -3.5, 3.5, 6.5):
+        hull_objs.append(make_obj("BeamRib", bm_box((rx, -2.0, 0.0), (0.55, 6.5, 3.1)), mat_dark, bevel_w=0.06))
+    populate_trench_greebles(hull_objs, mat_ti, mat_dark, (0.0, -2.0, 3.0), (10.5, 5.2, 0.55), density=26, seed=355)
     for sx in (-1.0, 1.0):
         pod = [
             ring_xz_at_y(sx * 12.2, -0.4,  18.5, 3.4, 3.0, 2.8, 0.66, 0.72),
@@ -250,6 +313,17 @@ def build_kt400_carrier(out_path, res=2048):
         ]
         hull_objs.append(make_obj("OutboardPod", bm_loft_rings(pod, True, True), mat_olive, bevel_w=0.22))
         hull_objs.append(make_obj("PodBand", bm_box((sx * 12.2, 4.0, 3.9), (3.8, 7.5, 0.35)), mat_ochre, bevel_w=0.06))
+        # Forward recessed droid-cargo bay launch shutters & glowing amber threshold!
+        hull_objs.append(make_obj("PodDoorRecess", bm_box((sx * 12.2, 18.6, -0.4), (2.4, 0.45, 2.0)), mat_dark))
+        for si in (-1.2, 0.0, 1.2):
+            hull_objs.append(make_obj("PodShutterRib", bm_box((sx * 12.2 + si, 18.9, -0.4), (0.16, 0.25, 2.05)), mat_ti))
+        extra_objs.append(make_obj("PodRunway", bm_box((sx * 12.2, 18.9, -2.1), (2.1, 0.20, 0.25)), mat_win))
+        # Armored flank bulkhead ribs + dorsal weapon hardpoint blisters + twin fuel pipes!
+        for py in (10.5, 2.5, -5.5, -13.5):
+            hull_objs.append(make_obj("PodRib", bm_box((sx * 12.2, py, -0.2), (5.35, 0.55, 3.95)), mat_ti, bevel_w=0.08))
+        hull_objs.append(make_obj("PodTurretBase", bm_ellipsoid((sx * 12.2, 11.5, 4.1), (1.8, 2.1, 1.0), 18, 8, half_top=True), mat_ti))
+        hull_objs.append(make_obj("PodTurretGun", bm_cylinder_between((sx * 12.2, 12.5, 4.5), (sx * 12.2, 16.5, 4.6), 0.26, 0.16, 10), mat_dark))
+        hull_objs.append(make_obj("PodVentralClamp", bm_box((sx * 12.2, -2.0, -4.4), (2.6, 8.0, 0.75)), mat_dark, bevel_w=0.10))
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (sx * 12.2, -21.8, -0.4), 2.7, 5.5, petals=14)
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (0.0, -16.0, 2.2), 2.4, 5.0, petals=14)
 
@@ -287,6 +361,12 @@ def build_tibanna_tanker(out_path, res=2048):
             hull_objs.append(make_obj("CryoSphere", bm_ellipsoid((sx * 7.2, ty, 0.0), (5.2, 6.4, 5.2), 32, 16), mat_tank))
             hull_objs.append(make_obj("HazardHoop", bm_cylinder_between((sx * 7.2, ty - 1.2, 0.0), (sx * 7.2, ty + 1.2, 0.0), 5.5, 5.5, 28), mat_orange, bevel_w=0.08))
             hull_objs.append(make_obj("ReliefPipe", bm_cylinder_between((sx * 7.2, ty, 5.2), (sx * 3.4, ty, 3.4), 0.42, 0.42, 10), mat_ti))
+            # Pass 14 polar pressure dome valves, bolted caps & cradle struts!
+            hull_objs.append(make_obj("SphereCapTop", bm_cylinder_between((sx * 7.2, ty, 4.9), (sx * 7.2, ty, 5.75), 1.45, 1.15, 18), mat_dark))
+            hull_objs.append(make_obj("SphereCapBot", bm_cylinder_between((sx * 7.2, ty, -4.9), (sx * 7.2, ty, -5.75), 1.45, 1.15, 18), mat_dark))
+            hull_objs.append(make_obj("CradleStrut", bm_cylinder_between((sx * 2.8, ty, 0.0), (sx * 7.2, ty, -4.8), 0.48, 0.40, 10), mat_ti))
+            hull_objs.append(make_obj("CradleStrutF", bm_cylinder_between((sx * 2.8, ty + 4.8, 0.0), (sx * 7.2, ty + 5.6, 0.0), 0.42, 0.36, 10), mat_ti))
+    populate_trench_greebles(hull_objs, mat_ti, mat_dark, (0.0, 1.5, 3.1), (2.4, 16.5, 0.55), density=24, seed=366)
     hull_objs.append(make_obj("AftPusher", bm_box((0.0, -23.0, 0.0), (9.6, 4.4, 5.4)), mat_ti, bevel_w=0.24))
     for ex, ez in ((-5.6, 2.4), (5.6, 2.4), (-5.6, -2.4), (5.6, -2.4)):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_orange, mat_dark, mat_eng, (ex, -28.6, ez), 2.5, 5.2, petals=14)

@@ -703,23 +703,23 @@ impl StarfighterMission {
     pub fn galaxy_brief(self) -> &'static str {
         match self {
             Self::PeragusDebris =>
-                "SPACE CONTRACT [600 CR] - Sith scouts are picking off salvage rigs in the Peragus asteroid belt, choking Telos fuel recovery. Clearing them boosts Republic Stability (+10%) and Republic trade (+12).",
+                "POST-DESTRUCTION SALVAGE [600 CR] - With the Peragus asteroid field vaporized, Exchange and Czerka black-market fuel scavengers are stripping surviving ore barges needed for Telos Citadel. Clearing the raiders boosts Republic Stability (+10%) and Telos fuel reserves (+12).",
             Self::TelosExchangeAmbush =>
-                "TSF AMBUSH [2,400 CR] - Exchange supply frigates armed with missile launchers, defense turrets, and escort fighters are running contraband through the Telos asteroid field. Disarm and escort them to Telos for TSF arrest, destroy them all for the contraband (Dark), let enemies flee (Light), or spare fleeing fighters and board the cargo ship to pass Force-Sight justice under Telos Law (Undivided)!",
+                "TSF AMBUSH [2,400 CR] - Exchange supply frigates armed with missile launchers, defense turrets, and escort fighters are running contraband through the Telos asteroid field. Disarm the frigates and wipe out all escort fighters to board Iron Ledger unimpeded -- then decide their fate aboard (kill all & loot, arrest all for TSF, or line them up under Force Sight to execute only the culpable)!",
             Self::RepublicConvoyEscort =>
-                "SPACE CONTRACT [2,200 CR] - Raiders are ambushing a Republic Swiftsure battleship and Corellian relief freighters. Securing the lane surges Republic Stability (+18%) and Republic Dominance (+22), advancing G0-T0's stabilization calculus.",
+                "TELOS RELIEF CONVOY [2,200 CR] - Exchange-funded commerce raiders are ambushing a Republic Swiftsure battleship and Corellian relief freighters carrying critical Restoration Zone supplies to Telos. Securing the lane surges Republic Stability (+18%) and Republic Dominance (+22), advancing G0-T0's stabilization calculus.",
             Self::OnderonBlockade =>
-                "SPACE CONTRACT [1,800 CR] - Vaklu starfighters and an Ace Chela pilot are strangling Iziz orbital commerce. Breaking their interceptors restores Republic Stability (+14%); plundering neutral ships aids underworld cartels.",
+                "ONDERON ORBITAL BLOCKADE [1,800 CR] - General Vaklu's separatist starfighters and an Ace Chela pilot are strangling Iziz orbital commerce. Breaking their interceptors restores Republic Stability (+14%); plundering neutral ships aids underworld cartels.",
             Self::DxunMandalorianRaid =>
-                "SPACE CONTRACT [2,400 CR] - Neo-Crusader Davaab squadrons, Basilisk war droids, and a Kandosii dreadnought challenge the Ebon Hawk to live-fire drills. Victory cements Mandalorian Superiority (+24) and fortifies frontier stability (+12%).",
+                "DXUN WAR EXERCISES [2,400 CR] - Mandalore's Neo-Crusader Davaab squadrons, Basilisk war droids, and a Kandosii dreadnought challenge the Ebon Hawk to live-fire drills over Dxun. Victory cements Mandalorian Superiority (+24) and fortifies frontier stability (+12%).",
             Self::NarShaddaaConvoy =>
-                "SPACE CONTRACT [1,250 CR] - InterGalactic Banking Clan shell freighters and Exchange escorts are bleeding Outer Rim credit lanes. Interdicting their carrier lifts Republic Stability (+12%) and weakens Exchange grip (-12).",
+                "SMUGGLER'S MOON INTERDICTION [1,250 CR] - Exchange shell freighters and gunships are bleeding Outer Rim credit lanes over Nar Shaddaa. Interdicting their carrier lifts Republic Stability (+12%) and weakens Exchange grip (-12).",
             Self::NalHuttaYachtHeist =>
-                "SPACE CONTRACT [2,600 CR] - A gilded Hutt Minstrel pleasure yacht and Chelandion cruiser are hauling monopolized Telos fuel credits. Shattering them crushes Hutt Cartel Dominance (-20), boosts Exchange share (+14), and lifts Republic Stability (+12%).",
+                "HUTT FUEL MONOPOLY RAID [2,600 CR] - A gilded Hutt Minstrel pleasure yacht and Chelandion cruiser are hauling monopolized Telos fuel credits out of Nal Hutta space. Shattering them crushes Hutt Cartel Dominance (-20), boosts Exchange share (+14), and lifts Republic Stability (+12%).",
             Self::ExchangeShadowFleet =>
-                "SPACE CONTRACT [2,800 CR] - G0-T0's stealth-plated Vision command yacht and obsidian Enforcers dropped cloak over Nar Shaddaa. Hitting them breaks Exchange monopoly (-22) while expanding sovereign Republic customs (+18, Stability +10%).",
+                "EXCHANGE SHADOW FLEET [2,800 CR] - G0-T0's stealth-plated Vision command yacht and obsidian Enforcers dropped cloak over Nar Shaddaa after bounty hunters tracked the Ebon Hawk. Hitting them breaks Exchange monopoly (-22) while expanding sovereign Republic customs (+18, Stability +10%).",
             Self::UnknownRegionsVanguard =>
-                "SPACE CONTRACT [3,000 CR] - A True Sith Centurion dreadnought vanguard is raiding Rim hyperspace lanes from beyond Malachor. Crushing it delivers a massive Republic Stability surge (+22%) and rallies Republic & Mandalorian fleets.",
+                "UNKNOWN REGIONS DERELICT BOSS [3,000 CR] - A rogue Centurion-class dreadnought left behind from the Jedi Civil War has emerged from the Unknown Regions frontier beyond Malachor, preying on Outer Rim lanes under an automated war-protocol. Crushing the megaship surges Republic Stability (+22%) and rallies Republic & Mandalorian fleets.",
         }
     }
 }
@@ -1720,7 +1720,8 @@ pub fn discover_missions_for_module(runner: &mut Runner, module: &str) -> usize 
         ],
         "401dxn" | "402dxn" | "403dxn" => &[StarfighterMission::DxunMandalorianRaid],
         "601dan" | "605dan" | "701kor" | "702kor" => &[StarfighterMission::UnknownRegionsVanguard],
-        "003ebo" => &[StarfighterMission::PeragusDebris],
+        // Keep Peragus escape (`106per` -> `003ebo`) strictly vanilla default! PeragusDebris only
+        // appears later on Telos Citadel / HoloNet as a post-destruction salvage return contract.
         _ => &[],
     };
     let mut newly = 0usize;

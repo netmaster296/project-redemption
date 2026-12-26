@@ -28,6 +28,8 @@ from mathutils import Matrix, Vector
 
 from build_hero_ships import (
     add_canopy_with_interior,
+    add_capital_ilm_greebles,
+    add_fighter_ilm_detail,
     add_ilm_engine_nacelle,
     add_laser_cannon,
     add_parabolic_dish,
@@ -133,6 +135,7 @@ def build_sith_interceptor(out_path, res=2048):
         add_laser_cannon(hull_objs, extra_objs, mat_ti, mat_dark, mat_gun_em, (sx * 2.85, 0.85, 0.04), 2.65, 0.088)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng_em, (sx * 0.62, -5.05, 0.04), 0.54, 1.15, petals=14)
 
+    add_fighter_ilm_detail(hull_objs, extra_objs, mat_ti, mat_dark, mat_red, fuse_w=1.08, dorsal_z=0.82, ventral_z=-0.76, y_louver=-2.45, pylon_x=1.85, pylon_y=-0.65, pylon_z=-0.16, wingtip_x=5.08, wingtip_y=2.15, wingtip_z=1.65, scale=0.95, seed=401)
     bake_and_export_glb("sith_interceptor", hull_objs, extra_objs, os.path.join(out_path, "sith_interceptor.glb"), res=res)
 
 
@@ -174,6 +177,7 @@ def build_herald_gunship(out_path, res=2048):
         add_laser_cannon(hull_objs, extra_objs, mat_ti, mat_dark, mat_gun_em, (sx * 1.48, 5.25, -0.78), 2.85, 0.105)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng_em, (sx * 1.55, -8.15, 0.22), 0.95, 1.85, petals=16)
 
+    add_fighter_ilm_detail(hull_objs, extra_objs, mat_ti, mat_dark, mat_red, fuse_w=2.45, dorsal_z=1.96, ventral_z=-1.48, y_louver=-2.65, pylon_x=5.25, pylon_y=-2.65, pylon_z=-0.95, wingtip_x=8.70, wingtip_y=-4.45, wingtip_z=-1.65, scale=1.55, seed=402)
     bake_and_export_glb("herald_gunship", hull_objs, extra_objs, os.path.join(out_path, "herald_gunship.glb"), res=res)
 
 
@@ -227,6 +231,7 @@ def build_interdictor_cruiser(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (sx * 11.5, -66.0, 1.8), 4.6, 12.0, petals=16)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (sx * 5.8, -66.0, -3.2), 4.0, 11.0, petals=16)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_ti, mat_dark, mat_red, deck_z=10.2, ventral_z=-9.2, y_front=52.0, y_back=-54.0, half_w=25.0, bridge_pos=(0.0, -28.0, 26.4), bridge_span=11.0, scale=0.88, seed=403)
     bake_and_export_glb("interdictor_cruiser", hull_objs, extra_objs, os.path.join(out_path, "interdictor_cruiser.glb"), res=res)
 
 
@@ -280,6 +285,7 @@ def build_centurion_dreadnought(out_path, res=2048):
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_slate, mat_slate, mat_dark, mat_eng, (0.0, -104.0, 4.6), 6.6, 17.0, petals=18)
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_slate, mat_slate, mat_dark, mat_eng, (0.0, -104.0, -4.6), 5.8, 16.0, petals=18)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_slate, mat_dark, mat_red, deck_z=16.5, ventral_z=-13.8, y_front=76.0, y_back=-82.0, half_w=34.0, bridge_pos=(0.0, -44.0, 40.8), bridge_span=14.5, scale=1.22, seed=404)
     bake_and_export_glb("centurion_dreadnought", hull_objs, extra_objs, os.path.join(out_path, "centurion_dreadnought.glb"), res=res)
 
 
@@ -322,6 +328,7 @@ def build_foray_cruiser(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (sx * 5.2, -45.5, -0.6), 3.1, 7.5, petals=16)
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (0.0, -45.5, 2.8), 3.4, 8.0, petals=16)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_ti, mat_dark, mat_red, deck_z=5.6, ventral_z=-5.2, y_front=30.0, y_back=-34.0, half_w=8.5, bridge_pos=(0.0, 4.0, 9.8), bridge_span=4.2, scale=0.48, seed=405)
     bake_and_export_glb("foray_cruiser", hull_objs, extra_objs, os.path.join(out_path, "foray_cruiser.glb"), res=res)
 
 
@@ -385,6 +392,7 @@ def build_inexpugnable_carrier(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (sx * 18.0, -84.0, 3.8), 5.6, 14.0, petals=18)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (sx * 9.5, -84.0, -4.6), 4.9, 13.0, petals=18)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_ti, mat_dark, mat_red, deck_z=7.4, ventral_z=-7.2, y_front=10.0, y_back=-64.0, half_w=16.0, bridge_pos=(0.0, -64.0, 21.3), bridge_span=12.5, scale=0.95, seed=406)
     bake_and_export_glb("inexpugnable_carrier", hull_objs, extra_objs, os.path.join(out_path, "inexpugnable_carrier.glb"), res=res)
 
 
@@ -436,6 +444,7 @@ def build_republic_battleship(out_path, res=2048):
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (0.0, -101.0, 4.5), 6.4, 16.0, petals=18)
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (0.0, -101.0, -4.5), 5.6, 15.0, petals=18)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_ti, mat_dark, mat_red, deck_z=16.2, ventral_z=-13.6, y_front=38.0, y_back=-82.0, half_w=34.0, bridge_pos=(0.0, -48.0, 41.3), bridge_span=16.0, scale=1.18, seed=407)
     bake_and_export_glb("republic_battleship", hull_objs, extra_objs, os.path.join(out_path, "republic_battleship.glb"), res=res)
 
 
@@ -482,6 +491,7 @@ def build_mando_davaab(out_path, res=2048):
         add_laser_cannon(hull_objs, extra_objs, mat_ti, mat_dark, mat_gun, (sx * 1.25, 3.65, -0.35), 2.15, 0.085)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng, (sx * 0.85, -5.05, 0.02), 0.62, 1.28, petals=14)
 
+    add_fighter_ilm_detail(hull_objs, extra_objs, mat_ti, mat_dark, mat_gold, fuse_w=1.48, dorsal_z=0.92, ventral_z=-0.68, y_louver=-2.55, pylon_x=2.75, pylon_y=-0.25, pylon_z=-0.12, wingtip_x=4.85, wingtip_y=1.45, wingtip_z=0.24, scale=1.05, seed=408)
     bake_and_export_glb("mando_davaab", hull_objs, extra_objs, os.path.join(out_path, "mando_davaab.glb"), res=res)
 
 
@@ -530,6 +540,7 @@ def build_mando_basilisk(out_path, res=2048):
     hull_objs.append(make_obj("RiderSaddle", bm_box((0.0, 0.55, 1.52), (0.88, 1.45, 0.38)), mat_dark, bevel_w=0.05))
     hull_objs.append(make_obj("TailSpine", bm_airfoil_wing((0.0, -3.25, 0.75), 3.45, 0.34, (0.0, -5.85, 2.65), 1.35, 0.14, (1, 0, 0)), mat_bronze, bevel_w=0.02))
 
+    add_fighter_ilm_detail(hull_objs, extra_objs, mat_bronze, mat_dark, mat_red, fuse_w=1.72, dorsal_z=1.30, ventral_z=-1.02, y_louver=-2.15, pylon_x=3.15, pylon_y=-0.65, pylon_z=0.55, wingtip_x=6.95, wingtip_y=-2.95, wingtip_z=0.15, scale=1.12, seed=409)
     bake_and_export_glb("mando_basilisk", hull_objs, extra_objs, os.path.join(out_path, "mando_basilisk.glb"), res=res)
 
 
@@ -569,6 +580,7 @@ def build_mando_jehaveyir(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_beskar, mat_gold, mat_dark, mat_eng, (sx * 9.2, -54.0, 2.2), 3.8, 9.5, petals=16)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_beskar, mat_gold, mat_dark, mat_eng, (sx * 6.4, -54.0, -3.4), 3.2, 9.0, petals=16)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_gold, mat_dark, mat_red, deck_z=9.6, ventral_z=-8.2, y_front=34.0, y_back=-40.0, half_w=15.0, bridge_pos=(0.0, -18.0, 20.6), bridge_span=6.5, scale=0.68, seed=410)
     bake_and_export_glb("mando_jehaveyir", hull_objs, extra_objs, os.path.join(out_path, "mando_jehaveyir.glb"), res=res)
 
 
@@ -623,6 +635,7 @@ def build_mando_kandosii(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_iron, mat_bronze, mat_dark, mat_eng, (sx * 12.0, -102.0, -6.5), 6.2, 16.5, petals=18)
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_iron, mat_bronze, mat_dark, mat_eng, (0.0, -102.0, 6.0), 7.8, 19.0, petals=18)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_bronze, mat_dark, mat_red, deck_z=21.8, ventral_z=-18.4, y_front=84.0, y_back=-78.0, half_w=34.0, bridge_pos=(18.0, -34.0, 51.1), bridge_span=13.0, scale=1.22, seed=411)
     bake_and_export_glb("mando_kandosii", hull_objs, extra_objs, os.path.join(out_path, "mando_kandosii.glb"), res=res)
 
 
@@ -670,6 +683,7 @@ def build_hutt_fighter(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_bronze, mat_gold, mat_dark, mat_eng, (sx * 0.72, -5.15, 0.04), 0.58, 1.22, petals=14)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_jade, mat_gold, mat_dark, mat_eng, (sx * 4.95, -3.65, -0.35), 0.46, 0.95, petals=12)
 
+    add_fighter_ilm_detail(hull_objs, extra_objs, mat_gold, mat_dark, mat_bronze, fuse_w=1.28, dorsal_z=0.90, ventral_z=-0.76, y_louver=-2.15, pylon_x=2.75, pylon_y=-1.25, pylon_z=-0.28, wingtip_x=5.02, wingtip_y=-2.25, wingtip_z=-0.35, scale=1.0, seed=412)
     bake_and_export_glb("hutt_fighter", hull_objs, extra_objs, os.path.join(out_path, "hutt_fighter.glb"), res=res)
 
 
@@ -715,6 +729,7 @@ def build_hutt_yacht(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_bronze, mat_gold, mat_dark, mat_eng, (sx * 6.4, -35.5, 0.4), 2.8, 6.5, petals=16)
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_bronze, mat_gold, mat_dark, mat_eng, (0.0, -35.5, 1.6), 3.2, 7.2, petals=16)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_gold, mat_dark, mat_bronze, deck_z=6.6, ventral_z=-6.2, y_front=22.0, y_back=-26.0, half_w=11.0, bridge_pos=(0.0, -18.0, 12.2), bridge_span=5.2, scale=0.46, seed=413)
     bake_and_export_glb("hutt_yacht", hull_objs, extra_objs, os.path.join(out_path, "hutt_yacht.glb"), res=res)
 
 
@@ -762,6 +777,7 @@ def build_hutt_cruiser(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_bronze, mat_gold, mat_dark, mat_eng, (sx * 16.5, -75.0, 3.8), 5.8, 15.0, petals=18)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_bronze, mat_gold, mat_dark, mat_eng, (sx * 9.5, -75.0, -5.2), 5.0, 14.0, petals=18)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_gold, mat_dark, mat_bronze, deck_z=19.2, ventral_z=-17.8, y_front=58.0, y_back=-56.0, half_w=24.0, bridge_pos=(0.0, -18.0, 32.8), bridge_span=11.0, scale=0.98, seed=414)
     bake_and_export_glb("hutt_cruiser", hull_objs, extra_objs, os.path.join(out_path, "hutt_cruiser.glb"), res=res)
 
 
@@ -803,6 +819,7 @@ def build_exchange_fighter(out_path, res=2048):
         add_laser_cannon(hull_objs, extra_objs, mat_gold, mat_dark, mat_gun, (sx * 5.25, -2.05, -1.25), 2.35, 0.085)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_gold, mat_dark, mat_eng, (sx * 0.72, -4.65, 0.04), 0.56, 1.25, petals=14)
 
+    add_fighter_ilm_detail(hull_objs, extra_objs, mat_ti, mat_dark, mat_gold, fuse_w=1.42, dorsal_z=0.74, ventral_z=-0.56, y_louver=-2.15, pylon_x=2.85, pylon_y=-1.45, pylon_z=-0.58, wingtip_x=5.88, wingtip_y=-2.95, wingtip_z=1.45, scale=0.98, seed=415)
     bake_and_export_glb("exchange_fighter", hull_objs, extra_objs, os.path.join(out_path, "exchange_fighter.glb"), res=res)
 
 
@@ -849,6 +866,7 @@ def build_exchange_yacht(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_gold, mat_dark, mat_eng, (sx * 9.8, -56.0, 1.8), 3.8, 9.5, petals=16)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_gold, mat_dark, mat_eng, (sx * 5.2, -56.0, -2.4), 3.1, 8.5, petals=16)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_ti, mat_dark, mat_gold, deck_z=8.4, ventral_z=-6.2, y_front=34.0, y_back=-40.0, half_w=18.0, bridge_pos=(0.0, -6.0, 15.4), bridge_span=8.0, scale=0.64, seed=416)
     bake_and_export_glb("exchange_yacht", hull_objs, extra_objs, os.path.join(out_path, "exchange_yacht.glb"), res=res)
 
 

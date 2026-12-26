@@ -135,6 +135,8 @@ const S_TA_ALL_DONE: &str = "pr_ta_all_ok";
 const S_TA_NOT_DONE: &str = "pr_ta_not_ok";
 const S_TA_FINISH_EXIT: &str = "pr_ta_fin_ex";
 const S_TA_QUICK_EXIT: &str = "pr_ta_qck_ex";
+const S_TA_KILL_LOOT: &str = "pr_ta_kill_all";
+const S_TA_ARREST_ALL: &str = "pr_ta_arr_all";
 
 // Per-crew conditionals (is already judged?) & verdicts (Acquit / Detain / Execute)
 const S_TA_J0: &str = "pr_ta_j0";
@@ -241,6 +243,8 @@ struct CrewSpec {
     yaw: f32,
 }
 
+/// All 6 crew members stand shoulder-to-shoulder in a clear inspection lineup (`y = +4.4`, facing `-Y`
+/// straight toward the Exile at the south airlock) so Force Sight reveals all 6 auras side-by-side!
 const CREW_SPECS: [CrewSpec; 6] = [
     CrewSpec {
         index: 0,
@@ -250,7 +254,7 @@ const CREW_SPECS: [CrewSpec; 6] = [
         gender: 0,
         good_evil: 12, // RED — murderer of TSF customs inspector & armed piracy mastermind
         dlg: DLG_CREW_VARR,
-        rel_pos: [0.0, 9.2],
+        rel_pos: [-6.0, 4.4],
         yaw: -FRAC_PI_2,
     },
     CrewSpec {
@@ -261,8 +265,8 @@ const CREW_SPECS: [CrewSpec; 6] = [
         gender: 1,
         good_evil: 16, // RED — Exchange biochemist poisoning Restoration kolto with spice-analogs
         dlg: DLG_CREW_KAEL,
-        rel_pos: [-5.8, 5.4],
-        yaw: -0.45,
+        rel_pos: [-3.6, 4.4],
+        yaw: -FRAC_PI_2,
     },
     CrewSpec {
         index: 2,
@@ -272,8 +276,8 @@ const CREW_SPECS: [CrewSpec; 6] = [
         gender: 0,
         good_evil: 82, // BLUE — coerced debt-slave who sabotaged the frigate's port turret coolant!
         dlg: DLG_CREW_GERRK,
-        rel_pos: [-5.8, -3.8],
-        yaw: 0.35,
+        rel_pos: [-1.2, 4.4],
+        yaw: -FRAC_PI_2,
     },
     CrewSpec {
         index: 3,
@@ -283,8 +287,8 @@ const CREW_SPECS: [CrewSpec; 6] = [
         gender: 0,
         good_evil: 50, // GREY — non-violent transponder forger taking a 15% smuggling kickback
         dlg: DLG_CREW_DRENN,
-        rel_pos: [5.6, 5.2],
-        yaw: -2.65,
+        rel_pos: [1.2, 4.4],
+        yaw: -FRAC_PI_2,
     },
     CrewSpec {
         index: 4,
@@ -294,8 +298,8 @@ const CREW_SPECS: [CrewSpec; 6] = [
         gender: 0,
         good_evil: 8, // DEEP RED — mass murderer of Restoration shuttles palming a thermal detonator
         dlg: DLG_CREW_VOSS,
-        rel_pos: [5.6, -3.6],
-        yaw: 2.75,
+        rel_pos: [3.6, 4.4],
+        yaw: -FRAC_PI_2,
     },
     CrewSpec {
         index: 5,
@@ -305,7 +309,7 @@ const CREW_SPECS: [CrewSpec; 6] = [
         gender: 1,
         good_evil: 88, // RADIANT BLUE — abducted Ithorian Restoration botanical envoy
         dlg: DLG_CREW_SERA,
-        rel_pos: [0.0, 2.4],
+        rel_pos: [6.0, 4.4],
         yaw: -FRAC_PI_2,
     },
 ];
@@ -827,7 +831,7 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
         (b"pr_ta_cr2", "Illegal Military Stimulant Locker", PLC_APP_FOOTLOCKER, [7.2, 8.6], -0.2),
         (b"pr_ta_cr3", "Laced Restoration Kolto Drums", PLC_APP_BARREL_1, [-7.5, 1.2], 0.4),
         (b"pr_ta_cr4", "Pressurized Spice Canisters", PLC_APP_BARREL_2, [7.5, 1.2], -0.4),
-        (b"pr_ta_cr5", "Seized Ithorian Seed Containers", PLC_APP_CRATE, [-3.4, 3.0], 0.1),
+        (b"pr_ta_cr5", "Seized Ithorian Seed Containers", PLC_APP_CRATE, [-7.2, -5.8], 0.1),
         (b"pr_ta_cr6", "Unregistered Concussion Warheads", PLC_APP_FOOTLOCKER, [7.2, -7.8], 0.6),
     ];
     for (tag, label, app, rel, yaw) in props {
@@ -1179,6 +1183,69 @@ fn record_crew_verdict(runner: &mut Runner, crew_idx: u8, verdict: u8, owner: u3
     );
 }
 
+/// Onboard Dark Side resolution: execute every surviving crew member aboard the Iron Ledger,
+/// strip the illegal contraband hold, set scuttling charges, and undock back to the Ebon Hawk!
+fn execute_all_loot_and_scuttle(runner: &mut Runner, owner: u32) {
+    ensure_globals(runner);
+    for spec in CREW_SPECS {
+        let bit = 1u8 << spec.index;
+        let judged = get_global(runner, GLOBAL_TSF_JUDGED) | bit;
+        set_global(runner, GLOBAL_TSF_JUDGED, judged);
+        set_global(runner, GLOBAL_TSF_VERD[spec.index as usize], VERDICT_EXECUTE);
+        if let Some(cid) = find_creature_by_tag(runner, spec.tag) {
+            kill_creature_summary_execution(runner, cid);
+        }
+    }
+    set_global(runner, GLOBAL_TSF_INNOCENT_K, 3);
+    set_global(runner, GLOBAL_TSF_AMBUSH, AMBUSH_DARK_PLUNDER);
+    adjust_pc_gold(runner, 3200);
+    award_xp(runner, owner, 1400);
+    adjust_alignment(runner, false, 20);
+    shift_economy(runner, -10, -8, -14, 12);
+    for tpl in [
+        "g_i_adrnaline005",
+        "g_i_adrnaline006",
+        "g_i_secspike02",
+        "u_a_over_20",
+        "u_l_crys_05",
+    ] {
+        give_item(runner, tpl);
+    }
+    refresh_crew_labels_and_state(runner);
+    return_to_ebon_hawk(runner);
+    register_dialogues(runner);
+    println!("telos_ambush: ONBOARD DARK SIDE MASSACRE & SCUTTLE -> +3200 cr, +20 DS, ship destroyed & looted!");
+}
+
+/// Onboard Light/Lawful resolution: stun-cuff all 6 crew members alive and bring the intact
+/// Iron Ledger and everyone aboard straight to TSF Citadel custody for formal trial!
+fn arrest_all_and_deliver_to_tsf(runner: &mut Runner, owner: u32) {
+    ensure_globals(runner);
+    for spec in CREW_SPECS {
+        let bit = 1u8 << spec.index;
+        let judged = get_global(runner, GLOBAL_TSF_JUDGED) | bit;
+        set_global(runner, GLOBAL_TSF_JUDGED, judged);
+        if get_global(runner, GLOBAL_TSF_VERD[spec.index as usize]) == VERDICT_NONE {
+            set_global(runner, GLOBAL_TSF_VERD[spec.index as usize], VERDICT_DETAIN);
+        }
+    }
+    set_global(runner, GLOBAL_TSF_AMBUSH, AMBUSH_TSF_ESCORT);
+    let manifest_bonus = if get_global(runner, GLOBAL_TSF_MANIFEST) != 0 { 400 } else { 0 };
+    adjust_pc_gold(runner, 2400 + manifest_bonus);
+    award_xp(runner, owner, 1600);
+    adjust_alignment(runner, true, 14);
+    shift_economy(runner, 16, 18, -18, -4);
+    give_item(runner, "a_gloves_20");
+    give_item(runner, "g_i_medeqpmnt03");
+    refresh_crew_labels_and_state(runner);
+    return_to_ebon_hawk(runner);
+    register_dialogues(runner);
+    println!(
+        "telos_ambush: ONBOARD TSF FULL ARREST -> +{} cr, +14 LS, +1600 XP, crew & intact ship delivered to TSF!",
+        2400 + manifest_bonus
+    );
+}
+
 /// Finalizes the Undivided Force-Sight Tribunal when all 6 crew members have been judged and
 /// the Exile seals the cargo bay airlock to transmit the sealed Telos Law docket to TSF.
 fn finalize_undivided_tribunal(runner: &mut Runner, owner: u32) {
@@ -1300,6 +1367,14 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         }
         S_TA_QUICK_EXIT => {
             return_to_ebon_hawk(runner);
+            Some(None)
+        }
+        S_TA_KILL_LOOT => {
+            execute_all_loot_and_scuttle(runner, owner);
+            Some(None)
+        }
+        S_TA_ARREST_ALL => {
+            arrest_all_and_deliver_to_tsf(runner, owner);
             Some(None)
         }
 
@@ -1518,25 +1593,43 @@ pub fn register_dialogues(runner: &mut Runner) {
 }
 
 /// Opening Force-Sight boarding scene inside the Exchange Supply Frigate `"IRON LEDGER"`.
+/// Offers ALL THREE onboard resolutions immediately (plus anytime via the Airlock Console):
+/// 1. Force Sight Lineup selective justice (Undivided — interrogate the lineup & kill only the culpable)
+/// 2. Arrest the entire crew alive & bring the intact ship to TSF (Light / Lawful)
+/// 3. Execute everyone aboard, loot the contraband hold & scuttle the ship (Dark Side)
 pub fn build_boarding_intro_dlg() -> Dlg {
     let entries = vec![
         entry_node(
-            "[DOCKING CLAMPS LOCKED - EXCHANGE SUPPLY FRIGATE IRON LEDGER] The escort fighters are gone, fleeing into the Telos belt. Ahead of you, six souls stand frozen across the crippled cargo deck. You open your eyes to Force Sight -- and the deck dissolves into truth: crimson malice, pale grey guilt, and clear blue fear.",
+            "[DOCKING CLAMPS LOCKED - EXCHANGE SUPPLY FRIGATE IRON LEDGER] With every escort fighter destroyed, the Ebon Hawk docks unimpeded. Six crew members are lined up shoulder-to-shoulder across the crippled cargo deck, hands raised. You open your eyes to Force Sight -- crimson malice, pale grey guilt, and clear blue fear burn side-by-side down the line. Captain Tolen Varr steps half a pace forward: 'Easy, Jedi! Our guns are dead. What are you going to do with us?'",
             S_TA_FS_ON,
             VIDEO_EFFECT_FORCESIGHT_ROW,
-            vec![rlink(0), rlink(1)],
+            vec![rlink(0), rlink(1), rlink(2)],
         ),
         entry_node(
-            "[TELOS CITADEL SECURITY CODE - FIELD JUSTICIAR PROTOCOL] Walk the cargo hold. Interrogate every one of the six crew members, pierce their lies with Force Sight to read their minds, and pass immediate judgment under Telos Law: Acquit the coerced and innocent (Code 209), stun-cuff non-violent smugglers for restitution (Code 412), or execute capital murderers and saboteurs (Code 718 / 904). When all six are judged, return to the Boarding Airlock Control.",
+            "[TELOS CITADEL SECURITY CODE - FORCE SIGHT LINEUP] All six crew members stand lined up before you. Walk down the lineup, probe each mind with Force Sight to expose lies and culpability, slice the north manifest terminal if you want hard proof, and execute ONLY the truly culpable (Codes 718 / 904) while sparing the coerced (Code 209) and cuffing non-violent smugglers (Code 412). Return to the Airlock Control when all six are judged.",
             S_TA_FS_ON,
             VIDEO_EFFECT_FORCESIGHT_ROW,
-            vec![rlink(2)],
+            vec![rlink(3)],
+        ),
+        entry_node(
+            "[LIGHT SIDE - FULL TSF ARREST] You sweep the lineup with the Force, disarming every concealed weapon and locking all six crew members in TSF stun-cuffs without spilling another drop of blood. T3-M4 links the Iron Ledger's autopilot to Citadel Station's arrest corridor for a formal magistrate trial. [+14 Light Side, +2,400 cr, +1,600 XP, Republic Stability +16%]",
+            S_TA_ARREST_ALL,
+            -1,
+            vec![rlink(4)],
+        ),
+        entry_node(
+            "[DARK SIDE - SLAUGHTER, PLUNDER & SCUTTLE] No trials. No mercy. Your blade cuts straight down the lineup until the cargo bay falls silent. You haul every crate of black-market spice, military stims, and Exchange credits aboard the Ebon Hawk, overload the Iron Ledger's reactor core, and blow the freighter to scrap as you undock. [+20 Dark Side, +3,200 cr, Contraband Cache, +1,400 XP]",
+            S_TA_KILL_LOOT,
+            -1,
+            vec![rlink(4)],
         ),
     ];
     let replies = vec![
-        reply_node("[Undivided] I am the law on this deck. Let Force Sight separate the dishonest from the coerced.", "", vec![rlink(1)]),
-        reply_node("[Review Telos Law statutes before beginning the tribunal]", "", vec![rlink(1)]),
-        reply_node("[Step onto the cargo deck and begin administering justice]", S_TA_FS_ON, vec![]),
+        reply_node("[Force Sight / Undivided] Keep them in the lineup. I'll read their minds with Force Sight and execute only the culpable.", "", vec![rlink(1)]),
+        reply_node("[Light Side] Lower your weapons. I'm arresting everyone aboard and delivering this intact ship to TSF for trial.", "", vec![rlink(2)]),
+        reply_node("[Dark Side] Kill them all, strip the contraband hold, and scuttle the ship.", "", vec![rlink(3)]),
+        reply_node("[Step up to the lineup with Force Sight active and begin judging them]", S_TA_FS_ON, vec![]),
+        reply_node("[Undock and return to the Ebon Hawk]", "", vec![]),
     ];
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
@@ -1931,25 +2024,39 @@ pub fn build_airlock_dlg(
                 link(0, S_TA_ALL_DONE),
                 rlink(1),
                 link(2, S_TA_NOT_DONE),
-                rlink(3),
+                link(3, S_TA_NOT_DONE),
+                link(4, S_TA_NOT_DONE),
+                rlink(5),
             ],
         ),
-        entry_node(&completion_text, S_TA_FINISH_EXIT, -1, vec![rlink(3)]),
+        entry_node(&completion_text, S_TA_FINISH_EXIT, -1, vec![rlink(5)]),
         entry_node(
-            "Force Sight visual focus toggled. Return to the cargo hold whenever you are ready to judge the remaining crew.",
+            "Force Sight visual focus toggled. Return to the cargo lineup whenever you are ready to judge the remaining crew.",
             S_TA_FS_TOG,
             -1,
-            vec![rlink(3)],
+            vec![rlink(5)],
+        ),
+        entry_node(
+            "[LIGHT SIDE - ARREST ENTIRE CREW FOR TSF] You cuff every surviving crew member, lock the Iron Ledger onto Telos Citadel's arrest vector, and turn the entire ship and crew over to TSF intact.",
+            S_TA_ARREST_ALL,
+            -1,
+            vec![rlink(5)],
+        ),
+        entry_node(
+            "[DARK SIDE - EXECUTE ALL, LOOT & SCUTTLE] You cut down the remaining crew, haul the black-market contraband onto the Ebon Hawk, and trigger the reactor overload as you undock.",
+            S_TA_KILL_LOOT,
+            -1,
+            vec![rlink(5)],
         ),
         entry_node(
             "Undocking temporarily to the Ebon Hawk hold. You can return to finish judging the Iron Ledger's crew anytime via TSF Inspector Varek or the Flight Deck.",
             S_TA_QUICK_EXIT,
             -1,
-            vec![rlink(3)],
+            vec![rlink(5)],
         ),
     ];
     let replies = vec![
-        reply_node("[COMPLETE TRIBUNAL & DISEMBARK] Seal Telos Law docket, transmit TSF pickup beacon, and return to the Ebon Hawk.", "", vec![rlink(1)]),
+        reply_node("[COMPLETE FORCE-SIGHT TRIBUNAL & DISEMBARK] Seal Telos Law docket, transmit TSF pickup beacon, and return to the Ebon Hawk.", "", vec![rlink(1)]),
         reply_node(
             if fs_on {
                 "[Force Sight] Temporarily lower Force Sight vision"
@@ -1959,7 +2066,9 @@ pub fn build_airlock_dlg(
             "",
             vec![rlink(2)],
         ),
-        reply_node("[Pause Tribunal] Return to the Ebon Hawk deck for now (remaining crew await judgment)", "", vec![rlink(3)]),
+        reply_node("[Light Side] Forget the tribunal -- arrest the entire crew alive and turn the ship over to TSF.", "", vec![rlink(3)]),
+        reply_node("[Dark Side] Kill everyone left aboard, loot the contraband hold, and scuttle the ship.", "", vec![rlink(4)]),
+        reply_node("[Pause Tribunal] Return to the Ebon Hawk deck for now (remaining crew await judgment)", "", vec![rlink(5)]),
         reply_node("[Stay aboard the Iron Ledger cargo deck]", "", vec![]),
     ];
     wrap_dlg(vec![rlink(0)], entries, replies)
@@ -2047,7 +2156,8 @@ mod tests {
         }
         for s in [
             S_OBJ_AIRLOCK, S_OBJ_MANIFEST, S_TA_FS_ON, S_TA_FS_TOG, S_TA_MANIF_DEC, S_TA_HAS_MANIF,
-            S_TA_ALL_DONE, S_TA_NOT_DONE, S_TA_FINISH_EXIT, S_TA_QUICK_EXIT, S_TA_LAUNCH_AMBUSH,
+            S_TA_ALL_DONE, S_TA_NOT_DONE, S_TA_FINISH_EXIT, S_TA_QUICK_EXIT, S_TA_KILL_LOOT,
+            S_TA_ARREST_ALL, S_TA_LAUNCH_AMBUSH,
             S_TA_IS_ESCORT, S_TA_IS_DARK, S_TA_IS_LIGHT, S_TA_IS_UND_DONE, S_TA_IS_BOARDING,
             S_TA_RESUME_BOARD, S_TA_J0, S_TA_J1, S_TA_J2, S_TA_J3, S_TA_J4, S_TA_J5,
             S_TA_V0_A, S_TA_V0_D, S_TA_V0_E, S_TA_V1_A, S_TA_V1_D, S_TA_V1_E,
@@ -2130,5 +2240,39 @@ mod tests {
         let mut r_ls = make_runner("003ebo", 1000);
         apply_space_resolution(&mut r_ls, AmbushResolution::LightSideMercy, 0, 1);
         assert_eq!(get_global(&r_ls, GLOBAL_TSF_AMBUSH), AMBUSH_LIGHT_FLEE);
+    }
+
+    #[test]
+    fn onboard_lineup_positions_and_three_way_dialogue_resolutions_work_cleanly() {
+        // Verify all 6 crew stand in a shoulder-to-shoulder inspection lineup facing the Exile (-FRAC_PI_2).
+        for (idx, spec) in CREW_SPECS.iter().enumerate() {
+            assert!((spec.rel_pos[1] - 4.4).abs() < 0.01, "Crew {idx} must stand on the lineup row y=4.4");
+            assert!((spec.yaw - (-FRAC_PI_2)).abs() < 0.01, "Crew {idx} must face the Exile");
+            if idx > 0 {
+                assert!(spec.rel_pos[0] > CREW_SPECS[idx - 1].rel_pos[0], "Crew lineup must be strictly ordered left-to-right");
+            }
+        }
+
+        // Option A: Onboard Dark Side -> Kill all 6, loot contraband & scuttle ship!
+        let mut r_kill = make_runner("003ebo", 1000);
+        apply_space_resolution(&mut r_kill, AmbushResolution::UndividedBoard, 0, 2);
+        assert!(run_custom_dialogue_script(&mut r_kill, S_TA_KILL_LOOT, 0).is_some());
+        assert_eq!(get_global(&r_kill, GLOBAL_TSF_AMBUSH), AMBUSH_DARK_PLUNDER);
+        assert_eq!(get_global(&r_kill, GLOBAL_TSF_BOARD), 0);
+        for spec in CREW_SPECS {
+            let cid = find_creature_by_tag(&r_kill, spec.tag).unwrap();
+            assert_eq!(r_kill.creature_of(cid).unwrap().data.object.current_hit_points(), 0);
+        }
+
+        // Option B: Onboard Light Side -> Arrest all 6 alive & turn intact ship over to TSF!
+        let mut r_arr = make_runner("003ebo", 1000);
+        apply_space_resolution(&mut r_arr, AmbushResolution::UndividedBoard, 0, 2);
+        assert!(run_custom_dialogue_script(&mut r_arr, S_TA_ARREST_ALL, 0).is_some());
+        assert_eq!(get_global(&r_arr, GLOBAL_TSF_AMBUSH), AMBUSH_TSF_ESCORT);
+        assert_eq!(get_global(&r_arr, GLOBAL_TSF_BOARD), 0);
+        for spec in CREW_SPECS {
+            let cid = find_creature_by_tag(&r_arr, spec.tag).unwrap();
+            assert!(r_arr.creature_of(cid).unwrap().data.object.current_hit_points() > 0);
+        }
     }
 }

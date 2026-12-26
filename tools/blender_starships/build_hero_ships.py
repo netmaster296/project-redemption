@@ -1309,6 +1309,132 @@ def populate_trench_greebles(hull_objs, mat_ti, mat_dark, center, half_size, den
             hull_objs.append(make_obj("GreebTank", bm_cylinder_between((px, py, pz - 0.05), (px, py, pz + 0.09), tr, tr * 0.9, 10), mat_ti))
 
 
+def add_fighter_ilm_detail(
+    hull_objs,
+    extra_objs,
+    mat_ti,
+    mat_dark,
+    mat_accent,
+    fuse_w=1.1,
+    dorsal_z=0.68,
+    ventral_z=-0.52,
+    y_louver=-2.2,
+    pylon_x=2.3,
+    pylon_y=-1.2,
+    pylon_z=-0.22,
+    wingtip_x=4.6,
+    wingtip_y=-2.2,
+    wingtip_z=0.12,
+    scale=1.0,
+    seed=11,
+):
+    """Pass 14 ILM Miniature Starfighter Architectural Detail Suite:
+    - Stepped dorsal cooling radiator louvers + recessed avionics conduit spine
+    - Braided lateral fuselage hydraulic/coolant pipes & vernier RCS thruster housings
+    - Ventral belly cooling trench + armored landing-skid housing
+    - Twin underwing ordnance pylons carrying visible physical finned warheads
+    - Forward sensor pitot probes + subtle port-red / starboard-green nav beacons
+    """
+    mat_nav_r = make_emissive_material(f"Emissive_FNavR_{seed}", (1.0, 0.12, 0.08), 2.8)
+    mat_nav_g = make_emissive_material(f"Emissive_FNavG_{seed}", (0.10, 1.0, 0.24), 2.8)
+
+    # 1. Dorsal heat-sink radiator louvers & braided coolant manifolds behind cockpit
+    for i in range(5):
+        ly = y_louver + (2 - i) * (0.34 * scale)
+        hull_objs.append(make_obj("FtrLouver", bm_box((0.0, ly, dorsal_z + 0.05 * scale), (0.38 * fuse_w, 0.09 * scale, 0.045 * scale)), mat_ti, bevel_w=0.01 * scale))
+    for sx in (-1.0, 1.0):
+        # Lateral fuselage fuel/coolant conduits + recessed RCS vernier thruster vents
+        hull_objs.append(make_obj("FtrPipe", bm_cylinder_between((sx * fuse_w * 0.86, y_louver + 1.4 * scale, dorsal_z * 0.35), (sx * fuse_w * 0.78, y_louver - 1.5 * scale, dorsal_z * 0.28), 0.065 * scale, 0.065 * scale, 10), mat_ti))
+        hull_objs.append(make_obj("FtrRcsPod", bm_box((sx * fuse_w * 0.94, y_louver + 2.6 * scale, 0.0), (0.14 * scale, 0.42 * scale, 0.16 * scale)), mat_dark, bevel_w=0.015 * scale))
+        # Wing-root aerodynamic armor strake fairing
+        hull_objs.append(make_obj("FtrWingFairing", bm_box((sx * fuse_w * 1.04, pylon_y + 0.2 * scale, 0.10 * scale), (0.28 * scale, 1.45 * scale, 0.16 * scale)), mat_ti, bevel_w=0.025 * scale))
+        # Underwing weapon pylon + visible physical finned concussion missile!
+        if pylon_x > 0.1:
+            hull_objs.append(make_obj("FtrPylon", bm_box((sx * pylon_x, pylon_y, pylon_z + 0.12 * scale), (0.06 * scale, 0.72 * scale, 0.15 * scale)), mat_dark, bevel_w=0.01 * scale))
+            hull_objs.append(make_obj("FtrOrdBody", bm_cylinder_between((sx * pylon_x, pylon_y - 0.95 * scale, pylon_z - 0.08 * scale), (sx * pylon_x, pylon_y + 0.95 * scale, pylon_z - 0.08 * scale), 0.11 * scale, 0.10 * scale, 12), mat_ti))
+            hull_objs.append(make_obj("FtrOrdTip", bm_cylinder_between((sx * pylon_x, pylon_y + 0.94 * scale, pylon_z - 0.08 * scale), (sx * pylon_x, pylon_y + 1.24 * scale, pylon_z - 0.08 * scale), 0.10 * scale, 0.02 * scale, 10), mat_accent))
+            hull_objs.append(make_obj("FtrOrdFinH", bm_box((sx * pylon_x, pylon_y - 0.75 * scale, pylon_z - 0.08 * scale), (0.24 * scale, 0.18 * scale, 0.02 * scale)), mat_dark))
+            hull_objs.append(make_obj("FtrOrdFinV", bm_box((sx * pylon_x, pylon_y - 0.75 * scale, pylon_z - 0.08 * scale), (0.02 * scale, 0.18 * scale, 0.24 * scale)), mat_dark))
+        # Leading-edge sensor pitot probe + navigation beacon
+        extra_objs.append(make_obj("FtrNav", bm_ellipsoid((sx * wingtip_x, wingtip_y, wingtip_z), (0.075 * scale,) * 3, 10, 6), mat_nav_r if sx < 0 else mat_nav_g))
+
+    # 2. Ventral armored landing-skid housing & recessed belly cooling louvers!
+    hull_objs.append(make_obj("FtrBellyTrench", bm_box((0.0, y_louver + 0.6 * scale, ventral_z), (0.42 * fuse_w, 1.85 * scale, 0.12 * scale)), mat_dark, bevel_w=0.02 * scale))
+    for i in range(4):
+        hull_objs.append(make_obj("FtrBellyRib", bm_box((0.0, y_louver + 1.6 * scale - i * 0.65 * scale, ventral_z - 0.08 * scale), (0.36 * fuse_w, 0.09 * scale, 0.05 * scale)), mat_ti))
+
+
+def add_capital_ilm_greebles(
+    hull_objs,
+    extra_objs,
+    mat_ti,
+    mat_dark,
+    mat_accent,
+    deck_z=12.0,
+    ventral_z=-11.0,
+    y_front=48.0,
+    y_back=-48.0,
+    half_w=20.0,
+    bridge_pos=(0.0, -24.0, 28.0),
+    bridge_span=10.0,
+    scale=1.0,
+    seed=77,
+):
+    """Pass 14 Star-Destroyer / ILM Filming-Miniature Capital Warship Architectural Density:
+    - Layered dorsal deck mechanical greeble fields (conduit runs, capacitor housings, armored hatches)
+    - Twin bridge sensor/communications mast towers with crossbars & warning beacons
+    - Row of circular armored escape-pod launch hatches along upper flanks
+    - Armored dorsal transverse bulkhead strakes & ventral reactor dome + underside keel ribs
+    """
+    rng = random.Random(seed)
+    mat_bcn = make_emissive_material(f"Emissive_CapBcn_{seed}", (1.0, 0.14, 0.08), 3.0)
+    mat_sc = make_emissive_material(f"Emissive_CapSens_{seed}", (0.24, 0.84, 1.0), 2.8)
+
+    # 1. Twin bridge comms / targeting spires with horizontal cross-arrays & beacons
+    bx, by, bz = bridge_pos
+    for sx in (-1.0, 1.0):
+        mx = bx + sx * bridge_span * 0.55
+        mh = 9.5 * scale
+        hull_objs.append(make_obj("CapMast", bm_cylinder_between((mx, by, bz), (mx, by - 1.2 * scale, bz + mh), 0.72 * scale, 0.24 * scale, 12), mat_ti))
+        hull_objs.append(make_obj("CapMastBar", bm_box((mx, by - 0.6 * scale, bz + mh * 0.58), (2.6 * scale, 0.42 * scale, 0.42 * scale)), mat_ti, bevel_w=0.06 * scale))
+        hull_objs.append(make_obj("CapMastBar2", bm_box((mx, by - 0.8 * scale, bz + mh * 0.80), (1.7 * scale, 0.32 * scale, 0.32 * scale)), mat_dark))
+        extra_objs.append(make_obj("CapMastBcn", bm_ellipsoid((mx, by - 1.25 * scale, bz + mh + 0.35 * scale), (0.52 * scale,) * 3, 10, 6), mat_bcn))
+    # Central forward targeting rangefinder dish on bridge crown
+    hull_objs.append(make_obj("CapRangePed", bm_box((bx, by + 2.4 * scale, bz + 1.6 * scale), (2.2 * scale, 1.8 * scale, 1.6 * scale)), mat_dark, bevel_w=0.16 * scale))
+    extra_objs.append(make_obj("CapRangeEye", bm_box((bx, by + 4.3 * scale, bz + 2.0 * scale), (1.4 * scale, 0.25 * scale, 0.45 * scale)), mat_sc))
+
+    # 2. Dense Star-Destroyer-grade dorsal mechanical deck bays (pipes, heat exchangers, armor hatches!)
+    span_y = max(10.0, y_front - y_back)
+    for i in range(28):
+        py = y_back + rng.uniform(0.08, 0.90) * span_y
+        # Keep clear of central bridge base slightly by spreading to flanks & fore/aft decks
+        px = rng.choice((-1.0, 1.0)) * rng.uniform(0.18, 0.76) * half_w
+        kind = i % 4
+        if kind == 0:
+            # Armored equipment bulkhead housing
+            hull_objs.append(make_obj("CapBox", bm_box((px, py, deck_z + 0.65 * scale), (rng.uniform(1.4, 3.2) * scale, rng.uniform(2.2, 5.4) * scale, rng.uniform(0.6, 1.35) * scale)), mat_ti if i % 8 == 0 else mat_dark, bevel_w=0.14 * scale))
+        elif kind == 1:
+            # Long armored dorsal coolant / power conduit trunk
+            clen = rng.uniform(6.0, 14.0) * scale
+            cr = rng.uniform(0.32, 0.68) * scale
+            hull_objs.append(make_obj("CapConduit", bm_cylinder_between((px, py - clen * 0.5, deck_z + cr), (px, py + clen * 0.5, deck_z + cr), cr, cr, 10), mat_ti))
+        elif kind == 2:
+            # Circular escape-pod / dorsal radiator silo
+            sr = rng.uniform(1.1, 2.2) * scale
+            hull_objs.append(make_obj("CapSilo", bm_cylinder_between((px, py, deck_z - 0.2 * scale), (px, py, deck_z + 1.1 * scale), sr, sr * 0.88, 16), mat_ti))
+            hull_objs.append(make_obj("CapSiloCap", bm_cylinder_between((px, py, deck_z + 1.0 * scale), (px, py, deck_z + 1.35 * scale), sr * 0.62, sr * 0.56, 14), mat_dark))
+        else:
+            # Stepped accent armor rib strake
+            hull_objs.append(make_obj("CapStrake", bm_box((px, py, deck_z + 0.45 * scale), (rng.uniform(2.0, 4.4) * scale, rng.uniform(0.6, 1.2) * scale, 0.55 * scale)), mat_accent, bevel_w=0.10 * scale))
+
+    # 3. Ventral armored reactor bulb dome + underside structural keel ribs (heroic underside silhouette!)
+    mid_y = (y_front + y_back) * 0.5
+    hull_objs.append(make_obj("CapVentralReactor", bm_ellipsoid((0.0, mid_y - 4.0 * scale, ventral_z - 1.2 * scale), (half_w * 0.34, half_w * 0.38, 4.2 * scale), 24, 10), mat_ti))
+    for ri in range(6):
+        ry = y_back + (ri + 0.8) * (span_y / 6.6)
+        hull_objs.append(make_obj("CapVentralRib", bm_box((0.0, ry, ventral_z - 0.5 * scale), (half_w * 0.48, 1.1 * scale, 1.2 * scale)), mat_dark, bevel_w=0.14 * scale))
+
+
 # ================================================================================================
 # 4. HERO SHIP #1 — *DYNAMIC*-CLASS *EBON HAWK* (60K+ TRIS, BOOLEAN BAYS, 2K CYCLES PBR!)
 # ================================================================================================
@@ -1656,6 +1782,7 @@ def build_s100_stinger(out_path, res=2048):
         add_laser_cannon(hull_objs, extra_objs, mat_ti, mat_dark, mat_gun_em, (sx * 4.78, -2.45, 1.98), 2.38, 0.095)
         add_laser_cannon(hull_objs, extra_objs, mat_ti, mat_dark, mat_gun_em, (sx * 4.55, -0.35, -0.02), 1.98, 0.085)
 
+    add_fighter_ilm_detail(hull_objs, extra_objs, mat_ti, mat_dark, mat_ochre, fuse_w=1.05, dorsal_z=0.64, ventral_z=-0.52, y_louver=-2.45, pylon_x=0.0, wingtip_x=4.82, wingtip_y=-3.05, wingtip_z=1.98, scale=0.96, seed=101)
     bake_and_export_glb("s100_stinger", hull_objs, extra_objs, os.path.join(out_path, "s100_stinger.glb"), res=res)
 
 
@@ -1706,6 +1833,7 @@ def build_s250_chela_ace(out_path, res=2048):
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng_em, (sx * 1.02, -5.45, 0.44), 0.74, 1.45, petals=16)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng_em, (sx * 0.92, -5.35, -0.58), 0.62, 1.32, petals=14)
 
+    add_fighter_ilm_detail(hull_objs, extra_objs, mat_ti, mat_dark, mat_gold, fuse_w=1.58, dorsal_z=1.42, ventral_z=-1.05, y_louver=-1.85, pylon_x=2.65, pylon_y=-1.25, pylon_z=0.18, wingtip_x=6.32, wingtip_y=-2.35, wingtip_z=0.92, scale=1.18, seed=102)
     bake_and_export_glb("s250_chela_ace", hull_objs, extra_objs, os.path.join(out_path, "s250_chela_ace.glb"), res=res)
 
 
@@ -1756,6 +1884,7 @@ def build_aurek_strikefighter(out_path, res=2048):
         add_laser_cannon(hull_objs, extra_objs, mat_ti, mat_dark, mat_gun_em, (sx * 5.78, -2.35, 0.42), 2.38, 0.088)
         add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng_em, (sx * 0.72, -4.78, 0.02), 0.56, 1.22, petals=14)
 
+    add_fighter_ilm_detail(hull_objs, extra_objs, mat_ti, mat_dark, mat_red, fuse_w=1.55, dorsal_z=0.68, ventral_z=-0.46, y_louver=-2.85, pylon_x=2.55, pylon_y=-1.45, pylon_z=-0.06, wingtip_x=5.82, wingtip_y=-3.05, wingtip_z=0.42, scale=1.0, seed=103)
     bake_and_export_glb("aurek_strikefighter", hull_objs, extra_objs, os.path.join(out_path, "aurek_strikefighter.glb"), res=res)
 
 
@@ -1862,6 +1991,7 @@ def build_hammerhead_cruiser(out_path, res=2048):
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng_em, (-14.8, -76.0, -2.4), 7.2, 17.0, petals=18)
     add_ilm_engine_nacelle(hull_objs, extra_objs, mat_ti, mat_ti, mat_dark, mat_eng_em, (14.8, -76.0, -2.4), 7.2, 17.0, petals=18)
 
+    add_capital_ilm_greebles(hull_objs, extra_objs, mat_ti, mat_dark, mat_red, deck_z=12.8, ventral_z=-12.2, y_front=52.0, y_back=-58.0, half_w=24.0, bridge_pos=(0.0, -22.0, 31.2), bridge_span=9.5, scale=0.95, seed=201)
     bake_and_export_glb("hammerhead_cruiser", hull_objs, extra_objs, os.path.join(out_path, "hammerhead_cruiser.glb"), res=res)
 
 

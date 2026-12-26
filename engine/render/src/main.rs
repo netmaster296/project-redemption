@@ -274,7 +274,7 @@ options:
   --swoop-race [TRACK]       launch native 3D NASCAR-style Swoop Circuit Racing directly
                              (telos, dantooine, onderon, or narshaddaa; supports --screenshot)
   --starfighter [MISSION]    launch native 3D Jedi Starfighter Space Combat directly
-                             (peragus, narshaddaa, onderon, or unknown; supports --screenshot)
+                             (telos, peragus, narshaddaa, onderon, dxun, unknown; add --cockpit)
   --swg-dir DIR              optional read-in-place Star Wars Galaxies local install directory
                              (.tre / IFF / DDS catalog mount; zero bundled proprietary files)
   --dx12                     force wgpu DirectX 12 GPU backend (Windows & Xbox Series X|S Dev Mode)
@@ -420,8 +420,11 @@ struct Args {
     coop_max_players: Option<u8>,
     /// --swoop-race [TRACK[:master|:apex]]: standalone native 3D NASCAR swoop race launch.
     swoop_race: Option<(tsl_sim::phase_d::SwoopTrack, tsl_sim::phase_d::SwoopLeague)>,
-    /// --starfighter [MISSION]: standalone native 3D Jedi Starfighter space combat launch.
+    /// --starfighter [MISSION|all]: standalone native 3D space combat launch (or full 9-mission gauntlet!).
     starfighter: Option<tsl_sim::phase_d::StarfighterMission>,
+    starfighter_gauntlet: bool,
+    /// --cockpit: start space combat directly inside the 3D Ebon Hawk Cockpit View.
+    cockpit: bool,
     /// --swg-dir DIR: optional read-in-place local Star Wars Galaxies .tre archive directory.
     swg_dir: Option<PathBuf>,
     /// --dx12: force DirectX 12 GPU backend via WGPU_BACKEND.
@@ -498,6 +501,8 @@ fn parse_args() -> Result<Args, String> {
         coop_max_players: None,
         swoop_race: None,
         starfighter: None,
+        starfighter_gauntlet: false,
+        cockpit: false,
         swg_dir: None,
         dx12: false,
         xbox_dev: false,
@@ -612,15 +617,22 @@ fn parse_args() -> Result<Args, String> {
                 args.swoop_race = Some((track, league));
             }
             "--starfighter" | "--space-combat" => {
-                let next = it.peek().and_then(|s| tsl_sim::phase_d::StarfighterMission::from_name(s));
-                let mission = if let Some(m) = next {
+                if it.peek().is_some_and(|s| s.eq_ignore_ascii_case("all") || s.eq_ignore_ascii_case("gauntlet")) {
                     let _ = it.next();
-                    m
+                    args.starfighter_gauntlet = true;
+                    args.starfighter = Some(tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush);
                 } else {
-                    tsl_sim::phase_d::StarfighterMission::UnknownRegionsVanguard
-                };
-                args.starfighter = Some(mission);
+                    let next = it.peek().and_then(|s| tsl_sim::phase_d::StarfighterMission::from_name(s));
+                    let mission = if let Some(m) = next {
+                        let _ = it.next();
+                        m
+                    } else {
+                        tsl_sim::phase_d::StarfighterMission::UnknownRegionsVanguard
+                    };
+                    args.starfighter = Some(mission);
+                }
             }
+            "--cockpit" => args.cockpit = true,
             "--swg-dir" => {
                 args.swg_dir = Some(PathBuf::from(it.next().ok_or("--swg-dir needs a directory")?));
             }
@@ -1007,6 +1019,25 @@ fn run(mut args: Args) -> Result<(), String> {
             Some(out) => tsl_render::phase_d_arcade::render_standalone_screenshot(req, (args.width, args.height), out),
             None => tsl_render::phase_d_arcade::run_standalone_window(req, (args.width, args.height)),
         };
+    }
+    if args.cockpit {
+        // SAFETY: Called once on the main thread before starfighter state constructs.
+        unsafe { std::env::set_var("REDEMPTION_START_COCKPIT", "1") };
+    }
+    if args.starfighter_gauntlet {
+        use tsl_sim::phase_d::StarfighterMission as M;
+        let gauntlet = vec![
+            M::TelosExchangeAmbush,
+            M::RepublicConvoyEscort,
+            M::OnderonBlockade,
+            M::DxunMandalorianRaid,
+            M::NarShaddaaConvoy,
+            M::NalHuttaYachtHeist,
+            M::ExchangeShadowFleet,
+            M::PeragusDebris,
+            M::UnknownRegionsVanguard,
+        ];
+        return tsl_render::phase_d_arcade::run_standalone_space_gauntlet(gauntlet, (args.width, args.height));
     }
     if let Some(mission) = args.starfighter {
         let req = tsl_sim::phase_d::ArcadeLaunch::Starfighter {

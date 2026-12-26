@@ -4746,6 +4746,7 @@ struct GpuSpaceBatch {
 
 struct GpuSpaceCache {
     models: HashMap<crate::space_combat::SpaceModelId, Vec<GpuSpaceBatch>>,
+    views: HashMap<String, wgpu::TextureView>,
 }
 
 struct GpuTrackCache {
@@ -5802,67 +5803,88 @@ impl ArcadeGpu {
         });
     }
 
-    fn ensure_space_cache(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.space_cache.is_some() {
-            return;
+    fn ensure_space_cache(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        needed: &[crate::space_combat::SpaceModelId],
+    ) -> Option<(u64, usize, usize)> {
+        let cache = self.space_cache.get_or_insert_with(|| GpuSpaceCache {
+            models: HashMap::new(),
+            views: HashMap::new(),
+        });
+        let missing: Vec<crate::space_combat::SpaceModelId> = needed
+            .iter()
+            .copied()
+            .filter(|id| !cache.models.contains_key(id))
+            .collect();
+        if missing.is_empty() {
+            return None;
         }
-        let bundle = crate::space_combat::space_asset_bundle();
+        let subset = crate::space_combat::load_space_models_subset(&missing);
         // Always upload raw sRGB bytes as Rgba8Unorm so fs_tex performs single-pass linear PBR decode consistently!
         let tex_fmt = wgpu::TextureFormat::Rgba8Unorm;
-        let mut views: HashMap<String, wgpu::TextureView> = HashMap::with_capacity(bundle.textures.len());
-        for (name, raw) in &bundle.textures {
-            views.insert(name.clone(), Self::upload_raw_tex(device, queue, tex_fmt, raw, name));
-        }
-        let mut models: HashMap<crate::space_combat::SpaceModelId, Vec<GpuSpaceBatch>> = HashMap::new();
-        for &id in crate::space_combat::SpaceModelId::ALL {
-            let model = bundle.model(id);
-            let mut gpu_batches = Vec::with_capacity(model.batches.len());
-            for b in &model.batches {
-                if b.verts.is_empty() {
-                    continue;
-                }
-                let dv = views.get(&b.mat.diffuse).unwrap_or(&self.white_view);
-                let lv = if b.mat.lightmap.is_empty() {
-                    &self.white_view
-                } else {
-                    views.get(&b.mat.lightmap).unwrap_or(&self.white_view)
-                };
-                let mat_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(&b.mat.diffuse),
-                    layout: &self.mat_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(dv) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(lv) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                    ],
-                });
-                let gpu_v: Vec<TexVert3D> = b
-                    .verts
-                    .iter()
-                    .map(|v| TexVert3D {
-                        pos: v.pos.to_array(),
-                        norm: v.norm.to_array(),
-                        uv0: v.uv0,
-                        uv1: v.uv1,
-                        tint: v.tint,
-                    })
-                    .collect();
-                let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("phase_d_static_space_vb"),
-                    contents: bytemuck::cast_slice(&gpu_v),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                gpu_batches.push(GpuSpaceBatch {
-                    blend: b.mat.blend,
-                    is_planet: b.mat.diffuse.starts_with("planet_") || id.is_planet(),
-                    mat_bg,
-                    vb,
-                    count: gpu_v.len() as u32,
-                });
+        let tex_count = subset.textures.len();
+        for (name, raw) in &subset.textures {
+            if !cache.views.contains_key(name) {
+                cache
+                    .views
+                    .insert(name.clone(), Self::upload_raw_tex(device, queue, tex_fmt, raw, name));
             }
-            models.insert(id, gpu_batches);
         }
-        self.space_cache = Some(GpuSpaceCache { models });
+        let mut uploaded_models = 0usize;
+        for id in missing {
+            let mut gpu_batches = Vec::new();
+            if let Some(model) = subset.models.get(&id) {
+                gpu_batches.reserve(model.batches.len());
+                for b in &model.batches {
+                    if b.verts.is_empty() {
+                        continue;
+                    }
+                    let dv = cache.views.get(&b.mat.diffuse).unwrap_or(&self.white_view);
+                    let lv = if b.mat.lightmap.is_empty() {
+                        &self.white_view
+                    } else {
+                        cache.views.get(&b.mat.lightmap).unwrap_or(&self.white_view)
+                    };
+                    let mat_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some(&b.mat.diffuse),
+                        layout: &self.mat_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(dv) },
+                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(lv) },
+                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                        ],
+                    });
+                    let gpu_v: Vec<TexVert3D> = b
+                        .verts
+                        .iter()
+                        .map(|v| TexVert3D {
+                            pos: v.pos.to_array(),
+                            norm: v.norm.to_array(),
+                            uv0: v.uv0,
+                            uv1: v.uv1,
+                            tint: v.tint,
+                        })
+                        .collect();
+                    let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("phase_d_static_space_vb"),
+                        contents: bytemuck::cast_slice(&gpu_v),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    gpu_batches.push(GpuSpaceBatch {
+                        blend: b.mat.blend,
+                        is_planet: b.mat.diffuse.starts_with("planet_") || id.is_planet(),
+                        mat_bg,
+                        vb,
+                        count: gpu_v.len() as u32,
+                    });
+                }
+            }
+            cache.models.insert(id, gpu_batches);
+            uploaded_models += 1;
+        }
+        Some((subset.elapsed_ms, uploaded_models, tex_count))
     }
 
     fn make_depth(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
@@ -6635,15 +6657,21 @@ impl PhaseDArcadeHost {
             return;
         }
         let aspect = (size.0.max(1) as f32) / (size.1.max(1) as f32);
-        let (swoop_track, uniforms, dyn_tex_batches, space_instances, verts_3d, verts_add, verts_2d) = match self.active.as_mut().unwrap() {
+        let (swoop_track, uniforms, dyn_tex_batches, space_instances, space_needed, verts_3d, verts_add, verts_2d) = match self.active.as_mut().unwrap() {
             ActiveArcade::Swoop(s) => {
                 let (u, dtb, v3, va, v2, _) = s.build_scene(aspect);
-                (Some(s.track), u, dtb, Vec::new(), v3, va, v2)
+                (Some(s.track), u, dtb, Vec::new(), Vec::new(), v3, va, v2)
             }
             ActiveArcade::Starfighter(s) => {
                 s.set_viewport_aspect(aspect);
                 let (u, inst, v3, va, v2, _) = s.build_scene(aspect);
-                (None, u, Vec::new(), inst, v3, va, v2)
+                let mut needed = s.required_model_ids();
+                for &(id, _) in &inst {
+                    if !needed.contains(&id) {
+                        needed.push(id);
+                    }
+                }
+                (None, u, Vec::new(), inst, needed, v3, va, v2)
             }
         };
 
@@ -6652,10 +6680,16 @@ impl PhaseDArcadeHost {
         }
         let gpu = self.gpu.as_mut().unwrap();
         gpu.ensure_depth(device, size);
+        let mut space_load_stats = None;
         if let Some(tr) = swoop_track {
             gpu.ensure_track_cache(device, queue, tr);
         } else {
-            gpu.ensure_space_cache(device, queue);
+            space_load_stats = gpu.ensure_space_cache(device, queue, &space_needed);
+        }
+        if let (Some((load_ms, model_cnt, tex_cnt)), Some(ActiveArcade::Starfighter(s))) =
+            (space_load_stats, self.active.as_mut())
+        {
+            s.record_asset_load(load_ms, model_cnt, tex_cnt);
         }
 
         queue.write_buffer(&gpu.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
@@ -6789,6 +6823,10 @@ impl PhaseDArcadeHost {
                     sp.set_bind_group(0, &gpu.shadow_uniform_bg, &[]);
                     sp.set_vertex_buffer(1, ib.slice(..));
                     for (id, range) in &space_inst_ranges {
+                        // Never cast coarse world shadows from the close-up 3D cockpit onto its own dashboard!
+                        if *id == crate::space_combat::SpaceModelId::EbonHawkCockpit {
+                            continue;
+                        }
                         if let Some(batches) = sc.models.get(id) {
                             for b in batches {
                                 if !matches!(b.blend, BlendKind::Opaque | BlendKind::PunchThrough) || b.is_planet {
@@ -7134,7 +7172,12 @@ pub fn render_standalone_screenshot(
             host.step(1.0 / 30.0);
         }
     } else if let Some(ActiveArcade::Starfighter(sf)) = host.active.as_mut() {
-        let mode = std::env::var("REDEMPTION_SPACE_SHOT_MODE").unwrap_or_else(|_| "chase".to_string());
+        let default_mode = if std::env::var("REDEMPTION_START_COCKPIT").ok().as_deref() == Some("1") {
+            "cockpit"
+        } else {
+            "chase"
+        };
+        let mode = std::env::var("REDEMPTION_SPACE_SHOT_MODE").unwrap_or_else(|_| default_mode.to_string());
         sf.setup_qa_shot(mode.trim());
     }
     host.draw(&device, &queue, &view, format, size);
@@ -7375,6 +7418,29 @@ impl StandaloneArcadeAudio {
 
 /// Runs a live interactive 60 FPS window for standalone `--swoop-race` or `--starfighter` CLI mode!
 pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), String> {
+    run_standalone_queue(vec![req], size)
+}
+
+/// Runs a seamless back-to-back gauntlet of space combat missions inside ONE persistent GPU/audio
+/// window (`--starfighter all`), carrying earned credits and purchased AC8 upgrades cleanly from
+/// sortie to sortie while logging each mission automatically!
+pub fn run_standalone_space_gauntlet(
+    missions: Vec<StarfighterMission>,
+    size: (u32, u32),
+) -> Result<(), String> {
+    let queue: Vec<ArcadeLaunch> = missions
+        .into_iter()
+        .map(|mission| ArcadeLaunch::Starfighter {
+            mission,
+            loadout: tsl_sim::phase_d::SpaceLoadout::default(),
+            campaign_segment: None,
+        })
+        .collect();
+    run_standalone_queue(queue, size)
+}
+
+fn run_standalone_queue(queue_in: Vec<ArcadeLaunch>, size: (u32, u32)) -> Result<(), String> {
+    use std::collections::VecDeque;
     use std::sync::Arc;
     use std::time::Instant;
     use winit::application::ApplicationHandler;
@@ -7383,13 +7449,23 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
     use winit::keyboard::PhysicalKey;
     use winit::window::{Window, WindowAttributes, WindowId};
 
+    let total_count = queue_in.len().max(1);
+    let mut queue = VecDeque::from(queue_in);
+    let Some(first_req) = queue.pop_front() else {
+        return Ok(());
+    };
+
     struct App {
         req: ArcadeLaunch,
+        queue: VecDeque<ArcadeLaunch>,
+        mission_idx: usize,
+        total_count: usize,
+        carried_loadout: Option<tsl_sim::phase_d::SpaceLoadout>,
         size: (u32, u32),
         window: Option<Arc<Window>>,
         surface: Option<wgpu::Surface<'static>>,
         device: Option<wgpu::Device>,
-        queue: Option<wgpu::Queue>,
+        queue_gpu: Option<wgpu::Queue>,
         config: Option<wgpu::SurfaceConfiguration>,
         #[cfg(feature = "pad")]
         pad: Option<crate::gamepad::GilrsPad>,
@@ -7399,15 +7475,59 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
         last: Instant,
     }
 
+    impl App {
+        fn window_title_for(&self, req: &ArcadeLaunch) -> String {
+            let name = match req {
+                ArcadeLaunch::Swoop { track, .. } => track.display_name(),
+                ArcadeLaunch::Starfighter { mission, .. } => mission.display_name(),
+            };
+            if self.total_count > 1 {
+                format!("Project Redemption — [{}/{}] {}", self.mission_idx, self.total_count, name)
+            } else {
+                format!("Project Redemption — {name}")
+            }
+        }
+
+        /// Advances to the next queued mission in the same window (carrying over upgraded loadout &
+        /// credits!), or shuts down audio and exits the event loop if the gauntlet is finished.
+        fn advance_or_exit(&mut self, event_loop: &ActiveEventLoop) {
+            if let Some(ArcadeCompletion::Starfighter { final_loadout, .. }) = self.host.take_completion() {
+                self.carried_loadout = Some(final_loadout);
+            }
+            if let Some(mut next_req) = self.queue.pop_front() {
+                self.mission_idx += 1;
+                if let (ArcadeLaunch::Starfighter { loadout, .. }, Some(carried)) =
+                    (&mut next_req, self.carried_loadout)
+                {
+                    *loadout = carried;
+                }
+                self.req = next_req;
+                let title = self.window_title_for(&self.req);
+                if let Some(w) = &self.window {
+                    w.set_title(&title);
+                }
+                println!("phase_d_arcade: advancing gauntlet -> {title}");
+                self.host.launch(self.req);
+                if let Some(a) = self.audio.as_mut() {
+                    a.pump_calls(1.0 / 60.0);
+                }
+                self.last = Instant::now();
+            } else {
+                if let Some(a) = self.audio.as_mut() {
+                    a.pump_calls(1.0 / 60.0);
+                    a.shutdown();
+                }
+                event_loop.exit();
+            }
+        }
+    }
+
     impl ApplicationHandler for App {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
             if self.window.is_some() {
                 return;
             }
-            let title = match self.req {
-                ArcadeLaunch::Swoop { track, .. } => format!("Project Redemption — {}", track.display_name()),
-                ArcadeLaunch::Starfighter { mission, .. } => format!("Project Redemption — {}", mission.display_name()),
-            };
+            let title = self.window_title_for(&self.req);
             let attrs = WindowAttributes::default()
                 .with_title(title)
                 .with_inner_size(winit::dpi::LogicalSize::new(self.size.0, self.size.1));
@@ -7444,9 +7564,8 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
             self.window = Some(win);
             self.surface = Some(surf);
             self.device = Some(dev);
-            self.queue = Some(q);
+            self.queue_gpu = Some(q);
             self.config = Some(cfg);
-            // Open standalone KOTOR II audio BEFORE launch() so initial battle music & loops are queued & played immediately!
             if self.audio.is_none() {
                 self.audio = StandaloneArcadeAudio::open();
             }
@@ -7485,11 +7604,7 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
                             self.host.on_key(code, pressed);
                         }
                         if !self.host.is_active() {
-                            if let Some(a) = self.audio.as_mut() {
-                                a.pump_calls(1.0 / 60.0);
-                                a.shutdown();
-                            }
-                            event_loop.exit();
+                            self.advance_or_exit(event_loop);
                         }
                     }
                 }
@@ -7517,10 +7632,7 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
                         {
                             let _ = self.host.on_pad(&frame);
                             if !self.host.is_active() {
-                                if let Some(a) = self.audio.as_mut() {
-                                    a.shutdown();
-                                }
-                                event_loop.exit();
+                                self.advance_or_exit(event_loop);
                                 return;
                             }
                         }
@@ -7530,10 +7642,7 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
                         a.pump_calls(dt);
                     }
                     if !self.host.is_active() {
-                        if let Some(a) = self.audio.as_mut() {
-                            a.shutdown();
-                        }
-                        event_loop.exit();
+                        self.advance_or_exit(event_loop);
                         return;
                     }
                     #[cfg(feature = "pad")]
@@ -7547,7 +7656,7 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
                     }
                     if !self.minimized
                         && let (Some(surf), Some(dev), Some(q), Some(cfg)) =
-                            (&self.surface, &self.device, &self.queue, &self.config)
+                            (&self.surface, &self.device, &self.queue_gpu, &self.config)
                     {
                         match surf.get_current_texture() {
                             Ok(frame) => {
@@ -7575,12 +7684,16 @@ pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), 
     #[cfg(feature = "pad")]
     let pad = crate::gamepad::GilrsPad::new();
     let mut app = App {
-        req,
+        req: first_req,
+        queue,
+        mission_idx: 1,
+        total_count,
+        carried_loadout: None,
         size,
         window: None,
         surface: None,
         device: None,
-        queue: None,
+        queue_gpu: None,
         config: None,
         #[cfg(feature = "pad")]
         pad,
