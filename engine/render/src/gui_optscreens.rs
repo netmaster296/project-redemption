@@ -832,6 +832,9 @@ impl SoundAdvanced {
 pub struct OptionsMods {
     p: Panel,
     desc: TextBox,
+    update_check: Option<crate::updater::BackgroundCheck>,
+    update_status: Option<String>,
+    close_for_update: bool,
 }
 
 const MODS_LOADS: [&str; 14] = [
@@ -865,31 +868,44 @@ impl OptionsMods {
         clear_highlight(w, &p, &["BTN_BACK", "BTN_DEFAULT"])?;
         gui_menu::set_text(w, &p, "LBL_TITLE", b"Mods Options")?;
 
-        // Rename the first two checkboxes cleanly for Redeemed Combat and TSLRCM, and hide the rest.
-        for unused in ["CB_MINESIGHTED", "CB_PARTYKILLED", "CB_ACTIONMENU", "CB_TRIGGERS"] {
+        // Rename the first four checkboxes cleanly for Redeemed Combat, TSLRCM, Auto-Updates,
+        // and Check for Updates, and hide the remaining two.
+        for unused in ["CB_ACTIONMENU", "CB_TRIGGERS"] {
             gui_menu::set_visible(w, &p, unused, false)?;
             set_enabled(w, &p, unused, false)?;
         }
-        p.controls.retain(|c| !matches!(c.0.as_str(), "CB_MINESIGHTED" | "CB_PARTYKILLED" | "CB_ACTIONMENU" | "CB_TRIGGERS"));
+        p.controls.retain(|c| !matches!(c.0.as_str(), "CB_ACTIONMENU" | "CB_TRIGGERS"));
         for c in &mut p.controls {
             if c.0 == "CB_ENDROUND" {
                 c.0 = "CB_REDEEMED".to_string();
             } else if c.0 == "CB_ENEMYSIGHTED" {
                 c.0 = "CB_TSLRCM".to_string();
+            } else if c.0 == "CB_MINESIGHTED" {
+                c.0 = "CB_AUTOUPDATE".to_string();
+            } else if c.0 == "CB_PARTYKILLED" {
+                c.0 = "CB_CHECKUPDATE".to_string();
             }
         }
         gui_menu::set_text(w, &p, "CB_REDEEMED", b"Redeemed Combat")?;
         gui_menu::set_text(w, &p, "CB_TSLRCM", b"TSLRCM")?;
+        gui_menu::set_text(w, &p, "CB_AUTOUPDATE", b"Auto-Updates")?;
+        gui_menu::set_text(w, &p, "CB_CHECKUPDATE", b"Check for Updates")?;
 
-        // Link directional navigation cleanly between the two visible checkboxes.
-        if let (Some(cb_redeemed), Some(cb_tslrcm)) = (p.get("CB_REDEEMED"), p.get("CB_TSLRCM")) {
-            w.w32(cb_redeemed + navigable::UP, cb_tslrcm)?;
-            w.w32(cb_redeemed + navigable::DOWN, cb_tslrcm)?;
-            w.w32(cb_tslrcm + navigable::UP, cb_redeemed)?;
-            w.w32(cb_tslrcm + navigable::DOWN, cb_redeemed)?;
+        // Link directional navigation cleanly across the four visible rows.
+        let nav_order: Vec<u32> = ["CB_REDEEMED", "CB_TSLRCM", "CB_AUTOUPDATE", "CB_CHECKUPDATE"]
+            .iter()
+            .filter_map(|tag| p.get(tag))
+            .collect();
+        if nav_order.len() >= 2 {
+            for (i, &c) in nav_order.iter().enumerate() {
+                let up = nav_order[(i + nav_order.len() - 1) % nav_order.len()];
+                let down = nav_order[(i + 1) % nav_order.len()];
+                w.w32(c + navigable::UP, up)?;
+                w.w32(c + navigable::DOWN, down)?;
+            }
         }
         set_active(w, &p, "CB_REDEEMED")?;
-        Ok(OptionsMods { p, desc })
+        Ok(OptionsMods { p, desc, update_check: None, update_status: None, close_for_update: false })
     }
 
     fn fill(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
@@ -906,10 +922,13 @@ impl OptionsMods {
         };
         gui_menu::set_text(w, &self.p, "CB_TSLRCM", tslrcm_label)?;
         set_toggle(w, &self.p, "CB_TSLRCM", cx.options.tslrcm_detected)?;
+        set_toggle(w, &self.p, "CB_AUTOUPDATE", cx.options.auto_update)?;
+        set_toggle(w, &self.p, "CB_CHECKUPDATE", self.update_check.is_some())?;
         Ok(())
     }
 
     fn describe_tag(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx, tag: &str) -> Res<()> {
+        let owned: String;
         let text: &[u8] = match tag {
             "CB_REDEEMED" => {
                 if cx.options.redeemed_pack_available {
@@ -925,6 +944,23 @@ impl OptionsMods {
                     b"TSLRCM (The Sith Lords Restored Content Mod): Not detected in your KOTOR II Override folder or Steam Workshop directory. Install TSLRCM into your KOTOR II folder to enable restored content."
                 }
             }
+            "CB_AUTOUPDATE" => {
+                owned = format!(
+                    "Auto-Updates ({}): Automatically checks GitHub Releases in the background on startup without delaying launch. When a new version is published, Project Redemption prompts to download, verify (SHA-256), install, and restart automatically.",
+                    crate::updater::version_banner()
+                );
+                owned.as_bytes()
+            }
+            "CB_CHECKUPDATE" => {
+                owned = match &self.update_status {
+                    Some(status) => format!("Check for Updates ({}): {status}", crate::updater::version_banner()),
+                    None => format!(
+                        "Check for Updates ({}): Click to check GitHub Releases right now for a newer Project Redemption version or hotfix build.",
+                        crate::updater::version_banner()
+                    ),
+                };
+                owned.as_bytes()
+            }
             "BTN_DEFAULT" => b"Restore default mod settings.",
             "BTN_BACK" => b"Return to the Options menu and save mod preferences.",
             _ => return Ok(()),
@@ -934,15 +970,21 @@ impl OptionsMods {
 
     fn default(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
         cx.options.redeemed_combat = cx.options.redeemed_pack_available;
+        cx.options.auto_update = true;
         self.fill(w, cx)?;
         cx.requests.push(Request::WriteKey {
             section: client_options::MODS.into(),
             key: client_options::MOD_REDEEMED_COMBAT_KEY.into(),
             value: u8::from(cx.options.redeemed_combat).to_string(),
         });
+        cx.requests.push(Request::WriteKey {
+            section: client_options::MODS.into(),
+            key: client_options::MOD_AUTO_UPDATE_KEY.into(),
+            value: "1".into(),
+        });
         cx.requests.push(Request::Options(Box::new(cx.options.clone())));
         cx.log.push(format!(
-            "options mods: defaults (redeemed_combat {})",
+            "options mods: defaults (redeemed_combat {}, auto_update on)",
             if cx.options.redeemed_combat { "on" } else { "off" }
         ));
         Ok(())
@@ -958,12 +1000,56 @@ impl OptScreen for OptionsMods {
         self.fill(w, cx)?;
         self.describe_tag(w, cx, "CB_REDEEMED")?;
         cx.log.push(format!(
-            "options mods up (redeemed_combat {}, pack_available {}, tslrcm_detected {})",
+            "options mods up (redeemed_combat {}, pack_available {}, tslrcm_detected {}, auto_update {})",
             if cx.options.redeemed_combat { "on" } else { "off" },
             cx.options.redeemed_pack_available,
             cx.options.tslrcm_detected,
+            if cx.options.auto_update { "on" } else { "off" },
         ));
         Ok(())
+    }
+
+    fn update(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        let Some(res) = self.update_check.as_mut().and_then(crate::updater::BackgroundCheck::poll) else {
+            return Ok(());
+        };
+        self.update_check = None;
+        let _ = set_toggle(w, &self.p, "CB_CHECKUPDATE", false);
+        match res {
+            Ok(crate::updater::CheckOutcome::UpToDate { local_version, latest_tag }) => {
+                let msg = format!(
+                    "You are up to date (installed v{}, latest {}).",
+                    local_version.trim_start_matches(['v', 'V']),
+                    latest_tag
+                );
+                cx.log.push(format!("updater: {msg}"));
+                self.update_status = Some(msg);
+                self.describe_tag(w, cx, "CB_CHECKUPDATE")?;
+            }
+            Ok(crate::updater::CheckOutcome::Available(offer)) => {
+                let msg = format!("Update {} is available!", offer.remote_tag);
+                cx.log.push(format!("updater: {msg}"));
+                self.update_status = Some(msg);
+                self.describe_tag(w, cx, "CB_CHECKUPDATE")?;
+                if crate::updater::prompt_user_for_update(&offer) {
+                    crate::updater::set_pending_manual_update(offer);
+                    self.close_for_update = true;
+                } else {
+                    crate::updater::record_declined(&offer);
+                }
+            }
+            Err(e) => {
+                let msg = format!("Could not reach GitHub Releases: {e}");
+                cx.log.push(format!("updater: {msg}"));
+                self.update_status = Some(msg);
+                self.describe_tag(w, cx, "CB_CHECKUPDATE")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn wants_close(&self) -> bool {
+        self.close_for_update
     }
 
     fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, event: u32) -> Res<Act> {
@@ -1008,6 +1094,31 @@ impl OptScreen for OptionsMods {
                 // true installation state and show its explanation in the description box.
                 set_toggle(w, &self.p, "CB_TSLRCM", cx.options.tslrcm_detected)?;
                 self.describe_tag(w, cx, "CB_TSLRCM")?;
+            }
+            "CB_AUTOUPDATE" => {
+                cx.options.auto_update = !cx.options.auto_update;
+                set_toggle(w, &self.p, "CB_AUTOUPDATE", cx.options.auto_update)?;
+                cx.requests.push(Request::WriteKey {
+                    section: client_options::MODS.into(),
+                    key: client_options::MOD_AUTO_UPDATE_KEY.into(),
+                    value: u8::from(cx.options.auto_update).to_string(),
+                });
+                cx.requests.push(Request::Options(Box::new(cx.options.clone())));
+                cx.log.push(format!(
+                    "options mods: Auto-Updates {}",
+                    if cx.options.auto_update { "on" } else { "off" }
+                ));
+                self.describe_tag(w, cx, "CB_AUTOUPDATE")?;
+            }
+            "CB_CHECKUPDATE" => {
+                if self.update_check.is_none() {
+                    crate::updater::clear_declined();
+                    self.update_status = Some("Checking GitHub Releases for updates...".into());
+                    self.update_check = Some(crate::updater::BackgroundCheck::spawn());
+                    set_toggle(w, &self.p, "CB_CHECKUPDATE", true)?;
+                    cx.log.push("updater: manual update check started".into());
+                }
+                self.describe_tag(w, cx, "CB_CHECKUPDATE")?;
             }
             _ => {}
         }

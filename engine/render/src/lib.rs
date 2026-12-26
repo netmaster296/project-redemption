@@ -508,6 +508,33 @@ pub fn show_error_dialog(title: &str, message: &str) {
 
 #[cfg(not(windows))]
 pub fn show_error_dialog(_title: &str, _message: &str) {}
+
+/// Shows a native Windows Yes/No confirmation popup (`MessageBoxW`) and returns `true` when the
+/// user clicks **Yes**. On non-Windows platforms returns `false`.
+#[cfg(windows)]
+pub fn show_confirm_dialog(title: &str, message: &str) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(hwnd: *mut core::ffi::c_void, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+    const MB_YESNO: u32 = 0x0000_0004;
+    const MB_ICONINFORMATION: u32 = 0x0000_0040;
+    const MB_SETFOREGROUND: u32 = 0x0001_0000;
+    const IDYES: i32 = 6;
+    let mut t: Vec<u16> = title.encode_utf16().collect();
+    t.push(0);
+    let mut m: Vec<u16> = message.encode_utf16().collect();
+    m.push(0);
+    // SAFETY: Valid null-terminated UTF-16 buffers passed to Win32 MessageBoxW.
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) == IDYES
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_confirm_dialog(_title: &str, _message: &str) -> bool {
+    false
+}
 pub mod object_anim;
 pub mod placeable_client;
 pub mod door_client;

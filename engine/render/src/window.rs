@@ -257,11 +257,18 @@ pub struct SimHostileRef {
     pub tag: String,
     pub name: String,
     pub max_hp: i32,
+    /// Live hit points in `tsl-sim` (`current_hit_points()`), enabling script-driven heals
+    /// (e.g. Darth Sion's 4-phase resurrections, healing droids) to sync cleanly into Redeemed Combat.
+    pub current_hp: i32,
     pub is_humanoid: bool,
     pub is_droid: bool,
     pub is_beast: bool,
     pub wields_saber: bool,
     pub wields_blaster: bool,
+    /// True when the creature holds a non-lightsaber melee weapon (vibroblade, vibrosword, staff, axe, pike).
+    pub wields_melee: bool,
+    /// True when the melee weapon is two-handed / double-bladed (quarterstaff, vibro-double-blade, force pike).
+    pub wields_double_melee: bool,
     /// Authoritative KOTOR II Armor Class (`10 + natural_ac + armor + DEX_mod`) for d20 To-Hit!
     pub ac: i32,
     /// Authoritative KOTOR II Attack Bonus (`BAB + max(STR/DEX)_mod`) for enemy d20 strikes!
@@ -270,6 +277,16 @@ pub struct SimHostileRef {
     pub level: i32,
     /// True when a closed door or room wall blocks line of sight between the PC and this hostile.
     pub los_blocked: bool,
+    /// True when `c.object.min_one_hp != 0` (scripted boss yields, surrenders, multi-phase transitions).
+    pub min_one_hp: bool,
+    /// True when `c.object.plot != 0` (invulnerable plot actor).
+    pub is_plot: bool,
+    /// True for stationary defense turrets (`C_Turret01/02/03/01b` or zero-walk droids): never moves or slides!
+    pub is_turret: bool,
+    /// True for Darth Traya's floating lightsabers (`C_Lightsaber`, `904mal`/`907mal`).
+    pub is_floating_saber: bool,
+    /// Lowercase `appearance.2da` `RACE` model name (e.g. `"c_turret01"`, `"c_lightsaber"`, `"c_condrdm"`).
+    pub model_name: String,
 }
 
 /// Authoritative snapshot of the controlled PC, active companions, and live area hostiles from `tsl-sim`.
@@ -280,6 +297,8 @@ pub struct SimPartySnapshot {
     pub pc_name: String,
     /// True when the currently controlled party member is a droid (`race == 5`, e.g. T3-M4, HK-47, G0-T0, Remote).
     pub pc_is_droid: bool,
+    /// True when `tsl-sim` has `min_one_hp != 0` on the controlled PC (e.g. non-lethal Handmaiden / Battle Circle sparring).
+    pub pc_min_one_hp: bool,
     /// True when `tsl-sim` reports active combat (controlled PC executing a hostile attack/combat round
     /// or a live area hostile actively engaged in combat against the party).
     pub pc_in_sim_combat: bool,
@@ -329,6 +348,7 @@ impl Default for SimPartySnapshot {
             pc_id: 0,
             pc_name: String::new(),
             pc_is_droid: false,
+            pc_min_one_hp: false,
             pc_in_sim_combat: false,
             pc_movement_rate: 1.0,
             pc_medical_items: Vec::new(),
@@ -917,27 +937,51 @@ impl SimPartySnapshot {
             hostile_ids.insert(cid);
             let main_w = weapon_in_slot(&c.data, 0x10);
             let off_w = weapon_in_slot(&c.data, 0x20);
-            let wields_saber = main_w.as_ref().is_some_and(|w| w.is_lightsaber)
+            let mut wields_saber = main_w.as_ref().is_some_and(|w| w.is_lightsaber)
                 || off_w.as_ref().is_some_and(|w| w.is_lightsaber);
             let wields_blaster = main_w.as_ref().is_some_and(|w| w.is_blaster)
                 || off_w.as_ref().is_some_and(|w| w.is_blaster);
+            let wields_melee = !wields_saber
+                && !wields_blaster
+                && (main_w.as_ref().is_some_and(|w| w.base_item != u32::MAX)
+                    || off_w.as_ref().is_some_and(|w| w.base_item != u32::MAX));
+            let wields_double_melee = wields_melee
+                && main_w.as_ref().is_some_and(|w| w.is_double_bladed || matches!(w.base_item, 3 | 6 | 12 | 90));
             let is_droid = c.data.stats.race == 5;
-            let model_type = tsl_world::rules::Rules::string(
-                &server.rules,
-                tsl_world::rules::Table::Appearance,
-                c.data.stats.appearance_type as i32,
-                "MODELTYPE",
-            )
-            .filter(|(_, found)| *found)
-            .map(|(bytes, _)| String::from_utf8_lossy(&bytes).trim().to_ascii_uppercase());
-            let is_humanoid = if is_droid {
+            let app_row = c.data.stats.appearance_type as i32;
+            let app_col = |col: &str| -> String {
+                tsl_world::rules::Rules::string(&server.rules, tsl_world::rules::Table::Appearance, app_row, col)
+                    .filter(|(_, found)| *found)
+                    .map(|(bytes, _)| String::from_utf8_lossy(&bytes).trim().to_string())
+                    .unwrap_or_default()
+            };
+            let model_type_str = app_col("MODELTYPE").to_ascii_uppercase();
+            let model_type = (!model_type_str.is_empty()).then_some(model_type_str);
+            let model_name = app_col("RACE").to_ascii_lowercase();
+            let app_label = app_col("LABEL").to_ascii_lowercase();
+            let walk_dist = app_col("WALKDIST");
+            let run_dist = app_col("RUNDIST");
+            let zero_move = matches!(walk_dist.as_str(), "0" | "0.0" | "0.00")
+                && matches!(run_dist.as_str(), "0" | "0.0" | "0.00");
+            let tag_str = String::from_utf8_lossy(&c.data.object.tag).into_owned();
+            let tag_lo = tag_str.to_ascii_lowercase();
+            let is_turret = model_name.contains("turret")
+                || app_label.contains("turret")
+                || tag_lo.contains("turret")
+                || (is_droid && zero_move);
+            let is_floating_saber =
+                model_name.contains("c_lightsaber") || app_label.contains("lightsaber_floating");
+            if is_floating_saber {
+                wields_saber = true;
+            }
+            let is_humanoid = if is_droid || is_floating_saber {
                 false
             } else if let Some(ref mt) = model_type {
                 crate::client_anim::humanoid(mt)
             } else {
                 c.data.stats.race == 6 || wields_saber || wields_blaster
             };
-            let is_beast = !is_droid && !is_humanoid;
+            let is_beast = !is_droid && !is_humanoid && !is_floating_saber;
             let max_hp = computed_max_hp(&c.data).max(hp_now).max(1);
             let h_dex_mod = ((i32::from(c.data.stats.abilities[1]) - 10).div_euclid(2)).clamp(-3, 12);
             let h_str_mod = ((i32::from(c.data.stats.abilities[0]) - 10).div_euclid(2)).clamp(-3, 12);
@@ -1017,18 +1061,26 @@ impl SimPartySnapshot {
             hostiles.push(SimHostileRef {
                 sim_id: cid,
                 scene_inst: resolve_inst(cid, &c.data, false),
-                tag: String::from_utf8_lossy(&c.data.object.tag).into_owned(),
+                tag: tag_str,
                 name: creature_display_name(server, &c.data, cid),
                 max_hp,
+                current_hp: hp_now,
                 is_humanoid,
                 is_droid,
                 is_beast,
                 wields_saber,
                 wields_blaster,
+                wields_melee,
+                wields_double_melee,
                 ac: h_ac,
                 attack_bonus: h_ab,
                 level: h_lvl,
                 los_blocked,
+                min_one_hp: c.data.object.min_one_hp != 0,
+                is_plot: c.data.object.plot != 0,
+                is_turret,
+                is_floating_saber,
+                model_name,
             });
         }
 
@@ -1136,17 +1188,23 @@ impl SimPartySnapshot {
             })
             .collect();
 
+        let solo_story_duel = hostiles.iter().any(|h| {
+            let t = h.tag.to_ascii_lowercase();
+            matches!(t.as_str(), "circlemandalorian" | "sisterdojo" | "dojo" | "visasbed" | "visascut")
+        });
+
         Some(SimPartySnapshot {
             pc_id,
             pc_name,
             pc_is_droid,
+            pc_min_one_hp: pc.object.min_one_hp != 0,
             pc_in_sim_combat,
             pc_movement_rate,
             pc_medical_items,
             pc_mine_items,
             pc_mandalore_implant,
             tactical_int_combat,
-            solo_ring_bout: tsl_sim::phase_a::active_solo_ring_bout_in_server(server),
+            solo_ring_bout: tsl_sim::phase_a::active_solo_ring_bout_in_server(server) || solo_story_duel,
             pc_ac,
             closed_door_boxes,
             abilities: pc.stats.abilities,

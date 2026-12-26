@@ -423,6 +423,10 @@ pub struct Gui {
     /// The Co-op screen's Join a Game: host address, player's name, password, downloaded save folder,
     /// and optional guest character `.bic`.
     pub(crate) coop_join: Option<(String, String, String, PathBuf, Option<PathBuf>)>,
+    /// Non-blocking startup GitHub Release update check (only active on interactive Main Menu).
+    update_check: Option<crate::updater::BackgroundCheck>,
+    /// User-accepted update queued to run as soon as the Main Menu window closes cleanly.
+    pending_update: Option<crate::updater::UpdateOffer>,
 }
 
 fn stop(e: tsl_gui::world::Stop) -> String {
@@ -453,7 +457,7 @@ impl Gui {
             Some(rows) => world.load_gui_sounds(&rows).is_ok(),
             None => false,
         };
-        Gui { world, panels, controls, kind, player: Player::default(), tokens, backdrop: None, next: None, done: false, width, height, saves: PathBuf::new(), loaded: None, underneath: Vec::new(), sounds_loaded, game: PathBuf::new(), ini: None, main_box: None, movies: None, movie: None, legal: None, front: None, dev: false, module_start: None, dev_modules: None, main_menu: None, main_controls: Vec::new(), seed: 1, ms: 0, last_press: None, double_rule: crate::double_click::DEFAULT, display: None, redeemed_tagline_rect: None, redeemed_logo_time_s: 0.0, redeemed_pack_candidate: None, redeemed_combat: false, coop_host: None, coop_host_new: None, coop_guest_create: false, coop_join_chargen: None, coop_join: None }
+        Gui { world, panels, controls, kind, player: Player::default(), tokens, backdrop: None, next: None, done: false, width, height, saves: PathBuf::new(), loaded: None, underneath: Vec::new(), sounds_loaded, game: PathBuf::new(), ini: None, main_box: None, movies: None, movie: None, legal: None, front: None, dev: false, module_start: None, dev_modules: None, main_menu: None, main_controls: Vec::new(), seed: 1, ms: 0, last_press: None, double_rule: crate::double_click::DEFAULT, display: None, redeemed_tagline_rect: None, redeemed_logo_time_s: 0.0, redeemed_pack_candidate: None, redeemed_combat: false, coop_host: None, coop_host_new: None, coop_guest_create: false, coop_join_chargen: None, coop_join: None, update_check: None, pending_update: None }
     }
 
     /// A screen of one panel, loaded like `layout`, added to the manager.
@@ -947,6 +951,41 @@ impl Gui {
             o.frame(&mut self.world)?;
         }
         self.options_done()?;
+        if let Some(offer) = crate::updater::take_pending_manual_update() {
+            self.pending_update = Some(offer);
+            self.done = true;
+        }
+        if self.pending_update.is_none()
+            && self.main_menu.as_ref().is_some_and(|g| g.ready && !g.removing)
+            && matches!(self.kind, Kind::Plain)
+            && self.front.is_none()
+            && self.movies.is_none()
+            && self.dev_modules.is_none()
+            && let Some(result) = self.update_check.as_mut().and_then(crate::updater::BackgroundCheck::poll)
+        {
+            self.update_check = None;
+            match result {
+                Ok(crate::updater::CheckOutcome::UpToDate { local_version, latest_tag }) => {
+                    println!("updater: up to date (installed v{}, latest {latest_tag})", local_version.trim_start_matches(['v', 'V']));
+                }
+                Ok(crate::updater::CheckOutcome::Available(offer)) => {
+                    if crate::updater::is_release_declined(&offer) {
+                        println!("updater: {} available (previously declined by user)", offer.remote_tag);
+                    } else {
+                        println!("updater: {} available (installed v{})", offer.remote_tag, offer.local_version.trim_start_matches(['v', 'V']));
+                        if crate::updater::prompt_user_for_update(&offer) {
+                            self.pending_update = Some(offer);
+                            self.done = true;
+                        } else {
+                            crate::updater::record_declined(&offer);
+                        }
+                    }
+                }
+                Err(e) => {
+                    println!("updater: background check skipped ({e})");
+                }
+            }
+        }
         // The new game's per-frame step (the class selection's growing buttons).
         if let Kind::Chargen(c) = &mut self.kind {
             c.frame(&mut self.world, dt)?;
@@ -1723,6 +1762,7 @@ impl Gui {
         options.redeemed_combat = self.redeemed_combat;
         options.redeemed_pack_available = self.redeemed_pack_candidate.is_some();
         options.tslrcm_detected = crate::client_options::detect_tslrcm(&self.game);
+        options.auto_update = crate::client_options::load_auto_update_pref(self.ini.as_deref()).unwrap_or(true);
         let mut o = gui_optmain::MainOptions::new(options, self.ini.clone());
         o.open(&mut self.world)?;
         for line in o.take_log() {
@@ -3001,6 +3041,8 @@ struct Args {
     client: Option<crate::playsim::ClientMode>,
     /// --redeemed-pack FILE: opt-in Redeemed Combat pack manifest path (toggled in Options -> Mods).
     redeemed_pack: Option<PathBuf>,
+    /// --no-update: skip background GitHub Release update check for this launch.
+    no_update: bool,
 }
 
 impl Args {
@@ -3010,7 +3052,7 @@ impl Args {
     }
 
     fn new(game: PathBuf) -> Args {
-        Args { game, screen: None, width: 1280, height: 720, screenshot: None, mouse: None, keys: Vec::new(), module: None, dlg: None, backdrop: None, save: None, saves: None, ini: None, steps: Vec::new(), bic_out: None, seed: 1, clicks: 0, intro: Default::default(), sound: false, debug_menus: false, texture_pack: None, client: None, redeemed_pack: None }
+        Args { game, screen: None, width: 1280, height: 720, screenshot: None, mouse: None, keys: Vec::new(), module: None, dlg: None, backdrop: None, save: None, saves: None, ini: None, steps: Vec::new(), bic_out: None, seed: 1, clicks: 0, intro: Default::default(), sound: false, debug_menus: false, texture_pack: None, client: None, redeemed_pack: None, no_update: false }
     }
 }
 
@@ -3056,6 +3098,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
                 args.client = Some(crate::playsim::ClientMode::parse(&text).ok_or_else(|| format!("--client wants match or messages, got {text}"))?);
             }
             "--redeemed-pack" => args.redeemed_pack = Some(PathBuf::from(value(&mut it, "--redeemed-pack")?)),
+            "--no-update" => args.no_update = true,
             a if args.intro.take(a, &mut it)? => {}
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
@@ -3116,6 +3159,14 @@ pub fn main(raw: &[String]) -> Result<(), String> {
         crate::intro::run(&args.game, &args.intro, args.screenshot.is_some(), (args.width, args.height))?;
     }
     let mut gui = Gui::new(&args)?;
+    if args.screenshot.is_none()
+        && !args.no_update
+        && matches!(args.screen.as_deref(), None | Some("mainmenu"))
+        && crate::client_options::load_auto_update_pref(args.ini.as_deref()).unwrap_or(true)
+        && crate::updater::should_auto_check_on_startup()
+    {
+        gui.update_check = Some(crate::updater::BackgroundCheck::spawn());
+    }
     if let Some((x, y)) = args.mouse {
         gui.mouse_move(x, y).map_err(|e| e.to_string())?;
         match gui.hover() {
@@ -3148,6 +3199,16 @@ pub fn main(raw: &[String]) -> Result<(), String> {
         }
         None => run_window_gui(gui)?,
     };
+    if let Some(offer) = gui.pending_update.take() {
+        tsl_render::winit_loop::close_window();
+        crate::ui_audio::stop_menu_music();
+        println!("updater: launching self-update to {}", offer.remote_tag);
+        if let Err(e) = crate::updater::launch_self_update(&offer) {
+            eprintln!("updater: {e}");
+            tsl_render::show_error_dialog("Project Redemption — Update Failed", &e);
+        }
+        return Ok(());
+    }
     // A game started from here that ended by its game over's Main Menu (newgame.rs `MAIN_MENU_EXIT`): the game's client main loop
     // destroys the server and shows the main menu (DisplayMainMenu(0), which starts the menu music) in the same process
     // here the game was a process of its own, so this process shows the main menu again, and what is picked on it starts the next game.

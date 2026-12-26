@@ -6453,12 +6453,12 @@ impl PhaseDArcadeHost {
                         let rt_s = if rt > 0.08 { ((rt - 0.08) / 0.92).clamp(0.0, 1.0) } else { 0.0 };
                         let yaw = (lt_s - rt_s).clamp(-1.0, 1.0);
 
-                        // Y: Tap (< 0.28s) = Switch Target; Hold (>= 0.28s) = Target-Tracking Camera!
+                        // Y: Tap (< 0.34s) = Switch Target; Hold (>= 0.34s) = Target-Tracking Camera!
                         let y_now = has(b::Y);
                         if y_now {
                             self.pad_y_down = true;
                         } else if self.pad_y_down {
-                            if self.pad_y_hold_s < 0.28 {
+                            if self.pad_y_hold_s < 0.34 {
                                 self.pad_tab_pulse = true;
                             }
                             self.pad_y_down = false;
@@ -6594,7 +6594,7 @@ impl PhaseDArcadeHost {
                 if self.pad_y_down {
                     self.pad_y_hold_s += dt.clamp(0.0, 0.05);
                 }
-                self.pad_flight.track_cam = self.pad_y_down && self.pad_y_hold_s >= 0.28;
+                self.pad_flight.track_cam = self.pad_y_down && self.pad_y_hold_s >= 0.34;
                 self.pad_flight.switch_target |= std::mem::take(&mut self.pad_tab_pulse);
                 self.pad_flight.toggle_fa |= std::mem::take(&mut self.pad_fa_pulse);
                 self.pad_flight.switch_cam |= std::mem::take(&mut self.pad_cam_pulse);

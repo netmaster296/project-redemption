@@ -273,9 +273,23 @@ class TestReleasePackagingAndWebGuard(unittest.TestCase):
             digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
             self.assertEqual(sums, f"{digest}  ProjectRedemption-windows-x64.zip")
 
+            # Verify release_manifest.json and embedded release_info.json for the auto-updater
+            import json
+            exe_digest = hashlib.sha256((rel / "redemption.exe").read_bytes()).hexdigest()
+            manifest = json.loads((out / "release_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["version"], "0.9.0-test")
+            self.assertEqual(manifest["tag"], "v0.9.0-test")
+            self.assertEqual(manifest["zip_sha256"], digest)
+            self.assertEqual(manifest["exe_sha256"], exe_digest)
+            self.assertEqual(manifest["zip_size"], zip_path.stat().st_size)
+
             # Verify README_QUICKSTART.txt has literal `redemption.exe` and zero stray CR/control bytes
             with zipfile.ZipFile(zip_path) as zf:
                 readme_bytes = zf.read("README_QUICKSTART.txt")
+                release_info = json.loads(zf.read("release_info.json").decode("utf-8"))
+            self.assertEqual(release_info["version"], "0.9.0-test")
+            self.assertEqual(release_info["tag"], "v0.9.0-test")
+            self.assertEqual(release_info["exe_sha256"], exe_digest)
             readme = readme_bytes.decode("utf-8")
             self.assertIn("`redemption.exe`", readme)
             self.assertIn("0.9.0-test", readme)

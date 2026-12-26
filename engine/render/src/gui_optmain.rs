@@ -129,6 +129,15 @@ impl MainOptions {
                         Err(e) => self.log.push(format!("ui: mod preferences save failed: {e}")),
                     }
                 }
+                Request::WriteKey { section, key, value }
+                    if section == client_options::MODS && key == client_options::MOD_AUTO_UPDATE_KEY =>
+                {
+                    let enabled = value != "0";
+                    match client_options::save_auto_update_pref(self.ini.as_deref(), enabled) {
+                        Ok(()) => self.log.push(format!("ui: {key}={value} saved to mod preferences")),
+                        Err(e) => self.log.push(format!("ui: mod preferences save failed: {e}")),
+                    }
+                }
                 Request::WriteKey { section, key, value } => match &self.ini {
                     Some(ini) => {
                         let text = std::fs::read_to_string(ini).unwrap_or_default();

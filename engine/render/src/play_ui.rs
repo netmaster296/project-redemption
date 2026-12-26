@@ -2296,6 +2296,18 @@ impl PlayUi {
                     self.sim.redeemed_live_active = enabled;
                     self.pending_redeemed_toggle = Some(enabled);
                 }
+                gui_menu::Request::WriteKey { section, key, value }
+                    if section == crate::client_options::MODS
+                        && key == crate::client_options::MOD_AUTO_UPDATE_KEY =>
+                {
+                    let enabled = value != "0";
+                    match crate::client_options::save_auto_update_pref(self.menu.ini.as_deref(), enabled) {
+                        Ok(()) => println!("ui: {key}={value} saved to mod preferences"),
+                        Err(e) => eprintln!("ui: mod preferences save failed: {e}"),
+                    }
+                    self.options.auto_update = enabled;
+                    self.menu.options.auto_update = enabled;
+                }
                 gui_menu::Request::WriteKey { section, key, value } => {
                     if let Some(ini) = self.menu.ini.clone() {
                         let text = std::fs::read_to_string(&ini).unwrap_or_default();
@@ -5884,7 +5896,12 @@ impl Overlay for PlayUi {
     }
 
     fn sync_pc_vitals(&mut self, hp: i16, fp: i16) {
+        use tsl_nwscript::vm::Value;
         let pc = self.active_controlled_pc();
+        if pc == INVALID {
+            return;
+        }
+        let mut trigger_pc_death = false;
         if let Some(tsl_sim::Thing::Creature(c)) = self
             .sim
             .runner
@@ -5894,11 +5911,39 @@ impl Overlay for PlayUi {
             .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc)))
         {
             let max_hp = (c.data.object.max_hp as i32).max(1);
-            let clamped_hp = i32::from(hp).clamp(0, max_hp);
-            c.data.object.current_hp = clamped_hp as u32;
-            c.data.current_hit_points_read = clamped_hp as i16;
+            let min1 = c.data.object.min_one_hp != 0;
+            let plot = c.data.object.plot != 0;
+            let was_alive = c.data.object.current_hit_points() > 0 && c.data.effect_fields.ai_state != 0;
+            let floor_hp = if min1 || plot { 1 } else { 0 };
+            let clamped_hp = i32::from(hp).clamp(floor_hp, max_hp);
             let max_fp = (c.data.stats.force_points as i16).max(0);
             c.data.stats.rules.current_force_points = fp.clamp(0, max_fp);
+            if clamped_hp <= 0 && was_alive && !min1 && !plot {
+                c.data.object.current_hp = 0;
+                c.data.current_hit_points_read = 0;
+                trigger_pc_death = true;
+            } else {
+                c.data.object.current_hp = clamped_hp as u32;
+                c.data.current_hit_points_read = clamped_hp as i16;
+            }
+        }
+        // Apply authentic KOTOR II EffectDeath when the active controlled party member hits 0 HP
+        // so `party_down_after_sim` switches cleanly to a surviving companion OR `TempDeathUpdate`
+        // launches KOTOR II's Game Over modal when the whole party falls!
+        if trigger_pc_death
+            && let tsl_sim::script::Answer::Push(v) = self.sim.runner.engine_call(
+                "EffectDeath",
+                &[Value::Int(0), Value::Int(1), Value::Int(0)],
+                pc,
+            )
+            && let Some(effect) = v.into_iter().next()
+        {
+            let _ = self.sim.runner.engine_call(
+                "ApplyEffectToObject",
+                &[Value::Int(0), effect, Value::Object(pc), Value::Float(0.0)],
+                pc,
+            );
+            println!("redeemed sim: controlled PC {pc:#x} fell to 0 HP -> applied EffectDeath for party switch / Game Over");
         }
     }
 
@@ -5906,16 +5951,52 @@ impl Overlay for PlayUi {
         if sim_id == INVALID || sim_id == self.sim.pc {
             return;
         }
-        if let Some(tsl_sim::Thing::Creature(c)) = self
-            .sim
-            .runner
-            .server
-            .area
-            .as_mut()
-            .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(sim_id)))
+        let Some((cur_hp, max_hp, min1, plot, alive)) = self.sim.runner.creature_of(sim_id).map(|c| {
+            (
+                c.data.object.current_hit_points() as i32,
+                (c.data.object.max_hp as i32).max(1),
+                c.data.object.min_one_hp != 0,
+                c.data.object.plot != 0,
+                c.data.object.current_hit_points() > 0 && c.data.effect_fields.ai_state != 0,
+            )
+        }) else {
+            return;
+        };
+        if !alive {
+            return;
+        }
+        let clamped = i32::from(hp).clamp(1, max_hp);
+        let delta = cur_hp - clamped;
+        if delta > 0 || (min1 && clamped <= 1) || plot {
+            let dmg_amt = if delta > 0 { delta } else { 1 };
+            let pc = self.active_controlled_pc();
+            let (before, after) = tsl_sim::combat::apply_redeemed_damage(&mut self.sim.runner, pc, sim_id, dmg_amt);
+            // If `apply_damage` returned early (e.g. `Left` or temp-HP soak) without changing HP
+            // and the creature isn't plot-immune, sync the exact remaining HP cleanly (never clobbering
+            // a script-driven heal like Darth Sion's resurrection where `after > before`!).
+            if !plot
+                && delta > 0
+                && after == before
+                && let Some(tsl_sim::Thing::Creature(c)) = self
+                    .sim
+                    .runner
+                    .server
+                    .area
+                    .as_mut()
+                    .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(sim_id)))
+            {
+                c.data.object.current_hp = clamped as u32;
+                c.data.current_hit_points_read = clamped as i16;
+            }
+        } else if clamped < cur_hp
+            && let Some(tsl_sim::Thing::Creature(c)) = self
+                .sim
+                .runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(sim_id)))
         {
-            let max_hp = (c.data.object.max_hp as i32).max(1);
-            let clamped = i32::from(hp).clamp(1, max_hp);
             c.data.object.current_hp = clamped as u32;
             c.data.current_hit_points_read = clamped as i16;
         }
@@ -7639,6 +7720,22 @@ impl Overlay for PlayUi {
         if tsl_sim::phase_c::try_handle_boss_defeat(&mut self.sim.runner, id) {
             return;
         }
+        // NEVER apply EffectDeath to already-dead creatures or Min1HP / Plot story bosses
+        // (Visas, Atris, Handmaiden, Dxun Battle Circle, Darth Nihilus, Darth Sion 4-phase,
+        // Darth Traya, Master Vrook, Vaklu, Hanharr, Korriban Tomb visions, Exploding Droids)!
+        // Instead clamp at 1 HP and fire KOTOR II's authentic `OnDamaged` -> `UserDefined(1006)`!
+        if let Some(c) = self.sim.runner.creature_of(id) {
+            if c.data.object.current_hit_points() <= 0 || c.data.effect_fields.ai_state == 0 {
+                return;
+            }
+            if c.data.object.plot != 0 || c.data.object.min_one_hp != 0 {
+                self.sync_enemy_hp(id, 1);
+                println!("redeemed sim: creature {id:#x} is Min1HP/Plot — clamped at 1 HP & fired OnDamaged instead of EffectDeath");
+                return;
+            }
+        } else {
+            return;
+        }
         tsl_sim::phase_b::on_creature_defeated(&mut self.sim.runner, id);
         let is_peragus_boss = tsl_sim::disturbances::is_peragus_boss(&self.sim.runner, id);
         let pc = self.sim.pc;
@@ -8344,9 +8441,11 @@ mod redeemed_vanilla_menu_tests {
         assert_eq!(pt.test_base_loco_clip(), "run", "Out-of-combat running must play pure vanilla 'run'!");
 
         // 1. Move into melee range of default Training Dummy and strike with Unarmed AND Saber XYXXY (NO manual lock-on!):
+        //    - Explicitly select `opponent=dummy` so persisted user `%APPDATA%/redeemed_controls.toml` never flakes this test!
         //    - Unarmed MUST remain selected across live `SimPartySnapshot` syncs!
         //    - Unarmed strikes AND `X-Y-X-X-Y` Makashi strikes MUST deal real damage to the Training Dummy!
         //    - Fighting the Training Dummy MUST NEVER trigger battle music!
+        pt.apply_drive_token("opponent=dummy", &mut scene, &mut play);
         pt.apply_drive_token("unarmed", &mut scene, &mut play);
         // End 601dan's auto-greeting Dillan dialogue on both server & UI so live combat frames advance cleanly!
         ui.sim.runner.server.dialogue = Default::default();
@@ -9911,12 +10010,34 @@ mod redeemed_vanilla_menu_tests {
         assert!(boss_ref.is_droid);
         assert!(boss_ref.scene_inst.is_some());
 
-        // Defeat pr_106_boss in combat via PlayUi::kill_sim_creature -> +1000 XP, state = 2, count = 1!
+        // Defeating pr_106_boss via PlayUi::kill_sim_creature first intercepts at low HP into the
+        // 3-way Surrender Cutscene (`pr_106_surr`, `STATE_SURRENDERING = 7`), then choosing the Dark Side
+        // violent destruction option finishes it with `STATE_SURRENDER_DS_DESTROY`, +1000 XP, count = 1,
+        // and clears it from `snap.hostiles`!
         ui.kill_sim_creature(boss_id, &mut scene);
+        assert_eq!(
+            d::get_global(&ui.sim.runner, d::GLOBAL_DISTURB_106PER),
+            d::STATE_SURRENDERING,
+            "First lethal blow on pr_106_boss must trigger the low-HP surrender cutscene (STATE_SURRENDERING)"
+        );
+        // Step the simulation so ActionStartConversation (bIgnoreStartRange = TRUE) launches `pr_106_surr`!
         for _ in 0..8 {
-            let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+            ui.sim.frame(1.0 / 30.0, &mut scene);
         }
-        assert_eq!(d::get_global(&ui.sim.runner, d::GLOBAL_DISTURB_106PER), d::STATE_COMBAT_DEFEATED);
+        dialogue::advance(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, true, 2000);
+        let surr_view = dialogue::view(&mut ui.sim.runner).expect("pr_106_surr surrender dialogue active");
+        let ds_link = surr_view
+            .replies
+            .iter()
+            .find(|r| r.2.contains("Overload") || r.2.contains("Destroy") || r.2.contains("[Dark Side]"))
+            .expect("Dark Side surrender reply")
+            .0;
+        dialogue::reply(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, boss_id, dialogue::PLAYER, ds_link);
+        dialogue::advance(&mut ui.sim.runner, &mut tsl_sim::script::Quiet, true, 2000);
+        for _ in 0..8 {
+            ui.sim.frame(1.0 / 30.0, &mut scene);
+        }
+        assert_eq!(d::get_global(&ui.sim.runner, d::GLOBAL_DISTURB_106PER), d::STATE_SURRENDER_DS_DESTROY);
         assert_eq!(d::get_global(&ui.sim.runner, d::GLOBAL_DISTURB_COUNT), 1);
         let xp_after = ui.sim.runner.creature_of(exile_id).unwrap().data.stats.experience;
         assert!(
@@ -9930,6 +10051,211 @@ mod redeemed_vanilla_menu_tests {
             !snap_after.hostiles.iter().any(|h| h.sim_id == boss_id),
             "slain pr_106_boss must be cleared from snap.hostiles"
         );
+    }
+
+    /// Full Prologue-to-Credits Redeemed Combat campaign module sweep across real retail KOTOR II
+    /// chapters (`001ebo` Prologue through `907mal` Malachor V endgame).
+    ///
+    /// Gracefully skips on CI where retail KOTOR II is not installed. Locally verifies:
+    /// 1. Every chapter module loads cleanly into `PlayUi` + `RedeemedPlaytest`, steps live frames,
+    ///    and extracts valid `SimPartySnapshot` with finite coordinates & vitals.
+    /// 2. Stationary turrets (`C_Turret01/02/03/01b` in `105per`, `232tel`, `351nar`, `410dxn`, `906mal`)
+    ///    are detected as `is_turret == true`.
+    /// 3. Floating lightsabers (`C_Lightsaber` in `904mal`) are detected as `is_floating_saber == true`.
+    /// 4. `Min1HP` story bosses (e.g. Darth Nihilus in `852nih`, Darth Traya in `904mal`, Atris in `262tel`)
+    ///    are NEVER illegally killed by `PlayUi::kill_sim_creature` — they clamp at 1 HP & fire `OnDamaged`.
+    /// 5. `PlayUi::sync_pc_vitals(0, 0)` on a live campaign PC applies authentic `EffectDeath` for
+    ///    party-switch / Game Over instead of silently leaving the sim PC alive.
+    #[test]
+    fn prologue_to_credits_redeemed_combat_module_sweep() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let Some(pack_path) = discover_test_pack_manifest() else {
+            return;
+        };
+        let pack = crate::redeemed_playtest::LoadedRedeemedPack::load(&pack_path).expect("load pack");
+
+        let full_sweep = std::env::var_os("PR_FULL_CAMPAIGN_SWEEP").is_some();
+        let modules: &[&str] = if full_sweep {
+            &[
+                "001ebo", "101per", "102per", "105per", "106per", "152har", "208tel", "231tel",
+                "232tel", "262tel", "304nar", "305nar", "351nar", "403dxn", "410dxn", "411dxn",
+                "512ond", "601dan", "604dan", "610dan", "711kor", "852nih", "902mal", "903mal",
+                "904mal", "906mal", "907mal",
+            ]
+        } else {
+            // Fast default 8-chapter cross-section covering Prologue, Peragus droids/turrets/PC death,
+            // Telos turrets, G0-T0 Yacht construction droids/turrets, Dantooine Kinrath beasts,
+            // Ravager Bridge Darth Nihilus (Min1HP), and Malachor V Trayus Core Darth Traya (Min1HP)!
+            &["001ebo", "101per", "105per", "232tel", "351nar", "604dan", "852nih", "904mal"]
+        };
+
+        let mut total_hostiles = 0usize;
+        let mut total_turrets = 0usize;
+        let mut total_beasts = 0usize;
+        let mut total_droids = 0usize;
+        let mut min1_protected_checked = 0usize;
+        let mut pc_death_checked = false;
+
+        for &module in modules {
+            let mut res = Resources::new(&game, Some(module), tsl_render::resources::DEFAULT_TEXTURE_PACK)
+                .unwrap_or_else(|e| panic!("Resources::new({module}) failed: {e}"));
+            pack.mount_into(&mut res);
+            let mut area = Area::load(&mut res, module, true)
+                .unwrap_or_else(|e| panic!("Area::load({module}) failed: {e}"));
+            let Some(spot) = area.entry else { continue };
+            let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+            let mut scene = Scene::build(&mut res, &area, 0.0);
+            let mut play = crate::play(&mut res, &mut area, &mut scene, spawn.clone(), crate::ini_camera(&game))
+                .unwrap_or_else(|e| panic!("play({module}) failed: {e}"));
+            let mut pt = crate::redeemed_playtest::RedeemedPlaytest::new(
+                pack.clone(),
+                &mut res,
+                &mut scene,
+                &mut play,
+                false,
+                spawn.creature.as_ref(),
+            )
+            .unwrap_or_else(|e| panic!("RedeemedPlaytest::new({module}) failed: {e}"));
+            let mut ui = PlayUi::new(&game, None, module, &scene, &play, None, (1280, 720), 55.0)
+                .unwrap_or_else(|e| panic!("PlayUi::new({module}) failed: {e}"));
+            ui.bootstrap_campaign_exile(&mut scene, &mut play);
+            ui.set_hide_vanilla_hud(true);
+
+            // Step 5 live Redeemed Combat frames per chapter module!
+            for _ in 0..5 {
+                let dt = 1.0 / 30.0;
+                let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+                let (in_dialog, ui_cap) = tsl_render::window::classify_overlay_input(ui.input_class());
+                pt.set_overlay_state(in_dialog, ui_cap);
+                if let Some(snap) = ui.redeemed_sim_snapshot(&scene) {
+                    pt.sync_sim_snapshot(&snap);
+                }
+                let paused = ui.holds_pause();
+                let inp = pt.pre_play_frame(dt, paused, Vec2::ZERO, false, &mut scene, &mut play);
+                let _ = play.frame(&mut scene, inp, false, dt, !paused, ui.walking_area());
+                let _ = pt.post_play_frame(dt, paused, Vec2::ZERO, &mut scene, &mut play, None);
+            }
+
+            assert!(play.player.pos.is_finite(), "{module}: player pos must stay finite");
+            let snap = ui.redeemed_sim_snapshot(&scene).unwrap_or_else(|| {
+                let s = &ui.sim.runner.server;
+                panic!(
+                    "{module}: redeemed_sim_snapshot returned None! sim.pc={:#x}, area={}, controlled={:?}, client_slots={:?}, creatures={:?}",
+                    ui.sim.pc,
+                    s.area.is_some(),
+                    s.party.controlled,
+                    s.party.client_slots,
+                    s.party.creatures
+                )
+            });
+            assert!(snap.max_hp >= 1, "{module}: PC max_hp must be >= 1");
+
+            for h in &snap.hostiles {
+                total_hostiles += 1;
+                if h.is_turret {
+                    total_turrets += 1;
+                }
+                if h.is_beast {
+                    total_beasts += 1;
+                }
+                if h.is_droid {
+                    total_droids += 1;
+                }
+                assert!(h.max_hp >= 1 && h.current_hp >= 1, "{module}: hostile {} has invalid HP", h.tag);
+                if h.model_name.contains("turret") {
+                    assert!(h.is_turret, "{module}: turret {} ({}) must set is_turret=true", h.tag, h.model_name);
+                }
+                if h.model_name.contains("c_lightsaber") {
+                    assert!(
+                        h.is_floating_saber && h.wields_saber,
+                        "{module}: floating saber {} must set is_floating_saber & wields_saber",
+                        h.tag
+                    );
+                }
+            }
+
+            // Verify ANY `min_one_hp == 1` creature in the area is NEVER killed by `PlayUi::kill_sim_creature`!
+            let min1_ids: Vec<u32> = ui
+                .sim
+                .runner
+                .server
+                .area
+                .as_ref()
+                .map(|a| {
+                    a.list
+                        .iter()
+                        .filter_map(|&oid| {
+                            let c = a.creature(oid)?;
+                            (oid.0 != ui.sim.pc
+                                && c.data.party_member == 0
+                                && c.data.object.min_one_hp != 0
+                                && c.data.object.current_hit_points() > 1)
+                                .then_some(oid.0)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for mid in min1_ids.into_iter().take(2) {
+                ui.kill_sim_creature(mid, &mut scene);
+                let hp_after = ui
+                    .sim
+                    .runner
+                    .creature_of(mid)
+                    .map_or(0, |c| c.data.object.current_hit_points() as i32);
+                assert!(
+                    hp_after >= 1,
+                    "{module}: Min1HP creature {mid:#x} MUST survive kill_sim_creature at >= 1 HP (got {hp_after})!"
+                );
+                min1_protected_checked += 1;
+            }
+
+            // On 101per verify `sync_pc_vitals(0, 0)` applies authentic `EffectDeath` to living PC!
+            if module == "101per" && !pc_death_checked {
+                let pc = ui.sim.pc;
+                if let Some(tsl_sim::Thing::Creature(c)) = ui
+                    .sim
+                    .runner
+                    .server
+                    .area
+                    .as_mut()
+                    .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc)))
+                {
+                    c.data.object.min_one_hp = 0;
+                    c.data.object.plot = 0;
+                    c.data.object.current_hp = 20;
+                    c.data.object.max_hp = 20;
+                }
+                ui.sync_pc_vitals(0, 0);
+                for _ in 0..3 {
+                    let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+                }
+                let pc_c = ui.sim.runner.creature_of(pc).expect("101per PC exists");
+                assert!(
+                    pc_c.data.object.current_hit_points() <= 0 || pc_c.data.effect_fields.ai_state == 0,
+                    "sync_pc_vitals(0, 0) must apply authentic EffectDeath to campaign PC"
+                );
+                pc_death_checked = true;
+            }
+        }
+
+        println!(
+            "prologue_to_credits_redeemed_combat_module_sweep: verified {} modules ({} hostiles, {} turrets, {} droids, {} beasts, {} Min1HP guards verified, pc_death={})",
+            modules.len(),
+            total_hostiles,
+            total_turrets,
+            total_droids,
+            total_beasts,
+            min1_protected_checked,
+            pc_death_checked
+        );
+        assert!(total_hostiles >= 30, "expected >= 30 live campaign hostiles across modules, got {total_hostiles}");
+        assert!(total_turrets >= 5, "expected >= 5 stationary turrets detected, got {total_turrets}");
+        assert!(total_droids >= 10, "expected >= 10 hostile droids detected, got {total_droids}");
+        assert!(total_beasts >= 2, "expected >= 2 wild beasts detected, got {total_beasts}");
+        assert!(min1_protected_checked >= 2, "expected >= 2 real Min1HP bosses verified across modules, got {min1_protected_checked}");
+        assert!(pc_death_checked, "campaign PC death handoff must be verified on 101per");
     }
 }
 

@@ -277,8 +277,8 @@ impl<'a> FolderSave<'a> {
         };
         let mut p = self.saves.clone()?;
         for part in rest.split('\\').filter(|s| !s.is_empty()) {
-            // A name never leaves the saves folder (a slot's name with "..", '/' or a drive).
-            if part == ".." || part.contains(['/', ':']) {
+            // A name never leaves the saves folder (reject any "..", '/', or drive prefix on all OSes).
+            if part == ".." || part.contains("..") || part.contains(['/', ':']) {
                 return None;
             }
             p.push(part);

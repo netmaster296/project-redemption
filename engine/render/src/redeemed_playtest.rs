@@ -3960,6 +3960,18 @@ struct SparringEnemy {
     is_boss: bool,
     /// True for Droid enemies (`HK-50 ASSASSIN DROID`): vulnerable to Stun/Disable/Destroy Droid, immune to Mind/Plague!
     is_droid: bool,
+    /// True for wild non-humanoid beasts (Kinrath, Cannok, Kath Hound, Boma, Laigrek, Hssiss, Shyrack, Tuk'ata, Malachor Storm Beast).
+    is_beast: bool,
+    /// True for stationary defense turrets (`C_Turret01/02/03/01b`): pinned at `spawn_pos`, never moves/slides/pushes!
+    is_turret: bool,
+    /// True for Darth Traya's floating lightsabers (`C_Lightsaber`, `904mal`/`907mal`): uses `c2a*`/`runss`/`die1` clips!
+    is_floating_saber: bool,
+    /// True when `tsl-sim` has `min_one_hp != 0`: clamps HP at `1` and fires `OnDamaged`/`UserDefined(1006)` instead of dying!
+    min_one_hp: bool,
+    /// True when `tsl-sim` has `plot != 0`: takes 0 HP loss while still firing `OnDamaged` scripts!
+    is_plot: bool,
+    /// Last live `current_hp` observed from `SimHostileRef`, used to adopt script-driven boss heals (e.g. Darth Sion 4-phase)!
+    last_sim_hp: i32,
     /// True when this opponent is active in the current `SparringMode`.
     active: bool,
     instance: usize,
@@ -6219,6 +6231,9 @@ pub(crate) fn classify_sim_hostile_archetype(h: &SimHostileRef) -> (EnemyArchety
     if hay.contains("pr_ufc_sera") || hay.contains("sera vane") {
         return (EnemyArchetype::EchaniMaster, true);
     }
+    if h.is_floating_saber || hay.contains("lightsaberfloat") {
+        return (EnemyArchetype::MakashiDuelist, true);
+    }
     let is_boss = hay.contains("boss")
         || hay.contains("benok")
         || hay.contains("exthugl1")
@@ -6230,13 +6245,57 @@ pub(crate) fn classify_sim_hostile_archetype(h: &SimHostileRef) -> (EnemyArchety
         || hay.contains("sion")
         || hay.contains("nihilus")
         || hay.contains("kreia")
+        || hay.contains("traya")
         || hay.contains("atris")
         || hay.contains("visas")
+        || hay.contains("vrook")
+        || hay.contains("kavar")
+        || hay.contains("zezkaiell")
+        || hay.contains("vaklu")
+        || hay.contains("talia")
+        || hay.contains("revan")
+        || hay.contains("malak")
+        || hay.contains("hanharr")
+        || hay.contains("mira")
+        || hay.contains("twinsun")
+        || hay.contains("zherron")
+        || hay.contains("hk50")
+        || hay.contains("g_rancor")
+        || hay.contains("stormbeastgboss")
+        || hay.contains("circlemandalorian")
+        || hay.contains("sisterdojo")
         || hay.contains("marauder");
-    if h.is_droid {
+    if h.is_turret {
         (EnemyArchetype::Hk50AssassinDroid, is_boss)
+    } else if h.is_droid {
+        let mdl = h.model_name.to_ascii_lowercase();
+        let is_ranged_droid = h.wields_blaster
+            || mdl.starts_with("p_hk47")
+            || mdl.starts_with("c_drdwar")
+            || mdl.starts_with("c_drdsentry")
+            || mdl.starts_with("c_drdprobe")
+            || mdl.starts_with("c_drdassassin")
+            || mdl.starts_with("p_g0t0")
+            || mdl.starts_with("p_t3m4")
+            || mdl.starts_with("l_astro")
+            || mdl.starts_with("c_drdmkone");
+        if is_ranged_droid {
+            (EnemyArchetype::Hk50AssassinDroid, is_boss)
+        } else {
+            // Melee droids (Peragus Mk1/Mk2 melee mining droids, G0-T0 Yacht `c_condrdm` construction droids,
+            // Peragus `c_minefloating` floating mines) close in and strike with melee `g0a1`/`g0a2`!
+            (EnemyArchetype::SwoopBruiser, is_boss)
+        }
     } else if h.wields_saber {
-        if hay.contains("sith lord") || hay.contains("nihilus") || hay.contains("kreia") || hay.contains("trayus") {
+        if hay.contains("sith lord")
+            || hay.contains("nihilus")
+            || hay.contains("kreia")
+            || hay.contains("traya")
+            || hay.contains("trayus")
+            || hay.contains("vrook")
+            || hay.contains("kavar")
+            || hay.contains("zezkaiell")
+        {
             (EnemyArchetype::SithLord, true)
         } else if hay.contains("assass") {
             (EnemyArchetype::SithAssassin, is_boss)
@@ -6730,7 +6789,7 @@ pub struct RedeemedPlaytest {
     campaign_raw_known_powers: Vec<u16>,
     /// Live 5-slot quick-cast bar strictly populated from the campaign PC's actually known powers (`None` = unlearned slot).
     campaign_force_slots: [Option<ForcePower>; 5],
-    pending_sim_hostiles: Vec<SimHostileRef>,
+    pending_sim_hostiles: Option<Vec<SimHostileRef>>,
     pending_sim_companions: Option<Vec<SimCompanionRef>>,
     companion_brains: Vec<CompanionRuntime>,
     /// Live `(sim_id, pos, facing_rad)` of party companions currently owned by `step_party_companions`.
@@ -6746,6 +6805,9 @@ pub struct RedeemedPlaytest {
     /// True during a 1v1 Galactic Unarmed Fighting Circuit bout (Iron-Knuckle Torv, Sera, Krag,
     /// Vorgath) so party companions watch from the sidelines and never interfere.
     solo_ring_bout: bool,
+    /// True when `tsl-sim` has `min_one_hp != 0` on the controlled PC (non-lethal sparring bouts
+    /// like Handmaiden Dojo or Dxun Battle Circle — clamps PC at 1 HP instead of killing!).
+    pc_min_one_hp: bool,
     /// Brief post-hit invulnerability grace (seconds) against same-frame multi-enemy bursts in campaign.
     campaign_hit_grace_s: f32,
     /// Authoritative KOTOR II base Armor Class synced from `SimPartySnapshot::pc_ac`.
@@ -7208,8 +7270,15 @@ pub(crate) fn is_non_humanoid_droid_skeleton(model: &Model) -> bool {
     let name = model.name.to_ascii_lowercase();
     if name.starts_with("p_t3m")
         || name.starts_with("c_drd")
+        || name.starts_with("c_mk1")
         || name.starts_with("c_mk2")
+        || name.starts_with("c_condrd")
+        || name.starts_with("c_turret")
+        || name.starts_with("c_senball")
+        || name.starts_with("c_minefloating")
+        || name.starts_with("l_astro")
         || name.starts_with("p_goto")
+        || name.starts_with("p_g0t0")
         || name.starts_with("p_remote")
         || name.starts_with("n_drd")
         || name.starts_with("p_3c")
@@ -9537,6 +9606,12 @@ fn spawn_sparring_enemies(
             archetype: spec.archetype,
             is_boss: spec.is_boss,
             is_droid: spec.is_droid,
+            is_beast: spec.archetype == EnemyArchetype::WildBeast,
+            is_turret: false,
+            is_floating_saber: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: spec.max_hp,
             active: initial_active,
             instance: body_inst,
             head_instance,
@@ -9689,6 +9764,12 @@ fn bind_module_hostile_creatures(
             archetype: EnemyArchetype::WildBeast,
             is_boss,
             is_droid: false,
+            is_beast: true,
+            is_turret: false,
+            is_floating_saber: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: max_hp,
             active: true,
             instance: idx,
             head_instance: None,
@@ -9714,9 +9795,9 @@ fn bind_module_hostile_creatures(
             suppressive_slow_s: 0.0,
             suppressive_slow_frac: 0.0,
             has_active_buffs: false,
-            idle_clip: "pause1",
-            flinch_clip: "cd1",
-            attack_clip: "ca1",
+            idle_clip: "creadyr",
+            flinch_clip: "cdamages",
+            attack_clip: "g0a1",
             stagger_s: 0.0,
             stun_s: 0.0,
             insanity_s: 0.0,
@@ -10035,7 +10116,7 @@ impl RedeemedPlaytest {
             known_campaign_powers: [0; 16],
             campaign_raw_known_powers: Vec::new(),
             campaign_force_slots: [None; 5],
-            pending_sim_hostiles: Vec::new(),
+            pending_sim_hostiles: None,
             pending_sim_companions: None,
             companion_brains: Vec::new(),
             active_combat_companion_poses: Vec::new(),
@@ -10043,6 +10124,7 @@ impl RedeemedPlaytest {
             last_synced_sim_hp: None,
             tactical_int_combat: false,
             solo_ring_bout: false,
+            pc_min_one_hp: false,
             campaign_hit_grace_s: 0.0,
             sim_pc_ac: None,
             closed_door_boxes: Vec::new(),
@@ -11794,6 +11876,12 @@ impl RedeemedPlaytest {
         self.sync_player_audio_profile(scene, player_inst);
     }
 
+    /// True when running live inside the KOTOR II campaign (`has_sim_snapshot && !is_arena_sandbox()`).
+    #[inline]
+    fn is_campaign_live(&self) -> bool {
+        self.has_sim_snapshot && !self.is_arena_sandbox()
+    }
+
     /// Syncs live PC class, prestige class, abilities, feats, weapons, companions, and hostiles from `tsl-sim`.
     pub(crate) fn apply_sim_snapshot_inner(&mut self, snap: &SimPartySnapshot) {
         let pc_changed = self.last_synced_pc_id != Some(snap.pc_id);
@@ -11805,6 +11893,13 @@ impl RedeemedPlaytest {
             self.pc_non_humanoid_rig = false;
             self.droid_dash_s = 0.0;
             self.droid_dash_vel = Vec2::ZERO;
+            // Switching control to a living party member after leader defeat resumes combat seamlessly!
+            if self.player_dead && snap.current_hp > 0 {
+                self.player_dead = false;
+                self.player_death_timer_s = 0.0;
+                self.killed_by.clear();
+                self.special_clip = None;
+            }
         }
         // In the Dantooine `601dan` Arena Sandbox (`!self.arena_weapon_pool.is_empty()`), a bare
         // `--module 601dan --play --scripts` / `--arena` stand-in PC has no saved classes, Force pool,
@@ -11847,11 +11942,12 @@ impl RedeemedPlaytest {
         }
         self.tactical_int_combat = snap.tactical_int_combat;
         self.solo_ring_bout = snap.solo_ring_bout;
+        self.pc_min_one_hp = snap.pc_min_one_hp;
         if snap.pc_ac > 0 {
             self.sim_pc_ac = Some(snap.pc_ac);
         }
         self.closed_door_boxes = snap.closed_door_boxes.clone();
-        self.pending_sim_hostiles = snap.hostiles.clone();
+        self.pending_sim_hostiles = Some(snap.hostiles.clone());
         self.pending_sim_companions = Some(snap.companions.clone());
 
         // Sync live `tsl-sim` combat state (`pc_in_sim_combat`), waking seamlessly into
@@ -12063,7 +12159,15 @@ impl RedeemedPlaytest {
                 self.last_synced_sim_hp = Some(snap.current_hp);
             } else {
                 self.stats.hp = pre_sync_hp.min(self.stats.max_hp);
-                if let Some(prev_sim_hp) = self.last_synced_sim_hp
+                // If a script/TempDeathUpdate revived the fallen PC in campaign (e.g. post-combat rise or sparring),
+                // cleanly exit local `player_dead` and adopt the restored HP!
+                if self.player_dead && snap.current_hp > 0 && self.player_death_timer_s > 0.35 {
+                    self.player_dead = false;
+                    self.player_death_timer_s = 0.0;
+                    self.killed_by.clear();
+                    self.special_clip = None;
+                    self.stats.hp = (snap.current_hp as f32).clamp(1.0, self.stats.max_hp);
+                } else if let Some(prev_sim_hp) = self.last_synced_sim_hp
                     && snap.current_hp > prev_sim_hp
                     && self.stats.hp > 0.0
                 {
@@ -12161,11 +12265,14 @@ impl RedeemedPlaytest {
     fn reconcile_sim_hostiles_and_companions(&mut self, scene: &mut Scene, play: &Play) {
         let player_inst = play.instance;
 
-        // 1. Bind ALL living hostile module creatures (humanoids, Sith, mercenaries, droids, beasts)!
-        if !self.pending_sim_hostiles.is_empty() {
-            let hostiles = std::mem::take(&mut self.pending_sim_hostiles);
+        // 1. Bind & reconcile ALL living hostile module creatures (humanoids, Sith, droids, turrets,
+        //    floating sabers, beasts) — including script-driven boss heals (Darth Sion 4-phase) AND
+        //    clean deactivation + external_control release when a foe yields, turns friendly, or dies!
+        if let Some(hostiles) = self.pending_sim_hostiles.take() {
+            let mut live_sim_ids: std::collections::HashSet<u32> = std::collections::HashSet::with_capacity(hostiles.len());
             let mut newly_bound = 0usize;
             for h in hostiles {
+                live_sim_ids.insert(h.sim_id);
                 let resolved_inst = h.scene_inst.or_else(|| {
                     scene.instances.iter().enumerate().find_map(|(i, inst)| {
                         (Some(i) != player_inst
@@ -12181,7 +12288,14 @@ impl RedeemedPlaytest {
                     continue;
                 }
                 if let Some(existing) = self.enemies.iter_mut().find(|e| e.sim_id == Some(h.sim_id) || e.instance == inst_idx) {
+                    let was_inactive = !existing.active;
+                    existing.sim_id = Some(h.sim_id);
+                    existing.instance = inst_idx;
                     existing.has_los = !h.los_blocked;
+                    existing.min_one_hp = h.min_one_hp;
+                    existing.is_plot = h.is_plot;
+                    existing.is_turret = h.is_turret;
+                    existing.is_floating_saber = h.is_floating_saber;
                     if h.level > 0 {
                         existing.sim_level = h.level;
                     }
@@ -12190,6 +12304,45 @@ impl RedeemedPlaytest {
                     }
                     if h.attack_bonus > 0 {
                         existing.attack_bonus = h.attack_bonus.max(1);
+                    }
+                    let live_sim_hp = if h.current_hp > 0 { h.current_hp } else { h.max_hp.max(1) };
+                    if was_inactive {
+                        // Boss / sparring partner re-entered hostility (e.g. Darth Sion Phase 2-4,
+                        // Darth Traya Phase 2, Handmaiden Round 2, Dxun Battle Circle next bout)!
+                        existing.active = true;
+                        existing.dead_respawn_s = None;
+                        existing.aggro = EnemyAggroState::Idle;
+                        existing.duel_attack = None;
+                        existing.blocking_s = 0.0;
+                        existing.stagger_s = 0.0;
+                        existing.stun_s = 0.0;
+                        existing.knockback_s = 0.0;
+                        existing.knockback_vel = Vec3::ZERO;
+                        existing.max_hp = existing.max_hp.max(h.max_hp.max(12));
+                        existing.hp = live_sim_hp.clamp(1, existing.max_hp);
+                        existing.guard = existing.max_guard;
+                        existing.last_sim_hp = live_sim_hp;
+                        if let Some(inst) = scene.instances.get(inst_idx)
+                            && !inst.hidden
+                        {
+                            let p = inst.base.w_axis.truncate();
+                            if p.is_finite() {
+                                existing.pos = p;
+                                existing.spawn_pos = p;
+                            }
+                        }
+                    } else if live_sim_hp > existing.last_sim_hp {
+                        // Script-driven heal / resurrection (Darth Sion full-HP revive, `k_def_user_heal` droids)!
+                        existing.max_hp = existing.max_hp.max(h.max_hp.max(live_sim_hp));
+                        existing.hp = live_sim_hp.clamp(1, existing.max_hp);
+                        existing.last_sim_hp = live_sim_hp;
+                    } else if live_sim_hp < existing.last_sim_hp && live_sim_hp < existing.hp {
+                        // External sim damage (vanilla mine, terminal overload, script damage)!
+                        let floor = if existing.min_one_hp || existing.is_plot { 1 } else { 0 };
+                        existing.hp = live_sim_hp.max(floor);
+                        existing.last_sim_hp = live_sim_hp;
+                    } else {
+                        existing.last_sim_hp = live_sim_hp;
                     }
                     continue;
                 }
@@ -12201,13 +12354,20 @@ impl RedeemedPlaytest {
                 let facing = inst.placed.facing + std::f32::consts::FRAC_PI_2;
                 let (arch, is_boss) = classify_sim_hostile_archetype(&h);
                 let is_furnace_boss = arch == EnemyArchetype::PrototypeFurnaceDroid;
-                let is_droid_flag = h.is_droid || arch.is_droid();
+                let is_droid_flag = h.is_droid || h.is_turret || arch.is_droid();
                 // Respect authentic KOTOR II module enemy HP (e.g. Level 1 Peragus Mining Droids ~12-18 HP)
                 // while guaranteeing end-of-Peragus superboss durability (~540 HP) for Prototype Furnace Droid.
                 let max_hp = if is_furnace_boss {
                     h.max_hp.max(540)
                 } else {
                     h.max_hp.max(12)
+                };
+                let init_hp = if is_furnace_boss {
+                    max_hp
+                } else if h.current_hp > 0 {
+                    h.current_hp.clamp(1, max_hp)
+                } else {
+                    max_hp
                 };
                 let max_guard = match arch {
                     EnemyArchetype::SithMarauder => 240.0,
@@ -12233,20 +12393,39 @@ impl RedeemedPlaytest {
                         resolve_furnace_boss_clip(FurnaceBossClip::Stagger, has),
                         resolve_furnace_boss_clip(FurnaceBossClip::DrillL1, has),
                     )
+                } else if h.is_floating_saber {
+                    ("g2r1", "c2d1", "c2a1")
+                } else if h.is_turret {
+                    ("creadyr", "cdamages", "b0a1")
+                } else if is_droid_flag && !has_humanoid_ready && has_creature_ready {
+                    if arch.is_ranged() {
+                        ("creadyr", "cdamages", "b0a1")
+                    } else {
+                        ("creadyr", "cdamages", "g0a1")
+                    }
                 } else if let Some(droid_clips) =
                     resolve_droid_clip_set(arch, is_droid_flag, has_humanoid_ready, has_creature_ready)
                 {
                     droid_clips
                 } else if h.is_beast {
-                    ("pause1", "cd1", "ca1")
+                    ("creadyr", "cdamages", "g0a1")
                 } else if h.wields_saber {
                     ("g2r1", "g8d1", "g2a1")
                 } else if h.wields_blaster {
                     ("g7r1", "g7d1", "b7a1")
+                } else if h.wields_double_melee {
+                    ("g3r1", "g3d1", "g3a1")
+                } else if h.wields_melee {
+                    ("g1r1", "g1d1", "g1a1")
                 } else {
                     ("g8r1", "g8d1", "g8a1")
                 };
-                let hand_grip = if is_furnace_boss || (is_droid_flag && !has_humanoid_ready) {
+                let hand_grip = if is_furnace_boss
+                    || h.is_floating_saber
+                    || h.is_turret
+                    || h.is_beast
+                    || (is_droid_flag && !has_humanoid_ready)
+                {
                     HandGripPoseSolver::default()
                 } else {
                     HandGripPoseSolver::from_model(&inst.model)
@@ -12264,16 +12443,26 @@ impl RedeemedPlaytest {
                     archetype: arch,
                     is_boss,
                     is_droid: is_droid_flag,
+                    is_beast: h.is_beast,
+                    is_turret: h.is_turret,
+                    is_floating_saber: h.is_floating_saber,
+                    min_one_hp: h.min_one_hp,
+                    is_plot: h.is_plot,
+                    last_sim_hp: init_hp,
                     active: true,
                     instance: inst_idx,
                     head_instance: None,
-                    saber_instance: if is_furnace_boss { None } else { find_right_hand_item(scene, inst_idx) },
-                    armed: !is_furnace_boss && h.wields_saber,
+                    saber_instance: if is_furnace_boss || h.is_floating_saber || h.is_turret {
+                        None
+                    } else {
+                        find_right_hand_item(scene, inst_idx)
+                    },
+                    armed: !is_furnace_boss && (h.wields_saber || h.is_floating_saber),
                     hand_grip,
                     spawn_pos: pos,
                     pos,
                     facing,
-                    hp: max_hp,
+                    hp: init_hp,
                     max_hp,
                     guard: max_guard,
                     max_guard,
@@ -12334,8 +12523,30 @@ impl RedeemedPlaytest {
                 });
                 newly_bound += 1;
             }
+            // Deactivate & release external_control on any bound module hostile that yielded,
+            // turned neutral/friendly (e.g. Visas, Handmaiden, Atris, Sion cutscene, Traya Phase 1,
+            // Dxun Battle Circle, Torv/Vane), or was destroyed by a script!
+            for e in &mut self.enemies {
+                if e.is_module_hostile
+                    && e.active
+                    && let Some(sid) = e.sim_id
+                    && !live_sim_ids.contains(&sid)
+                {
+                    scene.set_external_control(e.instance, false);
+                    clear_enemy_telegraph_vfx(scene, e);
+                    e.active = false;
+                    e.aggro = EnemyAggroState::Idle;
+                    e.duel_attack = None;
+                    e.blocking_s = 0.0;
+                    e.knockback_s = 0.0;
+                    e.knockback_vel = Vec3::ZERO;
+                }
+            }
+            if self.locked_enemy.is_some_and(|li| self.enemies.get(li).is_none_or(|e| !e.is_alive())) {
+                self.locked_enemy = None;
+            }
             if newly_bound > 0 {
-                println!("redeemed: bound {newly_bound} live sim hostile creature(s) (humanoids/Sith/droids/beasts)!");
+                println!("redeemed: bound {newly_bound} live sim hostile creature(s) (humanoids/Sith/droids/turrets/beasts)!");
             }
         }
 
@@ -17640,7 +17851,15 @@ impl RedeemedPlaytest {
     /// textured 3D severed arm as a rigid-body tumbling prop, and detaches their weapon hilt!
     fn sever_enemy_arm(&mut self, scene: &mut Scene, e_idx: usize, slash_dir_world: Vec3) {
         let Some(enemy) = self.enemies.get(e_idx) else { return };
-        if enemy.severed_arm || enemy.is_droid || enemy.archetype == EnemyArchetype::WildBeast {
+        if enemy.severed_arm
+            || enemy.is_droid
+            || enemy.is_beast
+            || enemy.is_turret
+            || enemy.is_floating_saber
+            || enemy.min_one_hp
+            || enemy.is_plot
+            || enemy.archetype == EnemyArchetype::WildBeast
+        {
             return;
         }
         let e_inst = enemy.instance;
@@ -17800,6 +18019,14 @@ impl RedeemedPlaytest {
         if self.player_dead {
             return;
         }
+        // Non-lethal sparring bouts (Handmaiden Dojo, Dxun Battle Circle) set `min_one_hp = 1` on PC:
+        // clamp at 1 HP and sync immediately so KOTOR II's sparring loss script runs without Game Over!
+        if self.pc_min_one_hp && self.is_campaign_live() {
+            self.stats.hp = 1.0;
+            self.sim_vitals_dirty = true;
+            self.show_banner(format!("SPARRING BOUT LOST TO {killer}"), 2.4);
+            return;
+        }
         self.player_dead = true;
         self.player_death_timer_s = 0.0;
         self.player_knockdown_s = 0.0;
@@ -17811,6 +18038,7 @@ impl RedeemedPlaytest {
         self.furnace_fire_pools.clear();
         self.killed_by = killer.to_string();
         self.stats.hp = 0.0;
+        self.sim_vitals_dirty = true;
         self.pending_force_cast = None;
         self.pending_speed_echoes.clear();
         self.force_gcd_s = 0.0;
@@ -17855,8 +18083,13 @@ impl RedeemedPlaytest {
             pitch: -0.20,
         });
         self.queue_rumble(0.95, 0.95, 280);
-        self.show_banner(format!("YOU HAVE FALLEN  //  DEFEATED BY {killer}"), 3.5);
-        println!("redeemed V6: PLAYER DEFEATED by {killer}! Press [A / ENTER / R] to respawn.");
+        if self.is_campaign_live() {
+            self.show_banner(format!("PARTY MEMBER FALLEN  //  DEFEATED BY {killer}"), 3.2);
+            println!("redeemed V6: CAMPAIGN PC DEFEATED by {killer} -> handing off to KOTOR II party switch / Game Over.");
+        } else {
+            self.show_banner(format!("YOU HAVE FALLEN  //  DEFEATED BY {killer}"), 3.5);
+            println!("redeemed V6: PLAYER DEFEATED by {killer}! Press [A / ENTER / R] to respawn.");
+        }
     }
 
     /// Cleanly respawns the fallen player in the arena with full Vitality & Force, ready to fight again!
@@ -19732,7 +19965,9 @@ impl RedeemedPlaytest {
             amount
         };
         let enemy = &mut self.enemies[idx];
-        enemy.hp = (enemy.hp - amount).max(0);
+        let effective_amount = if enemy.is_plot { 0 } else { amount };
+        let hp_floor = if enemy.min_one_hp || enemy.is_plot { 1 } else { 0 };
+        enemy.hp = (enemy.hp - effective_amount).max(hp_floor);
         // Track close melee pressure on Prototype Furnace Droid so relentless close combat provokes back-dash!
         if enemy.archetype == EnemyArchetype::PrototypeFurnaceDroid
             && (enemy.pos - player_pos).truncate().length() <= 3.6
@@ -19780,9 +20015,12 @@ impl RedeemedPlaytest {
         let flinch = enemy.flinch_clip;
         let enemy_saber = enemy.saber_instance;
         let enemy_armed = enemy.armed;
-        let defeated = enemy.hp <= 0;
+        let defeated = enemy.hp <= 0 && !enemy.min_one_hp && !enemy.is_plot;
         let enemy_name = enemy.name.clone();
         let enemy_sim_id = enemy.sim_id;
+        let is_turret_enemy = enemy.is_turret;
+        let is_floating_saber_death = enemy.is_floating_saber;
+        let is_beast_death = enemy.is_beast || enemy.archetype == EnemyArchetype::WildBeast;
 
         if defeated {
             // Module hostile beasts and Gauntlet (5v1 / 8v1) enemies stay dead until explicitly retriggered!
@@ -19805,16 +20043,18 @@ impl RedeemedPlaytest {
             enemy.getup_s = 0.0;
             enemy.lightning_beam_s = 0.0;
             enemy.telegraph_vfx_active = false;
-            let ko_pos = push_defeated_enemy_away(
-                e_pos,
-                player_pos,
-                player_facing,
-                KO_PUSH_DIST_M,
-                &self.walkmesh,
-                |x, y| self.walkmesh.ground_height_near(x, y, e_pos.z, 1.2),
-            );
-            enemy.pos = ko_pos;
-            e_pos = ko_pos;
+            if !is_turret_enemy {
+                let ko_pos = push_defeated_enemy_away(
+                    e_pos,
+                    player_pos,
+                    player_facing,
+                    KO_PUSH_DIST_M,
+                    &self.walkmesh,
+                    |x, y| self.walkmesh.ground_height_near(x, y, e_pos.z, 1.2),
+                );
+                enemy.pos = ko_pos;
+                e_pos = ko_pos;
+            }
         } else {
             enemy.time_since_hit_s = 0.0;
         }
@@ -20080,9 +20320,16 @@ impl RedeemedPlaytest {
                 {
                     scene.set_animation(e_inst, FurnaceBossClip::Dead.candidates());
                 }
-            } else if is_creature_droid_death {
+            } else if is_floating_saber_death {
                 if scene
-                    .play_once(e_inst, &["cdie", "dead"], &["cdead", "dead1", "dead"], &[])
+                    .play_once(e_inst, &["die1", "die"], &["dead1", "dead"], &[])
+                    .is_none()
+                {
+                    scene.set_animation(e_inst, &["dead1", "die1", "dead"]);
+                }
+            } else if is_creature_droid_death || is_beast_death || is_turret_enemy {
+                if scene
+                    .play_once(e_inst, &["cdie", "die", "dead"], &["cdead", "dead1", "dead"], &[])
                     .is_none()
                 {
                     scene.set_animation(e_inst, &["cdead", "cdie", "dead", "dead1"]);
@@ -23313,7 +23560,7 @@ impl RedeemedPlaytest {
             combat_mode: self.combat_mode,
             retreating: self.retreating,
             combat_difficulty: self.controls.combat_difficulty,
-            player_dead: self.player_dead,
+            player_dead: self.player_dead && !self.is_campaign_live(),
             killed_by: self.killed_by.clone(),
             enemy,
             popups: self.popups.clone(),
@@ -26349,8 +26596,13 @@ impl RedeemedPlaytest {
                 e.guard = (e.guard + 16.0 * dt).min(e.max_guard);
             }
 
-            // Walkmesh-clamped knockback slide crossing internal courtyard room seams cleanly!
-            if e.knockback_s > 0.0 {
+            // Stationary defense turrets (`is_turret`) are bolted to the floor — NEVER slide, push, or knockback!
+            if e.is_turret {
+                e.knockback_s = 0.0;
+                e.knockback_vel = Vec3::ZERO;
+                e.knockback_flinch_s = 0.0;
+                e.pos = e.spawn_pos;
+            } else if e.knockback_s > 0.0 {
                 let step_dt = dt.min(e.knockback_s);
                 let e_z = e.pos.z;
                 e.pos = clamp_move_crossing_room_seams(
@@ -26519,11 +26771,16 @@ impl RedeemedPlaytest {
             let is_creature_droid = e.archetype == EnemyArchetype::PrototypeFurnaceDroid
                 || e.idle_clip == "creadyr"
                 || e.flinch_clip == "cdamages";
+            let is_creature_rig = is_creature_droid || e.is_beast || e.is_turret;
+            let is_floating_saber = e.is_floating_saber;
 
-            // Walk Returning enemies cleanly back to their home `spawn_pos`!
+            // Walk Returning enemies cleanly back to their home `spawn_pos` (stationary turrets settle immediately)!
             let mut moving_duel = false;
             let mut furnace_vfx_queued = false;
-            if e.aggro == EnemyAggroState::Returning
+            if e.aggro == EnemyAggroState::Returning && e.is_turret {
+                e.aggro = EnemyAggroState::Idle;
+                e.guard = e.max_guard;
+            } else if e.aggro == EnemyAggroState::Returning
                 && !rising
                 && e.stun_s <= 0.0
                 && e.stagger_s <= 0.0
@@ -26563,7 +26820,9 @@ impl RedeemedPlaytest {
                     moving_duel = true;
                     let ret_anims: &[&str] = if e.archetype == EnemyArchetype::PrototypeFurnaceDroid {
                         FurnaceBossClip::SkateFwd.candidates()
-                    } else if is_creature_droid {
+                    } else if is_floating_saber {
+                        &["runss", "walkss", "g2w1", e.idle_clip, "pause1"]
+                    } else if is_creature_rig {
                         &["crun", "cwalk", "run", "walk", e.idle_clip, "cpause1"]
                     } else {
                         &["run", "walk", e.idle_clip]
@@ -27612,7 +27871,9 @@ impl RedeemedPlaytest {
                     });
                     furnace_vfx_queued = true;
                 } else if e.blocking_s > 0.0 {
-                    let gclips: &[&str] = if e.armed {
+                    let gclips: &[&str] = if is_floating_saber {
+                        &["c2p1", "c2p2", "g2r1", e.idle_clip]
+                    } else if e.armed {
                         &["rk_ls_guard", "g2r3", e.idle_clip, "g2r1"]
                     } else {
                         &["rk_ua_guard", "rk_stance_unarmed", e.idle_clip, "g8r1"]
@@ -27695,13 +27956,27 @@ impl RedeemedPlaytest {
                                 }
                             } else if atk.hits_fired == 1 && atk.elapsed_s >= t2 {
                                 atk.hits_fired = 2;
-                                let c2: &[&str] = match e.archetype {
-                                    EnemyArchetype::MakashiDuelist | EnemyArchetype::SithLord => &["rk_mak_l2", "rk_ls_l2", e.attack_clip],
-                                    EnemyArchetype::SithAssassin => &["rk_ata_spin", "rk_ls_l2", e.attack_clip],
-                                    EnemyArchetype::EchaniMaster => &["rk_cross", "rk_elbow", e.attack_clip],
-                                    EnemyArchetype::WildBeast => &["ca2", "ca1", "g1a2", e.attack_clip],
-                                    EnemyArchetype::SwoopGoon | EnemyArchetype::SwoopBruiser => &["g8a2", "g8a1", e.attack_clip],
-                                    _ => &["rk_juyo_flurry", "rk_ls_l2", e.attack_clip],
+                                let c2: &[&str] = if is_floating_saber {
+                                    &["c2a2", "c2a3", "c2a1", e.attack_clip]
+                                } else if is_creature_rig {
+                                    &["g0a2", "m0a2", "g0a1", "m0a1", e.attack_clip]
+                                } else {
+                                    match e.archetype {
+                                        EnemyArchetype::MakashiDuelist | EnemyArchetype::SithLord => &["rk_mak_l2", "rk_ls_l2", e.attack_clip],
+                                        EnemyArchetype::SithAssassin => &["rk_ata_spin", "rk_ls_l2", e.attack_clip],
+                                        EnemyArchetype::EchaniMaster => &["rk_cross", "rk_elbow", e.attack_clip],
+                                        EnemyArchetype::WildBeast => &["g0a2", "m0a2", "g0a1", e.attack_clip],
+                                        EnemyArchetype::SwoopGoon | EnemyArchetype::SwoopBruiser => {
+                                            if e.attack_clip.starts_with("g3") {
+                                                &["g3a2", "g3a1", e.attack_clip]
+                                            } else if e.attack_clip.starts_with("g1") {
+                                                &["g1a2", "g1a1", e.attack_clip]
+                                            } else {
+                                                &["g8a2", "g8a1", e.attack_clip]
+                                            }
+                                        }
+                                        _ => &["rk_juyo_flurry", "rk_ls_l2", e.attack_clip],
+                                    }
                                 };
                                 set_enemy_animation_snappy(scene, e.instance, c2, 0.10);
                                 if dist <= reach + 0.10 {
@@ -27732,11 +28007,17 @@ impl RedeemedPlaytest {
                                 }
                             } else if atk.hits_fired == 2 && atk.elapsed_s >= t3 {
                                 atk.hits_fired = 3;
-                                let c3: &[&str] = match e.archetype {
-                                    EnemyArchetype::MakashiDuelist | EnemyArchetype::SithLord => &["rk_ls_hvy_thrust", "rk_mak_l1", e.attack_clip],
-                                    EnemyArchetype::SithAssassin => &["rk_ls_l4", "rk_ata_spin", e.attack_clip],
-                                    EnemyArchetype::EchaniMaster => &["rk_knee", "rk_roundhouse", e.attack_clip],
-                                    _ => &["rk_ls_l3", "rk_ls_l4", e.attack_clip],
+                                let c3: &[&str] = if is_floating_saber {
+                                    &["c2a4", "c2a5", "c2a3", e.attack_clip]
+                                } else if is_creature_rig {
+                                    &["m0a1", "g0a2", "g0a1", e.attack_clip]
+                                } else {
+                                    match e.archetype {
+                                        EnemyArchetype::MakashiDuelist | EnemyArchetype::SithLord => &["rk_ls_hvy_thrust", "rk_mak_l1", e.attack_clip],
+                                        EnemyArchetype::SithAssassin => &["rk_ls_l4", "rk_ata_spin", e.attack_clip],
+                                        EnemyArchetype::EchaniMaster => &["rk_knee", "rk_roundhouse", e.attack_clip],
+                                        _ => &["rk_ls_l3", "rk_ls_l4", e.attack_clip],
+                                    }
                                 };
                                 set_enemy_animation_snappy(scene, e.instance, c3, 0.10);
                                 if dist <= reach + 0.15 {
@@ -28187,11 +28468,46 @@ impl RedeemedPlaytest {
                     let hunter_spd_mult = if hunter { 1.14 } else { 1.0 };
                     let diff_spd_mult = (0.88 + difficulty * 0.12).clamp(0.85, 1.18) * e.effective_speed_mult();
 
-                    if e.archetype.is_ranged() {
+                    if e.is_turret {
+                        // STATIONARY DEFENSE TURRET (`C_Turret01/02/03/01b`): rotates in place, NEVER moves or strafes,
+                        // and fires crisp blaster volleys & telegraphed Power Blasts up to 16.5 m!
+                        let max_ranged_tokens = if mode == SparringMode::Gauntlet || e.is_module_hostile { 3 } else { 1 };
+                        if e.duel_cooldown_s <= 0.0 && active_ranged_tokens < max_ranged_tokens && dist <= 16.5 {
+                            active_ranged_tokens += 1;
+                            e.attack_counter += 1;
+                            let kind = if e.attack_counter % 3 == 0 {
+                                DuelAttackKind::PowerBlast
+                            } else {
+                                DuelAttackKind::RapidShotBurst
+                            };
+                            e.duel_attack = Some(ActiveDuelAttack {
+                                kind,
+                                elapsed_s: 0.0,
+                                hits_fired: 0,
+                                telegraph_vfx_fired: false,
+                            });
+                            let anims: &[&str] = if kind == DuelAttackKind::PowerBlast {
+                                &["b0a3", "b0a4", "b0a1", e.attack_clip, e.idle_clip]
+                            } else {
+                                &["b0a1", "b0a3", "b0a4", e.attack_clip, e.idle_clip]
+                            };
+                            set_enemy_animation_snappy(scene, e.instance, anims, 0.10);
+                        }
+                    } else if e.archetype.is_ranged() {
                         // RANGED SPECIALIST: maintain 5.5..9.5 m tactical spacing, chase up to leash range, fire Rapid Shot / Power Blast!
                         let dir = if dist > 1e-4 { to_player / dist } else { Vec2::X };
                         let tangent = Vec2::new(-dir.y, dir.x) * e.strafe_dir;
                         let max_ranged_tokens = if mode == SparringMode::Gauntlet || e.is_module_hostile { 2 } else { 1 };
+                        let move_anims: &[&str] = if is_creature_rig {
+                            &["crun", "cwalk", "run", "walk", e.idle_clip, "cpause1"]
+                        } else {
+                            &["run", "walk", e.idle_clip]
+                        };
+                        let walk_anims: &[&str] = if is_creature_rig {
+                            &["cwalk", "crun", "walk", e.idle_clip, "cpause1"]
+                        } else {
+                            &["walk", e.idle_clip]
+                        };
                         if dist < 5.0 {
                             let move_dir = (-dir * 0.85 + tangent * 0.55).normalize_or_zero();
                             let spd = 3.7 * diff_spd_mult;
@@ -28204,7 +28520,7 @@ impl RedeemedPlaytest {
                                 &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
                             );
                             moving_duel = true;
-                            set_enemy_animation_snappy(scene, e.instance, &["run", "walk", e.idle_clip], 0.16);
+                            set_enemy_animation_snappy(scene, e.instance, move_anims, 0.16);
                         } else if dist > 9.8 {
                             // Actively chase retreating player up to aggro leash range!
                             let move_dir = (dir + tangent * 0.20).normalize_or_zero();
@@ -28218,7 +28534,7 @@ impl RedeemedPlaytest {
                                 &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
                             );
                             moving_duel = true;
-                            set_enemy_animation_snappy(scene, e.instance, &["run", "walk", e.idle_clip], 0.16);
+                            set_enemy_animation_snappy(scene, e.instance, move_anims, 0.16);
                         } else if e.duel_cooldown_s <= 0.0 && active_ranged_tokens < max_ranged_tokens && dist <= 13.5 {
                             active_ranged_tokens += 1;
                             e.attack_counter += 1;
@@ -28234,7 +28550,13 @@ impl RedeemedPlaytest {
                                 hits_fired: 0,
                                 telegraph_vfx_fired: false,
                             });
-                            let anims: &[&str] = if kind == DuelAttackKind::PowerBlast {
+                            let anims: &[&str] = if is_creature_rig {
+                                if kind == DuelAttackKind::PowerBlast {
+                                    &["b0a3", "b0a2", "b0a1", e.attack_clip, e.idle_clip]
+                                } else {
+                                    &["b0a1", "b0a2", "b0a3", e.attack_clip, e.idle_clip]
+                                }
+                            } else if kind == DuelAttackKind::PowerBlast {
                                 &["b7a2", "b7a1", e.attack_clip, e.idle_clip]
                             } else {
                                 &["b7a1", "b7a3", e.attack_clip, e.idle_clip]
@@ -28250,7 +28572,7 @@ impl RedeemedPlaytest {
                                 &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
                             );
                             moving_duel = true;
-                            set_enemy_animation_snappy(scene, e.instance, &["walk", e.idle_clip], 0.16);
+                            set_enemy_animation_snappy(scene, e.instance, walk_anims, 0.16);
                         }
                     } else {
                         // MELEE & FORCE-BOSS ARCHETYPES (Malachor V Trio, Echani Master, Makashi, Swoop Goons & Wild Beasts):
@@ -28328,7 +28650,14 @@ impl RedeemedPlaytest {
                                 &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
                             );
                             moving_duel = true;
-                            set_enemy_animation_snappy(scene, e.instance, &["run", "walk", e.idle_clip], 0.16);
+                            let circle_anims: &[&str] = if is_floating_saber {
+                                &["runss", "walkss", "g2w1", e.idle_clip]
+                            } else if is_creature_rig {
+                                &["crun", "cwalk", e.idle_clip, "cpause1"]
+                            } else {
+                                &["run", "walk", e.idle_clip]
+                            };
+                            set_enemy_animation_snappy(scene, e.instance, circle_anims, 0.16);
                         } else if dist > 2.55 {
                             // Actively chase the player across terrain all the way up to aggro leash range!
                             let dir = to_player / dist;
@@ -28351,7 +28680,14 @@ impl RedeemedPlaytest {
                                 &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
                             );
                             moving_duel = true;
-                            set_enemy_animation_snappy(scene, e.instance, &["run", "walk", e.idle_clip], 0.14);
+                            let chase_anims: &[&str] = if is_floating_saber {
+                                &["runss", "walkss", "g2w1", e.idle_clip]
+                            } else if is_creature_rig {
+                                &["crun", "cwalk", e.idle_clip, "cpause1"]
+                            } else {
+                                &["run", "walk", e.idle_clip]
+                            };
+                            set_enemy_animation_snappy(scene, e.instance, chase_anims, 0.14);
                         } else if e.duel_cooldown_s <= 0.0 && dist <= 2.95 {
                             active_melee_tokens += 1;
                             e.attack_counter += 1;
@@ -28379,19 +28715,49 @@ impl RedeemedPlaytest {
                                 hits_fired: 0,
                                 telegraph_vfx_fired: false,
                             });
-                            let anims: &[&str] = match (kind, e.archetype) {
-                                (DuelAttackKind::UnblockableHeavy, EnemyArchetype::SithMarauder) => &["rk_djm_hvy", "rk_ls_hvy_cleave", e.attack_clip, "g2a1"],
-                                (DuelAttackKind::UnblockableHeavy, EnemyArchetype::SithLord | EnemyArchetype::MakashiDuelist) => &["rk_mak_heartpiercer", "rk_ls_hvy_thrust", "rk_ls_hvy_cleave", e.attack_clip],
-                                (DuelAttackKind::UnblockableHeavy, EnemyArchetype::SithAssassin) => &["rk_ata_spin", "rk_ls_hvy_spin", "rk_ls_hvy_cleave", e.attack_clip],
-                                (DuelAttackKind::UnblockableHeavy, EnemyArchetype::WildBeast) => &["ca2", "ca1", "g1a1", e.attack_clip],
-                                (DuelAttackKind::UnblockableHeavy, EnemyArchetype::SwoopGoon | EnemyArchetype::SwoopBruiser) => &["g8a3", "g8a2", "g8a1", e.attack_clip],
-                                (DuelAttackKind::UnblockableHeavy, _) => &["rk_roundhouse", "rk_knee", e.attack_clip, "g8a1"],
-                                (_, EnemyArchetype::MakashiDuelist | EnemyArchetype::SithLord) => &["rk_mak_l1", "rk_ls_l1", e.attack_clip, "g2a1"],
-                                (_, EnemyArchetype::SithAssassin) => &["rk_ls_l2", "rk_ata_spin", e.attack_clip, "g2a1"],
-                                (_, EnemyArchetype::EchaniMaster) => &["rk_ua_palm", "rk_jab", e.attack_clip, "g8a1"],
-                                (_, EnemyArchetype::WildBeast) => &["ca1", "g1a1", "a1", e.attack_clip],
-                                (_, EnemyArchetype::SwoopGoon | EnemyArchetype::SwoopBruiser) => &["g8a1", "g8a2", e.attack_clip],
-                                _ => &["rk_ls_l1", e.attack_clip, "g2a1"],
+                            let anims: &[&str] = if is_floating_saber {
+                                if kind == DuelAttackKind::UnblockableHeavy {
+                                    &["c2a5", "c2a4", "c2a3", e.attack_clip]
+                                } else {
+                                    &["c2a1", "c2a2", "c2a3", e.attack_clip]
+                                }
+                            } else if is_creature_rig {
+                                if kind == DuelAttackKind::UnblockableHeavy {
+                                    &["g0a2", "m0a2", "g0a1", "m0a1", e.attack_clip]
+                                } else {
+                                    &["g0a1", "m0a1", "g0a2", e.attack_clip]
+                                }
+                            } else {
+                                match (kind, e.archetype) {
+                                    (DuelAttackKind::UnblockableHeavy, EnemyArchetype::SithMarauder) => &["rk_djm_hvy", "rk_ls_hvy_cleave", e.attack_clip, "g2a1"],
+                                    (DuelAttackKind::UnblockableHeavy, EnemyArchetype::SithLord | EnemyArchetype::MakashiDuelist) => &["rk_mak_heartpiercer", "rk_ls_hvy_thrust", "rk_ls_hvy_cleave", e.attack_clip],
+                                    (DuelAttackKind::UnblockableHeavy, EnemyArchetype::SithAssassin) => &["rk_ata_spin", "rk_ls_hvy_spin", "rk_ls_hvy_cleave", e.attack_clip],
+                                    (DuelAttackKind::UnblockableHeavy, EnemyArchetype::WildBeast) => &["g0a2", "m0a2", "g0a1", e.attack_clip],
+                                    (DuelAttackKind::UnblockableHeavy, EnemyArchetype::SwoopGoon | EnemyArchetype::SwoopBruiser) => {
+                                        if e.attack_clip.starts_with("g3") {
+                                            &["g3a3", "g3a2", "g3a1", e.attack_clip]
+                                        } else if e.attack_clip.starts_with("g1") {
+                                            &["g1a3", "g1a2", "g1a1", e.attack_clip]
+                                        } else {
+                                            &["g8a3", "g8a2", "g8a1", e.attack_clip]
+                                        }
+                                    }
+                                    (DuelAttackKind::UnblockableHeavy, _) => &["rk_roundhouse", "rk_knee", e.attack_clip, "g8a1"],
+                                    (_, EnemyArchetype::MakashiDuelist | EnemyArchetype::SithLord) => &["rk_mak_l1", "rk_ls_l1", e.attack_clip, "g2a1"],
+                                    (_, EnemyArchetype::SithAssassin) => &["rk_ls_l2", "rk_ata_spin", e.attack_clip, "g2a1"],
+                                    (_, EnemyArchetype::EchaniMaster) => &["rk_ua_palm", "rk_jab", e.attack_clip, "g8a1"],
+                                    (_, EnemyArchetype::WildBeast) => &["g0a1", "m0a1", "g0a2", e.attack_clip],
+                                    (_, EnemyArchetype::SwoopGoon | EnemyArchetype::SwoopBruiser) => {
+                                        if e.attack_clip.starts_with("g3") {
+                                            &["g3a1", "g3a2", e.attack_clip]
+                                        } else if e.attack_clip.starts_with("g1") {
+                                            &["g1a1", "g1a2", e.attack_clip]
+                                        } else {
+                                            &["g8a1", "g8a2", e.attack_clip]
+                                        }
+                                    }
+                                    _ => &["rk_ls_l1", e.attack_clip, "g2a1"],
+                                }
                             };
                             set_enemy_animation_snappy(scene, e.instance, anims, 0.10);
                         } else if dist <= 3.8 && dist > 1.68 && eff_intel >= 0.45 {
@@ -28412,7 +28778,14 @@ impl RedeemedPlaytest {
                                 &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
                             );
                             moving_duel = true;
-                            set_enemy_animation_snappy(scene, e.instance, &["walk", e.idle_clip], 0.14);
+                            let strafe_anims: &[&str] = if is_floating_saber {
+                                &["walkss", "runss", "g2w1", e.idle_clip]
+                            } else if is_creature_rig {
+                                &["cwalk", "crun", e.idle_clip, "cpause1"]
+                            } else {
+                                &["walk", e.idle_clip]
+                            };
+                            set_enemy_animation_snappy(scene, e.instance, strafe_anims, 0.14);
                         }
                     }
                 }
@@ -28444,7 +28817,7 @@ impl RedeemedPlaytest {
                             | FurnaceDroidPhase::Surrendered
                     )
                 });
-                if is_creature_droid
+                if is_creature_rig
                     && (e.knockback_flinch_s > 0.0
                         || e.lightning_beam_s > 0.0
                         || e.guard_broken_s > 0.0
@@ -28455,7 +28828,7 @@ impl RedeemedPlaytest {
                     } else if e.knockback_flinch_s > 0.0 {
                         &["cdamages", "disabled", e.flinch_clip, e.idle_clip, "cpause1"]
                     } else {
-                        &["disabled", "cdamages", e.flinch_clip, e.idle_clip, "cpause1"]
+                        &["disabled", "paralyzed", "cdamages", e.flinch_clip, e.idle_clip, "cpause1"]
                     };
                     set_enemy_animation_snappy_ex(scene, e.instance, droid_status, 0.08, false, 1.0, true);
                 } else if let Some(spec) = select_enemy_status_spec(
@@ -28486,7 +28859,7 @@ impl RedeemedPlaytest {
                         } else {
                             FurnaceBossClip::Idle.candidates()
                         }
-                    } else if is_creature_droid {
+                    } else if is_creature_rig {
                         &[e.idle_clip, "creadyr", "cpause1", "pause1"]
                     } else {
                         &[e.idle_clip, "g2r1", "pause1"]
@@ -28495,12 +28868,12 @@ impl RedeemedPlaytest {
                 }
             }
 
-            // Enforce walkmesh-clamped personal-space capsule EXCEPT while player is airborne mid-Vault
-            // OR while Prototype Mining Droid is soaring mid-air during JumpAirborne!
+            // Enforce walkmesh-clamped personal-space capsule EXCEPT while player is airborne mid-Vault,
+            // while Prototype Mining Droid is soaring mid-air during JumpAirborne, OR for stationary turrets!
             let furnace_airborne = e
                 .furnace_droid
                 .is_some_and(|f| f.phase == FurnaceDroidPhase::JumpAirborne);
-            if !player_vault_airborne && !furnace_airborne {
+            if !player_vault_airborne && !furnace_airborne && !e.is_turret {
                 let max_push = (dt * 9.0).max(0.24);
                 let living_sep = if matches!(self.controller.combo.wield(), WeaponWield::Unarmed | WeaponWield::UnarmedStyle) {
                     SPARRING_MIN_SEP_UNARMED_M
@@ -31185,7 +31558,11 @@ impl RedeemedPlaytest {
         self.enemies.clear();
         self.companion_brains.clear();
         self.active_combat_companion_poses.clear();
-        self.pending_sim_hostiles.clear();
+        self.pending_sim_hostiles = None;
+        self.pc_min_one_hp = false;
+        self.player_dead = false;
+        self.player_death_timer_s = 0.0;
+        self.killed_by.clear();
         self.closed_door_boxes.clear();
         self.pending_sim_companions = None;
         self.pending_sim_kills.clear();
@@ -31656,12 +32033,15 @@ impl PlaytestHook for RedeemedPlaytest {
             return false;
         }
 
-        // 1b. Fallen Player Respawn Prompt (`A` button respawns cleanly in Arena!).
+        // 1b. Fallen Player Respawn Prompt (`A` button respawns cleanly in Arena ONLY; Campaign yields to KOTOR II Game Over!).
         if self.player_dead {
-            if PadBind::A.just_pressed(&prev, &now) || PadBind::X.just_pressed(&prev, &now) {
-                self.respawn_player(scene, play);
+            if !self.is_campaign_live() {
+                if PadBind::A.just_pressed(&prev, &now) || PadBind::X.just_pressed(&prev, &now) {
+                    self.respawn_player(scene, play);
+                }
+                return true;
             }
-            return true;
+            return false;
         }
 
         // 1c. Interactive Arena Prototype Mining Droid Low-HP Surrender Cutscene (D-Pad + A).
@@ -32268,10 +32648,13 @@ impl PlaytestHook for RedeemedPlaytest {
         // 4. 5 Force Powers on F2..F6!
         // 4. Customizable 5-Slot Force Power Hotkeys (`F2..F6`) & `F9` Free-Roam Exploration toggle!
         if self.player_dead {
-            if matches!(code, KeyCode::Enter | KeyCode::KeyR | KeyCode::Space) {
-                self.respawn_player(scene, play);
+            if !self.is_campaign_live() {
+                if matches!(code, KeyCode::Enter | KeyCode::KeyR | KeyCode::Space) {
+                    self.respawn_player(scene, play);
+                }
+                return true;
             }
-            return true;
+            return false;
         }
         match code {
             KeyCode::F2 => {
@@ -38924,6 +39307,7 @@ mod tests {
             tag: tag.to_string(),
             name: name.to_string(),
             max_hp,
+            current_hp: max_hp,
             is_humanoid: true,
             is_droid: false,
             is_beast: false,
@@ -38933,6 +39317,7 @@ mod tests {
             attack_bonus: 11,
             level: 8,
             los_blocked: false,
+            ..Default::default()
         };
         let (benok_arch, benok_boss) = classify_sim_hostile_archetype(&mk_hostile("exthugl1", "Benok", 51, true));
         assert_eq!(benok_arch, EnemyArchetype::MandalorianGunslinger);
@@ -39185,6 +39570,12 @@ mod tests {
                 archetype: EnemyArchetype::SwoopGoon,
                 is_boss: false,
                 is_droid: false,
+                is_beast: false,
+                is_turret: false,
+                is_floating_saber: false,
+                min_one_hp: false,
+                is_plot: false,
+                last_sim_hp: 500,
                 active: true,
                 instance: inst_idx,
                 head_instance: None,
@@ -39339,6 +39730,7 @@ mod tests {
             tag: "pr_ufc_sera".to_string(),
             name: "Sera Vane".to_string(),
             max_hp: 580,
+            current_hp: 580,
             ac: 22,
             attack_bonus: 18,
             level: 16,
@@ -39348,6 +39740,7 @@ mod tests {
             wields_saber: false,
             wields_blaster: false,
             los_blocked: false,
+            ..Default::default()
         };
         let (arch, is_boss) = classify_sim_hostile_archetype(&h);
         assert_eq!(arch, EnemyArchetype::EchaniMaster);
@@ -39464,5 +39857,337 @@ mod tests {
             scene.draw_transforms(saber_item).is_empty(),
             "Scene::draw_transforms must never emit draws for a child attached to a hidden parent!"
         );
+    }
+
+    #[test]
+    fn prologue_to_credits_archetype_classification_turrets_floating_sabers_melee_droids_and_bosses() {
+        // 1. Stationary defense turrets (`C_Turret01/02/03/01b`): ranged droid archetype + turret flag.
+        let turret = SimHostileRef {
+            sim_id: 1,
+            tag: "g_trttel001".to_string(),
+            name: "Defense Turret".to_string(),
+            max_hp: 25,
+            current_hp: 25,
+            is_droid: true,
+            is_turret: true,
+            model_name: "c_turret01".to_string(),
+            ..Default::default()
+        };
+        let (t_arch, _) = classify_sim_hostile_archetype(&turret);
+        assert_eq!(t_arch, EnemyArchetype::Hk50AssassinDroid);
+        assert!(t_arch.is_ranged());
+
+        // 2. Darth Traya's 3 Floating Lightsabers (`904mal` / `907mal`): agile MakashiDuelist boss, NOT SwoopGoon!
+        let saber = SimHostileRef {
+            sim_id: 2,
+            tag: "LightsaberFloat".to_string(),
+            name: "Lightsaber".to_string(),
+            max_hp: 220,
+            current_hp: 220,
+            wields_saber: true,
+            is_floating_saber: true,
+            model_name: "c_lightsaber".to_string(),
+            ..Default::default()
+        };
+        let (s_arch, s_boss) = classify_sim_hostile_archetype(&saber);
+        assert_eq!(s_arch, EnemyArchetype::MakashiDuelist);
+        assert!(s_boss, "Darth Traya's floating lightsabers must classify as boss MakashiDuelist");
+
+        // 3. Melee Construction / Mining Droids (`c_condrdm`, `c_minefloating`, melee `c_mk1_drd`) vs Ranged Blaster Droids!
+        let melee_droid = SimHostileRef {
+            sim_id: 3,
+            tag: "g0t0droid".to_string(),
+            name: "Construction Droid".to_string(),
+            max_hp: 65,
+            current_hp: 65,
+            is_droid: true,
+            wields_blaster: false,
+            model_name: "c_condrdm".to_string(),
+            ..Default::default()
+        };
+        let (md_arch, _) = classify_sim_hostile_archetype(&melee_droid);
+        assert!(!md_arch.is_ranged(), "Melee c_condrdm droid must NOT classify as ranged blaster droid!");
+
+        let blaster_mining = SimHostileRef {
+            sim_id: 4,
+            tag: "g_assassindrd01".to_string(),
+            name: "Mining Droid Mk I".to_string(),
+            max_hp: 16,
+            current_hp: 16,
+            is_droid: true,
+            wields_blaster: true,
+            model_name: "c_mk1_drd".to_string(),
+            ..Default::default()
+        };
+        let (bd_arch, _) = classify_sim_hostile_archetype(&blaster_mining);
+        assert!(bd_arch.is_ranged(), "Blaster-armed mining droid must classify as ranged!");
+
+        // 4. All major story bosses classify cleanly as bosses with fitting archetypes.
+        for (tag, name, saber, blaster, expect_arch) in [
+            ("DarthNihilus", "Darth Nihilus", true, false, EnemyArchetype::SithLord),
+            ("KreiaEvil", "Darth Traya", true, false, EnemyArchetype::SithLord),
+            ("DarthSion", "Darth Sion", true, false, EnemyArchetype::SithMarauder),
+            ("Atris", "Atris", true, false, EnemyArchetype::SithMarauder),
+            ("VisasBed", "Visas Marr", true, false, EnemyArchetype::SithMarauder),
+            ("Vrook", "Master Vrook", true, false, EnemyArchetype::SithLord),
+            ("CircleMandalorian", "Mandalorian", false, false, EnemyArchetype::SwoopBruiser),
+            ("Hanharr2", "Hanharr", false, false, EnemyArchetype::SwoopBruiser),
+            ("HK50", "HK-50", false, true, EnemyArchetype::MandalorianGunslinger),
+        ] {
+            let h = SimHostileRef {
+                sim_id: 10,
+                tag: tag.to_string(),
+                name: name.to_string(),
+                max_hp: 300,
+                current_hp: 300,
+                is_humanoid: true,
+                wields_saber: saber,
+                wields_blaster: blaster,
+                ..Default::default()
+            };
+            let (arch, is_boss) = classify_sim_hostile_archetype(&h);
+            assert!(is_boss, "{name} ({tag}) must classify as boss");
+            assert_eq!(arch, expect_arch, "{name} ({tag}) archetype mismatch");
+        }
+
+        // 5. Malachor V playable Remote (`C_SenBall`) is recognized as a non-humanoid droid rig!
+        let remote_model = Model::parse_ascii(
+            b"newmodel c_senball\nbeginmodelgeom c_senball\nnode dummy c_senball\nparent NULL\nendnode\nendmodelgeom c_senball\ndonemodel c_senball\n",
+        )
+        .expect("remote model");
+        assert!(is_non_humanoid_droid_skeleton(&remote_model), "Malachor V Remote (c_senball) must be non-humanoid droid");
+        assert!(is_droid_skeleton(&remote_model), "Malachor V Remote (c_senball) must be droid skeleton");
+    }
+
+    #[test]
+    fn campaign_min_one_hp_plot_yield_heal_turret_and_death_handoff() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pmbim") else {
+            return;
+        };
+        let p_pos = play.player.pos;
+        let enemy_inst = play.instance.unwrap_or(0);
+
+        // Put playtest into Campaign Live mode (sim snapshot active, NOT arena sandbox).
+        pt.arena_weapon_pool = ArenaWeaponPool::default();
+        pt.has_sim_snapshot = true;
+        pt.enemies.clear();
+
+        // 1. Min1HP boss (Darth Sion): lethal damage clamps at 1 HP, NEVER queues pending_sim_kills,
+        //    ALWAYS queues pending_sim_enemy_hps = (id, 1), and never severs arm!
+        let sion_id = 0x5100u32;
+        pt.enemies.push(SparringEnemy {
+            name: "DARTH SION".to_string(),
+            sim_id: Some(sion_id),
+            archetype: EnemyArchetype::SithMarauder,
+            is_boss: true,
+            is_droid: false,
+            is_beast: false,
+            is_turret: false,
+            is_floating_saber: false,
+            min_one_hp: true,
+            is_plot: false,
+            last_sim_hp: 200,
+            active: true,
+            instance: enemy_inst,
+            head_instance: None,
+            saber_instance: None,
+            armed: true,
+            hand_grip: HandGripPoseSolver::default(),
+            spawn_pos: p_pos + Vec3::new(2.0, 0.0, 0.0),
+            pos: p_pos + Vec3::new(2.0, 0.0, 0.0),
+            facing: std::f32::consts::PI,
+            hp: 200,
+            max_hp: 200,
+            guard: 200.0,
+            max_guard: 200.0,
+            enemy_saves: default_enemy_saves(EnemyArchetype::SithMarauder, true),
+            ac: 26,
+            attack_bonus: 22,
+            sim_level: 24,
+            has_los: true,
+            boss_cc_dr: BossCcDiminishingReturns::new(),
+            shocked_s: 0.0,
+            cryo_slow_s: 0.0,
+            cryo_crit_vuln: 0.0,
+            suppressive_slow_s: 0.0,
+            suppressive_slow_frac: 0.0,
+            has_active_buffs: true,
+            idle_clip: "g2r1",
+            flinch_clip: "g8d1",
+            attack_clip: "g2a1",
+            stagger_s: 0.0,
+            stun_s: 0.0,
+            insanity_s: 0.0,
+            plague_s: 0.0,
+            plague_tick_s: 0.0,
+            mind_tricked_s: 0.0,
+            scorch_marks: Vec::new(),
+            trauma: CreatureTrauma::default(),
+            severed_arm: false,
+            detached_saber_attach: None,
+            blocking_s: 0.0,
+            guard_broken_s: 0.0,
+            light_hits_taken_streak: 0,
+            blocked_light_streak: 0,
+            time_since_hit_s: 10.0,
+            knockback_vel: Vec3::ZERO,
+            knockback_s: 0.0,
+            knockback_flinch_s: 0.0,
+            dead_respawn_s: None,
+            lightning_beam_s: 0.0,
+            telegraph_vfx_active: false,
+            getup_s: 0.0,
+            duel_attack: None,
+            duel_cooldown_s: 1.0,
+            evade_cd_s: 0.0,
+            evade_anim_s: 0.0,
+            strafe_dir: 1.0,
+            strafe_timer_s: 1.5,
+            attack_counter: 0,
+            is_module_hostile: true,
+            aggro: EnemyAggroState::Aggro,
+            reaggro_grace_s: 0.0,
+            return_stuck_s: 0.0,
+            memory: EnemyEncounterMemory::default(),
+            remembered_banner_shown: false,
+            live_torso_anchor: p_pos + Vec3::new(2.0, 0.0, 1.35),
+            dark_fury_active: false,
+            dark_fury_triggered: false,
+            furnace_droid: None,
+        });
+        pt.damage_enemy(0, 9999, true, false, true, "TEST", &mut scene, p_pos, 0.0);
+        assert_eq!(pt.enemies[0].hp, 1, "Min1HP boss must clamp at 1 HP on massive hit");
+        assert!(pt.enemies[0].is_alive(), "Min1HP boss must stay alive at 1 HP");
+        assert!(pt.take_sim_kills().is_empty(), "Min1HP boss must NEVER be queued for EffectDeath!");
+        assert_eq!(pt.take_sim_enemy_hp_sync(), vec![(sion_id, 1)], "Min1HP boss must sync 1 HP so OnDamaged fires");
+
+        // 2. Stationary Turret (`is_turret = true`): zero displacement from Force Push knockback OR personal space!
+        let turret_spawn = p_pos + Vec3::new(0.4, 0.0, 0.0); // Inside personal-space radius!
+        pt.enemies.push(SparringEnemy {
+            name: "DEFENSE TURRET".to_string(),
+            sim_id: Some(0x7001),
+            archetype: EnemyArchetype::Hk50AssassinDroid,
+            is_boss: false,
+            is_droid: true,
+            is_beast: false,
+            is_turret: true,
+            is_floating_saber: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: 50,
+            active: true,
+            instance: enemy_inst,
+            head_instance: None,
+            saber_instance: None,
+            armed: false,
+            hand_grip: HandGripPoseSolver::default(),
+            spawn_pos: turret_spawn,
+            pos: turret_spawn,
+            facing: std::f32::consts::PI,
+            hp: 50,
+            max_hp: 50,
+            guard: 80.0,
+            max_guard: 80.0,
+            enemy_saves: default_enemy_saves(EnemyArchetype::Hk50AssassinDroid, false),
+            ac: 18,
+            attack_bonus: 10,
+            sim_level: 10,
+            has_los: true,
+            boss_cc_dr: BossCcDiminishingReturns::new(),
+            shocked_s: 0.0,
+            cryo_slow_s: 0.0,
+            cryo_crit_vuln: 0.0,
+            suppressive_slow_s: 0.0,
+            suppressive_slow_frac: 0.0,
+            has_active_buffs: false,
+            idle_clip: "creadyr",
+            flinch_clip: "cdamages",
+            attack_clip: "b0a1",
+            stagger_s: 0.0,
+            stun_s: 0.0,
+            insanity_s: 0.0,
+            plague_s: 0.0,
+            plague_tick_s: 0.0,
+            mind_tricked_s: 0.0,
+            scorch_marks: Vec::new(),
+            trauma: CreatureTrauma::default(),
+            severed_arm: false,
+            detached_saber_attach: None,
+            blocking_s: 0.0,
+            guard_broken_s: 0.0,
+            light_hits_taken_streak: 0,
+            blocked_light_streak: 0,
+            time_since_hit_s: 10.0,
+            knockback_vel: Vec3::new(15.0, 10.0, 0.0),
+            knockback_s: 0.5,
+            knockback_flinch_s: 0.0,
+            dead_respawn_s: None,
+            lightning_beam_s: 0.0,
+            telegraph_vfx_active: false,
+            getup_s: 0.0,
+            duel_attack: None,
+            duel_cooldown_s: 1.0,
+            evade_cd_s: 0.0,
+            evade_anim_s: 0.0,
+            strafe_dir: 1.0,
+            strafe_timer_s: 1.5,
+            attack_counter: 0,
+            is_module_hostile: true,
+            aggro: EnemyAggroState::Aggro,
+            reaggro_grace_s: 0.0,
+            return_stuck_s: 0.0,
+            memory: EnemyEncounterMemory::default(),
+            remembered_banner_shown: false,
+            live_torso_anchor: turret_spawn + Vec3::Z * 1.1,
+            dark_fury_active: false,
+            dark_fury_triggered: false,
+            furnace_droid: None,
+        });
+        pt.step_sparring_enemies(1.0 / 30.0, &mut scene, &mut play);
+        assert!(
+            pt.enemies[1].pos.distance(turret_spawn) < 1e-4,
+            "Stationary turret must NEVER move from knockback or personal-space push (got {:?} vs {:?})",
+            pt.enemies[1].pos,
+            turret_spawn
+        );
+
+        // 3. Yield / pacification (`snap.hostiles = []`) immediately deactivates bound hostiles & releases external_control!
+        pt.locked_enemy = Some(0);
+        pt.pending_sim_hostiles = Some(Vec::new());
+        pt.reconcile_sim_hostiles_and_companions(&mut scene, &play);
+        assert!(!pt.enemies[0].active, "Yielded/vanished hostile must deactivate immediately");
+        assert!(pt.locked_enemy.is_none(), "Target lock must clear when locked hostile yields");
+
+        // 4. Campaign Player Death & Non-Lethal Sparring (`pc_min_one_hp`):
+        pt.stats.max_hp = 100.0;
+        pt.stats.hp = 10.0;
+        pt.pc_min_one_hp = true;
+        pt.sim_vitals_dirty = false;
+        pt.trigger_player_death("HANDMAIDEN", &mut scene, Some(&mut play));
+        assert!(!pt.player_dead, "Non-lethal sparring (pc_min_one_hp) must NOT kill the PC!");
+        assert_eq!(pt.stats.hp, 1.0, "Non-lethal sparring must clamp PC HP at 1.0");
+        assert!(pt.sim_vitals_dirty, "Non-lethal sparring must flush 1 HP back to tsl-sim");
+
+        pt.pc_min_one_hp = false;
+        pt.sim_vitals_dirty = false;
+        pt.trigger_player_death("DARTH SION", &mut scene, Some(&mut play));
+        assert!(pt.player_dead, "Lethal campaign defeat sets local player_dead");
+        assert!(pt.sim_vitals_dirty, "Lethal campaign defeat MUST flush 0 HP to PlayUi::sync_pc_vitals");
+        assert!(
+            !pt.on_key(KeyCode::Enter, true, false, false, false, &mut scene, Some(&mut play)),
+            "Campaign defeat must NEVER allow Arena Enter free-respawn!"
+        );
+        assert!(pt.player_dead, "Campaign defeat must stay dead until companion switch or Game Over reload");
+
+        // Switching control to a surviving companion (`pc_id` changes with `current_hp > 0`) resumes combat seamlessly!
+        let mut comp_snap = SimPartySnapshot::default();
+        comp_snap.pc_id = 0x9999;
+        comp_snap.pc_name = "Atton".to_string();
+        comp_snap.level = 10;
+        comp_snap.max_hp = 110;
+        comp_snap.current_hp = 95;
+        pt.apply_sim_snapshot_inner(&comp_snap);
+        assert!(!pt.player_dead, "Switching to living party companion must clear player_dead immediately");
+        assert!((pt.stats.hp - 95.0).abs() < 0.5, "Switched companion must adopt live HP (got {})", pt.stats.hp);
     }
 }

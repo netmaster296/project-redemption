@@ -173,6 +173,7 @@ mod audit_world;
 mod coop;
 mod coop_menu;
 mod coop_net;
+mod updater;
 
 use std::path::PathBuf;
 use std::process;
@@ -198,6 +199,7 @@ usage: redemption [--game DIR] MODULE [options]
        redemption --gui [SCREEN] [--size WxH] [--screenshot OUT.png] [--mouse X,Y]
        redemption --movie NAME [--size WxH] [--loop] [--screenshot OUT.png [--frame N|--time S]]
        redemption --input [STEPS] [--class N] [--pad NAME[:VVVV:PPPP]]
+       redemption --version | --check-update | --update [--force]
 
 Draws the area MODULE enters (rooms from its .lyt, lighting and fog from its .are, and the
 placeables, doors and creatures of its .git), or one model (--model), in a window with a
@@ -808,11 +810,14 @@ fn install_crash_log_hook() {
 fn main() {
     install_crash_log_hook();
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    // Bare launch (`redemption.exe` with no arguments): boot straight into the Main Menu with sound
-    // (skipping slow multi-window intro movies/legal screen so startup takes < 2 seconds; pass
-    // `--gui mainmenu --intro` or click Movies in Main Menu to replay the studio logos).
-    if raw.is_empty() {
-        let defaults: Vec<String> = vec!["--gui".into(), "mainmenu".into(), "--sound".into(), "--no-intro".into()];
+    // Bare launch (`redemption.exe` with no arguments or only `--no-update`): boot straight into
+    // the Main Menu with sound (skipping slow multi-window intro movies/legal screen so startup
+    // takes < 2 seconds; pass `--gui mainmenu --intro` or click Movies to replay studio logos).
+    if raw.is_empty() || (raw.len() == 1 && raw[0] == "--no-update") {
+        let mut defaults: Vec<String> = vec!["--gui".into(), "mainmenu".into(), "--sound".into(), "--no-intro".into()];
+        if raw.iter().any(|a| a == "--no-update") {
+            defaults.push("--no-update".into());
+        }
         let result = gui::main(&defaults);
         ui_audio::uninstall();
         if let Err(e) = result {
@@ -821,6 +826,58 @@ fn main() {
             process::exit(1);
         }
         return;
+    }
+    if raw.first().map(String::as_str).is_some_and(|a| a == "--version" || a == "-V") {
+        println!("{}", updater::version_banner());
+        return;
+    }
+    if raw.iter().any(|a| a == "--check-update") {
+        let force = raw.iter().any(|a| a == "--force");
+        match updater::check_latest(force) {
+            Ok(updater::CheckOutcome::UpToDate { local_version, latest_tag }) => {
+                println!("{} — up to date (installed v{}, latest {latest_tag})", updater::version_banner(), local_version.trim_start_matches(['v', 'V']));
+                return;
+            }
+            Ok(updater::CheckOutcome::Available(offer)) => {
+                let mb = offer.zip_size as f64 / (1024.0 * 1024.0);
+                println!(
+                    "Update available: {} ({:.1} MB, installed v{}, sha256:{})",
+                    offer.remote_tag,
+                    mb,
+                    offer.local_version.trim_start_matches(['v', 'V']),
+                    offer.zip_sha256
+                );
+                println!("Run `redemption.exe --update` to download, verify, and install automatically.");
+                process::exit(10);
+            }
+            Err(e) => {
+                eprintln!("update check failed: {e}");
+                process::exit(1);
+            }
+        }
+    }
+    if raw.iter().any(|a| a == "--update") {
+        let force = raw.iter().any(|a| a == "--force");
+        match updater::check_latest(force) {
+            Ok(updater::CheckOutcome::UpToDate { local_version, latest_tag }) => {
+                println!("{} — already up to date (installed v{}, latest {latest_tag}). Pass --force to reinstall.", updater::version_banner(), local_version.trim_start_matches(['v', 'V']));
+                return;
+            }
+            Ok(updater::CheckOutcome::Available(offer)) => {
+                println!("Installing {} (sha256:{})...", offer.remote_tag, offer.zip_sha256);
+                if let Err(e) = updater::launch_self_update(&offer) {
+                    eprintln!("update failed: {e}");
+                    tsl_render::show_error_dialog("Project Redemption — Update Failed", &e);
+                    process::exit(1);
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("update check failed: {e}");
+                tsl_render::show_error_dialog("Project Redemption — Update Check Failed", &e);
+                process::exit(1);
+            }
+        }
     }
     if raw.first().map(String::as_str).is_some_and(|a| a == "-h" || a == "--help") {
         println!("{USAGE}");
@@ -1858,6 +1915,14 @@ fn run(mut args: Args) -> Result<(), String> {
             }
             let t = scene.time;
             scene.update(t);
+        }
+        // When `--camera`/`--look` overrides the viewpoint for `--screenshot`, refresh line-of-sight
+        // occlusion from the requested camera position so distant objects framed by `--look` are not
+        // left culled by the player/dialogue camera.
+        if args.camera.is_some() {
+            scene.camera_at = Some(camera.position);
+            let t = scene.time;
+            scene.update(t + 0.5);
         }
         if let Some(ui) = ui.as_mut().filter(|_| redeemed_pt.is_none()) {
             return shots.take(ui, &scene, &camera, &options, path);

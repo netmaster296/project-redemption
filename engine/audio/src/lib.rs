@@ -25,6 +25,7 @@ pub mod area;
 pub mod decode;
 pub mod engine_tail;
 pub mod files;
+pub mod jsf_stream;
 pub mod levels;
 pub mod mixer;
 pub mod object;

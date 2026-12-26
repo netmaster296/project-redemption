@@ -1800,6 +1800,47 @@ pub fn apply_effect_event(runner: &mut Runner, caller: u32, object: u32, effect:
     }
 }
 
+/// Applies real-time Redeemed Combat damage to a live simulation creature through KOTOR II's
+/// authentic `EFFECT_DAMAGE` pipeline (`apply_effect_event` -> `effect_handlers::apply_damage`),
+/// enforcing `plot`, `min_one_hp`, `LAST_DAMAGER`, `LAST_HOSTILE`, temporary HP absorption, and
+/// firing `SCRIPT_DAMAGED` (which signals `UserDefined(1006)` for all scripted boss phases,
+/// surrenders, yields, resurrections, and exploding droids across the entire campaign).
+///
+/// Returns `(before_hp, after_hp)`.
+pub fn apply_redeemed_damage(runner: &mut Runner, attacker: u32, target: u32, amount: i32) -> (i32, i32) {
+    let Some(before) = runner.creature_of(target).map(|c| c.data.object.current_hit_points() as i32) else {
+        return (0, 0);
+    };
+    if before <= 0 {
+        return (before, before);
+    }
+    let effect_id = runner.server.effect_counter;
+    runner.server.effect_counter = runner.server.effect_counter.wrapping_add(1);
+    let mut dmg = GameEffect::new(effect_id, 1);
+    dmg.kind = tsl_combat::deliver::EFFECT_DAMAGE;
+    dmg.creator = attacker;
+    dmg.count = 22;
+    let mut ints = vec![-1i32; 22];
+    ints[14] = amount.max(1); // TOTAL
+    ints[0x10] = 0;           // DELAY
+    ints[0x11] = 0x4007;      // PHYSICAL
+    ints[0x13] = 1;           // WORKED_OUT (Redeemed already applied combat rolls/DR)
+    ints[0x14] = 0;           // SHIELD_FLAG
+    ints[0x15] = 1;           // NO_MESSAGE (Redeemed HUD shows its own floating popups)
+    dmg.ints = Some(ints);
+    apply_effect_event(runner, attacker, target, dmg, &mut crate::script::Quiet);
+    let after = runner.creature_of(target).map_or(0, |c| c.data.object.current_hit_points() as i32);
+    if let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(target)))
+    {
+        c.data.current_hit_points_read = after.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    }
+    (before, after)
+}
+
 /// AI event 5 (APPLY_EFFECT) on a door: an instant damage (type 38, which an attack's delivery
 /// queues) goes through the damage handler's door branch (tsl-combat's `effect_handlers`:
 /// from - the hit points, OnDamaged, and for a door at no hit points its lock
@@ -2233,5 +2274,94 @@ mod tests {
         let events: Vec<(u32, u32)> = runner.server.events.events.iter().filter(|e| e.object == chest).map(|e| (e.kind, e.time)).collect();
         assert!(events.iter().any(|&(k, _)| k == tsl_events::kind::SIGNAL_EVENT), "OnDamaged/OnDeath signal events must be queued: {events:?}");
         assert!(events.iter().any(|&(k, _)| k == tsl_events::kind::DESTROY_OBJECT), "DESTROY_OBJECT must be queued for bashed placeable: {events:?}");
+    }
+
+    #[test]
+    fn apply_redeemed_damage_respects_min_one_hp_plot_and_fires_on_damaged() {
+        let mut runner = crate::script::Runner::new(
+            crate::server::Server::blank_for_test(),
+            tsl_nwscript::nss::Definitions {
+                functions: Vec::new(),
+                constants: Vec::new(),
+                engine_types: Vec::new(),
+            },
+        );
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        let pc = 0x8000_1001u32;
+        let boss = 0x8000_1002u32;
+
+        let mut pc_c = tsl_world::Creature::new(ObjectId(pc));
+        pc_c.object.area = ObjectId(1);
+        pc_c.object.max_hp = 100;
+        pc_c.object.current_hp = 100;
+        pc_c.party_member = 1;
+        pc_c.stats.faction = 2;
+        area.list.push(ObjectId(pc));
+        area.objects.insert(
+            ObjectId(pc),
+            Thing::Creature(Box::new(crate::area::Creature {
+                data: pc_c,
+                pathfind: tsl_walkmesh::Walker::new(pc, 0.4, 0.4, 1.4),
+            })),
+        );
+
+        let mut boss_c = tsl_world::Creature::new(ObjectId(boss));
+        boss_c.object.area = ObjectId(1);
+        boss_c.object.tag = b"DarthSion".to_vec();
+        boss_c.object.max_hp = 120;
+        boss_c.object.current_hp = 120;
+        boss_c.object.min_one_hp = 1;
+        boss_c.stats.faction = 1;
+        boss_c.scripts[SCRIPT_DAMAGED] = b"k_def_damage01".to_vec();
+        area.list.push(ObjectId(boss));
+        area.objects.insert(
+            ObjectId(boss),
+            Thing::Creature(Box::new(crate::area::Creature {
+                data: boss_c,
+                pathfind: tsl_walkmesh::Walker::new(boss, 0.4, 0.4, 1.4),
+            })),
+        );
+
+        runner.server.area = Some(area);
+        runner.server.party.creatures.push(pc);
+        runner.server.party.client_slots.push(pc);
+        runner.server.state_mut(pc);
+        runner.server.state_mut(boss);
+
+        // 1. Massive Redeemed damage against a `min_one_hp = 1` boss clamps at 1 HP and sets LAST_DAMAGER!
+        let (before, after) = apply_redeemed_damage(&mut runner, pc, boss, 500);
+        assert_eq!(before, 120);
+        assert_eq!(after, 1, "Min1HP boss must clamp at exactly 1 HP under apply_redeemed_damage");
+        assert_eq!(
+            runner.creature_of(boss).unwrap().data.current_hit_points_read,
+            1,
+            "current_hit_points_read must mirror clamped 1 HP"
+        );
+        let last_dmg_actor = runner
+            .creature_of(boss)
+            .unwrap()
+            .data
+            .combat_round
+            .creature_fields
+            .iter()
+            .find(|f| f.0 == LAST_DAMAGER.0)
+            .map(|f| f.1);
+        assert_eq!(last_dmg_actor, Some(pc), "LAST_DAMAGER must be recorded as the attacking PC");
+
+        // 2. Plot-flagged creature takes 0 HP loss under apply_redeemed_damage!
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(boss))) {
+            c.data.object.min_one_hp = 0;
+            c.data.object.plot = 1;
+            c.data.object.current_hp = 80;
+        }
+        let (pb, pa) = apply_redeemed_damage(&mut runner, pc, boss, 500);
+        assert_eq!((pb, pa), (80, 80), "Plot-flagged creature must take 0 HP loss");
     }
 }

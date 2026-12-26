@@ -20,12 +20,23 @@ param(
     [string]$SpaceShipsDir = "",
     [switch]$SkipSpaceShips,
     [string]$OutDir = "",
-    [string]$Version = "0.9.0-preview.1"
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $VersionFile = Join-Path $RepoRoot "VERSION"
+    if (Test-Path $VersionFile) {
+        $Version = (Get-Content -LiteralPath $VersionFile -Raw -Encoding UTF8).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $Version = "0.9.0-preview.1"
+    }
+}
+$Version = $Version.Trim().TrimStart('v', 'V')
+$TagName = "v$Version"
 if ([string]::IsNullOrWhiteSpace($ReleaseDir)) {
     $ReleaseDir = Join-Path $RepoRoot "engine\target\release"
 }
@@ -147,6 +158,11 @@ CONTROLS & FEATURES
 -------------------
 - Classic vs. Redeemed Combat:
     Press F7 anytime during play (or open Options -> Mods -> Redeemed Combat).
+- Automatic Updates:
+    Checks GitHub Releases in the background on startup (toggleable in
+    Options -> Mods -> Auto-Updates) and prompts to download, verify
+    (SHA-256), install, and restart whenever a new version is published.
+    CLI shortcuts: `redemption.exe --check-update` / `redemption.exe --update`.
 - Co-op Multiplayer:
     Select Co-op from the Main Menu to host a session (optional password +
     public/LAN server browser with hot-join) or join a friend.
@@ -175,6 +191,32 @@ if ($Quickstart -notmatch 'redemption\.exe' -or $Quickstart -match "[\x00-\x08\x
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $BundleDir "README_QUICKSTART.txt"), $Quickstart, $Utf8NoBom)
 
+function Get-Sha256Hex([string]$FilePath) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($FilePath)
+    try {
+        $bytes = $sha.ComputeHash($stream)
+        return ([System.BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant())
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+}
+
+# 4b. Write release_info.json receipt inside the portable bundle for the built-in auto-updater
+$ExeHash = Get-Sha256Hex (Join-Path $BundleDir "redemption.exe")
+$ReleaseInfo = [ordered]@{
+    version    = $Version
+    tag        = $TagName
+    commit     = $GitRev
+    exe_sha256 = $ExeHash
+}
+[System.IO.File]::WriteAllText(
+    (Join-Path $BundleDir "release_info.json"),
+    (($ReleaseInfo | ConvertTo-Json -Depth 4) + "`n"),
+    $Utf8NoBom
+)
+
 # 5. Create ZIP archive using .NET ZipFile (files right at the ZIP root so Windows "Extract All"
 #    places redemption.exe immediately in the extracted folder without double-nesting!)
 $ZipPath = Join-Path $OutDir "ProjectRedemption-windows-x64.zip"
@@ -190,13 +232,33 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # Clean up staging directory after zipping
 if (Test-Path $StageRoot) { Remove-Item -Recurse -Force $StageRoot }
 
-# 6. Generate SHA256SUMS.txt
-$Hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+# 6. Generate SHA256SUMS.txt (exact standard single-line format for zip verification)
+$Hash = Get-Sha256Hex $ZipPath
 $SumsLine = "$Hash  ProjectRedemption-windows-x64.zip`n"
 $SumsPath = Join-Path $OutDir "SHA256SUMS.txt"
 [System.IO.File]::WriteAllText($SumsPath, $SumsLine, $Utf8NoBom)
 
-$ZipSizeMB = [math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
-Write-Host "Packaged: $ZipPath ($ZipSizeMB MB)"
-Write-Host "SHA-256:  $Hash"
+# 7. Generate release_manifest.json alongside the ZIP for same-tag hotfix & integrity verification
+$ZipBytes = (Get-Item $ZipPath).Length
+$ManifestObj = [ordered]@{
+    version    = $Version
+    tag        = $TagName
+    commit     = $GitRev
+    asset      = "ProjectRedemption-windows-x64.zip"
+    zip_sha256 = $Hash
+    exe_sha256 = $ExeHash
+    zip_size   = $ZipBytes
+}
+$ManifestPath = Join-Path $OutDir "release_manifest.json"
+[System.IO.File]::WriteAllText(
+    $ManifestPath,
+    (($ManifestObj | ConvertTo-Json -Depth 4) + "`n"),
+    $Utf8NoBom
+)
+
+$ZipSizeMB = [math]::Round($ZipBytes / 1MB, 2)
+Write-Host "Packaged:  $ZipPath ($ZipSizeMB MB)"
+Write-Host "Version:   $Version ($TagName | $GitRev)"
+Write-Host "SHA-256:   $Hash"
 Write-Host "Checksums: $SumsPath"
+Write-Host "Manifest:  $ManifestPath"

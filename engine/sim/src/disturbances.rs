@@ -334,11 +334,16 @@ fn start_surrender_conversation(runner: &mut Runner, self_object: u32, dlg_resre
         Value::String(dlg_resref.to_string()),
         Value::Int(0),
         Value::Int(0),
-        Value::Int(0),
+        Value::Int(1), // bIgnoreStartRange = TRUE so ranged / Force Lightning finishers launch surrender immediately!
     ];
     args.extend((0..6).map(|_| Value::String(String::new())));
     args.extend([Value::Int(0), Value::Int(-1), Value::Int(-1), Value::Int(0)]);
-    let _ = runner.action_call(self_object, "ActionStartConversation", &args, None);
+    let mut quiet = crate::script::Quiet;
+    let started = crate::dialogue_start::action_start_conversation(runner, &mut quiet, self_object, &args);
+    if !matches!(started, crate::dialogue_start::Started::Queued) {
+        // Fallback when another dialog/state flag momentarily blocked queueing: launch directly on the boss.
+        let _ = crate::dialogue::start(runner, &mut quiet, self_object, pc, dlg_resref, 0);
+    }
 }
 
 /// Intercepts `pr_106_boss` at low HP (or on lethal hit) ONCE per encounter: clamps HP to 15%,

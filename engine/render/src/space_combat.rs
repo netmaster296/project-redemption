@@ -48,13 +48,19 @@ const SPC_CH_LOCK: u32 = 0x5100_0004;
 const SPC_SFX_GROUP: u8 = 12;
 
 fn space_mission_music(mission: StarfighterMission) -> &'static str {
+    // Plays curated orchestral *Star Wars: Jedi Starfighter* space-combat scores read-in-place
+    // from the user's local ISO (`STREAMS.PAK`), automatically falling back to epic KOTOR II
+    // `StreamMusic` tracks when no local JSF ISO is present.
     match mission {
-        StarfighterMission::PeragusDebris => "mus_bat_100",
-        StarfighterMission::NarShaddaaConvoy | StarfighterMission::ExchangeShadowFleet => "mus_bat_300",
-        StarfighterMission::OnderonBlockade | StarfighterMission::DxunMandalorianRaid => "mus_bat_500",
-        StarfighterMission::NalHuttaYachtHeist => "mus_bat_300",
-        StarfighterMission::RepublicConvoyEscort | StarfighterMission::TelosExchangeAmbush => "mus_bat_200",
-        StarfighterMission::UnknownRegionsVanguard => "mus_bat_final",
+        StarfighterMission::PeragusDebris => "jsf:b05_xvt.scx|mus_bat_230",
+        StarfighterMission::TelosExchangeAmbush => "jsf:03_prisoners.scx|mus_bat_800",
+        StarfighterMission::RepublicConvoyEscort => "jsf:12_jediescortb.scx|mus_bat_800",
+        StarfighterMission::OnderonBlockade => "jsf:08_blockade.scx|mus_bat_500",
+        StarfighterMission::NarShaddaaConvoy
+        | StarfighterMission::NalHuttaYachtHeist
+        | StarfighterMission::ExchangeShadowFleet => "jsf:13_moonb.scx|mus_bat_700",
+        StarfighterMission::DxunMandalorianRaid => "jsf:16_fleet.scx|mus_bat_400",
+        StarfighterMission::UnknownRegionsVanguard => "jsf:16_fleetc.scx|mus_bat_final",
     }
 }
 
@@ -1003,7 +1009,7 @@ pub enum WingmanOrder {
     CoverPlayer,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TargetId {
     Fighter(usize),
     Subsystem(usize),
@@ -1643,139 +1649,6 @@ fn draw_kotor_top_dialogue(hud: &mut Hud2D, speaker: &str, text: &str, speaker_r
     );
 }
 
-/// Draws a crisp segmented radial arc on the 2D HUD (matching *Jedi Starfighter*'s
-/// `c_mb_hulltracker_rg` gold-amber hull arc and `c_mb_shieldtracker_rg` green/cyan shield arc!).
-fn draw_hud_arc(
-    hud: &mut Hud2D,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    start_deg: f32,
-    sweep_deg: f32,
-    frac: f32,
-    thick: f32,
-    col: [f32; 4],
-) {
-    let segs = 12usize;
-    let clamped = frac.clamp(0.0, 1.0);
-    // Subtle dark-navy track backing so remaining hull/shield reads immediately against bright stars
-    let bg = [0.02, 0.08, 0.14, 0.55 * col[3]];
-    for i in 0..segs {
-        let a0 = (start_deg + sweep_deg * (i as f32 / segs as f32)).to_radians();
-        let a1 = (start_deg + sweep_deg * ((i + 1) as f32 / segs as f32)).to_radians();
-        hud.line_px(
-            (cx + a0.cos() * radius, cy + a0.sin() * radius),
-            (cx + a1.cos() * radius, cy + a1.sin() * radius),
-            thick + 1.4,
-            bg,
-        );
-    }
-    if clamped <= 0.01 {
-        return;
-    }
-    let active_sweep = sweep_deg * clamped;
-    let active_segs = ((segs as f32) * clamped).ceil().max(2.0) as usize;
-    for i in 0..active_segs {
-        let a0 = (start_deg + active_sweep * (i as f32 / active_segs as f32)).to_radians();
-        let a1 = (start_deg + active_sweep * ((i + 1) as f32 / active_segs as f32)).to_radians();
-        hud.line_px(
-            (cx + a0.cos() * radius, cy + a0.sin() * radius),
-            (cx + a1.cos() * radius, cy + a1.sin() * radius),
-            thick,
-            col,
-        );
-    }
-}
-
-/// Draws *Jedi Starfighter*'s unmistakable 4-chevron Electric-Cyan Objective Tracker
-/// (`c_mb_enemyobjtrack_ct` / `c_mb_friendobjtrack_ct`) with integrated curved Gold-Amber Hull
-/// and Neon-Green/Cyan Shield radial gauges (`c_mb_hulltracker_rg` / `c_mb_shieldtracker_rg`)!
-fn draw_jsf_objective_tracker(
-    hud: &mut Hud2D,
-    sx: f32,
-    sy: f32,
-    radius: f32,
-    hull_frac: f32,
-    shield_frac: f32,
-    is_disarmed: bool,
-    is_locked: bool,
-    pulse: f32,
-) {
-    let cyan = [0.06, 0.86, 1.0, 0.96];
-    let core = if is_disarmed {
-        [0.42, 0.96, 0.54, 0.98]
-    } else if is_locked {
-        [1.0, 0.22, 0.18, 1.0]
-    } else {
-        [0.94, 0.24, 0.22, 0.96]
-    };
-    let r = radius + pulse * 2.5;
-    // 4 unmistakable Electric-Cyan-rimmed cardinal inward-pointing chevrons (N, S, W, E)
-    for (dx, dy) in [(0.0f32, -1.0f32), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
-        let px = -dy;
-        let py = dx;
-        let tip = (sx + dx * (r - 6.0), sy + dy * (r - 6.0));
-        let outer_l = (sx + dx * (r + 7.0) + px * 5.5, sy + dy * (r + 7.0) + py * 5.5);
-        let outer_r = (sx + dx * (r + 7.0) - px * 5.5, sy + dy * (r + 7.0) - py * 5.5);
-        hud.line_px(outer_l, tip, 2.8, cyan);
-        hud.line_px(outer_r, tip, 2.8, cyan);
-        hud.line_px(outer_l, outer_r, 2.2, cyan);
-        let inner_tip = (sx + dx * (r - 2.5), sy + dy * (r - 2.5));
-        let inner_l = (sx + dx * (r + 4.5) + px * 2.8, sy + dy * (r + 4.5) + py * 2.8);
-        let inner_r = (sx + dx * (r + 4.5) - px * 2.8, sy + dy * (r + 4.5) - py * 2.8);
-        hud.line_px(inner_l, inner_tip, 2.0, core);
-        hud.line_px(inner_r, inner_tip, 2.0, core);
-    }
-    // Curved Gold-Amber Hull Arc (left) + Neon-Green/Cyan Shield Arc (right), straight from JSF `adihud.page`!
-    let arc_r = r + 10.5;
-    draw_hud_arc(hud, sx, sy, arc_r, 134.0, 92.0, hull_frac, 3.0, [0.99, 0.72, 0.08, 0.96]);
-    draw_hud_arc(hud, sx, sy, arc_r, 46.0, -92.0, shield_frac, 3.0, [0.35, 0.94, 0.42, 0.96]);
-}
-
-/// Draws *Jedi Starfighter*'s persistent Off-Screen Objective Edge Arrow (`c_mb_enemyobjtrackarrw_ct` /
-/// `c_mb_friendobjtrackarrw_ct`) with mini curved Hull/Shield arcs so objective frigates are NEVER lost!
-#[allow(clippy::too_many_arguments)]
-fn draw_jsf_objective_arrow(
-    hud: &mut Hud2D,
-    cam_pos: Vec3,
-    cam_fwd: Vec3,
-    cam_r: Vec3,
-    cam_u: Vec3,
-    target_pos: Vec3,
-    dist: f32,
-    hull_frac: f32,
-    shield_frac: f32,
-    is_disarmed: bool,
-    tag: &str,
-) {
-    let to_t = (target_pos - cam_pos).normalize_or_zero();
-    let dx = to_t.dot(cam_r);
-    let dy = -to_t.dot(cam_u);
-    let ang = dy.atan2(dx);
-    let ax = 640.0 + ang.cos() * 410.0;
-    let ay = 360.0 + ang.sin() * 238.0;
-    let cyan = [0.06, 0.88, 1.0, 0.98];
-    let core = if is_disarmed { [0.40, 0.96, 0.56, 0.98] } else { [0.96, 0.24, 0.22, 0.98] };
-    // Bold cyan-rimmed directional pointer arrow
-    let tip = (ax + ang.cos() * 19.0, ay + ang.sin() * 19.0);
-    let left = (ax + (ang + 2.42).cos() * 14.0, ay + (ang + 2.42).sin() * 14.0);
-    let right = (ax + (ang - 2.42).cos() * 14.0, ay + (ang - 2.42).sin() * 14.0);
-    let inner_tip = (ax + ang.cos() * 14.0, ay + ang.sin() * 14.0);
-    let inner_l = (ax + (ang + 2.45).cos() * 8.5, ay + (ang + 2.45).sin() * 8.5);
-    let inner_r = (ax + (ang - 2.45).cos() * 8.5, ay + (ang - 2.45).sin() * 8.5);
-    hud.line_px(tip, left, 3.0, cyan);
-    hud.line_px(tip, right, 3.0, cyan);
-    hud.line_px(left, right, 2.2, cyan);
-    hud.line_px(inner_tip, inner_l, 2.2, core);
-    hud.line_px(inner_tip, inner_r, 2.2, core);
-    // Mini curved Hull & Shield arcs behind the arrow tail (matching `tt_offs_health` / `tt_offs_shield`)
-    let deg = ang.to_degrees() + 180.0;
-    draw_hud_arc(hud, ax, ay, 19.5, deg - 52.0, 48.0, hull_frac, 2.2, [0.99, 0.72, 0.08, 0.95]);
-    draw_hud_arc(hud, ax, ay, 19.5, deg + 52.0, -48.0, shield_frac, 2.2, [0.35, 0.94, 0.42, 0.95]);
-    let _ = cam_fwd;
-    hud.text_centered(ax, ay + 24.0, 1.05, cyan, &format!("{tag} {}M", dist.round() as u32));
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CombatPhase {
     Active,
@@ -1889,6 +1762,10 @@ pub struct StarfighterState {
     pub in_cloud_cover: bool,
     pub cloud_lightning_flash: f32,
     pending_cluster: Vec<PendingClusterShot>,
+    /// Frozen Ace Combat-style snapshot ring so rapid `Y` / `Tab` target cycling smoothly visits
+    /// every single fighter and hardpoint in the sky without ever bouncing or getting stuck!
+    target_cycle_snapshot: Vec<TargetId>,
+    target_cycle_age: f32,
 
     // Live Analog Controller Frame & Haptic Rumble
     pub pad_input: FlightPadInput,
@@ -2111,6 +1988,8 @@ impl StarfighterState {
             in_cloud_cover: false,
             cloud_lightning_flash: 0.0,
             pending_cluster: Vec::new(),
+            target_cycle_snapshot: Vec::new(),
+            target_cycle_age: 99.0,
             pad_input: FlightPadInput::default(),
             pending_rumble: None,
             viewport_aspect: 16.0 / 9.0,
@@ -3544,30 +3423,51 @@ impl StarfighterState {
 
     fn cycle_target(&mut self) {
         let fwd = self.forward();
-        let mut cands: Vec<(TargetId, f32)> = self
-            .all_alive_targets()
-            .into_iter()
-            .filter(|(tid, _, _)| self.target_iff(*tid) != ShipIff::Friendly)
-            .map(|(tid, pos, _)| {
-                let d = pos - self.player_pos;
-                let dist = d.length().max(1.0);
-                let align = d.normalize_or_zero().dot(fwd);
-                // Prioritize GREEN hostiles ahead in the HUD cone first, then YELLOW neutrals!
-                let iff_bias = if self.target_iff(tid) == ShipIff::Hostile { 0.0 } else { 640.0 };
-                let score = iff_bias + (1.0 - align) * 420.0 + dist * 0.55;
-                (tid, score)
-            })
+        // Ace Combat 7/8 Snapshot-Ring Target Cycling:
+        // - After >1.8s since the last tap (or if the ring is empty), capture a fresh boresight-sorted
+        //   snapshot of every alive non-friendly target and jump straight to the closest new target ahead.
+        // - During consecutive rapid taps (<=1.8s), advance strictly through the FROZEN snapshot so
+        //   turning/pitching never reshuffles indices and `Y` cleanly reaches EVERY fighter and hardpoint!
+        let cur_in_snapshot = self
+            .locked_target
+            .is_some_and(|cur| self.target_cycle_snapshot.contains(&cur));
+        if self.target_cycle_age > 1.8 || self.target_cycle_snapshot.is_empty() || !cur_in_snapshot {
+            let mut cands: Vec<(TargetId, f32)> = self
+                .all_alive_targets()
+                .into_iter()
+                .filter(|(tid, _, _)| self.target_iff(*tid) != ShipIff::Friendly)
+                .map(|(tid, pos, _)| {
+                    let d = pos - self.player_pos;
+                    let dist = d.length().max(1.0);
+                    let align = d.normalize_or_zero().dot(fwd);
+                    // Prioritize GREEN hostiles (fighters + armed hardpoints) ahead in the HUD cone first,
+                    // then YELLOW neutrals / DS hulls!
+                    let iff_bias = if self.target_iff(tid) == ShipIff::Hostile { 0.0 } else { 900.0 };
+                    let score = iff_bias + (1.0 - align) * 420.0 + dist * 0.45;
+                    (tid, score)
+                })
+                .collect();
+            cands.sort_by(|a, b| a.1.total_cmp(&b.1));
+            self.target_cycle_snapshot = cands.into_iter().map(|(tid, _)| tid).collect();
+        }
+        // Drop targets that died or flipped Friendly since the snapshot was captured.
+        let snapshot: Vec<TargetId> = self
+            .target_cycle_snapshot
+            .iter()
+            .copied()
+            .filter(|&tid| self.target_pos_vel(tid).is_some() && self.target_iff(tid) != ShipIff::Friendly)
             .collect();
-        cands.sort_by(|a, b| a.1.total_cmp(&b.1));
-        if cands.is_empty() {
+        self.target_cycle_snapshot = snapshot;
+        if self.target_cycle_snapshot.is_empty() {
             self.locked_target = None;
             return;
         }
         let next_idx = self
             .locked_target
-            .and_then(|cur| cands.iter().position(|(t, _)| *t == cur))
-            .map_or(0, |i| (i + 1) % cands.len());
-        self.locked_target = Some(cands[next_idx].0);
+            .and_then(|cur| self.target_cycle_snapshot.iter().position(|&t| t == cur))
+            .map_or(0, |i| (i + 1) % self.target_cycle_snapshot.len());
+        self.locked_target = Some(self.target_cycle_snapshot[next_idx]);
+        self.target_cycle_age = 0.0;
         self.lock_progress = 0.0;
         self.turret_track_lock = 0.0;
         if self.live_audio {
@@ -3959,6 +3859,7 @@ impl StarfighterState {
         }
         self.evade_banner_timer = (self.evade_banner_timer - dt).max(0.0);
         self.onderon_chaos_banner_timer = (self.onderon_chaos_banner_timer - dt).max(0.0);
+        self.target_cycle_age = (self.target_cycle_age + dt).min(99.0);
 
         // Consume one-shot controller edge pulses for this frame while preserving continuous analog state!
         let pad = self.pad_input;
@@ -8887,50 +8788,36 @@ impl StarfighterState {
                     }
                 };
                 // Sleek 4-corner military avionic target bracket (leaves photoreal ships cleanly visible!)
-                // For Supply Frigate Hulls, our dedicated Jedi Starfighter 4-chevron objective tracker draws the
-                // hull frame below, so only draw the tight red inner corner lock when explicitly locked for DS!
+                // Selected targets get an unmistakable glowing RED `TGT` highlight frame!
                 let hs = bsz * 0.5;
-                if !matches!(tid, TargetId::FrigateHull(_)) || is_primary {
-                    let arm = (bsz * 0.28).max(4.5);
-                    let thick = if is_primary { 2.0 } else { 1.2 };
-                    hud.rect(sx - hs, sy - hs, arm, thick, bcol);
-                    hud.rect(sx - hs, sy - hs, thick, arm, bcol);
-                    hud.rect(sx + hs - arm, sy - hs, arm, thick, bcol);
-                    hud.rect(sx + hs - thick, sy - hs, thick, arm, bcol);
-                    hud.rect(sx - hs, sy + hs - thick, arm, thick, bcol);
-                    hud.rect(sx - hs, sy + hs - arm, thick, arm, bcol);
-                    hud.rect(sx + hs - arm, sy + hs - thick, arm, thick, bcol);
-                    hud.rect(sx + hs - thick, sy + hs - arm, thick, arm, bcol);
-                }
+                let arm = (bsz * 0.28).max(4.5);
+                let thick = if is_primary { 2.2 } else { 1.2 };
+                hud.rect(sx - hs, sy - hs, arm, thick, bcol);
+                hud.rect(sx - hs, sy - hs, thick, arm, bcol);
+                hud.rect(sx + hs - arm, sy - hs, arm, thick, bcol);
+                hud.rect(sx + hs - thick, sy - hs, thick, arm, bcol);
+                hud.rect(sx - hs, sy + hs - thick, arm, thick, bcol);
+                hud.rect(sx - hs, sy + hs - arm, thick, arm, bcol);
+                hud.rect(sx + hs - arm, sy + hs - thick, arm, thick, bcol);
+                hud.rect(sx + hs - thick, sy + hs - arm, thick, arm, bcol);
 
-                // Jedi Starfighter-style Electric-Cyan + Amber/Crimson Objective Sub-Markers on every alive
-                // Supply Frigate weapon hardpoint so turrets & missile launchers jump off the hull immediately!
-                if let TargetId::FrigateHardpoint(fi, hi) = tid
-                    && dist < 780.0
-                    && let Some(hp) = self.supply_frigates.get(fi).and_then(|f| f.hardpoints.get(hi))
-                {
-                    let cyan = [0.06, 0.88, 1.0, 0.94];
-                    let sub_col = match hp.kind {
-                        HardpointKind::DefenseTurret => [1.0, 0.30, 0.18, 0.96],
-                        HardpointKind::MissileLauncher => [1.0, 0.78, 0.16, 0.96],
-                    };
-                    let dr = if is_primary { 15.0 } else { 11.5 };
-                    hud.line_px((sx, sy - dr), (sx + dr, sy), 1.8, cyan);
-                    hud.line_px((sx + dr, sy), (sx, sy + dr), 1.8, cyan);
-                    hud.line_px((sx, sy + dr), (sx - dr, sy), 1.8, cyan);
-                    hud.line_px((sx - dr, sy), (sx, sy - dr), 1.8, cyan);
-                    hud.rect(sx - 2.2, sy - 2.2, 4.4, 4.4, sub_col);
-                    if !is_primary {
-                        let tag = match hp.kind {
-                            HardpointKind::DefenseTurret => "TURRET",
-                            HardpointKind::MissileLauncher => "MSL",
-                        };
-                        hud.text_centered(sx, sy + dr + 4.0, 0.96, sub_col, tag);
-                        if hp_frac < 0.99 {
-                            hud.rect(sx - 12.0, sy + dr + 15.0, 24.0, 2.8, [0.08, 0.12, 0.16, 0.85]);
-                            hud.rect(sx - 12.0, sy + dr + 15.0, 24.0 * hp_frac, 2.8, sub_col);
-                        }
-                    }
+                if is_primary {
+                    // Clean Ace Combat-style RED highlight frame + bold `TGT` badge when selected!
+                    let outer_hs = hs + 4.0;
+                    hud.rect_outline(
+                        sx - outer_hs,
+                        sy - outer_hs,
+                        outer_hs * 2.0,
+                        outer_hs * 2.0,
+                        1.4,
+                        [1.0, 0.16, 0.16, 0.72],
+                    );
+                    hud.rect(sx - hs - 34.0, sy - 8.0, 29.0, 15.0, [0.42, 0.03, 0.03, 0.88]);
+                    hud.rect_outline(sx - hs - 34.0, sy - 8.0, 29.0, 15.0, 1.2, iff_locked_red);
+                    hud.text_centered(sx - hs - 19.5, sy - 4.5, 1.04, [1.0, 0.90, 0.90, 1.0], "TGT");
+                } else if matches!(tid, TargetId::FrigateHardpoint(_, _)) && dist < 760.0 {
+                    // Subtle minimal `TGT` tag on mission-target frigate hardpoints (zero big rings/arcs!)
+                    hud.text_centered(sx, sy - hs - 11.0, 0.96, [1.0, 0.34, 0.26, 0.92], "TGT");
                 }
 
                 // Special Gold Outer Diamond around the Named ACE Pilot so you spot the boss instantly!
@@ -9028,7 +8915,7 @@ impl StarfighterState {
                 let right_p = (ax + (ang - 2.45).cos() * 11.0, ay + (ang - 2.45).sin() * 11.0);
                 hud.line_px(tip, left_p, 2.2, iff_locked_red);
                 hud.line_px(tip, right_p, 2.2, iff_locked_red);
-                hud.text_centered(ax, ay + 14.0, 1.2, iff_locked_red, &format!("{}M", dist.round() as u32));
+                hud.text_centered(ax, ay + 14.0, 1.2, iff_locked_red, &format!("TGT {}M", dist.round() as u32));
             }
         }
 
@@ -9072,74 +8959,8 @@ impl StarfighterState {
             }
         }
 
-        // Telos Asteroid Belt: Jedi Starfighter Objective Trackers, Off-Screen Objective Arrows,
-        // Contraband Pods, TSF Arrest Corridor & Royal-Amethyst Undivided Boarding Beacon!
+        // Telos Asteroid Belt 3D World Beacons (Contraband Pods, TSF Arrest Corridor & Purple Undivided Boarding Clamp!)
         if self.is_telos_ambush() {
-            let cam_fwd = (self.cam_look - self.cam_pos).normalize_or_zero();
-            let cam_r = cam_fwd.cross(self.cam_up).normalize_or_zero();
-            let cam_u = cam_r.cross(cam_fwd).normalize_or_zero();
-            let pulse = 0.5 + 0.5 * (self.elapsed * 4.5).sin();
-            for (fi, f) in self.supply_frigates.iter().enumerate() {
-                if f.destroyed || f.escaped {
-                    continue;
-                }
-                let fdist = f.pos.distance(self.player_pos);
-                let h_frac = (f.hull / f.max_hull.max(1.0)).clamp(0.0, 1.0);
-                let s_frac = (f.shield / f.max_shield.max(1.0)).clamp(0.0, 1.0);
-                let wpns = f.alive_hardpoints();
-                let short = if fi == 0 { "IRON LEDGER" } else { "VELVET TARIFF" };
-                let locked_on_frigate = matches!(
-                    self.locked_target,
-                    Some(TargetId::FrigateHull(lfi) | TargetId::FrigateHardpoint(lfi, _)) if lfi == fi
-                );
-                if let Some((fx, fy, true)) = project(f.pos) {
-                    let rad = (44.0 - (fdist / 650.0) * 14.0).clamp(28.0, 44.0);
-                    draw_jsf_objective_tracker(
-                        &mut hud,
-                        fx,
-                        fy,
-                        rad,
-                        h_frac,
-                        s_frac,
-                        f.disarmed,
-                        locked_on_frigate,
-                        pulse,
-                    );
-                    let (hdr_col, hdr_txt) = if f.disarmed {
-                        (
-                            [0.78, 0.48, 1.0, 0.98],
-                            format!("{short}  [DISARMED - BOARD]  {}M", fdist.round() as u32),
-                        )
-                    } else {
-                        (
-                            [0.10, 0.90, 1.0, 0.98],
-                            format!("{short}  [{wpns} WPNS]  {}M", fdist.round() as u32),
-                        )
-                    };
-                    hud.text_centered(fx, fy - rad - 24.0, 1.16, hdr_col, &hdr_txt);
-                } else {
-                    let arrow_tag = if f.disarmed {
-                        if fi == 0 { "BOARD IRON" } else { "VELVET OK" }
-                    } else if fi == 0 {
-                        "IRON [OBJ]"
-                    } else {
-                        "VELV [OBJ]"
-                    };
-                    draw_jsf_objective_arrow(
-                        &mut hud,
-                        self.cam_pos,
-                        cam_fwd,
-                        cam_r,
-                        cam_u,
-                        f.pos,
-                        fdist,
-                        h_frac,
-                        s_frac,
-                        f.disarmed,
-                        arrow_tag,
-                    );
-                }
-            }
             for pod in &self.contraband_pods {
                 if !pod.collected && let Some((px, py, true)) = project(pod.pos) {
                     let g = [1.0, 0.80, 0.20, 0.96];
@@ -9167,12 +8988,12 @@ impl StarfighterState {
             {
                 let d = self.player_pos.distance(lead.pos).round() as u32;
                 let purp = [0.78, 0.44, 1.0, 0.98];
-                if let Some((bx, by, true)) = project(lead.pos + Vec3::Y * 26.0) {
-                    hud.line_px((bx, by - 16.0), (bx + 16.0, by), 2.2, purp);
-                    hud.line_px((bx + 16.0, by), (bx, by + 16.0), 2.2, purp);
-                    hud.line_px((bx, by + 16.0), (bx - 16.0, by), 2.2, purp);
-                    hud.line_px((bx - 16.0, by), (bx, by - 16.0), 2.2, purp);
-                    hud.text_centered(bx, by - 30.0, 1.20, purp, &format!("[UNDIVIDED] FLY HERE TO BOARD {d}M"));
+                if let Some((bx, by, true)) = project(lead.pos + Vec3::Y * 36.0) {
+                    hud.line_px((bx, by - 14.0), (bx + 14.0, by), 2.2, purp);
+                    hud.line_px((bx + 14.0, by), (bx, by + 14.0), 2.2, purp);
+                    hud.line_px((bx, by + 14.0), (bx - 14.0, by), 2.2, purp);
+                    hud.line_px((bx - 14.0, by), (bx, by - 14.0), 2.2, purp);
+                    hud.text_centered(bx, by - 26.0, 1.16, purp, &format!("[UNDIVIDED] BOARD HERE {d}M"));
                 }
                 if self.boarding_lock_progress > 0.02 {
                     let pct = (self.boarding_lock_progress * 100.0).round() as u32;
@@ -9182,18 +9003,18 @@ impl StarfighterState {
                     hud.text_centered(640.0, 567.0, 1.24, purp, &format!("LOCKING BOARDING CLAMPS (FORCE SIGHT)... {pct}%"));
                 }
             }
-            // Live Tactical Choice Prompt Bar at bottom-center whenever Light Flee or Undivided Board is open!
+            // Live Tactical Choice Prompt Bar cleanly centered between radar (x=190) and bottom-right console (x=968)!
             if self.can_trigger_light_flee() || self.can_trigger_undivided_board() {
                 let mut opts = Vec::new();
                 if self.can_trigger_light_flee() {
-                    opts.push("[J / START+RB] LIGHT: LET FLEE");
+                    opts.push("[J / START+RB] LIGHT: FLEE");
                 }
                 if self.can_trigger_undivided_board() {
-                    opts.push("[K / START+LB / PURPLE RING] UNDIVIDED: BOARD");
+                    opts.push("[K / START+LB / RING] BOARD");
                 }
-                let prompt = opts.join("  |  ");
-                draw_kotor_panel(&mut hud, 220.0, 672.0, 840.0, 32.0, [0.72, 0.44, 1.0, 0.92]);
-                hud.text_centered(640.0, 682.0, 1.14, [0.94, 0.90, 1.0, 1.0], &prompt);
+                let prompt = opts.join("   |   ");
+                draw_kotor_panel(&mut hud, 240.0, 672.0, 692.0, 32.0, [0.72, 0.44, 1.0, 0.92]);
+                hud.text_centered(586.0, 682.0, 1.08, [0.94, 0.90, 1.0, 1.0], &prompt);
             }
         }
 
@@ -9264,10 +9085,12 @@ impl StarfighterState {
             }
             let mode_hint = if self.ambush_phase == AmbushPhase::EscortToTelos {
                 "ESCORT DISARMED SHIPS TO TELOS"
+            } else if self.can_trigger_undivided_board() {
+                "BOARD IRON LEDGER (PURPLE RING)"
             } else if !self.contraband_pods.is_empty() {
                 "DARK: DESTROY ALL & SCOOP PODS"
             } else {
-                "DISARM WPNS (OR KILL HULLS=DS)"
+                "DISARM WPNS (LOCK HULL FOR DS)"
             };
             hud.text(30.0, 154.0, 1.02, [0.76, 0.88, 0.96, 0.90], mode_hint);
         } else {
@@ -9524,8 +9347,7 @@ impl StarfighterState {
             };
             hud.rect_outline(px - 5.5, py - 5.5, 11.0, 11.0, 2.0, ccol);
         }
-        // Telos Ambush Supply Frigates (Jedi Starfighter Cyan-Rimmed Objective Diamonds on Radar!),
-        // Contraband Pods & TSF Arrest Corridor!
+        // Telos Ambush Supply Frigates, Contraband Pods & TSF Arrest Corridor on Radar!
         for (fi, f) in self.supply_frigates.iter().enumerate() {
             if f.destroyed || f.escaped {
                 continue;
@@ -9535,20 +9357,14 @@ impl StarfighterState {
                 self.locked_target,
                 Some(TargetId::FrigateHardpoint(lfi, _) | TargetId::FrigateHull(lfi)) if lfi == fi
             );
-            let cyan_obj = [0.06, 0.88, 1.0, 0.98];
-            let core_col = if locked {
+            let col = if locked {
                 col_locked
             } else if f.disarmed {
-                [0.76, 0.44, 1.0, 0.98]
+                [0.74, 0.42, 1.0, 0.98]
             } else {
-                [1.0, 0.30, 0.22, 0.98]
+                col_hostile
             };
-            hud.line_px((px, py - 7.5), (px + 7.5, py), 1.8, cyan_obj);
-            hud.line_px((px + 7.5, py), (px, py + 7.5), 1.8, cyan_obj);
-            hud.line_px((px, py + 7.5), (px - 7.5, py), 1.8, cyan_obj);
-            hud.line_px((px - 7.5, py), (px, py - 7.5), 1.8, cyan_obj);
-            hud.rect(px - 2.5, py - 2.5, 5.0, 5.0, core_col);
-            hud.text_centered(px, py - 16.0, 0.85, cyan_obj, if fi == 0 { "F1" } else { "F2" });
+            hud.rect_outline(px - 5.0, py - 5.0, 10.0, 10.0, 1.8, col);
         }
         for pod in &self.contraband_pods {
             if !pod.collected {
@@ -11059,9 +10875,9 @@ mod tests {
         );
         use tsl_audio::system::Backend;
 
-        let music_tracks = ["mus_bat_100", "mus_bat_300", "mus_bat_500", "mus_bat_final"];
         let mut missing_music = Vec::new();
-        for m in music_tracks {
+        for mission in StarfighterMission::ALL {
+            let m = space_mission_music(mission);
             let ok = backend.stream(tsl_audio::files::Stream::Music, m, tsl_audio::files::MP3).is_some()
                 || backend.stream(tsl_audio::files::Stream::Music, m, tsl_audio::files::WAV).is_some();
             if !ok {
@@ -11570,5 +11386,25 @@ mod tests {
         sf_ammo.active_ordnance = OrdnanceKind::Concussion;
         sf_ammo.launch_player_ordnance();
         assert!(!sf_ammo.onderon_chaos_triggered, "Failed out-of-ammo launch must not trigger Onderon chaos");
+    }
+
+    #[test]
+    fn telos_cycle_target_reaches_every_fighter_and_hardpoint_without_getting_stuck() {
+        let mut sf = StarfighterState::new(StarfighterMission::TelosExchangeAmbush);
+        let keys = HashSet::new();
+        let mut seen = std::collections::HashSet::new();
+        // Rapidly tap Y (`cycle_target`) while flying & pitching slightly between taps!
+        for step in 0..24 {
+            sf.player_orient = (sf.player_orient * Quat::from_rotation_y(0.03 * (step as f32).sin())).normalize();
+            sf.step(1.0 / 30.0, &keys, false, false);
+            sf.cycle_target();
+            if let Some(tid) = sf.locked_target {
+                seen.insert(tid);
+            }
+        }
+        let fighter_hits = seen.iter().filter(|t| matches!(t, TargetId::Fighter(_))).count();
+        let hp_hits = seen.iter().filter(|t| matches!(t, TargetId::FrigateHardpoint(_, _))).count();
+        assert_eq!(fighter_hits, 8, "Cycling Y must reach ALL 8 enemy planes in the sky (reached {fighter_hits})!");
+        assert_eq!(hp_hits, 8, "Cycling Y must reach ALL 8 frigate hardpoints (reached {hp_hits})!");
     }
 }

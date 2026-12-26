@@ -20,6 +20,7 @@ pub const KEYMAPPING: &str = "Keymapping";
 pub const REDEMPTION: &str = "Redemption Options";
 pub const MODS: &str = "Mods";
 pub const MOD_REDEEMED_COMBAT_KEY: &str = "RedeemedCombat";
+pub const MOD_AUTO_UPDATE_KEY: &str = "AutoUpdate";
 
 /// What the machine can do, which the advanced screens ask the renderer and the sound engine
 /// (AurQueryAntiAliasingMode 2/4/6/8, AurCheckFrameBufferModificationsAvailable
@@ -184,6 +185,8 @@ pub struct ClientOptions {
     pub redeemed_pack_available: bool,
     /// Whether TSLRCM (The Sith Lords Restored Content Mod) was detected in the game installation.
     pub tslrcm_detected: bool,
+    /// Automatic background update check toggle (Options -> Mods; persisted in `[Mods]`, default ON).
+    pub auto_update: bool,
 }
 
 /// Graphics VBO INI keys.
@@ -247,6 +250,7 @@ impl Default for ClientOptions {
             redeemed_combat: false,
             redeemed_pack_available: false,
             tslrcm_detected: false,
+            auto_update: true,
         };
         o.set_defaults();
         o.default_advanced_sound();
@@ -601,6 +605,9 @@ impl ClientOptions {
         if let Some(v) = get(MODS, MOD_REDEEMED_COMBAT_KEY) {
             o.redeemed_combat = v != 0;
         }
+        if let Some(v) = get(MODS, MOD_AUTO_UPDATE_KEY) {
+            o.auto_update = v != 0;
+        }
         o
     }
 
@@ -829,6 +836,43 @@ pub fn save_redeemed_combat_pref(ini: Option<&Path>, enabled: bool) -> std::io::
         }
         let existing = std::fs::read_to_string(path).unwrap_or_default();
         std::fs::write(path, write_entry(&existing, MODS, MOD_REDEEMED_COMBAT_KEY, val))
+    };
+    let user_ini = mods_ini_path();
+    write_to(&user_ini)?;
+    if let Some(path) = ini
+        && path != user_ini.as_path()
+    {
+        write_to(path)?;
+    }
+    Ok(())
+}
+
+/// Reads the persisted `[Mods] AutoUpdate` toggle from an explicit `--ini` file or from the
+/// user-writable [`mods_ini_path`]. Returns `None` when not explicitly saved (defaults to `true`).
+pub fn load_auto_update_pref(ini: Option<&Path>) -> Option<bool> {
+    if let Some(path) = ini
+        && let Ok(text) = std::fs::read_to_string(path)
+        && let Some(v) = value(&text, MODS, MOD_AUTO_UPDATE_KEY)
+    {
+        return Some(atoi(v) != 0);
+    }
+    let user_ini = mods_ini_path();
+    let text = std::fs::read_to_string(user_ini).ok()?;
+    value(&text, MODS, MOD_AUTO_UPDATE_KEY).map(|v| atoi(v) != 0)
+}
+
+/// Persists `[Mods] AutoUpdate=0|1` into the user-writable [`mods_ini_path`] (and also into `ini`
+/// when an explicit `--ini FILE` is active).
+pub fn save_auto_update_pref(ini: Option<&Path>, enabled: bool) -> std::io::Result<()> {
+    let val = if enabled { "1" } else { "0" };
+    let write_to = |path: &Path| -> std::io::Result<()> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let existing = std::fs::read_to_string(path).unwrap_or_default();
+        std::fs::write(path, write_entry(&existing, MODS, MOD_AUTO_UPDATE_KEY, val))
     };
     let user_ini = mods_ini_path();
     write_to(&user_ini)?;

@@ -376,8 +376,34 @@ impl Backend for MixerBackend {
         if let Some(c) = self.streams.get(&key) {
             return c.clone();
         }
-        let clip = open_stream(&mut self.files, folder, name, restype)
-            .map(|(_, pcm)| Clip { name: key.1.clone(), rate: pcm.rate, channels: pcm.channels, length_ms: pcm.duration_ms().max(1), pcm: Some(Arc::new(pcm)) });
+        let clip = if let Some(rest) = name.strip_prefix("jsf:") {
+            let (scx_name, fallback) = match rest.split_once('|') {
+                Some((s, fb)) => (s.trim(), fb.trim()),
+                None => (rest.trim(), ""),
+            };
+            if let Some(pcm) = crate::jsf_stream::load_scx_pcm(scx_name) {
+                Some(Clip {
+                    name: key.1.clone(),
+                    rate: pcm.rate,
+                    channels: pcm.channels,
+                    length_ms: pcm.duration_ms().max(1),
+                    pcm: Some(Arc::new(pcm)),
+                })
+            } else if !fallback.is_empty() {
+                open_stream(&mut self.files, folder, fallback, restype).map(|(_, pcm)| Clip {
+                    name: fallback.to_ascii_lowercase(),
+                    rate: pcm.rate,
+                    channels: pcm.channels,
+                    length_ms: pcm.duration_ms().max(1),
+                    pcm: Some(Arc::new(pcm)),
+                })
+            } else {
+                None
+            }
+        } else {
+            open_stream(&mut self.files, folder, name, restype)
+                .map(|(_, pcm)| Clip { name: key.1.clone(), rate: pcm.rate, channels: pcm.channels, length_ms: pcm.duration_ms().max(1), pcm: Some(Arc::new(pcm)) })
+        };
         if clip.is_none() && !name.is_empty() {
             self.missing.push(format!("{}/{}.{} (stream)", folder.folder(), key.1, restype.extension().unwrap_or("?")));
         }

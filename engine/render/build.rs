@@ -1,4 +1,5 @@
-//! Embeds the Sacred Heart Windows application icon (`assets/redemption.ico`) into `redemption.exe`
+//! Embeds build version/commit metadata (`REDEMPTION_RELEASE_VERSION`, `REDEMPTION_GIT_REV`)
+//! and the Sacred Heart Windows application icon (`assets/redemption.ico`) into `redemption.exe`
 //! on Windows MSVC targets using the Windows SDK resource compiler (`rc.exe`).
 
 use std::env;
@@ -9,6 +10,34 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=assets/redemption.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../VERSION");
+    println!("cargo:rerun-if-env-changed=REDEMPTION_RELEASE_VERSION");
+
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let repo_root = manifest_dir.parent().and_then(Path::parent).unwrap_or(&manifest_dir);
+
+    let release_version = env::var("REDEMPTION_RELEASE_VERSION")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            fs::read_to_string(repo_root.join("VERSION"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string()));
+    println!("cargo:rustc-env=REDEMPTION_RELEASE_VERSION={release_version}");
+
+    let git_rev = Command::new("git")
+        .args(["-C", &repo_root.to_string_lossy(), "rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    println!("cargo:rustc-env=REDEMPTION_GIT_REV={git_rev}");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -17,7 +46,6 @@ fn main() {
         return;
     }
 
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let ico = manifest_dir.join("assets").join("redemption.ico");
     if !ico.exists() {
         println!("cargo:warning=icon file {} not found; skipping exe icon embedding", ico.display());
