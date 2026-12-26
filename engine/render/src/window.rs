@@ -1432,6 +1432,12 @@ pub trait PlaytestHook {
         Vec::new()
     }
 
+    /// Drains simulation object IDs of low-HP surrendering superbosses (e.g. Peragus Hangar
+    /// `pr_106_boss`) so `PlayUi` can launch their authentic KOTOR II surrender dialogue cutscene.
+    fn take_sim_surrenders(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
+
     /// Party companions currently driven by the real-time combat controller (`(sim_id, pos, facing_rad)`).
     /// Empty out of combat so `PlaySim` resumes native follow formation cleanly.
     fn active_combat_companions(&self) -> Vec<(u32, Vec3, f32)> {
@@ -2013,9 +2019,13 @@ impl Viewer {
         // so toggling `F7` mid-fight preserves exact kills, damage, and Force expenditure seamlessly!
         if !enabled {
             let kills = pt.take_sim_kills();
+            let surrenders = pt.take_sim_surrenders();
             let vitals = pt.take_sim_vitals_sync();
             let enemy_hps = pt.take_sim_enemy_hp_sync();
             if let Some(o) = self.overlay.as_mut() {
+                for surr_id in surrenders {
+                    o.trigger_sim_boss_surrender(surr_id, &mut self.scene);
+                }
                 for killed_id in kills {
                     o.kill_sim_creature(killed_id, &mut self.scene);
                 }
@@ -2553,6 +2563,11 @@ impl Viewer {
                     self.playtest_title = suffix;
                     if let Some(a) = &self.active {
                         a.window.set_title(&format!("{}{}", self.title, self.playtest_title));
+                    }
+                }
+                for surr_id in pt.take_sim_surrenders() {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.trigger_sim_boss_surrender(surr_id, &mut self.scene);
                     }
                 }
                 for killed_id in pt.take_sim_kills() {

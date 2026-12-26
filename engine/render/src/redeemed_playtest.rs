@@ -69,11 +69,12 @@ use crate::redeemed_gunfu::{
 };
 use crate::redeemed_hud::{
     ACTION_BAR_SLOTS, ActionBarHit, ActionBarSlotSnap, ActionBarSnap, ActionSlotCategory,
-    BTN_RESET_RECT, BTN_RESUME_RECT, BlasterBoltVfx, CALLOUTS, DamagePopupHud, EnemyHudInfo,
+    BTN_RESET_RECT, BTN_RESUME_RECT, BlasterBoltVfx, BossSurrenderChoiceHud,
+    BossSurrenderCutsceneHud, CALLOUTS, DamagePopupHud, EnemyHudInfo,
     EnemyTelegraphVisual, FORCE_JUMP_TOGGLE_RECT, FirePoolVfx, FontAtlasData, ForceBoltVfx,
     ForceWaveRingVfx, GoreParticleVfx, HudSnapshot, ImpactSparkBurstVfx, ImpactVfxKind,
-    KotorIconAtlas, MenuBuildContext, MoltenFireballVfx, QUICK_WEAPON_LOADOUTS, RadialWheelState,
-    RedeemedUiRenderer, ScorchMarkVisual, TAB_ARENA_RECT,
+    JumpSlamTelegraphVfx, KotorIconAtlas, MenuBuildContext, MoltenFireballVfx,
+    QUICK_WEAPON_LOADOUTS, RadialWheelState, RedeemedUiRenderer, ScorchMarkVisual, TAB_ARENA_RECT,
     TAB_AUDIO_RECT, TAB_CTRL_RECT, TAB_FORCE_RECT, TAB_KBM_RECT, TAB_MOVE_RECT, TAB_STATS_RECT,
     UI_H, UI_W, WheelStyle, arena_diff_minus_rect, arena_diff_plus_rect, arena_diff_track_rect,
     arena_gore_toggle_rect, arena_mode_btn_rect, arena_opponent_card_rect,
@@ -82,7 +83,7 @@ use crate::redeemed_hud::{
     build_weapon_loadout_btn_rect, force_form_btn_rect, force_loadout_row_rect,
     force_loadout_slot_btn_rect, force_loadout_tier_btn_rect, hit_test_action_bar, key_row_rect,
     load_kotor_font, load_kotor_icon_atlas, rect_contains, stat_minus_rect, stat_plus_rect,
-    stat_row_rect,
+    stat_row_rect, surrender_choice_hit_test,
 };
 
 /// Canonical player actor ID for `RedeemedAnimController` & `HitstopCoordinator`.
@@ -3543,6 +3544,13 @@ pub(crate) const FURNACE_BARK_KNOCKDOWN: &str =
     "STAY DOWN!! THE ROCK WON'T STOP SCREAMING UNTIL YOU STOP MOVING!!";
 pub(crate) const FURNACE_BARK_DEFEAT: &str =
     "...quiet. Finally... no more fire... thank...";
+pub(crate) const FURNACE_BARK_SURRENDER: &str =
+    "[SHUDDERING STATIC] ...STOP... MY DRILLS WON'T OBEY... THE DARKNESS IS BURNING ME ALIVE. END IT... OR TURN ME OFF... PLEASE...";
+
+/// Hard minimum wall-clock seconds between ANY two combat barks from Prototype Mining Droid
+/// (well above 5.0 s — guarantees zero rapid-fire barking even across phase milestones; only
+/// the one-time Surrender Cutscene / Defeat whisper bypasses this floor).
+pub(crate) const FURNACE_BARK_MIN_GAP_S: f32 = 9.0;
 
 /// Maps each Prototype Furnace Droid bark line to its synthesized deep bassy robotic voice WAV
 /// resref (`pr_fd_bark_01`..`pr_fd_bark_09` in `pack/override/`).
@@ -3559,7 +3567,7 @@ pub(crate) fn furnace_bark_voice_resref(line: &str) -> &'static str {
         "pr_fd_bark_05"
     } else if line == FURNACE_BARK_OVERHEAT {
         "pr_fd_bark_06"
-    } else if line == FURNACE_BARK_LOW_HP {
+    } else if line == FURNACE_BARK_LOW_HP || line == FURNACE_BARK_SURRENDER {
         "pr_fd_bark_07"
     } else if line == FURNACE_BARK_KNOCKDOWN {
         "pr_fd_bark_08"
@@ -3567,6 +3575,32 @@ pub(crate) fn furnace_bark_voice_resref(line: &str) -> &'static str {
         "pr_fd_bark_09"
     } else {
         "pr_fd_bark_01"
+    }
+}
+
+/// Measured playback duration (seconds) of each `pr_fd_bark_01..09.wav` (24 kHz 16-bit mono)
+/// so the cooldown accounts for the full spoken line PLUS generous quiet breathing room afterwards.
+pub(crate) fn furnace_bark_audio_duration_s(line: &str) -> f32 {
+    if line == FURNACE_BARK_AWAKE {
+        7.4
+    } else if line == FURNACE_BARK_CHARGE {
+        8.6
+    } else if line == FURNACE_BARK_DRILL {
+        7.0
+    } else if line == FURNACE_BARK_FIREBALL {
+        6.5
+    } else if line == FURNACE_BARK_FLAME {
+        7.2
+    } else if line == FURNACE_BARK_OVERHEAT {
+        6.0
+    } else if line == FURNACE_BARK_LOW_HP || line == FURNACE_BARK_SURRENDER {
+        7.8
+    } else if line == FURNACE_BARK_KNOCKDOWN {
+        7.1
+    } else if line == FURNACE_BARK_DEFEAT {
+        5.5
+    } else {
+        7.0
     }
 }
 
@@ -3673,6 +3707,34 @@ pub(crate) enum FurnaceDroidPhase {
     BackdashFlame,
     /// Aggressive lateral thruster-skate drift (`pr_fd_skate_l` / `pr_fd_skate_r` -> `crun`) flanking & pressuring between bursts!
     LateralSkateReset,
+    /// Thruster Jump & Slam windup (`0.55 s`): squats, spools twin back ion thrusters, locks walkmesh-clamped impact zone!
+    JumpTelegraph,
+    /// Thruster Jump & Slam parabolic 3D flight (`0.62 s`, `3.25 m` apex): soars overhead with twin downward ion plumes & slams drills into the floor!
+    JumpAirborne,
+    /// Post-impact crater-pullout recovery window (`0.75 s`) after `JumpAirborne` slam!
+    JumpSlamRecovery,
+    /// Low-HP (`<= 20%`) Surrender kneel state while player chooses Light Side / Dark Side / Undivided fate!
+    Surrendered,
+}
+
+/// The 3 moral resolutions in the Prototype Mining Droid's low-HP surrender cutscene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BossSurrenderChoice {
+    /// Light Side: shut the droid down peacefully.
+    LightShutdown,
+    /// Dark Side: overload and destroy the droid violently.
+    DarkDestroy,
+    /// Undivided: walk away and leave the droid to its fate.
+    UndividedLeave,
+}
+
+/// Interactive letterboxed Arena surrender cutscene state (`106per` uses authentic `.dlg` `pr_106_surr`).
+#[derive(Clone, Debug)]
+pub(crate) struct BossSurrenderCutsceneState {
+    pub enemy_idx: usize,
+    pub selected_idx: usize,
+    pub outcome: Option<(BossSurrenderChoice, String, f32)>,
+    pub saved_cam_yaw_override: Option<f32>,
 }
 
 /// Per-boss runtime state for `EnemyArchetype::PrototypeFurnaceDroid`.
@@ -3695,6 +3757,13 @@ pub(crate) struct FurnaceDroidState {
     pub lateral_duration_s: f32,
     pub melee_pressure_s: f32,
     pub stagger_duration_s: f32,
+    pub jump_start_pos: Vec3,
+    pub jump_target_pos: Vec3,
+    pub jump_peak_height: f32,
+    pub jump_slam_cd_s: f32,
+    pub jump_impact_fired: bool,
+    pub surrender_triggered: bool,
+    pub surrender_resolved: bool,
     pub awake_scream_fired: bool,
     pub breakdown_40_fired: bool,
     pub defeat_bark_fired: bool,
@@ -3722,6 +3791,13 @@ impl FurnaceDroidState {
             lateral_duration_s: 1.35,
             melee_pressure_s: 0.0,
             stagger_duration_s: 1.55,
+            jump_start_pos: Vec3::ZERO,
+            jump_target_pos: Vec3::ZERO,
+            jump_peak_height: 3.25,
+            jump_slam_cd_s: 6.0,
+            jump_impact_fired: false,
+            surrender_triggered: false,
+            surrender_resolved: false,
             awake_scream_fired: false,
             breakdown_40_fired: false,
             defeat_bark_fired: false,
@@ -4036,6 +4112,8 @@ impl SparringEnemy {
                 FurnaceDroidPhase::RamTelegraph
                     | FurnaceDroidPhase::RamCharge
                     | FurnaceDroidPhase::DrillSlam
+                    | FurnaceDroidPhase::JumpTelegraph
+                    | FurnaceDroidPhase::JumpAirborne
             ) || (f.phase == FurnaceDroidPhase::DrillCombo
                 && f.drill_finisher_slam
                 && f.drill_hits_fired == 2)
@@ -6694,6 +6772,9 @@ pub struct RedeemedPlaytest {
     /// Simulation object IDs of slain real module hostiles (e.g. Kinrath) queued for KOTOR II
     /// `EffectDeath` + lootable body-bag spawning in `PlayUi`.
     pending_sim_kills: Vec<u32>,
+    /// Campaign simulation IDs of low-HP surrendering superbosses (e.g. `pr_106_boss`) drained
+    /// by `PlaytestHook::take_sim_surrenders()` so `PlayUi` launches their authentic `.dlg` cutscene!
+    pending_sim_surrenders: Vec<u32>,
     /// Live non-lethal enemy `(sim_id, current_hp)` updates synced back to `tsl-sim` so toggling
     /// `F7` mid-fight preserves exact damage in Classic Combat mode.
     pending_sim_enemy_hps: Vec<(u32, i16)>,
@@ -6723,9 +6804,17 @@ pub struct RedeemedPlaytest {
     pub(crate) furnace_fireballs: Vec<FurnaceFireball>,
     /// Live lingering molten floor fire pools spawned by detonated `FurnaceFireball`s.
     pub(crate) furnace_fire_pools: Vec<FurnaceFirePool>,
-    /// Haunting screaming-sentience subtitle bark `(text, remaining_s)` + breathing cooldown.
+    /// Haunting screaming-sentience subtitle bark `(text, remaining_s)` + rate-limited cooldown.
     boss_scream_bark: Option<(String, f32)>,
     boss_scream_cooldown_s: f32,
+    /// `hud_clock_s` timestamp of the last boss bark (enforces hard `>= FURNACE_BARK_MIN_GAP_S` floor!).
+    last_boss_bark_time_s: f32,
+    /// Active floor-plane crimson impact zones for Prototype Mining Droid's Thruster Jump & Slam.
+    active_jump_slam_targets: Vec<JumpSlamTelegraphVfx>,
+    /// Interactive Arena Sandbox letterboxed low-HP surrender cutscene state.
+    pub(crate) boss_surrender_cutscene: Option<BossSurrenderCutsceneState>,
+    /// Most recent resolved Arena surrender choice (for verification & post-choice feedback).
+    pub(crate) last_arena_surrender_choice: Option<BossSurrenderChoice>,
     /// Queued vanilla KOTOR II top-menu `CSWGuiBarkBubble` request drained by `PlaytestHook::take_bark_request`.
     pending_vanilla_bark: Option<(String, f32)>,
     /// Queued real inventory medical/stim/repair item resref drained by `PlaytestHook::take_medpac_use_request`.
@@ -9967,6 +10056,7 @@ impl RedeemedPlaytest {
             last_cast_power: ForcePower::Push,
             pending_force_cast: None,
             pending_sim_kills: Vec::new(),
+            pending_sim_surrenders: Vec::new(),
             pending_sim_enemy_hps: Vec::new(),
             action_bar_hovered: None,
             action_bar_pressed: None,
@@ -9985,6 +10075,10 @@ impl RedeemedPlaytest {
             furnace_fire_pools: Vec::new(),
             boss_scream_bark: None,
             boss_scream_cooldown_s: 0.0,
+            last_boss_bark_time_s: -100.0,
+            active_jump_slam_targets: Vec::new(),
+            boss_surrender_cutscene: None,
+            last_arena_surrender_choice: None,
             pending_vanilla_bark: None,
             pending_medpac_use: None,
             pending_mine_use: None,
@@ -17778,6 +17872,9 @@ impl RedeemedPlaytest {
         self.furnace_fire_pools.clear();
         self.boss_scream_bark = None;
         self.boss_scream_cooldown_s = 0.0;
+        self.last_boss_bark_time_s = -100.0;
+        self.active_jump_slam_targets.clear();
+        self.boss_surrender_cutscene = None;
         self.pending_vanilla_bark = None;
         self.placed_mines.clear();
         self.stim_buff_s = 0.0;
@@ -17889,18 +17986,45 @@ impl RedeemedPlaytest {
         duration_s: f32,
         force_priority: bool,
     ) -> bool {
-        if !force_priority {
-            let still_showing = self.boss_scream_bark.as_ref().is_some_and(|(_, rem)| *rem > 0.05);
-            if still_showing || self.boss_scream_cooldown_s > 0.0 {
+        self.trigger_boss_scream_bark_ex(line, boss_pos, duration_s, force_priority, false)
+    }
+
+    /// Fires a rate-limited Prototype Mining Droid voice bark + subtitle.
+    ///
+    /// Enforces a hard minimum silence gap (`FURNACE_BARK_MIN_GAP_S = 9.0 s`, strictly > 5 s!)
+    /// even across combat milestones so the droid never chatters rapidly, and spaces ambient
+    /// combat barks `~16–23 s` apart (accounting for each 5.5–8.6 s WAV's full playback + >=10.5 s
+    /// quiet breathing room). Only the one-time Surrender Cutscene or Defeat whisper sets
+    /// `bypass_rate_limit = true`.
+    fn trigger_boss_scream_bark_ex(
+        &mut self,
+        line: &str,
+        boss_pos: Vec3,
+        duration_s: f32,
+        force_priority: bool,
+        bypass_rate_limit: bool,
+    ) -> bool {
+        if !bypass_rate_limit {
+            let since_last = self.hud_clock_s - self.last_boss_bark_time_s;
+            if since_last < FURNACE_BARK_MIN_GAP_S {
                 return false;
             }
+            if !force_priority {
+                let still_showing = self.boss_scream_bark.as_ref().is_some_and(|(_, rem)| *rem > 0.05);
+                if still_showing || self.boss_scream_cooldown_s > 0.0 {
+                    return false;
+                }
+            }
         }
+        self.last_boss_bark_time_s = self.hud_clock_s;
         self.boss_scream_bark = Some((line.to_string(), duration_s));
-        // Space non-milestone barks organically (~13.5–17.5 s apart) so the droid speaks only
-        // once in a while instead of chaining lines back-to-back; milestone lines (Awakening,
-        // 40% HP breakdown, Defeat) keep a generous 11.5 s buffer before the next ambient bark.
+        let audio_dur = furnace_bark_audio_duration_s(line);
         let jitter = ((self.vfx_seed_counter.wrapping_mul(7) % 9) as f32) * 0.5; // 0.0..4.0 s
-        self.boss_scream_cooldown_s = if force_priority { 11.5 } else { 13.5 + jitter };
+        self.boss_scream_cooldown_s = if force_priority {
+            audio_dur + 7.5
+        } else {
+            audio_dur + 10.5 + jitter
+        };
         self.pending_vanilla_bark = Some((format!("PROTOTYPE MINING DROID: {line}"), duration_s));
         let voice_resref = furnace_bark_voice_resref(line);
         tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
@@ -17910,6 +18034,327 @@ impl RedeemedPlaytest {
             pitch: 0.0,
         });
         true
+    }
+
+    /// Initiates the low-HP (`<= 20%`) surrender sequence for Prototype Mining Droid:
+    /// - Clears active fireballs/flames/telegraphs and drops the droid into kneeling sparking submission.
+    /// - In Campaign (`106per`, `is_module_hostile`), queues `pending_sim_surrenders` so `PlayUi`
+    ///   launches the authentic letterboxed KOTOR II `.dlg` (`pr_106_surr`) with Light / Dark / Undivided choices.
+    /// - In Arena Sandbox (`601dan`), launches the interactive letterboxed `BossSurrenderCutsceneState`
+    ///   directly in-engine with dramatic framing and all 3 moral outcomes!
+    fn begin_furnace_boss_surrender(
+        &mut self,
+        idx: usize,
+        enemy_sim_id: Option<u32>,
+        scene: &mut Scene,
+        player_pos: Vec3,
+    ) {
+        let Some(e) = self.enemies.get(idx) else {
+            return;
+        };
+        let e_inst = e.instance;
+        let e_pos = e.pos;
+        let is_campaign = e.is_module_hostile;
+
+        // Clear all active hazards & unblockable VFX so the player is 100% safe during the cutscene.
+        self.furnace_flame_jets.clear();
+        self.furnace_fireballs.clear();
+        self.furnace_fire_pools.clear();
+        self.active_telegraphs.clear();
+        self.active_jump_slam_targets.clear();
+        self.player_burn_s = 0.0;
+        self.player_knockdown_s = 0.0;
+        delete_all_vfx(scene, On::Instance(e_inst), UNBLOCKABLE_TELEGRAPH_VFX);
+
+        // Face the player cleanly and drop into kneeling/damaged surrender stance with sputtering sparks.
+        let to_p = (player_pos - e_pos).truncate();
+        if to_p.length_squared() > 1e-4 {
+            let face = to_p.y.atan2(to_p.x);
+            self.enemies[idx].facing = face;
+            scene.set_transform(e_inst, e_pos, face - std::f32::consts::FRAC_PI_2);
+        }
+        set_enemy_animation_snappy_ex(
+            scene,
+            e_inst,
+            FurnaceBossClip::Stagger.candidates(),
+            0.12,
+            false,
+            0.75,
+            true,
+        );
+        for k in 0..14u32 {
+            let a = (k as f32 / 14.0) * std::f32::consts::TAU;
+            self.push_furnace_particle(GoreParticleVfx {
+                pos: e_pos + Vec3::Z * 1.45,
+                vel: Vec3::new(a.cos() * 2.8, a.sin() * 2.8, 1.4 + (k % 3) as f32 * 0.5),
+                age_s: 0.0,
+                max_age_s: 0.55,
+                color: if k % 2 == 0 {
+                    [0.44, 0.86, 1.0, 0.98]
+                } else {
+                    [1.0, 0.54, 0.10, 0.96]
+                },
+                size: 3.8,
+                is_ember: true,
+                is_smoke: false,
+            });
+        }
+        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+            sound: "al_droidspark".to_string(),
+            at: e_pos.to_array(),
+            group: 14,
+            pitch: -0.10,
+        });
+        self.queue_rumble(0.65, 0.75, 140);
+
+        if is_campaign {
+            if let Some(oid) = enemy_sim_id
+                .or_else(|| scene.instances.get(e_inst).and_then(|i| i.placed.object).map(|o| o.0))
+            {
+                scene.set_external_control(e_inst, false);
+                self.pending_sim_surrenders.push(oid);
+                println!("redeemed FURNACE BOSS: low-HP surrender triggered -> launching 106per pr_106_surr cutscene ({oid:#x})!");
+                return;
+            }
+        }
+
+        // Arena Sandbox interactive letterboxed surrender cutscene!
+        self.trigger_boss_scream_bark_ex(FURNACE_BARK_SURRENDER, e_pos, 6.0, true, true);
+        self.boss_surrender_cutscene = Some(BossSurrenderCutsceneState {
+            enemy_idx: idx,
+            selected_idx: 0,
+            outcome: None,
+            saved_cam_yaw_override: self.cam_yaw_override,
+        });
+        self.wheel.open = false;
+        self.held_wasd = [false; 4];
+        self.guard_key_held = false;
+        self.guard_pad_held = false;
+        self.guard_active = false;
+        println!("redeemed FURNACE BOSS: Arena low-HP surrender cutscene opened (Light / Dark / Undivided)!");
+    }
+
+    /// Frames the cinematic camera onto the kneeling surrendering Prototype Mining Droid and ticks
+    /// the post-choice closing narration timer until dismissal.
+    fn step_arena_boss_surrender_cutscene(&mut self, real_dt: f32, scene: &mut Scene, play: &mut Play) {
+        let Some(enemy_idx) = self.boss_surrender_cutscene.as_ref().map(|s| s.enemy_idx) else {
+            return;
+        };
+        if let Some(e) = self.enemies.get(enemy_idx) {
+            let e_pos = e.pos;
+            let e_inst = e.instance;
+            let to_boss = (e_pos - play.player.pos).truncate();
+            if to_boss.length_squared() > 1e-4 {
+                let face_yaw = to_boss.y.atan2(to_boss.x);
+                play.player.facing = face_yaw;
+                // Swing follow camera cleanly behind the Exile's right shoulder looking directly at the kneeling droid!
+                let target_cam_yaw = yaw_of(to_boss) + 18.0;
+                self.cam_yaw_override = Some(target_cam_yaw);
+                play.follow.yaw = target_cam_yaw;
+            }
+            // Keep gentle sputtering malfunction sparks rising while awaiting the player's verdict
+            if self.boss_surrender_cutscene.as_ref().is_some_and(|s| s.outcome.is_none())
+                && ((scene.time / 0.14) as u32) != (((scene.time - real_dt).max(0.0) / 0.14) as u32)
+            {
+                self.vfx_seed_counter = self.vfx_seed_counter.wrapping_add(1);
+                let a = (self.vfx_seed_counter as f32) * 2.39996;
+                self.push_furnace_particle(GoreParticleVfx {
+                    pos: e_pos + Vec3::new(a.cos() * 0.25, a.sin() * 0.25, 1.55),
+                    vel: Vec3::new(a.cos() * 1.4, a.sin() * 1.4, 1.3),
+                    age_s: 0.0,
+                    max_age_s: 0.42,
+                    color: if self.vfx_seed_counter % 2 == 0 {
+                        [0.44, 0.86, 1.0, 0.94]
+                    } else {
+                        [1.0, 0.48, 0.08, 0.92]
+                    },
+                    size: 3.2,
+                    is_ember: true,
+                    is_smoke: false,
+                });
+                set_enemy_animation_snappy(scene, e_inst, FurnaceBossClip::Meditate.candidates(), 0.24);
+            }
+        }
+        let mut auto_close = false;
+        if let Some(sc) = self.boss_surrender_cutscene.as_mut()
+            && let Some((_, _, ref mut elapsed)) = sc.outcome
+        {
+            *elapsed += real_dt;
+            if *elapsed >= 3.8 {
+                auto_close = true;
+            }
+        }
+        if auto_close {
+            self.close_arena_boss_surrender_cutscene();
+        }
+    }
+
+    /// Executes the player's chosen Light Side / Dark Side / Undivided verdict in the Arena
+    /// surrender cutscene (with matching Force VFX, audio, droid animation, and banner!).
+    pub(crate) fn resolve_arena_boss_surrender(
+        &mut self,
+        choice: BossSurrenderChoice,
+        scene: &mut Scene,
+        _play: Option<&mut Play>,
+    ) {
+        let Some(enemy_idx) = self
+            .boss_surrender_cutscene
+            .as_ref()
+            .filter(|s| s.outcome.is_none())
+            .map(|s| s.enemy_idx)
+        else {
+            return;
+        };
+        let Some(e) = self.enemies.get(enemy_idx) else {
+            self.close_arena_boss_surrender_cutscene();
+            return;
+        };
+        let e_inst = e.instance;
+        let e_pos = e.pos;
+        self.last_arena_surrender_choice = Some(choice);
+        self.stats.upgrade_points = self.stats.upgrade_points.saturating_add(1);
+
+        let outcome_text = match choice {
+            BossSurrenderChoice::LightShutdown => {
+                if let Some(f) = self.enemies[enemy_idx].furnace_droid.as_mut() {
+                    f.surrender_resolved = true;
+                    f.phase = FurnaceDroidPhase::Surrendered;
+                }
+                self.enemies[enemy_idx].aggro = EnemyAggroState::Idle;
+                set_enemy_animation_snappy(scene, e_inst, FurnaceBossClip::Meditate.candidates(), 0.28);
+                self.force_waves.push(ForceWaveRingVfx {
+                    origin: e_pos + Vec3::Z * 1.25,
+                    age_s: 0.0,
+                    lifetime_s: 0.72,
+                    max_radius: 4.8,
+                });
+                for k in 0..16u32 {
+                    let a = (k as f32 / 16.0) * std::f32::consts::TAU;
+                    self.push_furnace_particle(GoreParticleVfx {
+                        pos: e_pos + Vec3::Z * 1.65,
+                        vel: Vec3::new(a.cos() * 1.6, a.sin() * 1.6, 1.9),
+                        age_s: 0.0,
+                        max_age_s: 0.75,
+                        color: [0.46, 0.84, 1.0, 0.95],
+                        size: 4.0,
+                        is_ember: true,
+                        is_smoke: false,
+                    });
+                }
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                    sound: "gui_actuse".to_string(),
+                    at: e_pos.to_array(),
+                    group: 14,
+                    pitch: -0.12,
+                });
+                self.trigger_boss_scream_bark_ex(FURNACE_BARK_DEFEAT, e_pos, 4.8, true, true);
+                self.show_banner("LIGHT SIDE GAINED  //  PROTOTYPE MINING DROID SHUT DOWN PEACEFULLY", 3.2);
+                "[You calm the fractured core and pull the main breaker. Its furnace dims to a gentle amber glow as silence finally returns.]".to_string()
+            }
+            BossSurrenderChoice::DarkDestroy => {
+                if let Some(f) = self.enemies[enemy_idx].furnace_droid.as_mut() {
+                    f.surrender_resolved = true;
+                    f.defeat_bark_fired = true;
+                }
+                self.enemies[enemy_idx].hp = 0;
+                self.enemies[enemy_idx].aggro = EnemyAggroState::Idle;
+                self.enemies[enemy_idx].dead_respawn_s = None;
+                let _ = scene.add_visual_effect(&VfxRequest {
+                    visual: 4004,
+                    once: true,
+                    on: On::Point(e_pos + Vec3::Z * 1.35),
+                    other: None,
+                    source_flag: 0,
+                    target_flag: 0,
+                    size: None,
+                });
+                self.force_waves.push(ForceWaveRingVfx {
+                    origin: e_pos + Vec3::Z * 1.15,
+                    age_s: 0.0,
+                    lifetime_s: 0.65,
+                    max_radius: 5.6,
+                });
+                for k in 0..28u32 {
+                    let a = (k as f32 / 28.0) * std::f32::consts::TAU;
+                    let spd = 4.5 + (k % 4) as f32 * 1.6;
+                    self.push_furnace_particle(GoreParticleVfx {
+                        pos: e_pos + Vec3::Z * 1.45,
+                        vel: Vec3::new(a.cos() * spd, a.sin() * spd, 2.5 + (k % 3) as f32 * 1.1),
+                        age_s: 0.0,
+                        max_age_s: 0.65,
+                        color: if k % 2 == 0 {
+                            [1.0, 0.24, 0.06, 0.99]
+                        } else {
+                            [1.0, 0.84, 0.22, 0.98]
+                        },
+                        size: 5.0,
+                        is_ember: true,
+                        is_smoke: false,
+                    });
+                }
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                    sound: "cb_ht_blastleth1".to_string(),
+                    at: e_pos.to_array(),
+                    group: 14,
+                    pitch: -0.22,
+                });
+                if scene
+                    .play_once(
+                        e_inst,
+                        FurnaceBossClip::Die.candidates(),
+                        FurnaceBossClip::Dead.candidates(),
+                        &[],
+                    )
+                    .is_none()
+                {
+                    scene.set_animation(e_inst, FurnaceBossClip::Dead.candidates());
+                }
+                self.trigger_boss_scream_bark_ex(FURNACE_BARK_DEFEAT, e_pos, 4.8, true, true);
+                self.queue_rumble(1.0, 1.0, 260);
+                self.show_banner("DARK SIDE GAINED  //  PROTOTYPE MINING DROID VIOLENTLY DESTROYED", 3.2);
+                "[You force its overloaded furnace past critical mass. Superheated slag and shattered iron erupt across the deck as the machine collapses into smoking ruin.]".to_string()
+            }
+            BossSurrenderChoice::UndividedLeave => {
+                if let Some(f) = self.enemies[enemy_idx].furnace_droid.as_mut() {
+                    f.surrender_resolved = true;
+                    f.phase = FurnaceDroidPhase::Surrendered;
+                }
+                self.enemies[enemy_idx].aggro = EnemyAggroState::Idle;
+                set_enemy_animation_snappy(scene, e_inst, FurnaceBossClip::Meditate.candidates(), 0.28);
+                for k in 0..16u32 {
+                    let a = (k as f32 / 16.0) * std::f32::consts::TAU;
+                    self.push_furnace_particle(GoreParticleVfx {
+                        pos: e_pos + Vec3::Z * 1.50,
+                        vel: Vec3::new(a.cos() * 1.8, a.sin() * 1.8, 1.6),
+                        age_s: 0.0,
+                        max_age_s: 0.72,
+                        color: [0.68, 0.30, 0.96, 0.95],
+                        size: 4.0,
+                        is_ember: true,
+                        is_smoke: false,
+                    });
+                }
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                    sound: "al_droidspark".to_string(),
+                    at: e_pos.to_array(),
+                    group: 14,
+                    pitch: -0.18,
+                });
+                self.show_banner("UNDIVIDED PATH  //  LEFT THE MINING DROID TO ITS FATE", 3.2);
+                "[Neither mercy nor cruelty claims it. You step back and leave the broken machine to whatever peace or ruin the Force wills for it.]".to_string()
+            }
+        };
+
+        if let Some(sc) = self.boss_surrender_cutscene.as_mut() {
+            sc.outcome = Some((choice, outcome_text, 0.0));
+        }
+        println!("redeemed FURNACE BOSS: Arena surrender resolved -> {choice:?}!");
+    }
+
+    fn close_arena_boss_surrender_cutscene(&mut self) {
+        if let Some(sc) = self.boss_surrender_cutscene.take() {
+            self.cam_yaw_override = sc.saved_cam_yaw_override;
+        }
     }
 
     /// Pushes a 3D furnace/drill/thruster particle into `gore_particles` with generous 360-particle ceiling.
@@ -18230,51 +18675,61 @@ impl RedeemedPlaytest {
             }
         }
 
-        // 2. Crackling 3D Blue-White Electric Lightning Arcs (`ForceBoltVfx`) during Awakening,
-        //    RamTelegraph, RamCharge, and OverheatStagger (ONLY while Aggro; DOUBLED below 50% HP)!
+        // 2. Crisp 3D Blue-White Tesla Coil Lightning Arcs (`ForceBoltVfx`) anchored cleanly to the
+        //    twin upper shoulder copper capacitor coils & rear ion thruster collars (leaves the roaring
+        //    molten furnace chest unobstructed!).
+        let coil_r = torso_pos - fwd * 0.34 + right * 0.38 + Vec3::Z * 0.84;
+        let coil_l = torso_pos - fwd * 0.34 - right * 0.38 + Vec3::Z * 0.84;
         if emit_lightning && e_is_aggro {
-            let elec_blue = [0.42, 0.86, 1.0, 0.98];
-            let elec_white = [0.76, 0.94, 1.0, 0.99];
+            let elec_blue = [0.42, 0.86, 1.0, 0.96];
+            let elec_white = [0.76, 0.94, 1.0, 0.98];
             match phase {
                 FurnaceDroidPhase::Awakening => {
-                    self.push_force_bolt(back_thruster_r, r_shoulder, elec_blue, 0.14, 3);
-                    self.push_force_bolt(back_thruster_l, l_shoulder, elec_white, 0.14, 3);
+                    self.push_force_bolt(coil_l, coil_r, elec_blue, 0.14, 1);
+                    if seed % 2 == 0 {
+                        self.push_force_bolt(coil_r, back_thruster_r, elec_white, 0.12, 1);
+                    } else {
+                        self.push_force_bolt(coil_l, back_thruster_l, elec_white, 0.12, 1);
+                    }
                 }
-                FurnaceDroidPhase::RamTelegraph => {
-                    self.push_force_bolt(back_thruster_r, r_shoulder, elec_blue, 0.14, 3);
-                    self.push_force_bolt(back_thruster_l, l_shoulder, elec_white, 0.14, 3);
-                    self.push_force_bolt(r_shoulder, l_shoulder, elec_blue, 0.12, 2);
+                FurnaceDroidPhase::RamTelegraph | FurnaceDroidPhase::JumpTelegraph => {
+                    self.push_force_bolt(coil_l, coil_r, elec_white, 0.13, 1);
+                    self.push_force_bolt(coil_r, back_thruster_r, elec_blue, 0.12, 1);
+                    self.push_force_bolt(coil_l, back_thruster_l, elec_blue, 0.12, 1);
                     if enraged {
-                        self.push_force_bolt(back_thruster_r, r_drill, elec_white, 0.14, 3);
-                        self.push_force_bolt(back_thruster_l, l_drill, elec_blue, 0.14, 3);
+                        self.push_force_bolt(coil_r, r_shoulder + Vec3::Z * 0.18, elec_white, 0.11, 1);
                     }
                 }
                 FurnaceDroidPhase::RamCharge => {
                     let trail_r = back_thruster_r - fwd * 1.85 + Vec3::Z * 0.18;
                     let trail_l = back_thruster_l - fwd * 1.85 + Vec3::Z * 0.18;
-                    self.push_force_bolt(r_shoulder, trail_r, elec_blue, 0.13, 3);
-                    self.push_force_bolt(l_shoulder, trail_l, elec_white, 0.13, 3);
-                    if enraged {
-                        self.push_force_bolt(r_drill, back_thruster_r - fwd * 2.4, elec_blue, 0.14, 3);
-                        self.push_force_bolt(l_drill, back_thruster_l - fwd * 2.4, elec_white, 0.14, 3);
-                    }
+                    self.push_force_bolt(coil_r, trail_r, elec_blue, 0.12, 2);
+                    self.push_force_bolt(coil_l, trail_l, elec_white, 0.12, 2);
                 }
-                FurnaceDroidPhase::OverheatStagger => {
+                FurnaceDroidPhase::JumpAirborne => {
+                    self.push_force_bolt(coil_l, coil_r, elec_blue, 0.12, 1);
+                    self.push_force_bolt(back_thruster_r, back_thruster_r - Vec3::Z * 1.6, elec_white, 0.10, 1);
+                    self.push_force_bolt(back_thruster_l, back_thruster_l - Vec3::Z * 1.6, elec_blue, 0.10, 1);
+                }
+                FurnaceDroidPhase::OverheatStagger | FurnaceDroidPhase::Surrendered => {
                     if seed % 2 == 0 {
-                        self.push_force_bolt(r_shoulder, torso_pos + Vec3::Z * 0.25, elec_blue, 0.14, 2);
+                        self.push_force_bolt(coil_r, r_shoulder + Vec3::Z * 0.15, elec_blue, 0.14, 1);
                     } else {
-                        self.push_force_bolt(l_shoulder, head_pos, elec_white, 0.14, 2);
+                        self.push_force_bolt(coil_l, l_shoulder + Vec3::Z * 0.15, elec_white, 0.14, 1);
                     }
                 }
                 _ if enraged && seed % 5 == 0 => {
-                    self.push_force_bolt(back_thruster_r, r_shoulder, elec_blue, 0.10, 2);
+                    self.push_force_bolt(coil_l, coil_r, elec_blue, 0.10, 1);
                 }
                 _ => {}
             }
         }
 
         // 3. Spinning Rotary Arm Drills (`rbullet`/`rforearm_g` & `handconjure`/`lforearm_g`) grinding metal sparks!
-        if matches!(phase, FurnaceDroidPhase::DrillCombo | FurnaceDroidPhase::DrillSlam) {
+        if matches!(
+            phase,
+            FurnaceDroidPhase::DrillCombo | FurnaceDroidPhase::DrillSlam | FurnaceDroidPhase::JumpAirborne
+        ) {
             for (h_i, hand_p) in [r_drill, l_drill].into_iter().enumerate() {
                 for k in 0..2u32 {
                     let spin_a = ang + (h_i as f32) * 3.14 + (k as f32) * 1.9;
@@ -18307,6 +18762,8 @@ impl RedeemedPlaytest {
                     | FurnaceDroidPhase::RamCharge
                     | FurnaceDroidPhase::BackdashFlame
                     | FurnaceDroidPhase::LateralSkateReset
+                    | FurnaceDroidPhase::JumpTelegraph
+                    | FurnaceDroidPhase::JumpAirborne
             );
         if thruster_burn {
             let mdir = if move_dir_xy.length_squared() > 1e-4 {
@@ -18314,22 +18771,32 @@ impl RedeemedPlaytest {
             } else {
                 fwd
             };
+            let jump_burn = matches!(phase, FurnaceDroidPhase::JumpTelegraph | FurnaceDroidPhase::JumpAirborne);
             let ram_intense = matches!(
                 phase,
-                FurnaceDroidPhase::RamTelegraph | FurnaceDroidPhase::RamCharge | FurnaceDroidPhase::Awakening
+                FurnaceDroidPhase::RamTelegraph
+                    | FurnaceDroidPhase::RamCharge
+                    | FurnaceDroidPhase::Awakening
+                    | FurnaceDroidPhase::JumpTelegraph
+                    | FurnaceDroidPhase::JumpAirborne
             );
             let intense = ram_intense || phase == FurnaceDroidPhase::BackdashFlame;
 
             // Twin back-thruster plasma cones (`back_thruster_r`, `back_thruster_l`)!
-            let jet_count = if ram_intense { 2u32 } else { 1u32 };
+            let jet_count = if jump_burn { 3u32 } else if ram_intense { 2u32 } else { 1u32 };
             for thruster_p in [back_thruster_r, back_thruster_l] {
                 for k in 0..jet_count {
                     let spd = if ram_intense { 8.5 + (k as f32) * 1.4 } else { 4.6 };
+                    let jet_vel = if jump_burn {
+                        -fwd * (2.2 + (k as f32) * 0.5) - Vec3::Z * (9.5 + (k as f32) * 1.8)
+                    } else {
+                        -fwd * spd + Vec3::Z * (-0.35 + (k as f32) * 0.22)
+                    };
                     self.push_furnace_particle(GoreParticleVfx {
                         pos: thruster_p,
-                        vel: -fwd * spd + Vec3::Z * (-0.35 + (k as f32) * 0.22),
+                        vel: jet_vel,
                         age_s: 0.0,
-                        max_age_s: if ram_intense { 0.30 } else { 0.22 },
+                        max_age_s: if ram_intense { 0.34 } else { 0.22 },
                         color: if ram_intense && k == 0 {
                             [0.82, 0.95, 1.0, 0.98]
                         } else if k == 0 {
@@ -18337,7 +18804,7 @@ impl RedeemedPlaytest {
                         } else {
                             [1.0, 0.34, 0.06, 0.96]
                         },
-                        size: if ram_intense { 5.8 } else { 3.9 },
+                        size: if jump_burn { 6.4 } else if ram_intense { 5.8 } else { 3.9 },
                         is_ember: true,
                         is_smoke: false,
                     });
@@ -19273,6 +19740,35 @@ impl RedeemedPlaytest {
         {
             f.melee_pressure_s += 0.35;
         }
+        // Prototype Mining Droid Low-HP Surrender Interception (`<= 20% HP`, fires ONCE before death!)
+        // Clamps HP cleanly so big crits never skip the surrender cutscene (Light / Dark / Undivided).
+        let mut trigger_furnace_surrender = false;
+        if enemy.archetype == EnemyArchetype::PrototypeFurnaceDroid
+            && enemy.max_hp > 0
+            && (enemy.hp * 100) <= (enemy.max_hp * 20)
+            && enemy.furnace_droid.is_some_and(|f| !f.surrender_triggered)
+        {
+            let clamp_hp = ((enemy.max_hp * 15) / 100).max(1);
+            enemy.hp = enemy.hp.max(clamp_hp);
+            enemy.aggro = EnemyAggroState::Idle;
+            enemy.duel_attack = None;
+            enemy.stagger_s = 0.0;
+            enemy.stun_s = 0.0;
+            enemy.knockback_s = 0.0;
+            enemy.telegraph_vfx_active = false;
+            // Ensure grounded cleanly if interrupted mid-leap!
+            let ground_z = self
+                .walkmesh
+                .ground_height_near(enemy.pos.x, enemy.pos.y, enemy.pos.z, 5.0)
+                .unwrap_or(enemy.spawn_pos.z);
+            enemy.pos.z = ground_z;
+            if let Some(f) = enemy.furnace_droid.as_mut() {
+                f.surrender_triggered = true;
+                f.phase = FurnaceDroidPhase::Surrendered;
+                f.phase_elapsed_s = 0.0;
+            }
+            trigger_furnace_surrender = true;
+        }
         let dummy_reset = enemy.archetype == EnemyArchetype::TrainingDummy && enemy.hp <= 0;
         if dummy_reset {
             enemy.hp = enemy.max_hp;
@@ -19514,6 +20010,10 @@ impl RedeemedPlaytest {
             println!("redeemed FURNACE BOSS: <40% HP sentience breakdown triggered!");
         }
 
+        if trigger_furnace_surrender {
+            self.begin_furnace_boss_surrender(idx, enemy_sim_id, scene, player_pos);
+        }
+
         if !defeated && self.enemies[idx].is_module_hostile {
             if let Some(oid) = enemy_sim_id
                 .or_else(|| scene.instances.get(e_inst).and_then(|i| i.placed.object).map(|o| o.0))
@@ -19560,7 +20060,7 @@ impl RedeemedPlaytest {
             delete_all_vfx(scene, On::Instance(e_inst), 1021);
             delete_all_vfx(scene, On::Instance(e_inst), UNBLOCKABLE_TELEGRAPH_VFX);
             if trigger_furnace_defeat {
-                self.trigger_boss_scream_bark(FURNACE_BARK_DEFEAT, e_pos, 5.0, true);
+                self.trigger_boss_scream_bark_ex(FURNACE_BARK_DEFEAT, e_pos, 5.0, true, true);
                 tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
                     sound: "al_droidspark".to_string(),
                     at: e_pos.to_array(),
@@ -20329,6 +20829,88 @@ impl RedeemedPlaytest {
             self.controls.verbose_hud = on;
             self.menu.controls.verbose_hud = on;
             return true;
+        }
+        if let Some(f_cmd) = lower.strip_prefix("furnace=") {
+            if let Some(boss_idx) = self
+                .enemies
+                .iter()
+                .position(|e| e.archetype == EnemyArchetype::PrototypeFurnaceDroid && e.is_alive())
+            {
+                match f_cmd {
+                    "jump_slam" | "jump" | "slam" => {
+                        let p_pos = play.player.pos;
+                        let e_pos = self.enemies[boss_idx].pos;
+                        let delta = Vec3::new(p_pos.x - e_pos.x, p_pos.y - e_pos.y, 0.0);
+                        let clamped_delta = if delta.length() > 12.0 {
+                            delta.normalize_or_zero() * 12.0
+                        } else {
+                            delta
+                        };
+                        let target = clamp_move_crossing_room_seams(
+                            e_pos,
+                            clamped_delta,
+                            0.50,
+                            &self.walkmesh,
+                            &|x, y| self.walkmesh.ground_height_near(x, y, e_pos.z, 1.5),
+                        );
+                        self.enemies[boss_idx].aggro = EnemyAggroState::Aggro;
+                        let e_inst = self.enemies[boss_idx].instance;
+                        let mut f = self.enemies[boss_idx]
+                            .furnace_droid
+                            .unwrap_or_else(|| FurnaceDroidState::new(1.0));
+                        f.awake_scream_fired = true;
+                        f.phase = FurnaceDroidPhase::JumpTelegraph;
+                        f.phase_elapsed_s = 0.0;
+                        f.jump_start_pos = e_pos;
+                        f.jump_target_pos = target;
+                        f.jump_impact_fired = false;
+                        f.jump_slam_cd_s = 0.0;
+                        self.enemies[boss_idx].furnace_droid = Some(f);
+                        self.enemies[boss_idx].telegraph_vfx_active = true;
+                        set_enemy_animation_snappy_ex(
+                            scene,
+                            e_inst,
+                            FurnaceBossClip::Awaken.candidates(),
+                            0.06,
+                            false,
+                            1.1,
+                            true,
+                        );
+                        self.show_banner("THRUSTER JUMP SLAM!  EVADE [B]!", 1.25);
+                        return true;
+                    }
+                    "surrender" => {
+                        let drop = (self.enemies[boss_idx].hp - (self.enemies[boss_idx].max_hp * 15) / 100).max(1);
+                        self.damage_enemy(
+                            boss_idx,
+                            drop,
+                            false,
+                            true,
+                            false,
+                            "DRIVE",
+                            scene,
+                            play.player.pos,
+                            play.player.facing,
+                        );
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+            return false;
+        }
+        if let Some(s_cmd) = lower.strip_prefix("surrender=") {
+            let choice = match s_cmd {
+                "light" | "ls" | "shutdown" | "peace" => Some(BossSurrenderChoice::LightShutdown),
+                "dark" | "ds" | "destroy" | "violent" => Some(BossSurrenderChoice::DarkDestroy),
+                "undivided" | "purple" | "leave" | "fate" => Some(BossSurrenderChoice::UndividedLeave),
+                _ => None,
+            };
+            if let Some(c) = choice {
+                self.resolve_arena_boss_surrender(c, scene, Some(play));
+                return true;
+            }
+            return false;
         }
         if let Some(dex_str) = lower.strip_prefix("dex=")
             && let Ok(dex) = dex_str.parse::<u8>()
@@ -22805,8 +23387,33 @@ impl RedeemedPlaytest {
             gore_particles: self.gore_particles.clone(),
             telegraphs: self.active_telegraphs.clone(),
             scorch_marks: self.live_scorch_visuals.clone(),
+            jump_slam_targets: self.active_jump_slam_targets.clone(),
             banner,
             boss_scream_bark: self.boss_scream_bark.clone(),
+            surrender_cutscene: self.boss_surrender_cutscene.as_ref().map(|sc| BossSurrenderCutsceneHud {
+                speaker: "Prototype Mining Droid".to_string(),
+                dialogue_line: FURNACE_BARK_SURRENDER.to_string(),
+                selected_idx: sc.selected_idx,
+                choices: [
+                    BossSurrenderChoiceHud {
+                        badge: "[LIGHT SIDE]",
+                        label: "Shut him down peacefully — release the corrupted core into silence.",
+                        accent_rgba: [0.34, 0.78, 1.0, 0.98],
+                    },
+                    BossSurrenderChoiceHud {
+                        badge: "[DARK SIDE]",
+                        label: "Overload his furnace and destroy him violently.",
+                        accent_rgba: [1.0, 0.28, 0.24, 0.98],
+                    },
+                    BossSurrenderChoiceHud {
+                        badge: "[UNDIVIDED]",
+                        label: "Walk away and leave him to his fate.",
+                        accent_rgba: [0.76, 0.44, 1.0, 0.98],
+                    },
+                ],
+                outcome_line: sc.outcome.as_ref().map(|(_, line, _)| line.clone()),
+                use_pad: self.pad_connected && !self.keyboard_active,
+            }),
         }
     }
 
@@ -22839,7 +23446,8 @@ impl RedeemedPlaytest {
             || !self.force_bolts.is_empty()
             || !self.active_bolts.is_empty()
             || !self.furnace_fireballs.is_empty()
-            || !self.furnace_fire_pools.is_empty();
+            || !self.furnace_fire_pools.is_empty()
+            || !self.active_jump_slam_targets.is_empty();
         if !combat_hud_active
             && !show_overlay_bar
             && !has_world_vfx
@@ -22847,6 +23455,7 @@ impl RedeemedPlaytest {
             && !self.wheel.open
             && !self.player_dead
             && self.boss_scream_bark.is_none()
+            && self.boss_surrender_cutscene.is_none()
         {
             return;
         }
@@ -23476,6 +24085,12 @@ impl RedeemedPlaytest {
             if *rem <= 0.0 {
                 self.banner = None;
             }
+        }
+
+        let mut raw_input = raw_input;
+        if self.boss_surrender_cutscene.is_some() {
+            raw_input = Vec2::ZERO;
+            self.step_arena_boss_surrender_cutscene(real_dt, scene, play);
         }
 
         let moving = raw_input.length_squared() > 1e-4 || play.route.is_some();
@@ -25449,6 +26064,12 @@ impl RedeemedPlaytest {
             knock_dir: Vec3,
             raw_dmg: i32,
         }
+        struct PendingFurnaceJumpImpact {
+            enemy_idx: usize,
+            impact_pos: Vec3,
+            inner_dmg: i32,
+            outer_dmg: i32,
+        }
 
         let mut incoming_strikes: Vec<IncomingEnemyStrike> = Vec::new();
         let mut pending_bolts: Vec<PendingBoltSpawn> = Vec::new();
@@ -25457,6 +26078,7 @@ impl RedeemedPlaytest {
         let mut pending_furnace_vfx: Vec<PendingFurnaceVfx> = Vec::new();
         let mut pending_furnace_barks: Vec<PendingFurnaceBark> = Vec::new();
         let mut pending_furnace_rams: Vec<PendingFurnaceRamKnockdown> = Vec::new();
+        let mut pending_furnace_jump_impacts: Vec<PendingFurnaceJumpImpact> = Vec::new();
         let mut pending_furnace_slam_rings: Vec<Vec3> = Vec::new();
         let mut pending_furnace_ram_parry: Option<usize> = None;
         let mut pending_furnace_overheat_fx: Vec<usize> = Vec::new();
@@ -25468,6 +26090,7 @@ impl RedeemedPlaytest {
         let mut any_leashed_this_tick = false;
         let mut perfect_evade = false;
         self.active_telegraphs.clear();
+        self.active_jump_slam_targets.clear();
         self.live_scorch_visuals.clear();
 
         // Precompute initial active Jade-Empire Attack Tokens (up to 2 melee + 1 ranged attacking simultaneously!).
@@ -25782,7 +26405,13 @@ impl RedeemedPlaytest {
             let dist_from_spawn = (e.pos - e.spawn_pos).truncate().length();
             let combat_ai = !is_dummy && (e.is_module_hostile || arena_combat_ai);
             let e_has_los = e.has_los || e.sim_id.is_none();
-            let can_discover = combat_ai && !manual_disengage_active && e.mind_tricked_s <= 0.0 && e_has_los;
+            let furnace_surrendered = e.furnace_droid.is_some_and(|f| f.surrender_triggered);
+            let can_discover = combat_ai
+                && !manual_disengage_active
+                && e.mind_tricked_s <= 0.0
+                && e_has_los
+                && !furnace_surrendered
+                && self.boss_surrender_cutscene.is_none();
             let e_dmg_scale = if e.sim_id.is_some() {
                 if e.is_boss {
                     // Named campaign lieutenants/bosses (e.g. Benok, Loppak Slusk, Luxa, Gamorrean Boss)
@@ -25800,7 +26429,9 @@ impl RedeemedPlaytest {
                 clear_enemy_telegraph_vfx(scene, e);
             }
             let prev_aggro = e.aggro;
-            let next_aggro = if is_dummy {
+            let next_aggro = if furnace_surrendered {
+                EnemyAggroState::Idle
+            } else if is_dummy {
                 if dist_from_spawn > 8.0 && e.time_since_hit_s >= 2.2 {
                     EnemyAggroState::Returning
                 } else if prev_aggro == EnemyAggroState::Returning && dist_from_spawn > ENEMY_RETURN_ARRIVE_M {
@@ -26013,6 +26644,9 @@ impl RedeemedPlaytest {
                     } else if dist > 3.9 {
                         f.melee_pressure_s = (f.melee_pressure_s - dt * 0.8).max(0.0);
                     }
+                    if f.jump_slam_cd_s > 0.0 {
+                        f.jump_slam_cd_s = (f.jump_slam_cd_s - dt).max(0.0);
+                    }
 
                     let enraged_mult = if enraged { 1.16 } else { 1.0 };
                     let diff_spd_mult =
@@ -26222,6 +26856,70 @@ impl RedeemedPlaytest {
                         );
                     };
 
+                    let enter_jump_telegraph = |f_st: &mut FurnaceDroidState,
+                                                e_ref: &mut SparringEnemy,
+                                                barks: &mut Vec<PendingFurnaceBark>,
+                                                sc: &mut Scene,
+                                                wm: &TslWalkmeshClamp| {
+                        f_st.phase = FurnaceDroidPhase::JumpTelegraph;
+                        f_st.phase_elapsed_s = 0.0;
+                        f_st.jump_start_pos = e_ref.pos;
+                        f_st.jump_impact_fired = false;
+                        f_st.jump_peak_height = 3.25;
+                        let raw_delta = Vec3::new(player_pos.x - e_ref.pos.x, player_pos.y - e_ref.pos.y, 0.0);
+                        let max_leap = 12.2;
+                        let clamped_delta = if raw_delta.length() > max_leap {
+                            raw_delta.normalize_or_zero() * max_leap
+                        } else {
+                            raw_delta
+                        };
+                        let e_z = e_ref.pos.z;
+                        f_st.jump_target_pos = clamp_move_crossing_room_seams(
+                            e_ref.pos,
+                            clamped_delta,
+                            0.50,
+                            wm,
+                            &|x, y| wm.ground_height_near(x, y, e_z, 1.5),
+                        );
+                        e_ref.telegraph_vfx_active = true;
+                        let _ = sc.add_visual_effect(&VfxRequest {
+                            visual: UNBLOCKABLE_TELEGRAPH_VFX,
+                            once: false,
+                            on: On::Instance(e_ref.instance),
+                            other: None,
+                            source_flag: 0,
+                            target_flag: 0,
+                            size: None,
+                        });
+                        barks.push(PendingFurnaceBark {
+                            line: FURNACE_BARK_KNOCKDOWN,
+                            pos: e_ref.pos,
+                            duration_s: 3.4,
+                            force_priority: false,
+                        });
+                        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                            sound: "pr_fd_ion_boost".to_string(),
+                            at: e_ref.pos.to_array(),
+                            group: 13,
+                            pitch: 0.14,
+                        });
+                        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                            sound: "al_droidspark".to_string(),
+                            at: e_ref.pos.to_array(),
+                            group: 14,
+                            pitch: 0.28,
+                        });
+                        set_enemy_animation_snappy_ex(
+                            sc,
+                            e_ref.instance,
+                            FurnaceBossClip::Awaken.candidates(),
+                            0.06,
+                            false,
+                            1.10,
+                            true,
+                        );
+                    };
+
                     let enter_overheat = |f_st: &mut FurnaceDroidState,
                                           e_ref: &mut SparringEnemy,
                                           sc: &mut Scene,
@@ -26295,6 +26993,14 @@ impl RedeemedPlaytest {
                                     e.instance,
                                     FurnaceBossClip::SkateFwd.candidates(),
                                     0.10,
+                                );
+                            } else if f.jump_slam_cd_s <= 0.0 && (3.8..=12.2).contains(&dist) {
+                                enter_jump_telegraph(
+                                    &mut f,
+                                    e,
+                                    &mut pending_furnace_barks,
+                                    scene,
+                                    &self.walkmesh,
                                 );
                             } else if e.attack_counter % 3 == 2 && dist >= 6.0 {
                                 enter_fireball_belch(&mut f, e, &mut pending_furnace_barks, scene);
@@ -26699,14 +27405,168 @@ impl RedeemedPlaytest {
                                 });
                             }
                             if f.phase_elapsed_s >= 0.95 {
-                                // After creating dramatic distance, choose FireballBelch OR Lightning Ram!
+                                // After creating dramatic distance, choose Jump & Slam, FireballBelch, OR Lightning Ram!
                                 e.attack_counter = e.attack_counter.wrapping_add(1);
-                                if e.attack_counter % 2 == 1 {
+                                if f.jump_slam_cd_s <= 0.0 && e.attack_counter % 3 == 0 && (3.5..=12.2).contains(&dist) {
+                                    enter_jump_telegraph(
+                                        &mut f,
+                                        e,
+                                        &mut pending_furnace_barks,
+                                        scene,
+                                        &self.walkmesh,
+                                    );
+                                } else if e.attack_counter % 2 == 1 {
                                     enter_fireball_belch(&mut f, e, &mut pending_furnace_barks, scene);
                                 } else {
                                     enter_ram_telegraph(&mut f, e, &mut pending_furnace_barks, scene);
                                 }
                             }
+                        }
+                        FurnaceDroidPhase::JumpTelegraph => {
+                            // Track the player cleanly for the first 0.32 s while squatting & spooling ion thrusters!
+                            if f.phase_elapsed_s < 0.32 {
+                                let raw_delta = Vec3::new(player_pos.x - e.pos.x, player_pos.y - e.pos.y, 0.0);
+                                let clamped_delta = if raw_delta.length() > 12.2 {
+                                    raw_delta.normalize_or_zero() * 12.2
+                                } else {
+                                    raw_delta
+                                };
+                                let e_z = e.pos.z;
+                                f.jump_target_pos = clamp_move_crossing_room_seams(
+                                    e.pos,
+                                    clamped_delta,
+                                    0.50,
+                                    &self.walkmesh,
+                                    &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.5),
+                                );
+                            }
+                            let to_tgt = (f.jump_target_pos - e.pos).truncate();
+                            if to_tgt.length_squared() > 1e-4 {
+                                e.facing = to_tgt.y.atan2(to_tgt.x);
+                            }
+                            self.active_jump_slam_targets.push(JumpSlamTelegraphVfx {
+                                pos: f.jump_target_pos,
+                                radius: 2.45,
+                                progress_01: (f.phase_elapsed_s / 1.17).clamp(0.0, 0.48),
+                            });
+                            if f.phase_elapsed_s >= 0.55 {
+                                f.phase = FurnaceDroidPhase::JumpAirborne;
+                                f.phase_elapsed_s = 0.0;
+                                f.jump_start_pos = e.pos;
+                                f.jump_impact_fired = false;
+                                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                                    sound: "v_imp_frcpush".to_string(),
+                                    at: e.pos.to_array(),
+                                    group: 13,
+                                    pitch: -0.20,
+                                });
+                                set_enemy_animation_snappy_ex(
+                                    scene,
+                                    e.instance,
+                                    FurnaceBossClip::LightningRam.candidates(),
+                                    0.05,
+                                    false,
+                                    1.25,
+                                    false,
+                                );
+                            }
+                        }
+                        FurnaceDroidPhase::JumpAirborne => {
+                            const AIR_DURATION_S: f32 = 0.62;
+                            let t = (f.phase_elapsed_s / AIR_DURATION_S).clamp(0.0, 1.0);
+                            let xy = f.jump_start_pos.truncate().lerp(f.jump_target_pos.truncate(), t);
+                            let base_z = f.jump_start_pos.z + (f.jump_target_pos.z - f.jump_start_pos.z) * t;
+                            let arc_z = 4.0 * f.jump_peak_height * t * (1.0 - t);
+                            e.pos = Vec3::new(xy.x, xy.y, base_z + arc_z);
+                            let to_tgt = (f.jump_target_pos - f.jump_start_pos).truncate();
+                            if to_tgt.length_squared() > 1e-4 {
+                                e.facing = to_tgt.y.atan2(to_tgt.x);
+                            }
+                            moving_duel = true;
+                            // Mid-descent: cock both helical drills overhead for the earth-shattering slam!
+                            if t >= 0.45 && t < 0.58 {
+                                set_enemy_animation_snappy_ex(
+                                    scene,
+                                    e.instance,
+                                    FurnaceBossClip::DrillSlam.candidates(),
+                                    0.06,
+                                    false,
+                                    1.15,
+                                    false,
+                                );
+                            }
+                            self.active_jump_slam_targets.push(JumpSlamTelegraphVfx {
+                                pos: f.jump_target_pos,
+                                radius: 2.45,
+                                progress_01: (0.48 + t * 0.52).clamp(0.0, 1.0),
+                            });
+                            if t >= 1.0 && !f.jump_impact_fired {
+                                f.jump_impact_fired = true;
+                                f.jump_slam_cd_s = if enraged { 5.5 } else { 7.5 };
+                                let ground_z = self
+                                    .walkmesh
+                                    .ground_height_near(
+                                        f.jump_target_pos.x,
+                                        f.jump_target_pos.y,
+                                        f.jump_target_pos.z,
+                                        2.5,
+                                    )
+                                    .unwrap_or(f.jump_target_pos.z);
+                                e.pos = Vec3::new(f.jump_target_pos.x, f.jump_target_pos.y, ground_z);
+                                clear_enemy_telegraph_vfx(scene, e);
+                                let impact_dist = (player_pos - e.pos).truncate().length();
+                                if impact_dist <= 2.45 && player_invuln {
+                                    e.memory.player_evades_seen += 1;
+                                    perfect_evade = true;
+                                    pending_furnace_jump_impacts.push(PendingFurnaceJumpImpact {
+                                        enemy_idx: idx,
+                                        impact_pos: e.pos,
+                                        inner_dmg: 0,
+                                        outer_dmg: 0,
+                                    });
+                                    enter_overheat(
+                                        &mut f,
+                                        e,
+                                        scene,
+                                        1.55,
+                                        &mut pending_furnace_overheat_fx,
+                                        &mut pending_furnace_popups,
+                                        "JUMP SLAM EVADED! CORE EXPOSED 1.5X!",
+                                    );
+                                } else {
+                                    pending_furnace_jump_impacts.push(PendingFurnaceJumpImpact {
+                                        enemy_idx: idx,
+                                        impact_pos: e.pos,
+                                        inner_dmg: ((42.0 * dmg_scale).round() as i32).max(16),
+                                        outer_dmg: ((24.0 * dmg_scale).round() as i32).max(10),
+                                    });
+                                    f.phase = FurnaceDroidPhase::JumpSlamRecovery;
+                                    f.phase_elapsed_s = 0.0;
+                                    e.attack_counter = e.attack_counter.wrapping_add(1);
+                                }
+                            }
+                        }
+                        FurnaceDroidPhase::JumpSlamRecovery => {
+                            // Brief crater-pullout punish window (`0.75 s`) before skating back into flow!
+                            if f.phase_elapsed_s >= 0.75 {
+                                if dist <= 3.2 {
+                                    enter_backdash_flame(&mut f, e, &mut pending_furnace_barks, scene);
+                                } else {
+                                    f.lateral_skate_dir = -f.lateral_skate_dir;
+                                    f.lateral_duration_s = if enraged { 0.85 } else { 1.15 };
+                                    f.phase = FurnaceDroidPhase::LateralSkateReset;
+                                    f.phase_elapsed_s = 0.0;
+                                }
+                            }
+                        }
+                        FurnaceDroidPhase::Surrendered => {
+                            // Kneeling / slumped non-hostile surrender pose — never attacks!
+                            set_enemy_animation_snappy(
+                                scene,
+                                e.instance,
+                                FurnaceBossClip::Meditate.candidates(),
+                                0.22,
+                            );
                         }
                         FurnaceDroidPhase::LateralSkateReset => {
                             if f.melee_pressure_s > 2.0 {
@@ -27567,7 +28427,7 @@ impl RedeemedPlaytest {
             }
 
             if !rising {
-                let furnace_in_action = e.furnace_droid.is_some_and(|f| {
+                    let furnace_in_action = e.furnace_droid.is_some_and(|f| {
                     matches!(
                         f.phase,
                         FurnaceDroidPhase::Awakening
@@ -27578,6 +28438,10 @@ impl RedeemedPlaytest {
                             | FurnaceDroidPhase::DrillSlam
                             | FurnaceDroidPhase::FireballBelch
                             | FurnaceDroidPhase::BackdashFlame
+                            | FurnaceDroidPhase::JumpTelegraph
+                            | FurnaceDroidPhase::JumpAirborne
+                            | FurnaceDroidPhase::JumpSlamRecovery
+                            | FurnaceDroidPhase::Surrendered
                     )
                 });
                 if is_creature_droid
@@ -27631,8 +28495,12 @@ impl RedeemedPlaytest {
                 }
             }
 
-            // Enforce walkmesh-clamped personal-space capsule EXCEPT while player is airborne mid-Vault!
-            if !player_vault_airborne {
+            // Enforce walkmesh-clamped personal-space capsule EXCEPT while player is airborne mid-Vault
+            // OR while Prototype Mining Droid is soaring mid-air during JumpAirborne!
+            let furnace_airborne = e
+                .furnace_droid
+                .is_some_and(|f| f.phase == FurnaceDroidPhase::JumpAirborne);
+            if !player_vault_airborne && !furnace_airborne {
                 let max_push = (dt * 9.0).max(0.24);
                 let living_sep = if matches!(self.controller.combo.wield(), WeaponWield::Unarmed | WeaponWield::UnarmedStyle) {
                     SPARRING_MIN_SEP_UNARMED_M
@@ -27660,6 +28528,8 @@ impl RedeemedPlaytest {
                         | FurnaceDroidPhase::RamCharge
                         | FurnaceDroidPhase::DrillSlam
                         | FurnaceDroidPhase::DrillCombo
+                        | FurnaceDroidPhase::JumpTelegraph
+                        | FurnaceDroidPhase::JumpAirborne
                 ))
             {
                 let unblockable = matches!(
@@ -27667,17 +28537,26 @@ impl RedeemedPlaytest {
                     FurnaceDroidPhase::RamTelegraph
                         | FurnaceDroidPhase::RamCharge
                         | FurnaceDroidPhase::DrillSlam
+                        | FurnaceDroidPhase::JumpTelegraph
+                        | FurnaceDroidPhase::JumpAirborne
                 ) || (f.phase == FurnaceDroidPhase::DrillCombo
                     && f.drill_finisher_slam
                     && f.drill_hits_fired == 2);
                 let prog = match f.phase {
                     FurnaceDroidPhase::RamTelegraph => (f.phase_elapsed_s / 0.42).clamp(0.0, 1.0),
-                    FurnaceDroidPhase::RamCharge => 1.0,
+                    FurnaceDroidPhase::RamCharge | FurnaceDroidPhase::JumpAirborne => 1.0,
+                    FurnaceDroidPhase::JumpTelegraph => (f.phase_elapsed_s / 0.55).clamp(0.0, 1.0),
                     FurnaceDroidPhase::DrillSlam => (f.phase_elapsed_s / 0.40).clamp(0.0, 1.0),
                     _ => (f.phase_elapsed_s / 0.26).clamp(0.0, 1.0),
                 };
                 let fwd = Vec3::new(e.facing.cos(), e.facing.sin(), 0.0);
-                let anchor = if matches!(f.phase, FurnaceDroidPhase::RamTelegraph | FurnaceDroidPhase::RamCharge) {
+                let anchor = if matches!(
+                    f.phase,
+                    FurnaceDroidPhase::RamTelegraph
+                        | FurnaceDroidPhase::RamCharge
+                        | FurnaceDroidPhase::JumpTelegraph
+                        | FurnaceDroidPhase::JumpAirborne
+                ) {
                     find_node_world_pos(scene, e.instance, &["head_g", "head", "torso_g"])
                         .unwrap_or_else(|| e.pos + fwd * 0.40 + Vec3::Z * 2.05)
                 } else {
@@ -27820,6 +28699,174 @@ impl RedeemedPlaytest {
         }
         for fb in pending_furnace_fireballs {
             self.spawn_furnace_fireball(fb.owner_idx, fb.origin, fb.target, fb.spread_rad, fb.dmg, scene);
+        }
+        // Resolve Thruster Jump & Slam crater impacts: dual expanding shockwaves, lingering molten
+        // fire crater, flying slag sparks, inner knockdown crush, outer shockwave blast, camera shake!
+        for jmp in pending_furnace_jump_impacts {
+            let ip = jmp.impact_pos;
+            self.force_waves.push(ForceWaveRingVfx {
+                origin: ip + Vec3::Z * 0.16,
+                age_s: 0.0,
+                lifetime_s: 0.44,
+                max_radius: 2.8,
+            });
+            self.force_waves.push(ForceWaveRingVfx {
+                origin: ip + Vec3::Z * 0.12,
+                age_s: 0.0,
+                lifetime_s: 0.62,
+                max_radius: 5.2,
+            });
+            let _ = scene.add_visual_effect(&VfxRequest {
+                visual: 4004,
+                once: true,
+                on: On::Point(ip + Vec3::Z * 0.45),
+                other: None,
+                source_flag: 0,
+                target_flag: 0,
+                size: None,
+            });
+            for k in 0..24u32 {
+                let a = (k as f32 / 24.0) * std::f32::consts::TAU;
+                let spd = 4.2 + (k % 4) as f32 * 1.4;
+                self.push_furnace_particle(GoreParticleVfx {
+                    pos: ip + Vec3::Z * 0.24,
+                    vel: Vec3::new(a.cos() * spd, a.sin() * spd, 2.4 + (k % 3) as f32 * 1.1),
+                    age_s: 0.0,
+                    max_age_s: 0.56,
+                    color: if k % 3 == 0 {
+                        [1.0, 0.92, 0.36, 0.99]
+                    } else if k % 3 == 1 {
+                        [1.0, 0.38, 0.06, 0.98]
+                    } else {
+                        [0.24, 0.15, 0.12, 0.72]
+                    },
+                    size: if k % 3 == 2 { 6.2 } else { 4.6 },
+                    is_ember: k % 3 != 2,
+                    is_smoke: k % 3 == 2,
+                });
+            }
+            if self.furnace_fire_pools.len() >= 14 {
+                self.furnace_fire_pools.remove(0);
+            }
+            self.furnace_fire_pools.push(FurnaceFirePool {
+                pos: ip,
+                radius: 2.0,
+                remaining_s: 4.5,
+                max_duration_s: 4.5,
+                tick_cd: 0.35,
+                owner_idx: jmp.enemy_idx,
+                from_deflected_fireball: false,
+            });
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                sound: "cb_ht_blastleth1".to_string(),
+                at: ip.to_array(),
+                group: 14,
+                pitch: -0.24,
+            });
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                sound: "v_imp_frcpush".to_string(),
+                at: ip.to_array(),
+                group: 13,
+                pitch: -0.28,
+            });
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                sound: "al_burnmetal".to_string(),
+                at: ip.to_array(),
+                group: 14,
+                pitch: -0.14,
+            });
+            let push_dir = (player_pos - ip).truncate().normalize_or_zero();
+            play.follow.add_combat_impulse(Vec3::new(push_dir.x, push_dir.y, -0.5).normalize_or_zero(), 0.085, 0.28);
+            self.queue_rumble(1.0, 1.0, 260);
+            // Knock back nearby party companions inside crater shockwave!
+            for comp in &mut self.companion_brains {
+                let d_comp = (comp.brain.pos - ip).truncate();
+                if d_comp.length() <= 3.6 {
+                    let cd = d_comp.normalize_or_zero();
+                    let cz = comp.brain.pos.z;
+                    let pushed = clamp_move_crossing_room_seams(
+                        comp.brain.pos,
+                        Vec3::new(cd.x * 1.6, cd.y * 1.6, 0.0),
+                        0.40,
+                        &self.walkmesh,
+                        &|x, y| self.walkmesh.ground_height_near(x, y, cz, 1.2),
+                    );
+                    comp.brain.sync_position(pushed);
+                    comp.action_anim_s = 0.90;
+                }
+            }
+            if !self.player_dead && !player_invuln && (jmp.inner_dmg > 0 || jmp.outer_dmg > 0) {
+                let p_dist = (player_pos - ip).truncate().length();
+                if p_dist <= 2.45 && jmp.inner_dmg > 0 {
+                    if self.guard_active {
+                        self.clear_guard_for_action();
+                    }
+                    let vs_primary = locked_idx == Some(jmp.enemy_idx);
+                    let dealt = self.stats.compute_incoming_damage_typed(
+                        jmp.inner_dmg,
+                        active_form,
+                        vs_primary,
+                        false,
+                        DamageKind::PhysicalMelee,
+                        false,
+                        true,
+                        self.effective_player_dr_pct(passives.inner_strength_or_ignore_pain_dr_pct),
+                    );
+                    self.stats.hp = (self.stats.hp - dealt as f32).max(0.0);
+                    self.stats.out_of_combat_s = 0.0;
+                    self.sim_vitals_dirty = true;
+                    if let Some(p_i) = player_inst && dealt > 0 {
+                        self.apply_player_hit_trauma(scene, p_i, false, true);
+                    }
+                    if self.stats.hp <= 0.0 {
+                        self.trigger_player_death("PROTOTYPE MINING DROID (JUMP SLAM)", scene, Some(play));
+                    } else {
+                        self.popups.push(DamagePopupHud {
+                            world_pos: player_pos + Vec3::Z * 1.95,
+                            text: format!("CRATER SLAM -{dealt}"),
+                            is_crit: true,
+                            is_force: false,
+                            is_heavy: true,
+                            age_s: 0.0,
+                            lifetime_s: 1.35,
+                        });
+                        self.apply_player_knockdown(
+                            1.05,
+                            Vec3::new(push_dir.x, push_dir.y, 0.0),
+                            scene,
+                            play,
+                        );
+                    }
+                } else if p_dist <= 4.65 && jmp.outer_dmg > 0 {
+                    let vs_primary = locked_idx == Some(jmp.enemy_idx);
+                    let dealt = self.stats.compute_incoming_damage_typed(
+                        jmp.outer_dmg,
+                        active_form,
+                        vs_primary,
+                        false,
+                        DamageKind::PhysicalMelee,
+                        false,
+                        true,
+                        self.effective_player_dr_pct(passives.inner_strength_or_ignore_pain_dr_pct),
+                    );
+                    self.stats.hp = (self.stats.hp - dealt as f32).max(0.0);
+                    self.stats.out_of_combat_s = 0.0;
+                    self.sim_vitals_dirty = true;
+                    if self.stats.hp <= 0.0 {
+                        self.trigger_player_death("PROTOTYPE MINING DROID (SHOCKWAVE)", scene, Some(play));
+                    } else {
+                        self.popups.push(DamagePopupHud {
+                            world_pos: player_pos + Vec3::Z * 1.85,
+                            text: format!("SHOCKWAVE -{dealt}"),
+                            is_crit: false,
+                            is_force: false,
+                            is_heavy: true,
+                            age_s: 0.0,
+                            lifetime_s: 1.25,
+                        });
+                    }
+                }
+            }
         }
         for ring_p in pending_furnace_slam_rings {
             self.force_waves.push(ForceWaveRingVfx {
@@ -30118,6 +31165,9 @@ impl RedeemedPlaytest {
         self.player_ground_burn_tick_s = 0.0;
         self.boss_scream_bark = None;
         self.boss_scream_cooldown_s = 0.0;
+        self.last_boss_bark_time_s = -100.0;
+        self.active_jump_slam_targets.clear();
+        self.boss_surrender_cutscene = None;
         self.pending_vanilla_bark = None;
         self.pending_medpac_use = None;
         self.pending_mine_use = None;
@@ -30221,6 +31271,9 @@ impl RedeemedPlaytest {
         self.furnace_fire_pools.clear();
         self.boss_scream_bark = None;
         self.boss_scream_cooldown_s = 0.0;
+        self.last_boss_bark_time_s = -100.0;
+        self.active_jump_slam_targets.clear();
+        self.boss_surrender_cutscene = None;
         self.pending_vanilla_bark = None;
         self.placed_mines.clear();
         self.stim_buff_s = 0.0;
@@ -30511,6 +31564,10 @@ impl PlaytestHook for RedeemedPlaytest {
         std::mem::take(&mut self.pending_sim_kills)
     }
 
+    fn take_sim_surrenders(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.pending_sim_surrenders)
+    }
+
     fn take_interact_door_request(&mut self) -> bool {
         if !self.live_enabled {
             self.pending_interact_door = false;
@@ -30603,6 +31660,36 @@ impl PlaytestHook for RedeemedPlaytest {
         if self.player_dead {
             if PadBind::A.just_pressed(&prev, &now) || PadBind::X.just_pressed(&prev, &now) {
                 self.respawn_player(scene, play);
+            }
+            return true;
+        }
+
+        // 1c. Interactive Arena Prototype Mining Droid Low-HP Surrender Cutscene (D-Pad + A).
+        if self.boss_surrender_cutscene.is_some() {
+            let outcome_active = self.boss_surrender_cutscene.as_ref().is_some_and(|s| s.outcome.is_some());
+            if outcome_active {
+                if PadBind::A.just_pressed(&prev, &now) || PadBind::B.just_pressed(&prev, &now) {
+                    self.close_arena_boss_surrender_cutscene();
+                }
+            } else {
+                let d_up = PadBind::DPadUp.just_pressed(&prev, &now) || (now.left.1 > 0.65 && prev.left.1 <= 0.65);
+                let d_dn = PadBind::DPadDown.just_pressed(&prev, &now) || (now.left.1 < -0.65 && prev.left.1 >= -0.65);
+                if let Some(sc) = self.boss_surrender_cutscene.as_mut() {
+                    if d_up {
+                        sc.selected_idx = (sc.selected_idx + 2) % 3;
+                    } else if d_dn {
+                        sc.selected_idx = (sc.selected_idx + 1) % 3;
+                    }
+                }
+                if PadBind::A.just_pressed(&prev, &now) {
+                    let sel = self.boss_surrender_cutscene.as_ref().map_or(0, |s| s.selected_idx);
+                    let choice = match sel {
+                        0 => BossSurrenderChoice::LightShutdown,
+                        1 => BossSurrenderChoice::DarkDestroy,
+                        _ => BossSurrenderChoice::UndividedLeave,
+                    };
+                    self.resolve_arena_boss_surrender(choice, scene, play);
+                }
             }
             return true;
         }
@@ -30943,6 +32030,45 @@ impl PlaytestHook for RedeemedPlaytest {
                 }
             }
             return false;
+        }
+
+        // 1b. Interactive Arena Prototype Mining Droid Low-HP Surrender Cutscene (`1`/`2`/`3`, Arrows, Enter/Space).
+        if self.boss_surrender_cutscene.is_some() {
+            if pressed && !repeat {
+                let outcome_active = self.boss_surrender_cutscene.as_ref().is_some_and(|s| s.outcome.is_some());
+                if outcome_active {
+                    if matches!(code, KeyCode::Enter | KeyCode::Space | KeyCode::Escape) {
+                        self.close_arena_boss_surrender_cutscene();
+                    }
+                } else {
+                    match code {
+                        KeyCode::Digit1 => self.resolve_arena_boss_surrender(BossSurrenderChoice::LightShutdown, scene, play),
+                        KeyCode::Digit2 => self.resolve_arena_boss_surrender(BossSurrenderChoice::DarkDestroy, scene, play),
+                        KeyCode::Digit3 => self.resolve_arena_boss_surrender(BossSurrenderChoice::UndividedLeave, scene, play),
+                        KeyCode::ArrowUp | KeyCode::KeyW => {
+                            if let Some(sc) = self.boss_surrender_cutscene.as_mut() {
+                                sc.selected_idx = (sc.selected_idx + 2) % 3;
+                            }
+                        }
+                        KeyCode::ArrowDown | KeyCode::KeyS => {
+                            if let Some(sc) = self.boss_surrender_cutscene.as_mut() {
+                                sc.selected_idx = (sc.selected_idx + 1) % 3;
+                            }
+                        }
+                        KeyCode::Enter | KeyCode::Space => {
+                            let sel = self.boss_surrender_cutscene.as_ref().map_or(0, |s| s.selected_idx);
+                            let choice = match sel {
+                                0 => BossSurrenderChoice::LightShutdown,
+                                1 => BossSurrenderChoice::DarkDestroy,
+                                _ => BossSurrenderChoice::UndividedLeave,
+                            };
+                            self.resolve_arena_boss_surrender(choice, scene, play);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return true;
         }
 
         // 2. Hold `V` on keyboard opens Bullet-Time Radial Style Wheel (humanoids only!).
@@ -31328,7 +32454,16 @@ impl PlaytestHook for RedeemedPlaytest {
         self.mouse_pos = (x, y);
         self.window_size = window;
         self.menu.on_mouse_move(x, y, window);
-        if self.wheel.open {
+        if self.boss_surrender_cutscene.as_ref().is_some_and(|s| s.outcome.is_none()) {
+            let vx = x / window.0.max(1) as f32 * UI_W;
+            let vy = y / window.1.max(1) as f32 * UI_H;
+            if let Some(idx) = surrender_choice_hit_test(vx, vy)
+                && let Some(sc) = self.boss_surrender_cutscene.as_mut()
+            {
+                sc.selected_idx = idx;
+            }
+            self.action_bar_hovered = None;
+        } else if self.wheel.open {
             let vx = x / window.0.max(1) as f32 * UI_W;
             let vy = y / window.1.max(1) as f32 * UI_H;
             self.wheel.update_aim(vx - UI_W * 0.5, vy - UI_H * 0.455, 24.0);
@@ -31365,6 +32500,27 @@ impl PlaytestHook for RedeemedPlaytest {
         // Yield mouse clicks cleanly to KOTOR II dialogue boxes and modal GUI!
         if self.overlay_in_dialog || self.overlay_ui_capturing {
             return false;
+        }
+        // Interactive Arena Prototype Mining Droid Low-HP Surrender Cutscene mouse selection!
+        if self.boss_surrender_cutscene.is_some() {
+            if button == MouseButton::Left && pressed {
+                let outcome_active = self.boss_surrender_cutscene.as_ref().is_some_and(|s| s.outcome.is_some());
+                if outcome_active {
+                    self.close_arena_boss_surrender_cutscene();
+                } else {
+                    let vx = self.mouse_pos.0 / self.window_size.0.max(1) as f32 * UI_W;
+                    let vy = self.mouse_pos.1 / self.window_size.1.max(1) as f32 * UI_H;
+                    if let Some(idx) = surrender_choice_hit_test(vx, vy) {
+                        let choice = match idx {
+                            0 => BossSurrenderChoice::LightShutdown,
+                            1 => BossSurrenderChoice::DarkDestroy,
+                            _ => BossSurrenderChoice::UndividedLeave,
+                        };
+                        self.resolve_arena_boss_surrender(choice, scene, play);
+                    }
+                }
+            }
+            return true;
         }
         if self.wheel.open {
             return true;
@@ -36579,7 +37735,9 @@ mod tests {
         assert!(saw_furnace_particles, "Boss must emit glowing furnace core / drill / thruster particles!");
         assert!(saw_lateral_skate, "Boss must transition into LateralSkateReset after FireballBelch!");
 
-        // 3. Verify below-50% HP Enraged Sentience breakdown scream & HUD snapshot forwarding!
+        // 3. Verify below-50% HP Enraged Sentience breakdown scream & HUD snapshot forwarding
+        //    (respecting the strict >= FURNACE_BARK_MIN_GAP_S rate-limiter silence floor!).
+        pt.hud_clock_s += FURNACE_BARK_MIN_GAP_S + 0.5;
         let dmg_to_35_pct = (pt.enemies[boss_idx].hp - (pt.enemies[boss_idx].max_hp * 35) / 100).max(1);
         pt.damage_enemy(
             boss_idx,
@@ -36595,7 +37753,7 @@ mod tests {
         assert_eq!(
             pt.boss_scream_bark.as_ref().map(|(s, _)| s.as_str()),
             Some(FURNACE_BARK_LOW_HP),
-            "Dropping boss <= 50% HP must fire FURNACE_BARK_LOW_HP!"
+            "Dropping boss <= 50% HP after >=9s silence floor must fire FURNACE_BARK_LOW_HP!"
         );
         let hud_low = pt.build_hud_snapshot();
         assert_eq!(
@@ -36604,11 +37762,38 @@ mod tests {
             "HudSnapshot must forward boss_scream_bark cleanly!"
         );
 
-        // 4. Verify Defeat whisper bark + native C_CondrdM death clip!
+        // 4. Verify Campaign Low-HP Surrender Interception even on huge overkill crit:
+        //    clamps HP at 15%, queues `pending_sim_surrenders` (`10601`) for `PlayUi` -> `pr_106_surr`!
         let lethal = pt.enemies[boss_idx].hp + 200;
         pt.damage_enemy(
             boss_idx,
             lethal,
+            true,
+            true,
+            true,
+            "TEST",
+            &mut scene,
+            play.player.pos,
+            play.player.facing,
+        );
+        assert!(
+            pt.enemies[boss_idx].hp > 0,
+            "Campaign lethal hit must clamp HP at 15% and trigger low-HP surrender first!"
+        );
+        assert_eq!(
+            pt.take_sim_surrenders(),
+            vec![10601],
+            "Campaign low-HP surrender must emit boss sim_id via take_sim_surrenders()!"
+        );
+        assert_eq!(
+            pt.enemies[boss_idx].furnace_droid.map(|f| f.phase),
+            Some(FurnaceDroidPhase::Surrendered)
+        );
+        // After surrender has triggered, a subsequent lethal blow (e.g. violent execution) kills cleanly!
+        let finish_blow = pt.enemies[boss_idx].hp + 200;
+        pt.damage_enemy(
+            boss_idx,
+            finish_blow,
             true,
             true,
             true,
@@ -36633,6 +37818,238 @@ mod tests {
                 death_anim == "pr_fd_die" || death_anim == "pr_fd_dead" || death_anim == "cdie" || death_anim == "cdead",
                 "Real C_CondrdM must play pr_fd_die/cdie/cdead on defeat, got `{death_anim}`"
             );
+        }
+    }
+
+    fn attach_arena_furnace_boss_for_test(
+        scene: &mut Scene,
+        play: &Play,
+        pt: &mut RedeemedPlaytest,
+    ) -> usize {
+        let game = std::env::var_os("TSL_GAME_DIR")
+            .map(PathBuf::from)
+            .or_else(tsl_render::steam_install)
+            .expect("TSL game dir");
+        let mut res = Resources::new(&game, None, DEFAULT_TEXTURE_PACK).expect("resources");
+        let model_name = ["c_condrdm", "C_CondrdM", "c_mk2_drd", "n_hk50"]
+            .into_iter()
+            .find(|m| res.model(m).is_some())
+            .expect("model exists");
+        let pos = Vec3::new(play.player.pos.x + 6.0, play.player.pos.y, play.player.pos.z);
+        let placed = Placed {
+            object: Some(tsl_world::ObjectId(10602)),
+            kind: ObjectKind::Creature,
+            model: model_name.to_string(),
+            position: pos.to_array(),
+            facing: std::f32::consts::FRAC_PI_2,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: Some("cpause1".to_string()),
+            template: "pr_106_boss".to_string(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let inst = scene.add(&mut res, placed, None).expect("spawn arena boss");
+        let boss_ref = SimHostileRef {
+            sim_id: 10602,
+            scene_inst: Some(inst),
+            tag: "pr_106_boss".to_string(),
+            name: "Prototype Mining Droid".to_string(),
+            max_hp: 540,
+            is_humanoid: false,
+            is_droid: true,
+            is_beast: false,
+            wields_saber: false,
+            wields_blaster: false,
+            ac: 18,
+            attack_bonus: 11,
+            ..SimHostileRef::default()
+        };
+        let snap = SimPartySnapshot {
+            pc_id: 1,
+            pc_name: "Meetra Surik".to_string(),
+            pc_is_droid: false,
+            pc_in_sim_combat: true,
+            level: 6,
+            classes: vec![(3, 6)],
+            abilities: [14, 14, 14, 12, 14, 12],
+            current_hp: 1200,
+            max_hp: 1200,
+            current_fp: 100,
+            max_fp: 100,
+            good_evil: 50,
+            feats: Vec::new(),
+            known_powers: vec![23],
+            main_weapon: SimWeaponInfo::default(),
+            off_weapon: None,
+            companions: Vec::new(),
+            hostiles: vec![boss_ref],
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&snap);
+        pt.reconcile_sim_hostiles_and_companions(scene, play);
+        let idx = pt
+            .enemies
+            .iter()
+            .position(|e| e.archetype == EnemyArchetype::PrototypeFurnaceDroid)
+            .expect("spawned furnace boss");
+        // Flip into Arena Sandbox mode so tests exercise the interactive Arena surrender cutscene directly!
+        pt.enemies[idx].is_module_hostile = false;
+        pt.enemies[idx].sim_id = None;
+        pt.enemies[idx].aggro = EnemyAggroState::Aggro;
+        pt.sparring_mode = SparringMode::ActiveDuel;
+        pt.combat_mode = true;
+        pt.locked_enemy = Some(idx);
+        idx
+    }
+
+    #[test]
+    fn prototype_furnace_droid_jump_and_slam_arc_landing_aoe_and_perfect_evade_punish() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pmbim") else {
+            return;
+        };
+        let boss_idx = attach_arena_furnace_boss_for_test(&mut scene, &play, &mut pt);
+        let ground_z = pt.enemies[boss_idx].pos.z;
+        pt.stats.max_hp = 1200.0;
+        pt.stats.hp = 1200.0;
+
+        // Trigger Jump & Slam via drive token and step through Telegraph -> Airborne -> Impact!
+        assert!(pt.apply_drive_token("furnace=jump_slam", &mut scene, &mut play));
+        assert_eq!(
+            pt.enemies[boss_idx].furnace_droid.map(|f| f.phase),
+            Some(FurnaceDroidPhase::JumpTelegraph)
+        );
+
+        let mut saw_airborne = false;
+        let mut peak_z = ground_z;
+        let mut saw_target_ring = false;
+        let mut saw_recovery = false;
+        let hp_before = pt.stats.hp;
+
+        for _ in 0..55 {
+            pt.step_driven_frame(1.0 / 30.0, Vec2::ZERO, false, &mut scene, &mut play);
+            if !pt.active_jump_slam_targets.is_empty() {
+                saw_target_ring = true;
+            }
+            if let Some(f) = pt.enemies[boss_idx].furnace_droid {
+                if f.phase == FurnaceDroidPhase::JumpAirborne {
+                    saw_airborne = true;
+                    peak_z = peak_z.max(pt.enemies[boss_idx].pos.z);
+                }
+                if f.phase == FurnaceDroidPhase::JumpSlamRecovery {
+                    saw_recovery = true;
+                    break;
+                }
+            }
+        }
+
+        assert!(saw_target_ring, "Jump & Slam must render a floor-plane JumpSlamTelegraphVfx target ring!");
+        assert!(saw_airborne, "Boss must enter JumpAirborne after 0.55 s JumpTelegraph!");
+        assert!(
+            peak_z >= ground_z + 2.5,
+            "JumpAirborne must soar along 3D parabolic arc (ground={ground_z:.2}, peak={peak_z:.2})!"
+        );
+        assert!(saw_recovery, "JumpAirborne must land cleanly into JumpSlamRecovery!");
+        assert!(
+            (pt.enemies[boss_idx].pos.z - ground_z).abs() < 0.35,
+            "Landing must snap cleanly back onto walkmesh ground (z={:.2}, ground={ground_z:.2})",
+            pt.enemies[boss_idx].pos.z
+        );
+        assert!(!pt.furnace_fire_pools.is_empty(), "Jump & Slam impact must leave a lingering FurnaceFirePool crater!");
+        assert!(pt.stats.hp < hp_before, "Un-evaded Jump & Slam must deal crater damage to player!");
+        assert!(pt.player_knockdown_s > 0.0, "Direct Jump & Slam hit must knock player down!");
+    }
+
+    #[test]
+    fn prototype_furnace_droid_bark_rate_limiter_enforces_strictly_over_5s_silence_floor() {
+        let Some((_scene, _play, mut pt)) = build_minimal_test_playtest("pmbim") else {
+            return;
+        };
+        tsl_render::sound_calls::enable();
+        let _ = tsl_render::sound_calls::take();
+
+        pt.hud_clock_s = 10.0;
+        assert!(
+            pt.trigger_boss_scream_bark(FURNACE_BARK_AWAKE, Vec3::ZERO, 4.6, true),
+            "First bark must fire cleanly"
+        );
+        assert!(
+            FURNACE_BARK_MIN_GAP_S > 5.0,
+            "Hard silence floor must be strictly greater than 5.0 seconds!"
+        );
+
+        // Even priority milestone barks MUST be blocked inside 5.0 s and 8.9 s!
+        pt.hud_clock_s = 15.0; // +5.0 s
+        assert!(
+            !pt.trigger_boss_scream_bark(FURNACE_BARK_CHARGE, Vec3::ZERO, 3.6, false),
+            "Ambient bark at +5.0 s must be suppressed!"
+        );
+        assert!(
+            !pt.trigger_boss_scream_bark(FURNACE_BARK_LOW_HP, Vec3::ZERO, 4.8, true),
+            "Milestone bark at +5.0 s must ALSO be suppressed by >=9s floor!"
+        );
+
+        pt.hud_clock_s = 18.8; // +8.8 s (< 9.0 s)
+        assert!(
+            !pt.trigger_boss_scream_bark(FURNACE_BARK_LOW_HP, Vec3::ZERO, 4.8, true),
+            "Milestone bark at +8.8 s must still be suppressed!"
+        );
+
+        // At +9.5 s, priority milestone is allowed while ambient bark still respects full WAV + 10.5s buffer!
+        pt.hud_clock_s = 19.5;
+        pt.boss_scream_cooldown_s = (pt.boss_scream_cooldown_s - 9.5).max(0.0);
+        assert!(
+            !pt.trigger_boss_scream_bark(FURNACE_BARK_DRILL, Vec3::ZERO, 3.4, false),
+            "Ambient bark must wait for full WAV playback + quiet buffer (> 14s)!"
+        );
+        assert!(
+            pt.trigger_boss_scream_bark(FURNACE_BARK_LOW_HP, Vec3::ZERO, 4.8, true),
+            "Priority milestone fires cleanly once >= 9.0 s silence floor has passed!"
+        );
+    }
+
+    #[test]
+    fn prototype_furnace_droid_arena_surrender_cutscene_all_three_moral_paths() {
+        for choice in [
+            BossSurrenderChoice::LightShutdown,
+            BossSurrenderChoice::DarkDestroy,
+            BossSurrenderChoice::UndividedLeave,
+        ] {
+            let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pmbim") else {
+                return;
+            };
+            let boss_idx = attach_arena_furnace_boss_for_test(&mut scene, &play, &mut pt);
+
+            assert!(pt.apply_drive_token("furnace=surrender", &mut scene, &mut play));
+            assert!(pt.boss_surrender_cutscene.is_some(), "Low-HP surrender must open interactive cutscene!");
+            assert_eq!(
+                pt.enemies[boss_idx].furnace_droid.map(|f| f.phase),
+                Some(FurnaceDroidPhase::Surrendered)
+            );
+            assert!(pt.build_hud_snapshot().surrender_cutscene.is_some());
+
+            pt.resolve_arena_boss_surrender(choice, &mut scene, Some(&mut play));
+            assert_eq!(pt.last_arena_surrender_choice, Some(choice));
+            assert!(
+                pt.boss_surrender_cutscene.as_ref().is_some_and(|s| s.outcome.is_some()),
+                "Resolving choice must populate closing narration outcome"
+            );
+            match choice {
+                BossSurrenderChoice::LightShutdown | BossSurrenderChoice::UndividedLeave => {
+                    assert!(pt.enemies[boss_idx].hp > 0, "{choice:?} leaves droid alive non-hostile");
+                    assert_eq!(pt.enemies[boss_idx].aggro, EnemyAggroState::Idle);
+                    assert!(pt.enemies[boss_idx].furnace_droid.is_some_and(|f| f.surrender_resolved));
+                }
+                BossSurrenderChoice::DarkDestroy => {
+                    assert_eq!(pt.enemies[boss_idx].hp, 0, "Dark Side violent destruction sets HP to 0");
+                    assert_eq!(
+                        pt.boss_scream_bark.as_ref().map(|(s, _)| s.as_str()),
+                        Some(FURNACE_BARK_DEFEAT)
+                    );
+                }
+            }
         }
     }
 

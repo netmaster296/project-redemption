@@ -719,9 +719,61 @@ pub struct HudSnapshot {
     pub gore_particles: Vec<GoreParticleVfx>,
     pub telegraphs: Vec<EnemyTelegraphVisual>,
     pub scorch_marks: Vec<ScorchMarkVisual>,
+    pub jump_slam_targets: Vec<JumpSlamTelegraphVfx>,
     pub banner: Option<(String, f32)>,
     /// Haunting screaming-sentience subtitle bark `(text, remaining_s)` rendered beneath the top boss HP bar.
     pub boss_scream_bark: Option<(String, f32)>,
+    /// Interactive letterboxed cinematic surrender cutscene for Prototype Mining Droid in Arena Sandbox.
+    pub surrender_cutscene: Option<BossSurrenderCutsceneHud>,
+}
+
+/// Live 3D ground impact reticle rendered on the floor plane during the Prototype Mining Droid's
+/// Thruster Jump & Slam attack (`JumpTelegraph` -> `JumpAirborne`).
+#[derive(Clone, Copy, Debug)]
+pub struct JumpSlamTelegraphVfx {
+    pub pos: Vec3,
+    pub radius: f32,
+    pub progress_01: f32,
+}
+
+/// Interactive alignment choice inside the letterboxed Prototype Mining Droid surrender cutscene.
+#[derive(Clone, Debug)]
+pub struct BossSurrenderChoiceHud {
+    pub badge: &'static str,
+    pub label: &'static str,
+    pub accent_rgba: [f32; 4],
+}
+
+/// Authentic KOTOR II letterboxed surrender cutscene overlay (Arena Sandbox; `106per` uses `.dlg`).
+#[derive(Clone, Debug)]
+pub struct BossSurrenderCutsceneHud {
+    pub speaker: String,
+    pub dialogue_line: String,
+    pub selected_idx: usize,
+    pub choices: [BossSurrenderChoiceHud; 3],
+    pub outcome_line: Option<String>,
+    pub use_pad: bool,
+}
+
+/// Virtual `1280x720` bounding rectangle of each surrender choice row (`0..3`) in the bottom cinema bar.
+pub fn surrender_choice_rect(idx: usize) -> [f32; 4] {
+    let x = 110.0;
+    let w = UI_W - 220.0;
+    let h = 38.0;
+    let y0 = 568.0;
+    let step = 44.0;
+    [x, y0 + (idx as f32) * step, w, h]
+}
+
+/// Hit-tests virtual `(vx, vy)` coordinates against the 3 surrender cutscene choices.
+pub fn surrender_choice_hit_test(vx: f32, vy: f32) -> Option<usize> {
+    for idx in 0..3 {
+        let r = surrender_choice_rect(idx);
+        if vx >= r[0] && vx <= r[0] + r[2] && vy >= r[1] && vy <= r[1] + r[3] {
+            return Some(idx);
+        }
+    }
+    None
 }
 
 /// Live 3D perspective Star Wars blaster bolt projectile rendered every frame for all enemy,
@@ -1647,15 +1699,18 @@ impl RedeemedUiRenderer {
             || !hud.blaster_bolts.is_empty()
             || !hud.impact_bursts.is_empty()
             || !hud.scorch_marks.is_empty()
-            || !hud.gore_particles.is_empty();
+            || !hud.gore_particles.is_empty()
+            || !hud.jump_slam_targets.is_empty();
+        let has_surrender = hud.surrender_cutscene.is_some();
         let has_custom_bark = hud.boss_scream_bark.is_some() && !hud.use_vanilla_bark_overlay;
-        let show_action_bar = hud.action_bar.visible && !hud.action_bar.slots.is_empty();
+        let show_action_bar = hud.action_bar.visible && !hud.action_bar.slots.is_empty() && !has_surrender;
         if !hud.visible
             && !show_action_bar
             && !wheel.open
             && !hud.player_dead
             && !has_custom_bark
             && !has_world_vfx
+            && !has_surrender
         {
             return;
         }
@@ -1667,7 +1722,14 @@ impl RedeemedUiRenderer {
         let icon_atlas = self.icon_tex.as_ref().map(|(_, ia)| ia);
         let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
 
-        if hud.visible {
+        if has_surrender {
+            if has_world_vfx {
+                draw_world_vfx_layer(hud, camera, aspect, font, &mut solid_under, &mut solid_over, &mut text_quads);
+            }
+            if let Some(sc) = hud.surrender_cutscene.as_ref() {
+                draw_boss_surrender_cutscene_overlay(sc, hud.hud_clock_s, font, &mut solid_over, &mut text_quads);
+            }
+        } else if hud.visible {
             build_combat_hud(
                 hud,
                 !wheel.open,
@@ -3113,6 +3175,7 @@ fn draw_world_vfx_layer(
     text: &mut Vec<UiVertex>,
 ) {
     draw_world_fire_pools(&hud.fire_pools, hud.hud_clock_s, camera, aspect, under);
+    draw_world_jump_slam_telegraphs(&hud.jump_slam_targets, hud.hud_clock_s, camera, aspect, under);
     draw_world_force_waves(&hud.force_waves, camera, aspect, under);
     draw_world_scorch_marks(&hud.scorch_marks, camera, aspect, under);
     draw_world_force_bolts(&hud.force_bolts, camera, aspect, under);
@@ -7997,16 +8060,17 @@ fn draw_world_force_bolts(
         let n_segs = 8usize;
         let n_strands = b.forks.clamp(1, 4) as usize;
         let jitter_tick = (b.age_s * 24.0) as u32;
+        let span_scale = (b.from.distance(b.to) / 3.2).clamp(0.16, 1.0);
         for strand in 0..n_strands {
             let mut prev_pt: Option<(f32, f32)> = None;
-            let amp = if strand == 0 { 0.24 } else { 0.42 };
+            let amp = (if strand == 0 { 0.24 } else { 0.42 }) * span_scale;
             for i in 0..=n_segs {
                 let u = i as f32 / n_segs as f32;
                 let env = (u * std::f32::consts::PI).sin();
                 let s_base = b.seed.wrapping_add(jitter_tick * 131).wrapping_add((strand as u32) * 977);
                 let jx = (spark_hash(s_base, i as u32, 1) - 0.5) * 2.0 * amp * env;
                 let jy = (spark_hash(s_base, i as u32, 2) - 0.5) * 2.0 * amp * env;
-                let jz = (spark_hash(s_base, i as u32, 3) - 0.5) * 2.0 * amp * env + 0.14 * env;
+                let jz = (spark_hash(s_base, i as u32, 3) - 0.5) * 2.0 * amp * env + (0.14 * span_scale) * env;
                 let world_p = b.from.lerp(b.to, u) + Vec3::new(jx, jy, jz);
                 if let Some(cur) = project_world_to_virtual(world_p, camera, aspect) {
                     if let Some(prev) = prev_pt {
@@ -8148,6 +8212,226 @@ fn draw_boss_scream_bark(
         [0.92, 0.96, 0.88, alpha],
         0.34,
     );
+}
+
+/// Renders a blazing 3D floor-plane crimson danger zone & shrinking lock-in impact ring during
+/// Prototype Mining Droid's Thruster Jump & Slam attack (`JumpTelegraph` -> `JumpAirborne`).
+fn draw_world_jump_slam_telegraphs(
+    targets: &[JumpSlamTelegraphVfx],
+    clock_s: f32,
+    camera: &Camera,
+    aspect: f32,
+    out: &mut Vec<UiVertex>,
+) {
+    const SEGS: usize = 28;
+    for t in targets {
+        if t.radius <= 0.1 {
+            continue;
+        }
+        let prog = t.progress_01.clamp(0.0, 1.0);
+        let pulse = 0.78 + 0.22 * (clock_s * 14.0).sin();
+        let center = t.pos + Vec3::Z * 0.06;
+        let Some(sc_c) = project_world_to_virtual(center, camera, aspect) else {
+            continue;
+        };
+
+        // 1. Project ring vertices independently so segments behind the camera near-plane never abort the visible front arcs!
+        let mut outer_pts = [None; SEGS];
+        let mut inner_pts = [None; SEGS];
+        let mut shock_pts = [None; SEGS];
+        let shrink_r = t.radius * (1.0 - prog * 0.84).max(0.16);
+        let shock_r = t.radius * 1.80;
+        for i in 0..SEGS {
+            let a = (i as f32 / SEGS as f32) * std::f32::consts::TAU;
+            let (sa, ca) = a.sin_cos();
+            outer_pts[i] = project_world_to_virtual(center + Vec3::new(ca * t.radius, sa * t.radius, 0.0), camera, aspect);
+            inner_pts[i] = project_world_to_virtual(center + Vec3::new(ca * shrink_r, sa * shrink_r, 0.01), camera, aspect);
+            shock_pts[i] = project_world_to_virtual(center + Vec3::new(ca * shock_r, sa * shock_r, 0.0), camera, aspect);
+        }
+
+        let fill_c = [1.0, 0.16, 0.04, (0.24 + 0.22 * prog) * pulse];
+        let fill_e = [0.95, 0.08, 0.02, 0.04];
+        for i in 0..SEGS {
+            let j = (i + 1) % SEGS;
+            if let (Some(p0), Some(p1)) = (outer_pts[i], outer_pts[j]) {
+                push_tri_grad(out, sc_c, fill_c, p0, fill_e, p1, fill_e);
+                push_line(out, p0, p1, 3.6, [1.0, 0.22, 0.06, 0.96 * pulse]);
+            }
+            if let (Some(p0), Some(p1)) = (inner_pts[i], inner_pts[j]) {
+                push_line(out, p0, p1, 2.8, [1.0, 0.86, 0.28, 0.95]);
+            }
+            if i % 2 == 0
+                && let (Some(p0), Some(p1)) = (shock_pts[i], shock_pts[j])
+            {
+                push_line(out, p0, p1, 2.0, [1.0, 0.44, 0.10, 0.50]);
+            }
+        }
+        // Center impact crosshairs
+        for (ax, ay) in [(1.0f32, 0.0f32), (0.0, 1.0)] {
+            let p0 = center - Vec3::new(ax, ay, 0.0) * (t.radius * 0.45);
+            let p1 = center + Vec3::new(ax, ay, 0.0) * (t.radius * 0.45);
+            if let (Some(s0), Some(s1)) = (
+                project_world_to_virtual(p0, camera, aspect),
+                project_world_to_virtual(p1, camera, aspect),
+            ) {
+                push_line(out, s0, s1, 2.0, [1.0, 0.72, 0.24, 0.70]);
+            }
+        }
+    }
+}
+
+/// Renders an authentic KOTOR II widescreen letterboxed cinematic surrender cutscene overlay
+/// (top cinema bar with speaker plea, bottom cinema bar with 3 interactive Light Side / Dark Side /
+/// Undivided choices selectable via mouse click, `[1]`/`[2]`/`[3]`, or gamepad D-Pad + `[A]`).
+fn draw_boss_surrender_cutscene_overlay(
+    sc: &BossSurrenderCutsceneHud,
+    clock_s: f32,
+    font: Option<&FontAtlasData>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    // Classic KOTOR II black widescreen cinema letterbox bars
+    push_rect(over, [0.0, 0.0, UI_W, 114.0], [0.01, 0.014, 0.02, 0.96]);
+    push_rect(over, [0.0, 114.0, UI_W, 2.0], [0.22, 0.74, 0.76, 0.65]);
+
+    push_rect(over, [0.0, 544.0, UI_W, UI_H - 544.0], [0.01, 0.014, 0.02, 0.96]);
+    push_rect(over, [0.0, 542.0, UI_W, 2.0], [0.22, 0.74, 0.76, 0.65]);
+
+    // Top bar: Speaker title + dramatic plea (or resolved outcome narration)
+    let speaker_up = sc.speaker.to_ascii_uppercase();
+    let sw = measure_text(font, &speaker_up, 11.5, 0.7);
+    draw_text(
+        text,
+        over,
+        font,
+        &speaker_up,
+        (UI_W - sw) * 0.5,
+        14.0,
+        11.5,
+        [0.44, 0.92, 0.90, 0.96],
+        0.7,
+    );
+
+    let active_line = sc.outcome_line.as_deref().unwrap_or(&sc.dialogue_line);
+    // Word-wrap up to 2 crisp centered lines inside the top bar
+    let max_chars = 96usize;
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in active_line.split_whitespace() {
+        if !cur.is_empty() && cur.len() + 1 + word.len() > max_chars {
+            lines.push(cur);
+            cur = word.to_string();
+        } else {
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    if lines.len() > 2 {
+        let rest = lines.split_off(2).join(" ");
+        lines[1].push(' ');
+        lines[1].push_str(&rest);
+    }
+    let start_y = if lines.len() == 1 { 52.0 } else { 40.0 };
+    for (li, ltxt) in lines.iter().enumerate() {
+        let lw = measure_text(font, ltxt, 14.0, 0.35);
+        draw_text(
+            text,
+            over,
+            font,
+            ltxt,
+            (UI_W - lw) * 0.5,
+            start_y + (li as f32) * 26.0,
+            14.0,
+            [0.95, 0.96, 0.90, 0.99],
+            0.35,
+        );
+    }
+
+    // Bottom bar: either 3 interactive alignment choices OR post-choice resolution prompt
+    if sc.outcome_line.is_some() {
+        let hint = if sc.use_pad {
+            "SURRENDER RESOLVED  —  PRESS [A] TO CONTINUE"
+        } else {
+            "SURRENDER RESOLVED  —  PRESS [ENTER] / [SPACE] OR CLICK TO CONTINUE"
+        };
+        let hw = measure_text(font, hint, 13.5, 0.6);
+        let pulse = 0.72 + 0.28 * (clock_s * 5.0).sin();
+        draw_text(
+            text,
+            over,
+            font,
+            hint,
+            (UI_W - hw) * 0.5,
+            618.0,
+            13.5,
+            [0.44, 0.94, 0.92, pulse],
+            0.6,
+        );
+        return;
+    }
+
+    let hint = if sc.use_pad {
+        "CHOOSE ITS FATE  [D-PAD] SELECT   [A] CONFIRM"
+    } else {
+        "CHOOSE ITS FATE  [1 / 2 / 3] OR CLICK   [UP / DOWN + ENTER]"
+    };
+    let hw = measure_text(font, hint, 10.2, 0.45);
+    draw_text(
+        text,
+        over,
+        font,
+        hint,
+        (UI_W - hw) * 0.5,
+        549.0,
+        10.2,
+        [0.56, 0.80, 0.84, 0.88],
+        0.45,
+    );
+
+    for (idx, choice) in sc.choices.iter().enumerate() {
+        let rect = surrender_choice_rect(idx);
+        let selected = idx == sc.selected_idx;
+        let bg = if selected {
+            [
+                choice.accent_rgba[0] * 0.22 + 0.04,
+                choice.accent_rgba[1] * 0.22 + 0.04,
+                choice.accent_rgba[2] * 0.22 + 0.06,
+                0.94,
+            ]
+        } else {
+            [0.03, 0.045, 0.06, 0.82]
+        };
+        let border = if selected {
+            choice.accent_rgba
+        } else {
+            [choice.accent_rgba[0] * 0.55, choice.accent_rgba[1] * 0.55, choice.accent_rgba[2] * 0.55, 0.50]
+        };
+        push_rect(over, rect, bg);
+        push_border(over, rect, if selected { 2.0 } else { 1.0 }, border);
+        push_rect(over, [rect[0] + 4.0, rect[1] + 5.0, 4.0, rect[3] - 10.0], choice.accent_rgba);
+
+        let num = format!("[{}]", idx + 1);
+        draw_text(text, over, font, &num, rect[0] + 18.0, rect[1] + 11.5, 13.0, choice.accent_rgba, 0.4);
+        draw_text(text, over, font, choice.badge, rect[0] + 54.0, rect[1] + 11.5, 12.2, choice.accent_rgba, 0.55);
+        let bw = measure_text(font, choice.badge, 12.2, 0.55);
+        let label_x = rect[0] + 68.0 + bw;
+        draw_text(
+            text,
+            over,
+            font,
+            choice.label,
+            label_x,
+            rect[1] + 11.5,
+            12.8,
+            if selected { [0.98, 0.99, 1.0, 1.0] } else { [0.80, 0.86, 0.90, 0.94] },
+            0.32,
+        );
+    }
 }
 
 /// Full-screen crimson KOTOR II Defeat Overlay when player HP reaches 0 (`[A / ENTER / R]` to respawn!).

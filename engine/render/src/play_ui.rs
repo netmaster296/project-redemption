@@ -7633,6 +7633,9 @@ impl Overlay for PlayUi {
         if tsl_sim::phase_a::try_yield_unarmed_fighter(&mut self.sim.runner, id) {
             return;
         }
+        if tsl_sim::disturbances::try_surrender_peragus_boss(&mut self.sim.runner, id) {
+            return;
+        }
         if tsl_sim::phase_c::try_handle_boss_defeat(&mut self.sim.runner, id) {
             return;
         }
@@ -7669,6 +7672,10 @@ impl Overlay for PlayUi {
         if is_peragus_boss && tsl_sim::disturbances::on_peragus_boss_combat_killed(&mut self.sim.runner, id) {
             println!("disturbances: Peragus Hangar superboss pr_106_boss ({id:#x}) defeated in combat (+1000 XP)");
         }
+    }
+
+    fn trigger_sim_boss_surrender(&mut self, id: u32, _scene: &mut Scene) {
+        let _ = tsl_sim::disturbances::try_surrender_peragus_boss(&mut self.sim.runner, id);
     }
 
     fn input_class(&self) -> tsl_render::gamepad::Class {

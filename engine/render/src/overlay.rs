@@ -333,6 +333,9 @@ pub trait Overlay {
     /// Kills a live simulation creature (e.g., a Kinrath slain via Redeemed real-time combat)
     /// through authentic KOTOR II `EffectDeath` + `OnApplyDeath` + lootable body-bag spawning.
     fn kill_sim_creature(&mut self, _id: u32, _scene: &mut Scene) {}
+    /// Triggers a low-HP surrender cutscene for a live simulation superboss (e.g., Peragus Hangar
+    /// Prototype Mining Droid `pr_106_boss` -> `pr_106_surr` Light / Dark / Undivided dialogue).
+    fn trigger_sim_boss_surrender(&mut self, _id: u32, _scene: &mut Scene) {}
     /// Declares party companion sim IDs currently driven by an external combat controller
     /// (with their live world `(sim_id, position, facing_rad)`) so `PlaySim::mirror_creatures`
     /// yields ownership without rubber-banding while keeping `tsl-sim` coordinates in sync.

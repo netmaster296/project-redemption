@@ -670,6 +670,9 @@ fn died(runner: &mut Runner, id: u32, creator: u32, observer: &mut dyn Observer)
     if crate::phase_a::try_yield_unarmed_fighter(runner, id) {
         return;
     }
+    if crate::disturbances::try_surrender_peragus_boss(runner, id) {
+        return;
+    }
     if crate::phase_c::try_handle_boss_defeat(runner, id) {
         return;
     }
@@ -818,6 +821,7 @@ fn apply_record(runner: &mut Runner, record: CombatRecord, observer: &mut dyn Ob
     for (c, versus) in state.hostile_clears {
         clear_hostile_actions_versus(runner, c.0, versus);
     }
+    let _ = crate::disturbances::check_peragus_boss_low_hp_surrender(runner);
     for (who, kind) in state.excitements {
         runner.excite(who.0, kind);
     }

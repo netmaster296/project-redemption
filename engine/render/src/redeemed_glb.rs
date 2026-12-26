@@ -3773,4 +3773,38 @@ mod tests {
         assert!(min_z_rest.abs() < 0.05, "Sera rest boot soles must sit at Z~0, got {min_z_rest:.4}");
         assert!(min_z_idle.abs() < 0.08, "Sera pause1 boot soles must sit at Z~0, got {min_z_idle:.4}");
     }
+
+    #[test]
+    fn real_furnace_boss_glb_has_exact_condrdm_rig_grounded_feet_and_nonzero_pbr_maps() {
+        let glb_p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("models")
+            .join("pr_furnace_boss.glb");
+        if !glb_p.exists() {
+            return;
+        }
+        let asset = GlbAsset::load(&glb_p).expect("load photoreal pr_furnace_boss.glb");
+        assert!(asset.odyssey_z_up, "pr_furnace_boss.glb must declare extras.odyssey_z_up = true");
+        assert_eq!(asset.materials.len(), 9, "pr_furnace_boss.glb must have 9 distinct PBR materials");
+        assert!(
+            asset.materials.iter().any(|m| m.name.eq_ignore_ascii_case("M_Furnace_Magma")),
+            "Must include M_Furnace_Magma so HDR 2.8Hz furnace-heart pulse activates!"
+        );
+        assert!(asset.nodes.len() >= 32, "Must preserve full 32-joint C_CondrdM skeleton");
+        let (min_z, max_z) = asset
+            .primitives
+            .iter()
+            .flat_map(|p| p.positions.iter())
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v[2]), hi.max(v[2]))
+            });
+        assert!(min_z.abs() < 0.03, "Furnace droid feet must sit flush at Z=0, got {min_z:.4}");
+        assert!(max_z > 2.45 && max_z < 2.90, "Furnace droid height must match C_CondrdM (~2.68m), got {max_z:.4}");
+        assert!(
+            asset.images.iter().all(|img| img.rgba.chunks_exact(4).any(|px| px[0] > 0 || px[1] > 0 || px[2] > 0)),
+            "Every embedded PBR texture in pr_furnace_boss.glb must contain non-zero pixel data!"
+        );
+    }
 }

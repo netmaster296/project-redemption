@@ -30,6 +30,10 @@ pub const GLOBAL_DISTURB_COUNT: &str = "PR_DISTURB_COUNT";
 /// - `4`: Dark Side Computer Self-Destruct (`+1000 XP`, DS +15, `EffectDeath`)
 /// - `5`: Light Side Repair Reroute (`+1000 XP`, LS +15)
 /// - `6`: Dark Side Repair Recursive Suffering Loop (`+1000 XP`, DS +15)
+/// - `7`: Surrendering (transient during low-HP surrender cutscene `pr_106_surr`)
+/// - `8`: Surrender Light Side Peaceful Shutdown (`+1000 XP`, LS +15)
+/// - `9`: Surrender Dark Side Violent Destruction (`+1000 XP`, DS +15, `EffectDeath`)
+/// - `10`: Surrender Undivided Leave to Fate (`+1000 XP`, `PR_UNDIVIDED_PTS += 1`)
 pub const GLOBAL_DISTURB_106PER: &str = "PR_DISTURB_106PER";
 /// Set to `1` once `PR_DISTURB_COUNT >= TOTAL_DISTURBANCES` (`5`), unlocking enhanced
 /// post-Jedi-Enclave final-rush superbosses.
@@ -45,11 +49,16 @@ pub const STATE_LS_COMPUTER_RESTORE: u8 = 3;
 pub const STATE_DS_COMPUTER_DESTRUCT: u8 = 4;
 pub const STATE_LS_REPAIR_REROUTE: u8 = 5;
 pub const STATE_DS_REPAIR_LOOP: u8 = 6;
+pub const STATE_SURRENDERING: u8 = 7;
+pub const STATE_SURRENDER_LS_SHUTDOWN: u8 = 8;
+pub const STATE_SURRENDER_DS_DESTROY: u8 = 9;
+pub const STATE_SURRENDER_UNDIVIDED_LEAVE: u8 = 10;
 
 // --- Superboss #1: Peragus Hangar (`106per`, room `106PER01`) ---------------------------------------
 
 pub const PERAGUS_BOSS_TAG: &[u8] = b"pr_106_boss";
 pub const PERAGUS_BOSS_RESREF: &str = "pr_106_boss";
+pub const PERAGUS_SURRENDER_RESREF: &str = "pr_106_surr";
 pub const PERAGUS_BOSS_NAME: &str = "Prototype Mining Droid";
 /// `appearance.2da` row 555 (`Droid_Construction_Medium` / `C_CondrdM` — authentic `303nar`
 /// Vogga's Warehouse block-moving worker droid carrier, overridden via `[models] pr_106_boss`).
@@ -85,6 +94,7 @@ pub const SKILL_REPAIR: u8 = 5;
 // Custom script names (<= 16 ASCII bytes, lowercased to match CResRef).
 const S_IS_PEACEFUL: &str = "pr_106_is_peace";
 const S_IS_LOOPING: &str = "pr_106_is_loop";
+const S_IS_LEFT_FATE: &str = "pr_106_is_fate";
 const S_IS_INSPECTED: &str = "pr_106_is_insp";
 const S_CHK_COMP10: &str = "pr_106_c_comp10";
 const S_CHK_REP10: &str = "pr_106_c_rep10";
@@ -97,6 +107,9 @@ const S_ACT_DS_DEST: &str = "pr_106_a_dsdest";
 const S_ACT_LS_REP: &str = "pr_106_a_lsrep";
 const S_ACT_DS_LOOP: &str = "pr_106_a_dsloop";
 const S_ACT_AWAKEN: &str = "pr_106_a_awake";
+const S_ACT_SURR_LS: &str = "pr_106_s_ls";
+const S_ACT_SURR_DS: &str = "pr_106_s_ds";
+const S_ACT_SURR_UND: &str = "pr_106_s_und";
 
 // --- Globals helpers --------------------------------------------------------------------------------
 
@@ -240,7 +253,7 @@ pub fn resolve_peragus_disturbance(
 ) -> bool {
     ensure_globals(runner);
     let current = get_global(runner, GLOBAL_DISTURB_106PER);
-    if current >= STATE_COMBAT_DEFEATED {
+    if current >= STATE_COMBAT_DEFEATED && current != STATE_SURRENDERING {
         return false;
     }
     set_global(runner, GLOBAL_DISTURB_106PER, resolution_code);
@@ -312,6 +325,86 @@ pub fn is_peragus_boss(runner: &Runner, id: u32) -> bool {
         .is_some_and(|c| c.data.object.tag.eq_ignore_ascii_case(PERAGUS_BOSS_TAG))
 }
 
+fn start_surrender_conversation(runner: &mut Runner, self_object: u32, dlg_resref: &str) {
+    let Some(pc) = exile_pc(runner) else {
+        return;
+    };
+    let mut args = vec![
+        Value::Object(pc),
+        Value::String(dlg_resref.to_string()),
+        Value::Int(0),
+        Value::Int(0),
+        Value::Int(0),
+    ];
+    args.extend((0..6).map(|_| Value::String(String::new())));
+    args.extend([Value::Int(0), Value::Int(-1), Value::Int(-1), Value::Int(0)]);
+    let _ = runner.action_call(self_object, "ActionStartConversation", &args, None);
+}
+
+/// Intercepts `pr_106_boss` at low HP (or on lethal hit) ONCE per encounter: clamps HP to 15%,
+/// neutralizes the droid with `plot = 1`, clears active combat actions, and launches the
+/// letterboxed surrender cutscene (`pr_106_surr`) offering Light Side / Dark Side / Undivided paths!
+///
+/// Returns `true` when the surrender cutscene was triggered (skip `EffectDeath`).
+pub fn try_surrender_peragus_boss(runner: &mut Runner, id: u32) -> bool {
+    if !is_peragus_boss(runner, id) {
+        return false;
+    }
+    ensure_globals(runner);
+    let state = get_global(runner, GLOBAL_DISTURB_106PER);
+    if state >= STATE_COMBAT_DEFEATED {
+        return false;
+    }
+    set_global(runner, GLOBAL_DISTURB_106PER, STATE_SURRENDERING);
+    let _ = runner.engine_call(
+        "ChangeToStandardFaction",
+        &[Value::Object(id), Value::Int(FACTION_STANDARD_NEUTRAL as i32)],
+        id,
+    );
+    if let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(id)))
+    {
+        let clamp_hp = ((c.data.object.max_hp as i32 * 15) / 100).max(1);
+        c.data.object.set_current_hp(clamp_hp);
+        c.data.current_hit_points_read = clamp_hp as i16;
+        c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+        c.data.object.plot = 1;
+        c.data.commandable = 1;
+    }
+    register_peragus_dialogue(runner);
+    runner.clear_all_actions(id, true);
+    if let Some(exile) = exile_pc(runner) {
+        runner.clear_all_actions(exile, true);
+    }
+    start_surrender_conversation(runner, id, PERAGUS_SURRENDER_RESREF);
+    println!("disturbances: Peragus Hangar superboss pr_106_boss ({id:#x}) surrendered at low HP -> launching {PERAGUS_SURRENDER_RESREF}!");
+    true
+}
+
+/// Checks whether a hostile `pr_106_boss` in Classic combat has dropped to `<= 20% HP` and triggers
+/// its low-HP surrender cutscene immediately if so.
+pub fn check_peragus_boss_low_hp_surrender(runner: &mut Runner) -> bool {
+    let Some(boss_id) = find_peragus_boss(runner) else {
+        return false;
+    };
+    let should_surrender = runner.creature_of(boss_id).is_some_and(|c| {
+        let max_hp = c.data.object.max_hp as i32;
+        let cur_hp = c.data.object.current_hit_points() as i32;
+        c.data.stats.faction == FACTION_HOSTILE_1
+            && max_hp > 0
+            && cur_hp > 0
+            && (cur_hp * 100) <= (max_hp * 20)
+    });
+    if should_surrender {
+        try_surrender_peragus_boss(runner, boss_id)
+    } else {
+        false
+    }
+}
+
 /// Called when `pr_106_boss` is defeated in combat (e.g. `PlayUi::kill_sim_creature`).
 /// Idempotently sets `PR_DISTURB_106PER = 2`, increments `PR_DISTURB_COUNT`, updates
 /// `PR_DISTURB_ALL` if all disturbances are resolved, and awards `+1000 XP` to the Exile.
@@ -334,12 +427,18 @@ pub fn run_custom_script(runner: &mut Runner, name: &str, owner: u32) -> Option<
         S_IS_PEACEFUL => {
             let s = get_global(runner, GLOBAL_DISTURB_106PER);
             Some(Some(i32::from(
-                s == STATE_LS_COMPUTER_RESTORE || s == STATE_LS_REPAIR_REROUTE,
+                s == STATE_LS_COMPUTER_RESTORE
+                    || s == STATE_LS_REPAIR_REROUTE
+                    || s == STATE_SURRENDER_LS_SHUTDOWN,
             )))
         }
         S_IS_LOOPING => {
             let s = get_global(runner, GLOBAL_DISTURB_106PER);
             Some(Some(i32::from(s == STATE_DS_REPAIR_LOOP)))
+        }
+        S_IS_LEFT_FATE => {
+            let s = get_global(runner, GLOBAL_DISTURB_106PER);
+            Some(Some(i32::from(s == STATE_SURRENDER_UNDIVIDED_LEAVE)))
         }
         S_IS_INSPECTED => {
             let s = get_global(runner, GLOBAL_DISTURB_106PER);
@@ -404,6 +503,77 @@ pub fn run_custom_script(runner: &mut Runner, name: &str, owner: u32) -> Option<
             provoke_peragus_boss(runner, owner);
             Some(None)
         }
+        S_ACT_SURR_LS => {
+            // Light Side surrender verdict: peaceful shutdown (+1000 XP, LS +15, non-hostile dormant)
+            if let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(owner)))
+            {
+                c.data.object.plot = 0;
+                c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+            }
+            resolve_peragus_disturbance(
+                runner,
+                STATE_SURRENDER_LS_SHUTDOWN,
+                owner,
+                true,
+                Some((ALIGN_LIGHT, ALIGN_SHIFT_AMOUNT)),
+            );
+            Some(None)
+        }
+        S_ACT_SURR_DS => {
+            // Dark Side surrender verdict: violent overload destruction (+1000 XP, DS +15, EffectDeath)
+            if let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(owner)))
+            {
+                c.data.object.plot = 0;
+            }
+            let resolved = resolve_peragus_disturbance(
+                runner,
+                STATE_SURRENDER_DS_DESTROY,
+                owner,
+                true,
+                Some((ALIGN_DARK, ALIGN_SHIFT_AMOUNT)),
+            );
+            if resolved {
+                kill_droid_via_effect_death(runner, owner);
+            }
+            Some(None)
+        }
+        S_ACT_SURR_UND => {
+            // Undivided surrender verdict: walk away & leave him to his fate (+1000 XP, PR_UNDIVIDED_PTS += 1)
+            if let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(owner)))
+            {
+                c.data.object.plot = 0;
+                c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+            }
+            let resolved = resolve_peragus_disturbance(
+                runner,
+                STATE_SURRENDER_UNDIVIDED_LEAVE,
+                owner,
+                true,
+                None,
+            );
+            if resolved {
+                let pts = crate::undivided::get_global(&runner.server, crate::phase_a::GLOBAL_UNDIVIDED_PTS);
+                crate::undivided::set_global(
+                    &mut runner.server,
+                    crate::phase_a::GLOBAL_UNDIVIDED_PTS,
+                    pts.saturating_add(1),
+                );
+                println!("disturbances: Peragus Hangar boss left to its fate -> PR_UNDIVIDED_PTS = {}", pts.saturating_add(1));
+            }
+            Some(None)
+        }
         _ => None,
     }
 }
@@ -424,13 +594,17 @@ pub fn is_peragus_hangar(runner: &Runner) -> bool {
         || runner.server.module.entry_area.eq_ignore_ascii_case("106per")
 }
 
-/// Registers the in-memory `pr_106_boss` dialogue and ensures Disturbance globals exist.
+/// Registers the in-memory `pr_106_boss` and low-HP surrender `pr_106_surr` dialogues and ensures Disturbance globals exist.
 pub fn register_peragus_dialogue(runner: &mut Runner) {
     ensure_globals(runner);
     runner
         .server
         .dialogue
         .register_custom_dlg(PERAGUS_BOSS_RESREF, build_peragus_boss_dlg());
+    runner
+        .server
+        .dialogue
+        .register_custom_dlg(PERAGUS_SURRENDER_RESREF, build_peragus_surrender_dlg());
 }
 
 /// Finds an already-spawned `pr_106_boss` creature in the active area, if present.
@@ -469,7 +643,10 @@ pub fn ensure_peragus_hangar_superboss(runner: &mut Runner) -> Option<u32> {
         return Some(existing);
     }
     let state = get_global(runner, GLOBAL_DISTURB_106PER);
-    if state == STATE_COMBAT_DEFEATED || state == STATE_DS_COMPUTER_DESTRUCT {
+    if state == STATE_COMBAT_DEFEATED
+        || state == STATE_DS_COMPUTER_DESTRUCT
+        || state == STATE_SURRENDER_DS_DESTROY
+    {
         return None;
     }
 
@@ -481,8 +658,13 @@ pub fn ensure_peragus_hangar_superboss(runner: &mut Runner) -> Option<u32> {
         .object
         .set_orientation(PERAGUS_BOSS_ORIENTATION.map(f32::to_bits));
     droid.object.max_hp = PERAGUS_BOSS_HP;
-    droid.object.current_hp = PERAGUS_BOSS_HP;
-    droid.current_hit_points_read = PERAGUS_BOSS_HP as i16;
+    let init_hp = if state == STATE_SURRENDER_UNDIVIDED_LEAVE {
+        ((PERAGUS_BOSS_HP * 15) / 100).max(1)
+    } else {
+        PERAGUS_BOSS_HP
+    };
+    droid.object.current_hp = init_hp;
+    droid.current_hit_points_read = init_hp as i16;
     droid.stats.first_name = tsl_world::loc::Loc {
         strref: u32::MAX,
         strings: vec![(0, PERAGUS_BOSS_NAME.as_bytes().to_vec())],
@@ -715,6 +897,8 @@ pub fn build_peragus_boss_dlg() -> Dlg {
     const E_END_LS_REP: u32 = 12;
     const E_END_DS_LOOP: u32 = 13;
     const E_AWAKEN: u32 = 14;
+    const E_LEFT_FATE: u32 = 15;
+    const E_LEFT_FATE_CLOSE: u32 = 16;
 
     // Reply indices
     const R_PEACE_SENSE: u32 = 0;
@@ -729,6 +913,8 @@ pub fn build_peragus_boss_dlg() -> Dlg {
     const R_DISC_DS_DEST: u32 = 9;
     const R_DISC_LS_REP: u32 = 10;
     const R_DISC_DS_LOOP: u32 = 11;
+    const R_FATE_OBSERVE: u32 = 12;
+    const R_FATE_WALK: u32 = 13;
 
     let root_replies = [R_ROOT_COMP, R_ROOT_REP, R_ACTIVATE, R_LEAVE];
     let disc_replies = [
@@ -831,6 +1017,18 @@ pub fn build_peragus_boss_dlg() -> Dlg {
             S_ACT_AWAKEN,
             &[],
         ),
+        // 15: E_LEFT_FATE (Undivided post-surrender follow-up, 2 replies)
+        make_entry(
+            "[The crippled mining droid remains slumped on the hangar deck, sparks ticking softly inside its fractured boiler. Neither extinguished by mercy nor shattered by cruelty, its furnace breathes a faint, uncertain violet-amber pulse in the Force -- waiting out whatever fate Peragus brings.]",
+            "",
+            &[R_FATE_OBSERVE, R_FATE_WALK],
+        ),
+        // 16: E_LEFT_FATE_CLOSE
+        make_entry(
+            "[Its drills do not rise. For once, the machine chooses stillness on its own -- accepting that neither Light nor Dark owns what remains of its spark.]",
+            "",
+            &[],
+        ),
     ];
 
     let replies = vec![
@@ -894,16 +1092,116 @@ pub fn build_peragus_boss_dlg() -> Dlg {
                 entry_link(E_FAIL_REP15, ""),
             ],
         ),
+        // 12: R_FATE_OBSERVE
+        make_reply("Observe it quietly in the Force.", vec![entry_link(E_LEFT_FATE_CLOSE, "")]),
+        // 13: R_FATE_WALK
+        make_reply("Walk away.", Vec::new()),
     ];
 
     let starting = vec![
         entry_link(E_PEACEFUL, S_IS_PEACEFUL),
         entry_link(E_LOOPING, S_IS_LOOPING),
+        entry_link(E_LEFT_FATE, S_IS_LEFT_FATE),
         entry_link(E_DISCOVERY, S_IS_INSPECTED),
         entry_link(E_ROOT, ""),
     ];
 
     let cycle = angle_cycle(&res(PERAGUS_BOSS_RESREF));
+    Dlg {
+        ok: true,
+        stage: Stage::Done,
+        links_loaded: true,
+        camera_model: [0; 16],
+        end_conversation: [0; 16],
+        end_abort: [0; 16],
+        skippable: 1,
+        conversation_type: 0,
+        computer_type: 0,
+        ambient_track: [0; 16],
+        unequip_items: 0,
+        unequip_head_item: 0,
+        animated_cut: 0,
+        old_hit_check: 0,
+        alien_race_owner: 0,
+        delay_entry: 0,
+        entry_count: entries.len() as u32,
+        entries,
+        entries_allocated: true,
+        reply_count: replies.len() as u32,
+        replies,
+        replies_allocated: true,
+        starting_count: starting.len() as u32,
+        starting,
+        starting_allocated: true,
+        stunts: Vec::new(),
+        stunt_count: 0,
+        angle_cycle: cycle,
+        second_cycle: cycle,
+    }
+}
+
+/// Builds the low-HP (`<= 20% HP`) cinematic surrender cutscene `.dlg` (`pr_106_surr`) for Superboss #1
+/// (`Prototype Mining Droid`), presenting Light Side (peaceful shutdown), Dark Side (violent
+/// destruction), and Undivided (leave him to his fate) resolutions!
+pub fn build_peragus_surrender_dlg() -> Dlg {
+    const E_PLEA: u32 = 0;
+    const E_OUT_LS: u32 = 1;
+    const E_OUT_DS: u32 = 2;
+    const E_OUT_UND: u32 = 3;
+
+    const R_LS: u32 = 0;
+    const R_DS: u32 = 1;
+    const R_UND: u32 = 2;
+
+    let mut plea = make_entry(
+        "[The massive mining droid drops to one knee, hydraulic fluid hissing onto the hangar grate as blue arcs sputter across its shoulder coils. Its rotary drills grind to a halt and its scorched vocalizer cracks open in a desperate plea:] 'STOP... MY HANDS WON'T OBEY... THE DARKNESS INSIDE THIS FURNACE IS BURNING ME ALIVE. END IT... OR TURN ME OFF... PLEASE...'",
+        "",
+        &[R_LS, R_DS, R_UND],
+    );
+    // Play authentic deep bassy robotic surrender voice line (`pr_fd_bark_07.wav`) right inside the cutscene!
+    plea.no_vo = 0;
+    plea.sound = res("pr_fd_bark_07");
+    plea.sound_exists = 1;
+
+    let mut out_ls = make_entry(
+        "You reach through the Force to steady its fractured cognitive core and pull the main furnace breaker cleanly. The blinding glare behind its faceplate eases into a soft, peaceful amber. '...quiet. Finally... no more fire... thank...' Its colossal frame settles gently into silence as the disturbance dissolves in Light.",
+        S_ACT_SURR_LS,
+        &[],
+    );
+    out_ls.no_vo = 0;
+    out_ls.sound = res("pr_fd_bark_09");
+    out_ls.sound_exists = 1;
+
+    let out_ds = make_entry(
+        "You drive a jagged surge of Force power straight into its cracked boiler, forcing the supercritical furnace past its limit. Its crimson optic flares in a final burst of helpless terror before the chassis erupts in roaring slag and shattered iron, collapsing into a smoking wreck across the deck.",
+        S_ACT_SURR_DS,
+        &[],
+    );
+
+    let out_und = make_entry(
+        "You lower your weapon and step back. Neither mercy nor cruelty claims the machine -- whether the damaged core finds stillness or burns itself out in the coming dark is not yours to decide. The droid watches you turn away, its drills lowered, surrendering at last to whatever fate the Force wills.",
+        S_ACT_SURR_UND,
+        &[],
+    );
+
+    let entries = vec![plea, out_ls, out_ds, out_und];
+    let replies = vec![
+        make_reply(
+            "[Light Side] Power down your core. Let the madness end in peace.",
+            vec![entry_link(E_OUT_LS, "")],
+        ),
+        make_reply(
+            "[Dark Side] You're a defective monster. Overload its furnace and destroy it violently.",
+            vec![entry_link(E_OUT_DS, "")],
+        ),
+        make_reply(
+            "[Undivided] Your torment is yours to bear. Walk away and leave it to its fate.",
+            vec![entry_link(E_OUT_UND, "")],
+        ),
+    ];
+    let starting = vec![entry_link(E_PLEA, "")];
+    let cycle = angle_cycle(&res(PERAGUS_SURRENDER_RESREF));
+
     Dlg {
         ok: true,
         stage: Stage::Done,
@@ -1325,5 +1623,108 @@ mod tests {
             runner.creature_of(exile).unwrap().data.stats.experience,
             xp0 + XP_RESOLVE as u32
         );
+    }
+
+    #[test]
+    fn disturbances_106per_low_hp_surrender_cutscene_all_three_paths_and_persistence() {
+        let surr_dlg = build_peragus_surrender_dlg();
+        assert_eq!(surr_dlg.entries.len(), 4);
+        assert_eq!(surr_dlg.replies.len(), 3);
+        assert_eq!(surr_dlg.entries[0].sound, res("pr_fd_bark_07"));
+
+        let cases: [(&str, u8, bool, bool, bool); 3] = [
+            ("Power down your core", STATE_SURRENDER_LS_SHUTDOWN, true, false, false),
+            ("destroy it violently", STATE_SURRENDER_DS_DESTROY, false, true, true),
+            ("leave it to its fate", STATE_SURRENDER_UNDIVIDED_LEAVE, false, false, false),
+        ];
+
+        for (reply_needle, expected_state, expect_ls, expect_ds, kills_droid) in cases {
+            let Some((mut runner, _lenient, exile, boss)) = setup_106per() else { return };
+            let xp0 = runner.creature_of(exile).unwrap().data.stats.experience;
+
+            // Provoke boss to hostile combat
+            let _ = start_boss_talk(&mut runner, exile, boss);
+            let _ = pick_reply_containing(&mut runner, boss, "Activate the droid.").expect("provoke");
+            close_dialogue(&mut runner, boss);
+            assert_eq!(runner.creature_of(boss).unwrap().data.stats.faction, FACTION_HOSTILE_1);
+
+            // Drop HP below 20% and verify low-HP surrender interception triggers pr_106_surr!
+            if let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(boss)))
+            {
+                let low_hp = ((c.data.object.max_hp as i32 * 18) / 100).max(1);
+                c.data.object.set_current_hp(low_hp);
+                c.data.current_hit_points_read = low_hp as i16;
+            }
+            assert!(
+                check_peragus_boss_low_hp_surrender(&mut runner),
+                "<= 20% HP hostile pr_106_boss must trigger low-HP surrender cutscene!"
+            );
+            assert_eq!(get_global(&runner, GLOBAL_DISTURB_106PER), STATE_SURRENDERING);
+            assert_eq!(
+                runner.creature_of(boss).unwrap().data.stats.faction,
+                FACTION_STANDARD_NEUTRAL,
+                "surrendering boss must become neutral immediately"
+            );
+            assert_eq!(
+                runner.creature_of(boss).unwrap().data.object.plot,
+                1,
+                "surrendering boss must set plot=1 during cutscene"
+            );
+            // Second lethal-hit attempt while already surrendering must NOT double-trigger
+            assert!(!try_surrender_peragus_boss(&mut runner, boss));
+
+            // Walk the pr_106_surr dialogue directly and pick this moral path
+            assert!(
+                dialogue::start(&mut runner, &mut Quiet, boss, exile, PERAGUS_SURRENDER_RESREF, 0),
+                "pr_106_surr must start cleanly"
+            );
+            dialogue::advance(&mut runner, &mut Quiet, true, 2000);
+            let open_view = dialogue::view(&mut runner).expect("pr_106_surr view active");
+            assert_eq!(open_view.replies.len(), 3, "Surrender cutscene must offer all 3 moral choices!");
+            let chosen = pick_reply_containing(&mut runner, boss, reply_needle)
+                .unwrap_or_else(|| panic!("missing surrender choice `{reply_needle}`"));
+            assert!(chosen.entry.is_some());
+            close_dialogue(&mut runner, boss);
+
+            assert_eq!(get_global(&runner, GLOBAL_DISTURB_106PER), expected_state);
+            assert_eq!(get_global(&runner, GLOBAL_DISTURB_COUNT), 1);
+            assert_eq!(
+                runner.creature_of(exile).unwrap().data.stats.experience,
+                xp0 + XP_RESOLVE as u32
+            );
+            assert_eq!(
+                runner.creature_of(boss).unwrap().data.object.plot,
+                0,
+                "plot flag must clear after verdict"
+            );
+
+            if expect_ls {
+                assert!(get_global(&runner, "G_PC_Light_Total") > 0, "Light Side surrender awards LS points");
+            } else if expect_ds {
+                assert!(get_global(&runner, "G_PC_Dark_Total") > 0, "Dark Side surrender awards DS points");
+            } else {
+                let und = crate::undivided::get_global(&runner.server, crate::phase_a::GLOBAL_UNDIVIDED_PTS);
+                assert_eq!(und, 1, "Undivided surrender must increment PR_UNDIVIDED_PTS!");
+            }
+
+            let droid_hp = runner.creature_of(boss).map_or(0, |c| c.data.object.current_hit_points() as i32);
+            if kills_droid {
+                assert!(droid_hp <= 0, "Dark Side violent destruction must kill pr_106_boss (hp={droid_hp})");
+            } else {
+                assert!(droid_hp > 0, "Light/Undivided surrender leaves droid alive (hp={droid_hp})");
+                let revisit = start_boss_talk(&mut runner, exile, boss);
+                let text = &revisit.entry.as_ref().unwrap().4;
+                if expected_state == STATE_SURRENDER_LS_SHUTDOWN {
+                    assert!(text.contains("steady amber"), "LS revisit opens peaceful dialogue: {text}");
+                } else {
+                    assert!(text.contains("violet-amber pulse"), "Undivided revisit opens fate dialogue: {text}");
+                }
+                close_dialogue(&mut runner, boss);
+            }
+        }
     }
 }

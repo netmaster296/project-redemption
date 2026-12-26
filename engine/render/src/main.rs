@@ -1630,6 +1630,9 @@ fn run(mut args: Args) -> Result<(), String> {
                     if let Some(u) = ui.as_mut() {
                         use tsl_render::overlay::Overlay as _;
                         use tsl_render::window::PlaytestHook as _;
+                        for sid in pt.take_sim_surrenders() {
+                            u.trigger_sim_boss_surrender(sid, &mut scene);
+                        }
                         for id in pt.take_sim_kills() {
                             u.kill_sim_creature(id, &mut scene);
                         }
@@ -1712,6 +1715,9 @@ fn run(mut args: Args) -> Result<(), String> {
                     if let Some(u) = ui.as_mut() {
                         use tsl_render::overlay::Overlay as _;
                         use tsl_render::window::PlaytestHook as _;
+                        for sid in pt.take_sim_surrenders() {
+                            u.trigger_sim_boss_surrender(sid, &mut scene);
+                        }
                         for id in pt.take_sim_kills() {
                             u.kill_sim_creature(id, &mut scene);
                         }
