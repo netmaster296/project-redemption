@@ -722,6 +722,7 @@ pub struct EffectsGpu {
     overlay_frames: [Vec<wgpu::TextureView>; 4],
     overlay_fps: [f32; 4],
     overlay_frame: [usize; 4],
+    clairvoyance_time: f32,
     mask: Option<wgpu::TextureView>,
     params: Vec<wgpu::Buffer>,
     used: usize,
@@ -849,6 +850,7 @@ impl EffectsGpu {
             overlay_frames: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             overlay_fps: [16.0; 4],
             overlay_frame: [0; 4],
+            clairvoyance_time: 0.0,
             mask: None,
             params,
             used: 0,
@@ -945,6 +947,7 @@ impl EffectsGpu {
     /// (`proceduretype cycle` TXI `fps`) so Kreia's telepathy border and Force Fury ripple smoothly.
     pub fn step_overlays(&mut self, time: f32) {
         let t = if time.is_finite() && time >= 0.0 { time } else { 0.0 };
+        self.clairvoyance_time = t;
         for slot in 0..4 {
             let count = self.overlay_frames[slot].len();
             if count > 1 {
@@ -1061,12 +1064,20 @@ impl EffectsGpu {
         // The distortion over the scene reads the scene's stencil (bit 0: the frame's clear to 127 leaves it set, the
         // shadow volumes' odd counts clear it, virtual method's Gobs set it); without one (tests, tools) the mask image.
         let stenciled = pass == Pass::Distortion && target.depth.is_some();
+        let clair_fx = pass == Pass::Clairvoyance && !self.overlay_frames[0].is_empty();
+        let misc_z = if clair_fx {
+            1.0 + self.clairvoyance_time
+        } else if held || stenciled {
+            1.0
+        } else {
+            0.0
+        };
         let params = Params {
             size: [w as f32, h as f32, STORE_SIZE as f32, STORE_SIZE as f32],
             row_a: inputs.rows[0],
             row_b: inputs.rows[1],
             row_c: inputs.rows[2],
-            misc: [inputs.blur_factor, NOISE_TILE, if held || stenciled { 1.0 } else { 0.0 }, VIDEO_K],
+            misc: [inputs.blur_factor, NOISE_TILE, misc_z, VIDEO_K],
             video: [VIDEO_MARGIN, VIDEO_ALPHA_BIAS, VIDEO_ALPHA_CUT, DISTORTION_DIVISOR],
         };
         let buffer = &self.params[self.used];

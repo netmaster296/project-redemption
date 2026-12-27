@@ -474,9 +474,15 @@ impl Scene {
     /// Every creature's walk or run animation passing a "snd_Footstep" event (RegisterCallbacks hangs on
     /// it, whose work is ): the footstep, over the scene. Looked at each frame like the swing sounds.
     pub(crate) fn footstep_events(&mut self) {
-        let creatures: Vec<usize> = (0..self.instances.len()).filter(|&i| self.instances[i].client.is_some() && self.instances[i].placed.object.is_some()).collect();
+        let creatures: Vec<usize> = (0..self.instances.len())
+            .filter(|&i| self.instances[i].client.is_some() && self.instances[i].placed.object.is_some())
+            .collect();
         for i in creatures {
             let inst = &self.instances[i];
+            if inst.hidden {
+                self.combat_fx.step_time.remove(&i);
+                continue;
+            }
             let Some(name) = inst.animations.first().cloned() else { continue };
             let Some(a) = crate::anim::find_animation(&inst.chain, &name) else { continue };
             if !a.events.iter().any(|e| e.name.eq_ignore_ascii_case("snd_footstep")) {

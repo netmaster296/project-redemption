@@ -596,12 +596,36 @@ fn change_to_standard_faction(runner: &mut Runner, observer: &mut dyn Observer, 
     }
     if changed_creature {
         // If no longer hostile to the player, halt combat cleanly so surrendering/reformed NPCs stop swinging.
+        // Preserve scripted/looping death animations (`0x27ac` DEAD_FRONT, `0x2716`, `0x2718` — e.g.
+        // `105per/k_coorta_dmg` playing `ActionPlayAnimation(30, 1.0, -1.0)` right before
+        // `ChangeToStandardFaction(OBJECT_SELF, 5)`) so `cancel_combat` does not stand corpses back up!
+        let prev_death_anim = runner
+            .server
+            .state(id)
+            .map(|s| s.motion.animation)
+            .filter(|a| tsl_walkmesh::set_animation::DEATH_ANIMATIONS.contains(a))
+            .or_else(|| {
+                runner
+                    .creature_of(id)
+                    .map(|c| c.data.object.animation)
+                    .filter(|a| tsl_walkmesh::set_animation::DEATH_ANIMATIONS.contains(a))
+            });
         let pc = crate::dialogue::player_creature(runner);
         if pc != INVALID && runner.reputation(id, pc).is_some_and(|rep| rep > 10) {
             crate::combat::set_combat_state(runner, id, 0, 1, 0, observer);
             let _ = crate::combat::cancel_combat(runner, id, 0, observer);
             runner.app_clear_all_actions(id);
             crate::combat::release_attackers(runner, id, observer);
+            if let Some(anim) = prev_death_anim {
+                if let Some(area) = runner.server.area.as_mut()
+                    && let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(id))
+                {
+                    c.data.object.set_animation(anim);
+                }
+                let m = &mut runner.server.state_mut(id).motion;
+                m.animation = anim;
+                m.anim_serial = m.anim_serial.wrapping_add(1);
+            }
         }
     }
     done

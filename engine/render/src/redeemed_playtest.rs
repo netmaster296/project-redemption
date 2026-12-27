@@ -106,6 +106,12 @@ pub(crate) const CALM_IDLE_RELAX_DELAY_S: f32 = 4.5;
 /// Seconds Redeemed Action-Combat Mode lingers after the last combat action / aggro clears before
 /// seamlessly returning to 100% pure original KOTOR II RPG exploration mode.
 pub(crate) const COMBAT_EXIT_LINGER_S: f32 = 3.2;
+/// Maximum horizontal distance (metres) for target lock-on acquisition/cycling.
+const LOCK_ON_MAX_RANGE_M: f32 = 24.0;
+/// Maximum vertical elevation delta (metres) for target lock-on / sight across decks/floors.
+const LOCK_ON_MAX_DZ_M: f32 = 4.5;
+/// Continuous seconds an already-locked enemy must stay behind a wall/closed door before lock breaks.
+const LOCK_ON_OCCLUSION_BREAK_S: f32 = 0.45;
 /// Force-Jump Aerial Enemy-Vault tuning constants.
 const FORCE_JUMP_COOLDOWN_S: f32 = 1.8;
 const FLANK_ADVANTAGE_DURATION_S: f32 = 1.8;
@@ -4163,6 +4169,9 @@ struct SparringEnemy {
     sim_level: i32,
     /// True when the area walkmesh and closed doors leave a clear line of sight to the player.
     has_los: bool,
+    /// True when live 3D room/wall/door geometry (`scene.projectile_ray`, `closed_door_boxes`,
+    /// walkmesh `CameraRays`) leaves an unobstructed sightline between player and enemy.
+    world_los_clear: bool,
     /// Boss crowd-control diminishing returns (`1.0 -> 0.5 -> 0.25 -> Unstoppable 4.5 s`).
     boss_cc_dr: BossCcDiminishingReturns,
     /// Remaining Shocked primer window (`4.5 s` from Lightning/Storm -> triggers Electro-Kinetic Detonation on Wave/Push!).
@@ -4249,6 +4258,12 @@ struct SparringEnemy {
 }
 
 impl SparringEnemy {
+    /// True when this enemy is alive AND unobstructed by walkmesh walls, 3D room bulkheads, or closed doors.
+    #[inline]
+    fn has_clear_sight(&self) -> bool {
+        self.is_alive() && self.has_los && self.world_los_clear
+    }
+
     fn status_flags(&self) -> TargetStatusFlags {
         TargetStatusFlags {
             shocked: self.shocked_s > 0.0 || self.lightning_beam_s > 0.0,
@@ -7592,6 +7607,10 @@ pub struct RedeemedPlaytest {
     /// Grace window (seconds) after pressing `[R]` Exit Combat before passive discovery can re-trigger.
     manual_disengage_grace_s: f32,
     locked_enemy: Option<usize>,
+    /// Continuous seconds the currently locked enemy has been occluded behind a wall/door.
+    locked_occluded_s: f32,
+    /// Throttled countdown (seconds, 10 Hz) for live 3D wall/door LOS refresh across nearby enemies.
+    los_refresh_timer_s: f32,
     last_hit_enemy: Option<usize>,
     /// Non-combatant bystander/companion instances temporarily hidden while clipping through the
     /// third-person camera lens or camera-to-player sightline (restored automatically once clear!).
@@ -8909,6 +8928,7 @@ pub(crate) fn segment_aabb_hit(a: Vec3, b: Vec3, boxes: &[([f32; 3], [f32; 3])])
 }
 
 /// Ray-segment vs padded AABB slab test so blaster bolts collide cleanly with closed doors.
+#[allow(dead_code)]
 pub(crate) fn segment_hits_any_aabb(a: Vec3, b: Vec3, boxes: &[([f32; 3], [f32; 3])]) -> bool {
     segment_aabb_hit(a, b, boxes).is_some()
 }
@@ -10346,6 +10366,7 @@ fn spawn_sparring_enemies(
             attack_bonus: default_enemy_d20_ac_ab(spec.archetype, spec.is_boss).1,
             sim_level: 18,
             has_los: true,
+            world_los_clear: true,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -10504,6 +10525,7 @@ fn bind_module_hostile_creatures(
             attack_bonus: default_enemy_d20_ac_ab(EnemyArchetype::WildBeast, is_boss).1,
             sim_level: 8,
             has_los: true,
+            world_los_clear: true,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -10983,6 +11005,8 @@ impl RedeemedPlaytest {
             manual_cam_grace_s: 0.0,
             manual_disengage_grace_s: 0.0,
             locked_enemy,
+            locked_occluded_s: 0.0,
+            los_refresh_timer_s: 0.0,
             last_hit_enemy: None,
             camera_hidden_instances: Vec::new(),
             popups: Vec::new(),
@@ -13355,6 +13379,7 @@ impl RedeemedPlaytest {
                     attack_bonus: h.attack_bonus.max(1),
                     sim_level: h.level.max(1),
                     has_los: !h.los_blocked,
+                    world_los_clear: !h.los_blocked,
                     boss_cc_dr: BossCcDiminishingReturns::new(),
                     shocked_s: 0.0,
                     cryo_slow_s: 0.0,
@@ -14294,7 +14319,7 @@ impl RedeemedPlaytest {
             if d > 16.0 || dz > 4.0 {
                 continue;
             }
-            let can_see = e.has_los || e.sim_id.is_none();
+            let can_see = e.has_clear_sight();
             if !can_see && d > 4.5 {
                 continue;
             }
@@ -14786,64 +14811,144 @@ impl RedeemedPlaytest {
         self.toggle_unarmed(scene, play);
     }
 
-    /// Toggles or cycles target lock-on among living sparring opponents (`R3` / `T` / Middle-Click).
+    /// Checks live 3D room/wall/door geometry (`scene.projectile_ray`, `closed_door_boxes`,
+    /// walkmesh `CameraRays`) along eye-to-chest and eye-to-head sightlines so solid walls and
+    /// closed doors strictly block sight & lock-on while waist-high railings/consoles do not.
+    fn has_unobstructed_sight(
+        &self,
+        origin: Vec3,
+        e: &SparringEnemy,
+        scene: &Scene,
+        play: Option<&Play>,
+    ) -> bool {
+        if !e.is_alive() || !e.has_los {
+            return false;
+        }
+        let eye = origin + Vec3::Z * 1.38;
+        let aim_z = enemy_aim_z(e, false);
+        let aim_mid = e.pos + Vec3::Z * aim_z;
+        if self.raycast_blaster_world(eye, aim_mid, scene, play).is_none() {
+            return true;
+        }
+        // Fallback upper sightline so waist-high consoles/crates don't falsely occlude a visible head,
+        // while solid walls, bulkheads, pillars, and closed doors block BOTH rays cleanly!
+        let head_z = if aim_z < 0.85 { aim_z + 0.30 } else { 1.52 };
+        let eye_hi = origin + Vec3::Z * 1.50;
+        self.raycast_blaster_world(eye_hi, e.pos + Vec3::Z * head_z, scene, play).is_none()
+    }
+
+    /// Refreshes `world_los_clear` across all nearby living enemies against solid 3D walls,
+    /// closed doors, and walkmesh boundaries.
+    fn refresh_enemy_world_los(&mut self, origin: Vec3, scene: &Scene, play: Option<&Play>) {
+        let max_check_r = LOCK_ON_MAX_RANGE_M + 4.0;
+        for idx in 0..self.enemies.len() {
+            if !self.enemies[idx].is_alive() {
+                self.enemies[idx].world_los_clear = false;
+                continue;
+            }
+            if !self.enemies[idx].has_los {
+                self.enemies[idx].world_los_clear = false;
+                continue;
+            }
+            let d = (self.enemies[idx].pos - origin).truncate().length();
+            let dz = (self.enemies[idx].pos.z - origin.z).abs();
+            if d > max_check_r || dz > LOCK_ON_MAX_DZ_M + 1.5 {
+                self.enemies[idx].world_los_clear = false;
+                continue;
+            }
+            let clear = self.has_unobstructed_sight(origin, &self.enemies[idx], scene, play);
+            self.enemies[idx].world_los_clear = clear;
+        }
+    }
+
+    /// True when enemy `idx` is alive, within `max_range_m` XY and `LOCK_ON_MAX_DZ_M` vertical,
+    /// AND has clear line of sight (never blocked by walkmesh walls, 3D room bulkheads, or closed doors!).
+    fn is_enemy_lockable(&self, origin: Vec3, idx: usize, max_range_m: f32) -> bool {
+        let Some(e) = self.enemies.get(idx) else {
+            return false;
+        };
+        if !e.has_clear_sight() {
+            return false;
+        }
+        let d = (e.pos - origin).truncate().length();
+        let dz = (e.pos.z - origin.z).abs();
+        d <= max_range_m && dz <= LOCK_ON_MAX_DZ_M
+    }
+
+    /// Toggles or cycles target lock-on among visible, in-range living opponents (`R3` / `T` / Middle-Click).
+    #[allow(dead_code)]
     pub fn cycle_target_lock(&mut self, play: Option<&Play>) {
         self.cycle_target_lock_inner(1, true, play);
     }
 
-    /// Switches target lock-on forward (`dir > 0`) or backward (`dir < 0`) among living hostiles
+    /// Refreshes live 3D wall/door LOS immediately before cycling/toggling target lock (`0 ms` door latency).
+    fn cycle_target_lock_with_scene(&mut self, scene: &Scene, play: Option<&Play>) {
+        let origin = play.map_or(self.controller.position(), |p| p.player.pos);
+        self.refresh_enemy_world_los(origin, scene, play);
+        self.cycle_target_lock_inner(1, true, play);
+    }
+
+    /// Switches target lock-on forward (`dir > 0`) or backward (`dir < 0`) among visible, in-range living hostiles
     /// (wrapping cleanly without dropping lock, for quick-tap `LB` / Right-Stick flick in combat).
+    #[allow(dead_code)]
     pub fn cycle_target_lock_dir(&mut self, dir: i8, play: Option<&Play>) {
         self.cycle_target_lock_inner(dir, false, play);
     }
 
+    /// Refreshes live 3D wall/door LOS immediately before directional target cycling.
+    fn cycle_target_lock_dir_with_scene(&mut self, dir: i8, scene: &Scene, play: Option<&Play>) {
+        let origin = play.map_or(self.controller.position(), |p| p.player.pos);
+        self.refresh_enemy_world_los(origin, scene, play);
+        self.cycle_target_lock_inner(dir, false, play);
+    }
+
     fn cycle_target_lock_inner(&mut self, dir: i8, unlock_at_end: bool, play: Option<&Play>) {
-        let alive: Vec<usize> = self
-            .enemies
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.is_alive())
-            .map(|(i, _)| i)
+        let origin = play.map_or(self.controller.position(), |p| p.player.pos);
+        let mut visible: Vec<usize> = (0..self.enemies.len())
+            .filter(|&i| self.is_enemy_lockable(origin, i, LOCK_ON_MAX_RANGE_M))
             .collect();
-        if alive.is_empty() {
+        visible.sort_by(|&a, &b| {
+            self.enemies[a]
+                .pos
+                .distance_squared(origin)
+                .total_cmp(&self.enemies[b].pos.distance_squared(origin))
+        });
+        if visible.is_empty() {
+            let was_locked = self.locked_enemy.is_some();
             self.locked_enemy = None;
+            self.locked_occluded_s = 0.0;
+            if was_locked {
+                self.retreating = true;
+                self.show_banner("TARGET UNLOCKED // NO SIGHTLINE", 1.2);
+            }
             return;
         }
         let next = match self.locked_enemy {
             Some(cur) => {
-                if let Some(pos) = alive.iter().position(|&i| i == cur) {
+                if let Some(pos) = visible.iter().position(|&i| i == cur) {
                     if dir >= 0 {
-                        if pos + 1 < alive.len() {
-                            Some(alive[pos + 1])
+                        if pos + 1 < visible.len() {
+                            Some(visible[pos + 1])
                         } else if unlock_at_end {
-                            // Cycling past the final opponent cleanly unlocks target so the player can
-                            // walk away or explore freely without staying locked to the arena!
+                            // Cycling past the final visible opponent cleanly unlocks target so the player
+                            // can walk away or explore freely without staying locked!
                             None
                         } else {
-                            Some(alive[0])
+                            Some(visible[0])
                         }
                     } else if pos > 0 {
-                        Some(alive[pos - 1])
+                        Some(visible[pos - 1])
                     } else {
-                        Some(alive[alive.len() - 1])
+                        Some(visible[visible.len() - 1])
                     }
                 } else {
-                    Some(alive[0])
+                    Some(visible[0])
                 }
             }
-            None => {
-                let origin = play.map_or(self.controller.position(), |p| p.player.pos);
-                alive
-                    .into_iter()
-                    .min_by(|&a, &b| {
-                        self.enemies[a]
-                            .pos
-                            .distance_squared(origin)
-                            .total_cmp(&self.enemies[b].pos.distance_squared(origin))
-                    })
-            }
+            None => Some(visible[0]),
         };
         self.locked_enemy = next;
+        self.locked_occluded_s = 0.0;
         if let Some(idx) = next {
             self.combat_mode = true;
             self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
@@ -15645,41 +15750,33 @@ impl RedeemedPlaytest {
         self.log_transition(&tr);
     }
 
-    /// Selects the best living enemy for blaster/grenade targeting within `max_range_m`:
-    /// 1. Honors active `locked_enemy` if alive, in range, and within reasonable vertical span (`|dz| <= 5.0 m`).
-    /// 2. Otherwise strongly prioritizes living enemies with clear LOS (`has_los`), same deck/elevation
-    ///    (`|dz| <= 3.5 m`), and inside the player's forward facing cone — preventing multi-floor modules
-    ///    like Peragus Fuel Depot (`103per`) or Mining Tunnels (`102per`) from targeting a droid behind a
-    ///    bulkhead or on another deck instead of a Maintenance Droid standing right in front of you!
+    /// Selects the best visible living enemy for blaster/grenade targeting within `max_range_m`:
+    /// 1. Honors active `locked_enemy` ONLY when alive, within range & vertical span, and unobstructed by walls/doors.
+    /// 2. Strictly requires clear line of sight (`has_clear_sight()`), range (`<= max_range_m`), and same deck
+    ///    (`|dz| <= LOCK_ON_MAX_DZ_M`) — walls & closed doors NEVER allow targeting or auto-locking through them!
     fn pick_blaster_target(&self, origin: Vec3, facing: f32, max_range_m: f32) -> Option<(usize, f32)> {
         if let Some(idx) = self.locked_enemy
-            && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
+            && self.is_enemy_lockable(origin, idx, max_range_m)
         {
-            let d = (e.pos - origin).truncate().length();
-            let dz = (e.pos.z - origin.z).abs();
-            if d <= max_range_m && (dz <= 5.0 || e.has_los) {
-                return Some((idx, d));
-            }
+            let d = (self.enemies[idx].pos - origin).truncate().length();
+            return Some((idx, d));
         }
         let fwd = Vec2::new(facing.cos(), facing.sin());
         let mut best: Option<(usize, f32, f32)> = None;
         for (i, e) in self.enemies.iter().enumerate() {
-            if !e.is_alive() {
+            if !e.has_clear_sight() {
                 continue;
             }
             let delta_xy = (e.pos - origin).truncate();
             let d = delta_xy.length();
-            if d > max_range_m {
+            let dz = (e.pos.z - origin.z).abs();
+            if d > max_range_m || dz > LOCK_ON_MAX_DZ_M {
                 continue;
             }
-            let dz = (e.pos.z - origin.z).abs();
             let dir_dot = if d > 1e-3 { (delta_xy / d).dot(fwd) } else { 1.0 };
             let mut score = d;
-            if !e.has_los {
-                score += 28.0;
-            }
             if dz > 3.5 {
-                score += 22.0 + dz * 2.0;
+                score += 12.0 + dz * 2.0;
             }
             if dir_dot < 0.0 {
                 score += 9.0 + (-dir_dot) * 6.0;
@@ -15711,10 +15808,14 @@ impl RedeemedPlaytest {
         let (origin, facing) = play
             .as_deref()
             .map_or((self.controller.position(), 0.0), |p| (p.player.pos, p.player.facing));
+        if let Some(sc) = scene.as_deref() {
+            self.refresh_enemy_world_los(origin, sc, play.as_deref());
+        }
         let max_range = self.blaster_state.mode.effective_range_m();
         let target = self.pick_blaster_target(origin, facing, max_range);
         if let Some((ti, _)) = target {
             self.locked_enemy = Some(ti);
+            self.locked_occluded_s = 0.0;
         }
         let target_dist = target.map_or(10.0, |(_, d)| d);
         let passives = self.build_profile.passives();
@@ -15746,10 +15847,14 @@ impl RedeemedPlaytest {
         let (origin, facing) = play
             .as_deref()
             .map_or((self.controller.position(), 0.0), |p| (p.player.pos, p.player.facing));
+        if let Some(sc) = scene.as_deref() {
+            self.refresh_enemy_world_los(origin, sc, play.as_deref());
+        }
         let max_range = (self.blaster_state.mode.effective_range_m() + 4.0).max(28.0);
         let target = self.pick_blaster_target(origin, facing, max_range);
         if let Some((ti, _)) = target {
             self.locked_enemy = Some(ti);
+            self.locked_occluded_s = 0.0;
         }
         let target_dist = target.map_or(10.0, |(_, d)| d);
         let passives = self.build_profile.passives();
@@ -15781,14 +15886,16 @@ impl RedeemedPlaytest {
             .map_or((self.controller.position(), 0.0), |p| (p.player.pos, p.player.facing));
         let max_range = (self.blaster_state.mode.effective_range_m() + 4.0).max(26.0);
         let target_idx = target_idx
-            .filter(|&i| self.enemies.get(i).is_some_and(|e| e.is_alive()))
+            .filter(|&i| self.is_enemy_lockable(player_pos, i, max_range))
             .or_else(|| self.pick_blaster_target(player_pos, player_facing, max_range).map(|(i, _)| i));
 
-        // Auto-lock & snap facing cleanly toward target so the blaster animation ALWAYS tracks the target!
+        // Auto-lock & snap facing cleanly toward target ONLY when visible and unobstructed!
         if let Some(idx) = target_idx
-            && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
+            && self.is_enemy_lockable(player_pos, idx, max_range)
         {
+            let e = &self.enemies[idx];
             self.locked_enemy = Some(idx);
+            self.locked_occluded_s = 0.0;
             let d = (e.pos - player_pos).truncate();
             if d.length_squared() > 1e-4 {
                 player_facing = d.y.atan2(d.x);
@@ -17735,6 +17842,10 @@ impl RedeemedPlaytest {
             self.resolve_stealth_attack_check(12, player_pos, Some(scene));
         }
 
+        // Refresh live 3D wall/door LOS immediately before Force power targeting so walls & closed doors
+        // strictly block Shock, Lightning, Storm, Push/Wave, Stun/Destroy Droid, Kill, Drain, & CC!
+        self.refresh_enemy_world_los(player_pos, scene, play.as_deref());
+
         match power {
             ForcePower::Push => {
                 self.stop_active_push_vfx(scene);
@@ -17783,7 +17894,7 @@ impl RedeemedPlaytest {
                     );
                     let mut hit_any = deflected_fb;
                     for idx in 0..self.enemies.len() {
-                        if !self.enemies[idx].is_alive() {
+                        if !self.is_enemy_lockable(player_pos, idx, 8.0) {
                             continue;
                         }
                         let delta = (self.enemies[idx].pos - player_pos).truncate();
@@ -17920,16 +18031,16 @@ impl RedeemedPlaytest {
                     );
                     let target_idx = self
                         .locked_enemy
-                        .filter(|&i| self.enemies.get(i).is_some_and(|e| e.is_alive() && e.pos.distance(player_pos) <= 8.5))
+                        .filter(|&i| self.is_enemy_lockable(player_pos, i, 8.5))
                         .or_else(|| {
-                            self.enemies
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, e)| e.is_alive() && e.pos.distance(player_pos) <= 8.5)
-                                .min_by(|(_, a), (_, b)| {
-                                    a.pos.distance_squared(player_pos).total_cmp(&b.pos.distance_squared(player_pos))
+                            (0..self.enemies.len())
+                                .filter(|&i| self.is_enemy_lockable(player_pos, i, 8.5))
+                                .min_by(|&a, &b| {
+                                    self.enemies[a]
+                                        .pos
+                                        .distance_squared(player_pos)
+                                        .total_cmp(&self.enemies[b].pos.distance_squared(player_pos))
                                 })
-                                .map(|(i, _)| i)
                         });
                     if let Some(idx) = target_idx {
                         let e_inst = self.enemies[idx].instance;
@@ -18050,7 +18161,7 @@ impl RedeemedPlaytest {
                     );
                     let mut hit_any = deflected_fb;
                     for idx in 0..self.enemies.len() {
-                        if !self.enemies[idx].is_alive() {
+                        if !self.is_enemy_lockable(player_pos, idx, 7.0) {
                             continue;
                         }
                         let delta = (self.enemies[idx].pos - player_pos).truncate();
@@ -18151,12 +18262,8 @@ impl RedeemedPlaytest {
                     // TIER 3: FORCE STORM — 360-degree AoE Sith Tempest hitting EVERY living enemy within 12.5 m!
                     self.player_cloth.add_radial_blast(36.0, 18.0, 0.58);
                     let mut hit_count = 0usize;
-                    let targets: Vec<usize> = self
-                        .enemies
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| e.is_alive() && e.pos.distance(player_pos) <= 12.5)
-                        .map(|(i, _)| i)
+                    let targets: Vec<usize> = (0..self.enemies.len())
+                        .filter(|&i| self.is_enemy_lockable(player_pos, i, 12.5))
                         .collect();
 
                     // Face locked/primary Storm target so outstretched hands project lightning forward!
@@ -18311,12 +18418,9 @@ impl RedeemedPlaytest {
                 } else if tier == 2 {
                     // TIER 2: FORCE LIGHTNING — authentic KOTOR II frontal cone AoE (up to 4 targets within 12.0 m)!
                     self.player_cloth.add_radial_blast(18.0, 9.0, 0.38);
-                    let mut candidates: Vec<(f32, usize)> = self
-                        .enemies
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| e.is_alive() && e.pos.distance(player_pos) <= 12.0)
-                        .map(|(i, e)| (e.pos.distance(player_pos), i))
+                    let mut candidates: Vec<(f32, usize)> = (0..self.enemies.len())
+                        .filter(|&i| self.is_enemy_lockable(player_pos, i, 12.0))
+                        .map(|i| (self.enemies[i].pos.distance(player_pos), i))
                         .collect();
                     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
                     // Put locked enemy first if valid.
@@ -18425,16 +18529,16 @@ impl RedeemedPlaytest {
                     self.player_cloth.add_radial_blast(12.0, 6.0, 0.26);
                     let target_idx = self
                         .locked_enemy
-                        .filter(|&i| self.enemies.get(i).is_some_and(|e| e.is_alive() && e.pos.distance(player_pos) <= 10.0))
+                        .filter(|&i| self.is_enemy_lockable(player_pos, i, 10.0))
                         .or_else(|| {
-                            self.enemies
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, e)| e.is_alive() && e.pos.distance(player_pos) <= 10.0)
-                                .min_by(|(_, a), (_, b)| {
-                                    a.pos.distance_squared(player_pos).total_cmp(&b.pos.distance_squared(player_pos))
+                            (0..self.enemies.len())
+                                .filter(|&i| self.is_enemy_lockable(player_pos, i, 10.0))
+                                .min_by(|&a, &b| {
+                                    self.enemies[a]
+                                        .pos
+                                        .distance_squared(player_pos)
+                                        .total_cmp(&self.enemies[b].pos.distance_squared(player_pos))
                                 })
-                                .map(|(i, _)| i)
                         });
                     if let Some(idx) = target_idx {
                         let target_inst = self.enemies[idx].instance;
@@ -19460,7 +19564,11 @@ impl RedeemedPlaytest {
             .enemies
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.is_alive() && e.pos.distance(origin) <= radius)
+            .filter(|(_, e)| {
+                e.has_clear_sight()
+                    && e.pos.distance(origin) <= radius
+                    && (e.pos.z - origin.z).abs() <= LOCK_ON_MAX_DZ_M
+            })
             .map(|(i, _)| i)
             .collect();
         list.sort_by(|&a, &b| {
@@ -22292,11 +22400,17 @@ impl RedeemedPlaytest {
             scene.play_overlay(e_inst, flinch, 1.0, 1);
         }
 
-        // Immediately auto-switch lock-on to the next living opponent so combos & camera never stall on a corpse.
+        // Immediately auto-switch lock-on to the next VISIBLE, IN-RANGE living opponent (NEVER through a wall!).
         if defeated && self.locked_enemy == Some(idx) {
-            let snapshot: Vec<(Vec3, bool)> = self.enemies.iter().map(|e| (e.pos, e.is_alive())).collect();
+            let snapshot: Vec<(Vec3, bool)> = self
+                .enemies
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.pos, self.is_enemy_lockable(player_pos, i, LOCK_ON_MAX_RANGE_M)))
+                .collect();
             let next_alive = pick_next_alive_enemy(&snapshot, idx, e_pos);
             self.locked_enemy = next_alive;
+            self.locked_occluded_s = 0.0;
             if let Some(next_idx) = next_alive {
                 self.provoke_enemy(next_idx);
                 self.show_banner(format!("TARGET LOCK // {}", self.enemies[next_idx].name), 1.3);
@@ -23145,7 +23259,7 @@ impl RedeemedPlaytest {
                 true
             }
             "lock" => {
-                self.cycle_target_lock(Some(play));
+                self.cycle_target_lock_with_scene(scene, Some(play));
                 true
             }
             "hud=on" => {
@@ -26721,18 +26835,36 @@ impl RedeemedPlaytest {
             b.age_s < b.lifetime_s
         });
 
-        // Detect intentional retreat away from the locked enemy: immediately stop pulling the camera,
-        // and after 0.32s of sustained retreat release target lock cleanly so the player can sprint away freely!
+        // Detect intentional retreat OR wall/door sight occlusion on the locked enemy:
+        // - If out of lock-on/pursuit range or on another floor -> release lock immediately!
+        // - If occluded behind a wall/closed door for `LOCK_ON_OCCLUSION_BREAK_S` (0.45s) -> release lock cleanly!
+        // - If retreating away for 0.32s -> release lock so the player can sprint away freely!
         let mut moving_away_from_locked = false;
         if let Some(l_idx) = self.locked_enemy {
             if let Some(e) = self.enemies.get(l_idx)
                 && e.is_alive()
             {
                 let eff_intel = e.effective_intelligence(self.controls.combat_difficulty);
-                let break_r = e.archetype.pursuit_break_dist_m(eff_intel, e.memory.adapted_hunter_pursuit);
-                if e.pos.distance(play.player.pos) > break_r {
+                let break_r = e
+                    .archetype
+                    .pursuit_break_dist_m(eff_intel, e.memory.adapted_hunter_pursuit)
+                    .min(LOCK_ON_MAX_RANGE_M + 4.0);
+                let dist_xy = (e.pos - play.player.pos).truncate().length();
+                let dz = (e.pos.z - play.player.pos.z).abs();
+                if dist_xy > break_r || dz > LOCK_ON_MAX_DZ_M + 1.0 {
                     self.locked_enemy = None;
+                    self.locked_occluded_s = 0.0;
+                    self.retreat_hold_s = 0.0;
+                } else if !e.has_clear_sight() {
+                    self.locked_occluded_s += real_dt;
+                    if self.locked_occluded_s >= LOCK_ON_OCCLUSION_BREAK_S {
+                        self.locked_enemy = None;
+                        self.locked_occluded_s = 0.0;
+                        self.retreat_hold_s = 0.0;
+                        self.show_banner("TARGET LOST // SIGHT BLOCKED", 1.1);
+                    }
                 } else {
+                    self.locked_occluded_s = 0.0;
                     moving_away_from_locked = is_player_retreating_from_target(
                         play.player.pos,
                         e.pos,
@@ -26753,9 +26885,11 @@ impl RedeemedPlaytest {
                 }
             } else {
                 self.locked_enemy = None;
+                self.locked_occluded_s = 0.0;
                 self.retreat_hold_s = 0.0;
             }
         } else {
+            self.locked_occluded_s = 0.0;
             self.retreat_hold_s = 0.0;
         }
 
@@ -29267,6 +29401,26 @@ impl RedeemedPlaytest {
         self.active_jump_slam_targets.clear();
         self.live_scorch_visuals.clear();
 
+        // Refresh live 3D wall/door sightlines across nearby enemies at 10 Hz (and immediately on frame 1)
+        // so walls, bulkheads, pillars, and closed doors strictly block enemy sight & target lock-on!
+        self.los_refresh_timer_s -= dt;
+        if self.los_refresh_timer_s <= 0.0 {
+            self.los_refresh_timer_s = 0.10;
+            for idx in 0..self.enemies.len() {
+                if self.enemies[idx].is_module_hostile
+                    && self.enemies[idx].aggro == EnemyAggroState::Idle
+                    && let Some(inst) = scene.instances.get(self.enemies[idx].instance)
+                    && !inst.hidden
+                {
+                    let live_p = inst.base.w_axis.truncate();
+                    if live_p.is_finite() {
+                        self.enemies[idx].pos = live_p;
+                    }
+                }
+            }
+            self.refresh_enemy_world_los(player_pos, scene, Some(play));
+        }
+
         // Precompute initial active Jade-Empire Attack Tokens (up to 2 melee + 1 ranged attacking simultaneously!).
         let token_snapshot: Vec<(EnemyArchetype, bool, bool)> = self
             .enemies
@@ -29584,7 +29738,7 @@ impl RedeemedPlaytest {
             let dist = to_player.length();
             let dist_from_spawn = (e.pos - e.spawn_pos).truncate().length();
             let combat_ai = !is_dummy && (e.is_module_hostile || arena_combat_ai);
-            let e_has_los = e.has_los || e.sim_id.is_none();
+            let e_has_los = e.has_clear_sight();
             let same_deck = (e.pos.z - player_pos.z).abs() <= 4.0;
             let furnace_surrendered = e.furnace_droid.is_some_and(|f| f.surrender_triggered);
             let base_can_discover = combat_ai
@@ -31980,8 +32134,9 @@ impl RedeemedPlaytest {
             self.wake_from_calm_relax(Some(scene), player_inst);
             self.retreating = false;
             self.retreat_hold_s = 0.0;
-            if self.locked_enemy.is_none() {
+            if self.locked_enemy.is_none() && self.is_enemy_lockable(player_pos, disc_idx, LOCK_ON_MAX_RANGE_M) {
                 self.locked_enemy = Some(disc_idx);
+                self.locked_occluded_s = 0.0;
             }
             if entering_now
                 && self.weapon_kind.is_lightsaber()
@@ -35409,7 +35564,7 @@ impl PlaytestHook for RedeemedPlaytest {
                         self.pending_cycle_target = Some(1);
                         true
                     } else {
-                        self.cycle_target_lock_dir(1, play.as_deref());
+                        self.cycle_target_lock_dir_with_scene(1, scene, play.as_deref());
                         true
                     }
                 } else {
@@ -35431,7 +35586,7 @@ impl PlaytestHook for RedeemedPlaytest {
                 return true;
             }
             if !self.is_campaign_live() && PadBind::R3.just_pressed(&prev, &now) {
-                self.cycle_target_lock(play.as_deref());
+                self.cycle_target_lock_with_scene(scene, play.as_deref());
                 return self.locked_enemy.is_some();
             }
             if self.controls.pad_bind(PadAction::LightAttack).just_pressed(&prev, &now) {
@@ -35480,7 +35635,7 @@ impl PlaytestHook for RedeemedPlaytest {
                     .map_or(self.lb_hold_s, |t0| t0.elapsed().as_secs_f32());
                 self.lb_hold_s = 0.0;
                 if held_s < 0.24 {
-                    self.cycle_target_lock_dir(-1, play.as_deref());
+                    self.cycle_target_lock_dir_with_scene(-1, scene, play.as_deref());
                 }
             }
         } else if lb_down {
@@ -35506,7 +35661,7 @@ impl PlaytestHook for RedeemedPlaytest {
                 self.apply_wheel_style(picked, scene, play.as_deref_mut());
             } else {
                 // Quick tap LB (< 0.18s without stick aim) cycles to Previous Target cleanly!
-                self.cycle_target_lock_dir(-1, play.as_deref());
+                self.cycle_target_lock_dir_with_scene(-1, scene, play.as_deref());
             }
             self.lb_hold_s = 0.0;
         }
@@ -35548,7 +35703,7 @@ impl PlaytestHook for RedeemedPlaytest {
                 .take()
                 .map_or(self.rb_hold_s, |t0| t0.elapsed().as_secs_f32());
             if !self.rb_power_used && held_s < 0.50 {
-                self.cycle_target_lock_dir(1, play.as_deref());
+                self.cycle_target_lock_dir_with_scene(1, scene, play.as_deref());
             }
             self.rb_hold_s = 0.0;
             self.rb_power_used = false;
@@ -35556,14 +35711,14 @@ impl PlaytestHook for RedeemedPlaytest {
 
         // 6. R3 Click -> Target Lock-On / Cycle! Plus Right-Stick horizontal flick switches locked targets!
         if PadBind::R3.just_pressed(&prev, &now) {
-            self.cycle_target_lock(play.as_deref());
+            self.cycle_target_lock_with_scene(scene, play.as_deref());
         }
         if self.locked_enemy.is_some() && !self.wheel.open {
             let rx = now.right.0;
             if rx.abs() > 0.72 {
                 if !self.rstick_target_latched {
                     self.rstick_target_latched = true;
-                    self.cycle_target_lock_dir(if rx > 0.0 { 1 } else { -1 }, play.as_deref());
+                    self.cycle_target_lock_dir_with_scene(if rx > 0.0 { 1 } else { -1 }, scene, play.as_deref());
                 }
             } else if rx.abs() < 0.35 {
                 self.rstick_target_latched = false;
@@ -35850,7 +36005,7 @@ impl PlaytestHook for RedeemedPlaytest {
                 return true;
             }
             if code == KeyCode::KeyT {
-                self.cycle_target_lock(play.as_deref());
+                self.cycle_target_lock_with_scene(scene, play.as_deref());
                 return self.locked_enemy.is_some();
             }
             if self.has_arena_enemies() {
@@ -36001,7 +36156,7 @@ impl PlaytestHook for RedeemedPlaytest {
             return true;
         }
         if code == KeyCode::KeyT {
-            self.cycle_target_lock(play.as_deref());
+            self.cycle_target_lock_with_scene(scene, play.as_deref());
             return true;
         }
         if code == KeyCode::KeyG {
@@ -36244,14 +36399,14 @@ impl PlaytestHook for RedeemedPlaytest {
                 return true;
             }
             if button == MouseButton::Middle && pressed {
-                self.cycle_target_lock(play.as_deref());
+                self.cycle_target_lock_with_scene(scene, play.as_deref());
                 return self.locked_enemy.is_some();
             }
             return false;
         }
         match button {
             MouseButton::Middle if pressed => {
-                self.cycle_target_lock(play.as_deref());
+                self.cycle_target_lock_with_scene(scene, play.as_deref());
                 true
             }
             MouseButton::Left if pressed && !looking => {
@@ -42921,6 +43076,7 @@ mod tests {
                 attack_bonus: 4,
                 sim_level: 5,
                 has_los: true,
+                world_los_clear: true,
                 boss_cc_dr: BossCcDiminishingReturns::new(),
                 shocked_s: 0.0,
                 cryo_slow_s: 0.0,
@@ -43332,6 +43488,7 @@ mod tests {
             attack_bonus: 22,
             sim_level: 24,
             has_los: true,
+            world_los_clear: true,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -43420,6 +43577,7 @@ mod tests {
             attack_bonus: 10,
             sim_level: 10,
             has_los: true,
+            world_los_clear: true,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -43599,6 +43757,7 @@ mod tests {
                 attack_bonus: 4,
                 sim_level: 2,
                 has_los: true,
+                world_los_clear: true,
                 boss_cc_dr: BossCcDiminishingReturns::new(),
                 shocked_s: 0.0,
                 cryo_slow_s: 0.0,
@@ -43740,6 +43899,7 @@ mod tests {
             attack_bonus: 14,
             sim_level: 14,
             has_los: true,
+            world_los_clear: true,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -43995,6 +44155,7 @@ difficulty = 1.00
                 attack_bonus: 4,
                 sim_level: 3,
                 has_los: true,
+                world_los_clear: true,
                 boss_cc_dr: BossCcDiminishingReturns::new(),
                 shocked_s: 0.0,
                 cryo_slow_s: 0.0,
@@ -44310,6 +44471,7 @@ difficulty = 1.00
             attack_bonus: 3,
             sim_level: 2,
             has_los: true,
+            world_los_clear: true,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -44487,6 +44649,7 @@ difficulty = 1.00
             attack_bonus: 3,
             sim_level: 2,
             has_los,
+            world_los_clear: has_los,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -44696,6 +44859,7 @@ difficulty = 1.00
             attack_bonus: 3,
             sim_level: 1,
             has_los: true,
+            world_los_clear: true,
             boss_cc_dr: BossCcDiminishingReturns::new(),
             shocked_s: 0.0,
             cryo_slow_s: 0.0,
@@ -44920,5 +45084,163 @@ difficulty = 1.00
         assert!(shock_18 < light_18 && light_18 < storm_18, "Shock ({shock_18:.1}) < Lightning ({light_18:.1}) < Storm ({storm_18:.1})");
         assert!(destroy_18 > storm_18 * 1.25, "Destroy Droid ({destroy_18:.1}) must be king vs droids over Force Storm ({storm_18:.1})!");
         assert!(push_18 < shock_18, "Tier 1 Force Push ({push_18:.1}) is CC-first, lower raw damage than Shock ({shock_18:.1})");
+    }
+
+    #[test]
+    fn walls_and_closed_doors_block_sight_target_lock_blaster_and_force_targeting() {
+        let Some((mut scene, mut play, mut pt)) = build_arena_test_playtest("pfbam") else { return };
+        pt.enemies.clear();
+        let p_pos = play.player.pos;
+        let fwd = Vec3::new(play.player.facing.cos(), play.player.facing.sin(), 0.0);
+        let right = Vec3::new(fwd.y, -fwd.x, 0.0);
+
+        let mk_enemy = |name: &str, pos: Vec3, has_los: bool| SparringEnemy {
+            name: name.to_string(),
+            sim_id: Some(7701),
+            archetype: EnemyArchetype::MandalorianGunslinger,
+            is_boss: false,
+            is_droid: true,
+            is_beast: false,
+            is_turret: false,
+            is_floating_saber: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: 40,
+            active: true,
+            instance: usize::MAX,
+            head_instance: None,
+            saber_instance: None,
+            armed: false,
+            hand_grip: HandGripPoseSolver::default(),
+            spawn_pos: pos,
+            pos,
+            facing: 0.0,
+            hp: 40,
+            max_hp: 40,
+            guard: 30.0,
+            max_guard: 30.0,
+            enemy_saves: default_enemy_saves(EnemyArchetype::MandalorianGunslinger, false),
+            ac: 14,
+            attack_bonus: 3,
+            sim_level: 3,
+            has_los,
+            world_los_clear: true,
+            boss_cc_dr: BossCcDiminishingReturns::new(),
+            shocked_s: 0.0,
+            cryo_slow_s: 0.0,
+            cryo_crit_vuln: 0.0,
+            suppressive_slow_s: 0.0,
+            suppressive_slow_frac: 0.0,
+            has_active_buffs: false,
+            idle_clip: "cpause1",
+            flinch_clip: "cdamages",
+            attack_clip: "b0a1",
+            stagger_s: 0.0,
+            stun_s: 0.0,
+            insanity_s: 0.0,
+            plague_s: 0.0,
+            plague_tick_s: 0.0,
+            mind_tricked_s: 0.0,
+            scorch_marks: Vec::new(),
+            trauma: CreatureTrauma::default(),
+            severed_arm: false,
+            detached_saber_attach: None,
+            blocking_s: 0.0,
+            guard_broken_s: 0.0,
+            light_hits_taken_streak: 0,
+            blocked_light_streak: 0,
+            time_since_hit_s: 10.0,
+            knockback_vel: Vec3::ZERO,
+            knockback_s: 0.0,
+            knockback_flinch_s: 0.0,
+            dead_respawn_s: None,
+            lightning_beam_s: 0.0,
+            telegraph_vfx_active: false,
+            getup_s: 0.0,
+            duel_attack: None,
+            duel_cooldown_s: 1.0,
+            evade_cd_s: 0.0,
+            evade_anim_s: 0.0,
+            strafe_dir: 1.0,
+            strafe_timer_s: 1.5,
+            attack_counter: 0,
+            is_module_hostile: true,
+            aggro: EnemyAggroState::Idle,
+            reaggro_grace_s: 0.0,
+            return_stuck_s: 0.0,
+            memory: EnemyEncounterMemory::default(),
+            remembered_banner_shown: false,
+            live_torso_anchor: pos + Vec3::Z * 1.1,
+            dark_fury_active: false,
+            dark_fury_triggered: false,
+            furnace_droid: None,
+        };
+
+        // Enemy 0: 5 m directly ahead, BEHIND a solid closed bulkhead/wall box at 2.5 m!
+        // Enemy 1: 30 m away (beyond LOCK_ON_MAX_RANGE_M = 24 m!).
+        // Enemy 2: 8 m to the right with completely clear sightline!
+        let wall_center = p_pos + fwd * 2.5;
+        pt.closed_door_boxes.push((
+            [wall_center.x - 2.0, wall_center.y - 2.0, p_pos.z - 0.5],
+            [wall_center.x + 2.0, wall_center.y + 2.0, p_pos.z + 3.5],
+        ));
+        pt.enemies.push(mk_enemy("BEHIND WALL DROID", p_pos + fwd * 5.0, true));
+        pt.enemies.push(mk_enemy("TOO FAR DROID", p_pos + right * 30.0, true));
+        pt.enemies.push(mk_enemy("VISIBLE DROID", p_pos + right * 8.0, true));
+
+        // 1. Refresh 3D wall/door LOS: Enemy 0 behind bulkhead MUST be occluded; Enemy 2 MUST be visible!
+        pt.refresh_enemy_world_los(p_pos, &scene, Some(&play));
+        assert!(!pt.enemies[0].world_los_clear, "Solid wall/door between player and Enemy 0 must block world_los_clear!");
+        assert!(!pt.is_enemy_lockable(p_pos, 0, LOCK_ON_MAX_RANGE_M), "Enemy behind wall must NOT be lockable!");
+        assert!(!pt.is_enemy_lockable(p_pos, 1, LOCK_ON_MAX_RANGE_M), "Enemy beyond 24 m range must NOT be lockable!");
+        assert!(pt.is_enemy_lockable(p_pos, 2, LOCK_ON_MAX_RANGE_M), "Visible in-range Enemy 2 must be lockable!");
+
+        // 2. Target Lock (`R3`/`T`) & Directional Cycle (`LB`/`RB`) ONLY lock onto Visible Enemy 2!
+        pt.locked_enemy = None;
+        pt.cycle_target_lock_with_scene(&scene, Some(&play));
+        assert_eq!(pt.locked_enemy, Some(2), "Target lock must skip wall-occluded & out-of-range foes and pick Enemy 2!");
+        pt.cycle_target_lock_dir_with_scene(1, &scene, Some(&play));
+        assert_eq!(pt.locked_enemy, Some(2), "Directional target cycle must NEVER cycle onto wall-occluded Enemy 0!");
+
+        // 3. Blaster targeting & Force targeting NEVER pick wall-occluded Enemy 0!
+        pt.locked_enemy = None;
+        pt.enemies[2].hp = 0; // Remove the only visible enemy -> ZERO visible targets remain!
+        pt.refresh_enemy_world_los(p_pos, &scene, Some(&play));
+        assert_eq!(
+            pt.pick_blaster_target(p_pos, play.player.facing, 22.0),
+            None,
+            "Blaster targeting must NEVER fall back to locking through a wall onto Enemy 0!"
+        );
+        assert!(
+            pt.collect_force_targets(p_pos, 12.5, true, true).is_empty(),
+            "Force powers must NEVER target wall-occluded Enemy 0!"
+        );
+        pt.cycle_target_lock_with_scene(&scene, Some(&play));
+        assert_eq!(pt.locked_enemy, None, "Pressing lock-on with only wall-occluded enemies must stay unlocked!");
+
+        // 4. Enemy behind wall NEVER discovers/aggros player through the bulkhead!
+        pt.los_refresh_timer_s = 0.0;
+        for _ in 0..10 {
+            pt.step_sparring_enemies(1.0 / 30.0, &mut scene, &mut play);
+        }
+        assert_eq!(pt.enemies[0].aggro, EnemyAggroState::Idle, "Wall must block enemy sight/discovery too!");
+
+        // 5. Active lock-on cleanly breaks if the locked enemy becomes occluded behind a wall!
+        pt.enemies[2].hp = 40;
+        pt.locked_enemy = Some(2);
+        pt.locked_occluded_s = 0.0;
+        // Now drop a wall between player and Enemy 2!
+        let wall2 = p_pos + right * 4.0;
+        pt.closed_door_boxes.push((
+            [wall2.x - 2.0, wall2.y - 2.0, p_pos.z - 0.5],
+            [wall2.x + 2.0, wall2.y + 2.0, p_pos.z + 3.5],
+        ));
+        pt.los_refresh_timer_s = 0.0;
+        pt.refresh_enemy_world_los(p_pos, &scene, Some(&play));
+        assert!(!pt.enemies[2].world_los_clear);
+        for _ in 0..20 {
+            let _ = pt.step_driven_frame(1.0 / 30.0, Vec2::ZERO, false, &mut scene, &mut play);
+        }
+        assert_eq!(pt.locked_enemy, None, "Active target lock must break after enemy stays behind a wall!");
     }
 }

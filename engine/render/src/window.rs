@@ -3497,7 +3497,7 @@ impl Viewer {
                 self.paused = !self.paused;
             }
         }
-        if class == Class::Play {
+        if matches!(class, Class::Play | Class::Gui) {
             if rt_pressed
                 && let Some(o) = self.overlay.as_mut()
             {

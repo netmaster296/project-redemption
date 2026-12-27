@@ -159,7 +159,7 @@ impl PlayUi {
     fn tutorial_table(&mut self) -> Option<Rc<tsl_world::c2da::C2da>> {
         if self.shown.tutorial_table.is_none() {
             if self.cam_res.is_none() {
-                self.cam_res = tsl_render::resources::Resources::new(&self.game, None, "").ok();
+                self.cam_res = tsl_render::resources::Resources::new(&self.game, None, tsl_render::resources::DEFAULT_TEXTURE_PACK).ok();
             }
             let table = self.cam_res.as_mut().and_then(|r| r.c2da("tutorial"));
             if table.is_none() {

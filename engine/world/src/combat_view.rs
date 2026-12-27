@@ -1088,6 +1088,9 @@ impl Calls for RulesView<'_> {
 }
 
 impl Fields for RulesView<'_> {
+    fn visible_flags(&self, v: (ObjectId, u16)) -> Answer<u8> {
+        Ok(self.c(v.0).perception.get(v.1 as usize).map_or(0, |p| p.flags))
+    }
     /// Commandable, IsDestroyable, the debilitating state (which the state
     /// effects set) and the AI state word are the creature's own; the rest the round keeps.
     fn creature_field(&self, c: ObjectId, field: CreatureField) -> u32 {

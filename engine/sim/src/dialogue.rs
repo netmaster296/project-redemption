@@ -985,7 +985,16 @@ impl Host for SimHost<'_> {
         let c = &self.runner.server.cutscene;
         match what {
             tsl_dialogue::Wait::Fade => c.is_fading_in_dialog() as u32,
-            tsl_dialogue::Wait::Camera => c.camera_animated as u32,
+            tsl_dialogue::Wait::Camera => {
+                let d = &self.runner.server.dialogue;
+                let pending_camera = d.gui_feed.as_ref().is_some_and(|feed| {
+                    feed.iter().any(|a| matches!(
+                        a,
+                        GuiArrival::Entry { gui, .. } if gui.wait_flags & 1 != 0 && gui.animation != 0
+                    ))
+                });
+                u32::from(c.camera_animated || pending_camera)
+            }
             tsl_dialogue::Wait::Animation => {
                 let d = &self.runner.server.dialogue;
                 let pending_entry = d.client.tracks_anims

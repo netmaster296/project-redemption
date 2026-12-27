@@ -1614,6 +1614,9 @@ impl PlayUi {
             // Attach any StuntList animation models (`n_darthsion02`, etc.) to already-present participants.
             self.sync_stunts(scene);
             let model = dlg.as_ref().map(|d| String::from_utf8_lossy(&d.camera_model.iter().copied().take_while(|&b| b != 0).collect::<Vec<u8>>()).to_ascii_lowercase()).unwrap_or_default();
+            if !model.is_empty() && self.cam_res.is_none() {
+                self.cam_res = tsl_render::resources::Resources::new(&self.game, None, tsl_render::resources::DEFAULT_TEXTURE_PACK).ok();
+            }
             self.with_dialog_host(scene, play.as_deref_mut(), "internal", |gui, host| {
                 gui.set_conversation_type(host, kind, 0);
                 gui.load_camera_model(&model, host);
@@ -6292,14 +6295,28 @@ impl Overlay for PlayUi {
     }
 
     fn switch_party(&mut self, forward: bool) -> bool {
-        if !self.in_scene()
-            || self.input_held(false)
+        if self.loading_waiting()
             || self.shown.captures()
             || self.summary_captures()
             || self.death_captures()
             || self.minigame_on()
-            || self.loading_waiting()
         {
+            return false;
+        }
+        if self.menu.is_open() {
+            match self.menu.switch_member(&mut self.world, &mut self.sim.runner, &self.player, forward) {
+                Ok(true) => {
+                    self.after_menu();
+                    return true;
+                }
+                Ok(false) => return false,
+                Err(e) => {
+                    eprintln!("ui: menu switch member: {e}");
+                    return false;
+                }
+            }
+        }
+        if !self.in_scene() || self.input_held(false) {
             return false;
         }
         let lines = if forward {

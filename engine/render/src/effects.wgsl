@@ -151,9 +151,40 @@ fn fs_video(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let n = sample_2d(normal_map, uv, false);
     let k = p.misc.w;
     let m = n.rgb * 2.0 - vec3<f32>(1.0);
+    let o = sample_2d(overlay, uv, false);
+    if (p.misc.z >= 0.5) {
+        // KOTOR II Force telepathy / clairvoyance (`fx_Clair01` + `distortiontex`):
+        // Animated undulating smoky gray telekinesis waves framing all four screen edges
+        // while leaving the centre sharp and clear.
+        let t = p.misc.z - 1.0;
+        let c_uv = uv - vec2<f32>(0.5, 0.5);
+        let dist = length(c_uv * vec2<f32>(1.15, 1.0));
+        let angle = atan2(c_uv.y, c_uv.x);
+        let w1 = sin(uv.y * 22.0 + t * 4.2 + sin(uv.x * 9.0 - t * 2.1));
+        let w2 = cos(uv.x * 18.0 - t * 3.6 + cos(uv.y * 11.0 + t * 1.9));
+        let radial = sin(dist * 28.0 - t * 5.0 + angle * 3.0);
+        let uv_wavy = clamp(uv + vec2<f32>(w1 * 0.012, w2 * 0.012), vec2<f32>(0.0), vec2<f32>(1.0));
+        let o_wavy = sample_2d(overlay, uv_wavy, false);
+        // Stretch vertical border wisps slightly inward so telepathic waves curl visibly along the
+        // dialogue letterbox seams (top/bottom ~13%) too while keeping the centre 100% clear.
+        let uv_letterbox = clamp(vec2<f32>(uv_wavy.x, (uv_wavy.y - 0.5) * 1.28 + 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+        let o_lb = sample_2d(overlay, uv_letterbox, false);
+        let cloud = max(max(o.a, o_wavy.a), o_lb.a * 0.78);
+        let edge_mask = smoothstep(0.015, 0.42, cloud);
+        let warp_x = m.x * k * 4.5 + (w1 * 0.018 + radial * 0.008) * edge_mask;
+        let warp_y = m.y * k * 4.5 + (w2 * 0.018 + radial * 0.008) * edge_mask;
+        let at_wavy = clamp(vec2<f32>(uv.x + warp_x, uv.y + warp_y), vec2<f32>(0.0), vec2<f32>(1.0));
+        let warped = sample_2d(store, at_wavy, true).rgb;
+        let luma = dot(warped, vec3<f32>(0.299, 0.587, 0.114));
+        let desat = mix(warped, vec3<f32>(luma), 0.78);
+        let crest = 0.5 + 0.5 * sin(dist * 34.0 - t * 4.8 + cloud * 6.5 + w1 * 1.4);
+        let mist_col = mix(vec3<f32>(0.18, 0.19, 0.21), vec3<f32>(0.78, 0.80, 0.84), crest * 0.75 + max(o_wavy.r, o_lb.r) * 0.8);
+        let col = mix(desat * 0.72 + vec3<f32>(0.08, 0.085, 0.095), mist_col, 0.58 * edge_mask);
+        let alpha = clamp(edge_mask * (0.64 + 0.26 * crest), 0.0, 0.88);
+        return vec4<f32>(col, alpha);
+    }
     let at = vec2<f32>(m.x * k + m.z * uv.x, m.y * k + m.z * uv.y);
     let low = sample_2d(store, at, true);
-    let o = sample_2d(overlay, uv, false);
     var keep = 0.0;
     if (o.a + p.video.y >= p.video.z) {
         keep = 1.0;

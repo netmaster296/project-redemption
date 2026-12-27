@@ -1610,6 +1610,47 @@ impl Server {
         for thing in area.objects.values_mut() {
             thing.object_mut().area = id;
         }
+        // In `104per` (Harbinger docking cutscene), `104Kreia` ("He has come.") and placed camera
+        // 12 are stranded in the Administration Level comm room instead of the Peragus Medbay
+        // Morgue room (`104PERd`, already present in `104per.lyt` at ~(7.50, 40.09, 9.10)). Move
+        // Kreia and camera 12 into the Medbay Morgue facing north into the enclosed cold-storage
+        // bay whenever both were loaded in the Administration Level.
+        if name.eq_ignore_ascii_case("104per") {
+            let kreia_id = area.objects.iter().find_map(|(&oid, t)| {
+                let Thing::Creature(c) = t else { return None };
+                if !c.data.object.tag.eq_ignore_ascii_case(b"104Kreia") {
+                    return None;
+                }
+                let p = c.data.object.position();
+                (p[1] < -100.0 && p[2] > 200.0).then_some(oid)
+            });
+            let cam12_in_admin = self
+                .cutscene
+                .cameras
+                .iter()
+                .any(|c| c.id == 12 && c.position[1] < -100.0 && c.position[2] > 200.0);
+            if let Some(kid) = kreia_id
+                && cam12_in_admin
+            {
+                let floor_z = tsl_walkmesh::compute_height(&area.walkmesh, [7.55, 39.20, 9.5], true, None)
+                    .map_or(9.10455, |(z, _)| z);
+                area.set_position(kid, [7.55f32, 39.20, floor_z].map(f32::to_bits), true);
+                if let Some(Thing::Creature(c)) = area.objects.get_mut(&kid) {
+                    c.data.object.set_orientation([0.45f32, -0.893, 0.0].map(f32::to_bits));
+                    // 104PERd (Medbay Morgue) is ~300m from the exterior hull spacewalk; mark
+                    // 104Kreia ForceAlwaysUpdate so the render client always receives her 'A'/'P'
+                    // records before CAM 12 cuts to the Morgue during 104kreia.dlg.
+                    c.data.force_always_update = 1;
+                }
+                if let Some(cam) = self.cutscene.cameras.iter_mut().find(|c| c.id == 12) {
+                    cam.position = [8.15, 37.35, floor_z];
+                    cam.height = 1.56;
+                    cam.pitch = 90.0;
+                    cam.orientation = [0.98773, 0.0, 0.0, 0.15616];
+                    cam.fov = 50.0;
+                }
+            }
+        }
         // CSWSPlaceable (a creature has its inventory open) is the placeable's own, cleared
         // by its constructor and written by no saver: a new area's placeables have none
         // open, whatever the last area's had.

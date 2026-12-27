@@ -1531,6 +1531,26 @@ impl InGameMenu {
         Ok(())
     }
 
+    /// Controller RT/LT party-member switching while an in-game menu screen (Character, Inventory,
+    /// Equipment, Abilities, etc.) is open without a message box, level-up, modal, or options
+    /// sub-screen on top.
+    pub fn switch_member(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player, forward: bool) -> Res<bool> {
+        if !self.is_open()
+            || self.msgbox.is_some()
+            || self.levelup.is_some()
+            || self.modal.is_some()
+            || !self.subs.is_empty()
+        {
+            return Ok(false);
+        }
+        if menu_data::party(runner).len() <= 1 {
+            return Ok(false);
+        }
+        crate::ui_audio::with(|a| a.gui_sound(1));
+        self.change_member(w, runner, player, forward)?;
+        Ok(true)
+    }
+
     /// The next (or previous) party member shown (ChangeCharacterToNextLivingPartyMember changes
     /// the controlled character in the game; here the screens follow the member, the player's
     /// creature stays the leader: the viewer has one body to drive).
@@ -3976,5 +3996,86 @@ pub(crate) mod tests {
         assert!(saw_abilities, "Level 4 controller test must exercise the Attributes step!");
         assert!(saw_skills, "Controller test must exercise the Skills step!");
         assert!(saw_feats_or_powers, "Controller test must exercise Feats/Powers steps!");
+    }
+
+    #[test]
+    fn controller_triggers_switch_party_member_in_menu() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let Ok(mut w) = crate::gui::Gui::world(&game, Some("102per"), 1280, 720) else { return };
+        let bic = {
+            let res = tsl_render::resources::Resources::new(&game, None, "").expect("res");
+            let tables = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("tables");
+            let mut rand = tsl_world::chargen::Rand(1);
+            let mut ch = tsl_world::chargen::Character::class_selection(&tables, &mut rand).remove(0);
+            ch.quick(&tables);
+            ch.set_name(b"Exile");
+            ch.bic(&tables)
+        };
+        let server = tsl_sim::server::Server::new_game(&game, "102per", &bic, 0).expect("new_game");
+        let defs = tsl_sim::script::definitions(&game).expect("defs");
+        let mut r = tsl_sim::script::Runner::new(server, defs);
+        let mut lenient = tsl_sim::script::Lenient::new(&r.scripts.defs);
+        tsl_sim::load::run_load(&mut r, 0, &mut lenient);
+        let player = menu_data::player_of(&mut r);
+        let mut menu = InGameMenu::new(&mut w).expect("menu");
+
+        // Add a second party member (Atton) so RT/LT cycling has 2 members to toggle between.
+        let pc = r.server.party.creatures[0];
+        let pos = r
+            .server
+            .area
+            .as_ref()
+            .and_then(|a| a.get(tsl_world::ObjectId(pc)))
+            .map(|t| t.object().position())
+            .unwrap_or([0.0; 3]);
+        if let tsl_sim::script::Answer::Push(loc) = r.engine_call(
+            "Location",
+            &[
+                tsl_nwscript::vm::Value::Float(pos[0]),
+                tsl_nwscript::vm::Value::Float(pos[1]),
+                tsl_nwscript::vm::Value::Float(pos[2]),
+                tsl_nwscript::vm::Value::Float(0.0),
+            ],
+            pc,
+        ) && let tsl_sim::script::Answer::Push(created) = r.engine_call(
+            "CreateObject",
+            &[
+                tsl_nwscript::vm::Value::Int(1),
+                tsl_nwscript::vm::Value::String("p_atton".into()),
+                loc[0].clone(),
+                tsl_nwscript::vm::Value::Int(0),
+            ],
+            pc,
+        ) && let [tsl_nwscript::vm::Value::Object(atton)] = created.as_slice()
+        {
+            r.server.party.creatures.push(*atton);
+            r.server.party.client_slots.push(*atton);
+        }
+        let party = menu_data::party(&mut r);
+        assert!(party.len() >= 2, "test requires >= 2 party members, got {}", party.len());
+
+        // Closed menu refuses trigger switch.
+        assert!(!menu.switch_member(&mut w, &mut r, &player, true).expect("closed switch"));
+
+        // Open Character screen -> RT cycles forward, LT cycles back and wraps.
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Character)).expect("open character");
+        assert_eq!(menu.member_id(&mut r), party[0]);
+        assert!(menu.switch_member(&mut w, &mut r, &player, true).expect("RT next"));
+        assert_eq!(menu.member_id(&mut r), party[1]);
+        assert!(menu.switch_member(&mut w, &mut r, &player, false).expect("LT prev"));
+        assert_eq!(menu.member_id(&mut r), party[0]);
+        assert!(menu.switch_member(&mut w, &mut r, &player, false).expect("LT wrap"));
+        assert_eq!(menu.member_id(&mut r), *party.last().unwrap());
+
+        // Switch to Equipment screen and confirm RT still cycles party members.
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Equip)).expect("open equip");
+        let before = menu.member_id(&mut r);
+        assert!(menu.switch_member(&mut w, &mut r, &player, true).expect("RT in equip"));
+        assert_ne!(menu.member_id(&mut r), before);
+
+        // Open Save/Load modal -> RT/LT must NOT switch party behind the modal.
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Options)).expect("open options");
+        menu.act(&mut w, &mut r, &player, Act::SaveLoad(false)).expect("open load modal");
+        assert!(!menu.switch_member(&mut w, &mut r, &player, true).expect("blocked by modal"));
     }
 }
