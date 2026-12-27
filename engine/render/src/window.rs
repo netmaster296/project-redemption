@@ -120,8 +120,26 @@ pub struct SimWeaponInfo {
     pub keen: bool,
     /// Net weapon attack modifier from live item properties (Enhancement + AttackBonus - penalties).
     pub atk_bonus: i32,
-    /// Net weapon damage modifier from live item properties (Enhancement + DamageBonus - penalties).
+    /// Net weapon average damage modifier from live item properties (Enhancement + avg DamageBonus - penalties).
     pub dmg_bonus: i32,
+    /// Authentic `baseitems.2da` `NumDice` (e.g. `1` for blaster/vibroblade, `2` for lightsaber).
+    pub num_dice: u8,
+    /// Authentic `baseitems.2da` `DieToRoll` (e.g. `6` mining laser/pistol, `8` rifle/lightsaber, `10` repeater/double saber).
+    pub die_to_roll: u8,
+    /// Authentic `baseitems.2da` `CritThreat` (`1` = 20, `2` = 19-20, `3` = 18-20; doubled by Keen).
+    pub crit_threat: u8,
+    /// Authentic `baseitems.2da` `CritHitMult` (`2` or `3`).
+    pub crit_mult: u8,
+    /// Flat weapon damage modifier from live Enhancement (`kind == 5`) minus DamagePenalty (`kind == 15`).
+    pub flat_dmg_bonus: i32,
+    /// Minimum rolled damage from live `DamageBonus` (`kind == 11`) properties (`iprp_damagecost.2da`).
+    pub bonus_dmg_min: i32,
+    /// Maximum rolled damage from live `DamageBonus` (`kind == 11`) properties (`iprp_damagecost.2da`).
+    pub bonus_dmg_max: i32,
+    /// Minimum Ion `DamageBonus` (`kind == 11, subtype == 9`) — doubles against droids per KOTOR II rules!
+    pub ion_bonus_min: i32,
+    /// Maximum Ion `DamageBonus` (`kind == 11, subtype == 9`) — doubles against droids per KOTOR II rules!
+    pub ion_bonus_max: i32,
 }
 
 /// Snapshot of an equipped personal energy/melee shield (forearm armband or droid shield)
@@ -169,12 +187,85 @@ pub fn shield_spec_for_spell(spell_id: u16) -> Option<(i32, u16, bool, bool)> {
 }
 
 impl SimWeaponInfo {
-    /// Empty-hand / unarmed weapon descriptor.
+    /// Empty-hand / unarmed weapon descriptor (`1d4`, threat 20, x2).
     pub fn unarmed() -> Self {
-        Self { base_item: u32::MAX, ..Self::default() }
+        Self {
+            base_item: u32::MAX,
+            num_dice: 1,
+            die_to_roll: 4,
+            crit_threat: 1,
+            crit_mult: 2,
+            ..Self::default()
+        }
     }
 
-    /// Extracts weapon classification and live property bonuses from a `tsl-world` item.
+    /// True when this descriptor carries real `baseitems.2da` damage dice (`num_dice > 0 && die_to_roll > 0`).
+    pub fn has_dice(&self) -> bool {
+        self.num_dice > 0 && self.die_to_roll > 0
+    }
+
+    /// Authentic KOTOR II weapon critical threat width (`1` = 20, `2` = 19-20, `3` = 18-20; doubled by Keen).
+    pub fn effective_crit_threat(&self) -> u8 {
+        let base = self.crit_threat.max(1);
+        if self.keen { base.saturating_mul(2) } else { base }
+    }
+
+    /// Authentic KOTOR II weapon critical damage multiplier (`2` or `3`).
+    pub fn effective_crit_mult(&self) -> u8 {
+        self.crit_mult.max(2)
+    }
+
+    /// Returns `(min_dmg, max_dmg)` for this weapon's base dice + live item upgrade properties
+    /// (adding KOTOR II's bonus Ion damage vs droids when `is_droid_target` is true).
+    pub fn damage_range(&self, is_droid_target: bool) -> (i32, i32) {
+        let base_lo = i32::from(self.num_dice);
+        let base_hi = i32::from(self.num_dice) * i32::from(self.die_to_roll);
+        let (extra_ion_lo, extra_ion_hi) = if is_droid_target && self.ion_bonus_max > 0 {
+            (self.ion_bonus_min, self.ion_bonus_max)
+        } else {
+            (0, 0)
+        };
+        let lo = (base_lo + self.flat_dmg_bonus + self.bonus_dmg_min + extra_ion_lo).max(1);
+        let hi = (base_hi + self.flat_dmg_bonus + self.bonus_dmg_max + extra_ion_hi).max(lo);
+        (lo, hi)
+    }
+
+    /// Rolls authentic KOTOR II weapon damage within `[min_dmg..=max_dmg]` using `num_dice`d`die_to_roll`
+    /// plus live upgrade property dice (`bonus_dmg_min..=bonus_dmg_max`), flat enhancement, and Ion bonus vs droids.
+    /// Returns `(rolled, min_dmg, max_dmg)`.
+    pub fn roll_damage(&self, seed: u32, is_droid_target: bool) -> (i32, i32, i32) {
+        let (lo, hi) = self.damage_range(is_droid_target);
+        let mut s = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let mut next_u32 = || {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            s >> 16
+        };
+        let mut rolled = self.flat_dmg_bonus;
+        let sides = u32::from(self.die_to_roll);
+        if sides > 0 {
+            for _ in 0..self.num_dice {
+                rolled += ((next_u32() % sides) + 1) as i32;
+            }
+        }
+        if self.bonus_dmg_max > self.bonus_dmg_min {
+            let span = (self.bonus_dmg_max - self.bonus_dmg_min + 1) as u32;
+            rolled += self.bonus_dmg_min + (next_u32() % span) as i32;
+        } else {
+            rolled += self.bonus_dmg_min;
+        }
+        if is_droid_target && self.ion_bonus_max > 0 {
+            if self.ion_bonus_max > self.ion_bonus_min {
+                let span = (self.ion_bonus_max - self.ion_bonus_min + 1) as u32;
+                rolled += self.ion_bonus_min + (next_u32() % span) as i32;
+            } else {
+                rolled += self.ion_bonus_min;
+            }
+        }
+        (rolled.clamp(lo, hi), lo, hi)
+    }
+
+    /// Extracts weapon classification, authentic `baseitems.2da` damage dice/crit specs,
+    /// and live item-property damage ranges from a `tsl-world` item.
     pub fn from_item(item: &tsl_world::Item, rules: Option<&tsl_world::tables::RuleTables>) -> Self {
         let base_def = rules.and_then(|rt| rt.base_items.get(item.base_item as usize));
         let wield_type = base_def.map_or_else(
@@ -199,35 +290,69 @@ impl SimWeaponInfo {
                 || base_def.is_some_and(|b| b.ranged == 0 && matches!(b.wield, 1..=3))
                 || (base_def.is_none() && matches!(item.base_item, 0..=11 | 79..=84)));
 
+        // Authentic `baseitems.2da` dice & crit specs (with vanilla fallbacks when tables are absent in unit tests).
+        let (fb_dice, fb_die, fb_threat, fb_mult) = match item.base_item {
+            8 => (2u8, 8u8, 2u8, 2u8),            // Single Lightsaber (2-16, 19-20 x2)
+            9 => (2, 10, 2, 2),                   // Double-Bladed Lightsaber (2-20, 19-20 x2)
+            10 => (2, 6, 2, 2),                   // Short Lightsaber (2-12, 19-20 x2)
+            0 | 6 => (1, 6, 1, 2),                // Quarterstaff / Stun Baton (1-6, 20 x2)
+            1 | 2 => (1, 6, 2, 2),                // Short Sword / Vibroblade (1-6, 19-20 x2)
+            3 | 4 | 7 => (1, 8, 2, 2),            // Long Sword / Vibrosword / Gaffi (1-8, 19-20 x2)
+            5 => (1, 10, 2, 2),                   // Vibro Double-Blade (1-10, 19-20 x2)
+            14 => (1, 4, 1, 2),                   // Holdout Blaster (1-4, 20 x2)
+            12 | 15 | 16 => (1, 6, 1, 2),         // Blaster / Sonic / Ion Pistol (1-6, 20 x2)
+            13 => (1, 8, 1, 2),                   // Heavy Blaster (1-8, 20 x2)
+            17 => (1, 6, 3, 2),                   // Disruptor Pistol (1-6, 18-20 x2)
+            18 | 19 | 20 | 21 => (1, 8, 1, 2),    // Blaster Carbine / Rifle / Ion Rifle (1-8, 20 x2)
+            22 => (1, 8, 3, 2),                   // Disruptor Rifle (1-8, 18-20 x2)
+            23 | 24 => (1, 10, 1, 2),             // Repeating Blasters (1-10, 20 x2)
+            _ if is_blaster => (1, 6, 1, 2),
+            _ if is_melee => (1, 6, 2, 2),
+            _ => (1, 4, 1, 2),                    // Unarmed (1-4, 20 x2)
+        };
+        let num_dice = base_def.map(|b| b.num_dice).filter(|&v| v > 0).unwrap_or(fb_dice);
+        let die_to_roll = base_def.map(|b| b.die).filter(|&v| v > 0).unwrap_or(fb_die);
+        let crit_threat = base_def.map(|b| b.critical_threat).filter(|&v| v > 0).unwrap_or(fb_threat);
+        let crit_mult = base_def.map(|b| b.critical_multiplier).filter(|&v| v > 0).unwrap_or(fb_mult);
+
         let melee_cost = |cost_value: u16| -> i32 {
             rules
                 .and_then(|rt| rt.combat.melee_cost.as_ref())
                 .and_then(|t| t.int_entry(cost_value as i32, b"Value").0)
                 .unwrap_or(cost_value as i32)
         };
-        let damage_cost = |cost_value: u16| -> i32 {
+        // Exact `CSWSItem::GetPropertyDamageRange` over `iprp_damagecost.2da`:
+        // NumDice not found -> (v, v); NumDice == 0 -> (1, v); else (NumDice, NumDice * Die).
+        let damage_range_cost = |cost_value: u16| -> (i32, i32) {
             let Some(t) = rules.and_then(|rt| rt.combat.damage_cost.as_ref()) else {
-                return cost_value as i32;
+                let v = cost_value as i32;
+                return (v, v);
             };
             let (dice_opt, found) = t.int_entry(cost_value as i32, b"NumDice");
             if !found {
-                return cost_value as i32;
+                let v = cost_value as i32;
+                return (v, v);
             }
             let dice = dice_opt.unwrap_or(0);
             if dice <= 0 {
-                return cost_value as i32;
+                let v = cost_value as i32;
+                return (if v > 0 { 1 } else { 0 }, v);
             }
             let die = t.int_entry(cost_value as i32, b"Die").0.unwrap_or(0);
             if die > 0 {
-                (dice * (die + 1)) / 2
+                (dice, dice.saturating_mul(die))
             } else {
-                dice
+                (dice, dice)
             }
         };
 
         let mut keen = false;
         let mut atk_bonus = 0i32;
-        let mut dmg_bonus = 0i32;
+        let mut flat_dmg_bonus = 0i32;
+        let mut bonus_dmg_min = 0i32;
+        let mut bonus_dmg_max = 0i32;
+        let mut ion_bonus_min = 0i32;
+        let mut ion_bonus_max = 0i32;
         let has_parsed_props = !item.properties[0].is_empty() || !item.properties[1].is_empty();
         if has_parsed_props {
             for p in item.properties[0].iter().chain(item.properties[1].iter()) {
@@ -243,18 +368,27 @@ impl SimWeaponInfo {
                     5 => {
                         let v = melee_cost(p.cost_value);
                         atk_bonus += v;
-                        dmg_bonus += v;
+                        flat_dmg_bonus += v;
                     }
                     38 => atk_bonus += melee_cost(p.cost_value),
                     8 | 41 => atk_bonus -= melee_cost(p.cost_value),
-                    11 => dmg_bonus += damage_cost(p.cost_value),
-                    15 => dmg_bonus -= p.cost_value as i32,
+                    11 => {
+                        let (lo, hi) = damage_range_cost(p.cost_value);
+                        bonus_dmg_min += lo;
+                        bonus_dmg_max += hi;
+                        if p.subtype == 9 {
+                            ion_bonus_min += lo;
+                            ion_bonus_max += hi;
+                        }
+                    }
+                    15 => flat_dmg_bonus -= p.cost_value as i32,
                     _ => {}
                 }
             }
         } else {
             for entry in &item.property_entries {
                 let kind = entry[0] as u16;
+                let subtype = entry[1] as u16;
                 let cost_value = entry[3] as u16;
                 let upgrade_type = entry[8] as u8;
                 let live = upgrade_type == 0xff
@@ -269,17 +403,26 @@ impl SimWeaponInfo {
                     5 => {
                         let v = melee_cost(cost_value);
                         atk_bonus += v;
-                        dmg_bonus += v;
+                        flat_dmg_bonus += v;
                     }
                     38 => atk_bonus += melee_cost(cost_value),
                     8 | 41 => atk_bonus -= melee_cost(cost_value),
-                    11 => dmg_bonus += damage_cost(cost_value),
-                    15 => dmg_bonus -= cost_value as i32,
+                    11 => {
+                        let (lo, hi) = damage_range_cost(cost_value);
+                        bonus_dmg_min += lo;
+                        bonus_dmg_max += hi;
+                        if subtype == 9 {
+                            ion_bonus_min += lo;
+                            ion_bonus_max += hi;
+                        }
+                    }
+                    15 => flat_dmg_bonus -= cost_value as i32,
                     _ => {}
                 }
             }
         }
 
+        let dmg_bonus = flat_dmg_bonus + (bonus_dmg_min + bonus_dmg_max) / 2;
         Self {
             base_item: item.base_item,
             tag: String::from_utf8_lossy(&item.object.tag).into_owned(),
@@ -291,6 +434,15 @@ impl SimWeaponInfo {
             keen,
             atk_bonus,
             dmg_bonus,
+            num_dice,
+            die_to_roll,
+            crit_threat,
+            crit_mult,
+            flat_dmg_bonus,
+            bonus_dmg_min,
+            bonus_dmg_max,
+            ion_bonus_min,
+            ion_bonus_max,
         }
     }
 }

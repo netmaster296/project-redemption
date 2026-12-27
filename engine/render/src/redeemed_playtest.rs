@@ -1482,15 +1482,82 @@ impl CharacterCombatStats {
 
     pub fn force_lightning_damage(&self) -> i32 {
         let wis = Self::ability_mod(self.effective_wis());
-        let lvl = i32::from(self.level.max(1));
-        // Authentic KOTOR II Force Shock / Lightning / Storm scaling (`level` + `WIS`) so
-        // FP-spending dark-side lightning always hits decisively harder than basic blaster shots!
+        // Authentic KOTOR II hierarchy:
+        // Tier 1 Shock is a modest single-target apprentice zap ("weak sauce"),
+        // Tier 2 Force Lightning is a real multi-target cone spike,
+        // Tier 3 Force Storm is a devastating 360-degree Sith Tempest!
         let base = match self.force_tiers.lightning {
-            1 => (36 + lvl * 4 + wis * 5).max(24),
-            2 => (54 + lvl * 5 + wis * 7).max(36),
-            _ => (86 + lvl * 6 + wis * 10).max(58), // Tier 3 FORCE STORM 360 AoE Sith Tempest!
+            1 => (22 + wis * 4).max(12),
+            2 => (48 + wis * 7).max(30),
+            _ => (78 + wis * 10).max(52), // Tier 3 FORCE STORM 360 AoE Sith Tempest!
         };
         self.effective_force_damage(base)
+    }
+
+    /// Rolls authentic KOTOR II caster-level d20 Force power damage for live Campaign encounters
+    /// (`sim_id.is_some()`, non-superboss) so Shock stays a modest apprentice zap, Lightning & Storm
+    /// escalate sharply with caster level, and Stun/Disable/Destroy Droid is objectively best vs droids!
+    pub fn roll_campaign_force_damage(
+        &self,
+        power: ForcePower,
+        tier: u8,
+        target_max_hp: i32,
+        seed: u32,
+    ) -> i32 {
+        let lvl = i32::from(self.level.max(1));
+        let wis = Self::ability_mod(self.effective_wis()).max(0);
+        let mut s = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let mut roll_nd = |count: i32, sides: i32| -> i32 {
+            let mut sum = 0i32;
+            for _ in 0..count.max(0) {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                sum += ((s >> 16) % (sides.max(1) as u32)) as i32 + 1;
+            }
+            sum
+        };
+        let raw = match power {
+            ForcePower::Lightning => match tier {
+                // Tier 1 SHOCK: authentic KOTOR II 1d6/lvl (cap 10d6), gentle 0.70x cadence so
+                // Level 2-3 Shock is a modest zap (~5-9 dmg, 3-4 on Will save), NOT a one-shot nuke!
+                1 => ((roll_nd(lvl.min(10), 6) as f32) * 0.70).round() as i32,
+                // Tier 2 FORCE LIGHTNING: frontal cone AoE up to 4 targets, 1d6/lvl (cap 10d6) * 0.95 + WIS!
+                2 => ((roll_nd(lvl.min(10), 6) as f32) * 0.95).round() as i32 + wis,
+                // Tier 3 FORCE STORM: 360-degree AoE tempest, UNCAPPED 1d6/lvl * 1.10 + 2*WIS!
+                _ => ((roll_nd(lvl, 6) as f32) * 1.10).round() as i32 + wis * 2,
+            },
+            ForcePower::DestroyDroid => match tier {
+                // Tier 1 STUN DROID: 1d6/lvl (cap 10d6) * 1.40 pure Ion Overload + long stun!
+                1 => ((roll_nd(lvl.min(10), 6) as f32) * 1.40).round() as i32 + wis,
+                // Tier 2 DISABLE DROID: 6.5m AoE, 1d6/lvl (cap 10d6) * 1.55 Ion Overload!
+                2 => ((roll_nd(lvl.min(10), 6) as f32) * 1.55).round() as i32 + wis,
+                // Tier 3 DESTROY DROID: 10.5m AoE, UNCAPPED 1d6/lvl * 1.75 Ion Overload!
+                _ => ((roll_nd(lvl, 6) as f32) * 1.75).round() as i32 + wis * 2,
+            },
+            ForcePower::Push => match tier {
+                // Tier 1 PUSH: modest kinetic knockback dmg (lvl + 1d4), CC/repositioning first!
+                1 => lvl + roll_nd(1, 4),
+                // Tier 2 WHIRLWIND: aerial spin incapacitation + 1d3/lvl (cap 10d3)!
+                2 => roll_nd(lvl.min(10), 3) + (lvl / 2),
+                // Tier 3 FORCE WAVE: 360-degree AoE shockwave + 1d4/lvl (cap 15d4) + 12!
+                _ => roll_nd(lvl.min(15), 4) + 12,
+            },
+            ForcePower::ForceKill => match tier {
+                // Tier 1 WOUND: 2d6 + lvl
+                1 => roll_nd(2, 6) + lvl,
+                // Tier 2 CHOKE: 3d6 + 2*lvl
+                2 => roll_nd(3, 6) + lvl * 2,
+                // Tier 3 KILL: authentic KOTOR II half-max-HP execution (min 4d6 + 3*lvl)!
+                _ => (target_max_hp / 2).max(roll_nd(4, 6) + lvl * 3),
+            },
+            ForcePower::DeathField => match tier {
+                // Tier 1 DRAIN LIFE: 1d4/lvl (cap 10d4)
+                1 => roll_nd(lvl.min(10), 4),
+                // Tier 2+ DEATH FIELD: UNCAPPED 1d4/lvl AoE life leech!
+                _ => roll_nd(lvl, 4),
+            },
+            _ => roll_nd(lvl.min(10), 4),
+        };
+        self.effective_force_damage(raw.max(1))
     }
 
     pub fn force_heal_amount(&self) -> f32 {
@@ -3148,9 +3215,30 @@ struct ActiveBlasterBolt {
     knockdown_on_crit: bool,
     chips_guard_on_graze: bool,
     source_label: &'static str,
+    /// True when `base_dmg` was rolled from authentic KOTOR II `baseitems.2da` + upgrade dice.
+    authentic_d20_roll: bool,
     age_s: f32,
     max_age_s: f32,
 }
+
+/// Controls how `damage_enemy_with_scale` translates outgoing damage onto live Campaign enemies
+/// (`sim_id.is_some()` & non-superboss) vs Arena Sandbox / Superbosses (`1.0x`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DamageScaleMode {
+    /// Legacy Arena-scaled attacks (uses `campaign_player_damage_scale` against campaign enemies).
+    ArenaDefault,
+    /// Authentic KOTOR II `baseitems.2da` + item-upgrade weapon dice roll (`0.75x` real-time swing cadence).
+    AuthenticWeapon,
+    /// Authentic KOTOR II caster-level d20 Force power roll (`1.0x`, already in vanilla HP scale!).
+    AuthenticForce,
+    /// Unscaled (`1.0x`, e.g., scarce thrown grenades / mines / `TEST`).
+    Unscaled,
+}
+
+/// Real-time Action Combat cadence multiplier applied to authentic KOTOR II weapon dice rolls
+/// against live campaign enemies so real weapon ranges (`1d6` Mining Laser vs `1d8+1d6` Rifle vs
+/// `2d8+crystals` Lightsaber) stay completely distinct without half-second instakills!
+const CAMPAIGN_REALTIME_WEAPON_CADENCE: f32 = 0.75;
 
 /// Vanilla KOTOR II (`engine/combat/src/roll.rs`) lightsaber form
 /// blaster deflection roll modifier.
@@ -7200,6 +7288,13 @@ pub struct RedeemedPlaytest {
     /// Live weapon item property bonuses synced from `SimWeaponInfo`.
     weapon_atk_bonus: i32,
     weapon_dmg_bonus: i32,
+    /// Live equipped main-hand & off-hand `SimWeaponInfo` (authentic `baseitems.2da` damage dice,
+    /// crit range/mult, and live upgrade damage ranges synced from `tsl-sim`).
+    main_weapon_info: SimWeaponInfo,
+    off_weapon_info: Option<SimWeaponInfo>,
+    /// True once a live campaign `SimPartySnapshot` has synced real equipped weapon stats
+    /// (false in Arena sandbox or after switching to a Tab 4 Arena preset).
+    has_sim_weapon_stats: bool,
     /// Preferred disciplines per weapon category.
     unarmed_discipline: UnarmedDiscipline,
     blaster_discipline: BlasterDiscipline,
@@ -10721,6 +10816,9 @@ impl RedeemedPlaytest {
             previous_equipped_weapon: weapon_kind,
             weapon_atk_bonus: 0,
             weapon_dmg_bonus: 0,
+            main_weapon_info: SimWeaponInfo::default(),
+            off_weapon_info: None,
+            has_sim_weapon_stats: false,
             unarmed_discipline: initial_unarmed,
             blaster_discipline: initial_blaster,
             non_jedi_discipline: initial_non_jedi,
@@ -12217,6 +12315,9 @@ impl RedeemedPlaytest {
         }
         self.weapon_atk_bonus = 0;
         self.weapon_dmg_bonus = 0;
+        self.main_weapon_info = SimWeaponInfo::default();
+        self.off_weapon_info = None;
+        self.has_sim_weapon_stats = false;
         let name_lo = prof.display_name.to_ascii_lowercase();
         self.player_is_mandalore = !self.is_playable_droid()
             && (prof.feats.contains(&0xcb) || name_lo.contains("mandalore") || name_lo.contains("canderous"));
@@ -12759,6 +12860,9 @@ impl RedeemedPlaytest {
         }
         self.weapon_atk_bonus = snap.main_weapon.atk_bonus;
         self.weapon_dmg_bonus = snap.main_weapon.dmg_bonus;
+        self.main_weapon_info = snap.main_weapon.clone();
+        self.off_weapon_info = snap.off_weapon.clone();
+        self.has_sim_weapon_stats = true;
         self.offhand_balanced = snap.main_weapon.is_double_bladed
             || snap.off_weapon.as_ref().is_some_and(|w| {
                 let tag = w.tag.to_ascii_lowercase();
@@ -15710,17 +15814,47 @@ impl RedeemedPlaytest {
             .saturating_add(stim_dex)
             .saturating_add(mandalore_dex);
         let dex_mod = CharacterCombatStats::ability_mod(eff_dex);
-        let base_weapon_dmg = match self.weapon_kind {
-            WeaponKind::BlasterRifle => 24,
-            WeaponKind::HeavyRepeater => 19,
-            WeaponKind::BlasterDualPistols => 14,
-            _ => 17,
+        let target_is_droid = target_idx
+            .and_then(|i| self.enemies.get(i))
+            .is_some_and(|e| e.is_droid);
+        // Use REAL equipped weapon damage range (`baseitems.2da` + live upgrade dice & Ion bonus vs droids!)
+        // whenever synced from `tsl-sim`; Arena sandbox keeps Arena base damage untouched!
+        let active_blaster_info = if matches!(req.muzzle_hand, GunHandSide::Left) {
+            self.off_weapon_info.as_ref().unwrap_or(&self.main_weapon_info)
+        } else {
+            &self.main_weapon_info
         };
-        let flat_bonus = passives.flat_passive_damage(self.weapon_kind)
-            + self.weapon_dmg_bonus as f32
-            + req.flat_dmg_bonus as f32
-            + style_desc.dmg_bonus as f32
-            + (dex_mod.max(0) * 2) as f32;
+        let use_authentic_weapon_dice = self.has_sim_weapon_stats && active_blaster_info.has_dice();
+        self.player_gun_shots_fired = self.player_gun_shots_fired.wrapping_add(1);
+        let shot_seed = self
+            .player_gun_shots_fired
+            .wrapping_mul(2654435761)
+            ^ (self.vfx_seed_counter.wrapping_mul(40503));
+        let (base_weapon_dmg, flat_bonus, weapon_base_threat, weapon_base_crit_mult) = if use_authentic_weapon_dice {
+            let (rolled_w, _, _) = active_blaster_info.roll_damage(shot_seed, target_is_droid);
+            // Authentic KOTOR II ranged damage bonuses: Weapon Specialization / Precise Shot /
+            // Increase Combat Damage (`passives.flat_passive_damage`), Power Blast (`req.flat_dmg_bonus`),
+            // and active stance bonus (NO fake `dex_mod * 2` on blasters — DEX governs Attack & Crit!).
+            let ranged_flat = passives.flat_passive_damage(self.weapon_kind)
+                + req.flat_dmg_bonus as f32
+                + style_desc.dmg_bonus as f32;
+            let threat = (f32::from(active_blaster_info.crit_threat.max(1)) * 0.05).clamp(0.05, 0.25);
+            let mult = f32::from(active_blaster_info.effective_crit_mult());
+            (rolled_w, ranged_flat, threat, mult)
+        } else {
+            let arena_base = match self.weapon_kind {
+                WeaponKind::BlasterRifle => 24,
+                WeaponKind::HeavyRepeater => 19,
+                WeaponKind::BlasterDualPistols => 14,
+                _ => 17,
+            };
+            let arena_flat = passives.flat_passive_damage(self.weapon_kind)
+                + self.weapon_dmg_bonus as f32
+                + req.flat_dmg_bonus as f32
+                + style_desc.dmg_bonus as f32
+                + (dex_mod.max(0) * 2) as f32;
+            (arena_base, arena_flat, self.weapon_kind.base_crit_threat(), style_desc.crit_mult)
+        };
         // Only true heavy `SniperShot` (`Y` tap/hold) gets the `+20%` Headshot sniper crit bonus!
         // Basic `X` shots in `MarksmanSniper` target Torso so crit rate stays tactical (~28-35%, never 95% auto-crit!).
         let is_sniper = req.kind == BlasterShotKind::SniperShot;
@@ -15731,7 +15865,7 @@ impl RedeemedPlaytest {
         let cryo_vuln = target_idx
             .and_then(|i| self.enemies.get(i))
             .map_or(0.0, |e| if e.cryo_slow_s > 0.0 { e.cryo_crit_vuln } else { 0.0 });
-        let base_threat = (self.weapon_kind.base_crit_threat() * (req.crit_threat_mult.max(1) as f32)).min(0.45);
+        let base_threat = (weapon_base_threat * (req.crit_threat_mult.max(1) as f32)).min(0.45);
         let crit_chance = (smooth_crit_chance(
             eff_dex,
             base_threat,
@@ -15744,14 +15878,13 @@ impl RedeemedPlaytest {
             self.blaster_state.combo_step,
         ))
         .clamp(0.05, 0.95);
-        self.player_gun_shots_fired = self.player_gun_shots_fired.wrapping_add(1);
         let roll_01 = ((self.player_gun_shots_fired.wrapping_mul(37).wrapping_add(13)) % 100) as f32 / 100.0;
         let is_crit = self.guaranteed_counter_crit_s > 0.0 || roll_01 < crit_chance;
         if self.guaranteed_counter_crit_s > 0.0 {
             self.guaranteed_counter_crit_s = 0.0;
         }
         let crit_mult = if is_crit {
-            style_desc.crit_mult
+            weapon_base_crit_mult.max(style_desc.crit_mult)
                 + req.crit_dmg_mult_bonus as f32
                 + int_weakpoint_crit_mult_bonus(self.stats.effective_int(), zone, is_flank)
         } else {
@@ -15762,14 +15895,13 @@ impl RedeemedPlaytest {
             &self.build_profile.feats,
             self.offhand_balanced,
         );
-        let raw_dmg = ((base_weapon_dmg as f32
+        let raw_dmg = (((base_weapon_dmg as f32 + flat_bonus)
             * req.dmg_mult
             * style_desc.ranged_dmg_mult
             * twf_dmg_mult
             * crit_mult)
-            + flat_bonus as f32)
             .round()
-            .max(6.0) as i32;
+            .max(if use_authentic_weapon_dice { 1.0 } else { 6.0 })) as i32;
 
         // STYLISH GUN-FU RUN-AND-SHOOT UPPER/LOWER POSEGRAPH SPLIT:
         // When moving (`self.currently_moving`) and firing a ranged shot (not CloseCombatGunKata),
@@ -15914,7 +16046,22 @@ impl RedeemedPlaytest {
                     self.spawn_impact_sparks(sc, contact, false);
                     let slash_g = Vec3::new(dir_to_e.x, dir_to_e.y, 0.25).normalize_or_zero();
                     self.attach_scorch_and_gore(sc, idx, contact, slash_g, TraumaHitKind::BluntUnarmed, true, will_kill);
-                    self.damage_enemy(idx, raw_dmg, is_crit, false, true, "GUN-KATA", sc, player_pos, player_facing);
+                    self.damage_enemy_with_scale(
+                        idx,
+                        raw_dmg,
+                        is_crit,
+                        false,
+                        true,
+                        "GUN-KATA",
+                        if use_authentic_weapon_dice {
+                            DamageScaleMode::AuthenticWeapon
+                        } else {
+                            DamageScaleMode::ArenaDefault
+                        },
+                        sc,
+                        player_pos,
+                        player_facing,
+                    );
                 }
                 if let Some(p) = play.as_deref_mut() {
                     // Replace 1-frame 1.6 m teleport warp with a smooth multi-frame velocity-integrated
@@ -16030,6 +16177,9 @@ impl RedeemedPlaytest {
                         label,
                         sc,
                     );
+                    if use_authentic_weapon_dice && let Some(b) = self.active_bolts.last_mut() {
+                        b.authentic_d20_roll = true;
+                    }
                 }
                 if !self.try_detonate_muzzle_wall_clip(shooter_anchor, m2, fwd, heavy_shot, false, sc, play_ref) {
                     self.spawn_friendly_blaster_bolt(
@@ -16051,6 +16201,9 @@ impl RedeemedPlaytest {
                         label,
                         sc,
                     );
+                    if use_authentic_weapon_dice && let Some(b) = self.active_bolts.last_mut() {
+                        b.authentic_d20_roll = true;
+                    }
                 }
             } else if !self.try_detonate_muzzle_wall_clip(shooter_anchor, muzzle_primary, fwd, heavy_shot, false, sc, play_ref) {
                 self.spawn_friendly_blaster_bolt(
@@ -16072,6 +16225,9 @@ impl RedeemedPlaytest {
                     label,
                     sc,
                 );
+                if use_authentic_weapon_dice && let Some(b) = self.active_bolts.last_mut() {
+                    b.authentic_d20_roll = true;
+                }
             }
         }
         if let Some(p) = play.as_deref_mut() {
@@ -16182,6 +16338,7 @@ impl RedeemedPlaytest {
             knockdown_on_crit,
             chips_guard_on_graze,
             source_label,
+            authentic_d20_roll: false,
             age_s: 0.0,
             max_age_s: 1.4,
         });
@@ -16274,10 +16431,22 @@ impl RedeemedPlaytest {
         if self.guaranteed_counter_crit_s > 0.0 {
             self.guaranteed_counter_crit_s = 0.0;
         }
-        // Peragus Mining Laser / light droid blaster scaling (~7..10 dmg early, up to 16 late-game).
-        let base_dmg = (6 + (dex_mod.max(0) / 2) + (bab / 3).max(0) + (self.weapon_dmg_bonus / 2).clamp(0, 6))
-            .clamp(5, 16);
-        let dmg = if is_crit { ((base_dmg as f32) * 1.50).round() as i32 } else { base_dmg };
+        // Use real equipped droid weapon damage range (`1d6` Mining Laser vs Ion Blaster vs Upgraded Rifle)
+        // when synced from `tsl-sim`; otherwise keep balanced `5..16` starter mining laser scaling.
+        let droid_target_is_droid = target_idx
+            .and_then(|i| self.enemies.get(i))
+            .is_some_and(|e| e.is_droid);
+        let use_droid_weapon_dice = self.has_sim_weapon_stats && self.main_weapon_info.has_dice();
+        let dmg = if use_droid_weapon_dice {
+            let seed = self.player_gun_shots_fired.wrapping_mul(2654435761) ^ self.vfx_seed_counter;
+            let (rolled, _, _) = self.main_weapon_info.roll_damage(seed, droid_target_is_droid);
+            let crit_m = if is_crit { f32::from(self.main_weapon_info.effective_crit_mult()) } else { 1.0 };
+            ((rolled as f32) * crit_m).round().max(1.0) as i32
+        } else {
+            let base_dmg = (6 + (dex_mod.max(0) / 2) + (bab / 3).max(0) + (self.weapon_dmg_bonus / 2).clamp(0, 6))
+                .clamp(5, 16);
+            if is_crit { ((base_dmg as f32) * 1.50).round() as i32 } else { base_dmg }
+        };
         let fwd = Vec3::new(player_facing.cos(), player_facing.sin(), 0.0);
         let right = Vec3::new(fwd.y, -fwd.x, 0.0);
         let emitter_z = if self.pc_non_humanoid_rig { 0.82 } else { 1.20 };
@@ -16327,7 +16496,7 @@ impl RedeemedPlaytest {
                     muzzle,
                     bolt_target_pt,
                     bolt_target_idx,
-                    if shot_hit { dmg.max(5) } else { 0 },
+                    if shot_hit { dmg.max(if use_droid_weapon_dice { 1 } else { 5 }) } else { 0 },
                     is_crit,
                     BlasterShotKind::SnapShot,
                     19.0,
@@ -16341,6 +16510,9 @@ impl RedeemedPlaytest {
                     "DROID BOLT",
                     sc,
                 );
+                if use_droid_weapon_dice && let Some(b) = self.active_bolts.last_mut() {
+                    b.authentic_d20_roll = true;
+                }
             }
         }
         self.droid_last_move_label = if shot_hit {
@@ -17631,7 +17803,20 @@ impl RedeemedPlaytest {
                             let combo = detect_force_combo(self.enemies[idx].status_flags(), ForceActionKind::WaveOrPush);
                             let combo_dmg_mult = combo.map_or(1.0, |c| c.damage_mult);
                             let combo_poise = combo.map_or(0.0, |c| c.bonus_poise_damage);
-                            let final_dmg = ((dmg as f32) * save.damage_mult * combo_dmg_mult).round().max(1.0) as i32;
+                            let is_campaign_e = self.enemies[idx].sim_id.is_some()
+                                && self.enemies[idx].is_module_hostile
+                                && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+                            let base_wave_dmg = if is_campaign_e {
+                                self.stats.roll_campaign_force_damage(
+                                    ForcePower::Push,
+                                    tier,
+                                    self.enemies[idx].max_hp,
+                                    (save_seed_base as u32).wrapping_add(idx as u32 * 29 + 11),
+                                )
+                            } else {
+                                dmg
+                            };
+                            let final_dmg = ((base_wave_dmg as f32) * save.damage_mult * combo_dmg_mult).round().max(1.0) as i32;
                             if let Some(c) = combo {
                                 self.enemies[idx].shocked_s = 0.0;
                                 self.popups.push(DamagePopupHud {
@@ -17702,7 +17887,18 @@ impl RedeemedPlaytest {
                             } else {
                                 "WAVE BREAK"
                             };
-                            self.damage_enemy(idx, final_dmg, combo.is_some(), true, true, tag, scene, player_pos, player_facing);
+                            self.damage_enemy_with_scale(
+                                idx,
+                                final_dmg,
+                                combo.is_some(),
+                                true,
+                                true,
+                                tag,
+                                if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
+                                scene,
+                                player_pos,
+                                player_facing,
+                            );
                         }
                     }
                     self.queue_rumble(0.85, 0.95, 160);
@@ -17759,17 +17955,57 @@ impl RedeemedPlaytest {
                         });
                         let delta = (self.enemies[idx].pos - player_pos).truncate();
                         let dir = if delta.length_squared() > 1e-4 { delta.normalize() } else { forward };
+                        let save = resolve_saving_throw(
+                            self.enemies[idx].enemy_saves,
+                            SaveKind::Reflex,
+                            force_dc,
+                            opp_save_delta,
+                            false,
+                            false,
+                            save_seed_base.wrapping_add(idx as u64 + 7),
+                        );
+                        let is_campaign_e = self.enemies[idx].sim_id.is_some()
+                            && self.enemies[idx].is_module_hostile
+                            && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+                        let base_whirl = if is_campaign_e {
+                            self.stats.roll_campaign_force_damage(
+                                ForcePower::Push,
+                                2,
+                                self.enemies[idx].max_hp,
+                                (save_seed_base as u32).wrapping_add(idx as u32 * 31 + 7),
+                            )
+                        } else {
+                            dmg
+                        };
+                        let ww_dmg = ((base_whirl as f32) * save.damage_mult).round().max(1.0) as i32;
+                        let mut ww_stun = 3.8 * stun_mult * save.cc_duration_mult;
+                        if self.enemies[idx].is_boss && ww_stun > 0.0 {
+                            ww_stun = self.enemies[idx].boss_cc_dr.apply_cc(ww_stun).applied_duration_s;
+                        }
                         self.enemies[idx].knockback_vel = Vec3::new(dir.x * 7.5, dir.y * 7.5, 0.0);
-                        self.enemies[idx].knockback_s = 0.28;
-                        self.enemies[idx].knockback_flinch_s = 0.90;
-                        self.enemies[idx].stun_s = 2.4 * stun_mult;
-                        self.enemies[idx].blocking_s = 0.0;
-                        self.enemies[idx].guard = 0.0;
-                        self.enemies[idx].guard_broken_s = 1.8;
-                        self.enemies[idx].duel_attack = None;
-                        clear_enemy_telegraph_vfx(scene, &mut self.enemies[idx]);
-                        self.damage_enemy(idx, dmg, false, true, false, "WHIRLWIND", scene, player_pos, player_facing);
-                        self.show_banner(format!("FORCE WHIRLWIND  (-{dmg} | STUNNED)"), 1.6);
+                        self.enemies[idx].knockback_s = 0.28 * save.cc_duration_mult;
+                        self.enemies[idx].knockback_flinch_s = 0.90 * save.cc_duration_mult;
+                        if ww_stun > 0.0 {
+                            self.enemies[idx].stun_s = self.enemies[idx].stun_s.max(ww_stun);
+                            self.enemies[idx].blocking_s = 0.0;
+                            self.enemies[idx].guard = 0.0;
+                            self.enemies[idx].guard_broken_s = 1.8;
+                            self.enemies[idx].duel_attack = None;
+                            clear_enemy_telegraph_vfx(scene, &mut self.enemies[idx]);
+                        }
+                        self.damage_enemy_with_scale(
+                            idx,
+                            ww_dmg,
+                            false,
+                            true,
+                            false,
+                            if save.saved { "WHIRLWIND (SAVED)" } else { "WHIRLWIND" },
+                            if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
+                            scene,
+                            player_pos,
+                            player_facing,
+                        );
+                        self.show_banner(format!("FORCE WHIRLWIND  (-{ww_dmg} | STUNNED)"), 1.6);
                     } else {
                         let pt = player_pos + Vec3::new(forward.x * 3.0, forward.y * 3.0, 1.0);
                         let on = On::Point(pt);
@@ -17855,8 +18091,42 @@ impl RedeemedPlaytest {
                                 target_flag: 0,
                                 size: None,
                             });
+                            let save = resolve_saving_throw(
+                                self.enemies[idx].enemy_saves,
+                                SaveKind::Reflex,
+                                force_dc,
+                                opp_save_delta,
+                                false,
+                                false,
+                                save_seed_base.wrapping_add(idx as u64 + 13),
+                            );
+                            let is_campaign_e = self.enemies[idx].sim_id.is_some()
+                                && self.enemies[idx].is_module_hostile
+                                && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+                            let base_push = if is_campaign_e {
+                                self.stats.roll_campaign_force_damage(
+                                    ForcePower::Push,
+                                    1,
+                                    self.enemies[idx].max_hp,
+                                    (save_seed_base as u32).wrapping_add(idx as u32 * 37 + 13),
+                                )
+                            } else {
+                                dmg
+                            };
+                            let push_dmg = ((base_push as f32) * save.damage_mult).round().max(1.0) as i32;
                             self.push_vfx_cleanup.push((on_target, 0.60));
-                            self.damage_enemy(idx, dmg, false, true, false, "PUSH", scene, player_pos, player_facing);
+                            self.damage_enemy_with_scale(
+                                idx,
+                                push_dmg,
+                                false,
+                                true,
+                                false,
+                                if save.saved { "PUSH (SAVED)" } else { "PUSH" },
+                                if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
+                                scene,
+                                player_pos,
+                                player_facing,
+                            );
                         }
                     }
                     self.queue_rumble(0.65, 0.80, 120);
@@ -17956,14 +18226,27 @@ impl RedeemedPlaytest {
                         self.enemies[idx].shocked_s = 4.5;
                         let save = resolve_saving_throw(
                             self.enemies[idx].enemy_saves,
-                            SaveKind::Reflex,
+                            SaveKind::Will,
                             force_dc,
                             opp_save_delta,
                             false,
                             false,
                             save_seed_base.wrapping_add(idx as u64 + 17),
                         );
-                        let storm_dmg = ((dmg as f32) * save.damage_mult).round().max(1.0) as i32;
+                        let is_campaign_e = self.enemies[idx].sim_id.is_some()
+                            && self.enemies[idx].is_module_hostile
+                            && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+                        let base_storm = if is_campaign_e {
+                            self.stats.roll_campaign_force_damage(
+                                ForcePower::Lightning,
+                                3,
+                                self.enemies[idx].max_hp,
+                                (save_seed_base as u32).wrapping_add(idx as u32 * 41 + 17),
+                            )
+                        } else {
+                            dmg
+                        };
+                        let storm_dmg = ((base_storm as f32) * save.damage_mult).round().max(1.0) as i32;
                         let mut storm_stun = (2.1 * stun_mult * save.cc_duration_mult).min(3.2);
                         if self.enemies[idx].is_boss && storm_stun > 0.0 {
                             storm_stun = self.enemies[idx].boss_cc_dr.apply_cc(storm_stun).applied_duration_s;
@@ -17979,7 +18262,18 @@ impl RedeemedPlaytest {
                             clear_enemy_telegraph_vfx(scene, &mut self.enemies[idx]);
                         }
                         let tag = if save.saved { "STORM (SAVED)" } else { "FORCE STORM" };
-                        self.damage_enemy(idx, storm_dmg, false, true, true, tag, scene, player_pos, player_facing);
+                        self.damage_enemy_with_scale(
+                            idx,
+                            storm_dmg,
+                            false,
+                            true,
+                            true,
+                            tag,
+                            if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
+                            scene,
+                            player_pos,
+                            player_facing,
+                        );
                     }
                     // Always fire 360-degree crackling Sith Tempest tendrils outward + expanding shockwave ring!
                     self.force_waves.push(ForceWaveRingVfx {
@@ -18015,7 +18309,7 @@ impl RedeemedPlaytest {
                         1.9,
                     );
                 } else if tier == 2 {
-                    // TIER 2: FORCE LIGHTNING — dual-hand 2066 arcs frontal cone up to 2 targets within 12.0 m!
+                    // TIER 2: FORCE LIGHTNING — authentic KOTOR II frontal cone AoE (up to 4 targets within 12.0 m)!
                     self.player_cloth.add_radial_blast(18.0, 9.0, 0.38);
                     let mut candidates: Vec<(f32, usize)> = self
                         .enemies
@@ -18032,7 +18326,7 @@ impl RedeemedPlaytest {
                         let item = candidates.remove(pos);
                         candidates.insert(0, item);
                     }
-                    candidates.truncate(2);
+                    candidates.truncate(4);
 
                     if !candidates.is_empty() {
                         let primary_pos = self.enemies[candidates[0].1].pos;
@@ -18069,22 +18363,46 @@ impl RedeemedPlaytest {
                             self.enemies[idx].shocked_s = 4.5;
                             let save = resolve_saving_throw(
                                 self.enemies[idx].enemy_saves,
-                                SaveKind::Reflex,
+                                SaveKind::Will,
                                 force_dc,
                                 opp_save_delta,
                                 false,
                                 false,
                                 save_seed_base.wrapping_add(idx as u64 + 31),
                             );
-                            let lt_dmg = ((dmg as f32) * save.damage_mult).round().max(1.0) as i32;
+                            let is_campaign_e = self.enemies[idx].sim_id.is_some()
+                                && self.enemies[idx].is_module_hostile
+                                && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+                            let base_lt = if is_campaign_e {
+                                self.stats.roll_campaign_force_damage(
+                                    ForcePower::Lightning,
+                                    2,
+                                    self.enemies[idx].max_hp,
+                                    (save_seed_base as u32).wrapping_add(idx as u32 * 43 + 31),
+                                )
+                            } else {
+                                dmg
+                            };
+                            let lt_dmg = ((base_lt as f32) * save.damage_mult).round().max(1.0) as i32;
                             self.enemies[idx].stun_s = self.enemies[idx].stun_s.max(1.4 * stun_mult * save.cc_duration_mult);
                             self.enemies[idx].blocking_s = 0.0;
                             self.enemies[idx].guard = (self.enemies[idx].guard - 40.0).max(0.0);
                             self.enemies[idx].duel_attack = None;
                             clear_enemy_telegraph_vfx(scene, &mut self.enemies[idx]);
-                            self.damage_enemy(idx, lt_dmg, false, true, false, if save.saved { "LIGHTNING (SAVED)" } else { "LIGHTNING" }, scene, player_pos, player_facing);
+                            self.damage_enemy_with_scale(
+                                idx,
+                                lt_dmg,
+                                false,
+                                true,
+                                false,
+                                if save.saved { "LIGHTNING (SAVED)" } else { "LIGHTNING" },
+                                if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
+                                scene,
+                                player_pos,
+                                player_facing,
+                            );
                         }
-                        self.show_banner(format!("FORCE LIGHTNING  (-{dmg} STUN)"), 1.6);
+                        self.show_banner(format!("FORCE LIGHTNING  ({} HIT | STUN)", candidates.len()), 1.6);
                     } else {
                         let pt = player_pos + Vec3::new(forward.x * 5.0, forward.y * 5.0, 1.1);
                         for source_flag in [3u8, 4u8] {
@@ -18142,17 +18460,41 @@ impl RedeemedPlaytest {
                         self.enemies[idx].shocked_s = 4.5;
                         let save = resolve_saving_throw(
                             self.enemies[idx].enemy_saves,
-                            SaveKind::Reflex,
+                            SaveKind::Will,
                             force_dc,
                             opp_save_delta,
                             false,
                             false,
                             save_seed_base.wrapping_add(idx as u64 + 43),
                         );
-                        let sh_dmg = ((dmg as f32) * save.damage_mult).round().max(1.0) as i32;
-                        self.enemies[idx].stun_s = self.enemies[idx].stun_s.max(0.9 * stun_mult * save.cc_duration_mult);
-                        self.damage_enemy(idx, sh_dmg, false, true, false, if save.saved { "SHOCK (SAVED)" } else { "SHOCK" }, scene, player_pos, player_facing);
-                        self.show_banner(format!("SHOCK  (-{dmg})"), 1.4);
+                        let is_campaign_e = self.enemies[idx].sim_id.is_some()
+                            && self.enemies[idx].is_module_hostile
+                            && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+                        let base_sh = if is_campaign_e {
+                            self.stats.roll_campaign_force_damage(
+                                ForcePower::Lightning,
+                                1,
+                                self.enemies[idx].max_hp,
+                                (save_seed_base as u32).wrapping_add(idx as u32 * 47 + 43),
+                            )
+                        } else {
+                            dmg
+                        };
+                        let sh_dmg = ((base_sh as f32) * save.damage_mult).round().max(1.0) as i32;
+                        self.enemies[idx].stun_s = self.enemies[idx].stun_s.max(0.8 * stun_mult * save.cc_duration_mult);
+                        self.damage_enemy_with_scale(
+                            idx,
+                            sh_dmg,
+                            false,
+                            true,
+                            false,
+                            if save.saved { "SHOCK (SAVED)" } else { "SHOCK" },
+                            if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
+                            scene,
+                            player_pos,
+                            player_facing,
+                        );
+                        self.show_banner(format!("SHOCK  (-{sh_dmg})"), 1.4);
                     } else {
                         let pt = player_pos + Vec3::new(forward.x * 5.0, forward.y * 5.0, 1.1);
                         let _ = scene.add_visual_effect(&VfxRequest {
@@ -18585,7 +18927,20 @@ impl RedeemedPlaytest {
                             false,
                             save_seed_base.wrapping_add(idx as u64 + 97),
                         );
-                        let dmg = ((self.stats.force_kill_damage() as f32) * save.damage_mult).round().max(1.0) as i32;
+                        let is_campaign_e = self.enemies[idx].sim_id.is_some()
+                            && self.enemies[idx].is_module_hostile
+                            && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+                        let base_kill = if is_campaign_e {
+                            self.stats.roll_campaign_force_damage(
+                                ForcePower::ForceKill,
+                                tier,
+                                self.enemies[idx].max_hp,
+                                (save_seed_base as u32).wrapping_add(idx as u32 * 53 + 97),
+                            )
+                        } else {
+                            self.stats.force_kill_damage()
+                        };
+                        let dmg = ((base_kill as f32) * save.damage_mult).round().max(1.0) as i32;
                         self.enemies[idx].stun_s = self.enemies[idx].stun_s.max(3.2 * stun_mult * save.cc_duration_mult);
                         self.enemies[idx].duel_attack = None;
                         self.enemies[idx].blocking_s = 0.0;
@@ -18616,7 +18971,18 @@ impl RedeemedPlaytest {
                             max_radius: 1.6,
                         });
                         let lbl = if save.saved { "KILL (SAVED)" } else { ForcePower::ForceKill.tier_name(tier) };
-                        self.damage_enemy(idx, dmg, tier >= 3 && !save.saved, true, true, lbl, scene, player_pos, player_facing);
+                        self.damage_enemy_with_scale(
+                            idx,
+                            dmg,
+                            tier >= 3 && !save.saved,
+                            true,
+                            true,
+                            lbl,
+                            if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
+                            scene,
+                            player_pos,
+                            player_facing,
+                        );
                         self.show_banner(format!("{}  (-{dmg})", lbl), 1.8);
                     }
                 } else {
@@ -18799,7 +19165,20 @@ impl RedeemedPlaytest {
                             lifetime_s: 1.5,
                         });
                     }
-                    let eff_dmg = ((base_dmg as f32) * save.damage_mult * combo_dmg_mult).round().max(1.0) as i32;
+                    let is_campaign_e = self.enemies[idx].sim_id.is_some()
+                        && self.enemies[idx].is_module_hostile
+                        && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+                    let drain_base = if is_campaign_e {
+                        self.stats.roll_campaign_force_damage(
+                            ForcePower::DeathField,
+                            tier,
+                            self.enemies[idx].max_hp,
+                            (save_seed_base as u32).wrapping_add(idx as u32 * 59 + 113),
+                        )
+                    } else {
+                        base_dmg
+                    };
+                    let eff_dmg = ((drain_base as f32) * save.damage_mult * combo_dmg_mult).round().max(1.0) as i32;
                     let hp_before = self.enemies[idx].hp.max(0);
                     self.push_force_bolt(e_pos + Vec3::Z * 1.2, player_pos + Vec3::Z * 1.25, [0.96, 0.14, 0.24, 0.98], 0.78, 3);
                     let tag = if combo.is_some() {
@@ -18809,7 +19188,18 @@ impl RedeemedPlaytest {
                     } else {
                         "DRAIN"
                     };
-                    self.damage_enemy(idx, eff_dmg, combo.is_some(), true, true, tag, scene, player_pos, player_facing);
+                    self.damage_enemy_with_scale(
+                        idx,
+                        eff_dmg,
+                        combo.is_some(),
+                        true,
+                        true,
+                        tag,
+                        if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
+                        scene,
+                        player_pos,
+                        player_facing,
+                    );
                     let hp_after = self.enemies[idx].hp.max(0);
                     let actually_drained = (hp_before - hp_after).max(0) as f32;
                     actual_drained_hp += actually_drained * drain_mult;
@@ -18844,12 +19234,27 @@ impl RedeemedPlaytest {
                 );
             }
             ForcePower::DestroyDroid => {
-                // STUN DROID / DISABLE DROID / DESTROY DROID — Droid-only cyan ion surge (ALL tiers 1..=3 NEVER affect humans/organics!).
+                // STUN DROID / DISABLE DROID / DESTROY DROID — Authentic KOTOR II droid-only Ion powerhouse!
+                // Tier 1: single droid (4.5s stun + 1.40x Ion 1d6/lvl); Tier 2: 6.5m AoE (6.5s stun + 1.55x Ion);
+                // Tier 3: 10.5m AoE (9.0s stun + uncapped 1.75x Ion). Organics are strictly IMMUNE!
                 self.player_cloth.add_radial_blast(22.0, 10.0, 0.36);
-                let dmg = self.stats.force_destroy_droid_damage();
-                let targets = self.collect_force_targets(player_pos, 12.5, tier >= 2, true);
+                let arena_dmg = self.stats.force_destroy_droid_damage();
+                let mut targets = self.collect_force_targets(player_pos, 12.5, tier >= 2, true);
+                if tier == 2 && targets.len() > 1 {
+                    let center = self.enemies[targets[0]].pos;
+                    targets.retain(|&i| self.enemies[i].pos.distance(center) <= 6.5);
+                } else if tier >= 3 && targets.len() > 1 {
+                    let center = self.enemies[targets[0]].pos;
+                    targets.retain(|&i| self.enemies[i].pos.distance(center) <= 10.5);
+                }
                 let mut droids_hit = 0usize;
+                let mut last_ion_dmg = arena_dmg;
                 let mut organic_notice_shown = false;
+                let base_stun_s = match tier {
+                    1 => 4.5,
+                    2 => 6.5,
+                    _ => 9.0,
+                };
                 for idx in targets {
                     let e_pos = self.enemies[idx].pos;
                     if !force_power_affects_target(ForcePower::DestroyDroid, self.enemies[idx].is_droid) {
@@ -18868,13 +19273,54 @@ impl RedeemedPlaytest {
                         continue;
                     }
                     droids_hit += 1;
-                    self.enemies[idx].stun_s = self.enemies[idx].stun_s.max(3.6 * stun_mult);
-                    self.enemies[idx].guard = 0.0;
-                    self.enemies[idx].guard_broken_s = 2.8;
-                    self.enemies[idx].duel_attack = None;
-                    clear_enemy_telegraph_vfx(scene, &mut self.enemies[idx]);
+                    let save = resolve_saving_throw(
+                        self.enemies[idx].enemy_saves,
+                        SaveKind::Fortitude,
+                        force_dc,
+                        opp_save_delta,
+                        false,
+                        false,
+                        save_seed_base.wrapping_add(idx as u64 + 67),
+                    );
+                    let is_campaign_e = self.enemies[idx].sim_id.is_some()
+                        && self.enemies[idx].is_module_hostile
+                        && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
+                    let base_ion = if is_campaign_e {
+                        self.stats.roll_campaign_force_damage(
+                            ForcePower::DestroyDroid,
+                            tier,
+                            self.enemies[idx].max_hp,
+                            (save_seed_base as u32).wrapping_add(idx as u32 * 67 + 19),
+                        )
+                    } else {
+                        arena_dmg
+                    };
+                    let ion_dmg = ((base_ion as f32) * save.damage_mult).round().max(1.0) as i32;
+                    last_ion_dmg = ion_dmg;
+                    let mut stun_dur = base_stun_s * stun_mult * save.cc_duration_mult;
+                    if self.enemies[idx].is_boss && stun_dur > 0.0 {
+                        stun_dur = self.enemies[idx].boss_cc_dr.apply_cc(stun_dur).applied_duration_s;
+                    }
+                    if stun_dur > 0.0 {
+                        self.enemies[idx].stun_s = self.enemies[idx].stun_s.max(stun_dur);
+                        self.enemies[idx].guard = 0.0;
+                        self.enemies[idx].guard_broken_s = 2.8;
+                        self.enemies[idx].duel_attack = None;
+                        clear_enemy_telegraph_vfx(scene, &mut self.enemies[idx]);
+                    }
                     self.push_force_bolt(player_pos + Vec3::Z * 1.3, e_pos + Vec3::Z * 1.2, [0.22, 0.88, 1.0, 1.0], 0.78, 3);
-                    self.damage_enemy(idx, dmg, tier >= 3, true, true, "ION DESTROY", scene, player_pos, player_facing);
+                    self.damage_enemy_with_scale(
+                        idx,
+                        ion_dmg,
+                        tier >= 3 && !save.saved,
+                        true,
+                        true,
+                        if save.saved { "ION (SAVED)" } else { "ION DESTROY" },
+                        if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
+                        scene,
+                        player_pos,
+                        player_facing,
+                    );
                 }
                 tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
                     sound: "v_pro_lightning".to_string(),
@@ -18885,7 +19331,7 @@ impl RedeemedPlaytest {
                 self.queue_rumble(0.75, 0.85, 160);
                 self.show_banner(
                     if droids_hit > 0 {
-                        format!("{}  ({droids_hit} DROID SHATTERED | -{dmg} ION)", ForcePower::DestroyDroid.tier_name(tier))
+                        format!("{}  ({droids_hit} DROID SHATTERED | -{last_ion_dmg} ION)", ForcePower::DestroyDroid.tier_name(tier))
                     } else {
                         format!("IMMUNE (ORGANIC) // {} ONLY AFFECTS DROIDS", ForcePower::DestroyDroid.tier_name(tier))
                     },
@@ -21318,6 +21764,34 @@ impl RedeemedPlaytest {
         player_pos: Vec3,
         player_facing: f32,
     ) {
+        self.damage_enemy_with_scale(
+            idx,
+            amount,
+            is_crit,
+            is_force,
+            is_heavy,
+            prefix,
+            DamageScaleMode::ArenaDefault,
+            scene,
+            player_pos,
+            player_facing,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn damage_enemy_with_scale(
+        &mut self,
+        idx: usize,
+        amount: i32,
+        is_crit: bool,
+        is_force: bool,
+        is_heavy: bool,
+        prefix: &str,
+        scale_mode: DamageScaleMode,
+        scene: &mut Scene,
+        player_pos: Vec3,
+        player_facing: f32,
+    ) {
         if !self.enemies.get(idx).is_some_and(|e| e.is_alive()) {
             return;
         }
@@ -21332,34 +21806,26 @@ impl RedeemedPlaytest {
             amount
         };
         // Live campaign enemies (`sim_id.is_some()`, excluding boss-scaled Prototype Furnace Droid)
-        // carry vanilla D20 turn-based HP pools (16-240 HP). Scale outgoing Redeemed Action Combat
-        // melee/blaster/Force damage smoothly for real-time swing cadence so combat lasts several
-        // tactical exchanges instead of half-second instakills (Sparring Arena `sim_id.is_none()`
-        // and scarce consumable thrown grenades stay at full 1.0x tactical impact!).
+        // carry vanilla D20 HP pools (12-240 HP):
+        // - `AuthenticWeapon`: real `baseitems.2da` + upgrade dice (`0.75x` real-time cadence so
+        //   Mining Laser 1d6, Rifle 1d8+1d6, Ion Blaster, Vibrosword & Lightsaber all keep distinct ranges!).
+        // - `AuthenticForce`: authentic KOTOR II caster-level Force dice (`1.0x`, zero arbitrary hacks!).
+        // - `ArenaDefault`: Arena-scaled fallback curve (`campaign_player_damage_scale`).
+        // - `Unscaled` / Arena (`sim_id.is_none()`) / consumable grenades: `1.0x`.
         let is_consumable_grenade = prefix.contains("GRENADE") || prefix.contains("DETONATOR");
-        let amount = if self.enemies[idx].sim_id.is_some()
+        let is_campaign_hostile = self.enemies[idx].sim_id.is_some()
             && self.enemies[idx].is_module_hostile
             && self.enemies[idx].archetype != EnemyArchetype::PrototypeFurnaceDroid
             && prefix != "TEST"
-            && !is_consumable_grenade
-        {
-            let base_scale = campaign_player_damage_scale(
-                i32::from(self.build_profile.total_level().max(self.stats.level)).max(1),
-                self.enemies[idx].max_hp,
-            );
-            // Offensive Force powers spend Force Points + full cast cooldown (unlike zero-cost rapid
-            // melee/blaster spam), so scale them with a stronger Force-cast curve AND electrical
-            // overload bonus for Shock/Lightning/Storm against droids!
-            let eff_scale = if is_force {
-                let force_scale = (base_scale * 2.15).clamp(0.36, 0.78);
-                let is_shock = prefix.contains("SHOCK") || prefix.contains("LIGHTNING") || prefix.contains("STORM");
-                if is_shock && self.enemies[idx].is_droid {
-                    (force_scale * 1.25).min(0.95)
-                } else {
-                    force_scale
-                }
-            } else {
-                base_scale
+            && !is_consumable_grenade;
+        let amount = if is_campaign_hostile {
+            let eff_scale = match scale_mode {
+                DamageScaleMode::AuthenticWeapon => CAMPAIGN_REALTIME_WEAPON_CADENCE,
+                DamageScaleMode::AuthenticForce | DamageScaleMode::Unscaled => 1.0,
+                DamageScaleMode::ArenaDefault => campaign_player_damage_scale(
+                    i32::from(self.build_profile.total_level().max(self.stats.level)).max(1),
+                    self.enemies[idx].max_hp,
+                ),
             };
             ((amount as f32) * eff_scale).round().max(1.0) as i32
         } else {
@@ -27469,6 +27935,7 @@ impl RedeemedPlaytest {
             knockdown_on_crit: false,
             chips_guard_on_graze: unblockable,
             source_label: "ENEMY",
+            authentic_d20_roll: false,
             age_s: 0.0,
             max_age_s: 1.4,
         });
@@ -28015,13 +28482,18 @@ impl RedeemedPlaytest {
                                 bolt.is_crit || bolt.unblockable,
                                 will_kill,
                             );
-                            self.damage_enemy(
+                            self.damage_enemy_with_scale(
                                 ei,
                                 final_dmg,
                                 bolt.is_crit,
                                 false,
                                 bolt.unblockable,
                                 label,
+                                if bolt.authentic_d20_roll {
+                                    DamageScaleMode::AuthenticWeapon
+                                } else {
+                                    DamageScaleMode::ArenaDefault
+                                },
                                 scene,
                                 player_pos,
                                 play.player.facing,
@@ -28051,13 +28523,18 @@ impl RedeemedPlaytest {
                                 target_flag: 0,
                                 size: None,
                             });
-                            self.damage_enemy(
+                            self.damage_enemy_with_scale(
                                 ei,
                                 graze_dmg,
                                 false,
                                 false,
                                 guard_cracked,
                                 if guard_cracked { "GUARD CRACK!" } else { "GRAZED" },
+                                if bolt.authentic_d20_roll {
+                                    DamageScaleMode::AuthenticWeapon
+                                } else {
+                                    DamageScaleMode::ArenaDefault
+                                },
                                 scene,
                                 player_pos,
                                 play.player.facing,
@@ -33133,22 +33610,87 @@ impl RedeemedPlaytest {
         } else {
             1.0
         };
-        let base_weapon_dmg = (if self.weapon_kind.is_lightsaber() {
-            20.0
-        } else if self.weapon_kind.is_melee_weapon() {
-            16.0
+        let target_is_droid = self.enemies[e_idx].is_droid;
+        let use_authentic_melee_dice = self.has_sim_weapon_stats
+            && (self.weapon_kind.is_unarmed() || self.main_weapon_info.has_dice());
+        let melee_roll_seed = (scene.rand.rand() as u32)
+            ^ (self.hit_counter.wrapping_mul(2654435761))
+            ^ (e_idx as u32 * 97);
+        let str_mod_i32 = CharacterCombatStats::ability_mod(eff_str);
+        let (base_weapon_dmg, flat_bonuses) = if use_authentic_melee_dice {
+            // Authentic KOTOR II melee/unarmed dice roll (`baseitems.2da` + live crystal/upgrade dice
+            // + Ion vs droids; or `1d4` + Echani Strike `0xd1..0xd3` + Unarmed Specialist `0xd4..0xdb`)!
+            let rolled_weapon = if self.weapon_kind.is_unarmed() {
+                let mut s = melee_roll_seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let mut roll_d4 = |n: u8| -> i32 {
+                    let mut sum = 0i32;
+                    for _ in 0..n {
+                        s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                        sum += ((s >> 16) % 4) as i32 + 1;
+                    }
+                    sum
+                };
+                let echani_dice = [(0xd3u16, 3u8), (0xd2, 2), (0xd1, 1)]
+                    .into_iter()
+                    .find(|(f, _)| self.build_profile.feats.contains(f))
+                    .map_or(0, |(_, n)| n);
+                roll_d4(1 + echani_dice + passives.unarmed_specialist_dice)
+            } else {
+                let is_dual = matches!(self.weapon_kind, WeaponKind::LightsaberDual | WeaponKind::MeleeDualWield);
+                let active_melee = if is_dual
+                    && (self.hit_counter % 2 == 1)
+                    && self.off_weapon_info.as_ref().is_some_and(|w| w.has_dice())
+                {
+                    self.off_weapon_info.as_ref().unwrap()
+                } else {
+                    &self.main_weapon_info
+                };
+                active_melee.roll_damage(melee_roll_seed, target_is_droid).0
+            };
+            // Exact KOTOR II STR bonus (`1.5x` for two-handed single-blade melee with empty off-hand,
+            // `0.5x` off-hand, `1.0x` standard main hand — `rules/src/combat.rs:184-198`)!
+            let two_handed_str = !self.weapon_kind.is_unarmed()
+                && !matches!(self.weapon_kind, WeaponKind::LightsaberDual | WeaponKind::MeleeDualWield)
+                && !self.main_weapon_info.is_double_bladed
+                && self.off_weapon_info.is_none()
+                && self.main_weapon_info.wield_type == 2;
+            let kotor_str_bonus = if two_handed_str && str_mod_i32 > 0 {
+                (str_mod_i32 * 3) / 2
+            } else {
+                str_mod_i32.max(0)
+            };
+            let base = ((rolled_weapon + kotor_str_bonus + style_desc.dmg_bonus) as f32
+                + if target_armed { style_desc.atk_vs_saber_bonus as f32 * 0.5 } else { 0.0 })
+                * twf_dmg_mult
+                * mandalore_melee_mult;
+            let flat = passives.flat_passive_damage(self.weapon_kind)
+                + (tactical_int_bonus as f32)
+                + if heavy { self.stats.power_attack_bonus_dmg() as f32 } else { 0.0 };
+            (base.max(1.0), flat)
         } else {
-            11.0
-        } + (CharacterCombatStats::ability_mod(eff_str).max(0) as f32) * 1.25
-            + (eff_atk_mod as f32) * 0.35
-            + style_desc.dmg_bonus as f32
-            + if target_armed { style_desc.atk_vs_saber_bonus as f32 * 0.65 } else { 0.0 })
-            * twf_dmg_mult
-            * mandalore_melee_mult;
-        let flat_bonuses = passives.flat_passive_damage(self.weapon_kind)
-            + self.weapon_dmg_bonus as f32
-            + (tactical_int_bonus as f32 * 1.5)
-            + if heavy { self.stats.power_attack_bonus_dmg() as f32 } else { 0.0 };
+            let arena_base = (if self.weapon_kind.is_lightsaber() {
+                20.0
+            } else if self.weapon_kind.is_melee_weapon() {
+                16.0
+            } else {
+                11.0
+            } + (str_mod_i32.max(0) as f32) * 1.25
+                + (eff_atk_mod as f32) * 0.35
+                + style_desc.dmg_bonus as f32
+                + if target_armed { style_desc.atk_vs_saber_bonus as f32 * 0.65 } else { 0.0 })
+                * twf_dmg_mult
+                * mandalore_melee_mult;
+            let arena_flat = passives.flat_passive_damage(self.weapon_kind)
+                + self.weapon_dmg_bonus as f32
+                + (tactical_int_bonus as f32 * 1.5)
+                + if heavy { self.stats.power_attack_bonus_dmg() as f32 } else { 0.0 };
+            (arena_base, arena_flat)
+        };
+        let melee_scale_mode = if use_authentic_melee_dice {
+            DamageScaleMode::AuthenticWeapon
+        } else {
+            DamageScaleMode::ArenaDefault
+        };
         let damage_kind = self.weapon_kind.default_damage_kind();
 
         // CASE 1: Enemy is actively Blocking a frontal Light (`X`) strike -> clash sparks + STR-scaled poise drain!
@@ -33209,13 +33751,13 @@ impl RedeemedPlaytest {
                     size: None,
                 });
                 self.show_banner("GUARD BROKEN!  (1.45X PUNISH WINDOW)", 1.6);
-                self.damage_enemy(e_idx, chip, false, false, false, "GUARD BREAK", scene, play.player.pos, play.player.facing);
+                self.damage_enemy_with_scale(e_idx, chip, false, false, false, "GUARD BREAK", melee_scale_mode, scene, play.player.pos, play.player.facing);
             } else {
                 self.shared_hitstop.trigger_impact(PLAYER_ACTOR_ID, target_actor, HitstopKind::Block, Some(dir));
                 play.follow.add_combat_impulse(dir, 0.014, 0.09);
                 self.trigger_player_impact_impulse(play, 0.35, -dir);
                 self.enemies[e_idx].blocked_light_streak += 1;
-                self.damage_enemy(e_idx, chip, false, false, false, "BLOCKED!", scene, play.player.pos, play.player.facing);
+                self.damage_enemy_with_scale(e_idx, chip, false, false, false, "BLOCKED!", melee_scale_mode, scene, play.player.pos, play.player.facing);
                 self.queue_rumble(0.22, 0.30, 45);
                 let riposte_thresh = if target_arch == EnemyArchetype::MakashiDuelist || adapted_parry || target_eff_intel >= 0.92 {
                     1
@@ -33279,13 +33821,24 @@ impl RedeemedPlaytest {
         let tactical_pos_bonus = if is_flank { 2 } else { 0 }
             + if is_target_debilitated { 4 } else { 0 }
             + if combo_depth >= 3 { 1 } else { 0 };
-        let player_attack_bonus = player_bab + eff_atk_mod + style_atk_total + self.weapon_dmg_bonus.clamp(0, 8) + tactical_pos_bonus;
+        let player_attack_bonus = player_bab + eff_atk_mod + style_atk_total + self.weapon_atk_bonus.clamp(-4, 12) + tactical_pos_bonus;
         let target_eff_ac = (self.enemies[e_idx].ac - if is_target_debilitated { 4 } else { 0 }).max(6);
-        let base_threat_min = if self.weapon_kind.is_lightsaber() { 19 } else { 20 };
-        let threat_min_d20 = (base_threat_min
-            - if self.build_profile.weapon_is_keen { 2 } else { 0 }
+        let base_threat_width = if use_authentic_melee_dice && !self.weapon_kind.is_unarmed() {
+            i32::from(self.main_weapon_info.crit_threat.max(1))
+        } else if self.weapon_kind.is_lightsaber() {
+            2
+        } else {
+            1
+        };
+        let eff_threat_width = if self.build_profile.weapon_is_keen {
+            base_threat_width * 2
+        } else {
+            base_threat_width
+        };
+        let threat_min_d20 = (21
+            - eff_threat_width
             - i32::from(self.stats.feat_critical_strike_tier.min(3)))
-            .clamp(15, 20);
+            .clamp(11, 20);
         let d20_roll = if forced_crit {
             20
         } else {
@@ -33487,10 +34040,14 @@ impl RedeemedPlaytest {
             && self.enemies[e_idx].is_module_hostile
             && self.enemies[e_idx].archetype != EnemyArchetype::PrototypeFurnaceDroid;
         let preview_scale = if is_campaign_target {
-            campaign_player_damage_scale(
-                i32::from(self.build_profile.total_level().max(self.stats.level)).max(1),
-                self.enemies[e_idx].max_hp,
-            )
+            match melee_scale_mode {
+                DamageScaleMode::AuthenticWeapon => CAMPAIGN_REALTIME_WEAPON_CADENCE,
+                DamageScaleMode::AuthenticForce | DamageScaleMode::Unscaled => 1.0,
+                DamageScaleMode::ArenaDefault => campaign_player_damage_scale(
+                    i32::from(self.build_profile.total_level().max(self.stats.level)).max(1),
+                    self.enemies[e_idx].max_hp,
+                ),
+            }
         } else {
             1.0
         };
@@ -33793,13 +34350,14 @@ impl RedeemedPlaytest {
         } else {
             format!("{prefix} [{roll_tag}]")
         };
-        self.damage_enemy(
+        self.damage_enemy_with_scale(
             e_idx,
             dmg,
             is_crit,
             false,
             heavy || is_deep_finisher,
             &prefix_with_roll,
+            melee_scale_mode,
             scene,
             play.player.pos,
             play.player.facing,
@@ -44228,17 +44786,139 @@ difficulty = 1.00
             "Marksman Sniper basic shots must have real non-crits AND tactical crits, not 95% auto-crit (crits={crits}, non_crits={non_crits})"
         );
 
-        // 6. Force Shock (Tier 1 Lightning, costs FP) MUST hit decisively harder than a basic blaster/mining laser!
+        // 6. Authentic KOTOR II Force Power hierarchy: Shock is a modest Tier 1 zap ("weak sauce"),
+        //    Force Lightning (T2) & Force Storm (T3) escalate sharply, and Stun/Disable/Destroy Droid
+        //    is objectively the premier anti-droid power!
         pt.stats.level = 3;
         pt.stats.wis_base = 14;
         pt.stats.force_tiers.lightning = 1;
-        let raw_shock = pt.stats.force_lightning_damage();
-        let force_scale = (scale * 2.15).clamp(0.36, 0.78) * 1.25; // electrical overload vs droids
-        let shock_vs_droid = ((raw_shock as f32) * force_scale).round() as i32;
-        let basic_pistol_noncrit = ((17.0 + 6.0) * scale).round() as i32;
+        let avg_shock_lv3: f32 = (1..=40u32)
+            .map(|s| pt.stats.roll_campaign_force_damage(ForcePower::Lightning, 1, 16, s) as f32)
+            .sum::<f32>()
+            / 40.0;
+        let avg_lightning_lv3: f32 = (1..=40u32)
+            .map(|s| pt.stats.roll_campaign_force_damage(ForcePower::Lightning, 2, 16, s) as f32)
+            .sum::<f32>()
+            / 40.0;
+        let avg_stun_droid_lv3: f32 = (1..=40u32)
+            .map(|s| pt.stats.roll_campaign_force_damage(ForcePower::DestroyDroid, 1, 16, s) as f32)
+            .sum::<f32>()
+            / 40.0;
         assert!(
-            shock_vs_droid >= basic_pistol_noncrit * 3,
-            "Force Shock vs droid ({shock_vs_droid} dmg) must vastly outhit a basic blaster/mining laser ({basic_pistol_noncrit} dmg)!"
+            avg_shock_lv3 >= 4.0 && avg_shock_lv3 <= 11.0,
+            "Lv3 Force Shock must stay modest ('weak sauce' ~7 avg, got {avg_shock_lv3:.1})"
         );
+        assert!(
+            avg_lightning_lv3 > avg_shock_lv3 * 1.35,
+            "Tier 2 Force Lightning ({avg_lightning_lv3:.1}) must meaningfully outscale Tier 1 Shock ({avg_shock_lv3:.1})"
+        );
+        assert!(
+            avg_stun_droid_lv3 > avg_shock_lv3 * 1.75,
+            "Tier 1 Stun Droid ({avg_stun_droid_lv3:.1}) must objectively beat Tier 1 Shock ({avg_shock_lv3:.1}) vs droids!"
+        );
+    }
+
+    #[test]
+    fn authentic_kotor2_weapon_damage_ranges_and_force_power_hierarchy() {
+        // 1. Distinct KOTOR II weapon damage ranges from `SimWeaponInfo` (baseitems.2da + upgrades + Ion vs droids)!
+        let mining_laser = SimWeaponInfo {
+            base_item: 12,
+            tag: "w_blstrpstl_001".to_string(),
+            wield_type: 4,
+            is_blaster: true,
+            num_dice: 1,
+            die_to_roll: 6,
+            crit_threat: 1,
+            crit_mult: 2,
+            ..SimWeaponInfo::default()
+        };
+        assert_eq!(mining_laser.damage_range(false), (1, 6));
+        assert_eq!(mining_laser.damage_range(true), (1, 6));
+
+        let upgraded_rifle = SimWeaponInfo {
+            base_item: 20,
+            tag: "w_blstrrfl_001".to_string(),
+            wield_type: 5,
+            is_blaster: true,
+            num_dice: 1,
+            die_to_roll: 8,
+            crit_threat: 1,
+            crit_mult: 2,
+            flat_dmg_bonus: 2,
+            bonus_dmg_min: 1,
+            bonus_dmg_max: 6,
+            ..SimWeaponInfo::default()
+        };
+        assert_eq!(upgraded_rifle.damage_range(false), (4, 16));
+
+        let ion_blaster = SimWeaponInfo {
+            base_item: 16,
+            tag: "w_ionblstr_001".to_string(),
+            wield_type: 4,
+            is_blaster: true,
+            num_dice: 1,
+            die_to_roll: 6,
+            crit_threat: 1,
+            crit_mult: 2,
+            bonus_dmg_min: 1,
+            bonus_dmg_max: 6,
+            ion_bonus_min: 1,
+            ion_bonus_max: 6,
+            ..SimWeaponInfo::default()
+        };
+        assert_eq!(ion_blaster.damage_range(false), (2, 12));
+        assert_eq!(ion_blaster.damage_range(true), (3, 18), "Ion Blaster must deal double Ion bonus against droids!");
+
+        let saber = SimWeaponInfo {
+            base_item: 8,
+            tag: "g_w_lghtsbr01".to_string(),
+            wield_type: 1,
+            is_lightsaber: true,
+            is_melee: true,
+            keen: true,
+            num_dice: 2,
+            die_to_roll: 8,
+            crit_threat: 2,
+            crit_mult: 2,
+            flat_dmg_bonus: 3,
+            bonus_dmg_min: 2,
+            bonus_dmg_max: 12,
+            ..SimWeaponInfo::default()
+        };
+        assert_eq!(saber.damage_range(false), (7, 31));
+        assert_eq!(saber.effective_crit_threat(), 4, "Keen lightsaber must double 19-20 (2) -> 17-20 (4)!");
+
+        // Roll distribution stays strictly within [min..=max] and distinguishes tiers cleanly.
+        let avg = |w: &SimWeaponInfo, droid: bool| -> f32 {
+            let (lo, hi) = w.damage_range(droid);
+            let mut sum = 0i32;
+            for seed in 1..=200u32 {
+                let (r, rlo, rhi) = w.roll_damage(seed, droid);
+                assert_eq!((rlo, rhi), (lo, hi));
+                assert!(r >= lo && r <= hi, "roll {r} out of [{lo}..={hi}]");
+                sum += r;
+            }
+            sum as f32 / 200.0
+        };
+        let ml_avg = avg(&mining_laser, true);
+        let ion_avg = avg(&ion_blaster, true);
+        let rifle_avg = avg(&upgraded_rifle, false);
+        let saber_avg = avg(&saber, false);
+        assert!(ion_avg > ml_avg * 2.0, "Ion Blaster ({ion_avg:.1}) must shred droids vs Mining Laser ({ml_avg:.1})");
+        assert!(rifle_avg > ml_avg * 2.0, "Upgraded Rifle ({rifle_avg:.1}) must outhit Mining Laser ({ml_avg:.1})");
+        assert!(saber_avg > rifle_avg * 1.5, "Upgraded Lightsaber ({saber_avg:.1}) must outhit Rifle ({rifle_avg:.1})");
+
+        // 2. High-level Force Storm & Destroy Droid scale uncapped above 10d6 cap of Shock/Lightning!
+        let mut st = CharacterCombatStats::default();
+        st.level = 18;
+        st.wis_base = 20;
+        let shock_18: f32 = (1..=60u32).map(|s| st.roll_campaign_force_damage(ForcePower::Lightning, 1, 150, s) as f32).sum::<f32>() / 60.0;
+        let light_18: f32 = (1..=60u32).map(|s| st.roll_campaign_force_damage(ForcePower::Lightning, 2, 150, s) as f32).sum::<f32>() / 60.0;
+        let storm_18: f32 = (1..=60u32).map(|s| st.roll_campaign_force_damage(ForcePower::Lightning, 3, 150, s) as f32).sum::<f32>() / 60.0;
+        let destroy_18: f32 = (1..=60u32).map(|s| st.roll_campaign_force_damage(ForcePower::DestroyDroid, 3, 150, s) as f32).sum::<f32>() / 60.0;
+        let push_18: f32 = (1..=60u32).map(|s| st.roll_campaign_force_damage(ForcePower::Push, 1, 150, s) as f32).sum::<f32>() / 60.0;
+        assert!(shock_18 < light_18 && light_18 < storm_18, "Shock ({shock_18:.1}) < Lightning ({light_18:.1}) < Storm ({storm_18:.1})");
+        assert!(destroy_18 > storm_18 * 1.25, "Destroy Droid ({destroy_18:.1}) must be king vs droids over Force Storm ({storm_18:.1})!");
+        assert!(push_18 < shock_18, "Tier 1 Force Push ({push_18:.1}) is CC-first, lower raw damage than Shock ({shock_18:.1})");
     }
 }
