@@ -2783,7 +2783,8 @@ pub(crate) enum EnemyAggroState {
 }
 
 /// Nemesis-style persistent encounter memory: enemies that spot you and survive without being defeated
-/// study your tactics and unlock concrete combat counters for the next encounter!
+/// study your tactics and unlock concrete combat counters for the next encounter — and bosses also
+/// silently adapt mid-fight at 65% and 35% HP to reward switching up tactics!
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EnemyEncounterMemory {
     /// Number of times this enemy spotted/fought the player and survived when the player retreated.
@@ -2799,6 +2800,11 @@ pub(crate) struct EnemyEncounterMemory {
     pub adapted_anti_force_rush: bool,
     pub adapted_anti_guard_crush: bool,
     pub adapted_hunter_pursuit: bool,
+    /// Number of silent mid-fight boss adaptation phases already applied (`0 -> 1` at <=65% HP, `1 -> 2` at <=35% HP).
+    pub midfight_adapt_phases: u8,
+    /// Bitmask of adaptations learned silently mid-fight (`1<<0` Force-Break, `1<<1` Guard-Crush,
+    /// `1<<2` Parry, `1<<3` Sidestep) so they never surface in banners, HUD badges, or popups.
+    pub silent_adapt_mask: u8,
 }
 
 impl EnemyEncounterMemory {
@@ -2810,24 +2816,94 @@ impl EnemyEncounterMemory {
             + u32::from(self.adapted_hunter_pursuit)
     }
 
+    pub fn visible_adaptation_count(&self) -> u32 {
+        u32::from(self.adapted_anti_light_parry && (self.silent_adapt_mask & (1 << 2)) == 0)
+            + u32::from(self.adapted_anti_heavy_sidestep && (self.silent_adapt_mask & (1 << 3)) == 0)
+            + u32::from(self.adapted_anti_force_rush && (self.silent_adapt_mask & (1 << 0)) == 0)
+            + u32::from(self.adapted_anti_guard_crush && (self.silent_adapt_mask & (1 << 1)) == 0)
+            + u32::from(self.adapted_hunter_pursuit)
+    }
+
     pub fn summary_badges(&self) -> String {
         let mut tags: Vec<&'static str> = Vec::new();
-        if self.adapted_anti_light_parry {
+        if self.adapted_anti_light_parry && (self.silent_adapt_mask & (1 << 2)) == 0 {
             tags.push("PARRY");
         }
-        if self.adapted_anti_heavy_sidestep {
+        if self.adapted_anti_heavy_sidestep && (self.silent_adapt_mask & (1 << 3)) == 0 {
             tags.push("SIDESTEP");
         }
-        if self.adapted_anti_force_rush {
+        if self.adapted_anti_force_rush && (self.silent_adapt_mask & (1 << 0)) == 0 {
             tags.push("FORCE-BREAK");
         }
-        if self.adapted_anti_guard_crush {
+        if self.adapted_anti_guard_crush && (self.silent_adapt_mask & (1 << 1)) == 0 {
             tags.push("GUARD-CRUSH");
         }
         if self.adapted_hunter_pursuit {
             tags.push("HUNTER");
         }
         tags.join(" + ")
+    }
+
+    /// Silent mid-fight boss adaptation (called at 65% and 35% HP): picks the single highest-weighted
+    /// unlearned live combat counter (never `RELENTLESS HUNTER`), marks it silent so no HUD banner/badge
+    /// announces it, and clears per-phase counters so the next phase studies whatever new tactic the
+    /// player switches to.
+    pub fn learn_midfight_adaptation(&mut self) -> bool {
+        let mut candidates: Vec<(u32, u8)> = Vec::new();
+        if !self.adapted_anti_force_rush && self.player_force_casts_seen >= 1 {
+            candidates.push((self.player_force_casts_seen * 3 + 2, 0));
+        }
+        if !self.adapted_anti_guard_crush && self.player_guards_parries_seen >= 1 {
+            candidates.push((self.player_guards_parries_seen * 3 + 1, 1));
+        }
+        if !self.adapted_anti_light_parry && self.player_light_hits_seen >= 2 {
+            candidates.push((self.player_light_hits_seen * 2, 2));
+        }
+        if !self.adapted_anti_heavy_sidestep && self.player_heavy_hits_seen >= 1 {
+            candidates.push((self.player_heavy_hits_seen * 3, 3));
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let Some((_, kind)) = candidates.into_iter().next() else {
+            return false;
+        };
+        match kind {
+            0 => self.adapted_anti_force_rush = true,
+            1 => self.adapted_anti_guard_crush = true,
+            2 => self.adapted_anti_light_parry = true,
+            _ => self.adapted_anti_heavy_sidestep = true,
+        }
+        self.silent_adapt_mask |= 1u8 << kind;
+        self.player_light_hits_seen = 0;
+        self.player_heavy_hits_seen = 0;
+        self.player_force_casts_seen = 0;
+        self.player_guards_parries_seen = 0;
+        self.player_evades_seen = 0;
+        true
+    }
+
+    /// Clears silent mid-fight adaptations on a fresh Arena boss respawn while preserving any
+    /// Nemesis counters learned from player retreats.
+    pub fn reset_midfight_adaptations(&mut self) {
+        if (self.silent_adapt_mask & (1 << 0)) != 0 {
+            self.adapted_anti_force_rush = false;
+        }
+        if (self.silent_adapt_mask & (1 << 1)) != 0 {
+            self.adapted_anti_guard_crush = false;
+        }
+        if (self.silent_adapt_mask & (1 << 2)) != 0 {
+            self.adapted_anti_light_parry = false;
+        }
+        if (self.silent_adapt_mask & (1 << 3)) != 0 {
+            self.adapted_anti_heavy_sidestep = false;
+        }
+        self.silent_adapt_mask = 0;
+        self.midfight_adapt_phases = 0;
+        self.player_light_hits_seen = 0;
+        self.player_heavy_hits_seen = 0;
+        self.player_force_casts_seen = 0;
+        self.player_guards_parries_seen = 0;
+        self.player_evades_seen = 0;
     }
 
     /// Called when an enemy spots/engages the player and survives because the player retreated without defeating it!
@@ -14324,10 +14400,10 @@ impl RedeemedPlaytest {
         let mut total_adapt = 0u32;
         let mut parts: Vec<String> = Vec::new();
         for e in &self.enemies {
-            let cnt = e.memory.adaptation_count();
-            if cnt > 0 {
-                total_adapt += cnt;
-                parts.push(format!("{}: {}", e.name, e.memory.summary_badges()));
+            let badges = e.memory.summary_badges();
+            if !badges.is_empty() {
+                total_adapt += e.memory.visible_adaptation_count();
+                parts.push(format!("{}: {}", e.name, badges));
             }
         }
         self.menu.arena_adapted_count = total_adapt;
@@ -14407,6 +14483,7 @@ impl RedeemedPlaytest {
                 e.guard = e.max_guard;
                 e.dark_fury_active = false;
                 e.dark_fury_triggered = false;
+                e.memory.reset_midfight_adaptations();
                 if let Some(f) = e.furnace_droid.as_mut() {
                     f.reset();
                 }
@@ -20334,6 +20411,23 @@ impl RedeemedPlaytest {
             }
         } else {
             enemy.time_since_hit_s = 0.0;
+            // Silent mid-fight boss adaptation at 65% and 35% HP (zero announcements/banners/badges):
+            // bosses organically read your combat habits mid-duel and counter them, rewarding
+            // players who switch up tactics across phases.
+            if enemy.is_boss
+                && enemy.max_hp > 0
+                && enemy.archetype != EnemyArchetype::TrainingDummy
+                && prefix != "TEST"
+            {
+                let hp_pct = (enemy.hp * 100) / enemy.max_hp;
+                if enemy.memory.midfight_adapt_phases == 0 && hp_pct <= 65 {
+                    enemy.memory.midfight_adapt_phases = 1;
+                    enemy.memory.learn_midfight_adaptation();
+                } else if enemy.memory.midfight_adapt_phases == 1 && hp_pct <= 35 {
+                    enemy.memory.midfight_adapt_phases = 2;
+                    enemy.memory.learn_midfight_adaptation();
+                }
+            }
         }
         // Malachor V Sith Marauder Phase-2 DARK FURY surge below 55% HP (+18% tempo, red VFX burst, Force Scream shockwave!)
         let trigger_dark_fury = !defeated
@@ -26600,6 +26694,11 @@ impl RedeemedPlaytest {
                             });
                             let label = combo_banner.unwrap_or(bolt.source_label);
                             let will_kill = self.enemies[ei].hp <= final_dmg;
+                            if bolt.unblockable {
+                                self.enemies[ei].memory.player_heavy_hits_seen += 1;
+                            } else {
+                                self.enemies[ei].memory.player_light_hits_seen += 1;
+                            }
                             let blast_dir = Vec3::new(shot_dir.x, shot_dir.y, 0.25).normalize_or_zero();
                             self.attach_scorch_and_gore(
                                 scene,
@@ -27428,6 +27527,7 @@ impl RedeemedPlaytest {
                     e.guard = e.max_guard;
                     e.dark_fury_active = false;
                     e.dark_fury_triggered = false;
+                    e.memory.reset_midfight_adaptations();
                     if let Some(f) = e.furnace_droid.as_mut() {
                         f.reset();
                     }
@@ -31613,9 +31713,11 @@ impl RedeemedPlaytest {
             scene.set_transform(target_inst, ev_pos, target_facing - std::f32::consts::FRAC_PI_2);
             let ev_clip = if self.enemies[e_idx].strafe_dir > 0.0 { "rk_evade_r" } else { "rk_evade_l" };
             set_enemy_animation_snappy(scene, target_inst, &[ev_clip, "g8r1"], 0.06);
+            let sidestep_announced =
+                adapted_sidestep && (self.enemies[e_idx].memory.silent_adapt_mask & (1 << 3)) == 0;
             self.popups.push(DamagePopupHud {
                 world_pos: ev_pos + Vec3::Z * 2.0,
-                text: if adapted_sidestep { "ADAPTED EVADE!" } else { "EVADED!" }.to_string(),
+                text: if sidestep_announced { "ADAPTED EVADE!" } else { "EVADED!" }.to_string(),
                 is_crit: false,
                 is_force: false,
                 is_heavy: false,
@@ -41537,5 +41639,129 @@ mod tests {
         pt.apply_sim_snapshot_inner(&snap);
         assert!(!pt.player_dead);
         assert!((pt.stats.hp - 32.0).abs() < 0.5, "Quickloaded PC must adopt 32 HP (got {})", pt.stats.hp);
+    }
+
+    #[test]
+    fn boss_silently_adapts_midfight_at_65_and_35_percent_without_announcements() {
+        let Some((mut scene, play, mut pt)) = build_minimal_test_playtest("pmbim") else {
+            return;
+        };
+        let p_pos = play.player.pos;
+        let enemy_inst = play.instance.expect("player inst");
+        pt.enemies.clear();
+        pt.banner = None;
+
+        let make_foe = |name: &str, is_boss: bool, hp: i32| SparringEnemy {
+            name: name.to_string(),
+            sim_id: None,
+            archetype: EnemyArchetype::SithLord,
+            is_boss,
+            is_droid: false,
+            is_beast: false,
+            is_turret: false,
+            is_floating_saber: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: hp,
+            active: true,
+            instance: enemy_inst,
+            head_instance: None,
+            saber_instance: None,
+            armed: true,
+            hand_grip: HandGripPoseSolver::default(),
+            spawn_pos: p_pos + Vec3::new(3.0, 0.0, 0.0),
+            pos: p_pos + Vec3::new(3.0, 0.0, 0.0),
+            facing: std::f32::consts::PI,
+            hp,
+            max_hp: hp,
+            guard: 100.0,
+            max_guard: 100.0,
+            enemy_saves: default_enemy_saves(EnemyArchetype::SithLord, is_boss),
+            ac: 20,
+            attack_bonus: 14,
+            sim_level: 14,
+            has_los: true,
+            boss_cc_dr: BossCcDiminishingReturns::new(),
+            shocked_s: 0.0,
+            cryo_slow_s: 0.0,
+            cryo_crit_vuln: 0.0,
+            suppressive_slow_s: 0.0,
+            suppressive_slow_frac: 0.0,
+            has_active_buffs: false,
+            idle_clip: "creadyr",
+            flinch_clip: "cdamages",
+            attack_clip: "b0a1",
+            stagger_s: 0.0,
+            stun_s: 0.0,
+            insanity_s: 0.0,
+            plague_s: 0.0,
+            plague_tick_s: 0.0,
+            mind_tricked_s: 0.0,
+            scorch_marks: Vec::new(),
+            trauma: CreatureTrauma::default(),
+            severed_arm: false,
+            detached_saber_attach: None,
+            blocking_s: 0.0,
+            guard_broken_s: 0.0,
+            light_hits_taken_streak: 0,
+            blocked_light_streak: 0,
+            time_since_hit_s: 10.0,
+            knockback_vel: Vec3::ZERO,
+            knockback_s: 0.0,
+            knockback_flinch_s: 0.0,
+            dead_respawn_s: None,
+            lightning_beam_s: 0.0,
+            telegraph_vfx_active: false,
+            getup_s: 0.0,
+            duel_attack: None,
+            duel_cooldown_s: 1.0,
+            evade_cd_s: 0.0,
+            evade_anim_s: 0.0,
+            strafe_dir: 1.0,
+            strafe_timer_s: 1.5,
+            attack_counter: 0,
+            is_module_hostile: false,
+            aggro: EnemyAggroState::Aggro,
+            reaggro_grace_s: 0.0,
+            return_stuck_s: 0.0,
+            memory: EnemyEncounterMemory::default(),
+            remembered_banner_shown: false,
+            live_torso_anchor: p_pos + Vec3::new(3.0, 0.0, 1.3),
+            dark_fury_active: false,
+            dark_fury_triggered: false,
+            furnace_droid: None,
+        };
+
+        pt.enemies.push(make_foe("DARTH NIHILUS", true, 200));
+        pt.enemies.push(make_foe("SITH ACOLYTE", false, 200));
+
+        // 1. Phase 1 (100% -> 60% HP) with Force spam: boss silently learns FORCE BREAKER!
+        pt.damage_enemy(0, 40, false, true, false, "LIGHTNING", &mut scene, p_pos, 0.0);
+        assert!(!pt.enemies[0].memory.adapted_anti_force_rush, "Must not adapt above 65% HP");
+        pt.damage_enemy(0, 40, false, true, false, "LIGHTNING", &mut scene, p_pos, 0.0);
+        assert_eq!(pt.enemies[0].memory.midfight_adapt_phases, 1);
+        assert!(pt.enemies[0].memory.adapted_anti_force_rush, "Boss must silently learn Force Breaker at <=65% HP");
+        assert!(!pt.enemies[0].memory.adapted_hunter_pursuit, "Mid-fight adaptation must never pick Relentless Hunter");
+        assert_eq!(pt.enemies[0].memory.survived_encounters, 0, "Silent mid-fight adaptation must not bump survived_encounters");
+        assert!(pt.enemies[0].memory.summary_badges().is_empty(), "Silent mid-fight adaptation must NOT surface in HUD badges");
+        assert!(pt.banner.is_none(), "Silent mid-fight adaptation must NOT show any banner");
+
+        // 2. Player switches to Heavy attacks (60% -> 30% HP): boss silently learns SIDESTEP EVADE!
+        pt.enemies[0].memory.player_heavy_hits_seen = 3;
+        pt.damage_enemy(0, 60, false, false, true, "POWER ATTACK", &mut scene, p_pos, 0.0);
+        assert_eq!(pt.enemies[0].memory.midfight_adapt_phases, 2);
+        assert!(pt.enemies[0].memory.adapted_anti_heavy_sidestep, "Boss must silently learn Sidestep Evade at <=35% HP");
+        assert!(pt.enemies[0].memory.summary_badges().is_empty(), "HUD badges must remain completely hidden");
+        assert!(pt.banner.is_none(), "No banner may announce phase 2 adaptation");
+
+        // 3. Regular non-boss foe does NOT adapt mid-fight at 65% / 35% HP.
+        pt.damage_enemy(1, 80, false, true, false, "LIGHTNING", &mut scene, p_pos, 0.0);
+        pt.damage_enemy(1, 60, false, true, false, "LIGHTNING", &mut scene, p_pos, 0.0);
+        assert_eq!(pt.enemies[1].memory.adaptation_count(), 0, "Non-boss enemies must not adapt mid-fight");
+
+        // 4. Fresh Arena boss respawn resets silent mid-fight adaptations cleanly.
+        pt.enemies[0].memory.reset_midfight_adaptations();
+        assert_eq!(pt.enemies[0].memory.adaptation_count(), 0);
+        assert_eq!(pt.enemies[0].memory.midfight_adapt_phases, 0);
     }
 }
