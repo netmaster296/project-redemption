@@ -123,14 +123,38 @@ impl BlasterMode {
         }
     }
 
-    /// Base light-trigger cooldown (seconds) before Force Speed / Quick-Draw modifiers.
+    /// Base light-trigger cooldown (seconds) before Force Speed / Quick-Draw / Discipline modifiers.
+    ///
+    /// Blaster Rifles are deliberate, heavier, longer-range, more accurate, and slower;
+    /// Heavy Repeaters fire rapid sustained bursts!
     #[inline]
     pub const fn base_light_cooldown_s(self) -> f32 {
         match self {
             Self::SinglePistol => 0.36,
-            Self::DualPistols => 0.30,
-            Self::BlasterRifle => 0.40,
-            Self::HeavyRepeater => 0.34,
+            Self::DualPistols => 0.29,
+            Self::BlasterRifle => 0.52,
+            Self::HeavyRepeater => 0.31,
+        }
+    }
+
+    /// Effective targeting range (meters) reflecting authentic KOTOR II pistol vs rifle reach.
+    #[inline]
+    pub const fn effective_range_m(self) -> f32 {
+        match self {
+            Self::SinglePistol => 22.0,
+            Self::DualPistols => 20.0,
+            Self::BlasterRifle => 30.0,
+            Self::HeavyRepeater => 28.0,
+        }
+    }
+
+    /// Inherent ranged accuracy bonus (`BlasterRifle` is steadier & more accurate than hip pistols).
+    #[inline]
+    pub const fn accuracy_bonus(self) -> i32 {
+        match self {
+            Self::BlasterRifle => 3,
+            Self::SinglePistol => 1,
+            Self::DualPistols | Self::HeavyRepeater => 0,
         }
     }
 
@@ -140,8 +164,8 @@ impl BlasterMode {
         match self {
             Self::SinglePistol => 38.0,
             Self::DualPistols => 38.0,
-            Self::BlasterRifle => 42.0,
-            Self::HeavyRepeater => 40.0,
+            Self::BlasterRifle => 46.0,
+            Self::HeavyRepeater => 41.0,
         }
     }
 
@@ -693,6 +717,137 @@ impl BlasterCombatState {
         self.combo_step = 0;
         self.combo_reset_s = 0.0;
         self.suppressive_pin_heat = (self.suppressive_pin_heat + 0.12).min(1.0);
+        Some(shot)
+    }
+
+    /// Fires a light Gun-Fu input (`X` / LMB) customized by the player's active blaster style:
+    /// - `style_kind = 0` (**Gunslinger Fan** — Fast Attack): `1.26x` fire rate + automatic `+1` rapid bonus bolt!
+    /// - `style_kind = 1` (**Marksman Sniper** — Crit / Precision): deliberate `0.76x` draw, `+28%` dmg, `+4` flat,
+    ///   `+18%` crit, `×2` threat range, `50 m/s` piercing bolt & laser-lock glint on Pistols AND Rifles!
+    /// - `style_kind = 2` (**Vanguard Suppress** — Heavy Damage / Guard-Break): `0.88x` braced cadence, `+26%` dmg,
+    ///   `+4` flat, `1.55x` guard break, knockback & Suppressive Pin slow on EVERY shot!
+    pub fn fire_light_with_style(
+        &mut self,
+        now_s: f32,
+        rapid_shot_tier: u8,
+        target_dist: f32,
+        close_combat_feat: bool,
+        master_speed_tier: u8,
+        style_kind: u8,
+    ) -> Option<BlasterShotRequest> {
+        let effective_rapid = match style_kind {
+            0 => rapid_shot_tier.max(1), // Gunslinger Fan ALWAYS fires rapid twin-tap volleys!
+            1 => 0,                      // Marksman Sniper fires deliberate single high-precision marksman bolts!
+            _ => rapid_shot_tier,
+        };
+        let mut shot = self.fire_light(
+            now_s,
+            effective_rapid,
+            target_dist,
+            close_combat_feat,
+            master_speed_tier,
+        )?;
+        match style_kind {
+            0 => {
+                // Gunslinger Fan: faster rapid cooldown & snappier twin-tap burst!
+                self.shot_cooldown_s *= 0.80;
+                for q in &mut self.pending_burst {
+                    q.time_until_fire_s *= 0.84;
+                }
+            }
+            1 => {
+                // Marksman Sniper: deliberate high-velocity crit cannon on Pistols & Rifles alike!
+                self.pending_burst.clear();
+                shot.kind = BlasterShotKind::SnapShot;
+                shot.burst_total = 1;
+                shot.dmg_mult = 1.24;
+                shot.flat_dmg_bonus += 4;
+                shot.poise_dmg_mult = 1.25;
+                shot.crit_chance_bonus += 0.18;
+                shot.crit_threat_mult = 2;
+                shot.bolt_speed_mps = 50.0;
+                shot.stagger_s = 0.35;
+                shot.laser_lock_glint = true;
+                shot.knockdown_on_crit = true;
+                shot.anim_clip = match self.mode {
+                    BlasterMode::SinglePistol => "rk_blaster_pistol_sniper",
+                    BlasterMode::DualPistols => "rk_blaster_dual_sniper",
+                    BlasterMode::BlasterRifle | BlasterMode::HeavyRepeater => "rk_blaster_sniper",
+                };
+                self.shot_cooldown_s *= 1.32;
+            }
+            2 => {
+                // Vanguard Suppress: heavy overcharged stopping-power bolts with pin & guard crush!
+                shot.dmg_mult *= 1.22;
+                shot.flat_dmg_bonus += 4;
+                shot.poise_dmg_mult *= 1.55;
+                shot.suppressive_slow = shot.suppressive_slow.max(0.28);
+                shot.suppressive_duration_s = shot.suppressive_duration_s.max(1.85);
+                shot.knockback_m = shot.knockback_m.max(0.55);
+                shot.chips_guard_on_graze = true;
+                for q in &mut self.pending_burst {
+                    q.request.dmg_mult *= 1.22;
+                    q.request.flat_dmg_bonus += 4;
+                    q.request.poise_dmg_mult *= 1.55;
+                    q.request.suppressive_slow = q.request.suppressive_slow.max(0.28);
+                    q.request.suppressive_duration_s = q.request.suppressive_duration_s.max(1.85);
+                    q.request.knockback_m = q.request.knockback_m.max(0.55);
+                    q.request.chips_guard_on_graze = true;
+                }
+                self.shot_cooldown_s *= 1.12;
+            }
+            _ => {}
+        }
+        Some(shot)
+    }
+
+    /// Fires a heavy Gun-Fu input (`Y` / RMB) customized by active blaster style:
+    /// - In **Marksman Sniper (`style_kind == 1`)**, tapping OR holding `Y` at mid/long range
+    ///   IMMEDIATELY fires a true Deadeye `SniperShot` (using `rk_blaster_pistol_sniper` on Single Pistol,
+    ///   `rk_blaster_dual_sniper` on Dual Pistols, `rk_blaster_sniper` on Rifles!).
+    /// - In **Vanguard Suppress (`style_kind == 2`)**, `Y` unleashes an enhanced Overcharged `PowerBlast`
+    ///   (`1.36x` dmg, `1.90x` guard shatter, `2.0 m` knockback) unless explicitly sniper-charged!
+    pub fn fire_heavy_with_style(
+        &mut self,
+        now_s: f32,
+        power_blast_tier: u8,
+        sniper_shot_tier: u8,
+        target_dist: f32,
+        close_combat_feat: bool,
+        sniper_charged: bool,
+        style_kind: u8,
+    ) -> Option<BlasterShotRequest> {
+        let force_sniper = sniper_charged || style_kind == 1;
+        let mut shot = self.fire_heavy(
+            now_s,
+            power_blast_tier,
+            sniper_shot_tier,
+            target_dist,
+            close_combat_feat,
+            force_sniper,
+        )?;
+        if shot.kind == BlasterShotKind::SniperShot {
+            if self.mode == BlasterMode::SinglePistol {
+                shot.anim_clip = "rk_blaster_pistol_sniper";
+            }
+            if style_kind == 1 {
+                shot.dmg_mult *= 1.15;
+                shot.flat_dmg_bonus += 4;
+                shot.crit_chance_bonus += 0.14;
+                shot.crit_threat_mult = shot.crit_threat_mult.max(3);
+                shot.bolt_speed_mps = 52.0;
+                shot.stagger_s = shot.stagger_s.max(0.95);
+            }
+        } else if shot.kind == BlasterShotKind::PowerBlast && style_kind == 2 {
+            shot.dmg_mult = 1.36;
+            shot.flat_dmg_bonus += 5;
+            shot.poise_dmg_mult = 1.90;
+            shot.knockback_m = 2.05;
+            shot.stagger_s = 0.85;
+        } else if shot.kind == BlasterShotKind::PowerBlast && style_kind == 0 {
+            // Gunslinger Power Blast recovers snappier for aggressive follow-ups!
+            self.shot_cooldown_s *= 0.84;
+        }
         Some(shot)
     }
 

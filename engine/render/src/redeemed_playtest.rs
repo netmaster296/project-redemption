@@ -6458,9 +6458,15 @@ pub(crate) fn weapon_kind_from_sim(main: &SimWeaponInfo, off: Option<&SimWeaponI
         let lower_tag = main.tag.to_ascii_lowercase();
         if off.is_some_and(|w| w.is_blaster) {
             WeaponKind::BlasterDualPistols
-        } else if main.base_item == 21 || lower_tag.contains("hvy") || lower_tag.contains("repeat") {
+        } else if main.wield_type == 6
+            || matches!(main.base_item, 23 | 24)
+            || lower_tag.contains("repeat")
+            || lower_tag.contains("hvrpt")
+            || lower_tag.contains("rptn")
+        {
             WeaponKind::HeavyRepeater
-        } else if matches!(main.base_item, 16..=20 | 77 | 78 | 85 | 90)
+        } else if main.wield_type == 5
+            || matches!(main.base_item, 18..=22 | 77)
             || lower_tag.contains("rfl")
             || lower_tag.contains("carb")
             || lower_tag.contains("bow")
@@ -6970,14 +6976,30 @@ impl GrenadeKind {
     pub(crate) fn fallback_icon(self) -> &'static str {
         match self {
             Self::Frag => "iw_fraggren_001",
-            Self::Stun | Self::Flash => "iw_stungren_001",
-            Self::ThermalDetonator => "iw_thermldet_001",
+            Self::Stun => "iw_stungren_001",
+            Self::Flash => "iw_flashgren_001",
+            Self::ThermalDetonator => "iw_thermdet_001",
             Self::Poison => "iw_poisngren_001",
             Self::Sonic => "iw_sonicgren_001",
             Self::Adhesive => "iw_adhsvgren_001",
             Self::CryoBan => "iw_cryobgren_001",
             Self::Plasma => "iw_firegren_001",
             Self::Ion => "iw_iongren_001",
+        }
+    }
+
+    pub(crate) fn icon_key(self) -> &'static str {
+        match self {
+            Self::Frag => "grenade_frag",
+            Self::Stun => "grenade_stun",
+            Self::Flash => "grenade_flash",
+            Self::ThermalDetonator => "grenade_thermal",
+            Self::Poison => "grenade_poison",
+            Self::Sonic => "grenade_sonic",
+            Self::Adhesive => "grenade_adhesive",
+            Self::CryoBan => "grenade_cryo",
+            Self::Plasma => "grenade_plasma",
+            Self::Ion => "grenade_ion",
         }
     }
 
@@ -7194,9 +7216,13 @@ pub struct RedeemedPlaytest {
     /// Tracks held Heavy button (`Y` / `K` / `RMB`) for Sniper Shot charge-lock when wielding blasters.
     heavy_hold_active: bool,
     heavy_hold_triggered_sniper: bool,
-    /// Remaining playback duration for the active Blasters-Only Gun-Fu `FullAction` clip so
-    /// `FullAction` fades cleanly back to `rk_gf_pistol_stance` / `rk_gf_rifle_stance` once finished!
+    /// Remaining playback duration for the active Blasters-Only Gun-Fu clip (`FullAction` when
+    /// standing still, `UpperBody` when running and shooting so legs never lock/slide!).
     blaster_anim_remaining_s: f32,
+    /// True when the current blaster firing animation is playing on `LayerSlot::UpperBody` over live running legs.
+    blaster_anim_upper_body: bool,
+    /// Active blaster clip name (used for seamless `FullAction -> UpperBody` handoff if player starts moving mid-shot).
+    blaster_anim_clip: String,
     /// Monotonic shot counter driving deterministic anti-Jedi blaster deflection penetration rolls.
     player_gun_shots_fired: u32,
     /// Phase 1 Dialogue & modal GUI overlay awareness (`set_overlay_state`).
@@ -7332,6 +7358,23 @@ pub struct RedeemedPlaytest {
     pending_grenade_use: Option<String>,
     /// Queued Mandalore implant switch (`1..=4`) drained by `PlaytestHook::take_mandalore_implant_request`.
     pending_mandalore_implant: Option<i8>,
+    /// Queued equipped-shield charge consumption slot bitmasks (`0x80`/`0x100`) drained to `tsl-sim`.
+    pending_shield_charge_consumes: Vec<u32>,
+    /// Queued stealth-break request drained to `tsl-sim` when an attack-from-stealth check fails.
+    pending_break_stealth: bool,
+    /// Always-on equipped Energy/Melee Shield state synced from `SimPartySnapshot::pc_equipped_shield`.
+    equipped_shield_slot: Option<u32>,
+    equipped_shield_resref: String,
+    equipped_shield_name: String,
+    equipped_shield_vfx_id: u16,
+    equipped_shield_vfx_active: Option<u16>,
+    equipped_shield_hp: i32,
+    equipped_shield_max_hp: i32,
+    equipped_shield_charges: u32,
+    /// Live KOTOR II Stealth Mode state synced from `SimPartySnapshot` (`perception.stealth_mode != 0`).
+    pc_stealth_active: bool,
+    pc_stealth_run: bool,
+    pc_stealth_skill: i32,
     /// True once at least one live campaign `SimPartySnapshot` has arrived from `PlayUi`.
     has_sim_snapshot: bool,
     /// Authoritative vanilla KOTOR II movement rate multiplier synced from `SimPartySnapshot::pc_movement_rate`
@@ -8780,6 +8823,59 @@ fn segment_point_closest(a: Vec3, b: Vec3, p: Vec3) -> (f32, f32) {
     (t, q.distance_squared(p))
 }
 
+/// Closest point fraction `t in [0.0, 1.0]` and squared distance from segment `[a, b]` to a vertical
+/// enemy body capsule spine `[base + (0,0,z_lo), base + (0,0,z_hi)]` so both tall humanoids and
+/// low-profile droids (e.g. Peragus Maintenance Droids `L_Astro02`) are reliably struck!
+#[inline]
+fn segment_vertical_capsule_closest(a: Vec3, b: Vec3, base: Vec3, z_lo: f32, z_hi: f32) -> (f32, f32) {
+    let ab_xy = (b - a).truncate();
+    let len_xy_sq = ab_xy.length_squared();
+    let t = if len_xy_sq < 1e-8 {
+        0.0
+    } else {
+        ((base - a).truncate().dot(ab_xy) / len_xy_sq).clamp(0.0, 1.0)
+    };
+    let q = a + (b - a) * t;
+    let clamped_z = q.z.clamp(base.z + z_lo, base.z + z_hi);
+    let spine_pt = Vec3::new(base.x, base.y, clamped_z);
+    let (t3, d_sq) = segment_point_closest(a, b, spine_pt);
+    let q2 = a + (b - a) * t3;
+    let clamped_z2 = q2.z.clamp(base.z + z_lo, base.z + z_hi);
+    let spine_pt2 = Vec3::new(base.x, base.y, clamped_z2);
+    (t3, q2.distance_squared(spine_pt2).min(d_sq))
+}
+
+/// Authentic per-enemy vertical hit span `(z_lo, z_hi)` above `e.pos.z`.
+#[inline]
+fn enemy_hit_vertical_span(e: &SparringEnemy) -> (f32, f32) {
+    if e.archetype == EnemyArchetype::PrototypeFurnaceDroid {
+        (0.15, 2.35)
+    } else if e.is_droid && !e.is_boss && e.archetype != EnemyArchetype::Hk50AssassinDroid {
+        // Low astromech / maintenance (`L_Astro02`), mining droids (`C_mk1_drd`, `C_mk2_drd`), & turrets.
+        (0.08, 1.35)
+    } else if e.is_beast {
+        (0.10, 1.45)
+    } else {
+        (0.15, 1.80)
+    }
+}
+
+/// Authentic per-enemy aim height above `e.pos.z` for blaster bolts & sniper shots.
+#[inline]
+fn enemy_aim_z(e: &SparringEnemy, is_sniper: bool) -> f32 {
+    if e.archetype == EnemyArchetype::PrototypeFurnaceDroid {
+        if is_sniper { 1.85 } else { 1.48 }
+    } else if e.is_droid && !e.is_boss && e.archetype != EnemyArchetype::Hk50AssassinDroid {
+        if is_sniper { 0.78 } else { 0.62 }
+    } else if e.is_beast {
+        if is_sniper { 0.92 } else { 0.72 }
+    } else if is_sniper {
+        1.48
+    } else {
+        1.15
+    }
+}
+
 /// Configures the opt-in Redeemed third-person action-combat follow camera (NEVER called in vanilla
 /// `--play`): pulls distance to `4.55 m` with waist-centered `eye_height = 1.08` and a gentle `80°`
 /// (`-10°` downward) look pitch so the hero's full boots sit cleanly above the bottom HUD strip while
@@ -9460,32 +9556,50 @@ fn commit_player_pose_to_scene(scene: &mut Scene, player_inst: usize, pose: tsl_
     refresh_instance_world_and_children(scene, player_inst);
 }
 
-/// Recomputes `world` transforms for `parent_inst` (from its current `base * model_space`) and recursively
-/// refreshes all instances directly attached to `parent_inst` (e.g. `headhook` head & `rhand` lightsaber).
+/// Recomputes `world` transforms for `parent_inst` (from its current `base * model_space`) and
+/// recursively refreshes ALL attached descendant instances across arbitrary attachment depth:
+/// e.g. `body (player_inst)` -> `head (headhook)` -> `headgear/goggles (GoggleHook)` and
+/// `rhand/lhand` weapons so headgear NEVER floats out of sync during crouched stances or gun combat!
 fn refresh_instance_world_and_children(scene: &mut Scene, parent_inst: usize) {
+    let n = scene.instances.len();
+    if parent_inst >= n {
+        return;
+    }
     if let Some(inst) = scene.instances.get_mut(parent_inst) {
         let base = inst.base;
         inst.world = inst.model_space.iter().map(|m| base * *m).collect();
     }
-    for i in 0..scene.instances.len() {
-        let Some((parent, node)) = scene.instances[i].attach else { continue };
-        if parent != parent_inst {
-            continue;
+    let mut visited = vec![false; n];
+    visited[parent_inst] = true;
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(parent_inst);
+    while let Some(curr_parent) = queue.pop_front() {
+        for i in 0..n {
+            if visited[i] {
+                continue;
+            }
+            let Some((parent, node)) = scene.instances[i].attach else { continue };
+            if parent != curr_parent {
+                continue;
+            }
+            let Some(&parent_world) = scene.instances[parent].world.get(node) else { continue };
+            let child = &mut scene.instances[i];
+            let child_base = if child.attach_mode == 3 {
+                let (_, own, _) = child.base.to_scale_rotation_translation();
+                glam::Mat4::from_rotation_translation(
+                    if own.is_finite() { own } else { glam::Quat::IDENTITY },
+                    parent_world.w_axis.truncate(),
+                )
+            } else if child.scale != 1.0 {
+                parent_world * glam::Mat4::from_scale(Vec3::splat(child.scale))
+            } else {
+                parent_world
+            };
+            child.base = child_base;
+            child.world = child.model_space.iter().map(|m| child_base * *m).collect();
+            visited[i] = true;
+            queue.push_back(i);
         }
-        let Some(&parent_world) = scene.instances[parent].world.get(node) else { continue };
-        let child = &mut scene.instances[i];
-        let child_base = if child.attach_mode == 3 {
-            let (_, own, _) = child.base.to_scale_rotation_translation();
-            glam::Mat4::from_rotation_translation(
-                if own.is_finite() { own } else { glam::Quat::IDENTITY },
-                parent_world.w_axis.truncate(),
-            )
-        } else if child.scale != 1.0 {
-            parent_world * glam::Mat4::from_scale(Vec3::splat(child.scale))
-        } else {
-            parent_world
-        };
-        child.world = child.model_space.iter().map(|m| child_base * *m).collect();
     }
 }
 
@@ -10612,6 +10726,8 @@ impl RedeemedPlaytest {
             heavy_hold_active: false,
             heavy_hold_triggered_sniper: false,
             blaster_anim_remaining_s: 0.0,
+            blaster_anim_upper_body: false,
+            blaster_anim_clip: String::new(),
             player_gun_shots_fired: 0,
             live_enabled: true,
             overlay_in_dialog: false,
@@ -10681,6 +10797,19 @@ impl RedeemedPlaytest {
             pending_mine_use: None,
             pending_grenade_use: None,
             pending_mandalore_implant: None,
+            pending_shield_charge_consumes: Vec::new(),
+            pending_break_stealth: false,
+            equipped_shield_slot: None,
+            equipped_shield_resref: String::new(),
+            equipped_shield_name: String::new(),
+            equipped_shield_vfx_id: 2040,
+            equipped_shield_vfx_active: None,
+            equipped_shield_hp: 0,
+            equipped_shield_max_hp: 0,
+            equipped_shield_charges: 0,
+            pc_stealth_active: false,
+            pc_stealth_run: false,
+            pc_stealth_skill: 0,
             has_sim_snapshot: false,
             sim_movement_rate: 1.0,
             sim_medical_items: Vec::new(),
@@ -12471,6 +12600,45 @@ impl RedeemedPlaytest {
         self.tactical_int_combat = snap.tactical_int_combat;
         self.solo_ring_bout = snap.solo_ring_bout;
         self.pc_min_one_hp = snap.pc_min_one_hp;
+        if !self.pending_break_stealth {
+            self.pc_stealth_active = snap.pc_stealth_active;
+        } else if !snap.pc_stealth_active {
+            self.pc_stealth_active = false;
+        }
+        self.pc_stealth_run = snap.pc_stealth_run;
+        self.pc_stealth_skill = snap.pc_stealth_skill;
+
+        // Sync always-on equipped Energy / Melee Shield from forearm/droid equipment slots!
+        if !bare_arena_standin {
+            if let Some(ref sh) = snap.pc_equipped_shield {
+                let shield_changed = pc_changed
+                    || self.equipped_shield_slot != Some(sh.slot)
+                    || self.equipped_shield_resref != sh.resref
+                    || self.equipped_shield_vfx_id != sh.vfx_id
+                    || self.equipped_shield_max_hp != sh.absorb_per_charge
+                    || (self.equipped_shield_charges == 0 && sh.charges > 0)
+                    || sh.charges > self.equipped_shield_charges;
+                if shield_changed {
+                    self.equipped_shield_slot = Some(sh.slot);
+                    self.equipped_shield_resref = sh.resref.clone();
+                    self.equipped_shield_name = sh.name.clone();
+                    self.equipped_shield_vfx_id = sh.vfx_id;
+                    self.equipped_shield_max_hp = sh.absorb_per_charge.max(1);
+                    self.equipped_shield_hp = sh.absorb_per_charge.max(1);
+                    self.equipped_shield_charges = sh.charges;
+                } else if self.pending_shield_charge_consumes.is_empty() {
+                    self.equipped_shield_charges = sh.charges;
+                    self.equipped_shield_name = sh.name.clone();
+                }
+            } else if self.pending_shield_charge_consumes.is_empty() {
+                self.equipped_shield_slot = None;
+                self.equipped_shield_resref.clear();
+                self.equipped_shield_name.clear();
+                self.equipped_shield_hp = 0;
+                self.equipped_shield_max_hp = 0;
+                self.equipped_shield_charges = 0;
+            }
+        }
         if snap.pc_ac > 0 {
             self.sim_pc_ac = Some(snap.pc_ac);
         }
@@ -13625,6 +13793,13 @@ impl RedeemedPlaytest {
         } else {
             1.0
         };
+        let gunslinger_move = if self.weapon_kind.is_blaster()
+            && self.active_style == ActiveStyle::Blaster(BlasterDiscipline::GunslingerFan)
+        {
+            1.14
+        } else {
+            1.0
+        };
         let sim_mult = if self.sim_movement_rate.is_finite() && self.sim_movement_rate > 0.0 {
             self.sim_movement_rate
         } else if play.speed_multiplier.is_finite() && play.speed_multiplier > 0.0 {
@@ -13632,13 +13807,23 @@ impl RedeemedPlaytest {
         } else {
             1.0
         };
-        let redeemed_mult = self.stats.move_speed_mult() * stim_move * droid_overdrive_move;
+        let redeemed_mult = self.stats.move_speed_mult() * stim_move * droid_overdrive_move * gunslinger_move;
         play.speed_multiplier = if sim_mult < 1.0 {
             sim_mult * redeemed_mult
         } else {
             sim_mult.max(redeemed_mult)
         };
-        self.controller.set_attack_rate_scale(self.stats.attack_rate_mult() * stim_atk);
+        // Wire every combat style's distinct tempo directly into melee/unarmed/saber attack speed
+        // so Fast Attack (Flurry 1.24x / Wing Chun 1.04x / Juyo 0.98x), Crit (0.98x), and Heavy
+        // Damage (Vanguard Power 0.80x / Shien 0.74x) play with unmistakably different rhythms!
+        let style_tempo = self.active_style.descriptor().tempo;
+        let style_speed_ratio = match self.active_style {
+            ActiveStyle::NonJediMelee(_) | ActiveStyle::Unarmed(_) => (style_tempo / 0.95).clamp(0.78, 1.34),
+            ActiveStyle::Lightsaber(_) => (style_tempo / 0.88).clamp(0.82, 1.18),
+            _ => 1.0,
+        };
+        self.controller
+            .set_attack_rate_scale(self.stats.attack_rate_mult() * stim_atk * style_speed_ratio);
         let mandalore_evade_mult = if self.player_is_mandalore && self.mandalore_active_implant == 4 {
             1.15
         } else {
@@ -13678,18 +13863,29 @@ impl RedeemedPlaytest {
     }
 
     /// Resolves the active looping combat stance clip, routing Blasters-Only Gun-Fu weapons
-    /// to dedicated tactical pistol (`rk_gf_pistol_stance`) and rifle (`rk_gf_rifle_stance`)
+    /// to dedicated tactical pistol (`rk_gf_pistol_stance`), Marksman Sniper precision Weaver
+    /// stance (`rk_gf_pistol_sniper_stance`), and two-handed rifle (`rk_gf_rifle_stance`)
     /// stances whenever present in the loaded animation catalog.
     fn resolved_stance_clip(&self) -> String {
-        let blaster_stance = match self.weapon_kind {
-            WeaponKind::BlasterRifle | WeaponKind::HeavyRepeater => Some("rk_gf_rifle_stance"),
-            WeaponKind::BlasterPistol | WeaponKind::BlasterDualPistols => Some("rk_gf_pistol_stance"),
-            _ => None,
+        if self.pc_stealth_active && !self.is_playable_droid() {
+            for c in ["cwalk", "stealth"] {
+                if self.catalog.get(c).is_some() {
+                    return c.to_string();
+                }
+            }
+        }
+        let blaster_cands: &[&str] = match (self.weapon_kind, self.active_style) {
+            (WeaponKind::BlasterRifle | WeaponKind::HeavyRepeater, _) => &["rk_gf_rifle_stance"],
+            (WeaponKind::BlasterPistol, ActiveStyle::Blaster(BlasterDiscipline::MarksmanSniper)) => {
+                &["rk_gf_pistol_sniper_stance", "rk_gf_pistol_stance"]
+            }
+            (WeaponKind::BlasterPistol | WeaponKind::BlasterDualPistols, _) => &["rk_gf_pistol_stance"],
+            _ => &[],
         };
-        if let Some(clip) = blaster_stance
-            && self.catalog.get(clip).is_some()
-        {
-            return clip.to_string();
+        for &clip in blaster_cands {
+            if self.catalog.get(clip).is_some() {
+                return clip.to_string();
+            }
         }
         self.controller.combo.current_stance_clip(&self.catalog)
     }
@@ -13729,9 +13925,17 @@ impl RedeemedPlaytest {
         )
     }
 
-    /// Resolves authentic vanilla KOTOR II locomotion clip (`walk`/`run` out of combat,
-    /// `runss`/`runds`/`runst`/`runrf`/`run` & `walkss`/`walkds`/`walkst`/`walkrf`/`walk` when armed in combat).
+    /// Resolves authentic vanilla KOTOR II locomotion clip (`stealth` whenever Stealth Mode is active,
+    /// `walk`/`run` out of combat, `runss`/`runds`/`runst`/`runrf`/`run` & `walkss`/`walkds`/`walkst`/`walkrf`/`walk` when armed in combat).
     fn resolve_locomotion_clip(&self, walking: bool) -> &'static str {
+        if self.pc_stealth_active && !self.is_playable_droid() {
+            for c in ["stealth", "cwalk", "walk"] {
+                if self.catalog.get(c).is_some() {
+                    return c;
+                }
+            }
+            return "walk";
+        }
         let candidates = vanilla_locomotion_candidates(
             walking,
             self.use_combat_locomotion(),
@@ -13745,6 +13949,210 @@ impl RedeemedPlaytest {
             }
         }
         if walking { "walk" } else { "run" }
+    }
+
+    /// Unified player shield damage absorption:
+    /// 1. If an energy/melee shield is equipped (always-on force field), absorbs incoming damage
+    ///    first, automatically stepping through remaining item charges until all uses expire and
+    ///    the shield breaks/shatters!
+    /// 2. Any leftover energy damage is absorbed by temporary tech/droid shields (`tech_loadout`).
+    fn absorb_player_shield_damage(
+        &mut self,
+        raw_dmg: i32,
+        is_energy: bool,
+        mut scene: Option<&mut Scene>,
+        player_pos: Vec3,
+        player_inst: Option<usize>,
+    ) -> (i32, i32) {
+        if raw_dmg <= 0 {
+            return (0, 0);
+        }
+        let mut remaining = raw_dmg;
+        let mut total_absorbed = 0;
+
+        if self.equipped_shield_hp > 0 && self.equipped_shield_charges > 0 {
+            let mut layer_recharged = false;
+            let mut shield_broken = false;
+            while remaining > 0 && self.equipped_shield_hp > 0 && self.equipped_shield_charges > 0 {
+                let take = remaining.min(self.equipped_shield_hp);
+                self.equipped_shield_hp -= take;
+                remaining -= take;
+                total_absorbed += take;
+
+                if self.equipped_shield_hp <= 0 {
+                    if let Some(slot) = self.equipped_shield_slot {
+                        self.pending_shield_charge_consumes.push(slot);
+                    }
+                    self.equipped_shield_charges = self.equipped_shield_charges.saturating_sub(1);
+                    if self.equipped_shield_charges > 0 {
+                        self.equipped_shield_hp = self.equipped_shield_max_hp.max(1);
+                        layer_recharged = true;
+                    } else {
+                        self.equipped_shield_hp = 0;
+                        self.equipped_shield_max_hp = 0;
+                        self.equipped_shield_slot = None;
+                        self.equipped_shield_resref.clear();
+                        shield_broken = true;
+                    }
+                }
+            }
+            if shield_broken {
+                if let (Some(sc), Some(p_inst), Some(vfx)) = (
+                    scene.as_deref_mut(),
+                    player_inst,
+                    self.equipped_shield_vfx_active.take(),
+                ) {
+                    if !(vfx == 2040 && self.speed_aura_active && self.stats.force_speed_s > 0.0) {
+                        delete_all_vfx(sc, On::Instance(p_inst), vfx);
+                    }
+                    let _ = sc.add_visual_effect(&VfxRequest {
+                        visual: 1015,
+                        once: true,
+                        on: On::Point(player_pos + Vec3::Z * 1.15),
+                        other: None,
+                        source_flag: 0,
+                        target_flag: 0,
+                        size: None,
+                    });
+                }
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                    sound: "v_imp_stun".to_string(),
+                    at: player_pos.to_array(),
+                    group: 13,
+                    pitch: -0.18,
+                });
+                self.show_banner("ENERGY SHIELD DEPLETED — SHATTERED!", 2.0);
+                self.popups.push(DamagePopupHud {
+                    world_pos: player_pos + Vec3::Z * 2.15,
+                    text: "SHIELD BROKEN!".to_string(),
+                    is_crit: true,
+                    is_force: true,
+                    is_heavy: true,
+                    age_s: 0.0,
+                    lifetime_s: 1.5,
+                });
+            } else if layer_recharged {
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                    sound: "v_pro_frcshield".to_string(),
+                    at: player_pos.to_array(),
+                    group: 13,
+                    pitch: 0.12,
+                });
+                self.show_banner(
+                    format!("SHIELD CELL CYCLED ({} USES LEFT)", self.equipped_shield_charges),
+                    1.3,
+                );
+            }
+        }
+
+        if remaining > 0 && is_energy {
+            let (tech_abs, tech_rem) = self.tech_loadout.absorb_energy_damage(remaining);
+            total_absorbed += tech_abs;
+            remaining = tech_rem;
+        }
+
+        (total_absorbed, remaining)
+    }
+
+    /// Synchronizes the continuous KOTOR II force-field VFX (`2040..=2048`) over the player
+    /// whenever an equipped energy/melee shield is active, and cleanly removes it when unequipped or broken.
+    fn sync_equipped_shield_vfx(&mut self, scene: &mut Scene, player_inst: usize) {
+        let want_vfx = if self.equipped_shield_hp > 0
+            && self.equipped_shield_charges > 0
+            && !self.player_dead
+        {
+            Some(self.equipped_shield_vfx_id)
+        } else {
+            None
+        };
+        if self.equipped_shield_vfx_active == want_vfx {
+            return;
+        }
+        if let Some(old_vfx) = self.equipped_shield_vfx_active.take()
+            && !(old_vfx == 2040 && self.speed_aura_active && self.stats.force_speed_s > 0.0)
+        {
+            delete_all_vfx(scene, On::Instance(player_inst), old_vfx);
+        }
+        if let Some(new_vfx) = want_vfx {
+            let _ = scene.add_visual_effect(&VfxRequest {
+                visual: new_vfx,
+                once: false,
+                on: On::Instance(player_inst),
+                other: None,
+                source_flag: 0,
+                target_flag: 0,
+                size: None,
+            });
+            self.equipped_shield_vfx_active = Some(new_vfx);
+        }
+    }
+
+    /// Evaluates an attack-from-stealth Stealth vs Awareness check with an attack penalty:
+    /// attacking while stealthed does NOT auto-reveal; you stay cloaked if your penalized Stealth
+    /// roll beats nearby enemies' Awareness DC, and break stealth ONLY if the check fails!
+    fn resolve_stealth_attack_check(
+        &mut self,
+        attack_penalty: i32,
+        player_pos: Vec3,
+        scene: Option<&mut Scene>,
+    ) -> bool {
+        if !self.pc_stealth_active {
+            return false;
+        }
+        // Compute highest nearby living enemy Awareness DC within 16 m.
+        let mut highest_dc = 12i32;
+        for e in &self.enemies {
+            if !e.is_alive() {
+                continue;
+            }
+            let d = (e.pos - player_pos).truncate().length();
+            if d > 16.0 {
+                continue;
+            }
+            let prox_bonus = if d < 3.5 {
+                4
+            } else if d < 8.0 {
+                2
+            } else {
+                0
+            };
+            let enemy_awareness = (e.sim_level / 2).clamp(0, 12) + 2 + prox_bonus;
+            highest_dc = highest_dc.max(10 + enemy_awareness);
+        }
+        let d20 = scene
+            .map(|sc| ((sc.rand.rand().unsigned_abs() % 20) as i32) + 1)
+            .unwrap_or_else(|| ((self.vfx_seed_counter.wrapping_mul(17).wrapping_add(7) % 20) as i32) + 1);
+        self.vfx_seed_counter = self.vfx_seed_counter.wrapping_add(1);
+        let total = d20 + self.pc_stealth_skill - attack_penalty;
+        if total >= highest_dc {
+            self.popups.push(DamagePopupHud {
+                world_pos: player_pos + Vec3::Z * 2.10,
+                text: format!("STEALTH HELD! ({total} vs DC {highest_dc})"),
+                is_crit: false,
+                is_force: true,
+                is_heavy: false,
+                age_s: 0.0,
+                lifetime_s: 1.25,
+            });
+            true
+        } else {
+            self.pc_stealth_active = false;
+            self.pending_break_stealth = true;
+            self.popups.push(DamagePopupHud {
+                world_pos: player_pos + Vec3::Z * 2.10,
+                text: format!("STEALTH BROKEN! ({total} vs DC {highest_dc})"),
+                is_crit: true,
+                is_force: false,
+                is_heavy: true,
+                age_s: 0.0,
+                lifetime_s: 1.4,
+            });
+            self.show_banner(
+                format!("DETECTED! STEALTH CHECK FAILED (-{attack_penalty} ATK PENALTY)"),
+                1.5,
+            );
+            false
+        }
     }
 
     /// Switches to lightsaber form `1..=7` enforcing strict 12-class & weapon eligibility
@@ -15042,39 +15450,87 @@ impl RedeemedPlaytest {
         self.log_transition(&tr);
     }
 
-    /// Selects the closest living enemy (preferring locked target) within `max_range_m` for blaster fire.
-    fn pick_blaster_target(&self, origin: Vec3, max_range_m: f32) -> Option<(usize, f32)> {
+    /// Selects the best living enemy for blaster/grenade targeting within `max_range_m`:
+    /// 1. Honors active `locked_enemy` if alive, in range, and within reasonable vertical span (`|dz| <= 5.0 m`).
+    /// 2. Otherwise strongly prioritizes living enemies with clear LOS (`has_los`), same deck/elevation
+    ///    (`|dz| <= 3.5 m`), and inside the player's forward facing cone — preventing multi-floor modules
+    ///    like Peragus Fuel Depot (`103per`) or Mining Tunnels (`102per`) from targeting a droid behind a
+    ///    bulkhead or on another deck instead of a Maintenance Droid standing right in front of you!
+    fn pick_blaster_target(&self, origin: Vec3, facing: f32, max_range_m: f32) -> Option<(usize, f32)> {
         if let Some(idx) = self.locked_enemy
             && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
         {
             let d = (e.pos - origin).truncate().length();
-            if d <= max_range_m {
+            let dz = (e.pos.z - origin.z).abs();
+            if d <= max_range_m && (dz <= 5.0 || e.has_los) {
                 return Some((idx, d));
             }
         }
-        self.enemies
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.is_alive())
-            .map(|(i, e)| (i, (e.pos - origin).truncate().length()))
-            .filter(|&(_, d)| d <= max_range_m)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+        let fwd = Vec2::new(facing.cos(), facing.sin());
+        let mut best: Option<(usize, f32, f32)> = None;
+        for (i, e) in self.enemies.iter().enumerate() {
+            if !e.is_alive() {
+                continue;
+            }
+            let delta_xy = (e.pos - origin).truncate();
+            let d = delta_xy.length();
+            if d > max_range_m {
+                continue;
+            }
+            let dz = (e.pos.z - origin.z).abs();
+            let dir_dot = if d > 1e-3 { (delta_xy / d).dot(fwd) } else { 1.0 };
+            let mut score = d;
+            if !e.has_los {
+                score += 28.0;
+            }
+            if dz > 3.5 {
+                score += 22.0 + dz * 2.0;
+            }
+            if dir_dot < 0.0 {
+                score += 9.0 + (-dir_dot) * 6.0;
+            } else {
+                score -= dir_dot * 2.5;
+            }
+            if best.is_none_or(|(_, _, bs)| score < bs) {
+                best = Some((i, d, score));
+            }
+        }
+        best.map(|(i, d, _)| (i, d))
     }
 
-    /// Fires a Blasters-Only Gun-Fu Light Attack (`SnapShot` / `RapidShotBurst` with L/R hand alternation!).
+    #[inline]
+    fn active_blaster_style_kind(&self) -> u8 {
+        match self.active_style {
+            ActiveStyle::Blaster(BlasterDiscipline::MarksmanSniper) => 1,
+            ActiveStyle::Blaster(BlasterDiscipline::VanguardSuppress) => 2,
+            _ => 0,
+        }
+    }
+
+    /// Fires a Blasters-Only Gun-Fu Light Attack (`SnapShot` / `RapidShotBurst` / Sniper Precision Shot)
+    /// scaled by the active [`BlasterDiscipline`] (`GUNSLG` fast, `SNIPER` crit/precision, `SUPPRS` heavy damage)
+    /// and authentic weapon reach (`30 m` Blaster Rifle, `28 m` Heavy Repeater, `22 m` Pistol)!
     fn fire_player_blaster_light(&mut self, scene: Option<&mut Scene>, mut play: Option<&mut Play>) {
         self.clear_guard_for_action();
         self.stats.out_of_combat_s = 0.0;
-        let origin = play.as_deref().map_or(self.controller.position(), |p| p.player.pos);
-        let target = self.pick_blaster_target(origin, 22.0);
+        let (origin, facing) = play
+            .as_deref()
+            .map_or((self.controller.position(), 0.0), |p| (p.player.pos, p.player.facing));
+        let max_range = self.blaster_state.mode.effective_range_m();
+        let target = self.pick_blaster_target(origin, facing, max_range);
+        if let Some((ti, _)) = target {
+            self.locked_enemy = Some(ti);
+        }
         let target_dist = target.map_or(10.0, |(_, d)| d);
         let passives = self.build_profile.passives();
-        let req = self.blaster_state.fire_light(
+        let style_kind = self.active_blaster_style_kind();
+        let req = self.blaster_state.fire_light_with_style(
             self.hud_clock_s,
             passives.rapid_shot_tier,
             target_dist,
             passives.close_combat,
             self.stats.effective_speed_tier(),
+            style_kind,
         );
         if let Some(shot) = req {
             self.execute_blaster_shot_request(shot, target.map(|(i, _)| i), scene, play.as_deref_mut());
@@ -15082,6 +15538,8 @@ impl RedeemedPlaytest {
     }
 
     /// Fires a Blasters-Only Gun-Fu Heavy Attack (`CloseCombatGunKata` < 2.2m, `PowerBlast`, or `SniperShot`).
+    /// In `MarksmanSniper` mode, tapping OR holding `Y` fires a true piercing Deadeye `SniperShot` on
+    /// single blaster pistols, dual pistols, AND rifles alike!
     fn fire_player_blaster_heavy(
         &mut self,
         sniper_charged: bool,
@@ -15090,17 +15548,25 @@ impl RedeemedPlaytest {
     ) {
         self.clear_guard_for_action();
         self.stats.out_of_combat_s = 0.0;
-        let origin = play.as_deref().map_or(self.controller.position(), |p| p.player.pos);
-        let target = self.pick_blaster_target(origin, 28.0);
+        let (origin, facing) = play
+            .as_deref()
+            .map_or((self.controller.position(), 0.0), |p| (p.player.pos, p.player.facing));
+        let max_range = (self.blaster_state.mode.effective_range_m() + 4.0).max(28.0);
+        let target = self.pick_blaster_target(origin, facing, max_range);
+        if let Some((ti, _)) = target {
+            self.locked_enemy = Some(ti);
+        }
         let target_dist = target.map_or(10.0, |(_, d)| d);
         let passives = self.build_profile.passives();
-        let req = self.blaster_state.fire_heavy(
+        let style_kind = self.active_blaster_style_kind();
+        let req = self.blaster_state.fire_heavy_with_style(
             self.hud_clock_s,
             passives.power_blast_tier,
             passives.sniper_shot_tier,
             target_dist,
             passives.close_combat,
             sniper_charged,
+            style_kind,
         );
         if let Some(shot) = req {
             self.execute_blaster_shot_request(shot, target.map(|(i, _)| i), scene, play.as_deref_mut());
@@ -15118,12 +15584,16 @@ impl RedeemedPlaytest {
         let (player_pos, mut player_facing) = play
             .as_deref()
             .map_or((self.controller.position(), 0.0), |p| (p.player.pos, p.player.facing));
-        let target_idx = target_idx.or_else(|| self.pick_blaster_target(player_pos, 26.0).map(|(i, _)| i));
+        let max_range = (self.blaster_state.mode.effective_range_m() + 4.0).max(26.0);
+        let target_idx = target_idx
+            .filter(|&i| self.enemies.get(i).is_some_and(|e| e.is_alive()))
+            .or_else(|| self.pick_blaster_target(player_pos, player_facing, max_range).map(|(i, _)| i));
 
-        // Snap facing cleanly toward locked/nearest target!
+        // Auto-lock & snap facing cleanly toward target so the blaster animation ALWAYS tracks the target!
         if let Some(idx) = target_idx
             && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
         {
+            self.locked_enemy = Some(idx);
             let d = (e.pos - player_pos).truncate();
             if d.length_squared() > 1e-4 {
                 player_facing = d.y.atan2(d.x);
@@ -15135,6 +15605,8 @@ impl RedeemedPlaytest {
         }
 
         // Compute authentic KOTOR II Gun-Fu damage & smooth crit chance!
+        // Blaster Rifles hit noticeably heavier (`36` base) and slower/more accurately than Pistols (`24`),
+        // while Heavy Repeaters shred with rapid multi-bolt bursts (`28` base)!
         let passives = self.build_profile.passives();
         let style_desc = self.active_style.descriptor();
         let stim_dex = if self.stim_buff_s > 0.0 { self.stim_dex_bonus } else { 0 };
@@ -15148,16 +15620,19 @@ impl RedeemedPlaytest {
             .saturating_add(mandalore_dex);
         let dex_mod = CharacterCombatStats::ability_mod(eff_dex);
         let base_weapon_dmg = match self.weapon_kind {
-            WeaponKind::HeavyRepeater => 34,
-            WeaponKind::BlasterRifle => 30,
-            WeaponKind::BlasterDualPistols => 24,
-            _ => 26,
+            WeaponKind::BlasterRifle => 36,
+            WeaponKind::HeavyRepeater => 28,
+            WeaponKind::BlasterDualPistols => 22,
+            _ => 24,
         };
         let flat_bonus = passives.flat_passive_damage(self.weapon_kind)
             + self.weapon_dmg_bonus as f32
             + req.flat_dmg_bonus as f32
+            + style_desc.dmg_bonus as f32
             + (dex_mod.max(0) * 2) as f32;
-        let is_sniper = req.kind == BlasterShotKind::SniperShot;
+        let is_sniper = req.kind == BlasterShotKind::SniperShot
+            || (self.active_style == ActiveStyle::Blaster(BlasterDiscipline::MarksmanSniper)
+                && req.laser_lock_glint);
         let zone = if is_sniper { RulesHitZone::Head } else { RulesHitZone::Torso };
         let is_flank = target_idx
             .and_then(|i| self.enemies.get(i))
@@ -15205,46 +15680,101 @@ impl RedeemedPlaytest {
             .round()
             .max(6.0) as i32;
 
-        // Play matching clip on FullAction cleanly!
-        // For multi-bolt RapidShotBurst follow-ups (`burst_index > 1`), keep the already-running
-        // choreographed multi-shot rapid clip flowing smoothly instead of stutter-resetting frame 0!
-        let clip_cands: &[&str] = match req.kind {
-            BlasterShotKind::CloseCombatGunKata => &[req.anim_clip, "rk_elbow", "rk_backfist", "rk_jab", "g8a1"],
-            _ => &[req.anim_clip, "b7a1", "g7a1", "b6a1", "g6a1", "g2a1"],
+        // STYLISH GUN-FU RUN-AND-SHOOT UPPER/LOWER POSEGRAPH SPLIT:
+        // When moving (`self.currently_moving`) and firing a ranged shot (not CloseCombatGunKata),
+        // route to our dedicated stylish run-and-shoot clip on `LayerSlot::UpperBody` (`torso_g` mask)
+        // with `strip_root_xy = true` so `BaseLocomotion` (`run`/`walk`/`stealth`) keeps driving the legs
+        // 100% smoothly — ZERO stiff sliding on frozen legs!
+        let run_and_shoot = self.currently_moving && req.kind != BlasterShotKind::CloseCombatGunKata;
+        let run_shoot_clip: Option<&'static str> = if run_and_shoot {
+            match self.weapon_kind {
+                WeaponKind::BlasterDualPistols => Some("rk_gf_dual_run_shoot"),
+                WeaponKind::BlasterRifle | WeaponKind::HeavyRepeater => Some("rk_gf_rifle_run_shoot"),
+                _ => Some("rk_gf_pistol_run_shoot"),
+            }
+        } else {
+            None
+        };
+        let sniper_pistol_fallback = if req.anim_clip == "rk_blaster_pistol_sniper" {
+            "rk_blaster_pistol_snap"
+        } else {
+            req.anim_clip
+        };
+        let clip_cands: &[&str] = match (req.kind, run_shoot_clip) {
+            (BlasterShotKind::CloseCombatGunKata, _) => {
+                &[req.anim_clip, "rk_elbow", "rk_backfist", "rk_jab", "g8a1"]
+            }
+            (_, Some(rs_clip)) => &[rs_clip, req.anim_clip, sniper_pistol_fallback, "b7a1", "g7a1", "b6a1", "g6a1", "g2a1"],
+            _ => &[req.anim_clip, sniper_pistol_fallback, "b7a1", "g7a1", "b6a1", "g6a1", "g2a1"],
         };
         let clip = clip_cands.iter().copied().find(|c| self.catalog.get(c).is_some()).unwrap_or("g2a1");
-        let is_authored_gunfu = clip.starts_with("rk_blaster_") || clip.starts_with("rk_gunkata_");
-        let rate = if is_authored_gunfu { 1.0 } else { 1.15 };
+        let is_authored_gunfu =
+            clip.starts_with("rk_blaster_") || clip.starts_with("rk_gunkata_") || clip.starts_with("rk_gf_");
+        let rate = if is_authored_gunfu {
+            if self.weapon_kind == WeaponKind::BlasterRifle && !run_and_shoot {
+                0.90
+            } else {
+                1.0
+            }
+        } else {
+            1.15
+        };
         let len = self.catalog.get(clip).map_or(0.42, |m| m.length_s).clamp(0.24, 1.15);
+        let active_slot = if run_and_shoot { LayerSlot::UpperBody } else { LayerSlot::FullAction };
         let already_playing_rapid = req.burst_index > 1
             && self.blaster_anim_remaining_s > 0.06
+            && self.blaster_anim_upper_body == run_and_shoot
             && self
                 .controller
                 .pose_graph
-                .layer(LayerSlot::FullAction)
+                .layer(active_slot)
                 .and_then(|l| l.incoming.as_ref())
                 .is_some_and(|active| active.clip_name.eq_ignore_ascii_case(clip));
         if !already_playing_rapid {
             let xfade_s = if is_authored_gunfu && req.kind != BlasterShotKind::CloseCombatGunKata {
-                if is_sniper { 0.045 } else { 0.012 }
+                if is_sniper { 0.045 } else { 0.025 }
             } else {
                 0.05
             };
-            self.controller.pose_graph.play_with_options(
-                LayerSlot::FullAction,
-                ClipPlayback::new(clip, false).with_rate(rate),
-                xfade_s,
-                None,
-                None,
-            );
+            if run_and_shoot {
+                if !self.blaster_anim_upper_body && self.blaster_anim_remaining_s > 0.0 {
+                    self.controller.pose_graph.stop(LayerSlot::FullAction, 0.08);
+                }
+                self.controller.pose_graph.play_with_options(
+                    LayerSlot::UpperBody,
+                    ClipPlayback::new(clip, false).with_rate(rate).with_strip_root_xy(true),
+                    xfade_s,
+                    None,
+                    None,
+                );
+                self.blaster_anim_upper_body = true;
+            } else {
+                if self.blaster_anim_upper_body && self.blaster_anim_remaining_s > 0.0 {
+                    self.controller.pose_graph.stop(LayerSlot::UpperBody, 0.08);
+                }
+                self.controller.pose_graph.play_with_options(
+                    LayerSlot::FullAction,
+                    ClipPlayback::new(clip, false).with_rate(rate),
+                    xfade_s,
+                    None,
+                    None,
+                );
+                self.blaster_anim_upper_body = false;
+            }
+            self.blaster_anim_clip = clip.to_string();
             self.blaster_anim_remaining_s = (len / rate).max(0.20);
-            println!("redeemed: blaster {:?} -> clip={clip} ({:.2}s)", req.kind, self.blaster_anim_remaining_s);
-            // For authored Sniper Shot clips in live scenes, drive bolt release delay directly from
-            // the clip's authored first `hit` event timestamp (`meta.hit_times_s.first()`), skipping
-            // delay when `<= 0.05 s` (e.g., Single Pistol `rk_blaster_pistol_snap` @ `0.033 s`) so
-            // quick snap shots fire on time while kneeling `rk_blaster_sniper` / `rk_blaster_dual_sniper`
-            // (`hit@0.267 s`) complete their crouch-lock before dead-level bolt exit!
-            if is_sniper && is_authored_gunfu && scene.is_some() && req.burst_index == 1 {
+            println!(
+                "redeemed: blaster {:?} ({}) -> clip={clip} ({:.2}s)",
+                req.kind,
+                if run_and_shoot { "RUN+SHOOT UpperBody" } else { "Standing FullAction" },
+                self.blaster_anim_remaining_s
+            );
+            if req.kind == BlasterShotKind::SniperShot
+                && !run_and_shoot
+                && is_authored_gunfu
+                && scene.is_some()
+                && req.burst_index == 1
+            {
                 let first_hit_s = self
                     .catalog
                     .get(clip)
@@ -15253,11 +15783,21 @@ impl RedeemedPlaytest {
                     .unwrap_or(0.0);
                 if first_hit_s > 0.05 {
                     let mut delayed = req;
-                    delayed.burst_index = 2; // sentinel so release fires immediately without re-queuing
+                    delayed.burst_index = 2;
                     self.pending_sniper_shots.push((first_hit_s, delayed, target_idx));
                     return;
                 }
             }
+        }
+
+        // Attacking from stealth does NOT auto-reveal — roll a penalized Stealth vs Awareness check!
+        if self.pc_stealth_active && req.burst_index == 1 {
+            let penalty = match req.kind {
+                BlasterShotKind::PowerBlast => 12,
+                BlasterShotKind::CloseCombatGunKata => 8,
+                _ => 10,
+            };
+            self.resolve_stealth_attack_check(penalty, player_pos, scene.as_deref_mut());
         }
 
         // CASE A: Close-Combat Gun-Kata (< 2.2 m): melee strike + 1.1s stagger + smooth 1.6m vault-back glide!
@@ -15342,7 +15882,7 @@ impl RedeemedPlaytest {
             if req.kind == BlasterShotKind::RapidShotBurst {
                 // Strictly align RapidShotBurst bolts 1/2/3 with `rk_blaster_dual_rapid` R -> L -> R!
                 req.burst_index % 2 == 0
-            } else if is_sniper {
+            } else if req.kind == BlasterShotKind::SniperShot {
                 false
             } else {
                 let cur = self.dual_blaster_alt_hand;
@@ -15361,7 +15901,7 @@ impl RedeemedPlaytest {
         };
         let target_pt = target_idx
             .and_then(|i| self.enemies.get(i).filter(|e| e.is_alive()))
-            .map(|e| e.pos + Vec3::Z * if is_sniper { 1.48 } else { 1.18 })
+            .map(|e| e.pos + Vec3::Z * enemy_aim_z(e, is_sniper))
             .unwrap_or_else(|| muzzle_primary + fwd * 14.0);
         let label = match req.kind {
             BlasterShotKind::SniperShot => "SNIPER",
@@ -15606,7 +16146,7 @@ impl RedeemedPlaytest {
         let (player_pos, mut player_facing, player_inst) = play
             .as_deref()
             .map_or((self.controller.position(), 0.0, None), |p| (p.player.pos, p.player.facing, p.instance));
-        let target_idx = self.pick_blaster_target(player_pos, 24.0).map(|(i, _)| i);
+        let target_idx = self.pick_blaster_target(player_pos, player_facing, 24.0).map(|(i, _)| i);
         if let Some(idx) = target_idx
             && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
         {
@@ -15738,7 +16278,7 @@ impl RedeemedPlaytest {
         let (player_pos, mut player_facing, player_inst) = play
             .as_deref()
             .map_or((self.controller.position(), 0.0, None), |p| (p.player.pos, p.player.facing, p.instance));
-        let target_idx = self.pick_blaster_target(player_pos, 26.0).map(|(i, _)| i);
+        let target_idx = self.pick_blaster_target(player_pos, player_facing, 26.0).map(|(i, _)| i);
         if let Some(idx) = target_idx
             && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
         {
@@ -16226,7 +16766,7 @@ impl RedeemedPlaytest {
             | TechGadgetKind::CryoBanGrenade => {
                 // Aim center at locked/nearest enemy within 12 m, else 4.5 m ahead!
                 let center = self
-                    .pick_blaster_target(player_pos, 12.0)
+                    .pick_blaster_target(player_pos, player_facing, 12.0)
                     .map(|(i, _)| self.enemies[i].pos)
                     .unwrap_or_else(|| player_pos + Vec3::new(forward.x * 4.5, forward.y * 4.5, 0.0));
                 self.force_waves.push(ForceWaveRingVfx {
@@ -16914,6 +17454,23 @@ impl RedeemedPlaytest {
             + self.stats.force_form.modifiers().opp_force_save;
         self.vfx_seed_counter = self.vfx_seed_counter.wrapping_add(1);
         let save_seed_base = (self.vfx_seed_counter as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+
+        if self.pc_stealth_active
+            && matches!(
+                power,
+                ForcePower::Push
+                    | ForcePower::Lightning
+                    | ForcePower::ForceKill
+                    | ForcePower::DeathField
+                    | ForcePower::Stasis
+                    | ForcePower::Insanity
+                    | ForcePower::Plague
+                    | ForcePower::DestroyDroid
+                    | ForcePower::ForceBreach
+            )
+        {
+            self.resolve_stealth_attack_check(12, player_pos, Some(scene));
+        }
 
         match power {
             ForcePower::Push => {
@@ -20058,7 +20615,13 @@ impl RedeemedPlaytest {
                     true,
                     self.effective_player_dr_pct(passives.inner_strength_or_ignore_pain_dr_pct),
                 );
-                let (_abs, dmg) = self.tech_loadout.absorb_energy_damage(raw_dmg);
+                let (_abs, dmg) = self.absorb_player_shield_damage(
+                    raw_dmg,
+                    true,
+                    Some(scene),
+                    player_pos,
+                    play.instance,
+                );
                 self.stats.hp = (self.stats.hp - dmg as f32).max(0.0);
                 self.stats.out_of_combat_s = 0.0;
                 self.sim_vitals_dirty = true;
@@ -20310,7 +20873,13 @@ impl RedeemedPlaytest {
                         mitigated *= (1.0 - dr_pct.clamp(0.0, 0.50)).max(0.25);
                     }
                     let raw = mitigated.round().max(1.0) as i32;
-                    let (_abs, dmg) = self.tech_loadout.absorb_energy_damage(raw);
+                    let (_abs, dmg) = self.absorb_player_shield_damage(
+                        raw,
+                        true,
+                        Some(scene),
+                        player_pos,
+                        play.instance,
+                    );
                     self.stats.hp = (self.stats.hp - dmg as f32).max(0.0);
                     self.stats.out_of_combat_s = 0.0;
                     self.sim_vitals_dirty = true;
@@ -20581,7 +21150,13 @@ impl RedeemedPlaytest {
                             true,
                             self.effective_player_dr_pct(passives.inner_strength_or_ignore_pain_dr_pct),
                         );
-                        let (_absorbed, dmg) = self.tech_loadout.absorb_energy_damage(raw_dmg);
+                        let (_absorbed, dmg) = self.absorb_player_shield_damage(
+                            raw_dmg,
+                            true,
+                            Some(scene),
+                            player_pos,
+                            play.instance,
+                        );
                         self.stats.hp = (self.stats.hp - dmg as f32).max(0.0);
                         self.stats.out_of_combat_s = 0.0;
                         self.sim_vitals_dirty = true;
@@ -20939,7 +21514,7 @@ impl RedeemedPlaytest {
                 let active_form = self.controller.combo.active_form();
                 let passives = self.build_profile.passives();
                 let scream_raw = ((28.0 * enemy_damage_scale(self.controls.combat_difficulty)).round() as i32).max(10);
-                let scream_dmg = self.stats.compute_incoming_damage_typed(
+                let scream_raw_mit = self.stats.compute_incoming_damage_typed(
                     scream_raw,
                     active_form,
                     self.locked_enemy == Some(idx),
@@ -20948,6 +21523,13 @@ impl RedeemedPlaytest {
                     false,
                     true,
                     passives.inner_strength_or_ignore_pain_dr_pct,
+                );
+                let (_abs, scream_dmg) = self.absorb_player_shield_damage(
+                    scream_raw_mit,
+                    true,
+                    Some(scene),
+                    player_pos,
+                    self.last_player_inst,
                 );
                 self.stats.hp = (self.stats.hp - scream_dmg as f32).max(1.0);
                 self.sim_vitals_dirty = true;
@@ -22771,7 +23353,7 @@ impl RedeemedPlaytest {
                             name: "THERMAL DETONATOR".to_string(),
                             short_label: "THERMAL".to_string(),
                             kind: GrenadeKind::ThermalDetonator,
-                            icon_resref: "iw_thermldet_001".to_string(),
+                            icon_resref: "iw_thermdet_001".to_string(),
                             count: self.action_bar.arena_thermal_grenade_count,
                         });
                     }
@@ -23556,29 +24138,19 @@ impl RedeemedPlaytest {
             .as_deref()
             .map_or((self.controller.position(), 0.0), |p| (p.player.pos, p.player.facing));
 
-        // Choose throw target: locked living enemy -> nearest living enemy within 18m -> 8.5m ahead!
-        // When enemies are clustered (e.g. the 3 Damaged Mining Droids in Peragus), aim at the cluster
-        // centroid so a single Ion Grenade catches the entire group cleanly!
-        let primary_idx = self
-            .locked_enemy
-            .filter(|&idx| self.enemies.get(idx).is_some_and(|e| e.is_alive() && (e.pos - player_pos).truncate().length() <= 18.0))
-            .or_else(|| {
-                self.enemies
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.is_alive())
-                    .map(|(i, e)| (i, (e.pos - player_pos).truncate().length()))
-                    .filter(|(_, d)| *d <= 18.0)
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(i, _)| i)
-            });
+        // Choose throw target using LOS + same-deck + forward-cone targeting so Peragus bulkheads/floors
+        // never steal throws away from a Maintenance Droid or group standing right in front of you!
+        let primary_idx = self.pick_blaster_target(player_pos, player_facing, 18.0).map(|(i, _)| i);
 
         let target_pos = if let Some(idx) = primary_idx {
             let anchor = self.enemies[idx].pos;
             let mut sum = Vec3::ZERO;
             let mut count = 0.0f32;
             for e in &self.enemies {
-                if e.is_alive() && (e.pos - anchor).truncate().length() <= 4.6 {
+                if e.is_alive()
+                    && (e.pos - anchor).truncate().length() <= 4.6
+                    && (e.pos.z - anchor.z).abs() <= 2.5
+                {
                     sum += e.pos;
                     count += 1.0;
                 }
@@ -23593,6 +24165,11 @@ impl RedeemedPlaytest {
                 .unwrap_or(player_pos.z);
             Vec3::new(raw.x, raw.y, gz)
         };
+
+        // Attacking from stealth with a grenade does NOT auto-reveal — roll penalized Stealth check!
+        if self.pc_stealth_active {
+            self.resolve_stealth_attack_check(12, player_pos, Some(scene));
+        }
 
         let to_target = (target_pos - player_pos).truncate();
         if to_target.length_squared() > 0.04 {
@@ -23626,15 +24203,17 @@ impl RedeemedPlaytest {
 
         let fwd = Vec3::new(player_facing.cos(), player_facing.sin(), 0.0);
         let right = Vec3::new(player_facing.sin(), -player_facing.cos(), 0.0);
-        let launch_pos = player_pos + fwd * 0.45 + right * 0.22 + Vec3::Z * 1.38;
+        let launch_pos = player_pos + fwd * 0.45 + right * 0.22 + Vec3::Z * 1.18;
         let horiz_dist = to_target.length().clamp(1.2, 18.0);
-        let flight_s = (0.36 + horiz_dist * 0.026).clamp(0.38, 0.72);
-        let gravity = 16.0f32;
-        let dz = (target_pos.z + 0.18) - launch_pos.z;
+        // Flatter, tighter tactical grenade arc (`gravity = 11.0`, capped flight time) so low
+        // Peragus corridors & doorways never clip thrown Sonic/Ion grenades overhead!
+        let flight_s = (0.28 + horiz_dist * 0.022).clamp(0.30, 0.56);
+        let gravity = 11.0f32;
+        let dz = (target_pos.z + 0.35) - launch_pos.z;
         let vel = Vec3::new(
             (target_pos.x - launch_pos.x) / flight_s,
             (target_pos.y - launch_pos.y) / flight_s,
-            (dz + 0.5 * gravity * flight_s * flight_s) / flight_s,
+            ((dz + 0.5 * gravity * flight_s * flight_s) / flight_s).clamp(-2.0, 4.2),
         );
 
         let lvl = self.stats.level.max(1) as i32;
@@ -23682,7 +24261,7 @@ impl RedeemedPlaytest {
         if dt <= 0.0 || self.active_grenades.is_empty() {
             return;
         }
-        const GRAVITY: f32 = 16.0;
+        const GRAVITY: f32 = 11.0;
         let player_pos = play.player.pos;
         let player_facing = play.player.facing;
         let mut i = 0;
@@ -23719,10 +24298,14 @@ impl RedeemedPlaytest {
                     .unwrap_or(player_pos.z);
                 if next_pos.z <= gz + 0.14 {
                     detonate_at = Some(Vec3::new(next_pos.x, next_pos.y, gz + 0.12));
-                } else if g.age_s >= 0.12
+                } else if g.age_s >= 0.10
                     && self.enemies.iter().any(|e| {
-                        e.is_alive()
-                            && (e.pos + Vec3::Z * 0.95 - next_pos).length() <= 0.72
+                        if !e.is_alive() {
+                            return false;
+                        }
+                        let (z_lo, z_hi) = enemy_hit_vertical_span(e);
+                        let (_, d_sq) = segment_vertical_capsule_closest(prev_pos, next_pos, e.pos, z_lo, z_hi);
+                        d_sq <= 0.82 * 0.82
                     })
                 {
                     detonate_at = Some(next_pos);
@@ -23795,7 +24378,7 @@ impl RedeemedPlaytest {
             }
             let delta = (self.enemies[idx].pos - blast_pos).truncate();
             let dist = delta.length();
-            if dist > g.blast_radius {
+            if dist > g.blast_radius || (self.enemies[idx].pos.z - blast_pos.z).abs() > g.blast_radius.max(4.5) {
                 continue;
             }
             hits += 1;
@@ -24277,9 +24860,9 @@ impl RedeemedPlaytest {
                     }
                     ActionBarEntry::TechGadget(gi) => {
                         let (full, short, icon_key, icon_resref, max_cd) = match *gi {
-                            0 => ("THERMAL DETONATOR", "THERM", "mine", "ii_trapkit_003".to_string(), 9.0f32),
-                            1 => ("CONCUSSION GRENADE", "CONC", "stun", "ii_trapkit_002".to_string(), 8.0),
-                            2 => ("CRYOBAN GRENADE", "CRYO", "slow", "ii_trapkit_004".to_string(), 8.0),
+                            0 => ("THERMAL DETONATOR", "THERM", "grenade_thermal", "iw_thermdet_001".to_string(), 9.0f32),
+                            1 => ("CONCUSSION GRENADE", "CONC", "grenade_stun", "iw_stungren_001".to_string(), 8.0),
+                            2 => ("CRYOBAN GRENADE", "CRYO", "grenade_cryo", "iw_cryobgren_001".to_string(), 8.0),
                             3 => (
                                 "ENERGY SHIELD",
                                 "SHLD",
@@ -24483,6 +25066,7 @@ impl RedeemedPlaytest {
                     ActionBarEntry::Grenade {
                         name,
                         short_label,
+                        kind,
                         icon_resref,
                         count,
                         ..
@@ -24497,7 +25081,7 @@ impl RedeemedPlaytest {
                             sub_label: format!("X{count}"),
                             quick_bind_kb: "G",
                             quick_bind_pad: "LT+X",
-                            icon_key: "mine",
+                            icon_key: kind.icon_key(),
                             icon_resref: icon_resref.clone(),
                             option_count: opt_count,
                             option_index: opt_idx,
@@ -24814,6 +25398,10 @@ impl RedeemedPlaytest {
             tech_shield_hp: self.tech_loadout.shield_hp_remaining,
             tech_shield_max_hp: self.tech_loadout.shield_max_hp,
             tech_shield_s: self.tech_loadout.shield_remaining_s,
+            equipped_shield_hp: self.equipped_shield_hp,
+            equipped_shield_max_hp: self.equipped_shield_max_hp,
+            equipped_shield_charges: self.equipped_shield_charges,
+            equipped_shield_name: self.equipped_shield_name.clone(),
             tech_stim_s: self.tech_loadout.stim_remaining_s,
             active_form,
             force_slots: active_slots,
@@ -25185,7 +25773,14 @@ impl RedeemedPlaytest {
             self.player_burn_tick_s += dt;
             if self.player_burn_tick_s >= 0.85 {
                 self.player_burn_tick_s -= 0.85;
-                let burn_dmg = ((7.0 * enemy_damage_scale(self.controls.combat_difficulty)).round() as i32).max(4);
+                let raw_burn = ((7.0 * enemy_damage_scale(self.controls.combat_difficulty)).round() as i32).max(4);
+                let (_abs, burn_dmg) = self.absorb_player_shield_damage(
+                    raw_burn,
+                    true,
+                    Some(scene),
+                    play.player.pos,
+                    play.instance,
+                );
                 self.stats.hp = (self.stats.hp - burn_dmg as f32).max(0.0);
                 self.stats.out_of_combat_s = 0.0;
                 self.sim_vitals_dirty = true;
@@ -25635,10 +26230,16 @@ impl RedeemedPlaytest {
             }
         }
 
-        // Clean up Master Force Speed's ongoing cyan aura shell (`2040`) when the buff expires.
+        // Keep continuous KOTOR II force-field VFX active over the character whenever an energy/melee shield is equipped!
+        self.sync_equipped_shield_vfx(scene, player_inst);
+
+        // Clean up Master Force Speed's ongoing cyan aura shell (`2040`) when the buff expires
+        // (preserving `2040` if an equipped Energy Shield is actively using that force-field VFX!).
         if self.speed_aura_active && self.stats.force_speed_s <= 0.0 {
             self.speed_aura_active = false;
-            delete_all_vfx(scene, On::Instance(player_inst), 2040);
+            if self.equipped_shield_vfx_active != Some(2040) {
+                delete_all_vfx(scene, On::Instance(player_inst), 2040);
+            }
         }
 
         // Auto-stop enemy Sith Shock `2066` arc on player after brief burst.
@@ -25847,11 +26448,17 @@ impl RedeemedPlaytest {
                 let run_dist = if play.motion.gait.run_dist > 0.05 { play.motion.gait.run_dist } else { 4.294 };
                 let input_mag = raw_input.length().clamp(0.35, 1.0);
                 let target_speed = play.motion.drive.speed.max(
-                    (if walking { play.player.walk_speed } else { play.player.run_speed })
+                    (if walking || self.pc_stealth_active { play.player.walk_speed } else { play.player.run_speed })
                         * play.speed_multiplier
                         * input_mag,
                 );
-                let rate = locomotion_playback_rate(loco, walking, target_speed, walk_dist, run_dist);
+                let rate = locomotion_playback_rate(
+                    loco,
+                    walking || (self.pc_stealth_active && !self.pc_stealth_run),
+                    target_speed,
+                    walk_dist,
+                    run_dist,
+                );
                 if let Some(layer) = self.controller.pose_graph.layer_mut(LayerSlot::BaseLocomotion) {
                     if let Some(inc) = layer.incoming.as_mut() {
                         inc.rate = rate;
@@ -25859,6 +26466,31 @@ impl RedeemedPlaytest {
                     if let Some(out_c) = layer.outgoing.as_mut() {
                         out_c.rate = rate;
                     }
+                }
+            } else if self.pc_stealth_active && !self.is_playable_droid() {
+                // Keep character visibly crouched while standing still in Stealth Mode instead of
+                // popping straight upright into `pause1`!
+                let stealth_idle = if self.catalog.get("cwalk").is_some() {
+                    "cwalk"
+                } else if self.catalog.get("stealth").is_some() {
+                    "stealth"
+                } else {
+                    "pause1"
+                };
+                if !self.base_loco_clip.eq_ignore_ascii_case(stealth_idle) {
+                    self.controller.pose_graph.play_with_options(
+                        LayerSlot::BaseLocomotion,
+                        ClipPlayback::new(stealth_idle, true).with_strip_root_xy(true),
+                        0.18,
+                        None,
+                        None,
+                    );
+                    self.base_loco_clip = stealth_idle.to_string();
+                }
+                if let Some(layer) = self.controller.pose_graph.layer_mut(LayerSlot::BaseLocomotion)
+                    && let Some(inc) = layer.incoming.as_mut()
+                {
+                    inc.rate = 0.04;
                 }
             } else if self.calm_relaxed {
                 let calm_clip = if self.catalog.get("pause1").is_some() {
@@ -25911,6 +26543,46 @@ impl RedeemedPlaytest {
                 if self.passive_deflect_anim_s <= 0.0 {
                     self.controller.pose_graph.stop(LayerSlot::UpperBody, 0.12);
                 }
+            }
+        }
+
+        // Keep player facing smoothly locked onto the active target while firing a blaster so the
+        // Gun-Fu aiming animation ALWAYS tracks the target (even while running & strafing!).
+        // Also perform a seamless `FullAction -> UpperBody` mid-shot handoff if the player starts
+        // moving while a standing blaster clip is still finishing — ZERO sliding on locked legs!
+        if self.blaster_anim_remaining_s > 0.0 {
+            if let Some(idx) = self.locked_enemy
+                && let Some(enemy) = self.enemies.get(idx).filter(|e| e.is_alive())
+            {
+                let to_e = (enemy.pos - play.player.pos).truncate();
+                if to_e.length_squared() > 0.04 {
+                    play.player.facing = to_e.y.atan2(to_e.x);
+                }
+            }
+            if moving
+                && !self.blaster_anim_upper_body
+                && !self.blaster_anim_clip.starts_with("rk_gunkata_")
+                && self.special_clip.is_none()
+            {
+                let run_clip = match self.weapon_kind {
+                    WeaponKind::BlasterDualPistols => "rk_gf_dual_run_shoot",
+                    WeaponKind::BlasterRifle | WeaponKind::HeavyRepeater => "rk_gf_rifle_run_shoot",
+                    _ => "rk_gf_pistol_run_shoot",
+                };
+                let chosen = if self.catalog.get(run_clip).is_some() {
+                    run_clip
+                } else {
+                    self.blaster_anim_clip.as_str()
+                };
+                self.controller.pose_graph.stop(LayerSlot::FullAction, 0.06);
+                self.controller.pose_graph.play_with_options(
+                    LayerSlot::UpperBody,
+                    ClipPlayback::new(chosen, false).with_strip_root_xy(true),
+                    0.06,
+                    None,
+                    None,
+                );
+                self.blaster_anim_upper_body = true;
             }
         }
 
@@ -25991,7 +26663,12 @@ impl RedeemedPlaytest {
                 && self.controller.combo.phase() == MovePhase::Stance
                 && !self.guard_clip_playing
             {
-                self.controller.pose_graph.stop(LayerSlot::FullAction, 0.14);
+                if self.blaster_anim_upper_body {
+                    self.controller.pose_graph.stop(LayerSlot::UpperBody, 0.12);
+                    self.blaster_anim_upper_body = false;
+                } else {
+                    self.controller.pose_graph.stop(LayerSlot::FullAction, 0.14);
+                }
             }
         }
 
@@ -26924,11 +27601,14 @@ impl RedeemedPlaytest {
                 }
             } else if matches!(bolt.team, BoltTeam::Player | BoltTeam::Companion) {
                 // Friendly Gun-Fu, T3-M4 / Droid, or companion bolt flying toward hostile targets!
+                // Test against each enemy's vertical body capsule (`enemy_hit_vertical_span`) so both
+                // tall humanoids AND low-profile Peragus Maintenance Droids (`L_Astro02`) are hit cleanly!
                 let hit_candidate: Option<(usize, f32)> = bolt
                     .target_idx
                     .and_then(|ti| {
                         self.enemies.get(ti).filter(|e| e.is_alive()).and_then(|e| {
-                            let (t, d_sq) = segment_point_closest(prev_pos, bolt.pos, e.pos + Vec3::Z * 1.15);
+                            let (z_lo, z_hi) = enemy_hit_vertical_span(e);
+                            let (t, d_sq) = segment_vertical_capsule_closest(prev_pos, bolt.pos, e.pos, z_lo, z_hi);
                             (d_sq <= 1.05 * 1.05).then_some((ti, t))
                         })
                     })
@@ -26938,7 +27618,8 @@ impl RedeemedPlaytest {
                             if !e.is_alive() {
                                 continue;
                             }
-                            let (t, d_sq) = segment_point_closest(prev_pos, bolt.pos, e.pos + Vec3::Z * 1.15);
+                            let (z_lo, z_hi) = enemy_hit_vertical_span(e);
+                            let (t, d_sq) = segment_vertical_capsule_closest(prev_pos, bolt.pos, e.pos, z_lo, z_hi);
                             if d_sq <= 0.95 * 0.95 && best_e.is_none_or(|(_, bt)| t < bt) {
                                 best_e = Some((ei, t));
                             }
@@ -27004,38 +27685,68 @@ impl RedeemedPlaytest {
                     match resolve_enemy_blaster_deflect(&deflect_input) {
                         BlasterDeflectOutcome::CleanHit => {
                             remove = true;
-                            // Authentic KOTOR II d20 To-Hit Roll for campaign companion (Atton/droid)
-                            // blaster bolts so armored lieutenants like Benok (AC 27) are genuinely hard
-                            // for companions to shred automatically!
-                            let mut comp_missed = false;
-                            if bolt.team == BoltTeam::Companion
-                                && self.enemies[ei].sim_id.is_some()
+                            // Authentic KOTOR II d20 Ranged To-Hit Roll for BOTH player blasters AND companions!
+                            // Blaster Rifles (+3 accuracy) and Marksman Sniper (+4) hit much more reliably than
+                            // rapid hip-fired pistols, while low-level shots can genuinely miss high-AC foes!
+                            let mut shot_missed = false;
+                            if self.enemies[ei].sim_id.is_some()
                                 && self.enemies[ei].stun_s <= 0.0
                                 && self.enemies[ei].guard_broken_s <= 0.0
                             {
-                                let comp_lvl = i32::from(self.stats.level.max(1));
-                                let comp_ab = (comp_lvl * 3) / 4 + 3 + if is_flank { 2 } else { 0 };
                                 let d20 = ((scene.rand.rand().unsigned_abs() % 20) as i32) + 1;
+                                let shooter_ab = if bolt.team == BoltTeam::Player {
+                                    let bab = class_bab_total(
+                                        self.build_profile.base_class,
+                                        self.build_profile.base_level,
+                                        self.build_profile.prestige_class,
+                                        self.build_profile.prestige_level,
+                                    );
+                                    let dex_mod = CharacterCombatStats::ability_mod(self.stats.effective_dex());
+                                    let style_atk = self.active_style.descriptor().atk_bonus;
+                                    let mode_acc = self.blaster_state.mode.accuracy_bonus();
+                                    let sniper_acc = if bolt.shot_kind == BlasterShotKind::SniperShot { 3 } else { 0 };
+                                    bab + dex_mod
+                                        + style_atk
+                                        + mode_acc
+                                        + sniper_acc
+                                        + self.weapon_atk_bonus
+                                        + if is_flank || self.pc_stealth_active { 2 } else { 0 }
+                                } else {
+                                    let comp_lvl = i32::from(self.stats.level.max(1));
+                                    (comp_lvl * 3) / 4 + 3 + if is_flank { 2 } else { 0 }
+                                };
                                 let roll = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
                                     d20_roll: d20,
-                                    attack_bonus: comp_ab,
+                                    attack_bonus: shooter_ab,
                                     target_ac: self.enemies[ei].ac,
                                     threat_min_d20: 20,
                                 });
                                 if !roll.is_hit() {
-                                    comp_missed = true;
+                                    shot_missed = true;
+                                    let miss_pt = e_pos + Vec3::Z * enemy_aim_z(&self.enemies[ei], false);
                                     let _ = scene.add_visual_effect(&VfxRequest {
                                         visual: VFX_BLASTER_DEFLECTION,
                                         once: true,
-                                        on: On::Point(e_pos + Vec3::Z * 1.15),
+                                        on: On::Point(miss_pt),
                                         other: None,
                                         source_flag: 0,
                                         target_flag: 0,
                                         size: None,
                                     });
+                                    if bolt.team == BoltTeam::Player {
+                                        self.popups.push(DamagePopupHud {
+                                            world_pos: e_pos + Vec3::Z * (enemy_aim_z(&self.enemies[ei], false) + 0.65),
+                                            text: format!("MISS ({})", roll.roll_summary()),
+                                            is_crit: false,
+                                            is_force: false,
+                                            is_heavy: false,
+                                            age_s: 0.0,
+                                            lifetime_s: 0.95,
+                                        });
+                                    }
                                 }
                             }
-                            if !comp_missed {
+                            if !shot_missed {
                             let mut dmg = bolt.base_dmg as f32;
                             let mut bonus_poise = 0.0f32;
                             let mut combo_banner: Option<&'static str> = None;
@@ -27044,6 +27755,7 @@ impl RedeemedPlaytest {
                                 ForceActionKind::MeleeOrBlasterStrike,
                             );
                             let mut sneak_ok = is_flank
+                                || self.pc_stealth_active
                                 || self.enemies[ei].stun_s > 0.0
                                 || self.enemies[ei].insanity_s > 0.0;
                             if let Some(c) = combo {
@@ -27717,8 +28429,14 @@ impl RedeemedPlaytest {
                                     size: None,
                                 });
                             }
-                            // Mandalorian / Droid Energy Shield absorbs blaster energy damage cleanly!
-                            let (absorbed, final_dmg) = self.tech_loadout.absorb_energy_damage(raw_dmg);
+                            // Always-on equipped Energy Shield + Mandalorian/Droid tech shield absorb blaster fire!
+                            let (absorbed, final_dmg) = self.absorb_player_shield_damage(
+                                raw_dmg,
+                                true,
+                                Some(scene),
+                                player_pos,
+                                player_inst,
+                            );
                             if shooter_is_campaign && final_dmg > 0 {
                                 self.campaign_hit_grace_s = 0.22;
                             }
@@ -30784,7 +31502,7 @@ impl RedeemedPlaytest {
                         self.clear_guard_for_action();
                     }
                     let vs_primary = locked_idx == Some(jmp.enemy_idx);
-                    let dealt = self.stats.compute_incoming_damage_typed(
+                    let dealt_raw = self.stats.compute_incoming_damage_typed(
                         jmp.inner_dmg,
                         active_form,
                         vs_primary,
@@ -30793,6 +31511,13 @@ impl RedeemedPlaytest {
                         false,
                         true,
                         self.effective_player_dr_pct(passives.inner_strength_or_ignore_pain_dr_pct),
+                    );
+                    let (_abs, dealt) = self.absorb_player_shield_damage(
+                        dealt_raw,
+                        false,
+                        Some(scene),
+                        player_pos,
+                        player_inst,
                     );
                     self.stats.hp = (self.stats.hp - dealt as f32).max(0.0);
                     self.stats.out_of_combat_s = 0.0;
@@ -30821,7 +31546,7 @@ impl RedeemedPlaytest {
                     }
                 } else if p_dist <= 4.65 && jmp.outer_dmg > 0 {
                     let vs_primary = locked_idx == Some(jmp.enemy_idx);
-                    let dealt = self.stats.compute_incoming_damage_typed(
+                    let dealt_raw = self.stats.compute_incoming_damage_typed(
                         jmp.outer_dmg,
                         active_form,
                         vs_primary,
@@ -30830,6 +31555,13 @@ impl RedeemedPlaytest {
                         false,
                         true,
                         self.effective_player_dr_pct(passives.inner_strength_or_ignore_pain_dr_pct),
+                    );
+                    let (_abs, dealt) = self.absorb_player_shield_damage(
+                        dealt_raw,
+                        false,
+                        Some(scene),
+                        player_pos,
+                        player_inst,
                     );
                     self.stats.hp = (self.stats.hp - dealt as f32).max(0.0);
                     self.stats.out_of_combat_s = 0.0;
@@ -31362,12 +32094,14 @@ impl RedeemedPlaytest {
                 strike.unblockable,
                 self.effective_player_dr_pct(passives.inner_strength_or_ignore_pain_dr_pct),
             );
-            let (shield_absorbed, dmg) =
-                if matches!(damage_kind, DamageKind::EnergyLightsaber | DamageKind::EnergyBlaster) {
-                    self.tech_loadout.absorb_energy_damage(raw_dmg)
-                } else {
-                    (0, raw_dmg)
-                };
+            let is_energy_hit = matches!(damage_kind, DamageKind::EnergyLightsaber | DamageKind::EnergyBlaster);
+            let (shield_absorbed, dmg) = self.absorb_player_shield_damage(
+                raw_dmg,
+                is_energy_hit,
+                Some(scene),
+                player_pos,
+                play.instance,
+            );
             self.stats.hp = (self.stats.hp - dmg as f32).max(0.0);
             if dmg > 0 && !blocked_normal && let Some(p_i) = play.instance {
                 let is_energy = matches!(damage_kind, DamageKind::EnergyLightsaber | DamageKind::EnergyBlaster);
@@ -32455,8 +33189,36 @@ impl RedeemedPlaytest {
             14.0 * flurry_shred_mult
         } + if is_deep_finisher { 32.0 } else { 0.0 };
 
+        let is_power_style = matches!(
+            self.active_style,
+            ActiveStyle::NonJediMelee(NonJediDiscipline::VanguardPower)
+                | ActiveStyle::Unarmed(UnarmedDiscipline::TerasKasiEightLimbs)
+        );
+        let is_flurry_style = matches!(
+            self.active_style,
+            ActiveStyle::NonJediMelee(NonJediDiscipline::SkirmisherFlurry)
+                | ActiveStyle::Unarmed(UnarmedDiscipline::WingChunCenterline)
+        );
+        let is_crit_style = matches!(
+            self.active_style,
+            ActiveStyle::NonJediMelee(NonJediDiscipline::DirtyDuelistCrit)
+                | ActiveStyle::Unarmed(UnarmedDiscipline::TempestCapoeira)
+        );
+        let style_raw_dmg_scale = if is_power_style {
+            1.32 // Heavy Damage build: visibly crushing per-blow impact!
+        } else if is_flurry_style {
+            0.78 // Fast Attack build: lighter per-hit, paired with blazing speed + bonus rapid echo hit!
+        } else {
+            1.0
+        };
+        let attacker_was_stealthed = self.pc_stealth_active;
+        let effective_crit_tier = if is_crit_style {
+            crit_feat_tier.max(1)
+        } else {
+            crit_feat_tier
+        };
         let strike_in = BalancedStrikeInput {
-            base_damage: base_weapon_dmg * flurry_shred_mult,
+            base_damage: base_weapon_dmg * flurry_shred_mult * style_raw_dmg_scale,
             flat_bonuses,
             combo_delta: (combo_dmg_mult - 1.0).max(0.0) + combo_mult_bonus,
             guard_break_bonus: if was_guard_broken { 0.45 } else { 0.0 },
@@ -32467,13 +33229,13 @@ impl RedeemedPlaytest {
             str_score: eff_str,
             int_score: eff_int,
             is_crit,
-            is_heavy_or_power_attack: heavy,
+            is_heavy_or_power_attack: heavy || is_power_style,
             is_flank,
             is_target_debilitated: is_target_debilitated || force_combo_sneak,
-            is_attacker_stealthed: false,
-            sneak_attack_dice: passives.sneak_attack_dice,
+            is_attacker_stealthed: attacker_was_stealthed,
+            sneak_attack_dice: passives.sneak_attack_dice.max(if attacker_was_stealthed { 2 } else { 0 }),
             sneak_attack_roll_override: None,
-            critical_strike_tier: crit_feat_tier,
+            critical_strike_tier: effective_crit_tier,
             attacker_level: self.build_profile.total_level(),
             base_posture_damage: base_posture_dmg,
             is_blocked_by_target: heavy_vs_block,
@@ -32481,6 +33243,9 @@ impl RedeemedPlaytest {
             target_energy_res_tier: 0,
         };
         let strike_out = compute_balanced_strike(&strike_in);
+        if attacker_was_stealthed {
+            self.resolve_stealth_attack_check(if heavy { 10 } else { 8 }, play.player.pos, Some(scene));
+        }
         let plague_vuln = if self.enemies[e_idx].plague_s > 0.0 { 1.16 } else { 1.0 };
         let dmg = (strike_out.final_damage * plague_vuln).round().max(1.0) as i32;
 
@@ -32816,10 +33581,11 @@ impl RedeemedPlaytest {
             let slash_tan = Vec3::new(-dir.y, dir.x, if heavy || is_deep_finisher { 0.85 } else { 0.35 }).normalize_or_zero();
             self.attach_scorch_and_gore(scene, e_idx, contact_pos, slash_tan, melee_hit_kind, heavy || is_deep_finisher, will_kill);
         }
-        // Give even light/medium hits on armed foes crisp visible torso push-back recoil!
+        // Give even light/medium hits crisp visible torso push-back recoil (heavier in Power / Damage style!).
         if !triggered_guard_break && !heavy && !is_deep_finisher {
-            self.enemies[e_idx].knockback_vel = Vec3::new(dir.x * 1.9, dir.y * 1.9, 0.0);
-            self.enemies[e_idx].knockback_s = self.enemies[e_idx].knockback_s.max(0.14);
+            let kb_speed = if is_power_style { 3.1 } else { 1.9 };
+            self.enemies[e_idx].knockback_vel = Vec3::new(dir.x * kb_speed, dir.y * kb_speed, 0.0);
+            self.enemies[e_idx].knockback_s = self.enemies[e_idx].knockback_s.max(if is_power_style { 0.22 } else { 0.14 });
         }
         self.emit_impact_sound(scene, player_inst, Some(target_inst), heavy || is_deep_finisher, false);
 
@@ -32866,9 +33632,12 @@ impl RedeemedPlaytest {
             play.player.pos,
             play.player.facing,
         );
-        // Vanilla KOTOR Force Speed multi-hit: Knight Speed lands 2x strikes, Master Speed lands 3x strikes,
-        // without accelerating or jittering the attack animation!
-        let extra_speed_hits = self.stats.force_speed_extra_hits();
+        // Vanilla KOTOR Force Speed multi-hit PLUS Fast-Attack style `bonus_apr` (Skirmisher Flurry,
+        // Wing Chun Centerline, Form VII Juyo) land authentic rapid follow-up echo strikes!
+        let extra_speed_hits = self
+            .stats
+            .force_speed_extra_hits()
+            .saturating_add(style_desc.bonus_apr);
         if extra_speed_hits > 0 && hit_zone != HitZone::BladeClash && self.enemies.get(e_idx).is_some_and(|e| e.is_alive()) {
             let contact_offset = contact_pos - target_pos;
             let slash_tan = Vec3::new(-dir.y, dir.x, if heavy || is_deep_finisher { 0.85 } else { 0.35 }).normalize_or_zero();
@@ -33150,6 +33919,8 @@ impl RedeemedPlaytest {
         self.gun_kata_vault = None;
         self.pending_sniper_shots.clear();
         self.blaster_anim_remaining_s = 0.0;
+        self.blaster_anim_upper_body = false;
+        self.blaster_anim_clip.clear();
         self.force_jump_cd = 0.0;
         self.flank_advantage_s = 0.0;
         self.blaster_bolt_pool.clear();
@@ -33171,6 +33942,11 @@ impl RedeemedPlaytest {
         self.pending_mine_use = None;
         self.pending_grenade_use = None;
         self.pending_mandalore_implant = None;
+        self.pending_shield_charge_consumes.clear();
+        self.pending_break_stealth = false;
+        self.equipped_shield_vfx_active = None;
+        self.pc_stealth_active = false;
+        self.pc_stealth_run = false;
         self.sim_movement_rate = 1.0;
         self.placed_mines.clear();
         self.active_grenades.clear();
@@ -33471,6 +34247,16 @@ impl PlaytestHook for RedeemedPlaytest {
         self.pending_mandalore_implant.take()
     }
 
+    fn take_shield_charge_consume_requests(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.pending_shield_charge_consumes)
+    }
+
+    fn take_break_stealth_request(&mut self) -> bool {
+        let req = self.pending_break_stealth;
+        self.pending_break_stealth = false;
+        req
+    }
+
     fn active_good_buff_count(&self) -> u8 {
         if !self.live_enabled {
             return 0;
@@ -33494,7 +34280,9 @@ impl PlaytestHook for RedeemedPlaytest {
         if self.droid_overdrive_s > 0.0 {
             count += 1;
         }
-        if self.tech_loadout.shield_hp_remaining > 0 && self.tech_loadout.shield_remaining_s > 0.0 {
+        if (self.tech_loadout.shield_hp_remaining > 0 && self.tech_loadout.shield_remaining_s > 0.0)
+            || (self.equipped_shield_hp > 0 && self.equipped_shield_charges > 0)
+        {
             count += 1;
         }
         count.min(5)
@@ -41349,10 +42137,12 @@ mod tests {
         {
             assert_eq!(pt.pending_sniper_shots.len(), 1, "Rifle sniper clip must queue authored hit delay");
             let queued_delay = pt.pending_sniper_shots[0].0;
-            let authored_hit = meta.hit_times_s[0];
+            // Blaster Rifles execute standing sniper shots at deliberate 0.90× heavy cadence,
+            // synchronizing bolt exit cleanly to `authored_hit / 0.90`!
+            let expected_delay = meta.hit_times_s[0] / 0.90;
             assert!(
-                (queued_delay - authored_hit).abs() < 1e-3,
-                "Rifle sniper delay {queued_delay:.4}s must match authored hit {authored_hit:.4}s"
+                (queued_delay - expected_delay).abs() < 1e-3,
+                "Rifle sniper delay {queued_delay:.4}s must match 0.90x rifle cadence hit {expected_delay:.4}s"
             );
         }
 
@@ -42353,7 +43143,18 @@ difficulty = 1.00
         let pack_mdx = pack_mdl.with_extension("mdx");
         let (Ok(bytes), Ok(mdx)) = (fs::read(&pack_mdl), fs::read(&pack_mdx)) else { return };
         let model = tsl_formats::mdl::Model::parse(&bytes, &mdx).expect("parse s_redeemed_combat.mdl");
-        for clip_name in ["rk_evade_l", "rk_evade_r", "rk_evade_b", "rk_evade_fwd", "rk_evade_vault"] {
+        for clip_name in [
+            "rk_evade_l",
+            "rk_evade_r",
+            "rk_evade_b",
+            "rk_evade_fwd",
+            "rk_evade_vault",
+            "rk_gf_pistol_sniper_stance",
+            "rk_blaster_pistol_sniper",
+            "rk_gf_pistol_run_shoot",
+            "rk_gf_dual_run_shoot",
+            "rk_gf_rifle_run_shoot",
+        ] {
             let Some(anim) = model
                 .animations
                 .iter()
@@ -42556,5 +43357,418 @@ difficulty = 1.00
             }
         }
         assert!(misses >= 3 && hits >= 3, "T3-M4 d20 accuracy must allow real dodges/misses AND hits (hits={hits}, misses={misses})");
+    }
+
+    #[test]
+    fn icon_atlas_loads_all_retail_grenade_and_mine_icons() {
+        let Some((_scene, _play, pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let atlas = pt.icon_atlas.as_ref().expect("icon atlas loaded from KOTOR II install");
+        for gren_icon in [
+            "iw_fraggren_001",
+            "iw_stungren_001",
+            "iw_thermdet_001",
+            "iw_poisngren_001",
+            "iw_flashgren_001",
+            "iw_sonicgren_001",
+            "iw_adhsvgren_001",
+            "iw_cryobgren_001",
+            "iw_firegren_001",
+            "iw_iongren_001",
+        ] {
+            assert!(
+                atlas.uv_rects.contains_key(gren_icon),
+                "KotorIconAtlas must pack authentic grenade icon `{gren_icon}`!"
+            );
+            assert_ne!(
+                atlas.uv_rects.get(gren_icon),
+                atlas.uv_rects.get("ii_trapkit_001"),
+                "Grenade icon `{gren_icon}` must NOT collide with mine icon `ii_trapkit_001`!"
+            );
+        }
+        for mine_icon in [
+            "ii_trapkit_001",
+            "ii_trapkit_002",
+            "ii_trapkit_003",
+            "ii_trapkit_004",
+            "ii_trapkit_005",
+        ] {
+            assert!(
+                atlas.uv_rects.contains_key(mine_icon),
+                "KotorIconAtlas must pack authentic mine icon `{mine_icon}`!"
+            );
+        }
+    }
+
+    #[test]
+    fn blaster_sniper_mode_on_pistol_and_rifle_classification_are_distinct() {
+        // 1. Exact baseitems.2da WeaponWield mapping (Pistols 12..=17, Rifles 18..=22|77, Heavy Repeaters 23|24).
+        let mk_w = |base_item: u32, wield_type: u8, tag: &str| SimWeaponInfo {
+            base_item,
+            tag: tag.to_string(),
+            wield_type,
+            is_blaster: true,
+            ..Default::default()
+        };
+        assert_eq!(weapon_kind_from_sim(&mk_w(13, 4, "w_hvyblstr001"), None), WeaponKind::BlasterPistol);
+        assert_eq!(weapon_kind_from_sim(&mk_w(16, 4, "w_dsrptpstl001"), None), WeaponKind::BlasterPistol);
+        assert_eq!(weapon_kind_from_sim(&mk_w(17, 4, "w_sonicpstl001"), None), WeaponKind::BlasterPistol);
+        assert_eq!(weapon_kind_from_sim(&mk_w(22, 5, "w_sonicrfl001"), None), WeaponKind::BlasterRifle);
+        assert_eq!(weapon_kind_from_sim(&mk_w(77, 5, "w_blstrrfl001"), None), WeaponKind::BlasterRifle);
+        assert_eq!(weapon_kind_from_sim(&mk_w(23, 6, "w_rptnblstr001"), None), WeaponKind::HeavyRepeater);
+        assert_eq!(weapon_kind_from_sim(&mk_w(24, 6, "w_hvrptbltr001"), None), WeaponKind::HeavyRepeater);
+
+        // 2. Blaster Rifle vs Heavy Repeater vs Pistol mechanical profiles.
+        assert!(BlasterMode::BlasterRifle.effective_range_m() > BlasterMode::SinglePistol.effective_range_m());
+        assert!(BlasterMode::BlasterRifle.accuracy_bonus() > BlasterMode::SinglePistol.accuracy_bonus());
+        assert!(BlasterMode::BlasterRifle.base_light_cooldown_s() > BlasterMode::SinglePistol.base_light_cooldown_s());
+        assert!(BlasterMode::HeavyRepeater.base_light_cooldown_s() < BlasterMode::BlasterRifle.base_light_cooldown_s());
+
+        // 3. Sniper mode on Single Blaster Pistol produces distinct stance, light & heavy shots!
+        let mut st_gs = BlasterCombatState::new(BlasterMode::SinglePistol);
+        let mut st_sn = BlasterCombatState::new(BlasterMode::SinglePistol);
+        let mut st_sp = BlasterCombatState::new(BlasterMode::SinglePistol);
+        let gs_l = st_gs.fire_light_with_style(1.0, 0, 10.0, false, 0, 0).expect("gunslinger light");
+        let sn_l = st_sn.fire_light_with_style(1.0, 0, 10.0, false, 0, 1).expect("sniper light");
+        let sp_l = st_sp.fire_light_with_style(1.0, 0, 10.0, false, 0, 2).expect("suppress light");
+        assert!(gs_l.burst_total >= 2, "Gunslinger Fan must fire rapid multi-bolt volleys");
+        assert_eq!(sn_l.burst_total, 1, "Marksman Sniper fires deliberate single precision bolts");
+        assert!(sn_l.dmg_mult > gs_l.dmg_mult && sn_l.crit_chance_bonus > gs_l.crit_chance_bonus);
+        assert!(sn_l.bolt_speed_mps >= 50.0 && sn_l.laser_lock_glint);
+        assert!(sp_l.suppressive_slow >= 0.25 && sp_l.poise_dmg_mult > gs_l.poise_dmg_mult);
+
+        st_sn.reset();
+        let sn_h = st_sn.fire_heavy_with_style(2.0, 1, 1, 10.0, false, false, 1).expect("sniper heavy tap");
+        assert_eq!(sn_h.kind, BlasterShotKind::SniperShot, "Marksman Sniper tap Y on pistol must fire SniperShot!");
+        assert_eq!(sn_h.anim_clip, "rk_blaster_pistol_sniper");
+
+        if let Some((_scene, _play, mut pt)) = build_minimal_test_playtest("pfbam") {
+            pt.weapon_kind = WeaponKind::BlasterPistol;
+            pt.active_style = ActiveStyle::Blaster(BlasterDiscipline::GunslingerFan);
+            let gs_stance = pt.resolved_stance_clip();
+            pt.active_style = ActiveStyle::Blaster(BlasterDiscipline::MarksmanSniper);
+            let sn_stance = pt.resolved_stance_clip();
+            if pt.catalog.get("rk_gf_pistol_sniper_stance").is_some() {
+                assert_eq!(sn_stance, "rk_gf_pistol_sniper_stance");
+                assert_ne!(sn_stance, gs_stance, "Pistol Sniper stance must differ from Gunslinger stance!");
+            }
+        }
+    }
+
+    #[test]
+    fn blaster_run_and_shoot_uses_upper_body_layer_without_locking_legs() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        pt.weapon_kind = WeaponKind::BlasterPistol;
+        pt.blaster_state.set_mode(BlasterMode::SinglePistol);
+        pt.active_style = ActiveStyle::Blaster(BlasterDiscipline::GunslingerFan);
+        pt.currently_moving = true;
+        pt.fire_player_blaster_light(Some(&mut scene), Some(&mut play));
+        assert!(pt.blaster_anim_remaining_s > 0.0, "Moving blaster shot must play animation");
+        assert!(
+            pt.blaster_anim_upper_body,
+            "Moving blaster shot must play on LayerSlot::UpperBody so BaseLocomotion keeps running legs alive!"
+        );
+        assert!(
+            pt.controller.pose_graph.layer(LayerSlot::UpperBody).and_then(|l| l.incoming.as_ref()).is_some(),
+            "UpperBody layer must have active run-and-shoot playback"
+        );
+    }
+
+    #[test]
+    fn always_on_equipped_energy_shield_absorbs_until_all_charges_break() {
+        let Some((mut scene, play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let p_inst = play.instance.expect("player instance");
+        let p_pos = play.player.pos;
+        let mut snap = SimPartySnapshot::default();
+        snap.pc_id = 1;
+        snap.pc_name = "Exile".to_string();
+        snap.level = 3;
+        snap.max_hp = 40;
+        snap.current_hp = 40;
+        snap.classes = vec![(3, 3)];
+        snap.abilities = [14; 6];
+        snap.pc_equipped_shield = Some(tsl_render::window::SimEquippedShield {
+            slot: 0x80,
+            resref: "a_shield_01".to_string(),
+            name: "Energy Shield".to_string(),
+            spell_id: 99,
+            charges: 2,
+            absorb_per_charge: 40,
+            vfx_id: 2040,
+            absorbs_energy: true,
+            absorbs_melee: false,
+        });
+        pt.apply_sim_snapshot_inner(&snap);
+        pt.sync_equipped_shield_vfx(&mut scene, p_inst);
+        assert_eq!(pt.equipped_shield_hp, 40);
+        assert_eq!(pt.equipped_shield_charges, 2);
+        assert_eq!(pt.equipped_shield_vfx_active, Some(2040));
+
+        // 25 damage fully absorbed by first layer (15 HP left, 0 charges consumed yet).
+        let (abs1, rem1) = pt.absorb_player_shield_damage(25, true, Some(&mut scene), p_pos, Some(p_inst));
+        assert_eq!((abs1, rem1), (25, 0));
+        assert_eq!(pt.equipped_shield_hp, 15);
+        assert_eq!(pt.equipped_shield_charges, 2);
+        assert!(pt.take_shield_charge_consume_requests().is_empty());
+
+        // 30 damage breaks layer 1 (consuming 1 charge) and takes 15 from layer 2 (25 left, 1 charge left).
+        let (abs2, rem2) = pt.absorb_player_shield_damage(30, false, Some(&mut scene), p_pos, Some(p_inst));
+        assert_eq!((abs2, rem2), (30, 0));
+        assert_eq!(pt.equipped_shield_hp, 25);
+        assert_eq!(pt.equipped_shield_charges, 1);
+        assert_eq!(pt.take_shield_charge_consume_requests(), vec![0x80]);
+
+        // 40 damage breaks final layer (25 absorbed, 15 leaks to HP, shield breaks & force field removed!).
+        let (abs3, rem3) = pt.absorb_player_shield_damage(40, true, Some(&mut scene), p_pos, Some(p_inst));
+        assert_eq!((abs3, rem3), (25, 15));
+        assert_eq!(pt.equipped_shield_hp, 0);
+        assert_eq!(pt.equipped_shield_charges, 0);
+        assert_eq!(pt.equipped_shield_vfx_active, None);
+        assert_eq!(pt.take_shield_charge_consume_requests(), vec![0x80]);
+    }
+
+    #[test]
+    fn stealth_walk_clip_and_penalized_stealth_attack_check() {
+        let Some((mut scene, play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        pt.pc_stealth_active = true;
+        pt.pc_stealth_skill = 30;
+        let loco = pt.resolve_locomotion_clip(false);
+        assert!(
+            matches!(loco, "stealth" | "cwalk" | "walk"),
+            "Stealth mode must ALWAYS pick stealth walk clip, got {loco}"
+        );
+        // Very high Stealth skill survives the -10 attack penalty!
+        let held = pt.resolve_stealth_attack_check(10, play.player.pos, Some(&mut scene));
+        assert!(held, "High Stealth skill must keep player cloaked after penalized attack check");
+        assert!(pt.pc_stealth_active);
+        assert!(!pt.take_break_stealth_request());
+
+        // Low Stealth skill fails the penalized attack check and breaks stealth!
+        pt.pc_stealth_skill = 0;
+        let held_low = pt.resolve_stealth_attack_check(25, play.player.pos, Some(&mut scene));
+        assert!(!held_low, "Low Stealth skill with attack penalty must fail stealth check");
+        assert!(!pt.pc_stealth_active);
+        assert!(pt.take_break_stealth_request());
+    }
+
+    #[test]
+    fn recursive_refresh_updates_grandchild_headgear_on_gogglehook() {
+        let game = std::env::var_os("TSL_GAME_DIR")
+            .map(PathBuf::from)
+            .or_else(tsl_render::steam_install);
+        let Some(game) = game else { return };
+        let Ok(mut res) = Resources::new(&game, None, DEFAULT_TEXTURE_PACK) else { return };
+        let empty_area = tsl_render::area::Area {
+            sim: None,
+            module: String::new(),
+            name: "test_headgear_chain".into(),
+            layout: Default::default(),
+            visibility: None,
+            lighting: Default::default(),
+            rooms: Vec::new(),
+            objects: Vec::new(),
+            entry: None,
+            warnings: Vec::new(),
+            head_tracks: Default::default(),
+            creature_audio: Default::default(),
+        };
+        let mut scene = Scene::build(&mut res, &empty_area, 0.0);
+        let mk_placed = |kind: ObjectKind, model: &str| Placed {
+            kind,
+            object: None,
+            model: model.to_string(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: String::new(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let Some(body) = scene.add(&mut res, mk_placed(ObjectKind::Creature, "pfbam"), None) else { return };
+        let headhook = scene.instances[body]
+            .model
+            .nodes
+            .iter()
+            .position(|n| n.name.eq_ignore_ascii_case("headhook"))
+            .expect("pfbam must have headhook");
+        let Some(head) = scene.add(&mut res, mk_placed(ObjectKind::Creature, "pfhc01"), Some((body, headhook))) else { return };
+        let gogglehook = scene.instances[head]
+            .model
+            .nodes
+            .iter()
+            .position(|n| n.name.eq_ignore_ascii_case("gogglehook"))
+            .expect("pfhc01 must have gogglehook");
+        // Attach a real mask/headgear model onto head's gogglehook (grandchild of body!).
+        let Some(goggles) = scene.add(&mut res, mk_placed(ObjectKind::Item, "i_mask_001"), Some((head, gogglehook)))
+            .or_else(|| scene.add(&mut res, mk_placed(ObjectKind::Item, "w_blstrpstl_001"), Some((head, gogglehook))))
+        else { return };
+
+        refresh_instance_world_and_children(&mut scene, body);
+        let head_z_before = scene.instances[head].world[0].w_axis.z;
+        let goggles_z_before = scene.instances[goggles].world[0].w_axis.z;
+
+        // Crouch body's headhook down by -0.35 m (as happens in gun-fu / crouch combat poses).
+        scene.instances[body].model_space[headhook].w_axis.z -= 0.35;
+        refresh_instance_world_and_children(&mut scene, body);
+
+        let head_z_after = scene.instances[head].world[0].w_axis.z;
+        let goggles_z_after = scene.instances[goggles].world[0].w_axis.z;
+        assert!(
+            ((head_z_before - head_z_after) - 0.35).abs() < 1e-4,
+            "Head must drop by 0.35m with crouched headhook (before={head_z_before}, after={head_z_after})"
+        );
+        assert!(
+            ((goggles_z_before - goggles_z_after) - 0.35).abs() < 1e-4,
+            "Grandchild headgear on head.gogglehook must drop by 0.35m too (before={goggles_z_before}, after={goggles_z_after}) — NO floating headgear!"
+        );
+    }
+
+    #[test]
+    fn maintenance_droid_low_capsule_hit_by_blaster_and_sonic_grenade() {
+        let Some((mut scene, play, mut pt)) = build_arena_test_playtest("pfbam") else { return };
+        let enemy_inst = pt.enemies.first().map(|e| e.instance).or(play.instance).unwrap_or(0);
+        pt.enemies.clear();
+        let p_pos = play.player.pos;
+        let fwd = Vec3::new(play.player.facing.cos(), play.player.facing.sin(), 0.0);
+        let mk_droid = |name: &str, pos: Vec3, has_los: bool| SparringEnemy {
+            name: name.to_string(),
+            sim_id: None,
+            archetype: EnemyArchetype::MandalorianGunslinger,
+            is_boss: false,
+            is_droid: true,
+            is_beast: false,
+            is_turret: false,
+            is_floating_saber: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: 60,
+            active: true,
+            instance: enemy_inst,
+            head_instance: None,
+            saber_instance: None,
+            armed: false,
+            hand_grip: HandGripPoseSolver::default(),
+            spawn_pos: pos,
+            pos,
+            facing: std::f32::consts::PI,
+            hp: 60,
+            max_hp: 60,
+            guard: 40.0,
+            max_guard: 40.0,
+            enemy_saves: default_enemy_saves(EnemyArchetype::MandalorianGunslinger, false),
+            ac: 14,
+            attack_bonus: 3,
+            sim_level: 2,
+            has_los,
+            boss_cc_dr: BossCcDiminishingReturns::new(),
+            shocked_s: 0.0,
+            cryo_slow_s: 0.0,
+            cryo_crit_vuln: 0.0,
+            suppressive_slow_s: 0.0,
+            suppressive_slow_frac: 0.0,
+            has_active_buffs: false,
+            idle_clip: "cpause1",
+            flinch_clip: "cdamages",
+            attack_clip: "b0a1",
+            stagger_s: 0.0,
+            stun_s: 0.0,
+            insanity_s: 0.0,
+            plague_s: 0.0,
+            plague_tick_s: 0.0,
+            mind_tricked_s: 0.0,
+            scorch_marks: Vec::new(),
+            trauma: CreatureTrauma::default(),
+            severed_arm: false,
+            detached_saber_attach: None,
+            blocking_s: 0.0,
+            guard_broken_s: 0.0,
+            light_hits_taken_streak: 0,
+            blocked_light_streak: 0,
+            time_since_hit_s: 10.0,
+            knockback_vel: Vec3::ZERO,
+            knockback_s: 0.0,
+            knockback_flinch_s: 0.0,
+            dead_respawn_s: None,
+            lightning_beam_s: 0.0,
+            telegraph_vfx_active: false,
+            getup_s: 0.0,
+            duel_attack: None,
+            duel_cooldown_s: 1.0,
+            evade_cd_s: 0.0,
+            evade_anim_s: 0.0,
+            strafe_dir: 1.0,
+            strafe_timer_s: 1.5,
+            attack_counter: 0,
+            is_module_hostile: true,
+            aggro: EnemyAggroState::Aggro,
+            reaggro_grace_s: 0.0,
+            return_stuck_s: 0.0,
+            memory: EnemyEncounterMemory::default(),
+            remembered_banner_shown: false,
+            live_torso_anchor: pos + Vec3::Z * 0.62,
+            dark_fury_active: false,
+            dark_fury_triggered: false,
+            furnace_droid: None,
+        };
+        // Enemy 0: Closer in 2D XY, BUT behind a wall (`has_los = false`) & on another deck (`z - 10.0`)!
+        pt.enemies.push(mk_droid("LOWER DECK DROID", p_pos + fwd * 3.0 - Vec3::Z * 10.0, false));
+        // Enemy 1: Visible Maintenance Droid standing 6 m straight ahead on the SAME deck!
+        pt.enemies.push(mk_droid("MAINTENANCE DROID", p_pos + fwd * 6.0, true));
+        pt.locked_enemy = None;
+
+        // 1. Smart targeting MUST pick visible same-deck Maintenance Droid (idx 1), NOT off-deck Enemy 0!
+        let picked = pt.pick_blaster_target(p_pos, play.player.facing, 22.0).expect("target picked");
+        assert_eq!(picked.0, 1, "Must pick visible same-deck Maintenance Droid over obstructed lower-deck droid!");
+
+        // 2. Vertical capsule check hits low-profile Maintenance Droid at z + 0.62!
+        let (z_lo, z_hi) = enemy_hit_vertical_span(&pt.enemies[1]);
+        let maint_pos = pt.enemies[1].pos;
+        let (_, d_sq) = segment_vertical_capsule_closest(
+            p_pos + Vec3::Z * 1.15,
+            maint_pos + Vec3::Z * enemy_aim_z(&pt.enemies[1], false),
+            maint_pos,
+            z_lo,
+            z_hi,
+        );
+        assert!(d_sq < 0.05, "Aimed blaster bolt must intersect low Maintenance Droid capsule (d_sq={d_sq})");
+
+        // 3. Sonic Grenade thrown at Maintenance Droid damages & staggers it cleanly!
+        let hp_before = pt.enemies[1].hp;
+        let g = ActiveGrenade {
+            pos: maint_pos + Vec3::Z * 0.2,
+            vel: Vec3::ZERO,
+            kind: GrenadeKind::Sonic,
+            name: "Sonic Grenade".to_string(),
+            blast_radius: 5.2,
+            damage: 42,
+            age_s: 0.2,
+            max_life_s: 1.0,
+            trail_accum_s: 0.0,
+        };
+        pt.detonate_grenade(&g, maint_pos + Vec3::Z * 0.2, &mut scene, p_pos, play.player.facing);
+        assert!(pt.enemies[1].hp < hp_before, "Sonic Grenade must damage Maintenance Droid!");
+        assert!(pt.enemies[1].stagger_s > 0.5, "Sonic Grenade must stagger Maintenance Droid!");
+    }
+
+    #[test]
+    fn all_combat_styles_have_distinct_speed_damage_crit_and_extra_hits() {
+        let pwr = ActiveStyle::NonJediMelee(NonJediDiscipline::VanguardPower).descriptor();
+        let flr = ActiveStyle::NonJediMelee(NonJediDiscipline::SkirmisherFlurry).descriptor();
+        let crt = ActiveStyle::NonJediMelee(NonJediDiscipline::DirtyDuelistCrit).descriptor();
+        assert!(flr.tempo > crt.tempo && crt.tempo > pwr.tempo, "Fast > Crit > Damage tempo");
+        assert_eq!(flr.bonus_apr, 1, "Fast Attack Flurry must grant +1 bonus strike!");
+        assert!(pwr.dmg_bonus > crt.dmg_bonus && pwr.guard_break_mult >= 1.70, "Damage build crushes raw dmg & guard!");
+        assert!(crt.crit_threat_delta >= 0.20 && crt.crit_mult >= 2.60, "Crit build dominates crit chance & mult!");
+
+        let gs = ActiveStyle::Blaster(BlasterDiscipline::GunslingerFan).descriptor();
+        let sn = ActiveStyle::Blaster(BlasterDiscipline::MarksmanSniper).descriptor();
+        let sp = ActiveStyle::Blaster(BlasterDiscipline::VanguardSuppress).descriptor();
+        assert!(gs.tempo > sp.tempo && sp.tempo > sn.tempo, "Gunslinger > Suppress > Sniper tempo");
+        assert!(sn.crit_threat_delta >= 0.20 && sn.crit_mult >= 2.70 && sn.atk_bonus >= 4);
+        assert!(sp.ranged_dmg_mult >= 1.30 && sp.guard_break_mult >= 1.60);
+        assert_eq!(gs.bonus_apr, 1);
     }
 }

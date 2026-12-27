@@ -678,6 +678,12 @@ pub struct HudSnapshot {
     pub tech_shield_hp: i32,
     pub tech_shield_max_hp: i32,
     pub tech_shield_s: f32,
+    /// Always-on equipped Energy/Melee Shield (forearm armband / droid shield) live HP, max HP, remaining uses & label.
+    pub equipped_shield_hp: i32,
+    pub equipped_shield_max_hp: i32,
+    pub equipped_shield_charges: u32,
+    #[allow(dead_code)]
+    pub equipped_shield_name: String,
     pub tech_stim_s: f32,
     pub active_form: LightsaberForm,
     /// Live 5-slot quick-cast bar (`None` for unlearned/empty slots in Campaign Mode — never shows fake Lv20 powers!).
@@ -1286,6 +1292,20 @@ pub fn load_kotor_icon_atlas(res: &mut Resources) -> Option<KotorIconAtlas> {
     }
     for i in 1..=5 {
         enqueue(&format!("ii_trapkit_{i:03}"));
+    }
+    for gren_icon in [
+        "iw_fraggren_001",
+        "iw_stungren_001",
+        "iw_thermdet_001",
+        "iw_poisngren_001",
+        "iw_flashgren_001",
+        "iw_sonicgren_001",
+        "iw_adhsvgren_001",
+        "iw_cryobgren_001",
+        "iw_firegren_001",
+        "iw_iongren_001",
+    ] {
+        enqueue(gren_icon);
     }
     for tier in 1..=3 {
         for i in 1..=4 {
@@ -3634,6 +3654,28 @@ fn resolve_action_slot_icon_uv(atlas: &KotorIconAtlas, slot: &ActionBarSlotSnap)
         } else {
             "ii_implant1_001"
         }
+    } else if key.contains("grenade") {
+        if key.contains("ion") {
+            "iw_iongren_001"
+        } else if key.contains("therm") {
+            "iw_thermdet_001"
+        } else if key.contains("cryo") {
+            "iw_cryobgren_001"
+        } else if key.contains("plasma") || key.contains("fire") {
+            "iw_firegren_001"
+        } else if key.contains("sonic") {
+            "iw_sonicgren_001"
+        } else if key.contains("poison") {
+            "iw_poisngren_001"
+        } else if key.contains("adhes") {
+            "iw_adhsvgren_001"
+        } else if key.contains("flash") {
+            "iw_flashgren_001"
+        } else if key.contains("stun") {
+            "iw_stungren_001"
+        } else {
+            "iw_fraggren_001"
+        }
     } else if key.contains("mine") || key.contains("trap") {
         "ii_trapkit_001"
     } else if key == "med" || key.contains("medpac") || key.contains("medical") {
@@ -4851,6 +4893,10 @@ fn build_minimal_hud(
     let hp_col = if hp_frac < 0.30 { crimson } else { emerald };
     push_rect(under, [bar_x, bl_y + 9.0, bar_w, 9.0], [0.06, 0.12, 0.12, 0.88]);
     push_rect(over, [bar_x, bl_y + 9.0, bar_w * hp_frac, 9.0], hp_col);
+    if hud.equipped_shield_hp > 0 && hud.equipped_shield_max_hp > 0 && hud.equipped_shield_charges > 0 {
+        let eq_frac = (hud.equipped_shield_hp as f32 / hud.equipped_shield_max_hp as f32).clamp(0.0, 1.0);
+        push_rect(over, [bar_x, bl_y + 7.0, bar_w * eq_frac, 2.6], cyan_bright);
+    }
 
     if hud.pc_is_droid {
         let sh_frac = if hud.tech_shield_max_hp > 0 && hud.tech_shield_s > 0.0 {
@@ -4902,6 +4948,20 @@ fn build_minimal_hud(
     // Minimal compact buff micro-pills strictly for active sustained buffs + Slot 5 Force/Stim prompt!
     let mut bx_pill = bl_x;
     let by_pill = bl_y - 22.0;
+    if hud.equipped_shield_hp > 0 && hud.equipped_shield_max_hp > 0 && hud.equipped_shield_charges > 0 {
+        let sf = (hud.equipped_shield_hp as f32 / hud.equipped_shield_max_hp as f32).clamp(0.0, 1.0);
+        let sh_txt = format!(
+            "SHIELD {}/{} x{}",
+            hud.equipped_shield_hp, hud.equipped_shield_max_hp, hud.equipped_shield_charges
+        );
+        let sw = (measure_text(font, &sh_txt, 8.6, 0.24) + 14.0).max(114.0);
+        let pr = [bx_pill, by_pill, sw, 18.0];
+        push_rect(under, pr, [0.03, 0.13, 0.19, 0.92]);
+        push_border(over, pr, 0.9, cyan_bright);
+        push_rect(over, [pr[0], pr[1] + pr[3] - 2.2, pr[2] * sf, 2.2], cyan_bright);
+        draw_text(text, over, font, &sh_txt, pr[0] + 6.0, pr[1] + 3.5, 8.6, cyan_bright, 0.24);
+        bx_pill += sw + 6.0;
+    }
     if hud.pc_is_droid {
         if hud.droid_overdrive_s > 0.0 {
             let f = (hud.droid_overdrive_s / 8.0).clamp(0.0, 1.0);

@@ -106,6 +106,8 @@ pub struct SimWeaponInfo {
     /// `baseitems.2da` row (`u32::MAX` when unarmed / no weapon equipped).
     pub base_item: u32,
     pub tag: String,
+    /// `baseitems.2da` `WeaponWield` column (`4` = Pistol, `5` = Blaster Rifle / Carbine, `6` = Repeating Blaster).
+    pub wield_type: u8,
     /// Authentic lightsaber base item (`8..=10`: single, double-bladed, short).
     pub is_lightsaber: bool,
     /// Double-bladed lightsaber (`9`) or double-bladed melee weapon (`WeaponWield == 3`).
@@ -122,6 +124,50 @@ pub struct SimWeaponInfo {
     pub dmg_bonus: i32,
 }
 
+/// Snapshot of an equipped personal energy/melee shield (forearm armband or droid shield)
+/// for always-on force-field absorption in Redeemed real-time combat.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SimEquippedShield {
+    /// Equipment slot bitmask (`0x80` Left Arm, `0x100` Right Arm, or droid utility slot).
+    pub slot: u32,
+    pub resref: String,
+    pub name: String,
+    pub spell_id: u16,
+    /// Remaining item charges / uses (`>= 1`).
+    pub charges: u32,
+    /// Damage absorbed per charge from `forceshields.2da` (e.g. `40` Energy Shield, `80` Arkanian, `100` Echani).
+    pub absorb_per_charge: i32,
+    /// Authentic KOTOR II `visualeffects.2da` persistent force-field row (`2040..=2048`).
+    pub vfx_id: u16,
+    pub absorbs_energy: bool,
+    pub absorbs_melee: bool,
+}
+
+/// Resolves KOTOR II `forceshields.2da` `(absorb_hp_per_charge, vfx_id, absorbs_energy, absorbs_melee)`
+/// for a `CastSpell` (`PropertyName == 10`) shield ability subtype (`spells.2da`).
+pub fn shield_spec_for_spell(spell_id: u16) -> Option<(i32, u16, bool, bool)> {
+    match spell_id {
+        99 => Some((40, 2040, true, false)),   // Energy Shield (VFX_DUR_SHIELD_BLUE_01)
+        100 => Some((50, 2044, true, false)),  // Sith Energy Shield (VFX_DUR_SHIELD_GREEN_01)
+        101 => Some((80, 2045, true, false)),  // Arkanian Energy Shield (VFX_DUR_SHIELD_RED_01)
+        102 => Some((100, 2041, true, false)), // Echani Shield (VFX_DUR_SHIELD_BLUE_02)
+        103 => Some((50, 2047, false, true)),  // Mandalorian Melee Shield (VFX_DUR_SHIELD_CHROME_01)
+        104 => Some((70, 2048, true, true)),   // Mandalorian Power Shield (VFX_DUR_SHIELD_CHROME_02)
+        105 => Some((130, 2042, true, false)), // Echani Dueling Shield (VFX_DUR_SHIELD_BLUE_03)
+        106 => Some((200, 2043, true, false)), // Yusanis's Dueling Shield (VFX_DUR_SHIELD_BLUE_04)
+        107 => Some((170, 2046, true, false)), // Verpine Prototype Shield (VFX_DUR_SHIELD_RED_02)
+        110 => Some((50, 2045, true, false)),  // Droid Energy Shield I
+        111 => Some((70, 2045, true, false)),  // Droid Energy Shield II
+        112 => Some((100, 2045, true, false)), // Droid Energy Shield III
+        113 => Some((60, 2040, true, false)),  // Droid Enviro Shield I
+        114 => Some((80, 2040, true, false)),  // Droid Enviro Shield II
+        115 => Some((110, 2040, true, false)), // Droid Enviro Shield III
+        132 => Some((20, 2045, true, false)),  // Heat Shield
+        257 => Some((90, 2046, true, true)),   // Drexl / Full Shield
+        _ => None,
+    }
+}
+
 impl SimWeaponInfo {
     /// Empty-hand / unarmed weapon descriptor.
     pub fn unarmed() -> Self {
@@ -131,13 +177,22 @@ impl SimWeaponInfo {
     /// Extracts weapon classification and live property bonuses from a `tsl-world` item.
     pub fn from_item(item: &tsl_world::Item, rules: Option<&tsl_world::tables::RuleTables>) -> Self {
         let base_def = rules.and_then(|rt| rt.base_items.get(item.base_item as usize));
+        let wield_type = base_def.map_or_else(
+            || match item.base_item {
+                12..=17 => 4,
+                18..=22 | 77 => 5,
+                23 | 24 => 6,
+                _ => 0,
+            },
+            |b| b.wield as u8,
+        );
         let is_lightsaber = matches!(item.base_item, 8..=10);
         let is_double_bladed = item.base_item == 9
             || base_def.is_some_and(|b| b.wield == tsl_rules::combat::WIELD_DOUBLE);
         let is_blaster = if let Some(b) = base_def {
             b.ranged > 0 && matches!(b.wield, 4..=6)
         } else {
-            matches!(item.base_item, 12..=26 | 77 | 78 | 85 | 90)
+            matches!(item.base_item, 12..=24 | 77 | 78 | 85 | 90)
         };
         let is_melee = !is_blaster
             && (is_lightsaber
@@ -228,6 +283,7 @@ impl SimWeaponInfo {
         Self {
             base_item: item.base_item,
             tag: String::from_utf8_lossy(&item.object.tag).into_owned(),
+            wield_type,
             is_lightsaber,
             is_double_bladed,
             is_blaster,
@@ -310,6 +366,14 @@ pub struct SimPartySnapshot {
     pub pc_mine_items: Vec<(String, String, String, u32)>,
     /// Real thrown grenades in party inventory: `(resref_lowercase, display_name, icon_resref_lowercase, count)`.
     pub pc_grenade_items: Vec<(String, String, String, u32)>,
+    /// Currently equipped personal energy/melee shield (Left/Right Arm or Droid Utility) with `>= 1` charge.
+    pub pc_equipped_shield: Option<SimEquippedShield>,
+    /// True while KOTOR II Stealth Mode (`perception.stealth_mode != 0`) is active on the controlled PC.
+    pub pc_stealth_active: bool,
+    /// True when the controlled PC has the Stealth Run feat (`0xc5`).
+    pub pc_stealth_run: bool,
+    /// Effective Stealth skill total (`ranks + DEX mod`) for stealth attack checks.
+    pub pc_stealth_skill: i32,
     /// Current `CANDEROUS_CUR_IMPLANT` global (`1..=4`, or `0` if not Mandalore / lacks feat `0xcb`).
     pub pc_mandalore_implant: i8,
     /// True once the Mandalorian Wars Tactical Holoprojector plot beat (`PR_INT_COMBAT > 0`) is unlocked.
@@ -356,6 +420,10 @@ impl Default for SimPartySnapshot {
             pc_medical_items: Vec::new(),
             pc_mine_items: Vec::new(),
             pc_grenade_items: Vec::new(),
+            pc_equipped_shield: None,
+            pc_stealth_active: false,
+            pc_stealth_run: false,
+            pc_stealth_skill: 0,
             pc_mandalore_implant: 0,
             tactical_int_combat: false,
             solo_ring_bout: false,
@@ -647,7 +715,7 @@ fn collect_party_consumables(
             let fallback_icon = if resref.contains("ion") || it.base_item == 34 {
                 "iw_iongren_001"
             } else if resref.contains("therm") || it.base_item == 27 {
-                "iw_thermldet_001"
+                "iw_thermdet_001"
             } else if resref.contains("cryo") || it.base_item == 32 {
                 "iw_cryobgren_001"
             } else if resref.contains("fire") || resref.contains("plasma") || it.base_item == 33 {
@@ -658,6 +726,8 @@ fn collect_party_consumables(
                 "iw_poisngren_001"
             } else if resref.contains("adhsv") || resref.contains("adhes") || it.base_item == 31 {
                 "iw_adhsvgren_001"
+            } else if resref.contains("flash") || it.base_item == 29 {
+                "iw_flashgren_001"
             } else if resref.contains("stun") || resref.contains("concuss") || it.base_item == 26 {
                 "iw_stungren_001"
             } else {
@@ -1250,6 +1320,70 @@ impl SimPartySnapshot {
             matches!(t.as_str(), "circlemandalorian" | "sisterdojo" | "dojo" | "visasbed" | "visascut")
         });
 
+        let pc_stealth_active = server
+            .state(pc_id)
+            .is_some_and(|s| s.perception.stealth_mode != 0);
+        let pc_stealth_run = feats.contains(&0xc5);
+        let pc_stealth_ranks = pc.stats.rules.skill_ranks.get(2).copied().unwrap_or(0) as i32;
+        let pc_stealth_skill = (pc_stealth_ranks + pc_dex_mod).max(0);
+
+        // Detect an equipped energy/melee shield (Left Arm `0x80`, Right Arm `0x100`, or droid shield slot).
+        let find_equipped_shield = |c: &tsl_world::Creature| -> Option<SimEquippedShield> {
+            let mut candidates: Vec<(u8, u32, &tsl_world::Item)> = Vec::new();
+            for (slot, it) in &c.equipment {
+                if (it.flags & tsl_world::item::flags::DELETING) != 0 {
+                    continue;
+                }
+                let prio = match *slot {
+                    0x80 => 0u8,
+                    0x100 => 1,
+                    _ => 2,
+                };
+                candidates.push((prio, *slot, it));
+            }
+            candidates.sort_by_key(|(prio, slot, _)| (*prio, *slot));
+            for (_, slot, it) in candidates {
+                let resref = String::from_utf8_lossy(&it.object.tag).trim().to_ascii_lowercase();
+                let mut found_spell: Option<(u16, (i32, u16, bool, bool))> = None;
+                for p in it.properties[0].iter().chain(it.properties[1].iter()) {
+                    let live = p.upgrade_type == 0xff
+                        || ((1u32 << (p.upgrade_type & 31)) & it.upgrades) != 0;
+                    if live && p.kind == 10
+                        && let Some(spec) = shield_spec_for_spell(p.subtype)
+                    {
+                        found_spell = Some((p.subtype, spec));
+                        break;
+                    }
+                }
+                let (spell_id, (absorb_per_charge, vfx_id, absorbs_energy, absorbs_melee)) =
+                    if let Some(hit) = found_spell {
+                        hit
+                    } else if matches!(it.base_item, 46 | 75) && resref.contains("shield") {
+                        (99, (40, 2040, true, false))
+                    } else {
+                        continue;
+                    };
+                let charges = it.charges;
+                if charges == 0 {
+                    continue;
+                }
+                let name = item_display_name(server, it, &resref);
+                return Some(SimEquippedShield {
+                    slot,
+                    resref,
+                    name,
+                    spell_id,
+                    charges,
+                    absorb_per_charge,
+                    vfx_id,
+                    absorbs_energy,
+                    absorbs_melee,
+                });
+            }
+            None
+        };
+        let pc_equipped_shield = find_equipped_shield(pc);
+
         Some(SimPartySnapshot {
             pc_id,
             pc_name,
@@ -1260,6 +1394,10 @@ impl SimPartySnapshot {
             pc_medical_items,
             pc_mine_items,
             pc_grenade_items,
+            pc_equipped_shield,
+            pc_stealth_active,
+            pc_stealth_run,
+            pc_stealth_skill,
             pc_mandalore_implant,
             tactical_int_combat,
             solo_ring_bout: tsl_sim::phase_a::active_solo_ring_bout_in_server(server) || solo_story_duel,
@@ -1459,6 +1597,16 @@ pub trait PlaytestHook {
     /// Drains a pending Mandalore implant switch request (`1..=4`).
     fn take_mandalore_implant_request(&mut self) -> Option<i8> {
         None
+    }
+
+    /// Drains pending equipped-shield charge consumption requests (equipment slot bitmasks, e.g. `0x80`/`0x100`).
+    fn take_shield_charge_consume_requests(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
+
+    /// Returns `true` once when a failed attack-from-stealth check should break PC stealth in `tsl-sim`.
+    fn take_break_stealth_request(&mut self) -> bool {
+        false
     }
 
     /// Whether the modal controls/keybind menu is currently open (pauses driving & look).
@@ -2274,13 +2422,15 @@ impl Viewer {
     /// Drains pending bark, medical/consumable item, mine placement, and Mandalore implant requests
     /// from `self.playtest` and dispatches them into the active `Overlay`.
     fn drain_playtest_requests(&mut self) {
-        let (bark, medpac, mine, grenade, implant) = match self.playtest.as_mut() {
+        let (bark, medpac, mine, grenade, implant, shield_charges, break_stealth) = match self.playtest.as_mut() {
             Some(pt) => (
                 pt.take_bark_request(),
                 pt.take_medpac_use_request(),
                 pt.take_mine_use_request(),
                 pt.take_grenade_use_request(),
                 pt.take_mandalore_implant_request(),
+                pt.take_shield_charge_consume_requests(),
+                pt.take_break_stealth_request(),
             ),
             None => return,
         };
@@ -2306,6 +2456,14 @@ impl Viewer {
             if let Some(idx) = implant
                 && o.set_mandalore_implant(idx)
             {
+                self.sim_snap_dirty = true;
+            }
+            for slot in shield_charges {
+                if o.consume_equipped_shield_charge(slot) {
+                    self.sim_snap_dirty = true;
+                }
+            }
+            if break_stealth && o.break_pc_stealth() {
                 self.sim_snap_dirty = true;
             }
         }
@@ -2836,6 +2994,8 @@ impl Viewer {
                 let mine_req = pt.take_mine_use_request();
                 let grenade_req = pt.take_grenade_use_request();
                 let implant_req = pt.take_mandalore_implant_request();
+                let shield_charge_reqs = pt.take_shield_charge_consume_requests();
+                let break_stealth_req = pt.take_break_stealth_request();
                 if let Some(o) = self.overlay.as_mut() {
                     o.set_hide_vanilla_hud(hide_vanilla_hud);
                     o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
@@ -2862,6 +3022,14 @@ impl Viewer {
                     if let Some(idx) = implant_req
                         && o.set_mandalore_implant(idx)
                     {
+                        self.sim_snap_dirty = true;
+                    }
+                    for slot in shield_charge_reqs {
+                        if o.consume_equipped_shield_charge(slot) {
+                            self.sim_snap_dirty = true;
+                        }
+                    }
+                    if break_stealth_req && o.break_pc_stealth() {
                         self.sim_snap_dirty = true;
                     }
                 }

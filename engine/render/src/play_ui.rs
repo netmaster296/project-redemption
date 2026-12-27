@@ -6177,6 +6177,57 @@ impl Overlay for PlayUi {
         consumed
     }
 
+    fn consume_equipped_shield_charge(&mut self, slot: u32) -> bool {
+        let pc = self.active_controlled_pc();
+        let Some(tsl_sim::Thing::Creature(c)) = self
+            .sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(pc)))
+        else {
+            return false;
+        };
+        let Some(pos) = c.data.equipment.iter().position(|(s, _)| *s == slot) else {
+            return false;
+        };
+        let tag = String::from_utf8_lossy(&c.data.equipment[pos].1.object.tag).into_owned();
+        let cur = c.data.equipment[pos].1.charges;
+        if cur > 1 {
+            c.data.equipment[pos].1.charges = cur - 1;
+            println!(
+                "ui: consume_equipped_shield_charge(slot={slot:#x}, {tag}) -> {} charge(s) left",
+                cur - 1
+            );
+        } else {
+            c.data.equipment.remove(pos);
+            println!("ui: consume_equipped_shield_charge(slot={slot:#x}, {tag}) -> DEPLETED & BROKEN");
+        }
+        true
+    }
+
+    fn break_pc_stealth(&mut self) -> bool {
+        let pc = self.active_controlled_pc();
+        let already = self
+            .sim
+            .runner
+            .server
+            .state(pc)
+            .is_some_and(|s| s.perception.stealth_mode != 0);
+        if !already {
+            return false;
+        }
+        let effects = vec![tsl_render::hud_callbacks::Effect::Send(
+            tsl_net::toserver::client::use_skill(2, 0, pc, [0.0; 3]),
+        )];
+        for line in self.input.apply_effects(&mut self.sim, pc, effects) {
+            println!("{line}");
+        }
+        self.sim.runner.server.state_mut(pc).perception.stealth_mode = 0;
+        true
+    }
+
     fn set_mandalore_implant(&mut self, implant_idx: i8) -> bool {
         let entry_id = match implant_idx {
             1 => 0x408,

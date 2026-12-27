@@ -441,6 +441,16 @@ pub trait Overlay {
     fn set_mandalore_implant(&mut self, _implant_idx: i8) -> bool {
         false
     }
+    /// Consumes one use/charge from an equipped energy/melee shield in equipment `slot` (`0x80` Left Arm,
+    /// `0x100` Right Arm, etc.) on the active party leader, destroying/unequipping it once all uses expire.
+    fn consume_equipped_shield_charge(&mut self, _slot: u32) -> bool {
+        false
+    }
+    /// Breaks active Stealth Mode on the controlled party leader (e.g. after failing an attack-from-stealth
+    /// Stealth vs Awareness check).
+    fn break_pc_stealth(&mut self) -> bool {
+        false
+    }
     /// Draws over the frame on `target` (`size` pixels, `format`), with the brightness
     /// pass's exponent the frame got.
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, format: wgpu::TextureFormat, size: (u32, u32), gamma: f32);
