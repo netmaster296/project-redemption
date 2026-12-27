@@ -406,6 +406,11 @@ impl CreateScreen {
             gui_menu::set_text(w, p, "LBL_RELATEDSKILL", b"")?;
         }
         self.colour_buttons(w)?;
+        let active_list = if create_view { self.create_list.list } else { self.break_list.list };
+        if active_list != 0 {
+            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.p.panel, &[active_list, 0])?;
+            w.reset_scratch();
+        }
         hint(w, &self.p, "BTN_Accept", create::HINT_ACCEPT)?;
         hint(w, &self.p, "BTN_Examine", create::HINT_EXAMINE)
     }
@@ -671,6 +676,10 @@ impl Screen for CreateScreen {
                 // (the gate), with no sound.
                 self.cancel_sound(w);
                 Ok(Act::Close)
+            }
+            gui_menu::EV_ACCEPT => {
+                self.last_row_click = None;
+                self.accept(w, cx)
             }
             0x29 => {
                 play(w, 0);

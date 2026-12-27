@@ -35,6 +35,54 @@ impl Chargen {
     /// the standalone ones (the caller keeps the key's older path).
     pub fn event(&mut self, w: &mut MemWorld<ResHost>, event: u32, value: u32) -> Res<bool> {
         let Some(front) = self.front() else { return Ok(false) };
+        if front == Kind::SkillInfo {
+            if value != 0 && matches!(event, 0x27 | 0x2d) && crate::gui_skillinfo::SkillInfo::closes(0x27) {
+                self.skill_info_done(w)?;
+            }
+            return Ok(true);
+        }
+        if front == Kind::Message {
+            if value != 0 {
+                match event {
+                    0x27 | 0x2d => self.message_key(w, winit::keyboard::KeyCode::Enter)?,
+                    0x28 | 0x2e => self.message_key(w, winit::keyboard::KeyCode::Escape)?,
+                    _ => {}
+                }
+            }
+            return Ok(true);
+        }
+        // Level-up's Attributes & Skills screens accept full controller/keyboard events directly!
+        if self.levelup.is_some() && matches!(front, Kind::Abilities | Kind::Skills) {
+            if value != 0 {
+                match (front, event) {
+                    (Kind::Abilities, 0x27 | 0x2d) => self.press(w, Kind::Abilities, "BTN_ACCEPT")?,
+                    (Kind::Abilities, 0x28 | 0x2e) => self.press(w, Kind::Abilities, "BTN_BACK")?,
+                    (Kind::Abilities, 0x29 | 0x2a) => self.press(w, Kind::Abilities, "BTN_RECOMMENDED")?,
+                    (Kind::Abilities, 0x2f | 0x30) => {
+                        let up = event == 0x30;
+                        let row = self.ability_row;
+                        if let Some(p) = self.lu_mut().point_buy.as_mut() {
+                            if up { p.raise(row); } else { p.lower(row); }
+                        }
+                        self.lu_show_abilities(w)?;
+                    }
+                    (Kind::Abilities, 0x31 | 0x32) => {
+                        self.ability_row = (self.ability_row as i32 + if event == 0x32 { 1 } else { -1 }).rem_euclid(6) as usize;
+                        self.lu_show_abilities(w)?;
+                    }
+                    (Kind::Skills, 0x27 | 0x2d) => self.press(w, Kind::Skills, "BTN_ACCEPT")?,
+                    (Kind::Skills, 0x28 | 0x2e) => self.press(w, Kind::Skills, "BTN_BACK")?,
+                    (Kind::Skills, 0x29 | 0x2a) => self.press(w, Kind::Skills, "BTN_RECOMMENDED")?,
+                    (Kind::Skills, 0x2f | 0x30) => self.skill_step(w, self.skill_row, event == 0x30)?,
+                    (Kind::Skills, 0x31 | 0x32) => {
+                        self.skill_row = (self.skill_row as i32 + if event == 0x32 { 1 } else { -1 }).rem_euclid(8) as usize;
+                        self.show_skills(w)?;
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(true);
+        }
         if !self.uses_panel_flow(front) {
             return Ok(false);
         }
@@ -338,6 +386,13 @@ impl Chargen {
             (Kind::Quick | Kind::Custom, 0x27) => {
                 let n = self.step;
                 self.step_clicked(w, n)
+            }
+            (Kind::LevelUpPanel, 0x27) => {
+                let n = self.lu().l.step;
+                if n >= 0 {
+                    self.lu_step_clicked(w, n as usize)?;
+                }
+                Ok(())
             }
             (Kind::QuickOrCustom, 0x27) => self.press(w, Kind::QuickOrCustom, "QUICK_CHAR_BTN"),
             (Kind::Abilities, 0x31 | 0x32) => {

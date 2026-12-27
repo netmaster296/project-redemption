@@ -207,8 +207,12 @@ impl Screen for Character {
         }
     }
 
-    /// CSWGuiInGameCharacter::virtual method's 0x29 (the automatic level up key) as BTN_AUTO; the rest goes on to the menu.
+    /// CSWGuiInGameCharacter::virtual method: `0x27` (A / Enter) opens manual Level Up when a level is
+    /// available (`BTN_LEVELUP`), and `0x29` (X) opens the Automatic Level Up box (`BTN_AUTO`).
     fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, event: u32) -> Res<Act> {
+        if event == 0x27 && self.shown.as_ref().is_some_and(|(_, s)| s.can_level_up) {
+            return Ok(Act::LevelUp);
+        }
         if event == 0x29 {
             self.auto_level_box(w, cx);
             return Ok(Act::Done);

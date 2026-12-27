@@ -332,6 +332,9 @@ impl Bench {
             }
             self.describe_selection(w, cx, 0)?;
         }
+        if self.sel_list.list != 0 {
+            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.sel.panel, &[self.sel_list.list, 0])?;
+        }
         w.reset_scratch();
         let names = entries.iter().take(8).map(|e| String::from_utf8_lossy(&e.name).into_owned()).collect::<Vec<_>>().join(" | ");
         let line = format!("upgrade: list, tab {}, {} items: {}{}", self.tab, entries.len(), names, if entries.len() > 8 { " | ..." } else { "" });
@@ -619,6 +622,7 @@ impl Bench {
             let name = menu_data::item_name(&mut w.host, &s.item, cx.player);
             gui_menu::set_text(w, &self.up, "LBL_TITLE", &name)?;
         }
+        self.slot = 0;
         let (_, buttons) = self.slot_tags();
         if let Some(c) = buttons.first().and_then(|b| self.up.get(b)) {
             w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.up.panel, &[c, 0])?;
@@ -693,6 +697,9 @@ impl Bench {
         self.cands = cands;
         self.list_view = true;
         self.layout(w, true)?;
+        if self.up_list.list != 0 {
+            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.up.panel, &[self.up_list.list, 0])?;
+        }
         self.describe_candidate(w, cx, 0)?;
         let names = entries.iter().map(|e| if e.id == gui_menu::NO_ITEM { "none".to_string() } else { String::from_utf8_lossy(&e.name).into_owned() }).collect::<Vec<_>>().join(" | ");
         cx.log.push(format!("upgrade: slot {slot} offers {} entries: {names}", entries.len()));
@@ -706,6 +713,11 @@ impl Bench {
         self.layout(w, false)?;
         self.show_slots(w, cx)?;
         let slot = self.slot;
+        let (_, buttons) = self.slot_tags();
+        if let Some(c) = buttons.get(slot).and_then(|b| self.up.get(b)) {
+            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.up.panel, &[c, 0])?;
+            w.reset_scratch();
+        }
         self.show_slot_name(w, cx, slot)
     }
 
@@ -788,6 +800,25 @@ impl Bench {
                 }
                 Ok(Act::Close)
             }
+            gui_menu::EV_ACCEPT => {
+                let chosen = self
+                    .sel_locked
+                    .filter(|&i| i < self.sel_rows.len())
+                    .or_else(|| gui_menu::selected(w, self.sel_list.list).ok().flatten().map(|(i, _)| i))
+                    .or_else(|| (!self.sel_rows.is_empty()).then_some(0));
+                if let Some(l) = chosen.and_then(|i| self.sel_rows.get(i).copied()) {
+                    self.last_sel_click = None;
+                    self.open_upgrade(w, cx, l)?;
+                }
+                Ok(Act::Done)
+            }
+            0x29 => {
+                if self.open.as_ref().is_none_or(|o| !o.no_creation) {
+                    play(w, 0);
+                    self.create_wanted = true;
+                }
+                Ok(Act::Done)
+            }
             0x2f | 0x30 | gui_menu::EV_LEFT | gui_menu::EV_RIGHT => {
                 let right = event == 0x30 || event == gui_menu::EV_RIGHT;
                 let t = ((self.tab as u32 + 4 + u32::from(right) * 2) % 5) as u8;
@@ -828,6 +859,42 @@ impl Bench {
                 self.back(w, cx)
             }
             0x29 => self.assemble(w, cx),
+            gui_menu::EV_ACCEPT => {
+                if self.list_view {
+                    let chosen = self
+                        .up_locked
+                        .filter(|&i| i < self.cands.len())
+                        .or_else(|| gui_menu::selected(w, self.up_list.list).ok().flatten().map(|(i, _)| i))
+                        .or_else(|| (!self.cands.is_empty()).then_some(0));
+                    if let Some(i) = chosen {
+                        self.last_up_click = None;
+                        self.choose(w, cx, i)?;
+                    }
+                } else {
+                    let slot = self.slot;
+                    play(w, 0);
+                    self.last_up_click = None;
+                    self.show_candidates(w, cx, slot)?;
+                }
+                Ok(Act::Done)
+            }
+            0x2f | 0x30 | gui_menu::EV_LEFT | gui_menu::EV_RIGHT | gui_menu::EV_UP | gui_menu::EV_DOWN if !self.list_view => {
+                let (_, buttons) = self.slot_tags();
+                let n = buttons.len();
+                if n > 0 {
+                    let fwd = matches!(event, 0x30 | gui_menu::EV_RIGHT | gui_menu::EV_DOWN);
+                    let cur = self.slot.min(n - 1);
+                    let next = if fwd { (cur + 1) % n } else { (cur + n - 1) % n };
+                    self.slot = next;
+                    if let Some(c) = buttons.get(next).and_then(|b| self.up.get(b)) {
+                        w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.up.panel, &[c, 0])?;
+                        w.reset_scratch();
+                    }
+                    play(w, 1);
+                    self.show_slot_name(w, cx, next)?;
+                }
+                Ok(Act::Done)
+            }
             0x39 | 0x3a => {
                 w.vcall(self.up_desc.list, 0x3c, &[if event == 0x39 { gui_menu::EV_UP } else { gui_menu::EV_DOWN }, 1]).ok();
                 w.reset_scratch();
@@ -1332,5 +1399,75 @@ mod tests {
         assert!(trade.is_open(), "back from the upgrade panel returns to the list");
         trade.input(&mut w, &mut runner, &player, gui_menu::EV_ESCAPE).unwrap();
         assert!(!trade.is_open());
+    }
+
+    #[test]
+    fn controller_can_navigate_workbench_upgrade_slots_and_create_screen() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let Ok(mut w) = crate::gui::Gui::world(&game, Some("102per"), 1280, 720) else { return };
+        let bic = {
+            let res = tsl_render::resources::Resources::new(&game, None, "").expect("res");
+            let tables = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("tables");
+            let mut rand = tsl_world::chargen::Rand(1);
+            let mut ch = tsl_world::chargen::Character::class_selection(&tables, &mut rand).remove(0);
+            ch.quick(&tables);
+            ch.set_name(b"Exile");
+            ch.bic(&tables)
+        };
+        let server = tsl_sim::server::Server::new_game(&game, "102per", &bic, 0).expect("new_game");
+        let defs = tsl_sim::script::definitions(&game).expect("defs");
+        let mut runner = tsl_sim::script::Runner::new(server, defs);
+        let mut lenient = tsl_sim::script::Lenient::new(&runner.scripts.defs);
+        tsl_sim::load::run_load(&mut runner, 0, &mut lenient);
+        let player = menu_data::player_of(&mut runner);
+        // Ensure party has two upgradeable weapons (`upgrade_level >= 1`) so Selection D-Pad navigation + Upgrade both run!
+        for (idx, tag, base_item) in [
+            (0x9881u32, b"w_blstrpstl_001".as_slice(), 12u32),
+            (0x9882u32, b"w_blstrrfl_001".as_slice(), 20u32),
+        ] {
+            let mut item = tsl_world::Item::new(tsl_world::ObjectId(idx));
+            item.object.tag = tag.to_vec();
+            item.base_item = base_item;
+            item.upgrade_level = 1;
+            runner.server.party.items.push(item);
+        }
+
+        let mut trade = crate::gui_trade::Trade::new(&mut w).expect("host");
+        let open = UpgradeOpen { item: INVALID, character: INVALID, no_creation: false, no_upgrade: false, background: String::new() };
+        trade.open_bench(&mut w, &mut runner, &player, open).expect("bench opened");
+        assert!(trade.is_open());
+        assert!(trade.bench().sel_rows.len() >= 2, "expected at least 2 upgradeable items in Workbench selection");
+
+        // 0. Controller D-Pad Down moves selection through the item list cleanly!
+        let sel_before = gui_menu::selected(&mut w, trade.bench().sel_list.list).unwrap().map(|(i, _)| i);
+        trade.input(&mut w, &mut runner, &player, gui_menu::EV_DOWN).expect("Down moves item selection");
+        let sel_after = gui_menu::selected(&mut w, trade.bench().sel_list.list).unwrap().map(|(i, _)| i);
+        assert_ne!(sel_before, sel_after, "Controller D-Pad Down must advance Workbench item list selection!");
+
+        // 1. Controller A (EV_ACCEPT) on Selection opens Upgrade screen cleanly!
+        trade.input(&mut w, &mut runner, &player, gui_menu::EV_ACCEPT).expect("A opens upgrade");
+        assert_eq!(trade.bench().stage, Stage::Upgrade, "Controller A must open Upgrade screen on selected item!");
+        assert!(!trade.bench().list_view);
+
+        // 2. Controller D-Pad Right cycles upgrade slots, A opens mod list, B returns to slots, X assembles!
+        let slot0 = trade.bench().slot;
+        trade.input(&mut w, &mut runner, &player, 0x30).expect("Right cycles slot");
+        let slot1 = trade.bench().slot;
+        assert!(trade.bench().slot_tags().1.len() > 1);
+        assert_ne!(slot0, slot1, "Controller D-Pad Right must cycle between upgrade slots!");
+        trade.input(&mut w, &mut runner, &player, gui_menu::EV_ACCEPT).expect("A opens mod list");
+        assert!(trade.bench().list_view, "Controller A on slot must open upgrade candidate list!");
+        trade.input(&mut w, &mut runner, &player, gui_menu::EV_DOWN).expect("Down browses mod list");
+        trade.input(&mut w, &mut runner, &player, 0x28).expect("B returns to slot view");
+        assert!(!trade.bench().list_view);
+        trade.input(&mut w, &mut runner, &player, 0x29).expect("X assembles item and returns to Selection");
+        assert_eq!(trade.bench().stage, Stage::Selection);
+
+        // 3. Controller X (0x29) on Selection opens Create / Break Down bench!
+        trade.input(&mut w, &mut runner, &player, 0x29).expect("X opens create bench");
+        assert!(trade.is_open());
+        trade.input(&mut w, &mut runner, &player, gui_menu::EV_DOWN).expect("Down browses create recipes");
+        trade.input(&mut w, &mut runner, &player, 0x29).expect("X toggles Create <-> Break Down");
+        trade.input(&mut w, &mut runner, &player, 0x28).expect("B exits create bench");
     }
 }

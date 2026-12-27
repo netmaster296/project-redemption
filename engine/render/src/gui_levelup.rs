@@ -217,7 +217,7 @@ impl Chargen {
         Ok(())
     }
 
-    fn lu(&self) -> &State {
+    pub(super) fn lu(&self) -> &State {
         self.levelup.as_ref().expect("a level up")
     }
 
@@ -355,7 +355,7 @@ impl Chargen {
         Ok(())
     }
 
-    fn lu_step_clicked(&mut self, w: &mut MemWorld<ResHost>, n: usize) -> Res<()> {
+    pub(super) fn lu_step_clicked(&mut self, w: &mut MemWorld<ResHost>, n: usize) -> Res<()> {
         if n as i32 != self.lu().l.step {
             return Ok(());
         }

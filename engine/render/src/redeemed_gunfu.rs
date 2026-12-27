@@ -756,19 +756,20 @@ impl BlasterCombatState {
                 }
             }
             1 => {
-                // Marksman Sniper: deliberate high-velocity crit cannon on Pistols & Rifles alike!
+                // Marksman Sniper: deliberate high-velocity precision bolts on Pistols & Rifles alike
+                // (balanced so basic `X` shots sit around ~28-35% crit while heavy `Y` Sniper Shot is the big crit finisher!).
                 self.pending_burst.clear();
                 shot.kind = BlasterShotKind::SnapShot;
                 shot.burst_total = 1;
-                shot.dmg_mult = 1.24;
-                shot.flat_dmg_bonus += 4;
+                shot.dmg_mult = 1.10;
+                shot.flat_dmg_bonus += 2;
                 shot.poise_dmg_mult = 1.25;
-                shot.crit_chance_bonus += 0.18;
-                shot.crit_threat_mult = 2;
+                shot.crit_chance_bonus += 0.05;
+                shot.crit_threat_mult = 1;
                 shot.bolt_speed_mps = 50.0;
                 shot.stagger_s = 0.35;
                 shot.laser_lock_glint = true;
-                shot.knockdown_on_crit = true;
+                shot.knockdown_on_crit = false;
                 shot.anim_clip = match self.mode {
                     BlasterMode::SinglePistol => "rk_blaster_pistol_sniper",
                     BlasterMode::DualPistols => "rk_blaster_dual_sniper",

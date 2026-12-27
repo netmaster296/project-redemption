@@ -1802,6 +1802,8 @@ impl InGameMenu {
                 EV_ESCAPE => EV_BACK,
                 EV_LEFT => 0x2f,
                 EV_RIGHT => 0x30,
+                EV_UP => 0x31,
+                EV_DOWN => 0x32,
                 e => e,
             };
             if let Some(l) = self.levelup.as_mut() {
@@ -2345,6 +2347,7 @@ pub fn menu_event(key: KeyCode) -> Option<u32> {
         ArrowLeft => EV_LEFT,
         ArrowRight => EV_RIGHT,
         Enter | NumpadEnter => EV_ACCEPT,
+        KeyX => 0x29,
         Tab => EV_NEXT_MEMBER,
         _ => return None,
     })
@@ -3869,5 +3872,109 @@ pub(crate) mod tests {
             reqs.iter().any(|q| matches!(q, Request::OpenRedemptionMenu)),
             "clicking BTN_REDEMPTION must emit Request::OpenRedemptionMenu: {reqs:?}"
         );
+    }
+
+    #[test]
+    fn controller_can_complete_full_level_up_from_character_sheet() {
+        assert_eq!(menu_event(KeyCode::KeyX), Some(0x29), "Xbox X (KeyX) must map to GUI event 0x29!");
+        let Some(game) = tsl_render::steam_install() else { return };
+        let Ok(mut w) = crate::gui::Gui::world(&game, Some("102per"), 1280, 720) else { return };
+        let bic = {
+            let res = tsl_render::resources::Resources::new(&game, None, "").expect("res");
+            let tables = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("tables");
+            let mut rand = tsl_world::chargen::Rand(1);
+            let mut ch = tsl_world::chargen::Character::class_selection(&tables, &mut rand).remove(0);
+            ch.quick(&tables);
+            ch.set_name(b"Exile");
+            ch.bic(&tables)
+        };
+        let server = tsl_sim::server::Server::new_game(&game, "102per", &bic, 0).expect("new_game");
+        let defs = tsl_sim::script::definitions(&game).expect("defs");
+        let mut r = tsl_sim::script::Runner::new(server, defs);
+        let mut lenient = tsl_sim::script::Lenient::new(&r.scripts.defs);
+        tsl_sim::load::run_load(&mut r, 0, &mut lenient);
+        let player = menu_data::player_of(&mut r);
+        let mut menu = InGameMenu::new(&mut w).expect("menu");
+
+        let id = r.server.party.creatures[0];
+        let lvl_before = tsl_sim::levelup::creature_level(&r, id).unwrap_or(0);
+        // Grant enough XP to reach Level 4 so we exercise Skills, Feats, Powers, AND Attributes (Lv4)!
+        let xp_lv4 = r.server.rules.rule_tables.as_ref().map(|t| t.experience[4]).expect("exptable");
+        assert!(tsl_sim::levelup::grant_experience(&mut r, id, xp_lv4));
+
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Character)).expect("open");
+        let mut saw_abilities = false;
+        let mut saw_skills = false;
+        let mut saw_feats_or_powers = false;
+        for target_lvl in (lvl_before + 1)..=4 {
+            menu.frame(&mut w, &mut r, &player).expect("frame");
+            // Press controller A (`EV_ACCEPT` = 0x27) on Character Sheet -> opens manual Level Up!
+            menu.input(&mut w, &mut r, &player, EV_ACCEPT).expect("A opens level up");
+            assert!(menu.levelup.is_some(), "Pressing A (0x27) on Character Sheet must open Level Up for lv {target_lvl}!");
+
+            let mut recommended_feats = false;
+            let mut recommended_powers = false;
+            for _ in 0..40 {
+                let Some(front) = menu.levelup.as_ref().and_then(|l| l.front()) else { break };
+                match front {
+                    crate::gui_chargen::Kind::SkillInfo | crate::gui_chargen::Kind::Message => {
+                        menu.input(&mut w, &mut r, &player, EV_ACCEPT).expect("A dismiss popup");
+                    }
+                    crate::gui_chargen::Kind::LevelUpPanel => {
+                        recommended_feats = false;
+                        recommended_powers = false;
+                        menu.input(&mut w, &mut r, &player, EV_ACCEPT).expect("A enter step / finish");
+                    }
+                    crate::gui_chargen::Kind::Abilities => {
+                        saw_abilities = true;
+                        menu.input(&mut w, &mut r, &player, EV_DOWN).expect("D-Pad down");
+                        menu.input(&mut w, &mut r, &player, EV_RIGHT).expect("D-Pad right (+1 attr)");
+                        menu.input(&mut w, &mut r, &player, EV_ACCEPT).expect("A accept abilities");
+                    }
+                    crate::gui_chargen::Kind::Skills => {
+                        saw_skills = true;
+                        menu.input(&mut w, &mut r, &player, EV_DOWN).expect("D-Pad down");
+                        menu.input(&mut w, &mut r, &player, EV_RIGHT).expect("D-Pad right (+1 skill)");
+                        menu.input(&mut w, &mut r, &player, EV_NEXT_MEMBER).expect("Y recommended skills");
+                        menu.input(&mut w, &mut r, &player, EV_ACCEPT).expect("A accept skills");
+                    }
+                    crate::gui_chargen::Kind::Feats => {
+                        saw_feats_or_powers = true;
+                        if !recommended_feats {
+                            recommended_feats = true;
+                            menu.input(&mut w, &mut r, &player, EV_DOWN).expect("D-Pad down");
+                            // Y picks recommended feats and shows a Kind::Message popup (dismissed by A next tick).
+                            menu.input(&mut w, &mut r, &player, EV_NEXT_MEMBER).expect("Y recommended feats");
+                        } else {
+                            menu.input(&mut w, &mut r, &player, EV_ACCEPT).expect("A accept feats");
+                        }
+                    }
+                    crate::gui_chargen::Kind::Powers => {
+                        saw_feats_or_powers = true;
+                        if !recommended_powers {
+                            recommended_powers = true;
+                            menu.input(&mut w, &mut r, &player, EV_DOWN).expect("D-Pad down");
+                            // Test manual X toggle on lv 2 and Y recommended on lv 3+.
+                            if target_lvl == 2 {
+                                menu.input(&mut w, &mut r, &player, 0x29).expect("X pick power");
+                            } else {
+                                menu.input(&mut w, &mut r, &player, EV_NEXT_MEMBER).expect("Y recommended powers");
+                            }
+                        } else {
+                            menu.input(&mut w, &mut r, &player, EV_ACCEPT).expect("A accept powers");
+                        }
+                    }
+                    _ => {
+                        menu.input(&mut w, &mut r, &player, EV_ACCEPT).expect("A");
+                    }
+                }
+            }
+            assert!(menu.levelup.is_none(), "Controller-only Level Up must complete cleanly for lv {target_lvl}!");
+            let lvl_now = tsl_sim::levelup::creature_level(&r, id).unwrap_or(0);
+            assert_eq!(lvl_now, target_lvl, "Controller-only Level Up must reach level {target_lvl}!");
+        }
+        assert!(saw_abilities, "Level 4 controller test must exercise the Attributes step!");
+        assert!(saw_skills, "Controller test must exercise the Skills step!");
+        assert!(saw_feats_or_powers, "Controller test must exercise Feats/Powers steps!");
     }
 }

@@ -1482,10 +1482,13 @@ impl CharacterCombatStats {
 
     pub fn force_lightning_damage(&self) -> i32 {
         let wis = Self::ability_mod(self.effective_wis());
+        let lvl = i32::from(self.level.max(1));
+        // Authentic KOTOR II Force Shock / Lightning / Storm scaling (`level` + `WIS`) so
+        // FP-spending dark-side lightning always hits decisively harder than basic blaster shots!
         let base = match self.force_tiers.lightning {
-            1 => (26 + wis * 5).max(14),
-            2 => (38 + wis * 7).max(20),
-            _ => (64 + wis * 9).max(34), // Tier 3 FORCE STORM 360 AoE Sith Tempest!
+            1 => (36 + lvl * 4 + wis * 5).max(24),
+            2 => (54 + lvl * 5 + wis * 7).max(36),
+            _ => (86 + lvl * 6 + wis * 10).max(58), // Tier 3 FORCE STORM 360 AoE Sith Tempest!
         };
         self.effective_force_damage(base)
     }
@@ -6892,14 +6895,15 @@ impl GrenadeKind {
         let hay = format!("{} {}", resref.to_ascii_lowercase(), name.to_ascii_lowercase());
         if hay.contains("ion") {
             Self::Ion
-        } else if hay.contains("therm") || hay.contains("detonator") {
-            Self::ThermalDetonator
+        } else if hay.contains("sonic") {
+            // Check Sonic BEFORE Thermal so "Minor Sonic Detonator" / "Sonic Detonator" ALWAYS classifies as Sonic!
+            Self::Sonic
         } else if hay.contains("cryo") {
             Self::CryoBan
         } else if hay.contains("plasma") || hay.contains("fire") {
             Self::Plasma
-        } else if hay.contains("sonic") {
-            Self::Sonic
+        } else if hay.contains("therm") {
+            Self::ThermalDetonator
         } else if hay.contains("pois") || hay.contains("gas") {
             Self::Poison
         } else if hay.contains("adhsv") || hay.contains("adhes") || hay.contains("sticky") {
@@ -7562,6 +7566,10 @@ pub struct RedeemedPlaytest {
     guard_press_age_s: f32,
     /// True while `rk_ls_guard` / `rk_ua_guard` is actively playing on `FullAction`.
     guard_clip_playing: bool,
+    /// Periodic 1.5s Awareness-vs-Stealth roll clock so stealthed players aren't rolled against 60×/sec!
+    stealth_spot_tick_s: f32,
+    /// Deferred shatter VFX flag when environmental `tsl-sim` damage breaks an equipped shield during snapshot sync.
+    pending_shield_break_vfx: bool,
     /// Real-time remaining duration of `0.35x` Perfect Evade bullet-time slow-mo!
     perfect_evade_slowmo_s: f32,
     /// Real-time remaining duration of `0.36x` Perfect Parry / Blaster Reflection focus pulse!
@@ -10926,6 +10934,8 @@ impl RedeemedPlaytest {
             guard_drive_held: false,
             guard_press_age_s: 0.0,
             guard_clip_playing: false,
+            stealth_spot_tick_s: 0.8,
+            pending_shield_break_vfx: false,
             perfect_evade_slowmo_s: 0.0,
             perfect_parry_slowmo_s: 0.0,
             headhook_yaw_corr: 0.0,
@@ -11884,6 +11894,11 @@ impl RedeemedPlaytest {
         }
     }
 
+    #[inline]
+    fn can_guard_or_parry(&self) -> bool {
+        !self.is_playable_droid() && !self.weapon_kind.is_blaster()
+    }
+
     fn clear_guard_for_action(&mut self) {
         self.guard_drive_held = false;
         self.guard_active = false;
@@ -12734,6 +12749,9 @@ impl RedeemedPlaytest {
             self.pending_sniper_shots.clear();
             self.gun_kata_vault = None;
             self.blaster_anim_remaining_s = 0.0;
+            if new_weapon.is_blaster() {
+                self.clear_guard_for_action();
+            }
         }
         self.weapon_kind = new_weapon;
         if !sim_weapon.is_unarmed() {
@@ -12876,15 +12894,54 @@ impl RedeemedPlaytest {
                 } else if !self.sim_vitals_dirty
                     && let Some(prev_sim_hp) = self.last_synced_sim_hp
                     && snap.current_hp < prev_sim_hp
-                    && snap.current_hp > 0
                     && (snap.current_hp as f32) < self.stats.hp
                 {
-                    // Mirror external `tsl-sim` damage (e.g. floor mines / environmental scripts)
-                    // into Redeemed's HP bar so both HUDs always show identical live Vitality!
-                    self.stats.hp = (snap.current_hp as f32).clamp(1.0, self.stats.max_hp);
+                    // Route external `tsl-sim` damage (e.g. Peragus Mining Tunnels heat/steam vents,
+                    // floor mines, or environmental NWScript hazards) through an active equipped
+                    // Energy Shield FIRST, then refund the absorbed HP back into `tsl-sim` via
+                    // `sim_vitals_dirty = true` so shields soak environmental heat until depleted!
+                    let ext_loss = (prev_sim_hp - snap.current_hp.max(0)).max(0) as i32;
+                    if ext_loss > 0 && self.equipped_shield_hp > 0 && self.equipped_shield_charges > 0 {
+                        let p_pos = self.controller.position();
+                        let (abs, rem) = self.absorb_player_shield_damage(
+                            ext_loss,
+                            true,
+                            None,
+                            p_pos,
+                            self.last_player_inst,
+                        );
+                        if abs > 0 {
+                            if self.equipped_shield_hp == 0 && self.equipped_shield_charges == 0 {
+                                self.pending_shield_break_vfx = true;
+                            }
+                            self.popups.push(DamagePopupHud {
+                                world_pos: p_pos + Vec3::Z * 1.95,
+                                text: format!("SHIELD -{abs}"),
+                                is_crit: false,
+                                is_force: true,
+                                is_heavy: false,
+                                age_s: 0.0,
+                                lifetime_s: 1.0,
+                            });
+                            let min_hp = if self.pc_min_one_hp { 1.0 } else { 0.0 };
+                            self.stats.hp = (self.stats.hp - rem as f32).clamp(min_hp, self.stats.max_hp);
+                            self.sim_vitals_dirty = true;
+                            self.last_synced_sim_hp = Some(self.stats.hp.round() as i16);
+                        } else if snap.current_hp > 0 {
+                            self.stats.hp = (snap.current_hp as f32).clamp(1.0, self.stats.max_hp);
+                            self.last_synced_sim_hp = Some(snap.current_hp);
+                        }
+                    } else if snap.current_hp > 0 {
+                        // Mirror external `tsl-sim` damage (e.g. floor mines / environmental scripts)
+                        // into Redeemed's HP bar so both HUDs always show identical live Vitality!
+                        self.stats.hp = (snap.current_hp as f32).clamp(1.0, self.stats.max_hp);
+                        self.last_synced_sim_hp = Some(snap.current_hp);
+                    }
                 }
                 self.stats.hp = self.stats.hp.min(self.stats.max_hp);
-                self.last_synced_sim_hp = Some(snap.current_hp);
+                if !self.sim_vitals_dirty {
+                    self.last_synced_sim_hp = Some(snap.current_hp);
+                }
             }
         }
         if self.is_playable_droid() {
@@ -14057,6 +14114,27 @@ impl RedeemedPlaytest {
     /// Synchronizes the continuous KOTOR II force-field VFX (`2040..=2048`) over the player
     /// whenever an equipped energy/melee shield is active, and cleanly removes it when unequipped or broken.
     fn sync_equipped_shield_vfx(&mut self, scene: &mut Scene, player_inst: usize) {
+        if self.pending_shield_break_vfx {
+            self.pending_shield_break_vfx = false;
+            if let Some(old_vfx) = self.equipped_shield_vfx_active.take()
+                && !(old_vfx == 2040 && self.speed_aura_active && self.stats.force_speed_s > 0.0)
+            {
+                delete_all_vfx(scene, On::Instance(player_inst), old_vfx);
+            }
+            let p_pos = scene
+                .instances
+                .get(player_inst)
+                .map_or(self.controller.position(), |inst| inst.base.w_axis.truncate());
+            let _ = scene.add_visual_effect(&VfxRequest {
+                visual: 1015,
+                once: true,
+                on: On::Point(p_pos + Vec3::Z * 1.15),
+                other: None,
+                source_flag: 0,
+                target_flag: 0,
+                size: None,
+            });
+        }
         let want_vfx = if self.equipped_shield_hp > 0
             && self.equipped_shield_charges > 0
             && !self.player_dead
@@ -14088,8 +14166,10 @@ impl RedeemedPlaytest {
     }
 
     /// Evaluates an attack-from-stealth Stealth vs Awareness check with an attack penalty:
-    /// attacking while stealthed does NOT auto-reveal; you stay cloaked if your penalized Stealth
-    /// roll beats nearby enemies' Awareness DC, and break stealth ONLY if the check fails!
+    /// attacking while stealthed does NOT auto-reveal; if NO living enemy can actually see or hear
+    /// the attack nearby (same deck + LOS within 16 m, or close hearing within 4.5 m), you remain
+    /// silently cloaked without any phantom check! When an observer IS present, you stay cloaked
+    /// if your penalized Stealth roll beats their Awareness DC and break stealth ONLY on failure.
     fn resolve_stealth_attack_check(
         &mut self,
         attack_penalty: i32,
@@ -14099,26 +14179,37 @@ impl RedeemedPlaytest {
         if !self.pc_stealth_active {
             return false;
         }
-        // Compute highest nearby living enemy Awareness DC within 16 m.
-        let mut highest_dc = 12i32;
+        // Compute highest Awareness DC among living enemies that can ACTUALLY see/hear this attack!
+        let mut highest_dc: Option<i32> = None;
         for e in &self.enemies {
             if !e.is_alive() {
                 continue;
             }
             let d = (e.pos - player_pos).truncate().length();
-            if d > 16.0 {
+            let dz = (e.pos.z - player_pos.z).abs();
+            if d > 16.0 || dz > 4.0 {
+                continue;
+            }
+            let can_see = e.has_los || e.sim_id.is_none();
+            if !can_see && d > 4.5 {
                 continue;
             }
             let prox_bonus = if d < 3.5 {
-                4
+                3
             } else if d < 8.0 {
-                2
+                1
             } else {
                 0
             };
-            let enemy_awareness = (e.sim_level / 2).clamp(0, 12) + 2 + prox_bonus;
-            highest_dc = highest_dc.max(10 + enemy_awareness);
+            let hear_pen = if can_see { 0 } else { -4 };
+            let enemy_awareness = ((e.sim_level / 2).clamp(0, 12) + prox_bonus + hear_pen).max(0);
+            let dc = 10 + enemy_awareness;
+            highest_dc = Some(highest_dc.map_or(dc, |cur| cur.max(dc)));
         }
+        // Nobody around to see or hear the attack -> remain stealthed with ZERO phantom detection!
+        let Some(highest_dc) = highest_dc else {
+            return true;
+        };
         let d20 = scene
             .map(|sc| ((sc.rand.rand().unsigned_abs() % 20) as i32) + 1)
             .unwrap_or_else(|| ((self.vfx_seed_counter.wrapping_mul(17).wrapping_add(7) % 20) as i32) + 1);
@@ -15620,19 +15711,19 @@ impl RedeemedPlaytest {
             .saturating_add(mandalore_dex);
         let dex_mod = CharacterCombatStats::ability_mod(eff_dex);
         let base_weapon_dmg = match self.weapon_kind {
-            WeaponKind::BlasterRifle => 36,
-            WeaponKind::HeavyRepeater => 28,
-            WeaponKind::BlasterDualPistols => 22,
-            _ => 24,
+            WeaponKind::BlasterRifle => 24,
+            WeaponKind::HeavyRepeater => 19,
+            WeaponKind::BlasterDualPistols => 14,
+            _ => 17,
         };
         let flat_bonus = passives.flat_passive_damage(self.weapon_kind)
             + self.weapon_dmg_bonus as f32
             + req.flat_dmg_bonus as f32
             + style_desc.dmg_bonus as f32
             + (dex_mod.max(0) * 2) as f32;
-        let is_sniper = req.kind == BlasterShotKind::SniperShot
-            || (self.active_style == ActiveStyle::Blaster(BlasterDiscipline::MarksmanSniper)
-                && req.laser_lock_glint);
+        // Only true heavy `SniperShot` (`Y` tap/hold) gets the `+20%` Headshot sniper crit bonus!
+        // Basic `X` shots in `MarksmanSniper` target Torso so crit rate stays tactical (~28-35%, never 95% auto-crit!).
+        let is_sniper = req.kind == BlasterShotKind::SniperShot;
         let zone = if is_sniper { RulesHitZone::Head } else { RulesHitZone::Torso };
         let is_flank = target_idx
             .and_then(|i| self.enemies.get(i))
@@ -21252,11 +21343,25 @@ impl RedeemedPlaytest {
             && prefix != "TEST"
             && !is_consumable_grenade
         {
-            let scale = campaign_player_damage_scale(
+            let base_scale = campaign_player_damage_scale(
                 i32::from(self.build_profile.total_level().max(self.stats.level)).max(1),
                 self.enemies[idx].max_hp,
             );
-            ((amount as f32) * scale).round().max(1.0) as i32
+            // Offensive Force powers spend Force Points + full cast cooldown (unlike zero-cost rapid
+            // melee/blaster spam), so scale them with a stronger Force-cast curve AND electrical
+            // overload bonus for Shock/Lightning/Storm against droids!
+            let eff_scale = if is_force {
+                let force_scale = (base_scale * 2.15).clamp(0.36, 0.78);
+                let is_shock = prefix.contains("SHOCK") || prefix.contains("LIGHTNING") || prefix.contains("STORM");
+                if is_shock && self.enemies[idx].is_droid {
+                    (force_scale * 1.25).min(0.95)
+                } else {
+                    force_scale
+                }
+            } else {
+                base_scale
+            };
+            ((amount as f32) * eff_scale).round().max(1.0) as i32
         } else {
             amount
         };
@@ -22602,14 +22707,19 @@ impl RedeemedPlaytest {
                 true
             }
             "guard=on" | "parry" => {
-                self.guard_drive_held = true;
-                self.guard_active = true;
-                self.guard_press_age_s = 0.0;
+                if self.can_guard_or_parry() {
+                    self.guard_drive_held = true;
+                    self.guard_active = true;
+                    self.guard_press_age_s = 0.0;
+                } else {
+                    self.guard_drive_held = false;
+                    self.guard_active = false;
+                }
                 true
             }
             "guard=off" => {
                 self.guard_drive_held = false;
-                self.guard_active = self.guard_pad_held || self.guard_key_held;
+                self.guard_active = self.can_guard_or_parry() && (self.guard_pad_held || self.guard_key_held);
                 if !self.guard_active {
                     self.stop_guard_clip();
                 }
@@ -26399,11 +26509,12 @@ impl RedeemedPlaytest {
         // Keep `play.pose_override = true` ALWAYS, smoothly crossfading BaseLocomotion between
         // `"run"`/`"walk"` (0.16s) and the active form stance `g2r1..g2r7`/`rk_stance_unarmed` (0.18s)!
         // Holding Guard (`LT` / `Shift` / `Alt`) while in neutral/recovery plays `rk_ls_guard` or `rk_ua_guard` on FullAction!
-        let can_show_guard_pose = self.guard_active
+        let can_show_guard_pose = self.can_guard_or_parry()
+            && self.guard_active
             && self.special_clip.is_none()
             && self.blaster_anim_remaining_s <= 0.0
             && matches!(self.controller.combo.phase(), MovePhase::Stance | MovePhase::Recovery);
-        if can_show_guard_pose && !self.is_playable_droid() {
+        if can_show_guard_pose {
             let want_upper = moving;
             if !self.guard_clip_playing || self.guard_clip_upper_body != want_upper {
                 if self.guard_clip_playing {
@@ -27564,12 +27675,12 @@ impl RedeemedPlaytest {
             || self.campaign_raw_known_powers.contains(&163);
         let has_force_redirect_passive =
             passives.has_force_redirection || self.campaign_raw_known_powers.contains(&163);
-        let can_deflect_blaster =
-            (self.weapon_kind.is_lightsaber() && self.saber_ignited && !self.saber_hidden_for_cast)
-                || has_force_deflect_passive;
-        let can_reflect_blaster =
-            (self.weapon_kind.is_lightsaber() && self.saber_ignited && !self.saber_hidden_for_cast)
-                || has_force_redirect_passive;
+        let can_deflect_blaster = !self.weapon_kind.is_blaster()
+            && ((self.weapon_kind.is_lightsaber() && self.saber_ignited && !self.saber_hidden_for_cast)
+                || has_force_deflect_passive);
+        let can_reflect_blaster = !self.weapon_kind.is_blaster()
+            && ((self.weapon_kind.is_lightsaber() && self.saber_ignited && !self.saber_hidden_for_cast)
+                || has_force_redirect_passive);
         if self.campaign_hit_grace_s > 0.0 {
             self.campaign_hit_grace_s = (self.campaign_hit_grace_s - dt).max(0.0);
         }
@@ -28575,9 +28686,22 @@ impl RedeemedPlaytest {
         let parry_window_s =
             (style_desc.base_parry_window_ms() + int_tactical_parry_bonus_ms(self.stats.effective_int())) / 1000.0;
         let player_invuln = self.is_player_invulnerable();
-        let player_parrying_now = !self.is_playable_droid()
+        let player_parrying_now = self.can_guard_or_parry()
             && self.guard_active
             && self.guard_press_age_s <= parry_window_s;
+        let do_stealth_spot_roll = if self.pc_stealth_active {
+            self.stealth_spot_tick_s -= dt;
+            if self.stealth_spot_tick_s <= 0.0 {
+                self.stealth_spot_tick_s = 1.5;
+                true
+            } else {
+                false
+            }
+        } else {
+            self.stealth_spot_tick_s = 0.8;
+            false
+        };
+        let mut stealth_spotted_by: Option<String> = None;
         let player_vault_airborne = self.is_currently_vault_airborne();
         // Keep dormant/neutral `pr_106_boss` in Peragus Hangar (`106per`) playing `pr_fd_meditate`!
         self.sync_dormant_furnace_boss_meditate(scene, dt);
@@ -28984,13 +29108,52 @@ impl RedeemedPlaytest {
             let dist_from_spawn = (e.pos - e.spawn_pos).truncate().length();
             let combat_ai = !is_dummy && (e.is_module_hostile || arena_combat_ai);
             let e_has_los = e.has_los || e.sim_id.is_none();
+            let same_deck = (e.pos.z - player_pos.z).abs() <= 4.0;
             let furnace_surrendered = e.furnace_droid.is_some_and(|f| f.surrender_triggered);
-            let can_discover = combat_ai
+            let base_can_discover = combat_ai
                 && !manual_disengage_active
                 && e.mind_tricked_s <= 0.0
                 && e_has_los
+                && same_deck
                 && !furnace_surrendered
                 && self.boss_surrender_cutscene.is_none();
+            // Respect KOTOR II Stealth Mode: while stealthed, Idle enemies (like Peragus Mining Droids)
+            // NEVER auto-discover you at normal range! They only spot you if you walk right into their
+            // face (< 1.55 m in front) or they pass a periodic (1.5 s) Awareness vs Stealth check at
+            // close range (<= 6.5 m with clear LOS)!
+            let can_discover = if !base_can_discover {
+                false
+            } else if self.pc_stealth_active && e.aggro != EnemyAggroState::Aggro {
+                if dist <= 6.5 {
+                    let e_fwd = Vec2::new(e.facing.cos(), e.facing.sin());
+                    let in_front_dot = if dist > 1e-3 { (to_player / dist).dot(e_fwd) } else { 1.0 };
+                    let bumped_in_face = dist < 1.55 && in_front_dot > 0.35;
+                    let awareness_spotted = if do_stealth_spot_roll {
+                        let d20 = ((scene.rand.rand().unsigned_abs() % 20) as i32) + 1;
+                        let pos_mod = if dist < 3.5 && in_front_dot > 0.25 {
+                            2
+                        } else if in_front_dot < -0.2 {
+                            -4
+                        } else {
+                            0
+                        };
+                        let enemy_awareness = ((e.sim_level / 2).clamp(0, 12) + pos_mod).max(0);
+                        d20 + enemy_awareness > 10 + self.pc_stealth_skill
+                    } else {
+                        false
+                    };
+                    if bumped_in_face || awareness_spotted {
+                        stealth_spotted_by = Some(e.name.clone());
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
             let e_dmg_scale = if e.sim_id.is_some() {
                 if e.is_boss {
                     // Named campaign lieutenants/bosses (e.g. Benok, Loppak Slusk, Luxa, Gamorrean Boss)
@@ -31326,6 +31489,12 @@ impl RedeemedPlaytest {
             }
         }
 
+        if let Some(spotter) = stealth_spotted_by {
+            self.pc_stealth_active = false;
+            self.pending_break_stealth = true;
+            self.show_banner(format!("SPOTTED BY {spotter}!"), 1.6);
+        }
+
         // Handle organic Combat Mode entry (on discovery) and automatic Combat Mode exit (when all foes leashed or defeated)!
         if let Some((disc_idx, disc_name, remembered, badges)) = newly_discovered {
             let entering_now = !self.combat_mode;
@@ -31782,6 +31951,7 @@ impl RedeemedPlaytest {
             // 0. VAAPAD LIGHTNING REDIRECT (Form VII Juyo + Weapon Master / Marauder):
             // Perfect-timed Parry vs enemy Force Shock reflects 1.5x lightning straight back!
             if strike.is_force
+                && self.can_guard_or_parry()
                 && self.guard_active
                 && self.guard_press_age_s <= parry_window_s
                 && self
@@ -31829,11 +31999,11 @@ impl RedeemedPlaytest {
                 continue;
             }
 
-            // 1. PERFECT PARRY check (`LT` pressed within Style + INT tactical parry window; humanoids only!)
+            // 1. PERFECT PARRY check (`LT` pressed within Style + INT tactical parry window; melee/unarmed only — NEVER with blasters!)
             //    ULTRAKILL Counterplay: Perfect Parry works even against PrototypeFurnaceDroid's Drill Finishers!
             let furnace_counter_parry =
                 self.enemies[e_idx].archetype == EnemyArchetype::PrototypeFurnaceDroid && !strike.is_force;
-            if !self.is_playable_droid()
+            if self.can_guard_or_parry()
                 && (!strike.unblockable || furnace_counter_parry)
                 && !strike.is_force
                 && self.guard_active
@@ -31935,8 +32105,10 @@ impl RedeemedPlaytest {
             }
 
             // 2. Normal Held Guard (drains finite Player Posture!) vs Unblockable Guard Shatter vs Unblocked Hit!
-            let mut guard_shattered = strike.unblockable && self.guard_active;
-            let mut blocked_normal = !strike.unblockable && !strike.is_force && self.guard_active;
+            //    Wielding a Blaster cannot guard/parry melee blows (use Evade [B] / Gunslinger Roll!).
+            let effective_guard = self.can_guard_or_parry() && self.guard_active;
+            let mut guard_shattered = strike.unblockable && effective_guard;
+            let mut blocked_normal = !strike.unblockable && !strike.is_force && effective_guard;
             if blocked_normal {
                 self.enemies[e_idx].memory.player_guards_parries_seen += 1;
                 let block_out =
@@ -34857,7 +35029,8 @@ impl PlaytestHook for RedeemedPlaytest {
             self.lt_hold_s = 0.0;
             self.lt_combo_used = false;
         }
-        self.guard_active = self.guard_pad_held || self.guard_key_held || self.guard_drive_held;
+        self.guard_active = self.can_guard_or_parry()
+            && (self.guard_pad_held || self.guard_key_held || self.guard_drive_held);
 
         // 8. Heavy Attack (`Y`) — or `LT + Y` Finisher; tracks hold for Blasters-Only `SniperShot` charge-lock!
         let heavy_bind = self.controls.pad_bind(PadAction::HeavyAttack);
@@ -35166,15 +35339,15 @@ impl PlaytestHook for RedeemedPlaytest {
             return false;
         }
 
-        // 2c. Hold Left-Shift or Left-Alt activates Guard / Perfect Parry on keyboard!
+        // 2c. Hold Left-Shift or Left-Alt activates Guard / Perfect Parry on keyboard (melee/unarmed only — NOT blasters)!
         if matches!(code, KeyCode::ShiftLeft | KeyCode::AltLeft) {
             if pressed && !self.guard_key_held {
                 self.guard_key_held = true;
                 self.guard_press_age_s = 0.0;
-                self.guard_active = true;
+                self.guard_active = self.can_guard_or_parry();
             } else if !pressed {
                 self.guard_key_held = false;
-                self.guard_active = self.guard_pad_held || self.guard_drive_held;
+                self.guard_active = self.can_guard_or_parry() && (self.guard_pad_held || self.guard_drive_held);
             }
             return false;
         }
@@ -43536,16 +43709,109 @@ difficulty = 1.00
             matches!(loco, "stealth" | "cwalk" | "walk"),
             "Stealth mode must ALWAYS pick stealth walk clip, got {loco}"
         );
-        // Very high Stealth skill survives the -10 attack penalty!
+        // 1. With NO living enemies nearby to observe the attack, attacking from stealth MUST stay cloaked
+        //    with ZERO phantom `-10` detection!
+        pt.enemies.clear();
+        pt.pc_stealth_skill = 0;
+        let held_empty = pt.resolve_stealth_attack_check(10, play.player.pos, Some(&mut scene));
+        assert!(held_empty, "With no enemies nearby, stealth must NEVER break from a phantom check!");
+        assert!(pt.pc_stealth_active);
+        assert!(!pt.take_break_stealth_request());
+
+        // 2. With a living enemy standing 5 m ahead with clear LOS:
+        //    high Stealth skill survives the -10 attack penalty, while 0 Stealth fails and breaks stealth!
+        let enemy_inst = play.instance.unwrap_or(0);
+        let e_pos = play.player.pos + Vec3::new(5.0, 0.0, 0.0);
+        pt.enemies.push(SparringEnemy {
+            name: "PERAGUS MINING DROID".to_string(),
+            sim_id: Some(0x9901),
+            archetype: EnemyArchetype::MandalorianGunslinger,
+            is_boss: false,
+            is_droid: true,
+            is_beast: false,
+            is_turret: false,
+            is_floating_saber: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: 12,
+            active: true,
+            instance: enemy_inst,
+            head_instance: None,
+            saber_instance: None,
+            armed: false,
+            hand_grip: HandGripPoseSolver::default(),
+            spawn_pos: e_pos,
+            pos: e_pos,
+            facing: std::f32::consts::PI,
+            hp: 12,
+            max_hp: 12,
+            guard: 40.0,
+            max_guard: 40.0,
+            enemy_saves: default_enemy_saves(EnemyArchetype::MandalorianGunslinger, false),
+            ac: 14,
+            attack_bonus: 3,
+            sim_level: 2,
+            has_los: true,
+            boss_cc_dr: BossCcDiminishingReturns::new(),
+            shocked_s: 0.0,
+            cryo_slow_s: 0.0,
+            cryo_crit_vuln: 0.0,
+            suppressive_slow_s: 0.0,
+            suppressive_slow_frac: 0.0,
+            has_active_buffs: false,
+            idle_clip: "cpause1",
+            flinch_clip: "cdamages",
+            attack_clip: "b0a1",
+            stagger_s: 0.0,
+            stun_s: 0.0,
+            insanity_s: 0.0,
+            plague_s: 0.0,
+            plague_tick_s: 0.0,
+            mind_tricked_s: 0.0,
+            scorch_marks: Vec::new(),
+            trauma: CreatureTrauma::default(),
+            severed_arm: false,
+            detached_saber_attach: None,
+            blocking_s: 0.0,
+            guard_broken_s: 0.0,
+            light_hits_taken_streak: 0,
+            blocked_light_streak: 0,
+            time_since_hit_s: 10.0,
+            knockback_vel: Vec3::ZERO,
+            knockback_s: 0.0,
+            knockback_flinch_s: 0.0,
+            dead_respawn_s: None,
+            lightning_beam_s: 0.0,
+            telegraph_vfx_active: false,
+            getup_s: 0.0,
+            duel_attack: None,
+            duel_cooldown_s: 1.0,
+            evade_cd_s: 0.0,
+            evade_anim_s: 0.0,
+            strafe_dir: 1.0,
+            strafe_timer_s: 1.5,
+            attack_counter: 0,
+            is_module_hostile: true,
+            aggro: EnemyAggroState::Idle,
+            reaggro_grace_s: 0.0,
+            return_stuck_s: 0.0,
+            memory: EnemyEncounterMemory::default(),
+            remembered_banner_shown: false,
+            live_torso_anchor: e_pos + Vec3::Z * 0.62,
+            dark_fury_active: false,
+            dark_fury_triggered: false,
+            furnace_droid: None,
+        });
+        pt.pc_stealth_skill = 30;
         let held = pt.resolve_stealth_attack_check(10, play.player.pos, Some(&mut scene));
         assert!(held, "High Stealth skill must keep player cloaked after penalized attack check");
         assert!(pt.pc_stealth_active);
         assert!(!pt.take_break_stealth_request());
 
-        // Low Stealth skill fails the penalized attack check and breaks stealth!
+        // Low Stealth skill fails the penalized attack check against visible nearby enemy and breaks stealth!
         pt.pc_stealth_skill = 0;
         let held_low = pt.resolve_stealth_attack_check(25, play.player.pos, Some(&mut scene));
-        assert!(!held_low, "Low Stealth skill with attack penalty must fail stealth check");
+        assert!(!held_low, "Low Stealth skill with attack penalty must fail stealth check against visible enemy");
         assert!(!pt.pc_stealth_active);
         assert!(pt.take_break_stealth_request());
     }
@@ -43761,14 +44027,218 @@ difficulty = 1.00
         assert!(flr.tempo > crt.tempo && crt.tempo > pwr.tempo, "Fast > Crit > Damage tempo");
         assert_eq!(flr.bonus_apr, 1, "Fast Attack Flurry must grant +1 bonus strike!");
         assert!(pwr.dmg_bonus > crt.dmg_bonus && pwr.guard_break_mult >= 1.70, "Damage build crushes raw dmg & guard!");
-        assert!(crt.crit_threat_delta >= 0.20 && crt.crit_mult >= 2.60, "Crit build dominates crit chance & mult!");
+        assert!(crt.crit_threat_delta >= 0.14 && crt.crit_mult >= 2.35, "Crit build dominates crit chance & mult!");
 
         let gs = ActiveStyle::Blaster(BlasterDiscipline::GunslingerFan).descriptor();
         let sn = ActiveStyle::Blaster(BlasterDiscipline::MarksmanSniper).descriptor();
         let sp = ActiveStyle::Blaster(BlasterDiscipline::VanguardSuppress).descriptor();
         assert!(gs.tempo > sp.tempo && sp.tempo > sn.tempo, "Gunslinger > Suppress > Sniper tempo");
-        assert!(sn.crit_threat_delta >= 0.20 && sn.crit_mult >= 2.70 && sn.atk_bonus >= 4);
+        assert!(sn.crit_threat_delta >= 0.12 && sn.crit_mult >= 2.30 && sn.atk_bonus >= 4);
         assert!(sp.ranged_dmg_mult >= 1.30 && sp.guard_break_mult >= 1.60);
         assert_eq!(gs.bonus_apr, 1);
+    }
+
+    #[test]
+    fn minor_sonic_detonator_environmental_shield_blaster_no_parry_and_balanced_sniper_crits() {
+        // 1. "Minor Sonic Detonator" MUST classify as Sonic (never Thermal Detonator!).
+        assert_eq!(
+            GrenadeKind::from_item("g_w_sonicdet01", "Minor Sonic Detonator"),
+            GrenadeKind::Sonic
+        );
+        assert_eq!(GrenadeKind::from_item("g_w_sonicdet01", "Minor Sonic Detonator").short_label(), "SONIC");
+        assert_eq!(
+            GrenadeKind::from_item("g_w_thermldet01", "Thermal Detonator"),
+            GrenadeKind::ThermalDetonator
+        );
+
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+
+        // 2. Using a Blaster MUST disable Guard & Parry completely!
+        pt.weapon_kind = WeaponKind::BlasterPistol;
+        assert!(!pt.can_guard_or_parry(), "Blaster Pistol must NEVER allow Guard/Parry!");
+        pt.apply_drive_token("parry", &mut scene, &mut play);
+        assert!(!pt.guard_active, "Pressing Guard/Parry while holding a Blaster must NOT activate guard!");
+        pt.weapon_kind = WeaponKind::BlasterRifle;
+        assert!(!pt.can_guard_or_parry(), "Blaster Rifle must NEVER allow Guard/Parry!");
+        pt.weapon_kind = WeaponKind::LightsaberSingle;
+        assert!(pt.can_guard_or_parry(), "Lightsaber must still allow Guard/Parry!");
+
+        // 3. Equipped Energy Shield absorbs external tsl-sim environmental heat damage & flags sim_vitals_dirty!
+        let mut snap = SimPartySnapshot::default();
+        snap.pc_id = 7;
+        snap.pc_name = "Exile".to_string();
+        snap.level = 3;
+        snap.max_hp = 36;
+        snap.current_hp = 36;
+        snap.classes = vec![(3, 3)];
+        snap.abilities = [14; 6];
+        snap.pc_equipped_shield = Some(tsl_render::window::SimEquippedShield {
+            slot: 0x80,
+            resref: "a_shield_01".to_string(),
+            name: "Energy Shield".to_string(),
+            spell_id: 99,
+            charges: 3,
+            absorb_per_charge: 40,
+            vfx_id: 2040,
+            absorbs_energy: true,
+            absorbs_melee: false,
+        });
+        pt.apply_sim_snapshot_inner(&snap);
+        assert_eq!(pt.stats.hp.round() as i32, 36);
+        assert_eq!(pt.equipped_shield_hp, 40);
+        // Environmental heat vent in Peragus Mining Tunnels deals 18 external HP damage in tsl-sim!
+        snap.current_hp = 18;
+        pt.sim_vitals_dirty = false;
+        pt.apply_sim_snapshot_inner(&snap);
+        assert_eq!(
+            pt.stats.hp.round() as i32,
+            36,
+            "Active Energy Shield must soak 18 environmental heat damage with 0 HP loss!"
+        );
+        assert_eq!(pt.equipped_shield_hp, 22, "Shield HP must drop 40 -> 22 from environmental heat!");
+        assert!(
+            pt.sim_vitals_dirty,
+            "Shield-absorbed environmental HP must flag sim_vitals_dirty to restore tsl-sim HP!"
+        );
+
+        // 4. Stealthed Exile walking past Peragus Mining Droids in Mining Tunnels (9 m away) is NOT auto-spotted!
+        pt.pc_stealth_active = true;
+        pt.pc_stealth_skill = 12;
+        pt.enemies.clear();
+        let e_pos = play.player.pos + Vec3::new(9.0, 0.0, 0.0);
+        // Use a non-module-sync synthetic instance index (outside scene.instances) so idle transform
+        // mirroring doesn't overwrite the synthetic droid's 9m position with `play.instance` (at 0m)!
+        pt.enemies.push(SparringEnemy {
+            name: "MINING DROID MARK I".to_string(),
+            sim_id: None,
+            archetype: EnemyArchetype::MandalorianGunslinger,
+            is_boss: false,
+            is_droid: true,
+            is_beast: false,
+            is_turret: false,
+            is_floating_saber: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: 12,
+            active: true,
+            instance: usize::MAX,
+            head_instance: None,
+            saber_instance: None,
+            armed: false,
+            hand_grip: HandGripPoseSolver::default(),
+            spawn_pos: e_pos,
+            pos: e_pos,
+            facing: std::f32::consts::PI,
+            hp: 12,
+            max_hp: 12,
+            guard: 40.0,
+            max_guard: 40.0,
+            enemy_saves: default_enemy_saves(EnemyArchetype::MandalorianGunslinger, false),
+            ac: 14,
+            attack_bonus: 3,
+            sim_level: 1,
+            has_los: true,
+            boss_cc_dr: BossCcDiminishingReturns::new(),
+            shocked_s: 0.0,
+            cryo_slow_s: 0.0,
+            cryo_crit_vuln: 0.0,
+            suppressive_slow_s: 0.0,
+            suppressive_slow_frac: 0.0,
+            has_active_buffs: false,
+            idle_clip: "cpause1",
+            flinch_clip: "cdamages",
+            attack_clip: "b0a1",
+            stagger_s: 0.0,
+            stun_s: 0.0,
+            insanity_s: 0.0,
+            plague_s: 0.0,
+            plague_tick_s: 0.0,
+            mind_tricked_s: 0.0,
+            scorch_marks: Vec::new(),
+            trauma: CreatureTrauma::default(),
+            severed_arm: false,
+            detached_saber_attach: None,
+            blocking_s: 0.0,
+            guard_broken_s: 0.0,
+            light_hits_taken_streak: 0,
+            blocked_light_streak: 0,
+            time_since_hit_s: 10.0,
+            knockback_vel: Vec3::ZERO,
+            knockback_s: 0.0,
+            knockback_flinch_s: 0.0,
+            dead_respawn_s: None,
+            lightning_beam_s: 0.0,
+            telegraph_vfx_active: false,
+            getup_s: 0.0,
+            duel_attack: None,
+            duel_cooldown_s: 1.0,
+            evade_cd_s: 0.0,
+            evade_anim_s: 0.0,
+            strafe_dir: 1.0,
+            strafe_timer_s: 1.5,
+            attack_counter: 0,
+            is_module_hostile: true,
+            aggro: EnemyAggroState::Idle,
+            reaggro_grace_s: 0.0,
+            return_stuck_s: 0.0,
+            memory: EnemyEncounterMemory::default(),
+            remembered_banner_shown: false,
+            live_torso_anchor: e_pos + Vec3::Z * 0.62,
+            dark_fury_active: false,
+            dark_fury_triggered: false,
+            furnace_droid: None,
+        });
+        for _ in 0..15 {
+            pt.step_sparring_enemies(1.0 / 30.0, &mut scene, &mut play);
+        }
+        assert_eq!(
+            pt.enemies[0].aggro,
+            EnemyAggroState::Idle,
+            "Stealthed Exile at 9 m must NOT be auto-discovered by Peragus Mining Droids!"
+        );
+        assert!(pt.pc_stealth_active);
+
+        // 5. Level 3 Blaster Rifle Marksman Sniper basic `X` shots do NOT crit 95% of the time or one-shot every droid!
+        pt.pc_stealth_active = false;
+        pt.weapon_kind = WeaponKind::BlasterRifle;
+        pt.blaster_state.set_mode(BlasterMode::BlasterRifle);
+        pt.active_style = ActiveStyle::Blaster(BlasterDiscipline::MarksmanSniper);
+        let mut crits = 0usize;
+        let mut non_crits = 0usize;
+        let scale = campaign_player_damage_scale(3, 12);
+        for _ in 0..20 {
+            pt.blaster_state.reset();
+            pt.active_bolts.clear();
+            pt.fire_player_blaster_light(Some(&mut scene), Some(&mut play));
+            if let Some(b) = pt.active_bolts.last() {
+                let scaled = ((b.base_dmg as f32) * scale).round() as i32;
+                if b.is_crit {
+                    crits += 1;
+                } else {
+                    non_crits += 1;
+                    assert!(
+                        scaled < 12,
+                        "Non-crit Lv3 Blaster Rifle shot on 12 HP Peragus droid must NOT one-shot (got {scaled} dmg)"
+                    );
+                }
+            }
+        }
+        assert!(
+            non_crits >= 8 && crits >= 2,
+            "Marksman Sniper basic shots must have real non-crits AND tactical crits, not 95% auto-crit (crits={crits}, non_crits={non_crits})"
+        );
+
+        // 6. Force Shock (Tier 1 Lightning, costs FP) MUST hit decisively harder than a basic blaster/mining laser!
+        pt.stats.level = 3;
+        pt.stats.wis_base = 14;
+        pt.stats.force_tiers.lightning = 1;
+        let raw_shock = pt.stats.force_lightning_damage();
+        let force_scale = (scale * 2.15).clamp(0.36, 0.78) * 1.25; // electrical overload vs droids
+        let shock_vs_droid = ((raw_shock as f32) * force_scale).round() as i32;
+        let basic_pistol_noncrit = ((17.0 + 6.0) * scale).round() as i32;
+        assert!(
+            shock_vs_droid >= basic_pistol_noncrit * 3,
+            "Force Shock vs droid ({shock_vs_droid} dmg) must vastly outhit a basic blaster/mining laser ({basic_pistol_noncrit} dmg)!"
+        );
     }
 }

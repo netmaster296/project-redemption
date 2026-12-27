@@ -712,23 +712,24 @@ fn collect_party_consumables(
         };
         if is_grenade {
             let name = item_display_name(server, it, &resref);
-            let fallback_icon = if resref.contains("ion") || it.base_item == 34 {
+            let name_lo = name.to_ascii_lowercase();
+            let fallback_icon = if resref.contains("ion") || name_lo.contains("ion") || it.base_item == 34 {
                 "iw_iongren_001"
-            } else if resref.contains("therm") || it.base_item == 27 {
-                "iw_thermdet_001"
-            } else if resref.contains("cryo") || it.base_item == 32 {
-                "iw_cryobgren_001"
-            } else if resref.contains("fire") || resref.contains("plasma") || it.base_item == 33 {
-                "iw_firegren_001"
-            } else if resref.contains("sonic") || matches!(it.base_item, 30 | 97) {
+            } else if resref.contains("sonic") || name_lo.contains("sonic") || matches!(it.base_item, 30 | 97) {
                 "iw_sonicgren_001"
-            } else if resref.contains("pois") || it.base_item == 28 {
+            } else if resref.contains("cryo") || name_lo.contains("cryo") || it.base_item == 32 {
+                "iw_cryobgren_001"
+            } else if resref.contains("fire") || resref.contains("plasma") || name_lo.contains("plasma") || it.base_item == 33 {
+                "iw_firegren_001"
+            } else if resref.contains("therm") || name_lo.contains("therm") || it.base_item == 27 {
+                "iw_thermdet_001"
+            } else if resref.contains("pois") || name_lo.contains("pois") || it.base_item == 28 {
                 "iw_poisngren_001"
-            } else if resref.contains("adhsv") || resref.contains("adhes") || it.base_item == 31 {
+            } else if resref.contains("adhsv") || resref.contains("adhes") || name_lo.contains("adhes") || it.base_item == 31 {
                 "iw_adhsvgren_001"
-            } else if resref.contains("flash") || it.base_item == 29 {
+            } else if resref.contains("flash") || name_lo.contains("flash") || it.base_item == 29 {
                 "iw_flashgren_001"
-            } else if resref.contains("stun") || resref.contains("concuss") || it.base_item == 26 {
+            } else if resref.contains("stun") || resref.contains("concuss") || name_lo.contains("concuss") || it.base_item == 26 {
                 "iw_stungren_001"
             } else {
                 "iw_fraggren_001"
@@ -3211,6 +3212,7 @@ impl Viewer {
                 self.sim_snap_dirty = true;
             }
         }
+        let prev_pad = self.pad_last;
         self.pad_last = frame;
         let (next_triggers, (lt_pressed, rt_pressed)) = step_triggers(self.pad_triggers_down, frame.triggers);
         self.pad_triggers_down = next_triggers;
@@ -3231,7 +3233,23 @@ impl Viewer {
             let drive = gamepad::drive_input(&frame);
             return PadStep { drive, look: gamepad::look_input(&frame), walk: drive != (0.0, 0.0) && (drive.0.abs() < 0.75 && drive.1.abs() < 0.75) };
         }
-        for event in gamepad::menu_events(class, &records, false) {
+        let mut pad_events = gamepad::menu_events(class, &records, false);
+        // Let Left Stick edges also navigate menus, Level Up, Workbench, Lab Station, and dialogs
+        // alongside the D-Pad so players using either stick or D-Pad never get stuck in a UI!
+        if matches!(class, Class::Gui | Class::Dialog) {
+            const STICK_THRESH: f32 = 0.62;
+            if frame.left.0 <= -STICK_THRESH && prev_pad.left.0 > -STICK_THRESH && !pad_events.contains(&0x2f) {
+                pad_events.push(0x2f);
+            } else if frame.left.0 >= STICK_THRESH && prev_pad.left.0 < STICK_THRESH && !pad_events.contains(&0x30) {
+                pad_events.push(0x30);
+            }
+            if frame.left.1 >= STICK_THRESH && prev_pad.left.1 < STICK_THRESH && !pad_events.contains(&0x31) {
+                pad_events.push(0x31);
+            } else if frame.left.1 <= -STICK_THRESH && prev_pad.left.1 > -STICK_THRESH && !pad_events.contains(&0x32) {
+                pad_events.push(0x32);
+            }
+        }
+        for event in pad_events {
             let key = match class {
                 Class::Gui | Class::Dialog => match event {
                     0x27 => KeyCode::Enter,
