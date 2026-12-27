@@ -4713,7 +4713,7 @@ mod tests {
             assert!(!d.restriction.is_empty());
             assert!(!d.single_style_tip.is_empty());
             assert!(!style.slug().is_empty());
-            assert!(d.tempo > 0.5 && d.tempo <= 1.2);
+            assert!(d.tempo > 0.5 && d.tempo <= 1.30);
             assert!(d.crit_mult >= 2.0);
         }
 

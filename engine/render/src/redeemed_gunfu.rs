@@ -2436,11 +2436,11 @@ mod tests {
         // Step-3 Gun-Fu combo (X -> X -> Y) triggers Sniper Shot automatically without holding Y!
         st.reset();
         assert!(st.fire_light(4.0, 0, 7.0, false, 0).is_some());
-        let _ = st.tick(0.5);
-        assert!(st.fire_light(4.5, 0, 7.0, false, 0).is_some());
-        let _ = st.tick(0.5);
+        let _ = st.tick(0.55);
+        assert!(st.fire_light(4.55, 0, 7.0, false, 0).is_some());
+        let _ = st.tick(0.55);
         assert_eq!(st.combo_step, 2);
-        let step3 = st.fire_heavy(5.0, 1, 2, 7.0, false, false).expect("step-3 sniper");
+        let step3 = st.fire_heavy(5.10, 1, 2, 7.0, false, false).expect("step-3 sniper");
         assert_eq!(step3.kind, BlasterShotKind::SniperShot);
         assert_eq!(step3.crit_threat_mult, 3);
     }
