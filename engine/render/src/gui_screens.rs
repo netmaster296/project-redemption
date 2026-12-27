@@ -641,26 +641,45 @@ impl Options {
     pub fn new(w: &mut MemWorld<ResHost>) -> Res<Options> {
         let loads: Vec<(&str, u32)> = OPTIONS_LOADS.iter().map(|t| (*t, 1)).collect();
         let mut p = gui_menu::build(w, "optionsingame_p", &loads)?;
-        // Add a native-styled "Mods" button directly beneath BTN_QUIT using the exact
-        // vertical pitch between BTN_SOUND and BTN_QUIT (422..454 px, clear of LBL_BAR3 at 505 px)
-        // so players can toggle Redeemed Combat ON/OFF live from the in-game Options menu.
+        // Add side-by-side "Redemption" and "Mods" buttons directly beneath BTN_QUIT using the
+        // exact vertical pitch between BTN_SOUND and BTN_QUIT (462..494 px, clear of LBL_BAR3 at
+        // 505 px) so players can open KOTOR II // Redemption settings OR toggle Mods live from the
+        // original in-game Options menu.
         if let (Some(btn_sound), Some(btn_quit)) = (p.get("BTN_SOUND"), p.get("BTN_QUIT")) {
             let s_ext = gui_menu::extent_of(w, btn_sound + control::EXTENT)?;
             let q_ext = gui_menu::extent_of(w, btn_quit + control::EXTENT)?;
             let pitch = (q_ext[1] - s_ext[1]).max(q_ext[3] + 4);
-            let mods_ext = [q_ext[0], q_ext[1] + pitch, q_ext[2], q_ext[3]];
+            let row_y = q_ext[1] + pitch;
+            let gap = 8;
+            let left_w = (q_ext[2] - gap) / 2;
+            let right_w = q_ext[2] - gap - left_w;
+            let red_ext = [q_ext[0], row_y, left_w, q_ext[3]];
+            let mods_ext = [q_ext[0] + left_w + gap, row_y, right_w, q_ext[3]];
+
+            let btn_red = w.new_control(Class::Button)?;
+            let red_at = gui_menu::put_extent(w, red_ext)?;
+            w.vcall(btn_red, gui_menu::V_INITIALIZE_LIKE, &[red_at, btn_sound, 1f32.to_bits()])?;
+            gui_menu::set_text_at(w, gui_menu::text_params(Class::Button, btn_red), b"Redemption")?;
+            w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[btn_red])?;
+
             let btn_mods = w.new_control(Class::Button)?;
             let ext_at = gui_menu::put_extent(w, mods_ext)?;
             w.vcall(btn_mods, gui_menu::V_INITIALIZE_LIKE, &[ext_at, btn_sound, 1f32.to_bits()])?;
             gui_menu::set_text_at(w, gui_menu::text_params(Class::Button, btn_mods), b"Mods")?;
             w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[btn_mods])?;
-            // Link vertical keyboard/gamepad navigation cleanly between Quit and Mods.
-            w.w32(btn_quit + navigable::DOWN, btn_mods)?;
+
+            // Link keyboard/gamepad navigation cleanly between Quit, Redemption, and Mods.
+            w.w32(btn_quit + navigable::DOWN, btn_red)?;
+            w.w32(btn_red + navigable::UP, btn_quit)?;
+            w.w32(btn_red + navigable::DOWN, 0)?;
+            w.w32(btn_red + navigable::LEFT, 0)?;
+            w.w32(btn_red + navigable::RIGHT, btn_mods)?;
             w.w32(btn_mods + navigable::UP, btn_quit)?;
             w.w32(btn_mods + navigable::DOWN, 0)?;
-            w.w32(btn_mods + navigable::LEFT, 0)?;
+            w.w32(btn_mods + navigable::LEFT, btn_red)?;
             w.w32(btn_mods + navigable::RIGHT, 0)?;
             w.reset_scratch();
+            p.controls.push(("BTN_REDEMPTION".to_string(), Class::Button, btn_red));
             p.controls.push(("BTN_MODS".to_string(), Class::Button, btn_mods));
         }
         let desc = TextBox::new(w, p.get("LB_DESC").unwrap_or(0))?;
@@ -668,6 +687,12 @@ impl Options {
     }
 
     fn describe(&mut self, w: &mut MemWorld<ResHost>, tag: &str) -> Res<()> {
+        if tag == "BTN_REDEMPTION" {
+            return self.desc.set(
+                w,
+                b"Open the KOTOR II // Redemption menu to customize combat controls, gamepad layout, difficulty balance, and HUD options.",
+            );
+        }
         if tag == "BTN_MODS" {
             return self.desc.set(
                 w,
@@ -692,7 +717,7 @@ impl Screen for Options {
             w.reset_scratch();
         }
         self.describe(w, "BTN_LOADGAME")?;
-        cx.log.push("options: load, save, gameplay, feedback, autopause, graphics, sound, mods, quit".into());
+        cx.log.push("options: load, save, gameplay, feedback, autopause, graphics, sound, redemption, mods, quit".into());
         Ok(())
     }
 
@@ -700,6 +725,9 @@ impl Screen for Options {
         let tag = self.p.tag(c).unwrap_or("").to_string();
         if tag == "BTN_EXIT" {
             return Ok(Act::Close);
+        }
+        if tag == "BTN_REDEMPTION" {
+            return Ok(Act::OpenRedemptionMenu);
         }
         // Load Game and Save Game: the save and load screen (gui_saveload.rs).
         if tag == "BTN_LOADGAME" || tag == "BTN_SAVEGAME" {

@@ -342,5 +342,55 @@ mod tests {
 
         // Shots parallel to or stopping before the wall pass freely.
         assert!(scene.projectile_ray(Vec3::new(0.0, 0.0, 1.0), Vec3::new(2.5, 0.0, 1.0)).is_none());
+
+        // Solid hangar deck floor at z = 0.0 occludes particles/embers beneath the floor from camera above.
+        scene.items.push(DrawItem {
+            instance: inst_idx,
+            node: 0,
+            name: "hangar_floor".into(),
+            geometry: Rc::new(Geometry {
+                positions: vec![
+                    [-5.0, -5.0, 0.0],
+                    [5.0, -5.0, 0.0],
+                    [5.0, 5.0, 0.0],
+                    [-5.0, 5.0, 0.0],
+                ],
+                normals: vec![[0.0, 0.0, 1.0]; 4],
+                uv0: vec![[0.0, 0.0]; 4],
+                uv1: vec![[0.0, 0.0]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            }),
+            skin: None,
+            material: Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::ZERO,
+                alpha: 1.0,
+                diffuse_texture: None,
+                lightmap: None,
+                envmap: None,
+                blending: Blend::Opaque,
+                water_alpha: 1.0,
+                transparency_hint: 0,
+                background: false,
+                uv_scroll: None,
+                flipbook: None,
+                two_sided: false,
+            },
+            is_object: false,
+            affected_by_fog: true,
+            dangly: None,
+            grass: None,
+            tweak: None,
+        });
+        let cam_above = Vec3::new(0.0, 0.0, 2.5);
+        assert!(
+            scene.projectile_ray(cam_above, Vec3::new(0.0, 0.0, -1.5)).is_some(),
+            "Solid hangar floor must block LOS to embers below the floor!"
+        );
+        assert!(
+            scene.projectile_ray(cam_above, Vec3::new(0.0, 0.0, 0.8)).is_none(),
+            "Visible embers above floor in direct camera LOS must remain unoccluded!"
+        );
     }
 }

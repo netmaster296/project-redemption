@@ -4185,9 +4185,43 @@ impl SparringEnemy {
         self.active && self.dead_respawn_s.is_none() && self.hp > 0
     }
 
+    /// Low-intelligence industrial / mining / labor / sentry droids (Peragus Mark I/II mining
+    /// droids, excavation droids, maintenance droids) stand their ground and shoot rather than
+    /// tactically kiting backward like HK-50 assassins or Mandalorian commandos.
+    fn is_low_intel_mining_droid(&self) -> bool {
+        if !self.is_droid || self.is_boss {
+            return false;
+        }
+        let lo = self.name.to_ascii_lowercase();
+        if lo.contains("hk")
+            || lo.contains("assassin")
+            || lo.contains("war droid")
+            || lo.contains("wardroid")
+            || lo.contains("boss")
+            || lo.contains("prototype")
+        {
+            return false;
+        }
+        lo.contains("mining")
+            || lo.contains("excavat")
+            || lo.contains("mark i")
+            || lo.contains("mark ii")
+            || lo.contains("mk i")
+            || lo.contains("mk ii")
+            || lo.contains("utility")
+            || lo.contains("labor")
+            || lo.contains("maintenance")
+            || lo.contains("sentry")
+    }
+
     fn effective_intelligence(&self, difficulty: f32) -> f32 {
+        let base_intel = if self.is_low_intel_mining_droid() {
+            0.32
+        } else {
+            self.archetype.base_intelligence()
+        };
         effective_enemy_intelligence(
-            self.archetype.base_intelligence(),
+            base_intel,
             difficulty,
             self.memory.survived_encounters,
         )
@@ -4369,6 +4403,7 @@ pub fn display_controller_name(raw_name: &str, ids: Option<(u16, u16)>) -> Strin
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PadBind {
+    None,
     A,
     B,
     X,
@@ -4397,6 +4432,7 @@ impl PadBind {
 
     pub fn token(self) -> &'static str {
         match self {
+            Self::None => "None",
             Self::A => "A",
             Self::B => "B",
             Self::X => "X",
@@ -4418,6 +4454,7 @@ impl PadBind {
 
     pub fn badge(self) -> &'static str {
         match self {
+            Self::None => "UNBOUND",
             Self::A => "A",
             Self::B => "B",
             Self::X => "X",
@@ -4439,6 +4476,7 @@ impl PadBind {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "none" | "unbound" | "" => Some(Self::None),
             "a" | "south" => Some(Self::A),
             "b" | "east" => Some(Self::B),
             "x" | "west" => Some(Self::X),
@@ -4461,6 +4499,7 @@ impl PadBind {
 
     pub fn is_down(self, frame: &PadFrame) -> bool {
         match self {
+            Self::None => false,
             Self::A => frame.pressed(pad_btn::A),
             Self::B => frame.pressed(pad_btn::B),
             Self::X => frame.pressed(pad_btn::X),
@@ -4573,8 +4612,10 @@ impl PadAction {
             Self::FormNext => PadBind::RB,
             Self::ToggleUnarmed => PadBind::DPadDown,
             Self::HitstopPulse => PadBind::DPadUp,
-            Self::ControlsMenu => PadBind::Start,
-            Self::FreeCamera => PadBind::Back,
+            // Controller Start opens the original KOTOR II menu (with Options -> Redemption);
+            // Controller Back toggles Pause (like Spacebar) rather than Free Camera.
+            Self::ControlsMenu => PadBind::None,
+            Self::FreeCamera => PadBind::None,
         }
     }
 }
@@ -4922,8 +4963,126 @@ impl AudioSettings {
     }
 }
 
+/// Current schema version for `redeemed_controls.toml` (v2 migrates legacy `Start`/`Back`
+/// defaults to `None` so controller Start opens KOTOR II's original menu and Back toggles Pause).
+const CONTROLS_CONFIG_VERSION: u32 = 2;
+
+fn lightsaber_form_token(f: LightsaberForm) -> &'static str {
+    match f {
+        LightsaberForm::ShiiCho => "shiicho",
+        LightsaberForm::Makashi => "makashi",
+        LightsaberForm::Soresu => "soresu",
+        LightsaberForm::Ataru => "ataru",
+        LightsaberForm::Shien => "shien",
+        LightsaberForm::Niman => "niman",
+        LightsaberForm::Juyo => "juyo",
+    }
+}
+
+fn parse_lightsaber_form_token(s: &str) -> Option<LightsaberForm> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "shiicho" | "shii_cho" | "form1" | "1" => Some(LightsaberForm::ShiiCho),
+        "makashi" | "form2" | "2" => Some(LightsaberForm::Makashi),
+        "soresu" | "form3" | "3" => Some(LightsaberForm::Soresu),
+        "ataru" | "form4" | "4" => Some(LightsaberForm::Ataru),
+        "shien" | "djemso" | "form5" | "5" => Some(LightsaberForm::Shien),
+        "niman" | "form6" | "6" => Some(LightsaberForm::Niman),
+        "juyo" | "vaapad" | "form7" | "7" => Some(LightsaberForm::Juyo),
+        _ => None,
+    }
+}
+
+fn non_jedi_discipline_token(m: NonJediDiscipline) -> &'static str {
+    match m {
+        NonJediDiscipline::VanguardPower => "power",
+        NonJediDiscipline::SkirmisherFlurry => "flurry",
+        NonJediDiscipline::DirtyDuelistCrit => "crit",
+    }
+}
+
+fn parse_non_jedi_discipline_token(s: &str) -> Option<NonJediDiscipline> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "power" | "vanguard" | "vanguard_power" => Some(NonJediDiscipline::VanguardPower),
+        "flurry" | "skirmisher" | "skirmisher_flurry" => Some(NonJediDiscipline::SkirmisherFlurry),
+        "crit" | "critical" | "dirty_duelist" | "dirty_duelist_crit" => {
+            Some(NonJediDiscipline::DirtyDuelistCrit)
+        }
+        _ => None,
+    }
+}
+
+fn unarmed_discipline_token(u: UnarmedDiscipline) -> &'static str {
+    match u {
+        UnarmedDiscipline::EchaniBoxing => "echani",
+        UnarmedDiscipline::WingChunCenterline => "wing_chun",
+        UnarmedDiscipline::TempestCapoeira => "capoeira",
+        UnarmedDiscipline::TerasKasiEightLimbs => "teras_kasi",
+    }
+}
+
+fn parse_unarmed_discipline_token(s: &str) -> Option<UnarmedDiscipline> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "echani" | "echani_boxing" => Some(UnarmedDiscipline::EchaniBoxing),
+        "wing_chun" | "wingchun" => Some(UnarmedDiscipline::WingChunCenterline),
+        "capoeira" | "tempest_capoeira" => Some(UnarmedDiscipline::TempestCapoeira),
+        "teras_kasi" | "teraskasi" => Some(UnarmedDiscipline::TerasKasiEightLimbs),
+        _ => None,
+    }
+}
+
+fn blaster_discipline_token(b: BlasterDiscipline) -> &'static str {
+    match b {
+        BlasterDiscipline::GunslingerFan => "gunslinger",
+        BlasterDiscipline::MarksmanSniper => "sniper",
+        BlasterDiscipline::VanguardSuppress => "suppress",
+    }
+}
+
+fn parse_blaster_discipline_token(s: &str) -> Option<BlasterDiscipline> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "gunslinger" | "gunslinger_fan" => Some(BlasterDiscipline::GunslingerFan),
+        "sniper" | "marksman" | "marksman_sniper" => Some(BlasterDiscipline::MarksmanSniper),
+        "suppress" | "vanguard_suppress" => Some(BlasterDiscipline::VanguardSuppress),
+        _ => None,
+    }
+}
+
+/// Only smarter ranged adversaries (HK-50s, Mandalorians, Sith troopers with tactical intelligence
+/// `>= 0.62`) kite backward when rushed inside melee range; industrial mining droids stand and fire.
+#[inline]
+pub(crate) fn should_ranged_enemy_kite(eff_intel: f32, is_low_intel_mining_droid: bool) -> bool {
+    !is_low_intel_mining_droid && eff_intel >= 0.62
+}
+
+#[inline]
+fn vfx_cell_key(pt: Vec3) -> (i32, i32, i32) {
+    const CELL: f32 = 0.55;
+    (
+        (pt.x / CELL).floor() as i32,
+        (pt.y / CELL).floor() as i32,
+        (pt.z / CELL).floor() as i32,
+    )
+}
+
+/// Returns `true` when solid world geometry (floors, ceilings, walls, closed doors, placeables)
+/// lies strictly between `cam_pos` and world VFX point `pt`, preventing particles (such as the
+/// Prototype Mining Droid's embers/sparks) from bleeding through floors or walls.
+pub(crate) fn is_world_vfx_occluded(scene: &Scene, cam_pos: Vec3, pt: Vec3) -> bool {
+    let delta = pt - cam_pos;
+    let dist = delta.length();
+    if !dist.is_finite() || dist <= 0.35 {
+        return false;
+    }
+    if let Some((hit, _)) = scene.projectile_ray(cam_pos, pt) {
+        (hit - cam_pos).length() < dist - 0.18
+    } else {
+        false
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ControlsConfig {
+    pub config_version: u32,
     pub pad: HashMap<PadAction, PadBind>,
     pub keys: HashMap<KeyAction, KeyCode>,
     pub audio: AudioSettings,
@@ -4937,6 +5096,11 @@ pub struct ControlsConfig {
     pub gore_enabled: bool,
     /// Toggleable verbose testing/telemetry HUD (`Tab 7: ARENA`, default `false` for clean minimal UI).
     pub verbose_hud: bool,
+    /// Persisted preferred combat styles (so choosing `CRIT`, `FLURRY`, `Ataru`, etc. is always remembered!).
+    pub preferred_lightsaber_form: LightsaberForm,
+    pub preferred_non_jedi_discipline: NonJediDiscipline,
+    pub preferred_unarmed_discipline: UnarmedDiscipline,
+    pub preferred_blaster_discipline: BlasterDiscipline,
 }
 
 impl Default for ControlsConfig {
@@ -4944,6 +5108,7 @@ impl Default for ControlsConfig {
         let pad = PadAction::ALL.into_iter().map(|a| (a, a.default_bind())).collect();
         let keys = KeyAction::ALL.into_iter().map(|a| (a, a.default_key())).collect();
         Self {
+            config_version: CONTROLS_CONFIG_VERSION,
             pad,
             keys,
             audio: AudioSettings::default(),
@@ -4952,6 +5117,10 @@ impl Default for ControlsConfig {
             training_opponent: TrainingOpponentChoice::TrainingDummy,
             gore_enabled: true,
             verbose_hud: false,
+            preferred_lightsaber_form: LightsaberForm::ShiiCho,
+            preferred_non_jedi_discipline: NonJediDiscipline::VanguardPower,
+            preferred_unarmed_discipline: UnarmedDiscipline::EchaniBoxing,
+            preferred_blaster_discipline: BlasterDiscipline::GunslingerFan,
         }
     }
 }
@@ -4967,6 +5136,9 @@ impl ControlsConfig {
 
     #[cfg(test)]
     pub fn pad_action_for(&self, bind: PadBind) -> Option<PadAction> {
+        if bind == PadBind::None {
+            return None;
+        }
         PadAction::ALL.into_iter().find(|&a| self.pad_bind(a) == bind)
     }
 
@@ -4975,7 +5147,9 @@ impl ControlsConfig {
         if old == new_bind {
             return;
         }
-        if let Some(other) = PadAction::ALL.into_iter().find(|&a| a != action && self.pad_bind(a) == new_bind) {
+        if new_bind != PadBind::None
+            && let Some(other) = PadAction::ALL.into_iter().find(|&a| a != action && self.pad_bind(a) == new_bind)
+        {
             self.pad.insert(other, old);
         }
         self.pad.insert(action, new_bind);
@@ -4999,7 +5173,7 @@ impl ControlsConfig {
     pub fn to_toml(&self) -> String {
         let mut out = String::new();
         out.push_str("# Redeemed KOTOR Combat Engine V2 Controls & Keybinds\n");
-        out.push_str("# Auto-saved by redemption 7-Tab Overlay (Start / Tab / F1)\n\n");
+        out.push_str("# Auto-saved by KOTOR II // Redemption Overlay (Options -> Redemption / Tab)\n\n");
         out.push_str("[gamepad]\n");
         for action in PadAction::ALL {
             out.push_str(&format!("{} = \"{}\"\n", action.config_key(), self.pad_bind(action).token()));
@@ -5019,15 +5193,21 @@ impl ControlsConfig {
             out.push_str(&format!("slot_{i} = \"{}\"\n", p.token()));
         }
         out.push_str("\n[combat]\n");
+        out.push_str(&format!("config_version = {}\n", CONTROLS_CONFIG_VERSION));
         out.push_str(&format!("difficulty = {:.2}\n", self.combat_difficulty.clamp(DIFFICULTY_MIN, DIFFICULTY_MAX)));
         out.push_str(&format!("training_opponent = \"{}\"\n", self.training_opponent.config_key()));
         out.push_str(&format!("gore_enabled = {}\n", self.gore_enabled));
         out.push_str(&format!("verbose_hud = {}\n", self.verbose_hud));
+        out.push_str(&format!("preferred_lightsaber_form = \"{}\"\n", lightsaber_form_token(self.preferred_lightsaber_form)));
+        out.push_str(&format!("preferred_non_jedi_discipline = \"{}\"\n", non_jedi_discipline_token(self.preferred_non_jedi_discipline)));
+        out.push_str(&format!("preferred_unarmed_discipline = \"{}\"\n", unarmed_discipline_token(self.preferred_unarmed_discipline)));
+        out.push_str(&format!("preferred_blaster_discipline = \"{}\"\n", blaster_discipline_token(self.preferred_blaster_discipline)));
         out
     }
 
     pub fn from_toml(text: &str) -> Self {
         let mut cfg = Self::default();
+        let mut loaded_version: u32 = 1;
         let mut section = "";
         for raw in text.lines() {
             let line = raw.split('#').next().unwrap_or("").trim();
@@ -5081,7 +5261,11 @@ impl ControlsConfig {
                     }
                 }
                 "combat" => {
-                    if key == "difficulty"
+                    if key == "config_version"
+                        && let Ok(ver) = val.parse::<u32>()
+                    {
+                        loaded_version = ver;
+                    } else if key == "difficulty"
                         && let Ok(d) = val.parse::<f32>()
                         && d.is_finite()
                     {
@@ -5094,11 +5278,38 @@ impl ControlsConfig {
                         cfg.gore_enabled = !matches!(val.to_ascii_lowercase().as_str(), "false" | "0" | "off" | "no");
                     } else if key == "verbose_hud" {
                         cfg.verbose_hud = matches!(val.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
+                    } else if key == "preferred_lightsaber_form"
+                        && let Some(f) = parse_lightsaber_form_token(val)
+                    {
+                        cfg.preferred_lightsaber_form = f;
+                    } else if key == "preferred_non_jedi_discipline"
+                        && let Some(m) = parse_non_jedi_discipline_token(val)
+                    {
+                        cfg.preferred_non_jedi_discipline = m;
+                    } else if key == "preferred_unarmed_discipline"
+                        && let Some(u) = parse_unarmed_discipline_token(val)
+                    {
+                        cfg.preferred_unarmed_discipline = u;
+                    } else if key == "preferred_blaster_discipline"
+                        && let Some(b) = parse_blaster_discipline_token(val)
+                    {
+                        cfg.preferred_blaster_discipline = b;
                     }
                 }
                 _ => {}
             }
         }
+        // Migrate pre-v2 configs where `controls_menu = "Menu"` (Start) and `free_camera = "View"` (Back)
+        // so Start opens KOTOR II's original menu and Back toggles Pause cleanly out of the box.
+        if loaded_version < 2 {
+            if cfg.pad_bind(PadAction::ControlsMenu) == PadBind::Start {
+                cfg.pad.insert(PadAction::ControlsMenu, PadBind::None);
+            }
+            if cfg.pad_bind(PadAction::FreeCamera) == PadBind::Back {
+                cfg.pad.insert(PadAction::FreeCamera, PadBind::None);
+            }
+        }
+        cfg.config_version = CONTROLS_CONFIG_VERSION;
         cfg
     }
 
@@ -7188,6 +7399,8 @@ pub struct RedeemedPlaytest {
     /// Playable Droid Combat Kit timers & state (operates cleanly at `0 FP` with native droid animations!).
     droid_light_cd_s: f32,
     droid_heavy_cd_s: f32,
+    droid_fire_face_lock_s: f32,
+    droid_fire_facing: f32,
     droid_dash_s: f32,
     droid_dash_cd_s: f32,
     droid_dash_vel: Vec2,
@@ -7196,6 +7409,9 @@ pub struct RedeemedPlaytest {
     /// Active Flamethrower burn DoTs: `(enemy_idx, remaining_s, tick_accum_s)`.
     droid_flamethrower_burns: Vec<(usize, f32, f32)>,
     droid_last_move_label: String,
+    /// Cached world-space camera position & spatial solid-surface LOS table for 2D-projected world VFX.
+    last_camera_pos: Option<Vec3>,
+    vfx_visibility_cache: HashMap<(i32, i32, i32), bool>,
     /// Live diegetic world interact prompt synced from `Overlay::nearest_interact_prompt` -> `PlaytestHook::set_interact_prompt`.
     interact_prompt: Option<(String, String)>,
     saber_ignited: bool,
@@ -10201,7 +10417,10 @@ impl RedeemedPlaytest {
         let catalog = pack.build_catalog(&chain)?;
         let walkmesh = build_walkmesh_clamp(play);
 
-        let initial_form = LightsaberForm::ShiiCho;
+        let initial_form = controls.preferred_lightsaber_form;
+        let initial_non_jedi = controls.preferred_non_jedi_discipline;
+        let initial_unarmed = controls.preferred_unarmed_discipline;
+        let initial_blaster = controls.preferred_blaster_discipline;
         let (build_profile, weapon_kind, initial_wield, active_style, active_preset) = if in_khoonda_arena {
             let mut bp = build_preset(BuildPresetId::JediGuardianDuelist);
             bp.alignment = 50; // Neutral alignment in combat for now
@@ -10215,20 +10434,20 @@ impl RedeemedPlaytest {
             )
         } else {
             // Campaign mode (e.g. Peragus `101per`): stay faithful to the live PC's equipped weapon
-            // (Unarmed / Plasma Torch / Vibroblade) until `apply_sim_snapshot_inner` syncs full stats!
+            // (Unarmed / Plasma Torch / Vibroblade) while honoring remembered combat style!
             let (wk, wield, style) = if has_saber_mesh {
                 (WeaponKind::LightsaberSingle, WeaponWield::OneHand, ActiveStyle::Lightsaber(initial_form))
             } else if saber_instance.is_some() {
                 (
                     WeaponKind::MeleeOneHand,
                     WeaponWield::OneHand,
-                    ActiveStyle::NonJediMelee(NonJediDiscipline::VanguardPower),
+                    ActiveStyle::NonJediMelee(initial_non_jedi),
                 )
             } else {
                 (
                     WeaponKind::Unarmed,
                     WeaponWield::UnarmedStyle,
-                    ActiveStyle::Unarmed(UnarmedDiscipline::EchaniBoxing),
+                    ActiveStyle::Unarmed(initial_unarmed),
                 )
             };
             let bp = ClassBuildProfile {
@@ -10275,6 +10494,19 @@ impl RedeemedPlaytest {
         controller.set_animation_scale(anim_scale);
         controller.set_attack_rate_scale(stats.attack_rate_mult());
         controller.set_evade_distance_scale(stats.evade_distance_scale());
+        match active_style {
+            ActiveStyle::NonJediMelee(m) => {
+                controller
+                    .combo
+                    .set_melee_discipline_with_catalog(non_jedi_discipline_to_anim(m), &catalog);
+            }
+            ActiveStyle::Unarmed(u) => {
+                controller
+                    .combo
+                    .set_unarmed_style_with_catalog(unarmed_discipline_to_anim(u), &catalog);
+            }
+            _ => {}
+        }
 
         let base_loco_clip = if catalog.get("pause1").is_some() {
             "pause1".to_string()
@@ -10367,9 +10599,9 @@ impl RedeemedPlaytest {
             previous_equipped_weapon: weapon_kind,
             weapon_atk_bonus: 0,
             weapon_dmg_bonus: 0,
-            unarmed_discipline: UnarmedDiscipline::EchaniBoxing,
-            blaster_discipline: BlasterDiscipline::GunslingerFan,
-            non_jedi_discipline: NonJediDiscipline::VanguardPower,
+            unarmed_discipline: initial_unarmed,
+            blaster_discipline: initial_blaster,
+            non_jedi_discipline: initial_non_jedi,
             player_posture,
             flurry_shred_stacks: 0,
             flurry_shred_timer_s: 0.0,
@@ -10484,6 +10716,8 @@ impl RedeemedPlaytest {
             pc_non_humanoid_rig,
             droid_light_cd_s: 0.0,
             droid_heavy_cd_s: 0.0,
+            droid_fire_face_lock_s: 0.0,
+            droid_fire_facing: 0.0,
             droid_dash_s: 0.0,
             droid_dash_cd_s: 0.0,
             droid_dash_vel: Vec2::ZERO,
@@ -10491,6 +10725,8 @@ impl RedeemedPlaytest {
             droid_overdrive_s: 0.0,
             droid_flamethrower_burns: Vec::new(),
             droid_last_move_label: "Chassis Ready".to_string(),
+            last_camera_pos: None,
+            vfx_visibility_cache: HashMap::new(),
             interact_prompt: None,
             saber_ignited: false,
             saber_hidden_for_cast: false,
@@ -12515,7 +12751,22 @@ impl RedeemedPlaytest {
             self.stats.force_form = ForceForm::None;
         }
         if weapon_changed || can_use_style(self.active_style, self.weapon_kind, &elig).is_err() {
-            let fallback = elig.default_style_for(self.weapon_kind);
+            // Always honor the player's remembered combat style (e.g. `CRIT`, `FLURRY`, `Ataru`)
+            // across transitions, weapon re-syncs, and session reloads before falling back to defaults!
+            let preferred = if self.weapon_kind.is_unarmed() {
+                ActiveStyle::Unarmed(self.unarmed_discipline)
+            } else if self.weapon_kind.is_blaster() {
+                ActiveStyle::Blaster(self.blaster_discipline)
+            } else if self.weapon_kind.is_lightsaber() && elig.is_jedi() {
+                ActiveStyle::Lightsaber(self.last_form)
+            } else {
+                ActiveStyle::NonJediMelee(self.non_jedi_discipline)
+            };
+            let fallback = if can_use_style(preferred, self.weapon_kind, &elig).is_ok() {
+                preferred
+            } else {
+                elig.default_style_for(self.weapon_kind)
+            };
             if let ActiveStyle::Force(ffk) = fallback {
                 if self.stats.force_form == ForceForm::None {
                     self.stats.force_form = force_kind_to_form(ffk);
@@ -12554,6 +12805,9 @@ impl RedeemedPlaytest {
                     self.non_jedi_discipline = m;
                     self.saber_ignited = false;
                     self.controller.combo.set_wield(wield_for_weapon_kind(self.weapon_kind), &self.catalog);
+                    self.controller
+                        .combo
+                        .set_melee_discipline_with_catalog(non_jedi_discipline_to_anim(m), &self.catalog);
                 }
                 ActiveStyle::Force(_) => {}
             }
@@ -13260,6 +13514,7 @@ impl RedeemedPlaytest {
                 self.unarmed_discipline = next;
                 self.active_style = ActiveStyle::Unarmed(next);
                 self.stats.force_form = ForceForm::None;
+                self.persist_preferred_styles();
                 self.show_banner(format!("UNARMED // {}", self.active_style.descriptor().name), 1.6);
             } else {
                 self.show_banner("STYLE SWITCH COOLDOWN (0.55S)", 0.9);
@@ -13275,6 +13530,7 @@ impl RedeemedPlaytest {
             self.blaster_discipline = next;
             self.active_style = ActiveStyle::Blaster(next);
             self.stats.force_form = ForceForm::None;
+            self.persist_preferred_styles();
             self.show_banner(format!("GUN-FU // {}", self.active_style.descriptor().name), 1.6);
             return;
         }
@@ -13290,6 +13546,7 @@ impl RedeemedPlaytest {
             self.controller
                 .combo
                 .set_melee_discipline_with_catalog(non_jedi_discipline_to_anim(next), &self.catalog);
+            self.persist_preferred_styles();
             self.show_banner(format!("DISCIPLINE // {}", self.active_style.descriptor().name), 1.6);
             return;
         }
@@ -13537,6 +13794,7 @@ impl RedeemedPlaytest {
             };
             self.active_style = target_style;
             self.last_form = form;
+            self.persist_preferred_styles();
             self.saber_hidden_for_cast = false;
             self.saber_reignite_delay_s = 0.0;
             self.saber_ignited = true;
@@ -13619,13 +13877,17 @@ impl RedeemedPlaytest {
         let wield = wield_for_weapon_kind(kind);
         self.controller.combo.set_wield(wield, &self.catalog);
         let elig = self.build_profile.eligibility();
-        let style = if kind.is_lightsaber() && elig.is_jedi() {
-            let f = if can_use_style(ActiveStyle::Lightsaber(self.last_form), kind, &elig).is_ok() {
-                self.last_form
-            } else {
-                LightsaberForm::ShiiCho
-            };
-            ActiveStyle::Lightsaber(f)
+        let preferred = if kind.is_lightsaber() && elig.is_jedi() {
+            ActiveStyle::Lightsaber(self.last_form)
+        } else if kind.is_unarmed() {
+            ActiveStyle::Unarmed(self.unarmed_discipline)
+        } else if kind.is_blaster() {
+            ActiveStyle::Blaster(self.blaster_discipline)
+        } else {
+            ActiveStyle::NonJediMelee(self.non_jedi_discipline)
+        };
+        let style = if can_use_style(preferred, kind, &elig).is_ok() {
+            preferred
         } else {
             elig.default_style_for(kind)
         };
@@ -13712,6 +13974,28 @@ impl RedeemedPlaytest {
         println!("redeemed: {label} (wield={wield:?}, stance={stance})");
     }
 
+    /// Persists the player's currently chosen combat style (Lightsaber Form, Non-Jedi Melee
+    /// discipline such as `CRIT`/`FLURRY`/`POWER`, Unarmed, Blaster) into `redeemed_controls.toml`
+    /// so it is remembered cleanly across transitions, reloads, and launches.
+    fn persist_preferred_styles(&mut self) {
+        let changed = self.controls.preferred_lightsaber_form != self.last_form
+            || self.controls.preferred_non_jedi_discipline != self.non_jedi_discipline
+            || self.controls.preferred_unarmed_discipline != self.unarmed_discipline
+            || self.controls.preferred_blaster_discipline != self.blaster_discipline;
+        if !changed {
+            return;
+        }
+        self.controls.preferred_lightsaber_form = self.last_form;
+        self.controls.preferred_non_jedi_discipline = self.non_jedi_discipline;
+        self.controls.preferred_unarmed_discipline = self.unarmed_discipline;
+        self.controls.preferred_blaster_discipline = self.blaster_discipline;
+        self.menu.controls.preferred_lightsaber_form = self.last_form;
+        self.menu.controls.preferred_non_jedi_discipline = self.non_jedi_discipline;
+        self.menu.controls.preferred_unarmed_discipline = self.unarmed_discipline;
+        self.menu.controls.preferred_blaster_discipline = self.blaster_discipline;
+        let _ = self.controls.save(&self.pack.controls_path);
+    }
+
     /// Switches Form I–VII while keeping the caller's chosen armed/unarmed wield cleanly.
     fn select_form_with_wield(
         &mut self,
@@ -13730,6 +14014,7 @@ impl RedeemedPlaytest {
         let p_inst = play.as_deref().and_then(|p| p.instance);
         self.stop_active_lightning_beams(scene, p_inst);
         self.last_form = form;
+        self.persist_preferred_styles();
         let armed = !matches!(wield, WeaponWield::Unarmed | WeaponWield::UnarmedStyle);
         self.saber_ignited = armed;
         self.controller.combo.set_wield(wield, &self.catalog);
@@ -13777,6 +14062,7 @@ impl RedeemedPlaytest {
         println!("redeemed: stance -> {lbl} ({stance})");
     }
 
+    #[allow(dead_code)]
     pub fn cycle_form(&mut self, delta: i32, scene: &mut Scene, play: Option<&mut Play>) {
         if self.is_playable_droid() {
             return;
@@ -14038,11 +14324,16 @@ impl RedeemedPlaytest {
         self.wheel.open = false;
         self.v_wheel_held = false;
         self.lb_held = false;
+        self.lb_hold_s = 0.0;
+        self.lb_press_at = None;
         self.rb_held = false;
         self.rb_hold_s = 0.0;
         self.rb_press_at = None;
         self.rb_power_used = false;
+        self.lt_combo_used = false;
         self.menu.open = false;
+        self.droid_fire_face_lock_s = 0.0;
+        self.vfx_visibility_cache.clear();
         self.held_wasd = [false; 4];
         self.heavy_hold_active = false;
         self.heavy_hold_triggered_sniper = false;
@@ -14148,11 +14439,16 @@ impl RedeemedPlaytest {
         self.wheel.open = false;
         self.v_wheel_held = false;
         self.lb_held = false;
+        self.lb_hold_s = 0.0;
+        self.lb_press_at = None;
         self.rb_held = false;
         self.rb_hold_s = 0.0;
         self.rb_press_at = None;
         self.rb_power_used = false;
+        self.lt_combo_used = false;
         self.menu.open = false;
+        self.droid_fire_face_lock_s = 0.0;
+        self.vfx_visibility_cache.clear();
         self.held_wasd = [false; 4];
         self.heavy_hold_active = false;
         self.heavy_hold_triggered_sniper = false;
@@ -15292,8 +15588,9 @@ impl RedeemedPlaytest {
         }
     }
 
-    /// Playable Droid `X` Light Attack: rapid Droid Blaster / Stun Bolt from chassis emitter toward
-    /// locked/nearest target, respecting KOTOR II Droid DEX/BAB/crit rolls & native droid animations.
+    /// Playable Droid `X` Light Attack: balanced KOTOR II Droid Mining Laser / Blaster Bolt with
+    /// realistic fire cadence (`0.62 s`), authentic d20 Attack Roll vs Enemy Defense (visible wide
+    /// miss / `"DODGED"` evasion window), fair projectile speed (`19 m/s`), and steady aim facing!
     pub fn trigger_droid_blaster_light(
         &mut self,
         mut scene: Option<&mut Scene>,
@@ -15302,7 +15599,7 @@ impl RedeemedPlaytest {
         if self.player_dead || self.droid_light_cd_s > 0.0 {
             return false;
         }
-        self.droid_light_cd_s = 0.24;
+        self.droid_light_cd_s = 0.62;
         self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
         self.stats.out_of_combat_s = 0.0;
         self.clear_guard_for_action();
@@ -15321,25 +15618,65 @@ impl RedeemedPlaytest {
                 }
             }
         }
+        // Hold T3-M4's facing cleanly toward target briefly while firing so he never whips wildly
+        // back and forth between chassis turns and movement ticks.
+        self.droid_fire_facing = player_facing;
+        self.droid_fire_face_lock_s = 0.45;
+
         let dex_mod = CharacterCombatStats::ability_mod(self.stats.effective_dex());
         let bab = self.build_profile.base_attack_bonus();
         self.player_gun_shots_fired = self.player_gun_shots_fired.wrapping_add(1);
-        let crit_chance = (0.10 + (dex_mod.max(0) as f32) * 0.025).clamp(0.08, 0.45);
-        let roll_01 = ((self.player_gun_shots_fired.wrapping_mul(37).wrapping_add(13)) % 100) as f32 / 100.0;
-        let is_crit = self.guaranteed_counter_crit_s > 0.0 || roll_01 < crit_chance;
+        let d20 = ((self.player_gun_shots_fired.wrapping_mul(7).wrapping_add(11)) % 20) as i32 + 1;
+        let atk_total = d20 + bab + dex_mod + self.weapon_atk_bonus;
+        let (shot_hit, target_def) = if let Some(idx) = target_idx
+            && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
+        {
+            // Mobile / agile enemies gain +2 Defense to dodge incoming mining laser bolts.
+            let dodge_bonus = if e.stun_s > 0.0 || e.guard_broken_s > 0.0 || e.is_turret { 0 } else { 2 };
+            let def = e.ac.max(12) + dodge_bonus;
+            let hit = self.guaranteed_counter_crit_s > 0.0 || (d20 != 1 && (d20 == 20 || atk_total >= def));
+            (hit, def)
+        } else {
+            (true, 12)
+        };
+        let is_crit = self.guaranteed_counter_crit_s > 0.0 || (shot_hit && d20 >= 19);
         if self.guaranteed_counter_crit_s > 0.0 {
             self.guaranteed_counter_crit_s = 0.0;
         }
-        let base_dmg = 18 + dex_mod.max(0) * 2 + (bab / 2).max(0) + self.weapon_dmg_bonus;
-        let dmg = if is_crit { ((base_dmg as f32) * 1.75).round() as i32 } else { base_dmg };
+        // Peragus Mining Laser / light droid blaster scaling (~7..10 dmg early, up to 16 late-game).
+        let base_dmg = (6 + (dex_mod.max(0) / 2) + (bab / 3).max(0) + (self.weapon_dmg_bonus / 2).clamp(0, 6))
+            .clamp(5, 16);
+        let dmg = if is_crit { ((base_dmg as f32) * 1.50).round() as i32 } else { base_dmg };
         let fwd = Vec3::new(player_facing.cos(), player_facing.sin(), 0.0);
+        let right = Vec3::new(fwd.y, -fwd.x, 0.0);
         let emitter_z = if self.pc_non_humanoid_rig { 0.82 } else { 1.20 };
         let emitter_origin = player_pos + Vec3::Z * emitter_z;
         let muzzle = emitter_origin + fwd * 0.55;
-        let target_pt = target_idx
+        let base_target_pt = target_idx
             .and_then(|i| self.enemies.get(i).filter(|e| e.is_alive()))
             .map(|e| e.pos + Vec3::Z * 1.05)
             .unwrap_or_else(|| muzzle + fwd * 14.0);
+        let (bolt_target_pt, bolt_target_idx) = if shot_hit {
+            (base_target_pt, target_idx)
+        } else {
+            let side = if self.player_gun_shots_fired % 2 == 0 { 1.0 } else { -1.0 };
+            let miss_pt = base_target_pt + right * (side * 0.52) + Vec3::Z * 0.12;
+            if let Some(idx) = target_idx
+                && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
+            {
+                let popup_lbl = if d20 == 1 || atk_total + 2 < target_def { "MISS" } else { "DODGED" };
+                self.popups.push(DamagePopupHud {
+                    world_pos: e.pos + Vec3::Z * 1.85,
+                    text: popup_lbl.to_string(),
+                    is_crit: false,
+                    is_force: false,
+                    is_heavy: false,
+                    age_s: 0.0,
+                    lifetime_s: 0.72,
+                });
+            }
+            (miss_pt, None)
+        };
         if let Some(sc) = scene.as_deref_mut() {
             if let Some(pi) = player_inst {
                 let atk_clip = ["b6a1", "g6a1", "g7a1", "ca1"]
@@ -15350,20 +15687,20 @@ impl RedeemedPlaytest {
                             .is_some_and(|inst| tsl_render::anim::find_animation(&inst.chain, c).is_some())
                     });
                 if let Some(clip) = atk_clip {
-                    sc.play_overlay(pi, clip, 1.15, 1);
+                    sc.play_overlay(pi, clip, 1.0, 1);
                 }
             }
             if !self.try_detonate_muzzle_wall_clip(emitter_origin, muzzle, fwd, false, false, sc, play.as_deref()) {
                 self.spawn_friendly_blaster_bolt(
                     BoltTeam::Player,
                     muzzle,
-                    target_pt,
-                    target_idx,
-                    dmg.max(6),
+                    bolt_target_pt,
+                    bolt_target_idx,
+                    if shot_hit { dmg.max(5) } else { 0 },
                     is_crit,
                     BlasterShotKind::SnapShot,
-                    26.0,
-                    16.0,
+                    19.0,
+                    10.0,
                     0.0,
                     0.0,
                     0.0,
@@ -15375,13 +15712,17 @@ impl RedeemedPlaytest {
                 );
             }
         }
-        self.droid_last_move_label = "Droid Blaster Bolt".to_string();
-        self.queue_rumble(0.24, 0.30, 40);
+        self.droid_last_move_label = if shot_hit {
+            "Droid Blaster Bolt".to_string()
+        } else {
+            "Droid Bolt (Evaded)".to_string()
+        };
+        self.queue_rumble(0.18, 0.24, 35);
         true
     }
 
-    /// Playable Droid `Y` Heavy Attack: High-Poise **Ion / Overload Blast** (`+50%` anti-droid bonus
-    /// damage vs droids, shield-strip poise break, and ion shock stagger!).
+    /// Playable Droid `Y` Heavy Attack: High-Poise **Ion / Overload Blast** (`1.95 s` cooldown,
+    /// `+40%` anti-droid bonus, real d20 accuracy check, and steady firing posture!).
     pub fn trigger_droid_ion_heavy(
         &mut self,
         mut scene: Option<&mut Scene>,
@@ -15390,7 +15731,7 @@ impl RedeemedPlaytest {
         if self.player_dead || self.droid_heavy_cd_s > 0.0 {
             return false;
         }
-        self.droid_heavy_cd_s = 1.15;
+        self.droid_heavy_cd_s = 1.95;
         self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
         self.stats.out_of_combat_s = 0.0;
         self.clear_guard_for_action();
@@ -15409,26 +15750,61 @@ impl RedeemedPlaytest {
                 }
             }
         }
+        self.droid_fire_facing = player_facing;
+        self.droid_fire_face_lock_s = 0.55;
+
         let dex_mod = CharacterCombatStats::ability_mod(self.stats.effective_dex());
         let int_mod = CharacterCombatStats::ability_mod(self.stats.effective_int());
+        let bab = self.build_profile.base_attack_bonus();
+        self.player_gun_shots_fired = self.player_gun_shots_fired.wrapping_add(1);
+        let d20 = ((self.player_gun_shots_fired.wrapping_mul(11).wrapping_add(5)) % 20) as i32 + 1;
+        let atk_total = d20 + bab + dex_mod + self.weapon_atk_bonus + 2;
         let target_is_droid = target_idx
             .and_then(|i| self.enemies.get(i))
             .is_some_and(|e| e.is_droid);
-        let base = 34 + dex_mod.max(0) * 2 + int_mod.max(0) * 2 + self.weapon_dmg_bonus;
-        // Authentic KOTOR II Ion anti-droid bonus (`+50%` vs droids)!
+        let shot_hit = if let Some(idx) = target_idx
+            && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
+        {
+            let def = e.ac.max(12) + if e.stun_s > 0.0 || e.is_turret { 0 } else { 1 };
+            d20 != 1 && (d20 == 20 || atk_total >= def)
+        } else {
+            true
+        };
+        let base = (12 + dex_mod.max(0) + (int_mod.max(0) / 2) + (self.weapon_dmg_bonus / 2).clamp(0, 8))
+            .clamp(10, 26);
         let dmg = if target_is_droid {
-            ((base as f32) * 1.50).round() as i32
+            ((base as f32) * 1.40).round() as i32
         } else {
             base
         };
         let fwd = Vec3::new(player_facing.cos(), player_facing.sin(), 0.0);
+        let right = Vec3::new(fwd.y, -fwd.x, 0.0);
         let emitter_z = if self.pc_non_humanoid_rig { 0.86 } else { 1.24 };
         let emitter_origin = player_pos + Vec3::Z * emitter_z;
         let muzzle = emitter_origin + fwd * 0.58;
-        let target_pt = target_idx
+        let base_target_pt = target_idx
             .and_then(|i| self.enemies.get(i).filter(|e| e.is_alive()))
             .map(|e| e.pos + Vec3::Z * 1.05)
             .unwrap_or_else(|| muzzle + fwd * 15.0);
+        let (bolt_target_pt, bolt_target_idx) = if shot_hit {
+            (base_target_pt, target_idx)
+        } else {
+            let side = if self.player_gun_shots_fired % 2 == 0 { 1.0 } else { -1.0 };
+            if let Some(idx) = target_idx
+                && let Some(e) = self.enemies.get(idx).filter(|e| e.is_alive())
+            {
+                self.popups.push(DamagePopupHud {
+                    world_pos: e.pos + Vec3::Z * 1.85,
+                    text: "DODGED".to_string(),
+                    is_crit: false,
+                    is_force: false,
+                    is_heavy: false,
+                    age_s: 0.0,
+                    lifetime_s: 0.78,
+                });
+            }
+            (base_target_pt + right * (side * 0.56), None)
+        };
         if let Some(sc) = scene.as_deref_mut() {
             if let Some(pi) = player_inst {
                 let atk_clip = ["b6a2", "g6a2", "b6a1", "g7a1", "ca1"]
@@ -15442,33 +15818,34 @@ impl RedeemedPlaytest {
                     sc.play_overlay(pi, clip, 1.0, 1);
                 }
             }
-            let beam_wall_hit = self.raycast_blaster_world(emitter_origin, target_pt, sc, play.as_deref());
-            let beam_end = beam_wall_hit.map_or(target_pt, |(_, hp, _)| hp);
-            if beam_wall_hit.is_none()
+            let beam_wall_hit = self.raycast_blaster_world(emitter_origin, bolt_target_pt, sc, play.as_deref());
+            let beam_end = beam_wall_hit.map_or(bolt_target_pt, |(_, hp, _)| hp);
+            if shot_hit
+                && beam_wall_hit.is_none()
                 && let Some(idx) = target_idx
                 && let Some(e) = self.enemies.get_mut(idx).filter(|e| e.is_alive())
             {
-                e.shocked_s = e.shocked_s.max(if e.is_droid { 3.5 } else { 1.8 });
+                e.shocked_s = e.shocked_s.max(if e.is_droid { 2.8 } else { 1.4 });
             }
             if !self.try_detonate_muzzle_wall_clip(emitter_origin, muzzle, fwd, true, true, sc, play.as_deref()) {
                 self.push_force_bolt(muzzle, beam_end, [0.32, 0.88, 1.0, 0.96], 0.24, 2);
                 self.spawn_friendly_blaster_bolt(
                     BoltTeam::Player,
                     muzzle,
-                    target_pt,
-                    target_idx,
-                    dmg.max(12),
-                    target_is_droid,
+                    bolt_target_pt,
+                    bolt_target_idx,
+                    if shot_hit { dmg.max(10) } else { 0 },
+                    shot_hit && target_is_droid,
                     BlasterShotKind::PowerBlast,
-                    28.0,
-                    48.0,
-                    1.0,
-                    if target_is_droid { 1.1 } else { 0.55 },
+                    21.0,
+                    36.0,
+                    if shot_hit { 0.8 } else { 0.0 },
+                    if shot_hit && target_is_droid { 0.85 } else if shot_hit { 0.4 } else { 0.0 },
                     0.0,
                     0.0,
                     false,
                     true,
-                    if target_is_droid { "ION +50% DROID!" } else { "ION OVERLOAD" },
+                    if target_is_droid { "ION +40% DROID!" } else { "ION OVERLOAD" },
                     sc,
                 );
                 tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
@@ -19095,7 +19472,13 @@ impl RedeemedPlaytest {
                     .unwrap_or_else(|| inst.base.w_axis.truncate() + Vec3::Z * 1.95)
             };
             set_enemy_animation_snappy(scene, inst_idx, FurnaceBossClip::Meditate.candidates(), 0.20);
-            if dt > 0.0 && ((scene.time / 0.16) as u32) != (((scene.time - dt).max(0.0) / 0.16) as u32) {
+            let occluded_or_far = self.last_camera_pos.is_some_and(|cam| {
+                (face_pos - cam).length() > 26.0 || is_world_vfx_occluded(scene, cam, face_pos)
+            });
+            if !occluded_or_far
+                && dt > 0.0
+                && ((scene.time / 0.16) as u32) != (((scene.time - dt).max(0.0) / 0.16) as u32)
+            {
                 self.vfx_seed_counter = self.vfx_seed_counter.wrapping_add(1);
                 let a = (self.vfx_seed_counter as f32) * 2.39996;
                 self.push_furnace_particle(GoreParticleVfx {
@@ -22528,6 +22911,7 @@ impl RedeemedPlaytest {
         }
         self.last_form = form;
         self.active_style = target_style;
+        self.persist_preferred_styles();
         let _ = self.controller.force_form_switch(form, &self.catalog, true);
         self.sync_action_bar_form_indices();
         let at = play.as_deref().map_or(self.controller.position().to_array(), |p| p.player.pos.to_array());
@@ -23589,12 +23973,14 @@ impl RedeemedPlaytest {
                 self.controller
                     .combo
                     .set_unarmed_style_with_catalog(unarmed_discipline_to_anim(u), &self.catalog);
+                self.persist_preferred_styles();
                 self.show_banner(format!("UNARMED // {}", u.name()), 1.5);
                 true
             }
             ActionBarEntry::BlasterDiscipline(b) => {
                 self.blaster_discipline = b;
                 self.active_style = ActiveStyle::Blaster(b);
+                self.persist_preferred_styles();
                 self.show_banner(format!("GUN-FU // {}", b.name()), 1.5);
                 true
             }
@@ -23604,6 +23990,7 @@ impl RedeemedPlaytest {
                 self.controller
                     .combo
                     .set_melee_discipline_with_catalog(non_jedi_discipline_to_anim(m), &self.catalog);
+                self.persist_preferred_styles();
                 self.show_banner(format!("DISCIPLINE // {}", m.name()), 1.5);
                 true
             }
@@ -23949,7 +24336,7 @@ impl RedeemedPlaytest {
                             item_label: short.to_string(),
                             sub_label: roman.to_string(),
                             quick_bind_kb: "",
-                            quick_bind_pad: "",
+                            quick_bind_pad: "LB",
                             icon_key,
                             icon_resref,
                             option_count: opt_count,
@@ -23976,7 +24363,7 @@ impl RedeemedPlaytest {
                             item_label: info.short_label.to_string(),
                             sub_label: format!("IMP {id}"),
                             quick_bind_kb: "",
-                            quick_bind_pad: "",
+                            quick_bind_pad: "LT+A",
                             icon_key: "implant",
                             icon_resref: icon_resref.to_string(),
                             option_count: opt_count,
@@ -24003,7 +24390,7 @@ impl RedeemedPlaytest {
                             item_label: short.to_string(),
                             sub_label: "UNARM".to_string(),
                             quick_bind_kb: "",
-                            quick_bind_pad: "",
+                            quick_bind_pad: "LB",
                             icon_key: "unarmed",
                             icon_resref,
                             option_count: opt_count,
@@ -24030,7 +24417,7 @@ impl RedeemedPlaytest {
                             item_label: short.to_string(),
                             sub_label: "BLSTR".to_string(),
                             quick_bind_kb: "",
-                            quick_bind_pad: "",
+                            quick_bind_pad: "LB",
                             icon_key: "saber_1",
                             icon_resref,
                             option_count: opt_count,
@@ -24055,7 +24442,7 @@ impl RedeemedPlaytest {
                             item_label: short.to_string(),
                             sub_label: "MELEE".to_string(),
                             quick_bind_kb: "",
-                            quick_bind_pad: "",
+                            quick_bind_pad: "LB",
                             icon_key: "saber_1",
                             icon_resref,
                             option_count: opt_count,
@@ -24467,12 +24854,28 @@ impl RedeemedPlaytest {
             killed_by: self.killed_by.clone(),
             enemy,
             popups: self.popups.clone(),
-            impact_bursts: self.impact_bursts.clone(),
-            force_waves: self.force_waves.clone(),
-            force_bolts: self.force_bolts.clone(),
+            impact_bursts: self
+                .impact_bursts
+                .iter()
+                .filter(|b| self.is_vfx_pt_visible(b.origin))
+                .cloned()
+                .collect(),
+            force_waves: self
+                .force_waves
+                .iter()
+                .filter(|w| self.is_vfx_pt_visible(w.origin))
+                .cloned()
+                .collect(),
+            force_bolts: self
+                .force_bolts
+                .iter()
+                .filter(|b| self.is_vfx_pt_visible((b.from + b.to) * 0.5))
+                .cloned()
+                .collect(),
             blaster_bolts: self
                 .active_bolts
                 .iter()
+                .filter(|b| self.is_vfx_pt_visible(b.pos))
                 .filter_map(|b| {
                     let dir = b.vel.normalize_or_zero();
                     if dir.length_squared() < 0.25 {
@@ -24516,6 +24919,7 @@ impl RedeemedPlaytest {
             fireballs: self
                 .furnace_fireballs
                 .iter()
+                .filter(|fb| self.is_vfx_pt_visible(fb.pos))
                 .map(|fb| MoltenFireballVfx {
                     pos: fb.pos,
                     vel: fb.vel,
@@ -24527,6 +24931,7 @@ impl RedeemedPlaytest {
             fire_pools: self
                 .furnace_fire_pools
                 .iter()
+                .filter(|p| self.is_vfx_pt_visible(p.pos + Vec3::Z * 0.20))
                 .map(|p| FirePoolVfx {
                     pos: p.pos,
                     radius: p.radius,
@@ -24534,10 +24939,20 @@ impl RedeemedPlaytest {
                     max_duration_s: p.max_duration_s,
                 })
                 .collect(),
-            gore_particles: self.gore_particles.clone(),
+            gore_particles: self
+                .gore_particles
+                .iter()
+                .filter(|p| self.is_vfx_pt_visible(p.pos))
+                .cloned()
+                .collect(),
             telegraphs: self.active_telegraphs.clone(),
             scorch_marks: self.live_scorch_visuals.clone(),
-            jump_slam_targets: self.active_jump_slam_targets.clone(),
+            jump_slam_targets: self
+                .active_jump_slam_targets
+                .iter()
+                .filter(|t| self.is_vfx_pt_visible(t.pos + Vec3::Z * 0.25))
+                .cloned()
+                .collect(),
             banner,
             boss_scream_bark: self.boss_scream_bark.clone(),
             surrender_cutscene: self.boss_surrender_cutscene.as_ref().map(|sc| BossSurrenderCutsceneHud {
@@ -24567,6 +24982,60 @@ impl RedeemedPlaytest {
         }
     }
 
+    #[inline]
+    fn is_vfx_pt_visible(&self, pt: Vec3) -> bool {
+        if self.vfx_visibility_cache.is_empty() {
+            return true;
+        }
+        self.vfx_visibility_cache.get(&vfx_cell_key(pt)).copied().unwrap_or(true)
+    }
+
+    fn refresh_vfx_occlusion_cache(&mut self, scene: &Scene, cam_pos: Vec3) {
+        self.last_camera_pos = Some(cam_pos);
+        self.vfx_visibility_cache.clear();
+        let has_any = !self.gore_particles.is_empty()
+            || !self.furnace_fireballs.is_empty()
+            || !self.furnace_fire_pools.is_empty()
+            || !self.force_bolts.is_empty()
+            || !self.force_waves.is_empty()
+            || !self.impact_bursts.is_empty()
+            || !self.active_bolts.is_empty()
+            || !self.active_jump_slam_targets.is_empty();
+        if !has_any {
+            return;
+        }
+        let mut check = |pt: Vec3| {
+            let key = vfx_cell_key(pt);
+            self.vfx_visibility_cache
+                .entry(key)
+                .or_insert_with(|| !is_world_vfx_occluded(scene, cam_pos, pt));
+        };
+        for p in &self.gore_particles {
+            check(p.pos);
+        }
+        for fb in &self.furnace_fireballs {
+            check(fb.pos);
+        }
+        for fp in &self.furnace_fire_pools {
+            check(fp.pos + Vec3::Z * 0.20);
+        }
+        for b in &self.force_bolts {
+            check((b.from + b.to) * 0.5);
+        }
+        for w in &self.force_waves {
+            check(w.origin);
+        }
+        for ib in &self.impact_bursts {
+            check(ib.origin);
+        }
+        for bb in &self.active_bolts {
+            check(bb.pos);
+        }
+        for jt in &self.active_jump_slam_targets {
+            check(jt.pos + Vec3::Z * 0.25);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_ui_layers(
         &mut self,
@@ -24578,7 +25047,8 @@ impl RedeemedPlaytest {
         gamma: f32,
         camera: &Camera,
     ) {
-        if !self.live_enabled {
+        self.last_camera_pos = Some(camera.position);
+        if !self.live_enabled && !self.menu.open {
             return;
         }
         // Seamless Vanilla-HUD Integration:
@@ -24588,22 +25058,26 @@ impl RedeemedPlaytest {
         //   + live world VFX (e.g. Force Speed wisps, placed mines) while keeping vanilla HUD visible!
         // - In combat (`combat_hud_active`): draw `build_vanilla_integrated_hud` (enemy HP/poise,
         //   floating damage popups, 8-slot action bar, dual-form posture pill) alongside vanilla HUD!
-        let show_overlay_bar =
-            self.hud_visible && !self.overlay_in_dialog && !self.overlay_ui_capturing && !self.player_dead;
-        let combat_hud_active = self.is_combat_mode_engaged();
-        let has_world_vfx = !self.gore_particles.is_empty()
-            || !self.force_waves.is_empty()
-            || !self.force_bolts.is_empty()
-            || !self.active_bolts.is_empty()
-            || !self.furnace_fireballs.is_empty()
-            || !self.furnace_fire_pools.is_empty()
-            || !self.active_jump_slam_targets.is_empty();
+        let show_overlay_bar = self.live_enabled
+            && self.hud_visible
+            && !self.overlay_in_dialog
+            && !self.overlay_ui_capturing
+            && !self.player_dead;
+        let combat_hud_active = self.live_enabled && self.is_combat_mode_engaged();
+        let has_world_vfx = self.live_enabled
+            && (!self.gore_particles.is_empty()
+                || !self.force_waves.is_empty()
+                || !self.force_bolts.is_empty()
+                || !self.active_bolts.is_empty()
+                || !self.furnace_fireballs.is_empty()
+                || !self.furnace_fire_pools.is_empty()
+                || !self.active_jump_slam_targets.is_empty());
         if !combat_hud_active
             && !show_overlay_bar
             && !has_world_vfx
             && !self.menu.open
             && !self.wheel.open
-            && !self.player_dead
+            && !(self.live_enabled && self.player_dead)
             && self.boss_scream_bark.is_none()
             && self.boss_surrender_cutscene.is_none()
         {
@@ -24612,6 +25086,9 @@ impl RedeemedPlaytest {
         let mut hud = self.build_hud_snapshot();
         if !combat_hud_active {
             hud.visible = false;
+        }
+        if !self.live_enabled {
+            hud.action_bar.visible = false;
         }
         let needs_rebuild = match self.ui_gpu.as_ref() {
             Some((d, f, _)) => d != device || *f != format,
@@ -24851,6 +25328,12 @@ impl RedeemedPlaytest {
         }
         if self.droid_heavy_cd_s > 0.0 {
             self.droid_heavy_cd_s = (self.droid_heavy_cd_s - dt).max(0.0);
+        }
+        if self.droid_fire_face_lock_s > 0.0 {
+            self.droid_fire_face_lock_s = (self.droid_fire_face_lock_s - dt).max(0.0);
+            if self.is_playable_droid() && raw_input.length_squared() < 0.04 {
+                play.player.facing = self.droid_fire_facing;
+            }
         }
         if self.droid_dash_cd_s > 0.0 {
             self.droid_dash_cd_s = (self.droid_dash_cd_s - dt).max(0.0);
@@ -29634,7 +30117,7 @@ impl RedeemedPlaytest {
                         } else {
                             &["walk", e.idle_clip]
                         };
-                        if dist < 5.0 {
+                        if dist < 5.0 && should_ranged_enemy_kite(eff_intel, e.is_low_intel_mining_droid()) {
                             let move_dir = (-dir * 0.85 + tangent * 0.55).normalize_or_zero();
                             let spd = 3.7 * diff_spd_mult;
                             let e_z = e.pos.z;
@@ -31084,12 +31567,17 @@ impl RedeemedPlaytest {
             );
         }
 
+        // Refresh spatial solid-surface LOS visibility cache for all 2D-projected world VFX
+        // (Prototype Mining Droid embers/sparks/fireballs/pools, Force bolts/waves, impact sparks)
+        // so NO particle ever bleeds through solid floors, ceilings, closed doors, or walls!
+        let cam_eye = play.follow.camera(56.0).position;
+        self.refresh_vfx_occlusion_cache(scene, cam_eye);
+
         // Near-camera lens-clip guard ONLY when the follow camera eye literally clips inside a
         // non-combatant's head (< 0.42 m), and NEVER during dialogues/cutscenes or modal menus so
         // party companions (Atton, Kreia, etc.) never vanish when orbiting the camera or speaking!
         self.restore_camera_hidden(scene);
         if !self.overlay_in_dialog && !self.overlay_ui_capturing {
-            let cam_eye = play.follow.camera(56.0).position;
             let player_inst_id = play.instance;
             let mut to_hide_roots: Vec<usize> = Vec::new();
             for (idx, inst) in scene.instances.iter().enumerate() {
@@ -32626,6 +33114,14 @@ impl RedeemedPlaytest {
         self.rb_hold_s = 0.0;
         self.rb_press_at = None;
         self.rb_power_used = false;
+        self.lb_held = false;
+        self.lb_hold_s = 0.0;
+        self.lb_press_at = None;
+        self.lt_combo_used = false;
+        self.wheel.open = false;
+        self.menu.open = false;
+        self.droid_fire_face_lock_s = 0.0;
+        self.vfx_visibility_cache.clear();
         self.special_clip = None;
         self.pending_force_cast = None;
         self.cast_windup_interrupted = false;
@@ -33072,11 +33568,18 @@ impl PlaytestHook for RedeemedPlaytest {
     }
 
     fn menu_open(&self) -> bool {
-        self.live_enabled && self.menu.open
+        self.menu.open
+    }
+
+    fn open_controls_menu(&mut self, _scene: &mut Scene, _play: Option<&mut Play>) {
+        self.wheel.open = false;
+        self.sync_menu_arena_summary();
+        self.sync_menu_campaign_state();
+        self.menu.open_with(&self.controls);
     }
 
     fn captures_sticks(&self) -> bool {
-        self.live_enabled && (self.menu.open || self.wheel.open)
+        self.menu.open || (self.live_enabled && self.wheel.open)
     }
 
     fn take_sim_kills(&mut self) -> Vec<u32> {
@@ -33162,7 +33665,7 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if !self.live_enabled {
+        if !self.live_enabled && !self.menu.open {
             return false;
         }
         self.pad_connected = frame.is_some();
@@ -33388,7 +33891,8 @@ impl PlaytestHook for RedeemedPlaytest {
                         self.pending_cycle_target = Some(1);
                         true
                     } else {
-                        self.activate_action_bar_slot(self.action_bar.selected_slot, scene, play.as_deref_mut())
+                        self.cycle_target_lock_dir(1, play.as_deref());
+                        true
                     }
                 } else {
                     false
@@ -33398,6 +33902,15 @@ impl PlaytestHook for RedeemedPlaytest {
                 if activated {
                     return true;
                 }
+            }
+            // `LT + A` activates the currently selected bottom-left action bar slot (Medpac/Repair/Buff/Mine)
+            // cleanly in BOTH exploration and combat without ever colliding with `LB`/`RB` target cycling!
+            if self.controls.pad_bind(PadAction::GuardFocus).is_down(&now)
+                && PadBind::A.just_pressed(&prev, &now)
+            {
+                self.lt_combo_used = true;
+                self.activate_action_bar_slot(self.action_bar.selected_slot, scene, play.as_deref_mut());
+                return true;
             }
             if !self.is_campaign_live() && PadBind::R3.just_pressed(&prev, &now) {
                 self.cycle_target_lock(play.as_deref());
@@ -33474,13 +33987,14 @@ impl PlaytestHook for RedeemedPlaytest {
             if aimed || self.lb_hold_s >= 0.18 {
                 self.apply_wheel_style(picked, scene, play.as_deref_mut());
             } else {
-                // Quick tap LB (< 0.18s without stick aim) cycles to previous form cleanly!
-                self.cycle_form(-1, scene, play.as_deref_mut());
+                // Quick tap LB (< 0.18s without stick aim) cycles to Previous Target cleanly!
+                self.cycle_target_lock_dir(-1, play.as_deref());
             }
             self.lb_hold_s = 0.0;
         }
 
-        // 5. HOLD RB + X/Y/A/B/LT -> 5 Castable Force Powers! (Quick tap RB without cast cycles next form).
+        // 5. HOLD RB + X/Y/A/B/LT -> 5 Castable Force/Tech Powers! Quick tap RB cycles Next Target
+        //    (NEVER activates action bar slot so cycling targets never burns Repair Kits / Medpacs!).
         let rb_bind = self.controls.pad_bind(PadAction::FormNext);
         let rb_down = rb_bind.is_down(&now);
         let rb_was = rb_bind.is_down(&prev);
@@ -33516,7 +34030,7 @@ impl PlaytestHook for RedeemedPlaytest {
                 .take()
                 .map_or(self.rb_hold_s, |t0| t0.elapsed().as_secs_f32());
             if !self.rb_power_used && held_s < 0.50 {
-                self.activate_action_bar_slot(self.action_bar.selected_slot, scene, play.as_deref_mut());
+                self.cycle_target_lock_dir(1, play.as_deref());
             }
             self.rb_hold_s = 0.0;
             self.rb_power_used = false;
@@ -33607,9 +34121,15 @@ impl PlaytestHook for RedeemedPlaytest {
             self.trigger_aimed_evade(Vec2::new(now.left.0, now.left.1), play.as_deref_mut());
         }
 
-        // 12. Interact (`A` -> authoritative server door / transition trigger ahead, e.g. Ebon Hawk exit ramp!).
+        // 12. `LT + A` activates selected bottom-left action bar slot; bare `A` interacts with
+        //     doors / transition triggers ahead (e.g. Ebon Hawk exit ramp!).
         if self.controls.pad_bind(PadAction::Interact).just_pressed(&prev, &now) {
-            self.pending_interact_door = true;
+            if guard_down {
+                self.lt_combo_used = true;
+                self.activate_action_bar_slot(self.action_bar.selected_slot, scene, play.as_deref_mut());
+            } else {
+                self.pending_interact_door = true;
+            }
         }
 
         // 13. Ignite / Sheathe Saber (`RT`).
@@ -33634,7 +34154,7 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if !self.live_enabled {
+        if !self.live_enabled && !self.menu.open {
             return false;
         }
         // 1. 7-Tab Overlay menu owns all keyboard input cleanly while open.
@@ -34131,7 +34651,7 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if !self.live_enabled {
+        if !self.live_enabled && !self.menu.open {
             return false;
         }
         if self.menu.open {
@@ -40019,12 +40539,30 @@ mod tests {
         tap_hat(&mut pt, 180, &mut scene, &mut play);
         assert_eq!(pt.action_bar.slot_indices[4], 1); // Plague
         let fp_before_debuff = pt.stats.fp;
-        // Quick-tap RB (press + release without face button) activates selected Slot 4 (Plague)!
+        // Quick-tap RB (press + release without face button) cycles target lock and must NEVER
+        // burn the selected action bar slot (prevents accidental repair-kit / medpac consumption!).
         send_pad(&mut pt, 1 << gamepad::button::RIGHT_SHOULDER, None, &mut scene, &mut play);
         send_pad(&mut pt, 0, None, &mut scene, &mut play);
+        assert_eq!(
+            pt.stats.fp, fp_before_debuff,
+            "RB quick-tap must cycle target without accidentally consuming selected action bar slot!"
+        );
+        // `LT + A` activates the selected Slot 4 (Plague) cleanly!
+        let lt_only = gamepad::PadFrame {
+            triggers: (1.0, 0.0),
+            ..Default::default()
+        };
+        let lt_a = gamepad::PadFrame {
+            buttons: 1 << gamepad::button::A,
+            triggers: (1.0, 0.0),
+            ..Default::default()
+        };
+        pt.on_pad("Xbox Controller", None, Some(&lt_only), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&lt_a), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&gamepad::PadFrame::default()), &mut scene, Some(&mut play));
         assert!(
             pt.stats.fp < fp_before_debuff,
-            "RB quick-tap on Slot 4 (Plague) must cast Plague and consume FP!"
+            "LT+A on Slot 4 (Plague) must cast Plague and consume FP!"
         );
 
         // Also test Drain Force explicitly (4th option in Slot 4) after clearing cooldowns!
@@ -41763,5 +42301,260 @@ mod tests {
         pt.enemies[0].memory.reset_midfight_adaptations();
         assert_eq!(pt.enemies[0].memory.adaptation_count(), 0);
         assert_eq!(pt.enemies[0].memory.midfight_adapt_phases, 0);
+    }
+
+    #[test]
+    fn controls_config_migrates_legacy_start_back_and_persists_preferred_styles() {
+        // 1. Legacy v1 TOML (no config_version) with Start/Back defaults migrates both to None
+        //    so Start opens KOTOR II's original menu and Back toggles Pause cleanly.
+        let legacy = r#"
+[gamepad]
+controls_menu = "Menu"
+free_camera = "View"
+light_attack = "X"
+
+[combat]
+difficulty = 1.00
+"#;
+        let migrated = ControlsConfig::from_toml(legacy);
+        assert_eq!(migrated.config_version, CONTROLS_CONFIG_VERSION);
+        assert_eq!(migrated.pad_bind(PadAction::ControlsMenu), PadBind::None);
+        assert_eq!(migrated.pad_bind(PadAction::FreeCamera), PadBind::None);
+        assert_eq!(migrated.pad_bind(PadAction::LightAttack), PadBind::X);
+
+        // 2. Preferred combat styles (`CRIT`, `Ataru`, `TerasKasi`, `Sniper`) survive full TOML round-trip!
+        let mut cfg = ControlsConfig::default();
+        cfg.preferred_non_jedi_discipline = NonJediDiscipline::DirtyDuelistCrit;
+        cfg.preferred_lightsaber_form = LightsaberForm::Ataru;
+        cfg.preferred_unarmed_discipline = UnarmedDiscipline::TerasKasiEightLimbs;
+        cfg.preferred_blaster_discipline = BlasterDiscipline::MarksmanSniper;
+        let round = ControlsConfig::from_toml(&cfg.to_toml());
+        assert_eq!(round.preferred_non_jedi_discipline, NonJediDiscipline::DirtyDuelistCrit);
+        assert_eq!(round.preferred_lightsaber_form, LightsaberForm::Ataru);
+        assert_eq!(round.preferred_unarmed_discipline, UnarmedDiscipline::TerasKasiEightLimbs);
+        assert_eq!(round.preferred_blaster_discipline, BlasterDiscipline::MarksmanSniper);
+    }
+
+    #[test]
+    fn mining_droids_do_not_kite_when_rushed_while_smart_ranged_foes_do() {
+        assert!(!should_ranged_enemy_kite(0.32, true), "Low-intel mining droid must hold ground and shoot");
+        assert!(!should_ranged_enemy_kite(0.75, true), "Mining droid flag prevents tactical kiting");
+        assert!(!should_ranged_enemy_kite(0.55, false), "Low-intel non-mining ranged enemy must not kite");
+        assert!(should_ranged_enemy_kite(0.72, false), "Smart HK-50 / Mandalorian ranged foe SHOULD kite");
+    }
+
+    #[test]
+    fn evade_clips_keep_anatomical_forearm_and_bicep_twist_limits() {
+        let pack_mdl = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("s_redeemed_combat.mdl");
+        let pack_mdx = pack_mdl.with_extension("mdx");
+        let (Ok(bytes), Ok(mdx)) = (fs::read(&pack_mdl), fs::read(&pack_mdx)) else { return };
+        let model = tsl_formats::mdl::Model::parse(&bytes, &mdx).expect("parse s_redeemed_combat.mdl");
+        for clip_name in ["rk_evade_l", "rk_evade_r", "rk_evade_b", "rk_evade_fwd", "rk_evade_vault"] {
+            let Some(anim) = model
+                .animations
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(clip_name))
+            else {
+                continue;
+            };
+            for node in &anim.nodes {
+                let lo = node.name.to_ascii_lowercase();
+                let limit_deg = if lo == "rforearm_g" || lo == "lforearm_g" {
+                    20.0f32
+                } else if lo == "rbicepl_g" || lo == "lbicepl_g" {
+                    36.0f32
+                } else {
+                    continue;
+                };
+                for ctrl in &node.controllers {
+                    if ctrl.kind == tsl_formats::mdl::Controller::ORIENTATION {
+                        for ki in 0..ctrl.keys() {
+                            let v = ctrl.key(ki);
+                            if v.len() >= 4 {
+                                // Axial Z-twist angle from swing-twist decomposition: 2 * atan2(|z|, |w|)
+                                let twist_deg = 2.0 * v[2].abs().atan2(v[3].abs()).to_degrees();
+                                assert!(
+                                    twist_deg <= limit_deg,
+                                    "{clip_name} node {} has noodle-arm twistZ {twist_deg:.1} deg (max {limit_deg:.1})",
+                                    node.name
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn droid_combat_cadence_balance_rb_safety_and_crit_style_persistence() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let p_pos = play.player.pos;
+
+        // 1. Selecting Non-Jedi `CRIT` discipline (`DirtyDuelistCrit`) is preserved across
+        //    `apply_sim_snapshot_inner` even when weapon changes or sim re-syncs!
+        pt.non_jedi_discipline = NonJediDiscipline::DirtyDuelistCrit;
+        pt.active_style = ActiveStyle::NonJediMelee(NonJediDiscipline::DirtyDuelistCrit);
+        pt.weapon_kind = WeaponKind::Unarmed; // force weapon_changed = true on melee sync
+        let mut snap = SimPartySnapshot::default();
+        snap.pc_id = 0x100;
+        snap.pc_name = "Exile".to_string();
+        snap.pc_is_droid = false;
+        snap.classes = vec![(0, 3)]; // Scoundrel / non-Jedi
+        snap.main_weapon = SimWeaponInfo {
+            base_item: 0,
+            is_melee: true,
+            ..SimWeaponInfo::default()
+        };
+        snap.max_hp = 80;
+        snap.current_hp = 80;
+        pt.apply_sim_snapshot_inner(&snap);
+        assert_eq!(
+            pt.non_jedi_discipline,
+            NonJediDiscipline::DirtyDuelistCrit,
+            "Remembered CRIT style must survive weapon sync!"
+        );
+        assert_eq!(
+            pt.active_style,
+            ActiveStyle::NonJediMelee(NonJediDiscipline::DirtyDuelistCrit),
+            "ActiveStyle must restore remembered CRIT instead of resetting to POWER!"
+        );
+
+        // 2. T3-M4 firing cadence (`0.62 s`), facing lock, realistic d20 miss/dodge variance,
+        //    and RB quick-tap NEVER burning Repair Kits!
+        pt.pc_is_droid = true;
+        pt.pc_non_humanoid_rig = true;
+        pt.combat_mode = true;
+        pt.sim_medical_items = vec![("g_i_drdrepeqp001".to_string(), "Repair Kit".to_string(), "ii_drdrepeqp_001".to_string(), 5)];
+        pt.action_bar.selected_slot = 0; // Slot 0 = Repair Kit
+        if pt.enemies.is_empty() {
+            let enemy_inst = play.instance.unwrap_or(0);
+            pt.enemies.push(SparringEnemy {
+                name: "Peragus Mining Droid".to_string(),
+                sim_id: None,
+                archetype: EnemyArchetype::MandalorianGunslinger,
+                is_boss: false,
+                is_droid: true,
+                is_beast: false,
+                is_turret: false,
+                is_floating_saber: false,
+                min_one_hp: false,
+                is_plot: false,
+                last_sim_hp: 120,
+                active: true,
+                instance: enemy_inst,
+                head_instance: None,
+                saber_instance: None,
+                armed: true,
+                hand_grip: HandGripPoseSolver::default(),
+                spawn_pos: p_pos + Vec3::new(6.0, 0.0, 0.0),
+                pos: p_pos + Vec3::new(6.0, 0.0, 0.0),
+                facing: std::f32::consts::PI,
+                hp: 120,
+                max_hp: 120,
+                guard: 80.0,
+                max_guard: 80.0,
+                enemy_saves: default_enemy_saves(EnemyArchetype::MandalorianGunslinger, false),
+                ac: 16,
+                attack_bonus: 4,
+                sim_level: 3,
+                has_los: true,
+                boss_cc_dr: BossCcDiminishingReturns::new(),
+                shocked_s: 0.0,
+                cryo_slow_s: 0.0,
+                cryo_crit_vuln: 0.0,
+                suppressive_slow_s: 0.0,
+                suppressive_slow_frac: 0.0,
+                has_active_buffs: false,
+                idle_clip: "cpause1",
+                flinch_clip: "cdamages",
+                attack_clip: "b0a1",
+                stagger_s: 0.0,
+                stun_s: 0.0,
+                insanity_s: 0.0,
+                plague_s: 0.0,
+                plague_tick_s: 0.0,
+                mind_tricked_s: 0.0,
+                scorch_marks: Vec::new(),
+                trauma: CreatureTrauma::default(),
+                severed_arm: false,
+                detached_saber_attach: None,
+                blocking_s: 0.0,
+                guard_broken_s: 0.0,
+                light_hits_taken_streak: 0,
+                blocked_light_streak: 0,
+                time_since_hit_s: 10.0,
+                knockback_vel: Vec3::ZERO,
+                knockback_s: 0.0,
+                knockback_flinch_s: 0.0,
+                dead_respawn_s: None,
+                lightning_beam_s: 0.0,
+                telegraph_vfx_active: false,
+                getup_s: 0.0,
+                duel_attack: None,
+                duel_cooldown_s: 1.0,
+                evade_cd_s: 0.0,
+                evade_anim_s: 0.0,
+                strafe_dir: 1.0,
+                strafe_timer_s: 1.5,
+                attack_counter: 0,
+                is_module_hostile: true,
+                aggro: EnemyAggroState::Aggro,
+                reaggro_grace_s: 0.0,
+                return_stuck_s: 0.0,
+                memory: EnemyEncounterMemory::default(),
+                remembered_banner_shown: false,
+                live_torso_anchor: p_pos + Vec3::new(6.0, 0.0, 1.1),
+                dark_fury_active: false,
+                dark_fury_triggered: false,
+                furnace_droid: None,
+            });
+        }
+        assert!(pt.enemies[0].is_low_intel_mining_droid(), "Peragus Mining Droid must be classified as low-intel mining droid!");
+        pt.locked_enemy = Some(0);
+        // Tap RB in combat -> must NOT consume a Repair Kit!
+        pt.on_pad(
+            "Xbox Controller",
+            None,
+            Some(&gamepad::PadFrame { buttons: 1 << gamepad::button::RIGHT_SHOULDER, ..Default::default() }),
+            &mut scene,
+            Some(&mut play),
+        );
+        pt.on_pad(
+            "Xbox Controller",
+            None,
+            Some(&gamepad::PadFrame::default()),
+            &mut scene,
+            Some(&mut play),
+        );
+        assert!(
+            pt.pending_medpac_use.is_none(),
+            "Tapping RB to change targets must NEVER consume Repair Kits!"
+        );
+
+        // Fire 20 droid shots (clearing cooldown between each) -> verify 0.62s cadence, facing lock,
+        // bounded damage, and genuine enemy dodge/miss opportunity!
+        let mut misses = 0usize;
+        let mut hits = 0usize;
+        for _ in 0..20 {
+            pt.droid_light_cd_s = 0.0;
+            let before_bolts = pt.active_bolts.len();
+            assert!(pt.trigger_droid_blaster_light(Some(&mut scene), Some(&mut play)));
+            assert!((pt.droid_light_cd_s - 0.62).abs() < 1e-4, "Droid light cooldown must be 0.62s");
+            assert!(pt.droid_fire_face_lock_s >= 0.40, "Droid firing must stabilize facing briefly");
+            if let Some(bolt) = pt.active_bolts.get(before_bolts) {
+                if bolt.base_dmg == 0 {
+                    misses += 1;
+                } else {
+                    hits += 1;
+                    assert!(bolt.base_dmg <= 24, "Mining laser damage must stay balanced (got {})", bolt.base_dmg);
+                }
+            }
+        }
+        assert!(misses >= 3 && hits >= 3, "T3-M4 d20 accuracy must allow real dodges/misses AND hits (hits={hits}, misses={misses})");
     }
 }

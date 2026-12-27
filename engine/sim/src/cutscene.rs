@@ -379,6 +379,7 @@ impl Cutscene {
                 if name == "SetGlobalFadeIn" {
                     self.fade_until_script = false;
                     self.script_fade_out = false;
+                    self.hold_world_fade = false;
                     self.start_global_fade(clock, 1, wait, length, color);
                 } else {
                     self.script_fade_out = true;
@@ -694,5 +695,19 @@ mod tests {
         assert!(c.dialog_fade.is_done());
         assert_eq!(c.dialog_fade.alpha, 0.0);
         assert!(!c.is_fading_in_dialog());
+    }
+
+    #[test]
+    fn set_global_fade_in_clears_hold_world_fade_and_fade_until_script() {
+        let mut c = Cutscene::default();
+        let clock = clock_at(0);
+        c.routine(&clock, "SetFadeUntilScript", &[], false).unwrap();
+        c.hold_world_fade = true;
+        c.script_fade_out = true;
+        assert!(c.fade_until_script && c.hold_world_fade && c.script_fade_out);
+        c.routine(&clock, "SetGlobalFadeIn", &[f(0.0), f(2.0), f(0.0), f(0.0), f(0.0)], false).unwrap();
+        assert!(!c.hold_world_fade, "SetGlobalFadeIn must clear hold_world_fade (106per T3-M4 intro)");
+        assert!(!c.fade_until_script, "SetGlobalFadeIn must clear fade_until_script");
+        assert!(!c.script_fade_out, "SetGlobalFadeIn must clear script_fade_out");
     }
 }

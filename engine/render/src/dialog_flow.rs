@@ -258,10 +258,16 @@ impl InGameDialog {
             let position = position.map(f32::to_bits);
             host.place_camera(PLACED_ANGLE, position, orientation.map(f32::to_bits), fpu(fov));
             self.placed = PlacedCamera { on: 1, position, f10c };
-            let effect = if effect == -1 { 0 } else { effect };
+            let effect = if effect == -1 && self.effect_held != 0 {
+                -1
+            } else if effect == -1 {
+                0
+            } else {
+                effect
+            };
             if effect == -2 {
                 LookHost::disable_video_effect(host);
-            } else {
+            } else if effect >= 0 {
                 host.video_effect(effect);
             }
         }
@@ -481,6 +487,11 @@ impl InGameDialog {
             }
             let line = crate::dialog_orient::LineCamera { camera_height: fpu(e.line.camera_height), target_height: fpu(e.line.target_height), ..e.line };
             self.looks(host, line);
+        } else {
+            // Animated-camera dialog entries (e.g. Kreia's Force-listening lessons in 301nar
+            // `kreiatch.dlg` / `miratch.dlg`) skip `looks()` but still carry `CamVidEffect`
+            // (row 3 Clairvoyance / row 6 ClairvoyanceFull) that must remain active on screen.
+            self.effect(host, e.line.effect);
         }
         1
     }

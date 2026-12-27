@@ -417,10 +417,16 @@ pub struct EffectImages {
     pub distortion: Option<Image>,
     /// Optional TXI source + dimensions for animating distortiontex (`RingDistortTextureController`) per frame.
     pub distortion_txi: Option<(String, u32, u32)>,
-    /// fx_Clair01.
+    /// fx_Clair01 (frame 0 for compatibility / reference tests).
     pub clairvoyance: Option<Image>,
-    /// fx_Fury01, 02, 03.
+    /// All flipbook frames of fx_Clair01 (`proceduretype cycle`, `numx 4`, `numy 4`) and its TXI `fps`.
+    pub clairvoyance_frames: Vec<Image>,
+    pub clairvoyance_fps: f32,
+    /// fx_Fury01, 02, 03 (frame 0 for compatibility / reference tests).
     pub fury: [Option<Image>; 3],
+    /// All flipbook frames of fx_Fury01..03 and their TXI `fps`.
+    pub fury_frames: [Vec<Image>; 3],
+    pub fury_fps: [f32; 3],
 }
 
 /// A stand-in for filmnoisetex (TXI: proceduretype random, 32 x 32, channelscale 0.02 on red,
@@ -710,8 +716,12 @@ pub struct EffectsGpu {
     noise: Option<wgpu::TextureView>,
     noise_tex: Option<(wgpu::Texture, u32, u32)>,
     noise_runner: Option<crate::proc_tex::run::Runner>,
-    /// fx_Clair01, then fx_Fury01..03.
+    /// fx_Clair01, then fx_Fury01..03 (frame 0 fallback).
     overlays: [Option<wgpu::TextureView>; 4],
+    /// Flipbook animation frames for fx_Clair01 and fx_Fury01..03 (`proceduretype cycle`).
+    overlay_frames: [Vec<wgpu::TextureView>; 4],
+    overlay_fps: [f32; 4],
+    overlay_frame: [usize; 4],
     mask: Option<wgpu::TextureView>,
     params: Vec<wgpu::Buffer>,
     used: usize,
@@ -836,6 +846,9 @@ impl EffectsGpu {
             noise_tex: None,
             noise_runner: None,
             overlays: [None, None, None, None],
+            overlay_frames: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            overlay_fps: [16.0; 4],
+            overlay_frame: [0; 4],
             mask: None,
             params,
             used: 0,
@@ -902,8 +915,43 @@ impl EffectsGpu {
             r.add("filmnoisetex", txi, &blank, *w, *h, (1, 1)).then_some(r)
         });
         self.overlays[0] = images.clairvoyance.as_ref().map(|i| Self::upload(device, queue, i));
+        self.overlay_frames[0] = images
+            .clairvoyance_frames
+            .iter()
+            .map(|i| Self::upload(device, queue, i))
+            .collect();
+        self.overlay_fps[0] = if images.clairvoyance_fps.is_finite() && images.clairvoyance_fps > 0.0 {
+            images.clairvoyance_fps
+        } else {
+            16.0
+        };
+        self.overlay_frame[0] = 0;
         for k in 0..3 {
             self.overlays[k + 1] = images.fury[k].as_ref().map(|i| Self::upload(device, queue, i));
+            self.overlay_frames[k + 1] = images.fury_frames[k]
+                .iter()
+                .map(|i| Self::upload(device, queue, i))
+                .collect();
+            self.overlay_fps[k + 1] = if images.fury_fps[k].is_finite() && images.fury_fps[k] > 0.0 {
+                images.fury_fps[k]
+            } else {
+                16.0
+            };
+            self.overlay_frame[k + 1] = 0;
+        }
+    }
+
+    /// Advances the animated flipbook frame indices for `fx_Clair01` and `fx_Fury01..03`
+    /// (`proceduretype cycle` TXI `fps`) so Kreia's telepathy border and Force Fury ripple smoothly.
+    pub fn step_overlays(&mut self, time: f32) {
+        let t = if time.is_finite() && time >= 0.0 { time } else { 0.0 };
+        for slot in 0..4 {
+            let count = self.overlay_frames[slot].len();
+            if count > 1 {
+                self.overlay_frame[slot] = ((t * self.overlay_fps[slot]).floor() as usize) % count;
+            } else {
+                self.overlay_frame[slot] = 0;
+            }
         }
     }
 
@@ -961,10 +1009,16 @@ impl EffectsGpu {
     }
 
     fn overlay_for(&self, pass: Pass, fury: i16) -> Option<&wgpu::TextureView> {
-        match pass {
-            Pass::Clairvoyance => self.overlays[0].as_ref(),
-            Pass::Fury => self.overlays[fury.clamp(1, 3) as usize].as_ref(),
-            _ => None,
+        let slot = match pass {
+            Pass::Clairvoyance => 0,
+            Pass::Fury => fury.clamp(1, 3) as usize,
+            _ => return None,
+        };
+        if !self.overlay_frames[slot].is_empty() {
+            let idx = self.overlay_frame[slot] % self.overlay_frames[slot].len();
+            Some(&self.overlay_frames[slot][idx])
+        } else {
+            self.overlays[slot].as_ref()
         }
     }
 
@@ -1287,18 +1341,36 @@ pub fn images(resources: &mut crate::resources::Resources) -> EffectImages {
         if noise.is_some() { "from its controller (RandomTextureController)" } else { "missing: the stand-in" },
         if distortion.is_some() { "from its controller (RingDistortTextureController)" } else { "missing: the stand-in" }
     );
-    let mut load = |name: &str| {
-        let loaded = resources.texture(name)?;
-        let rgba = loaded.texture.rgba(0, 0).ok()?;
-        Some(Image { width: loaded.texture.width, height: loaded.texture.height, rgba })
+    let mut load_flipbook = |name: &str| -> (Option<Image>, Vec<Image>, f32) {
+        let Some(loaded) = resources.texture(name) else {
+            return (None, Vec::new(), 16.0);
+        };
+        let fps = loaded.txi.number("fps").filter(|f| f.is_finite() && *f > 0.0).unwrap_or(16.0);
+        let layer_count = loaded.texture.layers.len().max(1);
+        let mut frames = Vec::with_capacity(layer_count);
+        for layer in 0..layer_count {
+            if let Ok(rgba) = loaded.texture.rgba(layer, 0) {
+                frames.push(Image { width: loaded.texture.width, height: loaded.texture.height, rgba });
+            }
+        }
+        let first = frames.first().cloned();
+        (first, frames, fps)
     };
+    let (clairvoyance, clairvoyance_frames, clairvoyance_fps) = load_flipbook("fx_Clair01");
+    let (f0, ff0, fps0) = load_flipbook("fx_Fury01");
+    let (f1, ff1, fps1) = load_flipbook("fx_Fury02");
+    let (f2, ff2, fps2) = load_flipbook("fx_Fury03");
     EffectImages {
         noise: noise.or_else(|| Some(stand_in_noise())),
         noise_txi,
         distortion: distortion.or_else(|| Some(stand_in_distortion())),
         distortion_txi,
-        clairvoyance: load("fx_Clair01"),
-        fury: [load("fx_Fury01"), load("fx_Fury02"), load("fx_Fury03")],
+        clairvoyance,
+        clairvoyance_frames,
+        clairvoyance_fps,
+        fury: [f0, f1, f2],
+        fury_frames: [ff0, ff1, ff2],
+        fury_fps: [fps0, fps1, fps2],
     }
 }
 

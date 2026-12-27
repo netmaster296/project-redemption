@@ -962,6 +962,8 @@ pub enum Act {
     ResolutionDone,
     /// : the options written to the ini, the screen staying (the in-game options' Quit, before its box).
     SaveOptions,
+    /// Open the KOTOR II // Redemption settings & controls overlay from the in-game Options screen.
+    OpenRedemptionMenu,
 }
 
 /// What the screens read: the simulation, the 2DAs, the player the tokens are about, the party
@@ -1004,6 +1006,8 @@ pub enum Request {
     /// (the map screen's OnPanelAdded asks for 0xd): the client's, the tutorial
     /// window --play shows (play_ui/presentation.rs).
     Tutorial { id: u8, args: [u32; 3] },
+    /// Open the KOTOR II // Redemption settings & controls menu from In-Game Options -> Redemption.
+    OpenRedemptionMenu,
 }
 
 /// A message box a screen wants up (CGuiInGame CSWGuiMessageBox: SetAllowCancel, SetCallback
@@ -1594,6 +1598,10 @@ impl InGameMenu {
             Act::SaveOptions => {
                 self.save_options();
                 Ok(())
+            }
+            Act::OpenRedemptionMenu => {
+                self.requests.push(Request::OpenRedemptionMenu);
+                self.close_in(w, runner, player)
             }
             Act::Pass | Act::Done => Ok(()),
         }
@@ -3843,5 +3851,23 @@ pub(crate) mod tests {
                     && key == crate::client_options::MOD_REDEEMED_COMBAT_KEY
                     && value == "0"
         )));
+    }
+
+    #[test]
+    fn in_game_options_exposes_redemption_button_and_emits_open_request() {
+        let Some((mut w, mut r, player, mut menu)) = setup() else { return };
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Options)).expect("open");
+        assert!(
+            menu.controls().iter().any(|t| t.0 == "BTN_REDEMPTION"),
+            "in-game Options must expose BTN_REDEMPTION alongside BTN_MODS"
+        );
+        assert!(menu.controls().iter().any(|t| t.0 == "BTN_MODS"));
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_REDEMPTION").expect("redemption"));
+        assert!(!menu.is_open(), "clicking Redemption closes the vanilla Options menu cleanly");
+        let reqs = menu.take_requests();
+        assert!(
+            reqs.iter().any(|q| matches!(q, Request::OpenRedemptionMenu)),
+            "clicking BTN_REDEMPTION must emit Request::OpenRedemptionMenu: {reqs:?}"
+        );
     }
 }

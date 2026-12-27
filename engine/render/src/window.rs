@@ -1466,6 +1466,10 @@ pub trait PlaytestHook {
         false
     }
 
+    /// Opens the KOTOR II // Redemption settings & controls overlay (invoked from In-Game
+    /// Settings -> Redemption, working in BOTH Redeemed Action and Classic modes).
+    fn open_controls_menu(&mut self, _scene: &mut Scene, _play: Option<&mut Play>) {}
+
     /// Whether the hook currently captures movement & camera sticks (modal overlay OR radial wheel).
     fn captures_sticks(&self) -> bool {
         self.menu_open()
@@ -2584,6 +2588,11 @@ impl Viewer {
         if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
             self.apply_live_combat_mode(enabled, true, false);
         }
+        if self.overlay.as_mut().is_some_and(|o| o.take_open_redemption_menu_request()) {
+            if let Some(pt) = self.playtest.as_mut() {
+                pt.open_controls_menu(&mut self.scene, self.play.as_mut());
+            }
+        }
         self.sync_overlay_hud_flags();
         let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
         let pad = self.poll_pad();
@@ -2625,6 +2634,12 @@ impl Viewer {
         };
         if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
             self.apply_live_combat_mode(enabled, true, false);
+        }
+        if self.overlay.as_mut().is_some_and(|o| o.take_open_redemption_menu_request()) {
+            if let Some(pt) = self.playtest.as_mut() {
+                pt.open_controls_menu(&mut self.scene, self.play.as_mut());
+            }
+            self.sync_overlay_hud_flags();
         }
         if let Some(g) = framed.gamma {
             self.options.gamma = g;
@@ -2677,6 +2692,11 @@ impl Viewer {
             self.sync_playtest_snapshot(false);
             if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
             self.apply_live_combat_mode(enabled, true, false);
+        }
+        if self.overlay.as_mut().is_some_and(|o| o.take_open_redemption_menu_request()) {
+            if let Some(pt) = self.playtest.as_mut() {
+                pt.open_controls_menu(&mut self.scene, self.play.as_mut());
+            }
         }
         self.sync_overlay_hud_flags();
         }
@@ -2734,8 +2754,9 @@ impl Viewer {
                 // Vertical tilt in StickCamera::orientation multiplies `tilt` by `tilt_rate (100) * dt`;
                 // divide raw mouse-pixel delta by `100 * dt` so mouse tilt is frame-rate independent.
                 let mouse_tilt = mouse.y * (MOUSE_LOOK_DEGREES * 0.35) / (100.0 * dt.max(1.0 / 240.0));
+                let pad_yaw_active = !captured && pad.look.0.abs() >= 1e-4;
                 play.follow_input = FollowInput {
-                    mouse_look: self.looking && !captured,
+                    mouse_look: self.looking && !captured && !pad_yaw_active,
                     turn: if captured { 0.0 } else { mouse.x * MOUSE_LOOK_DEGREES },
                     tilt: if captured { 0.0 } else { mouse_tilt - pad.look.1 * PAD_TILT_DEGREES },
                     axis: held(KeyCode::KeyD) - held(KeyCode::KeyA) + if captured { 0.0 } else { pad.look.0 },
@@ -2983,13 +3004,11 @@ impl Viewer {
         };
         let records = gamepad::diff(&self.pad_last, &frame);
         // When the game is paused ("PAUSED - PRESS <PAUSE> TO CONTINUE") during live play,
-        // pressing controller Start (or Back/View) immediately resumes BOTH Classic & Redeemed
-        // combat so players swapping from keyboard to controller can always unpause cleanly.
+        // pressing controller Back/View immediately resumes BOTH Classic & Redeemed combat (matching
+        // Spacebar pause toggle), while Start remains free to open the original KOTOR II menu!
         if self.paused && !ui_capturing && !in_dialog && !loading_wait {
             let unpause_pressed = records.iter().any(|r| {
-                r.value == 1
-                    && (r.control == 0x30 + gamepad::button::START
-                        || r.control == 0x30 + gamepad::button::BACK)
+                r.value == 1 && r.control == 0x30 + gamepad::button::BACK
             });
             if unpause_pressed {
                 self.paused = false;
@@ -3074,11 +3093,11 @@ impl Viewer {
                             }
                             0xe0 => {
                                 self.set_free_look(false);
-                                KeyCode::Space
+                                KeyCode::Escape
                             }
                             0xb => {
                                 self.set_free_look(false);
-                                KeyCode::Escape
+                                KeyCode::Space
                             }
                             _ => continue,
                         }
@@ -3108,13 +3127,15 @@ impl Viewer {
                             0x2a => KeyCode::KeyV,
                             0xcc => KeyCode::KeyQ,
                             0xcd => KeyCode::KeyE,
-                            0xe0 => KeyCode::Space,
+                            // START opens the original KOTOR II Options/In-Game menu;
+                            // BACK toggles Pause (like Spacebar), never Free Look.
+                            0xe0 => KeyCode::Escape,
                             0xf2 => KeyCode::KeyX,
                             1 => {
                                 self.toggle_free_look();
                                 continue;
                             }
-                            0xb => KeyCode::Escape,
+                            0xb => KeyCode::Space,
                             _ => continue,
                         }
                     }
@@ -3359,13 +3380,18 @@ impl Viewer {
                     o.loading(crate::overlay::Loading::Bar(100));
                 }
                 self.present_loading_sync();
+                // Clear held keys & mouse-look on every save load so a mouse button released during
+                // the blocking load screen can never strand `self.looking = true` and block camera sticks.
+                self.keys.clear();
+                self.left_held = false;
+                self.look_raw = false;
+                self.mouse = Vec2::ZERO;
+                self.update_look();
                 if wait_on_load {
                     if let Some(o) = self.overlay.as_mut() {
                         o.loading(crate::overlay::Loading::Ready);
                     }
                     self.loading_click_down = false;
-                    self.keys.clear();
-                    self.left_held = false;
                     self.present_loading();
                 } else if let Some(o) = self.overlay.as_mut() {
                     o.loading(crate::overlay::Loading::Hide);
@@ -3655,10 +3681,16 @@ impl Viewer {
         {
             enter(&destination.module);
         }
+        // Always drop held keys & mouse-look across module transitions (e.g. entering Fuel Depot
+        // `103per` while holding RMB / LMB+RMB) so `self.looking` can never get stuck `true` and
+        // starve right-stick camera rotation in `StickCamera::turn`.
+        self.keys.clear();
+        self.left_held = false;
+        self.look_raw = false;
+        self.mouse = Vec2::ZERO;
+        self.update_look();
         if arrived && self.overlay.as_deref().is_some_and(|o| o.wait_on_load_screen()) {
             self.loading_click_down = false;
-            self.keys.clear();
-            self.left_held = false;
             if let Some(o) = self.overlay.as_mut() {
                 o.loading(crate::overlay::Loading::Ready);
             }
@@ -3848,6 +3880,11 @@ impl Viewer {
             }
             if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
             self.apply_live_combat_mode(enabled, true, false);
+        }
+        if self.overlay.as_mut().is_some_and(|o| o.take_open_redemption_menu_request()) {
+            if let Some(pt) = self.playtest.as_mut() {
+                pt.open_controls_menu(&mut self.scene, self.play.as_mut());
+            }
         }
         self.sync_overlay_hud_flags();
             return false;
@@ -4069,6 +4106,12 @@ impl ApplicationHandler for Viewer {
                 {
                     self.confirm_loading_screen();
                 }
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. }
+                if self.loading_waiting() =>
+            {
+                self.look_raw = false;
+                self.update_look();
             }
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. } if self.loading_waiting() => {}
             WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
@@ -5948,5 +5991,121 @@ mod redeemed_platform_tests {
         viewer.playtest = Some(Box::new(GrenHook { req: Some("g_w_iongren01".to_string()) }));
         viewer.drain_playtest_requests();
         assert_eq!(*consumed.borrow(), vec!["g_w_iongren01".to_string()]);
+    }
+
+    #[test]
+    fn controller_start_opens_original_menu_back_pauses_and_options_opens_redemption() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct MenuPadOverlay {
+            keys: Rc<RefCell<Vec<KeyCode>>>,
+            open_redemption: Rc<RefCell<bool>>,
+        }
+        impl Overlay for MenuPadOverlay {
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> crate::overlay::Framed {
+                Default::default()
+            }
+            fn key(&mut self, key: KeyCode, pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                if pressed {
+                    self.keys.borrow_mut().push(key);
+                }
+                key == KeyCode::Escape
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn take_open_redemption_menu_request(&mut self) -> bool {
+                std::mem::take(&mut *self.open_redemption.borrow_mut())
+            }
+            fn draw(&mut self, _d: &wgpu::Device, _q: &wgpu::Queue, _t: &wgpu::TextureView, _f: wgpu::TextureFormat, _s: (u32, u32), _g: f32) {}
+        }
+
+        struct MenuOpenHook {
+            opened: Rc<RefCell<usize>>,
+        }
+        impl PlaytestHook for MenuOpenHook {
+            fn is_live_enabled(&self) -> bool {
+                false
+            }
+            fn wants_combat_hud(&self) -> bool {
+                false
+            }
+            fn open_controls_menu(&mut self, _scene: &mut Scene, _play: Option<&mut Play>) {
+                *self.opened.borrow_mut() += 1;
+            }
+        }
+
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        let open_redemption = Rc::new(RefCell::new(false));
+        let opened = Rc::new(RefCell::new(0usize));
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 800,
+                height: 600,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "pad-menu-pause-test".into(),
+        );
+        viewer.overlay = Some(Box::new(MenuPadOverlay {
+            keys: keys.clone(),
+            open_redemption: open_redemption.clone(),
+        }));
+        viewer.playtest = Some(Box::new(MenuOpenHook { opened: opened.clone() }));
+
+        // 1. Controller START -> KeyCode::Escape (opens original KOTOR II Options menu), NOT Space pause!
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            buttons: 1 << crate::gamepad::button::START,
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad();
+        assert_eq!(*keys.borrow(), vec![KeyCode::Escape], "START must route to Escape (original KOTOR II menu)");
+        assert!(!viewer.paused, "START must NOT pause");
+
+        // Release Start
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame::default())));
+        let _ = viewer.poll_pad();
+        keys.borrow_mut().clear();
+
+        // 2. Controller BACK -> Spacebar Pause toggle (NOT Free Look!), and second BACK unpauses!
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            buttons: 1 << crate::gamepad::button::BACK,
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad();
+        assert!(viewer.paused, "BACK must toggle Pause ON");
+        assert!(!viewer.is_freelook_active(), "BACK must NOT enter Free Look");
+
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame::default())));
+        let _ = viewer.poll_pad();
+
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            buttons: 1 << crate::gamepad::button::BACK,
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad();
+        assert!(!viewer.paused, "Second BACK press must cleanly unpause");
+
+        // 3. In-Game Options -> Redemption request opens PlaytestHook::open_controls_menu even in Classic mode!
+        *open_redemption.borrow_mut() = true;
+        viewer.step();
+        assert_eq!(*opened.borrow(), 1, "Options -> Redemption must open Redemption settings menu even in Classic mode");
+
+        // 4. Holding LMB + RMB drives forward cleanly!
+        viewer.handle_mouse_button(MouseButton::Right, true);
+        viewer.handle_mouse_button(MouseButton::Left, true);
+        assert!(viewer.looking && viewer.left_held);
+        assert_eq!(crate::input::mouse_drive(0.0, viewer.looking, viewer.left_held), 1.0);
     }
 }

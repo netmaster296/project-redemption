@@ -397,6 +397,10 @@ pub trait Overlay {
     fn take_redeemed_combat_toggle(&mut self) -> Option<bool> {
         None
     }
+    /// Drains a one-shot request from In-Game Options -> Redemption to open the Redemption settings menu.
+    fn take_open_redemption_menu_request(&mut self) -> bool {
+        false
+    }
     /// Synchronizes live Redeemed Combat activation and pack availability into the overlay's
     /// Options -> Mods screen and `PlaySim` dynamic mode state.
     fn set_redeemed_combat_active(&mut self, _active: bool, _pack_available: bool) {}

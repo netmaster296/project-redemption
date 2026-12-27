@@ -1535,15 +1535,22 @@ impl Gpu {
             let Some(positions) = positions else { continue };
             let gpu_item = &mut self.items[i];
             let g = &item.geometry;
-            // Rigid-body Gobs (droids, helmets, weapons: `item.skin.is_none() && item.is_object`)
-            // discard `gpu_item.vertices` on upload; construct shell vertices from `item.geometry`
-            // so we never bind a 4-byte dummy buffer for a full `draw_indexed` call.
+            // Rigid-body Gobs (doors like Peragus `PrisonRoomDr`, droids, helmets, weapons:
+            // `item.skin.is_none() && item.is_object`) discard `gpu_item.vertices` on upload AND
+            // typically have empty `g.uv1` (no lightmap). Construct shell vertices across ALL
+            // `positions` using `.get(vi)` fallbacks so `VFX_DUR_HOLD` (`fx_tex_04`) force fields
+            // on doors and energy shields on droids always render cleanly!
             let vertices: Vec<Vertex> = if !gpu_item.vertices.is_empty() {
                 gpu_item.vertices.iter().zip(&positions).map(|(base, p)| Vertex { position: *p, ..*base }).collect()
             } else {
-                let n = positions.len().min(g.normals.len()).min(g.uv0.len()).min(g.uv1.len());
+                let n = positions.len();
                 (0..n)
-                    .map(|vi| Vertex { position: positions[vi], normal: g.normals[vi], uv0: g.uv0[vi], uv1: g.uv1[vi] })
+                    .map(|vi| Vertex {
+                        position: positions[vi],
+                        normal: g.normals.get(vi).copied().unwrap_or([0.0, 0.0, 1.0]),
+                        uv0: g.uv0.get(vi).copied().unwrap_or([0.0, 0.0]),
+                        uv1: g.uv1.get(vi).copied().unwrap_or([0.0, 0.0]),
+                    })
                     .collect()
             };
             if vertices.is_empty() || vertices.len() < g.positions.len() || gpu_item.index_count == 0 {
@@ -1583,8 +1590,19 @@ impl Gpu {
             let slot = shell_base + k;
             uniforms[slot * DRAW_STRIDE as usize..][..size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
             // The texture's "proceduretype cycle" frames, as the materials' flipbooks run.
+            // Lazily-loaded VFX shell textures (e.g. `fx_tex_04` on Peragus `PrisonRoomDr`) may not
+            // have been present at `load_scene`, so fall back to TXI `fps * scene.time` cleanly!
             let frames = texture.texture.layers.len();
-            let frame = if !texture.texture.cube && frames > 1 { self.procedural.frame(&texture.name).unwrap_or(0) % frames } else { 0 };
+            let frame = if !texture.texture.cube && frames > 1 {
+                if let Some(f) = self.procedural.frame(&texture.name) {
+                    f % frames
+                } else {
+                    let fps = texture.txi.number("fps").filter(|f| f.is_finite() && *f > 0.0).unwrap_or(12.0);
+                    ((scene.time.max(0.0) * fps).floor() as usize) % frames
+                }
+            } else {
+                0
+            };
             let group = self.texture_group(Some(texture), None, None, frame, 0);
             shell_at[*d] = Some((slot, group, *blending, fragment.blend));
         }
@@ -1829,6 +1847,7 @@ impl Gpu {
             }
             if fx_plan.iter().any(|p| matches!(p, Pass::Clairvoyance | Pass::Fury | Pass::Distortion)) {
                 fx.step_distortion(&self.queue, scene.time);
+                fx.step_overlays(scene.time);
             }
             fx.begin_frame();
         }

@@ -133,10 +133,20 @@ impl InGameDialog {
             self.talkers.listener = self.talkers.listener_before;
         }
         if !host.animated_cut() && self.panel_3c != self.panel_44 && !self.turn_talkers(host) {
+            // Even when an off-screen telepathic speaker (e.g. Kreia across Peragus/Korriban)
+            // cannot be turned in-scene, the line's CamVidEffect (row 3 Clairvoyance / row 6
+            // ClairvoyanceFull) MUST still be applied!
+            if line.effect != -1 {
+                self.effect(host, line.effect);
+            }
             return;
         }
         if line.angle != 5 {
             self.line_camera(host, line);
+        } else if line.effect != -1 {
+            // Angle 5 (e.g. Korriban `kreia_kr.dlg` Force telepathy) preserves camera angle
+            // without running `line_camera`, so apply its CamVidEffect explicitly.
+            self.effect(host, line.effect);
         }
         self.wait_flags = line.wait;
         self.f18c = 0;

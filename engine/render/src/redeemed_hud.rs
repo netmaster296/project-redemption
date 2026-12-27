@@ -984,9 +984,9 @@ pub const CALLOUTS: &[CalloutSpec] = &[
     // Top bar (clear above controller top edge y=234)
     CalloutSpec {
         badge: "VIEW",
-        action: Some(PadAction::FreeCamera),
-        fixed_label: "FREE CAMERA",
-        sub_label: "",
+        action: None,
+        fixed_label: "PAUSE (SPACE)",
+        sub_label: "TOGGLES GAME PAUSE",
         anchor_uv: (0.453, 0.396),
         card_rect: [332.0, 114.0, 236.0, 44.0],
         elbows: &[(604.0, 136.0)],
@@ -995,9 +995,9 @@ pub const CALLOUTS: &[CalloutSpec] = &[
     },
     CalloutSpec {
         badge: "MENU",
-        action: Some(PadAction::ControlsMenu),
-        fixed_label: "7-TAB OVERLAY MENU",
-        sub_label: "",
+        action: None,
+        fixed_label: "KOTOR II MENU (ESC)",
+        sub_label: "OPTIONS -> REDEMPTION FOR THIS MENU",
         anchor_uv: (0.546, 0.396),
         card_rect: [712.0, 114.0, 240.0, 44.0],
         elbows: &[(675.0, 136.0)],
@@ -1008,8 +1008,8 @@ pub const CALLOUTS: &[CalloutSpec] = &[
     CalloutSpec {
         badge: "LB",
         action: Some(PadAction::FormPrev),
-        fixed_label: "HOLD LB: STYLE WHEEL",
-        sub_label: "HOLD: BULLET-TIME WHEEL | TAP: PREV",
+        fixed_label: "TARGET / STYLE WHEEL",
+        sub_label: "TAP: PREV TARGET | HOLD: STYLE WHEEL",
         anchor_uv: (0.365, 0.220),
         card_rect: [60.0, 166.0, 296.0, 56.0],
         elbows: &[(493.0, 194.0)],
@@ -1019,8 +1019,8 @@ pub const CALLOUTS: &[CalloutSpec] = &[
     CalloutSpec {
         badge: "LT",
         action: Some(PadAction::GuardFocus),
-        fixed_label: "GUARD / PERFECT PARRY",
-        sub_label: "TAP: PARRY | HOLD: GUARD | RB+LT: HEAL",
+        fixed_label: "GUARD / BAR / GRENADE",
+        sub_label: "LT+A: USE BAR | LT+X: GRENADE | LT+Y: FIN",
         anchor_uv: (0.320, 0.215),
         card_rect: [60.0, 236.0, 296.0, 56.0],
         elbows: &[(473.0, 264.0)],
@@ -1064,8 +1064,8 @@ pub const CALLOUTS: &[CalloutSpec] = &[
     CalloutSpec {
         badge: "RB",
         action: Some(PadAction::FormNext),
-        fixed_label: "HOLD RB: FORCE CAST",
-        sub_label: "+X PUSH | +Y LIGHTNING | +A SPD | +B VAL",
+        fixed_label: "TARGET / FORCE CAST",
+        sub_label: "TAP: NEXT TARGET | HOLD + X/Y/A/B/LT",
         anchor_uv: (0.635, 0.220),
         card_rect: [924.0, 166.0, 296.0, 52.0],
         elbows: &[(764.0, 192.0)],
@@ -3799,9 +3799,10 @@ fn draw_action_bar(
         ActionBarHit::Activate(s) | ActionBarHit::CycleUp(s) | ActionBarHit::CycleDown(s) => s,
     });
 
-    // --- 1. Transient Hover / Selection Tooltip (`LBL_ACTIONDESC`, `y = 594..619`) ---
+    // --- 1. Transient Hover / Selection Tooltip (`LBL_ACTIONDESC`, `y = 574..599`) ---
     // Matches authentic KOTOR II behavior: stays cleanly hidden while idle, fades in smoothly when
-    // hovering a slot, cycling with wheel/arrows/D-Pad, or activating an ability.
+    // hovering a slot, cycling with wheel/arrows/D-Pad, or activating an ability. Positioned cleanly
+    // above the compact controls legend strip (`y = 602..619`) so they never overlap!
     let desc_a = hud.action_bar.desc_alpha.clamp(0.0, 1.0);
     if desc_a > 0.02 {
         let focus_idx = hovered_slot.unwrap_or(hud.action_bar.selected_slot).min(slot_count - 1);
@@ -3825,7 +3826,7 @@ fn draw_action_bar(
             ""
         };
         if !desc_raw.is_empty() {
-            let desc_rect = [ACTION_BAR_X, 594.0, tray_w, 25.0];
+            let desc_rect = [ACTION_BAR_X, 574.0, tray_w, 25.0];
             push_chamfered_rect(under, desc_rect, 4.0, [0.020, 0.058, 0.076, 0.92 * desc_a]);
             push_chamfered_border(
                 under,
@@ -3868,6 +3869,23 @@ fn draw_action_bar(
             );
         }
     }
+
+    // --- 1b. Always-Visible Compact Action Bar Controls Legend Strip (`y = 602..619`) ---
+    let legend_rect = [ACTION_BAR_X, 602.0, tray_w, 17.0];
+    push_chamfered_rect(under, legend_rect, 3.0, [0.016, 0.048, 0.064, 0.86]);
+    push_chamfered_border(under, legend_rect, 3.0, 0.85, [border_teal[0], border_teal[1], border_teal[2], 0.70]);
+    let legend_str = if use_pad_prompts {
+        "D-PAD: SLOT/CYCLE  |  LT+A: USE  |  LT+X: GRENADE  |  LB/RB: TARGET"
+    } else {
+        "1-8: USE SLOT  |  WHEEL: CYCLE  |  G: GRENADE  |  Q/E: TARGET"
+    };
+    let legend_sz = 8.4;
+    let legend_fit = truncate_text_to_width(font, legend_str, legend_sz, 0.12, legend_rect[2] - 12.0);
+    let legend_w = measure_text(font, &legend_fit, legend_sz, 0.12);
+    let lx = legend_rect[0] + (legend_rect[2] - legend_w) * 0.5;
+    let ly = legend_rect[1] + (legend_rect[3] - legend_sz) * 0.5 - 0.3;
+    draw_text(text, over, font, &legend_fit, lx + 0.8, ly + 0.8, legend_sz, text_shadow, 0.12);
+    draw_text(text, over, font, &legend_fit, lx, ly, legend_sz, text_mid, 0.12);
 
     // --- 2. Outer 8-Slot Chamfered KOTOR II Tray (`x = 10..503.5, y = 622..712`) ---
     let tray_rect = [ACTION_BAR_X, ACTION_BAR_SLOT_Y - 2.0, tray_w, ACTION_BAR_SLOT_H + 4.0];
@@ -3919,30 +3937,45 @@ fn draw_action_bar(
             },
         );
 
-        // --- A. Top Cycle Bar (`h = 14 px`, crisp key number `1..8` / `RB` + subtle `▲` chevron) ---
+        // --- A. Top Cycle Bar (`h = 14 px`, per-slot button combo + crisp `▲` chevron) ---
         let up_r = action_bar_up_rect(idx);
         if is_up_hovered && can_cycle {
             push_rect(over, [up_r[0] + 1.0, up_r[1] + 1.0, up_r[2] - 2.0, up_r[3] - 1.5], [0.16, 0.56, 0.58, 0.45]);
         }
 
-        if use_pad_prompts {
-            if is_selected {
-                draw_text(text, over, font, "RB", sx + 4.0, sy + 2.5, 9.0, text_shadow, 0.10);
-                draw_text(text, over, font, "RB", sx + 3.0, sy + 1.5, 9.0, gold_hi, 0.10);
+        let top_badge: String = if use_pad_prompts {
+            if !slot.quick_bind_pad.is_empty() && !is_empty_slot {
+                slot.quick_bind_pad.to_string()
+            } else if is_selected {
+                "LT+A".to_string()
+            } else {
+                String::new()
             }
         } else {
             let hk = char::from(b'1' + (idx as u8).min(8));
-            let mut hk_buf = [0u8; 4];
-            let hk_str = hk.encode_utf8(&mut hk_buf);
-            let hk_col = if is_hovered || is_selected {
+            if !slot.quick_bind_kb.is_empty() && !is_empty_slot && slot.quick_bind_kb != hk.to_string() {
+                format!("{hk}/{}", slot.quick_bind_kb)
+            } else {
+                hk.to_string()
+            }
+        };
+
+        let has_wide_badge = top_badge.len() >= 2;
+        if !top_badge.is_empty() {
+            let b_sz = if top_badge.len() >= 4 { 7.6 } else { 8.6 };
+            let b_col = if is_hovered || is_selected || (use_pad_prompts && !slot.quick_bind_pad.is_empty()) {
                 gold_hi
+            } else if !use_pad_prompts && !slot.quick_bind_kb.is_empty() && !is_empty_slot {
+                cyan_hi
             } else if slot.usable {
                 text_hi
             } else {
                 text_dim
             };
-            draw_text(text, over, font, hk_str, sx + 4.5, sy + 2.4, 9.2, text_shadow, 0.1);
-            draw_text(text, over, font, hk_str, sx + 3.5, sy + 1.4, 9.2, hk_col, 0.1);
+            let max_bw = if can_cycle { sw - 14.0 } else { sw - 5.0 };
+            let b_fit = truncate_text_to_width(font, &top_badge, b_sz, 0.08, max_bw);
+            draw_text(text, over, font, &b_fit, sx + 3.8, sy + 2.5, b_sz, text_shadow, 0.08);
+            draw_text(text, over, font, &b_fit, sx + 3.0, sy + 1.7, b_sz, b_col, 0.08);
         }
 
         let cx = sx + sw * 0.5;
@@ -3954,9 +3987,10 @@ fn draw_action_bar(
             } else {
                 [0.26, 0.74, 0.76, 0.58]
             };
-            push_tri(over, (cx, sy + 2.8), (cx - 4.0, sy + 9.2), (cx + 4.0, sy + 9.2), up_col);
+            let tri_x = if has_wide_badge { sx + sw - 6.5 } else { cx };
+            push_tri(over, (tri_x, sy + 2.8), (tri_x - 3.6, sy + 9.0), (tri_x + 3.6, sy + 9.0), up_col);
 
-            if is_selected || is_hovered {
+            if (is_selected || is_hovered) && !has_wide_badge {
                 let pg = format!("{}/{}", slot.option_index.min(slot.option_count - 1) + 1, slot.option_count);
                 let pgw = measure_text(font, &pg, 8.0, 0.08);
                 let px = sx + sw - pgw - 2.5;
@@ -5486,12 +5520,16 @@ fn build_controller_callouts(
         let dyn_sub: String;
         let (primary_resolved, sub_resolved): (&str, &str) = match spec.action {
             Some(PadAction::FormNext) => {
-                dyn_primary = if is_jedi { "HOLD RB: FORCE CAST".to_string() } else { "HOLD RB: TECH GADGETS".to_string() };
-                dyn_sub = format!("+X {} | +Y {} | +A {} | +B {}", slots[0], slots[1], slots[2], slots[3]);
+                dyn_primary = if is_jedi {
+                    "NEXT TARGET / FORCE CAST".to_string()
+                } else {
+                    "NEXT TARGET / TECH GADGETS".to_string()
+                };
+                dyn_sub = format!("TAP: NEXT | +X {} | +Y {} | +A {} | +B {}", slots[0], slots[1], slots[2], slots[3]);
                 (&dyn_primary, &dyn_sub)
             }
             Some(PadAction::GuardFocus) => {
-                dyn_sub = format!("TAP: PARRY | HOLD: GUARD | RB+LT: {}", slots[4]);
+                dyn_sub = format!("LT+A: BAR | LT+X: GREN | RB+LT: {}", slots[4]);
                 (spec.fixed_label, &dyn_sub)
             }
             Some(PadAction::LightAttack) => {

@@ -419,6 +419,8 @@ pub struct PlayUi {
     redeemed_combat_engaged: bool,
     /// Pending live Redeemed Combat ON/OFF toggle requested from In-Game Options -> Mods.
     pending_redeemed_toggle: Option<bool>,
+    /// Pending request from In-Game Options -> Redemption to open the Redemption settings menu.
+    pending_open_redemption_menu: bool,
 }
 
 /// The script requests' screens and effects.
@@ -599,6 +601,7 @@ impl PlayUi {
             hide_vanilla_action_bar: false,
             redeemed_combat_engaged: false,
             pending_redeemed_toggle: None,
+            pending_open_redemption_menu: false,
         };
         ui.menu.saves = crate::default_user_saves_dir();
         ui.ensure_voice_exists();
@@ -2288,6 +2291,9 @@ impl PlayUi {
                 gui_menu::Request::NavigateCamera => println!("ui: the navigate camera is asked for; --play's camera has no navigate mode"),
                 // A screen's (the map's tutorial 0xd): the tutorial window, as a script's ShowTutorialWindow.
                 gui_menu::Request::Tutorial { id, args } => self.ask_tutorial(id, args),
+                gui_menu::Request::OpenRedemptionMenu => {
+                    self.pending_open_redemption_menu = true;
+                }
                 gui_menu::Request::WriteKey { section, key, value }
                     if section == crate::client_options::MODS
                         && key == crate::client_options::MOD_REDEEMED_COMBAT_KEY =>
@@ -3970,16 +3976,23 @@ impl PlayUi {
             }
             hud_extra
         };
-        // A script's box (the tutorial window) and the status summary modal over whatever is up:
-        // added last, modal, on layer 1.
+        // Split HUD panels (drawn UNDER fade-to-black curtains) from modal notification / journal
+        // popups (`self.shown.panels()` and `summary_panel`), which MUST render ABOVE fade-to-black
+        // curtains so players can always see and click OK on Journal/Alignment/XP popups even during
+        // a script blackout (e.g. Peragus T3-M4 defeat -> Return to Exile fade-out)!
         let summary_panel = self.summary_panel.as_ref().filter(|s| s.open).map(|s| s.p.panel);
-        let panels: Vec<u32> = panels.into_iter().chain(self.shown.panels()).chain(summary_panel).collect();
+        let modal_panels: Vec<u32> = self.shown.panels().into_iter().chain(summary_panel).collect();
         // The frame's seconds, not 1.0: a held arrow of a menu's list repeated five rows a frame (gui.rs `frame` has the same).
         for &p in &panels {
             w.tcall(gui::F_PANEL_DRAW, p, &[self.gui_dt.to_bits()])?;
             w.reset_scratch();
         }
         let pending = w.take_draws();
+        for &p in &modal_panels {
+            w.tcall(gui::F_PANEL_DRAW, p, &[self.gui_dt.to_bits()])?;
+            w.reset_scratch();
+        }
+        let modal_draws = w.take_draws();
         let trade_overlay = if !self.menu.is_open() && self.trade.is_open() {
             self.trade.overlay_draws(w)
         } else {
@@ -3990,18 +4003,19 @@ impl PlayUi {
         } else {
             Vec::new()
         };
-        let menu_open = self.menu.is_open();
-        // The fades, over every panel (the fade panel is added last); but a menu up was added after the fade (StartGlobalFade
-        // adds its panel with AddPanel(fade, 0, 1); the manager draws by layer, then in the order added), so the menu is
-        // drawn over it: the game over's load list (AddPanel(saves, 3, 1)) stood behind the death fade's black.
-        let mut draws = if menu_open { self.fade_draws() } else { Vec::new() };
+        let screen_over_fade = self.menu.is_open() || self.trade.is_open() || self.pazaak.is_open();
+        // The fades, over the scene/HUD; menus, trade/galaxy/pazaak, modal notification/journal popups (`modal_draws`),
+        // and the Game Over screen draw ABOVE the fade so players are never stuck clicking blindly
+        // on an invisible black popup.
+        let mut draws = if screen_over_fade { self.fade_draws() } else { Vec::new() };
         draws.extend(menu_draws);
         draws.extend(pending);
         draws.extend(trade_overlay);
         draws.extend(pazaak_drag);
-        if !menu_open {
+        if !screen_over_fade {
             draws.extend(self.fade_draws());
         }
+        draws.extend(modal_draws);
         // The death display over the fade (its layer 1 above the fade's 0: play_ui/death.rs).
         draws.extend(self.death_draws());
         // The mouse cursor HandleMouseOver set, last (the software cursor's image: input.rs's
@@ -5438,15 +5452,20 @@ impl PlayUi {
         // blackout/fade hold or started a conversation (e.g. 104per Harbinger arrival). Do NOT check
         // `cutscene.fade.fade_in == 0 && elapsed > 0.0`, which is always true right after HIDE_FADE
         // (and SHOW_FADE) and trapped every normal load on a permanent black screen!
-        let held = self.talk.is_some()
+        let dialog_waiting = self.talk.is_some()
             || cutscene.hold_world_fade
-            || cutscene.fade_until_script
-            || cutscene.script_fade_out
             || !dialogue.dialogs.is_empty()
             || dialogue.gui_state != 0;
+        let held = dialog_waiting || cutscene.fade_until_script || cutscene.script_fade_out;
         if !self.load_fades {
         } else if held {
-            cutscene.hold_world_fade = true;
+            // Only arm `hold_world_fade` when a conversation is genuinely pending (not when
+            // `a_fadeonload` simply set `fade_until_script` waiting for `SetGlobalFadeIn` like
+            // `106per`'s T3-M4 intro, which would otherwise strand `hold_world_fade = true` until
+            // the next cutscene dialog!).
+            if dialog_waiting {
+                cutscene.hold_world_fade = true;
+            }
         } else {
             let f = crate::loadbar::FADE_IN;
             cutscene.start_global_fade(clock, i32::from(f.fade_in), f.wait, f.length, [0.0; 3]);
@@ -5816,6 +5835,10 @@ impl Overlay for PlayUi {
         self.pending_redeemed_toggle.take()
     }
 
+    fn take_open_redemption_menu_request(&mut self) -> bool {
+        std::mem::take(&mut self.pending_open_redemption_menu)
+    }
+
     fn set_redeemed_combat_active(&mut self, active: bool, pack_available: bool) {
         self.options.redeemed_combat = active;
         self.options.redeemed_pack_available = pack_available;
@@ -5985,7 +6008,8 @@ impl Overlay for PlayUi {
             || cutscene.fade_until_script
             || cutscene.hold_world_fade
             || cutscene.script_fade_out;
-        let not_commandable = self.sim.pc != INVALID && !self.sim.runner.commandable(self.sim.pc);
+        let pc = self.active_controlled_pc();
+        let not_commandable = pc != INVALID && !self.sim.runner.commandable(pc);
         !cutscene.input_active || fade_blocking || not_commandable
     }
 
@@ -6849,7 +6873,8 @@ impl Overlay for PlayUi {
             && server.cutscene.fade.fade_in == 0
             && (server.cutscene.fade.elapsed > 0.0 || server.cutscene.fade.alpha > 0.001))
             || server.cutscene.fade_until_script;
-        let not_commandable = self.sim.pc != INVALID && !self.sim.runner.commandable(self.sim.pc);
+        let pc = self.active_controlled_pc();
+        let not_commandable = pc != INVALID && !self.sim.runner.commandable(pc);
         Framed {
             captured: self.talk.is_some()
                 || self.shown.captures()

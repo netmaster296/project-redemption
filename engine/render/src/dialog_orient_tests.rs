@@ -359,3 +359,28 @@ fn the_fpu_copy_quiets_a_signalling_nan() {
     assert_eq!(fpu(0x7f80_0000), 0x7f80_0000);
     assert_eq!(fpu(1.5f32.to_bits()), 1.5f32.to_bits());
 }
+
+#[test]
+fn telepathy_video_effect_applies_for_offscreen_speaker_and_angle_five() {
+    // 1. Off-screen telepathic speaker (Kreia not present as a client object -> turn_talkers returns false):
+    //    `VIDEO_EFFECT_CLAIRVOYANCE` (row 3) must still fire!
+    let mut f = Fake::default();
+    let mut g = gui();
+    g.talkers.speaker = 0x9999; // missing from `f.objects`
+    g.looks(&mut f, LineCamera { effect: 3, ..LINE });
+    assert!(
+        f.log.iter().any(|l| l == "effect 3"),
+        "off-screen telepathic line must still apply CamVidEffect=3: {:#?}",
+        f.log
+    );
+
+    // 2. Angle 5 (`kreia_kr.dlg` Korriban telepathy): must still apply CamVidEffect=3!
+    let mut f2 = Fake { animated_cut: true, behaviour: true, ..Fake::default() };
+    let mut g2 = gui();
+    g2.looks(&mut f2, LineCamera { angle: 5, effect: 3, ..LINE });
+    assert!(
+        f2.log.iter().any(|l| l == "effect 3"),
+        "angle=5 telepathic line must apply CamVidEffect=3: {:#?}",
+        f2.log
+    );
+}
