@@ -543,4 +543,119 @@ interior_key_intensity = 0.56
             );
         }
     }
+
+    #[test]
+    fn telos_sky_domes_and_exterior_overrides_satisfy_invariants_if_present() {
+        let Some(pack_dir) = crate::discover_pack_dir() else {
+            return;
+        };
+        let Some(cat) = PlanetaryLightingCatalog::load_from_pack(&pack_dir) else {
+            return;
+        };
+
+        // All Citadel Station orbital modules explicitly declare `telos_citadel` sky dome.
+        for module in [
+            "201tel", "202tel", "203tel", "204tel", "208tel", "209tel", "220tel", "221tel",
+            "222tel",
+        ] {
+            let ov = cat.get(module).unwrap_or_else(|| panic!("missing {module} in planetary_lighting.toml"));
+            assert_eq!(
+                ov.sky_dome.as_deref(),
+                Some("telos_citadel"),
+                "{module} must map to telos_citadel sky_dome"
+            );
+        }
+        for module in ["231tel", "233tel"] {
+            let ov = cat.get(module).unwrap_or_else(|| panic!("missing {module}"));
+            assert_eq!(ov.sky_dome.as_deref(), Some("telos_orbital"));
+        }
+        assert_eq!(
+            cat.get("261tel").and_then(|ov| ov.sky_dome.as_deref()),
+            Some("telos_polar")
+        );
+
+        // Verify 4K Telos sky dome PNGs: power-of-two >= 4096x2048, bloom-safe (<= 208),
+        // and seamless horizontal 360-degree wrap across column 0 vs column width-1.
+        let tex_dir = pack_dir.join("textures");
+        for sky_png in [
+            "pr_sky_telos_citadel.png",
+            "pr_sky_telos.png",
+            "pr_sky_telos_polar.png",
+        ] {
+            let path = tex_dir.join(sky_png);
+            let file = fs::File::open(&path)
+                .unwrap_or_else(|e| panic!("missing Telos sky dome {}: {e}", path.display()));
+            let mut dec = png::Decoder::new(std::io::BufReader::new(file));
+            dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+            let mut reader = dec.read_info().expect("valid PNG header");
+            let mut buf = vec![0u8; reader.output_buffer_size().expect("PNG output size")];
+            let info = reader.next_frame(&mut buf).expect("valid PNG frame");
+            assert!(
+                info.width >= 4096 && info.height >= 2048,
+                "{sky_png} must be >= 4096x2048 for crisp pinpoint stars, got {}x{}",
+                info.width,
+                info.height
+            );
+            assert_eq!(info.width, info.height * 2, "{sky_png} must keep 2:1 equirectangular aspect");
+            let stride = info.line_size;
+            let bpp = match info.color_type {
+                png::ColorType::Rgb => 3,
+                png::ColorType::Rgba => 4,
+                other => panic!("{sky_png}: unexpected PNG color type {other:?}"),
+            };
+            let mut max_rgb = 0u8;
+            let mut seam_diff_sum = 0u64;
+            let mut seam_samples = 0u64;
+            for y in 0..info.height as usize {
+                let row = &buf[y * stride..y * stride + info.width as usize * bpp];
+                for px in row.chunks_exact(bpp) {
+                    max_rgb = max_rgb.max(px[0]).max(px[1]).max(px[2]);
+                }
+                let left = &row[0..3];
+                let right = &row[(info.width as usize - 1) * bpp..(info.width as usize - 1) * bpp + 3];
+                for c in 0..3 {
+                    seam_diff_sum += left[c].abs_diff(right[c]) as u64;
+                    seam_samples += 1;
+                }
+            }
+            assert!(
+                max_rgb <= 208,
+                "{sky_png}: max RGB {max_rgb} exceeds bloom-safe ceiling 208"
+            );
+            let mean_seam = seam_diff_sum as f64 / seam_samples.max(1) as f64;
+            assert!(
+                mean_seam < 4.0,
+                "{sky_png}: horizontal 0/360 wrap seam diff {mean_seam:.2} >= 4.0"
+            );
+        }
+
+        // Verify all 11 Citadel exterior tower, skyline, Ravager, and viewport glass overrides exist.
+        let ov_dir = tex_dir.join("overrides");
+        for name in [
+            "tel_sstn.png",
+            "tel_sstn2.png",
+            "tel_sstn3.png",
+            "tel_sstn4.png",
+            "tel_sstn5.png",
+            "tel_sstn6.png",
+            "tel_sstn7.png",
+            "tel_bdrp.png",
+            "tel_stsf.png",
+            "tel_rav.png",
+            "tel_wn03.png",
+        ] {
+            let path = ov_dir.join(name);
+            let file = fs::File::open(&path)
+                .unwrap_or_else(|e| panic!("missing Telos exterior override {}: {e}", path.display()));
+            let dec = png::Decoder::new(std::io::BufReader::new(file));
+            let reader = dec.read_info().expect("valid override PNG");
+            let info = reader.info();
+            assert!(
+                info.width >= 512 && info.height >= 512,
+                "{name} must be >= 512x512, got {}x{}",
+                info.width,
+                info.height
+            );
+        }
+    }
 }

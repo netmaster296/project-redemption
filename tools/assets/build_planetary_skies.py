@@ -33,6 +33,8 @@ TEX_DIR = REPO_ROOT / "pack" / "textures"
 
 W = 3072
 H = 1024
+W_HI = 4096
+H_HI = 2048
 
 
 # ---------------------------------------------------------------------------
@@ -166,9 +168,14 @@ def fbm_1d_periodic(phi: np.ndarray, base_freq: int, seed: int, octaves: int = 5
 # Shared Direction Grids (Computed Once for Planetary vs Full-Sphere Domes)
 # ---------------------------------------------------------------------------
 
-def make_direction_grid(min_elev_deg: float = -18.0, max_elev_deg: float = 90.0):
-    u = (np.arange(W, dtype=np.float32) + 0.5) / W
-    v = (np.arange(H, dtype=np.float32) + 0.5) / H
+def make_direction_grid(
+    min_elev_deg: float = -18.0,
+    max_elev_deg: float = 90.0,
+    w: int = W,
+    h: int = H,
+):
+    u = (np.arange(w, dtype=np.float32) + 0.5) / w
+    v = (np.arange(h, dtype=np.float32) + 0.5) / h
     phi = u * (2.0 * math.pi)
     elev = np.radians(max_elev_deg * (1.0 - v) + min_elev_deg * v)
 
@@ -179,9 +186,9 @@ def make_direction_grid(min_elev_deg: float = -18.0, max_elev_deg: float = 90.0)
 
     dx = cos_e * cos_p
     dy = cos_e * sin_p
-    dz = np.broadcast_to(sin_e, (H, W)).copy()
-    elev_2d = np.broadcast_to(elev[:, None], (H, W))
-    phi_2d = np.broadcast_to(phi[None, :], (H, W))
+    dz = np.broadcast_to(sin_e, (h, w)).copy()
+    elev_2d = np.broadcast_to(elev[:, None], (h, w))
+    phi_2d = np.broadcast_to(phi[None, :], (h, w))
     return dx, dy, dz, elev_2d, phi_2d
 
 
@@ -198,8 +205,9 @@ def sky_gradient(
     stops_deg: list[tuple[float, tuple[float, float, float]]],
 ) -> np.ndarray:
     """Smooth piecewise-linear + cubic-eased multi-stop atmospheric gradient by elevation (degrees)."""
+    h, w = elev.shape
     elev_deg = np.degrees(elev)
-    out = np.zeros((H, W, 3), dtype=np.float32)
+    out = np.zeros((h, w, 3), dtype=np.float32)
     # Sort ascending by elevation
     stops = sorted(stops_deg, key=lambda s: s[0])
     out[:, :, :] = np.array(stops[0][1], dtype=np.float32)
@@ -370,7 +378,7 @@ def render_celestial_sphere(
     dot_dp = dx * P[0] + dy * P[1] + dz * P[2]
     # Anti-aliased soft silhouette edge — strictly front hemisphere (`dot_dp > 0`) so no antipodal ghost!
     disc_sq = dot_dp * dot_dp - cos_a * cos_a
-    halo_width = math.radians(angular_radius_deg * 0.14)
+    halo_width = math.radians(min(angular_radius_deg * 0.14, 2.2))
     halo_mask = (
         (dot_dp > 0.0).astype(np.float32)
         * _smoothstep(math.cos(math.radians(angular_radius_deg) + halo_width), cos_a, dot_dp)
@@ -479,10 +487,11 @@ def render_starfield(
     ]
 
     # Detect whether grid is full-sphere (-90..90) or planetary (-18..90)
+    h, w = img.shape[:2]
     min_g = float(elev_deg_row[-1])
     max_g = float(elev_deg_row[0])
-    px_per_deg_x = W / 360.0
-    px_per_deg_y = H / (max_g - min_g)
+    px_per_deg_x = w / 360.0
+    px_per_deg_y = h / (max_g - min_g)
     aspect_xy = px_per_deg_x / px_per_deg_y
 
     for count, b_min, b_max, sigma in tiers:
@@ -500,8 +509,8 @@ def render_starfield(
         if len(el_deg) == 0:
             continue
 
-        xs = (phi_rnd / (2.0 * math.pi)) * W
-        ys = ((max_g - el_deg) / (max_g - min_g)) * H
+        xs = (phi_rnd / (2.0 * math.pi)) * w
+        ys = ((max_g - el_deg) / (max_g - min_g)) * h
         mags = rng.uniform(b_min, b_max, len(el_deg)) * brightness
         if fade_elev_deg > min_elev_deg:
             mags *= np.clip((el_deg - min_elev_deg) / (fade_elev_deg - min_elev_deg), 0.0, 1.0)
@@ -517,10 +526,10 @@ def render_starfield(
             sig_x = min((sigma * aspect_xy) / ce, 5.5)
             rad_x = int(math.ceil(sig_x * 2.5))
             y_lo = max(0, cy - rad_y)
-            y_hi = min(H, cy + rad_y + 1)
+            y_hi = min(h, cy + rad_y + 1)
             yy = np.arange(y_lo, y_hi, dtype=np.float32)[:, None]
             xx_off_1d = np.arange(-rad_x, rad_x + 1, dtype=np.int32)
-            xx_idx = (cx + xx_off_1d) % W
+            xx_idx = (cx + xx_off_1d) % w
             dy_p = (yy - y0) / sigma
             dx_p = ((cx + xx_off_1d.astype(np.float32))[None, :] - x0) / sig_x
             w_g = np.exp(-0.5 * (dx_p * dx_p + dy_p * dy_p)) * mag
@@ -529,6 +538,164 @@ def render_starfield(
                 spike = np.exp(-np.abs(dy_p) * 3.5 - np.abs(dx_p) * 0.7) * 0.25 + np.exp(-np.abs(dx_p) * 3.5 - np.abs(dy_p) * 0.7) * 0.25
                 w_g = np.maximum(w_g, spike * mag)
             out[y_lo:y_hi, xx_idx, :] += w_g[:, :, None] * col[None, None, :]
+
+    return out
+
+
+def render_pinpoint_starfield(
+    img: np.ndarray,
+    dx: np.ndarray,
+    dy: np.ndarray,
+    dz: np.ndarray,
+    *,
+    seed: int = 205,
+    density_scale: float = 1.0,
+    brightness: float = 1.0,
+    galactic_normal: tuple[float, float, float] = (0.42, -0.52, 0.74),
+) -> np.ndarray:
+    """IMAX Star Wars razor-sharp pinpoint starfield for 4K (4096x2048) full-sphere domes.
+
+    Uses tight sub-pixel/1-pixel stellar cores (ZERO giant blurry cotton-ball blobs!),
+    authentic O/B/A/F/G/K blackbody star tints, subtle Galactic Rim clustering, and exact
+    3D spherical angular distance near the zenith/nadir poles (zero polar pinching/seams).
+    """
+    rng = np.random.default_rng(seed)
+    h, w = img.shape[:2]
+    out = img.copy()
+
+    # Exact equirectangular angular scale (1:1 for 4096x2048!)
+    px_per_deg_x = w / 360.0
+    px_per_deg_y = h / 180.0
+    aspect_xy = px_per_deg_x / px_per_deg_y
+
+    # Authentic astronomical blackbody color palette (weighted toward crisp blue-white & white)
+    palette = np.array(
+        [
+            [0.68, 0.82, 1.00],  # O/B blue-white
+            [0.80, 0.89, 1.00],  # B/A ice-white
+            [0.95, 0.97, 1.00],  # A pure white
+            [1.00, 0.99, 0.95],  # F crisp ivory
+            [1.00, 0.94, 0.82],  # G pale solar cream
+            [1.00, 0.85, 0.66],  # K warm gold-amber
+        ],
+        dtype=np.float32,
+    )
+    palette_probs = np.array([0.14, 0.24, 0.28, 0.18, 0.11, 0.05], dtype=np.float64)
+
+    g_n = _norm(galactic_normal)
+
+    # 1. Ultra-fine unresolved micro-starlight dust along the Galactic Rim band (1-pixel sparkle)
+    gal_lat = np.abs(dx * g_n[0] + dy * g_n[1] + dz * g_n[2])
+    gal_band = np.exp(-((gal_lat) / 0.24) ** 2)
+    dust_rng = rng.random((h, w), dtype=np.float32)
+    dust_hit = (dust_rng > (0.9945 - 0.0115 * gal_band)).astype(np.float32)
+    dust_val = dust_hit * rng.uniform(0.05, 0.22, (h, w)).astype(np.float32) * brightness
+    out += dust_val[:, :, None] * np.array([0.78, 0.86, 0.98], dtype=np.float32)
+
+    # 2. Four razor-sharp pinpoint magnitude tiers (sigma <= 0.56 texels at 4096x2048 -> 1-2px on screen!)
+    tiers = [
+        (int(26000 * density_scale), 0.14, 0.38, 0.29, False),  # Mag 5-6 faint dust pinpoints
+        (int(5800 * density_scale),  0.38, 0.72, 0.38, False),  # Mag 3-4 crisp field stars
+        (int(620 * density_scale),   0.74, 1.02, 0.48, False),  # Mag 1-2 bright jewel stars
+        (int(44 * density_scale),    0.92, 1.12, 0.55, True),   # Mag 0 rare hero stars w/ hairline glint
+    ]
+
+    for count, b_min, b_max, sigma, has_glint in tiers:
+        if count <= 0:
+            continue
+        # Mix 65% uniform sphere + 35% softly concentrated along the Galactic Rim band
+        n_uni = int(count * 0.65)
+        n_gal = count - n_uni
+
+        u_uni = rng.uniform(-1.0, 1.0, n_uni)
+        phi_uni = rng.uniform(0.0, 2.0 * math.pi, n_uni)
+        el_uni = np.arcsin(u_uni)
+        sx_u = np.cos(el_uni) * np.cos(phi_uni)
+        sy_u = np.cos(el_uni) * np.sin(phi_uni)
+        sz_u = u_uni
+
+        # Galactic-band stars sampled in orthonormal basis around g_n
+        u_ax = _norm((g_n[1], -g_n[0], 0.0))
+        v_ax = np.cross(g_n, u_ax)
+        g_az = rng.uniform(0.0, 2.0 * math.pi, n_gal)
+        g_lat = np.clip(rng.normal(0.0, 0.21, n_gal), -1.35, 1.35)
+        cg, sg = np.cos(g_lat), np.sin(g_lat)
+        ca, sa = np.cos(g_az), np.sin(g_az)
+        sx_g = cg * (ca * u_ax[0] + sa * v_ax[0]) + sg * g_n[0]
+        sy_g = cg * (ca * u_ax[1] + sa * v_ax[1]) + sg * g_n[1]
+        sz_g = cg * (ca * u_ax[2] + sa * v_ax[2]) + sg * g_n[2]
+
+        sx = np.concatenate([sx_u, sx_g]).astype(np.float32)
+        sy = np.concatenate([sy_u, sy_g]).astype(np.float32)
+        sz = np.clip(np.concatenate([sz_u, sz_g]).astype(np.float32), -1.0, 1.0)
+
+        el_rad = np.arcsin(sz)
+        el_deg = np.degrees(el_rad)
+        phi_rad = np.mod(np.arctan2(sy, sx), 2.0 * math.pi)
+
+        xs = (phi_rad / (2.0 * math.pi)) * w - 0.5
+        ys = ((90.0 - el_deg) / 180.0) * h - 0.5
+        # Power-law magnitude distribution (more dimmer stars than bright stars inside each tier)
+        mags = (b_min + (b_max - b_min) * (rng.random(count) ** 1.65)) * brightness
+        cols = palette[rng.choice(len(palette), size=count, p=palette_probs)]
+
+        # Split equatorial/mid-latitude (fast exact tangent-plane stamp) vs polar cap (exact 3D dot product)
+        polar_mask = np.abs(el_deg) > 68.0
+        sigma_rad = math.radians(sigma / px_per_deg_y)
+
+        # Fast path for |elev| <= 68 deg (93% of sphere)
+        eq_idx = np.where(~polar_mask)[0]
+        rad_y = max(1, int(math.ceil(sigma * 3.0))) + (2 if has_glint else 0)
+        for idx in eq_idx:
+            x0 = float(xs[idx])
+            y0 = float(ys[idx])
+            mag = float(mags[idx])
+            col = cols[idx]
+            ce = max(math.cos(float(el_rad[idx])), 0.25)
+            sig_x = (sigma * aspect_xy) / ce
+            rad_x = max(1, int(math.ceil(sig_x * 3.0))) + (3 if has_glint else 0)
+            cx = int(round(x0))
+            cy = int(round(y0))
+            y_lo = max(0, cy - rad_y)
+            y_hi = min(h, cy + rad_y + 1)
+            yy = np.arange(y_lo, y_hi, dtype=np.float32)[:, None]
+            xx_off = np.arange(-rad_x, rad_x + 1, dtype=np.int32)
+            xx_i = (cx + xx_off) % w
+            dy_p = (yy - y0) / sigma
+            dx_p = ((cx + xx_off.astype(np.float32))[None, :] - x0) / sig_x
+            r2 = dx_p * dx_p + dy_p * dy_p
+            # Sharp Lorentzian-Gaussian pinpoint core (crisp bright center, zero muddy halo!)
+            w_g = np.exp(-0.62 * r2) * mag
+            if has_glint:
+                spike = (
+                    np.exp(-np.abs(dy_p) * 3.8 - np.abs(dx_p) * 0.85)
+                    + np.exp(-np.abs(dx_p) * 3.8 - np.abs(dy_p) * 0.85)
+                ) * 0.22
+                w_g = np.maximum(w_g, spike * mag)
+            out[y_lo:y_hi, xx_i, :] += w_g[:, :, None] * col[None, None, :]
+
+        # Exact 3D angular-distance path for polar caps (|elev| > 68 deg -> ZERO polar stretching/seams!)
+        pol_idx = np.where(polar_mask)[0]
+        if len(pol_idx) > 0:
+            inv_sig2 = 0.62 / (sigma_rad * sigma_rad)
+            for idx in pol_idx:
+                y0 = float(ys[idx])
+                cy = int(round(y0))
+                ry = max(2, int(math.ceil(sigma * 3.5)))
+                y_lo = max(0, cy - ry)
+                y_hi = min(h, cy + ry + 1)
+                dot_s = np.clip(
+                    dx[y_lo:y_hi] * sx[idx] + dy[y_lo:y_hi] * sy[idx] + dz[y_lo:y_hi] * sz[idx],
+                    -1.0,
+                    1.0,
+                )
+                # Fast small-angle squared angular distance: 2 * (1 - dot) == theta^2
+                ang2 = np.maximum(2.0 * (1.0 - dot_s), 0.0)
+                w_g = np.exp(-ang2 * inv_sig2) * float(mags[idx])
+                # Skip tiny contributions
+                mask = w_g > 1e-3
+                if np.any(mask):
+                    out[y_lo:y_hi][mask] += w_g[mask][:, None] * cols[idx][None, :]
 
     return out
 
@@ -611,8 +778,10 @@ def composite_horizon_range(
     sun_lit_col: tuple[float, float, float] | None = None,
     edge_soft_deg: float = 0.22,
     ridge_detail_seed: int | None = None,
+    alpine_snow: bool = False,
 ) -> np.ndarray:
     """Composites a crisp, anti-aliased 360-degree terrain/city horizon silhouette layer."""
+    h, w = img.shape[:2]
     elev_deg = np.degrees(elev)
     h_2d = height_deg_1d[None, :]
     mask = _smoothstep(h_2d + edge_soft_deg, h_2d - edge_soft_deg, elev_deg)
@@ -622,26 +791,80 @@ def composite_horizon_range(
     bc = np.array(base_col, dtype=np.float32)
     hc = np.array(haze_col, dtype=np.float32)
 
-    col = np.broadcast_to(bc, (H, W, 3)).copy()
+    col = np.broadcast_to(bc, (h, w, 3)).copy()
 
-    # Subtle slope-based sunlit ridge shading using horizontal derivative of height profile!
+    # Smooth horizontal derivative scaled to deg-per-deg (resolution-independent!)
+    step_px = max(1, w // 768)
+    dh = (np.roll(height_deg_1d, -step_px) - np.roll(height_deg_1d, step_px)) / (2.0 * step_px * 360.0 / w)
+
+    # Slope-based sunlit ridge shading using true angular slope along azimuth
     if sun_dir is not None and sun_lit_col is not None:
-        dh = np.roll(height_deg_1d, -1) - np.roll(height_deg_1d, 1)
-        # Tangent along +phi is (-sin(phi), cos(phi), 0)
         tx = -np.sin(phi[0])
         ty = np.cos(phi[0])
-        # Approximate sun illumination along ridge faces
-        sun_face = np.clip(dh * (tx * sun_dir[0] + ty * sun_dir[1]) * 4.5 + 0.35, 0.0, 1.0)
-        crest = _smoothstep(0.45, 0.0, rel_h)
+        sun_az_dot = tx * sun_dir[0] + ty * sun_dir[1]
         slc = np.array(sun_lit_col, dtype=np.float32)
-        col = col * (1.0 - (sun_face[None, :] * crest * 0.55)[:, :, None]) + slc * (sun_face[None, :] * crest * 0.55)[:, :, None]
+        if alpine_snow:
+            # For alpine snow peaks, NEVER broadcast jagged 1D `dh` vertically down the face
+            # (that creates artificial vertical barcode stripes!). Smooth `dh` over a wide macro
+            # window (~6 deg) and restrict it to a delicate sunlit summit-cornice rim; full 3D
+            # mountain-face shading is computed below from true 2D oblique ridge normals!
+            win = max(5, w // 64) | 1
+            pad = win // 2
+            h_pad = np.concatenate([height_deg_1d[-pad:], height_deg_1d, height_deg_1d[:pad]])
+            h_smooth = np.convolve(h_pad, np.ones(win, dtype=np.float32) / win, mode="valid")
+            dh_s = (np.roll(h_smooth, -step_px) - np.roll(h_smooth, step_px)) / (2.0 * step_px * 360.0 / w)
+            cornice_sun = np.clip(dh_s * sun_az_dot * 1.4 + 0.38, 0.0, 1.0)
+            cornice_rim = _smoothstep(0.18, 0.0, rel_h)
+            mix_amt = (cornice_sun[None, :] * cornice_rim * 0.42)[:, :, None]
+            col = col * (1.0 - mix_amt) + slc * mix_amt
+        else:
+            sun_face = np.clip(dh * sun_az_dot * 2.2 + 0.36, 0.0, 1.0)
+            crest = _smoothstep(0.48, 0.0, rel_h)
+            mix_amt = (sun_face[None, :] * crest * 0.55)[:, :, None]
+            col = col * (1.0 - mix_amt) + slc * mix_amt
 
     if ridge_detail_seed is not None:
-        # Organic vertical valley/spur tonal variation along the ridge (zero periodic zebra stripes!)
-        n_coarse = fbm_1d_periodic(phi[0], 24, ridge_detail_seed, octaves=3)[None, :]
-        n_fine = value_noise_1d_periodic(phi[0], 96, ridge_detail_seed + 11)[None, :]
-        slope_shade = 0.86 + 0.24 * (n_coarse * 0.65 + n_fine * 0.35) * _smoothstep(0.95, 0.05, rel_h)
-        col *= slope_shade[:, :, None]
+        # True 2D oblique-faceted ridge & spur relief (evaluated ONLY on visible ridge band!)
+        max_h_deg = float(height_deg_1d.max()) + edge_soft_deg + 0.5
+        y_active = np.where(elev_deg[:, 0] <= max_h_deg)[0]
+        if len(y_active) > 0:
+            y0_a, y1_a = int(y_active[0]), int(y_active[-1]) + 1
+            p_sub = phi[y0_a:y1_a]
+            e_sub = elev_deg[y0_a:y1_a]
+            rh_sub = rel_h[y0_a:y1_a]
+            # Oblique 2D mountain-face spur heightfield (diagonal rock arêtes & snow bowls — ZERO vertical stripes!)
+            cx_s = np.cos(p_sub) * 4.6 + e_sub * 0.24
+            cy_s = np.sin(p_sub) * 4.6 - e_sub * 0.20
+            cz_s = e_sub * 0.72
+            spur = fbm_3d(cx_s, cy_s, cz_s, ridge_detail_seed, octaves=4)
+            macro = fbm_3d(np.cos(p_sub) * 2.2 - e_sub * 0.16, np.sin(p_sub) * 2.2 + e_sub * 0.14, e_sub * 0.40, ridge_detail_seed + 11, octaves=3)
+            depth_fade = _smoothstep(0.94, 0.06, rh_sub)
+            if alpine_snow and sun_lit_col is not None and sun_dir is not None:
+                # Compute true 2D oblique directional facet lighting from the continuous 2D heightfield!
+                face_h = macro * 0.58 + spur * 0.42
+                df_daz = (np.roll(face_h, -step_px, axis=1) - np.roll(face_h, step_px, axis=1)) / (2.0 * step_px * 360.0 / w)
+                df_del = np.zeros_like(face_h)
+                if face_h.shape[0] > 2:
+                    deg_dy = max(abs(float(e_sub[1, 0] - e_sub[0, 0])), 1e-4)
+                    df_del[1:-1] = (face_h[:-2] - face_h[2:]) / (2.0 * deg_dy)
+                tx_2d = -np.sin(p_sub)
+                ty_2d = np.cos(p_sub)
+                sun_t = tx_2d * sun_dir[0] + ty_2d * sun_dir[1]
+                # Directional 3D facet normal dot sun (smooth, diagonal sunlit snow slopes vs glacial shadow slopes!)
+                facet_lit = np.clip(0.42 + df_daz * sun_t * 14.0 + df_del * float(sun_dir[2]) * 2.6, 0.0, 1.0)
+                slc = np.array(sun_lit_col, dtype=np.float32)
+                shadow_col = bc * 0.78
+                # Blend smoothly from shadowed glacial blue-slate to sunlit alpine snow-white
+                snow_t = facet_lit * _smoothstep(0.88, 0.04, rh_sub)
+                gully_t = np.clip((0.46 - face_h) * 1.6, 0.0, 1.0) * depth_fade * 0.24
+                sub_col = col[y0_a:y1_a]
+                sub_col = sub_col * (1.0 - (snow_t * 0.58)[:, :, None]) + slc * (snow_t * 0.58)[:, :, None]
+                sub_col = sub_col * (1.0 - gully_t[:, :, None]) + shadow_col * gully_t[:, :, None]
+                col[y0_a:y1_a] = sub_col
+            else:
+                fine = fbm_3d(cx_s * 2.3 + 1.4, cy_s * 2.3 - 0.9, cz_s * 2.1, ridge_detail_seed + 17, octaves=3)
+                slope_shade = 0.88 + 0.20 * (spur * 0.65 + fine * 0.35) * depth_fade
+                col[y0_a:y1_a] *= slope_shade[:, :, None]
 
     # Atmospheric aerial perspective blend into horizon haze
     local_haze = np.clip(haze_mix + (1.0 - haze_mix) * _smoothstep(0.0, -7.0, elev_deg) * 0.85, 0.0, 1.0)
@@ -773,11 +996,12 @@ def build_dantooine() -> Path:
 
 
 # ---------------------------------------------------------------------------
-# 2. TELOS RESTORATION ZONE — Crisp Coastal Sky + Citadel Ring (`pr_sky_telos.png`)
+# 2. TELOS RESTORATION ZONE — Crisp 4K Coastal Sky + Citadel Ring (`pr_sky_telos.png`)
 # ---------------------------------------------------------------------------
 
 def build_telos() -> Path:
-    dx, dy, dz, elev, phi = PLANET_GRID
+    dx, dy, dz, elev, phi = make_direction_grid(-18.0, 90.0, W_HI, H_HI)
+    h, w = elev.shape
     # Matches `231tel`/`233tel` sun_direction
     sun = _norm((0.58, -0.48, 0.655))
     fog = (0.30, 0.40, 0.44)
@@ -801,21 +1025,20 @@ def build_telos() -> Path:
         disc_col=(1.00, 0.98, 0.90),
         halo_strength=0.34,
         mie_strength=0.32,
-        disc_deg=1.5,
+        disc_deg=1.4,
         disc_strength=0.88,
         horizon_warm_boost=0.16,
     )
 
     # ICONIC 3951 BBY LANDMARK: Citadel Station's colossal modular orbital ring sweeping overhead!
-    # Tilted so it arches gracefully through azimuth ~35 deg (entry facing of 231tel) at +30..+42 deg!
     img = render_orbital_ring(
         img, dx, dy, dz, sun,
         normal_vec=(-0.56, -0.46, 0.69),
         center_shift=(0.0, 0.0, -0.22),
         ring_col=(0.68, 0.77, 0.85),
         highlight_col=(0.98, 0.96, 0.88),
-        band_half_width=0.015,
-        opacity=0.78,
+        band_half_width=0.013,
+        opacity=0.80,
         min_elev_deg=3.0,
     )
 
@@ -837,19 +1060,17 @@ def build_telos() -> Path:
     elev_deg_2d = np.degrees(elev)
     above_ring = _smoothstep(4.0, 18.0, elev_deg_2d)
 
-    # Modular hexagonal restoration superstructures + ventral atmospheric-processor pylons
-    # hanging beneath the ring (`signed_d < 0` points downward toward Telos's horizon)
     hub_wave = np.clip(np.cos(ring_ang * 14.0 + 0.25), 0.0, 1.0)
-    major_hub = (hub_wave ** 16.0) * _smoothstep(0.030, 0.014, np.abs(signed_d))
-    ventral_pylon = (hub_wave ** 42.0) * _smoothstep(-0.048, -0.026, signed_d) * _smoothstep(0.002, -0.008, signed_d)
-    biodome_pod = (np.clip(np.cos(ring_ang * 14.0 + 0.25 + math.pi), 0.0, 1.0) ** 28.0) * np.exp(-((signed_d - 0.011) / 0.008) ** 2)
-    truss_ribs = (np.clip(np.cos(ring_ang * 96.0), 0.0, 1.0) ** 8.0) * np.exp(-(signed_d / 0.010) ** 2) * 0.42
+    major_hub = (hub_wave ** 16.0) * _smoothstep(0.028, 0.012, np.abs(signed_d))
+    ventral_pylon = (hub_wave ** 42.0) * _smoothstep(-0.044, -0.024, signed_d) * _smoothstep(0.002, -0.008, signed_d)
+    biodome_pod = (np.clip(np.cos(ring_ang * 14.0 + 0.25 + math.pi), 0.0, 1.0) ** 28.0) * np.exp(-((signed_d - 0.010) / 0.007) ** 2)
+    truss_ribs = (np.clip(np.cos(ring_ang * 96.0), 0.0, 1.0) ** 8.0) * np.exp(-(signed_d / 0.009) ** 2) * 0.42
 
     sun_lit_r = np.clip(dx * sun[0] + dy * sun[1] + dz * sun[2], 0.0, 1.0)
     hull_shadow = np.array([0.46, 0.58, 0.70], dtype=np.float32)
     hull_sun = np.array([0.88, 0.91, 0.90], dtype=np.float32)
     dome_col = np.array([0.52, 0.76, 0.74], dtype=np.float32)
-    top_rim = _smoothstep(-0.014, 0.014, signed_d)
+    top_rim = _smoothstep(-0.012, 0.012, signed_d)
     struct_col = hull_shadow * (1.0 - (top_rim * 0.65 + sun_lit_r * 0.25)[:, :, None]) + hull_sun * (top_rim * 0.65 + sun_lit_r * 0.25)[:, :, None]
     struct_a = np.clip((major_hub * 0.78 + ventral_pylon * 0.62 + truss_ribs) * above_ring * 0.76, 0.0, 0.84)
     img = img * (1.0 - struct_a[:, :, None]) + struct_col * struct_a[:, :, None]
@@ -858,13 +1079,9 @@ def build_telos() -> Path:
 
     # Subtle descending orbital shuttle contrails departing directly FROM Citadel Station's orbital
     # ring arc toward the Restoration Zone horizon — evaluated analytically for silky-smooth arcs!
-    phi_deg_2d = np.degrees(phi)
-
     def ring_elev_at_az(az_deg: float) -> float:
-        """Solves the exact elevation (deg) on the orbital ring arc (`signed_d == 0`) at `az_deg`."""
         ar = math.radians(az_deg)
         ca, sa = math.cos(ar), math.sin(ar)
-        # Bisect elevation in [5, 75] deg where `(dir - s_r) . n_r == 0`
         lo, hi = 5.0, 75.0
         for _ in range(28):
             mid = 0.5 * (lo + hi)
@@ -880,13 +1097,12 @@ def build_telos() -> Path:
         return 0.5 * (lo + hi)
 
     for az_start, d_az_total, el_end, bend, opacity_c in [
-        (16.0, 14.0, 12.5, 2.4, 0.28),
-        (46.0, 13.0, 11.0, -2.2, 0.25),
-        (78.0, 11.5, 9.5, 1.8, 0.20),
-        (332.0, 15.0, 10.5, -2.4, 0.22),
+        (16.0, 14.0, 12.5, 2.4, 0.26),
+        (46.0, 13.0, 11.0, -2.2, 0.23),
+        (78.0, 11.5, 9.5, 1.8, 0.19),
+        (332.0, 15.0, 10.5, -2.4, 0.20),
     ]:
         el_start = ring_elev_at_az(az_start)
-        # Build dense polyline (24 samples) and compute exact analytical distance to segments in bbox
         n_seg = 28
         ts = np.linspace(0.0, 1.0, n_seg + 1, dtype=np.float32)
         az_pts = az_start + d_az_total * ts + bend * np.sin(ts * math.pi)
@@ -897,21 +1113,20 @@ def build_telos() -> Path:
         el_min = max(4.0, float(el_pts.min()) - 1.5)
         el_max = min(88.0, float(el_pts.max()) + 1.5)
 
-        y_lo = max(0, int(math.floor((90.0 - el_max) / 108.0 * H)))
-        y_hi = min(H, int(math.ceil((90.0 - el_min) / 108.0 * H)))
-        x_lo_raw = int(math.floor(az_min / 360.0 * W))
-        x_hi_raw = int(math.ceil(az_max / 360.0 * W))
+        y_lo = max(0, int(math.floor((90.0 - el_max) / 108.0 * h)))
+        y_hi = min(h, int(math.ceil((90.0 - el_min) / 108.0 * h)))
+        x_lo_raw = int(math.floor(az_min / 360.0 * w))
+        x_hi_raw = int(math.ceil(az_max / 360.0 * w))
         if y_hi <= y_lo or x_hi_raw <= x_lo_raw:
             continue
 
         yy = np.arange(y_lo, y_hi, dtype=np.int32)
         xx_raw = np.arange(x_lo_raw, x_hi_raw + 1, dtype=np.int32)
-        xx = xx_raw % W
+        xx = xx_raw % w
 
         el_grid = elev_deg_2d[yy, 0][:, None]
-        az_grid = (xx_raw.astype(np.float32) / W * 360.0)[None, :]
+        az_grid = (xx_raw.astype(np.float32) / w * 360.0)[None, :]
 
-        # Exact closest-point distance along all segments (smooth continuous anti-aliased ribbon!)
         best_val = np.zeros((len(yy), len(xx)), dtype=np.float32)
         for s_i in range(n_seg):
             ax0, ay0 = float(az_pts[s_i]), float(el_pts[s_i])
@@ -922,11 +1137,10 @@ def build_telos() -> Path:
             u_p = np.clip(((az_grid - ax0) * dx_s + (el_grid - ay0) * dy_s) / len2, 0.0, 1.0)
             px_c = ax0 + u_p * dx_s
             py_c = ay0 + u_p * dy_s
-            # Account for spherical azimuth compression (`cos(elev)`) so trail width stays uniform
             cos_m = max(math.cos(math.radians(0.5 * (ay0 + ay1))), 0.25)
             dist = np.sqrt(((az_grid - px_c) * cos_m) ** 2 + (el_grid - py_c) ** 2)
             t_loc = (s_i + u_p) / n_seg
-            sig = 0.065 + 0.19 * (1.0 - t_loc)
+            sig = 0.055 + 0.16 * (1.0 - t_loc)
             taper = (np.maximum(np.sin(t_loc * math.pi), 0.0) ** 0.55) * (0.30 + 0.70 * t_loc)
             val = np.exp(-0.5 * (dist / sig) ** 2) * taper
             best_val = np.maximum(best_val, val)
@@ -934,12 +1148,11 @@ def build_telos() -> Path:
         trail_col = np.array([0.92, 0.94, 0.96], dtype=np.float32)
         img[np.ix_(yy, xx)] += trail_col[None, None, :] * (best_val * opacity_c)[:, :, None]
 
-        # Tiny crisp sunlit shuttle pinpoint at the tip of the descending contrail
         az_tip = float(az_pts[-1])
         el_tip = float(el_pts[-1])
         cos_t = max(math.cos(math.radians(el_tip)), 0.25)
         dist_tip = np.sqrt(((az_grid - az_tip) * cos_t) ** 2 + (el_grid - el_tip) ** 2)
-        glint = np.exp(-0.5 * (dist_tip / 0.11) ** 2) * 0.45
+        glint = np.exp(-0.5 * (dist_tip / 0.09) ** 2) * 0.45
         img[np.ix_(yy, xx)] += np.array([0.98, 0.96, 0.88], dtype=np.float32)[None, None, :] * glint[:, :, None]
 
     # Crisp coastal marine cumulus clouds (partially passing IN FRONT of the distant orbital ring!)
@@ -958,21 +1171,21 @@ def build_telos() -> Path:
         min_elev_deg=2.0, fade_elev_deg=13.0, octaves=5,
     )
 
-    # Distant Telosian coastal bluffs & scarred ash-slate highlands + restored pine ridges
+    # Distant Telosian coastal bluffs & scarred ash-slate highlands + restored pine ridges (2D-lit, zero stripes!)
     p1d = phi[0]
     far_cliffs = 1.4 + fbm_1d_periodic(p1d, 7, 241, octaves=5) * 4.5
     img = composite_horizon_range(
         img, elev, phi, far_cliffs,
         base_col=(0.24, 0.34, 0.38), haze_col=(0.48, 0.60, 0.63),
         haze_mix=0.56, sun_dir=sun, sun_lit_col=(0.56, 0.64, 0.60),
-        edge_soft_deg=0.22,
+        edge_soft_deg=0.14, ridge_detail_seed=245,
     )
     near_bluffs = 0.2 + fbm_1d_periodic(p1d + 1.4, 12, 247, octaves=5) * 2.5
     img = composite_horizon_range(
         img, elev, phi, near_bluffs,
         base_col=(0.16, 0.24, 0.22), haze_col=(0.35, 0.45, 0.48),
         haze_mix=0.35, sun_dir=sun, sun_lit_col=(0.36, 0.44, 0.34),
-        edge_soft_deg=0.16, ridge_detail_seed=251,
+        edge_soft_deg=0.11, ridge_detail_seed=251,
     )
 
     img = apply_subhorizon_fog_skirt(img, elev, fog, start_deg=-1.5, full_deg=-11.0)
@@ -980,25 +1193,25 @@ def build_telos() -> Path:
 
 
 # ---------------------------------------------------------------------------
-# 3. TELOS POLAR PLATEAU — Glacial Sun + 22° Ice Halo (`pr_sky_telos_polar.png`)
+# 3. TELOS POLAR PLATEAU — 4K Glacial Sun, Parhelia & Alpine Peaks (`pr_sky_telos_polar.png`)
 # ---------------------------------------------------------------------------
 
 def build_telos_polar() -> Path:
-    dx, dy, dz, elev, phi = PLANET_GRID
+    dx, dy, dz, elev, phi = make_direction_grid(-18.0, 90.0, W_HI, H_HI)
     # Matches `261tel` sun_direction (crisp low polar sun ~32 deg)
     sun = _norm((0.58, 0.62, 0.528))
-    fog = (0.46, 0.56, 0.68)
+    fog = (0.34, 0.42, 0.52)
 
     img = sky_gradient(
         elev,
         [
             (-18.0, fog),
-            (-2.0, (0.60, 0.69, 0.80)),
-            (4.0, (0.74, 0.82, 0.90)),
-            (14.0, (0.50, 0.64, 0.80)),
-            (32.0, (0.26, 0.42, 0.64)),
-            (62.0, (0.14, 0.24, 0.44)),
-            (90.0, (0.09, 0.16, 0.34)),
+            (-2.0, (0.52, 0.62, 0.74)),
+            (4.0, (0.72, 0.80, 0.88)),
+            (14.0, (0.48, 0.63, 0.79)),
+            (32.0, (0.24, 0.40, 0.62)),
+            (62.0, (0.12, 0.22, 0.42)),
+            (90.0, (0.08, 0.14, 0.31)),
         ],
     )
 
@@ -1006,61 +1219,81 @@ def build_telos_polar() -> Path:
         img, dx, dy, dz, sun,
         halo_col=(0.86, 0.92, 1.00),
         disc_col=(0.98, 0.99, 1.00),
-        halo_strength=0.32,
-        mie_strength=0.28,
-        disc_deg=1.4,
+        halo_strength=0.30,
+        mie_strength=0.26,
+        disc_deg=1.25,
         disc_strength=0.86,
-        horizon_warm_boost=0.10,
+        horizon_warm_boost=0.08,
     )
 
-    # Arctic 22-degree ice-crystal parhelion halo (distinctive frozen Polar Plateau optics!)
+    # Authentic Arctic ice-crystal optics: whisper-soft 22-degree ice halo + realistic horizontal
+    # parhelia ("sun dogs") flanking the sun at +/-22 deg azimuth (no harsh green compass ring!)
+    elev_deg = np.degrees(elev)
     cos_t = np.clip(dx * sun[0] + dy * sun[1] + dz * sun[2], -1.0, 1.0)
     ang_deg = np.degrees(np.arccos(cos_t))
-    ice_halo = np.exp(-((ang_deg - 22.0) / 1.35) ** 2) * _smoothstep(1.0, 10.0, np.degrees(elev))
-    img += np.array([0.82, 0.90, 1.00], dtype=np.float32) * (ice_halo * 0.13)[:, :, None]
+    sun_el_deg = math.degrees(math.asin(float(sun[2])))
+    sun_az_deg = math.degrees(math.atan2(float(sun[1]), float(sun[0]))) % 360.0
+    phi_deg = np.degrees(phi)
+    d_az_sun = ((phi_deg - sun_az_deg + 180.0) % 360.0) - 180.0
+    above_hor = _smoothstep(2.0, 12.0, elev_deg)
+    # Soft spectral atmospheric ice ring (subtle inner warm edge -> outer cool white shimmer)
+    ring_22 = np.exp(-((ang_deg - 22.0) / 1.75) ** 2) * above_hor * 0.065
+    parhelia = (
+        np.exp(-((np.abs(d_az_sun) - 22.5) / 2.4) ** 2)
+        * np.exp(-((elev_deg - sun_el_deg) / 2.2) ** 2)
+        * above_hor
+        * 0.16
+    )
+    img += np.array([0.90, 0.94, 1.00], dtype=np.float32) * ring_22[:, :, None]
+    img += np.array([0.98, 0.93, 0.86], dtype=np.float32) * parhelia[:, :, None]
 
-    # Faint high-altitude icy glacial aurora curtain shimmer in the deep northern zenith
-    aur_n = ridged_3d(dx * 2.2 + 0.5, dy * 2.2 - 1.1, dz * 0.6, 261, octaves=3)
-    aur_band = _smoothstep(24.0, 48.0, np.degrees(elev)) * _smoothstep(78.0, 52.0, np.degrees(elev))
-    aur_mask = np.clip((aur_n - 0.62) * 3.0, 0.0, 1.0) * aur_band * 0.16
-    img += np.array([0.38, 0.82, 0.78], dtype=np.float32) * aur_mask[:, :, None]
+    # Delicate high-altitude glacial aurora silk curtain in the deep northern zenith
+    aur_n = ridged_3d(dx * 2.4 + 0.5, dy * 2.4 - 1.1, dz * 0.6, 261, octaves=4)
+    aur_band = _smoothstep(26.0, 50.0, elev_deg) * _smoothstep(80.0, 54.0, elev_deg)
+    aur_mask = np.clip((aur_n - 0.63) * 3.0, 0.0, 1.0) * aur_band * 0.14
+    img += np.array([0.36, 0.80, 0.82], dtype=np.float32) * aur_mask[:, :, None]
 
-    # Faint distant orbital arc of Citadel Station low over the polar horizon
+    # Crisp distant orbital arc of Citadel Station high over the polar horizon
     img = render_orbital_ring(
         img, dx, dy, dz, sun,
         normal_vec=(0.18, -0.78, 0.60),
         center_shift=(0.0, 0.0, -0.45),
         ring_col=(0.76, 0.84, 0.92),
         highlight_col=(0.96, 0.98, 1.00),
-        band_half_width=0.008,
-        opacity=0.34,
+        band_half_width=0.0065,
+        opacity=0.36,
         min_elev_deg=4.0,
     )
 
-    # Wind-scoured arctic ice clouds & blowing polar overcast
+    # Wind-scoured arctic cirrus & blowing polar cloud decks
     img = render_cloud_layer(
         img, dx, dy, dz, sun,
-        seed=263, altitude=1.4, scale=1.6, coverage=0.52, sharpness=2.8,
-        opacity=0.56, lit_col=(0.90, 0.94, 0.98), shadow_col=(0.46, 0.56, 0.69),
-        rim_col=(0.98, 0.99, 1.00), warp_amt=0.60, stretch=(1.8, 0.7),
-        min_elev_deg=2.0, fade_elev_deg=14.0, octaves=5,
+        seed=263, altitude=1.45, scale=1.65, coverage=0.50, sharpness=2.9,
+        opacity=0.54, lit_col=(0.90, 0.94, 0.98), shadow_col=(0.44, 0.54, 0.68),
+        rim_col=(0.98, 0.99, 1.00), warp_amt=0.58, stretch=(1.8, 0.7),
+        min_elev_deg=2.5, fade_elev_deg=14.0, octaves=5,
     )
 
-    # Jagged alpine snow-covered glacial mountain peaks all around 360 deg
+    # Jagged, serrated, 2D-lit glacial alpine peak ranges around 360 deg (ZERO vertical stripes!)
     p1d = phi[0]
-    peaks_far = 2.0 + (1.0 - np.abs(fbm_1d_periodic(p1d, 9, 269, octaves=5) * 2.0 - 1.0)) * 7.2
+    far_ridge_a = 1.0 - np.abs(fbm_1d_periodic(p1d, 8, 269, octaves=6, gain=0.54) * 2.0 - 1.0)
+    far_ridge_b = 1.0 - np.abs(fbm_1d_periodic(p1d + 0.7, 19, 273, octaves=4, gain=0.50) * 2.0 - 1.0)
+    peaks_far = 2.0 + (far_ridge_a ** 1.35) * 6.8 + (far_ridge_b ** 1.6) * 1.9
     img = composite_horizon_range(
         img, elev, phi, peaks_far,
-        base_col=(0.36, 0.46, 0.60), haze_col=(0.64, 0.73, 0.84),
-        haze_mix=0.45, sun_dir=sun, sun_lit_col=(0.88, 0.93, 0.98),
-        edge_soft_deg=0.18,
+        base_col=(0.34, 0.44, 0.58), haze_col=(0.56, 0.67, 0.79),
+        haze_mix=0.46, sun_dir=sun, sun_lit_col=(0.86, 0.91, 0.98),
+        edge_soft_deg=0.10, ridge_detail_seed=275, alpine_snow=True,
     )
-    peaks_near = 0.6 + (1.0 - np.abs(fbm_1d_periodic(p1d + 1.8, 13, 271, octaves=5) * 2.0 - 1.0)) * 4.0
+
+    near_ridge_a = 1.0 - np.abs(fbm_1d_periodic(p1d + 1.8, 12, 271, octaves=6, gain=0.54) * 2.0 - 1.0)
+    near_ridge_b = 1.0 - np.abs(fbm_1d_periodic(p1d + 2.9, 28, 279, octaves=4, gain=0.48) * 2.0 - 1.0)
+    peaks_near = 0.5 + (near_ridge_a ** 1.30) * 3.8 + (near_ridge_b ** 1.5) * 1.2
     img = composite_horizon_range(
         img, elev, phi, peaks_near,
-        base_col=(0.26, 0.36, 0.50), haze_col=(0.54, 0.64, 0.76),
-        haze_mix=0.30, sun_dir=sun, sun_lit_col=(0.84, 0.90, 0.97),
-        edge_soft_deg=0.14, ridge_detail_seed=277,
+        base_col=(0.24, 0.34, 0.48), haze_col=(0.44, 0.54, 0.67),
+        haze_mix=0.28, sun_dir=sun, sun_lit_col=(0.84, 0.90, 0.97),
+        edge_soft_deg=0.08, ridge_detail_seed=277, alpine_snow=True,
     )
 
     img = apply_subhorizon_fog_skirt(img, elev, fog, start_deg=-1.5, full_deg=-11.0)
@@ -1068,503 +1301,243 @@ def build_telos_polar() -> Path:
 
 
 # ---------------------------------------------------------------------------
-# 4. TELOS CITADEL STATION ORBIT (`pr_sky_telos_citadel.png` for `201tel`–`222tel`)
+# 4. TELOS CITADEL STATION ORBIT — 4K Pinpoint Deep Space + Telos IV Limb (`pr_sky_telos_citadel.png`)
 # ---------------------------------------------------------------------------
 
 def build_telos_citadel() -> Path:
-    dx, dy, dz, elev, phi = VOID_GRID
+    dx, dy, dz, elev, phi = make_direction_grid(-90.0, 90.0, W_HI, H_HI)
+    h, w = elev.shape
     elev_deg = np.degrees(elev)
-    phi_deg = np.degrees(phi)
-    # Crisp high-angle orbital sun casting sunlit silver rims on Citadel Station & cloud decks
-    sun = _norm((0.58, -0.50, 0.642))
 
-    # 1. Deep crisp Star Wars orbital space with subtle cool cerulean-slate galactic dust band
-    neb = fbm_3d(dx * 2.1 + 1.0, dy * 2.1 - 0.5, dz * 2.1, 201, octaves=4)
-    band_tilt = np.exp(-((dz * 0.72 + dx * 0.45 - dy * 0.52) / 0.36) ** 2)
-    img = np.zeros((H, W, 3), dtype=np.float32)
-    img += np.array([0.010, 0.018, 0.032], dtype=np.float32)
-    img += np.array([0.026, 0.044, 0.070], dtype=np.float32) * (np.clip(neb - 0.40, 0.0, 1.0) ** 1.7 * (0.45 + 0.55 * band_tilt))[:, :, None]
+    # Crisp high orbital sun (ENE, az ~38 deg, elev ~+34 deg) motivating sunlit rims on Telos IV,
+    # the crescent Telosian moon, and Citadel Station's far orbital ring consistently!
+    sun = _norm((0.653, 0.510, 0.559))
 
-    # Crisp pinpoint Star Wars starfield across upper space dome
-    img = render_starfield(img, dx, dy, dz, seed=205, density_scale=1.25, brightness=0.96, min_elev_deg=-10.0, fade_elev_deg=0.0)
+    # 1. DEEP VELVET-OBSIDIAN STAR WARS SPACE + SUBTLE GALACTIC RIM DUST BAND
+    # Kept rich & dark (zero washed-out grey-blue wallpaper!), with delicate cosmic nebula depth.
+    g_n = _norm((0.58, -0.36, 0.73))
+    gal_lat = np.abs(dx * g_n[0] + dy * g_n[1] + dz * g_n[2])
+    gal_band = np.exp(-((gal_lat) / 0.25) ** 2)
+    gal_core = np.exp(-((gal_lat) / 0.10) ** 2)
 
-    # Subtle orbital sun disc & cool-ivory solar corona high above the station
+    neb_lo = fbm_3d(dx * 2.4 + 1.3, dy * 2.4 - 0.8, dz * 2.4 + 0.4, 201, octaves=5)
+    neb_hi = fbm_3d(dx * 6.5 - 2.1, dy * 6.5 + 1.4, dz * 6.5 - 1.1, 203, octaves=4)
+    dust_rift = ridged_3d(dx * 4.4 + 0.7, dy * 4.4 - 1.9, dz * 4.4, 204, octaves=4)
+
+    img = np.zeros((h, w, 3), dtype=np.float32)
+    img += np.array([0.004, 0.007, 0.014], dtype=np.float32)
+    # Subtle cool cerulean-indigo galactic dust cloud carved by dark interstellar dust lanes
+    neb_dens = np.clip((neb_lo * 0.72 + neb_hi * 0.28) - 0.34, 0.0, 1.0) ** 1.45
+    rift_cut = 1.0 - np.clip((dust_rift - 0.54) * 2.4, 0.0, 0.72) * gal_core
+    img += np.array([0.028, 0.048, 0.082], dtype=np.float32) * (neb_dens * (0.28 + 0.72 * gal_band) * rift_cut)[:, :, None]
+    # Delicate warm-silver starlight glow strictly in the narrow core of the Galactic Rim band
+    img += np.array([0.022, 0.027, 0.038], dtype=np.float32) * (np.clip(neb_hi - 0.43, 0.0, 1.0) * gal_core * rift_cut)[:, :, None]
+
+    # 2. RAZOR-SHARP 4K IMAX PINPOINT STARFIELD (ZERO GIANT BLURRY COTTON BALLS!)
+    img = render_pinpoint_starfield(
+        img, dx, dy, dz,
+        seed=205,
+        density_scale=1.22,
+        brightness=1.10,
+        galactic_normal=(0.58, -0.36, 0.73),
+    )
+
+    # Crisp distant Telos-system star with tight photographic corona + subtle diffraction star-cross
     img = add_sun_and_scattering(
         img, dx, dy, dz, sun,
-        halo_col=(0.64, 0.78, 0.94),
-        disc_col=(0.98, 0.97, 0.92),
-        halo_strength=0.14,
-        mie_strength=0.15,
-        disc_deg=1.0,
-        disc_strength=0.82,
+        halo_col=(0.50, 0.70, 0.95),
+        disc_col=(0.98, 0.97, 0.93),
+        halo_strength=0.055,
+        mie_strength=0.072,
+        disc_deg=0.46,
+        disc_strength=0.80,
         horizon_warm_boost=0.0,
     )
+    # Whisper-fine optical 4-point diffraction flare around the distant orbital sun
+    s_up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+    s_r = np.cross(s_up, sun); s_r /= np.linalg.norm(s_r) + 1e-8
+    s_u = np.cross(sun, s_r); s_u /= np.linalg.norm(s_u) + 1e-8
+    s_dot = dx * sun[0] + dy * sun[1] + dz * sun[2]
+    s_x = dx * s_r[0] + dy * s_r[1] + dz * s_r[2]
+    s_y = dx * s_u[0] + dy * s_u[1] + dz * s_u[2]
+    spike_h = np.exp(-((s_y / 0.0022) ** 2)) * np.exp(-((s_x / 0.055) ** 2))
+    spike_v = np.exp(-((s_x / 0.0022) ** 2)) * np.exp(-((s_y / 0.042) ** 2))
+    spikes = (s_dot > 0.85).astype(np.float32) * (spike_h + spike_v) * 0.24
+    img += np.array([0.82, 0.90, 0.98], dtype=np.float32) * spikes[:, :, None]
 
-    # 2. SWEEPING CURVED HEALING TELOS IV BELOW CITADEL STATION (FULL 360° LOW-ORBIT VIEW!)
-    # Gentle authentic planetary horizon curve so EVERY Citadel Station viewport (`201tel` WSW,
-    # `202tel` S, `203-209tel`/`221tel` NW) sees Telos IV curving majestically beneath the station!
-    hor_el_1d = (
-        -4.2
-        + 2.4 * np.cos(phi[0] - math.radians(178.0))
-        + 0.75 * np.cos(2.0 * phi[0] - math.radians(52.0))
-    ).astype(np.float32)
-    hor_el = hor_el_1d[None, :]
-    rel_el = elev_deg - hor_el  # < 0 is Telos IV planet surface; > 0 is orbital space above limb
+    # 3. CRISP RAY-TRACED TELOSIAN CRESCENT MOON IN SOUTHERN SKY (`202tel`, `203tel`, `209tel`, `204tel`!)
+    # Positioned cleanly ABOVE the orbital ring (zero tangent overlap!) at az=282 deg, elev=+22.0 deg
+    def telos_moon_surf(lx, ly, lz, ndotl, cos_view):
+        reg = fbm_3d(lx * 4.2 + 0.9, ly * 4.2 - 1.4, lz * 4.2 + 0.5, 291, octaves=5)
+        crat = ridged_3d(lx * 7.5 - 1.8, ly * 7.5 + 2.1, lz * 7.5, 293, octaves=4)
+        maria = fbm_3d(lx * 2.0 + 2.4, ly * 2.0 - 0.7, lz * 2.0, 295, octaves=4)
+        mare_m = _smoothstep(0.42, 0.62, maria)[:, None]
+        highland = np.array([0.66, 0.68, 0.72], dtype=np.float32)
+        dark_mare = np.array([0.30, 0.34, 0.40], dtype=np.float32)
+        albedo = highland * (1.0 - mare_m) + dark_mare * mare_m
+        albedo *= (0.76 + 0.34 * reg + 0.16 * crat)[:, None]
+        # Subtle cool cerulean Telos-shine on the night hemisphere
+        night = _smoothstep(0.15, -0.25, ndotl)[:, None]
+        emissive = albedo * night * np.array([0.032, 0.052, 0.080], dtype=np.float32)
+        return albedo, emissive
 
-    # Perspective curved-shell projection onto Telos IV's surface below the orbital station
-    # (`depth` smoothly foreshortens terrain/clouds toward the curved horizon limb!)
-    below_rad = np.radians(np.maximum(-rel_el, 0.08))
-    # Distance to curved sphere beneath orbital altitude h_orb (smoothly bounded near limb)
-    R_p = 7.2
-    h_orb = 0.65
-    sin_b = np.sin(below_rad)
-    # Perspective ground radial distance (small at nadir, expands smoothly to horizon limb)
-    ground_r = np.minimum(1.0 / (sin_b + 0.145), 6.2)
-    px = dx * ground_r * 0.78
-    py = dy * ground_r * 0.78
-    pz = (dz * 0.55 - 0.65) * 0.78
-
-    # Multi-scale high-resolution planetary continents, Darth Malak's ochre-gray bombardment basins,
-    # healing emerald-gold Ithorian restoration zones, and crisp swirling atmospheric cloud strata!
-    cont_lo = fbm_3d(px * 1.45 + 1.1, py * 1.45 - 0.7, pz * 1.45 + 0.4, 213, octaves=5)
-    cont_hi = fbm_3d(px * 5.2 - 2.3, py * 5.2 + 1.7, pz * 5.2 - 0.9, 215, octaves=4)
-    cont = cont_lo * 0.78 + cont_hi * 0.22
-    scars = ridged_3d(px * 3.1 - 1.8, py * 3.1 + 1.3, pz * 3.1, 217, octaves=5)
-    scars_fine = ridged_3d(px * 7.8 + 0.9, py * 7.8 - 3.1, pz * 7.8, 218, octaves=3)
-    craters = ridged_3d(px * 2.2 + 3.2, py * 2.2 - 2.4, pz * 2.2, 219, octaves=4)
-    rest_patch = fbm_3d(px * 2.6 - 0.6, py * 2.6 + 2.7, pz * 2.6, 223, octaves=5)
-    # Crisp domain-warped swirling atmospheric cloud filaments & marine fronts
-    cwx = fbm_3d(px * 1.5 + 2.4, py * 1.5 - 1.5, pz * 1.5, 227, octaves=3) - 0.5
-    cwy = fbm_3d(px * 1.5 - 1.9, py * 1.5 + 2.8, pz * 1.5, 229, octaves=3) - 0.5
-    clouds_lo = fbm_3d((px + cwx * 0.68) * 2.1, (py + cwy * 0.68) * 1.55, pz * 2.1, 233, octaves=5)
-    clouds_hi = fbm_3d((px + cwx * 0.68) * 6.4, (py + cwy * 0.68) * 4.8, pz * 6.4, 235, octaves=3)
-    clouds = clouds_lo * 0.74 + clouds_hi * 0.26
-
-    # Shimmering pale-turquoise coastal shallows, reefs & deep cerulean Telosian oceans
-    ocean_deep = np.array([0.038, 0.145, 0.265], dtype=np.float32)
-    ocean_mid = np.array([0.065, 0.245, 0.365], dtype=np.float32)
-    ocean_shal = np.array([0.115, 0.405, 0.475], dtype=np.float32)
-    mid_m = _smoothstep(0.30, 0.44, cont)[:, :, None]
-    shal_m = _smoothstep(0.43, 0.495, cont)[:, :, None]
-    ocean_col = ocean_deep * (1.0 - mid_m) + ocean_mid * mid_m
-    ocean_col = ocean_col * (1.0 - shal_m) + ocean_shal * shal_m
-
-    # Sunward specular ocean glint catching orbital sunlight
-    sun_az_cos = np.clip(dx * sun[0] + dy * sun[1], 0.0, 1.0)
-    glint_m = (sun_az_cos ** 4.2) * _smoothstep(-48.0, -2.5, rel_el) * (1.0 - _smoothstep(0.47, 0.515, cont))
-    ocean_col = ocean_col + np.array([0.24, 0.36, 0.40], dtype=np.float32) * (glint_m * 0.46)[:, :, None]
-
-    # Scarred gray-ochre bombardment basins & cracked highlands vs verdant emerald-gold Ithorian zones
-    scar_ochre = np.array([0.42, 0.31, 0.21], dtype=np.float32)
-    scar_ash = np.array([0.24, 0.23, 0.23], dtype=np.float32)
-    rest_emerald = np.array([0.12, 0.40, 0.24], dtype=np.float32)
-    rest_gold = np.array([0.40, 0.50, 0.24], dtype=np.float32)
-
-    land_m = _smoothstep(0.485, 0.518, cont)[:, :, None]
-    scar_comb = scars * 0.55 + scars_fine * 0.25 + craters * 0.20
-    scar_m = _smoothstep(0.48, 0.72, scar_comb)[:, :, None]
-    rest_m = _smoothstep(0.45, 0.65, rest_patch)[:, :, None] * (1.0 - scar_m * 0.60)
-
-    crat_t = _smoothstep(0.40, 0.72, craters * 0.65 + scars_fine * 0.35)[:, :, None]
-    land_scar = scar_ash * (1.0 - crat_t) + scar_ochre * crat_t
-    heal_t = _smoothstep(0.52, 0.74, rest_patch)[:, :, None]
-    land_heal = rest_emerald * (1.0 - heal_t) + rest_gold * heal_t
-    land_col = land_scar * (1.0 - rest_m) + land_heal * rest_m
-    # Crisp topographic canyon/crater ridge relief shading
-    land_col *= (0.82 + 0.34 * scars_fine)[:, :, None]
-
-    # Delicate glowing emerald-gold Ithorian restoration biodome & agricultural terrace grids
-    grid_lines = np.maximum(
-        np.exp(-((np.sin(px * 26.0)) / 0.14) ** 2),
-        np.exp(-((np.sin(py * 26.0)) / 0.14) ** 2),
+    img = render_celestial_sphere(
+        img, dx, dy, dz,
+        center_az_deg=282.0, center_elev_deg=22.0, angular_radius_deg=3.1,
+        sun_dir=sun, surface_fn=telos_moon_surf,
+        atmo_rim_col=(0.56, 0.74, 0.92), atmo_rim_strength=0.14,
+        sky_veil=0.0, ambient_dark_boost=0.008,
     )
-    bio_zone = _smoothstep(0.64, 0.80, rest_patch) * _smoothstep(0.505, 0.55, cont) * (1.0 - _smoothstep(0.58, 0.74, scar_comb))
-    land_col = land_col + np.array([0.18, 0.38, 0.22], dtype=np.float32) * (bio_zone * (0.35 + 0.45 * grid_lines))[:, :, None]
 
-    planet_rgb = ocean_col * (1.0 - land_m) + land_col * land_m
+    # 4. GRAND DISTANT CITADEL STATION OUTER ORBITAL RING ARC (SWEEPING ACROSS SOUTHERN DEEP SPACE!)
+    # Tilted cleanly (`n = (+0.09, 0.21, 0.973)`) so it sweeps gracefully at +12..+13 deg right above
+    # South Citadel towers (`203tel`, `202tel`, `204tel` Ithorian, `209tel`), stays cleanly below the
+    # crescent moon (+22 deg), AND dips to +5 deg at az=315 deg (`222tel` Ravager) so ZERO tangent
+    # intersects the Ravager's hull! Drawn BEFORE Telos IV so Telos IV naturally occludes its back arc.
+    n_ring = _norm((0.09, 0.21, 0.973))
+    signed_r = dx * n_ring[0] + dy * n_ring[1] + dz * n_ring[2]
+    dist_r = np.abs(signed_r)
+    u_r = _norm((n_ring[1], -n_ring[0], 0.0))
+    v_r = np.cross(n_ring, u_r)
+    ang_r = np.arctan2(dx * v_r[0] + dy * v_r[1] + dz * v_r[2], dx * u_r[0] + dy * u_r[1] + dz * u_r[2])
 
-    # Cloud deck + crisp ground cloud shadow offset
-    clouds_sh = fbm_3d((px + cwx * 0.68 + 0.06) * 2.1, (py + cwy * 0.68 - 0.05) * 1.55, pz * 2.1, 233, octaves=4)
-    c_shadow = np.clip((clouds_sh - 0.49) * 2.6, 0.0, 0.58)
-    planet_rgb *= (1.0 - c_shadow * 0.42)[:, :, None]
+    bw = 0.0050
+    # Crisp twin outer brushed-alloy orbital spine rails + fine lattice truss + spaced modular ring hubs
+    rail_hi = np.exp(-((signed_r - bw * 0.56) / (bw * 0.14)) ** 2)
+    rail_lo = np.exp(-((signed_r + bw * 0.56) / (bw * 0.14)) ** 2)
+    core_truss = np.exp(-((dist_r) / (bw * 0.48)) ** 2) * (0.28 + 0.42 * (np.clip(np.cos(ang_r * 160.0), 0.0, 1.0) ** 8.0))
+    ring_hubs = (np.clip(np.cos(ang_r * 24.0 + 0.4), 0.0, 1.0) ** 28.0) * np.exp(-((dist_r) / (bw * 1.15)) ** 2) * 0.85
+    sub_pylons = (np.clip(np.cos(ang_r * 24.0 + 0.4), 0.0, 1.0) ** 54.0) * _smoothstep(-bw * 2.2, -bw * 0.8, signed_r) * _smoothstep(bw * 0.1, -bw * 0.4, signed_r) * 0.55
 
-    # Broad planetary day/terminator modulation (bright sunward side, rich twilight opposite)
-    day_hemi = 0.46 + 0.54 * _smoothstep(-0.65, 0.75, dx * sun[0] + dy * sun[1])
-    planet_rgb *= day_hemi[:, :, None]
+    ring_sun = 0.38 + 0.62 * np.clip(dx * sun[0] + dy * sun[1] + dz * sun[2] + 0.35, 0.0, 1.0)
+    ring_top = _smoothstep(-bw * 0.6, bw * 0.6, signed_r)
+    ring_col = (
+        np.array([0.18, 0.24, 0.33], dtype=np.float32) * (1.0 - (ring_top * 0.55 + ring_sun * 0.35)[:, :, None])
+        + np.array([0.66, 0.74, 0.84], dtype=np.float32) * (ring_top * 0.55 + ring_sun * 0.35)[:, :, None]
+    )
+    ring_alpha = np.clip((rail_hi + rail_lo) * 0.75 + core_truss + ring_hubs + sub_pylons, 0.0, 0.90) * 0.78
+    img = img * (1.0 - ring_alpha[:, :, None]) + ring_col * ring_alpha[:, :, None]
 
-    # Sunlit crisp white-ivory atmospheric clouds
-    c_alpha = np.clip((clouds - 0.495) * 3.5, 0.0, 0.88)
-    c_lit = np.array([0.82, 0.86, 0.90], dtype=np.float32) * (0.50 + 0.50 * day_hemi[:, :, None])
-    planet_rgb = planet_rgb * (1.0 - c_alpha[:, :, None]) + c_lit * c_alpha[:, :, None]
+    # Delicate pinpoint amber & cyan station beacons spaced cleanly along the orbital ring hubs
+    beacons_amber = (np.clip(np.cos(ang_r * 48.0 + 0.4), 0.0, 1.0) ** 90.0) * np.exp(-((dist_r) / (bw * 0.22)) ** 2)
+    beacons_cyan = (np.clip(np.cos(ang_r * 48.0 + 0.4 + math.pi), 0.0, 1.0) ** 110.0) * np.exp(-((dist_r) / (bw * 0.20)) ** 2)
+    img += np.array([0.92, 0.72, 0.40], dtype=np.float32) * (beacons_amber * 0.55)[:, :, None]
+    img += np.array([0.42, 0.78, 0.96], dtype=np.float32) * (beacons_cyan * 0.45)[:, :, None]
 
-    # Limb atmospheric blue scattering veil thickening smoothly as you approach Telos's curved horizon!
-    limb_t = _smoothstep(-28.0, -0.4, rel_el)
-    atmo_col = np.array([0.24, 0.54, 0.82], dtype=np.float32) * (0.58 + 0.42 * day_hemi[:, :, None])
-    planet_rgb = planet_rgb * (1.0 - (limb_t ** 1.65) * 0.68)[:, :, None] + atmo_col * ((limb_t ** 1.65) * 0.68)[:, :, None]
+    # 5. SHOWSTOPPER 3951 BBY LANDMARK: COLOSSAL RAY-TRACED CURVED TELOS IV IN LOW ORBIT!!
+    # Centered at az=106 deg, elev=-40.0 deg, angular_radius=54.5 deg so its unmistakable curved
+    # glowing Rayleigh horizon arcs RIGHT THROUGH every North viewport (`+14.5 deg` at az=106,
+    # `+12.4 deg` dead-North at az=90, curving smoothly down to `+6.4 deg` at az=75 -> `0 deg` at
+    # az=65!) with ink-black pinpoint-star deep space clearly visible ABOVE the planetary curve in
+    # `201tel` Hangar Bay, `204tel` North Apartments, AND `208tel` Bumani Exchange!
+    def telos_iv_surf(lx, ly, lz, ndotl, cos_view):
+        # High-frequency NASA Blue-Marble orbital geology: sharp fractal coastlines, scarred
+        # Darth Malak bombardment basins, turquoise shallows, emerald Ithorian restoration zones,
+        # and razor-crisp multi-scale cyclonic weather bands!
+        cont_lo = fbm_3d(lx * 5.2 + 0.8, ly * 5.2 - 0.5, lz * 5.2 + 1.1, 213, octaves=5)
+        cont_mid = fbm_3d(lx * 16.0 - 1.7, ly * 16.0 + 2.3, lz * 16.0 - 0.8, 215, octaves=4)
+        cont_hi = fbm_3d(lx * 42.0 + 0.4, ly * 42.0 - 1.1, lz * 42.0 + 2.6, 216, octaves=3)
+        cont = cont_lo * 0.58 + cont_mid * 0.28 + cont_hi * 0.14
 
-    # Crisp anti-aliased planetary limb + luminous curved sky-blue atmospheric limb glow!
-    planet_mask = _smoothstep(0.35, -0.45, rel_el)
-    img = img * (1.0 - planet_mask[:, :, None]) + planet_rgb * planet_mask[:, :, None]
+        scars = ridged_3d(lx * 11.0 - 1.4, ly * 11.0 + 1.1, lz * 11.0 + 0.5, 217, octaves=5)
+        scars_fine = ridged_3d(lx * 34.0 + 0.8, ly * 34.0 - 2.6, lz * 34.0, 218, octaves=3)
+        rest_patch = fbm_3d(lx * 8.5 - 0.5, ly * 8.5 + 2.1, lz * 8.5 - 0.3, 223, octaves=5)
 
-    # Outer luminous blue atmospheric limb ribbon right above Telos IV's horizon!
-    atmo_inner = np.exp(-((rel_el - 0.25) / 1.15) ** 2) * 0.52
-    atmo_outer = np.exp(-((rel_el - 1.40) / 3.40) ** 2) * _smoothstep(-1.2, 0.8, rel_el) * 0.24
-    atmo_limb_rgb = np.array([0.30, 0.64, 0.94], dtype=np.float32) * (0.62 + 0.38 * day_hemi[:, :, None])
-    img = img + atmo_limb_rgb * (atmo_inner + atmo_outer)[:, :, None]
+        # Crisp swirling orbital cyclone spiral arms & sharp broken cumulus cloud fronts!
+        wx = fbm_3d(lx * 7.2 + 2.1, ly * 7.2 - 1.2, lz * 7.2, 227, octaves=3) - 0.5
+        wy = fbm_3d(lx * 7.2 - 1.6, ly * 7.2 + 2.5, lz * 7.2, 229, octaves=3) - 0.5
+        wz = fbm_3d(lx * 7.2 + 0.4, ly * 7.2 + 0.9, lz * 7.2 - 2.0, 230, octaves=3) - 0.5
+        qx = lx + wx * 0.26
+        qy = ly + wy * 0.26
+        qz = lz + wz * 0.26
+        cl_lo = fbm_3d(qx * 10.5, qy * 6.8, qz * 10.5, 233, octaves=5)
+        cl_mid = ridged_3d(qx * 24.0 + 1.2, qy * 15.5 - 0.7, qz * 24.0, 235, octaves=4)
+        cl_hi = fbm_3d(qx * 54.0 - 2.1, qy * 38.0 + 1.8, qz * 54.0, 236, octaves=3)
+        clouds = cl_lo * 0.52 + cl_mid * 0.26 + cl_hi * 0.22
 
-    # 3. MASSIVE MODULAR CITADEL STATION ORBITAL STRUCTURES FLANKING THE FULL 360° HORIZON!
-    # 5 genuinely distinct asymmetric Old Republic archetypes (ZERO cookie-cutter clones!) linked
-    # by sweeping multi-tier braced orbital trusses, curved skyway arcs, and distant ring modules!
+        # Deep sapphire-cerulean Telosian oceans -> vivid turquoise continental shelf reefs
+        ocean_deep = np.array([0.028, 0.125, 0.270], dtype=np.float32)
+        ocean_mid = np.array([0.058, 0.255, 0.410], dtype=np.float32)
+        ocean_shal = np.array([0.125, 0.475, 0.560], dtype=np.float32)
+        mid_m = _smoothstep(0.32, 0.44, cont)[:, None]
+        shal_m = _smoothstep(0.435, 0.492, cont)[:, None]
+        ocean_col = ocean_deep * (1.0 - mid_m) + ocean_mid * mid_m
+        ocean_col = ocean_col * (1.0 - shal_m) + ocean_shal * shal_m
 
-    # 3a. Twin concentric orbital restoration ring spines (far outer ring + midground main spine)
-    for ring_off, ring_h, ring_freq, ring_op, ring_col_t in [
-        (4.8, 0.85, 192.0, 0.52, (0.20, 0.28, 0.38)),
-        (2.4, 1.45, 132.0, 0.82, (0.25, 0.31, 0.38)),
-    ]:
-        r_lo = hor_el + ring_off + 0.65 * np.sin(phi + ring_off * 0.4)
-        r_hi = r_lo + ring_h
-        rail_lo = np.exp(-((elev_deg - r_lo) / 0.14) ** 2)
-        rail_hi = np.exp(-((elev_deg - r_hi) / 0.14) ** 2)
-        in_tr = _smoothstep(r_lo - 0.10, r_lo + 0.08, elev_deg) * _smoothstep(r_hi + 0.10, r_hi - 0.08, elev_deg)
-        v_str = (np.clip(np.cos(phi * ring_freq), 0.0, 1.0) ** 14.0) * in_tr * 0.58
-        d_str = (np.clip(np.cos(phi * ring_freq + (elev_deg - r_lo) * 2.4), 0.0, 1.0) ** 18.0) * in_tr * 0.34
-        sp_a = np.clip(((rail_lo + rail_hi) * 0.70 + v_str + d_str) * ring_op, 0.0, 0.88)
-        sp_c = np.array(ring_col_t, dtype=np.float32) * (0.65 + 0.55 * day_hemi[:, :, None])
-        img = img * (1.0 - sp_a[:, :, None]) + sp_c * sp_a[:, :, None]
-        rn = (np.clip(np.cos(phi * (ring_freq * 0.5)), 0.0, 1.0) ** 52.0) * np.exp(-((elev_deg - (r_lo + ring_h * 0.5)) / 0.14) ** 2)
-        img += np.array([0.84, 0.74, 0.52], dtype=np.float32) * (rn * 0.44 * ring_op)[:, :, None]
+        # Specular orbital sun glint across ocean basins
+        glint = (np.maximum(ndotl, 0.0) ** 3.2) * (np.maximum(cos_view, 0.0) ** 1.3) * (1.0 - _smoothstep(0.47, 0.515, cont))
+        ocean_col = ocean_col + np.array([0.24, 0.39, 0.48], dtype=np.float32) * (glint * 0.52)[:, None]
 
-    # 3b. Asymmetric Old Republic Citadel Station module builder (5 distinct silhouettes!)
-    def stamp_citadel_module(
-        az_center_deg: float,
-        base_el_offset: float,
-        scale: float,
-        depth_haze: float,
-        archetype: str,
-        flip_x: bool,
-        seed_local: int,
-    ) -> None:
-        nonlocal img
-        cx_px = int(round((az_center_deg % 360.0) / 360.0 * W)) % W
-        half_w_deg = 16.0 * scale
-        half_w_px = int(math.ceil(half_w_deg / 360.0 * W)) + 8
-        el_base_center = float(hor_el_1d[cx_px]) + base_el_offset
-        el_lo = el_base_center - 12.5 * scale
-        el_hi = el_base_center + 16.5 * scale
+        # Scarred ash-ochre bombardment craters vs healing emerald-olive Ithorian restoration zones
+        scar_ash = np.array([0.24, 0.21, 0.19], dtype=np.float32)
+        scar_ochre = np.array([0.56, 0.39, 0.23], dtype=np.float32)
+        rest_emerald = np.array([0.14, 0.48, 0.29], dtype=np.float32)
+        rest_meadow = np.array([0.40, 0.54, 0.26], dtype=np.float32)
 
-        y_lo = max(0, int(math.floor((90.0 - el_hi) / 180.0 * H)) - 4)
-        y_hi = min(H, int(math.ceil((90.0 - el_lo) / 180.0 * H)) + 4)
-        if y_hi <= y_lo:
-            return
+        land_m = _smoothstep(0.488, 0.506, cont)[:, None]
+        scar_m = _smoothstep(0.46, 0.72, scars * 0.58 + scars_fine * 0.42)[:, None]
+        rest_m = _smoothstep(0.44, 0.63, rest_patch)[:, None] * (1.0 - scar_m * 0.50)
 
-        xx_off = np.arange(-half_w_px, half_w_px + 1, dtype=np.int32)
-        xx = (cx_px + xx_off) % W
-        yy = np.arange(y_lo, y_hi, dtype=np.int32)
+        land_scar = scar_ash * (1.0 - scar_m) + scar_ochre * scar_m
+        heal_t = _smoothstep(0.52, 0.70, rest_patch)[:, None]
+        land_heal = rest_emerald * (1.0 - heal_t) + rest_meadow * heal_t
+        land_col = land_scar * (1.0 - rest_m) + land_heal * rest_m
+        land_col *= (0.72 + 0.52 * scars_fine)[:, None]
 
-        lx_raw = (xx_off.astype(np.float32) / W) * 360.0 / scale
-        lx = -lx_raw if flip_x else lx_raw
-        ly = (elev_deg[yy, 0][:, None] - el_base_center) / scale
-        lx_2d = lx[None, :]
+        # Polar ice shelf gleam toward high planetary latitude
+        ice_m = _smoothstep(0.56, 0.76, ly + (cont - 0.5) * 0.24)[:, None]
+        base = ocean_col * (1.0 - land_m) + land_col * land_m
+        base = base * (1.0 - ice_m * 0.85) + np.array([0.82, 0.90, 0.96], dtype=np.float32) * (ice_m * 0.85)
 
-        az_rad = math.radians(az_center_deg)
-        tx = -math.sin(az_rad)
-        ty = math.cos(az_rad)
-        sun_side = float(tx * sun[0] + ty * sun[1]) * (-1.0 if flip_x else 1.0)
-        sun_face = 0.55 + 0.45 * max(0.0, math.cos(az_rad) * float(sun[0]) + math.sin(az_rad) * float(sun[1]))
+        # Crisp cloud shadow offset on ocean/land beneath cloud tops
+        cl_sh = fbm_3d((qx + 0.011) * 10.5, (qy - 0.009) * 6.8, qz * 10.5, 233, octaves=4)
+        c_shad = np.clip((cl_sh - 0.495) * 3.4, 0.0, 0.62)[:, None]
+        base *= (1.0 - c_shad * 0.54)
 
-        hull_dark = np.array([0.10, 0.135, 0.185], dtype=np.float32)
-        hull_mid = np.array([0.23, 0.285, 0.355], dtype=np.float32)
-        hull_warm = np.array([0.30, 0.31, 0.33], dtype=np.float32)
-        hull_lit = np.array([0.56, 0.62, 0.68], dtype=np.float32) * (0.72 + 0.28 * sun_face)
-        haze_tint = np.array([0.15, 0.27, 0.42], dtype=np.float32)
+        # Crisp high-contrast sunlit swirling cyclone clouds (sharp edges, never cotton blur!)
+        c_alpha = np.clip((clouds - 0.515) * 5.2, 0.0, 0.94)[:, None]
+        c_alpha = c_alpha * c_alpha * (3.0 - 2.0 * c_alpha)
+        c_col = np.array([0.92, 0.95, 0.98], dtype=np.float32)
+        base = base * (1.0 - c_alpha) + c_col * c_alpha
 
-        patch = img[np.ix_(yy, xx)].copy()
-        win_glow = np.zeros_like(patch)
+        # Atmospheric sapphire scatter thickening cleanly near the curved limb
+        limb_veil = ((1.0 - cos_view) ** 2.4 * 0.56)[:, None]
+        base = base * (1.0 - limb_veil) + np.array([0.22, 0.60, 0.96], dtype=np.float32) * limb_veil
 
-        def paint_hull(x0, x1, y0, y1, taper_top=0.0, taper_bot=0.0, shade_bias=0.0, bevel=0.25, window_rows=0, win_tint="amber", warm_hull=False):
-            """Chamfered/trapezoidal Old Republic armored bulkhead with crisp panel seams & lit bay rows."""
-            nonlocal patch, win_glow
-            v_r = np.clip((ly - y0) / max(y1 - y0, 1e-4), 0.0, 1.0)
-            inset = taper_bot * (1.0 - v_r) + taper_top * v_r
-            xl = x0 + inset
-            xr = x1 - inset
-            m = (
-                _smoothstep(xl - 0.07, xl + 0.07, lx_2d)
-                * _smoothstep(xr + 0.07, xr - 0.07, lx_2d)
-                * _smoothstep(y0 - 0.07, y0 + 0.07, ly)
-                * _smoothstep(y1 + 0.07, y1 - 0.07, ly)
-                * (xr > xl + 0.05).astype(np.float32)
-            )
-            if not np.any(m > 0.01):
-                return
-            u_r = np.clip((lx_2d - xl) / np.maximum(xr - xl, 1e-4), 0.0, 1.0)
-            # Cylindrical/hexagonal facet shading + crisp top/sunward sunlit bevel
-            facet = np.clip(0.28 + shade_bias + 0.50 * (u_r if sun_side >= 0 else (1.0 - u_r)) + 0.22 * v_r, 0.0, 1.0)
-            rim_top = _smoothstep(0.86, 0.99, v_r) * bevel
-            rim_side = (_smoothstep(0.87, 0.99, u_r) if sun_side >= 0 else _smoothstep(0.13, 0.01, u_r)) * bevel * 0.85
-            h_seams = 1.0 - 0.14 * np.exp(-((np.sin(v_r * math.pi * max(3.0, (y1 - y0) * 1.6))) / 0.16) ** 2)
-            v_ribs = 1.0 - 0.10 * np.exp(-((np.sin(u_r * math.pi * max(2.0, (x1 - x0) * 1.1))) / 0.14) ** 2)
-            base_m = hull_warm if warm_hull else hull_mid
-            col = hull_dark * (1.0 - facet[:, :, None]) + base_m * facet[:, :, None]
-            col = col * (h_seams * v_ribs)[:, :, None] + (hull_lit - col) * np.clip(rim_top + rim_side, 0.0, 0.86)[:, :, None]
-            col = col * (1.0 - depth_haze) + haze_tint * depth_haze
-            patch = patch * (1.0 - m[:, :, None]) + col * m[:, :, None]
+        # Glowing warm-amber & emerald Ithorian restoration biodome clusters on twilight/night side
+        night_side = _smoothstep(0.18, -0.16, ndotl)
+        city_n = fbm_3d(lx * 44.0 + 3.1, ly * 44.0 - 1.7, lz * 44.0, 239, octaves=3)
+        dome_pts = np.clip((city_n - 0.64) * 10.0, 0.0, 1.0) * _smoothstep(0.49, 0.54, cont) * (1.0 - c_alpha[:, 0] * 0.55)
+        emissive = (
+            np.array([0.95, 0.72, 0.36], dtype=np.float32) * (dome_pts * night_side * 0.76)[:, None]
+            + np.array([0.24, 0.80, 0.64], dtype=np.float32) * (dome_pts * _smoothstep(0.52, 0.70, rest_patch) * night_side * 0.56)[:, None]
+        )
+        return base, emissive
 
-            if window_rows > 0:
-                for rw in range(window_rows):
-                    wy = y0 + (y1 - y0) * (0.20 + 0.62 * (rw + 0.5) / window_rows)
-                    w_band = np.exp(-((ly - wy) / 0.068) ** 2) * _smoothstep(xl + 0.22, xl + 0.42, lx_2d) * _smoothstep(xr - 0.22, xr - 0.42, lx_2d)
-                    seg_freq = max(5.5, (x1 - x0) * 3.4)
-                    segs = _smoothstep(0.18, 0.55, np.cos((lx_2d - x0) * seg_freq + rw * 1.9 + seed_local))
-                    lit_mod = _smoothstep(0.14, 0.55, np.sin((lx_2d - x0) * 1.85 + rw * 2.7 + seed_local * 0.7))
-                    w_mask = m * w_band * segs * (0.30 + 0.70 * lit_mod) * (1.0 - depth_haze * 0.55)
-                    wc = np.array([0.92, 0.72, 0.42], dtype=np.float32) if win_tint == "amber" else np.array([0.48, 0.78, 0.94], dtype=np.float32)
-                    win_glow += wc[None, None, :] * (w_mask * 0.60)[:, :, None]
+    img = render_celestial_sphere(
+        img, dx, dy, dz,
+        center_az_deg=106.0, center_elev_deg=-40.0, angular_radius_deg=54.5,
+        sun_dir=sun, surface_fn=telos_iv_surf,
+        atmo_rim_col=(0.24, 0.64, 1.00), atmo_rim_strength=0.78,
+        sky_veil=0.0, ambient_dark_boost=0.010,
+    )
 
-        def paint_truss(x0, x1, y_bot, y_top, freq=4.6):
-            nonlocal patch
-            in_b = (
-                _smoothstep(x0 - 0.05, x0 + 0.05, lx_2d)
-                * _smoothstep(x1 + 0.05, x1 - 0.05, lx_2d)
-                * _smoothstep(y_bot - 0.05, y_bot + 0.05, ly)
-                * _smoothstep(y_top + 0.05, y_top - 0.05, ly)
-            )
-            top_r = np.exp(-((ly - y_top) / 0.085) ** 2)
-            bot_r = np.exp(-((ly - y_bot) / 0.085) ** 2)
-            diag1 = np.exp(-((np.sin((lx_2d - ly * 1.15) * freq)) / 0.20) ** 2)
-            diag2 = np.exp(-((np.sin((lx_2d + ly * 1.15) * freq)) / 0.20) ** 2)
-            tm = np.clip((top_r + bot_r + (diag1 + diag2) * 0.52) * in_b, 0.0, 0.92)
-            tc = hull_mid * (1.0 - depth_haze) + haze_tint * depth_haze
-            patch = patch * (1.0 - tm[:, :, None]) + tc * tm[:, :, None]
-
-        def paint_hangar_bay(xc, yc, hw, hh, tint=(0.94, 0.74, 0.42)):
-            nonlocal patch, win_glow
-            m = (
-                _smoothstep(xc - hw - 0.06, xc - hw + 0.06, lx_2d)
-                * _smoothstep(xc + hw + 0.06, xc + hw - 0.06, lx_2d)
-                * _smoothstep(yc - hh - 0.06, yc - hh + 0.06, ly)
-                * _smoothstep(yc + hh + 0.06, yc + hh - 0.06, ly)
-            )
-            # Dark recessed docking aperture with warm interior bay glow + cyan mag-shield rim
-            inner = np.exp(-(((lx_2d - xc) / max(hw * 0.75, 0.1)) ** 2 + ((ly - yc) / max(hh * 0.65, 0.1)) ** 2))
-            patch = patch * (1.0 - m[:, :, None]) + np.array([0.05, 0.07, 0.10], dtype=np.float32) * m[:, :, None]
-            win_glow += np.array(tint, dtype=np.float32)[None, None, :] * (m * inner * 0.65 * (1.0 - depth_haze * 0.5))[:, :, None]
-
-        def paint_biodome_ring(xc, yc, rx_d, ry_d):
-            """Broad shallow geodesic Ithorian biodome perched on a wide Republic collector collar."""
-            nonlocal patch, win_glow
-            # Wide terraced collector collar underneath
-            paint_hull(xc - rx_d * 1.18, xc + rx_d * 1.18, yc - 0.55, yc + 0.05, taper_bot=0.22, shade_bias=0.10, bevel=0.34, window_rows=1, win_tint="cyan")
-            u_d = (lx_2d - xc) / rx_d
-            v_d = (ly - yc) / ry_d
-            r2 = u_d * u_d + v_d * v_d
-            dome_m = _smoothstep(1.03, 0.94, r2) * _smoothstep(-0.04, 0.04, v_d)
-            if not np.any(dome_m > 0.01):
-                return
-            canopy = _smoothstep(0.72, 0.0, v_d) * (0.55 + 0.45 * np.cos(u_d * 6.5 + seed_local))
-            glass_rim = _smoothstep(0.50, 0.96, r2) * 0.62
-            ribs_v = np.exp(-((np.cos(u_d * math.pi * 4.0)) / 0.11) ** 2) * 0.62
-            ribs_h = np.exp(-((np.sin(v_d * math.pi * 2.5)) / 0.10) ** 2) * 0.42
-            ribs = np.clip(ribs_v + ribs_h, 0.0, 0.80)
-            dome_col = (
-                np.array([0.12, 0.40, 0.32], dtype=np.float32) * (0.42 + 0.58 * canopy[:, :, None])
-                + np.array([0.48, 0.72, 0.78], dtype=np.float32) * glass_rim[:, :, None]
-            )
-            dome_col = dome_col * (1.0 - ribs[:, :, None]) + hull_mid * ribs[:, :, None]
-            dome_col = dome_col * (1.0 - depth_haze * 0.65) + haze_tint * (depth_haze * 0.65)
-            patch = patch * (1.0 - dome_m[:, :, None]) + dome_col * dome_m[:, :, None]
-            collar_light = np.exp(-((ly - yc) / 0.10) ** 2) * _smoothstep(1.06, 0.85, np.abs(u_d)) * (1.0 - depth_haze * 0.5)
-            win_glow += np.array([0.28, 0.74, 0.56], dtype=np.float32)[None, None, :] * (collar_light * 0.44)[:, :, None]
-
-        def paint_beacon(bx, by, bcol=(0.94, 0.34, 0.24)):
-            nonlocal win_glow
-            bg = np.exp(-((lx_2d - bx) ** 2 + (ly - by) ** 2) / (0.17 ** 2)) * (1.0 - depth_haze * 0.45)
-            win_glow += np.array(bcol, dtype=np.float32)[None, None, :] * (bg * 0.70)[:, :, None]
-
-        if archetype == "biodome_ring":
-            # Monumental Ithorian Ecological Biodome Complex (asymmetric grand dome + twin satellite rings)
-            paint_truss(-13.5, 13.5, -0.35, 0.55)
-            paint_hull(-4.8, 3.6, -1.2, 2.2, taper_bot=0.65, shade_bias=0.06, bevel=0.34, window_rows=3, win_tint="amber")
-            paint_hull(-1.4, 0.6, -7.8, -1.1, taper_bot=0.35, shade_bias=0.04, bevel=0.26, window_rows=2, win_tint="cyan")
-            paint_hull(-9.8, -5.6, -0.6, 1.9, taper_bot=0.35, shade_bias=-0.04, bevel=0.28, window_rows=2, win_tint="cyan")
-            paint_hull(5.2, 11.4, -0.8, 2.8, taper_top=0.35, shade_bias=0.10, bevel=0.30, window_rows=3, win_tint="amber", warm_hull=True)
-            paint_hull(7.4, 9.2, -5.4, -0.8, taper_bot=0.25, shade_bias=0.08, bevel=0.22, window_rows=1, win_tint="cyan")
-            paint_biodome_ring(-0.6, 2.25, 3.35, 1.85)
-            paint_biodome_ring(-7.7, 1.95, 1.75, 1.05)
-            paint_hull(8.1, 8.5, 2.8, 7.6, shade_bias=0.15, bevel=0.36)
-            paint_beacon(8.3, 7.7, (0.94, 0.34, 0.24))
-            paint_beacon(-0.4, -7.85, (0.48, 0.80, 0.96))
-
-        elif archetype == "docking_concourse":
-            # Sweeping Republic Starport Docking Concourse (cantilevered berthing arms + lit hangars!)
-            paint_truss(-14.0, 14.0, 0.1, 1.15)
-            paint_truss(-10.5, 6.0, 3.2, 4.0)
-            # Massive horizontal concourse deck with illuminated docking hangars
-            paint_hull(-8.8, 7.6, -0.9, 2.6, taper_top=0.35, taper_bot=0.45, shade_bias=0.08, bevel=0.34, window_rows=3, win_tint="amber")
-            paint_hangar_bay(-5.4, 0.6, 1.35, 0.55, (0.94, 0.74, 0.42))
-            paint_hangar_bay(-1.2, 0.6, 1.55, 0.62, (0.48, 0.82, 0.96))
-            paint_hangar_bay(3.4, 0.6, 1.25, 0.52, (0.94, 0.74, 0.42))
-            # Tall asymmetric Air-Traffic Control Spire on the starboard side
-            paint_hull(2.4, 6.2, 2.6, 6.8, taper_top=0.42, shade_bias=0.14, bevel=0.38, window_rows=4, win_tint="cyan")
-            paint_hull(3.3, 5.5, 6.8, 9.2, taper_top=0.20, shade_bias=0.18, bevel=0.40, window_rows=2, win_tint="amber")
-            paint_hull(4.2, 4.55, 9.2, 13.2, shade_bias=0.20, bevel=0.42)
-            # Cantilevered port freighter gantry arm + ventral fuel tanks
-            paint_hull(-13.4, -9.2, -2.2, 1.4, taper_bot=0.30, shade_bias=-0.05, bevel=0.24, window_rows=2, win_tint="cyan")
-            paint_hull(-5.8, -4.4, -6.2, -0.9, taper_bot=0.20, shade_bias=0.0, bevel=0.22, window_rows=1, win_tint="amber")
-            paint_hull(-2.2, -0.6, -4.8, -0.9, taper_bot=0.20, shade_bias=0.06, bevel=0.22, window_rows=1, win_tint="cyan")
-            paint_beacon(4.38, 13.3, (0.94, 0.34, 0.24))
-            paint_beacon(-13.4, 1.5, (0.94, 0.72, 0.36))
-            paint_beacon(13.6, 1.2, (0.94, 0.72, 0.36))
-
-        elif archetype == "atmo_processor":
-            # Colossal Telos Atmospheric-Processor & Shield-Generator Rig (deep descending columns!)
-            paint_truss(-13.0, 13.0, 1.1, 2.1)
-            # Three deep tapered atmospheric-intake pylons plunging toward Telos's cloud deck
-            paint_hull(-5.4, -3.2, -9.6, 2.4, taper_bot=0.45, shade_bias=-0.02, bevel=0.28, window_rows=2, win_tint="cyan")
-            paint_hull(-1.2, 1.4, -11.4, 3.6, taper_bot=0.55, shade_bias=0.08, bevel=0.34, window_rows=3, win_tint="cyan")
-            paint_hull(3.4, 5.4, -8.8, 2.2, taper_bot=0.40, shade_bias=0.12, bevel=0.28, window_rows=2, win_tint="amber")
-            # Upper collector crown & twin wide thermal radiator fins
-            paint_hull(-6.8, 6.8, 2.2, 4.4, taper_top=0.40, shade_bias=0.10, bevel=0.34, window_rows=2, win_tint="amber", warm_hull=True)
-            paint_hull(-12.2, -7.2, 2.6, 5.2, taper_top=0.18, shade_bias=-0.04, bevel=0.26, window_rows=1, win_tint="cyan")
-            paint_hull(7.4, 12.0, 2.4, 4.8, taper_top=0.18, shade_bias=0.12, bevel=0.26, window_rows=1, win_tint="cyan")
-            paint_hull(-2.4, 2.6, 4.4, 7.6, taper_top=0.45, shade_bias=0.16, bevel=0.38, window_rows=3, win_tint="cyan")
-            paint_beacon(0.1, -11.45, (0.48, 0.84, 0.98))
-            paint_beacon(-4.3, -9.65, (0.48, 0.84, 0.98))
-            paint_beacon(4.4, -8.85, (0.48, 0.84, 0.98))
-            paint_beacon(0.1, 7.75, (0.94, 0.34, 0.24))
-
-        elif archetype == "residential_drum":
-            # Broad Cylindrical Republic Residential & Promenade Module Cluster (KOTOR II 082-style!)
-            paint_truss(-13.8, 13.8, -0.2, 0.75)
-            # Wide twin terraced cylindrical habitat drums
-            paint_hull(-10.4, -2.4, -1.2, 4.2, taper_top=0.30, taper_bot=0.30, shade_bias=0.04, bevel=0.34, window_rows=5, win_tint="amber", warm_hull=True)
-            paint_hull(-9.2, -3.6, 4.2, 6.0, taper_top=0.25, shade_bias=0.10, bevel=0.36, window_rows=2, win_tint="cyan")
-            paint_hull(0.6, 9.4, -1.0, 3.6, taper_top=0.25, taper_bot=0.35, shade_bias=0.12, bevel=0.34, window_rows=4, win_tint="amber")
-            paint_biodome_ring(5.0, 3.65, 2.45, 1.35)
-            # Connecting ventral skybridge & utility core
-            paint_hull(-2.6, 0.8, -3.8, 1.4, taper_bot=0.30, shade_bias=0.02, bevel=0.24, window_rows=2, win_tint="cyan")
-            paint_hull(-7.2, -5.6, -5.8, -1.2, taper_bot=0.25, shade_bias=-0.02, bevel=0.22, window_rows=1, win_tint="amber")
-            paint_beacon(-6.4, 6.2, (0.94, 0.34, 0.24))
-            paint_beacon(9.6, 3.6, (0.94, 0.72, 0.36))
-
-        else:
-            # "sensor_citadel": Sleek Republic Defense / Comm Relay Outpost along the outer ring
-            paint_truss(-12.5, 12.5, 0.0, 0.85)
-            paint_hull(-3.8, 3.8, -1.6, 2.8, taper_top=0.50, taper_bot=0.55, shade_bias=0.08, bevel=0.34, window_rows=3, win_tint="cyan")
-            paint_hull(-1.8, 2.2, 2.8, 7.2, taper_top=0.40, shade_bias=0.14, bevel=0.38, window_rows=3, win_tint="amber")
-            paint_hull(0.0, 0.38, 7.2, 12.6, shade_bias=0.20, bevel=0.44)
-            paint_hull(-2.2, 2.6, 9.2, 9.65, shade_bias=0.16, bevel=0.32)
-            paint_hull(-0.9, 1.1, -7.2, -1.6, taper_bot=0.32, shade_bias=0.05, bevel=0.26, window_rows=1, win_tint="cyan")
-            paint_hull(-9.4, -5.8, -0.8, 2.0, taper_top=0.25, shade_bias=-0.04, bevel=0.26, window_rows=2, win_tint="amber")
-            paint_hull(6.2, 10.2, -0.6, 2.4, taper_top=0.25, shade_bias=0.10, bevel=0.28, window_rows=2, win_tint="cyan")
-            paint_beacon(0.19, 12.75, (0.94, 0.34, 0.24))
-            paint_beacon(0.1, -7.25, (0.48, 0.82, 0.96))
-
-        img[np.ix_(yy, xx)] = patch + win_glow
-
-    # Distant background ring hubs (varied archetypes around 360°)
-    for az_bg, el_off, sc, hz, arch, flp, sd in [
-        (16.0, 3.4, 0.56, 0.48, "sensor_citadel", False, 301),
-        (78.0, 3.6, 0.62, 0.44, "atmo_processor", True, 302),
-        (166.0, 3.1, 0.58, 0.46, "residential_drum", False, 303),
-        (232.0, 3.4, 0.60, 0.44, "biodome_ring", True, 304),
-        (306.0, 3.5, 0.62, 0.44, "docking_concourse", False, 305),
-        (344.0, 3.2, 0.54, 0.50, "sensor_citadel", True, 306),
-    ]:
-        stamp_citadel_module(az_bg, el_off, sc, hz, arch, flp, sd)
-
-    # Hero foreground/midground Citadel Station modules aligned cleanly to EVERY viewport window!
-    # - 122°..150° NW (`203tel`/`204tel`/`208tel`/`209tel`/`221tel` main orbital windows)
-    # - 192°..216° WSW (`201tel` Docking Bay & Entertainment Promenade)
-    # - 264°..288° S (`202tel` TSF / Residential & `222tel` Ravager approach)
-    # - 46° NE (seamless 360° planetary ring panorama)
-    for az_fg, el_off, sc, hz, arch, flp, sd in [
-        (120.0, 1.7, 1.08, 0.14, "biodome_ring", False, 401),
-        (146.0, 2.5, 0.78, 0.28, "atmo_processor", False, 402),
-        (192.0, 1.5, 1.15, 0.12, "docking_concourse", False, 403),
-        (216.0, 2.4, 0.78, 0.28, "biodome_ring", True, 404),
-        (264.0, 1.8, 1.06, 0.15, "residential_drum", False, 405),
-        (288.0, 2.6, 0.76, 0.30, "sensor_citadel", False, 406),
-        (46.0, 2.0, 1.00, 0.18, "docking_concourse", True, 407),
-        (96.0, 2.6, 0.72, 0.32, "residential_drum", True, 408),
-    ]:
-        stamp_citadel_module(az_fg, el_off, sc, hz, arch, flp, sd)
-
-    # 4. LIVELY DISTANT ORBITAL SHUTTLE TRAFFIC (SMOOTH ARCING TRAILS + SHUTTLES + PATROL SHIPS!)
-    shuttle_lanes = [
-        # (az0, eo0, az1, eo1, arc_el, n_shuttles, col_trail)
-        (104.0, 3.2, 160.0, 4.6, 2.6, 6, (0.48, 0.80, 0.96)),
-        (118.0, 0.4, 148.0, -10.5, -2.2, 5, (0.94, 0.72, 0.42)),
-        (174.0, 3.8, 226.0, 2.8, 2.4, 6, (0.48, 0.80, 0.96)),
-        (188.0, 0.2, 214.0, -11.2, -1.9, 5, (0.94, 0.72, 0.42)),
-        (246.0, 3.8, 298.0, 3.2, 2.5, 6, (0.50, 0.82, 0.96)),
-        (260.0, 0.4, 286.0, -9.8, -1.8, 4, (0.94, 0.74, 0.44)),
-        (26.0, 3.6, 86.0, 4.0, 2.2, 5, (0.50, 0.80, 0.96)),
-        (312.0, 4.2, 358.0, 3.6, 2.0, 4, (0.92, 0.70, 0.42)),
-    ]
-    for lane_idx, (az0, eo0, az1, eo1, arc_el, n_sh, t_col) in enumerate(shuttle_lanes):
-        tc = np.array(t_col, dtype=np.float32)
-        d_az = ((az1 - az0 + 180.0) % 360.0) - 180.0
-        for k_s in range(n_sh):
-            t_head = (k_s + 0.35 + 0.25 * math.sin(lane_idx * 2.1 + k_s)) / n_sh
-            t_head = max(0.08, min(0.95, t_head))
-            trail_len = 0.095
-            steps = 22
-            for st in range(steps):
-                frac = st / max(steps - 1, 1)
-                t = max(0.0, t_head - (1.0 - frac) * trail_len)
-                az_c = (az0 + d_az * t) % 360.0
-                cx = int(round(az_c / 360.0 * W)) % W
-                el_c = float(hor_el_1d[cx]) + eo0 + (eo1 - eo0) * t + arc_el * math.sin(t * math.pi)
-                cy = int(round((90.0 - el_c) / 180.0 * H))
-                if cy < 3 or cy >= H - 3:
-                    continue
-                yy = np.arange(cy - 3, cy + 4)
-                xx = (cx + np.arange(-5, 6)) % W
-                d_el = elev_deg[yy, 0][:, None] - el_c
-                d_az_p = ((phi_deg[0, xx][None, :] - az_c + 180.0) % 360.0) - 180.0
-                sig_el = 0.075 + 0.045 * (1.0 - frac)
-                sig_az = 0.13 + 0.07 * (1.0 - frac)
-                g = np.exp(-0.5 * ((d_el / sig_el) ** 2 + (d_az_p / sig_az) ** 2)) * (frac ** 1.55) * 0.30
-                img[np.ix_(yy, xx)] += tc[None, None, :] * g[:, :, None]
-
-            az_h = (az0 + d_az * t_head) % 360.0
-            cx_h = int(round(az_h / 360.0 * W)) % W
-            el_h = float(hor_el_1d[cx_h]) + eo0 + (eo1 - eo0) * t_head + arc_el * math.sin(t_head * math.pi)
-            cy_h = int(round((90.0 - el_h) / 180.0 * H))
-            if 4 <= cy_h < H - 4:
-                yy = np.arange(cy_h - 3, cy_h + 4)
-                xx = (cx_h + np.arange(-5, 6)) % W
-                d_el = elev_deg[yy, 0][:, None] - el_h
-                d_az_p = ((phi_deg[0, xx][None, :] - az_h + 180.0) % 360.0) - 180.0
-                body = np.exp(-0.5 * ((d_el / 0.10) ** 2 + ((d_az_p - 0.14) / 0.24) ** 2))
-                img[np.ix_(yy, xx)] = img[np.ix_(yy, xx)] * (1.0 - body[:, :, None] * 0.72) + np.array([0.44, 0.50, 0.56], dtype=np.float32) * (body * 0.72)[:, :, None]
-                flare = np.exp(-0.5 * ((d_el / 0.10) ** 2 + (d_az_p / 0.15) ** 2)) * 0.68
-                img[np.ix_(yy, xx)] += (tc * 0.65 + np.array([0.35, 0.35, 0.30], dtype=np.float32))[None, None, :] * flare[:, :, None]
-
-    # 5. Subtle distant Old Republic Hammerhead-class patrol cruisers holding high orbit!
-    for az_c, el_c, dir_s, sc_c in [
-        (136.0, 11.5, 1.0, 1.0),
-        (206.0, 10.2, -1.0, 0.85),
-        (278.0, 12.8, 1.0, 0.75),
-    ]:
-        cx = int(round((az_c % 360.0) / 360.0 * W)) % W
-        cy = int(round((90.0 - el_c) / 180.0 * H))
-        if 12 <= cy < H - 12:
-            yy = np.arange(cy - 10, cy + 11)
-            xx = (cx + np.arange(-26, 27)) % W
-            d_el = (elev_deg[yy, 0][:, None] - el_c) / sc_c
-            d_az = ((((phi_deg[0, xx][None, :] - az_c + 180.0) % 360.0) - 180.0) * dir_s) / sc_c
-            # Hammerhead bow (+d_az) + slender spine + triple stern engines (-d_az)
-            bow = _smoothstep(0.65, 0.75, d_az) * _smoothstep(1.45, 1.35, d_az) * _smoothstep(0.42, 0.32, np.abs(d_el))
-            spine = _smoothstep(-1.35, -1.25, d_az) * _smoothstep(0.75, 0.65, d_az) * _smoothstep(0.18, 0.10, np.abs(d_el))
-            stern = _smoothstep(-1.55, -1.45, d_az) * _smoothstep(-1.10, -1.20, d_az) * _smoothstep(0.30, 0.22, np.abs(d_el))
-            ship_m = np.clip(np.maximum(np.maximum(bow, spine), stern), 0.0, 1.0)
-            hull_c = np.array([0.36, 0.42, 0.48], dtype=np.float32) * (0.72 + 0.38 * _smoothstep(-0.2, 0.25, d_el)[:, :, None])
-            img[np.ix_(yy, xx)] = img[np.ix_(yy, xx)] * (1.0 - ship_m[:, :, None]) + hull_c * ship_m[:, :, None]
-            # Subtle twin cyan Republic ion engines on stern
-            eng = np.exp(-(((d_az + 1.56) / 0.16) ** 2 + (d_el / 0.16) ** 2)) * 0.75
-            img[np.ix_(yy, xx)] += np.array([0.46, 0.78, 0.96], dtype=np.float32)[None, None, :] * eng[:, :, None]
+    # Razor-crisp luminous Rayleigh atmospheric horizon arc hugging Telos IV's sunlit curved limb!
+    az_p = math.radians(106.0)
+    el_p = math.radians(-40.0)
+    P_tel = np.array([math.cos(el_p) * math.cos(az_p), math.cos(el_p) * math.sin(az_p), math.sin(el_p)], dtype=np.float32)
+    dot_tel = np.clip(dx * P_tel[0] + dy * P_tel[1] + dz * P_tel[2], -1.0, 1.0)
+    ang_tel = np.degrees(np.arccos(dot_tel))
+    d_limb = ang_tel - 54.5  # > 0 is just outside Telos IV's curved horizon in black space
+    limb_vx = dx - P_tel[0] * dot_tel
+    limb_vy = dy - P_tel[1] * dot_tel
+    limb_vz = dz - P_tel[2] * dot_tel
+    l_norm = np.sqrt(limb_vx * limb_vx + limb_vy * limb_vy + limb_vz * limb_vz) + 1e-8
+    limb_sun = (limb_vx * sun[0] + limb_vy * sun[1] + limb_vz * sun[2]) / l_norm
+    sun_arc = _smoothstep(-0.30, 0.48, limb_sun + float(P_tel @ sun) * 0.28)
+    atmo_tight = np.exp(-((d_limb - 0.12) / 0.42) ** 2) * _smoothstep(-0.45, 0.10, d_limb) * 0.64
+    atmo_wide = np.exp(-((d_limb - 0.68) / 1.45) ** 2) * _smoothstep(-0.35, 0.35, d_limb) * 0.22
+    img += np.array([0.22, 0.62, 1.00], dtype=np.float32) * ((atmo_tight + atmo_wide) * (0.30 + 0.70 * sun_arc))[:, :, None]
 
     return finalize_and_save(img, "pr_sky_telos_citadel.png")
 
@@ -2364,13 +2337,27 @@ BUILDERS: list[tuple[str, Callable[[], Path]]] = [
 
 
 def main() -> int:
-    import sys
+    import argparse
+
+    global TEX_DIR
+
+    ap = argparse.ArgumentParser(description="Generate clean-room 3951 BBY panoramic sky domes.")
+    ap.add_argument(
+        "--pack-dir",
+        type=Path,
+        default=None,
+        help="Optional pack/ root directory (default: <repo>/pack)",
+    )
+    ap.add_argument("presets", nargs="*", help="Optional subset of sky presets to build")
+    ns = ap.parse_args()
+    if ns.pack_dir is not None:
+        TEX_DIR = ns.pack_dir.resolve() / "textures"
 
     TEX_DIR.mkdir(parents=True, exist_ok=True)
-    only = {a.strip().lower() for a in sys.argv[1:] if a.strip() and not a.startswith("-")}
+    only = {a.strip().lower() for a in ns.presets if a.strip()}
     selected = [(n, fn) for (n, fn) in BUILDERS if not only or n in only]
     t0 = time.perf_counter()
-    print(f"Generating {len(selected)} clean-room 3951 BBY panoramic skies ({W}x{H}) into {TEX_DIR}...")
+    print(f"Generating {len(selected)} clean-room 3951 BBY panoramic skies into {TEX_DIR}...")
 
     def _run(item: tuple[str, Callable[[], Path]]) -> tuple[str, Path, float]:
         name, fn = item
