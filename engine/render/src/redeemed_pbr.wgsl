@@ -99,24 +99,214 @@ fn pbr_normal_matrix(m: mat4x4<f32>) -> mat3x3<f32> {
     return adj * (1.0 / det);
 }
 
+fn water_hash22(p: vec2<f32>) -> vec2<f32> {
+    let p3 = fract(vec3<f32>(p.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let d = dot(p3, p3.yzx + vec3<f32>(33.33));
+    return fract((p3.xx + p3.yz) * p3.zy + vec2<f32>(d * 0.19, d * 0.23));
+}
+
+fn water_voronoi(uv: vec2<f32>, t: f32) -> f32 {
+    let n = floor(uv);
+    let f = fract(uv);
+    var md = 8.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let g = vec2<f32>(f32(i), f32(j));
+            let h = water_hash22(n + g);
+            let o = 0.5 + 0.42 * sin(t + 6.2831853 * h);
+            let r = g + o - f;
+            md = min(md, dot(r, r));
+        }
+    }
+    return sqrt(md);
+}
+
+// Dual-layer chromatic Voronoi underwater caustics (razor-crisp refracted light filaments).
+fn water_caustics_rgb(p: vec2<f32>, t: f32) -> vec3<f32> {
+    let rot = mat2x2<f32>(0.80, -0.60, 0.60, 0.80);
+    let p1 = p * 3.8 + vec2<f32>(t * 0.28, -t * 0.20);
+    let p2 = (rot * p) * 5.9 + vec2<f32>(-t * 0.30, t * 0.24);
+    // Subtle optical prism dispersion offset between R, G, B wavelengths.
+    let cr1 = water_voronoi(p1 + vec2<f32>(0.042, 0.018), t * 1.9);
+    let cg1 = water_voronoi(p1, t * 1.9);
+    let cb1 = water_voronoi(p1 - vec2<f32>(0.042, 0.018), t * 1.9);
+    let c2 = water_voronoi(p2, t * 2.4 + 1.7);
+    let r_web = pow(clamp(min(cr1, c2) * 1.44, 0.0, 1.0), 3.6) * 0.82
+              + pow(clamp((cr1 + c2) * 0.72, 0.0, 1.0), 4.8) * 0.78;
+    let g_web = pow(clamp(min(cg1, c2) * 1.44, 0.0, 1.0), 3.6) * 0.82
+              + pow(clamp((cg1 + c2) * 0.72, 0.0, 1.0), 4.8) * 0.78;
+    let b_web = pow(clamp(min(cb1, c2) * 1.44, 0.0, 1.0), 3.6) * 0.82
+              + pow(clamp((cb1 + c2) * 0.72, 0.0, 1.0), 4.8) * 0.78;
+    return vec3<f32>(r_web, g_web, b_web);
+}
+
+// Analytic concentric radial ripple packet: returns (height_z, dh_dx, dh_dy, foam_energy).
+fn water_radial_ripple(p: vec2<f32>, center: vec2<f32>, t: f32, phase_off: f32, strength: f32) -> vec4<f32> {
+    let d = p - center;
+    let r2 = dot(d, d);
+    let r = sqrt(r2 + 0.0004);
+    let dir = d / r;
+
+    // Primary gravity ring (lambda ~ 0.165 m, natural fountain dispersion) + capillary overtone (lambda ~ 0.088 m).
+    let atten1 = exp(-r * 1.25) / (1.0 + r * 1.95);
+    let k1 = 38.0;
+    let w1 = 5.4;
+    let ph1 = k1 * r - w1 * t + phase_off;
+    let s1 = sin(ph1);
+    let c1 = cos(ph1);
+    let a1 = 0.0098 * strength * atten1;
+    let dh1_dr = a1 * (k1 * c1 - 1.55 * s1);
+
+    let atten2 = exp(-r * 2.05) / (1.0 + r * 2.75);
+    let k2 = 71.0;
+    let w2 = 10.6;
+    let ph2 = k2 * r - w2 * t + phase_off * 1.65 + 1.1;
+    let s2 = sin(ph2);
+    let c2 = cos(ph2);
+    let a2 = 0.0042 * strength * atten2;
+    let dh2_dr = a2 * (k2 * c2 - 2.35 * s2);
+
+    let h = a1 * s1 + a2 * s2;
+    let dh_dr = dh1_dr + dh2_dr;
+
+    // Frothy aerated plunge core + animated expanding lacy impact foam rings.
+    let ang = atan2(d.y, d.x);
+    let wobble = 0.022 * sin(ang * 5.0 + t * 3.4 + phase_off)
+               + 0.014 * cos(ang * 9.0 - t * 4.9);
+    let rw = max(r + wobble, 0.0);
+    let core_foam = exp(-rw * rw * 85.0) * 0.94;
+    let ring1 = exp(-pow((rw - 0.145) * 14.5, 2.0))
+              * (0.48 + 0.44 * sin(k1 * rw * 0.58 - w1 * t * 0.95 + ang * 2.0));
+    let ring2 = exp(-pow((rw - 0.265) * 11.5, 2.0))
+              * max(0.0, sin(k1 * rw - w1 * t + phase_off)) * 0.36;
+    let foam = clamp((core_foam + max(ring1, 0.0) + ring2) * strength, 0.0, 1.35);
+
+    return vec4<f32>(h, dir.x * dh_dr, dir.y * dh_dr, foam);
+}
+
+// Multi-directional Gerstner / capillary ambient wave field: returns (height_z, dh_dx, dh_dy).
+fn water_gerstner_field(p: vec2<f32>, t: f32) -> vec3<f32> {
+    var h = 0.0;
+    var gx = 0.0;
+    var gy = 0.0;
+
+    let d0 = vec2<f32>(0.866, 0.500);
+    let ph0 = dot(p, d0) * 18.0 - t * 4.4;
+    h += 0.0024 * sin(ph0);
+    let s0 = 0.0024 * 18.0 * cos(ph0);
+    gx += d0.x * s0;
+    gy += d0.y * s0;
+
+    let d1 = vec2<f32>(-0.574, 0.819);
+    let ph1 = dot(p, d1) * 27.0 - t * 5.8 + 1.3;
+    h += 0.0016 * sin(ph1);
+    let s1 = 0.0016 * 27.0 * cos(ph1);
+    gx += d1.x * s1;
+    gy += d1.y * s1;
+
+    let d2 = vec2<f32>(0.342, -0.940);
+    let ph2 = dot(p, d2) * 44.0 - t * 7.6 + 2.7;
+    h += 0.00095 * sin(ph2);
+    let s2 = 0.00095 * 44.0 * cos(ph2);
+    gx += d2.x * s2;
+    gy += d2.y * s2;
+
+    let d3 = vec2<f32>(-0.927, -0.375);
+    let ph3 = dot(p, d3) * 72.0 - t * 10.4 + 4.1;
+    h += 0.00050 * sin(ph3);
+    let s3 = 0.00050 * 72.0 * cos(ph3);
+    gx += d3.x * s3;
+    gy += d3.y * s3;
+
+    return vec3<f32>(h, gx, gy);
+}
+
+// Smooth wall-pinning mask in local XY so basin vertex displacement never clips marble/steel rims.
+fn water_basin_wall_damp(p: vec2<f32>, basin_kind: f32) -> f32 {
+    if (basin_kind >= 0.5 && basin_kind < 1.5) {
+        // Marble stadium fountain (`half_straight_x = 0.98`, inner radius `0.775`).
+        let sx = max(abs(p.x) - 0.98, 0.0);
+        let r_edge = length(vec2<f32>(sx, p.y));
+        return smoothstep(0.775, 0.64, r_edge);
+    }
+    if (basin_kind >= 1.5 && basin_kind < 2.5) {
+        // Circular metal fountain (`r_in = 0.728`, central spire plinth `r = 0.145`).
+        let rc = length(p);
+        return smoothstep(0.728, 0.61, rc) * smoothstep(0.145, 0.23, rc);
+    }
+    return 0.40;
+}
+
+// Full basin wave state: returns (height_z, dh_dx, dh_dy, foam_energy).
+fn eval_fountain_basin_wave(p: vec2<f32>, t: f32, basin_kind: f32, amp_scale: f32) -> vec4<f32> {
+    var acc = vec4<f32>(0.0);
+    if (basin_kind >= 0.5 && basin_kind < 1.5) {
+        // Grand Marble Stadium Fountain: hero center spout + twin flanking wing spouts.
+        acc += water_radial_ripple(p, vec2<f32>(0.0, 0.16), t, 0.0, 1.18);
+        acc += water_radial_ripple(p, vec2<f32>(-0.98, 0.10), t, 2.09, 0.88);
+        acc += water_radial_ripple(p, vec2<f32>(0.98, 0.10), t, 4.19, 0.88);
+    } else if (basin_kind >= 1.5 && basin_kind < 2.5) {
+        // Circular Metal Hydrological Fountain: 4 descending quadrant cascade impacts.
+        acc += water_radial_ripple(p, vec2<f32>(0.36, -0.39), t, 0.0, 0.96);
+        acc += water_radial_ripple(p, vec2<f32>(-0.38, -0.38), t, 1.57, 0.92);
+        acc += water_radial_ripple(p, vec2<f32>(-0.38, 0.39), t, 3.14, 0.90);
+        acc += water_radial_ripple(p, vec2<f32>(0.38, 0.36), t, 4.71, 0.86);
+    } else {
+        // Elevated helical cascade tray pools.
+        acc += water_radial_ripple(p, vec2<f32>(0.0, 0.0), t, 0.6, 0.72);
+    }
+    let g = water_gerstner_field(p, t);
+    acc.x += g.x;
+    acc.y += g.y;
+    acc.z += g.z;
+    let damp = water_basin_wall_damp(p, basin_kind) * amp_scale;
+    return vec4<f32>(acc.x * damp, acc.y * (0.45 + 0.55 * damp), acc.z * (0.45 + 0.55 * damp), acc.w);
+}
+
 @vertex
 fn vs_pbr(v: PbrVertexIn) -> PbrVertexOut {
     var out: PbrVertexOut;
-    let world = draw.model * vec4<f32>(v.position, 1.0);
+    var pos = v.position;
+    let t = globals.misc.x;
+    let w_mode = draw.uv_scroll_pulse.z;
+    if (w_mode < -0.5) {
+        if (w_mode > -1.5) {
+            // Mode -1: Live 3D displaced basin liquid surface (concentric impact ripples + Gerstner waves).
+            let wv = eval_fountain_basin_wave(pos.xy, t, draw.uv_scroll_pulse.x, max(draw.uv_scroll_pulse.y, 0.1));
+            pos.z += wv.x;
+        } else if (w_mode > -2.5) {
+            // Mode -2: Falling parabolic water jet / cascade sheet subtle traveling liquid pulse.
+            let flow_speed = max(draw.uv_scroll_pulse.x, 0.5);
+            let shimmer_amp = clamp(draw.uv_scroll_pulse.y, 0.0, 0.025);
+            let env = sin(clamp(v.uv0.y, 0.0, 1.0) * PI);
+            let flutter = sin(v.uv0.y * 16.0 - t * flow_speed * 6.5 + v.uv0.x * 6.2831853) * 0.65
+                        + cos(v.uv0.y * 29.0 - t * flow_speed * 10.2 - v.uv0.x * 12.56637) * 0.35;
+            pos += v.normal * (shimmer_amp * env * flutter);
+        } else if (w_mode > -3.5) {
+            // Mode -3: Ballistic splash crown subtle rhythmic burst expansion.
+            let env = sin(clamp(v.uv0.y, 0.0, 1.0) * PI);
+            let pulse = sin(t * 7.8 + v.uv0.x * 18.849556) * 0.55 + cos(t * 12.4 - v.uv0.x * 31.415927) * 0.45;
+            pos += v.normal * (0.008 * env * pulse);
+            pos.z += 0.006 * clamp(v.uv0.y, 0.0, 1.0) * sin(t * 9.5 + v.uv0.x * 12.56637);
+        }
+        out.uv0 = v.uv0;
+    } else {
+        out.uv0 = v.uv0 + draw.uv_scroll_pulse.xy * t;
+    }
+    let world = draw.model * vec4<f32>(pos, 1.0);
     out.clip = globals.view_proj * world;
     out.world_pos = world.xyz;
     let n = pbr_normal_matrix(draw.model) * v.normal;
-    let t = (draw.model * vec4<f32>(v.tangent.xyz, 0.0)).xyz;
+    let t_vec = (draw.model * vec4<f32>(v.tangent.xyz, 0.0)).xyz;
     let n_len = length(n);
-    let t_len = length(t);
+    let t_len = length(t_vec);
     out.world_normal = select(vec3<f32>(0.0, 0.0, 1.0), n / n_len, n_len > 1e-6);
     out.world_tangent = vec4<f32>(
-        select(vec3<f32>(1.0, 0.0, 0.0), t / t_len, t_len > 1e-6),
+        select(vec3<f32>(1.0, 0.0, 0.0), t_vec / t_len, t_len > 1e-6),
         v.tangent.w
     );
-    out.uv0 = v.uv0 + draw.uv_scroll_pulse.xy * globals.misc.x;
     out.fog_distance = length(world.xyz - globals.camera.xyz);
-    out.local_pos = v.position;
+    out.local_pos = pos;
     return out;
 }
 
@@ -269,6 +459,340 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
         discard;
     }
 
+    // ------------------------------------------------------------------------
+    // Dedicated Fountain Liquid-Physics Path (strictly uniform-gated on
+    // `draw.uv_scroll_pulse.z < -0.5`; zero cost or change to any non-water PBR!).
+    //   Mode -1 (-1.5..-0.5): Basin surface (concentric ripples + Gerstner + Fresnel + Beer-Lambert + caustics + foam)
+    //   Mode -2 (-2.5..-1.5): Parabolic falling water jets & cascade sheets (gravity-accelerated turbulent flow)
+    //   Mode -3 (-3.5..-2.5): Ballistic splash crowns & rising sparkling droplets
+    //   Mode -4 (<= -3.5)   : Submerged wet stone/pebbles with live chromatic Voronoi caustics (continues into PBR below)
+    // ------------------------------------------------------------------------
+    let w_mode = draw.uv_scroll_pulse.z;
+    if (w_mode < -0.5 && w_mode > -3.5) {
+        let t = globals.misc.x;
+        let to_cam_w = globals.camera.xyz - in.world_pos;
+        let cam_len_sq_w = dot(to_cam_w, to_cam_w);
+        let v_w = select(vec3<f32>(0.0, 0.0, 1.0), to_cam_w * inverseSqrt(cam_len_sq_w), cam_len_sq_w > 1e-10);
+        let ng_sq_w = dot(in.world_normal, in.world_normal);
+        var ng_w = select(vec3<f32>(0.0, 0.0, 1.0), in.world_normal * inverseSqrt(ng_sq_w), ng_sq_w > 1e-10);
+        if (!front_facing) {
+            ng_w = -ng_w;
+        }
+        let ib_w = clamp(globals.hemi_ground.w, 0.0, 1.0);
+        let sun_en_w = globals.misc.w > 0.5;
+        var plan_sky_w = vec3<f32>(0.0);
+        var plan_gnd_w = vec3<f32>(0.0);
+        if (sun_en_w) {
+            let ps_w = select(0.35, 0.24, ib_w > 0.001);
+            plan_sky_w = srgb_to_linear(globals.hemi_sky.rgb) * ps_w;
+            plan_gnd_w = srgb_to_linear(globals.hemi_ground.rgb) * ps_w;
+        }
+        let sky_col_w = draw.hemi_sky.rgb + plan_sky_w;
+        let gnd_col_w = draw.hemi_ground.rgb + plan_gnd_w;
+        let light_count_w = i32(draw.ambient_info.w + 0.5);
+        let atten_scale_w = 1.0 / (1.0 + ib_w * 0.85);
+        let pt_boost_w = 1.0 + ib_w * 0.34;
+        let has_sun_w = sun_en_w && max(globals.sun_colour.r, max(globals.sun_colour.g, globals.sun_colour.b)) > 0.001;
+        let sun_lin_w = select(vec3<f32>(0.0), srgb_to_linear(globals.sun_colour.rgb), has_sun_w);
+
+        var water_lin = vec3<f32>(0.0);
+        var out_alpha = alpha;
+
+        if (w_mode > -1.5) {
+            // === MODE -1: BASIN WATER SURFACE ===
+            let basin_kind = draw.uv_scroll_pulse.x;
+            let amp_scale = max(draw.uv_scroll_pulse.y, 0.15);
+            let depth_scale = max(draw.uv_scroll_pulse.w, 0.25);
+            let p_xy = in.local_pos.xy;
+
+            // Evaluate analytic concentric ripples + multi-directional Gerstner waves + micro-capillary detail.
+            let wv = eval_fountain_basin_wave(p_xy, t, basin_kind, amp_scale);
+            let micro_n1 = pbr_noise3(vec3<f32>(p_xy * 26.0 + vec2<f32>(t * 1.4, -t * 1.1), t * 1.8));
+            let micro_n2 = pbr_noise3(vec3<f32>(p_xy * 26.0 + vec2<f32>(0.15 + t * 1.4, -t * 1.1), t * 1.8));
+            let micro_n3 = pbr_noise3(vec3<f32>(p_xy * 26.0 + vec2<f32>(t * 1.4, 0.15 - t * 1.1), t * 1.8));
+            let mgx = (micro_n2 - micro_n1) * 0.16;
+            let mgy = (micro_n3 - micro_n1) * 0.16;
+
+            // Crisp analytic ripple curvature catching overhead highlights & reflections!
+            let n_loc = normalize(vec3<f32>(-(wv.y * 1.85 + mgx), -(wv.z * 1.85 + mgy), 1.0));
+            let nw_raw = pbr_normal_matrix(draw.model) * n_loc;
+            let nw_sq = dot(nw_raw, nw_raw);
+            let n_w = select(vec3<f32>(0.0, 0.0, 1.0), nw_raw * inverseSqrt(nw_sq), nw_sq > 1e-10);
+            let ndv = max(dot(n_w, v_w), 0.001);
+
+            // Physical water Schlick Fresnel (IOR 1.333 -> F0 = 0.02).
+            let fres_w = 0.02 + 0.98 * pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0);
+
+            // Baked depth mask from occlusion channel (0 = shallow basin rim, 1 = deep open pool).
+            let depth01 = clamp(occ_sample, 0.0, 1.0);
+            let optical_depth = (0.12 + 1.05 * depth01) * depth_scale;
+            // Rich jewel-like Beer-Lambert exponential absorption: turquoise shallows -> deep cerulean-teal core.
+            let beer_t = exp(-optical_depth * vec3<f32>(2.90, 0.62, 0.30));
+            let shallow_col = vec3<f32>(0.055, 0.42, 0.50);
+            let deep_col = vec3<f32>(0.009, 0.115, 0.245);
+            var body_col = mix(deep_col, shallow_col, clamp(beer_t.g * 0.88, 0.0, 1.0));
+
+            // Dual-layer chromatic Voronoi caustics shimmering in the refracted volume + crest subsurface emerald glow.
+            let refr_p = p_xy + n_loc.xy * 0.14;
+            let caust = water_caustics_rgb(refr_p, t);
+            let crest_sss = pow(clamp(wv.x * 85.0 + 0.30, 0.0, 1.0), 2.0) * 0.28;
+            let volume_light = (sky_col_w + gnd_col_w) * 0.62 + vec3<f32>(0.14, 0.24, 0.30);
+            body_col = body_col * volume_light
+                     + caust * vec3<f32>(0.24, 0.68, 0.80) * (0.34 + 0.48 * depth01)
+                     + vec3<f32>(0.04, 0.38, 0.48) * crest_sss;
+
+            // Frothy bubbly impact foam rings + subtle capillary rim meniscus.
+            let bubble_f = pbr_fbm(vec3<f32>(p_xy * 21.0 - n_loc.xy * 1.1, t * 2.2));
+            let bubble_hi = pbr_noise3(vec3<f32>(p_xy * 46.0, t * 3.5));
+            let lacy = smoothstep(0.32, 0.78, bubble_f * 0.62 + bubble_hi * 0.38);
+            let impact_foam = clamp(wv.w * (0.50 + 0.80 * lacy), 0.0, 1.0);
+            let rim_meniscus = smoothstep(0.20, 0.02, depth01) * (0.16 + 0.28 * lacy);
+            let foam = clamp(impact_foam + rim_meniscus * 0.42, 0.0, 1.0);
+
+            // Razor-crisp mirror-smooth GGX specular highlights from all scene lights + overhead room fixtures!
+            let w_rough = mix(0.032, 0.44, foam);
+            let a_w = w_rough * w_rough;
+            let a2_w = max(a_w * a_w, 1e-5);
+            let f0_w = vec3<f32>(0.02);
+            var spec_acc = vec3<f32>(0.0);
+            var foam_diff = vec3<f32>(0.0);
+            var extra_amb_w = vec3<f32>(0.0);
+
+            for (var i = 0; i < 6; i++) {
+                if (i >= light_count_w) {
+                    break;
+                }
+                let light = draw.lights[i];
+                let to_l = light.position.xyz - in.world_pos;
+                let d2 = dot(to_l, to_l);
+                let l = to_l * inverseSqrt(max(d2, 1e-12));
+                let is_sun_l = light.diffuse.w > 0.5;
+                let atten = select(1.0 / (1.0 + light.position.w * atten_scale_w * d2), 1.0, is_sun_l);
+                extra_amb_w += light.ambient.rgb * atten;
+                let rad = light.diffuse.rgb * atten * select(pt_boost_w, 1.0, is_sun_l);
+                let ndl = max(dot(n_w, l), 0.0);
+                if (ndl > 0.0) {
+                    let h_raw = v_w + l;
+                    let h = select(n_w, h_raw * inverseSqrt(max(dot(h_raw, h_raw), 1e-10)), dot(h_raw, h_raw) > 1e-10);
+                    let ndh = max(dot(n_w, h), 0.0);
+                    let hdv = max(dot(h, v_w), 0.0);
+                    let ndf = ggx_ndf(ndh, a2_w);
+                    let geom = smith_ggx_geom(ndv, ndl, w_rough);
+                    let fres_l = fresnel_schlick(hdv, f0_w);
+                    spec_acc += ((ndf * geom * fres_l) / max(4.0 * ndv * ndl, 1e-4)) * rad * ndl * (3.4 * (1.0 - foam * 0.65));
+                    foam_diff += rad * ndl;
+                }
+            }
+            if (has_sun_w) {
+                let l_s = globals.sun_dir.xyz;
+                let ndl_s = max(dot(n_w, l_s), 0.0);
+                if (ndl_s > 0.0) {
+                    let h_raw = v_w + l_s;
+                    let h = select(n_w, h_raw * inverseSqrt(max(dot(h_raw, h_raw), 1e-10)), dot(h_raw, h_raw) > 1e-10);
+                    let ndh = max(dot(n_w, h), 0.0);
+                    let hdv = max(dot(h, v_w), 0.0);
+                    let ndf = ggx_ndf(ndh, a2_w);
+                    let geom = smith_ggx_geom(ndv, ndl_s, w_rough);
+                    let fres_s = fresnel_schlick(hdv, f0_w);
+                    let key_g = select(0.75, 0.55, ib_w > 0.001);
+                    spec_acc += ((ndf * geom * fres_s) / max(4.0 * ndv * ndl_s, 1e-4)) * sun_lin_w * (key_g * ndl_s * 3.2 * (1.0 - foam * 0.65));
+                    foam_diff += sun_lin_w * (key_g * ndl_s);
+                }
+            }
+
+            // Crisp architectural skylight / atrium reflection + sparkling wave-crest mirror glints!
+            let refl = reflect(-v_w, n_w);
+            let sky_t = smoothstep(-0.18, 0.58, refl.z);
+            // High-contrast overhead atrium skylight strips & zenith glare lobes so curved concentric ripples gleam!
+            let glint_dir_a = normalize(vec3<f32>(0.32, 0.42, 0.85));
+            let glint_dir_b = normalize(vec3<f32>(-0.40, -0.28, 0.87));
+            let crest_glint = pow(max(dot(refl, glint_dir_a), 0.0), 34.0) * 1.15
+                            + pow(max(dot(refl, glint_dir_b), 0.0), 28.0) * 0.85;
+            let skylight_ribs = pow(clamp(0.5 + 0.5 * cos(refl.x * 11.0 + refl.y * 6.0), 0.0, 1.0), 10.0)
+                              * smoothstep(0.22, 0.78, refl.z) * 0.55;
+            let refl_base = mix(
+                vec3<f32>(0.02, 0.07, 0.12) + gnd_col_w * 0.30,
+                sky_col_w * 1.25 + extra_amb_w * 0.60 + vec3<f32>(0.14, 0.28, 0.38),
+                sky_t
+            );
+            let refl_col = refl_base + vec3<f32>(0.78, 0.94, 1.00) * (skylight_ribs + crest_glint * 0.85);
+            // Add crisp directional specular sparkles directly onto grazing ripple slopes
+            spec_acc += vec3<f32>(0.82, 0.96, 1.00) * (crest_glint * 0.42 * (1.0 - foam * 0.80));
+
+            // Combine deep crystal-clear underwater body + Fresnel mirror reflection + crisp specular glints.
+            let refl_weight = clamp(fres_w * 1.28 + 0.05, 0.0, 0.94) * (1.0 - foam * 0.72);
+            let clear_water = mix(body_col, refl_col, refl_weight) + spec_acc;
+
+            // Frothy white-cyan aerated foam shading.
+            let foam_albedo = vec3<f32>(0.80, 0.90, 0.94);
+            let foam_lit = foam_albedo * (sky_col_w * 0.82 + gnd_col_w * 0.30 + extra_amb_w * 0.60 + foam_diff * 0.52 + vec3<f32>(0.18, 0.23, 0.27));
+            water_lin = mix(clear_water, foam_lit, foam);
+
+            // Physical alpha: crystal-clear looking down over caustic-lit pebbles, gleaming at grazing angles, frothy at plunges!
+            let spec_luma = clamp(max(spec_acc.r, max(spec_acc.g, spec_acc.b)), 0.0, 1.0);
+            let edge_feather = smoothstep(0.0, 0.06, depth01);
+            out_alpha = clamp((0.23 + 0.22 * depth01 * min(depth_scale, 1.15) + 0.66 * fres_w + 0.48 * spec_luma) * (0.65 + 0.35 * edge_feather) + foam * 0.60, 0.16, 0.94);
+        } else if (w_mode > -2.5) {
+            // === MODE -2: PARABOLIC FALLING WATER JETS & CASCADE SHEETS ===
+            // U = circumference / cross-width [0..1], V = normalized gravity fall progress (0 = nozzle, 1 = pool impact).
+            let flow_speed = max(draw.uv_scroll_pulse.x, 0.8);
+            let aero_gain = max(draw.uv_scroll_pulse.w, 0.6);
+            let u = in.uv0.x;
+            let v_fall = clamp(in.uv0.y, 0.0, 1.0);
+
+            // Periodic azimuthal coordinates prevent ANY seam along cylindrical jet tubes!
+            let ang = u * 6.2831853;
+            let cu = cos(ang);
+            let su = sin(ang);
+            // Gravity acceleration stretches streaks longer as v_fall approaches 1.0!
+            let v_accel = v_fall * (1.22 - 0.32 * v_fall);
+            let s_fast = v_accel * 5.2 - t * flow_speed * 2.55;
+            let s_med = v_accel * 9.4 - t * flow_speed * 3.80;
+            let s_fine = v_accel * 16.5 - t * flow_speed * 5.60;
+
+            let n_core = pbr_fbm(vec3<f32>(cu * 2.6, su * 2.6, s_fast));
+            let n_rib = pbr_fbm(vec3<f32>(cu * 5.2 + 3.1, su * 5.2 - 1.7, s_med));
+            let n_spray = pbr_noise3(vec3<f32>(cu * 9.0 + 7.2, su * 9.0 + 2.5, s_fine));
+
+            // High-contrast rushing liquid ribbons (clear glassy cyan gaps between sparkling white-water threads!)
+            let streak_a = smoothstep(0.36, 0.80, n_core * 0.52 + n_rib * 0.48);
+            let streak_b = smoothstep(0.50, 0.86, n_rib * 0.48 + n_spray * 0.52);
+            let lip_glint = exp(-v_fall * v_fall * 24.0) * 0.42;
+            let plunge_aeration = smoothstep(0.52, 0.96, v_fall) * 0.72;
+            let foam_j = clamp((streak_b * 0.72 + plunge_aeration * (0.50 + 0.50 * streak_a) + lip_glint * 0.45) * aero_gain, 0.0, 1.0);
+
+            // Flowing normal perturbation in tangent space for glossy liquid ripples along the falling column!
+            let t_raw_j = in.world_tangent.xyz - ng_w * dot(in.world_tangent.xyz, ng_w);
+            let t_sq_j = dot(t_raw_j, t_raw_j);
+            var n_j = ng_w;
+            if (t_sq_j > 1e-6) {
+                let tj = t_raw_j * inverseSqrt(t_sq_j);
+                let bj = cross(ng_w, tj) * select(1.0, -1.0, in.world_tangent.w < 0.0);
+                let du = (n_rib - 0.5) * 0.68 + (n_spray - 0.5) * 0.30;
+                let dv = (n_core - 0.5) * 0.54 + (n_spray - 0.5) * 0.24;
+                n_j = normalize(ng_w + tj * du + bj * dv);
+            }
+            let ndv_j = max(dot(n_j, v_w), 0.001);
+            let fres_j = 0.02 + 0.98 * pow(clamp(1.0 - ndv_j, 0.0, 1.0), 3.2);
+
+            // Glossy specular catch from overhead room lights + sun + skylight glint!
+            var spec_j = vec3<f32>(0.0);
+            var diff_j = vec3<f32>(0.0);
+            let r_j = mix(0.042, 0.34, foam_j);
+            let a2_j = max(r_j * r_j * r_j * r_j, 1e-5);
+            for (var i = 0; i < 6; i++) {
+                if (i >= light_count_w) {
+                    break;
+                }
+                let light = draw.lights[i];
+                let to_l = light.position.xyz - in.world_pos;
+                let d2 = dot(to_l, to_l);
+                let l = to_l * inverseSqrt(max(d2, 1e-12));
+                let is_sun_l = light.diffuse.w > 0.5;
+                let atten = select(1.0 / (1.0 + light.position.w * atten_scale_w * d2), 1.0, is_sun_l);
+                let rad = light.diffuse.rgb * atten * select(pt_boost_w, 1.0, is_sun_l);
+                let ndl = max(dot(n_j, l), 0.0);
+                let wrap_l = max(dot(n_j, l) * 0.6 + 0.4, 0.0);
+                diff_j += rad * wrap_l;
+                if (ndl > 0.0) {
+                    let h = normalize(v_w + l);
+                    let ndh = max(dot(n_j, h), 0.0);
+                    let hdv = max(dot(h, v_w), 0.0);
+                    let ndf = ggx_ndf(ndh, a2_j);
+                    let geom = smith_ggx_geom(ndv_j, ndl, r_j);
+                    let fres_l = fresnel_schlick(hdv, vec3<f32>(0.02));
+                    spec_j += ((ndf * geom * fres_l) / max(4.0 * ndv_j * ndl, 1e-4)) * rad * ndl * 2.8;
+                }
+            }
+            if (has_sun_w) {
+                let l_s = globals.sun_dir.xyz;
+                let ndl_s = max(dot(n_j, l_s), 0.0);
+                diff_j += sun_lin_w * (0.35 * max(dot(n_j, l_s) * 0.6 + 0.4, 0.0));
+                if (ndl_s > 0.0) {
+                    let h = normalize(v_w + l_s);
+                    let ndh = max(dot(n_j, h), 0.0);
+                    let hdv = max(dot(h, v_w), 0.0);
+                    let ndf = ggx_ndf(ndh, a2_j);
+                    let geom = smith_ggx_geom(ndv_j, ndl_s, r_j);
+                    let fres_s = fresnel_schlick(hdv, vec3<f32>(0.02));
+                    spec_j += ((ndf * geom * fres_s) / max(4.0 * ndv_j * ndl_s, 1e-4)) * sun_lin_w * (0.60 * ndl_s * 2.5);
+                }
+            }
+            let refl_j = reflect(-v_w, n_j);
+            let sky_glint_j = pow(clamp(refl_j.z, 0.0, 1.0), 16.0) * (0.55 + 0.45 * streak_a);
+
+            let env_j = sky_col_w * 0.90 + gnd_col_w * 0.30 + diff_j * 0.42 + vec3<f32>(0.18, 0.25, 0.30);
+            let liquid_core = vec3<f32>(0.06, 0.44, 0.58) * env_j;
+            let aerated_white = vec3<f32>(0.86, 0.94, 0.98) * env_j;
+            let edge_sheen = vec3<f32>(0.76, 0.94, 1.00) * (fres_j * (0.95 + 0.55 * streak_a) + sky_glint_j * 0.65);
+            water_lin = mix(liquid_core, aerated_white, foam_j * 0.86) + edge_sheen + spec_j;
+
+            // Glassy transparent core with vivid rushing ribbons & bright curved Fresnel rim!
+            let end_fade = smoothstep(1.0, 0.88, v_fall) * smoothstep(0.0, 0.035, v_fall);
+            let base_j_alpha = 0.20 + 0.40 * streak_a + 0.42 * foam_j + 0.52 * fres_j + 0.25 * sky_glint_j;
+            out_alpha = clamp(base_j_alpha * end_fade * base_sample.a, 0.0, 0.94);
+            if (out_alpha <= 0.008) {
+                discard;
+            }
+        } else {
+            // === MODE -3: BALLISTIC SPLASH CROWN & RISING SPARKLING DROPLETS ===
+            // U = azimuth [0..1], V = vertical height [0..1] along curved splash cone.
+            let u = in.uv0.x;
+            let vh = clamp(in.uv0.y, 0.0, 1.0);
+            let ang = u * 6.2831853;
+            let cu = cos(ang);
+            let su = sin(ang);
+
+            // Base frothy aerated splash collar pulsing around the impact zone (vh = 0..0.38).
+            let collar_n = pbr_fbm(vec3<f32>(cu * 4.2, su * 4.2, vh * 5.0 - t * 4.8));
+            let collar = smoothstep(0.44, 0.04, vh) * smoothstep(0.0, 0.08, vh) * smoothstep(0.28, 0.78, collar_n);
+
+            // Two staggered rings of ballistic droplets rising & falling along z(tau) = 4*tau*(1-tau)!
+            var drops = 0.0;
+            let segs_a = 14.0;
+            let cell_a = floor(u * segs_a);
+            let fu_a = fract(u * segs_a) - 0.5;
+            let rnd_a = water_hash22(vec2<f32>(cell_a, 1.37));
+            let tau_a = fract(t * (1.75 + 0.65 * rnd_a.x) + rnd_a.y);
+            let v_ball_a = 0.14 + 0.78 * (4.0 * tau_a * (1.0 - tau_a));
+            let d_a = length(vec2<f32>(fu_a * 1.45, (vh - v_ball_a) * 4.8));
+            drops += smoothstep(0.32, 0.06, d_a) * sin(tau_a * PI);
+
+            let segs_b = 22.0;
+            let cell_b = floor(fract(u + 0.37) * segs_b);
+            let fu_b = fract(fract(u + 0.37) * segs_b) - 0.5;
+            let rnd_b = water_hash22(vec2<f32>(cell_b, 5.91));
+            let tau_b = fract(t * (2.35 + 0.75 * rnd_b.x) + rnd_b.y);
+            let v_ball_b = 0.10 + 0.84 * (4.0 * tau_b * (1.0 - tau_b));
+            let d_b = length(vec2<f32>(fu_b * 1.65, (vh - v_ball_b) * 5.6));
+            drops += smoothstep(0.26, 0.05, d_b) * sin(tau_b * PI) * 0.92;
+
+            // Soft aerated mist halo rising gently at low height.
+            let mist_n = pbr_noise3(vec3<f32>(cu * 2.5, su * 2.5, vh * 2.8 - t * 2.4));
+            let mist = smoothstep(0.75, 0.12, vh) * smoothstep(0.0, 0.14, vh) * mist_n * 0.24;
+
+            let splash_mask = clamp(collar * 0.78 + drops * 1.05 + mist, 0.0, 1.0) * smoothstep(1.0, 0.82, vh);
+            if (splash_mask <= 0.015) {
+                discard;
+            }
+            let env_s = sky_col_w * 0.95 + gnd_col_w * 0.30 + vec3<f32>(0.34, 0.42, 0.46);
+            let sparkle = clamp(drops * 0.55, 0.0, 0.65);
+            water_lin = vec3<f32>(0.74, 0.88, 0.94) * env_s + vec3<f32>(0.55, 0.72, 0.80) * sparkle;
+            out_alpha = clamp(splash_mask * 0.86, 0.0, 0.90);
+        }
+
+        // Gentle bloom-safe shoulder roll-off matching `fs_pbr` tone curve.
+        let peak_w = max(water_lin.r, max(water_lin.g, water_lin.b));
+        water_lin = water_lin / (1.0 + 0.30 * peak_w);
+        var rgb_w = linear_to_srgb(water_lin);
+        if (globals.misc.z > 0.5) {
+            let luma_w = dot(rgb_w, vec3<f32>(0.30, 0.59, 0.11)) * 0.65;
+            rgb_w = vec3<f32>(luma_w);
+        }
+        rgb_w = apply_fog(rgb_w, in.fog_distance);
+        return vec4<f32>(rgb_w, out_alpha);
+    }
+
     // glTF 2.0 baseColorFactor is already linear; only sRGB-encoded base_color_tex needs srgb_to_linear.
     var albedo = srgb_to_linear(base_sample.rgb) * max(draw.base_color.rgb, vec3<f32>(0.0));
 
@@ -277,6 +801,14 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     let metallic = clamp(mr_sample.b * draw.pbr_params.x, 0.0, 1.0);
     let ao = mix(1.0, occ_sample, clamp(draw.pbr_params.w, 0.0, 1.0));
     var wound_ember = vec3<f32>(0.0);
+
+    // Mode -4 (`w_mode <= -3.5`): Wet darkened damp waterline & submerged glossiness on fountain bed/pebbles.
+    if (w_mode <= -3.5) {
+        let water_z = draw.uv_scroll_pulse.x;
+        let wet_mask = 1.0 - smoothstep(water_z - 0.01, water_z + 0.045, in.local_pos.z);
+        albedo = mix(albedo, albedo * vec3<f32>(0.64, 0.74, 0.78), wet_mask);
+        roughness = mix(roughness, 0.16, wet_mask * 0.78);
+    }
 
     // 3D model-bound battle trauma (facial bruises, wet arterial blood streaks, robe blood soak & saber burns).
     let t_blood = draw.trauma.x;
@@ -555,6 +1087,24 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
         let neon_pulse = select(1.0, 0.72 + 0.28 * sin(globals.misc.x * pulse_hz * 2.0 * PI), pulse_hz > 0.001);
         let emissive_boost = select(1.0, draw.uv_scroll_pulse.w, draw.uv_scroll_pulse.w > 0.0);
         emissive += emissive_base * emissive_scale * emissive_boost * neon_pulse;
+    }
+
+    // Mode -4 (`w_mode <= -3.5`): Live projected chromatic Voronoi underwater caustics on submerged fountain bed & pebbles!
+    if (w_mode <= -3.5) {
+        let water_z = draw.uv_scroll_pulse.x;
+        let caust_gain = max(draw.uv_scroll_pulse.y, 0.3);
+        let sub_depth = water_z - in.local_pos.z;
+        if (sub_depth > -0.005) {
+            let sub_fade = smoothstep(-0.005, 0.028, sub_depth);
+            let up_facing = clamp(n.z * 0.78 + 0.22, 0.0, 1.0);
+            let t_c = globals.misc.x;
+            // Subtle refraction warp from basin ripples above.
+            let c_wv = eval_fountain_basin_wave(in.local_pos.xy, t_c, draw.uv_scroll_pulse.w, 0.75);
+            let caust_c = water_caustics_rgb(in.local_pos.xy + c_wv.yz * 0.12, t_c);
+            let beer_sub = exp(-max(sub_depth, 0.0) * vec3<f32>(2.2, 0.45, 0.22));
+            let caust_rad = caust_c * vec3<f32>(0.50, 0.96, 1.08) * beer_sub * (sub_fade * up_facing * caust_gain * 1.65);
+            direct_lo += (albedo * 1.85 + vec3<f32>(0.16, 0.28, 0.32)) * caust_rad;
+        }
     }
 
     // Subtle ground-contact darkening near base (`local_pos.z` in 0..0.32m) anchors static props
