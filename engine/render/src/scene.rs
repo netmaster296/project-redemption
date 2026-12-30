@@ -1676,6 +1676,8 @@ impl Scene {
         let rooms: Vec<usize> = (0..self.instances.len()).filter(|&i| self.instances[i].placed.kind == ObjectKind::Room).collect();
         for index in rooms {
             let inst = &self.instances[index];
+            let room_model = inst.placed.model.clone();
+            let grass_name = format!("grass {room_model}");
             let meshes: Vec<(&tsl_formats::mdl::Mesh, Mat4)> = inst
                 .model
                 .nodes
@@ -1684,6 +1686,16 @@ impl Scene {
                 .filter_map(|(i, n)| n.mesh().filter(|m| matches!(m.kind, MeshKind::Aabb(_))).map(|m| (m, inst.base * inst.rest_model[i])))
                 .collect();
             let cells = crate::grass::room_cells(&meshes, grass_material, settings);
+            if cells.is_empty() {
+                continue;
+            }
+            let cell_texture = crate::texture_upgrade::upgrade_room_diffuse(
+                res,
+                texture.clone(),
+                &room_model,
+                &grass_name,
+                &area.module,
+            );
             for cell in cells {
                 self.grass_sway.push(crate::grass::Swaying::new(self.items.len(), &cell, settings.quad_size));
                 let mut g = Geometry::default();
@@ -1700,11 +1712,11 @@ impl Scene {
                 self.items.push(DrawItem {
                     instance: index,
                     node: 0,
-                    name: format!("grass {}", inst.placed.model),
+                    name: grass_name.clone(),
                     geometry: Rc::new(g),
                     skin: None,
                     material: Material {
-                        diffuse_texture: Some(texture.clone()),
+                        diffuse_texture: Some(cell_texture.clone()),
                         lightmap: None,
                         envmap: None,
                         blending: Blend::Normal,

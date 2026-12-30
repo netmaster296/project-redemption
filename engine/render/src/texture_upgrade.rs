@@ -1332,6 +1332,56 @@ pub fn upgrade_diffuse(res: &mut Resources, base: Rc<LoadedTexture>) -> Rc<Loade
     upgrade_diffuse_for_district(res, base, None)
 }
 
+/// Returns the cached runtime-upgraded diffuse texture for a room-scoped surface (such as
+/// dynamic walkmesh grass in `Scene::add_grass`), resolving `<room>__<tex>.png` overrides in
+/// `pack/textures/overrides/` cleanly while respecting `PR_VANILLA_LIGHTING=1`, R4 exclusions,
+/// and cross-module RAM/disk caches.
+pub fn upgrade_room_diffuse(
+    res: &mut Resources,
+    base: Rc<LoadedTexture>,
+    room_model: &str,
+    node_name: &str,
+    module: &str,
+) -> Rc<LoadedTexture> {
+    if vanilla_lighting_override_disabled() || should_skip_texture(&base) {
+        return base;
+    }
+    let low = module.trim().to_ascii_lowercase();
+    if low.is_empty() || low == "154har" || is_r4_excluded_module(&low) {
+        return base;
+    }
+    let ctx = UpgradeContext::for_module(&low);
+    let tag = district_cache_tag(ctx.district);
+    let ovr = resolve_pack_texture_override(room_model, node_name, &base.name);
+    let ovr_stem = ovr.map(|(s, _)| s);
+    let ovr_path = ovr.map(|(_, p)| p);
+    let cache_key = match ovr_stem {
+        Some(stem) if stem.contains("__") => format!("__pr_up_diff_{tag}_ovr_{stem}"),
+        _ => format!("__pr_up_diff_{tag}_{}", base.name.to_ascii_lowercase()),
+    };
+    let base_clone = base.clone();
+    let district = ctx.district;
+    res.custom_texture(&cache_key, |_| {
+        let is_envmap_alpha = is_envmap_alpha_texture(&base_clone);
+        let source_hash = compute_source_hash(&base_clone, false, is_envmap_alpha, district, ovr_path);
+        let disk_dir = disk_cache_dir();
+        let (entry, was_miss) = build_upgraded_cached(
+            &base_clone,
+            district,
+            false,
+            &cache_key,
+            source_hash,
+            ovr_path,
+            disk_dir.as_deref(),
+        )?;
+        if was_miss && let Some(dir) = disk_dir {
+            write_disk_cache_batch_async(dir, vec![(cache_key.clone(), source_hash, Arc::clone(&entry))]);
+        }
+        Some(materialize_loaded_texture(&base_clone, &entry, ovr_stem))
+    })
+    .unwrap_or(base)
+}
+
 /// Returns the cached runtime-upgraded lightmap texture for `base`, or `base` unchanged when
 /// upgrading is bypassed.
 pub fn upgrade_lightmap(res: &mut Resources, base: Rc<LoadedTexture>) -> Rc<LoadedTexture> {
@@ -2920,5 +2970,44 @@ mod tests {
         // High-contrast orange piping stripe at y=6 must stay sharp & vibrant!
         let stripe = &cleaned[(6 * 8 + 2) * 4..(6 * 8 + 2) * 4 + 4];
         assert!(stripe[0] >= 205 && stripe[2] <= 40 && stripe[3] == 200, "piping stripe must stay sharp: {stripe:?}");
+    }
+
+    #[test]
+    fn telos_dxun_grass_overrides_resolve_strictly_per_atrium_room_without_dantooine_bleed() {
+        let mut map = HashMap::new();
+        for room in ["203tell", "204telc", "220telf", "221tela"] {
+            map.insert(format!("{room}__grass"), PathBuf::from(format!("{room}__grass.png")));
+            map.insert(format!("{room}__dan_grss"), PathBuf::from(format!("{room}__dan_grss.png")));
+        }
+        map.insert("203tell__tel_flwr".into(), PathBuf::from("203tell__tel_flwr.png"));
+        for room in ["204telc", "220telf", "221tela"] {
+            map.insert(format!("{room}__dan_flwr"), PathBuf::from(format!("{room}__dan_flwr.png")));
+        }
+
+        // All 4 Telos Citadel atrium rooms pick up their dedicated Dxun/Onderon dynamic grass atlas.
+        for room in ["203tell", "204telc", "220telf", "221tela"] {
+            let hit = resolve_override_in_map(&map, room, &format!("grass {room}"), "grass");
+            assert_eq!(
+                hit.map(|(k, _)| k),
+                Some(format!("{room}__grass").as_str()),
+                "{room} dynamic grass must resolve its room-scoped Dxun/Onderon override"
+            );
+            let soil = resolve_override_in_map(&map, room, "Plane01", "DAN_Grss");
+            assert_eq!(
+                soil.map(|(k, _)| k),
+                Some(format!("{room}__dan_grss").as_str()),
+                "{room} soil bed must resolve its room-scoped Dxun humus override"
+            );
+        }
+
+        // Zero bleed onto Dantooine (`601dan`) or unrelated modules!
+        assert!(
+            resolve_override_in_map(&map, "601dana", "grass 601dana", "grass").is_none(),
+            "Dantooine grass must never inherit Telos atrium overrides"
+        );
+        assert!(
+            resolve_override_in_map(&map, "601dana", "Plane01", "DAN_Grss").is_none(),
+            "Dantooine soil must never inherit Telos atrium overrides"
+        );
     }
 }
