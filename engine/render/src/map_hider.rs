@@ -93,6 +93,12 @@ pub fn new_image(w: &mut MemWorld<crate::gui::ResHost>) -> Res<u32> {
 /// OnPanelAdded for the picture: its SetExtent with (0, 0, ftol(ratio x 588), ftol(ratio x 294)) (before
 /// the hider's), then SetImage(&resref, 0) and SetDrawStyle(0) on its parameters (ingamemap_lifted::picture's resref).
 pub fn set_picture(w: &mut MemWorld<crate::gui::ResHost>, image: u32, resref: &[u8; 16]) -> Res<()> {
+    let end = resref.iter().position(|&b| b == 0).unwrap_or(resref.len());
+    if let Ok(name) = std::str::from_utf8(&resref[..end])
+        && let Some(area) = name.to_ascii_lowercase().strip_prefix("lbl_map")
+    {
+        ensure_207tel_minimap_overlay(w, area);
+    }
     let m = w.manager;
     let size = (w.r16(m + tsl_gui::obj::manager::WIDTH)? as i16 as i32, w.r16(m + tsl_gui::obj::manager::HEIGHT)? as i16 as i32);
     let (ew, eh) = extent(ratios(size));
@@ -109,8 +115,207 @@ pub fn set_picture(w: &mut MemWorld<crate::gui::ResHost>, image: u32, resref: &[
     Ok(())
 }
 
+/// Exact retail `207tel.are` `Map` struct parameters (`MapResX=6`, `NorthAxis=0`) used to project
+/// the Octagonal Dueling Ring + vestibule corridor onto `lbl_map207tel` pixel-for-pixel identically
+/// to `AreaMap::map_pixel`.
+const TEL207_MAP_WORLD: [f32; 4] = [7.8, -13.35, 15.66, -27.05];
+const TEL207_MAP_FRAC: [f32; 4] = [0.417, 0.192, 0.53, 0.568];
+
+fn oct_sdf(x: f32, y: f32, apothem: f32) -> f32 {
+    let ax = x.abs();
+    let ay = y.abs();
+    let diag = (ax + ay) * std::f32::consts::FRAC_1_SQRT_2;
+    ax.max(ay).max(diag) - apothem
+}
+
+fn box_sdf(x: f32, y: f32, hx: f32, hy: f32) -> f32 {
+    let dx = x.abs() - hx;
+    let dy = y.abs() - hy;
+    dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0)
+}
+
+/// Composites the new `207tel` Octagonal Dueling Ring room + connecting vestibule corridor
+/// directly onto a top-down `width x height` RGBA image of `lbl_map207tel` in authentic KOTOR II
+/// minimap style (matching `207tel`'s steel-grate floor fill, subtle recessed cage mat & ochre
+/// ring markings, crisp bright wall outline with soft outer drop-shadow, and cleanly opened
+/// doorway mouth into the Swoop Lounge north wall).
+pub fn composite_207tel_ring_on_map_rgba(rgba: &mut [u8], width: u32, height: u32) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let fields = tsl_render::minimap::MapFields {
+        res_x: 6,
+        north_axis: 0,
+        world: TEL207_MAP_WORLD,
+        map: [
+            tsl_render::minimap::map_point(TEL207_MAP_FRAC[0], tsl_render::minimap::MAP_WIDTH),
+            tsl_render::minimap::map_point(TEL207_MAP_FRAC[1], tsl_render::minimap::MAP_HEIGHT),
+            tsl_render::minimap::map_point(TEL207_MAP_FRAC[2], tsl_render::minimap::MAP_WIDTH),
+            tsl_render::minimap::map_point(TEL207_MAP_FRAC[3], tsl_render::minimap::MAP_HEIGHT),
+        ],
+        zoom: 1,
+    };
+    let map = AreaMap::of(Some(&fields));
+    let [cx, cy, _] = tsl_sim::phase_a::TEL_RING_CENTER;
+    let ring_ap = tsl_sim::phase_a::TEL_RING_VISUAL_APOTHEM; // 5.00 m
+    let corr_hw = tsl_sim::phase_a::TEL_RING_CORRIDOR_HALF_W + 0.14; // 1.49 m
+    let corr_y_min = -20.22f32; // reaches just past retail north wall white outline to open doorway cleanly
+    let corr_y_max = cy - ring_ap + 0.35;
+    let corr_cy = 0.5 * (corr_y_min + corr_y_max);
+    let corr_hy = 0.5 * (corr_y_max - corr_y_min);
+    let door_y = tsl_sim::phase_a::TEL_RING_DOOR_POS[1];
+
+    // World bounds to iterate tightly over the Octagon + corridor region only.
+    let wx_min = cx - ring_ap - 1.2;
+    let wx_max = cx + ring_ap + 1.2;
+    let wy_min = -20.10f32;
+    let wy_max = cy + ring_ap + 1.2;
+
+    let sx_img = (tsl_render::minimap::MAP_WIDTH / w as f64) * map.scale[0] as f64;
+    let sy_img = (tsl_render::minimap::MAP_HEIGHT / h as f64) * map.scale[1] as f64;
+    let ox = map.offset[0] as f64;
+    let oy = map.offset[1] as f64;
+
+    let ix0 = (((wx_min as f64 - ox) / sx_img).floor() as i32).clamp(0, w as i32 - 1) as usize;
+    let ix1 = (((wx_max as f64 - ox) / sx_img).ceil() as i32).clamp(0, w as i32 - 1) as usize;
+    let iy_a = (((wy_max as f64 - oy) / sy_img).floor() as i32).clamp(0, h as i32 - 1) as usize;
+    let iy_b = (((wy_min as f64 - oy) / sy_img).ceil() as i32).clamp(0, h as i32 - 1) as usize;
+    let (iy0, iy1) = (iy_a.min(iy_b), iy_a.max(iy_b));
+
+    let blend_px = |dst: &mut [u8], rgb: [f32; 3], alpha: f32| {
+        let a = alpha.clamp(0.0, 1.0);
+        for c in 0..3 {
+            let v = dst[c] as f32 * (1.0 - a) + rgb[c] * a;
+            dst[c] = v.round().clamp(0.0, 255.0) as u8;
+        }
+        dst[3] = 255;
+    };
+
+    for iy in iy0..=iy1 {
+        let wy = (oy + (iy as f64 + 0.5) * sy_img) as f32;
+        for ix in ix0..=ix1 {
+            let wx = (ox + (ix as f64 + 0.5) * sx_img) as f32;
+            let d_oct = oct_sdf(wx - cx, wy - cy, ring_ap);
+            let d_corr = box_sdf(wx - cx, wy - corr_cy, corr_hw, corr_hy);
+            let d_room = d_oct.min(d_corr);
+            let idx = (iy * w + ix) * 4;
+            let px = &mut rgba[idx..idx + 4];
+
+            // South of the Swoop Lounge north wall (`wy < -19.46`): ONLY punch open the
+            // doorway corridor floor so we erase the retail white wall stroke across the door
+            // opening without painting any wall line inside the Swoop Lounge!
+            if wy < -19.46 {
+                if d_corr <= 0.0 {
+                    let gx = ((wx * 2.0).floor() as i32 + (wy * 2.0).floor() as i32) & 1;
+                    let g = if gx == 0 { 91.0 } else { 85.0 };
+                    let edge_t = ((-d_corr) / 0.20).clamp(0.0, 1.0);
+                    blend_px(px, [g, g + 2.0, g - 1.0], edge_t);
+                }
+                continue;
+            }
+
+            if d_room <= 0.0 {
+                // Inside floor: authentic 207tel brushed steel-grate slate matching Swoop Lounge!
+                let grid = if (((wx * 2.0).floor() as i32) ^ ((wy * 2.0).floor() as i32)) & 1 == 0 {
+                    3.0
+                } else {
+                    -3.0
+                };
+                let wall_ao = (0.78 + 0.22 * ((-d_room) / 0.65).clamp(0.0, 1.0)).clamp(0.78, 1.0);
+                let mut rgb = [
+                    (92.0 + grid) * wall_ao,
+                    (94.0 + grid) * wall_ao,
+                    (90.0 + grid) * wall_ao,
+                ];
+                // Subtle octagon cage fight-mat floor markings inside the octagon chamber
+                if d_oct <= -0.35 {
+                    rgb = [
+                        (76.0 + grid * 0.6) * wall_ao,
+                        (79.0 + grid * 0.6) * wall_ao,
+                        (78.0 + grid * 0.6) * wall_ao,
+                    ];
+                    // Muted weathered ochre outer cage boundary ring
+                    let ring_dist = (d_oct + 0.55).abs();
+                    if ring_dist < 0.18 {
+                        let t = 1.0 - (ring_dist / 0.18);
+                        rgb[0] = rgb[0] * (1.0 - t * 0.65) + 154.0 * (t * 0.65);
+                        rgb[1] = rgb[1] * (1.0 - t * 0.65) + 114.0 * (t * 0.65);
+                        rgb[2] = rgb[2] * (1.0 - t * 0.65) + 60.0 * (t * 0.65);
+                    }
+                    // Subtle center octagon pit emblem
+                    let r = (wx - cx).hypot(wy - cy);
+                    let hub = (r - 1.15).abs();
+                    if hub < 0.16 {
+                        let t = 1.0 - (hub / 0.16);
+                        rgb[0] = rgb[0] * (1.0 - t * 0.55) + 132.0 * (t * 0.55);
+                        rgb[1] = rgb[1] * (1.0 - t * 0.55) + 136.0 * (t * 0.55);
+                        rgb[2] = rgb[2] * (1.0 - t * 0.55) + 134.0 * (t * 0.55);
+                    }
+                }
+                // Crisp subtle internal blast-door threshold seam at `door_y` (`-19.50`)
+                if (wy - door_y).abs() < 0.13 && (wx - cx).abs() <= corr_hw {
+                    rgb = [148.0, 166.0, 162.0];
+                }
+                blend_px(px, rgb, 1.0);
+            } else if d_room <= 0.34 {
+                // Crisp KOTOR II bright light-grey/white architectural wall outline (~2 px)
+                let t = if d_room < 0.22 {
+                    1.0
+                } else {
+                    1.0 - ((d_room - 0.22) / 0.12)
+                };
+                blend_px(px, [206.0, 208.0, 202.0], t);
+            } else if d_room <= 0.78 {
+                // Soft dark charcoal drop shadow outside the room walls matching retail rooms
+                let t = (1.0 - (d_room - 0.34) / 0.44) * 0.78;
+                blend_px(px, [14.0, 16.0, 18.0], t);
+            }
+        }
+    }
+}
+
+/// Ensures `lbl_map207tel` in `w.host` has the Octagonal Dueling Ring + connecting vestibule
+/// composited onto its in-memory RGBA texture (100% idempotent, suppressed in Classic Vanilla
+/// mode, never modifies retail files on disk). Used by BOTH HUD minimap (`gui_hud.rs`) AND
+/// full Area Map (`map_hider.rs`).
+pub fn ensure_207tel_minimap_overlay(w: &mut MemWorld<crate::gui::ResHost>, area: &str) {
+    if !area.eq_ignore_ascii_case("207tel") || tsl_sim::server::is_classic_vanilla_only() {
+        return;
+    }
+    let Some(loaded) = w.host.texture("lbl_map207tel") else {
+        return;
+    };
+    let width = loaded.texture.width;
+    let height = loaded.texture.height;
+    let Ok(bottom_up) = loaded.texture.rgba(0, 0) else {
+        return;
+    };
+    let row_bytes = width as usize * 4;
+    if row_bytes == 0 || bottom_up.len() < row_bytes * height as usize {
+        return;
+    }
+    // Convert TPC bottom-up rows to top-down rows (`ResHost::set_picture` flips back to bottom-up).
+    let mut top_down: Vec<u8> = bottom_up
+        .chunks_exact(row_bytes)
+        .rev()
+        .flatten()
+        .copied()
+        .collect();
+    // Idempotency check: retail `lbl_map207tel` at the Octagon center (~(369, 42) in 512x256)
+    // is dark background (< 45 luma); once composited, floor luma is >= 70.
+    let probe_x = ((369 * width as usize) / 512).min(width as usize - 1);
+    let probe_y = ((42 * height as usize) / 256).min(height as usize - 1);
+    let pi = (probe_y * width as usize + probe_x) * 4;
+    if top_down[pi] >= 60 && top_down[pi + 1] >= 60 {
+        return;
+    }
+    composite_207tel_ring_on_map_rgba(&mut top_down, width, height);
+    w.host.set_picture("lbl_map207tel", width, height, &top_down);
+}
+
 /// Vanilla KOTOR II-authentic bright green area transition doorway bar colour for dynamic map
-/// overlays (e.g. `207tel`'s Telos Dueling Ring doorway `pr_tel_ring_en` / `pr_tel_ring_ex`).
+/// overlays.
 pub const TRANSITION_LINE_GREEN: [f32; 3] = [0.16, 0.92, 0.24];
 
 /// A world-space doorway transition segment rendered as a crisp green transition bar on the HUD
@@ -169,43 +374,11 @@ impl MapTransition {
 }
 
 /// Dynamic green area-transition bars for Project Redemption additions that are not baked into
-/// retail `lbl_map<module>.tpc` textures (such as `207tel`'s Telos Dueling Ring entrance & exit).
-/// Uses live area placeable coordinates when available and suppresses in Classic Vanilla mode.
-pub fn area_transitions_for_module(area: &str, live_server: Option<&tsl_sim::server::Server>) -> Vec<MapTransition> {
-    if !area.eq_ignore_ascii_case("207tel") || tsl_sim::server::is_classic_vanilla_only() {
-        return Vec::new();
-    }
-    let find_placeable_xy = |tag: &[u8]| -> Option<[f32; 2]> {
-        let a = live_server?.area.as_ref()?;
-        for &oid in &a.list {
-            if let Some(tsl_sim::Thing::Placeable(p)) = a.get(oid)
-                && p.object.tag.eq_ignore_ascii_case(tag)
-            {
-                let pos = p.object.position();
-                return Some([pos[0], pos[1]]);
-            }
-        }
-        None
-    };
-    let entry = find_placeable_xy(tsl_sim::phase_a::TAG_TEL_RING_ENTRY)
-        .unwrap_or([tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[0], tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[1]]);
-    let exit = find_placeable_xy(tsl_sim::phase_a::TAG_TEL_RING_EXIT)
-        .unwrap_or([tsl_sim::phase_a::TEL_RING_EXIT_DOOR[0], tsl_sim::phase_a::TEL_RING_EXIT_DOOR[1]]);
-    vec![
-        // Swoop Lounge north-wall Dueling Ring doorway (`pr_tel_ring_en`), aligned flush along
-        // the north wall without protruding past the east wall corner.
-        MapTransition {
-            a: [entry[0] - 1.40, entry[1] + 0.15],
-            b: [entry[0] + 1.05, entry[1] + 0.15],
-            thickness_map588: 5.0,
-        },
-        // South exit doorway inside the Octagonal Cage Match (`pr_tel_ring_ex`).
-        MapTransition {
-            a: [exit[0] - 1.33, exit[1]],
-            b: [exit[0] + 1.33, exit[1]],
-            thickness_map588: 5.0,
-        },
-    ]
+/// retail `lbl_map<module>.tpc` textures. (`207tel`'s Telos Dueling Ring is now physically
+/// connected via a flush internal `DOR_TEL14` blast door and rendered directly onto `lbl_map207tel`
+/// as an adjoining octagonal room, so no fake teleport green bars are overlaid over empty void.)
+pub fn area_transitions_for_module(_area: &str, _live_server: Option<&tsl_sim::server::Server>) -> Vec<MapTransition> {
+    Vec::new()
 }
 
 fn draw_transitions(w: &mut MemWorld<crate::gui::ResHost>, h: &Hider) -> Res<()> {
@@ -596,42 +769,66 @@ mod tests {
     }
 
     #[test]
-    fn round10_207tel_area_map_draws_green_dueling_ring_transition_line() {
+    fn round10_207tel_area_map_renders_adjoining_octagon_dueling_ring_area() {
         let Some(game) = tsl_render::steam_install() else { return };
         let mut w = crate::gui::Gui::world(&game, None, 800, 600).expect("the GUI's world");
         let object = new_object(&mut w).unwrap();
+        let img = new_image(&mut w).unwrap();
         panel_added(&mut w, object, true).unwrap();
         let res = tsl_render::resources::Resources::new(&game, Some("207tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("207tel res");
         let are = tsl_formats::gff::Gff::parse(&res.read("207tel", "are").unwrap().unwrap()).unwrap();
         let fields = tsl_render::minimap::map_fields(&are.root).expect("207tel map fields");
         let mut m = AreaMap::of(Some(&fields));
-        m.explore_all();
-        m.set_member_location(0, 28.5, -22.3);
-        let mut h = Hider::new(Some(m.clone()), Vec::new(), 1);
-        h.transitions = area_transitions_for_module("207tel", None);
-        assert_eq!(h.transitions.len(), 2, "207tel must expose entry & exit green transition bars");
-        assert!(area_transitions_for_module("201tel", None).is_empty(), "non-207tel must have no Dueling Ring bars");
 
-        let d = draw_object(&mut w, object, None, &h, (10, 20, 588, 294)).unwrap();
-        let greens: Vec<[i32; 4]> = d
-            .iter()
-            .filter_map(|draw| match draw {
-                Draw::Viewport { x, y, w, h, color, .. } if *color == TRANSITION_LINE_GREEN => Some([*x, *y, *w, *h]),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(greens.len(), 2, "Area Map must draw both green Dueling Ring bars: {d:?}");
-        // Entry door bar sits right at pr_tel_ring_en (map588 ~(424, 117))!
-        let (ok, ex, ey) = m.map_pixel(tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[0], tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[1]);
-        assert!(ok);
-        let entry_bar = greens[0];
-        assert!(entry_bar[0] <= ex && ex <= entry_bar[0] + entry_bar[2], "entry bar {entry_bar:?} must span x={ex}");
-        assert!((entry_bar[1] + entry_bar[3] / 2 - ey).abs() <= 4, "entry bar {entry_bar:?} must align with y={ey}");
-        assert!(entry_bar[2] >= 12 && entry_bar[3] >= 3, "entry bar must be clearly legible: {entry_bar:?}");
-        // Must be drawn BEFORE the hider viewport ([0, 0, 588, 294]) so fog-of-war naturally masks unexplored areas!
-        let first_green = d.iter().position(|x| matches!(x, Draw::Viewport { color, .. } if *color == TRANSITION_LINE_GREEN)).unwrap();
-        let hider_vp = d.iter().position(|x| matches!(x, Draw::Viewport { x: 0, y: 0, w: 588, h: 294, .. })).unwrap();
-        assert!(first_green < hider_vp, "green transition bars must draw under fog-of-war/icons");
+        // Verify the entire Octagon Dueling Ring (center, N/S/E/W edges, doorway) fits 100% INSIDE
+        // `lbl_map207tel` (`map_pixel` returns `ok == true` for every point inside the cage)!
+        for [wx, wy] in [
+            [tsl_sim::phase_a::TEL_RING_DOOR_POS[0], tsl_sim::phase_a::TEL_RING_DOOR_POS[1]],
+            [tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]],
+            [tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1] + 4.6],
+            [tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1] - 4.6],
+            [tsl_sim::phase_a::TEL_RING_CENTER[0] - 4.6, tsl_sim::phase_a::TEL_RING_CENTER[1]],
+            [tsl_sim::phase_a::TEL_RING_CENTER[0] + 4.6, tsl_sim::phase_a::TEL_RING_CENTER[1]],
+        ] {
+            let (ok, px, py) = m.map_pixel(wx, wy);
+            assert!(ok && px > 0 && px < 588 && py > 0 && py < 294, "ring point ({wx},{wy}) must fit inside 588x294 map, got ({ok},{px},{py})");
+        }
+
+        // Calling `set_picture` with `lbl_map207tel` composites the new Octagonal Dueling Ring
+        // room + crisp KOTOR II wall outline onto the in-memory texture (leaving retail disk untouched).
+        let mut resref = [0u8; 16];
+        resref[..13].copy_from_slice(b"lbl_map207tel");
+        set_picture(&mut w, img, &resref).unwrap();
+        let tex = w.host.texture("lbl_map207tel").expect("composited lbl_map207tel");
+        let (tw, th) = (tex.texture.width as usize, tex.texture.height as usize);
+        let bottom_up = tex.texture.rgba(0, 0).expect("decode rgba");
+        let pixel_at_world = |wx: f32, wy: f32| -> [u8; 4] {
+            let (ok, px, py) = m.map_pixel(wx, wy);
+            assert!(ok);
+            let ix = ((px as usize) * tw / 588).min(tw - 1);
+            let iy_top = ((py as usize) * th / 294).min(th - 1);
+            let iy_bot = th - 1 - iy_top;
+            let idx = (iy_bot * tw + ix) * 4;
+            [bottom_up[idx], bottom_up[idx + 1], bottom_up[idx + 2], bottom_up[idx + 3]]
+        };
+        // Octagon interior floor painted (~76..95 slate grey), wall outline bright (~200+ light grey),
+        // and doorway corridor cleanly open!
+        let ctr_px = pixel_at_world(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]);
+        assert!(ctr_px[0] >= 65 && ctr_px[1] >= 65 && ctr_px[2] >= 65, "Octagon center floor must be painted: {ctr_px:?}");
+        let wall_px = pixel_at_world(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1] + 5.12);
+        assert!(wall_px[0] >= 170 && wall_px[1] >= 170, "Octagon north wall outline must be crisp bright grey: {wall_px:?}");
+        let corr_px = pixel_at_world(tsl_sim::phase_a::TEL_RING_DOOR_POS[0], tsl_sim::phase_a::TEL_RING_DOOR_POS[1] + 0.8);
+        assert!(corr_px[0] >= 65 && corr_px[1] >= 65, "Vestibule corridor floor must be painted: {corr_px:?}");
+
+        // Fog-of-war naturally conceals the Octagon when unexplored, and uncovers it when visited!
+        assert!(!m.is_world_point_explored(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]));
+        m.set_world_point_explored(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1], 1);
+        assert!(m.is_world_point_explored(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]));
+        m.set_member_location(0, tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]);
+        let h = Hider::new(Some(m), Vec::new(), 1);
+        let d = draw_object(&mut w, object, Some(img), &h, (10, 20, 588, 294)).unwrap();
+        assert!(d.iter().any(|x| matches!(x, Draw::Image { name, .. } if name == b"lbl_map207tel")));
+        assert!(d.iter().any(|x| matches!(x, Draw::Image { name, .. } if name == b"mm_barrow")));
     }
 }
 

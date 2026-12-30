@@ -483,6 +483,9 @@ impl Area {
         };
         let rules = world_rules(res);
         let mut loaded = WorldArea::new(INVALID).load_git(&file, from_save, ids, &res.resman, &NoTalk, &rules);
+        if self.name.eq_ignore_ascii_case("207tel") && !tsl_sim::server::is_classic_vanilla_only() {
+            tsl_sim::phase_a::ensure_telos_ring_door_in_git(&mut loaded, ids);
+        }
         for c in loaded.constructed.iter().filter(|c| !c.kept && c.kind != Kind::Item) {
             self.warnings.push(format!("{:?} {:#x}: deleted (no template, or its load failed)", c.kind, c.id.0));
         }
@@ -494,7 +497,7 @@ impl Area {
                 return;
             }
         };
-        if self.name.eq_ignore_ascii_case("207tel") {
+        if self.name.eq_ignore_ascii_case("207tel") && !tsl_sim::server::is_classic_vanilla_only() {
             tsl_sim::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
         }
         if self.name.eq_ignore_ascii_case("261tel") {
@@ -514,6 +517,9 @@ impl Area {
         let mut sim = SimArea::new(WorldArea::new(INVALID), walkmesh);
         let files = |name: &str, restype| res.resman.read(name, restype).ok().flatten();
         let declined = sim.place(&mut loaded, &rules, &files);
+        if self.name.eq_ignore_ascii_case("207tel") && !tsl_sim::server::is_classic_vanilla_only() {
+            tsl_sim::phase_a::normalize_telos_ring_door_walkmeshes(&mut sim);
+        }
         for d in declined {
             self.warnings.push(format!("{:#x}: not placed ({}), left where the .git says", d.id.0, d.what));
         }

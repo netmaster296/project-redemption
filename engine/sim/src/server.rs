@@ -1594,6 +1594,9 @@ impl Server {
                 .map(i32::from);
             self.sync_effect_counter();
             let mut loaded: Git = tsl_world::Area::new(id).load_git(&git, from_save, &mut self.ids, &self.resman, talk_ref, &self.rules);
+            if !self.classic_vanilla_only && name.eq_ignore_ascii_case("207tel") {
+                crate::phase_a::ensure_telos_ring_door_in_git(&mut loaded, &mut self.ids);
+            }
             self.sync_effect_counter();
             self.cutscene.cameras = placeable_cameras(&git);
             if from_save {
@@ -1610,6 +1613,9 @@ impl Server {
             let files = |n: &str, t: ResType| self.resman.read(n, t).ok().flatten();
             for d in area.place(&mut loaded, &self.rules, &files) {
                 self.warnings.push(format!("{:#x}: not placed ({})", d.id.0, d.what));
+            }
+            if !self.classic_vanilla_only && name.eq_ignore_ascii_case("207tel") {
+                crate::phase_a::normalize_telos_ring_door_walkmeshes(&mut area);
             }
         }
         // Every object's area is this one.

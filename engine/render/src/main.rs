@@ -1811,6 +1811,20 @@ fn run(mut args: Args) -> Result<(), String> {
                 && let Some(u) = ui.as_mut()
             {
                 use tsl_render::overlay::Overlay as _;
+                if kname.eq_ignore_ascii_case("e") {
+                    if let Some(line) = u.use_door_ahead(p) {
+                        println!("{line}");
+                    }
+                    for _ in 0..(secs * 30.0).round() as u32 {
+                        u.frame(1.0 / 30.0, &mut scene, Some(p), false);
+                        if let Some(pt) = redeemed_pt.as_mut() {
+                            pt.step_driven_frame(1.0 / 30.0, glam::Vec2::ZERO, false, &mut scene, p);
+                        } else {
+                            p.frame(&mut scene, glam::Vec2::ZERO, false, 1.0 / 30.0, true, u.walking_area());
+                        }
+                    }
+                    continue;
+                }
                 let code = match kname.to_ascii_lowercase().as_str() {
                     "u" => Some(winit::keyboard::KeyCode::KeyU),
                     "i" => Some(winit::keyboard::KeyCode::KeyI),
@@ -2842,7 +2856,7 @@ fn play(res: &mut Resources, area: &mut Area, scene: &mut Scene, spawn: Spawn, c
         Some(sim) => World::Sim(Box::new(sim)),
         None => {
             let mut wm = tsl_render::walk::load(res, &area.layout).map_err(|e| format!("walkmesh: {e}"))?;
-            if area.name.eq_ignore_ascii_case("207tel") {
+            if area.name.eq_ignore_ascii_case("207tel") && !tsl_sim::server::is_classic_vanilla_only() {
                 tsl_sim::phase_a::append_telos_ring_walkmesh(&mut wm);
             }
             if area.name.eq_ignore_ascii_case("261tel") {

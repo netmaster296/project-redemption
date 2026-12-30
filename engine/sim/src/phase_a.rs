@@ -129,6 +129,12 @@ pub const TAG_TEL_TALA: &[u8] = b"pr_tel_tala";
 pub const TAG_TEL_KORR: &[u8] = b"pr_tel_korr";
 pub const TAG_TEL_RING_ENTRY: &[u8] = b"pr_tel_ring_en";
 pub const TAG_TEL_RING_EXIT: &[u8] = b"pr_tel_ring_ex";
+/// Canonical tag for the single flush, bidirectional Citadel Station blast door (`DOR_TEL14`)
+/// connecting `207tel`'s Swoop Lounge north wall seamlessly into the Octagon Dueling Ring.
+pub const TAG_TEL_RING_DOOR: &[u8] = b"pr_tel_ring_dr";
+/// `genericdoors.2da` row `117` (`DOR_TEL14`, `soundapptype = 86`): symmetric 3.48 m wide x
+/// 3.00 m tall Citadel Station vertical-split blast door with full `DOR_TEL140/141/142.dwk`.
+pub const TEL_RING_DOOR_GENERIC_TYPE: u8 = 117;
 pub const TAG_SERA: &[u8] = b"pr_ufc_sera";
 pub const TAG_KRAG: &[u8] = b"pr_ufc_krag";
 pub const TAG_BRAXO: &[u8] = b"pr_ufc_braxo";
@@ -183,28 +189,39 @@ const S_UFC_GO_DAN: &str = "pr_ufc_go_dan";
 const S_UFC_GO_OND: &str = "pr_ufc_go_ond";
 const S_UFC_GO_NAR: &str = "pr_ufc_go_nar";
 
-/// Brand-new adjoining Telos Cantina (`207tel`) Octagonal Cage-Match Dueling Ring Chamber situated
-/// north of the `207tel` Swoop Lounge (non-euclidean adjoining chamber with its own regular 8-sided
-/// walkable Metal octagon appended to `207tel`'s walkmesh, matching `pr_tel_ring_room.glb` 1:1).
+/// Adjoining Telos Cantina (`207tel`) Octagonal Cage-Match Dueling Ring Chamber situated
+/// directly north of the `207tel` Swoop Lounge, physically connected via a flush wall cutout,
+/// real bidirectional `DOR_TEL14` blast door, and stitched cross-room walkmesh (`207tel_1` <->
+/// `pr_tel_ring_room`). Every square meter fits cleanly inside `lbl_map207tel` (`Y <= -6.44`).
 pub const TEL_RING_Z: f32 = 10.20;
-/// Walkable inner octagon apothem (`7.65 m` inside the `8.0 m` visual steel cage fence, leaving a
+/// Visual steel cage fence apothem (`5.00 m`, `10.0 m` flat-to-flat — larger than a 9.14 m UFC cage).
+pub const TEL_RING_VISUAL_APOTHEM: f32 = 5.00;
+/// Walkable inner octagon apothem (`4.65 m` inside the `5.00 m` steel cage fence, leaving a
 /// clean `0.35 m` collision buffer around every cage wall).
-pub const TEL_RING_WALK_APOTHEM: f32 = 7.65;
-pub const TEL_RING_CENTER: [f32; 3] = [28.5, -2.5, TEL_RING_Z];
-pub const TEL_RING_PC: [f32; 3] = [25.2, -2.5, TEL_RING_Z];
-pub const TEL_RING_OPP: [f32; 3] = [31.8, -2.5, TEL_RING_Z];
-pub const TEL_RING_ANN: [f32; 3] = [28.5, -6.8, TEL_RING_Z];
-pub const TEL_RING_ENTRY_DOOR: [f32; 3] = [28.75, -20.85, TEL_RING_Z];
-pub const TEL_RING_ENTRY_LAND: [f32; 3] = [28.5, -8.3, TEL_RING_Z];
-/// Flush inside the `3.80 m` South Octagon cage gate (`Y_local = -7.85`, framed by the walkable
-/// `3.2 m`-wide South gate alcove `x in [26.9, 30.1], y in [-10.70, -10.15]`).
-pub const TEL_RING_EXIT_DOOR: [f32; 3] = [28.5, -10.35, TEL_RING_Z];
-pub const TEL_CANTINA_RETURN: [f32; 3] = [28.5, -22.3, TEL_RING_Z];
+pub const TEL_RING_WALK_APOTHEM: f32 = 4.65;
+/// Half-width of the walkable vestibule corridor (`X in [27.45, 30.15]`, `2.70 m` clear opening).
+pub const TEL_RING_CORRIDOR_HALF_W: f32 = 1.35;
+/// Retail `207tel_1.wok` north Swoop Lounge walkable floor edge Y coordinate.
+pub const TEL_RING_SEAM_Y: f32 = -20.258;
+pub const TEL_RING_CENTER: [f32; 3] = [28.80, -12.40, TEL_RING_Z];
+pub const TEL_RING_PC: [f32; 3] = [26.30, -12.40, TEL_RING_Z];
+pub const TEL_RING_OPP: [f32; 3] = [31.30, -12.40, TEL_RING_Z];
+pub const TEL_RING_ANN: [f32; 3] = [26.70, -15.70, TEL_RING_Z];
+/// Single flush, bidirectional `DOR_TEL14` doorway recessed cleanly inside the north wall
+/// (`piece124` wall plane `Y = -19.524`, `X = 28.80`, `0.30 m` clear of east wall corner `30.84`
+/// and clear of all chairs; placed at `Y = -19.30` so the 0.35 m-thick door's front face sits
+/// recessed 5 cm flush inside the wall frame, matching vanilla `DOR_TEL10` on the east wall,
+/// and open leaves retract cleanly inside the armored vestibule pocket behind the sloped bulkhead).
+pub const TEL_RING_DOOR_POS: [f32; 3] = [28.80, -19.30, TEL_RING_Z];
+pub const TEL_RING_ENTRY_DOOR: [f32; 3] = TEL_RING_DOOR_POS;
+pub const TEL_RING_ENTRY_LAND: [f32; 3] = [28.80, -15.80, TEL_RING_Z];
+pub const TEL_RING_EXIT_DOOR: [f32; 3] = TEL_RING_DOOR_POS;
+pub const TEL_CANTINA_RETURN: [f32; 3] = [28.80, -21.30, TEL_RING_Z];
 
-const TEL_RING_TORV_HOME: [f32; 3] = [24.2, -5.8, TEL_RING_Z];
-const TEL_RING_VEXX_HOME: [f32; 3] = [32.8, -5.8, TEL_RING_Z];
-const TEL_RING_TALA_HOME: [f32; 3] = [32.8, 0.8, TEL_RING_Z];
-const TEL_RING_KORR_HOME: [f32; 3] = [24.2, 0.8, TEL_RING_Z];
+const TEL_RING_TORV_HOME: [f32; 3] = [25.30, -13.90, TEL_RING_Z];
+const TEL_RING_VEXX_HOME: [f32; 3] = [31.90, -14.70, TEL_RING_Z];
+const TEL_RING_TALA_HOME: [f32; 3] = [31.70, -9.90, TEL_RING_Z];
+const TEL_RING_KORR_HOME: [f32; 3] = [25.90, -9.90, TEL_RING_Z];
 
 /// Authentic KOTOR II retail Duros alien speech (`StreamVoice/avo/_Duro*`) for Jax Vorn.
 const VO_DUROS_GREET_1: &str = "avo_durogrets1";
@@ -256,41 +273,47 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
         "207tel" => vec![
             // Swoop Lounge North Wall Dueling Ring Entry Doorway & Viewscreens glow
             PhaseALight {
-                position: [28.4, -21.2, TEL_RING_Z + 2.4],
-                colour: [0.96, 0.70, 0.26],
-                radius: 7.5,
+                position: [28.80, -20.6, TEL_RING_Z + 2.3],
+                colour: [0.88, 0.64, 0.28],
+                radius: 6.5,
             },
             PhaseALight {
                 position: [23.0, -21.8, TEL_RING_Z + 2.3],
                 colour: [0.22, 0.84, 1.0],
                 radius: 7.5,
             },
+            // Warm dim underground tunnel lamp inside the doorway vestibule (`Y = -18.4`)
+            PhaseALight {
+                position: [TEL_RING_CENTER[0], -18.40, TEL_RING_Z + 2.5],
+                colour: [0.56, 0.38, 0.16],
+                radius: 5.5,
+            },
             // Adjoining North Telos Underground Octagon Cage-Match Pit: darker, moodier, rougher
             // lighting (focused pale-sodium overhead cage pool + dim warm-amber corner work-lamps).
             PhaseALight {
-                position: [TEL_RING_CENTER[0], TEL_RING_CENTER[1], TEL_RING_Z + 4.4],
+                position: [TEL_RING_CENTER[0], TEL_RING_CENTER[1], TEL_RING_Z + 4.1],
                 colour: [0.52, 0.56, 0.58],
-                radius: 12.5,
+                radius: 10.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] - 5.4, TEL_RING_CENTER[1] - 5.4, TEL_RING_Z + 2.8],
+                position: [TEL_RING_CENTER[0] - 3.5, TEL_RING_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
-                radius: 7.5,
+                radius: 6.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] + 5.4, TEL_RING_CENTER[1] - 5.4, TEL_RING_Z + 2.8],
+                position: [TEL_RING_CENTER[0] + 3.5, TEL_RING_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
-                radius: 7.5,
+                radius: 6.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] - 5.4, TEL_RING_CENTER[1] + 5.4, TEL_RING_Z + 2.8],
+                position: [TEL_RING_CENTER[0] - 3.5, TEL_RING_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
-                radius: 7.5,
+                radius: 6.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] + 5.4, TEL_RING_CENTER[1] + 5.4, TEL_RING_Z + 2.8],
+                position: [TEL_RING_CENTER[0] + 3.5, TEL_RING_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
-                radius: 7.5,
+                radius: 6.5,
             },
         ],
         "601dan" => vec![
@@ -832,10 +855,12 @@ pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
         }
     }
 
-    if tel_tier_opt.is_none() {
-        // Off-world arena bouts (Dantooine/Onderon/Nar Shaddaa) have no separate ring exit door,
-        // so immediately restore the Exile's stowed weapons when the challenger yields!
-        restore_exile_weapons_after_unarmed_bout(runner);
+    // Unconditionally restore any stowed weapons when a bout concludes (including Telos Ring
+    // bouts, since players now walk freely back out through the open bidirectional cage door!),
+    // and unlock/open the Telos cage blast door so the fighter can step straight back out.
+    restore_exile_weapons_after_unarmed_bout(runner);
+    if tel_tier_opt.is_some() {
+        set_telos_ring_door_locked(runner, false, Some(true));
     }
 
     // Advance the Galactic Unarmed Fighting Circuit journal quest so defeating Torv, Vexx, Tala,
@@ -1361,13 +1386,180 @@ fn spawn_npc(
     id.0
 }
 
-/// Walkable South gate alcove half-width (`x in [26.9, 30.1]`) and south depth (`y in [-10.70, -10.15]`).
-const TEL_RING_ALCOVE_HALF_W: f32 = 1.60;
-const TEL_RING_ALCOVE_DEPTH: f32 = 0.55;
+/// Builds the canonical unlocked, bidirectional Citadel Station blast door (`DOR_TEL14`,
+/// `genericdoors.2da` row `117`) embedded flush in `207tel`'s Swoop Lounge north wall at
+/// `TEL_RING_DOOR_POS = [28.80, -19.50, 10.20]`.
+pub fn make_telos_ring_door(id: ObjectId) -> tsl_world::Door {
+    let mut d = tsl_world::Door::new(id);
+    d.object.tag = TAG_TEL_RING_DOOR.to_vec();
+    d.loc_name = tsl_world::loc::Loc {
+        strref: u32::MAX,
+        strings: vec![(0, b"Telos Dueling Ring".to_vec())],
+        fetched: false,
+    };
+    d.appearance = 0;
+    d.generic_type = TEL_RING_DOOR_GENERIC_TYPE;
+    d.visible_model = 1;
+    d.bearing = 0.0f32.to_bits();
+    d.object.set_position(TEL_RING_DOOR_POS.map(f32::to_bits), false);
+    d.set_orientation([1.0, 0.0, 0.0, 0.0]);
+    d.faction = FACTION_STANDARD_NEUTRAL;
+    d.object.plot = 1;
+    d.object.max_hp = 500;
+    d.object.current_hp = 500;
+    d.locked = 0;
+    d.lockable = 0;
+    d.is_static = 0;
+    d.open_state = 0;
+    d.current_open_state = 0;
+    for slot in &mut d.scripts {
+        slot.clear();
+    }
+    d
+}
 
-/// Returns `true` when `pos` lies inside the walkable `TEL_RING_WALK_APOTHEM` (`7.65 m`)
-/// flat-sided regular octagon OR its `3.2 m`-wide walkable South gate alcove (`x in [26.9, 30.1]`,
-/// `y in [-10.70, -10.15]`) centered at `TEL_RING_CENTER`.
+/// Injects the flush bidirectional `DOR_TEL14` door into `207tel`'s parsed `.git` (before
+/// `SimArea::place` & `Scene::build`) and strips any legacy static `pr_tel_ring_en` /
+/// `pr_tel_ring_ex` teleport placeables loaded from pre-overhaul saves (`000020 - Game19`)
+/// so both `Play::world` and `Scene` start with the real animated door and zero ghost placeables.
+pub fn ensure_telos_ring_door_in_git(git: &mut tsl_world::git::Git, ids: &mut tsl_world::ObjectIds) {
+    let mut removed = Vec::new();
+    git.placeables.retain(|p| {
+        let legacy = p.object.tag.eq_ignore_ascii_case(TAG_TEL_RING_ENTRY)
+            || p.object.tag.eq_ignore_ascii_case(TAG_TEL_RING_EXIT);
+        if legacy {
+            removed.push(p.object.id);
+        }
+        !legacy
+    });
+    if !removed.is_empty() {
+        git.constructed.retain(|c| !removed.contains(&c.id));
+    }
+    if !git
+        .doors
+        .iter()
+        .any(|d| d.object.tag.eq_ignore_ascii_case(TAG_TEL_RING_DOOR))
+    {
+        let id = ids.allocate(false);
+        git.doors.push(make_telos_ring_door(id));
+        git.constructed.push(tsl_world::git::Constructed {
+            id,
+            kind: tsl_world::git::Kind::Door,
+            kept: true,
+        });
+    }
+}
+
+fn find_door_by_tag(runner: &Runner, tag: &[u8]) -> Option<u32> {
+    let area = runner.server.area.as_ref()?;
+    for &oid in &area.list {
+        if let Some(Thing::Door(d)) = area.get(oid)
+            && d.object.tag.eq_ignore_ascii_case(tag)
+        {
+            return Some(oid.0);
+        }
+    }
+    None
+}
+
+/// Normalizes `pr_tel_ring_dr`'s open-state `.dwk` walkmeshes (slots 1 & 2) in-memory:
+/// retail `DOR_TEL141.dwk` / `DOR_TEL142.dwk` carry an export origin offset `(-1.74, 0, 1.42)`
+/// which shifts `UseMesh::use_position` sideways into the west jamb wall and forces KOTOR II's
+/// `door_use_point` fallback onto the Cantina-only side when closing from inside the Ring.
+/// Baking `mesh.position` into its vertices and mirroring slot 0's symmetrical front/back use
+/// positions (`(0, -1.04, 0)` & `(0, +1.038, 0)`) preserves exact collision while making open
+/// AND close 100% symmetrical from BOTH sides of the doorway!
+pub fn normalize_telos_ring_door_walkmeshes<W>(area: &mut crate::area::Area<W>) {
+    let Some(oid) = area.list.iter().copied().find(|&id| {
+        matches!(area.objects.get(&id), Some(Thing::Door(d)) if d.object.tag.eq_ignore_ascii_case(TAG_TEL_RING_DOOR))
+    }) else {
+        return;
+    };
+    let Some(crate::area::ObjectWalkmesh::Door(meshes)) = area.walkmeshes.get_mut(&oid) else {
+        return;
+    };
+    let closed_uses = meshes[0]
+        .as_ref()
+        .map(|m| m.use_positions)
+        .unwrap_or([[0.0, -1.04, 0.0], [0.0, 1.038, 0.0]]);
+    for slot in [1usize, 2usize] {
+        let Some(m) = meshes[slot].as_mut() else {
+            continue;
+        };
+        let off = m.position;
+        if off[0].abs() > 1e-4 || off[1].abs() > 1e-4 || off[2].abs() > 1e-4 {
+            for v in &mut m.vertices {
+                v[0] += off[0];
+                v[1] += off[1];
+                v[2] += off[2];
+            }
+            for (fi, tri) in m.faces.iter().enumerate() {
+                if let (Some(&v0), Some(&n), Some(dist)) = (
+                    m.vertices.get(tri[0] as usize),
+                    m.normals.get(fi),
+                    m.distances.get_mut(fi),
+                ) {
+                    *dist = -(n[0] * v0[0] + n[1] * v0[1] + n[2] * v0[2]);
+                }
+            }
+            m.position = [0.0, 0.0, 0.0];
+        }
+        m.use_positions = closed_uses;
+    }
+}
+
+fn spawn_telos_ring_door(runner: &mut Runner) -> u32 {
+    if let Some(existing) = find_door_by_tag(runner, TAG_TEL_RING_DOOR) {
+        if let Some(area) = runner.server.area.as_mut() {
+            normalize_telos_ring_door_walkmeshes(area);
+        }
+        return existing;
+    }
+    let id = runner.server.ids.allocate(false);
+    let door = make_telos_ring_door(id);
+    runner.server.module.tags.add(&door.object.tag, id.0);
+    runner.server.made.push((tsl_nwscript::commands::kind::DOOR, id.0));
+    runner.server.ai.add(id.0, 0);
+    if let Some(area) = runner.server.area.as_mut() {
+        let mut mini = tsl_world::git::Git {
+            doors: vec![door],
+            ..Default::default()
+        };
+        let resman = &runner.server.resman;
+        let read_file = |name: &str, ty: tsl_formats::ResType| resman.read(name, ty).ok().flatten();
+        let _ = area.place(&mut mini, &runner.server.rules, &read_file);
+        normalize_telos_ring_door_walkmeshes(area);
+    }
+    id.0
+}
+
+fn set_telos_ring_door_locked(runner: &mut Runner, locked: bool, set_open: Option<bool>) {
+    let Some(did) = find_door_by_tag(runner, TAG_TEL_RING_DOOR) else {
+        return;
+    };
+    let oid = ObjectId(did);
+    if let Some(area) = runner.server.area.as_mut() {
+        if let Some(Thing::Door(d)) = area.objects.get_mut(&oid) {
+            d.locked = u32::from(locked);
+            d.is_static = 0;
+        }
+        match set_open {
+            Some(true) => {
+                let _ = area.open_door(oid, Some(TEL_CANTINA_RETURN));
+                area.commit_door(oid);
+            }
+            Some(false) => {
+                let _ = area.close_door(oid);
+                area.commit_door(oid);
+            }
+            None => {}
+        }
+    }
+}
+
+/// Returns `true` when `pos` lies inside the walkable `TEL_RING_WALK_APOTHEM` (`4.65 m`)
+/// flat-sided regular octagon OR its `2.70 m`-wide connecting South vestibule corridor
+/// (`x in [27.45, 30.15]`, `y in [-20.26, -17.05]`) centered at `TEL_RING_CENTER`.
 pub fn is_inside_telos_ring_octagon(pos: [f32; 3]) -> bool {
     let rx = pos[0] - TEL_RING_CENTER[0];
     let ry = pos[1] - TEL_RING_CENTER[1];
@@ -1376,32 +1568,36 @@ pub fn is_inside_telos_ring_octagon(pos: [f32; 3]) -> bool {
     let in_oct = dx <= TEL_RING_WALK_APOTHEM
         && dy <= TEL_RING_WALK_APOTHEM
         && (dx + dy) * FRAC_1_SQRT_2 <= TEL_RING_WALK_APOTHEM;
-    let in_south_alcove = dx <= TEL_RING_ALCOVE_HALF_W
+    let in_south_corridor = dx <= TEL_RING_CORRIDOR_HALF_W
         && ry <= -TEL_RING_WALK_APOTHEM
-        && ry >= -(TEL_RING_WALK_APOTHEM + TEL_RING_ALCOVE_DEPTH);
-    in_oct || in_south_alcove
+        && pos[1] >= TEL_RING_SEAM_Y - 0.02;
+    in_oct || in_south_corridor
 }
 
-fn build_ring_aabb_tree(
+fn build_3d_aabb_tree(
     faces: &[[u32; 3]],
     verts: &[[f32; 3]],
-    indices: &[usize],
-    z: f32,
+    indices: &mut [usize],
     out: &mut Vec<tsl_formats::bwm::AabbNode>,
 ) -> i32 {
     let node_idx = out.len() as i32;
+    if indices.is_empty() {
+        return -1;
+    }
     if indices.len() == 1 {
         let f_idx = indices[0];
         let tri = faces[f_idx];
-        let mut min = [f32::INFINITY, f32::INFINITY, z - 0.5];
-        let mut max = [f32::NEG_INFINITY, f32::NEG_INFINITY, z + 0.5];
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
         for &vi in &tri {
             let v = verts[vi as usize];
-            min[0] = min[0].min(v[0]);
-            min[1] = min[1].min(v[1]);
-            max[0] = max[0].max(v[0]);
-            max[1] = max[1].max(v[1]);
+            for k in 0..3 {
+                min[k] = min[k].min(v[k]);
+                max[k] = max[k].max(v[k]);
+            }
         }
+        min[2] -= 0.05;
+        max[2] += 0.05;
         out.push(tsl_formats::bwm::AabbNode {
             min,
             max,
@@ -1412,6 +1608,36 @@ fn build_ring_aabb_tree(
         });
         return node_idx;
     }
+    let mut bmin = [f32::INFINITY; 3];
+    let mut bmax = [f32::NEG_INFINITY; 3];
+    for &f_idx in indices.iter() {
+        for &vi in &faces[f_idx] {
+            let v = verts[vi as usize];
+            for k in 0..3 {
+                bmin[k] = bmin[k].min(v[k]);
+                bmax[k] = bmax[k].max(v[k]);
+            }
+        }
+    }
+    let ext = [bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]];
+    let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+        0usize
+    } else if ext[1] >= ext[2] {
+        1usize
+    } else {
+        2usize
+    };
+    indices.sort_by(|&a, &b| {
+        let ca = (verts[faces[a][0] as usize][axis]
+            + verts[faces[a][1] as usize][axis]
+            + verts[faces[a][2] as usize][axis])
+            / 3.0;
+        let cb = (verts[faces[b][0] as usize][axis]
+            + verts[faces[b][1] as usize][axis]
+            + verts[faces[b][2] as usize][axis])
+            / 3.0;
+        ca.total_cmp(&cb)
+    });
     out.push(tsl_formats::bwm::AabbNode {
         min: [0.0; 3],
         max: [0.0; 3],
@@ -1421,30 +1647,249 @@ fn build_ring_aabb_tree(
         children: [-1, -1],
     });
     let mid = indices.len() / 2;
-    let left = build_ring_aabb_tree(faces, verts, &indices[..mid], z, out);
-    let right = build_ring_aabb_tree(faces, verts, &indices[mid..], z, out);
+    let (left_slice, right_slice) = indices.split_at_mut(mid);
+    let left = build_3d_aabb_tree(faces, verts, left_slice, out);
+    let right = build_3d_aabb_tree(faces, verts, right_slice, out);
     let lmin = out[left as usize].min;
     let lmax = out[left as usize].max;
     let rmin = out[right as usize].min;
     let rmax = out[right as usize].max;
-    let min = [lmin[0].min(rmin[0]), lmin[1].min(rmin[1]), z - 0.5];
-    let max = [lmax[0].max(rmax[0]), lmax[1].max(rmax[1]), z + 0.5];
+    let min = [lmin[0].min(rmin[0]), lmin[1].min(rmin[1]), lmin[2].min(rmin[2])];
+    let max = [lmax[0].max(rmax[0]), lmax[1].max(rmax[1]), lmax[2].max(rmax[2])];
     out[node_idx as usize] = tsl_formats::bwm::AabbNode {
         min,
         max,
         face: -1,
         unknown: 4,
-        split_axis: if (max[0] - min[0]) >= (max[1] - min[1]) { 1 } else { 2 },
+        split_axis: (axis as u32) + 1,
         children: [left, right],
     };
     node_idx
 }
 
+fn clip_poly_x_halfspace(poly: &[[f32; 3]], plane_x: f32, keep_le: bool) -> Vec<[f32; 3]> {
+    if poly.is_empty() {
+        return Vec::new();
+    }
+    let inside = |p: [f32; 3]| if keep_le { p[0] <= plane_x + 1e-5 } else { p[0] >= plane_x - 1e-5 };
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        let ia = inside(a);
+        let ib = inside(b);
+        if ia {
+            out.push(a);
+        }
+        if ia != ib {
+            let denom = b[0] - a[0];
+            if denom.abs() > 1e-7 {
+                let t = ((plane_x - a[0]) / denom).clamp(0.0, 1.0);
+                out.push([
+                    plane_x,
+                    a[1] + t * (b[1] - a[1]),
+                    a[2] + t * (b[2] - a[2]),
+                ]);
+            }
+        }
+    }
+    out
+}
+
+/// Splits `207tel_1.wok`'s north Swoop Lounge perimeter edge along `X in [x_l, x_r]` to create
+/// a genuine cross-room transition edge (`transition = ring_room_idx`) AND clips the blocking
+/// `Nonwalk` north wall triangles cleanly around `[x_l, x_r]` so walking and LOS pass straight
+/// through the open `DOR_TEL14` blast door. Returns the exact seam vertices `(p_l, p_r)`.
+fn split_207tel_north_doorway(
+    room0: &mut tsl_formats::bwm::Walkmesh,
+    x_l: f32,
+    x_r: f32,
+    ring_room_idx: i32,
+) -> Option<([f32; 3], [f32; 3])> {
+    let e_idx = room0.edges.iter().position(|pe| {
+        let fi = (pe.edge / 3) as usize;
+        let side = (pe.edge % 3) as usize;
+        let Some(&tri) = room0.faces.get(fi) else { return false };
+        let va = room0.vertices[tri[side] as usize];
+        let vb = room0.vertices[tri[(side + 1) % 3] as usize];
+        va[1] >= -20.45
+            && va[1] <= -20.10
+            && vb[1] >= -20.45
+            && vb[1] <= -20.10
+            && va[0].min(vb[0]) < x_l - 0.10
+            && va[0].max(vb[0]) > x_r + 0.10
+    })?;
+
+    let orig_edge = room0.edges[e_idx].edge;
+    let face_idx = (orig_edge / 3) as usize;
+    let side = (orig_edge % 3) as usize;
+    let s_prev = (side + 2) % 3;
+    let s_next = (side + 1) % 3;
+    let tri = room0.faces[face_idx];
+    let v_opp = tri[s_prev];
+    let v_a = tri[side];
+    let v_b = tri[s_next];
+    let pa = room0.vertices[v_a as usize];
+    let pb = room0.vertices[v_b as usize];
+
+    let lerp3 = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+        [
+            a[0] + t * (b[0] - a[0]),
+            a[1] + t * (b[1] - a[1]),
+            a[2] + t * (b[2] - a[2]),
+        ]
+    };
+    let (p_first, p_second, p_l, p_r) = if pa[0] > pb[0] {
+        let t_r = (x_r - pa[0]) / (pb[0] - pa[0]);
+        let t_l = (x_l - pa[0]) / (pb[0] - pa[0]);
+        let pr = lerp3(pa, pb, t_r);
+        let pl = lerp3(pa, pb, t_l);
+        (pr, pl, pl, pr)
+    } else {
+        let t_l = (x_l - pa[0]) / (pb[0] - pa[0]);
+        let t_r = (x_r - pa[0]) / (pb[0] - pa[0]);
+        let pl = lerp3(pa, pb, t_l);
+        let pr = lerp3(pa, pb, t_r);
+        (pl, pr, pl, pr)
+    };
+
+    let idx_first = room0.vertices.len() as u32;
+    room0.vertices.push(p_first);
+    let idx_second = room0.vertices.len() as u32;
+    room0.vertices.push(p_second);
+
+    let old_walkable = room0.adjacency.len();
+    let f_mid = old_walkable;
+    let f_tail = old_walkable + 1;
+    let old_adj = room0.adjacency[face_idx];
+    let adj_prev = old_adj[s_prev];
+    let adj_next = old_adj[s_next];
+    let mat = room0.materials[face_idx];
+    let nrm = room0.normals[face_idx];
+    let dist = room0.distances[face_idx];
+
+    // Replace `face_idx` with `[v_opp, v_a, idx_first]` and insert `f_mid` & `f_tail` right at
+    // the end of the walkable face range (`old_walkable`), keeping all other walkable indices intact!
+    room0.faces[face_idx] = [v_opp, v_a, idx_first];
+    room0.faces.insert(f_mid, [v_opp, idx_first, idx_second]);
+    room0.faces.insert(f_tail, [v_opp, idx_second, v_b]);
+    room0.materials.insert(f_mid, mat);
+    room0.materials.insert(f_tail, mat);
+    room0.normals.insert(f_mid, nrm);
+    room0.normals.insert(f_tail, nrm);
+    room0.distances.insert(f_mid, dist);
+    room0.distances.insert(f_tail, dist);
+
+    room0.adjacency[face_idx] = [adj_prev, -1, (f_mid * 3) as i32];
+    room0.adjacency.push([(face_idx * 3 + 2) as i32, -1, (f_tail * 3) as i32]);
+    room0.adjacency.push([(f_mid * 3 + 2) as i32, -1, adj_next]);
+
+    if adj_prev >= 0 {
+        let nf = (adj_prev / 3) as usize;
+        let ns = (adj_prev % 3) as usize;
+        if let Some(row) = room0.adjacency.get_mut(nf) {
+            row[ns] = (face_idx * 3) as i32;
+        }
+    }
+    if adj_next >= 0 {
+        let nf = (adj_next / 3) as usize;
+        let ns = (adj_next % 3) as usize;
+        if let Some(row) = room0.adjacency.get_mut(nf) {
+            row[ns] = (f_tail * 3 + 2) as i32;
+        }
+    }
+    // Remap any other perimeter edges referencing the non-split sides of `face_idx`.
+    let old_prev_edge = (face_idx * 3 + s_prev) as u32;
+    let old_next_edge = (face_idx * 3 + s_next) as u32;
+    for (idx, pe) in room0.edges.iter_mut().enumerate() {
+        if idx == e_idx {
+            continue;
+        }
+        if pe.edge == old_prev_edge {
+            pe.edge = (face_idx * 3) as u32;
+        } else if pe.edge == old_next_edge {
+            pe.edge = (f_tail * 3 + 2) as u32;
+        }
+    }
+    // Splice the 3 new perimeter edges in place of `e_idx`, linking the center edge to `ring_room_idx`.
+    room0.edges.splice(
+        e_idx..=e_idx,
+        [
+            tsl_formats::bwm::PerimeterEdge {
+                edge: (face_idx * 3 + 1) as u32,
+                transition: -1,
+            },
+            tsl_formats::bwm::PerimeterEdge {
+                edge: (f_mid * 3 + 1) as u32,
+                transition: ring_room_idx,
+            },
+            tsl_formats::bwm::PerimeterEdge {
+                edge: (f_tail * 3 + 1) as u32,
+                transition: -1,
+            },
+        ],
+    );
+    for p in &mut room0.perimeters {
+        if *p > e_idx as u32 {
+            *p += 2;
+        }
+    }
+
+    // Clip all non-walkable vertical north-wall faces spanning `[x_l, x_r]` along `Y ~ -20.255`
+    // into left (`<= x_l`) and right (`>= x_r`) halves so the open doorway is 100% passable!
+    let new_walkable = room0.adjacency.len();
+    let mut kept_faces = room0.faces[..new_walkable].to_vec();
+    let mut kept_mats = room0.materials[..new_walkable].to_vec();
+    let mut kept_nrms = room0.normals[..new_walkable].to_vec();
+    let mut kept_dists = room0.distances[..new_walkable].to_vec();
+    for fi in new_walkable..room0.faces.len() {
+        let f = room0.faces[fi];
+        let pts = [
+            room0.vertices[f[0] as usize],
+            room0.vertices[f[1] as usize],
+            room0.vertices[f[2] as usize],
+        ];
+        let on_north_wall = pts.iter().all(|p| p[1] >= -20.45 && p[1] <= -20.10)
+            && pts.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min) < x_r - 0.05
+            && pts.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max) > x_l + 0.05;
+        if !on_north_wall {
+            kept_faces.push(f);
+            kept_mats.push(room0.materials[fi]);
+            kept_nrms.push(room0.normals[fi]);
+            kept_dists.push(room0.distances[fi]);
+            continue;
+        }
+        for (plane_x, keep_le) in [(x_l, true), (x_r, false)] {
+            let clipped = clip_poly_x_halfspace(&pts, plane_x, keep_le);
+            if clipped.len() >= 3 {
+                let base_v = room0.vertices.len() as u32;
+                room0.vertices.extend_from_slice(&clipped);
+                for k in 1..(clipped.len() - 1) {
+                    kept_faces.push([base_v, base_v + k as u32, base_v + (k + 1) as u32]);
+                    kept_mats.push(room0.materials[fi]);
+                    kept_nrms.push(room0.normals[fi]);
+                    kept_dists.push(room0.distances[fi]);
+                }
+            }
+        }
+    }
+    room0.faces = kept_faces;
+    room0.materials = kept_mats;
+    room0.normals = kept_nrms;
+    room0.distances = kept_dists;
+
+    let mut all_indices: Vec<usize> = (0..room0.faces.len()).collect();
+    let mut aabbs = Vec::with_capacity(room0.faces.len() * 2);
+    room0.aabb_root = build_3d_aabb_tree(&room0.faces, &room0.vertices, &mut all_indices, &mut aabbs) as u32;
+    room0.aabbs = aabbs;
+    Some((p_l, p_r))
+}
+
 /// Appends the Telos Cantina Octagonal Cage-Match Dueling Ring walkable floor room
-/// (`pr_tel_ring_room`: regular flat-sided 8-sided walkable `Metal` octagon with `apothem = 7.65 m`
-/// + `3.2 m`-wide walkable South gate alcove `x in [26.9, 30.1], y in [-10.70, -10.15]` framing
-/// `TEL_RING_EXIT_DOOR` + `Nonwalk` outer cage boundary skirt cleanly split around the South alcove)
-/// into a `207tel` walkmesh (shared by both server `tsl-sim` and client `tsl-render` `Area::load`).
+/// (`pr_tel_ring_room`: regular flat-sided 8-sided walkable `Metal` octagon with `apothem = 4.65 m`
+/// + `2.70 m`-wide connecting South vestibule corridor stitched directly into `207tel_1.wok`'s
+/// north Swoop Lounge edge via cross-room perimeter transitions `0 <-> ring_idx`) into `207tel`'s
+/// walkmesh (shared by both server `tsl-sim` and client `tsl-render` `Area::load`).
 pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
     if walkmesh
         .rooms
@@ -1464,7 +1909,7 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
     } else {
         10u32
     };
-    // Prefer KOTOR II `surfacemat.2da` row 7 (`Nonwalk`) for the outer cage boundary skirt.
+    // Prefer KOTOR II `surfacemat.2da` row 7 (`Nonwalk`) for the outer cage boundary & corridor walls.
     let nonwalk_mat = if (walkable_mask & (1 << 7)) == 0 {
         7u32
     } else {
@@ -1472,8 +1917,24 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
     };
 
     const SIDES: usize = 8;
-    const SKIRT_APOTHEM: f32 = 9.50;
+    const SKIRT_APOTHEM: f32 = 6.20;
     let [cx, cy, z] = TEL_RING_CENTER;
+    let x_l = cx - TEL_RING_CORRIDOR_HALF_W;
+    let x_r = cx + TEL_RING_CORRIDOR_HALF_W;
+    let ring_idx = walkmesh.rooms.len() as i32;
+
+    // Stitch directly into `207tel_1.wok` (room 0) whenever present!
+    let (seam_l, seam_r, south_transition) = if let Some(room0) = walkmesh
+        .rooms
+        .first_mut()
+        .and_then(|r| r.walkmesh.as_mut())
+        && let Some((pl, pr)) = split_207tel_north_doorway(room0, x_l, x_r, ring_idx)
+    {
+        (pl, pr, 0i32)
+    } else {
+        ([x_l, TEL_RING_SEAM_Y, z], [x_r, TEL_RING_SEAM_Y, z], -1i32)
+    };
+
     let cos_half = FRAC_PI_8.cos();
     let r_in = TEL_RING_WALK_APOTHEM / cos_half;
     let r_out = SKIRT_APOTHEM / cos_half;
@@ -1482,9 +1943,10 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
     //   0: center `[cx, cy, z]`
     //   1..=8: inner walkable octagon (`22.5° + k*45°`; South wall is side k=5: v6 -> v7)
     //   9..=16: outer cage boundary skirt (`22.5° + k*45°`; South outer edge is v14 -> v15)
-    //   17..=20: South gate walkable alcove (`A_L`, `A_R` on y = cy - 7.65; `B_L`, `B_R` on y = cy - 8.20)
-    //   21..=22: South outer skirt split anchors (`O_L`, `O_R` on y = cy - 9.50)
-    let mut vertices = Vec::with_capacity(23);
+    //   17..=20: South corridor (`A_L`, `A_R` on y = cy - 4.65; `B_L = seam_l`, `B_R = seam_r`)
+    //   21..=22: South outer skirt split anchors (`O_L`, `O_R` on y = cy - SKIRT_APOTHEM)
+    //   23..=26: Top vertices of vertical corridor side walls (`Z = z + 3.60`)
+    let mut vertices = Vec::with_capacity(27);
     vertices.push([cx, cy, z]);
     for k in 0..SIDES {
         let theta = (k as f32 + 0.5) * FRAC_PI_4;
@@ -1495,115 +1957,151 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
         vertices.push([cx + r_out * theta.cos(), cy + r_out * theta.sin(), z]);
     }
     let y_south = cy - TEL_RING_WALK_APOTHEM;
-    let y_alcove = cy - (TEL_RING_WALK_APOTHEM + TEL_RING_ALCOVE_DEPTH);
-    let y_outer = cy - SKIRT_APOTHEM;
-    let x_l = cx - TEL_RING_ALCOVE_HALF_W;
-    let x_r = cx + TEL_RING_ALCOVE_HALF_W;
+    let y_outer = (cy - SKIRT_APOTHEM).max(seam_l[1].max(seam_r[1]) + 0.05);
     let v_al = vertices.len() as u32; // 17
     vertices.push([x_l, y_south, z]);
     let v_ar = vertices.len() as u32; // 18
     vertices.push([x_r, y_south, z]);
-    let v_bl = vertices.len() as u32; // 19
-    vertices.push([x_l, y_alcove, z]);
-    let v_br = vertices.len() as u32; // 20
-    vertices.push([x_r, y_alcove, z]);
+    let v_bl = vertices.len() as u32; // 19 (`seam_l`, shared exact edge with room 0!)
+    vertices.push(seam_l);
+    let v_br = vertices.len() as u32; // 20 (`seam_r`, shared exact edge with room 0!)
+    vertices.push(seam_r);
     let v_ol = vertices.len() as u32; // 21
     vertices.push([x_l, y_outer, z]);
     let v_or = vertices.len() as u32; // 22
     vertices.push([x_r, y_outer, z]);
+    let wall_top = z + 3.60;
+    let v_alt = vertices.len() as u32; // 23
+    vertices.push([x_l, y_south, wall_top]);
+    let v_art = vertices.len() as u32; // 24
+    vertices.push([x_r, y_south, wall_top]);
+    let v_blt = vertices.len() as u32; // 25
+    vertices.push([seam_l[0], seam_l[1], wall_top]);
+    let v_brt = vertices.len() as u32; // 26
+    vertices.push([seam_r[0], seam_r[1], wall_top]);
 
     // 12 conforming walkable `Metal` triangles (zero T-junctions, strictly CCW from +Z):
     //   F0..F4: sides k=0..4 (`[0, 1, 2]` .. `[0, 5, 6]`)
     //   F5..F7: South wall k=5 split at `A_L` & `A_R` (`[0, 6, A_L]`, `[0, A_L, A_R]`, `[0, A_R, 7]`)
     //   F8..F9: sides k=6..7 (`[0, 7, 8]`, `[0, 8, 1]`)
-    //   F10..F11: South gate alcove quad (`[A_L, B_L, B_R]`, `[A_L, B_R, A_R]`)
+    //   F10..F11: Connecting South vestibule corridor quad (`[A_L, B_L, B_R]`, `[A_L, B_R, A_R]`)
     let mut faces: Vec<[u32; 3]> = vec![
-        [0, 1, 2],       // F0
-        [0, 2, 3],       // F1
-        [0, 3, 4],       // F2
-        [0, 4, 5],       // F3
-        [0, 5, 6],       // F4
-        [0, 6, v_al],    // F5 (SW wall slice)
-        [0, v_al, v_ar], // F6 (South gate mouth -> shares side 1 with F11 side 2)
-        [0, v_ar, 7],    // F7 (SE wall slice)
-        [0, 7, 8],       // F8
-        [0, 8, 1],       // F9
-        [v_al, v_bl, v_br], // F10 (Alcove W/S half)
-        [v_al, v_br, v_ar], // F11 (Alcove E/N half -> side 2 touches F6 side 1)
+        [0, 1, 2],          // F0
+        [0, 2, 3],          // F1
+        [0, 3, 4],          // F2
+        [0, 4, 5],          // F3
+        [0, 5, 6],          // F4
+        [0, 6, v_al],       // F5 (SW wall slice)
+        [0, v_al, v_ar],    // F6 (South gate mouth -> shares side 1 with F11 side 2)
+        [0, v_ar, 7],       // F7 (SE wall slice)
+        [0, 7, 8],          // F8
+        [0, 8, 1],          // F9
+        [v_al, v_bl, v_br], // F10 (Corridor W/S half; side 1 B_L->B_R transitions to room 0!)
+        [v_al, v_br, v_ar], // F11 (Corridor E/N half -> side 2 touches F6 side 1)
     ];
     let walkable_count = faces.len();
     let mut materials = vec![walk_mat; walkable_count];
+    let mut normals = vec![[0.0, 0.0, 1.0]; walkable_count];
+    let mut distances = vec![-z; walkable_count];
 
     // Exact conforming half-edge adjacency for all 12 walkable faces (`face * 3 + side` or `-1`).
     let adjacency: Vec<[i32; 3]> = vec![
-        [9 * 3 + 2, -1, 3],         // F0
-        [2, -1, 2 * 3],             // F1
-        [3 + 2, -1, 3 * 3],         // F2
-        [2 * 3 + 2, -1, 4 * 3],     // F3
-        [3 * 3 + 2, -1, 5 * 3],     // F4
-        [4 * 3 + 2, -1, 6 * 3],     // F5
+        [9 * 3 + 2, -1, 3],          // F0
+        [2, -1, 2 * 3],              // F1
+        [3 + 2, -1, 3 * 3],          // F2
+        [2 * 3 + 2, -1, 4 * 3],      // F3
+        [3 * 3 + 2, -1, 5 * 3],      // F4
+        [4 * 3 + 2, -1, 6 * 3],      // F5
         [5 * 3 + 2, 11 * 3 + 2, 7 * 3], // F6
-        [6 * 3 + 2, -1, 8 * 3],     // F7
-        [7 * 3 + 2, -1, 9 * 3],     // F8
-        [8 * 3 + 2, -1, 0],         // F9
-        [-1, -1, 11 * 3],           // F10
+        [6 * 3 + 2, -1, 8 * 3],      // F7
+        [7 * 3 + 2, -1, 9 * 3],      // F8
+        [8 * 3 + 2, -1, 0],          // F9
+        [-1, -1, 11 * 3],            // F10
         [10 * 3 + 2, -1, 6 * 3 + 1], // F11
     ];
-    // Single 12-edge closed CCW perimeter loop around the octagon + South gate alcove!
+    // Single 12-edge closed CCW perimeter loop around the octagon + South vestibule corridor,
+    // with edge F10.s1 (`B_L -> B_R`) carrying `transition = south_transition` (`0` = `207tel_1`)!
     let edges: Vec<tsl_formats::bwm::PerimeterEdge> = [
-        1u32,         // F0.s1  (1 -> 2)
-        4,            // F1.s1  (2 -> 3)
-        7,            // F2.s1  (3 -> 4)
-        10,           // F3.s1  (4 -> 5)
-        13,           // F4.s1  (5 -> 6)
-        16,           // F5.s1  (6 -> A_L)
-        10 * 3,       // F10.s0 (A_L -> B_L)
-        10 * 3 + 1,   // F10.s1 (B_L -> B_R)
-        11 * 3 + 1,   // F11.s1 (B_R -> A_R)
-        7 * 3 + 1,    // F7.s1  (A_R -> 7)
-        8 * 3 + 1,    // F8.s1  (7 -> 8)
-        9 * 3 + 1,    // F9.s1  (8 -> 1)
+        (1u32, -1),                      // F0.s1  (1 -> 2)
+        (4, -1),                         // F1.s1  (2 -> 3)
+        (7, -1),                         // F2.s1  (3 -> 4)
+        (10, -1),                        // F3.s1  (4 -> 5)
+        (13, -1),                        // F4.s1  (5 -> 6)
+        (16, -1),                        // F5.s1  (6 -> A_L)
+        (10 * 3, -1),                    // F10.s0 (A_L -> B_L)
+        (10 * 3 + 1, south_transition),  // F10.s1 (B_L -> B_R -> room 0 `207tel_1`!)
+        (11 * 3 + 1, -1),                // F11.s1 (B_R -> A_R)
+        (7 * 3 + 1, -1),                 // F7.s1  (A_R -> 7)
+        (8 * 3 + 1, -1),                 // F8.s1  (7 -> 8)
+        (9 * 3 + 1, -1),                 // F9.s1  (8 -> 1)
     ]
     .into_iter()
-    .map(|edge| tsl_formats::bwm::PerimeterEdge { edge, transition: -1 })
+    .map(|(edge, transition)| tsl_formats::bwm::PerimeterEdge { edge, transition })
     .collect();
     let perimeters = vec![edges.len() as u32];
 
-    // 20 non-walkable outer cage boundary skirt triangles (`Nonwalk` row 7, CCW from +Z):
-    // - 7 non-South sides (`k != 5`): 14 triangles
-    // - South side (`k == 5`): 6 triangles split cleanly West / Behind / East of the walkable alcove!
+    let push_nonwalk = |faces: &mut Vec<[u32; 3]>,
+                        materials: &mut Vec<u32>,
+                        normals: &mut Vec<[f32; 3]>,
+                        distances: &mut Vec<f32>,
+                        verts: &[[f32; 3]],
+                        tri: [u32; 3]| {
+        let a = verts[tri[0] as usize];
+        let b = verts[tri[1] as usize];
+        let c = verts[tri[2] as usize];
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let cr = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let len = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt().max(1e-6);
+        let n = [cr[0] / len, cr[1] / len, cr[2] / len];
+        let d = -(n[0] * a[0] + n[1] * a[1] + n[2] * a[2]);
+        faces.push(tri);
+        materials.push(nonwalk_mat);
+        normals.push(n);
+        distances.push(d);
+    };
+
+    // Non-walkable outer cage boundary skirt around all 7 non-South sides + West & East of South
+    // corridor (leaving the South corridor strictly OPEN to room 0!).
     for k in 0..SIDES {
         let in0 = (k + 1) as u32;
         let in1 = ((k + 1) % SIDES + 1) as u32;
         let out0 = (k + 1 + SIDES) as u32;
         let out1 = ((k + 1) % SIDES + 1 + SIDES) as u32;
         if k == 5 {
-            // South-West skirt (`x <= 26.9`), Behind-Alcove skirt (`y <= -10.70`), South-East skirt (`x >= 30.1`)
+            // Only SW (`x <= x_l`) and SE (`x >= x_r`) skirts — NEVER block the corridor opening!
             for tri in [
                 [in0, out0, v_ol],
                 [in0, v_ol, v_al],
-                [v_bl, v_ol, v_or],
-                [v_bl, v_or, v_br],
                 [v_ar, v_or, out1],
                 [v_ar, out1, in1],
             ] {
-                faces.push(tri);
-                materials.push(nonwalk_mat);
+                push_nonwalk(&mut faces, &mut materials, &mut normals, &mut distances, &vertices, tri);
             }
         } else {
-            faces.push([in0, out0, out1]);
-            faces.push([in0, out1, in1]);
-            materials.push(nonwalk_mat);
-            materials.push(nonwalk_mat);
+            for tri in [[in0, out0, out1], [in0, out1, in1]] {
+                push_nonwalk(&mut faces, &mut materials, &mut normals, &mut distances, &vertices, tri);
+            }
         }
     }
+    // Vertical inward-facing `Nonwalk` corridor side walls along West (`X = x_l`, normal `+X`)
+    // and East (`X = x_r`, normal `-X`) so walkers & camera stay strictly inside the vestibule.
+    for tri in [
+        [v_al, v_alt, v_blt],
+        [v_al, v_blt, v_bl],
+        [v_br, v_brt, v_art],
+        [v_br, v_art, v_ar],
+    ] {
+        push_nonwalk(&mut faces, &mut materials, &mut normals, &mut distances, &vertices, tri);
+    }
 
-    let face_count = faces.len();
-    let normals = vec![[0.0, 0.0, 1.0]; face_count];
-    let distances = vec![-z; face_count];
-    let indices: Vec<usize> = (0..face_count).collect();
-    let mut aabbs = Vec::with_capacity(face_count * 2);
-    let aabb_root = build_ring_aabb_tree(&faces, &vertices, &indices, z, &mut aabbs) as u32;
+    let mut indices: Vec<usize> = (0..faces.len()).collect();
+    let mut aabbs = Vec::with_capacity(faces.len() * 2);
+    let aabb_root = build_3d_aabb_tree(&faces, &vertices, &mut indices, &mut aabbs) as u32;
 
     let wm = tsl_formats::bwm::Walkmesh {
         mesh_type: tsl_formats::bwm::AREA_MESH,
@@ -1645,13 +2143,20 @@ fn teleport_creature(runner: &mut Runner, id: u32, pos: [f32; 3], facing_rad: f3
     runner.clear_all_actions(id, false);
 }
 
+const TEL_RING_COMPANION_CANTINA_SPOTS: [[f32; 3]; 3] = [
+    [29.4, -22.3, TEL_RING_Z],
+    [28.5, -23.2, TEL_RING_Z],
+    [29.4, -23.5, TEL_RING_Z],
+];
+
 /// Steps the Exile through the North Swoop Lounge doorway into the adjoining Telos Dueling Ring
-/// Hall (leaving companions safely in the Cantina Lounge watching the viewscreens!).
+/// Hall (unlocking/opening the blast door and leaving companions safely in the Cantina Lounge).
 pub fn walk_into_telos_dueling_ring(runner: &mut Runner) {
     if !active_module_lower(runner).eq_ignore_ascii_case("207tel") {
         return;
     }
     ensure_telos_ring_walkmesh(runner);
+    set_telos_ring_door_locked(runner, false, Some(true));
     let companions: Vec<u32> = runner.server.party.creatures.iter().skip(1).copied().collect();
     for cid in companions {
         runner.clear_all_actions(cid, false);
@@ -1662,26 +2167,45 @@ pub fn walk_into_telos_dueling_ring(runner: &mut Runner) {
 }
 
 /// Stages ONLY the Exile + the active Telos challenger onto the central octagonal fighting marks
-/// inside the adjoining North Dueling Ring Hall (stowing weapons and keeping companions ringside
-/// outside), while returning the other 3 ladder fighters to their ringside corners.
+/// inside the adjoining North Dueling Ring Hall (stowing weapons, parking any companions outside
+/// in the Swoop Lounge, and sealing the blast door for the 1v1 cage bout), while returning the
+/// other 3 ladder fighters to their ringside corners.
 fn stage_telos_dueling_ring_bout(runner: &mut Runner, fighter_tag: &[u8], fallback_owner: u32) {
     ensure_telos_ring_walkmesh(runner);
     stow_exile_weapons_for_unarmed_bout(runner);
-    let companions: Vec<u32> = runner.server.party.creatures.iter().skip(1).copied().collect();
-    for cid in companions {
+    let exile_opt = crate::disturbances::exile_pc(runner);
+    let companions: Vec<u32> = runner
+        .server
+        .party
+        .creatures
+        .iter()
+        .copied()
+        .filter(|&id| Some(id) != exile_opt)
+        .collect();
+    for (idx, cid) in companions.into_iter().enumerate() {
         runner.clear_all_actions(cid, false);
+        let cur = runner
+            .creature_of(cid)
+            .map(|c| c.data.object.position())
+            .unwrap_or(TEL_CANTINA_RETURN);
+        if cur[1] > -20.2 {
+            let dst = TEL_RING_COMPANION_CANTINA_SPOTS[idx % TEL_RING_COMPANION_CANTINA_SPOTS.len()];
+            teleport_creature(runner, cid, dst, FRAC_PI_2);
+        }
     }
-    let Some(exile) = crate::disturbances::exile_pc(runner) else {
+    let Some(exile) = exile_opt else {
         return;
     };
     let fighter = find_creature_by_tag(runner, fighter_tag).unwrap_or(fallback_owner);
     if active_module_lower(runner).eq_ignore_ascii_case("207tel") {
+        // Seal the cage blast door during the 1v1 bout (unlocked & opened automatically on yield!).
+        set_telos_ring_door_locked(runner, true, Some(false));
         // Park non-active challengers cleanly at their ringside corners so the central mat is open.
         for (tag, pos, yaw) in [
-            (TAG_TORV, TEL_RING_TORV_HOME, 0.78),
-            (TAG_TEL_VEXX, TEL_RING_VEXX_HOME, 2.35),
-            (TAG_TEL_TALA, TEL_RING_TALA_HOME, -2.35),
-            (TAG_TEL_KORR, TEL_RING_KORR_HOME, -0.78),
+            (TAG_TORV, TEL_RING_TORV_HOME, 0.40),
+            (TAG_TEL_VEXX, TEL_RING_VEXX_HOME, 2.45),
+            (TAG_TEL_TALA, TEL_RING_TALA_HOME, -2.40),
+            (TAG_TEL_KORR, TEL_RING_KORR_HOME, -0.74),
         ] {
             if !tag.eq_ignore_ascii_case(fighter_tag)
                 && let Some(other_id) = find_creature_by_tag(runner, tag)
@@ -1692,28 +2216,29 @@ fn stage_telos_dueling_ring_bout(runner: &mut Runner, fighter_tag: &[u8], fallba
         teleport_creature(runner, exile, TEL_RING_PC, 0.0);
         teleport_creature(runner, fighter, TEL_RING_OPP, PI);
         if let Some(ann) = find_creature_by_tag(runner, TAG_TEL_ANN) {
-            teleport_creature(runner, ann, TEL_RING_ANN, FRAC_PI_2);
+            teleport_creature(runner, ann, TEL_RING_ANN, 0.65);
         }
     }
 }
 
 /// Returns the Exile from the adjoining North Dueling Ring Hall cleanly back into the `207tel`
-/// Swoop Lounge beside the North doorway and your party, unconditionally restoring any stowed
-/// weapons and resetting fighters to ringside corners.
+/// Swoop Lounge beside the North doorway and your party, unlocking/opening the blast door,
+/// unconditionally restoring any stowed weapons, and resetting fighters to ringside corners.
 pub fn return_from_telos_dueling_ring(runner: &mut Runner) {
     if !active_module_lower(runner).eq_ignore_ascii_case("207tel") {
         return;
     }
     restore_exile_weapons_after_unarmed_bout(runner);
+    set_telos_ring_door_locked(runner, false, Some(true));
     if let Some(exile) = crate::disturbances::exile_pc(runner) {
         teleport_creature(runner, exile, TEL_CANTINA_RETURN, -FRAC_PI_2);
     }
     let spots: [(&[u8], [f32; 3], f32); 5] = [
-        (TAG_TEL_ANN, TEL_RING_ANN, FRAC_PI_2),
-        (TAG_TORV, TEL_RING_TORV_HOME, 0.78),
-        (TAG_TEL_VEXX, TEL_RING_VEXX_HOME, 2.35),
-        (TAG_TEL_TALA, TEL_RING_TALA_HOME, -2.35),
-        (TAG_TEL_KORR, TEL_RING_KORR_HOME, -0.78),
+        (TAG_TEL_ANN, TEL_RING_ANN, 0.65),
+        (TAG_TORV, TEL_RING_TORV_HOME, 0.40),
+        (TAG_TEL_VEXX, TEL_RING_VEXX_HOME, 2.45),
+        (TAG_TEL_TALA, TEL_RING_TALA_HOME, -2.40),
+        (TAG_TEL_KORR, TEL_RING_KORR_HOME, -0.74),
     ];
     for (tag, pos, yaw) in spots {
         if let Some(id) = find_creature_by_tag(runner, tag) {
@@ -1775,107 +2300,65 @@ fn upgrade_idle_fighter_stats(
     }
 }
 
-/// Relocates any legacy `[62, -24]`, old `[28.5, -10.2]` square-ring, or Swoop-Lounge-floor
-/// Dueling Ring objects saved in older `207tel` saves cleanly into the larger Octagonal Cage-Match
-/// Dueling Ring (`TEL_RING_CENTER = [28.5, -2.5, 10.20]`) and upgrades idle fighters to `#409`
+/// Relocates any legacy `[62, -24]`, old `[28.5, -10.2]` square-ring, or `[28.5, -2.5]`
+/// off-map Octagon Dueling Ring objects saved in older `207tel` saves cleanly into the connected
+/// flush-doorway Octagon Cage (`TEL_RING_CENTER = [28.80, -12.40, 10.20]`), purges legacy
+/// static teleport placeables (`pr_tel_ring_en` / `pr_tel_ring_ex`), ensures the single real
+/// bidirectional `DOR_TEL14` blast door (`pr_tel_ring_dr`), and upgrades idle fighters to `#409`
 /// toughness!
 fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
-    let move_placeable = |runner: &mut Runner, tag: &[u8], pos: [f32; 3], bearing: f32, tpl: Option<&str>, title: Option<&str>, script: Option<&str>| -> bool {
-        if let Some(pid) = find_placeable_by_tag(runner, tag)
-            && let Some(area) = runner.server.area.as_mut()
-            && let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(pid))
-        {
+    // 1. Purge legacy static teleport placeables (`pr_tel_ring_en` & `pr_tel_ring_ex` / `pr_ring_door`)
+    //    so zero protruding/ghost placeables ever linger in migrated saves (e.g. `000020 - Game19`).
+    let had_legacy_door_plcs = find_placeable_by_tag(runner, TAG_TEL_RING_ENTRY).is_some()
+        || find_placeable_by_tag(runner, TAG_TEL_RING_EXIT).is_some();
+    purge_legacy_area_objects(
+        runner,
+        &[TAG_TEL_RING_ENTRY, TAG_TEL_RING_EXIT, TPL_RING_DOOR.as_bytes()],
+    );
+
+    // 2. Relocate `pr_tel_ring_rm` to the current connected `TEL_RING_CENTER` and strip any
+    //    save-loaded carrier `StaticBox` / `.pwk` collision unconditionally.
+    let mut old_ring_migrated = had_legacy_door_plcs;
+    if let Some(pid) = find_placeable_by_tag(runner, b"pr_tel_ring_rm")
+        && let Some(area) = runner.server.area.as_mut()
+    {
+        if let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(pid)) {
             let cur = p.object.position();
-            let dist_sq = (cur[0] - pos[0]).powi(2) + (cur[1] - pos[1]).powi(2);
+            let dist_sq = (cur[0] - TEL_RING_CENTER[0]).powi(2) + (cur[1] - TEL_RING_CENTER[1]).powi(2);
             if dist_sq > 0.25 {
-                p.object.set_orientation([-bearing.sin(), bearing.cos(), 0.0].map(f32::to_bits));
-                p.bearing = bearing.to_bits();
-                let angle = (tsl_world::object::yaw(p.object.orientation()) as f64 * crate::place::DEGREES) as f32;
-                p.set_orientation(tsl_world::object::quaternion([0.0, 0.0, 1.0], angle));
-                if let Some(t) = tpl {
-                    p.template = resref16(t);
-                }
-                if let Some(name) = title {
-                    p.loc_name = tsl_world::loc::Loc {
-                        strref: u32::MAX,
-                        strings: vec![(0, name.as_bytes().to_vec())],
-                        fetched: false,
-                    };
-                }
-                if let Some(sc) = script {
-                    p.scripts[12] = sc.as_bytes().to_vec();
-                }
-                area.remove_static_box(ObjectId(pid));
-                area.walkmeshes.remove(&ObjectId(pid));
-                area.set_position(ObjectId(pid), pos.map(f32::to_bits), true);
-                return true;
+                p.object.set_orientation([0.0f32, 1.0, 0.0].map(f32::to_bits));
+                p.bearing = 0.0f32.to_bits();
+                p.set_orientation([1.0, 0.0, 0.0, 0.0]);
+                p.template = resref16(TPL_TEL_RING_ROOM);
+                area.set_position(ObjectId(pid), TEL_RING_CENTER.map(f32::to_bits), true);
+                old_ring_migrated = true;
             }
         }
-        false
-    };
-    let old_ring_migrated = move_placeable(
-        runner,
-        b"pr_tel_ring_rm",
-        TEL_RING_CENTER,
-        0.0,
-        Some(TPL_TEL_RING_ROOM),
-        None,
-        None,
-    );
-    let _ = move_placeable(
-        runner,
-        TAG_TEL_RING_EXIT,
-        TEL_RING_EXIT_DOOR,
-        0.0,
-        Some(TPL_RING_DOOR),
-        Some("Exit to Cantina Swoop Lounge"),
-        Some(S_OBJ_RING_EXIT),
-    );
-    // Unconditionally strip any save-loaded carrier `StaticBox` / `.pwk` collision from the ring
-    // shell and both entry/exit doorways (every load, even when `dist_sq <= 0.25`!) so
-    // `Server::load_save`'s `AddToArea` never leaves an invisible crate wall blocking the South
-    // exit gate (e.g. `000020 - Game19`!).
-    for tag in [b"pr_tel_ring_rm".as_slice(), TAG_TEL_RING_ENTRY, TAG_TEL_RING_EXIT] {
-        if let Some(pid) = find_placeable_by_tag(runner, tag)
-            && let Some(area) = runner.server.area.as_mut()
-        {
-            area.remove_static_box(ObjectId(pid));
-            area.walkmeshes.remove(&ObjectId(pid));
-        }
+        area.remove_static_box(ObjectId(pid));
+        area.walkmeshes.remove(&ObjectId(pid));
     }
-    // Unconditionally enforce interactable flags + `OnUsed` scripts on BOTH entry & exit doorways
-    // on every load (even when `dist_sq <= 0.25`!) so stale saves can NEVER lock players inside!
-    for (tag, script, title) in [
-        (TAG_TEL_RING_ENTRY, S_OBJ_RING_ENTRY, "Enter Telos Dueling Ring"),
-        (TAG_TEL_RING_EXIT, S_OBJ_RING_EXIT, "Exit to Cantina Swoop Lounge"),
-    ] {
-        if let Some(pid) = find_placeable_by_tag(runner, tag)
-            && let Some(area) = runner.server.area.as_mut()
-            && let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(pid))
-        {
-            p.useable = 1;
-            p.is_static = 0;
-            p.locked = 0;
-            p.template = resref16(TPL_RING_DOOR);
-            p.scripts[12] = script.as_bytes().to_vec();
-            if p.loc_name.strings.is_empty() {
-                p.loc_name = tsl_world::loc::Loc {
-                    strref: u32::MAX,
-                    strings: vec![(0, title.as_bytes().to_vec())],
-                    fetched: false,
-                };
-            }
-        }
+
+    // 3. Ensure the single real bidirectional `DOR_TEL14` door exists flush in the north wall and
+    //    is unlocked whenever no 1v1 cage bout is currently active!
+    let door_id = spawn_telos_ring_door(runner);
+    if !is_unarmed_ring_bout(runner)
+        && let Some(area) = runner.server.area.as_mut()
+        && let Some(Thing::Door(d)) = area.objects.get_mut(&ObjectId(door_id))
+    {
+        d.locked = 0;
+        d.is_static = 0;
+        d.generic_type = TEL_RING_DOOR_GENERIC_TYPE;
+        d.visible_model = 1;
     }
-    // Relocate any legacy ring NPCs saved at old `[62, -24]`, old `[28.5, -10.2]` square ring,
-    // or Swoop Lounge floor cleanly to their new Octagon Cage-Match perimeter spots (while leaving
-    // any active hostile fighter already inside the new octagon undisturbed).
+
+    // 4. Relocate any legacy ring NPCs cleanly to their new Octagon Cage perimeter spots (while
+    //    leaving any active hostile fighter already inside the new octagon undisturbed).
     for (tag, home, yaw) in [
-        (TAG_TEL_ANN, TEL_RING_ANN, FRAC_PI_2),
-        (TAG_TORV, TEL_RING_TORV_HOME, 0.78),
-        (TAG_TEL_VEXX, TEL_RING_VEXX_HOME, 2.35),
-        (TAG_TEL_TALA, TEL_RING_TALA_HOME, -2.35),
-        (TAG_TEL_KORR, TEL_RING_KORR_HOME, -0.78),
+        (TAG_TEL_ANN, TEL_RING_ANN, 0.65),
+        (TAG_TORV, TEL_RING_TORV_HOME, 0.40),
+        (TAG_TEL_VEXX, TEL_RING_VEXX_HOME, 2.45),
+        (TAG_TEL_TALA, TEL_RING_TALA_HOME, -2.40),
+        (TAG_TEL_KORR, TEL_RING_KORR_HOME, -0.74),
     ] {
         if let Some(cid) = find_creature_by_tag(runner, tag) {
             let (cur, is_hostile) = runner
@@ -1894,16 +2377,17 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
     upgrade_idle_fighter_stats(runner, TAG_TEL_TALA, 320, 11, 18, 7);
     upgrade_idle_fighter_stats(runner, TAG_TEL_KORR, 400, 13, 20, 8);
 
-    // If a legacy save had the Exile inside the old `[62, -24]` or `[28.5, -10.2]` ring chamber
-    // (any `y > -17.5` north of the Cantina wall when migrating from the old ring OR outside the
-    // new Octagon), land them cleanly inside the new South Octagon entry gate!
+    // 5. If a legacy save had the Exile inside any older ring layout (e.g. `[62, -24]`,
+    //    `[28.5, -10.2]`, `[28.5, -2.5]`, or `000020 - Game19`'s `[27.468, -12.078]`), rescue them
+    //    cleanly to `TEL_RING_ENTRY_LAND` while leaving an Exile already saved inside the new
+    //    connected Octagon undisturbed!
     let exile_id = crate::disturbances::exile_pc(runner);
     if let Some(exile) = exile_id {
         let cur = runner
             .creature_of(exile)
             .map(|c| c.data.object.position())
             .unwrap_or(TEL_CANTINA_RETURN);
-        let in_north_ring_zone = cur[0] >= 18.0 && cur[1] > -17.5;
+        let in_north_ring_zone = cur[0] >= 18.0 && cur[1] > -19.0;
         if cur[0] > 42.0
             || (in_north_ring_zone && (old_ring_migrated || !is_inside_telos_ring_octagon(cur)))
         {
@@ -1911,14 +2395,8 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
         }
     }
 
-    // Relocate any non-Exile party companions trapped north of the Cantina wall inside the solo
-    // Dueling Ring (e.g. legacy saves like Game19) cleanly back to verified walkable Swoop Lounge
-    // spots beside `TEL_CANTINA_RETURN` (`[28.5, -22.3, 10.20]`) without stacking!
-    const COMPANION_CANTINA_SPOTS: [[f32; 3]; 3] = [
-        [29.4, -22.3, TEL_RING_Z],
-        [28.5, -23.2, TEL_RING_Z],
-        [29.4, -23.5, TEL_RING_Z],
-    ];
+    // 6. Relocate any non-Exile party companions trapped north of the Cantina wall inside a legacy
+    //    solo ring save cleanly back to verified walkable Swoop Lounge spots without stacking.
     let companions: Vec<u32> = runner
         .server
         .party
@@ -1932,8 +2410,12 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
             .creature_of(cid)
             .map(|c| c.data.object.position())
             .unwrap_or(TEL_CANTINA_RETURN);
-        if cur[0] > 42.0 || (cur[0] >= 18.0 && cur[1] > -17.5) {
-            let dst = COMPANION_CANTINA_SPOTS[idx % COMPANION_CANTINA_SPOTS.len()];
+        let trapped_north = cur[0] > 42.0
+            || (cur[0] >= 18.0
+                && cur[1] > -19.0
+                && (old_ring_migrated || !is_inside_telos_ring_octagon(cur) || is_unarmed_ring_bout(runner)));
+        if trapped_north {
+            let dst = TEL_RING_COMPANION_CANTINA_SPOTS[idx % TEL_RING_COMPANION_CANTINA_SPOTS.len()];
             teleport_creature(runner, cid, dst, FRAC_PI_2);
         }
     }
@@ -2052,10 +2534,10 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             purge_legacy_202tel_clutter(runner);
         }
         "207tel" => {
-            // 1. Append walkable brand-new adjoining North Dueling Ring Hall into 207tel's walkmesh!
+            // 1. Stitch the adjoining North Octagon Dueling Ring walkmesh straight into 207tel_1!
             ensure_telos_ring_walkmesh(runner);
             migrate_legacy_207tel_ring_objects(runner);
-            // 2. KOTOR I Taris-style Patron Holo-Viewscreens + North Wall Citadel Entry Doorway!
+            // 2. KOTOR I Taris-style Patron Holo-Viewscreens + single flush bidirectional DOR_TEL14!
             spawn_placeable(
                 runner,
                 "pr_ring_scr_1",
@@ -2080,19 +2562,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "",
                 "",
             );
-            spawn_placeable(
-                runner,
-                "pr_tel_ring_en",
-                TPL_RING_DOOR,
-                "Enter Telos Dueling Ring",
-                PLC_APP_COMP_PANEL,
-                TEL_RING_ENTRY_DOOR,
-                PI,
-                true,
-                S_OBJ_RING_ENTRY,
-                "",
-            );
-            // 4. Enclosed Adjoining North Citadel Dueling Ring Hall + South Exit Doorway
+            spawn_telos_ring_door(runner);
+            // 3. Enclosed Adjoining North Citadel Octagon Cage Room + Vestibule Tunnel
             spawn_placeable(
                 runner,
                 "pr_tel_ring_rm",
@@ -2105,19 +2576,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "",
                 "",
             );
-            spawn_placeable(
-                runner,
-                "pr_tel_ring_ex",
-                TPL_RING_DOOR,
-                "Exit to Cantina Swoop Lounge",
-                PLC_APP_COMP_PANEL,
-                TEL_RING_EXIT_DOOR,
-                0.0,
-                true,
-                S_OBJ_RING_EXIT,
-                "",
-            );
-            // 5. Duros Ring Announcer (Jax Vorn) + 4-Fighter Telos Ladder INSIDE the new North Hall!
+            // 4. Duros Ring Announcer (Jax Vorn) + 4-Fighter Telos Ladder INSIDE the Octagon Ring!
             spawn_npc(
                 runner,
                 TAG_TEL_ANN,
@@ -2125,7 +2584,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 APP_DUROS_DARO,
                 DLG_TEL_ANN,
                 TEL_RING_ANN,
-                FRAC_PI_2,
+                0.65,
                 140,
                 6,
                 12,
@@ -2139,7 +2598,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 APP_THUG_TORV,
                 DLG_TORV,
                 TEL_RING_TORV_HOME,
-                0.78,
+                0.40,
                 200,
                 7,
                 16,
@@ -2153,7 +2612,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 APP_RODIAN_BRAXO,
                 DLG_TEL_VEXX,
                 TEL_RING_VEXX_HOME,
-                2.35,
+                2.45,
                 260,
                 9,
                 17,
@@ -2167,7 +2626,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 APP_TWILEK_FEMALE_VEXXA,
                 DLG_TEL_TALA,
                 TEL_RING_TALA_HOME,
-                -2.35,
+                -2.40,
                 320,
                 11,
                 18,
@@ -2181,14 +2640,14 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 APP_TRANDOSHAN_KRAG,
                 DLG_TEL_KORR,
                 TEL_RING_KORR_HOME,
-                -0.78,
+                -0.74,
                 400,
                 13,
                 20,
                 8,
                 400,
             );
-            spawned += 10;
+            spawned += 9;
         }
         "601dan" => {
             // Keep the Dantooine Ebon Hawk Landing Pad 100% clean (no holoterminal / swoop clutter!).
@@ -3294,15 +3753,16 @@ mod tests {
     #[test]
     fn telos_cantina_dueling_ring_full_4_fighter_ladder_and_return() {
         let mut r = minimal_runner("207tel");
-        assert!(ensure_module_spawns(&mut r) >= 10);
+        assert!(ensure_module_spawns(&mut r) >= 9);
         assert!(find_creature_by_tag(&r, TAG_TEL_ANN).is_some());
         assert!(find_creature_by_tag(&r, TAG_TORV).is_some());
         assert!(find_creature_by_tag(&r, TAG_TEL_VEXX).is_some());
         assert!(find_creature_by_tag(&r, TAG_TEL_TALA).is_some());
         assert!(find_creature_by_tag(&r, TAG_TEL_KORR).is_some());
         assert!(find_placeable_by_tag(&r, b"pr_tel_ring_rm").is_some());
-        assert!(find_placeable_by_tag(&r, TAG_TEL_RING_ENTRY).is_some());
-        assert!(find_placeable_by_tag(&r, TAG_TEL_RING_EXIT).is_some());
+        assert!(find_door_by_tag(&r, TAG_TEL_RING_DOOR).is_some());
+        assert!(find_placeable_by_tag(&r, TAG_TEL_RING_ENTRY).is_none());
+        assert!(find_placeable_by_tag(&r, TAG_TEL_RING_EXIT).is_none());
         assert!(find_placeable_by_tag(&r, b"pr_ring_scr_1").is_some());
         assert!(find_placeable_by_tag(&r, TAG_HOLONET).is_none());
 
@@ -3552,25 +4012,46 @@ mod tests {
 
     #[test]
     fn telos_octagon_cage_walkmesh_legacy_migration_and_fighter_toughness() {
-        // 1. GAP C(i) + GAP B: Verify legacy `[28.5, -10.2]` square-ring save migration rescues
-        //    Exile saved at `[28.5, -13.0, 10.20]`, relocates room/exit/NPCs, upgrades old lower-HP
-        //    fighters to `#409` stats, AND enforces interactable flags even when `dist_sq == 0`!
+        // 1. Verify legacy save migration: purges old static `pr_tel_ring_en`/`pr_tel_ring_ex`
+        //    placeables, ensures the single flush bidirectional `DOR_TEL14` door (`pr_tel_ring_dr`),
+        //    relocates `pr_tel_ring_rm` + NPCs + Exile + trapped companions cleanly, and upgrades
+        //    old lower-HP fighters to `#409` toughness!
         let mut r = minimal_runner("207tel");
         ensure_module_spawns(&mut r);
         let exile = crate::disturbances::exile_pc(&r).unwrap();
 
-        // Simulate a save captured on the old `[28.5, -10.2]` square ring with old lower stats AND
-        // save-loaded `StaticBox` + carrier `.pwk` collision registered by `Server::load_save`!
-        let legacy_center = [28.5f32, -10.2, TEL_RING_Z];
-        let legacy_exit = [28.5f32, -15.8, TEL_RING_Z];
-        let legacy_torv = [24.5f32, -13.1, TEL_RING_Z];
+        // Seed legacy static `pr_tel_ring_en` & `pr_tel_ring_ex` placeables plus legacy coords
+        // and save-loaded `StaticBox` + `.pwk` carrier collision like pre-overhaul saves (`Game19`)!
+        let legacy_center = [28.5f32, -2.5, TEL_RING_Z];
+        let legacy_torv = [24.2f32, -5.8, TEL_RING_Z];
         let rm_id = find_placeable_by_tag(&r, b"pr_tel_ring_rm").unwrap();
-        let ex_id = find_placeable_by_tag(&r, TAG_TEL_RING_EXIT).unwrap();
-        let en_id = find_placeable_by_tag(&r, TAG_TEL_RING_ENTRY).unwrap();
+        let en_id = spawn_placeable(
+            &mut r,
+            "pr_tel_ring_en",
+            TPL_RING_DOOR,
+            "Enter Telos Dueling Ring",
+            PLC_APP_COMP_PANEL,
+            [28.75, -20.85, TEL_RING_Z],
+            PI,
+            true,
+            S_OBJ_RING_ENTRY,
+            "",
+        );
+        let ex_id = spawn_placeable(
+            &mut r,
+            "pr_tel_ring_ex",
+            TPL_RING_DOOR,
+            "Exit to Cantina Swoop Lounge",
+            PLC_APP_COMP_PANEL,
+            [28.5, -10.35, TEL_RING_Z],
+            0.0,
+            true,
+            S_OBJ_RING_EXIT,
+            "",
+        );
         {
             let area = r.server.area.as_mut().unwrap();
             area.set_position(ObjectId(rm_id), legacy_center.map(f32::to_bits), false);
-            area.set_position(ObjectId(ex_id), legacy_exit.map(f32::to_bits), false);
             for pid in [rm_id, ex_id, en_id] {
                 area.statics.push(tsl_walkmesh::StaticBox {
                     id: pid,
@@ -3582,9 +4063,9 @@ mod tests {
         }
         for (tag, old_pos, old_hp, old_ac) in [
             (TAG_TORV, legacy_torv, 150u32, 3u8),
-            (TAG_TEL_VEXX, [32.5, -13.1, TEL_RING_Z], 180, 4),
-            (TAG_TEL_TALA, [32.5, -7.1, TEL_RING_Z], 210, 5),
-            (TAG_TEL_KORR, [24.5, -7.1, TEL_RING_Z], 260, 6),
+            (TAG_TEL_VEXX, [32.8, -5.8, TEL_RING_Z], 180, 4),
+            (TAG_TEL_TALA, [32.8, 0.8, TEL_RING_Z], 210, 5),
+            (TAG_TEL_KORR, [24.2, 0.8, TEL_RING_Z], 260, 6),
         ] {
             let cid = find_creature_by_tag(&r, tag).unwrap();
             teleport_creature(&mut r, cid, old_pos, 0.0);
@@ -3595,11 +4076,9 @@ mod tests {
                 c.data.stats.rules.classes[0].level = 5;
             }
         }
-        teleport_creature(&mut r, exile, [28.5, -13.0, TEL_RING_Z], 0.0);
+        // Place Exile at legacy `[27.468, -12.078, 10.20]` (exact `Game19` saved position!)
+        teleport_creature(&mut r, exile, [27.468, -12.078, TEL_RING_Z], 0.0);
 
-        // `#491`: Also seed 2 party companions trapped inside the old solo ring (like Game19!)
-        // plus 1 companion already safely in the Cantina to prove trapped ones are rescued back to
-        // non-overlapping Swoop Lounge spots while Cantina companions remain untouched!
         let mut add_party_npc = |tag: &[u8], pos: [f32; 3]| -> u32 {
             let cid = r.server.ids.allocate(false);
             let mut npc = tsl_world::Creature::new(cid);
@@ -3617,33 +4096,29 @@ mod tests {
 
         migrate_legacy_207tel_ring_objects(&mut r);
 
-        // `#505`: Save-loaded carrier `StaticBox` and `.pwk` walkmesh MUST be stripped from
-        // `pr_tel_ring_rm`, `pr_tel_ring_en`, and `pr_tel_ring_ex` so no invisible brick wall blocks!
+        // Legacy static teleport placeables MUST be completely purged; single real `DOR_TEL14` door
+        // MUST exist flush at `TEL_RING_DOOR_POS`, unlocked and non-static!
+        assert!(find_placeable_by_tag(&r, TAG_TEL_RING_ENTRY).is_none(), "legacy pr_tel_ring_en must be purged");
+        assert!(find_placeable_by_tag(&r, TAG_TEL_RING_EXIT).is_none(), "legacy pr_tel_ring_ex must be purged");
+        let door_id = find_door_by_tag(&r, TAG_TEL_RING_DOOR).expect("real DOR_TEL14 door pr_tel_ring_dr must exist");
         {
             let area = r.server.area.as_ref().unwrap();
-            for pid in [rm_id, ex_id, en_id] {
-                assert!(
-                    !area.statics.iter().any(|s| s.id == pid),
-                    "StaticBox must be stripped from ring/door {pid:#x}"
-                );
-                assert!(
-                    !area.walkmeshes.contains_key(&ObjectId(pid)),
-                    "carrier walkmesh must be stripped from ring/door {pid:#x}"
-                );
-            }
+            assert!(!area.statics.iter().any(|s| s.id == rm_id), "StaticBox must be stripped from pr_tel_ring_rm");
+            assert!(!area.walkmeshes.contains_key(&ObjectId(rm_id)), "carrier walkmesh must be stripped from pr_tel_ring_rm");
+            let Some(Thing::Door(d)) = area.get(ObjectId(door_id)) else { unreachable!() };
+            assert_eq!(d.generic_type, TEL_RING_DOOR_GENERIC_TYPE);
+            assert_eq!(d.locked, 0);
+            assert_eq!(d.is_static, 0);
+            let dp = d.object.position();
+            assert!((dp[0] - TEL_RING_DOOR_POS[0]).abs() < 0.02 && (dp[1] - TEL_RING_DOOR_POS[1]).abs() < 0.02);
         }
 
-        // Room, exit, and Exile all migrated cleanly into the new `[28.5, -2.5]` Octagon Cage!
-        let rm_pos = match r.server.area.as_ref().unwrap().get(ObjectId(find_placeable_by_tag(&r, b"pr_tel_ring_rm").unwrap())) {
+        // Room & Exile migrated cleanly into the connected `[28.80, -12.40]` Octagon Cage!
+        let rm_pos = match r.server.area.as_ref().unwrap().get(ObjectId(rm_id)) {
             Some(Thing::Placeable(p)) => p.object.position(),
             _ => unreachable!(),
         };
         assert!((rm_pos[0] - TEL_RING_CENTER[0]).abs() < 0.05 && (rm_pos[1] - TEL_RING_CENTER[1]).abs() < 0.05);
-        let ex_pos = match r.server.area.as_ref().unwrap().get(ObjectId(find_placeable_by_tag(&r, TAG_TEL_RING_EXIT).unwrap())) {
-            Some(Thing::Placeable(p)) => p.object.position(),
-            _ => unreachable!(),
-        };
-        assert!((ex_pos[0] - TEL_RING_EXIT_DOOR[0]).abs() < 0.05 && (ex_pos[1] - TEL_RING_EXIT_DOOR[1]).abs() < 0.05);
         let pc_pos = r.creature_of(exile).unwrap().data.object.position();
         assert!((pc_pos[0] - TEL_RING_ENTRY_LAND[0]).abs() < 0.05 && (pc_pos[1] - TEL_RING_ENTRY_LAND[1]).abs() < 0.05);
 
@@ -3656,20 +4131,13 @@ mod tests {
         assert!(((kp[0] - ap[0]).powi(2) + (kp[1] - ap[1]).powi(2)).sqrt() > 0.5, "companions must not stack: kreia={kp:?} atton={ap:?}");
         assert!((tp[0] - t3_cantina_pos[0]).abs() < 0.02 && (tp[1] - t3_cantina_pos[1]).abs() < 0.02);
 
-        // GAP C(ii): Exile saved ALREADY inside NEW octagon `[26.0, -2.5, 10.20]` (when
-        // `pr_tel_ring_rm` is already at `TEL_RING_CENTER`) MUST NOT be yanked back to entry land!
-        let inside_new_oct = [26.0f32, -2.5, TEL_RING_Z];
+        // Exile saved ALREADY inside NEW octagon `[27.2, -12.4, 10.20]` MUST NOT be yanked back!
+        let inside_new_oct = [27.2f32, -12.4, TEL_RING_Z];
         teleport_creature(&mut r, exile, inside_new_oct, 0.0);
-        // GAP B: Simultaneously corrupt BOTH `pr_tel_ring_en` & `pr_tel_ring_ex` flags AT THE EXACT
-        // NEW COORDINATES (`dist_sq == 0.0`) and verify unconditional repair!
-        for tag in [TAG_TEL_RING_ENTRY, TAG_TEL_RING_EXIT] {
-            let pid = find_placeable_by_tag(&r, tag).unwrap();
-            if let Some(Thing::Placeable(p)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pid)) {
-                p.useable = 0;
-                p.is_static = 1;
-                p.locked = 1;
-                p.scripts[12].clear();
-            }
+        // Corrupt door lock/static flags & verify unconditional repair when not in a bout!
+        if let Some(Thing::Door(d)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(door_id)) {
+            d.locked = 1;
+            d.is_static = 1;
         }
         migrate_legacy_207tel_ring_objects(&mut r);
         let pc_after = r.creature_of(exile).unwrap().data.object.position();
@@ -3677,18 +4145,13 @@ mod tests {
             (pc_after[0] - inside_new_oct[0]).abs() < 0.02 && (pc_after[1] - inside_new_oct[1]).abs() < 0.02,
             "Exile saved inside new octagon must NOT be yanked back to entry land, got {pc_after:?}"
         );
-        for (tag, want_script) in [(TAG_TEL_RING_ENTRY, S_OBJ_RING_ENTRY), (TAG_TEL_RING_EXIT, S_OBJ_RING_EXIT)] {
-            let pid = find_placeable_by_tag(&r, tag).unwrap();
-            let Some(Thing::Placeable(p)) = r.server.area.as_ref().unwrap().get(ObjectId(pid)) else {
-                unreachable!();
-            };
-            assert_eq!(p.useable, 1, "unconditional useable=1 on {}", String::from_utf8_lossy(tag));
-            assert_eq!(p.is_static, 0, "unconditional is_static=0 on {}", String::from_utf8_lossy(tag));
-            assert_eq!(p.locked, 0, "unconditional locked=0 on {}", String::from_utf8_lossy(tag));
-            assert_eq!(p.scripts[12], want_script.as_bytes());
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 0, "idle cage door must be unlocked after migration");
+            assert_eq!(d.is_static, 0, "idle cage door must be non-static after migration");
         }
 
-        // GAP A: Weapons stowed on staging/bout MUST be restored unconditionally on ring exit!
+        // Weapons stowed on bout staging MUST restore unconditionally on yield AND on Jax Vorn exit,
+        // and staging must seal the cage door while yield unlocks & opens it!
         let mh_id = r.server.ids.allocate(false);
         let mut mh = tsl_world::Item::new(mh_id);
         mh.object.tag = b"exile_main_saber".to_vec();
@@ -3702,10 +4165,18 @@ mod tests {
         let torv0 = find_creature_by_tag(&r, TAG_TORV).unwrap();
         run_custom_dialogue_script(&mut r, S_UFC_STAGE1, torv0);
         assert!(r.creature_of(exile).unwrap().data.equipment.iter().all(|(s, _)| *s != SLOT_RIGHTWEAPON && *s != SLOT_LEFTWEAPON));
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 1, "active cage bout must lock cage door");
+            assert_eq!(d.open_state, crate::door::CLOSED, "active cage bout must close cage door");
+        }
         return_from_telos_dueling_ring(&mut r);
         let eq = &r.creature_of(exile).unwrap().data.equipment;
         assert!(eq.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == mh_id), "mainhand weapon must restore on exit");
         assert!(eq.iter().any(|(s, it)| *s == SLOT_LEFTWEAPON && it.object.id == oh_id), "offhand weapon must restore on exit");
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 0, "exit must unlock cage door");
+            assert_ne!(d.open_state, crate::door::CLOSED, "exit must open cage door");
+        }
 
         // All 4 Telos fighters migrated into the Octagon AND upgraded to `#409` HP/level/STR/AC!
         for (tag, home, min_hp, min_lvl, min_str, min_ac) in [
@@ -3726,11 +4197,13 @@ mod tests {
             assert!(c.stats.natural_ac >= min_ac);
         }
 
-        // 2. Verify live retail `207tel` regular 8-sided walkable Metal octagon (`apothem = 7.65 m`)
-        //    + walkable 3.2m South gate alcove (`x in [26.9, 30.1], y in [-10.70, -10.15]`)
-        //    + non-walkable outer cage skirt + GAP D real `AIActionUseObject` exit proof!
+        // 2. Live retail `207tel` stitched cross-room walkmesh (`207tel_1` <-> `pr_tel_ring_room`)
+        //    + real bidirectional `DOR_TEL14` blocking/passability + `AIActionOpenDoor` / `CloseDoor`!
         let game = [
             std::env::var_os("TSL_GAME_DIR").map(std::path::PathBuf::from),
+            Some(std::path::PathBuf::from(
+                r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+            )),
             Some(std::path::PathBuf::from(
                 r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
             )),
@@ -3743,59 +4216,97 @@ mod tests {
             let server = Server::load_module(&game, "207tel").expect("load 207tel");
             let mut lr = Runner::new(server, defs);
             ensure_module_spawns(&mut lr);
+            let live_door_id = find_door_by_tag(&lr, TAG_TEL_RING_DOOR).expect("pr_tel_ring_dr exists in live 207tel");
+            let cantina_pt = [28.80f32, -21.20, TEL_RING_Z];
+            let ring_pt = [28.80f32, -15.80, TEL_RING_Z];
             {
-                let wm = &lr.server.area.as_ref().unwrap().walkmesh;
+                let area = lr.server.area.as_ref().unwrap();
+                let wm = &area.walkmesh;
                 for k in 0..8 {
-                    // Cardinal + 45-deg face normals: 0°, 45°, 90°, ..., 315°
                     let ang = (k as f32) * FRAC_PI_4;
                     let inside = [
-                        TEL_RING_CENTER[0] + 7.40 * ang.cos(),
-                        TEL_RING_CENTER[1] + 7.40 * ang.sin(),
+                        TEL_RING_CENTER[0] + 4.40 * ang.cos(),
+                        TEL_RING_CENTER[1] + 4.40 * ang.sin(),
                         TEL_RING_Z + 0.3,
                     ];
                     assert!(
                         wm.position_walkable(inside).unwrap_or(false),
-                        "angle {} deg at r=7.40m must be walkable inside octagon",
+                        "angle {} deg at r=4.40m must be walkable inside octagon",
                         k * 45
                     );
-                    // South (k == 6, 270 deg) opens into the walkable South gate alcove (`y in [-10.70, -10.15]`),
-                    // so probe just beyond the alcove (`r = 8.40 m`) on South and `r = 8.10 m` on all other 7 sides!
-                    let r_block = if k == 6 { 8.40 } else { 8.10 };
-                    let outside = [
-                        TEL_RING_CENTER[0] + r_block * ang.cos(),
-                        TEL_RING_CENTER[1] + r_block * ang.sin(),
-                        TEL_RING_Z + 0.3,
-                    ];
+                    if k != 6 {
+                        let outside = [
+                            TEL_RING_CENTER[0] + 5.10 * ang.cos(),
+                            TEL_RING_CENTER[1] + 5.10 * ang.sin(),
+                            TEL_RING_Z + 0.3,
+                        ];
+                        assert!(
+                            !wm.position_walkable(outside).unwrap_or(false),
+                            "angle {} deg at r=5.10m must be blocked by non-walkable cage skirt",
+                            k * 45
+                        );
+                    }
+                }
+                // Entire connecting corridor from Cantina (`-21.2`) through doorway (`-19.5`) into Ring (`-15.8`) is walkable!
+                for y in [-21.2f32, -20.4, -20.1, -19.5, -18.5, -17.5, -16.5, -15.8] {
                     assert!(
-                        !wm.position_walkable(outside).unwrap_or(false),
-                        "angle {} deg at r={r_block}m must be blocked by non-walkable cage skirt",
-                        k * 45
+                        wm.position_walkable([28.80, y, TEL_RING_Z + 0.3]).unwrap_or(false),
+                        "corridor point [28.80, {y}] must be walkable"
                     );
                 }
-                // Verify South gate alcove is strictly walkable around `TEL_RING_EXIT_DOOR` (`[28.5, -10.35]`)
-                // and flanked West/East/South by Nonwalk skirt!
-                for walkable_pt in [
-                    [28.5, -10.35, TEL_RING_Z + 0.3],
-                    [28.5, -10.55, TEL_RING_Z + 0.3],
-                    [27.2, -10.35, TEL_RING_Z + 0.3],
-                    [29.8, -10.35, TEL_RING_Z + 0.3],
-                    [29.4, -22.30, TEL_RING_Z + 0.3],
-                    [28.5, -23.20, TEL_RING_Z + 0.3],
-                    [29.4, -23.50, TEL_RING_Z + 0.3],
-                ] {
-                    assert!(wm.position_walkable(walkable_pt).unwrap_or(false), "walkable point {walkable_pt:?} must be walkable");
-                }
+                // Flanking West/East of corridor is blocked!
                 for blocked_pt in [
-                    [26.5, -10.35, TEL_RING_Z + 0.3],
-                    [30.5, -10.35, TEL_RING_Z + 0.3],
-                    [28.5, -10.90, TEL_RING_Z + 0.3],
+                    [27.0, -18.5, TEL_RING_Z + 0.3],
+                    [30.6, -18.5, TEL_RING_Z + 0.3],
                 ] {
-                    assert!(!wm.position_walkable(blocked_pt).unwrap_or(false), "skirt point {blocked_pt:?} must be blocked");
+                    assert!(!wm.position_walkable(blocked_pt).unwrap_or(false), "corridor side {blocked_pt:?} must be blocked");
                 }
+                // When door is CLOSED: `test_direct_line_hit` MUST be blocked in BOTH directions!
+                let walker = tsl_walkmesh::Walker::new(0, 0.35, 0.5, 1.8);
+                let mut hit_info = tsl_walkmesh::WalkHitInfo::new();
+                let fwd_closed = crate::direct_line::test_direct_line_hit(area, &walker, cantina_pt, ring_pt, 0.35, 1.8, &mut hit_info);
+                let rev_closed = crate::direct_line::test_direct_line_hit(area, &walker, ring_pt, cantina_pt, 0.35, 1.8, &mut hit_info);
+                assert_eq!(fwd_closed, Ok(tsl_walkmesh::DirectLine::Object), "closed DOR_TEL14 must block Cantina -> Ring");
+                assert_eq!(rev_closed, Ok(tsl_walkmesh::DirectLine::Object), "closed DOR_TEL14 must block Ring -> Cantina");
             }
 
-            // GAP D: Real `clear_line_of_sight` + `in_use_range` + `AIActionUseObject` (`use_object`)
-            // on `pr_tel_ring_ex` from BOTH `[28.5, -9.2]` AND `TEL_RING_ENTRY_LAND` (`[28.5, -8.3]`)!
+            // Open door from CANTINA side (`OPEN_FRONT`) -> MUST be `DirectLine::Clear` BOTH ways!
+            {
+                let area = lr.server.area.as_mut().unwrap();
+                let state = area.open_door(ObjectId(live_door_id), Some(cantina_pt));
+                assert!(matches!(state, Some(crate::door::OPEN_FRONT | crate::door::OPEN_BACK)));
+                assert!(area.commit_door(ObjectId(live_door_id)));
+                let walker = tsl_walkmesh::Walker::new(0, 0.35, 0.5, 1.8);
+                let mut hit_info = tsl_walkmesh::WalkHitInfo::new();
+                let fwd_open = crate::direct_line::test_direct_line_hit(area, &walker, cantina_pt, ring_pt, 0.35, 1.8, &mut hit_info);
+                let rev_open = crate::direct_line::test_direct_line_hit(area, &walker, ring_pt, cantina_pt, 0.35, 1.8, &mut hit_info);
+                assert_eq!(fwd_open, Ok(tsl_walkmesh::DirectLine::Clear), "open DOR_TEL14 must let player walk Cantina -> Ring");
+                assert_eq!(rev_open, Ok(tsl_walkmesh::DirectLine::Clear), "open DOR_TEL14 must let player walk Ring -> Cantina");
+            }
+
+            // Close door, then open from RING side (`OPEN_BACK`) -> MUST ALSO be `DirectLine::Clear` BOTH ways!
+            {
+                let area = lr.server.area.as_mut().unwrap();
+                assert_eq!(area.close_door(ObjectId(live_door_id)), Some(crate::door::CLOSED));
+                assert!(area.commit_door(ObjectId(live_door_id)));
+                let state = area.open_door(ObjectId(live_door_id), Some(ring_pt));
+                assert!(matches!(state, Some(crate::door::OPEN_FRONT | crate::door::OPEN_BACK)));
+                assert!(area.commit_door(ObjectId(live_door_id)));
+                let walker = tsl_walkmesh::Walker::new(0, 0.35, 0.5, 1.8);
+                let mut hit_info = tsl_walkmesh::WalkHitInfo::new();
+                assert_eq!(
+                    crate::direct_line::test_direct_line_hit(area, &walker, cantina_pt, ring_pt, 0.35, 1.8, &mut hit_info),
+                    Ok(tsl_walkmesh::DirectLine::Clear),
+                    "Ring-opened DOR_TEL14 must be passable Cantina -> Ring"
+                );
+                assert_eq!(
+                    crate::direct_line::test_direct_line_hit(area, &walker, ring_pt, cantina_pt, 0.35, 1.8, &mut hit_info),
+                    Ok(tsl_walkmesh::DirectLine::Clear),
+                    "Ring-opened DOR_TEL14 must be passable Ring -> Cantina"
+                );
+            }
+
+            // Test real `AIActionOpenDoor` & `AIActionCloseDoor` from BOTH Cantina and Ring sides!
             let pc_id = lr.server.ids.allocate(false);
             let mut pc = tsl_world::Creature::new(pc_id);
             pc.object.tag = b"exile_test_pc".to_vec();
@@ -3806,91 +4317,77 @@ mod tests {
             pc.player_created = 1;
             pc.party_member = 1;
             pc.commandable = 1;
-            pc.stats.movement_rate = 3; // Default run speed for real AIActionUseObject walk-in-range
-            let pc_saber_id = lr.server.ids.allocate(false);
-            let mut pc_saber = tsl_world::Item::new(pc_saber_id);
-            pc_saber.object.tag = b"exile_live_saber".to_vec();
-            pc.equipment.push((SLOT_RIGHTWEAPON, pc_saber));
+            pc.stats.movement_rate = 3;
             lr.server.register_creature(pc, None);
+            lr.server.ai.set_level(pc_id.0, 4);
             lr.server.party.creatures.push(pc_id.0);
             lr.server.party.controlled = Some(pc_id.0);
             let st = lr.server.state_mut(pc_id.0);
             st.spawned = true;
             st.commandable = true;
 
-            let exit_id = find_placeable_by_tag(&lr, TAG_TEL_RING_EXIT).expect("pr_tel_ring_ex exists");
-            let exit_eye = [TEL_RING_EXIT_DOOR[0], TEL_RING_EXIT_DOOR[1], TEL_RING_Z + 1.0];
+            for (label, start_pos) in [("Cantina side", cantina_pt), ("Ring side", [28.80f32, -17.80, TEL_RING_Z])] {
+                // Reset door closed
+                let area = lr.server.area.as_mut().unwrap();
+                let _ = area.close_door(ObjectId(live_door_id));
+                area.commit_door(ObjectId(live_door_id));
+                teleport_creature(&mut lr, pc_id.0, start_pos, if start_pos[1] < -19.5 { FRAC_PI_2 } else { -FRAC_PI_2 });
+                let use_rng = lr.use_range(pc_id.0, live_door_id);
+                let in_rng = lr.in_use_range(pc_id.0, live_door_id, 0.0);
 
-            for start_pos in [
-                [28.5f32, -9.2, TEL_RING_Z],
-                TEL_RING_ENTRY_LAND,
-            ] {
-                // Stow weapon like an active ring bout & place Exile at `start_pos` inside the Octagon.
-                stow_exile_weapons_for_unarmed_bout(&mut lr);
-                teleport_creature(&mut lr, pc_id.0, start_pos, -FRAC_PI_2);
-
-                // Verify clear walkmesh LOS from Exile's eyes to `pr_tel_ring_ex`!
-                let from_eye = [start_pos[0], start_pos[1], TEL_RING_Z + 1.0];
-                let los = tsl_walkmesh::clear_line_of_sight_whole(
-                    &lr.server.area.as_ref().unwrap().walkmesh,
-                    lr.server.area.as_ref().unwrap(),
-                    from_eye,
-                    exit_eye,
-                    Vec::new(),
-                    None,
-                    false,
-                )
-                .expect("LOS query");
-                assert!(los.clear, "LOS from {start_pos:?} to pr_tel_ring_ex must be clear!");
-
-                // Close position `[28.5, -9.2]` (1.15 m away) must be directly in `in_use_range`!
-                if (start_pos[1] - (-9.2)).abs() < 0.05 {
-                    assert!(
-                        lr.in_use_range(pc_id.0, exit_id, 0.0),
-                        "Exile at {start_pos:?} must be directly in_use_range of pr_tel_ring_ex at {TEL_RING_EXIT_DOOR:?} (use_range={:?})",
-                        lr.use_range(pc_id.0, exit_id)
-                    );
-                }
-
-                // Queue real `AIActionUseObject` (`kind::USE_OBJECT`) and step `Runner::frame`
-                // (`100_000 us = 100 ms` per step, up to 4.0 s) until `AIActionUseObject` walks
-                // into use range, fires `OnUsed` (`S_OBJ_RING_EXIT`), teleports Exile to
-                // `TEL_CANTINA_RETURN`, AND restores the stowed weapon!
                 lr.queue_mut(pc_id.0).add(
-                    tsl_nwscript::commands::actions::kind::USE_OBJECT,
+                    tsl_nwscript::commands::actions::kind::OPEN_DOOR,
                     0x7201,
-                    vec![crate::actions::Param::Object(exit_id)],
+                    vec![crate::actions::Param::Object(live_door_id), crate::actions::Param::Int(0)],
                 );
                 let mut quiet = crate::script::Quiet;
                 for _ in 0..40 {
                     lr.frame(100_000, &mut quiet);
-                    let cur = lr.creature_of(pc_id.0).unwrap().data.object.position();
-                    if (cur[1] - TEL_CANTINA_RETURN[1]).abs() < 0.25 {
+                    if let Some(Thing::Door(d)) = lr.server.area.as_ref().unwrap().get(ObjectId(live_door_id))
+                        && d.open_state != crate::door::CLOSED
+                    {
                         break;
                     }
                 }
-                let final_pos = lr.creature_of(pc_id.0).unwrap().data.object.position();
-                assert!(
-                    (final_pos[0] - TEL_CANTINA_RETURN[0]).abs() < 0.25
-                        && (final_pos[1] - TEL_CANTINA_RETURN[1]).abs() < 0.25,
-                    "AIActionUseObject from {start_pos:?} onto pr_tel_ring_ex MUST move Exile to TEL_CANTINA_RETURN ({TEL_CANTINA_RETURN:?}), got {final_pos:?} (notes={:?})",
-                    lr.server.dialogue.notes
+                let Some(Thing::Door(d)) = lr.server.area.as_ref().unwrap().get(ObjectId(live_door_id)) else { unreachable!() };
+                assert_ne!(
+                    d.open_state,
+                    crate::door::CLOSED,
+                    "{label}: AIActionOpenDoor must open and commit pr_tel_ring_dr! cur_open={} anim={:#x} use_rng={use_rng:?} in_rng={in_rng} pc_pos={:?} q={:?}",
+                    d.current_open_state,
+                    d.object.animation,
+                    lr.creature_of(pc_id.0).map(|c| c.data.object.position()),
+                    lr.server.state(pc_id.0).map(|s| s.actions.nodes.iter().map(|n| n.kind).collect::<Vec<_>>()),
                 );
-                assert!(
-                    lr.creature_of(pc_id.0)
-                        .unwrap()
-                        .data
-                        .equipment
-                        .iter()
-                        .any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == pc_saber_id),
-                    "AIActionUseObject exit from {start_pos:?} MUST restore Exile's stowed saber!"
+
+                // Close it right back from the SAME side via real `AIActionCloseDoor`!
+                lr.queue_mut(pc_id.0).add(
+                    tsl_nwscript::commands::actions::kind::CLOSE_DOOR,
+                    0x7202,
+                    vec![crate::actions::Param::Object(live_door_id), crate::actions::Param::Int(0)],
+                );
+                for _ in 0..40 {
+                    lr.frame(100_000, &mut quiet);
+                    if let Some(Thing::Door(d)) = lr.server.area.as_ref().unwrap().get(ObjectId(live_door_id))
+                        && d.open_state == crate::door::CLOSED
+                    {
+                        break;
+                    }
+                }
+                let Some(Thing::Door(d)) = lr.server.area.as_ref().unwrap().get(ObjectId(live_door_id)) else { unreachable!() };
+                assert_eq!(
+                    d.open_state,
+                    crate::door::CLOSED,
+                    "{label}: AIActionCloseDoor must close and commit pr_tel_ring_dr! cur_open={} anim={:#x}",
+                    d.current_open_state,
+                    d.object.animation,
                 );
             }
         }
 
         // 3. Verify Jax Vorn ALWAYS offers Cantina exit on both E0 & E1, Force powers are blocked
-        //    in Classic Combat during an active Unarmed Ring Bout (while Polar Vision stays
-        //    unaffected!), and ring chamber lights use darker/moodier pit colors (no cyan flood).
+        //    in Classic Combat during an active Unarmed Ring Bout, yielding unlocks/opens the door
+        //    & restores stowed weapons, and ring chamber lights stay moody/low-luminance.
         let ann_dlg = build_telos_announcer_dlg();
         let exit_reply_idx = ann_dlg
             .replies
@@ -3911,9 +4408,16 @@ mod tests {
         assert_eq!(crate::cast::add_cast_spell_actions(&mut r, exile, &[0u32; 18]), 0);
         assert!(try_yield_unarmed_fighter(&mut r, torv));
         assert!(!is_unarmed_ring_bout(&r));
+        // Yielding MUST immediately restore Exile's stowed weapons AND unlock/open the cage door!
+        let eq_after_yield = &r.creature_of(exile).unwrap().data.equipment;
+        assert!(eq_after_yield.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == mh_id));
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 0, "yield must unlock cage door");
+            assert_ne!(d.open_state, crate::door::CLOSED, "yield must open cage door");
+        }
 
-        // Pit lights inside the ring chamber (y > -15) stay moody/low-luminance (no bright cyan!).
-        for l in module_lights("207tel").into_iter().filter(|l| l.position[1] > -15.0) {
+        // Pit lights inside the ring chamber (y > -19.0) stay moody/low-luminance (no bright cyan!).
+        for l in module_lights("207tel").into_iter().filter(|l| l.position[1] > -19.0) {
             assert!(l.colour[0] <= 0.60 && l.colour[1] <= 0.60 && l.colour[2] <= 0.60, "ring light too bright: {l:?}");
         }
     }

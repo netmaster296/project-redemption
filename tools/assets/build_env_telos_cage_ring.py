@@ -3,25 +3,29 @@
 Project Redemption — Telos Citadel Station (`207tel`) Octagonal Cage Match Arena
 Clean-room Blender 4.5 + NumPy generator for `pack/models/pr_tel_ring_room.glb`.
 
-Exact Geometry Contract (`#407`, aligned 1:1 with `engine/sim/src/phase_a.rs`):
-  - Local origin `(0, 0, 0)` maps to `TEL_RING_CENTER = [28.5, -2.5, 10.20]`.
+Exact Geometry Contract (aligned 1:1 with `engine/sim/src/phase_a.rs` & `207tel_1.mdl`):
+  - Local origin `(0, 0, 0)` maps to `TEL_RING_CENTER = [28.80, -12.40, 10.20]` so the entire
+    adjoining arena fits inside `207tel`'s retail `lbl_map207tel` minimap (`Y <= -6.44`).
   - Flat-sided regular Octagon (vertices at `22.5 deg + k * 45 deg`, flat N/S/E/W + 45 deg walls):
-    - Inner cage fence apothem: `8.00 m` (vertex radius `8.659 m`, `16.0 m` flat-to-flat).
-    - Walkmesh apothem (`phase_a.rs`): `7.65 m` (`0.35 m` clean collision margin inside cage walls).
-    - South wall (`-Y`, `Y = -8.00 m`) features a `3.80 m` wide x `3.15 m` tall open fighter gate
-      (`X in [-1.90, +1.90]`) framing `TEL_RING_EXIT_DOOR` (`pr_ring_door.glb`, local `[0, -7.30, 0]`).
+    - Inner cage fence apothem: `5.00 m` (`10.0 m` flat-to-flat; vertex radius `5.412 m`).
+    - Walkmesh apothem (`phase_a.rs`): `4.65 m` (`0.35 m` clean collision margin inside cage walls).
+    - Outer enclosed Citadel chamber apothem: `6.84 m` (`Y_south = -6.84`, world `-19.24`, strictly
+      north of `207tel_1`'s north Swoop Lounge wall `Y = -19.524` with zero Cantina intrusion!).
+    - Flush Armored Entry Vestibule + Citadel Wall Jambs (`Y_local = -7.85 .. -5.00`):
+      - Caps the cut ends of `207tel_1` `piece112` wainscoting (`Y_local = -7.836..-7.124`) and
+        `piece124` upper wall (`Y_local = -7.124`, `X_local = +/-1.62`) completely flush.
+      - Pockets retail bidirectional `DOR_TEL14` (`local [0, -7.04, 0]`, `X in [-1.74..+1.74]`,
+        `Y in [-7.215..-6.865]`) inside steel door tracks with an enclosed upper leaf pocket
+        (`Z = 2.66..5.10`) behind the Cantina sloped bulkhead so the rising upper leaf never
+        bleeds into the Cantina or Ring ceilings.
+      - Seamless non-overlapping vestibule floor (`Z = 0.000`, `Y_local = -7.121..-5.05`) joins
+        `207tel_1`'s `piece68` floor (`-7.121`) directly to the Octagon fight canvas (`-5.05`)
+        so players walk straight through the open `DOR_TEL14` door in BOTH directions!
   - ZERO z-fighting floor:
-    - Single continuous flat octagonal shock-canvas fight floor at EXACT `Z = 0.000 m` (`a <= 8.05 m`),
-      with ALL boundary stripes, central Citadel Shock-Boxing crest, fighter marks, and scuffs
-      baked into a crisp `1024x1024` PBR albedo/normal/ORM map (ZERO coplanar decals!).
-    - Outer spectator deck stepped cleanly down to `Z = -0.16 m` (`a = 8.05..11.55 m`) with non-overlapping
-      South gate entry walkway flush at `Z = 0.000 m` (`Y = -8.05..-11.55 m`).
-  - Badass 3951 BBY Steel Cage + 100% Enclosed Citadel Arena Chamber (`a = 11.50 m`, `H = 6.00 m`):
-    - 8 chamfered gunmetal/copper corner steel posts (`R = 8.66 m`, `Z = -0.16..3.65 m`) + dark padded bolsters.
-    - 7 full 3D industrial steel cage walls + 2 South gate wings (solid lower skirt + 14 vertical bars +
-      3-bay X-bracing + 4 horizontal tension rails per wall — crisp 3D geometry, zero alpha mush!).
-    - Enclosed weathered teal-slate Citadel outer bulkheads, elevated spectator balcony + guardrail,
-      4 tilted overhead Patron Holo-Viewscreens, suspended octagonal steel light truss, and solid ceiling.
+    - Single continuous flat octagonal shock-canvas fight floor at EXACT `Z = 0.000 m` (`a <= 5.05 m`),
+      with ALL boundary stripes, central Citadel Shock-Boxing crest, fighter marks (`+/-2.50 m`),
+      and scuffs baked into a crisp `1024x1024` PBR albedo/normal/ORM map (ZERO coplanar decals!).
+    - Outer spectator deck stepped cleanly down to `Z = -0.16 m` (`a = 5.05..6.84 m`).
   - Lean budget (`<= 12,000 tris`), `0.0%` inverted UVs, `0` degenerate tris, `0` red backfaces,
     strictly bloom-safe (`<= 0.79` sRGB), `odyssey_z_up = true`, `target_min_z = None`.
 
@@ -61,18 +65,22 @@ from build_env_pbr_lib import (  # noqa: E402
 )
 
 # ---------------------------------------------------------------------------
-# Octagon Constants (`#407`)
+# Octagon & Flush Citadel Entry Vestibule Constants
 # ---------------------------------------------------------------------------
 COS_225 = math.cos(math.radians(22.5))
 TAN_225 = math.tan(math.radians(22.5))
 
-A_CAGE = 8.00               # Inner cage fence apothem (16.0 m flat-to-flat)
-A_MAT = 8.05                # Fight canvas octagon edge (just beneath cage skirt, zero overlap!)
-A_CHAMBER = 11.50           # Outer enclosed Citadel chamber bulkhead apothem
+A_CAGE = 5.00               # Inner cage fence apothem (10.0 m flat-to-flat; matches phase_a.rs)
+A_MAT = 5.05                # Fight canvas octagon edge (just beneath cage skirt, zero overlap!)
+A_CHAMBER = 6.70            # Outer enclosed Citadel chamber bulkhead apothem (world Y_south=-19.10)
 Z_DECK_OUT = -0.16          # Stepped-down outer spectator floor Z (non-coplanar with Z=0.000!)
-Z_CEIL = 6.00               # Solid enclosed ceiling Z
-GATE_HALF_W = 1.90          # 3.80 m wide open South fighter gate (frames 2.66 m pr_ring_door!)
-GATE_TOP_Z = 3.15           # Clear height above 2.91 m pr_ring_door
+Z_CEIL = 5.40               # Solid enclosed ceiling Z
+GATE_HALF_W = 1.44          # 2.88 m clear open South fighter gate & vestibule width (frames DOR_TEL14 cleanly!)
+GATE_TOP_Z = 2.54           # Clear height matching DOR_TEL14 chamfered shoulders & piece124 soffit
+DOOR_LOCAL_Y = -6.90        # Retail DOR_TEL14 center (world Y=-19.30; front face recessed flush at -7.075!)
+CANTINA_WALL_Y = -7.121     # Retail 207tel_1 piece68 north floor edge / piece124 wall plane (world -19.521)
+WAINSCOT_FRONT_Y = -7.836   # Retail 207tel_1 piece112 wainscoting front face (world -20.236)
+CANVAS_SPAN = 11.00         # Canvas texture world span [-5.50, +5.50] m
 
 
 def oct_verts(apothem: float) -> list[tuple[float, float]]:
@@ -238,9 +246,9 @@ def _build_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     mats: dict[str, bpy.types.Material] = {}
 
     # 1. `1024x1024` Single-Surface Gritty Dark Underground Cage-Pit Mat (ZERO coplanar decals!)
-    #    World span mapped to UV [0, 1] is [-8.75, +8.75] m (so A_MAT=8.05 fits cleanly inside!)
+    #    World span mapped to UV [0, 1] is [-5.50, +5.50] m (so A_MAT=5.05 fits cleanly inside!)
     h = w = 1024
-    span = 17.50
+    span = CANVAS_SPAN
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     # Match Blender UV V=0 bottom (-Y), V=1 top (+Y) -> image row 0 is V=1 (+Y)
     wx = (xx / w - 0.5) * span
@@ -257,15 +265,15 @@ def _build_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     grit = fbm(h, w, 20709, octaves=4)
     scuffs = fbm(h, w, 20702, octaves=4)
     stains = fbm(h, w, 20705, octaves=3)
-    scuff_mask = np.clip((scuffs - 0.48) / 0.24, 0.0, 1.0) * np.clip(1.0 - r_dist / 8.2, 0.25, 1.0)
+    scuff_mask = np.clip((scuffs - 0.48) / 0.24, 0.0, 1.0) * np.clip(1.0 - r_dist / 5.2, 0.25, 1.0)
     oil_stain = np.clip((stains - 0.58) / 0.26, 0.0, 1.0) * 0.48
     # Heavy gritty chalk/concrete dust in the center brawl zone + deep dark perimeter grime near cage
-    center_dust = np.exp(-((r_dist / 3.8) ** 2)) * (0.35 + 0.65 * grit)
-    edge_ao = np.clip(1.0 - np.clip((r_dist - 6.2) / 2.2, 0.0, 1.0) * 0.46, 0.54, 1.0)
+    center_dust = np.exp(-((r_dist / 2.6) ** 2)) * (0.35 + 0.65 * grit)
+    edge_ao = np.clip(1.0 - np.clip((r_dist - 3.8) / 1.5, 0.0, 1.0) * 0.46, 0.54, 1.0)
 
-    # Rough taped/welded floor slab seams (every 2.5 m) + micro crack noise
-    seam_x = np.exp(-((np.abs((wx + 1.25) % 2.5 - 1.25) / 0.022) ** 2))
-    seam_y = np.exp(-((np.abs((wy + 1.25) % 2.5 - 1.25) / 0.022) ** 2))
+    # Rough taped/welded floor slab seams (every 2.0 m) + micro crack noise
+    seam_x = np.exp(-((np.abs((wx + 1.0) % 2.0 - 1.0) / 0.020) ** 2))
+    seam_y = np.exp(-((np.abs((wy + 1.0) % 2.0 - 1.0) / 0.020) ** 2))
     seams = np.maximum(seam_x, seam_y) * 0.62
 
     # Dark gritty raw charcoal-concrete / scuffed canvas floor (`sRGB ~0.09..0.15`, zero clean sheen!)
@@ -277,45 +285,45 @@ def _build_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     chip_noise = fbm(h, w, 20713, octaves=4)
     wear = np.clip((1.0 - 0.58 * scuff_mask) * (0.45 + 0.72 * chip_noise), 0.14, 0.88)
 
-    # Outer faded rust-ochre cage-warning octagon at apothem 7.42 m
-    d_out = np.abs(_oct_sdf(wx, wy, 7.42))
-    m_out_rust = np.clip(1.0 - np.clip((d_out - 0.085) / 0.032, 0.0, 1.0), 0.0, 1.0) * wear
-    d_out_dark = np.abs(_oct_sdf(wx, wy, 7.64))
-    m_out_dark = np.clip(1.0 - np.clip((d_out_dark - 0.06) / 0.028, 0.0, 1.0), 0.0, 1.0)
+    # Outer faded rust-ochre cage-warning octagon at apothem 4.62 m
+    d_out = np.abs(_oct_sdf(wx, wy, 4.62))
+    m_out_rust = np.clip(1.0 - np.clip((d_out - 0.068) / 0.026, 0.0, 1.0), 0.0, 1.0) * wear
+    d_out_dark = np.abs(_oct_sdf(wx, wy, 4.78))
+    m_out_dark = np.clip(1.0 - np.clip((d_out_dark - 0.050) / 0.024, 0.0, 1.0), 0.0, 1.0)
 
-    # Faded dirty chalk-white inner octagon line at apothem 4.65 m
-    d_mid = np.abs(_oct_sdf(wx, wy, 4.65))
-    m_mid_chalk = np.clip(1.0 - np.clip((d_mid - 0.048) / 0.028, 0.0, 1.0), 0.0, 1.0) * wear * 0.72
+    # Faded dirty chalk-white inner octagon line at apothem 3.00 m
+    d_mid = np.abs(_oct_sdf(wx, wy, 3.00))
+    m_mid_chalk = np.clip(1.0 - np.clip((d_mid - 0.040) / 0.022, 0.0, 1.0), 0.0, 1.0) * wear * 0.72
 
-    # Battered stencil center pit crest (`apothem = 1.95 m` & `1.52 m` + raw crossed stripes)
-    d_c1 = np.abs(_oct_sdf(wx, wy, 1.95))
-    d_c2 = np.abs(_oct_sdf(wx, wy, 1.52))
-    m_crest_rust = np.clip(1.0 - np.clip((d_c1 - 0.06) / 0.028, 0.0, 1.0), 0.0, 1.0) * wear * 0.88
-    m_crest_chalk = np.clip(1.0 - np.clip((d_c2 - 0.035) / 0.025, 0.0, 1.0), 0.0, 1.0) * wear * 0.68
-    m_medallion = np.clip(1.0 - np.clip((_oct_sdf(wx, wy, 1.48)) / 0.04, 0.0, 1.0), 0.0, 1.0)
+    # Battered stencil center pit crest (`apothem = 1.32 m` & `1.02 m` + raw crossed stripes)
+    d_c1 = np.abs(_oct_sdf(wx, wy, 1.32))
+    d_c2 = np.abs(_oct_sdf(wx, wy, 1.02))
+    m_crest_rust = np.clip(1.0 - np.clip((d_c1 - 0.048) / 0.022, 0.0, 1.0), 0.0, 1.0) * wear * 0.88
+    m_crest_chalk = np.clip(1.0 - np.clip((d_c2 - 0.030) / 0.020, 0.0, 1.0), 0.0, 1.0) * wear * 0.68
+    m_medallion = np.clip(1.0 - np.clip((_oct_sdf(wx, wy, 0.99)) / 0.032, 0.0, 1.0), 0.0, 1.0)
     d_diag1 = np.abs(wx - wy) * 0.7071
     d_diag2 = np.abs(wx + wy) * 0.7071
     m_cross = (
         np.maximum(
-            np.clip(1.0 - np.clip((d_diag1 - 0.062) / 0.024, 0.0, 1.0), 0.0, 1.0),
-            np.clip(1.0 - np.clip((d_diag2 - 0.062) / 0.024, 0.0, 1.0), 0.0, 1.0),
+            np.clip(1.0 - np.clip((d_diag1 - 0.048) / 0.020, 0.0, 1.0), 0.0, 1.0),
+            np.clip(1.0 - np.clip((d_diag2 - 0.048) / 0.020, 0.0, 1.0), 0.0, 1.0),
         )
         * m_medallion
-        * np.clip((r_dist - 0.42) / 0.05, 0.0, 1.0)
-        * np.clip((1.30 - r_dist) / 0.05, 0.0, 1.0)
+        * np.clip((r_dist - 0.30) / 0.04, 0.0, 1.0)
+        * np.clip((0.88 - r_dist) / 0.04, 0.0, 1.0)
         * wear * 0.78
     )
-    d_hub = np.abs(r_dist - 0.42)
-    m_hub = np.clip(1.0 - np.clip((d_hub - 0.042) / 0.022, 0.0, 1.0), 0.0, 1.0) * wear * 0.82
+    d_hub = np.abs(r_dist - 0.30)
+    m_hub = np.clip(1.0 - np.clip((d_hub - 0.034) / 0.018, 0.0, 1.0), 0.0, 1.0) * wear * 0.82
 
-    # Scratched chalk/rust starting circles at (-3.30, 0) & (+3.30, 0)
-    m_pc_mark = np.clip(1.0 - np.clip((np.hypot(wx + 3.30, wy) - 0.50) / 0.032, 0.0, 1.0), 0.0, 1.0) * np.clip((np.hypot(wx + 3.30, wy) - 0.40) / 0.032, 0.0, 1.0) * wear * 0.75
-    m_opp_mark = np.clip(1.0 - np.clip((np.hypot(wx - 3.30, wy) - 0.50) / 0.032, 0.0, 1.0), 0.0, 1.0) * np.clip((np.hypot(wx - 3.30, wy) - 0.40) / 0.032, 0.0, 1.0) * wear * 0.82
-    # Faded South entry lane hash lines
+    # Scratched chalk/rust starting circles at (-2.50, 0) & (+2.50, 0) matching TEL_RING_PC/OPP!
+    m_pc_mark = np.clip(1.0 - np.clip((np.hypot(wx + 2.50, wy) - 0.42) / 0.026, 0.0, 1.0), 0.0, 1.0) * np.clip((np.hypot(wx + 2.50, wy) - 0.33) / 0.026, 0.0, 1.0) * wear * 0.75
+    m_opp_mark = np.clip(1.0 - np.clip((np.hypot(wx - 2.50, wy) - 0.42) / 0.026, 0.0, 1.0), 0.0, 1.0) * np.clip((np.hypot(wx - 2.50, wy) - 0.33) / 0.026, 0.0, 1.0) * wear * 0.82
+    # Faded South entry lane hash lines leading straight out of the vestibule gate
     m_south_lane = (
-        np.clip(1.0 - np.clip((np.abs(np.abs(wx) - 1.55) - 0.042) / 0.024, 0.0, 1.0), 0.0, 1.0)
-        * np.clip((wy + 8.05) / 0.10, 0.0, 1.0)
-        * np.clip((-5.60 - wy) / 0.10, 0.0, 1.0)
+        np.clip(1.0 - np.clip((np.abs(np.abs(wx) - 1.32) - 0.036) / 0.020, 0.0, 1.0), 0.0, 1.0)
+        * np.clip((wy + 5.05) / 0.08, 0.0, 1.0)
+        * np.clip((-3.40 - wy) / 0.08, 0.0, 1.0)
         * wear * 0.65
     )
 
@@ -538,7 +546,7 @@ def build_telos_cage_arena(mats: dict[str, bpy.types.Material]) -> list[bpy.type
     # 1. SINGLE-SURFACE ZERO-Z-FIGHTING OCTAGONAL FIGHT CANVAS (`Z = 0.000 m`)
     # =========================================================================
     uv_c = bm_canvas.loops.layers.uv.verify()
-    span = 17.50
+    span = CANVAS_SPAN
     c_vert = bm_canvas.verts.new((0.0, 0.0, 0.0))
     mat_ring = [bm_canvas.verts.new((x, y, 0.0)) for x, y in v_mat]
     for k in range(8):
@@ -550,7 +558,8 @@ def build_telos_cage_arena(mats: dict[str, bpy.types.Material]) -> list[bpy.type
 
     # =========================================================================
     # 2. STEPPED-DOWN OUTER SPECTATOR DECK (`Z = -0.16 m`, ZERO OVERLAP!)
-    #    + Flush South Fighter Entry Walkway (`X in [-2.05, +2.05], Y in [-11.50, -8.05]`)
+    #    + Flush Armored Entry Vestibule Floor (`Y_local = -7.121 .. -5.05`, `Z = 0.000 m`)
+    #      joining 207tel_1 piece68 (-7.121) straight to the Octagon canvas (-5.05)
     # =========================================================================
     for k in range(8):
         kn = (k + 1) % 8
@@ -566,41 +575,139 @@ def build_telos_cage_arena(mats: dict[str, bpy.types.Material]) -> list[bpy.type
             (mx1, my1, 0.0), (mx0, my0, 0.0),
             u_max=edge_len * 0.5, v_max=0.25,
         )
-        # Outer flat spectator deck trapezoid at Z = -0.16 m (strictly outside a = 8.05 m!)
+        # Outer flat spectator deck trapezoid at Z = -0.16 m (strictly outside a = 5.05 m!)
         _add_quad(
             bm_deck,
             (mx0, my0, Z_DECK_OUT), (cx0, cy0, Z_DECK_OUT),
             (cx1, cy1, Z_DECK_OUT), (mx1, my1, Z_DECK_OUT),
-            u_max=2.5, v_max=edge_len * 0.45,
+            u_max=1.8, v_max=edge_len * 0.45,
         )
 
-    # Flush raised South Entry Threshold Walkway (`Y = -11.50..-8.05`, `Z = 0.000 m`, non-overlapping!)
+    # Flush Armored Entry Vestibule Floor (`X in [-1.62..+1.62], Y in [CANTINA_WALL_Y..-A_MAT], Z=0.000 m`)
+    # Zero overlap with 207tel_1 piece68 (Y <= -7.121) and zero overlap with canvas (Y >= -5.05)!
     _add_quad(
         bm_deck,
-        (-2.05, -11.50, 0.0), (+2.05, -11.50, 0.0),
-        (+2.05, -A_MAT, 0.0), (-2.05, -A_MAT, 0.0),
-        u_max=2.0, v_max=1.8,
+        (-1.62, CANTINA_WALL_Y, 0.0), (+1.62, CANTINA_WALL_Y, 0.0),
+        (+1.62, -A_MAT, 0.0), (-1.62, -A_MAT, 0.0),
+        u_max=1.8, v_max=1.2,
     )
-    # Side step-risers of South Entry Walkway down to Z_DECK_OUT
-    _add_quad(bm_deck, (-2.05, -11.50, Z_DECK_OUT), (-2.05, -A_MAT, Z_DECK_OUT), (-2.05, -A_MAT, 0.0), (-2.05, -11.50, 0.0), 1.8, 0.2)
-    _add_quad(bm_deck, (+2.05, -A_MAT, Z_DECK_OUT), (+2.05, -11.50, Z_DECK_OUT), (+2.05, -11.50, 0.0), (+2.05, -A_MAT, 0.0), 1.8, 0.2)
+    # Side step-risers of Entry Vestibule floor down to Z_DECK_OUT (strictly inside chamber)
+    _add_quad(bm_deck, (-1.62, -A_CHAMBER, Z_DECK_OUT), (-1.62, -A_MAT, Z_DECK_OUT), (-1.62, -A_MAT, 0.0), (-1.62, -A_CHAMBER, 0.0), 1.0, 0.2)
+    _add_quad(bm_deck, (+1.62, -A_MAT, Z_DECK_OUT), (+1.62, -A_CHAMBER, Z_DECK_OUT), (+1.62, -A_CHAMBER, 0.0), (+1.62, -A_MAT, 0.0), 1.0, 0.2)
 
     # =========================================================================
-    # 3. 8 HEAVY OCTAGONAL STEEL CORNER POSTS + PADDED BOLSTERS (`R = 8.66 m`)
+    # 2B. FLUSH CITADEL WALL ARCHWAY + DOR_TEL14 DOOR POCKET + VESTIBULE TUNNEL
+    #     Recessed 5 cm flush inside piece124 (matching vanilla DOR_TEL10!) with exact 45-deg
+    #     octagonal upper spandrels sealing DOR_TEL14's chamfered shoulders with ZERO light gaps!
+    # =========================================================================
+    # Left & Right flush Cantina-side Wainscoting End-Cap Pilasters (caps piece112 Y=-7.836..-7.124, Z=0..0.806!)
+    # + Recessed Blast-Door Pocket Jambs wrapping DOR_TEL14 outer edges (X=+/-1.44..+/-1.88, Y=-7.18..-6.70)
+    for sx in (-1.0, 1.0):
+        # Wainscoting return cap pilaster flush against cut end of piece112 (X_inner = +/-1.56, X_outer = +/-1.84)
+        _add_oriented_box(
+            bm_bulk,
+            (sx * 1.70, 0.5 * (WAINSCOT_FRONT_Y + CANTINA_WALL_Y), 0.43),
+            (0.28, abs(CANTINA_WALL_Y - WAINSCOT_FRONT_Y) + 0.04, 0.90),
+            uv_scale=0.65,
+        )
+        # Weathered bronze chamfered cap along top of wainscoting return pilaster
+        _add_oriented_box(
+            bm_copper,
+            (sx * 1.70, 0.5 * (WAINSCOT_FRONT_Y + CANTINA_WALL_Y), 0.89),
+            (0.31, abs(CANTINA_WALL_Y - WAINSCOT_FRONT_Y) + 0.08, 0.06),
+            uv_scale=0.75,
+        )
+        # Flush recessed Citadel steel blast-door jamb casing enclosing DOR_TEL14 side track (X=+/-1.44..+/-1.88)
+        # Front face at Y = -7.19 (only 6.6 cm proud of piece124 wall plane -7.124 — super flush!)
+        _add_oriented_box(
+            bm_steel,
+            (sx * 1.66, -6.94, 1.38),
+            (0.44, 0.50, 2.80),
+            uv_scale=0.6,
+        )
+        # Weathered bronze accent molding along Cantina-facing jamb edge (flush with piece124!)
+        _add_oriented_box(
+            bm_copper,
+            (sx * 1.50, -7.195, 1.33),
+            (0.10, 0.05, 2.66),
+            uv_scale=0.8,
+        )
+        # Subtle warm amber vertical threshold marker pip on Cantina side of archway jamb
+        _add_oriented_box(
+            bm_amber,
+            (sx * 1.49, -7.225, 1.44),
+            (0.036, 0.020, 0.64),
+            uv_scale=1.0,
+        )
+        # Exact 45-degree Star Wars octagonal corner spandrel sealing DOR_TEL14's chamfered top shoulders
+        # (DOR_TEL14 shoulder slopes from (|X|=1.74, Z=1.98) -> (|X|=1.41, Z=2.465) -> (|X|=1.21, Z=2.465)!)
+        # Placing a chunky angled steel corner gusset across (|X|=1.44, Z=2.08) <-> (|X|=1.06, Z=2.56)
+        # completely eliminates upper-corner light leaks from BOTH Cantina and Ring sides!
+        _add_oriented_box(
+            bm_steel,
+            (sx * 1.36, -6.94, 2.46),
+            (0.62, 0.48, 0.46),
+            roll=sx * math.radians(42.0),
+            uv_scale=0.65,
+        )
+        _add_oriented_box(
+            bm_copper,
+            (sx * 1.30, -7.185, 2.40),
+            (0.56, 0.05, 0.12),
+            roll=sx * math.radians(42.0),
+            uv_scale=0.8,
+        )
+        # Armored Vestibule Tunnel Side Walls bridging DOR_TEL14 (-6.70) straight to South Cage Gate (-5.00)!
+        _add_oriented_box(
+            bm_bulk,
+            (sx * 1.54, 0.5 * (-A_CHAMBER - A_CAGE), 1.32),
+            (0.20, abs(-A_CHAMBER + A_CAGE) + 0.16, 2.68),
+            uv_scale=0.55,
+        )
+        # Industrial bumper rail & vertical stiffener ribs inside vestibule tunnel
+        _add_oriented_box(
+            bm_copper,
+            (sx * 1.44, 0.5 * (-A_CHAMBER - A_CAGE), 0.96),
+            (0.05, abs(-A_CHAMBER + A_CAGE) - 0.06, 0.10),
+            uv_scale=0.7,
+        )
+        for ry in (-6.36, -5.70):
+            _add_oriented_box(
+                bm_steel,
+                (sx * 1.44, ry, 1.30),
+                (0.07, 0.12, 2.60),
+                uv_scale=0.65,
+            )
+
+    # Flush Overhead Lintel Header meeting piece124 soffit lip (Z=2.653) & sealing DOR_TEL14 top cleanly!
+    _add_oriented_box(bm_steel, (0.0, -6.94, 2.68), (3.76, 0.50, 0.34), uv_scale=0.6)
+    _add_oriented_box(bm_copper, (0.0, -7.195, 2.55), (2.96, 0.05, 0.07), uv_scale=0.75)
+
+    # Enclosed Upper Blast-Door Leaf Pocket (Z=2.82..5.10, Y=-7.16..-6.70) — completely conceals
+    # DOR_TEL14A when opened (Z_local=2.728..4.851) behind Cantina sloped bulkhead & Ring South wall!
+    _add_oriented_box(bm_bulk, (0.0, -6.93, 3.96), (3.76, 0.46, 2.28), uv_scale=0.45)
+
+    # Armored Vestibule Tunnel Ceiling (`Z = 2.54..2.74`, `Y = -6.70 .. -5.00`) + Recessed Warm Tunnel Light
+    _add_oriented_box(bm_deck, (0.0, 0.5 * (-A_CHAMBER - A_CAGE), 2.64), (3.24, abs(-A_CHAMBER + A_CAGE) + 0.16, 0.20), uv_scale=0.55)
+    _add_oriented_box(bm_steel, (0.0, -5.85, 2.53), (1.64, 0.32, 0.06), uv_scale=0.7)
+    _add_oriented_box(bm_light, (0.0, -5.85, 2.495), (1.44, 0.18, 0.03), uv_scale=1.0)
+
+    # =========================================================================
+    # 3. 8 HEAVY OCTAGONAL STEEL CORNER POSTS + PADDED BOLSTERS (`R = 5.41 m`)
     # =========================================================================
     for k in range(8):
         px, py = v_cage[k]
         ang = math.radians(22.5 + k * 45.0)
         ca, sa = math.cos(ang), math.sin(ang)
-        # Main heavy chamfered steel corner column (`Z = -0.16..3.62 m`)
-        _add_oriented_box(bm_steel, (px + ca * 0.08, py + sa * 0.08, 1.73), (0.28, 0.28, 3.78), yaw=ang, uv_scale=0.55)
+        # Main heavy chamfered steel corner column (`Z = -0.16..3.32 m`)
+        _add_oriented_box(bm_steel, (px + ca * 0.08, py + sa * 0.08, 1.58), (0.24, 0.24, 3.48), yaw=ang, uv_scale=0.55)
         # Bolted copper-bronze base collar & upper capital flange
-        _add_oriented_box(bm_copper, (px + ca * 0.08, py + sa * 0.08, 0.14), (0.38, 0.38, 0.34), yaw=ang, uv_scale=0.7)
-        _add_oriented_box(bm_copper, (px + ca * 0.08, py + sa * 0.08, 3.54), (0.36, 0.36, 0.18), yaw=ang, uv_scale=0.7)
+        _add_oriented_box(bm_copper, (px + ca * 0.08, py + sa * 0.08, 0.12), (0.34, 0.34, 0.30), yaw=ang, uv_scale=0.7)
+        _add_oriented_box(bm_copper, (px + ca * 0.08, py + sa * 0.08, 3.24), (0.32, 0.32, 0.16), yaw=ang, uv_scale=0.7)
         # Glowing amber corner post indicator pip facing inward toward arena center
-        _add_oriented_box(bm_amber, (px - ca * 0.04, py - sa * 0.04, 3.54), (0.06, 0.20, 0.10), yaw=ang, uv_scale=1.0)
+        _add_oriented_box(bm_amber, (px - ca * 0.04, py - sa * 0.04, 3.24), (0.05, 0.18, 0.09), yaw=ang, uv_scale=1.0)
         # Dark matte padded shock-boxing impact bolster on the inner face of every corner post!
-        _add_oriented_box(bm_pad, (px - ca * 0.08, py - sa * 0.08, 1.82), (0.14, 0.26, 2.74), yaw=ang, uv_scale=0.6)
+        _add_oriented_box(bm_pad, (px - ca * 0.07, py - sa * 0.07, 1.68), (0.12, 0.22, 2.48), yaw=ang, uv_scale=0.6)
 
     # =========================================================================
     # 4. 7 FULL 3D STEEL CAGE MATCH FENCE WALLS + SOUTH FIGHTER GATE (`k = 5`)
@@ -612,82 +719,79 @@ def build_telos_cage_arena(mats: dict[str, bpy.types.Material]) -> list[bpy.type
     ) -> None:
         dx, dy = bx - ax, by - ay
         span_len = math.hypot(dx, dy)
-        if span_len < 0.2:
+        if span_len < 0.18:
             return
         tx, ty = dx / span_len, dy / span_len
         mx, my = 0.5 * (ax + bx), 0.5 * (ay + by)
         yaw = math.atan2(ty, tx)
         wn = (out_nx, out_ny, 0.0)
 
-        # Solid armored lower ring skirt (`Z = -0.16..0.44 m`) + weathered copper bumper rail (`Z = 0.44..0.50 m`)
-        _add_oriented_box(bm_deck, (mx + out_nx * 0.05, my + out_ny * 0.05, 0.14), (span_len, 0.16, 0.60), yaw=yaw, uv_scale=0.5)
-        _add_oriented_box(bm_copper, (mx + out_nx * 0.04, my + out_ny * 0.04, 0.47), (span_len, 0.14, 0.075), yaw=yaw, uv_scale=0.6)
+        # Solid armored lower ring skirt (`Z = -0.16..0.42 m`) + weathered copper bumper rail (`Z = 0.42..0.48 m`)
+        _add_oriented_box(bm_deck, (mx + out_nx * 0.04, my + out_ny * 0.04, 0.13), (span_len, 0.14, 0.58), yaw=yaw, uv_scale=0.5)
+        _add_oriented_box(bm_copper, (mx + out_nx * 0.035, my + out_ny * 0.035, 0.45), (span_len, 0.12, 0.07), yaw=yaw, uv_scale=0.6)
 
-        # 4 heavy industrial horizontal steel tension rails (`Z = 1.22, 1.96, 2.70, 3.42 m`)
-        for rz, rh in ((1.22, 0.065), (1.96, 0.075), (2.70, 0.065), (3.42, 0.12)):
-            _add_oriented_box(bm_steel, (mx + out_nx * 0.04, my + out_ny * 0.04, rz), (span_len, 0.09, rh), yaw=yaw, uv_scale=0.6)
+        # 4 heavy industrial horizontal steel tension rails (`Z = 1.12, 1.80, 2.48, 3.12 m`)
+        for rz, rh in ((1.12, 0.060), (1.80, 0.070), (2.48, 0.060), (3.12, 0.11)):
+            _add_oriented_box(bm_steel, (mx + out_nx * 0.035, my + out_ny * 0.035, rz), (span_len, 0.085, rh), yaw=yaw, uv_scale=0.6)
 
-        # Chunky welded industrial iron vertical cage bars (`6.0 x 5.6 cm`, zero sub-pixel shimmer at 720p/1080p!)
+        # Chunky welded industrial iron vertical cage bars (`5.6 x 5.2 cm`)
         for vi in range(1, n_vbars + 1):
             t = vi / (n_vbars + 1)
-            vx = ax + dx * t + out_nx * 0.04
-            vy = ay + dy * t + out_ny * 0.04
-            _add_oriented_box(bm_steel, (vx, vy, 1.94), (0.060, 0.056, 2.88), yaw=yaw, uv_scale=0.7, omit_caps=True)
+            vx = ax + dx * t + out_nx * 0.035
+            vy = ay + dy * t + out_ny * 0.035
+            _add_oriented_box(bm_steel, (vx, vy, 1.78), (0.056, 0.052, 2.60), yaw=yaw, uv_scale=0.7, omit_caps=True)
 
-        # Heavy welded industrial iron X-bracing straps (`6.4 x 4.8 cm`, thick rough silhouette, zero aliasing!)
+        # Heavy welded industrial iron X-bracing straps
         for bi in range(n_xbays):
             t0 = bi / n_xbays
             t1 = (bi + 1) / n_xbays
-            p00 = (ax + dx * t0 + out_nx * 0.04, ay + dy * t0 + out_ny * 0.04, 0.52)
-            p10 = (ax + dx * t1 + out_nx * 0.04, ay + dy * t1 + out_ny * 0.04, 0.52)
-            p01 = (ax + dx * t0 + out_nx * 0.04, ay + dy * t0 + out_ny * 0.04, 3.36)
-            p11 = (ax + dx * t1 + out_nx * 0.04, ay + dy * t1 + out_ny * 0.04, 3.36)
-            _add_bar_between(bm_steel, p00, p11, 0.064, 0.048, wn)
-            _add_bar_between(bm_steel, p10, p01, 0.064, 0.048, wn)
+            p00 = (ax + dx * t0 + out_nx * 0.035, ay + dy * t0 + out_ny * 0.035, 0.49)
+            p10 = (ax + dx * t1 + out_nx * 0.035, ay + dy * t1 + out_ny * 0.035, 0.49)
+            p01 = (ax + dx * t0 + out_nx * 0.035, ay + dy * t0 + out_ny * 0.035, 3.06)
+            p11 = (ax + dx * t1 + out_nx * 0.035, ay + dy * t1 + out_ny * 0.035, 3.06)
+            _add_bar_between(bm_steel, p00, p11, 0.058, 0.044, wn)
+            _add_bar_between(bm_steel, p10, p01, 0.058, 0.044, wn)
 
     for k in range(8):
         kn = (k + 1) % 8
         x0, y0 = v_cage[k]
         x1, y1 = v_cage[kn]
-        # Mid-angle outward normal of wall k (`45 deg + k*45 deg`)
         wall_ang = math.radians(45.0 + k * 45.0)
         wnx, wny = math.cos(wall_ang), math.sin(wall_ang)
 
         if k == 5:
-            # SOUTH WALL (`Y = -8.00 m`, `x0 = -3.314` -> `x1 = +3.314`):
-            # Clean 3.60 m clear fighter gate (`|X| < 1.80`, framing `pr_ring_door.glb` at local Y=-7.85
-            # `X in [-1.33, +1.33], Z in [0, 2.91]` AND walkable alcove `X in [-1.60, +1.60]` cleanly!)
-            build_cage_span(x0 + 0.14, y0, -GATE_HALF_W - 0.06, y0, wnx, wny, n_vbars=2, n_xbays=1)
-            build_cage_span(+GATE_HALF_W + 0.06, y1, x1 - 0.14, y1, wnx, wny, n_vbars=2, n_xbays=1)
-            # Heavy steel + corroded-bronze Fighter Gate Stanchions (`inner face |X|=1.80, Y=-8.04`)
+            # SOUTH WALL (`Y = -5.00 m`, `x0 = -2.071` -> `x1 = +2.071`):
+            # Wide 3.12 m clear fighter gate (`|X| < 1.56`) opening straight into the armored vestibule
+            # and real bidirectional `DOR_TEL14` blast door at `Y_local = -7.04`!
+            build_cage_span(x0 + 0.12, y0, -GATE_HALF_W - 0.08, y0, wnx, wny, n_vbars=1, n_xbays=1)
+            build_cage_span(+GATE_HALF_W + 0.08, y1, x1 - 0.12, y1, wnx, wny, n_vbars=1, n_xbays=1)
+            # Heavy steel + corroded-bronze Fighter Gate Stanchions (`inner face |X|=1.56, Y=-5.04`)
             for sx in (-1.0, 1.0):
-                gx = sx * (GATE_HALF_W + 0.02)
-                _add_oriented_box(bm_steel, (gx, -A_CAGE - 0.04, 1.76), (0.24, 0.30, 3.60), uv_scale=0.6)
-                _add_oriented_box(bm_copper, (gx, -A_CAGE - 0.04, 0.18), (0.30, 0.36, 0.36), uv_scale=0.7)
-                _add_oriented_box(bm_copper, (gx, -A_CAGE - 0.04, GATE_TOP_Z + 0.02), (0.30, 0.36, 0.14), uv_scale=0.7)
+                gx = sx * (GATE_HALF_W + 0.10)
+                _add_oriented_box(bm_steel, (gx, -A_CAGE - 0.04, 1.58), (0.20, 0.28, 3.30), uv_scale=0.6)
+                _add_oriented_box(bm_copper, (gx, -A_CAGE - 0.04, 0.16), (0.26, 0.34, 0.32), uv_scale=0.7)
+                _add_oriented_box(bm_copper, (gx, -A_CAGE - 0.04, GATE_TOP_Z + 0.08), (0.26, 0.34, 0.12), uv_scale=0.7)
                 # Recessed warm-amber vertical exit jamb indicator strip facing inward into pit!
-                _add_oriented_box(bm_amber, (gx - sx * 0.11, -A_CAGE + 0.115, 1.65), (0.055, 0.035, 2.15), uv_scale=1.0)
-            # Heavy armored overhead gate header lintel (`Z_bot = 3.06 > 2.91 door height -> zero clip!`)
-            _add_oriented_box(bm_steel, (0.0, -A_CAGE - 0.04, GATE_TOP_Z + 0.16), (GATE_HALF_W * 2.0 + 0.36, 0.32, 0.42), uv_scale=0.55)
-            # Low-slung battered caged warm-amber industrial EXIT bulkhead light right on the South gate lintel!
-            _add_oriented_box(bm_steel, (0.0, -A_CAGE + 0.16, GATE_TOP_Z + 0.14), (2.40, 0.14, 0.24), uv_scale=0.6)
-            _add_oriented_box(bm_copper, (0.0, -A_CAGE + 0.19, GATE_TOP_Z + 0.24), (2.46, 0.18, 0.05), uv_scale=0.7)
-            _add_oriented_box(bm_light, (0.0, -A_CAGE + 0.225, GATE_TOP_Z + 0.13), (2.16, 0.04, 0.14), uv_scale=1.0)
-            # Flanking dim sodium exit beacon pips on gate header corners
-            for sx in (-1.38, 1.38):
-                _add_oriented_box(bm_amber, (sx, -A_CAGE + 0.14, GATE_TOP_Z + 0.14), (0.24, 0.045, 0.12), uv_scale=1.0)
+                _add_oriented_box(bm_amber, (gx - sx * 0.09, -A_CAGE + 0.105, 1.48), (0.045, 0.030, 1.85), uv_scale=1.0)
+            # Heavy armored overhead gate header lintel (`Z_bot = 2.68 > 2.66 tunnel ceiling`)
+            _add_oriented_box(bm_steel, (0.0, -A_CAGE - 0.04, GATE_TOP_Z + 0.26), (GATE_HALF_W * 2.0 + 0.42, 0.30, 0.44), uv_scale=0.55)
+            # Low-slung battered caged warm-amber industrial EXIT bulkhead light on the South gate lintel!
+            _add_oriented_box(bm_steel, (0.0, -A_CAGE + 0.14, GATE_TOP_Z + 0.24), (2.10, 0.12, 0.22), uv_scale=0.6)
+            _add_oriented_box(bm_copper, (0.0, -A_CAGE + 0.17, GATE_TOP_Z + 0.33), (2.16, 0.16, 0.045), uv_scale=0.7)
+            _add_oriented_box(bm_light, (0.0, -A_CAGE + 0.205, GATE_TOP_Z + 0.23), (1.88, 0.035, 0.12), uv_scale=1.0)
+            for sx in (-1.22, 1.22):
+                _add_oriented_box(bm_amber, (sx, -A_CAGE + 0.12, GATE_TOP_Z + 0.24), (0.20, 0.04, 0.10), uv_scale=1.0)
         else:
-            # Trim 0.14 m inside each corner post so rails terminate cleanly into the columns
             dx, dy = x1 - x0, y1 - y0
             L = math.hypot(dx, dy)
             ux, uy = dx / L, dy / L
-            build_cage_span(x0 + ux * 0.14, y0 + uy * 0.14, x1 - ux * 0.14, y1 - uy * 0.14, wnx, wny, n_vbars=11, n_xbays=3)
+            build_cage_span(x0 + ux * 0.12, y0 + uy * 0.12, x1 - ux * 0.12, y1 - uy * 0.12, wnx, wny, n_vbars=8, n_xbays=2)
 
     # =========================================================================
-    # 5. 100% ENCLOSED CITADEL ARENA CHAMBER (`a = 11.50 m`, `Z = -0.16..6.00 m`)
-    #    Bulkhead walls + 8 Structural Buttress Ribs + Spectator Balcony + 4 Holo-Screens
+    # 5. 100% ENCLOSED CITADEL ARENA CHAMBER (`a = 6.84 m`, `Z = -0.16..5.40 m`)
+    #    Bulkhead walls (with clean South portal cutout!) + Buttresses + Balcony + 4 CRT Screens
     # =========================================================================
-    v_balc = oct_verts(9.72)  # Inner edge of elevated spectator balcony deck (`Z = 2.68 m`)
+    v_balc = oct_verts(5.86)  # Inner edge of elevated spectator balcony deck (`Z = 2.66 m`)
     for k in range(8):
         kn = (k + 1) % 8
         cx0, cy0 = v_ch[k]
@@ -698,22 +802,56 @@ def build_telos_cage_arena(mats: dict[str, bpy.types.Material]) -> list[bpy.type
         yaw = math.atan2(cy1 - cy0, cx1 - cx0)
         mx, my = 0.5 * (cx0 + cx1), 0.5 * (cy0 + cy1)
 
-        # Inward-facing Citadel Station bulkhead panel wall (`p0 -> p1` is CW from inside: `(cx1,cy1) -> (cx0,cy0)`!)
-        _add_quad(
-            bm_bulk,
-            (cx1, cy1, Z_DECK_OUT), (cx0, cy0, Z_DECK_OUT),
-            (cx0, cy0, Z_CEIL), (cx1, cy1, Z_CEIL),
-            u_max=wall_len * 0.34, v_max=(Z_CEIL - Z_DECK_OUT) * 0.34,
-        )
-        # Heavy rusted steel horizontal bumper rail (`Z = 0.92 m`, no bright nightclub floor neon!)
-        _add_oriented_box(bm_copper, (mx + in_nx * 0.08, my + in_ny * 0.08, 0.92), (wall_len - 0.5, 0.16, 0.18), yaw=yaw, uv_scale=0.5)
-        _add_oriented_box(bm_steel, (mx + in_nx * 0.08, my + in_ny * 0.08, 0.14), (wall_len - 0.6, 0.14, 0.28), yaw=yaw, uv_scale=0.5)
+        if k == 5:
+            # SOUTH OUTER CHAMBER WALL (`Y = -A_CHAMBER = -6.70 m`):
+            # Split cleanly around the `X in [-1.46..+1.46], Z in [0..2.58]` vestibule tunnel portal
+            # so looking South from the Ring sees straight through the open `DOR_TEL14` into the Cantina!
+            pw = 1.46
+            pz = 2.58
+            # Right side panel (`X = +pw .. +cx1`)
+            _add_quad(
+                bm_bulk,
+                (cx1, cy1, Z_DECK_OUT), (pw, cy0, Z_DECK_OUT),
+                (pw, cy0, Z_CEIL), (cx1, cy1, Z_CEIL),
+                u_max=(cx1 - pw) * 0.38, v_max=(Z_CEIL - Z_DECK_OUT) * 0.38,
+            )
+            # Left side panel (`X = cx0 .. -pw`)
+            _add_quad(
+                bm_bulk,
+                (-pw, cy1, Z_DECK_OUT), (cx0, cy0, Z_DECK_OUT),
+                (cx0, cy0, Z_CEIL), (-pw, cy1, Z_CEIL),
+                u_max=(-pw - cx0) * 0.38, v_max=(Z_CEIL - Z_DECK_OUT) * 0.38,
+            )
+            # Upper header panel above tunnel (`X = -pw .. +pw, Z = pz .. Z_CEIL`)
+            _add_quad(
+                bm_bulk,
+                (pw, cy1, pz), (-pw, cy0, pz),
+                (-pw, cy0, Z_CEIL), (pw, cy1, Z_CEIL),
+                u_max=(2.0 * pw) * 0.38, v_max=(Z_CEIL - pz) * 0.38,
+            )
+            # Flanking horizontal bumper rails on left/right panels only (never crossing doorway!)
+            for sgn in (-1.0, 1.0):
+                side_cx = sgn * 0.5 * (pw + abs(cx1))
+                side_w = abs(cx1) - pw - 0.14
+                if side_w > 0.25:
+                    _add_oriented_box(bm_copper, (side_cx, cy0 + 0.07, 0.92), (side_w, 0.14, 0.16), uv_scale=0.5)
+                    _add_oriented_box(bm_steel, (side_cx, cy0 + 0.07, 0.14), (side_w, 0.12, 0.26), uv_scale=0.5)
+        else:
+            # Inward-facing Citadel Station bulkhead panel wall (`(cx1,cy1) -> (cx0,cy0)`)
+            _add_quad(
+                bm_bulk,
+                (cx1, cy1, Z_DECK_OUT), (cx0, cy0, Z_DECK_OUT),
+                (cx0, cy0, Z_CEIL), (cx1, cy1, Z_CEIL),
+                u_max=wall_len * 0.38, v_max=(Z_CEIL - Z_DECK_OUT) * 0.38,
+            )
+            _add_oriented_box(bm_copper, (mx + in_nx * 0.07, my + in_ny * 0.07, 0.92), (wall_len - 0.42, 0.14, 0.16), yaw=yaw, uv_scale=0.5)
+            _add_oriented_box(bm_steel, (mx + in_nx * 0.07, my + in_ny * 0.07, 0.14), (wall_len - 0.48, 0.12, 0.26), yaw=yaw, uv_scale=0.5)
 
-        # Heavy corner structural rib buttress pilaster at vertex `k` (supporting roof truss!)
+        # Heavy corner structural rib buttress pilaster at vertex `k`
         ang_k = math.radians(22.5 + k * 45.0)
         ca, sa = math.cos(ang_k), math.sin(ang_k)
-        _add_oriented_box(bm_steel, (cx0 - ca * 0.24, cy0 - sa * 0.24, 2.92), (0.52, 0.52, 6.16), yaw=ang_k, uv_scale=0.45)
-        _add_oriented_box(bm_copper, (cx0 - ca * 0.28, cy0 - sa * 0.28, 2.68), (0.60, 0.60, 0.28), yaw=ang_k, uv_scale=0.6)
+        _add_oriented_box(bm_steel, (cx0 - ca * 0.20, cy0 - sa * 0.20, 2.62), (0.42, 0.42, 5.56), yaw=ang_k, uv_scale=0.45)
+        _add_oriented_box(bm_copper, (cx0 - ca * 0.23, cy0 - sa * 0.23, 2.62), (0.48, 0.48, 0.24), yaw=ang_k, uv_scale=0.6)
 
         # Elevated Spectator Balcony Deck + Steel Fascia + Guardrail on all 7 non-South walls!
         if k != 5:
@@ -721,32 +859,26 @@ def build_telos_cage_arena(mats: dict[str, bpy.types.Material]) -> list[bpy.type
             bx1, by1 = v_balc[kn]
             b_len = math.hypot(bx1 - bx0, by1 - by0)
             bmx, bmy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
-            # Balcony soffit underside (`-Z`) & top deck (`+Z`) + inner fascia skirt (`Z = 2.42..2.72`)
-            _add_quad(bm_deck, (bx0, by0, 2.42), (bx1, by1, 2.42), (cx1, cy1, 2.42), (cx0, cy0, 2.42), 2.5, 1.0)
-            _add_quad(bm_deck, (bx0, by0, 2.70), (cx0, cy0, 2.70), (cx1, cy1, 2.70), (bx1, by1, 2.70), 2.5, 1.0)
-            _add_oriented_box(bm_steel, (bmx - in_nx * 0.08, bmy - in_ny * 0.08, 2.56), (b_len, 0.18, 0.30), yaw=yaw, uv_scale=0.5)
-            _add_oriented_box(bm_copper, (bmx + in_nx * 0.02, bmy + in_ny * 0.02, 2.62), (b_len - 0.2, 0.05, 0.09), yaw=yaw, uv_scale=0.6)
-            # Spectator guardrail top/mid rails & 5 stanchions (`Z = 2.70..3.68 m`)
-            _add_oriented_box(bm_steel, (bmx - in_nx * 0.04, bmy - in_ny * 0.04, 3.64), (b_len - 0.1, 0.07, 0.07), yaw=yaw, uv_scale=0.6)
-            _add_oriented_box(bm_steel, (bmx - in_nx * 0.04, bmy - in_ny * 0.04, 3.18), (b_len - 0.1, 0.05, 0.05), yaw=yaw, uv_scale=0.6)
-            for si in range(5):
-                st = (si + 0.5) / 5.0
+            _add_quad(bm_deck, (bx0, by0, 2.42), (bx1, by1, 2.42), (cx1, cy1, 2.42), (cx0, cy0, 2.42), 1.8, 1.0)
+            _add_quad(bm_deck, (bx0, by0, 2.68), (cx0, cy0, 2.68), (cx1, cy1, 2.68), (bx1, by1, 2.68), 1.8, 1.0)
+            _add_oriented_box(bm_steel, (bmx - in_nx * 0.06, bmy - in_ny * 0.06, 2.55), (b_len, 0.16, 0.28), yaw=yaw, uv_scale=0.5)
+            _add_oriented_box(bm_copper, (bmx + in_nx * 0.02, bmy + in_ny * 0.02, 2.60), (b_len - 0.16, 0.045, 0.08), yaw=yaw, uv_scale=0.6)
+            _add_oriented_box(bm_steel, (bmx - in_nx * 0.04, bmy - in_ny * 0.04, 3.54), (b_len - 0.08, 0.06, 0.06), yaw=yaw, uv_scale=0.6)
+            _add_oriented_box(bm_steel, (bmx - in_nx * 0.04, bmy - in_ny * 0.04, 3.12), (b_len - 0.08, 0.045, 0.045), yaw=yaw, uv_scale=0.6)
+            for si in range(4):
+                st = (si + 0.5) / 4.0
                 sx_p = bx0 + (bx1 - bx0) * st - in_nx * 0.04
                 sy_p = by0 + (by1 - by0) * st - in_ny * 0.04
-                _add_oriented_box(bm_steel, (sx_p, sy_p, 3.17), (0.06, 0.06, 0.94), yaw=yaw, uv_scale=0.7, omit_caps=True)
+                _add_oriented_box(bm_steel, (sx_p, sy_p, 3.11), (0.055, 0.055, 0.86), yaw=yaw, uv_scale=0.7, omit_caps=True)
 
         # 4 Tilted Overhead Patron Holo-Viewscreens on diagonal walls (NE=0, NW=2, SW=4, SE=6)!
         if k in (0, 2, 4, 6):
             bx0, by0 = v_balc[k]
             bx1, by1 = v_balc[kn]
             bmx, bmy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
-            sx_c = bmx + in_nx * 0.18
-            sy_c = bmy + in_ny * 0.18
-            sz_c = 4.42
-            # Screen bezel housing tilted slightly downward (`-0.24 rad`) toward center of cage
-            # Wall tangent goes `bx0 -> bx1` (CCW); face inward normal is `in_n`!
-            # Exact right-handed basis facing inward: (r_vec = RIGHT, up_vec = UP, fwd_vec = OUTWARD toward arena!)
-            # r_vec x up_vec = +fwd_vec  <==>  up_vec = fwd_vec x r_vec! (ZERO red backfaces & upright Aurebesh!)
+            sx_c = bmx + in_nx * 0.14
+            sy_c = bmy + in_ny * 0.14
+            sz_c = 4.14
             s_len = math.hypot(bx1 - bx0, by1 - by0)
             r_vec = Vector((-(bx1 - bx0) / s_len, -(by1 - by0) / s_len, 0.0))
             in_vec = Vector((in_nx, in_ny, 0.0))
@@ -754,12 +886,10 @@ def build_telos_cage_arena(mats: dict[str, bpy.types.Material]) -> list[bpy.type
             fwd_vec = (in_vec * math.cos(tilt) + Vector((0.0, 0.0, -math.sin(tilt)))).normalized()
             up_vec = fwd_vec.cross(r_vec).normalized()
 
-            hw_s, hh_s = 1.65, 0.88
+            hw_s, hh_s = 1.08, 0.58
             ctr_s = Vector((sx_c, sy_c, sz_c))
-            # Rugged battered monitor chassis behind the screen quad (built in exact screen basis -> 100% flush!)
-            back_c = ctr_s - fwd_vec * 0.10
-            _add_oriented_box(bm_steel, (back_c.x, back_c.y, back_c.z), (hw_s * 2.0 + 0.22, 0.16, hh_s * 2.0 + 0.22), yaw=yaw, pitch=-tilt, uv_scale=0.6)
-            # Crisp upright inward-facing CRT display quad (p0->p1 = +r_vec, p0->p3 = +up_vec -> normal = +fwd_vec!)
+            back_c = ctr_s - fwd_vec * 0.09
+            _add_oriented_box(bm_steel, (back_c.x, back_c.y, back_c.z), (hw_s * 2.0 + 0.18, 0.14, hh_s * 2.0 + 0.18), yaw=yaw, pitch=-tilt, uv_scale=0.6)
             p0 = ctr_s - r_vec * hw_s - up_vec * hh_s
             p1 = ctr_s + r_vec * hw_s - up_vec * hh_s
             p2 = ctr_s + r_vec * hw_s + up_vec * hh_s
@@ -767,9 +897,9 @@ def build_telos_cage_arena(mats: dict[str, bpy.types.Material]) -> list[bpy.type
             _add_quad(bm_screen, tuple(p0), tuple(p1), tuple(p2), tuple(p3), u_max=1.0, v_max=1.0)
 
     # =========================================================================
-    # 6. LOW-SLUNG CAGED SODIUM OVERHEAD LIGHT TRUSS (`Z = 4.70..4.95 m`) + SOLID DARK CEILING (`Z = 6.00 m`)
+    # 6. LOW-SLUNG CAGED SODIUM OVERHEAD LIGHT TRUSS (`Z = 4.35..4.62 m`) + SOLID DARK CEILING (`Z = 5.40 m`)
     # =========================================================================
-    v_truss = oct_verts(7.20)
+    v_truss = oct_verts(4.45)
     for k in range(8):
         kn = (k + 1) % 8
         tx0, ty0 = v_truss[k]
@@ -777,43 +907,39 @@ def build_telos_cage_arena(mats: dict[str, bpy.types.Material]) -> list[bpy.type
         t_len = math.hypot(tx1 - tx0, ty1 - ty0)
         tmx, tmy = 0.5 * (tx0 + tx1), 0.5 * (ty0 + ty1)
         tyaw = math.atan2(ty1 - ty0, tx1 - tx0)
-        # Heavy battered low-slung steel box-truss beam (`Z = 4.92 m`)
-        _add_oriented_box(bm_steel, (tmx, tmy, 4.92), (t_len + 0.18, 0.34, 0.28), yaw=tyaw, uv_scale=0.55)
-        # Caged sodium/amber overhead work-light box suspended beneath truss (k=0,2,4,6 + k=5 South Exit!)
+        _add_oriented_box(bm_steel, (tmx, tmy, 4.58), (t_len + 0.14, 0.28, 0.24), yaw=tyaw, uv_scale=0.55)
         if k in (0, 2, 4, 5, 6):
-            _add_oriented_box(bm_steel, (tmx, tmy, 4.72), (t_len * 0.56, 0.28, 0.12), yaw=tyaw, uv_scale=0.6)
-            _add_oriented_box(bm_light, (tmx, tmy, 4.66), (t_len * 0.48, 0.18, 0.04), yaw=tyaw, uv_scale=1.0)
-        # Diagonal steel suspension struts anchoring truss corner to ceiling & outer bulkhead rib
+            _add_oriented_box(bm_steel, (tmx, tmy, 4.41), (t_len * 0.58, 0.24, 0.10), yaw=tyaw, uv_scale=0.6)
+            _add_oriented_box(bm_light, (tmx, tmy, 4.36), (t_len * 0.50, 0.16, 0.035), yaw=tyaw, uv_scale=1.0)
         cx0, cy0 = v_ch[k]
-        _add_bar_between(bm_steel, (tx0, ty0, 5.04), (tx0 * 1.05, ty0 * 1.05, Z_CEIL), 0.10, 0.10, (0.0, 0.0, 1.0))
-        _add_bar_between(bm_steel, (tx0, ty0, 4.96), (cx0 * 0.96, cy0 * 0.96, 5.48), 0.11, 0.11, (0.0, 0.0, 1.0))
+        _add_bar_between(bm_steel, (tx0, ty0, 4.68), (tx0 * 1.04, ty0 * 1.04, Z_CEIL), 0.09, 0.09, (0.0, 0.0, 1.0))
+        _add_bar_between(bm_steel, (tx0, ty0, 4.62), (cx0 * 0.96, cy0 * 0.96, 5.02), 0.09, 0.09, (0.0, 0.0, 1.0))
 
-    # Central low-slung caged work-lamp hub rig (`a = 2.60 m`, `Z = 4.68 m`) focused right onto the pit brawl!
-    v_hub = oct_verts(2.60)
+    # Central low-slung caged work-lamp hub rig (`a = 1.75 m`, `Z = 4.36 m`) focused right onto the pit brawl!
+    v_hub = oct_verts(1.75)
     for k in range(8):
         kn = (k + 1) % 8
         hx0, hy0 = v_hub[k]
         hx1, hy1 = v_hub[kn]
         h_len = math.hypot(hx1 - hx0, hy1 - hy0)
         hyaw = math.atan2(hy1 - hy0, hx1 - hx0)
-        _add_oriented_box(bm_steel, (0.5 * (hx0 + hx1), 0.5 * (hy0 + hy1), 4.74), (h_len + 0.14, 0.26, 0.22), yaw=hyaw, uv_scale=0.6)
-        _add_oriented_box(bm_light, (0.5 * (hx0 + hx1), 0.5 * (hy0 + hy1), 4.61), (h_len * 0.68, 0.15, 0.04), yaw=hyaw, uv_scale=1.0)
+        _add_oriented_box(bm_steel, (0.5 * (hx0 + hx1), 0.5 * (hy0 + hy1), 4.44), (h_len + 0.12, 0.22, 0.18), yaw=hyaw, uv_scale=0.6)
+        _add_oriented_box(bm_light, (0.5 * (hx0 + hx1), 0.5 * (hy0 + hy1), 4.33), (h_len * 0.68, 0.13, 0.035), yaw=hyaw, uv_scale=1.0)
         if k % 2 == 0:
             tx0, ty0 = v_truss[k]
-            _add_bar_between(bm_steel, (hx0, hy0, 4.76), (tx0, ty0, 4.96), 0.12, 0.12, (0.0, 0.0, 1.0))
+            _add_bar_between(bm_steel, (hx0, hy0, 4.46), (tx0, ty0, 4.60), 0.10, 0.10, (0.0, 0.0, 1.0))
 
-    # Solid enclosed downward-facing (`-Z`) octagonal ceiling cap (`a = 11.65 m`, ZERO void visible!)
-    v_ceil = oct_verts(A_CHAMBER + 0.15)
+    # Solid enclosed downward-facing (`-Z`) octagonal ceiling cap (`a = 6.96 m`, ZERO void visible!)
+    v_ceil = oct_verts(A_CHAMBER + 0.12)
     uv_dk = bm_deck.loops.layers.uv.verify()
     ceil_ctr = bm_deck.verts.new((0.0, 0.0, Z_CEIL))
     ceil_ring = [bm_deck.verts.new((x, y, Z_CEIL)) for x, y in v_ceil]
     for k in range(8):
         kn = (k + 1) % 8
-        # CW from above -> normal strictly `-Z` (facing downward into arena!)
         f = bm_deck.faces.new((ceil_ctr, ceil_ring[kn], ceil_ring[k]))
         for lp in f.loops:
             co = lp.vert.co
-            lp[uv_dk].uv = (-co.x * 0.22, co.y * 0.22)
+            lp[uv_dk].uv = (-co.x * 0.24, co.y * 0.24)
 
     return [
         _make_clean_obj("ring_oct_canvas", bm_canvas, mats["canvas"], smooth=False),

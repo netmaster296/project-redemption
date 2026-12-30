@@ -1913,7 +1913,15 @@ impl Scene {
                         None if saber.is_some() => None,
                         None => mesh_geometry(mesh),
                     };
-                    let Some(geometry) = geometry else { continue };
+                    let Some(mut geometry) = geometry else { continue };
+                    if placed.kind == ObjectKind::Room
+                        && placed.model.eq_ignore_ascii_case("207tel_1")
+                        && !tsl_sim::server::is_classic_vanilla_only()
+                        && (node.name.eq_ignore_ascii_case("piece112")
+                            || node.name.eq_ignore_ascii_case("piece124"))
+                    {
+                        clip_207tel_ring_doorway(&mut geometry, base * rest_model[node_index]);
+                    }
                     let skin = match &mesh.kind {
                         MeshKind::Skin(skin) => skin_binding(&model, node_index, &rest_model, &geometry, mesh, skin),
                         _ => None,
@@ -5106,9 +5114,169 @@ impl Scene {
     }
 }
 
+/// Clips the Swoop Lounge north-wall doorway aperture (`X in [27.18, 30.42]`, `Y in [-20.45, -19.45]`,
+/// `Z <= 12.90`) cleanly out of retail `207tel_1.mdl`'s `piece112` (ochre wainscoting) and
+/// `piece124` (upper vertical wall) in-memory using exact attribute-interpolating polygon clipping,
+/// preserving retail UVs, lightmap UVs, normals, and the overhead sloped bulkhead (`Z > 12.853`)
+/// without touching retail game files on disk.
+fn clip_207tel_ring_doorway(geom: &mut Geometry, to_world: Mat4) {
+    const CUT_X_MIN: f32 = 27.18;
+    const CUT_X_MAX: f32 = 30.42;
+    const CUT_Y_MIN: f32 = -20.45;
+    const CUT_Y_MAX: f32 = -19.45;
+    const CUT_Z_MAX: f32 = 12.90;
+
+    #[derive(Clone, Copy)]
+    struct Vert {
+        pos: [f32; 3],
+        nrm: [f32; 3],
+        uv0: [f32; 2],
+        uv1: [f32; 2],
+        wx: f32,
+    }
+
+    let lerp_v = |a: Vert, b: Vert, t: f32| -> Vert {
+        let mut n = Vec3::new(
+            a.nrm[0] + t * (b.nrm[0] - a.nrm[0]),
+            a.nrm[1] + t * (b.nrm[1] - a.nrm[1]),
+            a.nrm[2] + t * (b.nrm[2] - a.nrm[2]),
+        );
+        if n.length_squared() > 1e-8 {
+            n = n.normalize();
+        }
+        Vert {
+            pos: [
+                a.pos[0] + t * (b.pos[0] - a.pos[0]),
+                a.pos[1] + t * (b.pos[1] - a.pos[1]),
+                a.pos[2] + t * (b.pos[2] - a.pos[2]),
+            ],
+            nrm: n.to_array(),
+            uv0: [a.uv0[0] + t * (b.uv0[0] - a.uv0[0]), a.uv0[1] + t * (b.uv0[1] - a.uv0[1])],
+            uv1: [a.uv1[0] + t * (b.uv1[0] - a.uv1[0]), a.uv1[1] + t * (b.uv1[1] - a.uv1[1])],
+            wx: a.wx + t * (b.wx - a.wx),
+        }
+    };
+
+    let clip_halfspace = |poly: &[Vert], plane_x: f32, keep_le: bool| -> Vec<Vert> {
+        if poly.is_empty() {
+            return Vec::new();
+        }
+        let inside = |v: Vert| if keep_le { v.wx <= plane_x + 1e-4 } else { v.wx >= plane_x - 1e-4 };
+        let mut out = Vec::with_capacity(poly.len() + 1);
+        for i in 0..poly.len() {
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            let ia = inside(a);
+            let ib = inside(b);
+            if ia {
+                out.push(a);
+            }
+            if ia != ib {
+                let denom = b.wx - a.wx;
+                if denom.abs() > 1e-6 {
+                    let t = ((plane_x - a.wx) / denom).clamp(0.0, 1.0);
+                    out.push(lerp_v(a, b, t));
+                }
+            }
+        }
+        out
+    };
+
+    let mut new_indices = Vec::with_capacity(geom.indices.len() + 48);
+    let mut clipped_any = false;
+    for tri in geom.indices.chunks_exact(3) {
+        let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        let w = [i0, i1, i2].map(|i| to_world.transform_point3(Vec3::from(geom.positions[i])));
+        let in_wall_strip = w.iter().all(|p| p.y >= CUT_Y_MIN && p.y <= CUT_Y_MAX && p.z <= CUT_Z_MAX)
+            && w.iter().map(|p| p.x).fold(f32::INFINITY, f32::min) < CUT_X_MAX - 1e-3
+            && w.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max) > CUT_X_MIN + 1e-3;
+        if !in_wall_strip {
+            new_indices.extend_from_slice(tri);
+            continue;
+        }
+        clipped_any = true;
+        let poly: [Vert; 3] = [0, 1, 2].map(|k| {
+            let i = [i0, i1, i2][k];
+            Vert {
+                pos: geom.positions[i],
+                nrm: geom.normals[i],
+                uv0: geom.uv0[i],
+                uv1: geom.uv1[i],
+                wx: w[k].x,
+            }
+        });
+        for (plane_x, keep_le) in [(CUT_X_MIN, true), (CUT_X_MAX, false)] {
+            let clipped = clip_halfspace(&poly, plane_x, keep_le);
+            if clipped.len() >= 3 {
+                let base_v = geom.positions.len() as u32;
+                for v in &clipped {
+                    geom.positions.push(v.pos);
+                    geom.normals.push(v.nrm);
+                    geom.uv0.push(v.uv0);
+                    geom.uv1.push(v.uv1);
+                }
+                for k in 1..(clipped.len() - 1) {
+                    new_indices.extend_from_slice(&[base_v, base_v + k as u32, base_v + (k + 1) as u32]);
+                }
+            }
+        }
+    }
+    if clipped_any {
+        geom.indices = new_indices;
+    }
+}
+
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    #[test]
+    fn clip_207tel_ring_doorway_cuts_opening_and_preserves_overhead_bulkhead() {
+        let mut geom = Geometry {
+            positions: vec![
+                // Vertical north wall quad spanning X = 24.09..30.84, Y = -19.524, Z = 11.006..12.853
+                [24.094, -19.524, 11.006],
+                [30.844, -19.524, 11.006],
+                [30.844, -19.524, 12.853],
+                [24.094, -19.524, 12.853],
+                // Overhead sloped bulkhead above Z = 12.853 (MUST remain completely untouched!)
+                [24.094, -19.638, 12.853],
+                [30.844, -19.638, 12.853],
+                [30.841, -20.398, 14.462],
+                [24.094, -20.402, 14.462],
+            ],
+            normals: vec![[0.0, -1.0, 0.0]; 8],
+            uv0: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            uv1: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+        };
+        clip_207tel_ring_doorway(&mut geom, Mat4::IDENTITY);
+        // Every remaining wall triangle with Z <= 12.90 must lie strictly left (<= 27.18) or right (>= 30.42)!
+        let mut wall_left = 0usize;
+        let mut wall_right = 0usize;
+        let mut bulkhead = 0usize;
+        for tri in geom.indices.chunks_exact(3) {
+            let pts = [tri[0], tri[1], tri[2]].map(|i| geom.positions[i as usize]);
+            let max_z = pts.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+            if max_z > 13.0 {
+                bulkhead += 1;
+                continue;
+            }
+            let min_x = pts.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            let max_x = pts.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                max_x <= 27.181 || min_x >= 30.419,
+                "doorway aperture (27.18..30.42) must be completely clear, got tri X=[{min_x:.3}..{max_x:.3}]"
+            );
+            if max_x <= 27.181 {
+                wall_left += 1;
+            } else {
+                wall_right += 1;
+            }
+        }
+        assert_eq!(bulkhead, 2, "sloped overhead bulkhead triangles must remain intact");
+        assert!(wall_left >= 2 && wall_right >= 2, "both left and right wall segments must remain");
+    }
 
     fn ascii_model(name: &str, anims: &[(&str, f32)]) -> Rc<Model> {
         let mut src = format!(

@@ -2635,6 +2635,45 @@ impl PlaySim {
         }
         let Some(area) = self.runner.server.area.as_ref() else { return false };
         let mut changed = false;
+        // Reconcile any newly spawned simulation doors (e.g. `207tel`'s flush bidirectional
+        // `pr_tel_ring_dr` spawned by `ensure_phase_a()` after a classic-init `rematch`) with
+        // their matching `Scene` `ObjectKind::Door` instance before hiding stale instances.
+        let unbound_doors: Vec<(u32, Vec3, u8)> = area
+            .list
+            .iter()
+            .filter(|oid| !self.doors.contains_key(&oid.0))
+            .filter_map(|&oid| match area.get(oid) {
+                Some(Thing::Door(d)) => Some((oid.0, Vec3::from(d.object.position()), d.current_open_state)),
+                _ => None,
+            })
+            .collect();
+        for (did, at, cur_state) in unbound_doors {
+            let taken: HashSet<usize> = self.doors.values().map(|&(i, _)| i).collect();
+            if let Some((inst_idx, _)) = scene
+                .instances
+                .iter()
+                .enumerate()
+                .filter(|(i, inst)| {
+                    inst.attach.is_none()
+                        && inst.placed.kind == ObjectKind::Door
+                        && !taken.contains(i)
+                        && Vec3::from(inst.placed.position).distance(at) < 0.05
+                })
+                .min_by(|(_, a), (_, b)| {
+                    Vec3::from(a.placed.position)
+                        .distance(at)
+                        .total_cmp(&Vec3::from(b.placed.position).distance(at))
+                })
+            {
+                self.stale_scene_instances.retain(|&idx| idx != inst_idx);
+                if scene.instances[inst_idx].hidden {
+                    scene.instances[inst_idx].hidden = false;
+                    changed = true;
+                }
+                self.doors.insert(did, (inst_idx, cur_state));
+                self.doors_need_snap = true;
+            }
+        }
         for inst_idx in self.stale_scene_instances.drain(..) {
             if scene.hide_object(inst_idx) > 0 {
                 changed = true;
@@ -6008,15 +6047,16 @@ mod tests {
         }
     }
 
-    /// Round 10 `#491` Defect 3c adversarial regression test (caught on real user save `000020 - Game19`):
-    /// When a legacy `207tel` save already has `pr_tel_ring_rm` at `[28.5, -10.2, 10.20]` and
-    /// `pr_tel_ring_ex` at `[28.5, -15.8, 10.20]` in `Scene`, running `ensure_phase_a()` +
+    /// Round 10 `#491` Defect 3c adversarial regression test (updated for the flush bidirectional
+    /// `DOR_TEL14` door `pr_tel_ring_dr` & relocated Octagon `TEL_RING_CENTER`):
+    /// When a legacy `207tel` save has `pr_tel_ring_rm` at `[28.5, -10.2, 10.20]` (or `[28.5, -2.5, 10.20]`)
+    /// and legacy `pr_tel_ring_en` / `pr_tel_ring_ex` static doors in `Scene`, running `ensure_phase_a()` +
     /// `rematch()` + `sync_area_placeables()` (in EITHER order!) MUST:
-    /// 1. Bind migrated placeables by exact `ObjectId` and move them cleanly via `scene.set_transform`
-    ///    to `[28.5, -2.5, 10.20]` & `[28.5, -10.35, 10.20]` with **EXACTLY 1** visible `pr_tel_ring_room`
-    ///    and **EXACTLY 1** visible `pr_tel_ring_ex` (**0** duplicate ghost rings at legacy coords!).
-    /// 2. Hide any purged/unmatched ghost placeables (e.g. legacy `pr_holonet_term`).
-    /// 3. Pass cleanly on the actual real user save `000020 - Game19` (read-only) if present!
+    /// 1. Relocate `pr_tel_ring_room` cleanly to `TEL_RING_CENTER` with **EXACTLY 1** visible room
+    ///    and **0** ghost duplicates at legacy coords.
+    /// 2. Purge/hide ALL legacy `pr_ring_door` / `pr_holonet_term` ghost placeables (0 visible!).
+    /// 3. Preserve **EXACTLY 1** real `DOR_TEL14` door (`pr_tel_ring_dr`) at `TEL_RING_DOOR_POS`.
+    /// 4. Pass cleanly on the actual real user save `000020 - Game19` (read-only) if present!
     #[test]
     fn round10_legacy_207tel_ring_save_migration_moves_placeables_with_zero_ghost_duplicates() {
         let Some(game) = install() else { return };
@@ -6029,27 +6069,23 @@ mod tests {
         sim.ensure_phase_a();
         sim.sync_area_placeables(&mut scene);
 
-        let find_plc = |s: &PlaySim, tag: &[u8]| -> u32 {
-            s.runner
-                .server
-                .area
-                .as_ref()
-                .unwrap()
-                .list
-                .iter()
-                .find_map(|&oid| match s.runner.server.area.as_ref()?.get(oid) {
-                    Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tag) => Some(oid.0),
-                    _ => None,
-                })
-                .expect("expected 207tel placeable")
-        };
-        let rm_id = find_plc(&sim, b"pr_tel_ring_rm");
-        let ex_id = find_plc(&sim, tsl_sim::phase_a::TAG_TEL_RING_EXIT);
+        let rm_id = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .list
+            .iter()
+            .find_map(|&oid| match sim.runner.server.area.as_ref()?.get(oid) {
+                Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm") => Some(oid.0),
+                _ => None,
+            })
+            .expect("expected 207tel pr_tel_ring_rm placeable");
         let rm_inst = *sim.placeables.get(&rm_id).expect("rm in scene");
-        let ex_inst = *sim.placeables.get(&ex_id).expect("ex in scene");
 
-        // Inject a purged legacy ghost placeable (`pr_holonet_term`, absent from `area.objects`) into `Scene`!
-        let mut ghost_plc = match sim.runner.server.area.as_ref().unwrap().get(ObjectId(ex_id)) {
+        // Inject purged legacy ghost placeables (`pr_holonet_term` + legacy `pr_ring_door`, absent from `area.objects`) into `Scene`!
+        let mut ghost_plc = match sim.runner.server.area.as_ref().unwrap().get(ObjectId(rm_id)) {
             Some(Thing::Placeable(p)) => p.as_ref().clone(),
             _ => unreachable!(),
         };
@@ -6064,10 +6100,16 @@ mod tests {
         let ghost_inst = scene.add_sim_placeable(&ghost_plc).expect("add legacy ghost placeable");
         scene.instances[ghost_inst].placed.template = "pr_holonet_kiosk".to_string();
 
-        let old_rm = [28.5f32, -10.2, 10.20];
-        let old_ex = [28.5f32, -15.8, 10.20];
+        let mut ghost_door_plc = ghost_plc.clone();
+        ghost_door_plc.object.id = ObjectId(0x00ff_9998);
+        ghost_door_plc.object.tag = b"pr_tel_ring_ex".to_vec();
+        ghost_door_plc.object.set_position([28.5f32, -15.8, 10.20].map(f32::to_bits), true);
+        let ghost_door_inst = scene.add_sim_placeable(&ghost_door_plc).expect("add legacy pr_ring_door ghost");
+        scene.instances[ghost_door_inst].placed.template = "pr_ring_door".to_string();
+
+        let old_rm = [28.5f32, -2.5, 10.20];
         let new_rm = Vec3::from(tsl_sim::phase_a::TEL_RING_CENTER);
-        let new_ex = Vec3::from(tsl_sim::phase_a::TEL_RING_EXIT_DOOR);
+        let new_door = Vec3::from(tsl_sim::phase_a::TEL_RING_DOOR_POS);
 
         let verify_zero_ghosts = |sc: &Scene, label: &str| {
             let visible_rooms: Vec<Vec3> = sc
@@ -6091,39 +6133,45 @@ mod tests {
                 "{label}: ZERO ghost pr_tel_ring_room allowed at legacy {old_rm:?}"
             );
 
-            // Exit door (`pr_ring_door` north of the Cantina wall, y > -18.0) must be unique at `TEL_RING_EXIT_DOOR`!
-            let visible_exits: Vec<Vec3> = sc
+            // ZERO legacy static `pr_ring_door` placeables anywhere!
+            let visible_legacy_doors: Vec<Vec3> = sc
+                .instances
+                .iter()
+                .filter(|i| !i.hidden && i.attach.is_none() && i.placed.template.eq_ignore_ascii_case("pr_ring_door"))
+                .map(|i| Vec3::from(i.placed.position))
+                .collect();
+            assert!(
+                visible_legacy_doors.is_empty(),
+                "{label}: ZERO legacy pr_ring_door placeables allowed, got {visible_legacy_doors:?}"
+            );
+
+            // EXACTLY 1 real `DOR_TEL14` door (`pr_tel_ring_dr`) at `TEL_RING_DOOR_POS`!
+            let visible_real_doors: Vec<Vec3> = sc
                 .instances
                 .iter()
                 .filter(|i| {
                     !i.hidden
                         && i.attach.is_none()
-                        && i.placed.template.eq_ignore_ascii_case("pr_ring_door")
-                        && i.placed.position[1] > -18.0
+                        && i.placed.kind == tsl_render::area::ObjectKind::Door
+                        && i.placed.template.eq_ignore_ascii_case("pr_tel_ring_dr")
                 })
                 .map(|i| Vec3::from(i.placed.position))
                 .collect();
             assert_eq!(
-                visible_exits.len(),
+                visible_real_doors.len(),
                 1,
-                "{label}: MUST have EXACTLY 1 visible pr_tel_ring_ex north of Cantina wall (zero ghosts!), got {visible_exits:?}"
+                "{label}: MUST have EXACTLY 1 real DOR_TEL14 door pr_tel_ring_dr, got {visible_real_doors:?}"
             );
             assert!(
-                visible_exits[0].distance(new_ex) < 0.05,
-                "{label}: pr_tel_ring_ex must be at {new_ex:?}, got {:?}",
-                visible_exits[0]
-            );
-            assert!(
-                !visible_exits.iter().any(|p| p.distance(Vec3::from(old_ex)) < 1.0),
-                "{label}: ZERO ghost pr_tel_ring_ex allowed at legacy {old_ex:?}"
+                visible_real_doors[0].distance(new_door) < 0.05,
+                "{label}: pr_tel_ring_dr must be at {new_door:?}, got {:?}",
+                visible_real_doors[0]
             );
         };
 
         // Path A: Server migrates BEFORE `rematch` (`ensure_phase_a` -> `rematch` -> `sync_area_placeables`).
         sim.runner.set_position(rm_id, old_rm);
-        sim.runner.set_position(ex_id, old_ex);
         scene.set_transform(rm_inst, Vec3::from(old_rm), 0.0);
-        scene.set_transform(ex_inst, Vec3::from(old_ex), 0.0);
         sim.ensure_phase_a();
         sim.rematch(&scene, sim.pc_instance);
         sim.sync_area_placeables(&mut scene);
@@ -6132,19 +6180,21 @@ mod tests {
             scene.instances[ghost_inst].hidden,
             "Path A: purged unmatched ghost placeable pr_holonet_term MUST be hidden!"
         );
+        assert!(
+            scene.instances[ghost_door_inst].hidden,
+            "Path A: purged legacy pr_ring_door ghost MUST be hidden!"
+        );
 
         // Path B: `rematch` runs BEFORE `ensure_phase_a` (`PlaySim::new` order -> `sync_area_placeables`).
         sim.runner.set_position(rm_id, old_rm);
-        sim.runner.set_position(ex_id, old_ex);
         scene.set_transform(rm_inst, Vec3::from(old_rm), 0.0);
-        scene.set_transform(ex_inst, Vec3::from(old_ex), 0.0);
         sim.rematch(&scene, sim.pc_instance);
         sim.ensure_phase_a();
         sim.sync_area_placeables(&mut scene);
         verify_zero_ghosts(&scene, "Path B (rematch -> ensure_phase_a -> sync)");
 
         // Path C: Real user save `000020 - Game19` (read-only) if present on disk!
-        let game19 = game.join("saves").join("000020 - Game19");
+        let game19 = crate::default_user_saves_dir().join("000020 - Game19");
         if game19.is_dir() {
             let save = tsl_formats::save::Save::open(&game19).expect("open Game19");
             let module = save.info.as_ref().expect("savenfo").last_module.to_ascii_lowercase();

@@ -170,13 +170,19 @@ impl ResHost {
         gui_dialog::bytes_of(&self.talk_text(strref))
     }
 
-    /// A texture by name, or a .tga or .tpc file by its path (a backdrop).
+    /// A texture by name (checking runtime in-memory overrides first), or a .tga or .tpc file by its path (a backdrop).
     pub(crate) fn texture(&mut self, name: &str) -> Option<Rc<LoadedTexture>> {
-        if !name.contains(['/', '\\', ':']) {
-            return self.res.texture(name);
-        }
         if let Some(t) = self.files.get(name) {
             return t.clone();
+        }
+        if !name.contains(['/', '\\', ':']) {
+            let lower = name.to_ascii_lowercase();
+            if lower != name
+                && let Some(t) = self.files.get(&lower)
+            {
+                return t.clone();
+            }
+            return self.res.texture(name);
         }
         let path = Path::new(name);
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("tga").to_ascii_lowercase();

@@ -1727,9 +1727,19 @@ mod tests {
     /// 2. Proves `use_door_ahead` on `pr_tel_ring_ex` teleports BOTH `play.player.pos` AND server Exile
     ///    cleanly back to `TEL_CANTINA_RETURN` (`[28.5, -22.3, 10.20]`) EVEN WHILE the player holds
     ///    `input = Vec2::new(0.0, -1.0)` AND has an active `play.route = Some(...)`!
-    /// 3. Proves Jax Vorn's dialogue exit script (`S_UFC_RING_RET` running outside `sim.frame`) ALSO
-    ///    snaps BOTH `play.player.pos` AND server Exile back to `TEL_CANTINA_RETURN` without being
-    ///    overwritten back inside the ring by `sync_player`!
+    /// End-to-end proof for the flush, normal-opening, bidirectional `207tel` Dueling Ring door
+    /// (`pr_tel_ring_dr` / retail `DOR_TEL14`) and stitched cross-room walkmesh:
+    /// 1. Zero legacy static teleport placeables (`pr_tel_ring_en` / `pr_tel_ring_ex`) exist;
+    ///    `pr_tel_ring_dr` is a real animated `Thing::Door` bound in `PlaySim::doors`.
+    /// 2. `pr_tel_ring_room` NEVER blocks LOS (`sees`) or mouse picking (`pick_steps`) to
+    ///    `pr_tel_ring_dr` from EITHER the Cantina side OR the Ring side.
+    /// 3. Closed `pr_tel_ring_dr` physically blocks `W` walk-through; pressing `E` (`use_door_ahead`)
+    ///    opens `pr_tel_ring_dr` cleanly from the Cantina side so holding `W` literally walks
+    ///    straight through the open doorway into the Octagon Ring; closing & re-opening via `E`
+    ///    from the Ring side works symmetrically so holding `W` south literally walks straight back
+    ///    out into the Cantina Swoop Lounge with zero teleport jank!
+    /// 4. Jax Vorn's dialogue exit script (`S_UFC_RING_RET`) STILL snaps both client & server Exile
+    ///    back to `TEL_CANTINA_RETURN` even with stick drift held.
     #[test]
     fn round10_207tel_ring_exit_succeeds_with_held_input_active_route_and_room_shell_transparent() {
         let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
@@ -1755,16 +1765,22 @@ mod tests {
         ui.sim.ensure_phase_a();
         let _ = ui.sim.sync_area_placeables(&mut scene);
 
-        // Find `pr_tel_ring_ex` & `pr_tel_ann` in `207tel` server area.
-        let (exit_id, exit_pos, ann_id, has_room_shell) = {
+        // Find real `pr_tel_ring_dr` Door & `pr_tel_ann` in `207tel` server area; verify ZERO legacy placeable doors.
+        let (door_id, door_pos, ann_id, has_room_shell) = {
             let sarea = ui.sim.runner.server.area.as_ref().expect("207tel server area");
-            let mut ex = None;
+            let mut dr = None;
             let mut ann = None;
             let mut shell = false;
             for id in &sarea.list {
                 match sarea.objects.get(id) {
-                    Some(tsl_sim::Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_RING_EXIT) => {
-                        ex = Some((id.0, Vec3::from(p.object.position())));
+                    Some(tsl_sim::Thing::Door(d)) if d.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_RING_DOOR) => {
+                        dr = Some((id.0, Vec3::from(d.object.position())));
+                    }
+                    Some(tsl_sim::Thing::Placeable(p))
+                        if p.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_RING_ENTRY)
+                            || p.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_RING_EXIT) =>
+                    {
+                        panic!("Legacy static teleport placeable {:?} must NOT exist in 207tel!", String::from_utf8_lossy(&p.object.tag));
                     }
                     Some(tsl_sim::Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm") => {
                         shell = true;
@@ -1775,40 +1791,44 @@ mod tests {
                     _ => {}
                 }
             }
-            let (eid, epos) = ex.expect("pr_tel_ring_ex must exist in 207tel");
-            (eid, epos, ann.expect("pr_tel_ann must exist in 207tel"), shell)
+            let (did, dpos) = dr.expect("real DOR_TEL14 door pr_tel_ring_dr must exist in 207tel");
+            (did, dpos, ann.expect("pr_tel_ann must exist in 207tel"), shell)
         };
         assert!(has_room_shell, "pr_tel_ring_rm room shell must exist in 207tel");
+        assert!(
+            ui.sim.instance_of_object(door_id).is_some(),
+            "pr_tel_ring_dr ({door_id:#x}) MUST be bound to a Scene door instance in PlaySim::doors!"
+        );
         assert!(
             scene.instances.iter().any(tsl_render::pick::is_room_shell_placeable),
             "pr_tel_ring_room must be materialized and identified as a transparent room-shell placeable"
         );
 
-        // 1. Enter the ring via `walk_into_telos_dueling_ring` and advance 2 frames so Exile lands inside.
         let dt = 1.0 / 30.0;
         let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
         play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
-        tsl_sim::phase_a::walk_into_telos_dueling_ring(&mut ui.sim.runner);
-        for _ in 0..3 {
-            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
-            play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
-        }
-        let entry_land = Vec3::from(tsl_sim::phase_a::TEL_RING_ENTRY_LAND);
-        assert!(
-            (play.player.pos - entry_land).truncate().length() < 0.5,
-            "walk_into_telos_dueling_ring must land Exile at TEL_RING_ENTRY_LAND ({entry_land:?}), got {:?}",
-            play.player.pos
-        );
 
-        // 2. Verify `pr_tel_ring_room` NEVER blocks LOS (`hud_builders_sim::sees`) OR mouse pick (`pick::pick_steps`)!
-        {
+        // 1. Verify `pr_tel_ring_room` NEVER blocks LOS (`sees`) OR mouse pick (`pick_steps`)
+        //    to `pr_tel_ring_dr` from EITHER the Cantina side OR the Ring side!
+        for (side_label, eye_pos, ray_from, ray_to) in [
+            (
+                "Cantina side",
+                Vec3::new(door_pos.x, door_pos.y - 1.60, door_pos.z),
+                door_pos + Vec3::new(0.0, -2.0, 1.4),
+                door_pos + Vec3::new(0.0, 0.5, 1.2),
+            ),
+            (
+                "Ring side",
+                Vec3::new(door_pos.x, door_pos.y + 1.80, door_pos.z),
+                door_pos + Vec3::new(0.0, 2.2, 1.4),
+                door_pos + Vec3::new(0.0, -0.5, 1.2),
+            ),
+        ] {
             let sarea = ui.sim.runner.server.area.as_ref().unwrap();
             assert!(
-                crate::hud_builders_sim::sees(&ui.sim, Some(&scene), &sarea.walkmesh, (ui.sim.pc, play.player.pos), exit_id),
-                "gobs_hit LOS from inside the ring to pr_tel_ring_ex MUST NOT be blocked by pr_tel_ring_room!"
+                crate::hud_builders_sim::sees(&ui.sim, Some(&scene), &sarea.walkmesh, (ui.sim.pc, eye_pos), door_id),
+                "{side_label}: LOS to pr_tel_ring_dr MUST NOT be blocked by pr_tel_ring_room!"
             );
-            let ray_from = exit_pos + Vec3::new(0.0, 2.5, 1.6);
-            let ray_to = exit_pos + Vec3::new(0.0, -0.5, 1.1);
             let leader = crate::play_input::active_leader(&ui.sim);
             let object_of = |i: usize| {
                 ui.sim
@@ -1819,69 +1839,133 @@ mod tests {
             let (picked, _, steps) = tsl_render::pick::pick_steps(&scene, &sarea.walkmesh, ray_from, ray_to, play.instance, &object_of);
             assert_eq!(
                 picked,
-                Some(exit_id),
-                "mouse_segment pick toward pr_tel_ring_ex inside the cage MUST pick exit_id ({exit_id:#x}), not be stolen by pr_tel_ring_room! steps={steps:?}"
+                Some(door_id),
+                "{side_label}: mouse_segment pick toward pr_tel_ring_dr MUST pick door_id ({door_id:#x}), not be stolen by pr_tel_ring_room! steps={steps:?}"
             );
         }
 
-        // 3. Stand right in front of `pr_tel_ring_ex`, face South toward it, arm BOTH an active
-        //    `play.route = Some(...)` AND held stick `input = Vec2::new(0.0, -1.0)`, then trigger `use_door_ahead`!
-        let stand = Vec3::new(exit_pos.x, exit_pos.y + 1.15, exit_pos.z);
-        play.player.pos = stand;
-        play.player.facing = -std::f32::consts::FRAC_PI_2;
-        ui.sim.jump_player(stand);
-        ui.sim.sync_player(stand, play.player.facing);
-        play.route = Some(tsl_render::player::Route {
-            points: vec![glam::Vec2::new(28.5, -3.0)],
-            request: None,
-            passed: 0,
-        });
+        // 2. Cantina -> Ring: closed door blocks `W`; pressing `E` opens `pr_tel_ring_dr`, then holding `W`
+        //    literally walks straight through the flush doorway into the Octagon Ring!
+        let cantina_stand = Vec3::new(door_pos.x, -21.15, door_pos.z);
+        play.player.pos = cantina_stand;
+        play.player.facing = std::f32::consts::FRAC_PI_2;
+        play.follow.look_yaw = 0.0; // degrees: 0° = North (+Y)
+        ui.sim.jump_player(cantina_stand);
+        ui.sim.sync_player(cantina_stand, play.player.facing);
 
-        let line = tsl_render::overlay::Overlay::use_door_ahead(&mut ui, &play)
-            .expect("use_door_ahead facing pr_tel_ring_ex must interact");
+        // While closed, walking North is blocked at the door!
+        for _ in 0..20 {
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            play.frame(&mut scene, glam::Vec2::new(0.0, 1.0), false, dt, true, ui.sim.runner.server.area.as_ref());
+        }
         assert!(
-            line.contains("Use") || line.contains("pr_tel_ring_ex") || line.contains("Exit"),
-            "Unexpected use_door_ahead result on pr_tel_ring_ex: {line}"
+            play.player.pos.y < -19.5,
+            "Closed pr_tel_ring_dr MUST block walking North into the ring, got {:?}",
+            play.player.pos
         );
 
-        let cantina_ret = Vec3::from(tsl_sim::phase_a::TEL_CANTINA_RETURN);
-        let mut exited = false;
-        for _ in 0..16 {
+        // Press `E` (`use_door_ahead`) facing North from Cantina side -> opens `pr_tel_ring_dr`!
+        let open_line = tsl_render::overlay::Overlay::use_door_ahead(&mut ui, &play)
+            .expect("use_door_ahead facing pr_tel_ring_dr from Cantina side must interact");
+        assert!(
+            open_line.contains("pr_tel_ring_dr") && open_line.contains("asked to open"),
+            "Expected Cantina-side E to open pr_tel_ring_dr, got: {open_line}"
+        );
+        for _ in 0..45 {
             let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
-            // ADVERSARIAL: Hold non-zero movement input EVERY frame during exit!
-            play.frame(&mut scene, glam::Vec2::new(0.0, -1.0), false, dt, true, ui.sim.runner.server.area.as_ref());
-            if play.player.pos.y < -19.0 {
-                exited = true;
+            play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+        }
+        let open_state_cantina = match ui.sim.runner.server.area.as_ref().unwrap().get(tsl_world::ObjectId(door_id)) {
+            Some(tsl_sim::Thing::Door(d)) => d.open_state,
+            _ => 0,
+        };
+        assert_ne!(open_state_cantina, 0, "pr_tel_ring_dr MUST commit open after Cantina-side E!");
+
+        // Now hold `W` forward (North) -> Exile LITERALLY walks straight through the open door into the Ring!
+        play.follow.look_yaw = 0.0;
+        play.player.facing = std::f32::consts::FRAC_PI_2;
+        for _ in 0..60 {
+            play.follow.look_yaw = 0.0;
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            play.frame(&mut scene, glam::Vec2::new(0.0, 1.0), false, dt, true, ui.sim.runner.server.area.as_ref());
+            if play.player.pos.y > -16.8 {
                 break;
             }
         }
         assert!(
-            exited,
-            "use_door_ahead on pr_tel_ring_ex MUST teleport play.player.pos to TEL_CANTINA_RETURN ({cantina_ret:?}) even with held input & active route! stuck at {:?}",
+            play.player.pos.y > -17.0,
+            "Holding W through OPEN pr_tel_ring_dr MUST walk Exile straight into Octagon Ring (y > -17.0), stuck at {:?}",
             play.player.pos
         );
-        assert!(play.route.is_none(), "Server teleport must clear stale play.route");
 
-        // Advance 5 calm frames to verify `sync_player` NEVER snaps Exile back inside the ring!
-        for _ in 0..5 {
+        // 3. Ring -> Cantina (bidirectional!): turn South, close AND re-open `pr_tel_ring_dr` from inside
+        //    the Ring via `use_door_ahead`, then hold `W` South to literally walk back into the Cantina!
+        let ring_stand = Vec3::new(door_pos.x, -17.65, door_pos.z);
+        play.player.pos = ring_stand;
+        play.player.facing = -std::f32::consts::FRAC_PI_2;
+        play.follow.look_yaw = 180.0; // degrees: 180° = South (-Y)
+        ui.sim.jump_player(ring_stand);
+        ui.sim.sync_player(ring_stand, play.player.facing);
+
+        let close_line = tsl_render::overlay::Overlay::use_door_ahead(&mut ui, &play)
+            .expect("use_door_ahead facing open pr_tel_ring_dr from Ring side must close");
+        assert!(
+            close_line.contains("pr_tel_ring_dr") && close_line.contains("asked to close"),
+            "Expected Ring-side E on open door to close pr_tel_ring_dr, got: {close_line}"
+        );
+        for _ in 0..45 {
             let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
             play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
         }
+        let state_closed = match ui.sim.runner.server.area.as_ref().unwrap().get(tsl_world::ObjectId(door_id)) {
+            Some(tsl_sim::Thing::Door(d)) => d.open_state,
+            _ => 99,
+        };
+        assert_eq!(state_closed, 0, "pr_tel_ring_dr MUST commit closed after Ring-side E!");
+
+        // Re-open from Ring side via `E`!
+        let reopen_line = tsl_render::overlay::Overlay::use_door_ahead(&mut ui, &play)
+            .expect("use_door_ahead facing closed pr_tel_ring_dr from Ring side must open");
+        assert!(
+            reopen_line.contains("pr_tel_ring_dr") && reopen_line.contains("asked to open"),
+            "Expected Ring-side E on closed door to open pr_tel_ring_dr, got: {reopen_line}"
+        );
+        for _ in 0..45 {
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+        }
+        let state_reopened = match ui.sim.runner.server.area.as_ref().unwrap().get(tsl_world::ObjectId(door_id)) {
+            Some(tsl_sim::Thing::Door(d)) => d.open_state,
+            _ => 0,
+        };
+        assert_ne!(state_reopened, 0, "pr_tel_ring_dr MUST commit open again from Ring side!");
+
+        // Hold `W` South -> Exile LITERALLY walks straight out of the Octagon back into the Cantina Lounge!
+        play.player.facing = -std::f32::consts::FRAC_PI_2;
+        for _ in 0..60 {
+            play.follow.look_yaw = 180.0;
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            play.frame(&mut scene, glam::Vec2::new(0.0, 1.0), false, dt, true, ui.sim.runner.server.area.as_ref());
+            if play.player.pos.y < -20.8 {
+                break;
+            }
+        }
         let srv_after = ui.sim.position(ui.sim.pc).expect("server pc pos");
         assert!(
-            play.player.pos.y < -19.5 && srv_after.y < -19.5,
-            "Exile must remain cleanly in Cantina Lounge after ring exit (client={:?}, server={srv_after:?})",
+            play.player.pos.y < -20.5 && srv_after.y < -20.5,
+            "Holding W South through OPEN pr_tel_ring_dr MUST walk Exile back into Cantina (client={:?}, server={srv_after:?})",
             play.player.pos
         );
 
-        // 4. Verify Jax Vorn dialogue exit (`S_UFC_RING_RET` running outside `sim.frame`) ALSO
+        // 4. Verify Jax Vorn dialogue exit (`S_UFC_RING_RET` running outside `sim.frame`) STILL
         //    teleports cleanly back to `TEL_CANTINA_RETURN` even with stick drift held!
+        let cantina_ret = Vec3::from(tsl_sim::phase_a::TEL_CANTINA_RETURN);
         tsl_sim::phase_a::walk_into_telos_dueling_ring(&mut ui.sim.runner);
         for _ in 0..3 {
             let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
             play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
         }
-        assert!(play.player.pos.y > -12.0, "Re-entered ring cleanly, got {:?}", play.player.pos);
+        assert!(play.player.pos.y > -17.0, "Re-entered ring cleanly, got {:?}", play.player.pos);
         assert!(
             tsl_sim::phase_a::run_custom_dialogue_script(&mut ui.sim.runner, "pr_tel_ring_ret", ann_id).is_some(),
             "pr_tel_ring_ret (S_UFC_RING_RET) on Jax Vorn must succeed"
@@ -1898,45 +1982,51 @@ mod tests {
         );
     }
 
-    /// Round 10 `#501`/`#502` adversarial live save-rescue proof:
+    /// Round 10 `#501`/`#502` adversarial live save-rescue proof updated for the flush bidirectional
+    /// `DOR_TEL14` door (`pr_tel_ring_dr`):
     /// 1. Loads the ACTUAL user save `000020 - Game19` (read-only from `%LOCALAPPDATA%\ProjectRedemption\saves`
-    ///    when present — where raw saved Exile stood off-walkmesh at `[27.468, -12.078, 10.20]`!), plus
+    ///    when present — where raw saved Exile stood off-walkmesh at `[27.468, -12.078, 10.20]` with
+    ///    legacy `pr_tel_ring_en` / `pr_tel_ring_ex` static doors!), plus
     /// 2. Runs a deterministic synthetic `[27.468, -12.078, 10.20]` legacy ring save on retail `207tel` —
-    ///    proving in BOTH cases that `ensure_phase_a()` + `PlayUi::frame()` snaps BOTH `play.player.pos`
-    ///    AND `sim.position(sim.pc)` to `TEL_RING_ENTRY_LAND` (`[28.5, -8.3, 10.20]`), STAYS inside the
-    ///    Octagon across 10 frames, walks freely under held `W` (`delta > 0.5 m`), AND cleanly exits
-    ///    via `pr_tel_ring_ex` back to `TEL_CANTINA_RETURN` (`[28.5, -22.3, 10.20]`)!
+    ///    proving in BOTH cases that legacy static `pr_ring_door` placeables are purged (0 ghosts!),
+    ///    `pr_tel_ring_dr` exists and opens cleanly from inside the Ring, Exile stays safely walkable
+    ///    inside the relocated Octagon, walks freely under held `W`, AND literally walks straight back
+    ///    out through the open `pr_tel_ring_dr` door into the Cantina Swoop Lounge!
     #[test]
     fn round10_game19_legacy_ring_save_rescues_exile_into_octagon_walkable_and_exits_cleanly() {
         let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
             return;
         };
         let dt = 1.0 / 30.0;
-        let entry_land = Vec3::from(tsl_sim::phase_a::TEL_RING_ENTRY_LAND);
-        let cantina_ret = Vec3::from(tsl_sim::phase_a::TEL_CANTINA_RETURN);
 
-        // Helper verifying full post-rescue mobility + exit on an active `PlayUi` + `Play` + `Scene`!
         let verify_rescued_walk_and_exit =
             |ui: &mut crate::play_ui::PlayUi, play: &mut tsl_render::window::Play, scene: &mut tsl_render::scene::Scene, label: &str| {
-                // 1. Step 10 idle frames -> BOTH client & server Exile MUST land and STAY at TEL_RING_ENTRY_LAND!
+                // 0. Zero legacy `pr_ring_door` placeables in Scene; real `pr_tel_ring_dr` exists!
+                let ghost_ring_doors = scene
+                    .instances
+                    .iter()
+                    .filter(|i| !i.hidden && i.attach.is_none() && i.placed.template.eq_ignore_ascii_case("pr_ring_door"))
+                    .count();
+                assert_eq!(ghost_ring_doors, 0, "{label}: ZERO visible legacy pr_ring_door placeables allowed!");
+
+                // 1. Step 10 idle frames -> BOTH client & server Exile MUST stay inside the walkable Octagon!
                 for f in 0..10 {
                     let _ = ui.frame(dt, scene, Some(play), false);
                     play.frame(scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
                     let srv_pos = ui.sim.position(ui.sim.pc).expect("server pc pos");
                     assert!(
-                        (play.player.pos - entry_land).truncate().length() < 0.25
-                            && (srv_pos - entry_land).truncate().length() < 0.25,
-                        "{label} frame {f}: Exile must stay rescued at TEL_RING_ENTRY_LAND ({entry_land:?}), got client={:?} server={srv_pos:?}",
+                        tsl_sim::phase_a::is_inside_telos_ring_octagon(play.player.pos.to_array())
+                            && tsl_sim::phase_a::is_inside_telos_ring_octagon(srv_pos.to_array()),
+                        "{label} frame {f}: Exile must stay safely inside the walkable Octagon, got client={:?} server={srv_pos:?}",
                         play.player.pos
                     );
                 }
 
-                // 2. Hold `W` forward (North, into the center of the Octagon) for 15 frames (0.5 s):
-                //    MUST walk freely (> 0.5 m!) instead of being stuck off-walkmesh behind pr_ring_door!
+                // 2. Hold `W` forward (North) for 15 frames (0.5 s): MUST walk freely (> 0.5 m!)
                 let pos_before_walk = play.player.pos;
-                play.follow.look_yaw = std::f32::consts::FRAC_PI_2;
                 play.player.facing = std::f32::consts::FRAC_PI_2;
                 for _ in 0..15 {
+                    play.follow.look_yaw = 0.0;
                     let _ = ui.frame(dt, scene, Some(play), false);
                     play.frame(scene, glam::Vec2::new(0.0, 1.0), false, dt, true, ui.sim.runner.server.area.as_ref());
                 }
@@ -1947,32 +2037,40 @@ mod tests {
                     play.player.pos
                 );
 
-                // 3. Step to South exit gate & press E (`use_door_ahead`) -> MUST exit cleanly to TEL_CANTINA_RETURN!
-                let exit_pos = Vec3::from(tsl_sim::phase_a::TEL_RING_EXIT_DOOR);
-                let stand = Vec3::new(exit_pos.x, exit_pos.y + 1.15, exit_pos.z);
+                // 3. Step to South vestibule facing `pr_tel_ring_dr`, press `E` to open if closed,
+                //    then hold `W` South to literally walk back out into the Cantina Swoop Lounge!
+                let door_pos = Vec3::from(tsl_sim::phase_a::TEL_RING_DOOR_POS);
+                let stand = Vec3::new(door_pos.x, -17.65, door_pos.z);
                 play.player.pos = stand;
                 play.player.facing = -std::f32::consts::FRAC_PI_2;
+                play.follow.look_yaw = -std::f32::consts::FRAC_PI_2;
                 ui.sim.jump_player(stand);
                 ui.sim.sync_player(stand, play.player.facing);
-                let _line = Overlay::use_door_ahead(ui, play).expect("use_door_ahead on pr_tel_ring_ex");
-                let mut exited = false;
-                for _ in 0..16 {
+                let line = Overlay::use_door_ahead(ui, play).expect("use_door_ahead on pr_tel_ring_dr");
+                assert!(line.contains("pr_tel_ring_dr"), "{label}: expected E to target pr_tel_ring_dr, got {line}");
+                for _ in 0..45 {
                     let _ = ui.frame(dt, scene, Some(play), false);
                     play.frame(scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
-                    if play.player.pos.y < -19.5 {
-                        exited = true;
+                }
+                // Walk straight out South through the open door!
+                play.player.facing = -std::f32::consts::FRAC_PI_2;
+                for _ in 0..60 {
+                    play.follow.look_yaw = 180.0;
+                    let _ = ui.frame(dt, scene, Some(play), false);
+                    play.frame(scene, glam::Vec2::new(0.0, 1.0), false, dt, true, ui.sim.runner.server.area.as_ref());
+                    if play.player.pos.y < -20.8 {
                         break;
                     }
                 }
                 let srv_after = ui.sim.position(ui.sim.pc).expect("server pc after exit");
                 assert!(
-                    exited && srv_after.y < -19.5,
-                    "{label}: rescued Exile MUST cleanly exit via pr_tel_ring_ex to Cantina ({cantina_ret:?}), client={:?} server={srv_after:?}",
+                    play.player.pos.y < -20.5 && srv_after.y < -20.5,
+                    "{label}: rescued Exile MUST walk cleanly out through open pr_tel_ring_dr to Cantina, client={:?} server={srv_after:?}",
                     play.player.pos
                 );
             };
 
-        // CASE A: Deterministic synthetic `[27.468, -12.078, 10.20]` legacy ring save on retail `207tel`!
+        // CASE A: Deterministic synthetic legacy ring save (`Exile` stranded at old `[28.5, -2.5, 10.20]`)!
         {
             let mut res = tsl_render::resources::Resources::new(
                 &game,
@@ -1994,35 +2092,24 @@ mod tests {
             ui.sim.ensure_phase_a();
             let _ = ui.sim.sync_area_placeables(&mut scene);
 
-            // Rewind `pr_tel_ring_rm`, `pr_tel_ring_ex`, AND Exile to the exact `Game19` saved positions!
-            let trapped_pos = Vec3::new(27.468, -12.078, 10.200);
-            let (rm_id, ex_id) = {
+            // Rewind `pr_tel_ring_rm` AND Exile to the old `[28.5, -2.5, 10.20]` ring coords (outside new octagon!).
+            let trapped_pos = Vec3::new(28.5, -2.5, 10.200);
+            let rm_id = {
                 let sarea = ui.sim.runner.server.area.as_ref().unwrap();
-                let rm = sarea
+                sarea
                     .list
                     .iter()
                     .find_map(|&oid| match sarea.get(oid) {
                         Some(tsl_sim::Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm") => Some(oid.0),
                         _ => None,
                     })
-                    .unwrap();
-                let ex = sarea
-                    .list
-                    .iter()
-                    .find_map(|&oid| match sarea.get(oid) {
-                        Some(tsl_sim::Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_RING_EXIT) => Some(oid.0),
-                        _ => None,
-                    })
-                    .unwrap();
-                (rm, ex)
+                    .unwrap()
             };
-            ui.sim.runner.set_position(rm_id, [28.5, -10.2, 10.20]);
-            ui.sim.runner.set_position(ex_id, [28.5, -15.8, 10.20]);
+            ui.sim.runner.set_position(rm_id, [28.5, -2.5, 10.20]);
             ui.sim.runner.set_position(ui.sim.pc, trapped_pos.to_array());
             play.player.pos = trapped_pos;
-            // Now re-run `ensure_phase_a()` BEFORE Frame 1 (simulating `PlaySim::with_server` on save load!)
             ui.sim.ensure_phase_a();
-            verify_rescued_walk_and_exit(&mut ui, &mut play, &mut scene, "Synthetic Game19 [27.468,-12.078]");
+            verify_rescued_walk_and_exit(&mut ui, &mut play, &mut scene, "Synthetic legacy [28.5,-2.5]");
         }
 
         // CASE B: Real user save `000020 - Game19` (read-only from `%LOCALAPPDATA%\ProjectRedemption\saves`)!
@@ -2053,23 +2140,30 @@ mod tests {
                 ui.sim.ensure_phase_a();
                 ui.sim.load_hold(&mut scene, Some(&mut play));
                 let _ = ui.sim.sync_area_placeables(&mut scene);
+                // Verify companions trapped in legacy Game19 are rescued outside the closed ring on load!
+                for &cid in ui.sim.runner.server.party.creatures.iter().skip(1) {
+                    if let Some(cpos) = ui.sim.position(cid) {
+                        assert!(
+                            cpos.y < -19.8,
+                            "Real Game19 companion {cid:#x} must be rescued outside the closed ring on load, got {cpos:?}"
+                        );
+                    }
+                }
                 verify_rescued_walk_and_exit(&mut ui, &mut play, &mut scene, "Real User Save 000020 - Game19");
 
-                // Also verify zero duplicate ghost rings AND companions rescued out of ring on real Game19!
+                // Also verify zero duplicate ghost rings & 1 real DOR_TEL14 door on real Game19!
                 let visible_rooms = scene
                     .instances
                     .iter()
                     .filter(|i| !i.hidden && i.attach.is_none() && i.placed.template.eq_ignore_ascii_case("pr_tel_ring_room"))
                     .count();
                 assert_eq!(visible_rooms, 1, "Real Game19 must have EXACTLY 1 visible pr_tel_ring_room");
-                for &cid in ui.sim.runner.server.party.creatures.iter().skip(1) {
-                    if let Some(cpos) = ui.sim.position(cid) {
-                        assert!(
-                            cpos.y < -18.0,
-                            "Real Game19 companion {cid:#x} must be rescued outside the solo ring, got {cpos:?}"
-                        );
-                    }
-                }
+                let visible_doors = scene
+                    .instances
+                    .iter()
+                    .filter(|i| !i.hidden && i.attach.is_none() && i.placed.kind == tsl_render::area::ObjectKind::Door && i.placed.template.eq_ignore_ascii_case("pr_tel_ring_dr"))
+                    .count();
+                assert_eq!(visible_doors, 1, "Real Game19 must have EXACTLY 1 visible DOR_TEL14 door pr_tel_ring_dr");
             }
         }
     }
