@@ -257,12 +257,18 @@ fn faces_in_the_way(mesh: &RoomMesh, sweep: &Sweep, min_z: f32, max_z: f32, repo
                 }
             }
         }
-        let covers_start = (0..3).all(|k| {
-            let next = (k + 1) % 3;
-            let edge = sub(t[next], t[k]);
-            let normal = cross_up(sub(t[k], a));
-            dot(edge, normal) >= 0.0
-        });
+        // A zero-area vertical wall triangle (e.g. an open door leaf whose 3 vertices share one
+        // 2D line) has no horizontal footprint and cannot cover `start` seen from above; without
+        // this guard, a walker colinear with the vertical plane gets a false `Sweep2::Covers`
+        // (`kind = 2, detail = 3`) which disables wall sliding completely.
+        let area2d = r((w(t[1][0]) - w(t[0][0])) * (w(t[2][1]) - w(t[0][1])) - (w(t[1][1]) - w(t[0][1])) * (w(t[2][0]) - w(t[0][0])));
+        let covers_start = area2d.abs() > 1e-6
+            && (0..3).all(|k| {
+                let next = (k + 1) % 3;
+                let edge = sub(t[next], t[k]);
+                let normal = cross_up(sub(t[k], a));
+                dot(edge, normal) >= 0.0
+            });
         if covers_start {
             return Ok(if report { Sweep2::Covers } else { Sweep2::Blocked });
         }
@@ -309,9 +315,27 @@ fn report_for(mesh: &RoomMesh, sweep: &Sweep, nearest: Nearest, tri: &mut [Vec3;
     // corner.
     if nearest.corner || (q[0] == v[0] && q[1] == v[1] && !(q[2] == v[2])) {
         let along = r(w(dot(sub(p, a), sweep.along)) + w(1e-3f32));
-        let n1 = normalize(cross_up(sub(after, v)));
-        let n2 = normalize(cross_up(sub(v, q)));
-        let mut normal = normalize(add(n2, n1));
+        let c1 = cross_up(sub(after, v));
+        let c2 = cross_up(sub(v, q));
+        // Vertical edges (every door .dwk wall quad has strictly vertical edges where dx=dy=0)
+        // yield `cross_up([0, 0, dz]) == [0, 0, 0]`. `normalize([0,0,0])` returns `[1, 0, 0]` in
+        // `geometry.rs`, which would skew the door slide normal by 45°-90°; skip degenerate
+        // zero-length edge normals so door faces/jambs always slide cleanly!
+        let has1 = dot(c1, c1) > 1e-12;
+        let has2 = dot(c2, c2) > 1e-12;
+        let mut normal = match (has1, has2) {
+            (true, true) => normalize(add(normalize(c2), normalize(c1))),
+            (true, false) => normalize(c1),
+            (false, true) => normalize(c2),
+            (false, false) => {
+                let fn_xy = [face_normal[0], face_normal[1], 0.0];
+                if dot(fn_xy, fn_xy) > 1e-12 {
+                    normalize(fn_xy)
+                } else {
+                    normalize(sub(a, p))
+                }
+            }
+        };
         let back = scale(sweep.along, r(w(along) - w(radius)));
         if dot(UP, face_normal) <= 0.0 && dot(normal, face_normal) < 0.0 {
             normal = normal.map(|c| -c);
@@ -432,6 +456,7 @@ pub fn no_non_walk_polys_report(
             if local {
                 filled.stop = place.to_world(filled.stop);
                 filled.normal = place.rotate(filled.normal);
+                filled.face_normal = place.rotate(filled.face_normal);
                 filled.from = place.to_world(filled.from);
                 filled.to = place.to_world(filled.to);
             }
@@ -470,5 +495,66 @@ mod tests {
         assert!(!clear(&flat, [0.5, 2.5, 0.0], [1.8, 2.5, 0.0], -0.1, 2.1, 0.6));
         // Standing on it.
         assert!(!clear(&flat, [2.5, 2.4, 0.0], [2.5, 2.6, 0.0], -0.1, 2.1, 0.01));
+    }
+
+    /// Round 5 door-collision regression test:
+    /// 1. A rotated vertical door quad (`dx = dy = 0` vertical edges, like Peragus `dor_per01` and
+    ///    Harbinger `dor_har01` `.dwk` files) must report a clean world-space horizontal slide
+    ///    normal and rotated `face_normal`, NEVER skewed by `normalize([0,0,0]) == [1,0,0]`.
+    /// 2. A zero-area vertical open door leaf must NEVER return false `Sweep2::Covers` (`kind=2, detail=3`).
+    #[test]
+    fn vertical_door_leaf_does_not_skew_slide_normal_or_trigger_false_covers() {
+        use super::{WalkHitInfo, no_non_walk_polys_report};
+        use crate::test_mesh::{NONWALK, room};
+        use crate::{MaterialMasks, MeshRef, Placement, RoomMesh};
+
+        // Vertical quad in local space spanning X in [-1, 1], Y = 0, Z in [0, 2.5].
+        // Both triangles have strictly vertical edges (dx=dy=0) and zero 2D XY area.
+        let mut bwm = room(
+            &[
+                ([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 2.5]], NONWALK),
+                ([[-1.0, 0.0, 0.0], [1.0, 0.0, 2.5], [-1.0, 0.0, 2.5]], NONWALK),
+            ],
+            |_, _| -1,
+        );
+        bwm.mesh_type = 0; // local-space object walkmesh (like .dwk / .pwk)
+
+        // Rotate door 90 degrees around +Z (`[qw, x, y, z]`) so the quad lies along X = 0
+        // (Y in [-1, 1]), facing +X.
+        let half = std::f32::consts::FRAC_PI_4;
+        let rot90 = [half.cos(), 0.0, 0.0, half.sin()];
+        let masks = MaterialMasks { walkable: 0, walk_check: u32::MAX, line_of_sight: 0, all: u32::MAX };
+        let mesh = RoomMesh::new(
+            MeshRef::from(&bwm).placed(Placement { position: [0.0, 0.0, 0.0], offset: [0.0, 0.0, 0.0], orientation: rot90 }),
+            masks,
+        );
+
+        // 1. Walking into the vertical corner at (0, 1, *) from (-1, 1.1, 0) -> (0.5, 0.9, 0):
+        //    must produce kind=1 (slideable hit) with world-space face_normal ≈ [1, 0, 0] and
+        //    slide normal aligned with ±X (NOT skewed diagonally by bogus [1, 0, 0] in local space!).
+        let mut hit = WalkHitInfo::new();
+        let clear = no_non_walk_polys_report(&mesh, [1.0, 1.15, 0.0], [-0.5, 0.95, 0.0], -0.1, 2.0, 0.4, Some(&mut hit)).unwrap();
+        assert!(!clear, "vertical door edge should block intersecting walk");
+        assert_eq!(hit.kind, 1, "must report slideable kind=1 (not kind=2 Covers), got {hit:?}");
+        assert!(
+            hit.face_normal[0].abs() > 0.95 && hit.face_normal[1].abs() < 0.05,
+            "rotated local door face_normal must be transformed to world space (±X), got {:?}",
+            hit.face_normal
+        );
+        assert!(
+            hit.normal[0].abs() > 0.95 && hit.normal[1].abs() < 0.05,
+            "vertical door edge slide normal must not be skewed by degenerate [0,0,0] cross_up, got {:?}",
+            hit.normal
+        );
+
+        // 2. Starting right next to the zero-area vertical leaf and stepping parallel along it
+        //    must NEVER falsely trigger kind=2, detail=3 (`Sweep2::Covers`).
+        let mut parallel_hit = WalkHitInfo::new();
+        let _ = no_non_walk_polys_report(&mesh, [0.05, 0.0, 0.0], [0.05, 0.5, 0.0], -0.1, 2.0, 0.4, Some(&mut parallel_hit)).unwrap();
+        assert_ne!(
+            (parallel_hit.kind, parallel_hit.detail),
+            (2, 3),
+            "zero-area vertical open door leaf must NEVER report false Covers (kind=2, detail=3): {parallel_hit:?}"
+        );
     }
 }

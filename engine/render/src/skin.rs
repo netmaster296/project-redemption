@@ -477,6 +477,21 @@ pub fn draw_state_for_class(class: &str) -> Option<DrawState> {
 
 /// A skin mesh prepared for [`ExeSkin::skin`]: its rows (PostProcess's slots over the loaded
 /// weights), the node table, the tbone and qbone per node in the game's depth-first order and the
+/// Pre-resolved per-vertex bone indices and weights computed once in [`ExeSkin::new`] so
+/// per-frame CPU skinning skips float-to-int slot casts, table lookups, and dead zero-weight lanes.
+#[derive(Clone, Copy, Debug)]
+struct FastSkinRow {
+    pos: [f32; 3],
+    nrm: [f32; 3],
+    bones: [u16; 4],
+    weights: [f32; 4],
+    /// Number of active non-zero valid bones (`0..=4`), packed into indices `0..count`.
+    count: u8,
+    /// True when the active weights sum to `1.0 ± 1e-4`, allowing `to_model` to be pre-multiplied
+    /// directly into the `<= 64` bone matrices once per mesh instead of per vertex.
+    unit_weight: bool,
+}
+
 /// vertices as the MDL stores them (the skin node's own space).
 #[derive(Clone, Debug)]
 pub struct ExeSkin {
@@ -489,6 +504,7 @@ pub struct ExeSkin {
     pub node: usize,
     /// Every vertex, once: the draw list the skin is run over.
     pub list: Vec<u16>,
+    fast_rows: Vec<FastSkinRow>,
 }
 
 fn parts_of(model: &tsl_formats::mdl::Model, locals: &[(glam::Vec3, glam::Quat)]) -> Vec<Part> {
@@ -524,6 +540,19 @@ pub fn slot_nodes(model: &tsl_formats::mdl::Model, node: usize, skin: &tsl_forma
     out
 }
 
+/// Reusable per-frame scratch buffers for [`ExeSkin::skin_into`] and [`ExeSkin::skin_into_direct`]
+/// so CPU skinning performs zero heap allocations per frame across all visible creatures.
+#[derive(Default)]
+pub struct SkinScratch {
+    acc: Vec<(V3, Q)>,
+    bone_mats: Vec<glam::Mat3A>,
+    bone_pos: Vec<glam::Vec3A>,
+    model_mats: Vec<glam::Mat3A>,
+    model_pos: Vec<glam::Vec3A>,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+}
+
 impl ExeSkin {
     /// the game's rows for a mesh: `bones` and `weights` are the loaded per-vertex (model node
     /// weight) pairs (a weight of 0 where the slot named no node). None when the tree doesn't
@@ -556,8 +585,44 @@ impl ExeSkin {
         let entries: Vec<([f32; 4], [i32; 4])> =
             (0..n).map(|v| (weights[v], [0, 1, 2, 3].map(|k| dfs_of.get(bones[v][k] as usize).copied().unwrap_or(0) as i32))).collect();
         let slots = post_process_slots(&entries, order.len());
-        let rows = (0..n).map(|v| Row { position: positions[v], normal: normals[v], weights: slots.weights[v], slots: slots.slots[v] }).collect();
-        Some(ExeSkin { order, bones: Bones { tbone, qbone }, rows, table: slots.table, node, list: (0..n as u32).map(|v| v as u16).collect() })
+        let rows: Vec<Row> = (0..n).map(|v| Row { position: positions[v], normal: normals[v], weights: slots.weights[v], slots: slots.slots[v] }).collect();
+        let max_bone = order.len();
+        let fast_rows: Vec<FastSkinRow> = rows
+            .iter()
+            .map(|row| {
+                let mut fb = [0u16; 4];
+                let mut fw = [0.0f32; 4];
+                let mut count = 0usize;
+                let mut sum_w = 0.0f32;
+                for k in 0..4 {
+                    let w = row.weights[k];
+                    if w == 0.0 || row.slots[k] < 0.0 {
+                        continue;
+                    }
+                    let Some(&node_i) = slots.table.get(row.slots[k] as i64 as usize) else { continue };
+                    if node_i < 0 {
+                        continue;
+                    }
+                    let bi = node_i as usize;
+                    if bi >= max_bone || bi > u16::MAX as usize {
+                        continue;
+                    }
+                    fb[count] = bi as u16;
+                    fw[count] = w;
+                    sum_w += w;
+                    count += 1;
+                }
+                FastSkinRow {
+                    pos: row.position,
+                    nrm: row.normal,
+                    bones: fb,
+                    weights: fw,
+                    count: count as u8,
+                    unit_weight: count > 0 && (sum_w - 1.0).abs() < 1e-4,
+                }
+            })
+            .collect();
+        Some(ExeSkin { order, bones: Bones { tbone, qbone }, rows, table: slots.table, node, list: (0..n as u32).map(|v| v as u16).collect(), fast_rows })
     }
 
     /// The skinned vertices in the skin node's space for the pose `locals` (a position and
@@ -570,6 +635,156 @@ impl ExeSkin {
         out.positions.truncate(self.list.len());
         out.normals.truncate(self.list.len());
         out
+    }
+
+    /// Computes both skin-space and pre-multiplied model-space `Mat3A`/`Vec3A` bone palettes
+    /// directly into `scratch` without allocating or cloning `model.nodes`.
+    fn fill_bone_palettes(
+        &self,
+        model: &tsl_formats::mdl::Model,
+        locals: &[(glam::Vec3, glam::Quat)],
+        to_model: glam::Mat4,
+        scratch: &mut SkinScratch,
+    ) {
+        let node_local = |idx: usize| -> (V3, Q) {
+            if let Some(&(p, q)) = locals.get(idx) {
+                (p.to_array(), [q.w, q.x, q.y, q.z])
+            } else {
+                let n = &model.nodes[idx];
+                (n.position, n.orientation)
+            }
+        };
+        let (p0, o0) = node_local(self.node);
+        let mut inv_q = [-o0[0], o0[1], o0[2], o0[3]];
+        let mut inv_pos = rotate(inv_q, [-p0[0], -p0[1], -p0[2]]);
+        let mut cur = self.node;
+        while let Some(parent) = model.nodes[cur].parent {
+            cur = parent;
+            let (pp, op) = node_local(cur);
+            let qp = [-op[0], op[1], op[2], op[3]];
+            let turned = rotate(qp, [-pp[0], -pp[1], -pp[2]]);
+            inv_pos = add(rotate(inv_q, turned), inv_pos);
+            inv_q = qmul(qp, inv_q);
+        }
+
+        let n_nodes = model.nodes.len();
+        scratch.acc.resize(n_nodes, ([0.0; 3], [1.0, 0.0, 0.0, 0.0]));
+        scratch.bone_mats.clear();
+        scratch.bone_pos.clear();
+        scratch.model_mats.clear();
+        scratch.model_pos.clear();
+        let n_bones = self.order.len();
+        scratch.bone_mats.reserve(n_bones);
+        scratch.bone_pos.reserve(n_bones);
+        scratch.model_mats.reserve(n_bones);
+        scratch.model_pos.reserve(n_bones);
+
+        let to_m3 = glam::Mat3A::from_mat4(to_model);
+        let to_t = glam::Vec3A::from(to_model.w_axis.truncate());
+
+        for (dfs_idx, &node_idx) in self.order.iter().enumerate() {
+            let (p_parent, q_parent) = match model.nodes[node_idx].parent {
+                Some(parent) if dfs_idx > 0 => scratch.acc[parent],
+                _ => (inv_pos, inv_q),
+            };
+            let (np, no) = node_local(node_idx);
+            let p_cur = add(p_parent, rotate(q_parent, np));
+            let q_cur = qmul(no, q_parent);
+            scratch.acc[node_idx] = (p_cur, q_cur);
+
+            let t = self.bones.tbone.get(dfs_idx).copied().unwrap_or([0.0; 3]);
+            let qb = self.bones.qbone.get(dfs_idx).copied().unwrap_or([0.0; 4]);
+            let bp = glam::Vec3A::from(add(rotate(q_cur, t), p_cur));
+            let nq = qmul(qb, q_cur);
+            let m = axes(nq);
+            let bm = glam::Mat3A::from_cols(
+                glam::Vec3A::new(m[0], m[1], m[2]),
+                glam::Vec3A::new(m[3], m[4], m[5]),
+                glam::Vec3A::new(m[6], m[7], m[8]),
+            );
+            scratch.bone_pos.push(bp);
+            scratch.bone_mats.push(bm);
+            scratch.model_mats.push(to_m3 * bm);
+            scratch.model_pos.push(to_m3 * bp + to_t);
+        }
+    }
+
+    /// Zero-allocation SIMD-friendly CPU skinning writing `(position, normal)` directly into
+    /// caller-owned storage via `write(vertex_idx, pos, nrm)`. Uses pre-resolved `u16` bone
+    /// indices, pre-multiplied `to_model` bone matrices, and a 1-bone fast path (skipping
+    /// redundant per-vertex normal normalization since `shader.wgsl::vs_main` normalizes).
+    #[inline]
+    pub fn skin_into_direct(
+        &self,
+        model: &tsl_formats::mdl::Model,
+        locals: &[(glam::Vec3, glam::Quat)],
+        to_model: glam::Mat4,
+        scratch: &mut SkinScratch,
+        normalize_normals: bool,
+        mut write: impl FnMut(usize, [f32; 3], [f32; 3]),
+    ) {
+        self.fill_bone_palettes(model, locals, to_model, scratch);
+        let to_m3 = glam::Mat3A::from_mat4(to_model);
+        let to_t = glam::Vec3A::from(to_model.w_axis.truncate());
+        let m_mats = &scratch.model_mats;
+        let m_pos = &scratch.model_pos;
+        let b_mats = &scratch.bone_mats;
+        let b_pos = &scratch.bone_pos;
+
+        for (v_idx, row) in self.fast_rows.iter().enumerate() {
+            let rp = glam::Vec3A::from(row.pos);
+            let rn = glam::Vec3A::from(row.nrm);
+            let (p, n) = if row.count == 1 && row.unit_weight {
+                let bi = row.bones[0] as usize;
+                (m_mats[bi] * rp + m_pos[bi], m_mats[bi] * rn)
+            } else if row.count == 0 {
+                (to_m3 * rp + to_t, to_m3 * rn)
+            } else if row.unit_weight {
+                let mut p = glam::Vec3A::ZERO;
+                let mut n = glam::Vec3A::ZERO;
+                for k in 0..row.count as usize {
+                    let bi = row.bones[k] as usize;
+                    let w = row.weights[k];
+                    p += (m_mats[bi] * rp + m_pos[bi]) * w;
+                    n += (m_mats[bi] * rn) * w;
+                }
+                (p, n)
+            } else {
+                let mut p = glam::Vec3A::ZERO;
+                let mut n = glam::Vec3A::ZERO;
+                for k in 0..row.count as usize {
+                    let bi = row.bones[k] as usize;
+                    let w = row.weights[k];
+                    p += (b_mats[bi] * rp + b_pos[bi]) * w;
+                    n += (b_mats[bi] * rn) * w;
+                }
+                (to_m3 * p + to_t, to_m3 * n)
+            };
+            let n_out = if normalize_normals { n.normalize_or_zero() } else { n };
+            write(v_idx, p.into(), n_out.into());
+        }
+    }
+
+    /// Zero-allocation fast CPU skinning writing directly into `scratch.positions` and
+    /// `scratch.normals` in model space (`to_model`).
+    pub fn skin_into(
+        &self,
+        model: &tsl_formats::mdl::Model,
+        locals: &[(glam::Vec3, glam::Quat)],
+        to_model: glam::Mat4,
+        scratch: &mut SkinScratch,
+    ) {
+        let n_verts = self.fast_rows.len();
+        scratch.positions.resize(n_verts, [0.0; 3]);
+        scratch.normals.resize(n_verts, [0.0; 3]);
+        let mut pos_out = std::mem::take(&mut scratch.positions);
+        let mut nrm_out = std::mem::take(&mut scratch.normals);
+        self.skin_into_direct(model, locals, to_model, scratch, true, |i, p, n| {
+            pos_out[i] = p;
+            nrm_out[i] = n;
+        });
+        scratch.positions = pos_out;
+        scratch.normals = nrm_out;
     }
 }
 
@@ -769,5 +984,95 @@ mod tests {
             assert!((got - want).abs() < 1e-6, "got {got}, want {want}");
         }
         assert_eq!(shell.normals[0], [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn skin_into_matches_exe_skin_exactly() {
+        use tsl_formats::mdl::{Game, Model, Node, Part, Skin};
+        let make_node = |idx: u16, name: &str, pos: [f32; 3], ori: [f32; 4], parent: Option<usize>, children: Vec<usize>| Node {
+            flags: 1,
+            supernode: idx,
+            name_index: idx,
+            name: name.to_string(),
+            parent,
+            position: pos,
+            orientation: ori,
+            children,
+            controllers: Vec::new(),
+            part: Part::None,
+        };
+        let model = Model {
+            game: Game::Kotor2,
+            function_pointers: Game::KOTOR2_MODEL,
+            name: "test_skin".into(),
+            supermodel: None,
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 4,
+            child_model_count: 0,
+            bounding_box: [[0.0; 3], [0.0; 3]],
+            radius: 1.0,
+            animation_scale: 1.0,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["root".into(), "spine".into(), "skin_node".into(), "arm".into()],
+            nodes: vec![
+                make_node(0, "root", [0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], None, vec![1, 2]),
+                make_node(1, "spine", [0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0], Some(0), vec![3]),
+                make_node(2, "skin_node", [0.1, -0.2, 0.3], [0.9238795, 0.0, 0.0, 0.3826834], Some(0), vec![]),
+                make_node(3, "arm", [0.4, 0.0, 0.2], [0.7071068, 0.7071068, 0.0, 0.0], Some(1), vec![]),
+            ],
+            animations: Vec::new(),
+        };
+        let skin = Skin {
+            weights_offset: None,
+            indices_offset: None,
+            bone_map: vec![0.0, 1.0, 2.0, 3.0],
+            qbones: vec![
+                [1.0, 0.0, 0.0, 0.0],
+                [0.9659258, 0.0, 0.25881904, 0.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.8660254, 0.0, 0.0, 0.5],
+            ],
+            tbones: vec![[0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, 0.0], [-0.4, 0.0, -1.2]],
+            bone_constants: Vec::new(),
+            bones: [0; 16],
+        };
+        let positions = [[0.2, 0.3, 1.1], [-0.5, 0.1, 1.4], [0.0, 0.0, 0.0]];
+        let normals = [[0.0, 1.0, 0.0], [0.6, 0.0, 0.8], [0.0, 0.0, 1.0]];
+        let bones = [[1, 3, 0, 0], [3, 0, 0, 0], [0, 0, 0, 0]];
+        let weights = [[0.65, 0.35, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]];
+        let exe = ExeSkin::new(&model, 2, &skin, &positions, &normals, &bones, &weights).expect("exe skin");
+        let locals = vec![
+            (glam::Vec3::new(0.05, -0.02, 0.1), glam::Quat::from_rotation_z(0.35)),
+            (glam::Vec3::new(0.0, 0.05, 1.02), glam::Quat::from_rotation_x(0.42)),
+            (glam::Vec3::new(0.12, -0.18, 0.31), glam::Quat::from_rotation_y(-0.25)),
+            (glam::Vec3::new(0.38, 0.04, 0.22), glam::Quat::from_euler(glam::EulerRot::XYZ, 0.3, -0.5, 0.7)),
+        ];
+        let to_model = glam::Mat4::from_rotation_translation(
+            glam::Quat::from_rotation_z(0.8),
+            glam::Vec3::new(1.5, -2.0, 0.75),
+        );
+        let ref_out = exe.skin(&model, &locals);
+        let mut scratch = SkinScratch::default();
+        exe.skin_into(&model, &locals, to_model, &mut scratch);
+        assert_eq!(scratch.positions.len(), ref_out.positions.len());
+        for (i, ((rp, rn), (fp, fnrm))) in ref_out
+            .positions
+            .iter()
+            .zip(&ref_out.normals)
+            .zip(scratch.positions.iter().zip(&scratch.normals))
+            .enumerate()
+        {
+            let want_p = to_model.transform_point3(glam::Vec3::from(*rp)).to_array();
+            let want_n = to_model.transform_vector3(glam::Vec3::from(*rn)).normalize_or_zero().to_array();
+            for c in 0..3 {
+                assert!((fp[c] - want_p[c]).abs() < 1e-4, "v{i} pos[{c}]: got {} want {}", fp[c], want_p[c]);
+                assert!((fnrm[c] - want_n[c]).abs() < 1e-4, "v{i} nrm[{c}]: got {} want {}", fnrm[c], want_n[c]);
+            }
+        }
     }
 }

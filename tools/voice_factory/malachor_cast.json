@@ -1,0 +1,296 @@
+{
+  "pack": "malachor_v_force_echo_v23",
+  "description": "Project Redemption Malachor V Force Echo (3960 BBY) — Natural Studio Orpheus-3B Cast (Zero Pitch-Shift, Exact Reh-ven & Bay-oh Dur Pronunciation, Sparse 5-Voice Part 1)",
+  "lines": [
+    {
+      "resref": "pr_p1_rep_01",
+      "character": "Republic Crescent Commander (Part 1 — Calm Veteran)",
+      "voice": "leo",
+      "dsp": "fleet_radio",
+      "temperature": 0.56,
+      "seed": 7101,
+      "subtitle": "Hold the defensive crescent. All cruisers, forward shields — do not let those dreadnaughts break our line.",
+      "directed": "Hold the defensive crescent. All cruisers, forward shields. Do not let those dreadnaughts break our line."
+    },
+    {
+      "resref": "pr_p1_rep_02",
+      "character": "Republic Aurek Pilot (Part 1 — Mando Fighter 180 Kill)",
+      "voice": "jess",
+      "dsp": "cockpit_comm",
+      "temperature": 0.62,
+      "seed": 7102,
+      "subtitle": "I've got a Mando fighter locked dead ahead — wait, he's cutting his engines! He's spinning around — break off!",
+      "directed": "I've got a Mando fighter locked dead ahead! Wait, he's cutting his engines! He's spinning around! Break off!"
+    },
+    {
+      "resref": "pr_p1_mnd_04",
+      "character": "Mandalorian Bomber Flight Leader (Part 1 — Cold Precision)",
+      "voice": "dan",
+      "dsp": "mando_helmet",
+      "temperature": 0.56,
+      "seed": 7103,
+      "subtitle": "Three bombers on target. Put the payload straight into that Hammerhead's neck. Break them.",
+      "directed": "Three bombers on target. Put the payload straight into that Hammerhead's neck. Break them."
+    },
+    {
+      "resref": "pr_p1_rep_05",
+      "character": "Republic Seventh Fleet Comms (Part 1 — Devastated)",
+      "voice": "tara",
+      "dsp": "fleet_radio",
+      "temperature": 0.58,
+      "seed": 7104,
+      "subtitle": "Three cruisers gone... the outer line is collapsing... General, where is Revan?",
+      "directed": "Three cruisers gone... the outer line is collapsing... General, where is Revven?"
+    },
+    {
+      "resref": "pr_p1_rep_06",
+      "character": "Flagship Helmsman (Part 1 -> Bridge Handoff)",
+      "voice": "zac",
+      "dsp": "bridge_deck",
+      "temperature": 0.60,
+      "seed": 7105,
+      "subtitle": "Forward deflectors failing! Their dreadnaughts are closing to point blank — General, we need your order!",
+      "directed": "Forward deflectors failing! Their dreadnaughts are closing to point blank! General, we need your order!"
+    },
+    {
+      "resref": "pr_mal_off_01",
+      "character": "Bridge Navigation Officer (154har — Hardass Veteran Auto Briefing)",
+      "voice": "dan",
+      "dsp": "bridge_veteran",
+      "temperature": 0.56,
+      "seed": 7201,
+      "subtitle": "General! Forward screens just took a direct hit - the Mandalorians are charging! The crescent won't last three minutes! We need your call now, or we break and die out here!",
+      "directed": "General! Forward screens just took a direct hit. The Mandalorians are charging! The crescent won't last three minutes. We need your call now, or we break and die out here!"
+    },
+    {
+      "resref": "pr_mal_off_02",
+      "character": "Bridge Navigation Officer (154har — Hardass Veteran Tactical Follow-up)",
+      "voice": "dan",
+      "dsp": "bridge_veteran",
+      "temperature": 0.56,
+      "seed": 7202,
+      "subtitle": "Revan's shuttle pierced Mandalore's line, but their Kandosii dreadnaughts are closing fast! Two minutes, maybe less! Check the holotable, raise Spear Flight, or contact Tactical Relay to pass the order down to Malachor - we are out of time!",
+      "directed": "Revven's shuttle pierced Mandalore's line, but their dreadnaughts are closing fast. Two minutes, maybe less! Check the holo table, raise Spear Flight, or contact Tactical Relay to pass the order down to Malachor. We are out of time!"
+    },
+    {
+      "resref": "pr_mal_off_03",
+      "character": "Bridge Navigation Officer (154har — Hardass Veteran Urgent Revisit)",
+      "voice": "dan",
+      "dsp": "bridge_veteran",
+      "temperature": 0.56,
+      "seed": 7203,
+      "subtitle": "Seconds left, General! Their dreadnaughts are tearing our outer frigates apart! Give Tactical Relay the order right now!",
+      "directed": "Seconds left, General! Their dreadnaughts are tearing our outer frigates apart. Give Tactical Relay the order, right now!"
+    },
+    {
+      "resref": "pr_mal_bao_01",
+      "character": "Fleet Tactical Relay Officer (154har — Female Holocomm)",
+      "voice": "leah",
+      "dsp": "holocomm_relay",
+      "temperature": 0.58,
+      "seed": 7301,
+      "subtitle": "General... surface relay is open. I have the Iridonian technician down on Malachor standing by for your authorization code. Half the seventh fleet is already burning... tell me what I'm supposed to tell him.",
+      "directed": "General... surface relay is open. I have the technician down on Malachor standing by for your authorization code. Half the seventh fleet is already burning... tell me what I'm supposed to tell him."
+    },
+    {
+      "resref": "pr_mal_bao_02",
+      "character": "Fleet Tactical Relay Officer (154har — Sitrep & Moral Horror)",
+      "voice": "leah",
+      "dsp": "holocomm_relay",
+      "temperature": 0.58,
+      "seed": 7302,
+      "subtitle": "The Mass Shadow Generator is peaking, General. That Zabrak engineer - Bao-Dur - says it won't spare anyone in orbit. Our own ships, our own Jedi, are still trapped in the crescent. Do we really have to give him the order?",
+      "directed": "The Mass Shadow Generator is peaking, General. That engineer, Bay-oh Dur, says it won't spare anyone in orbit. Our own ships, our own Jedi, are still trapped in the crescent. Do we really have to give him the order?"
+    },
+    {
+      "resref": "pr_mal_bao_03",
+      "character": "Fleet Tactical Relay Officer (154har — Light Side Relay)",
+      "voice": "leah",
+      "dsp": "holocomm_relay",
+      "temperature": 0.58,
+      "seed": 7303,
+      "subtitle": "Transmitting emergency burn vectors to the outer frigates and Spear Flight now... giving them every second we have left. Relaying your authorization code down to Bao-Dur. May the Force forgive what we are about to do.",
+      "directed": "Transmitting emergency burn vectors to the outer frigates and Spear Flight now... giving them every second we have left. Relaying your authorization code down to Bay-oh Dur. May the Force forgive what we are about to do."
+    },
+    {
+      "resref": "pr_mal_bao_04",
+      "character": "Fleet Tactical Relay Officer (154har — Dark Side Relay)",
+      "voice": "leah",
+      "dsp": "holocomm_relay",
+      "temperature": 0.56,
+      "seed": 7304,
+      "subtitle": "Understood, General. Holding every Republic vessel locked inside the envelope so not one Mandalorian escapes. Transmitting your fire order down to Bao-Dur now.",
+      "directed": "Understood, General. Holding every Republic vessel locked inside the envelope so not one Mandalorian escapes. Transmitting your fire order down to Bay-oh Dur now."
+    },
+    {
+      "resref": "pr_mal_bao_05",
+      "character": "Fleet Tactical Relay Officer (154har — Undivided Witness Salute)",
+      "voice": "leah",
+      "dsp": "holocomm_relay",
+      "temperature": 0.56,
+      "seed": 7305,
+      "subtitle": "Very well, General... your command shall be issued.",
+      "directed": "Very well, General... your command shall be issued."
+    },
+    {
+      "resref": "pr_mal_ace_01",
+      "character": "Spear Flight Pilot (154har — Cockpit Holocomm)",
+      "voice": "leo",
+      "dsp": "cockpit_comm",
+      "temperature": 0.60,
+      "seed": 7401,
+      "subtitle": "General! Stabilizer's gone and Spear Flight is down to my wings! We're losing ships every second - we can't win this in a dogfight! Whatever you're doing, General, make the call! Give me my orders!",
+      "directed": "General! Stabilizer's gone and Spear Flight is down to my wings! We're losing ships every second, we can't win this in a dogfight! Whatever you're doing, General, make the call! Give me my orders!"
+    },
+    {
+      "resref": "pr_mal_ace_02",
+      "character": "Spear Flight Pilot (154har — Burn For Freedom!)",
+      "voice": "leo",
+      "dsp": "cockpit_comm",
+      "temperature": 0.60,
+      "seed": 7402,
+      "subtitle": "Copy that, General, burning for freedom toward the outer rim now! If you're firing that weapon, don't hesitate on my account - it's been an honor!",
+      "directed": "Copy that, General, burning for freedom toward the outer rim now! If you're firing that weapon, don't hesitate on my account. It's been an honor."
+    },
+    {
+      "resref": "pr_mal_ace_03",
+      "character": "Spear Flight Pilot (154har — Hold The Line)",
+      "voice": "leo",
+      "dsp": "cockpit_comm",
+      "temperature": 0.60,
+      "seed": 7403,
+      "subtitle": "Understood, General! Locking onto the Hammerhead screen! If this buys you the shot, I'll hold 'til my hull gives out! For the Republic!",
+      "directed": "Understood, General! Locking onto the Hammerhead screen! If this buys you the shot, I'll hold till my hull gives out! For the Republic!"
+    },
+    {
+      "resref": "pr_mal_ace_04",
+      "character": "Spear Flight Pilot (154har — Watch Flagship)",
+      "voice": "leo",
+      "dsp": "cockpit_comm",
+      "temperature": 0.58,
+      "seed": 7404,
+      "subtitle": "Eyes on your flagship, General! You led us through Dxun and Onderon - I trust your call! Do what's necessary, Spear Flight out!",
+      "directed": "Eyes on your flagship, General! You led us through Duck-sun and On-der-on, I trust your call. Do what's necessary. Spear Flight out."
+    },
+    {
+      "resref": "pr_mal_ace_05",
+      "character": "Spear Flight Pilot (154har — Revisit)",
+      "voice": "leo",
+      "dsp": "cockpit_comm",
+      "temperature": 0.60,
+      "seed": 7405,
+      "subtitle": "Still here, General! Shields are dry and they're swarming the line - just say the word!",
+      "directed": "Still here, General! Shields are dry and they're swarming the line! Just say the word!"
+    },
+    {
+      "resref": "pr_mal_cport_01",
+      "character": "Port Tactical Officer (154har — Female)",
+      "voice": "mia",
+      "dsp": "bridge_deck",
+      "temperature": 0.60,
+      "seed": 7501,
+      "subtitle": "Shields just dropped past forty percent, General! Kandosii dreadnaughts are crushing our port flank - we can't hold! What are your orders?!",
+      "directed": "Shields just dropped past forty percent, General! Their dreadnaughts are crushing our port flank, we can't hold! What are your orders?"
+    },
+    {
+      "resref": "pr_mal_cstbd_01",
+      "character": "Starboard Comms Officer (154har — Female)",
+      "voice": "tara",
+      "dsp": "bridge_deck",
+      "temperature": 0.58,
+      "seed": 7502,
+      "subtitle": "Revan's shuttle pierced Mandalore's screen, General, but every captain in the crescent is screaming for orders! Fleet command is on you - make the call!",
+      "directed": "Revven's shuttle pierced Mandalore's screen, General, but every captain in the crescent is screaming for orders! Fleet command is on you, make the call!"
+    },
+    {
+      "resref": "pr_mal_weap_01",
+      "character": "Port Weapons Officer (154har — Female)",
+      "voice": "zoe",
+      "dsp": "bridge_deck",
+      "temperature": 0.58,
+      "seed": 7503,
+      "subtitle": "Forward turbolaser capacitors are overheating, General! We're firing blind into their wedge - give us an order before they ram right through us!",
+      "directed": "Forward turbo-laser capacitors are overheating, General! We're firing blind into their wedge! Give us an order before they ram right through us!"
+    },
+    {
+      "resref": "pr_mal_grd_01",
+      "character": "Port Republic Trooper Guard (154har — Helmeted Male)",
+      "voice": "dan",
+      "dsp": "helmet",
+      "temperature": 0.58,
+      "seed": 7504,
+      "subtitle": "Bulkheads sealed, General! Hull impacts all down deck one - if their line breaks through we're dead! Tell us what to do!",
+      "directed": "Bulkheads sealed, General! Hull impacts all down deck one! If their line breaks through, we're dead! Tell us what to do!"
+    },
+    {
+      "resref": "pr_mal_grdf_01",
+      "character": "Starboard Trooper Sergeant (154har — Female)",
+      "voice": "jess",
+      "dsp": "bridge_deck",
+      "temperature": 0.60,
+      "seed": 7505,
+      "subtitle": "Boarding alarms lighting up deck two, General! Squad's locked on the blast doors, waiting on your word - make the call!",
+      "directed": "Boarding alarms lighting up deck two, General! Squad's locked on the blast doors, waiting on your word! Make the call!"
+    },
+    {
+      "resref": "pr_mal_rad_01",
+      "character": "Overheard Radio — Frigate Reliant (154har)",
+      "voice": "tara",
+      "dsp": "fleet_radio",
+      "temperature": 0.60,
+      "seed": 7601,
+      "subtitle": "Mayday, mayday! Frigate Reliant losing main power — Mandalorian bombers on our spine!",
+      "directed": "Mayday, mayday! Frigate Reliant losing main power! Mandalorian bombers on our spine!"
+    },
+    {
+      "resref": "pr_mal_rad_02",
+      "character": "Overheard Radio — Cruiser Courageous (154har)",
+      "voice": "dan",
+      "dsp": "fleet_radio",
+      "temperature": 0.58,
+      "seed": 7602,
+      "subtitle": "Flagship, this is Courageous! Port keel is torn open — we can't pull out of the gravity well!",
+      "directed": "Flagship, this is Courageous! Port keel is torn open, we can't pull out of the gravity well!"
+    },
+    {
+      "resref": "pr_mal_rad_03",
+      "character": "Overheard Radio — Green Squadron (154har)",
+      "voice": "jess",
+      "dsp": "cockpit_comm",
+      "temperature": 0.60,
+      "seed": 7603,
+      "subtitle": "Green Three is gone! Green Four is gone! They're not retreating — they're laughing on open channels!",
+      "directed": "Green Three is gone! Green Four is gone! They're not retreating, they're laughing on open channels!"
+    },
+    {
+      "resref": "pr_mal_rad_04",
+      "character": "Overheard Radio — Damage Control Deck Two (154har)",
+      "voice": "zoe",
+      "dsp": "fleet_radio",
+      "temperature": 0.58,
+      "seed": 7604,
+      "subtitle": "Deck two medical bay is full, bridge! Bulkhead four buckled — we can't save them!",
+      "directed": "Deck two medical bay is full, bridge! Bulkhead four buckled, we can't save them!"
+    },
+    {
+      "resref": "pr_mal_rad_05",
+      "character": "Overheard Radio — Sensor Watch (154har)",
+      "voice": "mia",
+      "dsp": "fleet_radio",
+      "temperature": 0.56,
+      "seed": 7605,
+      "subtitle": "Still no sign of Revan's vanguard on long-range sensors... only the dreadnaughts closing in...",
+      "directed": "Still no sign of Reh-ven's vanguard on long range sensors... only the dreadnaughts closing in..."
+    },
+    {
+      "resref": "pr_mal_rad_06",
+      "character": "Overheard Radio — Surface Telemetry Relay (154har)",
+      "voice": "leo",
+      "dsp": "holocomm_relay",
+      "temperature": 0.56,
+      "seed": 7606,
+      "subtitle": "Surface telemetry confirms peak Mass Shadow charge on Malachor. Standing by for flagship authorization, General.",
+      "directed": "Surface telemetry confirms peak Mass Shadow charge on Malachor. Standing by for flagship authorization, General."
+    }
+  ]
+}

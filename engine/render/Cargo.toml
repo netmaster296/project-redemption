@@ -41,6 +41,7 @@ pollster = "1.0.1"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 glam = { version = "0.30.10", features = ["bytemuck"] }
 png = "0.18.1"
+toml_edit = { version = "0.25.17", default-features = false, features = ["parse"] }
 # The pad backend of gamepad.rs (MIT/Apache-2.0), behind the `Pad` trait.
 gilrs = { version = "0.11.2", optional = true }
 

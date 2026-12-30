@@ -148,6 +148,39 @@ pub struct Material {
     pub flipbook: Option<(f32, usize)>,
     /// Drawn with culling off (lightsaber blades).
     pub two_sided: bool,
+    /// Neon/emissive pulse frequency in Hz (`0.0` = steady).
+    pub uv_pulse_hz: f32,
+    /// Emissive/neon brightness multiplier (`1.0` = vanilla).
+    pub neon_emissive_boost: f32,
+    /// Linear time-based UV scroll velocity `[u/s, v/s]` (for animated marquees/sky lanes).
+    pub linear_uv_scroll: Option<[f32; 2]>,
+    /// Whether directional sunlight & shadow map apply (`false` for skyboxes/custom domes).
+    pub receive_sun_shadow: bool,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            diffuse_texture: None,
+            lightmap: None,
+            envmap: None,
+            blending: Blend::Normal,
+            diffuse: Vec3::ONE,
+            ambient: Vec3::ONE,
+            self_illum: Vec3::ZERO,
+            alpha: 1.0,
+            water_alpha: 1.0,
+            transparency_hint: 0,
+            background: false,
+            uv_scroll: None,
+            flipbook: None,
+            two_sided: false,
+            uv_pulse_hz: 0.0,
+            neon_emissive_boost: 1.0,
+            linear_uv_scroll: None,
+            receive_sun_shadow: true,
+        }
+    }
 }
 
 impl Material {
@@ -181,6 +214,8 @@ pub struct DrawItem {
     pub grass: Option<(Vec3, f32)>,
     /// A dangly mesh: its state in `Scene::dangly`.
     pub dangly: Option<usize>,
+    /// True for vanilla skyboxes and injected planetary sky domes (never cast/receive sun shadows).
+    pub is_skybox_bg: bool,
 }
 
 /// A particle emitter of an instance's model node, running (src/particles.rs).
@@ -512,6 +547,53 @@ fn weight_up(weight: f32, dt: f32, transition: f32) -> f32 {
     if transition > 0.0 { (weight + dt / transition).min(1.0) } else { 1.0 }
 }
 
+/// Directional system-star & planetary-bounce illumination for exterior space-battle meshes
+/// (`154har` orbital battle outside bridge windows), keeping interior module rooms & crew untouched.
+#[derive(Clone, Copy, Debug)]
+pub struct SpaceSun {
+    /// Unit vector pointing TOWARD the system's star (warm golden-white key light).
+    pub sun_dir: Vec3,
+    /// Key starlight intensity multiplier.
+    pub sun_intensity: f32,
+    /// Unit vector pointing TOWARD the sunlit planet below for cool atmospheric bounce fill.
+    pub planet_dir: Vec3,
+}
+
+/// Classifies exterior `154har` space-battle meshes for dedicated per-fragment system-star
+/// orbital shading (`1` = warship/fighter/debris hull, `2` = Prime Malachor V planet globe,
+/// `3` = additive ILM hot-core ion thruster glow, `4` = translucent Fresnel deflector-shield ripple,
+/// `5` = radial soft-edge plasma explosion billboard, `6` = solid opaque tactical holoprojector,
+/// `0` = vanilla).
+pub(crate) fn space_lit_mode(name: &str, blending: Blend) -> u8 {
+    if blending == Blend::Additive {
+        if name.starts_with("pr_battle_ship_eng_") || name.starts_with("pr_battle_fighter_eng_") {
+            return 3;
+        }
+        if name.starts_with("pr_battle_shield_flare_") {
+            return 4;
+        }
+        if name.starts_with("pr_battle_fireball_") || name.eq_ignore_ascii_case("pr_arrival_hull_flash") {
+            return 5;
+        }
+        return 0;
+    }
+    if blending != Blend::Opaque {
+        return 0;
+    }
+    if name.eq_ignore_ascii_case("pr_malachor_prime_globe") {
+        2
+    } else if name.eq_ignore_ascii_case("pr_mal_holo_projection") {
+        6
+    } else if name.starts_with("pr_battle_ship_")
+        || name.starts_with("pr_battle_fighter_")
+        || name.starts_with("pr_battle_debris_")
+    {
+        1
+    } else {
+        0
+    }
+}
+
 pub struct Scene {
     pub instances: Vec<Instance>,
     pub items: Vec<DrawItem>,
@@ -548,6 +630,8 @@ pub struct Scene {
     pub shadow_casters: Vec<crate::shadows::ShadowCaster>,
     /// The rooms' walkmesh triangles, for the lens flares' view test.
     pub occluders: Vec<crate::flares::Occluder>,
+    /// 2D spatial grid indexing `occluders` triangles for O(1) particle bounce queries.
+    occluder_grid: OccluderGrid,
     /// The dangly meshes' moving vertices.
     pub dangly: Vec<crate::dangly::DanglyState>,
     /// When the dangly meshes were last moved.
@@ -620,6 +704,33 @@ pub struct Scene {
     /// Optional per-room particle emitter RGB tint override (used e.g. for Visas's Undivided purple
     /// meditation smoke in Ravager room `851nih46`).
     pub room_emitter_tint: Option<(String, [f32; 3])>,
+    /// Optional live animated 3D space battle outside the `154har` Command Ship Bridge windows.
+    pub malachor_battle: Option<crate::malachor_bridge::WindowBattle>,
+    /// Optional directional system-star lighting for exterior space-battle ships & planet (`154har`).
+    pub space_sun: Option<SpaceSun>,
+    /// Dynamic per-frame RGBA8 textures updated on CPU and uploaded to GPU via `queue.write_texture`
+    /// (keyed by lowercase texture name -> `(width, height, rgba_bytes, generation)`).
+    pub dynamic_textures: std::collections::HashMap<String, (u32, u32, Vec<u8>, u64)>,
+    /// Area module tag (e.g. `"301nar"`, `"601dan"`, `"154har"`).
+    pub area_module: String,
+    /// Optional Nar Shaddaa M4 sky-traffic & neon light animation state.
+    pub nar_shaddaa: Option<crate::nar_shaddaa::NarShaddaaState>,
+    /// Last animation name requested per instance via `play_channel`/`set_animation` (even if the
+    /// vanilla carrier `.mdl` lacks that clip, e.g. `plc_bag02` receiving `"open"`/`"close"`),
+    /// kept on `Scene` so `Instance` struct layout remains untouched across all files.
+    requested_anims: std::collections::HashMap<usize, (String, f32)>,
+    /// Retained end-keyframe transforms `(model_ptr, Vec<(node_idx, pos, rot, scale)>)` for
+    /// model-local hood toggle clips (`offhood` / `onhood` on `P_HandmaidenBB`), so `*hood*` bones
+    /// stay at their toggled end pose when supermodel clips (`pause1`/`walk`/`run`) lack hood keys.
+    /// Kept on `Scene` so `Instance` struct layout remains untouched across external modules.
+    retained_hoods: std::collections::HashMap<usize, (usize, Vec<(usize, Vec3, Quat, f32)>)>,
+    /// Per-instance cached base transform for static unanimated rooms/props so `Scene::update`
+    /// skips cloning `rest`/`skin_local` and recomputing `pose.world()` every frame.
+    static_base_cache: Vec<Option<(usize, Mat4)>>,
+    /// Set `true` after `Scene::build` runs its parallel `upgrade_armor_and_gear_textures` batch
+    /// so subsequent live creature spawns & equipment/weapon swaps (`Scene::add`) immediately
+    /// receive galaxy-wide armor/robe/gear enhancement in ~1ms via RAM/disk cache.
+    armor_post_build: bool,
 }
 
 fn mesh_geometry(mesh: &tsl_formats::mdl::Mesh) -> Option<Geometry> {
@@ -643,6 +754,90 @@ fn mesh_geometry(mesh: &tsl_formats::mdl::Mesh) -> Option<Geometry> {
     Some(Geometry { positions, normals, uv0, uv1, indices })
 }
 
+/// Returns `true` when `anim_name` is an explicit hood toggle (`offhood` / `onhood`) or a
+/// model-local (`inst.model`) animation that drives `*hood*` bones (e.g. `P_HandmaidenBB`'s
+/// `mhood_g`, `mfhood_g`, `rhood_g`, `lhood_g`).
+fn is_hood_toggle_anim(inst: &Instance, anim_name: &str) -> bool {
+    if anim_name.eq_ignore_ascii_case("offhood") || anim_name.eq_ignore_ascii_case("onhood") {
+        return true;
+    }
+    inst.model.animations.iter().any(|a| {
+        a.name.eq_ignore_ascii_case(anim_name)
+            && a.nodes.iter().any(|n| n.name.to_ascii_lowercase().contains("hood"))
+    })
+}
+
+/// Samples a hood-toggle animation at its end keyframe (`animation.length`) and returns ONLY the
+/// `(node_idx, local_pos, local_rot, local_scale)` transforms for `*hood*` nodes touched by that
+/// animation (never body/face bones like `torso_g` or `f_rbrw_g`).
+fn capture_retained_hood_from_anim(
+    inst: &Instance,
+    anim_name: &str,
+) -> Option<Vec<(usize, Vec3, Quat, f32)>> {
+    let is_named = anim_name.eq_ignore_ascii_case("offhood") || anim_name.eq_ignore_ascii_case("onhood");
+    let (animation, scale) = if is_named {
+        inst.find_anim_scaled(anim_name)?
+    } else {
+        let a = inst
+            .model
+            .animations
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(anim_name))?;
+        if !a.nodes.iter().any(|n| n.name.to_ascii_lowercase().contains("hood")) {
+            return None;
+        }
+        (a, inst.chain_scales.first().copied().unwrap_or(1.0))
+    };
+
+    let mut end_pose = inst.rest.clone();
+    end_pose.animate_at(&inst.rest, &inst.model, animation, animation.length, scale);
+
+    let mut retained: Vec<(usize, Vec3, Quat, f32)> = Vec::new();
+    for anim_node in &animation.nodes {
+        if !anim_node.name.to_ascii_lowercase().contains("hood") {
+            continue;
+        }
+        let Some(index) = inst.model.find(&anim_node.name) else {
+            continue;
+        };
+        if !anim::animated(&inst.model, index) {
+            continue;
+        }
+        let (pos, rot) = end_pose.local[index];
+        let scl = end_pose.scale.get(index).copied().unwrap_or(1.0);
+        if let Some(existing) = retained.iter_mut().find(|(idx, _, _, _)| *idx == index) {
+            *existing = (index, pos, rot, scl);
+        } else {
+            retained.push((index, pos, rot, scl));
+        }
+    }
+    (!retained.is_empty()).then_some(retained)
+}
+
+/// Applies retained `*hood*` end-keyframe transforms onto `target` before the active animation
+/// evaluates, verifying that `inst.model` matches the pointer the hood pose was captured from.
+fn apply_retained_hood(
+    inst: &Instance,
+    retained_hoods: &std::collections::HashMap<usize, (usize, Vec<(usize, Vec3, Quat, f32)>)>,
+    instance: usize,
+    target: &mut Pose,
+) {
+    let Some((model_ptr, entries)) = retained_hoods.get(&instance) else {
+        return;
+    };
+    if *model_ptr != Rc::as_ptr(&inst.model) as usize {
+        return;
+    }
+    for &(idx, pos, rot, scl) in entries {
+        if let Some(slot) = target.local.get_mut(idx) {
+            *slot = (pos, rot);
+        }
+        if let Some(s) = target.scale.get_mut(idx) {
+            *s = scl;
+        }
+    }
+}
+
 /// The non-empty texture name, or None for "NULL" and blanks.
 fn texture_name(name: &str) -> Option<&str> {
     let name = name.trim();
@@ -651,8 +846,7 @@ fn texture_name(name: &str) -> Option<&str> {
 
 impl Scene {
     /// An empty scene for offline unit tests.
-    #[cfg(test)]
-    pub(crate) fn blank() -> Scene {
+    pub fn blank() -> Scene {
         Scene {
             instances: Vec::new(),
             items: Vec::new(),
@@ -672,6 +866,7 @@ impl Scene {
             light_fades: std::collections::HashMap::new(),
             shadow_casters: Vec::new(),
             occluders: Vec::new(),
+            occluder_grid: OccluderGrid::default(),
             dangly: Vec::new(),
             dangly_time: 0.0,
             wind: crate::wind::Wind::new(&mut MsvcRand::seed(1)),
@@ -704,6 +899,15 @@ impl Scene {
             creature_audio: Default::default(),
             gob_flags: Default::default(),
             room_emitter_tint: None,
+            malachor_battle: None,
+            space_sun: None,
+            dynamic_textures: std::collections::HashMap::new(),
+            area_module: String::new(),
+            nar_shaddaa: None,
+            requested_anims: std::collections::HashMap::new(),
+            retained_hoods: std::collections::HashMap::new(),
+            static_base_cache: Vec::new(),
+            armor_post_build: false,
         }
     }
 
@@ -728,6 +932,7 @@ impl Scene {
             light_fades: std::collections::HashMap::new(),
             shadow_casters: Vec::new(),
             occluders: Vec::new(),
+            occluder_grid: OccluderGrid::default(),
             dangly: Vec::new(),
             dangly_time: time,
             wind: crate::wind::Wind::new(&mut MsvcRand::seed(1)),
@@ -760,17 +965,166 @@ impl Scene {
             creature_audio: Default::default(),
             gob_flags: Default::default(),
             room_emitter_tint: None,
+            malachor_battle: None,
+            space_sun: None,
+            dynamic_textures: std::collections::HashMap::new(),
+            area_module: area.module.clone(),
+            nar_shaddaa: None,
+            requested_anims: std::collections::HashMap::new(),
+            retained_hoods: std::collections::HashMap::new(),
+            static_base_cache: Vec::new(),
+            armor_post_build: false,
         };
         scene.wind.set_power(area.lighting.wind_power);
         // The visual effects load through resources of their own, made at the first effect.
         scene.set_vfx_source(res.root().to_path_buf(), res.module.clone(), crate::resources::DEFAULT_TEXTURE_PACK.to_string());
         scene.set_vfx_anim_packs(res.anim_packs_cloned());
+
+        let timing_on = crate::planetary_lighting::log_load_timing();
+        let t_build_start = std::time::Instant::now();
+
+        let mut model_names: Vec<String> = Vec::with_capacity(area.rooms.len() + area.objects.len() * 2 + 2);
+        for room in &area.rooms {
+            model_names.push(room.model.clone());
+        }
+        for obj in &area.objects {
+            model_names.push(obj.model.clone());
+            if let Some(head) = &obj.head {
+                model_names.push(head.clone());
+            }
+            for w in &obj.weapons {
+                model_names.push(w.model.clone());
+            }
+        }
+        model_names.push("gidy_sun".to_string());
+        res.preload_models(&model_names);
+
+        // Preload multi-hop supermodels, chunk models, and all mesh/emitter/flare/grass/TXI-envmap
+        // textures in parallel batches before `scene.add` so `scene.add` rarely touches disk.
+        let mut discovered_models: std::collections::HashSet<String> =
+            model_names.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let mut frontier: Vec<String> = model_names.clone();
+        let mut all_loaded_models: Vec<String> = model_names.clone();
+        for _hop in 0..4 {
+            let mut next_models: Vec<String> = Vec::new();
+            for name in &frontier {
+                if let Some(mdl) = res.cached_model(name) {
+                    if let Some(sm) = &mdl.supermodel {
+                        let key = sm.trim().to_ascii_lowercase();
+                        if !key.is_empty() && discovered_models.insert(key.clone()) {
+                            next_models.push(key);
+                        }
+                    }
+                    for node in &mdl.nodes {
+                        if let Part::Emitter(e) = &node.part {
+                            let chunk = e.chunk_name.trim().to_ascii_lowercase();
+                            if !chunk.is_empty() && chunk != "null" && discovered_models.insert(chunk.clone()) {
+                                next_models.push(chunk);
+                            }
+                        }
+                    }
+                }
+            }
+            if next_models.is_empty() {
+                break;
+            }
+            res.preload_models(&next_models);
+            all_loaded_models.extend(next_models.iter().cloned());
+            frontier = next_models;
+        }
+
+        let t_after_models = std::time::Instant::now();
+
+        let mut tex_names: Vec<String> = Vec::with_capacity(all_loaded_models.len() * 4);
+        for name in &all_loaded_models {
+            if let Some(mdl) = res.cached_model(name) {
+                for node in &mdl.nodes {
+                    match &node.part {
+                        Part::Mesh(mesh) => {
+                            if let Some(t0) = texture_name(&mesh.textures[0]) {
+                                tex_names.push(t0.to_string());
+                            }
+                            if mesh.lightmapped
+                                && let Some(t1) = texture_name(&mesh.textures[1])
+                            {
+                                tex_names.push(t1.to_string());
+                            }
+                        }
+                        Part::Emitter(emitter) => {
+                            if let Some(t) = texture_name(&emitter.texture) {
+                                tex_names.push(t.to_string());
+                            }
+                        }
+                        Part::Light(light) => {
+                            for ft in &light.flare_textures {
+                                if let Some(t) = texture_name(ft) {
+                                    tex_names.push(t.to_string());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for obj in &area.objects {
+            if let Some(t) = &obj.texture {
+                tex_names.push(t.clone());
+            }
+            if let Some(ht) = &obj.head_texture {
+                tex_names.push(ht.clone());
+            }
+        }
+        if let Some(dem) = &area.lighting.default_env_map {
+            tex_names.push(dem.clone());
+        }
+        if area.lighting.grass.active()
+            && let Some(gt) = texture_name(&area.lighting.grass.texture)
+        {
+            tex_names.push(gt.to_string());
+        }
+        tex_names.push("cm_baremetal".to_string());
+        res.preload_textures(&tex_names);
+
+        // Preload TXI-referenced envmaps (`envmaptexture` / `bumpyshinytexture`) in parallel too.
+        let mut env_tex_names: Vec<String> = Vec::new();
+        for name in &tex_names {
+            if let Some(loaded) = res.cached_texture(name) {
+                for key in ["envmaptexture", "bumpyshinytexture"] {
+                    if let Some(spec) = loaded.txi.texture(key)
+                        && !spec.eq_ignore_ascii_case("default")
+                        && let Some(clean) = texture_name(spec)
+                    {
+                        env_tex_names.push(clean.to_string());
+                    }
+                }
+            }
+        }
+        if !env_tex_names.is_empty() {
+            res.preload_textures(&env_tex_names);
+        }
+
+        let t_after_textures = std::time::Instant::now();
+
         for room in &area.rooms {
             scene.add(res, room.clone(), None);
         }
         for object in &area.objects {
             scene.add_object(res, object);
         }
+        let t_after_add = std::time::Instant::now();
+
+        crate::texture_upgrade::upgrade_scene_textures(&mut scene, res, &area.module);
+        crate::texture_upgrade::upgrade_armor_and_gear_textures(&mut scene, res);
+        scene.armor_post_build = true;
+        let t_after_upgrade = std::time::Instant::now();
+
+        crate::env_overhaul::apply_sky_dome(&mut scene, res, area);
+        crate::nar_shaddaa::apply_nar_shaddaa(&mut scene, res, area);
+        let env_keys = crate::env_overhaul::active_env_override_keys();
+        crate::env_overhaul::guard_tweak_and_non_placeable_overrides(&mut scene, &env_keys);
+        let t_after_overhaul = std::time::Instant::now();
+
         scene.add_grass(res, area);
         scene.add_sun(res, area);
         scene.light_rooms = crate::gob_lights::RoomLights::new(res, area, &scene);
@@ -780,7 +1134,255 @@ impl Scene {
         scene.creature_audio = area.creature_audio.clone();
         scene.gob_flags = crate::fragment_view::GobFlags::new(&scene.instances, area, res);
         scene.warm_up(time);
+        if timing_on {
+            eprintln!(
+                "load timing [{} Scene::build]: preload_models={:.1}ms preload_tex={:.1}ms add={:.1}ms tex_upgrade={:.1}ms sky_nar={:.1}ms rest={:.1}ms total={:.1}ms",
+                area.module,
+                (t_after_models - t_build_start).as_secs_f64() * 1000.0,
+                (t_after_textures - t_after_models).as_secs_f64() * 1000.0,
+                (t_after_add - t_after_textures).as_secs_f64() * 1000.0,
+                (t_after_upgrade - t_after_add).as_secs_f64() * 1000.0,
+                (t_after_overhaul - t_after_upgrade).as_secs_f64() * 1000.0,
+                t_after_overhaul.elapsed().as_secs_f64() * 1000.0,
+                t_build_start.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
         scene
+    }
+
+    /// Prefetches all creature, door, and placeable models and textures for `sim_area` into
+    /// `self.vfx.res` in parallel across CPU cores before `load_hold` pumps `'A'`/`'P'` records.
+    pub fn prefetch_sim_area(&mut self, sim_area: &crate::area::SimArea, _module: &str) {
+        let Ok(mut res) = self.own_resources() else {
+            return;
+        };
+        let mut model_names: Vec<String> = Vec::with_capacity(sim_area.objects.len() * 2);
+        let mut tex_names: Vec<String> = Vec::with_capacity(sim_area.objects.len() * 2);
+        for thing in sim_area.objects.values() {
+            match thing {
+                tsl_sim::Thing::Creature(c) => {
+                    if let Ok(p) = crate::area::creature_placed(&mut res, &c.data) {
+                        model_names.push(p.model);
+                        if let Some(h) = p.head {
+                            model_names.push(h);
+                        }
+                        for w in p.weapons {
+                            model_names.push(w.model);
+                        }
+                        if let Some(t) = p.texture {
+                            tex_names.push(t);
+                        }
+                        if let Some(ht) = p.head_texture {
+                            tex_names.push(ht);
+                        }
+                    }
+                }
+                tsl_sim::Thing::Placeable(p) => {
+                    if let Ok(pl) = crate::area::placeable_placed(&mut res, p) {
+                        model_names.push(pl.model);
+                        if let Some(t) = pl.texture {
+                            tex_names.push(t);
+                        }
+                    }
+                }
+                tsl_sim::Thing::Door(d) => {
+                    if let Ok(Some(model)) = crate::area::door_model(&mut res, d.appearance, d.generic_type) {
+                        model_names.push(model);
+                    }
+                }
+                _ => {}
+            }
+        }
+        res.preload_models(&model_names);
+        let mut discovered: std::collections::HashSet<String> =
+            model_names.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let mut frontier = model_names.clone();
+        let mut all_models = model_names;
+        for _ in 0..4 {
+            let mut next = Vec::new();
+            for name in &frontier {
+                if let Some(mdl) = res.cached_model(name) {
+                    if let Some(sm) = &mdl.supermodel {
+                        let key = sm.trim().to_ascii_lowercase();
+                        if !key.is_empty() && discovered.insert(key.clone()) {
+                            next.push(key);
+                        }
+                    }
+                    for node in &mdl.nodes {
+                        if let Part::Emitter(e) = &node.part {
+                            let chunk = e.chunk_name.trim().to_ascii_lowercase();
+                            if !chunk.is_empty() && chunk != "null" && discovered.insert(chunk.clone()) {
+                                next.push(chunk);
+                            }
+                        }
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            res.preload_models(&next);
+            all_models.extend(next.iter().cloned());
+            frontier = next;
+        }
+        for name in &all_models {
+            if let Some(mdl) = res.cached_model(name) {
+                for node in &mdl.nodes {
+                    match &node.part {
+                        Part::Mesh(mesh) => {
+                            if let Some(t0) = texture_name(&mesh.textures[0]) {
+                                tex_names.push(t0.to_string());
+                            }
+                            if mesh.lightmapped
+                                && let Some(t1) = texture_name(&mesh.textures[1])
+                            {
+                                tex_names.push(t1.to_string());
+                            }
+                        }
+                        Part::Emitter(emitter) => {
+                            if let Some(t) = texture_name(&emitter.texture) {
+                                tex_names.push(t.to_string());
+                            }
+                        }
+                        Part::Light(light) => {
+                            for ft in &light.flare_textures {
+                                if let Some(t) = texture_name(ft) {
+                                    tex_names.push(t.to_string());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        res.preload_textures(&tex_names);
+        self.vfx.res = Some(res);
+    }
+
+    /// Appends a runtime-constructed procedural `Instance` and optional `DrawItem` cleanly
+    /// (used for planetary sky domes, Nar Shaddaa chasm skylines/traffic rings/banners, and
+    /// Tier-3 `.glb` anchor instances).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_synthetic_item(
+        &mut self,
+        name: &str,
+        placed: Placed,
+        geometry: Geometry,
+        material: Material,
+        is_skybox_bg: bool,
+        force_visible: bool,
+        affected_by_fog: bool,
+    ) -> usize {
+        let index = self.instances.len();
+        let base = Mat4::from_rotation_translation(Quat::from_rotation_z(placed.facing), Vec3::from(placed.position));
+        let model = Rc::new(Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: name.to_string(),
+            classification: if placed.kind == ObjectKind::Room { 0 } else { 0x20 },
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[-1.0; 3], [1.0; 3]],
+            radius: 12.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec![name.to_string()],
+            nodes: vec![tsl_formats::mdl::Node {
+                flags: tsl_formats::mdl::NODE_HEADER,
+                supernode: 0,
+                name_index: 0,
+                name: name.to_string(),
+                parent: None,
+                children: Vec::new(),
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                part: Part::None,
+            }],
+            animations: Vec::new(),
+        });
+        let rest = Pose::rest(&model);
+        let rest_model = rest.world(&model);
+        let gob = crate::room_gob::GobInfo::new(&model, &rest.local, false);
+        let gob_sphere = crate::gob_lights::gob_radius(&model, 1.0);
+        let is_object = placed.kind != ObjectKind::Room;
+
+        if !geometry.indices.is_empty() {
+            self.items.push(DrawItem {
+                instance: index,
+                node: 0,
+                name: name.to_string(),
+                geometry: Rc::new(geometry),
+                skin: None,
+                material,
+                is_object,
+                tweak: None,
+                affected_by_fog,
+                grass: None,
+                dangly: None,
+                is_skybox_bg,
+            });
+        }
+
+        let mut sight = crate::scene_rooms::Occlusion::default();
+        sight.visible = true;
+
+        self.instances.push(Instance {
+            placed,
+            model: model.clone(),
+            chain: vec![model],
+            chain_scales: vec![1.0],
+            stunt_chain: Vec::new(),
+            stunt_scales: Vec::new(),
+            visual_slide: None,
+            base,
+            attach: None,
+            animations: Vec::new(),
+            started: 0.0,
+            clock: self.time,
+            rate: 1.0,
+            weight: 1.0,
+            transition: 0.0,
+            once: false,
+            pose: None,
+            overlay: None,
+            then: None,
+            world: vec![base],
+            model_space: rest_model.clone(),
+            skin_local: Vec::new(),
+            rest_model,
+            rest,
+            chunk_of: None,
+            scale: 1.0,
+            gob_sphere,
+            client: None,
+            gob,
+            gob_node: false,
+            hidden: false,
+            force_visible,
+            unrendered: false,
+            attach_mode: 0,
+            pins: Vec::new(),
+            pin_points: Vec::new(),
+            out_of_place: false,
+            anim_base: crate::animbase::AnimBase::default(),
+            gob_state: crate::animbase::GobState::default(),
+            sight,
+            tilt_up: Vec3::Z,
+            hit_cache: std::cell::OnceCell::new(),
+            external_control: false,
+            trauma: CreatureTrauma::default(),
+            severed_limb: None,
+            hit_recoil: None,
+        });
+        index
     }
 
     /// An object's instances as the area's load makes them (Scene::build; src/control_follow.rs for a creature
@@ -860,10 +1462,205 @@ impl Scene {
         // The dangly meshes and the wind run the warm-up too.
         self.dangly_time = self.particle_time;
         self.wind_time = self.particle_time;
-        for i in 1..=steps {
-            self.update(time - (steps - i) as f32 * step);
+        if steps > 0 {
+            // Fast path when no dynamic camera/sight/vfx/battle is active yet (the standard
+            // `Scene::build` path): only step instances that actually own emitters, dangly meshes,
+            // or non-steady-state animation transitions during the 100 intermediate warm-up ticks,
+            // then run one full `self.update(time)` at the end to pose every instance & light.
+            let can_subset = self.camera_at.is_none()
+                && self.malachor_battle.is_none()
+                && self.vfx.running().is_empty();
+            if can_subset {
+                let count = self.instances.len();
+                let mut active = vec![false; count];
+                for e in &self.emitters {
+                    if e.instance < count {
+                        active[e.instance] = true;
+                    }
+                }
+                for d in &self.dangly {
+                    if let Some(item) = self.items.get(d.item)
+                        && item.instance < count
+                    {
+                        active[item.instance] = true;
+                    }
+                }
+                for (i, inst) in self.instances.iter().enumerate() {
+                    if inst.once
+                        || inst.then.is_some()
+                        || inst.overlay.is_some()
+                        || inst.weight < 1.0
+                        || inst.hit_recoil.is_some()
+                    {
+                        active[i] = true;
+                    }
+                }
+                // Include attachment ancestors and pin targets of active instances.
+                for _ in 0..5 {
+                    let mut changed = false;
+                    for i in 0..count {
+                        if !active[i] {
+                            continue;
+                        }
+                        if let Some((parent, _)) = self.instances[i].attach
+                            && parent < count
+                            && !active[parent]
+                        {
+                            active[parent] = true;
+                            changed = true;
+                        }
+                        for &(_, other, _) in &self.instances[i].pins {
+                            if other < count && !active[other] {
+                                active[other] = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+                let active_order = self.topological_subset(&active);
+                for i in 1..=steps {
+                    self.warm_up_step(time - (steps - i) as f32 * step, &active_order);
+                }
+            } else {
+                for i in 1..=steps {
+                    self.update(time - (steps - i) as f32 * step);
+                }
+            }
         }
         self.update(time);
+    }
+
+    fn topological_subset(&self, include: &[bool]) -> Vec<usize> {
+        let count = self.instances.len();
+        let mut order = Vec::new();
+        let mut placed = vec![false; count];
+        for _ in 0..5 {
+            let mut progressed = false;
+            for i in 0..count {
+                if !include[i] || placed[i] {
+                    continue;
+                }
+                let ready = match self.instances[i].attach {
+                    None => true,
+                    Some((parent, _)) => parent >= count || parent == i || !include[parent] || placed[parent],
+                };
+                if ready {
+                    placed[i] = true;
+                    order.push(i);
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        for i in 0..count {
+            if include[i] && !placed[i] {
+                order.push(i);
+            }
+        }
+        order
+    }
+
+    fn warm_up_step(&mut self, time: f32, active_order: &[usize]) {
+        let dt = time - self.time;
+        self.time = time;
+        self.weather_frame(dt);
+        for &i in active_order {
+            let base = match self.instances[i].attach {
+                Some((parent, node)) if self.instances[i].attach_mode == 3 => {
+                    let (_, own, _) = self.instances[i].base.to_scale_rotation_translation();
+                    let parent_pos = self
+                        .instances
+                        .get(parent)
+                        .and_then(|p| p.world.get(node))
+                        .map(|m| m.w_axis.xyz())
+                        .unwrap_or_else(|| self.instances[i].base.w_axis.xyz());
+                    Mat4::from_rotation_translation(if own.is_finite() { own } else { Quat::IDENTITY }, parent_pos)
+                }
+                Some((parent, node)) if self.instances[i].scale != 1.0 => self
+                    .instances
+                    .get(parent)
+                    .and_then(|p| p.world.get(node))
+                    .map(|m| *m * Mat4::from_scale(Vec3::splat(self.instances[i].scale)))
+                    .unwrap_or(self.instances[i].base),
+                Some((parent, node)) => self
+                    .instances
+                    .get(parent)
+                    .and_then(|p| p.world.get(node))
+                    .copied()
+                    .unwrap_or(self.instances[i].base),
+                None if self.instances[i].out_of_place => Mat4::IDENTITY,
+                None => self.instances[i].base,
+            };
+            if self.instances[i].attach.is_some() {
+                self.instances[i].base = base;
+            }
+            let inst = &mut self.instances[i];
+            inst.clock += dt * inst.rate;
+            if inst.then.is_some()
+                && let Some((current, _)) = inst.animations.first().and_then(|n| inst.find_anim_scaled(n))
+                && inst.clock >= current.length
+            {
+                let next = inst.then.take();
+                inst.transition = next.as_deref().and_then(|n| inst.find_anim_scaled(n)).map_or(0.0, |(a, _)| a.transition);
+                inst.weight = 0.0;
+                inst.animations = next.into_iter().collect();
+                inst.started = time;
+                inst.clock = 0.0;
+                inst.rate = 1.0;
+                inst.once = false;
+            }
+            let had_pose = inst.pose.is_some();
+            if dt >= 0.0 && inst.weight < 1.0 {
+                inst.weight = if had_pose { weight_up(inst.weight, dt, inst.transition) } else { 1.0 };
+            }
+            let mut pose = inst.pose.take().unwrap_or_else(|| inst.rest.clone());
+            for name in &inst.animations {
+                if let Some(entries) = capture_retained_hood_from_anim(inst, name) {
+                    self.retained_hoods.insert(i, (Rc::as_ptr(&inst.model) as usize, entries));
+                }
+            }
+            let mut target = inst.rest.clone();
+            apply_retained_hood(inst, &self.retained_hoods, i, &mut target);
+            for name in &inst.animations {
+                if let Some((animation, scale)) = inst.find_anim_scaled(name) {
+                    target.animate_at(&inst.rest, &inst.model, animation, channel_time(inst.clock, animation.length, inst.once), scale);
+                }
+            }
+            if inst.weight >= 1.0 {
+                pose = target;
+            } else {
+                pose.blend_to(&target, inst.weight);
+            }
+            inst.model_space = pose.world(&inst.model);
+            inst.pose = Some(pose);
+            inst.world = inst.model_space.iter().map(|m| base * *m).collect();
+            for k in 0..self.instances[i].pins.len() {
+                let (node, other, at) = self.instances[i].pins[k];
+                if let Some(m) = self.instances.get(other).and_then(|o| o.world.get(at)).copied()
+                    && let Some(w) = self.instances[i].world.get_mut(node)
+                {
+                    *w = m;
+                }
+            }
+            for k in 0..self.instances[i].pin_points.len() {
+                let (node, at) = self.instances[i].pin_points[k];
+                if let Some(w) = self.instances[i].world.get_mut(node) {
+                    *w = Mat4::from_translation(at);
+                }
+            }
+        }
+        let wdt = time - self.wind_time;
+        if wdt > 0.0 {
+            self.wind.step(wdt.min(0.1), &mut self.rand);
+        }
+        self.wind_time = time;
+        self.step_particles(time);
+        self.step_dangly(time);
     }
 
     /// Grass on every room's walkmesh faces whose surfacemat.2da row has "grass" set
@@ -921,12 +1718,14 @@ impl Scene {
                         uv_scroll: None,
                         flipbook: None,
                         two_sided: false,
+                        ..Default::default()
                     },
                     is_object: false,
                     tweak: None,
                     affected_by_fog: true,
                     grass: Some((cell.centre(), cell.radius())),
                     dangly: None,
+                    is_skybox_bg: false,
                 });
             }
         }
@@ -953,6 +1752,7 @@ impl Scene {
                 self.occluders.push(o);
             }
         }
+        self.occluder_grid = OccluderGrid::build(&self.occluders);
     }
 
     /// The sun: gidy_sun's two lights at SUN_POSITION, coloured with the area's sun (or
@@ -998,6 +1798,7 @@ impl Scene {
         let chain = res.model_chain(&placed.model);
         let chain_scales = res.model_chain_scales(&chain);
         let index = self.instances.len();
+        let first_added_item = self.items.len();
         let base = Mat4::from_rotation_translation(Quat::from_rotation_z(placed.facing), Vec3::from(placed.position));
         // The animations the client starts: creatures their idle (pause1, or cpause1 for
         // creature-type models), placeables "default" (CSWCAnimBasePlaceable), rooms every
@@ -1105,7 +1906,7 @@ impl Scene {
                         MeshKind::Skin(skin) => skin_binding(&model, node_index, &rest_model, &geometry, mesh, skin),
                         _ => None,
                     };
-                    let material = material(res, &placed, node, mesh, self.default_env_map.as_deref());
+                    let material = material(res, &self.area_module, &placed, node, mesh, self.default_env_map.as_deref());
                     let Some(mut material) = material else { continue };
                     // PartLightsaber::Draw turns culling and lighting off and draws white:
                     // the blade is its texture, blended as its TXI says.
@@ -1142,6 +1943,7 @@ impl Scene {
                         s.item = self.items.len();
                         self.sabers.blades.push(s);
                     }
+                    let first_item = self.items.len();
                     self.items.push(DrawItem {
                         instance: index,
                         node: node_index,
@@ -1154,7 +1956,9 @@ impl Scene {
                         affected_by_fog: model.affected_by_fog,
                         grass: None,
                         dangly,
+                        is_skybox_bg: false,
                     });
+                    let _ = first_item;
                 }
                 Part::Emitter(emitter) => {
                     if let Some(def) = EmitterDef::new(emitter) {
@@ -1257,7 +2061,12 @@ impl Scene {
             out_of_place: false,
             anim_base: crate::animbase::AnimBase::default(),
             gob_state: crate::animbase::GobState::default(),
-            sight: crate::scene_rooms::Occlusion::default(),
+            // Stagger initial occlusion timers across 16 buckets so all 200+ area instances never
+            // fire `step_sight` raycasts on the exact same frame (eliminates periodic hitch spikes!).
+            sight: crate::scene_rooms::Occlusion {
+                timer: ((index % 16) as f32) * (crate::scene_rooms::OCCLUSION_PERIOD / 16.0),
+                visible: true,
+            },
             tilt_up: Vec3::Z,
             hit_cache: std::cell::OnceCell::new(),
             external_control: false,
@@ -1265,6 +2074,14 @@ impl Scene {
             severed_limb: None,
             hit_recoil: None,
         });
+        // Mark true unlightmapped skybox meshes so Pass 0 shadow casters & sun shading skip them.
+        let inst_ref = &self.instances[index];
+        for item in &mut self.items {
+            if item.instance == index && !item.is_object && item.material.background && crate::room_gob::is_skybox_background_mesh(item, inst_ref) {
+                item.is_skybox_bg = true;
+                item.material.receive_sun_shadow = false;
+            }
+        }
         // ChunkyParticle::ChunkyParticle makes a Gob of the chunk model (NewCAurObject) for
         // each particle; one instance stands for all of them.
         for (emitter, chunk) in chunks {
@@ -1287,6 +2104,18 @@ impl Scene {
                 self.instances[i].chunk_of = Some(emitter);
             }
         }
+        if self.armor_post_build
+            && first_added_item < self.items.len()
+            && matches!(self.instances[index].placed.kind, ObjectKind::Creature | ObjectKind::Item)
+        {
+            crate::texture_upgrade::upgrade_armor_and_gear_range(
+                &mut self.items,
+                &self.instances,
+                first_added_item,
+                &self.area_module,
+                res,
+            );
+        }
         Some(index)
     }
 
@@ -1301,32 +2130,55 @@ impl Scene {
         let top_inst = self.instances.get(top);
         let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
         let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
-        if self.instance_effectively_hidden(item.instance) || (!force_vis && self.part_culled(item.instance, item.is_object)) || !top_visible {
-            return Vec::new();
+        let hidden = self.instance_effectively_hidden(item.instance);
+        let culled = !force_vis && self.part_culled(item.instance, item.is_object);
+        let mut out = Vec::new();
+        self.draw_transforms_with_vis_into(item, culled, force_vis, top_visible, hidden, &mut out);
+        out
+    }
+
+    /// Zero-allocation variant of [`Self::draw_transforms`] accepting caller-cached per-instance
+    /// visibility flags and writing directly into `out`.
+    pub(crate) fn draw_transforms_with_vis_into(
+        &self,
+        item: &DrawItem,
+        culled: bool,
+        force_vis: bool,
+        top_visible: bool,
+        hidden: bool,
+        out: &mut Vec<Mat4>,
+    ) {
+        if item.geometry.indices.is_empty() || item.geometry.positions.is_empty() {
+            return;
+        }
+        let Some(inst) = self.instances.get(item.instance) else {
+            return;
+        };
+        if hidden || (!force_vis && culled) || !top_visible {
+            return;
         }
         // Hide rigid forearm/hand/gauntlet sub-meshes on severed corpses cleanly!
         if item.skin.is_none()
             && let Some(sev) = inst.severed_limb.as_ref()
             && sev.distal_bones.contains(&item.node)
         {
-            return Vec::new();
+            return;
         }
         let transform = self.item_transform(item);
-        let Some(e) = inst.chunk_of else { return vec![transform] };
-        let Some(emitter_slot) = self.emitters.get(e) else { return Vec::new() };
+        let Some(e) = inst.chunk_of else {
+            out.push(transform);
+            return;
+        };
+        let Some(emitter_slot) = self.emitters.get(e) else { return };
         if self.instances.get(emitter_slot.instance).is_none_or(|parent| parent.hidden) {
-            return Vec::new();
+            return;
         }
         let emitter = &emitter_slot.emitter;
         let turns = emitter.values.get(particles::key::PARTICLE_ROT) != 0.0;
-        emitter
-            .particles
-            .iter()
-            .map(|p| {
-                let rotation = if turns && !p.stuck { particles::axis_angle(p.dir, p.rot) } else { Quat::IDENTITY };
-                Mat4::from_rotation_translation(rotation, p.pos) * transform
-            })
-            .collect()
+        out.extend(emitter.particles.iter().map(|p| {
+            let rotation = if turns && !p.stuck { particles::axis_angle(p.dir, p.rot) } else { Quat::IDENTITY };
+            Mat4::from_rotation_translation(rotation, p.pos) * transform
+        }));
     }
 
     /// Clears all live particles & detonation state on every emitter owned by `instance` so
@@ -1625,7 +2477,12 @@ impl Scene {
             out_of_place: false,
             anim_base: crate::animbase::AnimBase::default(),
             gob_state: crate::animbase::GobState::default(),
-            sight: crate::scene_rooms::Occlusion::default(),
+            // Stagger initial occlusion timers across 16 buckets so all 200+ area instances never
+            // fire `step_sight` raycasts on the exact same frame (eliminates periodic hitch spikes!).
+            sight: crate::scene_rooms::Occlusion {
+                timer: ((prop_inst % 16) as f32) * (crate::scene_rooms::OCCLUSION_PERIOD / 16.0),
+                visible: true,
+            },
             tilt_up: Vec3::Z,
             hit_cache: std::cell::OnceCell::new(),
             external_control: true,
@@ -1646,6 +2503,7 @@ impl Scene {
                 affected_by_fog: true,
                 grass: None,
                 dangly: None,
+                is_skybox_bg: false,
             });
         }
         Some((prop_inst, stump_world_pos, arm_local_axis))
@@ -1662,13 +2520,35 @@ impl Scene {
         inst.placed.facing = facing;
     }
 
+    /// Returns the last animation name requested on `instance` via `play_channel`/`set_animation`,
+    /// even when the vanilla carrier `.mdl` lacks that clip (e.g. `plc_bag02` opening/closing).
+    #[inline]
+    pub fn requested_anim(&self, instance: usize) -> Option<&str> {
+        self.requested_anims.get(&instance).map(|(n, _)| n.as_str())
+    }
+
     /// Plays the first of `names` the instance's model or its supermodels have, instead of what
     /// it plays; false (and unchanged) if it has none of them.
     pub fn set_animation(&mut self, instance: usize, names: &[&str]) -> bool {
         let time = self.time;
+        if self.instances.get(instance).is_none() {
+            return false;
+        }
+        if let Some(&first) = names.first().filter(|n| !n.is_empty()) {
+            let changed = self
+                .requested_anims
+                .get(&instance)
+                .is_none_or(|(prev, _)| !prev.eq_ignore_ascii_case(first));
+            if changed {
+                self.requested_anims.insert(instance, (first.to_string(), time));
+            }
+        }
         let Some(inst) = self.instances.get_mut(instance) else { return false };
         let Some(animation) = names.iter().find_map(|n| anim::find_animation(&inst.chain, n)) else { return false };
         let (name, transition) = (animation.name.clone(), animation.transition);
+        if let Some(entries) = capture_retained_hood_from_anim(inst, &name) {
+            self.retained_hoods.insert(instance, (Rc::as_ptr(&inst.model) as usize, entries));
+        }
         if inst.animations.len() != 1 || inst.animations[0] != name {
             // The new animation starts from its beginning and blends in over its transition
             // from the pose the nodes stand in (Gob::PlayAnimation drops the old channel).
@@ -1735,9 +2615,24 @@ impl Scene {
     /// in, unless out of place (flag 2); flag 1 plays it once.
     pub fn play_channel(&mut self, instance: usize, name: &str, speed: f32, flags: u32, start: f32) {
         let time = self.time;
+        if self.instances.get(instance).is_none() {
+            return;
+        }
+        if !name.is_empty() {
+            let changed = self
+                .requested_anims
+                .get(&instance)
+                .is_none_or(|(prev, _)| !prev.eq_ignore_ascii_case(name));
+            if changed {
+                self.requested_anims.insert(instance, (name.to_string(), time));
+            }
+        }
         let Some(inst) = self.instances.get_mut(instance) else { return };
         let Some((animation, _)) = inst.find_anim_scaled(name) else { return };
         let (anim_name, length, transition) = (animation.name.clone(), animation.length, animation.transition);
+        if let Some(entries) = capture_retained_hood_from_anim(inst, &anim_name) {
+            self.retained_hoods.insert(instance, (Rc::as_ptr(&inst.model) as usize, entries));
+        }
         if !(inst.animations.len() == 1 && inst.animations[0].eq_ignore_ascii_case(&anim_name)) {
             let mut at = start.max(0.0);
             if length > 0.0 {
@@ -1770,6 +2665,11 @@ impl Scene {
         let Some(inst) = self.instances.get_mut(instance) else { return };
         let Some((animation, _)) = inst.find_anim_scaled(name) else { return };
         let (anim_name, length, transition) = (animation.name.clone(), animation.length, animation.transition);
+        if flags & 0x80 == 0
+            && let Some(entries) = capture_retained_hood_from_anim(inst, &anim_name)
+        {
+            self.retained_hoods.insert(instance, (Rc::as_ptr(&inst.model) as usize, entries));
+        }
         let same = inst.overlay.as_ref().is_some_and(|o| o.name.eq_ignore_ascii_case(&anim_name));
         if flags & 0x80 != 0 {
             if same {
@@ -2464,7 +3364,11 @@ impl Scene {
         let animation = names.iter().find_map(|n| anim::find_animation(&inst.chain, n))?;
         let event = animation.events.iter().find(|e| events.iter().any(|n| e.name.eq_ignore_ascii_case(n))).map(|e| e.time);
         let found = (animation.length, event);
-        inst.animations = vec![animation.name.clone()];
+        let anim_name = animation.name.clone();
+        if let Some(entries) = capture_retained_hood_from_anim(inst, &anim_name) {
+            self.retained_hoods.insert(instance, (Rc::as_ptr(&inst.model) as usize, entries));
+        }
+        inst.animations = vec![anim_name];
         inst.then = then.iter().find_map(|n| anim::find_animation(&inst.chain, n)).map(|a| a.name.clone());
         inst.started = time;
         inst.clock = 0.0;
@@ -2511,6 +3415,52 @@ impl Scene {
         self.instances.iter().position(|i| i.attach.is_some_and(|(b, n)| b == body && model.nodes.get(n).is_some_and(|nd| nd.name.eq_ignore_ascii_case("headhook"))))
     }
 
+    /// Triggers the foreground Mandalorian turbolaser hull impact & klaxon lighting pulse on
+    /// `154har` Command Ship Bridge arrival (no-op on all other modules).
+    pub fn trigger_malachor_arrival_blast(&mut self) {
+        if let Some(battle) = self.malachor_battle.as_mut() {
+            battle.trigger_arrival_blast(self.time);
+        }
+    }
+
+    /// Triggers a live mid-battle shield-impact bow blast & bridge lighting flash on `154har`.
+    pub fn trigger_malachor_shield_hit(&mut self) {
+        if let Some(battle) = self.malachor_battle.as_mut() {
+            battle.trigger_shield_hit_flash(self.time);
+        }
+    }
+
+    /// Toggles visibility of Revan's projected red-dashed flanking arrow and purple off-map
+    /// actual vector on the `154har` Malachor V holotable (and freezes holo spin while shown).
+    pub fn set_malachor_revan_vectors_visible(&mut self, visible: bool) {
+        if let Some(battle) = self.malachor_battle.as_mut() {
+            battle.set_revan_vectors_visible(visible);
+            for &idx in battle.revan_vector_instances() {
+                if let Some(inst) = self.instances.get_mut(idx) {
+                    inst.sight.visible = true;
+                    inst.hidden = !visible;
+                }
+            }
+        }
+    }
+
+    /// Switches `154har` into the silent lights-off Dark-Deck Exile Force-Severance scene.
+    pub fn enter_malachor_severance_dark_deck(&mut self) {
+        crate::malachor_bridge::enter_malachor_severance_dark_deck(self);
+    }
+
+    /// Hides any wielded hand weapons (`ObjectKind::Item`) attached to `body` (leaving head and
+    /// headgear intact) so bare-handed poses like head-clutching horror never clip a weapon.
+    pub fn hide_creature_weapons(&mut self, body: usize) {
+        for inst in self
+            .instances
+            .iter_mut()
+            .filter(|i| i.placed.kind == ObjectKind::Item && i.attach.is_some_and(|(b, _)| b == body))
+        {
+            inst.hidden = true;
+        }
+    }
+
     /// Poses every instance at `time` (seconds).
     pub fn update(&mut self, time: f32) {
         // A step back in time (a warm-up from before the scene's time) moves the clocks as
@@ -2520,6 +3470,16 @@ impl Scene {
         self.weather_frame(dt);
         self.vfx_frame(dt);
         self.combat_fx_frame(dt);
+        if let Some(battle) = self.malachor_battle.as_mut() {
+            battle.update(
+                &mut self.instances,
+                &mut self.emitters,
+                &mut self.lights,
+                &mut self.lighting.dyn_ambient,
+                &mut self.dynamic_textures,
+                time,
+            );
+        }
         // Each Gob's frame this update (its position and orientation), for the sight test and
         // attached emitters. Pose roots before attached children (even when a pooled FX instance
         // has a lower index than its parent weapon/creature) and keep `inst.base` synced with
@@ -2553,6 +3513,9 @@ impl Scene {
             }
         }
         let mut gob_frames = vec![Mat4::IDENTITY; count];
+        if self.static_base_cache.len() != count {
+            self.static_base_cache.resize(count, None);
+        }
         for i in order {
             let base = match self.instances[i].attach {
                 // CAurBehaviorAttachNoOrientation: the node's position only; the Gob keeps its
@@ -2590,6 +3553,36 @@ impl Scene {
             let sights = self.head_turn_sights(i);
             let inst = &mut self.instances[i];
             inst.clock += dt * inst.rate;
+            // Fast path for static unanimated rooms/props: skip cloning `rest`/`skin_local` and
+            // recomputing `pose.world()` every frame when no animation, overlay, head turn,
+            // recoil, viseme, hood, or pin is active. Keyed by `(model_ptr, base)` so replacing
+            // an instance's model in place automatically invalidates the cache.
+            let model_ptr = Rc::as_ptr(&inst.model) as usize;
+            let is_pure_static = inst.pose.is_some()
+                && inst.animations.is_empty()
+                && inst.overlay.is_none()
+                && inst.then.is_none()
+                && inst.weight >= 1.0
+                && inst.pins.is_empty()
+                && inst.hit_recoil.is_none()
+                && sights.is_empty()
+                && viseme.is_none()
+                && !self.retained_hoods.contains_key(&i)
+                && inst.model_space.len() == inst.model.nodes.len()
+                && inst.world.len() == inst.model.nodes.len();
+            if is_pure_static {
+                if self.static_base_cache[i] == Some((model_ptr, base)) {
+                    continue;
+                }
+                if self.static_base_cache[i].is_some_and(|(ptr, _)| ptr == model_ptr) {
+                    for (w, m) in inst.world.iter_mut().zip(&inst.model_space) {
+                        *w = base * *m;
+                    }
+                    self.static_base_cache[i] = Some((model_ptr, base));
+                    continue;
+                }
+            }
+            self.static_base_cache[i] = None;
             // A one-shot animation that has played through hands over to its successor.
             if inst.then.is_some()
                 && let Some((current, _)) = inst.animations.first().and_then(|n| inst.find_anim_scaled(n))
@@ -2611,7 +3604,24 @@ impl Scene {
                 inst.weight = if had_pose { weight_up(inst.weight, dt, inst.transition) } else { 1.0 };
             }
             let mut pose = inst.pose.take().unwrap_or_else(|| inst.rest.clone());
+            for name in &inst.animations {
+                if let Some(entries) = capture_retained_hood_from_anim(inst, name) {
+                    self.retained_hoods.insert(i, (Rc::as_ptr(&inst.model) as usize, entries));
+                }
+            }
+            if let Some(ov) = inst.overlay.as_ref()
+                && let Some(entries) = capture_retained_hood_from_anim(inst, &ov.name)
+            {
+                self.retained_hoods.insert(i, (Rc::as_ptr(&inst.model) as usize, entries));
+            }
+            let overlay_is_active_hood = inst.overlay.as_ref().is_some_and(|ov| {
+                let ended = ov.flags & 0x400 != 0 || (ov.flags & 1 != 0 && (ov.clock >= ov.length || ov.clock < 0.0));
+                !ended && is_hood_toggle_anim(inst, &ov.name)
+            });
             let mut target = inst.rest.clone();
+            if !overlay_is_active_hood {
+                apply_retained_hood(inst, &self.retained_hoods, i, &mut target);
+            }
             for name in &inst.animations {
                 if let Some((animation, scale)) = inst.find_anim_scaled(name) {
                     target.animate_at(&inst.rest, &inst.model, animation, channel_time(inst.clock, animation.length, inst.once), scale);
@@ -2700,16 +3710,31 @@ impl Scene {
                         next.animate_at(&inst.rest, &inst.model, talk, (v1 * talk.length).clamp(0.0, talk.length), scale);
                         shown.blend_to(&next, f);
                     }
-                    inst.skin_local = shown.local.clone();
+                    inst.skin_local.clone_from(&shown.local);
                     shown.world(&inst.model)
                 }
                 _ => {
-                    inst.skin_local = pose.local.clone();
+                    inst.skin_local.clone_from(&pose.local);
                     pose.world(&inst.model)
                 }
             };
             inst.pose = Some(pose);
-            inst.world = inst.model_space.iter().map(|m| base * *m).collect();
+            inst.world.resize(inst.model_space.len(), Mat4::IDENTITY);
+            for (w, m) in inst.world.iter_mut().zip(&inst.model_space) {
+                *w = base * *m;
+            }
+            if inst.animations.is_empty()
+                && inst.overlay.is_none()
+                && inst.then.is_none()
+                && inst.weight >= 1.0
+                && inst.pins.is_empty()
+                && inst.hit_recoil.is_none()
+                && sights.is_empty()
+                && viseme.is_none()
+                && !self.retained_hoods.contains_key(&i)
+            {
+                self.static_base_cache[i] = Some((model_ptr, base));
+            }
             // Pinned nodes (a beam's reference nodes) stand on the other instance's node.
             for k in 0..self.instances[i].pins.len() {
                 let (node, other, at) = self.instances[i].pins[k];
@@ -2728,6 +3753,7 @@ impl Scene {
         }
         self.step_sight(dt, &gob_frames);
         self.update_lights(time);
+        crate::nar_shaddaa::update_nar_shaddaa(self, time);
         self.refresh_materials();
         let dt = time - self.wind_time;
         if dt > 0.0 {
@@ -2752,7 +3778,7 @@ impl Scene {
         if dt < 0.0 || !self.instances.iter().any(|i| i.placed.kind == ObjectKind::Room) {
             return;
         }
-        let mut hidden = 0;
+        let mut hidden: u32 = 0;
         for (i, frame) in frames.iter().enumerate() {
             let inst = &self.instances[i];
             if inst.force_visible {
@@ -2762,13 +3788,36 @@ impl Scene {
             if inst.hidden || inst.attach.is_some() || inst.chunk_of.is_some() || (inst.placed.kind == ObjectKind::Room && inst.gob.node.is_none()) {
                 continue;
             }
+            let position = frame.w_axis.truncate();
+            let radius = inst.gob.sphere.1 * inst.scale;
+            let next_timer = (f64::from(inst.sight.timer) + f64::from(dt)) as f32;
+            // Fast path on the 14/15 frames where the occlusion timer does not fire: avoids
+            // expensive `Mat4::to_scale_rotation_translation` SVD decomposition on every instance!
+            if next_timer <= crate::scene_rooms::OCCLUSION_PERIOD {
+                let class = crate::gobhits::class_word(&inst.model);
+                if class & crate::scene_rooms::CLASS_FLYER != 0 {
+                    continue;
+                }
+                let distance = (camera - position).length();
+                let ratio = (f64::from(radius) + f64::from(radius)) / f64::from(distance);
+                if f64::from(crate::scene_rooms::OCCLUSION_RATIO) < ratio {
+                    self.instances[i].sight.timer = 0.0;
+                    self.instances[i].sight.visible = true;
+                } else {
+                    self.instances[i].sight.timer = next_timer;
+                    if !self.instances[i].sight.visible {
+                        hidden = hidden.wrapping_add(1);
+                    }
+                }
+                continue;
+            }
             let (_, rotation, position) = frame.to_scale_rotation_translation();
             let gob = crate::scene_rooms::SightGob {
                 class: Some(crate::gobhits::class_word(&inst.model)),
                 position: position.to_array(),
                 orientation: [rotation.w, rotation.x, rotation.y, rotation.z],
                 centre: (inst.gob.sphere.0 * inst.scale).to_array(),
-                radius: inst.gob.sphere.1 * inst.scale,
+                radius,
             };
             let mut sight = inst.sight;
             crate::scene_rooms::occlusion_step(true, &mut sight, &gob, camera.to_array(), dt, true, &mut hidden, || false, |s| {
@@ -2833,7 +3882,11 @@ impl Scene {
                 light.set(Vec3::ZERO, 0.0, 0.0);
                 continue;
             }
-            light.position = inst.world[node].w_axis.xyz();
+            let world_pos = inst.world[node].w_axis.xyz();
+            if inst.animations.is_empty() && light.position == world_pos && light.plain == light.base.0 && light.radius == light.base.1 && light.colour == light.base.0 * light.base.2 {
+                continue;
+            }
+            light.position = world_pos;
             let (mut colour, mut radius, mut multiplier) = light.base;
             let name = &inst.model.nodes[node].name;
             for anim_name in &inst.animations {
@@ -2881,12 +3934,26 @@ impl Scene {
             })
             .collect();
         particles::msvc_qsort(&mut order, |a, b| particles::sort_compare(&a.1, &b.1, eye.to_array()));
+        let step_parity = ((time * 60.0).round() as u64) & 1;
+        let has_eye = self.camera_at.is_some();
         for (k, _) in order {
             let e = &mut self.emitters[k];
             let inst = &self.instances[e.instance];
             if inst.hidden {
                 continue;
             }
+            let e_pos = inst.world[e.node].w_axis.xyz();
+            // For distant off-camera emitters (> 30 m from camera) during real-time stepping
+            // (dt < 0.04 s), step at 30 Hz staggered across even/odd frames with 2*dt so simulation
+            // rate stays identical while halving CPU cost on far/unseen room emitters.
+            let step_dt = if has_eye && dt < 0.04 && e_pos.distance_squared(eye) > 30.0 * 30.0 {
+                if ((k as u64) & 1) != step_parity {
+                    continue;
+                }
+                (dt * 2.0).min(0.1)
+            } else {
+                dt
+            };
             let name = &inst.model.nodes[e.node].name;
             e.emitter.values = e.emitter.base.clone();
             for anim_name in &inst.animations {
@@ -2921,18 +3988,27 @@ impl Scene {
                 let (_, q, p) = inst.world[t].to_scale_rotation_translation();
                 (p, q.normalize())
             });
-            let parent = inst.model.nodes[e.node].parent.map_or(Mat4::IDENTITY, |p| inst.model_space[p]);
-            let (_, local, _) = (parent.inverse() * inst.model_space[e.node]).to_scale_rotation_translation();
+            // `parent.inverse() * inst.model_space[e.node]` equals the node's own local rotation
+            // already held in `inst.skin_local` / `inst.rest.local`, avoiding 161 `Mat4::inverse`
+            // + SVD decompositions per frame on emitter-dense modules like `203tel`!
+            let local = inst
+                .skin_local
+                .get(e.node)
+                .or_else(|| inst.rest.local.get(e.node))
+                .map_or(Quat::IDENTITY, |&(_, q)| q);
             // PartEmitter::CalculateRadius as the controllers' dispatch runs it (the visibility
             // pass's bounds; redemption doesn't cull emitters by them yet).
             let huge = emitter_gob(inst).is_some() && crate::gobhits::class_word(&inst.model) & 1 != 0;
             let gust = e.emitter.def.flags & particles::flag::AFFECTED_BY_WIND != 0;
             let chunk_radius = e.emitter.def.chunk.as_ref().and_then(|_| self.instances.iter().find(|i| i.chunk_of == Some(k)).map(|i| i.model.radius));
             let chunks: Vec<Option<([f32; 3], f32)>> = chunk_radius.map_or(Vec::new(), |r| e.emitter.particles.iter().map(|p| Some((p.pos.to_array(), r))).collect());
-            e.emitter.calculate_radius(huge, inst.world[e.node].w_axis.xyz().to_array(), target.map(|t| t.0.to_array()), gust.then(|| self.wind.global.to_array()), &chunks);
-            let surroundings = particles::Surroundings { wind: &self.wind, rooms: &self.occluders, camera: eye.to_array() };
-            let at = Placement { world: inst.world[e.node], gob: emitter_gob(inst), scale: 1.0, target, local: local.normalize(), wind: Some(&surroundings), fade: None };
-            e.emitter.step(&at, dt, &mut self.rand);
+            e.emitter.calculate_radius(huge, e_pos.to_array(), target.map(|t| t.0.to_array()), gust.then(|| self.wind.global.to_array()), &chunks);
+            let use_grid = self.occluder_grid.matches(&self.occluders);
+            let fast_surroundings = FastSurroundings { wind: &self.wind, grid: &self.occluder_grid, camera: eye.to_array() };
+            let fallback_surroundings = particles::Surroundings { wind: &self.wind, rooms: &self.occluders, camera: eye.to_array() };
+            let wind_scene: &dyn particles::MoveScene = if use_grid { &fast_surroundings } else { &fallback_surroundings };
+            let at = Placement { world: inst.world[e.node], gob: emitter_gob(inst), scale: inst.scale, target, local: local.normalize(), wind: Some(wind_scene), fade: None };
+            e.emitter.step(&at, step_dt, &mut self.rand);
             // A detonation's blast_radius: AddPointSourceWind on the scene's WindManager.
             for b in std::mem::take(&mut e.emitter.blasts) {
                 self.wind.add_point_source(b.pos, b.radius, b.life, b.strength);
@@ -2961,7 +4037,8 @@ impl Scene {
         particles::msvc_qsort(&mut keyed, |a, b| particles::sort_compare(&a.1, &b.1, eye));
         let mut batches = Vec::new();
         for (i, _) in keyed {
-            for pass in self.emitters[i].emitter.particle_passes(&view, 1.0) {
+            let p_scale = self.instances[self.emitters[i].instance].scale;
+            for pass in self.emitters[i].emitter.particle_passes(&view, p_scale) {
                 let first = vertices.len();
                 vertices.extend(pass.vertices);
                 let count = vertices.len() - first;
@@ -3081,73 +4158,16 @@ impl Scene {
 
     fn skin_vertices_with(&self, instance: usize, skin: &SkinBinding, use_exe: bool) -> Skinned {
         let inst = &self.instances[instance];
-        let sev = inst.severed_limb.as_ref();
-        // the game's own skinning, in the skin node's
-        // space, then moved to model space by the node's transform. Skip fast skinning when a
-        // limb is dismembered so distal arm vertices collapse cleanly into a closed stump.
-        // TSL_SKIN_EXE=0 keeps the matrix blend below for comparing.
-        if sev.is_none() && let Some(exe) = skin.exe.as_ref().filter(|_| use_exe) {
-            let rest;
-            let locals = if inst.skin_local.len() == inst.model.nodes.len() {
-                &inst.skin_local
-            } else {
-                rest = inst.rest.local.clone();
-                &rest
-            };
-            if locals.len() == inst.model.nodes.len() {
-                let out = exe.skin(&inst.model, locals);
-                let to_model = inst.model_space[exe.node];
-                let positions = out.positions.iter().map(|p| to_model.transform_point3(Vec3::from(*p)).to_array()).collect();
-                let normals = out.normals.iter().map(|n| to_model.transform_vector3(Vec3::from(*n)).normalize_or_zero().to_array()).collect();
-                return (positions, normals);
-            }
-        }
-        // A bone at rest scale 0 has no inverse; it stays where it is.
-        let inverse = |m: &Mat4| if m.determinant().abs() > 1e-12 { m.inverse() } else { Mat4::IDENTITY };
-        // Each bone's matrix once, by node index.
-        let mut bone_matrix: Vec<Option<Mat4>> = vec![None; inst.model_space.len()];
-        for &b in skin.bones.iter().flatten() {
-            if let Some(slot @ None) = bone_matrix.get_mut(b as usize) {
-                *slot = Some(inst.model_space[b as usize] * inverse(&inst.rest_model[b as usize]));
-            }
-        }
-        let stump_pos = sev.and_then(|s| inst.model_space.get(s.stump_bone)).map(|m| m.w_axis.truncate());
-        let mut positions = Vec::with_capacity(skin.rest_positions.len());
-        let mut normals = Vec::with_capacity(skin.rest_positions.len());
-        for v in 0..skin.rest_positions.len() {
-            let (mut p, mut n) = (Vec3::ZERO, Vec3::ZERO);
-            let mut total = 0.0;
-            let mut distal_w = 0.0f32;
-            for k in 0..4 {
-                let w = skin.weights[v][k];
-                if w <= 0.0 {
-                    continue;
-                }
-                let bi = skin.bones[v][k] as usize;
-                if let Some(s) = sev && s.distal_bones.contains(&bi) {
-                    distal_w += w;
-                }
-                let m = bone_matrix.get(bi).copied().flatten().unwrap_or(Mat4::IDENTITY);
-                p += m.transform_point3(skin.rest_positions[v]) * w;
-                n += m.transform_vector3(skin.rest_normals[v]) * w;
-                total += w;
-            }
-            if total <= 0.0 {
-                p = skin.rest_positions[v];
-                n = skin.rest_normals[v];
-            } else if (total - 1.0).abs() > 1e-3 {
-                p /= total;
-            }
-            // Collapse severed distal forearm/hand vertices cleanly into a solid closed stump cap!
-            if let Some(sp) = stump_pos && distal_w >= 0.30 {
-                let collapse_t = ((distal_w - 0.30) / 0.35).clamp(0.0, 1.0);
-                let cap_off = (p - sp).clamp_length_max(0.018);
-                p = p.lerp(sp + cap_off, collapse_t);
-            }
-            positions.push(p.to_array());
-            normals.push(n.normalize_or_zero().to_array());
-        }
-        (positions, normals)
+        skin_vertices_raw(
+            &inst.model,
+            &inst.skin_local,
+            &inst.rest.local,
+            &inst.model_space,
+            &inst.rest_model,
+            inst.severed_limb.as_ref(),
+            skin,
+            use_exe,
+        )
     }
 
     /// Precomputes the frame's light candidates and static-part light set once per rendered frame.
@@ -3159,6 +4179,108 @@ impl Scene {
             Vec::new()
         };
         FrameLights { candidates, static_lights, gob_cache: std::cell::RefCell::new(std::collections::HashMap::new()) }
+    }
+
+    /// Zero-allocation version of [`Self::lights_for_cached`] writing directly into a stack array
+    /// for `Gpu::render`'s hot `draw_uniform` loop.
+    pub fn fill_lights_for_cached<'a>(
+        &'a self,
+        frame: &FrameLights<'a>,
+        item: &DrawItem,
+        centre: Vec3,
+        radius: f32,
+        out: &mut [Option<(&'a Light, Vec3)>; MAX_LIGHTS],
+    ) -> usize {
+        if item.grass.is_some() {
+            return 0;
+        }
+        let inst = &self.instances[item.instance];
+        if item.is_object {
+            if inst.chunk_of.is_none() {
+                {
+                    let cache = frame.gob_cache.borrow();
+                    if let Some(cached) = cache.get(&item.instance) {
+                        let n = cached.len().min(MAX_LIGHTS);
+                        for (dst, &src) in out.iter_mut().zip(cached.iter().take(n)) {
+                            *dst = Some(src);
+                        }
+                        return n;
+                    }
+                }
+                let (at, rad) = self.gob_place(item.instance);
+                let fades = self.light_fades.get(&item.instance);
+                let result: Vec<(&'a Light, Vec3)> = self
+                    .gob_lights_from(&frame.candidates, at, rad)
+                    .into_iter()
+                    .take(crate::gob_lights::VP_LIGHTS)
+                    .map(|(l, _)| {
+                        let index = self.lights.iter().position(|x| std::ptr::eq(x, l));
+                        let fade = fades.and_then(|f| f.iter().find(|(i, _)| Some(*i) == index)).map_or(1.0, |&(_, f)| f);
+                        (l, l.plain * fade)
+                    })
+                    .collect();
+                let n = result.len().min(MAX_LIGHTS);
+                for (dst, &src) in out.iter_mut().zip(result.iter().take(n)) {
+                    *dst = Some(src);
+                }
+                frame.gob_cache.borrow_mut().insert(item.instance, result);
+                return n;
+            }
+            let fades = self.light_fades.get(&item.instance);
+            let mut n = 0usize;
+            for (l, _) in self
+                .gob_lights_from(&frame.candidates, centre, radius)
+                .into_iter()
+                .take(crate::gob_lights::VP_LIGHTS.min(MAX_LIGHTS))
+            {
+                let index = self.lights.iter().position(|x| std::ptr::eq(x, l));
+                let fade = fades.and_then(|f| f.iter().find(|(i, _)| Some(*i) == index)).map_or(1.0, |&(_, f)| f);
+                out[n] = Some((l, l.plain * fade));
+                n += 1;
+            }
+            return n;
+        }
+        if use_static_lights() && self.shadow_focus.is_some() {
+            let n = frame.static_lights.len().min(MAX_LIGHTS);
+            for (dst, &src) in out.iter_mut().zip(frame.static_lights.iter().take(n)) {
+                *dst = Some(src);
+            }
+            return n;
+        }
+        let mut best: [(f32, Option<&'a Light>); MAX_LIGHTS] = [(f32::INFINITY, None); MAX_LIGHTS];
+        let mut n = 0usize;
+        for l in &self.lights {
+            if l.dyn_type != crate::gob_lights::STATIC_DYNAMIC_TYPE || !l.lights_objects {
+                continue;
+            }
+            if (l.position.x - centre.x).abs() - l.radius >= radius * 2.0
+                || (l.position.y - centre.y).abs() - l.radius >= radius * 2.0
+            {
+                continue;
+            }
+            let score = (l.position - centre).length() / l.radius.max(1e-3);
+            if n < MAX_LIGHTS {
+                best[n] = (score, Some(l));
+                n += 1;
+            } else {
+                let mut worst_i = 0usize;
+                for j in 1..MAX_LIGHTS {
+                    if best[j].0 > best[worst_i].0 {
+                        worst_i = j;
+                    }
+                }
+                if score < best[worst_i].0 {
+                    best[worst_i] = (score, Some(l));
+                }
+            }
+        }
+        best[..n].sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (k, &(_, l)) in best[..n].iter().enumerate() {
+            if let Some(l) = l {
+                out[k] = Some((l, l.plain));
+            }
+        }
+        n
     }
 
     /// [`lights_for`] reusing a frame's precomputed [`FrameLights`] (candidates + static set +
@@ -3263,6 +4385,166 @@ fn emitter_gob(inst: &Instance) -> Option<(Vec3, Quat)> {
     Some((translation, rotation))
 }
 
+#[derive(Clone, Copy)]
+struct OccluderTri {
+    v: [Vec3; 3],
+    normal: Vec3,
+    dist: f32,
+    min: Vec3,
+    max: Vec3,
+}
+
+/// 2D XY spatial hash grid accelerating `particles::MoveScene::trace` over room walkmeshes
+/// from O(N_triangles) per particle step down to O(local cell triangles).
+#[derive(Default)]
+struct OccluderGrid {
+    source_rooms: usize,
+    source_tris: usize,
+    min: Vec3,
+    max: Vec3,
+    inv_cell: f32,
+    nx: usize,
+    ny: usize,
+    tris: Vec<OccluderTri>,
+    cell_starts: Vec<u32>,
+    cell_tris: Vec<u32>,
+}
+
+impl OccluderGrid {
+    fn build(rooms: &[crate::flares::Occluder]) -> Self {
+        let source_rooms = rooms.len();
+        let source_tris: usize = rooms.iter().map(|r| r.triangles.len()).sum();
+        if source_tris == 0 {
+            return Self { source_rooms, source_tris: 0, ..Default::default() };
+        }
+        let mut tris = Vec::with_capacity(source_tris);
+        let mut min = Vec3::splat(f32::MAX);
+        let mut max = Vec3::splat(f32::MIN);
+        for room in rooms {
+            for &t in &room.triangles {
+                let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+                if normal == Vec3::ZERO {
+                    continue;
+                }
+                let tmin = t[0].min(t[1]).min(t[2]);
+                let tmax = t[0].max(t[1]).max(t[2]);
+                min = min.min(tmin);
+                max = max.max(tmax);
+                tris.push(OccluderTri { v: t, normal, dist: -normal.dot(t[0]), min: tmin, max: tmax });
+            }
+        }
+        if tris.is_empty() {
+            return Self { source_rooms, source_tris, ..Default::default() };
+        }
+        let span_x = (max.x - min.x).max(0.01);
+        let span_y = (max.y - min.y).max(0.01);
+        let cell_size = (span_x.max(span_y) / 128.0).max(4.0);
+        let inv_cell = 1.0 / cell_size;
+        let nx = ((span_x * inv_cell).floor() as usize + 1).clamp(1, 129);
+        let ny = ((span_y * inv_cell).floor() as usize + 1).clamp(1, 129);
+        let num_cells = nx * ny;
+        let mut counts = vec![0u32; num_cells];
+        let clamp_cx = |x: f32| (((x - min.x) * inv_cell).floor() as isize).clamp(0, (nx - 1) as isize) as usize;
+        let clamp_cy = |y: f32| (((y - min.y) * inv_cell).floor() as isize).clamp(0, (ny - 1) as isize) as usize;
+        for tri in &tris {
+            let (cx0, cx1) = (clamp_cx(tri.min.x), clamp_cx(tri.max.x));
+            let (cy0, cy1) = (clamp_cy(tri.min.y), clamp_cy(tri.max.y));
+            for cy in cy0..=cy1 {
+                let row = cy * nx;
+                for cx in cx0..=cx1 {
+                    counts[row + cx] += 1;
+                }
+            }
+        }
+        let mut cell_starts = Vec::with_capacity(num_cells + 1);
+        let mut total = 0u32;
+        for &c in &counts {
+            cell_starts.push(total);
+            total += c;
+        }
+        cell_starts.push(total);
+        let mut cell_tris = vec![0u32; total as usize];
+        let mut cursors = cell_starts[..num_cells].to_vec();
+        for (ti, tri) in tris.iter().enumerate() {
+            let (cx0, cx1) = (clamp_cx(tri.min.x), clamp_cx(tri.max.x));
+            let (cy0, cy1) = (clamp_cy(tri.min.y), clamp_cy(tri.max.y));
+            for cy in cy0..=cy1 {
+                let row = cy * nx;
+                for cx in cx0..=cx1 {
+                    let cell = row + cx;
+                    let slot = cursors[cell] as usize;
+                    cell_tris[slot] = ti as u32;
+                    cursors[cell] += 1;
+                }
+            }
+        }
+        Self { source_rooms, source_tris, min, max, inv_cell, nx, ny, tris, cell_starts, cell_tris }
+    }
+
+    #[inline]
+    fn matches(&self, rooms: &[crate::flares::Occluder]) -> bool {
+        self.source_rooms == rooms.len()
+            && self.source_tris == rooms.iter().map(|r| r.triangles.len()).sum::<usize>()
+    }
+
+    fn trace(&self, from: [f32; 3], to: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+        if self.tris.is_empty() {
+            return None;
+        }
+        let (a, b) = (Vec3::from(from), Vec3::from(to));
+        let (lo, hi) = (a.min(b), a.max(b));
+        if self.max.cmplt(lo).any() || self.min.cmpgt(hi).any() {
+            return None;
+        }
+        let cx0 = (((lo.x - self.min.x) * self.inv_cell).floor() as isize).clamp(0, (self.nx - 1) as isize) as usize;
+        let cx1 = (((hi.x - self.min.x) * self.inv_cell).floor() as isize).clamp(0, (self.nx - 1) as isize) as usize;
+        let cy0 = (((lo.y - self.min.y) * self.inv_cell).floor() as isize).clamp(0, (self.ny - 1) as isize) as usize;
+        let cy1 = (((hi.y - self.min.y) * self.inv_cell).floor() as isize).clamp(0, (self.ny - 1) as isize) as usize;
+        let mut best: Option<(f32, Vec3, Vec3)> = None;
+        for cy in cy0..=cy1 {
+            let row = cy * self.nx;
+            for cx in cx0..=cx1 {
+                let cell = row + cx;
+                let start = self.cell_starts[cell] as usize;
+                let end = self.cell_starts[cell + 1] as usize;
+                for &ti in &self.cell_tris[start..end] {
+                    let tri = &self.tris[ti as usize];
+                    if tri.max.cmplt(lo).any() || tri.min.cmpgt(hi).any() {
+                        continue;
+                    }
+                    if let Some(p) = crate::gobhits::cross_face(tri.v, tri.normal, tri.dist, a, b) {
+                        let d = p.distance_squared(a);
+                        if best.is_none_or(|(bd, _, _)| d < bd) {
+                            best = Some((d, p, tri.normal));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, p, n)| (p.to_array(), n.to_array()))
+    }
+}
+
+struct FastSurroundings<'a> {
+    wind: &'a crate::wind::Wind,
+    grid: &'a OccluderGrid,
+    camera: [f32; 3],
+}
+
+impl particles::MoveScene for FastSurroundings<'_> {
+    fn wind(&self, at: [f32; 3], dt: f32) -> [f32; 3] {
+        self.wind.at_point(at, dt)
+    }
+
+    fn trace(&self, from: [f32; 3], to: [f32; 3], _chunk: Option<usize>) -> Option<([f32; 3], [f32; 3])> {
+        self.grid.trace(from, to)
+    }
+
+    fn camera(&self) -> [f32; 3] {
+        self.camera
+    }
+}
+
 /// The skin's per-vertex bones as model node indices, and its rest pose in model space.
 fn skin_binding(
     model: &Model,
@@ -3305,9 +4587,88 @@ fn skin_binding(
 }
 
 /// Whether skins take the game's own skinning (src/skin.rs); `TSL_SKIN_EXE=0` turns it off.
-fn use_game_skinning() -> bool {
+pub(crate) fn use_game_skinning() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("TSL_SKIN_EXE").map(|v| v != "0").unwrap_or(true))
+}
+
+/// Pure `Sync`-safe CPU skinning kernel shared by `Scene::skinned` and `Gpu::render`'s parallel
+/// multi-core skinning pass (zero `Rc<Model>` dependency so `std::thread::scope` can skin all
+/// visible creatures in parallel across CPU cores).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn skin_vertices_raw(
+    model: &Model,
+    skin_local: &[(Vec3, Quat)],
+    rest_local: &[(Vec3, Quat)],
+    model_space: &[Mat4],
+    rest_model: &[Mat4],
+    sev: Option<&SeveredLimb>,
+    skin: &SkinBinding,
+    use_exe: bool,
+) -> Skinned {
+    // The game's own skinning, in the skin node's space, then moved to model space by the node's
+    // transform. Skip fast skinning when a limb is dismembered so distal arm vertices collapse
+    // cleanly into a closed stump. `TSL_SKIN_EXE=0` keeps the matrix blend below for comparing.
+    if sev.is_none() && let Some(exe) = skin.exe.as_ref().filter(|_| use_exe) {
+        let locals = if skin_local.len() == model.nodes.len() {
+            skin_local
+        } else {
+            rest_local
+        };
+        if locals.len() == model.nodes.len() {
+            let out = exe.skin(model, locals);
+            let to_model = model_space[exe.node];
+            let positions = out.positions.iter().map(|p| to_model.transform_point3(Vec3::from(*p)).to_array()).collect();
+            let normals = out.normals.iter().map(|n| to_model.transform_vector3(Vec3::from(*n)).normalize_or_zero().to_array()).collect();
+            return (positions, normals);
+        }
+    }
+    // A bone at rest scale 0 has no inverse; it stays where it is.
+    let inverse = |m: &Mat4| if m.determinant().abs() > 1e-12 { m.inverse() } else { Mat4::IDENTITY };
+    // Each bone's matrix once, by node index.
+    let mut bone_matrix: Vec<Option<Mat4>> = vec![None; model_space.len()];
+    for &b in skin.bones.iter().flatten() {
+        if let Some(slot @ None) = bone_matrix.get_mut(b as usize) {
+            *slot = Some(model_space[b as usize] * inverse(&rest_model[b as usize]));
+        }
+    }
+    let stump_pos = sev.and_then(|s| model_space.get(s.stump_bone)).map(|m| m.w_axis.truncate());
+    let mut positions = Vec::with_capacity(skin.rest_positions.len());
+    let mut normals = Vec::with_capacity(skin.rest_positions.len());
+    for v in 0..skin.rest_positions.len() {
+        let (mut p, mut n) = (Vec3::ZERO, Vec3::ZERO);
+        let mut total = 0.0;
+        let mut distal_w = 0.0f32;
+        for k in 0..4 {
+            let w = skin.weights[v][k];
+            if w <= 0.0 {
+                continue;
+            }
+            let bi = skin.bones[v][k] as usize;
+            if let Some(s) = sev && s.distal_bones.contains(&bi) {
+                distal_w += w;
+            }
+            let m = bone_matrix.get(bi).copied().flatten().unwrap_or(Mat4::IDENTITY);
+            p += m.transform_point3(skin.rest_positions[v]) * w;
+            n += m.transform_vector3(skin.rest_normals[v]) * w;
+            total += w;
+        }
+        if total <= 0.0 {
+            p = skin.rest_positions[v];
+            n = skin.rest_normals[v];
+        } else if (total - 1.0).abs() > 1e-3 {
+            p /= total;
+        }
+        // Collapse severed distal forearm/hand vertices cleanly into a solid closed stump cap!
+        if let Some(sp) = stump_pos && distal_w >= 0.30 {
+            let collapse_t = ((distal_w - 0.30) / 0.35).clamp(0.0, 1.0);
+            let cap_off = (p - sp).clamp_length_max(0.018);
+            p = p.lerp(sp + cap_off, collapse_t);
+        }
+        positions.push(p.to_array());
+        normals.push(n.normalize_or_zero().to_array());
+    }
+    (positions, normals)
 }
 
 /// The engine's material choices for a mesh.
@@ -3461,7 +4822,14 @@ fn build_sylana_blue_tipped_lekku_texture(
     })
 }
 
-fn material(res: &mut Resources, placed: &Placed, node: &tsl_formats::mdl::Node, mesh: &tsl_formats::mdl::Mesh, default_env_map: Option<&str>) -> Option<Material> {
+fn material(
+    res: &mut Resources,
+    _module: &str,
+    placed: &Placed,
+    node: &tsl_formats::mdl::Node,
+    mesh: &tsl_formats::mdl::Mesh,
+    default_env_map: Option<&str>,
+) -> Option<Material> {
     let mut diffuse_name = texture_name(&mesh.textures[0]).map(str::to_string);
     // A creature's body texture (or a workbench 3D armor preview's texture) replaces the model's
     // own diffuse texture on meshes that have one, and also binds onto creature/placeable meshes
@@ -3496,12 +4864,20 @@ fn material(res: &mut Resources, placed: &Placed, node: &tsl_formats::mdl::Node,
     // bumpy-shiny pass (an AMD card) a bumpy-shiny material is drawn environment mapped
     // alpha the part's (501OND's OND_tr04 pillars are solid).
     let envmap_spec = txi.texture("envmaptexture").or(txi.texture("bumpyshinytexture")).map(str::to_string);
+    let env_flagged = txi.flag("isenvironmentmapped") == Some(true);
     let envmap = envmap_spec.as_deref().and_then(|n| {
         if n.eq_ignore_ascii_case("default") {
             let fallback = default_env_map.filter(|s| !s.is_empty()).unwrap_or("cm_baremetal");
             res.texture(fallback).or_else(|| res.texture("cm_baremetal"))
         } else {
             res.texture(n)
+        }
+    }).or_else(|| {
+        if env_flagged {
+            let fallback = default_env_map.filter(|s| !s.is_empty()).unwrap_or("cm_baremetal");
+            res.texture(fallback).or_else(|| res.texture("cm_baremetal"))
+        } else {
+            None
         }
     });
     // PartTriMesh::Mat takes env[93]'s self-illumination from, (1, 1, 1), for a
@@ -3563,6 +4939,7 @@ fn material(res: &mut Resources, placed: &Placed, node: &tsl_formats::mdl::Node,
         uv_scroll,
         flipbook,
         two_sided: false,
+        ..Default::default()
     })
 }
 
@@ -3646,9 +5023,9 @@ impl crate::client_anim::AnimBase for SceneBase<'_> {
     }
 }
 
-#[cfg(test)]
 impl Scene {
-    pub(crate) fn add_instance_for_test(
+    #[doc(hidden)]
+    pub fn add_instance_for_test(
         &mut self,
         model: Rc<Model>,
         placed: Placed,
@@ -3700,7 +5077,12 @@ impl Scene {
             out_of_place: false,
             anim_base: crate::animbase::AnimBase::default(),
             gob_state: crate::animbase::GobState::default(),
-            sight: crate::scene_rooms::Occlusion::default(),
+            // Stagger initial occlusion timers across 16 buckets so all 200+ area instances never
+            // fire `step_sight` raycasts on the exact same frame (eliminates periodic hitch spikes!).
+            sight: crate::scene_rooms::Occlusion {
+                timer: ((idx % 16) as f32) * (crate::scene_rooms::OCCLUSION_PERIOD / 16.0),
+                visible: true,
+            },
             tilt_up: Vec3::Z,
             hit_cache: std::cell::OnceCell::new(),
             external_control: false,
@@ -3818,12 +5200,14 @@ mod regression_tests {
                 uv_scroll: None,
                 flipbook: None,
                 two_sided: false,
+                ..Default::default()
             },
             is_object: true,
             affected_by_fog: true,
             dangly: None,
             grass: None,
             tweak: None,
+            is_skybox_bg: false,
         };
         let bumped = scene.shell_positions(&item, 0.05).expect("rigid-body Gob item must produce shell positions");
         assert_eq!(bumped.len(), 2);
@@ -3891,12 +5275,14 @@ mod regression_tests {
                 uv_scroll: None,
                 flipbook: None,
                 two_sided: false,
+                ..Default::default()
             },
             is_object: true,
             affected_by_fog: true,
             dangly: None,
             grass: None,
             tweak: None,
+            is_skybox_bg: false,
         });
         scene.material_anims.entries.push((0, Vec3::new(0.95, 0.15, 0.05), 0.9));
         scene.combat_fx.trap_models.push(crate::trap_fx::TrapModel {
@@ -3959,5 +5345,323 @@ mod regression_tests {
         assert!(scene.emitters[0].emitter.particles.is_empty(), "Stuck debris particles must be cleared");
         assert!(!scene.emitters[0].emitter.detonate);
         assert!(scene.emitters[0].anim_time.is_none());
+    }
+
+    #[test]
+    fn handmaiden_offhood_retains_hood_down_across_pause_and_reverts_on_onhood() {
+        // Synthetic P_HandmaidenBB body model (rest pose = HOOD UP, model-local offhood/onhood)
+        // backed by a supermodel (S_Female03) whose `pause1` drives `torso_g` only (zero *hood* keys).
+        let body_src = "\
+newmodel p_handmaidenbb
+beginmodelgeom p_handmaidenbb
+node dummy p_handmaidenbb
+  parent NULL
+endnode
+node dummy torso_g
+  parent p_handmaidenbb
+  position 0.0 0.0 1.0
+endnode
+node dummy mhood_g
+  parent torso_g
+  position 0.0 0.0 0.40
+endnode
+node dummy mfhood_g
+  parent torso_g
+  position 0.0 0.05 0.42
+endnode
+node dummy rhood_g
+  parent torso_g
+  position 0.08 0.0 0.40
+endnode
+node dummy lhood_g
+  parent torso_g
+  position -0.08 0.0 0.40
+endnode
+endmodelgeom p_handmaidenbb
+newanim offhood p_handmaidenbb
+  length 1.533
+  transtime 0.25
+  animroot p_handmaidenbb
+  node dummy p_handmaidenbb
+    parent NULL
+  endnode
+  node dummy torso_g
+    parent p_handmaidenbb
+    positionkey
+      0.0 0.0 0.0 0.0
+      1.533 0.0 0.0 0.50
+    endlist
+  endnode
+  node dummy mhood_g
+    parent torso_g
+    positionkey
+      0.0 0.0 0.0 0.0
+      1.533 0.0 -0.22 -0.18
+    endlist
+    orientationkey
+      0.0 0.0 0.0 1.0 0.0
+      1.533 1.0 0.0 0.0 1.2
+    endlist
+  endnode
+  node dummy mfhood_g
+    parent torso_g
+    positionkey
+      0.0 0.0 0.0 0.0
+      1.533 0.0 -0.24 -0.20
+    endlist
+  endnode
+  node dummy rhood_g
+    parent torso_g
+    positionkey
+      0.0 0.0 0.0 0.0
+      1.533 0.02 -0.18 -0.16
+    endlist
+  endnode
+  node dummy lhood_g
+    parent torso_g
+    positionkey
+      0.0 0.0 0.0 0.0
+      1.533 -0.02 -0.18 -0.16
+    endlist
+  endnode
+doneanim offhood p_handmaidenbb
+newanim onhood p_handmaidenbb
+  length 1.533
+  transtime 0.25
+  animroot p_handmaidenbb
+  node dummy p_handmaidenbb
+    parent NULL
+  endnode
+  node dummy torso_g
+    parent p_handmaidenbb
+  endnode
+  node dummy mhood_g
+    parent torso_g
+    positionkey
+      0.0 0.0 -0.22 -0.18
+      1.533 0.0 0.0 0.0
+    endlist
+    orientationkey
+      0.0 1.0 0.0 0.0 1.2
+      1.533 0.0 0.0 1.0 0.0
+    endlist
+  endnode
+  node dummy mfhood_g
+    parent torso_g
+    positionkey
+      0.0 0.0 -0.24 -0.20
+      1.533 0.0 0.0 0.0
+    endlist
+  endnode
+  node dummy rhood_g
+    parent torso_g
+    positionkey
+      0.0 0.02 -0.18 -0.16
+      1.533 0.0 0.0 0.0
+    endlist
+  endnode
+  node dummy lhood_g
+    parent torso_g
+    positionkey
+      0.0 -0.02 -0.18 -0.16
+      1.533 0.0 0.0 0.0
+    endlist
+  endnode
+doneanim onhood p_handmaidenbb
+donemodel p_handmaidenbb
+";
+        let super_src = "\
+newmodel s_female03
+beginmodelgeom s_female03
+node dummy s_female03
+  parent NULL
+endnode
+node dummy torso_g
+  parent s_female03
+  position 0.0 0.0 1.0
+endnode
+endmodelgeom s_female03
+newanim pause1 s_female03
+  length 1.0
+  transtime 0.25
+  animroot s_female03
+  node dummy s_female03
+    parent NULL
+  endnode
+  node dummy torso_g
+    parent s_female03
+    positionkey
+      0.0 0.0 0.0 0.02
+      1.0 0.0 0.0 0.02
+    endlist
+  endnode
+doneanim pause1 s_female03
+donemodel s_female03
+";
+        let opts = tsl_formats::mdl::AsciiOptions::default();
+        let body = Rc::new(tsl_formats::mdl::parse_ascii(body_src.as_bytes(), opts).expect("body mdl"));
+        let super_mdl = Rc::new(tsl_formats::mdl::parse_ascii(super_src.as_bytes(), opts).expect("super mdl"));
+
+        let mut scene = Scene::blank();
+        let placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "p_handmaidenbb".into(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "handmaiden".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let i = scene.add_instance_for_test(body.clone(), placed, None, false);
+        scene.instances[i].chain = vec![body.clone(), super_mdl];
+        scene.instances[i].chain_scales = vec![1.0, 1.0];
+
+        let idx_torso = body.find("torso_g").unwrap();
+        let idx_mhood = body.find("mhood_g").unwrap();
+        let idx_mfhood = body.find("mfhood_g").unwrap();
+        let idx_rhood = body.find("rhood_g").unwrap();
+        let idx_lhood = body.find("lhood_g").unwrap();
+
+        // 1. Play `offhood`, interrupt mid-clip (simulating player clicking through dialog line!),
+        //    then transition to supermodel `pause1` -> ALL 4 *hood* bones must stay at HOOD DOWN,
+        //    while `torso_g` follows `pause1` (+0.02, NOT offhood's +0.50)!
+        scene.play_channel(i, "offhood", 1.0, 1, 0.0);
+        scene.update(0.40);
+        scene.play_channel(i, "pause1", 1.0, 0, 0.0);
+        scene.update(1.0); // fully blended into pause1
+
+        let pose = scene.instances[i].pose.as_ref().expect("posed");
+        assert!(
+            pose.local[idx_mhood].0.distance(Vec3::new(0.0, -0.22, 0.22)) < 1e-3,
+            "mhood_g must stay at offhood end pose (HOOD DOWN), got {:?}",
+            pose.local[idx_mhood].0
+        );
+        assert!(
+            pose.local[idx_mfhood].0.distance(Vec3::new(0.0, -0.19, 0.22)) < 1e-3,
+            "mfhood_g must stay HOOD DOWN, got {:?}",
+            pose.local[idx_mfhood].0
+        );
+        assert!(
+            pose.local[idx_rhood].0.distance(Vec3::new(0.10, -0.18, 0.24)) < 1e-3,
+            "rhood_g must stay HOOD DOWN, got {:?}",
+            pose.local[idx_rhood].0
+        );
+        assert!(
+            pose.local[idx_lhood].0.distance(Vec3::new(-0.10, -0.18, 0.24)) < 1e-3,
+            "lhood_g must stay HOOD DOWN, got {:?}",
+            pose.local[idx_lhood].0
+        );
+        assert!(
+            (pose.local[idx_torso].0.z - 1.02).abs() < 1e-3,
+            "torso_g must follow pause1 (1.02), NOT retain offhood body offset (1.50), got {:?}",
+            pose.local[idx_torso].0
+        );
+
+        // 2. Play `onhood` then `pause1` -> all 4 *hood* bones cleanly revert to HOOD UP (rest)!
+        scene.play_channel(i, "onhood", 1.0, 1, 0.0);
+        scene.update(2.6);
+        scene.play_channel(i, "pause1", 1.0, 0, 0.0);
+        scene.update(3.2);
+
+        let pose_up = scene.instances[i].pose.as_ref().expect("posed");
+        assert!(
+            pose_up.local[idx_mhood].0.distance(Vec3::new(0.0, 0.0, 0.40)) < 1e-3,
+            "mhood_g must revert cleanly to HOOD UP on onhood, got {:?}",
+            pose_up.local[idx_mhood].0
+        );
+        assert!(
+            pose_up.local[idx_mfhood].0.distance(Vec3::new(0.0, 0.05, 0.42)) < 1e-3,
+            "mfhood_g must revert cleanly to HOOD UP, got {:?}",
+            pose_up.local[idx_mfhood].0
+        );
+        assert!(
+            pose_up.local[idx_rhood].0.distance(Vec3::new(0.08, 0.0, 0.40)) < 1e-3,
+            "rhood_g must revert cleanly to HOOD UP, got {:?}",
+            pose_up.local[idx_rhood].0
+        );
+        assert!(
+            pose_up.local[idx_lhood].0.distance(Vec3::new(-0.08, 0.0, 0.40)) < 1e-3,
+            "lhood_g must revert cleanly to HOOD UP, got {:?}",
+            pose_up.local[idx_lhood].0
+        );
+    }
+
+    #[test]
+    fn round9_parallel_skin_vertices_raw_matches_matrix_and_exe_paths() {
+        let model = Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "test_skin".into(),
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: false,
+            node_count: 2,
+            child_model_count: 0,
+            bounding_box: [[-1.0; 3], [1.0; 3]],
+            radius: 2.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["root".into(), "bone1".into()],
+            nodes: vec![
+                tsl_formats::mdl::Node {
+                    flags: tsl_formats::mdl::NODE_HEADER,
+                    supernode: 0,
+                    name_index: 0,
+                    name: "root".into(),
+                    parent: None,
+                    children: vec![1],
+                    position: [0.0, 0.0, 0.0],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    controllers: Vec::new(),
+                    part: Part::None,
+                },
+                tsl_formats::mdl::Node {
+                    flags: tsl_formats::mdl::NODE_HEADER,
+                    supernode: 0,
+                    name_index: 1,
+                    name: "bone1".into(),
+                    parent: Some(0),
+                    children: Vec::new(),
+                    position: [0.0, 0.0, 1.0],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    controllers: Vec::new(),
+                    part: Part::None,
+                },
+            ],
+            animations: Vec::new(),
+        };
+        let rest_local = vec![(Vec3::ZERO, Quat::IDENTITY), (Vec3::Z, Quat::IDENTITY)];
+        let rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let skin_local = vec![(Vec3::ZERO, Quat::IDENTITY), (Vec3::new(0.0, 0.0, 1.2), rot)];
+        let rest_model = vec![Mat4::IDENTITY, Mat4::from_translation(Vec3::Z)];
+        let model_space = vec![Mat4::IDENTITY, Mat4::from_rotation_translation(rot, Vec3::new(0.0, 0.0, 1.2))];
+        let skin = SkinBinding {
+            bones: vec![[1, 0, 0, 0], [0, 1, 0, 0]],
+            weights: vec![[1.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0]],
+            rest_positions: vec![Vec3::new(1.0, 0.0, 1.0), Vec3::new(0.0, 1.0, 1.0)],
+            rest_normals: vec![Vec3::X, Vec3::Y],
+            exe: None,
+        };
+        let (pos_a, norm_a) = skin_vertices_raw(&model, &skin_local, &rest_local, &model_space, &rest_model, None, &skin, false);
+        let (pos_b, norm_b) = std::thread::scope(|s| {
+            s.spawn(|| skin_vertices_raw(&model, &skin_local, &rest_local, &model_space, &rest_model, None, &skin, false))
+                .join()
+                .unwrap()
+        });
+        assert_eq!(pos_a, pos_b);
+        assert_eq!(norm_a, norm_b);
+        // Vertex 0 (weight 1.0 on bone1 rotated +90 deg around Z, translated +0.2 Z): (1,0,1) -> (0,1,1.2)
+        assert!((Vec3::from(pos_a[0]) - Vec3::new(0.0, 1.0, 1.2)).length() < 1e-4, "got {:?}", pos_a[0]);
+        assert!((Vec3::from(norm_a[0]) - Vec3::Y).length() < 1e-4, "got {:?}", norm_a[0]);
     }
 }

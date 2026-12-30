@@ -61,6 +61,19 @@ pub struct Sound {
     /// client's copy: both read the GIT's AreaProperties and every change goes through
     /// the server first, so in a game of one player they hold the same values.
     server_ambient: Option<tsl_world::area_objects_life::ServerAmbient>,
+    /// Custom sample-accurate looping WAV music voice (e.g. `bridge_malachor_loop.wav` on `154har`),
+    /// along with its backing path, base music gain, and dialogue-duck state.
+    custom_music: Option<tsl_audio::system::VoiceId>,
+    custom_music_path: Option<std::path::PathBuf>,
+    custom_music_gain: f32,
+    custom_music_ducked: bool,
+    /// Active one-shot overheard bridge comms voice (`pr_mal_rad_*.wav`), stopped cleanly on dialogue/exit.
+    custom_chatter: Option<tsl_audio::system::VoiceId>,
+    custom_chatter_gain_scale: f32,
+    /// True while `Sound` holds a `MOVIE_OR_LOAD` takeover pause covering custom mixer voices and `UiAudio`.
+    movie_paused: bool,
+    /// Saved playhead (ms) when `custom_music` is paused during a movie takeover.
+    custom_music_paused_at: Option<u32>,
 }
 
 /// The server's player list as the ambient setters walk it: one player, its creature in the area (
@@ -197,8 +210,16 @@ impl Sound {
         });
         let mut players = OnePlayer { area: server.area, frames: Vec::new() };
         match call {
-            AreaCall::Music(on) => server.play_music(&mut players, on as u32),
+            AreaCall::Music(on) => {
+                if on && self.custom_music.is_some() {
+                    return;
+                }
+                server.play_music(&mut players, on as u32);
+            }
             AreaCall::Battle(on) => {
+                if on && self.custom_music.is_some() {
+                    return;
+                }
                 if on && self.area.ambient.battle_music.resource.is_empty() {
                     if let Some(row) = Self::pick_fallback_battle_track(&self.tables, &self.area.ambient.day_music.resource) {
                         server.set_battle_music_track(&mut players, row);
@@ -363,6 +384,14 @@ impl Sound {
             bark: Default::default(),
             tables: loaded.data.tables.clone(),
             server_ambient: None,
+            custom_music: None,
+            custom_music_path: None,
+            custom_music_gain: 0.95,
+            custom_music_ducked: false,
+            custom_chatter: None,
+            custom_chatter_gain_scale: 0.85,
+            movie_paused: false,
+            custom_music_paused_at: None,
         })
     }
 
@@ -380,7 +409,14 @@ impl Sound {
         self.vfx_loop_name_by_id.clear();
         self.walk_loops.clear();
         self.loops_2d.clear();
+        self.custom_music = None;
+        self.custom_music_path = None;
+        self.custom_music_ducked = false;
+        self.custom_chatter = None;
+        self.movie_paused = false;
+        self.custom_music_paused_at = None;
         crate::ui_audio::with(|a| {
+            a.pause_for_takeover(false);
             a.dialog_ambient_stop();
         });
     }
@@ -426,12 +462,91 @@ impl Sound {
                 self.vfx_loop_name_by_id.clear();
                 self.walk_loops.clear();
                 self.loops_2d.clear();
+                self.custom_music = None;
+                self.custom_music_ducked = false;
+                self.custom_chatter = None;
+                self.movie_paused = false;
+                self.custom_music_paused_at = None;
                 crate::ui_audio::with(|a| {
+                    a.pause_for_takeover(false);
                     a.dialog_ambient_stop();
                 });
             }
             Err(e) => eprintln!("sound: {module}: {e}"),
         }
+    }
+
+    /// Drains queued `sound_calls` synchronously when a full-screen movie/cutscene takeover starts
+    /// or finishes (while the main scene loop is suspended in `WindowEvent::RedrawRequested`), so
+    /// `Call::Pause { MOVIE_OR_LOAD }` and `Call::CutsceneSilence` take effect BEFORE frame 0!
+    pub fn flush_takeover_calls(&mut self, scene: &Scene) {
+        let now_ms = self.started.elapsed().as_millis() as u32;
+        self.system.now_ms = now_ms;
+        self.creature_sounds(scene, now_ms);
+    }
+
+    /// Applies a `Call::Pause` to the area `SoundSystem`, any custom mixer loops/chatter, and `UiAudio`.
+    fn apply_pause_request(&mut self, kind: i32, flag: bool) {
+        self.system.pause_request(kind, flag);
+        if kind == tsl_audio::pause::kind::MOVIE_OR_LOAD {
+            self.movie_paused = true;
+            if let Some(vid) = self.custom_music {
+                let pos = self.mixer.lock().unwrap_or_else(|e| e.into_inner()).pause(vid);
+                self.custom_music_paused_at = Some(pos);
+            }
+            if let Some(vid) = self.custom_chatter.take() {
+                self.mixer.lock().unwrap_or_else(|e| e.into_inner()).stop(vid);
+            }
+            crate::ui_audio::with(|a| a.pause_for_takeover(true));
+        } else if kind == tsl_audio::pause::kind::END
+            && self.movie_paused
+            && self.system.pause.top() != tsl_audio::pause::kind::MOVIE_OR_LOAD
+        {
+            self.movie_paused = false;
+            if let (Some(vid), Some(pos)) = (self.custom_music, self.custom_music_paused_at.take()) {
+                self.mixer.lock().unwrap_or_else(|e| e.into_inner()).resume(vid, pos);
+            }
+            crate::ui_audio::with(|a| a.pause_for_takeover(false));
+        }
+    }
+
+    /// Immediately stops all area music, ambience, stingers, sound objects, custom music/chatter,
+    /// loops, barks, and UI audio streams with zero fade tail when launching Malachor cutscenes.
+    fn silence_all_for_cutscene(&mut self) {
+        self.system.stream_stop(self.area.ambient.music);
+        self.system.stream_stop(self.area.ambient.ambience);
+        if let Some(st) = self.area.ambient.stinger.take() {
+            self.system.stream_stop(st);
+            self.system.stream_remove(st);
+        }
+        self.area.ambient.props.music_on = false;
+        self.area.ambient.props.battle_on = false;
+        self.area.ambient.props.ambient_on = false;
+        self.area.ambient.wait_ms = 0;
+        if let Some(s) = self.server_ambient.as_mut() {
+            s.music_on = 0;
+            s.battle_on = 0;
+            s.ambient_on = 0;
+        }
+        for obj in &mut self.area.objects {
+            obj.stop(&mut self.system);
+        }
+        if let Some(vid) = self.custom_music.take() {
+            self.mixer.lock().unwrap_or_else(|e| e.into_inner()).stop(vid);
+        }
+        self.custom_music_path = None;
+        self.custom_music_paused_at = None;
+        if let Some(vid) = self.custom_chatter.take() {
+            self.mixer.lock().unwrap_or_else(|e| e.into_inner()).stop(vid);
+        }
+        self.bark.stop(&mut self.system);
+        for (_, (_, src, _, _)) in self.walk_loops.drain() {
+            self.system.sample_remove(src);
+        }
+        for (_, (_, src, _, _)) in self.loops_2d.drain() {
+            self.system.sample_remove(src);
+        }
+        crate::ui_audio::with(|a| a.silence_for_cutscene());
     }
 
     /// One frame: the listener where UpdateSoundEngine puts it (the camera, moved 75% of the way
@@ -474,6 +589,11 @@ impl Sound {
             }
         }
         self.area.frame(&mut self.system, now_ms, listener, room);
+        // Keep vanilla module music completely muted while a custom scene score loop is playing
+        // so `154har`'s derelict horror cue never bleeds underneath the somber Malachor V bridge score.
+        if self.custom_music.is_some() && self.system.stream_playing(self.area.ambient.music) {
+            self.system.stream_stop(self.area.ambient.music);
+        }
         // The weather's thunder.
         let asked = scene.weather.as_ref().map_or(0, |w| w.thunder.len());
         if asked < self.thunder_seen {
@@ -523,7 +643,6 @@ impl Sound {
             let i = scene.instances.iter().filter(body).find(|i| !i.hidden).or_else(|| scene.instances.iter().find(body))?;
             Some(i.base.w_axis.truncate().to_array())
         };
-        let world = tsl_render::creature_sound::World { audio: &scene.creature_audio, position: &position, player: scene.combat_fx.player };
         for call in &calls {
             match *call {
                 tsl_render::sound_calls::Call::Area(switch) => {
@@ -551,7 +670,11 @@ impl Sound {
                     continue;
                 }
                 tsl_render::sound_calls::Call::Pause { kind, flag } => {
-                    self.system.pause_request(kind, flag);
+                    self.apply_pause_request(kind, flag);
+                    continue;
+                }
+                tsl_render::sound_calls::Call::CutsceneSilence => {
+                    self.silence_all_for_cutscene();
                     continue;
                 }
                 tsl_render::sound_calls::Call::MinigameMusic(ref name) => {
@@ -586,6 +709,11 @@ impl Sound {
                         self.system.duck_music();
                     } else {
                         self.system.unduck_music();
+                    }
+                    self.custom_music_ducked = on;
+                    if let Some(vid) = self.custom_music {
+                        let g = self.custom_music_gain * if on { 0.42 } else { 1.0 };
+                        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).update(vid, (g, g), 0);
                     }
                     if std::env::var_os("TSL_AUDIO_DEBUG").is_some_and(|v| v != "0") {
                         println!("audio: the music's duck {} ({})", if on { "on" } else { "off" }, if on { "a conversation made:" } else { "a conversation deleted:" });
@@ -680,11 +808,19 @@ impl Sound {
                     continue;
                 }
                 tsl_render::sound_calls::Call::MusicSlider(v) => {
-                    self.system.set_music_volume(v.clamp(0.0, 1.0), true);
+                    let mus = v.clamp(0.0, 1.0);
+                    self.system.set_music_volume(mus, true);
+                    self.custom_music_gain = (mus * 0.95).clamp(0.0, 1.0);
+                    if let Some(vid) = self.custom_music {
+                        let g = self.custom_music_gain * if self.custom_music_ducked { 0.42 } else { 1.0 };
+                        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).update(vid, (g, g), 0);
+                    }
                     continue;
                 }
                 tsl_render::sound_calls::Call::VoiceSlider(v) => {
-                    self.system.set_voice_volume(v.clamp(0.0, 1.0).max(0.01));
+                    let voc = v.clamp(0.0, 1.0);
+                    self.system.set_voice_volume(voc.max(0.01));
+                    self.custom_chatter_gain_scale = (voc * 0.85).clamp(0.0, 1.0);
                     continue;
                 }
                 tsl_render::sound_calls::Call::EffectsSlider(v) => {
@@ -723,7 +859,13 @@ impl Sound {
                     }
                     self.system.set_effects_volume(sfx);
                     self.system.set_music_volume(mus, true);
+                    self.custom_music_gain = (mus * 0.90).clamp(0.0, 1.0);
+                    if let Some(vid) = self.custom_music {
+                        let g = self.custom_music_gain * if self.custom_music_ducked { 0.42 } else { 1.0 };
+                        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).update(vid, (g, g), 0);
+                    }
                     self.system.set_voice_volume(voc.max(0.01));
+                    self.custom_chatter_gain_scale = (voc * 0.85).clamp(0.0, 1.0);
                     self.force_sfx_scale = frc;
                     let loop_vol = scaled_vfx_volume(frc);
                     for (name, &(src, _)) in &self.vfx_loop_shared {
@@ -733,9 +875,56 @@ impl Sound {
                     }
                     continue;
                 }
+                tsl_render::sound_calls::Call::CustomMusic(ref path) => {
+                    if let Some(old) = self.custom_music.take() {
+                        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).stop(old);
+                    }
+                    self.custom_music_paused_at = None;
+                    self.custom_music_path = path.clone();
+                    if let Some(p) = path {
+                        match std::fs::read(p).ok().and_then(|b| tsl_audio::decode::decode(&b).ok()) {
+                            Some(pcm) => {
+                                // Silence vanilla module music cleanly while the custom loop plays.
+                                self.area_script(tsl_render::sound_calls::AreaCall::Music(false));
+                                if self.system.stream_playing(self.area.ambient.music) {
+                                    self.system.stream_stop(self.area.ambient.music);
+                                }
+                                let rate = pcm.rate;
+                                let g = self.custom_music_gain * if self.custom_music_ducked { 0.42 } else { 1.0 };
+                                let vid = self
+                                    .mixer
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .start(Arc::new(pcm), rate, true, (g, g));
+                                self.custom_music = Some(vid);
+                                println!("sound: custom looping music {} ({rate} Hz, gain {g:.2})", p.display());
+                            }
+                            None => eprintln!("sound: custom music {} failed to decode", p.display()),
+                        }
+                    }
+                    continue;
+                }
+                tsl_render::sound_calls::Call::CustomChatter(ref req) => {
+                    if let Some(old) = self.custom_chatter.take() {
+                        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).stop(old);
+                    }
+                    if let Some((p, (gl, gr))) = req {
+                        if let Some(pcm) = std::fs::read(p).ok().and_then(|b| tsl_audio::decode::decode(&b).ok()) {
+                            let rate = pcm.rate;
+                            let sc = self.custom_chatter_gain_scale;
+                            let vid = self
+                                .mixer
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .start(Arc::new(pcm), rate, false, ((gl * sc).clamp(0.0, 1.0), (gr * sc).clamp(0.0, 1.0)));
+                            self.custom_chatter = Some(vid);
+                        }
+                    }
+                    continue;
+                }
                 _ => {}
             }
-            let Some(action) = self.creature_tables.resolve(call, &world) else { continue };
+            let Some(action) = resolve_creature_call(&self.creature_tables, call, scene, &position) else { continue };
             use tsl_render::creature_sound::Action;
             if std::env::var_os("TSL_AUDIO_DEBUG").is_some_and(|v| v != "0") {
                 println!("audio: {action:?}");
@@ -797,8 +986,11 @@ impl CallTrace {
                 let i = scene.instances.iter().find(|i| i.placed.object.is_some_and(|o| o.0 == id) && i.attach.is_none())?;
                 Some(i.base.w_axis.truncate().to_array())
             };
-            let world = tsl_render::creature_sound::World { audio: &scene.creature_audio, position: &position, player: scene.combat_fx.player };
             // The minigame's music is the windows' sound's own stream (ui_audio.rs), as the bark's is.
+            if matches!(call, tsl_render::sound_calls::Call::CutsceneSilence) {
+                println!("audio: CutsceneSilence (all background music/ambience silenced)");
+                continue;
+            }
             if let tsl_render::sound_calls::Call::MinigameMusic(name) = &call {
                 let line = match name {
                     Some(n) => match crate::ui_audio::with(|a| a.minigame_music(n)) {
@@ -811,7 +1003,7 @@ impl CallTrace {
                 println!("audio: {line}");
                 continue;
             }
-            match self.tables.resolve(&call, &world) {
+            match resolve_creature_call(&self.tables, &call, scene, &position) {
                 Some(action) => {
                     println!("audio: {action:?}");
                     // The headless run has no area sound: the bark's stream is the windows' sound's own.
@@ -823,6 +1015,73 @@ impl CallTrace {
             }
         }
     }
+}
+
+/// Defense-in-depth: inspects visible weapon models attached to `object_id` (`w_dblsbr*`,
+/// `w_shortsbr*`, `w_lghtsbr*`) to infer the equipped lightsaber `baseitems.2da` row if
+/// `scene.creature_audio` has `right == None && left == None` when a combat swing/hit fires.
+fn infer_attached_lightsaber(scene: &Scene, object_id: u32) -> Option<u32> {
+    let mut found: Option<u32> = None;
+    for inst in &scene.instances {
+        if inst.hidden {
+            continue;
+        }
+        let Some((parent_idx, _)) = inst.attach else {
+            continue;
+        };
+        let Some(parent) = scene.instances.get(parent_idx) else {
+            continue;
+        };
+        if !parent.placed.object.is_some_and(|o| o.0 == object_id) {
+            continue;
+        }
+        let m = inst.placed.model.to_ascii_lowercase();
+        if m.starts_with("w_dblsbr") {
+            return Some(tsl_audio::combat::BASE_ITEM_DOUBLE_LIGHTSABER);
+        } else if m.starts_with("w_shortsbr") {
+            found = Some(tsl_audio::combat::BASE_ITEM_SHORT_LIGHTSABER);
+        } else if m.starts_with("w_lghtsbr") {
+            found.get_or_insert(tsl_audio::combat::BASE_ITEM_LIGHTSABER);
+        }
+    }
+    found
+}
+
+fn resolve_creature_call(
+    tables: &tsl_render::creature_sound::Tables,
+    call: &tsl_render::sound_calls::Call,
+    scene: &Scene,
+    position: &dyn Fn(u32) -> Option<[f32; 3]>,
+) -> Option<tsl_render::creature_sound::Action> {
+    let combat_actor = match call {
+        tsl_render::sound_calls::Call::Swing { object, .. } => Some(*object),
+        tsl_render::sound_calls::Call::Hit(h) => Some(h.attacker),
+        _ => None,
+    };
+    if let Some(actor_id) = combat_actor {
+        let missing_weapons = scene
+            .creature_audio
+            .get(&actor_id)
+            .is_none_or(|ca| ca.right.is_none() && ca.left.is_none());
+        if missing_weapons
+            && let Some(saber_base) = infer_attached_lightsaber(scene, actor_id)
+        {
+            let mut patched = scene.creature_audio.clone();
+            patched.entry(actor_id).or_default().right = Some(saber_base);
+            let world = tsl_render::creature_sound::World {
+                audio: &patched,
+                position,
+                player: scene.combat_fx.player,
+            };
+            return tables.resolve(call, &world);
+        }
+    }
+    let world = tsl_render::creature_sound::World {
+        audio: &scene.creature_audio,
+        position,
+        player: scene.combat_fx.player,
+    };
+    tables.resolve(call, &world)
 }
 
 /// Deduplication window (ms) preventing stacked AoE Force Storm / Force Wave casts from playing
@@ -1216,5 +1475,189 @@ mod tests {
         assert_eq!(Sound::pick_fallback_battle_track(&tables, "mus_a_601"), Some(3));
         assert_eq!(Sound::pick_fallback_battle_track(&tables, "mus_a_201"), Some(2));
         assert_eq!(Sound::pick_fallback_battle_track(&tables, "mus_theme_ehawk"), Some(3));
+    }
+
+    /// Offline regression test for the Nar Shaddaa (`301nar`) music leak during cutscenes:
+    /// 1) `Call::Pause { kind: MOVIE_OR_LOAD }` flushed via `flush_takeover_calls` BEFORE frame 0
+    ///    immediately pauses area music, area ambience, custom looping music, and stops custom
+    ///    chatter so the shared `Mixer` renders exact digital silence (`0.0`), and `AmbientSound::update`
+    ///    never restarts music/ambience while paused.
+    /// 2) `Call::Pause { kind: END }` resumes regular movie pauses cleanly (for `.bik` movies).
+    /// 3) `Call::CutsceneSilence` (Malachor Part 1 / Part 2) permanently stops area music,
+    ///    ambience, custom music, and custom chatter with zero fade tail so silence holds even
+    ///    after `Pause { kind: END }` pops before the destination module loads.
+    #[test]
+    fn movie_takeover_flush_and_cutscene_silence_mute_all_background_music() {
+        struct ToneBackend {
+            mixer: Arc<Mutex<Mixer>>,
+            tone: Arc<tsl_audio::decode::Pcm>,
+        }
+        impl tsl_audio::system::Backend for ToneBackend {
+            fn sample(&mut self, name: &str) -> Option<tsl_audio::system::Clip> {
+                Some(tsl_audio::system::Clip {
+                    name: name.to_string(),
+                    rate: self.tone.rate,
+                    channels: self.tone.channels,
+                    length_ms: self.tone.duration_ms(),
+                    pcm: Some(self.tone.clone()),
+                })
+            }
+            fn stream(
+                &mut self,
+                _folder: tsl_audio::files::Stream,
+                name: &str,
+                _restype: tsl_formats::ResType,
+            ) -> Option<tsl_audio::system::Clip> {
+                self.sample(name)
+            }
+            fn start(&mut self, clip: &tsl_audio::system::Clip, start: tsl_audio::system::VoiceStart) -> tsl_audio::system::VoiceId {
+                let pcm = clip.pcm.clone().unwrap_or_else(|| self.tone.clone());
+                self.mixer.lock().unwrap().start(pcm, start.rate, start.looping, start.gains)
+            }
+            fn update(&mut self, voice: tsl_audio::system::VoiceId, gains: (f32, f32), rate: u32) {
+                self.mixer.lock().unwrap().update(voice, gains, rate);
+            }
+            fn stop(&mut self, voice: tsl_audio::system::VoiceId) {
+                self.mixer.lock().unwrap().stop(voice);
+            }
+            fn pause(&mut self, voice: tsl_audio::system::VoiceId) -> u32 {
+                self.mixer.lock().unwrap().pause(voice)
+            }
+            fn resume(&mut self, voice: tsl_audio::system::VoiceId, position_ms: u32) {
+                self.mixer.lock().unwrap().resume(voice, position_ms);
+            }
+            fn set_looping(&mut self, voice: tsl_audio::system::VoiceId, looping: bool) {
+                self.mixer.lock().unwrap().set_looping(voice, looping);
+            }
+            fn finished(&self, voice: tsl_audio::system::VoiceId, _now_ms: u32) -> bool {
+                self.mixer.lock().unwrap().finished(voice)
+            }
+        }
+
+        // Run in an isolated thread so thread-local `sound_calls` state never collides with sibling tests.
+        std::thread::spawn(|| {
+            tsl_render::sound_calls::enable();
+            let _ = tsl_render::sound_calls::take();
+
+            let samples: Vec<i16> = (0..48000).map(|i| if (i / 24) % 2 == 0 { 16000 } else { -16000 }).collect();
+            let tone = Arc::new(tsl_audio::decode::Pcm { rate: 48000, channels: 1, samples, bad_frames: 0 });
+            let mixer = Arc::new(Mutex::new(Mixer::new(48000)));
+
+            let mut music_2da = tsl_formats::twoda::TwoDA::new(vec!["Resource".into(), "Stinger1".into(), "Stinger2".into(), "Stinger3".into()]);
+            music_2da.push_row("0", vec!["".into(), "".into(), "".into(), "".into()]);
+            music_2da.push_row("1", vec!["mus_a_301".into(), "".into(), "".into(), "".into()]);
+            let mut amb_2da = tsl_formats::twoda::TwoDA::new(vec!["Resource".into()]);
+            amb_2da.push_row("0", vec!["".into()]);
+            amb_2da.push_row("1", vec!["al_an_narshadda".into()]);
+            let tables = tsl_audio::ambient::Tables {
+                music: Some(Arc::new(music_2da)),
+                ambience: Some(Arc::new(amb_2da)),
+            };
+            let props = tsl_audio::ambient::AreaProperties {
+                music_on: true,
+                music_delay: 10,
+                music_day: 1,
+                music_night: 1,
+                battle_on: false,
+                music_battle: 0,
+                ambient_on: true,
+                ambient_day: 1,
+                ambient_night: 1,
+                ambient_day_volume: 100,
+                ambient_night_volume: 100,
+            };
+            let data = AreaData { props, tables: tables.clone(), ..AreaData::default() };
+            let backend = ToneBackend { mixer: mixer.clone(), tone: tone.clone() };
+            let mut system = SoundSystem::new(Box::new(backend), PriorityGroups::default(), Sliders::default());
+            let area = AreaSound::start(&mut system, &data);
+
+            // Also attach a custom looping music track and custom chatter voice directly on the shared mixer.
+            let custom_mus = mixer.lock().unwrap().start(tone.clone(), 48000, true, (0.8, 0.8));
+            let custom_chat = mixer.lock().unwrap().start(tone.clone(), 48000, false, (0.7, 0.7));
+
+            let mut sound = Sound {
+                game: std::path::PathBuf::new(),
+                mixer: mixer.clone(),
+                _output: None,
+                system,
+                area,
+                walkmesh: None,
+                rooms: Vec::new(),
+                started: Instant::now(),
+                info: false,
+                thunder_seen: 0,
+                vfx_seen: 0,
+                vfx_loops: std::collections::HashMap::new(),
+                vfx_once_last_ms: std::collections::HashMap::new(),
+                vfx_loop_shared: std::collections::HashMap::new(),
+                vfx_loop_name_by_id: std::collections::HashMap::new(),
+                force_sfx_scale: 0.5,
+                walk_loops: std::collections::HashMap::new(),
+                loops_2d: std::collections::HashMap::new(),
+                creature_tables: tsl_render::creature_sound::Tables::default(),
+                voices: Default::default(),
+                bark: Default::default(),
+                tables,
+                server_ambient: None,
+                custom_music: Some(custom_mus),
+                custom_music_path: None,
+                custom_music_gain: 0.8,
+                custom_music_ducked: false,
+                custom_chatter: Some(custom_chat),
+                custom_chatter_gain_scale: 0.7,
+                movie_paused: false,
+                custom_music_paused_at: None,
+            };
+            let scene = Scene::blank();
+            let peak = |m: &Arc<Mutex<Mixer>>| -> f32 {
+                let mut buf = vec![0.0f32; 512];
+                m.lock().unwrap().mix(&mut buf);
+                buf.iter().copied().map(f32::abs).fold(0.0f32, f32::max)
+            };
+
+            // Before takeover: 301nar area music + ambience + custom tracks are audibly mixing.
+            assert!(peak(&mixer) > 0.1, "background music must be audible before takeover");
+
+            // 1. Regular movie takeover pushes Pause(MOVIE_OR_LOAD) and viewer flushes BEFORE frame 0.
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Pause {
+                kind: tsl_audio::pause::kind::MOVIE_OR_LOAD,
+                flag: false,
+            });
+            sound.flush_takeover_calls(&scene);
+            assert_eq!(peak(&mixer), 0.0, "MOVIE_OR_LOAD flush must silence ALL mixer voices immediately");
+            assert!(sound.custom_chatter.is_none(), "one-shot chatter must stop on takeover");
+
+            // Even if AmbientSound::update ticks while MOVIE_OR_LOAD is active, music/ambience stay silent!
+            sound.area.ambient.update(&mut sound.system);
+            assert_eq!(peak(&mixer), 0.0, "AmbientSound::update must NOT restart music/ambience during MOVIE_OR_LOAD");
+
+            // 2. Popping Pause(END) after a regular `.bik` movie resumes playback cleanly.
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Pause {
+                kind: tsl_audio::pause::kind::END,
+                flag: false,
+            });
+            sound.flush_takeover_calls(&scene);
+            assert!(peak(&mixer) > 0.1, "regular movie Pause(END) must resume background audio");
+
+            // 3. Malachor Part 1 / Part 2 pushes CutsceneSilence + Pause(MOVIE_OR_LOAD) -> instant permanent silence
+            //    with ZERO fade tail and ZERO resumption blip even after Pause(END) pops!
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CutsceneSilence);
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Pause {
+                kind: tsl_audio::pause::kind::MOVIE_OR_LOAD,
+                flag: false,
+            });
+            sound.flush_takeover_calls(&scene);
+            assert_eq!(peak(&mixer), 0.0, "CutsceneSilence must silence 301nar immediately with zero fade tail");
+
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Pause {
+                kind: tsl_audio::pause::kind::END,
+                flag: false,
+            });
+            sound.flush_takeover_calls(&scene);
+            sound.area.ambient.update(&mut sound.system);
+            assert_eq!(peak(&mixer), 0.0, "CutsceneSilence must prevent prior module music blip after Part 1/Part 2 ends");
+        })
+        .join()
+        .unwrap();
     }
 }

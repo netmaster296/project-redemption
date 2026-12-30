@@ -326,12 +326,14 @@ mod tests {
                 uv_scroll: None,
                 flipbook: None,
                 two_sided: false,
+                ..Default::default()
             },
             is_object: false,
             affected_by_fog: true,
             dangly: None,
             grass: None,
             tweak: None,
+            is_skybox_bg: false,
         });
 
         let (hit, normal) = scene
@@ -376,12 +378,14 @@ mod tests {
                 uv_scroll: None,
                 flipbook: None,
                 two_sided: false,
+                ..Default::default()
             },
             is_object: false,
             affected_by_fog: true,
             dangly: None,
             grass: None,
             tweak: None,
+            is_skybox_bg: false,
         });
         let cam_above = Vec3::new(0.0, 0.0, 2.5);
         assert!(

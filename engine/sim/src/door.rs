@@ -50,11 +50,81 @@ impl<W> Area<W> {
 
     /// (MoveNextDoorState, when the client's animation of the door reaches its
     /// "door" event or ends): object_life's lift; OpenState becomes the current state, which
-    /// switches the walkmesh the door's static box tests. Returns whether it changed. (When it
-    /// changes to other than 3, moves creatures out of the door's box: not modelled.)
+    /// switches the walkmesh the door's static box tests. Returns whether it changed. When a door
+    /// commits closed (`open_state == 0`), any creature caught inside the door's closed footprint
+    /// is gently nudged to the nearest safe location so nobody is ever trapped inside a closed door.
     pub fn commit_door(&mut self, door: ObjectId) -> bool {
         let Some(Thing::Door(d)) = self.objects.get_mut(&door) else { return false };
-        door::commit_open_state(d, &door::DoorLife::default(), &mut NoClearing)
+        let changed = door::commit_open_state(d, &door::DoorLife::default(), &mut NoClearing);
+        let closed_now = changed && d.open_state == CLOSED;
+        if closed_now
+            && let Some(sb) = self.statics.iter().find(|b| b.id == door.0).copied()
+        {
+            let caught: Vec<(ObjectId, [f32; 3], tsl_walkmesh::Walker)> = self
+                .list
+                .iter()
+                .filter_map(|&cid| {
+                    let Thing::Creature(c) = self.objects.get(&cid)? else { return None };
+                    if c.passed_over() {
+                        return None;
+                    }
+                    let p = c.data.object.position();
+                    let r = c.pathfind.radius.max(0.25);
+                    let in_xy = p[0] + r >= sb.min[0]
+                        && p[0] - r <= sb.max[0]
+                        && p[1] + r >= sb.min[1]
+                        && p[1] - r <= sb.max[1]
+                        && p[2] + c.pathfind.height >= sb.min[2]
+                        && p[2] <= sb.max[2] + 0.5;
+                    in_xy.then_some((cid, p, c.pathfind))
+                })
+                .collect();
+            let mut nudges = Vec::new();
+            for (cid, pos, walker) in caught {
+                let overlaps_door = !tsl_walkmesh::Statics::walkmesh_clear(
+                    &*self,
+                    door.0,
+                    pos,
+                    [pos[0] + 0.01, pos[1] + 0.01, pos[2]],
+                    pos[2] - 0.1,
+                    pos[2] + walker.height + 0.1,
+                    walker.radius,
+                    None,
+                )
+                .unwrap_or(true);
+                if overlaps_door {
+                    let door_pos = self.objects.get(&door).map(|t| t.object().position()).unwrap_or(pos);
+                    let mut out_dir = [pos[0] - door_pos[0], pos[1] - door_pos[1], 0.0];
+                    let len = (out_dir[0] * out_dir[0] + out_dir[1] * out_dir[1]).sqrt();
+                    if len > 1e-4 {
+                        out_dir[0] /= len;
+                        out_dir[1] /= len;
+                    } else if let Some(Thing::Door(d)) = self.objects.get(&door) {
+                        out_dir = d.object.orientation();
+                    }
+                    let push = [pos[0] + out_dir[0] * (walker.radius + 0.6), pos[1] + out_dir[1] * (walker.radius + 0.6), pos[2]];
+                    nudges.push((cid, push, walker));
+                }
+            }
+            for (cid, target, walker) in nudges {
+                let clear = tsl_walkmesh::Statics::walkmesh_clear(
+                    &*self,
+                    door.0,
+                    target,
+                    [target[0] + 0.01, target[1] + 0.01, target[2]],
+                    target[2] - 0.1,
+                    target[2] + walker.height + 0.1,
+                    walker.radius,
+                    None,
+                )
+                .unwrap_or(false);
+                if clear {
+                    let at = [target[0], target[1], target[2]];
+                    self.set_position(cid, at.map(f32::to_bits), true);
+                }
+            }
+        }
+        changed
     }
 
     /// : the door `door` is linked to, when LinkedToFlags is 1 or 2.

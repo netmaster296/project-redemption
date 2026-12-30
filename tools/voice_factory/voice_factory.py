@@ -218,12 +218,14 @@ def holonet_chime(sr: int) -> np.ndarray:
     return np.concatenate(parts + [gap])
 
 
-def apply_dsp(audio_24k: np.ndarray, preset: str, add_chime: bool = False) -> np.ndarray:
+def apply_dsp(audio_24k: np.ndarray, preset: str, add_chime: bool = False, pitch_ratio: float = 1.0) -> np.ndarray:
     """Resamples 24 kHz -> 48 kHz and applies tasteful zero-robotic character acoustics."""
     from scipy import signal
 
     x = signal.resample_poly(audio_24k.astype(np.float64), 2, 1).astype(np.float32)
     sr = SR_OUT
+    # Never naive-resample pitch-shift: preserve 100% natural human vocal formants & cadence.
+    _ = pitch_ratio
 
     if preset == "holonet_anchor":
         x = butter_filter(x, sr, "bandpass", (95.0, 9500.0), order=3)
@@ -294,6 +296,50 @@ def apply_dsp(audio_24k: np.ndarray, preset: str, add_chime: bool = False) -> np
         presence = butter_filter(x, sr, "bandpass", (1700.0, 3400.0), order=2)
         x = x + 0.16 * presence
         x = np.tanh(x * 1.08) / math.tanh(1.08)
+    elif preset == "bridge_deck":
+        # Intimate Rendili armored warship bridge deck acoustics (warm, clear, zero radio fuzz).
+        x = butter_filter(x, sr, "highpass", 78.0, order=3)
+        presence = butter_filter(x, sr, "bandpass", (1900.0, 4200.0), order=2)
+        x = x + 0.08 * presence
+        x = add_early_reflections(x, sr, [(11.0, 0.065), (23.5, 0.038), (41.0, 0.020)])
+    elif preset == "bridge_veteran":
+        # Deep, commanding warship bridge veteran (chest warmth + armored deck reflections, zero pitch-shift).
+        x = butter_filter(x, sr, "highpass", 68.0, order=3)
+        chest = butter_filter(x, sr, "bandpass", (95.0, 235.0), order=2)
+        presence = butter_filter(x, sr, "bandpass", (1750.0, 3900.0), order=2)
+        x = x + 0.16 * chest + 0.10 * presence
+        x = add_early_reflections(x, sr, [(11.0, 0.065), (23.5, 0.038), (41.0, 0.020)])
+        x = np.tanh(x * 1.10) / math.tanh(1.10)
+    elif preset == "holocomm_relay":
+        # Encrypted Star Wars orbital holocomm relay (clean midband clarity + subtle carrier shimmer).
+        x = butter_filter(x, sr, "bandpass", (210.0, 5600.0), order=3)
+        presence = butter_filter(x, sr, "bandpass", (1500.0, 3100.0), order=2)
+        x = x + 0.18 * presence
+        x = add_early_reflections(x, sr, [(14.0, 0.06), (29.0, 0.03)])
+        x = np.tanh(x * 1.12) / math.tanh(1.12)
+        t_hum = np.arange(x.size, dtype=np.float32) / float(sr)
+        x = x + 0.0045 * np.sin(2.0 * math.pi * 176.0 * t_hum)
+    elif preset == "cockpit_comm":
+        # Starfighter cockpit oxygen-mask comm (tight band, urgent close-mic presence & soft clip).
+        x = butter_filter(x, sr, "bandpass", (310.0, 3900.0), order=3)
+        presence = butter_filter(x, sr, "bandpass", (1650.0, 2900.0), order=2)
+        x = x + 0.24 * presence
+        x = add_early_reflections(x, sr, [(5.5, 0.075), (11.5, 0.038)])
+        x = np.tanh(x * 1.28) / math.tanh(1.28)
+    elif preset == "mando_helmet":
+        # Beskar Mandalorian T-visor battle-helmet resonance (chest grit + armored chamber + edge).
+        x = butter_filter(x, sr, "bandpass", (185.0, 4400.0), order=3)
+        grit = butter_filter(x, sr, "bandpass", (180.0, 420.0), order=2)
+        edge = butter_filter(x, sr, "bandpass", (1400.0, 2900.0), order=2)
+        x = x + 0.20 * grit + 0.22 * edge
+        x = add_early_reflections(x, sr, [(6.0, 0.11), (12.5, 0.055), (21.0, 0.025)])
+        x = np.tanh(x * 1.26) / math.tanh(1.26)
+    elif preset == "fleet_radio":
+        # Ship-to-ship fleet emergency radio channel (crisp comms band + gentle broadcast drive).
+        x = butter_filter(x, sr, "bandpass", (340.0, 3550.0), order=3)
+        presence = butter_filter(x, sr, "bandpass", (1750.0, 2750.0), order=2)
+        x = x + 0.22 * presence
+        x = np.tanh(x * 1.24) / math.tanh(1.24)
     else:  # clean_studio
         x = butter_filter(x, sr, "highpass", 80.0, order=3)
 
@@ -525,7 +571,12 @@ def synthesize_line(
     if best_audio is None:
         raise RuntimeError(f"All {takes} takes failed for {resref}: {last_err}")
 
-    processed = apply_dsp(best_audio, item.get("dsp", "clean_studio"), bool(item.get("chime", False)))
+    processed = apply_dsp(
+        best_audio,
+        item.get("dsp", "clean_studio"),
+        bool(item.get("chime", False)),
+        float(item.get("pitch_ratio", 1.0)),
+    )
     return processed, float(processed.size) / float(SR_OUT), best_seed
 
 

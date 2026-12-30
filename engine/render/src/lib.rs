@@ -4,10 +4,19 @@
 //! original renderer this follows; `redemption` (src/main.rs) is the viewer.
 
 pub mod anim;
+pub mod malachor_bridge;
 pub mod anim_runtime;
+pub mod planetary_lighting;
+pub mod sun_shadow;
+pub mod texture_upgrade;
+pub mod env_overhaul;
+pub mod nar_shaddaa;
 pub mod phase_d_arcade;
+pub mod space_boarding;
 pub mod space_combat;
 pub mod space_models;
+pub mod space_quests;
+pub mod space_voice;
 pub mod redeemed_glb;
 pub mod app_flow;
 pub mod menu_music;
@@ -407,6 +416,82 @@ pub fn gog_install() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Discovers the read-only `pack/` directory across `tsl_resman::overlays()`, executable
+/// ancestors, current working directory, workspace manifest root, or `%LOCALAPPDATA%/ProjectRedemption/pack`.
+/// Returns the first directory containing `lighting/planetary_lighting.toml`, `env_models.toml`,
+/// or `redeemed_anim.toml`.
+pub fn discover_pack_dir() -> Option<PathBuf> {
+    fn has_env_or_lighting_pack(dir: &Path) -> bool {
+        dir.join("lighting").join("planetary_lighting.toml").is_file()
+            || dir.join("env_models.toml").is_file()
+    }
+
+    fn find_with<F: Fn(&Path) -> bool>(pred: F) -> Option<PathBuf> {
+        for overlay in tsl_resman::overlays() {
+            let sub = overlay.join("pack");
+            if pred(&sub) {
+                return Some(sub);
+            }
+            if pred(&overlay) {
+                return Some(overlay);
+            }
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(exe_dir) = exe.parent()
+        {
+            for rel in ["pack", "../pack", "../../pack", "../../../pack"] {
+                let cand = exe_dir.join(rel);
+                if pred(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            let cand = cwd.join("pack");
+            if pred(&cand) {
+                return Some(cand);
+            }
+        }
+        let manifest_pack = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("pack");
+        if pred(&manifest_pack) {
+            return Some(manifest_pack);
+        }
+        #[cfg(windows)]
+        if let Ok(local) = std::env::var("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            let cand = PathBuf::from(local).join("ProjectRedemption").join("pack");
+            if pred(&cand) {
+                return Some(cand);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+                && !xdg.is_empty()
+            {
+                let cand = PathBuf::from(xdg).join("ProjectRedemption").join("pack");
+                if pred(&cand) {
+                    return Some(cand);
+                }
+            }
+            if let Ok(home) = std::env::var("HOME")
+                && !home.is_empty()
+            {
+                let cand = PathBuf::from(home).join(".local").join("share").join("ProjectRedemption").join("pack");
+                if pred(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
+
+    // Prefer full environment/lighting packs before falling back to legacy redeemed_anim-only folders
+    // (e.g. older copies next to the binary or in %LOCALAPPDATA%).
+    find_with(has_env_or_lighting_pack).or_else(|| find_with(|dir| dir.join("redeemed_anim.toml").is_file()))
 }
 
 /// Discovers a read-only compatible game data folder from `REDEMPTION_GAME_DIR`, `TSL_GAME_DIR`,

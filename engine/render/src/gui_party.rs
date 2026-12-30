@@ -55,6 +55,61 @@ const ACHIEVEMENT_MANY: i32 = 0x24;
 const LEADER_PC: i32 = -3;
 const JOIN_SAFE_RANGE: f32 = 5.0;
 const KEY_HINTS: [(&str, u8); 2] = [("BTN_DONE", 0x78), ("BTN_BACK", 0x62)];
+
+/// Exit-script prefix used when RPG mode opens vanilla KOTOR II's `partyselect_p.gui`
+/// to pick the 2-companion boarding squad before launching a boarding-capable space sortie.
+pub const SPACE_BOARDING_PARTY_PREFIX: &str = "pr_spc_brd:";
+
+/// Canonical CLI / exit-script slug for each `StarfighterMission`.
+pub fn space_mission_cli_slug(mission: tsl_sim::phase_d::StarfighterMission) -> &'static str {
+    use tsl_sim::phase_d::StarfighterMission as M;
+    match mission {
+        M::TelosExchangeAmbush => "telos",
+        M::OnderonBlockade => "onderon",
+        M::PeragusDebris => "peragus",
+        M::RepublicConvoyEscort => "republic",
+        M::DxunMandalorianRaid => "dxun",
+        M::NarShaddaaConvoy => "nar",
+        M::NalHuttaYachtHeist => "hutt",
+        M::ExchangeShadowFleet => "exchange",
+        M::UnknownRegionsVanguard => "unknown",
+    }
+}
+
+/// Maps vanilla KOTOR II `NPC_*` indices (`0..=11`) into a distinct 2-companion boarding squad.
+pub fn selected_boarding_pair_from_npcs(
+    npcs: &[i32],
+) -> Option<[tsl_render::space_boarding::CompanionId; 2]> {
+    use tsl_render::space_boarding::CompanionId;
+    let mut picked: Vec<CompanionId> = Vec::with_capacity(2);
+    for &npc_id in npcs {
+        if let Some(cid) = tsl_render::space_quests::companion_from_npc_id(npc_id)
+            && !picked.contains(&cid)
+        {
+            picked.push(cid);
+            if picked.len() == 2 {
+                return Some([picked[0], picked[1]]);
+            }
+        }
+    }
+    if picked.len() == 1 {
+        let fallback = if picked[0] == CompanionId::Hk47 {
+            CompanionId::Atton
+        } else {
+            CompanionId::Hk47
+        };
+        return Some([picked[0], fallback]);
+    }
+    None
+}
+
+/// Reads the currently active vanilla RPG party companions (`runner.server.party.npcs`) as a
+/// boarding squad pair when at least one companion is in the party.
+pub fn selected_boarding_pair_from_runner(
+    runner: &Runner,
+) -> Option<[tsl_render::space_boarding::CompanionId; 2]> {
+    selected_boarding_pair_from_npcs(&runner.server.party.npcs)
+}
 /// External UI/simulation actions requested by the party selection screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientCall {
@@ -125,8 +180,10 @@ pub struct PartySelection {
     can_cancel: bool,
     can_change: bool,
     refusal: u32,
-    /// The entry the mouse was last on.
+    /// The entry currently focused/selected (set only by clicking or keyboard/gamepad navigation, never hover).
     current: Option<usize>,
+    /// Last portrait click `(entry_index, time)` so double-clicking a portrait toggles it in/out of the party.
+    last_portrait_click: Option<(usize, std::time::Instant)>,
     /// The script a script-opened screen runs when it is left.
     exit_script: String,
     /// The message box the last call asked for (script-opened only: the menu's are logged).
@@ -180,7 +237,7 @@ impl PartySelection {
             }
         }
         w.reset_scratch();
-        Ok(PartySelection { p, entries, count: 0, forced_mode: false, from_script: false, can_cancel: false, can_change: true, refusal: CANT_CHANGE, current: None, exit_script: String::new(), message: None, calls: Vec::new(), paused_by_combat: false })
+        Ok(PartySelection { p, entries, count: 0, forced_mode: false, from_script: false, can_cancel: false, can_change: true, refusal: CANT_CHANGE, current: None, last_portrait_click: None, exit_script: String::new(), message: None, calls: Vec::new(), paused_by_combat: false })
     }
 
     pub fn target(&mut self, open: &tsl_sim::galaxy::PartySelectionOpen) {
@@ -191,6 +248,7 @@ impl PartySelection {
         self.from_script = true;
         self.exit_script = open.exit_script.clone();
         self.can_cancel = open.can_cancel;
+        self.last_portrait_click = None;
         for &n in &open.forced {
             if (0..NPCS as i32).contains(&n) {
                 self.forced_mode = true;
@@ -221,13 +279,44 @@ impl PartySelection {
     }
 
     fn finish(&mut self, cx: &mut Ctx, done: bool, paused: bool) {
+        let chosen_npcs: Vec<i32> = (0..NPCS)
+            .filter(|&i| self.entries[i].selected)
+            .map(|i| i as i32)
+            .collect();
         for e in &mut self.entries {
             e.flags &= !FORCED;
         }
         self.call(cx, ClientCall::UpdateClientObjects);
         self.forced_mode = false;
         self.call(cx, ClientCall::CloseMenu);
-        if !self.exit_script.is_empty() {
+        if let Some(slug) = self.exit_script.strip_prefix(SPACE_BOARDING_PARTY_PREFIX).map(str::to_string) {
+            self.exit_script.clear();
+            cx.runner.server.run_script_var = done as i32;
+            if done {
+                let pair = selected_boarding_pair_from_npcs(&chosen_npcs)
+                    .or_else(|| selected_boarding_pair_from_runner(cx.runner))
+                    .unwrap_or([
+                        tsl_render::space_boarding::CompanionId::Atton,
+                        tsl_render::space_boarding::CompanionId::Hk47,
+                    ]);
+                tsl_render::space_quests::set_arcade_preselected_party(Some(pair));
+                let umbilical = tsl_render::space_quests::has_umbilical_installed(cx.runner);
+                let force_sight = tsl_sim::disturbances::has_force_sight(cx.runner);
+                tsl_render::space_quests::set_arcade_rpg_context(umbilical, force_sight);
+                if let Some(mission) = tsl_sim::phase_d::StarfighterMission::from_name(&slug) {
+                    tsl_sim::phase_d::launch_space_mission_from_galaxy(cx.runner, mission);
+                    cx.log.push(format!(
+                        "party: vanilla boarding squad {:?} confirmed; launching {:?}",
+                        pair, mission
+                    ));
+                } else {
+                    cx.log.push(format!("party: vanilla boarding squad {:?} confirmed", pair));
+                }
+            } else {
+                tsl_render::space_quests::set_arcade_preselected_party(None);
+                cx.log.push(format!("party: boarding sortie ({slug}) cancelled"));
+            }
+        } else if !self.exit_script.is_empty() {
             let name = std::mem::take(&mut self.exit_script);
             // = (param_2 == 0): 1 when was called with 0 (Done and its confirmation)
             // 0 for the Back's call with 1; GetRunScriptVar answers it to the exit script, and it stays set.
@@ -263,7 +352,9 @@ impl PartySelection {
             return Ok(());
         }
         w.wf32(b + button::BORDER + border::ALPHA, 1.0)?;
-        let (edge, hilight) = if on { (gui_menu::GREY, gui_menu::HIGHLIGHT) } else { (gui_menu::DARK, gui_menu::NORMAL) };
+        // Bright gold border when picked in the active party so chosen members stand out clearly
+        // even when another portrait is focused; unpicked portraits stay dark teal until focused.
+        let (edge, hilight) = if on { ([0.85, 0.80, 0.35], [1.0, 0.96, 0.55]) } else { (gui_menu::DARK, gui_menu::NORMAL) };
         put_colour(w, b + button::BORDER + border::COLOR, edge)?;
         put_colour(w, b + button::HILIGHT + border::COLOR, hilight)?;
         w.tcall(gui_menu::F_BORDER_SET_PULSING, b + button::HILIGHT + border::PARAMS, &[1, 1, 0])?;
@@ -394,6 +485,7 @@ impl PartySelection {
             w.vcall(self.entries[c].button, gui_menu::V_SET_ACTIVE, &[0])?;
         }
         self.current = Some(i);
+        w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.p.panel, &[self.entries[i].button, 0])?;
         w.vcall(self.entries[i].button, gui_menu::V_SET_ACTIVE, &[1])?;
         w.reset_scratch();
         Ok(())
@@ -523,6 +615,12 @@ impl PartySelection {
                         let id = cx.runner.spawn_available_npc(i as i32, [0.0; 3], [0.0; 3]);
                         let placed = place_member(cx.runner, id, spot, facing);
                         let ok = id != INVALID && cx.runner.add_party_member(i as i32, id);
+                        if ok
+                            && cx.runner.creature_of(leader).is_some()
+                            && !cx.runner.server.state(leader).is_some_and(|s| s.perception.entry(id).is_some())
+                        {
+                            cx.runner.server.state_mut(leader).perception.with_self(leader).add(id, true, true, 0, false);
+                        }
                         said.push(format!("{name} joins as {id:#x} at ({:.2}, {:.2}){}", placed[0], placed[1], if ok { "" } else { " (refused)" }));
                     }
                 }
@@ -663,8 +761,9 @@ impl Screen for PartySelection {
         if let Some(b) = self.p.get("BTN_BACK") {
             put_colour(w, b + button::BORDER + border::COLOR, edge)?;
         }
-        self.count = if self.forced_mode { 0 } else { cx.runner.server.party.table.as_ref().map_or(0, |t| t.members.len() as i32) };
+        self.count = 0;
         self.current = None;
+        self.last_portrait_click = None;
         tsl_sim::party_world::run(cx.runner, |pw| {
             tsl_party::table::add_game_in_progress(pw);
         });
@@ -718,7 +817,6 @@ impl Screen for PartySelection {
                 }
             } else if self.entries[i].flags & FORCED != 0 {
                 self.set_selected(w, i, true)?;
-                self.count += 1;
                 self.entries[i].flags &= !CAN_TOGGLE;
             }
             let alpha = if selectable {
@@ -738,11 +836,11 @@ impl Screen for PartySelection {
             let name = creature.as_ref().map(|c| String::from_utf8_lossy(&menu_data::full_name(&w.host, c)).into_owned()).unwrap_or_default();
             listed.push(format!("{i} {name} ({picture}{}{}{})", if member { ", member" } else { "" }, if selectable { "" } else { ", not selectable" }, if replaced { ", hidden by its pair" } else { "" }));
         }
+        self.count = self.entries.iter().filter(|e| e.selected).count() as i32;
         self.show_count(w)?;
         tsl_sim::party_world::run(cx.runner, |pw| tsl_party::table::remove_game_in_progress(pw));
         match first {
             Some(i) => {
-                w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.p.panel, &[self.entries[i].button, 0])?;
                 self.enter(w, cx, i)?;
             }
             None => {
@@ -752,13 +850,9 @@ impl Screen for PartySelection {
             }
         }
         // The panel's own OnPanelAdded, the tutorial 0x29 asked for, the menu bar's member buttons refused while the
-        // screen is up, then BTN_NPC0 active (virtual method(this + 0x88)).
+        // screen is up.
         self.call(cx, ClientCall::Tutorial(TUTORIAL));
         self.call(cx, ClientCall::MemberChangeLocked(true));
-        let b0 = self.entries[0].button;
-        if b0 != 0 {
-            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.p.panel, &[b0, 0])?;
-        }
         w.reset_scratch();
         cx.log.push(format!(
             "party: {} picked of {}{}; available: {}",
@@ -770,36 +864,82 @@ impl Screen for PartySelection {
         Ok(())
     }
 
-    /// virtual method: back (0x28, 0x2e), done (0x29, 0x2d), the next member (0x2a).
+    /// virtual method: back (0x28, 0x2e), done (0x29, 0x2d), accept/toggle (0x27), and directional navigation.
     fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, event: u32) -> Res<Act> {
         match event {
-            0x28 | 0x2e | gui_menu::EV_ESCAPE => self.back(w, cx),
-            0x29 | 0x2d => self.done(w, cx),
+            0x28 | 0x2e | gui_menu::EV_ESCAPE => {
+                self.last_portrait_click = None;
+                self.back(w, cx)
+            }
+            0x29 | 0x2d => {
+                self.last_portrait_click = None;
+                self.done(w, cx)
+            }
+            gui_menu::EV_ACCEPT => {
+                self.last_portrait_click = None;
+                self.toggle(w, cx, None)?;
+                Ok(Act::Done)
+            }
+            gui_menu::EV_LEFT | gui_menu::EV_RIGHT | gui_menu::EV_UP | gui_menu::EV_DOWN | 0x2f | 0x30 => {
+                self.last_portrait_click = None;
+                let avail: Vec<usize> = (0..NPCS)
+                    .filter(|&i| !self.entries[i].replaced && menu_data::npc_flags(cx.runner, i as i32).0)
+                    .collect();
+                if !avail.is_empty() {
+                    let forward = matches!(event, gui_menu::EV_RIGHT | gui_menu::EV_DOWN | 0x30);
+                    let pos = self.current.and_then(|c| avail.iter().position(|&i| i == c)).unwrap_or(0);
+                    let next = if forward { (pos + 1) % avail.len() } else { (pos + avail.len() - 1) % avail.len() };
+                    self.enter(w, cx, avail[next])?;
+                }
+                Ok(Act::Done)
+            }
             _ => Ok(Act::Pass),
         }
     }
 
     fn clicked(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<Act> {
         if let Some(i) = self.entry_of(c) {
-            self.toggle(w, cx, Some(i))?;
+            if self.entries[i].replaced || !menu_data::npc_flags(cx.runner, i as i32).0 {
+                return Ok(Act::Done);
+            }
+            let now = std::time::Instant::now();
+            let double_click = self.current == Some(i)
+                && self
+                    .last_portrait_click
+                    .is_some_and(|(prev, at)| prev == i && now.duration_since(at) <= std::time::Duration::from_millis(450));
+            self.enter(w, cx, i)?;
+            if double_click {
+                self.last_portrait_click = None;
+                self.toggle(w, cx, Some(i))?;
+            } else {
+                self.last_portrait_click = Some((i, now));
+                let m = w.manager;
+                let _ = w.tcall(0x0041_22a0, m, &[0]);
+                w.reset_scratch();
+            }
             return Ok(Act::Done);
         }
         match self.p.tag(c).unwrap_or("") {
             "BTN_ACCEPT" => {
+                self.last_portrait_click = None;
                 self.toggle(w, cx, None)?;
                 Ok(Act::Done)
             }
-            "BTN_DONE" => self.done(w, cx),
-            "BTN_BACK" => self.back(w, cx),
+            "BTN_DONE" => {
+                self.last_portrait_click = None;
+                self.done(w, cx)
+            }
+            "BTN_BACK" => {
+                self.last_portrait_click = None;
+                self.back(w, cx)
+            }
             _ => Ok(Act::Done),
         }
     }
 
-    /// Event 0 on an entry's button: OnEnter.
-    fn hovered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {
-        if let Some(i) = self.entry_of(c) {
-            self.enter(w, cx, i)?;
-        }
+    /// Passive mouse hover never steals `self.current` away from the portrait the player clicked
+    /// (moving the pointer across other portraits on the way to Add/Remove keeps the clicked NPC locked).
+    fn hovered(&mut self, _w: &mut MemWorld<ResHost>, _cx: &mut Ctx, _c: u32) -> Res<()> {
         Ok(())
     }
 }
@@ -899,7 +1039,7 @@ mod tests {
             r.server.area.as_mut().unwrap().set_position(tsl_world::ObjectId(leader), [at[0] + 900.0, at[1] + 900.0, at[2]].map(f32::to_bits), true);
         }
         let formation = selection_spot(&r, r.thing(leader).unwrap().object().position(), facing, 1);
-        for tag in ["BTN_NPC0", "BTN_NPC1", "BTN_DONE"] {
+        for tag in ["BTN_NPC0", "BTN_ACCEPT", "BTN_NPC1", "BTN_ACCEPT", "BTN_DONE"] {
             assert!(menu.click_control(&mut w, &mut r, &player, tag).expect("click"), "{tag}");
         }
         let l = crate::gui_menu::tests::log(&mut menu);
@@ -968,7 +1108,7 @@ mod tests {
         }
         menu.open(&mut w, &mut r, &player, Some(crate::gui_menu::ScreenId::Party)).expect("open");
         crate::gui_menu::tests::log(&mut menu);
-        for tag in ["BTN_NPC0", "BTN_NPC1", "BTN_DONE"] {
+        for tag in ["BTN_NPC0", "BTN_ACCEPT", "BTN_NPC1", "BTN_ACCEPT", "BTN_DONE"] {
             assert!(menu.click_control(&mut w, &mut r, &player, tag).expect("click"), "{tag}");
         }
         let l = crate::gui_menu::tests::log(&mut menu);
@@ -976,5 +1116,177 @@ mod tests {
         assert_eq!(r.server.party.client_slots[0], pc);
         assert_eq!(r.server.party.controlled_creature(), pc);
         assert!(l.contains("Bao-Dur joins as") && !l.contains("slot 2"), "{l}");
+    }
+
+    #[test]
+    fn boarding_party_selection_maps_vanilla_npcs_to_space_boarding_companions() {
+        use tsl_render::space_boarding::CompanionId;
+        // Atton (0) + HK-47 (5) -> exact vanilla pair
+        assert_eq!(
+            selected_boarding_pair_from_npcs(&[-1, 0, 5]),
+            Some([CompanionId::Atton, CompanionId::Hk47])
+        );
+        // Visas (9) + Bao-Dur (1) -> exact vanilla pair
+        assert_eq!(
+            selected_boarding_pair_from_npcs(&[9, 1]),
+            Some([CompanionId::Visas, CompanionId::BaoDur])
+        );
+        // Single companion (Kreia = 6) pairs cleanly with HK-47
+        assert_eq!(
+            selected_boarding_pair_from_npcs(&[6]),
+            Some([CompanionId::Kreia, CompanionId::Hk47])
+        );
+        // Duplicate mapped slot (Atton = 0 + Mira = 7 -> both map to Atton) deduplicates cleanly
+        assert_eq!(
+            selected_boarding_pair_from_npcs(&[0, 7]),
+            Some([CompanionId::Atton, CompanionId::Hk47])
+        );
+        // Solo Exile (-1 only) returns None so standalone picker opens
+        assert_eq!(selected_boarding_pair_from_npcs(&[-1]), None);
+        // Every mission slug round-trips cleanly through StarfighterMission::from_name
+        for &m in &tsl_sim::phase_d::StarfighterMission::ALL {
+            let slug = space_mission_cli_slug(m);
+            assert_eq!(tsl_sim::phase_d::StarfighterMission::from_name(slug), Some(m));
+        }
+    }
+
+    /// Live playtest regression test (Bug #2a & #2b) over real `000101 - Game100` (with fallback to
+    /// `301NAR-party`):
+    /// - Every visible portrait `BTN_NPC*` hit-tests cleanly at its actual screen center and selects
+    ///   that exact NPC (no `LBL_CHAR*`/`LBL_NA*`/`PAIRS` mismatch).
+    /// - Clicking a portrait selects it; moving the mouse across other portraits toward `BTN_ACCEPT`
+    ///   NEVER steals `self.current` or switches `BTN_ACCEPT` away from the clicked character.
+    /// - Removing Bao-Dur + G0-T0 and adding T3-M4 (via click + `BTN_ACCEPT`) and Kreia (via
+    ///   double-click), then clicking `BTN_DONE`, produces `[PC, Kreia, T3-M4]` in `party.npcs` and
+    ///   removes Bao-Dur + G0-T0 from the area while spawning T3-M4 + Kreia!
+    #[test]
+    fn party_selection_click_locks_focus_never_hover_steals_and_swaps_exact_members() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let game100 = game.join("saves").join("000101 - Game100");
+        let save = if game100.is_dir() {
+            game100
+        } else {
+            let fallback = std::path::PathBuf::from("__REDEMPTION_TEST_SAVES__/301NAR-party");
+            if !fallback.is_dir() {
+                return;
+            }
+            fallback
+        };
+        let is_game100 = save.ends_with("000101 - Game100");
+        let mut w = crate::gui::Gui::world(&game, Some("301nar"), 1280, 720).expect("gui world");
+        let mut r = menu_data::runner_for_save(&game, &save).expect("runner");
+        let player = menu_data::player_of(&mut r);
+        let mut menu = crate::gui_menu::InGameMenu::new(&mut w).expect("menu");
+        menu.open(&mut w, &mut r, &player, Some(crate::gui_menu::ScreenId::Party)).expect("open");
+        let _ = crate::gui_menu::tests::log(&mut menu);
+
+        let extent = |w: &mut MemWorld<ResHost>, at: u32| [0, 1, 2, 3].map(|i| w.ri32(at + 4 + 4 * i).expect("extent"));
+        let center = |w: &mut MemWorld<ResHost>, menu: &crate::gui_menu::InGameMenu, tag: &str| -> (i32, i32) {
+            let p = menu.panels().last().copied().expect("party panel");
+            let c = menu.controls().iter().find(|t| t.0 == tag).map(|t| t.2).unwrap_or_else(|| panic!("{tag}"));
+            let (pe, ce) = (extent(w, p), extent(w, c));
+            (pe[0] + ce[0] + ce[2] / 2, pe[1] + ce[1] + ce[3] / 2)
+        };
+        let label_text = |w: &mut MemWorld<ResHost>, menu: &crate::gui_menu::InGameMenu, tag: &str| -> String {
+            let (_, class, c) = menu.controls().into_iter().find(|t| t.0 == tag).unwrap_or_else(|| panic!("{tag}"));
+            gui_menu::text_of(w, class, c)
+        };
+        let move_to = |w: &mut MemWorld<ResHost>, r: &mut Runner, menu: &mut crate::gui_menu::InGameMenu, (x, y): (i32, i32)| {
+            let m = w.manager;
+            w.take_events();
+            w.tcall(crate::gui::F_MOUSE_MOVE, m, &[x as u32, y as u32]).expect("mouse move");
+            w.reset_scratch();
+            let ev = w.take_events();
+            menu.mouse_moved_with(w, r, &player, ev).expect("mouse_moved_with");
+        };
+        let click_at = |w: &mut MemWorld<ResHost>, r: &mut Runner, menu: &mut crate::gui_menu::InGameMenu, pt: (i32, i32)| -> Option<String> {
+            move_to(w, r, menu, pt);
+            menu.click(w, r, &player, true).expect("down");
+            menu.click(w, r, &player, false).expect("up")
+        };
+
+        // 1. Verify EVERY available, visible portrait hit-tests cleanly at its center and displays its exact NPC name.
+        for npc in 0..NPCS {
+            let (avail, _) = menu_data::npc_flags(&r, npc as i32);
+            let hidden_by_pair = PAIRS.iter().any(|&(late, early)| {
+                let late_avail = menu_data::npc_flags(&r, late as i32).0;
+                (late_avail && npc == early) || (!late_avail && npc == late)
+            });
+            if !avail || hidden_by_pair {
+                continue;
+            }
+            let tag = format!("BTN_NPC{npc}");
+            let pt = center(&mut w, &menu, &tag);
+            assert_eq!(click_at(&mut w, &mut r, &mut menu, pt).as_deref(), Some(tag.as_str()), "portrait {tag} must hit-test cleanly without interception");
+            let expected_name = menu_data::npc_creature(&r, npc as i32)
+                .map(|c| {
+                    let raw = menu_data::full_name(&w.host, &c);
+                    String::from_utf8_lossy(&menu_data::parsed(&mut w.host, &raw, &player)).into_owned()
+                })
+                .unwrap_or_default();
+            let shown_name = label_text(&mut w, &menu, "LBL_NPC_NAME");
+            assert_eq!(shown_name, expected_name, "{tag} must focus exact NPC {expected_name:?}, got {shown_name:?}");
+        }
+
+        if !is_game100 {
+            return;
+        }
+        // 2. Real `000101 - Game100` starts with Bao-Dur (1) and G0-T0 (3).
+        assert!(r.server.party.npcs.contains(&1) && r.server.party.npcs.contains(&3), "Game100 starts with Bao-Dur & G0-T0: {:?}", r.server.party.npcs);
+        let accept = center(&mut w, &menu, "BTN_ACCEPT");
+        let done = center(&mut w, &menu, "BTN_DONE");
+        let bao = center(&mut w, &menu, "BTN_NPC1");
+        let goto = center(&mut w, &menu, "BTN_NPC3");
+        let hk = center(&mut w, &menu, "BTN_NPC5");
+        let kreia = center(&mut w, &menu, "BTN_NPC6");
+        let t3 = center(&mut w, &menu, "BTN_NPC8");
+
+        // Click Bao-Dur -> hover straight down across G0-T0, HK-47, and T3-M4 toward BTN_ACCEPT!
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, bao).as_deref(), Some("BTN_NPC1"));
+        assert_eq!(label_text(&mut w, &menu, "LBL_NPC_NAME"), "Bao-Dur");
+        assert_eq!(label_text(&mut w, &menu, "BTN_ACCEPT"), "Remove");
+        for across in [goto, hk, t3] {
+            move_to(&mut w, &mut r, &mut menu, across);
+            assert_eq!(label_text(&mut w, &menu, "LBL_NPC_NAME"), "Bao-Dur", "hovering another portrait MUST NOT steal focus from Bao-Dur!");
+            assert_eq!(label_text(&mut w, &menu, "BTN_ACCEPT"), "Remove");
+        }
+        // Click Remove -> removes Bao-Dur (NOT T3-M4)!
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, accept).as_deref(), Some("BTN_ACCEPT"));
+        assert_eq!(label_text(&mut w, &menu, "BTN_ACCEPT"), "Add");
+        let l = crate::gui_menu::tests::log(&mut menu);
+        assert!(l.contains("party: dropped Bao-Dur (1 picked)"), "{l}");
+
+        // Click G0-T0 -> hover across Kreia -> click Remove!
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, goto).as_deref(), Some("BTN_NPC3"));
+        assert_eq!(label_text(&mut w, &menu, "LBL_NPC_NAME"), "G0-T0");
+        move_to(&mut w, &mut r, &mut menu, kreia);
+        assert_eq!(label_text(&mut w, &menu, "LBL_NPC_NAME"), "G0-T0", "hovering Kreia MUST NOT steal focus from G0-T0!");
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, accept).as_deref(), Some("BTN_ACCEPT"));
+        let l = crate::gui_menu::tests::log(&mut menu);
+        assert!(l.contains("party: dropped G0-T0 (0 picked)"), "{l}");
+
+        // Click T3-M4 -> hover across Bao-Dur -> click Add!
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, t3).as_deref(), Some("BTN_NPC8"));
+        move_to(&mut w, &mut r, &mut menu, bao);
+        assert_eq!(label_text(&mut w, &menu, "LBL_NPC_NAME"), "T3-M4");
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, accept).as_deref(), Some("BTN_ACCEPT"));
+        let l = crate::gui_menu::tests::log(&mut menu);
+        assert!(l.contains("party: picked T3-M4 (1 picked)"), "{l}");
+
+        // Double-click Kreia -> selects AND adds Kreia!
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, kreia).as_deref(), Some("BTN_NPC6"));
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, kreia).as_deref(), Some("BTN_NPC6"));
+        let l = crate::gui_menu::tests::log(&mut menu);
+        assert!(l.contains("party: picked Kreia (2 picked)"), "{l}");
+
+        // Confirm with BTN_DONE -> Bao-Dur & G0-T0 leave; T3-M4 & Kreia join!
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, done).as_deref(), Some("BTN_DONE"));
+        assert!(!menu.is_open());
+        let l = crate::gui_menu::tests::log(&mut menu);
+        assert!(l.contains("Bao-Dur leaves") && l.contains("G0-T0 leaves") && l.contains("Kreia joins") && l.contains("T3-M4 joins"), "{l}");
+        assert!(r.server.party.npcs.contains(&6) && r.server.party.npcs.contains(&8), "party must be Kreia + T3-M4: {:?}", r.server.party.npcs);
+        assert!(!r.server.party.npcs.contains(&1) && !r.server.party.npcs.contains(&3), "Bao-Dur & G0-T0 must be gone: {:?}", r.server.party.npcs);
+        assert!(r.server.party.creature_of_npc(1).is_none() && r.server.party.creature_of_npc(3).is_none());
+        assert!(r.server.party.creature_of_npc(6).is_some() && r.server.party.creature_of_npc(8).is_some());
     }
 }

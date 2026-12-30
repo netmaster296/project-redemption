@@ -1,0 +1,205 @@
+{
+  "pack": "hk47_space_combat_and_boarding_v1",
+  "description": "Project Redemption — Original Clean-Room AI-Voiced HK-47 Space Combat & Pirate Boarding Cast (Orpheus-3B + SNAC 24kHz ONNX + Metallic Droid Vocabulator DSP)",
+  "model": "hf.co/unsloth/orpheus-3b-0.1-ft-GGUF:Q8_0",
+  "lines": [
+    {
+      "resref": "hk47_turret_01",
+      "cue": "TurretOnline",
+      "character": "HK-47 (Ventral Turret — Activation)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.54,
+      "seed": 8401,
+      "subtitle": "Statement: Ventral turret online, Master. I do so look forward to perforating organic pilots in vacuum.",
+      "directed": "Statement: Ventral turret online, Master. I do so look forward to perforating organic pilots in vacuum."
+    },
+    {
+      "resref": "hk47_turret_02",
+      "cue": "TurretOnline",
+      "character": "HK-47 (Ventral Turret — Dual Turrets Active)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.56,
+      "seed": 8402,
+      "subtitle": "Observation: Both turrets are finally operational. The odds of fiery meatbag disassembly have improved dramatically.",
+      "directed": "Observation: Both turrets are finally operational. <chuckle> The odds of fiery meat-bag disassembly have improved dramatically."
+    },
+    {
+      "resref": "hk47_lock_01",
+      "cue": "TargetLocked",
+      "character": "HK-47 (Ventral Turret — Target Lock 1)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.54,
+      "seed": 8403,
+      "subtitle": "Statement: Hostile starfighter locked. Calculating the most insulting trajectory for their hull breach.",
+      "directed": "Statement: Hostile starfighter locked. Calculating the most insulting trajectory for their hull breach."
+    },
+    {
+      "resref": "hk47_lock_02",
+      "cue": "TargetLocked",
+      "character": "HK-47 (Ventral Turret — Target Lock 2)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.56,
+      "seed": 8404,
+      "subtitle": "Query: Shall I vaporize their engines first, Master, or let them panic in zero gravity a moment longer?",
+      "directed": "Query: Shall I vaporize their engines first, Master, or let them panic in zero gravity a moment longer?"
+    },
+    {
+      "resref": "hk47_kill_01",
+      "cue": "FighterKill",
+      "character": "HK-47 (Fighter Kill 1)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.56,
+      "seed": 8405,
+      "subtitle": "Exclamation: Direct hit! Another fragile meatbag converted into decorative orbital debris.",
+      "directed": "Exclamation: Direct hit! Another fragile meat-bag converted into decorative orbital debris."
+    },
+    {
+      "resref": "hk47_kill_02",
+      "cue": "FighterKill",
+      "character": "HK-47 (Fighter Kill 2)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.56,
+      "seed": 8406,
+      "subtitle": "Mockery: Oh dear, did their deflector shields fail? How terribly inconvenient for their internal organs.",
+      "directed": "Mockery: Oh dear, did their deflector shields fail? <chuckle> How terribly inconvenient for their internal organs."
+    },
+    {
+      "resref": "hk47_ace_01",
+      "cue": "AceKill",
+      "character": "HK-47 (Named Ace Kill 1)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.56,
+      "seed": 8407,
+      "subtitle": "Exclamation: Enemy squadron ace eliminated! So much for all that tedious boasting over open channels.",
+      "directed": "Exclamation: Enemy squadron ace eliminated! So much for all that tedious boasting over open channels."
+    },
+    {
+      "resref": "hk47_ace_02",
+      "cue": "AceKill",
+      "character": "HK-47 (Named Ace Kill 2)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.54,
+      "seed": 8408,
+      "subtitle": "Mockery: That was their finest pilot? Truly, organic standards of excellence continue to disappoint.",
+      "directed": "Mockery: That was their finest pilot? Truly, organic standards of excellence continue to disappoint."
+    },
+    {
+      "resref": "hk47_clust_01",
+      "cue": "ClusterSalvo",
+      "character": "HK-47 (4-Lock Cluster Salvo 1)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.56,
+      "seed": 8409,
+      "subtitle": "Exclamation: Four-lock cluster salvo away! Nothing says greeting quite like simultaneous warhead detonation.",
+      "directed": "Exclamation: Four-lock cluster salvo away! Nothing says greeting quite like simultaneous warhead detonation."
+    },
+    {
+      "resref": "hk47_clust_02",
+      "cue": "ClusterSalvo",
+      "character": "HK-47 (4-Lock Cluster Salvo 2)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.56,
+      "seed": 8410,
+      "subtitle": "Statement: Multi-target warheads away, Master. I do appreciate efficient bulk liquidation.",
+      "directed": "Statement: Multi-target warheads away, Master. <chuckle> I do appreciate efficient bulk liquidation."
+    },
+    {
+      "resref": "hk47_needle_01",
+      "cue": "ThreadTheNeedle",
+      "character": "HK-47 (Carrier Ring Hole Fly-Through 1)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.56,
+      "seed": 8411,
+      "subtitle": "Exclamation: Master, you just flew straight through a warship's superstructure! My gyroscopes are thrilled.",
+      "directed": "Exclamation: Master, you just flew straight through a warship's superstructure! My gyroscopes are thrilled."
+    },
+    {
+      "resref": "hk47_needle_02",
+      "cue": "ThreadTheNeedle",
+      "character": "HK-47 (Carrier Ring Hole Fly-Through 2)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.54,
+      "seed": 8412,
+      "subtitle": "Observation: Flying through the carrier's hollow ring was statistically suicidal, yet undeniably stylish.",
+      "directed": "Observation: Flying through the carrier's hollow ring was statistically suicidal, yet undeniably stylish."
+    },
+    {
+      "resref": "hk47_warn_01",
+      "cue": "IncomingMissile",
+      "character": "HK-47 (Incoming Missile Warning)",
+      "voice": "leo",
+      "dsp": "hk47_intercom",
+      "temperature": 0.54,
+      "seed": 8413,
+      "subtitle": "Observation: Incoming missile lock, Master. Evade promptly, or I shall have to polish my chassis out of a crater.",
+      "directed": "Observation: Incoming missile lock, Master. Evade promptly, or I shall have to polish my chassis out of a crater."
+    },
+    {
+      "resref": "hk47_breach_01",
+      "cue": "BoardingBreach",
+      "character": "HK-47 (Boarding — Umbilical Breach)",
+      "voice": "leo",
+      "dsp": "hk47_boarding",
+      "temperature": 0.54,
+      "seed": 8414,
+      "subtitle": "Statement: Boarding umbilical sealed and airlock breached. Now begins my favorite part of orbital diplomacy.",
+      "directed": "Statement: Boarding umbilical sealed and airlock breached. Now begins my favorite part of orbital diplomacy."
+    },
+    {
+      "resref": "hk47_capt_01",
+      "cue": "BoardingCaptainMock",
+      "character": "HK-47 (Boarding — Mocking Alien Pirate Captain)",
+      "voice": "leo",
+      "dsp": "hk47_boarding",
+      "temperature": 0.56,
+      "seed": 8415,
+      "subtitle": "Mockery: Listen to this loud pirate captain bluster. Query: Master, may I ventilate his bridge before he finishes monologuing?",
+      "directed": "Mockery: Listen to this loud pirate captain bluster. Query: Master, may I ventilate his bridge before he finishes monologuing?"
+    },
+    {
+      "resref": "hk47_sight_01",
+      "cue": "ForceSightCrimson",
+      "character": "HK-47 (Boarding — Force Sight Crimson Aura Enthusiasm)",
+      "voice": "leo",
+      "dsp": "hk47_boarding",
+      "temperature": 0.56,
+      "seed": 8416,
+      "subtitle": "Exclamation: Oh splendid, they are glowing bright crimson! Surely that certifies them for immediate blaster incineration.",
+      "directed": "Exclamation: Oh splendid, they are glowing bright crimson! Surely that certifies them for immediate blaster incineration."
+    },
+    {
+      "resref": "hk47_slay_01",
+      "cue": "BoardingSlaughter",
+      "character": "HK-47 (Boarding — Dark Side / Slaughter Reaction)",
+      "voice": "leo",
+      "dsp": "hk47_boarding",
+      "temperature": 0.54,
+      "seed": 8417,
+      "subtitle": "Statement: Total pirate liquidation authorized. Setting blaster rifle to maximum enthusiasm, Master.",
+      "directed": "Statement: Total pirate liquidation authorized. Setting blaster rifle to maximum enthusiasm, Master."
+    },
+    {
+      "resref": "hk47_mercy_01",
+      "cue": "BoardingMercy",
+      "character": "HK-47 (Boarding — Lawgiver / Mercy Reaction)",
+      "voice": "leo",
+      "dsp": "hk47_boarding",
+      "temperature": 0.54,
+      "seed": 8418,
+      "subtitle": "Observation: Sparing the surrendering organics again, Master? How dreadfully civilized. My trigger finger weeps.",
+      "directed": "Observation: Sparing the surrendering organics again, Master? <sigh> How dreadfully civilized. My trigger finger weeps."
+    }
+  ]
+}

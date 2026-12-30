@@ -1,6 +1,6 @@
 # Project Redemption — Phase E Platform Porting Guide (#13)
 
-Project Redemption is built in modular Rust + `wgpu` specifically so its clean-room core and renderer can target modern platforms without distributing any proprietary Star Wars / KOTOR II / SWG assets.
+Project Redemption is built in modular Rust + `wgpu` specifically so its standalone Rust core and renderer can target modern platforms without distributing any proprietary Star Wars / KOTOR II / SWG assets.
 
 ---
 
@@ -40,8 +40,8 @@ python -m http.server 8080 --directory platform\web
 
 ---
 
-## 3. PlayStation 5 — `#13c` (Legal / Open-Source Boundary)
+## 3. PlayStation 5 — `#13c` (Legal / Source-Available Boundary)
 
-An open-source public GitHub project licensed under `PR-SCL v1.0` **cannot** ship PlayStation 5 binaries or SDK bindings:
-- Sony requires a proprietary NDA, licensed PS5 devkit hardware, and closed `AGC` graphics / `libSce*` platform libraries that are incompatible with public open-source `wgpu` and cannot be committed or redistributed publicly.
+A public, source-available GitHub project licensed under `PR-SCL v1.0` **cannot** ship PlayStation 5 binaries or SDK bindings:
+- Sony requires a proprietary NDA, licensed PS5 devkit hardware, and closed `AGC` graphics / `libSce*` platform libraries that are incompatible with public `wgpu` source distribution and cannot be committed or redistributed publicly.
 - PlayStation DualSense controllers **are** natively supported on Windows PC via `gilrs` (with authentic PlayStation button glyphs already included in `--gui padhelp:ps`).

@@ -497,6 +497,8 @@ pub struct Server {
     pub use_client: crate::use_client::UseClient,
     /// Status-summary events queued by scripts (alignment shifts, SuppressStatusSummaryEntry) until the UI drains them.
     pub summary_events: Vec<(u8, u32)>,
+    /// Item display names received by the party via `CreateItemOnObject(..., hide=0)` (including Pazaak cards).
+    pub summary_received: Vec<Vec<u8>>,
     pub summary_suppressed: i32,
     /// Cached `excitedduration.2da` DURATION values (ms per row) for creature battle-music excitement.
     pub excited_durations: Option<Vec<Option<u32>>>,
@@ -811,6 +813,7 @@ impl Server {
             journal_party: Default::default(),
             use_client: Default::default(),
             summary_events: Vec::new(),
+            summary_received: Vec::new(),
             summary_suppressed: 0,
             excited_durations: None,
             pending_level_dlg: false,
@@ -890,6 +893,7 @@ impl Server {
             journal_party: Default::default(),
             use_client: Default::default(),
             summary_events: Vec::new(),
+            summary_received: Vec::new(),
             summary_suppressed: 0,
             excited_durations: None,
             pending_level_dlg: false,
@@ -1138,6 +1142,7 @@ impl Server {
         let resman = std::mem::replace(&mut self.resman, ResMan::new(&self.game));
         let mut next = Server::with_resources(&self.game, module, load, resman)?;
         next.globals = globals;
+        crate::load::sync_telos_arrival_flag(&mut next);
         next.factions = factions;
         next.rand_seed = seed;
         next.script_params_unknown = self.script_params_unknown;
@@ -1167,6 +1172,7 @@ impl Server {
         next.cutscene.dialog_fade_panel = self.cutscene.dialog_fade_panel;
         // Status summary notices and suppression counts outlive module transitions until the UI flushes them.
         next.summary_events = std::mem::take(&mut self.summary_events);
+        next.summary_received = std::mem::take(&mut self.summary_received);
         next.summary_suppressed = self.summary_suppressed;
         next.excited_durations = self.excited_durations.clone();
         next.pending_level_dlg = self.pending_level_dlg;

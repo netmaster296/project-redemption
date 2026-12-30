@@ -918,7 +918,17 @@ impl Apply<'_, '_, '_> {
         self.c.tally.made += 1;
         let o = self.c.objects.get_mut(&key).expect("added");
         o.tag = tag.clone();
-        let placed = crate::client_doors::placed(kind.scene_kind().unwrap_or(ObjectKind::Placeable), key, &o.model, &o.block, o.tint, o.open_state, &tag);
+        // Resolve the server object's authoritative `TemplateResRef` (e.g. `pr_dist_rift`,
+        // `pr_holonet_kiosk`, `pr_ring_screen`, `pr_swoop_paddock`) when non-empty so dynamic
+        // redeemed PBR GLB overrides match immediately at `'A'` creation instead of seeing only
+        // the object's `tag` (such as `pr_rift_nar`) and falling back to carrier `plc_comppnl`.
+        let template = self
+            .io
+            .peek
+            .template_resref(key)
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| tag.clone());
+        let placed = crate::client_doors::placed(kind.scene_kind().unwrap_or(ObjectKind::Placeable), key, &o.model, &o.block, o.tint, o.open_state, &template);
         let model = o.model.clone();
         match self.io.scene.add_client_object(&placed) {
             Ok(i) => {

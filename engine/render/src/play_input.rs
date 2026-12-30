@@ -120,6 +120,20 @@ pub struct PlayInput {
     pub nothing_why: String,
     /// answers this frame (`see_all`), by object.
     pub seen: HashMap<u32, bool>,
+    /// Per-object LOS cache `(player_pos, target_pos, door_state_sig, seen)` for `see_all`
+    /// so stationary/barely-moved objects reuse their exact scene LOS result between staggered
+    /// refreshes while invalidating immediately on movement (`>= 0.25 m`) or any door state change.
+    seen_cache: HashMap<u32, (Vec3, Vec3, u64, bool)>,
+    seen_module: String,
+    seen_tick: u32,
+    /// Per-frame cached `PlayInput::objects(sim)` snapshot keyed by `(sim_frame, pc, area_id)`
+    /// so `see_all -> passive`, `hover`, and `select_frame` scan the area list once per frame
+    /// instead of three times.
+    frame_objects: Vec<PickObject>,
+    frame_objects_key: (u64, u32, u32),
+    /// Static `placeables.2da` lookup cache (`row -> (hostile, see_through, use_search)`), keyed
+    /// by `(rules_ptr, row)` to avoid ~1,350 string-column 2DA lookups per frame.
+    placeable_2da_cache: HashMap<(usize, i32), (bool, bool, Option<bool>)>,
     /// The line saying a route (G, a drive's `goto=`) holds the player against the server's move
     /// was printed for this hold (`follow_server`).
     route_held: bool,
@@ -186,6 +200,12 @@ impl PlayInput {
             route_held: false,
             pending_notice: None,
             single_click_interact: false,
+            seen_cache: HashMap::new(),
+            seen_module: String::new(),
+            seen_tick: 0,
+            frame_objects: Vec::new(),
+            frame_objects_key: (u64::MAX, INVALID, 0),
+            placeable_2da_cache: HashMap::new(),
         }
     }
 
@@ -195,7 +215,8 @@ impl PlayInput {
     /// combat modes from their server creatures' targets (input::update_combat_mode). `paused`
     /// is GetPausedByCombat.
     pub fn select_frame(&mut self, sim: &PlaySim, play: &Play, paused: bool, dt: f32) -> Selected {
-        let objects = PlayInput::objects(sim);
+        self.ensure_frame_objects(sim);
+        let objects = std::mem::take(&mut self.frame_objects);
         let at = play.player.pos;
         let facing = Vec3::new(play.player.facing.cos(), play.player.facing.sin(), 0.0);
         self.list = pick::in_range(at, facing, &objects);
@@ -227,6 +248,7 @@ impl PlayInput {
         let before = self.clicks.target;
         let mut w = input::PassiveWorld { exists: &exists, hostile: &hostile, down: &down, sight: &mut sight };
         let passed = input::passive_selection(&mut self.passive, &entries, &cone, before, self.combat_mode, paused, self.auto_paused.waiting(), &self.autopause, dt, &mut w);
+        self.frame_objects = objects;
         self.clicks.target = passed.target;
         if passed.tutorial {
             self.tutorials.push((0x15, "DoPassiveSelection: an enemy sighted"));
@@ -331,6 +353,12 @@ impl PlayInput {
                 let rules = &runner.server.rules;
                 let row = p.appearance as i32;
                 let (trap_hostile, trap_shown) = PlayInput::trap_bools(sim, id, p.faction, p.trap_flag);
+                let is_room_shell = p.useable == 0
+                    && p.is_static != 0
+                    && (p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
+                        || p.object.tag.eq_ignore_ascii_case(b"pr_261_snow")
+                        || p.object.tag.eq_ignore_ascii_case(b"pr_swp_paddock")
+                        || p.object.tag.eq_ignore_ascii_case(b"pr_exc_cargo_rm"));
                 PickKind::Placeable {
                     // CSWSPlaceable::AddToArea: placeables.2da Hostile == 1 is.
                     hostile: int_value(rules, Table::Placeables, row, "Hostile") == Some(1),
@@ -339,7 +367,8 @@ impl PlayInput {
                     trap_hostile,
                     useable: p.useable != 0,
                     is_static: p.is_static != 0,
-                    see_through: int_value(rules, Table::Placeables, row, "IgnoreStaticHitcheck").is_some_and(|v| v != 0),
+                    see_through: is_room_shell
+                        || int_value(rules, Table::Placeables, row, "IgnoreStaticHitcheck").is_some_and(|v| v != 0),
                     has_inventory: p.has_inventory != 0,
                     plot: p.object.plot != 0,
                     locked: p.locked != 0,
@@ -372,7 +401,106 @@ impl PlayInput {
     /// reputation toward the player, its faction against the player's, its TrapFlag and
     /// whether AIActionFlagMine flagged it. Not modelled: the detected-by list ( / :
     /// tsl-sim doesn't run trap detection), taken as empty.
+    /// Refreshes `self.frame_objects` at most once per simulation frame using the cached
+    /// `placeables.2da` lookup table so `see_all`, `passive`, `hover`, and `select_frame`
+    /// never rescan all area objects or repeat 2DA string lookups 3× per frame.
+    fn ensure_frame_objects(&mut self, sim: &PlaySim) {
+        let key = (
+            sim.runner.server.dialogue.frames,
+            sim.pc,
+            sim.runner.server.area_id(),
+        );
+        if self.frame_objects_key == key && !self.frame_objects.is_empty() {
+            return;
+        }
+        self.frame_objects_key = key;
+        self.frame_objects.clear();
+        let Some(area) = sim.runner.server.area.as_ref() else { return };
+        let leader = active_leader(sim);
+        let rules = &sim.runner.server.rules;
+        let rules_ptr = rules as *const _ as usize;
+        self.frame_objects.reserve(area.list.len());
+        for &oid in &area.list {
+            let id = oid.0;
+            if id == leader {
+                continue;
+            }
+            let Some(thing) = area.get(oid) else { continue };
+            let mut position = Vec3::from(thing.object().position());
+            let kind = match thing {
+                Thing::Creature(c) => {
+                    let dead = (c.data.object.current_hit_points() as i32) < 1;
+                    let hostile = sim.runner.reputation(id, leader).is_some_and(|r| r <= 10);
+                    let seen = sim.runner.server.state(leader).is_some_and(|s| s.perception.visible.iter().any(|e| e.id == id && e.seen()));
+                    PickKind::Creature { dead, corpse: dead, hostile, confused: c.data.confused != 0, seen }
+                }
+                Thing::Door(d) => {
+                    let (trap_hostile, trap_shown) = PlayInput::trap_bools(sim, id, d.faction, d.trap_flag);
+                    PickKind::Door { is_static: d.is_static != 0, open: d.current_open_state != tsl_sim::door::CLOSED, plot: d.object.plot != 0, locked: d.locked != 0, trap_shown, trap_hostile }
+                }
+                Thing::Placeable(p) => {
+                    let row = p.appearance as i32;
+                    let (hostile, row_see_through, use_search) = *self
+                        .placeable_2da_cache
+                        .entry((rules_ptr, row))
+                        .or_insert_with(|| {
+                            (
+                                int_value(rules, Table::Placeables, row, "Hostile") == Some(1),
+                                int_value(rules, Table::Placeables, row, "IgnoreStaticHitcheck").is_some_and(|v| v != 0),
+                                int_value(rules, Table::Placeables, row, "UseSearch").map(|v| v != 0),
+                            )
+                        });
+                    let (trap_hostile, trap_shown) = PlayInput::trap_bools(sim, id, p.faction, p.trap_flag);
+                    let disliked = if hostile {
+                        sim.runner.reputation(id, leader).is_some_and(|r| r <= 10)
+                    } else {
+                        false
+                    };
+                    let is_room_shell = p.useable == 0
+                        && p.is_static != 0
+                        && (p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
+                            || p.object.tag.eq_ignore_ascii_case(b"pr_261_snow")
+                            || p.object.tag.eq_ignore_ascii_case(b"pr_swp_paddock")
+                            || p.object.tag.eq_ignore_ascii_case(b"pr_exc_cargo_rm"));
+                    PickKind::Placeable {
+                        hostile,
+                        disliked,
+                        trap_shown,
+                        trap_hostile,
+                        useable: p.useable != 0,
+                        is_static: p.is_static != 0,
+                        see_through: is_room_shell || row_see_through,
+                        has_inventory: p.has_inventory != 0,
+                        plot: p.object.plot != 0,
+                        locked: p.locked != 0,
+                        corpse: p.is_corpse != 0,
+                        body_bag: p.is_body_bag != 0,
+                        use_search,
+                        f244_zero: true,
+                    }
+                }
+                Thing::Trigger(t) if t.is_trap != 0 => {
+                    let (hostile, shown) = PlayInput::trap_bools(sim, id, t.faction, t.is_trap);
+                    if !shown {
+                        continue;
+                    }
+                    if !t.points.is_empty() {
+                        let sum = t.points.iter().fold(Vec3::ZERO, |acc, pt| acc + Vec3::new(f32::from_bits(pt[0]), f32::from_bits(pt[1]), f32::from_bits(pt[2])));
+                        position = sum / (t.points.len() as f32);
+                    }
+                    PickKind::Trigger { trap: true, hostile }
+                }
+                Thing::Item(_) => PickKind::Item,
+                _ => continue,
+            };
+            self.frame_objects.push(PickObject { id, kind, position });
+        }
+    }
+
     fn trap_bools(sim: &PlaySim, id: u32, faction: u32, trap_flag: u32) -> (bool, bool) {
+        if trap_flag == 0 {
+            return (false, false);
+        }
         let runner = &sim.runner;
         let leader = active_leader(sim);
         let reputation = runner.reputation(id, leader).unwrap_or(50);
@@ -400,15 +528,45 @@ impl PlayInput {
     pub fn see_all(&mut self, sim: &PlaySim, scene: &Scene, play: &Play) {
         self.seen.clear();
         let Some(area) = play.world.ground(sim.runner.server.area.as_ref()).sim() else { return };
+        if self.seen_module != scene.area_module {
+            self.seen_module.clone_from(&scene.area_module);
+            self.seen_cache.clear();
+        }
+        self.seen_tick = self.seen_tick.wrapping_add(1);
+        let mut door_sig: u64 = 0xcbf2_9ce4_8422_2325;
+        for (&did, &state) in &self.doors {
+            door_sig ^= (u64::from(did) << 8) | u64::from(state);
+            door_sig = door_sig.wrapping_mul(0x0100_0000_01b3);
+        }
         let leader = active_leader(sim);
         self.passive(sim, play);
         let mut ids = self.list.clone();
         ids.push(self.clicks.target);
+        let p_pos = play.player.pos;
+        let tick = self.seen_tick;
+        let target_id = self.clicks.target;
         for id in ids {
             if id == INVALID || self.seen.contains_key(&id) {
                 continue;
             }
-            let seen = crate::hud_builders_sim::sees(sim, Some(scene), &area.walkmesh, (leader, play.player.pos), id);
+            let t_pos = sim.position(id).unwrap_or(Vec3::ZERO);
+            let stagger_refresh = if id == target_id {
+                tick % 2 == 0
+            } else {
+                (id % 6) == (tick % 6)
+            };
+            let seen = if !stagger_refresh
+                && let Some(&(cp, ct, csig, cseen)) = self.seen_cache.get(&id)
+                && csig == door_sig
+                && (p_pos - cp).length_squared() < if id == target_id { 0.0225 } else { 0.25 }
+                && (t_pos - ct).length_squared() < if id == target_id { 0.0225 } else { 0.25 }
+            {
+                cseen
+            } else {
+                let fresh = crate::hud_builders_sim::sees(sim, Some(scene), &area.walkmesh, (leader, p_pos), id);
+                self.seen_cache.insert(id, (p_pos, t_pos, door_sig, fresh));
+                fresh
+            };
             self.seen.insert(id, seen);
         }
     }
@@ -506,7 +664,8 @@ impl PlayInput {
     #[allow(clippy::too_many_arguments)]
     pub fn hover(&mut self, sim: &PlaySim, scene: &Scene, play: &Play, camera: &Camera, size: (u32, u32), mouse: (i32, i32), gui: bool, busy: bool) {
         let Some(area) = play.world.ground(sim.runner.server.area.as_ref()).sim() else { return };
-        let objects = PlayInput::objects(sim);
+        self.ensure_frame_objects(sim);
+        let objects = std::mem::take(&mut self.frame_objects);
         let at = play.player.pos;
         let facing = Vec3::new(play.player.facing.cos(), play.player.facing.sin(), 0.0);
         self.list = pick::in_range(at, facing, &objects);
@@ -520,7 +679,7 @@ impl PlayInput {
                 sim.object_of_instance(i)
                     .or_else(|| scene.trap_trigger_of_instance(i))
                     .filter(|&id| id != leader)
-                    .and_then(|id| PlayInput::object(sim, id))
+                    .and_then(|id| objects.iter().find(|o| o.id == id).cloned().or_else(|| PlayInput::object(sim, id)))
             };
             let (picked, point, steps) = pick::pick_steps(scene, &area.walkmesh, from, to, play.instance, &object_of);
             match picked {
@@ -539,6 +698,7 @@ impl PlayInput {
                 }
             }
         };
+        self.frame_objects = objects;
         if gui || busy || self.looking {
             self.nothing_why = if gui { "a GUI control is under the mouse" } else if busy { "a conversation or the menu is up" } else { "mouse look (the right button) is on" }.to_string();
         }
@@ -563,10 +723,10 @@ impl PlayInput {
     /// DoPassiveSelection's in-range list about the player, once a frame whether or
     /// not the mouse has been over the window (Q and E cycle it).
     pub fn passive(&mut self, sim: &PlaySim, play: &Play) {
-        let objects = PlayInput::objects(sim);
+        self.ensure_frame_objects(sim);
         let at = play.player.pos;
         let facing = Vec3::new(play.player.facing.cos(), play.player.facing.sin(), 0.0);
-        self.list = pick::in_range(at, facing, &objects);
+        self.list = pick::in_range(at, facing, &self.frame_objects);
     }
 
     /// The sticky mouse.
@@ -1232,6 +1392,10 @@ impl PlayInput {
         let at = Vec3::from(c.data.object.position());
         let o = c.data.object.orientation();
         let facing = if o[0] == 0.0 && o[1] == 0.0 { play.player.facing } else { o[1].atan2(o[0]) };
+        let teleported = (at - synced_pos).truncate().length() > 1.5
+            || (at.z - synced_pos.z).abs() > 1.5
+            || (at - play.player.pos).truncate().length() > 1.5
+            || (at.z - play.player.pos.z).abs() > 1.5;
         let moved = at.distance(synced_pos) > 1e-4;
         let state = sim.runner.server.state(pc);
         let angle_diff = (facing - synced_facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
@@ -1239,11 +1403,15 @@ impl PlayInput {
         // Keep the player in server-driven mode across sub-tick/planning frames of MoveToPoint / OpenDoor / UseObject
         // so high-FPS frames where `at == synced` do not fall back to `drive_pick(0.0)` and freeze walking in PAUSE.
         let server_walking = state.is_some_and(|s| s.actions.has(1) || (!s.actions.nodes.is_empty() && matches!(s.motion.movement_state, 0 | 2)));
-        if moved || turned || server_walking {
-            // window.rs shows the server's move only with no keys and no route: a route left (G, a drive's
-            // `goto=` that a closed door stopped) drops it, and the next frame's sync_player puts the
-            // creature back where --play has it. Said once for each hold.
-            if play.route.as_ref().is_some_and(|r| !r.points.is_empty()) {
+        if teleported || moved || turned || server_walking {
+            // A server teleport (> 1.5 m jump, e.g. Dueling Ring entry/exit or Polar Vision warp) MUST
+            // ALWAYS bypass any active client click/goto route so the teleport is never dropped and
+            // overwritten back inside the room on the next `sync_player` frame!
+            if teleported {
+                play.route = None;
+                play.route_detour = None;
+                self.route_held = false;
+            } else if play.route.as_ref().is_some_and(|r| !r.points.is_empty()) {
                 if !self.route_held {
                     self.route_held = true;
                     let queue: Vec<String> = sim.runner.server.state(pc).map(|s| s.actions.nodes.iter().map(|n| format!("{:#x}", n.kind)).collect()).unwrap_or_default();
@@ -1252,7 +1420,7 @@ impl PlayInput {
                 return;
             }
             self.route_held = false;
-            let running = sim.runner.server.state(pc).is_some_and(|s| s.motion.running);
+            let running = !teleported && sim.runner.server.state(pc).is_some_and(|s| s.motion.running);
             play.motion.server_move = Some((at, facing, running));
         }
     }
@@ -1518,6 +1686,7 @@ pub(crate) fn creature_disabled(sim: &PlaySim, id: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{HashMap, ObjectId, Vec3, copies_without_a_server_object, door_to_mirror};
+    use tsl_render::overlay::Overlay;
 
     /// A module entered again: the walking world's template copy has a blocker placeable and a door the simulation
     /// destroyed on the earlier visit, and a crate and a door it kept; only the two the simulation no longer has go, each
@@ -1550,5 +1719,358 @@ mod tests {
         assert!(!door_to_mirror(None, OPEN_FRONT, None));
         assert!(door_to_mirror(Some(CLOSED), OPEN_FRONT, Some(CLOSED)));
         assert!(!door_to_mirror(Some(OPEN_FRONT), OPEN_FRONT, Some(CLOSED)));
+    }
+
+    /// Round 10 `#419` adversarial end-to-end `207tel` Telos Dueling Ring exit + room-shell test:
+    /// 1. Proves `pr_tel_ring_room` does NOT occlude `hud_builders_sim::sees` (`gobs_hit`) or
+    ///    mouse raycast (`pick::pick_steps`) onto `pr_tel_ring_ex` inside the Octagonal Cage!
+    /// 2. Proves `use_door_ahead` on `pr_tel_ring_ex` teleports BOTH `play.player.pos` AND server Exile
+    ///    cleanly back to `TEL_CANTINA_RETURN` (`[28.5, -22.3, 10.20]`) EVEN WHILE the player holds
+    ///    `input = Vec2::new(0.0, -1.0)` AND has an active `play.route = Some(...)`!
+    /// 3. Proves Jax Vorn's dialogue exit script (`S_UFC_RING_RET` running outside `sim.frame`) ALSO
+    ///    snaps BOTH `play.player.pos` AND server Exile back to `TEL_CANTINA_RETURN` without being
+    ///    overwritten back inside the ring by `sync_player`!
+    #[test]
+    fn round10_207tel_ring_exit_succeeds_with_held_input_active_route_and_room_shell_transparent() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut res = tsl_render::resources::Resources::new(
+            &game,
+            Some("207tel"),
+            tsl_render::resources::DEFAULT_TEXTURE_PACK,
+        )
+        .expect("207tel res");
+        let mut area = tsl_render::area::Area::load(&mut res, "207tel", true).expect("207tel area");
+        let spot = area.entry.expect("207tel entry");
+        let spawn = crate::stand_in(&mut res, &mut area, spot, true);
+        let mut scene = tsl_render::scene::Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        play.driving = true;
+        let mut ui = crate::play_ui::PlayUi::new(&game, None, "207tel", &scene, &play, None, (1280, 720), 56.0)
+            .expect("207tel PlayUi");
+        ui.sim.pack_mounted = true;
+        ui.sim.runner.server.classic_vanilla_only = false;
+        ui.sim.bootstrap_redeemed_party(&mut scene, play.player.pos, play.player.facing);
+        ui.sim.ensure_phase_a();
+        let _ = ui.sim.sync_area_placeables(&mut scene);
+
+        // Find `pr_tel_ring_ex` & `pr_tel_ann` in `207tel` server area.
+        let (exit_id, exit_pos, ann_id, has_room_shell) = {
+            let sarea = ui.sim.runner.server.area.as_ref().expect("207tel server area");
+            let mut ex = None;
+            let mut ann = None;
+            let mut shell = false;
+            for id in &sarea.list {
+                match sarea.objects.get(id) {
+                    Some(tsl_sim::Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_RING_EXIT) => {
+                        ex = Some((id.0, Vec3::from(p.object.position())));
+                    }
+                    Some(tsl_sim::Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm") => {
+                        shell = true;
+                    }
+                    Some(tsl_sim::Thing::Creature(c)) if c.data.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_ANN) => {
+                        ann = Some(id.0);
+                    }
+                    _ => {}
+                }
+            }
+            let (eid, epos) = ex.expect("pr_tel_ring_ex must exist in 207tel");
+            (eid, epos, ann.expect("pr_tel_ann must exist in 207tel"), shell)
+        };
+        assert!(has_room_shell, "pr_tel_ring_rm room shell must exist in 207tel");
+        assert!(
+            scene.instances.iter().any(tsl_render::pick::is_room_shell_placeable),
+            "pr_tel_ring_room must be materialized and identified as a transparent room-shell placeable"
+        );
+
+        // 1. Enter the ring via `walk_into_telos_dueling_ring` and advance 2 frames so Exile lands inside.
+        let dt = 1.0 / 30.0;
+        let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+        play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+        tsl_sim::phase_a::walk_into_telos_dueling_ring(&mut ui.sim.runner);
+        for _ in 0..3 {
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+        }
+        let entry_land = Vec3::from(tsl_sim::phase_a::TEL_RING_ENTRY_LAND);
+        assert!(
+            (play.player.pos - entry_land).truncate().length() < 0.5,
+            "walk_into_telos_dueling_ring must land Exile at TEL_RING_ENTRY_LAND ({entry_land:?}), got {:?}",
+            play.player.pos
+        );
+
+        // 2. Verify `pr_tel_ring_room` NEVER blocks LOS (`hud_builders_sim::sees`) OR mouse pick (`pick::pick_steps`)!
+        {
+            let sarea = ui.sim.runner.server.area.as_ref().unwrap();
+            assert!(
+                crate::hud_builders_sim::sees(&ui.sim, Some(&scene), &sarea.walkmesh, (ui.sim.pc, play.player.pos), exit_id),
+                "gobs_hit LOS from inside the ring to pr_tel_ring_ex MUST NOT be blocked by pr_tel_ring_room!"
+            );
+            let ray_from = exit_pos + Vec3::new(0.0, 2.5, 1.6);
+            let ray_to = exit_pos + Vec3::new(0.0, -0.5, 1.1);
+            let leader = crate::play_input::active_leader(&ui.sim);
+            let object_of = |i: usize| {
+                ui.sim
+                    .object_of_instance(i)
+                    .filter(|&id| id != leader)
+                    .and_then(|id| crate::play_input::PlayInput::object(&ui.sim, id))
+            };
+            let (picked, _, steps) = tsl_render::pick::pick_steps(&scene, &sarea.walkmesh, ray_from, ray_to, play.instance, &object_of);
+            assert_eq!(
+                picked,
+                Some(exit_id),
+                "mouse_segment pick toward pr_tel_ring_ex inside the cage MUST pick exit_id ({exit_id:#x}), not be stolen by pr_tel_ring_room! steps={steps:?}"
+            );
+        }
+
+        // 3. Stand right in front of `pr_tel_ring_ex`, face South toward it, arm BOTH an active
+        //    `play.route = Some(...)` AND held stick `input = Vec2::new(0.0, -1.0)`, then trigger `use_door_ahead`!
+        let stand = Vec3::new(exit_pos.x, exit_pos.y + 1.15, exit_pos.z);
+        play.player.pos = stand;
+        play.player.facing = -std::f32::consts::FRAC_PI_2;
+        ui.sim.jump_player(stand);
+        ui.sim.sync_player(stand, play.player.facing);
+        play.route = Some(tsl_render::player::Route {
+            points: vec![glam::Vec2::new(28.5, -3.0)],
+            request: None,
+            passed: 0,
+        });
+
+        let line = tsl_render::overlay::Overlay::use_door_ahead(&mut ui, &play)
+            .expect("use_door_ahead facing pr_tel_ring_ex must interact");
+        assert!(
+            line.contains("Use") || line.contains("pr_tel_ring_ex") || line.contains("Exit"),
+            "Unexpected use_door_ahead result on pr_tel_ring_ex: {line}"
+        );
+
+        let cantina_ret = Vec3::from(tsl_sim::phase_a::TEL_CANTINA_RETURN);
+        let mut exited = false;
+        for _ in 0..16 {
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            // ADVERSARIAL: Hold non-zero movement input EVERY frame during exit!
+            play.frame(&mut scene, glam::Vec2::new(0.0, -1.0), false, dt, true, ui.sim.runner.server.area.as_ref());
+            if play.player.pos.y < -19.0 {
+                exited = true;
+                break;
+            }
+        }
+        assert!(
+            exited,
+            "use_door_ahead on pr_tel_ring_ex MUST teleport play.player.pos to TEL_CANTINA_RETURN ({cantina_ret:?}) even with held input & active route! stuck at {:?}",
+            play.player.pos
+        );
+        assert!(play.route.is_none(), "Server teleport must clear stale play.route");
+
+        // Advance 5 calm frames to verify `sync_player` NEVER snaps Exile back inside the ring!
+        for _ in 0..5 {
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+        }
+        let srv_after = ui.sim.position(ui.sim.pc).expect("server pc pos");
+        assert!(
+            play.player.pos.y < -19.5 && srv_after.y < -19.5,
+            "Exile must remain cleanly in Cantina Lounge after ring exit (client={:?}, server={srv_after:?})",
+            play.player.pos
+        );
+
+        // 4. Verify Jax Vorn dialogue exit (`S_UFC_RING_RET` running outside `sim.frame`) ALSO
+        //    teleports cleanly back to `TEL_CANTINA_RETURN` even with stick drift held!
+        tsl_sim::phase_a::walk_into_telos_dueling_ring(&mut ui.sim.runner);
+        for _ in 0..3 {
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+        }
+        assert!(play.player.pos.y > -12.0, "Re-entered ring cleanly, got {:?}", play.player.pos);
+        assert!(
+            tsl_sim::phase_a::run_custom_dialogue_script(&mut ui.sim.runner, "pr_tel_ring_ret", ann_id).is_some(),
+            "pr_tel_ring_ret (S_UFC_RING_RET) on Jax Vorn must succeed"
+        );
+        for _ in 0..4 {
+            let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+            play.frame(&mut scene, glam::Vec2::new(0.25, 0.0), false, dt, true, ui.sim.runner.server.area.as_ref());
+        }
+        let srv_dlg = ui.sim.position(ui.sim.pc).expect("server pc pos after dialogue exit");
+        assert!(
+            play.player.pos.y < -20.0 && srv_dlg.y < -20.0,
+            "Jax Vorn dialogue exit S_UFC_RING_RET must snap both client & server Exile to Cantina ({cantina_ret:?}) even with stick drift! client={:?} server={srv_dlg:?}",
+            play.player.pos
+        );
+    }
+
+    /// Round 10 `#501`/`#502` adversarial live save-rescue proof:
+    /// 1. Loads the ACTUAL user save `000020 - Game19` (read-only from `%LOCALAPPDATA%\ProjectRedemption\saves`
+    ///    when present — where raw saved Exile stood off-walkmesh at `[27.468, -12.078, 10.20]`!), plus
+    /// 2. Runs a deterministic synthetic `[27.468, -12.078, 10.20]` legacy ring save on retail `207tel` —
+    ///    proving in BOTH cases that `ensure_phase_a()` + `PlayUi::frame()` snaps BOTH `play.player.pos`
+    ///    AND `sim.position(sim.pc)` to `TEL_RING_ENTRY_LAND` (`[28.5, -8.3, 10.20]`), STAYS inside the
+    ///    Octagon across 10 frames, walks freely under held `W` (`delta > 0.5 m`), AND cleanly exits
+    ///    via `pr_tel_ring_ex` back to `TEL_CANTINA_RETURN` (`[28.5, -22.3, 10.20]`)!
+    #[test]
+    fn round10_game19_legacy_ring_save_rescues_exile_into_octagon_walkable_and_exits_cleanly() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let dt = 1.0 / 30.0;
+        let entry_land = Vec3::from(tsl_sim::phase_a::TEL_RING_ENTRY_LAND);
+        let cantina_ret = Vec3::from(tsl_sim::phase_a::TEL_CANTINA_RETURN);
+
+        // Helper verifying full post-rescue mobility + exit on an active `PlayUi` + `Play` + `Scene`!
+        let verify_rescued_walk_and_exit =
+            |ui: &mut crate::play_ui::PlayUi, play: &mut tsl_render::window::Play, scene: &mut tsl_render::scene::Scene, label: &str| {
+                // 1. Step 10 idle frames -> BOTH client & server Exile MUST land and STAY at TEL_RING_ENTRY_LAND!
+                for f in 0..10 {
+                    let _ = ui.frame(dt, scene, Some(play), false);
+                    play.frame(scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+                    let srv_pos = ui.sim.position(ui.sim.pc).expect("server pc pos");
+                    assert!(
+                        (play.player.pos - entry_land).truncate().length() < 0.25
+                            && (srv_pos - entry_land).truncate().length() < 0.25,
+                        "{label} frame {f}: Exile must stay rescued at TEL_RING_ENTRY_LAND ({entry_land:?}), got client={:?} server={srv_pos:?}",
+                        play.player.pos
+                    );
+                }
+
+                // 2. Hold `W` forward (North, into the center of the Octagon) for 15 frames (0.5 s):
+                //    MUST walk freely (> 0.5 m!) instead of being stuck off-walkmesh behind pr_ring_door!
+                let pos_before_walk = play.player.pos;
+                play.follow.look_yaw = std::f32::consts::FRAC_PI_2;
+                play.player.facing = std::f32::consts::FRAC_PI_2;
+                for _ in 0..15 {
+                    let _ = ui.frame(dt, scene, Some(play), false);
+                    play.frame(scene, glam::Vec2::new(0.0, 1.0), false, dt, true, ui.sim.runner.server.area.as_ref());
+                }
+                let walked_m = (play.player.pos - pos_before_walk).truncate().length();
+                assert!(
+                    walked_m > 0.5,
+                    "{label}: rescued Exile MUST walk freely inside Octagon under held W (moved only {walked_m:.3} m from {pos_before_walk:?} -> {:?})",
+                    play.player.pos
+                );
+
+                // 3. Step to South exit gate & press E (`use_door_ahead`) -> MUST exit cleanly to TEL_CANTINA_RETURN!
+                let exit_pos = Vec3::from(tsl_sim::phase_a::TEL_RING_EXIT_DOOR);
+                let stand = Vec3::new(exit_pos.x, exit_pos.y + 1.15, exit_pos.z);
+                play.player.pos = stand;
+                play.player.facing = -std::f32::consts::FRAC_PI_2;
+                ui.sim.jump_player(stand);
+                ui.sim.sync_player(stand, play.player.facing);
+                let _line = Overlay::use_door_ahead(ui, play).expect("use_door_ahead on pr_tel_ring_ex");
+                let mut exited = false;
+                for _ in 0..16 {
+                    let _ = ui.frame(dt, scene, Some(play), false);
+                    play.frame(scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+                    if play.player.pos.y < -19.5 {
+                        exited = true;
+                        break;
+                    }
+                }
+                let srv_after = ui.sim.position(ui.sim.pc).expect("server pc after exit");
+                assert!(
+                    exited && srv_after.y < -19.5,
+                    "{label}: rescued Exile MUST cleanly exit via pr_tel_ring_ex to Cantina ({cantina_ret:?}), client={:?} server={srv_after:?}",
+                    play.player.pos
+                );
+            };
+
+        // CASE A: Deterministic synthetic `[27.468, -12.078, 10.20]` legacy ring save on retail `207tel`!
+        {
+            let mut res = tsl_render::resources::Resources::new(
+                &game,
+                Some("207tel"),
+                tsl_render::resources::DEFAULT_TEXTURE_PACK,
+            )
+            .expect("207tel res");
+            let mut area = tsl_render::area::Area::load(&mut res, "207tel", true).expect("207tel area");
+            let spot = area.entry.expect("207tel entry");
+            let spawn = crate::stand_in(&mut res, &mut area, spot, true);
+            let mut scene = tsl_render::scene::Scene::build(&mut res, &area, 0.0);
+            let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+            play.driving = true;
+            let mut ui = crate::play_ui::PlayUi::new(&game, None, "207tel", &scene, &play, None, (1280, 720), 56.0)
+                .expect("207tel PlayUi");
+            ui.sim.pack_mounted = true;
+            ui.sim.runner.server.classic_vanilla_only = false;
+            ui.sim.bootstrap_redeemed_party(&mut scene, play.player.pos, play.player.facing);
+            ui.sim.ensure_phase_a();
+            let _ = ui.sim.sync_area_placeables(&mut scene);
+
+            // Rewind `pr_tel_ring_rm`, `pr_tel_ring_ex`, AND Exile to the exact `Game19` saved positions!
+            let trapped_pos = Vec3::new(27.468, -12.078, 10.200);
+            let (rm_id, ex_id) = {
+                let sarea = ui.sim.runner.server.area.as_ref().unwrap();
+                let rm = sarea
+                    .list
+                    .iter()
+                    .find_map(|&oid| match sarea.get(oid) {
+                        Some(tsl_sim::Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm") => Some(oid.0),
+                        _ => None,
+                    })
+                    .unwrap();
+                let ex = sarea
+                    .list
+                    .iter()
+                    .find_map(|&oid| match sarea.get(oid) {
+                        Some(tsl_sim::Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_RING_EXIT) => Some(oid.0),
+                        _ => None,
+                    })
+                    .unwrap();
+                (rm, ex)
+            };
+            ui.sim.runner.set_position(rm_id, [28.5, -10.2, 10.20]);
+            ui.sim.runner.set_position(ex_id, [28.5, -15.8, 10.20]);
+            ui.sim.runner.set_position(ui.sim.pc, trapped_pos.to_array());
+            play.player.pos = trapped_pos;
+            // Now re-run `ensure_phase_a()` BEFORE Frame 1 (simulating `PlaySim::with_server` on save load!)
+            ui.sim.ensure_phase_a();
+            verify_rescued_walk_and_exit(&mut ui, &mut play, &mut scene, "Synthetic Game19 [27.468,-12.078]");
+        }
+
+        // CASE B: Real user save `000020 - Game19` (read-only from `%LOCALAPPDATA%\ProjectRedemption\saves`)!
+        let game19 = crate::default_user_saves_dir().join("000020 - Game19");
+        if game19.is_dir() {
+            let save = tsl_formats::save::Save::open(&game19).expect("open real Game19");
+            let module = save.info.as_ref().expect("savenfo").last_module.to_ascii_lowercase();
+            if module == "207tel" {
+                let mut res = tsl_render::resources::Resources::new(
+                    &game,
+                    Some(&module),
+                    tsl_render::resources::DEFAULT_TEXTURE_PACK,
+                )
+                .expect("Game19 res");
+                res.mount_save(&save);
+                let mut area = tsl_render::area::Area::load(&mut res, &module, false).expect("Game19 area");
+                let spawn = crate::load_save_objects(&mut res, &mut area, &save)
+                    .expect("load_save_objects")
+                    .expect("Game19 spawn");
+                let mut scene = tsl_render::scene::Scene::build(&mut res, &area, 0.0);
+                let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game))
+                    .expect("Game19 play");
+                play.driving = true;
+                let mut ui = crate::play_ui::PlayUi::new(&game, Some(&game19), &module, &scene, &play, None, (1280, 720), 56.0)
+                    .expect("Game19 PlayUi");
+                ui.sim.pack_mounted = true;
+                ui.sim.runner.server.classic_vanilla_only = false;
+                ui.sim.ensure_phase_a();
+                ui.sim.load_hold(&mut scene, Some(&mut play));
+                let _ = ui.sim.sync_area_placeables(&mut scene);
+                verify_rescued_walk_and_exit(&mut ui, &mut play, &mut scene, "Real User Save 000020 - Game19");
+
+                // Also verify zero duplicate ghost rings AND companions rescued out of ring on real Game19!
+                let visible_rooms = scene
+                    .instances
+                    .iter()
+                    .filter(|i| !i.hidden && i.attach.is_none() && i.placed.template.eq_ignore_ascii_case("pr_tel_ring_room"))
+                    .count();
+                assert_eq!(visible_rooms, 1, "Real Game19 must have EXACTLY 1 visible pr_tel_ring_room");
+                for &cid in ui.sim.runner.server.party.creatures.iter().skip(1) {
+                    if let Some(cpos) = ui.sim.position(cid) {
+                        assert!(
+                            cpos.y < -18.0,
+                            "Real Game19 companion {cid:#x} must be rescued outside the solo ring, got {cpos:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

@@ -673,7 +673,11 @@ impl SegmentHost for SceneSegment<'_> {
         let (a, mut end) = (Vec3::from(from), Vec3::from(to));
         let mut answer = 0;
         for (i, inst) in self.scene.instances.iter().enumerate() {
-            if inst.chunk_of.is_some() || inst.placed.kind == tsl_render::area::ObjectKind::Room {
+            if inst.hidden
+                || inst.chunk_of.is_some()
+                || inst.placed.kind == tsl_render::area::ObjectKind::Room
+                || tsl_render::pick::is_room_shell_placeable(inst)
+            {
                 continue;
             }
             let root = tsl_render::pick::root_instance(self.scene, i);

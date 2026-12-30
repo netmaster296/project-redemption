@@ -926,6 +926,14 @@ impl Dialog {
         if let (true, Some(_)) = (self.computer_on, self.computer.as_ref()) {
             return Ok(());
         }
+        // Guard against clobbering already-shown replies when a silent or ultra-short entry
+        // (e.g., holotable `no_vo=1` or short astromech beep) transitions to `show_replies()`
+        // BEFORE the bottom letterbox bar finishes its 500 ms slide-in!
+        if !self.message_mode
+            || (self.window.flags & tsl_render::dialog_window::flag::PENDING) == 0
+        {
+            return Ok(());
+        }
         let (win, mut host) = self.window_host(w);
         win.dialog_refresh_view(tsl_render::dialog_window::Kind::Cinematic, &mut host);
         if let Some(e) = host.err {
@@ -1066,6 +1074,9 @@ impl Dialog {
             return c.show_replies(w, entry, replies);
         }
         self.message_mode = false;
+        self.window.flags &= !(tsl_render::dialog_window::flag::PENDING | tsl_render::dialog_window::flag::WAITING);
+        self.window.list_visible = true;
+        self.window.message_visible = false;
         if self.camera_dialog && !self.bars.top.settled {
             set_text(w, self.top_label, b"")?;
             self.pending_top = Some(entry.to_vec());
@@ -1375,6 +1386,314 @@ pub fn show_dialog(game: &Path, speaker: &str, entry: &str, replies: &[String]) 
     Ok(picked.get())
 }
 
+/// Formats a companion reaction remark for multi-beat native KOTOR II conversations.
+fn space_quest_companion_remark(
+    state: &tsl_render::space_quests::SpaceQuestEndingState,
+    outcome: &tsl_render::space_quests::EndingDialogueOutcome,
+) -> &'static str {
+    if state.companions.contains(&tsl_render::space_boarding::CompanionId::Hk47) {
+        if outcome.dark_delta > 0 {
+            "HK-47: Approval: Exquisite ruthlessness, Master! Nothing lubricates galactic economics quite like intimidation."
+        } else if outcome.undivided_delta > 0 {
+            "HK-47: Observation: Calculated precision without sentimental waste. Most satisfying, Master."
+        } else {
+            "HK-47: Mild Disappointment: You spared the organics' credits, Master. Still, our ventral turret logged lovely kills."
+        }
+    } else if outcome.dark_delta > 0 {
+        "Atton: \"Remind me never to get on the wrong side of your trade negotiations.\""
+    } else if outcome.light_delta > 0 {
+        "Atton: \"Huh. Helping the Republic actually paid off for once -- nice flying out there.\""
+    } else {
+        "Kreia: \"Measure every debt carefully. Even gratitude is a chain if you let it bind you.\""
+    }
+}
+
+/// Converts the active beat of a `space_quests::SpaceQuestEndingState` into a native KOTOR II `gui_dialog::Node`.
+#[allow(dead_code)]
+pub fn space_quest_ending_node(state: &tsl_render::space_quests::SpaceQuestEndingState) -> Node {
+    use tsl_render::space_quests::QuestDialogueBeat;
+    match state.beat {
+        QuestDialogueBeat::OpeningChoices => {
+            let entry = format!(
+                "{}\n\n{}\n\n{}",
+                state.speaker(),
+                state.prompt(),
+                state.objective_recap
+            );
+            let mut replies: Vec<String> = state
+                .choices()
+                .iter()
+                .map(|c| format!("{} {}", c.alignment_tag, c.label))
+                .collect();
+            if !state.probe_asked && !state.probe_question.is_empty() {
+                replies.push(format!("[INVESTIGATE] {}", state.probe_question));
+            }
+            Node {
+                speaker: state.speaker().to_string(),
+                entry,
+                replies,
+                voice: String::new(),
+            }
+        }
+        QuestDialogueBeat::ProbeResponse => Node {
+            speaker: state.speaker().to_string(),
+            entry: format!("{}\n\n{}", state.speaker(), state.probe_answer),
+            replies: vec!["[Return to your decision]".to_string()],
+            voice: String::new(),
+        },
+        QuestDialogueBeat::ReactionAndCompanion => {
+            let (epilogue, remark) = if let Some(outcome) = state.chosen_outcome() {
+                (outcome.epilogue_text.as_str(), space_quest_companion_remark(state, outcome))
+            } else {
+                ("", "")
+            };
+            Node {
+                speaker: state.speaker().to_string(),
+                entry: format!("{epilogue}\n\n{remark}"),
+                replies: vec!["[Continue]".to_string()],
+                voice: String::new(),
+            }
+        }
+        QuestDialogueBeat::ClosingRewards => {
+            let entry = if let Some(outcome) = state.chosen_outcome() {
+                let mut text = outcome.epilogue_text.clone();
+                if let Some(perk) = outcome.upgrade_perk {
+                    text.push_str(&format!("\n\n[UPGRADE GRANTED: {perk}]"));
+                }
+                text.push_str(&format!("\n\n[G0-T0]: {}", outcome.goto_comment));
+                text
+            } else {
+                state.prompt().to_string()
+            };
+            Node {
+                speaker: state.speaker().to_string(),
+                entry,
+                replies: Vec::new(),
+                voice: String::new(),
+            }
+        }
+    }
+}
+
+/// Converts any `space_quests::SpaceQuestEndingState` into a genuine multi-beat native KOTOR II
+/// `tsl_dialogue::model::Dlg` tree:
+/// - Entry `0`: Questgiver opening prompt -> Choices `0..N` + optional `[INVESTIGATE]` Reply `N`.
+/// - Entry `1`: Questgiver probe response -> loops back cleanly to Choices `0..N`.
+/// - For each choice `i`: Reply `i` -> Reaction & Companion/HK-47 Remark entry -> `[Continue]` reply
+///   -> Final Closing Epilogue + Ship Upgrade + `[G0-T0]` Economy Assessment entry!
+#[allow(dead_code)]
+pub fn build_space_quest_ending_dlg(
+    state: &tsl_render::space_quests::SpaceQuestEndingState,
+) -> tsl_dialogue::model::Dlg {
+    use tsl_dialogue::model::{Camera, Dlg, Link, LocText, Node as DlgNode, Stage, angle_cycle};
+
+    let default_cam = || Camera {
+        listener: Vec::new(),
+        angle: 0,
+        id: -1,
+        cam_height: 0,
+        target_height: 0,
+        animation: 0,
+        fov: (-1.0f32).to_bits(),
+        video_effect: -1,
+    };
+    let loc = |text: &str| {
+        Some(LocText {
+            strref: u32::MAX,
+            strings: vec![(0, text.as_bytes().to_vec())],
+        })
+    };
+    let plain_link = |index: u32| Link {
+        active: [0; 16],
+        index,
+        params: [0; 5],
+        active2: [0; 16],
+        params2: [0; 5],
+        not: 0,
+        not2: 0,
+        logic: 0,
+        param_str: Vec::new(),
+        param_str2: Vec::new(),
+        display_inactive: Some(false),
+    };
+    let make_node = |text: &str, links: Vec<Link>| {
+        let link_count = links.len() as u32;
+        DlgNode {
+            speaker: Vec::new(),
+            text: loc(text),
+            script: [0; 16],
+            params: [0; 5],
+            script2: [0; 16],
+            params2: [0; 5],
+            param_str: Vec::new(),
+            param_str2: Vec::new(),
+            unskippable: 0,
+            wait_flags: 0,
+            delay: 0,
+            delay_source: 0,
+            no_vo: 1,
+            sound: [0; 16],
+            quest: Vec::new(),
+            quest_entry: 0,
+            plot_index: -1,
+            plot_xp: 0,
+            fade_type: 0,
+            fade_color: [0; 3],
+            fade_length: 0,
+            fade_delay: 0,
+            sound_exists: 0,
+            alien_race: 0,
+            emotion: 4,
+            facial_anim: 0,
+            anims: Vec::new(),
+            camera: default_cam(),
+            links,
+            link_count,
+            source: 0,
+        }
+    };
+
+    let n_choices = state.choices().len();
+    let has_probe = !state.probe_question.is_empty() && !state.probe_answer.is_empty();
+    let choice_links: Vec<Link> = (0..n_choices).map(|i| plain_link(i as u32)).collect();
+    let mut opening_links = choice_links.clone();
+    if has_probe {
+        opening_links.push(plain_link(n_choices as u32));
+    }
+
+    let intro_text = format!(
+        "{} ({})\n\n{}",
+        state.speaker(),
+        state.location_header,
+        state.prompt()
+    );
+    let mut entries = Vec::with_capacity(2 + n_choices * 2);
+    // Entry 0: Questgiver opening beat
+    entries.push(make_node(&intro_text, opening_links));
+    // Entry 1: Investigate probe beat -> returns player to choices 0..n_choices
+    let probe_entry_idx = 1u32;
+    entries.push(make_node(&state.probe_answer, choice_links));
+
+    let mut replies = Vec::with_capacity(n_choices * 2 + usize::from(has_probe));
+    // Replies 0..n_choices: branch into Reaction & Companion beat (Entry `2 + 2*i`)
+    for (idx, choice) in state.choices().iter().enumerate() {
+        let reaction_entry_idx = (2 + idx * 2) as u32;
+        let reply_text = format!("{} {}", choice.alignment_tag, choice.label);
+        replies.push(make_node(&reply_text, vec![plain_link(reaction_entry_idx)]));
+    }
+    // Reply n_choices (optional): [INVESTIGATE] -> Entry 1 (ProbeResponse)
+    if has_probe {
+        let probe_reply = format!("[INVESTIGATE] {}", state.probe_question);
+        replies.push(make_node(&probe_reply, vec![plain_link(probe_entry_idx)]));
+    }
+
+    // For each choice, append Beat 2 (Reaction + Companion/HK-47 remark) -> [Continue] -> Beat 3 (Closing + G0-T0)
+    for (idx, choice) in state.choices().iter().enumerate() {
+        let closing_entry_idx = (2 + idx * 2 + 1) as u32;
+        let continue_reply_idx = replies.len() as u32;
+        replies.push(make_node("[Continue]", vec![plain_link(closing_entry_idx)]));
+
+        let reaction_text = format!(
+            "{}\n\n{}",
+            choice.outcome.epilogue_text,
+            space_quest_companion_remark(state, &choice.outcome)
+        );
+        entries.push(make_node(&reaction_text, vec![plain_link(continue_reply_idx)]));
+
+        let mut closing = format!(
+            "REWARDS: {:+} CR | +{} XP",
+            choice.outcome.credits_delta, choice.outcome.xp_delta
+        );
+        if let Some(perk) = choice.outcome.upgrade_perk {
+            closing.push_str(&format!(" | SHIP UPGRADE: {perk}"));
+        }
+        closing.push_str(&format!("\n\n[G0-T0]: {}", choice.outcome.goto_comment));
+        entries.push(make_node(&closing, Vec::new()));
+    }
+
+    let cycle = angle_cycle(&[0; 16]);
+    Dlg {
+        ok: true,
+        stage: Stage::Done,
+        links_loaded: true,
+        camera_model: [0; 16],
+        end_conversation: [0; 16],
+        end_abort: [0; 16],
+        skippable: 1,
+        conversation_type: 0,
+        computer_type: 0,
+        ambient_track: [0; 16],
+        unequip_items: 0,
+        unequip_head_item: 0,
+        animated_cut: 0,
+        old_hit_check: 0,
+        alien_race_owner: 0,
+        delay_entry: 0,
+        entry_count: entries.len() as u32,
+        entries,
+        entries_allocated: true,
+        reply_count: replies.len() as u32,
+        replies,
+        replies_allocated: true,
+        starting_count: 1,
+        starting: vec![plain_link(0)],
+        starting_allocated: true,
+        stunts: Vec::new(),
+        stunt_count: 0,
+        angle_cycle: cycle,
+        second_cycle: cycle,
+    }
+}
+
+/// Runs a multi-beat `SpaceQuestEndingState` inside the standalone KOTOR II conversation window
+/// and returns the player's chosen `EndingDialogueOutcome` (if any).
+#[allow(dead_code)]
+pub fn run_space_quest_conversation(
+    game: &Path,
+    width: u32,
+    height: u32,
+    player: Player,
+    state: tsl_render::space_quests::SpaceQuestEndingState,
+) -> Result<Option<tsl_render::space_quests::EndingDialogueOutcome>, String> {
+    use tsl_render::space_quests::QuestDialogueBeat;
+    let first = space_quest_ending_node(&state);
+    let shared = std::rc::Rc::new(std::cell::RefCell::new(state));
+    let next_ref = shared.clone();
+    run_conversation(
+        game,
+        width,
+        height,
+        player,
+        first,
+        Box::new(move |pick| {
+            let mut st = next_ref.borrow_mut();
+            match st.beat {
+                QuestDialogueBeat::OpeningChoices => {
+                    if !st.probe_asked && pick == st.choices().len() {
+                        st.ask_probe_question();
+                        Some(space_quest_ending_node(&st))
+                    } else if st.select_choice(pick) {
+                        Some(space_quest_ending_node(&st))
+                    } else {
+                        None
+                    }
+                }
+                QuestDialogueBeat::ProbeResponse => {
+                    st.beat = QuestDialogueBeat::OpeningChoices;
+                    Some(space_quest_ending_node(&st))
+                }
+                QuestDialogueBeat::ReactionAndCompanion => {
+                    st.beat = QuestDialogueBeat::ClosingRewards;
+                    Some(space_quest_ending_node(&st))
+                }
+                QuestDialogueBeat::ClosingRewards => None,
+            }
+        }),
+    )?;
+    let chosen = shared.borrow().chosen_outcome().cloned();
+    Ok(chosen)
+}
+
 /// The draws of the conversation window's panels, in order, for a test or a screenshot.
 #[cfg(test)]
 pub fn texts(draws: &[Draw]) -> Vec<String> {
@@ -1431,5 +1750,50 @@ mod token_tests {
         assert_eq!(run(&p, "<Race> <Class>"), "[1] [40]");
         assert_eq!(run(&p, "<Mystery>"), "<UNRECOGNIZED TOKEN>");
         assert_eq!(run(&p, "<NotInTheTable>"), "<UNRECOGNIZED TOKEN>");
+    }
+
+    #[test]
+    fn space_quest_ending_nodes_and_dlgs_bridge_all_nine_missions() {
+        use tsl_render::space_quests::QuestDialogueBeat;
+        for &m in &tsl_sim::phase_d::StarfighterMission::ALL {
+            let sortie = tsl_render::space_quests::sample_sortie_summary(m);
+            let mut state = tsl_render::space_quests::ending_dialogue_for(m, &sortie, None);
+            let n_choices = state.choices().len();
+            assert!(n_choices >= 3);
+
+            // Beat 1: OpeningChoices includes [INVESTIGATE] probe option
+            let opening = space_quest_ending_node(&state);
+            assert!(!opening.speaker.is_empty());
+            assert!(opening.entry.is_ascii());
+            assert_eq!(opening.replies.len(), n_choices + 1);
+            assert!(opening.replies[n_choices].starts_with("[INVESTIGATE]"));
+
+            // Multi-beat native `.dlg` includes Opening + Probe + 2 entries per choice (Reaction & Closing)
+            let dlg = build_space_quest_ending_dlg(&state);
+            assert!(dlg.ok);
+            assert_eq!(dlg.entries.len(), 2 + n_choices * 2);
+            assert_eq!(dlg.replies.len(), n_choices * 2 + 1);
+            assert_eq!(dlg.starting.len(), 1);
+
+            // Beat 1b: ProbeResponse
+            state.ask_probe_question();
+            assert_eq!(state.beat, QuestDialogueBeat::ProbeResponse);
+            let probe = space_quest_ending_node(&state);
+            assert_eq!(probe.replies.len(), 1);
+            state.beat = QuestDialogueBeat::OpeningChoices;
+
+            // Beat 2: ReactionAndCompanion (questgiver + HK-47 / companion remark)
+            assert!(state.select_choice(0));
+            assert_eq!(state.beat, QuestDialogueBeat::ReactionAndCompanion);
+            let reaction = space_quest_ending_node(&state);
+            assert_eq!(reaction.replies.len(), 1);
+            assert!(reaction.entry.is_ascii());
+
+            // Beat 3: ClosingRewards (message mode + G0-T0 assessment)
+            state.beat = QuestDialogueBeat::ClosingRewards;
+            let closing = space_quest_ending_node(&state);
+            assert!(closing.replies.is_empty(), "closing beat renders in message mode");
+            assert!(closing.entry.contains("[G0-T0]:"));
+        }
     }
 }

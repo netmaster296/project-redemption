@@ -1218,6 +1218,7 @@ impl Screen for Equip {
                 if cx.runner.server.area_header.restrict_mode == 0 {
                     swap_weapons(cx.runner, cx.member);
                     cx.log.push("equip: swap key: weapons switched".into());
+                    self.update_slots(w, cx)?;
                 }
                 self.swap_delay = SWAP_DELAY;
                 Ok(Act::Done)
@@ -1966,5 +1967,95 @@ pub(crate) mod tests {
             e.update(&mut w, &mut cx).expect("changed update");
             assert_eq!(e.slot_updates, 2, "equipment change must immediately refresh update_slots");
         }
+    }
+
+    /// Regression for `#166`: equipping a Bowcaster (e.g. `1d10 + 1` = `2-11` via Bowcaster
+    /// `DAMAGE_INCREASE` item property) in Weapon Set 1 (`0x10`) MUST NEVER bleed its damage
+    /// bonus onto bare fists (`None` / Weapon Set 2 `0x40000`) or linger after swapping/unequipping!
+    #[test]
+    fn bowcaster_damage_never_leaks_onto_bare_fists() {
+        let Some((mut w, mut r, player, mut menu)) = setup_at("__REDEMPTION_TEST_SAVES__/301NAR-party", "301nar") else { return };
+        let me = menu_data::party(&r)[0];
+
+        // Clear both weapon sets first so we measure baseline authentic bare-fist damage.
+        for bit in [0x10u32, 0x20, 0x4_0000, 0x8_0000] {
+            if let Some(worn) = menu_data::equipped(&r, me, bit).map(|i| i.object.id.0) {
+                unequip_with(&mut r, me, worn, true);
+            }
+        }
+        // Clear any stray weapon-slot effects & set STR=10 (+0) with zero unarmed feats so bare fists = 1-4.
+        if let Some(tsl_sim::area::Thing::Creature(c)) = r.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(me))) {
+            c.data.stats.abilities[0] = 10;
+            c.data.stats.rules.ability_modifiers[0] = 0;
+            c.data.stats.rules.feats.retain(|f| !(0xd1..=0xdb).contains(f));
+            c.data.stats.rules.bonus_feats.retain(|f| !(0xd1..=0xdb).contains(f));
+            c.data.effects.retain(|e| !matches!(e.kind, 13 | 14));
+        }
+        let baseline_fists = crate::equip_damage::for_creature(&mut r, me, None, false, true).expect("baseline fists");
+        assert_eq!(baseline_fists, (1, 4), "bare fists at STR 10 with no unarmed feats must be 1-4");
+
+        // Find the Bowcaster base item row (`baseitems.2da` row with `NumDice=1, DieToRoll=10, RangedWeapon>0`,
+        // typically row 19 = Wookiee_Bowcaster).
+        let bowcaster_base = (0..120u32)
+            .find(|&b| {
+                menu_data::base_int(&r, b, "rangedweapon") > 0
+                    && menu_data::base_int(&r, b, "numdice") == 1
+                    && menu_data::base_int(&r, b, "dietoroll") == 10
+            })
+            .unwrap_or(19);
+        let bow_id = 0x7f00_b0c1u32;
+        let mut bow = tsl_world::Item::new(tsl_world::ObjectId(bow_id));
+        bow.base_item = bowcaster_base;
+        bow.object.tag = b"w_bowcst_001".to_vec();
+        // Put the Bowcaster in SLOT_RIGHT (0x10) AND attach its +1 physical DAMAGE_INCREASE effect
+        // (`kind = 13`, `ints = [1 (+1), 1 (bludgeoning/physical), 6 (any race), 0, 0, 1 (attack_kind::MAIN)]`)
+        // so the Bowcaster does `2-11` (`1d10 + 1`).
+        let mut bow_data = tsl_world::effects::GameEffect::new(990_001, 1);
+        bow_data.kind = 13;
+        bow_data.subtype = 3; // DURATION_EQUIPPED
+        bow_data.creator = bow_id;
+        bow_data.ints = Some(vec![1, 1, 6, 0, 0, 1, 0, 0]);
+        let bow_eff = tsl_world::effects::Effect { key: tsl_world::effects::new_key(), data: bow_data };
+        // Also attach a +2 Unarmed Gloves effect (`int[5] = 7`, `attack_kind::UNARMED`) from another creator
+        // to prove bare fists STILL receive authentic unarmed glove bonuses while rejecting Bowcaster bonuses!
+        let mut glove_data = tsl_world::effects::GameEffect::new(990_002, 1);
+        glove_data.kind = 13;
+        glove_data.subtype = 3;
+        glove_data.creator = 0x7f00_9999;
+        glove_data.ints = Some(vec![2, 1, 6, 0, 0, 7, 0, 0]);
+        let glove_eff = tsl_world::effects::Effect { key: tsl_world::effects::new_key(), data: glove_data };
+        if let Some(tsl_sim::area::Thing::Creature(c)) = r.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(me))) {
+            c.data.equipment.push((0x10, bow));
+            c.data.effects.push(bow_eff);
+            c.data.effects.push(glove_eff);
+            c.data.effects.sort_by_key(|e| e.kind);
+            let first_dmg = c.data.effects.iter().position(|e| e.kind >= 13).unwrap_or(c.data.effects.len()) as u16;
+            c.data.stats.rules.effect_ptrs[1] = first_dmg;
+        }
+
+        // 1. Bowcaster itself computes `2-11` (`1d10 + 1`), NOT pulling in unarmed gloves!
+        let bow_dmg = crate::equip_damage::for_creature(&mut r, me, Some(bow_id), false, true).expect("bowcaster dmg");
+        assert_eq!(bow_dmg, (2, 11), "Bowcaster (1d10 + 1) must compute 2-11");
+
+        // 2. Bare fists (`None`, e.g. Weapon Set 2 right hand) while Bowcaster sits in Set 1
+        // MUST compute authentic unarmed damage (`1-4 + 2` gloves = `3-6`), NEVER Bowcaster's `2-11`!
+        let fist_dmg = crate::equip_damage::for_creature(&mut r, me, None, false, true).expect("fist dmg");
+        assert_eq!(fist_dmg, (3, 6), "bare fists must be 1d4 + unarmed gloves (3-6), NEVER Bowcaster's 2-11");
+        assert_ne!(fist_dmg, bow_dmg);
+
+        // 3. Open Equip screen -> Weapon Set 1 shows `2-11`, then swap weapons (`BTN_SWAPWEAPONS`)
+        // to empty Weapon Set 2 -> `LBL_ATKR` immediately switches to authentic bare-fist damage `3-6`!
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Equip)).expect("open equip");
+        let read_lbl = |w: &mut MemWorld<ResHost>, menu: &crate::gui_menu::InGameMenu, tag: &str| {
+            let c = menu.controls().iter().find(|t| t.0 == tag).map(|t| t.2).expect(tag);
+            crate::gui_menu::text_of(w, tsl_gui::snapshot::Class::Label, c)
+        };
+        assert_eq!(read_lbl(&mut w, &menu, "LBL_ATKR"), "2-11");
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_SWAPWEAPONS").expect("swap"));
+        assert_eq!(
+            read_lbl(&mut w, &menu, "LBL_ATKR"),
+            "3-6",
+            "swapping from Bowcaster to bare fists must display authentic unarmed damage (3-6), never 2-11"
+        );
     }
 }

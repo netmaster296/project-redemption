@@ -229,4 +229,482 @@ fn furnace_boss_mdl_events_parse_strictly_including_fire_and_flame_cues() {
     assert!(saw_flame, "expected flame_* jet events in s_pr_furnace_boss.mdl");
 }
 
+#[test]
+fn all_redeemed_lightsaber_clips_maintain_strict_blade_clearance() {
+    use glam::Vec3;
+    use tsl_anim::{
+        AnimPose, ClipBinding,
+        ik::{HandGripMode, HandGripPoseSolver, HandSide, TwoHandHiltLockIK},
+    };
+
+    let Some(pack) = load_pack_mdl("s_redeemed_combat.mdl") else {
+        return;
+    };
+
+    // Prefer native `pmbim.mdl` (live gameplay player rig at anim_scale 1.06) when available,
+    // falling back to `s_redeemed_combat.mdl` (`s_female02` skeleton) so this test ALWAYS runs in CI.
+    let body_path = Path::new(r"C:\Users\Jack\reports\combat-engine\work\anim-v2\ref_models\pmbim.mdl");
+    let body: Model = if body_path.is_file() {
+        let mdl = fs::read(body_path).unwrap();
+        let mdx = fs::read(body_path.with_extension("mdx")).unwrap_or_default();
+        Model::load(&mdl, &mdx).unwrap()
+    } else {
+        (*pack).clone()
+    };
+    let rest = AnimPose::rest(&body);
+    let anim_scale = if body.animation_scale > 0.0 { body.animation_scale } else { 1.0 };
+
+    let rhand = body.find("rhand").expect("rhand");
+    let lhand = body.find("lhand").expect("lhand");
+    let rhand_g = body.find("Rhand_g").expect("Rhand_g");
+    let lhand_g = body.find("Lhand_g").expect("Lhand_g");
+    let lfore = body.find("Lforearm_g").expect("Lforearm_g");
+    let rfore = body.find("Rforearm_g").expect("Rforearm_g");
+    let lthumb = body.find("LthumbT_g");
+    let rthumb = body.find("RthumbT_g");
+    let lidx = body.find("LAfngrT_g");
+    let ridx = body.find("RAfngrT_g");
+
+    let seg_dist = |p: Vec3, a: Vec3, b: Vec3| -> f32 {
+        let ab = b - a;
+        let l2 = ab.length_squared();
+        let t = if l2 > 1e-8 { ((p - a).dot(ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        p.distance(a + ab * t)
+    };
+    let seg_seg_dist = |p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3| -> f32 {
+        let mut best = f32::INFINITY;
+        for i in 0..=8 {
+            let p = p0.lerp(p1, i as f32 / 8.0);
+            best = best.min(seg_dist(p, q0, q1));
+        }
+        best
+    };
+
+    let mut violations = Vec::new();
+    let mut checked_clips = 0usize;
+
+    for anim in &pack.animations {
+        let low = anim.name.to_ascii_lowercase();
+        let mode = if low.starts_with("rk_st_") {
+            "DOUBLE"
+        } else if low.starts_with("rk_dw_") {
+            "DUAL"
+        } else if low.starts_with("g2r")
+            || low.starts_with("rk_ls_")
+            || low.starts_with("rk_mak_")
+            || low.starts_with("rk_sor_")
+            || low.starts_with("rk_ata_")
+            || low.starts_with("rk_djm_")
+            || low.starts_with("rk_nim_")
+            || low.starts_with("rk_juyo_")
+            || low == "rk_run_saber"
+        {
+            "SINGLE"
+        } else {
+            continue;
+        };
+        checked_clips += 1;
+
+        let binding = ClipBinding::compile(&body, anim, anim_scale);
+        let steps = ((anim.length * 30.0).round() as usize).max(1);
+        let mut pose = rest.clone();
+
+        let mut worst_lhand_d = f32::INFINITY;
+        let mut worst_lhand_f = 0usize;
+        let mut worst_lhand_z = 0.0f32;
+        let mut worst_fore_d = f32::INFINITY;
+        let mut worst_fore_f = 0usize;
+        let mut min_along = f32::INFINITY;
+        let mut max_along = f32::NEG_INFINITY;
+
+        for f in 0..=steps {
+            let t = (f as f32 / steps as f32) * anim.length;
+            binding.evaluate_from_rest(&rest, anim, t, false, &mut pose);
+            let w = pose.world(&body);
+            let rp = w[rhand].w_axis.truncate();
+            let rq = w[rhand].to_scale_rotation_translation().1.normalize();
+            let bdir = (rq * Vec3::Z).normalize();
+            let lp = w[lhand].w_axis.truncate();
+            let lq = w[lhand].to_scale_rotation_translation().1.normalize();
+            let lbdir = (lq * Vec3::Z).normalize();
+            let lhg = w[lhand_g].w_axis.truncate();
+            let lf = w[lfore].w_axis.truncate();
+            let rhg = w[rhand_g].w_axis.truncate();
+            let rf = w[rfore].w_axis.truncate();
+
+            let along = (lp - rp).dot(bdir);
+            min_along = min_along.min(along);
+            max_along = max_along.max(along);
+
+            // Exact measured KOTOR II MDL blade bounds in `rhand` local space:
+            //   SINGLE (`w_lghtsbr_001..007`): blade [+0.070, +1.102] (metal hilt [-0.204, +0.132])
+            //   SHORT  (`w_shortsbr_001..005`): blade [+0.060, +0.913] (metal hilt [-0.156, +0.176])
+            //   DOUBLE (`w_dblsbr_001..010`): lower blade [-1.031, -0.007] & upper blade [+0.362, +1.387]
+            //                                 (metal hilt [-0.119, +0.475], emitters -0.050 / +0.406)
+            let r_blades: Vec<(Vec3, Vec3)> = match mode {
+                "DOUBLE" => vec![
+                    (rp - bdir * 0.007, rp - bdir * 1.031),
+                    (rp + bdir * 0.362, rp + bdir * 1.387),
+                ],
+                _ => vec![(rp + bdir * 0.060, rp + bdir * 1.102)],
+            };
+
+            for &(ba, bb) in &r_blades {
+                for pt in [
+                    Some(lp),
+                    Some(lhg),
+                    lthumb.map(|i| w[i].w_axis.truncate()),
+                    lidx.map(|i| w[i].w_axis.truncate()),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let d = seg_dist(pt, ba, bb);
+                    if d < worst_lhand_d {
+                        worst_lhand_d = d;
+                        worst_lhand_f = f;
+                        worst_lhand_z = (pt - rp).dot(bdir);
+                    }
+                }
+                let fd = seg_seg_dist(lf, lhg, ba, bb);
+                if fd < worst_fore_d {
+                    worst_fore_d = fd;
+                    worst_fore_f = f;
+                }
+            }
+
+            if mode == "DUAL" {
+                let (la, lb) = (lp + lbdir * 0.060, lp + lbdir * 1.102);
+                for pt in [
+                    Some(rp),
+                    Some(rhg),
+                    rthumb.map(|i| w[i].w_axis.truncate()),
+                    ridx.map(|i| w[i].w_axis.truncate()),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let d = seg_dist(pt, la, lb);
+                    if d < 0.045 {
+                        violations.push(format!(
+                            "DUAL {} f{:02}: right hand within {:.1} cm of left blade",
+                            anim.name,
+                            f,
+                            d * 100.0
+                        ));
+                    }
+                }
+                let rfd = seg_seg_dist(rf, rhg, la, lb);
+                if rfd < 0.045 {
+                    violations.push(format!(
+                        "DUAL {} f{:02}: right forearm within {:.1} cm of left blade",
+                        anim.name,
+                        f,
+                        rfd * 100.0
+                    ));
+                }
+            }
+        }
+
+        if worst_lhand_d < 0.045 || worst_fore_d < 0.045 {
+            violations.push(format!(
+                "{mode:6} {:22} lhand_to_blade={:5.1}cm@f{:02} (z={:+.2}m) lfore={:5.1}cm@f{:02} lhand_Z=[{:+.2},{:+.2}]",
+                anim.name,
+                worst_lhand_d * 100.0,
+                worst_lhand_f,
+                worst_lhand_z,
+                worst_fore_d * 100.0,
+                worst_fore_f,
+                min_along,
+                max_along,
+            ));
+        }
+
+        // For every double-bladed saberstaff clip, lhand MUST stay strictly on the +Z metal shaft
+        // (`[+0.18, +0.30]` m, well clear of BOTH emitters at `-0.050` and `+0.406` m)!
+        if mode == "DOUBLE" {
+            assert!(
+                min_along >= 0.18 && max_along <= 0.30,
+                "DOUBLE clip '{}' left hand drifted outside safe metal hilt [+0.18..+0.30] m: [{:+.3}, {:+.3}] m",
+                anim.name,
+                min_along,
+                max_along
+            );
+        }
+    }
+
+    assert!(checked_clips >= 55, "expected >= 55 saber clips checked, got {checked_clips}");
+    assert!(
+        violations.is_empty(),
+        "Found {} lightsaber blade-contact violations:\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+
+    // Also verify runtime `TwoHandHiltLockIK` + `HandGripPoseSolver` keep both hands strictly clear
+    // of blades on single/short (`OneHand`) and double-bladed (`TwoHand`) lightsabers!
+    let mut ik = TwoHandHiltLockIK::from_model(&body).expect("TwoHandHiltLockIK");
+    let grip = HandGripPoseSolver::from_model(&body);
+    for (clip_name, wield, expect_z_range) in [
+        ("g2r1", WeaponWield::OneHand, -0.15_f32..=-0.08_f32),
+        ("rk_ls_l2", WeaponWield::OneHand, -0.15_f32..=-0.08_f32),
+        ("rk_st_stance", WeaponWield::TwoHand, 0.20_f32..=0.29_f32),
+        ("rk_st_l1", WeaponWield::TwoHand, 0.20_f32..=0.29_f32),
+    ] {
+        let anim = pack.animations.iter().find(|a| a.name == clip_name).expect(clip_name);
+        let binding = ClipBinding::compile(&body, anim, anim_scale);
+        let mut pose = rest.clone();
+        for f in [0usize, 4, 8] {
+            let t = ((f as f32) / 30.0).min(anim.length);
+            binding.evaluate_from_rest(&rest, anim, t, false, &mut pose);
+            let w0 = pose.world(&body);
+            let lp_pre = w0[lhand].w_axis.truncate();
+            let lhg_pre = w0[lhand_g].w_axis.truncate();
+            let rp_pre = w0[rhand].w_axis.truncate();
+            let bdir_pre = (w0[rhand].to_scale_rotation_translation().1.normalize() * Vec3::Z).normalize();
+            let pre_along = (lp_pre - rp_pre).dot(bdir_pre);
+            ik.solve_left_hand_local_for_wield(&body, &mut pose.local, &pose.scale, 1.0, wield);
+            grip.apply_hand(HandSide::Right, HandGripMode::SaberGrip, 1.0, &mut pose);
+            grip.apply_hand(HandSide::Left, HandGripMode::SaberGrip, 1.0, &mut pose);
+
+            let w = pose.world(&body);
+            let rp = w[rhand].w_axis.truncate();
+            let rq = w[rhand].to_scale_rotation_translation().1.normalize();
+            let bdir = (rq * Vec3::Z).normalize();
+            let lp = w[lhand].w_axis.truncate();
+            let lhg_p = w[lhand_g].w_axis.truncate();
+            let exp_lp = rp + bdir * TwoHandHiltLockIK::signed_hilt_offset_for_wield(wield);
+            let along = (lp - rp).dot(bdir);
+            let perp = ((lp - rp) - bdir * along).length();
+            assert!(
+                expect_z_range.contains(&along),
+                "runtime IK {clip_name}@f{f} ({wield:?}): pre_Z={pre_along:+.4}m -> post_Z={along:+.4}m (perp={perp:.4}m) | bdir={bdir:?} exp={exp_lp:?} lp_pre={lp_pre:?} lp_post={lp:?} lhg_pre={lhg_pre:?} lhg_post={lhg_p:?} lp_err={:.4}m outside {expect_z_range:?}",
+                lp.distance(exp_lp),
+            );
+        }
+    }
+}
+
+#[test]
+fn v15_overhaul_clips_ataru_physics_polearm_grip_twist_limits_and_2da_patches() {
+    use glam::Vec3;
+    use tsl_anim::{AnimPose, ClipBinding};
+    use tsl_formats::mdl::Controller;
+
+    let Some(pack) = load_pack_mdl("s_redeemed_combat.mdl") else {
+        return;
+    };
+
+    // 1. All 28 V15 overhaul clips MUST exist in `s_redeemed_combat.mdl`.
+    let v15_clips = [
+        "rk_djm_avalanche",
+        "rk_djm_counter",
+        "rk_nim_l2",
+        "rk_nim_hvy",
+        "rk_gf_dual_stance",
+        "rk_gf_pistol_sniper_stance",
+        "rk_blaster_pistol_sniper",
+        "rk_blaster_pistol_power",
+        "rk_gf_pistol_run_shoot",
+        "rk_gf_dual_run_shoot",
+        "rk_gf_rifle_run_shoot",
+        "rk_hvy_rep_stance",
+        "rk_hvy_rep_burst",
+        "rk_hvy_rep_power",
+        "rk_hvy_rep_run_shoot",
+        "rk_pole_stance",
+        "rk_pole_l1",
+        "rk_pole_l2",
+        "rk_pole_l3",
+        "rk_pole_hvy",
+        "rk_baton_l1",
+        "rk_baton_l2",
+        "rk_baton_hvy",
+        "rk_axe_l1",
+        "rk_axe_hvy",
+        "rk_throw_grenade",
+        "rk_ls_throw",
+        "rk_wrist_rocket",
+    ];
+    for name in v15_clips {
+        assert!(
+            pack.animations.iter().any(|a| a.name.eq_ignore_ascii_case(name)),
+            "missing V15 overhaul clip '{name}' in s_redeemed_combat.mdl"
+        );
+    }
+
+    let body_path = Path::new(r"C:\Users\Jack\reports\combat-engine\work\anim-v2\ref_models\pmbim.mdl");
+    let body: Model = if body_path.is_file() {
+        let mdl = fs::read(body_path).unwrap();
+        let mdx = fs::read(body_path.with_extension("mdx")).unwrap_or_default();
+        Model::load(&mdl, &mdx).unwrap()
+    } else {
+        (*pack).clone()
+    };
+    let rest = AnimPose::rest(&body);
+    let anim_scale = if body.animation_scale > 0.0 { body.animation_scale } else { 1.0 };
+
+    // 2. Form IV Ataru: `rk_ata_butterfly` and `rk_ata_somersault` have < 2 cm vertical Z end seam,
+    //    and `rk_ata_butterfly` uses an athletic parabolic leap (NO horizontal 70-deg levitation!).
+    let rootdummy = body.find("rootdummy").expect("rootdummy");
+    let pelvis_g = body.find("pelvis_g").expect("pelvis_g");
+    for clip_name in ["rk_ata_butterfly", "rk_ata_somersault"] {
+        let anim = pack.animations.iter().find(|a| a.name.eq_ignore_ascii_case(clip_name)).unwrap();
+        let binding = ClipBinding::compile(&body, anim, anim_scale);
+        let steps = ((anim.length * 30.0).round() as usize).max(1);
+        let mut pose = rest.clone();
+        binding.evaluate_from_rest(&rest, anim, 0.0, false, &mut pose);
+        let z0 = pose.world(&body)[rootdummy].w_axis.z;
+        binding.evaluate_from_rest(&rest, anim, anim.length, false, &mut pose);
+        let z1 = pose.world(&body)[rootdummy].w_axis.z;
+        assert!(
+            (z1 - z0).abs() < 0.02,
+            "{clip_name} vertical root Z seam {:.3}m >= 0.020m (z0={z0:.3}, z1={z1:.3})",
+            (z1 - z0).abs()
+        );
+        if clip_name == "rk_ata_butterfly" {
+            let mut max_dz = 0.0f32;
+            let mut max_tilt_deg = 0.0f32;
+            for f in 0..=steps {
+                let t = (f as f32 / steps as f32) * anim.length;
+                binding.evaluate_from_rest(&rest, anim, t, false, &mut pose);
+                let w = pose.world(&body);
+                max_dz = max_dz.max(w[rootdummy].w_axis.z - z0);
+                let pelv_up = (w[pelvis_g].to_scale_rotation_translation().1.normalize() * Vec3::Z).normalize();
+                let tilt = pelv_up.z.clamp(-1.0, 1.0).acos().to_degrees();
+                max_tilt_deg = max_tilt_deg.max(tilt);
+            }
+            assert!(
+                (0.12..=0.55).contains(&max_dz),
+                "rk_ata_butterfly peak jump dZ={max_dz:.3}m outside realistic athletic [0.12..0.55]m"
+            );
+            assert!(
+                max_tilt_deg <= 42.0,
+                "rk_ata_butterfly pelvis tilt {max_tilt_deg:.1} deg > 42 deg (must not levitate horizontally!)"
+            );
+        }
+    }
+
+    // 3. Single-Ended Polearms (`rk_pole_*`): left lead hand stays strictly on the +Z metal shaft
+    //    `[+0.18..+0.30]` m, >= 85 cm behind the `w_forcepike_001` shock tip at `+1.177` m!
+    let rhand = body.find("rhand").expect("rhand");
+    let lhand = body.find("lhand").expect("lhand");
+    for clip_name in ["rk_pole_stance", "rk_pole_l1", "rk_pole_l2", "rk_pole_l3", "rk_pole_hvy"] {
+        let anim = pack.animations.iter().find(|a| a.name.eq_ignore_ascii_case(clip_name)).unwrap();
+        let binding = ClipBinding::compile(&body, anim, anim_scale);
+        let steps = ((anim.length * 30.0).round() as usize).max(1);
+        let mut pose = rest.clone();
+        let mut min_along = f32::INFINITY;
+        let mut max_along = f32::NEG_INFINITY;
+        for f in 0..=steps {
+            let t = (f as f32 / steps as f32) * anim.length;
+            binding.evaluate_from_rest(&rest, anim, t, false, &mut pose);
+            let w = pose.world(&body);
+            let rp = w[rhand].w_axis.truncate();
+            let bdir = (w[rhand].to_scale_rotation_translation().1.normalize() * Vec3::Z).normalize();
+            let lp = w[lhand].w_axis.truncate();
+            let along = (lp - rp).dot(bdir);
+            min_along = min_along.min(along);
+            max_along = max_along.max(along);
+        }
+        assert!(
+            min_along >= 0.16 && max_along <= 0.36,
+            "POLEARM '{clip_name}' left hand drifted outside safe +Z metal shaft [+0.16..+0.36]m (shock tip @ +1.177m): [{min_along:+.3}, {max_along:+.3}]m"
+        );
+    }
+
+    // 4. Anatomical forearm (<= 20 deg) & bicepL (<= 36 deg) Z-twist limits across evades, Gun-Fu & Heavy Repeater!
+    for clip_name in [
+        "rk_evade_l",
+        "rk_evade_r",
+        "rk_evade_b",
+        "rk_evade_fwd",
+        "rk_evade_vault",
+        "rk_gf_dual_stance",
+        "rk_gf_pistol_sniper_stance",
+        "rk_blaster_pistol_sniper",
+        "rk_blaster_pistol_power",
+        "rk_gf_pistol_run_shoot",
+        "rk_gf_dual_run_shoot",
+        "rk_gf_rifle_run_shoot",
+        "rk_hvy_rep_stance",
+        "rk_hvy_rep_burst",
+        "rk_hvy_rep_power",
+        "rk_hvy_rep_run_shoot",
+    ] {
+        let anim = pack.animations.iter().find(|a| a.name.eq_ignore_ascii_case(clip_name)).unwrap();
+        for node in &anim.nodes {
+            let lo = node.name.to_ascii_lowercase();
+            let limit_deg = if lo == "rforearm_g" || lo == "lforearm_g" {
+                20.0f32
+            } else if lo == "rbicepl_g" || lo == "lbicepl_g" {
+                36.0f32
+            } else {
+                continue;
+            };
+            for ctrl in &node.controllers {
+                if ctrl.kind == Controller::ORIENTATION {
+                    for ki in 0..ctrl.keys() {
+                        let v = ctrl.key(ki);
+                        if v.len() >= 4 {
+                            let twist_deg = 2.0 * v[2].abs().atan2(v[3].abs()).to_degrees();
+                            assert!(
+                                twist_deg <= limit_deg,
+                                "{clip_name} node {} twistZ {twist_deg:.1} deg > {limit_deg:.1} deg",
+                                node.name
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Synced 2DA patches (`animations.patch.toml` & `combatanimations.patch.toml`) cover all 28 V15 clips!
+    let anim_patch_text = fs::read_to_string(pack_mdl_path("patches/animations.patch.toml"))
+        .expect("read animations.patch.toml");
+    let combat_patch_text = fs::read_to_string(pack_mdl_path("patches/combatanimations.patch.toml"))
+        .expect("read combatanimations.patch.toml");
+    assert!(
+        tsl_anim::TwoDaPatch::parse(&anim_patch_text).is_ok(),
+        "animations.patch.toml must parse cleanly as TwoDaPatch"
+    );
+    let combat_patch = tsl_anim::TwoDaPatch::parse(&combat_patch_text)
+        .expect("combatanimations.patch.toml must parse cleanly as TwoDaPatch");
+    assert!(
+        combat_patch.upsert_rows.len() >= 95,
+        "expected >= 95 combatanimations rows, got {}",
+        combat_patch.upsert_rows.len()
+    );
+    for name in v15_clips {
+        assert!(
+            anim_patch_text.contains(&format!("name = \"{name}\"")),
+            "animations.patch.toml missing V15 row for {name}"
+        );
+    }
+    for atk in [
+        "rk_djm_avalanche",
+        "rk_djm_counter",
+        "rk_nim_l2",
+        "rk_nim_hvy",
+        "rk_blaster_pistol_sniper",
+        "rk_blaster_pistol_power",
+        "rk_hvy_rep_burst",
+        "rk_hvy_rep_power",
+        "rk_pole_l1",
+        "rk_pole_hvy",
+        "rk_baton_l1",
+        "rk_axe_l1",
+        "rk_axe_hvy",
+        "rk_throw_grenade",
+        "rk_ls_throw",
+        "rk_wrist_rocket",
+    ] {
+        assert!(
+            combat_patch_text.contains(&format!(": {atk} (")),
+            "combatanimations.patch.toml missing V15 attack row for {atk}"
+        );
+    }
+}
+
 

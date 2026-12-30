@@ -93,10 +93,12 @@ pub fn warp_position(warp: (i32, i32), height: i32) -> (i32, i32) {
     (warp.0, height - 1 - warp.1)
 }
 
-/// What a renderer restart (ReInitAurora) sets on the swap chain: v-sync (the options' V-Sync).
+/// What a renderer restart (ReInitAurora) sets on the swap chain: v-sync (the options' V-Sync)
+/// and frame-rate limit (`0` = Unlimited, else `30 | 60 | 120 | 144`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RendererRestart {
     pub vsync: bool,
+    pub fps_limit: u32,
 }
 
 /// The display the Resolution screen chose: the window follows.
@@ -189,6 +191,10 @@ pub trait Overlay {
     /// Whether the user setting to pause on loading screens until confirmed is enabled.
     fn wait_on_load_screen(&self) -> bool {
         false
+    }
+    /// Initial frame-rate limit (`0` = Unlimited, else `30 | 60 | 120 | 144`) from `[Redemption Options] FpsLimit`.
+    fn fps_limit(&self) -> u32 {
+        0
     }
     /// Dismisses a waiting loading screen (Gamepad A, Space, Enter, or Left Mouse release).
     fn loading_confirm(&mut self) {}
@@ -311,6 +317,12 @@ pub trait Overlay {
     fn nearest_interact_prompt(&self, _play: &crate::window::Play) -> Option<(String, String)> {
         None
     }
+    /// Directly cycles the in-scene target reticle forward (`next == true`) or backward (`next == false`)
+    /// through `PlayUi::select_step`, bypassing `KeyCode::KeyE` / `hide_vanilla_hud` interaction routing
+    /// so controller `RB`/`LB` target cycling always works cleanly in Redeemed Mode.
+    fn cycle_target_step(&mut self, _next: bool, _play: &mut Play) -> bool {
+        false
+    }
     /// What the overlay asked since the last call (the save screen's pick), if anything.
     fn request(&mut self) -> Option<Request> {
         None
@@ -340,6 +352,11 @@ pub trait Overlay {
     /// Triggers a low-HP surrender cutscene for a live simulation superboss (e.g., Peragus Hangar
     /// Prototype Mining Droid `pr_106_boss` -> `pr_106_surr` Light / Dark / Undivided dialogue).
     fn trigger_sim_boss_surrender(&mut self, _id: u32, _scene: &mut Scene) {}
+    /// Wakes the Exile safely back on the Telos Polar Plateau (`261tel`) with stashed weapons
+    /// restored if knocked out inside the "White Silence" Polar Vision (`PR_DISTURB_261TEL == 2`).
+    fn abort_polar_vision_ko(&mut self, _scene: &mut Scene, _play: Option<&mut Play>) -> bool {
+        false
+    }
     /// Declares party companion sim IDs currently driven by an external combat controller
     /// (with their live world `(sim_id, position, facing_rad)`) so `PlaySim::mirror_creatures`
     /// yields ownership without rubber-banding while keeping `tsl-sim` coordinates in sync.
@@ -411,9 +428,13 @@ pub trait Overlay {
     /// Syncs the count of active beneficial Redeemed buffs (Force Speed, Valor, Energy/Force Res,
     /// Stims, Overdrive) so the vanilla party portrait displays its blue up-arrow effect icon.
     fn set_redeemed_buff_count(&mut self, _count: u8) {}
-    /// Writes Redeemed Action Combat PC `(current_hp, current_fp)` back into `tsl-sim` so
-    /// vanilla bottom-right party portraits and `F7` Classic swaps stay 100% live-synced.
-    fn sync_pc_vitals(&mut self, _hp: i16, _fp: i16) {}
+    /// Syncs per-character active beneficial Redeemed buff counts `(sim_id, count)` so bottom-right
+    /// party member portraits (e.g. Kreia receiving Force Chain from Exile, or vice versa) render
+    /// their blue up-arrow effect indicators independently per creature.
+    fn set_redeemed_buff_counts_by_id(&mut self, _counts: &[(u32, u8)]) {}
+    /// Writes Redeemed Action Combat `(sim_id, current_hp, current_fp)` strictly to the tagged
+    /// creature `sim_id` back in `tsl-sim` so party swaps NEVER write one character's vitals onto another!
+    fn sync_pc_vitals(&mut self, _sim_id: u32, _hp: i16, _fp: i16) {}
     /// Writes Redeemed Action Combat live enemy HP back into `tsl-sim` so `F7` mid-fight
     /// preserves exact damage on damaged enemies.
     fn sync_enemy_hp(&mut self, _sim_id: u32, _hp: i16) {}
@@ -451,6 +472,9 @@ pub trait Overlay {
     fn break_pc_stealth(&mut self) -> bool {
         false
     }
+    /// Prewarms GPU pipelines, vertex buffers, and initial HUD textures before frame 0 so the
+    /// first live gameplay frame does not stall compiling GUI shaders or uploading UI atlases.
+    fn prewarm_renderer(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _format: wgpu::TextureFormat, _size: (u32, u32)) {}
     /// Draws over the frame on `target` (`size` pixels, `format`), with the brightness
     /// pass's exponent the frame got.
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, format: wgpu::TextureFormat, size: (u32, u32), gamma: f32);

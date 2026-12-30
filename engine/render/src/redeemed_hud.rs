@@ -673,6 +673,12 @@ pub struct HudSnapshot {
     pub flurry_shred_stacks: u8,
     pub quick_draw_s: f32,
     pub sniper_charge_frac: f32,
+    /// Normalized blaster barrel heat (`0.0..=1.0`, only displayed when holding a blaster).
+    pub blaster_heat_frac: f32,
+    /// True during active Overheat / Cooling Vent lockout (`1.15 s`).
+    pub blaster_overheated: bool,
+    /// Remaining Cooling Vent timer (seconds) while `blaster_overheated == true`.
+    pub blaster_vent_s: f32,
     pub crit_momentum_flash_s: f32,
     pub tech_cooldowns: [f32; 5],
     pub tech_shield_hp: i32,
@@ -796,6 +802,10 @@ pub struct BlasterBoltVfx {
     pub color: [f32; 4],
     /// Visual thickness multiplier (`1.0` standard, `1.55` heavy Power Blast / Sniper).
     pub width_scale: f32,
+    /// Projectile silhouette (`LaserBolt`, expanding `SonicWave` rings, or Bowcaster `QuarrelBolt`).
+    pub shape: tsl_render::window::BoltProjectileShape,
+    /// Flight age in seconds (drives sonic wave ring expansion & shimmer phase).
+    pub age_s: f32,
 }
 
 /// Staggers projected floating combat text popups in virtual `1280x720` screen space so popups
@@ -1315,10 +1325,23 @@ pub fn load_kotor_icon_atlas(res: &mut Resources) -> Option<KotorIconAtlas> {
     for feat_icon in [
         "if_unarmspec01",
         "if_pattack01",
+        "if_pattack02",
+        "if_pattack03",
         "if_flurry01",
+        "if_flurry02",
+        "if_flurry03",
         "if_crtstrk01",
+        "if_crtstrk02",
+        "if_crtstrk03",
         "if_rshot01",
+        "if_rshot02",
+        "if_rshot03",
         "if_sshot01",
+        "if_sshot02",
+        "if_sshot03",
+        "if_pshot01",
+        "if_pshot02",
+        "if_pshot03",
         "if_duel01",
         "if_2weap01",
     ] {
@@ -1562,6 +1585,13 @@ pub struct RedeemedUiRenderer {
     controller_tex: Option<wgpu::BindGroup>,
     font_tex: Option<(wgpu::BindGroup, FontAtlasData)>,
     icon_tex: Option<(wgpu::BindGroup, KotorIconAtlas)>,
+    /// Reusable per-frame UI vertex scratch buffers (eliminates ~400 KB/frame heap alloc churn).
+    scratch_under: Vec<UiVertex>,
+    scratch_ctrl: Vec<UiVertex>,
+    scratch_icons: Vec<UiVertex>,
+    scratch_over: Vec<UiVertex>,
+    scratch_text: Vec<UiVertex>,
+    scratch_all: Vec<UiVertex>,
 }
 
 impl RedeemedUiRenderer {
@@ -1678,7 +1708,22 @@ impl RedeemedUiRenderer {
             let bg = upload_rgba(device, queue, &tex_layout, ia.width, ia.height, &ia.rgba);
             (bg, ia.clone())
         });
-        Self { pipeline, globals, screen, vbuf: None, white, controller_tex, font_tex, icon_tex }
+        Self {
+            pipeline,
+            globals,
+            screen,
+            vbuf: None,
+            white,
+            controller_tex,
+            font_tex,
+            icon_tex,
+            scratch_under: Vec::with_capacity(2048),
+            scratch_ctrl: Vec::with_capacity(16),
+            scratch_icons: Vec::with_capacity(128),
+            scratch_over: Vec::with_capacity(4096),
+            scratch_text: Vec::with_capacity(6144),
+            scratch_all: Vec::with_capacity(12288),
+        }
     }
 
     /// Draws the active UI layer(s) over the rendered 3D frame:
@@ -1735,10 +1780,14 @@ impl RedeemedUiRenderer {
         {
             return;
         }
-        let mut solid_under: Vec<UiVertex> = Vec::with_capacity(2048);
-        let mut icon_quads: Vec<UiVertex> = Vec::with_capacity(128);
-        let mut solid_over: Vec<UiVertex> = Vec::with_capacity(4096);
-        let mut text_quads: Vec<UiVertex> = Vec::with_capacity(6144);
+        let mut solid_under = std::mem::take(&mut self.scratch_under);
+        let mut icon_quads = std::mem::take(&mut self.scratch_icons);
+        let mut solid_over = std::mem::take(&mut self.scratch_over);
+        let mut text_quads = std::mem::take(&mut self.scratch_text);
+        solid_under.clear();
+        icon_quads.clear();
+        solid_over.clear();
+        text_quads.clear();
         let font = self.font_tex.as_ref().map(|(_, fd)| fd);
         let icon_atlas = self.icon_tex.as_ref().map(|(_, ia)| ia);
         let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
@@ -1810,6 +1859,10 @@ impl RedeemedUiRenderer {
             &solid_over,
             &text_quads,
         );
+        self.scratch_under = solid_under;
+        self.scratch_icons = icon_quads;
+        self.scratch_over = solid_over;
+        self.scratch_text = text_quads;
     }
 
     /// Draws the 7-Tab GTA VI–Style Overlay (used both live over gameplay and standalone via `--gui redeemed_controls`).
@@ -1827,10 +1880,14 @@ impl RedeemedUiRenderer {
         standalone: bool,
         gamma: f32,
     ) {
-        let mut solid_under: Vec<UiVertex> = Vec::with_capacity(4096);
-        let mut ctrl_quads: Vec<UiVertex> = Vec::with_capacity(6);
-        let mut solid_over: Vec<UiVertex> = Vec::with_capacity(4096);
-        let mut text_quads: Vec<UiVertex> = Vec::with_capacity(12288);
+        let mut solid_under = std::mem::take(&mut self.scratch_under);
+        let mut ctrl_quads = std::mem::take(&mut self.scratch_ctrl);
+        let mut solid_over = std::mem::take(&mut self.scratch_over);
+        let mut text_quads = std::mem::take(&mut self.scratch_text);
+        solid_under.clear();
+        ctrl_quads.clear();
+        solid_over.clear();
+        text_quads.clear();
         let font = self.font_tex.as_ref().map(|(_, fd)| fd);
 
         // Authentic KOTOR II (TSL) blue-green computer terminal / datapad palette!
@@ -1953,7 +2010,8 @@ impl RedeemedUiRenderer {
             MenuTab::Audio => "[UP/DN] CHANNEL   [LEFT/RIGHT OR CLICK BAR] VOLUME   [LB/RB] TAB   [R] RESET AUDIO   [ESC] RESUME",
             MenuTab::Arena => "[CLICK CARD] SELECT OPPONENT   [DRAG / LEFT-RIGHT] DIFFICULTY   [R] EXIT COMBAT IN-GAME   [ESC] RESUME",
             MenuTab::Movelist => "[LB/RB OR 1-7] SWITCH TAB   [R] EXIT COMBAT   [F10] OPPONENT   [-/+] DIFFICULTY",
-            _ => "[A / CLICK] REBIND   [LB / RB] SWITCH TAB   [Y / R] RESET DEFAULTS   [START / TAB / ESC] RESUME",
+            MenuTab::Controller => "[X / CLICK] REBIND   [LB / RB] SWITCH TAB   [Y / R] RESET DEFAULTS   [B / START / ESC] RESUME",
+            MenuTab::Keyboard => "[ENTER / CLICK] REBIND   [LB / RB] SWITCH TAB   [Y / R] RESET DEFAULTS   [B / START / ESC] RESUME",
         };
         let footer_msg = state.status_flash.as_deref().unwrap_or(default_footer);
         let footer_color = if state.awaiting.is_some() { amber } else { text_mid };
@@ -2003,6 +2061,10 @@ impl RedeemedUiRenderer {
             &solid_over,
             &text_quads,
         );
+        self.scratch_under = solid_under;
+        self.scratch_ctrl = ctrl_quads;
+        self.scratch_over = solid_over;
+        self.scratch_text = text_quads;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2019,9 +2081,12 @@ impl RedeemedUiRenderer {
         solid_over: &[UiVertex],
         text_quads: &[UiVertex],
     ) {
-        let mut all_verts: Vec<UiVertex> = Vec::with_capacity(
-            solid_under.len() + ctrl_quads.len() + icon_quads.len() + solid_over.len() + text_quads.len(),
-        );
+        let mut all_verts = std::mem::take(&mut self.scratch_all);
+        all_verts.clear();
+        let total = solid_under.len() + ctrl_quads.len() + icon_quads.len() + solid_over.len() + text_quads.len();
+        if all_verts.capacity() < total {
+            all_verts.reserve(total - all_verts.len());
+        }
         let r0 = 0..solid_under.len() as u32;
         all_verts.extend_from_slice(solid_under);
         let r1 = all_verts.len() as u32..(all_verts.len() + ctrl_quads.len()) as u32;
@@ -2034,6 +2099,7 @@ impl RedeemedUiRenderer {
         all_verts.extend_from_slice(text_quads);
 
         if all_verts.is_empty() {
+            self.scratch_all = all_verts;
             return;
         }
         queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[UI_W, UI_H, gamma, 0.0f32]));
@@ -2049,9 +2115,11 @@ impl RedeemedUiRenderer {
             self.vbuf = Some((buf, cap));
         }
         let Some((vbuf, _)) = self.vbuf.as_ref() else {
+            self.scratch_all = all_verts;
             return;
         };
         queue.write_buffer(vbuf, 0, bytemuck::cast_slice(&all_verts));
+        self.scratch_all = all_verts;
 
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -2514,35 +2582,71 @@ fn build_combat_hud(
         draw_text(text, over, font, &sh_num, fp_bar[0] + fp_bar[2] - snw - 6.0, fp_bar[1] + 1.8, 9.2, text_hi, 0.3);
     }
 
-    // 3. Crisp Finite Player Posture / Guard Bar directly beneath Vitality & Force (12 px)!
+    // 3. Crisp Finite Player Posture / Guard Bar — OR Compact Blaster Heat / Vent Bar when wielding a blaster!
     let p_bar = [bl_x + 12.0, bl_y + 39.0, bl_w - 24.0, 12.0];
-    let p_frac = (hud.posture.max(0.0) / hud.max_posture.max(1.0)).clamp(0.0, 1.0);
     let flash_p = (hud.hud_clock_s * 10.0).sin() >= 0.0;
-    let p_fill = if hud.posture_guard_broken {
-        if flash_p { crimson } else { [0.55, 0.10, 0.12, 0.95] }
-    } else if p_frac < 0.25 {
-        [0.92, 0.36, 0.18, 0.95]
-    } else if hud.guard_active {
-        cyan_bright
+    if hud.weapon_kind.is_blaster() && !hud.pc_is_droid {
+        let h_frac = hud.blaster_heat_frac.clamp(0.0, 1.0);
+        let h_fill = if hud.blaster_overheated {
+            if flash_p { crimson } else { [0.68, 0.14, 0.10, 0.96] }
+        } else if h_frac >= 0.70 {
+            if flash_p { [1.0, 0.34, 0.10, 0.96] } else { [0.96, 0.56, 0.12, 0.96] }
+        } else if h_frac >= 0.45 {
+            amber
+        } else {
+            cyan_bright
+        };
+        push_rect(under, p_bar, [0.10, 0.07, 0.04, 0.92]);
+        if h_frac > 0.0 {
+            push_rect(over, [p_bar[0], p_bar[1], p_bar[2] * h_frac, p_bar[3]], h_fill);
+        }
+        // Subtle 70% thermal bloom tick mark
+        push_rect(over, [p_bar[0] + p_bar[2] * 0.70, p_bar[1], 1.5, p_bar[3]], [1.0, 0.85, 0.40, 0.65]);
+        push_border(
+            over,
+            p_bar,
+            1.0,
+            if hud.blaster_overheated { crimson } else if h_frac >= 0.70 { [1.0, 0.44, 0.14, 1.0] } else { amber },
+        );
+        let h_lbl = if hud.blaster_overheated {
+            format!("OVERHEAT // VENTING {:.1}S", hud.blaster_vent_s.max(0.0))
+        } else if h_frac >= 0.70 {
+            "BLASTER HEAT // HOT!".to_string()
+        } else {
+            "BLASTER HEAT".to_string()
+        };
+        draw_text(text, over, font, &h_lbl, p_bar[0] + 6.0, p_bar[1] + 1.4, 8.8, text_hi, 0.3);
+        let h_num = format!("{:.0}%", h_frac * 100.0);
+        let hnw = measure_text(font, &h_num, 8.8, 0.3);
+        draw_text(text, over, font, &h_num, p_bar[0] + p_bar[2] - hnw - 6.0, p_bar[1] + 1.4, 8.8, text_hi, 0.3);
     } else {
-        [0.78, 0.56, 0.14, 0.95]
-    };
-    push_rect(under, p_bar, [0.12, 0.09, 0.04, 0.92]);
-    if p_frac > 0.0 && !hud.posture_guard_broken {
-        push_rect(over, [p_bar[0], p_bar[1], p_bar[2] * p_frac, p_bar[3]], p_fill);
-    } else if hud.posture_guard_broken {
-        push_rect(over, p_bar, p_fill);
+        let p_frac = (hud.posture.max(0.0) / hud.max_posture.max(1.0)).clamp(0.0, 1.0);
+        let p_fill = if hud.posture_guard_broken {
+            if flash_p { crimson } else { [0.55, 0.10, 0.12, 0.95] }
+        } else if p_frac < 0.25 {
+            [0.92, 0.36, 0.18, 0.95]
+        } else if hud.guard_active {
+            cyan_bright
+        } else {
+            [0.78, 0.56, 0.14, 0.95]
+        };
+        push_rect(under, p_bar, [0.12, 0.09, 0.04, 0.92]);
+        if p_frac > 0.0 && !hud.posture_guard_broken {
+            push_rect(over, [p_bar[0], p_bar[1], p_bar[2] * p_frac, p_bar[3]], p_fill);
+        } else if hud.posture_guard_broken {
+            push_rect(over, p_bar, p_fill);
+        }
+        push_border(over, p_bar, 1.0, if hud.posture_guard_broken { crimson } else if hud.guard_active { cyan_bright } else { amber });
+        let p_lbl = if hud.posture_guard_broken {
+            "GUARD BROKEN! STAGGERED".to_string()
+        } else {
+            "POSTURE / GUARD".to_string()
+        };
+        draw_text(text, over, font, &p_lbl, p_bar[0] + 6.0, p_bar[1] + 1.4, 8.8, text_hi, 0.3);
+        let p_num = format!("{:.0} / {:.0}", hud.posture.ceil(), hud.max_posture);
+        let pnw = measure_text(font, &p_num, 8.8, 0.3);
+        draw_text(text, over, font, &p_num, p_bar[0] + p_bar[2] - pnw - 6.0, p_bar[1] + 1.4, 8.8, text_hi, 0.3);
     }
-    push_border(over, p_bar, 1.0, if hud.posture_guard_broken { crimson } else if hud.guard_active { cyan_bright } else { amber });
-    let p_lbl = if hud.posture_guard_broken {
-        "GUARD BROKEN! STAGGERED".to_string()
-    } else {
-        "POSTURE / GUARD".to_string()
-    };
-    draw_text(text, over, font, &p_lbl, p_bar[0] + 6.0, p_bar[1] + 1.4, 8.8, text_hi, 0.3);
-    let p_num = format!("{:.0} / {:.0}", hud.posture.ceil(), hud.max_posture);
-    let pnw = measure_text(font, &p_num, 8.8, 0.3);
-    draw_text(text, over, font, &p_num, p_bar[0] + p_bar[2] - pnw - 6.0, p_bar[1] + 1.4, 8.8, text_hi, 0.3);
 
     // 4. Active Class & Single-Style Badge (or Droid Chassis Badge)!
     let style_desc = hud.active_style.descriptor();
@@ -2609,7 +2713,7 @@ fn build_combat_hud(
         push_rect(under, br, [0.22, 0.14, 0.04, 0.92]);
         push_rect(over, [br[0], br[1] + br[3] - 3.0, br[2] * f, 3.0], amber);
         push_border(over, br, 1.2, amber);
-        let lbl = format!("QUICK-DRAW +20% CRIT  {:.1}S", hud.quick_draw_s);
+        let lbl = format!("QUICK-DRAW +12% CRIT  {:.1}S", hud.quick_draw_s);
         draw_text(text, over, font, &lbl, br[0] + 8.0, br[1] + 4.5, 10.2, [1.0, 0.88, 0.34, 1.0], 0.32);
         buff_y -= 26.0;
     }
@@ -3447,9 +3551,11 @@ fn build_vanilla_integrated_hud(
         draw_action_bar(hud, font, icon_atlas, under, icons, over, text);
     }
 
-    // 4. BOTTOM-CENTER (ACTIVE COMBAT ONLY): Ultra-Slim Posture / Guard + Dual-Form Strip
+    // 4. BOTTOM-CENTER (ACTIVE COMBAT OR HOT BLASTER): Ultra-Slim Posture / Blaster Heat Strip
     //    (`x = 519..761`, `242 x 28 px`, `y = 680..708` — zero tutorial clutter, zero vanilla queue clash!)
-    let in_active_combat = hud.combat_mode || hud.enemy.is_some();
+    let show_blaster_heat_strip =
+        hud.weapon_kind.is_blaster() && !hud.pc_is_droid && (hud.blaster_heat_frac > 0.01 || hud.blaster_overheated);
+    let in_active_combat = hud.combat_mode || hud.enemy.is_some() || show_blaster_heat_strip;
     if in_active_combat && show_banner {
         let pw = 242.0;
         let px = (UI_W - pw) * 0.5;
@@ -3469,8 +3575,11 @@ fn build_vanilla_integrated_hud(
             }
         };
         let flash_p = (hud.hud_clock_s * 10.0).sin() >= 0.0;
-        let pill_border = if hud.posture_guard_broken && flash_p {
+        let is_blaster_heat = hud.weapon_kind.is_blaster() && !hud.pc_is_droid;
+        let pill_border = if (hud.posture_guard_broken || (is_blaster_heat && hud.blaster_overheated)) && flash_p {
             crimson
+        } else if is_blaster_heat && hud.blaster_heat_frac >= 0.70 {
+            [1.0, 0.44, 0.14, 0.98]
         } else if hud.guard_active {
             amber
         } else {
@@ -3481,14 +3590,26 @@ fn build_vanilla_integrated_hud(
         push_chamfered_border(under, pill, 4.5, 1.1, pill_border);
         push_rect(over, [px + 2.0, py + 5.0, 2.5, ph - 10.0], style_accent);
 
-        // Row 1: Compact Style / Lightsaber Form + Force Form OR Hit Counter
+        // Row 1: Compact Style / Lightsaber Form + Force Form OR Blaster Heat Readout / Hit Counter
         let primary_style = if hud.pc_is_droid {
             hud.droid_chassis_title.as_str()
         } else {
             hud.style_header.as_str()
         };
         let has_force_form = !hud.active_force_form_label.trim().is_empty();
-        if has_force_form {
+        if is_blaster_heat {
+            let left_lbl = truncate_text_to_width(font, primary_style, 8.4, 0.20, pw - 92.0);
+            draw_text(text, over, font, &left_lbl, px + 9.0, py + 3.5, 8.4, style_accent, 0.20);
+            let (rt_lbl, rt_col) = if hud.blaster_overheated {
+                (format!("VENT {:.1}S", hud.blaster_vent_s.max(0.0)), [1.0, 0.36, 0.28, 1.0])
+            } else if hud.blaster_heat_frac >= 0.70 {
+                (format!("HOT {:.0}%", hud.blaster_heat_frac * 100.0), [1.0, 0.56, 0.16, 1.0])
+            } else {
+                (format!("HEAT {:.0}%", hud.blaster_heat_frac * 100.0), text_mid)
+            };
+            let rw = measure_text(font, &rt_lbl, 8.2, 0.22);
+            draw_text(text, over, font, &rt_lbl, px + pw - rw - 9.0, py + 3.5, 8.2, rt_col, 0.22);
+        } else if has_force_form {
             let max_left = 114.0;
             let left_lbl = truncate_text_to_width(font, primary_style, 8.4, 0.20, max_left);
             draw_text(text, over, font, &left_lbl, px + 9.0, py + 3.5, 8.4, style_accent, 0.20);
@@ -3514,40 +3635,76 @@ fn build_vanilla_integrated_hud(
             }
         }
 
-        // Row 2: Crisp Posture / Guard Bar
+        // Row 2: Compact Blaster Thermal Heat Bar (when holding blaster) OR Posture / Guard Bar (melee/saber)
         let p_bar = [px + 9.0, py + 16.5, pw - 18.0, 6.5];
-        let p_frac = (hud.posture.max(0.0) / hud.max_posture.max(1.0)).clamp(0.0, 1.0);
-        let p_fill = if hud.posture_guard_broken {
-            if flash_p { crimson } else { [0.55, 0.10, 0.12, 0.92] }
-        } else if hud.guard_active {
-            cyan_bright
-        } else if p_frac < 0.28 {
-            [0.96, 0.44, 0.16, 0.96]
+        if is_blaster_heat {
+            let h_frac = hud.blaster_heat_frac.clamp(0.0, 1.0);
+            let h_fill = if hud.blaster_overheated {
+                if flash_p { crimson } else { [0.68, 0.14, 0.10, 0.95] }
+            } else if h_frac >= 0.70 {
+                if flash_p { [1.0, 0.34, 0.10, 0.98] } else { [0.96, 0.56, 0.12, 0.96] }
+            } else if h_frac >= 0.45 {
+                amber
+            } else {
+                cyan_bright
+            };
+            push_rect(under, p_bar, [0.05, 0.10, 0.11, 0.92]);
+            if h_frac > 0.0 {
+                push_rect(over, [p_bar[0], p_bar[1], p_bar[2] * h_frac, p_bar[3]], h_fill);
+            }
+            // 70% thermal bloom warning notch
+            push_rect(over, [p_bar[0] + p_bar[2] * 0.70, p_bar[1], 1.2, p_bar[3]], [1.0, 0.88, 0.42, 0.72]);
+            push_border(
+                over,
+                p_bar,
+                0.85,
+                if hud.blaster_overheated {
+                    crimson
+                } else if h_frac >= 0.70 {
+                    [1.0, 0.44, 0.14, 0.92]
+                } else {
+                    [0.18, 0.64, 0.66, 0.68]
+                },
+            );
+            if hud.blaster_overheated {
+                let ov = "OVERHEATED";
+                let ovw = measure_text(font, ov, 6.6, 0.22);
+                draw_text(text, over, font, ov, px + (pw - ovw) * 0.5, p_bar[1] - 0.3, 6.6, text_hi, 0.22);
+            }
         } else {
-            amber
-        };
-        push_rect(under, p_bar, [0.05, 0.10, 0.11, 0.92]);
-        if hud.posture_guard_broken {
-            push_rect(over, p_bar, p_fill);
-        } else if p_frac > 0.0 {
-            push_rect(over, [p_bar[0], p_bar[1], p_bar[2] * p_frac, p_bar[3]], p_fill);
-        }
-        push_border(
-            over,
-            p_bar,
-            0.85,
-            if hud.posture_guard_broken {
-                crimson
+            let p_frac = (hud.posture.max(0.0) / hud.max_posture.max(1.0)).clamp(0.0, 1.0);
+            let p_fill = if hud.posture_guard_broken {
+                if flash_p { crimson } else { [0.55, 0.10, 0.12, 0.92] }
             } else if hud.guard_active {
                 cyan_bright
+            } else if p_frac < 0.28 {
+                [0.96, 0.44, 0.16, 0.96]
             } else {
-                [0.18, 0.64, 0.66, 0.68]
-            },
-        );
-        if hud.posture_guard_broken {
-            let gb = "GUARD BROKEN";
-            let gbw = measure_text(font, gb, 6.8, 0.22);
-            draw_text(text, over, font, gb, px + (pw - gbw) * 0.5, p_bar[1] - 0.2, 6.8, text_hi, 0.22);
+                amber
+            };
+            push_rect(under, p_bar, [0.05, 0.10, 0.11, 0.92]);
+            if hud.posture_guard_broken {
+                push_rect(over, p_bar, p_fill);
+            } else if p_frac > 0.0 {
+                push_rect(over, [p_bar[0], p_bar[1], p_bar[2] * p_frac, p_bar[3]], p_fill);
+            }
+            push_border(
+                over,
+                p_bar,
+                0.85,
+                if hud.posture_guard_broken {
+                    crimson
+                } else if hud.guard_active {
+                    cyan_bright
+                } else {
+                    [0.18, 0.64, 0.66, 0.68]
+                },
+            );
+            if hud.posture_guard_broken {
+                let gb = "GUARD BROKEN";
+                let gbw = measure_text(font, gb, 6.8, 0.22);
+                draw_text(text, over, font, gb, px + (pw - gbw) * 0.5, p_bar[1] - 0.2, 6.8, text_hi, 0.22);
+            }
         }
 
         // Compact active combat micro-badges tucked cleanly above the strip (`y = 659..675`)
@@ -8086,9 +8243,11 @@ fn draw_world_fireballs(
     }
 }
 
-/// Renders unmistakable 3D perspective Star Wars volumetric blaster bolts (outer plasma glow,
-/// saturated energy sheath, pure incandescent white-hot core, and leading tip flare) with clean
-/// camera-near-plane clipping so bolts flying past the camera remain rock-solid and razor-sharp.
+/// Renders unmistakable 3D perspective Star Wars projectiles matching every KOTOR II weapon class:
+/// - `LaserBolt`: volumetric outer glow, saturated plasma sheath, white-hot core & tip flare
+///   (Red Blasters, Yellow Mining Lasers, Blue Ion Bolts, White Disruptors).
+/// - `QuarrelBolt` (Bowcaster / War Crossbow): glowing emerald plasma-sheathed quarrel with energy fins!
+/// - `SonicWave` (Sonic Pistol / Sonic Rifle): true expanding concentric 3D sonic shockwave rings!
 fn draw_world_blaster_bolts(
     bolts: &[BlasterBoltVfx],
     camera: &Camera,
@@ -8098,6 +8257,77 @@ fn draw_world_blaster_bolts(
     let cam_fwd = camera.forward();
     let near_d = 0.35f32;
     for b in bolts {
+        let a = b.color[3].clamp(0.0, 1.0);
+
+        // SHAPE 1: True Expanding 3D Concentric Sonic Wave Projectiles (Sonic Pistol / Sonic Rifle)!
+        if b.shape == tsl_render::window::BoltProjectileShape::SonicWave {
+            let travel_dir = (b.head - b.tail).normalize_or_zero();
+            if travel_dir.length_squared() < 0.25 {
+                continue;
+            }
+            let up_ref = if travel_dir.z.abs() < 0.90 { Vec3::Z } else { Vec3::X };
+            let u_axis = up_ref.cross(travel_dir).normalize_or_zero();
+            let v_axis = travel_dir.cross(u_axis).normalize_or_zero();
+            let w_scale = b.width_scale.clamp(0.75, 2.0);
+            let age = b.age_s.max(0.0);
+            let base_r = (0.14 + age * 0.56).clamp(0.14, 0.52) * w_scale;
+
+            // Draw 3 staggered concentric sonic wave rings traveling through 3D space!
+            for ring_i in 0..3usize {
+                let offset = ring_i as f32 * 0.28;
+                let center = b.head - travel_dir * offset;
+                let depth = (center - camera.position).dot(cam_fwd);
+                if depth <= near_d {
+                    continue;
+                }
+                let ring_r = base_r * (1.0 - ring_i as f32 * 0.24).max(0.32);
+                let ring_alpha = a * (1.0 - ring_i as f32 * 0.26).max(0.28);
+                let shimmer = 0.85 + 0.15 * ((age * 28.0 + ring_i as f32 * 2.1).sin());
+                let outer_col = [b.color[0], b.color[1], b.color[2], 0.36 * ring_alpha * shimmer];
+                let crest_col = [
+                    (0.70 + 0.30 * b.color[0]).min(1.0),
+                    (0.84 + 0.16 * b.color[1]).min(1.0),
+                    (0.92 + 0.08 * b.color[2]).min(1.0),
+                    0.92 * ring_alpha * shimmer,
+                ];
+                let mid_dist = (center - camera.position).length().max(2.0);
+                let stroke = (8.0 / mid_dist).clamp(0.55, 2.1) * w_scale;
+
+                let segs = 16usize;
+                let mut prev_pt: Option<(f32, f32)> = None;
+                let mut first_pt: Option<(f32, f32)> = None;
+                for s in 0..=segs {
+                    let ang = (s as f32 / segs as f32) * std::f32::consts::TAU;
+                    let wobble = 1.0 + 0.05 * ((ang * 4.0 + age * 22.0).sin());
+                    let wp = center + (u_axis * ang.cos() + v_axis * ang.sin()) * (ring_r * wobble);
+                    let Some(sp) = project_world_to_virtual(wp, camera, aspect) else {
+                        prev_pt = None;
+                        continue;
+                    };
+                    if first_pt.is_none() {
+                        first_pt = Some(sp);
+                    }
+                    if let Some(p) = prev_pt {
+                        push_line(out, p, sp, 5.2 * stroke, outer_col);
+                        push_line(out, p, sp, 2.0 * stroke, crest_col);
+                    }
+                    prev_pt = Some(sp);
+                }
+                if let (Some(p), Some(f)) = (prev_pt, first_pt) {
+                    push_line(out, p, f, 5.2 * stroke, outer_col);
+                    push_line(out, p, f, 2.0 * stroke, crest_col);
+                }
+            }
+            if let Some(sh) = project_world_to_virtual(b.head, camera, aspect) {
+                let d = (b.head - camera.position).length().max(2.0);
+                let ds = (9.0 / d).clamp(0.45, 1.8) * w_scale;
+                push_disc(out, sh, 4.6 * ds, [b.color[0], b.color[1], b.color[2], 0.34 * a], 10);
+                push_disc(out, sh, 1.8 * ds, [0.94, 0.99, 1.0, 0.85 * a], 8);
+            }
+            continue;
+        }
+
+        // SHAPE 2 & 3: Volumetric LaserBolt & Bowcaster QuarrelBolt!
         let mut p0 = b.tail;
         let mut p1 = b.head;
         let d0 = (p0 - camera.position).dot(cam_fwd);
@@ -8120,16 +8350,14 @@ fn draw_world_blaster_bolts(
         };
         let mid_dist = ((p0 + p1) * 0.5 - camera.position).length().max(2.0);
         let dist_scale = (9.5 / mid_dist).clamp(0.45, 2.0) * b.width_scale.clamp(0.7, 2.2);
-        let a = b.color[3].clamp(0.0, 1.0);
-        let outer = [b.color[0], b.color[1], b.color[2], 0.34 * a];
-        let sheath = [b.color[0], b.color[1], b.color[2], 0.88 * a];
+        let outer = [b.color[0], b.color[1], b.color[2], 0.36 * a];
+        let sheath = [b.color[0], b.color[1], b.color[2], 0.90 * a];
         let core = [
-            (0.78 + 0.22 * b.color[0]).min(1.0),
-            (0.78 + 0.22 * b.color[1]).min(1.0),
-            (0.78 + 0.22 * b.color[2]).min(1.0),
+            (0.80 + 0.20 * b.color[0]).min(1.0),
+            (0.80 + 0.20 * b.color[1]).min(1.0),
+            (0.80 + 0.20 * b.color[2]).min(1.0),
             0.98 * a,
         ];
-        // Ensure near-head-on bolts still have a visible luminous streak even when foreshortened.
         let dx = sh.0 - st.0;
         let dy = sh.1 - st.1;
         let seg_len_sq = dx * dx + dy * dy;
@@ -8137,6 +8365,18 @@ fn draw_world_blaster_bolts(
             push_line(out, st, sh, 12.5 * dist_scale, outer);
             push_line(out, st, sh, 6.2 * dist_scale, sheath);
             push_line(out, st, sh, 2.6 * dist_scale, core);
+            if b.shape == tsl_render::window::BoltProjectileShape::QuarrelBolt {
+                // Iconic Bowcaster quarrel cross-flare energy fins near the leading head!
+                let seg_len = seg_len_sq.sqrt().max(1.0);
+                let nx = -dy / seg_len;
+                let ny = dx / seg_len;
+                let fin_base = (sh.0 - (dx / seg_len) * (6.5 * dist_scale), sh.1 - (dy / seg_len) * (6.5 * dist_scale));
+                let fin_span = 7.8 * dist_scale;
+                let fin_l = (fin_base.0 + nx * fin_span, fin_base.1 + ny * fin_span);
+                let fin_r = (fin_base.0 - nx * fin_span, fin_base.1 - ny * fin_span);
+                push_line(out, fin_l, fin_r, 4.4 * dist_scale, outer);
+                push_line(out, fin_l, fin_r, 2.2 * dist_scale, core);
+            }
         }
         // Incandescent leading bolt tip flare!
         push_disc(out, sh, 7.2 * dist_scale, outer, 10);

@@ -1,9 +1,9 @@
 use tsl_gui::mem::MemWorld;
-use tsl_gui::obj::{button, control, slider};
+use tsl_gui::obj::{button, control, navigable, slider};
 use tsl_gui::snapshot::Class;
 use tsl_gui::world::{Mem, Res, World};
 
-use crate::client_options::{ClientOptions, feedback, game};
+use crate::client_options::{ClientOptions, feedback, fps_limit_label, game, step_fps_limit};
 use crate::gui::ResHost;
 use crate::gui_menu::{self, Act, Ctx, EV_BACK, Panel, Request, Rows, Screen, TextBox};
 use tsl_render::options_setters::SetterCalls;
@@ -322,6 +322,10 @@ const WAIT_ON_LOAD_DESC: u32 = 0xFFFF_FE01;
 const WAIT_ON_LOAD_LABEL: &[u8] = b"Wait on Load Screen";
 const WAIT_ON_LOAD_TEXT: &[u8] = b"When enabled, loading screens pause once loading finishes and wait for you to press A, Space, Enter, or Click to continue so you can view the area artwork and hints before cutscenes begin.";
 
+/// Non-TLK description sentinel and literal text for the Graphics "FPS Limit" cycle button.
+const FPS_LIMIT_DESC: u32 = 0xFFFF_FE02;
+const FPS_LIMIT_TEXT: &[u8] = b"Sets the maximum frame rate (30, 60, 120, 144, or Unlimited). Choose Unlimited or 120/144 for unlocked high-refresh gameplay with low input latency, or 60/30 to cap GPU load and power draw. Takes effect immediately.";
+
 #[derive(Clone, Copy, Debug)]
 enum Field {
     Game(u32),
@@ -488,7 +492,7 @@ impl OptionsScreen {
     /// The constructor: the loads, the strrefs, the fill from the options.
     pub fn new(w: &mut MemWorld<ResHost>, kind: Kind, in_game: bool) -> Res<OptionsScreen> {
         let loads: Vec<(&str, u32)> = kind.loads().iter().map(|t| (*t, 1)).collect();
-        let p = crate::gui_optcheck::build(w, kind.gui(), &loads)?;
+        let mut p = crate::gui_optcheck::build(w, kind.gui(), &loads)?;
         // on BTN_DEFAULT, right after the layout (every screen but the main one).
         if let Some(c) = p.get("BTN_DEFAULT") {
             crate::gui_optcheck::fit_default(w, c)?;
@@ -535,6 +539,37 @@ impl OptionsScreen {
                 gui_menu::set_default_color_at(w, gui_menu::text_params(Class::Button, c), tsl_render::gui_colours::DARK)?;
             }
         }
+        // Add a native-styled "FPS Limit" cycle button inside LBL_BAR4 directly below CB_FORCESPEED
+        // (falling back to CB_GRASS if CB_FORCESPEED is absent), with zero overlap against every
+        // sibling control at every resolution.
+        if kind == Kind::Graphics
+            && let (Some(anchor), Some(btn_res), Some(btn_adv)) = (
+                p.get("CB_FORCESPEED").or_else(|| p.get("CB_GRASS")),
+                p.get("BTN_RESOLUTION"),
+                p.get("BTN_ADVANCED"),
+            )
+        {
+            let anchor_ext = gui_menu::extent_of(w, anchor + control::EXTENT)?;
+            let adv_ext = gui_menu::extent_of(w, btn_adv + control::EXTENT)?;
+            let pad = (adv_ext[3] / 2).max(8);
+            let fps_ext = [anchor_ext[0], anchor_ext[1] + anchor_ext[3] + pad, anchor_ext[2], adv_ext[3]];
+            let btn_fps = w.new_control(Class::Button)?;
+            let ext_at = gui_menu::put_extent(w, fps_ext)?;
+            w.vcall(btn_fps, gui_menu::V_INITIALIZE_LIKE, &[ext_at, btn_adv, 1f32.to_bits()])?;
+            gui_menu::set_text_at(w, gui_menu::text_params(Class::Button, btn_fps), b"FPS Limit: Unlimited")?;
+            w.w32(btn_fps + control::CUSTOM, FPS_LIMIT_DESC)?;
+            w.tcall(gui_menu::F_BORDER_SET_PULSING, btn_fps + button::HILIGHT + tsl_gui::obj::border::PARAMS, &[1, 1, 0])?;
+            w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[btn_fps])?;
+            // Wire vertical navigation between CB_FORCESPEED (or CB_GRASS) <-> BTN_FPSLIMIT <-> BTN_RESOLUTION.
+            w.w32(anchor + navigable::DOWN, btn_fps)?;
+            w.w32(btn_fps + navigable::UP, anchor)?;
+            w.w32(btn_fps + navigable::DOWN, btn_res)?;
+            w.w32(btn_fps + navigable::LEFT, 0)?;
+            w.w32(btn_fps + navigable::RIGHT, 0)?;
+            w.w32(btn_res + navigable::UP, btn_fps)?;
+            w.reset_scratch();
+            p.controls.push(("BTN_FPSLIMIT".to_string(), Class::Button, btn_fps));
+        }
         // gives the eight list items the options check box's class.
         let rows = if kind == Kind::Feedback { Some(Rows::new(w, p.get("LB_OPTIONS").unwrap_or(0), Class::Toggle, 0).with_vtable(crate::gui_optcheck::vtable(w)?)) } else { None };
         let first = match kind {
@@ -557,6 +592,9 @@ impl OptionsScreen {
     fn describe(&mut self, w: &mut MemWorld<ResHost>, strref: u32) -> Res<()> {
         if strref == WAIT_ON_LOAD_DESC {
             return self.desc.set(w, WAIT_ON_LOAD_TEXT);
+        }
+        if strref == FPS_LIMIT_DESC {
+            return self.desc.set(w, FPS_LIMIT_TEXT);
         }
         let text = w.host.talk(strref);
         self.desc.set(w, &text)
@@ -623,6 +661,9 @@ impl OptionsScreen {
         if self.kind == Kind::Gameplay {
             self.show_difficulty(w, cx)?;
         }
+        if self.kind == Kind::Graphics {
+            self.show_fps_limit(w, cx)?;
+        }
         if self.kind == Kind::Feedback {
             self.fill_list(w, cx)?;
         }
@@ -678,8 +719,32 @@ impl OptionsScreen {
         Ok(())
     }
 
+    fn show_fps_limit(&self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
+        if let Some(c) = self.p.get("BTN_FPSLIMIT") {
+            let label = format!("FPS Limit: {}", fps_limit_label(cx.options.fps_limit));
+            gui_menu::set_text_at(w, gui_menu::text_params(Class::Button, c), label.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn step_fps_limit_option(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, forward: bool) -> Res<()> {
+        let next = step_fps_limit(cx.options.fps_limit, forward);
+        cx.options.fps_limit = next;
+        self.show_fps_limit(w, cx)?;
+        self.said.push(format!("fps limit {}", fps_limit_label(next)));
+        cx.requests.push(Request::WriteKey {
+            section: crate::client_options::REDEMPTION.into(),
+            key: "FpsLimit".into(),
+            value: next.to_string(),
+        });
+        changed(cx);
+        cx.requests.push(Request::Reinit);
+        Ok(())
+    }
+
     /// The section's Default button.
     fn defaults(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
+        let prev_fps = cx.options.fps_limit;
         match self.kind {
             Kind::Gameplay => cx.options.default_gameplay(),
             Kind::Feedback => cx.fx(|o, fx| o.default_feedback_with(fx)),
@@ -691,7 +756,17 @@ impl OptionsScreen {
         }
         self.said.push(format!("{} defaults", self.kind.name()));
         self.fill(w, cx)?;
-        changed(cx);
+        if self.kind == Kind::Graphics && cx.options.fps_limit != prev_fps {
+            cx.requests.push(Request::WriteKey {
+                section: crate::client_options::REDEMPTION.into(),
+                key: "FpsLimit".into(),
+                value: cx.options.fps_limit.to_string(),
+            });
+            changed(cx);
+            cx.requests.push(Request::Reinit);
+        } else {
+            changed(cx);
+        }
         Ok(())
     }
 
@@ -873,7 +948,10 @@ impl OptScreen for OptionsScreen {
             }
             0x2d => {
                 let active = w.r32(self.p.panel + tsl_gui::obj::panel::ACTIVE)?;
-                if let Some(item) = self.item_of(w, active)? {
+                if self.kind == Kind::Graphics && self.p.tag(active) == Some("BTN_FPSLIMIT") {
+                    self.step_fps_limit_option(w, cx, true)?;
+                    self.flush(cx);
+                } else if let Some(item) = self.item_of(w, active)? {
                     self.toggled(w, cx, item)?;
                     self.flush(cx);
                 } else if active != 0 && self.p.class(active) == Some(Class::Toggle) {
@@ -891,6 +969,14 @@ impl OptScreen for OptionsScreen {
                 let active = w.r32(self.p.panel + tsl_gui::obj::panel::ACTIVE)?;
                 if self.p.tag(active) == Some("BTN_DIFFICULTY") {
                     self.step_difficulty(w, cx, matches!(event, 0x30 | 0x40))?;
+                    self.flush(cx);
+                    return Ok(Act::Done);
+                }
+            }
+            0x2f | 0x3f | 0x30 | 0x40 if self.kind == Kind::Graphics => {
+                let active = w.r32(self.p.panel + tsl_gui::obj::panel::ACTIVE)?;
+                if self.p.tag(active) == Some("BTN_FPSLIMIT") {
+                    self.step_fps_limit_option(w, cx, matches!(event, 0x30 | 0x40))?;
                     self.flush(cx);
                     return Ok(Act::Done);
                 }
@@ -922,6 +1008,10 @@ impl OptScreen for OptionsScreen {
             }
             "BTN_RESOLUTION" => Act::Options(Kind::Resolution),
             "BTN_ADVANCED" => Act::Options(if self.kind == Kind::Sound { Kind::SoundAdvanced } else { Kind::GraphicsAdvanced }),
+            "BTN_FPSLIMIT" => {
+                self.step_fps_limit_option(w, cx, true)?;
+                Act::Done
+            }
             _ => {
                 // A check box (the 0x27 event after the widget flipped itself) or a list item.
                 if let Some(item) = self.item_of(w, c)? {
@@ -1041,5 +1131,89 @@ mod tests {
         }
     }
 
+    #[test]
+    fn graphics_fps_limit_button_has_zero_overlap_and_cycles_live() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        for (width, height) in [(1280u32, 720u32), (2560, 1440)] {
+            let mut w = crate::gui::Gui::world(&game, None, width, height).expect("GUI world");
+            let mut s = OptionsScreen::new(&mut w, Kind::Graphics, true).expect("Graphics screen");
+            let btn_fps = s.p.get("BTN_FPSLIMIT").expect("BTN_FPSLIMIT created");
+            let fps_ext = gui_menu::extent_of(&mut w, btn_fps + control::EXTENT).unwrap();
+            assert!(fps_ext[2] > 0 && fps_ext[3] > 0, "BTN_FPSLIMIT has non-zero size at {width}x{height}");
 
+            // Must sit strictly inside LBL_BAR4 with zero overlap against every sibling control.
+            let bar4 = gui_menu::extent_of(&mut w, s.p.get("LBL_BAR4").unwrap() + control::EXTENT).unwrap();
+            assert!(
+                fps_ext[0] >= bar4[0]
+                    && fps_ext[1] >= bar4[1]
+                    && fps_ext[0] + fps_ext[2] <= bar4[0] + bar4[2]
+                    && fps_ext[1] + fps_ext[3] <= bar4[1] + bar4[3],
+                "BTN_FPSLIMIT {fps_ext:?} must fit cleanly inside LBL_BAR4 {bar4:?} at {width}x{height}"
+            );
+            let overlaps = |a: [i32; 4], b: [i32; 4]| {
+                a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+            };
+            for tag in [
+                "SLI_GAMMA",
+                "LBL_GAMMA",
+                "CB_SHADOWS",
+                "CB_GRASS",
+                "CB_FORCESPEED",
+                "BTN_RESOLUTION",
+                "BTN_ADVANCED",
+                "BTN_DEFAULT",
+                "BTN_BACK",
+                "LB_DESC",
+            ] {
+                if let Some(other) = s.p.get(tag) {
+                    let o_ext = gui_menu::extent_of(&mut w, other + control::EXTENT).unwrap();
+                    assert!(!overlaps(fps_ext, o_ext), "BTN_FPSLIMIT {fps_ext:?} overlaps {tag} {o_ext:?} at {width}x{height}");
+                }
+            }
+
+            // Navigation links wire CB_FORCESPEED (or CB_GRASS) <-> BTN_FPSLIMIT <-> BTN_RESOLUTION cleanly.
+            let anchor = s.p.get("CB_FORCESPEED").or_else(|| s.p.get("CB_GRASS")).unwrap();
+            let btn_res = s.p.get("BTN_RESOLUTION").unwrap();
+            assert_eq!(w.r32(anchor + navigable::DOWN).unwrap(), btn_fps);
+            assert_eq!(w.r32(btn_fps + navigable::UP).unwrap(), anchor);
+            assert_eq!(w.r32(btn_fps + navigable::DOWN).unwrap(), btn_res);
+            assert_eq!(w.r32(btn_res + navigable::UP).unwrap(), btn_fps);
+
+            // Live click cycling, Left/Right stepping, hover description, INI WriteKey, Reinit, and Default reset.
+            let (mut tables, mut log, mut requests, mut options) = (Default::default(), Vec::new(), Vec::new(), ClientOptions::default());
+            let mut cx = OCtx { tables: &mut tables, log: &mut log, requests: &mut requests, options: &mut options };
+            s.opened(&mut w, &mut cx).unwrap();
+            assert_eq!(w.exo_get(gui_menu::text_params(Class::Button, btn_fps)).unwrap(), b"FPS Limit: Unlimited");
+
+            // Hover updates LB_DESC with FPS limit description.
+            s.hovered(&mut w, &mut cx, btn_fps).unwrap();
+            let desc_txt = w.exo_get(gui_menu::text_params(Class::Label, s.desc.label)).unwrap();
+            assert!(String::from_utf8_lossy(&desc_txt).contains("30, 60, 120, 144, or Unlimited"));
+
+            // Click cycles 0 -> 30 -> 60 -> 120 -> 144 -> 0, emitting WriteKey + Reinit every step.
+            for (want_fps, want_label) in [(30, "FPS Limit: 30"), (60, "FPS Limit: 60"), (120, "FPS Limit: 120"), (144, "FPS Limit: 144"), (0, "FPS Limit: Unlimited")] {
+                cx.requests.clear();
+                s.clicked(&mut w, &mut cx, btn_fps).unwrap();
+                assert_eq!(cx.options.fps_limit, want_fps);
+                assert_eq!(w.exo_get(gui_menu::text_params(Class::Button, btn_fps)).unwrap(), want_label.as_bytes());
+                assert!(
+                    cx.requests.iter().any(|r| matches!(r, Request::WriteKey { section, key, value } if section == crate::client_options::REDEMPTION && key == "FpsLimit" && value == &want_fps.to_string())),
+                    "must emit WriteKey FpsLimit={want_fps}"
+                );
+                assert!(cx.requests.iter().any(|r| matches!(r, Request::Reinit)), "must trigger live Reinit on FPS Limit change");
+            }
+
+            // Left arrow when active steps backward (0 -> 144); Default resets back to 0 (Unlimited).
+            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, s.p.panel, &[btn_fps, 0]).unwrap();
+            w.reset_scratch();
+            cx.requests.clear();
+            s.input(&mut w, &mut cx, 0x2f).unwrap();
+            assert_eq!(cx.options.fps_limit, 144);
+            cx.requests.clear();
+            s.clicked(&mut w, &mut cx, s.p.get("BTN_DEFAULT").unwrap()).unwrap();
+            assert_eq!(cx.options.fps_limit, 0);
+            assert_eq!(w.exo_get(gui_menu::text_params(Class::Button, btn_fps)).unwrap(), b"FPS Limit: Unlimited");
+            assert!(cx.requests.iter().any(|r| matches!(r, Request::Reinit)));
+        }
+    }
 }

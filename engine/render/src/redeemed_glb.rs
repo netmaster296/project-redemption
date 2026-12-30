@@ -378,6 +378,8 @@ pub struct GlbMaterial {
     pub metallic_roughness_image: Option<usize>,
     pub occlusion_image: Option<usize>,
     pub emissive_image: Option<usize>,
+    /// Optional `[scroll_u_per_sec, scroll_v_per_sec, pulse_hz, emissive_boost]` from glTF material extras.
+    pub uv_scroll_pulse: [f32; 4],
 }
 
 impl Default for GlbMaterial {
@@ -398,8 +400,25 @@ impl Default for GlbMaterial {
             metallic_roughness_image: None,
             occlusion_image: None,
             emissive_image: None,
+            uv_scroll_pulse: [0.0, 0.0, 0.0, 1.0],
         }
     }
+}
+
+/// Optional articulated lid/door/field transform specification for a glTF node (e.g. `pr_lid`,
+/// `pr_lid_rot_z`, `pr_panel_z`, or any node with `extras.pr_lid == true`) on openable
+/// `ObjectKind::Placeable` `.glb` containers and force cages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlbLidSpec {
+    /// Local rotation axis in KOTOR II `+Z`-up coordinates (unit length).
+    pub hinge_axis: Vec3,
+    /// Signed opening angle in degrees around `hinge_axis` at `t = 1.0` (fully open).
+    pub open_deg: f32,
+    /// Optional local translation offset in meters at `t = 1.0` (e.g. pop-up cylinder cap).
+    pub open_offset: Vec3,
+    /// Optional local non-uniform scale at `t = 1.0` (e.g. `[1.0, 1.0, 0.0]` for retracting
+    /// Telos Force Cage energy fields; collapsed nodes with any axis `< 1e-4` hide cleanly).
+    pub open_scale: Option<Vec3>,
 }
 
 #[derive(Clone, Debug)]
@@ -412,6 +431,7 @@ pub struct GlbNode {
     pub rest_scale: Vec3,
     pub mesh: Option<usize>,
     pub skin: Option<usize>,
+    pub lid: Option<GlbLidSpec>,
 }
 
 #[derive(Clone, Debug)]
@@ -926,9 +946,96 @@ fn parse_nodes(
         if !rest_scale.is_finite() {
             rest_scale = Vec3::ONE;
         }
-        out.push(GlbNode { name, parent: None, children, rest_pos, rest_rot, rest_scale, mesh, skin });
+        let lid = parse_node_lid_spec(&name, n.get("extras"), odyssey_z_up, basis_q);
+        out.push(GlbNode { name, parent: None, children, rest_pos, rest_rot, rest_scale, mesh, skin, lid });
     }
     Ok(out)
+}
+
+fn parse_node_lid_spec(
+    name: &str,
+    extras: Option<&JsonValue>,
+    odyssey_z_up: bool,
+    basis_q: Quat,
+) -> Option<GlbLidSpec> {
+    let lower = name.trim().to_ascii_lowercase();
+    let is_rot_z_panel = lower == "pr_lid_rot_z"
+        || lower.starts_with("pr_lid_rot_z")
+        || lower == "pr_panel_z"
+        || lower.starts_with("pr_panel_z");
+    let is_named_lid = is_rot_z_panel || lower == "pr_lid" || lower.starts_with("pr_lid");
+    let extra_lid = extras
+        .and_then(|e| e.get("pr_lid"))
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    let has_hinge_rot_extra = extras.is_some_and(|e| {
+        e.get("hinge_axis").is_some() || e.get("open_deg").is_some()
+    });
+    let has_open_scale = extras.is_some_and(|e| {
+        e.get("open_scale").is_some() || e.get("pr_open_scale").is_some()
+    });
+    let has_hinge_extra = has_hinge_rot_extra
+        || has_open_scale
+        || extras.is_some_and(|e| e.get("open_offset").is_some());
+    if !is_named_lid && !extra_lid && !has_hinge_extra {
+        return None;
+    }
+
+    let default_axis = if is_rot_z_panel { Vec3::Z } else { Vec3::X };
+    let default_open_deg = if is_rot_z_panel {
+        100.0
+    } else if has_open_scale && !has_hinge_rot_extra {
+        0.0
+    } else {
+        95.0
+    };
+
+    let raw_axis = extras
+        .and_then(|e| json_vec3(e.get("hinge_axis")))
+        .filter(|v| v.is_finite() && v.length_squared() > 1e-8);
+    let hinge_axis = match raw_axis {
+        Some(ax) if odyssey_z_up => ax.normalize(),
+        Some(ax) => (basis_q * ax).normalize_or_zero(),
+        None => default_axis,
+    };
+    let hinge_axis = if hinge_axis.length_squared() > 1e-8 { hinge_axis } else { default_axis };
+
+    let open_deg = extras
+        .and_then(|e| e.get("open_deg"))
+        .and_then(JsonValue::as_f32)
+        .filter(|v| v.is_finite())
+        .unwrap_or(default_open_deg);
+
+    let raw_offset = extras
+        .and_then(|e| json_vec3(e.get("open_offset")))
+        .filter(|v| v.is_finite())
+        .unwrap_or(Vec3::ZERO);
+    let open_offset = if odyssey_z_up { raw_offset } else { basis_q * raw_offset };
+
+    let parse_open_scale_val = |v: &JsonValue| -> Option<Vec3> {
+        if let Some(vec) = json_vec3(Some(v)).filter(|s| s.is_finite()) {
+            return Some(if odyssey_z_up { vec } else { Vec3::new(vec.x, vec.z, vec.y) });
+        }
+        // Also support object schema `pr_open_scale = { axis: "z", closed: 1.0, open: 0.0 }`.
+        let obj = v.as_obj()?;
+        let axis = obj.get("axis").and_then(JsonValue::as_str).unwrap_or("z").trim();
+        let open_val = obj.get("open").and_then(JsonValue::as_f32).filter(|x| x.is_finite()).unwrap_or(0.0);
+        let raw = if axis.eq_ignore_ascii_case("x") {
+            Vec3::new(open_val, 1.0, 1.0)
+        } else if axis.eq_ignore_ascii_case("y") {
+            Vec3::new(1.0, open_val, 1.0)
+        } else {
+            Vec3::new(1.0, 1.0, open_val)
+        };
+        Some(if odyssey_z_up { raw } else { Vec3::new(raw.x, raw.z, raw.y) })
+    };
+    let open_scale = extras.and_then(|e| {
+        e.get("open_scale")
+            .and_then(parse_open_scale_val)
+            .or_else(|| e.get("pr_open_scale").and_then(parse_open_scale_val))
+    });
+
+    Some(GlbLidSpec { hinge_axis, open_deg, open_offset, open_scale })
 }
 
 fn parse_skins(
@@ -975,30 +1082,90 @@ fn parse_images(root: &JsonValue, views: &[BufferViewDef], bin: &[u8]) -> Result
     let Some(arr) = root.get("images").and_then(JsonValue::as_arr) else {
         return Ok(Vec::new());
     };
-    let mut out = Vec::with_capacity(arr.len());
+    enum RawImage<'a> {
+        Slice(&'a [u8]),
+        Owned(Vec<u8>),
+        Placeholder,
+    }
+    let mut raw_items: Vec<RawImage<'_>> = Vec::with_capacity(arr.len());
+    let mut decode_indices: Vec<usize> = Vec::new();
     for (idx, img) in arr.iter().enumerate() {
-        let raw_bytes: Vec<u8> = if let Some(bv_idx) = img.get("bufferView").and_then(JsonValue::as_usize) {
+        if let Some(bv_idx) = img.get("bufferView").and_then(JsonValue::as_usize) {
             let bv = *views.get(bv_idx).ok_or_else(|| format!("image {idx} bufferView {bv_idx} out of bounds"))?;
             let end = bv.byte_offset + bv.byte_length;
             if end > bin.len() {
                 return Err(format!("image {idx} bufferView exceeds BIN chunk"));
             }
-            bin[bv.byte_offset..end].to_vec()
+            raw_items.push(RawImage::Slice(&bin[bv.byte_offset..end]));
+            decode_indices.push(idx);
         } else if let Some(uri) = img.get("uri").and_then(JsonValue::as_str)
             && let Some((_, b64)) = uri.split_once(";base64,")
         {
-            decode_base64(b64)?
+            raw_items.push(RawImage::Owned(decode_base64(b64)?));
+            decode_indices.push(idx);
         } else {
             // Graceful 1x1 white placeholder if an external URI isn't embedded.
-            out.push(GlbImage { width: 1, height: 1, rgba: vec![255, 255, 255, 255] });
-            continue;
-        };
-
-        let decoded = decode_png_rgba(&raw_bytes)
-            .map_err(|e| format!("image {idx} PNG decode failed: {e}"))?;
-        out.push(decoded);
+            raw_items.push(RawImage::Placeholder);
+        }
     }
-    Ok(out)
+
+    if decode_indices.len() <= 1 {
+        let mut out = Vec::with_capacity(raw_items.len());
+        for (idx, item) in raw_items.into_iter().enumerate() {
+            match item {
+                RawImage::Placeholder => out.push(GlbImage { width: 1, height: 1, rgba: vec![255, 255, 255, 255] }),
+                RawImage::Slice(s) => out.push(decode_png_rgba(s).map_err(|e| format!("image {idx} PNG decode failed: {e}"))?),
+                RawImage::Owned(v) => out.push(decode_png_rgba(&v).map_err(|e| format!("image {idx} PNG decode failed: {e}"))?),
+            }
+        }
+        return Ok(out);
+    }
+
+    // Parallelize PNG decompression across images within a GLB (bounded to <= 4 workers per GLB
+    // so nested parallelism under `load_overrides_filtered` scales smoothly without oversubscription).
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = decode_indices.len().min(4);
+    let batches: Vec<Vec<(usize, Result<GlbImage, String>)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let next = &next;
+                let decode_indices = &decode_indices;
+                let raw_items = &raw_items;
+                s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if k >= decode_indices.len() {
+                            break;
+                        }
+                        let idx = decode_indices[k];
+                        let bytes: &[u8] = match &raw_items[idx] {
+                            RawImage::Slice(s) => s,
+                            RawImage::Owned(v) => v.as_slice(),
+                            RawImage::Placeholder => continue,
+                        };
+                        let res = decode_png_rgba(bytes).map_err(|e| format!("image {idx} PNG decode failed: {e}"));
+                        local.push((idx, res));
+                    }
+                    local
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("glb png worker")).collect()
+    });
+
+    let mut out: Vec<Option<GlbImage>> = (0..raw_items.len()).map(|_| None).collect();
+    for (idx, item) in raw_items.iter().enumerate() {
+        if matches!(item, RawImage::Placeholder) {
+            out[idx] = Some(GlbImage { width: 1, height: 1, rgba: vec![255, 255, 255, 255] });
+        }
+    }
+    for batch in batches {
+        for (idx, res) in batch {
+            out[idx] = Some(res?);
+        }
+    }
+    Ok(out.into_iter().map(|o| o.unwrap_or(GlbImage { width: 1, height: 1, rgba: vec![255, 255, 255, 255] })).collect())
 }
 
 fn decode_png_rgba(bytes: &[u8]) -> Result<GlbImage, String> {
@@ -1123,6 +1290,23 @@ fn parse_materials(root: &JsonValue, tex_sources: &[Option<usize>]) -> Vec<GlbMa
         };
         let alpha_cutoff = m.get("alphaCutoff").and_then(JsonValue::as_f32).unwrap_or(0.5);
         let double_sided = m.get("doubleSided").and_then(JsonValue::as_bool).unwrap_or(false);
+        let mut uv_scroll_pulse = [0.0f32, 0.0, 0.0, 1.0];
+        if let Some(extras) = m.get("extras") {
+            if let Some(arr) = extras.get("uv_scroll").and_then(JsonValue::as_arr) {
+                if let Some(u) = arr.first().and_then(JsonValue::as_f32) {
+                    uv_scroll_pulse[0] = u;
+                }
+                if let Some(v) = arr.get(1).and_then(JsonValue::as_f32) {
+                    uv_scroll_pulse[1] = v;
+                }
+            }
+            if let Some(hz) = extras.get("pulse_hz").and_then(JsonValue::as_f32) {
+                uv_scroll_pulse[2] = hz;
+            }
+            if let Some(boost) = extras.get("emissive_boost").and_then(JsonValue::as_f32) {
+                uv_scroll_pulse[3] = boost;
+            }
+        }
         out.push(GlbMaterial {
             name,
             base_color_factor,
@@ -1139,6 +1323,7 @@ fn parse_materials(root: &JsonValue, tex_sources: &[Option<usize>]) -> Vec<GlbMa
             metallic_roughness_image,
             occlusion_image,
             emissive_image,
+            uv_scroll_pulse,
         });
     }
     out
@@ -1469,6 +1654,65 @@ fn json_quat_xyzw(v: Option<&JsonValue>) -> Option<Quat> {
 // 3. Live Skeleton Retargeting + Tier-3 ExtendedRigSolver + 4/5-Link Cloth Sim
 // ============================================================================
 
+/// Resolved opening state of a KOTOR II `ObjectKind::Placeable` container instance,
+/// driving articulated `pr_lid*` nodes cleanly across `close2open` / `open` / `open2close` / `close`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PlaceableLidTarget {
+    /// Transitioning from closed -> open with normalized progress `0.0..=1.0`.
+    Opening(f32),
+    /// Transitioning from open -> closed with remaining openness `1.0..=0.0`.
+    Closing(f32),
+    /// Steady open state (`open` / `on`).
+    Open,
+    /// Steady closed state (`close` / `default` / `off` / idle).
+    Closed,
+}
+
+fn is_container_anim_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("close2open")
+        || name.eq_ignore_ascii_case("open2close")
+        || name.eq_ignore_ascii_case("open")
+        || name.eq_ignore_ascii_case("close")
+        || name.eq_ignore_ascii_case("off2on")
+        || name.eq_ignore_ascii_case("on2off")
+        || name.eq_ignore_ascii_case("on")
+        || name.eq_ignore_ascii_case("off")
+}
+
+/// Resolves the live open/close target for a placeable instance from its active KOTOR II
+/// animation channel (`inst.animations` + `inst.clock`), falling back to `requested_anim`
+/// for containers whose vanilla carrier `.mdl` lacks `close2open`/`open`/`close` (e.g. `plc_bag02`).
+pub(crate) fn resolve_placeable_lid_target(inst: &Instance, requested_anim: Option<&str>) -> PlaceableLidTarget {
+    let active = inst
+        .animations
+        .first()
+        .map(String::as_str)
+        .filter(|n| is_container_anim_name(n))
+        .or_else(|| requested_anim.filter(|n| is_container_anim_name(n)));
+    let Some(name) = active else {
+        return PlaceableLidTarget::Closed;
+    };
+    if name.eq_ignore_ascii_case("close2open") || name.eq_ignore_ascii_case("off2on") {
+        let len = inst
+            .find_anim_scaled(name)
+            .map(|(a, _)| a.length)
+            .filter(|&l| l.is_finite() && l > 0.05)
+            .unwrap_or(0.65);
+        PlaceableLidTarget::Opening((inst.clock / len).clamp(0.0, 1.0))
+    } else if name.eq_ignore_ascii_case("open2close") || name.eq_ignore_ascii_case("on2off") {
+        let len = inst
+            .find_anim_scaled(name)
+            .map(|(a, _)| a.length)
+            .filter(|&l| l.is_finite() && l > 0.05)
+            .unwrap_or(0.65);
+        PlaceableLidTarget::Closing((1.0 - inst.clock / len).clamp(0.0, 1.0))
+    } else if name.eq_ignore_ascii_case("open") || name.eq_ignore_ascii_case("on") {
+        PlaceableLidTarget::Open
+    } else {
+        PlaceableLidTarget::Closed
+    }
+}
+
 /// Zero-allocation per-instance CPU retargeting, Tier-3 bone-control, cloth physics, and skinning state.
 pub struct GlbInstanceState {
     /// Precomputed `(glb_node_idx, k2_node_idx)` bone mapping (excludes cloth-driven chains so
@@ -1484,6 +1728,12 @@ pub struct GlbInstanceState {
     pub ext_rig: ExtendedRigSolver,
     /// Tier-3 4–5 link robe, cape, sleeve, lekku & tendril Verlet cloth solver on the GLB rig.
     pub cloth_sim: RobeClothSim,
+    /// Optional articulated placeable lid/door nodes (`pr_lid*` / `extras.pr_lid`).
+    lid_nodes: Vec<(usize, GlbLidSpec)>,
+    /// Current linear openness `0.0` (closed) ..= `1.0` (open) for articulated container lids.
+    lid_open_t: f32,
+    /// Tracks whether `lid_open_t` has synced to the container's initial spawn state.
+    lid_initialized: bool,
     /// Optional live counter-rotating rotary drill nodes (`r_drill_spin`, `l_drill_spin`).
     r_drill_spin_idx: Option<usize>,
     l_drill_spin_idx: Option<usize>,
@@ -1500,10 +1750,14 @@ pub struct GlbInstanceState {
     /// Scratch buffers (allocated ONCE, zero per-frame allocations!).
     pose_local: Vec<(Vec3, Quat)>,
     pose_scale: Vec<f32>,
+    pose_scale_vec: Vec<Vec3>,
+    node_hidden: Vec<bool>,
     glb_world: Vec<Mat4>,
     glb_world_rot: Vec<Quat>,
     skin_mats: Vec<Mat4>,
-    /// Per-primitive skinned GPU vertex scratch buffers (allocated once).
+    /// True once a pure static rigid prop has synced its rest transforms (skips per-frame FK).
+    static_ready: bool,
+    /// Per-primitive skinned GPU vertex scratch buffers (allocated ONLY for skinned primitives!).
     pub skinned_verts: Vec<Vec<PbrVertex>>,
 }
 
@@ -1541,12 +1795,17 @@ impl GlbInstanceState {
         }
 
         let mut bone_map = vec![None; asset.nodes.len()];
+        let mut lid_nodes = Vec::new();
         let mut root_trans_pair = None;
         let mut r_drill_spin_idx = None;
         let mut l_drill_spin_idx = None;
         let mut r_drill_arm_idx = None;
         let mut l_drill_arm_idx = None;
         for (g_idx, g_node) in asset.nodes.iter().enumerate() {
+            if let Some(spec) = g_node.lid {
+                lid_nodes.push((g_idx, spec));
+                continue;
+            }
             let lower = g_node.name.to_ascii_lowercase();
             if lower == "r_drill_spin" {
                 r_drill_spin_idx = Some(g_idx);
@@ -1591,6 +1850,8 @@ impl GlbInstanceState {
             .iter()
             .map(|n| (n.rest_scale.x + n.rest_scale.y + n.rest_scale.z) / 3.0)
             .collect();
+        let pose_scale_vec: Vec<Vec3> = asset.nodes.iter().map(|n| n.rest_scale).collect();
+        let node_hidden = vec![false; asset.nodes.len()];
         let glb_world = asset.rest_world.clone();
         let glb_world_rot = asset.rest_world_rot.clone();
         let skin_mats = vec![Mat4::IDENTITY; asset.max_skin_joints];
@@ -1599,6 +1860,12 @@ impl GlbInstanceState {
             .primitives
             .iter()
             .map(|p| {
+                let is_skinned = p.skin_idx.is_some()
+                    && p.joints.len() == p.positions.len()
+                    && p.weights.len() == p.positions.len();
+                if !is_skinned {
+                    return Vec::new();
+                }
                 (0..p.positions.len())
                     .map(|v| PbrVertex {
                         position: p.positions[v].to_array(),
@@ -1617,6 +1884,9 @@ impl GlbInstanceState {
             k2_rest_pos,
             ext_rig,
             cloth_sim,
+            lid_nodes,
+            lid_open_t: 0.0,
+            lid_initialized: false,
             r_drill_spin_idx,
             l_drill_spin_idx,
             r_drill_arm_idx,
@@ -1629,16 +1899,52 @@ impl GlbInstanceState {
             drill_still_accum_s: 0.0,
             pose_local,
             pose_scale,
+            pose_scale_vec,
+            node_hidden,
             glb_world,
             glb_world_rot,
             skin_mats,
+            static_ready: false,
             skinned_verts,
         }
     }
 
+    /// Advances the articulated container lid openness `0.0..=1.0` and returns the
+    /// smoothstep-eased openness factor for clean mechanical acceleration & stop.
+    pub(crate) fn step_lid_openness(&mut self, target: PlaceableLidTarget, dt: f32) -> f32 {
+        let dt_safe = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+        if !self.lid_initialized {
+            self.lid_initialized = true;
+            self.lid_open_t = match target {
+                PlaceableLidTarget::Opening(u) | PlaceableLidTarget::Closing(u) => u.clamp(0.0, 1.0),
+                PlaceableLidTarget::Open => 1.0,
+                PlaceableLidTarget::Closed => 0.0,
+            };
+        } else {
+            match target {
+                PlaceableLidTarget::Opening(u) | PlaceableLidTarget::Closing(u) => {
+                    self.lid_open_t = u.clamp(0.0, 1.0);
+                }
+                PlaceableLidTarget::Open => {
+                    if dt_safe > 0.0 {
+                        self.lid_open_t = (self.lid_open_t + dt_safe / 0.45).min(1.0);
+                    }
+                }
+                PlaceableLidTarget::Closed => {
+                    if dt_safe > 0.0 {
+                        self.lid_open_t = (self.lid_open_t - dt_safe / 0.40).max(0.0);
+                    }
+                }
+            }
+        }
+        let u = self.lid_open_t.clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    }
+
     /// Retargets the KOTOR II instance's live evaluated pose onto `asset`'s full extended skeleton,
-    /// runs Tier-3 `ForearmTwist` + `MidSpineSplit` + 4/5-link `RobeClothSim`, and skins all
-    /// primitive vertices in-place with **zero heap allocations**.
+    /// runs Tier-3 `ForearmTwist` + `MidSpineSplit` + 4/5-link `RobeClothSim`, applies articulated
+    /// placeable `pr_lid*` hinge/slide transforms, and skins all primitive vertices in-place with
+    /// **zero heap allocations**.
     pub fn skin_from_instance(
         &mut self,
         asset: &GlbAsset,
@@ -1646,7 +1952,20 @@ impl GlbInstanceState {
         root_world: Mat4,
         dt: f32,
     ) {
-        self.skin_from_model_space(asset, &inst.model_space, root_world, dt);
+        self.skin_from_instance_with_requested(asset, inst, None, root_world, dt);
+    }
+
+    pub fn skin_from_instance_with_requested(
+        &mut self,
+        asset: &GlbAsset,
+        inst: &Instance,
+        requested_anim: Option<&str>,
+        root_world: Mat4,
+        dt: f32,
+    ) {
+        let lid_target = (!self.lid_nodes.is_empty())
+            .then(|| resolve_placeable_lid_target(inst, requested_anim));
+        self.skin_from_model_space_with_lid(asset, &inst.model_space, root_world, dt, lid_target);
     }
 
     /// Pure slice entry point taking the KOTOR II instance's live `model_space` node matrices
@@ -1658,6 +1977,17 @@ impl GlbInstanceState {
         root_world: Mat4,
         dt: f32,
     ) {
+        self.skin_from_model_space_with_lid(asset, k2_model_space, root_world, dt, None);
+    }
+
+    pub(crate) fn skin_from_model_space_with_lid(
+        &mut self,
+        asset: &GlbAsset,
+        k2_model_space: &[Mat4],
+        root_world: Mat4,
+        dt: f32,
+        lid_target: Option<PlaceableLidTarget>,
+    ) {
         let n_nodes = asset.nodes.len();
         if n_nodes == 0 {
             return;
@@ -1668,6 +1998,8 @@ impl GlbInstanceState {
             let nd = &asset.nodes[i];
             self.pose_local[i] = (nd.rest_pos, nd.rest_rot);
             self.pose_scale[i] = (nd.rest_scale.x + nd.rest_scale.y + nd.rest_scale.z) / 3.0;
+            self.pose_scale_vec[i] = nd.rest_scale;
+            self.node_hidden[i] = false;
         }
 
         // 2. Retarget matching animated bones in topological parent-before-child order using
@@ -1791,10 +2123,37 @@ impl GlbInstanceState {
             }
         }
 
+        // 4c. Live articulated placeable container lid/door animation (`pr_lid*` / `extras.pr_lid`).
+        //     Applied in each lid node's local hinge frame (zero per-frame allocations, casts live shadows!).
+        if !self.lid_nodes.is_empty() {
+            let target = lid_target.unwrap_or(PlaceableLidTarget::Closed);
+            let eased = self.step_lid_openness(target, dt);
+            if eased > 1e-5 {
+                for &(idx, spec) in &self.lid_nodes {
+                    let angle = spec.open_deg.to_radians() * eased;
+                    if angle.abs() > 1e-6 {
+                        let dq = Quat::from_axis_angle(spec.hinge_axis, angle);
+                        self.pose_local[idx].1 = (self.pose_local[idx].1 * dq).normalize();
+                    }
+                    if spec.open_offset.length_squared() > 1e-8 {
+                        self.pose_local[idx].0 += spec.open_offset * eased;
+                    }
+                    if let Some(open_scale) = spec.open_scale {
+                        self.pose_scale_vec[idx] = asset.nodes[idx].rest_scale.lerp(open_scale, eased);
+                    }
+                }
+            }
+        }
+
         // 5. Evaluate final GLB model-space FK matrices (zero heap allocations).
         for &g_idx in &asset.walk_order {
             let (lp, lq) = self.pose_local[g_idx];
-            let ls = asset.nodes[g_idx].rest_scale;
+            let ls = self.pose_scale_vec[g_idx];
+            let collapsed = ls.x.abs() < 1e-4 || ls.y.abs() < 1e-4 || ls.z.abs() < 1e-4;
+            let parent_hidden = asset.nodes[g_idx]
+                .parent
+                .is_some_and(|p| self.node_hidden[p]);
+            self.node_hidden[g_idx] = collapsed || parent_hidden;
             let local_m = Mat4::from_scale_rotation_translation(ls, lq, lp);
             self.glb_world[g_idx] = match asset.nodes[g_idx].parent {
                 Some(p) => self.glb_world[p] * local_m,
@@ -1821,45 +2180,116 @@ impl GlbInstanceState {
             }
 
             let dst = &mut self.skinned_verts[prim_idx];
-            for v in 0..prim.positions.len() {
-                let js = prim.joints[v];
-                let ws = prim.weights[v];
-                let p_rest = prim.positions[v];
-                let n_rest = prim.normals[v];
-                let t_rest = prim.tangents[v];
-                let t_xyz = t_rest.truncate();
-
-                let mut pos = Vec3::ZERO;
-                let mut norm = Vec3::ZERO;
-                let mut tang = Vec3::ZERO;
-
-                for k in 0..4 {
-                    let w = ws[k];
-                    if w <= 1e-6 {
-                        continue;
+            let vcount = prim.positions.len();
+            if dst.len() != vcount {
+                continue;
+            }
+            let skin_mats = &self.skin_mats[..jc];
+            if vcount >= 4096 {
+                let threads = std::thread::available_parallelism()
+                    .map_or(4, |n| n.get())
+                    .min(6)
+                    .max(1);
+                let chunk_len = vcount.div_ceil(threads).max(1024);
+                std::thread::scope(|s| {
+                    for (ci, dst_chunk) in dst.chunks_mut(chunk_len).enumerate() {
+                        let start = ci * chunk_len;
+                        let end = start + dst_chunk.len();
+                        let positions = &prim.positions[start..end];
+                        let normals = &prim.normals[start..end];
+                        let tangents = &prim.tangents[start..end];
+                        let joints = &prim.joints[start..end];
+                        let weights = &prim.weights[start..end];
+                        s.spawn(move || {
+                            skin_vertex_range(dst_chunk, positions, normals, tangents, joints, weights, skin_mats);
+                        });
                     }
-                    let j = js[k] as usize;
-                    if j < jc {
-                        let m = &self.skin_mats[j];
-                        pos += m.transform_point3(p_rest) * w;
-                        norm += m.transform_vector3(n_rest) * w;
-                        tang += m.transform_vector3(t_xyz) * w;
-                    }
-                }
-
-                let norm = if norm.length_squared() > 1e-10 { norm.normalize() } else { n_rest };
-                let tang = if tang.length_squared() > 1e-10 { tang.normalize() } else { t_xyz };
-                dst[v].position = pos.to_array();
-                dst[v].normal = norm.to_array();
-                dst[v].tangent = [tang.x, tang.y, tang.z, t_rest.w];
+                });
+            } else {
+                skin_vertex_range(
+                    dst,
+                    &prim.positions,
+                    &prim.normals,
+                    &prim.tangents,
+                    &prim.joints,
+                    &prim.weights,
+                    skin_mats,
+                );
             }
         }
+    }
+
+    /// Returns `true` if this instance has no skinned meshes, no articulated lids, no rotary
+    /// drills, no cloth chains, and no matched animated K2 bones — allowing `prepare_frame` to
+    /// skip per-frame FK updates completely after initial sync.
+    #[inline]
+    pub(crate) fn is_pure_static(&self, asset: &GlbAsset) -> bool {
+        self.lid_nodes.is_empty()
+            && self.r_drill_spin_idx.is_none()
+            && self.l_drill_spin_idx.is_none()
+            && self.cloth_sim.is_empty()
+            && !asset.primitives.iter().any(|p| p.skin_idx.is_some())
+            && self.bone_map.iter().all(Option::is_none)
     }
 
     /// Returns the live model-space transform of GLB node `node_idx` after [`Self::skin_from_instance`].
     #[inline]
     pub fn node_world(&self, node_idx: usize) -> Mat4 {
         self.glb_world.get(node_idx).copied().unwrap_or(Mat4::IDENTITY)
+    }
+
+    /// Returns `true` when `node_idx` (or an ancestor) has been collapsed to zero scale
+    /// (e.g. an open/deactivated force cage energy cylinder with `open_scale: [1, 1, 0]`).
+    #[inline]
+    pub fn node_is_hidden(&self, node_idx: usize) -> bool {
+        self.node_hidden.get(node_idx).copied().unwrap_or(false)
+    }
+}
+
+/// Skins a contiguous slice of PBR vertices against `skin_mats` in-place (used both single-threaded
+/// for small meshes and in parallel `std::thread::scope` chunks for high-poly GLB rigs).
+#[inline]
+fn skin_vertex_range(
+    dst: &mut [PbrVertex],
+    positions: &[Vec3],
+    normals: &[Vec3],
+    tangents: &[Vec4],
+    joints: &[[u32; 4]],
+    weights: &[[f32; 4]],
+    skin_mats: &[Mat4],
+) {
+    let jc = skin_mats.len();
+    for v in 0..dst.len() {
+        let js = joints[v];
+        let ws = weights[v];
+        let p_rest = positions[v];
+        let n_rest = normals[v];
+        let t_rest = tangents[v];
+        let t_xyz = t_rest.truncate();
+
+        let mut pos = Vec3::ZERO;
+        let mut norm = Vec3::ZERO;
+        let mut tang = Vec3::ZERO;
+
+        for k in 0..4 {
+            let w = ws[k];
+            if w <= 1e-6 {
+                continue;
+            }
+            let j = js[k] as usize;
+            if j < jc {
+                let m = &skin_mats[j];
+                pos += m.transform_point3(p_rest) * w;
+                norm += m.transform_vector3(n_rest) * w;
+                tang += m.transform_vector3(t_xyz) * w;
+            }
+        }
+
+        let norm = if norm.length_squared() > 1e-10 { norm.normalize() } else { n_rest };
+        let tang = if tang.length_squared() > 1e-10 { tang.normalize() } else { t_xyz };
+        dst[v].position = pos.to_array();
+        dst[v].normal = norm.to_array();
+        dst[v].tangent = [tang.x, tang.y, tang.z, t_rest.w];
     }
 }
 
@@ -1900,9 +2330,47 @@ struct PbrDrawUniform {
     lights: [PbrLightGpu; MAX_PBR_LIGHTS],
     trauma: [f32; 4],
     wounds: [[f32; 4]; 4],
+    uv_scroll_pulse: [f32; 4],
 }
 
 const _: () = assert!(size_of::<PbrDrawUniform>() as u64 <= PBR_DRAW_STRIDE);
+
+/// Content-addressed key deduplicating identical embedded PNGs across GLB templates
+/// `(width, height, mip_kind_tag, fnv1a_lo, fnv1a_hi)`.
+type TextureContentKey = (u32, u32, u8, u64, u64);
+
+/// Precomputed per-material runtime parameters eliminating per-frame string lowercasing,
+/// material cloning, and redundant texture fetches in `redeemed_pbr.wgsl`.
+#[derive(Clone, Copy, Debug)]
+struct MaterialPrecomputed {
+    base_color_factor: [f32; 4],
+    emissive_factor: [f32; 3],
+    alpha_cutoff: f32,
+    metallic_factor: f32,
+    roughness_factor: f32,
+    /// `0.0` when `normal_image` is absent or collapsed to flat `[128,128,255]`, allowing
+    /// `redeemed_pbr.wgsl` to skip `normal_tex` fetch + TBN multiply in uniform control flow!
+    effective_normal_scale: f32,
+    /// `0.0` when `occlusion_image` is absent or collapsed to `R >= 254`, skipping `occlusion_tex`!
+    effective_occlusion_strength: f32,
+    alpha_mode: GlbAlphaMode,
+    double_sided: bool,
+    skin_sss: f32,
+    pulse_bit: u32,
+    uv_scroll_pulse: [f32; 4],
+}
+
+/// Pre-linearized active scene light computed ONCE per frame (eliminates `N_inst * N_lights` `powf`!).
+#[derive(Clone, Copy, Debug)]
+struct CachedPbrLight {
+    position: Vec3,
+    col_lin: Vec3,
+    lum: f32,
+    k: f32,
+    is_sun: bool,
+    ambient_only: bool,
+    priority_boost: f32,
+}
 
 struct GlbPrimitiveGpu {
     index_buffer: wgpu::Buffer,
@@ -1916,9 +2384,17 @@ struct GlbPrimitiveGpu {
 
 struct GlbGpuTemplate {
     asset: GlbAsset,
-    /// Shared per-material GPU bind groups (textures deduplicated by glTF image index!).
+    /// Shared per-material GPU bind groups (textures deduplicated across ALL GLB templates!).
     material_groups: Vec<wgpu::BindGroup>,
+    /// Precomputed material uniforms & shader gate parameters (zero per-frame clones/lowercase!).
+    material_meta: Vec<MaterialPrecomputed>,
     primitives: Vec<GlbPrimitiveGpu>,
+    /// Precomputed local AABB across all rest primitives (for frustum, shadow-box & ceiling-clip culling).
+    bounds_min: Vec3,
+    bounds_max: Vec3,
+    has_skinned: bool,
+    /// Deduplicated image content keys + VRAM byte counts referenced by this template.
+    image_vram_entries: Vec<(TextureContentKey, usize)>,
 }
 
 struct GlbInstanceGpu {
@@ -1930,37 +2406,240 @@ struct GlbInstanceGpu {
     vertex_buffers: Vec<Option<wgpu::Buffer>>,
 }
 
+#[derive(Clone, Copy)]
 struct PendingPbrDraw {
     instance_idx: usize,
     prim_idx: usize,
     uniform_slot: u32,
+    template_ptr: usize,
     blend: bool,
+    alpha_mask: bool,
     double_sided: bool,
+}
+
+/// Per-frame diagnostic counters for `RedeemedPbrGpu` (used by `PR_PROFILE_FRAME=1`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PbrFrameStats {
+    pub active_instances: usize,
+    pub skinned_instances: usize,
+    pub skinned_verts: usize,
+    pub draws: usize,
+    pub tris: usize,
+    pub shadow_draws: usize,
+    pub shadow_tris: usize,
+    pub unique_templates: usize,
+    pub unique_images: usize,
+    pub image_vram_bytes: usize,
+    pub skin_ms: f64,
+    pub lights_ms: f64,
 }
 
 /// Opt-in Tier-3 `.glb` Cook-Torrance GGX PBR renderer owned by `Gpu` when `--redeemed-pack`
 /// declares `[models]` overrides (`None` in 100% vanilla mode!).
 pub struct RedeemedPbrGpu {
-    opaque_culled: wgpu::RenderPipeline,
-    opaque_twosided: wgpu::RenderPipeline,
-    blend_culled: wgpu::RenderPipeline,
-    blend_twosided: wgpu::RenderPipeline,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    shadow_opaque_layout: wgpu::PipelineLayout,
+    shadow_mask_layout: wgpu::PipelineLayout,
+    samples: u32,
+    /// Lazily compiled PBR pipelines keyed by `(blend, double_sided)` — only variants actually
+    /// used by loaded templates are compiled, in parallel via `std::thread::scope`.
+    pbr_pipelines: HashMap<(bool, bool), wgpu::RenderPipeline>,
+    shadow_opaque: Option<wgpu::RenderPipeline>,
+    shadow_mask: Option<wgpu::RenderPipeline>,
+    shadow_globals_layout: wgpu::BindGroupLayout,
+    shadow_globals_group: Option<wgpu::BindGroup>,
     draw_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     draw_buffer: wgpu::Buffer,
     draw_capacity: u64,
     draw_group: wgpu::BindGroup,
-    white_tex: wgpu::TextureView,
-    flat_normal_tex: wgpu::TextureView,
+    white_tex: Arc<wgpu::TextureView>,
+    flat_normal_tex: Arc<wgpu::TextureView>,
+    /// Cross-GLB content-addressed texture view cache (eliminates ~220 MB duplicate Telos VRAM!).
+    image_view_cache: HashMap<TextureContentKey, Arc<wgpu::TextureView>>,
     templates: HashMap<String, Arc<GlbGpuTemplate>>,
+    /// Reusable lowercase key atoms (`Arc<str>`) matching `templates` keys for zero-alloc per-frame match cache.
+    template_key_atoms: HashMap<String, Arc<str>>,
+    path_cache: HashMap<PathBuf, Arc<GlbGpuTemplate>>,
+    last_overrides: HashMap<String, PathBuf>,
     instances: HashMap<usize, GlbInstanceGpu>,
+    /// Per-frame cached match table populated once by `collect_handled_instances` (zero per-frame allocs).
+    frame_matched: Vec<Option<Arc<str>>>,
+    /// Per-frame visibility flags (`(in_camera, in_shadow)`) for active PBR instances.
+    frame_vis: Vec<(bool, bool)>,
+    /// Pre-linearized active lights cached once per frame for `collect_pbr_lights_cached`.
+    cached_lights: Vec<CachedPbrLight>,
+    /// Reusable scratch string avoiding `Vec<String>` allocations during template key lookup.
+    match_scratch: String,
     draw_list: Vec<PendingPbrDraw>,
+    shadow_draw_list: Vec<PendingPbrDraw>,
     uniform_bytes: Vec<u8>,
     last_scene_time: Option<f32>,
+    last_stats: PbrFrameStats,
+}
+
+fn build_pbr_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+    blend: bool,
+    double_sided: bool,
+) -> wgpu::RenderPipeline {
+    let vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<PbrVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x4,
+            3 => Float32x2
+        ],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("redeemed_pbr"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_pbr"),
+            compilation_options: Default::default(),
+            buffers: std::slice::from_ref(&vertex_layout),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_pbr"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOUR_FORMAT,
+                blend: Some(if blend { wgpu::BlendState::ALPHA_BLENDING } else { wgpu::BlendState::REPLACE }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) },
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: !blend,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn build_pbr_shadow_opaque(
+    device: &wgpu::Device,
+    shadow_opaque_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> wgpu::RenderPipeline {
+    let shadow_vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<PbrVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x4,
+            3 => Float32x2
+        ],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("redeemed_pbr_shadow_opaque"),
+        layout: Some(shadow_opaque_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_pbr_shadow"),
+            compilation_options: Default::default(),
+            buffers: std::slice::from_ref(&shadow_vertex_layout),
+        },
+        fragment: None,
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::sun_shadow::SHADOW_DEPTH_FORMAT,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState {
+                constant: 2,
+                slope_scale: 1.5,
+                clamp: 0.0,
+            },
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn build_pbr_shadow_mask(
+    device: &wgpu::Device,
+    shadow_mask_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> wgpu::RenderPipeline {
+    let shadow_vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<PbrVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x4,
+            3 => Float32x2
+        ],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("redeemed_pbr_shadow_mask"),
+        layout: Some(shadow_mask_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_pbr_shadow_mask"),
+            compilation_options: Default::default(),
+            buffers: std::slice::from_ref(&shadow_vertex_layout),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_pbr_shadow_mask"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::sun_shadow::SHADOW_DEPTH_FORMAT,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState {
+                constant: 2,
+                slope_scale: 1.5,
+                clamp: 0.0,
+            },
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    })
 }
 
 impl RedeemedPbrGpu {
-    /// Creates the PBR pipelines & default textures sharing `Gpu`'s exact `globals_layout` and MSAA `samples`.
+    /// Creates the PBR layouts, shader module & default textures sharing `Gpu`'s exact
+    /// `globals_layout` and MSAA `samples`. Individual render pipelines are compiled lazily
+    /// in parallel only for variants actually used by loaded GLB templates (or via `prewarm`).
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -2007,71 +2686,55 @@ impl RedeemedPbrGpu {
             push_constant_ranges: &[],
         });
 
-        let build_pipe = |blend: bool, double_sided: bool| -> wgpu::RenderPipeline {
-            let vertex_layout = wgpu::VertexBufferLayout {
-                array_stride: size_of::<PbrVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![
-                    0 => Float32x3,
-                    1 => Float32x3,
-                    2 => Float32x4,
-                    3 => Float32x2
-                ],
-            };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("redeemed_pbr"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_pbr"),
-                    compilation_options: Default::default(),
-                    buffers: std::slice::from_ref(&vertex_layout),
+        let shadow_globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("redeemed_pbr_shadow_globals"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(crate::gpu::GLOBALS_BYTE_SIZE as u64),
+                    },
+                    count: None,
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_pbr"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: COLOUR_FORMAT,
-                        blend: Some(if blend { wgpu::BlendState::ALPHA_BLENDING } else { wgpu::BlendState::REPLACE }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) },
-                    ..Default::default()
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: !blend,
-                    depth_compare: wgpu::CompareFunction::LessEqual,
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
-                multiview: None,
-                cache: None,
-            })
-        };
-
-        let opaque_culled = build_pipe(false, false);
-        let opaque_twosided = build_pipe(false, true);
-        let blend_culled = build_pipe(true, false);
-        let blend_twosided = build_pipe(true, true);
+            ],
+        });
+        let shadow_opaque_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("redeemed_pbr_shadow_opaque"),
+            bind_group_layouts: &[&shadow_globals_layout, &draw_layout],
+            push_constant_ranges: &[],
+        });
+        let shadow_mask_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("redeemed_pbr_shadow_mask"),
+            bind_group_layouts: &[&shadow_globals_layout, &draw_layout, &material_layout],
+            push_constant_ranges: &[],
+        });
 
         let draw_capacity = 32;
         let (draw_buffer, draw_group) = create_pbr_draw_buffer(device, &draw_layout, draw_capacity);
 
-        let white_tex = upload_rgba_texture(device, queue, "pbr_white", 1, 1, &[255, 255, 255, 255]);
-        let flat_normal_tex = upload_rgba_texture(device, queue, "pbr_flat_normal", 1, 1, &[128, 128, 255, 255]);
+        let white_tex = Arc::new(upload_rgba_texture(device, queue, "pbr_white", 1, 1, &[255, 255, 255, 255]));
+        let flat_normal_tex = Arc::new(upload_rgba_texture(device, queue, "pbr_flat_normal", 1, 1, &[128, 128, 255, 255]));
 
         Self {
-            opaque_culled,
-            opaque_twosided,
-            blend_culled,
-            blend_twosided,
+            shader,
+            pipeline_layout,
+            shadow_opaque_layout,
+            shadow_mask_layout,
+            samples,
+            pbr_pipelines: HashMap::with_capacity(4),
+            shadow_opaque: None,
+            shadow_mask: None,
+            shadow_globals_layout,
+            shadow_globals_group: None,
             draw_layout,
             material_layout,
             draw_buffer,
@@ -2079,49 +2742,463 @@ impl RedeemedPbrGpu {
             draw_group,
             white_tex,
             flat_normal_tex,
+            image_view_cache: HashMap::new(),
             templates: HashMap::new(),
+            template_key_atoms: HashMap::new(),
+            path_cache: HashMap::new(),
+            last_overrides: HashMap::new(),
             instances: HashMap::new(),
-            draw_list: Vec::with_capacity(32),
+            frame_matched: Vec::new(),
+            frame_vis: Vec::new(),
+            cached_lights: Vec::with_capacity(64),
+            match_scratch: String::with_capacity(64),
+            draw_list: Vec::with_capacity(64),
+            shadow_draw_list: Vec::with_capacity(64),
             uniform_bytes: Vec::with_capacity((draw_capacity * PBR_DRAW_STRIDE) as usize),
             last_scene_time: None,
+            last_stats: PbrFrameStats::default(),
         }
     }
 
-    /// Loads all `.glb` model overrides from `overrides` (lowercase resref -> `.glb` file path).
+    /// Compiles only the requested missing PBR / shadow pipelines concurrently across CPU cores.
+    pub fn ensure_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        pbr_keys: &[(bool, bool)],
+        need_shadow_opaque: bool,
+        need_shadow_mask: bool,
+    ) {
+        let mut missing_pbr: Vec<(bool, bool)> = Vec::new();
+        for &k in pbr_keys {
+            if !self.pbr_pipelines.contains_key(&k) && !missing_pbr.contains(&k) {
+                missing_pbr.push(k);
+            }
+        }
+        let miss_sh_op = need_shadow_opaque && self.shadow_opaque.is_none();
+        let miss_sh_mk = need_shadow_mask && self.shadow_mask.is_none();
+        let total = missing_pbr.len() + usize::from(miss_sh_op) + usize::from(miss_sh_mk);
+        if total == 0 {
+            return;
+        }
+        if total == 1 {
+            if let Some(&(blend, ds)) = missing_pbr.first() {
+                let p = build_pbr_pipeline(device, &self.pipeline_layout, &self.shader, self.samples, blend, ds);
+                self.pbr_pipelines.insert((blend, ds), p);
+            } else if miss_sh_op {
+                self.shadow_opaque = Some(build_pbr_shadow_opaque(device, &self.shadow_opaque_layout, &self.shader));
+            } else if miss_sh_mk {
+                self.shadow_mask = Some(build_pbr_shadow_mask(device, &self.shadow_mask_layout, &self.shader));
+            }
+            return;
+        }
+
+        let pipeline_layout = &self.pipeline_layout;
+        let shadow_opaque_layout = &self.shadow_opaque_layout;
+        let shadow_mask_layout = &self.shadow_mask_layout;
+        let shader = &self.shader;
+        let samples = self.samples;
+        let (built_pbr, built_op, built_mk) = std::thread::scope(|s| {
+            let pbr_handles: Vec<_> = missing_pbr
+                .iter()
+                .map(|&(blend, ds)| {
+                    s.spawn(move || {
+                        ((blend, ds), build_pbr_pipeline(device, pipeline_layout, shader, samples, blend, ds))
+                    })
+                })
+                .collect();
+            let op_h = miss_sh_op.then(|| s.spawn(|| build_pbr_shadow_opaque(device, shadow_opaque_layout, shader)));
+            let mk_h = miss_sh_mk.then(|| s.spawn(|| build_pbr_shadow_mask(device, shadow_mask_layout, shader)));
+            let pbr_out: Vec<_> = pbr_handles
+                .into_iter()
+                .map(|h| h.join().expect("pbr pipeline worker"))
+                .collect();
+            let op_out = op_h.map(|h| h.join().expect("pbr shadow opaque worker"));
+            let mk_out = mk_h.map(|h| h.join().expect("pbr shadow mask worker"));
+            (pbr_out, op_out, mk_out)
+        });
+        for (k, p) in built_pbr {
+            self.pbr_pipelines.insert(k, p);
+        }
+        if let Some(p) = built_op {
+            self.shadow_opaque = Some(p);
+        }
+        if let Some(p) = built_mk {
+            self.shadow_mask = Some(p);
+        }
+    }
+
+    /// Pre-compiles the 3 PBR pipeline variants actually used by `pack/models/*.glb`
+    /// (`opaque_culled`, `opaque_twosided`, `blend_twosided`) + `shadow_opaque` in parallel
+    /// (invoked from background GPU startup so FXC overlaps with CPU `Area::load` + `Scene::build`).
+    pub fn prewarm_startup(&mut self, device: &wgpu::Device) {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let keys: &[(bool, bool)] = if cores >= 8 {
+            &[(false, false), (false, true), (true, true)]
+        } else {
+            &[(false, false), (false, true)]
+        };
+        self.ensure_pipelines(device, keys, true, false);
+    }
+
+    /// Clears active template bindings for a scene with no matching GLB overrides while preserving
+    /// compiled pipelines and parsed `path_cache` across module transitions.
+    pub fn clear_active_overrides(&mut self) {
+        self.templates.clear();
+        self.template_key_atoms.clear();
+        self.instances.clear();
+        self.last_overrides.clear();
+        self.frame_matched.clear();
+        self.frame_vis.clear();
+        self.draw_list.clear();
+        self.shadow_draw_list.clear();
+        self.last_scene_time = None;
+    }
+
+    /// Loads all `.glb` model overrides from `overrides` (lowercase resref -> `.glb` file path),
+    /// deduplicating shared `.glb` files and parsing them in parallel.
     pub fn load_overrides(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         overrides: &HashMap<String, PathBuf>,
     ) {
-        self.templates.clear();
-        self.instances.clear();
-        self.last_scene_time = None;
+        self.load_overrides_filtered_with_shadows(device, queue, overrides, None, true);
+    }
+
+    /// Loads `.glb` overrides filtered to `needed_keys` (or all keys when `None`), deduplicating
+    /// canonical file paths so aliases share one `Arc<GlbGpuTemplate>`, parsing & mip-generating
+    /// uncached `.glb`s in parallel via `std::thread::scope`, compiling only the required PBR
+    /// pipeline variants in parallel, and skipping redundant reloads when unchanged.
+    pub fn load_overrides_filtered(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        overrides: &HashMap<String, PathBuf>,
+        needed_keys: Option<&HashSet<String>>,
+    ) {
+        self.load_overrides_filtered_with_shadows(device, queue, overrides, needed_keys, true);
+    }
+
+    pub fn load_overrides_filtered_with_shadows(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        overrides: &HashMap<String, PathBuf>,
+        needed_keys: Option<&HashSet<String>>,
+        need_shadows: bool,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let timing = crate::planetary_lighting::log_load_timing();
+        let t_start = timing.then(std::time::Instant::now);
+
+        let mut target_map: HashMap<String, PathBuf> = HashMap::new();
         for (resref, path) in overrides {
             let key = resref.trim().to_ascii_lowercase();
-            match GlbAsset::load(path) {
-                Ok(asset) => {
-                    let prim_count = asset.primitives.len();
-                    let bone_count = asset.nodes.len();
-                    let img_count = asset.images.len();
-                    let template = self.upload_template(device, queue, asset);
-                    println!(
-                        "redeemed glb: mounted [{key}] <- {} ({prim_count} prims, {bone_count} bones, {img_count} PNGs)",
-                        path.display()
-                    );
-                    self.templates.insert(key, Arc::new(template));
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(needed) = needed_keys
+                && !needed.contains(&key)
+            {
+                continue;
+            }
+            let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            target_map.insert(key, canon);
+        }
+
+        if target_map == self.last_overrides && self.templates.len() == target_map.len() {
+            if !self.templates.is_empty() {
+                self.ensure_pipelines_for_active_templates(device, need_shadows);
+            }
+            if let Some(t0) = t_start {
+                eprintln!(
+                    "[load-timing] RedeemedPbrGpu::load_overrides_filtered: 0.0ms (diff-skip {} keys)",
+                    target_map.len()
+                );
+                let _ = t0;
+            }
+            return;
+        }
+
+        self.templates.clear();
+        self.template_key_atoms.clear();
+        self.instances.clear();
+        self.frame_matched.clear();
+        self.frame_vis.clear();
+        self.last_scene_time = None;
+
+        // Deduplicate uncached canonical `.glb` paths so shared aliases parse & upload only once.
+        let mut seen_uncached: HashSet<PathBuf> = HashSet::new();
+        let mut to_parse: Vec<(PathBuf, String)> = Vec::new();
+        for (key, canon) in &target_map {
+            if !self.path_cache.contains_key(canon) && seen_uncached.insert(canon.clone()) {
+                to_parse.push((canon.clone(), key.clone()));
+            }
+        }
+        to_parse.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let t_prep = if !to_parse.is_empty() {
+            let next_idx = AtomicUsize::new(0);
+            let workers = std::thread::available_parallelism()
+                .map_or(4, |n| n.get())
+                .min(to_parse.len())
+                .max(1);
+            let compile_base_pbr = !self.pbr_pipelines.contains_key(&(false, false));
+            let compile_base_sh = need_shadows && self.shadow_opaque.is_none();
+            let pipeline_layout = &self.pipeline_layout;
+            let shadow_opaque_layout = &self.shadow_opaque_layout;
+            let shader = &self.shader;
+            let samples = self.samples;
+
+            let (parsed_batches, base_pbr, base_sh): (
+                Vec<Vec<(usize, Result<PreparedGlbUpload, String>)>>,
+                Option<wgpu::RenderPipeline>,
+                Option<wgpu::RenderPipeline>,
+            ) = std::thread::scope(|s| {
+                let pbr_h = compile_base_pbr.then(|| {
+                    s.spawn(|| build_pbr_pipeline(device, pipeline_layout, shader, samples, false, false))
+                });
+                let sh_h = compile_base_sh.then(|| {
+                    s.spawn(|| build_pbr_shadow_opaque(device, shadow_opaque_layout, shader))
+                });
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        let next_idx = &next_idx;
+                        let to_parse = &to_parse;
+                        s.spawn(move || {
+                            let mut local = Vec::new();
+                            loop {
+                                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                                if idx >= to_parse.len() {
+                                    break;
+                                }
+                                local.push((idx, prepare_glb_upload(&to_parse[idx].0)));
+                            }
+                            local
+                        })
+                    })
+                    .collect();
+                let batches = handles
+                    .into_iter()
+                    .map(|h| h.join().expect("glb parse worker"))
+                    .collect();
+                let pbr_pipe = pbr_h.map(|h| h.join().expect("pbr base pipeline worker"));
+                let sh_pipe = sh_h.map(|h| h.join().expect("pbr base shadow worker"));
+                (batches, pbr_pipe, sh_pipe)
+            });
+            if let Some(p) = base_pbr {
+                self.pbr_pipelines.insert((false, false), p);
+            }
+            if let Some(p) = base_sh {
+                self.shadow_opaque = Some(p);
+            }
+            let t_cpu_done = t_start.map(|t| t.elapsed());
+
+            for batch in parsed_batches {
+                for (idx, res) in batch {
+                    let (canon, rep_key) = &to_parse[idx];
+                    match res {
+                        Ok(prepared) => {
+                            let prim_count = prepared.asset.primitives.len();
+                            let bone_count = prepared.asset.nodes.len();
+                            let img_count = prepared.asset.images.len();
+                            let template = Arc::new(self.upload_prepared_template(device, queue, prepared));
+                            println!(
+                                "redeemed glb: mounted [{rep_key}] <- {} ({prim_count} prims, {bone_count} bones, {img_count} PNGs)",
+                                canon.display()
+                            );
+                            self.path_cache.insert(canon.clone(), template);
+                        }
+                        Err(e) => {
+                            eprintln!("redeemed glb: failed loading [{rep_key}] ({}): {e}", canon.display());
+                        }
+                    }
                 }
-                Err(e) => {
-                    eprintln!("redeemed glb: failed loading [{key}] ({}): {e}", path.display());
+            }
+            t_cpu_done
+        } else {
+            None
+        };
+
+        for (key, canon) in &target_map {
+            if let Some(template) = self.path_cache.get(canon) {
+                self.templates.insert(key.clone(), Arc::clone(template));
+                self.template_key_atoms.insert(key.clone(), Arc::<str>::from(key.as_str()));
+            }
+        }
+        self.last_overrides = target_map;
+
+        if !self.templates.is_empty() {
+            self.ensure_pipelines_for_active_templates(device, need_shadows);
+        }
+
+        if let Some(t0) = t_start {
+            let total = t0.elapsed();
+            let cpu_ms = t_prep.map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            eprintln!(
+                "[load-timing] RedeemedPbrGpu::load_overrides_filtered: parsed={} keys={} pipes={} cpu_prep={:.1}ms total={:.1}ms",
+                to_parse.len(),
+                self.templates.len(),
+                self.pbr_pipelines.len(),
+                cpu_ms,
+                total.as_secs_f64() * 1000.0,
+            );
+        }
+    }
+
+    fn ensure_pipelines_for_active_templates(&mut self, device: &wgpu::Device, need_shadows: bool) {
+        let mut pbr_keys: Vec<(bool, bool)> = Vec::new();
+        let mut has_non_blend = false;
+        let mut has_mask = false;
+        for tmpl in self.templates.values() {
+            for prim in &tmpl.primitives {
+                let mat = tmpl.asset.materials.get(prim.material_idx);
+                let (blend, mask, ds) = match mat {
+                    Some(m) => (
+                        m.alpha_mode == GlbAlphaMode::Blend,
+                        m.alpha_mode == GlbAlphaMode::Mask,
+                        m.double_sided,
+                    ),
+                    None => (false, false, false),
+                };
+                if !pbr_keys.contains(&(blend, ds)) {
+                    pbr_keys.push((blend, ds));
+                }
+                if !blend {
+                    has_non_blend = true;
+                }
+                if mask {
+                    has_mask = true;
                 }
             }
         }
+        self.ensure_pipelines(device, &pbr_keys, need_shadows && has_non_blend, need_shadows && has_mask);
+    }
+
+    /// Pre-warms every PBR `GlbInstanceGpu` (skinned VBs + bone maps), `draw_buffer` capacity,
+    /// and all required pipeline variants during `Gpu::load_scene` so spinning the camera 360°
+    /// never triggers lazy per-instance GPU buffer creation or PSO stalls on first frustum entry.
+    pub fn prewarm_scene(&mut self, device: &wgpu::Device, scene: &Scene) {
+        if self.templates.is_empty() {
+            return;
+        }
+        let mut handled = Vec::new();
+        self.collect_handled_instances(scene, &mut handled);
+        let mut total_prims: usize = 0;
+        for inst_idx in 0..scene.instances.len() {
+            let Some(resref_atom) = self.frame_matched.get(inst_idx).and_then(|o| o.clone()) else {
+                continue;
+            };
+            let Some(template) = self.templates.get(resref_atom.as_ref()).cloned() else {
+                continue;
+            };
+            total_prims += template.primitives.len();
+            let inst = &scene.instances[inst_idx];
+            let model_ptr = Rc::as_ptr(&inst.model) as usize;
+            let needs_init = self
+                .instances
+                .get(&inst_idx)
+                .is_none_or(|g| g.resref != resref_atom.as_ref() || g.model_ptr != model_ptr);
+            if needs_init {
+                let state = GlbInstanceState::new(&template.asset, &inst.model, &inst.rest_model);
+                let vertex_buffers = template
+                    .primitives
+                    .iter()
+                    .enumerate()
+                    .map(|(p_idx, prim)| {
+                        if prim.skinned {
+                            Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("redeemed_pbr_skinned_vb"),
+                                contents: bytemuck::cast_slice(&state.skinned_verts[p_idx]),
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                            }))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                self.instances.insert(
+                    inst_idx,
+                    GlbInstanceGpu {
+                        resref: resref_atom.to_string(),
+                        model_ptr,
+                        template,
+                        state,
+                        vertex_buffers,
+                    },
+                );
+            }
+        }
+        let want_cap = ((total_prims * 2 + 64) as u64).next_power_of_two().max(128);
+        if want_cap > self.draw_capacity {
+            self.draw_capacity = want_cap;
+            let (buf, grp) = create_pbr_draw_buffer(device, &self.draw_layout, self.draw_capacity);
+            self.draw_buffer = buf;
+            self.draw_group = grp;
+            let need_bytes = (self.draw_capacity * PBR_DRAW_STRIDE) as usize;
+            if self.uniform_bytes.capacity() < need_bytes {
+                self.uniform_bytes.reserve(need_bytes - self.uniform_bytes.len());
+            }
+        }
+        self.ensure_pipelines_for_active_templates(device, scene.lighting.sun_map_enabled);
     }
 
     /// Returns `true` when at least one Tier-3 `.glb` override is loaded.
     #[inline]
     pub fn has_overrides(&self) -> bool {
         !self.templates.is_empty()
+    }
+
+    /// Returns `true` if `key` (lowercase resref) is already mounted in active `self.templates`.
+    #[inline]
+    pub fn has_template(&self, key: &str) -> bool {
+        self.templates.contains_key(key)
+    }
+
+    /// Lazily mounts a single additional `.glb` override at runtime (e.g. when `phase_c.rs` spawns
+    /// `pr_dist_rift` via `add_sim_placeable` AFTER scene load), reusing `self.path_cache` when
+    /// already parsed and compiling any missing PBR/shadow pipeline variant on demand.
+    pub fn mount_additional_override(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        path: &Path,
+        need_shadows: bool,
+    ) -> bool {
+        let key = key.trim().to_ascii_lowercase();
+        if key.is_empty() || self.templates.contains_key(&key) {
+            return false;
+        }
+        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let template = if let Some(cached) = self.path_cache.get(&canon) {
+            Arc::clone(cached)
+        } else {
+            match prepare_glb_upload(&canon) {
+                Ok(prepared) => {
+                    let prim_count = prepared.asset.primitives.len();
+                    let bone_count = prepared.asset.nodes.len();
+                    let img_count = prepared.asset.images.len();
+                    let uploaded = Arc::new(self.upload_prepared_template(device, queue, prepared));
+                    println!(
+                        "redeemed glb: mounted dynamically [{key}] <- {} ({prim_count} prims, {bone_count} bones, {img_count} PNGs)",
+                        canon.display()
+                    );
+                    self.path_cache.insert(canon.clone(), Arc::clone(&uploaded));
+                    uploaded
+                }
+                Err(e) => {
+                    eprintln!("redeemed glb: failed dynamic mount [{key}] ({}): {e}", canon.display());
+                    return false;
+                }
+            }
+        };
+        self.templates.insert(key.clone(), template);
+        self.template_key_atoms.insert(key.clone(), Arc::<str>::from(key.as_str()));
+        self.last_overrides.insert(key, canon);
+        self.ensure_pipelines_for_active_templates(device, need_shadows);
+        true
     }
 
     /// Returns the matching resref key if `scene.instances[instance_idx]` is overridden by a loaded `.glb`.
@@ -2146,19 +3223,22 @@ impl RedeemedPbrGpu {
             {
                 return None;
             }
-            return match_override_resref(
+            let key = match_override_resref(
                 "",
                 &inst.model.name,
                 &inst.placed.model,
                 |k| self.templates.contains_key(k),
-            );
+            )?;
+            if !is_valid_override_for_instance(&key, inst) {
+                return None;
+            }
+            return Some(key);
         }
-        match_override_resref(
-            &inst.placed.template,
-            &inst.model.name,
-            &inst.placed.model,
-            |k| self.templates.contains_key(k),
-        )
+        let key = match_instance_override_resref(inst, |k| self.templates.contains_key(k))?;
+        if !is_valid_override_for_instance(&key, inst) {
+            return None;
+        }
+        Some(key)
     }
 
     /// Fast check used by `Gpu::render` to hide vanilla 2004 `.mdl` draw items for overridden instances
@@ -2185,23 +3265,163 @@ impl RedeemedPbrGpu {
         false
     }
 
+    /// Zero-allocation lookup of the matching `Arc<str>` key for `inst` reusing `self.match_scratch`.
+    fn lookup_instance_atom(&mut self, scene: &Scene, instance_idx: usize) -> Option<Arc<str>> {
+        if self.templates.is_empty() {
+            return None;
+        }
+        let inst = scene.instances.get(instance_idx)?;
+        if let Some((parent_idx, _)) = inst.attach {
+            if inst.placed.kind == crate::area::ObjectKind::Creature
+                && !scene.gob_flags.hologram(parent_idx)
+                && let Some(parent_key) = self.lookup_instance_atom(scene, parent_idx)
+                && self.templates.get(parent_key.as_ref()).is_some_and(|t| t.asset.includes_head)
+            {
+                return None;
+            }
+            for cand in [inst.model.name.as_str(), inst.placed.model.as_str()] {
+                let t = cand.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                self.match_scratch.clear();
+                self.match_scratch.extend(t.bytes().map(|b| b.to_ascii_lowercase() as char));
+                if let Some(atom) = self.template_key_atoms.get(self.match_scratch.as_str()) {
+                    if is_valid_override_for_instance(atom.as_ref(), inst) {
+                        return Some(Arc::clone(atom));
+                    }
+                    return None;
+                }
+            }
+            return None;
+        }
+        // Root instance priority: placed.template -> "{head}__{texture}" -> placed.texture -> model.name -> placed.model.
+        let try_key = |scratch: &mut String, atoms: &HashMap<String, Arc<str>>, raw: &str| -> Option<Arc<str>> {
+            let t = raw.trim();
+            if t.is_empty() {
+                return None;
+            }
+            scratch.clear();
+            scratch.extend(t.bytes().map(|b| b.to_ascii_lowercase() as char));
+            atoms.get(scratch.as_str()).cloned()
+        };
+        if let Some(atom) = try_key(&mut self.match_scratch, &self.template_key_atoms, &inst.placed.template) {
+            return is_valid_override_for_instance(atom.as_ref(), inst).then_some(atom);
+        }
+        if inst.placed.kind == crate::area::ObjectKind::Creature {
+            let head_t = inst.placed.head.as_deref().map(str::trim).unwrap_or("");
+            let tex_t = inst.placed.texture.as_deref().map(str::trim).unwrap_or("");
+            if !head_t.is_empty() && !tex_t.is_empty() {
+                self.match_scratch.clear();
+                self.match_scratch.extend(head_t.bytes().map(|b| b.to_ascii_lowercase() as char));
+                self.match_scratch.push_str("__");
+                self.match_scratch.extend(tex_t.bytes().map(|b| b.to_ascii_lowercase() as char));
+                if let Some(atom) = self.template_key_atoms.get(self.match_scratch.as_str()) {
+                    return is_valid_override_for_instance(atom.as_ref(), inst).then(|| Arc::clone(atom));
+                }
+            }
+            if !tex_t.is_empty()
+                && let Some(atom) = try_key(&mut self.match_scratch, &self.template_key_atoms, tex_t)
+            {
+                return is_valid_override_for_instance(atom.as_ref(), inst).then_some(atom);
+            }
+        }
+        for cand in [inst.model.name.as_str(), inst.placed.model.as_str()] {
+            if let Some(atom) = try_key(&mut self.match_scratch, &self.template_key_atoms, cand) {
+                return is_valid_override_for_instance(atom.as_ref(), inst).then_some(atom);
+            }
+        }
+        None
+    }
+
+    /// Resolves ALL PBR-handled instances ONCE per frame (zero heap allocations!), populating
+    /// `out[inst_idx] = true` for `Gpu::render` (covering both matched roots and `includes_head`
+    /// attached vanilla head children) and caching matches for `prepare_frame`.
+    pub fn collect_handled_instances(&mut self, scene: &Scene, out: &mut Vec<bool>) {
+        let n = scene.instances.len();
+        out.clear();
+        out.resize(n, false);
+        self.frame_matched.clear();
+        if self.templates.is_empty() {
+            return;
+        }
+        self.frame_matched.resize(n, None);
+        for i in 0..n {
+            if scene.gob_flags.hologram(i) {
+                continue;
+            }
+            if let Some(atom) = self.lookup_instance_atom(scene, i) {
+                out[i] = true;
+                self.frame_matched[i] = Some(atom);
+            }
+        }
+        // Second pass: mark attached vanilla `headhook` Creature children hidden when their
+        // parent body GLB declares `extras.includes_head == true`.
+        for i in 0..n {
+            if out[i] || scene.gob_flags.hologram(i) {
+                continue;
+            }
+            let inst = &scene.instances[i];
+            if inst.placed.kind == crate::area::ObjectKind::Creature
+                && let Some((parent_idx, _)) = inst.attach
+                && let Some(Some(parent_atom)) = self.frame_matched.get(parent_idx)
+                && self.templates.get(parent_atom.as_ref()).is_some_and(|t| t.asset.includes_head)
+            {
+                out[i] = true;
+            }
+        }
+    }
+
     /// Resets per-instance cached states (e.g. after `Gpu::load_scene` on module transition).
     pub fn clear_instances(&mut self) {
         self.instances.clear();
+        self.frame_matched.clear();
+        self.frame_vis.clear();
         self.draw_list.clear();
+        self.shadow_draw_list.clear();
         self.last_scene_time = None;
+        self.last_stats = PbrFrameStats::default();
     }
 
-    /// Skins all visible overridden instances and stages GPU draw uniforms (zero heap allocations in steady state!).
-    pub fn prepare_frame(
+    pub(crate) fn frame_stats(&self) -> PbrFrameStats {
+        let mut s = self.last_stats;
+        let mut seen_ptrs: HashSet<usize> = HashSet::new();
+        let mut seen_imgs: HashSet<TextureContentKey> = HashSet::new();
+        for tmpl in self.templates.values() {
+            let ptr = Arc::as_ptr(tmpl) as usize;
+            if seen_ptrs.insert(ptr) {
+                s.unique_templates += 1;
+                for &(key, vram) in &tmpl.image_vram_entries {
+                    if seen_imgs.insert(key) {
+                        s.unique_images += 1;
+                        s.image_vram_bytes += vram;
+                    }
+                }
+            }
+        }
+        s
+    }
+
+    /// Skins all camera/shadow-visible overridden instances and stages state-sorted main & shadow
+    /// draw lists (zero heap allocations in steady state!).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_frame(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene: &Scene,
         options: &Options,
+        camera_frustum: &crate::gpu::Frustum,
+        sun_frustum: Option<&crate::gpu::Frustum>,
+        interior_clip_z: f32,
+        in_polar_vision: bool,
     ) {
+        let prof = crate::gpu::profile_frame_enabled();
+        let mut stats = PbrFrameStats::default();
         self.draw_list.clear();
+        self.shadow_draw_list.clear();
         if self.templates.is_empty() {
+            self.last_stats = stats;
             return;
         }
 
@@ -2215,29 +3435,73 @@ impl RedeemedPbrGpu {
         let inst_count = scene.instances.len();
         self.instances.retain(|&idx, _| idx < inst_count);
 
-        // First pass: ensure live runtime states exist & skin only VISIBLE overridden instances!
+        // Ensure `frame_matched` is populated even if a caller invoked `prepare_frame` directly.
+        if self.frame_matched.len() != inst_count {
+            let mut dummy = Vec::new();
+            self.collect_handled_instances(scene, &mut dummy);
+        }
+        self.frame_vis.clear();
+        self.frame_vis.resize(inst_count, (false, false));
+
+        // First pass: test `.vis` + camera frustum + sun shadow frustum, initialize & skin ONLY
+        // visible or shadow-casting dynamic instances (skipping static rigid prop FK completely!).
         let mut active_draws: usize = 0;
-        for (inst_idx, inst) in scene.instances.iter().enumerate() {
-            if scene.gob_flags.hologram(inst_idx) {
-                continue;
-            }
-            let Some(resref) = self.matched_resref(scene, inst_idx) else {
+        let interior_shadow = interior_clip_z > 0.001;
+        for inst_idx in 0..inst_count {
+            let Some(resref_atom) = self.frame_matched[inst_idx].clone() else {
                 continue;
             };
+            // Never draw the elevated `261tel` Polar Vision snowscape dome (`[400, 400, 120]`)
+            // while the camera is outside the vision sphere (prevents a giant grey dome from
+            // floating on the Polar Plateau skyline behind the eastern ridge rift).
+            if !in_polar_vision && is_polar_vision_snowscape_resref(resref_atom.as_ref()) {
+                continue;
+            }
+            let inst = &scene.instances[inst_idx];
+            if scene.instance_effectively_hidden(inst_idx) {
+                continue;
+            }
             let top_idx = scene.top_instance(inst_idx);
             let top_inst = scene.instances.get(top_idx);
             let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
             let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
-            if scene.instance_effectively_hidden(inst_idx) || !top_visible {
+            let root_out_of_place = inst.out_of_place || top_inst.is_some_and(|t| t.out_of_place);
+
+            let Some(template) = self.templates.get(resref_atom.as_ref()).cloned() else {
+                continue;
+            };
+            let root_world = resolve_instance_root_world(scene, inst_idx);
+            let (in_camera, in_shadow) = if root_out_of_place {
+                (top_visible, sun_frustum.is_some())
+            } else {
+                let pad = if template.has_skinned { 0.85 } else { 0.15 };
+                let (wc, wr, wz_min, _) = crate::gpu::Frustum::transform_bounds_sphere(
+                    root_world,
+                    template.bounds_min,
+                    template.bounds_max,
+                    pad,
+                );
+                let room_vis_ok = force_vis || !scene.part_culled(inst_idx, true);
+                let vis_ok = top_visible && room_vis_ok;
+                let cam_ok = vis_ok && camera_frustum.intersects_sphere(wc, wr);
+                let sh_ok = sun_frustum.is_some_and(|sf| {
+                    (!interior_shadow || room_vis_ok)
+                        && sf.intersects_sphere(wc, wr)
+                        && (!interior_shadow || wz_min <= interior_clip_z + 0.15)
+                });
+                (cam_ok, sh_ok)
+            };
+            if !in_camera && !in_shadow {
                 continue;
             }
+            self.frame_vis[inst_idx] = (in_camera, in_shadow);
+
             let model_ptr = Rc::as_ptr(&inst.model) as usize;
             let needs_init = self
                 .instances
                 .get(&inst_idx)
-                .is_none_or(|g| g.resref != resref || g.model_ptr != model_ptr);
+                .is_none_or(|g| g.resref != resref_atom.as_ref() || g.model_ptr != model_ptr);
             if needs_init {
-                let template = Arc::clone(&self.templates[&resref]);
                 let state = GlbInstanceState::new(&template.asset, &inst.model, &inst.rest_model);
                 let vertex_buffers = template
                     .primitives
@@ -2257,25 +3521,54 @@ impl RedeemedPbrGpu {
                     .collect();
                 self.instances.insert(
                     inst_idx,
-                    GlbInstanceGpu { resref, model_ptr, template, state, vertex_buffers },
+                    GlbInstanceGpu {
+                        resref: resref_atom.to_string(),
+                        model_ptr,
+                        template,
+                        state,
+                        vertex_buffers,
+                    },
                 );
             }
 
-            let root_world = resolve_instance_root_world(scene, inst_idx);
+            let requested_anim = scene.requested_anim(inst_idx);
             let gpu_inst = self.instances.get_mut(&inst_idx).expect("just inserted");
-            gpu_inst.state.skin_from_instance(&gpu_inst.template.asset, inst, root_world, dt);
-
+            let is_static = gpu_inst.state.is_pure_static(&gpu_inst.template.asset);
+            if !is_static || !gpu_inst.state.static_ready {
+                let t_skin = prof.then(std::time::Instant::now);
+                gpu_inst.state.skin_from_instance_with_requested(
+                    &gpu_inst.template.asset,
+                    inst,
+                    requested_anim,
+                    root_world,
+                    dt,
+                );
+                if is_static {
+                    gpu_inst.state.static_ready = true;
+                }
+                if let Some(t0) = t_skin {
+                    stats.skin_ms += t0.elapsed().as_secs_f64() * 1000.0;
+                }
+            }
+            stats.active_instances += 1;
+            let mut inst_skinned = false;
             for (p_idx, prim) in gpu_inst.template.primitives.iter().enumerate() {
                 if prim.skinned
                     && let Some(vb) = &gpu_inst.vertex_buffers[p_idx]
                 {
+                    inst_skinned = true;
+                    stats.skinned_verts += gpu_inst.state.skinned_verts[p_idx].len();
                     queue.write_buffer(vb, 0, bytemuck::cast_slice(&gpu_inst.state.skinned_verts[p_idx]));
                 }
                 active_draws += 1;
             }
+            if inst_skinned {
+                stats.skinned_instances += 1;
+            }
         }
 
         if active_draws == 0 {
+            self.last_stats = stats;
             return;
         }
 
@@ -2290,76 +3583,110 @@ impl RedeemedPbrGpu {
         let byte_len = (active_draws as u64 * PBR_DRAW_STRIDE) as usize;
         self.uniform_bytes.resize(byte_len, 0);
 
+        // Pre-linearize all active lights ONCE per frame (instead of per-instance powf(1.8)!).
+        fill_cached_pbr_lights(scene, &mut self.cached_lights);
+
         let fog_bit = if scene.lighting.fog_on && options.fog != FogMode::Off { 1u32 } else { 0u32 };
         let base_amb = Vec3::from(scene.lighting.dyn_ambient).max(Vec3::splat(0.14));
         let amb_lin = kotor_colour_to_linear(base_amb);
-        // Stronger sky-to-ground hemisphere separation grounds custom `.glb` props & bosses in
-        // KOTOR II rooms instead of washing them out with flat uniform fill.
         let hemi_sky = amb_lin * Vec3::new(1.10, 1.12, 1.15);
         let hemi_ground = amb_lin * Vec3::new(0.58, 0.55, 0.52);
 
         let mut slot = 0u32;
-        for (inst_idx, inst) in scene.instances.iter().enumerate() {
-            let top_idx = scene.top_instance(inst_idx);
-            let top_inst = scene.instances.get(top_idx);
-            let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
-            let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
-            if scene.instance_effectively_hidden(inst_idx) || !top_visible || scene.gob_flags.hologram(inst_idx) {
+        for inst_idx in 0..inst_count {
+            let (in_camera, in_shadow) = self.frame_vis[inst_idx];
+            if !in_camera && !in_shadow {
                 continue;
             }
             let Some(gpu_inst) = self.instances.get(&inst_idx) else {
                 continue;
             };
+            let inst = &scene.instances[inst_idx];
             let root_world = resolve_instance_root_world(scene, inst_idx);
-            let torso_center = root_world.w_axis.truncate() + Vec3::Z * 1.0;
-            let (gpu_lights, light_count) = collect_pbr_lights(scene, torso_center);
+            let (gpu_lights, light_count) = if in_camera {
+                let torso_center = root_world.w_axis.truncate() + Vec3::Z * 1.0;
+                let t_lights = prof.then(std::time::Instant::now);
+                let res = collect_pbr_lights_cached(&self.cached_lights, torso_center);
+                if let Some(t0) = t_lights {
+                    stats.lights_ms += t0.elapsed().as_secs_f64() * 1000.0;
+                }
+                res
+            } else {
+                ([PbrLightGpu::zeroed(); MAX_PBR_LIGHTS], 0)
+            };
+
+            let tweak_factor = if !gpu_inst.resref.starts_with("pr_")
+                && inst.placed.kind == crate::area::ObjectKind::Placeable
+                && let Some(tweak) = inst.placed.tweak_colour
+                && is_ambient_dimming_tweak(tweak)
+            {
+                Some(ambient_dimming_tweak_linear_factor(tweak))
+            } else {
+                None
+            };
+            let wounds = {
+                let mut w = inst.trauma.wounds;
+                if inst.trauma.is_head < 0.5
+                    && let Some(sev) = inst.severed_limb.as_ref()
+                    && let Some(ms) = inst.model_space.get(sev.stump_bone)
+                {
+                    let p = ms.w_axis.truncate();
+                    w[0] = [p.x, p.y, p.z, -0.18];
+                }
+                w
+            };
+            let template_ptr = Arc::as_ptr(&gpu_inst.template) as usize;
+            let is_nar = gpu_inst.resref.starts_with("pr_nar_");
 
             for (p_idx, prim) in gpu_inst.template.primitives.iter().enumerate() {
-                let mat = gpu_inst
+                if !prim.skinned && gpu_inst.state.node_is_hidden(prim.node_idx) {
+                    continue;
+                }
+                let meta = gpu_inst
                     .template
-                    .asset
-                    .materials
+                    .material_meta
                     .get(prim.material_idx)
-                    .cloned()
-                    .unwrap_or_default();
+                    .copied()
+                    .unwrap_or(DEFAULT_MATERIAL_META);
+                let is_blend = meta.alpha_mode == GlbAlphaMode::Blend;
+                if !in_camera && is_blend {
+                    continue;
+                }
                 let model_mat = if prim.skinned {
                     root_world
                 } else {
                     root_world * gpu_inst.state.node_world(prim.node_idx)
                 };
-                let alpha_cutoff = match mat.alpha_mode {
-                    GlbAlphaMode::Mask => mat.alpha_cutoff,
-                    _ => -1.0,
-                };
-                let skin_sss = material_skin_sss_weight(&mat.name);
-                // Gate the 2.8 Hz furnace-heart HDR emissive pulse strictly to Furnace Boss
-                // materials (`furnace` / `magma` / `lava`) so HoloNet kiosks, bazaar stalls,
-                // swoop terminals, and stages emit steady, grounded hardware light.
-                let mat_lower = mat.name.to_ascii_lowercase();
-                let pulse_bit = if mat_lower.contains("furnace") || mat_lower.contains("magma") || mat_lower.contains("lava") {
-                    2u32
+                let mut base_color = meta.base_color_factor;
+                if let Some(tf) = tweak_factor {
+                    base_color[0] *= tf[0];
+                    base_color[1] *= tf[1];
+                    base_color[2] *= tf[2];
+                }
+                let uv_scroll_pulse = if is_nar && meta.uv_scroll_pulse == [0.0, 0.0, 0.0, 1.0] {
+                    resolve_nar_uv_scroll_pulse(&gpu_inst.resref, meta.emissive_factor, meta.alpha_mode)
                 } else {
-                    0u32
+                    meta.uv_scroll_pulse
                 };
-                let hemi_flags = (fog_bit | pulse_bit) as f32;
+                let hemi_flags = (fog_bit | meta.pulse_bit) as f32;
                 let uniform = PbrDrawUniform {
                     model: model_mat.to_cols_array_2d(),
-                    base_color: mat.base_color_factor,
+                    base_color,
                     emissive_alpha: [
-                        mat.emissive_factor[0],
-                        mat.emissive_factor[1],
-                        mat.emissive_factor[2],
-                        alpha_cutoff,
+                        meta.emissive_factor[0],
+                        meta.emissive_factor[1],
+                        meta.emissive_factor[2],
+                        meta.alpha_cutoff,
                     ],
                     pbr_params: [
-                        mat.metallic_factor,
-                        mat.roughness_factor,
-                        mat.normal_scale,
-                        mat.occlusion_strength,
+                        meta.metallic_factor,
+                        meta.roughness_factor,
+                        meta.effective_normal_scale,
+                        meta.effective_occlusion_strength,
                     ],
                     ambient_info: [amb_lin.x, amb_lin.y, amb_lin.z, light_count as f32],
                     hemi_sky: [hemi_sky.x, hemi_sky.y, hemi_sky.z, hemi_flags],
-                    hemi_ground: [hemi_ground.x, hemi_ground.y, hemi_ground.z, skin_sss],
+                    hemi_ground: [hemi_ground.x, hemi_ground.y, hemi_ground.z, meta.skin_sss],
                     lights: gpu_lights,
                     trauma: [
                         inst.trauma.blood,
@@ -2367,54 +3694,181 @@ impl RedeemedPbrGpu {
                         inst.trauma.burn,
                         inst.trauma.is_head,
                     ],
-                    wounds: {
-                        let mut w = inst.trauma.wounds;
-                        if inst.trauma.is_head < 0.5
-                            && let Some(sev) = inst.severed_limb.as_ref()
-                            && let Some(ms) = inst.model_space.get(sev.stump_bone)
-                        {
-                            let p = ms.w_axis.truncate();
-                            w[0] = [p.x, p.y, p.z, -0.18];
-                        }
-                        w
-                    },
+                    wounds,
+                    uv_scroll_pulse,
                 };
                 let dst_off = slot as usize * PBR_DRAW_STRIDE as usize;
                 self.uniform_bytes[dst_off..dst_off + size_of::<PbrDrawUniform>()]
                     .copy_from_slice(bytemuck::bytes_of(&uniform));
-                self.draw_list.push(PendingPbrDraw {
+                let draw_rec = PendingPbrDraw {
                     instance_idx: inst_idx,
                     prim_idx: p_idx,
                     uniform_slot: slot,
-                    blend: mat.alpha_mode == GlbAlphaMode::Blend,
-                    double_sided: mat.double_sided,
-                });
+                    template_ptr,
+                    blend: is_blend,
+                    alpha_mask: meta.alpha_mode == GlbAlphaMode::Mask,
+                    double_sided: meta.double_sided,
+                };
+                let tris = (prim.index_count / 3) as usize;
+                if in_camera {
+                    self.draw_list.push(draw_rec);
+                    stats.draws += 1;
+                    stats.tris += tris;
+                }
+                if in_shadow && !is_blend {
+                    self.shadow_draw_list.push(draw_rec);
+                    stats.shadow_draws += 1;
+                    stats.shadow_tris += tris;
+                }
                 slot += 1;
             }
         }
+        self.last_stats = stats;
 
-        // Draw opaque/masked primitives before alpha-blended primitives for clean depth occlusion.
-        self.draw_list.sort_by_key(|d| d.blend);
-        queue.write_buffer(&self.draw_buffer, 0, &self.uniform_bytes[..byte_len]);
+        // Sort main draws by (blend, double_sided, template_ptr, prim_idx) and shadow draws by
+        // (alpha_mask, template_ptr, prim_idx) to minimize pipeline, texture, and VB/IB binds!
+        self.draw_list.sort_unstable_by_key(|d| (d.blend, d.double_sided, d.template_ptr, d.prim_idx));
+        self.shadow_draw_list.sort_unstable_by_key(|d| (d.alpha_mask, d.template_ptr, d.prim_idx));
+        let upload_bytes = (slot as u64 * PBR_DRAW_STRIDE) as usize;
+        if upload_bytes > 0 {
+            queue.write_buffer(&self.draw_buffer, 0, &self.uniform_bytes[..upload_bytes]);
+        }
+
+        // Ensure every pipeline variant actually referenced by `self.draw_list` / `shadow_draw_list` is compiled.
+        let mut need_sh_op = false;
+        let mut need_sh_mk = false;
+        let mut missing_any = false;
+        for d in &self.draw_list {
+            if !self.pbr_pipelines.contains_key(&(d.blend, d.double_sided)) {
+                missing_any = true;
+            }
+        }
+        for d in &self.shadow_draw_list {
+            if d.alpha_mask {
+                need_sh_mk = true;
+                if self.shadow_mask.is_none() {
+                    missing_any = true;
+                }
+            } else {
+                need_sh_op = true;
+                if self.shadow_opaque.is_none() {
+                    missing_any = true;
+                }
+            }
+        }
+        if missing_any {
+            let keys: Vec<(bool, bool)> = self.draw_list.iter().map(|d| (d.blend, d.double_sided)).collect();
+            self.ensure_pipelines(device, &keys, need_sh_op, need_sh_mk);
+        }
     }
 
-    /// Draws all staged Tier-3 PBR character primitives inside `Gpu::render`'s main scene render pass.
+    /// Binds `Gpu`'s `globals_buffer` and `tex_sampler` (without `sun_shadow_tex`) for Pass 0
+    /// directional shadow depth rendering.
+    pub fn bind_shadow_globals(
+        &mut self,
+        device: &wgpu::Device,
+        globals_buffer: &wgpu::Buffer,
+        tex_sampler: &wgpu::Sampler,
+    ) {
+        self.shadow_globals_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("redeemed_pbr_shadow_globals"),
+            layout: &self.shadow_globals_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(tex_sampler) },
+            ],
+        }));
+    }
+
+    /// Casts Pass 0 directional sunlight shadows for all shadow-frustum-visible opaque & alpha-masked `.glb` primitives.
+    pub fn draw_shadow<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if self.shadow_draw_list.is_empty() {
+            return;
+        }
+        let Some(shadow_globals) = &self.shadow_globals_group else {
+            return;
+        };
+        pass.set_bind_group(0, shadow_globals, &[]);
+        let mut last_mask: Option<bool> = None;
+        let mut last_mat_ptr: usize = 0;
+        let mut last_vb_ptr: usize = 0;
+        let mut last_ib_ptr: usize = 0;
+        for d in &self.shadow_draw_list {
+            let Some(gpu_inst) = self.instances.get(&d.instance_idx) else {
+                continue;
+            };
+            let prim = &gpu_inst.template.primitives[d.prim_idx];
+            if prim.index_count == 0 {
+                continue;
+            }
+            let vb = if prim.skinned {
+                match &gpu_inst.vertex_buffers[d.prim_idx] {
+                    Some(b) => b,
+                    None => continue,
+                }
+            } else {
+                match &prim.static_vertex_buffer {
+                    Some(b) => b,
+                    None => continue,
+                }
+            };
+            if last_mask != Some(d.alpha_mask) {
+                let Some(pipe) = (if d.alpha_mask { self.shadow_mask.as_ref() } else { self.shadow_opaque.as_ref() }) else {
+                    continue;
+                };
+                pass.set_pipeline(pipe);
+                last_mask = Some(d.alpha_mask);
+            }
+            pass.set_bind_group(1, &self.draw_group, &[(d.uniform_slot as u64 * PBR_DRAW_STRIDE) as u32]);
+            if d.alpha_mask {
+                let mat_group = &gpu_inst.template.material_groups
+                    [prim.material_idx.min(gpu_inst.template.material_groups.len() - 1)];
+                let mat_ptr = mat_group as *const wgpu::BindGroup as usize;
+                if mat_ptr != last_mat_ptr {
+                    pass.set_bind_group(2, mat_group, &[]);
+                    last_mat_ptr = mat_ptr;
+                }
+            }
+            let vb_ptr = vb as *const wgpu::Buffer as usize;
+            if vb_ptr != last_vb_ptr {
+                pass.set_vertex_buffer(0, vb.slice(..));
+                last_vb_ptr = vb_ptr;
+            }
+            let ib_ptr = &prim.index_buffer as *const wgpu::Buffer as usize;
+            if ib_ptr != last_ib_ptr {
+                pass.set_index_buffer(prim.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                last_ib_ptr = ib_ptr;
+            }
+            pass.draw_indexed(0..prim.index_count, 0, 0..1);
+        }
+    }
+
+    /// Draws all staged camera-visible Tier-3 PBR primitives inside `Gpu::render`'s main scene render pass.
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, globals_group: &'a wgpu::BindGroup) {
         if self.draw_list.is_empty() {
             return;
         }
         pass.set_bind_group(0, globals_group, &[]);
+        let mut last_pipe_key: Option<(bool, bool)> = None;
+        let mut last_mat_ptr: usize = 0;
+        let mut last_vb_ptr: usize = 0;
+        let mut last_ib_ptr: usize = 0;
         for d in &self.draw_list {
             let Some(gpu_inst) = self.instances.get(&d.instance_idx) else {
                 continue;
             };
             let prim = &gpu_inst.template.primitives[d.prim_idx];
-            let pipeline = match (d.blend, d.double_sided) {
-                (false, false) => &self.opaque_culled,
-                (false, true) => &self.opaque_twosided,
-                (true, false) => &self.blend_culled,
-                (true, true) => &self.blend_twosided,
-            };
+            if prim.index_count == 0 {
+                continue;
+            }
+            let pipe_key = (d.blend, d.double_sided);
+            if last_pipe_key != Some(pipe_key) {
+                let Some(pipeline) = self.pbr_pipelines.get(&pipe_key) else {
+                    continue;
+                };
+                pass.set_pipeline(pipeline);
+                last_pipe_key = Some(pipe_key);
+            }
             let vb = if prim.skinned {
                 match &gpu_inst.vertex_buffers[d.prim_idx] {
                     Some(b) => b,
@@ -2428,69 +3882,64 @@ impl RedeemedPbrGpu {
             };
             let mat_group = &gpu_inst.template.material_groups
                 [prim.material_idx.min(gpu_inst.template.material_groups.len() - 1)];
-
-            pass.set_pipeline(pipeline);
+            let mat_ptr = mat_group as *const wgpu::BindGroup as usize;
             pass.set_bind_group(1, &self.draw_group, &[(d.uniform_slot as u64 * PBR_DRAW_STRIDE) as u32]);
-            pass.set_bind_group(2, mat_group, &[]);
-            pass.set_vertex_buffer(0, vb.slice(..));
-            pass.set_index_buffer(prim.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            if mat_ptr != last_mat_ptr {
+                pass.set_bind_group(2, mat_group, &[]);
+                last_mat_ptr = mat_ptr;
+            }
+            let vb_ptr = vb as *const wgpu::Buffer as usize;
+            if vb_ptr != last_vb_ptr {
+                pass.set_vertex_buffer(0, vb.slice(..));
+                last_vb_ptr = vb_ptr;
+            }
+            let ib_ptr = &prim.index_buffer as *const wgpu::Buffer as usize;
+            if ib_ptr != last_ib_ptr {
+                pass.set_index_buffer(prim.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                last_ib_ptr = ib_ptr;
+            }
             pass.draw_indexed(0..prim.index_count, 0, 0..1);
         }
     }
 
-    fn upload_template(
-        &self,
+    fn upload_prepared_template(
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        asset: GlbAsset,
+        prepared: PreparedGlbUpload,
     ) -> GlbGpuTemplate {
-        // Classify each embedded image so mipmaps downsample in the physically correct space
-        // (linear-light sRGB for color, unit-renormalized tangent vectors for normals, linear for ORM).
-        let mut image_kinds = vec![TextureMipKind::SrgbColor; asset.images.len()];
-        for mat in &asset.materials {
-            if let Some(i) = mat.normal_image
-                && let Some(k) = image_kinds.get_mut(i)
-            {
-                *k = TextureMipKind::TangentNormal;
-            }
-            if let Some(i) = mat.metallic_roughness_image
-                && let Some(k) = image_kinds.get_mut(i)
-            {
-                *k = TextureMipKind::LinearData;
-            }
-            if let Some(i) = mat.occlusion_image
-                && let Some(k) = image_kinds.get_mut(i)
-            {
-                *k = TextureMipKind::LinearData;
-            }
-        }
-
-        // Upload each embedded PNG ONCE with a full mipmap chain (eliminates gameplay shimmer/aliasing!).
-        let image_views: Vec<wgpu::TextureView> = asset
-            .images
-            .iter()
-            .enumerate()
-            .map(|(idx, img)| {
-                upload_rgba_texture_mipmapped(
+        let PreparedGlbUpload { mut asset, images: prepared_images } = prepared;
+        // Deduplicate every embedded PNG by `(w, h, mip_kind, 128-bit content hash)` across ALL
+        // GLB templates (eliminating ~220 MB duplicate Telos VRAM + thrashing L2 texture cache!).
+        let mut image_views: Vec<Arc<wgpu::TextureView>> = Vec::with_capacity(prepared_images.len());
+        let mut image_vram_entries: Vec<(TextureContentKey, usize)> = Vec::with_capacity(prepared_images.len());
+        let mut image_const_rgba: Vec<Option<[u8; 4]>> = Vec::with_capacity(prepared_images.len());
+        for (idx, pimg) in prepared_images.iter().enumerate() {
+            image_const_rgba.push(pimg.constant_rgba);
+            image_vram_entries.push((pimg.key, pimg.vram_bytes));
+            let view = if let Some(cached) = self.image_view_cache.get(&pimg.key) {
+                Arc::clone(cached)
+            } else {
+                let uploaded = Arc::new(upload_precomputed_mips(
                     device,
                     queue,
                     &format!("pbr_{}_img{idx}", asset.name),
-                    img.width.max(1),
-                    img.height.max(1),
-                    &img.rgba,
-                    image_kinds[idx],
-                )
-            })
-            .collect();
+                    &pimg.mips,
+                ));
+                self.image_view_cache.insert(pimg.key, Arc::clone(&uploaded));
+                uploaded
+            };
+            image_views.push(view);
+        }
 
         let make_mat_group = |mat: &GlbMaterial| -> wgpu::BindGroup {
             let pick = |img_idx: Option<usize>, fallback: &'static str| -> &wgpu::TextureView {
                 img_idx
                     .and_then(|i| image_views.get(i))
-                    .unwrap_or(if fallback == "normal" { &self.flat_normal_tex } else { &self.white_tex })
+                    .map(|v| &**v)
+                    .unwrap_or(if fallback == "normal" { &*self.flat_normal_tex } else { &*self.white_tex })
             };
             // Follow glTF 2.0 spec strictly: when `occlusionTexture` is omitted, AO = 1.0 (white_tex).
-            // Never fall back to `metallicRoughnessTexture` (whose unused R channel is often 0.0!).
             let occ_idx = mat.occlusion_image;
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(&mat.name),
@@ -2522,22 +3971,51 @@ impl RedeemedPbrGpu {
 
         let mut material_groups: Vec<wgpu::BindGroup> =
             asset.materials.iter().map(make_mat_group).collect();
+        let mut material_meta: Vec<MaterialPrecomputed> = asset
+            .materials
+            .iter()
+            .map(|mat| precompute_material_meta(mat, &image_const_rgba))
+            .collect();
         if material_groups.is_empty() {
-            material_groups.push(make_mat_group(&GlbMaterial::default()));
+            let def = GlbMaterial::default();
+            material_groups.push(make_mat_group(&def));
+            material_meta.push(precompute_material_meta(&def, &image_const_rgba));
         }
+
+        // Compute tight template rest AABB across all primitives (in template root space) BEFORE
+        // releasing static CPU vertex buffers!
+        let mut bounds_min = Vec3::splat(f32::MAX);
+        let mut bounds_max = Vec3::splat(f32::MIN);
+        let mut any_verts = false;
+        let mut has_skinned = false;
 
         let primitives = asset
             .primitives
-            .iter()
+            .iter_mut()
             .map(|p| {
                 let skinned = p.skin_idx.is_some()
                     && p.joints.len() == p.positions.len()
                     && p.weights.len() == p.positions.len();
+                if skinned {
+                    has_skinned = true;
+                }
+                let node_xf = if skinned {
+                    Mat4::IDENTITY
+                } else {
+                    asset.rest_world.get(p.node_idx).copied().unwrap_or(Mat4::IDENTITY)
+                };
+                for &pos in &p.positions {
+                    let wp = node_xf.transform_point3(pos);
+                    bounds_min = bounds_min.min(wp);
+                    bounds_max = bounds_max.max(wp);
+                    any_verts = true;
+                }
                 let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("redeemed_pbr_ib"),
                     contents: bytemuck::cast_slice(&p.indices),
                     usage: wgpu::BufferUsages::INDEX,
                 });
+                let index_count = p.indices.len() as u32;
                 let static_vertex_buffer = if !skinned {
                     let verts: Vec<PbrVertex> = (0..p.positions.len())
                         .map(|v| PbrVertex {
@@ -2547,17 +4025,30 @@ impl RedeemedPbrGpu {
                             uv0: p.uvs[v],
                         })
                         .collect();
+                    // Drop static primitive CPU geometry arrays now that immutable GPU buffers hold them.
+                    p.positions.clear();
+                    p.positions.shrink_to_fit();
+                    p.normals.clear();
+                    p.normals.shrink_to_fit();
+                    p.tangents.clear();
+                    p.tangents.shrink_to_fit();
+                    p.uvs.clear();
+                    p.uvs.shrink_to_fit();
+                    p.indices.clear();
+                    p.indices.shrink_to_fit();
                     Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("redeemed_pbr_static_vb"),
                         contents: bytemuck::cast_slice(&verts),
                         usage: wgpu::BufferUsages::VERTEX,
                     }))
                 } else {
+                    p.indices.clear();
+                    p.indices.shrink_to_fit();
                     None
                 };
                 GlbPrimitiveGpu {
                     index_buffer,
-                    index_count: p.indices.len() as u32,
+                    index_count,
                     static_vertex_buffer,
                     material_idx: p.material_idx.unwrap_or(0),
                     skinned,
@@ -2566,8 +4057,272 @@ impl RedeemedPbrGpu {
             })
             .collect();
 
-        GlbGpuTemplate { asset, material_groups, primitives }
+        if !any_verts {
+            bounds_min = Vec3::splat(-0.5);
+            bounds_max = Vec3::splat(0.5);
+        }
+        // Release decoded CPU PNG RGBA buffers now that deduplicated mipmapped GPU textures are uploaded!
+        asset.images.clear();
+        asset.images.shrink_to_fit();
+
+        GlbGpuTemplate {
+            asset,
+            material_groups,
+            material_meta,
+            primitives,
+            bounds_min,
+            bounds_max,
+            has_skinned,
+            image_vram_entries,
+        }
     }
+}
+
+const DEFAULT_MATERIAL_META: MaterialPrecomputed = MaterialPrecomputed {
+    base_color_factor: [1.0, 1.0, 1.0, 1.0],
+    emissive_factor: [0.0, 0.0, 0.0],
+    alpha_cutoff: -1.0,
+    metallic_factor: 0.0,
+    roughness_factor: 0.85,
+    effective_normal_scale: 0.0,
+    effective_occlusion_strength: 0.0,
+    alpha_mode: GlbAlphaMode::Opaque,
+    double_sided: false,
+    skin_sss: 0.0,
+    pulse_bit: 0,
+    uv_scroll_pulse: [0.0, 0.0, 0.0, 1.0],
+};
+
+fn precompute_material_meta(mat: &GlbMaterial, const_rgba: &[Option<[u8; 4]>]) -> MaterialPrecomputed {
+    let alpha_cutoff = match mat.alpha_mode {
+        GlbAlphaMode::Mask => mat.alpha_cutoff,
+        _ => -1.0,
+    };
+    let effective_normal_scale = match mat.normal_image {
+        Some(idx) => {
+            let is_flat = const_rgba.get(idx).copied().flatten().is_some_and(|px| {
+                (127..=129).contains(&px[0]) && (127..=129).contains(&px[1]) && px[2] >= 250
+            });
+            if is_flat { 0.0 } else { mat.normal_scale }
+        }
+        None => 0.0,
+    };
+    let effective_occlusion_strength = match mat.occlusion_image {
+        Some(idx) => {
+            let is_white = const_rgba.get(idx).copied().flatten().is_some_and(|px| px[0] >= 254);
+            if is_white { 0.0 } else { mat.occlusion_strength }
+        }
+        None => 0.0,
+    };
+    let skin_sss = material_skin_sss_weight(&mat.name);
+    let mat_lower = mat.name.to_ascii_lowercase();
+    let pulse_bit = if mat_lower.contains("furnace") || mat_lower.contains("magma") || mat_lower.contains("lava") {
+        2u32
+    } else {
+        0u32
+    };
+    MaterialPrecomputed {
+        base_color_factor: mat.base_color_factor,
+        emissive_factor: mat.emissive_factor,
+        alpha_cutoff,
+        metallic_factor: mat.metallic_factor,
+        roughness_factor: mat.roughness_factor,
+        effective_normal_scale,
+        effective_occlusion_strength,
+        alpha_mode: mat.alpha_mode,
+        double_sided: mat.double_sided,
+        skin_sss,
+        pulse_bit,
+        uv_scroll_pulse: mat.uv_scroll_pulse,
+    }
+}
+
+#[inline]
+fn resolve_nar_uv_scroll_pulse(resref_lower: &str, emissive_factor: [f32; 3], alpha_mode: GlbAlphaMode) -> [f32; 4] {
+    let emissive_max = emissive_factor[0].max(emissive_factor[1]).max(emissive_factor[2]);
+    if emissive_max <= 0.15 && alpha_mode != GlbAlphaMode::Blend {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    if resref_lower.starts_with("pr_nar_neon_marquee") || resref_lower.starts_with("pr_nar_bounty_kiosk") {
+        [0.12, 0.0, 0.85, 1.40]
+    } else if resref_lower.starts_with("pr_nar_neon_pillar")
+        || resref_lower.starts_with("pr_nar_vent_stack")
+        || resref_lower.starts_with("pr_nar_speeder")
+    {
+        [0.0, 0.0, 1.15, 1.30]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// Returns `true` when `tweak` is a neutral or subtly-tinted room-ambient dimming tweak
+/// (`max(r,g,b) - min(r,g,b) <= 0.18`), as Obsidian stamps on apartment beds (`0x6A6A6A`,
+/// `0x888888`, `0x646464`), bay/TSF consoles, lockers, and force cages to match room lighting —
+/// while excluding strong chromatic quest tints (bright red/green/purple).
+#[inline]
+pub(crate) fn is_ambient_dimming_tweak(tweak: [f32; 3]) -> bool {
+    let cmax = tweak[0].max(tweak[1]).max(tweak[2]);
+    let cmin = tweak[0].min(tweak[1]).min(tweak[2]);
+    (cmax - cmin) <= 0.18
+}
+
+/// Converts a KOTOR II `UseTweakColor` value (`0.5` = `0x80` neutral offset in `tweak.rs`) into
+/// a gentle linear albedo multiplier for PBR placeables so room-dimmed props match surrounding
+/// room lighting without crushing to black or altering emissive channels.
+#[inline]
+fn ambient_dimming_tweak_linear_factor(tweak: [f32; 3]) -> [f32; 3] {
+    tweak.map(|c| {
+        let srgb_scale = (1.0 + (c - 0.5) * 1.15).clamp(0.58, 1.18);
+        srgb_scale.powf(2.2)
+    })
+}
+
+/// Enforces native R4 / Door / TweakColor isolation inside `RedeemedPbrGpu`:
+/// Non-`pr_` (`env_models`) overrides NEVER apply to `Door`, `Creature`, `Item`, or
+/// strong chromatic `use_tweak_color != 0` instances (`max - min > 0.18`), while neutral /
+/// subtle room-ambient dimming tweaks (`<= 0.18`), explicit `pr_*` models, and explicit
+/// `redeemed_anim.toml` hero/faction/swoop overrides (`ond_dip`, `sullustan`/`n_sullustan`,
+/// `n_dolgrenh__n_tsfcmdr01`, faction armor textures/models, `plc_swpmon01`, `plc_pazaak`)
+/// are strictly scoped to their exact kind & template/head/texture identity.
+fn is_valid_override_for_instance(key: &str, inst: &crate::scene::Instance) -> bool {
+    if key.starts_with("pr_") {
+        return true;
+    }
+    let is_creature_root =
+        inst.placed.kind == crate::area::ObjectKind::Creature && inst.attach.is_none();
+    if key == "ond_dip" {
+        return is_creature_root && inst.placed.template.trim().eq_ignore_ascii_case("ond_dip");
+    }
+    if key == "sullustan" || key == "n_sullustan" {
+        return false;
+    }
+    if key == "n_dolgrenh__n_tsfcmdr01" {
+        return is_creature_root
+            && inst
+                .placed
+                .head
+                .as_deref()
+                .is_some_and(|h| h.trim().eq_ignore_ascii_case("n_dolgrenh"))
+            && inst
+                .placed
+                .texture
+                .as_deref()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("n_tsfcmdr01"));
+    }
+    if matches!(
+        key,
+        "n_tsfoff01"
+            | "n_tsfoff_f01"
+            | "n_tsfcmdr01"
+            | "n_repsold01"
+            | "n_czerkaoff01"
+            | "n_sithsoldier01"
+            | "n_mandalorian01"
+            | "n_mandalorian02"
+            | "n_mandalorian03"
+    ) {
+        return is_creature_root
+            && inst
+                .placed
+                .texture
+                .as_deref()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case(key));
+    }
+    if key == "n_sithsoldier" {
+        // Row 28 `Sith_Soldier_01` has blank `racetex` (uses model's own silver-chrome texture);
+        // keep crimson (`n_sithsoldier02`) & gold (`n_sithsoldier03`) variants distinct!
+        return is_creature_root
+            && inst.placed.texture.as_deref().is_none_or(|t| {
+                let low = t.trim();
+                low.is_empty() || low.eq_ignore_ascii_case("n_sithsoldier01")
+            });
+    }
+    if key == "n_ondsoldm1" {
+        return is_creature_root;
+    }
+    if key == "plc_swpmon01" || key == "plc_pazaak" {
+        return inst.placed.kind == crate::area::ObjectKind::Placeable;
+    }
+    !matches!(
+        inst.placed.kind,
+        crate::area::ObjectKind::Door | crate::area::ObjectKind::Creature | crate::area::ObjectKind::Item
+    ) && inst.placed.tweak_colour.is_none_or(is_ambient_dimming_tweak)
+}
+
+/// Returns all ordered override lookup keys that `inst` may match in `RedeemedPbrGpu`, shared by
+/// `Gpu::set_redeemed_models_for_scene`, `Gpu::sync_dynamic_redeemed_models`, and `matched_resref`.
+///
+/// For root instances (`inst.attach.is_none()`):
+/// 1. `placed.template` (e.g. `ond_dip`, `sullustan`, `pr_106_boss`, `pr_ufc_sera`)
+/// 2. `"{head}__{texture}"` for `Creature` (e.g. `n_dolgrenh__n_tsfcmdr01`)
+/// 3. `placed.texture` for `Creature` (e.g. `n_tsfoff01`, `n_repsold01`, `n_mandalorian01`)
+/// 4. `inst.model.name` & `inst.placed.model` (e.g. `n_sithsoldier`, `n_ondsoldm1`, `n_sullustan`, `plc_*`)
+///
+/// For attached child instances (`inst.attach.is_some()`, e.g. `headhook` heads or `rhand` weapons):
+/// ONLY `inst.model.name` & `inst.placed.model` so body overrides never clone onto heads/weapons.
+pub(crate) fn instance_override_candidate_keys(inst: &crate::scene::Instance) -> Vec<String> {
+    let mut keys = Vec::with_capacity(5);
+    let mut push_unique = |raw: &str| {
+        let low = raw.trim().to_ascii_lowercase();
+        if !low.is_empty() && !keys.contains(&low) {
+            keys.push(low);
+        }
+    };
+    if inst.attach.is_none() {
+        push_unique(&inst.placed.template);
+        if inst.placed.kind == crate::area::ObjectKind::Creature {
+            let head_low = inst
+                .placed
+                .head
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let tex_low = inst
+                .placed
+                .texture
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if !head_low.is_empty() && !tex_low.is_empty() {
+                push_unique(&format!("{head_low}__{tex_low}"));
+            }
+            if !tex_low.is_empty() {
+                push_unique(&tex_low);
+            }
+        }
+    }
+    push_unique(&inst.model.name);
+    push_unique(&inst.placed.model);
+    keys
+}
+
+/// Priority-ordered `.glb` override resolver for a root `Instance`: checks
+/// `placed.template` -> `"{head}__{texture}"` -> `placed.texture` -> `model.name` -> `placed.model`.
+fn match_instance_override_resref<F: Fn(&str) -> bool>(
+    inst: &crate::scene::Instance,
+    has_key: F,
+) -> Option<String> {
+    for key in instance_override_candidate_keys(inst) {
+        if has_key(&key) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+/// Resolves `[scroll_u_per_sec, scroll_v_per_sec, pulse_hz, emissive_boost]` for a PBR
+/// material, animating Nar Shaddaa `pr_nar_*` emissive/translucent signage when the GLB
+/// omits explicit material `extras`.
+#[cfg(test)]
+fn resolve_pbr_uv_scroll_pulse(resref: &str, mat: &GlbMaterial) -> [f32; 4] {
+    if mat.uv_scroll_pulse != [0.0, 0.0, 0.0, 1.0] {
+        return mat.uv_scroll_pulse;
+    }
+    let key = resref.trim().to_ascii_lowercase();
+    if !key.starts_with("pr_nar_") {
+        return mat.uv_scroll_pulse;
+    }
+    resolve_nar_uv_scroll_pulse(&key, mat.emissive_factor, mat.alpha_mode)
 }
 
 /// Pure template-first `.glb` override resolver: checks `placed_template` BEFORE `model_name`
@@ -2627,11 +4382,9 @@ fn kotor_colour_to_linear(c: Vec3) -> Vec3 {
     Vec3::new(c.x.max(0.0).powf(1.8), c.y.max(0.0).powf(1.8), c.z.max(0.0).powf(1.8))
 }
 
-/// Selects the top 6 live lights from `scene.lights` (area sun, room lights, AND dynamic lightsaber lights!).
-fn collect_pbr_lights(scene: &Scene, center: Vec3) -> ([PbrLightGpu; MAX_PBR_LIGHTS], usize) {
-    let mut best: [(f32, PbrLightGpu); MAX_PBR_LIGHTS] = [(0.0, PbrLightGpu::zeroed()); MAX_PBR_LIGHTS];
-    let mut count = 0usize;
-
+/// Pre-linearizes active scene lights ONCE per frame into `out` (zero per-frame heap allocations).
+fn fill_cached_pbr_lights(scene: &Scene, out: &mut Vec<CachedPbrLight>) {
+    out.clear();
     for light in &scene.lights {
         if !light.lights_objects || light.radius <= 1e-3 {
             continue;
@@ -2644,24 +4397,59 @@ fn collect_pbr_lights(scene: &Scene, center: Vec3) -> ([PbrLightGpu; MAX_PBR_LIG
         if lum < 1e-4 {
             continue;
         }
-        let d2 = (light.position - center).length_squared();
-        let is_sun = light.radius > 500.0 || d2 > 1_000_000.0;
+        let is_sun = light.radius > 500.0;
         let k = 9.0 / (2.0 * light.radius * light.radius);
-        let atten = if is_sun { 1.0 } else { 1.0 / (1.0 + k * d2) };
+        let priority_boost = if light.dynamic_type {
+            1.40
+        } else if is_sun {
+            1.20
+        } else {
+            1.0
+        };
+        out.push(CachedPbrLight {
+            position: light.position,
+            col_lin,
+            lum,
+            k,
+            is_sun,
+            ambient_only: light.ambient_only,
+            priority_boost,
+        });
+    }
+}
+
+/// Selects the top 6 live lights from pre-linearized `cached` for an instance at `center`.
+fn collect_pbr_lights_cached(
+    cached: &[CachedPbrLight],
+    center: Vec3,
+) -> ([PbrLightGpu; MAX_PBR_LIGHTS], usize) {
+    let mut best: [(f32, PbrLightGpu); MAX_PBR_LIGHTS] = [(0.0, PbrLightGpu::zeroed()); MAX_PBR_LIGHTS];
+    let mut count = 0usize;
+
+    for light in cached {
+        let d2 = (light.position - center).length_squared();
+        let is_sun = light.is_sun || d2 > 1_000_000.0;
+        let atten = if is_sun { 1.0 } else { 1.0 / (1.0 + light.k * d2) };
         if atten < 0.015 {
             continue;
         }
-        let priority_boost = if light.dynamic_type { 1.40 } else if is_sun { 1.20 } else { 1.0 };
-        let score = lum * atten * priority_boost;
+        let boost = if light.priority_boost > 1.0 {
+            light.priority_boost
+        } else if is_sun {
+            1.20
+        } else {
+            1.0
+        };
+        let score = light.lum * atten * boost;
         let gpu_l = PbrLightGpu {
-            position: [light.position.x, light.position.y, light.position.z, k],
+            position: [light.position.x, light.position.y, light.position.z, light.k],
             diffuse: if light.ambient_only {
                 [0.0, 0.0, 0.0, 0.0]
             } else {
-                [col_lin.x, col_lin.y, col_lin.z, if is_sun { 1.0 } else { 0.0 }]
+                [light.col_lin.x, light.col_lin.y, light.col_lin.z, if is_sun { 1.0 } else { 0.0 }]
             },
             ambient: if light.ambient_only {
-                [col_lin.x, col_lin.y, col_lin.z, 0.0]
+                [light.col_lin.x, light.col_lin.y, light.col_lin.z, 0.0]
             } else {
                 [0.0; 4]
             },
@@ -2757,90 +4545,117 @@ pub(crate) enum TextureMipKind {
     TangentNormal,
 }
 
+fn srgb_to_lin_lut() -> &'static [f32; 256] {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| (i as f32 / 255.0).powf(2.2)))
+}
+
+fn lin_to_srgb_lut() -> &'static [u8; 4096] {
+    static LUT: std::sync::OnceLock<[u8; 4096]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| ((i as f32 / 4095.0).powf(1.0 / 2.2).clamp(0.0, 1.0) * 255.0).round() as u8)
+    })
+}
+
 /// Generates a full mipmap chain (`mip 0 ..= floor(log2(max(w, h)))`) in the physically correct
-/// signal space (linearized sRGB box filter for color, renormalized unit vectors for normal maps,
-/// linear box filter for ORM).
+/// signal space (linearized sRGB box filter for color via exact LUTs, renormalized unit vectors
+/// for normal maps, linear box filter for ORM).
 pub(crate) fn generate_mip_chain(
     width: u32,
     height: u32,
     rgba: &[u8],
     kind: TextureMipKind,
 ) -> Vec<(u32, u32, Vec<u8>)> {
-    let mut levels = Vec::new();
     let mut w = width.max(1);
     let mut h = height.max(1);
+    let max_levels = (32 - w.max(h).leading_zeros()) as usize;
+    let mut levels = Vec::with_capacity(max_levels);
     let expected = (w as usize) * (h as usize) * 4;
-    let mut cur = if rgba.len() >= expected {
+    let first = if rgba.len() >= expected {
         rgba[..expected].to_vec()
     } else {
         let mut padded = vec![255u8; expected];
         padded[..rgba.len()].copy_from_slice(rgba);
         padded
     };
-    levels.push((w, h, cur.clone()));
+    levels.push((w, h, first));
+
+    let to_lin = if kind == TextureMipKind::SrgbColor { Some(srgb_to_lin_lut()) } else { None };
+    let to_srgb = if kind == TextureMipKind::SrgbColor { Some(lin_to_srgb_lut()) } else { None };
 
     while w > 1 || h > 1 {
+        let cur = &levels.last().unwrap().2;
         let nw = (w / 2).max(1);
         let nh = (h / 2).max(1);
         let mut next = vec![0u8; (nw as usize) * (nh as usize) * 4];
+        let wu = w as usize;
+        let hu = h as usize;
+        let nwu = nw as usize;
 
-        for ny in 0..nh {
-            let sy0 = (ny * 2).min(h - 1);
-            let sy1 = (sy0 + 1).min(h - 1);
-            for nx in 0..nw {
-                let sx0 = (nx * 2).min(w - 1);
-                let sx1 = (sx0 + 1).min(w - 1);
-                let coords = [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)];
-                let dst = ((ny * nw + nx) * 4) as usize;
+        for ny in 0..nh as usize {
+            let sy0 = (ny * 2).min(hu - 1);
+            let sy1 = (sy0 + 1).min(hu - 1);
+            let row0 = sy0 * wu;
+            let row1 = sy1 * wu;
+            let dst_row = ny * nwu;
 
-                match kind {
-                    TextureMipKind::SrgbColor => {
-                        let (mut lr, mut lg, mut lb, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-                        for (sx, sy) in coords {
-                            let i = ((sy * w + sx) * 4) as usize;
-                            lr += (cur[i] as f32 / 255.0).powf(2.2);
-                            lg += (cur[i + 1] as f32 / 255.0).powf(2.2);
-                            lb += (cur[i + 2] as f32 / 255.0).powf(2.2);
-                            a += cur[i + 3] as f32 / 255.0;
-                        }
-                        next[dst] = ((lr * 0.25).powf(1.0 / 2.2).clamp(0.0, 1.0) * 255.0).round() as u8;
-                        next[dst + 1] = ((lg * 0.25).powf(1.0 / 2.2).clamp(0.0, 1.0) * 255.0).round() as u8;
-                        next[dst + 2] = ((lb * 0.25).powf(1.0 / 2.2).clamp(0.0, 1.0) * 255.0).round() as u8;
-                        next[dst + 3] = ((a * 0.25).clamp(0.0, 1.0) * 255.0).round() as u8;
+            match kind {
+                TextureMipKind::SrgbColor => {
+                    let tl = to_lin.unwrap();
+                    let ts = to_srgb.unwrap();
+                    for nx in 0..nwu {
+                        let sx0 = (nx * 2).min(wu - 1);
+                        let sx1 = (sx0 + 1).min(wu - 1);
+                        let i00 = (row0 + sx0) * 4;
+                        let i10 = (row0 + sx1) * 4;
+                        let i01 = (row1 + sx0) * 4;
+                        let i11 = (row1 + sx1) * 4;
+                        let lr = (tl[cur[i00] as usize] + tl[cur[i10] as usize] + tl[cur[i01] as usize] + tl[cur[i11] as usize]) * 0.25;
+                        let lg = (tl[cur[i00 + 1] as usize] + tl[cur[i10 + 1] as usize] + tl[cur[i01 + 1] as usize] + tl[cur[i11 + 1] as usize]) * 0.25;
+                        let lb = (tl[cur[i00 + 2] as usize] + tl[cur[i10 + 2] as usize] + tl[cur[i01 + 2] as usize] + tl[cur[i11 + 2] as usize]) * 0.25;
+                        let a = (cur[i00 + 3] as u32 + cur[i10 + 3] as u32 + cur[i01 + 3] as u32 + cur[i11 + 3] as u32 + 2) >> 2;
+                        let dst = (dst_row + nx) * 4;
+                        next[dst] = ts[(lr.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
+                        next[dst + 1] = ts[(lg.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
+                        next[dst + 2] = ts[(lb.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
+                        next[dst + 3] = a as u8;
                     }
-                    TextureMipKind::LinearData => {
-                        let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
-                        for (sx, sy) in coords {
-                            let i = ((sy * w + sx) * 4) as usize;
-                            r += cur[i] as u32;
-                            g += cur[i + 1] as u32;
-                            b += cur[i + 2] as u32;
-                            a += cur[i + 3] as u32;
-                        }
-                        next[dst] = ((r + 2) / 4) as u8;
-                        next[dst + 1] = ((g + 2) / 4) as u8;
-                        next[dst + 2] = ((b + 2) / 4) as u8;
-                        next[dst + 3] = ((a + 2) / 4) as u8;
+                }
+                TextureMipKind::LinearData => {
+                    for nx in 0..nwu {
+                        let sx0 = (nx * 2).min(wu - 1);
+                        let sx1 = (sx0 + 1).min(wu - 1);
+                        let i00 = (row0 + sx0) * 4;
+                        let i10 = (row0 + sx1) * 4;
+                        let i01 = (row1 + sx0) * 4;
+                        let i11 = (row1 + sx1) * 4;
+                        let dst = (dst_row + nx) * 4;
+                        next[dst] = ((cur[i00] as u32 + cur[i10] as u32 + cur[i01] as u32 + cur[i11] as u32 + 2) >> 2) as u8;
+                        next[dst + 1] = ((cur[i00 + 1] as u32 + cur[i10 + 1] as u32 + cur[i01 + 1] as u32 + cur[i11 + 1] as u32 + 2) >> 2) as u8;
+                        next[dst + 2] = ((cur[i00 + 2] as u32 + cur[i10 + 2] as u32 + cur[i01 + 2] as u32 + cur[i11 + 2] as u32 + 2) >> 2) as u8;
+                        next[dst + 3] = ((cur[i00 + 3] as u32 + cur[i10 + 3] as u32 + cur[i01 + 3] as u32 + cur[i11 + 3] as u32 + 2) >> 2) as u8;
                     }
-                    TextureMipKind::TangentNormal => {
+                }
+                TextureMipKind::TangentNormal => {
+                    const INV_127_5: f32 = 1.0 / 127.5;
+                    for nx in 0..nwu {
+                        let sx0 = (nx * 2).min(wu - 1);
+                        let sx1 = (sx0 + 1).min(wu - 1);
+                        let idxs = [(row0 + sx0) * 4, (row0 + sx1) * 4, (row1 + sx0) * 4, (row1 + sx1) * 4];
                         let mut sum = Vec3::ZERO;
-                        for (sx, sy) in coords {
-                            let i = ((sy * w + sx) * 4) as usize;
+                        for i in idxs {
                             let v = Vec3::new(
-                                cur[i] as f32 / 127.5 - 1.0,
-                                cur[i + 1] as f32 / 127.5 - 1.0,
-                                (cur[i + 2] as f32 / 127.5 - 1.0).max(0.05),
+                                cur[i] as f32 * INV_127_5 - 1.0,
+                                cur[i + 1] as f32 * INV_127_5 - 1.0,
+                                (cur[i + 2] as f32 * INV_127_5 - 1.0).max(0.05),
                             );
                             sum += v.normalize_or_zero();
                         }
-                        let n = if sum.length_squared() > 1e-6 {
-                            sum.normalize()
-                        } else {
-                            Vec3::Z
-                        };
-                        next[dst] = ((n.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-                        next[dst + 1] = ((n.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-                        next[dst + 2] = ((n.z * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        let n = if sum.length_squared() > 1e-6 { sum.normalize() } else { Vec3::Z };
+                        let dst = (dst_row + nx) * 4;
+                        next[dst] = ((n.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        next[dst + 1] = ((n.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        next[dst + 2] = ((n.z * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                         next[dst + 3] = 255;
                     }
                 }
@@ -2848,37 +4663,121 @@ pub(crate) fn generate_mip_chain(
         }
         w = nw;
         h = nh;
-        cur = next;
-        levels.push((w, h, cur.clone()));
+        levels.push((w, h, next));
     }
     levels
 }
 
-fn upload_rgba_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    width: u32,
-    height: u32,
-    rgba: &[u8],
-) -> wgpu::TextureView {
-    upload_rgba_texture_mipmapped(device, queue, label, width, height, rgba, TextureMipKind::LinearData)
+struct PreparedImage {
+    key: TextureContentKey,
+    mips: Vec<(u32, u32, Vec<u8>)>,
+    constant_rgba: Option<[u8; 4]>,
+    vram_bytes: usize,
 }
 
-fn upload_rgba_texture_mipmapped(
+struct PreparedGlbUpload {
+    asset: GlbAsset,
+    images: Vec<PreparedImage>,
+}
+
+/// Returns `Some([r, g, b, a])` when every 4-byte pixel in `rgba` is identical, enabling instant
+/// `1x1` collapse before mip generation and GPU upload.
+pub(crate) fn detect_constant_rgba(rgba: &[u8]) -> Option<[u8; 4]> {
+    if rgba.len() < 4 || rgba.len() % 4 != 0 {
+        return None;
+    }
+    let px0 = [rgba[0], rgba[1], rgba[2], rgba[3]];
+    for px in rgba.chunks_exact(4).skip(1) {
+        if px != px0 {
+            return None;
+        }
+    }
+    Some(px0)
+}
+
+/// Fast deterministic 128-bit content hash over `(width, height, mip_kind, rgba)` for zero-collision
+/// cross-GLB GPU texture deduplication.
+pub(crate) fn hash_texture_content(width: u32, height: u32, kind: TextureMipKind, rgba: &[u8]) -> TextureContentKey {
+    let kind_tag: u8 = match kind {
+        TextureMipKind::SrgbColor => 0,
+        TextureMipKind::LinearData => 1,
+        TextureMipKind::TangentNormal => 2,
+    };
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ (width as u64) ^ ((height as u64) << 32);
+    let mut h2: u64 = 0x9e37_79b9_7f4a_7c15 ^ ((kind_tag as u64) << 56) ^ (rgba.len() as u64);
+    let mut chunks = rgba.chunks_exact(8);
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        h1 ^= word;
+        h1 = h1.wrapping_mul(0x1000_0000_01b3);
+        h2 = h2.wrapping_add(word ^ 0x517c_c1b7_2722_0a95).rotate_left(27).wrapping_mul(0x94d0_49bb_1331_11eb);
+    }
+    for &b in chunks.remainder() {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x1000_0000_01b3);
+        h2 = h2.wrapping_add(b as u64).rotate_left(13).wrapping_mul(0x94d0_49bb_1331_11eb);
+    }
+    (width, height, kind_tag, h1, h2)
+}
+
+fn prepare_glb_upload(path: &Path) -> Result<PreparedGlbUpload, String> {
+    let asset = GlbAsset::load(path)?;
+    let mut image_kinds = vec![TextureMipKind::SrgbColor; asset.images.len()];
+    for mat in &asset.materials {
+        if let Some(i) = mat.normal_image
+            && let Some(k) = image_kinds.get_mut(i)
+        {
+            *k = TextureMipKind::TangentNormal;
+        }
+        if let Some(i) = mat.metallic_roughness_image
+            && let Some(k) = image_kinds.get_mut(i)
+        {
+            *k = TextureMipKind::LinearData;
+        }
+        if let Some(i) = mat.occlusion_image
+            && let Some(k) = image_kinds.get_mut(i)
+        {
+            *k = TextureMipKind::LinearData;
+        }
+    }
+    let images = asset
+        .images
+        .iter()
+        .enumerate()
+        .map(|(idx, img)| {
+            let kind = image_kinds[idx];
+            if let Some(px) = detect_constant_rgba(&img.rgba) {
+                let key = hash_texture_content(1, 1, kind, &px);
+                PreparedImage {
+                    key,
+                    mips: vec![(1, 1, px.to_vec())],
+                    constant_rgba: Some(px),
+                    vram_bytes: 4,
+                }
+            } else {
+                let w = img.width.max(1);
+                let h = img.height.max(1);
+                let key = hash_texture_content(w, h, kind, &img.rgba);
+                let mips = generate_mip_chain(w, h, &img.rgba, kind);
+                let vram_bytes: usize = mips.iter().map(|(mw, mh, _)| (*mw as usize) * (*mh as usize) * 4).sum();
+                PreparedImage { key, mips, constant_rgba: None, vram_bytes }
+            }
+        })
+        .collect();
+    Ok(PreparedGlbUpload { asset, images })
+}
+
+fn upload_precomputed_mips(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     label: &str,
-    width: u32,
-    height: u32,
-    rgba: &[u8],
-    kind: TextureMipKind,
+    mips: &[(u32, u32, Vec<u8>)],
 ) -> wgpu::TextureView {
-    let mips = generate_mip_chain(width, height, rgba, kind);
+    let (w0, h0) = mips.first().map_or((1, 1), |(w, h, _)| ((*w).max(1), (*h).max(1)));
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
-        mip_level_count: mips.len() as u32,
+        size: wgpu::Extent3d { width: w0, height: h0, depth_or_array_layers: 1 },
+        mip_level_count: mips.len().max(1) as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: COLOUR_FORMAT,
@@ -2903,6 +4802,18 @@ fn upload_rgba_texture_mipmapped(
         );
     }
     tex.create_view(&Default::default())
+}
+
+fn upload_rgba_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> wgpu::TextureView {
+    let mips = generate_mip_chain(width, height, rgba, TextureMipKind::LinearData);
+    upload_precomputed_mips(device, queue, label, &mips)
 }
 
 // ============================================================================
@@ -3381,6 +5292,22 @@ mod tests {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
             ],
         });
         let mut pbr = RedeemedPbrGpu::new(&device, &queue, &globals_layout, 1);
@@ -3488,6 +5415,7 @@ mod tests {
                 rest_scale: Vec3::ONE,
                 mesh: None,
                 skin: None,
+                lid: None,
             },
             GlbNode {
                 name: "rforearm_g".into(),
@@ -3498,6 +5426,7 @@ mod tests {
                 rest_scale: Vec3::ONE,
                 mesh: None,
                 skin: None,
+                lid: None,
             },
             GlbNode {
                 name: "r_drill_spin".into(),
@@ -3508,6 +5437,7 @@ mod tests {
                 rest_scale: Vec3::ONE,
                 mesh: None,
                 skin: None,
+                lid: None,
             },
             GlbNode {
                 name: "lforearm_g".into(),
@@ -3518,6 +5448,7 @@ mod tests {
                 rest_scale: Vec3::ONE,
                 mesh: None,
                 skin: None,
+                lid: None,
             },
             GlbNode {
                 name: "l_drill_spin".into(),
@@ -3528,6 +5459,7 @@ mod tests {
                 rest_scale: Vec3::ONE,
                 mesh: None,
                 skin: None,
+                lid: None,
             },
         ];
         let walk_order = vec![0, 1, 2, 3, 4];
@@ -3807,4 +5739,998 @@ mod tests {
             "Every embedded PBR texture in pr_furnace_boss.glb must contain non-zero pixel data!"
         );
     }
+
+    #[test]
+    fn env_model_guard_blocks_doors_creatures_items_and_tweak_colour_and_nar_signage_pulses() {
+        let mut scene = crate::scene::Scene::blank();
+        let ascii = "newmodel plc_crate\nbeginmodelgeom plc_crate\nnode dummy plc_crate\nparent NULL\nendnode\nendmodelgeom plc_crate\ndonemodel plc_crate\n";
+        let model = Rc::new(tsl_formats::mdl::Model::parse_ascii(ascii.as_bytes()).expect("mdl"));
+
+        let make_placed = |kind: crate::area::ObjectKind, tweak: Option<[f32; 3]>| crate::area::Placed {
+            object: None,
+            kind,
+            model: "plc_crate".into(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: tweak,
+            animation: None,
+            template: "plc_crate".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+
+        let i_plc = scene.add_instance_for_test(model.clone(), make_placed(crate::area::ObjectKind::Placeable, None), None, false);
+        let i_tweak = scene.add_instance_for_test(model.clone(), make_placed(crate::area::ObjectKind::Placeable, Some([1.0, 0.2, 0.2])), None, false);
+        let i_door = scene.add_instance_for_test(model.clone(), make_placed(crate::area::ObjectKind::Door, None), None, false);
+        let i_creat = scene.add_instance_for_test(model.clone(), make_placed(crate::area::ObjectKind::Creature, None), None, false);
+        let i_item = scene.add_instance_for_test(model, make_placed(crate::area::ObjectKind::Item, None), None, false);
+
+        assert!(is_valid_override_for_instance("plc_crate", &scene.instances[i_plc]));
+        assert!(!is_valid_override_for_instance("plc_crate", &scene.instances[i_tweak]));
+        assert!(!is_valid_override_for_instance("plc_crate", &scene.instances[i_door]));
+        assert!(!is_valid_override_for_instance("plc_crate", &scene.instances[i_creat]));
+        assert!(!is_valid_override_for_instance("plc_crate", &scene.instances[i_item]));
+
+        assert!(is_valid_override_for_instance("pr_nar_neon_marquee", &scene.instances[i_door]));
+        assert!(is_valid_override_for_instance("pr_106_boss", &scene.instances[i_creat]));
+
+        let mut neon_mat = GlbMaterial {
+            emissive_factor: [0.8, 0.2, 0.9],
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_pbr_uv_scroll_pulse("pr_nar_neon_marquee", &neon_mat),
+            [0.12, 0.0, 0.85, 1.40]
+        );
+        assert_eq!(
+            resolve_pbr_uv_scroll_pulse("pr_nar_bounty_kiosk", &neon_mat),
+            [0.12, 0.0, 0.85, 1.40]
+        );
+        assert_eq!(
+            resolve_pbr_uv_scroll_pulse("pr_nar_neon_pillar", &neon_mat),
+            [0.0, 0.0, 1.15, 1.30]
+        );
+        assert_eq!(
+            resolve_pbr_uv_scroll_pulse("pr_nar_vent_stack", &neon_mat),
+            [0.0, 0.0, 1.15, 1.30]
+        );
+        assert_eq!(
+            resolve_pbr_uv_scroll_pulse("pr_nar_speeder", &neon_mat),
+            [0.0, 0.0, 1.15, 1.30]
+        );
+
+        // Blend material with low emissive_factor still animates on pr_nar_*.
+        neon_mat.emissive_factor = [0.0, 0.0, 0.0];
+        neon_mat.alpha_mode = GlbAlphaMode::Blend;
+        assert_eq!(
+            resolve_pbr_uv_scroll_pulse("pr_nar_neon_marquee", &neon_mat),
+            [0.12, 0.0, 0.85, 1.40]
+        );
+
+        // Opaque non-emissive frame stays static.
+        neon_mat.alpha_mode = GlbAlphaMode::Opaque;
+        assert_eq!(
+            resolve_pbr_uv_scroll_pulse("pr_nar_neon_marquee", &neon_mat),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn load_overrides_deduplicates_aliases_and_filters_by_scene() {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(crate::gpu::Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+        let glb_bytes = build_synthetic_tier3_glb(true);
+        let tmp_a = std::env::temp_dir().join("tsl_render_test_dedup_a.glb");
+        let tmp_b = std::env::temp_dir().join("tsl_render_test_dedup_b.glb");
+        fs::write(&tmp_a, &glb_bytes).expect("write temp glb a");
+        fs::write(&tmp_b, &glb_bytes).expect("write temp glb b");
+
+        let globals_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("test_globals_dedup"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        let mut pbr = RedeemedPbrGpu::new(&gpu.device, &gpu.queue, &globals_layout, 1);
+
+        let mut overrides = HashMap::new();
+        overrides.insert("plc_crate".to_string(), tmp_a.clone());
+        overrides.insert("plc_plstcrat".to_string(), tmp_a.clone());
+        overrides.insert("plc_chest".to_string(), tmp_a.clone());
+        overrides.insert("plc_comppnl".to_string(), tmp_b.clone());
+
+        pbr.load_overrides(&gpu.device, &gpu.queue, &overrides);
+        assert_eq!(pbr.templates.len(), 4);
+        assert_eq!(pbr.path_cache.len(), 2, "4 aliases across 2 files must parse/upload only 2 templates");
+        assert!(
+            Arc::ptr_eq(&pbr.templates["plc_crate"], &pbr.templates["plc_plstcrat"]),
+            "alias keys pointing to same GLB must share one Arc<GlbGpuTemplate>"
+        );
+        assert!(
+            Arc::ptr_eq(&pbr.templates["plc_crate"], &pbr.templates["plc_chest"]),
+            "alias keys pointing to same GLB must share one Arc<GlbGpuTemplate>"
+        );
+        assert!(
+            !Arc::ptr_eq(&pbr.templates["plc_crate"], &pbr.templates["plc_comppnl"]),
+            "distinct GLB files must keep distinct templates"
+        );
+
+        // Filtered load mounts only needed keys and reuses cached template Arc.
+        let mut needed = HashSet::new();
+        needed.insert("plc_crate".to_string());
+        pbr.load_overrides_filtered(&gpu.device, &gpu.queue, &overrides, Some(&needed));
+        assert_eq!(pbr.templates.len(), 1);
+        assert!(pbr.templates.contains_key("plc_crate"));
+
+        // Gpu::set_redeemed_models_for_scene collects placed.template / placed.model / model.name.
+        let mut scene = crate::scene::Scene::blank();
+        let ascii = "newmodel plc_comppnl\nbeginmodelgeom plc_comppnl\nnode dummy plc_comppnl\nparent NULL\nendnode\nendmodelgeom plc_comppnl\ndonemodel plc_comppnl\n";
+        let model = Rc::new(tsl_formats::mdl::Model::parse_ascii(ascii.as_bytes()).expect("mdl"));
+        let placed = crate::area::Placed {
+            object: None,
+            kind: crate::area::ObjectKind::Placeable,
+            model: "plc_comppnl".into(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "plc_comppnl".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        scene.add_instance_for_test(model, placed, None, false);
+        gpu.set_redeemed_models_for_scene(&overrides, &scene);
+
+        // Runtime-spawned template override (e.g. `pr_dist_rift` spawned after `Scene::build`
+        // carrying carrier model `plc_comppnl`) must lazily mount `pr_dist_rift` instead of
+        // falling back to `plc_comppnl`!
+        let mut overrides_with_rift = overrides.clone();
+        overrides_with_rift.insert("pr_dist_rift".to_string(), tmp_a.clone());
+        gpu.set_redeemed_models_for_scene(&overrides_with_rift, &scene);
+        assert!(
+            !gpu.redeemed_pbr.as_ref().unwrap().has_template("pr_dist_rift"),
+            "startup filter must not eagerly mount unreferenced pr_dist_rift"
+        );
+        let rift_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(ascii.as_bytes()).expect("mdl"));
+        let rift_placed = crate::area::Placed {
+            object: None,
+            kind: crate::area::ObjectKind::Placeable,
+            model: "plc_comppnl".into(),
+            position: [2.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_dist_rift".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let rift_idx = scene.add_instance_for_test(rift_model, rift_placed, None, false);
+        gpu.sync_dynamic_redeemed_models(&scene);
+        assert!(
+            gpu.redeemed_pbr.as_ref().unwrap().has_template("pr_dist_rift"),
+            "runtime-spawned pr_dist_rift must be lazily mounted on first sync"
+        );
+        assert_eq!(
+            gpu.redeemed_pbr.as_ref().unwrap().matched_resref(&scene, rift_idx).as_deref(),
+            Some("pr_dist_rift"),
+            "runtime-spawned pr_dist_rift must resolve to pr_dist_rift, NEVER carrier plc_comppnl"
+        );
+
+        let _ = fs::remove_file(&tmp_a);
+        let _ = fs::remove_file(&tmp_b);
+    }
+
+    /// Builds a minimal container `.glb` containing a static `body` node and an articulated
+    /// `pr_lid` node with hinge pivot at `(0.0, 0.3, 0.6)` and custom `extras`.
+    fn build_synthetic_lid_container_glb(odyssey_z_up: bool) -> Vec<u8> {
+        let mut bin: Vec<u8> = Vec::new();
+        let mut push_bin = |data: &[u8]| -> (usize, usize) {
+            pad4(&mut bin, 0);
+            let off = bin.len();
+            bin.extend_from_slice(data);
+            (off, data.len())
+        };
+        // One triangle extending toward -Y front from the lid hinge origin (0, 0, 0).
+        let positions: [[f32; 3]; 3] = if odyssey_z_up {
+            [[-0.3, 0.0, 0.0], [0.3, 0.0, 0.0], [0.0, -0.6, 0.0]]
+        } else {
+            [[-0.3, 0.0, 0.0], [0.3, 0.0, 0.0], [0.0, 0.0, 0.6]]
+        };
+        let normals: [[f32; 3]; 3] = if odyssey_z_up {
+            [[0.0, 0.0, 1.0]; 3]
+        } else {
+            [[0.0, 1.0, 0.0]; 3]
+        };
+        let uvs: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]];
+        let indices: [u16; 3] = [0, 1, 2];
+
+        let (bv_pos_off, bv_pos_len) = push_bin(bytemuck::cast_slice(&positions));
+        let (bv_nrm_off, bv_nrm_len) = push_bin(bytemuck::cast_slice(&normals));
+        let (bv_uv_off, bv_uv_len) = push_bin(bytemuck::cast_slice(&uvs));
+        let (bv_idx_off, bv_idx_len) = push_bin(bytemuck::cast_slice(&indices));
+        pad4(&mut bin, 0);
+
+        let z_up_extra = if odyssey_z_up { r#", "extras": {"odyssey_z_up": true}"# } else { "" };
+        let (lid_trans, lid_axis, lid_off) = if odyssey_z_up {
+            ("[0.0, 0.3, 0.6]", "[1.0, 0.0, 0.0]", "[0.0, 0.0, 0.05]")
+        } else {
+            // Rx(-90 deg) equivalents in glTF Y-up: (x, y, z)_k2 -> (x, z, -y)_gltf
+            ("[0.0, 0.6, -0.3]", "[1.0, 0.0, 0.0]", "[0.0, 0.05, 0.0]")
+        };
+
+        let json = format!(
+            r#"{{
+              "asset": {{"version": "2.0"{z_up_extra}}},
+              "scene": 0,
+              "scenes": [{{"nodes": [0, 1]}}],
+              "nodes": [
+                {{"name": "body", "mesh": 0}},
+                {{
+                  "name": "pr_lid",
+                  "translation": {lid_trans},
+                  "mesh": 0,
+                  "extras": {{
+                    "hinge_axis": {lid_axis},
+                    "open_deg": -95.0,
+                    "open_offset": {lid_off}
+                  }}
+                }}
+              ],
+              "meshes": [{{
+                "name": "box_mesh",
+                "primitives": [{{
+                  "attributes": {{"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}},
+                  "indices": 3
+                }}]
+              }}],
+              "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"}},
+                {{"bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR"}}
+              ],
+              "bufferViews": [
+                {{"buffer": 0, "byteOffset": {bv_pos_off}, "byteLength": {bv_pos_len}}},
+                {{"buffer": 0, "byteOffset": {bv_nrm_off}, "byteLength": {bv_nrm_len}}},
+                {{"buffer": 0, "byteOffset": {bv_uv_off}, "byteLength": {bv_uv_len}}},
+                {{"buffer": 0, "byteOffset": {bv_idx_off}, "byteLength": {bv_idx_len}}}
+              ],
+              "buffers": [{{"byteLength": {bin_len}}}]
+            }}"#,
+            bin_len = bin.len()
+        );
+        let mut json_bytes = json.into_bytes();
+        pad4(&mut json_bytes, b' ');
+        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total_len);
+        glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        glb.extend_from_slice(&GLB_VERSION_2.to_le_bytes());
+        glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    #[test]
+    fn placeable_pr_lid_parses_extras_and_animates_open_close_and_fallback() {
+        let asset_z = GlbAsset::from_bytes("pr_env_metal_crate", &build_synthetic_lid_container_glb(true))
+            .expect("parse Z-up lid container");
+        let asset_y = GlbAsset::from_bytes("pr_env_metal_crate_yup", &build_synthetic_lid_container_glb(false))
+            .expect("parse Y-up lid container");
+
+        assert!(asset_z.nodes[0].lid.is_none());
+        let spec_z = asset_z.nodes[1].lid.expect("pr_lid spec parsed");
+        let spec_y = asset_y.nodes[1].lid.expect("Y-up pr_lid spec parsed");
+        assert!(spec_z.hinge_axis.distance(Vec3::X) < 1e-5);
+        assert!((spec_z.open_deg + 95.0).abs() < 1e-4);
+        assert!(spec_z.open_offset.distance(Vec3::new(0.0, 0.0, 0.05)) < 1e-5);
+        assert!(spec_y.hinge_axis.distance(spec_z.hinge_axis) < 1e-4);
+        assert!(spec_y.open_offset.distance(spec_z.open_offset) < 1e-4);
+
+        let k2 = build_k2_stock_model();
+        let k2_rest = tsl_anim::AnimPose::rest(&k2).world(&k2);
+        let front_tip = Vec3::new(0.0, -0.6, 0.0);
+
+        // 1. Closed -> Opening(0.5) -> Opening(1.0) -> Open -> Closing(0.5) -> Closing(0.0)
+        let mut st = GlbInstanceState::new(&asset_z, &k2, &k2_rest);
+        st.skin_from_model_space_with_lid(&asset_z, &k2_rest, Mat4::IDENTITY, 1.0 / 60.0, Some(PlaceableLidTarget::Closed));
+        let p_closed = st.node_world(1).transform_point3(front_tip);
+        assert!(p_closed.distance(Vec3::new(0.0, -0.3, 0.6)) < 1e-4, "closed front tip at rest: {p_closed:?}");
+
+        st.skin_from_model_space_with_lid(&asset_z, &k2_rest, Mat4::IDENTITY, 1.0 / 60.0, Some(PlaceableLidTarget::Opening(0.5)));
+        let p_mid = st.node_world(1).transform_point3(front_tip);
+        assert!(p_mid.z > p_closed.z + 0.35, "half-open lid must swing UP (+Z): closed={p_closed:?} mid={p_mid:?}");
+
+        st.skin_from_model_space_with_lid(&asset_z, &k2_rest, Mat4::IDENTITY, 1.0 / 60.0, Some(PlaceableLidTarget::Opening(1.0)));
+        let p_open = st.node_world(1).transform_point3(front_tip);
+        assert!(p_open.z > 1.20, "fully open (-95 deg around +X + 0.05m lift) must raise tip near z=1.248: {p_open:?}");
+        assert!(p_open.y > 0.30, "past 90 deg lid must clear slightly behind hinge y=0.30: {p_open:?}");
+
+        st.skin_from_model_space_with_lid(&asset_z, &k2_rest, Mat4::IDENTITY, 1.0 / 60.0, Some(PlaceableLidTarget::Closing(0.0)));
+        let p_reclosed = st.node_world(1).transform_point3(front_tip);
+        assert!(p_reclosed.distance(p_closed) < 1e-4, "re-closed lid must return cleanly to rest");
+
+        // 2. Spawning directly in Open state snaps open immediately on frame 1 (already-looted save).
+        let mut st_open = GlbInstanceState::new(&asset_z, &k2, &k2_rest);
+        st_open.skin_from_model_space_with_lid(&asset_z, &k2_rest, Mat4::IDENTITY, 0.0, Some(PlaceableLidTarget::Open));
+        let p_snap = st_open.node_world(1).transform_point3(front_tip);
+        assert!(p_snap.distance(p_open) < 1e-4, "already-open container must snap open on frame 1");
+
+        // 3. Container without vanilla close2open (e.g. plc_bag02) jumping Closed -> Open slews smoothly via dt!
+        let mut st_bag = GlbInstanceState::new(&asset_z, &k2, &k2_rest);
+        st_bag.skin_from_model_space_with_lid(&asset_z, &k2_rest, Mat4::IDENTITY, 0.016, Some(PlaceableLidTarget::Closed));
+        st_bag.skin_from_model_space_with_lid(&asset_z, &k2_rest, Mat4::IDENTITY, 0.225, Some(PlaceableLidTarget::Open));
+        let p_slew_mid = st_bag.node_world(1).transform_point3(front_tip);
+        assert!(p_slew_mid.z > p_closed.z + 0.35 && p_slew_mid.z < p_open.z - 0.10, "plc_bag02 jump must slew smoothly: {p_slew_mid:?}");
+        st_bag.skin_from_model_space_with_lid(&asset_z, &k2_rest, Mat4::IDENTITY, 0.30, Some(PlaceableLidTarget::Open));
+        let p_slew_end = st_bag.node_world(1).transform_point3(front_tip);
+        assert!(p_slew_end.distance(p_open) < 1e-4, "plc_bag02 slew must reach full open");
+    }
+
+    #[test]
+    fn placeable_pr_lid_rot_z_and_pr_panel_z_retract_around_local_z_axis() {
+        // Default naming convention (`pr_lid_rot_z` & `pr_panel_z`) rotates +100 deg around local +Z
+        // without needing extras, while still honoring explicit `open_deg` / `hinge_axis` extras.
+        let spec_rot_z = parse_node_lid_spec("pr_lid_rot_z", None, true, Quat::IDENTITY)
+            .expect("pr_lid_rot_z recognized");
+        assert!(spec_rot_z.hinge_axis.distance(Vec3::Z) < 1e-5);
+        assert!((spec_rot_z.open_deg - 100.0).abs() < 1e-4);
+        assert!(spec_rot_z.open_offset.length() < 1e-5);
+
+        let spec_panel_z = parse_node_lid_spec("pr_panel_z", None, false, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
+            .expect("pr_panel_z recognized even for Y-up GLB");
+        assert!(spec_panel_z.hinge_axis.distance(Vec3::Z) < 1e-5);
+        assert!((spec_panel_z.open_deg - 100.0).abs() < 1e-4);
+
+        let custom_extras = JsonParser::parse(r#"{"open_deg": -102.0}"#).unwrap();
+        let spec_custom = parse_node_lid_spec("pr_lid_rot_z", Some(&custom_extras), true, Quat::IDENTITY)
+            .expect("pr_lid_rot_z with custom open_deg");
+        assert!(spec_custom.hinge_axis.distance(Vec3::Z) < 1e-5);
+        assert!((spec_custom.open_deg + 102.0).abs() < 1e-4);
+
+        // Verify live Z-axis quarter-panel retraction keeps radius & Z constant while sweeping 100 deg!
+        let nodes = vec![
+            GlbNode {
+                name: "body".into(),
+                parent: None,
+                children: vec![],
+                rest_pos: Vec3::ZERO,
+                rest_rot: Quat::IDENTITY,
+                rest_scale: Vec3::ONE,
+                mesh: None,
+                skin: None,
+                lid: None,
+            },
+            GlbNode {
+                name: "pr_lid_rot_z".into(),
+                parent: None,
+                children: vec![],
+                rest_pos: Vec3::new(0.0, 0.0, 0.45),
+                rest_rot: Quat::IDENTITY,
+                rest_scale: Vec3::ONE,
+                mesh: None,
+                skin: None,
+                lid: Some(spec_rot_z),
+            },
+        ];
+        let walk_order = vec![0, 1];
+        let (rest_world, rest_world_rot) = compute_rest_world(&nodes, &walk_order);
+        let skel_model = build_skeleton_model("pr_env_plasteel_cyl", &nodes);
+        let asset = GlbAsset {
+            name: "pr_env_plasteel_cyl".into(),
+            odyssey_z_up: true,
+            includes_head: false,
+            nodes,
+            walk_order,
+            rest_world,
+            rest_world_rot,
+            skel_model,
+            skins: Vec::new(),
+            images: Vec::new(),
+            materials: Vec::new(),
+            primitives: Vec::new(),
+            max_skin_joints: 0,
+        };
+        let k2 = build_k2_stock_model();
+        let k2_rest = tsl_anim::AnimPose::rest(&k2).world(&k2);
+        let mut st = GlbInstanceState::new(&asset, &k2, &k2_rest);
+        // Point on the front (-Y) curved quarter-panel at radius 0.34m:
+        let panel_pt = Vec3::new(0.0, -0.34, 0.0);
+
+        st.skin_from_model_space_with_lid(&asset, &k2_rest, Mat4::IDENTITY, 0.016, Some(PlaceableLidTarget::Closed));
+        let p0 = st.node_world(1).transform_point3(panel_pt);
+        assert!(p0.distance(Vec3::new(0.0, -0.34, 0.45)) < 1e-4);
+
+        st.skin_from_model_space_with_lid(&asset, &k2_rest, Mat4::IDENTITY, 0.016, Some(PlaceableLidTarget::Opening(1.0)));
+        let p1 = st.node_world(1).transform_point3(panel_pt);
+        let rad = 100.0_f32.to_radians();
+        let expected = Vec3::new(0.34 * rad.sin(), -0.34 * rad.cos(), 0.45);
+        assert!(
+            p1.distance(expected) < 1e-4,
+            "100 deg Z-retraction must stay at constant radius & Z=0.45: got {p1:?}, expected {expected:?}"
+        );
+
+        st.skin_from_model_space_with_lid(&asset, &k2_rest, Mat4::IDENTITY, 0.016, Some(PlaceableLidTarget::Closing(0.0)));
+        let p2 = st.node_world(1).transform_point3(panel_pt);
+        assert!(p2.distance(p0) < 1e-4, "closing must retract panel smoothly back to front bay");
+    }
+
+    #[test]
+    fn placeable_pr_lid_open_scale_retracts_force_cage_and_hides_at_zero() {
+        let extras = JsonParser::parse(r#"{"pr_lid": true, "open_scale": [1.0, 1.0, 0.0]}"#).unwrap();
+        let spec = parse_node_lid_spec("pr_lid", Some(&extras), true, Quat::IDENTITY)
+            .expect("open_scale pr_lid parsed");
+        assert!((spec.open_deg).abs() < 1e-5, "pure open_scale must default open_deg to 0.0 (no tilt)");
+        assert_eq!(spec.open_scale, Some(Vec3::new(1.0, 1.0, 0.0)));
+
+        let nodes = vec![
+            GlbNode {
+                name: "chassis".into(),
+                parent: None,
+                children: vec![],
+                rest_pos: Vec3::ZERO,
+                rest_rot: Quat::IDENTITY,
+                rest_scale: Vec3::ONE,
+                mesh: None,
+                skin: None,
+                lid: None,
+            },
+            GlbNode {
+                name: "pr_lid".into(),
+                parent: None,
+                children: vec![],
+                rest_pos: Vec3::new(0.0, 0.0, 0.12),
+                rest_rot: Quat::IDENTITY,
+                rest_scale: Vec3::ONE,
+                mesh: None,
+                skin: None,
+                lid: Some(spec),
+            },
+        ];
+        let walk_order = vec![0, 1];
+        let (rest_world, rest_world_rot) = compute_rest_world(&nodes, &walk_order);
+        let skel_model = build_skeleton_model("pr_tel_force_cage", &nodes);
+        let asset = GlbAsset {
+            name: "pr_tel_force_cage".into(),
+            odyssey_z_up: true,
+            includes_head: false,
+            nodes,
+            walk_order,
+            rest_world,
+            rest_world_rot,
+            skel_model,
+            skins: Vec::new(),
+            images: Vec::new(),
+            materials: Vec::new(),
+            primitives: Vec::new(),
+            max_skin_joints: 0,
+        };
+        let k2 = build_k2_stock_model();
+        let k2_rest = tsl_anim::AnimPose::rest(&k2).world(&k2);
+        let mut st = GlbInstanceState::new(&asset, &k2, &k2_rest);
+        let top_pt = Vec3::new(0.0, 0.0, 2.5);
+
+        // Closed (active force cage): full height, visible.
+        st.skin_from_model_space_with_lid(&asset, &k2_rest, Mat4::IDENTITY, 0.016, Some(PlaceableLidTarget::Closed));
+        assert!(!st.node_is_hidden(1));
+        assert!(st.node_world(1).transform_point3(top_pt).distance(Vec3::new(0.0, 0.0, 2.62)) < 1e-4);
+
+        // Half-retracted (close2open 50%): smoothstep(0.5) = 0.5 -> half height, zero tilt, still visible.
+        st.skin_from_model_space_with_lid(&asset, &k2_rest, Mat4::IDENTITY, 0.016, Some(PlaceableLidTarget::Opening(0.5)));
+        assert!(!st.node_is_hidden(1));
+        assert!(st.node_world(1).transform_point3(top_pt).distance(Vec3::new(0.0, 0.0, 1.37)) < 1e-4);
+
+        // Fully open (deactivated/empty cell): Z-scale = 0 -> hidden cleanly (no Z-fighting or NaN normals).
+        st.skin_from_model_space_with_lid(&asset, &k2_rest, Mat4::IDENTITY, 0.016, Some(PlaceableLidTarget::Opening(1.0)));
+        assert!(st.node_is_hidden(1), "collapsed open_scale=[1,1,0] force cage field must hide cleanly");
+        assert!(st.node_world(1).transform_point3(top_pt).distance(Vec3::new(0.0, 0.0, 0.12)) < 1e-4);
+    }
+
+    #[test]
+    fn ambient_dimming_tweak_allows_neutral_and_subtle_tint_and_blocks_chromatic() {
+        let mut scene = crate::scene::Scene::blank();
+        let model = Rc::new(build_k2_stock_model());
+        let make_inst = |scene: &mut crate::scene::Scene, kind: crate::area::ObjectKind, tweak: Option<[f32; 3]>| -> usize {
+            let placed = crate::area::Placed {
+                kind,
+                object: None,
+                model: "plc_bed1".into(),
+                position: [0.0; 3],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: tweak,
+                animation: None,
+                template: "plc_bed1".into(),
+                weapons: Vec::new(),
+                client: None,
+            };
+            scene.add_instance_for_test(model.clone(), placed, None, false)
+        };
+
+        // 1. Neutral-gray room dimming (0x6A6A6A Exile beds, 0x888888, 0x646464) -> ALLOWED.
+        let dim_bed = make_inst(&mut scene, crate::area::ObjectKind::Placeable, Some([0.416, 0.416, 0.416]));
+        assert!(is_valid_override_for_instance("plc_bed1", &scene.instances[dim_bed]));
+        let tf = ambient_dimming_tweak_linear_factor([0.416, 0.416, 0.416]);
+        assert!(tf[0] > 0.72 && tf[0] < 0.88, "0x6A6A6A must gently dim (~0.80 linear), got {tf:?}");
+
+        let bright_bed = make_inst(&mut scene, crate::area::ObjectKind::Placeable, Some([0.533, 0.533, 0.533]));
+        assert!(is_valid_override_for_instance("plc_bed1", &scene.instances[bright_bed]));
+        let tf_hi = ambient_dimming_tweak_linear_factor([0.533, 0.533, 0.533]);
+        assert!(tf_hi[0] > 1.02 && tf_hi[0] < 1.15, "0x888888 must subtly lift (~1.09 linear), got {tf_hi:?}");
+
+        // 2. Subtle room-ambient tint (delta 0.14 <= 0.18, e.g. TSF Comm Console / 7th Force Cage) -> ALLOWED.
+        let subtle = make_inst(&mut scene, crate::area::ObjectKind::Placeable, Some([0.48, 0.50, 0.62]));
+        assert!(is_valid_override_for_instance("plc_commpanel", &scene.instances[subtle]));
+
+        // 3. Strong chromatic quest tints (delta > 0.18) -> STRICTLY BLOCKED on env_models keys.
+        let red = make_inst(&mut scene, crate::area::ObjectKind::Placeable, Some([1.0, 0.1, 0.1]));
+        let green = make_inst(&mut scene, crate::area::ObjectKind::Placeable, Some([0.2, 0.9, 0.2]));
+        let purple = make_inst(&mut scene, crate::area::ObjectKind::Placeable, Some([0.8, 0.2, 0.9]));
+        assert!(!is_valid_override_for_instance("plc_bed1", &scene.instances[red]));
+        assert!(!is_valid_override_for_instance("plc_bed1", &scene.instances[green]));
+        assert!(!is_valid_override_for_instance("plc_bed1", &scene.instances[purple]));
+        // Explicit `pr_*` hero keys remain allowed even with chromatic tweaks.
+        assert!(is_valid_override_for_instance("pr_dist_rift", &scene.instances[purple]));
+
+        // 4. Doors / Creatures / Items remain strictly blocked for env_models keys.
+        let door = make_inst(&mut scene, crate::area::ObjectKind::Door, None);
+        let creature = make_inst(&mut scene, crate::area::ObjectKind::Creature, None);
+        let item = make_inst(&mut scene, crate::area::ObjectKind::Item, None);
+        assert!(!is_valid_override_for_instance("plc_bed1", &scene.instances[door]));
+        assert!(!is_valid_override_for_instance("plc_bed1", &scene.instances[creature]));
+        assert!(!is_valid_override_for_instance("plc_bed1", &scene.instances[item]));
+    }
+
+    #[test]
+    fn ond_dip_hero_creature_override_scopes_strictly_to_template_not_carrier_commoners() {
+        let mut scene = crate::scene::Scene::blank();
+        let model = Rc::new(build_k2_stock_model());
+        let make_npc = |scene: &mut crate::scene::Scene, kind: crate::area::ObjectKind, template: &str, model_name: &str| -> usize {
+            let placed = crate::area::Placed {
+                kind,
+                object: None,
+                model: model_name.into(),
+                position: [0.0; 3],
+                facing: 0.0,
+                head: Some("p_maleh042".into()),
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                template: template.into(),
+                weapons: Vec::new(),
+                client: None,
+            };
+            scene.add_instance_for_test(model.clone(), placed, None, false)
+        };
+
+        let has_key = |k: &str| k == "ond_dip";
+
+        // 1. Named hero NPC `ond_dip` (carrier `n_ondcomm1`) matches strictly by `placed.template`.
+        let envoy = make_npc(&mut scene, crate::area::ObjectKind::Creature, "ond_dip", "n_ondcomm1");
+        let matched = match_override_resref(
+            &scene.instances[envoy].placed.template,
+            "n_ondcomm1",
+            &scene.instances[envoy].placed.model,
+            has_key,
+        );
+        assert_eq!(matched.as_deref(), Some("ond_dip"));
+        assert!(is_valid_override_for_instance("ond_dip", &scene.instances[envoy]));
+
+        // 2. Generic Onderon commoner sharing carrier `n_ondcomm1` NEVER matches or passes!
+        let commoner = make_npc(&mut scene, crate::area::ObjectKind::Creature, "n_ondcomm1", "n_ondcomm1");
+        let m_common = match_override_resref(
+            &scene.instances[commoner].placed.template,
+            "n_ondcomm1",
+            &scene.instances[commoner].placed.model,
+            has_key,
+        );
+        assert_eq!(m_common, None);
+        assert!(!is_valid_override_for_instance("ond_dip", &scene.instances[commoner]));
+
+        // 3. Attached headhook child (passed empty template by `matched_resref`) never clones the body.
+        let m_head = match_override_resref("", "p_maleh042", "p_maleh042", has_key);
+        assert_eq!(m_head, None);
+
+        // 4. Non-Creature objects are strictly rejected even if template matches.
+        let plc = make_npc(&mut scene, crate::area::ObjectKind::Placeable, "ond_dip", "plc_invis");
+        assert!(!is_valid_override_for_instance("ond_dip", &scene.instances[plc]));
+
+        // 5. Sullustans (`sullustan` / `n_sullustan`) were reverted to authentic vanilla KOTOR II
+        //    alien models (`#346`) and must NEVER be overridden by PBR `.glb` replacements.
+        let tel_sul = make_npc(&mut scene, crate::area::ObjectKind::Creature, "sullustan", "n_sullustan");
+        let nien_ra = make_npc(&mut scene, crate::area::ObjectKind::Creature, "", "n_sullustan");
+        assert!(!is_valid_override_for_instance("sullustan", &scene.instances[tel_sul]));
+        assert!(!is_valid_override_for_instance("n_sullustan", &scene.instances[nien_ra]));
+        assert!(!is_valid_override_for_instance("n_sullustan", &scene.instances[plc]));
+        let sul_door = make_npc(&mut scene, crate::area::ObjectKind::Door, "n_sullustan", "n_sullustan");
+        let sul_item = make_npc(&mut scene, crate::area::ObjectKind::Item, "n_sullustan", "n_sullustan");
+        assert!(!is_valid_override_for_instance("n_sullustan", &scene.instances[sul_door]));
+        assert!(!is_valid_override_for_instance("n_sullustan", &scene.instances[sul_item]));
+
+        // 6. Swoop monitor (`plc_swpmon01`) applies strictly to Placeables (never Creatures/Doors/Items),
+        //    and `pr_pit_*` swoop-pit prop templates remain allowed via `pr_` prefix.
+        let mon_plc = make_npc(&mut scene, crate::area::ObjectKind::Placeable, "plc_swpmon01", "plc_swpmon01");
+        let mon_cr = make_npc(&mut scene, crate::area::ObjectKind::Creature, "plc_swpmon01", "plc_swpmon01");
+        assert!(is_valid_override_for_instance("plc_swpmon01", &scene.instances[mon_plc]));
+        assert!(!is_valid_override_for_instance("plc_swpmon01", &scene.instances[mon_cr]));
+        assert!(!is_valid_override_for_instance("plc_swpmon01", &scene.instances[sul_door]));
+        assert!(!is_valid_override_for_instance("plc_swpmon01", &scene.instances[sul_item]));
+        assert!(is_valid_override_for_instance("plc_pazaak", &scene.instances[mon_plc]));
+        assert!(!is_valid_override_for_instance("plc_pazaak", &scene.instances[mon_cr]));
+        assert!(!is_valid_override_for_instance("plc_pazaak", &scene.instances[sul_door]));
+        assert!(!is_valid_override_for_instance("plc_pazaak", &scene.instances[sul_item]));
+        assert!(is_valid_override_for_instance("pr_pit_comp", &scene.instances[mon_plc]));
+        assert!(is_valid_override_for_instance("pr_pit_mon", &scene.instances[mon_plc]));
+    }
+
+    #[test]
+    fn round8_hero_uniform_head_texture_scoping_and_headhook_preservation() {
+        let mut scene = crate::scene::Scene::blank();
+        let make_body_mdl = |name: &str| -> Rc<Model> {
+            let mut m = build_k2_stock_model();
+            m.name = name.into();
+            Rc::new(m)
+        };
+        let add_char = |scene: &mut crate::scene::Scene,
+                        kind: crate::area::ObjectKind,
+                        template: &str,
+                        model_name: &str,
+                        head: Option<&str>,
+                        texture: Option<&str>,
+                        attach: Option<(usize, usize)>|
+         -> usize {
+            let placed = crate::area::Placed {
+                kind,
+                object: None,
+                model: model_name.into(),
+                position: [0.0; 3],
+                facing: 0.0,
+                head: head.map(str::to_string),
+                head_texture: None,
+                texture: texture.map(str::to_string),
+                tweak_colour: None,
+                animation: None,
+                template: template.into(),
+                weapons: Vec::new(),
+                client: None,
+            };
+            scene.add_instance_for_test(make_body_mdl(model_name), placed, attach, false)
+        };
+
+        let catalog = [
+            "n_dolgrenh__n_tsfcmdr01",
+            "n_tsfcmdr01",
+            "n_tsfoff01",
+            "n_tsfoff_f01",
+            "n_repsold01",
+            "n_czerkaoff01",
+            "n_sithsoldier",
+            "n_sithsoldier01",
+            "n_mandalorian01",
+            "n_mandalorian02",
+            "n_mandalorian03",
+            "n_ondsoldm1",
+        ];
+        let has_key = |k: &str| catalog.contains(&k);
+
+        // 1. Lt. Dol Grenn (`N_RepOff` + head `N_DolGrenH` + tex `N_TSFCmdr01`) -> strictly `n_dolgrenh__n_tsfcmdr01`!
+        let grenn = add_char(
+            &mut scene,
+            crate::area::ObjectKind::Creature,
+            "lt_grenn",
+            "N_RepOff",
+            Some("N_DolGrenH"),
+            Some("N_TSFCmdr01"),
+            None,
+        );
+        let k_grenn = match_instance_override_resref(&scene.instances[grenn], has_key);
+        assert_eq!(k_grenn.as_deref(), Some("n_dolgrenh__n_tsfcmdr01"));
+        assert!(is_valid_override_for_instance("n_dolgrenh__n_tsfcmdr01", &scene.instances[grenn]));
+
+        // Attached `N_DolGrenH` head on `headhook` (inherits parent template in Scene::add_object)
+        // AND attached blaster on `rhand` NEVER match the body override!
+        let grenn_head = add_char(
+            &mut scene,
+            crate::area::ObjectKind::Creature,
+            "lt_grenn",
+            "N_DolGrenH",
+            None,
+            None,
+            Some((grenn, 0)),
+        );
+        let grenn_gun = add_char(
+            &mut scene,
+            crate::area::ObjectKind::Item,
+            "lt_grenn",
+            "w_blstrpstl_001",
+            None,
+            None,
+            Some((grenn, 0)),
+        );
+        assert_eq!(match_instance_override_resref(&scene.instances[grenn_head], has_key), None);
+        assert_eq!(match_instance_override_resref(&scene.instances[grenn_gun], has_key), None);
+        assert!(!is_valid_override_for_instance("n_dolgrenh__n_tsfcmdr01", &scene.instances[grenn_head]));
+
+        // 2. Non-Grenn Male TSF Commander (`N_RepOff` + `N_TSFCmdrH` + `N_TSFCmdr01`) -> `n_tsfcmdr01` (NOT Dol Grenn!).
+        let cmdr = add_char(
+            &mut scene,
+            crate::area::ObjectKind::Creature,
+            "tsf_cmdr",
+            "N_RepOff",
+            Some("N_TSFCmdrH"),
+            Some("N_TSFCmdr01"),
+            None,
+        );
+        assert_eq!(match_instance_override_resref(&scene.instances[cmdr], has_key).as_deref(), Some("n_tsfcmdr01"));
+        assert!(!is_valid_override_for_instance("n_dolgrenh__n_tsfcmdr01", &scene.instances[cmdr]));
+        assert!(is_valid_override_for_instance("n_tsfcmdr01", &scene.instances[cmdr]));
+
+        // 3. Male TSF Officer vs Male Republic Soldier vs Female TSF Officer vs Female Republic Soldier (strict isolation!).
+        let tsf_m = add_char(&mut scene, crate::area::ObjectKind::Creature, "tsf_01", "N_RepSold", Some("N_TSFOffH"), Some("N_TSFOff01"), None);
+        let rep_m = add_char(&mut scene, crate::area::ObjectKind::Creature, "rep_01", "N_RepSold", Some("N_RepSoldH"), Some("N_RepSold01"), None);
+        let tsf_f = add_char(&mut scene, crate::area::ObjectKind::Creature, "tsf_f1", "N_RepSold_F", Some("N_TSFOff_FH"), Some("N_TSFOff_F01"), None);
+        let rep_f = add_char(&mut scene, crate::area::ObjectKind::Creature, "rep_f1", "N_RepSold_F", Some("N_RepSold_FH01"), Some("N_RepSold_F01"), None);
+        let rep_off = add_char(&mut scene, crate::area::ObjectKind::Creature, "rep_off", "N_RepOff", Some("N_RepOffH"), Some("N_RepOff01"), None);
+        assert_eq!(match_instance_override_resref(&scene.instances[tsf_m], has_key).as_deref(), Some("n_tsfoff01"));
+        assert_eq!(match_instance_override_resref(&scene.instances[rep_m], has_key).as_deref(), Some("n_repsold01"));
+        assert_eq!(match_instance_override_resref(&scene.instances[tsf_f], has_key).as_deref(), Some("n_tsfoff_f01"));
+        assert_eq!(match_instance_override_resref(&scene.instances[rep_f], has_key), None);
+        assert_eq!(match_instance_override_resref(&scene.instances[rep_off], has_key), None);
+
+        // 4. Sith Trooper Row 28 (blank `racetex`) matches `n_sithsoldier`, while red `N_SithSoldier02` stays distinct!
+        let sith_1 = add_char(&mut scene, crate::area::ObjectKind::Creature, "sith_01", "N_SithSoldier", None, None, None);
+        let sith_2 = add_char(&mut scene, crate::area::ObjectKind::Creature, "sith_02", "N_SithSoldier", None, Some("N_SithSoldier02"), None);
+        assert_eq!(match_instance_override_resref(&scene.instances[sith_1], has_key).as_deref(), Some("n_sithsoldier"));
+        assert!(is_valid_override_for_instance("n_sithsoldier", &scene.instances[sith_1]));
+        assert!(!is_valid_override_for_instance("n_sithsoldier", &scene.instances[sith_2]));
+
+        // 5. Onderon Soldier (blank `texa`, `modela = N_OndSoldM1`) & Mandalorian (`N_Mandalorian02`) match cleanly.
+        let ond = add_char(&mut scene, crate::area::ObjectKind::Creature, "ond_grd", "N_OndSoldM1", Some("N_OndSoldMH1"), None, None);
+        let mand = add_char(&mut scene, crate::area::ObjectKind::Creature, "mand_02", "N_Mandalorian", None, Some("N_Mandalorian02"), None);
+        assert_eq!(match_instance_override_resref(&scene.instances[ond], has_key).as_deref(), Some("n_ondsoldm1"));
+        assert!(is_valid_override_for_instance("n_ondsoldm1", &scene.instances[ond]));
+        assert_eq!(match_instance_override_resref(&scene.instances[mand], has_key).as_deref(), Some("n_mandalorian02"));
+        assert!(is_valid_override_for_instance("n_mandalorian02", &scene.instances[mand]));
+    }
+
+    #[test]
+    fn round9_pr_open_scale_texture_dedup_and_parallel_skinning() {
+        // 1. `pr_open_scale` object schema ({ axis: "z", closed: 1.0, open: 0.0 }) parses cleanly.
+        let extras = JsonParser::parse(r#"{"pr_open_scale": {"axis": "z", "closed": 1.0, "open": 0.0}}"#)
+            .expect("json");
+        let spec = parse_node_lid_spec("shield_dome", Some(&extras), true, Quat::IDENTITY)
+            .expect("pr_open_scale spec");
+        assert_eq!(spec.open_deg, 0.0);
+        assert_eq!(spec.open_scale, Some(Vec3::new(1.0, 1.0, 0.0)));
+
+        // 2. Constant-color 1x1 collapse & 128-bit content hash deduplication.
+        let flat = vec![128u8, 128, 255, 255].repeat(64);
+        assert_eq!(detect_constant_rgba(&flat), Some([128, 128, 255, 255]));
+        let mut varied = flat.clone();
+        varied[4] = 200;
+        assert_eq!(detect_constant_rgba(&varied), None);
+        let k1 = hash_texture_content(8, 8, TextureMipKind::SrgbColor, &varied);
+        let k2 = hash_texture_content(8, 8, TextureMipKind::SrgbColor, &varied);
+        let k3 = hash_texture_content(8, 8, TextureMipKind::TangentNormal, &varied);
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k3);
+
+        // 3. `precompute_material_meta` zeroes normal_scale/occlusion_strength when flat/absent.
+        let mat_flat = GlbMaterial {
+            normal_image: Some(0),
+            occlusion_image: Some(1),
+            normal_scale: 1.0,
+            occlusion_strength: 1.0,
+            ..Default::default()
+        };
+        let meta = precompute_material_meta(&mat_flat, &[Some([128, 128, 255, 255]), Some([255, 255, 255, 255])]);
+        assert_eq!(meta.effective_normal_scale, 0.0);
+        assert_eq!(meta.effective_occlusion_strength, 0.0);
+
+        // 4. Parallel large-mesh skinning (>= 4096 verts) matches scalar skinning bit-for-bit.
+        let n = 4608usize;
+        let positions: Vec<Vec3> = (0..n).map(|i| Vec3::new(i as f32 * 0.001, 0.25, -0.5)).collect();
+        let normals = vec![Vec3::Z; n];
+        let tangents = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); n];
+        let joints = vec![[0, 1, 0, 0]; n];
+        let weights = vec![[0.6, 0.4, 0.0, 0.0]; n];
+        let mats = [
+            Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)),
+            Mat4::from_rotation_z(0.5),
+        ];
+        let mut scalar = vec![PbrVertex::zeroed(); n];
+        skin_vertex_range(&mut scalar, &positions, &normals, &tangents, &joints, &weights, &mats);
+        let mut parallel = vec![PbrVertex::zeroed(); n];
+        let chunk = n.div_ceil(4);
+        std::thread::scope(|s| {
+            for (ci, dst_chunk) in parallel.chunks_mut(chunk).enumerate() {
+                let start = ci * chunk;
+                let end = start + dst_chunk.len();
+                let (ps, ns, ts, js, ws) = (
+                    &positions[start..end],
+                    &normals[start..end],
+                    &tangents[start..end],
+                    &joints[start..end],
+                    &weights[start..end],
+                );
+                let mats_ref = &mats;
+                s.spawn(move || skin_vertex_range(dst_chunk, ps, ns, ts, js, ws, mats_ref));
+            }
+        });
+        for i in 0..n {
+            assert_eq!(scalar[i].position, parallel[i].position);
+            assert_eq!(scalar[i].normal, parallel[i].normal);
+            assert_eq!(scalar[i].tangent, parallel[i].tangent);
+        }
+    }
+
+    #[test]
+    fn round10_polar_snowscape_emits_zero_draws_outside_vision_and_renders_inside() {
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::gpu::{FogMode, Frustum, Gpu, Options};
+
+        assert!(is_polar_vision_snowscape_resref("pr_261_snow"));
+        assert!(is_polar_vision_snowscape_resref("PR_261_SNOWSCAPE"));
+        assert!(!is_polar_vision_snowscape_resref("pr_dist_rift"));
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "pr_261_snowscape_test_{}.glb",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, build_synthetic_lid_container_glb(true)).expect("write test glb");
+        let mut overrides = HashMap::new();
+        overrides.insert("pr_261_snow".to_string(), tmp.clone());
+        gpu.set_redeemed_models(&overrides);
+
+        let ascii = "newmodel plc_comppnl\nbeginmodelgeom plc_comppnl\nnode dummy plc_comppnl\nparent NULL\nendnode\nendmodelgeom plc_comppnl\ndonemodel plc_comppnl\n";
+        let model = Rc::new(tsl_formats::mdl::Model::parse_ascii(ascii.as_bytes()).expect("mdl"));
+        let mut scene = Scene::blank();
+        let placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "plc_comppnl".into(),
+            position: [400.0, 400.0, 120.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_261_snow".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let snow_idx = scene.add_instance_for_test(model, placed, None, false);
+        let xf = Mat4::from_translation(Vec3::new(400.0, 400.0, 120.0));
+        scene.instances[snow_idx].base = xf;
+        scene.instances[snow_idx].world[0] = xf;
+        scene.instances[snow_idx].force_visible = true;
+        gpu.load_scene(&scene);
+
+        let opts = Options {
+            width: 128,
+            height: 72,
+            samples: 1,
+            fog: FogMode::Game,
+            gamma: 1.0,
+            clear: [0.1, 0.1, 0.15],
+            glow: true,
+            soft_shadows: false,
+        };
+        // 1. Camera on `261tel` Polar Plateau looking straight NE toward `[400, 400, 120]`:
+        // even with `force_visible = true` and squarely inside the frustum, `pr_261_snow` MUST
+        // emit 0 main draws and 0 shadow draws!
+        let plateau_cam = Camera::looking_at(
+            Vec3::new(40.0, 22.0, 18.5),
+            Vec3::new(400.0, 400.0, 120.0),
+        );
+        let plateau_frustum = Frustum::from_view_proj(plateau_cam.projection(16.0 / 9.0) * plateau_cam.view());
+        assert!(!crate::gpu::is_in_polar_vision(plateau_cam.position));
+        {
+            let pbr = gpu.redeemed_pbr.as_mut().expect("pbr mounted");
+            let mut handled = Vec::new();
+            pbr.collect_handled_instances(&scene, &mut handled);
+            assert!(handled[snow_idx], "vanilla carrier must stay suppressed by PBR override");
+            pbr.prepare_frame(
+                &gpu.device,
+                &gpu.queue,
+                &scene,
+                &opts,
+                &plateau_frustum,
+                Some(&plateau_frustum),
+                0.0,
+                false,
+            );
+            let st = pbr.frame_stats();
+            assert_eq!(st.draws, 0, "pr_261_snow MUST emit 0 draws outside Polar Vision");
+            assert_eq!(st.shadow_draws, 0, "pr_261_snow MUST emit 0 shadow draws outside Polar Vision");
+        }
+
+        // 2. Camera inside the Polar Vision arena at `[400, 391, 121.5]` -> `pr_261_snow` renders!
+        let vision_cam = Camera::looking_at(
+            Vec3::new(400.0, 391.0, 121.5),
+            Vec3::new(400.0, 400.0, 120.0),
+        );
+        let vision_frustum = Frustum::from_view_proj(vision_cam.projection(16.0 / 9.0) * vision_cam.view());
+        assert!(crate::gpu::is_in_polar_vision(vision_cam.position));
+        {
+            let pbr = gpu.redeemed_pbr.as_mut().expect("pbr mounted");
+            pbr.prepare_frame(
+                &gpu.device,
+                &gpu.queue,
+                &scene,
+                &opts,
+                &vision_frustum,
+                None,
+                0.0,
+                true,
+            );
+            let st = pbr.frame_stats();
+            assert!(st.draws > 0, "pr_261_snow MUST render inside Polar Vision, got draws=0");
+        }
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// True when `resref` names the isolated `261tel` Polar Vision snowscape dome (`pr_261_snow` /
+/// `pr_261_snowscape`), which must ONLY render when the camera is inside the Polar Vision arena.
+#[inline]
+pub(crate) fn is_polar_vision_snowscape_resref(resref: &str) -> bool {
+    resref.eq_ignore_ascii_case("pr_261_snow") || resref.eq_ignore_ascii_case("pr_261_snowscape")
 }

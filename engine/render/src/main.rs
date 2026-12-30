@@ -147,6 +147,7 @@ mod gui_saveload;
 mod gui_computer;
 mod gui_bark;
 mod gui_galaxy;
+mod echo_map;
 mod gui_letterbox;
 mod gui_pause;
 mod map_hider;
@@ -273,8 +274,18 @@ options:
                              (equivalent to `601dan --play --scripts --sound` with Redeemed ON)
   --swoop-race [TRACK]       launch native 3D NASCAR-style Swoop Circuit Racing directly
                              (telos, dantooine, onderon, or narshaddaa; supports --screenshot)
-  --starfighter [MISSION]    launch native 3D Jedi Starfighter Space Combat directly
-                             (telos, peragus, narshaddaa, onderon, dxun, unknown; add --cockpit)
+  --starfighter [MISSION]    launch native 3D Jedi Starfighter Space Combat directly (alias:
+                             --space-mission; telos, onderon, peragus, republic, dxun, nar,
+                             hutt, exchange, unknown, or all; add --cockpit; supports --screenshot)
+  --space-board [MISSION]    launch the playable Pirate Cargo Freighter Boarding Module directly
+                             (default: telos; also nar, hutt; supports --board-shot MODE and
+                             --screenshot OUT.png)
+  --space-quest [MISSION]    launch any mission's post-sortie Questgiver Ending Dialogue scene
+                             directly (all 9 missions; supports --screenshot OUT.png)
+  --board-shot MODE          with --space-board --screenshot: QA shot preset (umbilical, party,
+                             cockpit, cargo, forcesight, skirmish)
+  --quest-shot MODE          with --space-quest --screenshot: QA beat preset (opening, probe,
+                             reaction, closing)
   --swg-dir DIR              optional read-in-place Star Wars Galaxies local install directory
                              (.tre / IFF / DDS catalog mount; zero bundled proprietary files)
   --dx12                     force wgpu DirectX 12 GPU backend (Windows & Xbox Series X|S Dev Mode)
@@ -420,9 +431,17 @@ struct Args {
     coop_max_players: Option<u8>,
     /// --swoop-race [TRACK[:master|:apex]]: standalone native 3D NASCAR swoop race launch.
     swoop_race: Option<(tsl_sim::phase_d::SwoopTrack, tsl_sim::phase_d::SwoopLeague)>,
-    /// --starfighter [MISSION|all]: standalone native 3D space combat launch (or full 9-mission gauntlet!).
+    /// --starfighter / --space-mission [MISSION|all]: standalone native 3D space combat launch (or full 9-mission gauntlet!).
     starfighter: Option<tsl_sim::phase_d::StarfighterMission>,
     starfighter_gauntlet: bool,
+    /// --space-board [MISSION]: standalone playable Pirate Cargo Freighter boarding module launch.
+    space_board: Option<tsl_sim::phase_d::StarfighterMission>,
+    /// --space-quest [MISSION]: standalone post-mission Questgiver Ending Dialogue launch.
+    space_quest: Option<tsl_sim::phase_d::StarfighterMission>,
+    /// --board-shot MODE: optional QA shot mode (`umbilical`, `party`, `cockpit`, `cargo`, `forcesight`, `skirmish`).
+    board_shot: Option<String>,
+    /// --quest-shot MODE: optional QA beat preset (`opening`, `probe`, `reaction`, `closing`).
+    quest_shot: Option<String>,
     /// --cockpit: start space combat directly inside the 3D Ebon Hawk Cockpit View.
     cockpit: bool,
     /// --swg-dir DIR: optional read-in-place local Star Wars Galaxies .tre archive directory.
@@ -434,6 +453,10 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from<I: IntoIterator<Item = String>>(raw_args: I) -> Result<Args, String> {
     let mut args = Args {
         game: tsl_render::discover_install(),
         module: None,
@@ -502,12 +525,16 @@ fn parse_args() -> Result<Args, String> {
         swoop_race: None,
         starfighter: None,
         starfighter_gauntlet: false,
+        space_board: None,
+        space_quest: None,
+        board_shot: None,
+        quest_shot: None,
         cockpit: false,
         swg_dir: None,
         dx12: false,
         xbox_dev: false,
     };
-    let mut it = std::env::args().skip(1).peekable();
+    let mut it = raw_args.into_iter().peekable();
     let number = |v: Option<String>, what: &str| -> Result<f32, String> {
         v.ok_or(format!("{what} needs a value"))?.parse().map_err(|e| format!("{what}: {e}"))
     };
@@ -616,7 +643,7 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.swoop_race = Some((track, league));
             }
-            "--starfighter" | "--space-combat" => {
+            "--starfighter" | "--space-combat" | "--space-mission" => {
                 if it.peek().is_some_and(|s| s.eq_ignore_ascii_case("all") || s.eq_ignore_ascii_case("gauntlet")) {
                     let _ = it.next();
                     args.starfighter_gauntlet = true;
@@ -631,6 +658,36 @@ fn parse_args() -> Result<Args, String> {
                     };
                     args.starfighter = Some(mission);
                 }
+            }
+            "--space-board" => {
+                let mission = if let Some(m) = it.peek().and_then(|s| tsl_sim::phase_d::StarfighterMission::from_name(s)) {
+                    let _ = it.next();
+                    m
+                } else {
+                    tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush
+                };
+                args.space_board = Some(mission);
+            }
+            "--space-quest" => {
+                let mission = if let Some(raw) = it.peek()
+                    && !raw.starts_with("--")
+                {
+                    let val = it.next().unwrap();
+                    tsl_sim::phase_d::StarfighterMission::from_name(&val).ok_or_else(|| {
+                        format!(
+                            "--space-quest unknown mission {val:?} (valid: telos, onderon, peragus, republic, dxun, nar, hutt, exchange, unknown)"
+                        )
+                    })?
+                } else {
+                    tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush
+                };
+                args.space_quest = Some(mission);
+            }
+            "--board-shot" => {
+                args.board_shot = Some(it.next().ok_or("--board-shot needs a mode (umbilical, party, cockpit, cargo, forcesight, skirmish)")?);
+            }
+            "--quest-shot" => {
+                args.quest_shot = Some(it.next().ok_or("--quest-shot needs a mode (opening, probe, reaction, closing)")?);
             }
             "--cockpit" => args.cockpit = true,
             "--swg-dir" => {
@@ -764,6 +821,8 @@ fn parse_args() -> Result<Args, String> {
         && args.save.is_none()
         && args.swoop_race.is_none()
         && args.starfighter.is_none()
+        && args.space_board.is_none()
+        && args.space_quest.is_none()
     {
         return Err(String::new());
     }
@@ -1020,11 +1079,36 @@ fn run(mut args: Args) -> Result<(), String> {
             None => tsl_render::phase_d_arcade::run_standalone_window(req, (args.width, args.height)),
         };
     }
+    if let Some(mode) = &args.board_shot {
+        // SAFETY: Called once on the main thread before boarding state constructs.
+        unsafe { std::env::set_var("REDEMPTION_BOARDING_SHOT_MODE", mode) };
+    }
+    if let Some(mode) = &args.quest_shot {
+        // SAFETY: Called once on the main thread before quest ending state constructs.
+        unsafe { std::env::set_var("REDEMPTION_QUEST_SHOT_MODE", mode) };
+    }
+    if let Some(mission) = args.space_board {
+        tsl_render::space_quests::set_arcade_preselected_party(None);
+        tsl_render::space_quests::set_arcade_rpg_context(true, true);
+        return match &args.screenshot {
+            Some(out) => tsl_render::phase_d_arcade::render_space_boarding_screenshot(mission, (args.width, args.height), out),
+            None => tsl_render::phase_d_arcade::run_space_boarding_standalone(mission, (args.width, args.height)),
+        };
+    }
+    if let Some(mission) = args.space_quest {
+        tsl_render::space_quests::set_arcade_preselected_party(None);
+        tsl_render::space_quests::set_arcade_rpg_context(true, true);
+        return match &args.screenshot {
+            Some(out) => tsl_render::phase_d_arcade::render_space_quest_ending_screenshot(mission, (args.width, args.height), out),
+            None => tsl_render::phase_d_arcade::run_space_quest_ending_standalone(mission, (args.width, args.height)),
+        };
+    }
     if args.cockpit {
         // SAFETY: Called once on the main thread before starfighter state constructs.
         unsafe { std::env::set_var("REDEMPTION_START_COCKPIT", "1") };
     }
     if args.starfighter_gauntlet {
+        tsl_render::space_quests::set_arcade_rpg_context(true, true);
         use tsl_sim::phase_d::StarfighterMission as M;
         let gauntlet = vec![
             M::TelosExchangeAmbush,
@@ -1040,6 +1124,7 @@ fn run(mut args: Args) -> Result<(), String> {
         return tsl_render::phase_d_arcade::run_standalone_space_gauntlet(gauntlet, (args.width, args.height));
     }
     if let Some(mission) = args.starfighter {
+        tsl_render::space_quests::set_arcade_rpg_context(true, true);
         let req = tsl_sim::phase_d::ArcadeLaunch::Starfighter {
             mission,
             loadout: tsl_sim::phase_d::SpaceLoadout::default(),
@@ -1165,7 +1250,33 @@ fn run(mut args: Args) -> Result<(), String> {
         .as_deref()
         .map(redeemed_playtest::LoadedRedeemedPack::load)
         .transpose()?;
+    let t_run_start = std::time::Instant::now();
+    // For headless `--screenshot` / `--bench` runs that build their own `Gpu`, overlap D3D12
+    // device setup and core shader pipeline compilation on a background thread concurrently with
+    // `Resources::new` + `Area::load` + `Scene::build`!
+    let bg_gpu_eligible = (args.screenshot.is_some() || args.bench.is_some())
+        && args.record_dir.is_none()
+        && !(args.play && (args.scripts || args.talk.is_some()) && redeemed_pack.is_none());
+    let mut bg_gpu_handle: Option<std::thread::JoinHandle<Result<Gpu, String>>> = if bg_gpu_eligible {
+        let samples = args.samples;
+        let prewarm_glow = args.glow.unwrap_or_else(|| {
+            tsl_render::glow::frame_buffer_enabled(std::fs::read_to_string(game.join("swkotor2.ini")).ok().as_deref())
+        });
+        let prewarm_pbr = redeemed_pack.is_some()
+            || (!tsl_render::planetary_lighting::vanilla_lighting_override_disabled()
+                && module.as_deref().is_some_and(|m| {
+                    !tsl_render::texture_upgrade::is_r4_excluded_module(m) && !m.eq_ignore_ascii_case("154har")
+                })
+                && tsl_render::discover_pack_dir().is_some_and(|p| p.join("env_models.toml").is_file()));
+        Some(std::thread::spawn(move || {
+            let instance = tsl_render::gpu::preferred_wgpu_instance();
+            pollster::block_on(Gpu::new_with_startup_prewarm(&instance, None, samples, prewarm_glow, prewarm_pbr))
+        }))
+    } else {
+        None
+    };
     let mut res = Resources::new(&game, module.as_deref(), &args.texture_pack).map_err(|e| e.to_string())?;
+    let t_after_res = std::time::Instant::now();
     if let Some(pack) = &redeemed_pack {
         pack.mount_into(&mut res);
     }
@@ -1412,7 +1523,14 @@ fn run(mut args: Args) -> Result<(), String> {
     if args.sound {
         tsl_render::sound_calls::enable();
     }
-    let sound = match (&current_module, args.sound && args.drive.is_empty()) {
+    // Open live area/UI audio for every interactive window run with `--sound` (even when `--drive`
+    // opens a screen such as the Galaxy Map on startup), plus headless `TSL_AUDIO_NULL=1` audits;
+    // skip only non-null headless `--screenshot` / `--record-dir`.
+    let audio_headless_null = std::env::var_os("TSL_AUDIO_NULL").is_some();
+    let sound = match (
+        &current_module,
+        args.sound && ((args.screenshot.is_none() && args.record_dir.is_none()) || audio_headless_null),
+    ) {
         (Some(module), true) => {
             let git = if args.travel.is_none() { save.as_ref().and_then(sound::saved_git) } else { None };
             let appearance = traveller.as_ref().and_then(|t| t.appearance);
@@ -1503,6 +1621,7 @@ fn run(mut args: Args) -> Result<(), String> {
     // --sound with a headless --drive: the conversation's sound is open before the first frame
     // (a window opens it with the area's mixer, sound.rs); TSL_AUDIO_NULL=1 for no device.
     if args.sound
+        && sound.is_none()
         && ui.is_some()
         && !args.drive.is_empty()
         && let Err(e) = ui_audio::install(&game, None)
@@ -1628,12 +1747,8 @@ fn run(mut args: Args) -> Result<(), String> {
                 c
             };
             start_weather(&mut scene, &args, &init_cam);
-            if let Some(pack) = &redeemed_pack {
-                let models = pack.manifest.resolved_model_overrides();
-                if !models.is_empty() {
-                    gpu.set_redeemed_models(&models);
-                }
-            }
+            let pack_models = redeemed_pack.as_ref().map(|p| p.manifest.resolved_model_overrides());
+            tsl_render::env_overhaul::apply_env_models_for_scene(&mut gpu, &scene, pack_models.as_ref());
             gpu.load_scene(&scene);
             Some((dir.clone(), gpu, 0u32, 0u32))
         } else {
@@ -1674,6 +1789,24 @@ fn run(mut args: Args) -> Result<(), String> {
 
         // --drive: the keys held for a while, frame by frame, as the window would.
         for (keys, secs) in &args.drive {
+            if keys == "grant_force_sight"
+                && let Some(u) = ui.as_mut()
+            {
+                tsl_sim::disturbances::grant_force_sight(&mut u.sim.runner);
+                println!("ui: Force Sight acquired (spells.2da row 176 + PR_FORCE_SIGHT=1)");
+                continue;
+            }
+            if let Some(planet) = keys.strip_prefix("galaxy=")
+                && let Some(u) = ui.as_mut()
+            {
+                use tsl_render::overlay::Overlay as _;
+                u.drive_galaxy(planet)?;
+                let frames = ((secs * 30.0).round() as u32).max(1);
+                for _ in 0..frames {
+                    u.frame(1.0 / 30.0, &mut scene, Some(p), false);
+                }
+                continue;
+            }
             if let Some(kname) = keys.strip_prefix("key=")
                 && let Some(u) = ui.as_mut()
             {
@@ -1909,19 +2042,240 @@ fn run(mut args: Args) -> Result<(), String> {
         println!("vfx: after {} ms: {:?}", args.vfx_ms, scene.vfx.running());
     }
     if let Some(frames) = args.bench {
-        let instance = tsl_render::gpu::preferred_wgpu_instance();
-        let mut gpu = pollster::block_on(Gpu::new(&instance, None, args.samples))?;
-        options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
-        if let Some(pack) = &redeemed_pack {
-            let models = pack.manifest.resolved_model_overrides();
-            if !models.is_empty() {
-                gpu.set_redeemed_models(&models);
+        let mut gpu = match bg_gpu_handle.take() {
+            Some(handle) => handle.join().map_err(|_| "GPU startup thread panicked".to_string())??,
+            None => {
+                let instance = tsl_render::gpu::preferred_wgpu_instance();
+                pollster::block_on(Gpu::new(&instance, None, args.samples))?
             }
-        }
+        };
+        options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
+        let pack_models = redeemed_pack.as_ref().map(|p| p.manifest.resolved_model_overrides());
+        tsl_render::env_overhaul::apply_env_models_for_scene(&mut gpu, &scene, pack_models.as_ref());
         gpu.load_scene(&scene);
+        gpu.prewarm_targets(options.width, options.height, tsl_render::gpu::COLOUR_FORMAT);
         let mut scene = scene;
+        let walk_profile = std::env::var("PR_PROFILE_WALK").is_ok_and(|v| !v.is_empty() && v != "0");
+        if walk_profile && play.is_some() {
+            use tsl_render::overlay::Overlay as _;
+            use tsl_render::window::PlaytestHook as _;
+            let (width, height) = (options.width.max(1), options.height.max(1));
+            let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("walk_bench"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: tsl_render::gpu::COLOUR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = target.create_view(&Default::default());
+            if let Some(u) = ui.as_mut() {
+                u.resized((width, height));
+                u.prewarm_renderer(&gpu.device, &gpu.queue, tsl_render::gpu::COLOUR_FORMAT, (width, height));
+            }
+            if let Some(pt) = redeemed_pt.as_mut() {
+                pt.on_resized((width, height));
+                pt.prewarm_renderer(&gpu.device, &gpu.queue, tsl_render::gpu::COLOUR_FORMAT);
+            }
+            gpu.flush_prewarm();
+            let mut play = play;
+            let mut ui = ui;
+            let mut pt = redeemed_pt;
+            let mut last_snap: Option<tsl_render::window::SimPartySnapshot> = None;
+            let mut snap_elapsed = 0.15f32;
+            let dt = 1.0f32 / 60.0;
+            let mut totals_ms: Vec<f64> = Vec::with_capacity(frames as usize);
+            let mut records: Vec<(u32, f64, f64, f64, f64, f64, f64, f64, f64, f64, [f32; 3], f32)> =
+                Vec::with_capacity(frames as usize);
+            let mut sum_ui = 0.0f64;
+            let mut sum_snap = 0.0f64;
+            let mut sum_pre = 0.0f64;
+            let mut sum_play = 0.0f64;
+            let mut sum_post = 0.0f64;
+            let mut sum_gpu = 0.0f64;
+            let mut sum_draw = 0.0f64;
+            let mut sum_wait = 0.0f64;
+            let mut max_ui = 0.0f64;
+            let mut max_snap = 0.0f64;
+            let mut max_play = 0.0f64;
+            let mut max_gpu = 0.0f64;
+            let mut max_draw = 0.0f64;
+            let mut max_wait = 0.0f64;
+            let mut hitches = 0u32;
+            let wall_start = std::time::Instant::now();
+            for f in 0..frames {
+                let t0 = std::time::Instant::now();
+                let framed = match ui.as_mut() {
+                    Some(u) => u.frame(dt, &mut scene, play.as_mut(), false),
+                    None => Default::default(),
+                };
+                let t1 = std::time::Instant::now();
+                snap_elapsed += dt;
+                if pt.is_some() && snap_elapsed >= 0.15 {
+                    snap_elapsed = 0.0;
+                    if let (Some(u), Some(pt_ref)) = (ui.as_ref(), pt.as_mut())
+                        && let Some(server) = u.server()
+                    {
+                        let pc_inst = play.as_ref().and_then(|p| p.instance);
+                        if let Some(snap) = tsl_render::window::SimPartySnapshot::from_server(server, &scene, pc_inst)
+                            && last_snap.as_ref() != Some(&snap)
+                        {
+                            pt_ref.sync_sim_snapshot(&snap);
+                            last_snap = Some(snap);
+                        }
+                    }
+                }
+                let t2 = std::time::Instant::now();
+                // Script a realistic 203tel walk + continuous 360-degree camera pan across rooms!
+                let (drive_y, turn_axis) = if f < 90 {
+                    (1.0f32, 0.0f32) // walk out of Apartment C3 into the Atrium
+                } else if f < 210 {
+                    (1.0f32, 0.65f32) // walk & pan right across the Atrium
+                } else if f < 300 {
+                    (0.5f32, -0.85f32) // spin left 360 degrees
+                } else {
+                    (1.0f32, 0.45f32) // continue walking + turning past complexes
+                };
+                let mut t3 = t2;
+                let mut t4 = t2;
+                let mut t5 = t2;
+                let mut pos_tag = [0.0f32; 3];
+                let mut yaw_deg = 0.0f32;
+                if let Some(p) = play.as_mut() {
+                    p.follow_input = FollowInput {
+                        mouse_look: false,
+                        turn: 0.0,
+                        tilt: 0.0,
+                        axis: turn_axis,
+                        target_position: p.follow_input.target_position,
+                    };
+                    let raw = glam::Vec2::new(0.0, drive_y);
+                    let inp = match pt.as_mut() {
+                        Some(pt_ref) => pt_ref.pre_play_frame(dt, false, raw, false, &mut scene, p),
+                        None => raw,
+                    };
+                    t3 = std::time::Instant::now();
+                    let server = ui.as_ref().and_then(|u| u.walking_area());
+                    p.view_override = framed.camera.clone();
+                    let _ = p.frame(&mut scene, inp, false, dt, true, server);
+                    t4 = std::time::Instant::now();
+                    if let Some(pt_ref) = pt.as_mut() {
+                        let _ = pt_ref.post_play_frame(dt, false, raw, &mut scene, p, None);
+                    }
+                    t5 = std::time::Instant::now();
+                    camera = p.camera(&camera);
+                    pos_tag = p.player.pos.to_array();
+                    yaw_deg = p.follow.yaw;
+                }
+                let t6 = std::time::Instant::now();
+                gpu.render(&scene, &camera, &options, &view, tsl_render::gpu::COLOUR_FORMAT);
+                let t7 = std::time::Instant::now();
+                if let Some(u) = ui.as_mut() {
+                    u.draw(&gpu.device, &gpu.queue, &view, tsl_render::gpu::COLOUR_FORMAT, (width, height), options.gamma);
+                }
+                let t7b = std::time::Instant::now();
+                if let Some(pt_ref) = pt.as_mut()
+                    && pt_ref.is_live_enabled()
+                {
+                    pt_ref.draw(&gpu.device, &gpu.queue, &view, tsl_render::gpu::COLOUR_FORMAT, (width, height), options.gamma, &camera);
+                }
+                let t8 = std::time::Instant::now();
+                if matches!(f, 5 | 50 | 100 | 200 | 300) {
+                    eprintln!(
+                        "  [ui-draw-sub f={f:03}] tot={:.2}ms | play_ui={:.2}ms pt_draw={:.2}ms",
+                        (t8 - t7).as_secs_f64() * 1000.0,
+                        (t7b - t7).as_secs_f64() * 1000.0,
+                        (t8 - t7b).as_secs_f64() * 1000.0,
+                    );
+                }
+                let _ = gpu.device.poll(wgpu::PollType::Wait);
+                let t9 = std::time::Instant::now();
+
+                let ui_ms = (t1 - t0).as_secs_f64() * 1000.0;
+                let snap_ms = (t2 - t1).as_secs_f64() * 1000.0;
+                let pre_ms = (t3 - t2).as_secs_f64() * 1000.0;
+                let play_ms = (t4 - t3).as_secs_f64() * 1000.0;
+                let post_ms = (t5 - t4).as_secs_f64() * 1000.0;
+                let gpu_ms = (t7 - t6).as_secs_f64() * 1000.0;
+                let draw_ms = (t8 - t7).as_secs_f64() * 1000.0;
+                let wait_ms = (t9 - t8).as_secs_f64() * 1000.0;
+                let tot_ms = (t9 - t0).as_secs_f64() * 1000.0;
+                totals_ms.push(tot_ms);
+                records.push((f, tot_ms, ui_ms, snap_ms, pre_ms, play_ms, post_ms, gpu_ms, draw_ms, wait_ms, pos_tag, yaw_deg));
+                sum_ui += ui_ms;
+                sum_snap += snap_ms;
+                sum_pre += pre_ms;
+                sum_play += play_ms;
+                sum_post += post_ms;
+                sum_gpu += gpu_ms;
+                sum_draw += draw_ms;
+                sum_wait += wait_ms;
+                max_ui = max_ui.max(ui_ms);
+                max_snap = max_snap.max(snap_ms);
+                max_play = max_play.max(play_ms);
+                max_gpu = max_gpu.max(gpu_ms);
+                max_draw = max_draw.max(draw_ms);
+                max_wait = max_wait.max(wait_ms);
+                if tot_ms > 12.0 {
+                    hitches += 1;
+                }
+            }
+            let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
+            let n = totals_ms.len().max(1) as f64;
+            let stats = |slice: &[f64]| -> (f64, f64, f64, f64, f64, f64) {
+                if slice.is_empty() {
+                    return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                }
+                let mut s = slice.to_vec();
+                s.sort_by(|a, b| a.total_cmp(b));
+                let avg = s.iter().sum::<f64>() / s.len() as f64;
+                let pct = |p: f64| -> f64 {
+                    let idx = ((s.len() as f64 - 1.0) * p).round().clamp(0.0, (s.len() - 1) as f64) as usize;
+                    s[idx]
+                };
+                (avg, s[0], pct(0.50), pct(0.95), pct(0.99), *s.last().unwrap())
+            };
+            let (all_avg, all_min, all_p50, all_p95, all_p99, all_max) = stats(&totals_ms);
+            let steady = if totals_ms.len() > 1 { &totals_ms[1..] } else { &totals_ms[..] };
+            let (st_avg, st_min, st_p50, st_p95, st_p99, st_max) = stats(steady);
+            let steady_hitches = steady.iter().filter(|&&t| t > 12.0).count();
+            eprintln!(
+                "[walk-profile {} ALL f=0..{}] avg={all_avg:.2}ms ({:.0} fps) | min={all_min:.2} p50={all_p50:.2} p95={all_p95:.2} p99={all_p99:.2} max={all_max:.2}ms | hitches(>12ms)={hitches} (wall={wall_ms:.0}ms)",
+                scene.area_module, frames, 1000.0 / all_avg.max(1e-6),
+            );
+            eprintln!(
+                "[walk-profile {} STEADY f=1..{}] avg={st_avg:.2}ms ({:.0} fps) | min={st_min:.2} p50={st_p50:.2} p95={st_p95:.2} p99={st_p99:.2} max={st_max:.2}ms | hitches(>12ms)={steady_hitches}",
+                scene.area_module, frames, 1000.0 / st_avg.max(1e-6),
+            );
+            let st_recs = if records.len() > 1 { &records[1..] } else { &records[..] };
+            let sn = st_recs.len().max(1) as f64;
+            let (mut s_ui, mut s_sn, mut s_pr, mut s_pl, mut s_po, mut s_gp, mut s_dr, mut s_wa) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            let (mut m_ui, mut m_sn, mut m_pl, mut m_gp, mut m_dr, mut m_wa) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            for r in st_recs {
+                s_ui += r.2; s_sn += r.3; s_pr += r.4; s_pl += r.5; s_po += r.6; s_gp += r.7; s_dr += r.8; s_wa += r.9;
+                m_ui = m_ui.max(r.2); m_sn = m_sn.max(r.3); m_pl = m_pl.max(r.5); m_gp = m_gp.max(r.7); m_dr = m_dr.max(r.8); m_wa = m_wa.max(r.9);
+            }
+            eprintln!(
+                "[walk-buckets STEADY] avg(ms): ui_sim={:.2} snap={:.2} pt_pre={:.2} play={:.2} pt_post={:.2} gpu_cpu={:.2} ui_draw={:.2} gpu_wait={:.2} | max(ms): ui_sim={m_ui:.2} snap={m_sn:.2} play={m_pl:.2} gpu_cpu={m_gp:.2} ui_draw={m_dr:.2} gpu_wait={m_wa:.2}",
+                s_ui / sn, s_sn / sn, s_pr / sn, s_pl / sn, s_po / sn, s_gp / sn, s_dr / sn, s_wa / sn,
+            );
+            let _ = (sum_ui, sum_snap, sum_pre, sum_play, sum_post, sum_gpu, sum_draw, sum_wait, max_ui, max_snap, max_play, max_gpu, max_draw, max_wait, n);
+            let mut worst = records.clone();
+            worst.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for &(f, tot_ms, ui_ms, snap_ms, pre_ms, play_ms, post_ms, gpu_ms, draw_ms, wait_ms, pos_tag, yaw_deg) in worst.iter().take(12) {
+                eprintln!(
+                    "[worst f={f:03} pos=({:.1},{:.1}) yaw={:.0}] total={tot_ms:.2}ms | ui_sim={ui_ms:.2} snap={snap_ms:.2} pt_pre={pre_ms:.2} play={play_ms:.2} pt_post={post_ms:.2} gpu_cpu={gpu_ms:.2} ui_draw={draw_ms:.2} gpu_wait={wait_ms:.2}",
+                    pos_tag[0], pos_tag[1], yaw_deg
+                );
+            }
+            tsl_render::texture_upgrade::flush_disk_cache_writes();
+            return Ok(());
+        }
         let ms = gpu.bench(&mut scene, &camera, &options, frames);
         println!("{frames} frames at {}x{}: {ms:.2} ms per frame ({:.0} fps) on {}", options.width, options.height, 1000.0 / ms, gpu.adapter_info.name);
+        tsl_render::texture_upgrade::flush_disk_cache_writes();
         return Ok(());
     }
     if let Some(path) = &args.screenshot {
@@ -1956,19 +2310,26 @@ fn run(mut args: Args) -> Result<(), String> {
             scene.update(t + 0.5);
         }
         if let Some(ui) = ui.as_mut().filter(|_| redeemed_pt.is_none()) {
-            return shots.take(ui, &scene, &camera, &options, path);
+            let res = shots.take(ui, &scene, &camera, &options, path);
+            tsl_render::texture_upgrade::flush_disk_cache_writes();
+            return res;
         }
-        let instance = tsl_render::gpu::preferred_wgpu_instance();
-        let mut gpu = pollster::block_on(Gpu::new(&instance, None, args.samples))?;
+        let t_gpu_start = std::time::Instant::now();
+        let mut gpu = match bg_gpu_handle.take() {
+            Some(handle) => handle.join().map_err(|_| "GPU startup thread panicked".to_string())??,
+            None => {
+                let instance = tsl_render::gpu::preferred_wgpu_instance();
+                pollster::block_on(Gpu::new(&instance, None, args.samples))?
+            }
+        };
+        let t_after_gpu_init = std::time::Instant::now();
         // InitializeFrameBufferModifications' gate on the Frame Buffer option (fb_init.rs): the reference card's arm.
         options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
-        if let Some(pack) = &redeemed_pack {
-            let models = pack.manifest.resolved_model_overrides();
-            if !models.is_empty() {
-                gpu.set_redeemed_models(&models);
-            }
-        }
+        let pack_models = redeemed_pack.as_ref().map(|p| p.manifest.resolved_model_overrides());
+        tsl_render::env_overhaul::apply_env_models_for_scene(&mut gpu, &scene, pack_models.as_ref());
+        let t_after_env_glb = std::time::Instant::now();
         gpu.load_scene(&scene);
+        let t_after_gpu_load = std::time::Instant::now();
         if args.effects.is_empty() {
             if let Some(pt) = redeemed_pt.as_mut() {
                 use tsl_render::overlay::Overlay as _;
@@ -1998,6 +2359,20 @@ fn run(mut args: Args) -> Result<(), String> {
             let earlier = if blur { tsl_render::effects::blur_cameras(&camera, 6) } else { Vec::new() };
             gpu.screenshot_after(&scene, &earlier, &camera, &options, path)?;
         }
+        if std::env::var("PR_LOG_LOAD_TIMING").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }) {
+            eprintln!(
+                "load timing [main screenshot]: res={:.1}ms area+scene={:.1}ms gpu_init={:.1}ms env_glb={:.1}ms gpu_load={:.1}ms render+png={:.1}ms total={:.1}ms",
+                (t_after_res - t_run_start).as_secs_f64() * 1000.0,
+                (t_gpu_start - t_after_res).as_secs_f64() * 1000.0,
+                (t_after_gpu_init - t_gpu_start).as_secs_f64() * 1000.0,
+                (t_after_env_glb - t_after_gpu_init).as_secs_f64() * 1000.0,
+                (t_after_gpu_load - t_after_env_glb).as_secs_f64() * 1000.0,
+                t_after_gpu_load.elapsed().as_secs_f64() * 1000.0,
+                t_run_start.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
         println!(
             "wrote {} ({}x{}, {} meshes, {} lights) --camera {} --fov {} --gamma {:.4} on {}",
             path.display(),
@@ -2010,6 +2385,7 @@ fn run(mut args: Args) -> Result<(), String> {
             options.gamma,
             gpu.adapter_info.name
         );
+        tsl_render::texture_upgrade::flush_disk_cache_writes();
         return Ok(());
     }
     if let (true, Some(out), Some(save_dir), Some(play)) = (args.save_now, &args.save_to, &args.save, &play) {
@@ -2099,6 +2475,12 @@ fn run(mut args: Args) -> Result<(), String> {
         viewer.on_frame = Some(Box::new(move |scene, camera, play| {
             if let Ok(mut s) = s_frame.try_borrow_mut() {
                 s.frame(scene, camera, play);
+            }
+        }));
+        let s_flush = s.clone();
+        viewer.flush_sound = Some(Box::new(move |scene| {
+            if let Ok(mut s) = s_flush.try_borrow_mut() {
+                s.flush_takeover_calls(scene);
             }
         }));
         let s_prep = s.clone();
@@ -2462,6 +2844,9 @@ fn play(res: &mut Resources, area: &mut Area, scene: &mut Scene, spawn: Spawn, c
             let mut wm = tsl_render::walk::load(res, &area.layout).map_err(|e| format!("walkmesh: {e}"))?;
             if area.name.eq_ignore_ascii_case("207tel") {
                 tsl_sim::phase_a::append_telos_ring_walkmesh(&mut wm);
+            }
+            if area.name.eq_ignore_ascii_case("261tel") {
+                tsl_sim::polar_vision::append_polar_vision_walkmesh(&mut wm);
             }
             if area.name.eq_ignore_ascii_case("003ebo") {
                 tsl_sim::telos_ambush::append_exchange_cargo_walkmesh(&mut wm);
@@ -2829,5 +3214,53 @@ fn print_info(area: &Area, scene: &Scene, res: &Resources) {
     }
     if !res.missing.is_empty() {
         println!("missing: {}", res.missing.join(", "));
+    }
+}
+
+#[cfg(test)]
+mod space_cli_tests {
+    use super::*;
+    use tsl_sim::phase_d::StarfighterMission as M;
+
+    fn parse(tokens: &[&str]) -> Result<Args, String> {
+        parse_args_from(tokens.iter().map(|s| (*s).to_string()))
+    }
+
+    #[test]
+    fn cli_parses_space_board_space_quest_and_space_mission_flags() {
+        let b_default = parse(&["--space-board"]).expect("default --space-board");
+        assert_eq!(b_default.space_board, Some(M::TelosExchangeAmbush));
+
+        let b_nar = parse(&["--space-board", "nar", "--board-shot", "forcesight", "--screenshot", "out.png"]).expect("--space-board nar");
+        assert_eq!(b_nar.space_board, Some(M::NarShaddaaConvoy));
+        assert_eq!(b_nar.board_shot.as_deref(), Some("forcesight"));
+        assert_eq!(b_nar.screenshot.as_deref(), Some(std::path::Path::new("out.png")));
+
+        for (flag, expected) in [
+            ("telos", M::TelosExchangeAmbush),
+            ("onderon", M::OnderonBlockade),
+            ("peragus", M::PeragusDebris),
+            ("republic", M::RepublicConvoyEscort),
+            ("dxun", M::DxunMandalorianRaid),
+            ("nar", M::NarShaddaaConvoy),
+            ("hutt", M::NalHuttaYachtHeist),
+            ("exchange", M::ExchangeShadowFleet),
+            ("unknown", M::UnknownRegionsVanguard),
+        ] {
+            let q = parse(&["--space-quest", flag]).expect("--space-quest");
+            assert_eq!(q.space_quest, Some(expected));
+
+            let m = parse(&["--space-mission", flag]).expect("--space-mission");
+            assert_eq!(m.starfighter, Some(expected));
+        }
+
+        assert!(parse(&["--space-quest", "not_a_mission"]).is_err());
+
+        let q_shot = parse(&["--space-quest", "telos", "--quest-shot", "reaction"]).expect("--quest-shot");
+        assert_eq!(q_shot.space_quest, Some(M::TelosExchangeAmbush));
+        assert_eq!(q_shot.quest_shot.as_deref(), Some("reaction"));
+
+        let all = parse(&["--space-mission", "all"]).expect("--space-mission all");
+        assert!(all.starfighter_gauntlet);
     }
 }

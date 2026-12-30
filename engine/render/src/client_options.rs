@@ -22,6 +22,50 @@ pub const MODS: &str = "Mods";
 pub const MOD_REDEEMED_COMBAT_KEY: &str = "RedeemedCombat";
 pub const MOD_AUTO_UPDATE_KEY: &str = "AutoUpdate";
 
+/// Allowed frame-rate limit presets (`0` = Unlimited).
+pub const FPS_LIMIT_PRESETS: [u32; 5] = [30, 60, 120, 144, 0];
+
+/// Normalizes any INI integer into one of [`FPS_LIMIT_PRESETS`] (`<= 0` -> `0` Unlimited;
+/// positive values clamp to the nearest finite preset `30 | 60 | 120 | 144`).
+pub fn normalize_fps_limit(raw: i32) -> u32 {
+    if raw <= 0 {
+        return 0;
+    }
+    let mut best = 60u32;
+    let mut best_dist = i32::MAX;
+    for &p in &FPS_LIMIT_PRESETS {
+        if p == 0 {
+            continue;
+        }
+        let d = (p as i32 - raw).abs();
+        if d < best_dist {
+            best_dist = d;
+            best = p;
+        }
+    }
+    best
+}
+
+/// Human-readable label for a frame-rate limit preset.
+pub fn fps_limit_label(fps: u32) -> &'static str {
+    match fps {
+        30 => "30",
+        60 => "60",
+        120 => "120",
+        144 => "144",
+        _ => "Unlimited",
+    }
+}
+
+/// Steps cyclically through [`FPS_LIMIT_PRESETS`] (`30 -> 60 -> 120 -> 144 -> Unlimited -> 30`
+/// when `forward == true`, or in reverse when `forward == false`).
+pub fn step_fps_limit(cur: u32, forward: bool) -> u32 {
+    let idx = FPS_LIMIT_PRESETS.iter().position(|&p| p == cur).unwrap_or(FPS_LIMIT_PRESETS.len() - 1);
+    let len = FPS_LIMIT_PRESETS.len();
+    let next = if forward { (idx + 1) % len } else { (idx + len - 1) % len };
+    FPS_LIMIT_PRESETS[next]
+}
+
 /// What the machine can do, which the advanced screens ask the renderer and the sound engine
 /// (AurQueryAntiAliasingMode 2/4/6/8, AurCheckFrameBufferModificationsAvailable
 /// maximum anisotropy, soft shadows, return value
@@ -179,6 +223,9 @@ pub struct ClientOptions {
     /// presses A / Space / Enter / Click (defaults to `false`, matching vanilla KOTOR II where
     /// the loading screen shows while loading and auto-dismisses into fade-in when ready).
     pub wait_on_load_screen: bool,
+    /// [Redemption Options] FpsLimit: frame-rate cap (`0` = Unlimited, else `30 | 60 | 120 | 144`).
+    /// Defaults to `0` (Unlimited).
+    pub fps_limit: u32,
     /// Opt-in Redeemed Combat overhaul toggle (Main Menu -> Options -> Mods; persisted in `[Mods]`).
     pub redeemed_combat: bool,
     /// Whether a `redeemed_anim.toml` combat pack was found (via CLI or beside the binary).
@@ -247,6 +294,7 @@ impl Default for ClientOptions {
             movies_shown: [0; 11],
             vbo: Default::default(),
             wait_on_load_screen: false,
+            fps_limit: 0,
             redeemed_combat: false,
             redeemed_pack_available: false,
             tslrcm_detected: false,
@@ -338,7 +386,8 @@ impl ClientOptions {
     }
 
     /// (the Graphics screen's Default): (Brightness 57, the gamma
-    /// bounds 0.0575 and 2.0), Shadows on when the renderer is capable, Grass on, 1, ForceSpeed on.
+    /// bounds 0.0575 and 2.0), Shadows on when the renderer is capable, Grass on, 1, ForceSpeed on,
+    /// and FPS Limit unlocked (`0` = Unlimited).
     pub fn default_graphics(&mut self) {
         self.brightness = 0x39;
         self.gamma_min = f32::from_bits(0x3e6b_851f);
@@ -347,6 +396,7 @@ impl ClientOptions {
         self.grass = 1;
         self.field_45 = 1;
         self.force_speed = true;
+        self.fps_limit = 0;
     }
 
     /// : Frame Buffer 1, Anisotropy 4, 1, Texture Quality 2, V-Sync 1; with a
@@ -602,6 +652,9 @@ impl ClientOptions {
         if let Some(v) = get(REDEMPTION, "WaitOnLoadScreen").or_else(|| get(GAME, "WaitOnLoadScreen")) {
             o.wait_on_load_screen = v != 0;
         }
+        if let Some(v) = get(REDEMPTION, "FpsLimit") {
+            o.fps_limit = normalize_fps_limit(v);
+        }
         if let Some(v) = get(MODS, MOD_REDEEMED_COMBAT_KEY) {
             o.redeemed_combat = v != 0;
         }
@@ -676,6 +729,7 @@ impl ClientOptions {
             ini.write_entry(&mut files, FILE, section, &key, &v);
         }
         ini.write_entry(&mut files, FILE, REDEMPTION, "WaitOnLoadScreen", if self.wait_on_load_screen { "1" } else { "0" });
+        ini.write_entry(&mut files, FILE, REDEMPTION, "FpsLimit", &self.fps_limit.to_string());
         String::from_utf8_lossy(&files.read(FILE).unwrap_or_default()).into_owned()
     }
 
@@ -1161,6 +1215,61 @@ mod tests {
         assert_eq!(load_redeemed_combat_pref(Some(&ini)), Some(false));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fps_limit_defaults_unlimited_steps_normalizes_and_round_trips() {
+        let o = ClientOptions::default();
+        assert_eq!(o.fps_limit, 0, "FPS Limit must default to 0 (Unlimited)");
+        assert_eq!(fps_limit_label(0), "Unlimited");
+        assert_eq!(fps_limit_label(30), "30");
+        assert_eq!(fps_limit_label(60), "60");
+        assert_eq!(fps_limit_label(120), "120");
+        assert_eq!(fps_limit_label(144), "144");
+
+        // Forward cycle: 0 -> 30 -> 60 -> 120 -> 144 -> 0
+        let mut v = 0;
+        let mut seq = Vec::new();
+        for _ in 0..5 {
+            v = step_fps_limit(v, true);
+            seq.push(v);
+        }
+        assert_eq!(seq, vec![30, 60, 120, 144, 0]);
+
+        // Reverse cycle: 0 -> 144 -> 120 -> 60 -> 30 -> 0
+        let mut rev = Vec::new();
+        for _ in 0..5 {
+            v = step_fps_limit(v, false);
+            rev.push(v);
+        }
+        assert_eq!(rev, vec![144, 120, 60, 30, 0]);
+
+        // Normalization clamps non-preset INI values cleanly.
+        assert_eq!(normalize_fps_limit(-10), 0);
+        assert_eq!(normalize_fps_limit(0), 0);
+        assert_eq!(normalize_fps_limit(24), 30);
+        assert_eq!(normalize_fps_limit(59), 60);
+        assert_eq!(normalize_fps_limit(115), 120);
+        assert_eq!(normalize_fps_limit(165), 144);
+
+        // Full INI round-trip for every preset while preserving vanilla 61 entries.
+        for &preset in &FPS_LIMIT_PRESETS {
+            let mut opt = ClientOptions::default();
+            opt.fps_limit = preset;
+            assert_eq!(opt.entries().len(), 61);
+            let saved = opt.written("");
+            assert!(saved.contains("[Redemption Options]"), "missing section: {saved}");
+            assert!(saved.contains(&format!("FpsLimit={preset}")), "missing FpsLimit={preset}: {saved}");
+            let back = ClientOptions::from_ini(&saved);
+            assert_eq!(back.fps_limit, preset);
+            assert_eq!(back, opt);
+        }
+
+        // Graphics defaults reset fps_limit back to 0 (Unlimited).
+        let mut reset = ClientOptions::from_ini("[Redemption Options]\nFpsLimit=60\n");
+        assert_eq!(reset.fps_limit, 60);
+        reset.default_graphics();
+        assert_eq!(reset.fps_limit, 0);
     }
 }
 

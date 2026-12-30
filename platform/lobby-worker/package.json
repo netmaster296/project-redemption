@@ -1,0 +1,13 @@
+{
+  "name": "redemption-lobby-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "cf deploy",
+    "dry-run": "cf deploy --dry-run"
+  },
+  "devDependencies": {
+    "cf": "^1.4.0",
+    "wrangler": "^4.177.0"
+  }
+}

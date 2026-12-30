@@ -2526,6 +2526,7 @@ dependencies = [
  "glam",
  "png",
  "pollster",
+ "toml_edit",
  "tsl-actions",
  "tsl-anim",
  "tsl-audio",

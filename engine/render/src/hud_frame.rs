@@ -112,16 +112,29 @@ pub fn effect_icon_counts_of(runner: &Runner, id: u32) -> (u8, u8) {
             let is_good_buff = matches!(
                 e.kind,
                 0x01 // EffectHaste (Burst/Knight/Master Speed)
+                | 0x02 // EffectDamageResistance (Energy Resistance / Shields)
+                | 0x07 // EffectRegenerate (Force Healing / Regen)
+                | 0x0a // EffectAttackIncrease (Valor / Battle Meditation / Stims)
+                | 0x0c // EffectDamageReduction (Force Barrier)
+                | 0x0d // EffectDamageIncrease (Battle Meditation / Fury)
+                | 0x0f // EffectTemporaryHitpoints
+                | 0x10 // EffectDamageImmunityIncrease
+                | 0x16 // EffectImmunity (Mind Immunity / Valor poison immunity)
+                | 0x1a // EffectSavingThrowIncrease (Valor / Aura / Armor)
+                | 0x1c // EffectMovementSpeedIncrease (Force Speed)
+                | 0x21 // EffectForceResistanceIncrease (Force Resistance / Immunity)
+                | 0x24 // EffectAbilityIncrease (Force Valor / Stims)
                 | 0x29 // Haste internal
-                | 0x16 // AbilityIncrease (Valor / Stims)
-                | 0x1a // Regenerate
-                | 0x30 // ACIncrease (Force Aura / Shield / Armor / Speed AC)
-                | 0x38 // AttackIncrease
-                | 0x3b // MovementSpeedIncrease (Force Speed)
-                | 0x3f // DamageResistance (Energy Resistance / Shields)
-                | 0x42 // DamageShield / ForceShield
-                | 0x4a // SavingThrowIncrease
-                | 0x6b // ForceShield
+                | 0x2c // EffectModifyAttacks (Knight / Master Speed extra attacks)
+                | 0x30 // EffectACIncrease (Force Aura / Shield / Armor / Speed AC)
+                | 0x37 // EffectSkillIncrease (Valor / Battle Meditation / Skill stims)
+                | 0x3d // EffectDamageShield
+                | 0x41 // EffectSpellLevelAbsorption
+                | 0x5b // EffectTemporaryForcePoints
+                | 0x5c // EffectBlasterDeflectionIncrease
+                | 0x6b // EffectForceShield
+                | 0x6e // EffectForceBody
+                | 0x6f // EffectFury
             );
             if !is_good_buff {
                 continue;
@@ -144,7 +157,11 @@ pub fn effect_icon_counts_of(runner: &Runner, id: u32) -> (u8, u8) {
 /// where a rule declines, the creature's stored field).
 fn member(sim: &mut PlaySim, id: u32) -> Option<MemberIn> {
     let (mut rules, portrait) = member_rules(&mut sim.runner, id)?;
-    if sim.redeemed_good_buffs > 0 && sim.runner.server.party.controlled_creature() == id {
+    if let Some(&count) = sim.redeemed_good_buffs_by_id.get(&id)
+        && count > 0
+    {
+        rules.good_icons = rules.good_icons.max(count.min(5));
+    } else if sim.redeemed_good_buffs > 0 && sim.runner.server.party.controlled_creature() == id {
         rules.good_icons = rules.good_icons.max(sim.redeemed_good_buffs.min(5));
     }
     Some(MemberIn { portrait, rules })
@@ -626,5 +643,118 @@ mod tests {
         near(camera_point(&c, gui, fb_ultrawide, Vec3::new(10.0 * t, 10.0, 0.0)), 1, 910.0, 360.0);
         // Straight ahead stays dead-centre at any framebuffer aspect ratio.
         near(camera_point(&c, gui, fb_ultrawide, Vec3::new(0.0, 10.0, 0.0)), 1, 640.0, 360.0);
+    }
+
+    fn build_three_member_party_sim() -> (PlaySim, u32, u32, u32) {
+        let mut server = tsl_sim::server::Server::blank_for_test();
+        if let Some(tables) = server.rules.rule_tables.as_mut() {
+            tables.experience = std::array::from_fn(|lvl| (lvl as u32) * (lvl as u32 + 1) * 500);
+        }
+        server.module.name = "202tel".to_string();
+        server.module.entry_area = "202tel".to_string();
+        let area_id = server.ids.allocate(false);
+        let mut area = tsl_sim::server::SimArea::new(
+            tsl_world::Area::new(area_id),
+            tsl_walkmesh::test_mesh::two_rooms(),
+        );
+        let exile_id = server.ids.allocate(false);
+        let kreia_id = server.ids.allocate(false);
+        let atton_id = server.ids.allocate(false);
+        for (oid, tag) in [(exile_id, b"".as_slice()), (kreia_id, b"kreia".as_slice()), (atton_id, b"atton".as_slice())] {
+            let mut c = tsl_world::Creature::new(oid);
+            c.object.tag = tag.to_vec();
+            c.object.max_hp = 100;
+            c.object.current_hp = 100;
+            c.current_hit_points_read = 100;
+            c.party_member = 1;
+            c.stats.rules.class_count = 1;
+            c.stats.rules.classes[0].class = 4;
+            c.stats.rules.classes[0].level = 8;
+            area.objects.insert(
+                oid,
+                tsl_sim::Thing::Creature(Box::new(tsl_sim::area::Creature {
+                    data: c,
+                    pathfind: tsl_walkmesh::Walker::new(oid.0, 0.4, 0.5, 1.8),
+                })),
+            );
+            area.add_to_list(oid);
+        }
+        server.area = Some(area);
+        server.party.creatures = vec![exile_id.0, kreia_id.0, atton_id.0];
+        server.party.controlled = Some(exile_id.0);
+        server.party.client_slots = vec![exile_id.0, kreia_id.0, atton_id.0];
+        let runner = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+        let sim = PlaySim::for_test_runner(runner, exile_id.0, true);
+        (sim, exile_id.0, kreia_id.0, atton_id.0)
+    }
+
+    #[test]
+    fn redeemed_force_chain_buffs_show_on_exile_and_kreia_portraits_but_not_atton() {
+        let (mut sim, exile_id, kreia_id, atton_id) = build_three_member_party_sim();
+
+        // Simulate Exile casting Force Speed + Force Valor with Force Chain active onto Kreia.
+        sim.redeemed_good_buffs = 2;
+        sim.redeemed_good_buffs_by_id.insert(exile_id, 2);
+        sim.redeemed_good_buffs_by_id.insert(kreia_id, 2);
+
+        let exile = member(&mut sim, exile_id).expect("Exile member");
+        let kreia = member(&mut sim, kreia_id).expect("Kreia member");
+        let atton = member(&mut sim, atton_id).expect("Atton member");
+
+        assert!(exile.rules.good_icons >= 2, "Exile portrait must display >= 2 blue up-arrows");
+        assert!(kreia.rules.good_icons >= 2, "Kreia portrait must display >= 2 blue up-arrows via Force Chain");
+        assert_eq!(atton.rules.good_icons, 0, "Atton portrait must remain at 0 (not Force-Chain bonded)");
+
+        // Verify the HUD slot icon helper exposes those blue up-arrow counts directly for drawing.
+        assert_eq!(
+            hud_rules::member_icons(&exile.rules, hud_rules::member_flags(&exile.rules)),
+            (2, 0),
+            "exile.rules={:?}",
+            exile.rules
+        );
+        assert_eq!(
+            hud_rules::member_icons(&kreia.rules, hud_rules::member_flags(&kreia.rules)),
+            (2, 0),
+            "kreia.rules={:?}",
+            kreia.rules
+        );
+        assert_eq!(
+            hud_rules::member_icons(&atton.rules, hud_rules::member_flags(&atton.rules)),
+            (0, 0),
+            "atton.rules={:?}",
+            atton.rules
+        );
+    }
+
+    #[test]
+    fn classic_effect_icon_counts_recognizes_force_speed_valor_and_ignores_debuffs() {
+        let (mut sim, _exile_id, kreia_id, atton_id) = build_three_member_party_sim();
+
+        // Apply authentic KOTOR II CGameEffect types (Force Speed = 0x1c, Valor = 0x24, Energy Res = 0x02)
+        // on Kreia, and a SkillDecrease debuff (0x38 — previously misclassified as AttackIncrease!) on Atton.
+        {
+            let area = sim.runner.server.area.as_mut().unwrap();
+            let Some(tsl_sim::Thing::Creature(kreia)) = area.objects.get_mut(&ObjectId(kreia_id)) else {
+                panic!("kreia missing");
+            };
+            for (idx, (spell, kind)) in [(43, 0x1c), (46, 0x24), (27, 0x02)].into_iter().enumerate() {
+                let mut e = tsl_rules::game_effect::GameEffect::new(1, 0);
+                e.kind = kind;
+                e.subtype = 1; // DURATION_TEMPORARY
+                e.spell = spell;
+                kreia.data.effects.push(tsl_world::effects::Effect { key: idx as u32 + 1, data: e });
+            }
+            let Some(tsl_sim::Thing::Creature(atton)) = area.objects.get_mut(&ObjectId(atton_id)) else {
+                panic!("atton missing");
+            };
+            let mut debuff = tsl_rules::game_effect::GameEffect::new(1, 0);
+            debuff.kind = 0x38; // EffectSkillDecrease — must NOT count as a good buff!
+            debuff.subtype = 1;
+            debuff.spell = 99;
+            atton.data.effects.push(tsl_world::effects::Effect { key: 99, data: debuff });
+        }
+
+        assert_eq!(effect_icon_counts_of(&sim.runner, kreia_id), (3, 0));
+        assert_eq!(effect_icon_counts_of(&sim.runner, atton_id), (0, 0));
     }
 }

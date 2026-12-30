@@ -1219,6 +1219,9 @@ pub struct InGameMenu {
     prompts: [u32; 2],
     /// What virtual method last did (the prompts' bits and the pulses), logged when it changes.
     bar_frame: Option<String>,
+    /// Party member creature ID that was selected right before the menu closed (`close_in`),
+    /// consumed by `PlayUi::after_menu` to make whoever was selected in the menu the live controlled leader.
+    last_closed_member: Option<u32>,
 }
 
 impl InGameMenu {
@@ -1231,7 +1234,12 @@ impl InGameMenu {
         }
         let entry_vtable = entry_vtable(w)?;
         w.reset_scratch();
-        Ok(InGameMenu { top, screens: (0..8).map(|_| None).collect(), current: None, last: ScreenId::Equip, member: 0, tables: Tables::default(), entry_vtable, log: Vec::new(), hover: 0, levelup: None, modal: None, subs: Vec::new(), options: Default::default(), ini: None, saves: std::path::PathBuf::new(), requests: Vec::new(), msgbox: None, bar_message: None, prompts, bar_frame: None })
+        Ok(InGameMenu { top, screens: (0..8).map(|_| None).collect(), current: None, last: ScreenId::Equip, member: 0, tables: Tables::default(), entry_vtable, log: Vec::new(), hover: 0, levelup: None, modal: None, subs: Vec::new(), options: Default::default(), ini: None, saves: std::path::PathBuf::new(), requests: Vec::new(), msgbox: None, bar_message: None, prompts, bar_frame: None, last_closed_member: None })
+    }
+
+    /// Consumes the party member ObjectId that was selected in the menu immediately before closing.
+    pub fn take_closed_member(&mut self) -> Option<u32> {
+        self.last_closed_member.take()
     }
 
     /// CSWGuiInGameMenu::virtual method (menu_ctor.rs `update15`, as menu_bar.rs' pure functions over the
@@ -1433,9 +1441,12 @@ impl InGameMenu {
         if self.current.is_some() {
             return self.switch(w, runner, player, id);
         }
-        // Always open on the active controlled party leader (`party[0]`) rather than a stale
-        // portrait slot left over from a previous menu visit or party-leader switch.
-        self.member = 0;
+        // Always open on the active controlled party leader (`controlled_creature`) rather than a
+        // stale portrait slot left over from a previous menu visit or party-leader switch.
+        let party = menu_data::party(runner);
+        let controlled = runner.server.party.controlled_creature();
+        self.member = party.iter().position(|&id| id == controlled).unwrap_or(0);
+        self.last_closed_member = None;
         self.make(w, id)?;
         let m = w.manager;
         let sp = self.screens[id.index()].as_ref().map(|s| s.panel().panel).unwrap_or(0);
@@ -1502,9 +1513,11 @@ impl InGameMenu {
     /// with the screen's own virtual method first (`Screen::closed`), for the closes the menu's keys and
     /// buttons make.
     pub fn close_in(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player) -> Res<()> {
+        let selected_member = self.member_id(runner);
         if self.subs.is_empty() && self.modal.is_none() {
             self.with_screen(w, runner, player, |s, w, cx| s.closed(w, cx))?;
         }
+        self.last_closed_member = (selected_member != tsl_nwscript::commands::INVALID).then_some(selected_member);
         self.close(w)
     }
 
@@ -3004,9 +3017,9 @@ pub(crate) mod tests {
     #[test]
     fn the_equip_list_marks_what_cant_be_equipped() {
         let Some((mut w, mut r, player, mut menu)) = setup_at("__REDEMPTION_TEST_SAVES__/301NAR-party", "301nar") else { return };
-        // Mira out, T3-M4 in.
+        // Mira out, T3-M4 in (click portrait to focus, then Add/Remove).
         menu.open(&mut w, &mut r, &player, Some(ScreenId::Party)).expect("open");
-        for tag in ["BTN_NPC7", "BTN_NPC8", "BTN_DONE"] {
+        for tag in ["BTN_NPC7", "BTN_ACCEPT", "BTN_NPC8", "BTN_ACCEPT", "BTN_DONE"] {
             assert!(menu.click_control(&mut w, &mut r, &player, tag).expect("click"), "{tag}");
         }
         let l = log(&mut menu);
@@ -3221,25 +3234,45 @@ pub(crate) mod tests {
         assert_eq!(menu.living_step(&mut r, 1), (1, true), "the lower bound");
     }
 
-    /// The party selection by mouse: Atton dropped, Bao-Dur picked, Done: tsl-sim's party has
-    /// Mira and Bao-Dur.
+    /// The party selection by mouse: click Atton -> hover over Bao-Dur without stealing -> Remove,
+    /// click Bao-Dur -> hover over Atton without stealing -> Add, Done: tsl-sim's party has Mira and Bao-Dur.
     #[test]
     fn the_party_selection_changes_the_party() {
         let Some((mut w, mut r, player, mut menu)) = setup() else { return };
         menu.open(&mut w, &mut r, &player, Some(ScreenId::Party)).expect("open");
-        let click = |w: &mut MemWorld<ResHost>, r: &mut Runner, menu: &mut InGameMenu, x: i32, y: i32| {
+        let center = |w: &mut MemWorld<ResHost>, menu: &InGameMenu, tag: &str| -> (i32, i32) {
+            let p = menu.panels().last().copied().expect("party panel");
+            let c = menu.controls().iter().find(|t| t.0 == tag).map(|t| t.2).unwrap_or_else(|| panic!("{tag}"));
+            let pe = extent_of(w, p + tsl_gui::obj::panel::EXTENT).expect("panel extent");
+            let ce = extent_of(w, c + control::EXTENT).expect("ctrl extent");
+            (pe[0] + ce[0] + ce[2] / 2, pe[1] + ce[1] + ce[3] / 2)
+        };
+        let hover = |w: &mut MemWorld<ResHost>, r: &mut Runner, menu: &mut InGameMenu, x: i32, y: i32| {
             let m = w.manager;
             w.tcall(crate::gui::F_MOUSE_MOVE, m, &[x as u32, y as u32]).expect("mouse");
             w.reset_scratch();
             menu.mouse_moved(w, r, &player).expect("hover");
+        };
+        let click = |w: &mut MemWorld<ResHost>, r: &mut Runner, menu: &mut InGameMenu, x: i32, y: i32| {
+            hover(w, r, menu, x, y);
             menu.click(w, r, &player, true).expect("down");
             menu.click(w, r, &player, false).expect("up")
         };
-        assert_eq!(click(&mut w, &mut r, &mut menu, 250, 210).as_deref(), Some("BTN_NPC0"));
-        assert_eq!(click(&mut w, &mut r, &mut menu, 385, 210).as_deref(), Some("BTN_NPC1"));
+        let accept = center(&mut w, &menu, "BTN_ACCEPT");
+        let done = center(&mut w, &menu, "BTN_DONE");
+        let npc0 = center(&mut w, &menu, "BTN_NPC0");
+        let npc1 = center(&mut w, &menu, "BTN_NPC1");
+        // Click Atton to select, hover across Bao-Dur (must NOT steal selection!), then click Remove.
+        assert_eq!(click(&mut w, &mut r, &mut menu, npc0.0, npc0.1).as_deref(), Some("BTN_NPC0"));
+        hover(&mut w, &mut r, &mut menu, npc1.0, npc1.1);
+        assert_eq!(click(&mut w, &mut r, &mut menu, accept.0, accept.1).as_deref(), Some("BTN_ACCEPT"));
+        // Click Bao-Dur to select, hover back across Atton (must NOT steal!), then click Add.
+        assert_eq!(click(&mut w, &mut r, &mut menu, npc1.0, npc1.1).as_deref(), Some("BTN_NPC1"));
+        hover(&mut w, &mut r, &mut menu, npc0.0, npc0.1);
+        assert_eq!(click(&mut w, &mut r, &mut menu, accept.0, accept.1).as_deref(), Some("BTN_ACCEPT"));
         let l = log(&mut menu);
         assert!(l.contains("party: dropped Atton (1 picked)") && l.contains("party: picked Bao-Dur (2 picked)"), "{l}");
-        assert_eq!(click(&mut w, &mut r, &mut menu, 390, 636).as_deref(), Some("BTN_DONE"));
+        assert_eq!(click(&mut w, &mut r, &mut menu, done.0, done.1).as_deref(), Some("BTN_DONE"));
         let l = log(&mut menu);
         assert!(l.contains("party: done: Atton leaves, Bao-Dur joins"), "{l}");
         assert!(!menu.is_open());
@@ -3277,7 +3310,7 @@ pub(crate) mod tests {
         let leader = r.server.party.creatures[0];
         let (at, facing) = menu_data::creature(&r, leader).map(|c| (c.object.position(), c.object.orientation())).expect("the leader");
         let spot = crate::gui_party::selection_spot(&r, at, facing, 1);
-        for tag in ["BTN_NPC0", "BTN_NPC1", "BTN_DONE"] {
+        for tag in ["BTN_NPC0", "BTN_ACCEPT", "BTN_NPC1", "BTN_ACCEPT", "BTN_DONE"] {
             assert!(menu.click_control(&mut w, &mut r, &player, tag).expect("click"), "{tag}");
         }
         let l = log(&mut menu);

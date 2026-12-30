@@ -44,6 +44,8 @@ pub mod phase_b;
 pub mod phase_c;
 pub mod phase_d;
 pub mod telos_ambush;
+pub mod onderon_diplomat;
+pub mod polar_vision;
 pub mod undivided;
 pub mod create;
 pub mod creature_events;

@@ -20,14 +20,19 @@
 use glam::{Mat3, Quat, Vec3};
 use tsl_formats::mdl::Model;
 
+use crate::combo::MeleeWeaponArchetype;
 use crate::pose::AnimPose;
 use crate::stance::{LightsaberForm, WeaponWield};
 
-/// Default distance along `-blade_axis` from `rhand` grip center to the left-hand pommel grip (meters).
+/// Default distance along `-blade_axis` from `rhand` grip center to the left-hand pommel grip (meters)
+/// for single-bladed / short lightsabers (`w_lghtsbr`: metal hilt `[-0.204, +0.132]`, blade `[+0.070, +1.102]`).
 pub const DEFAULT_HILT_OFFSET_M: f32 = 0.115;
-/// Wide two-handed staff / double-bladed lightsaber grip separation along `-blade_axis` (meters).
-/// Tuned to `0.29 m` (shoulder-width leverage!) to match the baked `rk_st_*` saberstaff clips (`STAFF_HILT_OFFSET = -0.29`).
-pub const STAFF_HILT_OFFSET_M: f32 = 0.29;
+/// Safe two-handed staff / double-bladed lightsaber grip separation along `+blade_axis` (meters).
+/// Retail KOTOR II `w_dblsbr_001..010` metal hilts span `Z = [-0.119, +0.475]` with lower blade
+/// `[-1.031, -0.007]` (emitter `-0.050`) and upper blade `[+0.362, +1.387]` (emitter `+0.406`).
+/// Placing the left hand at `+0.245 m` along `+blade_axis` seats palm AND fingers squarely on the
+/// metal shaft (`11.7 cm` below upper glow, `16.1 cm` below upper emitter, `25.2 cm` above lower glow) — ZERO blade touching!
+pub const STAFF_HILT_OFFSET_M: f32 = 0.245;
 /// Hard anti-stretch cap for 2-bone arm IK (matches V3 Anti-Stretch Arm Rig `0.945`).
 pub const MAX_ARM_STRETCH: f32 = 0.945;
 /// Hard anatomical wrist distal bend ceiling (degrees; spec `<= 34°`).
@@ -455,12 +460,12 @@ impl TwoHandHiltLockIK {
         self.solve_left_hand_local_with_offset(model, local, scale, weight, DEFAULT_HILT_OFFSET_M);
     }
 
-    /// Wide staff / double-bladed lightsaber hilt grip separation along `-blade_axis` (meters).
+    /// Safe staff / double-bladed lightsaber hilt grip separation along `+blade_axis` (meters).
     pub const STAFF_HILT_OFFSET_M: f32 = STAFF_HILT_OFFSET_M;
 
-    /// Returns the appropriate left-hand hilt grip offset along `-blade_axis` for `wield`:
-    /// wide staff separation ([`STAFF_HILT_OFFSET_M`] = `0.23 m`) for double-bladed / two-hand
-    /// polearms, and compact pommel separation ([`DEFAULT_HILT_OFFSET_M`] = `0.115 m`) for 1H hilts.
+    /// Returns the grip separation magnitude (meters) between `rhand` and `lhand` for `wield`:
+    /// [`STAFF_HILT_OFFSET_M`] (`0.265 m`) for double-bladed / two-hand polearms, and
+    /// [`DEFAULT_HILT_OFFSET_M`] (`0.115 m`) for 1H lightsaber pommels.
     #[inline]
     pub fn hilt_offset_for_wield(wield: WeaponWield) -> f32 {
         match wield {
@@ -469,9 +474,22 @@ impl TwoHandHiltLockIK {
         }
     }
 
-    /// Zero-copy slice variant that automatically selects the hilt separation for `wield`
-    /// (`STAFF_HILT_OFFSET_M` for `TwoHand`, `DEFAULT_HILT_OFFSET_M` for `OneHand`) and
-    /// guarantees zero-effect early-out for `DualWield` / `Unarmed`.
+    /// Returns the **signed** left-hand grip offset along `rhand`'s `+Z` (`+blade_axis`):
+    /// - `WeaponWield::TwoHand` -> **`+STAFF_HILT_OFFSET_M` (`+0.265 m`)** on the upper metal hilt of
+    ///   `w_dblsbr` (`[-0.119, +0.475]`) and 2H staves/double-blades (strictly clear of BOTH blades!).
+    /// - `WeaponWield::OneHand` -> **`-DEFAULT_HILT_OFFSET_M` (`-0.115 m`)** on the lower metal pommel
+    ///   of `w_lghtsbr` (`[-0.204, +0.132]`) and `w_shortsbr` (`[-0.156, +0.176]`).
+    #[inline]
+    pub fn signed_hilt_offset_for_wield(wield: WeaponWield) -> f32 {
+        match wield {
+            WeaponWield::TwoHand => STAFF_HILT_OFFSET_M,
+            _ => -DEFAULT_HILT_OFFSET_M,
+        }
+    }
+
+    /// Zero-copy slice variant that automatically selects the signed safe metal-hilt grip offset
+    /// for `wield` (`+STAFF_HILT_OFFSET_M` for `TwoHand`, `-DEFAULT_HILT_OFFSET_M` for `OneHand`)
+    /// and guarantees zero-effect early-out for `DualWield` / `Unarmed`.
     pub fn solve_left_hand_local_for_wield(
         &mut self,
         model: &Model,
@@ -483,10 +501,16 @@ impl TwoHandHiltLockIK {
         if matches!(wield, WeaponWield::DualWield | WeaponWield::Unarmed | WeaponWield::UnarmedStyle) {
             return;
         }
-        self.solve_left_hand_local_with_offset(model, local, scale, weight, Self::hilt_offset_for_wield(wield));
+        self.solve_left_hand_local_with_signed_offset(
+            model,
+            local,
+            scale,
+            weight,
+            Self::signed_hilt_offset_for_wield(wield),
+        );
     }
 
-    /// Variant accepting a custom pommel offset (`hilt_offset_m`, default `0.115 m`).
+    /// Variant accepting an unsigned pommel offset along `-blade_axis` (`hilt_offset_m`, default `0.115 m`).
     pub fn solve_left_hand_local_with_offset(
         &mut self,
         model: &Model,
@@ -494,6 +518,20 @@ impl TwoHandHiltLockIK {
         scale: &[f32],
         weight: f32,
         hilt_offset_m: f32,
+    ) {
+        self.solve_left_hand_local_with_signed_offset(model, local, scale, weight, -hilt_offset_m);
+    }
+
+    /// Variant accepting a **signed** grip offset along `rhand`'s `+Z` (`+blade_axis`):
+    /// negative (`-0.115 m`) grips a single-blade pommel below `rhand`; positive (`+0.265 m`) grips
+    /// the upper metal shaft of a double-bladed lightsaber / 2H staff above `rhand`.
+    pub fn solve_left_hand_local_with_signed_offset(
+        &mut self,
+        model: &Model,
+        local: &mut [(Vec3, Quat)],
+        scale: &[f32],
+        weight: f32,
+        signed_hilt_offset_m: f32,
     ) {
         let w = weight.clamp(0.0, 1.0);
         if w <= 1e-4 || local.len() < model.nodes.len() || self.scratch_pos.len() != model.nodes.len() {
@@ -512,7 +550,15 @@ impl TwoHandHiltLockIK {
         }
 
         let arm_scale = self.scratch_scale[self.lbicep_idx].max(1e-3);
-        let l_grip_target = rhand_pos - blade_axis * (hilt_offset_m * arm_scale);
+        let l_grip_target = rhand_pos + blade_axis * (signed_hilt_offset_m * arm_scale);
+        // For positive staff offsets (`rhand +Z` points from right hand toward left hand),
+        // align left radial/thumb vector toward `-blade_axis` (inward toward `rhand`) for a calm,
+        // twist-free natural two-handed staff grip matching `ik_solver_v2.py`!
+        let left_thumb_axis = if signed_hilt_offset_m > 0.0 {
+            -blade_axis
+        } else {
+            blade_axis
+        };
 
         let l_sh_pos = self.scratch_pos[self.lbicep_idx];
         let lcol_rot = self.lcollar_idx.map_or(Quat::IDENTITY, |c| self.scratch_rot[c]);
@@ -543,7 +589,9 @@ impl TwoHandHiltLockIK {
             Vec3::new(-0.6, -0.6, -0.5).normalize()
         };
 
-        // 4. Solve exact wrist-to-grip offset in 4 quick iterations (converges to < 0.05 mm!).
+        // 4. Solve exact wrist-to-grip offset with damped fixed-point iteration (8 damped iters +
+        //    1 final solve, matching `author_v2.py` so clamped wrists converge smoothly to < 0.2 mm
+        //    without limit-cycle oscillation!).
         let t_lhand_scaled = self.t_lhand * arm_scale;
         let mut lw_est = l_grip_target - self.scratch_rot[self.lhandg_idx] * t_lhand_scaled;
         let mut l_elb = cur_elb;
@@ -553,8 +601,13 @@ impl TwoHandHiltLockIK {
         let mut q_lhandg_loc = self.rest_lhandg_in_fore;
         let mut q_lhand_loc = self.q_lhand_neutral;
 
-        for _ in 0..4 {
-            let (elb, wri) = solve_2bone_ik(l_sh_pos, lw_est, len1, len2, l_pole, MAX_ARM_STRETCH);
+        let eff_max_stretch = if signed_hilt_offset_m > 0.0 {
+            0.985
+        } else {
+            MAX_ARM_STRETCH
+        };
+        for iter in 0..9 {
+            let (elb, wri) = solve_2bone_ik(l_sh_pos, lw_est, len1, len2, l_pole, eff_max_stretch);
             let ld1 = (elb - l_sh_pos).normalize_or_zero();
             let ld2 = (wri - elb).normalize_or_zero();
             if ld1.length_squared() < 1e-6 || ld2.length_squared() < 1e-6 {
@@ -567,7 +620,7 @@ impl TwoHandHiltLockIK {
             let y_lfore0 = (qf_w0 * self.l_rest_radial).normalize_or_zero();
             let (q_hg_w0, q_hl_loc) = solve_forearm_first_left_hilt_hand(
                 ld2,
-                blade_axis,
+                left_thumb_axis,
                 y_lfore0,
                 self.q_lhand_neutral,
             );
@@ -588,9 +641,14 @@ impl TwoHandHiltLockIK {
             q_lhandg_loc = q_hg_loc;
             q_lhand_loc = q_hl_loc;
 
-            // Update wrist target from the exact clamped hand orientation so the final palm
-            // center `l_wri + q_hg_w * t_lhand` lands on `l_grip_target` to < 0.1 mm!
-            lw_est = l_grip_target - q_hg_w * t_lhand_scaled;
+            if iter < 8 {
+                // Damped update prevents wrist-clamp limit-cycle oscillation and converges to < 0.2 mm!
+                let lw_next = l_grip_target - q_hg_w * t_lhand_scaled;
+                if lw_next.distance_squared(lw_est) < 1e-8 {
+                    break;
+                }
+                lw_est = lw_est.lerp(lw_next, 0.55);
+            }
         }
         let _ = (l_elb, l_wri);
 
@@ -707,8 +765,16 @@ pub fn two_hand_hilt_lock_target_weight(
 
     let c = active_clip.to_ascii_lowercase();
 
-    // Never lock hands to hilt during Force casts, evades, blasters, unarmed/dual-wield clips,
-    // relaxed idles/deaths, or running/walking!
+    // Never lock hands onto real vanilla KOTOR II studio mocap clips (`g1*`, `g2a*`, `g3a*`,
+    // `g4a*`, `f2a*..f4a*`, `c2a*..c4a*`, `g3r1`, `g4r1`, vanilla hit-reactions `g*d*` / `cdamages`,
+    // parries/dodges/draws/runs) — runtime 2H IK must NEVER fight studio motion capture!
+    if is_vanilla_mocap_clip(&c) {
+        return 0.0;
+    }
+
+    // Never lock hands to hilt during Force casts, evades, blasters, heavy repeaters, player
+    // throw/wrist abilities, 1H batons/short-blades, unarmed/dual-wield clips, relaxed idles/deaths,
+    // or running/walking!
     if c.starts_with("rk_force_")
         || c.starts_with("castout")
         || c.starts_with("rk_evade")
@@ -717,6 +783,8 @@ pub fn two_hand_hilt_lock_target_weight(
         || c.starts_with("rk_blaster_")
         || c.starts_with("rk_gf_")
         || c.starts_with("rk_gunkata_")
+        || c.starts_with("rk_hvy_rep_")
+        || c.starts_with("rk_baton_")
         || c.starts_with("g8")
         || c.starts_with("g10")
         || matches!(
@@ -731,6 +799,8 @@ pub fn two_hand_hilt_lock_target_weight(
                 | "walkds"
                 | "runst"
                 | "walkst"
+                | "runrf"
+                | "walkrf"
                 | "pause1"
                 | "cpause1"
                 | "dead"
@@ -745,6 +815,15 @@ pub fn two_hand_hilt_lock_target_weight(
                 | "rk_st_run"
                 | "rk_stance_unarmed"
                 | "rk_stance_unarmed_style"
+                | "rk_throw_grenade"
+                | "rk_ls_throw"
+                | "rk_wrist_rocket"
+                | "rk_axe_l1"
+                | "rk_nim_hvy"
+                | "throwgren"
+                | "throwgren1"
+                | "throwsab"
+                | "throwsablp"
                 | "rk_jab"
                 | "rk_cross"
                 | "rk_elbow"
@@ -758,9 +837,9 @@ pub fn two_hand_hilt_lock_target_weight(
         return 0.0;
     }
 
-    // Double-bladed saberstaff clips (`rk_st_*`, excluding `rk_st_run` handled above) always engage
-    // wide two-handed staff hilt lock.
-    if c.starts_with("rk_st_") {
+    // Double-bladed saberstaff (`rk_st_*`) and single-ended polearm (`rk_pole_*`) clips always
+    // engage wide two-handed shaft lock (+0.245 m along `+blade_axis`).
+    if c.starts_with("rk_st_") || c.starts_with("rk_pole_") {
         return 1.0;
     }
 
@@ -804,6 +883,7 @@ pub fn two_hand_hilt_lock_target_weight(
                 | "rk_ls_parry"
                 | "rk_ls_hvy_cleave"
                 | "rk_ls_hvy_up"
+                | "rk_axe_hvy"
                 | "rk_juyo_hvy"
                 | "rk_juyo_flurry"
                 | "g2r1"
@@ -819,6 +899,83 @@ pub fn two_hand_hilt_lock_target_weight(
     }
 
     0.0
+}
+
+/// Returns `true` for stock KOTOR II studio mocap clips whose arms are already authored by
+/// optical motion capture and must NOT be overridden by runtime [`TwoHandHiltLockIK`].
+///
+/// Explicitly excludes the 7 Redeemed Lightsaber Form guards (`g2r1`..`g2r7`) which are overridden
+/// in `s_redeemed_combat.mdl` and governed by the form/wield rules below.
+#[inline]
+fn is_vanilla_mocap_clip(c: &str) -> bool {
+    c.starts_with("g1")
+        || c.starts_with("g2a")
+        || c.starts_with("g3a")
+        || c.starts_with("g4a")
+        || c.starts_with("f2a")
+        || c.starts_with("f3a")
+        || c.starts_with("f4a")
+        || c.starts_with("f10")
+        || c.starts_with("c2a")
+        || c.starts_with("c3a")
+        || c.starts_with("c4a")
+        || c.starts_with("c10")
+        || c.starts_with("m2")
+        || c.starts_with("m3")
+        || c.starts_with("m4")
+        || c.starts_with("m10")
+        || c.starts_with("b5")
+        || c.starts_with("b6")
+        || c.starts_with("b7")
+        || c.starts_with("b9")
+        || c.starts_with("b11")
+        || c.starts_with("g2d")
+        || c.starts_with("g3d")
+        || c.starts_with("g4d")
+        || c.starts_with("g5")
+        || c.starts_with("g6")
+        || c.starts_with("g7")
+        || c.starts_with("g9")
+        || c.starts_with("g2g")
+        || c.starts_with("g3g")
+        || c.starts_with("g4g")
+        || c.starts_with("g2w")
+        || c.starts_with("g3w")
+        || c.starts_with("g4w")
+        || c.starts_with("g2f")
+        || c.starts_with("g3f")
+        || c.starts_with("g4f")
+        || c.starts_with("c2p")
+        || c.starts_with("c3p")
+        || c.starts_with("c4p")
+        || c.starts_with("c2d")
+        || c.starts_with("c3d")
+        || c.starts_with("c4d")
+        || c.starts_with("f2p")
+        || c.starts_with("f3p")
+        || c.starts_with("f4p")
+        || c.starts_with("f2d")
+        || c.starts_with("f3d")
+        || c.starts_with("f4d")
+        || matches!(c, "g3r1" | "g4r1" | "cdamages" | "fblock" | "deflect")
+}
+
+/// Archetype-aware variant of [`two_hand_hilt_lock_target_weight`]: guarantees 1H Stun Batons &
+/// Short Blades (`MeleeWeaponArchetype::BatonShortBlade`) NEVER weld the left hand onto the short
+/// grip (even when standing in Shii-Cho/Djem So ready stances), while keeping Polearms, Battleaxe
+/// heavies, and two-handed Lightsabers properly locked.
+pub fn two_hand_hilt_lock_target_weight_for_archetype(
+    form: LightsaberForm,
+    wield: WeaponWield,
+    archetype: MeleeWeaponArchetype,
+    active_clip: &str,
+    guard_active: bool,
+    weapon_active: bool,
+) -> f32 {
+    if archetype == MeleeWeaponArchetype::BatonShortBlade {
+        return 0.0;
+    }
+    two_hand_hilt_lock_target_weight(form, wield, active_clip, guard_active, weapon_active)
 }
 
 // ============================================================================
@@ -972,18 +1129,21 @@ fn smoothstep_range(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// C1 physiological forearm pronation/supination limiter mapping `[-180, +180] -> [-88, +88]` deg.
+/// C1 physiological forearm pronation/supination limiter mapping `[-180, +180] -> [-92, +92]` deg
+/// (matches `ik_solver_v2.py` 1:1 with smooth `[76, 134]` saturation plateau so diagonal saberstaff
+/// grips never oscillate or prematurely flip near 112°).
 fn limit_forearm_pronation(alpha_deg: f32) -> f32 {
     let sgn = if alpha_deg >= 0.0 { 1.0 } else { -1.0 };
     let u = alpha_deg.abs();
-    let val = if u <= 72.0 {
+    let val = if u <= 76.0 {
         u
-    } else if u <= 112.0 {
-        let t = (u - 72.0) / 40.0;
-        72.0 + 16.0 * (t * std::f32::consts::PI * 0.72).sin()
+    } else if u <= 104.0 {
+        let t = (u - 76.0) / 28.0;
+        76.0 + 16.0 * (t * std::f32::consts::FRAC_PI_2).sin()
+    } else if u <= 134.0 {
+        92.0
     } else {
-        let peak_end = 72.0 + 16.0 * (std::f32::consts::PI * 0.72).sin();
-        peak_end * (1.0 - smoothstep_range(112.0, 180.0, u))
+        92.0 * (1.0 - smoothstep_range(134.0, 180.0, u))
     };
     sgn * val
 }
@@ -1624,7 +1784,9 @@ mod tests {
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Shien, WeaponWield::OneHand, "rk_djm_hvy", false, true), 1.0);
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Juyo, WeaponWield::OneHand, "rk_juyo_hvy", false, true), 1.0);
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Soresu, WeaponWield::OneHand, "rk_ls_guard", true, true), 1.0);
-        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Makashi, WeaponWield::TwoHand, "g3r1", false, true), 1.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Makashi, WeaponWield::TwoHand, "rk_st_stance", false, true), 1.0);
+        // Vanilla studio mocap clips (`g3r1`, `g2a1`, `f3a3b`, etc.) stay at 0.0 so runtime IK never fights mocap!
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Makashi, WeaponWield::TwoHand, "g3r1", false, true), 0.0);
 
         // One-handed Makashi, Soresu, Unarmed, DualWield, Force casts, Evades, Running -> 0.0!
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Makashi, WeaponWield::OneHand, "g2r2", false, true), 0.0);
@@ -1701,9 +1863,11 @@ mod tests {
 
     #[test]
     fn dual_wield_never_locks_hilt_and_staff_uses_wide_offset() {
-        assert!((STAFF_HILT_OFFSET_M - 0.29).abs() < 1e-6);
+        assert!((STAFF_HILT_OFFSET_M - 0.245).abs() < 1e-6);
         assert_eq!(TwoHandHiltLockIK::hilt_offset_for_wield(WeaponWield::TwoHand), STAFF_HILT_OFFSET_M);
         assert_eq!(TwoHandHiltLockIK::hilt_offset_for_wield(WeaponWield::OneHand), DEFAULT_HILT_OFFSET_M);
+        assert_eq!(TwoHandHiltLockIK::signed_hilt_offset_for_wield(WeaponWield::TwoHand), STAFF_HILT_OFFSET_M);
+        assert_eq!(TwoHandHiltLockIK::signed_hilt_offset_for_wield(WeaponWield::OneHand), -DEFAULT_HILT_OFFSET_M);
 
         // DualWield and rk_dw_* clips NEVER engage TwoHandHiltLockIK (even with guard active!).
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::DualWield, "rk_dw_stance", true, true), 0.0);
@@ -1716,15 +1880,26 @@ mod tests {
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Makashi, WeaponWield::TwoHand, "rk_st_l1", false, true), 1.0);
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Soresu, WeaponWield::TwoHand, "rk_st_guard", true, true), 1.0);
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Ataru, WeaponWield::TwoHand, "rk_st_spin", false, true), 1.0);
-        // Non-lightsaber 2H melee (Quarterstaff / Double-Bladed Vibroblade) engages hilt lock when weapon_active == true,
-        // while blasters, relaxed idles, and deaths stay at 0.0!
-        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::TwoHand, "g3r1", false, true), 1.0);
-        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::TwoHand, "pause1", false, true), 0.0);
-        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::TwoHand, "dead", false, true), 0.0);
+        // Vanilla studio mocap clips (g1*/g2a*/g3a*/g4a*/f2a*..f4a*/c2a*..c4a*/g3r1/g4r1/runss/runds/runst/hit flinches)
+        // ALWAYS return 0.0 so runtime 2H hilt-lock IK never fights real optical mocap arms!
+        for clip in [
+            "g1r1", "g1a1", "g1a2", "g1d1", "g2a1", "g2a4", "g2d1", "g3r1", "g3a1", "g3a3", "g3d1",
+            "g4r1", "g4a1", "g4d1", "f2a1a", "f2a2a", "f2a3a", "f2a4", "f3a1a", "f3a2a", "f3a3b",
+            "f3a4", "f4a1a", "f4a2a", "f4a3a", "f4a4", "c2a5", "c3a5", "c4a5", "cdamages", "runss",
+            "runds", "runst", "runrf", "pause1", "dead",
+        ] {
+            assert_eq!(
+                two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::TwoHand, clip, false, true),
+                0.0,
+                "vanilla mocap clip {clip} must not engage TwoHandHiltLockIK"
+            );
+        }
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::OneHand, "rk_blaster_sniper", false, true), 0.0);
         assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::ShiiCho, WeaponWield::TwoHand, "rk_gf_rifle_stance", false, true), 0.0);
 
-        // Solving with WeaponWield::TwoHand places the left hand at STAFF_HILT_OFFSET_M (0.29 m) along -blade_axis!
+        // Solving with WeaponWield::TwoHand places the left hand at +STAFF_HILT_OFFSET_M (+0.265 m)
+        // along +blade_axis — strictly inside KOTOR II w_dblsbr's metal hilt [-0.119, +0.475] and
+        // well clear of BOTH the lower blade [-1.031, -0.007] and upper blade [+0.362, +1.387]!
         let model = build_rig(true);
         let mut ik = TwoHandHiltLockIK::from_model(&model).expect("valid rig");
         let rest = AnimPose::rest(&model);
@@ -1737,9 +1912,12 @@ mod tests {
             * Quat::from_rotation_y(34.0_f32.to_radians()))
         .normalize();
         base.local[rfore].1 = Quat::from_rotation_x(42.0_f32.to_radians());
-        // Angle the staff hilt diagonally across the torso so the wide 0.29 m left-hand grip sits
-        // naturally within comfortable 2-bone arm reach (matching a real saberstaff ready stance).
-        base.local[rhand].1 = (base.local[rhand].1 * Quat::from_rotation_y(34.0_f32.to_radians())).normalize();
+        // Orient the double-bladed hilt so +Z extends across the torso toward the left shoulder
+        // (matching vanilla g3r1 and fixed rk_st_* saberstaff clips).
+        base.local[rhand].1 = (base.local[rhand].1
+            * Quat::from_rotation_x(std::f32::consts::PI)
+            * Quat::from_rotation_y(-34.0_f32.to_radians()))
+        .normalize();
 
         let mut dual_pose = base.clone();
         ik.solve_left_hand_local_for_wield(&model, &mut dual_pose.local, &dual_pose.scale, 1.0, WeaponWield::DualWield);
@@ -1751,8 +1929,125 @@ mod tests {
         let r_pos = ws[rhand].w_axis.truncate();
         let blade_axis = (Quat::from_mat4(&ws[rhand]).normalize() * Vec3::Z).normalize();
         let l_pos = ws[lhand].w_axis.truncate();
-        let expected_staff_grip = r_pos - blade_axis * STAFF_HILT_OFFSET_M;
+        let expected_staff_grip = r_pos + blade_axis * STAFF_HILT_OFFSET_M;
         let err_mm = l_pos.distance(expected_staff_grip) * 1000.0;
         assert!(err_mm < 1.5, "staff left hand offset error {err_mm:.3} mm >= 1.5 mm");
+
+        // Verify signed rhand-local Z coordinate sits strictly inside safe metal hilt zone with
+        // >= 9 cm clearance from BOTH upper (+0.362) and lower (-0.007) plasma blades!
+        let z_along_hilt = (l_pos - r_pos).dot(blade_axis);
+        assert!(
+            z_along_hilt >= 0.18 && z_along_hilt <= 0.30,
+            "double-bladed left hand Z={z_along_hilt:.3} m must sit safely on metal hilt [0.18..0.30]"
+        );
+        assert!(
+            (0.362 - z_along_hilt) >= 0.09,
+            "upper plasma blade clearance too small: {:.3} m",
+            0.362 - z_along_hilt
+        );
+        assert!(
+            (z_along_hilt - (-0.007)) >= 0.20,
+            "lower plasma blade clearance too small: {:.3} m",
+            z_along_hilt + 0.007
+        );
+    }
+
+    #[test]
+    fn archetype_and_v15_clips_gate_two_hand_hilt_lock_accurately() {
+        use crate::MeleeWeaponArchetype;
+
+        // Baton / Short Blade archetype ALWAYS stays 1H (0.0) even in 2H forms or guard!
+        assert_eq!(
+            two_hand_hilt_lock_target_weight_for_archetype(
+                LightsaberForm::ShiiCho,
+                WeaponWield::OneHand,
+                MeleeWeaponArchetype::BatonShortBlade,
+                "g2r1",
+                true,
+                true,
+            ),
+            0.0
+        );
+        assert_eq!(
+            two_hand_hilt_lock_target_weight_for_archetype(
+                LightsaberForm::Shien,
+                WeaponWield::OneHand,
+                MeleeWeaponArchetype::BatonShortBlade,
+                "rk_baton_hvy",
+                false,
+                true,
+            ),
+            0.0
+        );
+
+        // Single-ended Polearms (`rk_pole_*`) engage 2H shaft lock!
+        for clip in ["rk_pole_stance", "rk_pole_l1", "rk_pole_l2", "rk_pole_l3", "rk_pole_hvy"] {
+            assert_eq!(
+                two_hand_hilt_lock_target_weight_for_archetype(
+                    LightsaberForm::ShiiCho,
+                    WeaponWield::TwoHand,
+                    MeleeWeaponArchetype::SingleEndedPolearm,
+                    clip,
+                    false,
+                    true,
+                ),
+                1.0,
+                "expected 2H shaft lock on {clip}"
+            );
+        }
+
+        // Heavy Axe: 1H hack (`rk_axe_l1`) is 0.0, 2H braced execution cleave (`rk_axe_hvy`) is 1.0!
+        assert_eq!(
+            two_hand_hilt_lock_target_weight_for_archetype(
+                LightsaberForm::ShiiCho,
+                WeaponWield::OneHand,
+                MeleeWeaponArchetype::HeavyAxe,
+                "rk_axe_l1",
+                false,
+                true,
+            ),
+            0.0
+        );
+        assert_eq!(
+            two_hand_hilt_lock_target_weight_for_archetype(
+                LightsaberForm::ShiiCho,
+                WeaponWield::OneHand,
+                MeleeWeaponArchetype::HeavyAxe,
+                "rk_axe_hvy",
+                false,
+                true,
+            ),
+            1.0
+        );
+
+        // New Form V Djem So signatures (`rk_djm_avalanche`, `rk_djm_counter`) lock 2H;
+        // Niman Draw Closer (`rk_nim_hvy`) releases left hand for Force pull!
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Shien, WeaponWield::OneHand, "rk_djm_avalanche", false, true), 1.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Shien, WeaponWield::OneHand, "rk_djm_counter", false, true), 1.0);
+        assert_eq!(two_hand_hilt_lock_target_weight(LightsaberForm::Niman, WeaponWield::OneHand, "rk_nim_hvy", false, true), 0.0);
+
+        // Heavy Repeater & player throw/wrist abilities NEVER lock 2H saber hilt!
+        for clip in [
+            "rk_hvy_rep_stance",
+            "rk_hvy_rep_burst",
+            "rk_hvy_rep_power",
+            "rk_hvy_rep_run_shoot",
+            "rk_throw_grenade",
+            "rk_ls_throw",
+            "rk_wrist_rocket",
+            "rk_gf_dual_stance",
+            "rk_gf_pistol_sniper_stance",
+            "rk_blaster_pistol_sniper",
+            "rk_blaster_pistol_power",
+            "rk_gf_pistol_run_shoot",
+            "rk_gf_dual_run_shoot",
+            "rk_gf_rifle_run_shoot",
+        ] {
+            assert_eq!(
+                two_hand_hilt_lock_target_weight(LightsaberForm::Shien, WeaponWield::TwoHand, clip, false, true),
+                0.0,
+                "expected 0.0 hilt lock on {clip}"
+            );
+        }
     }
 }

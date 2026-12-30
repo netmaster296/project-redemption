@@ -424,6 +424,8 @@ pub struct State {
     /// The hider's picture.
     hider: u32,
     map_size: (i32, i32),
+    /// Dynamic green area transition bars drawn directly on the minimap below fog-of-war.
+    map_transitions: Vec<crate::map_hider::MapTransition>,
     message: CombatMessage,
     message_shown: Option<u32>,
     /// ShowActionQueue's last combat mode.
@@ -673,6 +675,7 @@ impl State {
             map_frame: None,
             hider,
             map_size: (0, 0),
+            map_transitions: Vec::new(),
             message: CombatMessage::default(),
             message_shown: None,
             combat: None,
@@ -738,6 +741,7 @@ impl State {
         let texture = format!("lbl_map{}", area.to_ascii_lowercase());
         let fields = if w.host.texture_exists(&texture) { are.and_then(|g| minimap::map_fields(&g.root)) } else { None };
         self.map = AreaMap::of(fields.as_ref());
+        self.map_transitions = crate::map_hider::area_transitions_for_module(area, None);
         // The module's loader: the save's explored bits (LoadSavedAreaMapData).
         if let Some((data, rx, ry)) = saved {
             self.map.load_saved(data, *rx, *ry);
@@ -1837,6 +1841,7 @@ impl State {
             if w.ccall(AUR_OPEN_VIEWPORT, &[x as u32, y as u32, vw as u32, vh as u32, black, 0, alpha])? != 0 {
                 for tag in ["LBL_MAP", "LBL_ARROW"] {
                     if tag == "LBL_ARROW" {
+                        self.draw_map_transitions(w, controls, frame)?;
                         self.draw_hider(w, controls, frame)?;
                     }
                     if let Some(c) = find(controls, tag)
@@ -1932,6 +1937,31 @@ impl State {
             }
             w.reset_scratch();
         }
+        Ok(())
+    }
+
+    /// Draws dynamic green area transition bars (such as `207tel`'s Telos Dueling Ring doorway)
+    /// inside the minimap viewport directly over `LBL_MAP` and underneath `draw_hider` fog-of-war.
+    fn draw_map_transitions(&self, w: &mut MemWorld<ResHost>, controls: &Controls, frame: minimap::Frame) -> Res<()> {
+        if self.map_transitions.is_empty() || !self.map.has_map() {
+            return Ok(());
+        }
+        let Some(map) = find(controls, "LBL_MAP") else { return Ok(()) };
+        let e = extent_of(w, map)?;
+        let green = w.scratch(12)?;
+        for (i, c) in crate::map_hider::TRANSITION_LINE_GREEN.iter().enumerate() {
+            w.wf32(green + 4 * i as u32, *c)?;
+        }
+        let one = 1f32.to_bits();
+        let clip = (frame.view.2, frame.view.3);
+        for tr in &self.map_transitions {
+            if let Some([rx, ry, rw, rh]) = tr.rect_in_viewport(&self.map, (e.0, e.1), (e.2, e.3), clip)
+                && w.ccall(AUR_OPEN_VIEWPORT, &[rx as u32, ry as u32, rw as u32, rh as u32, green, 0, one])? != 0
+            {
+                w.ccall(AUR_CLOSE_VIEWPORT, &[])?;
+            }
+        }
+        w.reset_scratch();
         Ok(())
     }
 
@@ -2049,6 +2079,51 @@ mod tests {
         assert!(open < picture && picture < arrow, "{draws:?}");
         // Yaw of +X is -90 (atan2(-1, 0) in degrees), north axis 0.
         assert!((arrow_angle + 90.0).abs() < 1e-4, "{arrow_angle}");
+        assert!(
+            !draws.iter().any(|d| matches!(d, Draw::Viewport { color, .. } if *color == crate::map_hider::TRANSITION_LINE_GREEN)),
+            "201tel minimap must not emit 207tel Dueling Ring green bars"
+        );
+    }
+
+    #[test]
+    fn round10_207tel_minimap_draws_green_dueling_ring_transition_line() {
+        let Some((mut w, controls, mut state)) = hud() else { return };
+        let Some(game) = tsl_render::steam_install() else { return };
+        let res = tsl_render::resources::Resources::new(&game, Some("207tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("207tel res");
+        let are = tsl_formats::gff::Gff::parse(&res.read("207tel", "are").unwrap().unwrap()).unwrap();
+        state.enter_area(&mut w, &controls, "207tel", Some(&are), None).unwrap();
+        assert!(state.map().has_map());
+        let frame = state.map_frame.expect("frame");
+        // Stand in the Swoop Lounge right in front of the Telos Dueling Ring entrance.
+        let swoop_pos = [28.5, -22.3, 10.2];
+        let f = FrameIn {
+            leader: Some(swoop_pos),
+            party_positions: vec![swoop_pos],
+            camera_forward: [1.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        state.update(&mut w, &controls, &f, 0.0).unwrap();
+        assert!(
+            state.map().is_world_point_explored(tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[0], tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[1]),
+            "standing in Swoop Lounge must uncover the Dueling Ring doorway cell"
+        );
+        w.take_draws();
+        state.draw(&mut w, &controls, 0.0).unwrap();
+        let draws = w.take_draws();
+        let picture = draws.iter().position(|d| matches!(d, Draw::Image { name, .. } if name == b"lbl_map207tel")).expect("lbl_map207tel");
+        let green_idx = draws
+            .iter()
+            .position(|d| matches!(d, Draw::Viewport { color, .. } if *color == crate::map_hider::TRANSITION_LINE_GREEN))
+            .expect("207tel minimap must emit a crisp green transition bar for the Telos Dueling Ring");
+        let arrow_angle = state.map().map_yaw([1.0, 0.0, 0.0]);
+        let arrow = draws.iter().rposition(|d| matches!(d, Draw::Image { angle, .. } if *angle == arrow_angle)).expect("minimap arrow");
+        assert!(picture < green_idx && green_idx < arrow, "green bar must render over lbl_map207tel and under arrow");
+        if let Draw::Viewport { x, y, w: rw, h: rh, .. } = draws[green_idx] {
+            assert!(x >= 0 && y >= 0 && x + rw <= frame.view.2 && y + rh <= frame.view.3, "green bar [{x},{y},{rw},{rh}] must stay clipped inside minimap view {:?}", frame.view);
+            assert!(rw >= 10 && rh >= 3, "green bar must be crisp and visible: {rw}x{rh}");
+            // Must sit directly north of the minimap center arrow!
+            assert!(y < frame.view.3 / 2, "entry bar y={y} must lie north of leader center {}", frame.view.3 / 2);
+        }
     }
 
     /// The party button's tooltip: after the manager's delay of resting on BTN_CHAR1 the panel

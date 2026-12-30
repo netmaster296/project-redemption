@@ -1,0 +1,68 @@
+name: Playtest Bug Report
+description: Report a crash, visual/audio glitch, co-op desync, or mod compatibility issue in Project Redemption.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for playtesting **Project Redemption**!
+        Please do **not** attach copyrighted KOTOR II game files or links to unauthorized downloads. Log files from `logs\` and crash text are welcome.
+  - type: input
+    id: version
+    attributes:
+      label: Build / Version
+      description: Release tag (e.g. `v0.9.0-preview.2`) or commit hash (`redemption.exe --version`).
+      placeholder: v0.9.0-preview.2
+    validations:
+      required: true
+  - type: dropdown
+    id: storefront
+    attributes:
+      label: KOTOR II Storefront
+      options:
+        - Steam
+        - GOG (DRM-Free)
+        - Retail Disc
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Combat & Gameplay Mode
+      options:
+        - Classic KOTOR II (default)
+        - Redeemed Combat (F7 enabled)
+        - Co-op Host / Guest
+        - Swoop Racing / Pit Bay
+        - 3D Starfighter Space Combat
+        - Pazaak / Menu / Startup
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: OS, GPU & Mods (e.g. TSLRCM)
+      description: Include Windows/Linux version, GPU model, and whether TSLRCM or other Override/Workshop mods are installed.
+      placeholder: Windows 11, RX 7900 XTX, Steam + TSLRCM
+    validations:
+      required: true
+  - type: input
+    id: module
+    attributes:
+      label: Planet / Module (if known)
+      placeholder: e.g. Peragus (101per), Telos Cantina (203tel), Dantooine Arena (601dan)
+  - type: textarea
+    id: steps
+    attributes:
+      label: What Happened & Steps to Reproduce
+      description: Tell us what you expected vs. what happened, and how to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Console Output (Optional)
+      description: Paste any error text or log snippet from `logs\`.
+      render: text

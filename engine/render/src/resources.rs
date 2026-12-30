@@ -371,6 +371,210 @@ impl Resources {
         table
     }
 
+    /// Returns a cached custom runtime texture (`key`) if already loaded, without constructing it.
+    pub fn cached_texture(&self, key: &str) -> Option<Rc<LoadedTexture>> {
+        self.textures.get(&key.to_ascii_lowercase()).and_then(|v| v.clone())
+    }
+
+    /// Inserts a pre-built runtime `LoadedTexture` into the `Resources` cache under `key`.
+    pub fn insert_custom_texture(&mut self, key: &str, tex: LoadedTexture) -> Rc<LoadedTexture> {
+        let rc = Rc::new(tex);
+        self.textures.insert(key.to_ascii_lowercase(), Some(rc.clone()));
+        rc
+    }
+
+    /// Returns an already-cached `Model` by name without hitting disk.
+    pub fn cached_model(&self, name: &str) -> Option<Rc<Model>> {
+        self.models.get(&name.to_ascii_lowercase()).and_then(|v| v.clone())
+    }
+
+    /// Pre-loads and seam-welds unique `.mdl`/`.mdx` models in parallel across CPU cores while
+    /// preserving exact `ResMan` lookup precedence (`saved` entries are skipped for main-thread read).
+    pub fn preload_models(&mut self, names: &[String]) {
+        use std::collections::HashSet;
+        let mdl_rt = restype("mdl");
+        let mdx_rt = restype("mdx");
+        let mut seen: HashSet<String> = HashSet::with_capacity(names.len());
+        let mut jobs: Vec<(String, tsl_resman::Location, Option<tsl_resman::Location>)> = Vec::new();
+        for raw in names {
+            let key = raw.trim().to_ascii_lowercase();
+            if key.is_empty() || self.models.contains_key(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            if !self.saved.is_empty()
+                && self.saved.iter().any(|(n, rt, _)| (*rt == mdl_rt || *rt == mdx_rt) && *n == key)
+            {
+                continue;
+            }
+            let Some(mdl_loc) = self.resman.locate(&key, mdl_rt) else {
+                continue;
+            };
+            let mdx_loc = self.resman.locate(&key, mdx_rt);
+            jobs.push((key, mdl_loc, mdx_loc));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let workers = (std::thread::available_parallelism().map_or(4, |n| n.get()) / 2)
+            .clamp(2, 8)
+            .min(jobs.len())
+            .max(1);
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let mut loaded: Vec<(String, Option<Model>)> = Vec::with_capacity(jobs.len());
+        std::thread::scope(|s| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let jobs = &jobs;
+                    let next_idx = &next_idx;
+                    s.spawn(move || {
+                        let mut reader = ArchiveReader::new();
+                        let mut out = Vec::new();
+                        loop {
+                            let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= jobs.len() {
+                                break;
+                            }
+                            let (key, mdl_loc, mdx_loc) = &jobs[idx];
+                            let res = (|| -> Result<Model> {
+                                let mdl = reader.read_location(mdl_loc)?;
+                                let mdx = match mdx_loc {
+                                    Some(loc) => reader.read_location(loc)?,
+                                    None => Vec::new(),
+                                };
+                                let mut model = Model::load(&mdl, &mdx)?;
+                                crate::model_seams::weld_model(&mut model, &mdl, &mdx);
+                                Ok(model)
+                            })();
+                            match res {
+                                Ok(m) => out.push((key.clone(), Some(m))),
+                                Err(e) => {
+                                    eprintln!("model {key}: {e}");
+                                    out.push((key.clone(), None));
+                                }
+                            }
+                        }
+                        out
+                    })
+                })
+                .collect();
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    loaded.extend(part);
+                }
+            }
+        });
+        for (key, model) in loaded {
+            self.models.insert(key, model.map(Rc::new));
+        }
+    }
+
+    /// Pre-loads and parses unique textures (TPC/DDS/TGA + TXI + `alpha_mean`) in parallel across
+    /// CPU cores while preserving exact `ResMan` tier precedence.
+    pub fn preload_textures(&mut self, names: &[String]) {
+        use std::collections::HashSet;
+        let tier = |kind: Kind| match kind {
+            Kind::Directory => 0usize,
+            Kind::Image => 1,
+            Kind::Encapsulated => 2,
+            Kind::KeyFile => 3,
+        };
+        let txi_rt = restype("txi");
+        let mut seen: HashSet<String> = HashSet::with_capacity(names.len());
+        let mut jobs: Vec<(String, &'static str, tsl_resman::Location, Option<tsl_resman::Location>)> = Vec::new();
+        for raw in names {
+            let key = raw.trim().to_ascii_lowercase();
+            if key.is_empty()
+                || key == "null"
+                || self.textures.contains_key(&key)
+                || redemption_runtime_texture_file(&key).is_some()
+                || !seen.insert(key.clone())
+            {
+                continue;
+            }
+            if !self.saved.is_empty() && self.saved.iter().any(|(n, _, _)| *n == key) {
+                continue;
+            }
+            let mut best: Option<(usize, usize, &'static str, tsl_resman::Location)> = None;
+            for (order, &ext) in Texture::TYPES.iter().enumerate() {
+                let rt = restype(ext);
+                if let Some(source) = self.resman.lookup(&key, rt, |_| true) {
+                    let rank = (tier(source.kind), order);
+                    if best.as_ref().is_none_or(|(t, o, _, _)| rank < (*t, *o))
+                        && let Some(loc) = source.locate(&key, rt)
+                    {
+                        best = Some((rank.0, rank.1, ext, loc));
+                    }
+                }
+            }
+            let Some((_, _, ext, loc)) = best else {
+                continue;
+            };
+            let txi_loc = self.resman.locate(&key, txi_rt);
+            jobs.push((key, ext, loc, txi_loc));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let workers = (std::thread::available_parallelism().map_or(4, |n| n.get()) / 2)
+            .clamp(2, 8)
+            .min(jobs.len())
+            .max(1);
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let mut loaded: Vec<(String, Option<LoadedTexture>)> = Vec::with_capacity(jobs.len());
+        std::thread::scope(|s| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let jobs = &jobs;
+                    let next_idx = &next_idx;
+                    s.spawn(move || {
+                        let mut reader = ArchiveReader::new();
+                        let mut out = Vec::new();
+                        loop {
+                            let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= jobs.len() {
+                                break;
+                            }
+                            let (key, ext, loc, txi_loc) = &jobs[idx];
+                            let res = (|| -> Result<LoadedTexture> {
+                                let data = reader.read_location(loc)?;
+                                let texture = Texture::parse(ext, &data)?;
+                                let txi = match &texture.txi {
+                                    Some(text) => Txi::parse(text),
+                                    None => match txi_loc {
+                                        Some(tloc) => {
+                                            let bytes = reader.read_location(tloc)?;
+                                            Txi::parse(&tsl_formats::text::decode(&bytes))
+                                        }
+                                        None => Txi::default(),
+                                    },
+                                };
+                                let has_alpha = texture_uses_alpha_fast(&texture);
+                                let alpha_mean = crate::room_gob::texture_alpha_mean(ext, &texture, &txi);
+                                Ok(LoadedTexture { name: key.clone(), has_alpha, alpha_mean, texture, txi })
+                            })();
+                            match res {
+                                Ok(tex) => out.push((key.clone(), Some(tex))),
+                                Err(e) => {
+                                    eprintln!("texture {key}: {e}");
+                                    out.push((key.clone(), None));
+                                }
+                            }
+                        }
+                        out
+                    })
+                })
+                .collect();
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    loaded.extend(part);
+                }
+            }
+        });
+        for (key, tex) in loaded {
+            self.textures.insert(key, tex.map(Rc::new));
+        }
+    }
+
     /// Returns a cached custom runtime texture (`key`), building it once via `make` when absent.
     pub fn custom_texture(&mut self, key: &str, make: impl FnOnce(&mut Resources) -> Option<LoadedTexture>) -> Option<Rc<LoadedTexture>> {
         let lower = key.to_ascii_lowercase();
@@ -408,6 +612,16 @@ impl Resources {
     }
 
     fn load_texture(&self, name: &str) -> Result<Option<LoadedTexture>> {
+        // Project Redemption runtime texture override for the Exile's Clone Wars Jedi General
+        // Armored Robes (`pfbm99` / `pmbm99`) and Undivided Force medallion (`pr_iundiv`),
+        // cleanly bypassing vanilla game files on disk.
+        if let Some(tga_bytes) = load_redemption_runtime_texture(name) {
+            let texture = Texture::parse("tga", &tga_bytes)?;
+            let txi = Txi::default();
+            let has_alpha = texture_uses_alpha_fast(&texture);
+            let alpha_mean = crate::room_gob::texture_alpha_mean("tga", &texture, &txi);
+            return Ok(Some(LoadedTexture { name: name.to_string(), has_alpha, alpha_mean, texture, txi }));
+        }
         // Source tiers in order: CExoResMan::Exists reports the source kind.
         let tier = |kind: Kind| match kind {
             Kind::Directory => 0,
@@ -434,8 +648,348 @@ impl Resources {
                 None => Txi::default(),
             },
         };
-        let has_alpha = texture.uses_alpha();
+        let has_alpha = texture_uses_alpha_fast(&texture);
         let alpha_mean = crate::room_gob::texture_alpha_mean(ext, &texture, &txi);
         Ok(Some(LoadedTexture { name: name.to_string(), has_alpha, alpha_mean, texture, txi }))
+    }
+}
+
+/// Per-worker short-lived archive file-handle cache used inside parallel preload scopes
+/// (`preload_models`, `preload_textures`, `area::world_rules`). Dropped immediately when
+/// the scope ends so no archive handles are ever held open across runtime saves.
+pub(crate) struct ArchiveReader {
+    files: HashMap<PathBuf, (std::fs::File, u64)>,
+}
+
+impl ArchiveReader {
+    pub(crate) fn new() -> Self {
+        Self { files: HashMap::new() }
+    }
+
+    pub(crate) fn read_location(&mut self, loc: &tsl_resman::Location) -> Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        match loc.size {
+            None => Ok(std::fs::read(&loc.path)?),
+            Some(size) => {
+                let (file, file_len) = match self.files.entry(loc.path.clone()) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let f = std::fs::File::open(&loc.path)?;
+                        let len = f.metadata()?.len();
+                        e.insert((f, len))
+                    }
+                };
+                let end = loc
+                    .offset
+                    .checked_add(u64::from(size))
+                    .ok_or_else(|| bad("archive span overflow"))?;
+                if end > *file_len {
+                    return Err(bad(format!(
+                        "{}: span {}..{} exceeds file length {}",
+                        loc.path.display(),
+                        loc.offset,
+                        end,
+                        *file_len
+                    )));
+                }
+                file.seek(SeekFrom::Start(loc.offset))?;
+                let mut buf = vec![0u8; size as usize];
+                file.read_exact(&mut buf)?;
+                Ok(buf)
+            }
+        }
+    }
+}
+
+/// Zero-allocation fast equivalent of `Texture::uses_alpha()`, scanning compressed DXT1/DXT3/DXT5
+/// and uncompressed RGBA/BGRA mip-0 data in place without decoding RGB pixels or allocating.
+pub(crate) fn texture_uses_alpha_fast(tex: &Texture) -> bool {
+    use tsl_formats::texture::PixelFormat;
+    if !tex.format.has_alpha() || tex.width == 0 || tex.height == 0 {
+        return false;
+    }
+    let Some(data) = tex.layers.first().and_then(|l| l.first()) else {
+        return false;
+    };
+    let (w, h) = (tex.width as usize, tex.height as usize);
+    let Some(need) = tex.format.checked_level_size(tex.width, tex.height) else {
+        return false;
+    };
+    if data.len() < need {
+        return false;
+    }
+    let slice = &data[..need];
+    match tex.format {
+        PixelFormat::Grey | PixelFormat::Rgb | PixelFormat::Dxt1Rgb => false,
+        PixelFormat::Rgba | PixelFormat::Bgra => slice.as_chunks::<4>().0.iter().any(|px| px[3] < 255),
+        PixelFormat::Dxt1 => {
+            let blocks_x = w.div_ceil(4);
+            let aligned = (w & 3) == 0 && (h & 3) == 0;
+            for (i, block) in slice.chunks_exact(8).enumerate() {
+                let c0 = u16::from_le_bytes([block[0], block[1]]);
+                let c1 = u16::from_le_bytes([block[2], block[3]]);
+                if c0 > c1 {
+                    continue;
+                }
+                let bits = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+                if (bits & (bits >> 1) & 0x5555_5555) == 0 {
+                    continue;
+                }
+                if aligned {
+                    return true;
+                }
+                let bx = (i % blocks_x) * 4;
+                let by = (i / blocks_x) * 4;
+                if bx + 3 < w && by + 3 < h {
+                    return true;
+                }
+                for t in 0..16 {
+                    if ((bits >> (2 * t)) & 3) == 3 && bx + (t & 3) < w && by + (t >> 2) < h {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        PixelFormat::Dxt3 => {
+            let blocks_x = w.div_ceil(4);
+            let aligned = (w & 3) == 0 && (h & 3) == 0;
+            for (i, block) in slice.chunks_exact(16).enumerate() {
+                let alpha = u64::from_le_bytes(block[0..8].try_into().unwrap());
+                if alpha == u64::MAX {
+                    continue;
+                }
+                if aligned {
+                    return true;
+                }
+                let bx = (i % blocks_x) * 4;
+                let by = (i / blocks_x) * 4;
+                if bx + 3 < w && by + 3 < h {
+                    return true;
+                }
+                for t in 0..16 {
+                    if ((alpha >> (4 * t)) & 0xf) < 0xf && bx + (t & 3) < w && by + (t >> 2) < h {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        PixelFormat::Dxt5 => {
+            let blocks_x = w.div_ceil(4);
+            let aligned = (w & 3) == 0 && (h & 3) == 0;
+            for (i, block) in slice.chunks_exact(16).enumerate() {
+                let (a0, a1) = (block[0] as u32, block[1] as u32);
+                let mut bits = 0u64;
+                for (k, &b) in block[2..8].iter().enumerate() {
+                    bits |= (b as u64) << (8 * k);
+                }
+                let bx = (i % blocks_x) * 4;
+                let by = (i / blocks_x) * 4;
+                let inside = aligned || (bx + 3 < w && by + 3 < h);
+                if a0 == 255 && a1 == 255 {
+                    if bits == 0 {
+                        continue;
+                    }
+                    for t in 0..16 {
+                        if ((bits >> (3 * t)) & 7) == 6 && (inside || (bx + (t & 3) < w && by + (t >> 2) < h)) {
+                            return true;
+                        }
+                    }
+                    continue;
+                }
+                let palette: [u8; 8] = std::array::from_fn(|idx| {
+                    let idx = idx as u32;
+                    match idx {
+                        0 => a0 as u8,
+                        1 => a1 as u8,
+                        _ if a0 > a1 => ((a0 * (8 - idx) + a1 * (idx - 1)) / 7) as u8,
+                        2..=5 => ((a0 * (6 - idx) + a1 * (idx - 1)) / 5) as u8,
+                        6 => 0,
+                        _ => 255,
+                    }
+                });
+                for t in 0..16 {
+                    if palette[((bits >> (3 * t)) & 7) as usize] < 255
+                        && (inside || (bx + (t & 3) < w && by + (t >> 2) < h))
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Returns all candidate Project Redemption Malachor V media/texture asset directories in priority
+/// order (v20/v19 first, falling back to v8 -> v2) without mutating the KOTOR II install folder.
+pub fn malachor_media_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for var in ["PR_MALACHOR_MEDIA_DIR", "PR_MALACHOR_FRAMES_DIR"] {
+        if let Ok(p) = std::env::var(var) {
+            let pb = PathBuf::from(p);
+            if pb.is_dir() && !dirs.contains(&pb) {
+                dirs.push(pb);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for rel in [
+            "assets/malachor",
+            "../../assets/malachor",
+            "malachor",
+            "malachor_v20",
+            "assets/malachor_v20",
+            "../../assets/malachor_v20",
+            "malachor_v19",
+            "assets/malachor_v19",
+            "../../assets/malachor_v19",
+            "malachor_v8",
+            "assets/malachor_v8",
+            "../../assets/malachor_v8",
+            "malachor_v7",
+            "assets/malachor_v7",
+            "../../assets/malachor_v7",
+            "malachor_v6",
+            "assets/malachor_v6",
+            "../../assets/malachor_v6",
+            "malachor_v5",
+            "assets/malachor_v5",
+            "../../assets/malachor_v5",
+            "malachor_v4",
+            "assets/malachor_v4",
+            "../../assets/malachor_v4",
+            "malachor_v3",
+            "assets/malachor_v3",
+            "../../assets/malachor_v3",
+            "malachor_v2",
+            "assets/malachor_v2",
+            "../../assets/malachor_v2",
+        ] {
+            let cand = dir.join(rel);
+            if cand.is_dir() && !dirs.contains(&cand) {
+                dirs.push(cand);
+            }
+        }
+    }
+    for dev in [
+        r"C:\Users\Jack\project-redemption\assets\malachor",
+        r"C:\Users\Jack\.gemini\antigravity-cli\brain\2766aef5-3b35-40e0-bbcb-85005f7ca36f\scratch\malachor_v19",
+        r"C:\Users\Jack\.gemini\antigravity-cli\brain\5d2c7c5a-a901-4e5b-a16f-d305af76e54c\scratch\malachor_v8",
+        r"C:\Users\Jack\.gemini\antigravity-cli\brain\5d2c7c5a-a901-4e5b-a16f-d305af76e54c\scratch\malachor_v7",
+        r"C:\Users\Jack\.gemini\antigravity-cli\brain\5d2c7c5a-a901-4e5b-a16f-d305af76e54c\scratch\malachor_v6",
+        r"C:\Users\Jack\.gemini\antigravity-cli\brain\5d2c7c5a-a901-4e5b-a16f-d305af76e54c\scratch\malachor_v5",
+        r"C:\Users\Jack\.gemini\antigravity-cli\brain\5d2c7c5a-a901-4e5b-a16f-d305af76e54c\scratch\malachor_v4",
+        r"C:\Users\Jack\.gemini\antigravity-cli\brain\5d2c7c5a-a901-4e5b-a16f-d305af76e54c\scratch\malachor_v3",
+        r"C:\Users\Jack\.gemini\antigravity-cli\brain\64278234-b8a5-4b3f-93cc-2ceac16e0761\scratch\malachor_v2",
+    ] {
+        let pb = PathBuf::from(dev);
+        if pb.is_dir() && !dirs.contains(&pb) {
+            dirs.push(pb);
+        }
+    }
+    dirs
+}
+
+/// Discovers the highest-priority Project Redemption Malachor V media/texture asset directory.
+pub fn malachor_media_dir() -> Option<PathBuf> {
+    malachor_media_dirs().into_iter().next()
+}
+
+/// Finds a file by relative path across all candidate Malachor V media directories (v20/v19 -> v2).
+pub fn find_malachor_media_file(rel: &str) -> Option<PathBuf> {
+    malachor_media_dirs()
+        .into_iter()
+        .map(|d| d.join(rel))
+        .find(|p| p.is_file())
+}
+
+/// Finds a custom drop-in dialogue voice-over WAV (`voices/<resref>.wav`) across Malachor media dirs.
+pub fn find_malachor_voice_wav(resref: &str) -> Option<PathBuf> {
+    let low = resref.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    find_malachor_media_file(&format!("voices/{low}.wav"))
+}
+
+/// Finds a matching binary KOTOR II `LIP V1.0` file (`voices/<resref>.lip`) across Malachor media dirs.
+pub fn find_malachor_voice_lip(resref: &str) -> Option<PathBuf> {
+    let low = resref.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    find_malachor_media_file(&format!("voices/{low}.lip"))
+}
+
+fn redemption_runtime_texture_file(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "pfbm99" | "pmbm99" => Some("pr_exile_general_robe.tga"),
+        "pr_iundiv" => Some("pr_iundiv.tga"),
+        _ => None,
+    }
+}
+
+/// Returns `true` if `name` is a known Project Redemption runtime-injected texture (such as the
+/// Exile's Clone Wars Jedi General armored robe `pfbm99` / `pmbm99`, or the purple Undivided
+/// Force icon `pr_iundiv`) whose backing `.tga` exists.
+pub fn has_redemption_runtime_texture(name: &str) -> bool {
+    redemption_runtime_texture_file(name).is_some_and(|f| find_malachor_media_file(f).is_some())
+}
+
+fn load_redemption_runtime_texture(name: &str) -> Option<Vec<u8>> {
+    let file = redemption_runtime_texture_file(name)?;
+    let path = find_malachor_media_file(file)?;
+    std::fs::read(path).ok()
+}
+
+#[cfg(test)]
+mod fast_alpha_tests {
+    use super::texture_uses_alpha_fast;
+    use tsl_formats::texture::{PixelFormat, Texture};
+
+    fn make_tex(w: u32, h: u32, format: PixelFormat, bytes: Vec<u8>) -> Texture {
+        Texture { width: w, height: h, format, layers: vec![vec![bytes]], cube: false, txi: None, alpha_test: 0.0 }
+    }
+
+    #[test]
+    fn fast_alpha_matches_uses_alpha_across_formats() {
+        // Opaque and transparent DXT1 (4x4 and non-multiple-of-4 2x2).
+        let dxt1_opaque = make_tex(4, 4, PixelFormat::Dxt1, vec![0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(texture_uses_alpha_fast(&dxt1_opaque), dxt1_opaque.uses_alpha());
+        assert!(!texture_uses_alpha_fast(&dxt1_opaque));
+
+        // c0 <= c1 with index 3 at texel (3,0) -> transparent on 4x4, opaque on 2x2!
+        let dxt1_edge = vec![0x00, 0x00, 0xFF, 0xFF, 0b1100_0000, 0, 0, 0];
+        let t4 = make_tex(4, 4, PixelFormat::Dxt1, dxt1_edge.clone());
+        let t2 = make_tex(2, 2, PixelFormat::Dxt1, dxt1_edge);
+        assert_eq!(texture_uses_alpha_fast(&t4), t4.uses_alpha());
+        assert!(texture_uses_alpha_fast(&t4));
+        assert_eq!(texture_uses_alpha_fast(&t2), t2.uses_alpha());
+        assert!(!texture_uses_alpha_fast(&t2));
+
+        // DXT3 opaque vs transparent
+        let dxt3_op = make_tex(4, 4, PixelFormat::Dxt3, vec![0xFF; 16]);
+        let mut dxt3_tr_bytes = vec![0xFF; 16];
+        dxt3_tr_bytes[0] = 0xFE;
+        let dxt3_tr = make_tex(4, 4, PixelFormat::Dxt3, dxt3_tr_bytes);
+        assert_eq!(texture_uses_alpha_fast(&dxt3_op), dxt3_op.uses_alpha());
+        assert_eq!(texture_uses_alpha_fast(&dxt3_tr), dxt3_tr.uses_alpha());
+
+        // DXT5 a0=255, a1=255 with index 6 -> transparent, with index 0 -> opaque
+        let mut dxt5_op = vec![0u8; 16];
+        dxt5_op[0] = 255;
+        dxt5_op[1] = 255;
+        let t5_op = make_tex(4, 4, PixelFormat::Dxt5, dxt5_op.clone());
+        let mut dxt5_tr = dxt5_op;
+        dxt5_tr[2] = 6; // texel 0 -> index 6 -> alpha 0
+        let t5_tr = make_tex(4, 4, PixelFormat::Dxt5, dxt5_tr);
+        assert_eq!(texture_uses_alpha_fast(&t5_op), t5_op.uses_alpha());
+        assert!(!texture_uses_alpha_fast(&t5_op));
+        assert_eq!(texture_uses_alpha_fast(&t5_tr), t5_tr.uses_alpha());
+        assert!(texture_uses_alpha_fast(&t5_tr));
     }
 }

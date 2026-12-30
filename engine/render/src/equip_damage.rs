@@ -121,9 +121,21 @@ pub fn range(f: &Facts) -> (i32, i32) {
 /// (None: bare hands), `offhand` and `effects` as the call passes them. None where the server
 /// has no creature or rule tables.
 pub fn for_creature(r: &mut Runner, id: u32, item: Option<u32>, offhand: bool, effects: bool) -> Option<(i32, i32)> {
+    const SLOT_RIGHT: u32 = 0x10;
+    const SLOT_LEFT: u32 = 0x20;
+    const SLOT_RIGHT2: u32 = 0x4_0000;
+    const SLOT_LEFT2: u32 = 0x8_0000;
+    const DAMAGE_INCREASE: u16 = 13;
+    const DAMAGE_DECREASE: u16 = 14;
+    const MASKED_ATTACK_KIND: i32 = 99;
+
     let c = menu_data::creature(r, id)?;
     let strength = c.stats.rules.ability_modifiers[0];
-    let left_empty = menu_data::equipped(r, id, 0x20).is_none();
+    let left_empty = menu_data::equipped(r, id, SLOT_LEFT).is_none();
+    let active_right = menu_data::equipped(r, id, SLOT_RIGHT).map(|i| i.object.id.0);
+    let active_left = menu_data::equipped(r, id, SLOT_LEFT).map(|i| i.object.id.0);
+    let set2_right = menu_data::equipped(r, id, SLOT_RIGHT2).map(|i| i.object.id.0);
+    let set2_left = menu_data::equipped(r, id, SLOT_LEFT2).map(|i| i.object.id.0);
     let weapon = match item {
         None => None,
         Some(item) => {
@@ -138,16 +150,92 @@ pub fn for_creature(r: &mut Runner, id: u32, item: Option<u32>, offhand: bool, e
             ))
         }
     };
+
+    // Isolate bare-hands (`item == None`) and inactive Weapon Set 2 / unequipped items from the
+    // active hand weapons' `DAMAGE_INCREASE`/`DAMAGE_DECREASE` effects (for instance, a Bowcaster
+    // sitting in `SLOT_RIGHT` must NEVER bleed its `attack_kind::MAIN` or item-created damage
+    // bonuses onto bare fists or Weapon Set 2!). Masking `ints[5]` in-place preserves `c.effects`
+    // length/sorting so `effect_ptrs` stay exact, and stashing `0x10`/`0x20` for bare hands lets
+    // `effect_bonus_damage` authentically select `attack_kind::UNARMED (7)` (including gloves in
+    // `SLOT_HANDS` and Force buffs).
+    let isolate_bare_hands = effects && item.is_none();
+    let isolate_other_weapon = effects
+        && item.is_some_and(|it| Some(it) != active_right && Some(it) != active_left);
+
+    let mut stashed_hands: Vec<(u32, tsl_world::Item)> = Vec::new();
+    let mut masked_effects: Vec<(usize, i32)> = Vec::new();
+
+    if (isolate_bare_hands || isolate_other_weapon)
+        && let Some(tsl_sim::area::Thing::Creature(cr)) = r
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(id)))
+    {
+        if isolate_bare_hands {
+            let mut kept = Vec::with_capacity(cr.data.equipment.len());
+            for (slot, eq) in cr.data.equipment.drain(..) {
+                if slot == SLOT_RIGHT || slot == SLOT_LEFT {
+                    stashed_hands.push((slot, eq));
+                } else {
+                    kept.push((slot, eq));
+                }
+            }
+            cr.data.equipment = kept;
+        }
+        let hand_creators: [Option<u32>; 4] = if isolate_bare_hands {
+            [active_right, active_left, set2_right, set2_left]
+        } else {
+            [active_right, active_left, None, None]
+        };
+        for (idx, ef) in cr.data.effects.iter_mut().enumerate() {
+            if !matches!(ef.kind, DAMAGE_INCREASE | DAMAGE_DECREASE) {
+                continue;
+            }
+            let from_other_hand = hand_creators.iter().flatten().any(|&cid| cid == ef.creator);
+            let ef_kind = ef.ints.as_deref().and_then(|v| v.get(5).copied()).unwrap_or(0);
+            let weapon_only_kind = isolate_bare_hands && matches!(ef_kind, 1 | 2);
+            if (from_other_hand || weapon_only_kind)
+                && let Some(ints) = ef.ints.as_mut()
+                && ints.len() > 5
+            {
+                masked_effects.push((idx, ints[5]));
+                ints[5] = MASKED_ATTACK_KIND;
+            }
+        }
+    }
+
     let me = ObjectId(id);
-    tsl_sim::combat::with_creature_view(r, id, |v| {
+    let result = tsl_sim::combat::with_creature_view(r, id, |v| {
         // The effects need the view mutably, so they are asked before the feats.
-        let effects = if effects { tsl_combat::damage::effect_bonus_damage(v, me, None, 0, 1, u32::from(offhand)).ok().map(|e| (e.value, e.extra)) } else { None };
+        let eff_offhand = if item.is_none() { 0 } else { u32::from(offhand) };
+        let effects = if effects { tsl_combat::damage::effect_bonus_damage(v, me, None, 0, 1, eff_offhand).ok().map(|e| (e.value, e.extra)) } else { None };
         let has = |feat: u16| tsl_rules::stats::has_feat(v, me, feat);
         let weapon = weapon.map(|(dice, die, ranged, wield, spec)| Weapon { dice, die, ranged, wield, specialized: spec > 0 && has(spec as u16) });
         let feats: std::collections::HashSet<u16> = FISTS_A.iter().chain(FISTS_B.iter()).chain(RANGED_FEATS.iter()).chain(RANGED_FEATS_B.iter()).map(|x| x.0).chain(MELEE_FEATS.iter().flat_map(|x| x.0.iter().copied())).filter(|&f| has(f)).collect();
         let facts = Facts { weapon, strength, left_empty, offhand, has_feat: &|f| feats.contains(&f), effects };
         range(&facts)
-    })
+    });
+
+    if (!stashed_hands.is_empty() || !masked_effects.is_empty())
+        && let Some(tsl_sim::area::Thing::Creature(cr)) = r
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(id)))
+    {
+        cr.data.equipment.extend(stashed_hands);
+        for (idx, orig) in masked_effects {
+            if let Some(ef) = cr.data.effects.get_mut(idx)
+                && let Some(ints) = ef.ints.as_mut()
+                && ints.len() > 5
+            {
+                ints[5] = orig;
+            }
+        }
+    }
+
+    result
 }
 
 /// Whether tsl-combat declines (the damage effects, kind 2) for the creature: `for_creature` then leaves

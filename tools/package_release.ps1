@@ -129,9 +129,9 @@ $Quickstart = @'
   Project Redemption (__VERSION__ | commit __GITREV__) -- Windows x64
 ====================================================================
 
-This portable bundle is compiled directly from the open-source
-Project Redemption repository and is functionally identical to
-compiling from source.
+This portable bundle is compiled directly from the source-available,
+strong-copyleft Project Redemption repository (`PR-SCL v1.0`) and is
+functionally identical to compiling from source.
 
 NO COPYRIGHTED GAME ASSETS ARE INCLUDED.
 You must own a lawful copy of Star Wars: Knights of the Old Republic II
@@ -176,6 +176,23 @@ CONTROLS & FEATURES
 - Included Companion Tools:
     redemption-cli.exe    -- Verify KOTOR II data files, saves & archives
     redemption-lobby.exe  -- Optional self-hostable co-op lobby directory
+
+WINDOWS SMARTSCREEN NOTE
+------------------------
+Because `redemption.exe` is an independent solo-developer build without a
+paid Windows EV/OV code-signing certificate yet, Windows Defender
+SmartScreen may display "Windows protected your PC" on first run.
+Verify the download hash against `SHA256SUMS.txt` using:
+  Get-FileHash .\ProjectRedemption-windows-x64.zip -Algorithm SHA256
+then click "More info" -> "Run anyway" (or build directly from source).
+
+FOUND A BUG? / PLAYTESTING
+--------------------------
+Report bugs, crashes, or mod compatibility notes (include your OS, GPU,
+KOTOR II storefront, and any log file in logs\):
+  Discord:     https://discord.gg/hET7ZSBZgY
+  Issues:      https://github.com/netmaster296/project-redemption/issues
+  Discussions: https://github.com/netmaster296/project-redemption/discussions
 
 SOURCE CODE & LICENSE
 ---------------------

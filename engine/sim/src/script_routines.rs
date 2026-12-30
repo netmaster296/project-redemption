@@ -755,7 +755,13 @@ impl tsl_rules::stats_rest::Alignment for Shift<'_> {
             && let Some(npc) = self.runner.server.party.npc_of_creature(self.creature)
             && let Some(slot) = self.runner.server.party.table.as_mut().and_then(|t| t.influence.get_mut(npc as usize))
         {
-            *slot = i64::from(value.clamp(0, 100));
+            let prev = *slot as i32;
+            let next = i32::from(value.clamp(0, 100));
+            *slot = i64::from(next);
+            if npc == crate::party_world::NPC_KREIA {
+                let prev_norm = if prev < 0 { 50 } else { prev.clamp(0, 100) };
+                crate::party_world::record_kreia_influence_delta(self.runner, prev, next - prev_norm);
+            }
         }
     }
     fn party_npc_object(&self, npc: i32) -> u32 {

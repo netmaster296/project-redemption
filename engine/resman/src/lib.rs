@@ -17,6 +17,8 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::UNIX_EPOCH;
 
 use tsl_formats::key::{self};
 use tsl_formats::{Archive, Error, ResRef, ResType, Result, bif};
@@ -92,9 +94,32 @@ pub struct Source {
     image: Option<Vec<u8>>,
 }
 
+type PackedEntry = (Arc<Vec<PathBuf>>, Arc<HashMap<Name, Span>>);
+type PackedCacheKey = (PathBuf, u64, u128);
+
+/// Process-wide cache of immutable packed archive indices (`chitin.key`, `.erf`, `.rim`, `.mod`,
+/// `.sav`) keyed by `(path, file_len, modified_nanos)`. Eliminates redundant 35,000-entry BIF/ERF
+/// re-parses across `Resources::new` / `ResMan::add` while automatically invalidating whenever a
+/// file's length or modification timestamp changes (e.g., rewritten `.sav` archives).
+static PACKED_CACHE: OnceLock<RwLock<HashMap<PackedCacheKey, PackedEntry>>> = OnceLock::new();
+
+fn packed_cache() -> &'static RwLock<HashMap<PackedCacheKey, PackedEntry>> {
+    PACKED_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn file_cache_key(path: &Path) -> Option<PackedCacheKey> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((path.to_path_buf(), meta.len(), mtime))
+}
+
 enum Content {
     /// chitin.key (one file per BIF) or a single ERF/RIM archive.
-    Packed { files: Vec<PathBuf>, index: HashMap<Name, Span> },
+    Packed { files: Arc<Vec<PathBuf>>, index: Arc<HashMap<Name, Span>> },
     Directory { index: HashMap<Name, PathBuf> },
     Missing,
 }
@@ -459,41 +484,90 @@ impl ResMan {
                 }
                 Content::Directory { index }
             }
-            (Some(path), Kind::KeyFile) => index_key_file(&self.root, path)?,
+            (Some(path), Kind::KeyFile) => index_key_file_cached(&self.root, path)?,
             (Some(path), Kind::Directory) => {
                 let include_subdirs = (name.len() >= 8 && name[..8].eq_ignore_ascii_case("OVERRIDE"))
                     || path.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("override"));
                 Content::Directory { index: index_directory(path, include_subdirs)? }
             }
-            (Some(path), Kind::Encapsulated | Kind::Image) => {
-                let archive = Archive::open(path)?;
-                let mut index = HashMap::with_capacity(archive.entries.len());
-                for e in &archive.entries {
-                    let span = Span { file: 0, offset: e.offset, size: e.size };
-                    index.entry((e.resref.clone(), e.restype)).or_insert(span);
-                }
-                Content::Packed { files: vec![path.clone()], index }
-            }
+            (Some(path), Kind::Encapsulated | Kind::Image) => index_archive_cached(path)?,
         };
         Ok(Source { name: name.to_string(), kind, class, path, handle: 0, content, image: None })
     }
 }
 
-/// chitin.key's resources, with their BIF offsets read up front so a read is one seek. When
-/// a name appears more than once, the first key entry wins, as in the game's key table.
+fn index_archive_cached(path: &Path) -> Result<Content> {
+    let key = file_cache_key(path);
+    if let Some(ref k) = key
+        && let Ok(guard) = packed_cache().read()
+        && let Some((files, index)) = guard.get(k)
+    {
+        return Ok(Content::Packed { files: Arc::clone(files), index: Arc::clone(index) });
+    }
+    let archive = Archive::open(path)?;
+    let mut index = HashMap::with_capacity(archive.entries.len());
+    for e in &archive.entries {
+        let span = Span { file: 0, offset: e.offset, size: e.size };
+        index.entry((e.resref.clone(), e.restype)).or_insert(span);
+    }
+    let files = Arc::new(vec![path.to_path_buf()]);
+    let index = Arc::new(index);
+    if let Some(k) = key
+        && let Ok(mut guard) = packed_cache().write()
+    {
+        guard.insert(k, (Arc::clone(&files), Arc::clone(&index)));
+    }
+    Ok(Content::Packed { files, index })
+}
+
+fn index_key_file_cached(root: &Path, key_path: &Path) -> Result<Content> {
+    let key = file_cache_key(key_path);
+    if let Some(ref k) = key
+        && let Ok(guard) = packed_cache().read()
+        && let Some((files, index)) = guard.get(k)
+    {
+        return Ok(Content::Packed { files: Arc::clone(files), index: Arc::clone(index) });
+    }
+    let content = index_key_file(root, key_path)?;
+    if let Content::Packed { ref files, ref index } = content
+        && let Some(k) = key
+        && let Ok(mut guard) = packed_cache().write()
+    {
+        guard.insert(k, (Arc::clone(files), Arc::clone(index)));
+    }
+    Ok(content)
+}
+
+/// chitin.key's resources, with their BIF offsets read up front in parallel so a read is one seek.
+/// When a name appears more than once, the first key entry wins, as in the game's key table.
 fn index_key_file(root: &Path, key_path: &Path) -> Result<Content> {
     let key = key::parse(&fs::read(key_path)?)?;
     if key.bifs.len() > u16::MAX as usize {
         return Err(Error::Format(format!("{}: too many BIF entries ({})", key_path.display(), key.bifs.len())));
     }
-    let mut files = Vec::with_capacity(key.bifs.len());
+    let files: Vec<PathBuf> = key
+        .bifs
+        .iter()
+        .map(|b| tsl_formats::install::resolve_path_ci(root, &b.path))
+        .collect();
+    // Read all BIF variable-resource tables in parallel across CPU cores!
+    let raw_tables: Result<Vec<Vec<(u32, u32, u32)>>> = std::thread::scope(|s| {
+        let handles: Vec<_> = files
+            .iter()
+            .map(|path| s.spawn(move || bif::read_table_entries(path)))
+            .collect();
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            out.push(h.join().map_err(|_| Error::Format("BIF index thread panicked".into()))??);
+        }
+        Ok(out)
+    });
+    let raw_tables = raw_tables?;
     // Fast O(N) single-pass BIF table index: avoid re-scanning all 33k key entries per BIF or
     // building temporary String/ResRef HashMaps for each archive.
-    let mut bif_tables: Vec<Vec<(u32, u32)>> = Vec::with_capacity(key.bifs.len());
-    let mut bif_sparse: Vec<HashMap<u32, (u32, u32)>> = Vec::with_capacity(key.bifs.len());
-    for b in &key.bifs {
-        let path = tsl_formats::install::resolve_path_ci(root, &b.path);
-        let raw = bif::read_table_entries(&path)?;
+    let mut bif_tables: Vec<Vec<(u32, u32)>> = Vec::with_capacity(raw_tables.len());
+    let mut bif_sparse: Vec<HashMap<u32, (u32, u32)>> = Vec::with_capacity(raw_tables.len());
+    for raw in raw_tables {
         let sequential = raw.iter().enumerate().all(|(i, &(id, _, _))| id as usize == i);
         if sequential {
             bif_tables.push(raw.into_iter().map(|(_, off, sz)| (off, sz)).collect());
@@ -506,7 +580,6 @@ fn index_key_file(root: &Path, key_path: &Path) -> Result<Content> {
             bif_tables.push(Vec::new());
             bif_sparse.push(map);
         }
-        files.push(path);
     }
     let mut index = HashMap::with_capacity(key.entries.len());
     for e in &key.entries {
@@ -524,7 +597,7 @@ fn index_key_file(root: &Path, key_path: &Path) -> Result<Content> {
                 .or_insert(Span { file: file_idx, offset, size });
         }
     }
-    Ok(Content::Packed { files, index })
+    Ok(Content::Packed { files: Arc::new(files), index: Arc::new(index) })
 }
 
 /// "ALIAS:rest" -> <alias folder>/rest, the folder coming from `lookup` or else the default
@@ -819,6 +892,38 @@ mod tests {
         let tiny = root.join("override").join("shared.2da");
         let loc = Location { path: tiny, offset: 0, size: Some(u32::MAX) };
         assert!(read_location(&loc).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn packed_cache_reuses_arc_index_and_invalidates_on_mutation() {
+        let (root, mut r1) = install();
+        r1.add("MODULES:high", Kind::Encapsulated, 1).unwrap();
+        assert_eq!(r1.read("both", twoda()).unwrap().as_deref(), Some(&b"high"[..]));
+
+        let mut r2 = ResMan::new(&root);
+        r2.add("MODULES:high", Kind::Encapsulated, 1).unwrap();
+        // Both managers share the exact same Arc<HashMap> from PACKED_CACHE.
+        let p1 = match &r1.sources(Kind::Encapsulated)[0].content {
+            Content::Packed { index, .. } => Arc::as_ptr(index),
+            _ => panic!("expected packed"),
+        };
+        let p2 = match &r2.sources(Kind::Encapsulated)[0].content {
+            Content::Packed { index, .. } => Arc::as_ptr(index),
+            _ => panic!("expected packed"),
+        };
+        assert_eq!(p1, p2, "identical immutable archive must reuse cached Arc index");
+
+        // Mutating the archive changes its file length, auto-invalidating the cache entry.
+        fs::write(
+            root.join("modules").join("high.erf"),
+            erf(b"ERF ", &[("both", 2017, b"mutated_longer_payload"), ("added", 2017, b"new")]),
+        )
+        .unwrap();
+        let mut r3 = ResMan::new(&root);
+        r3.add("MODULES:high", Kind::Encapsulated, 1).unwrap();
+        assert_eq!(r3.read("both", twoda()).unwrap().as_deref(), Some(&b"mutated_longer_payload"[..]));
+        assert_eq!(r3.read("added", twoda()).unwrap().as_deref(), Some(&b"new"[..]));
         fs::remove_dir_all(root).unwrap();
     }
 }

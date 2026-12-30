@@ -112,6 +112,33 @@ pub fn sync(server: &mut Server) {
         .collect();
 }
 
+/// Ensures plots absent from retail `global.jrl` (Project Redemption custom quests like
+/// `pr_ond_dip` and `pr_ufc_circuit`, as well as script/test plots without a `global.jrl`
+/// category) still commit `e.state = state` after `tsl_journal::set_date` pre-created the
+/// entry at default `state == -1`. Also syncs `planet` and `flag::END` for custom quests
+/// resolved by `phase_a::custom_journal_entry`.
+fn sync_missing_category_state(j: &mut Journal, plot: &Exo, state: i32, loading: bool) {
+    let Some(at) = j.find(plot) else { return };
+    let e = &mut j.entries[at];
+    if e.state != state {
+        e.state = state;
+        if !loading {
+            e.flags |= tsl_journal::flag::CHANGED;
+        }
+    }
+    if let Some(bytes) = plot.as_ref() {
+        let plot_id = String::from_utf8_lossy(bytes);
+        if let Some((_, _, done, planet)) = crate::phase_a::custom_journal_entry(&plot_id, i64::from(state)) {
+            e.planet = planet;
+            if done {
+                e.flags |= tsl_journal::flag::END;
+            } else {
+                e.flags &= !tsl_journal::flag::END;
+            }
+        }
+    }
+}
+
 /// entries: the save's journal through SetState, the day and the time, each a
 /// load, with no player to tell.
 pub fn load(server: &mut Server) {
@@ -123,7 +150,14 @@ pub fn load(server: &mut Server) {
         .collect();
     server.party.journal = Journal::default();
     // No player state: nothing dereferences it without a player, so this can't be Left.
-    let _ = with_journal(server, false, |j, h, jrl| tsl_journal::load_party_journal(j, h, jrl, &saved));
+    let _ = with_journal(server, false, |j, h, jrl| {
+        tsl_journal::load_party_journal(j, h, jrl, &saved)?;
+        for s in &saved {
+            let plot = Some(s.plot.clone());
+            sync_missing_category_state(j, &plot, s.state as i32, true);
+        }
+        Ok::<(), tsl_journal::Left>(())
+    });
 }
 
 /// Whether there's a player with a creature (the handlers' walk of the player list). The
@@ -159,6 +193,7 @@ pub fn advance(server: &mut Server, plot: &Exo, state: i32, override_higher: boo
         tsl_journal::set_date(j, h, plot, day, false)?;
         tsl_journal::set_time(j, h, plot, time, false)?;
         tsl_journal::set_state(j, h, jrl, plot, state, false)?;
+        sync_missing_category_state(j, plot, state, false);
         Ok(j.xp_of(plot))
     })?;
     if prev != Some(state) {
@@ -186,7 +221,11 @@ pub fn step(server: &mut Server, plot: &Exo, step: Step) -> Answer<()> {
     with_journal(server, true, |j, h, jrl| match step {
         Step::Day(day) => tsl_journal::set_date(j, h, plot, day, false),
         Step::Time(time) => tsl_journal::set_time(j, h, plot, time, false),
-        Step::State(state) => tsl_journal::set_state(j, h, jrl, plot, state, false),
+        Step::State(state) => {
+            tsl_journal::set_state(j, h, jrl, plot, state, false)?;
+            sync_missing_category_state(j, plot, state, false);
+            Ok(())
+        }
     })?;
     if let (Step::State(state), Some(prev)) = (step, prev)
         && prev != state
@@ -264,4 +303,69 @@ fn arm(runner: &mut Runner, routine: &str, args: &[Value]) -> Option<HostAnswer>
         }
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tsl_world::gff::{NONE, Reader, ResList};
+
+    /// Minimal `global.jrl` stub that is present (`Some(&reader)`) but has ZERO matching
+    /// categories for custom quests — reproduces the exact live `no_category` path!
+    struct EmptyGlobalJrl;
+    impl Reader for EmptyGlobalJrl {
+        fn top_level(&self) -> Option<u32> { Some(0) }
+        fn element_type(&self, _: u32) -> u32 { NONE }
+        fn field_count(&self, _: u32) -> u32 { 0 }
+        fn field_by_label(&self, _: u32, _: &[u8]) -> u32 { NONE }
+        fn field_type(&self, _: u32, _: Option<&[u8]>, _: u32) -> u32 { NONE }
+        fn struct_from_struct(&self, _: u32, _: &[u8]) -> Option<u32> { None }
+        fn list(&self, _: u32, _: &[u8]) -> Option<ResList> { None }
+        fn list_count(&self, _: &ResList) -> u32 { 0 }
+        fn list_element(&self, _: &ResList, _: u32) -> Option<u32> { None }
+        fn scalar(&self, _: u32, _: u32, _: &[u8], default: u32) -> (u32, u32) { (0, default) }
+        fn dword64(&self, _: u32, _: &[u8], default: u64) -> (u32, u64) { (0, default) }
+        fn resref(&self, _: u32, _: &[u8], default: [u8; 16]) -> (u32, [u8; 16]) { (0, default) }
+        fn string(&self, _: u32, _: &[u8], default: &[u8]) -> (u32, Vec<u8>) { (0, default.to_vec()) }
+        fn loc_string(&self, _: u32, _: &[u8]) -> (u32, u32, Vec<(u32, Vec<u8>)>) { (0, u32::MAX, Vec::new()) }
+        fn orientation(&self, _: u32, _: &[u8], default: [u8; 16]) -> (u32, [u8; 16]) { (0, default) }
+        fn vector(&self, _: u32, _: &[u8], default: [u8; 12]) -> (u32, [u8; 12]) { (0, default) }
+        fn void(&self, _: u32, _: &[u8], size: u32) -> (u32, Vec<u8>) { (0, vec![0; size as usize]) }
+    }
+
+    #[test]
+    fn custom_quest_missing_from_global_jrl_advances_state_and_sets_end_flag() {
+        let mut j = Journal::default();
+        let mut updates = Updates::default();
+        let mut sent = Vec::new();
+        let mut h = SimHost { updates: Some(&mut updates), plot: None, sent: &mut sent };
+        let jrl = EmptyGlobalJrl;
+        let plot = exo("pr_ond_dip");
+
+        // Reproduces exact `journal::advance` sequence: set_date -> set_time -> set_state -> sync.
+        for (state, expect_end) in [(10, false), (20, false), (30, false), (40, true)] {
+            tsl_journal::set_date(&mut j, &mut h, &plot, 1, false).unwrap();
+            tsl_journal::set_time(&mut j, &mut h, &plot, 100, false).unwrap();
+            tsl_journal::set_state(&mut j, &mut h, Some(&jrl), &plot, state, false).unwrap();
+            sync_missing_category_state(&mut j, &plot, state, false);
+
+            assert_eq!(j.state_of(&plot), state, "custom quest must advance to state {state}");
+            let e = &j.entries[j.find(&plot).unwrap()];
+            assert_eq!(e.end(), expect_end, "state {state} END flag mismatch");
+            assert_eq!(e.planet, 9, "Telos planet ID synced");
+        }
+
+        // Save/load round-trip with `global.jrl` present preserves state and END flag.
+        let saved = tsl_journal::saved(&j);
+        let mut reloaded = Journal::default();
+        let mut sent2 = Vec::new();
+        let mut h2 = SimHost { updates: None, plot: None, sent: &mut sent2 };
+        tsl_journal::load_party_journal(&mut reloaded, &mut h2, Some(&jrl), &saved).unwrap();
+        for s in &saved {
+            let p = Some(s.plot.clone());
+            sync_missing_category_state(&mut reloaded, &p, s.state as i32, true);
+        }
+        assert_eq!(reloaded.state_of(&plot), 40);
+        assert!(reloaded.entries[reloaded.find(&plot).unwrap()].end());
+    }
 }

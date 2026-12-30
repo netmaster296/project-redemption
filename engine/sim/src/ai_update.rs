@@ -28,6 +28,71 @@ use crate::script::{Observer, Runner};
 
 const INVALID: u32 = 0x7f00_0000;
 
+#[derive(Default)]
+pub(crate) struct WalkProf {
+    pub(crate) spawn_ns: u64,
+    pub(crate) percep_ns: u64,
+    pub(crate) actions_ns: u64,
+    pub(crate) height_ns: u64,
+    pub(crate) traps_ns: u64,
+    pub(crate) effects_ns: u64,
+    pub(crate) regen_ns: u64,
+    pub(crate) cinfo_ns: u64,
+    pub(crate) other_ai_ns: u64,
+    pub(crate) noncr_ns: u64,
+    pub(crate) events_ns: u64,
+    pub(crate) clupd_ns: u64,
+    pub(crate) qwalk_ns: u64,
+    pub(crate) path_ns: u64,
+    pub(crate) walk_ns: u64,
+    pub(crate) path_calls: u32,
+    pub(crate) walk_calls: u32,
+    pub(crate) effects_calls: u32,
+    pub(crate) uv_calls: u32,
+    pub(crate) los_calls: u32,
+    pub(crate) walls_calls: u32,
+    pub(crate) views_built: u32,
+}
+
+std::thread_local! {
+    pub(crate) static WALK_PROF_DATA: std::cell::RefCell<WalkProf> = std::cell::RefCell::new(WalkProf::default());
+}
+
+#[inline]
+pub(crate) fn walk_prof_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PR_PROFILE_WALK").is_ok_and(|v| !v.is_empty() && v != "0"))
+}
+
+pub(crate) fn walk_prof_reset() {
+    WALK_PROF_DATA.with(|d| *d.borrow_mut() = WalkProf::default());
+}
+
+pub(crate) fn walk_prof_dump(frame: u64, of_day: u32, ml_ms: f64, post_ms: f64) {
+    WALK_PROF_DATA.with(|d| {
+        let p = d.borrow();
+        eprintln!(
+            "      [sim-sub f={frame:03} day={of_day}] ml={ml_ms:.2}ms | spn={:.2}(prc={:.2}) act={:.2}(path={:.2}/{} walk={:.2}/{}) eff={:.2}(n={}) rgn={:.2} cinf={:.2} ncr={:.2} ev={:.2} clu={:.2} qw={:.2} oth={:.2}",
+            p.spawn_ns as f64 / 1e6,
+            p.percep_ns as f64 / 1e6,
+            p.actions_ns as f64 / 1e6,
+            p.path_ns as f64 / 1e6,
+            p.path_calls,
+            p.walk_ns as f64 / 1e6,
+            p.walk_calls,
+            p.effects_ns as f64 / 1e6,
+            p.effects_calls,
+            p.regen_ns as f64 / 1e6,
+            p.cinfo_ns as f64 / 1e6,
+            p.noncr_ns as f64 / 1e6,
+            p.events_ns as f64 / 1e6,
+            p.clupd_ns as f64 / 1e6,
+            p.qwalk_ns as f64 / 1e6,
+            (p.other_ai_ns + p.height_ns + p.traps_ns) as f64 / 1e6 + post_ms,
+        );
+    });
+}
+
 impl Runner {
     /// AIUpdate runs the combat script (slot 6) every 3 s of combat (`combat_script`).
     pub fn enable_combat_script(&mut self) {
@@ -205,9 +270,10 @@ impl AiUpdateWorld for SimAiUpdate<'_> {
     /// Over no room the game's answers 0 and the creature sinks to it; here it keeps its height
     /// (an area without a walkmesh - the tests' - would put every creature at 0).
     fn compute_height(&mut self, point: [u32; 3], room: &mut u32, _hint: bool) -> u32 {
+        let t0 = walk_prof_enabled().then(std::time::Instant::now);
         let p = point.map(f32::from_bits);
         let Some(area) = self.r.server.area.as_ref() else { return point[2] };
-        match tsl_walkmesh::compute_height(&area.walkmesh, p, true, None) {
+        let res = match tsl_walkmesh::compute_height(&area.walkmesh, p, true, None) {
             Ok((height, found)) if found.room.is_some() => {
                 *room = found.room.map_or(0, |r| r as u32 + 1);
                 height.to_bits()
@@ -221,7 +287,11 @@ impl AiUpdateWorld for SimAiUpdate<'_> {
                 *room = 1;
                 point[2]
             }
+        };
+        if let Some(t0) = t0 {
+            WALK_PROF_DATA.with(|d| d.borrow_mut().height_ns += t0.elapsed().as_nanos() as u64);
         }
+        res
     }
 
     fn player_creature(&mut self) -> u32 {
@@ -237,10 +307,21 @@ impl AiUpdateWorld for SimAiUpdate<'_> {
         self.r.server.party.client_slots.iter().position(|&c| c == self.id).map_or(-1, |i| i as i32)
     }
 
-    /// The client party's slot positions are the client's.
-    fn client_party_position(&mut self, _slot: i32) -> Option<[u32; 3]> {
-        self.r.not_modelled("AIUpdate: the client party slot's position");
-        None
+    /// The client party's slot heading position (`HEAD_POINT`) from `ClientFollow.image`,
+    /// used by `AIUpdate` to recover a party member that ever steps onto an off-walkmesh seam.
+    fn client_party_position(&mut self, slot: i32) -> Option<[u32; 3]> {
+        use tsl_party::client_party::layout;
+        if !(0..layout::SLOTS).contains(&slot) {
+            return None;
+        }
+        let img = self.r.server.party.client_follow.image.as_ref()?;
+        let base = layout::slot(slot, layout::HEAD_POINT);
+        let p = [img.read(base), img.read(base + 4), img.read(base + 8)];
+        if p.iter().all(|&w| f32::from_bits(w).is_finite()) && p != [0, 0, 0] {
+            Some(p)
+        } else {
+            None
+        }
     }
 
     fn compute_safe_location(&mut self, point: &mut [u32; 3]) -> u32 {
@@ -283,12 +364,29 @@ impl AiUpdateWorld for SimAiUpdate<'_> {
                 tsl_events::ai::set_ai_level(&mut self.r.server.ai, id, 4);
             }
             AiCall::SetAiLevel(level) => self.r.not_modelled(&format!("AIUpdate: CServerAIMaster::SetAILevel({level})")),
-            AiCall::SpawnInHeartbeatPerception(flag) => self.r.spawn_in(id, flag != 0, self.observer),
+            AiCall::SpawnInHeartbeatPerception(flag) => {
+                let t0 = walk_prof_enabled().then(std::time::Instant::now);
+                self.r.spawn_in(id, flag != 0, self.observer);
+                if let Some(t0) = t0 {
+                    WALK_PROF_DATA.with(|d| d.borrow_mut().spawn_ns += t0.elapsed().as_nanos() as u64);
+                }
+            }
             AiCall::CombatRoundTimers => {
+                let t0 = walk_prof_enabled().then(std::time::Instant::now);
                 let elapsed = self.r.server.state(id).map_or(0, |s| s.motion.elapsed);
                 crate::combat::tick(self.r, id, elapsed, self.observer);
+                if let Some(t0) = t0 {
+                    WALK_PROF_DATA.with(|d| d.borrow_mut().other_ai_ns += t0.elapsed().as_nanos() as u64);
+                }
             }
-            AiCall::RunActions { .. } => self.r.run_actions(id, self.observer),
+            AiCall::RunActions { .. } => {
+                let t0 = walk_prof_enabled().then(std::time::Instant::now);
+                self.r.run_actions(id, self.observer);
+                if let Some(t0) = t0 {
+                    let ns = t0.elapsed().as_nanos() as u64;
+                    WALK_PROF_DATA.with(|d| d.borrow_mut().actions_ns += ns);
+                }
+            }
             AiCall::SetPosition(point) => {
                 if self.position() != Some(point)
                     && let Some(area) = self.r.server.area.as_mut()
@@ -317,10 +415,38 @@ impl AiUpdateWorld for SimAiUpdate<'_> {
             // stun's or knockdown's removal gives the creature back), regeneration, poison and
             // disease tick.
             AiCall::UpdateEffectList(day, ms) => {
-                if self.r.creature_of(id).is_none_or(|c| c.data.effects.is_empty()) {
+                // Fast-skip building a full-area `RulesView` when the creature has no
+                // periodic tick effects (Regenerate/Poison/Disease) and no temporary effect
+                // whose expiry `(day, ms)` has passed — `effect_ticks::tick_list` is a pure
+                // read-only no-op in that case.
+                let timer = tsl_rules::world_timer::WorldTimer {
+                    ms_per_day: self.r.server.clock.day_ms,
+                    seconds_per_day: self.r.server.clock.day_seconds,
+                };
+                let needs_tick = self.r.creature_of(id).is_some_and(|c| {
+                    c.data.effects.iter().any(|e| {
+                        matches!(
+                            e.kind,
+                            tsl_rules::effect_ticks::TYPE_REGENERATE
+                                | tsl_rules::effect_ticks::TYPE_POISON
+                                | tsl_rules::effect_ticks::TYPE_DISEASE
+                        ) || ((e.subtype & tsl_rules::game_effect::DURATION_BITS)
+                            == tsl_rules::game_effect::DURATION_TEMPORARY
+                            && timer.compare_world_times((day, ms), (e.expiry[0], e.expiry[1])) == 1)
+                    })
+                });
+                if !needs_tick {
                     return;
                 }
+                let t0 = walk_prof_enabled().then(std::time::Instant::now);
                 let ticked = crate::combat::with_view(self.r, self.observer, |v| tsl_rules::effect_ticks::update_effect_list(v, tsl_world::ObjectId(id), (day, ms)));
+                if let Some(t0) = t0 {
+                    WALK_PROF_DATA.with(|d| {
+                        let mut p = d.borrow_mut();
+                        p.effects_ns += t0.elapsed().as_nanos() as u64;
+                        p.effects_calls += 1;
+                    });
+                }
                 if !matches!(ticked, Some(Ok(()))) {
                     self.r.not_modelled("AIUpdate: CSWSObject::UpdateEffectList (a tick or removal left)");
                 }
@@ -328,7 +454,13 @@ impl AiUpdateWorld for SimAiUpdate<'_> {
             // tsl-ai's state.rs over the queue (heartbeat.rs).
             AiCall::ComputeAIState if crate::heartbeat::enabled() => self.r.compute_ai_state(id),
             AiCall::ComputeAIState => self.r.not_modelled("AIUpdate: CSWSCreature::ComputeAIState"),
-            AiCall::SearchForTraps => self.r.search_for_traps(id),
+            AiCall::SearchForTraps => {
+                let t0 = walk_prof_enabled().then(std::time::Instant::now);
+                self.r.search_for_traps(id);
+                if let Some(t0) = t0 {
+                    WALK_PROF_DATA.with(|d| d.borrow_mut().traps_ns += t0.elapsed().as_nanos() as u64);
+                }
+            }
             AiCall::SetActivity(flags, on, extra) => self.r.set_activity(id, flags, on != 0, extra),
             // : out of combat once the combat state's timer has run out (8 s after the
             // last attack queued).
@@ -356,7 +488,11 @@ impl AiUpdateWorld for SimAiUpdate<'_> {
             AiCall::RunCombatScript => self.r.not_modelled("AIUpdate: the combat script"),
             // tsl-actions' lifts over the rules view (heartbeat.rs), both at the first call.
             AiCall::RegenerateHitPoints if crate::heartbeat::enabled() => {
+                let t0 = walk_prof_enabled().then(std::time::Instant::now);
                 self.r.regenerate(id, self.observer);
+                if let Some(t0) = t0 {
+                    WALK_PROF_DATA.with(|d| d.borrow_mut().regen_ns += t0.elapsed().as_nanos() as u64);
+                }
             }
             AiCall::RegenerateForce if crate::heartbeat::enabled() => {}
             AiCall::RegenerateHitPoints => self.r.not_modelled("AIUpdate: hit point regeneration"),
@@ -364,7 +500,12 @@ impl AiUpdateWorld for SimAiUpdate<'_> {
             AiCall::UpdateActionQueue => self.r.not_modelled("AIUpdate: CSWSCreature::UpdateActionQueue"),
             // tsl-combat's combat_info.rs over the view: the block the saver writes.
             AiCall::UpdateCombatInformation => {
-                if !crate::combat::update_combat_information(self.r, id, self.observer) {
+                let t0 = walk_prof_enabled().then(std::time::Instant::now);
+                let ok = crate::combat::update_combat_information(self.r, id, self.observer);
+                if let Some(t0) = t0 {
+                    WALK_PROF_DATA.with(|d| d.borrow_mut().cinfo_ns += t0.elapsed().as_nanos() as u64);
+                }
+                if !ok {
                     self.r.not_modelled("AIUpdate: CSWSCreatureStats::UpdateCombatInformation (left)");
                 }
             }

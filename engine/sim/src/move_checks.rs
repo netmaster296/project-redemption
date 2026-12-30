@@ -469,10 +469,14 @@ impl BumpWorld for SimBump<'_> {
         Ok(tsl_walkmesh::door_in_the_way_mode(a, from, to, low, high, radius, None, None)?.0)
     }
 
-    /// Not modelled (another package's lift): no place.
-    fn safe_location_in_direction(&mut self, _from: Vec3, _direction: Vec3, _reach: f32, _friend: u32) -> tsl_walkmesh::Checked<Option<Vec3>> {
-        self.r.not_modelled("ComputeSafeLocationInDirection (BumpFriends' side step)");
-        Ok(None)
+    /// CSWSArea::ComputeSafeLocationInDirection: allows BumpFriends to sidestep a blocking
+    /// companion cleanly out of narrow doorways and corridors.
+    fn safe_location_in_direction(&mut self, from: Vec3, direction: Vec3, reach: f32, friend: u32) -> tsl_walkmesh::Checked<Option<Vec3>> {
+        let walker = self.r.creature_of(friend).map(|c| c.pathfind).ok_or(Bad)?;
+        let a = self.r.server.area.as_ref().ok_or(Bad)?;
+        tsl_walkmesh::area_queries::compute_safe_location_in_direction(&a.walkmesh, a, from, direction, reach, &walker, true, |m| {
+            crate::area::Walkmesh::walk(&a.walkmesh, m)
+        })
     }
 
     fn friend_area_id(&mut self, _friend: u32) -> tsl_walkmesh::Checked<u32> {
@@ -487,7 +491,22 @@ impl BumpWorld for SimBump<'_> {
     fn call(&mut self, call: BumpCall) -> tsl_walkmesh::Checked<()> {
         match call {
             BumpCall::SetPosition { id, position, .. } => self.r.set_position(id, position),
-            BumpCall::ClearAllActions { id } => self.r.clear_all_actions(id, true),
+            BumpCall::ClearAllActions { id } => {
+                // Remember whether a party follower was following the leader so bumping them out
+                // of a doorway doesn't strand them idle until the next 6-second heartbeat!
+                let was_following = self.r.party_member(id)
+                    && self.r.server.party.client_follow.index_of(id).is_some_and(|slot| slot > 0)
+                    && !self.r.server.party.table.as_ref().is_some_and(|t| t.solo_mode)
+                    && self.r.server.state(id).is_some_and(|s| s.actions.has(tsl_nwscript::commands::actions::kind::FOLLOW_LEADER));
+                self.r.clear_all_actions(id, true);
+                if was_following {
+                    self.r.queue_mut(id).add(
+                        tsl_nwscript::commands::actions::kind::FOLLOW_LEADER,
+                        tsl_nwscript::commands::actions::GROUP_NEW,
+                        Vec::new(),
+                    );
+                }
+            }
             BumpCall::AddMoveToFront { id, action: m } => {
                 let flags = tsl_nwscript::commands::actions::move_flags(m.run, m.client_path, m.timeout, m.shorten, m.formation, m.bits_7, m.bit_9, m.bit_10);
                 let params = move_params(m.goal, m.area, m.target, flags, m.range, m.client_id, m.timeout, [m.offset[0], m.offset[1]], m.deadline);

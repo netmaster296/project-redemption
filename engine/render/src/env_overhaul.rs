@@ -1,0 +1,1450 @@
+//! Environment Overhaul Loader (`pack/env_models.toml` + `pack/redeemed_anim.toml`),
+//! Universal Pack Auto-Mount, and Planetary Sky Dome Injection (M4).
+//!
+//! - Parses `pack/env_models.toml` (`[models]` + `[nar_models]`) and merges `pack/redeemed_anim.toml`
+//!   (`[models]`, taking priority for custom `pr_*` Phase A–D assets like `pr_dist_rift`) via
+//!   `crate::discover_pack_dir()`.
+//! - Enforces R4 asset filters so character, creature, door, item, swoop, or space models are
+//!   never swapped by environment overrides, and `use_tweak_color != 0` placeables stay vanilla.
+//! - Replaces vanilla `*sb` / `301narn` / `601dane` / `*_sky*` / `*_stars*` skyboxes with
+//!   dedicated high-resolution per-planet panoramic sky domes (`pack/textures/pr_sky_*.png`)
+//!   driven by `Area::lighting.sky_dome`.
+//! - Respects `PR_VANILLA_LIGHTING=1` for pure 1:1 vanilla comparisons.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use glam::Vec3;
+use tsl_formats::texture::{PixelFormat, Texture};
+use tsl_formats::txi::Txi;
+
+use crate::area::{Area, ObjectKind, Placed};
+use crate::planetary_lighting::vanilla_lighting_override_disabled;
+use crate::resources::{LoadedTexture, Resources};
+use crate::scene::{Blend, Geometry, Material, Scene};
+use crate::texture_upgrade::{build_rgba_mip_chain, is_character_model};
+
+const BLOCKED_ENV_PREFIXES: &[&str] = &[
+    "dor_",
+    "swp_",
+    "pr_swp",
+    "sc_",
+    "g_i_",
+    "i_",
+];
+
+/// Returns `true` if `key` is permitted as an environment/Nar Shaddaa prop override in
+/// `pack/env_models.toml` (never characters, heads, weapons, doors, items, or vehicles).
+pub fn is_allowed_env_override_key(key: &str) -> bool {
+    let low = key.trim().to_ascii_lowercase();
+    if low.is_empty() || is_character_model(&low) {
+        return false;
+    }
+    if BLOCKED_ENV_PREFIXES.iter().any(|p| low.starts_with(p)) {
+        return false;
+    }
+    low.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn parse_table_section(
+    doc: &toml_edit::DocumentMut,
+    section: &str,
+    pack_dir: &Path,
+    out: &mut HashMap<String, PathBuf>,
+) {
+    let Some(table) = doc.get(section).and_then(|item| item.as_table()) else {
+        return;
+    };
+    for (k, v) in table.iter() {
+        let Some(rel) = v.as_str() else { continue };
+        let key = k.trim().to_ascii_lowercase();
+        if !is_allowed_env_override_key(&key) {
+            continue;
+        }
+        let rel_trimmed = rel.trim().replace('\\', "/");
+        if rel_trimmed.is_empty() || rel_trimmed.starts_with('/') || rel_trimmed.contains("..") {
+            continue;
+        }
+        let full = pack_dir.join(&rel_trimmed);
+        if full.is_file() {
+            out.insert(key, full);
+        }
+    }
+}
+
+/// Declarative `[[room_replacements]]` entry in `pack/env_models.toml` that hides named baked
+/// submeshes inside matching room models (e.g. *Ebon Hawk* seats/hull/security console or
+/// planetary landed ships) and spawns a clean-room PBR `.glb` anchor at exact room coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoomReplacement {
+    pub resref: String,
+    pub file: PathBuf,
+    pub room: Option<String>,
+    pub room_suffix: Option<String>,
+    pub modules: Vec<String>,
+    pub hide_nodes: Vec<String>,
+    pub offset: [f32; 3],
+    pub yaw_deg: f32,
+}
+
+fn toml_f32(item: &toml_edit::Item) -> Option<f32> {
+    item.as_float()
+        .map(|v| v as f32)
+        .or_else(|| item.as_integer().map(|v| v as f32))
+}
+
+fn toml_str_list(table: &toml_edit::Table, key: &str) -> Vec<String> {
+    let Some(arr) = table.get(key).and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Parses `[[room_replacements]]` array-of-tables from `env_models.toml`, validating keys and
+/// checking that each referenced `.glb` exists under `pack_dir`.
+pub fn parse_room_replacements_toml(toml_text: &str, pack_dir: &Path) -> Vec<RoomReplacement> {
+    let mut out = Vec::new();
+    let Ok(doc) = toml_text.parse::<toml_edit::DocumentMut>() else {
+        return out;
+    };
+    let Some(tables) = doc
+        .get("room_replacements")
+        .and_then(|item| item.as_array_of_tables())
+    else {
+        return out;
+    };
+    for table in tables.iter() {
+        let Some(resref_raw) = table.get("resref").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(file_raw) = table.get("file").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let resref = resref_raw.trim().to_ascii_lowercase();
+        if !is_allowed_env_override_key(&resref) {
+            continue;
+        }
+        let rel = file_raw.trim().replace('\\', "/");
+        if rel.is_empty() || rel.starts_with('/') || rel.contains("..") {
+            continue;
+        }
+        let full = pack_dir.join(&rel);
+        if !full.is_file() {
+            continue;
+        }
+        let room = table
+            .get("room")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let room_suffix = table
+            .get("room_suffix")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let modules = toml_str_list(table, "modules");
+        if room.is_none() && room_suffix.is_none() && modules.is_empty() {
+            continue;
+        }
+        let hide_nodes = toml_str_list(table, "hide_nodes");
+        let offset = table
+            .get("offset")
+            .and_then(|v| v.as_array())
+            .filter(|a| a.len() == 3)
+            .and_then(|a| {
+                let x = a.get(0).and_then(|v| v.as_float().map(|f| f as f32).or_else(|| v.as_integer().map(|i| i as f32)))?;
+                let y = a.get(1).and_then(|v| v.as_float().map(|f| f as f32).or_else(|| v.as_integer().map(|i| i as f32)))?;
+                let z = a.get(2).and_then(|v| v.as_float().map(|f| f as f32).or_else(|| v.as_integer().map(|i| i as f32)))?;
+                Some([x, y, z])
+            })
+            .unwrap_or([0.0, 0.0, 0.0]);
+        let yaw_deg = table.get("yaw_deg").and_then(toml_f32).unwrap_or(0.0);
+        out.push(RoomReplacement {
+            resref,
+            file: full,
+            room,
+            room_suffix,
+            modules,
+            hide_nodes,
+            offset,
+            yaw_deg,
+        });
+    }
+    out
+}
+
+/// Discovers `pack/env_models.toml` and returns all valid `[[room_replacements]]` entries
+/// (empty when `PR_VANILLA_LIGHTING=1` or absent).
+pub fn load_room_replacements() -> Vec<RoomReplacement> {
+    if vanilla_lighting_override_disabled() {
+        return Vec::new();
+    }
+    let Some(pack_dir) = crate::discover_pack_dir() else {
+        return Vec::new();
+    };
+    let manifest_path = pack_dir.join("env_models.toml");
+    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+        return Vec::new();
+    };
+    parse_room_replacements_toml(&text, &pack_dir)
+}
+
+/// Applies explicit `[[room_replacements]]` entries onto `scene`: clears matching baked room
+/// submeshes (`hide_nodes`) and spawns synthetic `Placeable` anchors resolved by `RedeemedPbrGpu`.
+pub fn apply_room_replacements_list(scene: &mut Scene, entries: &[RoomReplacement]) {
+    if entries.is_empty()
+        || vanilla_lighting_override_disabled()
+        || crate::texture_upgrade::is_r4_excluded_module(&scene.area_module)
+    {
+        return;
+    }
+    let scene_mod = scene.area_module.trim().to_ascii_lowercase();
+    let room_snapshot: Vec<(usize, String, [f32; 3], f32)> = scene
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, inst)| {
+            inst.placed.kind == ObjectKind::Room
+                && !inst.hidden
+                && !inst.model.name.starts_with("__pr_")
+        })
+        .map(|(idx, inst)| {
+            (
+                idx,
+                inst.model.name.trim().to_ascii_lowercase(),
+                inst.placed.position,
+                inst.placed.facing,
+            )
+        })
+        .collect();
+    if room_snapshot.is_empty() {
+        return;
+    }
+
+    for entry in entries {
+        if !entry.modules.is_empty() && !entry.modules.iter().any(|m| m == &scene_mod) {
+            continue;
+        }
+        for &(inst_idx, ref room_low, room_pos, room_facing) in &room_snapshot {
+            if let Some(ref exact) = entry.room
+                && room_low != exact
+            {
+                continue;
+            }
+            if let Some(ref suffix) = entry.room_suffix
+                && !room_low.ends_with(suffix)
+            {
+                continue;
+            }
+
+            if !entry.hide_nodes.is_empty() {
+                let model = &scene.instances[inst_idx].model;
+                for item in &mut scene.items {
+                    if item.instance != inst_idx || item.is_object {
+                        continue;
+                    }
+                    let item_low = item.name.trim().to_ascii_lowercase();
+                    let node_low = model
+                        .nodes
+                        .get(item.node)
+                        .map(|n| n.name.trim().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if entry
+                        .hide_nodes
+                        .iter()
+                        .any(|h| h == &item_low || (!node_low.is_empty() && h == &node_low))
+                    {
+                        item.geometry = Rc::new(Geometry::default());
+                        item.material.receive_sun_shadow = false;
+                    }
+                }
+            }
+
+            let rot_offset = glam::Quat::from_rotation_z(room_facing) * Vec3::from(entry.offset);
+            let world_pos = Vec3::from(room_pos) + rot_offset;
+            let placed = Placed {
+                kind: ObjectKind::Placeable,
+                object: None,
+                model: entry.resref.clone(),
+                position: world_pos.to_array(),
+                facing: room_facing + entry.yaw_deg.to_radians(),
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                weapons: Vec::new(),
+                client: None,
+                template: entry.resref.clone(),
+            };
+            scene.add_synthetic_item(
+                &entry.resref,
+                placed,
+                Geometry::default(),
+                Material::default(),
+                false,
+                true,
+                true,
+            );
+        }
+    }
+}
+
+/// Loads `[[room_replacements]]` from `pack/env_models.toml` and applies them to `scene`.
+pub fn apply_room_replacements(scene: &mut Scene) {
+    let entries = load_room_replacements();
+    apply_room_replacements_list(scene, &entries);
+}
+
+/// Parses `env_models.toml` (`[models]` and `[nar_models]`) relative to `pack_dir`, filtering out
+/// any forbidden keys and missing `.glb` files. (`[[room_replacements]]` entries are parsed via
+/// `parse_room_replacements_toml` and merged automatically by `merged_env_models`.)
+pub fn parse_env_models_toml(toml_text: &str, pack_dir: &Path) -> HashMap<String, PathBuf> {
+    let mut out = HashMap::new();
+    let Ok(doc) = toml_text.parse::<toml_edit::DocumentMut>() else {
+        return out;
+    };
+    parse_table_section(&doc, "models", pack_dir, &mut out);
+    parse_table_section(&doc, "nar_models", pack_dir, &mut out);
+    out
+}
+
+/// Discovers `pack/env_models.toml` via `crate::discover_pack_dir()` and returns all valid `.glb`
+/// overrides (empty when `PR_VANILLA_LIGHTING=1` or no pack folder exists).
+pub fn load_env_redeemed_models() -> HashMap<String, PathBuf> {
+    if vanilla_lighting_override_disabled() {
+        return HashMap::new();
+    }
+    let Some(pack_dir) = crate::discover_pack_dir() else {
+        return HashMap::new();
+    };
+    let manifest_path = pack_dir.join("env_models.toml");
+    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+        return HashMap::new();
+    };
+    parse_env_models_toml(&text, &pack_dir)
+}
+
+/// Parses `redeemed_anim.toml`'s `[models]` section relative to `pack_dir`, returning all valid
+/// custom Phase A–D `.glb` overrides (e.g. `pr_dist_rift`, `pr_holonet_kiosk`, `pr_106_boss`,
+/// `pr_ufc_sera`) whose files exist on disk.
+pub fn parse_redeemed_pack_models_toml(toml_text: &str, pack_dir: &Path) -> HashMap<String, PathBuf> {
+    let mut out = HashMap::new();
+    let Ok(doc) = toml_text.parse::<toml_edit::DocumentMut>() else {
+        return out;
+    };
+    let Some(table) = doc.get("models").and_then(|item| item.as_table()) else {
+        return out;
+    };
+    for (k, v) in table.iter() {
+        let Some(rel) = v.as_str() else { continue };
+        let key = k.trim().to_ascii_lowercase();
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let rel_trimmed = rel.trim().replace('\\', "/");
+        if rel_trimmed.is_empty() || rel_trimmed.starts_with('/') || rel_trimmed.contains("..") {
+            continue;
+        }
+        let full = pack_dir.join(&rel_trimmed);
+        if full.is_file() {
+            out.insert(key, full);
+        }
+    }
+    out
+}
+
+/// Discovers `pack/redeemed_anim.toml` via `crate::discover_pack_dir()` and returns all valid
+/// custom `[models]` `.glb` overrides (empty when `PR_VANILLA_LIGHTING=1` or absent).
+pub fn load_redeemed_pack_models() -> HashMap<String, PathBuf> {
+    if vanilla_lighting_override_disabled() {
+        return HashMap::new();
+    }
+    let Some(pack_dir) = crate::discover_pack_dir() else {
+        return HashMap::new();
+    };
+    let manifest_path = pack_dir.join("redeemed_anim.toml");
+    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+        return HashMap::new();
+    };
+    parse_redeemed_pack_models_toml(&text, &pack_dir)
+}
+
+/// Merges `pack/env_models.toml` (when `include_env_manifest` is true), `pack/redeemed_anim.toml`
+/// `[models]` on top (so custom Phase A–D `pr_*` templates such as `pr_dist_rift` always take
+/// priority over vanilla carrier keys like `plc_comppnl`), and any explicit `--redeemed-pack`
+/// `extra` map on top.
+pub fn merged_env_models(extra: Option<&HashMap<String, PathBuf>>, include_env_manifest: bool) -> HashMap<String, PathBuf> {
+    let mut merged = if include_env_manifest {
+        let mut m = load_env_redeemed_models();
+        for rr in load_room_replacements() {
+            m.insert(rr.resref, rr.file);
+        }
+        m
+    } else {
+        HashMap::new()
+    };
+    for (k, v) in load_redeemed_pack_models() {
+        merged.insert(k, v);
+    }
+    if let Some(extra) = extra {
+        for (k, v) in extra {
+            if v.is_file() {
+                merged.insert(k.to_ascii_lowercase(), v.clone());
+            }
+        }
+    }
+    merged
+}
+
+/// Universal pack auto-mount helper: loads `pack/env_models.toml`, merges any explicit
+/// `--redeemed-pack` overrides on top (`extra`), and installs them onto `gpu`.
+pub fn apply_env_models_to_gpu(
+    gpu: &mut crate::gpu::Gpu,
+    extra: Option<&HashMap<String, PathBuf>>,
+) {
+    let merged = merged_env_models(extra, true);
+    gpu.set_redeemed_models(&merged);
+}
+
+/// Scene-filtered fast pack auto-mount helper: parses and uploads ONLY the `env_models.toml` +
+/// `--redeemed-pack` `.glb` overrides matching instances actually present in `scene` (and skips
+/// `env_models.toml` entirely on the 6 R4-excluded swoop/turret modules).
+pub fn apply_env_models_for_scene(
+    gpu: &mut crate::gpu::Gpu,
+    scene: &Scene,
+    extra: Option<&HashMap<String, PathBuf>>,
+) {
+    let include_env = !crate::texture_upgrade::is_r4_excluded_module(&scene.area_module);
+    let merged = merged_env_models(extra, include_env);
+    gpu.set_redeemed_models_for_scene(&merged, scene);
+}
+
+/// Returns the set of lowercased `env_models.toml` keys currently eligible on disk.
+pub fn active_env_override_keys() -> HashSet<String> {
+    load_env_redeemed_models().into_keys().collect()
+}
+
+/// Returns `true` if `tweak_colour` is an achromatic / subtle room-ambient dimming tint
+/// (`max(r,g,b) - min(r,g,b) <= 0.18`, e.g. Exile's dimmed apartment beds `0x6A6A6A` or subtly
+/// room-shaded TSF consoles/lockers/cages) rather than a strong chromatic quest tint.
+pub fn is_ambient_dimming_tweak(rgb: [f32; 3]) -> bool {
+    let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+    let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
+    (max_c - min_c) <= 0.18
+}
+
+/// Guards `Creature`, `Item`, `Door`, strongly chromatic `use_tweak_color != 0` placeables, and
+/// ALL instances inside the 6 R4-excluded swoop/turret modules from ever matching an
+/// `env_models.toml` `.glb` override in `RedeemedPbrGpu`. Neutral/subtle room-ambient dimming
+/// tweaks (`is_ambient_dimming_tweak`) are exempted so identical dimmed props upgrade uniformly.
+pub fn guard_tweak_and_non_placeable_overrides(scene: &mut Scene, env_keys: &HashSet<String>) {
+    if env_keys.is_empty() {
+        return;
+    }
+    let r4_excluded = crate::texture_upgrade::is_r4_excluded_module(&scene.area_module);
+    for inst in &mut scene.instances {
+        // Explicit Phase A–D `pr_*` custom templates (e.g. `pr_dist_rift`, `pr_106_boss`,
+        // `pr_ufc_sera`, `pr_ring_door`) from `redeemed_anim.toml` must never be rewritten by
+        // the `env_models.toml` vanilla guard even if their carrier model is in `env_keys` or
+        // they carry a tint colour.
+        let tmpl_low = inst.placed.template.trim().to_ascii_lowercase();
+        if tmpl_low.starts_with("pr_") && !env_keys.contains(&tmpl_low) {
+            continue;
+        }
+        let has_chromatic_tweak = inst
+            .placed
+            .tweak_colour
+            .is_some_and(|rgb| !is_ambient_dimming_tweak(rgb));
+        let protected = r4_excluded
+            || inst.placed.kind != ObjectKind::Placeable
+            || has_chromatic_tweak;
+        if !protected {
+            continue;
+        }
+        let tmpl_hit = !inst.placed.template.is_empty()
+            && env_keys.contains(&inst.placed.template.to_ascii_lowercase());
+        let model_hit = !inst.placed.model.is_empty()
+            && env_keys.contains(&inst.placed.model.to_ascii_lowercase());
+        let mdl_name_hit = !inst.model.name.is_empty()
+            && env_keys.contains(&inst.model.name.to_ascii_lowercase());
+        if tmpl_hit || model_hit || mdl_name_hit {
+            if tmpl_hit {
+                inst.placed.template = format!("__vanilla_guard_{}", inst.placed.template);
+            }
+            if model_hit {
+                inst.placed.model = format!("__vanilla_guard_{}", inst.placed.model);
+            }
+            if mdl_name_hit {
+                let m = Rc::make_mut(&mut inst.model);
+                m.name = format!("__vanilla_guard_{}", m.name);
+            }
+        }
+    }
+}
+
+/// Decodes a PNG file from bytes into `(width, height, rgba8)` top-row-first.
+pub fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let buf_size = reader.output_buffer_size()?;
+    let mut buf = vec![0u8; buf_size];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let data = &buf[..info.buffer_size()];
+    let w = info.width;
+    let h = info.height;
+    let pixels = (w as usize).checked_mul(h as usize)?;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => data.get(..pixels * 4)?.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity(pixels * 4);
+            for rgb in data.chunks_exact(3).take(pixels) {
+                out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity(pixels * 4);
+            for ga in data.chunks_exact(2).take(pixels) {
+                out.extend_from_slice(&[ga[0], ga[0], ga[0], ga[1]]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity(pixels * 4);
+            for &g in data.iter().take(pixels) {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        png::ColorType::Indexed => return None,
+    };
+    Some((w, h, rgba))
+}
+
+/// Builds a mipmapped `LoadedTexture` from raw RGBA8 bytes (top-row-first).
+pub fn make_rgba_loaded_texture(name: &str, width: u32, height: u32, rgba: Vec<u8>) -> LoadedTexture {
+    let has_alpha = rgba.chunks_exact(4).any(|px| px[3] < 255);
+    let mips = build_rgba_mip_chain(width, height, rgba);
+    let texture = Texture {
+        width,
+        height,
+        format: PixelFormat::Rgba,
+        layers: vec![mips],
+        cube: false,
+        txi: None,
+        alpha_test: 0.0,
+    };
+    let txi = Txi::default();
+    let alpha_mean = crate::room_gob::texture_alpha_mean("tga", &texture, &txi);
+    LoadedTexture {
+        name: name.to_string(),
+        has_alpha,
+        alpha_mean,
+        texture,
+        txi,
+    }
+}
+
+/// Reads and caches a PNG asset relative to `crate::discover_pack_dir()` inside `Resources`.
+pub fn load_pack_png_texture(
+    res: &mut Resources,
+    cache_key: &str,
+    rel_path: &str,
+) -> Option<Rc<LoadedTexture>> {
+    let pack_dir = crate::discover_pack_dir()?;
+    let path = pack_dir.join(rel_path);
+    if !path.is_file() {
+        return None;
+    }
+    res.custom_texture(cache_key, |_| {
+        let bytes = std::fs::read(&path).ok()?;
+        let (w, h, rgba) = decode_png_rgba(&bytes)?;
+        Some(make_rgba_loaded_texture(cache_key, w, h, rgba))
+    })
+}
+
+/// Returns `true` if a room model name is a vanilla dedicated skybox room (`*sb`, `*sky`, `301narn`, `601dane`).
+pub fn is_vanilla_skybox_room_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    low.ends_with("sb") || low.ends_with("sky") || low == "301narn" || low == "601dane"
+}
+
+/// Returns `true` if an unlightmapped static room diffuse texture belongs to a vanilla KOTOR II
+/// skybox cube or starfield backdrop (e.g., `TEL_sb01..05`, `DAN_sky1..5`, `OND_sky1..5`,
+/// `kor_sky01..05`, `MAL_sky01..05`, `DXN_sb01..05`, `DXN_Jnsky1..2`, `PER_Stars*`, `EBO_Per`,
+/// `EBO_neb`), while explicitly sparing terrain, water, force walls, pits (`TEL_skyin`), and
+/// skyline geometry (`OND_skyline*`).
+pub fn is_vanilla_skybox_texture_name(tex_name: &str) -> bool {
+    let low = tex_name.trim().to_ascii_lowercase();
+    if low.is_empty()
+        || low.contains("skyline")
+        || low.contains("skyin")
+        || low.contains("grass")
+        || low.contains("water")
+        || low.contains("force_wall")
+        || low.contains("ground")
+        || low.contains("floor")
+        || low.contains("wall")
+        || low.contains("rock")
+    {
+        return false;
+    }
+    low.contains("_sky")
+        || low.contains("jnsky")
+        || low.contains("_stars")
+        || low.contains("_sb0")
+        || low.contains("nebula")
+        || low.contains("ebo_per")
+        || low.contains("ebo_neb")
+        || low.contains("nar_skyb")
+        || low.contains("ebo_sky")
+        || low == "tel_plan"
+}
+
+/// Hides vanilla skybox rooms and individual skybox background draw items to prevent Z-fighting
+/// or harsh cube-face lighting seams against injected panoramic sky domes or Nar Shaddaa skylines.
+pub fn hide_vanilla_skyboxes(scene: &mut Scene) {
+    let is_sky_item = |item: &crate::scene::DrawItem, inst: &crate::scene::Instance| -> bool {
+        if inst.model.name.starts_with("__pr_") || item.is_object {
+            return false;
+        }
+        if item.is_skybox_bg {
+            return true;
+        }
+        if item.material.background && crate::room_gob::is_skybox_background_mesh(item, inst) {
+            return true;
+        }
+        // Catch vanilla skybox cube walls whose node names start with `Object*` (e.g. `231telSB`
+        // and `233telSB` `Object01/04/05` using `TEL_sb02/03/04`) or rooms lacking the
+        // `background_geometry` flag (`261teld`, `401DXNk/l`, `501ONDh`, `701KORd`, `901MALb`).
+        item.material.lightmap.is_none()
+            && item
+                .material
+                .diffuse_texture
+                .as_ref()
+                .is_some_and(|t| is_vanilla_skybox_texture_name(&t.name))
+    };
+
+    for (inst_idx, inst) in scene.instances.iter_mut().enumerate() {
+        if inst.placed.kind == ObjectKind::Room
+            && is_vanilla_skybox_room_name(&inst.model.name)
+            && !inst.model.name.starts_with("__pr_")
+        {
+            let low = inst.model.name.trim().to_ascii_lowercase();
+            let has_non_sky = low != "301narn"
+                && !low.ends_with("sky")
+                && scene
+                    .items
+                    .iter()
+                    .filter(|item| item.instance == inst_idx)
+                    .any(|item| !is_sky_item(item, inst));
+            if !has_non_sky {
+                inst.hidden = true;
+            }
+        }
+    }
+
+    for item in &mut scene.items {
+        let inst = &scene.instances[item.instance];
+        if is_sky_item(item, inst) {
+            item.is_skybox_bg = true;
+            item.material.receive_sun_shadow = false;
+            item.geometry = Rc::new(Geometry::default());
+        }
+    }
+}
+
+/// Computes the world-space `(center, radius)` of non-hidden, non-skybox geometry in `scene`.
+pub fn compute_playable_bounds(scene: &Scene) -> (Vec3, f32) {
+    let mut min = Vec3::splat(f32::MAX);
+    let mut max = Vec3::splat(f32::MIN);
+    let mut any = false;
+    for item in &scene.items {
+        if item.is_skybox_bg || item.geometry.positions.is_empty() {
+            continue;
+        }
+        let inst = &scene.instances[item.instance];
+        if inst.hidden || inst.model.name.starts_with("__pr_") {
+            continue;
+        }
+        let xform = scene.item_transform(item);
+        for p in &item.geometry.positions {
+            let wp = xform.transform_point3(Vec3::from(*p));
+            if wp.is_finite() {
+                min = min.min(wp);
+                max = max.max(wp);
+                any = true;
+            }
+        }
+    }
+    if !any {
+        return (Vec3::ZERO, 120.0);
+    }
+    let center = (min + max) * 0.5;
+    let radius = ((max - min).length() * 0.5).max(30.0);
+    (center, radius)
+}
+
+/// Legacy compatibility mapper for `sky_dome` tags (`0..4`), returning `None` for `"nar_ecumenopolis"`.
+pub fn sky_horizon_band_index(sky_dome: &str) -> Option<usize> {
+    match sky_dome.trim().to_ascii_lowercase().as_str() {
+        "dantooine_golden" | "coruscant_golden" => Some(0),
+        "dxun_storm" | "onderon_dusk" => Some(1),
+        "korriban_crimson" => Some(2),
+        "malachor_tempest" | "telos_orbital" | "telos_polar" | "telos_citadel" | "peragus_void"
+        | "ebon_void" => Some(3),
+        "nar_ecumenopolis" | "" => None,
+        _ => Some(3),
+    }
+}
+
+/// Maps a `sky_dome` preset from `pack/lighting/planetary_lighting.toml` to its dedicated
+/// high-resolution panoramic sky texture filename inside `pack/textures/`.
+pub fn sky_dome_texture_file(sky_dome: &str) -> Option<&'static str> {
+    match sky_dome.trim().to_ascii_lowercase().as_str() {
+        "dantooine_golden" => Some("pr_sky_dantooine.png"),
+        "telos_orbital" => Some("pr_sky_telos.png"),
+        "telos_polar" => Some("pr_sky_telos_polar.png"),
+        "telos_citadel" => Some("pr_sky_telos_citadel.png"),
+        "dxun_storm" => Some("pr_sky_dxun.png"),
+        "onderon_dusk" => Some("pr_sky_onderon.png"),
+        "korriban_crimson" => Some("pr_sky_korriban.png"),
+        "malachor_tempest" => Some("pr_sky_malachor.png"),
+        "peragus_void" => Some("pr_sky_void_peragus.png"),
+        "ebon_void" => Some("pr_sky_ebon_void.png"),
+        "coruscant_golden" => Some("pr_sky_coruscant.png"),
+        "nar_ecumenopolis" | "" => None,
+        _ => Some("pr_sky_malachor.png"),
+    }
+}
+
+/// Returns `true` for orbital / deep-space sky domes that cover the full 360°×180° sphere
+/// (`+90°` zenith down to `-90°` nadir) with zero sub-horizon fog wash.
+pub fn is_full_sphere_sky_dome(sky_dome: &str) -> bool {
+    matches!(
+        sky_dome.trim().to_ascii_lowercase().as_str(),
+        "peragus_void" | "ebon_void" | "telos_citadel"
+    )
+}
+
+fn load_planetary_sky_texture(
+    res: &mut Resources,
+    sky_dome: &str,
+    fog_colour: [f32; 3],
+) -> Option<Rc<LoadedTexture>> {
+    let pack_dir = crate::discover_pack_dir()?;
+    let tex_file = sky_dome_texture_file(sky_dome)?;
+    let tex_path = pack_dir.join("textures").join(tex_file);
+    if !tex_path.is_file() {
+        return None;
+    }
+    let full_sphere = is_full_sphere_sky_dome(sky_dome);
+    let fog_q = fog_colour.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let cache_key = if full_sphere {
+        format!("__pr_skydome_{}", sky_dome.to_ascii_lowercase())
+    } else {
+        format!(
+            "__pr_skydome_{}_{:02x}{:02x}{:02x}",
+            sky_dome.to_ascii_lowercase(),
+            fog_q[0],
+            fog_q[1],
+            fog_q[2]
+        )
+    };
+    res.custom_texture(&cache_key, |_| {
+        let bytes = std::fs::read(&tex_path).ok()?;
+        let (w, h, mut rgba) = decode_png_rgba(&bytes)?;
+        // For planetary domes (horizon 0° sits at v = 90/108 = 0.8333), only softly harmonize the
+        // sub-horizon skirt below -5° (`v >= 0.88`) into the module's exact `fog_colour` so
+        // distant terrain fog matches seamlessly without ever washing out mountain silhouettes,
+        // Iziz battlements, or clouds above the horizon. Space/void domes remain 100% untouched.
+        if !full_sphere && h > 16 {
+            let row_bytes = (w as usize) * 4;
+            let blend_start = ((h as f32) * 0.88) as usize;
+            let span = (h as usize).saturating_sub(blend_start).max(1) as f32;
+            let dst_rgb = [
+                fog_colour[0].clamp(0.0, 1.0) * 255.0,
+                fog_colour[1].clamp(0.0, 1.0) * 255.0,
+                fog_colour[2].clamp(0.0, 1.0) * 255.0,
+            ];
+            for row in blend_start..h as usize {
+                let t = ((row - blend_start) as f32 / span).clamp(0.0, 1.0);
+                let smooth = t * t * (3.0 - 2.0 * t);
+                let row_off = row * row_bytes;
+                for x in 0..w as usize {
+                    let px = row_off + x * 4;
+                    for c in 0..3 {
+                        let src = rgba[px + c] as f32;
+                        rgba[px + c] =
+                            (src * (1.0 - smooth) + dst_rgb[c] * smooth).round().clamp(0.0, 208.0) as u8;
+                    }
+                    rgba[px + 3] = 255;
+                }
+            }
+        }
+        // Bloom-safe cap strictly below glow.rs's 216/255 (0.847) G/B threshold so bright sun discs
+        // on sky domes never bleed cyan/lime-green bloom halos over foreground roofs or cliffs.
+        for px in rgba.chunks_exact_mut(4) {
+            if px[0] > 208 { px[0] = 208; }
+            if px[1] > 208 { px[1] = 208; }
+            if px[2] > 208 { px[2] = 208; }
+            px[3] = 255;
+        }
+        Some(make_rgba_loaded_texture(&cache_key, w, h, rgba))
+    })
+}
+
+fn build_sky_dome_geometry(radius: f32, full_sphere: bool) -> Geometry {
+    const SLICES: usize = 64;
+    const RINGS: usize = 24;
+    let min_elev_deg: f32 = if full_sphere { -90.0 } else { -18.0 };
+    const MAX_ELEV_DEG: f32 = 90.0;
+
+    let mut positions = Vec::with_capacity((RINGS + 1) * (SLICES + 1));
+    let mut normals = Vec::with_capacity((RINGS + 1) * (SLICES + 1));
+    let mut uv0 = Vec::with_capacity((RINGS + 1) * (SLICES + 1));
+    let mut indices = Vec::with_capacity(RINGS * SLICES * 6);
+
+    for r in 0..=RINGS {
+        // r = 0 -> zenith (+90°, uv.y ≈ 0.0), r = RINGS -> min_elev_deg (uv.y ≈ 1.0)
+        let frac = r as f32 / RINGS as f32;
+        let elev = (MAX_ELEV_DEG * (1.0 - frac) + min_elev_deg * frac).to_radians();
+        let cos_e = elev.cos();
+        let sin_e = elev.sin();
+        let v = frac.clamp(0.002, 0.998);
+
+        for s in 0..=SLICES {
+            let u = s as f32 / SLICES as f32;
+            let phi = u * std::f32::consts::TAU;
+            let nx = cos_e * phi.cos();
+            let ny = cos_e * phi.sin();
+            let nz = sin_e;
+            positions.push([nx * radius, ny * radius, nz * radius]);
+            normals.push([-nx, -ny, -nz]);
+            uv0.push([u, v]);
+        }
+    }
+
+    let stride = SLICES + 1;
+    for r in 0..RINGS {
+        for s in 0..SLICES {
+            let a = (r * stride + s) as u32;
+            let b = a + 1;
+            let c = ((r + 1) * stride + s) as u32;
+            let d = c + 1;
+            // Inward winding (CCW when viewed from inside the dome)
+            indices.extend_from_slice(&[a, b, c, b, d, c]);
+        }
+    }
+
+    Geometry {
+        positions,
+        normals,
+        uv0: uv0.clone(),
+        uv1: uv0,
+        indices,
+    }
+}
+
+/// Citadel Station interior modules that have exterior orbital viewport rooms (`202TEL06`,
+/// `203TELo`, `204TELo`, `208TELo`, `209TELo`, `221TELc`, `222TEL06`) showing `PER_Stars`/`TEL_plan`
+/// behind 3D Citadel Station towers (`SStn_*`), shuttles, and the *Ravager* (`222tel`).
+fn implicit_orbital_sky_dome(module_name: &str) -> Option<&'static str> {
+    match module_name.trim().to_ascii_lowercase().as_str() {
+        "202tel" | "203tel" | "204tel" | "208tel" | "209tel" | "221tel" | "222tel" => {
+            Some("telos_citadel")
+        }
+        _ => None,
+    }
+}
+
+/// Injects declarative `[[room_replacements]]` and a dedicated high-resolution panoramic planetary
+/// or deep-space sky dome when `area.lighting.sky_dome` (or an orbital Citadel Station viewport
+/// module) specifies a non-Nar-Shaddaa preset (`dantooine_golden`, `telos_orbital`, `telos_polar`,
+/// `telos_citadel`, `dxun_storm`, `onderon_dusk`, `korriban_crimson`, `malachor_tempest`,
+/// `peragus_void`, `ebon_void`, `coruscant_golden`).
+pub fn apply_sky_dome(scene: &mut Scene, res: &mut Resources, area: &Area) {
+    if vanilla_lighting_override_disabled() {
+        return;
+    }
+    apply_room_replacements(scene);
+    let Some(sky_dome) = area
+        .lighting
+        .sky_dome
+        .as_deref()
+        .or(scene.lighting.sky_dome.as_deref())
+        .or_else(|| implicit_orbital_sky_dome(&area.name))
+        .or_else(|| implicit_orbital_sky_dome(&scene.area_module))
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let Some(tex) = load_planetary_sky_texture(res, &sky_dome, scene.lighting.fog_colour) else {
+        return;
+    };
+
+    hide_vanilla_skyboxes(scene);
+    let (center, area_radius) = compute_playable_bounds(scene);
+    let radius = (area_radius.max(120.0) + 320.0).min(2600.0);
+    let full_sphere = is_full_sphere_sky_dome(&sky_dome);
+    let geom = build_sky_dome_geometry(radius, full_sphere);
+
+    let placed = Placed {
+        kind: ObjectKind::Room,
+        object: None,
+        model: "__pr_sky_dome".to_string(),
+        position: [center.x, center.y, center.z - 4.0],
+        facing: 0.0,
+        head: None,
+        head_texture: None,
+        texture: None,
+        tweak_colour: None,
+        animation: None,
+        weapons: Vec::new(),
+        client: None,
+        template: "__pr_sky_dome".to_string(),
+    };
+
+    let mat = Material {
+        diffuse_texture: Some(tex),
+        lightmap: None,
+        envmap: None,
+        blending: Blend::Normal,
+        diffuse: Vec3::ZERO,
+        ambient: Vec3::ZERO,
+        self_illum: Vec3::ONE,
+        alpha: 1.0,
+        water_alpha: 1.0,
+        transparency_hint: 0,
+        background: true,
+        uv_scroll: None,
+        flipbook: None,
+        two_sided: true,
+        uv_pulse_hz: 0.0,
+        neon_emissive_boost: 1.0,
+        linear_uv_scroll: None,
+        receive_sun_shadow: false,
+    };
+
+    scene.add_synthetic_item("__pr_sky_dome", placed, geom, mat, true, true, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_models_toml_parses_and_filters_blocked_keys() {
+        let dir = std::env::temp_dir().join("pr_m4_env_models_test");
+        let models_dir = dir.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+        let valid_glb = models_dir.join("pr_env_crate.glb");
+        let nar_glb = models_dir.join("pr_nar_neon_marquee.glb");
+        let char_glb = models_dir.join("n_bad.glb");
+        let door_glb = models_dir.join("dor_bad.glb");
+        std::fs::write(&valid_glb, b"glb").unwrap();
+        std::fs::write(&nar_glb, b"glb").unwrap();
+        std::fs::write(&char_glb, b"glb").unwrap();
+        std::fs::write(&door_glb, b"glb").unwrap();
+
+        let toml_src = r#"
+[models]
+plc_crate = "models/pr_env_crate.glb"
+n_kreia = "models/n_bad.glb"
+dor_per05 = "models/dor_bad.glb"
+pr_swp_racer = "models/pr_env_crate.glb"
+
+[nar_models]
+pr_nar_neon_marquee = "models/pr_nar_neon_marquee.glb"
+"#;
+        let parsed = parse_env_models_toml(toml_src, &dir);
+        assert!(parsed.contains_key("plc_crate"));
+        assert!(parsed.contains_key("pr_nar_neon_marquee"));
+        assert!(!parsed.contains_key("n_kreia"));
+        assert!(!parsed.contains_key("dor_per05"));
+        assert!(!parsed.contains_key("pr_swp_racer"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_env_models_toml_loads_when_present() {
+        if vanilla_lighting_override_disabled() {
+            return;
+        }
+        let models = load_env_redeemed_models();
+        if let Some(pack_dir) = crate::discover_pack_dir()
+            && pack_dir.join("env_models.toml").is_file()
+        {
+            assert!(!models.is_empty(), "expected env_models.toml entries to resolve");
+            assert!(models.contains_key("plc_crate"));
+            assert!(models.contains_key("pr_nar_neon_marquee"));
+        }
+    }
+
+    #[test]
+    fn guard_protects_tweak_and_door_from_env_overrides() {
+        let mut scene = Scene::blank();
+        let mdl = Rc::new(tsl_formats::mdl::Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "plc_crate".to_string(),
+            classification: 0x20,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[-1.0; 3], [1.0; 3]],
+            radius: 1.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["plc_crate".to_string()],
+            nodes: vec![tsl_formats::mdl::Node {
+                flags: tsl_formats::mdl::NODE_HEADER,
+                supernode: 0,
+                name_index: 0,
+                name: "plc_crate".to_string(),
+                parent: None,
+                children: Vec::new(),
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                part: tsl_formats::mdl::Part::None,
+            }],
+            animations: Vec::new(),
+        });
+
+        let normal_plc = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "plc_crate".to_string(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            weapons: Vec::new(),
+            client: None,
+            template: "plc_crate".to_string(),
+        };
+        let tinted_plc = Placed {
+            tweak_colour: Some([0.2, 0.8, 1.0]),
+            ..normal_plc.clone()
+        };
+        let gray_dimmed_plc = Placed {
+            tweak_colour: Some([0.42, 0.42, 0.42]),
+            ..normal_plc.clone()
+        };
+        let subtle_ambient_plc = Placed {
+            tweak_colour: Some([0.46, 0.50, 0.56]),
+            ..normal_plc.clone()
+        };
+        let door = Placed {
+            kind: ObjectKind::Door,
+            ..normal_plc.clone()
+        };
+
+        let i_normal = scene.add_instance_for_test(mdl.clone(), normal_plc.clone(), None, false);
+        let i_tinted = scene.add_instance_for_test(mdl.clone(), tinted_plc, None, false);
+        let i_gray = scene.add_instance_for_test(mdl.clone(), gray_dimmed_plc, None, false);
+        let i_subtle = scene.add_instance_for_test(mdl.clone(), subtle_ambient_plc, None, false);
+        let i_door = scene.add_instance_for_test(mdl, door, None, false);
+
+        let keys: HashSet<String> = ["plc_crate".to_string()].into_iter().collect();
+        guard_tweak_and_non_placeable_overrides(&mut scene, &keys);
+
+        assert_eq!(scene.instances[i_normal].placed.model, "plc_crate");
+        assert_eq!(
+            scene.instances[i_gray].placed.model, "plc_crate",
+            "neutral-gray ambient dimming tweak must pass unguarded"
+        );
+        assert_eq!(
+            scene.instances[i_subtle].placed.model, "plc_crate",
+            "subtle room-ambient tint (max-min <= 0.18) must pass unguarded"
+        );
+        assert!(scene.instances[i_tinted].placed.model.starts_with("__vanilla_guard_"));
+        assert!(scene.instances[i_door].placed.model.starts_with("__vanilla_guard_"));
+
+        // R4-excluded swoop/turret modules guard ALL instances including plain placeables.
+        let mut r4_scene = Scene::blank();
+        r4_scene.area_module = "371nar".to_string();
+        let i_r4 = r4_scene.add_instance_for_test(
+            Rc::new(tsl_formats::mdl::Model {
+                game: tsl_formats::mdl::Game::Kotor2,
+                function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+                name: "plc_crate".to_string(),
+                classification: 0x20,
+                subclassification: 0,
+                unknown: 0,
+                affected_by_fog: true,
+                node_count: 1,
+                child_model_count: 0,
+                bounding_box: [[-1.0; 3], [1.0; 3]],
+                radius: 1.0,
+                animation_scale: 1.0,
+                supermodel: None,
+                head_root: None,
+                mdx_offset: 0,
+                mdx_size: 0,
+                names: vec!["root".to_string()],
+                nodes: vec![tsl_formats::mdl::Node {
+                    flags: tsl_formats::mdl::NODE_HEADER,
+                    supernode: 0,
+                    name_index: 0,
+                    name: "root".to_string(),
+                    parent: None,
+                    children: Vec::new(),
+                    position: [0.0; 3],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    controllers: Vec::new(),
+                    part: tsl_formats::mdl::Part::None,
+                }],
+                animations: Vec::new(),
+            }),
+            normal_plc,
+            None,
+            false,
+        );
+        guard_tweak_and_non_placeable_overrides(&mut r4_scene, &keys);
+        assert!(
+            r4_scene.instances[i_r4].placed.model.starts_with("__vanilla_guard_"),
+            "R4 excluded module must guard even plain placeables"
+        );
+    }
+
+    #[test]
+    fn hide_vanilla_skyboxes_marks_sb_rooms_and_preserves_pr_domes() {
+        let mut scene = Scene::blank();
+        let sb_mdl = Rc::new(tsl_formats::mdl::Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "601DANe".to_string(),
+            classification: 0,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: false,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[-100.0; 3], [100.0; 3]],
+            radius: 100.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["skybox".to_string()],
+            nodes: vec![tsl_formats::mdl::Node {
+                flags: tsl_formats::mdl::NODE_HEADER,
+                supernode: 0,
+                name_index: 0,
+                name: "skybox".to_string(),
+                parent: None,
+                children: Vec::new(),
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                part: tsl_formats::mdl::Part::None,
+            }],
+            animations: Vec::new(),
+        });
+        let sb_placed = Placed {
+            kind: ObjectKind::Room,
+            object: None,
+            model: "601DANe".to_string(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            weapons: Vec::new(),
+            client: None,
+            template: "601DANe".to_string(),
+        };
+        let i_sb = scene.add_instance_for_test(sb_mdl, sb_placed, None, false);
+
+        hide_vanilla_skyboxes(&mut scene);
+        assert!(scene.instances[i_sb].hidden);
+    }
+
+    #[test]
+    fn sky_dome_presets_and_vanilla_skybox_texture_filter_work_cleanly() {
+        for (preset, expected_file, expected_full) in [
+            ("dantooine_golden", Some("pr_sky_dantooine.png"), false),
+            ("telos_orbital", Some("pr_sky_telos.png"), false),
+            ("telos_polar", Some("pr_sky_telos_polar.png"), false),
+            ("telos_citadel", Some("pr_sky_telos_citadel.png"), true),
+            ("dxun_storm", Some("pr_sky_dxun.png"), false),
+            ("onderon_dusk", Some("pr_sky_onderon.png"), false),
+            ("korriban_crimson", Some("pr_sky_korriban.png"), false),
+            ("malachor_tempest", Some("pr_sky_malachor.png"), false),
+            ("peragus_void", Some("pr_sky_void_peragus.png"), true),
+            ("ebon_void", Some("pr_sky_ebon_void.png"), true),
+            ("coruscant_golden", Some("pr_sky_coruscant.png"), false),
+            ("nar_ecumenopolis", None, false),
+        ] {
+            assert_eq!(sky_dome_texture_file(preset), expected_file, "preset={preset}");
+            assert_eq!(is_full_sphere_sky_dome(preset), expected_full, "full_sphere={preset}");
+        }
+
+        // Must catch all vanilla skybox textures (including 231telSB Object01/04/05 TEL_sb02..04)
+        for sky_tex in [
+            "TEL_sb01", "TEL_sb02", "TEL_sb03", "TEL_sb04", "TEL_sb05", "TEL_plan",
+            "TEL_sky01", "DAN_sky3", "OND_sky1", "kor_sky01", "MAL_sky01",
+            "DXN_sb05", "DXN_Jnsky1", "DXN_Stars", "PER_Stars", "PER_Stars02",
+            "EBO_Per", "EBO_neb", "EBO_Sky02", "NAR_skyB", "LSP_stars02", "PER_nebula01",
+        ] {
+            assert!(is_vanilla_skybox_texture_name(sky_tex), "expected skybox tex `{sky_tex}` to match");
+        }
+
+        // Must spare terrain, water, force walls, pits, 3D Citadel Station exteriors, and skyline facades
+        for keep_tex in [
+            "TEL_grass", "TEL_water01", "TEL_Force_Wall_1", "TEL_skyin",
+            "TEL_BDrp", "TEL_SStn01", "TEL_NShtl", "TEL_Stl1", "TEL_Rav",
+            "OND_skyline01", "OND_skyline02", "DAN_grass07", "PER_wall01",
+        ] {
+            assert!(!is_vanilla_skybox_texture_name(keep_tex), "must spare non-sky tex `{keep_tex}`");
+        }
+
+        for citadel_mod in ["202tel", "203tel", "204tel", "208tel", "209tel", "221tel", "222tel"] {
+            assert_eq!(implicit_orbital_sky_dome(citadel_mod), Some("telos_citadel"));
+        }
+        assert_eq!(implicit_orbital_sky_dome("211tel"), None);
+        assert_eq!(implicit_orbital_sky_dome("207tel"), None);
+    }
+
+    #[test]
+    fn room_replacements_parse_hide_submeshes_and_spawn_anchors() {
+        let dir = std::env::temp_dir().join("pr_room_replacements_test");
+        let models_dir = dir.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::write(models_dir.join("pr_ebon_cockpit_hull.glb"), b"glb").unwrap();
+        std::fs::write(models_dir.join("pr_ebon_exterior.glb"), b"glb").unwrap();
+
+        let toml_src = r#"
+[models]
+plc_crate = "models/pr_ebon_cockpit_hull.glb"
+
+[[room_replacements]]
+resref = "pr_ebon_cockpit_hull"
+file = "models/pr_ebon_cockpit_hull.glb"
+room_suffix = "ebop"
+hide_nodes = ["Ship"]
+offset = [1.0, -2.0, 0.5]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_ebon_exterior"
+file = "models/pr_ebon_exterior.glb"
+room = "201tel01"
+modules = ["201tel"]
+hide_nodes = ["EHawk", "Object11"]
+"#;
+        let parsed_map = parse_env_models_toml(toml_src, &dir);
+        assert!(parsed_map.contains_key("plc_crate"));
+        assert!(!parsed_map.contains_key("pr_ebon_cockpit_hull"));
+
+        let entries = parse_room_replacements_toml(toml_src, &dir);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].resref, "pr_ebon_cockpit_hull");
+        assert_eq!(entries[1].resref, "pr_ebon_exterior");
+        assert_eq!(entries[0].hide_nodes, vec!["ship"]);
+        assert_eq!(entries[0].offset, [1.0, -2.0, 0.5]);
+        assert!((entries[0].yaw_deg - 90.0).abs() < 1e-4);
+
+        let mut scene = Scene::blank();
+        scene.area_module = "003ebo".to_string();
+        let room_mdl = Rc::new(tsl_formats::mdl::Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "003ebop".to_string(),
+            classification: 0,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[-10.0; 3], [10.0; 3]],
+            radius: 10.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["Ship".to_string()],
+            nodes: vec![tsl_formats::mdl::Node {
+                flags: tsl_formats::mdl::NODE_HEADER,
+                supernode: 0,
+                name_index: 0,
+                name: "Ship".to_string(),
+                parent: None,
+                children: Vec::new(),
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                part: tsl_formats::mdl::Part::None,
+            }],
+            animations: Vec::new(),
+        });
+        let room_placed = Placed {
+            kind: ObjectKind::Room,
+            object: None,
+            model: "003ebop".to_string(),
+            position: [10.0, 20.0, 3.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            weapons: Vec::new(),
+            client: None,
+            template: "003ebop".to_string(),
+        };
+        let room_idx = scene.add_instance_for_test(room_mdl, room_placed, None, false);
+        scene.items.push(crate::scene::DrawItem {
+            instance: room_idx,
+            node: 0,
+            name: "Ship".to_string(),
+            geometry: Rc::new(Geometry {
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                uv0: vec![[0.0, 0.0]; 3],
+                uv1: vec![[0.0, 0.0]; 3],
+                indices: vec![0, 1, 2],
+            }),
+            skin: None,
+            material: Material::default(),
+            is_object: false,
+            tweak: None,
+            affected_by_fog: true,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+
+        apply_room_replacements_list(&mut scene, &entries);
+        assert!(
+            scene.items[0].geometry.positions.is_empty(),
+            "matching hide_nodes submesh must be cleared"
+        );
+        let spawned = scene
+            .instances
+            .iter()
+            .find(|i| i.placed.template == "pr_ebon_cockpit_hull")
+            .expect("room_replacement anchor must be spawned");
+        assert_eq!(spawned.placed.kind, ObjectKind::Placeable);
+        assert!((spawned.placed.position[0] - 11.0).abs() < 1e-4);
+        assert!((spawned.placed.position[1] - 18.0).abs() < 1e-4);
+        assert!((spawned.placed.position[2] - 3.5).abs() < 1e-4);
+        assert!((spawned.placed.facing - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redeemed_anim_models_merge_with_priority_and_pr_dist_rift_is_never_guarded() {
+        if vanilla_lighting_override_disabled() {
+            return;
+        }
+        // 1. Live pack verification: `merged_env_models(None, true)` MUST include `pr_dist_rift`
+        //    pointing to `models/pr_dist_rift.glb` even when `extra == None`!
+        if let Some(pack_dir) = crate::discover_pack_dir()
+            && pack_dir.join("redeemed_anim.toml").is_file()
+        {
+            let merged = merged_env_models(None, true);
+            let rift_path = merged
+                .get("pr_dist_rift")
+                .expect("pr_dist_rift must resolve from pack/redeemed_anim.toml even when extra=None");
+            assert!(
+                rift_path.ends_with(Path::new("models").join("pr_dist_rift.glb")),
+                "unexpected pr_dist_rift path: {}",
+                rift_path.display()
+            );
+            assert!(rift_path.is_file(), "pr_dist_rift.glb must exist on disk");
+        }
+
+        // 2. Priority check on synthetic directory: `redeemed_anim.toml` overrides colliding keys.
+        let dir = std::env::temp_dir().join("pr_rift_priority_test");
+        let models_dir = dir.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::write(models_dir.join("pr_env_comp_pnl.glb"), b"glb").unwrap();
+        std::fs::write(models_dir.join("pr_dist_rift.glb"), b"glb").unwrap();
+        let env_map = parse_env_models_toml("[models]\nplc_comppnl = \"models/pr_env_comp_pnl.glb\"\n", &dir);
+        let pack_map = parse_redeemed_pack_models_toml("[models]\npr_dist_rift = \"models/pr_dist_rift.glb\"\n", &dir);
+        let mut combined = env_map;
+        combined.extend(pack_map);
+        assert!(combined.get("pr_dist_rift").is_some_and(|p| p.ends_with("pr_dist_rift.glb")));
+        assert!(combined.get("plc_comppnl").is_some_and(|p| p.ends_with("pr_env_comp_pnl.glb")));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 3. Guard safety: explicit `pr_dist_rift` template with carrier `plc_comppnl` and tint
+        //    colour MUST NOT be rewritten with `__vanilla_guard_`.
+        let mut scene = Scene::blank();
+        let mdl = Rc::new(tsl_formats::mdl::Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "plc_comppnl".to_string(),
+            classification: 0x20,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[-1.0; 3], [1.0; 3]],
+            radius: 1.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["plc_comppnl".to_string()],
+            nodes: vec![tsl_formats::mdl::Node {
+                flags: tsl_formats::mdl::NODE_HEADER,
+                supernode: 0,
+                name_index: 0,
+                name: "plc_comppnl".to_string(),
+                parent: None,
+                children: Vec::new(),
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                part: tsl_formats::mdl::Part::None,
+            }],
+            animations: Vec::new(),
+        });
+        let rift_placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "plc_comppnl".to_string(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: Some([0.9, 0.1, 0.2]),
+            animation: None,
+            weapons: Vec::new(),
+            client: None,
+            template: "pr_dist_rift".to_string(),
+        };
+        let i_rift = scene.add_instance_for_test(mdl, rift_placed, None, false);
+        let env_keys: HashSet<String> = ["plc_comppnl".to_string()].into_iter().collect();
+        guard_tweak_and_non_placeable_overrides(&mut scene, &env_keys);
+        assert_eq!(scene.instances[i_rift].placed.template, "pr_dist_rift");
+        assert_eq!(scene.instances[i_rift].placed.model, "plc_comppnl");
+    }
+}

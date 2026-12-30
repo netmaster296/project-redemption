@@ -642,6 +642,8 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::phase_c::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::phase_d::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::telos_ambush::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::onderon_diplomat::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::polar_vision::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::undivided::run_custom_dialogue_script(runner, &name, object))
     {
         if let Some(v) = custom {
@@ -1728,6 +1730,8 @@ pub fn set_gui_state(runner: &mut Runner, state: u32, who: String) {
         (false, true) => {
             crate::dialogue_start::log(runner, format!("dialog state 0 -> 1 by {who} (frame {frame})"));
             runner.server.dialogue.hold = Some(StateHold { by: who.clone(), frame, at: now, stage: who, told: false });
+            crate::combat::halt_stale_party_combat_for_dialog(runner);
+            crate::party_world::pause_party_follow_for_dialog(runner);
         }
         (true, false) => {
             let held = runner.server.dialogue.hold.take();
@@ -1913,24 +1917,59 @@ pub fn separate_dialogue_bystanders(runner: &mut Runner) {
         let dy = pos[1] - anchor[1];
         let len = (dx * dx + dy * dy).sqrt();
         let (ux, uy) = if len > 0.05 { (dx / len, dy / len) } else { (1.0, 0.0) };
-        let dirs = [(ux, uy), (-uy, ux), (uy, -ux), (-ux, -uy)];
+        let diag = std::f32::consts::FRAC_1_SQRT_2;
+        let dirs = [
+            (ux, uy),
+            ((ux - uy) * diag, (uy + ux) * diag),
+            ((ux + uy) * diag, (uy - ux) * diag),
+            (-uy, ux),
+            (uy, -ux),
+            ((-ux - uy) * diag, (-uy + ux) * diag),
+            ((-ux + uy) * diag, (-uy - ux) * diag),
+            (-ux, -uy),
+        ];
         let walker = c.pathfind;
+        let mut line_walker = walker;
+        // Ignore creatures along the slide segment (the bystander starts overlapped with the PC!)
+        // while strictly enforcing walkmesh boundaries (bar counters, walls, railings) and solid doors/placeables.
+        line_walker.skip_creatures = true;
         let mut chosen: Option<[f32; 3]> = None;
-        for (rx, ry) in dirs {
-            let cand = [anchor[0] + rx * PUSH_TO_XY, anchor[1] + ry * PUSH_TO_XY, anchor[2]];
-            if let Ok(Some(safe)) = area.compute_safe_location(cand, 3.0, &walker, true) {
-                let clear_all = anchors.iter().all(|a| {
-                    let sdx = safe[0] - a[0];
-                    let sdy = safe[1] - a[1];
-                    sdx * sdx + sdy * sdy >= (MIN_SEP_XY + 0.25) * (MIN_SEP_XY + 0.25)
-                });
-                if clear_all {
+        'search: for push_dist in [1.45f32, PUSH_TO_XY] {
+            for (rx, ry) in dirs {
+                let cand = [anchor[0] + rx * push_dist, anchor[1] + ry * push_dist, pos[2]];
+                if let Ok(Some(safe)) = area.compute_safe_location(cand, 1.0, &walker, true) {
+                    if (safe[2] - pos[2]).abs() >= 0.75 {
+                        continue;
+                    }
+                    let clear_all = anchors.iter().all(|a| {
+                        let sdx = safe[0] - a[0];
+                        let sdy = safe[1] - a[1];
+                        sdx * sdx + sdy * sdy >= (MIN_SEP_XY + 0.25) * (MIN_SEP_XY + 0.25)
+                    });
+                    if !clear_all {
+                        continue;
+                    }
+                    if !area.walkmesh.rooms.is_empty() {
+                        let mut objs = tsl_walkmesh::WalkerObjects { objects: area, walker: &line_walker };
+                        let clear_line = tsl_walkmesh::test_direct_line(
+                            &area.walkmesh,
+                            pos,
+                            safe,
+                            line_walker.radius,
+                            line_walker.height,
+                            &mut objs,
+                        ) == Ok(tsl_walkmesh::DirectLine::Clear);
+                        if !clear_line {
+                            continue;
+                        }
+                    }
                     chosen = Some(safe);
-                    break;
+                    break 'search;
                 }
             }
         }
-        // Only relocate when compute_safe_location confirms a valid walkable point — never teleport through walls.
+        // Only relocate when compute_safe_location + walkmesh direct-line confirm a valid reachable spot on the
+        // same side of every wall/bar counter — never teleport through bars, railings, or walls.
         // In synthetic walkmesh-less areas (`rooms.is_empty()`), fall back to the unobstructed push vector.
         let dest = chosen.or_else(|| {
             area.walkmesh.rooms.is_empty().then_some([
@@ -1951,6 +1990,57 @@ pub fn separate_dialogue_bystanders(runner: &mut Runner) {
             st.actions.nodes.retain(|n| n.kind != tsl_nwscript::commands::actions::kind::RANDOM_WALK);
             st.motion.path = None;
         }
+    }
+}
+
+/// Rescues any pre-fix saved `g_gam_luxa` Gamorrean guard in `207tel` that `separate_dialogue_bystanders`
+/// previously teleported across the Cantina bar counter behind `drdbar` (the bartender droid).
+pub fn rescue_trapped_207tel_gamorreans(runner: &mut Runner) {
+    let Some(area) = runner.server.area.as_ref() else {
+        return;
+    };
+    if area.walkmesh.rooms.is_empty() {
+        return;
+    }
+    let mut luxa_pos: Option<[f32; 3]> = None;
+    let mut bar_droid_pos: Option<[f32; 3]> = None;
+    let mut guards: Vec<(u32, [f32; 3], tsl_walkmesh::Walker)> = Vec::new();
+    for &oid in &area.list {
+        let Some(c) = area.creature(oid) else { continue };
+        let tag = &c.data.object.tag;
+        if tag.eq_ignore_ascii_case(b"207_luxa") {
+            luxa_pos = Some(c.data.object.position());
+        } else if tag.eq_ignore_ascii_case(b"drdbar") {
+            bar_droid_pos = Some(c.data.object.position());
+        } else if tag.eq_ignore_ascii_case(b"g_gam_luxa") && !runner.get_dead(oid.0) {
+            guards.push((oid.0, c.data.object.position(), c.pathfind));
+        }
+    }
+    let (Some(luxa), Some(bar_droid)) = (luxa_pos, bar_droid_pos) else {
+        return;
+    };
+    const VANILLA_GUARD_POST: [f32; 3] = [8.285, -29.373, 10.2005];
+    let mut rescues: Vec<(u32, [f32; 3])> = Vec::new();
+    for (gid, pos, walker) in guards {
+        let line_to_luxa = area.walkmesh.test_direct_line(pos, luxa, 0.3, walker.height);
+        let line_to_bar = area.walkmesh.test_direct_line(pos, bar_droid, 0.3, walker.height);
+        if line_to_luxa != Ok(tsl_walkmesh::DirectLine::Clear)
+            && line_to_bar == Ok(tsl_walkmesh::DirectLine::Clear)
+        {
+            let dest = area
+                .compute_safe_location(VANILLA_GUARD_POST, 2.0, &walker, true)
+                .ok()
+                .flatten()
+                .filter(|&p| {
+                    area.walkmesh.test_direct_line(p, luxa, 0.3, walker.height)
+                        == Ok(tsl_walkmesh::DirectLine::Clear)
+                })
+                .unwrap_or(VANILLA_GUARD_POST);
+            rescues.push((gid, dest));
+        }
+    }
+    for (gid, dest) in rescues {
+        runner.set_position(gid, dest);
     }
 }
 
@@ -2611,6 +2701,85 @@ mod tests {
         assert!(
             r.server.state(bystander).unwrap().actions.nodes.is_empty(),
             "bystander ambient random-walk queue must be cleared so it doesn't walk back in"
+        );
+    }
+
+    #[test]
+    fn dialogue_bystander_separation_never_pushes_luxa_gamorrean_behind_207tel_bar_and_rescues_saved_guards() {
+        let game = [
+            std::env::var_os("REDEMPTION_GAME_DIR").map(std::path::PathBuf::from),
+            std::env::var_os("TSL_GAME_DIR").map(std::path::PathBuf::from),
+            Some(std::path::PathBuf::from(r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II")),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.join("chitin.key").exists());
+        let Some(game) = game else { return };
+        let defs = crate::script::definitions(&game).expect("nwscript defs");
+        let mut server = crate::server::Server::load_module(&game, "207tel").expect("load 207tel");
+        let pc_id = server.ids.allocate(false);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.object.tag = b"exile_pc".to_vec();
+        pc.stats.is_pc = 1;
+        pc.player_created = 1;
+        pc.party_member = 1;
+        pc.object.max_hp = 100;
+        pc.object.current_hp = 100;
+        // Stand right between Luxa (7.25, -30.32) and her bar-side Gamorrean guard (8.285, -29.373),
+        // so the direct push vector points straight toward the bar counter & barback cavity!
+        pc.object.set_position([7.85f32, -29.75, 10.2005].map(f32::to_bits), false);
+        server.register_creature(pc, None);
+        server.party.creatures.push(pc_id.0);
+        server.party.controlled = Some(pc_id.0);
+
+        let mut r = Runner::new(server, defs);
+        let (luxa_id, drdbar_pos, guard_id) = {
+            let area = r.server.area.as_ref().unwrap();
+            let mut luxa = None;
+            let mut bar = None;
+            let mut bar_guard = None;
+            for &oid in &area.list {
+                let Some(c) = area.creature(oid) else { continue };
+                if c.data.object.tag.eq_ignore_ascii_case(b"207_luxa") {
+                    luxa = Some(oid.0);
+                } else if c.data.object.tag.eq_ignore_ascii_case(b"drdbar") {
+                    bar = Some(c.data.object.position());
+                } else if c.data.object.tag.eq_ignore_ascii_case(b"g_gam_luxa")
+                    && c.data.object.position()[0] > 7.5
+                {
+                    bar_guard = Some(oid.0);
+                }
+            }
+            (luxa.expect("207_luxa"), bar.expect("drdbar"), bar_guard.expect("bar-side g_gam_luxa"))
+        };
+        let luxa_pos = r.creature_of(luxa_id).unwrap().data.object.position();
+        r.server.dialogue.gui_state = 1;
+        r.server.dialogue.gui_owner = luxa_id;
+
+        separate_dialogue_bystanders(&mut r);
+
+        let after = r.creature_of(guard_id).unwrap().data.object.position();
+        let area = r.server.area.as_ref().unwrap();
+        assert_eq!(
+            area.walkmesh.test_direct_line(after, luxa_pos, 0.3, 1.8),
+            Ok(tsl_walkmesh::DirectLine::Clear),
+            "Gamorrean guard at {after:?} must stay on Luxa's side of the bar counter (direct line to Luxa clear)"
+        );
+        assert_ne!(
+            area.walkmesh.test_direct_line(after, drdbar_pos, 0.3, 1.8),
+            Ok(tsl_walkmesh::DirectLine::Clear),
+            "Gamorrean guard at {after:?} must NEVER be pushed behind the bar with drdbar"
+        );
+
+        // Simulate a pre-fix save where g_gam_luxa was already trapped behind the bar at (8.787, -31.222).
+        r.set_position(guard_id, [8.787, -31.222, 10.2005]);
+        rescue_trapped_207tel_gamorreans(&mut r);
+        let rescued = r.creature_of(guard_id).unwrap().data.object.position();
+        let area = r.server.area.as_ref().unwrap();
+        assert_eq!(
+            area.walkmesh.test_direct_line(rescued, luxa_pos, 0.3, 1.8),
+            Ok(tsl_walkmesh::DirectLine::Clear),
+            "Rescued Gamorrean guard at {rescued:?} must be back in front of the bar with Luxa"
         );
     }
 }

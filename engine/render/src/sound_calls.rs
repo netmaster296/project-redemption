@@ -68,6 +68,16 @@ pub enum Call {
     /// Live Redeemed overlay audio mixer sliders (`0.0..=1.0` each): master gain, SFX, music, voiceover,
     /// and Force-power VFX attenuation (`force_sfx` scales Force Storm / Wave / Push / Lightning loudness).
     AudioSliders { master: f32, effects: f32, music: f32, voice: f32, force_sfx: f32 },
+    /// Custom sample-accurate looping WAV music override (e.g. `bridge_malachor_loop.wav` during the
+    /// walkable `154har` Malachor V Command Ship Bridge flashback), or `None` to stop and restore area music.
+    CustomMusic(Option<std::path::PathBuf>),
+    /// One-shot stereo-panned ambient overheard bridge comms WAV (e.g. `voices/pr_mal_rad_01.wav`),
+    /// or `None` to silence immediately when the player enters dialogue or leaves the bridge.
+    CustomChatter(Option<(std::path::PathBuf, (f32, f32))>),
+    /// Immediately stops all area music, ambience, stingers, custom music/chatter, and UI streams
+    /// with zero fade tail (used when full-screen Malachor cinematics start so prior module music
+    /// such as `301nar` never leaks under frame 0 or across scene transitions).
+    CutsceneSilence,
 }
 
 /// Which of the area sound's setters a script called, and with what.

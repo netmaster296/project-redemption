@@ -18,6 +18,16 @@ pub fn key_event(key: winit::keyboard::KeyCode) -> Option<u32> {
     })
 }
 
+/// Visual top-to-bottom order of `ABILITY_ROWS` (`[STR, DEX, CON, WIS, INT, CHA]`) as laid out in
+/// retail `abchrgen_p.gui`, where `INT` (`TOP = 297`) sits visually ABOVE `WIS` (`TOP = 338`).
+const ABILITY_VISUAL_ORDER: [usize; 6] = [0, 1, 2, 4, 3, 5];
+
+fn step_ability_row(current: usize, down: bool) -> usize {
+    let pos = ABILITY_VISUAL_ORDER.iter().position(|&r| r == current).unwrap_or(0) as i32;
+    let next = (pos + if down { 1 } else { -1 }).rem_euclid(ABILITY_VISUAL_ORDER.len() as i32) as usize;
+    ABILITY_VISUAL_ORDER[next]
+}
+
 impl Chargen {
     /// The screens whose virtual method is standalone: the new game's class selection, the step panels, the portrait, the
     /// attributes and the skills (not the level up's own copies of those two), the level up's two panels, and the two
@@ -67,7 +77,7 @@ impl Chargen {
                         self.lu_show_abilities(w)?;
                     }
                     (Kind::Abilities, 0x31 | 0x32) => {
-                        self.ability_row = (self.ability_row as i32 + if event == 0x32 { 1 } else { -1 }).rem_euclid(6) as usize;
+                        self.ability_row = step_ability_row(self.ability_row, event == 0x32);
                         self.lu_show_abilities(w)?;
                     }
                     (Kind::Skills, 0x27 | 0x2d) => self.press(w, Kind::Skills, "BTN_ACCEPT")?,
@@ -396,7 +406,7 @@ impl Chargen {
             }
             (Kind::QuickOrCustom, 0x27) => self.press(w, Kind::QuickOrCustom, "QUICK_CHAR_BTN"),
             (Kind::Abilities, 0x31 | 0x32) => {
-                self.ability_row = (self.ability_row as i32 + if event == 0x32 { 1 } else { -1 }).rem_euclid(6) as usize;
+                self.ability_row = step_ability_row(self.ability_row, event == 0x32);
                 self.show_abilities(w)
             }
             (Kind::Skills, 0x31 | 0x32) => {
@@ -567,5 +577,67 @@ mod tests {
         assert_eq!(c.class_hover, Some(1));
         c.key(&mut w, Escape).unwrap();
         assert_eq!(c.front(), Some(Kind::MainMenu));
+    }
+
+    /// Round 5 regression test (#124): Controller/keyboard Up/Down on Attributes (`abchrgen_p.gui`)
+    /// must step strictly in visual top-to-bottom screen order (`STR -> DEX -> CON -> INT -> WIS -> CHA`)
+    /// so `INT` (drawn above `WIS`) is NEVER skipped over during CharGen or companion Level-Up!
+    #[test]
+    fn attributes_down_and_up_follow_abchrgen_visual_y_order_through_int() {
+        // Pure visual-order check (runs even without retail install):
+        let mut cur = 0usize;
+        let mut visited_down = vec![cur];
+        for _ in 0..5 {
+            cur = step_ability_row(cur, true);
+            visited_down.push(cur);
+        }
+        assert_eq!(visited_down, vec![0, 1, 2, 4, 3, 5], "Down must traverse STR->DEX->CON->INT->WIS->CHA");
+        assert_eq!(step_ability_row(5, true), 0, "Down wraps CHA -> STR");
+        let mut visited_up = vec![5usize];
+        cur = 5;
+        for _ in 0..5 {
+            cur = step_ability_row(cur, false);
+            visited_up.push(cur);
+        }
+        assert_eq!(visited_up, vec![5, 3, 4, 2, 1, 0], "Up must traverse CHA->WIS->INT->CON->DEX->STR");
+
+        // Verify against REAL retail `abchrgen_p.gui` TOP coordinates!
+        let Some(mut w) = world() else { return };
+        w.load_gui_sounds(&[true, true]).expect("sounds");
+        let mut c = Chargen::new(&mut w, 3).expect("chargen");
+        c.views_on = false;
+        for tag in ["BTN_NEWGAME", "BTN_SEL3", "CUST_CHAR_BTN", "BTN_STEPNAME1", "BTN_ACCEPT", "BTN_STEPNAME2"] {
+            c.press_tag(&mut w, tag).unwrap();
+        }
+        assert_eq!(c.front(), Some(Kind::Abilities));
+        let top_of = |w: &mut MemWorld<ResHost>, c: &Chargen, row: usize| -> i32 {
+            let s = c.screen(Kind::Abilities).expect("Abilities screen");
+            let tag = format!("{}_POINTS_BTN", ABILITY_ROWS[row]);
+            let ctrl = s
+                .controls
+                .iter()
+                .find(|(n, _, _)| n == &tag)
+                .map(|&(_, _, c)| c)
+                .unwrap_or_else(|| panic!("missing {tag}"));
+            w.ri32(ctrl + 8).unwrap()
+        };
+        let mut rows = vec![c.ability_row];
+        let mut tops = vec![top_of(&mut w, &c, c.ability_row)];
+        for _ in 0..5 {
+            c.event(&mut w, 0x32, 1).unwrap();
+            rows.push(c.ability_row);
+            tops.push(top_of(&mut w, &c, c.ability_row));
+        }
+        assert_eq!(rows, vec![0, 1, 2, 4, 3, 5], "live Down events must hit INT (4) between CON (2) and WIS (3)");
+        for pair in tops.windows(2) {
+            assert!(pair[1] > pair[0], "each Down press must strictly increase screen Y: tops={tops:?}");
+        }
+        // Pressing Up from CHA must revisit WIS -> INT -> CON -> DEX -> STR with strictly decreasing screen Y!
+        for expected in [3, 4, 2, 1, 0] {
+            let prev_y = top_of(&mut w, &c, c.ability_row);
+            c.event(&mut w, 0x31, 1).unwrap();
+            assert_eq!(c.ability_row, expected);
+            assert!(top_of(&mut w, &c, c.ability_row) < prev_y);
+        }
     }
 }

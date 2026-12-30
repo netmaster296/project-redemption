@@ -459,6 +459,29 @@ impl Presentation for Env<'_> {
     }
 
     fn request(&mut self, request: Request) {
+        // Defense-in-depth Visas `853NIH` pre-Telos guard: if any script attempts to jump to
+        // `853NIH` before the player has arrived on Telos, suppress the transition and keep
+        // `000_Event_Movie` / `003EBO_VISAS_ARRIVES` unset so it triggers cleanly on Telos.
+        if let Request::StartNewModule { module, .. } = &request
+            && module.eq_ignore_ascii_case("853nih")
+            && !crate::load::has_arrived_on_telos(self.runner)
+        {
+            tsl_nwscript::commands::globals::set_value_number(
+                &mut self.runner.server.globals,
+                b"000_Event_Movie",
+                0,
+            );
+            tsl_nwscript::commands::globals::set_value_boolean(
+                &mut self.runner.server.globals,
+                b"003EBO_VISAS_ARRIVES",
+                0,
+            );
+            crate::module_change::note(
+                self.runner,
+                "visas-gate: suppressed premature StartNewModule(\"853NIH\") before Telos arrival".into(),
+            );
+            return;
+        }
         // The dialog state as the handler meets it (before the request's own server half, which may write it).
         let state = self.runner.server.dialogue.gui_state;
         apply(&mut *self.runner, &mut *self.observer, self.me, &request);

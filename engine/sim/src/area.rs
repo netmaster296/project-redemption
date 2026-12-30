@@ -171,48 +171,6 @@ impl<W: Walkmesh> Area<W> {
         }
     }
 
-    /// CSWSObject::SetPosition(position, update) for an object in the area: nothing
-    /// if the position is the same; else the new position, and with `update` the area's list
-    /// put back in order around it. (The dirty flags are tsl-world's.)
-    pub fn set_position(&mut self, id: ObjectId, position: [u32; 3], update: bool) {
-        let Some(thing) = self.objects.get_mut(&id) else { return };
-        let object = thing.object_mut();
-        if object.position() == position.map(f32::from_bits) {
-            return;
-        }
-        object.set_position(position, false);
-        if update {
-            self.reorder(id);
-        }
-    }
-
-    /// : moves an object whose x changed along the list, swapping it with each
-    /// neighbour it has passed. If it is now at or before its next one, it moves towards the
-    /// front while the one before is past it; otherwise towards the end while the next one is
-    /// before it. A neighbour with no object stops the move (the one before it, when found
-    /// first, starts it).
-    fn reorder(&mut self, id: ObjectId) {
-        let Some(mut at) = self.list.iter().position(|&o| o == id) else { return };
-        let x = |area: &Area<W>, i: usize| area.objects.get(&area.list[i]).map(|t| t.object().position()[0]);
-        let Some(own) = x(self, at) else { return };
-        let count = self.list.len();
-        let before_next = at + 1 == count || x(self, at + 1).is_some_and(|next| own <= next);
-        if before_next {
-            let starts = at != 0 && x(self, at - 1).is_none_or(|previous| own < previous);
-            if starts {
-                while at != 0 && x(self, at - 1).is_some_and(|previous| own < previous) {
-                    self.list.swap(at - 1, at);
-                    at -= 1;
-                }
-            }
-        } else {
-            while at + 1 != count && x(self, at + 1).is_some_and(|next| next < own) {
-                self.list.swap(at + 1, at);
-                at += 1;
-            }
-        }
-    }
-
     /// The walkmesh with the area's objects, for the queries that need both.
     pub fn compute_safe_location(&self, point: Vec3, range: f32, walker: &Walker, check_line: bool) -> Checked<Option<Vec3>> {
         tsl_walkmesh::compute_safe_location(&self.walkmesh, self, point, range, walker, check_line, |m| self.walkmesh.walk(m))
@@ -256,6 +214,44 @@ impl<W> Area<W> {
     pub fn remove_static_box(&mut self, id: ObjectId) -> bool {
         tsl_world::area_objects_life::remove_static_bounding_box_from(&mut self.statics, id.0, |b| b.id) != 0
     }
+
+    /// CSWSObject::SetPosition(position, update) for an object in the area: nothing
+    /// if the position is the same; else the new position, and with `update` the area's list
+    /// put back in order around it. (The dirty flags are tsl-world's.)
+    pub fn set_position(&mut self, id: ObjectId, position: [u32; 3], update: bool) {
+        let Some(thing) = self.objects.get_mut(&id) else { return };
+        let object = thing.object_mut();
+        if object.position() == position.map(f32::from_bits) {
+            return;
+        }
+        object.set_position(position, false);
+        if update {
+            self.reorder(id);
+        }
+    }
+
+    /// Moves an object whose x changed along the list, swapping it with each neighbour it has passed.
+    fn reorder(&mut self, id: ObjectId) {
+        let Some(mut at) = self.list.iter().position(|&o| o == id) else { return };
+        let x = |area: &Area<W>, i: usize| area.objects.get(&area.list[i]).map(|t| t.object().position()[0]);
+        let Some(own) = x(self, at) else { return };
+        let count = self.list.len();
+        let before_next = at + 1 == count || x(self, at + 1).is_some_and(|next| own <= next);
+        if before_next {
+            let starts = at != 0 && x(self, at - 1).is_none_or(|previous| own < previous);
+            if starts {
+                while at != 0 && x(self, at - 1).is_some_and(|previous| own < previous) {
+                    self.list.swap(at - 1, at);
+                    at -= 1;
+                }
+            }
+        } else {
+            while at + 1 != count && x(self, at + 1).is_some_and(|next| next < own) {
+                self.list.swap(at + 1, at);
+                at += 1;
+            }
+        }
+    }
 }
 
 impl<W> Statics for Area<W> {
@@ -293,9 +289,12 @@ impl<W> Statics for Area<W> {
                 match self.walkmeshes.get(&id) {
                     Some(ObjectWalkmesh::Door(meshes)) => match &meshes[state] {
                         Some(mesh) => (mesh, &d.object, d.orientation_quaternion),
+                        // An open door (state 1 or 2) whose open .dwk is missing must never leave
+                        // a solid invisible cube blocking the open doorway.
+                        None if state != 0 => return Ok(true),
                         None => return Ok(false),
                     },
-                    _ => return Ok(false),
+                    _ => return Ok(state != 0),
                 }
             }
             _ => return Ok(false),

@@ -527,11 +527,7 @@ fn opt_f32(table: &dyn TableLike, key: &str) -> Option<f32> {
     table.get(key).and_then(|i| i.as_float().or_else(|| i.as_integer().map(|v| v as f64))).map(|v| v as f32)
 }
 
-fn opt_window(table: &dyn TableLike, key: &str, clip_len: f32) -> Result<Option<(f32, f32)>> {
-    let Some(item) = table.get(key) else { return Ok(None) };
-    let arr = item
-        .as_array()
-        .ok_or_else(|| AnimError::Validation(format!("{key}: expected 2-element array [start, end]")))?;
+fn parse_window_pair(arr: &toml_edit::Array, key: &str, clip_len: f32) -> Result<(f32, f32)> {
     if arr.len() != 2 {
         return Err(AnimError::Validation(format!("{key}: expected 2-element array, got {}", arr.len())));
     }
@@ -550,7 +546,39 @@ fn opt_window(table: &dyn TableLike, key: &str, clip_len: f32) -> Result<Option<
     } else {
         (a, b)
     };
-    Ok(Some((start_s, end_s)))
+    Ok((start_s, end_s.max(start_s)))
+}
+
+fn opt_window(table: &dyn TableLike, key: &str, clip_len: f32) -> Result<Option<(f32, f32)>> {
+    let Some(item) = table.get(key) else { return Ok(None) };
+    let arr = item
+        .as_array()
+        .ok_or_else(|| AnimError::Validation(format!("{key}: expected 2-element array [start, end]")))?;
+    Ok(Some(parse_window_pair(arr, key, clip_len)?))
+}
+
+fn opt_windows(table: &dyn TableLike, key: &str, clip_len: f32) -> Result<Option<Vec<(f32, f32)>>> {
+    let Some(item) = table.get(key) else { return Ok(None) };
+    let outer = item
+        .as_array()
+        .ok_or_else(|| AnimError::Validation(format!("{key}: expected array of [start, end] pairs")))?;
+    let mut out = Vec::with_capacity(outer.len());
+    for (idx, elem) in outer.iter().enumerate() {
+        let pair = elem.as_array().ok_or_else(|| {
+            AnimError::Validation(format!("{key}[{idx}]: expected 2-element array [start, end]"))
+        })?;
+        out.push(parse_window_pair(pair, &format!("{key}[{idx}]"), clip_len)?);
+    }
+    Ok(Some(out))
+}
+
+fn event_tie_rank(tok: &AnimEventToken) -> u8 {
+    match tok {
+        AnimEventToken::HitOn { .. } => 0,
+        AnimEventToken::Hit { .. } => 1,
+        AnimEventToken::HitOff { .. } => 2,
+        _ => 1,
+    }
 }
 
 fn apply_clip_override(entry: &mut ClipMeta, spec: &dyn TableLike) -> Result<()> {
@@ -628,6 +656,39 @@ fn apply_clip_override(entry: &mut ClipMeta, spec: &dyn TableLike) -> Result<()>
             entry.cancel_windows.retain(|w| w.kind != kind);
             entry.cancel_windows.push(CancelWindow { kind, start_s, end_s });
         }
+    }
+    let parsed_hit_windows = if let Some(list) = opt_windows(spec, "hit_windows", entry.length_s)? {
+        Some(list)
+    } else {
+        opt_window(spec, "hit_window", entry.length_s)?.map(|pair| vec![pair])
+    };
+    if let Some(windows) = parsed_hit_windows {
+        entry.hit_windows.clear();
+        entry.events.retain(|e| {
+            !matches!(e.token, AnimEventToken::HitOn { .. } | AnimEventToken::HitOff { .. })
+        });
+        for (idx, (start_s, end_s)) in windows.into_iter().enumerate() {
+            let index = (idx + 1) as u16;
+            entry.hit_windows.push(HitWindow { index, start_s, end_s });
+            let on_raw = if index == 1 { "hit_on".to_string() } else { format!("hit_on:{index}") };
+            let off_raw = if index == 1 { "hit_off".to_string() } else { format!("hit_off:{index}") };
+            entry.events.push(TimedEvent {
+                time: start_s,
+                raw: on_raw,
+                token: AnimEventToken::HitOn { index },
+            });
+            entry.events.push(TimedEvent {
+                time: end_s,
+                raw: off_raw,
+                token: AnimEventToken::HitOff { index },
+            });
+        }
+        entry
+            .hit_windows
+            .sort_by(|a, b| a.start_s.total_cmp(&b.start_s).then_with(|| a.index.cmp(&b.index)));
+        entry
+            .events
+            .sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| event_tie_rank(&a.token).cmp(&event_tie_rank(&b.token))));
     }
     if let Some(rm_item) = spec.get("root_motion")
         && let Some(rm) = rm_item.as_table_like()
@@ -843,5 +904,72 @@ parry_counter = "rk_mak_1h_riposte"
         assert_eq!(makashi.slug, "makashi");
         assert_eq!(makashi.stance_2h, ["g3r2", "g2r2", "g3r1"]);
         assert_eq!(makashi.parry_counter.as_deref(), Some("rk_mak_1h_riposte"));
+    }
+
+    #[test]
+    fn hit_window_and_hit_windows_overrides_synthesize_events_for_cursor() {
+        use crate::HitCursor;
+
+        let model = Model {
+            game: Game::Kotor2,
+            function_pointers: Game::KOTOR2_MODEL,
+            name: "s_female02".into(),
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[0.0; 3]; 2],
+            radius: 1.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: Some(0),
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["s_female02".into()],
+            nodes: Vec::new(),
+            animations: vec![
+                make_anim("g2a1", 1.467, &[("Hit", 0.50)], None),
+                make_anim("f2a2a", 1.467, &[("Hit", 0.20), ("Hit", 0.53), ("Hit", 0.80)], None),
+            ],
+        };
+        let mut cat = ClipMetadataCatalog::from_model(&model);
+        let toml = r#"
+[clip."g2a1"]
+tempo = 1.38
+hit_window = [0.24, 0.42]
+cancel_combo = [0.46, 1.00]
+
+[clip."f2a2a"]
+tempo = 1.42
+hit_windows = [[0.08, 0.20], [0.29, 0.42], [0.48, 0.60]]
+cancel_combo = [0.64, 1.00]
+"#;
+        cat.apply_moveset_toml(toml).unwrap();
+
+        let g2a1 = cat.get("g2a1").unwrap();
+        assert_eq!(g2a1.hit_windows.len(), 1);
+        assert!(g2a1.is_hitbox_active(0.50));
+        assert!(!g2a1.is_hitbox_active(0.10));
+        assert!(!g2a1.is_hitbox_active(0.90));
+
+        let mut cur = HitCursor::for_clip(g2a1, false);
+        cur.advance_clip(g2a1, 0.40);
+        assert_eq!(cur.active_hit_windows(), &[1]);
+        cur.advance_clip(g2a1, 0.30);
+        assert!(cur.active_hit_windows().is_empty());
+
+        let f2a2a = cat.get("f2a2a").unwrap();
+        assert_eq!(f2a2a.hit_windows.len(), 3);
+        let mut cur_flurry = HitCursor::for_clip(f2a2a, false);
+        cur_flurry.advance_clip(f2a2a, 0.20);
+        assert_eq!(cur_flurry.active_hit_windows(), &[1]);
+        cur_flurry.advance_clip(f2a2a, 0.33); // 0.53s -> inside 2nd hit window [0.425..0.616]
+        assert_eq!(cur_flurry.active_hit_windows(), &[2]);
+        cur_flurry.advance_clip(f2a2a, 0.27); // 0.80s -> inside 3rd hit window [0.704..0.880]
+        assert_eq!(cur_flurry.active_hit_windows(), &[3]);
+        cur_flurry.advance_clip(f2a2a, 0.20); // 1.00s -> closed!
+        assert!(cur_flurry.active_hit_windows().is_empty());
     }
 }

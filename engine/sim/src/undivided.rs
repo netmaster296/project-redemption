@@ -281,14 +281,22 @@ fn award_xp(runner: &mut Runner, owner: u32, xp: i32) {
 
 fn adjust_kreia_influence(runner: &mut Runner, delta: i64) {
     // NPC_KREIA == 6 in PARTYTABLE.res `influence` array.
-    if let Some(table) = runner.server.party.table.as_mut()
+    let prev_raw = if let Some(table) = runner.server.party.table.as_mut()
         && let Some(slot) = table.influence.get_mut(6)
     {
-        *slot = (*slot + delta).clamp(0, 100);
+        let prev = *slot as i32;
+        let cur = if prev < 0 { 50 } else { prev as i64 };
+        *slot = (cur + delta).clamp(0, 100);
         // Push Influence Gained summary notice (`event::INFLUENCE_GAINED = 9`, npc bit 6).
         if delta > 0 {
             runner.server.summary_events.push((9, 6));
         }
+        Some(prev)
+    } else {
+        None
+    };
+    if let Some(prev) = prev_raw {
+        crate::party_world::record_kreia_influence_delta(runner, prev, delta as i32);
     }
 }
 

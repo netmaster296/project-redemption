@@ -777,6 +777,9 @@ fn stealthy<S: Senses + ?Sized>(s: &S, p: u32, t: u32) -> Result<bool, Declined>
 /// `update_visible_list_with`, each pair through `update_on_creature` (a declined pair noted in
 /// `fx.declined` and passed over; a declined walk noted against OBJECT_INVALID).
 pub fn update_visible_list<S: Senses + ?Sized>(s: &S, p: u32, mode: u8, state: &mut Perception, rand: &mut dyn FnMut() -> i32, fx: &mut Effects) {
+    if crate::ai_update::walk_prof_enabled() {
+        crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().uv_calls += 1);
+    }
     let mut pair = |state: &mut Perception, fx: &mut Effects, t: u32| {
         if let Err(Declined(why)) = update_on_creature(s, p, t, state, rand, fx) {
             fx.declined.push((p, t, why));
@@ -915,6 +918,9 @@ impl<'a> SimSenses<'a> {
     fn view(&self) -> Option<&RulesView<'a>> {
         self.view
             .get_or_init(|| {
+                if crate::ai_update::walk_prof_enabled() {
+                    crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().views_built += 1);
+                }
                 let tables = self.server.rules.rule_tables.as_ref()?;
                 let creatures = self.area.objects.values().filter_map(|t| if let Thing::Creature(c) = t { Some(&c.data) } else { None }).collect();
                 let pc_level = globals::name_arg("G_PC_LEVEL").map(|n| self.server.globals.get(&n, globals::Kind::Number));
@@ -1092,6 +1098,9 @@ impl Senses for SimSenses<'_> {
 
     /// `walls_line`: the simulation holds one area, the creatures' own.
     fn walls_line(&self, _area: u32, from: Vec3, to: Vec3, _leftover: u32) -> Option<Option<stealth::Blocked>> {
+        if crate::ai_update::walk_prof_enabled() {
+            crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().walls_calls += 1);
+        }
         walls_line(self.area, from, to)
     }
 
@@ -1151,6 +1160,9 @@ impl Senses for SimSenses<'_> {
 
     /// The simulation holds one area: the creatures' own.
     fn line_of_sight(&self, _area: u32, from: Vec3, to: Vec3, ignore: [u32; 2]) -> Option<bool> {
+        if crate::ai_update::walk_prof_enabled() {
+            crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().los_calls += 1);
+        }
         line_of_sight(self.area, &self.server.rules, from, to, ignore)
     }
 
@@ -1255,12 +1267,17 @@ fn perception_trace() -> bool {
 /// The perception blocks of a creature's SpawnInHeartbeatPerception (`spawn_in`), in the
 /// simulation: `ai` for AIUpdate's call, `spawned` as the creature was before it.
 pub fn on_spawn_in(runner: &mut Runner, id: u32, ai: bool, spawned: bool) -> Effects {
+    let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
     let level = runner.server.ai.levels.get(&id).copied().unwrap_or(0);
     if perception_trace() && runner.server.party.creatures.contains(&id) {
         let st = runner.server.state(id).map(|s| (s.perception.last_update, s.perception.update_count, s.perception.party_interval));
         eprintln!("perception: SpawnInHeartbeatPerception of party member {id:#x} at {:?}: ai {ai} spawned {spawned} AI level {level}, last update / update count / party interval {st:?}", runner.now());
     }
-    with_senses(runner, id, |s, state, rand, fx| spawn_in(s, id, ai, spawned, level, state, rand, fx))
+    let fx = with_senses(runner, id, |s, state, rand, fx| spawn_in(s, id, ai, spawned, level, state, rand, fx));
+    if let Some(t0) = t0 {
+        crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().percep_ns += t0.elapsed().as_nanos() as u64);
+    }
+    fx
 }
 
 /// UpdateVisibleList(mode) on a creature, in the simulation.

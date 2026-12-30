@@ -50,6 +50,16 @@ impl UvScroll {
     pub fn offset_at(&self, time: f32) -> [f32; 2] {
         self.offset(time.max(0.0) * STEPS_PER_SECOND).map(|v| v.rem_euclid(1.0))
     }
+
+    /// Continuous linear UV scroll `(velocity * time).rem_euclid(1.0)` bypassing the vanilla
+    /// `uvjitter == 0.0` zero-clamp (for animated marquees, holograms, and sky-traffic lanes).
+    pub fn linear_offset_at(velocity: [f32; 2], time: f32) -> [f32; 2] {
+        let t = time.max(0.0);
+        [
+            if velocity[0].is_finite() { (velocity[0] * t).rem_euclid(1.0) } else { 0.0 },
+            if velocity[1].is_finite() { (velocity[1] * t).rem_euclid(1.0) } else { 0.0 },
+        ]
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -231,5 +241,15 @@ mod tests {
         assert_eq!(UvScroll::new(true, [0.5, 0.25], 0.0009).unwrap().offset_at(10.0), [0.0, 0.0]);
         assert!(UvScroll::new(false, [0.5, 0.25], 0.1).is_none());
         assert!(UvScroll::new(true, [f32::NAN, 0.0], 0.1).is_none());
+    }
+
+    #[test]
+    fn linear_uv_scroll_moves_without_jitter_clamp() {
+        let a = UvScroll::linear_offset_at([0.25, -0.10], 1.5);
+        assert!((a[0] - 0.375).abs() < 1e-6);
+        assert!((a[1] - 0.850).abs() < 1e-6);
+        let b = UvScroll::linear_offset_at([0.25, -0.10], 4.5);
+        assert!((b[0] - 0.125).abs() < 1e-6);
+        assert!((b[1] - 0.550).abs() < 1e-6);
     }
 }

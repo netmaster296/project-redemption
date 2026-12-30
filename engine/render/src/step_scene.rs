@@ -322,6 +322,92 @@ impl<W: Walkmesh> StepHost for StepScene<'_, W> {
     }
 }
 
+/// Wraps `AreaObjects` (+ `Statics`) for a single `start -> end` movement step so a creature `C`
+/// that ALREADY overlaps `start` (`dist_xy(start, C) <= r_pc + r_C + 0.015`) never welds the
+/// player in place when walking away from `C`.
+///
+/// - Non-overlapping creatures (`dist_xy(start, C) > r_sum`) remain 100% solid blockers (zero
+///   walk-through regression).
+/// - Already-overlapping creatures are skipped ONLY when the step increases horizontal separation
+///   (`dist_xy(end, C) > dist_xy(start, C)`) or moves out of a dead-center stack (`<= 0.12 m`).
+pub(crate) struct OverlapEscapeObjects<'a, O> {
+    pub inner: &'a O,
+    pub walker: &'a tsl_walkmesh::Walker,
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+}
+
+impl<O: tsl_walkmesh::AreaObjects> tsl_walkmesh::AreaObjects for OverlapEscapeObjects<'_, O> {
+    fn count(&self) -> usize {
+        self.inner.count()
+    }
+
+    fn id(&self, index: usize) -> u32 {
+        self.inner.id(index)
+    }
+
+    fn x(&self, id: u32) -> Option<f32> {
+        self.inner.x(id)
+    }
+
+    fn creature(&self, id: u32) -> Option<tsl_walkmesh::Creature> {
+        let mut c = self.inner.creature(id)?;
+        if c.passed_over
+            || id == self.walker.id
+            || id == self.walker.ignore[0]
+            || id == self.walker.ignore[1]
+        {
+            return Some(c);
+        }
+        let both = f64::from(self.walker.personal_space) + f64::from(c.personal_space) + 0.015;
+        let sx = f64::from(self.start[0]) - f64::from(c.position[0]);
+        let sy = f64::from(self.start[1]) - f64::from(c.position[1]);
+        let start_d2 = sx * sx + sy * sy;
+        if start_d2 <= both * both {
+            let ex = f64::from(self.end[0]) - f64::from(c.position[0]);
+            let ey = f64::from(self.end[1]) - f64::from(c.position[1]);
+            let end_d2 = ex * ex + ey * ey;
+            let dx = f64::from(self.end[0]) - f64::from(self.start[0]);
+            let dy = f64::from(self.end[1]) - f64::from(self.start[1]);
+            let step_d2 = dx * dx + dy * dy;
+            if end_d2 > start_d2 + 1e-6 || (start_d2 <= 0.12 * 0.12 && step_d2 > 1e-8) {
+                c.passed_over = true;
+            }
+        }
+        Some(c)
+    }
+
+    fn passes_over(&self, walker: u32, other: u32) -> tsl_walkmesh::Checked<bool> {
+        self.inner.passes_over(walker, other)
+    }
+
+    fn no_doors_or_placeables(&self, start: [f32; 3], end: [f32; 3], min_z: f32, max_z: f32, radius: f32, leave_out: u32) -> tsl_walkmesh::Checked<bool> {
+        self.inner.no_doors_or_placeables(start, end, min_z, max_z, radius, leave_out)
+    }
+
+    fn no_doors_or_placeables_near(&self, start: [f32; 3], end: [f32; 3], min_z: f32, max_z: f32, radius: f32) -> tsl_walkmesh::Checked<bool> {
+        self.inner.no_doors_or_placeables_near(start, end, min_z, max_z, radius)
+    }
+}
+
+impl<O: tsl_walkmesh::Statics> tsl_walkmesh::Statics for OverlapEscapeObjects<'_, O> {
+    fn box_count(&self) -> usize {
+        self.inner.box_count()
+    }
+
+    fn static_box(&self, index: usize) -> tsl_walkmesh::StaticBox {
+        self.inner.static_box(index)
+    }
+
+    fn door(&self, id: u32) -> Option<Option<u8>> {
+        self.inner.door(id)
+    }
+
+    fn walkmesh_clear(&self, id: u32, start: [f32; 3], end: [f32; 3], min_z: f32, max_z: f32, radius: f32, report: Option<&mut WalkHitInfo>) -> tsl_walkmesh::Checked<bool> {
+        self.inner.walkmesh_clear(id, start, end, min_z, max_z, radius, report)
+    }
+}
+
 /// TestDirectLine's walls, doors and placeables and creatures with the CWalkHitInfo each fills (CSWSArea::TestDirectLine
 /// passes its own on to NoNonWalkPolysOnRoom, NoNonWalkPolysDetailed and NoCreaturesOnLine): the walls' report
 /// (collision.rs `no_non_walk_polys_report`), the objects' and the creatures'
@@ -356,6 +442,36 @@ impl<O: tsl_walkmesh::AreaObjects + tsl_walkmesh::Statics> tsl_walkmesh::DirectL
             return Ok(false);
         }
         let test = tsl_walkmesh::CreatureTest::DIRECT_LINE;
-        Ok(tsl_walkmesh::no_creatures_on_line_report(objects, start, end, self.walker, test, Some(&mut *self.report))?.blocker.is_none())
+        let escape = OverlapEscapeObjects { inner: objects, walker: self.walker, start, end };
+        let line = tsl_walkmesh::no_creatures_on_line_report(&escape, start, end, self.walker, test, Some(&mut *self.report))?;
+        if let Some(blocker_id) = line.blocker {
+            // When `start` is already inside an overlapping creature's circle and the player pushes
+            // inward, `report_creature` finds 0 circle crossings and leaves `kind == 0`, preventing
+            // tangent sliding. Provide an outward separation normal so `SetPrecalculatedPosition`
+            // smoothly slides around the overlapping NPC instead of locking in place.
+            if self.report.kind == 0
+                && let Some(other) = objects.creature(blocker_id)
+            {
+                let dx = start[0] - other.position[0];
+                let dy = start[1] - other.position[1];
+                let len = (dx * dx + dy * dy).sqrt();
+                if len > 1e-4 {
+                    let nx = dx / len;
+                    let ny = dy / len;
+                    let tx = -ny;
+                    let ty = nx;
+                    self.report.kind = 1;
+                    self.report.stop = start;
+                    self.report.normal = [nx, ny, 0.0];
+                    self.report.from = [start[0] - tx, start[1] - ty, start[2]];
+                    self.report.to = [start[0] + tx, start[1] + ty, start[2]];
+                    self.report.detail = 1;
+                    self.report.face_normal = [nx, ny, 0.0];
+                    self.report.object = blocker_id;
+                }
+            }
+            return Ok(false);
+        }
+        Ok(true)
     }
 }

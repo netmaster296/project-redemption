@@ -106,6 +106,8 @@ pub struct CreateScreen {
     pub override_2da: String,
     logged: String,
     last_row_click: Option<(usize, std::time::Instant)>,
+    /// Locked recipe/item row index (persists across mouse movement toward Create / Break Down).
+    locked: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,8 +168,10 @@ impl CreateScreen {
         let break_desc = TextBox { list: p.get("LB_DESCRIPTIONINV").unwrap_or(0), label: create_desc.label };
         for list in [shop, inv] {
             if list != 0 {
-                // The constructor sets bit 5 of both lists' flags (the 0xa4 virtual with 1).
-                w.wbits(list + tsl_gui::obj::listbox::FLAGS, 0x20, 0x20)?;
+                // The constructor sets bit 5 of both lists' flags (the 0xa4 virtual with 1), and we set
+                // SELECT_ON_LEFT_CLICK (bit 0) so passive hover never steals the selected row.
+                let bits = 0x20 | tsl_gui::obj::listbox::SELECT_ON_LEFT_CLICK;
+                w.wbits(list + tsl_gui::obj::listbox::FLAGS, bits, bits)?;
             }
         }
         if shop != 0 {
@@ -218,6 +222,7 @@ impl CreateScreen {
             override_2da: String::new(),
             logged: String::new(),
             last_row_click: None,
+            locked: None,
         })
     }
 
@@ -364,8 +369,10 @@ impl CreateScreen {
         if !showing {
             return Ok(());
         }
+        self.locked = None;
         if count == 0 {
             gui_menu::select(w, list, -1)?;
+            self.sync_locked_highlight(w, None)?;
             for t in ["LBL_COST_VALUE", "LBL_STOCK_VALUE"] {
                 gui_menu::set_text(w, &self.p, t, b"")?;
             }
@@ -374,6 +381,24 @@ impl CreateScreen {
             }
         } else {
             gui_menu::select(w, list, 0)?;
+            self.sync_locked_highlight(w, Some(0))?;
+        }
+        Ok(())
+    }
+
+    fn active_index(&self, w: &mut MemWorld<ResHost>) -> Res<Option<usize>> {
+        let len = if self.create_view { self.recipes.len() } else { self.items.len() };
+        if let Some(i) = self.locked.filter(|&i| i < len) {
+            return Ok(Some(i));
+        }
+        self.selected_index(w)
+    }
+
+    fn sync_locked_highlight(&self, w: &mut MemWorld<ResHost>, locked: Option<usize>) -> Res<()> {
+        let entries = if self.create_view { &self.create_list.entries } else { &self.break_list.entries };
+        for (idx, &ctrl) in entries.iter().enumerate() {
+            let bit = if locked == Some(idx) { tsl_gui::obj::control::ACTIVE } else { 0 };
+            w.wbits(ctrl + tsl_gui::obj::control::FLAGS, tsl_gui::obj::control::ACTIVE, bit)?;
         }
         Ok(())
     }
@@ -522,17 +547,19 @@ impl CreateScreen {
     }
 
     fn do_break(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, id: u32) -> Res<()> {
-        let was = self.selected_index(w)?.unwrap_or(0);
+        let was = self.active_index(w)?.unwrap_or(0);
         play(w, 0xb);
         let Some(pays) = bench::break_down(cx.runner, self.bench, self.who(), id) else { return Ok(()) };
         cx.log.push(format!("create: broke an item down for {pays}; {} now {}", if self.bench == Bench::Components { "components" } else { "chemicals" }, bench::stock(cx.runner, self.bench, self.who())));
         self.fill_break(w, cx)?;
         let last = self.items.len().saturating_sub(1);
         if !self.items.is_empty() {
-            gui_menu::select(w, self.break_list.list, was.min(last) as i32)?;
+            let next = was.min(last);
+            gui_menu::select(w, self.break_list.list, next as i32)?;
+            self.sync_locked_highlight(w, Some(next))?;
         }
         self.show_stock(w, cx)?;
-        if let Some(i) = self.selected_index(w)? {
+        if let Some(i) = self.active_index(w)? {
             self.describe(w, cx, i)?;
         }
         Ok(())
@@ -579,7 +606,7 @@ impl CreateScreen {
     }
 
     fn accept(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<Act> {
-        if let Some(i) = self.selected_index(w)? {
+        if let Some(i) = self.active_index(w)? {
             if self.create_view { self.create_clicked(w, cx, i)? } else { self.break_clicked(w, cx, i)? }
         }
         Ok(Act::Done)
@@ -635,6 +662,8 @@ impl Screen for CreateScreen {
         self.create_view = true;
         self.message = None;
         self.action = None;
+        self.last_row_click = None;
+        self.locked = None;
         // virtual method: with the category 4 (the workbench) or 0.
         self.category = if self.bench == Bench::Components { 4 } else { 0 };
         self.filter = 0;
@@ -705,6 +734,8 @@ impl Screen for CreateScreen {
                 w.tcall(gui_menu::F_PANEL_HANDLE_INPUT, self.p.panel, &[event, 1])?;
                 w.reset_scratch();
                 if let Some(i) = self.selected_index(w)? {
+                    self.locked = Some(i);
+                    self.sync_locked_highlight(w, Some(i))?;
                     self.describe(w, cx, i)?;
                 }
                 Ok(Act::Done)
@@ -785,7 +816,9 @@ impl Screen for CreateScreen {
             let double_click = self
                 .last_row_click
                 .is_some_and(|(prev, at)| prev == i && now.duration_since(at) <= std::time::Duration::from_millis(450));
+            self.locked = Some(i);
             gui_menu::select(w, list, i as i32)?;
+            self.sync_locked_highlight(w, Some(i))?;
             self.describe(w, cx, i)?;
             if double_click {
                 self.last_row_click = None;
@@ -797,10 +830,18 @@ impl Screen for CreateScreen {
         Ok(Act::Done)
     }
 
-    fn hovered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {
-        let index = if self.create_view { self.create_list.index_of(c) } else { self.break_list.index_of(c) };
-        if let Some(i) = index {
-            self.describe(w, cx, i)?;
+    fn hovered(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut Ctx, _c: u32) -> Res<()> {
+        // Click-to-select only: passive hover never switches the selected recipe/item or description.
+        let keep = self.active_index(w)?;
+        self.sync_locked_highlight(w, keep)?;
+        Ok(())
+    }
+
+    fn left(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut Ctx, _c: u32) -> Res<()> {
+        if let Some(i) = self.active_index(w)? {
+            let list = if self.create_view { self.create_list.list } else { self.break_list.list };
+            gui_menu::select(w, list, i as i32)?;
+            self.sync_locked_highlight(w, Some(i))?;
         }
         Ok(())
     }
@@ -1363,5 +1404,80 @@ mod tests {
         trade.input(&mut w, &mut runner, &player, 0x39).unwrap();
         assert_eq!(gui_menu::selected(&mut w, list).unwrap(), at, "0x39 leaves the selection");
         assert_eq!(first, trade.create_screen().create_description(&mut w));
+    }
+
+    /// Live playtest regression test (Bug #3): Workbench Create AND Break Down lists MUST require
+    /// clicking to select — moving the mouse across other rows toward `BTN_Accept` never steals selection!
+    #[test]
+    fn create_and_breakdown_lists_click_to_select_never_hover_steal() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let game100 = game.join("saves").join("000101 - Game100");
+        let save = if game100.is_dir() {
+            game100
+        } else {
+            let fallback = std::path::PathBuf::from("__REDEMPTION_TEST_SAVES__/301NAR-party");
+            if !fallback.is_dir() {
+                return;
+            }
+            fallback
+        };
+        let mut w = crate::gui::Gui::world(&game, Some("301nar"), 1280, 720).expect("gui world");
+        let mut runner = menu_data::runner_for_save(&game, &save).expect("runner");
+        let player = menu_data::player_of(&mut runner);
+        let mut trade = crate::gui_trade::Trade::new(&mut w).expect("trade");
+        trade.open_create(&mut w, &mut runner, &player).expect("open create");
+
+        let extent = |w: &mut MemWorld<ResHost>, at: u32| [0, 1, 2, 3].map(|i| w.ri32(at + 4 + 4 * i).expect("extent"));
+        let row_center = |w: &mut MemWorld<ResHost>, panel: u32, list: u32, entry: u32| -> (i32, i32) {
+            let pe = extent(w, panel);
+            let ie = [0, 1, 2, 3].map(|i| w.ri32(list + tsl_gui::obj::listbox::INNER + 4 * i).expect("inner"));
+            let ee = extent(w, entry);
+            (pe[0] + ie[0] + ee[0] + ee[2] / 2, pe[1] + ie[1] + ee[1] + ee[3] / 2)
+        };
+        let move_to = |w: &mut MemWorld<ResHost>, r: &mut tsl_sim::script::Runner, tr: &mut crate::gui_trade::Trade, (x, y): (i32, i32)| {
+            let m = w.manager;
+            w.take_events();
+            w.tcall(crate::gui::F_MOUSE_MOVE, m, &[x as u32, y as u32]).expect("mouse move");
+            w.reset_scratch();
+            let ev = w.take_events();
+            tr.mouse_moved_with(w, r, &player, ev).expect("mouse_moved_with");
+        };
+        let click_at = |w: &mut MemWorld<ResHost>, r: &mut tsl_sim::script::Runner, tr: &mut crate::gui_trade::Trade, pt: (i32, i32)| {
+            move_to(w, r, tr, pt);
+            tr.click(w, r, &player, true).expect("down");
+            tr.click(w, r, &player, false).expect("up");
+        };
+
+        // 1. Create view: click row 1, then hover over row 0 -> selection MUST stay locked on row 1!
+        assert!(trade.create_screen().create_list.entries.len() >= 2, "need >= 2 recipes");
+        let panel = trade.create_screen().p.panel;
+        let shop_list = trade.create_screen().create_list.list;
+        let c0 = row_center(&mut w, panel, shop_list, trade.create_screen().create_list.entries[0]);
+        let c1 = row_center(&mut w, panel, shop_list, trade.create_screen().create_list.entries[1]);
+        move_to(&mut w, &mut runner, &mut trade, c1);
+        assert_eq!(gui_menu::selected(&mut w, shop_list).unwrap().map(|(i, _)| i), Some(0), "hover must NOT select recipe 1");
+        click_at(&mut w, &mut runner, &mut trade, c1);
+        assert_eq!(trade.create_screen().locked, Some(1));
+        assert_eq!(gui_menu::selected(&mut w, shop_list).unwrap().map(|(i, _)| i), Some(1));
+        let desc1 = trade.create_screen().create_description(&mut w);
+        move_to(&mut w, &mut runner, &mut trade, c0);
+        assert_eq!(trade.create_screen().locked, Some(1), "hovering recipe 0 must NOT steal selection from recipe 1");
+        assert_eq!(gui_menu::selected(&mut w, shop_list).unwrap().map(|(i, _)| i), Some(1));
+        assert_eq!(trade.create_screen().create_description(&mut w), desc1, "hovering recipe 0 must NOT overwrite description");
+
+        // 2. Break Down view: click row 1, then hover over row 0 -> selection MUST stay locked on row 1!
+        assert!(trade.click_tag(&mut w, &mut runner, &player, "BTN_Examine").unwrap());
+        if trade.create_screen().break_list.entries.len() >= 2 {
+            let inv_list = trade.create_screen().break_list.list;
+            let b0 = row_center(&mut w, panel, inv_list, trade.create_screen().break_list.entries[0]);
+            let b1 = row_center(&mut w, panel, inv_list, trade.create_screen().break_list.entries[1]);
+            move_to(&mut w, &mut runner, &mut trade, b1);
+            assert_eq!(gui_menu::selected(&mut w, inv_list).unwrap().map(|(i, _)| i), Some(0), "hover must NOT select breakdown item 1");
+            click_at(&mut w, &mut runner, &mut trade, b1);
+            assert_eq!(trade.create_screen().locked, Some(1));
+            move_to(&mut w, &mut runner, &mut trade, b0);
+            assert_eq!(trade.create_screen().locked, Some(1), "hovering breakdown item 0 must NOT steal selection from item 1");
+            assert_eq!(gui_menu::selected(&mut w, inv_list).unwrap().map(|(i, _)| i), Some(1));
+        }
     }
 }

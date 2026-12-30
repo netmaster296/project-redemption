@@ -42,6 +42,7 @@ mod tests {
             uv_scroll: None,
             flipbook: None,
             two_sided: false,
+            ..Default::default()
         }
     }
 

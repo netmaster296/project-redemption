@@ -43,6 +43,12 @@ pub trait ServerPeek {
     fn ground_height(&self, _point: [f32; 3]) -> Option<f32> {
         None
     }
+    /// The server object's authoritative `TemplateResRef` (e.g. `"pr_dist_rift"`, `"pr_holonet_kiosk"`,
+    /// `"pr_ring_screen"`, `"pr_swoop_paddock"`) when non-empty. Used so `--client messages` populates
+    /// `Placed::template` with the true template resref at `'A'` creation time instead of object `tag`.
+    fn template_resref(&self, _id: u32) -> Option<String> {
+        None
+    }
 }
 
 /// [`ServerPeek::creature_stats`]: what the dressing reads of a creature beyond its 'P' record.
@@ -156,5 +162,16 @@ impl ServerPeek for RunnerPeek<'_> {
     fn ground_height(&self, point: [f32; 3]) -> Option<f32> {
         self.runner.server.area.as_ref()?;
         Some(self.runner.compute_height(point))
+    }
+
+    fn template_resref(&self, id: u32) -> Option<String> {
+        match self.thing(id)? {
+            Thing::Placeable(p) => {
+                let end = p.template.iter().position(|&b| b == 0).unwrap_or(p.template.len());
+                let tpl = std::str::from_utf8(&p.template[..end]).ok()?.trim();
+                (!tpl.is_empty()).then(|| tpl.to_string())
+            }
+            _ => None,
+        }
     }
 }

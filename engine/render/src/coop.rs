@@ -62,6 +62,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long a download may go without a byte.
 const STALL_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// Default public community Master Lobby Directory (Cloudflare Worker, 45s TTL JSON phonebook).
+/// Game traffic remains 100% peer-to-peer over TCP `5121`; players can toggle LAN Only, set a
+/// password, or replace this URL with a self-hosted `redemption-lobby` instance at any time.
+pub const DEFAULT_DIRECTORY_URL: &str = "https://redemption-lobby.project-redemption.workers.dev";
+
 /// Configuration for hosting a co-op lobby.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostConfig {
@@ -84,7 +89,7 @@ impl Default for HostConfig {
             hotjoin: true,
             public_lobby: true,
             upnp: true,
-            directory_url: String::new(),
+            directory_url: DEFAULT_DIRECTORY_URL.to_string(),
             max_players: 3,
         }
     }
@@ -244,7 +249,7 @@ impl Default for Prefs {
             hotjoin: true,
             public_lobby: true,
             upnp: true,
-            directory_url: String::new(),
+            directory_url: DEFAULT_DIRECTORY_URL.to_string(),
             max_players: 3,
         }
     }

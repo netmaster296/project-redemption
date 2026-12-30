@@ -83,6 +83,7 @@ pub(crate) fn stop_space_music() {
 }
 
 pub(crate) fn stop_all_space_loops() {
+    crate::space_voice::stop_hk47();
     for ch in [SPC_CH_ENGINE, SPC_CH_BOOST, SPC_CH_ALERT, SPC_CH_LOCK] {
         crate::sound_calls::push(crate::sound_calls::Call::Loop2d {
             channel: ch,
@@ -869,6 +870,8 @@ pub struct FlightPadInput {
     pub force_reflex: bool,
     pub force_shield: bool,
     pub force_shockwave: bool,
+    /// `D-Pad Down` (when undetected / cloaked) or Keyboard `[H]` = Toggle Ebon Hawk Sensor-Masking Stealth Baffles!
+    pub toggle_stealth: bool,
     /// Optional tactical crew orders (keyboard F1-F4).
     pub turret_focus: bool,
     pub turret_pd: bool,
@@ -909,25 +912,25 @@ impl RadarZoom {
 
     pub fn range_m(self) -> f32 {
         match self {
-            Self::Nearby => 340.0,
-            Self::Middle => 720.0,
-            Self::FullMap => 1500.0,
+            Self::Nearby => 550.0,
+            Self::Middle => 1400.0,
+            Self::FullMap => 3200.0,
         }
     }
 
     pub fn screen_radius_px(self) -> f32 {
         match self {
             Self::Nearby => 74.0,
-            Self::Middle => 78.0,
-            Self::FullMap => 94.0,
+            Self::Middle => 80.0,
+            Self::FullMap => 96.0,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Nearby => "RADAR: NEAR 340M",
-            Self::Middle => "RADAR: MID 720M",
-            Self::FullMap => "RADAR: FULL MAP",
+            Self::Nearby => "RADAR: NEAR 550M",
+            Self::Middle => "RADAR: MID 1400M",
+            Self::FullMap => "RADAR: FULL 3.2KM",
         }
     }
 }
@@ -1026,11 +1029,11 @@ impl OrdnanceKind {
     }
     pub fn max_range(self) -> f32 {
         match self {
-            Self::Concussion => 680.0,
-            Self::ProtonTorpedo => 880.0,
-            Self::ClusterConcussion => 720.0,
-            Self::Qaam => 760.0,
-            Self::IonPulse => 640.0,
+            Self::Concussion => 820.0,
+            Self::ProtonTorpedo => 1150.0,
+            Self::ClusterConcussion => 860.0,
+            Self::Qaam => 920.0,
+            Self::IonPulse => 780.0,
         }
     }
 }
@@ -1057,6 +1060,261 @@ pub enum TargetId {
     FrigateHardpoint(usize, usize),
     /// Direct hull target of an Exchange Supply Frigate (Dark Side destruction / contraband plunder!).
     FrigateHull(usize),
+    /// Targetable bespoke mission setpiece node (Fuel Pocket, Gravity-Well Pylon, Capital Torpedo,
+    /// Kandosii Heat Vent, Hutt Sensor Buoy, Yacht Vault Clamp, EMP Cloak Relay, Stasis Mine,
+    /// Sith Resonance Obelisk, Repair Drone, or Exposed Reactor Core).
+    MissionNode(usize),
+}
+
+/// Identifies the bespoke gameplay mechanic active for each of the 9 missions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissionObjectiveKind {
+    TelosUmbilicalAmbush,       // Disarm frigates + flexible cockpit umbilical dock / arrest / flee / plunder
+    OnderonBlockadeBreak,       // Civil war IFF crossfire + Dxun atmospheric escape corridor
+    PeragusFuelChainSalvage,    // 6 Volatile Peragian fuel pockets + 3 Republic salvage barges
+    RepublicInterdictorBreak,   // 3 Gravity-well pylons + RNS Resolute jump charge + torpedo intercepts
+    DxunBasiliskTrenchTrial,    // Basilisk atmospheric drop-floor honor + Kandosii ventral trench run
+    NarShaddaaTransponderScan,  // Close-range freighter ID-scan + IGBC shell runner ledger heist
+    NalHuttaVaultHeist,         // 4 Hutt sensor buoys + 3 yacht belly vault clamps + extraction ring
+    ExchangeStealthCloakHunt,   // Cloaking Vision flagship + 3 EMP de-cloak relays + stasis web mines
+    UnknownRegionsBossSiege,    // 4-phase Centurion: obelisks -> beam sweep -> repair drones -> exposed core
+}
+
+impl MissionObjectiveKind {
+    pub fn for_mission(mission: StarfighterMission) -> Self {
+        match mission {
+            StarfighterMission::TelosExchangeAmbush => Self::TelosUmbilicalAmbush,
+            StarfighterMission::OnderonBlockade => Self::OnderonBlockadeBreak,
+            StarfighterMission::PeragusDebris => Self::PeragusFuelChainSalvage,
+            StarfighterMission::RepublicConvoyEscort => Self::RepublicInterdictorBreak,
+            StarfighterMission::DxunMandalorianRaid => Self::DxunBasiliskTrenchTrial,
+            StarfighterMission::NarShaddaaConvoy => Self::NarShaddaaTransponderScan,
+            StarfighterMission::NalHuttaYachtHeist => Self::NalHuttaVaultHeist,
+            StarfighterMission::ExchangeShadowFleet => Self::ExchangeStealthCloakHunt,
+            StarfighterMission::UnknownRegionsVanguard => Self::UnknownRegionsBossSiege,
+        }
+    }
+
+    pub fn hud_title(self) -> &'static str {
+        match self {
+            Self::TelosUmbilicalAmbush => "TSF TELOS AMBUSH",
+            Self::OnderonBlockadeBreak => "ONDERON BLOCKADE",
+            Self::PeragusFuelChainSalvage => "PERAGUS FUEL SALVAGE",
+            Self::RepublicInterdictorBreak => "INTERDICTOR BREAKOUT",
+            Self::DxunBasiliskTrenchTrial => "DXUN WAR TRIAL",
+            Self::NarShaddaaTransponderScan => "IGBC TRANSPONDER SCAN",
+            Self::NalHuttaVaultHeist => "HUTT YACHT VAULT HEIST",
+            Self::ExchangeStealthCloakHunt => "VISION CLOAK HUNT",
+            Self::UnknownRegionsBossSiege => "CENTURION BOSS SIEGE",
+        }
+    }
+}
+
+/// Compact deterministic summary emitted when a space sortie concludes, consumed by
+/// `space_boarding.rs`, `space_quests.rs`, `phase_d_arcade.rs`, and `playsim.rs`.
+#[derive(Clone, Debug)]
+pub struct SortieOutcomeSummary {
+    pub mission: StarfighterMission,
+    pub won: bool,
+    pub score: u32,
+    pub bounty_credits: u32,
+    pub loot_credits: u32,
+    pub dark_side_points: u16,
+    pub ace_killed: bool,
+    pub escaped_to_dxun: bool,
+    pub ambush_resolution: AmbushResolution,
+    pub umbilical_docked: bool,
+    /// Mission-specific primary counter (e.g. barges tagged, transports saved, honor score,
+    /// freighters scanned, vault pods collected, relays shattered, boss phase reached).
+    pub objective_metric: u32,
+    pub objective_metric_max: u32,
+    pub objective_grade_note: String,
+}
+
+/// Tells `phase_d_arcade.rs` and `playsim.rs` what interactive scene follows space combat.
+#[derive(Clone, Debug)]
+pub enum PostSortieHandoff {
+    /// Player defeated or aborted; show standard debrief/retry.
+    DebriefOnly,
+    /// Flexible Boarding Umbilical locked onto hostile cockpit -> launch `space_boarding.rs`!
+    BoardingModule {
+        mission: StarfighterMission,
+        frigate_name: &'static str,
+        sortie: SortieOutcomeSummary,
+    },
+    /// Mission resolved in space -> launch questgiver ending dialogue / aftermath scene in `space_quests.rs`!
+    QuestgiverEnding {
+        mission: StarfighterMission,
+        sortie: SortieOutcomeSummary,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissionNodeKind {
+    FuelPocket,
+    GravityWellPylon,
+    CapitalTorpedo,
+    KandosiiHeatVent,
+    HuttSensorBuoy,
+    YachtVaultClamp,
+    CloakRelay,
+    StasisMine,
+    ResonanceObelisk,
+    SithRepairDrone,
+    ExposedReactorCore,
+}
+
+impl MissionNodeKind {
+    pub fn class_and_role(self) -> (&'static str, &'static str) {
+        match self {
+            Self::FuelPocket => ("VOLATILE PERAGIAN POCKET", "CHAIN-BLAST HAZARD"),
+            Self::GravityWellPylon => ("INTERDICTOR WELL PYLON", "GRAVITY PROJECTOR"),
+            Self::CapitalTorpedo => ("HEAVY PROTON TORPEDO", "INTERCEPT THREAT"),
+            Self::KandosiiHeatVent => ("KANDOSII VENTRAL VENT", "TRENCH CAPACITOR"),
+            Self::HuttSensorBuoy => ("HUTT CUSTOMS SENSOR BUOY", "RADAR SWEEP NODE"),
+            Self::YachtVaultClamp => ("YACHT BELLY VAULT CLAMP", "BOND LOCK CLAMP"),
+            Self::CloakRelay => ("EXCHANGE CLOAK SATELLITE", "EMP DE-CLOAK RELAY"),
+            Self::StasisMine => ("STASIS WEB TRACTOR MINE", "DRAG HAZARD"),
+            Self::ResonanceObelisk => ("SITH RESONANCE OBELISK", "PHASE-LOCK NODE"),
+            Self::SithRepairDrone => ("SITH HULL REPAIR DRONE", "DREADNOUGHT REPAIR"),
+            Self::ExposedReactorCore => ("HYPERMATTER REACTOR CORE", "CRITICAL WEAKPOINT"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MissionNode {
+    pub id: usize,
+    pub kind: MissionNodeKind,
+    pub label: &'static str,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub anchor_enemy: Option<usize>,
+    pub anchor_capital: bool,
+    pub local_offset: Vec3,
+    pub orbit_angle: f32,
+    pub orbit_radius: f32,
+    pub orbit_speed: f32,
+    pub radius: f32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub shield: f32,
+    pub max_shield: f32,
+    pub alive: bool,
+    /// For CapitalTorpedo: None = RNS Resolute flagship, Some(i) = friendly relief transport enemy index.
+    pub target_ship: Option<usize>,
+    /// For HuttSensorBuoy: sweep alert accumulation (0.0..=1.0).
+    pub sweep_progress: f32,
+}
+
+/// Mission 3 (PeragusDebris): Drifting Republic Fuel Barge waiting for a Telos Jump Beacon lock!
+#[derive(Clone, Debug)]
+pub struct SalvageBarge {
+    pub id: usize,
+    pub name: &'static str,
+    pub(crate) model: SpaceModelId,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub orient: Quat,
+    pub hull: f32,
+    pub max_hull: f32,
+    pub tag_progress: f32,
+    pub tagged: bool,
+    pub jumped_safe: bool,
+    pub destroyed: bool,
+}
+
+/// Mission 6 (NarShaddaaConvoy): Disguised orbital freighter requiring close-range Transponder Scan!
+#[derive(Clone, Debug)]
+pub struct TransponderScanEntry {
+    pub enemy_idx: usize,
+    pub is_shell_runner: bool,
+    pub scan_progress: f32,
+    pub scanned: bool,
+    pub disabled_for_boarding: bool,
+}
+
+/// Collectible mission cargo pod (Encrypted IGBC Ledger Pod / Telos Fuel Bearer-Bond Pod).
+#[derive(Clone, Debug)]
+pub struct MissionCargoPod {
+    pub label: &'static str,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub rot: f32,
+    pub value_cr: u32,
+    pub collected: bool,
+    pub color: [f32; 3],
+}
+
+/// Per-mission interactive setpiece & objective state backing all 9 `MissionObjectiveKind`s.
+#[derive(Clone, Debug, Default)]
+pub struct MissionObjectiveState {
+    pub nodes: Vec<MissionNode>,
+    // Flexible Boarding Umbilical (Telos flagship + Nar Shaddaa Ledger-1 / Nal Hutta Gilded Tithe optional)
+    pub umbilical_installed: bool,
+    pub umbilical_docked: bool,
+    pub boarded_frigate_name: Option<&'static str>,
+    pub optional_board_target_enemy: Option<usize>,
+    pub optional_board_progress: f32,
+    pub optional_board_frigate_name: Option<&'static str>,
+
+    // Mission 2 (OnderonBlockade): Orbital IFF Jammer cleared when Capt. Tarkan Vex falls
+    pub onderon_jammer_cleared: bool,
+
+    // Mission 3 (PeragusDebris): Fuel Pockets & Republic Fuel Barges
+    pub salvage_barges: Vec<SalvageBarge>,
+    pub fuel_pockets_detonated: u32,
+    pub fuel_chain_kills: u32,
+
+    // Mission 4 (RepublicConvoyEscort): RNS Resolute Jump Charge & Shootable Capital Torpedoes
+    pub jump_charge_pct: f32,
+    pub torpedoes_intercepted: u32,
+    pub torpedo_spawn_cd: f32,
+    pub transports_initial: u32,
+
+    // Mission 5 (DxunMandalorianRaid): Basilisk Drop-Floor Honor & Kandosii Ventral Trench
+    pub drop_floor_y: f32,
+    pub honor_score: u32,
+    pub basilisks_intercepted: u32,
+    pub basilisks_landed: u32,
+    pub kandosii_vents_tagged: u32,
+    pub kandosii_dorsal_armored: bool,
+
+    // Mission 6 (NarShaddaaConvoy): Transponder ID-Scan & IGBC Ledger
+    pub scan_targets: Vec<TransponderScanEntry>,
+    pub refugees_harmed: u32,
+    pub ledger_pod_spawned: bool,
+    pub ledger_extracted: bool,
+
+    // Mission 7 (NalHuttaYachtHeist): Sensor Buoys, Belly Vault Clamps, Extraction Ring
+    pub buoys_silenced: u32,
+    pub buoy_alarm_triggered: bool,
+    pub clamps_popped: u32,
+    pub bonds_collected: u32,
+    pub extraction_ring: Option<(Vec3, f32)>,
+    pub extraction_progress: f32,
+    pub extracted_clean: bool,
+
+    // Mission 8 (ExchangeShadowFleet): Stygium Cloaking Vision + EMP Relays + Stasis Web Mines
+    pub vision_cloaked: bool,
+    pub vision_cloak_cycle_t: f32,
+    pub vision_exposed_timer: f32,
+    pub relays_destroyed: u32,
+    pub stasis_drag_timer: f32,
+    pub stasis_mine_spawn_cd: f32,
+
+    // Mission 9 (UnknownRegionsVanguard): 4-Phase Centurion Siege
+    pub obelisks_shattered: u32,
+    pub beam_cycle_t: f32,
+    pub beam_charging: bool,
+    pub beam_firing: bool,
+    pub beam_dir: Vec3,
+    pub repair_drones_spawned: bool,
+    pub repair_drones_killed: u32,
+    pub boss_core_exposed: bool,
+
+    // Shared collectible mission pods (IGBC Ledger / Telos Fuel Bearer-Bonds)
+    pub cargo_pods: Vec<MissionCargoPod>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1210,10 +1468,69 @@ impl EnemyClass {
             | Self::ExchangeFighter => 6.6,
         }
     }
+
+    /// Canonical Star Wars 3951 BBY ship class / model name shown on the targeting reticle & Target ID datapad.
+    pub fn model_name(self, mission: StarfighterMission) -> &'static str {
+        match self {
+            Self::SithInterceptor => {
+                if mission == StarfighterMission::OnderonBlockade {
+                    "S-100 STINGER STARFIGHTER"
+                } else {
+                    "SITH MK-VI INTERCEPTOR"
+                }
+            }
+            Self::SithAce => {
+                if mission == StarfighterMission::OnderonBlockade {
+                    "S-250 CHELA-CLASS ACE"
+                } else {
+                    "SITH ELITE INTERCEPTOR"
+                }
+            }
+            Self::HeavyGunship => "HERALD-CLASS GUNSHIP",
+            Self::MandoDavaab => "DAVAAB-TYPE STARFIGHTER",
+            Self::MandoBasilisk => "BASILISK WAR DROID",
+            Self::MandoJehaveyir => "JEHAVEY'IR ASSAULT FRIGATE",
+            Self::HuttFighter => "VAKSAI CARTEL FIGHTER",
+            Self::HuttYacht => "MINSTREL LUXURY YACHT",
+            Self::ExchangeFighter => "EXCHANGE ENFORCER FIGHTER",
+            Self::ExchangeYacht => "VISION STEALTH YACHT",
+            Self::ForayBlockadeRunner => "FORAY BLOCKADE RUNNER",
+            Self::InexpugnableCarrier => "INEXPUGNABLE CARRIER",
+            Self::DynamicFreighter => "DYNAMIC-CLASS FREIGHTER",
+            Self::BulkCargoHauler => "CLASS-VI BULK HAULER",
+            Self::LethiskFreighter => "LETHISK ARMED FREIGHTER",
+            Self::MinisterLiner => "MINISTRY ORBITAL SHUTTLE",
+            Self::HoloNetCommsShip => "HOLONET COMMS RELAY",
+            Self::Kt400Carrier => "KT-400 MILITARY CARRIER",
+            Self::TibannaTanker => "TIBANNA-IX FUEL TANKER",
+        }
+    }
+
+    /// Concise tactical role tag for instant reticle threat identification.
+    pub fn role_tag(self) -> &'static str {
+        match self {
+            Self::SithInterceptor | Self::MandoDavaab | Self::HuttFighter | Self::ExchangeFighter => "INTERCEPTOR",
+            Self::SithAce => "ELITE ACE",
+            Self::HeavyGunship => "HEAVY GUNSHIP",
+            Self::MandoBasilisk => "WAR DROID",
+            Self::MandoJehaveyir | Self::ForayBlockadeRunner => "ASSAULT FRIGATE",
+            Self::InexpugnableCarrier => "COMMAND CARRIER",
+            Self::HuttYacht => "LUXURY YACHT",
+            Self::ExchangeYacht => "STEALTH YACHT",
+            Self::LethiskFreighter => "ARMED FREIGHTER",
+            Self::DynamicFreighter | Self::BulkCargoHauler => "CARGO FREIGHTER",
+            Self::Kt400Carrier => "DROID CARRIER",
+            Self::TibannaTanker => "FUEL TANKER",
+            Self::HoloNetCommsShip => "COMMS RELAY",
+            Self::MinisterLiner => "PASSENGER SHUTTLE",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AiBehavior {
+    /// Undetected orbital patrol loop before the Ebon Hawk breaks stealth or enters sensor sweep range.
+    Patrol,
     Intercept,
     AttackRun,
     HighGBreak,
@@ -1304,9 +1621,165 @@ pub struct CapitalSubsystem {
     pub alive: bool,
 }
 
+/// 1 regular CM-3 Concussion Missile deals 95 dmg (2 hits down standard 170-188 EHP fighters).
+pub const CM3_MISSILE_DAMAGE: f32 = 95.0;
+/// 1 S-4 Quad-Lock Cluster Concussion sub-munition deals 195 dmg (1-shots standard 170-188 EHP
+/// fighters while Heavy Gunships, Basilisks, Named Aces, and Capitals still require multiple hits!).
+pub const CLUSTER_MISSILE_DAMAGE: f32 = 195.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapitalHullShape {
+    /// Standard multi-volume prow-tapered cruiser / dreadnought fuselage + bridge + stern.
+    Standard,
+    /// *Inexpugnable*-class Tactical Command Carrier (`inexpugnable_carrier.glb`): huge circular
+    /// hollow ring (`r_in=54m, r_out=74m`), central command sphere (`r=18.5m`), cross-spoke & aft
+    /// spine — leaving 3 colossal open fly-through holes!
+    InexpugnableRing,
+    /// *Swiftsure*-class Republic Battleship (`republic_battleship.glb`): twin forward hangar
+    /// prongs flanking an open central starfighter launch canyon (`|x|<10.5m, y>1.0m, z in -114..-42`)!
+    TwinProngCanyon,
+}
+
+#[inline]
+fn obb_local_collision(loc: Vec3, bc: Vec3, bh: Vec3, radius: f32) -> Option<(Vec3, f32)> {
+    let rel = loc - bc;
+    let clamped = rel.clamp(-bh, bh);
+    let diff = rel - clamped;
+    let dist_sq = diff.length_squared();
+    if dist_sq >= radius * radius {
+        return None;
+    }
+    if dist_sq > 1e-6 {
+        let d = dist_sq.sqrt();
+        Some((diff / d, radius - d))
+    } else {
+        let dx = bh.x - rel.x.abs();
+        let dy = bh.y - rel.y.abs();
+        let dz = bh.z - rel.z.abs();
+        if dx <= dy && dx <= dz {
+            Some((Vec3::new(if rel.x >= 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0), radius + dx))
+        } else if dy <= dz {
+            Some((Vec3::new(0.0, if rel.y >= 0.0 { 1.0 } else { -1.0 }, 0.0), radius + dy))
+        } else {
+            Some((Vec3::new(0.0, 0.0, if rel.z >= 0.0 { 1.0 } else { -1.0 }), radius + dz))
+        }
+    }
+}
+
+/// Exact hollow-ring + central sphere + spokes local-space collision matching `inexpugnable_carrier.glb`!
+/// Leaves the giant forward semicircular hole (`r_xz < 54m, z < -9m`) AND both aft quarter holes
+/// (`r_xz < 54m, z > +9m, |x| > 11.5m`) 100% open to fly cleanly through!
+fn inexpugnable_ring_local_collision(loc: Vec3, radius: f32) -> Option<(Vec3, f32)> {
+    let mut best: Option<(Vec3, f32)> = None;
+    let mut consider = |hit: Option<(Vec3, f32)>| {
+        if let Some((n, pen)) = hit
+            && best.is_none_or(|(_, bp)| pen > bp)
+        {
+            best = Some((n, pen));
+        }
+    };
+
+    // 1. Hollow Annular Command Ring (`r_in = 54.0 m`, `r_out = 74.0 m`, `hy ~ 8.4..9.8 m`)
+    let r_xz = (loc.x * loc.x + loc.z * loc.z).sqrt();
+    let hy = 8.4 + (loc.z / 74.0).clamp(0.0, 1.0) * 1.4;
+    if r_xz >= 54.0 - radius && r_xz <= 74.0 + radius && loc.y.abs() <= hy + radius {
+        let rad_dir = if r_xz > 1e-4 {
+            Vec3::new(loc.x / r_xz, 0.0, loc.z / r_xz)
+        } else {
+            Vec3::X
+        };
+        if r_xz >= 54.0 && r_xz <= 74.0 && loc.y.abs() <= hy {
+            // Strictly inside solid ring wall: push out along nearest face (inner wall, outer wall, or top/bottom)
+            let d_in = r_xz - 54.0;
+            let d_out = 74.0 - r_xz;
+            let d_y = hy - loc.y.abs();
+            if d_in <= d_out && d_in <= d_y {
+                consider(Some((-rad_dir, radius + d_in)));
+            } else if d_out <= d_y {
+                consider(Some((rad_dir, radius + d_out)));
+            } else {
+                consider(Some((Vec3::new(0.0, if loc.y >= 0.0 { 1.0 } else { -1.0 }, 0.0), radius + d_y)));
+            }
+        } else {
+            let r_c = r_xz.clamp(54.0, 74.0);
+            let p_ring = Vec3::new(rad_dir.x * r_c, loc.y.clamp(-hy, hy), rad_dir.z * r_c);
+            let diff = loc - p_ring;
+            let dsq = diff.length_squared();
+            if dsq < radius * radius {
+                let d = dsq.sqrt();
+                let n = if d > 1e-4 { diff / d } else { Vec3::Y };
+                consider(Some((n, radius - d)));
+            }
+        }
+    }
+
+    // 2. Central Spherical Tactical Command Core (`(0, 2, 0)`, `r = 18.5 m`)
+    let s_diff = loc - Vec3::new(0.0, 2.0, 0.0);
+    let s_min = 18.5 + radius;
+    let s_dsq = s_diff.length_squared();
+    if s_dsq < s_min * s_min {
+        let d = s_dsq.sqrt();
+        let n = if d > 1e-4 { s_diff / d } else { Vec3::Y };
+        consider(Some((n, s_min - d)));
+    }
+
+    // 3. Internal Structural Spokes, Prow Bumper, Aft Command Tower & Stern Engine Block
+    let boxes: [(Vec3, Vec3); 5] = [
+        // Transverse cross-spoke (`X = -54..+54`, leaves forward `z < -8.8` & aft `z > +8.8` wide open!)
+        (Vec3::new(0.0, 0.0, 0.0), Vec3::new(54.0, 5.2, 8.8)),
+        // Aft fore-aft spine ONLY (`z = +18..+66`; forward `-Z` crescent stays 100% open!)
+        (Vec3::new(0.0, 0.0, 38.0), Vec3::new(11.5, 6.2, 28.0)),
+        // Aft elevated command tower
+        (Vec3::new(0.0, 14.5, 64.0), Vec3::new(16.5, 6.8, 11.5)),
+        // Forward armored prow bumper
+        (Vec3::new(0.0, 0.0, -68.0), Vec3::new(22.0, 8.8, 9.5)),
+        // Stern quad engine manifold
+        (Vec3::new(0.0, 0.0, 81.0), Vec3::new(22.0, 9.5, 8.0)),
+    ];
+    for (bc, bh) in boxes {
+        consider(obb_local_collision(loc, bc, bh, radius));
+    }
+    best
+}
+
+/// Returns true when local point `loc` sits cleanly inside one of the *Inexpugnable* carrier's
+/// open circular ring holes (without touching the ring wall, central sphere, or spokes)!
+#[inline]
+fn is_inside_inexpugnable_hole(loc: Vec3, radius: f32) -> bool {
+    let r_xz = (loc.x * loc.x + loc.z * loc.z).sqrt();
+    r_xz < 52.0 && loc.y.abs() < 15.0 && inexpugnable_ring_local_collision(loc, radius).is_none()
+}
+
+/// Exact multi-volume collision for *Swiftsure*-class Republic Battleship (`republic_battleship.glb`),
+/// keeping the open central starfighter launch canyon between its twin forward bow prongs flyable!
+fn twin_prong_canyon_local_collision(loc: Vec3, radius: f32) -> Option<(Vec3, f32)> {
+    let boxes: [(Vec3, Vec3); 5] = [
+        // Aft armored main battle-hull (`z = -42..+98`)
+        (Vec3::new(0.0, 0.5, 28.0), Vec3::new(42.0, 15.5, 70.0)),
+        // Port forward hangar prong (`x = -31.5..-8.5, z = -114..-38`)
+        (Vec3::new(-20.0, 0.0, -76.0), Vec3::new(11.5, 11.5, 38.0)),
+        // Starboard forward hangar prong (`x = +8.5..+31.5, z = -114..-38`)
+        (Vec3::new(20.0, 0.0, -76.0), Vec3::new(11.5, 11.5, 38.0)),
+        // Recessed central launch canyon floor (`y <= -1.2`, leaving the open `y >= +5.8` canyon flyable!)
+        (Vec3::new(0.0, -5.2, -72.0), Vec3::new(10.5, 4.0, 34.0)),
+        // Dorsal bridge citadel & tower
+        (Vec3::new(0.0, 27.0, 44.0), Vec3::new(19.0, 14.0, 28.0)),
+    ];
+    let mut best: Option<(Vec3, f32)> = None;
+    for (bc, bh) in boxes {
+        if let Some((n, pen)) = obb_local_collision(loc, bc, bh, radius)
+            && best.is_none_or(|(_, bp)| pen > bp)
+        {
+            best = Some((n, pen));
+        }
+    }
+    best
+}
+
 #[derive(Clone, Debug)]
 pub struct CapitalWarship {
     pub name: &'static str,
+    pub hull_shape: CapitalHullShape,
     pub iff: ShipIff,
     pub attacked_by_player: bool,
     pub pos: Vec3,
@@ -1328,6 +1801,26 @@ pub struct CapitalWarship {
 }
 
 impl CapitalWarship {
+    pub fn class_name(&self) -> &'static str {
+        if self.name.contains("CENTURION") {
+            "CENTURION-CLASS DREADNOUGHT"
+        } else if self.name.contains("KANDOSII") {
+            "KANDOSII-TYPE DREADNOUGHT"
+        } else if self.name.contains("HAMMERHEAD") {
+            "HAMMERHEAD-CLASS CRUISER"
+        } else if self.name.contains("CHELANDION") {
+            "CHELANDION-CLASS CRUISER"
+        } else if self.name.contains("SWIFTSURE") {
+            "SWIFTSURE-CLASS BATTLESHIP"
+        } else if self.name.contains("VISION") {
+            "STEALTH COMMAND YACHT"
+        } else if self.name.contains("CARRIER") {
+            "INEXPUGNABLE HEAVY CARRIER"
+        } else {
+            "INTERDICTOR SALVAGE CRUISER"
+        }
+    }
+
     pub fn subsystem_world_pos(&self, idx: usize) -> Vec3 {
         self.pos + self.orient * self.subsystems[idx].local_offset
     }
@@ -1338,62 +1831,48 @@ impl CapitalWarship {
             .any(|s| s.alive && s.kind == SubsystemKind::ShieldGenerator)
     }
 
-    /// Exact multi-volume oriented hull collision test against the Capital Warship's armored fuselage
-    /// and dorsal command bridge superstructure. Returns `Some((world_outward_normal, penetration_depth))`
-    /// whenever a sphere at `world_pt` with `radius` contacts or penetrates the warship.
+    /// Exact multi-volume oriented hull collision test against the Capital Warship's armored fuselage,
+    /// hollow circular command ring (`InexpugnableRing`), twin-prong canyon (`TwinProngCanyon`), or
+    /// dorsal command bridge superstructure. Returns `Some((world_outward_normal, penetration_depth))`
+    /// whenever a sphere at `world_pt` with `radius` contacts or penetrates solid armor — returning
+    /// `None` inside open fly-through ring holes and bow launch canyons!
     pub fn closest_hull_collision(&self, world_pt: Vec3, radius: f32) -> Option<(Vec3, f32)> {
         if self.destroyed {
             return None;
         }
         let inv_q = self.orient.inverse();
         let loc = inv_q * (world_pt - self.pos);
-        let hl = self.length * 0.5;
-        let hw = self.width * 0.5;
-        let hh = self.height * 0.5;
 
-        // Tapered prow check: narrow half-width smoothly toward the forward tip (-hl) so near-misses past
-        // the sharp spearhead bow never collide with empty air!
-        let prow_t = ((loc.z + hl) / (self.length * 0.48)).clamp(0.22, 1.0);
-        let boxes: [(Vec3, Vec3); 3] = [
-            // 1. Primary sculpted armored fuselage (prow-tapered)
-            (Vec3::new(0.0, 0.0, 0.0), Vec3::new(hw * prow_t, hh * 0.62, hl * 0.92)),
-            // 2. Dorsal stepped superstructure & command bridge tower
-            (Vec3::new(0.0, hh * 0.85, hl * 0.20), Vec3::new(hw * 0.44, hh * 0.55, hl * 0.24)),
-            // 3. Stern engine manifold & aft engineering block
-            (Vec3::new(0.0, 0.0, hl * 0.68), Vec3::new(hw * 0.68, hh * 0.46, hl * 0.22)),
-        ];
-
-        let mut best: Option<(Vec3, f32)> = None;
-        for (bc, bh) in boxes {
-            let rel = loc - bc;
-            let clamped = rel.clamp(-bh, bh);
-            let diff = rel - clamped;
-            let dist_sq = diff.length_squared();
-            if dist_sq >= radius * radius {
-                continue;
-            }
-            let (loc_n, pen) = if dist_sq > 1e-6 {
-                let d = dist_sq.sqrt();
-                (diff / d, radius - d)
-            } else {
-                // Center is strictly inside the box: push out along nearest face!
-                let dx = bh.x - rel.x.abs();
-                let dy = bh.y - rel.y.abs();
-                let dz = bh.z - rel.z.abs();
-                if dx <= dy && dx <= dz {
-                    (Vec3::new(if rel.x >= 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0), radius + dx)
-                } else if dy <= dz {
-                    (Vec3::new(0.0, if rel.y >= 0.0 { 1.0 } else { -1.0 }, 0.0), radius + dy)
-                } else {
-                    (Vec3::new(0.0, 0.0, if rel.z >= 0.0 { 1.0 } else { -1.0 }), radius + dz)
+        let local_hit = match self.hull_shape {
+            CapitalHullShape::InexpugnableRing => inexpugnable_ring_local_collision(loc, radius),
+            CapitalHullShape::TwinProngCanyon => twin_prong_canyon_local_collision(loc, radius),
+            CapitalHullShape::Standard => {
+                let hl = self.length * 0.5;
+                let hw = self.width * 0.5;
+                let hh = self.height * 0.5;
+                // Tapered prow check: narrow half-width smoothly toward the forward tip (-hl) so near-misses past
+                // the sharp spearhead bow never collide with empty air!
+                let prow_t = ((loc.z + hl) / (self.length * 0.48)).clamp(0.22, 1.0);
+                let boxes: [(Vec3, Vec3); 3] = [
+                    // 1. Primary sculpted armored fuselage (prow-tapered)
+                    (Vec3::new(0.0, 0.0, 0.0), Vec3::new(hw * prow_t, hh * 0.62, hl * 0.92)),
+                    // 2. Dorsal stepped superstructure & command bridge tower
+                    (Vec3::new(0.0, hh * 0.85, hl * 0.20), Vec3::new(hw * 0.44, hh * 0.55, hl * 0.24)),
+                    // 3. Stern engine manifold & aft engineering block
+                    (Vec3::new(0.0, 0.0, hl * 0.68), Vec3::new(hw * 0.68, hh * 0.46, hl * 0.22)),
+                ];
+                let mut best: Option<(Vec3, f32)> = None;
+                for (bc, bh) in boxes {
+                    if let Some((n, pen)) = obb_local_collision(loc, bc, bh, radius)
+                        && best.is_none_or(|(_, bp)| pen > bp)
+                    {
+                        best = Some((n, pen));
+                    }
                 }
-            };
-            if best.is_none_or(|(_, bp)| pen > bp) {
-                let wn = (self.orient * loc_n).normalize_or_zero();
-                best = Some((wn, pen));
+                best
             }
-        }
-        best
+        };
+        local_hit.map(|(loc_n, pen)| ((self.orient * loc_n).normalize_or_zero(), pen))
     }
 }
 
@@ -1955,8 +2434,8 @@ const OUTRO_DURATION_S: f32 = 3.4;
 const OUTRO_SKIP_AFTER_S: f32 = 1.1;
 const FADE_OUT_DURATION_S: f32 = 0.85;
 
-const BOLT_SPEED_PLAYER: f32 = 720.0;
-const BOLT_SPEED_ENEMY: f32 = 215.0;
+const BOLT_SPEED_PLAYER: f32 = 840.0;
+const BOLT_SPEED_ENEMY: f32 = 310.0;
 
 /// Automatic per-sortie playtest telemetry writer (`logs/space_<mission>_<unix_ts>.log`).
 /// Captures asset load time, controller/keyboard target & weapon events, ordnance hits/evades,
@@ -2136,6 +2615,12 @@ pub struct StarfighterState {
     pub shield_quads: [f32; 4],
     pub shield_quad_flash: [f32; 4],
     pub shield_regen_delay: f32,
+    /// Brief 0.42s shield-collapse shock buffer so a simultaneous burst never insta-deletes hull in 1 frame!
+    pub hull_grace_timer: f32,
+    /// Global enemy missile launch stagger (3.4s) & volley slot budget so the player always has a fair dodge window!
+    pub enemy_missile_stagger_cd: f32,
+    pub enemy_volley_cd: f32,
+    pub incoming_lock_warning_s: f32,
     pub force: f32,
     pub reflex_timer: f32,
     pub shield_boost_timer: f32,
@@ -2169,6 +2654,10 @@ pub struct StarfighterState {
     pub incoming_missile_alert: bool,
     pub missiles_evaded: u32,
     pub evade_banner_timer: f32,
+    /// Count of clean Ace Combat "THREADED THE NEEDLE!" fly-throughs through capital ring holes / canyons!
+    pub needle_threads: u16,
+    needle_thread_cd: f32,
+    needle_prev_inside: bool,
     pub in_cloud_cover: bool,
     pub cloud_lightning_flash: f32,
     pending_cluster: Vec<PendingClusterShot>,
@@ -2220,6 +2709,24 @@ pub struct StarfighterState {
     pub boarding_lock_progress: f32,
     pub convoy_morale_broken: bool,
 
+    // Multi-Wave Mission Pacing & Multi-Phase Boss Siege Director
+    pub wave_index: u8,
+    pub total_waves: u8,
+    pub wave_spawn_delay: f32,
+    pub boss_phase: u8,
+    pub total_boss_phases: u8,
+
+    // Per-Mission Unique Objective & Setpiece State (all 9 missions!)
+    pub mission_obj: MissionObjectiveState,
+
+    // Ebon Hawk Smuggler Sensor-Masking Stealth Baffles (High Risk / High Reward!)
+    pub stealth_active: bool,
+    pub player_detected: bool,
+    pub detection_meter: f32,
+    pub stealth_ambush_timer: f32,
+    pub ambush_strike_ready: bool,
+    pub stealth_toggle_cd: f32,
+
     // Entities & Environment
     pub enemies: Vec<EnemyCraft>,
     pub capital: CapitalWarship,
@@ -2251,6 +2758,7 @@ pub struct StarfighterState {
     prev_keys: HashSet<KeyCode>,
     prev_rmb: bool,
     live_audio: bool,
+    pub gauntlet_progress: Option<(usize, usize)>,
     playtest_log: Option<SpacePlaytestLog>,
 }
 
@@ -2308,7 +2816,11 @@ impl StarfighterState {
         loadout: SpaceLoadout,
         campaign_segment: Option<SpaceTurretSegment>,
     ) -> Self {
-        Self::new_with_loadout(mission, loadout, campaign_segment, true)
+        let sf = Self::new_with_loadout(mission, loadout, campaign_segment, true);
+        if sf.loadout.hk47_assembled {
+            crate::space_voice::play_hk47(crate::space_voice::Hk47Cue::TurretOnline);
+        }
+        sf
     }
 
     pub fn new_with_loadout(
@@ -2325,7 +2837,8 @@ impl StarfighterState {
         let init_spd = loadout.cruise_speed_mps() * 0.88;
         let capital = Self::build_capital(mission);
         let supply_frigates = Self::spawn_supply_frigates(mission);
-        let enemies = Self::spawn_enemies(mission);
+        let mut enemies = Self::spawn_enemies(mission);
+        let mission_obj = Self::build_mission_objectives(mission, &capital, &mut enemies);
         // On Onderon & Telos TSF Ambush, the Ebon Hawk operates solo without extra Republic wingmen!
         let wingmen = if matches!(
             mission,
@@ -2429,6 +2942,10 @@ impl StarfighterState {
             shield_quads: [max_quad_shield; 4],
             shield_quad_flash: [0.0; 4],
             shield_regen_delay: 0.0,
+            hull_grace_timer: 0.0,
+            enemy_missile_stagger_cd: 2.5,
+            enemy_volley_cd: 0.0,
+            incoming_lock_warning_s: 0.0,
             force: 100.0,
             reflex_timer: 0.0,
             shield_boost_timer: 0.0,
@@ -2457,6 +2974,9 @@ impl StarfighterState {
             incoming_missile_alert: false,
             missiles_evaded: 0,
             evade_banner_timer: 0.0,
+            needle_threads: 0,
+            needle_thread_cd: 0.0,
+            needle_prev_inside: false,
             in_cloud_cover: false,
             cloud_lightning_flash: 0.0,
             pending_cluster: Vec::new(),
@@ -2496,7 +3016,7 @@ impl StarfighterState {
             // Suppress during `505ond` (Iziz assault) so fleeing doesn't warp into Iziz with Dxun lines.
             dxun_escape_zone: (mission == StarfighterMission::OnderonBlockade
                 && campaign_segment != Some(tsl_sim::phase_d::SpaceTurretSegment::OnderonSkies505))
-                .then_some((Vec3::new(420.0, 145.0, -760.0), 120.0)),
+                .then_some((Vec3::new(1180.0, 210.0, -1420.0), 165.0)),
             dxun_escape_progress: 0.0,
             escaped_to_dxun: false,
             ambush_phase: AmbushPhase::Engage,
@@ -2506,11 +3026,23 @@ impl StarfighterState {
             contraband_collected: 0,
             fighters_fled: 0,
             telos_arrest_zone: (mission == StarfighterMission::TelosExchangeAmbush)
-                .then_some((Vec3::new(-180.0, 125.0, -780.0), 145.0)),
+                .then_some((Vec3::new(-240.0, 145.0, -1920.0), 180.0)),
             escort_progress: 0.0,
             escort_wave_spawned: false,
             boarding_lock_progress: 0.0,
             convoy_morale_broken: false,
+            wave_index: 1,
+            total_waves: Self::mission_total_waves(mission),
+            wave_spawn_delay: 0.0,
+            boss_phase: 1,
+            total_boss_phases: if mission == StarfighterMission::UnknownRegionsVanguard { 4 } else { 1 },
+            mission_obj,
+            stealth_active: false,
+            player_detected: false,
+            detection_meter: 0.0,
+            stealth_ambush_timer: 0.0,
+            ambush_strike_ready: false,
+            stealth_toggle_cd: 0.0,
             enemies,
             capital,
             wingmen,
@@ -2537,33 +3069,86 @@ impl StarfighterState {
             prev_keys: HashSet::new(),
             prev_rmb: false,
             live_audio,
+            gauntlet_progress: None,
             playtest_log: if live_audio || std::env::var("REDEMPTION_SPACE_LOG").is_ok_and(|v| v == "1") {
                 SpacePlaytestLog::open(mission, &loadout, campaign_segment)
             } else {
                 None
             },
         };
-        if mission == StarfighterMission::OnderonBlockade {
-            st.say(
-                "ATTON",
-                "HOLD ON! ONDERONIAN FIGHTERS BREAKING FORMATION -- INCOMING HOSTILES! BAO-DUR, HK, MAN THE TURRETS!",
-                [0.24, 1.0, 0.56],
-                5.4,
-            );
-        } else if mission == StarfighterMission::TelosExchangeAmbush {
-            st.say(
-                "ATTON",
-                "TSF AMBUSH LIVE! TWO ARMED EXCHANGE FRIGATES IN THE TELOS BELT -- STRIP THEIR WEAPONS AND CLEAR ALL ESCORT FIGHTERS TO BOARD IRON LEDGER UNIMPEDED!",
-                [0.42, 0.92, 1.0],
-                6.2,
-            );
-        } else {
-            st.say(
-                "ATTON",
-                "EBON HAWK ONLINE! SWIVEL TURRETS TRACKING AND CM-3 CONCUSSION BAYS ARMED!",
-                [0.32, 0.96, 1.0],
-                5.0,
-            );
+        match mission {
+            StarfighterMission::OnderonBlockade => {
+                let msg = if campaign_segment == Some(SpaceTurretSegment::OnderonSkies505) {
+                    "ONDERON BLOCKADE AHEAD! SHATTER VAKLU'S SCREEN & CAPT. TARKAN VEX'S IFF JAMMER TO CLEAR IZIZ APPROACH!"
+                } else {
+                    "ONDERON BLOCKADE AHEAD! FIGHTERS SWEEPING IN -- BREAK BLOCKADE OR HIT THE DXUN ESCAPE CORRIDOR! [R] FOR STEALTH!"
+                };
+                st.say("ATTON", msg, [0.24, 1.0, 0.56], 6.0);
+            }
+            StarfighterMission::TelosExchangeAmbush => {
+                st.say(
+                    "ATTON",
+                    "EXCHANGE FRIGATES AT 1.1KM! STRIP THEIR TURRETS & CLEAR ESCORTS TO EXTEND THE FLEXIBLE BOARDING UMBILICAL ONTO IRON LEDGER!",
+                    [0.42, 0.92, 1.0],
+                    6.4,
+                );
+            }
+            StarfighterMission::PeragusDebris => {
+                st.say(
+                    "BAO-DUR",
+                    "PERAGUS DEBRIS FIELD! SHOOT VOLATILE FUEL POCKETS TO CHAIN-BLAST SCAVENGERS -- KEEP BLASTS OFF THE 3 REPUBLIC FUEL BARGES AND TAG JUMP BEACONS!",
+                    [1.0, 0.66, 0.24],
+                    6.8,
+                );
+            }
+            StarfighterMission::RepublicConvoyEscort => {
+                st.say(
+                    "RNS RESOLUTE",
+                    "EBON HAWK, WE ARE PINNED BY 3 INTERDICTOR GRAVITY-WELL PYLONS! SMASH THOSE PYLONS SO OUR HYPERDRIVE CHARGES AND INTERCEPT HEAVY TORPEDOES!",
+                    [0.28, 0.88, 1.0],
+                    6.8,
+                );
+            }
+            StarfighterMission::DxunMandalorianRaid => {
+                st.say(
+                    "MANDALORE",
+                    "LIVE-FIRE WAR TRIAL OVER DXUN! INTERCEPT BASILISKS ABOVE THE -260M DROP FLOOR, THEN FLY THE KANDOSII VENTRAL TRENCH TO TAG ALL 3 HEAT VENTS!",
+                    [1.0, 0.54, 0.20],
+                    6.8,
+                );
+            }
+            StarfighterMission::NarShaddaaConvoy => {
+                st.say(
+                    "ATTON",
+                    "BUSY ORBITAL LANES! FLY WITHIN 155M OF YELLOW FREIGHTERS TO SCAN TRANSPONDERS -- EXPOSE THE 3 IGBC SHELL RUNNERS, SPARE REFUGEES, SEIZE THE LEDGER!",
+                    [0.26, 0.96, 0.72],
+                    6.8,
+                );
+            }
+            StarfighterMission::NalHuttaYachtHeist => {
+                st.say(
+                    "ATTON",
+                    "HUTT SENSOR BUOYS SWEEPING THE YACHT! SILENCE THE 4 BUOYS OR USE STEALTH [R], SNIPE THE 3 BELLY VAULT CLAMPS FOR BONDS, THEN HIT EXTRACTION!",
+                    [1.0, 0.84, 0.26],
+                    6.8,
+                );
+            }
+            StarfighterMission::ExchangeShadowFleet => {
+                st.say(
+                    "G0-T0",
+                    "MY HIJACKED VISION YACHT RUNS ACTIVE STYGIUM CLOAKING! SHATTER THE 3 EMP CLOAK RELAYS TO EXPOSE HER CORE AND AVOID STASIS WEB MINES!",
+                    [0.34, 0.94, 0.82],
+                    6.8,
+                );
+            }
+            StarfighterMission::UnknownRegionsVanguard => {
+                st.say(
+                    "ATTON",
+                    "TRUE SITH CENTURION DREADNOUGHT AT 2.5KM! SHATTER THE 3 RESONANCE OBELISKS TO BREAK PHASE-1 SHIELD LOCK -- ENGAGE STEALTH [R] FOR AMBUSH!",
+                    [0.88, 0.48, 1.0],
+                    6.8,
+                );
+            }
         }
         if live_audio {
             start_space_music(mission);
@@ -2623,147 +3208,164 @@ impl StarfighterState {
         println!("space_log: flushed sortie summary -> {}", g.path.display());
     }
 
+    /// Mission pacing wave tiers:
+    /// - Required story sections (`OnderonBlockade`, `TelosExchangeAmbush`): <= 2 min (`1` main wave)
+    /// - Optional sidequests (`Peragus`, `Nar Shaddaa`, `Nal Hutta`, `Dxun`): ~5 min (`3` waves + flagship)
+    /// - Big fleet engagements (`RepublicConvoyEscort`, `ExchangeShadowFleet`): ~7-10 min (`5` waves + heavy flagship)
+    /// - Big Boss (`UnknownRegionsVanguard`): ~15-20 min (`8` waves across `4` Centurion Dreadnought Boss Phases!)
+    fn mission_total_waves(mission: StarfighterMission) -> u8 {
+        match mission {
+            StarfighterMission::OnderonBlockade | StarfighterMission::TelosExchangeAmbush => 1,
+            StarfighterMission::PeragusDebris
+            | StarfighterMission::NarShaddaaConvoy
+            | StarfighterMission::NalHuttaYachtHeist
+            | StarfighterMission::DxunMandalorianRaid => 3,
+            StarfighterMission::RepublicConvoyEscort | StarfighterMission::ExchangeShadowFleet => 5,
+            StarfighterMission::UnknownRegionsVanguard => 8,
+        }
+    }
+
     fn build_capital(mission: StarfighterMission) -> CapitalWarship {
         let (name, iff, pos, len, wid, hgt, shield, hull, subs) = match mission {
             StarfighterMission::PeragusDebris => (
                 "EXCHANGE FUEL SALVAGE CRUISER",
                 ShipIff::Hostile,
-                Vec3::new(28.0, 16.0, -560.0),
+                Vec3::new(65.0, 32.0, -1880.0),
                 132.0,
                 36.0,
                 22.0,
-                220.0,
-                420.0,
+                560.0,
+                1480.0,
                 vec![
-                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 10.5, -10.0), 12.0, 165.0),
-                    (SubsystemKind::PortTurbolaser, Vec3::new(-16.0, 4.5, -24.0), 10.5, 130.0),
-                    (SubsystemKind::StarboardTurbolaser, Vec3::new(16.0, 4.5, -24.0), 10.5, 130.0),
-                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 46.0), 13.5, 160.0),
+                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 10.5, -10.0), 12.0, 340.0),
+                    (SubsystemKind::PortTurbolaser, Vec3::new(-16.0, 4.5, -24.0), 10.5, 290.0),
+                    (SubsystemKind::StarboardTurbolaser, Vec3::new(16.0, 4.5, -24.0), 10.5, 290.0),
+                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 46.0), 13.5, 330.0),
                 ],
             ),
             StarfighterMission::NarShaddaaConvoy => (
                 "EXCHANGE HEAVY CARRIER",
                 ShipIff::Hostile,
-                Vec3::new(-36.0, 24.0, -610.0),
+                Vec3::new(-95.0, 44.0, -1980.0),
                 168.0,
                 52.0,
                 28.0,
-                320.0,
-                560.0,
+                680.0,
+                1720.0,
                 vec![
-                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 13.5, -14.0), 13.0, 200.0),
-                    (SubsystemKind::PortTurbolaser, Vec3::new(-23.0, 5.5, -30.0), 11.5, 155.0),
-                    (SubsystemKind::StarboardTurbolaser, Vec3::new(23.0, 5.5, -30.0), 11.5, 155.0),
-                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 19.0, 18.0), 13.0, 185.0),
-                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 56.0), 15.0, 190.0),
+                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 13.5, -14.0), 13.0, 380.0),
+                    (SubsystemKind::PortTurbolaser, Vec3::new(-23.0, 5.5, -30.0), 11.5, 320.0),
+                    (SubsystemKind::StarboardTurbolaser, Vec3::new(23.0, 5.5, -30.0), 11.5, 320.0),
+                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 19.0, 18.0), 13.0, 360.0),
+                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 56.0), 15.0, 370.0),
                 ],
             ),
             StarfighterMission::OnderonBlockade => (
                 "TALIA HAMMERHEAD CRUISER",
                 ShipIff::Friendly, // Republic/Royal Hammerhead holding Iziz blockade gate BLUE initially; turns YELLOW in chaos!
-                Vec3::new(22.0, 28.0, -650.0),
+                Vec3::new(48.0, 42.0, -1580.0),
                 210.0,
                 64.0,
                 34.0,
-                420.0,
                 720.0,
+                1650.0,
                 vec![
-                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 16.5, -16.0), 14.5, 240.0),
-                    (SubsystemKind::PortTurbolaser, Vec3::new(-28.0, 7.0, -40.0), 12.5, 175.0),
-                    (SubsystemKind::StarboardTurbolaser, Vec3::new(28.0, 7.0, -40.0), 12.5, 175.0),
-                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 23.0, 22.0), 14.5, 220.0),
-                    (SubsystemKind::SensorArray, Vec3::new(0.0, 14.0, -76.0), 12.5, 160.0),
-                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 68.0), 16.5, 220.0),
+                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 16.5, -16.0), 14.5, 340.0),
+                    (SubsystemKind::PortTurbolaser, Vec3::new(-28.0, 7.0, -40.0), 12.5, 280.0),
+                    (SubsystemKind::StarboardTurbolaser, Vec3::new(28.0, 7.0, -40.0), 12.5, 280.0),
+                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 23.0, 22.0), 14.5, 320.0),
+                    (SubsystemKind::SensorArray, Vec3::new(0.0, 14.0, -76.0), 12.5, 270.0),
+                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 68.0), 16.5, 320.0),
                 ],
             ),
             StarfighterMission::UnknownRegionsVanguard => (
                 "TRUE SITH CENTURION DREADNOUGHT",
                 ShipIff::Hostile,
-                Vec3::new(-18.0, 34.0, -700.0),
+                Vec3::new(-45.0, 64.0, -2550.0),
                 258.0,
                 76.0,
                 40.0,
-                560.0,
-                920.0,
+                1650.0,
+                4800.0,
                 vec![
-                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 19.0, -28.0), 15.5, 270.0),
-                    (SubsystemKind::PortTurbolaser, Vec3::new(-33.0, 8.0, -48.0), 13.5, 200.0),
-                    (SubsystemKind::StarboardTurbolaser, Vec3::new(33.0, 8.0, -48.0), 13.5, 200.0),
-                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 27.5, 26.0), 16.0, 260.0),
-                    (SubsystemKind::HangarDeck, Vec3::new(0.0, -10.0, -16.0), 15.0, 210.0),
-                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 84.0), 18.0, 250.0),
+                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 19.0, -28.0), 15.5, 820.0),
+                    (SubsystemKind::PortTurbolaser, Vec3::new(-33.0, 8.0, -48.0), 13.5, 680.0),
+                    (SubsystemKind::StarboardTurbolaser, Vec3::new(33.0, 8.0, -48.0), 13.5, 680.0),
+                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 27.5, 26.0), 16.0, 840.0),
+                    (SubsystemKind::HangarDeck, Vec3::new(0.0, -10.0, -16.0), 15.0, 740.0),
+                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 84.0), 18.0, 780.0),
                 ],
             ),
             StarfighterMission::DxunMandalorianRaid => (
                 "KANDOSII MANDALORIAN DREADNOUGHT",
                 ShipIff::Hostile,
-                Vec3::new(-24.0, 30.0, -680.0),
+                Vec3::new(-68.0, 48.0, -2120.0),
                 238.0,
                 82.0,
                 44.0,
-                520.0,
-                880.0,
+                820.0,
+                2050.0,
                 vec![
-                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 20.0, -22.0), 15.0, 250.0),
-                    (SubsystemKind::PortTurbolaser, Vec3::new(-34.0, 10.0, -30.0), 13.5, 195.0),
-                    (SubsystemKind::StarboardTurbolaser, Vec3::new(30.0, 10.0, -30.0), 13.5, 195.0),
-                    (SubsystemKind::BridgeTower, Vec3::new(18.0, 44.0, 36.0), 16.0, 255.0),
-                    (SubsystemKind::HangarDeck, Vec3::new(-10.0, -8.0, -8.0), 14.5, 205.0),
-                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 96.0), 18.5, 240.0),
+                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 20.0, -22.0), 15.0, 440.0),
+                    (SubsystemKind::PortTurbolaser, Vec3::new(-34.0, 10.0, -30.0), 13.5, 380.0),
+                    (SubsystemKind::StarboardTurbolaser, Vec3::new(30.0, 10.0, -30.0), 13.5, 380.0),
+                    (SubsystemKind::BridgeTower, Vec3::new(18.0, 44.0, 36.0), 16.0, 430.0),
+                    (SubsystemKind::HangarDeck, Vec3::new(-10.0, -8.0, -8.0), 14.5, 380.0),
+                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 96.0), 18.5, 420.0),
                 ],
             ),
             StarfighterMission::NalHuttaYachtHeist => (
                 "CHELANDION HUTT HEAVY CRUISER",
                 ShipIff::Hostile,
-                Vec3::new(28.0, 22.0, -630.0),
+                Vec3::new(82.0, 38.0, -2020.0),
                 172.0,
                 66.0,
                 36.0,
-                410.0,
-                680.0,
+                740.0,
+                1820.0,
                 vec![
-                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 18.0, -14.0), 14.0, 220.0),
-                    (SubsystemKind::PortTurbolaser, Vec3::new(-24.0, 12.0, -22.0), 12.5, 175.0),
-                    (SubsystemKind::StarboardTurbolaser, Vec3::new(24.0, 12.0, -22.0), 12.5, 175.0),
-                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 26.0, 18.0), 14.5, 210.0),
-                    (SubsystemKind::SensorArray, Vec3::new(0.0, 14.0, -54.0), 12.5, 165.0),
-                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 70.0), 16.0, 200.0),
+                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 18.0, -14.0), 14.0, 400.0),
+                    (SubsystemKind::PortTurbolaser, Vec3::new(-24.0, 12.0, -22.0), 12.5, 340.0),
+                    (SubsystemKind::StarboardTurbolaser, Vec3::new(24.0, 12.0, -22.0), 12.5, 340.0),
+                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 26.0, 18.0), 14.5, 390.0),
+                    (SubsystemKind::SensorArray, Vec3::new(0.0, 14.0, -54.0), 12.5, 320.0),
+                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 70.0), 16.0, 370.0),
                 ],
             ),
             StarfighterMission::ExchangeShadowFleet => (
                 "G0-T0'S VISION STEALTH YACHT",
                 ShipIff::Hostile,
-                Vec3::new(-28.0, 26.0, -610.0),
+                Vec3::new(-88.0, 48.0, -2320.0),
                 148.0,
                 72.0,
                 26.0,
-                460.0,
-                620.0,
+                1120.0,
+                2550.0,
                 vec![
-                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 14.0, -10.0), 13.5, 230.0),
-                    (SubsystemKind::PortTurbolaser, Vec3::new(-22.0, 8.0, -22.0), 12.0, 170.0),
-                    (SubsystemKind::StarboardTurbolaser, Vec3::new(22.0, 8.0, -22.0), 12.0, 170.0),
-                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 16.0, 8.0), 13.5, 200.0),
-                    (SubsystemKind::SensorArray, Vec3::new(0.0, 10.0, -44.0), 12.0, 165.0),
-                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 56.0), 14.5, 190.0),
+                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 14.0, -10.0), 13.5, 520.0),
+                    (SubsystemKind::PortTurbolaser, Vec3::new(-22.0, 8.0, -22.0), 12.0, 440.0),
+                    (SubsystemKind::StarboardTurbolaser, Vec3::new(22.0, 8.0, -22.0), 12.0, 440.0),
+                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 16.0, 8.0), 13.5, 490.0),
+                    (SubsystemKind::SensorArray, Vec3::new(0.0, 10.0, -44.0), 12.0, 430.0),
+                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 56.0), 14.5, 480.0),
                 ],
             ),
             StarfighterMission::RepublicConvoyEscort | StarfighterMission::TelosExchangeAmbush => (
                 "REPUBLIC SWIFTSURE BATTLESHIP",
                 ShipIff::Friendly,
-                Vec3::new(34.0, 28.0, -660.0),
+                Vec3::new(96.0, 46.0, -2220.0),
                 228.0,
                 84.0,
                 40.0,
-                540.0,
-                860.0,
+                1250.0,
+                2800.0,
                 vec![
-                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 22.0, 6.0), 15.0, 250.0),
-                    (SubsystemKind::PortTurbolaser, Vec3::new(-26.0, 14.0, -52.0), 13.5, 185.0),
-                    (SubsystemKind::StarboardTurbolaser, Vec3::new(26.0, 14.0, -52.0), 13.5, 185.0),
-                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 36.0, 48.0), 16.0, 240.0),
-                    (SubsystemKind::HangarDeck, Vec3::new(0.0, -10.0, -12.0), 15.0, 200.0),
-                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 96.0), 18.0, 230.0),
+                    (SubsystemKind::ShieldGenerator, Vec3::new(0.0, 22.0, 6.0), 15.0, 520.0),
+                    (SubsystemKind::PortTurbolaser, Vec3::new(-26.0, 14.0, -52.0), 13.5, 440.0),
+                    (SubsystemKind::StarboardTurbolaser, Vec3::new(26.0, 14.0, -52.0), 13.5, 440.0),
+                    (SubsystemKind::BridgeTower, Vec3::new(0.0, 36.0, 48.0), 16.0, 500.0),
+                    (SubsystemKind::HangarDeck, Vec3::new(0.0, -10.0, -12.0), 15.0, 460.0),
+                    (SubsystemKind::IonEngines, Vec3::new(0.0, 0.0, 96.0), 18.0, 480.0),
                 ],
             ),
         };
@@ -2783,8 +3385,16 @@ impl StarfighterState {
             })
             .collect();
         let hide_capital = mission == StarfighterMission::TelosExchangeAmbush;
+        let hull_shape = match mission {
+            StarfighterMission::NarShaddaaConvoy => CapitalHullShape::InexpugnableRing,
+            StarfighterMission::RepublicConvoyEscort | StarfighterMission::TelosExchangeAmbush => {
+                CapitalHullShape::TwinProngCanyon
+            }
+            _ => CapitalHullShape::Standard,
+        };
         CapitalWarship {
             name,
+            hull_shape,
             iff,
             attacked_by_player: false,
             pos,
@@ -2870,14 +3480,14 @@ impl StarfighterState {
                 id: 0,
                 name: "IRON LEDGER [DS HULL - LOCK TO DESTROY]",
                 model: SpaceModelId::Kt400Carrier,
-                pos: Vec3::new(-68.0, 14.0, -355.0),
-                vel: Vec3::new(10.0, 0.0, -24.0),
+                pos: Vec3::new(-115.0, 22.0, -1060.0),
+                vel: Vec3::new(10.0, 0.0, -22.0),
                 orient: Quat::from_rotation_y(-0.32),
                 collision_radius: 26.0,
-                hull: 1650.0,
-                max_hull: 1650.0,
-                shield: 420.0,
-                max_shield: 420.0,
+                hull: 1850.0,
+                max_hull: 1850.0,
+                shield: 460.0,
+                max_shield: 460.0,
                 hardpoints: make_hardpoints(1.38, 88.0),
                 disarmed: false,
                 destroyed: false,
@@ -2892,14 +3502,14 @@ impl StarfighterState {
                 id: 1,
                 name: "VELVET TARIFF [DS HULL - LOCK TO DESTROY]",
                 model: SpaceModelId::LethiskFreighter,
-                pos: Vec3::new(82.0, -10.0, -420.0),
-                vel: Vec3::new(-8.0, 2.0, -24.0),
+                pos: Vec3::new(138.0, -16.0, -1190.0),
+                vel: Vec3::new(-8.0, 2.0, -22.0),
                 orient: Quat::from_rotation_y(0.28),
                 collision_radius: 23.0,
-                hull: 1450.0,
-                max_hull: 1450.0,
-                shield: 380.0,
-                max_shield: 380.0,
+                hull: 1650.0,
+                max_hull: 1650.0,
+                shield: 420.0,
+                max_shield: 420.0,
                 hardpoints: make_hardpoints(1.22, 82.0),
                 disarmed: false,
                 destroyed: false,
@@ -2914,18 +3524,42 @@ impl StarfighterState {
     }
 
     fn spawn_enemies(mission: StarfighterMission) -> Vec<EnemyCraft> {
-        let hostile_count = if mission == StarfighterMission::OnderonBlockade {
-            10
-        } else {
-            mission.enemy_count()
+        // Wave 1 initial patrol sizes calibrated per mission tier:
+        // - Required (Onderon/Telos): single crisp ~2 min battle (8-9 ships + Ace)
+        // - Optional (3 waves ~5 min): 8 ships in Wave 1 outer patrol (Ace arrives in Wave 3!)
+        // - Big Fleet (5 waves ~7-10 min): 9 ships in Wave 1 picket (Ace arrives in Wave 5!)
+        // - Big Boss (8 waves / 4 phases ~15-20 min): 10 ships in Wave 1 outer picket (Lord Malakor in Phase 3!)
+        let hostile_count = match mission {
+            StarfighterMission::OnderonBlockade => 9,
+            StarfighterMission::TelosExchangeAmbush => 8,
+            StarfighterMission::PeragusDebris
+            | StarfighterMission::NarShaddaaConvoy
+            | StarfighterMission::NalHuttaYachtHeist
+            | StarfighterMission::DxunMandalorianRaid => 8,
+            StarfighterMission::RepublicConvoyEscort | StarfighterMission::ExchangeShadowFleet => 9,
+            StarfighterMission::UnknownRegionsVanguard => 10,
         };
-        let mut out = Vec::with_capacity(hostile_count + 6);
+        let ace_in_wave1 = matches!(
+            mission,
+            StarfighterMission::OnderonBlockade | StarfighterMission::TelosExchangeAmbush
+        );
+        let base_z = match mission {
+            StarfighterMission::OnderonBlockade => -980.0,
+            StarfighterMission::TelosExchangeAmbush => -920.0,
+            StarfighterMission::PeragusDebris
+            | StarfighterMission::NarShaddaaConvoy
+            | StarfighterMission::NalHuttaYachtHeist
+            | StarfighterMission::DxunMandalorianRaid => -1420.0,
+            StarfighterMission::RepublicConvoyEscort | StarfighterMission::ExchangeShadowFleet => -1580.0,
+            StarfighterMission::UnknownRegionsVanguard => -1680.0,
+        };
+        let mut out = Vec::with_capacity(hostile_count + 14);
         for i in 0..hostile_count {
             let a = (i as f32 / hostile_count as f32) * TAU;
-            let ring_r = 95.0 + (i % 4) as f32 * 48.0;
-            let z = -235.0 - (i as f32) * 24.0;
-            // Exactly ONE Named ACE Pilot per sortie (`i == 0`); everyone else is an authentic faction vessel!
-            let is_named_ace = i == 0;
+            let ring_r = 220.0 + (i % 4) as f32 * 92.0;
+            let z = base_z - (i as f32) * 46.0;
+            // Named Ace deploys in Wave 1 for single-wave story sorties, or in the dramatic climactic wave for multi-wave sorties!
+            let is_named_ace = ace_in_wave1 && i == 0;
             let class = match mission {
                 StarfighterMission::DxunMandalorianRaid => {
                     if is_named_ace {
@@ -2975,47 +3609,49 @@ impl StarfighterState {
                     }
                 }
             };
+            // Durability calibrated so standard fighters require TWO regular CM-3 missiles (2x 95 = 190 > 168-188 EHP)
+            // instead of shredding instantly, heavy gunships/Basilisks require 3-4 missiles, and Named Aces are formidable bosses!
             let (callsign, max_hp, max_sh) = match (mission, class, is_named_ace) {
-                (StarfighterMission::OnderonBlockade, EnemyClass::HeavyGunship, _) => ("ONDERON GUNSHIP", 145.0, 72.0),
-                (StarfighterMission::OnderonBlockade, _, true) => ("CAPT. TARKAN VEX [ACE]", 175.0, 95.0),
-                (StarfighterMission::OnderonBlockade, _, false) => ("ONDERON STINGER", 74.0, 28.0),
-                (StarfighterMission::DxunMandalorianRaid, _, true) => ("MANDALORE'S VANGUARD [ACE]", 210.0, 115.0),
-                (StarfighterMission::DxunMandalorianRaid, EnemyClass::MandoBasilisk, false) => ("BASILISK WAR DROID", 132.0, 62.0),
-                (StarfighterMission::DxunMandalorianRaid, _, false) => ("MANDO DAVAAB FIGHTER", 86.0, 38.0),
-                (StarfighterMission::NalHuttaYachtHeist, _, true) => ("VOGGA'S ENFORCER [ACE]", 185.0, 102.0),
-                (StarfighterMission::NalHuttaYachtHeist, EnemyClass::HeavyGunship, false) => ("CARTEL ASSAULT GUNSHIP", 150.0, 78.0),
-                (StarfighterMission::NalHuttaYachtHeist, _, false) => ("HUTT CARTEL FIGHTER", 78.0, 34.0),
-                (StarfighterMission::ExchangeShadowFleet, _, true) => ("TWIN SUNS PRIME [ACE]", 192.0, 108.0),
-                (StarfighterMission::ExchangeShadowFleet, EnemyClass::HeavyGunship, false) => ("EXCHANGE GUNBOAT", 154.0, 82.0),
-                (StarfighterMission::ExchangeShadowFleet, _, false) => ("EXCHANGE ENFORCER", 82.0, 36.0),
-                (StarfighterMission::TelosExchangeAmbush, _, true) => ("KRAAL VEX [EXCHANGE ACE]", 185.0, 102.0),
-                (StarfighterMission::TelosExchangeAmbush, EnemyClass::HeavyGunship, false) => ("EXCHANGE ESCORT GUNBOAT", 142.0, 74.0),
-                (StarfighterMission::TelosExchangeAmbush, _, false) => ("EXCHANGE ESCORT FIGHTER", 78.0, 34.0),
-                (StarfighterMission::RepublicConvoyEscort, _, true) => ("DARTH VEXIS [ACE]", 195.0, 110.0),
-                (StarfighterMission::PeragusDebris, _, true) => ("CMDR. KESTREL [ACE]", 165.0, 80.0),
-                (StarfighterMission::NarShaddaaConvoy, _, true) => ("RED KRAYT [ACE]", 175.0, 92.0),
-                (StarfighterMission::NarShaddaaConvoy, EnemyClass::HuttFighter, false) => ("HUTT CARTEL ESCORT", 76.0, 32.0),
-                (StarfighterMission::NarShaddaaConvoy, EnemyClass::ExchangeFighter, false) => ("EXCHANGE ENFORCER", 78.0, 34.0),
-                (StarfighterMission::UnknownRegionsVanguard, _, true) => ("LORD MALAKOR [ACE]", 205.0, 118.0),
-                (_, EnemyClass::HeavyGunship, _) => ("SITH ASSAULT GUNSHIP", 155.0, 85.0),
-                _ => ("SITH INTERCEPTOR", 70.0, 25.0),
+                (StarfighterMission::OnderonBlockade, EnemyClass::HeavyGunship, _) => ("ONDERON GUNSHIP", 215.0, 115.0),
+                (StarfighterMission::OnderonBlockade, _, true) => ("CAPT. TARKAN VEX [ACE]", 295.0, 165.0),
+                (StarfighterMission::OnderonBlockade, _, false) => ("ONDERON STINGER", 122.0, 48.0),
+                (StarfighterMission::DxunMandalorianRaid, _, true) => ("MANDALORE'S VANGUARD [ACE]", 330.0, 190.0),
+                (StarfighterMission::DxunMandalorianRaid, EnemyClass::MandoBasilisk, false) => ("BASILISK WAR DROID", 225.0, 120.0),
+                (StarfighterMission::DxunMandalorianRaid, _, false) => ("MANDO DAVAAB FIGHTER", 130.0, 56.0),
+                (StarfighterMission::NalHuttaYachtHeist, _, true) => ("VOGGA'S ENFORCER [ACE]", 310.0, 175.0),
+                (StarfighterMission::NalHuttaYachtHeist, EnemyClass::HeavyGunship, false) => ("CARTEL ASSAULT GUNSHIP", 220.0, 118.0),
+                (StarfighterMission::NalHuttaYachtHeist, _, false) => ("HUTT CARTEL FIGHTER", 124.0, 50.0),
+                (StarfighterMission::ExchangeShadowFleet, _, true) => ("TWIN SUNS PRIME [ACE]", 325.0, 185.0),
+                (StarfighterMission::ExchangeShadowFleet, EnemyClass::HeavyGunship, false) => ("EXCHANGE GUNBOAT", 230.0, 124.0),
+                (StarfighterMission::ExchangeShadowFleet, _, false) => ("EXCHANGE ENFORCER", 128.0, 54.0),
+                (StarfighterMission::TelosExchangeAmbush, _, true) => ("KRAAL VEX [EXCHANGE ACE]", 290.0, 165.0),
+                (StarfighterMission::TelosExchangeAmbush, EnemyClass::HeavyGunship, false) => ("EXCHANGE ESCORT GUNBOAT", 215.0, 115.0),
+                (StarfighterMission::TelosExchangeAmbush, _, false) => ("EXCHANGE ESCORT FIGHTER", 122.0, 50.0),
+                (StarfighterMission::RepublicConvoyEscort, _, true) => ("DARTH VEXIS [ACE]", 335.0, 195.0),
+                (StarfighterMission::PeragusDebris, _, true) => ("CMDR. KESTREL [ACE]", 295.0, 165.0),
+                (StarfighterMission::NarShaddaaConvoy, _, true) => ("RED KRAYT [ACE]", 305.0, 172.0),
+                (StarfighterMission::NarShaddaaConvoy, EnemyClass::HuttFighter, false) => ("HUTT CARTEL ESCORT", 124.0, 50.0),
+                (StarfighterMission::NarShaddaaConvoy, EnemyClass::ExchangeFighter, false) => ("EXCHANGE ENFORCER", 126.0, 52.0),
+                (StarfighterMission::UnknownRegionsVanguard, _, true) => ("LORD MALAKOR [ACE]", 360.0, 220.0),
+                (_, EnemyClass::HeavyGunship, _) => ("SITH ASSAULT GUNSHIP", 235.0, 128.0),
+                _ => ("SITH INTERCEPTOR", 124.0, 50.0),
             };
             let pos = if mission == StarfighterMission::OnderonBlockade {
-                // Onderonian fighters deploy cleanly in twin attack wedges swooping in toward the Ebon Hawk!
+                // Wide twin Onderonian attack wedges sweeping across orbital space at 1.0-1.3 km!
                 let side = if i % 2 == 0 { -1.0 } else { 1.0 };
                 let row = (i / 2) as f32;
                 Vec3::new(
-                    side * (58.0 + row * 34.0),
-                    16.0 + ((i % 3) as f32 - 1.0) * 22.0,
-                    -255.0 - row * 48.0,
+                    side * (120.0 + row * 78.0),
+                    28.0 + ((i % 3) as f32 - 1.0) * 56.0,
+                    base_z - row * 95.0,
                 )
             } else {
-                Vec3::new(a.cos() * ring_r, a.sin() * 44.0 + 10.0, z)
+                Vec3::new(a.cos() * ring_r, a.sin() * 110.0 + 18.0, z)
             };
             let vel = if mission == StarfighterMission::OnderonBlockade {
-                Vec3::new(-pos.x * 0.14, -pos.y * 0.08, 86.0)
+                Vec3::new(-pos.x * 0.08, -pos.y * 0.05, 86.0)
             } else {
-                Vec3::new(-a.sin() * 68.0, 0.0, 42.0)
+                Vec3::new(-a.sin() * 72.0, 0.0, 32.0)
             };
             let orient = orient_along_stable(Quat::IDENTITY, vel, 0.0);
             out.push(EnemyCraft {
@@ -3037,10 +3673,10 @@ impl StarfighterState {
                 max_hp,
                 shield: max_sh,
                 max_shield: max_sh,
-                fire_cd: 1.4 + (i % 5) as f32 * 0.42,
-                missile_cd: if is_named_ace { 4.8 } else { 7.5 + (i % 4) as f32 * 2.4 },
+                fire_cd: 1.0 + (i % 5) as f32 * 0.35,
+                missile_cd: if is_named_ace { 5.2 } else { 9.5 + (i % 5) as f32 * 2.2 },
                 phase: a,
-                behavior: if is_named_ace { AiBehavior::AceLeadPursuit } else { AiBehavior::Intercept },
+                behavior: AiBehavior::Patrol,
                 behavior_timer: 3.0 + (i % 4) as f32 * 1.4,
                 flyby_cd: 0.0,
                 smoke_timer: 0.0,
@@ -3056,24 +3692,24 @@ impl StarfighterState {
         // Extra faction frigates, luxury yachts & escort convoys for our multi-faction Sidequest Contracts!
         let extra_fleet: Vec<(&'static str, EnemyClass, ShipIff, Vec3, Vec3, f32, f32)> = match mission {
             StarfighterMission::DxunMandalorianRaid => vec![
-                ("JEHAVEY'IR ASSAULT-1", EnemyClass::MandoJehaveyir, ShipIff::Hostile, Vec3::new(-185.0, 28.0, -490.0), Vec3::new(14.0, 0.0, 12.0), 310.0, 155.0),
-                ("JEHAVEY'IR ASSAULT-2", EnemyClass::MandoJehaveyir, ShipIff::Hostile, Vec3::new(192.0, -18.0, -510.0), Vec3::new(-14.0, 0.0, 12.0), 310.0, 155.0),
+                ("JEHAVEY'IR ASSAULT-1", EnemyClass::MandoJehaveyir, ShipIff::Hostile, Vec3::new(-380.0, 48.0, -1820.0), Vec3::new(14.0, 0.0, 12.0), 620.0, 290.0),
+                ("JEHAVEY'IR ASSAULT-2", EnemyClass::MandoJehaveyir, ShipIff::Hostile, Vec3::new(395.0, -34.0, -1910.0), Vec3::new(-14.0, 0.0, 12.0), 620.0, 290.0),
             ],
             StarfighterMission::NalHuttaYachtHeist => vec![
-                ("MINSTREL GILDED YACHT", EnemyClass::HuttYacht, ShipIff::Hostile, Vec3::new(-95.0, 24.0, -430.0), Vec3::new(18.0, 2.0, -18.0), 290.0, 165.0),
-                ("NAL HUTTA BARGE-2", EnemyClass::HuttYacht, ShipIff::Neutral, Vec3::new(148.0, -12.0, -470.0), Vec3::new(-16.0, 1.0, -18.0), 260.0, 140.0),
-                ("SPICE LETHISK RUNNER", EnemyClass::LethiskFreighter, ShipIff::Neutral, Vec3::new(-175.0, -16.0, -340.0), Vec3::new(16.0, 0.0, -22.0), 175.0, 80.0),
+                ("MINSTREL GILDED YACHT", EnemyClass::HuttYacht, ShipIff::Hostile, Vec3::new(-260.0, 42.0, -1720.0), Vec3::new(18.0, 2.0, -18.0), 580.0, 310.0),
+                ("NAL HUTTA BARGE-2", EnemyClass::HuttYacht, ShipIff::Neutral, Vec3::new(340.0, -28.0, -1840.0), Vec3::new(-16.0, 1.0, -18.0), 420.0, 220.0),
+                ("SPICE LETHISK RUNNER", EnemyClass::LethiskFreighter, ShipIff::Neutral, Vec3::new(-340.0, -30.0, -1480.0), Vec3::new(16.0, 0.0, -22.0), 280.0, 130.0),
             ],
             StarfighterMission::ExchangeShadowFleet => vec![
-                ("SHADOW YACHT ESCORT", EnemyClass::ExchangeYacht, ShipIff::Hostile, Vec3::new(168.0, 18.0, -480.0), Vec3::new(-16.0, 0.0, 10.0), 320.0, 175.0),
-                ("EXCHANGE LETHISK-1", EnemyClass::LethiskFreighter, ShipIff::Hostile, Vec3::new(-148.0, -12.0, -390.0), Vec3::new(18.0, 0.0, 14.0), 195.0, 90.0),
-                ("SMUGGLER DYNAMIC", EnemyClass::DynamicFreighter, ShipIff::Neutral, Vec3::new(124.0, -22.0, -330.0), Vec3::new(-18.0, 1.0, -20.0), 145.0, 70.0),
+                ("SHADOW YACHT ESCORT", EnemyClass::ExchangeYacht, ShipIff::Hostile, Vec3::new(360.0, 38.0, -1960.0), Vec3::new(-16.0, 0.0, 10.0), 680.0, 340.0),
+                ("EXCHANGE LETHISK-1", EnemyClass::LethiskFreighter, ShipIff::Hostile, Vec3::new(-340.0, -26.0, -1720.0), Vec3::new(18.0, 0.0, 14.0), 380.0, 180.0),
+                ("SMUGGLER DYNAMIC", EnemyClass::DynamicFreighter, ShipIff::Neutral, Vec3::new(280.0, -42.0, -1420.0), Vec3::new(-18.0, 1.0, -20.0), 220.0, 110.0),
             ],
             StarfighterMission::RepublicConvoyEscort => vec![
-                ("REPUBLIC FORAY ESCORT", EnemyClass::ForayBlockadeRunner, ShipIff::Friendly, Vec3::new(-142.0, 22.0, -460.0), Vec3::new(12.0, 0.0, -14.0), 290.0, 150.0),
-                ("CZERKA CLASS-VI CONVOY", EnemyClass::BulkCargoHauler, ShipIff::Friendly, Vec3::new(-84.0, -12.0, -370.0), Vec3::new(8.0, 0.0, -18.0), 240.0, 110.0),
-                ("TIBANNA-IX TANKER", EnemyClass::TibannaTanker, ShipIff::Friendly, Vec3::new(92.0, -8.0, -395.0), Vec3::new(-8.0, 0.0, -18.0), 230.0, 105.0),
-                ("HOLONET COMMS RELAY", EnemyClass::HoloNetCommsShip, ShipIff::Friendly, Vec3::new(148.0, 18.0, -430.0), Vec3::new(-10.0, 0.0, -16.0), 190.0, 95.0),
+                ("REPUBLIC FORAY ESCORT", EnemyClass::ForayBlockadeRunner, ShipIff::Friendly, Vec3::new(-320.0, 44.0, -1920.0), Vec3::new(12.0, 0.0, -14.0), 580.0, 290.0),
+                ("CZERKA CLASS-VI CONVOY", EnemyClass::BulkCargoHauler, ShipIff::Friendly, Vec3::new(-210.0, -24.0, -1680.0), Vec3::new(8.0, 0.0, -18.0), 420.0, 200.0),
+                ("TIBANNA-IX TANKER", EnemyClass::TibannaTanker, ShipIff::Friendly, Vec3::new(220.0, -18.0, -1760.0), Vec3::new(-8.0, 0.0, -18.0), 400.0, 190.0),
+                ("HOLONET COMMS RELAY", EnemyClass::HoloNetCommsShip, ShipIff::Friendly, Vec3::new(330.0, 36.0, -1880.0), Vec3::new(-10.0, 0.0, -16.0), 340.0, 170.0),
             ],
             _ => Vec::new(),
         };
@@ -3124,20 +3760,20 @@ impl StarfighterState {
         if mission == StarfighterMission::OnderonBlockade {
             let orbital_specs: [(&'static str, EnemyClass, ShipIff, Vec3, Vec3, f32, f32); 13] = [
                 // Republic Orbital Blockade Capital Escorts flanking Queen Talia's Hammerhead Flagship (start BLUE!)
-                ("REPUBLIC FORAY-1", EnemyClass::ForayBlockadeRunner, ShipIff::Friendly, Vec3::new(-168.0, 32.0, -515.0), Vec3::new(14.0, 0.0, -10.0), 260.0, 140.0),
-                ("TALIA FORAY-2", EnemyClass::ForayBlockadeRunner, ShipIff::Friendly, Vec3::new(186.0, -14.0, -535.0), Vec3::new(-14.0, 0.0, -10.0), 260.0, 140.0),
-                ("TALIA INEXPUGNABLE", EnemyClass::InexpugnableCarrier, ShipIff::Friendly, Vec3::new(-285.0, 74.0, -680.0), Vec3::new(10.0, 0.0, -6.0), 520.0, 260.0),
+                ("REPUBLIC FORAY-1", EnemyClass::ForayBlockadeRunner, ShipIff::Friendly, Vec3::new(-320.0, 56.0, -1380.0), Vec3::new(14.0, 0.0, -10.0), 360.0, 180.0),
+                ("TALIA FORAY-2", EnemyClass::ForayBlockadeRunner, ShipIff::Friendly, Vec3::new(340.0, -26.0, -1430.0), Vec3::new(-14.0, 0.0, -10.0), 360.0, 180.0),
+                ("TALIA INEXPUGNABLE", EnemyClass::InexpugnableCarrier, ShipIff::Friendly, Vec3::new(-480.0, 118.0, -1720.0), Vec3::new(10.0, 0.0, -6.0), 680.0, 320.0),
                 // Sweeping curved Iziz Orbital Customs Approach Queue (10 distinct 3951 BBY traffic vessels!)
-                ("CZERKA CLASS-VI HAULER", EnemyClass::BulkCargoHauler, ShipIff::Neutral, Vec3::new(-218.0, 14.0, -242.0), Vec3::new(18.0, 1.5, -24.0), 220.0, 95.0),
-                ("HOLONET RELAY-04", EnemyClass::HoloNetCommsShip, ShipIff::Friendly, Vec3::new(-165.0, 24.0, -308.0), Vec3::new(19.0, 1.2, -25.0), 170.0, 90.0),
-                ("CORELLIAN DYNAMIC TRADER", EnemyClass::DynamicFreighter, ShipIff::Neutral, Vec3::new(-118.0, 18.0, -366.0), Vec3::new(20.0, 1.5, -26.0), 145.0, 70.0),
-                ("LETHISK ARMED FREIGHTER", EnemyClass::LethiskFreighter, ShipIff::Neutral, Vec3::new(-74.0, 22.0, -424.0), Vec3::new(19.0, 1.4, -26.0), 175.0, 80.0),
-                ("IZIZ MINISTRY SHUTTLE", EnemyClass::MinisterLiner, ShipIff::Friendly, Vec3::new(-32.0, 25.0, -482.0), Vec3::new(16.0, 1.0, -25.0), 155.0, 85.0),
-                ("KT-400 DROID CARRIER", EnemyClass::Kt400Carrier, ShipIff::Neutral, Vec3::new(218.0, -14.0, -255.0), Vec3::new(-18.0, 2.0, -24.0), 230.0, 105.0),
-                ("TIBANNA-IX FUEL TANKER", EnemyClass::TibannaTanker, ShipIff::Neutral, Vec3::new(172.0, -6.0, -322.0), Vec3::new(-19.0, 1.8, -25.0), 210.0, 85.0),
-                ("HOLONET TELEMETRY-09", EnemyClass::HoloNetCommsShip, ShipIff::Neutral, Vec3::new(124.0, 5.0, -388.0), Vec3::new(-18.0, 1.6, -26.0), 170.0, 90.0),
-                ("DUROS SPICE LETHISK", EnemyClass::LethiskFreighter, ShipIff::Neutral, Vec3::new(78.0, 12.0, -448.0), Vec3::new(-16.0, 1.5, -25.0), 175.0, 80.0),
-                ("RIM MINISTRY SHUTTLE", EnemyClass::MinisterLiner, ShipIff::Neutral, Vec3::new(38.0, 18.0, -504.0), Vec3::new(-12.0, 1.2, -24.0), 155.0, 80.0),
+                ("CZERKA CLASS-VI HAULER", EnemyClass::BulkCargoHauler, ShipIff::Neutral, Vec3::new(-360.0, 26.0, -980.0), Vec3::new(18.0, 1.5, -24.0), 260.0, 115.0),
+                ("HOLONET RELAY-04", EnemyClass::HoloNetCommsShip, ShipIff::Friendly, Vec3::new(-285.0, 42.0, -1095.0), Vec3::new(19.0, 1.2, -25.0), 210.0, 105.0),
+                ("CORELLIAN DYNAMIC TRADER", EnemyClass::DynamicFreighter, ShipIff::Neutral, Vec3::new(-205.0, 30.0, -1205.0), Vec3::new(20.0, 1.5, -26.0), 190.0, 90.0),
+                ("LETHISK ARMED FREIGHTER", EnemyClass::LethiskFreighter, ShipIff::Neutral, Vec3::new(-130.0, 38.0, -1315.0), Vec3::new(19.0, 1.4, -26.0), 220.0, 100.0),
+                ("IZIZ MINISTRY SHUTTLE", EnemyClass::MinisterLiner, ShipIff::Friendly, Vec3::new(-58.0, 44.0, -1425.0), Vec3::new(16.0, 1.0, -25.0), 195.0, 100.0),
+                ("KT-400 DROID CARRIER", EnemyClass::Kt400Carrier, ShipIff::Neutral, Vec3::new(360.0, -24.0, -1010.0), Vec3::new(-18.0, 2.0, -24.0), 270.0, 125.0),
+                ("TIBANNA-IX FUEL TANKER", EnemyClass::TibannaTanker, ShipIff::Neutral, Vec3::new(288.0, -10.0, -1125.0), Vec3::new(-19.0, 1.8, -25.0), 250.0, 105.0),
+                ("HOLONET TELEMETRY-09", EnemyClass::HoloNetCommsShip, ShipIff::Neutral, Vec3::new(212.0, 10.0, -1235.0), Vec3::new(-18.0, 1.6, -26.0), 210.0, 105.0),
+                ("DUROS SPICE LETHISK", EnemyClass::LethiskFreighter, ShipIff::Neutral, Vec3::new(136.0, 22.0, -1350.0), Vec3::new(-16.0, 1.5, -25.0), 220.0, 100.0),
+                ("RIM MINISTRY SHUTTLE", EnemyClass::MinisterLiner, ShipIff::Neutral, Vec3::new(66.0, 32.0, -1460.0), Vec3::new(-12.0, 1.2, -24.0), 195.0, 95.0),
             ];
             let orbital_n = orbital_specs.len();
             for (k, (callsign, class, iff, pos, vel, max_hp, max_sh)) in orbital_specs.into_iter().enumerate() {
@@ -3192,43 +3828,665 @@ impl StarfighterState {
             StarfighterMission::NalHuttaYachtHeist => ([0.78, 0.68, 0.24], false),
             StarfighterMission::UnknownRegionsVanguard => ([0.72, 0.24, 0.96], true),
         };
+        // Wide tactical Ion-Cloud stealth corridors stretching across the long-range approach lanes!
         vec![
-            SpaceCloud { pos: Vec3::new(-155.0, 38.0, -290.0), radius: 74.0, color: col, has_lightning: lightning, seed: 1.1 },
-            SpaceCloud { pos: Vec3::new(172.0, -28.0, -410.0), radius: 82.0, color: col, has_lightning: lightning, seed: 2.7 },
-            SpaceCloud { pos: Vec3::new(-95.0, -48.0, -520.0), radius: 68.0, color: col, has_lightning: lightning, seed: 4.3 },
-            SpaceCloud { pos: Vec3::new(118.0, 62.0, -180.0), radius: 64.0, color: col, has_lightning: lightning, seed: 6.1 },
+            SpaceCloud { pos: Vec3::new(-240.0, 55.0, -580.0), radius: 118.0, color: col, has_lightning: lightning, seed: 1.1 },
+            SpaceCloud { pos: Vec3::new(295.0, -45.0, -960.0), radius: 132.0, color: col, has_lightning: lightning, seed: 2.7 },
+            SpaceCloud { pos: Vec3::new(-310.0, -68.0, -1420.0), radius: 128.0, color: col, has_lightning: lightning, seed: 4.3 },
+            SpaceCloud { pos: Vec3::new(260.0, 95.0, -1820.0), radius: 120.0, color: col, has_lightning: lightning, seed: 6.1 },
+            SpaceCloud { pos: Vec3::new(-180.0, 84.0, -2180.0), radius: 112.0, color: col, has_lightning: lightning, seed: 8.4 },
         ]
     }
 
     fn spawn_asteroids(mission: StarfighterMission, capital: &CapitalWarship) -> Vec<(Vec3, f32, f32)> {
         let count = match mission {
-            StarfighterMission::TelosExchangeAmbush => 54,
-            StarfighterMission::PeragusDebris => 42,
-            _ => 26,
+            StarfighterMission::TelosExchangeAmbush => 62,
+            StarfighterMission::PeragusDebris => 56,
+            StarfighterMission::UnknownRegionsVanguard => 48,
+            _ => 38,
         };
         let mut out: Vec<(Vec3, f32, f32)> = Vec::with_capacity(count);
         for i in 0..count {
             let fi = i as f32;
-            let ax = (fi * 73.1).sin() * 340.0;
-            let ay = (fi * 41.7).cos() * 145.0;
-            let az = -75.0 - fi * 22.0;
-            let rad = 5.0 + (i % 5) as f32 * 3.2;
+            let ax = (fi * 73.1).sin() * 780.0;
+            let ay = (fi * 41.7).cos() * 290.0;
+            let az = -190.0 - fi * 38.0;
+            let rad = 7.0 + (i % 5) as f32 * 4.4;
             let pos = Vec3::new(ax, ay, az);
-            // Keep initial spawn corridor clear
-            if ax.abs() < 42.0 && ay.abs() < 32.0 && az > -210.0 {
+            // Keep initial launch lane clear
+            if ax.abs() < 68.0 && ay.abs() < 48.0 && az > -340.0 {
                 continue;
             }
             // Never spawn an asteroid intersecting or grazing the Capital Warship hull!
-            if capital.closest_hull_collision(pos, rad + 36.0).is_some() {
+            if capital.closest_hull_collision(pos, rad + 48.0).is_some() {
                 continue;
             }
             // Never spawn overlapping asteroids!
-            if out.iter().any(|&(op, orad, _)| op.distance(pos) < rad + orad + 12.0) {
+            if out.iter().any(|&(op, orad, _)| op.distance(pos) < rad + orad + 18.0) {
                 continue;
             }
             out.push((pos, rad, fi * 0.63));
         }
         out
+    }
+
+    fn build_mission_objectives(
+        mission: StarfighterMission,
+        capital: &CapitalWarship,
+        enemies: &mut Vec<EnemyCraft>,
+    ) -> MissionObjectiveState {
+        let mut obj = MissionObjectiveState {
+            // Standalone CLI / arcade defaults Flexible Boarding Umbilical armed (`true`);
+            // campaign launches override via `set_umbilical_installed(...)`!
+            umbilical_installed: true,
+            drop_floor_y: -260.0,
+            torpedo_spawn_cd: 9.0,
+            stasis_mine_spawn_cd: 10.0,
+            beam_dir: Vec3::Z,
+            ..Default::default()
+        };
+
+        match mission {
+            StarfighterMission::TelosExchangeAmbush | StarfighterMission::OnderonBlockade => {}
+            StarfighterMission::PeragusDebris => {
+                // 3 Drifting Republic Fuel Barges awaiting close-range Telos Jump Beacon locks!
+                let barge_specs = [
+                    ("BARGE AUREK-1", SpaceModelId::TibannaTanker, Vec3::new(-285.0, 26.0, -1180.0)),
+                    ("BARGE BESH-2", SpaceModelId::ClassViHauler, Vec3::new(295.0, -34.0, -1340.0)),
+                    ("BARGE CRESH-3", SpaceModelId::TibannaTanker, Vec3::new(-180.0, 62.0, -1520.0)),
+                ];
+                for (id, (name, model, pos)) in barge_specs.into_iter().enumerate() {
+                    obj.salvage_barges.push(SalvageBarge {
+                        id,
+                        name,
+                        model,
+                        pos,
+                        vel: Vec3::new(0.0, 0.0, 4.5),
+                        orient: Quat::from_rotation_y((id as f32) * 0.7 - 0.5),
+                        hull: 320.0,
+                        max_hull: 320.0,
+                        tag_progress: 0.0,
+                        tagged: false,
+                        jumped_safe: false,
+                        destroyed: false,
+                    });
+                }
+                // 6 Volatile Peragian Fuel Pockets (>170m clear of barges so smart pilots lure raiders into them!)
+                let pocket_positions = [
+                    Vec3::new(-95.0, 18.0, -1240.0),
+                    Vec3::new(115.0, 48.0, -1290.0),
+                    Vec3::new(-220.0, -58.0, -1410.0),
+                    Vec3::new(165.0, -18.0, -1560.0),
+                    Vec3::new(18.0, 36.0, -1720.0),
+                    Vec3::new(148.0, 56.0, -1840.0),
+                ];
+                for (i, pos) in pocket_positions.into_iter().enumerate() {
+                    let id = obj.nodes.len();
+                    obj.nodes.push(MissionNode {
+                        id,
+                        kind: MissionNodeKind::FuelPocket,
+                        label: "VOLATILE FUEL POCKET",
+                        pos,
+                        vel: Vec3::ZERO,
+                        anchor_enemy: None,
+                        anchor_capital: false,
+                        local_offset: Vec3::ZERO,
+                        orbit_angle: i as f32 * 1.05,
+                        orbit_radius: 0.0,
+                        orbit_speed: 0.0,
+                        radius: 17.0,
+                        hp: 35.0,
+                        max_hp: 35.0,
+                        shield: 0.0,
+                        max_shield: 0.0,
+                        alive: true,
+                        target_ship: None,
+                        sweep_progress: 0.0,
+                    });
+                }
+            }
+            StarfighterMission::RepublicConvoyEscort => {
+                // Count initial friendly relief transports (`BulkCargoHauler`, `TibannaTanker`, `HoloNetCommsShip`)
+                let trans_n = enemies
+                    .iter()
+                    .filter(|e| {
+                        e.alive
+                            && e.iff == ShipIff::Friendly
+                            && matches!(
+                                e.class,
+                                EnemyClass::BulkCargoHauler
+                                    | EnemyClass::TibannaTanker
+                                    | EnemyClass::HoloNetCommsShip
+                            )
+                    })
+                    .count() as u32;
+                obj.transports_initial = trans_n.max(3);
+                // 3 Armored Interdictor Gravity-Well Pylons suppressing RNS Resolute's hyperdrive!
+                let pylon_specs = [
+                    ("GRAVITY-WELL PYLON ALPHA", 0.0f32, 740.0f32, 55.0f32),
+                    ("GRAVITY-WELL PYLON BETA", 2.094, 860.0, -45.0),
+                    ("GRAVITY-WELL PYLON GAMMA", 4.188, 920.0, 70.0),
+                ];
+                for (label, ang, rad, dy) in pylon_specs {
+                    let id = obj.nodes.len();
+                    let pos = capital.pos + Vec3::new(ang.cos() * rad, dy, ang.sin() * rad);
+                    obj.nodes.push(MissionNode {
+                        id,
+                        kind: MissionNodeKind::GravityWellPylon,
+                        label,
+                        pos,
+                        vel: Vec3::ZERO,
+                        anchor_enemy: None,
+                        anchor_capital: true,
+                        local_offset: Vec3::new(0.0, dy, 0.0),
+                        orbit_angle: ang,
+                        orbit_radius: rad,
+                        orbit_speed: 0.055,
+                        radius: 19.0,
+                        hp: 260.0,
+                        max_hp: 260.0,
+                        shield: 140.0,
+                        max_shield: 140.0,
+                        alive: true,
+                        target_ship: None,
+                        sweep_progress: 0.0,
+                    });
+                }
+            }
+            StarfighterMission::DxunMandalorianRaid => {
+                obj.kandosii_dorsal_armored = true;
+                // 3 Ventral Reactor Heat Vent Capacitors recessed along Kandosii's armored belly trench!
+                let vent_specs = [
+                    ("VENTRAL HEAT VENT FORE", Vec3::new(0.0, -24.0, -48.0)),
+                    ("VENTRAL HEAT VENT MID", Vec3::new(0.0, -25.0, 0.0)),
+                    ("VENTRAL HEAT VENT AFT", Vec3::new(0.0, -24.0, 48.0)),
+                ];
+                for (label, local_offset) in vent_specs {
+                    let id = obj.nodes.len();
+                    let wp = capital.pos + capital.orient * local_offset;
+                    obj.nodes.push(MissionNode {
+                        id,
+                        kind: MissionNodeKind::KandosiiHeatVent,
+                        label,
+                        pos: wp,
+                        vel: Vec3::ZERO,
+                        anchor_enemy: None,
+                        anchor_capital: true,
+                        local_offset,
+                        orbit_angle: 0.0,
+                        orbit_radius: 0.0,
+                        orbit_speed: 0.0,
+                        radius: 16.0,
+                        hp: 120.0,
+                        max_hp: 120.0,
+                        shield: 0.0,
+                        max_shield: 0.0,
+                        alive: true,
+                        target_ship: None,
+                        sweep_progress: 0.0,
+                    });
+                }
+            }
+            StarfighterMission::NarShaddaaConvoy => {
+                // 5 Disguised Orbital Freighters: 3 IGBC/Exchange Shell Runners + 2 Innocent Refugee Transports!
+                let traffic_specs: [(&'static str, EnemyClass, bool, Vec3, Vec3, f32, f32); 5] = [
+                    ("LEDGER-1 [SHELL RUNNER]", EnemyClass::LethiskFreighter, true, Vec3::new(-280.0, 32.0, -1180.0), Vec3::new(14.0, 0.0, -16.0), 340.0, 140.0),
+                    ("REFUGEE HAULER-A", EnemyClass::DynamicFreighter, false, Vec3::new(260.0, 46.0, -1260.0), Vec3::new(-12.0, 0.0, -18.0), 220.0, 95.0),
+                    ("LEDGER-2 [SHELL RUNNER]", EnemyClass::BulkCargoHauler, true, Vec3::new(-120.0, -34.0, -1420.0), Vec3::new(10.0, 1.0, -16.0), 360.0, 150.0),
+                    ("REFUGEE HAULER-B", EnemyClass::MinisterLiner, false, Vec3::new(295.0, -22.0, -1520.0), Vec3::new(-14.0, 1.0, -16.0), 210.0, 95.0),
+                    ("LEDGER-3 [SHELL RUNNER]", EnemyClass::LethiskFreighter, true, Vec3::new(85.0, 52.0, -1640.0), Vec3::new(-10.0, 0.0, -15.0), 340.0, 140.0),
+                ];
+                for (k, (callsign, class, is_shell_runner, pos, vel, max_hp, max_sh)) in traffic_specs.into_iter().enumerate() {
+                    let enemy_idx = enemies.len();
+                    let orient = orient_along_stable(Quat::IDENTITY, vel, 0.0);
+                    enemies.push(EnemyCraft {
+                        id: enemy_idx,
+                        callsign,
+                        class,
+                        iff: ShipIff::Neutral, // Disguised YELLOW until close-range Transponder Scan completes!
+                        is_named_ace: false,
+                        fleeing: false,
+                        escaped: false,
+                        ace_flare_cd: 0.0,
+                        ace_taunt_done: false,
+                        attacked_by_player: false,
+                        crossfire_target: None,
+                        pos,
+                        vel,
+                        orient,
+                        hp: max_hp,
+                        max_hp,
+                        shield: max_sh,
+                        max_shield: max_sh,
+                        fire_cd: 1.6 + k as f32 * 0.3,
+                        missile_cd: 9.0,
+                        phase: k as f32 * 1.1,
+                        behavior: AiBehavior::OrbitalCrossfire,
+                        behavior_timer: 4.0,
+                        flyby_cd: 0.0,
+                        smoke_timer: 0.0,
+                        alive: true,
+                        dying: false,
+                        dying_timer: 0.0,
+                        dying_spin: Vec3::ZERO,
+                        death_trail: Vec::new(),
+                        fire_emit_cd: 0.0,
+                    });
+                    if k == 0 {
+                        obj.optional_board_target_enemy = Some(enemy_idx);
+                        obj.optional_board_frigate_name = Some("LEDGER-1");
+                    }
+                    obj.scan_targets.push(TransponderScanEntry {
+                        enemy_idx,
+                        is_shell_runner,
+                        scan_progress: 0.0,
+                        scanned: false,
+                        disabled_for_boarding: false,
+                    });
+                }
+            }
+            StarfighterMission::NalHuttaYachtHeist => {
+                // 4 Sweeping Hutt Customs Sensor Buoys guarding the approach!
+                let buoy_positions = [
+                    Vec3::new(-240.0, 35.0, -1060.0),
+                    Vec3::new(240.0, -25.0, -1120.0),
+                    Vec3::new(-310.0, -42.0, -1380.0),
+                    Vec3::new(295.0, 52.0, -1440.0),
+                ];
+                for (i, pos) in buoy_positions.into_iter().enumerate() {
+                    let id = obj.nodes.len();
+                    obj.nodes.push(MissionNode {
+                        id,
+                        kind: MissionNodeKind::HuttSensorBuoy,
+                        label: "HUTT SENSOR BUOY",
+                        pos,
+                        vel: Vec3::ZERO,
+                        anchor_enemy: None,
+                        anchor_capital: false,
+                        local_offset: Vec3::ZERO,
+                        orbit_angle: i as f32 * 1.57,
+                        orbit_radius: 0.0,
+                        orbit_speed: 0.0,
+                        radius: 13.0,
+                        hp: 65.0,
+                        max_hp: 65.0,
+                        shield: 25.0,
+                        max_shield: 25.0,
+                        alive: true,
+                        target_ship: None,
+                        sweep_progress: 0.0,
+                    });
+                }
+                // 3 Glowing Gold Belly Vault Clamps bolted onto the gilded Hutt Minstrel Yacht!
+                let yacht_idx = enemies
+                    .iter()
+                    .position(|e| e.class == EnemyClass::HuttYacht && e.iff == ShipIff::Hostile);
+                let tender_idx = enemies
+                    .iter()
+                    .position(|e| e.class == EnemyClass::HuttYacht && e.iff == ShipIff::Neutral);
+                obj.optional_board_target_enemy = tender_idx;
+                obj.optional_board_frigate_name = Some("GILDED TITHE");
+                if let Some(yi) = yacht_idx {
+                    let ypos = enemies[yi].pos;
+                    let yq = enemies[yi].orient;
+                    let clamp_specs = [
+                        ("VAULT CLAMP PORT", Vec3::new(-11.0, -8.5, -5.0)),
+                        ("VAULT CLAMP CENTER", Vec3::new(0.0, -9.5, 5.0)),
+                        ("VAULT CLAMP STBD", Vec3::new(11.0, -8.5, -5.0)),
+                    ];
+                    for (label, off) in clamp_specs {
+                        let id = obj.nodes.len();
+                        obj.nodes.push(MissionNode {
+                            id,
+                            kind: MissionNodeKind::YachtVaultClamp,
+                            label,
+                            pos: ypos + yq * off,
+                            vel: enemies[yi].vel,
+                            anchor_enemy: Some(yi),
+                            anchor_capital: false,
+                            local_offset: off,
+                            orbit_angle: 0.0,
+                            orbit_radius: 0.0,
+                            orbit_speed: 0.0,
+                            radius: 11.5,
+                            hp: 115.0,
+                            max_hp: 115.0,
+                            shield: 0.0,
+                            max_shield: 0.0,
+                            alive: true,
+                            target_ship: None,
+                            sweep_progress: 0.0,
+                        });
+                    }
+                }
+            }
+            StarfighterMission::ExchangeShadowFleet => {
+                // 3 Orbiting Exchange Stygium Cloak Relay Satellites (shattering triggers 450m EMP De-Cloak + 1.5x dmg!)
+                let relay_specs = [
+                    ("CLOAK RELAY ALPHA", 0.4f32, 290.0f32, 48.0f32),
+                    ("CLOAK RELAY BETA", 2.5, 320.0, -36.0),
+                    ("CLOAK RELAY GAMMA", 4.6, 305.0, 56.0),
+                ];
+                for (label, ang, rad, dy) in relay_specs {
+                    let id = obj.nodes.len();
+                    let pos = capital.pos + Vec3::new(ang.cos() * rad, dy, ang.sin() * rad);
+                    obj.nodes.push(MissionNode {
+                        id,
+                        kind: MissionNodeKind::CloakRelay,
+                        label,
+                        pos,
+                        vel: Vec3::ZERO,
+                        anchor_enemy: None,
+                        anchor_capital: true,
+                        local_offset: Vec3::new(0.0, dy, 0.0),
+                        orbit_angle: ang,
+                        orbit_radius: rad,
+                        orbit_speed: 0.22,
+                        radius: 16.0,
+                        hp: 190.0,
+                        max_hp: 190.0,
+                        shield: 90.0,
+                        max_shield: 90.0,
+                        alive: true,
+                        target_ship: None,
+                        sweep_progress: 0.0,
+                    });
+                }
+                // 4 Initial Emerald Stasis Web Mines scattered along the approach lanes!
+                let mine_positions = [
+                    Vec3::new(-185.0, 22.0, -1380.0),
+                    Vec3::new(195.0, -18.0, -1480.0),
+                    Vec3::new(-90.0, -45.0, -1720.0),
+                    Vec3::new(145.0, 42.0, -1890.0),
+                ];
+                for pos in mine_positions {
+                    let id = obj.nodes.len();
+                    obj.nodes.push(MissionNode {
+                        id,
+                        kind: MissionNodeKind::StasisMine,
+                        label: "STASIS WEB MINE",
+                        pos,
+                        vel: Vec3::ZERO,
+                        anchor_enemy: None,
+                        anchor_capital: false,
+                        local_offset: Vec3::ZERO,
+                        orbit_angle: 0.0,
+                        orbit_radius: 0.0,
+                        orbit_speed: 0.0,
+                        radius: 11.5,
+                        hp: 30.0,
+                        max_hp: 30.0,
+                        shield: 0.0,
+                        max_shield: 0.0,
+                        alive: true,
+                        target_ship: None,
+                        sweep_progress: 0.0,
+                    });
+                }
+            }
+            StarfighterMission::UnknownRegionsVanguard => {
+                // Phase 1: 3 Orbiting Dark-Side Resonance Obelisks projecting the Battle-Meditation Phase Lock!
+                let obelisk_specs = [
+                    ("RESONANCE OBELISK I", 0.0f32, 310.0f32, 62.0f32),
+                    ("RESONANCE OBELISK II", 2.094, 310.0, -44.0),
+                    ("RESONANCE OBELISK III", 4.188, 310.0, 52.0),
+                ];
+                for (label, ang, rad, dy) in obelisk_specs {
+                    let id = obj.nodes.len();
+                    let pos = capital.pos + Vec3::new(ang.cos() * rad, dy, ang.sin() * rad);
+                    obj.nodes.push(MissionNode {
+                        id,
+                        kind: MissionNodeKind::ResonanceObelisk,
+                        label,
+                        pos,
+                        vel: Vec3::ZERO,
+                        anchor_enemy: None,
+                        anchor_capital: true,
+                        local_offset: Vec3::new(0.0, dy, 0.0),
+                        orbit_angle: ang,
+                        orbit_radius: rad,
+                        orbit_speed: 0.16,
+                        radius: 17.5,
+                        hp: 240.0,
+                        max_hp: 240.0,
+                        shield: 120.0,
+                        max_shield: 120.0,
+                        alive: true,
+                        target_ship: None,
+                        sweep_progress: 0.0,
+                    });
+                }
+            }
+        }
+        obj
+    }
+
+    pub fn objective_kind(&self) -> MissionObjectiveKind {
+        MissionObjectiveKind::for_mission(self.mission)
+    }
+
+    pub fn set_umbilical_installed(&mut self, installed: bool) {
+        self.mission_obj.umbilical_installed = installed;
+    }
+
+    pub fn umbilical_installed(&self) -> bool {
+        self.mission_obj.umbilical_installed
+    }
+
+    /// World position of the pulsing Amethyst-Cyan Flexible Boarding Umbilical docking cone right ahead
+    /// of *Iron Ledger*'s reinforced cockpit airlock!
+    pub fn telos_cockpit_dock_pos(&self) -> Option<Vec3> {
+        self.supply_frigates
+            .iter()
+            .find(|f| !f.destroyed && !f.escaped && f.disarmed)
+            .map(|lead| lead.pos + lead.orient * Vec3::new(0.0, 4.0, -34.0))
+    }
+
+    /// True when an optional secondary boarding vessel (`LEDGER-1` on Nar Shaddaa or `GILDED TITHE`
+    /// on Nal Hutta) is ready for a Flexible Boarding Umbilical cockpit clamp!
+    pub fn can_trigger_optional_board(&self) -> bool {
+        if self.phase != CombatPhase::Active || !self.mission_obj.umbilical_installed {
+            return false;
+        }
+        let Some(ei) = self.mission_obj.optional_board_target_enemy else {
+            return false;
+        };
+        let Some(e) = self.enemies.get(ei) else {
+            return false;
+        };
+        if !e.alive || e.escaped {
+            return false;
+        }
+        match self.mission {
+            StarfighterMission::NarShaddaaConvoy => self
+                .mission_obj
+                .scan_targets
+                .iter()
+                .find(|s| s.enemy_idx == ei)
+                .is_some_and(|s| s.scanned && (s.disabled_for_boarding || e.hp <= e.max_hp * 0.50)),
+            StarfighterMission::NalHuttaYachtHeist => {
+                self.mission_obj.clamps_popped >= 3 && self.alive_hostile_fighters_count() == 0
+            }
+            _ => false,
+        }
+    }
+
+    pub fn optional_board_dock_pos(&self) -> Option<Vec3> {
+        let ei = self.mission_obj.optional_board_target_enemy?;
+        let e = self.enemies.get(ei)?;
+        if !e.alive || e.escaped {
+            return None;
+        }
+        Some(e.pos + e.orient * Vec3::new(0.0, 3.0, -28.0))
+    }
+
+    /// Clamps the Flexible Boarding Umbilical onto an optional boarding vessel (`LEDGER-1` / `GILDED TITHE`)!
+    pub fn trigger_optional_board(&mut self) -> bool {
+        if !self.can_trigger_optional_board() {
+            return false;
+        }
+        let fname = self.mission_obj.optional_board_frigate_name.unwrap_or("PIRATE FREIGHTER");
+        self.mission_obj.umbilical_docked = true;
+        self.mission_obj.boarded_frigate_name = Some(fname);
+        self.won = true;
+        self.finished = true;
+        self.phase = CombatPhase::Outro;
+        self.outro_timer = 0.0;
+        self.debrief_timer = 0.0;
+        self.fade_out_timer = 0.0;
+        self.score += 1800;
+        self.bounty_awarded = self.mission.reward_credits();
+        self.loadout.credits = self.loadout.credits.saturating_add(self.bounty_awarded);
+        self.say(
+            "ATTON",
+            format!("COCKPIT HATCH LOCKED! FLEXIBLE UMBILICAL PRESSURIZED -- PICK YOUR TEAM AND BREACH {fname}!"),
+            [0.74, 0.44, 1.0],
+            8.0,
+        );
+        self.trigger_rumble(0.32, 0.56, 280);
+        if self.live_audio {
+            play_space_sfx("mgs_winmatch", 118);
+        }
+        true
+    }
+
+    pub fn sortie_outcome_summary(&self) -> SortieOutcomeSummary {
+        let (metric, metric_max, note) = match self.mission {
+            StarfighterMission::TelosExchangeAmbush => {
+                let disarmed = self.disarmed_frigates_count() as u32;
+                let note = if self.mission_obj.umbilical_docked {
+                    "FLEXIBLE UMBILICAL COCKPIT BREACH ON IRON LEDGER".to_string()
+                } else {
+                    format!("RESOLUTION: {:?} | FRIGATES DISARMED: {disarmed}/2", self.ambush_resolution)
+                };
+                (disarmed, 2, note)
+            }
+            StarfighterMission::OnderonBlockade => {
+                let m = if self.escaped_to_dxun { 1 } else if self.mission_obj.onderon_jammer_cleared { 2 } else { 1 };
+                let note = if self.escaped_to_dxun {
+                    "ESCAPED BLOCKADE VIA DXUN CORRIDOR".to_string()
+                } else if self.mission_obj.onderon_jammer_cleared {
+                    "VAKLU BLOCKADE & VEX JAMMER SHATTERED".to_string()
+                } else {
+                    "VAKLU FIGHTER SCREEN CLEARED".to_string()
+                };
+                (m, 2, note)
+            }
+            StarfighterMission::PeragusDebris => {
+                let tagged = self.mission_obj.salvage_barges.iter().filter(|b| b.tagged).count() as u32;
+                let note = format!(
+                    "FUEL BARGES SAVED: {tagged}/3 | POCKETS DETONATED: {} (CHAIN KILLS: {})",
+                    self.mission_obj.fuel_pockets_detonated, self.mission_obj.fuel_chain_kills
+                );
+                (tagged, 3, note)
+            }
+            StarfighterMission::RepublicConvoyEscort => {
+                let alive_trans = self
+                    .enemies
+                    .iter()
+                    .filter(|e| {
+                        e.alive
+                            && e.iff == ShipIff::Friendly
+                            && matches!(
+                                e.class,
+                                EnemyClass::BulkCargoHauler
+                                    | EnemyClass::TibannaTanker
+                                    | EnemyClass::HoloNetCommsShip
+                            )
+                    })
+                    .count() as u32;
+                let note = format!(
+                    "TRANSPORTS SAVED: {alive_trans}/3 | JUMP: {:.0}% | TORPEDOES INTERCEPTED: {}",
+                    self.mission_obj.jump_charge_pct, self.mission_obj.torpedoes_intercepted
+                );
+                (alive_trans, 3, note)
+            }
+            StarfighterMission::DxunMandalorianRaid => {
+                let note = format!(
+                    "HONOR: {} | BASILISKS INTERCEPTED: {} (LANDED: {}) | KANDOSII VENTS: {}/3",
+                    self.mission_obj.honor_score,
+                    self.mission_obj.basilisks_intercepted,
+                    self.mission_obj.basilisks_landed,
+                    self.mission_obj.kandosii_vents_tagged
+                );
+                (self.mission_obj.honor_score, 1200, note)
+            }
+            StarfighterMission::NarShaddaaConvoy => {
+                let scanned = self.mission_obj.scan_targets.iter().filter(|s| s.scanned).count() as u32;
+                let note = format!(
+                    "SCANNED: {scanned}/5 | LEDGER: {} | REFUGEES HARMED: {}",
+                    if self.mission_obj.ledger_extracted { "EXTRACTED" } else { "CAPTURED" },
+                    self.mission_obj.refugees_harmed
+                );
+                (scanned, 5, note)
+            }
+            StarfighterMission::NalHuttaYachtHeist => {
+                let note = format!(
+                    "BUOYS SILENCED: {}/4 | VAULT CLAMPS: {}/3 | BONDS SCOOPED: {}/3",
+                    self.mission_obj.buoys_silenced,
+                    self.mission_obj.clamps_popped,
+                    self.mission_obj.bonds_collected
+                );
+                (self.mission_obj.bonds_collected.max(self.mission_obj.clamps_popped), 3, note)
+            }
+            StarfighterMission::ExchangeShadowFleet => {
+                let note = format!(
+                    "EMP CLOAK RELAYS SHATTERED: {}/3 | VISION FLAGSHIP NEUTRALIZED",
+                    self.mission_obj.relays_destroyed
+                );
+                (self.mission_obj.relays_destroyed, 3, note)
+            }
+            StarfighterMission::UnknownRegionsVanguard => {
+                let note = format!(
+                    "BOSS PHASE: {}/4 | OBELISKS: {}/3 | REPAIR DRONES: {}",
+                    self.boss_phase, self.mission_obj.obelisks_shattered, self.mission_obj.repair_drones_killed
+                );
+                (self.boss_phase as u32, 4, note)
+            }
+        };
+
+        SortieOutcomeSummary {
+            mission: self.mission,
+            won: self.won,
+            score: self.score,
+            bounty_credits: self.bounty_awarded,
+            loot_credits: self.loot_credits,
+            dark_side_points: self.dark_side_points,
+            ace_killed: self.ace_killed,
+            escaped_to_dxun: self.escaped_to_dxun,
+            ambush_resolution: self.ambush_resolution,
+            umbilical_docked: self.mission_obj.umbilical_docked,
+            objective_metric: metric,
+            objective_metric_max: metric_max,
+            objective_grade_note: note,
+        }
+    }
+
+    pub fn post_sortie_handoff(&self) -> PostSortieHandoff {
+        if !self.won {
+            return PostSortieHandoff::DebriefOnly;
+        }
+        let sortie = self.sortie_outcome_summary();
+        if self.mission_obj.umbilical_docked
+            || (self.mission == StarfighterMission::TelosExchangeAmbush
+                && self.ambush_resolution == AmbushResolution::UndividedBoard)
+        {
+            let frigate_name = self.mission_obj.boarded_frigate_name.unwrap_or(match self.mission {
+                StarfighterMission::NarShaddaaConvoy => "LEDGER-1",
+                StarfighterMission::NalHuttaYachtHeist => "GILDED TITHE",
+                _ => "IRON LEDGER",
+            });
+            PostSortieHandoff::BoardingModule {
+                mission: self.mission,
+                frigate_name,
+                sortie,
+            }
+        } else {
+            PostSortieHandoff::QuestgiverEnding {
+                mission: self.mission,
+                sortie,
+            }
+        }
     }
 
     fn say(&mut self, speaker: &'static str, text: impl Into<String>, color: [f32; 3], ttl: f32) {
@@ -3304,12 +4562,18 @@ impl StarfighterState {
         if self.force >= 35.0 && self.reflex_timer <= 0.1 {
             self.force -= 35.0;
             self.reflex_timer = 5.5;
+            let cleared_stasis = self.mission_obj.stasis_drag_timer > 0.0;
+            self.mission_obj.stasis_drag_timer = 0.0;
             if self.live_audio {
                 play_space_sfx("mgs_pwrup", 108);
             }
             self.say(
                 "ATTON",
-                "FORCE BATTLE PRECOGNITION ENGAGED -- TIME DILATION ACTIVE!",
+                if cleared_stasis {
+                    "FORCE BATTLE PRECOGNITION ENGAGED -- STASIS WEB DRAG SHATTERED!"
+                } else {
+                    "FORCE BATTLE PRECOGNITION ENGAGED -- TIME DILATION ACTIVE!"
+                },
                 [0.42, 0.95, 1.0],
                 3.4,
             );
@@ -3438,10 +4702,14 @@ impl StarfighterState {
                 broke += 1;
             }
         }
+        let cleared_stasis = self.mission_obj.stasis_drag_timer > 0.0;
+        self.mission_obj.stasis_drag_timer = 0.0;
         if self.live_audio {
             play_space_sfx("mgs_shift_04", 110);
         }
-        let msg = if broke > 0 {
+        let msg = if cleared_stasis {
+            "BWOOP-DOO! [CHAFF BURST SEVERED STASIS WEB TRACTOR DRAG!]".to_string()
+        } else if broke > 0 {
             format!("BWOOP-DOO! [CHAFF & SENSOR DECOYS DEPLOYED -- {broke} MISSILE LOCK BROKEN!]")
         } else {
             "BWOOP-WEEP! [CHAFF & SENSOR DECOY FLARES DEPLOYED!]".to_string()
@@ -3515,6 +4783,7 @@ impl StarfighterState {
                 .supply_frigates
                 .get(fi)
                 .map_or(ShipIff::Neutral, |f| if f.disarmed { ShipIff::Friendly } else { ShipIff::Neutral }),
+            TargetId::MissionNode(_) => ShipIff::Hostile,
         }
     }
 
@@ -3557,13 +4826,15 @@ impl StarfighterState {
         still_living_enemies && (any_frigate_disarmed || enough_damage)
     }
 
-    /// True once all intact cargo frigates (>= 1) are disarmed AND all hostile escort fighters are
-    /// eliminated so the Exile can board *"Iron Ledger"* unimpeded!
+    /// True once all intact cargo frigates (>= 1) are disarmed, all hostile escort fighters are
+    /// eliminated, AND the Flexible Boarding Umbilical is installed so the Exile can breach
+    /// *"Iron Ledger"*'s cockpit airlock unimpeded!
     pub fn can_trigger_undivided_board(&self) -> bool {
         if !self.is_telos_ambush() || self.phase != CombatPhase::Active {
             return false;
         }
-        self.intact_frigates_count() >= 1
+        self.mission_obj.umbilical_installed
+            && self.intact_frigates_count() >= 1
             && self.total_frigate_weapons_alive() == 0
             && self.alive_hostile_fighters_count() == 0
     }
@@ -3661,11 +4932,13 @@ impl StarfighterState {
                 );
             }
             AmbushResolution::UndividedBoard => {
+                self.mission_obj.umbilical_docked = true;
+                self.mission_obj.boarded_frigate_name = Some("IRON LEDGER");
                 self.score += 2000;
                 self.bounty_awarded = 0;
                 self.say(
                     "ATTON",
-                    "FIGHTERS ARE RUNNING -- DOCKING CLAMPS LOCKED ON IRON LEDGER! AIRLOCK PRESSURIZING... PREPARE FOR FORCE-SIGHT TRIBUNAL!",
+                    "COCKPIT HATCH LOCKED! FLEXIBLE UMBILICAL PRESSURIZED -- PICK YOUR TEAM AND BREACH IRON LEDGER!",
                     [0.74, 0.44, 1.0],
                     8.0,
                 );
@@ -3877,12 +5150,14 @@ impl StarfighterState {
         let radar_zoom = self.radar_zoom;
         let flight_assist = self.flight_assist;
         let aspect = self.viewport_aspect;
+        let umbilical = self.mission_obj.umbilical_installed;
         let prev_keys = self.prev_keys.clone();
         let prev_rmb = self.prev_rmb;
         if live_audio {
             stop_all_space_loops();
         }
         *self = Self::new_with_loadout(mission, loadout, seg, live_audio);
+        self.mission_obj.umbilical_installed = umbilical;
         self.restock_spent = spent;
         self.control_mode = control_mode;
         self.camera_mode = camera_mode;
@@ -3904,7 +5179,18 @@ impl StarfighterState {
         match tid {
             TargetId::Fighter(i) => self.enemies.get(i).filter(|e| e.alive).map(|e| {
                 let hp_frac = (e.hp / e.max_hp).clamp(0.0, 1.0);
-                (e.pos, e.vel, e.callsign, hp_frac, e.shield / e.max_shield.max(1.0))
+                let lbl = if self.mission == StarfighterMission::NarShaddaaConvoy
+                    && self
+                        .mission_obj
+                        .scan_targets
+                        .iter()
+                        .any(|s| s.enemy_idx == i && !s.scanned)
+                {
+                    "UNKNOWN FREIGHTER [SCAN <=155M]"
+                } else {
+                    e.callsign
+                };
+                (e.pos, e.vel, lbl, hp_frac, e.shield / e.max_shield.max(1.0))
             }),
             TargetId::Subsystem(i) => {
                 if self.capital.destroyed {
@@ -3950,6 +5236,518 @@ impl StarfighterState {
                         (f.shield / f.max_shield.max(1.0)).clamp(0.0, 1.0),
                     )
                 }),
+            TargetId::MissionNode(ni) => self.mission_obj.nodes.get(ni).filter(|n| n.alive).map(|n| {
+                (
+                    n.pos,
+                    n.vel,
+                    n.label,
+                    (n.hp / n.max_hp.max(1.0)).clamp(0.0, 1.0),
+                    if n.max_shield > 0.0 {
+                        (n.shield / n.max_shield).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    },
+                )
+            }),
+        }
+    }
+
+    /// Returns canonical `(ship_class_name, tactical_role_tag)` for any locked TargetId so the reticle
+    /// and top-right Target ID datapad always clearly identify WHAT ship you're fighting!
+    pub(crate) fn target_class_and_role(&self, tid: TargetId) -> (&'static str, &'static str) {
+        match tid {
+            TargetId::Fighter(i) => self
+                .enemies
+                .get(i)
+                .map(|e| {
+                    if self.mission == StarfighterMission::NarShaddaaConvoy
+                        && self
+                            .mission_obj
+                            .scan_targets
+                            .iter()
+                            .any(|s| s.enemy_idx == i && !s.scanned)
+                    {
+                        return ("UNIDENTIFIED CARGO HAULER", "CLOSE SCAN <=155M");
+                    }
+                    let role = if e.is_named_ace {
+                        "ACE BOSS"
+                    } else {
+                        e.class.role_tag()
+                    };
+                    (e.class.model_name(self.mission), role)
+                })
+                .unwrap_or(("UNKNOWN CRAFT", "TARGET")),
+            TargetId::Subsystem(_) => (self.capital.class_name(), "WARSHIP SUBSYSTEM"),
+            TargetId::FrigateHardpoint(fi, _) => {
+                let cls = if fi == 0 { "KT-400 ARMED FRIGATE" } else { "LETHISK ARMED FRIGATE" };
+                (cls, "WEAPON HARDPOINT")
+            }
+            TargetId::FrigateHull(fi) => {
+                let cls = if fi == 0 { "KT-400 ARMED FRIGATE" } else { "LETHISK ARMED FRIGATE" };
+                (cls, "SUPPLY FRIGATE")
+            }
+            TargetId::MissionNode(ni) => self
+                .mission_obj
+                .nodes
+                .get(ni)
+                .map(|n| n.kind.class_and_role())
+                .unwrap_or(("OBJECTIVE NODE", "MISSION TARGET")),
+        }
+    }
+
+    /// Returns the shortest distance (meters) from the Ebon Hawk to any alive Hostile ship or warship.
+    pub fn nearest_hostile_dist(&self) -> f32 {
+        let mut best = f32::MAX;
+        for e in &self.enemies {
+            if e.alive && e.iff == ShipIff::Hostile {
+                best = best.min(e.pos.distance(self.player_pos));
+            }
+        }
+        if !self.capital.destroyed && self.capital.iff == ShipIff::Hostile {
+            best = best.min((self.capital.pos.distance(self.player_pos) - self.capital.length * 0.45).max(0.0));
+        }
+        for f in &self.supply_frigates {
+            if !f.destroyed && !f.escaped && !f.disarmed {
+                best = best.min(f.pos.distance(self.player_pos));
+            }
+        }
+        best
+    }
+
+    /// True if the Ebon Hawk can currently engage its Smuggler Sensor-Masking Stealth Baffles
+    /// (either undetected, inside an Ion Cloud pocket, or > 1,150 m outside hostile sensor sweeps!).
+    pub fn can_engage_stealth(&self) -> bool {
+        if self.stealth_active {
+            return true;
+        }
+        !self.player_detected || self.in_cloud_cover || self.nearest_hostile_dist() >= 1150.0
+    }
+
+    /// High-risk / high-reward Smuggler Sensor-Masking Stealth Baffles toggle:
+    /// - Engaging Stealth drops ALL deflector shields to 0 (no regen!) and increases weapon heat 2.35x,
+    ///   shrinking enemy detection radius from 1,350m down to 340m (210m at low throttle) and arming a
+    ///   +45% Surprise Ambush First-Strike + 2.4s enemy scramble window!
+    /// - Dropping Stealth restores normal cooling and begins shield capacitor spool-up from 0!
+    pub fn toggle_stealth(&mut self) -> bool {
+        if self.stealth_toggle_cd > 0.0 {
+            return false;
+        }
+        self.stealth_toggle_cd = 0.45;
+        if self.stealth_active {
+            self.break_stealth(false, "STEALTH BAFFLES DISENGAGED -- RE-ROUTING POWER TO DEFLECTOR SHIELDS!");
+            return true;
+        }
+        if !self.can_engage_stealth() {
+            self.say(
+                "BAO-DUR",
+                "ENEMY SENSORS HAVE A SOLID LOCK -- BREAK BEYOND 1.1KM OR DUCK INTO AN ION CLOUD TO RE-ENGAGE STEALTH!",
+                [1.0, 0.62, 0.24],
+                3.4,
+            );
+            return false;
+        }
+        self.stealth_active = true;
+        self.player_detected = false;
+        self.detection_meter = 0.0;
+        self.ambush_strike_ready = true;
+        // High-risk trade-off: diverting all reactor output into sensor baffles drops ALL 4 shield quadrants to ZERO!
+        self.shield_quads = [0.0; 4];
+        self.shield = 0.0;
+        self.shield_regen_delay = 3.2;
+        self.log_event("STEALTH", "engaged=true shields_offline=true");
+        if self.live_audio {
+            play_space_sfx("as_el_cnsbeep_04", 98);
+        }
+        self.say(
+            "BAO-DUR",
+            "SENSOR BAFFLES ENGAGED -- DEFLECTORS OFFLINE & WEAPON HEAT SPIKING! CLOSE IN QUIETLY FOR THE AMBUSH!",
+            [0.64, 0.46, 1.0],
+            4.2,
+        );
+        true
+    }
+
+    /// Immediately drops Stealth Baffles (on detection, weapons fire, afterburner flare, or manual drop).
+    /// Shields remain at 0 and must regenerate back up after the capacitor spool-up delay!
+    fn break_stealth(&mut self, detected_by_enemy: bool, radio_msg: &str) {
+        let was_stealth = self.stealth_active;
+        self.stealth_active = false;
+        if detected_by_enemy {
+            self.player_detected = true;
+            self.detection_meter = 1.0;
+        }
+        if was_stealth {
+            self.shield_regen_delay = 2.8;
+            self.log_event("STEALTH", format!("engaged=false detected={detected_by_enemy}"));
+            if self.live_audio {
+                play_space_sfx("as_el_cnsbeep_06", 104);
+            }
+            self.say(
+                "BAO-DUR",
+                radio_msg,
+                if detected_by_enemy { [1.0, 0.36, 0.24] } else { [0.34, 0.92, 1.0] },
+                3.8,
+            );
+        }
+    }
+
+    /// Steps hostile long-range sensor detection & stealth exposure every frame.
+    fn step_stealth_and_detection(&mut self, dt: f32) {
+        self.stealth_toggle_cd = (self.stealth_toggle_cd - dt).max(0.0);
+        self.stealth_ambush_timer = (self.stealth_ambush_timer - dt).max(0.0);
+
+        let nearest = self.nearest_hostile_dist();
+        // Breaking way out of sensor range (> 1,350m) or slipping deep into an Ion Cloud shakes enemy locks!
+        if self.player_detected && !self.stealth_active && (self.in_cloud_cover || nearest > 1450.0) {
+            self.detection_meter = (self.detection_meter - dt * 0.45).max(0.0);
+            if self.detection_meter <= 0.05 {
+                self.player_detected = false;
+            }
+        }
+
+        if self.stealth_active {
+            // Keep shields pinned at 0 while stealth baffles drain deflector capacitors!
+            self.shield_quads = [0.0; 4];
+            self.shield = 0.0;
+            self.shield_regen_delay = 2.8;
+
+            // Afterburners within 950m flare huge thermal plumes and instantly blow stealth!
+            if self.afterburner_active && nearest < 950.0 {
+                self.ambush_strike_ready = false;
+                self.break_stealth(
+                    true,
+                    "AFTERBURNER PLUME TRIPPED HOSTILE SENSORS! STEALTH BLOWN -- EVADE WHILE SHIELDS SPOOL UP!",
+                );
+                return;
+            }
+
+            // Quiet low-throttle (<55%) creeps all the way inside 210m; cruising throttle gets spotted inside 340m!
+            let detect_r = if self.in_cloud_cover {
+                145.0
+            } else if self.throttle < 0.56 {
+                215.0
+            } else {
+                345.0
+            };
+            if nearest < detect_r {
+                let rate = (1.0 + (detect_r - nearest) / 90.0).clamp(0.85, 2.8);
+                self.detection_meter = (self.detection_meter + dt * rate).min(1.0);
+                if self.detection_meter >= 1.0 {
+                    self.ambush_strike_ready = false;
+                    self.break_stealth(
+                        true,
+                        "STEALTH BAFFLES BLOWN -- VISUAL CONTACT! ALL HOSTILES SCRAMBLING, EVADE WHILE DEFLECTORS RECHARGE!",
+                    );
+                }
+            } else {
+                self.detection_meter = (self.detection_meter - dt * 0.55).max(0.0);
+            }
+        } else if !self.player_detected {
+            // Give a 2.5s opening sensor grace on spawn so the player can read the formation and choose Stealth!
+            if self.elapsed < 2.5 {
+                self.detection_meter = 0.0;
+                return;
+            }
+            // Unstealthed Ebon Hawk is detected by enemy long-range radar at ~760m on tight story maps
+            // (~1,080m on huge multi-wave maps), or 380m inside an Ion Cloud.
+            let base_r = match self.mission {
+                StarfighterMission::TelosExchangeAmbush | StarfighterMission::OnderonBlockade => 760.0,
+                _ => 1080.0,
+            };
+            let detect_r = if self.in_cloud_cover { 380.0 } else { base_r };
+            if nearest < detect_r {
+                let rate = if nearest < detect_r * 0.68 { 1.6 } else { 0.65 };
+                self.detection_meter = (self.detection_meter + dt * rate).min(1.0);
+                if self.detection_meter >= 1.0 {
+                    self.player_detected = true;
+                    self.say(
+                        "ATTON",
+                        "WE'RE ON THEIR SCOPES -- HOSTILE SQUADRONS BREAKING PATROL TO INTERCEPT!",
+                        [1.0, 0.68, 0.24],
+                        3.6,
+                    );
+                }
+            } else {
+                self.detection_meter = (self.detection_meter - dt * 0.35).max(0.0);
+            }
+        }
+    }
+
+    /// True when the Unknown Regions Centurion Dreadnought's Phase-1 outer screen shields lock out
+    /// direct warship attacks until the 3 Resonance Obelisks are shattered or outer picket waves fall!
+    pub fn capital_phase_locked(&self) -> bool {
+        self.mission == StarfighterMission::UnknownRegionsVanguard
+            && self.boss_phase <= 1
+            && self.mission_obj.obelisks_shattered < 3
+    }
+
+    /// T3-M4 Automated Cargo-Rack Munitions Resupply between waves (keeps 5-20 min multi-wave sorties fun!).
+    fn resupply_wave_ordnance(&mut self) {
+        use tsl_sim::phase_d::{
+            MAX_CLUSTER_PODS, MAX_CONCUSSION_MISSILES, MAX_COUNTERMEASURE_FLARES, MAX_ION_BURSTS,
+            MAX_PROTON_TORPEDOES, MAX_QAAM_MISSILES,
+        };
+        self.loadout.concussion = (self.loadout.concussion + 10).min(MAX_CONCUSSION_MISSILES);
+        self.loadout.proton_torps = (self.loadout.proton_torps + 3).min(MAX_PROTON_TORPEDOES);
+        self.loadout.cluster_pods = (self.loadout.cluster_pods + 4).min(MAX_CLUSTER_PODS);
+        self.loadout.flares = (self.loadout.flares + 2).min(MAX_COUNTERMEASURE_FLARES);
+        if self.loadout.has_qaam() {
+            self.loadout.qaam_missiles = (self.loadout.qaam_missiles + 3).min(MAX_QAAM_MISSILES);
+        }
+        if self.loadout.has_ion_pulse() {
+            self.loadout.ion_bursts = (self.loadout.ion_bursts + 2).min(MAX_ION_BURSTS);
+        }
+    }
+
+    /// Spawns the next escalating reinforcement wave (and drives the 4-Phase Unknown Regions Boss Siege!).
+    fn spawn_reinforcement_wave(&mut self) {
+        self.wave_index = (self.wave_index + 1).min(self.total_waves);
+        self.resupply_wave_ordnance();
+        let w = self.wave_index;
+        let anchor = if !self.capital.destroyed && self.capital.iff == ShipIff::Hostile {
+            self.capital.pos
+        } else {
+            self.player_pos + self.forward() * 1150.0
+        };
+
+        // Determine wave composition, Named Ace arrival, and Escort Frigate spawns!
+        let is_boss = self.mission == StarfighterMission::UnknownRegionsVanguard;
+        let is_final_wave = w == self.total_waves;
+        let spawn_ace_now = if is_boss {
+            w == 5 || w == 8
+        } else {
+            is_final_wave && !self.ace_killed
+        };
+        let count: usize = match self.mission {
+            StarfighterMission::UnknownRegionsVanguard => match w {
+                2 => 10,
+                3 | 4 => 11,
+                5 | 6 => 11,
+                _ => 12,
+            },
+            StarfighterMission::RepublicConvoyEscort | StarfighterMission::ExchangeShadowFleet => 10,
+            _ => 9,
+        };
+
+        for k in 0..count {
+            let id = self.enemies.len();
+            let a = (k as f32 / count as f32) * TAU + (w as f32) * 0.7;
+            let flank_r = 460.0 + (k % 3) as f32 * 135.0;
+            let spawn_pos = anchor + Vec3::new(a.cos() * flank_r, ((k % 5) as f32 - 2.0) * 85.0, a.sin() * flank_r * 0.65);
+            let is_named_ace = spawn_ace_now && k == 0;
+            let class = match self.mission {
+                StarfighterMission::DxunMandalorianRaid => {
+                    if is_named_ace {
+                        EnemyClass::MandoBasilisk
+                    } else if k % 3 == 2 {
+                        EnemyClass::MandoBasilisk
+                    } else {
+                        EnemyClass::MandoDavaab
+                    }
+                }
+                StarfighterMission::NalHuttaYachtHeist => {
+                    if is_named_ace {
+                        EnemyClass::HuttFighter
+                    } else if k % 3 == 2 {
+                        EnemyClass::HeavyGunship
+                    } else {
+                        EnemyClass::HuttFighter
+                    }
+                }
+                StarfighterMission::ExchangeShadowFleet => {
+                    if is_named_ace {
+                        EnemyClass::ExchangeFighter
+                    } else if k % 3 == 2 {
+                        EnemyClass::HeavyGunship
+                    } else {
+                        EnemyClass::ExchangeFighter
+                    }
+                }
+                StarfighterMission::NarShaddaaConvoy => {
+                    if is_named_ace {
+                        EnemyClass::ExchangeFighter
+                    } else if k % 3 == 2 {
+                        EnemyClass::HeavyGunship
+                    } else if k % 2 == 1 {
+                        EnemyClass::HuttFighter
+                    } else {
+                        EnemyClass::ExchangeFighter
+                    }
+                }
+                _ => {
+                    if is_named_ace {
+                        EnemyClass::SithAce
+                    } else if k % 3 == 2 {
+                        EnemyClass::HeavyGunship
+                    } else {
+                        EnemyClass::SithInterceptor
+                    }
+                }
+            };
+            let (callsign, max_hp, max_sh) = if is_named_ace {
+                if is_boss && w == 8 {
+                    ("DARTH KAELEN [ROYAL ACE]", 375.0, 235.0)
+                } else {
+                    (self.ace_name, if is_boss { 360.0 } else { 325.0 }, if is_boss { 220.0 } else { 185.0 })
+                }
+            } else {
+                match class {
+                    EnemyClass::MandoBasilisk => ("BASILISK WAR DROID", 230.0, 125.0),
+                    EnemyClass::MandoDavaab => ("MANDO DAVAAB FIGHTER", 132.0, 56.0),
+                    EnemyClass::HuttFighter => ("HUTT CARTEL FIGHTER", 126.0, 52.0),
+                    EnemyClass::ExchangeFighter => ("EXCHANGE ENFORCER", 128.0, 54.0),
+                    EnemyClass::HeavyGunship => ("ASSAULT GUNSHIP", 235.0, 128.0),
+                    _ => ("SITH INTERCEPTOR", 126.0, 52.0),
+                }
+            };
+            let to_p = (self.player_pos - spawn_pos).normalize_or_zero();
+            let vel = to_p * 95.0;
+            self.enemies.push(EnemyCraft {
+                id,
+                callsign,
+                class,
+                iff: ShipIff::Hostile,
+                is_named_ace,
+                fleeing: false,
+                escaped: false,
+                ace_flare_cd: 0.0,
+                ace_taunt_done: false,
+                attacked_by_player: false,
+                crossfire_target: None,
+                pos: spawn_pos,
+                vel,
+                orient: orient_along_stable(Quat::IDENTITY, vel, 0.0),
+                hp: max_hp,
+                max_hp,
+                shield: max_sh,
+                max_shield: max_sh,
+                fire_cd: 0.8 + (k % 4) as f32 * 0.32,
+                missile_cd: if is_named_ace { 5.0 } else { 8.5 + (k % 5) as f32 * 2.0 },
+                phase: a,
+                behavior: if is_named_ace { AiBehavior::AceLeadPursuit } else { AiBehavior::Intercept },
+                behavior_timer: 3.0,
+                flyby_cd: 0.0,
+                smoke_timer: 0.0,
+                alive: true,
+                dying: false,
+                dying_timer: 0.0,
+                dying_spin: Vec3::ZERO,
+                death_trail: Vec::new(),
+                fire_emit_cd: 0.0,
+            });
+        }
+
+        // Spawn heavy Escort Frigate / Assault Ship on mid/late fleet & boss waves!
+        let spawn_frigate = (is_boss && matches!(w, 2 | 4 | 6))
+            || (matches!(self.mission, StarfighterMission::RepublicConvoyEscort | StarfighterMission::ExchangeShadowFleet) && w == 3);
+        if spawn_frigate {
+            let fid = self.enemies.len();
+            let fpos = anchor + Vec3::new(if w % 2 == 0 { -420.0 } else { 420.0 }, 55.0, 260.0);
+            let fvel = (self.player_pos - fpos).normalize_or_zero() * 30.0;
+            let (fname, fclass, fhp, fsh) = match self.mission {
+                StarfighterMission::ExchangeShadowFleet => ("EXCHANGE STEALTH CORVETTE", EnemyClass::ExchangeYacht, 640.0, 320.0),
+                _ => ("SITH ESCORT BLOCKADE RUNNER", EnemyClass::ForayBlockadeRunner, 660.0, 330.0),
+            };
+            self.enemies.push(EnemyCraft {
+                id: fid,
+                callsign: fname,
+                class: fclass,
+                iff: ShipIff::Hostile,
+                is_named_ace: false,
+                fleeing: false,
+                escaped: false,
+                ace_flare_cd: 0.0,
+                ace_taunt_done: false,
+                attacked_by_player: false,
+                crossfire_target: None,
+                pos: fpos,
+                vel: fvel,
+                orient: orient_along_stable(Quat::IDENTITY, fvel, 0.0),
+                hp: fhp,
+                max_hp: fhp,
+                shield: fsh,
+                max_shield: fsh,
+                fire_cd: 0.9,
+                missile_cd: 5.5,
+                phase: w as f32,
+                behavior: AiBehavior::OrbitalCrossfire,
+                behavior_timer: 4.0,
+                flyby_cd: 0.0,
+                smoke_timer: 0.0,
+                alive: true,
+                dying: false,
+                dying_timer: 0.0,
+                dying_spin: Vec3::ZERO,
+                death_trail: Vec::new(),
+                fire_emit_cd: 0.0,
+            });
+        }
+
+        // Boss Phase Transitions on Unknown Regions Centurion Dreadnought!
+        if is_boss {
+            let new_phase = match w {
+                1 | 2 => 1,
+                3 | 4 => 2,
+                5 | 6 => 3,
+                _ => 4,
+            };
+            if new_phase > self.boss_phase {
+                self.boss_phase = new_phase;
+                if new_phase == 3 && !self.mission_obj.repair_drones_spawned && !self.capital.destroyed {
+                    self.spawn_boss_repair_drones();
+                }
+                if new_phase == 4 && !self.capital.destroyed {
+                    // Emergency Phase 4 Overdrive Shield Surge + Ventral Hypermatter Reactor Core Exposure!
+                    self.capital.shield = (self.capital.shield + 900.0).min(self.capital.max_shield);
+                    self.expose_boss_reactor_core();
+                }
+            }
+            let msg = match (self.boss_phase, w) {
+                (1, 2) => "WAVE 2/8 -- SITH ESCORT FRIGATE & INTERCEPTORS! SHATTER THE 3 RESONANCE OBELISKS OR OUTER PICKET TO DROP PHASE LOCK!",
+                (2, 3) => "BOSS PHASE 2/4 -- PHASE LOCK DOWN! WATCH FOR SWEEPING AXIAL PROTON BEAMS & STRIP SHIELD GEN + TURBOLASERS!",
+                (2, 4) => "WAVE 4/8 -- HEAVY SITH ASSAULT GUNSHIPS & FRIGATE FLANKING THE DREADNOUGHT! EVADE AXIAL PROTON BEAMS!",
+                (3, 5) => "BOSS PHASE 3/4 -- HANGARS OPEN! LORD MALAKOR [ACE] & 4 SITH REPAIR DRONES LAUNCHING -- DESTROY DRONES TO STOP HULL REPAIR!",
+                (3, 6) => "WAVE 6/8 -- SECOND HANGAR SCRAMBLE + SITH FRIGATE INBOUND! CLEAR REPAIR DRONES AND POP FLARES!",
+                (4, 7) => "BOSS PHASE 4/4 -- VENTRAL TRENCH CRACKED! HYPERMATTER REACTOR CORE EXPOSED (2X TORP/ION DMG) -- SHATTER HER CORE!",
+                _ => "FINAL WAVE 8/8 -- DARTH KAELEN [ROYAL ACE] & DESPERATE ESCORT WING! DESTROY THE EXPOSED HYPERMATTER CORE!",
+            };
+            self.say("ATTON", msg, [1.0, 0.56, 0.22], 6.4);
+        } else {
+            self.say(
+                "ATTON",
+                format!(
+                    "HYPERSPACE REVERSION -- HOSTILE WAVE {}/{} INBOUND! T3-M4 LOADED FRESH WARHEADS FROM CARGO HOLD!",
+                    self.wave_index, self.total_waves
+                ),
+                [1.0, 0.72, 0.24],
+                5.2,
+            );
+        }
+        self.log_event(
+            "WAVE",
+            format!("wave={}/{} boss_phase={}/{} hostiles={}", self.wave_index, self.total_waves, self.boss_phase, self.total_boss_phases, self.alive_hostile_fighters_count()),
+        );
+        if self.live_audio {
+            play_space_sfx("mgs_godsthrst", 112);
+        }
+    }
+
+    /// Drives multi-wave reinforcement spawns between engagements.
+    fn step_wave_director(&mut self, dt: f32) {
+        if self.total_waves <= 1 || self.wave_index >= self.total_waves {
+            return;
+        }
+        // Trigger next wave when current hostile fighters/frigates are cleared (or <= 1 straggler on huge waves)
+        let alive_now = self.alive_hostile_fighters_count();
+        if alive_now == 0 {
+            if self.wave_spawn_delay <= 0.0 {
+                self.wave_spawn_delay = 2.8;
+            } else {
+                self.wave_spawn_delay -= dt;
+                if self.wave_spawn_delay <= 0.0 {
+                    self.spawn_reinforcement_wave();
+                }
+            }
         }
     }
 
@@ -3978,6 +5776,11 @@ impl StarfighterState {
             }
             // Expose the frigate's hull target (YELLOW [DS]) so Dark Side players can target & blow up cargo ships!
             list.push((TargetId::FrigateHull(fi), f.pos, f.vel));
+        }
+        for (ni, n) in self.mission_obj.nodes.iter().enumerate() {
+            if n.alive {
+                list.push((TargetId::MissionNode(ni), n.pos, n.vel));
+            }
         }
         list
     }
@@ -4129,6 +5932,7 @@ impl StarfighterState {
     fn launch_player_ordnance(&mut self) {
         let prev_missiles = self.missiles.len();
         let prev_pending = self.pending_cluster.len();
+        let ambush_mult = if self.stealth_active || self.ambush_strike_ready { 1.45 } else { 1.0 };
         let fwd = self.forward();
         let right = self.right();
         let up = self.up();
@@ -4160,7 +5964,7 @@ impl StarfighterState {
                 self.missiles.push(GuidedMissile {
                     pos: self.player_pos + right * side - up * 1.1 + fwd * 3.0,
                     vel: launch_vel(185.0),
-                    ttl: 6.8,
+                    ttl: 7.4,
                     age: 0.0,
                     from_player: true,
                     from_neutral: false,
@@ -4169,10 +5973,10 @@ impl StarfighterState {
                     target_player: false,
                     decoyed: false,
                     was_close_threat: false,
-                    speed: 435.0,
+                    speed: 445.0,
                     max_turn_accel: 540.0, // Agile Ace Combat dogfight seeker (~71 deg/s turn authority!)
-                    damage: 98.0,
-                    splash_radius: 17.0,
+                    damage: CM3_MISSILE_DAMAGE * ambush_mult, // 2 regular CM-3 missiles = 190 dmg -> downs standard fighters (170-188 EHP)!
+                    splash_radius: 15.0,
                     trail: Vec::with_capacity(28),
                 });
                 self.trigger_rumble(0.42, 0.58, 130);
@@ -4199,7 +6003,7 @@ impl StarfighterState {
                 self.missiles.push(GuidedMissile {
                     pos: self.player_pos - up * 1.4 + fwd * 4.2,
                     vel: launch_vel(160.0),
-                    ttl: 9.0,
+                    ttl: 10.0,
                     age: 0.0,
                     from_player: true,
                     from_neutral: false,
@@ -4208,10 +6012,10 @@ impl StarfighterState {
                     target_player: false,
                     decoyed: false,
                     was_close_threat: false,
-                    speed: 370.0,
+                    speed: 385.0,
                     max_turn_accel: 360.0, // Heavy guided torpedo (~55 deg/s turn authority + huge blast!)
-                    damage: 245.0,
-                    splash_radius: 38.0,
+                    damage: 285.0 * ambush_mult,
+                    splash_radius: 36.0,
                     trail: Vec::with_capacity(34),
                 });
                 self.shake_trauma = (self.shake_trauma + 0.25).min(1.0);
@@ -4264,6 +6068,9 @@ impl StarfighterState {
                     play_space_sfx("mgs_godsthrst", 114);
                 }
                 if targets[0].is_some() {
+                    if self.live_audio && self.loadout.hk47_assembled {
+                        crate::space_voice::play_hk47(crate::space_voice::Hk47Cue::ClusterSalvo);
+                    }
                     self.say(
                         "ATTON",
                         format!("S-4 QUAD-LOCK SALVO! {salvo_n} CONCUSSION BIRDS LOCKED ON!"),
@@ -4288,7 +6095,7 @@ impl StarfighterState {
                 self.missiles.push(GuidedMissile {
                     pos: self.player_pos + right * 2.4 - up * 1.0 + fwd * 3.0,
                     vel: launch_vel(210.0),
-                    ttl: 9.0,
+                    ttl: 9.2,
                     age: 0.0,
                     from_player: true,
                     from_neutral: false,
@@ -4297,10 +6104,10 @@ impl StarfighterState {
                     target_player: false,
                     decoyed: false,
                     was_close_threat: false,
-                    speed: 485.0,
+                    speed: 495.0,
                     max_turn_accel: 1250.0, // Extreme AC8 QAAM high-G loop-back agility (~148 deg/s)!
-                    damage: 140.0,
-                    splash_radius: 20.0,
+                    damage: 145.0 * ambush_mult,
+                    splash_radius: 18.0,
                     trail: Vec::with_capacity(36),
                 });
                 self.trigger_rumble(0.48, 0.62, 150);
@@ -4325,7 +6132,7 @@ impl StarfighterState {
                 self.missiles.push(GuidedMissile {
                     pos: self.player_pos + fwd * 4.8 - up * 0.4,
                     vel: launch_vel(340.0),
-                    ttl: 5.2,
+                    ttl: 5.8,
                     age: 0.0,
                     from_player: true,
                     from_neutral: false,
@@ -4334,10 +6141,10 @@ impl StarfighterState {
                     target_player: false,
                     decoyed: false,
                     was_close_threat: false,
-                    speed: 560.0,
+                    speed: 565.0,
                     max_turn_accel: 640.0,
-                    damage: 195.0,
-                    splash_radius: 34.0,
+                    damage: 135.0 * ambush_mult,
+                    splash_radius: 30.0,
                     trail: Vec::with_capacity(28),
                 });
                 self.shake_trauma = (self.shake_trauma + 0.22).min(1.0);
@@ -4349,6 +6156,17 @@ impl StarfighterState {
             }
         }
         if self.missiles.len() > prev_missiles || self.pending_cluster.len() > prev_pending {
+            if self.stealth_active {
+                self.stealth_ambush_timer = 2.4;
+                self.ambush_strike_ready = false;
+                self.break_stealth(
+                    true,
+                    "AMBUSH SALVO AWAY! STEALTH BLOWN -- EVADE WHILE DEFLECTORS SPOOL BACK UP!",
+                );
+            } else {
+                self.player_detected = true;
+                self.detection_meter = 1.0;
+            }
             let launched = self.missiles.len().saturating_sub(prev_missiles)
                 + self.pending_cluster.len().saturating_sub(prev_pending);
             let locked = self.lock_progress >= 0.99;
@@ -4816,9 +6634,15 @@ impl StarfighterState {
             } else if just_pressed(KeyCode::KeyK) || just_pressed(KeyCode::F6) {
                 let _ = self.trigger_undivided_board();
             }
+        } else if (just_pressed(KeyCode::KeyK) || just_pressed(KeyCode::F6)) && self.can_trigger_optional_board() {
+            let _ = self.trigger_optional_board();
         }
         if just_pressed(KeyCode::KeyB) {
             let _ = self.rebalance_shields();
+        }
+        // Smuggler Sensor-Masking Stealth Baffles (`[R]` or `[4]` on Keyboard / `D-Pad Down` when undetected on Controller!)
+        if just_pressed(KeyCode::KeyR) || just_pressed(KeyCode::Digit4) || pad.toggle_stealth {
+            let _ = self.toggle_stealth();
         }
         self.track_cam_held = keys.contains(&KeyCode::KeyT) || pad.track_cam;
 
@@ -4859,8 +6683,13 @@ impl StarfighterState {
         }
         self.force = (self.force + 7.5 * dt).min(100.0);
         self.shield_regen_delay = (self.shield_regen_delay - dt).max(0.0);
-        if self.shield_regen_delay <= 0.0 {
-            let regen = (5.5 + (self.loadout.shield_tier as f32) * 1.8) * 0.55;
+        self.hull_grace_timer = (self.hull_grace_timer - dt).max(0.0);
+        self.enemy_missile_stagger_cd = (self.enemy_missile_stagger_cd - dt).max(0.0);
+        self.enemy_volley_cd = (self.enemy_volley_cd - dt).max(0.0);
+        self.incoming_lock_warning_s = (self.incoming_lock_warning_s - dt).max(0.0);
+        // Stealth Baffles cut deflector shield regeneration completely; shields spool back up from 0 once stealth drops!
+        if !self.stealth_active && self.shield_regen_delay <= 0.0 {
+            let regen = (5.0 + (self.loadout.shield_tier as f32) * 1.5) * 0.55;
             for q in &mut self.shield_quads {
                 *q = (*q + regen * dt).min(self.max_quad_shield);
             }
@@ -5060,6 +6889,17 @@ impl StarfighterState {
         let fwd = self.forward();
         let right = self.right();
         let up = self.up();
+        // Exchange Shadow Fleet Stasis Web Mine tractor drag (`speed * 0.45` until expired or Flare/Reflex purge!)
+        if self.mission_obj.stasis_drag_timer > 0.0 {
+            let stasis_cap = (self.loadout.cruise_speed_mps() * 0.45).max(48.0);
+            if self.speed > stasis_cap {
+                self.speed += (stasis_cap - self.speed) * (6.5 * dt).min(1.0);
+                let vdir = self.player_vel.normalize_or_zero();
+                if vdir.length_squared() > 0.01 {
+                    self.player_vel = vdir * self.speed;
+                }
+            }
+        }
         self.player_pos += self.player_vel * dt;
 
         // Smooth animated Cockpit Yoke, Pilot Hands (left-hand throttle reach), & Freelook (look left at co-pilot seat!)
@@ -5081,20 +6921,20 @@ impl StarfighterState {
         if self.camera_mode == SpaceCameraMode::Cockpit {
             let mut look_target = glam::Vec2::ZERO;
             if keys.contains(&KeyCode::KeyH) {
-                // Hold H + Mouse for smooth TrackIR-style full-cabin freelook (look left up to +88° at co-pilot seat!)
-                look_target.x = (-self.cursor_ndc.0 * 1.50).clamp(-1.05, 1.54);
+                // Hold H + Mouse for smooth TrackIR-style full-cabin freelook (look right up to -88° at co-pilot seat!)
+                look_target.x = (-self.cursor_ndc.0 * 1.50).clamp(-1.54, 1.05);
                 look_target.y = (-self.cursor_ndc.1 * 0.62).clamp(-0.42, 0.56);
-            } else if keys.contains(&KeyCode::BracketLeft) || keys.contains(&KeyCode::Numpad4) {
-                look_target = glam::Vec2::new(1.12, -0.06); // Glance LEFT right onto rendered left co-pilot seat & port console!
             } else if keys.contains(&KeyCode::BracketRight) || keys.contains(&KeyCode::Numpad6) {
-                look_target = glam::Vec2::new(-0.72, -0.08); // Glance RIGHT onto 3D Planet+Moon System Map & starboard wing!
+                look_target = glam::Vec2::new(-1.12, -0.06); // Glance RIGHT across cabin onto right co-pilot seat & cyan navicomputer!
+            } else if keys.contains(&KeyCode::BracketLeft) || keys.contains(&KeyCode::Numpad4) {
+                look_target = glam::Vec2::new(0.72, -0.10); // Glance LEFT onto port throttle quadrant, OT targeting CRT & port canopy!
             } else if keys.contains(&KeyCode::Backslash) || keys.contains(&KeyCode::Numpad8) {
-                look_target = glam::Vec2::new(0.0, 0.48); // Glance UP at overhead Corellian toggle switches!
+                look_target = glam::Vec2::new(0.0, 0.48); // Glance UP at overhead Corellian toggle switches & breaker bank!
             } else if keys.contains(&KeyCode::Numpad2) {
-                look_target = glam::Vec2::new(0.0, -0.34); // Glance DOWN at hands on yoke & center pedestal!
+                look_target = glam::Vec2::new(0.0, -0.34); // Glance DOWN at Atton's hands on yoke & port throttle!
             } else if pad.active && (pad.turret_x.abs() > 0.05 || pad.turret_y.abs() > 0.05) {
                 // Gamepad Right Stick looks smoothly around the 2-seat flight deck!
-                look_target.x = (-pad.turret_x * 1.42).clamp(-1.02, 1.50);
+                look_target.x = (-pad.turret_x * 1.42).clamp(-1.50, 1.02);
                 look_target.y = (pad.turret_y * 0.55).clamp(-0.40, 0.54);
             }
             self.cockpit_freelook = self.cockpit_freelook.lerp(look_target, (7.5 * dt).min(1.0));
@@ -5130,11 +6970,11 @@ impl StarfighterState {
         // Emit pressurized cold-gas RCS air burst puffs from every actively firing attitude vent!
         self.step_rcs_puffs(dt);
 
-        // Soft operational theater boundary (1,150 m sphere around battle center `(0,0,-420)`)
-        let theater_center = Vec3::new(0.0, 0.0, -420.0);
+        // Vast 6.8 km operational orbital theater sphere around battle center `(0, 0, -1350)`
+        let theater_center = Vec3::new(0.0, 0.0, -1350.0);
         let rel_center = self.player_pos - theater_center;
-        if rel_center.length() > 1120.0 {
-            self.player_pos = theater_center + rel_center.normalize() * 1120.0;
+        if rel_center.length() > 3400.0 {
+            self.player_pos = theater_center + rel_center.normalize() * 3400.0;
         }
 
         // Compute AoA / Slip angle & G-load for HUD & wingtip plasma vortices
@@ -5172,7 +7012,7 @@ impl StarfighterState {
             tr.retain(|(_, life)| *life > 0.0);
         }
 
-        // Tactical Cloud Cover check (Ace Combat 8 "Cloudy" sensor occlusion!)
+        // Tactical Cloud Cover & Smuggler Sensor-Masking Stealth Sweep!
         let was_in_cloud = self.in_cloud_cover;
         self.in_cloud_cover = self.is_in_any_cloud(self.player_pos);
         if self.in_cloud_cover && !was_in_cloud {
@@ -5183,6 +7023,7 @@ impl StarfighterState {
                 2.8,
             );
         }
+        self.step_stealth_and_detection(dt);
         if self.in_cloud_cover {
             for c in &self.clouds {
                 if c.has_lightning
@@ -5201,7 +7042,8 @@ impl StarfighterState {
         self.multi_targets.clear();
 
         let lock_dur = self.active_ordnance.lock_duration_s(self.loadout.avionics_tier);
-        let force_lock_mult = if self.reflex_timer > 0.0 { 1.65 } else { 1.0 };
+        let force_lock_mult = (if self.reflex_timer > 0.0 { 1.65 } else { 1.0 })
+            * (if self.stealth_active { 1.45 } else { 1.0 });
         let cone_cos = (0.76 - (self.loadout.avionics_tier.min(3) as f32) * 0.03).max(0.66);
 
         if let Some(tid) = self.locked_target
@@ -5211,7 +7053,10 @@ impl StarfighterState {
             let dist = to_t.length();
             let dir = to_t.normalize_or_zero();
             let dot = dir.dot(fwd);
-            let target_masked = self.is_in_any_cloud(tpos) && dist > 110.0;
+            let vision_cloak_masked = self.mission == StarfighterMission::ExchangeShadowFleet
+                && self.mission_obj.vision_cloaked
+                && matches!(tid, TargetId::Subsystem(_));
+            let target_masked = (self.is_in_any_cloud(tpos) && dist > 110.0) || vision_cloak_masked;
             let in_cone = dot > cone_cos && dist < self.active_ordnance.max_range() && !target_masked;
             if in_cone {
                 let prev_locked = self.lock_progress >= 0.99;
@@ -5223,6 +7068,9 @@ impl StarfighterState {
                     self.trigger_rumble(0.18, 0.28, 70);
                     if self.live_audio {
                         play_space_sfx("cs_grenbeep", 96);
+                        if self.loadout.hk47_assembled {
+                            crate::space_voice::play_hk47(crate::space_voice::Hk47Cue::TargetLocked);
+                        }
                     }
                 }
                 // Classic AC8 "SHOOT" cue: solid 100% seeker lock + favorable aspect / closing vector
@@ -5322,10 +7170,10 @@ impl StarfighterState {
                 target_player: false,
                 decoyed: false,
                 was_close_threat: false,
-                speed: 425.0,
+                speed: 435.0,
                 max_turn_accel: 580.0, // Agile quad-lock micro-concussion seekers (~78 deg/s)!
-                damage: 82.0,
-                splash_radius: 15.0,
+                damage: CLUSTER_MISSILE_DAMAGE, // 195 dmg: 1-shots standard fighters (170-188 EHP); Gunships/Aces/Capitals survive 1 hit!
+                splash_radius: 13.0,
                 trail: Vec::with_capacity(28),
             });
             if self.live_audio {
@@ -5333,24 +7181,31 @@ impl StarfighterState {
             }
         }
 
-        // --- 6. Update Allied Wingmen, Enemy Fighters, Capital Warship & Telos Supply Frigates ---
+        // --- 6. Update Allied Wingmen, Enemy Fighters, Capital Warship, Wave Director & Mission Objectives ---
         self.step_wingmen(dt);
         self.step_enemies_and_capital(enemy_dt);
+        self.step_wave_director(dt);
         if self.is_telos_ambush() {
             self.step_telos_ambush(dt, enemy_dt);
         }
+        self.step_mission_objectives(dt, enemy_dt);
 
-        // --- 6.5. Full 3D Physical Collision Detection & Response (Ship â†” Warship / Asteroids / Ships!) ---
+        // --- 6.5. Full 3D Physical Collision Detection & Response (Ship <-> Warship / Ring Holes / Asteroids / Ships!) ---
+        self.needle_thread_cd = (self.needle_thread_cd - dt).max(0.0);
         self.step_collisions();
 
         // --- 7. Step Bolts, Proportional-Navigation Missiles, Flares, Debris & Explosions ---
         self.step_projectiles_and_debris(dt, enemy_dt);
 
         // --- 8. Audio Loop Sync & Victory / Retreat Transition into Debrief ---
+        let prev_missile_alert = self.incoming_missile_alert;
         self.incoming_missile_alert = self
             .missiles
             .iter()
             .any(|m| !m.from_player && m.target_player && !m.decoyed);
+        if self.incoming_missile_alert && !prev_missile_alert && self.live_audio && self.loadout.hk47_assembled {
+            crate::space_voice::play_hk47(crate::space_voice::Hk47Cue::IncomingMissile);
+        }
 
         if self.live_audio {
             let eng_pitch = (0.82 + self.throttle * 0.78 + if self.high_g_active { 0.14 } else { 0.0 }).clamp(0.75, 1.75);
@@ -5389,17 +7244,67 @@ impl StarfighterState {
         }
 
         let all_hostile_fighters_down = self.alive_hostile_fighters_count() == 0;
-        let mission_cleared = if self.is_telos_ambush() {
-            // Telos Asteroid Belt TSF Ambush resolves through its 4 dedicated tactical paths inside `step_telos_ambush`.
+        let all_waves_done = self.wave_index >= self.total_waves;
+        let mission_cleared = if self.phase != CombatPhase::Active {
             false
-        } else if matches!(
-            self.mission,
-            StarfighterMission::OnderonBlockade | StarfighterMission::RepublicConvoyEscort
-        ) {
-            // Onderon Blockade & Republic Convoy Escort: neutralize all hostile raiders (or reach Dxun escape corridor!)
-            all_hostile_fighters_down || escaped_now
         } else {
-            all_hostile_fighters_down && self.capital.destroyed
+            match self.mission {
+                StarfighterMission::TelosExchangeAmbush => {
+                    // Resolves through its 4 dedicated tactical paths inside `step_telos_ambush`.
+                    false
+                }
+                StarfighterMission::OnderonBlockade => {
+                    (all_hostile_fighters_down && all_waves_done) || escaped_now
+                }
+                StarfighterMission::PeragusDebris => {
+                    let all_barges_tagged = !self.mission_obj.salvage_barges.is_empty()
+                        && self.mission_obj.salvage_barges.iter().all(|b| b.tagged);
+                    (all_hostile_fighters_down && all_waves_done && self.capital.destroyed)
+                        || (all_barges_tagged && self.ace_killed)
+                }
+                StarfighterMission::RepublicConvoyEscort => {
+                    let pylons_alive = self
+                        .mission_obj
+                        .nodes
+                        .iter()
+                        .filter(|n| n.alive && n.kind == MissionNodeKind::GravityWellPylon)
+                        .count();
+                    !self.capital.destroyed
+                        && pylons_alive == 0
+                        && ((self.mission_obj.jump_charge_pct >= 100.0 && (self.ace_killed || all_waves_done))
+                            || (all_hostile_fighters_down && all_waves_done))
+                }
+                StarfighterMission::DxunMandalorianRaid => {
+                    (self.mission_obj.kandosii_vents_tagged >= 3 && self.ace_killed)
+                        || (all_hostile_fighters_down && all_waves_done && self.capital.destroyed)
+                }
+                StarfighterMission::NarShaddaaConvoy => {
+                    let shells_alive = self
+                        .mission_obj
+                        .scan_targets
+                        .iter()
+                        .filter(|s| s.is_shell_runner && self.enemies.get(s.enemy_idx).is_some_and(|e| e.alive))
+                        .count();
+                    (self.mission_obj.ledger_extracted && shells_alive == 0 && self.ace_killed)
+                        || (all_hostile_fighters_down && all_waves_done && self.capital.destroyed)
+                }
+                StarfighterMission::NalHuttaYachtHeist => {
+                    self.mission_obj.extracted_clean
+                        || (all_hostile_fighters_down && all_waves_done && self.capital.destroyed)
+                }
+                StarfighterMission::ExchangeShadowFleet => {
+                    let relays_alive = self
+                        .mission_obj
+                        .nodes
+                        .iter()
+                        .filter(|n| n.alive && n.kind == MissionNodeKind::CloakRelay)
+                        .count();
+                    all_hostile_fighters_down && all_waves_done && self.capital.destroyed && relays_alive == 0
+                }
+                StarfighterMission::UnknownRegionsVanguard => {
+                    all_hostile_fighters_down && all_waves_done && self.capital.destroyed
+                }
+            }
         };
         if mission_cleared {
             self.won = true;
@@ -5592,10 +7497,11 @@ impl StarfighterState {
                 self.cockpit_head_off = self.cockpit_head_off.lerp(target_off, blend);
                 self.cockpit_head_rot = self.cockpit_head_rot.lerp(target_rot, blend);
                 let cockpit_xf = self.cockpit_world_xf();
-                // Combine G-force head inertia with smooth player freelook (looking left reveals left co-pilot seat!)
+                // Combine G-force head inertia with smooth player freelook (Atton sits in LEFT seat x=-0.55;
+                // looking right `-yaw` reveals the sculpted right co-pilot seat & glowing cyan navicomputer!).
                 let fl_yaw = self.cockpit_freelook.x;
                 let fl_pitch = self.cockpit_freelook.y;
-                // Natural subtle neck-pivot lean when glancing left/right across the wide 2-seat Corellian cabin
+                // Natural subtle neck-pivot lean when glancing right/left across the wide 2-seat Corellian cabin
                 let neck_off = Vec3::new(
                     (-fl_yaw.sin() * 0.045).clamp(-0.055, 0.055),
                     (fl_pitch * 0.025).clamp(-0.02, 0.02),
@@ -5608,7 +7514,8 @@ impl StarfighterState {
                         self.cockpit_head_rot.x + fl_pitch,
                         self.cockpit_head_rot.z,
                     );
-                self.cam_pos = cockpit_xf.transform_point3(self.cockpit_head_off + neck_off) + shake * 0.14;
+                self.cam_pos = cockpit_xf.transform_point3(Self::COCKPIT_EYE_LOCAL + self.cockpit_head_off + neck_off)
+                    + shake * 0.14;
                 self.cam_look = self.cam_pos + (head_q * Vec3::NEG_Z) * 120.0;
                 self.cam_up = head_q * Vec3::Y;
             }
@@ -5827,11 +7734,15 @@ impl StarfighterState {
         self.turret_lead_locked = has_valid_lead && self.turret_track_lock >= 0.85;
 
         // Weapon cooling (`LMB` / `KeyG` / Controller `A` fires Swiveling Turrets & Forward Heavy Lasers!)
+        // While Stealth Baffles are active, trapped thermal baffles cause weapons to overheat 2.35x faster!
         let firing_now = lmb || keys.contains(&KeyCode::KeyG);
+        let heat_mult = if self.stealth_active { 2.35 } else { 1.0 };
+        let cool_mult = if self.stealth_active { 0.55 } else { 1.0 };
+        let ambush_mult = if self.stealth_active || self.ambush_strike_ready { 1.45 } else { 1.0 };
         if firing_now {
             self.trigger_onderon_chaos();
         }
-        let cool_rate = if self.turret_overheated { 36.0 } else if firing_now { 8.0 } else { 32.0 };
+        let cool_rate = (if self.turret_overheated { 36.0 } else if firing_now { 8.0 } else { 32.0 }) * cool_mult;
         self.turret_heat = (self.turret_heat - cool_rate * dt).max(0.0);
         if self.turret_overheated && self.turret_heat < 24.0 {
             self.turret_overheated = false;
@@ -5848,38 +7759,38 @@ impl StarfighterState {
             if self.forward_fire_cd <= 0.0 {
                 self.forward_fire_cd = fire_cd * 1.15;
                 self.cockpit_cannon_flash = 1.0;
-                self.turret_heat = (self.turret_heat + 2.6).min(100.0);
+                self.turret_heat = (self.turret_heat + 2.8 * heat_mult).min(100.0);
                 if self.turret_heat >= 99.5 {
                     self.turret_overheated = true;
                 }
-                let converge_pt = self.player_pos + fwd * 360.0;
-                let fwd_dmg = 24.0 + (self.loadout.turret_tier as f32) * 3.0;
+                let converge_pt = self.player_pos + fwd * 440.0;
+                let fwd_dmg = (26.0 + (self.loadout.turret_tier as f32) * 3.5) * ambush_mult;
                 for sx in [-4.8f32, 4.8] {
                     let origin = self.player_pos + right * sx + fwd * 3.8 - up * 0.15;
                     let dir = (converge_pt - origin).normalize_or_zero();
                     self.bolts.push(SpaceBolt {
                         pos: origin,
-                        vel: dir * (BOLT_SPEED_PLAYER * 1.08) + self.player_vel * 0.20,
-                        ttl: 1.65,
+                        vel: dir * (BOLT_SPEED_PLAYER * 1.06) + self.player_vel * 0.20,
+                        ttl: 1.95,
                         from_player: true,
                         from_wingman: false,
                         from_neutral: false,
                         damage: fwd_dmg,
                         color: [1.0, 0.78, 0.22], // Iconic Ebon Hawk heavy gold-amber forward wing lasers!
-                        length: 6.0,
+                        length: 6.5,
                     });
                     self.shots_fired += 1;
                 }
                 fired_any_blaster = true;
             }
 
-            // 2. Bao-Dur's Dorsal Swiveling Auto-Locking Blaster Turret (upper/forward hemisphere fire-support)
+            // 2. Bao-Dur's Dorsal Swiveling Auto-Locking Blaster Turret (supportive upper-hemisphere tracking)
             if self.dorsal_turret.fire_cd <= 0.0 && dorsal_local.y > -0.28 {
-                self.dorsal_turret.fire_cd = fire_cd * 1.32;
+                self.dorsal_turret.fire_cd = fire_cd * 1.68;
                 self.dorsal_turret.recoil = 1.0;
                 self.dorsal_turret.muzzle_flash = 1.0;
                 self.dorsal_turret.alt_barrel = !self.dorsal_turret.alt_barrel;
-                self.turret_heat = (self.turret_heat + 2.8).min(100.0);
+                self.turret_heat = (self.turret_heat + 2.6 * heat_mult).min(100.0);
                 if self.turret_heat >= 99.5 {
                     self.turret_overheated = true;
                 }
@@ -5893,17 +7804,17 @@ impl StarfighterState {
                     tdir
                 };
                 // Subtle realistic crew-gunner dispersion on rapid off-boresight tracking
-                let sp_a = (self.elapsed * 29.3 + self.shots_fired as f32 * 1.7).sin() * 0.016;
-                let sp_b = (self.elapsed * 23.1 + self.shots_fired as f32 * 2.3).cos() * 0.016;
+                let sp_a = (self.elapsed * 29.3 + self.shots_fired as f32 * 1.7).sin() * 0.020;
+                let sp_b = (self.elapsed * 23.1 + self.shots_fired as f32 * 2.3).cos() * 0.020;
                 let bolt_dir = (base_dir + tright * sp_a + up * sp_b).normalize_or_zero();
                 self.bolts.push(SpaceBolt {
                     pos: muzzle,
                     vel: bolt_dir * BOLT_SPEED_PLAYER + self.player_vel * 0.25,
-                    ttl: 1.65,
+                    ttl: 1.85,
                     from_player: true,
                     from_wingman: false,
                     from_neutral: false,
-                    damage: 11.0 + (self.loadout.turret_tier as f32) * 2.0,
+                    damage: (7.5 + (self.loadout.turret_tier as f32) * 1.4) * ambush_mult,
                     color: [0.22, 1.0, 0.56],
                     length: 5.0,
                 });
@@ -5918,11 +7829,11 @@ impl StarfighterState {
                 && ventral_err < 0.36
                 && ventral_local.y < 0.30
             {
-                self.ventral_turret.fire_cd = fire_cd * 1.40;
+                self.ventral_turret.fire_cd = fire_cd * 1.78;
                 self.ventral_turret.recoil = 1.0;
                 self.ventral_turret.muzzle_flash = 1.0;
                 self.ventral_turret.alt_barrel = !self.ventral_turret.alt_barrel;
-                self.turret_heat = (self.turret_heat + 2.4).min(100.0);
+                self.turret_heat = (self.turret_heat + 2.4 * heat_mult).min(100.0);
                 if self.turret_heat >= 99.5 {
                     self.turret_overheated = true;
                 }
@@ -5934,17 +7845,17 @@ impl StarfighterState {
                 } else {
                     tdir
                 };
-                let sp_a = (self.elapsed * 31.7 + self.shots_fired as f32 * 2.1).cos() * 0.018;
-                let sp_b = (self.elapsed * 19.9 + self.shots_fired as f32 * 1.3).sin() * 0.018;
+                let sp_a = (self.elapsed * 31.7 + self.shots_fired as f32 * 2.1).cos() * 0.022;
+                let sp_b = (self.elapsed * 19.9 + self.shots_fired as f32 * 1.3).sin() * 0.022;
                 let bolt_dir = (base_dir + tright * sp_a + up * sp_b).normalize_or_zero();
                 self.bolts.push(SpaceBolt {
                     pos: muzzle,
                     vel: bolt_dir * BOLT_SPEED_PLAYER + self.player_vel * 0.25,
-                    ttl: 1.65,
+                    ttl: 1.85,
                     from_player: true,
                     from_wingman: false,
                     from_neutral: false,
-                    damage: 10.0 + (self.loadout.turret_tier as f32) * 1.8,
+                    damage: (6.5 + (self.loadout.turret_tier as f32) * 1.2) * ambush_mult,
                     color: [0.32, 0.96, 0.84],
                     length: 4.6,
                 });
@@ -5953,6 +7864,17 @@ impl StarfighterState {
             }
 
             if fired_any_blaster {
+                if self.stealth_active {
+                    self.stealth_ambush_timer = 2.4;
+                    self.ambush_strike_ready = false;
+                    self.break_stealth(
+                        true,
+                        "AMBUSH VOLLEY FIRED! STEALTH BLOWN -- EVADE WHILE SHIELDS RECHARGE!",
+                    );
+                } else {
+                    self.player_detected = true;
+                    self.detection_meter = 1.0;
+                }
                 self.trigger_rumble(0.11, 0.22, 55);
                 if self.live_audio {
                     play_space_sfx("mgs_ebon_fire", 88);
@@ -6108,9 +8030,52 @@ impl StarfighterState {
             }
         }
 
-        // 3. Player Ebon Hawk â†” Enemy Fighters, Gunships & Orbital Freighters (solid mid-air ramming!)
+        // 3. Player Ebon Hawk <-> Enemy Fighters, Gunships & Orbital Freighters (hollow ring for InexpugnableCarrier!)
+        let mut inside_any_hole = !self.capital.destroyed
+            && match self.capital.hull_shape {
+                CapitalHullShape::InexpugnableRing => {
+                    let loc = self.capital.orient.inverse() * (self.player_pos - self.capital.pos);
+                    is_inside_inexpugnable_hole(loc, PLAYER_R)
+                }
+                CapitalHullShape::TwinProngCanyon => {
+                    let loc = self.capital.orient.inverse() * (self.player_pos - self.capital.pos);
+                    loc.x.abs() < 9.5
+                        && loc.y > 0.5
+                        && loc.y < 14.0
+                        && loc.z > -110.0
+                        && loc.z < -44.0
+                        && twin_prong_canyon_local_collision(loc, PLAYER_R).is_none()
+                }
+                CapitalHullShape::Standard => false,
+            };
+
         for ei in 0..self.enemies.len() {
             if !self.enemies[ei].alive {
+                continue;
+            }
+            if self.enemies[ei].class == EnemyClass::InexpugnableCarrier {
+                // Exact hollow-ring collision for orbital Inexpugnable carriers so players can fly straight through the ring hole!
+                let inv_q = self.enemies[ei].orient.inverse();
+                let loc = inv_q * (self.player_pos - self.enemies[ei].pos);
+                if is_inside_inexpugnable_hole(loc, PLAYER_R) {
+                    inside_any_hole = true;
+                }
+                if let Some((loc_n, pen)) = inexpugnable_ring_local_collision(loc, PLAYER_R) {
+                    let normal = (self.enemies[ei].orient * loc_n).normalize_or_zero();
+                    let hit_pt = self.player_pos - normal * (PLAYER_R - pen * 0.5);
+                    self.player_pos += normal * (pen + 0.6);
+                    let vn = (self.player_vel - self.enemies[ei].vel).dot(normal);
+                    if vn < 0.0 {
+                        let closing = -vn;
+                        self.player_vel -= normal * (vn * 1.45);
+                        self.player_vel += normal * 16.0;
+                        self.speed = self.player_vel.length().max(24.0);
+                        player_impacts.push(((closing * 0.30).clamp(8.0, 42.0), hit_pt));
+                        self.shake_trauma = (self.shake_trauma + 0.60).min(1.0);
+                        hit_sfx = true;
+                        spark_events.push((hit_pt, normal, [1.0, 0.56, 0.18], 12.0));
+                    }
+                }
                 continue;
             }
             let er = self.enemies[ei].class.collision_radius();
@@ -6139,6 +8104,46 @@ impl StarfighterState {
                 }
             }
         }
+
+        // Ace Combat "THREADED THE NEEDLE!" reward when flying cleanly through a hollow carrier ring or bow canyon!
+        if inside_any_hole && !self.needle_prev_inside && self.needle_thread_cd <= 0.0 {
+            self.needle_threads = self.needle_threads.saturating_add(1);
+            self.needle_thread_cd = 4.5;
+            self.score = self.score.saturating_add(400);
+            self.force = (self.force + 25.0).min(100.0);
+            for q in &mut self.shield_quads {
+                *q = (*q + 15.0).min(self.max_quad_shield);
+            }
+            self.sync_aggregate_shield();
+            self.loot_banner = Some((
+                "THREADED THE NEEDLE! (+400 PTS | +25 FORCE)".to_string(),
+                3.4,
+            ));
+            if self.loadout.hk47_assembled {
+                if self.live_audio {
+                    crate::space_voice::play_hk47(crate::space_voice::Hk47Cue::ThreadTheNeedle);
+                }
+                self.say(
+                    "HK-47",
+                    crate::space_voice::subtitle_for(crate::space_voice::Hk47Cue::ThreadTheNeedle)
+                        .to_ascii_uppercase(),
+                    [1.0, 0.42, 0.24],
+                    4.4,
+                );
+            } else {
+                self.say(
+                    "ATTON",
+                    "WHOA!! THREADED THE NEEDLE STRAIGHT THROUGH THE HULL OPENING! DO NOT TELL BAO-DUR HOW CLOSE THAT WAS!",
+                    [0.30, 0.96, 1.0],
+                    4.2,
+                );
+            }
+            self.trigger_rumble(0.24, 0.44, 160);
+            if self.live_audio {
+                play_space_sfx("as_el_medbeep_04", 112);
+            }
+        }
+        self.needle_prev_inside = inside_any_hole;
 
         // 4. Player Ebon Hawk â†” Allied Wingmen (clean non-damaging formation separation!)
         for wm in &mut self.wingmen {
@@ -6341,6 +8346,19 @@ impl StarfighterState {
         let p_in_cloud = self.in_cloud_cover;
         let clouds = self.clouds.clone();
         let chaos_active = self.onderon_chaos_triggered;
+        let patrol_anchor = if !self.capital.destroyed {
+            self.capital.pos
+        } else if let Some(f) = self.supply_frigates.first() {
+            f.pos
+        } else {
+            Vec3::new(0.0, 20.0, -1350.0)
+        };
+        let mut active_enemy_missiles = self
+            .missiles
+            .iter()
+            .filter(|m| !m.from_player && m.target_player && !m.decoyed)
+            .count();
+        let ambush_stunned = self.stealth_ambush_timer > 0.0;
         let enemy_positions: Vec<(usize, Vec3, bool, bool)> = self
             .enemies
             .iter()
@@ -6612,7 +8630,22 @@ impl StarfighterState {
             }
 
             // === CLEAN-ROOM ACE COMBAT 8 NAMED-ACE AI vs. AVERAGE SQUADRON PILOT AI ===
-            if e.is_named_ace {
+            // If player has not yet been detected (Stealth Approach / Long-Range Standoff!), enemy ships fly
+            // calm 3D Patrol Orbits around their convoy/warship UNLESS an incoming player missile closes in!
+            let incoming_player_missile_near = self.missiles.iter().any(|m| {
+                m.from_player && !m.decoyed && m.target == Some(TargetId::Fighter(e.id)) && m.pos.distance(e.pos) < 220.0
+            });
+            if incoming_player_missile_near {
+                self.player_detected = true;
+            }
+            if !self.player_detected {
+                e.behavior = AiBehavior::Patrol;
+                e.behavior_timer = 1.0;
+            } else if ambush_stunned {
+                // Startled by a Stealth Ambush! Squadrons scramble & peel off without firing for ~2.4s!
+                e.behavior = AiBehavior::HighGBreak;
+                e.behavior_timer = 1.4;
+            } else if e.is_named_ace {
                 let efwd = (e.orient * Vec3::NEG_Z).normalize_or_zero();
                 let to_p = (ppos - e.pos).normalize_or_zero();
                 if !e.ace_taunt_done && dist < 300.0 {
@@ -6668,7 +8701,7 @@ impl StarfighterState {
                     // Player is sitting on the Ace's six -> climbing vertical Yo-Yo scissors to force overshoot!
                     e.behavior = AiBehavior::AceVerticalYoYo;
                     e.behavior_timer = 2.6;
-                } else if e.behavior_timer <= 0.0 {
+                } else if e.behavior == AiBehavior::Patrol || e.behavior_timer <= 0.0 {
                     e.behavior = if e.hp < e.max_hp * 0.38 && !clouds.is_empty() {
                         AiBehavior::CloudEvade
                     } else if dist < 140.0 {
@@ -6686,7 +8719,7 @@ impl StarfighterState {
                 // Immediate Ace Combat peel-off so average fighters roar past the cockpit instead of kamikaze-ramming!
                 e.behavior = AiBehavior::HighGBreak;
                 e.behavior_timer = 2.4;
-            } else if e.behavior_timer <= 0.0 {
+            } else if e.behavior == AiBehavior::Patrol || e.behavior_timer <= 0.0 {
                 e.behavior = if e.hp < e.max_hp * 0.45 && !clouds.is_empty() {
                     AiBehavior::CloudEvade
                 } else if dist < 95.0 {
@@ -6722,6 +8755,16 @@ impl StarfighterState {
             } * if e.hp < e.max_hp * 0.45 { 0.86 } else { 1.0 };
 
             let desired_dir = match e.behavior {
+                AiBehavior::Patrol => {
+                    // Wide calm 3D perimeter patrol around the convoy / flagship until Ebon Hawk is detected!
+                    let rel = e.pos - patrol_anchor;
+                    let tang = Vec3::new(-rel.z, (e.phase * 1.1).sin() * 48.0, rel.x).normalize_or_zero();
+                    let r = rel.length();
+                    let r_dir = if r > 1e-3 { rel / r } else { Vec3::X };
+                    let outer = ((r - 580.0) / 140.0).clamp(0.0, 1.0);
+                    let inner = ((240.0 - r) / 120.0).clamp(0.0, 1.0);
+                    (tang - r_dir * (outer * 0.72) + r_dir * (inner * 0.65)).normalize_or_zero()
+                }
                 AiBehavior::AceMissileJink => {
                     // Hard perpendicular corkscrew barrel-roll jink across the threat axis!
                     let away = (e.pos - ppos).normalize_or_zero();
@@ -6769,7 +8812,7 @@ impl StarfighterState {
                     (cpos - e.pos).normalize_or_zero()
                 }
                 AiBehavior::FleeToEdge => {
-                    (e.pos - Vec3::new(0.0, 0.0, -380.0)).normalize_or_zero()
+                    (e.pos - Vec3::new(0.0, 0.0, -1150.0)).normalize_or_zero()
                 }
             };
 
@@ -6840,76 +8883,135 @@ impl StarfighterState {
                 }
             }
 
-            // Hostile fighter firing (degraded when player hides inside a tactical space cloud!)
+            // Hostile fighter staggered, dodgeable laser bursts (Ace Combat attacker-slot discipline!):
+            // Visible 310 m/s bolts with 0.55x imperfect lead + scatter so rolling/jinking dodges cleanly while flying straight gets tagged!
             let to_p = (ppos - e.pos).normalize_or_zero();
-            if e.fire_cd <= 0.0 && dist < 360.0 && to_p.dot(vdir) > 0.65 {
-                e.fire_cd = match e.class {
-                    EnemyClass::SithAce => 1.35,
-                    EnemyClass::HeavyGunship => 1.15,
-                    EnemyClass::SithInterceptor => 1.95,
-                    _ => 2.0,
+            if self.player_detected
+                && !ambush_stunned
+                && self.enemy_volley_cd <= 0.0
+                && e.fire_cd <= 0.0
+                && dist < 500.0
+                && to_p.dot(vdir) > 0.68
+            {
+                self.enemy_volley_cd = 0.24; // Prevents 8 fighters from firing a simultaneous wall-of-death!
+                e.fire_cd = if e.is_named_ace {
+                    1.05
+                } else {
+                    match e.class {
+                        EnemyClass::SithAce => 1.15,
+                        EnemyClass::HeavyGunship | EnemyClass::MandoBasilisk => 1.05,
+                        EnemyClass::SithInterceptor
+                        | EnemyClass::MandoDavaab
+                        | EnemyClass::HuttFighter
+                        | EnemyClass::ExchangeFighter => 1.48,
+                        _ => 1.65,
+                    }
                 } * if p_in_cloud { 2.4 } else { 1.0 };
-                let jitter = if p_in_cloud { 0.24 } else { 0.045 };
-                let aim = (to_p
+                // Imperfect 0.55x velocity lead + realistic spread so active jinking/rolling makes bolts miss cleanly!
+                let lead_t = (dist / BOLT_SPEED_ENEMY).min(0.85) * 0.55;
+                let lead_pt = ppos + pvel * lead_t;
+                let to_lead = (lead_pt - e.pos).normalize_or_zero();
+                let jitter = if p_in_cloud {
+                    0.24
+                } else if e.is_named_ace {
+                    0.048
+                } else {
+                    0.078
+                };
+                let bolt_dmg = if e.is_named_ace {
+                    10.5
+                } else if matches!(e.class, EnemyClass::HeavyGunship | EnemyClass::MandoBasilisk) {
+                    10.0
+                } else {
+                    7.5
+                };
+                let aim = (to_lead
                     + Vec3::new(
-                        (e.phase * 13.7).sin() * jitter,
-                        (e.phase * 9.3).cos() * jitter,
+                        (e.phase * 13.7 + self.elapsed * 2.1).sin() * jitter,
+                        (e.phase * 9.3 - self.elapsed * 1.7).cos() * jitter,
                         0.0,
                     ))
                     .normalize_or_zero();
                 new_bolts.push(SpaceBolt {
                     pos: e.pos + aim * 5.2,
                     vel: aim * BOLT_SPEED_ENEMY,
-                    ttl: 2.5,
+                    ttl: 2.35,
                     from_player: false,
                     from_wingman: false,
                     from_neutral: false,
-                    damage: if e.class == EnemyClass::HeavyGunship { 11.0 } else { 7.5 },
+                    damage: bolt_dmg,
                     color: [1.0, 0.16, 0.20],
-                    length: 4.5,
+                    length: 5.8,
                 });
                 play_sith_fire = true;
                 trigger_chaos_now = true;
             }
 
-            // Ace / Gunship Enemy Homing Missiles (Realistic seeker G-limit so hard pitch/High-G breaks evade them!)
-            if !p_in_cloud
-                && (e.is_named_ace || matches!(e.class, EnemyClass::SithAce | EnemyClass::HeavyGunship | EnemyClass::MandoBasilisk))
+            // Telegraphed, Staggered Hostile Homing Missiles (max 2 live at once, 3.4s global launch stagger!):
+            // Pre-launch 0.85s lock warning blocks ALL launches via enemy_missile_stagger_cd so no second fighter
+            // can bypass the warning; breaking out of their nose cone during those 0.85s cancels the launch!
+            if self.player_detected
+                && !ambush_stunned
+                && !p_in_cloud
+                && active_enemy_missiles < 2
+                && self.enemy_missile_stagger_cd <= 0.0
                 && e.missile_cd <= 0.0
-                && dist > 110.0
-                && dist < 440.0
+                && dist > 165.0
+                && dist < 600.0
                 && to_p.dot(vdir) > 0.72
             {
-                e.missile_cd = if e.class == EnemyClass::SithAce { 9.5 } else { 12.0 };
-                new_missiles.push(GuidedMissile {
-                    pos: e.pos + vdir * 5.0,
-                    vel: vdir * 165.0,
-                    ttl: 6.2,
-                    age: 0.0,
-                    from_player: false,
-                    from_neutral: false,
-                    kind: OrdnanceKind::Concussion,
-                    target: None,
-                    target_player: true,
-                    decoyed: false,
-                    was_close_threat: false,
-                    speed: 230.0,
-                    max_turn_accel: 23.0,
-                    damage: 24.0,
-                    splash_radius: 12.0,
-                    trail: Vec::with_capacity(24),
-                });
-                trigger_chaos_now = true;
+                if self.incoming_lock_warning_s <= 0.0 {
+                    // Telegraph radar lock tone 0.85s BEFORE launching (+0.40s fire window before lock expires)!
+                    self.incoming_lock_warning_s = 1.25;
+                    self.enemy_missile_stagger_cd = 0.85;
+                    if self.live_audio {
+                        play_space_sfx("as_el_cnsbeep_06", 96);
+                    }
+                } else {
+                    e.missile_cd = if e.is_named_ace {
+                        9.5
+                    } else if matches!(e.class, EnemyClass::HeavyGunship | EnemyClass::MandoBasilisk) {
+                        11.5
+                    } else {
+                        16.0
+                    };
+                    self.enemy_missile_stagger_cd = 3.4;
+                    self.incoming_lock_warning_s = 0.0;
+                    active_enemy_missiles += 1;
+                    new_missiles.push(GuidedMissile {
+                        pos: e.pos + vdir * 5.5,
+                        vel: vdir * 175.0,
+                        ttl: 6.8,
+                        age: 0.0,
+                        from_player: false,
+                        from_neutral: false,
+                        kind: OrdnanceKind::Concussion,
+                        target: None,
+                        target_player: true,
+                        decoyed: false,
+                        was_close_threat: false,
+                        speed: 248.0,
+                        max_turn_accel: 32.0,
+                        damage: if e.is_named_ace { 28.0 } else { 22.0 },
+                        splash_radius: 12.0,
+                        trail: Vec::with_capacity(24),
+                    });
+                    trigger_chaos_now = true;
+                }
             }
         }
 
-        // Capital Warship turbolaser broadsides & missile batteries
+        // Capital Warship heavy turbolaser broadsides & missile batteries
         if !self.capital.destroyed {
             if self.capital.shield_gen_alive() && self.capital.shield < self.capital.max_shield {
-                self.capital.shield = (self.capital.shield + 4.5 * dt).min(self.capital.max_shield);
+                self.capital.shield = (self.capital.shield + 6.5 * dt).min(self.capital.max_shield);
             }
-            let cap_hostile_to_player = self.capital.iff == ShipIff::Hostile || self.capital.attacked_by_player;
+            let cap_hostile_to_player =
+                (self.capital.iff == ShipIff::Hostile || self.capital.attacked_by_player)
+                    && self.player_detected
+                    && !ambush_stunned;
             let cap_in_chaos = self.capital.iff == ShipIff::Neutral && chaos_active;
+            let boss_overdrive = self.mission == StarfighterMission::UnknownRegionsVanguard && self.boss_phase >= 4;
             let sensors_alive = self.capital.subsystems.iter().any(|s| s.alive && matches!(s.kind, SubsystemKind::BridgeTower | SubsystemKind::SensorArray));
             for i in 0..self.capital.subsystems.len() {
                 if !self.capital.subsystems[i].alive {
@@ -6941,21 +9043,22 @@ impl StarfighterState {
                 if matches!(kind, SubsystemKind::PortTurbolaser | SubsystemKind::StarboardTurbolaser | SubsystemKind::BridgeTower)
                     && sub.fire_cd <= 0.0
                 {
-                    if cap_hostile_to_player && dist < 520.0 {
+                    if cap_hostile_to_player && dist < 940.0 {
                         let sensor_pen = if sensors_alive { 1.0 } else { 1.65 };
-                        sub.fire_cd = (if p_in_cloud { 3.4 } else { 1.75 }) * sensor_pen;
-                        let lead = ppos + pvel * (dist / 245.0).min(0.9);
+                        let base_cd = if boss_overdrive { 0.85 } else { 1.25 };
+                        sub.fire_cd = (if p_in_cloud { base_cd * 2.4 } else { base_cd }) * sensor_pen;
+                        let lead = ppos + pvel * ((dist / 305.0).min(0.95) * 0.60);
                         let dir = (lead - wp).normalize_or_zero();
                         new_bolts.push(SpaceBolt {
                             pos: wp + dir * 10.0,
-                            vel: dir * 245.0,
-                            ttl: 2.8,
+                            vel: dir * 305.0,
+                            ttl: 3.1,
                             from_player: false,
                             from_wingman: false,
                             from_neutral: false,
-                            damage: 13.0,
+                            damage: if boss_overdrive { 18.0 } else { 15.0 },
                             color: [1.0, 0.24, 0.14],
-                            length: 7.2,
+                            length: 8.8,
                         });
                     } else if cap_in_chaos {
                         // Neutral Hammerhead cruiser blasts dramatic turbolaser broadsides into the orbital chaos!
@@ -6982,31 +9085,44 @@ impl StarfighterState {
                 }
                 if cap_hostile_to_player
                     && !p_in_cloud
+                    && active_enemy_missiles < 2
+                    && self.enemy_missile_stagger_cd <= 0.0
                     && kind == SubsystemKind::BridgeTower
                     && sub.missile_cd <= 0.0
-                    && dist < 560.0
-                    && dist > 130.0
+                    && dist < 1020.0
+                    && dist > 170.0
                 {
-                    sub.missile_cd = 13.5;
-                    let dir = (ppos - wp).normalize_or_zero();
-                    new_missiles.push(GuidedMissile {
-                        pos: wp + Vec3::Y * 8.0,
-                        vel: dir * 155.0,
-                        ttl: 6.8,
-                        age: 0.0,
-                        from_player: false,
-                        from_neutral: false,
-                        kind: OrdnanceKind::Concussion,
-                        target: None,
-                        target_player: true,
-                        decoyed: false,
-                        was_close_threat: false,
-                        speed: 220.0,
-                        max_turn_accel: 21.0,
-                        damage: 26.0,
-                        splash_radius: 14.0,
-                        trail: Vec::with_capacity(24),
-                    });
+                    if self.incoming_lock_warning_s <= 0.0 {
+                        self.incoming_lock_warning_s = 1.25;
+                        self.enemy_missile_stagger_cd = 0.85;
+                        if self.live_audio {
+                            play_space_sfx("as_el_cnsbeep_06", 96);
+                        }
+                    } else {
+                        sub.missile_cd = if boss_overdrive { 7.5 } else { 10.5 };
+                        self.enemy_missile_stagger_cd = 3.6;
+                        self.incoming_lock_warning_s = 0.0;
+                        active_enemy_missiles += 1;
+                        let dir = (ppos - wp).normalize_or_zero();
+                        new_missiles.push(GuidedMissile {
+                            pos: wp + Vec3::Y * 8.0,
+                            vel: dir * 170.0,
+                            ttl: 7.4,
+                            age: 0.0,
+                            from_player: false,
+                            from_neutral: false,
+                            kind: OrdnanceKind::Concussion,
+                            target: None,
+                            target_player: true,
+                            decoyed: false,
+                            was_close_threat: false,
+                            speed: 245.0,
+                            max_turn_accel: 30.0,
+                            damage: 28.0,
+                            splash_radius: 14.0,
+                            trail: Vec::with_capacity(24),
+                        });
+                    }
                 }
             }
         }
@@ -7126,11 +9242,11 @@ impl StarfighterState {
                 let drift = Vec3::new(((self.elapsed * 0.15) + fi as f32).sin() * 0.15, 0.0, -0.98).normalize();
                 (drift, 14.0)
             } else {
-                // Slow convoy weave through the Telos asteroid lane
-                let lane_center = Vec3::new(if fi == 0 { -68.0 } else { 82.0 }, if fi == 0 { 14.0 } else { -10.0 }, -410.0);
+                // Slow convoy weave through the Telos asteroid lane (centered around standoff spawn at -1,120m!)
+                let lane_center = Vec3::new(if fi == 0 { -115.0 } else { 138.0 }, if fi == 0 { 22.0 } else { -16.0 }, -1120.0);
                 let rel = f.pos - lane_center;
                 let tang = Vec3::new(-rel.z, 0.0, rel.x).normalize_or_zero();
-                let rad_pull = if rel.length() > 140.0 { -rel.normalize_or_zero() * 0.65 } else { Vec3::ZERO };
+                let rad_pull = if rel.length() > 160.0 { -rel.normalize_or_zero() * 0.65 } else { Vec3::ZERO };
                 ((tang + rad_pull).normalize_or_zero(), 26.0)
             };
             f.vel = f.vel.lerp(desired_dir * base_spd, (1.1 * enemy_dt).min(1.0));
@@ -7140,7 +9256,7 @@ impl StarfighterState {
                 f.orient = smooth_orient_along(f.orient, vdir, 0.0, 1.4, enemy_dt);
             }
 
-            if f.fleeing && f.pos.distance(Vec3::new(0.0, 0.0, -380.0)) > 960.0 {
+            if f.fleeing && f.pos.distance(Vec3::new(0.0, 0.0, -1120.0)) > 1150.0 {
                 f.escaped = true;
                 continue;
             }
@@ -7151,8 +9267,14 @@ impl StarfighterState {
                 f.escorted_safe = true;
             }
 
-            // Active Defense Turrets & Missile Launchers on armed supply frigates!
-            if !f.disarmed && !f.fleeing {
+            // Active Defense Turrets & Missile Launchers on armed supply frigates (respect Stealth & global stagger!)
+            let live_enemy_msls = self
+                .missiles
+                .iter()
+                .filter(|m| !m.from_player && m.target_player && !m.decoyed)
+                .count()
+                + new_missiles.len();
+            if !f.disarmed && !f.fleeing && self.player_detected && self.stealth_ambush_timer <= 0.0 {
                 for hi in 0..f.hardpoints.len() {
                     let wp = f.hardpoint_world_pos(hi);
                     let hp = &mut f.hardpoints[hi];
@@ -7163,18 +9285,18 @@ impl StarfighterState {
                     match hp.kind {
                         HardpointKind::DefenseTurret => {
                             hp.fire_cd -= enemy_dt;
-                            if hp.fire_cd <= 0.0 && dist < 440.0 {
-                                hp.fire_cd = if p_in_cloud { 2.8 } else { 1.35 };
-                                let lead = ppos + pvel * (dist / 235.0).min(0.8);
+                            if hp.fire_cd <= 0.0 && dist < 460.0 {
+                                hp.fire_cd = if p_in_cloud { 3.0 } else { 1.75 };
+                                let lead = ppos + pvel * ((dist / 250.0).min(0.8) * 0.55);
                                 let dir = (lead - wp).normalize_or_zero();
                                 new_bolts.push(SpaceBolt {
                                     pos: wp + dir * 4.5,
-                                    vel: dir * 235.0,
+                                    vel: dir * 250.0,
                                     ttl: 2.5,
                                     from_player: false,
                                     from_wingman: false,
                                     from_neutral: false,
-                                    damage: 9.5,
+                                    damage: 7.5,
                                     color: [1.0, 0.28, 0.16],
                                     length: 5.8,
                                 });
@@ -7182,27 +9304,43 @@ impl StarfighterState {
                         }
                         HardpointKind::MissileLauncher => {
                             hp.missile_cd -= enemy_dt;
-                            if !p_in_cloud && hp.missile_cd <= 0.0 && dist > 115.0 && dist < 520.0 {
-                                hp.missile_cd = 11.5;
-                                let dir = (ppos - wp).normalize_or_zero();
-                                new_missiles.push(GuidedMissile {
-                                    pos: wp + Vec3::Y * 4.0 + dir * 5.0,
-                                    vel: dir * 155.0,
-                                    ttl: 6.4,
-                                    age: 0.0,
-                                    from_player: false,
-                                    from_neutral: false,
-                                    kind: OrdnanceKind::Concussion,
-                                    target: None,
-                                    target_player: true,
-                                    decoyed: false,
-                                    was_close_threat: false,
-                                    speed: 222.0,
-                                    max_turn_accel: 22.0,
-                                    damage: 22.0,
-                                    splash_radius: 12.0,
-                                    trail: Vec::with_capacity(24),
-                                });
+                            if !p_in_cloud
+                                && live_enemy_msls < 2
+                                && self.enemy_missile_stagger_cd <= 0.0
+                                && hp.missile_cd <= 0.0
+                                && dist > 155.0
+                                && dist < 540.0
+                            {
+                                if self.incoming_lock_warning_s <= 0.0 {
+                                    self.incoming_lock_warning_s = 1.25;
+                                    self.enemy_missile_stagger_cd = 0.85;
+                                    if self.live_audio {
+                                        play_space_sfx("as_el_cnsbeep_06", 96);
+                                    }
+                                } else {
+                                    hp.missile_cd = 13.5;
+                                    self.enemy_missile_stagger_cd = 3.4;
+                                    self.incoming_lock_warning_s = 0.0;
+                                    let dir = (ppos - wp).normalize_or_zero();
+                                    new_missiles.push(GuidedMissile {
+                                        pos: wp + Vec3::Y * 4.0 + dir * 5.0,
+                                        vel: dir * 160.0,
+                                        ttl: 6.4,
+                                        age: 0.0,
+                                        from_player: false,
+                                        from_neutral: false,
+                                        kind: OrdnanceKind::Concussion,
+                                        target: None,
+                                        target_player: true,
+                                        decoyed: false,
+                                        was_close_threat: false,
+                                        speed: 235.0,
+                                        max_turn_accel: 26.0,
+                                        damage: 20.0,
+                                        splash_radius: 12.0,
+                                        trail: Vec::with_capacity(24),
+                                    });
+                                }
                             }
                         }
                     }
@@ -7262,7 +9400,7 @@ impl StarfighterState {
             );
         }
 
-        // 4. Unimpeded Boarding Docking Lock Ring beside lead intact disarmed frigate ("IRON LEDGER"!)
+        // 4. Unimpeded Flexible Boarding Umbilical Cockpit Docking Cone beside lead disarmed frigate ("IRON LEDGER"!)
         // Active in BOTH Engage & EscortToTelos as soon as all escort fighters & Scuttle Wing are eliminated!
         if self.can_trigger_undivided_board() {
             if let Some(lead_pos) = self
@@ -7271,7 +9409,8 @@ impl StarfighterState {
                 .find(|f| !f.destroyed && !f.escaped && f.disarmed)
                 .map(|f| f.pos)
             {
-                let d_dock = self.player_pos.distance(lead_pos);
+                let dock_pt = self.telos_cockpit_dock_pos().unwrap_or(lead_pos);
+                let d_dock = self.player_pos.distance(dock_pt).min(self.player_pos.distance(lead_pos));
                 if d_dock < 125.0 {
                     self.boarding_lock_progress = (self.boarding_lock_progress + dt * 0.90).min(1.0);
                     if self.boarding_lock_progress >= 1.0 {
@@ -7358,13 +9497,1052 @@ impl StarfighterState {
             let near_convoy = self.player_pos.distance(lead_pos) < 320.0;
             let rate = if near_convoy { 0.048 } else { 0.025 };
             let any_reached = self.supply_frigates.iter().any(|f| !f.destroyed && f.escorted_safe);
-            // Don't prematurely end in TSF Escort while the Exile is actively locking boarding clamps onto Iron Ledger!
+            // Don't prematurely end in TSF Escort while the Exile is actively locking boarding clamps onto Iron Ledger,
+            // and cap escort progress at 45% while Scuttle Wing fighters are still alive so clearing the final fighter
+            // ALWAYS leaves a clean ~12-20s window to fly into Iron Ledger's purple boarding ring (or hit [K]/Start+LB)!
+            let fighters_now = self.alive_hostile_fighters_count();
+            let max_escort = if fighters_now > 0 { 0.45 } else { 1.0 };
             if self.boarding_lock_progress <= 0.02 {
-                self.escort_progress = (self.escort_progress + dt * rate).min(1.0);
-                if (self.escort_progress >= 1.0 || any_reached) && self.alive_hostile_fighters_count() == 0 {
+                self.escort_progress = (self.escort_progress + dt * rate).min(max_escort);
+                if (self.escort_progress >= 1.0 || (any_reached && self.escort_progress >= 0.85))
+                    && fighters_now == 0
+                {
                     self.finish_telos_ambush(AmbushResolution::StandardTsfEscort);
                 }
             }
+        }
+    }
+
+    fn spawn_boss_repair_drones(&mut self) {
+        self.mission_obj.repair_drones_spawned = true;
+        let cpos = self.capital.pos;
+        let drone_specs = [
+            ("SITH REPAIR DRONE-1", 0.3f32, 165.0f32, 26.0f32),
+            ("SITH REPAIR DRONE-2", 1.85, 175.0, -24.0),
+            ("SITH REPAIR DRONE-3", 3.45, 165.0, 22.0),
+            ("SITH REPAIR DRONE-4", 5.02, 175.0, -28.0),
+        ];
+        for (label, ang, rad, dy) in drone_specs {
+            let id = self.mission_obj.nodes.len();
+            self.mission_obj.nodes.push(MissionNode {
+                id,
+                kind: MissionNodeKind::SithRepairDrone,
+                label,
+                pos: cpos + Vec3::new(ang.cos() * rad, dy, ang.sin() * rad),
+                vel: Vec3::ZERO,
+                anchor_enemy: None,
+                anchor_capital: true,
+                local_offset: Vec3::new(0.0, dy, 0.0),
+                orbit_angle: ang,
+                orbit_radius: rad,
+                orbit_speed: 0.42,
+                radius: 13.5,
+                hp: 95.0,
+                max_hp: 95.0,
+                shield: 40.0,
+                max_shield: 40.0,
+                alive: true,
+                target_ship: None,
+                sweep_progress: 0.0,
+            });
+        }
+    }
+
+    fn expose_boss_reactor_core(&mut self) {
+        if self.mission_obj.boss_core_exposed {
+            return;
+        }
+        self.mission_obj.boss_core_exposed = true;
+        let id = self.mission_obj.nodes.len();
+        let off = Vec3::new(0.0, -22.0, 10.0);
+        self.mission_obj.nodes.push(MissionNode {
+            id,
+            kind: MissionNodeKind::ExposedReactorCore,
+            label: "HYPERMATTER REACTOR CORE",
+            pos: self.capital.pos + self.capital.orient * off,
+            vel: Vec3::ZERO,
+            anchor_enemy: None,
+            anchor_capital: true,
+            local_offset: off,
+            orbit_angle: 0.0,
+            orbit_radius: 0.0,
+            orbit_speed: 0.0,
+            radius: 22.0,
+            hp: 950.0,
+            max_hp: 950.0,
+            shield: 0.0,
+            max_shield: 0.0,
+            alive: true,
+            target_ship: None,
+            sweep_progress: 0.0,
+        });
+    }
+
+    /// Applies weapon damage to any bespoke interactive mission setpiece node (Fuel Pocket,
+    /// Gravity-Well Pylon, Capital Torpedo, Kandosii Heat Vent, Hutt Sensor Buoy, Yacht Vault Clamp,
+    /// EMP Cloak Relay, Stasis Mine, Sith Resonance Obelisk, Repair Drone, or Exposed Reactor Core).
+    pub fn damage_mission_node(&mut self, idx: usize, dmg: f32, is_heavy_ord: bool, from_player: bool) {
+        let Some(node) = self.mission_obj.nodes.get(idx) else { return };
+        if !node.alive {
+            return;
+        }
+        let kind = node.kind;
+        let npos = node.pos;
+
+        // Dxun Kandosii Ventral Trench Run: require close ventral trench approach (<= 165m or below belly)!
+        if kind == MissionNodeKind::KandosiiHeatVent && from_player {
+            let dist = self.player_pos.distance(npos);
+            let below_belly = self.player_pos.y < self.capital.pos.y + 12.0;
+            if dist > 240.0 && !below_belly {
+                self.explosions.push(ExplosionFx {
+                    pos: npos,
+                    age: 0.0,
+                    max_age: 0.25,
+                    max_radius: 8.5,
+                    color: [1.0, 0.65, 0.20],
+                });
+                self.say(
+                    "BAO-DUR",
+                    "STANDOFF FIRE GLANCED OFF THE TRENCH BAFFLES -- DIVE UNDER THE KANDOSII WITHIN 165M TO TAG HER VENTS!",
+                    [1.0, 0.66, 0.24],
+                    3.2,
+                );
+                return;
+            }
+        }
+
+        // Exchange Shadow Fleet: hitting an alive Cloak Relay with Heavy Ion Pulse immediately triggers an EMP De-Cloak!
+        let ion_relay_bonus = kind == MissionNodeKind::CloakRelay && is_heavy_ord;
+        let eff_dmg = if kind == MissionNodeKind::ExposedReactorCore && is_heavy_ord {
+            dmg * 2.0
+        } else if ion_relay_bonus {
+            dmg * 1.65
+        } else {
+            dmg
+        };
+
+        let killed = {
+            let n = &mut self.mission_obj.nodes[idx];
+            let sh_abs = n.shield.min(eff_dmg);
+            n.shield -= sh_abs;
+            n.hp = (n.hp - (eff_dmg - sh_abs)).max(0.0);
+            if n.hp <= 0.0 {
+                n.alive = false;
+                true
+            } else {
+                false
+            }
+        };
+
+        if from_player {
+            self.gun_hit_marker = 1.0;
+            self.shots_hit += 1;
+        }
+        if !killed {
+            if ion_relay_bonus && self.mission_obj.vision_cloaked {
+                self.mission_obj.vision_cloaked = false;
+                self.mission_obj.vision_exposed_timer = 18.0;
+                self.say(
+                    "BAO-DUR",
+                    "ION PULSE DISRUPTED CLOAK RELAY! VISION DE-CLOAKED -- 1.5X CORE EXPOSURE ACTIVE!",
+                    [0.24, 0.96, 1.0],
+                    3.6,
+                );
+            }
+            return;
+        }
+
+        self.kill_flash = 1.0;
+        self.shake_trauma = (self.shake_trauma + 0.30).min(1.0);
+        self.trigger_rumble(0.65, 0.80, 200);
+
+        match kind {
+            MissionNodeKind::FuelPocket => {
+                self.mission_obj.fuel_pockets_detonated += 1;
+                self.score += 300;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 62.0, 10, [1.0, 0.72, 0.16]);
+                self.shock_rings.push(ShockRingFx {
+                    pos: npos,
+                    axis: Vec3::Y,
+                    age: 0.0,
+                    max_age: 1.35,
+                    max_radius: 185.0,
+                    color: [0.55, 1.0, 0.28],
+                });
+                // 185m Chain-Reaction Blast: wipes nearby hostiles + blasts Exchange Salvage Cruiser!
+                let hit_enemies: Vec<usize> = self
+                    .enemies
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.alive && e.iff == ShipIff::Hostile && e.pos.distance(npos) <= 185.0)
+                    .map(|(i, _)| i)
+                    .collect();
+                for ei in hit_enemies {
+                    let was_alive = self.enemies[ei].alive;
+                    self.damage_fighter(ei, 420.0, false, true);
+                    if was_alive && !self.enemies[ei].alive {
+                        self.mission_obj.fuel_chain_kills += 1;
+                    }
+                }
+                if !self.capital.destroyed && self.capital.pos.distance(npos) <= 220.0 {
+                    self.capital.shield = (self.capital.shield - 240.0).max(0.0);
+                    self.capital.hull = (self.capital.hull - 420.0).max(0.0);
+                    if self.capital.hull <= 0.0 {
+                        self.capital.destroyed = true;
+                        self.capital.dying = true;
+                        self.capital.dying_timer = 3.2;
+                        self.score += 1500;
+                    }
+                }
+                // Hazard tension: untagged Republic Fuel Barges within 140m take 65% hull damage!
+                let mut barge_warn = false;
+                for b in &mut self.mission_obj.salvage_barges {
+                    if !b.destroyed && !b.jumped_safe && b.pos.distance(npos) <= 140.0 {
+                        b.hull = (b.hull - b.max_hull * 0.65).max(0.0);
+                        barge_warn = true;
+                        if b.hull <= 0.0 {
+                            b.destroyed = true;
+                        }
+                    }
+                }
+                // Chain-detonate neighboring Fuel Pockets within 185m!
+                let chain_pockets: Vec<usize> = self
+                    .mission_obj
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(ni, n)| *ni != idx && n.alive && n.kind == MissionNodeKind::FuelPocket && n.pos.distance(npos) <= 185.0)
+                    .map(|(ni, _)| ni)
+                    .collect();
+                for ni in chain_pockets {
+                    self.damage_mission_node(ni, 999.0, false, true);
+                }
+                if barge_warn {
+                    self.say(
+                        "BAO-DUR",
+                        "CAREFUL! THAT FUEL POCKET BLAST SCORCHED A REPUBLIC SALVAGE BARGE -- LURE RAIDERS CLEAR OF THE BARGES!",
+                        [1.0, 0.36, 0.22],
+                        4.2,
+                    );
+                } else {
+                    self.say(
+                        "ATTON",
+                        "BOOM!! PERAGIAN FUEL POCKET CHAIN-BLAST -- THAT COOKED EVERYTHING WITHIN 185 METERS!",
+                        [1.0, 0.78, 0.22],
+                        3.6,
+                    );
+                }
+                if self.live_audio {
+                    play_space_sfx("cs_conduitexpl", 118);
+                }
+            }
+            MissionNodeKind::GravityWellPylon => {
+                self.kills_subsystems += 1;
+                self.score += 650;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 34.0, 12, [0.58, 0.44, 1.0]);
+                let left = self
+                    .mission_obj
+                    .nodes
+                    .iter()
+                    .filter(|n| n.alive && n.kind == MissionNodeKind::GravityWellPylon)
+                    .count();
+                if left == 0 {
+                    self.say(
+                        "RNS RESOLUTE",
+                        "ALL 3 GRAVITY-WELL PYLONS SHATTERED! HYPERDRIVE CHARGING AT FULL RATE -- COVER US FOR JUMP!",
+                        [0.26, 0.96, 1.0],
+                        5.2,
+                    );
+                } else {
+                    self.say(
+                        "RNS RESOLUTE",
+                        format!("INTERDICTOR PYLON DOWN -- {left} LEFT! HYPERDRIVE CAPACITORS SPINNING UP!"),
+                        [0.32, 0.92, 1.0],
+                        4.0,
+                    );
+                }
+                if self.live_audio {
+                    play_space_sfx("cs_conduitexpl", 116);
+                }
+            }
+            MissionNodeKind::CapitalTorpedo => {
+                self.mission_obj.torpedoes_intercepted += 1;
+                self.score += 250;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 18.0, 5, [1.0, 0.42, 0.16]);
+                self.say(
+                    "ATTON",
+                    "TORPEDO INTERCEPTED! (+250 PTS) -- RNS RESOLUTE SHIELDS HOLDING!",
+                    [0.28, 1.0, 0.68],
+                    2.8,
+                );
+                if self.live_audio {
+                    play_space_sfx("mgs_sith_expl1", 108);
+                }
+            }
+            MissionNodeKind::KandosiiHeatVent => {
+                self.mission_obj.kandosii_vents_tagged += 1;
+                self.mission_obj.honor_score += 250;
+                self.kills_subsystems += 1;
+                self.score += 650;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 26.0, 10, [1.0, 0.56, 0.16]);
+                let tagged = self.mission_obj.kandosii_vents_tagged;
+                if tagged >= 3 {
+                    self.mission_obj.kandosii_dorsal_armored = false;
+                    self.say(
+                        "MANDALORE",
+                        "ALL 3 KANDOSII VENTRAL HEAT VENTS TAGGED! BESKAR PLATING OVERHEATED -- FINE TRENCH FLYING, JETII!",
+                        [1.0, 0.76, 0.24],
+                        5.2,
+                    );
+                } else {
+                    self.say(
+                        "MANDALORE",
+                        format!("VENTRAL HEAT VENT {tagged}/3 TAGGED! (+250 HONOR) -- KEEP LOW IN THE TRENCH!"),
+                        [1.0, 0.58, 0.22],
+                        3.6,
+                    );
+                }
+                if self.live_audio {
+                    play_space_sfx("cs_conduitexpl", 114);
+                }
+            }
+            MissionNodeKind::HuttSensorBuoy => {
+                self.mission_obj.buoys_silenced += 1;
+                self.score += 150;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 16.0, 6, [1.0, 0.82, 0.24]);
+                let done = self.mission_obj.buoys_silenced;
+                self.say(
+                    "ATTON",
+                    format!("HUTT SENSOR BUOY SILENCED ({done}/4) -- GRAB THOSE YACHT VAULT CLAMPS!"),
+                    [1.0, 0.84, 0.28],
+                    3.0,
+                );
+                if self.live_audio {
+                    play_space_sfx("mgs_sith_expl2", 104);
+                }
+            }
+            MissionNodeKind::YachtVaultClamp => {
+                self.mission_obj.clamps_popped += 1;
+                self.kills_subsystems += 1;
+                self.score += 500;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 18.0, 6, [1.0, 0.84, 0.22]);
+                // Eject a shimmering Telos Fuel Bearer-Bond Pod (+600 CR) from the yacht belly!
+                let eject_vel = Vec3::new(
+                    ((idx as f32) - 1.0) * 14.0,
+                    -22.0,
+                    12.0,
+                );
+                self.mission_obj.cargo_pods.push(MissionCargoPod {
+                    label: "TELOS FUEL BEARER-BOND",
+                    pos: npos + Vec3::new(0.0, -8.0, 0.0),
+                    vel: eject_vel,
+                    rot: idx as f32,
+                    value_cr: 600,
+                    collected: false,
+                    color: [1.0, 0.84, 0.22],
+                });
+                let popped = self.mission_obj.clamps_popped;
+                if popped >= 3 {
+                    self.mission_obj.extraction_ring = Some((Vec3::new(850.0, 95.0, -1550.0), 160.0));
+                    self.say(
+                        "ATTON",
+                        "ALL 3 VAULT CLAMPS SEVERED! SCOOP THE BEARER-BONDS AND SPRINT FOR THE GOLD HYPERSPACE EXTRACTION RING!",
+                        [1.0, 0.88, 0.24],
+                        5.6,
+                    );
+                } else {
+                    self.say(
+                        "ATTON",
+                        format!("VAULT CLAMP {popped}/3 SNAPPED! FUEL BEARER-BOND POD DROPPING -- TRACTOR IT IN!"),
+                        [1.0, 0.84, 0.26],
+                        3.6,
+                    );
+                }
+                if self.live_audio {
+                    play_space_sfx("cs_conduitexpl", 112);
+                }
+            }
+            MissionNodeKind::CloakRelay => {
+                self.mission_obj.relays_destroyed += 1;
+                self.mission_obj.vision_cloaked = false;
+                self.mission_obj.vision_exposed_timer = 30.0;
+                self.kills_subsystems += 1;
+                self.score += 650;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 32.0, 10, [0.24, 0.94, 1.0]);
+                self.shock_rings.push(ShockRingFx {
+                    pos: npos,
+                    axis: Vec3::Y,
+                    age: 0.0,
+                    max_age: 1.25,
+                    max_radius: 450.0,
+                    color: [0.24, 0.94, 1.0],
+                });
+                let done = self.mission_obj.relays_destroyed;
+                if done >= 3 {
+                    self.say(
+                        "G0-T0",
+                        "ALL 3 CLOAK RELAYS SHATTERED! VISION'S STYGIUM MATRIX IS PERMANENTLY DEAD -- FINISH THE FLAGSHIP (1.5X CORE DMG)!",
+                        [0.26, 0.98, 0.84],
+                        5.4,
+                    );
+                } else {
+                    self.say(
+                        "BAO-DUR",
+                        format!("EMP DE-CLOAK BURST ({done}/3 RELAYS)! VISION EXPOSED FOR 30S AT 1.5X DAMAGE -- HIT HER HARD!"),
+                        [0.24, 0.96, 1.0],
+                        4.6,
+                    );
+                }
+                if self.live_audio {
+                    play_space_sfx("cs_orbitallaser", 116);
+                }
+            }
+            MissionNodeKind::StasisMine => {
+                self.score += 100;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 15.0, 5, [0.24, 1.0, 0.56]);
+                if self.live_audio {
+                    play_space_sfx("mgs_sith_expl3", 98);
+                }
+            }
+            MissionNodeKind::ResonanceObelisk => {
+                self.mission_obj.obelisks_shattered += 1;
+                self.kills_subsystems += 1;
+                self.score += 550;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 34.0, 12, [0.86, 0.28, 1.0]);
+                let done = self.mission_obj.obelisks_shattered;
+                if done >= 3 {
+                    self.score += 900;
+                    if self.boss_phase < 2 {
+                        self.boss_phase = 2;
+                    }
+                    self.say(
+                        "BAO-DUR",
+                        "ALL 3 SITH RESONANCE OBELISKS SHATTERED! BATTLE-MEDITATION PHASE LOCK DOWN -- CENTURION VULNERABLE!",
+                        [0.82, 0.44, 1.0],
+                        5.4,
+                    );
+                } else {
+                    self.say(
+                        "BAO-DUR",
+                        format!("SITH RESONANCE OBELISK {done}/3 SHATTERED! PHASE-LOCK FIELD WEAKENING!"),
+                        [0.84, 0.42, 1.0],
+                        3.6,
+                    );
+                }
+                if self.live_audio {
+                    play_space_sfx("cs_conduitexpl", 116);
+                }
+            }
+            MissionNodeKind::SithRepairDrone => {
+                self.mission_obj.repair_drones_killed += 1;
+                self.score += 300;
+                self.spawn_explosion_and_debris(npos, Vec3::ZERO, 16.0, 6, [0.44, 1.0, 0.52]);
+                let left = self
+                    .mission_obj
+                    .nodes
+                    .iter()
+                    .filter(|n| n.alive && n.kind == MissionNodeKind::SithRepairDrone)
+                    .count();
+                if left == 0 {
+                    self.say(
+                        "ATTON",
+                        "ALL SITH REPAIR DRONES SCRAPPED! CENTURION HULL REGENERATION STOPPED!",
+                        [0.34, 1.0, 0.64],
+                        3.8,
+                    );
+                }
+                if self.live_audio {
+                    play_space_sfx("mgs_sith_expl1", 104);
+                }
+            }
+            MissionNodeKind::ExposedReactorCore => {
+                self.kills_subsystems += 1;
+                self.score += 2500;
+                self.capital.hull = 0.0;
+                self.capital.shield = 0.0;
+                self.capital.destroyed = true;
+                self.capital.dying = true;
+                self.capital.dying_timer = 3.8;
+                self.capital.dying_blast_cd = 0.0;
+                for s in &mut self.capital.subsystems {
+                    s.alive = false;
+                }
+                let cpos = self.capital.pos;
+                self.spawn_explosion_and_debris(cpos, Vec3::ZERO, 88.0, 22, [0.46, 0.92, 1.0]);
+                self.say(
+                    "ATTON",
+                    "DIRECT HIT INTO THE HYPERMATTER CORE!! CENTURION DREADNOUGHT GOING CRITICAL -- BREAK AWAY!!",
+                    [0.36, 1.0, 0.72],
+                    5.6,
+                );
+                if self.live_audio {
+                    play_space_sfx("cs_conduitexpl", 120);
+                }
+            }
+        }
+    }
+
+    /// Drives ALL mission-unique interactive mechanics for Missions 2-9 every active frame!
+    fn step_mission_objectives(&mut self, dt: f32, enemy_dt: f32) {
+        if self.phase != CombatPhase::Active {
+            return;
+        }
+        let ppos = self.player_pos;
+        let cap_pos = self.capital.pos;
+        let cap_q = self.capital.orient;
+
+        // 1. Update positions of attached / orbiting MissionNodes (Kandosii Vents, Vault Clamps, Obelisks, Relays, Pylons, Repair Drones, Reactor Core)
+        for i in 0..self.mission_obj.nodes.len() {
+            if !self.mission_obj.nodes[i].alive {
+                continue;
+            }
+            let kind = self.mission_obj.nodes[i].kind;
+            if kind == MissionNodeKind::CapitalTorpedo {
+                let tgt = match self.mission_obj.nodes[i].target_ship {
+                    Some(ei) => self.enemies.get(ei).filter(|e| e.alive).map(|e| e.pos),
+                    None => (!self.capital.destroyed).then_some(cap_pos),
+                };
+                if let Some(tp) = tgt {
+                    let cur = self.mission_obj.nodes[i].pos;
+                    let dir = (tp - cur).normalize_or_zero();
+                    self.mission_obj.nodes[i].vel = dir * 110.0;
+                    self.mission_obj.nodes[i].pos += dir * (110.0 * enemy_dt);
+                    if self.mission_obj.nodes[i].pos.distance(tp) < 38.0 {
+                        let impact_pos = self.mission_obj.nodes[i].pos;
+                        let target_ship = self.mission_obj.nodes[i].target_ship;
+                        self.mission_obj.nodes[i].alive = false;
+                        self.spawn_explosion_and_debris(impact_pos, Vec3::ZERO, 28.0, 8, [1.0, 0.30, 0.14]);
+                        if let Some(ei) = target_ship {
+                            self.damage_fighter(ei, 160.0, false, false);
+                        } else if !self.capital.destroyed {
+                            let sh = self.capital.shield.min(180.0);
+                            self.capital.shield -= sh;
+                            self.capital.hull = (self.capital.hull - (180.0 - sh)).max(0.0);
+                            if self.capital.hull <= 0.0 {
+                                self.capital.destroyed = true;
+                                self.capital.dying = true;
+                                self.capital.dying_timer = 3.2;
+                                self.won = false;
+                                self.finished = true;
+                                self.phase = CombatPhase::Outro;
+                                self.outro_timer = 0.0;
+                                self.say("ATTON", "RNS RESOLUTE TOOK TOO MANY TORPEDOES -- SHE'S GOING DOWN! ESCORT FAILED!", [1.0, 0.24, 0.22], 6.0);
+                                return;
+                            }
+                        }
+                    }
+                } else {
+                    self.mission_obj.nodes[i].alive = false;
+                }
+            } else if let Some(ei) = self.mission_obj.nodes[i].anchor_enemy {
+                if let Some(e) = self.enemies.get(ei) && e.alive {
+                    let off = self.mission_obj.nodes[i].local_offset;
+                    self.mission_obj.nodes[i].pos = e.pos + e.orient * off;
+                    self.mission_obj.nodes[i].vel = e.vel;
+                } else {
+                    self.mission_obj.nodes[i].alive = false;
+                }
+            } else if self.mission_obj.nodes[i].anchor_capital {
+                if self.capital.destroyed {
+                    self.mission_obj.nodes[i].alive = false;
+                } else if self.mission_obj.nodes[i].orbit_radius > 1.0 {
+                    let n = &mut self.mission_obj.nodes[i];
+                    n.orbit_angle = (n.orbit_angle + n.orbit_speed * enemy_dt) % TAU;
+                    let r = n.orbit_radius;
+                    let dy = n.local_offset.y;
+                    let next_p = cap_pos + Vec3::new(n.orbit_angle.cos() * r, dy, n.orbit_angle.sin() * r);
+                    if enemy_dt > 1e-4 {
+                        n.vel = (next_p - n.pos) / enemy_dt;
+                    }
+                    n.pos = next_p;
+                } else {
+                    let off = self.mission_obj.nodes[i].local_offset;
+                    self.mission_obj.nodes[i].pos = cap_pos + cap_q * off;
+                    self.mission_obj.nodes[i].vel = Vec3::ZERO;
+                }
+            }
+        }
+
+        // 2. Step collectible MissionCargoPods (IGBC Encrypted Ledger / Telos Fuel Bearer-Bonds)
+        for pi in 0..self.mission_obj.cargo_pods.len() {
+            if self.mission_obj.cargo_pods[pi].collected {
+                continue;
+            }
+            let (label, val, picked) = {
+                let pod = &mut self.mission_obj.cargo_pods[pi];
+                pod.pos += pod.vel * dt;
+                pod.vel *= (1.0 - 0.55 * dt).max(0.0);
+                pod.rot += dt * 1.6;
+                let hit = pod.pos.distance(ppos) < 105.0;
+                if hit {
+                    pod.collected = true;
+                }
+                (pod.label, pod.value_cr, hit)
+            };
+            if picked {
+                self.loot_credits = self.loot_credits.saturating_add(val);
+                self.loadout.credits = self.loadout.credits.saturating_add(val);
+                self.score += 450;
+                if self.mission == StarfighterMission::NarShaddaaConvoy {
+                    self.mission_obj.ledger_extracted = true;
+                } else if self.mission == StarfighterMission::NalHuttaYachtHeist {
+                    self.mission_obj.bonds_collected += 1;
+                }
+                self.loot_banner = Some((format!("{label} EXTRACTED (+{val} CR)"), 3.6));
+                self.say("T3-M4", format!("BWOOP-DOO! [{label} LOCKED IN CARGO HOLD (+{val} CR)!]"), [0.32, 0.98, 0.78], 3.4);
+                if self.live_audio {
+                    play_space_sfx("as_el_medbeep_04", 108);
+                }
+            }
+        }
+
+        // 3. Per-Mission Bespoke Step Logic!
+        match self.mission {
+            StarfighterMission::PeragusDebris => {
+                // Close-range Telos Jump Beacon Tagging (`<= 115 m` for `3.5 s`) on the 3 Republic Fuel Barges!
+                let mut newly_tagged: Option<&'static str> = None;
+                for b in &mut self.mission_obj.salvage_barges {
+                    if b.destroyed || b.jumped_safe {
+                        continue;
+                    }
+                    b.pos += b.vel * dt;
+                    if b.pos.distance(ppos) <= 115.0 {
+                        b.tag_progress = (b.tag_progress + dt / 3.5).min(1.0);
+                        if b.tag_progress >= 1.0 && !b.tagged {
+                            b.tagged = true;
+                            b.jumped_safe = true;
+                            newly_tagged = Some(b.name);
+                        }
+                    } else if !b.tagged {
+                        b.tag_progress = (b.tag_progress - dt * 0.15).max(0.0);
+                    }
+                }
+                if let Some(bname) = newly_tagged {
+                    self.loot_credits = self.loot_credits.saturating_add(400);
+                    self.loadout.credits = self.loadout.credits.saturating_add(400);
+                    self.score += 550;
+                    self.say(
+                        "ATTON",
+                        format!("TELOS JUMP BEACON LOCKED! {bname} HYPERSPACED TO CITADEL STATION (+400 CR)!"),
+                        [0.24, 0.96, 1.0],
+                        4.2,
+                    );
+                    if self.live_audio {
+                        play_space_sfx("mgs_godsthrst", 106);
+                    }
+                }
+            }
+            StarfighterMission::RepublicConvoyEscort => {
+                // Interdictor Gravity-Well Jump Charge + Shootable Anti-Capital Heavy Torpedo Launches!
+                let pylons_alive = self
+                    .mission_obj
+                    .nodes
+                    .iter()
+                    .filter(|n| n.alive && n.kind == MissionNodeKind::GravityWellPylon)
+                    .count();
+                let charge_rate = match pylons_alive {
+                    3 => 0.0,
+                    2 => 1.2,
+                    1 => 2.6,
+                    _ => if self.ace_killed { 12.0 } else { 5.5 },
+                };
+                self.mission_obj.jump_charge_pct = (self.mission_obj.jump_charge_pct + charge_rate * dt).min(100.0);
+
+                // Periodic slow shootable Anti-Capital Heavy Torpedoes fired from hostile gunships/interceptors!
+                let live_torps = self
+                    .mission_obj
+                    .nodes
+                    .iter()
+                    .filter(|n| n.alive && n.kind == MissionNodeKind::CapitalTorpedo)
+                    .count();
+                if self.player_detected && live_torps < 2 && self.alive_hostile_fighters_count() > 0 {
+                    self.mission_obj.torpedo_spawn_cd -= enemy_dt;
+                    if self.mission_obj.torpedo_spawn_cd <= 0.0 {
+                        self.mission_obj.torpedo_spawn_cd = 12.0;
+                        if let Some(shooter) = self
+                            .enemies
+                            .iter()
+                            .find(|e| e.alive && e.iff == ShipIff::Hostile && e.class == EnemyClass::HeavyGunship)
+                            .or_else(|| self.enemies.iter().find(|e| e.alive && e.iff == ShipIff::Hostile))
+                        {
+                            let spos = shooter.pos;
+                            let target_ship = if (self.mission_obj.torpedoes_intercepted % 2) == 1 {
+                                self.enemies.iter().position(|e| {
+                                    e.alive
+                                        && e.iff == ShipIff::Friendly
+                                        && matches!(e.class, EnemyClass::BulkCargoHauler | EnemyClass::TibannaTanker | EnemyClass::HoloNetCommsShip)
+                                })
+                            } else {
+                                None
+                            };
+                            let tp = target_ship
+                                .and_then(|ei| self.enemies.get(ei).map(|e| e.pos))
+                                .unwrap_or(cap_pos);
+                            let dir = (tp - spos).normalize_or_zero();
+                            let id = self.mission_obj.nodes.len();
+                            self.mission_obj.nodes.push(MissionNode {
+                                id,
+                                kind: MissionNodeKind::CapitalTorpedo,
+                                label: "HEAVY CAPITAL TORPEDO",
+                                pos: spos + dir * 16.0,
+                                vel: dir * 110.0,
+                                anchor_enemy: None,
+                                anchor_capital: false,
+                                local_offset: Vec3::ZERO,
+                                orbit_angle: 0.0,
+                                orbit_radius: 0.0,
+                                orbit_speed: 0.0,
+                                radius: 22.0,
+                                hp: 24.0,
+                                max_hp: 24.0,
+                                shield: 0.0,
+                                max_shield: 0.0,
+                                alive: true,
+                                target_ship,
+                                sweep_progress: 0.0,
+                            });
+                            self.say(
+                                "RNS RESOLUTE",
+                                "INCOMING ANTI-CAPITAL HEAVY TORPEDO! INTERCEPT IT BEFORE IT IMPACTS THE CONVOY!",
+                                [1.0, 0.34, 0.20],
+                                3.8,
+                            );
+                        }
+                    }
+                }
+            }
+            StarfighterMission::DxunMandalorianRaid => {
+                // Non-Ace Basilisk War Droids dive toward Dxun's orange Atmospheric Drop Floor (`Y = -260 m`)!
+                let floor_y = self.mission_obj.drop_floor_y;
+                let mut landed_now = false;
+                if self.player_detected {
+                    for e in &mut self.enemies {
+                        if e.alive && !e.is_named_ace && e.class == EnemyClass::MandoBasilisk {
+                            // Apply steady downward orbital dive pull toward Dxun canopy!
+                            e.vel.y = (e.vel.y - 16.5 * enemy_dt).max(-58.0);
+                            if e.pos.y <= floor_y {
+                                e.alive = false;
+                                e.escaped = true;
+                                self.mission_obj.basilisks_landed += 1;
+                                landed_now = true;
+                            }
+                        }
+                    }
+                }
+                if landed_now {
+                    self.say(
+                        "MANDALORE",
+                        "A BASILISK BROKE THROUGH THE DROP FLOOR INTO DXUN'S CANOPY! INTERCEPT THEM HIGHER, JETII!",
+                        [1.0, 0.48, 0.18],
+                        3.8,
+                    );
+                }
+            }
+            StarfighterMission::NarShaddaaConvoy => {
+                // Close-range Transponder ID-Scanning (`<= 155 m` for `2.5 s`) on disguised orbital freighters!
+                let mut reveal_radio: Option<(&'static str, String, [f32; 3])> = None;
+                for si in 0..self.mission_obj.scan_targets.len() {
+                    let (ei, is_shell, already_scanned) = {
+                        let s = &self.mission_obj.scan_targets[si];
+                        (s.enemy_idx, s.is_shell_runner, s.scanned)
+                    };
+                    if already_scanned {
+                        continue;
+                    }
+                    let Some(epos) = self.enemies.get(ei).filter(|e| e.alive).map(|e| e.pos) else {
+                        continue;
+                    };
+                    if epos.distance(ppos) <= 155.0 {
+                        self.mission_obj.scan_targets[si].scan_progress =
+                            (self.mission_obj.scan_targets[si].scan_progress + dt / 2.5).min(1.0);
+                        if self.mission_obj.scan_targets[si].scan_progress >= 1.0 {
+                            self.mission_obj.scan_targets[si].scanned = true;
+                            if is_shell {
+                                self.enemies[ei].iff = ShipIff::Hostile;
+                                self.score += 200;
+                                reveal_radio = Some((
+                                    "T3-M4",
+                                    format!("BWOOP-DOO! [SPOOFED TRANSPONDER EXPOSED: {} IS AN IGBC SHELL RUNNER!]", self.enemies[ei].callsign),
+                                    [1.0, 0.42, 0.22],
+                                ));
+                            } else {
+                                self.enemies[ei].iff = ShipIff::Friendly;
+                                self.score += 150;
+                                reveal_radio = Some((
+                                    "ATTON",
+                                    format!("CLEAN TRANSPONDER -- {} IS A REFUGEE RELIEF HAULER. HOLD FIRE!", self.enemies[ei].callsign),
+                                    [0.24, 0.94, 1.0],
+                                ));
+                            }
+                            if self.live_audio {
+                                play_space_sfx("as_el_medbeep_04", 104);
+                            }
+                        }
+                    } else {
+                        self.mission_obj.scan_targets[si].scan_progress =
+                            (self.mission_obj.scan_targets[si].scan_progress - dt * 0.25).max(0.0);
+                    }
+                }
+                if let Some((sp, tx, col)) = reveal_radio {
+                    self.say(sp, tx, col, 4.0);
+                }
+                // Optional Flexible Umbilical Boarding onto Ledger-1 when exposed & crippled!
+                if let Some(ei) = self.mission_obj.optional_board_target_enemy
+                    && let Some(e) = self.enemies.get(ei)
+                    && e.alive
+                    && e.hp <= e.max_hp * 0.50
+                    && let Some(st) = self.mission_obj.scan_targets.iter_mut().find(|s| s.enemy_idx == ei && s.scanned)
+                {
+                    st.disabled_for_boarding = true;
+                }
+                if self.can_trigger_optional_board()
+                    && let Some(dpos) = self.optional_board_dock_pos()
+                {
+                    if ppos.distance(dpos) < 110.0 {
+                        self.mission_obj.optional_board_progress =
+                            (self.mission_obj.optional_board_progress + dt * 0.85).min(1.0);
+                        if self.mission_obj.optional_board_progress >= 1.0 {
+                            let _ = self.trigger_optional_board();
+                            return;
+                        }
+                    } else {
+                        self.mission_obj.optional_board_progress =
+                            (self.mission_obj.optional_board_progress - dt * 0.25).max(0.0);
+                    }
+                }
+            }
+            StarfighterMission::NalHuttaYachtHeist => {
+                // Sweeping Hutt Sensor Buoys (`280 m` cone; unstealthed dwell `2.5 s` summons extra Cartel Bounty Wing!)
+                if !self.mission_obj.buoy_alarm_triggered && !self.stealth_active {
+                    let mut tripped = false;
+                    for n in &mut self.mission_obj.nodes {
+                        if n.alive && n.kind == MissionNodeKind::HuttSensorBuoy {
+                            if n.pos.distance(ppos) <= 280.0 {
+                                n.sweep_progress = (n.sweep_progress + dt / 2.5).min(1.0);
+                                if n.sweep_progress >= 1.0 {
+                                    tripped = true;
+                                    break;
+                                }
+                            } else {
+                                n.sweep_progress = (n.sweep_progress - dt * 0.35).max(0.0);
+                            }
+                        }
+                    }
+                    if tripped {
+                        self.mission_obj.buoy_alarm_triggered = true;
+                        self.player_detected = true;
+                        for k in 0..3 {
+                            let id = self.enemies.len();
+                            let pos = cap_pos + Vec3::new(-180.0 + k as f32 * 180.0, 65.0, 260.0);
+                            let vel = (ppos - pos).normalize_or_zero() * 105.0;
+                            self.enemies.push(EnemyCraft {
+                                id,
+                                callsign: "CARTEL BOUNTY WING",
+                                class: EnemyClass::HuttFighter,
+                                iff: ShipIff::Hostile,
+                                is_named_ace: false,
+                                fleeing: false,
+                                escaped: false,
+                                ace_flare_cd: 0.0,
+                                ace_taunt_done: false,
+                                attacked_by_player: false,
+                                crossfire_target: None,
+                                pos,
+                                vel,
+                                orient: orient_along_stable(Quat::IDENTITY, vel, 0.0),
+                                hp: 120.0,
+                                max_hp: 120.0,
+                                shield: 48.0,
+                                max_shield: 48.0,
+                                fire_cd: 1.0,
+                                missile_cd: 8.5,
+                                phase: k as f32,
+                                behavior: AiBehavior::Intercept,
+                                behavior_timer: 3.0,
+                                flyby_cd: 0.0,
+                                smoke_timer: 0.0,
+                                alive: true,
+                                dying: false,
+                                dying_timer: 0.0,
+                                dying_spin: Vec3::ZERO,
+                                death_trail: Vec::new(),
+                                fire_emit_cd: 0.0,
+                            });
+                        }
+                        self.say(
+                            "ATTON",
+                            "HUTT SENSOR BUOY TRIPPED! EXTRA CARTEL BOUNTY WING SCRAMBLING -- SILENCE THE REMAINING BUOYS!",
+                            [1.0, 0.34, 0.22],
+                            4.6,
+                        );
+                    }
+                }
+                // Open Gold Hyperspace Extraction Ring once all 3 Vault Clamps popped OR Cruiser + Ace cleared!
+                if self.mission_obj.extraction_ring.is_none()
+                    && (self.mission_obj.clamps_popped >= 3 || (self.capital.destroyed && self.ace_killed))
+                {
+                    self.mission_obj.extraction_ring = Some((Vec3::new(850.0, 95.0, -1550.0), 160.0));
+                }
+                if let Some((ex_pos, ex_rad)) = self.mission_obj.extraction_ring {
+                    if ppos.distance(ex_pos) <= ex_rad {
+                        self.mission_obj.extraction_progress =
+                            (self.mission_obj.extraction_progress + dt * 0.78).min(1.0);
+                        if self.mission_obj.extraction_progress >= 1.0 {
+                            // Auto-tractor remaining bearer-bond pods on clean extraction!
+                            for pod in &mut self.mission_obj.cargo_pods {
+                                if !pod.collected {
+                                    pod.collected = true;
+                                    self.mission_obj.bonds_collected += 1;
+                                    self.loot_credits = self.loot_credits.saturating_add(pod.value_cr);
+                                    self.loadout.credits = self.loadout.credits.saturating_add(pod.value_cr);
+                                }
+                            }
+                            self.mission_obj.extracted_clean = true;
+                        }
+                    } else {
+                        self.mission_obj.extraction_progress =
+                            (self.mission_obj.extraction_progress - dt * 0.35).max(0.0);
+                    }
+                }
+                if self.can_trigger_optional_board()
+                    && let Some(dpos) = self.optional_board_dock_pos()
+                {
+                    if ppos.distance(dpos) < 110.0 {
+                        self.mission_obj.optional_board_progress =
+                            (self.mission_obj.optional_board_progress + dt * 0.85).min(1.0);
+                        if self.mission_obj.optional_board_progress >= 1.0 {
+                            let _ = self.trigger_optional_board();
+                            return;
+                        }
+                    } else {
+                        self.mission_obj.optional_board_progress =
+                            (self.mission_obj.optional_board_progress - dt * 0.25).max(0.0);
+                    }
+                }
+            }
+            StarfighterMission::ExchangeShadowFleet => {
+                // Active Stygium Cloaking Flagship (every 22s while any Cloak Relay survives!) + Stasis Web Mines!
+                self.mission_obj.vision_exposed_timer = (self.mission_obj.vision_exposed_timer - dt).max(0.0);
+                self.mission_obj.stasis_drag_timer = (self.mission_obj.stasis_drag_timer - dt).max(0.0);
+                let relays_alive = self
+                    .mission_obj
+                    .nodes
+                    .iter()
+                    .filter(|n| n.alive && n.kind == MissionNodeKind::CloakRelay)
+                    .count();
+                if relays_alive == 0 {
+                    self.mission_obj.vision_cloaked = false;
+                } else if self.mission_obj.vision_exposed_timer <= 0.0 && !self.capital.destroyed {
+                    self.mission_obj.vision_cloak_cycle_t += enemy_dt;
+                    if !self.mission_obj.vision_cloaked && self.mission_obj.vision_cloak_cycle_t >= 22.0 {
+                        self.mission_obj.vision_cloaked = true;
+                        self.mission_obj.vision_cloak_cycle_t = 0.0;
+                        // Drop seeker lock on capital subsystems & gently shift flank position!
+                        if matches!(self.locked_target, Some(TargetId::Subsystem(_))) {
+                            self.lock_progress = 0.0;
+                        }
+                        self.say(
+                            "BAO-DUR",
+                            "VISION ENGAGED STYGIUM CLOAK! SEEKER LOCK LOST -- DESTROY A CLOAK RELAY FOR EMP DE-CLOAK!",
+                            [0.44, 0.86, 1.0],
+                            4.5,
+                        );
+                    } else if self.mission_obj.vision_cloaked {
+                        let flank_x = (self.elapsed * 0.35).sin() * 26.0 * enemy_dt;
+                        self.capital.pos.x += flank_x;
+                        if self.mission_obj.vision_cloak_cycle_t >= 10.0 {
+                            self.mission_obj.vision_cloaked = false;
+                            self.mission_obj.vision_cloak_cycle_t = 0.0;
+                            self.say("ATTON", "VISION DROPPED CLOAK TO RECHARGE -- HIT HER RELAYS NOW!", [1.0, 0.80, 0.24], 3.4);
+                        }
+                    }
+                }
+                // Check Stasis Web Mine proximity (`75 m` -> `3.5 s` tractor drag!)
+                let mut clipped_mine = false;
+                for n in &mut self.mission_obj.nodes {
+                    if n.alive && n.kind == MissionNodeKind::StasisMine && n.pos.distance(ppos) <= 75.0 {
+                        n.alive = false;
+                        self.mission_obj.stasis_drag_timer = 3.5;
+                        clipped_mine = true;
+                        break;
+                    }
+                }
+                if clipped_mine {
+                    self.shake_trauma = (self.shake_trauma + 0.35).min(1.0);
+                    self.say(
+                        "ATTON",
+                        "STASIS WEB MINE!! ENGINES DRAGGING AT 45% -- POP FLARES [C] OR FORCE REFLEX [1] TO BREAK FREE!",
+                        [0.24, 1.0, 0.56],
+                        4.0,
+                    );
+                }
+            }
+            StarfighterMission::UnknownRegionsVanguard => {
+                // Phase 2+: Telegraphed Axial Proton Beam Sweeps every 18s (3s crimson charge -> 4s lethal sweep!)
+                if self.boss_phase >= 2 && !self.capital.destroyed {
+                    self.mission_obj.beam_cycle_t += enemy_dt;
+                    if !self.mission_obj.beam_charging && !self.mission_obj.beam_firing {
+                        if self.mission_obj.beam_cycle_t >= 18.0 {
+                            self.mission_obj.beam_charging = true;
+                            self.mission_obj.beam_cycle_t = 0.0;
+                            self.mission_obj.beam_dir = (ppos - cap_pos).normalize_or_zero();
+                            self.say(
+                                "BAO-DUR",
+                                "WARNING: CENTURION AXIAL PROTON BEAM CHARGING (3S) -- BREAK VECTOR OR DUCK INTO ION CLOUD!",
+                                [1.0, 0.24, 0.28],
+                                3.4,
+                            );
+                            if self.live_audio {
+                                play_space_sfx("as_el_cnsbeep_06", 112);
+                            }
+                        }
+                    } else if self.mission_obj.beam_charging {
+                        // Gentle tracking during charge so player breaks sideways to dodge!
+                        let to_p = (ppos - cap_pos).normalize_or_zero();
+                        self.mission_obj.beam_dir = self.mission_obj.beam_dir.lerp(to_p, (0.55 * enemy_dt).min(1.0)).normalize_or_zero();
+                        if self.mission_obj.beam_cycle_t >= 3.0 {
+                            self.mission_obj.beam_charging = false;
+                            self.mission_obj.beam_firing = true;
+                            self.mission_obj.beam_cycle_t = 0.0;
+                            if self.live_audio {
+                                play_space_sfx("cs_orbitallaser", 118);
+                            }
+                        }
+                    } else if self.mission_obj.beam_firing {
+                        let b_start = cap_pos + self.mission_obj.beam_dir * 95.0;
+                        let b_end = b_start + self.mission_obj.beam_dir * 1800.0;
+                        let closest = closest_point_on_segment(b_start, b_end, ppos);
+                        if !self.in_cloud_cover && closest.distance(ppos) <= 38.0 {
+                            self.apply_player_damage_from(65.0 * dt, b_start);
+                        }
+                        if self.mission_obj.beam_cycle_t >= 4.0 {
+                            self.mission_obj.beam_firing = false;
+                            self.mission_obj.beam_cycle_t = 0.0;
+                        }
+                    }
+                }
+                // Phase 3+: Active Sith Hull Repair Drones regenerate `+22 hull/s` each on the Centurion!
+                if self.boss_phase >= 3 && !self.capital.destroyed {
+                    if !self.mission_obj.repair_drones_spawned {
+                        self.spawn_boss_repair_drones();
+                    }
+                    let alive_drones = self
+                        .mission_obj
+                        .nodes
+                        .iter()
+                        .filter(|n| n.alive && n.kind == MissionNodeKind::SithRepairDrone)
+                        .count();
+                    if alive_drones > 0 {
+                        self.capital.hull = (self.capital.hull + (alive_drones as f32) * 22.0 * enemy_dt)
+                            .min(self.capital.max_hull);
+                    }
+                }
+                // Phase 4: Ensure Exposed Ventral Hypermatter Reactor Core is active!
+                if self.boss_phase >= 4 && !self.capital.destroyed && !self.mission_obj.boss_core_exposed {
+                    self.expose_boss_reactor_core();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -7529,12 +10707,24 @@ impl StarfighterState {
         self.shield_regen_delay = 3.2;
         self.shield_hit_flash = 1.0;
         self.shield_quad_flash[qi] = 1.0;
-        self.shake_trauma = (self.shake_trauma + (dmg / 32.0).clamp(0.18, 0.72)).min(1.0);
-        self.trigger_rumble(0.75, 0.85, 190);
-        let abs = self.shield_quads[qi].min(dmg);
+        self.shake_trauma = (self.shake_trauma + (dmg / 34.0).clamp(0.16, 0.65)).min(1.0);
+        self.trigger_rumble(0.70, 0.80, 175);
+        let prev_q = self.shield_quads[qi];
+        let abs = prev_q.min(dmg);
         self.shield_quads[qi] -= abs;
         self.sync_aggregate_shield();
-        self.hull = (self.hull - (dmg - abs)).max(0.0);
+        let overflow = dmg - abs;
+        if overflow > 0.0 {
+            if prev_q > 0.0 {
+                // Shield-collapse shock gate: breaking a live deflector face absorbs 55% of spillover
+                // and grants a 0.42s buffer so multi-bolt bursts cannot insta-delete hull in one frame!
+                self.hull = (self.hull - overflow * 0.45).max(0.0);
+                self.hull_grace_timer = 0.42;
+            } else if self.hull_grace_timer <= 0.0 {
+                self.hull = (self.hull - overflow).max(0.0);
+                self.hull_grace_timer = 0.14;
+            }
+        }
         if self.live_audio {
             play_space_sfx("mgs_ebon_hit", 104);
         }
@@ -7621,6 +10811,23 @@ impl StarfighterState {
                         [1.0, 0.24, 0.24],
                         4.4,
                     );
+                    if self.mission == StarfighterMission::NarShaddaaConvoy
+                        && self
+                            .mission_obj
+                            .scan_targets
+                            .iter()
+                            .any(|s| s.enemy_idx == idx && !s.is_shell_runner)
+                    {
+                        self.mission_obj.refugees_harmed += 1;
+                        self.score = self.score.saturating_sub(500);
+                        self.dark_side_points = self.dark_side_points.saturating_add(8);
+                        self.say(
+                            "ATTON",
+                            "THAT WAS AN INNOCENT REFUGEE HAULER!! SCAN TRANSPONDERS BEFORE FIRING!",
+                            [1.0, 0.24, 0.22],
+                            4.4,
+                        );
+                    }
                 }
             } else {
                 // Destroying GREEN hostile fighters yields clean salvage loot & credits — ZERO alignment shift!
@@ -7628,8 +10835,45 @@ impl StarfighterState {
                 if is_debris {
                     self.kills_debris += 1;
                 }
+                // Mission 5 (Dxun): Intercepting Basilisk War Droids above the -260m Drop Floor awards +150 HONOR!
+                if self.mission == StarfighterMission::DxunMandalorianRaid
+                    && class == EnemyClass::MandoBasilisk
+                    && pos.y > self.mission_obj.drop_floor_y
+                {
+                    self.mission_obj.basilisks_intercepted += 1;
+                    self.mission_obj.honor_score += 150;
+                }
+                // Mission 7 (Nal Hutta): Destroying the gilded Hutt Yacht directly burns remaining Vault Clamps (only 1 bond pod drops)!
+                if self.mission == StarfighterMission::NalHuttaYachtHeist && class == EnemyClass::HuttYacht {
+                    let mut burned = 0u32;
+                    for n in &mut self.mission_obj.nodes {
+                        if n.alive && n.kind == MissionNodeKind::YachtVaultClamp && n.anchor_enemy == Some(idx) {
+                            n.alive = false;
+                            burned += 1;
+                        }
+                    }
+                    if burned > 0 {
+                        self.mission_obj.cargo_pods.push(MissionCargoPod {
+                            label: "SCORCHED BEARER-BOND",
+                            pos: pos + Vec3::new(0.0, -6.0, 0.0),
+                            vel: Vec3::new(0.0, -10.0, 0.0),
+                            rot: 0.0,
+                            value_cr: 600,
+                            collected: false,
+                            color: [1.0, 0.72, 0.22],
+                        });
+                    }
+                }
                 if is_named_ace {
                     self.ace_killed = true;
+                    // Mission 2 (Onderon): Killing Capt. Tarkan Vex clears Vaklu's orbital IFF jammer,
+                    // restoring Queen Talia's Hammerhead Cruiser to Friendly fire support!
+                    if self.mission == StarfighterMission::OnderonBlockade && !self.mission_obj.onderon_jammer_cleared {
+                        self.mission_obj.onderon_jammer_cleared = true;
+                        if !self.capital.destroyed && !self.capital.attacked_by_player {
+                            self.capital.iff = ShipIff::Friendly;
+                        }
+                    }
                     let ace_cr = 450u32;
                     self.loot_credits = self.loot_credits.saturating_add(ace_cr);
                     self.loadout.credits = self.loadout.credits.saturating_add(ace_cr);
@@ -7639,13 +10883,23 @@ impl StarfighterState {
                         format!("ACE DOWN!! {callsign} GOING DOWN IN FLAMES -- SPECIAL ACE LOOT (+{ace_cr} CR)"),
                         5.5,
                     ));
+                    if self.live_audio && self.loadout.hk47_assembled {
+                        crate::space_voice::play_hk47(crate::space_voice::Hk47Cue::AceKill);
+                    }
                     self.say(
                         "ATTON",
-                        format!("WHOA!! {callsign} IS SPIRALING OUT ON FIRE!! SPECIAL ACE GEAR LOGGED!"),
+                        if self.mission == StarfighterMission::OnderonBlockade {
+                            "VEX'S IFF JAMMER IS DEAD! TALIA'S HAMMERHEAD IS BACK ON ROYALIST CHANNELS -- SPECIAL ACE GEAR LOGGED!".to_string()
+                        } else {
+                            format!("WHOA!! {callsign} IS SPIRALING OUT ON FIRE!! SPECIAL ACE GEAR LOGGED!")
+                        },
                         [1.0, 0.88, 0.24],
                         5.0,
                     );
                 } else {
+                    if self.live_audio && self.loadout.hk47_assembled {
+                        crate::space_voice::play_hk47(crate::space_voice::Hk47Cue::FighterKill);
+                    }
                     let salvage_cr: u32 = match class {
                         EnemyClass::SithAce | EnemyClass::ExchangeFighter => 145,
                         EnemyClass::HuttYacht | EnemyClass::ExchangeYacht | EnemyClass::MandoJehaveyir => 280,
@@ -7710,6 +10964,24 @@ impl StarfighterState {
         if self.capital.destroyed {
             return;
         }
+        // Phase-1 Dreadnought Shield Lock on Unknown Regions Boss: deflects hits until outer picket waves are cleared!
+        if self.capital_phase_locked() {
+            if let Some(sub) = self.capital.subsystems.get(idx)
+                && sub.alive
+            {
+                let wp = self.capital.subsystem_world_pos(idx);
+                self.explosions.push(ExplosionFx { pos: wp, age: 0.0, max_age: 0.35, max_radius: 14.0, color: [0.36, 0.78, 1.0] });
+            }
+            if from_player && self.radio.is_none() {
+                self.say(
+                    "BAO-DUR",
+                    "CENTURION PHASE SHIELDS HOLDING -- CLEAR THE OUTER PICKET WAVES TO DROP HER DEFLECTOR LOCK!",
+                    [0.36, 0.88, 1.0],
+                    3.6,
+                );
+            }
+            return;
+        }
         let was_neutral = self.capital.iff != ShipIff::Hostile;
         if from_player && was_neutral && !self.capital.attacked_by_player {
             self.capital.attacked_by_player = true;
@@ -7720,7 +10992,19 @@ impl StarfighterState {
         if !self.capital.subsystems.get(idx).is_some_and(|s| s.alive) {
             return;
         }
-        let eff_dmg = if is_proton { dmg * 2.35 } else { dmg };
+        let mut eff_dmg = if is_proton { dmg * 2.35 } else { dmg };
+        // Mission 5 (Dxun): Kandosii Beskar dorsal plating shrugs off distant standoff fire (15% chip) until ventral vents are tagged!
+        if self.mission == StarfighterMission::DxunMandalorianRaid
+            && self.mission_obj.kandosii_dorsal_armored
+            && from_player
+            && self.player_pos.distance(self.capital.pos) > 220.0
+        {
+            eff_dmg *= 0.15;
+        }
+        // Mission 8 (Exchange Shadow Fleet): EMP De-Cloak exposes Vision's core to 1.5x damage!
+        if self.mission == StarfighterMission::ExchangeShadowFleet && self.mission_obj.vision_exposed_timer > 0.0 {
+            eff_dmg *= 1.50;
+        }
         let mut shield_hit = 0.0f32;
         if self.capital.shield > 0.0 && self.capital.shield_gen_alive() {
             shield_hit = self.capital.shield.min(eff_dmg * 0.72);
@@ -7775,6 +11059,26 @@ impl StarfighterState {
                     [0.38, 0.94, 0.88],
                     3.6,
                 );
+            } else if kind == SubsystemKind::IonEngines
+                && self.mission == StarfighterMission::NarShaddaaConvoy
+                && !self.mission_obj.ledger_pod_spawned
+            {
+                self.mission_obj.ledger_pod_spawned = true;
+                self.mission_obj.cargo_pods.push(MissionCargoPod {
+                    label: "ENCRYPTED IGBC LEDGER",
+                    pos: wp + Vec3::new(0.0, -10.0, 18.0),
+                    vel: Vec3::new(0.0, -6.0, 16.0),
+                    rot: 0.0,
+                    value_cr: 500,
+                    collected: false,
+                    color: [0.24, 0.96, 0.84],
+                });
+                self.say(
+                    "ATTON",
+                    "CARRIER ION DRIVES CRIPPLED! ENCRYPTED IGBC LEDGER POD JETTISONED -- FLY WITHIN 105M TO TRACTOR IT IN!",
+                    [0.24, 0.98, 0.78],
+                    4.8,
+                );
             } else {
                 self.say(
                     "ATTON",
@@ -7784,11 +11088,13 @@ impl StarfighterState {
                 );
             }
             self.spawn_explosion_and_debris(wp, Vec3::ZERO, 28.0, 12, [1.0, 0.58, 0.18]);
-            self.capital.hull = (self.capital.hull - eff_dmg.max(140.0)).max(0.0);
+            self.capital.hull = (self.capital.hull - eff_dmg.clamp(140.0, 260.0)).max(0.0);
             if self.live_audio {
                 play_space_sfx("cs_conduitexpl", 118);
             }
-            if self.capital.subsystems.iter().all(|s| !s.alive) || self.capital.hull <= 0.0 {
+            // Only destroy a capital ship when hull hits 0 OR (all subsystems dead AND boss is in final phase)!
+            let allow_sub_kill = self.mission != StarfighterMission::UnknownRegionsVanguard || self.boss_phase >= self.total_boss_phases;
+            if (self.capital.subsystems.iter().all(|s| !s.alive) && allow_sub_kill) || self.capital.hull <= 0.0 {
                 self.capital.destroyed = true;
                 self.capital.dying = true;
                 self.capital.dying_timer = 3.6;
@@ -7798,6 +11104,18 @@ impl StarfighterState {
                 let cpos = self.capital.pos;
                 let cname = self.capital.name;
                 self.spawn_explosion_and_debris(cpos, Vec3::ZERO, 68.0, 18, [0.45, 0.90, 1.0]);
+                if self.mission == StarfighterMission::NarShaddaaConvoy && !self.mission_obj.ledger_pod_spawned {
+                    self.mission_obj.ledger_pod_spawned = true;
+                    self.mission_obj.cargo_pods.push(MissionCargoPod {
+                        label: "ENCRYPTED IGBC LEDGER",
+                        pos: cpos + Vec3::new(0.0, 8.0, 24.0),
+                        vel: Vec3::new(0.0, 4.0, 14.0),
+                        rot: 0.0,
+                        value_cr: 500,
+                        collected: false,
+                        color: [0.24, 0.96, 0.84],
+                    });
+                }
                 self.say("ATTON", format!("BOOM!! {cname} REACTOR BREACH -- WATCH HER BREAK APART!!"), [0.36, 1.0, 0.65], 4.5);
             }
         }
@@ -7860,7 +11178,7 @@ impl StarfighterState {
                 color: if k % 2 == 0 { [0.22, 0.24, 0.28] } else { [0.95, 0.44, 0.14] },
                 ttl: 4.5 + (k % 3) as f32 * 1.1,
                 hot: 1.0,
-                lethal_timer: 2.2,
+                lethal_timer: 0.85,
             });
         }
     }
@@ -7875,6 +11193,7 @@ impl StarfighterState {
         let mut hit_cap_hull: Vec<(Vec3, f32, bool)> = Vec::new();
         let mut hit_frigate_hps: Vec<(usize, usize, f32, bool)> = Vec::new();
         let mut hit_frigate_hulls: Vec<(usize, f32, bool)> = Vec::new();
+        let mut hit_mission_nodes: Vec<(usize, f32, bool, bool)> = Vec::new();
         let mut rock_impacts: Vec<(Vec3, [f32; 3], f32)> = Vec::new();
         let mut player_hits: Vec<(f32, Vec3)> = Vec::new();
 
@@ -7901,6 +11220,16 @@ impl StarfighterState {
                         b.ttl = 0.0;
                         hit = true;
                         break;
+                    }
+                }
+                if !hit && !self.mission_obj.nodes.is_empty() {
+                    for (ni, n) in self.mission_obj.nodes.iter().enumerate() {
+                        if n.alive && closest_point_on_segment(prev_pos, b.pos, n.pos).distance(n.pos) < n.radius + 2.5 {
+                            hit_mission_nodes.push((ni, b.damage, false, b.from_player));
+                            b.ttl = 0.0;
+                            hit = true;
+                            break;
+                        }
                     }
                 }
                 if !hit && !self.capital.destroyed {
@@ -7984,7 +11313,7 @@ impl StarfighterState {
         // 2. Step Proportional-Navigation Guided Missiles & Proton Torpedoes (+ Physical Pitch/High-G Evasion!)
         let mut missile_blasts: Vec<(Vec3, f32, f32, bool, bool, Option<usize>, [f32; 3])> = Vec::new();
         let mut evaded_now = 0u32;
-        let player_pulling_hard = self.g_load >= 3.2 || self.high_g_active || self.ang_vel.length() >= 1.25;
+        let player_pulling_hard = self.g_load >= 3.4 || self.high_g_active || self.ang_vel.length() >= 1.30;
         for m in &mut self.missiles {
             let is_wingman_missile = !m.from_player && !m.from_neutral && !m.target_player && m.target.is_some();
             let is_allied_missile = m.from_player || is_wingman_missile;
@@ -8014,7 +11343,7 @@ impl StarfighterState {
                         m.decoyed = true;
                         m.target_player = false;
                         None
-                    } else if los_dot < 0.52 || (m.was_close_threat && dist_p < 95.0 && player_pulling_hard && los_dot < 0.72) {
+                    } else if los_dot < 0.42 || (m.was_close_threat && dist_p < 92.0 && player_pulling_hard && los_dot < 0.70) {
                         // Physical High-G / Hard Pitch Break defeated the missile's seeker cone!
                         m.decoyed = true;
                         m.target_player = false;
@@ -8039,6 +11368,12 @@ impl StarfighterState {
                             .get(fi)
                             .filter(|f| !f.destroyed && !f.escaped)
                             .map(|f| (f.pos, f.vel)),
+                        TargetId::MissionNode(ni) => self
+                            .mission_obj
+                            .nodes
+                            .get(ni)
+                            .filter(|n| n.alive)
+                            .map(|n| (n.pos, n.vel)),
                     }
                 } else {
                     None
@@ -8145,10 +11480,29 @@ impl StarfighterState {
                     // Swept segment closest-point prevents high-speed missiles tunneling past small fighters!
                     let closest = closest_point_on_segment(prev_pos, m.pos, e.pos);
                     if closest.distance(e.pos) < hr {
-                        hit_fighters.push((ei, m.damage, m.from_player));
+                        // Heavy Ion Pulse deals 2.6x bonus against shields to strip Aces & Gunships fast!
+                        let eff = if m.kind == OrdnanceKind::IonPulse && e.shield > 0.0 {
+                            m.damage + e.shield.min(m.damage * 1.6)
+                        } else {
+                            m.damage
+                        };
+                        hit_fighters.push((ei, eff, m.from_player));
                         direct_fighter = Some(ei);
                         detonated = true;
                         break;
+                    }
+                }
+                if !detonated && !self.mission_obj.nodes.is_empty() {
+                    let heavy_ord = matches!(m.kind, OrdnanceKind::ProtonTorpedo | OrdnanceKind::IonPulse);
+                    for (ni, n) in self.mission_obj.nodes.iter().enumerate() {
+                        if n.alive {
+                            let closest = closest_point_on_segment(prev_pos, m.pos, n.pos);
+                            if closest.distance(n.pos) < n.radius + 10.5 {
+                                hit_mission_nodes.push((ni, m.damage, heavy_ord, m.from_player));
+                                detonated = true;
+                                break;
+                            }
+                        }
                     }
                 }
                 if !detonated && !self.capital.destroyed {
@@ -8261,6 +11615,10 @@ impl StarfighterState {
         }
         for (hpos, hdmg, fp) in hit_cap_hull {
             if !self.capital.destroyed {
+                if self.capital_phase_locked() {
+                    self.explosions.push(ExplosionFx { pos: hpos, age: 0.0, max_age: 0.34, max_radius: 10.5, color: [0.36, 0.80, 1.0] });
+                    continue;
+                }
                 let was_neutral = self.capital.iff != ShipIff::Hostile;
                 if fp && was_neutral && !self.capital.attacked_by_player {
                     self.capital.attacked_by_player = true;
@@ -8327,6 +11685,9 @@ impl StarfighterState {
         for (fi, d, fp) in hit_frigate_hulls {
             self.damage_frigate_hull(fi, d, fp);
         }
+        for (ni, d, is_heavy, fp) in hit_mission_nodes {
+            self.damage_mission_node(ni, d, is_heavy, fp);
+        }
         for (bpos, brad, splash_d, is_p, fp, direct_fighter, col) in missile_blasts {
             self.explosions.push(ExplosionFx {
                 pos: bpos,
@@ -8368,14 +11729,14 @@ impl StarfighterState {
             if d.lethal_timer > 0.0 {
                 d.lethal_timer -= dt;
                 for (ei, e) in self.enemies.iter().enumerate() {
-                    if e.alive && e.iff == ShipIff::Hostile && d.pos.distance(e.pos) < 8.5 && d.vel.length() > 16.0 {
-                        debris_hits.push((ei, 68.0));
+                    if e.alive && e.iff == ShipIff::Hostile && d.pos.distance(e.pos) < 5.8 && d.vel.length() > 18.0 {
+                        debris_hits.push((ei, 36.0));
                         d.lethal_timer = 0.0;
                         break;
                     }
                 }
-                if d.pos.distance(ppos) < 7.5 && d.vel.length() > 24.0 && d.lethal_timer < 1.9 {
-                    player_hits.push((6.0, d.pos));
+                if d.pos.distance(ppos) < 7.5 && d.vel.length() > 24.0 && d.lethal_timer < 0.70 {
+                    player_hits.push((8.0, d.pos));
                     d.lethal_timer = 0.0;
                 }
             }
@@ -8440,24 +11801,34 @@ impl StarfighterState {
             StarfighterMission::PeragusDebris => {
                 req.push(SpaceModelId::Planet0);
                 req.push(SpaceModelId::InterdictorCruiser);
+                req.push(SpaceModelId::S250ChelaAce);
+                req.push(SpaceModelId::HeraldGunship);
+                req.push(SpaceModelId::TibannaTanker);
+                req.push(SpaceModelId::ClassViHauler);
             }
             StarfighterMission::NarShaddaaConvoy => {
                 req.push(SpaceModelId::Planet1);
                 req.push(SpaceModelId::InexpugnableCarrier);
+                req.push(SpaceModelId::HuttFighter);
+                req.push(SpaceModelId::ExchangeFighter);
+                req.push(SpaceModelId::HeraldGunship);
             }
             StarfighterMission::NalHuttaYachtHeist => {
                 req.push(SpaceModelId::Planet1);
                 req.push(SpaceModelId::Planet3);
                 req.push(SpaceModelId::HuttCruiser);
+                req.push(SpaceModelId::HeraldGunship);
             }
             StarfighterMission::ExchangeShadowFleet => {
                 req.push(SpaceModelId::Planet1);
                 req.push(SpaceModelId::ExchangeYacht);
+                req.push(SpaceModelId::HeraldGunship);
             }
             StarfighterMission::DxunMandalorianRaid => {
                 req.push(SpaceModelId::Planet3);
                 req.push(SpaceModelId::Planet2);
                 req.push(SpaceModelId::MandoKandosii);
+                req.push(SpaceModelId::MandoBasilisk);
             }
             StarfighterMission::OnderonBlockade => {
                 req.push(SpaceModelId::Planet2);
@@ -8468,6 +11839,9 @@ impl StarfighterState {
                 req.push(SpaceModelId::Planet2);
                 req.push(SpaceModelId::Planet3);
                 req.push(SpaceModelId::RepublicBattleship);
+                req.push(SpaceModelId::ForayCruiser);
+                req.push(SpaceModelId::S250ChelaAce);
+                req.push(SpaceModelId::HeraldGunship);
             }
             StarfighterMission::TelosExchangeAmbush => {
                 req.push(SpaceModelId::Planet5);
@@ -8479,6 +11853,9 @@ impl StarfighterState {
             StarfighterMission::UnknownRegionsVanguard => {
                 req.push(SpaceModelId::Planet4);
                 req.push(SpaceModelId::CenturionDreadnought);
+                req.push(SpaceModelId::ForayCruiser);
+                req.push(SpaceModelId::S250ChelaAce);
+                req.push(SpaceModelId::HeraldGunship);
             }
         }
         for e in &self.enemies {
@@ -8534,7 +11911,7 @@ impl StarfighterState {
         let mut add_fx = MeshBuilder::new();
 
         let near = if self.camera_mode == SpaceCameraMode::Cockpit { 0.08 } else { 0.5 };
-        let proj = Mat4::perspective_rh(self.cam_fov_deg.to_radians(), aspect, near, 3600.0);
+        let proj = Mat4::perspective_rh(self.cam_fov_deg.to_radians(), aspect, near, 6800.0);
         let safe_up = if self.cam_up.is_finite() && self.cam_up.length_squared() > 1e-4 {
             self.cam_up.normalize()
         } else {
@@ -9039,22 +12416,40 @@ impl StarfighterState {
                 }
             }
         }
-        // Pulsing Dual Royal-Amethyst Undivided Docking Rings around lead disarmed supply frigate!
+        // Pulsing Amethyst-Cyan Cockpit Docking Cone + 3D Ribbed Flexible Boarding Umbilical Tether!
         if self.can_trigger_undivided_board()
             && let Some(lead) = self.supply_frigates.iter().find(|f| !f.destroyed && !f.escaped && f.disarmed)
         {
-            for &(r, dy, speed_mul) in &[(54.0f32, 3.8f32, 4.4f32), (82.0, 2.8, -2.6)] {
-                let pulse = 0.68 + 0.34 * (self.elapsed * speed_mul).sin();
-                let col = [0.82 * pulse, 0.36 * pulse, 1.32 * pulse, 1.0];
-                for k in 0..32 {
-                    let a0 = TAU * k as f32 / 32.0;
-                    let a1 = TAU * (k + 1) as f32 / 32.0;
-                    let p0 = lead.pos + Vec3::new(a0.cos() * r, 0.0, a0.sin() * r);
-                    let p1 = lead.pos + Vec3::new(a1.cos() * r, 0.0, a1.sin() * r);
-                    add_fx.push_quad(p0, p1, p1 + Vec3::Y * dy, p0 + Vec3::Y * dy, col);
+            let dock_pt = self.telos_cockpit_dock_pos().unwrap_or(lead.pos);
+            let ffwd = (lead.orient * Vec3::NEG_Z).normalize_or_zero();
+            let fright = (lead.orient * Vec3::X).normalize_or_zero();
+            let fup = (lead.orient * Vec3::Y).normalize_or_zero();
+            for ring_i in 0..3 {
+                let rc = dock_pt + ffwd * ((ring_i as f32) * 14.0);
+                let rr = 22.0 + (ring_i as f32) * 14.0;
+                let pulse = 0.68 + 0.34 * (self.elapsed * 4.4 - ring_i as f32 * 0.9).sin();
+                let col = [0.78 * pulse, 0.42 * pulse, 1.35 * pulse, 1.0];
+                for k in 0..24 {
+                    let a0 = TAU * k as f32 / 24.0;
+                    let a1 = TAU * (k + 1) as f32 / 24.0;
+                    let p0 = rc + (fright * a0.cos() + fup * a0.sin()) * rr;
+                    let p1 = rc + (fright * a1.cos() + fup * a1.sin()) * rr;
+                    add_fx.push_quad(p0, p1, p1 + ffwd * 2.2, p0 + ffwd * 2.2, col);
                 }
             }
+            if self.boarding_lock_progress > 0.02 {
+                self.emit_flexible_umbilical_tether(&mut mb, &mut add_fx, dock_pt, self.boarding_lock_progress);
+            }
+        } else if self.mission_obj.umbilical_docked
+            && let Some(dock_pt) = self.telos_cockpit_dock_pos().or_else(|| self.optional_board_dock_pos())
+        {
+            self.emit_flexible_umbilical_tether(&mut mb, &mut add_fx, dock_pt, 1.0);
         }
+
+        // 6.75. Bespoke 3D Setpieces for Missions 2-9 (Fuel Pockets, Barges, Gravity Pylons, Torpedoes,
+        // Drop Floor, Kandosii Vents, Scan Beams, Sensor Buoys, Vault Clamps, Extraction Ring,
+        // EMP Cloak Relays, Stasis Mines, Resonance Obelisks, Axial Proton Beam, Repair Drones, Reactor Core!)
+        self.emit_mission_setpieces(&mut instances, &mut mb, &mut add_fx);
 
         // 7. Real Retail KOTOR II Textured Asteroids (`fx_mrock`, GPU-Instanced!)
         for &(apos, rad, seed) in &self.asteroids {
@@ -9287,23 +12682,33 @@ impl StarfighterState {
             48.0,
             180.0,
         );
+        let mut sky_top = sky_top;
+        let mut sky_hor = sky_hor;
+        let mut sky_acc = sky_acc;
         let (bike_light_pos, bike_light_col) = if show_cockpit_interior {
-            // Dynamic HDR cockpit interior cabin fill illuminating BOTH starboard pilot station & left co-pilot seat!
-            let lamp_world = self.cockpit_world_xf().transform_point3(Vec3::new(-0.32, 0.18, -0.58));
+            // Photoreal Multi-Source Corellian Cockpit Lighting:
+            //  1) Primary warm Corellian cabin overhead/dash bounce (`bike_light_pos`, `bike_light_col.w = 2.0` signals closeup PBR!)
+            //  2) Secondary cool cyan right co-pilot navicomputer & 3D holo console bounce packed into `(sky_top.w, sky_hor.w, sky_acc.w)`
+            let cxf = self.cockpit_world_xf();
+            let lamp_world = cxf.transform_point3(Vec3::new(-0.18, 0.34, -0.52));
+            let holo_lamp_world = cxf.transform_point3(Vec3::new(0.32, -0.14, -0.78));
+            sky_top[3] = holo_lamp_world.x;
+            sky_hor[3] = holo_lamp_world.y;
+            sky_acc[3] = holo_lamp_world.z;
             let red_alert = self.incoming_missile_alert || (self.hull / self.max_hull.max(1.0) < 0.28);
             let alert_pulse = 0.5 + 0.5 * (self.elapsed * 12.0).sin();
             if self.shield_hit_flash > 0.08 {
                 let f = self.shield_hit_flash;
-                (lamp_world.extend(1.45 + f * 1.4), [0.42 + f * 0.58, 0.76 - f * 0.30, 1.0 - f * 0.60, 1.0])
+                (lamp_world.extend(1.50 + f * 1.4), [0.42 + f * 0.58, 0.78 - f * 0.28, 1.0 - f * 0.56, 2.0])
             } else if red_alert && alert_pulse > 0.45 {
-                (lamp_world.extend(1.25 + alert_pulse * 0.95), [1.0, 0.18, 0.12, 1.0])
+                (lamp_world.extend(1.30 + alert_pulse * 0.95), [1.0, 0.18, 0.12, 2.0])
             } else if self.cockpit_cannon_flash > 0.08 {
                 let f = self.cockpit_cannon_flash;
-                (lamp_world.extend(1.30 + f * 1.25), [1.0, 0.78, 0.34, 1.0])
+                (lamp_world.extend(1.38 + f * 1.25), [1.0, 0.78, 0.34, 2.0])
             } else if self.afterburner_active {
-                (lamp_world.extend(1.50), [0.48, 0.86, 1.0, 1.0])
+                (lamp_world.extend(1.48), [0.58, 0.88, 1.0, 2.0])
             } else {
-                (lamp_world.extend(1.25), [0.68, 0.84, 0.96, 1.0])
+                (lamp_world.extend(1.32), [1.0, 0.84, 0.64, 2.0])
             }
         } else {
             (
@@ -9345,16 +12750,20 @@ impl StarfighterState {
         )
     }
 
-    /// World-space transform of the pilot's resting eye inside the *Ebon Hawk* forward cockpit dome.
+    /// Canonical left-seat (`x = -0.55 < 0`) pilot eye anchor inside `ebon_hawk_cockpit.glb`
+    /// (flight deck centerline `CX = 0.00`; right co-pilot seat & cyan navicomputer at `x = +0.55`).
+    pub const COCKPIT_EYE_LOCAL: Vec3 = Vec3::new(-0.55, 0.00, 0.00);
+
+    /// World-space transform of the *Ebon Hawk* forward cockpit dome centerline (`CX = 0.00`).
     #[inline]
     fn cockpit_world_xf(&self) -> Mat4 {
         let player_xf = Mat4::from_translation(self.player_pos) * Mat4::from_quat(self.player_orient);
         player_xf * Mat4::from_translation(Vec3::new(0.0, 0.55, -5.8))
     }
 
-    /// Emits all live-animated 3D cockpit controls (Cycles-baked PBR yoke + articulated gloved pilot hands),
-    /// Star Wars x Elite: Dangerous 3D X-Y-Z holographic radar, OT targeting computer CRT, and right-side
-    /// 3D Planet & Moon(s) System Map anchored cleanly inside our 2-seat *Ebon Hawk* flight deck!
+    /// Emits all live-animated 3D cockpit controls (Cycles-baked PBR yoke + articulated gloved Atton hands
+    /// seated in the canonical LEFT pilot seat `x = -0.55`), Star Wars x Elite: Dangerous 3D X-Y-Z holographic
+    /// radar, OT targeting computer CRT, and inboard 3D Planet & Moon(s) System Map!
     fn emit_cockpit_interior(
         &self,
         cockpit_xf: Mat4,
@@ -9388,21 +12797,22 @@ impl StarfighterState {
             fx.push_quad(p0, p1, p2, p3, c4);
         };
 
-        // --- A. CYCLES-BAKED PBR CORELLIAN FLIGHT YOKE + ARTICULATED GLOVED PILOT HANDS & FOREARMS! ---
+        // --- A. CYCLES-BAKED PBR CORELLIAN FLIGHT YOKE + ATTON'S ARTICULATED HANDS (LEFT SEAT `x = -0.55`)! ---
         let vib = if self.afterburner_active || self.high_g_active {
             (self.elapsed * 68.0).sin() * 0.0024
         } else {
             0.0
         };
-        let yoke_local_xf = Mat4::from_translation(Vec3::new(vib, -0.535 + vib * 0.5, -0.70))
+        let yoke_local_xf = Mat4::from_translation(Vec3::new(-0.55 + vib, -0.535 + vib * 0.5, -0.70))
             * Mat4::from_rotation_x(self.cockpit_yoke_pitch)
             * Mat4::from_rotation_z(self.cockpit_yoke_roll);
         instances.push((SpaceModelId::EbonHawkYoke, cockpit_xf * yoke_local_xf));
 
-        // Shared Center-Console Sliding Throttle Lever (`x = -0.42`, right under pilot's left hand!)
+        // Port Side Sliding Throttle Quadrant (`x = -0.98`, right under Atton's left hand!)
         let ped_rot = glam::Mat3::from_rotation_x(-0.14);
+        let thr_base = Vec3::new(-0.98, -0.445, -0.66);
         let thr_z_off = 0.082 - self.throttle.clamp(0.0, 1.0) * 0.168;
-        let thr_pivot = Vec3::new(-0.42, -0.440, -0.66) + ped_rot * Vec3::new(0.0, 0.015, thr_z_off);
+        let thr_pivot = thr_base + ped_rot * Vec3::new(0.0, 0.015, thr_z_off);
         let thr_xf = cockpit_xf * Mat4::from_translation(thr_pivot) * Mat4::from_rotation_x(-0.14);
         mb.push_box(
             thr_xf * Mat4::from_translation(Vec3::new(0.0, 0.042, 0.0)) * Mat4::from_rotation_x(-0.18),
@@ -9418,11 +12828,11 @@ impl StarfighterState {
             12,
             [0.18, 0.20, 0.23, 0.0],
         );
-        // Backlit throttle quadrant track + amber afterburner detent glow
+        // Backlit port throttle quadrant track + amber afterburner detent glow
         let ab_glow = if self.afterburner_active { [1.35, 0.84, 0.22] } else { [0.16, 0.78, 0.92] };
         emit_dash_quad(
             add_fx,
-            Vec3::new(-0.42, -0.436, -0.66) + ped_rot * Vec3::new(0.042, 0.010, 0.0),
+            thr_base + Vec3::new(0.0, 0.004, 0.0) + ped_rot * Vec3::new(0.042, 0.010, 0.0),
             ped_rot * glam::Mat3::from_rotation_x(-PI * 0.5),
             0.007,
             0.105,
@@ -9431,7 +12841,7 @@ impl StarfighterState {
         if self.afterburner_active {
             emit_dash_quad(
                 add_fx,
-                Vec3::new(-0.42, -0.434, -0.66) + ped_rot * Vec3::new(0.0, 0.012, -0.095),
+                thr_base + Vec3::new(0.0, 0.006, 0.0) + ped_rot * Vec3::new(0.0, 0.012, -0.095),
                 ped_rot * glam::Mat3::from_rotation_x(-PI * 0.5),
                 0.036,
                 0.018,
@@ -9440,7 +12850,9 @@ impl StarfighterState {
         }
 
         // Helper: computes natural shoulder-anchored forearm matrix placing grip center `(0,0,0)` on `hand_pos`!
-        let build_arm_local = |hand_pos: Vec3, shoulder_pos: Vec3, up_hint: Vec3, wrist_roll: f32, side: f32| -> Mat4 {
+        // Atton's sculpted arm (`pilot_arm_r/l.glb`) runs straight along local `+Z`, so aligning `z_ax`
+        // toward the shoulder keeps his forearm anatomically straight on BOTH vertical yoke & pronated throttle!
+        let build_arm_local = |hand_pos: Vec3, shoulder_pos: Vec3, up_hint: Vec3, wrist_roll: f32| -> Mat4 {
             let z_ax = (shoulder_pos - hand_pos).normalize_or_zero();
             let mut x_ax = up_hint.cross(z_ax).normalize_or_zero();
             if x_ax.length_squared() < 1e-5 {
@@ -9448,37 +12860,39 @@ impl StarfighterState {
             }
             let y_ax = z_ax.cross(x_ax).normalize_or_zero();
             let rot = glam::Mat3::from_cols(x_ax, y_ax, z_ax) * glam::Mat3::from_rotation_z(wrist_roll);
-            // Compensate the forearm model's subtle baked anatomical cant `(side*0.105, -0.135, 0.50)`
-            let comp = glam::Mat3::from_rotation_x(-0.14) * glam::Mat3::from_rotation_y(-side * 0.10);
-            Mat4::from_translation(hand_pos) * Mat4::from_mat3(rot * comp)
+            Mat4::from_translation(hand_pos) * Mat4::from_mat3(rot)
         };
 
-        // Right Pilot Hand & Forearm — firmly grips starboard yoke handle (pitches, rolls & kicks slightly on fire!)
+        // Atton's Right Hand & Forearm — firmly grips starboard yoke handle (pitches, rolls & kicks slightly on fire!)
         let trig_kick = self.cockpit_cannon_flash * 0.005;
         let r_grip = yoke_local_xf.transform_point3(Vec3::new(0.145, 0.115, 0.055 + trig_kick));
         let r_up = (yoke_local_xf.transform_vector3(Vec3::new(0.10, 0.99, 0.0))).normalize_or_zero();
-        let r_arm = build_arm_local(r_grip, Vec3::new(0.28, -0.52, -0.08), r_up, -0.10, 1.0);
+        let r_arm = build_arm_local(r_grip, Vec3::new(-0.27, -0.52, -0.08), r_up, -0.08);
         instances.push((SpaceModelId::PilotArmRight, cockpit_xf * r_arm));
 
-        // Left Pilot Hand & Forearm — smoothly interpolates between Port Yoke Grip & Sliding Throttle Lever!
+        // Atton's Left Hand & Forearm — smoothly pronates between Port Yoke Grip (thumb up) & Port Side Throttle T-Bar (palm down)!
         let reach_t = self.cockpit_throttle_reach.clamp(0.0, 1.0);
         let reach_s = reach_t * reach_t * (3.0 - 2.0 * reach_t);
         let l_yoke_grip = yoke_local_xf.transform_point3(Vec3::new(-0.145, 0.115, 0.055));
         let l_yoke_up = (yoke_local_xf.transform_vector3(Vec3::new(-0.10, 0.99, 0.0))).normalize_or_zero();
-        let l_thr_grip = thr_pivot + ped_rot * Vec3::new(0.0, 0.086, -0.006);
-        let l_thr_up = Vec3::new(-0.98, 0.14, 0.0).normalize();
-        // Slight graceful arc upward as the hand glides between yoke handle and throttle T-bar!
+        let l_thr_grip = thr_pivot + ped_rot * Vec3::new(0.0, 0.084, -0.006);
+        // For left hand (`side = -1`), back-of-hand is `-x_ax` and thumb is `+y_ax`.
+        // Setting `up_hint` inward (`+X`) yields `x_ax = (+X) x (+Z) = -Y` (so back-of-hand `-x_ax = +Y` UP!)
+        // and `y_ax = (+Z) x (-Y) = +X` (thumb pointing INWARD toward Atton's torso, bare fingers curling DOWN over T-bar!).
+        let l_thr_up = Vec3::new(0.98, 0.18, 0.0).normalize();
+        // Slight graceful arc upward as the hand glides between port yoke handle and port throttle T-bar!
         let arc_y = (reach_s * PI).sin() * 0.036;
         let l_hand_pos = l_yoke_grip.lerp(l_thr_grip, reach_s) + Vec3::Y * arc_y;
         let l_up = l_yoke_up.lerp(l_thr_up, reach_s).normalize_or_zero();
-        let l_roll = 0.10 * (1.0 - reach_s) + 0.12 * reach_s;
-        let l_arm = build_arm_local(l_hand_pos, Vec3::new(-0.28, -0.52, -0.08), l_up, l_roll, -1.0);
+        let l_roll = 0.08 * (1.0 - reach_s) - 0.06 * reach_s;
+        let l_shoulder = Vec3::new(-0.83, -0.52, -0.08).lerp(Vec3::new(-0.85, -0.43, -0.02), reach_s);
+        let l_arm = build_arm_local(l_hand_pos, l_shoulder, l_up, l_roll);
         instances.push((SpaceModelId::PilotArmLeft, cockpit_xf * l_arm));
 
-        // --- B. SHARED CENTER-CONSOLE TWIN *MILLENNIUM FALCON* CHROME HYPERDRIVE LEVERS (`x = -0.64`) ---
+        // --- B. CENTER PEDESTAL TWIN *EBON HAWK* CHROME HYPERDRIVE LEVERS (`x = -0.032` & `+0.032`) ---
         let hyp_z = if self.afterburner_active || self.landing_approach { -0.068 } else { 0.052 };
-        for sx in [-0.025f32, 0.025] {
-            let hb = Vec3::new(-0.64 + sx, -0.440, -0.68) + ped_rot * Vec3::new(0.0, 0.015, hyp_z);
+        for sx in [-0.032f32, 0.032] {
+            let hb = Vec3::new(sx, -0.440, -0.68) + ped_rot * Vec3::new(0.0, 0.015, hyp_z);
             let hxf = cockpit_xf * Mat4::from_translation(hb) * Mat4::from_rotation_x(-0.14);
             mb.push_box(
                 hxf * Mat4::from_translation(Vec3::new(0.0, 0.038, 0.0)) * Mat4::from_rotation_x(-0.16),
@@ -9492,8 +12906,8 @@ impl StarfighterState {
             );
         }
 
-        // --- C. OVERHEAD LIVE MASTER ALERT / RED ALERT KLAXON STRIP ---
-        let oh_rot = glam::Mat3::from_rotation_x(0.20);
+        // --- C. OVERHEAD LIVE MASTER ALERT / RED ALERT KLAXON STRIP (`x = -0.55`) ---
+        let oh_rot = glam::Mat3::from_rotation_x(0.24);
         let red_alert = self.incoming_missile_alert || (self.hull / self.max_hull.max(1.0) < 0.28);
         let blink = ((self.elapsed * 9.0) as u32).is_multiple_of(2);
         let klaxon_col = if red_alert {
@@ -9507,16 +12921,16 @@ impl StarfighterState {
         };
         emit_dash_quad(
             add_fx,
-            Vec3::new(-0.08, 0.648, -0.98),
+            Vec3::new(-0.55, 0.630, -1.04),
             oh_rot * glam::Mat3::from_rotation_x(PI * 0.5),
             0.095,
             0.010,
             klaxon_col,
         );
 
-        // --- D. RECESSED OT *X-WING / FALCON* AMBER-GOLD TARGETING COMPUTER CRT (`x = -0.36, y = -0.366, z = -0.966`) ---
-        let tc_center = Vec3::new(-0.36, -0.366, -0.966);
-        let tc_rot = glam::Mat3::from_rotation_y(0.22) * glam::Mat3::from_rotation_x(-0.32);
+        // --- D. RECESSED OT *X-WING / FALCON* AMBER-GOLD TARGETING COMPUTER CRT (`x = -0.92, y = -0.366, z = -0.960`) ---
+        let tc_center = Vec3::new(-0.92, -0.366, -0.960);
+        let tc_rot = glam::Mat3::from_rotation_y(0.24) * glam::Mat3::from_rotation_x(-0.32);
         let tc_face = |lx: f32, ly: f32| tc_center + tc_rot * Vec3::new(lx, ly, 0.014);
         let amber_dim = [0.68, 0.38, 0.06];
         let amber_hi = [1.42, 0.86, 0.18];
@@ -9577,12 +12991,12 @@ impl StarfighterState {
             }
         }
 
-        // --- E. STAR WARS MOVIE-STYLE x *ELITE: DANGEROUS* 3D X-Y-Z HOLOGRAPHIC SENSOR DISC (`x = 0.00`) ---
-        // Tilted UPWARD (+0.38 rad around +X -> front `-Z` rises up!) toward the pilot for a crisp ~40°
+        // --- E. STAR WARS MOVIE-STYLE x *ELITE: DANGEROUS* 3D X-Y-Z HOLOGRAPHIC SENSOR DISC (`x = -0.55`) ---
+        // Tilted UPWARD (+0.38 rad around +X -> front `-Z` rises up!) toward Atton's left seat for a crisp ~40°
         // Elite: Dangerous viewing perspective above the brass emitter dish; every target draws a vertical
         // elevation drop-stem straight from the horizontal X-Z disc UP or DOWN to its 3D altitude!
-        let rad_emitter = Vec3::new(0.00, -0.372, -0.904);
-        let rad_center = Vec3::new(0.00, -0.296, -0.892);
+        let rad_emitter = Vec3::new(-0.55, -0.372, -0.904);
+        let rad_center = Vec3::new(-0.55, -0.296, -0.892);
         let rad_rot = glam::Mat3::from_rotation_x(0.38);
         let rad_r = 0.144f32;
         let rad_h = 0.092f32;
@@ -9741,10 +13155,37 @@ impl StarfighterState {
         {
             emit_radar_3d(add_fx, arr_pos, [0.22, 1.35, 1.45], 0.012, false, true);
         }
+        for (ni, n) in self.mission_obj.nodes.iter().enumerate() {
+            if !n.alive {
+                continue;
+            }
+            let locked = self.locked_target == Some(TargetId::MissionNode(ni));
+            let col = if locked {
+                [1.70, 0.24, 0.18]
+            } else {
+                match n.kind {
+                    MissionNodeKind::FuelPocket => [1.45, 0.96, 0.20],
+                    MissionNodeKind::GravityWellPylon | MissionNodeKind::ResonanceObelisk => [1.18, 0.44, 1.55],
+                    MissionNodeKind::CapitalTorpedo => [1.80, 0.30, 0.16],
+                    MissionNodeKind::KandosiiHeatVent | MissionNodeKind::HuttSensorBuoy | MissionNodeKind::YachtVaultClamp => [1.55, 0.94, 0.22],
+                    MissionNodeKind::CloakRelay | MissionNodeKind::ExposedReactorCore => [0.24, 1.40, 1.65],
+                    MissionNodeKind::StasisMine | MissionNodeKind::SithRepairDrone => [0.28, 1.48, 0.62],
+                }
+            };
+            emit_radar_3d(add_fx, n.pos, col, if locked { 0.011 } else { 0.0085 }, locked, false);
+        }
+        for b in &self.mission_obj.salvage_barges {
+            if !b.destroyed && !b.jumped_safe {
+                emit_radar_3d(add_fx, b.pos, [0.24, 1.15, 1.55], 0.011, false, true);
+            }
+        }
+        if let Some((ex_pos, _)) = self.mission_obj.extraction_ring {
+            emit_radar_3d(add_fx, ex_pos, [1.55, 1.18, 0.24], 0.012, false, true);
+        }
 
-        // --- F. STARBOARD (RIGHT-SIDE) 3D HOLOGRAPHIC SYSTEM MAP: PLANET & ORBITING MOON(S)! (`x = +0.43`) ---
-        let sys_emit = Vec3::new(0.43, -0.364, -0.825);
-        let sys_c = Vec3::new(0.43, -0.256, -0.820);
+        // --- F. INBOARD CENTER-RIGHT 3D HOLOGRAPHIC SYSTEM MAP: PLANET & ORBITING MOON(S)! (`x = -0.11`) ---
+        let sys_emit = Vec3::new(-0.11, -0.364, -0.835);
+        let sys_c = Vec3::new(-0.11, -0.256, -0.830);
         let sys_tilt = glam::Mat3::from_rotation_y(-0.24) * glam::Mat3::from_rotation_x(0.36);
 
         // Per-mission canon Star Wars system palette, planet radius, moon orbits & asteroid/debris ring!
@@ -9916,8 +13357,8 @@ impl StarfighterState {
         // --- G. VISIBLE EXTERIOR CANNON MUZZLE FLASHES & LOW-HULL CABIN SPARKS ---
         if self.cockpit_cannon_flash > 0.05 {
             let f = self.cockpit_cannon_flash;
-            // Exact barrel tip coords matching `ebon_hawk_cockpit.glb` (`CX = -0.55 ± 0.76`)!
-            for tip_loc in [Vec3::new(-1.31, -0.66, -6.85), Vec3::new(0.21, -0.66, -6.85)] {
+            // Exact symmetric barrel tip coords matching `ebon_hawk_cockpit.glb` (`CX = 0.00 ± 0.82`)!
+            for tip_loc in [Vec3::new(-0.82, -0.66, -6.85), Vec3::new(0.82, -0.66, -6.85)] {
                 let tip = p_w(tip_loc);
                 Self::emit_billboard_glow(add_fx, tip, self.cam_pos, 1.25 * f, [1.55 * f, 1.05 * f, 0.28 * f]);
                 Self::emit_billboard_glow(add_fx, tip, self.cam_pos, 0.48 * f, [1.80 * f, 1.55 * f, 1.05 * f]);
@@ -9928,7 +13369,7 @@ impl StarfighterState {
             let sp_cycle = (self.elapsed * 3.7).fract();
             if sp_cycle < 0.18 {
                 let s_t = sp_cycle / 0.18;
-                let base = Vec3::new(-0.56, -0.34, -0.82);
+                let base = Vec3::new(0.05, -0.34, -0.82);
                 for k in 0..5 {
                     let fk = k as f32;
                     let v = Vec3::new(0.18 + (fk * 1.9).sin() * 0.14, 0.14 - s_t * 0.36 + (fk * 2.7).cos() * 0.08, 0.10) * s_t;
@@ -9975,6 +13416,249 @@ impl StarfighterState {
                     }
                 }
             }
+        }
+    }
+
+    fn emit_flexible_umbilical_tether(
+        &self,
+        mb: &mut MeshBuilder,
+        add_fx: &mut MeshBuilder,
+        dock_target: Vec3,
+        progress: f32,
+    ) {
+        let p = progress.clamp(0.05, 1.0);
+        let start = self.player_pos - self.right() * 4.2 + self.forward() * 1.4;
+        let end = start.lerp(dock_target, p);
+        let segs = 10usize;
+        let dir = (end - start).normalize_or_zero();
+        if dir.length_squared() < 1e-4 {
+            return;
+        }
+        let ref_u = if dir.y.abs() > 0.92 { Vec3::X } else { Vec3::Y };
+        let rot = Mat4::look_to_rh(Vec3::ZERO, dir, ref_u).inverse();
+        let seg_len = start.distance(end) / segs as f32;
+        for i in 0..segs {
+            let t0 = i as f32 / segs as f32;
+            let t1 = (i + 1) as f32 / segs as f32;
+            let mid = start.lerp(end, (t0 + t1) * 0.5);
+            let r_outer = if i % 2 == 0 { 1.45 } else { 1.12 };
+            let mxf = Mat4::from_translation(mid) * rot;
+            mb.push_frustum_z(mxf, -seg_len * 0.52, r_outer, seg_len * 0.52, r_outer, 10, [0.34, 0.36, 0.42, 0.0]);
+            if i % 2 == 0 {
+                Self::emit_billboard_glow(add_fx, mid, self.cam_pos, 2.4, [0.74, 0.42, 1.25]);
+            }
+        }
+        Self::emit_billboard_glow(add_fx, end, self.cam_pos, 6.2, [0.42, 0.96, 1.25]);
+    }
+
+    fn emit_mission_setpieces(
+        &self,
+        instances: &mut Vec<(SpaceModelId, Mat4)>,
+        mb: &mut MeshBuilder,
+        add_fx: &mut MeshBuilder,
+    ) {
+        // Helper: luminous 3D beam segment between two world points
+        let emit_world_beam = |fx: &mut MeshBuilder, a: Vec3, b: Vec3, half_w: f32, col: [f32; 3]| {
+            let dir = b - a;
+            if dir.length_squared() < 1e-4 {
+                return;
+            }
+            let view = (self.cam_pos - (a + b) * 0.5).normalize_or_zero();
+            let side = dir.normalize().cross(view).normalize_or_zero() * half_w;
+            fx.push_quad(a - side, a + side, b + side, b - side, [col[0], col[1], col[2], 1.0]);
+        };
+
+        // 1. Peragus Republic Fuel Barges + Cyan Jump Beacon Lock Beam!
+        for b in &self.mission_obj.salvage_barges {
+            if b.destroyed || b.jumped_safe {
+                continue;
+            }
+            let bxf = Mat4::from_translation(b.pos) * Mat4::from_quat(b.orient);
+            instances.push((b.model, bxf));
+            let pulse = 0.70 + 0.30 * (self.elapsed * 4.2 + b.id as f32).sin();
+            Self::emit_billboard_glow(add_fx, b.pos + Vec3::Y * 14.0, self.cam_pos, 9.5 * pulse, [0.22, 0.92, 1.20]);
+            if b.tag_progress > 0.02 {
+                emit_world_beam(add_fx, self.player_pos, b.pos, 1.8, [0.24, 0.98, 1.25]);
+            }
+        }
+
+        // 2. Dxun Orange Atmospheric Drop Floor Grid Ring at `Y = -260 m`!
+        if self.mission == StarfighterMission::DxunMandalorianRaid {
+            let fy = self.mission_obj.drop_floor_y;
+            let fc = Vec3::new(self.player_pos.x * 0.4, fy, self.capital.pos.z * 0.65);
+            for &(rad, alpha) in &[(420.0f32, 0.55f32), (760.0, 0.42), (1120.0, 0.32)] {
+                let pulse = alpha * (0.78 + 0.22 * (self.elapsed * 2.5).sin());
+                let col = [1.25 * pulse, 0.48 * pulse, 0.12 * pulse, 1.0];
+                for k in 0..32 {
+                    let a0 = TAU * k as f32 / 32.0;
+                    let a1 = TAU * (k + 1) as f32 / 32.0;
+                    let p0 = fc + Vec3::new(a0.cos() * rad, 0.0, a0.sin() * rad);
+                    let p1 = fc + Vec3::new(a1.cos() * rad, 0.0, a1.sin() * rad);
+                    add_fx.push_quad(p0, p1, p1 + Vec3::Y * 5.0, p0 + Vec3::Y * 5.0, col);
+                }
+            }
+        }
+
+        // 3. Nar Shaddaa Active Transponder Scanner Beam!
+        if self.mission == StarfighterMission::NarShaddaaConvoy {
+            for s in &self.mission_obj.scan_targets {
+                if !s.scanned && s.scan_progress > 0.02
+                    && let Some(e) = self.enemies.get(s.enemy_idx)
+                    && e.alive
+                {
+                    emit_world_beam(add_fx, self.player_pos, e.pos, 1.9, [0.22, 0.98, 0.88]);
+                }
+            }
+        }
+
+        // 4. Optional Amethyst Cockpit Docking Cone + Umbilical Tether (Nar Shaddaa Ledger-1 / Nal Hutta Gilded Tithe)!
+        if self.can_trigger_optional_board()
+            && let Some(dpos) = self.optional_board_dock_pos()
+        {
+            let pulse = 0.70 + 0.30 * (self.elapsed * 4.5).sin();
+            let col = [0.78 * pulse, 0.42 * pulse, 1.35 * pulse, 1.0];
+            for k in 0..24 {
+                let a0 = TAU * k as f32 / 24.0;
+                let a1 = TAU * (k + 1) as f32 / 24.0;
+                let p0 = dpos + Vec3::new(a0.cos() * 34.0, 0.0, a0.sin() * 34.0);
+                let p1 = dpos + Vec3::new(a1.cos() * 34.0, 0.0, a1.sin() * 34.0);
+                add_fx.push_quad(p0, p1, p1 + Vec3::Y * 2.8, p0 + Vec3::Y * 2.8, col);
+            }
+            if self.mission_obj.optional_board_progress > 0.02 {
+                self.emit_flexible_umbilical_tether(mb, add_fx, dpos, self.mission_obj.optional_board_progress);
+            }
+        }
+
+        // 5. Nal Hutta Gold Hyperspace Extraction Ring!
+        if let Some((ex_pos, ex_rad)) = self.mission_obj.extraction_ring {
+            for ring_i in 0..3 {
+                let rr = ex_rad * (0.48 + ring_i as f32 * 0.16);
+                let pulse = 0.65 + 0.35 * (self.elapsed * 4.2 - ring_i as f32 * 0.9).sin();
+                let col = [1.35 * pulse, 0.98 * pulse, 0.22 * pulse, 1.0];
+                let rc = ex_pos + Vec3::new(0.0, 0.0, (ring_i as f32) * 28.0);
+                for k in 0..28 {
+                    let a0 = TAU * k as f32 / 28.0;
+                    let a1 = TAU * (k + 1) as f32 / 28.0;
+                    let p0 = rc + Vec3::new(a0.cos() * rr, a0.sin() * rr, 0.0);
+                    let p1 = rc + Vec3::new(a1.cos() * rr, a1.sin() * rr, 0.0);
+                    add_fx.push_quad(p0, p1, p1 + Vec3::Z * 3.0, p0 + Vec3::Z * 3.0, col);
+                }
+            }
+        }
+
+        // 6. Exchange Shadow Fleet: Vision Stygium Cloak Shimmer Aura!
+        if self.mission == StarfighterMission::ExchangeShadowFleet && !self.capital.destroyed {
+            if self.mission_obj.vision_cloaked {
+                let p = 0.55 + 0.35 * (self.elapsed * 6.5).sin();
+                Self::emit_billboard_glow(add_fx, self.capital.pos, self.cam_pos, 95.0, [0.16 * p, 0.72 * p, 1.15 * p]);
+            } else if self.mission_obj.vision_exposed_timer > 0.0 {
+                let p = 0.70 + 0.30 * (self.elapsed * 8.0).sin();
+                Self::emit_billboard_glow(add_fx, self.capital.pos, self.cam_pos, 64.0, [0.35 * p, 1.15 * p, 1.45 * p]);
+            }
+        }
+
+        // 7. Unknown Regions Boss Phase 2+: Telegraphed Crimson Axial Proton Beam!
+        if self.mission == StarfighterMission::UnknownRegionsVanguard
+            && !self.capital.destroyed
+            && (self.mission_obj.beam_charging || self.mission_obj.beam_firing)
+        {
+            let b_start = self.capital.pos + self.mission_obj.beam_dir * 95.0;
+            let b_end = b_start + self.mission_obj.beam_dir * 1800.0;
+            if self.mission_obj.beam_charging {
+                let p = 0.65 + 0.35 * (self.elapsed * 16.0).sin();
+                emit_world_beam(add_fx, b_start, b_end, 2.2, [1.55 * p, 0.16 * p, 0.22 * p]);
+                Self::emit_billboard_glow(add_fx, b_start, self.cam_pos, 32.0 * p, [1.65, 0.22, 0.28]);
+            } else {
+                emit_world_beam(add_fx, b_start, b_end, 28.0, [1.45, 0.18, 0.26]);
+                emit_world_beam(add_fx, b_start, b_end, 10.5, [1.85, 1.35, 1.45]);
+                Self::emit_billboard_glow(add_fx, b_start, self.cam_pos, 52.0, [1.75, 0.32, 0.36]);
+            }
+        }
+
+        // 8. All Bespoke Targetable `MissionNode`s (3D housings, glow cores, and projector tether beams!)
+        for n in &self.mission_obj.nodes {
+            if !n.alive {
+                continue;
+            }
+            let pulse = 0.75 + 0.25 * (self.elapsed * 5.2 + n.id as f32).sin();
+            let nxf = Mat4::from_translation(n.pos) * Mat4::from_rotation_y(self.elapsed * 0.9 + n.id as f32);
+            match n.kind {
+                MissionNodeKind::FuelPocket => {
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 22.0 * pulse, [1.35 * pulse, 0.86 * pulse, 0.18 * pulse]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 11.5, [0.46, 1.35, 0.34]);
+                }
+                MissionNodeKind::GravityWellPylon => {
+                    mb.push_box(nxf, Vec3::new(6.0, 14.0, 6.0), [0.34, 0.28, 0.56, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 18.0 * pulse, [0.68, 0.42, 1.45]);
+                    if !self.capital.destroyed {
+                        emit_world_beam(add_fx, n.pos, self.capital.pos, 2.2, [0.56, 0.36, 1.15]);
+                    }
+                }
+                MissionNodeKind::CapitalTorpedo => {
+                    mb.push_box(nxf, Vec3::new(2.4, 2.4, 7.2), [0.82, 0.20, 0.14, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 16.0 * pulse, [1.75, 0.34, 0.16]);
+                }
+                MissionNodeKind::KandosiiHeatVent => {
+                    mb.push_box(nxf, Vec3::new(6.5, 4.0, 8.5), [0.52, 0.28, 0.14, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 15.0 * pulse, [1.55, 0.62, 0.16]);
+                }
+                MissionNodeKind::HuttSensorBuoy => {
+                    mb.push_box(nxf, Vec3::new(4.2, 8.2, 4.2), [0.76, 0.60, 0.20, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 14.0 * pulse, [1.45, 0.98, 0.22]);
+                }
+                MissionNodeKind::YachtVaultClamp => {
+                    mb.push_box(nxf, Vec3::new(3.8, 3.0, 4.6), [0.88, 0.70, 0.18, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 11.5 * pulse, [1.55, 1.05, 0.20]);
+                }
+                MissionNodeKind::CloakRelay => {
+                    mb.push_box(nxf, Vec3::new(5.5, 9.0, 5.5), [0.22, 0.44, 0.56, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 16.5 * pulse, [0.26, 1.25, 1.55]);
+                    if !self.capital.destroyed {
+                        emit_world_beam(add_fx, n.pos, self.capital.pos, 1.8, [0.22, 0.82, 1.15]);
+                    }
+                }
+                MissionNodeKind::StasisMine => {
+                    mb.push_box(nxf, Vec3::new(4.0, 4.0, 4.0), [0.16, 0.58, 0.34, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 13.5 * pulse, [0.22, 1.45, 0.56]);
+                }
+                MissionNodeKind::ResonanceObelisk => {
+                    mb.push_box(nxf, Vec3::new(5.5, 16.0, 5.5), [0.24, 0.10, 0.32, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 19.0 * pulse, [1.35, 0.24, 1.45]);
+                    if !self.capital.destroyed {
+                        emit_world_beam(add_fx, n.pos, self.capital.pos, 2.4, [1.15, 0.22, 1.25]);
+                    }
+                }
+                MissionNodeKind::SithRepairDrone => {
+                    mb.push_box(nxf, Vec3::new(3.8, 3.2, 4.8), [0.28, 0.32, 0.36, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 11.0 * pulse, [0.32, 1.35, 0.52]);
+                    if !self.capital.destroyed {
+                        emit_world_beam(add_fx, n.pos, self.capital.pos, 1.4, [0.30, 1.25, 0.50]);
+                    }
+                }
+                MissionNodeKind::ExposedReactorCore => {
+                    mb.push_box(nxf, Vec3::new(10.0, 10.0, 10.0), [0.38, 0.78, 1.0, 0.0]);
+                    Self::emit_billboard_glow(add_fx, n.pos, self.cam_pos, 32.0 * pulse, [0.42, 1.35, 1.85]);
+                }
+            }
+        }
+
+        // 9. Collectible Mission Cargo Pods (IGBC Encrypted Ledger / Telos Fuel Bearer-Bonds)
+        for pod in &self.mission_obj.cargo_pods {
+            if pod.collected {
+                continue;
+            }
+            let pxf = Mat4::from_translation(pod.pos)
+                * Mat4::from_rotation_y(pod.rot)
+                * Mat4::from_rotation_x(pod.rot * 0.6);
+            mb.push_frustum_z(pxf, -2.4, 1.4, 2.4, 1.4, 8, [pod.color[0], pod.color[1], pod.color[2], 0.0]);
+            let pulse = 0.75 + 0.25 * (self.elapsed * 5.5 + pod.rot).sin();
+            Self::emit_billboard_glow(
+                add_fx,
+                pod.pos,
+                self.cam_pos,
+                8.2 * pulse,
+                [pod.color[0] * 1.35 * pulse, pod.color[1] * 1.35 * pulse, pod.color[2] * 1.35 * pulse],
+            );
         }
     }
 
@@ -10203,7 +13887,11 @@ impl StarfighterState {
             }
         }
 
-        // Screen edge feedback overlays (G-load vignette, Shield Hit flash, Cloud Lightning, High-Speed radial lines!)
+        // Screen edge feedback overlays (G-load vignette, Shield Hit flash, Stealth Baffle Visor, Cloud Lightning, Speed lines!)
+        if self.stealth_active {
+            let pulse = 0.20 + 0.08 * (self.elapsed * 3.4).sin();
+            hud.rect_outline(0.0, 0.0, 1280.0, 720.0, 14.0, [0.46, 0.24, 0.96, pulse]);
+        }
         if self.shield_hit_flash > 0.02 {
             let a = self.shield_hit_flash * 0.34;
             hud.rect_outline(0.0, 0.0, 1280.0, 720.0, 18.0, [1.0, 0.22, 0.16, a]);
@@ -10519,12 +14207,25 @@ impl StarfighterState {
                     hud.text(sx + hs + 6.0, sy - 14.0, 1.08, if multi_prog >= 0.99 { iff_locked_red } else { hud_amber }, &mlbl);
                 }
 
-                // De-cluttered *Star Wars* Diagonal Callout Flag cleanly offset upper-right (ZERO text collision!)
+                // High-Legibility *Star Wars* 3-Row Target Reticle Callout Flag:
+                // Displays Callsign + Canonical Ship Class/Model + Hull/Shield Bars + Range right on the reticle!
                 if is_primary {
-                    let clean_lbl = label.replace("[EXCHANGE ACE]", "[ACE]").replace("CAPT. ", "");
+                    let clean_lbl = label
+                        .replace("[EXCHANGE ACE]", "[ACE]")
+                        .replace("[DS HULL - LOCK TO DESTROY]", "[HULL]")
+                        .replace("CAPT. ", "");
                     let short_lbl: String = clean_lbl.chars().take(24).collect();
+                    let (ship_cls, ship_role) = self.target_class_and_role(tid);
+                    let cls_line = if ship_cls.eq_ignore_ascii_case(&short_lbl) {
+                        format!("ROLE: {ship_role}")
+                    } else {
+                        ship_cls.to_string()
+                    };
+                    let short_cls: String = cls_line.chars().take(28).collect();
                     let dist_str = format!("{}M", dist.round() as u32);
-                    let status_str = if self.shoot_cue && ((self.elapsed * 9.0) as u32).is_multiple_of(2) {
+                    let status_str = if self.stealth_active && self.ambush_strike_ready && self.lock_progress >= 0.99 {
+                        "AMBSH"
+                    } else if self.shoot_cue && ((self.elapsed * 9.0) as u32).is_multiple_of(2) {
                         "FIRE"
                     } else if self.lock_progress >= 0.99 {
                         "LOCK"
@@ -10537,7 +14238,9 @@ impl StarfighterState {
                             ShipIff::Friendly => "ALLY",
                         }
                     };
-                    let tag_accent = if self.lock_progress >= 0.99 || self.shoot_cue {
+                    let tag_accent = if self.stealth_active && self.ambush_strike_ready {
+                        [0.78, 0.48, 1.0, 0.98]
+                    } else if self.lock_progress >= 0.99 || self.shoot_cue {
                         iff_locked_red
                     } else if is_ace_target {
                         [1.0, 0.84, 0.22, 0.96]
@@ -10549,29 +14252,32 @@ impl StarfighterState {
                         }
                     };
 
-                    // Diagonal Star Wars callout leader stem from upper-right bracket corner to clean chamfered flag!
-                    let fx = (sx + hs + 20.0).min(1024.0);
-                    let fy = (sy - hs - 34.0).max(62.0);
-                    let lbl_px = hud.measure_text_px(0.92, &short_lbl);
-                    let dist_px = hud.measure_text_px(0.88, &dist_str);
-                    let fw = (lbl_px + 50.0).clamp(152.0, 240.0);
-                    let fh = 28.0;
-                    hud.line_px((sx + hs + 2.0, sy - hs - 2.0), (fx, fy + fh), 1.0, [tag_accent[0], tag_accent[1], tag_accent[2], 0.72]);
+                    // Diagonal Star Wars callout leader stem from upper-right bracket corner to crisp scaled 3-row flag!
+                    let lbl_px = hud.measure_text_px(1.12, &short_lbl);
+                    let cls_px = hud.measure_text_px(1.00, &short_cls);
+                    let dist_px = hud.measure_text_px(1.02, &dist_str);
+                    let fw = (lbl_px + 58.0).max(cls_px + 18.0).clamp(205.0, 316.0);
+                    let fh = 45.0;
+                    let fx = (sx + hs + 20.0).min(1264.0 - fw);
+                    let fy = (sy - hs - fh - 6.0).max(64.0);
+                    hud.line_px((sx + hs + 2.0, sy - hs - 2.0), (fx, fy + fh), 1.2, [tag_accent[0], tag_accent[1], tag_accent[2], 0.78]);
                     let f_pts = [(fx + 6.0, fy), (fx + fw - 5.0, fy), (fx + fw, fy + 5.0), (fx + fw, fy + fh), (fx, fy + fh), (fx, fy + 6.0)];
-                    hud.poly_grad(&f_pts, fy, fy + fh, [0.012, 0.036, 0.056, 0.80], [0.006, 0.016, 0.028, 0.86]);
-                    hud.poly_outline(&f_pts, 0.80, [tag_accent[0], tag_accent[1], tag_accent[2], 0.82]);
-                    // Compact status badge pill on left side of callout header
-                    hud.rect(fx + 3.0, fy + 3.0, 32.0, 11.0, [tag_accent[0] * 0.42, tag_accent[1] * 0.22, tag_accent[2] * 0.16, 0.90]);
-                    hud.text_centered(fx + 19.0, fy + 5.2, 0.86, [1.0, 0.95, 0.90, 1.0], status_str);
-                    hud.text(fx + 39.0, fy + 5.0, 0.92, if is_ace_target { [1.0, 0.86, 0.30, 1.0] } else { [0.96, 0.92, 0.86, 0.98] }, &short_lbl);
-                    // Bottom row inside callout flag: sleek Hull & Shield bars + right-aligned distance readout!
-                    let bar_w = (fw - dist_px - 16.0).max(46.0);
-                    hud.rect(fx + 4.0, fy + 18.0, bar_w, 3.2, [0.08, 0.12, 0.16, 0.85]);
-                    hud.rect(fx + 4.0, fy + 18.0, bar_w * hp_frac.clamp(0.0, 1.0), 3.2, iff_locked_red);
+                    hud.poly_grad(&f_pts, fy, fy + fh, [0.010, 0.036, 0.058, 0.86], [0.005, 0.016, 0.028, 0.92]);
+                    hud.poly_outline(&f_pts, 0.95, [tag_accent[0], tag_accent[1], tag_accent[2], 0.88]);
+                    // Row 1: Vivid Status Badge + Target Callsign (`1.12` scale!)
+                    hud.rect(fx + 4.0, fy + 4.0, 42.0, 13.0, [tag_accent[0] * 0.44, tag_accent[1] * 0.22, tag_accent[2] * 0.18, 0.94]);
+                    hud.text_centered(fx + 25.0, fy + 6.2, 0.96, [1.0, 0.96, 0.92, 1.0], status_str);
+                    hud.text(fx + 50.0, fy + 5.5, 1.12, if is_ace_target { [1.0, 0.86, 0.30, 1.0] } else { [0.97, 0.95, 0.90, 1.0] }, &short_lbl);
+                    // Row 2: Canonical Ship Class & Role (`1.00` scale in crisp ice-cyan!)
+                    hud.text(fx + 6.0, fy + 20.0, 1.00, [0.52, 0.92, 1.0, 0.96], &short_cls);
+                    // Row 3: Thick Hull & Shield bars + crisp right-aligned Distance readout!
+                    let bar_w = (fw - dist_px - 18.0).max(58.0);
+                    hud.rect(fx + 6.0, fy + 33.0, bar_w, 4.0, [0.08, 0.12, 0.16, 0.88]);
+                    hud.rect(fx + 6.0, fy + 33.0, bar_w * hp_frac.clamp(0.0, 1.0), 4.0, iff_locked_red);
                     if sh_frac > 0.01 {
-                        hud.rect(fx + 4.0, fy + 22.5, bar_w * sh_frac.clamp(0.0, 1.0), 2.4, hud_cyan);
+                        hud.rect(fx + 6.0, fy + 38.5, bar_w * sh_frac.clamp(0.0, 1.0), 3.0, hud_cyan);
                     }
-                    hud.text(fx + fw - dist_px - 6.0, fy + 17.5, 0.88, [0.68, 0.94, 0.98, 0.96], &dist_str);
+                    hud.text(fx + fw - dist_px - 6.0, fy + 32.5, 1.02, [0.76, 0.96, 1.0, 0.98], &dist_str);
 
                     // Sleek Circular *Jedi Starfighter* Ballistic Gun Lead Pipper!
                     let t_hit = (dist / BOLT_SPEED_PLAYER).min(1.6);
@@ -10666,23 +14372,23 @@ impl StarfighterState {
                 hud.text_centered(640.0, 526.0, 1.26, c, &format!("ESCORTING DISARMED FRIGATES TO TELOS... {pct}%"));
             }
             if self.can_trigger_undivided_board()
-                && let Some(lead) = self.supply_frigates.iter().find(|f| !f.destroyed && !f.escaped && f.disarmed)
+                && let Some(dock_pt) = self.telos_cockpit_dock_pos()
             {
-                let d = self.player_pos.distance(lead.pos).round() as u32;
+                let d = self.player_pos.distance(dock_pt).round() as u32;
                 let purp = [0.78, 0.44, 1.0, 0.98];
-                if let Some((bx, by, true)) = project(lead.pos + Vec3::Y * 36.0) {
+                if let Some((bx, by, true)) = project(dock_pt + Vec3::Y * 14.0) {
                     hud.line_px((bx, by - 14.0), (bx + 14.0, by), 2.2, purp);
                     hud.line_px((bx + 14.0, by), (bx, by + 14.0), 2.2, purp);
                     hud.line_px((bx, by + 14.0), (bx - 14.0, by), 2.2, purp);
                     hud.line_px((bx - 14.0, by), (bx, by - 14.0), 2.2, purp);
-                    hud.text_centered(bx, by - 26.0, 1.16, purp, &format!("[UNDIVIDED] BOARD HERE {d}M"));
+                    hud.text_centered(bx, by - 26.0, 1.16, purp, &format!("COCKPIT UMBILICAL DOCK {d}M"));
                 }
                 if self.boarding_lock_progress > 0.02 {
                     let pct = (self.boarding_lock_progress * 100.0).round() as u32;
-                    hud.rect(445.0, 562.0, 390.0, 32.0, [0.10, 0.04, 0.18, 0.92]);
-                    hud.rect_outline(445.0, 562.0, 390.0, 32.0, 1.8, purp);
-                    hud.rect(451.0, 582.0, 378.0 * self.boarding_lock_progress.clamp(0.0, 1.0), 7.0, purp);
-                    hud.text_centered(640.0, 567.0, 1.24, purp, &format!("LOCKING BOARDING CLAMPS (FORCE SIGHT)... {pct}%"));
+                    hud.rect(420.0, 562.0, 440.0, 32.0, [0.10, 0.04, 0.18, 0.92]);
+                    hud.rect_outline(420.0, 562.0, 440.0, 32.0, 1.8, purp);
+                    hud.rect(426.0, 582.0, 428.0 * self.boarding_lock_progress.clamp(0.0, 1.0), 7.0, purp);
+                    hud.text_centered(640.0, 567.0, 1.22, purp, &format!("EXTENDING FLEXIBLE UMBILICAL TO COCKPIT... {pct}%"));
                 }
             }
             // Live Tactical Choice Prompt Bar cleanly positioned above the 3D cockpit dash (or bottom center in Chase)!
@@ -10692,14 +14398,80 @@ impl StarfighterState {
                     opts.push("[J / START+RB] LIGHT: FLEE");
                 }
                 if self.can_trigger_undivided_board() {
-                    opts.push("[K / START+LB / RING] BOARD");
+                    opts.push("[K / START+LB / CONE] EXTEND FLEXIBLE UMBILICAL -> IRON LEDGER COCKPIT");
                 }
-                let prompt = opts.join("   |   ");
+                let prompt = opts.join("  |  ");
                 let py = if in_cockpit { 482.0 } else { 672.0 };
-                let px = if in_cockpit { 294.0 } else { 240.0 };
-                draw_kotor_panel(&mut hud, px, py, 692.0, 30.0, [0.72, 0.44, 1.0, 0.92]);
-                hud.text_centered(px + 346.0, py + 9.0, 1.08, [0.94, 0.90, 1.0, 1.0], &prompt);
+                let px = if in_cockpit { 224.0 } else { 180.0 };
+                draw_kotor_panel(&mut hud, px, py, 840.0, 30.0, [0.72, 0.44, 1.0, 0.92]);
+                hud.text_centered(px + 420.0, py + 9.0, 1.02, [0.94, 0.90, 1.0, 1.0], &prompt);
             }
+        }
+
+        // World Beacons & Live Progress Bars for Missions 3-9!
+        for pod in &self.mission_obj.cargo_pods {
+            if !pod.collected && let Some((px, py, true)) = project(pod.pos) {
+                let c = [pod.color[0], pod.color[1], pod.color[2], 0.96];
+                hud.rect_outline(px - 9.0, py - 9.0, 18.0, 18.0, 1.6, c);
+                hud.text_centered(px, py - 22.0, 1.0, c, pod.label);
+            }
+        }
+        for b in &self.mission_obj.salvage_barges {
+            if !b.destroyed && !b.jumped_safe {
+                let c = [0.24, 0.94, 1.0, 0.96];
+                let d = self.player_pos.distance(b.pos).round() as u32;
+                if let Some((bx, by, true)) = project(b.pos + Vec3::Y * 24.0) {
+                    hud.rect_outline(bx - 12.0, by - 12.0, 24.0, 24.0, 1.6, c);
+                    hud.text_centered(bx, by - 25.0, 1.02, c, &format!("{} [TAG <=115M] {}M", b.name, d));
+                }
+                if b.tag_progress > 0.02 {
+                    let pct = (b.tag_progress * 100.0).round() as u32;
+                    hud.rect(445.0, 520.0, 390.0, 32.0, [0.02, 0.12, 0.20, 0.90]);
+                    hud.rect_outline(445.0, 520.0, 390.0, 32.0, 1.8, c);
+                    hud.rect(451.0, 540.0, 378.0 * b.tag_progress.clamp(0.0, 1.0), 7.0, c);
+                    hud.text_centered(640.0, 525.0, 1.20, c, &format!("LOCKING TELOS JUMP BEACON ({})... {pct}%", b.name));
+                }
+            }
+        }
+        if self.mission == StarfighterMission::NarShaddaaConvoy {
+            for s in &self.mission_obj.scan_targets {
+                if !s.scanned && s.scan_progress > 0.02 {
+                    let pct = (s.scan_progress * 100.0).round() as u32;
+                    let c = [0.24, 0.98, 0.86, 0.96];
+                    hud.rect(445.0, 520.0, 390.0, 32.0, [0.02, 0.14, 0.18, 0.90]);
+                    hud.rect_outline(445.0, 520.0, 390.0, 32.0, 1.8, c);
+                    hud.rect(451.0, 540.0, 378.0 * s.scan_progress.clamp(0.0, 1.0), 7.0, c);
+                    hud.text_centered(640.0, 525.0, 1.20, c, &format!("SLICING TRANSPONDER ID... {pct}%"));
+                }
+            }
+        }
+        if let Some((ex_pos, _)) = self.mission_obj.extraction_ring {
+            let d = self.player_pos.distance(ex_pos).round() as u32;
+            let g = [1.0, 0.84, 0.22, 0.98];
+            if let Some((ex, ey, true)) = project(ex_pos) {
+                hud.rect_outline(ex - 16.0, ey - 16.0, 32.0, 32.0, 2.0, g);
+                hud.text_centered(ex, ey - 28.0, 1.15, g, &format!("HYPERSPACE EXTRACTION {d}M"));
+            }
+            if self.mission_obj.extraction_progress > 0.02 {
+                let pct = (self.mission_obj.extraction_progress * 100.0).round() as u32;
+                hud.rect(445.0, 520.0, 390.0, 32.0, [0.14, 0.10, 0.02, 0.90]);
+                hud.rect_outline(445.0, 520.0, 390.0, 32.0, 1.8, g);
+                hud.rect(451.0, 540.0, 378.0 * self.mission_obj.extraction_progress.clamp(0.0, 1.0), 7.0, g);
+                hud.text_centered(640.0, 525.0, 1.20, g, &format!("ENGAGING EXTRACTION JUMP... {pct}%"));
+            }
+        }
+        if self.can_trigger_optional_board()
+            && let Some(dpos) = self.optional_board_dock_pos()
+        {
+            let fname = self.mission_obj.optional_board_frigate_name.unwrap_or("FREIGHTER");
+            let d = self.player_pos.distance(dpos).round() as u32;
+            let purp = [0.78, 0.44, 1.0, 0.98];
+            if let Some((bx, by, true)) = project(dpos + Vec3::Y * 14.0) {
+                hud.text_centered(bx, by - 24.0, 1.12, purp, &format!("UMBILICAL BREACH {fname} {d}M"));
+            }
+            let py = if in_cockpit { 482.0 } else { 672.0 };
+            draw_kotor_panel(&mut hud, 290.0, py, 700.0, 30.0, purp);
+            hud.text_centered(640.0, py + 9.0, 1.05, [0.94, 0.90, 1.0, 1.0], &format!("[K / RING] EXTEND FLEXIBLE UMBILICAL -> BOARD {fname}"));
         }
 
         // Incoming Hostile Missile Directional Warning Chevron (so player knows WHICH WAY to pitch-break!)
@@ -10775,39 +14547,177 @@ impl StarfighterState {
                 }
             }
             hud.line_px((28.0, 155.0), (310.0, 155.0), 0.7, [0.18, 0.80, 0.74, 0.36]);
-            let mode_hint = if self.ambush_phase == AmbushPhase::EscortToTelos {
-                "ESCORT DISARMED SHIPS TO TELOS"
-            } else if self.can_trigger_undivided_board() {
-                "BOARD IRON LEDGER (PURPLE RING)"
+            let mode_hint = if self.can_trigger_undivided_board() {
+                "EXTEND UMBILICAL -> IRON LEDGER COCKPIT"
+            } else if self.ambush_phase == AmbushPhase::EscortToTelos {
+                "ESCORT DISARMED SHIPS OR CLEAR SCUTTLE"
+            } else if !self.mission_obj.umbilical_installed {
+                "NO UMBILICAL: ESCORT / FLEE / PLUNDER"
             } else if !self.contraband_pods.is_empty() {
                 "DARK: DESTROY ALL & SCOOP PODS"
             } else {
-                "STRIP TURRETS (LOCK HULL FOR DS)"
+                "STRIP TURRETS -> BOARD COCKPIT [K]"
             };
-            hud.text(30.0, 162.0, 0.94, [0.76, 0.92, 0.96, 0.92], mode_hint);
+            hud.text(30.0, 162.0, 0.92, [0.76, 0.92, 0.96, 0.92], mode_hint);
         } else {
-            let tally_h = if has_cap_pct { 84.0 } else { 64.0 };
-            draw_kotor_header_panel(&mut hud, 18.0, 62.0, 212.0, tally_h, kotor_teal, "TACTICAL STATUS", kotor_gold, 5);
-            hud.text(30.0, 91.0, 1.12, kotor_ice, &format!("HOSTILES   {:02}", self.alive_hostile_fighters_count()));
-            hud.text(30.0, 108.0, 1.04, kotor_gold, &format!("SCORE      {:05}", self.score));
+            let show_waves = self.total_waves > 1;
+            let show_boss = self.total_boss_phases > 1;
+            let (obj_line1, obj_line2) = self.mission_hud_objective_lines();
+            let mut tally_h = 84.0;
+            if show_waves { tally_h += 18.0; }
+            if show_boss { tally_h += 18.0; }
+            if has_cap_pct { tally_h += 20.0; }
+            if !obj_line1.is_empty() { tally_h += 18.0; }
+            if !obj_line2.is_empty() { tally_h += 18.0; }
+            draw_kotor_header_panel(&mut hud, 18.0, 62.0, 314.0, tally_h, kotor_teal, self.objective_kind().hud_title(), kotor_gold, 5);
+            let mut ty = 90.0;
+            if show_boss {
+                let p_lbl = if self.capital_phase_locked() {
+                    format!("BOSS PHASE {}/{}  [SHLD LOCK]", self.boss_phase, self.total_boss_phases)
+                } else {
+                    format!("BOSS PHASE {}/{}", self.boss_phase, self.total_boss_phases)
+                };
+                hud.text(30.0, ty, 1.06, [1.0, 0.54, 0.26, 0.98], &p_lbl);
+                ty += 18.0;
+            }
+            if show_waves {
+                hud.text(30.0, ty, 1.08, kotor_gold, &format!("WAVE       {}/{}", self.wave_index, self.total_waves));
+                ty += 18.0;
+            }
+            hud.text(30.0, ty, 1.12, kotor_ice, &format!("HOSTILES   {:02}   //   {:05}", self.alive_hostile_fighters_count(), self.score));
+            ty += 19.0;
             if has_cap_pct {
                 let hf = (self.capital.hull / self.capital.max_hull.max(1.0)).clamp(0.0, 1.0);
-                hud.text(30.0, 126.0, 0.96, kotor_ice, "WARSHIP");
-                hud.rect(94.0, 127.0, 84.0, 5.5, [0.06, 0.14, 0.18, 0.78]);
-                hud.rect(94.0, 127.0, 84.0 * hf, 5.5, iff_locked_red);
-                hud.text(184.0, 126.0, 0.90, kotor_gold, &format!("{}%", (hf * 100.0).round() as u32));
+                let w_col = if self.capital_phase_locked() { kotor_teal } else { iff_locked_red };
+                hud.text(30.0, ty, 1.00, kotor_ice, "WARSHIP");
+                hud.rect(104.0, ty + 2.0, 150.0, 6.5, [0.06, 0.14, 0.18, 0.82]);
+                hud.rect(104.0, ty + 2.0, 150.0 * hf, 6.5, w_col);
+                hud.text(260.0, ty, 0.98, kotor_gold, &format!("{}%", (hf * 100.0).round() as u32));
+                ty += 20.0;
             }
+            if !obj_line1.is_empty() {
+                hud.text(30.0, ty, 0.94, kotor_gold, &obj_line1);
+                ty += 18.0;
+            }
+            if !obj_line2.is_empty() {
+                hud.text(30.0, ty, 0.92, [0.52, 0.96, 1.0, 0.96], &obj_line2);
+                ty += 18.0;
+            }
+            // Live Stealth / Sensor Status row
+            let (st_lbl, st_col) = if self.stealth_active {
+                ("STEALTH ON [R] // SHLD:0", [0.76, 0.50, 1.0, 0.98])
+            } else if !self.player_detected {
+                ("UNDETECTED  [R/DN] CLOAK", [0.34, 0.96, 0.86, 0.96])
+            } else if self.can_engage_stealth() {
+                ("OUT OF RANGE [R] RE-CLOAK", [0.44, 0.88, 1.0, 0.94])
+            } else {
+                ("SENSORS: DETECTED", [1.0, 0.54, 0.24, 0.94])
+            };
+            hud.text(30.0, ty + 1.0, 0.96, st_col, st_lbl);
+        }
+
+        // Top-Right High-Legibility KOTOR II `TARGET ID` Datapad (always clearly shows WHAT ship class you're locked onto!)
+        if (!in_cockpit || self.cockpit_freelook.length() < 0.30)
+            && let Some(tid) = self.locked_target
+            && let Some((tpos, tvel, tlbl, thp, tsh)) = self.target_pos_vel(tid)
+        {
+            let iff = self.target_iff(tid);
+            let is_ace = matches!(tid, TargetId::Fighter(fi) if self.enemies.get(fi).is_some_and(|e| e.is_named_ace));
+            let (ship_cls, ship_role) = self.target_class_and_role(tid);
+            let dist = tpos.distance(self.player_pos);
+            let to_t = (tpos - self.player_pos).normalize_or_zero();
+            let close_mps = (self.player_vel - tvel).dot(to_t).round() as i32;
+            let accent = if is_ace {
+                kotor_gold
+            } else {
+                match iff {
+                    ShipIff::Hostile => iff_locked_red,
+                    ShipIff::Neutral => iff_neutral_yellow,
+                    ShipIff::Friendly => iff_friendly_blue,
+                }
+            };
+            let iff_tag = if is_ace {
+                "ACE BOSS"
+            } else {
+                match iff {
+                    ShipIff::Hostile => "HOSTILE",
+                    ShipIff::Neutral => "NEUTRAL [DS]",
+                    ShipIff::Friendly => "FRIENDLY",
+                }
+            };
+            let px = 950.0;
+            let py = 62.0;
+            draw_kotor_header_panel(&mut hud, px, py, 312.0, 114.0, accent, &format!("TARGET ID // {iff_tag}"), accent, 7);
+            let clean_name = tlbl
+                .replace("[EXCHANGE ACE]", "[ACE]")
+                .replace("[DS HULL - LOCK TO DESTROY]", "[HULL]");
+            let short_name: String = clean_name.chars().take(25).collect();
+            hud.text(px + 12.0, py + 29.0, 1.18, if is_ace { kotor_gold } else { [0.98, 0.96, 0.92, 1.0] }, &short_name);
+            hud.text(px + 12.0, py + 48.0, 1.04, [0.48, 0.94, 1.0, 0.98], &format!("CLASS: {ship_cls}"));
+            hud.text(
+                px + 12.0,
+                py + 65.0,
+                0.98,
+                kotor_ice,
+                &format!("ROLE: {ship_role}   |   RNG {}M ({close_mps:+} M/S)", dist.round() as u32),
+            );
+            // Crisp labeled Hull & Shield percentage bars
+            hud.text(px + 12.0, py + 83.0, 0.94, [1.0, 0.56, 0.52, 0.96], "HULL");
+            hud.rect(px + 60.0, py + 85.0, 192.0, 6.5, [0.08, 0.12, 0.16, 0.86]);
+            hud.rect(px + 60.0, py + 85.0, 192.0 * thp.clamp(0.0, 1.0), 6.5, iff_locked_red);
+            hud.text(px + 260.0, py + 83.0, 0.94, kotor_ice, &format!("{}%", (thp * 100.0).round() as u32));
+
+            hud.text(px + 12.0, py + 97.0, 0.94, [0.42, 0.90, 1.0, 0.96], "SHLD");
+            hud.rect(px + 60.0, py + 99.0, 192.0, 6.0, [0.08, 0.12, 0.16, 0.86]);
+            hud.rect(px + 60.0, py + 99.0, 192.0 * tsh.clamp(0.0, 1.0), 6.0, hud_cyan);
+            hud.text(px + 260.0, py + 97.0, 0.94, kotor_ice, &format!("{}%", (tsh * 100.0).round() as u32));
         }
 
         // Essential high-stakes flight alerts (positioned cleanly below top HoloNet comm ribbon!)
-        let mut alert_y = 60.0;
+        let mut alert_y = 62.0;
         if self.incoming_missile_alert && ((self.elapsed * 11.0) as u32).is_multiple_of(2) {
-            draw_kotor_panel(&mut hud, 480.0, alert_y, 320.0, 26.0, iff_locked_red);
-            hud.text_centered(640.0, alert_y + 8.0, 1.38, [1.0, 0.92, 0.92, 1.0], "MISSILE ALERT!");
+            draw_kotor_panel(&mut hud, 444.0, alert_y, 392.0, 26.0, iff_locked_red);
+            hud.text_centered(640.0, alert_y + 8.0, 1.24, [1.0, 0.92, 0.92, 1.0], "MISSILE ALERT! [BREAK HIGH-G / L3+R3]");
             alert_y += 32.0;
+        } else if self.incoming_lock_warning_s > 0.0 {
+            draw_kotor_panel(&mut hud, 470.0, alert_y, 340.0, 24.0, kotor_gold);
+            hud.text_centered(640.0, alert_y + 7.0, 1.14, [1.0, 0.94, 0.72, 1.0], "HOSTILE MISSILE LOCK -- PREPARE TO EVADE!");
+            alert_y += 28.0;
+        } else if self.stealth_active {
+            let st_col = [0.76, 0.48, 1.0, 0.96];
+            draw_kotor_panel(&mut hud, 412.0, alert_y, 456.0, 26.0, st_col);
+            let txt = if self.ambush_strike_ready {
+                "STEALTH BAFFLES ACTIVE  //  +45% AMBUSH READY  //  SHLD: 0"
+            } else {
+                "STEALTH BAFFLES ACTIVE  //  SHIELDS OFFLINE  //  HEAT 2.3X"
+            };
+            hud.text_centered(640.0, alert_y + 8.0, 1.02, [0.94, 0.88, 1.0, 1.0], txt);
+            alert_y += 30.0;
+            if self.detection_meter > 0.04 {
+                let pct = (self.detection_meter * 100.0).round() as u32;
+                let bar_c = if pct > 65 { iff_locked_red } else { kotor_gold };
+                hud.rect(520.0, alert_y, 240.0, 14.0, [0.04, 0.08, 0.14, 0.86]);
+                hud.rect(522.0, alert_y + 2.0, 236.0 * self.detection_meter.clamp(0.0, 1.0), 10.0, bar_c);
+                hud.text_centered(640.0, alert_y + 3.0, 0.92, [1.0, 0.96, 0.92, 1.0], &format!("SENSOR EXPOSURE {pct}%"));
+                alert_y += 18.0;
+            }
         } else if self.ace_loot_banner.is_some() {
             hud.text_centered(640.0, alert_y + 4.0, 1.38, kotor_gold, "ACE DOWN!");
             alert_y += 26.0;
+        }
+        if self.mission_obj.beam_charging || self.mission_obj.beam_firing {
+            draw_kotor_panel(&mut hud, 360.0, alert_y, 560.0, 26.0, iff_locked_red);
+            let btxt = if self.mission_obj.beam_charging {
+                "WARNING: AXIAL PROTON BEAM CHARGING -- BREAK VECTOR!"
+            } else {
+                "AXIAL PROTON BEAM ACTIVE -- EVADE BEAM CYLINDER!"
+            };
+            hud.text_centered(640.0, alert_y + 8.0, 1.18, [1.0, 0.92, 0.92, 1.0], btxt);
+            alert_y += 30.0;
+        } else if self.mission_obj.stasis_drag_timer > 0.0 {
+            draw_kotor_panel(&mut hud, 380.0, alert_y, 520.0, 26.0, [0.24, 1.0, 0.56, 0.96]);
+            hud.text_centered(640.0, alert_y + 8.0, 1.14, [0.92, 1.0, 0.94, 1.0], "STASIS WEB DRAG (45% SPD) -- POP FLARES [C] OR REFLEX [1]!");
+            alert_y += 30.0;
         }
         if self.in_cloud_cover {
             hud.text_centered(640.0, alert_y + 2.0, 1.12, kotor_teal, "ION CLOUD");
@@ -10844,27 +14754,29 @@ impl StarfighterState {
                 hud.text_centered(cx, y + 4.0, 0.84, col, lbl);
             };
 
-            // 1. Left-Center OT Targeting Computer Header (chamfered Star Wars tag above beveled CRT visor!)
-            if let Some((tx, ty, true)) = p_mfd(Vec3::new(-0.36, -0.262, -0.96))
+            // 1. Port OT Targeting Computer Header (chamfered Star Wars tag above beveled CRT visor at x=-0.92!)
+            if let Some((tx, ty, true)) = p_mfd(Vec3::new(-0.92, -0.262, -0.960))
                 && tx > 60.0 && tx < 1220.0 && ty > 80.0 && ty < 680.0
             {
                 if let Some(tid) = self.locked_target
                     && let Some((tpos, _, tlbl, _, _)) = self.target_pos_vel(tid)
                 {
                     let d = tpos.distance(self.player_pos).round() as u32;
+                    let (ship_cls, _) = self.target_class_and_role(tid);
                     let clean_t = tlbl.replace("[EXCHANGE ACE]", "[ACE]").replace("CAPT. ", "");
-                    let short: String = clean_t.chars().take(18).collect();
+                    let short: String = clean_t.chars().take(20).collect();
+                    let short_c: String = ship_cls.chars().take(26).collect();
                     let col = if self.lock_progress >= 0.99 { iff_locked_red } else { kotor_gold };
                     draw_holo_tag(
                         &mut hud,
                         tx,
                         ty - 4.0,
-                        156.0,
+                        198.0,
                         kotor_gold,
                         &format!("TGT {short}"),
                         col,
-                        &format!("RNG {d}M  LCK {:02}%", (self.lock_progress * 100.0).round() as u32),
-                        kotor_gold,
+                        &format!("{short_c} // {d}M"),
+                        [0.52, 0.94, 1.0, 0.96],
                     );
                 } else {
                     draw_holo_tag(
@@ -10880,8 +14792,8 @@ impl StarfighterState {
                     );
                 }
             }
-            // 2. Center Star Wars x Elite: Dangerous 3D X-Y-Z Sensor Disc Caption!
-            if let Some((hx, hy, true)) = p_mfd(Vec3::new(0.00, -0.398, -0.92))
+            // 2. Center Star Wars x Elite: Dangerous 3D X-Y-Z Sensor Disc Caption (left pilot seat x=-0.55!)
+            if let Some((hx, hy, true)) = p_mfd(Vec3::new(-0.55, -0.398, -0.916))
                 && hx > 80.0 && hx < 1200.0 && hy > 80.0 && hy < 705.0
             {
                 draw_holo_pill(
@@ -10894,8 +14806,8 @@ impl StarfighterState {
                     kotor_ice,
                 );
             }
-            // 3. Right-Side 3D Planet & Moon(s) System Map Caption!
-            if let Some((sx, sy, true)) = p_mfd(Vec3::new(0.43, -0.398, -0.84))
+            // 3. Inboard 3D Planet & Moon(s) System Map Caption (`x = -0.11`!)
+            if let Some((sx, sy, true)) = p_mfd(Vec3::new(-0.11, -0.398, -0.840))
                 && sx > 80.0 && sx < 1200.0 && sy > 80.0 && sy < 705.0
             {
                 let sys_lbl = match self.mission {
@@ -11106,8 +15018,11 @@ impl StarfighterState {
                 ty += 16.0;
             }
             if self.can_trigger_undivided_board() {
-                hud.text(258.0, ty, 1.12, [0.78, 0.44, 1.0, 1.0], "[K / LB] UNDIVIDED: BOARD IRON LEDGER");
+                hud.text(258.0, ty, 1.12, [0.78, 0.44, 1.0, 1.0], "[K / LB] EXTEND UMBILICAL -> BOARD IRON LEDGER");
             }
+        } else if self.can_trigger_optional_board() {
+            let fname = self.mission_obj.optional_board_frigate_name.unwrap_or("FREIGHTER");
+            hud.text(258.0, 516.0, 1.12, [0.78, 0.44, 1.0, 1.0], &format!("[K / LB] EXTEND UMBILICAL -> BOARD {fname}"));
         }
 
         // Right Column: Full Razer Wolverine / Xbox Controller Reference Card
@@ -11365,6 +15280,45 @@ impl StarfighterState {
             };
             draw_3d_blip(hud, e.pos, col, sz, locked, e.is_named_ace, e.class.is_orbital_fleet());
         }
+        // Bespoke Mission Setpieces (Fuel Pockets, Barges, Pylons, Torpedoes, Vents, Buoys, Clamps, Relays, Mines, Obelisks, Drones, Core, Extraction!)
+        for (ni, n) in self.mission_obj.nodes.iter().enumerate() {
+            if !n.alive {
+                continue;
+            }
+            let locked = self.locked_target == Some(TargetId::MissionNode(ni));
+            let col = if locked {
+                col_locked
+            } else {
+                match n.kind {
+                    MissionNodeKind::FuelPocket => [1.0, 0.78, 0.20, 0.96],
+                    MissionNodeKind::GravityWellPylon | MissionNodeKind::ResonanceObelisk => [0.76, 0.40, 1.0, 0.96],
+                    MissionNodeKind::CapitalTorpedo => [1.0, 0.24, 0.16, 1.0],
+                    MissionNodeKind::KandosiiHeatVent | MissionNodeKind::HuttSensorBuoy | MissionNodeKind::YachtVaultClamp => [1.0, 0.76, 0.20, 0.96],
+                    MissionNodeKind::CloakRelay | MissionNodeKind::ExposedReactorCore => [0.22, 0.94, 1.0, 0.98],
+                    MissionNodeKind::StasisMine | MissionNodeKind::SithRepairDrone => [0.24, 1.0, 0.54, 0.96],
+                }
+            };
+            draw_3d_blip(hud, n.pos, col, if locked { 6.2 } else { 4.8 }, locked, false, false);
+        }
+        for b in &self.mission_obj.salvage_barges {
+            if !b.destroyed && !b.jumped_safe {
+                draw_3d_blip(hud, b.pos, col_friendly, 6.2, false, false, true);
+            }
+        }
+        for pod in &self.mission_obj.cargo_pods {
+            if !pod.collected {
+                draw_3d_blip(hud, pod.pos, [pod.color[0], pod.color[1], pod.color[2], 0.98], 4.6, false, false, false);
+            }
+        }
+        if let Some((ex_pos, _)) = self.mission_obj.extraction_ring {
+            let (bx, by, ty, elev_px) = to_radar_3d(ex_pos);
+            let g = [1.0, 0.86, 0.22, 0.98];
+            if elev_px.abs() > 2.2 {
+                hud.line_px((bx, by), (bx, ty), 1.3, [1.0, 0.86, 0.22, 0.72]);
+            }
+            hud.rect_outline(bx - 6.0, ty - 6.0, 12.0, 12.0, 1.8, g);
+            hud.text_centered(bx, ty - 14.0, 0.88, g, "EXTR");
+        }
         // Incoming hostile missiles blinking white-gold with 3D vertical stems!
         for m in &self.missiles {
             if !m.from_player && m.target_player && !m.decoyed {
@@ -11415,6 +15369,12 @@ impl StarfighterState {
                     "ENEMIES ALLOWED TO FLEE",
                     "LIGHT SIDE // BLOODSHED HALTS IN THE TELOS BELT",
                     [0.34, 0.94, 1.0, banner_a],
+                )
+            } else if self.won && self.mission_obj.umbilical_docked {
+                (
+                    "FLEXIBLE BOARDING UMBILICAL LOCKED",
+                    "COCKPIT HATCH PRESSURIZED // PREPARE BREACH TEAM",
+                    [0.74, 0.44, 1.0, banner_a],
                 )
             } else if self.won && self.ambush_resolution == AmbushResolution::UndividedBoard {
                 (
@@ -11643,29 +15603,144 @@ impl StarfighterState {
         }
 
         // Bottom Landing / Exit / Re-Deploy Footer
-        let exit_lbl = match self.campaign_segment {
-            Some(SpaceTurretSegment::DxunApproach421) => {
-                "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] FLY AGAIN  |  [ENTER / A / START] ESCAPE -> LAND ON DXUN"
-            }
-            Some(SpaceTurretSegment::OnderonSkies505) => {
-                "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] FLY AGAIN  |  [ENTER / A / START] DESCEND TO IZIZ"
-            }
-            None if self.won && self.ambush_resolution == AmbushResolution::UndividedBoard => {
-                "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] RE-DEPLOY  |  [ENTER / A / START] BOARD IRON LEDGER (FORCE SIGHT)"
-            }
-            None if self.won && self.landing_approach => {
-                "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] FLY AGAIN  |  [ENTER / A / START] LAND"
-            }
-            None => {
-                "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] RE-DEPLOY  |  [ENTER / A / START] RETURN TO HAWK"
+        let gauntlet_footer;
+        let handoff = self.post_sortie_handoff();
+        let exit_lbl = if let Some((idx, total)) = self.gauntlet_progress {
+            gauntlet_footer = match handoff {
+                PostSortieHandoff::BoardingModule { frigate_name, .. } => format!(
+                    "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [ENTER / A / START] BREACH {frigate_name} VIA UMBILICAL ({idx}/{total})"
+                ),
+                PostSortieHandoff::QuestgiverEnding { .. } => format!(
+                    "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [ENTER / A / START] QUESTGIVER DEBRIEF -> NEXT ({idx}/{total})"
+                ),
+                PostSortieHandoff::DebriefOnly => if idx < total {
+                    format!(
+                        "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] FLY AGAIN  |  [ENTER / A / START] NEXT MISSION ({}/{total})",
+                        idx + 1
+                    )
+                } else {
+                    format!(
+                        "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] FLY AGAIN  |  [ENTER / A / START] FINISH GAUNTLET ({idx}/{total})"
+                    )
+                },
+            };
+            gauntlet_footer.as_str()
+        } else {
+            match (self.campaign_segment, &handoff) {
+                (Some(SpaceTurretSegment::DxunApproach421), _) => {
+                    "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] FLY AGAIN  |  [ENTER / A / START] ESCAPE -> LAND ON DXUN"
+                }
+                (Some(SpaceTurretSegment::OnderonSkies505), _) => {
+                    "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] FLY AGAIN  |  [ENTER / A / START] DESCEND TO IZIZ"
+                }
+                (None, PostSortieHandoff::BoardingModule { frigate_name, .. }) => {
+                    gauntlet_footer = format!(
+                        "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] RE-DEPLOY  |  [ENTER / A / START] BREACH {frigate_name} VIA UMBILICAL"
+                    );
+                    gauntlet_footer.as_str()
+                }
+                (None, PostSortieHandoff::QuestgiverEnding { .. }) => {
+                    "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] RE-DEPLOY  |  [ENTER / A / START] QUESTGIVER DEBRIEF"
+                }
+                (None, PostSortieHandoff::DebriefOnly) => {
+                    "[1-6 / DPAD+BUMPERS] BUY PARTS  |  [N/Y] RE-DEPLOY  |  [ENTER / A / START] RETURN TO HAWK"
+                }
             }
         };
-        hud.text_centered(640.0, 608.0, 1.48, white, exit_lbl);
+        hud.text_centered(640.0, 608.0, 1.44, white, exit_lbl);
+    }
+
+    fn mission_hud_objective_lines(&self) -> (String, String) {
+        match self.mission {
+            StarfighterMission::OnderonBlockade => {
+                let jam = if self.mission_obj.onderon_jammer_cleared { "CLEARED" } else { "ACTIVE (VEX)" };
+                let goal = if self.dxun_escape_zone.is_some() {
+                    "BREAK BLOCKADE OR DXUN CORRIDOR".to_string()
+                } else {
+                    "CLEAR VAKLU SCREEN FOR IZIZ".to_string()
+                };
+                (goal, format!("IFF JAMMER: {jam}"))
+            }
+            StarfighterMission::PeragusDebris => {
+                let tagged = self.mission_obj.salvage_barges.iter().filter(|b| b.tagged).count();
+                let alive = self.mission_obj.salvage_barges.iter().filter(|b| !b.destroyed).count();
+                let pockets = self.mission_obj.nodes.iter().filter(|n| n.alive && n.kind == MissionNodeKind::FuelPocket).count();
+                (
+                    format!("FUEL BARGES TAGGED: {tagged}/3 (ALIVE: {alive}/3)"),
+                    format!("FUEL POCKETS: {pockets} [SHOOT TO CHAIN-BLAST]"),
+                )
+            }
+            StarfighterMission::RepublicConvoyEscort => {
+                let pylons = self.mission_obj.nodes.iter().filter(|n| n.alive && n.kind == MissionNodeKind::GravityWellPylon).count();
+                let torps = self.mission_obj.nodes.iter().filter(|n| n.alive && n.kind == MissionNodeKind::CapitalTorpedo).count();
+                let trans = self.enemies.iter().filter(|e| e.alive && e.iff == ShipIff::Friendly && matches!(e.class, EnemyClass::BulkCargoHauler | EnemyClass::TibannaTanker | EnemyClass::HoloNetCommsShip)).count();
+                let l2 = if torps > 0 {
+                    format!("INCOMING TORPEDOES: {torps} [INTERCEPT!]")
+                } else {
+                    format!("JUMP CHARGE: {:.0}% | TRANSPORTS: {trans}/3", self.mission_obj.jump_charge_pct)
+                };
+                (format!("GRAVITY-WELL PYLONS: {pylons}/3 LEFT"), l2)
+            }
+            StarfighterMission::DxunMandalorianRaid => (
+                format!("HONOR: {} | BASILISKS: {} (LANDED:{})", self.mission_obj.honor_score, self.mission_obj.basilisks_intercepted, self.mission_obj.basilisks_landed),
+                format!("FLOOR -260M | KANDOSII VENTS: {}/3", self.mission_obj.kandosii_vents_tagged),
+            ),
+            StarfighterMission::NarShaddaaConvoy => {
+                let scanned = self.mission_obj.scan_targets.iter().filter(|s| s.scanned).count();
+                let shells = self.mission_obj.scan_targets.iter().filter(|s| s.scanned && s.is_shell_runner).count();
+                let led = if self.mission_obj.ledger_extracted { "EXTRACTED" } else if self.mission_obj.ledger_pod_spawned { "POD DROPPED" } else { "LOCKED" };
+                (
+                    format!("SCANNED: {scanned}/5 | SHELL RUNNERS: {shells}/3"),
+                    format!("IGBC LEDGER: {led} | REFUGEES: {}/2", 2u32.saturating_sub(self.mission_obj.refugees_harmed)),
+                )
+            }
+            StarfighterMission::NalHuttaYachtHeist => {
+                let ex = if let Some((ep, _)) = self.mission_obj.extraction_ring {
+                    format!("OPEN ({}M)", self.player_pos.distance(ep).round() as u32)
+                } else {
+                    "LOCKED".to_string()
+                };
+                (
+                    format!("BUOYS: {}/4 | VAULT CLAMPS: {}/3", self.mission_obj.buoys_silenced, self.mission_obj.clamps_popped),
+                    format!("BONDS: {}/3 | EXTRACTION: {ex}", self.mission_obj.bonds_collected),
+                )
+            }
+            StarfighterMission::ExchangeShadowFleet => {
+                let relays = self.mission_obj.nodes.iter().filter(|n| n.alive && n.kind == MissionNodeKind::CloakRelay).count();
+                let mines = self.mission_obj.nodes.iter().filter(|n| n.alive && n.kind == MissionNodeKind::StasisMine).count();
+                let vis = if self.mission_obj.vision_cloaked {
+                    "VISION: [CLOAKED - BREAK RELAYS!]".to_string()
+                } else if self.mission_obj.vision_exposed_timer > 0.0 {
+                    format!("VISION: [EXPOSED 1.5X: {:.0}S]", self.mission_obj.vision_exposed_timer)
+                } else {
+                    "VISION: VISIBLE".to_string()
+                };
+                (vis, format!("CLOAK RELAYS: {relays}/3 | STASIS MINES: {mines}"))
+            }
+            StarfighterMission::UnknownRegionsVanguard => {
+                let l1 = match self.boss_phase {
+                    1 => format!("P1 OBELISKS SHATTERED: {}/3", self.mission_obj.obelisks_shattered),
+                    2 => if self.mission_obj.beam_charging || self.mission_obj.beam_firing {
+                        "P2 AXIAL PROTON BEAM ACTIVE!".to_string()
+                    } else {
+                        "P2 EVADE BEAMS & STRIP BATTERIES".to_string()
+                    },
+                    3 => {
+                        let d = self.mission_obj.nodes.iter().filter(|n| n.alive && n.kind == MissionNodeKind::SithRepairDrone).count();
+                        format!("P3 REPAIR DRONES: {d}/4 + MALAKOR")
+                    }
+                    _ => "P4 VENTRAL REACTOR CORE EXPOSED!".to_string(),
+                };
+                (l1, "2X PROTON/ION DMG ON EXPOSED CORE".to_string())
+            }
+            StarfighterMission::TelosExchangeAmbush => (String::new(), String::new()),
+        }
     }
 
     /// Configures a deterministic high-octane action pose for offline RX 7900 XTX QA screenshots!
     pub fn setup_qa_shot(&mut self, shot_mode: &str) {
         self.live_audio = false;
+        self.player_detected = shot_mode != "stealth";
         self.player_pos = Vec3::new(0.0, 12.0, -90.0);
         self.player_orient = Quat::from_euler(glam::EulerRot::YXZ, -0.14, 0.08, -0.24);
         self.player_vel = self.forward() * 145.0;
@@ -11971,18 +16046,72 @@ impl StarfighterState {
                 );
                 self.update_camera(1.0);
             }
-            "cockpit_left" => {
-                // Pilot glancing LEFT (`+64°`) across the wide 2-seat cabin to admire the rendered left co-pilot seat!
+            "cockpit_right" => {
+                // Atton glancing RIGHT (`-64°`) from the left pilot seat across the wide 2-seat cabin into the
+                // sculpted right co-pilot leather seat (`x=+0.55`), glowing cyan navicomputer & center walkway!
                 self.camera_mode = SpaceCameraMode::Cockpit;
                 self.ang_vel = Vec3::new(0.06, -0.04, 0.12);
                 self.cockpit_yoke_pitch = 0.06;
                 self.cockpit_yoke_roll = -0.10;
-                self.cockpit_throttle_reach = 1.0; // Left hand resting on shared center-console throttle lever!
-                self.cockpit_freelook = glam::Vec2::new(1.12, -0.06);
+                self.cockpit_throttle_reach = 0.0;
+                self.cockpit_freelook = glam::Vec2::new(-1.12, -0.06);
                 self.throttle = 0.86;
                 self.lock_progress = 0.76;
                 self.cockpit_cannon_flash = 0.0;
                 self.radio = None;
+                self.update_camera(1.0);
+            }
+            "cockpit_left" => {
+                // Atton glancing LEFT (`+42°`) toward the port side throttle quadrant & OT targeting CRT!
+                self.camera_mode = SpaceCameraMode::Cockpit;
+                self.ang_vel = Vec3::new(0.06, -0.04, 0.12);
+                self.cockpit_yoke_pitch = 0.06;
+                self.cockpit_yoke_roll = -0.10;
+                self.cockpit_throttle_reach = 1.0; // Left hand resting palm-down on port side throttle lever!
+                self.cockpit_freelook = glam::Vec2::new(0.72, -0.14);
+                self.throttle = 0.86;
+                self.lock_progress = 0.76;
+                self.cockpit_cannon_flash = 0.0;
+                self.radio = None;
+                self.update_camera(1.0);
+            }
+            "cockpit_throttle" => {
+                // Close-up cockpit QA view showing Atton's bare-fingered oxblood-gauntlet left hand palm-down
+                // on the port side sliding throttle T-bar (`x=-0.98`) AND his right hand gripping the Corellian flight yoke!
+                self.camera_mode = SpaceCameraMode::Cockpit;
+                self.ang_vel = Vec3::new(0.06, -0.04, 0.12);
+                self.cockpit_yoke_pitch = 0.06;
+                self.cockpit_yoke_roll = -0.14;
+                self.cockpit_throttle_reach = 1.0;
+                self.cockpit_freelook = glam::Vec2::new(0.32, -0.34);
+                self.throttle = 0.82;
+                self.lock_progress = 0.76;
+                self.cockpit_cannon_flash = 0.0;
+                self.radio = None;
+                self.update_camera(1.0);
+            }
+            "stealth" => {
+                // Long-range Stealth Approach QA view: Stealth Baffles active (shields 0, +45% ambush ready,
+                // violet visor edge, Target ID datapad + 3-row reticle showing exact canonical ship class!).
+                self.camera_mode = SpaceCameraMode::Cockpit;
+                self.player_detected = false;
+                self.stealth_active = true;
+                self.ambush_strike_ready = true;
+                self.detection_meter = 0.38;
+                self.shield_quads = [0.0; 4];
+                self.shield = 0.0;
+                self.throttle = 0.48;
+                self.afterburner_active = false;
+                self.lock_progress = 1.0;
+                self.shoot_cue = true;
+                self.cockpit_throttle_reach = 0.0;
+                self.cockpit_freelook = glam::Vec2::ZERO;
+                self.say(
+                    "BAO-DUR",
+                    "SENSOR BAFFLES ENGAGED -- DEFLECTORS OFFLINE & WEAPON HEAT SPIKING! CLOSE IN QUIETLY FOR THE AMBUSH!",
+                    [0.64, 0.46, 1.0],
+                    4.2,
+                );
                 self.update_camera(1.0);
             }
             "debrief" => {
@@ -13541,20 +17670,53 @@ mod tests {
         assert!(verts_add.len() > 1200, "3D X-Y-Z Star Wars radar, OT targeting CRT & right-side planet+moons system map must emit HDR additive geometry");
         assert!(!verts_2d.is_empty(), "Diegetic cockpit HUD & combat reticles must emit 2D overlay verts");
         assert!(uniforms.bike_light_pos[3] > 0.8, "Cockpit interior dynamic bounce light must be active");
+        assert!(uniforms.bike_light_col[3] > 1.5, "Photoreal close-up cockpit PBR lighting mode must be active");
 
-        // Verify live flight-control kinematics (pitch/roll yoke, left-hand throttle reach, and looking LEFT at co-pilot seat!)
+        // Verify canonical LEFT-SEAT (`x < 0`) placement for Atton's eye, flight yoke, & both hands!
+        let inv_cockpit = sf.cockpit_world_xf().inverse();
+        let eye_loc = inv_cockpit.transform_point3(sf.cam_pos);
+        assert!(
+            eye_loc.x < -0.45 && eye_loc.x > -0.65,
+            "Atton's cockpit eye must sit in the LEFT seat (x ~ -0.55), got {eye_loc:?}"
+        );
+        let yoke_xf = instances
+            .iter()
+            .find(|(id, _)| *id == SpaceModelId::EbonHawkYoke)
+            .map(|(_, m)| inv_cockpit * *m)
+            .expect("Yoke instance");
+        let yoke_origin = yoke_xf.transform_point3(Vec3::ZERO);
+        assert!(
+            yoke_origin.x < -0.45 && yoke_origin.x > -0.65,
+            "Corellian yoke pivot must sit in the LEFT pilot seat (x ~ -0.55), got {yoke_origin:?}"
+        );
+
+        // Verify live flight-control kinematics (pitch/roll yoke, left-hand port throttle reach, & looking RIGHT at co-pilot seat!)
         let mut keys = HashSet::new();
         keys.insert(KeyCode::KeyS);          // Pitch up
         keys.insert(KeyCode::KeyD);          // Roll right
-        keys.insert(KeyCode::ShiftLeft);     // Throttle / Afterburner -> left hand reaches for throttle
-        keys.insert(KeyCode::BracketLeft);   // Look LEFT toward rendered left co-pilot seat!
+        keys.insert(KeyCode::ShiftLeft);     // Throttle / Afterburner -> left hand reaches for port throttle
+        keys.insert(KeyCode::BracketRight);  // Look RIGHT toward rendered right co-pilot seat & cyan navicomputer!
         for _ in 0..10 {
             sf.step(1.0 / 30.0, &keys, false, false);
         }
         assert!(sf.cockpit_yoke_pitch > 0.08, "Pulling back must pitch yoke toward pilot");
         assert!(sf.cockpit_yoke_roll < -0.10, "Rolling right must rotate yoke clockwise");
-        assert!(sf.cockpit_throttle_reach > 0.25, "Throttle input must smoothly move left hand onto sliding throttle");
-        assert!(sf.cockpit_freelook.x > 0.40, "Looking left must pan pilot camera toward rendered left co-pilot seat");
+        assert!(sf.cockpit_throttle_reach > 0.25, "Throttle input must smoothly move left hand onto port side throttle");
+        assert!(sf.cockpit_freelook.x < -0.40, "Looking right must pan Atton's camera toward right co-pilot seat");
+
+        // Verify left hand cleanly moves outward to the port throttle quadrant (`x < -0.80`) with palm-down non-inverted axes!
+        let (_, inst2, _, _, _, _) = sf.build_scene(16.0 / 9.0);
+        let l_arm_loc = inst2
+            .iter()
+            .find(|(id, _)| *id == SpaceModelId::PilotArmLeft)
+            .map(|(_, m)| sf.cockpit_world_xf().inverse() * *m)
+            .expect("Left arm instance");
+        let l_hand_loc = l_arm_loc.transform_point3(Vec3::ZERO);
+        assert!(
+            l_hand_loc.x < -0.72,
+            "Left hand reaching for port throttle must move outward toward x=-0.98, got {l_hand_loc:?}"
+        );
+        assert!(l_arm_loc.determinant() > 0.95, "Left arm transform must stay strictly right-handed (zero inversion)");
     }
 
     #[test]
@@ -13596,5 +17758,607 @@ mod tests {
             assert!((sf.shield_quads[qi] - expected_avg).abs() < 1e-3, "Quadrant {qi} must match equalized average");
         }
         assert!(!sf.rebalance_shields(), "Second rebalance immediately after should be a no-op");
+    }
+
+    #[test]
+    fn standard_fighters_require_two_regular_cm3_missiles_and_expose_ship_class_id() {
+        let mut sf = StarfighterState::new(StarfighterMission::PeragusDebris);
+        // Large map scale: Wave 1 enemies spawn > 1,200 m out so player must close the distance!
+        assert!(sf.nearest_hostile_dist() > 1100.0, "Enemies must spawn at standoff distance, not right on top of Hawk");
+        let idx = sf
+            .enemies
+            .iter()
+            .position(|e| e.alive && !e.is_named_ace && e.class == EnemyClass::SithInterceptor)
+            .expect("Must spawn standard Sith Interceptor");
+
+        // Canonical ship class & role ID must resolve for reticle & Target ID datapad
+        let (cls, role) = sf.target_class_and_role(TargetId::Fighter(idx));
+        assert_eq!(cls, "SITH MK-VI INTERCEPTOR");
+        assert_eq!(role, "INTERCEPTOR");
+
+        // 1st regular CM-3 Concussion Missile (95 dmg) must NOT one-shot a standard fighter!
+        sf.damage_fighter(idx, CM3_MISSILE_DAMAGE, false, true);
+        assert!(sf.enemies[idx].alive, "1 regular CM-3 missile must NOT one-shot a standard fighter!");
+        assert!(sf.enemies[idx].hp > 50.0 && sf.enemies[idx].shield <= 0.0);
+
+        // 2nd regular CM-3 Concussion Missile (95 dmg) must cleanly destroy it!
+        sf.damage_fighter(idx, CM3_MISSILE_DAMAGE, false, true);
+        assert!(!sf.enemies[idx].alive, "2 regular CM-3 missiles must destroy a standard fighter!");
+    }
+
+    #[test]
+    fn cluster_4aam_one_shots_standard_fighters_while_cm3_requires_two_and_heavy_targets_survive() {
+        let mut sf = StarfighterState::new(StarfighterMission::PeragusDebris);
+        assert_eq!(CM3_MISSILE_DAMAGE, 95.0);
+        assert_eq!(CLUSTER_MISSILE_DAMAGE, 195.0);
+
+        // 1. Standard fighter (SithInterceptor: 126 HP + 52 SHD = 178 EHP) is 1-SHOT by 1 Cluster munition!
+        let std_idx = sf
+            .enemies
+            .iter()
+            .position(|e| e.alive && !e.is_named_ace && e.class == EnemyClass::SithInterceptor)
+            .expect("Standard fighter");
+        sf.damage_fighter(std_idx, CLUSTER_MISSILE_DAMAGE, false, true);
+        assert!(!sf.enemies[std_idx].alive, "4-Lock Cluster (195 dmg) MUST 1-shot standard fighters!");
+
+        // 2. Heavy Gunship (235 HP + 128 SHD = 363 EHP) survives 1 Cluster hit cleanly!
+        let mut sf_heavy = StarfighterState::new(StarfighterMission::DxunMandalorianRaid);
+        let basilisk_idx = sf_heavy
+            .enemies
+            .iter()
+            .position(|e| e.alive && e.class == EnemyClass::MandoBasilisk)
+            .expect("Basilisk heavy craft");
+        sf_heavy.damage_fighter(basilisk_idx, CLUSTER_MISSILE_DAMAGE, false, true);
+        assert!(sf_heavy.enemies[basilisk_idx].alive, "Heavy Basilisk / Gunship must survive 1 Cluster hit");
+
+        // 3. Named Ace (Capt. Tarkan Vex on Onderon Wave 1) survives 1 Cluster hit cleanly!
+        let mut sf_ace = StarfighterState::new(StarfighterMission::OnderonBlockade);
+        let ace_idx = sf_ace
+            .enemies
+            .iter()
+            .position(|e| e.alive && e.is_named_ace)
+            .expect("Named Ace");
+        sf_ace.damage_fighter(ace_idx, CLUSTER_MISSILE_DAMAGE, false, true);
+        assert!(sf_ace.enemies[ace_idx].alive, "Named Ace must survive 1 Cluster hit");
+
+        // 4. HK-47 is assembled by default in SpaceLoadout::default() so both turrets operate!
+        assert!(sf.loadout.hk47_assembled, "HK-47 must be assembled by default for dual dorsal+ventral turrets");
+    }
+
+    #[test]
+    fn hollow_ring_carrier_and_canyon_flythrough_thread_the_needle_without_bonking() {
+        // 1. Nar Shaddaa Inexpugnable Command Carrier: exact hollow ring collision!
+        let mut sf = StarfighterState::new(StarfighterMission::NarShaddaaConvoy);
+        assert_eq!(sf.capital.hull_shape, CapitalHullShape::InexpugnableRing);
+        let cap_pos = sf.capital.pos;
+        let cap_q = sf.capital.orient;
+
+        // Flying straight through the giant forward semicircular ring hole (`local (0, 0, -36)`) MUST NOT collide!
+        let hole_fwd = cap_pos + cap_q * Vec3::new(0.0, 0.0, -36.0);
+        assert!(
+            sf.capital.closest_hull_collision(hole_fwd, 6.8).is_none(),
+            "Center of forward Inexpugnable ring hole must be 100% open to fly through!"
+        );
+        // Flying through the aft-port & aft-starboard quarter holes (`local (±30, 0, +28)`) MUST NOT collide!
+        let hole_aft_l = cap_pos + cap_q * Vec3::new(-30.0, 0.0, 28.0);
+        let hole_aft_r = cap_pos + cap_q * Vec3::new(30.0, 0.0, 28.0);
+        assert!(sf.capital.closest_hull_collision(hole_aft_l, 6.8).is_none());
+        assert!(sf.capital.closest_hull_collision(hole_aft_r, 6.8).is_none());
+
+        // Hitting the solid outer ring rim (`local (+64, 0, 0)`), prow (`(0, 0, -64)`), or central sphere (`(0, 2, 0)`) MUST collide!
+        let rim_pt = cap_pos + cap_q * Vec3::new(64.0, 0.0, 0.0);
+        let sphere_pt = cap_pos + cap_q * Vec3::new(0.0, 2.0, 0.0);
+        assert!(sf.capital.closest_hull_collision(rim_pt, 6.8).is_some(), "Solid ring rim must still block ship!");
+        assert!(sf.capital.closest_hull_collision(sphere_pt, 6.8).is_some(), "Central command sphere must still block ship!");
+
+        // Actually flying the Ebon Hawk cleanly through the ring hole triggers "THREADED THE NEEDLE!" with zero shield loss!
+        sf.force = 40.0;
+        let sh_before = sf.shield;
+        let score_before = sf.score;
+        sf.player_pos = hole_fwd;
+        sf.player_vel = cap_q * Vec3::new(0.0, -60.0, 0.0);
+        sf.step_collisions();
+        assert_eq!(sf.needle_threads, 1, "Flying through carrier ring hole must trigger THREADED THE NEEDLE!");
+        assert!(sf.score >= score_before + 400, "Threading the needle must award +400 pts");
+        assert!(sf.force >= 65.0, "Threading the needle must grant +25 Force boost");
+        assert!(sf.shield >= sh_before, "Clean fly-through must deal zero collision damage");
+
+        // 2. Republic Swiftsure Battleship: open forward bow launch canyon (`local (0, 6, -75)`) is flyable while prongs collide!
+        let sf_rep = StarfighterState::new(StarfighterMission::RepublicConvoyEscort);
+        assert_eq!(sf_rep.capital.hull_shape, CapitalHullShape::TwinProngCanyon);
+        let canyon_pt = sf_rep.capital.pos + sf_rep.capital.orient * Vec3::new(0.0, 6.0, -75.0);
+        let prong_pt = sf_rep.capital.pos + sf_rep.capital.orient * Vec3::new(20.0, 0.0, -75.0);
+        assert!(sf_rep.capital.closest_hull_collision(canyon_pt, 6.8).is_none(), "Central launch canyon must be open!");
+        assert!(sf_rep.capital.closest_hull_collision(prong_pt, 6.8).is_some(), "Solid bow prongs must still block ship!");
+    }
+
+    #[test]
+    fn stealth_baffles_disable_shields_spike_heat_boost_ambush_and_regen_after_detection() {
+        let mut sf = StarfighterState::new(StarfighterMission::UnknownRegionsVanguard);
+        assert!(!sf.player_detected, "Player must begin undetected at long standoff range");
+        assert!(!sf.stealth_active);
+        assert!(sf.shield > 50.0);
+
+        // 1. Engage Stealth Baffles -> shields immediately drop to 0 & cannot regenerate while cloaked!
+        assert!(sf.toggle_stealth(), "Engaging stealth while undetected must succeed");
+        assert!(sf.stealth_active);
+        assert_eq!(sf.shield, 0.0, "Stealth must drop shields to 0!");
+        assert!(sf.ambush_strike_ready, "Stealth must arm the +45% surprise ambush strike");
+        for _ in 0..120 {
+            sf.step(1.0 / 30.0, &HashSet::new(), false, false);
+        }
+        assert_eq!(sf.shield, 0.0, "Shields MUST NOT regenerate while Stealth Baffles remain active!");
+
+        // 2. Firing weapons from Stealth spikes heat faster, triggers +45% Ambush, drops Stealth,
+        //    and puts shields on regeneration recovery from 0!
+        sf.locked_target = Some(TargetId::Fighter(0));
+        sf.lock_progress = 1.0;
+        let mut fire_keys = HashSet::new();
+        fire_keys.insert(KeyCode::KeyG);
+        sf.step(1.0 / 30.0, &fire_keys, false, false);
+        assert!(!sf.stealth_active, "Firing from stealth must blow stealth baffles!");
+        assert!(sf.player_detected, "Firing must mark player detected");
+        assert!(sf.stealth_ambush_timer > 1.5, "Opening strike from stealth must stun/scramble hostiles");
+        assert!(sf.turret_heat > 5.0, "Firing while stealth baffles were active must spike weapon heat");
+        assert_eq!(sf.shield, 0.0, "Shields start at 0 right after stealth drops!");
+
+        // 3. After capacitor spool-up delay, shields regenerate back up normally!
+        for _ in 0..130 {
+            sf.step(1.0 / 30.0, &HashSet::new(), false, false);
+        }
+        assert!(sf.shield > 5.0, "Shields must regenerate back up once stealth has dropped!");
+    }
+
+    #[test]
+    fn multi_wave_mission_tiers_and_four_phase_dreadnought_boss_director() {
+        // Required story missions stay crisp 1-wave (<= 2 min)
+        assert_eq!(StarfighterState::new(StarfighterMission::OnderonBlockade).total_waves, 1);
+        assert_eq!(StarfighterState::new(StarfighterMission::TelosExchangeAmbush).total_waves, 1);
+        // Optional sidequests run 3 escalating waves (~5 min)
+        assert_eq!(StarfighterState::new(StarfighterMission::PeragusDebris).total_waves, 3);
+        assert_eq!(StarfighterState::new(StarfighterMission::NarShaddaaConvoy).total_waves, 3);
+        // Big fleet missions run 5 waves (~7-10 min)
+        assert_eq!(StarfighterState::new(StarfighterMission::RepublicConvoyEscort).total_waves, 5);
+        assert_eq!(StarfighterState::new(StarfighterMission::ExchangeShadowFleet).total_waves, 5);
+
+        // Big Boss: Unknown Regions Dreadnought runs 8 waves across 4 Boss Phases (~15-20 min)
+        let mut boss = StarfighterState::new(StarfighterMission::UnknownRegionsVanguard);
+        assert_eq!(boss.total_waves, 8);
+        assert_eq!(boss.total_boss_phases, 4);
+        assert!(boss.capital_phase_locked(), "Phase 1 Dreadnought must be Phase-Shielded until outer picket falls");
+
+        // Subsystems deflect damage while Phase 1 shield lock holds!
+        let sub0_hp = boss.capital.subsystems[0].hp;
+        boss.damage_subsystem(0, 250.0, true, true);
+        assert_eq!(boss.capital.subsystems[0].hp, sub0_hp, "Phase-locked Dreadnought subsystem must take 0 damage");
+
+        // Clear Wave 1 & Wave 2 -> spawns Wave 3 & unlocks Boss Phase 2 + T3-M4 resupplies warheads!
+        boss.loadout.concussion = 4;
+        for target_w in 2..=3u8 {
+            for i in 0..boss.enemies.len() {
+                boss.enemies[i].alive = false;
+            }
+            for _ in 0..100 {
+                boss.step(1.0 / 30.0, &HashSet::new(), false, false);
+                if boss.wave_index == target_w {
+                    break;
+                }
+            }
+            assert_eq!(boss.wave_index, target_w, "Wave director must advance to wave {target_w}");
+            assert!(boss.alive_hostile_fighters_count() >= 8, "New reinforcement wave must spawn fresh hostiles");
+        }
+        assert_eq!(boss.boss_phase, 2, "Wave 3 must advance Dreadnought into Boss Phase 2");
+        assert!(!boss.capital_phase_locked(), "Phase 2 must unlock Dreadnought outer batteries");
+        assert!(boss.loadout.concussion > 4, "T3-M4 must resupply warheads from cargo hold between waves");
+    }
+
+    #[test]
+    fn dodge_window_missile_telegraph_stagger_shield_buffer_and_spawn_grace() {
+        // 1. Telos Ambush must keep player undetected during the 2.5s spawn grace window so Stealth can be toggled!
+        let mut sf = StarfighterState::new(StarfighterMission::TelosExchangeAmbush);
+        for _ in 0..45 {
+            sf.step(1.0 / 30.0, &HashSet::new(), false, false);
+        }
+        assert!(
+            !sf.player_detected,
+            "Player must stay undetected during 2.5s spawn grace window (elapsed={:.2}s)",
+            sf.elapsed
+        );
+        assert!(sf.toggle_stealth(), "Player must be able to engage Stealth Baffles during spawn grace!");
+
+        // 2. Simultaneous burst breaking a deflector shield quadrant triggers 0.42s hull grace buffer!
+        let mut s2 = StarfighterState::new(StarfighterMission::TelosExchangeAmbush);
+        let start_hull = s2.hull;
+        let aft_shield = s2.shield_quads[1];
+        // Break the rear quadrant with 10 overflow -> 10 * 0.45 = 4.5 hull loss + 0.42s buffer!
+        s2.apply_player_damage_quad(aft_shield + 10.0, 1);
+        assert!(s2.shield_quads[1] <= 0.01);
+        assert!(s2.hull_grace_timer >= 0.40, "Breaking a shield quadrant must grant 0.42s hull grace buffer");
+        let hull_after_break = s2.hull;
+        assert!(
+            (start_hull - hull_after_break - 4.5).abs() < 0.2,
+            "Shield collapse must absorb 55% of breaking overflow (lost {:.2})",
+            start_hull - hull_after_break
+        );
+        // Immediate simultaneous follow-up hits in the same frame must NOT delete hull during grace buffer!
+        s2.apply_player_damage_quad(25.0, 1);
+        s2.apply_player_damage_quad(25.0, 1);
+        assert_eq!(s2.hull, hull_after_break, "Simultaneous follow-up hits must be buffered during 0.42s grace!");
+
+        // 3. Multiple aligned fighters must telegraph 0.85s BEFORE launching, and fire only 1 staggered missile!
+        let mut s3 = StarfighterState::new(StarfighterMission::TelosExchangeAmbush);
+        s3.player_detected = true;
+        s3.enemy_missile_stagger_cd = 0.0;
+        s3.incoming_lock_warning_s = 0.0;
+        for f in &mut s3.supply_frigates {
+            f.disarmed = true;
+        }
+        // Place 3 fighters 300m behind the player flying straight at the player with missile_cd ready
+        for i in 0..3 {
+            s3.enemies[i].alive = true;
+            s3.enemies[i].pos = s3.player_pos + Vec3::new((i as f32 - 1.0) * 18.0, 0.0, 300.0);
+            s3.enemies[i].vel = Vec3::new(0.0, 0.0, -70.0);
+            s3.enemies[i].missile_cd = 0.0;
+            s3.enemies[i].fire_cd = 99.0;
+        }
+        for i in 3..s3.enemies.len() {
+            s3.enemies[i].alive = false;
+        }
+        // Step 1 frame -> telegraph starts, ZERO missiles launched yet!
+        s3.step(1.0 / 30.0, &HashSet::new(), false, false);
+        assert!(s3.incoming_lock_warning_s > 0.8, "First ready fighter must trigger 0.85s pre-launch lock warning");
+        assert!(s3.enemy_missile_stagger_cd > 0.7, "Telegraph must block other fighters from bypassing the warning");
+        assert_eq!(
+            s3.missiles.iter().filter(|m| !m.from_player).count(),
+            0,
+            "No enemy missile may launch before the 0.85s telegraph expires!"
+        );
+        // Step 0.90s -> exactly 1 staggered missile launches and global stagger resets to >= 3.0s!
+        for _ in 0..27 {
+            s3.step(1.0 / 30.0, &HashSet::new(), false, false);
+        }
+        let enemy_msls = s3.missiles.iter().filter(|m| !m.from_player).count();
+        assert_eq!(enemy_msls, 1, "Only 1 staggered enemy missile should launch after the 0.85s telegraph!");
+        assert!(s3.enemy_missile_stagger_cd > 2.5, "Global missile stagger must enforce >= 3.4s gap before next launch!");
+    }
+
+    #[test]
+    fn all_9_missions_have_unique_objective_kinds_and_clean_handoff_contracts() {
+        let mut seen = HashSet::new();
+        for m in StarfighterMission::ALL {
+            let sf = StarfighterState::new(m);
+            let kind = sf.objective_kind();
+            assert!(
+                seen.insert(kind as u8),
+                "Mission {m:?} duplicated MissionObjectiveKind {kind:?}!"
+            );
+            assert!(sf.umbilical_installed(), "Standalone sorties default umbilical installed");
+            let (_, instances, _, _, _, _) = sf.build_scene(16.0 / 9.0);
+            assert!(!instances.is_empty(), "{m:?} must render 3D instances cleanly");
+        }
+        assert_eq!(seen.len(), 9, "All 9 missions must map to 9 distinct MissionObjectiveKinds");
+    }
+
+    #[test]
+    fn mission1_telos_flexible_umbilical_cockpit_dock_and_handoff() {
+        let mut sf = StarfighterState::new(StarfighterMission::TelosExchangeAmbush);
+        // If umbilical is uninstalled, boarding is blocked until installed!
+        sf.set_umbilical_installed(false);
+        for fi in 0..2 {
+            for hi in 0..4 {
+                sf.damage_frigate_hardpoint(fi, hi, 300.0, true);
+            }
+        }
+        for i in 0..sf.enemies.len() {
+            sf.enemies[i].alive = false;
+        }
+        assert!(!sf.can_trigger_undivided_board(), "Cannot extend umbilical if not installed");
+
+        // Install Flexible Boarding Umbilical -> clear initial wave -> Scuttle Wing spawns -> clear Scuttle Wing -> cockpit docking cone opens!
+        sf.set_umbilical_installed(true);
+        let keys = HashSet::new();
+        sf.step(1.0 / 30.0, &keys, false, false);
+        assert_eq!(sf.ambush_phase, AmbushPhase::EscortToTelos);
+        for i in 0..sf.enemies.len() {
+            sf.enemies[i].alive = false;
+        }
+        assert!(sf.can_trigger_undivided_board());
+        let dock_pt = sf.telos_cockpit_dock_pos().expect("Must compute Iron Ledger bow cockpit dock point");
+        assert!(dock_pt.distance(sf.supply_frigates[0].pos) > 25.0);
+
+        // Fly into the bow cockpit docking cone -> clamps & transitions to BoardingModule handoff!
+        for _ in 0..60 {
+            if sf.finished {
+                break;
+            }
+            let cur_dock = sf.telos_cockpit_dock_pos().unwrap_or(dock_pt);
+            sf.player_pos = cur_dock;
+            sf.player_vel = Vec3::ZERO;
+            sf.step(1.0 / 30.0, &keys, false, false);
+        }
+        assert!(sf.won && sf.finished && sf.mission_obj.umbilical_docked);
+        match sf.post_sortie_handoff() {
+            PostSortieHandoff::BoardingModule { mission, frigate_name, sortie } => {
+                assert_eq!(mission, StarfighterMission::TelosExchangeAmbush);
+                assert_eq!(frigate_name, "IRON LEDGER");
+                assert!(sortie.umbilical_docked);
+            }
+            other => panic!("Expected BoardingModule handoff, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mission2_onderon_tarkan_vex_iff_jammer_restores_royalist_hammerhead() {
+        let mut sf = StarfighterState::new(StarfighterMission::OnderonBlockade);
+        sf.trigger_onderon_chaos();
+        assert_eq!(sf.capital.iff, ShipIff::Neutral);
+        let ace_idx = sf.enemies.iter().position(|e| e.is_named_ace).expect("Capt. Tarkan Vex");
+        sf.damage_fighter(ace_idx, 900.0, false, true);
+        assert!(sf.mission_obj.onderon_jammer_cleared, "Killing Vex must clear orbital IFF jammer");
+        assert_eq!(sf.capital.iff, ShipIff::Friendly, "Royalist Hammerhead must return to Friendly IFF");
+    }
+
+    #[test]
+    fn mission3_peragus_volatile_fuel_pockets_chain_blast_and_barge_jump_beacons() {
+        let mut sf = StarfighterState::new(StarfighterMission::PeragusDebris);
+        assert_eq!(sf.mission_obj.salvage_barges.len(), 3, "Peragus must spawn 3 Republic Fuel Barges");
+        let pockets: Vec<usize> = sf
+            .mission_obj
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind == MissionNodeKind::FuelPocket)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(pockets.len(), 6, "Peragus must spawn 6 Volatile Peragian Fuel Pockets");
+
+        // Lure a hostile fighter near Pocket 0 and shoot the pocket -> 185m chain-blast wipes fighter!
+        let p0 = sf.mission_obj.nodes[pockets[0]].pos;
+        sf.enemies[0].pos = p0 + Vec3::new(95.0, 0.0, 0.0);
+        sf.damage_mission_node(pockets[0], 100.0, false, true);
+        assert!(!sf.enemies[0].alive, "Fuel Pocket 185m chain-blast must wipe nearby scavenger fighter");
+        assert!(sf.mission_obj.fuel_pockets_detonated >= 1 && sf.mission_obj.fuel_chain_kills >= 1);
+
+        // Tag all 3 Republic Fuel Barges by flying within 115m for 3.5s -> barges jump to Telos!
+        let keys = HashSet::new();
+        for bi in 0..3 {
+            for _ in 0..115 {
+                if sf.mission_obj.salvage_barges[bi].tagged {
+                    break;
+                }
+                sf.player_pos = sf.mission_obj.salvage_barges[bi].pos + Vec3::new(20.0, 0.0, 0.0);
+                sf.player_vel = Vec3::ZERO;
+                sf.step(1.0 / 30.0, &keys, false, false);
+            }
+            assert!(sf.mission_obj.salvage_barges[bi].tagged && sf.mission_obj.salvage_barges[bi].jumped_safe);
+        }
+        // Defeat Ace -> clean victory via salvage objective!
+        sf.ace_killed = true;
+        sf.step(1.0 / 30.0, &keys, false, false);
+        assert!(sf.won && sf.finished);
+        assert_eq!(sf.sortie_outcome_summary().objective_metric, 3);
+    }
+
+    #[test]
+    fn mission4_republic_convoy_gravity_well_pylons_jump_charge_and_torpedo_intercept() {
+        let mut sf = StarfighterState::new(StarfighterMission::RepublicConvoyEscort);
+        let pylons: Vec<usize> = sf
+            .mission_obj
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind == MissionNodeKind::GravityWellPylon)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(pylons.len(), 3, "Must spawn 3 Interdictor Gravity-Well Pylons");
+
+        // With all 3 pylons alive, RNS Resolute hyperdrive cannot charge (`0%/s`).
+        let keys = HashSet::new();
+        for _ in 0..30 {
+            sf.step(1.0 / 30.0, &keys, false, false);
+        }
+        assert_eq!(sf.mission_obj.jump_charge_pct, 0.0, "3 alive pylons must hold jump charge at 0%");
+
+        // Destroy all 3 Gravity-Well Pylons -> jump charge accelerates cleanly!
+        for pi in pylons {
+            sf.damage_mission_node(pi, 600.0, true, true);
+        }
+        sf.player_detected = true;
+        sf.mission_obj.torpedo_spawn_cd = 0.01;
+        for _ in 0..10 {
+            sf.step(1.0 / 30.0, &keys, false, false);
+        }
+        assert!(sf.mission_obj.jump_charge_pct > 1.0, "Destroying pylons must charge RNS Resolute hyperdrive");
+        let torp_idx = sf
+            .mission_obj
+            .nodes
+            .iter()
+            .position(|n| n.alive && n.kind == MissionNodeKind::CapitalTorpedo)
+            .expect("Must launch shootable Anti-Capital Heavy Torpedo");
+        sf.damage_mission_node(torp_idx, 50.0, false, true);
+        assert_eq!(sf.mission_obj.torpedoes_intercepted, 1, "Shooting torpedo must credit intercept");
+
+        // Reach 100% jump charge + Ace defeated -> clean breakout victory!
+        sf.ace_killed = true;
+        sf.mission_obj.jump_charge_pct = 99.9;
+        sf.step(1.0 / 30.0, &keys, false, false);
+        assert!(sf.won && sf.finished);
+    }
+
+    #[test]
+    fn mission5_dxun_basilisk_drop_floor_honor_and_kandosii_ventral_trench_run() {
+        let mut sf = StarfighterState::new(StarfighterMission::DxunMandalorianRaid);
+        assert_eq!(sf.mission_obj.drop_floor_y, -260.0);
+        let vents: Vec<usize> = sf
+            .mission_obj
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind == MissionNodeKind::KandosiiHeatVent)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(vents.len(), 3, "Kandosii must expose 3 Ventral Reactor Heat Vents");
+
+        // Intercepting a Basilisk above -260m awards +150 Honor!
+        let bas_idx = sf.enemies.iter().position(|e| e.class == EnemyClass::MandoBasilisk).unwrap();
+        sf.enemies[bas_idx].pos.y = 40.0;
+        sf.damage_fighter(bas_idx, 600.0, false, true);
+        assert_eq!(sf.mission_obj.basilisks_intercepted, 1);
+        assert_eq!(sf.mission_obj.honor_score, 150);
+
+        // Standoff fire (>240m above belly) bounces off trench baffles; close ventral dive (<=165m) tags all 3 vents!
+        sf.player_pos = sf.capital.pos + Vec3::new(0.0, 320.0, 320.0);
+        sf.damage_mission_node(vents[0], 200.0, false, true);
+        assert!(sf.mission_obj.nodes[vents[0]].alive, "Distant dorsal fire must not tag Kandosii ventral vents");
+
+        for vi in vents {
+            sf.player_pos = sf.mission_obj.nodes[vi].pos + Vec3::new(0.0, -30.0, 0.0);
+            sf.damage_mission_node(vi, 200.0, false, true);
+        }
+        assert_eq!(sf.mission_obj.kandosii_vents_tagged, 3);
+        assert!(!sf.mission_obj.kandosii_dorsal_armored);
+        assert!(sf.mission_obj.honor_score >= 900);
+
+        sf.ace_killed = true;
+        sf.step(1.0 / 30.0, &HashSet::new(), false, false);
+        assert!(sf.won && sf.finished);
+    }
+
+    #[test]
+    fn mission6_nar_shaddaa_transponder_scan_igbc_ledger_and_optional_boarding() {
+        let mut sf = StarfighterState::new(StarfighterMission::NarShaddaaConvoy);
+        assert_eq!(sf.mission_obj.scan_targets.len(), 5, "Must spawn 5 disguised orbital freighters");
+        let shell_n = sf.mission_obj.scan_targets.iter().filter(|s| s.is_shell_runner).count();
+        let ref_n = sf.mission_obj.scan_targets.iter().filter(|s| !s.is_shell_runner).count();
+        assert_eq!((shell_n, ref_n), (3, 2), "Must hide 3 IGBC Shell Runners + 2 Innocent Refugee Haulers");
+
+        // Close-range scan (`<= 155m` for `2.5s`) reveals Shell Runner as Hostile & Refugee as Friendly!
+        let keys = HashSet::new();
+        for si in 0..2 {
+            let ei = sf.mission_obj.scan_targets[si].enemy_idx;
+            for _ in 0..85 {
+                if sf.mission_obj.scan_targets[si].scanned {
+                    break;
+                }
+                sf.player_pos = sf.enemies[ei].pos + Vec3::new(25.0, 0.0, 0.0);
+                sf.player_vel = Vec3::ZERO;
+                sf.step(1.0 / 30.0, &keys, false, false);
+            }
+            assert!(sf.mission_obj.scan_targets[si].scanned);
+            let expected_iff = if sf.mission_obj.scan_targets[si].is_shell_runner {
+                ShipIff::Hostile
+            } else {
+                ShipIff::Friendly
+            };
+            assert_eq!(sf.enemies[ei].iff, expected_iff);
+        }
+
+        // Crippling Carrier Ion Engines drops Encrypted IGBC Ledger Pod!
+        let ion_idx = sf.capital.subsystems.iter().position(|s| s.kind == SubsystemKind::IonEngines).unwrap();
+        sf.capital.shield = 0.0;
+        sf.damage_subsystem(ion_idx, 900.0, true, true);
+        assert!(sf.mission_obj.ledger_pod_spawned);
+
+        // Optional Flexible Umbilical Boarding on crippled Ledger-1 hands off to BoardingModule!
+        let ledger1_ei = sf.mission_obj.optional_board_target_enemy.unwrap();
+        sf.enemies[ledger1_ei].hp = sf.enemies[ledger1_ei].max_hp * 0.35;
+        assert!(sf.can_trigger_optional_board());
+        assert!(sf.trigger_optional_board());
+        assert!(matches!(
+            sf.post_sortie_handoff(),
+            PostSortieHandoff::BoardingModule { mission: StarfighterMission::NarShaddaaConvoy, frigate_name: "LEDGER-1", .. }
+        ));
+    }
+
+    #[test]
+    fn mission7_nal_hutta_sensor_buoys_vault_clamps_bonds_and_extraction_ring() {
+        let mut sf = StarfighterState::new(StarfighterMission::NalHuttaYachtHeist);
+        let buoys: Vec<usize> = sf.mission_obj.nodes.iter().enumerate().filter(|(_, n)| n.kind == MissionNodeKind::HuttSensorBuoy).map(|(i, _)| i).collect();
+        let clamps: Vec<usize> = sf.mission_obj.nodes.iter().enumerate().filter(|(_, n)| n.kind == MissionNodeKind::YachtVaultClamp).map(|(i, _)| i).collect();
+        assert_eq!(buoys.len(), 4, "Must spawn 4 Hutt Customs Sensor Buoys");
+        assert_eq!(clamps.len(), 3, "Must spawn 3 Gilded Yacht Belly Vault Clamps");
+
+        // Silence all 4 buoys & pop all 3 Vault Clamps -> drops 3 Telos Fuel Bearer-Bond Pods + opens Extraction Ring!
+        for bi in buoys {
+            sf.damage_mission_node(bi, 200.0, false, true);
+        }
+        assert_eq!(sf.mission_obj.buoys_silenced, 4);
+        for ci in clamps {
+            sf.damage_mission_node(ci, 250.0, false, true);
+        }
+        assert_eq!(sf.mission_obj.clamps_popped, 3);
+        assert_eq!(sf.mission_obj.cargo_pods.len(), 3, "Severing 3 clamps must drop 3 Bearer-Bond pods");
+        let (ex_pos, _) = sf.mission_obj.extraction_ring.expect("Popping all 3 clamps must open Gold Extraction Ring");
+
+        // Fly into the Gold Hyperspace Extraction Ring -> completes heist & scoops remaining bonds!
+        let keys = HashSet::new();
+        for _ in 0..55 {
+            if sf.finished {
+                break;
+            }
+            sf.player_pos = ex_pos;
+            sf.player_vel = Vec3::ZERO;
+            sf.step(1.0 / 30.0, &keys, false, false);
+        }
+        assert!(sf.won && sf.finished && sf.mission_obj.extracted_clean);
+        assert_eq!(sf.mission_obj.bonds_collected, 3);
+    }
+
+    #[test]
+    fn mission8_exchange_shadow_fleet_cloak_relays_emp_exposure_and_stasis_mines() {
+        let mut sf = StarfighterState::new(StarfighterMission::ExchangeShadowFleet);
+        let relays: Vec<usize> = sf.mission_obj.nodes.iter().enumerate().filter(|(_, n)| n.kind == MissionNodeKind::CloakRelay).map(|(i, _)| i).collect();
+        let mines: Vec<usize> = sf.mission_obj.nodes.iter().enumerate().filter(|(_, n)| n.kind == MissionNodeKind::StasisMine).map(|(i, _)| i).collect();
+        assert_eq!(relays.len(), 3, "Must spawn 3 EMP Cloak Relays");
+        assert!(mines.len() >= 4, "Must spawn Stasis Web Mines");
+
+        // Vision cloaks -> breaks subsystem seeker lock; shattering a Cloak Relay triggers EMP De-Cloak + 1.5x exposure!
+        sf.mission_obj.vision_cloaked = true;
+        sf.damage_mission_node(relays[0], 450.0, true, true);
+        assert!(!sf.mission_obj.vision_cloaked, "Destroying Cloak Relay must EMP de-cloak Vision");
+        assert!(sf.mission_obj.vision_exposed_timer >= 29.0, "EMP De-Cloak must open 30s 1.5x damage window");
+
+        // Clipping a Stasis Web Mine applies 3.5s tractor drag -> Chaff Flares [C] immediately purge drag!
+        let mine_pos = sf.mission_obj.nodes[mines[0]].pos;
+        sf.player_pos = mine_pos;
+        sf.step(1.0 / 30.0, &HashSet::new(), false, false);
+        assert!(sf.mission_obj.stasis_drag_timer > 3.0, "Clipping Stasis Mine must apply tractor drag");
+        assert!(sf.deploy_flares());
+        assert_eq!(sf.mission_obj.stasis_drag_timer, 0.0, "Chaff Flares must immediately break Stasis Web drag");
+    }
+
+    #[test]
+    fn mission9_unknown_regions_obelisks_beam_sweep_repair_drones_and_exposed_core() {
+        let mut sf = StarfighterState::new(StarfighterMission::UnknownRegionsVanguard);
+        let obelisks: Vec<usize> = sf.mission_obj.nodes.iter().enumerate().filter(|(_, n)| n.kind == MissionNodeKind::ResonanceObelisk).map(|(i, _)| i).collect();
+        assert_eq!(obelisks.len(), 3, "Phase 1 must spawn 3 Dark-Side Resonance Obelisks");
+        assert!(sf.capital_phase_locked());
+
+        // Phase 1: Shattering all 3 Obelisks immediately drops Battle-Meditation Phase Lock!
+        for oi in obelisks {
+            sf.damage_mission_node(oi, 500.0, true, true);
+        }
+        assert_eq!(sf.mission_obj.obelisks_shattered, 3);
+        assert!(!sf.capital_phase_locked(), "Shattering 3 Obelisks must break Phase-1 lock");
+        assert_eq!(sf.boss_phase, 2);
+
+        // Phase 2: Axial Proton Beam charges (3s) then fires (4s)!
+        sf.mission_obj.beam_cycle_t = 18.0;
+        sf.step(1.0 / 30.0, &HashSet::new(), false, false);
+        assert!(sf.mission_obj.beam_charging, "Phase 2 must charge telegraphed Axial Proton Beam");
+
+        // Phase 3: Spawns 4 Sith Hull Repair Drones regenerating Centurion hull!
+        sf.boss_phase = 3;
+        sf.capital.hull = 2000.0;
+        sf.step(0.05, &HashSet::new(), false, false);
+        assert!(sf.mission_obj.repair_drones_spawned);
+        assert!(sf.capital.hull > 2000.0, "Active Repair Drones must regenerate Dreadnought hull");
+
+        // Phase 4: Exposes Ventral Hypermatter Reactor Core (2.0x Proton/Ion damage -> shatters Centurion!)
+        sf.boss_phase = 4;
+        sf.step(1.0 / 30.0, &HashSet::new(), false, false);
+        let core_idx = sf.mission_obj.nodes.iter().position(|n| n.alive && n.kind == MissionNodeKind::ExposedReactorCore).expect("Phase 4 must expose Ventral Reactor Core");
+        sf.damage_mission_node(core_idx, 500.0, true, true); // 500 * 2.0 = 1000 >= 950 HP!
+        assert!(sf.capital.destroyed, "Shattering Exposed Hypermatter Core with 2x Proton/Ion must destroy Centurion!");
     }
 }

@@ -62,9 +62,22 @@ impl Scripts {
 
 /// The definitions from the install's nwscript.nss (in its BIFs).
 pub fn definitions(game: &std::path::Path) -> Result<Definitions, String> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<std::path::PathBuf, Definitions>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = game.to_path_buf();
+    if let Ok(guard) = cache.lock()
+        && let Some(defs) = guard.get(&key)
+    {
+        return Ok(defs.clone());
+    }
     let install = tsl_formats::install::Install::open(game).map_err(|e| e.to_string())?;
     let source = install.bif_resource("nwscript", ResType(2009)).map_err(|e| e.to_string())?.ok_or("no nwscript.nss in the BIFs")?;
-    Definitions::parse(&String::from_utf8_lossy(&source))
+    let defs = Definitions::parse(&String::from_utf8_lossy(&source))?;
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, defs.clone());
+    }
+    Ok(defs)
 }
 
 /// An engine function's answer.
@@ -275,6 +288,13 @@ pub struct Runner {
     /// TestObjectVisible makes them in the game for the player's own creature and any
     /// party member. Off: only creatures `steer` set walk that way.
     pub steer_party: bool,
+    /// Monotonic generation bumped when any creature's steered/party-member flag changes,
+    /// letting `SimMaster::quick_walks` cache steered IDs per AI level without O(N^2) scans.
+    pub(crate) steered_gen: u64,
+    /// Cached `ranges.2da` `TrapRadius` (`PrimaryRange`) so walking steps don't re-parse 2DA tables.
+    pub(crate) trap_radius: Option<f32>,
+    /// Cached `appearance.2da` `DisableInjuredAnim` flag by `appearance_type`.
+    pub(crate) injured_anim_disabled: HashMap<u16, bool>,
     /// The encounters run (`encounters.rs`): they join the AI lists and spawn their creatures.
     /// Off by default, so the recorded replays keep the AI lists they were calibrated on.
     pub encounters: bool,
@@ -329,6 +349,9 @@ impl Runner {
             attack_log: None,
             transitions: Vec::new(),
             steer_party: STEER_PARTY,
+            steered_gen: 0,
+            trap_radius: None,
+            injured_anim_disabled: HashMap::new(),
             encounters: false,
             combat_script: std::env::var("TSL_SIM_COMBAT_SCRIPT").ok().map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")),
             input_hold: 0.0,
@@ -355,11 +378,27 @@ impl Runner {
         if name.is_empty() {
             return None;
         }
-        if crate::phase_a::run_custom_object_script(self, &name, self_object)
+        // Defer Visas Marr's `853NIH` Ravager cutscene (`k_align_movie`) until the Exile has
+        // arrived on Telos (`201tel` or any post-Peragus planetary hub). Reaching >= 75 LS /
+        // <= 25 DS during Peragus, Harbinger, or the initial `003ebo` hyperspace flight would
+        // otherwise yank the player out mid-cutscene and interrupt Kreia's `003ebo` intro.
+        // Leaving `000_Event_Movie == 0` ensures the cutscene triggers cleanly once on the very
+        // next alignment shift after reaching Telos.
+        if name == "k_align_movie" && !crate::load::has_arrived_on_telos(self) {
+            crate::module_change::note(
+                self,
+                "visas-gate: deferred k_align_movie (853NIH) until after Telos arrival".into(),
+            );
+            return Some(Ok(()));
+        }
+        if crate::disturbances::run_custom_object_script(self, &name, self_object, observer)
+            || crate::phase_a::run_custom_object_script(self, &name, self_object)
             || crate::phase_b::run_custom_object_script(self, &name, self_object)
             || crate::phase_c::run_custom_object_script(self, &name, self_object)
             || crate::phase_d::run_custom_object_script(self, &name, self_object)
             || crate::telos_ambush::run_custom_object_script(self, &name, self_object)
+            || crate::onderon_diplomat::run_custom_object_script(self, &name, self_object)
+            || crate::polar_vision::run_custom_object_script(self, &name, self_object)
         {
             return Some(Ok(()));
         }
@@ -678,10 +717,26 @@ impl Runner {
     /// (`perception::spawn_in`).
     pub fn spawn_in(&mut self, id: u32, heartbeat: bool, observer: &mut dyn Observer) {
         let now = self.server.clock.world_time().unwrap_or((0, 0));
-        let Some((spawn, beat, dead)) = self.creature_scripts(id) else { return };
-        let state = self.server.state_mut(id).clone();
-        let spawned = state.spawned;
+        if self.server.area.as_ref().and_then(|a| a.creature(tsl_world::ObjectId(id))).is_none() {
+            return;
+        }
+        let (spawned, last_heartbeat, heartbeat_interval) = {
+            let st = self.server.state_mut(id);
+            (st.spawned, st.last_heartbeat, st.heartbeat_interval)
+        };
+        let since = self.server.clock.since(last_heartbeat);
+        let due_heartbeat = (heartbeat && heartbeat_interval <= since) || !spawned;
+        let run_beat = due_heartbeat && (!spawned || last_heartbeat.1 != 0);
+        // Capture dead state before OnSpawn (preserving exact original order).
+        let dead = if run_beat { self.get_dead(id) } else { false };
         if !spawned {
+            let spawn = self
+                .server
+                .area
+                .as_ref()
+                .and_then(|a| a.creature(tsl_world::ObjectId(id)))
+                .map(|c| c.data.scripts[8].clone())
+                .unwrap_or_default();
             crate::creature_stats::scale_at_spawn(self, id);
             if let Some(area) = self.server.area.as_mut()
                 && let Some(crate::area::Thing::Creature(c)) = area.objects.get_mut(&tsl_world::ObjectId(id))
@@ -690,9 +745,15 @@ impl Runner {
             }
             self.run_script(&spawn, id, observer);
         }
-        let since = self.server.clock.since(state.last_heartbeat);
-        if (heartbeat && state.heartbeat_interval <= since) || !spawned {
-            if (!spawned || state.last_heartbeat.1 != 0) && !dead {
+        if due_heartbeat {
+            if run_beat && !dead {
+                let beat = self
+                    .server
+                    .area
+                    .as_ref()
+                    .and_then(|a| a.creature(tsl_world::ObjectId(id)))
+                    .map(|c| c.data.scripts[0].clone())
+                    .unwrap_or_default();
                 self.run_script(&beat, id, observer);
             }
             let (next, r) = tsl_nwscript::commands::random::rand_step(self.server.rand_seed);
@@ -740,9 +801,15 @@ impl Runner {
     /// simulation has them (app_frame.rs). The doors that finished swinging are committed after.
     pub fn frame(&mut self, elapsed_us: u64, observer: &mut dyn Observer) {
         self.server.dialogue.frames += 1;
+        let prof = crate::ai_update::walk_prof_enabled();
+        if prof {
+            crate::ai_update::walk_prof_reset();
+        }
+        let tf0 = prof.then(std::time::Instant::now);
         crate::client_update::real_time_passes(self, elapsed_us);
         crate::dialogue::close_finished(self, observer);
         tsl_app::mainloop::main_loop(&mut crate::app_frame::SimFrame::new(self, observer, elapsed_us));
+        let tf1 = prof.then(std::time::Instant::now);
         self.commit_doors();
         crate::vfx::sync_area(self);
         crate::action_log::watch(self);
@@ -762,6 +829,15 @@ impl Runner {
             self.server.pending_level_dlg = false;
             self.run_script(b"k_level_dlg", 0, observer);
         }
+        if let (Some(t0), Some(t1)) = (tf0, tf1) {
+            let f = self.server.dialogue.frames;
+            let ml_ms = (t1 - t0).as_secs_f64() * 1000.0;
+            if ml_ms > 3.0 || matches!(f, 20 | 50 | 100 | 150 | 200 | 300 | 350) {
+                let post_ms = t1.elapsed().as_secs_f64() * 1000.0;
+                let of_day = self.server.clock.since((0, 0));
+                crate::ai_update::walk_prof_dump(f, of_day, ml_ms, post_ms);
+            }
+        }
     }
 
     pub fn frame_paused(&mut self, elapsed_us: u64, observer: &mut dyn Observer) {
@@ -779,7 +855,18 @@ impl Runner {
     /// next level's start; the rest of this level waits for the next frame). Then the module's
     /// DoUpdate (its heartbeat every 6 s).
     pub fn update_state(&mut self, observer: &mut dyn Observer) {
-        let mut master = SimMaster { runner: self, observer, ticks: 0, level: usize::MAX, round: 0, updates: 0, first: None };
+        let mut master = SimMaster {
+            runner: self,
+            observer,
+            ticks: 0,
+            level: usize::MAX,
+            round: 0,
+            updates: 0,
+            first: None,
+            steered_level: usize::MAX,
+            steered_sig: (0, 0, 0),
+            steered_ids: Vec::new(),
+        };
         tsl_events::update::update_state(&mut master);
     }
 
@@ -829,6 +916,9 @@ pub struct SimMaster<'a> {
     round: usize,
     updates: usize,
     first: Option<u32>,
+    steered_level: usize,
+    steered_sig: (usize, usize, u64),
+    steered_ids: Vec<u32>,
 }
 
 impl tsl_events::update::AiMaster for SimMaster<'_> {
@@ -844,7 +934,42 @@ impl tsl_events::update::AiMaster for SimMaster<'_> {
     }
 
     fn quick_walks(&mut self, level: usize) {
-        crate::walk::quick_walks(self.runner, level, self.observer);
+        let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
+        let list_len = self.runner.server.ai.lists[level].len();
+        if list_len <= 8 {
+            crate::walk::quick_walks(self.runner, level, self.observer);
+        } else {
+            let sig = (list_len, self.runner.server.party.creatures.len(), self.runner.steered_gen);
+            if self.steered_level != level || self.steered_sig != sig {
+                self.steered_ids.clear();
+                for &id in &self.runner.server.ai.lists[level] {
+                    if self.runner.object_kind(id).is_some_and(|k| k > tsl_events::update::AREA_TYPE)
+                        && self.runner.creature_of(id).is_some()
+                        && self.runner.steered(id)
+                    {
+                        self.steered_ids.push(id);
+                    }
+                }
+                self.steered_level = level;
+                self.steered_sig = sig;
+            }
+            if !self.steered_ids.is_empty() {
+                let ids = std::mem::take(&mut self.steered_ids);
+                crate::walk::quick_walks_subset(self.runner, level, &ids, self.observer);
+                self.steered_ids = ids;
+                let after = (
+                    self.runner.server.ai.lists[level].len(),
+                    self.runner.server.party.creatures.len(),
+                    self.runner.steered_gen,
+                );
+                if after != self.steered_sig {
+                    self.steered_level = usize::MAX;
+                }
+            }
+        }
+        if let Some(t0) = t0 {
+            crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().qwalk_ns += t0.elapsed().as_nanos() as u64);
+        }
     }
 
     fn event_due(&mut self, now: (u32, u32)) -> bool {
@@ -894,15 +1019,45 @@ impl tsl_events::update::AiMaster for SimMaster<'_> {
         match self.runner.object_kind(id) {
             Some(kind::CREATURE) => self.runner.ai_update(id, self.observer),
             // CSWSPlaceable::AIUpdate: its heartbeat and its actions (placeable_update.rs).
-            Some(kind::PLACEABLE) => self.runner.placeable_ai_update(id, self.observer),
+            Some(kind::PLACEABLE) => {
+                let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
+                self.runner.placeable_ai_update(id, self.observer);
+                if let Some(t0) = t0 {
+                    crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().noncr_ns += t0.elapsed().as_nanos() as u64);
+                }
+            }
             // CSWSDoor::AIUpdate and CSWSTrigger::AIUpdate (object_life.rs): their heartbeats, a
             // trap's sight, their actions.
-            Some(kind::DOOR) => self.runner.door_ai_update(id, self.observer),
-            Some(kind::TRIGGER) => self.runner.trigger_ai_update(id, self.observer),
+            Some(kind::DOOR) => {
+                let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
+                self.runner.door_ai_update(id, self.observer);
+                if let Some(t0) = t0 {
+                    crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().noncr_ns += t0.elapsed().as_nanos() as u64);
+                }
+            }
+            Some(kind::TRIGGER) => {
+                let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
+                self.runner.trigger_ai_update(id, self.observer);
+                if let Some(t0) = t0 {
+                    crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().noncr_ns += t0.elapsed().as_nanos() as u64);
+                }
+            }
             // CSWSEncounter::AIUpdate (encounters.rs).
-            Some(kind::ENCOUNTER) => self.runner.encounter_ai_update(id, self.observer),
+            Some(kind::ENCOUNTER) => {
+                let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
+                self.runner.encounter_ai_update(id, self.observer);
+                if let Some(t0) = t0 {
+                    crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().noncr_ns += t0.elapsed().as_nanos() as u64);
+                }
+            }
             // CSWSAreaOfEffectObject::AIUpdate (aoe.rs).
-            Some(kind::AREA_OF_EFFECT) => self.runner.aoe_ai_update(id, self.observer),
+            Some(kind::AREA_OF_EFFECT) => {
+                let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
+                self.runner.aoe_ai_update(id, self.observer);
+                if let Some(t0) = t0 {
+                    crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().noncr_ns += t0.elapsed().as_nanos() as u64);
+                }
+            }
             _ => {}
         }
         self.updates += 1;
@@ -927,8 +1082,12 @@ impl tsl_events::update::AiMaster for SimMaster<'_> {
 
 impl SimMaster<'_> {
     fn deliver(&mut self, r: tsl_events::update::Record<Data>) {
+        let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
         let event = Event { day: r.day, time: r.time, caller: r.caller, object: r.object, kind: r.kind, data: r.data };
         self.runner.deliver(event, self.observer);
+        if let Some(t0) = t0 {
+            crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().events_ns += t0.elapsed().as_nanos() as u64);
+        }
     }
 }
 

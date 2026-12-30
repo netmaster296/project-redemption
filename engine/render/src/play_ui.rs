@@ -196,6 +196,17 @@ pub enum Clicked {
     Turned,
 }
 
+/// Saved pre-flashback context so leaving the walkable `154har` Command Ship Bridge restores the
+/// Exile cleanly to their exact original module, coordinates, facing, and equipped armor.
+#[derive(Clone, Debug)]
+struct MalachorReturnContext {
+    module: String,
+    pos: Vec3,
+    facing: f32,
+    saved_body: Option<tsl_world::Item>,
+    saved_party_npcs: Vec<i32>,
+}
+
 pub struct PlayUi {
     loading: Option<LoadingScreen>,
     /// The module the game is in (the save's loading screen shows its picture).
@@ -286,6 +297,61 @@ pub struct PlayUi {
     /// The movie paused the sound (PlayMovie with music 0:; the end request
     /// when it is over).
     movie_paused_sound: bool,
+    /// Queued Bink32-style Malachor V cinematic part (`Part1` before `154har`, `Part2` after order).
+    pending_malachor_cinematic: Option<crate::echo_map::MalachorPart>,
+    /// Currently playing Malachor V cinematic part on the viewer window.
+    malachor_takeover_active: Option<crate::echo_map::MalachorPart>,
+    /// True while travelling from Galaxy Map -> Part 1 Cinematic -> `154har` Command Ship Bridge.
+    malachor_bridge_pending: bool,
+    /// True while walking around the 3960 BBY Republic Command Ship Bridge (`154har`).
+    malachor_bridge_active: bool,
+    /// Set once the `154har` bridge arrival blast / klaxon / music sequence has been armed AFTER
+    /// `Sound::enter` finished and the loading screen cleared (prevents `Sound::enter`'s
+    /// `mixer.clear()` wipeout).
+    malachor_bridge_music_started: bool,
+    /// Elapsed seconds since control returned on `154har` for staging the arrival hull blast,
+    /// heavy camera shake, battle-station klaxons, and bridge music start (`None` once complete).
+    malachor_bridge_arrival_t: Option<f32>,
+    /// Stage counter (`0..=4`) for the one-shot `154har` bridge arrival sequence.
+    malachor_bridge_arrival_stage: u8,
+    /// Staggered countdowns (seconds) for ambient bridge computer telemetry/morse code & droid servos.
+    malachor_bridge_comp_sfx_t: f32,
+    malachor_bridge_droid_sfx_t: f32,
+    malachor_bridge_comms_t: f32,
+    malachor_bridge_comms_idx: usize,
+    malachor_bridge_comms_playing: bool,
+    malachor_bridge_sfx_idx: u32,
+    /// Set once the Bridge Navigation Officer opens the interactive bridge scene with his urgent crescent warning.
+    malachor_bridge_intro_spoken: bool,
+    /// Countdown (seconds) to the next periodic live deflector-shield hull impact while on deck.
+    malachor_bridge_hit_t: f32,
+    /// Pending module travel queued by the Malachor V flashback (`154har` on entry, return module on exit).
+    malachor_pending_transition: Option<Destination>,
+    /// Saved pre-flashback coordinates, module, and original Exile armor to restore cleanly on return.
+    malachor_return: Option<MalachorReturnContext>,
+    /// Set when returning from `154har` to restore the Exile's exact pre-flashback `(pos, facing)`.
+    malachor_restore_pos_on_arrive: bool,
+    /// Elevated overhead tactical zoom camera when passing the Awareness check at `pr_mal_holo`.
+    malachor_holo_cam: Option<Camera>,
+    /// Smooth zoom-in progress (`0.0..=1.0`) for `malachor_holo_cam`.
+    malachor_holo_zoom_t: f32,
+    /// Starting camera snapshot captured when `malachor_holo_cam` begins zooming in.
+    malachor_holo_zoom_start: Option<Camera>,
+    /// Player body/head/item instances temporarily hidden during `malachor_holo_cam` zoom so the
+    /// Exile's head/body never occludes the holotable tactical diagram.
+    malachor_holo_hidden_insts: Vec<usize>,
+    /// Set when returning to `003ebo` (Ebon Hawk Galaxy Map) right after Part 2 finishes so we play
+    /// the KOTOR II Force Insanity/Horror head-clutch animation (`0x278c`), recover, and pop up the
+    /// exact experience reflection message box!
+    malachor_aftermath_pending: bool,
+    /// Elapsed seconds in the post-Part-2 Ebon Hawk Galaxy Map Insanity/recovery sequence.
+    malachor_aftermath_t: Option<f32>,
+    /// Stage (`0` = arm horror anim, `1` = holding head in pain, `2` = upright recovery, `3` = message box shown).
+    malachor_aftermath_stage: u8,
+    /// Removed `154har` Peragus-era objects (`n_darthsion001`, `g_tresgencorp004`) to hide in `Scene`.
+    malachor_bridge_removed: Vec<u32>,
+    /// Non-Exile 3951 BBY party companions parked aft off-deck during the 3960 BBY flashback.
+    malachor_bridge_parked: Vec<u32>,
     /// --sound: the install, the module's lip files, the voice-over playing (its speaker and
     /// lip curve) and whether the sound's hooks are in.
     game: std::path::PathBuf,
@@ -322,8 +388,14 @@ pub struct PlayUi {
     dialog_click_skipped: bool,
     dialog_reply_gen: u64,
     dialog_down_gen: Option<u64>,
+    /// True if left mouse button went DOWN while an NPC spoken line was active (`is_message()`).
+    dialog_down_was_message: bool,
     /// Short debounce (seconds) between dialogue skip clicks so double-clicks cannot skip multiple lines (R2-10).
     dialog_skip_cooldown: f32,
+    /// Post-reply-arrival / post-skip guard (seconds) so skipping a line can NEVER auto-select Reply 1.
+    dialog_reply_guard_t: f32,
+    /// Opens Force Sight Galaxy Map (`ShowGalaxyMap(5)`) immediately upon arriving in `003ebo` (Ebon Hawk).
+    ebon_galaxy_open_on_arrive: bool,
     /// Status summary accumulator (alignment shift stingers, VFX, influence, and `statussummary_p` modal).
     summary: crate::gui_summary::Summary,
     /// Reusable `statussummary_p` modal panel, lazily constructed on first show.
@@ -417,6 +489,9 @@ pub struct PlayUi {
     /// True while Redeemed Action Combat is actively engaged with hostiles (suppresses vanilla
     /// turn-based combat queue, duplicate hostile reticles, and combat-key theft).
     redeemed_combat_engaged: bool,
+    /// Set whenever a menu or modal screen closes so party/area creature changes sync into `Scene`
+    /// and HUD immediately on the next frame (even while the game is paused).
+    party_sync_pending: bool,
     /// Pending live Redeemed Combat ON/OFF toggle requested from In-Game Options -> Mods.
     pending_redeemed_toggle: Option<bool>,
     /// Pending request from In-Game Options -> Redemption to open the Redemption settings menu.
@@ -531,6 +606,33 @@ impl PlayUi {
             death_last_ms: 0,
             movie_source: None,
             movie_paused_sound: false,
+            pending_malachor_cinematic: None,
+            malachor_takeover_active: None,
+            malachor_bridge_pending: false,
+            malachor_bridge_active: false,
+            malachor_bridge_music_started: false,
+            malachor_bridge_arrival_t: None,
+            malachor_bridge_arrival_stage: 0,
+            malachor_bridge_comp_sfx_t: 2.2,
+            malachor_bridge_droid_sfx_t: 3.6,
+            malachor_bridge_comms_t: 5.2,
+            malachor_bridge_comms_idx: 0,
+            malachor_bridge_comms_playing: false,
+            malachor_bridge_sfx_idx: 0,
+            malachor_bridge_intro_spoken: false,
+            malachor_bridge_hit_t: 14.5,
+            malachor_pending_transition: None,
+            malachor_return: None,
+            malachor_restore_pos_on_arrive: false,
+            malachor_holo_cam: None,
+            malachor_holo_zoom_t: 0.0,
+            malachor_holo_zoom_start: None,
+            malachor_holo_hidden_insts: Vec::new(),
+            malachor_aftermath_pending: false,
+            malachor_aftermath_t: None,
+            malachor_aftermath_stage: 0,
+            malachor_bridge_removed: Vec::new(),
+            malachor_bridge_parked: Vec::new(),
             game: game.to_path_buf(),
             lips: crate::lipsync::Lips::new(game, module),
             lip: None,
@@ -553,7 +655,10 @@ impl PlayUi {
             dialog_click_skipped: false,
             dialog_reply_gen: 0,
             dialog_down_gen: None,
+            dialog_down_was_message: false,
             dialog_skip_cooldown: 0.0,
+            dialog_reply_guard_t: 0.0,
+            ebon_galaxy_open_on_arrive: false,
             summary: Default::default(),
             summary_panel: None,
             summary_wait: 0.0,
@@ -600,6 +705,7 @@ impl PlayUi {
             hide_vanilla_hud: false,
             hide_vanilla_action_bar: false,
             redeemed_combat_engaged: false,
+            party_sync_pending: false,
             pending_redeemed_toggle: None,
             pending_open_redemption_menu: false,
         };
@@ -822,7 +928,7 @@ impl PlayUi {
         {
             self.player = Player { first_name, last_name, female, rules: std::mem::take(&mut self.player.rules), ..Player::default() };
         }
-        self.hud_shown.0 = vec![None, None, None];
+        self.hud_shown.0.clear();
         self.target = None;
         self.sync_area_map_to_server();
     }
@@ -842,7 +948,7 @@ impl PlayUi {
         {
             self.player = Player { first_name, last_name, female, rules: std::mem::take(&mut self.player.rules), ..Player::default() };
         }
-        self.hud_shown.0 = vec![None, None, None];
+        self.hud_shown.0.clear();
         self.target = None;
         self.sync_area_map_to_server();
     }
@@ -977,9 +1083,113 @@ impl PlayUi {
         }
     }
 
-    /// The conversation camera, while a conversation is up.
+    /// The conversation camera, while a conversation (or holoprojector zoom) is up.
     pub fn camera(&self) -> Option<&Camera> {
-        self.talk.as_ref().and_then(|t| t.camera.as_ref()).or(self.mg_camera.as_ref().filter(|_| self.minigame_on()))
+        self.malachor_holo_cam
+            .as_ref()
+            .or_else(|| self.talk.as_ref().and_then(|t| t.camera.as_ref()))
+            .or(self.mg_camera.as_ref().filter(|_| self.minigame_on()))
+    }
+
+    /// Clears the `pr_mal_holo` Awareness zoom-in camera and restores any hidden Exile instances.
+    fn clear_malachor_holo_zoom(&mut self, scene: Option<&mut Scene>) {
+        self.malachor_holo_cam = None;
+        self.malachor_holo_zoom_t = 0.0;
+        self.malachor_holo_zoom_start = None;
+        if let Some(sc) = scene {
+            for idx in self.malachor_holo_hidden_insts.drain(..) {
+                if let Some(inst) = sc.instances.get_mut(idx) {
+                    inst.hidden = false;
+                }
+            }
+        } else {
+            self.malachor_holo_hidden_insts.clear();
+        }
+    }
+
+    /// Syncs Revan's red-dashed projected flank & purple off-map actual vector on the `154har`
+    /// Malachor V holoprojector whenever `GLOBAL_MAL_PURGE != 0`, and drives the smooth elevated
+    /// tactical zoom-in camera while talking to `pr_mal_holo` with Awareness passed!
+    fn update_malachor_holo_zoom(&mut self, scene: &mut Scene, play: Option<&Play>, dt: f32) {
+        if !self.malachor_bridge_active {
+            if self.malachor_holo_cam.is_some() || !self.malachor_holo_hidden_insts.is_empty() {
+                self.clear_malachor_holo_zoom(Some(scene));
+            }
+            return;
+        }
+        let purge_spotted = tsl_sim::disturbances::get_global(
+            &self.sim.runner,
+            tsl_sim::disturbances::GLOBAL_MAL_PURGE,
+        ) != 0;
+        scene.set_malachor_revan_vectors_visible(purge_spotted);
+
+        let talking_holo = self
+            .talk
+            .as_ref()
+            .is_some_and(|t| t.resref.eq_ignore_ascii_case(tsl_sim::disturbances::MALACHOR_HOLO_DLG));
+        if !(talking_holo && purge_spotted) {
+            if self.malachor_holo_cam.is_some() || !self.malachor_holo_hidden_insts.is_empty() {
+                self.clear_malachor_holo_zoom(Some(scene));
+            }
+            return;
+        }
+
+        // Hide the Exile's body, head, and attached items cleanly while zoomed onto the holotable
+        // so the Exile never blocks the camera's elevated sightline to the map or off-map vector.
+        if self.malachor_holo_hidden_insts.is_empty()
+            && let Some(body) = play.and_then(|p| p.instance)
+        {
+            for idx in 0..scene.instances.len() {
+                let is_exile_part = idx == body
+                    || scene.instances[idx].attach.is_some_and(|(parent, _)| parent == body);
+                if is_exile_part && !scene.instances[idx].hidden {
+                    self.malachor_holo_hidden_insts.push(idx);
+                }
+            }
+        }
+        for &idx in &self.malachor_holo_hidden_insts {
+            if let Some(inst) = scene.instances.get_mut(idx) {
+                inst.hidden = true;
+            }
+        }
+
+        let target_eye = Vec3::new(33.92, 152.68, 3.68);
+        let target_look = Vec3::new(33.92, 155.32, 0.92);
+        let target_fov = 48.0_f32;
+        if self.malachor_holo_zoom_start.is_none() {
+            let start = self
+                .talk
+                .as_ref()
+                .and_then(|t| t.camera.clone())
+                .or_else(|| play.map(|p| p.camera(&Camera::new(target_eye, 90.0, -30.0))))
+                .unwrap_or_else(|| {
+                    let mut c = Camera::looking_at(target_eye, target_look);
+                    c.fov = target_fov;
+                    c
+                });
+            self.malachor_holo_zoom_start = Some(start);
+            self.malachor_holo_zoom_t = 0.0;
+        }
+        self.malachor_holo_zoom_t = (self.malachor_holo_zoom_t + dt.clamp(0.0, 0.1) * 1.85).min(1.0);
+        let t = self.malachor_holo_zoom_t;
+        let s = t * t * (3.0 - 2.0 * t);
+
+        let target_fwd = (target_look - target_eye).normalize_or_zero();
+        let cam = if let Some(start) = self.malachor_holo_zoom_start.as_ref()
+            && s < 0.999
+        {
+            let eye = start.position.lerp(target_eye, s);
+            let fwd = start.forward().lerp(target_fwd, s).normalize_or_zero();
+            let fwd = if fwd.length_squared() > 1e-4 { fwd } else { target_fwd };
+            let mut c = Camera::looking_at(eye, eye + fwd);
+            c.fov = start.fov + (target_fov - start.fov) * s;
+            c
+        } else {
+            let mut c = Camera::looking_at(target_eye, target_look);
+            c.fov = target_fov;
+            c
+        };
+        self.malachor_holo_cam = Some(cam);
     }
 
     // --- cutscenes ---------------------------------------------------------
@@ -1133,12 +1343,17 @@ impl PlayUi {
             .map(|(id, _, _)| id)
     }
 
-    /// Installs the StreamVoice existence probe whenever `--sound` is active, before any
-    /// initial conversation or `load_hold` runs (R2-04).
+    /// Installs the StreamVoice + custom Malachor drop-in WAV + StreamSounds existence probe
+    /// whenever `--sound` is active, before any initial conversation or `load_hold` runs (R2-04).
     fn ensure_voice_exists(&mut self) {
         if crate::ui_audio::active() && self.sim.runner.server.dialogue.voice_exists.is_none() {
             let files = std::cell::RefCell::new(tsl_audio::files::SoundFiles::new(&self.game));
-            self.sim.runner.server.dialogue.voice_exists = Some(std::rc::Rc::new(move |name| tsl_audio::voice::exists(&mut files.borrow_mut(), name)));
+            self.sim.runner.server.dialogue.voice_exists = Some(std::rc::Rc::new(move |name| {
+                let mut f = files.borrow_mut();
+                tsl_audio::voice::exists(&mut f, name)
+                    || tsl_render::resources::find_malachor_voice_wav(name).is_some()
+                    || f.stream_path(tsl_audio::files::Stream::Sounds, name, tsl_audio::files::WAV).is_some()
+            }));
         }
     }
 
@@ -1260,10 +1475,28 @@ impl PlayUi {
         }
     }
 
+    /// True when a world trigger should display the area-transition loading-zone prompt on approach:
+    /// covers standard linked triggers (`LinkedToModule`/`LinkedTo`), scripted click/enter transition
+    /// triggers (`003ebo` `tr_leave`, `261tel` `T0_262`), and Ebon Hawk landing-pad transition triggers
+    /// (`to_ebonhawk` / `newgeneric015.utt` on `301nar`, `201tel`, `401dxn`, `601dan`, `701kor`, which
+    /// have `Type = 1` and `TransitionDestin = "Ebon Hawk"` while paired with `to_ebonhawk_custom`).
+    pub(crate) fn is_area_transition_trigger(t: &tsl_world::Trigger) -> bool {
+        if t.is_transition == 0 {
+            return false;
+        }
+        let has_dest = t.transition_destination.strref != u32::MAX
+            || t.transition_destination.strings.iter().any(|(_, s)| !s.is_empty());
+        let has_link = !t.linked_to_module.is_empty() || !t.linked_to.is_empty();
+        let has_click = !t.scripts[6].is_empty() && !t.scripts[6].eq_ignore_ascii_case(b"default");
+        let has_enter = !t.scripts[1].is_empty() && !t.scripts[1].eq_ignore_ascii_case(b"default");
+        has_dest || has_link || has_click || has_enter
+    }
+
     fn update_areatrans(&mut self, play: Option<&Play>) {
-        let point_to_trigger_polygon_2d = |p: Vec2, pts: &[[u32; 3]]| -> f32 {
+        let point_to_trigger_polygon_2d = |p: Vec2, pts: &[[u32; 3]]| -> (f32, Vec2) {
             let mut inside = false;
             let mut min_sq = f32::INFINITY;
+            let mut nearest = p;
             let n = pts.len();
             for i in 0..n {
                 let a = Vec2::new(f32::from_bits(pts[i][0]), f32::from_bits(pts[i][1]));
@@ -1278,9 +1511,13 @@ impl PlayUi {
                 let len_sq = ab.length_squared();
                 let t = if len_sq > 1e-8 { ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0) } else { 0.0 };
                 let proj = a + ab * t;
-                min_sq = min_sq.min((p - proj).length_squared());
+                let sq = (p - proj).length_squared();
+                if sq < min_sq {
+                    min_sq = sq;
+                    nearest = proj;
+                }
             }
-            if inside { 0.0 } else { min_sq.sqrt() }
+            if inside { (0.0, p) } else { (min_sq.sqrt(), nearest) }
         };
         if !self.in_scene() || self.shown.captures() || self.summary_captures() || self.death_captures() || self.minigame_on() {
             self.areatrans_visible = false;
@@ -1314,25 +1551,21 @@ impl PlayUi {
         for &id in &area.list {
             let Some(thing) = area.get(id) else { continue };
             match thing {
-                tsl_sim::Thing::Trigger(t)
-                    if t.is_transition != 0
-                        && (!t.linked_to_module.is_empty()
-                            || !t.linked_to.is_empty()
-                            || (!t.scripts[6].is_empty() && !t.scripts[6].eq_ignore_ascii_case(b"default"))) =>
-                {
+                tsl_sim::Thing::Trigger(t) if Self::is_area_transition_trigger(t) => {
                     let center = if t.points.is_empty() {
                         Vec3::from(t.object.position())
                     } else {
                         let sum = t.points.iter().fold(Vec3::ZERO, |acc, pt| acc + Vec3::new(f32::from_bits(pt[0]), f32::from_bits(pt[1]), f32::from_bits(pt[2])));
                         sum / (t.points.len() as f32)
                     };
-                    let d = (center - pos).truncate();
-                    let dist = if t.points.len() >= 3 {
-                        point_to_trigger_polygon_2d(pos.truncate(), &t.points)
+                    let (dist, to_edge) = if t.points.len() >= 3 {
+                        let (dist, nearest) = point_to_trigger_polygon_2d(pos.truncate(), &t.points);
+                        (dist, nearest - pos.truncate())
                     } else {
-                        d.length()
+                        let delta = (center - pos).truncate();
+                        (delta.length(), delta)
                     };
-                    let in_front = dist <= 1.65 || (dist <= 2.75 && d.normalize_or_zero().dot(facing) > 0.55);
+                    let in_front = dist <= 2.25 || (dist <= 3.75 && to_edge.normalize_or_zero().dot(facing) > 0.45);
                     if in_front && best.as_ref().is_none_or(|b| dist < b.0) {
                         let mut name = loc_text(&t.transition_destination, b"");
                         if name.is_empty() {
@@ -1564,10 +1797,12 @@ impl PlayUi {
             println!("ui: conversation started: {} with {name} (owner {owner:#x})", view.resref);
             if self.talk.is_none() {
                 tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Duck(true));
-                if let Some(track) = dlg.as_ref().map(|d| {
-                    let end = d.ambient_track.iter().position(|&b| b == 0).unwrap_or(d.ambient_track.len());
-                    String::from_utf8_lossy(&d.ambient_track[..end]).trim().to_ascii_lowercase()
-                }).filter(|s| !s.is_empty()) {
+                if !self.malachor_bridge_active
+                    && let Some(track) = dlg.as_ref().map(|d| {
+                        let end = d.ambient_track.iter().position(|&b| b == 0).unwrap_or(d.ambient_track.len());
+                        String::from_utf8_lossy(&d.ambient_track[..end]).trim().to_ascii_lowercase()
+                    }).filter(|s| !s.is_empty())
+                {
                     tsl_render::sound_calls::push(tsl_render::sound_calls::Call::DialogAmbient(Some(track)));
                 }
             }
@@ -1703,8 +1938,9 @@ impl PlayUi {
     /// window was not told of before the next area was loaded: the animations' reset has no creature left to run on, and
     /// the new scene's must not take it). The music's duck comes off either way: the server's dialog is deleted with its
     /// module, and CSWSDialog's destructor unducks.
-    fn close_talk(&mut self, scene: Option<&mut Scene>) -> Res<()> {
+    fn close_talk(&mut self, mut scene: Option<&mut Scene>) -> Res<()> {
         let Some(t) = self.talk.take() else { return Ok(()) };
+        self.clear_malachor_holo_zoom(scene.as_deref_mut());
         self.sim.runner.server.dialogue.client.anim_playing = false;
         // CloseDialog's first call: CClientExoApp::DisableVideoEffect, whatever the conversation or a script
         // turned on (a placed camera's CamVidEffect -1 is EnableVideoEffect(0), the security camera).
@@ -1837,8 +2073,16 @@ impl PlayUi {
 
     fn entry_arrives(&mut self, entry: u32, g: &tsl_dialogue::EntryGui, scene: &mut Scene, play: Option<&mut Play>) {
         self.dialog_reply_gen = self.dialog_reply_gen.wrapping_add(1);
+        self.dialog_down_was_message = false;
         let name = dialogue::display_name(&mut self.sim.runner, g.speaker);
-        println!("ui: entry {entry} {name}: {}", tsl_dialogue::text::display(&g.text).trim());
+        let disp = tsl_dialogue::text::display(&g.text);
+        self.log_dialog_input(&format!(
+            "entry_arrives entry={entry} speaker={name:?} gen={} no_vo={} text={:?}",
+            self.dialog_reply_gen,
+            g.no_vo,
+            disp.trim().chars().take(72).collect::<String>()
+        ));
+        println!("ui: entry {entry} {name}: {}", disp.trim());
         if self.dialog.is_computer() {
             let skills = self.computer_skills();
             self.dialog.set_skills(skills);
@@ -1888,6 +2132,14 @@ impl PlayUi {
     /// client itself, any other list shown with the talkers and, in a camera dialog, the first row's looks.
     fn reply_list_arrives(&mut self, g: &tsl_dialogue::RepliesGui, scene: &mut Scene, play: Option<&mut Play>) {
         self.dialog_reply_gen = self.dialog_reply_gen.wrapping_add(1);
+        // Arm a 450 ms safety guard whenever new replies appear so a late skip click or Space
+        // tap right as an NPC finishes speaking can NEVER accidentally select Reply 1!
+        self.dialog_reply_guard_t = 0.45;
+        self.log_dialog_input(&format!(
+            "reply_list_arrives count={} gen={} guard_ms=450",
+            g.rows.len(),
+            self.dialog_reply_gen
+        ));
         if self.dialog.is_computer() {
             let skills = self.computer_skills();
             self.dialog.set_skills(skills);
@@ -2110,18 +2362,57 @@ impl PlayUi {
     /// the server's ReplyDialog (dialog_update.rs). virtual method calls UpdateDialog at once; here the frame's
     /// (MainLoop's, `update_conversation`) makes that call: the window's key and mouse handlers do not hold the scene
     /// the host needs, and nothing runs between the two.
+    /// Appends a timestamped dialogue input diagnostic line to stdout and `logs/malachor_dialog_input.log`
+    /// so every skip, guard block, click, key press, and reply pick is 100% auditable.
+    fn log_dialog_input(&self, msg: &str) {
+        let line = format!(
+            "[DIALOG-INPUT t={}ms mod={} msg={} gen={} skip_cd={:.0}ms reply_guard={:.0}ms] {msg}",
+            self.clock.ms(),
+            self.module,
+            self.dialog.is_message(),
+            self.dialog_reply_gen,
+            self.dialog_skip_cooldown * 1000.0,
+            self.dialog_reply_guard_t * 1000.0,
+        );
+        println!("{line}");
+        if let Ok(cwd) = std::env::current_dir() {
+            let log_dir = cwd.join("logs");
+            let _ = std::fs::create_dir_all(&log_dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_dir.join("malachor_dialog_input.log"))
+            {
+                use std::io::Write;
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+
     fn pick(&mut self, i: usize) {
-        let Some(t) = self.talk.as_mut() else { return };
+        let Some(owner) = self.talk.as_ref().map(|t| t.owner) else { return };
         if self.dialog.is_message() {
+            self.log_dialog_input("ACTION=skip_spoken_line -> arming skip_cd=280ms reply_guard=450ms block_0xb5=750ms");
             println!("ui: skip (accept during the line)");
-            dialogue::skip(&mut self.sim.runner, t.owner);
-            self.dialog_skip_cooldown = 0.25;
+            dialogue::skip(&mut self.sim.runner, owner);
+            self.dialog_skip_cooldown = 0.28;
+            self.dialog_reply_guard_t = 0.45;
             self.input_blocks.hold(0xb5, 750);
             return;
         }
         let count = self.dialog.reply_count();
-        t.gui.queue_selection(i as u32, count as u32, 1);
-        self.dialog_skip_cooldown = 0.25;
+        let reply_preview = self
+            .talk
+            .as_ref()
+            .and_then(|t| t.panel.texts.get(i))
+            .map(|b| b.trim().chars().take(64).collect::<String>())
+            .unwrap_or_default();
+        self.log_dialog_input(&format!("ACTION=pick_reply row={}/{} text={reply_preview:?}", i + 1, count));
+        if let Some(t) = self.talk.as_mut() {
+            t.gui.queue_selection(i as u32, count as u32, 1);
+        }
+        self.dialog_skip_cooldown = 0.28;
+        self.dialog_reply_guard_t = 0.45;
         self.input_blocks.hold(0xb5, 750);
         println!("ui: reply row {} of {count} queued (virtual method:; UpdateDialog hands it on)", i + 1);
     }
@@ -2156,6 +2447,11 @@ impl PlayUi {
         if down {
             self.dialog_click_skipped = false;
             self.dialog_down_gen = Some(self.dialog_reply_gen);
+            self.dialog_down_was_message = self.dialog.is_message();
+            self.log_dialog_input(&format!(
+                "mouse_down xy=({},{}) down_was_msg={}",
+                self.mouse.0, self.mouse.1, self.dialog_down_was_message
+            ));
             if let Some(c) = self.world.r32(m + manager::HOVER).ok().filter(|&c| c != 0) {
                 // Only invoke V_LMOUSE_DOWN on LB_REPLIES when dragging its scrollbar; calling it
                 // on a reply row triggers CSWGuiListBox::CaptureMouse, which causes listbox_drag
@@ -2181,23 +2477,32 @@ impl PlayUi {
             let _ = self.dialog.mouse_moved(&mut self.world);
         }
         let down_gen = self.dialog_down_gen.take();
-        if down_gen != Some(self.dialog_reply_gen) {
-            return;
-        }
+        let down_was_msg = std::mem::take(&mut self.dialog_down_was_message);
         if !self.dialog.is_computer() && self.dialog.is_message() {
             if self.dialog_skip_cooldown > 0.0 {
+                self.log_dialog_input("mouse_up BLOCKED (skip_cooldown active during message)");
                 return;
             }
+            self.log_dialog_input(&format!("mouse_up -> skip_message xy=({},{})", self.mouse.0, self.mouse.1));
             println!("ui: conversation left button release at {},{}: event 0x1f9 to the window", self.mouse.0, self.mouse.1);
             self.input(gui_dialog::EV_LEFT_DOWN);
-            self.dialog_skip_cooldown = 0.25;
             return;
         }
-        if self.dialog.is_computer() && self.dialog_skip_cooldown > 0.0 && self.dialog.is_message() {
+        if down_was_msg {
+            self.log_dialog_input("mouse_up BLOCKED (mouse_down began during spoken message; refusing to auto-pick reply)");
+            return;
+        }
+        if down_gen != Some(self.dialog_reply_gen) {
+            self.log_dialog_input(&format!("mouse_up BLOCKED (gen mismatch: down_gen={down_gen:?} != cur={})", self.dialog_reply_gen));
+            return;
+        }
+        if self.dialog_skip_cooldown > 0.0 || self.dialog_reply_guard_t > 0.0 {
+            self.log_dialog_input("mouse_up BLOCKED (post-skip/reply-arrival guard active; refusing accidental reply pick)");
             return;
         }
         let Some(c) = self.world.r32(m + manager::HOVER).ok().filter(|&c| c != 0) else {
             if self.talk.is_some() {
+                self.log_dialog_input(&format!("mouse_up ignored (no hover control at {},{})", self.mouse.0, self.mouse.1));
                 println!("ui: conversation click at {},{}: no control of the window is under the mouse, nothing picked (a line is up: {})", self.mouse.0, self.mouse.1, self.dialog.is_message());
             }
             return;
@@ -2244,15 +2549,42 @@ impl PlayUi {
         self.after_menu();
     }
 
+    /// Switches the active controlled party leader to whoever was selected inside the menu when it
+    /// closes (matching vanilla KOTOR II's `ChangeCharacterToNextLivingPartyMember` behavior so
+    /// switching from Kreia -> Exile in the menu leaves you playing as Exile upon closing!).
+    fn sync_leader_from_menu(&mut self, target_id: u32) {
+        if target_id == INVALID || target_id == self.sim.runner.server.party.controlled_creature() {
+            return;
+        }
+        let alive = self.sim.runner.creature_of(target_id).is_some_and(|c| {
+            c.data.object.current_hit_points() > 0 && c.data.effect_fields.ai_state != 0
+        });
+        if !alive {
+            return;
+        }
+        let party = crate::menu_data::party(&self.sim.runner);
+        if let Some(slot) = party.iter().position(|&id| id == target_id)
+            && slot != 0
+        {
+            for line in self.input.party_switch(&mut self.sim, Some(slot)) {
+                println!("{line}");
+            }
+        }
+    }
+
     /// The menu's log printed; the HUD back once it has closed (and the party it shows read
     /// again: the party selection may have changed it).
     fn after_menu(&mut self) {
         self.print_menu();
         self.take_menu_requests();
         if !self.menu.is_open() {
+            if let Some(target_id) = self.menu.take_closed_member() {
+                self.sync_leader_from_menu(target_id);
+            }
             self.clear_gui_capture();
             let _ = self.show_hud(true);
-            self.hud_shown.0 = vec![None, None, None];
+            self.hud_shown.0.clear();
+            self.party_sync_pending = true;
         }
     }
 
@@ -2564,12 +2896,94 @@ impl PlayUi {
         self.after_trade();
     }
 
+    /// Polls `PR_MAL_PT2_GO` / `PR_MAL_LEAVE` while walking on the `154har` Command Ship Bridge;
+    /// once Bao-Dur's order (or early exit) finishes, stops custom bridge music, restores the Exile's
+    /// original armor, queues Part 2 Cinematic (on order), and travels seamlessly back to 3951 BBY!
+    fn poll_malachor_bridge_exit(&mut self) {
+        if !self.malachor_bridge_active || self.talk.is_some() {
+            return;
+        }
+        let pt2 = tsl_sim::disturbances::take_malachor_pt2_trigger(&mut self.sim.runner);
+        let leave = !pt2 && tsl_sim::disturbances::take_malachor_leave_trigger(&mut self.sim.runner);
+        if !pt2 && !leave {
+            return;
+        }
+        self.malachor_bridge_active = false;
+        self.malachor_bridge_music_started = false;
+        self.malachor_bridge_arrival_t = None;
+        self.malachor_bridge_arrival_stage = 0;
+        self.malachor_bridge_comp_sfx_t = 2.2;
+        self.malachor_bridge_droid_sfx_t = 3.6;
+        self.malachor_bridge_comms_t = 5.2;
+        self.malachor_bridge_comms_playing = false;
+        self.malachor_bridge_intro_spoken = false;
+        self.malachor_bridge_hit_t = 14.5;
+        self.clear_malachor_holo_zoom(None);
+        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CutsceneSilence);
+        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CustomChatter(None));
+        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CustomMusic(None));
+        if let Some(ctx) = self.malachor_return.as_mut() {
+            if pt2 {
+                // Queue Part 2 Collapse directly back to the Ebon Hawk (`003ebo`) Galaxy Map
+                // aftermath (leaving the Force-severance reveal for the Enclave!).
+                ctx.module = "003ebo".to_string();
+                ctx.pos = Vec3::new(47.64, 45.06, 1.80);
+                ctx.facing = 0.56;
+                self.pending_malachor_cinematic = Some(crate::echo_map::MalachorPart::Part2);
+                println!("ui: Malachor V activation order given -> queueing Part 2 Collapse -> Ebon Hawk (`003ebo`) Galaxy Map");
+            } else {
+                let saved_body = ctx.saved_body.take();
+                tsl_sim::disturbances::restore_exile_bridge_wardrobe(&mut self.sim.runner, saved_body);
+                self.sim.player_redraw = true;
+                let ret_mod = ctx.module.clone();
+                self.malachor_restore_pos_on_arrive = true;
+                self.malachor_aftermath_pending = false;
+                self.malachor_pending_transition = Some(Destination { module: ret_mod.clone(), tag: Vec::new() });
+                println!("ui: stepping out of Malachor V memory -> returning cleanly to {ret_mod}");
+            }
+        }
+    }
+
     /// The screen's log printed; the HUD back once it has closed.
     fn after_trade(&mut self) {
         self.print_trade();
+        if self.trade.take_malachor_echo_event() {
+            // Save pre-flashback coordinates & module so the Exile returns cleanly after Part 2.
+            let (pos, facing) = self
+                .sim
+                .runner
+                .creature_of(self.sim.pc)
+                .map(|c| {
+                    let p = Vec3::from(c.data.object.position.map(f32::from_bits));
+                    let o = c.data.object.orientation.map(f32::from_bits);
+                    (p, o[1].atan2(o[0]))
+                })
+                .unwrap_or((Vec3::ZERO, 0.0));
+            self.malachor_return = Some(MalachorReturnContext {
+                module: self.module.clone(),
+                pos,
+                facing,
+                saved_body: None,
+                saved_party_npcs: Vec::new(),
+            });
+            self.malachor_bridge_pending = true;
+            self.malachor_restore_pos_on_arrive = false;
+            self.pending_malachor_cinematic = Some(crate::echo_map::MalachorPart::Part1);
+            // Silence the origin area's music (e.g. `301nar` Nar Shaddaa) & ambience immediately!
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CutsceneSilence);
+            self.malachor_pending_transition = Some(Destination {
+                module: tsl_sim::disturbances::MALACHOR_BRIDGE_MODULE.to_string(),
+                tag: Vec::new(),
+            });
+            println!(
+                "ui: Malachor V Force Echo triggered -> queueing Part 1 Cinematic & walkable 154har Command Ship Bridge (return: {})",
+                self.module
+            );
+        }
         if !self.trade.is_open() {
             let _ = self.show_hud(true);
-            self.hud_shown.0 = vec![None, None, None];
+            self.hud_shown.0.clear();
+            self.party_sync_pending = true;
         }
     }
 
@@ -2733,7 +3147,12 @@ impl PlayUi {
             self.after_trade();
         } else if let Some(name) = what.strip_prefix("key:") {
             let key = crate::gui::key_named(name).ok_or_else(|| format!("--drive trade=key:{name}: no such key"))?;
-            let event = gui_menu::menu_event(key).ok_or_else(|| format!("--drive trade=key:{name}: no input event"))?;
+            let event = if key == KeyCode::KeyF && self.trade.is_galaxy_open() {
+                Some(crate::gui_galaxy::EV_FORCE_SIGHT_TOGGLE)
+            } else {
+                gui_menu::menu_event(key)
+            }
+            .ok_or_else(|| format!("--drive trade=key:{name}: no input event"))?;
             self.trade_input(event);
         } else {
             return Err(format!("--drive trade={what}: click:TAG or key:NAME"));
@@ -2766,7 +3185,7 @@ impl PlayUi {
         }
         if !self.pazaak.is_open() {
             let _ = self.show_hud(true);
-            self.hud_shown.0 = vec![None, None, None];
+            self.hud_shown.0.clear();
         }
     }
 
@@ -3085,7 +3504,9 @@ impl PlayUi {
 
     fn hover_with(&mut self, scene: &Scene, camera: &Camera, play: &Play) {
         if !self.mouse_seen {
-            self.input.passive(&self.sim, play);
+            if !self.hide_vanilla_hud {
+                self.input.passive(&self.sim, play);
+            }
             return;
         }
         let gui = if self.hide_vanilla_hud && self.in_scene() {
@@ -3179,6 +3600,19 @@ impl PlayUi {
                     return true;
                 }
                 ev::DEFAULT_ACTION => {
+                    if self.hide_vanilla_hud {
+                        // In Redeemed HUD mode, vanilla target brackets are hidden and `clicks.target`
+                        // can point to a stale/distant/off-screen object. Gamepad `A` (`0x27` -> `KeyR`)
+                        // must ONLY activate a live, visible, in-reach `best_interactable` (matching
+                        // the diegetic `[A]` prompt) — never firing a stale off-screen target that
+                        // walks or teleports the player away!
+                        if self.best_interactable(play).is_some()
+                            && let Some(line) = self.use_door_ahead(play)
+                        {
+                            println!("ui: {line}");
+                        }
+                        return true;
+                    }
                     self.input.default_action(&mut self.sim);
                     return true;
                 }
@@ -3313,7 +3747,11 @@ impl PlayUi {
     /// steps (tools/slice.sh): E talks to the creature ahead, Tab cycles the creatures within
     /// 20 m nearest first. Not the game's keys (E is SelectNext, Tab ChangeChar).
     pub fn in_scene(&self) -> bool {
-        !self.menu.is_open() && !self.trade.is_open() && !self.pazaak.is_open() && self.talk.is_none()
+        !self.menu.is_open()
+            && !self.trade.is_open()
+            && !self.pazaak.is_open()
+            && self.talk.is_none()
+            && self.malachor_aftermath_t.is_none()
     }
 
     pub fn activate_slot(&mut self, target: bool, slot: usize) {
@@ -3579,6 +4017,14 @@ impl PlayUi {
         for (kind, value) in std::mem::take(&mut self.sim.runner.server.summary_events) {
             self.summary.add_event(kind, value);
         }
+        let received = std::mem::take(&mut self.sim.runner.server.summary_received);
+        if (self.summary.flags & crate::gui_summary::F_RECEIVED) != 0 {
+            for name in received {
+                if !name.is_empty() {
+                    self.summary.received.push(name);
+                }
+            }
+        }
         let dialog_active = self.sim.runner.server.dialogue.gui_state != 0;
         let fading = self.sim.runner.server.cutscene.fade_panel && !self.sim.runner.server.cutscene.fade.is_done();
         if !dialog_active
@@ -3597,6 +4043,12 @@ impl PlayUi {
             || dialog_active
             || fading
             || self.movie_source.is_some()
+            || self.pending_malachor_cinematic.is_some()
+            || self.malachor_takeover_active.is_some()
+            || self.malachor_aftermath_pending
+            || self.malachor_aftermath_t.is_some()
+            || self.malachor_pending_transition.is_some()
+            || self.malachor_restore_pos_on_arrive
             || self.death_captures()
             || self.shown.captures()
             || self.summary_captures()
@@ -3692,6 +4144,7 @@ impl PlayUi {
             }
         }
         let effects = self.summary.flush(ctx.leader_in_area);
+        self.summary.received.clear();
         self.apply_summary_effects(effects, Some(scene), play);
     }
 
@@ -3949,8 +4402,8 @@ impl PlayUi {
             } else {
                 Vec::new()
             }
-        } else if self.death.is_some() {
-            // hid every panel at the game over: no HUD.
+        } else if self.death.is_some() || self.malachor_aftermath_t.is_some() {
+            // Cinema mode / game over: suppress all HUD panels, minimap, hotbars, portrait & reticles.
             Vec::new()
         } else {
             // virtual method's drawing: the minimap, the panel, the target menu, the floating texts.
@@ -5351,7 +5804,9 @@ impl PlayUi {
         // When in-game `--sound` (`sound_calls::enabled`) is running, `Sound` owns continuous
         // module music straight through the loading screen and past confirmation so music never
         // double-plays or resets when the loading screen is dismissed.
-        let load_music = show.music && !tsl_render::sound_calls::enabled();
+        let load_music = show.music
+            && !tsl_render::sound_calls::enabled()
+            && !(self.malachor_bridge_pending && module.eq_ignore_ascii_case("154har"));
         match crate::gui_load::build_with(&mut self.world, module, Some(show), 0) {
             Ok((panels, controls)) => {
                 self.loading = Some(LoadingScreen { panels, controls, module: module.to_string(), saving: show.saving, music: load_music, waiting: false, timer: Default::default(), since_ms: self.clock.ms() });
@@ -5608,6 +6063,37 @@ impl PlayUi {
             }
         };
 
+        // Never pick an interactable behind a solid room wall or closed door! Pull the ray endpoint
+        // slightly toward the player (up to 0.35 m) so wall-mounted consoles stay clear while
+        // objects in adjacent rooms or behind closed doors are strictly rejected.
+        let has_interact_los = |pos: Vec3, dist: f32, delta: Vec2, ignore_door: Option<u32>| -> bool {
+            if dist <= 0.45 {
+                return true;
+            }
+            let pull = 0.35f32.min(dist * 0.45);
+            let dir = delta / dist;
+            let to_xy = Vec2::new(pos.x - dir.x * pull, pos.y - dir.y * pull);
+            let from_los = [at.x, at.y, at.z + 1.2];
+            let to_los = [to_xy.x, to_xy.y, (pos.z + 0.8).clamp(at.z + 0.4, at.z + 1.6)];
+            if area.walkmesh.clear_line_of_sight(from_los, to_los).is_ok_and(|r| r.is_err()) {
+                return false;
+            }
+            let ign = ignore_door.map(|d| [d]);
+            let ign_slice: &[u32] = ign.as_ref().map_or(&[], |a| a.as_slice());
+            let blocked_by_door = tsl_walkmesh::door_in_the_way(
+                area,
+                [at.x, at.y, at.z],
+                [to_xy.x, to_xy.y, at.z],
+                at.z.min(pos.z) - 0.1,
+                at.z.max(pos.z) + 1.8,
+                0.10,
+                ign_slice,
+            )
+            .unwrap_or(None)
+            .is_some();
+            !blocked_by_door
+        };
+
         for &id in &area.list {
             if id.0 == pc {
                 continue;
@@ -5631,7 +6117,10 @@ impl PlayUi {
                         continue;
                     }
                     let dot = if dist > 0.05 { delta.normalize().dot(fwd) } else { 1.0 };
-                    if dist > 2.2 && dot < 0.15 {
+                    if (dist > 0.85 && dot < -0.15) || (dist > 2.2 && dot < 0.15) {
+                        continue;
+                    }
+                    if !has_interact_los(pos, dist, delta, None) {
                         continue;
                     }
                     let verb = if p.has_inventory != 0 {
@@ -5678,7 +6167,10 @@ impl PlayUi {
                     let dot = if dist > 0.05 { delta.normalize().dot(fwd) } else { 1.0 };
                     let open = d.current_open_state != tsl_sim::door::CLOSED;
                     let (score, verb) = if !open {
-                        if dist > 3.2 || (dist > 1.6 && dot < 0.10) {
+                        if dist > 3.2 || (dist > 0.85 && dot < -0.15) || (dist > 1.6 && dot < 0.10) {
+                            continue;
+                        }
+                        if !has_interact_los(pos, dist, delta, Some(id.0)) {
                             continue;
                         }
                         let door_verb = if self.hide_vanilla_hud && crate::play_input::PlayInput::can_security_unlock(&self.sim, id.0) {
@@ -5689,6 +6181,9 @@ impl PlayUi {
                         (dist - dot * 0.85 + 0.10, door_verb)
                     } else {
                         if dist > 2.6 || dot < 0.45 {
+                            continue;
+                        }
+                        if !has_interact_los(pos, dist, delta, Some(id.0)) {
                             continue;
                         }
                         (dist - dot * 0.85 + 1.80, "CLOSE")
@@ -5728,7 +6223,10 @@ impl PlayUi {
                         continue;
                     }
                     let dot = if dist > 0.05 { delta.normalize().dot(fwd) } else { 1.0 };
-                    if dist > 2.0 && dot < 0.15 {
+                    if (dist > 0.85 && dot < -0.15) || (dist > 2.0 && dot < 0.15) {
+                        continue;
+                    }
+                    if !has_interact_los(pos, dist, delta, None) {
                         continue;
                     }
                     let name = self.creature_interact_name(&c.data);
@@ -5770,7 +6268,10 @@ impl PlayUi {
                         continue;
                     };
                     let dot = if dist > 0.05 { delta.normalize().dot(fwd) } else { 1.0 };
-                    if dist > 2.2 && dot < 0.25 {
+                    if (dist > 0.85 && dot < -0.15) || (dist > 2.2 && dot < 0.25) {
+                        continue;
+                    }
+                    if !has_interact_los(center, dist, delta, None) {
                         continue;
                     }
                     let verb = if tag_lower.contains("leave") || tag_lower.contains("exit") {
@@ -5802,7 +6303,33 @@ impl PlayUi {
     /// (PlayMovie, PlayMovieQueue, StartNewModule's load movies) is logged and reported over at
     /// once, as a player skipping each would end it (the load movies' WaitForMovie(1) unpauses
     /// the world timer they paused; a script's movie moves the clock on by nothing).
+    /// Completes the Malachor V Part 2 collapse cinematic by restoring the Exile's pre-flashback
+    /// wardrobe and transitioning directly back to the Ebon Hawk (`003ebo`) Galaxy Map for the
+    /// silent aftermath reflection (leaving the Force-severance reveal for the Enclave).
+    fn finish_malachor_part2_to_ebon_hawk(&mut self) {
+        self.input.clicks.target = tsl_render::pick::INVALID;
+        self.input.clicks.hovered = tsl_render::pick::INVALID;
+        if let Some(ctx) = self.malachor_return.as_mut() {
+            let saved_body = ctx.saved_body.take();
+            tsl_sim::disturbances::restore_exile_bridge_wardrobe(&mut self.sim.runner, saved_body);
+            self.sim.player_redraw = true;
+        }
+        self.malachor_restore_pos_on_arrive = true;
+        self.malachor_aftermath_pending = true;
+        self.malachor_pending_transition = Some(Destination {
+            module: "003ebo".to_string(),
+            tag: Vec::new(),
+        });
+        println!("ui: Malachor V Part 2 complete -> returning directly to Ebon Hawk (`003ebo`) Galaxy Map");
+    }
+
     pub fn headless_movies(&mut self) {
+        if let Some(part) = self.pending_malachor_cinematic.take() {
+            println!("movies: Malachor V Force Echo {part:?} (headless: skipped -> proceeding to module handoff)");
+            if part == crate::echo_map::MalachorPart::Part2 {
+                self.finish_malachor_part2_to_ebon_hawk();
+            }
+        }
         let server = &mut self.sim.runner.server;
         while let Some(request) = server.movies.take() {
             let shown = std::mem::take(&mut server.movies.shown);
@@ -5851,6 +6378,7 @@ impl Overlay for PlayUi {
         if !active {
             self.redeemed_combat_engaged = false;
             self.sim.redeemed_good_buffs = 0;
+            self.sim.redeemed_good_buffs_by_id.clear();
             self.hud_state.set_redeemed_chrome(false, false);
         } else {
             self.hud_state.set_redeemed_chrome(true, self.redeemed_combat_engaged);
@@ -5867,9 +6395,27 @@ impl Overlay for PlayUi {
         self.sim.redeemed_good_buffs = if self.sim.redeemed_live_active { count } else { 0 };
     }
 
-    fn sync_pc_vitals(&mut self, hp: i16, fp: i16) {
+    fn set_redeemed_buff_counts_by_id(&mut self, counts: &[(u32, u8)]) {
+        self.sim.redeemed_good_buffs_by_id.clear();
+        if self.sim.redeemed_live_active {
+            for &(sim_id, count) in counts {
+                if count > 0 {
+                    self.sim.redeemed_good_buffs_by_id.insert(sim_id, count.min(5));
+                }
+            }
+        }
+    }
+
+    fn sync_pc_vitals(&mut self, sim_id: u32, hp: i16, fp: i16) {
         use tsl_nwscript::vm::Value;
-        let pc = self.active_controlled_pc();
+        // Write vitals strictly to the tagged `sim_id` (falling back to `active_controlled_pc()`
+        // ONLY when untagged `0`/`INVALID`), so a party swap on the same tick can NEVER copy one
+        // party member's full HP onto a downed/different character!
+        let pc = if sim_id != 0 && sim_id != INVALID {
+            sim_id
+        } else {
+            self.active_controlled_pc()
+        };
         if pc == INVALID {
             return;
         }
@@ -5899,11 +6445,17 @@ impl Overlay for PlayUi {
             let min1 = c.data.object.min_one_hp != 0;
             let plot = c.data.object.plot != 0;
             let was_alive = c.data.object.current_hit_points() > 0 && c.data.effect_fields.ai_state != 0;
+            // NEVER silently resurrect an already-downed/dead party member via `sync_pc_vitals`!
+            // Authentic KOTOR II revives happen strictly through `EffectResurrection` / post-combat
+            // `TempDeathUpdate`.
+            if !was_alive {
+                return;
+            }
             let floor_hp = if min1 || plot { 1 } else { 0 };
             let clamped_hp = i32::from(hp).clamp(floor_hp, max_hp);
             let max_fp = rules_max_fp.unwrap_or(c.data.stats.force_points as i16).max(0);
             c.data.stats.rules.current_force_points = fp.clamp(0, max_fp);
-            if clamped_hp <= 0 && was_alive && !min1 && !plot {
+            if clamped_hp <= 0 && !min1 && !plot {
                 c.data.object.current_hp = 0;
                 c.data.current_hit_points_read = 0;
                 trigger_pc_death = true;
@@ -5911,6 +6463,13 @@ impl Overlay for PlayUi {
                 c.data.object.current_hp = clamped_hp as u32;
                 c.data.current_hit_points_read = clamped_hp as i16;
             }
+        }
+        // If the Exile hits 0 HP inside the Telos Polar Plateau ("The White Silence") vision,
+        // wake them safely on the snow ridge with stashed weapons restored instead of Game Over!
+        if trigger_pc_death
+            && tsl_sim::polar_vision::try_abort_vision_on_exile_ko(&mut self.sim.runner, pc)
+        {
+            return;
         }
         // Apply authentic KOTOR II EffectDeath when the active controlled party member hits 0 HP
         // so `party_down_after_sim` switches cleanly to a surviving companion OR `TempDeathUpdate`
@@ -6286,6 +6845,10 @@ impl Overlay for PlayUi {
         self.options.wait_on_load_screen
     }
 
+    fn fps_limit(&self) -> u32 {
+        self.options.fps_limit
+    }
+
     fn loading_confirm(&mut self) {
         if !self.loading_waiting() {
             return;
@@ -6375,6 +6938,17 @@ impl Overlay for PlayUi {
     }
 
     fn takeover(&mut self) -> Option<Box<dyn Takeover>> {
+        if let Some(part) = self.pending_malachor_cinematic.take() {
+            self.malachor_takeover_active = Some(part);
+            self.movie_paused_sound = true;
+            // Silence all prior module music/ambience/UI streams with zero fade tail and push
+            // MOVIE_OR_LOAD pause; Viewer flushes these calls BEFORE MalachorEchoTakeover opens audio!
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CutsceneSilence);
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Pause { kind: tsl_audio::pause::kind::MOVIE_OR_LOAD, flag: false });
+            let takeover = crate::echo_map::MalachorEchoTakeover::new(part);
+            println!("movies: Malachor V Force Echo {part:?} cinematic started ({:.1} s, skippable)", takeover.duration_secs());
+            return Some(Box::new(takeover));
+        }
         let server = &mut self.sim.runner.server;
         let request = server.movies.take()?;
         let game = server.game.clone();
@@ -6450,10 +7024,22 @@ impl Overlay for PlayUi {
     }
 
     fn movies_pending(&self) -> bool {
-        !self.sim.runner.server.movies.requests.is_empty()
+        self.pending_malachor_cinematic.is_some()
+            || self.malachor_takeover_active.is_some()
+            || !self.sim.runner.server.movies.requests.is_empty()
     }
 
     fn takeover_done(&mut self, seconds: f64) {
+        if let Some(part) = self.malachor_takeover_active.take() {
+            if std::mem::take(&mut self.movie_paused_sound) {
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Pause { kind: tsl_audio::pause::kind::END, flag: false });
+            }
+            println!("movies: Malachor V Force Echo {part:?} finished after {seconds:.2} s");
+            if part == crate::echo_map::MalachorPart::Part2 {
+                self.finish_malachor_part2_to_ebon_hawk();
+            }
+            return;
+        }
         let Some(source) = self.movie_source.take() else { return };
         if std::mem::take(&mut self.movie_paused_sound) {
             tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Pause { kind: tsl_audio::pause::kind::END, flag: false });
@@ -6465,8 +7051,12 @@ impl Overlay for PlayUi {
     }
 
     fn frame(&mut self, dt: f32, scene: &mut Scene, play: Option<&mut Play>, paused: bool) -> Framed {
+        static WALK_PROF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let prof = *WALK_PROF.get_or_init(|| std::env::var("PR_PROFILE_WALK").is_ok_and(|v| !v.is_empty() && v != "0"));
+        let tp0 = prof.then(std::time::Instant::now);
         self.gui_dt = dt;
         self.dialog_skip_cooldown = (self.dialog_skip_cooldown - dt).max(0.0);
+        self.dialog_reply_guard_t = (self.dialog_reply_guard_t - dt).max(0.0);
         self.flourish_cooldown = (self.flourish_cooldown - dt).max(0.0);
         if self.swap_cooldown > 0 {
             self.swap_cooldown = (self.swap_cooldown - (dt * 1000.0).round() as i32).max(0);
@@ -6602,8 +7192,17 @@ impl Overlay for PlayUi {
         for line in self.sim.follow_control(scene, play.as_deref_mut()) {
             println!("{line}");
         }
-        if self.sim.pc != pc_before_pre && self.target == Some(self.sim.pc) {
-            self.set_target(None, play.as_deref_mut());
+        if self.sim.pc != pc_before_pre {
+            if self.target == Some(self.sim.pc) {
+                self.set_target(None, play.as_deref_mut());
+            }
+            if let Some(p) = play.as_deref_mut() {
+                p.player.bumps.clear();
+                p.route = None;
+                p.route_detour = None;
+                self.input.synced(p.player.pos, p.player.facing);
+                crate::walk_creatures::mirror(&self.sim, scene, p);
+            }
         }
         if let Some(p) = play.as_deref_mut() {
             // The server's transition handlers decide the module moves (Overlay::transition).
@@ -6631,6 +7230,10 @@ impl Overlay for PlayUi {
             {
                 p.player.facing = facing;
             }
+            if let Some((snap_pos, snap_facing)) = self.sim.apply_pending_pc_snap(scene, p) {
+                self.input.synced(snap_pos, snap_facing);
+            }
+            let prev_pc_pos = self.sim.position(self.sim.pc);
             self.sim.sync_player(p.player.pos, p.player.facing);
             let bumped = crate::walk_creatures::bumps(&mut self.sim, scene, p);
             for line in &bumped.lines {
@@ -6662,8 +7265,19 @@ impl Overlay for PlayUi {
                 }
             }
             // The leader's client creature's (SetSWAnimationSpeed, the drive's speed Control last set): the pace
-            // the followers' walk keeps.
-            self.sim.runner.server.party.client_follow.leader_rate = p.motion.drive.speed;
+            // the followers' walk keeps. Fall back to actual horizontal speed when moving via click-route
+            // or Redeemed combat root motion (where `drive.speed` resets to 0).
+            let mut rate = p.motion.drive.speed;
+            if rate <= 0.1
+                && dt > 1e-4
+                && let Some(prev) = prev_pc_pos
+            {
+                let moved = (p.player.pos - prev).truncate().length();
+                if moved > 1e-3 && moved < 4.0 {
+                    rate = (moved / dt).min(p.player.run_speed.max(5.4) * 1.5);
+                }
+            }
+            self.sim.runner.server.party.client_follow.leader_rate = rate;
             self.input.synced(p.player.pos, p.player.facing);
         }
         // A game over TempDeathUpdate called this frame: (the death display, the death camera on the player
@@ -6684,6 +7298,7 @@ impl Overlay for PlayUi {
             return Framed { captured: true, camera: None, pause: false, gamma: None, glow: None, soft_shadows: None };
         }
         if self.trade.is_open() {
+            self.fades_while_paused(dt);
             if let Err(e) = self.trade.frame_dt(&mut self.world, &mut self.sim.runner, &self.player, dt) {
                 eprintln!("ui: trade: {e}");
             }
@@ -6707,8 +7322,32 @@ impl Overlay for PlayUi {
         }
         // TempDeathUpdate's questions to the client, answered before the simulation's frame runs it (play_ui/death.rs).
         self.death_before_frame();
+        if std::mem::take(&mut self.party_sync_pending) || (paused && self.sim.has_pending_creature_sync(scene)) {
+            let pc_before_sync = self.sim.pc;
+            self.sim.sync_party_now(scene, play.as_deref_mut());
+            for line in self.sim.follow_control(scene, play.as_deref_mut()) {
+                println!("{line}");
+            }
+            if let Some(p) = play.as_deref_mut() {
+                crate::walk_creatures::mirror(&self.sim, scene, p);
+                if self.sim.pc != pc_before_sync {
+                    p.player.bumps.clear();
+                    p.route = None;
+                    p.route_detour = None;
+                    self.input.synced(p.player.pos, p.player.facing);
+                }
+            }
+            if self.sim.pc != pc_before_sync && self.target == Some(self.sim.pc) {
+                self.set_target(None, play.as_deref_mut());
+            }
+            let _ = self.update_hud();
+        }
+        let tp_pre_sim = prof.then(std::time::Instant::now);
+        let mut tp_after_sim_frame = tp_pre_sim;
+        let mut tp_after_walk_mir = tp_pre_sim;
         if !paused {
             self.sim.frame(dt, scene);
+            tp_after_sim_frame = prof.then(std::time::Instant::now);
             // A script's SwitchPlayerCharacter or SetPartyLeader this frame (control_follows_party.rs).
             let pc_before_post = self.sim.pc;
             for line in self.sim.follow_control(scene, play.as_deref_mut()) {
@@ -6730,6 +7369,7 @@ impl Overlay for PlayUi {
                 // bumped by the simulation (walk_creatures.rs).
                 crate::walk_creatures::mirror(&self.sim, scene, p);
             }
+            tp_after_walk_mir = prof.then(std::time::Instant::now);
             for line in self.sim.fight_lines() {
                 println!("{line}");
             }
@@ -6769,12 +7409,292 @@ impl Overlay for PlayUi {
             let tag = self.pending_talk.take().unwrap_or_default();
             self.talk_to_tag(&tag);
         }
+        // Post-Part-2 Ebon Hawk (`003ebo`) Galaxy Map Insanity / Horror head-clutch aftermath sequence!
+        if self.malachor_takeover_active.is_none()
+            && self.pending_malachor_cinematic.is_none()
+            && self.loading.is_none()
+            && !paused
+            && let Some(t) = self.malachor_aftermath_t.as_mut()
+        {
+            let cs = &mut self.sim.runner.server.cutscene;
+            if cs.fade_panel || cs.fade.alpha > 0.001 || cs.fade_until_script || cs.hold_world_fade || cs.script_fade_out {
+                cs.fade.alpha = 0.0;
+                cs.fade.elapsed = 0.0;
+                cs.fade_panel = false;
+                cs.fade_until_script = false;
+                cs.hold_world_fade = false;
+                cs.script_fade_out = false;
+            }
+            let cur = *t;
+            *t += dt.clamp(0.0, 0.1);
+            if self.malachor_aftermath_stage == 0 {
+                self.malachor_aftermath_stage = 1;
+                if let Some(exile) = tsl_sim::disturbances::exile_pc(&self.sim.runner) {
+                    if let Some(tsl_sim::area::Thing::Creature(c)) = self
+                        .sim
+                        .runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+                    {
+                        c.data.object.animation = 0x278c;
+                    }
+                    let st = self.sim.runner.server.state_mut(exile);
+                    st.motion.animation = 0x278c;
+                    st.motion.anim_serial = st.motion.anim_serial.wrapping_add(1);
+                }
+                if let Some(inst) = self.sim.pc_instance {
+                    scene.client_sync(inst, 0x278c, 1.0);
+                }
+                self.sim.mirror_creatures(scene, 0.0);
+                if let Some(p) = play.as_deref_mut() {
+                    p.follow.add_hull_impact_shake(Vec3::new(0.28, -0.18, 0.22), 0.16, 1.35);
+                }
+                // Silent visual head-clutch aftermath at the Ebon Hawk Galaxy Map (v25: no Force
+                // Insanity / psychic sting SFX after Part 2 ends).
+                println!("ui: Malachor V aftermath -> Exile clutching head (`horror` 0x278c, silent) at Ebon Hawk Galaxy Map");
+            } else if self.malachor_aftermath_stage == 1 && cur >= 3.2 {
+                self.malachor_aftermath_stage = 2;
+                if let Some(exile) = tsl_sim::disturbances::exile_pc(&self.sim.runner) {
+                    if let Some(tsl_sim::area::Thing::Creature(c)) = self
+                        .sim
+                        .runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+                    {
+                        c.data.object.animation = 10000;
+                    }
+                    let st = self.sim.runner.server.state_mut(exile);
+                    st.motion.animation = 10000;
+                    st.motion.anim_serial = st.motion.anim_serial.wrapping_add(1);
+                }
+                if let Some(inst) = self.sim.pc_instance {
+                    scene.client_sync(inst, 10000, 1.0);
+                }
+                self.sim.mirror_creatures(scene, 0.0);
+                println!("ui: Malachor V aftermath -> Exile recovering to standing idle");
+            } else if self.malachor_aftermath_stage == 2 && cur >= 4.05 {
+                self.malachor_aftermath_stage = 3;
+                self.malachor_aftermath_t = None;
+                self.show_custom_message_box("After reliving your sins at Malachor V, you feel more experienced.");
+                println!("ui: Malachor V aftermath -> Exile recovered; showed reflection message box");
+            }
+        }
+        self.poll_malachor_bridge_exit();
+        // On the first live interactive frame AFTER `Sound::enter("154har")` completes and the
+        // loading screen drops (so `Sound::enter`'s `mixer.clear()` never wipes it), stage a
+        // dramatic capital-ship hull hit -> battle-station klaxon + somber Mark Griskey score ->
+        // Bridge Navigation Officer automatically initiating the urgent 3-minute briefing!
+        if self.malachor_bridge_active && !self.malachor_bridge_music_started && self.loading.is_none() {
+            self.malachor_bridge_music_started = true;
+            self.malachor_bridge_arrival_t = Some(0.0);
+            self.malachor_bridge_arrival_stage = 0;
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Area(
+                tsl_render::sound_calls::AreaCall::Music(false),
+            ));
+            // Start the single unbroken somber Malachor bridge score IMMEDIATELY at t=0 so
+            // zero frames of retail `154har` horror music ever bleed in!
+            if let Some(loop_wav) = crate::echo_map::discover_bridge_loop_wav() {
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CustomMusic(Some(loop_wav)));
+            }
+            scene.trigger_malachor_arrival_blast();
+        }
+        let mut trigger_malachor_officer_intro = false;
+        if self.malachor_bridge_active
+            && self.loading.is_none()
+            && !paused
+            && let Some(t) = self.malachor_bridge_arrival_t.as_mut()
+        {
+            let cur = *t;
+            *t += dt.clamp(0.0, 0.1);
+            // Stage 0 -> 1 (0.12 s): Direct bow turbolaser impact — heavy multi-axis camera shake & roaring blast!
+            if self.malachor_bridge_arrival_stage == 0 && cur >= 0.12 {
+                self.malachor_bridge_arrival_stage = 1;
+                if let Some(p) = play.as_deref_mut() {
+                    p.follow.add_hull_impact_shake(Vec3::new(0.88, -0.42, 0.46), 0.44, 2.05);
+                }
+                for (sound, volume) in [("exp_04", 127u8), ("cs_conduitexpl", 127), ("exp_01", 122), ("amb_rumble_01", 126)] {
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                        sound: sound.to_string(),
+                        group: 14,
+                        volume,
+                    });
+                }
+            }
+            // Stage 1 -> 2 (0.42 s): Single crisp urgent battle-station klaxon!
+            if self.malachor_bridge_arrival_stage == 1 && cur >= 0.42 {
+                self.malachor_bridge_arrival_stage = 2;
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                    sound: "amb_alarm_02".to_string(),
+                    group: 14,
+                    volume: 112,
+                });
+            }
+            // Stage 2 -> 3 (0.95 s): Heavy structural hull recoil aftershock & secondary deck shudder!
+            if self.malachor_bridge_arrival_stage == 2 && cur >= 0.95 {
+                self.malachor_bridge_arrival_stage = 3;
+                if let Some(p) = play.as_deref_mut() {
+                    p.follow.add_hull_impact_shake(Vec3::new(-0.78, 0.48, -0.58), 0.24, 1.10);
+                }
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                    sound: "as_ship_hit_1".to_string(),
+                    group: 14,
+                    volume: 118,
+                });
+            }
+            // Stage 3 -> 5 (1.65 s): Tremor settles -> Bridge Navigation Officer on the right automatically opens urgent briefing!
+            if self.malachor_bridge_arrival_stage == 3 && cur >= 1.65 {
+                self.malachor_bridge_arrival_stage = 5;
+                self.malachor_bridge_arrival_t = None;
+                if !self.malachor_bridge_intro_spoken {
+                    trigger_malachor_officer_intro = true;
+                }
+            }
+        }
+        if trigger_malachor_officer_intro && self.talk.is_none() && !self.malachor_bridge_intro_spoken {
+            self.malachor_bridge_intro_spoken = true;
+            self.talk_to_tag("pr_mal_officer");
+        }
+        // Living Star Wars Command Bridge Ambience: positional computer telemetry, authentic retail
+        // astromech droid chirps, two-way radio comms, and periodic capital-ship bow hits + shakes!
+        if self.malachor_bridge_active
+            && self.loading.is_none()
+            && !paused
+            && self.talk.is_none()
+            && self.malachor_bridge_arrival_stage >= 2
+        {
+            let step_dt = dt.clamp(0.0, 0.1);
+            self.malachor_bridge_comp_sfx_t -= step_dt;
+            if self.malachor_bridge_comp_sfx_t <= 0.0 {
+                const COMP_CLIPS: [&str; 10] = [
+                    "amb_comp_01",
+                    "as_el_cnsbeep_01",
+                    "amb_comp_04",
+                    "fol_consoletype",
+                    "as_el_oldcomp_01",
+                    "amb_compa_01",
+                    "as_el_compsnd_01",
+                    "amb_comp_07",
+                    "as_el_cnsbeep_03",
+                    "as_el_oldcomp_03",
+                ];
+                const COMP_POS: [[f32; 3]; 5] = [
+                    [28.5, 148.5, 1.15],
+                    [40.2, 148.5, 1.15],
+                    [34.4, 155.4, 1.25],
+                    [30.9, 158.2, 1.15],
+                    [38.0, 158.2, 1.15],
+                ];
+                let idx = self.malachor_bridge_sfx_idx as usize;
+                self.malachor_bridge_sfx_idx = self.malachor_bridge_sfx_idx.wrapping_add(1);
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                    sound: COMP_CLIPS[idx % COMP_CLIPS.len()].to_string(),
+                    at: COMP_POS[(idx * 3) % COMP_POS.len()],
+                    group: 14,
+                    pitch: 0.06,
+                });
+                self.malachor_bridge_comp_sfx_t = 1.45 + ((idx.wrapping_mul(7) % 11) as f32) * 0.13;
+            }
+            self.malachor_bridge_droid_sfx_t -= step_dt;
+            if self.malachor_bridge_droid_sfx_t <= 0.0 {
+                // 100% verified retail KOTOR II `StreamSounds` / `sounds.bif` astromech beeps & servos!
+                const DROID_CLIPS: [&str; 8] = [
+                    "p_t3m3_slct1",
+                    "amb_drdspeak_01",
+                    "p_t3m3_slct2",
+                    "fs_wheel_drdslow",
+                    "p_t3m3_srch",
+                    "c_drdastro_slct",
+                    "amb_drdspeak_03",
+                    "p_t3m3_slct3",
+                ];
+                const DROID_POS: [[f32; 3]; 3] = [
+                    [29.15, 147.6, 0.85],
+                    [39.35, 147.2, 0.85],
+                    [37.95, 159.4, 0.85],
+                ];
+                let idx = self.malachor_bridge_sfx_idx as usize;
+                self.malachor_bridge_sfx_idx = self.malachor_bridge_sfx_idx.wrapping_add(1);
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                    sound: DROID_CLIPS[idx % DROID_CLIPS.len()].to_string(),
+                    at: DROID_POS[idx % DROID_POS.len()],
+                    group: 14,
+                    pitch: 0.08,
+                });
+                self.malachor_bridge_droid_sfx_t = 2.60 + ((idx.wrapping_mul(5) % 8) as f32) * 0.25;
+            }
+            self.malachor_bridge_comms_t -= step_dt;
+            if self.malachor_bridge_comms_t <= 0.0 {
+                const COMMS_STATIONS: [(&str, [f32; 3], f32); 6] = [
+                    ("pr_mal_rad_01", [38.8, 150.8, 1.55], 14.0),
+                    ("pr_mal_rad_02", [29.8, 150.8, 1.55], 13.0),
+                    ("pr_mal_rad_03", [38.8, 150.8, 1.55], 14.5),
+                    ("pr_mal_rad_04", [29.5, 144.8, 1.55], 14.0),
+                    ("pr_mal_rad_05", [38.8, 150.8, 1.55], 14.0),
+                    ("pr_mal_rad_06", [29.8, 150.8, 1.55], 14.0),
+                ];
+                let (resref, station, next_wait) = COMMS_STATIONS[self.malachor_bridge_comms_idx % COMMS_STATIONS.len()];
+                self.malachor_bridge_comms_idx = self.malachor_bridge_comms_idx.wrapping_add(1);
+                if let Some(wav_path) = tsl_render::resources::find_malachor_voice_wav(resref) {
+                    let (gl, gr) = if let Some(p) = play.as_deref() {
+                        let listener = p.player.pos + Vec3::new(0.0, 0.0, 1.5);
+                        let delta = Vec3::from(station) - listener;
+                        let dist = delta.length();
+                        let att = (1.0 / (1.0 + (dist / 9.5).powi(2))).clamp(0.32, 0.86);
+                        let fwd2 = tsl_render::follow::direction_of(p.follow.look_yaw);
+                        let right = Vec3::new(fwd2.y, -fwd2.x, 0.0).normalize_or_zero();
+                        let pan = delta.normalize_or_zero().dot(right).clamp(-0.72, 0.72);
+                        (att * (0.72 - 0.34 * pan), att * (0.72 + 0.34 * pan))
+                    } else {
+                        (0.62, 0.62)
+                    };
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CustomChatter(Some((wav_path, (gl, gr)))));
+                    self.malachor_bridge_comms_playing = true;
+                }
+                self.malachor_bridge_comms_t = next_wait;
+            }
+            // Periodic live Mandalorian turbolaser shots slamming our Hammerhead's forward shields
+            // with visible bow impact bolt + fireball + heavy camera shake + klaxon!
+            if self.malachor_bridge_arrival_stage >= 5 {
+                self.malachor_bridge_hit_t -= step_dt;
+                if self.malachor_bridge_hit_t <= 0.0 {
+                    let h_idx = self.malachor_bridge_sfx_idx as usize;
+                    self.malachor_bridge_sfx_idx = self.malachor_bridge_sfx_idx.wrapping_add(1);
+                    let dir = if h_idx % 2 == 0 {
+                        Vec3::new(0.84, -0.44, 0.38)
+                    } else {
+                        Vec3::new(-0.80, -0.38, 0.48)
+                    };
+                    if let Some(p) = play.as_deref_mut() {
+                        p.follow.add_hull_impact_shake(dir, 0.28, 1.15);
+                    }
+                    scene.trigger_malachor_shield_hit();
+                    let hit_sfx = if h_idx % 2 == 0 { "as_ship_hit_1" } else { "as_ship_hit_2" };
+                    for (sound, volume) in [(hit_sfx, 124u8), ("amb_rumble_01", 118), ("amb_alarm_01", 92)] {
+                        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                            sound: sound.to_string(),
+                            group: 14,
+                            volume,
+                        });
+                    }
+                    self.malachor_bridge_hit_t = 14.5 + ((h_idx.wrapping_mul(5) % 5) as f32) * 1.1;
+                }
+            }
+        } else if self.malachor_bridge_comms_playing && (self.talk.is_some() || !self.malachor_bridge_active) {
+            self.malachor_bridge_comms_playing = false;
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CustomChatter(None));
+            self.malachor_bridge_comms_t = self.malachor_bridge_comms_t.max(4.5);
+        }
         // Retry any deferred `SetLockOrientationInDialog`/`SetLockHeadFollowInDialog` calls now
         // that `sim.frame` has pumped client `'A'` records, BEFORE `update_conversation` runs looks.
         self.dialog_locks_frame(scene);
         if let Err(e) = self.update_conversation(scene, play.as_deref_mut()) {
             eprintln!("ui: conversation window: {e}");
         }
+        self.update_malachor_holo_zoom(scene, play.as_deref(), if paused { 0.0 } else { dt });
         self.letterbox_frame(scene, play.as_deref_mut(), dt);
         self.dialog_animations(scene);
         self.sync_dialog_anim_wait(scene, if paused { 0.0 } else { dt });
@@ -6783,6 +7703,7 @@ impl Overlay for PlayUi {
                 scene.power_creature_hand(instance, slot, on);
             }
         }
+        let tp_after_sim = prof.then(std::time::Instant::now);
         if let Some(p) = play.as_deref_mut() {
             // ProcessInput: driving 0.5 s drops the target; out of combat also release any camera target framing.
             let v = p.motion.drive.velocity;
@@ -6795,6 +7716,7 @@ impl Overlay for PlayUi {
             }
             self.hover(scene, p);
         }
+        let tp_after_hover = prof.then(std::time::Instant::now);
         // MainLoop: DoPassiveSelection and UpdateCombatMode (input class 0 or 4: not in a
         // conversation, minigame, or the menu, nothing fading). Skipping during minigames
         // (`Class::MiniGame` or `area_header.has_mini_game != 0`) and while a script/blackout fade
@@ -6869,6 +7791,7 @@ impl Overlay for PlayUi {
             self.pause_panel_kind = None;
             self.pause_request = true;
         }
+        let tp_pre_hud = prof.then(std::time::Instant::now);
         if let Err(e) = self.update_hud() {
             eprintln!("ui: HUD: {e}");
         }
@@ -6897,6 +7820,7 @@ impl Overlay for PlayUi {
             notes.push(tsl_render::floaty::Note { object: tsl_combat::client_id(self.sim.pc), text: line.into_bytes(), color: [0.55, 0.85, 1.0], duration: tsl_render::floaty::LONG * 1.5 });
         }
         let frame = crate::hud_frame::gather(&mut self.sim, &self.world.host, scene, camera.as_ref(), self.size, self.fb_size, self.target, sticky, paused, self.input.combat_mode);
+        let tp_after_gather = prof.then(std::time::Instant::now);
         // Level-up "BOOONGGG" chime:
         // rings when a party member gains a pending level-up and whenever leaving a menu with one pending.
         let auto_level = self.options.game_bit(crate::client_options::game::AUTO_LEVEL_UP);
@@ -6935,6 +7859,26 @@ impl Overlay for PlayUi {
         // The GUI sounds the HUD's handlers asked for (2, 6, 7 and an indicator's).
         for row in self.hud_state.take_sounds() {
             gui_hud::play_gui_sound(&mut self.world, row);
+        }
+        if let (Some(t0), Some(t_ps), Some(t_sf), Some(t_wm), Some(t_as), Some(t_ah), Some(t_ph), Some(t_ag)) =
+            (tp0, tp_pre_sim, tp_after_sim_frame, tp_after_walk_mir, tp_after_sim, tp_after_hover, tp_pre_hud, tp_after_gather)
+        {
+            let t_end = std::time::Instant::now();
+            let tot = (t_end - t0).as_secs_f64() * 1000.0;
+            if tot > 10.0 || self.frames <= 5 || self.frames % 50 == 0 {
+                eprintln!(
+                    "  [ui-sim-sub f={:03}] tot={tot:.2}ms | pre={:.2} sim_f={:.2} wmir={:.2} sim_rest={:.2} hover={:.2} sel={:.2} gather={:.2} hud_upd={:.2}",
+                    self.frames,
+                    (t_ps - t0).as_secs_f64() * 1000.0,
+                    (t_sf - t_ps).as_secs_f64() * 1000.0,
+                    (t_wm - t_sf).as_secs_f64() * 1000.0,
+                    (t_as - t_wm).as_secs_f64() * 1000.0,
+                    (t_ah - t_as).as_secs_f64() * 1000.0,
+                    (t_ph - t_ah).as_secs_f64() * 1000.0,
+                    (t_ag - t_ph).as_secs_f64() * 1000.0,
+                    (t_end - t_ag).as_secs_f64() * 1000.0,
+                );
+            }
         }
         let server = &self.sim.runner.server;
         let fade_blocking = (server.cutscene.fade_panel
@@ -7046,6 +7990,10 @@ impl Overlay for PlayUi {
             if key == KeyCode::F12 {
                 return false;
             }
+            if key == KeyCode::KeyF && self.trade.is_galaxy_open() {
+                self.trade_input(crate::gui_galaxy::EV_FORCE_SIGHT_TOGGLE);
+                return true;
+            }
             if let Some(event) = gui_menu::menu_event(key) {
                 self.trade_input(event);
             }
@@ -7095,13 +8043,29 @@ impl Overlay for PlayUi {
             // never sees it: the accept (EV_ACCEPT, 0x27) that would skip the line or pick the selected reply does
             // not happen. Only Enter: NumpadEnter and Space are other CExoInput events (0x9c and the keyboard's
             // own), which the hold does not list.
-            if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
-                && let Some(ms) = self.input_blocks.left(0xb5)
-            {
-                println!("ui: conversation key {key:?}: dropped, CExoInput blocks event 0xb5 for {ms} ms more");
+            // Spacebar ONLY skips spoken NPC lines — when replies are shown, Spacebar NEVER blindly
+            // auto-selects Reply 1! Players pick replies deliberately via 1-9, mouse click, or Enter.
+            if key == KeyCode::Space && !self.dialog.is_message() {
+                self.log_dialog_input("key Space IGNORED while replies are displayed (prevents accidental Reply 1 pick)");
                 return true;
             }
+            if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) {
+                if self.dialog.is_message() && self.dialog_skip_cooldown > 0.0 {
+                    self.log_dialog_input(&format!("key {key:?} BLOCKED by skip_cooldown during message"));
+                    return true;
+                }
+                if !self.dialog.is_message() && self.dialog_reply_guard_t > 0.0 {
+                    self.log_dialog_input(&format!("key {key:?} BLOCKED by post-skip/reply-arrival guard"));
+                    return true;
+                }
+                if let Some(ms) = self.input_blocks.left(0xb5) {
+                    self.log_dialog_input(&format!("key {key:?} BLOCKED by CExoInput 0xb5 ({ms} ms left)"));
+                    println!("ui: conversation key {key:?}: dropped, CExoInput blocks event 0xb5 for {ms} ms more");
+                    return true;
+                }
+            }
             if let Some(event) = gui::event_of(key) {
+                self.log_dialog_input(&format!("key {key:?} -> dialog event {event:#x}"));
                 self.input(event);
             } else {
                 println!("ui: conversation key {key:?}: no input event of the conversation window (1 to 9 pick a reply, Enter or Space accept, the arrows move the selection)");
@@ -7144,22 +8108,22 @@ impl Overlay for PlayUi {
             self.over_menu = matches!(self.hud_state.menu_hit(&mut self.world, &self.hud, gx, gy), Ok(Some(_)));
         }
         let m = self.world.manager;
-        // With the menu up, the events the move delivers to controls, apart from any left over (its list items take them).
-        let menu_up = self.menu.is_open();
-        if menu_up {
+        // With the menu or a modal trade/bench screen up, drain the events HandleMouseMove delivers to list-box items.
+        let list_events = self.menu.is_open() || self.trade.is_open();
+        if list_events {
             self.world.take_events();
         }
         if let Err(e) = self.world.tcall(gui::F_MOUSE_MOVE, m, &[gx as u32, gy as u32]) {
             eprintln!("ui: HandleMouseMove: {e}");
         }
         self.world.reset_scratch();
-        let events = if menu_up { self.world.take_events() } else { Vec::new() };
+        let events = if list_events { self.world.take_events() } else { Vec::new() };
         if self.pazaak.is_open() {
             let _ = self.pazaak.mouse_moved(&mut self.world);
             return;
         }
         if self.trade.is_open() {
-            if let Err(e) = self.trade.mouse_moved(&mut self.world, &mut self.sim.runner, &self.player) {
+            if let Err(e) = self.trade.mouse_moved_with(&mut self.world, &mut self.sim.runner, &self.player, events) {
                 eprintln!("ui: trade mouse: {e}");
             }
             self.print_trade();
@@ -7584,7 +8548,7 @@ impl Overlay for PlayUi {
     }
 
     fn transition(&mut self) -> Option<Destination> {
-        self.sim.take_transition()
+        self.malachor_pending_transition.take().or_else(|| self.sim.take_transition())
     }
 
     fn walking_area(&self) -> Option<&tsl_render::area::SimArea> {
@@ -7594,6 +8558,20 @@ impl Overlay for PlayUi {
     fn nearest_interact_prompt(&self, play: &Play) -> Option<(String, String)> {
         let best = self.best_interactable(play)?;
         Some((best.verb.to_string(), best.name))
+    }
+
+    fn cycle_target_step(&mut self, next: bool, play: &mut Play) -> bool {
+        if !self.in_scene()
+            || self.shown.captures()
+            || self.summary_captures()
+            || self.death_captures()
+            || self.minigame_on()
+            || self.loading_up()
+        {
+            return false;
+        }
+        self.select_step(next, play);
+        true
     }
 
     fn use_door_ahead(&mut self, play: &Play) -> Option<String> {
@@ -7663,7 +8641,10 @@ impl Overlay for PlayUi {
     }
 
     fn renderer_restart(&mut self) -> Option<tsl_render::overlay::RendererRestart> {
-        std::mem::take(&mut self.reinit_pending).then_some(tsl_render::overlay::RendererRestart { vsync: self.applied.vsync })
+        std::mem::take(&mut self.reinit_pending).then_some(tsl_render::overlay::RendererRestart {
+            vsync: self.applied.vsync,
+            fps_limit: self.options.fps_limit,
+        })
     }
 
     fn display_change(&mut self) -> Option<tsl_render::overlay::DisplayChange> {
@@ -7900,16 +8881,30 @@ impl Overlay for PlayUi {
         } else {
             return;
         }
+        // Defeating the Polar Vision Shadowed Figure (`pr_261_shadow`) dissolves the apparition,
+        // restores Exile's stashed weapons, returns to the Polar Ridge, grants +500 XP & +5 Max FP,
+        // and launches `pr_261_after` cleanly without leaving a loot bag behind in the snowscape!
+        let is_polar_shadow = self
+            .sim
+            .runner
+            .creature_of(id)
+            .is_some_and(|c| c.data.object.tag.eq_ignore_ascii_case(tsl_sim::polar_vision::TAG_POLAR_SHADOW));
+        if is_polar_shadow {
+            tsl_sim::polar_vision::on_creature_defeated(&mut self.sim.runner, id);
+            self.sim.sync_area_creatures(scene);
+            self.sim.sync_area_placeables(scene);
+            return;
+        }
+        let is_261tel = self.sim.runner.server.module.name.eq_ignore_ascii_case("261tel");
         tsl_sim::phase_b::on_creature_defeated(&mut self.sim.runner, id);
+        if is_261tel {
+            // Idempotent defense-in-depth + live Scene materialization of `pr_261_rift` & `pr_261_snow`
+            // the instant the 3rd HK-50 on the Telos Polar Plateau falls!
+            tsl_sim::polar_vision::on_creature_defeated(&mut self.sim.runner, id);
+            self.sim.sync_area_placeables(scene);
+        }
         let is_peragus_boss = tsl_sim::disturbances::is_peragus_boss(&self.sim.runner, id);
         let pc = self.sim.pc;
-        // Combat leaves player alignment neutral for now — preserve PC good_evil across OnDeath scripts.
-        let prev_alignment = self.sim.runner.server.area.as_ref()
-            .and_then(|a| a.objects.get(&ObjectId(pc)))
-            .and_then(|o| match o {
-                tsl_sim::Thing::Creature(c) => Some((c.data.stats.good_evil, c.data.stats.base_alignment)),
-                _ => None,
-            });
         if let tsl_sim::script::Answer::Push(v) = self.sim.runner.engine_call(
             "EffectDeath",
             &[Value::Int(0), Value::Int(1), Value::Int(0)],
@@ -7923,13 +8918,6 @@ impl Overlay for PlayUi {
             );
             println!("redeemed sim: killed creature {id:#x} via EffectDeath (XP + lootable remains queued)");
         }
-        if let Some((ge, base)) = prev_alignment
-            && let Some(tsl_sim::Thing::Creature(c)) = self.sim.runner.server.area.as_mut()
-                .and_then(|a| a.objects.get_mut(&ObjectId(pc)))
-        {
-            c.data.stats.good_evil = ge;
-            c.data.stats.base_alignment = base;
-        }
         if is_peragus_boss && tsl_sim::disturbances::on_peragus_boss_combat_killed(&mut self.sim.runner, id) {
             println!("disturbances: Peragus Hangar superboss pr_106_boss ({id:#x}) defeated in combat (+1000 XP)");
         }
@@ -7937,6 +8925,25 @@ impl Overlay for PlayUi {
 
     fn trigger_sim_boss_surrender(&mut self, id: u32, _scene: &mut Scene) {
         let _ = tsl_sim::disturbances::try_surrender_peragus_boss(&mut self.sim.runner, id);
+    }
+
+    fn abort_polar_vision_ko(&mut self, scene: &mut Scene, play: Option<&mut Play>) -> bool {
+        if !tsl_sim::polar_vision::abort_polar_vision_on_ko(&mut self.sim.runner) {
+            return false;
+        }
+        self.sim.sync_area_creatures(scene);
+        self.sim.sync_area_placeables(scene);
+        if let Some(p) = play {
+            let ret = Vec3::from(tsl_sim::polar_vision::POLAR_RETURN_POS);
+            p.player.pos = ret;
+            p.player.facing = tsl_sim::polar_vision::POLAR_RETURN_YAW;
+            p.player.bumps.clear();
+            p.route = None;
+            p.route_detour = None;
+            self.input.synced(p.player.pos, p.player.facing);
+        }
+        let _ = self.update_hud();
+        true
     }
 
     fn input_class(&self) -> tsl_render::gamepad::Class {
@@ -8091,8 +9098,68 @@ impl Overlay for PlayUi {
             st.open = false;
         }
         self.sync_area_map_to_server();
+        let entering_malachor_bridge =
+            self.malachor_bridge_pending && module.eq_ignore_ascii_case(tsl_sim::disturbances::MALACHOR_BRIDGE_MODULE);
+        if entering_malachor_bridge {
+            self.sim.suppress_module_load_scripts = true;
+        }
         match self.sim.enter_at(module, tag, scene, play.instance) {
             Ok(()) => {
+                if entering_malachor_bridge {
+                    self.malachor_bridge_pending = false;
+                    self.malachor_bridge_active = true;
+                    self.malachor_bridge_music_started = false;
+                    self.malachor_bridge_arrival_t = None;
+                    self.malachor_bridge_arrival_stage = 0;
+                    self.malachor_bridge_comp_sfx_t = 2.2;
+                    self.malachor_bridge_droid_sfx_t = 3.6;
+                    self.malachor_bridge_comms_t = 5.2;
+                    self.malachor_bridge_comms_idx = 0;
+                    self.malachor_bridge_comms_playing = false;
+                    self.malachor_bridge_sfx_idx = 0;
+                    self.malachor_bridge_intro_spoken = false;
+                    self.malachor_bridge_hit_t = 14.5;
+                    self.clear_malachor_holo_zoom(None);
+                    let setup = tsl_sim::disturbances::setup_malachor_bridge(&mut self.sim.runner);
+                    self.malachor_bridge_removed = setup.removed_objects;
+                    self.malachor_bridge_parked = setup.parked_companions;
+                    if let Some(ctx) = self.malachor_return.as_mut() {
+                        ctx.saved_body = setup.saved_body_item;
+                        ctx.saved_party_npcs = setup.saved_party_npcs;
+                    }
+                    self.sim.player_redraw = true;
+                    println!(
+                        "ui: walkable 154har Command Ship Bridge ready (solo Exile, removed {} corpses/Sion, detached {} companions, spawned {} uniformed crew, Clone Wars Jedi General armor equipped)",
+                        self.malachor_bridge_removed.len(),
+                        self.malachor_bridge_parked.len(),
+                        setup.spawned_npcs.len()
+                    );
+                } else if self.malachor_restore_pos_on_arrive {
+                    // Returning cleanly to 3951 BBY module — restore Exile's saved sim position & active party!
+                    if let Some(ctx) = self.malachor_return.as_ref() {
+                        if let Some(exile) = tsl_sim::disturbances::exile_pc(&self.sim.runner)
+                            && let Some(tsl_sim::area::Thing::Creature(c)) = self
+                                .sim
+                                .runner
+                                .server
+                                .area
+                                .as_mut()
+                                .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+                        {
+                            c.data.object.set_position([ctx.pos.x, ctx.pos.y, ctx.pos.z].map(f32::to_bits), false);
+                            c.data
+                                .object
+                                .set_orientation([ctx.facing.cos(), ctx.facing.sin(), 0.0f32].map(f32::to_bits));
+                        }
+                        tsl_sim::disturbances::restore_malachor_party(
+                            &mut self.sim.runner,
+                            &ctx.saved_party_npcs,
+                            [ctx.pos.x, ctx.pos.y, ctx.pos.z],
+                            ctx.facing,
+                        );
+                    }
+                    self.sim.player_redraw = true;
+                }
                 // Re-attach voice-over existence hooks cleanly on module entry.
                 self.sound_ready = false;
                 self.ensure_voice_exists();
@@ -8119,8 +9186,138 @@ impl Overlay for PlayUi {
         }
     }
 
-    fn finish_load(&mut self, scene: &mut Scene, play: Option<&mut Play>) {
-        self.sim.load_hold(scene, play);
+    fn finish_load(&mut self, scene: &mut Scene, mut play: Option<&mut Play>) {
+        self.sim.load_hold(scene, play.as_deref_mut());
+        if self.malachor_bridge_active {
+            // Hide removed Peragus-era objects (Darth Sion, bridge corpses) & parked 3951 BBY companions in Scene!
+            let hide_idxs: Vec<usize> = scene
+                .instances
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, inst)| {
+                    if inst.attach.is_some() {
+                        return None;
+                    }
+                    let tpl = inst.placed.template.to_ascii_lowercase();
+                    let mdl = inst.placed.model.to_ascii_lowercase();
+                    let obj_match = inst.placed.object.is_some_and(|o| {
+                        self.malachor_bridge_removed.contains(&o.0) || self.malachor_bridge_parked.contains(&o.0)
+                    });
+                    (obj_match || tpl.contains("sion") || tpl.contains("corp") || mdl.contains("sion") || mdl.contains("corpse"))
+                        .then_some(idx)
+                })
+                .collect();
+            for idx in hide_idxs {
+                let _ = scene.hide_object(idx);
+            }
+            // Transform 154har into the active, sanitary-white, open-concept Republic Command Bridge
+            // with high-poly hero ships, needle turbolasers, and native KOTOR II particle explosions outside!
+            let mut bridge_res = tsl_render::resources::Resources::new(
+                &self.game,
+                Some(tsl_sim::disturbances::MALACHOR_BRIDGE_MODULE),
+                tsl_render::resources::DEFAULT_TEXTURE_PACK,
+            )
+            .ok();
+            tsl_render::malachor_bridge::transform_malachor_bridge_scene(scene, bridge_res.as_mut());
+            // Place Exile cleanly on the open-concept Command Ship Bridge promenade facing +Y toward holoprojector, Bao-Dur & space battle!
+            let spawn_pos = Vec3::from(tsl_sim::disturbances::MALACHOR_BRIDGE_SPAWN);
+            let spawn_yaw = std::f32::consts::FRAC_PI_2;
+            if let Some(p) = play.as_deref_mut() {
+                p.player.pos = spawn_pos;
+                p.player.facing = spawn_yaw;
+                p.follow.yaw = tsl_render::follow::yaw_of(Vec2::new(0.0, 1.0));
+                if let Some(inst) = p.instance {
+                    scene.set_transform(inst, spawn_pos, spawn_yaw);
+                }
+            }
+            // Immediately mirror Clone Wars armored robe + newly spawned Bao-Dur & Republic Bridge Crew into Scene!
+            for line in self.sim.follow_control(scene, play.as_deref_mut()) {
+                println!("{line}");
+            }
+            self.sim.mirror_creatures(scene, 0.0);
+            // Fire Tactical Relay Officer's concise 1-line bark. Somber bridge music starts immediately on frame 0!
+            self.show_bark("Tactical Relay: General - Surface relay to Malachor is live. Waiting on your command.", 6.5);
+        } else if std::mem::take(&mut self.malachor_restore_pos_on_arrive)
+            && let Some(ctx) = self.malachor_return.take()
+        {
+            let aftermath = std::mem::take(&mut self.malachor_aftermath_pending);
+            let open_galaxy = std::mem::take(&mut self.ebon_galaxy_open_on_arrive);
+            if let Some(p) = play.as_deref_mut() {
+                p.player.pos = ctx.pos;
+                p.player.facing = ctx.facing;
+                p.follow.yaw = if aftermath {
+                    tsl_render::follow::yaw_of(Vec2::new(0.76, -0.65))
+                } else {
+                    tsl_render::follow::yaw_of(Vec2::new(ctx.facing.cos(), ctx.facing.sin()))
+                };
+                if let Some(inst) = p.instance {
+                    scene.set_transform(inst, ctx.pos, ctx.facing);
+                }
+            }
+            for line in self.sim.follow_control(scene, play.as_deref_mut()) {
+                println!("{line}");
+            }
+            if open_galaxy {
+                let cs = &mut self.sim.runner.server.cutscene;
+                cs.fade.alpha = 0.0;
+                cs.fade.elapsed = 0.0;
+                cs.fade_panel = false;
+                cs.fade_until_script = false;
+                cs.hold_world_fade = false;
+                cs.script_fade_out = false;
+                let pc = self.sim.pc;
+                self.sim.runner.engine_call("ShowGalaxyMap", &[Value::Int(5)], pc);
+                println!("ui: arrived at Ebon Hawk (`003ebo`) Galaxy Map -> opened Force Sight Galaxy Map on Malachor V");
+            }
+            if aftermath {
+                let cs = &mut self.sim.runner.server.cutscene;
+                cs.fade.alpha = 0.0;
+                cs.fade.elapsed = 0.0;
+                cs.fade_panel = false;
+                cs.fade_until_script = false;
+                cs.hold_world_fade = false;
+                cs.script_fade_out = false;
+                if let Some(exile) = tsl_sim::disturbances::exile_pc(&self.sim.runner) {
+                    if let Some(tsl_sim::area::Thing::Creature(c)) = self
+                        .sim
+                        .runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+                    {
+                        c.data.object.animation = 0x278c;
+                    }
+                    let st = self.sim.runner.server.state_mut(exile);
+                    st.motion.animation = 0x278c;
+                    st.motion.anim_serial = st.motion.anim_serial.wrapping_add(1);
+                }
+                if let Some(inst) = self.sim.pc_instance {
+                    scene.client_sync(inst, 0x278c, 1.0);
+                }
+                self.sim.mirror_creatures(scene, 0.0);
+                self.malachor_aftermath_t = Some(0.0);
+                self.malachor_aftermath_stage = 0;
+            }
+            println!(
+                "ui: returned cleanly to {} at ({:.2}, {:.2}, {:.2}) with original outfit restored (aftermath={aftermath})",
+                ctx.module, ctx.pos.x, ctx.pos.y, ctx.pos.z
+            );
+        }
+    }
+
+    fn prewarm_renderer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, size: (u32, u32)) {
+        if size.0 > 0 && size.1 > 0 {
+            self.fb_size = size;
+        }
+        if self.renderers.get(&format).is_none_or(|(d, _)| d != device) {
+            self.renderers.insert(format, (device.clone(), Renderer::with_device(device.clone(), queue.clone(), format)));
+        }
+        if let Ok(draws) = self.draws()
+            && let Some((_, r)) = self.renderers.get_mut(&format)
+        {
+            r.prewarm_textures(&mut self.world.host, &draws, self.size);
+        }
     }
 
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, format: wgpu::TextureFormat, size: (u32, u32), gamma: f32) {
@@ -8160,9 +9357,11 @@ impl Shots {
     /// The scene as Screen.tga (256 x 256, no GUI: AurSaveGameSnapshot's picture).
     pub fn tga(&mut self, scene: &Scene, camera: &Camera, options: &Options) -> Result<Vec<u8>, String> {
         if self.gpu.is_none() {
-            self.gpu = Some(pollster::block_on(Gpu::new(&self.instance, None, self.samples))?);
+            let gpu = pollster::block_on(Gpu::new(&self.instance, None, self.samples))?;
+            self.gpu = Some(gpu);
         }
         let gpu = self.gpu.as_mut().ok_or("no GPU")?;
+        tsl_render::env_overhaul::apply_env_models_for_scene(gpu, scene, None);
         gpu.load_scene(scene);
         let rgba = gpu.render_rgba(scene, camera, options, &mut |_, _, _, _| {})?;
         Ok(tsl_render::snapshot::screen_tga(&rgba, options.width as usize, options.height as usize))
@@ -8171,9 +9370,11 @@ impl Shots {
     /// The scene with the GUI over it, written to `path`.
     pub fn take(&mut self, ui: &mut PlayUi, scene: &Scene, camera: &Camera, options: &Options, path: &Path) -> Result<(), String> {
         if self.gpu.is_none() {
-            self.gpu = Some(pollster::block_on(Gpu::new(&self.instance, None, self.samples))?);
+            let gpu = pollster::block_on(Gpu::new(&self.instance, None, self.samples))?;
+            self.gpu = Some(gpu);
         }
         let gpu = self.gpu.as_mut().ok_or("no GPU")?;
+        tsl_render::env_overhaul::apply_env_models_for_scene(gpu, scene, None);
         gpu.load_scene(scene);
         if let Some(change) = ui.video_effect() {
             tsl_render::effects::apply_script_effect(gpu, change);
@@ -8304,6 +9505,243 @@ mod headless_clock_tests {
         frames(&mut s, 150);
         s.ui.set_loading_bar(35);
         assert_eq!(s.ui.loading.as_ref().map(|l| l.timer), idle, "ten seconds up: the timer restarted at 0 for the next hint");
+    }
+
+    /// Live playtest regression test (Bug #1): Ebon Hawk landing-pad transition trigger (`to_ebonhawk`,
+    /// `Type = 1`, `TransitionDestin = 123869 ("Ebon Hawk")`, empty links/OnClick) MUST show the
+    /// `"Ebon Hawk"` loading-zone prompt when approached on `301NAR` (`000101 - Game100`), hide it when
+    /// far away, AND stepping into the ramp trigger MUST board cleanly (`003EBO` / `004EBO`)!
+    #[test]
+    fn ebon_hawk_loading_zone_warning_shows_on_approach_and_boards_cleanly() {
+        use super::*;
+        // 1. Unit-check `is_area_transition_trigger` across all vanilla KOTOR II trigger patterns.
+        let mut ebon_pad = tsl_world::Trigger::new(ObjectId(1));
+        ebon_pad.is_transition = 1;
+        ebon_pad.transition_destination.strref = 123869; // "Ebon Hawk" (301nar, 201tel, 401dxn, 601dan, 701kor)
+        assert!(PlayUi::is_area_transition_trigger(&ebon_pad));
+
+        let mut ebo_leave = tsl_world::Trigger::new(ObjectId(2));
+        ebo_leave.is_transition = 1;
+        ebo_leave.scripts[1] = b"a_exit_ehawk".to_vec(); // 003ebo tr_leave
+        assert!(PlayUi::is_area_transition_trigger(&ebo_leave));
+
+        let mut generic_non_trans = tsl_world::Trigger::new(ObjectId(3));
+        generic_non_trans.is_transition = 0;
+        generic_non_trans.scripts[1] = b"tr_ehawk_custom".to_vec();
+        assert!(!PlayUi::is_area_transition_trigger(&generic_non_trans));
+
+        let mut blank_trans = tsl_world::Trigger::new(ObjectId(4));
+        blank_trans.is_transition = 1;
+        assert!(!PlayUi::is_area_transition_trigger(&blank_trans));
+
+        // 2. Real `000101 - Game100` (`301NAR`) live approach + boarding verification!
+        let Some(game) = tsl_render::steam_install() else { return };
+        let game100 = game.join("saves").join("000101 - Game100");
+        if !game100.is_dir() {
+            return;
+        }
+        let save = tsl_formats::save::Save::open(&game100).expect("open Game100");
+        let module = save.info.as_ref().expect("savenfo").last_module.to_ascii_lowercase();
+        let mut res = tsl_render::resources::Resources::new(&game, Some(&module), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        res.mount_save(&save);
+        let mut area = tsl_render::area::Area::load(&mut res, &module, false).expect("area");
+        let spawn = crate::load_save_objects(&mut res, &mut area, &save).expect("load_save_objects").expect("spawn");
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        let sim = PlaySim::new_with_client(&game, Some(&game100), &module, &scene, play.instance, false).expect("sim");
+        let mut ui = PlayUi::with_sim(&game, sim, &module, &play, None, (1280, 720), 55.0).expect("PlayUi");
+
+        // At starting position (-109, 26) far from ramp -> no loading zone prompt.
+        ui.update_areatrans(Some(&play));
+        assert!(!ui.areatrans_visible, "should not show loading zone prompt far away on the landing pad");
+
+        // Locate the real `to_ebonhawk` polygon in 301NAR and approach it from the landing pad (+X).
+        let (ehawk_center, ehawk_max_x) = ui
+            .sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .and_then(|a| {
+                a.list.iter().find_map(|&oid| match a.get(oid) {
+                    Some(tsl_sim::Thing::Trigger(t)) if t.object.tag.eq_ignore_ascii_case(b"to_ebonhawk") => {
+                        let pts: Vec<Vec3> = t
+                            .points
+                            .iter()
+                            .map(|pt| Vec3::new(f32::from_bits(pt[0]), f32::from_bits(pt[1]), f32::from_bits(pt[2])))
+                            .collect();
+                        let sum = pts.iter().copied().fold(Vec3::ZERO, |acc, v| acc + v);
+                        let max_x = pts.iter().map(|v| v.x).fold(f32::NEG_INFINITY, f32::max);
+                        Some((sum / pts.len().max(1) as f32, max_x))
+                    }
+                    _ => None,
+                })
+            })
+            .expect("to_ebonhawk trigger must exist in 301NAR");
+        let z = play.player.pos.z;
+        // Approach 2.0 m in front of the ramp edge facing directly toward the Ebon Hawk.
+        let approach = Vec3::new(ehawk_max_x + 2.0, ehawk_center.y, z);
+        play.player.pos = approach;
+        play.player.facing = (ehawk_center.y - approach.y).atan2(ehawk_center.x - approach.x);
+        ui.update_areatrans(Some(&play));
+        assert!(ui.areatrans_visible, "approaching Ebon Hawk ramp MUST show loading-zone warning!");
+        assert_eq!(ui.areatrans.text, "Ebon Hawk", "loading-zone prompt must display 'Ebon Hawk'");
+
+        // Step one frame outside, then step directly onto the Ebon Hawk boarding trigger centroid -> queues boarding!
+        let pc = ui.sim.pc;
+        ui.sim.runner.set_position(pc, approach.to_array());
+        ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        let step_in = Vec3::new(ehawk_center.x, ehawk_center.y, z);
+        play.player.pos = step_in;
+        ui.sim.runner.set_position(pc, step_in.to_array());
+        // `tr_ehawk_custom` fades out over 1.0 s and fires `DelayCommand(2.0, StartNewModule("003EBO", "WP_from_outside"))`
+        // (or immediately enters `004EBO` during Red Eclipse): step up to 3.0 s (90 frames at 30 fps).
+        let mut dest = None;
+        for _ in 0..90 {
+            ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+            if let Some(d) = ui.transition() {
+                dest = Some(d);
+                break;
+            }
+        }
+        let dest = dest.expect("stepping into Ebon Hawk boarding zone must trigger StartNewModule!");
+        assert!(
+            dest.module.eq_ignore_ascii_case("003ebo") || dest.module.eq_ignore_ascii_case("004ebo"),
+            "expected Ebon Hawk boarding module (003ebo/004ebo), got {:?}",
+            dest.module
+        );
+    }
+
+    /// Live playtest regression test (Bug #2c end-to-end): swapping Bao-Dur + G0-T0 to T3-M4 + Kreia
+    /// through `PlayUi` on `000101 - Game100` updates BOTH HUD portraits AND 3D `Scene` instances
+    /// immediately — even on the very first PAUSED frame after closing Party Selection!
+    #[test]
+    fn game100_party_swap_to_t3_and_kreia_updates_hud_and_3d_scene_while_paused() {
+        use super::*;
+        let Some(game) = tsl_render::steam_install() else { return };
+        let game100 = game.join("saves").join("000101 - Game100");
+        if !game100.is_dir() {
+            return;
+        }
+        let save = tsl_formats::save::Save::open(&game100).expect("open Game100");
+        let module = save.info.as_ref().expect("savenfo").last_module.to_ascii_lowercase();
+        let mut res = tsl_render::resources::Resources::new(&game, Some(&module), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        res.mount_save(&save);
+        let mut area = tsl_render::area::Area::load(&mut res, &module, false).expect("area");
+        let spawn = crate::load_save_objects(&mut res, &mut area, &save).expect("load_save_objects").expect("spawn");
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        let sim = PlaySim::new_with_client(&game, Some(&game100), &module, &scene, play.instance, false).expect("sim");
+        let mut ui = PlayUi::with_sim(&game, sim, &module, &play, None, (1280, 720), 55.0).expect("PlayUi");
+
+        let bao_id = ui.sim.runner.server.party.creature_of_npc(1).expect("Bao-Dur");
+        let goto_id = ui.sim.runner.server.party.creature_of_npc(3).expect("G0-T0");
+        let bao_inst = *ui.sim.instances.get(&bao_id).expect("Bao-Dur scene inst");
+        let goto_inst = *ui.sim.instances.get(&goto_id).expect("G0-T0 scene inst");
+
+        // Open Party Selection, remove Bao-Dur & G0-T0, add T3-M4 & Kreia, confirm Done.
+        ui.open_menu(Some(ScreenId::Party));
+        for tag in ["BTN_NPC1", "BTN_ACCEPT", "BTN_NPC3", "BTN_ACCEPT", "BTN_NPC8", "BTN_ACCEPT", "BTN_NPC6", "BTN_ACCEPT", "BTN_DONE"] {
+            assert!(ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, tag).expect(tag), "{tag}");
+        }
+        ui.after_menu();
+        assert!(!ui.menu.is_open());
+
+        // Step ONE PAUSED frame -> HUD portraits & 3D scene MUST already show T3-M4 & Kreia!
+        ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), true);
+
+        let portraits: Vec<String> = ui
+            .hud_shown
+            .0
+            .iter()
+            .filter_map(|m| m.as_ref().map(|m| m.portrait.to_ascii_lowercase()))
+            .collect();
+        assert!(portraits.iter().any(|p| p.contains("t3m4")), "HUD must show T3-M4 portrait: {portraits:?}");
+        assert!(portraits.iter().any(|p| p.contains("kreia")), "HUD must show Kreia portrait: {portraits:?}");
+        assert!(!portraits.iter().any(|p| p.contains("baodur") || p.contains("g0t0")), "HUD must NOT show Bao-Dur or G0-T0: {portraits:?}");
+
+        assert!(scene.instances[bao_inst].hidden, "Bao-Dur 3D model must be hidden after swap");
+        assert!(scene.instances[goto_inst].hidden, "G0-T0 3D model must be hidden after swap");
+        let t3_id = ui.sim.runner.server.party.creature_of_npc(8).expect("T3-M4 in party");
+        let kreia_id = ui.sim.runner.server.party.creature_of_npc(6).expect("Kreia in party");
+        let t3_inst = *ui.sim.instances.get(&t3_id).expect("T3-M4 spawned in Scene");
+        let kreia_inst = *ui.sim.instances.get(&kreia_id).expect("Kreia spawned in Scene");
+        assert!(!scene.instances[t3_inst].hidden && scene.instances[t3_inst].placed.template.eq_ignore_ascii_case("t3m4"));
+        assert!(!scene.instances[kreia_inst].hidden && scene.instances[kreia_inst].placed.template.eq_ignore_ascii_case("kreia"));
+    }
+
+    /// Regression for `#172`: switching party members inside the in-game menu (e.g. controlling
+    /// Kreia / companion -> opening Character/Level-Up -> switching to Exile -> closing menu)
+    /// MUST switch the active controlled leader to whoever was selected in the menu AND immediately
+    /// drop the new leader's ghost self-collider from `play.world` so movement has zero collision glitches!
+    #[test]
+    fn menu_character_selection_switches_controlled_leader_and_clears_self_collision() {
+        use super::*;
+        let Some(game) = tsl_render::steam_install() else { return };
+        let game100 = game.join("saves").join("000101 - Game100");
+        if !game100.is_dir() {
+            return;
+        }
+        let save = tsl_formats::save::Save::open(&game100).expect("open Game100");
+        let module = save.info.as_ref().expect("savenfo").last_module.to_ascii_lowercase();
+        let mut res = tsl_render::resources::Resources::new(&game, Some(&module), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        res.mount_save(&save);
+        let mut area = tsl_render::area::Area::load(&mut res, &module, false).expect("area");
+        let spawn = crate::load_save_objects(&mut res, &mut area, &save).expect("load_save_objects").expect("spawn");
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        let sim = PlaySim::new_with_client(&game, Some(&game100), &module, &scene, play.instance, false).expect("sim");
+        let mut ui = PlayUi::with_sim(&game, sim, &module, &play, None, (1280, 720), 55.0).expect("PlayUi");
+
+        let exile_id = ui.sim.runner.server.party.controlled_creature();
+        assert!(ui.sim.runner.server.party.creatures.len() >= 2, "need at least 2 party members");
+
+        // 1. Switch live control to companion slot 1 first (simulating playing as Kreia / Bao-Dur),
+        //    and run one live frame so Exile gets mirrored into `play.world` as a companion obstacle.
+        let _ = ui.input.party_switch(&mut ui.sim, Some(1));
+        ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        let companion_id = ui.sim.runner.server.party.controlled_creature();
+        assert_ne!(companion_id, exile_id, "should now be controlling companion");
+        assert_eq!(ui.sim.pc, companion_id);
+
+        // 2. Open Character menu (starts on currently controlled companion), cycle menu selection
+        //    until Exile is selected in the menu, then close the menu via BTN_EXIT!
+        ui.open_menu(Some(ScreenId::Character));
+        assert_eq!(ui.menu.member_id(&ui.sim.runner), companion_id);
+        let party_len = crate::menu_data::party(&ui.sim.runner).len();
+        let mut selected_exile = false;
+        for _ in 0..party_len {
+            if ui.menu.member_id(&ui.sim.runner) == exile_id {
+                selected_exile = true;
+                break;
+            }
+            assert!(ui.menu.switch_member(&mut ui.world, &mut ui.sim.runner, &ui.player, true).expect("switch"));
+        }
+        assert!(selected_exile, "must be able to select Exile inside the menu");
+        assert!(ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_EXIT").expect("close"));
+        ui.after_menu();
+        assert!(!ui.menu.is_open());
+
+        // 3. Controlled leader MUST immediately be Exile (NOT the companion!), and after 1 frame
+        //    Exile's own walking-world ghost copy MUST be removed from `play.world`!
+        assert_eq!(
+            ui.sim.runner.server.party.controlled_creature(),
+            exile_id,
+            "closing menu with Exile selected must put Exile in live control"
+        );
+        ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        assert_eq!(ui.sim.pc, exile_id, "PlaySim::pc must follow Exile immediately");
+        if let tsl_render::player::World::Sim(walk) = &play.world
+            && let Some(pc_inst) = ui.sim.pc_instance
+            && let Some(pc_walk_id) = scene.instances.get(pc_inst).and_then(|i| i.placed.object)
+        {
+            assert!(
+                walk.creature(pc_walk_id).is_none(),
+                "Exile's own ghost self-collider ({:#x}) must NOT linger in play.world after leader switch!",
+                pc_walk_id.0
+            );
+        }
+        assert!(play.player.pos.is_finite(), "Exile's position must remain valid & finite");
     }
 }
 
@@ -8472,10 +9910,10 @@ mod redeemed_vanilla_menu_tests {
         step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 3);
         let party_before = ui.sim.runner.server.party.creatures.len();
         assert_eq!(party_before, 3, "3 party members before removal");
-        // Toggle Atton (BTN_NPC0) and Handmaiden (BTN_NPC4) off, then click BTN_DONE
-        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_NPC0").expect("toggle atton");
-        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_NPC4").expect("toggle handmaiden");
-        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_DONE").expect("done");
+        // Select & remove Atton (BTN_NPC0) and Handmaiden (BTN_NPC4) via BTN_ACCEPT, then click BTN_DONE
+        for tag in ["BTN_NPC0", "BTN_ACCEPT", "BTN_NPC4", "BTN_ACCEPT", "BTN_DONE"] {
+            ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, tag).expect(tag);
+        }
         ui.after_menu();
         step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 4);
         assert_eq!(ui.sim.runner.server.party.creatures.len(), 1, "both Atton and Handmaiden must be removed from party");
@@ -8483,9 +9921,9 @@ mod redeemed_vanilla_menu_tests {
         // Re-open Party Selection and re-add Atton & Handmaiden cleanly!
         ui.open_menu(Some(ScreenId::Party));
         step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 2);
-        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_NPC0").expect("re-add atton");
-        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_NPC4").expect("re-add handmaiden");
-        ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_DONE").expect("done re-add");
+        for tag in ["BTN_NPC0", "BTN_ACCEPT", "BTN_NPC4", "BTN_ACCEPT", "BTN_DONE"] {
+            ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, tag).expect(tag);
+        }
         ui.after_menu();
         step_and_draw(&mut ui, &mut pt, &mut scene, &mut play, 4);
         assert_eq!(ui.sim.runner.server.party.creatures.len(), 3, "Atton and Handmaiden must rejoin cleanly");
@@ -9260,15 +10698,42 @@ mod redeemed_vanilla_menu_tests {
             "KeyF must NOT be swallowed by CancelCombat when hide_vanilla_hud=true"
         );
         ui.set_hide_vanilla_hud(false);
-        assert!(
-            ui.key(KeyCode::KeyE, true, &scene, Some(&mut play)),
-            "KeyE keeps vanilla SelectNext when hide_vanilla_hud=false"
-        );
-        assert!(
-            ui.key(KeyCode::KeyF, true, &scene, Some(&mut play)),
-            "KeyF keeps vanilla CancelCombat when hide_vanilla_hud=false"
-        );
+        assert!(ui.key(KeyCode::KeyE, true, &scene, Some(&mut play)), "KeyE keeps vanilla SelectNext when hide_vanilla_hud=false");
+        assert!(ui.key(KeyCode::KeyF, true, &scene, Some(&mut play)), "KeyF keeps vanilla CancelCombat when hide_vanilla_hud=false");
         ui.set_hide_vanilla_hud(true);
+
+        // #104 regression: in Redeemed HUD mode (`hide_vanilla_hud=true`), Gamepad `A` (`KeyR`)
+        // MUST NEVER fire a stale/off-screen `clicks.target` (which would walk/teleport the player
+        // across the room!) AND `best_interactable` must reject objects strictly behind the player!
+        {
+            let away_pos = comcon_pos + Vec3::new(0.0, 2.0, 0.0);
+            // Put T3-M4 2.0 m from Comcon, facing strictly AWAY from Comcon, and plant Comcon as a
+            // stale `clicks.target` (like an earlier room's interactable).
+            let away_dir = (away_pos - comcon_pos).truncate();
+            let away_facing = away_dir.y.atan2(away_dir.x);
+            let orig_pos = play.player.pos;
+            let orig_facing = play.player.facing;
+            play.player.pos = away_pos;
+            play.player.facing = away_facing;
+            ui.sim.jump_player(away_pos);
+            ui.sim.sync_player(away_pos, away_facing);
+            ui.sim.runner.app_clear_all_actions(ui.sim.pc);
+            ui.set_target(Some(comcon_id), None);
+            assert!(
+                ui.best_interactable(&play).is_none_or(|c| !matches!(c.kind, InteractKind::Placeable { id } if id == comcon_id)),
+                "Interactable strictly behind the player (>0.85m, dot < -0.15) must NOT be picked!"
+            );
+            // If nothing is in front, pressing KeyR (Gamepad A) must queue ZERO actions on stale comcon_id!
+            if ui.best_interactable(&play).is_none() {
+                assert!(ui.key(KeyCode::KeyR, true, &scene, Some(&mut play)));
+                let queued = ui.sim.runner.server.state(ui.sim.pc).map_or(0, |s| s.actions.nodes.len());
+                assert_eq!(queued, 0, "Gamepad A (KeyR) in Redeemed HUD mode must NEVER fire stale off-screen target!");
+            }
+            play.player.pos = orig_pos;
+            play.player.facing = orig_facing;
+            ui.sim.jump_player(orig_pos);
+            ui.sim.sync_player(orig_pos, orig_facing);
+        }
 
         // Helper: stand T3-M4 in front of a target placeable at a walkable spot facing it!
         let place_t3_facing = |ui: &mut PlayUi, play: &mut Play, target_id: u32, target_pos: Vec3| {
@@ -10403,7 +11868,7 @@ mod redeemed_vanilla_menu_tests {
                     c.data.object.current_hp = 20;
                     c.data.object.max_hp = 20;
                 }
-                ui.sync_pc_vitals(0, 0);
+                ui.sync_pc_vitals(pc, 0, 0);
                 for _ in 0..3 {
                     let _ = ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
                 }
@@ -10720,7 +12185,7 @@ mod redeemed_vanilla_menu_tests {
 
         // 1a. `sync_pc_vitals` must preserve full virtual max HP (never clamp CharGen PC down to 1 HP!).
         let pc = ui.active_controlled_pc();
-        ui.sync_pc_vitals(24, 18);
+        ui.sync_pc_vitals(pc, 24, 18);
         let hp_after = ui
             .sim
             .runner
@@ -10728,6 +12193,51 @@ mod redeemed_vanilla_menu_tests {
             .map(|c| c.data.object.current_hit_points())
             .expect("pc creature");
         assert!(hp_after >= 20, "sync_pc_vitals must use virtual max HP, not raw 0 -> 1 (got {hp_after})");
+
+        // 1a-ii (#123): Tagged `sync_pc_vitals(other_id, ...)` must NEVER overwrite the active PC,
+        // and calling `sync_pc_vitals` on an already-downed (`0 HP`) character must NEVER silently
+        // resurrect them back to full HP!
+        {
+            let before_pc = ui.sim.runner.creature_of(pc).unwrap().data.object.current_hit_points();
+            ui.sync_pc_vitals(0x7e00_9999, 5, 0);
+            assert_eq!(
+                ui.sim.runner.creature_of(pc).unwrap().data.object.current_hit_points(),
+                before_pc,
+                "sync_pc_vitals tagged with another sim_id must NEVER overwrite the active PC"
+            );
+            // Down the PC (0 HP / ai_state 0), then verify sync_pc_vitals refuses to revive them!
+            if let Some(tsl_sim::Thing::Creature(c)) = ui
+                .sim
+                .runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc)))
+            {
+                c.data.object.current_hp = 0;
+                c.data.current_hit_points_read = 0;
+                c.data.effect_fields.ai_state = 0;
+            }
+            ui.sync_pc_vitals(pc, 60, 20);
+            assert_eq!(
+                ui.sim.runner.creature_of(pc).unwrap().data.object.current_hit_points(),
+                0,
+                "sync_pc_vitals must NEVER resurrect an already-downed (0 HP) character!"
+            );
+            // Restore living PC for subsequent checks in this test.
+            if let Some(tsl_sim::Thing::Creature(c)) = ui
+                .sim
+                .runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc)))
+            {
+                c.data.object.current_hp = before_pc;
+                c.data.current_hit_points_read = before_pc as i16;
+                c.data.effect_fields.ai_state = 1;
+            }
+        }
 
         // 1b. `consume_grenade_item` decrements stack 2 -> 1 -> removed -> false.
         let mut ion = tsl_world::Item::new(tsl_world::ObjectId(0x9911));
@@ -10983,6 +12493,34 @@ pub fn drive(
         } else if let Some(tag) = keys.strip_prefix("store=") {
             // OpenStore(TAG, the player) through the script host.
             ui.drive_open_store(tag)?;
+        } else if keys == "grant_force_sight" {
+            // Grants Force Sight (spells.2da row 176 + PR_FORCE_SIGHT=1) so the Force Echo Galaxy Map unlocks.
+            tsl_sim::disturbances::grant_force_sight(&mut ui.sim.runner);
+            println!("ui: Force Sight acquired (spells.2da row 176 + PR_FORCE_SIGHT=1)");
+        } else if keys == "ebon_galaxy" {
+            // Transitions cleanly onto the Ebon Hawk (`003ebo`) right beside the holographic Galaxy Map
+            // console (`47.64, 45.06, 1.80`) and opens the Force Sight-enabled Galaxy Map on Malachor V.
+            if ui.module.eq_ignore_ascii_case("003ebo") {
+                let pos = Vec3::new(47.64, 45.06, 1.80);
+                let facing = 0.56f32;
+                p.player.pos = pos;
+                p.player.facing = facing;
+                ui.sim.jump_player(pos);
+                ui.drive_galaxy("5")?;
+            } else {
+                ui.malachor_return = Some(MalachorReturnContext {
+                    module: "003ebo".to_string(),
+                    pos: Vec3::new(47.64, 45.06, 1.80),
+                    facing: 0.56,
+                    saved_body: None,
+                    saved_party_npcs: Vec::new(),
+                });
+                ui.malachor_restore_pos_on_arrive = true;
+                ui.malachor_aftermath_pending = false;
+                ui.ebon_galaxy_open_on_arrive = true;
+                pending = Some(Destination { module: "003ebo".to_string(), tag: Vec::new() });
+                println!("ui: transitioning to Ebon Hawk (`003ebo`) Galaxy Map console for Force Sight Echo");
+            }
         } else if let Some(planet) = keys.strip_prefix("galaxy=") {
             // `galaxy=N`: ShowGalaxyMap(N) through the script host.
             ui.drive_galaxy(planet)?;
@@ -11744,7 +13282,7 @@ pub fn drive(
                 ui.travelled_at(&destination.module, &destination.tag, scene, p);
             }
             // --client messages: the arrival held before the next step looks at it (playsim.rs `load_hold`).
-            ui.sim.load_hold(scene, play.as_mut());
+            ui.finish_load(scene, play.as_mut());
             if let Some(session) = session {
                 session.borrow_mut().module = destination.module.to_ascii_lowercase();
                 if let Some(p) = play.as_ref()

@@ -1528,26 +1528,41 @@ fn fs_tex(in: VOutTex) -> @location(0) vec4<f32> {
             let tn_z = sqrt(max(1.0 - dot(tn_xy, tn_xy), 0.04));
             let nb = normalize(tbn * vec3<f32>(tn_xy, tn_z));
 
-            // Physical albedo, roughness & metallic from 1024/2048px ORM map + ILM film-stock weathering
-            let raw_luma = dot(albedo_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
-            // Authentic 35mm Star Wars studio-miniature filmic desaturation (kills flat cartoon plastic!)
-            var hull_alb = mix(vec3<f32>(raw_luma), albedo_lin, 0.84);
-            var rough = clamp(nrm_orm.b, 0.14, 0.90);
-            var metallic = clamp(nrm_orm.a, 0.02, 0.94);
+            // Physical albedo, roughness & metallic from 1024/2048/4096px PBR map
+            // `bike_light_col.w > 2.5`: full interior module / character room PBR (0..30m, Boarding & Quest Endings!)
+            // `bike_light_col.w > 1.5`: Ebon Hawk close-up cockpit PBR (`dist < 4.4m` cabin + `< 10m` bow mandibles)
+            let in_interior_room = u.bike_light_col.w > 2.5;
+            let in_cockpit_mode = u.bike_light_col.w > 1.5;
+            let cockpit_interior = select(
+                select(0.0, 1.0 - smoothstep(2.6, 4.4, dist), in_cockpit_mode),
+                1.0,
+                in_interior_room,
+            );
+            let cockpit_near = select(
+                select(0.0, 1.0 - smoothstep(6.2, 10.0, dist), in_cockpit_mode),
+                1.0,
+                in_interior_room,
+            );
 
-            // Infinite-resolution UV-locked ILM surface patina: brushed titanium grain, directional oil
-            // streaks, subtle grime wash, and crisp chipped bare-titanium wear on beveled hull edges!
+            let raw_luma = dot(albedo_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+            // Exterior ships use 35mm miniature desaturation; close-up cockpit preserves full Cycles PBR chroma!
+            var hull_alb = mix(mix(vec3<f32>(raw_luma), albedo_lin, 0.84), albedo_lin, cockpit_near);
+            var rough = mix(clamp(nrm_orm.b, 0.14, 0.90), clamp(nrm_orm.b, 0.06, 0.96), cockpit_interior);
+            var metallic = mix(clamp(nrm_orm.a, 0.02, 0.94), clamp(nrm_orm.a, 0.0, 0.98), cockpit_interior);
+
+            // Infinite-resolution UV-locked ILM surface patina for exterior ships ONLY
+            // (suppressed in close-up cockpit so 2K-4K Cycles-baked leather, metal, & hands stay razor-clean!)
             let uv_fw = uv_fw_all;
-            let micro_fade = 1.0 - smoothstep(0.008, 0.032, uv_fw);
-            let geom_curv = clamp(n_fw_all * 2.8, 0.0, 1.0) * (1.0 - is_glass) * (1.0 - is_scorch);
+            let micro_fade = (1.0 - smoothstep(0.008, 0.032, uv_fw)) * (1.0 - cockpit_near);
+            let geom_curv = clamp(n_fw_all * 2.8, 0.0, 1.0) * (1.0 - is_glass) * (1.0 - is_scorch) * (1.0 - cockpit_near);
             let grime_macro = hash31_tex(vec3<f32>(floor(in.uv0 * vec2<f32>(18.0, 18.0)), 3.0));
             let streak_oil = hash31_tex(vec3<f32>(floor(in.uv0 * vec2<f32>(64.0, 10.0)), 11.0));
             let micro_grain = hash31_tex(vec3<f32>(floor(in.uv0 * vec2<f32>(128.0, 128.0)), 17.0));
             let patina = mix(1.0, 0.86 + 0.16 * grime_macro + 0.09 * (streak_oil - 0.5) + 0.07 * (micro_grain - 0.5), micro_fade);
             hull_alb = hull_alb * mix(patina, 1.0, is_glass);
             hull_alb = mix(hull_alb, max(hull_alb * 1.24, vec3<f32>(0.46, 0.48, 0.52)), geom_curv * 0.28);
-            rough = clamp(rough + (streak_oil - 0.5) * 0.14 * micro_fade + (0.5 - grime_macro) * 0.10 * micro_fade - geom_curv * 0.18, 0.12, 0.90);
-            metallic = clamp(metallic + geom_curv * 0.28, 0.02, 0.94);
+            rough = clamp(rough + (streak_oil - 0.5) * 0.14 * micro_fade + (0.5 - grime_macro) * 0.10 * micro_fade - geom_curv * 0.18, 0.06, 0.96);
+            metallic = clamp(metallic + geom_curv * 0.28, 0.0, 0.98);
 
             // True Smoked Obsidian-Sapphire Star Wars Optical Canopy Glass (dark head-on, razor sun glint on curves!)
             hull_alb = mix(hull_alb, vec3<f32>(0.004, 0.007, 0.014), is_glass);
@@ -1568,50 +1583,80 @@ fn fs_tex(in: VOutTex) -> @location(0) vec4<f32> {
             let kd = (1.0 - metallic) * hull_alb / 3.14159265;
             let ndv = max(dot(nb, v), 0.001);
 
-            // Real 2048x2048 Directional Vacuum Sun Shadow Map (turrets, towers, mandibles & wings cast crisp shadows!)
-            let sun_vis = sample_space_shadow(in.world_pos, n, l);
+            // Real 2048x2048 Directional Vacuum Sun Shadow Map (disabled inside cockpit cabin to avoid coarse self-shadow acne!)
+            let sun_vis = mix(sample_space_shadow(in.world_pos, n, l), 1.0, cockpit_interior);
 
-            // 1. Blazing High-Contrast Canonical System Star Key Light (Rogue One / ILM vacuum contrast!)
+            // 1. Blazing High-Contrast Canonical System Star Key Light (sweeps dynamically across cockpit struts & dash!)
             let sun_col = max(u.sun_color.rgb, vec3<f32>(0.88, 0.84, 0.78)) * 4.35;
             let ndl_sun = max(dot(nb, l), 0.0);
-            let direct_sun = (kd * ndl_sun + ggx_spec(nb, v, l, f0, rough)) * sun_col * sun_vis;
+            let sun_intake = smoothstep(-0.30, 0.28, dot(n, l) * 0.65 + max(l.y, 0.0) * 0.45);
+            let cockpit_sun_scale = mix(1.0, mix(0.24, 0.76, sun_intake), cockpit_interior);
+            // Soft organic light wrap on non-metallic skin/leather/linen inside the cockpit
+            let sss_mask = cockpit_interior * (1.0 - metallic) * (1.0 - is_glass) * smoothstep(0.28, 0.72, rough);
+            let wrap_sun = clamp((dot(nb, l) + 0.38) / 1.38, 0.0, 1.0);
+            let sss_fill = kd * wrap_sun * vec3<f32>(1.08, 0.90, 0.78) * 0.16 * sss_mask * sun_col * cockpit_sun_scale;
+            let direct_sun = (kd * ndl_sun + ggx_spec(nb, v, l, f0, rough)) * sun_col * sun_vis * cockpit_sun_scale + sss_fill;
 
-            // 2. Subtle Underside Planetary Atmospheric Bounce Fill (deep dramatic shadow troughs!)
+            // 2. Underside Planetary Atmospheric Bounce Fill
             let p_dir = normalize(vec3<f32>(-0.60, 0.28, -0.75));
             let ndl_p = max(dot(nb, p_dir), 0.0) * 0.82 + 0.18 * (0.5 + 0.5 * dot(nb, p_dir));
             let planet_fill = (kd * ndl_p + ggx_spec(nb, v, p_dir, f0, clamp(rough + 0.14, 0.22, 0.86)) * 0.28)
-                * u.planet_light.rgb * u.planet_light.w * 0.26;
+                * u.planet_light.rgb * u.planet_light.w * mix(0.26, 0.44, cockpit_interior);
 
-            // 3. Tight Cool Rim Kicker + Crisp Specular Reflection (deep shadowed undersides stay dark & real!)
+            // 3. Rim Kicker + Crisp Metallic/Clearcoat Specular Environment Reflections
             let rim_dir = normalize(-l * 0.72 + vec3<f32>(0.0, 0.68, 0.26));
             let back_spec = ggx_spec(nb, v, rim_dir, f0, clamp(rough + 0.08, 0.20, 0.80)) * (u.sky_accent.rgb * 0.34 + vec3<f32>(0.12));
             let r_vec = reflect(-v, nb);
             let env_col = space_env_refl(r_vec, l) * mix(0.16, 1.0, sun_vis);
             let fres_schlick = f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - ndv, 0.0, 1.0), 4.8);
-            let env_strength = mix(0.18 * (1.0 - rough * 0.78), 1.35, is_glass) + metallic * 0.48 * (1.0 - rough * 0.56);
+            let env_strength = mix(
+                mix(0.18 * (1.0 - rough * 0.78), 1.35, is_glass) + metallic * 0.48 * (1.0 - rough * 0.56),
+                mix(0.26 * (1.0 - rough * 0.72), 1.35, is_glass) + metallic * 0.68 * (1.0 - rough * 0.52),
+                cockpit_interior,
+            );
             let env_refl = env_col * fres_schlick * env_strength;
 
-            // 4. Deep Vacuum Space Ambient (near-black unlit shadow faces -> zero toy/cartoon flatness!)
+            // 4. Space Vacuum Ambient (exterior) vs Rich Warm-Cool Multi-Bounce Corellian Cabin GI (interior!)
             let hemi_up = 0.48 + 0.52 * (nb.y * 0.5 + 0.5);
-            let ambient = hull_alb * (vec3<f32>(0.008, 0.011, 0.017) + u.sky_accent.rgb * 0.009) * hemi_up;
-            let cockpit_interior = is_glass * pow(ndv, 2.2) * vec3<f32>(0.065, 0.032, 0.010);
+            let space_amb = hull_alb * (vec3<f32>(0.008, 0.011, 0.017) + u.sky_accent.rgb * 0.009) * hemi_up;
+            let cabin_hemi_col = mix(vec3<f32>(0.054, 0.045, 0.038), vec3<f32>(0.068, 0.084, 0.114), nb.y * 0.5 + 0.5);
+            let cabin_amb = hull_alb * (cabin_hemi_col + u.planet_light.rgb * u.planet_light.w * 0.036);
+            let ambient = mix(space_amb, cabin_amb, cockpit_interior);
+            let cockpit_interior_glass = is_glass * pow(ndv, 2.2) * vec3<f32>(0.065, 0.032, 0.010);
 
-            // 5. Live Dynamic HDR Engine / Afterburner Bounce Light
+            // 5. Primary Dynamic HDR Point Light (Engine Bounce outside; Warm Cabin Key inside Cockpit / Interior Module!)
             let to_eng = u.bike_light_pos.xyz - in.world_pos;
             let edist = length(to_eng);
-            let e_att = u.bike_light_pos.w / (1.0 + edist * edist * 0.022);
+            let e_falloff = select(mix(0.022, 0.58, cockpit_interior), 0.032, in_interior_room);
+            let e_att = u.bike_light_pos.w / (1.0 + edist * edist * e_falloff);
             let e_dir = normalize(to_eng);
-            let e_ndl = max(dot(nb, e_dir), 0.0) * 0.76 + 0.24;
-            let eng_bounce = (kd * e_ndl + ggx_spec(nb, v, e_dir, f0, rough) * 0.62) * u.bike_light_col.rgb * e_att * 0.86;
+            let e_ndl = max(dot(nb, e_dir), 0.0) * 0.78 + 0.22;
+            let eng_bounce = (kd * e_ndl + ggx_spec(nb, v, e_dir, f0, rough) * mix(0.62, 0.85, cockpit_interior))
+                * u.bike_light_col.rgb * e_att * mix(0.86, 1.18, cockpit_interior);
 
-            // 6. Subtle Texture-Baked HDR Emissive Hull Windows / Micro-Beacons (`diffuse.a > 0.08`)
+            // 5b. Secondary Cool Cyan-Teal Right Co-Pilot Holo / Interior Rim Accent Bounce!
+            var holo_bounce = vec3<f32>(0.0);
+            if (cockpit_interior > 0.001) {
+                let holo_pos = vec3<f32>(u.sky_top.w, u.sky_horizon.w, u.sky_accent.w);
+                let to_h = holo_pos - in.world_pos;
+                let hdist = length(to_h);
+                let h_falloff = select(0.92, 0.048, in_interior_room);
+                let h_att = 1.08 / (1.0 + hdist * hdist * h_falloff);
+                let h_dir = normalize(to_h);
+                let h_ndl = max(dot(nb, h_dir), 0.0) * 0.80 + 0.20;
+                holo_bounce = (kd * h_ndl + ggx_spec(nb, v, h_dir, f0, clamp(rough, 0.10, 0.92)) * 0.72)
+                    * vec3<f32>(0.24, 0.82, 1.08) * h_att * cockpit_interior;
+            }
+
+            // 6. Texture-Baked HDR Emissive Hull Windows / Color-Preserving Cockpit Instruments (`diffuse.a > 0.08`)
             let win_mask = smoothstep(0.08, 0.85, tex.a) * (1.0 - is_glass) * (1.0 - is_scorch);
-            let win_col = select(vec3<f32>(2.05, 1.42, 0.68), vec3<f32>(1.95, 0.44, 0.30), u.params.w > 2.5);
-            let emissive = win_col * win_mask * 1.15;
+            let ext_win_col = select(vec3<f32>(2.05, 1.42, 0.68), vec3<f32>(1.95, 0.44, 0.30), u.params.w > 2.5);
+            let cockpit_em_col = max(albedo_lin * 3.4, vec3<f32>(0.32, 0.26, 0.16));
+            let emissive = mix(ext_win_col, cockpit_em_col, cockpit_interior) * win_mask * 1.15;
 
-            let shaded = (direct_sun + planet_fill + back_spec + ambient + eng_bounce) * (0.12 + 0.88 * baked_ao)
+            let shaded = (direct_sun + planet_fill + back_spec + ambient + eng_bounce + holo_bounce) * (0.12 + 0.88 * baked_ao)
                 + env_refl * (0.38 + 0.62 * baked_ao)
-                + cockpit_interior
+                + cockpit_interior_glass
                 + emissive;
             return vec4<f32>(shaded, 1.0);
         }
@@ -2021,9 +2066,30 @@ fn fs_3d(in: VOut3D) -> @location(0) vec4<f32> {
             }
         }
         let sun_c = max(u.sun_color.rgb, vec3<f32>(0.9, 0.86, 0.80));
+        let in_room_3d = u.bike_light_col.w > 2.5;
+        let in_cockpit_3d = select(select(0.0, 1.0 - smoothstep(2.6, 4.4, dist), u.bike_light_col.w > 1.5), 1.0, in_room_3d);
+        sun_vis = mix(sun_vis, 1.0, in_cockpit_3d);
+        var cabin_fill = vec3<f32>(0.0);
+        if (in_cockpit_3d > 0.001) {
+            let to_k = u.bike_light_pos.xyz - in.world_pos;
+            let kd_l = length(to_k);
+            let k_fall = select(0.60, 0.032, in_room_3d);
+            let k_att = u.bike_light_pos.w / (1.0 + kd_l * kd_l * k_fall);
+            let k_dir = normalize(to_k);
+            let k_ndl = max(dot(n, k_dir), 0.0) * 0.78 + 0.22;
+            let k_spec = pow(max(dot(n, normalize(k_dir + v)), 0.0), 56.0) * 0.75;
+            let to_h = vec3<f32>(u.sky_top.w, u.sky_horizon.w, u.sky_accent.w) - in.world_pos;
+            let hd_l = length(to_h);
+            let h_fall = select(0.90, 0.048, in_room_3d);
+            let h_att = 1.0 / (1.0 + hd_l * hd_l * h_fall);
+            let h_ndl = max(dot(n, normalize(to_h)), 0.0) * 0.78 + 0.22;
+            cabin_fill = (base_lin * (k_ndl * u.bike_light_col.rgb * k_att + h_ndl * vec3<f32>(0.24, 0.82, 1.08) * h_att)
+                + mix(vec3<f32>(0.7), base_lin, 0.5) * k_spec * u.bike_light_col.rgb * k_att) * in_cockpit_3d;
+        }
         let lit = base_lin * (vec3<f32>(0.035, 0.045, 0.065) + sun_c * diff * 2.5 * sun_vis + u.planet_light.rgb * u.planet_light.w * ndl_p * 0.50)
             + mix(vec3<f32>(0.7), base_lin, 0.5) * spec_k * sun_vis
-            + u.sky_accent.rgb * fres * 0.30;
+            + u.sky_accent.rgb * fres * 0.30
+            + cabin_fill;
         return vec4<f32>(lit, 1.0);
     }
 
@@ -5006,9 +5072,29 @@ pub use crate::space_combat::StarfighterState;
 
 // --- Native `wgpu` Textured + Lightmapped + Additive Renderer & Arcade Controller -------------------
 
+struct BoardingSession {
+    state: Box<crate::space_boarding::BoardingState>,
+    sortie: Option<crate::space_combat::SortieOutcomeSummary>,
+    pending_starfighter: Option<ArcadeCompletion>,
+    chain_to_ending: bool,
+}
+
+struct QuestEndingSession {
+    state: crate::space_quests::SpaceQuestEndingState,
+    boarding: Option<crate::space_boarding::BoardingResult>,
+    pending_starfighter: Option<ArcadeCompletion>,
+}
+
 enum ActiveArcade {
     Swoop(SwoopRaceState),
     Starfighter(StarfighterState),
+    Boarding(BoardingSession),
+    QuestEnding(QuestEndingSession),
+}
+
+struct GpuBoardingCache {
+    views: HashMap<String, wgpu::TextureView>,
+    mat_groups: HashMap<MatKey, wgpu::BindGroup>,
 }
 
 struct GpuStaticBatch {
@@ -5113,6 +5199,7 @@ struct ArcadeGpu {
     depth_view: wgpu::TextureView,
     track_cache: Option<GpuTrackCache>,
     space_cache: Option<GpuSpaceCache>,
+    boarding_cache: Option<GpuBoardingCache>,
 }
 
 impl ArcadeGpu {
@@ -5910,6 +5997,7 @@ impl ArcadeGpu {
             depth_view,
             track_cache: None,
             space_cache: None,
+            boarding_cache: None,
         }
     }
 
@@ -6278,6 +6366,56 @@ impl ArcadeGpu {
         }
     }
 
+    fn ensure_boarding_cache(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        textures: &HashMap<String, RawTex>,
+        batches: &[(MatKey, Vec<TexVert3D>)],
+    ) {
+        let cache = self.boarding_cache.get_or_insert_with(|| GpuBoardingCache {
+            views: HashMap::new(),
+            mat_groups: HashMap::new(),
+        });
+        // Upload interior GLB PBR textures as Rgba8Unorm so fs_tex linearizes them once in space HDR mode.
+        let tex_fmt = wgpu::TextureFormat::Rgba8Unorm;
+        for (name, raw) in textures {
+            if !cache.views.contains_key(name) {
+                cache
+                    .views
+                    .insert(name.clone(), Self::upload_raw_tex(device, queue, tex_fmt, raw, name));
+            }
+        }
+        for (mk, _) in batches {
+            if !cache.mat_groups.contains_key(mk) {
+                let dv = cache.views.get(&mk.diffuse).unwrap_or(&self.white_view);
+                let lv = if mk.lightmap.is_empty() {
+                    &self.white_view
+                } else {
+                    cache.views.get(&mk.lightmap).unwrap_or(&self.white_view)
+                };
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(&mk.diffuse),
+                    layout: &self.mat_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(dv) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(lv) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                });
+                cache.mat_groups.insert(mk.clone(), bg);
+            }
+        }
+    }
+
+    fn space_tex_pipe_for(&self, blend: BlendKind) -> &wgpu::RenderPipeline {
+        match blend {
+            BlendKind::Opaque | BlendKind::PunchThrough => &self.space_tex_opaque_pipe,
+            BlendKind::Alpha => &self.space_tex_alpha_pipe,
+            BlendKind::Additive => &self.space_tex_add_pipe,
+        }
+    }
+
     fn space_inst_pipe_for(&self, blend: BlendKind) -> &wgpu::RenderPipeline {
         match blend {
             BlendKind::Opaque | BlendKind::PunchThrough => &self.space_tex_inst_opaque_pipe,
@@ -6307,6 +6445,7 @@ pub struct PhaseDArcadeHost {
     pad_flight: crate::space_combat::FlightPadInput,
     pad_swoop: SwoopPadInput,
     gpu: Option<ArcadeGpu>,
+    last_starfighter_camera: Option<crate::space_combat::SpaceCameraMode>,
     pending_completions: std::collections::VecDeque<ArcadeCompletion>,
 }
 
@@ -6326,6 +6465,9 @@ impl Drop for PhaseDArcadeHost {
             Some(ActiveArcade::Starfighter(_)) => {
                 crate::space_combat::stop_all_space_loops();
                 crate::space_combat::stop_space_music();
+            }
+            Some(ActiveArcade::Boarding(_)) | Some(ActiveArcade::QuestEnding(_)) => {
+                crate::space_voice::stop_hk47();
             }
             None => {}
         }
@@ -6353,7 +6495,23 @@ impl PhaseDArcadeHost {
             pad_flight: crate::space_combat::FlightPadInput::default(),
             pad_swoop: SwoopPadInput::default(),
             gpu: None,
+            last_starfighter_camera: None,
             pending_completions: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// Configures gauntlet progress display and optionally carries over the player's last
+    /// starfighter camera mode (e.g. Cockpit View) across back-to-back gauntlet missions.
+    pub fn set_starfighter_gauntlet_context(
+        &mut self,
+        progress: Option<(usize, usize)>,
+        carry_camera: bool,
+    ) {
+        if let Some(ActiveArcade::Starfighter(sf)) = self.active.as_mut() {
+            sf.gauntlet_progress = progress;
+            if carry_camera && let Some(cam) = self.last_starfighter_camera {
+                sf.camera_mode = cam;
+            }
         }
     }
 
@@ -6425,9 +6583,56 @@ impl PhaseDArcadeHost {
                 ))
             }
             ArcadeLaunch::Starfighter { mission, loadout, campaign_segment } => {
-                ActiveArcade::Starfighter(StarfighterState::new_live(mission, loadout, campaign_segment))
+                let mut sf = StarfighterState::new_live(mission, loadout, campaign_segment);
+                let (umbilical_installed, _) = crate::space_quests::arcade_rpg_context();
+                sf.set_umbilical_installed(umbilical_installed);
+                ActiveArcade::Starfighter(sf)
             }
         });
+    }
+
+    /// Launches directly into the Pirate Cargo Freighter interior boarding module (used by `--space-board`).
+    pub(crate) fn launch_boarding(
+        &mut self,
+        mission: StarfighterMission,
+        has_force_sight: bool,
+        chain_to_ending: bool,
+    ) {
+        stop_all_swoop_loops();
+        crate::space_combat::stop_all_space_loops();
+        self.keys.clear();
+        self.mouse_fire = false;
+        self.mouse_boost = false;
+        self.reset_pad_latches();
+        self.pending_completions.clear();
+        self.active = Some(ActiveArcade::Boarding(BoardingSession {
+            state: Box::new(crate::space_boarding::BoardingState::new(mission, has_force_sight)),
+            sortie: None,
+            pending_starfighter: None,
+            chain_to_ending,
+        }));
+    }
+
+    /// Launches directly into a mission's post-sortie questgiver ending dialogue scene (used by `--space-quest`).
+    pub(crate) fn launch_quest_ending(
+        &mut self,
+        mission: StarfighterMission,
+        sortie: crate::space_combat::SortieOutcomeSummary,
+        boarding: Option<crate::space_boarding::BoardingResult>,
+    ) {
+        stop_all_swoop_loops();
+        crate::space_combat::stop_all_space_loops();
+        self.keys.clear();
+        self.mouse_fire = false;
+        self.mouse_boost = false;
+        self.reset_pad_latches();
+        self.pending_completions.clear();
+        let dlg = crate::space_quests::ending_dialogue_for(mission, &sortie, boarding.as_ref());
+        self.active = Some(ActiveArcade::QuestEnding(QuestEndingSession {
+            state: dlg,
+            boarding,
+            pending_starfighter: None,
+        }));
     }
 
     pub fn take_completion(&mut self) -> Option<ArcadeCompletion> {
@@ -6439,6 +6644,21 @@ impl PhaseDArcadeHost {
             return false;
         }
         if pressed {
+            if let Some(ActiveArcade::Boarding(b)) = self.active.as_mut() {
+                self.keys.insert(key);
+                b.state.handle_key_pressed(key);
+                if b.state.is_finished() {
+                    self.advance_after_boarding();
+                }
+                return true;
+            }
+            if let Some(ActiveArcade::QuestEnding(q)) = self.active.as_mut() {
+                q.state.handle_key_pressed(key);
+                if q.state.is_finished() {
+                    self.advance_after_quest_ending();
+                }
+                return true;
+            }
             if let Some(ActiveArcade::Starfighter(sf)) = self.active.as_mut() {
                 match sf.phase {
                     crate::space_combat::CombatPhase::Outro => {
@@ -6518,6 +6738,11 @@ impl PhaseDArcadeHost {
                             KeyCode::KeyK if sf.can_trigger_undivided_board() => {
                                 sf.paused = false;
                                 let _ = sf.trigger_undivided_board();
+                                return true;
+                            }
+                            KeyCode::KeyK if sf.can_trigger_optional_board() => {
+                                sf.paused = false;
+                                let _ = sf.trigger_optional_board();
                                 return true;
                             }
                             _ => return true,
@@ -6791,6 +7016,9 @@ impl PhaseDArcadeHost {
                     } else if just(b::LEFT_SHOULDER) && sf.can_trigger_undivided_board() {
                         sf.paused = false;
                         let _ = sf.trigger_undivided_board();
+                    } else if just(b::LEFT_SHOULDER) && sf.can_trigger_optional_board() {
+                        sf.paused = false;
+                        let _ = sf.trigger_optional_board();
                     }
                     self.pad_flight = crate::space_combat::FlightPadInput { active: true, ..Default::default() };
                     sf.set_pad_input(self.pad_flight);
@@ -6873,12 +7101,32 @@ impl PhaseDArcadeHost {
                         // Select / View button (Razer Wolverine & Xbox `BACK`) cycles 3-level Tactical Radar Zoom!
                         f.cycle_radar |= just(b::BACK);
                         // D-Pad Up = Flight Assist ON/OFF!
-                        // L3 alone / D-Pad Left = Force Slow-Mo Reflex; D-Pad Down = Force Barrier; D-Pad Right = Force Repulse!
+                        // D-Pad Down = Stealth Baffles (when undetected / cloaked / out of sensor range),
+                        //              otherwise Force Barrier Shield during active detected combat!
+                        // L3 alone / D-Pad Left = Force Slow-Mo Reflex; D-Pad Right = Force Repulse!
                         f.toggle_fa |= hat_just(0);
                         f.force_reflex |= l3_reflex_edge || hat_just(270);
-                        f.force_shield |= hat_just(180);
+                        if hat_just(180) {
+                            if !sf.player_detected || sf.stealth_active || sf.can_engage_stealth() {
+                                f.toggle_stealth = true;
+                            } else {
+                                f.force_shield = true;
+                            }
+                        }
                         f.force_shockwave |= hat_just(90);
                     }
+                }
+            }
+            Some(ActiveArcade::Boarding(b)) => {
+                b.state.handle_pad(frame, self.pad_prev_buttons, self.pad_prev_hat);
+                if b.state.is_finished() {
+                    want_exit = true;
+                }
+            }
+            Some(ActiveArcade::QuestEnding(q)) => {
+                q.state.handle_pad(frame, self.pad_prev_buttons, self.pad_prev_hat);
+                if q.state.is_finished() {
+                    want_exit = true;
                 }
             }
             None => {}
@@ -6893,7 +7141,11 @@ impl PhaseDArcadeHost {
             self.clear_active_stick_latches();
         }
         if want_exit {
-            self.finish_and_exit();
+            match self.active {
+                Some(ActiveArcade::Boarding(_)) => self.advance_after_boarding(),
+                Some(ActiveArcade::QuestEnding(_)) => self.advance_after_quest_ending(),
+                _ => self.finish_and_exit(),
+            }
         }
         true
     }
@@ -6902,8 +7154,126 @@ impl PhaseDArcadeHost {
         match &self.active {
             Some(ActiveArcade::Swoop(s)) => s.finished,
             Some(ActiveArcade::Starfighter(s)) => s.finished,
+            Some(ActiveArcade::Boarding(b)) => b.state.is_finished(),
+            Some(ActiveArcade::QuestEnding(q)) => q.state.is_finished(),
             None => false,
         }
+    }
+
+    fn build_starfighter_completion(s: &StarfighterState) -> ArcadeCompletion {
+        ArcadeCompletion::Starfighter {
+            mission: s.mission,
+            won: s.won,
+            score: s.score,
+            final_loadout: s.loadout,
+            restock_spent: s.restock_spent,
+            loot_credits: s.loot_credits,
+            fighter_loot_drops: s.fighter_loot_drops,
+            neutral_loot_drops: s.neutral_loot_drops,
+            ace_killed: s.ace_killed,
+            escaped_to_dxun: s.escaped_to_dxun,
+            dark_side_points: s.dark_side_points,
+            ambush_resolution: s.ambush_resolution,
+            contraband_pods: s.contraband_collected,
+            frigates_disarmed: s.disarmed_frigates_count(),
+            campaign_segment: s.campaign_segment,
+        }
+    }
+
+    /// Concludes a finished Starfighter sortie, seamlessly handing off into the Pirate Cargo
+    /// Freighter boarding interior (when docked via Flexible Umbilical) or the mission's
+    /// post-sortie questgiver ending dialogue (on victory), or exiting straight back on defeat/abort.
+    fn complete_starfighter_sortie(&mut self) {
+        crate::space_combat::stop_all_space_loops();
+        crate::space_combat::stop_space_music();
+        self.keys.clear();
+        self.mouse_fire = false;
+        self.mouse_boost = false;
+        self.reset_pad_latches();
+
+        let Some(ActiveArcade::Starfighter(s)) = self.active.take() else {
+            return;
+        };
+        self.last_starfighter_camera = Some(s.camera_mode);
+        let sf_completion = Self::build_starfighter_completion(&s);
+        let handoff = s.post_sortie_handoff();
+
+        match handoff {
+            crate::space_combat::PostSortieHandoff::BoardingModule { mission, sortie, .. } => {
+                let (_, has_force_sight) = crate::space_quests::arcade_rpg_context();
+                self.active = Some(ActiveArcade::Boarding(BoardingSession {
+                    state: Box::new(crate::space_boarding::BoardingState::new(mission, has_force_sight)),
+                    sortie: Some(sortie),
+                    pending_starfighter: Some(sf_completion),
+                    chain_to_ending: true,
+                }));
+            }
+            crate::space_combat::PostSortieHandoff::QuestgiverEnding { mission, sortie } => {
+                let dlg = crate::space_quests::ending_dialogue_for(mission, &sortie, None);
+                self.active = Some(ActiveArcade::QuestEnding(QuestEndingSession {
+                    state: dlg,
+                    boarding: None,
+                    pending_starfighter: Some(sf_completion),
+                }));
+            }
+            crate::space_combat::PostSortieHandoff::DebriefOnly => {
+                self.pending_completions.push_back(sf_completion);
+                self.gpu = None;
+            }
+        }
+    }
+
+    fn advance_after_boarding(&mut self) {
+        self.keys.clear();
+        self.mouse_fire = false;
+        self.mouse_boost = false;
+        self.reset_pad_latches();
+
+        let Some(ActiveArcade::Boarding(b)) = self.active.take() else {
+            return;
+        };
+        let mission = b.state.mission;
+        let boarding_res = b.state.result().cloned();
+
+        if b.chain_to_ending {
+            let sortie = b
+                .sortie
+                .unwrap_or_else(|| crate::space_quests::sample_sortie_summary(mission));
+            let dlg = crate::space_quests::ending_dialogue_for(mission, &sortie, boarding_res.as_ref());
+            self.active = Some(ActiveArcade::QuestEnding(QuestEndingSession {
+                state: dlg,
+                boarding: boarding_res,
+                pending_starfighter: b.pending_starfighter,
+            }));
+        } else {
+            if boarding_res.is_some() {
+                crate::space_quests::push_pending_rpg_resolution(mission, boarding_res, None);
+            }
+            if let Some(sf_c) = b.pending_starfighter {
+                self.pending_completions.push_back(sf_c);
+            }
+            self.gpu = None;
+        }
+    }
+
+    fn advance_after_quest_ending(&mut self) {
+        self.keys.clear();
+        self.mouse_fire = false;
+        self.mouse_boost = false;
+        self.reset_pad_latches();
+
+        let Some(ActiveArcade::QuestEnding(q)) = self.active.take() else {
+            return;
+        };
+        let mission = q.state.mission;
+        let chosen = q.state.chosen_outcome().cloned();
+        if chosen.is_some() || q.boarding.is_some() {
+            crate::space_quests::push_pending_rpg_resolution(mission, q.boarding, chosen);
+        }
+        if let Some(sf_c) = q.pending_starfighter {
+            self.pending_completions.push_back(sf_c);
+        }
+        self.gpu = None;
     }
 
     fn finish_and_exit(&mut self) {
@@ -6918,31 +7288,37 @@ impl PhaseDArcadeHost {
             crate::space_combat::stop_space_music();
         }
         if let Some(mode) = self.active.take() {
-            self.pending_completions.push_back(match mode {
-                ActiveArcade::Swoop(s) => ArcadeCompletion::Swoop {
-                    track: s.track,
-                    league: s.league,
-                    place: if s.finished { s.finish_place } else { 4 },
-                    best_lap_s: if s.finished { s.best_lap_s } else { 999.0 },
-                },
-                ActiveArcade::Starfighter(s) => ArcadeCompletion::Starfighter {
-                    mission: s.mission,
-                    won: s.won,
-                    score: s.score,
-                    final_loadout: s.loadout,
-                    restock_spent: s.restock_spent,
-                    loot_credits: s.loot_credits,
-                    fighter_loot_drops: s.fighter_loot_drops,
-                    neutral_loot_drops: s.neutral_loot_drops,
-                    ace_killed: s.ace_killed,
-                    escaped_to_dxun: s.escaped_to_dxun,
-                    dark_side_points: s.dark_side_points,
-                    ambush_resolution: s.ambush_resolution,
-                    contraband_pods: s.contraband_collected,
-                    frigates_disarmed: s.disarmed_frigates_count(),
-                    campaign_segment: s.campaign_segment,
-                },
-            });
+            match mode {
+                ActiveArcade::Swoop(s) => {
+                    self.pending_completions.push_back(ArcadeCompletion::Swoop {
+                        track: s.track,
+                        league: s.league,
+                        place: if s.finished { s.finish_place } else { 4 },
+                        best_lap_s: if s.finished { s.best_lap_s } else { 999.0 },
+                    });
+                }
+                ActiveArcade::Starfighter(s) => {
+                    self.last_starfighter_camera = Some(s.camera_mode);
+                    self.pending_completions.push_back(Self::build_starfighter_completion(&s));
+                }
+                ActiveArcade::Boarding(b) => {
+                    if let Some(res) = b.state.result().cloned() {
+                        crate::space_quests::push_pending_rpg_resolution(b.state.mission, Some(res), None);
+                    }
+                    if let Some(sf_c) = b.pending_starfighter {
+                        self.pending_completions.push_back(sf_c);
+                    }
+                }
+                ActiveArcade::QuestEnding(q) => {
+                    let chosen = q.state.chosen_outcome().cloned();
+                    if chosen.is_some() || q.boarding.is_some() {
+                        crate::space_quests::push_pending_rpg_resolution(q.state.mission, q.boarding, chosen);
+                    }
+                    if let Some(sf_c) = q.pending_starfighter {
+                        self.pending_completions.push_back(sf_c);
+                    }
+                }
+            }
         }
         self.keys.clear();
         self.mouse_fire = false;
@@ -6953,6 +7329,9 @@ impl PhaseDArcadeHost {
     }
 
     pub fn step(&mut self, dt: f32) {
+        let mut trigger_starfighter_handoff = false;
+        let mut trigger_boarding_done = false;
+        let mut trigger_quest_done = false;
         match &mut self.active {
             Some(ActiveArcade::Swoop(s)) => {
                 s.step_with_pad(dt, &self.keys, self.mouse_fire, self.mouse_boost, self.pad_swoop);
@@ -6981,12 +7360,32 @@ impl PhaseDArcadeHost {
                 self.pad_flight.force_reflex = false;
                 self.pad_flight.force_shield = false;
                 self.pad_flight.force_shockwave = false;
+                self.pad_flight.toggle_stealth = false;
                 s.step(dt, &self.keys, self.mouse_fire, self.mouse_boost);
                 if s.ready_to_exit() {
-                    self.finish_and_exit();
+                    trigger_starfighter_handoff = true;
+                }
+            }
+            Some(ActiveArcade::Boarding(b)) => {
+                b.state.step(dt, &self.keys);
+                if b.state.is_finished() {
+                    trigger_boarding_done = true;
+                }
+            }
+            Some(ActiveArcade::QuestEnding(q)) => {
+                q.state.step(dt);
+                if q.state.is_finished() {
+                    trigger_quest_done = true;
                 }
             }
             None => {}
+        }
+        if trigger_starfighter_handoff {
+            self.complete_starfighter_sortie();
+        } else if trigger_boarding_done {
+            self.advance_after_boarding();
+        } else if trigger_quest_done {
+            self.advance_after_quest_ending();
         }
     }
 
@@ -7002,6 +7401,7 @@ impl PhaseDArcadeHost {
             return;
         }
         let aspect = (size.0.max(1) as f32) / (size.1.max(1) as f32);
+        let is_starfighter = matches!(self.active, Some(ActiveArcade::Starfighter(_)));
         let (swoop_track, uniforms, dyn_tex_batches, space_instances, space_needed, verts_3d, verts_add, verts_2d) = match self.active.as_mut().unwrap() {
             ActiveArcade::Swoop(s) => {
                 let (u, dtb, v3, va, v2, _) = s.build_scene(aspect);
@@ -7018,6 +7418,14 @@ impl PhaseDArcadeHost {
                 }
                 (None, u, Vec::new(), inst, needed, v3, va, v2)
             }
+            ActiveArcade::Boarding(b) => {
+                let (u, tb, v3, va, v2) = b.state.build_scene(aspect, size);
+                (None, u, tb, Vec::new(), Vec::new(), v3, va, v2)
+            }
+            ActiveArcade::QuestEnding(q) => {
+                let (u, tb, v3, va, v2) = q.state.build_scene(aspect, size);
+                (None, u, tb, Vec::new(), Vec::new(), v3, va, v2)
+            }
         };
 
         if self.gpu.as_ref().is_none_or(|g| g.format != format) {
@@ -7028,7 +7436,15 @@ impl PhaseDArcadeHost {
         let mut space_load_stats = None;
         if let Some(tr) = swoop_track {
             gpu.ensure_track_cache(device, queue, tr);
-        } else {
+        } else if let Some(ActiveArcade::Boarding(b)) = self.active.as_ref() {
+            if !dyn_tex_batches.is_empty() {
+                gpu.ensure_boarding_cache(device, queue, b.state.interior_textures(), &dyn_tex_batches);
+            }
+        } else if let Some(ActiveArcade::QuestEnding(q)) = self.active.as_ref() {
+            if !dyn_tex_batches.is_empty() {
+                gpu.ensure_boarding_cache(device, queue, q.state.scene_textures(), &dyn_tex_batches);
+            }
+        } else if !space_needed.is_empty() {
             space_load_stats = gpu.ensure_space_cache(device, queue, &space_needed);
         }
         if let (Some((load_ms, model_cnt, tex_cnt)), Some(ActiveArcade::Starfighter(s))) =
@@ -7118,7 +7534,7 @@ impl PhaseDArcadeHost {
             let center_far = inv_vp * Vec4::new(0.0, 0.0, 1.0, 1.0);
             let cam_fwd = (center_far.truncate() / center_far.w - cam_p).normalize_or_zero();
             let sun_dot = cam_fwd.dot(sun_d);
-            let (sun_screen, sun_tint) = if clip_s.w > 0.1 && sun_dot > 0.20 {
+            let (sun_screen, sun_tint) = if is_starfighter && clip_s.w > 0.1 && sun_dot > 0.20 {
                 let suv_x = (clip_s.x / clip_s.w) * 0.5 + 0.5;
                 let suv_y = 0.5 - (clip_s.y / clip_s.w) * 0.5;
                 let off_screen_fade = 1.0 - ((suv_x - 0.5).abs().max((suv_y - 0.5).abs()) - 0.52).clamp(0.0, 0.35) / 0.35;
@@ -7304,6 +7720,25 @@ impl PhaseDArcadeHost {
                 }
             }
 
+            // 2c-boarding. Opaque & Punch-Through Cycles-baked Pirate Freighter Interior GLB batches (4x MSAA HDR!)
+            if is_space
+                && !dyn_gpu_bufs.is_empty()
+                && let Some(bc) = gpu.boarding_cache.as_ref()
+            {
+                for (mk, vb, count) in &dyn_gpu_bufs {
+                    if !matches!(mk.blend, BlendKind::Opaque | BlendKind::PunchThrough) {
+                        continue;
+                    }
+                    if let Some(bg) = bc.mat_groups.get(mk) {
+                        rp.set_pipeline(&gpu.space_tex_opaque_pipe);
+                        rp.set_bind_group(0, &gpu.uniform_bg, &[]);
+                        rp.set_bind_group(1, bg, &[]);
+                        rp.set_vertex_buffer(0, vb.slice(..));
+                        rp.draw(0..*count, 0..1);
+                    }
+                }
+            }
+
             // 2c-swoop. Opaque & Punch-Through dynamic retail KOTOR II models for Swoop Racing
             if !is_space
                 && let Some(mats) = gpu.track_cache.as_ref().map(|tc| &tc.mat_groups)
@@ -7360,6 +7795,23 @@ impl PhaseDArcadeHost {
                             rp.set_vertex_buffer(1, ib.slice(..));
                             rp.draw(0..b.count, range.clone());
                         }
+                    }
+                }
+            }
+            if is_space
+                && !dyn_gpu_bufs.is_empty()
+                && let Some(bc) = gpu.boarding_cache.as_ref()
+            {
+                for (mk, vb, count) in &dyn_gpu_bufs {
+                    if matches!(mk.blend, BlendKind::Opaque | BlendKind::PunchThrough) {
+                        continue;
+                    }
+                    if let Some(bg) = bc.mat_groups.get(mk) {
+                        rp.set_pipeline(gpu.space_tex_pipe_for(mk.blend));
+                        rp.set_bind_group(0, &gpu.uniform_bg, &[]);
+                        rp.set_bind_group(1, bg, &[]);
+                        rp.set_vertex_buffer(0, vb.slice(..));
+                        rp.draw(0..*count, 0..1);
                     }
                 }
             }
@@ -7443,11 +7895,9 @@ impl PhaseDArcadeHost {
     }
 }
 
-/// Renders one standalone headless RX 7900 XTX PNG screenshot of either Phase D 3D arcade mode.
-/// Optional env vars `REDEMPTION_SWOOP_SHOT_U` (`0.0..1.0`) and `REDEMPTION_SWOOP_SHOT_DRIFT` (`1`/`-1`)
-/// allow capturing exact banked-turn & mid-drift QA angles!
-pub fn render_standalone_screenshot(
-    req: ArcadeLaunch,
+/// Renders one standalone headless PNG screenshot from any configured `PhaseDArcadeHost`.
+fn render_host_screenshot(
+    host: &mut PhaseDArcadeHost,
     size: (u32, u32),
     out_path: &std::path::Path,
 ) -> Result<(), String> {
@@ -7476,6 +7926,67 @@ pub fn render_standalone_screenshot(
     });
     let view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+    host.draw(&device, &queue, &view, format, size);
+
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let bpr = (size.0 * 4).div_ceil(align) * align;
+    let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("phase_d_readback"),
+        size: (bpr * size.1) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &color_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &read_buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr),
+                rows_per_image: Some(size.1),
+            },
+        },
+        wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+    );
+    queue.submit(std::iter::once(enc.finish()));
+    let slice = read_buf.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+    let _ = device.poll(wgpu::PollType::Wait);
+    rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("map_async failed: {e}"))?;
+    let mapped = slice.get_mapped_range();
+    let mut pixels = Vec::with_capacity((size.0 * size.1 * 4) as usize);
+    for row in 0..size.1 as usize {
+        let off = row * bpr as usize;
+        pixels.extend_from_slice(&mapped[off..off + (size.0 as usize * 4)]);
+    }
+    drop(mapped);
+    read_buf.unmap();
+
+    let f = std::fs::File::create(out_path).map_err(|e| format!("{}: {e}", out_path.display()))?;
+    let mut enc_png = png::Encoder::new(std::io::BufWriter::new(f), size.0, size.1);
+    enc_png.set_color(png::ColorType::Rgba);
+    enc_png.set_depth(png::BitDepth::Eight);
+    let mut writer = enc_png.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
+    println!("wrote {} ({}x{}) on {}", out_path.display(), size.0, size.1, adapter_name);
+    Ok(())
+}
+
+/// Renders one standalone headless RX 7900 XTX PNG screenshot of either Phase D 3D arcade mode.
+/// Optional env vars `REDEMPTION_SWOOP_SHOT_U` (`0.0..1.0`) and `REDEMPTION_SWOOP_SHOT_DRIFT` (`1`/`-1`)
+/// allow capturing exact banked-turn & mid-drift QA angles!
+pub fn render_standalone_screenshot(
+    req: ArcadeLaunch,
+    size: (u32, u32),
+    out_path: &std::path::Path,
+) -> Result<(), String> {
     let mut host = PhaseDArcadeHost::new();
     host.launch(req);
     if let Some(ActiveArcade::Swoop(s)) = host.active.as_mut() {
@@ -7532,57 +8043,52 @@ pub fn render_standalone_screenshot(
         let mode = std::env::var("REDEMPTION_SPACE_SHOT_MODE").unwrap_or_else(|_| default_mode.to_string());
         sf.setup_qa_shot(mode.trim());
     }
-    host.draw(&device, &queue, &view, format, size);
+    render_host_screenshot(&mut host, size, out_path)
+}
 
-    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let bpr = (size.0 * 4).div_ceil(align) * align;
-    let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("phase_d_readback"),
-        size: (bpr * size.1) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture: &color_tex,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &read_buf,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bpr),
-                rows_per_image: Some(size.1),
-            },
-        },
-        wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-    );
-    queue.submit(std::iter::once(enc.finish()));
-    let slice = read_buf.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
-    let _ = device.poll(wgpu::PollType::Wait);
-    rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("map_async failed: {e}"))?;
-    let mapped = slice.get_mapped_range();
-    let mut pixels = Vec::with_capacity((size.0 * size.1 * 4) as usize);
-    for row in 0..size.1 as usize {
-        let off = row * bpr as usize;
-        pixels.extend_from_slice(&mapped[off..off + (size.0 as usize * 4)]);
+/// Renders one standalone headless PNG screenshot of the Pirate Cargo Freighter Boarding Module
+/// (`--space-board <mission> --screenshot out.png`). Honors `REDEMPTION_BOARDING_SHOT_MODE`
+/// (`umbilical`, `party`, `cockpit`, `confront`, `forcesight`, `skirmish`, `summary`; default `forcesight`).
+pub fn render_space_boarding_screenshot(
+    mission: StarfighterMission,
+    size: (u32, u32),
+    out: &std::path::Path,
+) -> Result<(), String> {
+    let mut host = PhaseDArcadeHost::new();
+    host.launch_boarding(mission, true, false);
+    if let Some(ActiveArcade::Boarding(b)) = host.active.as_mut() {
+        let mode = std::env::var("REDEMPTION_BOARDING_SHOT_MODE").unwrap_or_else(|_| "forcesight".to_string());
+        b.state.setup_qa_shot(mode.trim());
+        b.state.step(1.0 / 30.0, &HashSet::new());
     }
-    drop(mapped);
-    read_buf.unmap();
+    render_host_screenshot(&mut host, size, out)
+}
 
-    let f = std::fs::File::create(out_path).map_err(|e| format!("{}: {e}", out_path.display()))?;
-    let mut enc_png = png::Encoder::new(std::io::BufWriter::new(f), size.0, size.1);
-    enc_png.set_color(png::ColorType::Rgba);
-    enc_png.set_depth(png::BitDepth::Eight);
-    let mut writer = enc_png.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
-    println!("wrote {} ({}x{}) on {}", out_path.display(), size.0, size.1, adapter_name);
-    Ok(())
+/// Renders one standalone headless PNG screenshot of a mission's Post-Sortie Questgiver Ending
+/// scene (`--space-quest <mission> --screenshot out.png`). Honors optional `REDEMPTION_QUEST_SHOT_CHOICE`
+/// (`1`/`2`/`3`) to preview the chosen epilogue & G0-T0 economic report card.
+pub fn render_space_quest_ending_screenshot(
+    mission: StarfighterMission,
+    size: (u32, u32),
+    out: &std::path::Path,
+) -> Result<(), String> {
+    let mut host = PhaseDArcadeHost::new();
+    let sortie = crate::space_quests::sample_sortie_summary(mission);
+    host.launch_quest_ending(mission, sortie, None);
+    if let Some(ActiveArcade::QuestEnding(q)) = host.active.as_mut() {
+        if let Ok(mode_str) = std::env::var("REDEMPTION_QUEST_SHOT_MODE")
+            && !mode_str.trim().is_empty()
+        {
+            q.state.setup_qa_shot(mode_str.trim());
+        } else if let Ok(ch_str) = std::env::var("REDEMPTION_QUEST_SHOT_CHOICE")
+            && let Ok(ch_idx) = ch_str.trim().parse::<usize>()
+            && ch_idx >= 1
+        {
+            let _ = q.state.select_choice(ch_idx - 1);
+        }
+        q.state.step(0.05);
+    }
+    render_host_screenshot(&mut host, size, out)
 }
 
 /// Self-contained 48 kHz stereo `tsl-audio` engine for standalone `--space-combat` and
@@ -7768,9 +8274,28 @@ impl StandaloneArcadeAudio {
     }
 }
 
+#[derive(Clone, Copy)]
+enum StandaloneEntry {
+    Arcade(ArcadeLaunch),
+    SpaceBoarding(StarfighterMission),
+    SpaceQuestEnding(StarfighterMission),
+}
+
 /// Runs a live interactive 60 FPS window for standalone `--swoop-race` or `--starfighter` CLI mode!
 pub fn run_standalone_window(req: ArcadeLaunch, size: (u32, u32)) -> Result<(), String> {
-    run_standalone_queue(vec![req], size)
+    run_standalone_entries(vec![StandaloneEntry::Arcade(req)], size)
+}
+
+/// Runs a live interactive 60 FPS window directly inside the Pirate Cargo Freighter Boarding Module
+/// (`--space-board [mission]`), transitioning seamlessly into the mission's Questgiver Ending debrief!
+pub fn run_space_boarding_standalone(mission: StarfighterMission, size: (u32, u32)) -> Result<(), String> {
+    run_standalone_entries(vec![StandaloneEntry::SpaceBoarding(mission)], size)
+}
+
+/// Runs a live interactive 60 FPS window directly on any mission's Post-Sortie Questgiver Ending
+/// dialogue scene (`--space-quest <mission>`)!
+pub fn run_space_quest_ending_standalone(mission: StarfighterMission, size: (u32, u32)) -> Result<(), String> {
+    run_standalone_entries(vec![StandaloneEntry::SpaceQuestEnding(mission)], size)
 }
 
 /// Runs a seamless back-to-back gauntlet of space combat missions inside ONE persistent GPU/audio
@@ -7780,18 +8305,20 @@ pub fn run_standalone_space_gauntlet(
     missions: Vec<StarfighterMission>,
     size: (u32, u32),
 ) -> Result<(), String> {
-    let queue: Vec<ArcadeLaunch> = missions
+    let queue: Vec<StandaloneEntry> = missions
         .into_iter()
-        .map(|mission| ArcadeLaunch::Starfighter {
-            mission,
-            loadout: tsl_sim::phase_d::SpaceLoadout::default(),
-            campaign_segment: None,
+        .map(|mission| {
+            StandaloneEntry::Arcade(ArcadeLaunch::Starfighter {
+                mission,
+                loadout: tsl_sim::phase_d::SpaceLoadout::default(),
+                campaign_segment: None,
+            })
         })
         .collect();
-    run_standalone_queue(queue, size)
+    run_standalone_entries(queue, size)
 }
 
-fn run_standalone_queue(queue_in: Vec<ArcadeLaunch>, size: (u32, u32)) -> Result<(), String> {
+fn run_standalone_entries(queue_in: Vec<StandaloneEntry>, size: (u32, u32)) -> Result<(), String> {
     use std::collections::VecDeque;
     use std::sync::Arc;
     use std::time::Instant;
@@ -7808,8 +8335,8 @@ fn run_standalone_queue(queue_in: Vec<ArcadeLaunch>, size: (u32, u32)) -> Result
     };
 
     struct App {
-        req: ArcadeLaunch,
-        queue: VecDeque<ArcadeLaunch>,
+        req: StandaloneEntry,
+        queue: VecDeque<StandaloneEntry>,
         mission_idx: usize,
         total_count: usize,
         carried_loadout: Option<tsl_sim::phase_d::SpaceLoadout>,
@@ -7828,15 +8355,36 @@ fn run_standalone_queue(queue_in: Vec<ArcadeLaunch>, size: (u32, u32)) -> Result
     }
 
     impl App {
-        fn window_title_for(&self, req: &ArcadeLaunch) -> String {
+        fn window_title_for(&self, req: &StandaloneEntry) -> String {
             let name = match req {
-                ArcadeLaunch::Swoop { track, .. } => track.display_name(),
-                ArcadeLaunch::Starfighter { mission, .. } => mission.display_name(),
+                StandaloneEntry::Arcade(ArcadeLaunch::Swoop { track, .. }) => track.display_name().to_string(),
+                StandaloneEntry::Arcade(ArcadeLaunch::Starfighter { mission, .. }) => mission.display_name().to_string(),
+                StandaloneEntry::SpaceBoarding(mission) => format!("Boarding Module -- {}", mission.display_name()),
+                StandaloneEntry::SpaceQuestEnding(mission) => format!("Quest Debrief -- {}", mission.display_name()),
             };
             if self.total_count > 1 {
                 format!("Project Redemption — [{}/{}] {}", self.mission_idx, self.total_count, name)
             } else {
                 format!("Project Redemption — {name}")
+            }
+        }
+
+        fn launch_entry(&mut self, entry: StandaloneEntry, carry_camera: bool) {
+            match entry {
+                StandaloneEntry::Arcade(req) => {
+                    self.host.launch(req);
+                    self.host.set_starfighter_gauntlet_context(
+                        (self.total_count > 1).then_some((self.mission_idx, self.total_count)),
+                        carry_camera,
+                    );
+                }
+                StandaloneEntry::SpaceBoarding(mission) => {
+                    self.host.launch_boarding(mission, true, true);
+                }
+                StandaloneEntry::SpaceQuestEnding(mission) => {
+                    let sortie = crate::space_quests::sample_sortie_summary(mission);
+                    self.host.launch_quest_ending(mission, sortie, None);
+                }
             }
         }
 
@@ -7848,8 +8396,10 @@ fn run_standalone_queue(queue_in: Vec<ArcadeLaunch>, size: (u32, u32)) -> Result
             }
             if let Some(mut next_req) = self.queue.pop_front() {
                 self.mission_idx += 1;
-                if let (ArcadeLaunch::Starfighter { loadout, .. }, Some(carried)) =
-                    (&mut next_req, self.carried_loadout)
+                if let (
+                    StandaloneEntry::Arcade(ArcadeLaunch::Starfighter { loadout, .. }),
+                    Some(carried),
+                ) = (&mut next_req, self.carried_loadout)
                 {
                     *loadout = carried;
                 }
@@ -7859,11 +8409,14 @@ fn run_standalone_queue(queue_in: Vec<ArcadeLaunch>, size: (u32, u32)) -> Result
                     w.set_title(&title);
                 }
                 println!("phase_d_arcade: advancing gauntlet -> {title}");
-                self.host.launch(self.req);
+                self.launch_entry(self.req, true);
                 if let Some(a) = self.audio.as_mut() {
                     a.pump_calls(1.0 / 60.0);
                 }
                 self.last = Instant::now();
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
             } else {
                 if let Some(a) = self.audio.as_mut() {
                     a.pump_calls(1.0 / 60.0);
@@ -7921,11 +8474,20 @@ fn run_standalone_queue(queue_in: Vec<ArcadeLaunch>, size: (u32, u32)) -> Result
             if self.audio.is_none() {
                 self.audio = StandaloneArcadeAudio::open();
             }
-            self.host.launch(self.req);
+            self.launch_entry(self.req, false);
             if let Some(a) = self.audio.as_mut() {
                 a.pump_calls(1.0 / 60.0);
             }
             self.last = Instant::now();
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+
+        fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
         }
 
         fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -8605,5 +9167,186 @@ mod tests {
         if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
             assert_eq!(sf.restock_spent, spent_after_key, "Debrief [1] must NOT double-charge during step()");
         }
+
+        // 6. Gauntlet Debrief Controller `A` -> FadeOut -> completion + next mission carries Cockpit camera & upgrades!
+        if let Some(ActiveArcade::Starfighter(sf)) = &mut host.active {
+            sf.camera_mode = crate::space_combat::SpaceCameraMode::Cockpit;
+        }
+        let pad_idle = crate::gamepad::PadFrame {
+            buttons: 0,
+            left: (0.0, 0.0),
+            right: (0.0, 0.0),
+            triggers: (0.0, 0.0),
+            hat: None,
+        };
+        let pad_a = crate::gamepad::PadFrame {
+            buttons: 1u32 << crate::gamepad::button::A,
+            ..pad_idle
+        };
+        // First idle poll arms `pad_debrief_ready`, then fresh `A` press triggers smooth FadeOut!
+        assert!(host.on_pad(&pad_idle));
+        assert!(host.on_pad(&pad_a));
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert_eq!(
+                sf.phase,
+                crate::space_combat::CombatPhase::FadeOut,
+                "Pressing Controller A in Debrief must initiate exit FadeOut"
+            );
+        }
+        for _ in 0..40 {
+            if !matches!(host.active, Some(ActiveArcade::Starfighter(_))) {
+                break;
+            }
+            host.step(1.0 / 30.0);
+        }
+        assert!(
+            matches!(host.active, Some(ActiveArcade::QuestEnding(_))),
+            "Winning OnderonBlockade FadeOut must hand off smoothly into its Questgiver Ending scene"
+        );
+        // Multi-beat KOTOR II Questgiver Ending: pick option 1 -> Reaction -> Closing -> Exit!
+        assert!(host.on_key(KeyCode::Digit1, true));
+        assert!(host.on_key(KeyCode::Enter, true));
+        assert!(host.on_key(KeyCode::Enter, true));
+        assert!(!host.is_active(), "Completing Questgiver Ending must exit cleanly so gauntlet advances to next mission");
+        let done = host.take_completion().expect("completed gauntlet mission must emit ArcadeCompletion");
+        let carried = match done {
+            ArcadeCompletion::Starfighter { final_loadout, .. } => final_loadout,
+            other => panic!("expected Starfighter completion, got {other:?}"),
+        };
+        host.launch(ArcadeLaunch::Starfighter {
+            mission: StarfighterMission::RepublicConvoyEscort,
+            loadout: carried,
+            campaign_segment: None,
+        });
+        host.set_starfighter_gauntlet_context(Some((2, 9)), true);
+        if let Some(ActiveArcade::Starfighter(sf)) = &host.active {
+            assert_eq!(
+                sf.camera_mode,
+                crate::space_combat::SpaceCameraMode::Cockpit,
+                "Next gauntlet mission must preserve player's Cockpit camera choice"
+            );
+            assert_eq!(sf.gauntlet_progress, Some((2, 9)));
+        }
+    }
+
+    #[test]
+    fn post_sortie_handoff_chains_telos_umbilical_to_boarding_and_questgiver_ending() {
+        crate::space_quests::set_arcade_rpg_context(true, true);
+        let mut host = PhaseDArcadeHost::new();
+        host.launch(ArcadeLaunch::Starfighter {
+            mission: StarfighterMission::TelosExchangeAmbush,
+            loadout: tsl_sim::phase_d::SpaceLoadout::default(),
+            campaign_segment: None,
+        });
+        // Dock Flexible Boarding Umbilical on Iron Ledger and conclude FadeOut!
+        if let Some(ActiveArcade::Starfighter(sf)) = &mut host.active {
+            assert!(sf.umbilical_installed());
+            sf.won = true;
+            sf.finished = true;
+            sf.ambush_resolution = tsl_sim::telos_ambush::AmbushResolution::UndividedBoard;
+            sf.mission_obj.umbilical_docked = true;
+            sf.phase = crate::space_combat::CombatPhase::Debrief;
+            sf.begin_exit_fade();
+        }
+        for _ in 0..40 {
+            if !matches!(host.active, Some(ActiveArcade::Starfighter(_))) {
+                break;
+            }
+            host.step(1.0 / 30.0);
+        }
+        // Step 1: Must transition directly into playable Pirate Cargo Freighter BoardingState!
+        assert!(
+            matches!(host.active, Some(ActiveArcade::Boarding(_))),
+            "Telos umbilical dock must transition directly into ActiveArcade::Boarding"
+        );
+        if let Some(ActiveArcade::Boarding(b)) = &mut host.active {
+            assert_eq!(b.state.frigate_name, "IRON LEDGER");
+            assert!(b.state.has_force_sight);
+            // Complete boarding via Force Sight Lawgiver verdict!
+            b.state.handle_key_pressed(KeyCode::Enter); // Intro -> PartySelect
+            assert!(b.state.confirm_party()); // PartySelect -> CockpitWalk
+            b.state.breach_cargo_bay_door(); // CockpitWalk -> CargoBayConfrontation
+            b.state.choose_dialogue_reply(0); // -> ForceSightLineup
+            b.state.apply_lawgiver_preset();
+            let _ = b.state.commit_lineup_judgment();
+        }
+        // Pressing Enter on Boarding ResolutionSummary must chain directly into Lt. Grenn's Questgiver Ending!
+        assert!(host.on_key(KeyCode::Enter, true));
+        assert!(
+            matches!(host.active, Some(ActiveArcade::QuestEnding(_))),
+            "Finishing boarding must transition directly into ActiveArcade::QuestEnding"
+        );
+        if let Some(ActiveArcade::QuestEnding(q)) = &host.active {
+            assert_eq!(q.state.mission, StarfighterMission::TelosExchangeAmbush);
+            assert!(q.boarding.is_some(), "Questgiver Ending must receive BoardingResult");
+        }
+        // Multi-beat Questgiver Ending: choice 1 -> ReactionAndCompanion -> ClosingRewards -> conclude!
+        assert!(host.on_key(KeyCode::Digit1, true));
+        assert!(host.on_key(KeyCode::Enter, true));
+        assert!(host.on_key(KeyCode::Enter, true));
+        assert!(!host.is_active());
+        let done = host.take_completion().expect("Must emit ArcadeCompletion::Starfighter after full chain");
+        assert!(matches!(
+            done,
+            ArcadeCompletion::Starfighter {
+                mission: StarfighterMission::TelosExchangeAmbush,
+                won: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn defeat_or_abort_exits_via_debrief_only_and_standalone_boarding_and_quest_sessions_run() {
+        // 1. Defeat (won=false) skips Boarding & QuestEnding and exits cleanly!
+        let mut host = PhaseDArcadeHost::new();
+        host.launch(ArcadeLaunch::Starfighter {
+            mission: StarfighterMission::PeragusDebris,
+            loadout: tsl_sim::phase_d::SpaceLoadout::default(),
+            campaign_segment: None,
+        });
+        if let Some(ActiveArcade::Starfighter(sf)) = &mut host.active {
+            sf.won = false;
+            sf.finished = true;
+            sf.phase = crate::space_combat::CombatPhase::Debrief;
+            sf.begin_exit_fade();
+        }
+        for _ in 0..40 {
+            if !host.is_active() {
+                break;
+            }
+            host.step(1.0 / 30.0);
+        }
+        assert!(!host.is_active(), "Defeat/abort must exit immediately via DebriefOnly");
+        assert!(matches!(
+            host.take_completion(),
+            Some(ArcadeCompletion::Starfighter { won: false, .. })
+        ));
+
+        // 2. Standalone Questgiver Ending session works interactively (3D debrief area + sculpted characters + multi-beat!)
+        let sortie = crate::space_quests::sample_sortie_summary(StarfighterMission::UnknownRegionsVanguard);
+        host.launch_quest_ending(StarfighterMission::UnknownRegionsVanguard, sortie, None);
+        assert!(matches!(host.active, Some(ActiveArcade::QuestEnding(_))));
+        if let Some(ActiveArcade::QuestEnding(q)) = &host.active {
+            let (u, tb, _, _, v2) = q.state.build_scene(16.0 / 9.0, (1280, 720));
+            assert!(u.bike_light_col[3] > 2.5, "QuestEnding must activate interior room PBR mode");
+            assert!(!tb.is_empty(), "QuestEnding must emit Cycles PBR debrief area & character GLB batches");
+            assert!(!v2.is_empty(), "QuestEnding must emit KOTOR II letterbox dialogue UI");
+        }
+        host.step(0.05);
+        assert!(host.on_key(KeyCode::Digit2, true));
+        assert!(host.on_key(KeyCode::Enter, true));
+        assert!(host.on_key(KeyCode::Enter, true));
+        assert!(!host.is_active());
+
+        // 3. Standalone Boarding session (non-chaining) steps & finishes cleanly
+        host.launch_boarding(StarfighterMission::NarShaddaaConvoy, true, false);
+        assert!(matches!(host.active, Some(ActiveArcade::Boarding(_))));
+        if let Some(ActiveArcade::Boarding(b)) = &mut host.active {
+            assert_eq!(b.state.frigate_name, "LEDGER-1");
+            b.state.setup_qa_shot("summary");
+        }
+        assert!(host.on_key(KeyCode::Enter, true));
+        assert!(!host.is_active());
     }
 }

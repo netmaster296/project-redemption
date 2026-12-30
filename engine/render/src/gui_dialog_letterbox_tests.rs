@@ -149,3 +149,50 @@ fn the_standalone_window_shows_its_line_at_once() {
     assert!(visible(&mut w, d.message));
     assert_eq!(d.bars_frame(&mut w, 0.25).expect("frame"), BarsFrame::default());
 }
+
+/// Regression guard: when a silent (`no_vo=1`, e.g. Malachor V Tactical Holoprojector) or very
+/// short (e.g. T3-Series Astromech chirp) entry transitions to `show_replies()` BEFORE the 500 ms
+/// letterbox slide completes, the subsequent `bottom_arrived` -> `show_kept()` callback MUST NOT
+/// hide `LB_REPLIES` or put `LBL_MESSAGE` back on top, so clicking replies works on the first try!
+#[test]
+fn early_replies_before_letterbox_arrival_stay_visible_and_clickable() {
+    let Some(mut w) = world() else { return };
+    let mut d = cinematic(&mut w);
+    first_show(&mut d, &mut w);
+    d.show_message(&mut w, b"Tactical display: Kandosii dreadnaughts closing.").expect("line");
+    assert_eq!(d.window.flags, flag::LINE | flag::PENDING);
+
+    // Replies arrive 15 ms later, BEFORE the bottom bar has settled!
+    d.show_replies(
+        &mut w,
+        b"Tactical display: Kandosii dreadnaughts closing.",
+        &[b"[Awareness] Scan outer grid.".to_vec(), b"Step away.".to_vec()],
+    )
+    .expect("early replies");
+    assert!(!d.is_message());
+    assert!(visible(&mut w, d.list), "LB_REPLIES must be visible immediately");
+    assert!(!visible(&mut w, d.message), "LBL_MESSAGE must stay hidden");
+
+    // Advance bars so `bottom_arrived` triggers `show_kept()` — must NOT clobber LB_REPLIES!
+    let mut saw_bottom = false;
+    for _ in 0..4 {
+        let f = d.bars_frame(&mut w, 0.25).expect("frame");
+        if f.bottom_arrived {
+            saw_bottom = true;
+            d.show_kept(&mut w).expect("show_kept guard");
+        }
+    }
+    assert!(saw_bottom, "bottom bar must still settle cleanly");
+    assert!(visible(&mut w, d.list), "LB_REPLIES must STILL be visible after bottom_arrived");
+    assert!(!visible(&mut w, d.message), "LBL_MESSAGE must NOT overwrite LB_REPLIES");
+    assert!(
+        panel_texts(&mut w, d.top).iter().any(|t| t.contains("Tactical display")),
+        "deferred top text must flush once top bar settles"
+    );
+    let first_label = d.labels[0];
+    assert_eq!(
+        d.clicked(&mut w, first_label).expect("click reply 1"),
+        Some(0),
+        "clicking reply 1 must pick cleanly!"
+    );
+}

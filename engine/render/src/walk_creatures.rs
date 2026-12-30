@@ -13,7 +13,7 @@ use glam::Vec3;
 use tsl_world::ObjectId;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tsl_render::player::World;
 use tsl_render::scene::Scene;
@@ -55,6 +55,16 @@ pub fn mirror(sim: &PlaySim, scene: &Scene, play: &mut Play) -> usize {
     play.party_formation = Some(sim.runner.server.party.formation.offsets);
     let World::Sim(walk) = &mut play.world else { return 0 };
     let mut moved = 0;
+    // Remove the currently controlled player creature's own walking-world copy if it was previously
+    // mirrored as a companion before a party-leader switch (e.g. Exile <-> Kreia in the menu/HUD).
+    // Otherwise the newly controlled leader immediately collides with their own frozen ghost body!
+    if let Some(pc_mine) = sim.pc_instance.and_then(|i| walking_id(scene, i))
+        && walk.creature(pc_mine).is_some()
+    {
+        walk.list.retain(|&o| o != pc_mine);
+        walk.objects.remove(&pc_mine);
+        moved += 1;
+    }
     // A creature the simulation no longer has (DestroyObject: a script's, an effect's) is out of the server's one area; its copy
     // in the walking world goes with it, or it would stand there for good as an unseen obstacle.
     for (&id, &instance) in &sim.instances {
@@ -65,6 +75,43 @@ pub fn mirror(sim: &PlaySim, scene: &Scene, play: &mut Play) -> usize {
         walk.list.retain(|&o| o != mine);
         walk.objects.remove(&mine);
         println!("ui: walking world: the simulation no longer has creature {id:#x}: its copy {:#x} is taken out of the player's walking world", mine.0);
+        moved += 1;
+    }
+    // Prune stale `.git` creature ghosts left in `walk` after re-entering a previously visited module
+    // (e.g. leaving Czerka `209tel` -> `202tel`/`203tel`): `Area::load` populates `walk` from the
+    // base `.git`, while `PlaySim::rematch` hides destroyed/relocated `.git` bodies and never binds
+    // them into `sim.instances`. Remove any hidden or unmatched `.git` creature copy from `walk` so
+    // it can never linger as an invisible obstacle or phantom overlap at a doorway!
+    let active_walking_ids: HashSet<ObjectId> = area
+        .list
+        .iter()
+        .filter(|&&id| id.0 != sim.pc && area.creature(id).is_some())
+        .filter_map(|&id| sim.instance_of(id.0).and_then(|i| walking_id(scene, i)))
+        .collect();
+    let stale_walk_creatures: Vec<ObjectId> = walk
+        .objects
+        .iter()
+        .filter_map(|(&oid, thing)| matches!(thing, tsl_sim::Thing::Creature(_)).then_some(oid))
+        .filter(|oid| !active_walking_ids.contains(oid))
+        .filter(|&oid| {
+            let matched_inst = scene
+                .instances
+                .iter()
+                .enumerate()
+                .find_map(|(i, inst)| (inst.placed.object == Some(oid)).then_some((i, inst)));
+            match matched_inst {
+                Some((i, inst)) => {
+                    Some(i) == sim.pc_instance
+                        || inst.hidden
+                        || (!sim.instances.is_empty() && !sim.instances.values().any(|&si| si == i))
+                }
+                None => !sim.instances.is_empty(),
+            }
+        })
+        .collect();
+    for oid in stale_walk_creatures {
+        walk.list.retain(|&o| o != oid);
+        walk.objects.remove(&oid);
         moved += 1;
     }
     for &id in &area.list {

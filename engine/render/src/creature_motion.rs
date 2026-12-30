@@ -621,10 +621,10 @@ pub fn drive_animation<S: Striding>(c: &mut S) {
     } else {
         c.set_speed(1.0);
         let pause = pause_ready_animation(c);
-        // Preserve script-assigned looping poses (meditate, worship, dance, weld, treat-injury,
-        // meditate-sit/stand) that `animations.2da` / `DialogAnimations.2da` do not flag as
-        // `pause=1` or `dialog=1` when standing still out of combat (`ActionPlayAnimation(..., -1.0)`).
-        let script_loop_pose = matches!(c.current(), 0x2730 | 0x2731 | 0x278a | 0x278b | 0x27a8 | 0x27b0 | 0x28b2 | 0x28b3);
+        // Preserve script-assigned looping poses (meditate, worship, horror/insanity, dance, weld,
+        // treat-injury, meditate-sit/stand) that `animations.2da` / `DialogAnimations.2da` do not
+        // flag as `pause=1` or `dialog=1` when standing still out of combat (`ActionPlayAnimation(..., -1.0)`).
+        let script_loop_pose = matches!(c.current(), 0x2730 | 0x2731 | 0x278a | 0x278b | 0x278c | 0x27a8 | 0x27b0 | 0x28b2 | 0x28b3);
         if pause != strides::READY && pause != strides::PAUSE_INJURED && c.camera_mode() != 5 && (pause != strides::PAUSE || c.pause_animation(c.current()) || script_loop_pose) {
             return;
         }

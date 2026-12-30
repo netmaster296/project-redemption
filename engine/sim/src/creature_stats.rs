@@ -89,13 +89,35 @@ pub(crate) fn rules_server(runner: &Runner) -> RulesServer {
     }
 }
 
+/// Routines in `commands::creature::ROUTINES` whose single object parameter defaults to
+/// `OBJECT_SELF` in `nwscript.nss`.
+fn defaults_to_self(routine: &str) -> bool {
+    matches!(
+        routine,
+        "GetAbilityModifier"
+            | "GetSkillRank"
+            | "GetSkillRankBase"
+            | "GetHasFeat"
+            | "GetFeatAcquired"
+            | "GetHasSpell"
+            | "GetSpellAcquired"
+            | "GetCurrentHitPoints"
+            | "GetMaxHitPoints"
+            | "GetCurrentForcePoints"
+            | "GetMaxForcePoints"
+    )
+}
+
 /// One of `commands::creature::ROUTINES`, answered; None for another routine.
-pub fn answer(runner: &Runner, routine: &str, args: &[Value]) -> Option<HostAnswer> {
+pub fn answer(runner: &Runner, me: u32, routine: &str, args: &[Value]) -> Option<HostAnswer> {
     if !creature::ROUTINES.contains(&routine) {
         return None;
     }
     let ints: Vec<i32> = args.iter().filter_map(|a| if let Value::Int(v) = a { Some(*v) } else { None }).collect();
-    let objects: Vec<u32> = args.iter().filter_map(|a| if let Value::Object(v) = a { Some(*v) } else { None }).collect();
+    let mut objects: Vec<u32> = args.iter().filter_map(|a| if let Value::Object(v) = a { Some(*v) } else { None }).collect();
+    if objects.is_empty() && defaults_to_self(routine) {
+        objects.push(me);
+    }
     let Some(tables) = runner.server.rules.rule_tables.as_ref() else { return Some(HostAnswer::NotModelled("no rule tables")) };
     let creatures = match runner.server.area.as_ref() {
         Some(area) => area.objects.values().filter_map(|t| if let Thing::Creature(c) = t { Some(&c.data) } else { None }).collect(),
@@ -222,5 +244,43 @@ mod tests {
         }
         scale_at_spawn(&mut runner, id);
         assert_eq!(runner.creature_of(id).unwrap().data.object.max_hp, 27, "legacy save with pc_level_at_spawn != 0 must not re-scale");
+    }
+
+    #[test]
+    fn get_ability_modifier_supports_explicit_creature_and_default_object_self() {
+        let mut server = Server::blank_for_test();
+        server.rules.rule_tables = Some(tsl_world::tables::RuleTables::load(|_| None));
+        let id = 0x2345u32;
+        let mut cr = Creature::new(ObjectId(id));
+        cr.stats.rules.ability_modifiers = [2, 1, 3, 0, -1, 4]; // STR+2, DEX+1, CON+3, INT+0, WIS-1, CHA+4
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(&tsl_formats::lyt::Layout::default(), tsl_walkmesh::SurfaceMaterials::from_masks(masks), |_| Ok(None)).unwrap();
+        let mut area = Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        area.list.push(ObjectId(id));
+        area.objects.insert(
+            ObjectId(id),
+            Thing::Creature(Box::new(crate::area::Creature { data: cr, pathfind: tsl_walkmesh::Walker::new(id, 0.4, 0.4, 1.8) })),
+        );
+        server.area = Some(area);
+        let runner = Runner::new(
+            server,
+            tsl_nwscript::nss::Definitions { functions: Vec::new(), constants: Vec::new(), engine_types: Vec::new() },
+        );
+
+        // Explicit 2-arg call: GetAbilityModifier(ABILITY_CONSTITUTION=2, id)
+        assert_eq!(
+            answer(&runner, 0x9999, "GetAbilityModifier", &[Value::Int(2), Value::Object(id)]),
+            Some(HostAnswer::Push(vec![Value::Int(3)])),
+        );
+        // 1-arg call with default oCreature = OBJECT_SELF: GetAbilityModifier(ABILITY_CHARISMA=5)
+        assert_eq!(
+            answer(&runner, id, "GetAbilityModifier", &[Value::Int(5)]),
+            Some(HostAnswer::Push(vec![Value::Int(4)])),
+        );
+        // Out-of-range ability returns 0
+        assert_eq!(
+            answer(&runner, id, "GetAbilityModifier", &[Value::Int(99), Value::Object(id)]),
+            Some(HostAnswer::Push(vec![Value::Int(0)])),
+        );
     }
 }

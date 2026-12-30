@@ -203,3 +203,38 @@ fn closed_doors_stop_a_walk_through_them() {
     eprintln!("{doors} closed doors with a clear walkmesh through them, {stopped} stopped by the door, {opened} out of the way once opened");
     assert!(doors > 0 && stopped == doors && opened == doors, "{stopped} and {opened} of {doors}");
 }
+
+/// Regression for `#184`: `204tel`'s Ithorian Greeter (`c_ithorian003`, authored in `204tel.git`
+/// at `(-43.644, -27.538)` tucked `0.22 m` behind `plc_desk2`) MUST remain squarely behind his
+/// reception desk after `Area::place` instead of being shoved off to the side by `plc_desk2.pwk`!
+#[test]
+fn telos_ithorian_greeter_stays_behind_reception_desk() {
+    let root = Path::new(INSTALL);
+    let Ok(tlk) = std::fs::read(root.join("dialog.tlk")) else { return };
+    let talk = TalkTable::new(tlk, None);
+    let Some(area) = placed_area(root, "204tel", &talk) else { return };
+    let target = [-43.644f32, -27.538f32];
+    let nearest = area
+        .objects
+        .values()
+        .filter_map(|t| match t {
+            tsl_sim::Thing::Creature(c) => {
+                let p = c.data.object.position();
+                let d = ((p[0] - target[0]).powi(2) + (p[1] - target[1]).powi(2)).sqrt();
+                Some((d, p, String::from_utf8_lossy(&c.data.object.tag).into_owned()))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("creatures in 204tel");
+    assert!(
+        nearest.0 < 0.15,
+        "Ithorian Greeter must stay behind plc_desk2 near ({:.3}, {:.3}); nearest creature '{}' was at ({:.3}, {:.3}) (drift {:.3}m)",
+        target[0],
+        target[1],
+        nearest.2,
+        nearest.1[0],
+        nearest.1[1],
+        nearest.0
+    );
+}

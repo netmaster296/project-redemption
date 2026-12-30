@@ -129,6 +129,25 @@ pub fn root_instance(scene: &Scene, mut i: usize) -> usize {
     i
 }
 
+/// Returns `true` for Project Redemption's non-useable architectural room-shell placeables
+/// (`pr_tel_ring_room`, `pr_261_snow`/`pr_261_snowscape`, `pr_swoop_paddock`, `pr_exc_cargo_bay`).
+/// These custom arenas/rooms are spawned as static `ObjectKind::Placeable` shells rather than
+/// `ObjectKind::Room` entries, so LOS (`gobs_hit`) and mouse raycasts (`scene_ray`) MUST treat
+/// them as transparent room geometry rather than solid occluders blocking interior doors/NPCs!
+pub fn is_room_shell_placeable(inst: &crate::scene::Instance) -> bool {
+    if inst.placed.kind != ObjectKind::Placeable {
+        return false;
+    }
+    let matches_shell = |s: &str| {
+        s.eq_ignore_ascii_case("pr_tel_ring_room")
+            || s.eq_ignore_ascii_case("pr_261_snow")
+            || s.eq_ignore_ascii_case("pr_261_snowscape")
+            || s.eq_ignore_ascii_case("pr_swoop_paddock")
+            || s.eq_ignore_ascii_case("pr_exc_cargo_bay")
+    };
+    matches_shell(&inst.placed.template) || matches_shell(&inst.model.name)
+}
+
 /// Scene::virtual method for the mouse: the rooms' walkmeshes (`rooms`, every face)
 /// shorten the segment, then the nearest Gob before that end, passing over the instances
 /// `ignore` holds (their roots: the player, a placeable seen through).
@@ -147,7 +166,10 @@ pub fn scene_ray(scene: &Scene, rooms: &tsl_walkmesh::Area, from: Vec3, to: Vec3
     }
     let mut best: Option<(f32, usize, Vec3)> = None;
     for (i, inst) in scene.instances.iter().enumerate() {
-        if inst.chunk_of.is_some() || inst.placed.kind == ObjectKind::Room {
+        if inst.chunk_of.is_some()
+            || inst.placed.kind == ObjectKind::Room
+            || is_room_shell_placeable(inst)
+        {
             continue;
         }
         let root = root_instance(scene, i);

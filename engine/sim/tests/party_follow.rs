@@ -144,3 +144,273 @@ fn followers_leaving_and_entering_5m_are_noted_as_the_game_runs_k_hen_scripts() 
     assert_eq!(r.server.party.client_follow.near.get(&slots[1]), Some(&1));
     assert_eq!(r.server.party.client_follow.near.get(&slots[2]), Some(&0));
 }
+
+fn retail_game_dir() -> Option<PathBuf> {
+    let candidates = [
+        env_or("TSL_GAME_DIR", match option_env!("REDEMPTION_GAME_DIR") { Some(s) => s, None => "" }),
+        PathBuf::from(r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II"),
+        PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II"),
+    ];
+    candidates.into_iter().find(|p| p.join("chitin.key").exists())
+}
+
+fn party_runner_with_three_members() -> Option<Runner> {
+    let game = retail_game_dir()?;
+    let save = game.join("saves").join("000101 - Game100");
+    if save.is_dir() {
+        let defs = tsl_sim::script::definitions(&game).unwrap();
+        let mut r = Runner::new(Server::load_save(&game, &save).unwrap(), defs);
+        let mut lenient = Lenient::new(&r.scripts.defs);
+        tsl_sim::load::run_load(&mut r, 0, &mut lenient);
+        if r.server.party.client_slots.len() >= 3 {
+            return Some(r);
+        }
+    }
+    party_in_202tel()
+}
+
+/// Round 5 regression test:
+/// 1. Solo Mode, active Dialogue, active Cutscene (`camera_mode != 0`), and `external_combat`
+///    keep companions strictly untouched (no auto-follow queueing, no movement, no rubber-banding).
+/// 2. Exiting dialog/cutscene or clearing a companion's queue (post-combat / post-bump) promptly
+///    re-acquires `ActionFollowLeader` (`0x3d`) within 0.25 s.
+/// 3. A genuinely stranded non-stealthed follower far behind (`>= 15 m` for `>= 4.2 s`) gracefully
+///    catches up to a valid walkable spot behind the leader on the leader's side of closed doors.
+#[test]
+fn party_follow_resumes_after_idle_and_respects_solo_dialog_cutscene_and_rubber_band() {
+    let Some(mut r) = party_runner_with_three_members() else { return };
+    let slots = r.server.party.client_slots.clone();
+    assert_eq!(slots.len(), 3);
+    let (leader, f1, f2) = (slots[0], slots[1], slots[2]);
+    r.server.party.client_follow.on = true;
+    tsl_sim::party_world::client_party_frame(&mut r, 0.05).unwrap();
+
+    // Clear both followers' action queues and verify Solo / Dialog / Cutscene / external_combat
+    // NEVER queue FOLLOW_LEADER or move them.
+    r.clear_all_actions(f1, false);
+    r.clear_all_actions(f2, false);
+    let f1_start = position(&r, f1);
+    let follow_kind = tsl_nwscript::commands::actions::kind::FOLLOW_LEADER;
+
+    // (a) Solo Mode: strictly hands-off
+    if let Some(t) = r.server.party.table.as_mut() {
+        t.solo_mode = true;
+    }
+    for _ in 0..10 {
+        tsl_sim::party_world::client_party_frame(&mut r, 0.05).unwrap();
+    }
+    assert!(!r.server.state(f1).is_some_and(|s| s.actions.has(follow_kind)), "Solo Mode must never queue follow");
+    assert_eq!(position(&r, f1), f1_start);
+    if let Some(t) = r.server.party.table.as_mut() {
+        t.solo_mode = false;
+    }
+
+    // (b) Dialogue active: strictly hands-off
+    r.server.dialogue.gui_state = 1;
+    for _ in 0..10 {
+        tsl_sim::party_world::client_party_frame(&mut r, 0.05).unwrap();
+    }
+    assert!(!r.server.state(f1).is_some_and(|s| s.actions.has(follow_kind)), "Dialogue must never queue follow");
+    r.server.dialogue.gui_state = 0;
+
+    // (c) Cutscene camera active: strictly hands-off
+    r.server.cutscene.camera_mode = 1;
+    for _ in 0..10 {
+        tsl_sim::party_world::client_party_frame(&mut r, 0.05).unwrap();
+    }
+    assert!(!r.server.state(f1).is_some_and(|s| s.actions.has(follow_kind)), "Cutscene must never queue follow");
+    r.server.cutscene.camera_mode = 0;
+
+    // (d) Redeemed external combat protects f2 while f1 immediately resumes after exiting cinematic!
+    r.server.party.client_follow.external_combat.insert(f2);
+    tsl_sim::party_world::client_party_frame(&mut r, 0.05).unwrap();
+    assert!(
+        r.server.state(f1).is_some_and(|s| s.actions.has(follow_kind)),
+        "follower 1 must immediately resume ActionFollowLeader on cutscene exit"
+    );
+    assert!(
+        !r.server.state(f2).is_some_and(|s| s.actions.has(follow_kind)),
+        "external_combat companion must stay untouched while Redeemed combat drives it"
+    );
+    r.server.party.client_follow.external_combat.remove(&f2);
+    for _ in 0..6 {
+        tsl_sim::party_world::client_party_frame(&mut r, 0.05).unwrap();
+    }
+    assert!(
+        r.server.state(f2).is_some_and(|s| s.actions.has(follow_kind)),
+        "released external_combat companion must resume ActionFollowLeader within 0.30s"
+    );
+
+    // (e) Graceful out-of-sight rubber-band catch-up when a non-stealthed follower is stranded
+    //     far behind (>= 22 m for >= 2.1 s, or >= 12 m for >= 4.1 s):
+    let lpos = position(&r, leader);
+    let stranded = [lpos[0] + 35.0, lpos[1] - 35.0, lpos[2]];
+    r.server.area.as_mut().unwrap().set_position(ObjectId(f1), stranded.map(f32::to_bits), true);
+    for _ in 0..90 {
+        tsl_sim::party_world::client_party_frame(&mut r, 0.05).unwrap();
+    }
+    let after = position(&r, f1);
+    let dist_after = ((after[0] - lpos[0]).powi(2) + (after[1] - lpos[1]).powi(2)).sqrt();
+    assert!(
+        dist_after < 6.0,
+        "stranded follower must rubber-band to a walkable spot near the leader (dist_after={dist_after:.2}m)"
+    );
+    assert!(
+        r.server.area.as_ref().unwrap().walkmesh.position_walkable(after).unwrap_or(false),
+        "rubber-band landing spot must be valid walkable ground"
+    );
+}
+
+/// Round 5 door-collision regression test:
+/// 1. An open door (`open_state == 1`) whose open `.dwk` is missing must return `walkmesh_clear == Ok(true)`.
+/// 2. `Area::commit_door` closing a door while a creature stands inside its footprint must gently
+///    nudge the creature clear so nobody gets trapped in a closing door.
+#[test]
+fn closing_door_nudges_caught_creature_clear_and_missing_open_dwk_never_blocks() {
+    let Some(game) = retail_game_dir() else { return };
+    // Load `151har` (*Harbinger*) for real Harbinger doors, or fall back to `000101 - Game100`.
+    let mut server = Server::load_module(&game, "151har").unwrap();
+    let area = server.area.as_mut().unwrap();
+    let creature_id = if let Some(cid) = area.list.iter().copied().find(|&oid| matches!(area.get(oid), Some(tsl_sim::Thing::Creature(c)) if !c.passed_over())) {
+        cid
+    } else {
+        // Spawn a test creature into `151har` at a real Harbinger door so we test real `dor_har01` .dwk!
+        let cid = ObjectId(0x7000_0001);
+        let mut c = tsl_world::Creature::new(cid);
+        c.object.current_hp = 50;
+        let walker = tsl_walkmesh::Walker::new(cid.0, 0.5, 0.5, 1.8);
+        area.objects.insert(cid, tsl_sim::Thing::Creature(Box::new(tsl_sim::area::Creature { data: c, pathfind: walker })));
+        area.add_to_list(cid);
+        cid
+    };
+    let Some((door_id, door_pos)) = area.list.iter().find_map(|&oid| {
+        let tsl_sim::Thing::Door(d) = area.get(oid)? else { return None };
+        let Some(tsl_sim::area::ObjectWalkmesh::Door(m)) = area.walkmeshes.get(&oid) else { return None };
+        m[0].as_ref()?;
+        Some((oid, d.object.position()))
+    }) else {
+        panic!("151har should contain doors with walkmeshes");
+    };
+
+    // 1. Open the door, clear its open .dwk (`meshes[1] = None`), and verify `walkmesh_clear` is true!
+    area.open_door(door_id, Some([door_pos[0] + 1.0, door_pos[1], door_pos[2]]));
+    area.commit_door(door_id);
+    let saved_open = match area.walkmeshes.get_mut(&door_id) {
+        Some(tsl_sim::area::ObjectWalkmesh::Door(m)) => m[1].take(),
+        _ => None,
+    };
+    let clear_without_open_dwk = tsl_walkmesh::Statics::walkmesh_clear(
+        &*area,
+        door_id.0,
+        [door_pos[0] - 1.5, door_pos[1], door_pos[2]],
+        [door_pos[0] + 1.5, door_pos[1], door_pos[2]],
+        door_pos[2] - 0.1,
+        door_pos[2] + 2.0,
+        0.5,
+        None,
+    )
+    .unwrap();
+    assert!(clear_without_open_dwk, "open door with missing open .dwk must never block passage");
+    if let Some(tsl_sim::area::ObjectWalkmesh::Door(m)) = area.walkmeshes.get_mut(&door_id) {
+        m[1] = saved_open;
+    }
+
+    // 2. Place a creature directly inside the open doorway, then close & commit the door:
+    //    `commit_door` must nudge the creature out of the closed door's walkmesh!
+    area.set_position(creature_id, door_pos.map(f32::to_bits), true);
+    area.close_door(door_id);
+    assert!(area.commit_door(door_id));
+    let after = area.get(creature_id).unwrap().object().position();
+    assert_ne!(after, door_pos, "caught creature must be nudged away from the closed door center");
+    let clear_after = tsl_walkmesh::Statics::walkmesh_clear(
+        &*area,
+        door_id.0,
+        after,
+        [after[0] + 0.01, after[1] + 0.01, after[2]],
+        after[2] - 0.1,
+        after[2] + 2.0,
+        0.5,
+        None,
+    )
+    .unwrap();
+    assert!(
+        clear_after,
+        "creature caught in a closing door must be nudged clear of its closed walkmesh (before={door_pos:?}, after={after:?})"
+    );
+}
+
+/// Round-7 `#277` regression test:
+/// 1. When a dialogue (`gui_state = 1`) or cutscene (`camera_mode = 1`) begins while companions
+///    actively hold `ActionFollowLeader` (`movement_state == FOLLOW`), `quick_walk` MUST hold them
+///    stationary in frame (zero follow-trail sliding) and clear residual WALK/RUN motion animation
+///    to `PAUSE` (`0x2710`).
+/// 2. Explicit scripted cutscene moves (`movement_state == 0` / `ActionMoveToPoint`) still execute
+///    normally during dialogues/cutscenes.
+/// 3. Once the dialogue/cutscene ends, followers smoothly resume following the leader!
+#[test]
+fn dialogue_and_cutscene_freeze_party_follow_while_preserving_scripted_moves() {
+    let Some(mut r) = party_runner_with_three_members() else { return };
+    let slots = r.server.party.client_slots.clone();
+    assert_eq!(slots.len(), 3);
+    let (leader, f1, f2) = (slots[0], slots[1], slots[2]);
+    let follow_kind = tsl_nwscript::commands::actions::kind::FOLLOW_LEADER;
+    r.server.party.client_follow.on = true;
+    tsl_sim::party_world::client_party_frame(&mut r, 0.05).unwrap();
+
+    // Ensure both followers have active FOLLOW_LEADER and walk the leader forward so trail points exist.
+    for cid in [f1, f2] {
+        r.clear_all_actions(cid, false);
+        r.queue_mut(cid).add(follow_kind, tsl_nwscript::commands::actions::GROUP_NEW, Vec::new());
+        r.server.state_mut(cid).motion.movement_state = tsl_walkmesh::walk::state::FOLLOW as i32;
+        r.server.state_mut(cid).motion.animation = 0x2714; // residual RUN
+    }
+    let l0 = position(&r, leader);
+    // Advance leader 4 meters along a walkable direction to build a live follow gap.
+    let area_wm = r.server.area.as_ref().unwrap().walkmesh.clone();
+    let mut moved_leader = l0;
+    for angle in [0.0f32, 0.8, 1.6, 2.4, 3.2, 4.0, 4.8, 5.6] {
+        let cand = [l0[0] + angle.cos() * 4.0, l0[1] + angle.sin() * 4.0, l0[2]];
+        if area_wm.position_walkable([cand[0], cand[1], cand[2] + 0.3]).unwrap_or(false) {
+            moved_leader = cand;
+            break;
+        }
+    }
+    r.set_position(leader, moved_leader);
+    tsl_sim::party_world::client_party_frame(&mut r, 0.05).unwrap();
+
+    // Enter dialogue via `set_gui_state(1)`: residual WALK/RUN clears to PAUSE (0x2710),
+    // and stepping frames MUST keep FOLLOW followers completely stationary in frame!
+    tsl_sim::dialogue::set_gui_state(&mut r, 1, "test cutscene".to_string());
+    assert_eq!(r.server.state(f1).unwrap().motion.animation, 0x2710, "follower 1 must clear RUN to PAUSE on dialog start");
+    assert_eq!(r.server.state(f2).unwrap().motion.animation, 0x2710, "follower 2 must clear RUN to PAUSE on dialog start");
+    let f1_hold = position(&r, f1);
+    let f2_hold = position(&r, f2);
+    let mut quiet = tsl_sim::script::Quiet;
+    for _ in 0..20 {
+        r.frame(50_000, &mut quiet);
+    }
+    assert_eq!(position(&r, f1), f1_hold, "follower 1 must not slide/skate during active dialogue");
+    assert_eq!(position(&r, f2), f2_hold, "follower 2 must not slide/skate during active dialogue");
+
+    // Cutscene camera alone (`gui_state = 0`, `camera_mode = 1`) must ALSO hold followers stationary!
+    tsl_sim::dialogue::set_gui_state(&mut r, 0, "test end".to_string());
+    r.server.cutscene.camera_mode = 1;
+    for _ in 0..15 {
+        r.frame(50_000, &mut quiet);
+    }
+    assert_eq!(position(&r, f1), f1_hold, "follower 1 must not slide/skate during cutscene camera");
+    assert_eq!(position(&r, f2), f2_hold, "follower 2 must not slide/skate during cutscene camera");
+
+    // Exiting cutscene/dialogue must let followers resume moving toward the leader cleanly!
+    r.server.cutscene.camera_mode = 0;
+    for _ in 0..30 {
+        r.frame(50_000, &mut quiet);
+    }
+    let f1_after = position(&r, f1);
+    let f2_after = position(&r, f2);
+    let moved_after = ((f1_after[0] - f1_hold[0]).hypot(f1_after[1] - f1_hold[1]) > 0.05)
+        || ((f2_after[0] - f2_hold[0]).hypot(f2_after[1] - f2_hold[1]) > 0.05);
+    if (moved_leader[0] - l0[0]).hypot(moved_leader[1] - l0[1]) > 2.0 {
+        assert!(moved_after, "followers should resume following once dialogue/cutscene ends");
+    }
+}

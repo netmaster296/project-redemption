@@ -178,6 +178,9 @@ impl Scene {
             return None;
         }
         let light = self.shadow_light()?;
+        if self.lighting.sun_map_enabled && light.owner == usize::MAX {
+            return None;
+        }
         let ground = self.focus_point()?;
         if light.position.z <= ground.z + LIGHT_ABOVE_GROUND {
             return None;

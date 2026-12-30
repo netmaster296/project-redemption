@@ -67,6 +67,14 @@ impl WeaponSounds {
     }
 }
 
+/// Canonical KOTOR II `baseitems.2da` row indices for lightsabers.
+pub const BASE_ITEM_LIGHTSABER: u32 = 8;
+pub const BASE_ITEM_DOUBLE_LIGHTSABER: u32 = 9;
+pub const BASE_ITEM_SHORT_LIGHTSABER: u32 = 10;
+
+/// Canonical KOTOR II `weaponsounds.2da` row index (`WeaponMatType`) for all lightsabers.
+pub const WEAPON_MAT_LIGHTSABER: u32 = 1;
+
 /// An equipped item as the sound code reads it: baseitems.2da row, WeaponMatType, ArmorType.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ItemSound {
@@ -75,18 +83,39 @@ pub struct ItemSound {
     pub armor_type: String,
 }
 
+/// Returns `true` for all three KOTOR II lightsaber base items:
+/// single (`8`), double-bladed (`9`), and short (`10`).
+pub fn is_lightsaber(base_item: u32) -> bool {
+    matches!(base_item, BASE_ITEM_LIGHTSABER | BASE_ITEM_DOUBLE_LIGHTSABER | BASE_ITEM_SHORT_LIGHTSABER)
+}
+
+/// Returns `true` for a double-bladed lightsaber (`baseitems.2da` row `9`).
+pub fn is_double_bladed_lightsaber(base_item: u32) -> bool {
+    base_item == BASE_ITEM_DOUBLE_LIGHTSABER
+}
+
 /// Base items 8, 9 and 10, the lightsabers: on the left-hand item.
 pub fn is_left_saber(base_item: u32) -> bool {
-    matches!(base_item, 8..=10)
+    is_lightsaber(base_item)
+}
+
+/// Guarantees single (`8`), double-bladed (`9`), and short (`10`) lightsabers always map to
+/// `weaponsounds.2da` row `1` (`Lightsaber`), even if a table override leaves `WeaponMatType` zero/blank.
+pub fn effective_weapon_mat_type(base_item: u32, raw_mat_type: u32) -> u32 {
+    if is_lightsaber(base_item) {
+        WEAPON_MAT_LIGHTSABER
+    } else {
+        raw_mat_type
+    }
 }
 
 /// weapon row.
 pub fn swing_row(right: Option<&ItemSound>, left: Option<&ItemSound>) -> u32 {
-    let mut row = right.map_or(0, |i| i.weapon_mat_type);
+    let mut row = right.map_or(0, |i| effective_weapon_mat_type(i.base_item, i.weapon_mat_type));
     if let Some(l) = left
         && is_left_saber(l.base_item)
     {
-        row = l.weapon_mat_type;
+        row = effective_weapon_mat_type(l.base_item, l.weapon_mat_type);
     }
     row
 }
@@ -103,12 +132,28 @@ pub fn hit_hand(attack_kind: u8, weapon_class: u8) -> Option<u32> {
     }
 }
 
+/// Resolves the equipped [`ItemSound`] that struck a hit. For two-handed double-bladed lightsabers
+/// (equipped in slot `0x10` with `left == None`), off-end strikes (`attack_kind == 2`) cleanly fall
+/// back to the right-hand double-bladed lightsaber instead of unarmed (`None` -> row `0`).
+pub fn hit_item<'a>(
+    attack_kind: u8,
+    weapon_class: u8,
+    right: Option<&'a ItemSound>,
+    left: Option<&'a ItemSound>,
+) -> Option<&'a ItemSound> {
+    match hit_hand(attack_kind, weapon_class)? {
+        0x10 => right,
+        0x20 => left.or_else(|| right.filter(|r| is_double_bladed_lightsaber(r.base_item))),
+        _ => None,
+    }
+}
+
 /// PlayHitSound's weapon row: the appearance's natural weapon when not 0, else the hand's item.
 pub fn hit_row(natural_weapon: i32, hand_item: Option<&ItemSound>) -> u32 {
     if natural_weapon != 0 {
         natural_weapon as u32
     } else {
-        hand_item.map_or(0, |i| i.weapon_mat_type)
+        hand_item.map_or(0, |i| effective_weapon_mat_type(i.base_item, i.weapon_mat_type))
     }
 }
 
@@ -231,5 +276,21 @@ mod tests {
     #[test]
     fn the_sound_is_raised_one_and_a_half() {
         assert_eq!(raised([1.0, 2.0, 3.0]), [1.0, 2.0, 4.5]);
+    }
+
+    #[test]
+    fn all_three_lightsaber_base_items_always_resolve_to_saber_mat_row() {
+        for base_item in [BASE_ITEM_LIGHTSABER, BASE_ITEM_DOUBLE_LIGHTSABER, BASE_ITEM_SHORT_LIGHTSABER] {
+            // Even if an override baseitems.2da left weapon_mat_type at 0, lightsabers never play unarmed/melee SFX.
+            let saber_raw_zero = item(base_item, 0, "");
+            assert_eq!(swing_row(Some(&saber_raw_zero), None), WEAPON_MAT_LIGHTSABER);
+            assert_eq!(hit_row(0, Some(&saber_raw_zero)), WEAPON_MAT_LIGHTSABER);
+        }
+        // Double-bladed lightsaber off-end strike (`attack_kind = 2`, `weapon_class != 3`) with empty left hand
+        // must still resolve to the double-bladed saber in slot 0x10, never Unarmed (`0`).
+        let dbl = item(BASE_ITEM_DOUBLE_LIGHTSABER, WEAPON_MAT_LIGHTSABER, "");
+        let chosen = hit_item(2, 2, Some(&dbl), None);
+        assert_eq!(chosen, Some(&dbl));
+        assert_eq!(hit_row(0, chosen), WEAPON_MAT_LIGHTSABER);
     }
 }

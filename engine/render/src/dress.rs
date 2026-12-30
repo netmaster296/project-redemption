@@ -119,8 +119,12 @@ pub fn item_model_of_letter(res: &mut Resources, base_item: u32, variation: u8, 
     exists(res, &default, "mdl").then_some(default)
 }
 
-/// Whether a resource is in any of the game's sources (CExoResMan::Exists).
+/// Whether a resource is in any of the game's sources (CExoResMan::Exists) or a Project Redemption
+/// runtime texture override (such as the Exile's Clone Wars Jedi General armored robe `pfbm99`/`pmbm99`).
 pub fn exists(res: &Resources, name: &str, ext: &str) -> bool {
+    if ext.eq_ignore_ascii_case("tga") && crate::resources::has_redemption_runtime_texture(name) {
+        return true;
+    }
     res.resman.lookup(&name.to_ascii_lowercase(), restype(ext), |_| true).is_some()
 }
 

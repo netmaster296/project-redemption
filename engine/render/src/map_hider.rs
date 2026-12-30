@@ -109,6 +109,128 @@ pub fn set_picture(w: &mut MemWorld<crate::gui::ResHost>, image: u32, resref: &[
     Ok(())
 }
 
+/// Vanilla KOTOR II-authentic bright green area transition doorway bar colour for dynamic map
+/// overlays (e.g. `207tel`'s Telos Dueling Ring doorway `pr_tel_ring_en` / `pr_tel_ring_ex`).
+pub const TRANSITION_LINE_GREEN: [f32; 3] = [0.16, 0.92, 0.24];
+
+/// A world-space doorway transition segment rendered as a crisp green transition bar on the HUD
+/// minimap (`gui_hud.rs`) and full Area Map (`map_hider.rs`), directly over `lbl_map<module>` and
+/// underneath fog-of-war so unexplored rooms conceal it naturally.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapTransition {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub thickness_map588: f32,
+}
+
+impl MapTransition {
+    /// Projects this world-space doorway segment into a viewport-local `[x, y, w, h]` rectangle
+    /// clipped to `(0, 0, clip.0, clip.1)`. Returns `None` when off-map or fully clipped out.
+    pub fn rect_in_viewport(
+        &self,
+        map: &AreaMap,
+        map_origin: (i32, i32),
+        map_size: (i32, i32),
+        clip: (i32, i32),
+    ) -> Option<[i32; 4]> {
+        if !map.has_map() || map_size.0 <= 0 || map_size.1 <= 0 || clip.0 <= 0 || clip.1 <= 0 {
+            return None;
+        }
+        let (ok0, ax, ay) = map.map_pixel(self.a[0], self.a[1]);
+        let (ok1, bx, by) = map.map_pixel(self.b[0], self.b[1]);
+        if !ok0 || !ok1 {
+            return None;
+        }
+        let sx = map_size.0 as f64 / tsl_render::minimap::MAP_WIDTH;
+        let sy = map_size.1 as f64 / tsl_render::minimap::MAP_HEIGHT;
+        let x0 = map_origin.0 + (ax as f64 * sx).round() as i32;
+        let y0 = map_origin.1 + (ay as f64 * sy).round() as i32;
+        let x1 = map_origin.0 + (bx as f64 * sx).round() as i32;
+        let y1 = map_origin.1 + (by as f64 * sy).round() as i32;
+        let (rx0, ry0, rx1, ry1) = if (x1 - x0).abs() >= (y1 - y0).abs() {
+            let t = ((self.thickness_map588 as f64 * sy).round() as i32).max(3);
+            let cy = (y0 + y1) / 2;
+            let lx0 = x0.min(x1);
+            let lx1 = x0.max(x1).max(lx0 + 4);
+            (lx0, cy - t / 2, lx1, cy - t / 2 + t)
+        } else {
+            let t = ((self.thickness_map588 as f64 * sx).round() as i32).max(3);
+            let cx = (x0 + x1) / 2;
+            let ly0 = y0.min(y1);
+            let ly1 = y0.max(y1).max(ly0 + 4);
+            (cx - t / 2, ly0, cx - t / 2 + t, ly1)
+        };
+        let cx0 = rx0.clamp(0, clip.0);
+        let cy0 = ry0.clamp(0, clip.1);
+        let cx1 = rx1.clamp(0, clip.0);
+        let cy1 = ry1.clamp(0, clip.1);
+        (cx1 > cx0 && cy1 > cy0).then_some([cx0, cy0, cx1 - cx0, cy1 - cy0])
+    }
+}
+
+/// Dynamic green area-transition bars for Project Redemption additions that are not baked into
+/// retail `lbl_map<module>.tpc` textures (such as `207tel`'s Telos Dueling Ring entrance & exit).
+/// Uses live area placeable coordinates when available and suppresses in Classic Vanilla mode.
+pub fn area_transitions_for_module(area: &str, live_server: Option<&tsl_sim::server::Server>) -> Vec<MapTransition> {
+    if !area.eq_ignore_ascii_case("207tel") || tsl_sim::server::is_classic_vanilla_only() {
+        return Vec::new();
+    }
+    let find_placeable_xy = |tag: &[u8]| -> Option<[f32; 2]> {
+        let a = live_server?.area.as_ref()?;
+        for &oid in &a.list {
+            if let Some(tsl_sim::Thing::Placeable(p)) = a.get(oid)
+                && p.object.tag.eq_ignore_ascii_case(tag)
+            {
+                let pos = p.object.position();
+                return Some([pos[0], pos[1]]);
+            }
+        }
+        None
+    };
+    let entry = find_placeable_xy(tsl_sim::phase_a::TAG_TEL_RING_ENTRY)
+        .unwrap_or([tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[0], tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[1]]);
+    let exit = find_placeable_xy(tsl_sim::phase_a::TAG_TEL_RING_EXIT)
+        .unwrap_or([tsl_sim::phase_a::TEL_RING_EXIT_DOOR[0], tsl_sim::phase_a::TEL_RING_EXIT_DOOR[1]]);
+    vec![
+        // Swoop Lounge north-wall Dueling Ring doorway (`pr_tel_ring_en`), aligned flush along
+        // the north wall without protruding past the east wall corner.
+        MapTransition {
+            a: [entry[0] - 1.40, entry[1] + 0.15],
+            b: [entry[0] + 1.05, entry[1] + 0.15],
+            thickness_map588: 5.0,
+        },
+        // South exit doorway inside the Octagonal Cage Match (`pr_tel_ring_ex`).
+        MapTransition {
+            a: [exit[0] - 1.33, exit[1]],
+            b: [exit[0] + 1.33, exit[1]],
+            thickness_map588: 5.0,
+        },
+    ]
+}
+
+fn draw_transitions(w: &mut MemWorld<crate::gui::ResHost>, h: &Hider) -> Res<()> {
+    let (Some(map), false) = (h.map.as_ref(), h.transitions.is_empty()) else { return Ok(()) };
+    if !map.has_map() {
+        return Ok(());
+    }
+    let m = w.manager;
+    let size = (w.r16(m + tsl_gui::obj::manager::WIDTH)? as i16 as i32, w.r16(m + tsl_gui::obj::manager::HEIGHT)? as i16 as i32);
+    let map_size = extent(ratios(size));
+    let green = w.scratch(12)?;
+    for (i, c) in TRANSITION_LINE_GREEN.iter().enumerate() {
+        w.wf32(green + 4 * i as u32, *c)?;
+    }
+    let one = 1f32.to_bits();
+    for tr in &h.transitions {
+        if let Some([rx, ry, rw, rh]) = tr.rect_in_viewport(map, (0, 0), map_size, map_size)
+            && w.ccall(port::F_AUR_OPEN_VIEWPORT, &[rx as u32, ry as u32, rw as u32, rh as u32, green, 0, one])? != 0
+        {
+            w.ccall(port::F_AUR_CLOSE_VIEWPORT, &[])?;
+        }
+    }
+    Ok(())
+}
+
 /// The map screen's virtual method after the panel's draw: a viewport (unfilled) over LBL_Map's
 /// screen rectangle `label` (x, y, w, h: the 640 x 480 offset of an unstretched panel already in it), and in
 /// it the picture's Draw (`image`, the screen's CSWGuiImage) and the ported hider Draw, both with alpha 1, the
@@ -126,6 +248,7 @@ pub fn draw_object(w: &mut MemWorld<crate::gui::ResHost>, object: u32, image: Op
         if let Some(image) = image {
             w.vcall(image, V_IMAGE_DRAW, &[one])?;
         }
+        draw_transitions(w, h)?;
         let notes: Vec<ListNote> = h.notes.iter().rev().map(|n| ListNote { id: n.id, waypoint: Some(Waypoint { position: n.position, enabled: n.enabled }) }).collect();
         let current = h.current.map(|i| h.notes.len() - 1 - i);
         let party = Some(h.party.min(255) as u8);
@@ -155,6 +278,8 @@ pub struct Hider {
     pub party: usize,
     /// The current note: an index into `notes`.
     pub current: Option<usize>,
+    /// Dynamic green area transition bars drawn directly on the map below fog-of-war.
+    pub transitions: Vec<MapTransition>,
 }
 
 /// One of the buttons Draw lays over the notes: the note's index in [`Hider::notes`], its extent in the hider's
@@ -182,7 +307,7 @@ impl Hider {
     /// The hider for a map and its notes, the current note as InitializeMapNotes leaves it: the first, in the
     /// area's object order, that is enabled and explored.
     pub fn new(map: Option<AreaMap>, notes: Vec<Note>, party: usize) -> Hider {
-        let mut h = Hider { map, notes, party, current: None };
+        let mut h = Hider { map, notes, party, current: None, transitions: Vec::new() };
         h.current = h.map.as_ref().and_then(|m| h.notes.iter().position(|n| n.enabled && m.is_world_point_explored(n.position[0], n.position[1])));
         h
     }
@@ -311,7 +436,10 @@ pub fn of_runner(w: &mut tsl_gui::mem::MemWorld<crate::gui::ResHost>, r: &tsl_si
             }
         }
     }
-    Hider::new(Some(map), notes, party.len())
+    let mut h = Hider::new(Some(map), notes, party.len());
+    let area_name = if !server.module.entry_area.is_empty() { &server.module.entry_area } else { &server.module.name };
+    h.transitions = area_transitions_for_module(area_name, Some(server));
+    h
 }
 
 #[cfg(test)]
@@ -465,6 +593,45 @@ mod tests {
         // Now note 1 is a pool button and note 2 (id 2) the big one.
         let b = h.buttons(ratios((800, 600)), 1.0);
         assert_eq!((b[0].note, b[0].rect, b[0].pool), (1, [140, 110, 20, 20], None));
+    }
+
+    #[test]
+    fn round10_207tel_area_map_draws_green_dueling_ring_transition_line() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let mut w = crate::gui::Gui::world(&game, None, 800, 600).expect("the GUI's world");
+        let object = new_object(&mut w).unwrap();
+        panel_added(&mut w, object, true).unwrap();
+        let res = tsl_render::resources::Resources::new(&game, Some("207tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("207tel res");
+        let are = tsl_formats::gff::Gff::parse(&res.read("207tel", "are").unwrap().unwrap()).unwrap();
+        let fields = tsl_render::minimap::map_fields(&are.root).expect("207tel map fields");
+        let mut m = AreaMap::of(Some(&fields));
+        m.explore_all();
+        m.set_member_location(0, 28.5, -22.3);
+        let mut h = Hider::new(Some(m.clone()), Vec::new(), 1);
+        h.transitions = area_transitions_for_module("207tel", None);
+        assert_eq!(h.transitions.len(), 2, "207tel must expose entry & exit green transition bars");
+        assert!(area_transitions_for_module("201tel", None).is_empty(), "non-207tel must have no Dueling Ring bars");
+
+        let d = draw_object(&mut w, object, None, &h, (10, 20, 588, 294)).unwrap();
+        let greens: Vec<[i32; 4]> = d
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Viewport { x, y, w, h, color, .. } if *color == TRANSITION_LINE_GREEN => Some([*x, *y, *w, *h]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(greens.len(), 2, "Area Map must draw both green Dueling Ring bars: {d:?}");
+        // Entry door bar sits right at pr_tel_ring_en (map588 ~(424, 117))!
+        let (ok, ex, ey) = m.map_pixel(tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[0], tsl_sim::phase_a::TEL_RING_ENTRY_DOOR[1]);
+        assert!(ok);
+        let entry_bar = greens[0];
+        assert!(entry_bar[0] <= ex && ex <= entry_bar[0] + entry_bar[2], "entry bar {entry_bar:?} must span x={ex}");
+        assert!((entry_bar[1] + entry_bar[3] / 2 - ey).abs() <= 4, "entry bar {entry_bar:?} must align with y={ey}");
+        assert!(entry_bar[2] >= 12 && entry_bar[3] >= 3, "entry bar must be clearly legible: {entry_bar:?}");
+        // Must be drawn BEFORE the hider viewport ([0, 0, 588, 294]) so fog-of-war naturally masks unexplored areas!
+        let first_green = d.iter().position(|x| matches!(x, Draw::Viewport { color, .. } if *color == TRANSITION_LINE_GREEN)).unwrap();
+        let hider_vp = d.iter().position(|x| matches!(x, Draw::Viewport { x: 0, y: 0, w: 588, h: 294, .. })).unwrap();
+        assert!(first_green < hider_vp, "green transition bars must draw under fog-of-war/icons");
     }
 }
 

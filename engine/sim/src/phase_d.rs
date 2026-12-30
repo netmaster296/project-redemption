@@ -111,6 +111,16 @@ pub const GLOBAL_ECON_HUTT: &str = "PR_ECON_HUT";
 pub const GLOBAL_ECON_MANDO: &str = "PR_ECON_MND";
 /// G0-T0 Republic Stabilization Dividend milestone tier claimed (`0..=3`: 55% / 75% / 90% stability!).
 pub const GLOBAL_GOTO_STAB_TIER: &str = "PR_G0T0_STAB";
+/// `1` once G0-T0 has introduced the Galactic Economy / Republic Stabilization mechanic in dialogue.
+pub const GLOBAL_ECON_UNLOCKED: &str = "PR_ECON_UNLOCKED";
+/// `1` once Mandalore / Kelborn has unlocked the Dxun Mandalorian live-fire space trials.
+pub const GLOBAL_MANDO_TRIALS: &str = "PR_MANDO_TRIALS";
+/// `1` once the Exile reaches the Onderon Iziz civil-war arc (`502ond`–`505ond` / `510ond`).
+pub const GLOBAL_OND_ARC: &str = "PR_OND_ARC";
+
+/// Vanilla KOTOR II `PARTYTABLE.res` companion slot indices (`0..=11`).
+pub const NPC_MANDALORE: usize = 2;
+pub const NPC_G0T0: usize = 3;
 
 // --- Templates, Tags & Dialogues (<= 16 ASCII bytes) ------------------------------------------------
 
@@ -132,6 +142,8 @@ pub const TAG_FLIGHT_DECK: &[u8] = b"pr_flight_deck";
 
 pub const DLG_SWOOP_GARAGE: &str = "pr_swp_garage";
 pub const DLG_SWOOP_BIKE: &str = "pr_swp_bike";
+pub const DLG_G0T0_ECON_INTRO: &str = "pr_g0t0_econ";
+pub const DLG_MANDO_TRIAL_INTRO: &str = "pr_mndo_trl";
 pub const DLG_MECH_TEL: &str = "pr_mech_tel";
 pub const DLG_MECH_NAR: &str = "pr_mech_nar";
 pub const DLG_MECH_OND: &str = "pr_mech_ond";
@@ -239,6 +251,8 @@ const S_SPC_UP_AVION: &str = "pr_spc_uavio";
 const S_SPC_BUY_QAAM: &str = "pr_spc_bqaam";
 const S_SPC_BUY_ION: &str = "pr_spc_bion";
 const S_SPC_G0T0_CLM: &str = "pr_spc_g0clm";
+const S_SPC_G0T0_INTRO: &str = "pr_spc_g0int";
+const S_SPC_MANDO_INTRO: &str = "pr_spc_mndin";
 const S_SPC_DISC_TEL: &str = "pr_spc_dtel";
 const S_SPC_DISC_NAR: &str = "pr_spc_dnar";
 const S_SPC_DISC_OND: &str = "pr_spc_dond";
@@ -433,16 +447,13 @@ impl SwoopTrack {
         }
     }
 
-    /// One-time XP reward for clearing `Master` or `Apex` on this track.
+    /// One-time XP reward for clearing `Standard`, `Master`, or `Apex` on this track.
+    /// Kept modest (`75`–`100 XP`) so swoop credit purses remain the headline reward.
     pub fn league_xp(self, league: SwoopLeague) -> i32 {
-        match (self, league) {
-            (_, SwoopLeague::Standard) => 750,
-            (Self::TelosOrbital | Self::DantooineTriOval, SwoopLeague::Master) => 1000,
-            (Self::OnderonColiseum, SwoopLeague::Master) => 1200,
-            (Self::NarShaddaaGrandPrix, SwoopLeague::Master) => 1500,
-            (Self::TelosOrbital | Self::DantooineTriOval, SwoopLeague::Apex) => 1500,
-            (Self::OnderonColiseum, SwoopLeague::Apex) => 1800,
-            (Self::NarShaddaaGrandPrix, SwoopLeague::Apex) => 2500,
+        match league {
+            SwoopLeague::Standard => 75,
+            SwoopLeague::Master => 100,
+            SwoopLeague::Apex => 100,
         }
     }
 }
@@ -1384,7 +1395,6 @@ const APP_TWILEK_M2: u16 = 269;     // Twilek_Male_02_C (head=1)
 const APP_TWILEK_CHAMP_TEL: u16 = 270; // Twilek_Female_02_B (golden-tan/yellow Twi'lek in dark teal-blue racing suit + blue-tipped lekku!)
 const APP_TWILEK_CHAMP_NAR: u16 = 47;  // Twilek_Female_01_A (`N_TwilekF` / `N_TwilekFA` green Twi'lek racer champion!)
 
-const EBO_DECK_Z: f32 = 1.8000;
 const OND_PIT_Z: f32 = 10.0015;
 const NAR_PIT_Z: f32 = 9.6655;
 
@@ -1547,21 +1557,16 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
         ];
     }
     match m.as_str() {
-        "003ebo" => vec![PhaseALight {
-            position: [45.0, 46.6, EBO_DECK_Z + 1.9],
-            colour: [0.20, 0.84, 1.0],
-            radius: 6.5,
-        }],
-        "202tel" | "601dan" => Vec::new(),
+        "003ebo" | "202tel" | "601dan" => Vec::new(),
         "502ond" => vec![PhaseALight {
             position: [17.5, -42.0, OND_PIT_Z + 2.4],
             colour: [1.0, 0.58, 0.20],
             radius: 9.5,
         }],
         "301nar" => vec![PhaseALight {
-            position: [-61.2, 26.0, NAR_PIT_Z + 2.5],
+            position: [-56.6, 56.0, NAR_PIT_Z + 2.4],
             colour: [1.0, 0.42, 0.16],
-            radius: 10.5,
+            radius: 10.0,
         }],
         _ => Vec::new(),
     }
@@ -1623,6 +1628,9 @@ pub fn ensure_globals(runner: &mut Runner) {
         GLOBAL_ECON_HUTT,
         GLOBAL_ECON_MANDO,
         GLOBAL_GOTO_STAB_TIER,
+        GLOBAL_ECON_UNLOCKED,
+        GLOBAL_MANDO_TRIALS,
+        GLOBAL_OND_ARC,
     ] {
         ensure_number_global(runner, g);
     }
@@ -1652,9 +1660,159 @@ fn set_space_mask16(runner: &mut Runner, lo: &str, hi: &str, mask: u16) {
     set_global(runner, hi, (mask >> 8) as u8);
 }
 
+/// Returns `true` once G0-T0 (`NPC_G0T0 = 3`) has been recruited / is available in `PARTYTABLE.res`.
+pub fn is_goto_in_party(runner: &Runner) -> bool {
+    let in_table = runner
+        .server
+        .party
+        .table
+        .as_ref()
+        .is_some_and(|t| t.npcs.get(NPC_G0T0).is_some_and(|a| a.available));
+    in_table || runner.server.party.npcs.contains(&(NPC_G0T0 as i32))
+}
+
+/// Returns `true` once Mandalore (`NPC_MANDALORE = 2`) has been recruited / is available in `PARTYTABLE.res`.
+pub fn is_mandalore_in_party(runner: &Runner) -> bool {
+    let in_table = runner
+        .server
+        .party
+        .table
+        .as_ref()
+        .is_some_and(|t| t.npcs.get(NPC_MANDALORE).is_some_and(|a| a.available));
+    in_table || runner.server.party.npcs.contains(&(NPC_MANDALORE as i32))
+}
+
+/// Marks the Galactic Economy / G0-T0 Republic Stabilization system introduced in-story (`PR_ECON_UNLOCKED = 1`).
+pub fn unlock_galactic_economy(runner: &mut Runner) {
+    ensure_globals(runner);
+    set_global(runner, GLOBAL_ECON_UNLOCKED, 1);
+}
+
+/// Marks Mandalorian live-fire space trials unlocked in-story (`PR_MANDO_TRIALS = 1`).
+pub fn unlock_mandalorian_space_trials(runner: &mut Runner) {
+    ensure_globals(runner);
+    set_global(runner, GLOBAL_MANDO_TRIALS, 1);
+}
+
+/// Returns `true` ONLY once **G0-T0 is recruited/available in the party** (`NPC_G0T0 = 3`) OR
+/// G0-T0 has explicitly introduced the Republic stabilization / galactic economy mechanic in
+/// dialogue (`PR_ECON_UNLOCKED > 0`).
+///
+/// Strictly `false` right after Peragus, on Telos, and anywhere before Nar Shaddaa G0-T0
+/// recruitment so the Galaxy Map stays 100% pure & spoiler-free until introduced in-story!
+pub fn is_galactic_economy_unlocked(runner: &Runner) -> bool {
+    is_goto_in_party(runner) || get_global(runner, GLOBAL_ECON_UNLOCKED) > 0
+}
+
+/// Returns `true` once Mandalore is in the party (`NPC_MANDALORE = 2`) OR Mandalorian space
+/// combat trials have been introduced on Dxun (`PR_MANDO_TRIALS > 0`).
+pub fn is_mandalorian_space_ops_unlocked(runner: &Runner) -> bool {
+    is_mandalore_in_party(runner) || get_global(runner, GLOBAL_MANDO_TRIALS) > 0
+}
+
+/// Returns `true` once either G0-T0 (galactic economy) or the Mandalorians (orbital combat trials)
+/// have introduced optional space operations in-story.
+pub fn is_space_ops_introduced(runner: &Runner) -> bool {
+    is_galactic_economy_unlocked(runner) || is_mandalorian_space_ops_unlocked(runner)
+}
+
+/// Returns `true` once the Exile reaches the late-game Jedi Enclave / Masters revelation arc
+/// (`000_Jedi_Found >= 3`, `650DAN_Revelation > 0`, `650DAN_Jedi_End > 0`, `PR_DISTURB_ALL > 0`,
+/// or `852NIH_Nihilus_Dead > 0`).
+pub fn is_late_game_enclave_reached(runner: &Runner) -> bool {
+    get_global(runner, "000_Jedi_Found") >= 3
+        || get_global(runner, "650DAN_Revelation") > 0
+        || get_bool_global(runner, "650DAN_Revelation")
+        || get_global(runner, "650DAN_Jedi_End") > 0
+        || get_global(runner, crate::disturbances::GLOBAL_DISTURB_ALL) > 0
+        || get_global(runner, "852NIH_Nihilus_Dead") > 0
+}
+
+/// Returns `true` once the Exile has entered or completed the Onderon Civil War arc (`502ond`–`505ond`).
+pub fn is_onderon_civil_war_reached(runner: &Runner) -> bool {
+    get_global(runner, GLOBAL_OND_ARC) > 0
+        || get_global(runner, "505OND_Dead_Enemies") > 0
+        || get_bool_global(runner, "505OND_Turret_Done")
+        || get_global(runner, "500OND_Onderon_End") > 0
+        || matches!(
+            active_module_lower(runner).as_str(),
+            "502ond" | "503ond" | "504ond" | "505ond" | "506ond" | "510ond" | "511ond" | "512ond"
+        )
+}
+
+/// Returns `true` when `mission`'s in-world lore progression gate has been earned!
+///
+/// Prevents early-game spoilers on the Galaxy Map (e.g. `UnknownRegionsVanguard` or G0-T0
+/// economy contracts showing up aboard the *Ebon Hawk* right after Peragus) and filters out
+/// stale `PR_SPC_DISC` bits from saves created before progression gating was enforced.
+pub fn is_mission_lore_eligible(runner: &Runner, mission: StarfighterMission) -> bool {
+    match mission {
+        // Post-Peragus debris salvage contract: never right after Peragus escape; requires
+        // Telos arrival AND G0-T0 / Mandalorian space-ops introduction.
+        StarfighterMission::PeragusDebris => {
+            crate::load::has_arrived_on_telos(runner) && is_space_ops_introduced(runner)
+        }
+        // TSF / Exchange contraband ambush: only after arriving on Telos AND accepting/triggering
+        // Inspector Varek's TSF ambush / piracy questline (or once G0-T0 unlocks space ops).
+        StarfighterMission::TelosExchangeAmbush => {
+            crate::load::has_arrived_on_telos(runner)
+                && (crate::telos_ambush::get_global(runner, crate::telos_ambush::GLOBAL_TSF_AMBUSH) > 0
+                    || get_global(runner, crate::phase_b::GLOBAL_PIR_TRACK) == 1
+                    || is_galactic_economy_unlocked(runner))
+        }
+        // Mandalorian live-fire war exercises: only once Mandalore recruits/tests you on Dxun.
+        StarfighterMission::DxunMandalorianRaid => is_mandalorian_space_ops_unlocked(runner),
+        // G0-T0 / Galactic Economy & syndicate contracts: strictly gated behind G0-T0 recruitment/intro!
+        StarfighterMission::NalHuttaYachtHeist
+        | StarfighterMission::ExchangeShadowFleet
+        | StarfighterMission::RepublicConvoyEscort
+        | StarfighterMission::NarShaddaaConvoy => is_galactic_economy_unlocked(runner),
+        // Onderon orbital blockade: only during/after the Onderon Civil War arc (`502ond`–`505ond`).
+        StarfighterMission::OnderonBlockade => is_onderon_civil_war_reached(runner),
+        // True Sith Centurion Dreadnought (Unknown Rim): strictly late-game Enclave/Masters + space ops!
+        StarfighterMission::UnknownRegionsVanguard => {
+            is_late_game_enclave_reached(runner) && is_space_ops_introduced(runner)
+        }
+    }
+}
+
+/// Bitmask of all `StarfighterMission`s currently eligible under in-world lore progression.
+fn lore_eligible_mask(runner: &Runner) -> u16 {
+    let mut mask = 0u16;
+    for m in StarfighterMission::ALL {
+        if is_mission_lore_eligible(runner, m) {
+            mask |= m.bit();
+        }
+    }
+    mask
+}
+
+/// Scrubs any premature `PR_SPC_DISC` / `PR_SPC_DISC2` bits from pre-existing saves whose lore
+/// unlock prerequisites have NOT yet been met (e.g. `UnknownRegionsVanguard` stamped on an early
+/// post-Peragus `003ebo` save). Returns the number of premature bits cleared.
+pub fn sanitize_premature_space_discoveries(runner: &mut Runner) -> usize {
+    let raw = get_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI);
+    if raw == 0 {
+        return 0;
+    }
+    let clean = raw & lore_eligible_mask(runner);
+    if clean == raw {
+        return 0;
+    }
+    ensure_globals(runner);
+    set_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI, clean);
+    let removed = (raw ^ clean).count_ones() as usize;
+    println!(
+        "phase_d: scrubbed {removed} premature Galaxy Map space contract bit(s) until lore unlock (raw={raw:#06x} -> clean={clean:#06x})"
+    );
+    removed
+}
+
 /// Reads the live Galactic Economic Superiority & Republic Stability snapshot from `GLOBALVARS.res`.
 pub fn galactic_economy(runner: &Runner) -> GalacticEconomy {
-    let discovered_mask = get_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI);
+    let eligible = lore_eligible_mask(runner);
+    let discovered_mask =
+        get_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI) & eligible;
     let cleared_mask = get_space_mask16(runner, GLOBAL_SPACE_MISSIONS, GLOBAL_SPACE_MISSIONS_HI);
     if get_global(runner, GLOBAL_ECON_INIT) == 0 {
         return GalacticEconomy {
@@ -1676,17 +1834,39 @@ pub fn galactic_economy(runner: &Runner) -> GalacticEconomy {
     }
 }
 
-/// Returns `true` when `mission` has been discovered on a planet (or already cleared) and should appear on the Galaxy Map!
+/// Returns `true` when `mission` is lore-eligible AND has been discovered (or cleared), so it
+/// should appear on the *Ebon Hawk* Galaxy Map.
 pub fn is_mission_discovered(runner: &Runner, mission: StarfighterMission) -> bool {
+    if !is_mission_lore_eligible(runner, mission) {
+        return false;
+    }
     let mask = get_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI)
         | get_space_mask16(runner, GLOBAL_SPACE_MISSIONS, GLOBAL_SPACE_MISSIONS_HI);
     (mask & mission.bit()) != 0
 }
 
-/// Marks a Space Sidequest Contract discovered on a planet so it immediately appears as an interactive
-/// sector node on the *Ebon Hawk* Galaxy Map (`galaxymap_p.gui`). Returns `true` on first discovery.
+/// Returns all genuinely discovered, lore-eligible Space Sidequest Contracts for the Galaxy Map.
+/// Automatically filters out any premature bits stamped in older saves.
+pub fn discovered_missions(runner: &Runner) -> Vec<StarfighterMission> {
+    StarfighterMission::ALL
+        .into_iter()
+        .filter(|&m| is_mission_discovered(runner, m))
+        .collect()
+}
+
+/// Returns `true` ONLY when at least one lore-unlocked Space Contract is genuinely discovered!
+pub fn is_space_sorties_unlocked(runner: &Runner) -> bool {
+    !discovered_missions(runner).is_empty()
+}
+
+/// Marks a Space Sidequest Contract discovered so it appears as an interactive sector node on the
+/// *Ebon Hawk* Galaxy Map (`galaxymap_p.gui`). Refuses to stamp contracts whose lore-progression
+/// prerequisites have not yet been reached. Returns `true` on first discovery.
 pub fn discover_space_mission(runner: &mut Runner, mission: StarfighterMission) -> bool {
     ensure_globals(runner);
+    if !is_mission_lore_eligible(runner, mission) {
+        return false;
+    }
     let mask = get_space_mask16(runner, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI);
     if (mask & mission.bit()) != 0 {
         return false;
@@ -1700,28 +1880,71 @@ pub fn discover_space_mission(runner: &mut Runner, mission: StarfighterMission) 
     true
 }
 
-/// Automatically uncovers regional Space Sidequest Contracts as the player explores planetary hubs!
+/// Companion conversation trigger for G0-T0 (Galactic Economy / Republic Stabilization intro) and
+/// Mandalore / Kelborn (Dxun Mandalorian live-fire space trials). Returns `true` if a lore unlock
+/// or starter contract was activated.
+pub fn handle_companion_space_intro(runner: &mut Runner, npc_tag: &str) -> bool {
+    let tag = npc_tag.trim().to_ascii_lowercase();
+    let module = active_module_lower(runner);
+    match tag.as_str() {
+        "g0t0" | "goto" if is_goto_in_party(runner) || module == "003ebo" => {
+            let was_unlocked = is_galactic_economy_unlocked(runner);
+            unlock_galactic_economy(runner);
+            let disc = discover_space_mission(runner, StarfighterMission::ExchangeShadowFleet);
+            !was_unlocked || disc
+        }
+        "mandalore" | "mand" | "kelborn"
+            if is_mandalore_in_party(runner)
+                || matches!(module.as_str(), "401dxn" | "402dxn" | "403dxn" | "003ebo") =>
+        {
+            let was_unlocked = is_mandalorian_space_ops_unlocked(runner);
+            unlock_mandalorian_space_trials(runner);
+            let disc = discover_space_mission(runner, StarfighterMission::DxunMandalorianRaid);
+            !was_unlocked || disc
+        }
+        _ => false,
+    }
+}
+
+/// Uncovers regional Space Sidequest Contracts ONLY when their in-world lore triggers are satisfied!
+/// Also scrubs any premature discovery bits left over from older saves.
 pub fn discover_missions_for_module(runner: &mut Runner, module: &str) -> usize {
+    let _ = sanitize_premature_space_discoveries(runner);
     let m = module.trim().to_ascii_lowercase();
+    // Latch Onderon Civil War arc global when reaching Iziz / blockade modules so `OnderonBlockade`
+    // remains eligible when returning to the Ebon Hawk Galaxy Map.
+    if matches!(m.as_str(), "502ond" | "503ond" | "504ond" | "505ond" | "510ond") {
+        ensure_globals(runner);
+        set_global(runner, GLOBAL_OND_ARC, 1);
+    }
     let list: &[StarfighterMission] = match m.as_str() {
+        // Never auto-discover anything on Peragus, Harbinger, or early post-Peragus `003ebo`!
+        // Once late-game Enclave + G0-T0/Mandalorian space ops are reached, `003ebo` surfaces Unknown Rim.
+        "003ebo" => &[StarfighterMission::UnknownRegionsVanguard],
+        // Telos contracts are individually gated inside `is_mission_lore_eligible`:
+        // - TelosExchangeAmbush requires accepting Varek's TSF Ambush quest (or G0-T0)
+        // - PeragusDebris requires G0-T0/Mandalorian space ops intro
+        // - RepublicConvoyEscort requires G0-T0 in party
         "202tel" | "207tel" | "211tel" | "201tel" | "203tel" => &[
             StarfighterMission::PeragusDebris,
             StarfighterMission::TelosExchangeAmbush,
             StarfighterMission::RepublicConvoyEscort,
         ],
+        // Nar Shaddaa / Exchange / Hutt contracts strictly require G0-T0 recruitment/economy intro!
         "301nar" | "302nar" | "303nar" | "371nar" => &[
             StarfighterMission::NarShaddaaConvoy,
             StarfighterMission::NalHuttaYachtHeist,
             StarfighterMission::ExchangeShadowFleet,
         ],
-        "502ond" | "503ond" | "510ond" | "501ond" => &[
+        // Onderon civil-war arc unlocks OnderonBlockade (and DxunMandalorianRaid only if Mandalore unlocked).
+        "502ond" | "503ond" | "504ond" | "505ond" | "510ond" => &[
             StarfighterMission::OnderonBlockade,
             StarfighterMission::DxunMandalorianRaid,
         ],
-        "401dxn" | "402dxn" | "403dxn" => &[StarfighterMission::DxunMandalorianRaid],
+        // Dxun Mandalorian Camp (`403dxn` — requires Mandalore recruited or trials unlocked!).
+        "403dxn" => &[StarfighterMission::DxunMandalorianRaid],
+        // Late-game Unknown Rim vanguard (requires Jedi Enclave / 3+ Masters / all Disturbances + space ops!).
         "601dan" | "605dan" | "701kor" | "702kor" => &[StarfighterMission::UnknownRegionsVanguard],
-        // Keep Peragus escape (`106per` -> `003ebo`) strictly vanilla default! PeragusDebris only
-        // appears later on Telos Citadel / HoloNet as a post-destruction salvage return contract.
         _ => &[],
     };
     let mut newly = 0usize;
@@ -2043,9 +2266,9 @@ fn swoop_tier_credits(track: SwoopTrack, tier: u8) -> u32 {
 
 fn swoop_tier_xp(tier: u8) -> i32 {
     match tier {
-        3 => 750,
-        2 => 400,
-        1 => 200,
+        3 => 75,
+        2 => 50,
+        1 => 25,
         _ => 0,
     }
 }
@@ -2682,7 +2905,66 @@ fn launch_swoop_for_runner(runner: &Runner, track: SwoopTrack, league: SwoopLeag
     });
 }
 
+pub fn has_phase_d_swoop_payout(runner: &Runner, track: SwoopTrack) -> bool {
+    let tier_global = match track {
+        SwoopTrack::TelosOrbital => GLOBAL_SWOOP_TIER_TEL,
+        SwoopTrack::NarShaddaaGrandPrix => GLOBAL_SWOOP_TIER_NAR,
+        SwoopTrack::OnderonColiseum => GLOBAL_SWOOP_TIER_OND,
+        SwoopTrack::DantooineTriOval => GLOBAL_SWOOP_TIER_DAN,
+    };
+    get_global(runner, tier_global) > 0
+        || (get_global(runner, GLOBAL_SWOOP_WINS) & track.bit()) != 0
+        || (get_global(runner, GLOBAL_SWOOP_MASTER) & track.bit()) != 0
+        || (get_global(runner, GLOBAL_SWOOP_APEX) & track.bit()) != 0
+}
+
+fn vanilla_swoop_master_track(module: &str, tag: &[u8]) -> Option<SwoopTrack> {
+    if module == "207tel" && tag.eq_ignore_ascii_case(b"SwoopMC") {
+        Some(SwoopTrack::TelosOrbital)
+    } else if module == "301nar" && tag.eq_ignore_ascii_case(b"Modo") {
+        Some(SwoopTrack::NarShaddaaGrandPrix)
+    } else if module == "503ond" && tag.eq_ignore_ascii_case(b"qimtiq") {
+        Some(SwoopTrack::OnderonColiseum)
+    } else {
+        None
+    }
+}
+
+/// Prevents vanilla hub Swoop Race Masters (`207tel` `SwoopMC`, `301nar` `Modo`, `503ond` `qimtiq`)
+/// from paying duplicate credit prizes after Phase D has already paid the track purse inside the
+/// pit bay, while preserving champion congratulations, track records, free re-entry, and quests.
+fn sync_vanilla_swoop_master_payout_guards(runner: &mut Runner, module: &str) {
+    if module == "207tel"
+        && has_phase_d_swoop_payout(runner, SwoopTrack::TelosOrbital)
+        && let Some(mc_id) = find_creature_by_tag(runner, b"SwoopMC")
+    {
+        // `207swpmc.dlg` E[34] gates R[34] ("What's my prize?" -> E[36] `a_givecredits(500)`) on
+        // `c_local_set(36, Not=1)`. Marking local bool 36 already claimed keeps Champion greeting,
+        // track records, and waived re-entry fee 100% intact without double-paying 500 credits.
+        let _ = runner.engine_call(
+            "SetLocalBoolean",
+            &[Value::Object(mc_id), Value::Int(36), Value::Int(1)],
+            mc_id,
+        );
+    }
+}
+
 pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -> Option<Option<i32>> {
+    if name == "a_givecredits" {
+        let module = active_module_lower(runner);
+        if let Some(tag) = runner.creature_of(owner).map(|c| c.data.object.tag.clone())
+            && let Some(track) = vanilla_swoop_master_track(&module, &tag)
+            && has_phase_d_swoop_payout(runner, track)
+        {
+            println!(
+                "phase_d: suppressed duplicate vanilla swoop credit payout from {} in {} (already paid in Phase D)",
+                String::from_utf8_lossy(&tag),
+                module
+            );
+            return Some(None);
+        }
+        return None;
+    }
     match name {
         S_SWP_OPEN_SHOP => {
             open_paddock_store(runner, owner);
@@ -2982,9 +3264,22 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_SPC_G0T0_CLM => {
+            unlock_galactic_economy(runner);
             let _ = claim_goto_stabilization_dividend(runner);
             let _ = discover_space_mission(runner, StarfighterMission::ExchangeShadowFleet);
             let _ = discover_space_mission(runner, StarfighterMission::UnknownRegionsVanguard);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_G0T0_INTRO => {
+            unlock_galactic_economy(runner);
+            let _ = discover_space_mission(runner, StarfighterMission::ExchangeShadowFleet);
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_SPC_MANDO_INTRO => {
+            unlock_mandalorian_space_trials(runner);
+            let _ = discover_space_mission(runner, StarfighterMission::DxunMandalorianRaid);
             register_dialogues(runner);
             Some(None)
         }
@@ -3110,7 +3405,8 @@ fn spawn_paddock_deck(
     if let Some(existing) = find_placeable_by_tag(runner, tag) {
         if !template.is_empty()
             && let Some(Thing::Placeable(p)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(existing)))
-            && p.template[0] == 0
+            && (p.template[0] == 0
+                || (template.starts_with("pr_pit_") && !p.template.starts_with(b"pr_pit_")))
         {
             p.template = resref16(template);
         }
@@ -3249,7 +3545,8 @@ fn spawn_placeable_app(
     if let Some(existing) = find_placeable_by_tag(runner, tag) {
         if !template.is_empty()
             && let Some(Thing::Placeable(p)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(existing)))
-            && p.template[0] == 0
+            && (p.template[0] == 0
+                || (template.starts_with("pr_pit_") && !p.template.starts_with(b"pr_pit_")))
         {
             p.template = resref16(template);
         }
@@ -3578,11 +3875,16 @@ pub fn register_dialogues(runner: &mut Runner) {
         "Vora-Tal, reigning Iziz Skyway Champion. My board time stands at 0:35.50 -- hold fifth gear through the wind shear if you want a shot at #1.",
     ));
     d.register_custom_dlg(DLG_FLIGHT_DECK, build_flight_deck_dlg_for_econ(loadout, econ));
+    d.register_custom_dlg(DLG_G0T0_ECON_INTRO, build_goto_econ_intro_dlg());
+    d.register_custom_dlg(DLG_MANDO_TRIAL_INTRO, build_mando_trial_intro_dlg());
 }
 
-/// Removes legacy custom props/NPCs from areas where they have been relocated into cantinas
-/// (so pre-existing saves immediately lose stale hallway terminals or corpses on load).
-fn purge_legacy_hallway_objects(runner: &mut Runner, tags: &[&[u8]]) {
+/// Removes legacy custom props/NPCs matching `tags` whose position satisfies `pred`
+/// (used to clean up pre-existing saves where props were relocated to a new room).
+fn purge_legacy_objects_if<F>(runner: &mut Runner, tags: &[&[u8]], pred: F)
+where
+    F: Fn([f32; 3]) -> bool,
+{
     let ids: Vec<ObjectId> = runner
         .server
         .area
@@ -3592,12 +3894,24 @@ fn purge_legacy_hallway_objects(runner: &mut Runner, tags: &[&[u8]]) {
                 .iter()
                 .copied()
                 .filter(|&oid| {
-                    let obj_tag = match area.get(oid) {
-                        Some(Thing::Placeable(p)) => Some(p.object.tag.as_slice()),
-                        Some(Thing::Creature(c)) => Some(c.data.object.tag.as_slice()),
+                    let info = match area.get(oid) {
+                        Some(Thing::Placeable(p)) => Some((
+                            p.object.tag.as_slice(),
+                            p.template.split(|&b| b == 0).next().unwrap_or(&[]),
+                            p.object.position(),
+                        )),
+                        Some(Thing::Creature(c)) => Some((
+                            c.data.object.tag.as_slice(),
+                            &[][..],
+                            c.data.object.position(),
+                        )),
                         _ => None,
                     };
-                    obj_tag.is_some_and(|t| tags.iter().any(|want| t.eq_ignore_ascii_case(want)))
+                    info.is_some_and(|(t, tpl, pos)| {
+                        tags.iter()
+                            .any(|want| t.eq_ignore_ascii_case(want) || tpl.eq_ignore_ascii_case(want))
+                            && pred(pos)
+                    })
                 })
                 .collect()
         })
@@ -3619,6 +3933,12 @@ fn purge_legacy_hallway_objects(runner: &mut Runner, tags: &[&[u8]]) {
         runner.server.states.remove(&oid.0);
         runner.server.dialogue.objects.remove(&oid.0);
     }
+}
+
+/// Removes legacy custom props/NPCs from areas where they have been relocated into cantinas
+/// (so pre-existing saves immediately lose stale hallway terminals or corpses on load).
+fn purge_legacy_hallway_objects(runner: &mut Runner, tags: &[&[u8]]) {
+    purge_legacy_objects_if(runner, tags, |_| true);
 }
 
 /// Updates the 3 competing pit-bay racers' live overhead names whenever the player climbs the
@@ -3699,6 +4019,7 @@ fn refresh_paddock_racer_titles(runner: &mut Runner) {
 pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let module = active_module_lower(runner);
     let _ = discover_missions_for_module(runner, &module);
+    sync_vanilla_swoop_master_payout_guards(runner, &module);
     if !is_phase_d_module(&module) {
         return 0;
     }
@@ -3739,12 +4060,12 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             )
             .1,
         );
-        // 3. Real KOTOR II Pit-Bay Tuning & Telemetry Terminal (`PLC_InfoTerm_b`, row 349)
+        // 3. Real KOTOR II Pit-Bay Tuning & Telemetry Terminal (`pr_pit_info` -> `pr_env_info_terminal.glb`)
         added += usize::from(
             spawn_placeable_app(
                 runner,
                 TAG_SWOOP_KIOSK,
-                "",
+                "pr_pit_info",
                 "Swoop Pit Tuning & Telemetry Terminal",
                 PLC_APP_INFO_DARK,
                 DLG_SWOOP_GARAGE,
@@ -3755,7 +4076,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             )
             .1,
         );
-        // 4. Exit Return Console (`PLC_CompPnl_b`, row 347) recessed cleanly at the rear of the pit bay
+        // 4. Exit Return Console (`pr_pit_comp` -> `pr_env_comp_pnl.glb`) recessed cleanly at the rear of the pit bay
         let exit_label = match module.as_str() {
             "211tel" => "Exit Track - Return to Telos Cantina",
             "371nar" => "Exit Track - Return to Nar Shaddaa Hub",
@@ -3765,7 +4086,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawn_placeable_app(
                 runner,
                 TAG_SWOOP_EXIT,
-                "",
+                "pr_pit_comp",
                 exit_label,
                 PLC_APP_COMP_DARK,
                 "",
@@ -3776,32 +4097,30 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             )
             .1,
         );
-        // 5. Authentic 2004 KOTOR II Star Wars Pit-Stop Bay Set Dressing (zero blocky placeholders!):
-        //    Second rival swoop bike, exposed spare engine, repair bench, mechanic tools, power generator,
-        //    fuel barrels, parts lockers, pit bench, upright marshal check-in console, and overhead
-        //    ceiling-mounted swoop timing monitors!
-        for (ptag, pname, papp, [ox, oy, oz], bearing) in [
-            (b"pr_swp_bk2" as &[u8], "Rival Swoop Bike", PLC_APP_SWOOP_BIKE_2, [-4.1, -6.0, 0.0], 1.95),
-            (b"pr_swp_eng", "Spare Swoop Engine", PLC_APP_SWOOP_ENGINE, [-7.4, 2.8, 0.0], -FRAC_PI_2),
-            (b"pr_swp_rep", "Mechanic Repair Bench", PLC_APP_REPAIR_TABLE, [-7.5, 4.0, 0.0], -FRAC_PI_2),
-            (b"pr_swp_tls", "Swoop Pit Tools", PLC_APP_TOOLS, [-6.0, 4.8, 0.0], 0.4),
-            (b"pr_swp_wrk", "Parts Merchant Counter", PLC_APP_WORK_TABLE, [-7.2, -1.2, 0.0], -FRAC_PI_2),
-            (b"pr_swp_gen", "Pit Power Generator", PLC_APP_POWER_GEN, [-7.5, 8.8, 0.0], -FRAC_PI_2),
-            (b"pr_swp_br1", "Repulsor Fuel Drum", PLC_APP_BARREL_1, [-7.6, -7.4, 0.0], 0.0),
-            (b"pr_swp_br2", "Coolant Drum", PLC_APP_BARREL_2, [-7.5, 7.4, 0.0], 0.8),
-            (b"pr_swp_lck", "Pit Crew Lockers", PLC_APP_LOCKER, [-7.8, -3.4, 0.0], -FRAC_PI_2),
-            (b"pr_swp_flk", "Tool Footlocker", PLC_APP_FOOTLOCKER, [-6.8, -9.4, 0.0], 0.0),
-            (b"pr_swp_bnc", "Racer Pit Bench", PLC_APP_LONG_BENCH, [-5.0, -8.8, 0.0], 0.0),
-            (b"pr_swp_mcn", "Marshal Launch Console", PLC_APP_COMP_DARK, [6.6, 5.2, 0.0], 2.55),
+        // 5. High-craft Swoop Pit-Stop Bay Set Dressing (`pr_pit_*` explicit templates mapped via
+        //    `pack/redeemed_anim.toml` while authentic bikes/engine/tools/generator keep retail MDLs):
+        for (ptag, ptpl, pname, papp, [ox, oy, oz], bearing) in [
+            (b"pr_swp_bk2" as &[u8], "", "Rival Swoop Bike", PLC_APP_SWOOP_BIKE_2, [-4.1, -6.0, 0.0], 1.95),
+            (b"pr_swp_eng", "", "Spare Swoop Engine", PLC_APP_SWOOP_ENGINE, [-7.4, 2.8, 0.0], -FRAC_PI_2),
+            (b"pr_swp_rep", "pr_pit_rep", "Mechanic Repair Bench", PLC_APP_REPAIR_TABLE, [-7.5, 4.0, 0.0], -FRAC_PI_2),
+            (b"pr_swp_tls", "", "Swoop Pit Tools", PLC_APP_TOOLS, [-6.0, 4.8, 0.0], 0.4),
+            (b"pr_swp_wrk", "pr_pit_wrk", "Parts Merchant Counter", PLC_APP_WORK_TABLE, [-7.2, -1.2, 0.0], -FRAC_PI_2),
+            (b"pr_swp_gen", "", "Pit Power Generator", PLC_APP_POWER_GEN, [-7.5, 8.8, 0.0], -FRAC_PI_2),
+            (b"pr_swp_br1", "pr_pit_cyl", "Repulsor Fuel Drum", PLC_APP_BARREL_1, [-7.6, -7.4, 0.0], 0.0),
+            (b"pr_swp_br2", "pr_pit_cyl", "Coolant Drum", PLC_APP_BARREL_2, [-7.5, 7.4, 0.0], 0.8),
+            (b"pr_swp_lck", "pr_pit_lck", "Pit Crew Lockers", PLC_APP_LOCKER, [-7.8, -3.4, 0.0], -FRAC_PI_2),
+            (b"pr_swp_flk", "pr_pit_flk", "Tool Footlocker", PLC_APP_FOOTLOCKER, [-6.8, -9.4, 0.0], 0.0),
+            (b"pr_swp_bnc", "pr_pit_bnc", "Racer Pit Bench", PLC_APP_LONG_BENCH, [-5.0, -8.8, 0.0], 0.0),
+            (b"pr_swp_mcn", "pr_pit_comp", "Marshal Launch Console", PLC_APP_COMP_DARK, [6.6, 5.2, 0.0], 2.55),
             // Ceiling-mounted overhead swoop track timing monitors hung neatly beneath the canopy fascia!
-            (b"pr_swp_mn1", "Overhead Track Monitor", PLC_APP_SWOOP_MON_1, [-1.6, 0.0, 3.25], -FRAC_PI_2),
-            (b"pr_swp_mn2", "Overhead Pit Telemetry", PLC_APP_SWOOP_MON_2, [-1.6, 6.8, 3.25], -FRAC_PI_2),
+            (b"pr_swp_mn1", "pr_pit_mon", "Overhead Track Monitor", PLC_APP_SWOOP_MON_1, [-1.6, 0.0, 3.25], -FRAC_PI_2),
+            (b"pr_swp_mn2", "pr_pit_mon", "Overhead Pit Telemetry", PLC_APP_SWOOP_MON_2, [-1.6, 6.8, 3.25], -FRAC_PI_2),
         ] {
             added += usize::from(
                 spawn_placeable_app(
                     runner,
                     ptag,
-                    "",
+                    ptpl,
                     pname,
                     papp,
                     "",
@@ -3921,18 +4240,9 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     }
     match module.as_str() {
         "003ebo" => {
-            // Spaced 3.5 m clear of Tactical Holo & bulkhead archway; sticks face SW into open lounge!
-            let (_, a) = spawn_placeable(
-                runner,
-                TAG_FLIGHT_DECK,
-                TPL_FLIGHT_DECK,
-                "Aegis-9 Starfighter Flight Deck Console",
-                DLG_FLIGHT_DECK,
-                S_OBJ_FLIGHT_USE,
-                [45.0, 46.6, EBO_DECK_Z],
-                0.65,
-            );
-            added += usize::from(a);
+            // Keep the Ebon Hawk interior 100% clean of custom terminals — purge any legacy
+            // saved Aegis-9 Flight Deck Console on load while preserving all space-combat transitions.
+            purge_legacy_hallway_objects(runner, &[TAG_FLIGHT_DECK, TPL_FLIGHT_DECK.as_bytes()]);
         }
         "202tel" => {
             // Keep the Entertainment Promenade hallway 100% clean (Telos swoop racing & pit bay
@@ -3981,7 +4291,16 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             added += usize::from(spawn_rixx(runner, [15.5, -42.0, OND_PIT_Z], 0.1).1);
         }
         "301nar" => {
-            // Relocated off the narrow Landing Pad bridge into the wide Promenade Approach Plaza!
+            // Migrate pre-existing saves that baked Swoop sidequest assets out in the street
+            // (`Y < 32.0`) so they relocate cleanly inside the Nar Shaddaa Swoop Den (`301nark`)
+            // alongside Modo So and the C9-T9 sabotage room.
+            purge_legacy_objects_if(
+                runner,
+                &[TAG_SWOOP_KIOSK, TAG_SWOOP_RACER, TAG_SWOOP_RIXX],
+                |pos| pos[1] < 32.0,
+            );
+            // Inside Swoop Registration / Den (`301nark`, walkable metal floor Z=9.6655),
+            // clear of crates (`X=-59.79`), east wall (`X=-52.47`), Door_09, Modo So & C9-T9.
             added += usize::from(spawn_placeable(
                 runner,
                 TAG_SWOOP_KIOSK,
@@ -3989,8 +4308,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Nar Shaddaa Swoop Circuit Terminal",
                 DLG_SWOOP_GARAGE,
                 S_OBJ_SWOOP_USE,
-                [-64.0, 26.0, NAR_PIT_Z],
-                0.85,
+                [-58.4, 56.8, NAR_PIT_Z],
+                0.28,
             ).1);
             added += usize::from(spawn_placeable(
                 runner,
@@ -3999,10 +4318,10 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Custom Grand Prix Swoop Racer",
                 DLG_SWOOP_GARAGE,
                 S_OBJ_SWOOP_USE,
-                [-58.5, 26.0, NAR_PIT_Z],
-                -2.0,
+                [-54.3, 56.2, NAR_PIT_Z],
+                3.05,
             ).1);
-            added += usize::from(spawn_rixx(runner, [-61.2, 25.5, NAR_PIT_Z], -FRAC_PI_2).1);
+            added += usize::from(spawn_rixx(runner, [-56.8, 55.6, NAR_PIT_Z], -FRAC_PI_2).1);
         }
         _ => {}
     }
@@ -4268,14 +4587,14 @@ pub fn build_swoop_garage_dlg() -> Dlg {
         // R19..R29: Master Class, Apex Overdrive, & Master Gold Livery!
         reply_node("[MASTER CLASS] Overdrive Gauntlet (Gear 6, Moving Plasma Gates, 1,800-5,000 cr)", "", vec![rlink(6)]),
         reply_node("[APEX OVERDRIVE] Galactic Legend Gauntlet (900+ km/h, No Limits, 3,000-7,500 cr!)", "", vec![rlink(7)]),
-        reply_node("[MASTER] Telos Overdrive Gauntlet (Beat 0:31.50 | 1,800 cr + 1,000 XP)", S_SWP_GO_MTEL, vec![]),
-        reply_node("[MASTER] Dantooine Overdrive Gauntlet (Beat 0:30.50 | 2,200 cr + 1,000 XP)", S_SWP_GO_MDAN, vec![]),
-        reply_node("[MASTER] Onderon Overdrive Gauntlet (Beat 0:29.50 | 2,800 cr + 1,200 XP)", S_SWP_GO_MOND, vec![]),
-        reply_node("[MASTER] Nar Shaddaa Overdrive GP (Beat 0:28.00 | 5,000 cr + 1,500 XP)", S_SWP_GO_MNAR, vec![]),
-        reply_node("[APEX] Telos No-Limits Legend (Beat 0:27.50 | 3,000 cr + 1,500 XP)", S_SWP_GO_ATEL, vec![]),
-        reply_node("[APEX] Dantooine No-Limits Legend (Beat 0:26.80 | 3,500 cr + 1,500 XP)", S_SWP_GO_ADAN, vec![]),
-        reply_node("[APEX] Onderon No-Limits Legend (Beat 0:26.00 | 4,200 cr + 1,800 XP)", S_SWP_GO_AOND, vec![]),
-        reply_node("[APEX] Nar Shaddaa No-Limits Legend (Beat 0:24.80 | 7,500 cr + 2,500 XP!)", S_SWP_GO_ANAR, vec![]),
+        reply_node("[MASTER] Telos Overdrive Gauntlet (Beat 0:31.50 | 1,800 cr + 100 XP)", S_SWP_GO_MTEL, vec![]),
+        reply_node("[MASTER] Dantooine Overdrive Gauntlet (Beat 0:30.50 | 2,200 cr + 100 XP)", S_SWP_GO_MDAN, vec![]),
+        reply_node("[MASTER] Onderon Overdrive Gauntlet (Beat 0:29.50 | 2,800 cr + 100 XP)", S_SWP_GO_MOND, vec![]),
+        reply_node("[MASTER] Nar Shaddaa Overdrive GP (Beat 0:28.00 | 5,000 cr + 100 XP)", S_SWP_GO_MNAR, vec![]),
+        reply_node("[APEX] Telos No-Limits Legend (Beat 0:27.50 | 3,000 cr + 100 XP)", S_SWP_GO_ATEL, vec![]),
+        reply_node("[APEX] Dantooine No-Limits Legend (Beat 0:26.80 | 3,500 cr + 100 XP)", S_SWP_GO_ADAN, vec![]),
+        reply_node("[APEX] Onderon No-Limits Legend (Beat 0:26.00 | 4,200 cr + 100 XP)", S_SWP_GO_AOND, vec![]),
+        reply_node("[APEX] Nar Shaddaa No-Limits Legend (Beat 0:24.80 | 7,500 cr + 100 XP!)", S_SWP_GO_ANAR, vec![]),
         reply_node("[Livery] Apex Champion Obsidian & Gold (Master Unlock!)", S_SWP_PNT_4, vec![rlink(5)]),
     ];
 
@@ -4930,6 +5249,45 @@ pub fn build_flight_deck_dlg_for_econ(loadout: SpaceLoadout, econ: GalacticEcono
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
 
+/// Lore-accurate G0-T0 Galactic Economy & Republic Stabilization introduction dialogue (`pr_g0t0_econ`).
+fn build_goto_econ_intro_dlg() -> Dlg {
+    let entries = vec![
+        voiced_entry(
+            "My calculations confirm the Republic's hyperlane economy is hemorrhaging toward total collapse. If you intend to preserve this fragile government -- or profit from its survival -- I have linked my economic stabilization telemetry to your Ebon Hawk Galaxy Map.",
+            "303303g0t0001",
+            S_SPC_G0T0_INTRO,
+            vec![rlink(0), rlink(1)],
+        ),
+        voiced_entry(
+            "Simple. Clear Exchange raiders, Hutt blockade runners, and Sith patrols along key trade corridors marked on your Galaxy Map. As Republic Stability climbs, planetary vendors discount parts and I authorize substantial stabilization dividends.",
+            "003g0t0hk47001",
+            "",
+            vec![rlink(1)],
+        ),
+    ];
+    let replies = vec![
+        reply_node("How do I influence galactic trade stability from the Ebon Hawk?", "", vec![rlink(1)]),
+        reply_node("Understood, G0-T0. I will review the economic telemetry on the Galaxy Map.", "", vec![]),
+    ];
+    wrap_dlg(vec![rlink(0)], entries, replies)
+}
+
+/// Lore-accurate Mandalore live-fire Dxun orbital space-trial introduction dialogue (`pr_mndo_trl`).
+fn build_mando_trial_intro_dlg() -> Dlg {
+    let entries = vec![
+        voiced_entry(
+            "Your freighter survived Peragus and Telos, General, but Neo-Crusader pilots do not take reputations on faith. I have transmitted orbital war-exercise vectors over Dxun to your Galaxy Map -- fly against my Davaab wings and prove the Ebon Hawk still has teeth.",
+            "pr_spc_ond",
+            S_SPC_MANDO_INTRO,
+            vec![rlink(0)],
+        ),
+    ];
+    let replies = vec![
+        reply_node("I accept the challenge, Mandalore. I will check the Galaxy Map vector.", "", vec![]),
+    ];
+    wrap_dlg(vec![rlink(0)], entries, replies)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4973,6 +5331,8 @@ mod tests {
         for (name, dlg) in [
             ("pr_swp_garage", build_swoop_garage_dlg()),
             ("pr_flight_deck", build_flight_deck_dlg()),
+            ("pr_g0t0_econ", build_goto_econ_intro_dlg()),
+            ("pr_mndo_trl", build_mando_trial_intro_dlg()),
         ] {
             assert!(dlg.ok && dlg.stage == Stage::Done, "{name}");
             for (i, e) in dlg.entries.iter().enumerate() {
@@ -5073,48 +5433,103 @@ mod tests {
         assert_eq!(pc_gold(&r), 1000);
         assert_eq!(pc_xp(&r), 0);
 
-        // 2. First time beating #3 (42.5s <= 44.0s) gives Bronze tier (187 cr, 200 XP).
+        // 2. First time beating #3 (42.5s <= 44.0s) gives Bronze tier (187 cr, 25 XP).
         record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 3, 42.5);
         assert_eq!(pc_gold(&r), 1000 + 750 / 4);
-        assert_eq!(pc_xp(&r), 200);
+        assert_eq!(pc_xp(&r), 25);
 
         // 3. Repeating Bronze (42.0s) gives ZERO extra credits/XP, but updates personal best!
         record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 3, 42.0);
         assert_eq!(pc_gold(&r), 1000 + 750 / 4);
-        assert_eq!(pc_xp(&r), 200);
+        assert_eq!(pc_xp(&r), 25);
         assert!((player_best_time_s(&r, SwoopTrack::TelosOrbital).unwrap() - 42.0).abs() < 0.02);
 
+        // 3b. Beating #2 Silver (40.5s <= 41.0s) grants cumulative Silver delta (50 XP total).
+        record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 2, 40.5);
+        assert_eq!(pc_gold(&r), 1000 + 750 / 2);
+        assert_eq!(pc_xp(&r), 50);
+
         // 4. First time breaking the #1 Track Record (36.8s <= 38.0s) grants ONLY the remaining tier delta
-        //    so total earned across the track equals exactly 750 cr + 750 XP!
+        //    so total earned across the track equals exactly 750 cr + 75 XP!
         record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 1, 36.8);
         assert_eq!(pc_gold(&r), 1750);
-        assert_eq!(pc_xp(&r), 750);
+        assert_eq!(pc_xp(&r), 75);
 
         // 5. Beating the #1 Track Record AGAIN (35.1s) must grant ZERO extra credits & ZERO extra XP,
         //    while still saving the faster #1 personal best!
         record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 1, 35.1);
         assert_eq!(pc_gold(&r), 1750, "repeat track record must not farm credits");
-        assert_eq!(pc_xp(&r), 750, "repeat track record must not farm XP");
+        assert_eq!(pc_xp(&r), 75, "repeat track record must not farm XP");
         assert!((player_best_time_s(&r, SwoopTrack::TelosOrbital).unwrap() - 35.1).abs() < 0.02);
 
-        // 6. Becoming #1 Champion on Telos unlocks Master Class on Telos (one-time 1800 cr + 1000 XP)!
+        // 6. Becoming #1 Champion on Telos unlocks Master Class on Telos (one-time 1800 cr + 100 XP)!
         assert!(is_master_unlocked(&r, SwoopTrack::TelosOrbital));
         assert!(!is_apex_unlocked(&r));
         record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Master, 1, 30.8);
         assert_eq!(pc_gold(&r), 1750 + 1800);
-        assert_eq!(pc_xp(&r), 750 + 1000);
+        assert_eq!(pc_xp(&r), 75 + 100);
         // Clearing Master unlocks Apex Overdrive & repeating Master awards ZERO extra credits/XP!
         assert!(is_apex_unlocked(&r));
         record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Master, 1, 29.9);
         assert_eq!(pc_gold(&r), 1750 + 1800, "repeat Master clear must not farm credits");
-        assert_eq!(pc_xp(&r), 750 + 1000, "repeat Master clear must not farm XP");
-        // Clearing Apex Overdrive awards one-time Apex purse (3000 cr + 1500 XP) and never repeats!
+        assert_eq!(pc_xp(&r), 75 + 100, "repeat Master clear must not farm XP");
+        // Clearing Apex Overdrive awards one-time Apex purse (3000 cr + 100 XP) and never repeats!
         record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Apex, 1, 26.9);
         assert_eq!(pc_gold(&r), 1750 + 1800 + 3000);
-        assert_eq!(pc_xp(&r), 750 + 1000 + 1500);
+        assert_eq!(pc_xp(&r), 75 + 100 + 100);
         record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Apex, 1, 26.2);
         assert_eq!(pc_gold(&r), 1750 + 1800 + 3000);
-        assert_eq!(pc_xp(&r), 750 + 1000 + 1500);
+        assert_eq!(pc_xp(&r), 75 + 100 + 100);
+
+        // Every planet stays strictly in the 75-100 XP band across Standard, Master, and Apex.
+        for track in [
+            SwoopTrack::TelosOrbital,
+            SwoopTrack::DantooineTriOval,
+            SwoopTrack::OnderonColiseum,
+            SwoopTrack::NarShaddaaGrandPrix,
+        ] {
+            assert_eq!(track.league_xp(SwoopLeague::Standard), 75);
+            assert_eq!(track.league_xp(SwoopLeague::Master), 100);
+            assert_eq!(track.league_xp(SwoopLeague::Apex), 100);
+        }
+    }
+
+    #[test]
+    fn ebon_hawk_omits_and_purges_legacy_flight_deck_console() {
+        let mut r = make_runner("003ebo", 0);
+        assert!(module_lights("003ebo").is_empty());
+        assert_eq!(ensure_module_spawns(&mut r), 0);
+        let has_flight_deck = |runner: &Runner| {
+            runner.server.area.as_ref().unwrap().list.iter().any(|&oid| {
+                matches!(
+                    runner.server.area.as_ref().unwrap().get(oid),
+                    Some(Thing::Placeable(p))
+                        if p.object.tag.eq_ignore_ascii_case(TAG_FLIGHT_DECK)
+                            || p.template
+                                .split(|&b| b == 0)
+                                .next()
+                                .unwrap_or(&[])
+                                .eq_ignore_ascii_case(TPL_FLIGHT_DECK.as_bytes())
+                )
+            })
+        };
+        assert!(!has_flight_deck(&r), "003ebo must not spawn pr_flight_deck");
+
+        // Legacy save containing baked Flight Deck Console in 003ebo is purged cleanly on load.
+        let (_, spawned_legacy) = spawn_placeable(
+            &mut r,
+            TAG_FLIGHT_DECK,
+            TPL_FLIGHT_DECK,
+            "Aegis-9 Starfighter Flight Deck Console",
+            DLG_FLIGHT_DECK,
+            S_OBJ_FLIGHT_USE,
+            [45.0, 46.6, 1.8000],
+            0.65,
+        );
+        assert!(spawned_legacy);
+        assert!(has_flight_deck(&r));
+        assert_eq!(ensure_module_spawns(&mut r), 0);
+        assert!(!has_flight_deck(&r), "legacy pr_flight_deck in 003ebo must be purged on load");
     }
 
     #[test]
@@ -5130,6 +5545,11 @@ mod tests {
             let server = Server::load_module(&game, module).expect("load module");
             let mut runner = Runner::new(server, defs.clone());
             let spawned = ensure_module_spawns(&mut runner);
+            if module == "003ebo" {
+                assert_eq!(spawned, 0, "003ebo must not spawn pr_flight_deck");
+                assert!(module_lights("003ebo").is_empty());
+                continue;
+            }
             assert!(spawned >= 1, "{module}: expected Phase D entities");
             let area = runner.server.area.as_ref().unwrap();
             let mut checked = 0usize;
@@ -5171,9 +5591,99 @@ mod tests {
     }
 
     #[test]
+    fn post_peragus_ebon_hawk_hides_galactic_economy_and_sanitizes_premature_unknown_rim() {
+        let mut r = make_runner("003ebo", 1000);
+        // Post-Peragus hyperspace (`003EBO_BACKGROUND = 8`), no G0-T0, no Mandalore, no Telos arrival!
+        set_global(&mut r, "003EBO_BACKGROUND", 8);
+        ensure_globals(&mut r);
+
+        assert!(!is_galactic_economy_unlocked(&r), "G0-T0 economy must stay locked right after Peragus");
+        assert!(!is_space_sorties_unlocked(&r), "no space sorties unlocked right after Peragus");
+        assert!(discovered_missions(&r).is_empty(), "post-Peragus 003ebo must have zero Galaxy Map contracts");
+        assert_eq!(discover_missions_for_module(&mut r, "003ebo"), 0);
+        assert!(
+            !discover_space_mission(&mut r, StarfighterMission::UnknownRegionsVanguard),
+            "UnknownRegionsVanguard must NOT be discoverable right after Peragus (e.g. talking to Kreia/T3)"
+        );
+        assert!(
+            !discover_space_mission(&mut r, StarfighterMission::PeragusDebris),
+            "PeragusDebris must NOT auto-show right after Peragus"
+        );
+        assert!(
+            !discover_space_mission(&mut r, StarfighterMission::ExchangeShadowFleet),
+            "G0-T0 contracts must NOT unlock before G0-T0 joins"
+        );
+
+        // Simulate an existing post-Peragus save that prematurely had UnknownRegionsVanguard +
+        // PeragusDebris + ExchangeShadowFleet stamped in `PR_SPC_DISC`:
+        let stale_mask = StarfighterMission::UnknownRegionsVanguard.bit()
+            | StarfighterMission::PeragusDebris.bit()
+            | StarfighterMission::ExchangeShadowFleet.bit();
+        set_space_mask16(&mut r, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI, stale_mask);
+        assert!(
+            !is_mission_discovered(&r, StarfighterMission::UnknownRegionsVanguard),
+            "premature UnknownRegionsVanguard bit in existing save must be filtered out"
+        );
+        assert!(discovered_missions(&r).is_empty(), "all premature bits must be hidden");
+        assert_eq!(galactic_economy(&r).discovered_count(), 0);
+
+        // Entering 003ebo scrubs the premature bits cleanly from `PR_SPC_DISC`.
+        assert_eq!(ensure_module_spawns(&mut r), 0);
+        assert_eq!(get_space_mask16(&r, GLOBAL_SPACE_DISCOVERED, GLOBAL_SPACE_DISCOVERED_HI), 0);
+
+        // Arriving on Telos BEFORE Varek / G0-T0 / Mandalore still keeps Galaxy Map clean!
+        r.server.module.name = "201tel".to_string();
+        r.server.module.entry_area = "201tel".to_string();
+        crate::load::sync_telos_arrival_flag(&mut r.server);
+        assert!(!is_galactic_economy_unlocked(&r), "economy still locked on Telos before G0-T0");
+        assert_eq!(discover_missions_for_module(&mut r, "201tel"), 0);
+        assert!(discovered_missions(&r).is_empty());
+
+        // Accepting Varek's TSF Ambush quest on Telos unlocks ONLY TelosExchangeAmbush!
+        crate::telos_ambush::set_global(&mut r, crate::telos_ambush::GLOBAL_TSF_AMBUSH, 1);
+        assert!(discover_space_mission(&mut r, StarfighterMission::TelosExchangeAmbush));
+        assert_eq!(discovered_missions(&r), vec![StarfighterMission::TelosExchangeAmbush]);
+        assert!(is_space_sorties_unlocked(&r));
+        assert!(!is_galactic_economy_unlocked(&r));
+
+        // Mandalore space-trial intro on Dxun (`403dxn`) unlocks DxunMandalorianRaid (still no G0-T0 economy)!
+        r.server.module.name = "403dxn".to_string();
+        r.server.module.entry_area = "403dxn".to_string();
+        assert!(handle_companion_space_intro(&mut r, "mandalore"));
+        assert!(is_mission_discovered(&r, StarfighterMission::DxunMandalorianRaid));
+        assert!(!is_galactic_economy_unlocked(&r));
+        assert!(
+            !discover_space_mission(&mut r, StarfighterMission::UnknownRegionsVanguard),
+            "UnknownRegionsVanguard still locked until late-game Enclave / 3+ Masters"
+        );
+
+        // G0-T0 recruitment/dialogue intro aboard `003ebo` unlocks Galactic Economy + G0-T0/Nar Shaddaa contracts!
+        r.server.module.name = "003ebo".to_string();
+        r.server.module.entry_area = "003ebo".to_string();
+        assert!(handle_companion_space_intro(&mut r, "g0t0"));
+        assert!(is_galactic_economy_unlocked(&r));
+        assert!(is_mission_discovered(&r, StarfighterMission::ExchangeShadowFleet));
+        assert!(discover_space_mission(&mut r, StarfighterMission::RepublicConvoyEscort));
+
+        // Late-game Enclave (`000_Jedi_Found >= 3`) + space ops unlocks UnknownRegionsVanguard!
+        set_global(&mut r, "000_Jedi_Found", 3);
+        assert!(discover_space_mission(&mut r, StarfighterMission::UnknownRegionsVanguard));
+        assert!(is_mission_discovered(&r, StarfighterMission::UnknownRegionsVanguard));
+    }
+
+    #[test]
     fn planetary_discovery_galactic_economy_and_goto_republic_stabilization() {
         let mut r = make_runner("202tel", 3000);
-        // Attach a PartyTable so G0-T0 (NPC index 3) influence updates cleanly!
+        // Attach a PartyTable with G0-T0 (NPC index 3) & Mandalore (NPC index 2) recruited
+        // so lore-gated contracts and G0-T0 influence updates exercise the full post-recruitment flow!
+        let mut npcs: Vec<tsl_formats::save::party::Availability> = (0..12)
+            .map(|_| tsl_formats::save::party::Availability {
+                available: false,
+                selectable: false,
+            })
+            .collect();
+        npcs[NPC_MANDALORE].available = true;
+        npcs[NPC_G0T0].available = true;
         r.server.party.table = Some(tsl_formats::save::PartyTable {
             pc_name: String::new(),
             credits: 3000,
@@ -5187,7 +5697,7 @@ mod tests {
             cheat_used: 0,
             members: Vec::new(),
             puppets: Vec::new(),
-            npcs: Vec::new(),
+            npcs,
             puppets_available: Vec::new(),
             influence: vec![50; 12],
             ai_state: 0,
@@ -5205,12 +5715,14 @@ mod tests {
             combat_log: Vec::new(),
         });
         ensure_globals(&mut r);
+        assert!(is_galactic_economy_unlocked(&r));
+        assert!(is_mandalorian_space_ops_unlocked(&r));
         let init_econ = galactic_economy(&r);
         assert_eq!(init_econ.republic_stability, 38);
         assert_eq!(init_econ.discovered_count(), 0);
         assert_eq!(init_econ.store_markup_delta(), 0);
 
-        // 1. Visiting Telos & Nar Shaddaa & Dxun discovers regional Space Sidequest Contracts for the Galaxy Map!
+        // 1. With Telos arrived + G0-T0 & Mandalore recruited, visiting planetary hubs discovers regional Space Contracts!
         assert_eq!(discover_missions_for_module(&mut r, "202tel"), 3);
         assert!(is_mission_discovered(&r, StarfighterMission::PeragusDebris));
         assert!(is_mission_discovered(&r, StarfighterMission::TelosExchangeAmbush));
@@ -5219,7 +5731,7 @@ mod tests {
         assert_eq!(discover_missions_for_module(&mut r, "301nar"), 3);
         assert!(is_mission_discovered(&r, StarfighterMission::NalHuttaYachtHeist));
         assert!(is_mission_discovered(&r, StarfighterMission::ExchangeShadowFleet));
-        assert_eq!(discover_missions_for_module(&mut r, "401dxn"), 1);
+        assert_eq!(discover_missions_for_module(&mut r, "403dxn"), 1);
         assert!(is_mission_discovered(&r, StarfighterMission::DxunMandalorianRaid));
 
         // 2. Launching straight from Galaxy Map queues the exact sortie!
@@ -5342,5 +5854,205 @@ mod tests {
             r.server.movies.requests,
             r.server.movies.load
         );
+    }
+
+    #[test]
+    fn nar_shaddaa_swoop_assets_spawn_in_swoop_den_and_migrate_legacy_street_saves() {
+        let mut r = make_runner("301nar", 2000);
+        // Simulate a legacy save with all 3 Swoop sidequest assets baked in the street (Y ~ 26.0).
+        let _ = spawn_placeable(
+            &mut r,
+            TAG_SWOOP_KIOSK,
+            TPL_SWOOP_KIOSK,
+            "Legacy Street Terminal",
+            DLG_SWOOP_GARAGE,
+            S_OBJ_SWOOP_USE,
+            [-64.0, 26.0, NAR_PIT_Z],
+            0.85,
+        );
+        let _ = spawn_placeable(
+            &mut r,
+            TAG_SWOOP_RACER,
+            TPL_SWOOP_RACER,
+            "Legacy Street Racer",
+            DLG_SWOOP_GARAGE,
+            S_OBJ_SWOOP_USE,
+            [-58.5, 26.0, NAR_PIT_Z],
+            -2.0,
+        );
+        let _ = spawn_rixx(&mut r, [-61.2, 25.5, NAR_PIT_Z], -FRAC_PI_2);
+
+        // Entering 301nar must purge all 3 legacy street objects and respawn them in Swoop Den (301nark).
+        let spawned = ensure_module_spawns(&mut r);
+        assert_eq!(spawned, 3, "legacy street assets must be purged and respawned inside 301nark");
+
+        let area = r.server.area.as_ref().unwrap();
+        let mut found = std::collections::BTreeMap::<String, Vec<[f32; 3]>>::new();
+        for &oid in &area.list {
+            let entry = match area.get(oid) {
+                Some(Thing::Placeable(p)) => {
+                    Some((String::from_utf8_lossy(&p.object.tag).into_owned(), p.object.position()))
+                }
+                Some(Thing::Creature(c)) if c.data.object.tag == TAG_SWOOP_RIXX => {
+                    Some((String::from_utf8_lossy(&c.data.object.tag).into_owned(), c.data.object.position()))
+                }
+                _ => None,
+            };
+            if let Some((tag, pos)) = entry {
+                found.entry(tag).or_default().push(pos);
+            }
+        }
+
+        for want in ["pr_swoop_kiosk", "pr_swoop_racer", "pr_swp_rixx"] {
+            let positions = found.get(want).unwrap_or_else(|| panic!("missing {want}"));
+            assert_eq!(positions.len(), 1, "expected exactly 1 {want} after migration, got {positions:?}");
+            let pos = positions[0];
+            assert!(
+                (-60.0..=-52.5).contains(&pos[0]) && (52.0..=60.0).contains(&pos[1]),
+                "{want} must sit inside 301nark Swoop Den, got {pos:?}"
+            );
+        }
+
+        // Light must also sit inside the 301nark Swoop Den bay.
+        let lights = module_lights("301nar");
+        assert_eq!(lights.len(), 1);
+        assert!(
+            (-60.0..=-52.5).contains(&lights[0].position[0])
+                && (52.0..=60.0).contains(&lights[0].position[1]),
+            "301nar swoop light must sit inside 301nark, got {:?}",
+            lights[0].position
+        );
+
+        // Second pass must be idempotent (zero objects purged or duplicated once in Swoop Den).
+        assert_eq!(ensure_module_spawns(&mut r), 0);
+    }
+
+    #[test]
+    fn swoop_race_never_double_rewards_across_vanilla_race_masters() {
+        let spawn_npc = |r: &mut Runner, tag: &[u8]| -> u32 {
+            let id = r.server.ids.allocate(false);
+            let mut c = tsl_world::Creature::new(id);
+            c.object.tag = tag.to_vec();
+            r.server.register_creature(c, None);
+            id.0
+        };
+
+        // Test all 3 vanilla planetary Race Masters: Telos (SwoopMC), Nar Shaddaa (Modo), Onderon (qimtiq).
+        for (hub, track, master_tag, champ_global, winning_s) in [
+            ("207tel", SwoopTrack::TelosOrbital, b"SwoopMC" as &[u8], "207TEL_Swoop_Champ", 36.4),
+            ("301nar", SwoopTrack::NarShaddaaGrandPrix, b"Modo", "301NAR_Swoop_Champ", 32.8),
+            ("503ond", SwoopTrack::OnderonColiseum, b"qimtiq", "503OND_Swoop_Champ", 34.1),
+        ] {
+            let expected_prize = track.prize_credits();
+            let mut r = make_runner(hub, 1000);
+            ensure_globals(&mut r);
+            let master_id = spawn_npc(&mut r, master_tag);
+            let bystander_id = spawn_npc(&mut r, b"some_quest_npc");
+
+            // Before winning in Phase D, vanilla `a_givecredits` passes through untouched (returns None).
+            assert!(!has_phase_d_swoop_payout(&r, track));
+            assert_eq!(run_custom_dialogue_script(&mut r, "a_givecredits", master_id), None);
+
+            // Win the track once via Phase D -> pays exact single prize + 75 XP and sets vanilla Champion global.
+            record_swoop_result(&mut r, track, 1, winning_s);
+            assert_eq!(pc_gold(&r), 1000 + expected_prize, "{hub}: single payout mismatch");
+            assert_eq!(get_global(&r, champ_global), 1, "{hub}: vanilla champion global preserved");
+            assert!(has_phase_d_swoop_payout(&r, track));
+
+            // Returning to the hub triggers `ensure_module_spawns`: on Telos it also sets `SwoopMC`
+            // local bool 36 = 1 so `207swpmc.dlg` hides the duplicate "What's my prize?" (+500 cr) reply!
+            let _ = ensure_module_spawns(&mut r);
+            if hub == "207tel" {
+                let b36 = r.engine_call(
+                    "GetLocalBoolean",
+                    &[Value::Object(master_id), Value::Int(36)],
+                    master_id,
+                );
+                assert!(
+                    matches!(b36, crate::script::Answer::Push(ref v) if matches!(v.first(), Some(Value::Int(bits)) if *bits != 0)),
+                    "207tel SwoopMC local bool 36 must be set (bit 1<<4 = 16) to hide duplicate prize node, got {b36:?}"
+                );
+            }
+
+            // Vanilla Race Master `a_givecredits` is intercepted (`Some(None)`) so credits stay strictly single-paid!
+            assert_eq!(
+                run_custom_dialogue_script(&mut r, "a_givecredits", master_id),
+                Some(None),
+                "{hub}: duplicate vanilla race master a_givecredits must be suppressed"
+            );
+            assert_eq!(pc_gold(&r), 1000 + expected_prize, "{hub}: gold must remain strictly single-paid");
+
+            // Unrelated NPCs in the exact same module still pass `a_givecredits` through to vanilla VM!
+            assert_eq!(
+                run_custom_dialogue_script(&mut r, "a_givecredits", bystander_id),
+                None,
+                "{hub}: non-swoop NPC a_givecredits must never be suppressed"
+            );
+        }
+    }
+
+    #[test]
+    fn swoop_pit_props_stamp_and_upgrade_pr_pit_templates() {
+        let expected: [(&[u8], &str); 12] = [
+            (TAG_SWOOP_KIOSK, "pr_pit_info"),
+            (TAG_SWOOP_EXIT, "pr_pit_comp"),
+            (b"pr_swp_mcn", "pr_pit_comp"),
+            (b"pr_swp_lck", "pr_pit_lck"),
+            (b"pr_swp_flk", "pr_pit_flk"),
+            (b"pr_swp_bnc", "pr_pit_bnc"),
+            (b"pr_swp_rep", "pr_pit_rep"),
+            (b"pr_swp_wrk", "pr_pit_wrk"),
+            (b"pr_swp_br1", "pr_pit_cyl"),
+            (b"pr_swp_br2", "pr_pit_cyl"),
+            (b"pr_swp_mn1", "pr_pit_mon"),
+            (b"pr_swp_mn2", "pr_pit_mon"),
+        ];
+        let tpl_of = |r: &Runner, tag: &[u8]| -> String {
+            let pid = find_placeable_by_tag(r, tag)
+                .unwrap_or_else(|| panic!("missing placeable {}", String::from_utf8_lossy(tag)));
+            let Some(Thing::Placeable(p)) = r.server.area.as_ref().unwrap().get(ObjectId(pid)) else {
+                panic!("not a placeable");
+            };
+            let end = p.template.iter().position(|&b| b == 0).unwrap_or(p.template.len());
+            String::from_utf8_lossy(&p.template[..end]).into_owned()
+        };
+
+        // 1. Fresh spawn stamps all 12 `pr_pit_*` templates across Telos, Nar Shaddaa, and Onderon pits.
+        for module in ["211tel", "371nar", "510ond"] {
+            let mut r = make_runner(module, 0);
+            assert!(ensure_module_spawns(&mut r) > 0);
+            for &(tag, want) in &expected {
+                assert_eq!(
+                    tpl_of(&r, tag),
+                    want,
+                    "{module}: fresh {} template mismatch",
+                    String::from_utf8_lossy(tag)
+                );
+            }
+            // Authentic retail bike / engine / tools / generator remain empty-template retail MDLs.
+            for retail_tag in [TAG_SWOOP_RACER, b"pr_swp_bk2" as &[u8], b"pr_swp_eng", b"pr_swp_tls", b"pr_swp_gen"] {
+                assert_eq!(tpl_of(&r, retail_tag), "", "{module}: retail prop must keep empty template");
+            }
+        }
+
+        // 2. Existing save migration: wipe all 12 templates to empty (legacy save) and re-run
+        //    `ensure_module_spawns` -> every placeable must upgrade in place with zero duplicates!
+        let mut r_legacy = make_runner("211tel", 0);
+        assert!(ensure_module_spawns(&mut r_legacy) > 0);
+        for &(tag, _) in &expected {
+            let pid = find_placeable_by_tag(&r_legacy, tag).unwrap();
+            if let Some(Thing::Placeable(p)) = r_legacy.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pid)) {
+                p.template = [0u8; 16];
+            }
+        }
+        assert_eq!(ensure_module_spawns(&mut r_legacy), 0, "migration must upgrade in place without respawning");
+        for &(tag, want) in &expected {
+            assert_eq!(
+                tpl_of(&r_legacy, tag),
+                want,
+                "legacy save {} must upgrade to {want}",
+                String::from_utf8_lossy(tag)
+            );
+        }
     }
 }

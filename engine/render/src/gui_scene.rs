@@ -399,6 +399,8 @@ pub struct LiveViews {
     pub list: Vec<Live>,
     /// Frames [`frame`] ran.
     pub frames: u64,
+    /// Optional Force Sight Echo Map compositor bound to `3D_PlanetDisplay`.
+    pub galaxy_echo: Option<crate::echo_map::EchoMapOverlay>,
 }
 
 impl LiveViews {
@@ -417,7 +419,12 @@ impl LiveViews {
         let camera = v.camera();
         v.scene.camera_at = Some(camera.position);
         let fresh = self.loaded != Some(v.serial);
-        let rgba = views.render_keyed(Some(v.serial), &v.scene, &camera, v.size, fresh)?;
+        let mut rgba = views.render_keyed(Some(v.serial), &v.scene, &camera, v.size, fresh)?;
+        if let Some(echo) = self.galaxy_echo.as_ref()
+            && echo.label == v.label
+        {
+            echo.composite(&mut rgba, v.size.0, v.size.1, v.scene.time);
+        }
         self.loaded = Some(v.serial);
         v.drawn += 1;
         Ok(rgba)
@@ -533,6 +540,23 @@ pub fn advance(w: &mut MemWorld<ResHost>, label: u32, seconds: f32) {
             let v = &live.list[i];
             w.host.set_picture(&v.name, v.size.0, v.size.1, &rgba);
         }
+    }
+    w.host.live = live;
+}
+
+/// Installs or clears the Force Sight Echo Map compositor on `3D_PlanetDisplay` and refreshes its
+/// live texture immediately so frame-0 renders and instant planet changes display the overlay.
+pub fn set_galaxy_echo(w: &mut MemWorld<ResHost>, overlay: Option<crate::echo_map::EchoMapOverlay>) {
+    let mut live = std::mem::take(&mut w.host.live);
+    let target = overlay.as_ref().map(|o| o.label).or_else(|| live.galaxy_echo.as_ref().map(|o| o.label));
+    live.galaxy_echo = overlay;
+    if let Some(label) = target
+        && !live.off
+        && let Some(i) = live.list.iter().position(|v| v.label == label)
+        && let Ok(rgba) = live.render(i)
+    {
+        let v = &live.list[i];
+        w.host.set_picture(&v.name, v.size.0, v.size.1, &rgba);
     }
     w.host.live = live;
 }

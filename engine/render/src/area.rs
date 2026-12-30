@@ -52,6 +52,30 @@ pub struct Lighting {
     pub grass: crate::grass::GrassSettings,
     /// WindPower 0..2 (none in an interior, Flags bit 0), CSWCArea's SetWind.
     pub wind_power: u8,
+    /// Normalized world-space directional sun vector pointing TOWARD the sun (+Z up).
+    pub sun_direction: [f32; 3],
+    /// Scalar multiplier for directional sun key (0.0 in vanilla/GUI/sealed interiors).
+    pub sun_intensity: f32,
+    /// Upper hemisphere bounce tint.
+    pub hemi_sky: [f32; 3],
+    /// Lower hemisphere bounce tint.
+    pub hemi_ground: [f32; 3],
+    /// 0.0..=1.0 directional shadow darkening weight.
+    pub shadow_strength: f32,
+    /// Directional shadow depth bias.
+    pub shadow_bias: f32,
+    /// Half-extent (metres) of stabilized directional shadow orthographic frustum.
+    pub shadow_ortho_half: f32,
+    /// Optional sky dome preset name from `planetary_lighting.toml`.
+    pub sky_dome: Option<String>,
+    /// Non-character surface micro-detail modulation strength (`0.0..=0.5`).
+    pub env_detail_strength: f32,
+    /// Enables Pass 0 GPU directional sunlight shadow map & suppresses conflicting `gidy_sun_diff` disc.
+    pub sun_map_enabled: bool,
+    /// World-Z metres above focus where Pass 0 clips interior ceilings (`0.0` = outdoor mode).
+    pub interior_ceiling_clip: f32,
+    /// `0.0..=1.0` interior fixture throw / point-light range boost (`0.0` = outdoor/default mode).
+    pub interior_light_boost: f32,
 }
 
 impl Default for Lighting {
@@ -86,13 +110,25 @@ impl Default for Lighting {
                 probabilities: [0.25; 4],
             },
             wind_power: 0,
+            sun_direction: [0.45, -0.35, 0.82],
+            sun_intensity: 0.0,
+            hemi_sky: [0.0; 3],
+            hemi_ground: [0.0; 3],
+            shadow_strength: 0.0,
+            shadow_bias: 0.0008,
+            shadow_ortho_half: 85.0,
+            sky_dome: None,
+            env_detail_strength: 0.0,
+            sun_map_enabled: false,
+            interior_ceiling_clip: 0.0,
+            interior_light_boost: 0.0,
         }
     }
 }
 
 /// The fog and lights in effect: the sun's unless the area is at night ( picks
 /// the moon's when IsNight is set and the day/night cycle is off).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ActiveLighting {
     pub ambient: [f32; 3],
     pub diffuse: [f32; 3],
@@ -101,6 +137,18 @@ pub struct ActiveLighting {
     pub fog_far: f32,
     pub fog_colour: [f32; 3],
     pub dyn_ambient: [f32; 3],
+    pub sun_direction: [f32; 3],
+    pub sun_intensity: f32,
+    pub hemi_sky: [f32; 3],
+    pub hemi_ground: [f32; 3],
+    pub shadow_strength: f32,
+    pub shadow_bias: f32,
+    pub shadow_ortho_half: f32,
+    pub sky_dome: Option<String>,
+    pub env_detail_strength: f32,
+    pub sun_map_enabled: bool,
+    pub interior_ceiling_clip: f32,
+    pub interior_light_boost: f32,
 }
 
 impl Lighting {
@@ -157,6 +205,18 @@ impl Lighting {
             },
             // CSWSArea::LoadAreaHeader: an interior (Flags bit 0) has no weather.
             wind_power: if dword("Flags") & 1 != 0 { 0 } else { dword("WindPower").min(2) as u8 },
+            sun_direction: [0.45, -0.35, 0.82],
+            sun_intensity: 0.0,
+            hemi_sky: [0.0; 3],
+            hemi_ground: [0.0; 3],
+            shadow_strength: 0.0,
+            shadow_bias: 0.0008,
+            shadow_ortho_half: 85.0,
+            sky_dome: None,
+            env_detail_strength: 0.0,
+            sun_map_enabled: false,
+            interior_ceiling_clip: 0.0,
+            interior_light_boost: 0.0,
         }
     }
 
@@ -173,6 +233,18 @@ impl Lighting {
                 fog_far: self.moon_fog_far,
                 fog_colour: self.moon_fog_colour,
                 dyn_ambient: self.dyn_ambient,
+                sun_direction: self.sun_direction,
+                sun_intensity: self.sun_intensity,
+                hemi_sky: self.hemi_sky,
+                hemi_ground: self.hemi_ground,
+                shadow_strength: self.shadow_strength,
+                shadow_bias: self.shadow_bias,
+                shadow_ortho_half: self.shadow_ortho_half,
+                sky_dome: self.sky_dome.clone(),
+                env_detail_strength: self.env_detail_strength,
+                sun_map_enabled: self.sun_map_enabled,
+                interior_ceiling_clip: self.interior_ceiling_clip,
+                interior_light_boost: self.interior_light_boost,
             }
         } else {
             ActiveLighting {
@@ -183,6 +255,18 @@ impl Lighting {
                 fog_far: self.sun_fog_far,
                 fog_colour: self.sun_fog_colour,
                 dyn_ambient: self.dyn_ambient,
+                sun_direction: self.sun_direction,
+                sun_intensity: self.sun_intensity,
+                hemi_sky: self.hemi_sky,
+                hemi_ground: self.hemi_ground,
+                shadow_strength: self.shadow_strength,
+                shadow_bias: self.shadow_bias,
+                shadow_ortho_half: self.shadow_ortho_half,
+                sky_dome: self.sky_dome.clone(),
+                env_detail_strength: self.env_detail_strength,
+                sun_map_enabled: self.sun_map_enabled,
+                interior_ceiling_clip: self.interior_ceiling_clip,
+                interior_light_boost: self.interior_light_boost,
             }
         }
     }
@@ -308,6 +392,8 @@ fn resref(s: &Struct, label: &str) -> Option<String> {
 impl Area {
     /// The area module.ifo enters, with its objects when `objects` is set.
     pub fn load(res: &mut Resources, module: &str, objects: bool) -> Result<Area> {
+        let timing = crate::planetary_lighting::log_load_timing();
+        let t_start = timing.then(std::time::Instant::now);
         let ifo = gff(res, "module", "ifo")?;
         let (name, mut entry) = match &ifo {
             Some(ifo) => {
@@ -326,7 +412,15 @@ impl Area {
         let layout_data = res.read(&name, "lyt")?.ok_or_else(|| err(format!("no {name}.lyt")))?;
         let layout = Layout::parse(&layout_data)?;
         let visibility = res.read(&name, "vis")?.map(|d| Visibility::parse(&d)).transpose()?;
-        let lighting = gff(res, &name, "are")?.map(|g| Lighting::from_are(&g.root)).unwrap_or_default();
+        let mut lighting = gff(res, &name, "are")?.map(|g| Lighting::from_are(&g.root)).unwrap_or_default();
+        let t_hdr = t_start.map(|t| t.elapsed());
+        if !crate::planetary_lighting::vanilla_lighting_override_disabled() {
+            let catalog = crate::planetary_lighting::PlanetaryLightingCatalog::load_default();
+            if let Some(ov) = catalog.get(module).or_else(|| catalog.get(&name)) {
+                crate::planetary_lighting::apply_override(&mut lighting, ov);
+            }
+        }
+        let t_lit = t_start.map(|t| t.elapsed());
         let rooms = layout
             .rooms
             .iter()
@@ -363,6 +457,16 @@ impl Area {
         if objects && let Some(git) = res.read(&name, "git")? {
             area.load_objects(res, &git, false, &mut ObjectIds::default());
         }
+        if let (Some(t0), Some(hdr), Some(lit)) = (t_start, t_hdr, t_lit) {
+            let total = t0.elapsed();
+            eprintln!(
+                "[load-timing] Area::load({module}): header={:.1}ms lighting={:.1}ms objects={:.1}ms total={:.1}ms",
+                hdr.as_secs_f64() * 1000.0,
+                (lit - hdr).as_secs_f64() * 1000.0,
+                (total - lit).as_secs_f64() * 1000.0,
+                total.as_secs_f64() * 1000.0,
+            );
+        }
         Ok(area)
     }
 
@@ -392,6 +496,9 @@ impl Area {
         };
         if self.name.eq_ignore_ascii_case("207tel") {
             tsl_sim::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
+        }
+        if self.name.eq_ignore_ascii_case("261tel") {
+            tsl_sim::polar_vision::append_polar_vision_walkmesh(&mut walkmesh);
         }
         if self.name.eq_ignore_ascii_case("003ebo") {
             tsl_sim::telos_ambush::append_exchange_cargo_walkmesh(&mut walkmesh);
@@ -614,8 +721,40 @@ fn wielded(res: &mut Resources, c: &Creature) -> Vec<Wielded> {
 }
 
 /// The rules' tables tsl-world's loaders read, from the resources (CClientOptions +4: 1 = Normal).
+/// Reuses a single `ArchiveReader` across the ~20 `.2da` reads and caches immutable `.2da` byte
+/// payloads keyed by exact `(path, offset, size)` so repeated `Area::load` / `play` calls avoid
+/// reopening `2da.bif` dozens of times.
 pub fn world_rules(res: &Resources) -> TableSet {
-    TableSet::load(1, |name| res.read(name, "2da").ok().flatten())
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, u64, Option<u32>), Arc<Vec<u8>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let rt = crate::resources::restype("2da");
+    let mut reader = crate::resources::ArchiveReader::new();
+    TableSet::load(1, |name| {
+        let Some(loc) = res.resman.locate(name, rt) else {
+            return res.read(name, "2da").ok().flatten();
+        };
+        let key = (loc.path.clone(), loc.offset, loc.size);
+        if let Ok(guard) = cache.lock()
+            && let Some(hit) = guard.get(&key)
+        {
+            return Some((**hit).clone());
+        }
+        let bytes = reader.read_location(&loc).ok()?;
+        // Only cache packed archive entries (size = Some) so live loose override edits stay fresh.
+        if loc.size.is_some()
+            && let Ok(mut guard) = cache.lock()
+        {
+            if guard.len() > 256 {
+                guard.clear();
+            }
+            guard.insert(key, Arc::new(bytes.clone()));
+        }
+        Some(bytes)
+    })
 }
 
 /// An object's name for messages: its template, else its tag.
@@ -661,7 +800,7 @@ fn placeable_model(res: &mut Resources, appearance: u32) -> Result<String> {
 }
 
 /// doortypes.2da "model" when `appearance` != 0 (None if VisibleModel == 0), else genericdoors.2da "modelname".
-fn door_model(res: &mut Resources, appearance: u8, generic_type: u8) -> Result<Option<String>> {
+pub(crate) fn door_model(res: &mut Resources, appearance: u8, generic_type: u8) -> Result<Option<String>> {
     if appearance != 0 {
         if let Some(table) = res.table("doortypes") {
             let row = appearance as usize;

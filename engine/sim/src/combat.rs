@@ -679,6 +679,9 @@ fn died(runner: &mut Runner, id: u32, creator: u32, observer: &mut dyn Observer)
     if crate::phase_c::try_handle_boss_defeat(runner, id) {
         return;
     }
+    if crate::polar_vision::try_abort_vision_on_exile_ko(runner, id) {
+        return;
+    }
     crate::phase_b::on_creature_defeated(runner, id);
     let applied = with_view(runner, observer, |v| {
         let effect = v.build_effect(tsl_combat::NewEffect::new(tsl_combat::effect_type::DEATH, creator).int(1, 1))?;
@@ -1164,11 +1167,33 @@ pub fn clear_action(runner: &mut Runner, id: u32, kind: u16, head: bool) {
 /// RunActions on a creature with no actions: its attack targets forgotten (tsl-combat's
 /// `round::forget_targets_when_idle`).
 pub fn idle(runner: &mut Runner, id: u32) {
-    if !enabled() || runner.creature_of(id).is_none() {
+    if !enabled() {
         return;
     }
-    let fields = [creature_field::LAST_ATTACK_TARGET, creature_field::ATTACK_TARGET, creature_field::SECOND_TARGET, creature_field::FIELD_56C];
-    if fields.iter().all(|f| field(runner, id, *f) == INVALID) {
+    let Some(c) = runner.creature_of(id) else {
+        return;
+    };
+    let fields = [
+        creature_field::LAST_ATTACK_TARGET,
+        creature_field::ATTACK_TARGET,
+        creature_field::SECOND_TARGET,
+        creature_field::FIELD_56C,
+    ];
+    // Match `RulesView::creature_field`'s exact fallback (`c.data.field(offset, 4)`, which returns
+    // `INVALID` for unset target fields per `creature_new.rs`): previously `combat::field` returned
+    // `0 != INVALID`, causing every idle creature in the area to build a full-area `RulesView`
+    // (`with_view`) every single frame just to perform a no-op!
+    let all_invalid = fields.iter().all(|f| {
+        let v = c
+            .data
+            .combat_round
+            .creature_fields
+            .iter()
+            .find(|x| x.0 == f.0)
+            .map_or_else(|| c.data.field(f.0, 4), |x| x.1);
+        v == INVALID
+    });
+    if all_invalid {
         return;
     }
     trace(|| format!("{id:#x} idle: targets forgotten"));
@@ -1245,6 +1270,72 @@ pub fn tick(runner: &mut Runner, id: u32, elapsed: u32, observer: &mut dyn Obser
     }
 }
 
+/// Clears stale party-member combat actions targeting dead, dying, or non-hostile creatures when
+/// a conversation/cutscene begins (`gui_state: 0 -> 1`), so companions (e.g. during Batu Rem's
+/// post-fight `201tel` cutscene) never keep attacking corpses or plot-surrendered NPCs.
+pub fn halt_stale_party_combat_for_dialog(runner: &mut Runner) {
+    let party: Vec<u32> = runner.server.party.creatures.clone();
+    for id in party {
+        let Some(cr) = runner.creature_of(id) else { continue };
+        let my_faction = cr.data.stats.faction;
+        let stale_targets: Vec<u32> = cr
+            .data
+            .combat_round
+            .actions
+            .iter()
+            .map(|a| a.target)
+            .filter(|&target| target_is_stale_for_dialog(runner, my_faction, target))
+            .collect();
+        if stale_targets.is_empty() {
+            continue;
+        }
+        let mut emptied = false;
+        if let Some(area) = runner.server.area.as_mut()
+            && let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(id))
+        {
+            c.data.combat_round.actions.retain(|a| !stale_targets.contains(&a.target));
+            emptied = c.data.combat_round.actions.is_empty();
+            if emptied {
+                c.data.combat_round.set(0xa84, 4, 0);
+                c.data.combat_round.set(0xaa8, 4, 0);
+            }
+        }
+        if emptied {
+            if runner.server.state(id).is_some() {
+                runner
+                    .server
+                    .state_mut(id)
+                    .actions
+                    .nodes
+                    .retain(|n| n.kind != kind::COMBAT && n.kind != u32::from(round::ACTION_ATTACK));
+            }
+            set_field(runner, id, creature_field::IN_COMBAT, 0);
+            lock_orientation(runner, id, INVALID, 1);
+        }
+    }
+}
+
+fn target_is_stale_for_dialog(runner: &Runner, my_faction: u32, target: u32) -> bool {
+    if target == INVALID || target == 0 {
+        return true;
+    }
+    if runner.dead_or_dying(target) {
+        return true;
+    }
+    if let Some(t) = runner.creature_of(target) {
+        let hp = t.data.object.current_hit_points();
+        if hp <= 0 || t.data.effect_fields.ai_state == 0 || (t.data.object.min_one_hp != 0 && hp <= 1) {
+            return true;
+        }
+        let tf = t.data.stats.faction;
+        // Player/friendly/neutral/commoner factions (0, 2, 4, 5, 6, 7) are non-hostile to party!
+        if tf == my_faction || matches!(tf, 0 | 2 | 4 | 5 | 6 | 7) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The combat action (0x3f) at the queue's head: AIActionCombat (tsl-combat's
 /// `heads::ai_action_combat`, the whole function; its write of the node's first word kept).
 pub fn combat_action(runner: &mut Runner, id: u32, node: &mut Node, observer: &mut dyn Observer) -> Outcome {
@@ -1253,6 +1344,21 @@ pub fn combat_action(runner: &mut Runner, id: u32, node: &mut Node, observer: &m
     }
     if runner.creature_of(id).is_none() {
         return Outcome::Failed;
+    }
+    if runner.server.dialogue.gui_state != 0 && runner.party_member(id) {
+        let my_faction = runner.creature_of(id).map_or(2, |c| c.data.stats.faction);
+        let all_stale = runner.creature_of(id).is_some_and(|c| {
+            !c.data.combat_round.actions.is_empty()
+                && c.data
+                    .combat_round
+                    .actions
+                    .iter()
+                    .all(|a| target_is_stale_for_dialog(runner, my_faction, a.target))
+        });
+        if all_stale {
+            halt_stale_party_combat_for_dialog(runner);
+            return Outcome::Complete;
+        }
     }
     if waits_for_the_game(runner, id) {
         return Outcome::InProgress;
@@ -2370,5 +2476,77 @@ mod tests {
         }
         let (pb, pa) = apply_redeemed_damage(&mut runner, pc, boss, 500);
         assert_eq!((pb, pa), (80, 80), "Plot-flagged creature must take 0 HP loss");
+    }
+
+    #[test]
+    fn companion_combat_against_dead_or_surrendered_target_halts_when_dialog_starts() {
+        let mut runner = Runner::new(
+            crate::server::Server::blank_for_test(),
+            tsl_nwscript::nss::Definitions { functions: Vec::new(), constants: Vec::new(), engine_types: Vec::new() },
+        );
+        runner.server.rules.rule_tables = Some(tsl_world::tables::RuleTables::load(|_| None));
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        let companion = 0x8000_2001u32;
+        let batu = 0x8000_2002u32;
+
+        let mut comp_c = tsl_world::Creature::new(ObjectId(companion));
+        comp_c.object.area = ObjectId(1);
+        comp_c.object.max_hp = 80;
+        comp_c.object.current_hp = 80;
+        comp_c.party_member = 1;
+        comp_c.stats.faction = 2;
+        comp_c.combat_round.set(0xa84, 4, 1);
+        comp_c.combat_round.actions.push_back(tsl_world::round::RoundAction {
+            target: batu,
+            ..Default::default()
+        });
+        area.list.push(ObjectId(companion));
+        area.objects.insert(
+            ObjectId(companion),
+            Thing::Creature(Box::new(crate::area::Creature {
+                data: comp_c,
+                pathfind: tsl_walkmesh::Walker::new(companion, 0.4, 0.4, 1.4),
+            })),
+        );
+
+        let mut batu_c = tsl_world::Creature::new(ObjectId(batu));
+        batu_c.object.area = ObjectId(1);
+        batu_c.object.max_hp = 60;
+        batu_c.object.current_hp = 0; // defeated / dead before post-fight cutscene
+        batu_c.effect_fields.ai_state = 0;
+        batu_c.stats.faction = 1;
+        area.list.push(ObjectId(batu));
+        area.objects.insert(
+            ObjectId(batu),
+            Thing::Creature(Box::new(crate::area::Creature {
+                data: batu_c,
+                pathfind: tsl_walkmesh::Walker::new(batu, 0.4, 0.4, 1.4),
+            })),
+        );
+
+        runner.server.area = Some(area);
+        runner.server.party.creatures.push(companion);
+        runner.server.party.client_slots.push(companion);
+        runner.queue_mut(companion).add_to_front(kind::COMBAT, GROUP_NEW, vec![Param::Int(1)]);
+        set_field(&mut runner, companion, creature_field::IN_COMBAT, 1);
+
+        // Entering a dialogue/cutscene (0 -> 1) must immediately halt the companion's stale attack!
+        crate::dialogue::set_gui_state(&mut runner, 1, "test Batu Rem dialog".into());
+        assert!(!in_combat(&runner, companion), "companion IN_COMBAT must clear on dialog start");
+        assert!(
+            runner.creature_of(companion).unwrap().data.combat_round.actions.is_empty(),
+            "stale combat_round action targeting dead Batu Rem must be cleared"
+        );
+        assert!(
+            !runner.server.state(companion).unwrap().actions.has(kind::COMBAT),
+            "stale COMBAT queue action must be cleared on dialog start"
+        );
     }
 }

@@ -1,7 +1,8 @@
 //! Project Redemption — Expansion Phase C:
 //!
-//! 1. **Tactical Savant — INT-to-Combat Plot Beat (`PR_INT_COMBAT`)** (`106per`, `003ebo`):
-//!    Interactive **Mandalorian Wars Tactical Holoprojector** (`pr_tact_holo.glb`) that unlocks
+//! 1. **Tactical Savant — INT-to-Combat Plot Beat (`PR_INT_COMBAT`)** (`003ebo`):
+//!    Interactive **Mandalorian Wars Tactical Holoprojector** (`pr_tact_holo.glb`) aboard the
+//!    Ebon Hawk that unlocks
 //!    `PR_INT_COMBAT = 1`, adding `+max(0, INT_mod)` to Attack Roll & Combat Damage and
 //!    `+ceil(INT_mod / 2)` to Defense/AC in BOTH Classic d20 and Redeemed Action Combat, plus a
 //!    live Disturbance Trail & Unknown Regions Astrogation tracker aboard the Ebon Hawk.
@@ -186,8 +187,6 @@ const APP_DARK_JEDI_M1: u16 = 379;     // Dark_Jedi_Master_01 (modeltype=F)
 const APP_SITH_EMPEROR: u16 = 562;     // Dark_Jedi_Hi_Male_01 (imposing dark-robed Sith Master!)
 const APP_SITH_ASSASSIN: u16 = 459;    // Sith_Assassin_01 (modeltype=B, head=1!)
 
-const PER_HANGAR_Z: f32 = 0.8569;
-const EBO_HOLD_Z: f32 = 1.8000;
 const DAN_RIFT_Z: f32 = 1.8691;
 const DAN_GUARD_Z: f32 = 1.4983;
 const NAR_RIFT_Z: f32 = 9.6657;
@@ -206,16 +205,6 @@ pub fn is_phase_c_module(module: &str) -> bool {
 
 pub fn module_lights(module: &str) -> Vec<PhaseALight> {
     match module.to_ascii_lowercase().as_str() {
-        "106per" => vec![PhaseALight {
-            position: [15.5, -11.5, PER_HANGAR_Z + 2.0],
-            colour: [0.24, 0.86, 1.0],
-            radius: 7.5,
-        }],
-        "003ebo" => vec![PhaseALight {
-            position: [44.2, 43.2, EBO_HOLD_Z + 1.9],
-            colour: [0.28, 0.86, 1.0],
-            radius: 6.5,
-        }],
         "605dan" => vec![PhaseALight {
             position: [168.0, 70.0, DAN_RIFT_Z + 2.2],
             colour: [0.76, 0.28, 1.0],
@@ -360,6 +349,82 @@ fn shift_alignment(runner: &mut Runner, owner: u32, align_const: i32, amount: i3
 fn add_undivided(runner: &mut Runner, delta: u8) {
     let cur = get_global(runner, GLOBAL_UNDIVIDED_PTS);
     set_global(runner, GLOBAL_UNDIVIDED_PTS, cur.saturating_add(delta));
+}
+
+fn grant_ability_delta(runner: &mut Runner, target: u32, nw_attr: usize, delta: i32) {
+    // NWScript ABILITY_* order (STR=0, DEX=1, CON=2, INT=3, WIS=4, CHA=5)
+    // maps to tsl-world `stats.abilities` order (Str=0, Dex=1, Int=2, Wis=3, Con=4, Cha=5).
+    const ABILITY_MAP: [usize; 6] = [0, 1, 4, 2, 3, 5];
+    let Some(&slot) = ABILITY_MAP.get(nw_attr) else {
+        return;
+    };
+    if let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(target)))
+    {
+        let cur = i32::from(c.data.stats.abilities[slot]);
+        let next = cur.saturating_add(delta).clamp(1, 255) as u8;
+        c.data.stats.abilities[slot] = next;
+        c.data.stats.rules.ability_modifiers[nw_attr] =
+            (i32::from(next) - 10).div_euclid(2) as i8;
+    }
+}
+
+fn grant_bonus_force_points(runner: &mut Runner, target: u32, bonus_fp: u16) {
+    if bonus_fp == 0 {
+        return;
+    }
+    if let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(target)))
+    {
+        c.data.bonus_force_points = c.data.bonus_force_points.saturating_add(u32::from(bonus_fp));
+        c.data.stats.rules.current_force_points = c
+            .data
+            .stats
+            .rules
+            .current_force_points
+            .saturating_add(bonus_fp as i16);
+    }
+}
+
+/// Applies the one-time Dxun Freedon Nadd Tomb-style Force Nexus trial blessing on Nar Shaddaa's
+/// Dromund Kaas rift (`301nar`):
+/// - **Bask in the Dark Side (`DIST_RESOLVED_DS`):** extra +10 Dark Side shift (+20 total),
+///   `+1 STR`, `+1 CHA`, and `+20` permanent bonus Force Points.
+/// - **Rise Above It (`DIST_RESOLVED_LS`):** extra +10 Light Side shift (+20 total),
+///   `+2 WIS`, and `+20` permanent bonus Force Points.
+/// - **Undivided (`DIST_RESOLVED_UNDIVIDED`):** `+1 WIS`, `+1 CON`, and `+15` bonus Force Points.
+fn apply_nar_nexus_trial_reward(runner: &mut Runner, owner: u32, code: u8) {
+    let Some(exile) = crate::disturbances::exile_pc(runner) else {
+        return;
+    };
+    match code {
+        DIST_RESOLVED_DS => {
+            shift_alignment(runner, owner, ALIGN_DARK, 10);
+            grant_ability_delta(runner, exile, 0, 1); // STR +1
+            grant_ability_delta(runner, exile, 5, 1); // CHA +1
+            grant_bonus_force_points(runner, exile, 20);
+            println!("phase_c: Dromund Kaas Force Nexus (Bask in the Dark Side): +20 DS, +1 STR, +1 CHA, +20 Max FP");
+        }
+        DIST_RESOLVED_LS => {
+            shift_alignment(runner, owner, ALIGN_LIGHT, 10);
+            grant_ability_delta(runner, exile, 4, 2); // WIS +2
+            grant_bonus_force_points(runner, exile, 20);
+            println!("phase_c: Dromund Kaas Force Nexus (Rise Above It): +20 LS, +2 WIS, +20 Max FP");
+        }
+        DIST_RESOLVED_UNDIVIDED => {
+            grant_ability_delta(runner, exile, 4, 1); // WIS +1
+            grant_ability_delta(runner, exile, 2, 1); // CON +1
+            grant_bonus_force_points(runner, exile, 15);
+            println!("phase_c: Dromund Kaas Force Nexus (Undivided): +1 WIS, +1 CON, +15 Max FP");
+        }
+        _ => {}
+    }
 }
 
 fn set_creature_faction(runner: &mut Runner, id: u32, faction: u32) {
@@ -648,26 +713,44 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
 
-        // Disturbance #3: Nar Shaddaa (`301nar`)
+        // Disturbance #3: Nar Shaddaa (`301nar`) — Dromund Kaas Lore & Force Nexus Trial
         S_NAR_DONE => Some(Some(i32::from(
             get_global(runner, GLOBAL_DISTURB_301NAR) >= DIST_RESOLVED_COMBAT,
         ))),
         S_NAR_LS => {
-            resolve_planetary_disturbance(runner, GLOBAL_DISTURB_301NAR, TAG_GUARD_NAR, DIST_RESOLVED_LS, owner);
+            if resolve_planetary_disturbance(
+                runner,
+                GLOBAL_DISTURB_301NAR,
+                TAG_GUARD_NAR,
+                DIST_RESOLVED_LS,
+                owner,
+            ) {
+                apply_nar_nexus_trial_reward(runner, owner, DIST_RESOLVED_LS);
+            }
             Some(None)
         }
         S_NAR_DS => {
-            resolve_planetary_disturbance(runner, GLOBAL_DISTURB_301NAR, TAG_GUARD_NAR, DIST_RESOLVED_DS, owner);
+            if resolve_planetary_disturbance(
+                runner,
+                GLOBAL_DISTURB_301NAR,
+                TAG_GUARD_NAR,
+                DIST_RESOLVED_DS,
+                owner,
+            ) {
+                apply_nar_nexus_trial_reward(runner, owner, DIST_RESOLVED_DS);
+            }
             Some(None)
         }
         S_NAR_UND => {
-            resolve_planetary_disturbance(
+            if resolve_planetary_disturbance(
                 runner,
                 GLOBAL_DISTURB_301NAR,
                 TAG_GUARD_NAR,
                 DIST_RESOLVED_UNDIVIDED,
                 owner,
-            );
+            ) {
+                apply_nar_nexus_trial_reward(runner, owner, DIST_RESOLVED_UNDIVIDED);
+            }
             Some(None)
         }
         S_NAR_FIGHT => {
@@ -1045,40 +1128,64 @@ pub fn register_dialogues(runner: &mut Runner) {
     d.register_custom_dlg(DLG_EMP_THRONE, build_emperor_throne_dlg());
 }
 
+/// Removes legacy Phase C placeables matching any of `tags` or `resrefs` from the active area
+/// (used on `106per` so pre-existing saves automatically drop the removed Hangar holoprojector).
+fn purge_legacy_placeables(runner: &mut Runner, tags: &[&[u8]], resrefs: &[&str]) -> usize {
+    let ids: Vec<ObjectId> = runner
+        .server
+        .area
+        .as_ref()
+        .map(|area| {
+            area.list
+                .iter()
+                .copied()
+                .filter(|&oid| match area.get(oid) {
+                    Some(Thing::Placeable(p)) => {
+                        let tpl_bytes = p.template.split(|&b| b == 0).next().unwrap_or(&[]);
+                        tags.iter().any(|want| p.object.tag.eq_ignore_ascii_case(want))
+                            || resrefs.iter().any(|want| tpl_bytes.eq_ignore_ascii_case(want.as_bytes()))
+                    }
+                    _ => false,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let count = ids.len();
+    if count == 0 {
+        return 0;
+    }
+    if let Some(area) = runner.server.area.as_mut() {
+        for oid in &ids {
+            area.remove_static_box(*oid);
+            area.walkmeshes.remove(oid);
+            area.objects.remove(oid);
+            area.list.retain(|x| x != oid);
+        }
+    }
+    for oid in ids {
+        runner.server.module.tags.remove(oid.0);
+        runner.server.ai.remove(oid.0);
+        runner.server.states.remove(&oid.0);
+        runner.server.dialogue.objects.remove(&oid.0);
+    }
+    count
+}
+
 pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let module = active_module_lower(runner);
     let _ = crate::phase_d::discover_missions_for_module(runner, &module);
+    // Retro-grant Exile's permanent +5 Max FP once on existing saves that already resolved 106per.
+    let _ = crate::disturbances::ensure_peragus_retro_fp_grant(runner);
     if !is_phase_c_module(&module) {
         return 0;
     }
     register_dialogues(runner);
     let mut added = 0;
     match module.as_str() {
-        "106per" => {
-            let (_, a) = spawn_placeable(
-                runner,
-                TAG_TACT_HOLO,
-                TPL_TACT_HOLO,
-                "Mandalorian Wars Tactical Holoprojector",
-                DLG_TACT_HOLO,
-                S_OBJ_TACT_USE,
-                [15.5, -11.5, PER_HANGAR_Z],
-                0.45,
-            );
-            added += usize::from(a);
-        }
-        "003ebo" => {
-            let (_, a) = spawn_placeable(
-                runner,
-                TAG_TACT_HOLO,
-                TPL_TACT_HOLO,
-                "Mandalorian Wars Tactical Holoprojector",
-                DLG_TACT_HOLO,
-                S_OBJ_TACT_USE,
-                [44.2, 43.2, EBO_HOLD_Z],
-                -2.35,
-            );
-            added += usize::from(a);
+        "106per" | "003ebo" => {
+            // Keep both the Peragus Hangar Bay and the Ebon Hawk interior strictly clean of custom
+            // terminals: purge any Mandalorian Wars Tactical Holoprojector baked into legacy saves.
+            let _ = purge_legacy_placeables(runner, &[TAG_TACT_HOLO], &[TPL_TACT_HOLO]);
         }
         "605dan" => {
             let (_, a) = spawn_placeable(
@@ -1508,39 +1615,67 @@ pub fn build_dan_guard_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_DAN_DONE), rlink(1)], entries, replies)
 }
 
-/// 3. Nar Shaddaa Force Disturbance Rift (`pr_rift_nar`, `301nar`) — Dromund Kaas & the True Sith Empire.
+/// 3. Nar Shaddaa Force Disturbance Rift (`pr_rift_nar`, `301nar`) — Dromund Kaas Lore &
+///    Dxun Freedon Nadd Tomb-style Force Nexus Trial.
 pub fn build_nar_rift_dlg() -> Dlg {
     let entries = vec![
+        // E0: already resolved
         voiced_entry(
-            "The veil lifts from the Smuggler's Moon. The hidden capital of Dromund Kaas takes shape in the uncharted dark.",
+            "The veil has lifted from the Smuggler's Moon. The coordinates to Dromund Kaas--storm-shrouded seat of the True Sith Empire beyond the Outer Rim--remain etched in your memory.",
             "pr_d_nar_res",
             "",
             vec![rlink(4)],
         ),
+        // E1: opening vision
         voiced_entry(
             "Beyond the dead hyperlanes, we did not find scattered exiles. Beneath endless lightning on Dromund Kaas stood the True Sith Empire--a hidden civilization rebuilt in silence since the Great Hyperspace War, waiting for the Republic to rot.",
             "pr_d_nar_int",
             "",
             vec![rlink(0), rlink(1), rlink(2), rlink(3), rlink(4)],
         ),
+        // E2: Dromund Kaas history (Great Hyperspace War exodus, Naga Sadow, Kaas City, Dark Temple)
         voiced_entry(
-            "The veil lifts from the Smuggler's Moon. The hidden capital of Dromund Kaas takes shape in the uncharted dark.",
-            "pr_d_nar_res",
-            S_NAR_LS,
-            vec![rlink(4)],
+            "When Naga Sadow's armada shattered at Korriban and the Republic purged the old Sith worlds, a remnant of Purebloods and Sith Lords fled beyond the Outer Rim on a twenty-year blind exodus. They settled the forgotten jungle world of Dromund Kaas, where dark sorcery tore the atmosphere into a perpetual tempest of Force lightning. For a thousand years they raised Kaas City and the Dark Temple from storm-drenched stone, forging an imperial war machine in absolute secrecy.",
+            "pr_d_nar_int",
+            "",
+            vec![rlink(1), rlink(2), rlink(3), rlink(4)],
         ),
+        // E3: The Emperor's Web (Nathema, Dark Council, Mandalorian Wars, Revan & Malak)
         voiced_entry(
-            "The veil lifts from the Smuggler's Moon. The hidden capital of Dromund Kaas takes shape in the uncharted dark.",
+            "At the heart of Dromund Kaas sits an immortal Sith Emperor who has reigned since the ashes of Nathema, ruling through a Dark Council of twelve Lords. He did not strike the Republic head-on; his whispers bent the Mandalorians into invading the Outer Rim as a probe of Jedi strength, and that same dark current drew Revan and Malak past Malachor V straight into his citadel. Every ruin since the Mandalorian Wars has been the prelude to his return.",
+            "pr_d_nar_int",
+            "",
+            vec![rlink(0), rlink(2), rlink(3), rlink(4)],
+        ),
+        // E4: Dxun Freedon Nadd Tomb-style Force Nexus Trial (Bask in the Dark Side vs Rise Above It)
+        voiced_entry(
+            "As the echo deepens, the rift swells into a living dark side nexus--the same suffocating storm-pressure that crowns the Dark Temple on Dromund Kaas and haunted the tomb of Freedon Nadd on Dxun. Raw Sith power surges against your senses, offering to drown every doubt in lightning and fury if you only surrender and bask in it... or you can stand unbowed in the tempest and rise above its corruption.",
+            "pr_d_nar_int",
+            "",
+            vec![rlink(5), rlink(6), rlink(7), rlink(3), rlink(4)],
+        ),
+        // E5: Dark Side resolution — Bask in the Dark Side
+        voiced_entry(
+            "You open yourself fully to the storm-tainted nexus and bask in the dark side. Violet static courses through your veins as the legacy of Dromund Kaas floods your spirit--sharpening your ferocity (+1 STR, +1 CHA) and swelling your command of the Force (+20 Max FP). The veil lifts from the Smuggler's Moon, and the hidden capital of the True Sith burns in your mind like a throne waiting to be seized.",
             "pr_d_nar_res",
             S_NAR_DS,
             vec![rlink(4)],
         ),
+        // E6: Light Side resolution — Rise Above It
         voiced_entry(
-            "The veil lifts from the Smuggler's Moon. The hidden capital of Dromund Kaas takes shape in the uncharted dark.",
+            "You stand unmoved as the dark tempest breaks harmlessly against your resolve, rising above the nexus rather than yielding to its hunger. Refusing the Emperor's siren call leaves your mind crystalline and unclouded (+2 WIS, +20 Max FP). The veil lifts from the Smuggler's Moon, revealing Dromund Kaas not as a temptation, but as a coming darkness the Republic must be warned against.",
+            "pr_d_nar_res",
+            S_NAR_LS,
+            vec![rlink(4)],
+        ),
+        // E7: Undivided resolution
+        voiced_entry(
+            "You breathe through the lightning without craving its fire or fearing its shadow, meeting the nexus in Malachor's stillness (+1 WIS, +1 CON, +15 Max FP). The echo settles into quiet clarity, fixing the dead hyperlanes to Dromund Kaas in memory while leaving your will entirely your own.",
             "pr_d_nar_res",
             S_NAR_UND,
             vec![rlink(4)],
         ),
+        // E8: Challenge the Imperial Shadow
         voiced_entry(
             "The Dark Council has watched the Outer Rim bleed for a thousand years. No Jedi remnant leaves Nar Shaddaa with the coordinates to Dromund Kaas!",
             "pr_d_nar_shd",
@@ -1549,11 +1684,50 @@ pub fn build_nar_rift_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Light Side] Pierce the imperial shadow and carry warning of Dromund Kaas to the Republic.", "", vec![rlink(2)]),
-        reply_node("[Dark Side] Drink in the memory of Dromund Kaas--an empire waiting for a worthy ruler.", "", vec![rlink(3)]),
-        reply_node("[Undivided] Record the coordinates of the True Sith without dread or desire.", "", vec![rlink(4)]),
-        reply_node("[Challenge] Confront the Dromund Imperial Shadow in battle!", "", vec![rlink(5)]),
+        // R0
+        reply_node(
+            "[Lore: Dromund Kaas] Tell me more of this hidden world--how did the True Sith survive the Great Hyperspace War?",
+            "",
+            vec![rlink(2)],
+        ),
+        // R1
+        reply_node(
+            "[Lore: The Emperor's Web] What power rules beneath those storms--and how does it touch the Mandalorian Wars?",
+            "",
+            vec![rlink(3)],
+        ),
+        // R2
+        reply_node(
+            "[Force Nexus Trial] Step into the Dromund Kaas Force nexus pouring through the rift.",
+            "",
+            vec![rlink(4)],
+        ),
+        // R3
+        reply_node(
+            "[Challenge] Confront the Dromund Imperial Shadow in battle!",
+            "",
+            vec![rlink(8)],
+        ),
+        // R4
         reply_node("[Step back from the Force Disturbance Rift]", "", vec![]),
+        // R5
+        reply_node(
+            "[Dark Side] Bask in the dark side nexus--drink in Dromund Kaas's storm and claim its raw power!",
+            "",
+            vec![rlink(5)],
+        ),
+        // R6
+        reply_node(
+            "[Light Side] Rise above the dark side nexus--reject the Emperor's storm and anchor yourself in the Light.",
+            "",
+            vec![rlink(6)],
+        ),
+        // R7
+        reply_node(
+            "[Undivided] Neither kneel to the storm nor flee it--record the coordinates to Dromund Kaas in silence.",
+            "",
+            vec![rlink(7)],
+        ),
     ];
     wrap_dlg(vec![link(0, S_NAR_DONE), rlink(1)], entries, replies)
 }
@@ -1973,7 +2147,7 @@ mod tests {
     #[test]
     fn tactical_holo_dialogue_is_voiced_and_unlocks_int_combat() {
         let mut r = make_runner("003ebo", 16);
-        assert_eq!(ensure_module_spawns(&mut r), 1);
+        assert_eq!(ensure_module_spawns(&mut r), 0);
         assert!(!is_int_combat_unlocked(&r));
         assert_eq!(run_custom_dialogue_script(&mut r, S_INT_CHK_12, 0), Some(Some(1)));
         let _ = run_custom_dialogue_script(&mut r, S_INT_UNLOCK, 0);
@@ -2026,6 +2200,49 @@ mod tests {
     }
 
     #[test]
+    fn peragus_hangar_and_ebon_hawk_omit_and_purge_legacy_tactical_holoprojector() {
+        let has_holo = |r: &Runner| {
+            r.server.area.as_ref().unwrap().list.iter().any(|&oid| {
+                matches!(
+                    r.server.area.as_ref().unwrap().get(oid),
+                    Some(Thing::Placeable(p))
+                        if p.object.tag.eq_ignore_ascii_case(TAG_TACT_HOLO)
+                            || p.template
+                                .split(|&b| b == 0)
+                                .next()
+                                .unwrap_or(&[])
+                                .eq_ignore_ascii_case(TPL_TACT_HOLO.as_bytes())
+                )
+            })
+        };
+        for (module, legacy_pos) in [
+            ("106per", [15.5, -11.5, 0.8569]),
+            ("003ebo", [44.2, 43.2, 1.8000]),
+        ] {
+            let mut r = make_runner(module, 14);
+            assert!(module_lights(module).is_empty(), "{module} must emit no holoprojector light");
+            assert_eq!(ensure_module_spawns(&mut r), 0);
+            assert!(!has_holo(&r), "{module} must not spawn pr_tact_holo");
+
+            // Legacy save containing baked TAG_TACT_HOLO / TPL_TACT_HOLO is purged cleanly on load.
+            let (_, spawned_legacy) = spawn_placeable(
+                &mut r,
+                TAG_TACT_HOLO,
+                TPL_TACT_HOLO,
+                "Mandalorian Wars Tactical Holoprojector",
+                DLG_TACT_HOLO,
+                S_OBJ_TACT_USE,
+                legacy_pos,
+                0.45,
+            );
+            assert!(spawned_legacy);
+            assert!(has_holo(&r));
+            assert_eq!(ensure_module_spawns(&mut r), 0);
+            assert!(!has_holo(&r), "legacy pr_tact_holo in {module} must be purged on load");
+        }
+    }
+
+    #[test]
     fn live_phase_c_entities_spawn_grounded_across_all_seven_modules() {
         let game = std::path::PathBuf::from(
             r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
@@ -2041,6 +2258,11 @@ mod tests {
                 set_global(&mut runner, GLOBAL_KREIA_DEFEATED, 1);
             }
             let spawned = ensure_module_spawns(&mut runner);
+            if matches!(module, "106per" | "003ebo") {
+                assert_eq!(spawned, 0, "{module} must not spawn pr_tact_holo");
+                assert!(module_lights(module).is_empty());
+                continue;
+            }
             assert!(spawned >= 1, "{module}: expected Phase C entities to spawn");
             let area = runner.server.area.as_ref().unwrap();
             let mut checked = 0usize;
@@ -2070,5 +2292,72 @@ mod tests {
             }
             assert!(checked >= 1, "{module}: no pr_* entities checked");
         }
+    }
+
+    #[test]
+    fn nar_rift_dromund_kaas_lore_and_force_nexus_trial() {
+        let dlg = build_nar_rift_dlg();
+        let all_entry_text: String = dlg
+            .entries
+            .iter()
+            .map(|e| String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let all_reply_text: String = dlg
+            .replies
+            .iter()
+            .map(|r| String::from_utf8_lossy(&r.text.as_ref().unwrap().strings[0].1).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Rich 3951 BBY Dromund Kaas lore coverage
+        for needle in [
+            "Dromund Kaas",
+            "Naga Sadow",
+            "Great Hyperspace War",
+            "Kaas City",
+            "Dark Temple",
+            "Nathema",
+            "Mandalorian",
+            "Revan and Malak",
+            "Freedon Nadd",
+        ] {
+            assert!(
+                all_entry_text.contains(needle),
+                "Nar Shaddaa rift dialogue missing expected Dromund Kaas lore: {needle}"
+            );
+        }
+        // Dxun-style Force Nexus choices: bask in the dark side OR rise above it
+        assert!(all_reply_text.contains("Bask in the dark side"));
+        assert!(all_reply_text.contains("Rise above the dark side"));
+
+        // Verify Bask in the Dark Side awards DS resolution + permanent STR/CHA/FP empowerment (once only).
+        let mut r_ds = make_runner("301nar", 14);
+        ensure_globals(&mut r_ds);
+        let exile_ds = crate::disturbances::exile_pc(&r_ds).unwrap();
+        let pre_str = r_ds.creature_of(exile_ds).unwrap().data.stats.abilities[0];
+        let pre_cha = r_ds.creature_of(exile_ds).unwrap().data.stats.abilities[5];
+        let pre_fp = r_ds.creature_of(exile_ds).unwrap().data.bonus_force_points;
+        let _ = run_custom_dialogue_script(&mut r_ds, S_NAR_DS, 0);
+        assert_eq!(get_global(&r_ds, GLOBAL_DISTURB_301NAR), DIST_RESOLVED_DS);
+        let c_ds = r_ds.creature_of(exile_ds).unwrap();
+        assert_eq!(c_ds.data.stats.abilities[0], pre_str + 1);
+        assert_eq!(c_ds.data.stats.abilities[5], pre_cha + 1);
+        assert_eq!(c_ds.data.bonus_force_points, pre_fp + 20);
+        // Idempotent on repeat trigger
+        let _ = run_custom_dialogue_script(&mut r_ds, S_NAR_DS, 0);
+        assert_eq!(r_ds.creature_of(exile_ds).unwrap().data.bonus_force_points, pre_fp + 20);
+
+        // Verify Rise Above It awards LS resolution + permanent WIS/FP empowerment.
+        let mut r_ls = make_runner("301nar", 14);
+        ensure_globals(&mut r_ls);
+        let exile_ls = crate::disturbances::exile_pc(&r_ls).unwrap();
+        let pre_wis = r_ls.creature_of(exile_ls).unwrap().data.stats.abilities[3];
+        let pre_fp_ls = r_ls.creature_of(exile_ls).unwrap().data.bonus_force_points;
+        let _ = run_custom_dialogue_script(&mut r_ls, S_NAR_LS, 0);
+        assert_eq!(get_global(&r_ls, GLOBAL_DISTURB_301NAR), DIST_RESOLVED_LS);
+        let c_ls = r_ls.creature_of(exile_ls).unwrap();
+        assert_eq!(c_ls.data.stats.abilities[3], pre_wis + 2);
+        assert_eq!(c_ls.data.bonus_force_points, pre_fp_ls + 20);
     }
 }

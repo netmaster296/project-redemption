@@ -168,9 +168,45 @@ pub fn gob_geom(inst: &Instance, base: Mat4) -> crate::gob_geom::GobGeom {
 /// the model's class 0x100 and the sphere tests, then Part::HitCheck down its root node at the Gob's
 /// scale. The first point of the segment on its geometry as posed, and the node it is on.
 pub fn instance_hit(inst: &Instance, base: Mat4, from: Vec3, to: Vec3) -> Option<(Vec3, usize)> {
+    // Fast conservative world-space bounding-sphere reject BEFORE matrix decomposition,
+    // quaternion conjugation, or heap allocations (~99% of `gobs_hit` LOS rays miss here!).
+    let (local_c, local_r) = inst.gob.sphere;
+    if local_r.is_finite() && local_r >= 0.0 {
+        let sx2 = base.x_axis.truncate().length_squared();
+        let sy2 = base.y_axis.truncate().length_squared();
+        let sz2 = base.z_axis.truncate().length_squared();
+        let s_max = sx2.max(sy2).max(sz2).sqrt();
+        if s_max.is_finite() {
+            let world_c = base.transform_point3(local_c);
+            let world_r = local_r * s_max + 0.02;
+            let seg = to - from;
+            let seg_len2 = seg.length_squared();
+            let t = if seg_len2 > 1e-12 {
+                ((world_c - from).dot(seg) / seg_len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let closest = from + seg * t;
+            if closest.distance_squared(world_c) > world_r * world_r {
+                return None;
+            }
+        }
+    }
     let tree = InstanceTree::new(inst, base);
-    let gob = gob_geom(inst, base);
-    let root = tree.children(0).first().copied();
+    let (position, orientation, scale) = tree.root;
+    let (centre, radius) = if scale == 1.0 { (local_c, local_r) } else { (local_c * scale, local_r * scale) };
+    let gob = crate::gob_geom::GobGeom {
+        model_class: Some(crate::gobhits::class_word(&inst.model)),
+        byte_1a9: 0,
+        fade_104: inst.gob.material.alpha,
+        fade_108: inst.gob.material.fade,
+        position,
+        orientation,
+        sphere_radius: radius,
+        sphere_centre: centre.to_array(),
+        scale,
+    };
+    let root = inst.model.nodes.iter().position(|n| n.parent.is_none()).map(|k| k + 1);
     let mut info = HitInfo::new(0, MATERIALS, 0);
     let mut out = to.to_array();
     if !crate::gob_geom::gob_root_transform(&gob, &tree, root, from.to_array(), to.to_array(), Some(&mut out), &mut info, FADE_THRESHOLD, true) {

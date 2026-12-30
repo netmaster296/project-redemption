@@ -344,7 +344,7 @@ impl Host<'_> {
             return push(vec![v]);
         }
         // The creature handlers over tsl-rules (creature_stats.rs) and perception's.
-        if let Some(answer) = crate::creature_stats::answer(self.runner, name, a) {
+        if let Some(answer) = crate::creature_stats::answer(self.runner, self.self_object, name, a) {
             return answer;
         }
         if let Some(answer) = crate::perception::answer(self.runner, name, self.self_object, a) {
@@ -814,8 +814,7 @@ impl Host<'_> {
             "GetSoloMode" => int_answer(self.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode) as i32),
             "GetInfluence" => {
                 let npc = int(a, 0)?;
-                let table = self.runner.server.party.table.as_ref();
-                int_answer(usize::try_from(npc).ok().and_then(|i| table?.influence.get(i).copied()).unwrap_or(0) as i32)
+                int_answer(crate::party_world::get_influence_value(self.runner, npc))
             }
             "GetItemPossessedBy" => {
                 let (id, tag) = (object(a, 0)?, tags::tag_arg(string(a, 1)?));

@@ -145,6 +145,8 @@ pub struct SimItems<'a> {
     /// When `true`, acquiring a credits item (`ItemType::CREDITS`) from a container/loot drop
     /// silently adds credits to the party without triggering a modal Status Summary popup.
     pub(crate) suppress_credits_summary: bool,
+    /// Display name of the most recently acquired item or Pazaak card for `notify_received`.
+    last_received_name: Option<Vec<u8>>,
     talk: Option<Option<Rc<TalkTable>>>,
 }
 
@@ -157,6 +159,7 @@ impl<'a> SimItems<'a> {
             set: std::collections::HashSet::new(),
             party_override: None,
             suppress_credits_summary: false,
+            last_received_name: None,
             talk: None,
         }
     }
@@ -400,8 +403,18 @@ impl World for SimItems<'_> {
             0x17 => 0x15,
             _ => 0,
         };
-        if let Some(count) = self.server().party.table.as_mut().and_then(|t| t.pazaak_cards.get_mut(slot)) {
-            *count = i64::from((*count as i32).wrapping_add(stack));
+        let card_name = self
+            .item_name(item)
+            .ok()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| pazaak_card_fallback_name(variation).as_bytes().to_vec());
+        if let Some(table) = self.server().party.table.as_mut() {
+            if table.pazaak_cards.len() < 23 {
+                table.pazaak_cards.resize(23, 0);
+            }
+            if let Some(count) = table.pazaak_cards.get_mut(slot) {
+                *count = i64::from((*count as i32).wrapping_add(stack));
+            }
         }
         let repo = tsl_items::acquire::item_repository(&*self, creature, true)?;
         let has_deck = {
@@ -417,6 +430,7 @@ impl World for SimItems<'_> {
                 self.delete_item(id);
             }
         }
+        self.last_received_name = Some(card_name);
         Ok(())
     }
 
@@ -633,9 +647,21 @@ impl World for SimItems<'_> {
         // the merge change nothing else).
         let mut theirs = self.item(new).cloned().ok_or(Left)?;
         let mut mine = self.item(existing).cloned().ok_or(Left)?;
+        let before = mine.stack_size;
         let merged = mine.merge(&mut theirs, &self.runner.server.rules).ok_or(Left)?;
         self.set_item_stack(existing, mine.stack_size);
         self.set_item_stack(new, theirs.stack_size);
+        // When CreateItemOnObject merges a stackable reward onto an existing party stack,
+        // `set_possessor` sees `prev_creature == new_creature` and skips `ITEM_ACQUIRED`
+        // feedback; capture the merged stack's name here so `notify_received` still surfaces
+        // the Status Summary "Items Received" notice (containers never call `notify_received`).
+        if mine.stack_size > before
+            && self.runner.server.party.items.iter().any(|i| i.object.id.0 == existing)
+            && let Ok(name) = self.item_name(existing)
+            && !name.is_empty()
+        {
+            self.last_received_name = Some(name);
+        }
         Ok(merged)
     }
 
@@ -740,7 +766,29 @@ impl World for SimItems<'_> {
         s.events.add_delta(&s.clock, 0, 0, caller, target, events::kind::SIGNAL_EVENT, Data::Script(event));
     }
 
-    fn feedback(&mut self, _creature: u32, _message: u32, _item: u32) {}
+    fn feedback(&mut self, creature: u32, message: u32, item: u32) {
+        if message == tsl_items::message::ITEM_ACQUIRED
+            && self.is_party_member(creature)
+            && let Ok(name) = self.item_name(item)
+            && !name.is_empty()
+        {
+            self.last_received_name = Some(name);
+        }
+    }
+
+    fn notify_received(&mut self, creature: u32) {
+        if !self.is_party_member(creature) {
+            return;
+        }
+        let Some(name) = self.last_received_name.take() else {
+            return;
+        };
+        if !name.is_empty() {
+            self.runner.server.summary_received.push(name);
+            // Status summary event::RECEIVED = 7
+            self.runner.server.summary_events.push((7, 0));
+        }
+    }
 
     fn client_destroy_item(&mut self, _holder: u32, _item: u32) {}
 
@@ -1028,6 +1076,36 @@ impl World for SimItems<'_> {
                 self.limbo.insert(item.object.id.0, item);
             }
         }
+    }
+}
+
+/// Fallback English name for a Pazaak card variation when `dialog.tlk` is unavailable (e.g. unit tests).
+pub(crate) fn pazaak_card_fallback_name(variation: u8) -> &'static str {
+    match variation {
+        1 => "Pazaak Card +1",
+        2 => "Pazaak Card +2",
+        3 => "Pazaak Card +3",
+        4 => "Pazaak Card +4",
+        5 => "Pazaak Card +5",
+        6 => "Pazaak Card +6",
+        7 => "Pazaak Card -1",
+        8 => "Pazaak Card -2",
+        9 => "Pazaak Card -3",
+        10 => "Pazaak Card -4",
+        11 => "Pazaak Card -5",
+        12 => "Pazaak Card -6",
+        13 => "Pazaak Card +/- 1",
+        14 => "Pazaak Card +/- 2",
+        15 => "Pazaak Card +/- 3",
+        16 => "Pazaak Card +/- 4",
+        17 => "Pazaak Card +/- 5",
+        18 => "Pazaak Card +/- 6",
+        19 => "Pazaak Card +/- 1/2",
+        20 => "Pazaak Card Double",
+        21 => "Pazaak Card Tiebreaker",
+        22 => "Pazaak Card Flip 2 & 4",
+        23 => "Pazaak Card Flip 3 & 6",
+        _ => "Pazaak Card",
     }
 }
 
@@ -1372,5 +1450,167 @@ mod fix4_tests {
         r.server.open_containers.insert(0x99);
         let _ = r.server.stash();
         assert!(r.server.open_containers.is_empty());
+    }
+
+    #[test]
+    fn stacked_create_item_on_object_still_emits_items_received_summary_notice() {
+        let Some((mut r, _)) = crate::test_world::new_game() else { return };
+        let leader = r.server.party.controlled_creature();
+        r.server.summary_events.clear();
+        r.server.summary_received.clear();
+
+        // First CreateItemOnObject("g_i_medeqpmnt01", leader, 1, 0): fresh or merged stack.
+        let args = [Value::String("g_i_medeqpmnt01".to_string()), Value::Object(leader), Value::Int(1), Value::Int(0)];
+        let first = create_item_on_object(&mut r, leader, &args);
+        assert!(matches!(first, Reply::Push(ref v) if matches!(v.first(), Some(Value::Object(id)) if *id != INVALID)), "first create failed: {first:?}");
+        assert!(r.server.summary_events.contains(&(7, 0)), "first create must emit RECEIVED event");
+        assert!(!r.server.summary_received.is_empty(), "first create must push item name");
+
+        // Clear notices, then grant the same stackable item a second time (merges onto existing stack!).
+        r.server.summary_events.clear();
+        r.server.summary_received.clear();
+        let before_stack: u32 = r
+            .server
+            .party
+            .items
+            .iter()
+            .filter(|i| i.object.tag.eq_ignore_ascii_case(b"g_i_medeqpmnt01"))
+            .map(|i| i.stack_size)
+            .sum();
+
+        let second = create_item_on_object(&mut r, leader, &args);
+        assert!(matches!(second, Reply::Push(ref v) if matches!(v.first(), Some(Value::Object(id)) if *id != INVALID)), "second stacked create failed: {second:?}");
+        let after_stack: u32 = r
+            .server
+            .party
+            .items
+            .iter()
+            .filter(|i| i.object.tag.eq_ignore_ascii_case(b"g_i_medeqpmnt01"))
+            .map(|i| i.stack_size)
+            .sum();
+        assert_eq!(after_stack, before_stack + 1, "second create must stack onto existing medpac stack");
+        assert_eq!(r.server.summary_events, vec![(7, 0)], "stacked quest item must still queue RECEIVED popup");
+        assert_eq!(r.server.summary_received.len(), 1, "stacked quest item must still push item display name");
+    }
+
+    #[test]
+    fn retail_grenn_q_reward_231_implant_34_and_givecredits_execute_cleanly_with_popups() {
+        let game = std::env::var_os("TSL_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| match option_env!("REDEMPTION_GAME_DIR") { Some(s) => s, None => "" }.into());
+        if !game.join("chitin.key").exists() {
+            return;
+        }
+        let res = crate::lifecycle::base_resources(&game).expect("base resources");
+        let t = tsl_world::chargen::Tables::load(|name| res.read(name, tsl_formats::ResType(2017)).ok().flatten()).expect("chargen tables");
+        let mut c = tsl_world::chargen::Character::class_selection(&t, &mut tsl_world::chargen::Rand(11)).remove(4);
+        c.quick(&t);
+        c.set_name(b"Meetra Surik").expect("pc name");
+        let defs = crate::script::definitions(&game).expect("nwscript defs");
+        let mut r = Runner::new(crate::server::Server::new_game(&game, "202tel", &c.bic(&t), 0).expect("load 202tel"), defs);
+        let mut obs_load = crate::script::Lenient::new(&r.scripts.defs);
+        crate::load::run_load(&mut r, 0, &mut obs_load);
+        let leader = r.server.party.controlled_creature();
+
+        // Set G_PC_LEVEL = 9 (matching Telos Citadel Station / 202tel) so a_give_q_reward(231)
+        // resolves a level-scaled Armor Overlay upgrade (`u_a_over_*`).
+        let g_pc_level = tsl_nwscript::commands::globals::name_arg("G_PC_LEVEL").unwrap();
+        assert!(r.server.globals.set(&g_pc_level, tsl_nwscript::commands::globals::Kind::Number, 9));
+
+        // 1) Lt. Grenn E[25] (False Batu Rem info): a_give_q_reward(231)
+        r.server.summary_events.clear();
+        r.server.summary_received.clear();
+        r.server.script_params = [231, 0, 0, 0, 0];
+        r.server.script_string.clear();
+        let before_overlays: usize = r
+            .server
+            .party
+            .items
+            .iter()
+            .filter(|i| i.object.tag.to_ascii_lowercase().starts_with(b"u_a_over_"))
+            .count();
+        let mut obs = crate::script::Lenient::new(&r.scripts.defs);
+        assert_eq!(r.run_script(b"a_give_q_reward", leader, &mut obs), Some(Ok(())));
+        assert!(obs.answered.is_empty(), "a_give_q_reward(231) must have 0 NotModelled errors, got: {:?}", obs.answered);
+        let after_overlays: usize = r
+            .server
+            .party
+            .items
+            .iter()
+            .filter(|i| i.object.tag.to_ascii_lowercase().starts_with(b"u_a_over_"))
+            .count();
+        assert_eq!(after_overlays, before_overlays + 1, "a_give_q_reward(231) must award a u_a_over_* Armor Overlay upgrade");
+        assert!(r.server.summary_events.contains(&(7, 0)), "a_give_q_reward(231) must queue RECEIVED Status Summary event");
+        assert!(!r.server.summary_received.is_empty(), "a_give_q_reward(231) must populate summary_received with item name");
+
+        // 2) a_give_q_reward(340) (implant category: 340 / 10 == 34) exercises
+        //    GetAbilityModifier(ABILITY_CONSTITUTION=2, GetFirstPC()) to pick e_imp1..4!
+        if let Some(Thing::Creature(pc)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(leader)) {
+            pc.data.stats.abilities[4] = 14; // CON = 14 (+2 modifier)
+            pc.data.stats.rules.ability_modifiers[2] = 2;
+        }
+        r.server.summary_events.clear();
+        r.server.summary_received.clear();
+        r.server.script_params = [340, 0, 0, 0, 0];
+        let before_imps: usize = r
+            .server
+            .party
+            .items
+            .iter()
+            .filter(|i| i.object.tag.to_ascii_lowercase().starts_with(b"e_imp"))
+            .count();
+        let mut obs_imp = crate::script::Lenient::new(&r.scripts.defs);
+        assert_eq!(r.run_script(b"a_give_q_reward", leader, &mut obs_imp), Some(Ok(())));
+        assert!(obs_imp.answered.is_empty(), "a_give_q_reward(340) / GetAbilityModifier must have 0 NotModelled errors, got: {:?}", obs_imp.answered);
+        let after_imps: usize = r
+            .server
+            .party
+            .items
+            .iter()
+            .filter(|i| i.object.tag.to_ascii_lowercase().starts_with(b"e_imp"))
+            .count();
+        assert_eq!(after_imps, before_imps + 1, "a_give_q_reward(340) must award an e_imp* implant");
+        assert!(r.server.summary_events.contains(&(7, 0)), "a_give_q_reward(340) must queue RECEIVED event");
+
+        // 3) Lt. Grenn E[171] (Batono turn-in): a_givecredits(300)
+        r.server.summary_events.clear();
+        let before_gold = r.server.party.table.as_ref().unwrap().credits;
+        r.server.script_params = [300, 0, 0, 0, 0];
+        let mut obs_cr = crate::script::Lenient::new(&r.scripts.defs);
+        assert_eq!(r.run_script(b"a_givecredits", leader, &mut obs_cr), Some(Ok(())));
+        assert!(obs_cr.answered.is_empty(), "a_givecredits(300) must have 0 NotModelled errors, got: {:?}", obs_cr.answered);
+        assert_eq!(r.server.party.table.as_ref().unwrap().credits, before_gold + 300, "a_givecredits(300) must add 300 credits");
+        assert_eq!(r.server.summary_events, vec![(1, 300)], "a_givecredits(300) must emit Credits Received (1, 300)");
+
+        // 4) Verify retail 202grenn.dlg E[17] (Escaped Killers): Script1=a_global_set(7) and
+        //    Script2=a_givecredits(200) load independent ActionParam1b=200 via tsl_dialogue::Nodes,
+        //    and E[25] (False Batu Rem) calls a_give_q_reward(231) while E[171] (Batono) calls a_givecredits(300).
+        let raw_dlg = r
+            .server
+            .resman
+            .read("202grenn", tsl_formats::ResType(2029))
+            .expect("read 202grenn.dlg")
+            .expect("202grenn.dlg present in 202tel");
+        let file = tsl_world::gff::File::new(&raw_dlg).expect("gff 202grenn.dlg");
+        let dlg = tsl_dialogue::model::Dlg::load(
+            &file,
+            &tsl_dialogue::res_from_text(b"202grenn"),
+            true,
+            &mut tsl_dialogue::NoAlienVoice,
+        );
+        use tsl_dialogue::flow::{NodeAt, Nodes};
+        use tsl_dialogue::model::Which;
+        let res_str = |r: [u8; 16]| {
+            let end = r.iter().position(|&b| b == 0).unwrap_or(16);
+            String::from_utf8_lossy(&r[..end]).to_ascii_lowercase()
+        };
+        assert_eq!(res_str(dlg.node_script(NodeAt::Entry(25), Which::Active)), "a_give_q_reward");
+        assert_eq!(dlg.node_params(NodeAt::Entry(25), Which::Active).ints[0], 231);
+        assert_eq!(res_str(dlg.node_script(NodeAt::Entry(171), Which::Active)), "a_givecredits");
+        assert_eq!(dlg.node_params(NodeAt::Entry(171), Which::Active).ints[0], 300);
+        assert_eq!(res_str(dlg.node_script(NodeAt::Entry(17), Which::Active)), "a_global_set");
+        assert_eq!(dlg.node_params(NodeAt::Entry(17), Which::Active).ints[0], 7);
+        assert_eq!(res_str(dlg.node_script(NodeAt::Entry(17), Which::Active2)), "a_givecredits");
+        assert_eq!(dlg.node_params(NodeAt::Entry(17), Which::Active2).ints[0], 200);
     }
 }

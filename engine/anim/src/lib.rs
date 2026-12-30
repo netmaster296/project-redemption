@@ -47,8 +47,8 @@ pub use combo::{
     CombatComboState, CombatInput, ComboStepOutput, ComboTransition, DEFAULT_ATTACK_ENTER_CROSSFADE_S,
     DEFAULT_INPUT_BUFFER_S, DEFAULT_JUYO_CHAIN, DEFAULT_SORESU_CHAIN, DEFAULT_UNARMED_HEAVY_CHAIN,
     DEFAULT_UNARMED_LIGHT_CHAIN, EVADE_BACK_CLIP, EVADE_FWD_CLIP, EVADE_LEFT_CLIP, EVADE_RIGHT_CLIP,
-    EVADE_VAULT_CLIP, MeleeDiscipline, MovePhase, REDEEMED_COMBO_CROSSFADE_S, StrikeKind, UNARMED_LOW_PUNISH_CLIP,
-    form_base_tempo,
+    EVADE_VAULT_CLIP, MeleeDiscipline, MeleeWeaponArchetype, MovePhase, REDEEMED_COMBO_CROSSFADE_S, StrikeKind,
+    UNARMED_LOW_PUNISH_CLIP, form_base_tempo,
 };
 pub use event::{
     AnimEventToken, CancelKind, CancelWindow, DEFAULT_BUFFER_CROSSFADE_S, DEFAULT_RECOVERY_CROSSFADE_S, HitWindow,
@@ -71,6 +71,7 @@ pub use hitstop::{
 pub use ik::{
     DEFAULT_HILT_OFFSET_M, ExtendedRigSolver, HandGripMode, HandGripPoseSolver, HandSide, MAX_ARM_STRETCH,
     MAX_WRIST_BEND_DEG, TwoHandHiltLockIK, two_hand_hilt_lock_target_weight,
+    two_hand_hilt_lock_target_weight_for_archetype,
 };
 pub use manifest::{
     AnimPackManifest, ClipPackEntry, ClipPackRegistry, MANIFEST_FILENAME, MovesetRef, PackManifest, TwoDaPatchRef,

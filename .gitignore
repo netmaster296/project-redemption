@@ -3,7 +3,9 @@
 /redemption-cli.exe
 /redemption-lobby.exe
 /pack/
-/assets/space_ships/*.glb
+/assets/
+/tools/score_factory/
+logs/
 /dist/
 /nwscript.nss
 __pycache__/
@@ -13,3 +15,6 @@ Thumbs.db
 redeemed_controls.toml
 *.png
 !engine/render/assets/redemption_*.png
+node_modules/
+.cloudflare/
+.wrangler/

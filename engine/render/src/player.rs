@@ -133,7 +133,13 @@ impl Walkmesh for Walking<'_> {
     fn test_direct_line(&self, start: Vec3, end: Vec3, radius: f32, height: f32) -> Option<DirectLine> {
         match self.ground {
             Ground::Sim(sim) => {
-                let mut objects = tsl_walkmesh::WalkerObjects { objects: sim, walker: self.walker };
+                let escape = crate::step_scene::OverlapEscapeObjects {
+                    inner: sim,
+                    walker: self.walker,
+                    start: start.to_array(),
+                    end: end.to_array(),
+                };
+                let mut objects = tsl_walkmesh::WalkerObjects { objects: &escape, walker: self.walker };
                 tsl_walkmesh::test_direct_line(&sim.walkmesh, start.to_array(), end.to_array(), radius, height, &mut objects).ok()
             }
             Ground::Walls(area) => Walkmesh::test_direct_line(area, start, end, radius, height),
@@ -187,7 +193,15 @@ impl Walkmesh for Walking<'_> {
 
     fn step_queries(&self, from: Vec3, to: Vec3) -> Option<tsl_walkmesh::walk::StepQueries> {
         match self.ground {
-            Ground::Sim(sim) => tsl_walkmesh::walk::step_queries(sim, from.to_array(), to.to_array(), self.walker).ok(),
+            Ground::Sim(sim) => {
+                let escape = crate::step_scene::OverlapEscapeObjects {
+                    inner: sim,
+                    walker: self.walker,
+                    start: from.to_array(),
+                    end: to.to_array(),
+                };
+                tsl_walkmesh::walk::step_queries(&escape, from.to_array(), to.to_array(), self.walker).ok()
+            }
             Ground::Walls(_) => Some(CLEAR_STEP),
             Ground::None => None,
         }
@@ -1290,5 +1304,75 @@ mod tests {
         assert_eq!((p.radius, p.height, p.walk_speed, p.run_speed), (0.35, 1.6, 1.75, 4.0));
         let p = PlayerController::new(Vec3::ZERO, 0.0).with_appearance(&appearance, &speeds, 1);
         assert_eq!((p.radius, p.height, p.walk_speed, p.run_speed), (DEFAULT_RADIUS, DEFAULT_HEIGHT, 1.7, 5.4));
+    }
+
+    fn sim_area_with_npc(npc_pos: [f32; 3], npc_perspace: f32) -> SimArea {
+        let mut sim = tsl_sim::Area::new(tsl_world::Area::new(ObjectId(1)), two_rooms());
+        let npc_id = ObjectId(42);
+        let mut npc = tsl_world::Creature::new(npc_id);
+        npc.object.set_position(npc_pos.map(f32::to_bits), false);
+        npc.object.current_hp = 20;
+        npc.object.max_hp = 20;
+        let pathfind = tsl_walkmesh::Walker::new(npc_id.0, npc_perspace, npc_perspace, 1.6);
+        sim.objects.insert(npc_id, Thing::Creature(Box::new(tsl_sim::Creature { data: npc, pathfind })));
+        sim.add_to_list(npc_id);
+        sim
+    }
+
+    /// Leaving Czerka (`209tel` -> `202tel`/`203tel`) or getting overlapped by an NPC must NEVER
+    /// weld the PC in place: walking away escapes cleanly while non-overlapping NPCs stay solid!
+    #[test]
+    fn overlapping_npc_allows_clean_walk_away_while_non_overlapping_npc_stays_solid() {
+        let walker = tsl_walkmesh::Walker::new(PLAYER_ID, 0.4, 0.4, 1.6);
+
+        // 1. Dead-stacked / heavily overlapping NPC (`dist = 0.05 m < 0.81 m` combined radius):
+        //    PC can immediately walk away in any separating direction (StepScene, walk_by, AND Route!).
+        let sim = sim_area_with_npc([1.05, 1.50, 0.0], 0.4);
+        let world = World::Sim(Box::new(sim));
+        let walk = world.walking(&walker);
+
+        for dir in [Vec3::new(-0.12, 0.0, 0.0), Vec3::new(0.0, 0.12, 0.0), Vec3::new(0.0, -0.12, 0.0), Vec3::new(0.12, 0.0, 0.0)] {
+            let mut player = PlayerController::new(Vec3::new(1.0, 1.5, 0.0), 0.0);
+            player.radius = 0.4;
+            let target = player.pos + dir;
+            let stepped = crate::step_scene::StepScene::new(&mut player, &walk, PLAYER_ID, dir.normalize().to_array()).step(target.to_array());
+            assert_eq!(stepped, crate::step_scene::Stepped::Walked, "PC overlapped at 0.05 m must escape along {dir:?}");
+            assert!((player.pos - target).truncate().length() < 1e-4);
+            assert!(walk.step_queries(Vec3::new(1.0, 1.5, 0.0), target).unwrap().clear);
+        }
+
+        // 2. Partially overlapping NPC (`dist = 0.35 m < 0.81 m`):
+        //    Walking away escapes cleanly; walking deeper into the NPC slides smoothly instead of trapping!
+        let sim = sim_area_with_npc([1.35, 1.50, 0.0], 0.4);
+        let world = World::Sim(Box::new(sim));
+        let walk = world.walking(&walker);
+        let mut player = PlayerController::new(Vec3::new(1.0, 1.5, 0.0), 0.0);
+        player.radius = 0.4;
+        let away = Vec3::new(0.88, 1.5, 0.0);
+        let stepped_away = crate::step_scene::StepScene::new(&mut player, &walk, PLAYER_ID, [-1.0, 0.0, 0.0]).step(away.to_array());
+        assert_eq!(stepped_away, crate::step_scene::Stepped::Walked, "Walking away from 0.35 m overlap must succeed");
+        assert!((player.pos.x - 0.88).abs() < 1e-4);
+
+        let mut player_in = PlayerController::new(Vec3::new(1.0, 1.5, 0.0), 0.0);
+        player_in.radius = 0.4;
+        let diag_in = Vec3::new(1.08, 1.56, 0.0);
+        let stepped_in = crate::step_scene::StepScene::new(&mut player_in, &walk, PLAYER_ID, [0.8, 0.6, 0.0]).step(diag_in.to_array());
+        assert_ne!(stepped_in, crate::step_scene::Stepped::Refused, "Diagonal push against overlapping NPC should slide cleanly, not deadlock");
+
+        // 3. Non-overlapping NPC (`dist = 1.50 m > 0.81 m`):
+        //    MUST remain 100% solid (walking forward into the NPC stops at its personal-space circle!).
+        let sim_far = sim_area_with_npc([2.50, 1.50, 0.0], 0.4);
+        let world_far = World::Sim(Box::new(sim_far));
+        let walk_far = world_far.walking(&walker);
+        let mut player_far = PlayerController::new(Vec3::new(1.0, 1.5, 0.0), 0.0);
+        player_far.radius = 0.4;
+        assert_eq!(
+            walk_far.test_direct_line(Vec3::new(1.0, 1.5, 0.0), Vec3::new(2.2, 1.5, 0.0), 0.4, 1.6),
+            Some(DirectLine::Creature),
+            "Non-overlapping NPC must remain solid (zero walk-through regression!)"
+        );
+        let stepped_far = crate::step_scene::StepScene::new(&mut player_far, &walk_far, PLAYER_ID, [1.0, 0.0, 0.0]).step([2.2, 1.5, 0.0]);
+        assert_ne!(stepped_far, crate::step_scene::Stepped::Walked, "Cannot walk through non-overlapping NPC");
+        assert!(player_far.pos.x < 1.72, "Must stop outside non-overlapping NPC circle (got x={})", player_far.pos.x);
     }
 }

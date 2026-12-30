@@ -16,16 +16,33 @@ use glam::Vec3;
 // Tuning Constants
 // ============================================================================
 
-/// Distance threshold (meters) under which heavy blaster input executes Close Combat Gun-Kata.
-pub const CLOSE_COMBAT_RANGE_M: f32 = 2.2;
-/// Base interval (seconds) between consecutive bolts inside a `RapidShotBurst`.
+/// Distance threshold (meters) under which heavy blaster input executes Close Combat Gun-Kata
+/// and unmitigated ranged shots incur KOTOR II's `-4` Close-Range penalty without `Close Combat`.
+pub const CLOSE_COMBAT_RANGE_M: f32 = 2.5;
+/// Base interval (seconds) between consecutive bolts inside a single-barrel `RapidShotBurst`.
 pub const RAPID_BURST_INTERVAL_S: f32 = 0.095;
+/// Snappier alternating-hand interval (seconds) between consecutive bolts inside a `DualPistols` burst.
+pub const DUAL_BURST_INTERVAL_S: f32 = 0.065;
+/// Staggered twin-shot interval (seconds) between right & left bolts on a `DualPistols` `SniperShot`.
+pub const DUAL_SNIPER_STAGGER_S: f32 = 0.095;
 /// Hold duration (seconds) on Heavy (`Y`) required to lock a charged `SniperShot`.
 pub const SNIPER_CHARGE_THRESHOLD_S: f32 = 0.35;
-/// Duration (seconds) of the post-roll `Quick-Draw` buff (`+20%` crit + instant shot).
+/// Duration (seconds) of the post-roll `Quick-Draw` buff (`+12%` crit + `0.80x` next cd).
 pub const QUICK_DRAW_DURATION_S: f32 = 1.5;
-/// Quick-Draw flat critical chance bonus (`+20%`).
-pub const QUICK_DRAW_CRIT_BONUS: f32 = 0.20;
+/// Quick-Draw flat critical chance bonus (`+12%`, balanced against infinite roll-spam).
+pub const QUICK_DRAW_CRIT_BONUS: f32 = 0.12;
+/// Quick-Draw next-shot cooldown multiplier (`0.80x`).
+pub const QUICK_DRAW_CD_SCALE: f32 = 0.80;
+/// Internal cooldown (seconds) between Quick-Draw roll activations (`2.5 s`).
+pub const QUICK_DRAW_INTERNAL_CD_S: f32 = 2.5;
+/// Heat chunk cooled when executing a tactical Gunslinger evade roll (`-0.38`).
+pub const ROLL_HEAT_COOL_CHUNK: f32 = 0.38;
+/// Normalized heat threshold (`0.70`) above which blaster thermal bloom & barrel shimmer kick in.
+pub const BLASTER_HEAT_WARN_THRESHOLD: f32 = 0.70;
+/// Active Cooling Vent lockout duration (seconds) when blaster heat reaches `100%`.
+pub const BLASTER_OVERHEAT_VENT_S: f32 = 1.15;
+/// Cooldown (seconds) on `CloseCombatGunKata` vault-back displacement (`3.0 s`).
+pub const GUN_KATA_VAULT_CD_S: f32 = 3.0;
 /// Sniper Shot Headshot flat critical chance bonus (`+20%`).
 pub const SNIPER_HEADSHOT_CRIT_BONUS: f32 = 0.20;
 /// Sniper Shot piercing bolt velocity (m/s).
@@ -38,8 +55,8 @@ pub const GUN_KATA_STAGGER_S: f32 = 1.1;
 pub const GUN_KATA_POISE_MULT: f32 = 1.35;
 /// Power Blast guard/poise shatter multiplier.
 pub const POWER_BLAST_POISE_MULT: f32 = 1.65;
-/// Grazed deflection damage multiplier (`45%` damage still slips through on graze).
-pub const GRAZED_DEFLECT_DMG_MULT: f32 = 0.45;
+/// Grazed deflection damage multiplier (`25%` damage slips through on grazed lightsaber deflect).
+pub const GRAZED_DEFLECT_DMG_MULT: f32 = 0.25;
 /// Combo inactivity reset window (seconds) for the Gun-Fu 3-step chain.
 pub const GUNFU_COMBO_RESET_S: f32 = 1.45;
 
@@ -125,15 +142,17 @@ impl BlasterMode {
 
     /// Base light-trigger cooldown (seconds) before Force Speed / Quick-Draw / Discipline modifiers.
     ///
-    /// Blaster Rifles are deliberate, heavier, longer-range, more accurate, and slower;
-    /// Heavy Repeaters fire rapid sustained bursts!
+    /// Dual Pistols fire at `~1.85–2.0x` the cadence of a Single Pistol (`0.26 s` vs `0.48 s`) with
+    /// alternating right/left hand shots (balanced by authentic KOTOR II Two-Weapon Fighting
+    /// accuracy, ballistic spread & weapon heat!); Blaster Rifles are deliberate, longer-range,
+    /// and accurate; Heavy Repeaters sustain rapid bursts!
     #[inline]
     pub const fn base_light_cooldown_s(self) -> f32 {
         match self {
-            Self::SinglePistol => 0.36,
-            Self::DualPistols => 0.29,
-            Self::BlasterRifle => 0.52,
-            Self::HeavyRepeater => 0.31,
+            Self::SinglePistol => 0.48,
+            Self::DualPistols => 0.24,
+            Self::BlasterRifle => 0.60,
+            Self::HeavyRepeater => 0.36,
         }
     }
 
@@ -141,10 +160,46 @@ impl BlasterMode {
     #[inline]
     pub const fn effective_range_m(self) -> f32 {
         match self {
-            Self::SinglePistol => 22.0,
-            Self::DualPistols => 20.0,
-            Self::BlasterRifle => 30.0,
-            Self::HeavyRepeater => 28.0,
+            Self::SinglePistol => 18.0,
+            Self::DualPistols => 18.0,
+            Self::HeavyRepeater => 24.0,
+            Self::BlasterRifle => 26.0,
+        }
+    }
+
+    /// Per-bolt thermal heat buildup (`0.0..=1.0` scale): pistols heat faster when spammed hard,
+    /// while rifles & heavy repeaters have deeper thermal sinks for sustained bursts.
+    #[inline]
+    pub const fn bolt_heat_gain(self, kind: BlasterShotKind) -> f32 {
+        match (self, kind) {
+            (_, BlasterShotKind::CloseCombatGunKata) => 0.0,
+            (Self::SinglePistol, BlasterShotKind::SnapShot) => 0.145,
+            (Self::SinglePistol, BlasterShotKind::RapidShotBurst) => 0.095,
+            (Self::SinglePistol, BlasterShotKind::PowerBlast) => 0.24,
+            (Self::SinglePistol, BlasterShotKind::SniperShot) => 0.20,
+            (Self::DualPistols, BlasterShotKind::SnapShot) => 0.092,
+            (Self::DualPistols, BlasterShotKind::RapidShotBurst) => 0.062,
+            (Self::DualPistols, BlasterShotKind::PowerBlast) => 0.26,
+            (Self::DualPistols, BlasterShotKind::SniperShot) => 0.13,
+            (Self::BlasterRifle, BlasterShotKind::SnapShot) => 0.115,
+            (Self::BlasterRifle, BlasterShotKind::RapidShotBurst) => 0.075,
+            (Self::BlasterRifle, BlasterShotKind::PowerBlast) => 0.22,
+            (Self::BlasterRifle, BlasterShotKind::SniperShot) => 0.19,
+            (Self::HeavyRepeater, BlasterShotKind::SnapShot) => 0.070,
+            (Self::HeavyRepeater, BlasterShotKind::RapidShotBurst) => 0.062,
+            (Self::HeavyRepeater, BlasterShotKind::PowerBlast) => 0.20,
+            (Self::HeavyRepeater, BlasterShotKind::SniperShot) => 0.18,
+        }
+    }
+
+    /// Passive thermal dissipation per second while not overheated.
+    #[inline]
+    pub const fn passive_cool_rate_per_s(self) -> f32 {
+        match self {
+            Self::SinglePistol => 0.34,
+            Self::DualPistols => 0.42,
+            Self::BlasterRifle => 0.40,
+            Self::HeavyRepeater => 0.38,
         }
     }
 
@@ -334,8 +389,18 @@ pub struct BlasterCombatState {
     pub sniper_charge_s: f32,
     /// True while Heavy (`Y`) is actively held to charge a `SniperShot`.
     pub sniper_holding: bool,
-    /// Normalized Suppressive Pin / recoil heat (`0.0..=1.0`), cleared by [`Self::on_gunslinger_roll`].
+    /// Normalized blaster barrel heat (`0.0..=1.0`): widens bloom > 70% and triggers Overheat Vent at 100%.
     pub suppressive_pin_heat: f32,
+    /// True while weapon is locked out during an active `1.15 s` Overheat / Cooling Vent cycle.
+    pub overheated: bool,
+    /// Remaining Cooling Vent lockout timer (seconds) while `overheated == true`.
+    pub overheat_vent_s: f32,
+    /// Internal cooldown (seconds) before `on_gunslinger_roll` can arm `Quick-Draw` again (`2.5 s`).
+    pub quick_draw_cooldown_s: f32,
+    /// Cooldown (seconds) on `CloseCombatGunKata` vault-back displacement (`3.0 s`).
+    pub gun_kata_vault_cd_s: f32,
+    /// One-shot edge flag set whenever a shot triggers Overheat (consumed by renderer for steam vent VFX/SFX).
+    pub just_overheated: bool,
     /// Current Gun-Fu combo step (`0..=2`); reaching `2` turns the next mid/long Heavy into a Step-3 `SniperShot`.
     pub combo_step: u8,
     /// Remaining inactivity timer (seconds) before `combo_step` resets to `0`.
@@ -362,6 +427,11 @@ impl BlasterCombatState {
             sniper_charge_s: 0.0,
             sniper_holding: false,
             suppressive_pin_heat: 0.0,
+            overheated: false,
+            overheat_vent_s: 0.0,
+            quick_draw_cooldown_s: 0.0,
+            gun_kata_vault_cd_s: 0.0,
+            just_overheated: false,
             combo_step: 0,
             combo_reset_s: 0.0,
             sim_time_s: 0.0,
@@ -407,6 +477,19 @@ impl BlasterCombatState {
         self.pending_burst.clear();
     }
 
+    /// Shifts all queued follow-up burst bolts forward by `delay_s` seconds (e.g. when bolt #1 of a
+    /// `DualPistols` `SniperShot` waits for an authored animation anticipation hit frame).
+    pub fn delay_pending_burst(&mut self, delay_s: f32) {
+        let d = sanitize_dt(delay_s);
+        if d <= 0.0 {
+            return;
+        }
+        for q in &mut self.pending_burst {
+            q.time_until_fire_s += d;
+            q.request.emitted_at_s += d;
+        }
+    }
+
     /// Resets all transient timers, heat, combo state, and queued bursts (e.g. arena reset).
     pub fn reset(&mut self) {
         self.next_muzzle_hand = HandSide::Right;
@@ -415,19 +498,69 @@ impl BlasterCombatState {
         self.sniper_charge_s = 0.0;
         self.sniper_holding = false;
         self.suppressive_pin_heat = 0.0;
+        self.overheated = false;
+        self.overheat_vent_s = 0.0;
+        self.quick_draw_cooldown_s = 0.0;
+        self.gun_kata_vault_cd_s = 0.0;
+        self.just_overheated = false;
         self.combo_step = 0;
         self.combo_reset_s = 0.0;
         self.pending_burst.clear();
     }
 
-    /// Called when the gunslinger performs an evade roll: arms `quick_draw_s = 1.5 s`
-    /// (`+20%` crit + instant shot), resets recoil/overheat, and cancels stale burst recovery.
+    /// Consumes the one-shot overheat trigger flag (true on the frame an overheat lockout starts).
+    pub fn take_just_overheated(&mut self) -> bool {
+        let was = self.just_overheated;
+        self.just_overheated = false;
+        was
+    }
+
+    /// Additional ballistic angular bloom (radians) incurred when barrel heat exceeds `70%`.
+    #[inline]
+    pub fn heat_spread_bloom_rad(&self) -> f32 {
+        if self.suppressive_pin_heat <= BLASTER_HEAT_WARN_THRESHOLD {
+            0.0
+        } else {
+            let t = ((self.suppressive_pin_heat - BLASTER_HEAT_WARN_THRESHOLD)
+                / (1.0 - BLASTER_HEAT_WARN_THRESHOLD))
+                .clamp(0.0, 1.0);
+            t * 0.055
+        }
+    }
+
+    /// Adds thermal heat; hitting `1.0` triggers a `1.15 s` Overheat / Cooling Vent lockout!
+    fn add_heat(&mut self, amount: f32) {
+        if amount <= 0.0 || self.overheated {
+            return;
+        }
+        self.suppressive_pin_heat = (self.suppressive_pin_heat + amount).clamp(0.0, 1.0);
+        if self.suppressive_pin_heat >= 1.0 - 1e-4 {
+            self.suppressive_pin_heat = 1.0;
+            self.overheated = true;
+            self.overheat_vent_s = BLASTER_OVERHEAT_VENT_S;
+            self.just_overheated = true;
+            self.sniper_holding = false;
+            self.sniper_charge_s = 0.0;
+            self.pending_burst.clear();
+        }
+    }
+
+    /// Called when the gunslinger performs an evade roll:
+    /// - NEVER bypasses an active `overheated` Cooling Vent lockout!
+    /// - Cools active barrel heat by a fair chunk (`-0.38`), and arms `Quick-Draw` (`+12%` crit +
+    ///   `0.80x` next cd + instant draw) subject to its `2.5 s` internal cooldown so roll-spam isn't infinite DPS.
     pub fn on_gunslinger_roll(&mut self) {
-        self.quick_draw_s = QUICK_DRAW_DURATION_S;
-        self.suppressive_pin_heat = 0.0;
-        self.shot_cooldown_s = 0.0;
         self.sniper_holding = false;
         self.pending_burst.clear();
+        if self.overheated {
+            return;
+        }
+        self.suppressive_pin_heat = (self.suppressive_pin_heat - ROLL_HEAT_COOL_CHUNK).max(0.0);
+        if self.quick_draw_cooldown_s <= 0.0 {
+            self.quick_draw_s = QUICK_DRAW_DURATION_S;
+            self.quick_draw_cooldown_s = QUICK_DRAW_INTERNAL_CD_S;
+            self.shot_cooldown_s = 0.0;
+        }
     }
 
     /// Fires a light Gun-Fu input (`X` / LMB): `SnapShot` or multi-bolt `RapidShotBurst`.
@@ -450,6 +583,10 @@ impl BlasterCombatState {
         self.sim_time_s = self.sim_time_s.max(now_s);
         let dist = target_dist.max(0.0);
 
+        if self.overheated {
+            return None;
+        }
+
         let quick_draw_empowered = self.quick_draw_s > 0.0;
         if !quick_draw_empowered && self.shot_cooldown_s > 0.0 {
             return None;
@@ -462,15 +599,17 @@ impl BlasterCombatState {
         let speed_tempo = master_speed_fire_tempo(master_speed_tier);
         let speed_extra = master_speed_extra_shots(master_speed_tier);
 
+        // Suppressive Pin slow is gated to HeavyRepeater, VanguardSuppress, or Rapid Shot II+
+        // (capped <= 0.30 so melee rushers can always close distance cleanly!).
         let (kind, base_bolts, dmg_mult, suppressive_slow, suppressive_duration_s) = match rapid_tier {
             0 => {
                 let slow = if self.mode == BlasterMode::HeavyRepeater { 0.14 } else { 0.0 };
-                let dur = if slow > 0.0 { 1.2 } else { 0.0 };
+                let dur = if slow > 0.0 { 1.1 } else { 0.0 };
                 (BlasterShotKind::SnapShot, 1u8, 1.00f32, slow, dur)
             }
-            1 => (BlasterShotKind::RapidShotBurst, 2u8, 0.68f32, 0.22f32, 1.6f32),
-            2 => (BlasterShotKind::RapidShotBurst, 3u8, 0.74f32, 0.28f32, 1.9f32),
-            _ => (BlasterShotKind::RapidShotBurst, 3u8, 0.80f32, 0.35f32, 2.2f32),
+            1 => (BlasterShotKind::RapidShotBurst, 2u8, 0.68f32, 0.0f32, 0.0f32),
+            2 => (BlasterShotKind::RapidShotBurst, 3u8, 0.74f32, 0.21f32, 1.45f32),
+            _ => (BlasterShotKind::RapidShotBurst, 3u8, 0.80f32, 0.26f32, 1.65f32),
         };
 
         let burst_total = base_bolts
@@ -478,7 +617,12 @@ impl BlasterCombatState {
             .saturating_add(if rapid_tier > 0 { self.mode.mode_burst_bonus() } else { 0 })
             .min(6);
 
-        let burst_interval_s = RAPID_BURST_INTERVAL_S / speed_tempo;
+        let base_burst_interval_s = if self.mode.is_dual() {
+            DUAL_BURST_INTERVAL_S
+        } else {
+            RAPID_BURST_INTERVAL_S
+        };
+        let burst_interval_s = base_burst_interval_s / speed_tempo;
         let close_range_penalty = if dist < CLOSE_COMBAT_RANGE_M && !close_combat_feat { -4 } else { 0 };
         let crit_chance_bonus = if quick_draw_empowered { QUICK_DRAW_CRIT_BONUS } else { 0.0 };
         let bolt_speed_mps = self.mode.base_bolt_speed_mps();
@@ -486,10 +630,9 @@ impl BlasterCombatState {
         let anim_clip = match (self.mode, kind) {
             (BlasterMode::DualPistols, BlasterShotKind::RapidShotBurst) => "rk_blaster_dual_rapid",
             (BlasterMode::DualPistols, _) => "rk_blaster_dual_snap",
-            (BlasterMode::BlasterRifle | BlasterMode::HeavyRepeater, BlasterShotKind::RapidShotBurst) => {
-                "rk_blaster_rifle_rapid"
-            }
-            (BlasterMode::BlasterRifle | BlasterMode::HeavyRepeater, _) => "rk_blaster_rifle_snap",
+            (BlasterMode::HeavyRepeater, _) => "rk_hvy_rep_burst",
+            (BlasterMode::BlasterRifle, BlasterShotKind::RapidShotBurst) => "rk_blaster_rifle_rapid",
+            (BlasterMode::BlasterRifle, _) => "rk_blaster_rifle_snap",
             (BlasterMode::SinglePistol, BlasterShotKind::RapidShotBurst) => "rk_blaster_pistol_rapid",
             (BlasterMode::SinglePistol, _) => "rk_blaster_pistol_snap",
         };
@@ -537,15 +680,15 @@ impl BlasterCombatState {
             });
         }
 
-        // Update Suppressive Pin heat, Gun-Fu combo chain, and trigger cooldown.
-        let heat_gain = if rapid_tier > 0 || self.mode == BlasterMode::HeavyRepeater { 0.20 } else { 0.08 };
-        self.suppressive_pin_heat = (self.suppressive_pin_heat + heat_gain).min(1.0);
+        // Update thermal heat, Gun-Fu combo chain, and trigger cooldown.
+        self.add_heat(self.mode.bolt_heat_gain(kind));
         self.combo_step = self.combo_step.saturating_add(1).min(2);
         self.combo_reset_s = GUNFU_COMBO_RESET_S;
 
         let base_cd = self.mode.base_light_cooldown_s() / speed_tempo;
-        let burst_tail_cd = (burst_total.saturating_sub(1) as f32) * burst_interval_s * 0.65;
-        let qd_scale = if quick_draw_empowered { 0.65 } else { 1.0 };
+        let burst_tail_scale = if self.mode.is_dual() { 0.50 } else { 0.65 };
+        let burst_tail_cd = (burst_total.saturating_sub(1) as f32) * burst_interval_s * burst_tail_scale;
+        let qd_scale = if quick_draw_empowered { QUICK_DRAW_CD_SCALE } else { 1.0 };
         self.shot_cooldown_s = (base_cd + burst_tail_cd) * qd_scale;
 
         Some(first_shot)
@@ -574,6 +717,11 @@ impl BlasterCombatState {
         self.sim_time_s = self.sim_time_s.max(now_s);
         let dist = target_dist.max(0.0);
 
+        let is_close_kata = dist < CLOSE_COMBAT_RANGE_M;
+        if self.overheated && !is_close_kata {
+            return None;
+        }
+
         let quick_draw_empowered = self.quick_draw_s > 0.0;
         if !quick_draw_empowered && self.shot_cooldown_s > 0.0 {
             return None;
@@ -591,14 +739,20 @@ impl BlasterCombatState {
 
         let hand = self.take_muzzle_hand();
         let qd_crit = if quick_draw_empowered { QUICK_DRAW_CRIT_BONUS } else { 0.0 };
-        let qd_cd_scale = if quick_draw_empowered { 0.65 } else { 1.0 };
+        let qd_cd_scale = if quick_draw_empowered { QUICK_DRAW_CD_SCALE } else { 1.0 };
 
-        let shot = if dist < CLOSE_COMBAT_RANGE_M {
-            // Close Combat Gun-Kata: pistol-whip / rifle-butt shock + vault-back!
+        let shot = if is_close_kata {
+            // Close Combat Gun-Kata: pistol-whip / rifle-butt shock (+ vault-back on 3.0 s cooldown)!
             let anim_clip = if self.mode.is_two_handed() {
                 "rk_gunkata_rifle_butt"
             } else {
                 "rk_gunkata_pistol_whip"
+            };
+            let vault_m = if self.gun_kata_vault_cd_s <= 0.0 {
+                self.gun_kata_vault_cd_s = GUN_KATA_VAULT_CD_S;
+                GUN_KATA_VAULT_BACK_M
+            } else {
+                0.0
             };
             self.shot_cooldown_s = (if close_combat_feat { 0.44 } else { 0.50 }) * qd_cd_scale;
             BlasterShotRequest {
@@ -618,7 +772,7 @@ impl BlasterCombatState {
                 suppressive_duration_s: 0.0,
                 knockback_m: 1.25,
                 stagger_s: GUN_KATA_STAGGER_S,
-                shooter_vault_back_m: GUN_KATA_VAULT_BACK_M,
+                shooter_vault_back_m: vault_m,
                 knockdown_on_crit: false,
                 quick_draw_empowered,
                 close_range_penalty: if close_combat_feat { 0 } else { -2 },
@@ -643,10 +797,14 @@ impl BlasterCombatState {
             self.shot_cooldown_s = 0.62 * qd_cd_scale;
             let sniper_clip = match self.mode {
                 BlasterMode::DualPistols => "rk_blaster_dual_sniper",
-                BlasterMode::SinglePistol => "rk_blaster_pistol_snap",
-                BlasterMode::BlasterRifle | BlasterMode::HeavyRepeater => "rk_blaster_sniper",
+                BlasterMode::SinglePistol => "rk_blaster_pistol_sniper",
+                BlasterMode::BlasterRifle => "rk_blaster_sniper",
+                // Heavy Repeating Blasters brace at the hip for overcharged precision bursts —
+                // NEVER kneeling sniper crouch (`rk_blaster_sniper`)!
+                BlasterMode::HeavyRepeater => "rk_hvy_rep_power",
             };
-            BlasterShotRequest {
+            let is_dual_sniper = self.mode == BlasterMode::DualPistols;
+            let req = BlasterShotRequest {
                 kind: BlasterShotKind::SniperShot,
                 mode: self.mode,
                 muzzle_hand: hand,
@@ -658,7 +816,7 @@ impl BlasterCombatState {
                 crit_dmg_mult_bonus: 0,
                 bolt_speed_mps: SNIPER_BOLT_SPEED_MPS,
                 burst_index: 1,
-                burst_total: 1,
+                burst_total: if is_dual_sniper { 2 } else { 1 },
                 suppressive_slow: 0.0,
                 suppressive_duration_s: 0.0,
                 knockback_m: 0.65,
@@ -671,7 +829,19 @@ impl BlasterCombatState {
                 chips_guard_on_graze: false,
                 anim_clip: sniper_clip,
                 emitted_at_s: now_s,
+            };
+            if is_dual_sniper {
+                // Dual Pistols Sniper Shot: crisp staggered twin-pistol double-tap (Right then Left 0.095 s later)!
+                let mut follow = req;
+                follow.muzzle_hand = self.take_muzzle_hand();
+                follow.burst_index = 2;
+                follow.emitted_at_s = now_s + DUAL_SNIPER_STAGGER_S;
+                self.pending_burst.push_back(QueuedBurstBolt {
+                    time_until_fire_s: DUAL_SNIPER_STAGGER_S,
+                    request: follow,
+                });
             }
+            req
         } else {
             // Power Blast: overcharged heavy crimson/amber bolt (+3/+7/+12 flat dmg, +1 crit mult, 1.65x poise shatter).
             let tier = power_blast_tier.min(3);
@@ -683,8 +853,9 @@ impl BlasterCombatState {
             self.shot_cooldown_s = 0.54 * qd_cd_scale;
             let power_clip = match self.mode {
                 BlasterMode::DualPistols => "rk_blaster_dual_power",
-                BlasterMode::SinglePistol => "rk_blaster_pistol_rapid",
-                BlasterMode::BlasterRifle | BlasterMode::HeavyRepeater => "rk_blaster_power",
+                BlasterMode::SinglePistol => "rk_blaster_pistol_power",
+                BlasterMode::BlasterRifle => "rk_blaster_power",
+                BlasterMode::HeavyRepeater => "rk_hvy_rep_power",
             };
             BlasterShotRequest {
                 kind: BlasterShotKind::PowerBlast,
@@ -698,7 +869,7 @@ impl BlasterCombatState {
                 crit_dmg_mult_bonus: 1,
                 bolt_speed_mps: 34.0,
                 burst_index: 1,
-                burst_total: 1,
+                burst_total: if self.mode == BlasterMode::DualPistols { 2 } else { 1 },
                 suppressive_slow: 0.0,
                 suppressive_duration_s: 0.0,
                 knockback_m: 1.55,
@@ -716,16 +887,19 @@ impl BlasterCombatState {
 
         self.combo_step = 0;
         self.combo_reset_s = 0.0;
-        self.suppressive_pin_heat = (self.suppressive_pin_heat + 0.12).min(1.0);
+        self.add_heat(self.mode.bolt_heat_gain(shot.kind));
         Some(shot)
     }
 
-    /// Fires a light Gun-Fu input (`X` / LMB) customized by the player's active blaster style:
-    /// - `style_kind = 0` (**Gunslinger Fan** — Fast Attack): `1.26x` fire rate + automatic `+1` rapid bonus bolt!
-    /// - `style_kind = 1` (**Marksman Sniper** — Crit / Precision): deliberate `0.76x` draw, `+28%` dmg, `+4` flat,
-    ///   `+18%` crit, `×2` threat range, `50 m/s` piercing bolt & laser-lock glint on Pistols AND Rifles!
-    /// - `style_kind = 2` (**Vanguard Suppress** — Heavy Damage / Guard-Break): `0.88x` braced cadence, `+26%` dmg,
-    ///   `+4` flat, `1.55x` guard break, knockback & Suppressive Pin slow on EVERY shot!
+    /// Fires a light Gun-Fu input (`X` / LMB) customized by the player's active blaster style
+    /// (with ZERO style-descriptor double-dipping — `StyleDescriptor` in `redeemed_classes.rs`
+    /// is the single source of truth for style damage/flat/crit multipliers!):
+    /// - `style_kind = 0` (**Gunslinger Fan**): ~`1.15x` tempo edge (`0.87x` cd), strictly feat-gated
+    ///   Rapid Shot (no free Rapid Shot bursts at tier 0!).
+    /// - `style_kind = 1` (**Marksman Sniper**): deliberate `0.76x` draw, `50 m/s` bolt, laser-lock glint,
+    ///   NO basic light stagger (stagger/knockdown stays on Heavy `SniperShot` / `PowerBlast` / crits!).
+    /// - `style_kind = 2` (**Vanguard Suppress**): `0.88x` braced cadence, guard-chipping bolts + capped
+    ///   Suppressive Pin slow (`24%`) & light knockback (`0.45 m`).
     pub fn fire_light_with_style(
         &mut self,
         now_s: f32,
@@ -735,9 +909,9 @@ impl BlasterCombatState {
         master_speed_tier: u8,
         style_kind: u8,
     ) -> Option<BlasterShotRequest> {
+        // Strictly feat-gate Rapid Shot: GunslingerFan does NOT grant free Rapid Shot bursts at tier 0!
         let effective_rapid = match style_kind {
-            0 => rapid_shot_tier.max(1), // Gunslinger Fan ALWAYS fires rapid twin-tap volleys!
-            1 => 0,                      // Marksman Sniper fires deliberate single high-precision marksman bolts!
+            1 => 0, // Marksman Sniper fires deliberate single high-precision marksman bolts!
             _ => rapid_shot_tier,
         };
         let mut shot = self.fire_light(
@@ -749,50 +923,49 @@ impl BlasterCombatState {
         )?;
         match style_kind {
             0 => {
-                // Gunslinger Fan: faster rapid cooldown & snappier twin-tap burst!
-                self.shot_cooldown_s *= 0.80;
+                // Gunslinger Fan: ~1.15x tempo edge (`0.87x` cooldown) & crisp alternating bursts
+                // when Rapid Shot I-III (or Master Speed) is owned!
+                self.shot_cooldown_s *= 0.87;
                 for q in &mut self.pending_burst {
-                    q.time_until_fire_s *= 0.84;
+                    q.time_until_fire_s *= 0.88;
                 }
             }
             1 => {
-                // Marksman Sniper: deliberate high-velocity precision bolts on Pistols & Rifles alike
-                // (balanced so basic `X` shots sit around ~28-35% crit while heavy `Y` Sniper Shot is the big crit finisher!).
+                // Marksman Sniper: deliberate high-velocity precision bolts on Pistols & Rifles alike.
+                // Damage & flat bonus come ONLY from `StyleDescriptor` (no double-dipping!), and basic
+                // light shots do NOT hard-stagger (keep stagger/knockdown on Heavy SniperShot & crits!).
                 self.pending_burst.clear();
                 shot.kind = BlasterShotKind::SnapShot;
                 shot.burst_total = 1;
-                shot.dmg_mult = 1.10;
-                shot.flat_dmg_bonus += 2;
-                shot.poise_dmg_mult = 1.25;
-                shot.crit_chance_bonus += 0.05;
+                shot.dmg_mult = 1.00;
+                shot.poise_dmg_mult = 1.15;
+                shot.crit_chance_bonus += 0.04;
                 shot.crit_threat_mult = 1;
                 shot.bolt_speed_mps = 50.0;
-                shot.stagger_s = 0.35;
+                shot.stagger_s = 0.0;
                 shot.laser_lock_glint = true;
                 shot.knockdown_on_crit = false;
                 shot.anim_clip = match self.mode {
                     BlasterMode::SinglePistol => "rk_blaster_pistol_sniper",
                     BlasterMode::DualPistols => "rk_blaster_dual_sniper",
-                    BlasterMode::BlasterRifle | BlasterMode::HeavyRepeater => "rk_blaster_sniper",
+                    BlasterMode::BlasterRifle => "rk_blaster_sniper",
+                    BlasterMode::HeavyRepeater => "rk_hvy_rep_power",
                 };
                 self.shot_cooldown_s *= 1.32;
             }
             2 => {
-                // Vanguard Suppress: heavy overcharged stopping-power bolts with pin & guard crush!
-                shot.dmg_mult *= 1.22;
-                shot.flat_dmg_bonus += 4;
-                shot.poise_dmg_mult *= 1.55;
-                shot.suppressive_slow = shot.suppressive_slow.max(0.28);
-                shot.suppressive_duration_s = shot.suppressive_duration_s.max(1.85);
-                shot.knockback_m = shot.knockback_m.max(0.55);
+                // Vanguard Suppress: braced stopping-power bolts with guard chip & capped Suppressive Pin!
+                // Damage & flat bonus come ONLY from `StyleDescriptor` (no `1.34 * 1.22` double-dipping!).
+                shot.poise_dmg_mult *= 1.20;
+                shot.suppressive_slow = shot.suppressive_slow.max(0.24);
+                shot.suppressive_duration_s = shot.suppressive_duration_s.max(1.50);
+                shot.knockback_m = shot.knockback_m.max(0.45);
                 shot.chips_guard_on_graze = true;
                 for q in &mut self.pending_burst {
-                    q.request.dmg_mult *= 1.22;
-                    q.request.flat_dmg_bonus += 4;
-                    q.request.poise_dmg_mult *= 1.55;
-                    q.request.suppressive_slow = q.request.suppressive_slow.max(0.28);
-                    q.request.suppressive_duration_s = q.request.suppressive_duration_s.max(1.85);
-                    q.request.knockback_m = q.request.knockback_m.max(0.55);
+                    q.request.poise_dmg_mult *= 1.20;
+                    q.request.suppressive_slow = q.request.suppressive_slow.max(0.24);
+                    q.request.suppressive_duration_s = q.request.suppressive_duration_s.max(1.50);
+                    q.request.knockback_m = q.request.knockback_m.max(0.45);
                     q.request.chips_guard_on_graze = true;
                 }
                 self.shot_cooldown_s *= 1.12;
@@ -838,6 +1011,14 @@ impl BlasterCombatState {
                 shot.crit_threat_mult = shot.crit_threat_mult.max(3);
                 shot.bolt_speed_mps = 52.0;
                 shot.stagger_s = shot.stagger_s.max(0.95);
+                for q in &mut self.pending_burst {
+                    q.request.dmg_mult *= 1.15;
+                    q.request.flat_dmg_bonus += 4;
+                    q.request.crit_chance_bonus += 0.14;
+                    q.request.crit_threat_mult = q.request.crit_threat_mult.max(3);
+                    q.request.bolt_speed_mps = 52.0;
+                    q.request.stagger_s = q.request.stagger_s.max(0.95);
+                }
             }
         } else if shot.kind == BlasterShotKind::PowerBlast && style_kind == 2 {
             shot.dmg_mult = 1.36;
@@ -852,15 +1033,29 @@ impl BlasterCombatState {
         Some(shot)
     }
 
-    /// Advances timers and pumps any queued `RapidShotBurst` follow-up bolts whose beat arrived.
+    /// Advances timers, cools weapon heat / active Overheat Vent lockout, and pumps any queued
+    /// `RapidShotBurst` / dual `SniperShot` follow-up bolts whose beat arrived.
     pub fn tick(&mut self, dt: f32) -> Vec<BlasterShotRequest> {
         let dt = sanitize_dt(dt);
         self.sim_time_s += dt;
         self.quick_draw_s = (self.quick_draw_s - dt).max(0.0);
+        self.quick_draw_cooldown_s = (self.quick_draw_cooldown_s - dt).max(0.0);
+        self.gun_kata_vault_cd_s = (self.gun_kata_vault_cd_s - dt).max(0.0);
         self.shot_cooldown_s = (self.shot_cooldown_s - dt).max(0.0);
-        self.suppressive_pin_heat = (self.suppressive_pin_heat - dt * 0.45).max(0.0);
 
-        if self.sniper_holding {
+        if self.overheated {
+            self.overheat_vent_s = (self.overheat_vent_s - dt).max(0.0);
+            self.suppressive_pin_heat = (self.overheat_vent_s / BLASTER_OVERHEAT_VENT_S).clamp(0.0, 1.0);
+            if self.overheat_vent_s <= 0.0 {
+                self.overheated = false;
+                self.suppressive_pin_heat = 0.0;
+            }
+        } else {
+            self.suppressive_pin_heat =
+                (self.suppressive_pin_heat - dt * self.mode.passive_cool_rate_per_s()).max(0.0);
+        }
+
+        if self.sniper_holding && !self.overheated {
             self.sniper_charge_s = (self.sniper_charge_s + dt).min(1.5);
         } else {
             self.sniper_charge_s = (self.sniper_charge_s - dt * 1.6).max(0.0);
@@ -878,10 +1073,14 @@ impl BlasterCombatState {
             queued.time_until_fire_s -= dt;
         }
         while let Some(front) = self.pending_burst.front() {
+            if self.overheated {
+                self.pending_burst.clear();
+                break;
+            }
             if front.time_until_fire_s <= 0.0 {
                 if let Some(mut popped) = self.pending_burst.pop_front() {
                     popped.request.emitted_at_s = self.sim_time_s + popped.time_until_fire_s;
-                    self.suppressive_pin_heat = (self.suppressive_pin_heat + 0.14).min(1.0);
+                    self.add_heat(self.mode.bolt_heat_gain(popped.request.kind));
                     emitted.push(popped.request);
                 }
             } else {
@@ -2437,11 +2636,11 @@ mod tests {
         // Step-3 Gun-Fu combo (X -> X -> Y) triggers Sniper Shot automatically without holding Y!
         st.reset();
         assert!(st.fire_light(4.0, 0, 7.0, false, 0).is_some());
-        let _ = st.tick(0.55);
-        assert!(st.fire_light(4.55, 0, 7.0, false, 0).is_some());
-        let _ = st.tick(0.55);
+        let _ = st.tick(0.65);
+        assert!(st.fire_light(4.65, 0, 7.0, false, 0).is_some());
+        let _ = st.tick(0.65);
         assert_eq!(st.combo_step, 2);
-        let step3 = st.fire_heavy(5.10, 1, 2, 7.0, false, false).expect("step-3 sniper");
+        let step3 = st.fire_heavy(5.30, 1, 2, 7.0, false, false).expect("step-3 sniper");
         assert_eq!(step3.kind, BlasterShotKind::SniperShot);
         assert_eq!(step3.crit_threat_mult, 3);
     }
@@ -2452,19 +2651,26 @@ mod tests {
 
         let _ = st.fire_light(0.0, 3, 6.0, false, 0).expect("initial burst");
         assert!(st.shot_cooldown_s > 0.0);
-        assert!(st.suppressive_pin_heat > 0.0);
+        let heat_before = st.suppressive_pin_heat;
+        assert!(heat_before > 0.0);
         // Locked out by cooldown before rolling.
         assert!(st.fire_light(0.05, 0, 6.0, false, 0).is_none());
 
-        // Gunslinger roll arms Quick-Draw (1.5 s), clears recoil heat, and permits instant firing!
+        // Gunslinger roll arms Quick-Draw (1.5 s, +12% crit, 2.5 s internal CD), cools heat by -0.38,
+        // and permits instant firing!
         st.on_gunslinger_roll();
         assert!((st.quick_draw_s - 1.5).abs() < 1e-4);
-        assert_eq!(st.suppressive_pin_heat, 0.0);
+        assert!(st.suppressive_pin_heat < heat_before);
+        assert!((st.quick_draw_cooldown_s - QUICK_DRAW_INTERNAL_CD_S).abs() < 1e-4);
 
         let qd_shot = st.fire_light(0.1, 0, 6.0, false, 0).expect("instant quick-draw shot");
         assert!(qd_shot.quick_draw_empowered);
-        assert!((qd_shot.crit_chance_bonus - 0.20).abs() < 1e-4);
+        assert!((qd_shot.crit_chance_bonus - QUICK_DRAW_CRIT_BONUS).abs() < 1e-4);
         assert_eq!(st.quick_draw_s, 0.0); // Consumed!
+
+        // Immediate roll-spam while Quick-Draw internal CD (2.5 s) is active must NOT re-arm Quick-Draw!
+        st.on_gunslinger_roll();
+        assert_eq!(st.quick_draw_s, 0.0, "Quick-Draw internal 2.5 s cooldown must prevent roll-spam!");
     }
 
     #[test]
@@ -2524,7 +2730,7 @@ mod tests {
             match resolve_enemy_blaster_deflect(&precise_v) {
                 BlasterDeflectOutcome::CleanHit => clean_hits += 1,
                 BlasterDeflectOutcome::GrazedDeflect { dmg_mult, .. } => {
-                    assert!((dmg_mult - 0.45).abs() < 1e-4);
+                    assert!((dmg_mult - GRAZED_DEFLECT_DMG_MULT).abs() < 1e-4);
                 }
                 BlasterDeflectOutcome::Reflected => reflects += 1,
             }
@@ -2532,14 +2738,14 @@ mod tests {
         assert_eq!(reflects, 0);
         assert_eq!(clean_hits, 15);
 
-        // PowerBlast on GrazedDeflect ALWAYS cracks enemy guard!
+        // PowerBlast on GrazedDeflect ALWAYS cracks enemy guard (25% grazed damage)!
         let mut pb_graze = base_sith;
         pb_graze.shot_kind = BlasterShotKind::PowerBlast; // 16 - 3 = 13 -> graze floor 8..=12
         pb_graze.attacker_roll_d20 = 10;
         assert_eq!(
             resolve_enemy_blaster_deflect(&pb_graze),
             BlasterDeflectOutcome::GrazedDeflect {
-                dmg_mult: 0.45,
+                dmg_mult: GRAZED_DEFLECT_DMG_MULT,
                 guard_cracked: true,
             }
         );
@@ -3033,6 +3239,8 @@ mod tests {
                     "rk_evade_b",
                     "rk_blaster_pistol_snap",
                     "rk_blaster_pistol_rapid",
+                    "rk_blaster_pistol_power",
+                    "rk_blaster_pistol_sniper",
                     "rk_blaster_dual_snap",
                     "rk_blaster_dual_rapid",
                     "rk_blaster_dual_power",
@@ -3041,6 +3249,17 @@ mod tests {
                     "rk_blaster_rifle_rapid",
                     "rk_blaster_power",
                     "rk_blaster_sniper",
+                    "rk_gf_pistol_stance",
+                    "rk_gf_dual_stance",
+                    "rk_gf_pistol_sniper_stance",
+                    "rk_gf_rifle_stance",
+                    "rk_gf_pistol_run_shoot",
+                    "rk_gf_dual_run_shoot",
+                    "rk_gf_rifle_run_shoot",
+                    "rk_hvy_rep_stance",
+                    "rk_hvy_rep_burst",
+                    "rk_hvy_rep_power",
+                    "rk_hvy_rep_run_shoot",
                     "rk_gunkata_pistol_whip",
                     "rk_gunkata_rifle_butt",
                 ]
@@ -3052,5 +3271,193 @@ mod tests {
                 "Clip constant {clip:?} in redeemed_gunfu.rs does NOT exist in pack/s_redeemed_combat.mdl!"
             );
         }
+    }
+
+    #[test]
+    fn heavy_repeater_uses_hip_braced_clips_and_single_pistol_uses_sniper_and_power_clips() {
+        let mut hvy = BlasterCombatState::new(BlasterMode::HeavyRepeater);
+        let l_snap = hvy.fire_light(0.0, 0, 12.0, false, 0).expect("heavy repeater snap");
+        assert_eq!(l_snap.anim_clip, "rk_hvy_rep_burst");
+        hvy.reset();
+        let l_rapid = hvy.fire_light(1.0, 2, 12.0, false, 0).expect("heavy repeater rapid");
+        assert_eq!(l_rapid.anim_clip, "rk_hvy_rep_burst");
+        hvy.reset();
+        let h_pwr = hvy.fire_heavy(2.0, 2, 2, 12.0, false, false).expect("heavy repeater power");
+        assert_eq!(h_pwr.anim_clip, "rk_hvy_rep_power");
+        hvy.reset();
+        let h_snipe = hvy.fire_heavy(3.0, 2, 2, 12.0, false, true).expect("heavy repeater precision");
+        assert_eq!(h_snipe.anim_clip, "rk_hvy_rep_power");
+        assert_ne!(h_snipe.anim_clip, "rk_blaster_sniper", "Heavy Repeater must NEVER kneel like a sniper!");
+        hvy.reset();
+        let style_snipe = hvy
+            .fire_light_with_style(4.0, 0, 12.0, false, 0, 1)
+            .expect("heavy repeater marksman style");
+        assert_eq!(style_snipe.anim_clip, "rk_hvy_rep_power");
+
+        let mut pistol = BlasterCombatState::new(BlasterMode::SinglePistol);
+        let p_pwr = pistol.fire_heavy(0.0, 2, 2, 10.0, false, false).expect("pistol power");
+        assert_eq!(p_pwr.anim_clip, "rk_blaster_pistol_power");
+        pistol.reset();
+        let p_snipe = pistol.fire_heavy(1.0, 2, 2, 10.0, false, true).expect("pistol sniper");
+        assert_eq!(p_snipe.anim_clip, "rk_blaster_pistol_sniper");
+    }
+
+    #[test]
+    fn dual_pistols_shoot_roughly_twice_as_fast_as_single_pistol_across_all_modes_and_styles() {
+        // Simulates continuous sustained fire over 3.0 s (10 ms step) and counts actual emitted bolts
+        // plus alternating hand parity for SinglePistol vs DualPistols.
+        let measure_light = |mode: BlasterMode, rapid_tier: u8, style_opt: Option<u8>| -> (usize, usize, usize) {
+            let mut st = BlasterCombatState::new(mode);
+            let mut total = 0usize;
+            let mut right_cnt = 0usize;
+            let mut left_cnt = 0usize;
+            let dt = 0.01f32;
+            let mut t = 0.0f32;
+            for _ in 0..300 {
+                // Keep heat clear inside this pure-cadence benchmark (thermal overheat is verified
+                // in its own dedicated test right below!).
+                st.suppressive_pin_heat = 0.0;
+                st.overheated = false;
+                let fired = match style_opt {
+                    Some(s) => st.fire_light_with_style(t, rapid_tier, 10.0, false, 0, s),
+                    None => st.fire_light(t, rapid_tier, 10.0, false, 0),
+                };
+                if let Some(req) = fired {
+                    total += 1;
+                    match req.muzzle_hand {
+                        HandSide::Right => right_cnt += 1,
+                        HandSide::Left => left_cnt += 1,
+                    }
+                }
+                for follow in st.tick(dt) {
+                    total += 1;
+                    match follow.muzzle_hand {
+                        HandSide::Right => right_cnt += 1,
+                        HandSide::Left => left_cnt += 1,
+                    }
+                }
+                t += dt;
+            }
+            (total, right_cnt, left_cnt)
+        };
+
+        // 1. Base SnapShot, Rapid Shot I, Rapid Shot III, GunslingerFan, MarksmanSniper, VanguardSuppress!
+        for (label, rapid, style) in [
+            ("SnapShot", 0u8, None),
+            ("RapidShot I", 1, None),
+            ("RapidShot III", 3, None),
+            ("GunslingerFan (rapid 0)", 0, Some(0)),
+            ("GunslingerFan (rapid 2)", 2, Some(0)),
+            ("MarksmanSniper", 0, Some(1)),
+            ("VanguardSuppress (rapid 0)", 0, Some(2)),
+            ("VanguardSuppress (rapid 2)", 2, Some(2)),
+        ] {
+            let (single_n, _, _) = measure_light(BlasterMode::SinglePistol, rapid, style);
+            let (dual_n, r_cnt, l_cnt) = measure_light(BlasterMode::DualPistols, rapid, style);
+            let ratio = dual_n as f32 / single_n.max(1) as f32;
+            assert!(
+                (1.70..=2.30).contains(&ratio),
+                "{label}: DualPistols ({dual_n} bolts) must shoot ~1.85-2x as fast as SinglePistol ({single_n} bolts), ratio={ratio:.2}x"
+            );
+            assert!(
+                r_cnt > 0 && l_cnt > 0 && (r_cnt as i32 - l_cnt as i32).abs() <= 2,
+                "{label}: DualPistols must alternate Right ({r_cnt}) and Left ({l_cnt}) barrels evenly"
+            );
+        }
+
+        // 2. Heavy Sniper Shot on DualPistols fires a 2-bolt staggered R->L double-tap (2x SinglePistol bolts)!
+        let mut s_sn = BlasterCombatState::new(BlasterMode::SinglePistol);
+        let mut d_sn = BlasterCombatState::new(BlasterMode::DualPistols);
+        let s_req = s_sn.fire_heavy_with_style(0.0, 2, 2, 12.0, false, true, 1).expect("single sniper");
+        assert_eq!(s_req.burst_total, 1);
+        assert_eq!(s_sn.pending_burst_len(), 0);
+
+        let d_req = d_sn.fire_heavy_with_style(0.0, 2, 2, 12.0, false, true, 1).expect("dual sniper");
+        assert_eq!(d_req.burst_total, 2);
+        assert_eq!(d_req.muzzle_hand, HandSide::Right);
+        assert_eq!(d_sn.pending_burst_len(), 1);
+        let follow = d_sn.tick(0.11);
+        assert_eq!(follow.len(), 1);
+        assert_eq!(follow[0].muzzle_hand, HandSide::Left);
+        assert_eq!(follow[0].kind, BlasterShotKind::SniperShot);
+        assert!((follow[0].bolt_speed_mps - 52.0).abs() < 1e-4, "Second dual sniper bolt must inherit MarksmanSniper buffs");
+
+        // 3. Heavy Power Blast on DualPistols signals 2 simultaneous bolts (twin right+left volley)!
+        let mut d_pb = BlasterCombatState::new(BlasterMode::DualPistols);
+        let pb = d_pb.fire_heavy(0.0, 2, 2, 10.0, false, false).expect("dual power blast");
+        assert_eq!(pb.kind, BlasterShotKind::PowerBlast);
+        assert_eq!(pb.burst_total, 2);
+    }
+
+    #[test]
+    fn blaster_heat_overheat_vent_feat_gated_rapid_and_no_style_double_dip() {
+        // 1. Overheat lockout, thermal bloom above 70%, and roll cannot bypass overheat!
+        let mut st = BlasterCombatState::new(BlasterMode::SinglePistol);
+        let mut t = 0.0f32;
+        let mut saw_warn_bloom = false;
+        let mut triggered_overheat = false;
+        for _ in 0..30 {
+            let _ = st.fire_light(t, 0, 10.0, false, 0);
+            if st.suppressive_pin_heat > BLASTER_HEAT_WARN_THRESHOLD && !st.overheated {
+                assert!(st.heat_spread_bloom_rad() > 0.0, "Heat > 70% must widen thermal bloom");
+                saw_warn_bloom = true;
+            }
+            if st.overheated {
+                triggered_overheat = true;
+                break;
+            }
+            // Fast-spam with short tick so heat climbs past 70% -> 100%!
+            st.shot_cooldown_s = 0.0;
+            t += 0.05;
+        }
+        assert!(saw_warn_bloom, "Sustained fire must pass through >70% thermal bloom zone");
+        assert!(triggered_overheat, "Nonstop spamming must trigger 100% Overheat lockout");
+        assert!(st.take_just_overheated(), "Overheat edge flag must fire once");
+        assert!(!st.take_just_overheated());
+        assert!(st.fire_light(t + 0.1, 0, 10.0, false, 0).is_none(), "Cannot fire ranged while overheated");
+
+        // Rolling during overheat must NOT bypass the Cooling Vent lockout!
+        st.on_gunslinger_roll();
+        assert!(st.overheated, "Evade roll must NEVER bypass an active overheat vent lockout!");
+        assert!(st.fire_light(t + 0.2, 0, 10.0, false, 0).is_none());
+
+        // Close-combat Gun-Kata still works while overheated (once shot recovery finishes), with 3.0 s vault-back cooldown!
+        st.shot_cooldown_s = 0.0;
+        let kata1 = st.fire_heavy(t + 0.2, 2, 2, 1.9, true, false).expect("Gun-Kata still works when overheated");
+        assert_eq!(kata1.kind, BlasterShotKind::CloseCombatGunKata);
+        assert!(kata1.shooter_vault_back_m > 1.0, "First Gun-Kata grants vault-back");
+        st.shot_cooldown_s = 0.0;
+        let kata2 = st.fire_heavy(t + 0.5, 2, 2, 1.9, true, false).expect("Immediate second Gun-Kata strikes");
+        assert_eq!(kata2.shooter_vault_back_m, 0.0, "Gun-Kata vault-back must respect 3.0 s cooldown!");
+
+        // After 1.15 s vent completes, weapon cools cleanly to 0% and fires again!
+        let _ = st.tick(BLASTER_OVERHEAT_VENT_S + 0.05);
+        assert!(!st.overheated);
+        assert_eq!(st.suppressive_pin_heat, 0.0);
+        assert!(st.fire_light(t + 2.0, 0, 10.0, false, 0).is_some());
+
+        // 2. Feat-gated Rapid Shot in GunslingerFan (no free Rapid Shot at tier 0!) & zero style double-dip!
+        let mut gs = BlasterCombatState::new(BlasterMode::SinglePistol);
+        let gs0 = gs.fire_light_with_style(0.0, 0, 10.0, false, 0, 0).expect("gs tier 0");
+        assert_eq!(gs0.kind, BlasterShotKind::SnapShot, "GunslingerFan with rapid_shot_tier=0 must NOT grant free Rapid Shot!");
+        assert_eq!(gs0.burst_total, 1);
+
+        gs.reset();
+        let gs1 = gs.fire_light_with_style(1.0, 1, 10.0, false, 0, 0).expect("gs tier 1");
+        assert_eq!(gs1.kind, BlasterShotKind::RapidShotBurst);
+        assert_eq!(gs1.burst_total, 2);
+        assert_eq!(gs1.suppressive_slow, 0.0, "Rapid Shot tier I must not apply Suppressive Pin slow");
+
+        let mut sn = BlasterCombatState::new(BlasterMode::SinglePistol);
+        let sn0 = sn.fire_light_with_style(0.0, 0, 10.0, false, 0, 1).expect("sniper light");
+        assert!((sn0.dmg_mult - 1.0).abs() < 1e-4, "MarksmanSniper must NOT double-dip dmg_mult");
+        assert_eq!(sn0.flat_dmg_bonus, 0, "MarksmanSniper must NOT double-dip flat_dmg_bonus");
+        assert_eq!(sn0.stagger_s, 0.0, "MarksmanSniper basic light shots must NOT hard-stagger");
+
+        let mut sp = BlasterCombatState::new(BlasterMode::SinglePistol);
+        let sp0 = sp.fire_light_with_style(0.0, 0, 10.0, false, 0, 2).expect("suppress light");
+        assert!((sp0.dmg_mult - 1.0).abs() < 1e-4, "VanguardSuppress must NOT double-dip dmg_mult");
+        assert_eq!(sp0.flat_dmg_bonus, 0, "VanguardSuppress must NOT double-dip flat_dmg_bonus");
+        assert!(sp0.suppressive_slow > 0.0 && sp0.suppressive_slow <= 0.30);
     }
 }

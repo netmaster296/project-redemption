@@ -931,12 +931,14 @@ mod tests {
                     uv_scroll: None,
                     flipbook: None,
                     two_sided: false,
+                    ..Default::default()
                 },
                 is_object,
                 tweak: None,
                 affected_by_fog: true,
                 grass: None,
                 dangly: None,
+                is_skybox_bg: false,
             });
             item_idx
         };

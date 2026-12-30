@@ -69,7 +69,16 @@ impl Lips {
         if let Some(hit) = self.cache.borrow().get(&key) {
             return hit.clone();
         }
-        // 1. Authored studio/packed `.lip` file takes top priority.
+        // 1. Project Redemption custom Malachor drop-in `.lip` file takes top priority when present.
+        if let Some(path) = tsl_render::resources::find_malachor_voice_lip(resref)
+            && let Ok(bytes) = std::fs::read(&path)
+            && let Ok(lip) = Lip::parse(&bytes)
+            && lip.curve(0.0).is_some()
+        {
+            self.cache.borrow_mut().insert(key, Some(lip.clone()));
+            return Some(lip);
+        }
+        // 2. Authored studio/packed `.lip` file takes priority next.
         if let Some(lip_type) = ResType::from_extension("lip")
             && let Ok(Some(data)) = self.resman.read(resref, lip_type)
             && let Ok(lip) = Lip::parse(&data)
@@ -85,6 +94,13 @@ impl Lips {
     }
 
     fn synthesize_from_voice(&self, resref: &str) -> Option<Lip> {
+        if let Some(wav_path) = tsl_render::resources::find_malachor_voice_wav(resref)
+            && let Ok(bytes) = std::fs::read(&wav_path)
+            && let Ok(pcm) = tsl_audio::decode::decode(&bytes)
+            && let Some(lip) = synthesize_lip_from_pcm(&pcm)
+        {
+            return Some(lip);
+        }
         if let Some((_, _, pcm)) = tsl_audio::voice::open(&mut self.sound_files.borrow_mut(), resref)
             && let Some(lip) = synthesize_lip_from_pcm(&pcm)
         {

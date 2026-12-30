@@ -45,6 +45,8 @@ pub const F_SOUND_E: u32 = 0x080;
 pub const F_DARK_FX: u32 = 0x100;
 pub const F_LIGHT_FX: u32 = 0x200;
 pub const F_CREDITS_FLIPPED: u32 = 0x400;
+/// Project Redemption Undivided Force alignment notice chime flag (bit 12, outside vanilla 0..11).
+pub const F_UNDIVIDED_FX: u32 = 0x1000;
 
 /// The input events of virtual method that close the panel: accept, back and the two
 /// of the gamepad.
@@ -102,6 +104,8 @@ pub struct Summary {
     pub flags: u32,
     pub light: u8,
     pub dark: u8,
+    /// Project Redemption Undivided Force alignment points (keeps 0..=100 Light/Dark alignment unchanged).
+    pub undivided: u8,
     pub credits: i32,
     pub xp: i32,
     pub stealth_xp: i32,
@@ -129,6 +133,8 @@ pub mod event {
     pub const STEALTH_XP: u8 = 3;
     pub const LIGHT_SIDE: u8 = 4;
     pub const DARK_SIDE: u8 = 5;
+    /// Project Redemption Undivided Force Points Gained (purple amethyst medallion on row 6).
+    pub const UNDIVIDED: u8 = 6;
     pub const RECEIVED: u8 = 7;
     pub const LOST: u8 = 8;
     pub const INFLUENCE_GAINED: u8 = 9;
@@ -164,6 +170,7 @@ impl Summary {
                 }
             }
             event::LIGHT_SIDE | event::DARK_SIDE => self.add_alignment(value as u8 as i8),
+            event::UNDIVIDED => self.add_undivided(value as u8),
             event::RECEIVED => self.flags |= F_RECEIVED | F_PENDING,
             event::LOST => self.flags |= F_LOST | F_PENDING,
             event::INFLUENCE_GAINED => self.add_influence_gained(value as u8),
@@ -207,6 +214,16 @@ impl Summary {
         self.flags |= F_PENDING;
     }
 
+    /// Project Redemption Undivided Points Gained: queues the purple Force icon row (`LBL_NETSHIFT`)
+    /// and Force alignment chime without touching the Light/Dark shift counters.
+    pub fn add_undivided(&mut self, points: u8) {
+        if points == 0 {
+            return;
+        }
+        self.undivided = self.undivided.saturating_add(points);
+        self.flags |= F_UNDIVIDED_FX | F_PENDING | F_SOUND_PENDING;
+    }
+
     /// : a change of sign marks the credits flipped (0x400).
     pub fn add_credits(&mut self, delta: i32) {
         if delta != 0 {
@@ -246,11 +263,12 @@ impl Summary {
     /// : flags 0-9 and 10 off, the numbers, the masks and the points 0 (the hold
     /// count, the paused flag, the alignment flag and the received items stay).
     pub fn clear(&mut self) {
-        self.flags &= !(F_PENDING | F_SOUND_PENDING | F_RECEIVED | F_LOST | F_JOURNAL | F_SOUND_C | F_SOUND_D | F_SOUND_E | F_LIGHT_FX | F_DARK_FX);
+        self.flags &= !(F_PENDING | F_SOUND_PENDING | F_RECEIVED | F_LOST | F_JOURNAL | F_SOUND_C | F_SOUND_D | F_SOUND_E | F_LIGHT_FX | F_DARK_FX | F_UNDIVIDED_FX);
         self.credits = 0;
         self.flags &= !F_CREDITS_FLIPPED;
         self.light = 0;
         self.dark = 0;
+        self.undivided = 0;
         self.xp = 0;
         self.stealth_xp = 0;
         self.influence_gained = 0;
@@ -282,6 +300,10 @@ impl Summary {
             if leader_in_area {
                 out.push(Effect::Alignment { dark: false });
             }
+        }
+        if self.flags & F_UNDIVIDED_FX != 0 {
+            out.push(Effect::GuiSound(0x12));
+            self.flags &= !F_UNDIVIDED_FX;
         }
         out
     }
@@ -382,6 +404,8 @@ pub struct Row {
     pub flash: bool,
     /// Row 6: the net shift label takes the fill image of this row's label (4 dark, 5 light).
     pub fill_from: Option<usize>,
+    /// Optional explicit texture resref override for this row's icon (e.g., `"pr_iundiv"` purple medallion).
+    pub fill_texture: Option<&'static str>,
 }
 
 impl Summary {
@@ -430,16 +454,23 @@ impl Summary {
                 r.flash = self.dark < self.light;
             }
             6 => {
-                r.show = self.light != 0 && self.dark != 0 && self.light != self.dark;
                 r.flash = false;
-                if r.show {
+                if self.undivided != 0 {
+                    r.show = true;
                     r.has_text = true;
-                    if self.dark < self.light {
-                        r.text = texts.gui_string(text::NET_LIGHT, None);
-                        r.fill_from = Some(5);
-                    } else {
-                        r.text = texts.gui_string(text::NET_DARK, None);
-                        r.fill_from = Some(4);
+                    r.text = b"Undivided Points Gained".to_vec();
+                    r.fill_texture = Some("pr_iundiv");
+                } else {
+                    r.show = self.light != 0 && self.dark != 0 && self.light != self.dark;
+                    if r.show {
+                        r.has_text = true;
+                        if self.dark < self.light {
+                            r.text = texts.gui_string(text::NET_LIGHT, None);
+                            r.fill_from = Some(5);
+                        } else {
+                            r.text = texts.gui_string(text::NET_DARK, None);
+                            r.fill_from = Some(4);
+                        }
                     }
                 }
             }
@@ -586,7 +617,30 @@ impl StatusSummary {
                 w.tcall(F_SET_FONT_RENAME, params, &[])?;
                 w.reset_scratch();
             }
-            if let Some(from) = row.fill_from
+            if i == 6 {
+                let text_col = if self.data.undivided != 0 {
+                    // Vivid royal amethyst purple for Undivided Points Gained!
+                    [0.84, 0.44, 1.00]
+                } else {
+                    // Restore vanilla KOTOR II cyan-blue text color for Light/Dark net shift.
+                    [0.10, 0.65, 0.92]
+                };
+                let _ = gui_menu::set_color_at(w, params, text_col);
+                let _ = gui_menu::set_default_color_at(w, params, text_col);
+            }
+            if let Some(tex) = row.fill_texture {
+                let r = w.scratch(16)?;
+                w.write(r, &tsl_gui::funcs::draw::resref_of(tex.as_bytes()))?;
+                let mine = lbl + label::BORDER + tsl_gui::obj::border::PARAMS;
+                w.tcall(gui_menu::F_BORDER_SET_FILL, mine, &[r, 0])?;
+                w.reset_scratch();
+                // Keep icon fill tint pure white so custom purple medallion (`pr_iundiv.tga`)
+                // renders at full royal-amethyst saturation without vanilla cyan/green tinting!
+                let col_addr = lbl + label::BORDER + tsl_gui::obj::border::COLOR;
+                let _ = w.w32(col_addr, 1.0f32.to_bits());
+                let _ = w.w32(col_addr + 4, 1.0f32.to_bits());
+                let _ = w.w32(col_addr + 8, 1.0f32.to_bits());
+            } else if let Some(from) = row.fill_from
                 && let Some((src, _)) = self.row_controls(from)
             {
                 // CSWGuiBorderParams::SetFillImage(this label's params, the source label's fill, 0).
@@ -974,6 +1028,7 @@ mod tests {
             flags: 0x7ff | 0x800,
             light: 1,
             dark: 2,
+            undivided: 15,
             credits: 3,
             xp: 4,
             stealth_xp: 5,
@@ -1150,5 +1205,22 @@ mod tests {
         assert!(!st.open);
         assert!(closed.contains(&Effect::Destroy));
         assert!(closed.contains(&Effect::PausedByCombat(false, 0)));
+    }
+
+    #[test]
+    fn undivided_points_shows_purple_icon_and_text_without_shifting_light_or_dark() {
+        let mut s = Summary::default();
+        s.add_event(event::UNDIVIDED, 15);
+        assert!(s.pending());
+        assert_eq!((s.light, s.dark, s.undivided), (0, 0, 15));
+        let r = rows(&s);
+        assert!(!r[4].show && !r[5].show, "no light/dark rows shown for pure Undivided gain");
+        assert!(r[6].show && r[6].has_text);
+        assert_eq!(r[6].text, b"Undivided Points Gained");
+        assert_eq!(r[6].fill_texture, Some("pr_iundiv"));
+        let fx = s.flush_sounds(true);
+        assert_eq!(fx, vec![Effect::GuiSound(0x12)]);
+        s.clear();
+        assert_eq!((s.undivided, s.flags), (0, 0));
     }
 }

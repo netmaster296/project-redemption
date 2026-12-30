@@ -412,6 +412,18 @@ impl Server {
     /// A module's state filled from a simulation's area.
     fn fill(&self, state: &mut ModuleState, s: &Source, pc: Option<&WorldCreature>) {
         let rules: &dyn Rules = &self.rules;
+        // Resolve the target module's own ResMan when saving a visited/stashed module so
+        // module-local scripts (such as `207tel`'s `k_ptar_bith_ud.ncs`) serialize their
+        // `ActionDoCommand` / `EventQueue` situations instead of being silently dropped.
+        let fresh_resman;
+        let mod_resman = if s.module.name.eq_ignore_ascii_case(&self.module.name) {
+            &self.resman
+        } else if let Ok(r) = crate::server::module_resources(&self.game, &s.module.name) {
+            fresh_resman = r;
+            &fresh_resman
+        } else {
+            &self.resman
+        };
         let is_party = |c: &WorldCreature| c.party_member != 0 || c.stats.is_pc != 0 || s.party.contains(&c.object.id.0);
         let git = collect(s.area, &is_party);
         // The GIT as loaded, refreshed: the lists' entries, one per object of the area.
@@ -434,7 +446,7 @@ impl Server {
             let (label, struct_id) = LISTS[*i];
             // The savers of triggers, waypoints and sounds write no effect list (the game's files
             // have none in them; they do have the variables and the action list).
-            refresh_list(&mut raw, label, struct_id, objects, s.states, &self.resman, rules, !matches!(*i, 3 | 5 | 6));
+            refresh_list(&mut raw, label, struct_id, objects, s.states, mod_resman, rules, !matches!(*i, 3 | 5 | 6));
         }
         state.git_raw = raw;
         state.git = git;
@@ -494,7 +506,7 @@ impl Server {
             }
             let crate::events::Data::Situation(sit) = &ev.data else { continue };
             let mut data = Out::new(0);
-            if !write_situation(sit, &self.resman, &mut data) {
+            if !write_situation(sit, mod_resman, &mut data) {
                 continue;
             }
             let mut rec = Out::new(0);
@@ -525,7 +537,7 @@ impl Server {
             }
             let first = &mut entries[0];
             set(first, "ObjectId", F::Value(tsl_world::gff::DWORD, pc.object.id.0));
-            patch_creature(first, pc, pc_state, &self.resman, rules, fresh);
+            patch_creature(first, pc, pc_state, mod_resman, rules, fresh);
             set(&mut ifo, "Mod_PlayerList", F::List(entries));
             let mut creature = pc.clone();
             if let Some(st) = pc_state {

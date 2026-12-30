@@ -35,6 +35,7 @@ use crate::server::LoadKind;
 /// Queues the load's events (see the module docs): the module's own, then the party's unless a
 /// player moving in from another module is still to join (`player_joins` queues those).
 pub fn queue_load_events(r: &mut Runner) {
+    sync_telos_arrival_flag(&mut r.server);
     queue_module_events(r);
     if r.server.player_override.is_none() {
         queue_party_events(r);
@@ -42,11 +43,107 @@ pub fn queue_load_events(r: &mut Runner) {
     restore_ambient_animations_on_save_load(r);
 }
 
+/// Persistent campaign global (`KIND_NUMBER`, <= 21 ASCII bytes for `GLOBALVARS.res`) latched to `1`
+/// once the Exile reaches Telos (`201tel` or any post-Peragus planetary hub).
+///
+/// Used to gate `k_align_movie` / Visas Marr's `853NIH` Ravager cutscene so high Light/Dark
+/// alignment reached during Peragus (`101per`–`107per`), the Harbinger (`151har`–`154har`), or
+/// the initial post-Peragus `003ebo` hyperspace flight never yanks the player out prematurely or
+/// interrupts Kreia's `003ebo` intro sequence.
+pub const GLOBAL_TELOS_ARRIVED: &str = "PR_TELOS_ARRIVED";
+
+/// Returns `true` when `module` (case-insensitive) is Telos (`201tel`–`262tel`) or any subsequent
+/// playable planetary hub (`*nar`, `*dxn`, `*ond`, `*dan`, `*kor`, `851nih`/`852nih`, `*mal`).
+///
+/// Explicitly returns `false` for Prologue/Ebon Hawk (`001ebo`–`007ebo`), Peragus
+/// (`101per`–`107per`), Harbinger (`151har`–`154har`), the Visas Ravager cutscene (`853nih`), and
+/// the Coruscant flashback (`950cor`).
+pub fn is_post_telos_module(module: &str) -> bool {
+    let m = module.trim().to_ascii_lowercase();
+    if m.is_empty() || m == "853nih" || m == "950cor" {
+        return false;
+    }
+    m.ends_with("tel")
+        || m.ends_with("nar")
+        || m.ends_with("dxn")
+        || m.ends_with("ond")
+        || m.ends_with("dan")
+        || m.ends_with("kor")
+        || m.ends_with("mal")
+        || m == "851nih"
+        || m == "852nih"
+}
+
+fn active_module_name(server: &crate::server::Server) -> &str {
+    if !server.module.name.is_empty() {
+        &server.module.name
+    } else {
+        &server.module.entry_area
+    }
+}
+
+/// Returns `true` once the Exile has arrived on Telos (`201tel`) or beyond.
+///
+/// Checks:
+/// 1. Persistent latch `PR_TELOS_ARRIVED != 0` (saved in `GLOBALVARS.res`);
+/// 2. Currently loaded module is Telos or a post-Telos playable planet (`is_post_telos_module`);
+/// 3. Existing-save vanilla globals that prove Telos arrival without false-positiving on Peragus
+///    or the initial `003ebo` hyperspace flight (`003EBO_BACKGROUND == 0` or `8`):
+///    - `201_FIRST_ENTER != 0` (set on first entry to `201tel` by `k_201tel_enter.ncs`)
+///    - `200TEL_Citadel > 0` / `200TEL_Telos > 0` / `262TEL_Escape_Telos > 0` / `000_Jedi_Found > 0`
+///    - `003EBO_BACKGROUND` in `1..=6 | 9` (docked at Telos, Nar Shaddaa, Dxun, Dantooine,
+///      Korriban, or Malachor V — explicitly excluding `0` Peragus and `8` hyperspace).
+pub fn has_arrived_on_telos_server(server: &crate::server::Server) -> bool {
+    use tsl_nwscript::commands::globals;
+    if globals::get_value_number(&server.globals, GLOBAL_TELOS_ARRIVED.as_bytes()).1 != 0 {
+        return true;
+    }
+    if is_post_telos_module(active_module_name(server))
+        || is_post_telos_module(&server.module.entry_area)
+    {
+        return true;
+    }
+    if globals::get_value_boolean(&server.globals, b"201_FIRST_ENTER").1 != 0 {
+        return true;
+    }
+    for name in [
+        "200TEL_Citadel",
+        "200TEL_Telos",
+        "262TEL_Escape_Telos",
+        "000_Jedi_Found",
+    ] {
+        if globals::get_value_number(&server.globals, name.as_bytes()).1 != 0 {
+            return true;
+        }
+    }
+    let ebo_bg = globals::get_value_number(&server.globals, b"003EBO_BACKGROUND").1;
+    matches!(ebo_bg, 1..=6 | 9)
+}
+
+/// Convenience wrapper over [`has_arrived_on_telos_server`] for a [`Runner`].
+pub fn has_arrived_on_telos(r: &Runner) -> bool {
+    has_arrived_on_telos_server(&r.server)
+}
+
+/// Latches `PR_TELOS_ARRIVED = 1` in `Server::globals` whenever the loaded module or vanilla
+/// globals confirm the player has reached Telos (`201tel`) or beyond. Safe to call repeatedly.
+pub fn sync_telos_arrival_flag(server: &mut crate::server::Server) {
+    use tsl_nwscript::commands::globals;
+    if has_arrived_on_telos_server(server) {
+        let bytes = GLOBAL_TELOS_ARRIVED.as_bytes();
+        if globals::find(&server.globals, bytes).is_none() {
+            let _ = globals::add(&mut server.globals, bytes, globals::KIND_NUMBER);
+        }
+        globals::set_value_number(&mut server.globals, bytes, 1);
+    }
+}
+
 /// Restores ambient Cantina musician, Twi'lek dancer, and seated bar-patron animations when
-/// loading a saved game whose `ActionList` / `DelayCommand` chain or `Animation` was cleared
-/// (including existing saves created before `ActionList`/`Animation` persistence).
+/// loading a saved game or revisiting a saved module whose `ActionList` / `DelayCommand` chain
+/// or `Animation` was cleared or lost its self-looping `ActionDoCommand` continuation (including
+/// existing saves created before module-scoped `ActionDoCommand` serialization).
 fn restore_ambient_animations_on_save_load(r: &mut Runner) {
-    if r.server.load != LoadKind::Save {
+    if !matches!(r.server.load, LoadKind::Save | LoadKind::SavedState) {
         return;
     }
     let party = r.server.party.creatures.clone();
@@ -59,9 +156,15 @@ fn restore_ambient_animations_on_save_load(r: &mut Runner) {
                 continue;
             }
             let actions_empty = r.server.state(oid.0).is_none_or(|st| st.actions.nodes.is_empty());
+            let has_do_command = r.server.state(oid.0).is_some_and(|st| {
+                st.actions
+                    .nodes
+                    .iter()
+                    .any(|n| n.kind == tsl_nwscript::commands::actions::kind::DO_COMMAND)
+            });
             let spawn_script = String::from_utf8_lossy(&c.data.scripts[8]).to_ascii_lowercase();
             let ud_script = String::from_utf8_lossy(&c.data.scripts[11]).to_ascii_lowercase();
-            if actions_empty
+            if !has_do_command
                 && matches!(
                     ud_script.as_str(),
                     "k_ptar_bith_ud" | "k_ptar_dancer_ud" | "k_bith_userdef" | "k_dancer_ud"
@@ -90,6 +193,11 @@ fn restore_ambient_animations_on_save_load(r: &mut Runner) {
             && let Some(crate::area::Thing::Creature(c)) = area.objects.get_mut(&tsl_world::ObjectId(id))
         {
             c.data.object.set_animation(anim);
+        }
+    }
+    for id in &wake_user_defined {
+        if let Some(anim) = tsl_nwscript::commands::actions::creature_animation(16) {
+            r.server.state_mut(*id).motion.animation = anim as u32;
         }
     }
     let s = &mut r.server;
@@ -373,4 +481,283 @@ pub fn script_log(game: &std::path::Path, save: Option<&std::path::Path>, module
         out.push(format!("scripts: missing {list:?}"));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use tsl_nwscript::commands::globals;
+
+    fn game_dir() -> Option<PathBuf> {
+        for var in ["REDEMPTION_GAME_DIR", "TSL_GAME_DIR"] {
+            if let Ok(v) = std::env::var(var) {
+                let p = PathBuf::from(v);
+                if p.join("chitin.key").exists() {
+                    return Some(p);
+                }
+            }
+        }
+        let steam = PathBuf::from(r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II");
+        steam.join("chitin.key").exists().then_some(steam)
+    }
+
+    #[test]
+    fn visas_post_telos_module_classification_excludes_pre_telos_and_cutscenes() {
+        for pre in [
+            "", "001ebo", "002ebo", "003ebo", "005ebo", "007ebo", "101per", "106per", "107per",
+            "151har", "154har", "853nih", "853NIH", "950cor",
+        ] {
+            assert!(!is_post_telos_module(pre), "{pre:?} must NOT count as post-Telos");
+        }
+        for post in [
+            "201tel", "201TEL", "203tel", "262tel", "301nar", "401dxn", "501ond", "601dan",
+            "701kor", "851nih", "852nih", "901mal",
+        ] {
+            assert!(is_post_telos_module(post), "{post:?} MUST count as Telos/post-Telos");
+        }
+    }
+
+    #[test]
+    fn visas_853nih_gated_pre_telos_and_fires_once_after_201tel() {
+        let Some(game) = game_dir() else {
+            return;
+        };
+        let defs = crate::script::definitions(&game).expect("nwscript definitions");
+
+        // 1. Pre-Telos on Peragus Hangar (`106per`) AND pre-Telos Ebon Hawk hyperspace (`003ebo`
+        //    with `003EBO_BACKGROUND = 8`): reaching >= 75 LS must NOT trigger `853NIH` and must
+        //    leave `000_Event_Movie == 0` and `003EBO_VISAS_ARRIVES == 0`.
+        for (module, ebo_bg) in [("106per", 0u8), ("003ebo", 8u8)] {
+            let server = crate::server::Server::load_module(&game, module).expect("load pre-Telos module");
+            let mut r = Runner::new(server, defs.clone());
+            queue_load_events(&mut r);
+            if ebo_bg != 0 {
+                globals::set_value_number(&mut r.server.globals, b"003EBO_BACKGROUND", ebo_bg);
+            }
+            globals::set_value_number(&mut r.server.globals, b"000_Event_Movie", 0);
+            globals::set_value_boolean(&mut r.server.globals, b"003EBO_VISAS_ARRIVES", 0);
+            globals::set_value_number(&mut r.server.globals, b"G_PC_Align_Val", 85);
+            globals::set_value_number(&mut r.server.globals, b"G_PC_Light_Total", 60);
+
+            assert!(
+                !has_arrived_on_telos(&r),
+                "module {module} (003EBO_BACKGROUND={ebo_bg}) must still be pre-Telos"
+            );
+
+            let pc = r.server.party.creatures.first().copied().unwrap_or(INVALID);
+            let res = r.run_script(b"k_align_movie", pc, &mut crate::script::Quiet);
+            assert!(res.is_some());
+            assert_eq!(
+                r.server.presentation.move_to_module, 0,
+                "k_align_movie must NOT jump to 853NIH in {module} before Telos arrival"
+            );
+            assert!(
+                !r.server.presentation.module.eq_ignore_ascii_case("853nih"),
+                "presentation module must not be 853NIH pre-Telos in {module}"
+            );
+            assert_eq!(
+                globals::get_value_number(&r.server.globals, b"000_Event_Movie").1,
+                0,
+                "000_Event_Movie must stay 0 pre-Telos so Visas triggers once on Telos"
+            );
+            assert_eq!(
+                globals::get_value_boolean(&r.server.globals, b"003EBO_VISAS_ARRIVES").1,
+                0,
+                "003EBO_VISAS_ARRIVES must stay 0 pre-Telos"
+            );
+        }
+
+        // 2. Arriving on Telos (`201tel`) latches `PR_TELOS_ARRIVED = 1`; the very next
+        //    `k_align_movie` run triggers `StartNewModule("853NIH")` cleanly and sets
+        //    `000_Event_Movie = 1` so it never fires a second time.
+        let server = crate::server::Server::load_module(&game, "201tel").expect("load 201tel");
+        let mut r = Runner::new(server, defs);
+        queue_load_events(&mut r);
+        assert!(has_arrived_on_telos(&r), "201tel must unlock Telos arrival gate");
+        assert_eq!(
+            globals::get_value_number(&r.server.globals, GLOBAL_TELOS_ARRIVED.as_bytes()).1,
+            1,
+            "PR_TELOS_ARRIVED must latch to 1 on 201tel load"
+        );
+
+        globals::set_value_number(&mut r.server.globals, b"000_Event_Movie", 0);
+        globals::set_value_boolean(&mut r.server.globals, b"003EBO_VISAS_ARRIVES", 0);
+        globals::set_value_number(&mut r.server.globals, b"G_PC_Align_Val", 85);
+        globals::set_value_number(&mut r.server.globals, b"G_PC_Light_Total", 60);
+
+        let pc = r.server.party.creatures.first().copied().unwrap_or(INVALID);
+        let res = r.run_script(b"k_align_movie", pc, &mut crate::script::Quiet);
+        assert!(matches!(res, Some(Ok(()))), "k_align_movie must execute cleanly on 201tel: {res:?}");
+        assert_eq!(
+            r.server.presentation.move_to_module, 1,
+            "k_align_movie must request module transition after Telos arrival"
+        );
+        assert!(
+            r.server.presentation.module.eq_ignore_ascii_case("853nih"),
+            "k_align_movie must target 853NIH on Telos, got {:?}",
+            r.server.presentation.module
+        );
+        assert_eq!(
+            globals::get_value_number(&r.server.globals, b"000_Event_Movie").1,
+            1,
+            "000_Event_Movie must be set to 1 after firing once"
+        );
+
+        // 3. Subsequent `k_align_movie` run must NOT re-trigger `853NIH`.
+        r.server.presentation.move_to_module = 0;
+        r.server.presentation.module.clear();
+        let res2 = r.run_script(b"k_align_movie", pc, &mut crate::script::Quiet);
+        assert!(matches!(res2, Some(Ok(()))));
+        assert_eq!(
+            r.server.presentation.move_to_module, 0,
+            "k_align_movie must NOT re-trigger 853NIH after 000_Event_Movie == 1"
+        );
+    }
+
+    #[test]
+    fn round10_207tel_bith_band_save_serialization_and_recovery() {
+        let Some(game) = game_dir() else { return };
+        let Ok(defs) = crate::script::definitions(&game) else { return };
+
+        // 1. Fresh 207tel: step until all 3 Bith musicians are actively looping `0x278a` (`dance`)
+        //    with `[PLAY_ANIMATION, DO_COMMAND(k_ptar_bith_ud)]`.
+        let server = crate::server::Server::load_module(&game, "207tel").expect("load 207tel");
+        let mut r = Runner::new(server, defs.clone());
+        queue_load_events(&mut r);
+        let mut obs = crate::script::Quiet;
+        for _ in 0..45 {
+            r.frame(100_000, &mut obs);
+        }
+        let bith_ids = |runner: &Runner| -> Vec<u32> {
+            runner
+                .server
+                .area
+                .as_ref()
+                .map(|a| {
+                    a.list
+                        .iter()
+                        .filter_map(|&oid| {
+                            let c = a.creature(oid)?;
+                            let tag = String::from_utf8_lossy(&c.data.object.tag);
+                            tag.to_ascii_lowercase().contains("bith").then_some(oid.0)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let ids = bith_ids(&r);
+        assert_eq!(ids.len(), 3, "207tel must contain all 3 Bith musicians");
+        for &id in &ids {
+            let st = r.server.state(id).expect("bith state");
+            assert_eq!(st.motion.animation, 0x278a, "fresh bith {id:#x} must play 0x278a (dance)");
+            assert!(
+                st.actions
+                    .nodes
+                    .iter()
+                    .any(|n| n.kind == tsl_nwscript::commands::actions::kind::DO_COMMAND),
+                "fresh bith {id:#x} must have ActionDoCommand continuation"
+            );
+        }
+
+        // 2. Cross-module save regression (`save.rs::fill`): transition from `207tel` to `208tel`
+        //    so `207tel` is stashed in `self.visited` while `self.resman` is mounted to `208tel`,
+        //    then serialize `SavedGame` and verify `207tel.git` STILL preserves `ActionId=37`
+        //    (`ActionDoCommand(k_ptar_bith_ud)`) for all 3 Bith musicians!
+        r.server
+            .enter_module_without_save("208tel", None)
+            .expect("move 207tel -> 208tel");
+        assert!(
+            r.server.visited.contains_key("207tel"),
+            "leaving 207tel must stash 207tel in server.visited"
+        );
+        let env = tsl_world::save::env::GameEnv::open(&game).expect("GameEnv::open");
+        let mut saved = env.new_game();
+        let _report = r
+            .server
+            .save_game(&mut saved, &env.res, &env.talk, None)
+            .expect("save_game from 208tel");
+        let stashed_207 = saved
+            .states
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case("207tel"))
+            .expect("saved.states must include visited 207tel");
+        let raw_creatures = match stashed_207.git_raw.get("Creature List") {
+            Some(tsl_world::save::gff::F::List(l)) => l,
+            other => panic!("expected Creature List in saved 207tel git_raw, got {other:?}"),
+        };
+        let mut checked_bith = 0usize;
+        for entry in raw_creatures {
+            let is_bith = matches!(
+                entry.get("ObjectId"),
+                Some(tsl_world::save::gff::F::Value(_, oid)) if ids.contains(oid)
+            );
+            if !is_bith {
+                continue;
+            }
+            checked_bith += 1;
+            let al = match entry.get("ActionList") {
+                Some(tsl_world::save::gff::F::List(l)) => l,
+                other => panic!("bith must have ActionList in cross-module save, got {other:?}"),
+            };
+            let kinds: Vec<u32> = al.iter().filter_map(|n| n.value("ActionId")).collect();
+            assert!(
+                kinds.contains(&tsl_nwscript::commands::actions::kind::DO_COMMAND),
+                "cross-module save from 208tel MUST preserve ActionId=37 (DO_COMMAND) for 207tel Bith musician! got {kinds:?}"
+            );
+        }
+        assert_eq!(checked_bith, 3, "must verify all 3 Bith musicians in cross-module 207tel save");
+
+        // 3. Existing broken-save recovery (`000001 - AUTOSAVE` failure mode) on BOTH
+        //    `LoadKind::Save` AND `LoadKind::SavedState`: strip `ActionId=37` leaving orphaned
+        //    `[PLAY_ANIMATION(10122, first=0)]` + `animation_started = (0, 0)` + `motion = 10000`,
+        //    and prove `queue_load_events` immediately heals all 3 Bith musicians to continuous
+        //    `0x278a` (`dance`) across `t = 0..15s`!
+        for kind in [LoadKind::Save, LoadKind::SavedState] {
+            let server2 = crate::server::Server::load_module(&game, "207tel").expect("load 207tel");
+            let mut r2 = Runner::new(server2, defs.clone());
+            queue_load_events(&mut r2);
+            for _ in 0..45 {
+                r2.frame(100_000, &mut obs);
+            }
+            let ids2 = bith_ids(&r2);
+            for &id in &ids2 {
+                let st = r2.server.state_mut(id);
+                st.actions
+                    .nodes
+                    .retain(|n| n.kind != tsl_nwscript::commands::actions::kind::DO_COMMAND);
+                st.actions.animation_started = (0, 0);
+                st.motion.animation = 10000;
+            }
+            r2.server.load = kind;
+            queue_load_events(&mut r2);
+            // Must immediately seed 0x278a and stay in 0x278a across 15 full seconds!
+            for &id in &ids2 {
+                assert_eq!(
+                    r2.server.state(id).unwrap().motion.animation,
+                    0x278a,
+                    "{kind:?}: bith {id:#x} must immediately seed 0x278a on load"
+                );
+            }
+            for step in 1..=150 {
+                r2.frame(100_000, &mut obs);
+                if step >= 35 {
+                    for &id in &ids2 {
+                        let st = r2.server.state(id).unwrap();
+                        assert_eq!(
+                            st.motion.animation, 0x278a,
+                            "{kind:?}: bith {id:#x} dropped out of 0x278a at step={step}!"
+                        );
+                        assert!(
+                            st.actions
+                                .nodes
+                                .iter()
+                                .any(|n| n.kind == tsl_nwscript::commands::actions::kind::DO_COMMAND),
+                            "{kind:?}: bith {id:#x} lost DO_COMMAND at step={step}!"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

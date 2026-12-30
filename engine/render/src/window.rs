@@ -100,6 +100,199 @@ pub struct Play {
     pub view_override: Option<Camera>,
 }
 
+/// Visual 3D projectile silhouette for ranged blaster/crossbow/sonic bolts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BoltProjectileShape {
+    /// Classic Star Wars volumetric laser/plasma bolt (`RedBlaster`, `YellowMiningLaser`, `BlueIon`, `WhiteDisruptor`).
+    #[default]
+    LaserBolt,
+    /// Expanding concentric shimmering sonic wave rings (`Sonic_Pistol` / `Sonic_Rifle`, `ammunitiontypes.2da` row 4).
+    SonicWave,
+    /// Plasma-sheathed Bowcaster / War Crossbow energy quarrel (`Bowcaster`, `ammunitiontypes.2da` row 5).
+    QuarrelBolt,
+}
+
+/// Authentic KOTOR II ranged projectile color, shape & audio archetype derived from
+/// `baseitems.2da::AmmunitionType` + `ammunitiontypes.2da` (plus Peragus Mining Laser detection).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WeaponBoltStyle {
+    /// Standard/Heavy/Hold-Out Blaster Pistol, Carbine, Rifle, Repeating Blaster (`ammunitiontypes.2da` row 1).
+    #[default]
+    RedBlaster,
+    /// Bowcaster / War Crossbow (`base_item == 19`, `ammunitiontypes.2da` row 5) — emerald plasma quarrel!
+    GreenBowcaster,
+    /// Peragus Mining Laser (`mining` tag/resref & Peragus Mining Droids) — bright yellow industrial beam!
+    YellowMiningLaser,
+    /// Ion Pistol (`15`) / Ion Rifle (`18`) (`ammunitiontypes.2da` row 2) — electric blue/cyan ion bolt!
+    BlueIon,
+    /// Disruptor Pistol (`16`) / Disruptor Rifle (`21`) / Heavy Repeater (`24`) (`ammunitiontypes.2da` row 3) — silver-white bolt!
+    WhiteDisruptor,
+    /// Sonic Pistol (`17`) / Sonic Rifle (`22`) (`ammunitiontypes.2da` row 4) — expanding sonic wave rings!
+    SonicWave,
+}
+
+impl WeaponBoltStyle {
+    /// 3D projectile shape used by the HUD/world VFX renderer.
+    #[inline]
+    pub const fn shape(self) -> BoltProjectileShape {
+        match self {
+            Self::SonicWave => BoltProjectileShape::SonicWave,
+            Self::GreenBowcaster => BoltProjectileShape::QuarrelBolt,
+            Self::RedBlaster
+            | Self::YellowMiningLaser
+            | Self::BlueIon
+            | Self::WhiteDisruptor => BoltProjectileShape::LaserBolt,
+        }
+    }
+
+    /// Primary plasma sheath RGBA `[r, g, b, a]` for standard vs heavy (`PowerBlast`/`SniperShot`) bolts.
+    #[inline]
+    pub const fn bolt_color(self, heavy: bool) -> [f32; 4] {
+        match (self, heavy) {
+            (Self::RedBlaster, false) => [1.0, 0.16, 0.10, 0.98],
+            (Self::RedBlaster, true) => [1.0, 0.34, 0.10, 1.0],
+            (Self::GreenBowcaster, false) => [0.22, 0.96, 0.30, 0.98],
+            (Self::GreenBowcaster, true) => [0.44, 1.0, 0.46, 1.0],
+            (Self::YellowMiningLaser, false) => [1.0, 0.88, 0.14, 0.98],
+            (Self::YellowMiningLaser, true) => [1.0, 0.96, 0.38, 1.0],
+            (Self::BlueIon, false) => [0.22, 0.72, 1.0, 0.98],
+            (Self::BlueIon, true) => [0.46, 0.90, 1.0, 1.0],
+            (Self::WhiteDisruptor, false) => [0.90, 0.95, 1.0, 0.98],
+            (Self::WhiteDisruptor, true) => [1.0, 1.0, 1.0, 1.0],
+            (Self::SonicWave, false) => [0.44, 0.86, 1.0, 0.96],
+            (Self::SonicWave, true) => [0.68, 0.96, 1.0, 1.0],
+        }
+    }
+
+    /// Matching `(core, outer)` barrel muzzle flash spark RGBA colors.
+    #[inline]
+    pub const fn muzzle_colors(self, heavy: bool) -> ([f32; 4], [f32; 4]) {
+        match self {
+            Self::RedBlaster => (
+                if heavy { [1.0, 0.90, 0.56, 1.0] } else { [1.0, 0.76, 0.46, 1.0] },
+                [1.0, 0.22, 0.12, 0.96],
+            ),
+            Self::GreenBowcaster => (
+                [0.80, 1.0, 0.82, 1.0],
+                [0.22, 0.94, 0.30, 0.96],
+            ),
+            Self::YellowMiningLaser => (
+                [1.0, 0.98, 0.72, 1.0],
+                [1.0, 0.84, 0.12, 0.96],
+            ),
+            Self::BlueIon => (
+                [0.84, 0.97, 1.0, 1.0],
+                [0.24, 0.76, 1.0, 0.96],
+            ),
+            Self::WhiteDisruptor => (
+                [1.0, 1.0, 1.0, 1.0],
+                [0.84, 0.90, 1.0, 0.96],
+            ),
+            Self::SonicWave => (
+                [0.84, 0.98, 1.0, 1.0],
+                [0.44, 0.86, 1.0, 0.92],
+            ),
+        }
+    }
+
+    /// Matching 3-tone `(hot_core, mid_spark, outer_ember)` wall/body impact spark RGBA colors.
+    #[inline]
+    pub const fn impact_spark_colors(self) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        match self {
+            Self::RedBlaster => ([1.0, 0.94, 0.78, 1.0], [1.0, 0.42, 0.14, 0.96], [0.95, 0.16, 0.08, 0.94]),
+            Self::GreenBowcaster => ([0.88, 1.0, 0.86, 1.0], [0.32, 0.98, 0.38, 0.96], [0.14, 0.72, 0.22, 0.94]),
+            Self::YellowMiningLaser => ([1.0, 0.99, 0.80, 1.0], [1.0, 0.88, 0.18, 0.96], [0.96, 0.64, 0.08, 0.94]),
+            Self::BlueIon => ([0.92, 0.99, 1.0, 1.0], [0.34, 0.86, 1.0, 0.96], [0.16, 0.56, 0.96, 0.94]),
+            Self::WhiteDisruptor => ([1.0, 1.0, 1.0, 1.0], [0.88, 0.93, 1.0, 0.96], [0.68, 0.76, 0.92, 0.92]),
+            Self::SonicWave => ([0.90, 0.99, 1.0, 1.0], [0.54, 0.88, 1.0, 0.92], [0.34, 0.66, 0.92, 0.86]),
+        }
+    }
+
+    /// True if standard KOTOR II personal energy shields absorb this bolt's energy damage
+    /// (Disruptors deal unstoppable damage & Sonic weapons bypass pure energy shields!).
+    #[inline]
+    pub const fn is_energy_shield_absorbed(self) -> bool {
+        matches!(
+            self,
+            Self::RedBlaster | Self::GreenBowcaster | Self::YellowMiningLaser | Self::BlueIon
+        )
+    }
+
+    /// Shield drain multiplier (`BlueIon` shreds personal energy shields 1.5x faster!).
+    #[inline]
+    pub const fn shield_drain_mult(self) -> f32 {
+        match self {
+            Self::BlueIon => 1.50,
+            _ => 1.0,
+        }
+    }
+
+    /// Verified retail KOTOR II `ammunitiontypes.2da` projectile model resref (`model0` / `model1`).
+    #[inline]
+    pub const fn default_bolt_model(self, heavy: bool) -> &'static str {
+        match (self, heavy) {
+            (Self::RedBlaster | Self::YellowMiningLaser, false) => "w_laserfire_r",
+            (Self::RedBlaster | Self::YellowMiningLaser, true) => "w_lfire_pb_r1",
+            (Self::BlueIon, false) => "w_laserfire_b",
+            (Self::BlueIon, true) => "w_lfire_pb_b1",
+            (Self::WhiteDisruptor, false) => "w_laserfire_w",
+            (Self::WhiteDisruptor, true) => "w_lfire_pb_w1",
+            (Self::SonicWave, false) => "w_laserfire_s",
+            (Self::SonicWave, true) => "w_lfire_pb_s1",
+            (Self::GreenBowcaster, false) => "w_laserfire_bc",
+            (Self::GreenBowcaster, true) => "w_lfire_pb_bc1",
+        }
+    }
+
+    /// Verified retail KOTOR II WAV resrefs `(shot_sound, heavy_shot_sound, impact_sound, pitch_cents)`.
+    /// Every sound resref is verified present in retail KOTOR II `sounds.bif` / `ammunitiontypes.2da`.
+    #[inline]
+    pub const fn default_sounds(self) -> (&'static str, &'static str, &'static str, i16) {
+        match self {
+            Self::RedBlaster => ("cb_sh_blast1", "cb_sh_pwrblast1", "cb_ht_blastleth1", 0),
+            Self::GreenBowcaster => ("cb_sh_medbl1", "cb_sh_pwrblast1", "cb_ht_medblleth1", -14),
+            Self::YellowMiningLaser => ("cb_sh_medbl1", "cb_sh_pwrblast1", "cb_ht_medblleth1", 22),
+            Self::BlueIon => ("cb_sh_medbl1", "cb_sh_pwrblast1", "cb_ht_medblleth1", 8),
+            Self::WhiteDisruptor => ("cb_sh_hvybl1", "cb_sh_pwrblast1", "cb_ht_hvyblleth1", 4),
+            Self::SonicWave => ("cb_sh_sonbl1", "cb_sh_pwrblast2", "cb_ht_hvyblleth1", 0),
+        }
+    }
+
+    /// Classifies a weapon's authentic projectile color/shape from `ammunition_type`, `base_item`, and tag/name.
+    pub fn classify(ammunition_type: u8, base_item: u32, tag_or_name: &str) -> Self {
+        let lo = tag_or_name.to_ascii_lowercase();
+        if lo.contains("mining")
+            || lo.contains("minelaser")
+            || lo.contains("mnglsr")
+            || lo.contains("drdlsr")
+        {
+            return Self::YellowMiningLaser;
+        }
+        if ammunition_type == 5
+            || base_item == 19
+            || lo.contains("bowcast")
+            || lo.contains("crossbow")
+            || lo.contains("xbow")
+        {
+            return Self::GreenBowcaster;
+        }
+        if ammunition_type == 4 || matches!(base_item, 17 | 22) || lo.contains("sonic") {
+            return Self::SonicWave;
+        }
+        if ammunition_type == 2 || matches!(base_item, 15 | 18) || lo.contains("ion") {
+            return Self::BlueIon;
+        }
+        if ammunition_type == 3
+            || matches!(base_item, 16 | 21 | 24)
+            || lo.contains("disrupt")
+            || lo.contains("dsrpt")
+        {
+            return Self::WhiteDisruptor;
+        }
+        Self::RedBlaster
+    }
+}
+
 /// Snapshot of an equipped weapon in `tsl-sim` for Redeemed real-time combat sync.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SimWeaponInfo {
@@ -108,6 +301,22 @@ pub struct SimWeaponInfo {
     pub tag: String,
     /// `baseitems.2da` `WeaponWield` column (`4` = Pistol, `5` = Blaster Rifle / Carbine, `6` = Repeating Blaster).
     pub wield_type: u8,
+    /// `baseitems.2da` `AmmunitionType` column (`1` Blaster, `2` Ion, `3` Disruptor, `4` Sonic, `5` Bowcaster).
+    pub ammunition_type: u8,
+    /// Resolved authentic bolt color, shape & audio archetype.
+    pub bolt_style: WeaponBoltStyle,
+    /// Verified `ammunitiontypes.2da` standard projectile model resref (`model0`, e.g. `w_laserfire_r`).
+    pub bolt_model: String,
+    /// Verified `ammunitiontypes.2da` heavy projectile model resref (`model1`, e.g. `w_lfire_pb_r1`).
+    pub heavy_bolt_model: String,
+    /// Verified `ammunitiontypes.2da` standard fire SFX resref (`shotsound0`).
+    pub shot_sound: String,
+    /// Verified `ammunitiontypes.2da` heavy fire SFX resref (`shotsound1`).
+    pub heavy_shot_sound: String,
+    /// Verified `ammunitiontypes.2da` impact SFX resref (`impactsound0`).
+    pub impact_sound: String,
+    /// Pitch offset in hundredths (`-14` => `-0.14` for Bowcaster, `+22` => `+0.22` for Mining Laser).
+    pub shot_pitch_cents: i16,
     /// Authentic lightsaber base item (`8..=10`: single, double-bladed, short).
     pub is_lightsaber: bool,
     /// Double-bladed lightsaber (`9`) or double-bladed melee weapon (`WeaponWield == 3`).
@@ -118,6 +327,10 @@ pub struct SimWeaponInfo {
     pub is_melee: bool,
     /// Item carries a live Keen property (`PROPERTY_KEEN = 0x1c`).
     pub keen: bool,
+    /// Authentic `baseitems.2da` `WeaponSize` (`1` Tiny, `2` Small/Balanced, `3` Medium, `4` Large; `0` unset).
+    pub weapon_size: u8,
+    /// Authentic `baseitems.2da` `FocusFeat` row (`0x20` Pistol, `0x21` Rifle, `0x24` Saber, `0x25` Melee).
+    pub focus_feat: u16,
     /// Net weapon attack modifier from live item properties (Enhancement + AttackBonus - penalties).
     pub atk_bonus: i32,
     /// Net weapon average damage modifier from live item properties (Enhancement + avg DamageBonus - penalties).
@@ -264,12 +477,126 @@ impl SimWeaponInfo {
         (rolled.clamp(lo, hi), lo, hi)
     }
 
+    /// True for single-ended polearms (`Wookie_Warblade` row 79, `Force_Pike` row 93)
+    /// that share KOTOR II's `WIELD_DOUBLE` (`3`) column yet only carry ONE forward cutting/thrusting head.
+    #[inline]
+    pub fn is_single_ended_polearm(&self) -> bool {
+        if matches!(self.base_item, 79 | 93) {
+            return true;
+        }
+        let lo = self.tag.to_ascii_lowercase();
+        lo.contains("forcepike") || lo.contains("force_pike") || lo.contains("warblade")
+    }
+
+    /// True for 1H Stun Batons (`baseitems.2da` row `1`, `weaponwield = 1`).
+    #[inline]
+    pub fn is_stun_baton(&self) -> bool {
+        self.base_item == 1 || (self.is_melee && self.wield_type == 1)
+    }
+
+    /// True for short 1H blades (`Short_Sword` row `4`, `Vibro_Blade` row `5`).
+    #[inline]
+    pub fn is_short_blade(&self) -> bool {
+        matches!(self.base_item, 4 | 5)
+    }
+
+    /// True for heavy 1H battleaxes (`Gammorean_Battleaxe` row `80`).
+    #[inline]
+    pub fn is_battleaxe(&self) -> bool {
+        if self.base_item == 80 {
+            return true;
+        }
+        let lo = self.tag.to_ascii_lowercase();
+        lo.contains("waraxe") || lo.contains("battleaxe")
+    }
+
+    /// Pitch offset applied to weapon fire SFX (`shot_pitch_cents * 0.01`).
+    #[inline]
+    pub fn shot_pitch_offset(&self) -> f32 {
+        f32::from(self.shot_pitch_cents) * 0.01
+    }
+
+    /// Resolved authentic fire sound resref (never empty — falls back cleanly to `bolt_style`).
+    #[inline]
+    pub fn effective_shot_sound(&self, heavy: bool) -> &str {
+        let s = if heavy {
+            self.heavy_shot_sound.as_str()
+        } else {
+            self.shot_sound.as_str()
+        };
+        if !s.is_empty() {
+            s
+        } else {
+            let (sh, hvy, _, _) = self.bolt_style.default_sounds();
+            if heavy { hvy } else { sh }
+        }
+    }
+
+    /// Resolved authentic impact sound resref (never empty — falls back cleanly to `bolt_style`).
+    #[inline]
+    pub fn effective_impact_sound(&self) -> &str {
+        if !self.impact_sound.is_empty() {
+            self.impact_sound.as_str()
+        } else {
+            self.bolt_style.default_sounds().2
+        }
+    }
+
+    /// Resolved authentic projectile model resref (`model0` / `model1`).
+    #[inline]
+    pub fn effective_bolt_model(&self, heavy: bool) -> &str {
+        let m = if heavy {
+            self.heavy_bolt_model.as_str()
+        } else {
+            self.bolt_model.as_str()
+        };
+        if !m.is_empty() {
+            m
+        } else {
+            self.bolt_style.default_bolt_model(heavy)
+        }
+    }
+
+    /// True for Shoto / Short Lightsabers (`baseitems.2da` row `10`).
+    #[inline]
+    pub fn is_short_lightsaber(&self) -> bool {
+        self.base_item == 10
+    }
+
+    /// True when this weapon qualifies as a KOTOR II **balanced off-hand weapon** (reduces main-hand
+    /// Two-Weapon Fighting penalty by `+2`, matching `tsl_rules::combat::two_weapon_penalty`:
+    /// double-bladed weapons OR Small/Tiny `WeaponSize <= 2` such as Short Lightsaber, Short Sword,
+    /// Vibroblade, Stun Baton, and Hold-Out Blaster).
+    #[inline]
+    pub fn is_balanced_offhand(&self) -> bool {
+        if self.is_double_bladed {
+            return true;
+        }
+        if self.weapon_size > 0 {
+            return self.weapon_size <= 2;
+        }
+        if matches!(self.base_item, 1 | 4 | 5 | 10 | 14) {
+            return true;
+        }
+        let lo = self.tag.to_ascii_lowercase();
+        lo.contains("short")
+            || lo.contains("shoto")
+            || lo.contains("dagger")
+            || lo.contains("holdout")
+            || lo.contains("hold_out")
+            || lo.contains("compact")
+            || lo.contains("balanced")
+    }
+
     /// Extracts weapon classification, authentic `baseitems.2da` damage dice/crit specs,
     /// and live item-property damage ranges from a `tsl-world` item.
     pub fn from_item(item: &tsl_world::Item, rules: Option<&tsl_world::tables::RuleTables>) -> Self {
         let base_def = rules.and_then(|rt| rt.base_items.get(item.base_item as usize));
         let wield_type = base_def.map_or_else(
             || match item.base_item {
+                1 => 1,
+                2..=5 | 8 | 10 | 80 => 2,
+                0 | 6 | 7 | 9 | 78 | 79 | 93 => 3,
                 12..=17 => 4,
                 18..=22 | 77 => 5,
                 23 | 24 => 6,
@@ -279,31 +606,37 @@ impl SimWeaponInfo {
         );
         let is_lightsaber = matches!(item.base_item, 8..=10);
         let is_double_bladed = item.base_item == 9
-            || base_def.is_some_and(|b| b.wield == tsl_rules::combat::WIELD_DOUBLE);
+            || base_def.is_some_and(|b| b.wield == tsl_rules::combat::WIELD_DOUBLE)
+            || (base_def.is_none() && matches!(item.base_item, 0 | 6 | 7 | 78 | 79 | 93));
         let is_blaster = if let Some(b) = base_def {
             b.ranged > 0 && matches!(b.wield, 4..=6)
         } else {
-            matches!(item.base_item, 12..=24 | 77 | 78 | 85 | 90)
+            matches!(item.base_item, 12..=24 | 77)
         };
         let is_melee = !is_blaster
             && (is_lightsaber
                 || base_def.is_some_and(|b| b.ranged == 0 && matches!(b.wield, 1..=3))
-                || (base_def.is_none() && matches!(item.base_item, 0..=11 | 79..=84)));
+                || (base_def.is_none() && matches!(item.base_item, 0..=10 | 78..=84 | 93)));
 
         // Authentic `baseitems.2da` dice & crit specs (with vanilla fallbacks when tables are absent in unit tests).
         let (fb_dice, fb_die, fb_threat, fb_mult) = match item.base_item {
             8 => (2u8, 8u8, 2u8, 2u8),            // Single Lightsaber (2-16, 19-20 x2)
             9 => (2, 10, 2, 2),                   // Double-Bladed Lightsaber (2-20, 19-20 x2)
             10 => (2, 6, 2, 2),                   // Short Lightsaber (2-12, 19-20 x2)
-            0 | 6 => (1, 6, 1, 2),                // Quarterstaff / Stun Baton (1-6, 20 x2)
-            1 | 2 => (1, 6, 2, 2),                // Short Sword / Vibroblade (1-6, 19-20 x2)
-            3 | 4 | 7 => (1, 8, 2, 2),            // Long Sword / Vibrosword / Gaffi (1-8, 19-20 x2)
-            5 => (1, 10, 2, 2),                   // Vibro Double-Blade (1-10, 19-20 x2)
+            0 | 4 => (1, 6, 1, 2),                // Quarterstaff / Short Sword (1-6, 20 x2)
+            1 => (1, 6, 1, 2),                    // Stun Baton (1-6 fallback, 20 x2)
+            2 => (1, 12, 1, 2),                   // Long Sword (1d12, 20 x2)
+            3 | 6 | 93 => (2, 6, 2, 2),           // Vibrosword / Double-Bladed Sword / Force Pike (2d6)
+            5 => (1, 10, 2, 2),                   // Vibro Blade (1d10, 19-20 x2)
+            7 => (2, 8, 2, 2),                    // Vibro Double-Blade (2d8, 19-20 x2)
+            78 => (1, 8, 1, 2),                   // Ghaffi Stick (1d8, 20 x2)
+            79 => (1, 10, 1, 2),                  // Wookiee Warblade (1d10, 20 x2)
+            80 => (1, 12, 1, 2),                  // Gamorrean Battleaxe (1d12, 20 x2)
             14 => (1, 4, 1, 2),                   // Holdout Blaster (1-4, 20 x2)
             12 | 15 | 16 => (1, 6, 1, 2),         // Blaster / Sonic / Ion Pistol (1-6, 20 x2)
             13 => (1, 8, 1, 2),                   // Heavy Blaster (1-8, 20 x2)
             17 => (1, 6, 3, 2),                   // Disruptor Pistol (1-6, 18-20 x2)
-            18 | 19 | 20 | 21 => (1, 8, 1, 2),    // Blaster Carbine / Rifle / Ion Rifle (1-8, 20 x2)
+            18 | 19 | 20 | 21 | 77 => (1, 8, 1, 2), // Blaster Carbine / Rifle / Ion Rifle / Bowcaster (1-8, 20 x2)
             22 => (1, 8, 3, 2),                   // Disruptor Rifle (1-8, 18-20 x2)
             23 | 24 => (1, 10, 1, 2),             // Repeating Blasters (1-10, 20 x2)
             _ if is_blaster => (1, 6, 1, 2),
@@ -314,6 +647,19 @@ impl SimWeaponInfo {
         let die_to_roll = base_def.map(|b| b.die).filter(|&v| v > 0).unwrap_or(fb_die);
         let crit_threat = base_def.map(|b| b.critical_threat).filter(|&v| v > 0).unwrap_or(fb_threat);
         let crit_mult = base_def.map(|b| b.critical_multiplier).filter(|&v| v > 0).unwrap_or(fb_mult);
+        let weapon_size = base_def.map(|b| b.size).filter(|&v| v > 0).unwrap_or_else(|| match item.base_item {
+            1 | 4 | 5 | 10 | 14 => 2,
+            2 | 3 | 8 | 12 | 13 | 15..=17 | 80 => 3,
+            0 | 6 | 7 | 9 | 18..=24 | 77..=79 | 93 => 4,
+            _ => 0,
+        });
+        let focus_feat = base_def.map(|b| b.focus_feat).filter(|&v| v > 0).unwrap_or_else(|| match item.base_item {
+            12..=17 => 0x20,
+            18..=24 | 77 => 0x21,
+            8..=10 => 0x24,
+            0..=7 | 78..=80 | 93 => 0x25,
+            _ => 0,
+        });
 
         let melee_cost = |cost_value: u16| -> i32 {
             rules
@@ -422,16 +768,85 @@ impl SimWeaponInfo {
             }
         }
 
+        let ammunition_type = base_def
+            .map(|b| b.ammunition_type)
+            .filter(|&a| a > 0)
+            .unwrap_or_else(|| match item.base_item {
+                12 | 13 | 14 | 20 | 23 | 77 => 1,
+                15 | 18 => 2,
+                16 | 21 | 24 => 3,
+                17 | 22 => 4,
+                19 => 5,
+                _ => 0,
+            });
+        let tag_str = String::from_utf8_lossy(&item.object.tag).into_owned();
+        let bolt_style = WeaponBoltStyle::classify(ammunition_type, item.base_item, &tag_str);
+        let ammo_str = |col: &[u8]| -> Option<String> {
+            if ammunition_type == 0 {
+                return None;
+            }
+            let tbl = rules.and_then(|rt| rt.combat.ammunition_types.as_ref())?;
+            let (raw, found) = tbl.string_entry(ammunition_type as i32, col);
+            if !found {
+                return None;
+            }
+            let s = String::from_utf8_lossy(&raw).trim().to_ascii_lowercase();
+            (!s.is_empty() && s != "****").then_some(s)
+        };
+        let (def_shot, def_heavy, def_imp, mut shot_pitch_cents) = bolt_style.default_sounds();
+        // Give Heavy Blasters / Rifles / Repeaters meatier authentic vanilla SFX even on row-1 red ammo!
+        let class_shot_override: Option<&'static str> = if bolt_style == WeaponBoltStyle::RedBlaster {
+            match item.base_item {
+                13 | 20 | 77 => Some("cb_sh_medbl1"),
+                23 | 24 => Some("cb_sh_hvybl1"),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if bolt_style == WeaponBoltStyle::RedBlaster {
+            shot_pitch_cents = match item.base_item {
+                14 => 10,  // Hold-Out Blaster: crisp higher snap
+                13 => -4,  // Heavy Blaster: deeper punch
+                20 | 77 => -6, // Carbine / Rifle
+                23 | 24 => -10, // Repeating Blaster
+                _ => 0,
+            };
+        }
+        let bolt_model = ammo_str(b"model0")
+            .unwrap_or_else(|| bolt_style.default_bolt_model(false).to_string());
+        let heavy_bolt_model = ammo_str(b"model1")
+            .unwrap_or_else(|| bolt_style.default_bolt_model(true).to_string());
+        let shot_sound = if let Some(ov) = class_shot_override {
+            ov.to_string()
+        } else if bolt_style == WeaponBoltStyle::YellowMiningLaser {
+            def_shot.to_string()
+        } else {
+            ammo_str(b"shotsound0").unwrap_or_else(|| def_shot.to_string())
+        };
+        let heavy_shot_sound = ammo_str(b"shotsound1").unwrap_or_else(|| def_heavy.to_string());
+        let impact_sound = ammo_str(b"impactsound0").unwrap_or_else(|| def_imp.to_string());
+
         let dmg_bonus = flat_dmg_bonus + (bonus_dmg_min + bonus_dmg_max) / 2;
         Self {
             base_item: item.base_item,
-            tag: String::from_utf8_lossy(&item.object.tag).into_owned(),
+            tag: tag_str,
             wield_type,
+            ammunition_type,
+            bolt_style,
+            bolt_model,
+            heavy_bolt_model,
+            shot_sound,
+            heavy_shot_sound,
+            impact_sound,
+            shot_pitch_cents,
             is_lightsaber,
             is_double_bladed,
             is_blaster,
             is_melee,
             keen,
+            weapon_size,
+            focus_feat,
             atk_bonus,
             dmg_bonus,
             num_dice,
@@ -455,6 +870,12 @@ pub struct SimCompanionRef {
     pub tag: String,
     pub name: String,
     pub is_ranged: bool,
+    /// Authentic ranged projectile style & SFX from the companion's equipped ranged weapon.
+    pub weapon_bolt_style: WeaponBoltStyle,
+    /// Live HP / Max HP / FP in `tsl-sim` (supports Force Chain Heal sync between Exile <-> Kreia).
+    pub current_hp: i16,
+    pub max_hp: i16,
+    pub current_fp: i16,
 }
 
 /// Reference to a live hostile creature in the simulation and scene (beasts, droids, humanoids, Sith).
@@ -477,6 +898,12 @@ pub struct SimHostileRef {
     pub wields_melee: bool,
     /// True when the melee weapon is two-handed / double-bladed (quarterstaff, vibro-double-blade, force pike).
     pub wields_double_melee: bool,
+    /// Authentic ranged projectile style & SFX for this hostile's equipped blaster/laser/crossbow/sonic weapon.
+    pub weapon_bolt_style: WeaponBoltStyle,
+    /// Active personal energy shield absorption HP equipped on this hostile (`0` if none).
+    pub equipped_shield_hp: i32,
+    /// True when this hostile's equipped personal shield absorbs energy/blaster bolts.
+    pub equipped_shield_absorbs_energy: bool,
     /// Authoritative KOTOR II Armor Class (`10 + natural_ac + armor + DEX_mod`) for d20 To-Hit!
     pub ac: i32,
     /// Authoritative KOTOR II Attack Bonus (`BAB + max(STR/DEX)_mod`) for enemy d20 strikes!
@@ -497,12 +924,255 @@ pub struct SimHostileRef {
     pub model_name: String,
 }
 
+/// Oriented closed-door collision slab in exact door-local coordinates (extracted from ONLY the
+/// closed `.dwk` `meshes[0]` + `d.orientation_quaternion`), so angled doors (e.g. `203tel` ±60°
+/// hexagonal apartment doors `d_apartmentc1`, `adoor_intro`, `apartment_falt`) never bloat into
+/// huge axis-aligned force fields blocking vestibule approaches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosedDoorObb {
+    /// World-space door origin (`d.object.position()`).
+    pub center: [f32; 3],
+    /// Cosine of the door's world Z rotation (matching `tsl_walkmesh::Placement`).
+    pub cos_yaw: f32,
+    /// Sine of the door's world Z rotation (matching `tsl_walkmesh::Placement`).
+    pub sin_yaw: f32,
+    /// Closed door leaf minimum bounds in door-local space (including `.dwk` mesh offset).
+    pub local_min: [f32; 3],
+    /// Closed door leaf maximum bounds in door-local space (including `.dwk` mesh offset).
+    pub local_max: [f32; 3],
+}
+
+impl ClosedDoorObb {
+    /// Constructs an axis-aligned world-space door box (`center = [0, 0, 0]`, `yaw = 0`).
+    #[inline]
+    pub fn from_aabb(min: [f32; 3], max: [f32; 3]) -> Self {
+        Self {
+            center: [0.0, 0.0, 0.0],
+            cos_yaw: 1.0,
+            sin_yaw: 0.0,
+            local_min: min,
+            local_max: max,
+        }
+    }
+
+    /// Constructs an oriented door slab from world center, Z-axis yaw in radians, and local bounds.
+    #[inline]
+    pub fn from_center_yaw_extents(
+        center: [f32; 3],
+        yaw_rad: f32,
+        local_min: [f32; 3],
+        local_max: [f32; 3],
+    ) -> Self {
+        let (sin_yaw, cos_yaw) = yaw_rad.sin_cos();
+        Self { center, cos_yaw, sin_yaw, local_min, local_max }
+    }
+
+    /// False for uninitialized / zero-footprint dummy boxes.
+    #[inline]
+    pub fn is_valid(&self) -> bool {
+        let dx = (self.local_max[0] - self.local_min[0]).abs();
+        let dy = (self.local_max[1] - self.local_min[1]).abs();
+        !(dx < 1e-4
+            && dy < 1e-4
+            && self.center[0].abs() < 1e-4
+            && self.center[1].abs() < 1e-4
+            && self.local_min[0].abs() < 1e-4
+            && self.local_min[1].abs() < 1e-4)
+    }
+
+    /// World-space `[min_z, max_z]` covered by this closed door leaf.
+    #[inline]
+    pub fn world_z_bounds(&self) -> (f32, f32) {
+        (self.center[2] + self.local_min[2], self.center[2] + self.local_max[2])
+    }
+
+    /// Transforms a world XY point into door-local XY coordinates (`R^T * (p - center)`).
+    #[inline]
+    pub fn world_to_local_xy(&self, p: glam::Vec2) -> glam::Vec2 {
+        let dx = p.x - self.center[0];
+        let dy = p.y - self.center[1];
+        glam::Vec2::new(dx * self.cos_yaw + dy * self.sin_yaw, -dx * self.sin_yaw + dy * self.cos_yaw)
+    }
+
+    /// Transforms a door-local XY point back into world XY coordinates (`center + R * lp`).
+    #[inline]
+    pub fn local_to_world_xy(&self, lp: glam::Vec2) -> glam::Vec2 {
+        glam::Vec2::new(
+            self.center[0] + lp.x * self.cos_yaw - lp.y * self.sin_yaw,
+            self.center[1] + lp.x * self.sin_yaw + lp.y * self.cos_yaw,
+        )
+    }
+
+    /// Rotates a door-local XY direction/normal into world XY coordinates (`R * ln`).
+    #[inline]
+    pub fn local_dir_to_world_xy(&self, ln: glam::Vec2) -> glam::Vec2 {
+        glam::Vec2::new(ln.x * self.cos_yaw - ln.y * self.sin_yaw, ln.x * self.sin_yaw + ln.y * self.cos_yaw)
+    }
+
+    /// Transforms a world 3D point into door-local 3D coordinates.
+    #[inline]
+    pub fn world_to_local_3d(&self, p: glam::Vec3) -> glam::Vec3 {
+        let dx = p.x - self.center[0];
+        let dy = p.y - self.center[1];
+        let dz = p.z - self.center[2];
+        glam::Vec3::new(dx * self.cos_yaw + dy * self.sin_yaw, -dx * self.sin_yaw + dy * self.cos_yaw, dz)
+    }
+
+    /// Rotates a door-local 3D direction/normal into world 3D coordinates.
+    #[inline]
+    pub fn local_dir_to_world_3d(&self, ln: glam::Vec3) -> glam::Vec3 {
+        glam::Vec3::new(
+            ln.x * self.cos_yaw - ln.y * self.sin_yaw,
+            ln.x * self.sin_yaw + ln.y * self.cos_yaw,
+            ln.z,
+        )
+    }
+}
+
+/// Extracts exact oriented closed-door slabs (`ClosedDoorObb`) for all currently closed doors
+/// (`d.open_state == 0 && d.current_open_state == 0`) from ONLY their closed `.dwk` (`meshes[0]`)
+/// and exact `d.orientation_quaternion`, falling back to `StaticBox` only when `meshes[0]` is absent.
+pub fn extract_closed_door_obbs<W>(area: &tsl_sim::Area<W>) -> Vec<ClosedDoorObb> {
+    let mut out = Vec::new();
+    for sb in &area.statics {
+        let Some(tsl_sim::Thing::Door(d)) = area.objects.get(&tsl_world::ObjectId(sb.id)) else {
+            continue;
+        };
+        if d.open_state != 0 || d.current_open_state != 0 {
+            continue;
+        }
+        if let Some(tsl_sim::area::ObjectWalkmesh::Door(meshes)) = area.walkmeshes.get(&tsl_world::ObjectId(sb.id))
+            && let Some(bwm) = meshes[0].as_ref()
+            && !bwm.in_world_space()
+            && !bwm.vertices.is_empty()
+        {
+            let mut lmin = [f32::INFINITY; 3];
+            let mut lmax = [f32::NEG_INFINITY; 3];
+            for &v in &bwm.vertices {
+                for axis in 0..3 {
+                    let c = v[axis] + bwm.position[axis];
+                    lmin[axis] = lmin[axis].min(c);
+                    lmax[axis] = lmax[axis].max(c);
+                }
+            }
+            if lmin[0].is_finite() && lmax[0].is_finite() {
+                let [qw, qx, qy, qz] = d.orientation_quaternion.map(f32::from_bits);
+                let (cos_yaw, sin_yaw) = if qw == 1.0 || qw == -1.0 {
+                    (1.0f32, 0.0f32)
+                } else {
+                    // Exact match to `tsl_walkmesh::mesh::rotate` X-axis world projection.
+                    let c = 1.0 - 2.0 * (qz * qz + qy * qy);
+                    let s = 2.0 * (qw * qz + qx * qy);
+                    let len = (c * c + s * s).sqrt();
+                    if len > 1e-5 { (c / len, s / len) } else { (1.0, 0.0) }
+                };
+                out.push(ClosedDoorObb {
+                    center: d.object.position(),
+                    cos_yaw,
+                    sin_yaw,
+                    local_min: lmin,
+                    local_max: lmax,
+                });
+                continue;
+            }
+        }
+        out.push(ClosedDoorObb::from_aabb(sb.min, sb.max));
+    }
+    out
+}
+
+/// World-space 2D/3D solid collision obstacle extracted from a blocking placeable's `.pwk`
+/// walkmesh (e.g., Telos Force Cages `plc_fccage2`/`plc_fccagea`, desks, consoles, crates, pillars).
+/// Preserves exact hollow/curved `.pwk` footprints via world-space XY triangles plus a 3D broad-phase AABB.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimSolidObstacle {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub tris: Vec<([f32; 2], [f32; 2], [f32; 2])>,
+}
+
+/// Extracts exact world-space `.pwk` solid placeable collision obstacles from a live `tsl-sim` area,
+/// skipping loot body bags, corpses, destroyed non-containers, and empty walkmeshes (`PLC_Invis`).
+pub fn extract_solid_placeable_obstacles<W>(area: &tsl_sim::Area<W>) -> Vec<SimSolidObstacle> {
+    let mut out = Vec::new();
+    for sb in &area.statics {
+        let Some(tsl_sim::Thing::Placeable(p)) = area.objects.get(&tsl_world::ObjectId(sb.id)) else {
+            continue;
+        };
+        let is_corpse_bag = p.is_body_bag != 0
+            || p.is_corpse != 0
+            || p.object.tag.eq_ignore_ascii_case(b"bodybag")
+            || p.template.starts_with(b"plc_corpse")
+            || p.template.starts_with(b"invis_corpse");
+        let is_destroyed_non_container =
+            p.object.current_hit_points() <= 0 && p.object.plot == 0 && p.has_inventory == 0;
+        if is_corpse_bag || is_destroyed_non_container {
+            continue;
+        }
+        let Some(tsl_sim::area::ObjectWalkmesh::Placeable(Some(bwm))) =
+            area.walkmeshes.get(&tsl_world::ObjectId(sb.id))
+        else {
+            continue;
+        };
+        if bwm.faces.is_empty() || bwm.vertices.is_empty() {
+            continue;
+        }
+        // Exact 1:1 parity with `tsl_sim::area::Area::walkmesh_clear`: placeable walkmeshes
+        // are ALWAYS rotated by `p.orientation_quaternion` (populated by GIT bearing / SetOrientation).
+        let orientation = p.orientation_quaternion.map(f32::from_bits);
+        let placement = tsl_walkmesh::Placement {
+            position: p.object.position(),
+            offset: bwm.position,
+            orientation,
+        };
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        let mut tris = Vec::with_capacity(bwm.faces.len());
+        for &[i0, i1, i2] in &bwm.faces {
+            let (Some(&v0), Some(&v1), Some(&v2)) = (
+                bwm.vertices.get(i0 as usize),
+                bwm.vertices.get(i1 as usize),
+                bwm.vertices.get(i2 as usize),
+            ) else {
+                continue;
+            };
+            let w0 = placement.to_world(v0);
+            let w1 = placement.to_world(v1);
+            let w2 = placement.to_world(v2);
+            for w in [w0, w1, w2] {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(w[axis]);
+                    max[axis] = max[axis].max(w[axis]);
+                }
+            }
+            let a = [w0[0], w0[1]];
+            let b = [w1[0], w1[1]];
+            let c = [w2[0], w2[1]];
+            let ab_sq = (b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2);
+            let bc_sq = (c[0] - b[0]).powi(2) + (c[1] - b[1]).powi(2);
+            let ca_sq = (a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2);
+            if ab_sq.max(bc_sq).max(ca_sq) > 1e-6 {
+                tris.push((a, b, c));
+            }
+        }
+        if !tris.is_empty() && min[0].is_finite() && max[0].is_finite() {
+            out.push(SimSolidObstacle { min, max, tris });
+        }
+    }
+    out
+}
+
 /// Authoritative snapshot of the controlled PC, active companions, and live area hostiles from `tsl-sim`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimPartySnapshot {
     pub pc_id: u32,
+    /// Lowercase-able object tag of the currently controlled party member (e.g. `"kreia"`, `"atton"`, `""`).
+    pub pc_tag: String,
     /// Display name of the currently controlled party member (e.g. "T3-M4", "HK-47", "Exile").
     pub pc_name: String,
+    /// Living `ObjectId` of the main player character (the Exile, `party.npcs[i] == -1`) when alive
+    /// in the active area (enables canonical KOTOR II Force Chain buff replication with Kreia).
+    pub exile_sim_id: Option<u32>,
     /// True when the currently controlled party member is a droid (`race == 5`, e.g. T3-M4, HK-47, G0-T0, Remote).
     pub pc_is_droid: bool,
     /// True when `tsl-sim` has `min_one_hp != 0` on the controlled PC (e.g. non-lethal Handmaiden / Battle Circle sparring).
@@ -518,6 +1188,10 @@ pub struct SimPartySnapshot {
     pub pc_mine_items: Vec<(String, String, String, u32)>,
     /// Real thrown grenades in party inventory: `(resref_lowercase, display_name, icon_resref_lowercase, count)`.
     pub pc_grenade_items: Vec<(String, String, String, u32)>,
+    /// True when the controlled PC has a Wrist Launcher (`baseitems.2da` row `91`) equipped on a forearm (`0x80`/`0x100`).
+    pub pc_wrist_launcher_equipped: bool,
+    /// Real Wrist Launcher rockets & darts in party inventory (`baseitems.2da` row `92`): `(resref_lowercase, display_name, icon_resref_lowercase, count)`.
+    pub pc_rocket_items: Vec<(String, String, String, u32)>,
     /// Currently equipped personal energy/melee shield (Left/Right Arm or Droid Utility) with `>= 1` charge.
     pub pc_equipped_shield: Option<SimEquippedShield>,
     /// True while KOTOR II Stealth Mode (`perception.stealth_mode != 0`) is active on the controlled PC.
@@ -533,11 +1207,21 @@ pub struct SimPartySnapshot {
     /// True while a 1v1 Galactic Unarmed Fighting Circuit bout (Iron-Knuckle Torv, etc.) is active
     /// so party companions do not interfere unless it is a team fight.
     pub solo_ring_bout: bool,
+    /// True strictly while a live 1v1 Galactic Unarmed Fighting Circuit cage match
+    /// (`Torv`, `Vexx`, `Tala`, `Korr`, `Sera`, `Krag`, `Vorgath`) is active — strictly `false`
+    /// during the Polar Plateau Vision so cage matches ban Force powers while Polar Vision keeps them!
+    pub unarmed_ring_bout: bool,
+    /// True while the Exile is inside the Telos Polar Plateau (`261tel`) "White Silence" solo vision
+    /// (`PR_DISTURB_261TEL == 2`): enforces 1-on-1 unarmed combat while keeping ALL Force powers & FP!
+    pub polar_vision_active: bool,
     /// Authoritative KOTOR II player base Armor Class (`10 + natural_ac + armor + DEX_mod`).
     pub pc_ac: i32,
-    /// World-space AABBs `(min, max)` of all currently closed doors in the area (`d.open_state == 0`),
-    /// used to collide Redeemed blaster bolts and projectiles cleanly against closed doors.
-    pub closed_door_boxes: Vec<([f32; 3], [f32; 3])>,
+    /// Oriented closed-door slabs (`ClosedDoorObb`) of all currently closed doors in the area
+    /// (`d.open_state == 0 && d.current_open_state == 0`), matching exact `.dwk` leaf orientation.
+    pub closed_door_boxes: Vec<ClosedDoorObb>,
+    /// World-space `.pwk` collision obstacles for solid blocking placeables (Telos Force Cages,
+    /// consoles, desks, pillars, crates), preventing enemies/player/companions from clipping into them.
+    pub solid_placeable_obstacles: Vec<SimSolidObstacle>,
     /// Ability scores in GFF order: `[STR, DEX, INT, WIS, CON, CHA]`.
     pub abilities: [u8; 6],
     /// Total character level across all active class slots.
@@ -554,6 +1238,8 @@ pub struct SimPartySnapshot {
     pub current_hp: i16,
     pub max_fp: i16,
     pub current_fp: i16,
+    /// Authoritative KOTOR II Gameplay Difficulty (`server.rules.difficulty`: `0 = Easy`, `1 = Normal`, `2 = Difficult`).
+    pub vanilla_difficulty: u8,
     pub main_weapon: SimWeaponInfo,
     pub off_weapon: Option<SimWeaponInfo>,
     pub companions: Vec<SimCompanionRef>,
@@ -564,7 +1250,9 @@ impl Default for SimPartySnapshot {
     fn default() -> Self {
         Self {
             pc_id: 0,
+            pc_tag: String::new(),
             pc_name: String::new(),
+            exile_sim_id: None,
             pc_is_droid: false,
             pc_min_one_hp: false,
             pc_in_sim_combat: false,
@@ -572,6 +1260,8 @@ impl Default for SimPartySnapshot {
             pc_medical_items: Vec::new(),
             pc_mine_items: Vec::new(),
             pc_grenade_items: Vec::new(),
+            pc_wrist_launcher_equipped: false,
+            pc_rocket_items: Vec::new(),
             pc_equipped_shield: None,
             pc_stealth_active: false,
             pc_stealth_run: false,
@@ -579,8 +1269,11 @@ impl Default for SimPartySnapshot {
             pc_mandalore_implant: 0,
             tactical_int_combat: false,
             solo_ring_bout: false,
+            unarmed_ring_bout: false,
+            polar_vision_active: false,
             pc_ac: 10,
             closed_door_boxes: Vec::new(),
+            solid_placeable_obstacles: Vec::new(),
             abilities: [0; 6],
             level: 0,
             classes: Vec::new(),
@@ -591,6 +1284,7 @@ impl Default for SimPartySnapshot {
             current_hp: 0,
             max_fp: 0,
             current_fp: 0,
+            vanilla_difficulty: 1,
             main_weapon: SimWeaponInfo::default(),
             off_weapon: None,
             companions: Vec::new(),
@@ -980,6 +1674,49 @@ fn collect_party_consumables(
     (meds, mines, grenades)
 }
 
+/// Scans the party's live `tsl-sim` inventory for Mira's Wrist Launcher rockets & darts
+/// (`baseitems.2da` row `92`, `itemtype == 49`, e.g. `w_rocket` / `g_w_rocket*` / `w_rok*`).
+fn collect_party_rockets(
+    server: &tsl_sim::server::Server,
+    pc: &tsl_world::Creature,
+) -> Vec<(String, String, String, u32)> {
+    use tsl_world::rules::{Table, int_value};
+    let mut seen_ids: HashSet<u32> = HashSet::new();
+    let mut rockets: Vec<(String, String, String, u32)> = Vec::new();
+    for it in server.party.items.iter().chain(pc.inventory.iter()) {
+        if !seen_ids.insert(it.object.id.0) {
+            continue;
+        }
+        if (it.flags & tsl_world::item::flags::DELETING) != 0 || it.stack_size == 0 || it.object.plot != 0 {
+            continue;
+        }
+        let resref = String::from_utf8_lossy(&it.object.tag).trim().to_ascii_lowercase();
+        if resref.is_empty() {
+            continue;
+        }
+        let itemtype_opt = int_value(&server.rules, Table::BaseItems, it.base_item as i32, "itemtype");
+        let is_rocket = it.base_item == 92
+            || itemtype_opt == Some(49)
+            || (itemtype_opt.is_none()
+                && (resref.starts_with("g_w_rocket")
+                    || resref.starts_with("w_rocket")
+                    || resref.starts_with("w_rok")
+                    || resref.contains("rocket")
+                    || resref.contains("kyberdart")
+                    || resref.contains("poisondart")
+                    || resref.contains("paralyzedart")
+                    || resref.contains("tranqdart")));
+        if !is_rocket {
+            continue;
+        }
+        let count = it.stack_size.max(1);
+        let name = item_display_name(server, it, &resref);
+        let icon = item_icon_resref(server, it, "iw_rocket_001");
+        accumulate_item_stack(&mut rockets, resref, name, icon, count);
+    }
+    rockets
+}
+
 impl SimPartySnapshot {
     /// Builds a snapshot directly from `tsl-sim`'s [`tsl_sim::server::Server`] and [`Scene`],
     /// matching scene instances by exact object ID, party template tag, or live world position.
@@ -1166,18 +1903,113 @@ impl SimPartySnapshot {
             }
         }
         let mut companions = Vec::with_capacity(companion_ids.len());
+        // Detect an equipped energy/melee shield (Left Arm `0x80`, Right Arm `0x100`, or droid shield slot).
+        let find_equipped_shield = |c: &tsl_world::Creature| -> Option<SimEquippedShield> {
+            let mut candidates: Vec<(u8, u32, &tsl_world::Item)> = Vec::new();
+            for (slot, it) in &c.equipment {
+                if (it.flags & tsl_world::item::flags::DELETING) != 0 {
+                    continue;
+                }
+                let prio = match *slot {
+                    0x80 => 0u8,
+                    0x100 => 1,
+                    _ => 2,
+                };
+                candidates.push((prio, *slot, it));
+            }
+            candidates.sort_by_key(|(prio, slot, _)| (*prio, *slot));
+            for (_, slot, it) in candidates {
+                let resref = String::from_utf8_lossy(&it.object.tag).trim().to_ascii_lowercase();
+                let mut found_spell: Option<(u16, (i32, u16, bool, bool))> = None;
+                for p in it.properties[0].iter().chain(it.properties[1].iter()) {
+                    let live = p.upgrade_type == 0xff
+                        || ((1u32 << (p.upgrade_type & 31)) & it.upgrades) != 0;
+                    if live && p.kind == 10
+                        && let Some(spec) = shield_spec_for_spell(p.subtype)
+                    {
+                        found_spell = Some((p.subtype, spec));
+                        break;
+                    }
+                }
+                let (spell_id, (absorb_per_charge, vfx_id, absorbs_energy, absorbs_melee)) =
+                    if let Some(hit) = found_spell {
+                        hit
+                    } else if matches!(it.base_item, 46 | 75) && resref.contains("shield") {
+                        (99, (40, 2040, true, false))
+                    } else {
+                        continue;
+                    };
+                let charges = it.charges;
+                if charges == 0 {
+                    continue;
+                }
+                let name = item_display_name(server, it, &resref);
+                return Some(SimEquippedShield {
+                    slot,
+                    resref,
+                    name,
+                    spell_id,
+                    charges,
+                    absorb_per_charge,
+                    vfx_id,
+                    absorbs_energy,
+                    absorbs_melee,
+                });
+            }
+            None
+        };
+
         for cid in companion_ids {
             let Some(c) = area.creature(ObjectId(cid)) else { continue };
+            // Never include dead/downed party members (<= 0 HP) in active combat companions so
+            // `step_party_companions` immediately releases `external_control` and keeps them down!
+            if c.data.object.current_hit_points() <= 0 {
+                continue;
+            }
             let main_w = weapon_in_slot(&c.data, 0x10);
             let off_w = weapon_in_slot(&c.data, 0x20);
             let is_ranged = main_w.as_ref().is_some_and(|w| w.is_blaster)
                 || off_w.as_ref().is_some_and(|w| w.is_blaster);
+            let comp_name = creature_display_name(server, &c.data, cid);
+            let comp_tag = String::from_utf8_lossy(&c.data.object.tag).into_owned();
+            let weapon_bolt_style = main_w
+                .as_ref()
+                .filter(|w| w.is_blaster)
+                .or_else(|| off_w.as_ref().filter(|w| w.is_blaster))
+                .map(|w| {
+                    if w.bolt_style == WeaponBoltStyle::RedBlaster
+                        && (comp_name.to_ascii_lowercase().contains("mining")
+                            || comp_tag.to_ascii_lowercase().contains("mining"))
+                    {
+                        WeaponBoltStyle::YellowMiningLaser
+                    } else {
+                        w.bolt_style
+                    }
+                })
+                .unwrap_or_else(|| {
+                    if c.data.stats.race == 5
+                        && (comp_tag.to_ascii_lowercase().contains("t3")
+                            || comp_name.to_ascii_lowercase().contains("t3-m4"))
+                    {
+                        WeaponBoltStyle::YellowMiningLaser
+                    } else {
+                        WeaponBoltStyle::RedBlaster
+                    }
+                });
+            let comp_cur_hp = (c.data.object.current_hit_points() as i32)
+                .clamp(0, i32::from(i16::MAX)) as i16;
+            let comp_max_hp = computed_max_hp(&c.data).clamp(1, i32::from(i16::MAX)) as i16;
+            let comp_cur_fp = c.data.stats.rules.current_force_points.max(0);
             companions.push(SimCompanionRef {
                 sim_id: cid,
                 scene_inst: resolve_inst(cid, &c.data, true),
-                tag: String::from_utf8_lossy(&c.data.object.tag).into_owned(),
-                name: creature_display_name(server, &c.data, cid),
+                tag: comp_tag,
+                name: comp_name,
                 is_ranged,
+                weapon_bolt_style,
+                current_hp: comp_cur_hp,
+                max_hp: comp_max_hp,
+                current_fp: comp_cur_fp,
             });
         }
 
@@ -1226,7 +2058,9 @@ impl SimPartySnapshot {
                 && (main_w.as_ref().is_some_and(|w| w.base_item != u32::MAX)
                     || off_w.as_ref().is_some_and(|w| w.base_item != u32::MAX));
             let wields_double_melee = wields_melee
-                && main_w.as_ref().is_some_and(|w| w.is_double_bladed || matches!(w.base_item, 3 | 6 | 12 | 90));
+                && main_w
+                    .as_ref()
+                    .is_some_and(|w| w.is_double_bladed || matches!(w.base_item, 0 | 6 | 7 | 78 | 79 | 93));
             let is_droid = c.data.stats.race == 5;
             let app_row = c.data.stats.appearance_type as i32;
             let app_col = |col: &str| -> String {
@@ -1338,11 +2172,37 @@ impl SimPartySnapshot {
                 .map(|los| !los.clear)
                 .unwrap_or(false)
             };
+            let hostile_name = creature_display_name(server, &c.data, cid);
+            let h_name_lo = hostile_name.to_ascii_lowercase();
+            let weapon_bolt_style = main_w
+                .as_ref()
+                .filter(|w| w.is_blaster)
+                .or_else(|| off_w.as_ref().filter(|w| w.is_blaster))
+                .map(|w| {
+                    if w.bolt_style == WeaponBoltStyle::RedBlaster
+                        && (tag_lo.contains("mining") || h_name_lo.contains("mining"))
+                    {
+                        WeaponBoltStyle::YellowMiningLaser
+                    } else {
+                        w.bolt_style
+                    }
+                })
+                .unwrap_or_else(|| {
+                    if is_droid && (tag_lo.contains("mining") || h_name_lo.contains("mining")) {
+                        WeaponBoltStyle::YellowMiningLaser
+                    } else {
+                        WeaponBoltStyle::RedBlaster
+                    }
+                });
+            let hostile_shield = find_equipped_shield(&c.data);
+            let (equipped_shield_hp, equipped_shield_absorbs_energy) = hostile_shield
+                .map(|sh| (sh.absorb_per_charge, sh.absorbs_energy))
+                .unwrap_or((0, false));
             hostiles.push(SimHostileRef {
                 sim_id: cid,
                 scene_inst: resolve_inst(cid, &c.data, false),
                 tag: tag_str,
-                name: creature_display_name(server, &c.data, cid),
+                name: hostile_name,
                 max_hp,
                 current_hp: hp_now,
                 is_humanoid,
@@ -1352,6 +2212,9 @@ impl SimPartySnapshot {
                 wields_blaster,
                 wields_melee,
                 wields_double_melee,
+                weapon_bolt_style,
+                equipped_shield_hp,
+                equipped_shield_absorbs_energy,
                 ac: h_ac,
                 attack_bonus: h_ab,
                 level: h_lvl,
@@ -1433,6 +2296,15 @@ impl SimPartySnapshot {
         let quick = feats.contains(&0xc3);
         let pc_movement_rate = tsl_walkmesh::walk::speed_factor(rate, quick);
         let (pc_medical_items, pc_mine_items, pc_grenade_items) = collect_party_consumables(server, pc, pc_is_droid);
+        let pc_wrist_launcher_equipped = pc.equipment.iter().any(|(slot, it)| {
+            matches!(*slot, 0x80 | 0x100)
+                && (it.flags & tsl_world::item::flags::DELETING) == 0
+                && (it.base_item == 91 || {
+                    let t = String::from_utf8_lossy(&it.object.tag).to_ascii_lowercase();
+                    t.contains("wristlnch") || t.contains("wrist_launcher") || t.contains("wrstlnch")
+                })
+        });
+        let pc_rocket_items = collect_party_rockets(server, pc);
         let pc_mandalore_implant = if feats.contains(&0xcb) {
             let raw = tsl_nwscript::commands::globals::name_arg(crate::hud_callbacks::IMPLANT_CURRENT)
                 .map_or(0i8, |n| server.globals.get(&n, tsl_nwscript::commands::globals::Kind::Number) as i8);
@@ -1459,19 +2331,15 @@ impl SimPartySnapshot {
             .map(i32::from)
             .unwrap_or(fallback_pc_ac)
             .clamp(8, 45);
-        let closed_door_boxes: Vec<([f32; 3], [f32; 3])> = area
-            .statics
-            .iter()
-            .filter_map(|sb| {
-                matches!(area.objects.get(&ObjectId(sb.id)), Some(tsl_sim::Thing::Door(d)) if d.open_state == 0)
-                    .then_some((sb.min, sb.max))
-            })
-            .collect();
+        let closed_door_boxes = extract_closed_door_obbs(area);
+        let solid_placeable_obstacles = extract_solid_placeable_obstacles(area);
 
         let solo_story_duel = hostiles.iter().any(|h| {
             let t = h.tag.to_ascii_lowercase();
-            matches!(t.as_str(), "circlemandalorian" | "sisterdojo" | "dojo" | "visasbed" | "visascut")
+            matches!(t.as_str(), "circlemandalorian" | "sisterdojo" | "dojo" | "visasbed" | "visascut" | "pr_261_shadow")
         });
+        let unarmed_ring_bout = tsl_sim::phase_a::is_unarmed_ring_bout_in_server(server);
+        let polar_vision_active = tsl_sim::polar_vision::is_polar_vision_active_in_server(server);
 
         let pc_stealth_active = server
             .state(pc_id)
@@ -1480,66 +2348,25 @@ impl SimPartySnapshot {
         let pc_stealth_ranks = pc.stats.rules.skill_ranks.get(2).copied().unwrap_or(0) as i32;
         let pc_stealth_skill = (pc_stealth_ranks + pc_dex_mod).max(0);
 
-        // Detect an equipped energy/melee shield (Left Arm `0x80`, Right Arm `0x100`, or droid shield slot).
-        let find_equipped_shield = |c: &tsl_world::Creature| -> Option<SimEquippedShield> {
-            let mut candidates: Vec<(u8, u32, &tsl_world::Item)> = Vec::new();
-            for (slot, it) in &c.equipment {
-                if (it.flags & tsl_world::item::flags::DELETING) != 0 {
-                    continue;
-                }
-                let prio = match *slot {
-                    0x80 => 0u8,
-                    0x100 => 1,
-                    _ => 2,
-                };
-                candidates.push((prio, *slot, it));
-            }
-            candidates.sort_by_key(|(prio, slot, _)| (*prio, *slot));
-            for (_, slot, it) in candidates {
-                let resref = String::from_utf8_lossy(&it.object.tag).trim().to_ascii_lowercase();
-                let mut found_spell: Option<(u16, (i32, u16, bool, bool))> = None;
-                for p in it.properties[0].iter().chain(it.properties[1].iter()) {
-                    let live = p.upgrade_type == 0xff
-                        || ((1u32 << (p.upgrade_type & 31)) & it.upgrades) != 0;
-                    if live && p.kind == 10
-                        && let Some(spec) = shield_spec_for_spell(p.subtype)
-                    {
-                        found_spell = Some((p.subtype, spec));
-                        break;
-                    }
-                }
-                let (spell_id, (absorb_per_charge, vfx_id, absorbs_energy, absorbs_melee)) =
-                    if let Some(hit) = found_spell {
-                        hit
-                    } else if matches!(it.base_item, 46 | 75) && resref.contains("shield") {
-                        (99, (40, 2040, true, false))
-                    } else {
-                        continue;
-                    };
-                let charges = it.charges;
-                if charges == 0 {
-                    continue;
-                }
-                let name = item_display_name(server, it, &resref);
-                return Some(SimEquippedShield {
-                    slot,
-                    resref,
-                    name,
-                    spell_id,
-                    charges,
-                    absorb_per_charge,
-                    vfx_id,
-                    absorbs_energy,
-                    absorbs_melee,
-                });
-            }
-            None
-        };
         let pc_equipped_shield = find_equipped_shield(pc);
+        let pc_tag = String::from_utf8_lossy(&pc.object.tag).trim().to_string();
+        let exile_sim_id = server
+            .party
+            .npcs
+            .iter()
+            .position(|&npc| npc == -1)
+            .and_then(|idx| server.party.creatures.get(idx).copied())
+            .or_else(|| server.party.creatures.first().copied())
+            .filter(|&id| {
+                area.creature(ObjectId(id))
+                    .is_some_and(|c| c.data.object.current_hit_points() > 0)
+            });
 
         Some(SimPartySnapshot {
             pc_id,
+            pc_tag,
             pc_name,
+            exile_sim_id,
             pc_is_droid,
             pc_min_one_hp: pc.object.min_one_hp != 0,
             pc_in_sim_combat,
@@ -1547,15 +2374,20 @@ impl SimPartySnapshot {
             pc_medical_items,
             pc_mine_items,
             pc_grenade_items,
+            pc_wrist_launcher_equipped,
+            pc_rocket_items,
             pc_equipped_shield,
             pc_stealth_active,
             pc_stealth_run,
             pc_stealth_skill,
             pc_mandalore_implant,
             tactical_int_combat,
-            solo_ring_bout: tsl_sim::phase_a::active_solo_ring_bout_in_server(server) || solo_story_duel,
+            solo_ring_bout: unarmed_ring_bout || solo_story_duel || polar_vision_active,
+            unarmed_ring_bout,
+            polar_vision_active,
             pc_ac,
             closed_door_boxes,
+            solid_placeable_obstacles,
             abilities: pc.stats.abilities,
             level,
             classes,
@@ -1566,6 +2398,7 @@ impl SimPartySnapshot {
             current_hp,
             max_fp,
             current_fp,
+            vanilla_difficulty: server.rules.difficulty.min(2),
             main_weapon,
             off_weapon,
             companions,
@@ -1638,8 +2471,15 @@ pub trait PlaytestHook {
         0
     }
 
-    /// Optional writeback of Redeemed combat `(current_hp, current_fp)` back into `tsl-sim`.
-    fn take_sim_vitals_sync(&mut self) -> Option<(i16, i16)> {
+    /// Per-character active beneficial buff counts `(sim_id, count)` across the active PC and
+    /// Force-Chain-bonded / background party members (e.g. Exile <-> Kreia) so bottom-right party
+    /// portraits display blue up-arrow icons on BOTH Exile and Kreia without leaking onto Atton.
+    fn active_good_buff_counts_by_sim_id(&self) -> Vec<(u32, u8)> {
+        Vec::new()
+    }
+
+    /// Optional writeback of Redeemed combat `(pc_sim_id, current_hp, current_fp)` back into `tsl-sim`.
+    fn take_sim_vitals_sync(&mut self) -> Option<(u32, i16, i16)> {
         None
     }
 
@@ -1653,6 +2493,16 @@ pub trait PlaytestHook {
     fn on_mouse_wheel(&mut self, _up: bool, _scene: &mut Scene, _play: Option<&mut Play>) -> bool {
         false
     }
+
+    /// Returns `true` when gamepad `RT` is allowed to trigger KOTOR II mid-combat party cycling
+    /// even if `on_pad` consumed the frame for active Redeemed combat controls.
+    fn allow_pad_party_switch(&self) -> bool {
+        true
+    }
+
+    /// Invoked immediately after a mid-combat party leader switch (`RT` / `Tab`) so Redeemed combat
+    /// drops any stale attack windup, sniper charge, guard hold, or target lock from the previous PC.
+    fn on_party_switched(&mut self) {}
 
     /// Updates cached window pixel size after OS resize so action-bar hit-testing stays exact.
     fn on_resized(&mut self, _size: (u32, u32)) {}
@@ -1781,6 +2631,9 @@ pub trait PlaytestHook {
         1.0
     }
 
+    /// Prewarms the playtest HUD/menu GPU pipelines and icon/controller textures before frame 0.
+    fn prewarm_renderer(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _format: wgpu::TextureFormat) {}
+
     /// Processes the live controller frame; returning `true` consumes button events so vanilla
     /// `gamepad::menu_events` does not clash with Redeemed action-combat bindings.
     fn on_pad(
@@ -1876,6 +2729,13 @@ pub trait PlaytestHook {
     /// `pr_106_boss`) so `PlayUi` can launch their authentic KOTOR II surrender dialogue cutscene.
     fn take_sim_surrenders(&mut self) -> Vec<u32> {
         Vec::new()
+    }
+
+    /// Returns `true` once when the Exile was knocked out inside the Telos Polar Plateau (`261tel`)
+    /// "White Silence" vision (`PR_DISTURB_261TEL == 2`), waking them safely on the snow ridge with
+    /// stashed weapons restored instead of triggering Game Over.
+    fn take_polar_vision_ko_request(&mut self) -> bool {
+        false
     }
 
     /// Party companions currently driven by the real-time combat controller (`(sim_id, pos, facing_rad)`).
@@ -1987,9 +2847,25 @@ impl Play {
             // (Control_SetCameraOrientation: YawPitchRoll(the look yaw, the look pitch, 0)).
             let camera = crate::head_turn::yaw_pitch_roll(self.follow.look_yaw, self.follow.look_pitch, 0.0);
             let motion = &mut self.motion;
-            // The server moved the player's creature (motion.rs `server_move`): no keys and no G
-            // route, it is shown as the client shows any creature the server moves.
-            let server = if input == Vec2::ZERO && self.route.is_none() { motion.server_move.take() } else { motion.server_move.take().and(None) };
+            // The server moved the player's creature (motion.rs `server_move`):
+            // - A server teleport (> 1.5 m jump, e.g. Dueling Ring exit/entry or Polar Vision warp)
+            //   MUST ALWAYS win over held stick/WASD input and active click routes, clearing `route`
+            //   so `sync_player` on the next frame never snaps Exile back inside the previous room!
+            // - Normal short server walks still defer to player keys / active G routes as before.
+            let pending_server = motion.server_move.take();
+            let server_teleport = pending_server.is_some_and(|(pos, _, _)| {
+                (pos - self.player.pos).truncate().length() > 1.5
+                    || (pos.z - self.player.pos.z).abs() > 1.5
+            });
+            if server_teleport {
+                self.route = None;
+                self.route_detour = None;
+            }
+            let server = if server_teleport || (input == Vec2::ZERO && self.route.is_none()) {
+                pending_server
+            } else {
+                None
+            };
             // The keys' drive: its forward speed for (Scene::drive_pick).
             let mut driven = None;
             let (animation, shown) = if let Some((pos, facing, running)) = server {
@@ -2266,10 +3142,148 @@ impl Play {
     }
 }
 
+/// Chooses the swapchain [`wgpu::PresentMode`] honoring both V-Sync and the FPS limit preset
+/// (`0 = Unlimited`, `30`, `60`, `120`, `144`):
+/// - Unlimited (`0`), high-refresh (`> 60`), or V-Sync OFF: prefer `Mailbox` (tear-free unlocked),
+///   falling back to `Immediate`, then `AutoNoVsync`.
+/// - `60` with V-Sync ON: `AutoVsync` (paired with the 60 fps pacer so 144/240Hz displays still
+///   cap cleanly at 60).
+/// - `30`: prefer `Mailbox` -> `Immediate` -> `AutoNoVsync` -> `AutoVsync` so the 30 fps pacer
+///   hits an exact 33.33 ms cadence without VBlank quantization judder.
+pub fn select_present_mode(supported: &[wgpu::PresentMode], vsync: bool, fps_limit: u32) -> wgpu::PresentMode {
+    let prefer_unlocked = |modes: &[wgpu::PresentMode]| -> wgpu::PresentMode {
+        if modes.contains(&wgpu::PresentMode::Mailbox) {
+            wgpu::PresentMode::Mailbox
+        } else if modes.contains(&wgpu::PresentMode::Immediate) {
+            wgpu::PresentMode::Immediate
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        }
+    };
+    if fps_limit == 0 || fps_limit > 60 || !vsync {
+        prefer_unlocked(supported)
+    } else if fps_limit == 30 {
+        if supported.contains(&wgpu::PresentMode::Mailbox) {
+            wgpu::PresentMode::Mailbox
+        } else if supported.contains(&wgpu::PresentMode::Immediate) {
+            wgpu::PresentMode::Immediate
+        } else if supported.contains(&wgpu::PresentMode::AutoNoVsync) {
+            wgpu::PresentMode::AutoNoVsync
+        } else {
+            wgpu::PresentMode::AutoVsync
+        }
+    } else {
+        wgpu::PresentMode::AutoVsync
+    }
+}
+
+/// Human-readable label for FPS limit log messages (`0` -> `"Unlimited"`).
+pub fn fps_limit_log_label(fps_limit: u32) -> String {
+    if fps_limit == 0 {
+        "Unlimited".to_string()
+    } else {
+        format!("{fps_limit} fps")
+    }
+}
+
+/// Hybrid OS-sleep + precision short spin-loop frame pacer.
+///
+/// - When `fps_limit == 0` (Unlimited): ZERO sleep and ZERO spin — pure uncapped rendering!
+/// - When `fps_limit > 0` (`30` / `60` / `120` / `144`): paces to `1.0 / fps_limit`, resets
+///   the deadline cleanly if a frame falls more than `2 * target` behind (e.g. loading hitch or
+///   Alt-Tab), and auto-adapts its sleep margin if the OS timer granularity overshoots so 120/144
+///   FPS never gets quantized down to 64 FPS on default 15.6 ms Windows timer ticks.
+#[derive(Clone, Debug)]
+pub struct FramePacer {
+    fps_limit: u32,
+    next_deadline: Option<Instant>,
+    sleep_margin: std::time::Duration,
+}
+
+impl FramePacer {
+    pub fn new(fps_limit: u32) -> Self {
+        Self {
+            fps_limit,
+            next_deadline: None,
+            sleep_margin: std::time::Duration::from_micros(1500),
+        }
+    }
+
+    pub fn fps_limit(&self) -> u32 {
+        self.fps_limit
+    }
+
+    pub fn set_limit(&mut self, fps_limit: u32) {
+        if self.fps_limit != fps_limit {
+            self.fps_limit = fps_limit;
+            self.next_deadline = None;
+        }
+    }
+
+    pub fn target_frame_duration(fps_limit: u32) -> Option<std::time::Duration> {
+        if fps_limit == 0 {
+            None
+        } else {
+            Some(std::time::Duration::from_secs_f64(1.0 / f64::from(fps_limit)))
+        }
+    }
+
+    /// Computes `(wait_duration, next_deadline)` for pure unit testing without wall-clock sleeps.
+    pub fn plan_step(
+        &mut self,
+        now: Instant,
+    ) -> Option<std::time::Duration> {
+        let target = Self::target_frame_duration(self.fps_limit)?;
+        let Some(prev_deadline) = self.next_deadline else {
+            self.next_deadline = Some(now + target);
+            return None;
+        };
+        if now >= prev_deadline + target * 2 {
+            // Fell far behind (loading screen, Alt-Tab, hitch): resync cleanly with no catch-up burst.
+            self.next_deadline = Some(now + target);
+            return None;
+        }
+        let wait = prev_deadline.checked_duration_since(now);
+        self.next_deadline = Some(prev_deadline + target);
+        wait
+    }
+
+    /// Paces the end of a presented frame. No-op when `fps_limit == 0` (Unlimited).
+    pub fn pace(&mut self) {
+        if self.fps_limit == 0 {
+            self.next_deadline = None;
+            return;
+        }
+        let now = Instant::now();
+        let Some(wait) = self.plan_step(now) else {
+            return;
+        };
+        let deadline = now + wait;
+        while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+            if rem > self.sleep_margin {
+                let sleep_dur = rem - self.sleep_margin;
+                let t0 = Instant::now();
+                std::thread::sleep(sleep_dur);
+                let actual = t0.elapsed();
+                if actual > sleep_dur + std::time::Duration::from_micros(500) {
+                    let overshoot = actual - sleep_dur;
+                    self.sleep_margin = self
+                        .sleep_margin
+                        .max(overshoot + std::time::Duration::from_micros(500))
+                        .min(std::time::Duration::from_millis(16));
+                }
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+    }
+}
+
 struct Active {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    supported_present_modes: Vec<wgpu::PresentMode>,
     gpu: Gpu,
 }
 
@@ -2314,6 +3328,9 @@ pub struct Viewer {
     /// Called once a frame after the step, with the scene, the camera and --play's state
     /// (redemption main sets it for --sound: the listener and the area's sound).
     pub on_frame: Option<OnFrame>,
+    /// Drains queued `sound_calls` synchronously when a movie/cutscene takeover starts or finishes,
+    /// since the takeover draw path returns before `on_frame`.
+    pub flush_sound: Option<Box<dyn FnMut(&Scene)>>,
     /// Stops non-music area ambience/loops/voices while keeping continuous music playing through loading.
     pub prepare_load_sound: Option<Box<dyn FnMut()>>,
     /// Switches area audio to the destination module (preserving playback position on identical tracks).
@@ -2368,6 +3385,11 @@ pub struct Viewer {
     gpu_retry_at: Option<Instant>,
     /// Remembered V-Sync preference across GPU recreations.
     vsync: bool,
+    /// Active FPS cap (`0 = Unlimited`, or `30` / `60` / `120` / `144`), initialized from
+    /// `overlay.fps_limit()` and updated live via `RendererRestart`.
+    fps_limit: u32,
+    /// Precision hybrid sleep + spin frame pacer (`0` = pure zero-wait uncapped rendering).
+    frame_pacer: FramePacer,
     /// The overlay asked for the main menu (`Request::MainMenu`): the window closes after this frame's requests.
     leave_to_menu: bool,
     instance: wgpu::Instance,
@@ -2504,17 +3526,21 @@ impl Viewer {
         if !enabled {
             let kills = pt.take_sim_kills();
             let surrenders = pt.take_sim_surrenders();
+            let polar_ko = pt.take_polar_vision_ko_request();
             let vitals = pt.take_sim_vitals_sync();
             let enemy_hps = pt.take_sim_enemy_hp_sync();
             if let Some(o) = self.overlay.as_mut() {
+                if polar_ko {
+                    let _ = o.abort_polar_vision_ko(&mut self.scene, self.play.as_mut());
+                }
                 for surr_id in surrenders {
                     o.trigger_sim_boss_surrender(surr_id, &mut self.scene);
                 }
                 for killed_id in kills {
                     o.kill_sim_creature(killed_id, &mut self.scene);
                 }
-                if let Some((hp, fp)) = vitals {
-                    o.sync_pc_vitals(hp, fp);
+                if let Some((sim_id, hp, fp)) = vitals {
+                    o.sync_pc_vitals(sim_id, hp, fp);
                 }
                 for (eid, ehp) in enemy_hps {
                     o.sync_enemy_hp(eid, ehp);
@@ -2622,6 +3648,20 @@ impl Viewer {
         }
     }
 
+    /// Opens the 7-tab Redemption Settings menu from vanilla `Options -> Redemption`, first syncing
+    /// any just-changed vanilla difficulty/options snapshot and priming `pad_prev` so a held
+    /// controller `A` / `Start` press can never immediately trigger a Tab-1 rebind.
+    fn open_redemption_menu(&mut self) {
+        self.sync_playtest_snapshot(false);
+        let pad_frame = self.pad.is_some().then_some(self.pad_last);
+        if let Some(pt) = self.playtest.as_mut() {
+            if let Some(ref f) = pad_frame {
+                pt.sync_pad_frame_silent("", None, f);
+            }
+            pt.open_controls_menu(&mut self.scene, self.play.as_mut());
+        }
+    }
+
     /// Rebuilds the live [`SimPartySnapshot`] from `self.overlay.server()` and pushes it into
     /// `self.playtest` when changed (or unconditionally when `force` is `true`).
     fn sync_playtest_snapshot(&mut self, force: bool) {
@@ -2659,6 +3699,7 @@ impl Viewer {
             save_slot: None,
             quicksave: false,
             on_frame: None,
+            flush_sound: None,
             prepare_load_sound: None,
             enter_sound: None,
             loading_click_down: false,
@@ -2682,6 +3723,8 @@ impl Viewer {
             minimized: false,
             gpu_retry_at: None,
             vsync: true,
+            fps_limit: 0,
+            frame_pacer: FramePacer::new(0),
             instance: crate::gpu::preferred_wgpu_instance(),
             keys: HashSet::new(),
             pad: None,
@@ -2900,9 +3943,7 @@ impl Viewer {
             self.apply_live_combat_mode(enabled, true, false);
         }
         if self.overlay.as_mut().is_some_and(|o| o.take_open_redemption_menu_request()) {
-            if let Some(pt) = self.playtest.as_mut() {
-                pt.open_controls_menu(&mut self.scene, self.play.as_mut());
-            }
+            self.open_redemption_menu();
         }
         self.sync_overlay_hud_flags();
         let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
@@ -2947,9 +3988,7 @@ impl Viewer {
             self.apply_live_combat_mode(enabled, true, false);
         }
         if self.overlay.as_mut().is_some_and(|o| o.take_open_redemption_menu_request()) {
-            if let Some(pt) = self.playtest.as_mut() {
-                pt.open_controls_menu(&mut self.scene, self.play.as_mut());
-            }
+            self.open_redemption_menu();
             self.sync_overlay_hud_flags();
         }
         if let Some(g) = framed.gamma {
@@ -3005,9 +4044,7 @@ impl Viewer {
             self.apply_live_combat_mode(enabled, true, false);
         }
         if self.overlay.as_mut().is_some_and(|o| o.take_open_redemption_menu_request()) {
-            if let Some(pt) = self.playtest.as_mut() {
-                pt.open_controls_menu(&mut self.scene, self.play.as_mut());
-            }
+            self.open_redemption_menu();
         }
         self.sync_overlay_hud_flags();
         }
@@ -3053,7 +4090,7 @@ impl Viewer {
                 input = Vec2::ZERO;
                 let turn_stick = held(KeyCode::KeyD) - held(KeyCode::KeyA) + if captured { 0.0 } else { pad.look.0 };
                 let tilt_stick = held(KeyCode::KeyW) - held(KeyCode::KeyS) + if captured { 0.0 } else { pad.look.1 };
-                let mouse_fl_tilt = -mouse.y * (MOUSE_LOOK_DEGREES * 0.35) / (60.0 * dt.max(1.0 / 240.0));
+                let mouse_fl_tilt = -mouse.y * (MOUSE_LOOK_DEGREES * 0.35) / (60.0 * dt.max(1.0 / 2000.0));
                 play.follow_input = FollowInput {
                     mouse_look: false,
                     turn: if captured { 0.0 } else { mouse.x * MOUSE_LOOK_DEGREES + turn_stick * 2.5 },
@@ -3063,8 +4100,9 @@ impl Viewer {
                 };
             } else {
                 // Vertical tilt in StickCamera::orientation multiplies `tilt` by `tilt_rate (100) * dt`;
-                // divide raw mouse-pixel delta by `100 * dt` so mouse tilt is frame-rate independent.
-                let mouse_tilt = mouse.y * (MOUSE_LOOK_DEGREES * 0.35) / (100.0 * dt.max(1.0 / 240.0));
+                // divide raw mouse-pixel delta by `100 * dt` so mouse tilt stays frame-rate independent
+                // all the way up to 2,000+ FPS (unlimited mode).
+                let mouse_tilt = mouse.y * (MOUSE_LOOK_DEGREES * 0.35) / (100.0 * dt.max(1.0 / 2000.0));
                 let pad_yaw_active = !captured && pad.look.0.abs() >= 1e-4;
                 play.follow_input = FollowInput {
                     mouse_look: self.looking && !captured && !pad_yaw_active,
@@ -3108,20 +4146,29 @@ impl Viewer {
                         a.window.set_title(&format!("{}{}", self.title, self.playtest_title));
                     }
                 }
+                if pt.take_polar_vision_ko_request()
+                    && let Some(o) = self.overlay.as_mut()
+                    && o.abort_polar_vision_ko(&mut self.scene, Some(play))
+                {
+                    self.last_sim_snap = None;
+                    self.sim_snap_dirty = true;
+                }
                 for surr_id in pt.take_sim_surrenders() {
                     if let Some(o) = self.overlay.as_mut() {
                         o.trigger_sim_boss_surrender(surr_id, &mut self.scene);
+                        self.sim_snap_dirty = true;
                     }
                 }
                 for killed_id in pt.take_sim_kills() {
                     if let Some(o) = self.overlay.as_mut() {
                         o.kill_sim_creature(killed_id, &mut self.scene);
+                        self.sim_snap_dirty = true;
                     }
                 }
-                if let Some((hp, fp)) = pt.take_sim_vitals_sync()
+                if let Some((sim_id, hp, fp)) = pt.take_sim_vitals_sync()
                     && let Some(o) = self.overlay.as_mut()
                 {
-                    o.sync_pc_vitals(hp, fp);
+                    o.sync_pc_vitals(sim_id, hp, fp);
                 }
                 for (eid, ehp) in pt.take_sim_enemy_hp_sync() {
                     if let Some(o) = self.overlay.as_mut() {
@@ -3142,6 +4189,11 @@ impl Viewer {
                 let hide_vanilla_hud = pt.wants_combat_hud();
                 let hide_vanilla_action_bar = pt.wants_hide_vanilla_action_bar();
                 let active_good_buffs = if pt.is_live_enabled() { pt.active_good_buff_count() } else { 0 };
+                let active_good_buffs_by_id = if pt.is_live_enabled() {
+                    pt.active_good_buff_counts_by_sim_id()
+                } else {
+                    Vec::new()
+                };
                 let bark_req = pt.take_bark_request();
                 let medpac_req = pt.take_medpac_use_request();
                 let mine_req = pt.take_mine_use_request();
@@ -3154,6 +4206,7 @@ impl Viewer {
                     o.set_hide_vanilla_action_bar(hide_vanilla_action_bar);
                     o.set_redeemed_combat_engaged(pt.is_live_enabled() && want_battle);
                     o.set_redeemed_buff_count(active_good_buffs);
+                    o.set_redeemed_buff_counts_by_id(&active_good_buffs_by_id);
                     if let Some((text, dur)) = bark_req {
                         o.show_bark(&text, dur);
                     }
@@ -3356,12 +4409,19 @@ impl Viewer {
             && class == Class::Play
             && !self.is_freelook_active()
         {
-            let key = if dir < 0 { KeyCode::KeyQ } else { KeyCode::KeyE };
-            if let Some(o) = self.overlay.as_mut()
-                && o.key(key, true, &self.scene, self.play.as_mut())
-            {
-                o.key(key, false, &self.scene, self.play.as_mut());
+            let cycled = if let (Some(o), Some(play)) = (self.overlay.as_mut(), self.play.as_mut()) {
+                o.cycle_target_step(dir > 0, play)
+            } else {
+                false
+            };
+            if cycled {
                 self.sim_snap_dirty = true;
+            } else if let Some(o) = self.overlay.as_mut() {
+                let key = if dir < 0 { KeyCode::KeyQ } else { KeyCode::KeyE };
+                if o.key(key, true, &self.scene, self.play.as_mut()) {
+                    o.key(key, false, &self.scene, self.play.as_mut());
+                    self.sim_snap_dirty = true;
+                }
             }
         }
         let prev_pad = self.pad_last;
@@ -3381,6 +4441,20 @@ impl Viewer {
         if consumed {
             if self.playtest.as_ref().is_some_and(|pt| pt.captures_sticks()) {
                 return PadStep::default();
+            }
+            if rt_pressed
+                && class == Class::Play
+                && !ui_capturing
+                && !in_dialog
+                && !self.is_freelook_active()
+                && self.playtest.as_ref().is_some_and(|pt| pt.allow_pad_party_switch())
+                && let Some(o) = self.overlay.as_mut()
+            {
+                o.switch_party(true);
+                if let Some(pt) = self.playtest.as_mut() {
+                    pt.on_party_switched();
+                }
+                self.sim_snap_dirty = true;
             }
             let drive = gamepad::drive_input(&frame);
             return PadStep { drive, look: gamepad::look_input(&frame), walk: drive != (0.0, 0.0) && (drive.0.abs() < 0.75 && drive.1.abs() < 0.75) };
@@ -3453,18 +4527,43 @@ impl Viewer {
                         {
                             continue;
                         }
+                        // Prevent gamepad `A` (`0x27`) from falling through to vanilla `KeyCode::KeyR`
+                        // (`DEFAULT_ACTION`) on a stale off-screen target when Redeemed Action Mode is live:
+                        // only activate the live visible `[A]` interactable prompt right in front of the player!
+                        if event == 0x27
+                            && self.playtest.as_ref().is_some_and(|pt| pt.is_live_enabled())
+                        {
+                            if let (Some(o), Some(p)) = (self.overlay.as_mut(), self.play.as_ref())
+                                && o.nearest_interact_prompt(p).is_some()
+                            {
+                                let _ = o.use_door_ahead(p);
+                                self.sim_snap_dirty = true;
+                            }
+                            continue;
+                        }
                         match event {
                             0x27 => KeyCode::KeyR,
                             0x28 => KeyCode::KeyF,
                             0x29 => {
                                 if let Some(o) = self.overlay.as_mut() {
                                     o.switch_party(true);
+                                    if let Some(pt) = self.playtest.as_mut() {
+                                        pt.on_party_switched();
+                                    }
+                                    self.sim_snap_dirty = true;
                                 }
                                 continue;
                             }
                             0x2a => KeyCode::KeyV,
-                            0xcc => KeyCode::KeyQ,
-                            0xcd => KeyCode::KeyE,
+                            0xcc | 0xcd => {
+                                if let (Some(o), Some(play)) = (self.overlay.as_mut(), self.play.as_mut())
+                                    && o.cycle_target_step(event == 0xcd, play)
+                                {
+                                    self.sim_snap_dirty = true;
+                                    continue;
+                                }
+                                if event == 0xcc { KeyCode::KeyQ } else { KeyCode::KeyE }
+                            }
                             // START opens the original KOTOR II Options/In-Game menu;
                             // BACK toggles Pause (like Spacebar), never Free Look.
                             0xe0 => KeyCode::Escape,
@@ -3502,11 +4601,19 @@ impl Viewer {
                 && let Some(o) = self.overlay.as_mut()
             {
                 o.switch_party(true);
+                if let Some(pt) = self.playtest.as_mut() {
+                    pt.on_party_switched();
+                }
+                self.sim_snap_dirty = true;
             }
             if lt_pressed
                 && let Some(o) = self.overlay.as_mut()
             {
                 o.switch_party(false);
+                if let Some(pt) = self.playtest.as_mut() {
+                    pt.on_party_switched();
+                }
+                self.sim_snap_dirty = true;
             }
         } else if class == Class::MiniGame {
             if let Some(o) = self.overlay.as_mut() {
@@ -3580,13 +4687,20 @@ impl Viewer {
             }
             if let Some(r) = o.renderer_restart() {
                 self.vsync = r.vsync;
+                self.fps_limit = r.fps_limit;
+                self.frame_pacer.set_limit(self.fps_limit);
                 if let Some(a) = &mut self.active {
-                    // ReInitAurora: the swap chain follows V-Sync at once.
-                    a.config.present_mode = if r.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+                    // ReInitAurora: the swap chain follows V-Sync + FPS limit at once.
+                    let present_mode = select_present_mode(&a.supported_present_modes, self.vsync, self.fps_limit);
+                    a.config.present_mode = present_mode;
                     if !self.minimized && !a.gpu.is_device_lost() {
                         a.surface.configure(&a.gpu.device, &a.config);
                     }
-                    println!("window: v-sync {}", if r.vsync { "on" } else { "off" });
+                    println!(
+                        "window: fps limit -> {} (PresentMode::{present_mode:?}, v-sync {})",
+                        fps_limit_log_label(self.fps_limit),
+                        if r.vsync { "on" } else { "off" }
+                    );
                 }
             }
             if let Some(d) = o.display_change() {
@@ -3681,11 +4795,26 @@ impl Viewer {
                 // Keep the vanilla loading screen up seamlessly through GPU scene upload and
                 // post-load wiring so the player watches the bar fill instead of a frozen frame.
                 let wait_on_load = loaded.overlay.wait_on_load_screen();
+                let loaded_fps_limit = loaded.overlay.fps_limit();
                 loaded.overlay.loading(crate::overlay::Loading::Show { module: &module, saving: false });
                 loaded.overlay.loading(crate::overlay::Loading::Bar(60));
                 self.overlay = Some(loaded.overlay);
+                if loaded_fps_limit != self.fps_limit {
+                    self.fps_limit = loaded_fps_limit;
+                    self.frame_pacer.set_limit(self.fps_limit);
+                    if let Some(a) = &mut self.active {
+                        let present_mode = select_present_mode(&a.supported_present_modes, self.vsync, self.fps_limit);
+                        if a.config.present_mode != present_mode {
+                            a.config.present_mode = present_mode;
+                            if !self.minimized && !a.gpu.is_device_lost() {
+                                a.surface.configure(&a.gpu.device, &a.config);
+                            }
+                        }
+                    }
+                }
                 self.present_loading_sync();
                 if let Some(a) = &mut self.active {
+                    crate::env_overhaul::apply_env_models_for_scene(&mut a.gpu, &self.scene, Some(&self.redeemed_models));
                     a.gpu.load_scene(&self.scene);
                     a.window.set_title(&self.title);
                 }
@@ -3792,30 +4921,44 @@ impl Viewer {
         let mut gpu = pollster::block_on(Gpu::new(&self.instance, Some(&surface), self.options.samples))?;
         println!("GPU: {} ({:?})", gpu.adapter_info.name, gpu.adapter_info.backend);
         self.options.glow = gpu.initialize_frame_buffer_modifications(self.options.glow);
-        if !self.redeemed_models.is_empty() {
-            gpu.set_redeemed_models(&self.redeemed_models);
-        }
+        crate::env_overhaul::apply_env_models_for_scene(&mut gpu, &self.scene, Some(&self.redeemed_models));
         gpu.load_scene(&self.scene);
         let size = window.inner_size();
         self.minimized = size.width == 0 || size.height == 0;
+        if let Some(o) = self.overlay.as_deref() {
+            self.fps_limit = o.fps_limit();
+        }
         let format = crate::gpu::choose_surface_format(&surface, &gpu.adapter);
+        let supported_present_modes = surface.get_capabilities(&gpu.adapter).present_modes;
+        let present_mode = select_present_mode(&supported_present_modes, self.vsync, self.fps_limit);
+        self.frame_pacer.set_limit(self.fps_limit);
+        println!(
+            "window: fps limit -> {} (PresentMode::{present_mode:?})",
+            fps_limit_log_label(self.fps_limit)
+        );
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: if self.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync },
+            present_mode,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
         if !self.minimized {
             surface.configure(&gpu.device, &config);
+            gpu.prewarm_targets(config.width, config.height, config.format);
             if let Some(o) = self.overlay.as_mut() {
                 o.resized((config.width, config.height));
+                o.prewarm_renderer(&gpu.device, &gpu.queue, config.format, (config.width, config.height));
             }
+            if let Some(pt) = self.playtest.as_mut() {
+                pt.prewarm_renderer(&gpu.device, &gpu.queue, config.format);
+            }
+            gpu.flush_prewarm();
         }
-        self.active = Some(Active { window, surface, config, gpu });
+        self.active = Some(Active { window, surface, config, supported_present_modes, gpu });
         self.gpu_retry_at = None;
         Ok(())
     }
@@ -3970,6 +5113,7 @@ impl Viewer {
                 self.sync_overlay_hud_flags();
                 self.ensure_gpu();
                 if let Some(a) = &mut self.active {
+                    crate::env_overhaul::apply_env_models_for_scene(&mut a.gpu, &self.scene, Some(&self.redeemed_models));
                     a.gpu.load_scene(&self.scene);
                     a.window.set_title(&self.title);
                 }
@@ -4220,9 +5364,7 @@ impl Viewer {
             self.apply_live_combat_mode(enabled, true, false);
         }
         if self.overlay.as_mut().is_some_and(|o| o.take_open_redemption_menu_request()) {
-            if let Some(pt) = self.playtest.as_mut() {
-                pt.open_controls_menu(&mut self.scene, self.play.as_mut());
-            }
+            self.open_redemption_menu();
         }
         self.sync_overlay_hud_flags();
             return false;
@@ -4535,6 +5677,10 @@ impl ApplicationHandler for Viewer {
                     self.takeover = o.takeover();
                     if self.takeover.is_some() {
                         self.arcade_black_handoff = 0;
+                        // Drain Pause(MOVIE_OR_LOAD) / CutsceneSilence BEFORE the takeover plays frame 0!
+                        if let Some(f) = &mut self.flush_sound {
+                            f(&self.scene);
+                        }
                     }
                 }
                 if let Some(t) = self.takeover.as_mut() {
@@ -4555,6 +5701,9 @@ impl ApplicationHandler for Viewer {
                         let seconds = t.finish();
                         if let Some(o) = self.overlay.as_mut() {
                             o.takeover_done(seconds);
+                        }
+                        if let Some(f) = &mut self.flush_sound {
+                            f(&self.scene);
                         }
                         self.last = Instant::now();
                     }
@@ -4630,11 +5779,12 @@ impl ApplicationHandler for Viewer {
                 frame.present();
                 self.frames += 1;
                 let elapsed = self.fps_since.elapsed().as_secs_f32();
-                if elapsed >= 1.0 {
+                if elapsed >= 0.5 {
                     a.window.set_title(&format!("{}{} - {:.0} fps", self.title, self.playtest_title, self.frames as f32 / elapsed));
                     self.frames = 0;
                     self.fps_since = Instant::now();
                 }
+                self.frame_pacer.pace();
             }
             _ => {}
         }
@@ -4854,6 +6004,7 @@ mod redeemed_platform_tests {
             journal_party: Default::default(),
             use_client: Default::default(),
             summary_events: Vec::new(),
+            summary_received: Vec::new(),
             summary_suppressed: 0,
             excited_durations: None,
             pending_level_dlg: false,
@@ -4929,6 +6080,152 @@ mod redeemed_platform_tests {
         assert!(s_info.is_melee);
         assert!(!s_info.is_lightsaber);
         assert!(!s_info.is_blaster);
+
+        // No-table fallback MUST classify Ghaffi_Stick (78) & Force_Pike (93) as 2H melee (NEVER blasters!).
+        let gaffi = make_item(13, 78, "g_w_gaffi01");
+        let g_info = SimWeaponInfo::from_item(&gaffi, None);
+        assert!(g_info.is_melee && g_info.is_double_bladed && !g_info.is_blaster);
+        assert_eq!(g_info.wield_type, 3);
+        assert!(!g_info.is_single_ended_polearm(), "Ghaffi stick is double-ended");
+
+        let pike = make_item(14, 93, "w_forcepike_01");
+        let fp_info = SimWeaponInfo::from_item(&pike, None);
+        assert!(fp_info.is_melee && fp_info.is_double_bladed && !fp_info.is_blaster);
+        assert_eq!(fp_info.wield_type, 3);
+        assert!(fp_info.is_single_ended_polearm(), "Force Pike must be single-ended polearm");
+
+        let warblade = make_item(15, 79, "w_warblade_01");
+        let wb_info = SimWeaponInfo::from_item(&warblade, None);
+        assert!(wb_info.is_melee && wb_info.is_double_bladed && !wb_info.is_blaster);
+        assert!(wb_info.is_single_ended_polearm(), "Wookiee Warblade must be single-ended polearm");
+
+        let baton = make_item(16, 1, "w_stunbaton_01");
+        let b_info = SimWeaponInfo::from_item(&baton, None);
+        assert!(b_info.is_melee && !b_info.is_double_bladed && b_info.is_stun_baton());
+        assert_eq!(b_info.wield_type, 1);
+
+        let axe = make_item(17, 80, "w_waraxe_01");
+        let a_info = SimWeaponInfo::from_item(&axe, None);
+        assert!(a_info.is_melee && !a_info.is_double_bladed && a_info.is_battleaxe());
+        assert_eq!(a_info.wield_type, 2);
+
+        let short_blade = make_item(18, 5, "w_vbroshort_01");
+        let sb_info = SimWeaponInfo::from_item(&short_blade, None);
+        assert!(sb_info.is_melee && sb_info.is_short_blade() && !sb_info.is_stun_baton());
+
+        // Mira's Wrist Launcher (91) & Rockets (92) extraction.
+        let mut server = blank_server();
+        let mut rocket = tsl_world::Item::new(tsl_world::ObjectId(0x910));
+        rocket.object.tag = b"g_w_rocket01".to_vec();
+        rocket.base_item = 92;
+        rocket.stack_size = 4;
+        server.party.items.push(rocket);
+        let pc = tsl_world::Creature::new(tsl_world::ObjectId(0x1));
+        let rockets = collect_party_rockets(&server, &pc);
+        assert_eq!(rockets.len(), 1);
+        assert_eq!(rockets[0].0, "g_w_rocket01");
+        assert_eq!(rockets[0].2, "iw_rocket_001");
+        assert_eq!(rockets[0].3, 4);
+
+        // #166: Equipping a Bowcaster in inactive Weapon Set 2 (0x40000) while active slot 0x10 is
+        // empty MUST yield authentic unarmed fist stats (`1d4`, zero weapon bonuses) — NEVER Bowcaster!
+        let mut bowcaster = make_item(19, 17, "w_bowcstr_01");
+        bowcaster.properties[1].push(ItemProperty { kind: 5, cost_value: 2, upgrade_type: 0xff, ..Default::default() });
+        let bc_info = SimWeaponInfo::from_item(&bowcaster, None);
+        assert!(bc_info.is_blaster && bc_info.num_dice > 0 && bc_info.dmg_bonus >= 2);
+        let mut pc_alt = tsl_world::Creature::new(tsl_world::ObjectId(0x2));
+        pc_alt.equipment.push((0x40000, bowcaster));
+        let active_slot = pc_alt
+            .equipment
+            .iter()
+            .find(|(s, _)| *s == 0x10)
+            .map(|(_, it)| SimWeaponInfo::from_item(it, None))
+            .unwrap_or_else(SimWeaponInfo::unarmed);
+        assert_eq!(active_slot.base_item, u32::MAX, "Empty active slot 0x10 must be unarmed");
+        assert_eq!(active_slot.damage_range(false), (1, 4), "Unarmed fists must be 1-4, never Bowcaster!");
+        assert_eq!(active_slot.atk_bonus, 0);
+        assert_eq!(active_slot.dmg_bonus, 0);
+    }
+
+    #[test]
+    fn extract_solid_placeable_obstacles_includes_force_cages_and_skips_bodybags_and_empty_invis() {
+        let mut server = blank_server();
+        let area = server.area.as_mut().unwrap();
+        // 1. Solid Telos Force Cage placeable (`fccage004`) with non-empty `.pwk` triangles.
+        let mut cage = tsl_world::Placeable::new(ObjectId(10));
+        cage.object.tag = b"ForceCage2".to_vec();
+        cage.object.current_hp = 15;
+        cage.object.max_hp = 15;
+        cage.object.set_position(
+            [(-33.26_f32).to_bits(), (-7.73_f32).to_bits(), 12.94_f32.to_bits()],
+            false,
+        );
+        let cage_bwm = tsl_formats::bwm::Walkmesh {
+            mesh_type: 0,
+            use_positions: [[0.0; 3]; 2],
+            world_use_positions: [[0.0; 3]; 2],
+            position: [0.0; 3],
+            vertices: vec![
+                [1.0, 0.0, 0.0],
+                [0.71, 0.71, 0.0],
+                [0.53, 0.53, 0.0],
+            ],
+            faces: vec![[0, 1, 2]],
+            materials: vec![7],
+            normals: vec![[0.0, 0.0, 1.0]],
+            distances: vec![0.0],
+            aabbs: Vec::new(),
+            aabb_root: 0,
+            adjacency: Vec::new(),
+            edges: Vec::new(),
+            perimeters: Vec::new(),
+        };
+        area.statics.push(tsl_walkmesh::StaticBox {
+            min: [-34.65, -8.45, 12.94],
+            max: [-31.87, -6.34, 12.94],
+            id: 10,
+        });
+        area.objects.insert(ObjectId(10), tsl_sim::Thing::Placeable(Box::new(cage)));
+        area.walkmeshes.insert(ObjectId(10), tsl_sim::area::ObjectWalkmesh::Placeable(Some(cage_bwm)));
+
+        // 2. Loot body bag (`is_body_bag = 1`) must NEVER become a solid combat obstacle.
+        let mut bag = tsl_world::Placeable::new(ObjectId(11));
+        bag.is_body_bag = 1;
+        bag.object.tag = b"bodybag".to_vec();
+        area.statics.push(tsl_walkmesh::StaticBox { min: [0.0; 3], max: [1.0; 3], id: 11 });
+        area.objects.insert(ObjectId(11), tsl_sim::Thing::Placeable(Box::new(bag)));
+
+        // 3. Empty `PLC_Invis` walkmesh (`faces = []`) must NEVER create a phantom obstacle.
+        let mut invis = tsl_world::Placeable::new(ObjectId(12));
+        invis.object.tag = b"invisible001".to_vec();
+        invis.object.current_hp = 15;
+        area.statics.push(tsl_walkmesh::StaticBox { min: [0.0; 3], max: [0.0; 3], id: 12 });
+        area.objects.insert(ObjectId(12), tsl_sim::Thing::Placeable(Box::new(invis)));
+        area.walkmeshes.insert(
+            ObjectId(12),
+            tsl_sim::area::ObjectWalkmesh::Placeable(Some(tsl_formats::bwm::Walkmesh {
+                mesh_type: 0,
+                use_positions: [[0.0; 3]; 2],
+                world_use_positions: [[0.0; 3]; 2],
+                position: [0.0; 3],
+                vertices: Vec::new(),
+                faces: Vec::new(),
+                materials: Vec::new(),
+                normals: Vec::new(),
+                distances: Vec::new(),
+                aabbs: Vec::new(),
+                aabb_root: 0,
+                adjacency: Vec::new(),
+                edges: Vec::new(),
+                perimeters: Vec::new(),
+            })),
+        );
+
+        let obstacles = extract_solid_placeable_obstacles(area);
+        assert_eq!(obstacles.len(), 1, "Only the solid Force Cage must be extracted!");
+        assert_eq!(obstacles[0].tris.len(), 1);
+        assert!((obstacles[0].min[0] - (-33.26 + 0.53)).abs() < 0.02);
+        assert!((obstacles[0].max[0] - (-33.26 + 1.0)).abs() < 0.02);
     }
 
     #[test]
@@ -6445,5 +7742,195 @@ mod redeemed_platform_tests {
         viewer.handle_mouse_button(MouseButton::Left, true);
         assert!(viewer.looking && viewer.left_held);
         assert_eq!(crate::input::mouse_drive(0.0, viewer.looking, viewer.left_held), 1.0);
+    }
+
+    #[test]
+    fn round9_rb_cycle_target_uses_direct_overlay_step_bypassing_hidden_hud_key_e() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct CycleOverlay {
+            cycled: Rc<RefCell<Vec<bool>>>,
+            key_calls: Rc<RefCell<Vec<KeyCode>>>,
+        }
+        impl Overlay for CycleOverlay {
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> crate::overlay::Framed {
+                Default::default()
+            }
+            fn key(&mut self, key: KeyCode, pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                if pressed {
+                    self.key_calls.borrow_mut().push(key);
+                }
+                // Simulate `hide_vanilla_hud == true` dropping `KeyCode::KeyE`!
+                false
+            }
+            fn cycle_target_step(&mut self, next: bool, _play: &mut Play) -> bool {
+                self.cycled.borrow_mut().push(next);
+                true
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn draw(&mut self, _d: &wgpu::Device, _q: &wgpu::Queue, _t: &wgpu::TextureView, _f: wgpu::TextureFormat, _s: (u32, u32), _g: f32) {}
+        }
+
+        struct CycleHook {
+            req: Option<i8>,
+        }
+        impl PlaytestHook for CycleHook {
+            fn take_cycle_target_request(&mut self) -> Option<i8> {
+                self.req.take()
+            }
+            fn on_pad(
+                &mut self,
+                _pad_name: &str,
+                _pad_ids: Option<(u16, u16)>,
+                _frame: Option<&crate::gamepad::PadFrame>,
+                _scene: &mut Scene,
+                _play: Option<&mut Play>,
+            ) -> bool {
+                self.req.is_some()
+            }
+        }
+
+        let cycled = Rc::new(RefCell::new(Vec::new()));
+        let key_calls = Rc::new(RefCell::new(Vec::new()));
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 800,
+                height: 600,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "rb-cycle-direct-test".into(),
+        );
+        viewer.play = Some(Play {
+            player: PlayerController::new(Vec3::ZERO, 0.0),
+            world: World::Server,
+            walker: tsl_walkmesh::Walker::new(0, 0.35, 0.35, 1.7),
+            instance: None,
+            follow: FollowCamera::new(
+                crate::follow::CameraStyle::default(),
+                crate::follow::CameraOptions::default(),
+                Vec3::ZERO,
+                0.0,
+                1.5,
+            ),
+            follow_input: FollowInput::default(),
+            driving: true,
+            doors: Vec::new(),
+            travel: crate::player::Travel::default(),
+            server_travel: true,
+            route: None,
+            route_detour: None,
+            paths: tsl_sim::path::Paths::default(),
+            waypoint: 0,
+            motion: PlayMotion::default(),
+            modes: crate::camera_view::ModeCameras::default(),
+            party_formation: None,
+            pose_override: false,
+            shake_offset: Vec3::ZERO,
+            speed_multiplier: 1.0,
+            debilitated: false,
+            stealth: false,
+            stealth_run: false,
+            view_override: None,
+        });
+        viewer.overlay = Some(Box::new(CycleOverlay {
+            cycled: cycled.clone(),
+            key_calls: key_calls.clone(),
+        }));
+        viewer.playtest = Some(Box::new(CycleHook { req: Some(1) }));
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame::default())));
+
+        // 1. Playtest RB cycle request (+1) calls Overlay::cycle_target_step(true) directly.
+        let _ = viewer.poll_pad();
+        assert_eq!(
+            *cycled.borrow(),
+            vec![true],
+            "RB cycle request must call Overlay::cycle_target_step(true) directly without being dropped by hidden-HUD KeyE!"
+        );
+        assert!(
+            key_calls.borrow().is_empty(),
+            "Direct cycle_target_step must not synthesize KeyCode::KeyE when handled"
+        );
+
+        // 2. Unconsumed exploration pass-through RB (`0xcd`) & LB (`0xcc`) also call cycle_target_step directly!
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            buttons: 1 << crate::gamepad::button::RIGHT_SHOULDER,
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad();
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            buttons: 1 << crate::gamepad::button::LEFT_SHOULDER,
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad();
+        assert_eq!(
+            *cycled.borrow(),
+            vec![true, true, false],
+            "Direct cycle_target_step must handle RB (+1) and LB (-1) cleanly even when hidden HUD drops KeyE"
+        );
+        assert!(key_calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn round9_select_present_mode_honors_unlimited_high_fps_60_and_30_presets() {
+        use wgpu::PresentMode;
+        let full = [PresentMode::Fifo, PresentMode::Mailbox, PresentMode::Immediate];
+        let no_mailbox = [PresentMode::Fifo, PresentMode::Immediate];
+        let fifo_only = [PresentMode::Fifo];
+
+        // Unlimited (0) and high refresh (>60) prefer Mailbox -> Immediate -> AutoNoVsync even with vsync=true.
+        for lim in [0u32, 120, 144] {
+            assert_eq!(select_present_mode(&full, true, lim), PresentMode::Mailbox);
+            assert_eq!(select_present_mode(&no_mailbox, true, lim), PresentMode::Immediate);
+            assert_eq!(select_present_mode(&fifo_only, true, lim), PresentMode::AutoNoVsync);
+        }
+        // V-Sync OFF always unlocks even at 60.
+        assert_eq!(select_present_mode(&full, false, 60), PresentMode::Mailbox);
+        assert_eq!(select_present_mode(&no_mailbox, false, 60), PresentMode::Immediate);
+        // 60 with V-Sync ON uses AutoVsync.
+        assert_eq!(select_present_mode(&full, true, 60), PresentMode::AutoVsync);
+        // 30 prefers unlocked Mailbox/Immediate/AutoNoVsync so the 30 fps pacer avoids VBlank judder.
+        assert_eq!(select_present_mode(&full, true, 30), PresentMode::Mailbox);
+        assert_eq!(select_present_mode(&no_mailbox, true, 30), PresentMode::Immediate);
+        assert_eq!(select_present_mode(&fifo_only, true, 30), PresentMode::AutoVsync);
+    }
+
+    #[test]
+    fn round9_frame_pacer_unlimited_is_zero_wait_and_capped_resets_after_hitch() {
+        let t0 = Instant::now();
+        // Unlimited (0): target duration None, plan_step None, pace() returns immediately.
+        assert_eq!(FramePacer::target_frame_duration(0), None);
+        let mut unlimited = FramePacer::new(0);
+        assert_eq!(unlimited.plan_step(t0), None);
+        unlimited.pace();
+
+        // 60 FPS: 16.667 ms target.
+        let target60 = FramePacer::target_frame_duration(60).expect("60 fps target");
+        assert!((target60.as_secs_f64() - (1.0 / 60.0)).abs() < 1e-6);
+        let mut pacer = FramePacer::new(60);
+        // First frame seeds deadline with no wait.
+        assert_eq!(pacer.plan_step(t0), None);
+        // Second frame 5ms later waits ~11.667ms.
+        let wait = pacer
+            .plan_step(t0 + std::time::Duration::from_millis(5))
+            .expect("second fast frame must pace");
+        assert!((wait.as_secs_f64() - (1.0 / 60.0 - 0.005)).abs() < 1e-4);
+        // After a 200ms loading hitch (> 2 * target), pacer resyncs cleanly with no catch-up burst.
+        assert_eq!(pacer.plan_step(t0 + std::time::Duration::from_millis(250)), None);
+        // Switching to Unlimited clears pacing immediately.
+        pacer.set_limit(0);
+        assert_eq!(pacer.plan_step(t0 + std::time::Duration::from_millis(251)), None);
     }
 }

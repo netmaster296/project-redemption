@@ -369,8 +369,15 @@ impl Runner {
     /// The creature's walking fields, its CPathfindInformation made when it has none (the
     /// constructor's, for its walker: no goal, done).
     pub(crate) fn motion_ready(&mut self, id: u32) -> Option<()> {
+        let (has_path, has_rates) = self
+            .server
+            .state(id)
+            .map_or((false, false), |s| (s.motion.path.is_some(), s.motion.rates.is_some()));
+        if has_path && has_rates {
+            return self.creature_of(id).map(|_| ());
+        }
         let walker = self.creature_of(id)?.pathfind;
-        let rates = self.rates(id);
+        let rates = (!has_rates).then(|| self.rates(id));
         let m = &mut self.server.state_mut(id).motion;
         if m.path.is_none() {
             let mut p = PathRequest::new(&walker, [0.0; 3], [0.0; 3], 0, 0.0);
@@ -379,7 +386,9 @@ impl Runner {
             p.info.set(info::AVOIDED, INVALID);
             m.path = Some(p);
         }
-        if m.rates.is_none() {
+        if let Some(rates) = rates
+            && m.rates.is_none()
+        {
             m.rates = Some(rates);
         }
         Some(())
@@ -938,7 +947,15 @@ impl Runner {
             Some(area) => {
                 let started = std::time::Instant::now();
                 let answer = paths.step(area, &mut request, WALK_STEP_BUDGET);
-                self.stats.path_micros += started.elapsed().as_micros() as u64;
+                let elapsed_ns = started.elapsed().as_nanos() as u64;
+                self.stats.path_micros += elapsed_ns / 1000;
+                if crate::ai_update::walk_prof_enabled() {
+                    crate::ai_update::WALK_PROF_DATA.with(|d| {
+                        let mut p = d.borrow_mut();
+                        p.path_ns += elapsed_ns;
+                        p.path_calls += 1;
+                    });
+                }
                 match answer {
                     Ok(step) => {
                         self.stats.path_steps += 1;
@@ -1004,8 +1021,17 @@ impl Runner {
         if self.creature_of(id).is_none() {
             return Outcome::InProgress;
         }
+        let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
         let mut world = WalkSim::new(self, observer, id);
         let answer = lift::walk_update_location(&mut world, elapsed, speed);
+        if let Some(t0) = t0 {
+            let ns = t0.elapsed().as_nanos() as u64;
+            crate::ai_update::WALK_PROF_DATA.with(|d| {
+                let mut p = d.borrow_mut();
+                p.walk_ns += ns;
+                p.walk_calls += 1;
+            });
+        }
         if answer.is_err() {
             world.pause();
         }
@@ -1046,6 +1072,7 @@ impl Runner {
     /// A client steers the creature or not: its walks become the quick walk's.
     pub fn steer(&mut self, id: u32, client: bool) {
         self.server.state_mut(id).motion.client = client;
+        self.steered_gen = self.steered_gen.wrapping_add(1);
     }
 
     /// CSWSCreature::WalkUpdateLocation_QuickWalk(restart) for `id`: tsl-walkmesh's
@@ -1060,6 +1087,32 @@ impl Runner {
             return lift::DONE;
         }
         let following = self.server.state(id).is_some_and(|s| s.motion.movement_state == lift::state::FOLLOW as i32);
+        let in_dialog_or_cutscene = self.server.dialogue.gui_state != 0
+            || (self.server.dialogue.gui_owner != 0
+                && self.server.dialogue.gui_owner != tsl_nwscript::commands::INVALID)
+            || crate::dialogue::running(self).is_some()
+            || self.server.cutscene.camera_mode != 0;
+        // Honor Solo Mode strictly, pause party follow during dialogues/cutscenes (so companions
+        // stand cleanly in frame instead of skating along stale follow trails while explicit
+        // scripted `ActionMoveTo*` moves in movement_state 0 still run normally), and yield to
+        // external Redeemed combat control: keep `walk_started` fresh so follow resumes smoothly
+        // without a giant elapsed-time jump.
+        if following
+            && self.party_member(id)
+            && (in_dialog_or_cutscene
+                || self.server.party.table.as_ref().is_some_and(|t| t.solo_mode)
+                || self.server.party.client_follow.external_combat.contains(&id))
+        {
+            let now = self.now();
+            let st = self.server.state_mut(id);
+            st.motion.walk_started = now;
+            if in_dialog_or_cutscene
+                && matches!(st.motion.animation, 0x2712 | 0x2713 | 0x2714 | 0x276d | 0x276e)
+            {
+                st.motion.animation = 0x2710;
+            }
+            return lift::WALKING;
+        }
         let mut world = WalkSim::new(self, observer, id);
         let answer = lift::walk_update_location_quick(&mut world, restart);
         if answer.is_err() {
@@ -1108,20 +1161,22 @@ impl Runner {
     /// CSWSCreature::UpdateSubareasOnMoveTo for a creature of the area moving from
     /// `from` to `to`: its subareas kept, the enter and exit events posted.
     pub fn update_subareas_on_move(&mut self, id: u32, from: Vec3, to: Vec3, crossing: Crossing, transitions: bool) {
-        let trap_radius = crate::trigger::trap_radius(&self.server.rules);
-        let had = self.server.state(id).map(|s| s.subareas.clone()).unwrap_or_default();
-        let party = self.server.party.creatures.contains(&id);
-        let leader = self.server.party.client_slots.first().or_else(|| self.server.party.creatures.first()) == Some(&id);
-        let mover = Mover { id: ObjectId(id), subareas: &had, party, leader };
-        let moved = match self.server.area.as_mut() {
-            Some(area) => area.update_subareas_on_move_to(&mover, from, to, crossing, transitions, trap_radius).ok(),
-            None => None,
+        let trap_radius = *self.trap_radius.get_or_insert_with(|| crate::trigger::trap_radius(&self.server.rules));
+        let moved = {
+            let crate::server::Server { area, states, party, .. } = &mut self.server;
+            let had: &[ObjectId] = states.get(&id).map_or(&[], |s| s.subareas.as_slice());
+            let in_party = party.creatures.contains(&id);
+            let leader = party.client_slots.first().or_else(|| party.creatures.first()) == Some(&id);
+            let mover = Mover { id: ObjectId(id), subareas: had, party: in_party, leader };
+            area.as_mut().and_then(|a| a.update_subareas_on_move_to(&mover, from, to, crossing, transitions, trap_radius).ok())
         };
         if let Some(moved) = moved {
             if let Some(now) = moved.subareas {
                 self.server.state_mut(id).subareas = now;
             }
-            self.post_subarea_events(&moved.events);
+            if !moved.events.is_empty() {
+                self.post_subarea_events(&moved.events);
+            }
         }
     }
 
@@ -1140,17 +1195,22 @@ impl Runner {
     /// (`at`, the creature's area, `events`) for a creature of the area put at
     /// `at`: its subareas there kept, the enter and exit events posted when `events`
     pub fn update_subareas_on_jump(&mut self, id: u32, at: Vec3, events: bool) {
-        let trap_radius = crate::trigger::trap_radius(&self.server.rules);
-        let had = self.server.state(id).map(|s| s.subareas.clone()).unwrap_or_default();
-        let party = self.server.party.creatures.contains(&id);
-        let leader = self.server.party.client_slots.first().or_else(|| self.server.party.creatures.first()) == Some(&id);
-        let mover = Mover { id: ObjectId(id), subareas: &had, party, leader };
-        let moved = self.server.area.as_mut().and_then(|a| a.update_subareas_on_jump(&mover, at, events, trap_radius).ok());
+        let trap_radius = *self.trap_radius.get_or_insert_with(|| crate::trigger::trap_radius(&self.server.rules));
+        let moved = {
+            let crate::server::Server { area, states, party, .. } = &mut self.server;
+            let had: &[ObjectId] = states.get(&id).map_or(&[], |s| s.subareas.as_slice());
+            let in_party = party.creatures.contains(&id);
+            let leader = party.client_slots.first().or_else(|| party.creatures.first()) == Some(&id);
+            let mover = Mover { id: ObjectId(id), subareas: had, party: in_party, leader };
+            area.as_mut().and_then(|a| a.update_subareas_on_jump(&mover, at, events, trap_radius).ok())
+        };
         if let Some(moved) = moved {
             if let Some(now) = moved.subareas {
                 self.server.state_mut(id).subareas = now;
             }
-            self.post_subarea_events(&moved.events);
+            if !moved.events.is_empty() {
+                self.post_subarea_events(&moved.events);
+            }
         }
     }
 
@@ -1369,9 +1429,14 @@ impl AnimationWorld for WalkSim<'_> {
     /// appearance.2da's DisableInjuredAnim of the creature's appearance.
     fn injured_anim_disabled(&mut self) -> bool {
         use tsl_world::rules::{Rules, Table};
-        let Some(c) = self.runner.creature_of(self.id) else { return false };
-        let cell = self.runner.server.rules.string(Table::Appearance, c.data.appearance.appearance_type as i32, "DisableInjuredAnim").map(|(s, _)| s).unwrap_or_default();
-        String::from_utf8_lossy(&cell).trim().parse::<i32>().is_ok_and(|v| v != 0)
+        let Some(app) = self.runner.creature_of(self.id).map(|c| c.data.appearance.appearance_type) else { return false };
+        if let Some(&cached) = self.runner.injured_anim_disabled.get(&app) {
+            return cached;
+        }
+        let cell = self.runner.server.rules.string(Table::Appearance, app as i32, "DisableInjuredAnim").map(|(s, _)| s).unwrap_or_default();
+        let disabled = String::from_utf8_lossy(&cell).trim().parse::<i32>().is_ok_and(|v| v != 0);
+        self.runner.injured_anim_disabled.insert(app, disabled);
+        disabled
     }
 
     fn shows_injured_gait(&mut self) -> bool {
@@ -1714,6 +1779,56 @@ impl WalkWorld for WalkSim<'_> {
         self.f_set_word(index, offset, value);
     }
 
+    /// Follow-walk direct line check (`walk_update_location_follow`): while following the leader,
+    /// ignore fellow party members (preventing single-file doorway companion-vs-companion jams)
+    /// and match `follow_modes`'s narrow doorway clearance (`radius - 0.1`) so steps approved by
+    /// the follow modes through narrow Peragus/Harbinger doorways are never rejected by full radius.
+    fn test_direct_line(&mut self, from: Vec3, to: Vec3, radius: f32, height: f32) -> Checked<bool> {
+        let mut me = tsl_walkmesh::Walker {
+            id: self.info(field::CREATURE),
+            ignore: [self.info(field::IGNORE), self.info(field::IGNORE + 4)],
+            radius,
+            personal_space: f32::from_bits(self.info(field::PERSONAL_SPACE)),
+            height,
+            skip_creatures: self.info(field::SKIP_CREATURES) != 0,
+            object: self.info(field::OBJECT),
+        };
+        let is_follower = self.runner.server.state(self.id).is_some_and(|s| s.motion.movement_state == lift::state::FOLLOW as i32)
+            && self.runner.server.party.client_follow.index_of(self.id).is_some_and(|slot| slot > 0);
+        if is_follower {
+            let others: Vec<u32> = self
+                .runner
+                .server
+                .party
+                .client_slots
+                .iter()
+                .copied()
+                .filter(|&cid| cid != self.id && cid != INVALID)
+                .take(2)
+                .collect();
+            if let Some(&a) = others.first() {
+                me.ignore[0] = a;
+            }
+            if let Some(&b) = others.get(1) {
+                me.ignore[1] = b;
+            }
+        }
+        let area = self.area();
+        let mut objects = tsl_walkmesh::WalkerObjects { objects: area, walker: &me };
+        if tsl_walkmesh::test_direct_line(&area.walkmesh, from, to, radius, height, &mut objects)? == tsl_walkmesh::DirectLine::Clear {
+            return Ok(true);
+        }
+        if is_follower {
+            let narrow = (radius - 0.1).max(0.20);
+            if narrow < radius {
+                me.radius = narrow;
+                let mut objects = tsl_walkmesh::WalkerObjects { objects: area, walker: &me };
+                return Ok(tsl_walkmesh::test_direct_line(&area.walkmesh, from, to, narrow, height, &mut objects)? == tsl_walkmesh::DirectLine::Clear);
+            }
+        }
+        Ok(false)
+    }
+
     fn follow_mode(&mut self, index: usize, kind: u32, distance: &mut f32) -> Checked<u32> {
         self.f_mode(index, kind, distance)
     }
@@ -1807,6 +1922,31 @@ pub fn quick_walks(runner: &mut Runner, level: usize, observer: &mut dyn Observe
         }
     }
     tsl_events::update::quick_walks(&mut Lists { runner, observer }, level);
+}
+
+/// Runs the exact `tsl_events::update::quick_walks` step restricted to a pre-filtered list of
+/// steered creature IDs belonging to `level` (preserving exact `ai.lists[level]` order).
+pub fn quick_walks_subset(runner: &mut Runner, level: usize, candidates: &[u32], observer: &mut dyn Observer) {
+    for &id in candidates {
+        if !runner.server.ai.lists[level].contains(&id) {
+            continue;
+        }
+        if !runner.object_kind(id).is_some_and(|k| k > tsl_events::update::AREA_TYPE) {
+            continue;
+        }
+        let s = runner.server.state(id);
+        let w = tsl_events::update::Walker {
+            client: runner.steered(id),
+            creature: runner.creature_of(id).is_some(),
+            first_action: s.and_then(|s| s.actions.nodes.front()).map(|n| n.kind),
+            movement_state: s.map_or(0, |s| s.motion.movement_state),
+        };
+        if tsl_events::update::walks_quickly(&w)
+            && runner.quick_walk(id, 0, observer) == tsl_events::update::QUICK_WALK_STOPPED
+        {
+            runner.server.state_mut(id).motion.movement_state = 1;
+        }
+    }
 }
 
 fn plans_on_grid(last_attack_target: Option<u32>, d: Vec3) -> bool {

@@ -53,6 +53,12 @@ pub struct UiAudio {
     minigame_music: Option<tsl_audio::system::SourceId>,
     /// CGuiInGame's dialog ambient track stream.
     dialog_ambient: Option<tsl_audio::system::SourceId>,
+    /// Optional Project Redemption custom drop-in dialogue voice WAV (`(voice_id, started_ms, resref)`).
+    custom_voice: Option<(tsl_audio::system::VoiceId, u32, String)>,
+    /// Saved playhead (ms) when `custom_voice` is paused by a movie/cutscene takeover.
+    custom_voice_paused_at: Option<u32>,
+    /// True while `UiAudio` holds a `MOVIE_OR_LOAD` pause frame on behalf of a movie takeover.
+    takeover_paused: bool,
 }
 
 thread_local! {
@@ -165,6 +171,9 @@ impl UiAudio {
             menu_files: Vec::new(),
             minigame_music: None,
             dialog_ambient: None,
+            custom_voice: None,
+            custom_voice_paused_at: None,
+            takeover_paused: false,
         };
         if debug {
             audio.log(&format!(
@@ -201,7 +210,17 @@ impl UiAudio {
             let mut scratch = vec![0.0f32; 2 * (f64::from(dt.clamp(0.0, 1.0)) * rate as f64) as usize];
             self.mixer.lock().unwrap_or_else(|e| e.into_inner()).mix(&mut scratch);
         }
-        if !self.announced_end && !self.voice.playing(&self.system) {
+        if let Some((vid, started_ms, resref)) = self.custom_voice.as_ref() {
+            let done = self.mixer.lock().unwrap_or_else(|e| e.into_inner()).finished(*vid);
+            if done {
+                let played = f64::from(now.saturating_sub(*started_ms)) / 1000.0;
+                let resref = resref.clone();
+                self.custom_voice = None;
+                self.announced_end = true;
+                self.log(&format!("voice-over {resref} (custom WAV) over after {played:.2} s"));
+            }
+        }
+        if !self.announced_end && !self.voice.playing(&self.system) && self.custom_voice.is_none() {
             self.announced_end = true;
             let played = f64::from(now.saturating_sub(self.voice.started_ms)) / 1000.0;
             self.log(&format!("voice-over {} over after {played:.2} s", self.voice.resref));
@@ -251,9 +270,12 @@ impl UiAudio {
         self.log(&format!("sample source {id} shut down"));
     }
 
-    /// Whether the voice-over folders have the resref (the dialogue's probe).
+    /// Whether the voice-over folders, Project Redemption custom drop-in `voices/` folder, or
+    /// retail `StreamSounds` (e.g. T3-M4 / astromech chirps `p_t3m3_slct1` / `p_t3m3_srch`) have the resref.
     pub fn voice_exists(&mut self, resref: &str) -> bool {
         voice::exists(&mut self.files, resref)
+            || tsl_render::resources::find_malachor_voice_wav(resref).is_some()
+            || self.files.stream_path(files::Stream::Sounds, resref, files::WAV).is_some()
     }
 
     /// Current depth of the UI sound system's pause stack (must be 0 during gameplay/dialogue).
@@ -272,16 +294,39 @@ impl UiAudio {
             }
             self.system.render(self.system.now_ms);
         }
-        let opened = self.voice.start(&mut self.system, resref);
-        self.announced_end = opened.is_none();
-        match opened {
-            Some(ms) => {
-                let path = self.files.stream_path(files::Stream::Voice, resref, files::WAV).or_else(|| self.files.stream_path(files::Stream::Voice, resref, files::MP3)).map(|p| p.display().to_string()).unwrap_or_default();
-                self.log(&format!("voice-over {resref} -> {path}, {ms} ms, group {}", voice::DIALOG_VOICE_GROUP));
-            }
-            None => self.log(&format!("voice-over {resref}: no StreamVoice file opens as type 8 or 4; the line is silent")),
+        if let Some((old_vid, _, _)) = self.custom_voice.take() {
+            self.mixer.lock().unwrap_or_else(|e| e.into_inner()).stop(old_vid);
         }
-        opened
+        self.custom_voice_paused_at = None;
+        let opened = self.voice.start(&mut self.system, resref);
+        if let Some(ms) = opened {
+            self.announced_end = false;
+            let path = self.files.stream_path(files::Stream::Voice, resref, files::WAV).or_else(|| self.files.stream_path(files::Stream::Voice, resref, files::MP3)).map(|p| p.display().to_string()).unwrap_or_default();
+            self.log(&format!("voice-over {resref} -> {path}, {ms} ms, group {}", voice::DIALOG_VOICE_GROUP));
+            return Some(ms);
+        }
+        if let Some(wav_path) = tsl_render::resources::find_malachor_voice_wav(resref)
+            .or_else(|| self.files.stream_path(files::Stream::Sounds, resref, files::WAV))
+            && let Ok(bytes) = std::fs::read(&wav_path)
+            && let Ok(pcm) = tsl_audio::decode::decode(&bytes)
+        {
+            let ms = pcm.duration_ms().max(250);
+            let rate = pcm.rate;
+            let g = (self.system.sliders.voice * 0.96).clamp(0.10, 1.0);
+            let vid = self
+                .mixer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .start(Arc::new(pcm), rate, false, (g, g));
+            let now = self.now_ms();
+            self.custom_voice = Some((vid, now, resref.to_string()));
+            self.announced_end = false;
+            self.log(&format!("voice-over {resref} -> {} (custom/StreamSounds WAV), {ms} ms, gain {g:.2}", wav_path.display()));
+            return Some(ms);
+        }
+        self.announced_end = true;
+        self.log(&format!("voice-over {resref}: no StreamVoice or custom WAV opens; the line is silent"));
+        None
     }
 
     /// CSWGuiBarkBubble::SetBark's sound: the last bark's stream dropped, a voice stream in group
@@ -356,6 +401,11 @@ impl UiAudio {
 
     /// StopSoundPlayingInDialog (a skip, the next line, the end of the conversation).
     pub fn voice_stop(&mut self) {
+        if let Some((vid, _, ref resref)) = self.custom_voice.take() {
+            self.mixer.lock().unwrap_or_else(|e| e.into_inner()).stop(vid);
+            self.log(&format!("voice-over {resref} (custom WAV) stopped"));
+        }
+        self.custom_voice_paused_at = None;
         if self.voice.opened && !self.announced_end {
             self.log(&format!("voice-over {} stopped", self.voice.resref));
         }
@@ -365,12 +415,22 @@ impl UiAudio {
 
     /// IsSoundPlayingInDialog.
     pub fn voice_playing(&self) -> bool {
+        if let Some((vid, _, _)) = self.custom_voice {
+            if !self.mixer.lock().unwrap_or_else(|e| e.into_inner()).finished(vid) {
+                return true;
+            }
+        }
         self.voice.playing(&self.system)
     }
 
     /// Seconds into the voice-over now (None when it is not playing).
     pub fn voice_elapsed(&self) -> Option<f32> {
-        self.voice_playing().then(|| self.now_ms().saturating_sub(self.voice.started_ms) as f32 / 1000.0)
+        if let Some((vid, started_ms, _)) = self.custom_voice
+            && !self.mixer.lock().unwrap_or_else(|e| e.into_inner()).finished(vid)
+        {
+            return Some(self.now_ms().saturating_sub(started_ms) as f32 / 1000.0);
+        }
+        self.voice.playing(&self.system).then(|| self.now_ms().saturating_sub(self.voice.started_ms) as f32 / 1000.0)
     }
 
     pub fn lip_delay(&self) -> f32 {
@@ -402,6 +462,61 @@ impl UiAudio {
     /// constructor asks for 0, the end of the pause the last game left.
     pub fn pause_request(&mut self, kind: i32, flag: bool) {
         self.system.pause_request(kind, flag);
+    }
+
+    /// Pauses or resumes all UI streams/samples and custom voice playback around a movie takeover
+    /// so `dialog_ambient`, `minigame_music`, title/load music, and voice streams never bleed under
+    /// full-screen cutscenes.
+    pub fn pause_for_takeover(&mut self, paused: bool) {
+        if paused {
+            if !self.takeover_paused {
+                self.takeover_paused = true;
+                self.system.pause_request(tsl_audio::pause::kind::MOVIE_OR_LOAD, false);
+                if let Some((vid, _, _)) = self.custom_voice.as_ref() {
+                    let pos = self.mixer.lock().unwrap_or_else(|e| e.into_inner()).pause(*vid);
+                    self.custom_voice_paused_at = Some(pos);
+                }
+            }
+        } else if self.takeover_paused {
+            self.takeover_paused = false;
+            self.system.pause_request(tsl_audio::pause::kind::END, false);
+            if let (Some((vid, _, _)), Some(pos)) = (self.custom_voice.as_ref(), self.custom_voice_paused_at.take()) {
+                self.mixer.lock().unwrap_or_else(|e| e.into_inner()).resume(*vid, pos);
+            }
+        }
+    }
+
+    /// Immediately stops every UI music, dialog-ambient, minigame-music, menu/load, bark, and
+    /// voice stream with zero fade tail when launching a full-screen Malachor cutscene.
+    pub fn silence_for_cutscene(&mut self) {
+        self.voice_stop();
+        self.bark.stop(&mut self.system);
+        if let Some(id) = self.dialog_ambient.take() {
+            self.system.stream_stop(id);
+            self.system.stream_remove(id);
+        }
+        if let Some(id) = self.minigame_music.take() {
+            self.system.stream_stop(id);
+            self.system.stream_remove(id);
+        }
+        if let Some(id) = self.music.take() {
+            self.system.stream_stop(id);
+            self.system.stream_remove(id);
+        }
+        if self.menu.menu_music != 0 {
+            let id = self.menu.menu_music.saturating_sub(1) as usize;
+            self.system.stream_stop(id);
+            self.system.stream_remove(id);
+            self.menu.menu_music = 0;
+        }
+        if self.menu.load_music != 0 {
+            let id = self.menu.load_music.saturating_sub(1) as usize;
+            self.system.stream_stop(id);
+            self.system.stream_remove(id);
+            self.menu.load_music = 0;
+        }
+        self.menu.menu_music_due = false;
+        self.menu_files.clear();
     }
 
     /// CExoStreamingSoundSource::SetLooping on the title music's stream.

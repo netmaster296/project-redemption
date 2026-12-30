@@ -395,6 +395,79 @@ pub fn with_world<R>(runner: &mut Runner, f: impl FnOnce(&mut PartyWorld<'_>) ->
     (out, scripts)
 }
 
+/// Vanilla KOTOR II `PARTYTABLE.res` slot index for Kreia (`NPC_KREIA = 6`).
+pub const NPC_KREIA: i32 = 6;
+
+/// Persistent `GLOBALVARS.res` number global (`<= 21` ASCII bytes) storing Kreia's cumulative
+/// `sum(|delta|)` influence engagement (`0..=250`) so balanced/neutral players who both gain and
+/// lose influence with Kreia still unlock her deeper connection dialogues.
+pub const GLOBAL_KREIA_INF_ABS: &str = "PR_KREIA_INF_ABS";
+
+const KREIA_INF_ABS_CAP: u8 = 250;
+
+/// Computes Kreia's effective influence for `GetInfluence(6)` from her signed raw `PARTYTABLE.res`
+/// value (`0..=100`, default `50`, or `-1` uninitialized) and cumulative `sum(|delta|)` engagement.
+///
+/// - Pure positive (`+10, +10, +10`): `raw = 80, abs = 30 -> 80` (exact vanilla)
+/// - Pure negative (`-10, -10, -10`): `raw = 20, abs = 30 -> 20` (exact vanilla)
+/// - Balanced neutral (`+10, -10, +10, -10`): `raw = 50, abs = 40 -> 90` (unlocks high-influence tiers!)
+/// - Oscillating negative-leaning (`+10, -10, -8, +6, -8`): `raw = 40, abs = 42 -> 8` (unlocks low-influence tiers!)
+pub fn effective_kreia_influence(raw: i32, abs_total: u8) -> i32 {
+    if raw < 0 && abs_total == 0 {
+        return raw;
+    }
+    let raw_clamped = if raw < 0 { 50 } else { raw.clamp(0, 100) };
+    let engaged = i32::from(abs_total).max((raw_clamped - 50).abs());
+    if raw_clamped >= 50 {
+        (50 + engaged).min(100)
+    } else {
+        (50 - engaged).max(0)
+    }
+}
+
+/// Accumulates `|delta|` into `PR_KREIA_INF_ABS` (`KIND_NUMBER`, `0..=250`) whenever Kreia's
+/// influence changes. If `PR_KREIA_INF_ABS` is `0` on a pre-existing save whose raw influence
+/// already diverged from `50`, seeds the baseline from `|prev_raw - 50|` so prior gains/losses
+/// are credited cleanly without double-counting.
+pub fn record_kreia_influence_delta(runner: &mut Runner, prev_raw: i32, delta: i32) {
+    let mag = delta.unsigned_abs().min(u32::from(KREIA_INF_ABS_CAP)) as u8;
+    if mag == 0 {
+        return;
+    }
+    use tsl_nwscript::commands::globals;
+    let bytes = GLOBAL_KREIA_INF_ABS.as_bytes();
+    if globals::find(&runner.server.globals, bytes).is_none() {
+        let _ = globals::add(&mut runner.server.globals, bytes, globals::KIND_NUMBER);
+    }
+    let cur = globals::get_value_number(&runner.server.globals, bytes).1;
+    let prev_norm = if prev_raw < 0 { 50 } else { prev_raw.clamp(0, 100) };
+    let base = if cur == 0 {
+        (prev_norm - 50).unsigned_abs().min(u32::from(KREIA_INF_ABS_CAP)) as u8
+    } else {
+        cur
+    };
+    let next = base.saturating_add(mag).min(KREIA_INF_ABS_CAP);
+    globals::set_value_number(&mut runner.server.globals, bytes, next);
+}
+
+/// Reads `GetInfluence(npc)` for scripts: returns `effective_kreia_influence` for Kreia (`npc == 6`)
+/// in Redeemed mode while leaving all other companions (`npc != 6`) and classic vanilla untouched.
+pub fn get_influence_value(runner: &Runner, npc: i32) -> i32 {
+    let raw = usize::try_from(npc)
+        .ok()
+        .and_then(|i| runner.server.party.table.as_ref()?.influence.get(i).copied())
+        .unwrap_or(0) as i32;
+    if npc == NPC_KREIA && !runner.server.classic_vanilla_only {
+        let abs_total = tsl_nwscript::commands::globals::get_value_number(
+            &runner.server.globals,
+            GLOBAL_KREIA_INF_ABS.as_bytes(),
+        )
+        .1;
+        return effective_kreia_influence(raw, abs_total);
+    }
+    raw
+}
+
 /// Recomputes a party companion's Light/Dark alignment (`good_evil`, 0..=100) from the PC's
 /// alignment and the companion's influence (50 = base alignment, 100 = mirrors PC, 0 = opposes PC).
 pub fn refresh_companion_alignment(runner: &mut Runner, id: u32) {
@@ -732,6 +805,7 @@ impl World for PartyWorld<'_> {
         if let Some(c) = self.data_mut(id) {
             c.party_member = flag;
         }
+        self.runner.steered_gen = self.runner.steered_gen.wrapping_add(1);
         let level = if flag != 0 { 4 } else { 2 };
         if self.ai_level(id) != Some(level) && (flag != 0 || self.ai_level(id).is_some()) {
             self.set_level_of_ai(id, level);
@@ -1702,10 +1776,31 @@ pub fn answer(host: &mut Host<'_>, name: &str, a: &[Value], vm: &mut Vm<'_>) -> 
                 if !party_table {
                     return Some(void());
                 }
-                with_world(runner, |w| {
+                let prev_kreia_raw = if n == NPC_KREIA {
+                    runner
+                        .server
+                        .party
+                        .table
+                        .as_ref()
+                        .and_then(|t| t.influence.get(NPC_KREIA as usize).copied())
+                        .unwrap_or(-1) as i32
+                } else {
+                    50
+                };
+                let res = with_world(runner, |w| {
                     if name == "SetInfluence" { set_influence_script(w, n, v)? } else { modify_influence_script(w, n, v)? }
                     Ok(void())
-                })
+                });
+                if n == NPC_KREIA {
+                    let delta = if name == "SetInfluence" {
+                        let prev_norm = if prev_kreia_raw < 0 { 50 } else { prev_kreia_raw.clamp(0, 100) };
+                        v.clamp(0, 100) - prev_norm
+                    } else {
+                        v
+                    };
+                    record_kreia_influence_delta(runner, prev_kreia_raw, delta);
+                }
+                res
             }
             _ => return None,
         }
@@ -1824,6 +1919,16 @@ pub struct ClientFollow {
     /// The members the party selection's placement spawned fresh (no client creature until the client takes the
     /// server's next update: [`selection_place`]).
     fresh: Vec<u32>,
+    /// Party companion IDs currently driven by an external real-time combat controller (`RedeemedPlaytest`).
+    pub external_combat: std::collections::HashSet<u32>,
+    /// Per-follower stuck detector: `(last_anchor_pos, stuck_seconds)` while lagging behind leader.
+    stuck: BTreeMap<u32, (Vec3, f32)>,
+    /// Per-follower empty-queue idle timer (seconds) for fast post-combat/post-dialog follow resumption.
+    idle: BTreeMap<u32, f32>,
+    /// Whether the previous frame had an active dialog or cutscene camera takeover.
+    was_cinematic: bool,
+    /// Leader position on the previous frame (used as actual-speed fallback when `leader_rate` is 0).
+    last_leader_pos: Option<Vec3>,
 }
 
 impl ClientFollow {
@@ -1833,6 +1938,27 @@ impl ClientFollow {
     /// PositionParty's ResetAllFollowData, `reset_image`).
     pub fn next_module(&self) -> ClientFollow {
         ClientFollow { on: self.on, ranges: self.ranges.clone(), leader_rate: self.leader_rate, ..ClientFollow::default() }
+    }
+
+    /// Resets a single party follower's trail-following slot in `image` (clearing stale mode/wait
+    /// state so the follower immediately re-locks onto the leader's trail from its live position).
+    pub fn reset_follower_slot(&mut self, id: u32, at: Vec3) {
+        let Some(slot) = self.index_of(id) else { return };
+        if slot == 0 {
+            return;
+        }
+        if let Some(image) = self.image.as_mut() {
+            let s = slot as i32;
+            image.write(client_layout::slot(s, client_layout::STATE), tsl_party::position::FOLLOW_RESET);
+            image.write(client_layout::slot(s, 0x44), 0); // STEPS
+            image.write(client_layout::slot(s, 0x68), 0); // AT_STALE
+            image.write(client_layout::slot(s, client_layout::DIRECTION), 0); // WAIT_NEAR
+            for (k, c) in at.iter().enumerate() {
+                image.write(client_layout::slot(s, 0x5c) + 4 * k, c.to_bits());
+            }
+        }
+        self.stuck.remove(&id);
+        self.idle.remove(&id);
     }
 
     /// CSWParty::GetIndex(id) over the party the follow movement keeps (a slot below the
@@ -2198,6 +2324,7 @@ fn follow_frame(runner: &mut Runner, follow: &mut ClientFollow, dt: f32) -> Answ
             env.follow.last = Some((position, yaw));
         }
     }
+    let notes_before = env.follow.notes.len();
     cp::update(&mut env, dt)?;
     let read = |env: &SimClientParty, slot: i32| -> Vec3 { [0, 1, 2].map(|k| f32::from_bits(env.party_read(client_layout::slot(slot, client_layout::OFFSET) + 4 * k))) };
     let offsets = [read(&env, 1), read(&env, 2)];
@@ -2205,7 +2332,391 @@ fn follow_frame(runner: &mut Runner, follow: &mut ClientFollow, dt: f32) -> Answ
     let f = &mut env.runner.server.party.formation;
     f.offsets = offsets;
     f.inverted = inverted;
+    // Collect any newly noted `k_hen_*` scripts (`k_hen_retreat`, `k_hen_enter5m`, `k_hen_exit5m`)
+    // emitted by `cp::update` while keeping `follow.notes` populated (bounded to 512 entries so it
+    // never leaks over multi-hour sessions, while preserving entries for tests).
+    let pending_scripts: Vec<(String, u32)> = env
+        .follow
+        .notes
+        .get(notes_before..)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|note| {
+            let (name, id) = note.split_once(' ')?;
+            if matches!(name, cp::RETREAT | cp::ENTER_5M | cp::EXIT_5M) {
+                let oid = u32::from_str_radix(id.trim_start_matches("0x"), 16).ok()?;
+                Some((name.to_string(), oid))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if env.follow.notes.len() > 512 {
+        let drop = env.follow.notes.len() - 512;
+        env.follow.notes.drain(..drop);
+    }
+    drop(env);
+    let in_dialog = runner.server.dialogue.gui_state != 0
+        || (runner.server.dialogue.gui_owner != 0 && runner.server.dialogue.gui_owner != OBJECT_INVALID);
+    let in_cutscene = runner.server.cutscene.camera_mode != 0;
+    let solo = runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode);
+    if !runner.hold_scripts && !in_dialog && !in_cutscene && !solo {
+        for (name, id) in pending_scripts {
+            if !follow.external_combat.contains(&id)
+                && runner.creature_of(id).is_some()
+                && !runner.dead_or_dying(id)
+                && runner.commandable(id)
+            {
+                let mut lenient = crate::script::Lenient::new(&runner.scripts.defs);
+                runner.run_script(name.as_bytes(), id, &mut lenient);
+            }
+        }
+    }
+    maintain_party_follow(runner, follow, dt, &slots, leader);
     Ok(())
+}
+
+/// Pauses active party-follow locomotion (`FOLLOW_LEADER`, movement state 3) when a dialogue or
+/// cutscene begins so companions immediately hold still cleanly in frame instead of skating along
+/// pre-dialogue follow trails (explicit scripted cutscene `ActionMoveTo*` moves in movement state 0
+/// remain completely untouched).
+pub fn pause_party_follow_for_dialog(runner: &mut Runner) {
+    let now = runner.now();
+    let party: Vec<u32> = runner.server.party.creatures.clone();
+    let leader = runner.server.party.controlled_creature();
+    for id in party {
+        if id == leader || id == 0 || id == OBJECT_INVALID {
+            continue;
+        }
+        let is_following = runner
+            .server
+            .state(id)
+            .is_some_and(|s| s.motion.movement_state == tsl_walkmesh::walk::state::FOLLOW as i32);
+        if is_following {
+            let st = runner.server.state_mut(id);
+            st.motion.walk_started = now;
+            if matches!(st.motion.animation, 0x2712 | 0x2713 | 0x2714 | 0x276d | 0x276e) {
+                st.motion.animation = 0x2710;
+            }
+        }
+    }
+    runner.server.party.client_follow.was_cinematic = true;
+}
+
+/// Companion follow reliability layer running each frame while `ClientFollow::on`:
+/// 1. Strictly hands-off during dialogs, cutscenes (`camera_mode != 0`), Solo Mode, combat,
+///    or deterministic script replays (`hold_scripts`) — never interferes with cutscene staging!
+/// 2. Cleanly resumes `ActionFollowLeader` (`0x3d`) when a follower becomes idle after combat,
+///    dialog/cutscene end, door use, or being bumped out of a doorway.
+/// 3. Smoothly assists followers wedged at narrow doorway corners or disconnected `.pth` islands
+///    (always honoring walls, closed doors, and placeables).
+/// 4. Applies vanilla-style graceful out-of-sight rubber-band catch-up ONLY when a follower is
+///    genuinely stuck far behind the leader (`>= 12 m` for `>= 4 s` or `>= 22 m` for `>= 2 s`),
+///    landing on verified walkable ground behind the leader on the leader's side of closed doors.
+fn maintain_party_follow(runner: &mut Runner, follow: &mut ClientFollow, dt: f32, slots: &[u32], leader: Option<u32>) {
+    if runner.hold_scripts || dt <= 0.0 || !dt.is_finite() {
+        return;
+    }
+    let dt = dt.min(0.25);
+    let in_dialog = runner.server.dialogue.gui_state != 0
+        || (runner.server.dialogue.gui_owner != 0 && runner.server.dialogue.gui_owner != OBJECT_INVALID);
+    let in_cutscene = runner.server.cutscene.camera_mode != 0;
+    let solo = runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode);
+    let cinematic = in_dialog || in_cutscene;
+    if cinematic || solo {
+        if cinematic {
+            follow.was_cinematic = true;
+        }
+        follow.stuck.clear();
+        follow.idle.clear();
+        if let Some(lid) = leader
+            && let Some(t) = runner.thing(lid)
+        {
+            follow.last_leader_pos = Some(t.object().position());
+        }
+        return;
+    }
+    let Some(leader_id) = leader else { return };
+    let Some((leader_pos, leader_ori)) = runner.thing(leader_id).map(|t| (t.object().position(), t.object().orientation())) else {
+        return;
+    };
+    // Actual horizontal leader speed fallback when drive speed is 0 (click-to-move / Redeemed moves).
+    if let Some(prev) = follow.last_leader_pos {
+        let dx = leader_pos[0] - prev[0];
+        let dy = leader_pos[1] - prev[1];
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist > 1e-4 && dist < 4.0 && follow.leader_rate <= 0.1 {
+            follow.leader_rate = (dist / dt).min(8.0);
+        }
+    }
+    follow.last_leader_pos = Some(leader_pos);
+
+    let just_exited_cinematic = std::mem::replace(&mut follow.was_cinematic, false);
+    if just_exited_cinematic {
+        // Clear any stale 7m `WAIT_NEAR` lock and stale trail target left behind by cutscene staging
+        // (e.g. Harbinger Sion/Kreia scene) so companions resume smoothly once control returns!
+        if let Some(img) = follow.image.as_mut() {
+            for s in 1..client_layout::SLOTS {
+                img.write(client_layout::slot(s, client_layout::DIRECTION), 0);
+                img.write(client_layout::slot(s, 0x68), 1); // AT_STALE
+            }
+        }
+    }
+
+    let followers: Vec<(usize, u32)> = slots
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|&(_, &id)| id != OBJECT_INVALID && id != leader_id)
+        .map(|(s, &id)| (s, id))
+        .collect();
+    if followers.is_empty() {
+        return;
+    }
+
+    for (slot_idx, id) in followers {
+        if follow.external_combat.contains(&id)
+            || runner.creature_of(id).is_none()
+            || runner.dead_or_dying(id)
+            || !runner.commandable(id)
+            || crate::combat::in_combat(runner, id)
+            || crate::creature_stats::debilitated(runner, id, false).unwrap_or(false)
+        {
+            follow.stuck.remove(&id);
+            follow.idle.remove(&id);
+            continue;
+        }
+        // Leave explicitly scripted non-follow actions (e.g. player-ordered unlock/open/use/attack)
+        // untouched; only manage empty queues or active follow/recovery queues.
+        let (queue_empty, has_follow, head_is_nopath_wait) = runner
+            .server
+            .state(id)
+            .map(|s| {
+                let nodes = &s.actions.nodes;
+                let empty = nodes.is_empty();
+                let has_f = s.actions.has(tsl_nwscript::commands::actions::kind::FOLLOW_LEADER);
+                let nopath_wait = nodes.front().is_some_and(|n| n.kind == tsl_nwscript::commands::actions::kind::WAIT)
+                    && nodes.iter().skip(1).any(|n| {
+                        n.kind == tsl_nwscript::commands::actions::kind::FOLLOW_LEADER || n.kind == 0x40
+                    });
+                (empty, has_f, nopath_wait)
+            })
+            .unwrap_or((true, false, false));
+
+        // 1. Fast post-combat / post-dialog / post-bump ActionFollowLeader resumption (0.20s grace).
+        if queue_empty {
+            let idle = follow.idle.entry(id).or_insert(0.0);
+            *idle += dt;
+            if *idle >= 0.20 || just_exited_cinematic {
+                *idle = 0.0;
+                runner.queue_mut(id).add(
+                    tsl_nwscript::commands::actions::kind::FOLLOW_LEADER,
+                    tsl_nwscript::commands::actions::GROUP_NEW,
+                    Vec::new(),
+                );
+                if let Some(img) = follow.image.as_mut() {
+                    let s = slot_idx as i32;
+                    img.write(client_layout::slot(s, client_layout::DIRECTION), 0); // clear WAIT_NEAR
+                    img.write(client_layout::slot(s, 0x68), 1); // AT_STALE
+                }
+            }
+            continue;
+        } else {
+            follow.idle.remove(&id);
+        }
+
+        if !has_follow {
+            follow.stuck.remove(&id);
+            continue;
+        }
+
+        // 2. Cap stuck 2-4 s `NoPath` follower sleeps (e.g. broken .pth islands like 103per or
+        //    just-opened doors) so followers recover promptly instead of freezing.
+        if head_is_nopath_wait
+            && let Some(front) = runner.server.state_mut(id).actions.nodes.front_mut()
+            && let Some(crate::actions::Param::Float(sec)) = front.params.first_mut()
+            && *sec > 0.30
+        {
+            *sec = 0.30;
+        }
+
+        let Some(pos) = runner.thing(id).map(|t| t.object().position()) else { continue };
+        let dx = leader_pos[0] - pos[0];
+        let dy = leader_pos[1] - pos[1];
+        let dist = (dx * dx + dy * dy).sqrt();
+
+        // 3. Clear vanilla's 7 m `WAIT_NEAR` stall once the leader moves more than 2.5 m away.
+        if dist > 2.5
+            && let Some(img) = follow.image.as_mut()
+        {
+            let s = slot_idx as i32;
+            if img.read(client_layout::slot(s, client_layout::DIRECTION)) != 0 {
+                img.write(client_layout::slot(s, client_layout::DIRECTION), 0);
+            }
+        }
+
+        if dist <= 3.8 {
+            follow.stuck.remove(&id);
+            continue;
+        }
+
+        let entry = follow.stuck.entry(id).or_insert((pos, 0.0));
+        let moved = ((pos[0] - entry.0[0]).powi(2) + (pos[1] - entry.0[1]).powi(2)).sqrt();
+        if moved >= 0.35 {
+            *entry = (pos, 0.0);
+            continue;
+        }
+        entry.1 += dt;
+        let stuck_s = entry.1;
+
+        // 4. Tier 1 — Smooth Doorway/Trail Unstick (`stuck >= 0.9s && dist > 3.8m`):
+        //    Walk directly along the newest reachable trail point (or toward the leader) using
+        //    `test_direct_line` (walls + closed doors + placeables always respected; fellow party
+        //    members ignored so narrow doorways never jam).
+        if stuck_s >= 0.9 {
+            let mut candidate_targets: Vec<Vec3> = Vec::with_capacity(8);
+            if let Some(img) = follow.image.as_ref() {
+                let filled = (img.read(client_layout::FOLLOW + follow_data::at::FILLED) as i32).clamp(0, follow_data::at::POINTS);
+                let head = img.read(client_layout::FOLLOW + follow_data::at::HEAD) as i32;
+                let mut cursor = follow_data::before(head);
+                let sample = filled.min(18);
+                for _ in 0..sample {
+                    if let Ok(base) = follow_data::path_data(cursor) {
+                        let p = [0, 1, 2].map(|k| f32::from_bits(img.read(base + 4 * k)));
+                        let d2 = (p[0] - pos[0]).powi(2) + (p[1] - pos[1]).powi(2);
+                        if d2 > 0.25 {
+                            candidate_targets.push(p);
+                        }
+                    }
+                    cursor = follow_data::before(cursor);
+                }
+            }
+            candidate_targets.push(leader_pos);
+
+            let mut stepped = false;
+            if let Some(mut walker) = runner.creature_of(id).map(|c| c.pathfind)
+                && let Some(area) = runner.server.area.as_ref()
+            {
+                let others: Vec<u32> = slots.iter().copied().filter(|&cid| cid != id && cid != OBJECT_INVALID).take(2).collect();
+                if let Some(&a) = others.first() {
+                    walker.ignore[0] = a;
+                }
+                if let Some(&b) = others.get(1) {
+                    walker.ignore[1] = b;
+                }
+                let narrow_r = (walker.radius - 0.1).max(0.22);
+                walker.radius = narrow_r;
+                let run_mps = (runner.speed(id, true) / 1000.0).clamp(3.2, 7.5);
+                let step_len = (run_mps * dt).clamp(0.05, 0.45);
+                for target in candidate_targets {
+                    let tx = target[0] - pos[0];
+                    let ty = target[1] - pos[1];
+                    let tlen = (tx * tx + ty * ty).sqrt();
+                    if tlen < 0.25 {
+                        continue;
+                    }
+                    let dir = [tx / tlen, ty / tlen, 0.0];
+                    let adv = step_len.min(tlen);
+                    let mut next = [pos[0] + dir[0] * adv, pos[1] + dir[1] * adv, pos[2]];
+                    if let Ok((h, found)) = tsl_walkmesh::compute_height(&area.walkmesh, next, true, None)
+                        && found.room.is_some()
+                    {
+                        next[2] = h;
+                    } else {
+                        continue;
+                    }
+                    let mut objects = tsl_walkmesh::WalkerObjects { objects: area, walker: &walker };
+                    let clear = tsl_walkmesh::test_direct_line(&area.walkmesh, pos, next, narrow_r, walker.height, &mut objects)
+                        == Ok(tsl_walkmesh::DirectLine::Clear);
+                    if clear {
+                        runner.set_position(id, next);
+                        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(id))) {
+                            c.data.object.set_orientation(dir.map(f32::to_bits));
+                        }
+                        runner.update_subareas_on_move(id, pos, next, crate::subarea::Crossing::Walked, false);
+                        if let Some(img) = follow.image.as_mut() {
+                            let s = slot_idx as i32;
+                            for (k, c) in next.iter().enumerate() {
+                                img.write(client_layout::slot(s, 0x5c) + 4 * k, c.to_bits());
+                            }
+                            img.write(client_layout::slot(s, 0x68), 0); // AT_STALE = 0
+                            img.write(client_layout::slot(s, 0x44), 0); // STEPS = 0
+                        }
+                        stepped = true;
+                        break;
+                    }
+                }
+            }
+            if stepped {
+                continue;
+            }
+        }
+
+        // 5. Tier 2 — Graceful Out-of-Sight Rubber-Band Catch-Up (matching vanilla KOTOR II):
+        //    Triggers ONLY when genuinely stuck far behind (`>= 12 m` for `>= 4.0 s` or `>= 22 m`
+        //    for `>= 2.0 s`), never while stealthed, and places the follower at a safe walkable
+        //    spot behind the leader on the leader's side of any closed doors.
+        let stealthed = runner.server.state(id).is_some_and(|s| s.perception.stealth_mode != 0);
+        let far_stuck = !stealthed && ((stuck_s >= 4.0 && dist >= 12.0) || (stuck_s >= 2.0 && dist >= 22.0));
+        if far_stuck
+            && let Some(walker) = runner.creature_of(id).map(|c| c.pathfind)
+            && let Some(area) = runner.server.area.as_ref()
+        {
+            let los_clear = area.walkmesh.clear_line_of_sight(
+                [leader_pos[0], leader_pos[1], leader_pos[2] + 1.4],
+                [pos[0], pos[1], pos[2] + 1.4],
+            ).map(|r| r.is_ok()).unwrap_or(false);
+            if !los_clear || dist >= 18.0 {
+                let flen = (leader_ori[0] * leader_ori[0] + leader_ori[1] * leader_ori[1]).sqrt();
+                let fwd = if flen > 1e-4 { [leader_ori[0] / flen, leader_ori[1] / flen, 0.0] } else { [0.0, 1.0, 0.0] };
+                let right = [fwd[1], -fwd[0], 0.0];
+                let side = if slot_idx % 2 == 1 { -0.9f32 } else { 0.9f32 };
+                let back = 1.6 + 0.7 * slot_idx as f32;
+                let desired = [
+                    leader_pos[0] - fwd[0] * back + right[0] * side,
+                    leader_pos[1] - fwd[1] * back + right[1] * side,
+                    leader_pos[2],
+                ];
+                let mut chosen: Option<Vec3> = None;
+                for seed in [desired, leader_pos] {
+                    if let Ok(Some(cand)) = area.compute_safe_location(seed, 4.0, &walker, true) {
+                        let same_side = tsl_walkmesh::door_in_the_way(
+                            area,
+                            leader_pos,
+                            cand,
+                            leader_pos[2].min(cand[2]) - 0.1,
+                            leader_pos[2].max(cand[2]) + walker.height,
+                            walker.radius,
+                            &[],
+                        )
+                        .unwrap_or(None)
+                        .is_none();
+                        if same_side && area.walkmesh.position_walkable(cand).unwrap_or(false) {
+                            chosen = Some(cand);
+                            break;
+                        }
+                    }
+                }
+                if let Some(spot) = chosen {
+                    runner.set_position(id, spot);
+                    let to_l = [leader_pos[0] - spot[0], leader_pos[1] - spot[1], 0.0];
+                    let tl = (to_l[0] * to_l[0] + to_l[1] * to_l[1]).sqrt();
+                    let face = if tl > 1e-4 { [to_l[0] / tl, to_l[1] / tl, 0.0] } else { fwd };
+                    if let Some(Thing::Creature(c)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(id))) {
+                        c.data.object.set_orientation(face.map(f32::to_bits));
+                    }
+                    runner.update_subareas_on_jump(id, spot, true);
+                    runner.clear_all_actions(id, false);
+                    runner.queue_mut(id).add(
+                        tsl_nwscript::commands::actions::kind::FOLLOW_LEADER,
+                        tsl_nwscript::commands::actions::GROUP_NEW,
+                        Vec::new(),
+                    );
+                    follow.reset_follower_slot(id, spot);
+                }
+            }
+        }
+    }
 }
 
 // --- the client's change of character --------------
@@ -2448,4 +2959,128 @@ pub fn selection_place(runner: &mut Runner, leader: &sel::Leader, npc: i32, k: i
     };
     runner.server.party.client_follow = follow;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::Server;
+    use tsl_nwscript::commands::globals;
+    use tsl_nwscript::nss::Definitions;
+
+    fn runner_with_party_table(kreia_raw: i64, atton_raw: i64) -> Runner {
+        let mut server = Server::blank_for_test();
+        let mut influence = vec![50i64; 12];
+        influence[0] = atton_raw;
+        influence[NPC_KREIA as usize] = kreia_raw;
+        server.party.table = Some(tsl_formats::save::PartyTable {
+            pc_name: String::new(),
+            credits: 0,
+            components: 0,
+            chemicals: 0,
+            swoop_times: [0; 3],
+            xp_pool: 0,
+            seconds_played: 0,
+            controlled_npc: -1,
+            solo_mode: false,
+            cheat_used: 0,
+            members: Vec::new(),
+            puppets: Vec::new(),
+            npcs: Vec::new(),
+            puppets_available: Vec::new(),
+            influence,
+            ai_state: 0,
+            follow_state: 0,
+            galaxy_map: None,
+            pazaak_cards: Vec::new(),
+            pazaak_side_deck: Vec::new(),
+            tutorials_shown: Vec::new(),
+            last_gui_panel: 0,
+            cost_multipliers: Vec::new(),
+            journal_sort_order: 0,
+            journal: Vec::new(),
+            feedback_log: Vec::new(),
+            dialogue_log: Vec::new(),
+            combat_log: Vec::new(),
+        });
+        Runner::new(server, Definitions::parse("").unwrap())
+    }
+
+    fn call_modify_influence(r: &mut Runner, npc: i32, delta: i32) {
+        let _ = r.engine_call("ModifyInfluence", &[Value::Int(npc), Value::Int(delta)], 0);
+    }
+
+    fn call_get_influence(r: &mut Runner, npc: i32) -> i32 {
+        match r.engine_call("GetInfluence", &[Value::Int(npc)], 0) {
+            crate::script::Answer::Push(vals) => match vals.first() {
+                Some(Value::Int(v)) => *v,
+                other => panic!("unexpected GetInfluence push value: {other:?}"),
+            },
+            other => panic!("unexpected GetInfluence result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn kreia_cumulative_influence_pure_balanced_oscillating_legacy_and_other_companions() {
+        // 1. Pure positive (+10, +10, +10): raw=80, abs=30 -> effective=80 (exact vanilla).
+        let mut r_pos = runner_with_party_table(50, 50);
+        for _ in 0..3 {
+            call_modify_influence(&mut r_pos, NPC_KREIA, 10);
+        }
+        assert_eq!(r_pos.server.party.table.as_ref().unwrap().influence[6], 80);
+        assert_eq!(globals::get_value_number(&r_pos.server.globals, GLOBAL_KREIA_INF_ABS.as_bytes()).1, 30);
+        assert_eq!(call_get_influence(&mut r_pos, NPC_KREIA), 80);
+
+        // 2. Pure negative (-10, -10, -10): raw=20, abs=30 -> effective=20 (exact vanilla).
+        let mut r_neg = runner_with_party_table(50, 50);
+        for _ in 0..3 {
+            call_modify_influence(&mut r_neg, NPC_KREIA, -10);
+        }
+        assert_eq!(r_neg.server.party.table.as_ref().unwrap().influence[6], 20);
+        assert_eq!(globals::get_value_number(&r_neg.server.globals, GLOBAL_KREIA_INF_ABS.as_bytes()).1, 30);
+        assert_eq!(call_get_influence(&mut r_neg, NPC_KREIA), 20);
+
+        // 3. Balanced neutral (+10, -10, +10, -10): raw=50, abs=40 -> effective=90 (unlocks high-influence!).
+        let mut r_bal = runner_with_party_table(50, 50);
+        for d in [10, -10, 10, -10] {
+            call_modify_influence(&mut r_bal, NPC_KREIA, d);
+        }
+        assert_eq!(r_bal.server.party.table.as_ref().unwrap().influence[6], 50);
+        assert_eq!(globals::get_value_number(&r_bal.server.globals, GLOBAL_KREIA_INF_ABS.as_bytes()).1, 40);
+        assert_eq!(call_get_influence(&mut r_bal, NPC_KREIA), 90);
+
+        // 4. Oscillating negative-leaning (+10, -10, -8, +6, -8): raw=40, abs=42 -> effective=8!
+        let mut r_osc = runner_with_party_table(50, 50);
+        for d in [10, -10, -8, 6, -8] {
+            call_modify_influence(&mut r_osc, NPC_KREIA, d);
+        }
+        assert_eq!(r_osc.server.party.table.as_ref().unwrap().influence[6], 40);
+        assert_eq!(globals::get_value_number(&r_osc.server.globals, GLOBAL_KREIA_INF_ABS.as_bytes()).1, 42);
+        assert_eq!(call_get_influence(&mut r_osc, NPC_KREIA), 8);
+
+        // 5. Legacy save credit: pre-existing save with raw=70 & PR_KREIA_INF_ABS=0 loses 10 ->
+        //    seeds baseline |70 - 50| = 20, adds 10 -> abs=30, raw=60 -> effective=80!
+        let mut r_leg = runner_with_party_table(70, 50);
+        assert_eq!(call_get_influence(&mut r_leg, NPC_KREIA), 70);
+        call_modify_influence(&mut r_leg, NPC_KREIA, -10);
+        assert_eq!(r_leg.server.party.table.as_ref().unwrap().influence[6], 60);
+        assert_eq!(globals::get_value_number(&r_leg.server.globals, GLOBAL_KREIA_INF_ABS.as_bytes()).1, 30);
+        assert_eq!(call_get_influence(&mut r_leg, NPC_KREIA), 80);
+
+        // 6. Uninitialized `-1` slot first change must NOT seed bogus `|-1 - 50| = 51`!
+        let mut r_init = runner_with_party_table(-1, 50);
+        assert_eq!(call_get_influence(&mut r_init, NPC_KREIA), -1);
+        call_modify_influence(&mut r_init, NPC_KREIA, 8);
+        assert_eq!(r_init.server.party.table.as_ref().unwrap().influence[6], 58);
+        assert_eq!(globals::get_value_number(&r_init.server.globals, GLOBAL_KREIA_INF_ABS.as_bytes()).1, 8);
+        assert_eq!(call_get_influence(&mut r_init, NPC_KREIA), 58);
+
+        // 7. Non-Kreia companions (e.g. Atton = NPC 0) remain strictly vanilla signed raw!
+        let mut r_other = runner_with_party_table(50, 50);
+        for d in [10, -10, 10, -10] {
+            call_modify_influence(&mut r_other, 0, d);
+        }
+        assert_eq!(r_other.server.party.table.as_ref().unwrap().influence[0], 50);
+        assert_eq!(call_get_influence(&mut r_other, 0), 50);
+    }
 }

@@ -181,6 +181,59 @@ pub fn slot_links(category: u8) -> Vec<(String, u32, String)> {
     }
 }
 
+/// Visual 2D slot navigation matching the exact screen coordinates of `upgrade_p.gui`:
+/// - Standard 3-slot weapons (`cat = 2 | 3`): `slot 0` (`BTN_UPGRADE31`, X=115) — `slot 2`
+///   (`BTN_UPGRADE33`, X=220) — `slot 1` (`BTN_UPGRADE32`, X=325). Left/Right move strictly
+///   along visual X order `[0, 2, 1]` and stop at the ends rather than wrapping backwards.
+/// - 2-slot armor (`cat = 4`): `slot 0` (`BTN_UPGRADE31`, X=115) — `slot 1` (`BTN_UPGRADE32`, X=325).
+/// - 6-slot lightsaber (`cat = 1`): left column `0, 1, 2` (X=100, Y=127/201/275) and right column
+///   `3, 4, 5` (X=340, Y=127/201/275). Left/Right move horizontally between columns on the same row;
+///   Up/Down move vertically within the current column.
+pub fn next_upgrade_slot(category: u8, cur: usize, event: u32) -> usize {
+    let dir: Option<u32> = match event {
+        0x31 | 0x3d => Some(0), // UP (`EV_UP == 0x31`)
+        0x2f | 0x3f | gui_menu::EV_LEFT => Some(1), // LEFT
+        0x32 | 0x3e => Some(2), // DOWN (`EV_DOWN == 0x32`)
+        0x30 | 0x40 | gui_menu::EV_RIGHT => Some(3), // RIGHT
+        _ => None,
+    };
+    let Some(dir) = dir else {
+        return cur;
+    };
+    match category {
+        1 => {
+            // 6-slot lightsaber: left col (0,1,2), right col (3,4,5)
+            let c = cur.min(5);
+            match dir {
+                0 => if c % 3 > 0 { c - 1 } else { c },        // UP
+                2 => if c % 3 < 2 { c + 1 } else { c },        // DOWN
+                1 => if c >= 3 { c - 3 } else { c },           // LEFT (right col -> left col)
+                3 => if c < 3 { c + 3 } else { c },            // RIGHT (left col -> right col)
+                _ => c,
+            }
+        }
+        4 => {
+            // 2-slot armor: slot 0 (LEFT=115), slot 1 (LEFT=325)
+            let c = cur.min(1);
+            match dir {
+                1 => 0, // LEFT
+                3 => 1, // RIGHT
+                _ => c,
+            }
+        }
+        _ => {
+            // 3-slot weapons (ranged / melee): visual L->R order is [0 (31), 2 (33), 1 (32)]
+            let order = [0usize, 2, 1];
+            let pos = order.iter().position(|&s| s == cur).unwrap_or(0);
+            match dir {
+                1 => order[pos.saturating_sub(1)],           // LEFT
+                3 => order[(pos + 1).min(order.len() - 1)],  // RIGHT
+                _ => cur.min(2),
+            }
+        }
+    }
+}
+
 impl Bench {
     pub fn new(w: &mut MemWorld<ResHost>) -> Res<Bench> {
         let entry_vtable = gui_upgrade_entry::entry_vtable(w)?;
@@ -199,9 +252,14 @@ impl Bench {
         let sel_desc = TextBox::new(w, sel.get("LB_DESCRIPTION").unwrap_or(0))?;
         let up_desc = TextBox::new(w, up.get("LB_DESC").unwrap_or(0))?;
         if sel_list_c != 0 {
-            // The constructor sets bit 5 of the list's flags (0xa4 virtual with 1).
-            w.wbits(sel_list_c + tsl_gui::obj::listbox::FLAGS, 0x20, 0x20)?;
+            // The constructor sets bit 5 of the list's flags (0xa4 virtual with 1), and we set
+            // SELECT_ON_LEFT_CLICK (bit 0) so passive hover never steals the selected item row.
+            let bits = 0x20 | tsl_gui::obj::listbox::SELECT_ON_LEFT_CLICK;
+            w.wbits(sel_list_c + tsl_gui::obj::listbox::FLAGS, bits, bits)?;
             w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, sel.panel, &[sel_list_c, 0])?;
+        }
+        if up_list_c != 0 {
+            w.wbits(up_list_c + tsl_gui::obj::listbox::FLAGS, tsl_gui::obj::listbox::SELECT_ON_LEFT_CLICK, tsl_gui::obj::listbox::SELECT_ON_LEFT_CLICK)?;
         }
         w.reset_scratch();
         Ok(Bench {
@@ -343,6 +401,20 @@ impl Bench {
             self.logged_list = line;
         }
         Ok(())
+    }
+
+    /// Active selection-list row: locked click selection first, else listbox selection.
+    fn active_sel_index(&self, w: &mut MemWorld<ResHost>) -> Option<usize> {
+        self.sel_locked
+            .filter(|&i| i < self.sel_rows.len())
+            .or_else(|| gui_menu::selected(w, self.sel_list.list).ok().flatten().map(|(i, _)| i))
+    }
+
+    /// Active upgrade-candidate row: locked click selection first, else listbox selection.
+    fn active_up_index(&self, w: &mut MemWorld<ResHost>) -> Option<usize> {
+        self.up_locked
+            .filter(|&i| i < self.cands.len())
+            .or_else(|| gui_menu::selected(w, self.up_list.list).ok().flatten().map(|(i, _)| i))
     }
 
     /// Keeps the locked row visually highlighted even when the mouse moves over to action buttons.
@@ -878,20 +950,22 @@ impl Bench {
                 }
                 Ok(Act::Done)
             }
-            0x2f | 0x30 | gui_menu::EV_LEFT | gui_menu::EV_RIGHT | gui_menu::EV_UP | gui_menu::EV_DOWN if !self.list_view => {
+            0x2f | 0x30 | 0x3f | 0x40 | 0x3d | 0x3e | gui_menu::EV_LEFT | gui_menu::EV_RIGHT | gui_menu::EV_UP | gui_menu::EV_DOWN if !self.list_view => {
                 let (_, buttons) = self.slot_tags();
                 let n = buttons.len();
                 if n > 0 {
-                    let fwd = matches!(event, 0x30 | gui_menu::EV_RIGHT | gui_menu::EV_DOWN);
+                    let cat = self.session.as_ref().map_or(0, |s| s.category);
                     let cur = self.slot.min(n - 1);
-                    let next = if fwd { (cur + 1) % n } else { (cur + n - 1) % n };
-                    self.slot = next;
-                    if let Some(c) = buttons.get(next).and_then(|b| self.up.get(b)) {
-                        w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.up.panel, &[c, 0])?;
-                        w.reset_scratch();
+                    let next = next_upgrade_slot(cat, cur, event).min(n - 1);
+                    if next != cur {
+                        self.slot = next;
+                        if let Some(c) = buttons.get(next).and_then(|b| self.up.get(b)) {
+                            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.up.panel, &[c, 0])?;
+                            w.reset_scratch();
+                        }
+                        play(w, 1);
+                        self.show_slot_name(w, cx, next)?;
                     }
-                    play(w, 1);
-                    self.show_slot_name(w, cx, next)?;
                 }
                 Ok(Act::Done)
             }
@@ -972,16 +1046,14 @@ impl Screen for Bench {
                         Ok(Act::Done)
                     }
                     "BTN_UPGRADEITEMS" => {
-                        let chosen = self
-                            .sel_locked
-                            .filter(|&i| i < self.sel_rows.len())
-                            .or_else(|| gui_menu::selected(w, self.sel_list.list).ok().flatten().map(|(i, _)| i));
+                        let chosen = self.active_sel_index(w);
                         if let Some(l) = chosen.and_then(|i| self.sel_rows.get(i).copied()) {
                             self.last_sel_click = None;
                             self.open_upgrade(w, cx, l)?;
                         }
                         Ok(Act::Done)
                     }
+                    "LB_UPGRADELIST" => Ok(Act::Done),
                     _ => {
                         if let Some(i) = self.sel_list.index_of(c) {
                             let now = std::time::Instant::now();
@@ -1016,16 +1088,14 @@ impl Screen for Bench {
                         self.back(w, cx)
                     }
                     "BTN_OK" => {
-                        let chosen = self
-                            .up_locked
-                            .filter(|&i| i < self.cands.len())
-                            .or_else(|| gui_menu::selected(w, self.up_list.list).ok().flatten().map(|(i, _)| i));
+                        let chosen = self.active_up_index(w);
                         if let Some(i) = chosen {
                             self.last_up_click = None;
                             self.choose(w, cx, i)?;
                         }
                         Ok(Act::Done)
                     }
+                    "LB_ITEMS" => Ok(Act::Done),
                     _ => {
                         if let Some(slot) = self.slot_of(c) {
                             play(w, 0);
@@ -1058,17 +1128,15 @@ impl Screen for Bench {
     fn hovered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {
         match self.stage {
             Stage::Selection => {
-                if let Some(i) = self.sel_list.index_of(c) {
-                    self.describe_selection(w, cx, i)?;
-                }
-                self.sync_locked_highlight(w, &self.sel_list, self.sel_locked)?;
+                // Click-to-select only: passive hover never switches the selected item or description.
+                let keep = self.active_sel_index(w);
+                self.sync_locked_highlight(w, &self.sel_list, keep)?;
             }
             Stage::Upgrade => {
                 if self.list_view {
-                    if let Some(i) = self.up_list.index_of(c) {
-                        self.describe_candidate(w, cx, i)?;
-                    }
-                    self.sync_locked_highlight(w, &self.up_list, self.up_locked)?;
+                    // Click-to-select only: passive hover never switches the selected mod candidate or description.
+                    let keep = self.active_up_index(w);
+                    self.sync_locked_highlight(w, &self.up_list, keep)?;
                 } else if let Some(slot) = self.slot_of(c) {
                     self.slot = slot;
                     self.show_slot_name(w, cx, slot)?;
@@ -1078,26 +1146,20 @@ impl Screen for Bench {
         Ok(())
     }
 
-    fn left(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {
+    fn left(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut Ctx, _c: u32) -> Res<()> {
         match self.stage {
             Stage::Selection => {
-                if let Some(i) = self.sel_locked {
+                if let Some(i) = self.active_sel_index(w) {
                     gui_menu::select(w, self.sel_list.list, i as i32)?;
                     self.sync_locked_highlight(w, &self.sel_list, Some(i))?;
-                    if self.sel_list.index_of(c).is_some() || c == self.sel_list.list {
-                        self.describe_selection(w, cx, i)?;
-                    }
                 }
             }
             Stage::Upgrade => {
                 if self.list_view
-                    && let Some(i) = self.up_locked
+                    && let Some(i) = self.active_up_index(w)
                 {
                     gui_menu::select(w, self.up_list.list, i as i32)?;
                     self.sync_locked_highlight(w, &self.up_list, Some(i))?;
-                    if self.up_list.index_of(c).is_some() || c == self.up_list.list {
-                        self.describe_candidate(w, cx, i)?;
-                    }
                 }
             }
         }
@@ -1469,5 +1531,204 @@ mod tests {
         trade.input(&mut w, &mut runner, &player, gui_menu::EV_DOWN).expect("Down browses create recipes");
         trade.input(&mut w, &mut runner, &player, 0x29).expect("X toggles Create <-> Break Down");
         trade.input(&mut w, &mut runner, &player, 0x28).expect("B exits create bench");
+    }
+
+    /// Live playtest regression test (Bug #3): Workbench item selection and mod candidate lists
+    /// MUST require clicking to select — passive mouse hover over other rows on the way to
+    /// `BTN_UPGRADEITEMS` / `BTN_OK` must NEVER steal the selection!
+    #[test]
+    fn workbench_click_to_select_never_hover_steals_for_item_and_mod_lists() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let game100 = game.join("saves").join("000101 - Game100");
+        let save = if game100.is_dir() {
+            game100
+        } else {
+            let fallback = std::path::PathBuf::from("__REDEMPTION_TEST_SAVES__/301NAR-party");
+            if !fallback.is_dir() {
+                return;
+            }
+            fallback
+        };
+        let mut w = crate::gui::Gui::world(&game, Some("301nar"), 1280, 720).expect("gui world");
+        let mut runner = menu_data::runner_for_save(&game, &save).expect("runner");
+        let player = menu_data::player_of(&mut runner);
+        let mut trade = crate::gui_trade::Trade::new(&mut w).expect("trade");
+        trade.tables_views_off_for_test();
+        let open = UpgradeOpen { item: INVALID, character: INVALID, no_creation: false, no_upgrade: false, background: String::new() };
+        trade.open_bench(&mut w, &mut runner, &player, open).expect("open bench");
+        assert!(trade.bench().sel_rows.len() >= 3, "need at least 3 upgradable items to test hover isolation");
+
+        let extent = |w: &mut MemWorld<ResHost>, at: u32| [0, 1, 2, 3].map(|i| w.ri32(at + 4 + 4 * i).expect("extent"));
+        let row_center = |w: &mut MemWorld<ResHost>, panel: u32, list: u32, entry: u32| -> (i32, i32) {
+            let pe = extent(w, panel);
+            let ie = [0, 1, 2, 3].map(|i| w.ri32(list + tsl_gui::obj::listbox::INNER + 4 * i).expect("inner"));
+            let ee = extent(w, entry);
+            (pe[0] + ie[0] + ee[0] + ee[2] / 2, pe[1] + ie[1] + ee[1] + ee[3] / 2)
+        };
+        let ctrl_center = |w: &mut MemWorld<ResHost>, panel: u32, ctrl: u32| -> (i32, i32) {
+            let pe = extent(w, panel);
+            let ce = extent(w, ctrl);
+            (pe[0] + ce[0] + ce[2] / 2, pe[1] + ce[1] + ce[3] / 2)
+        };
+        let move_to = |w: &mut MemWorld<ResHost>, r: &mut tsl_sim::script::Runner, tr: &mut crate::gui_trade::Trade, (x, y): (i32, i32)| {
+            let m = w.manager;
+            w.take_events();
+            w.tcall(crate::gui::F_MOUSE_MOVE, m, &[x as u32, y as u32]).expect("mouse move");
+            w.reset_scratch();
+            let ev = w.take_events();
+            tr.mouse_moved_with(w, r, &player, ev).expect("mouse_moved_with");
+        };
+        let click_at = |w: &mut MemWorld<ResHost>, r: &mut tsl_sim::script::Runner, tr: &mut crate::gui_trade::Trade, pt: (i32, i32)| {
+            move_to(w, r, tr, pt);
+            tr.click(w, r, &player, true).expect("down");
+            tr.click(w, r, &player, false).expect("up");
+        };
+
+        let sel_panel = trade.bench().sel.panel;
+        let sel_list = trade.bench().sel_list.list;
+        let r0 = row_center(&mut w, sel_panel, sel_list, trade.bench().sel_list.entries[0]);
+        let r1 = row_center(&mut w, sel_panel, sel_list, trade.bench().sel_list.entries[1]);
+        let r2 = row_center(&mut w, sel_panel, sel_list, trade.bench().sel_list.entries[2]);
+        let upgrade_btn = ctrl_center(&mut w, sel_panel, trade.bench().sel.get("BTN_UPGRADEITEMS").unwrap());
+        let target_item_id = trade.bench().sel_rows[2].item;
+
+        // 1. Passive hover across rows 2 and 1 WITHOUT clicking must NOT select them (stays on row 0).
+        move_to(&mut w, &mut runner, &mut trade, r2);
+        move_to(&mut w, &mut runner, &mut trade, r1);
+        assert_eq!(gui_menu::selected(&mut w, sel_list).unwrap().map(|(i, _)| i), Some(0), "hover must NOT select row 1 or 2");
+        assert_eq!(trade.bench().sel_locked, None);
+
+        // 2. Click row 2 -> locks selection to row 2 and highlights ONLY row 2!
+        click_at(&mut w, &mut runner, &mut trade, r2);
+        assert_eq!(trade.bench().sel_locked, Some(2), "clicking row 2 must lock selection to row 2");
+        assert_eq!(gui_menu::selected(&mut w, sel_list).unwrap().map(|(i, _)| i), Some(2));
+        let active_bit = |w: &mut MemWorld<ResHost>, ctrl: u32| w.r32(ctrl + tsl_gui::obj::control::FLAGS).unwrap() & tsl_gui::obj::control::ACTIVE != 0;
+        assert!(active_bit(&mut w, trade.bench().sel_list.entries[2]));
+        assert!(!active_bit(&mut w, trade.bench().sel_list.entries[0]));
+        assert!(!active_bit(&mut w, trade.bench().sel_list.entries[1]));
+
+        // 3. Sweep mouse across rows 1 and 0 on the way to BTN_UPGRADEITEMS -> MUST stay locked on row 2!
+        move_to(&mut w, &mut runner, &mut trade, r1);
+        move_to(&mut w, &mut runner, &mut trade, r0);
+        assert_eq!(trade.bench().sel_locked, Some(2), "hovering rows 1/0 must NOT steal selection from row 2");
+        assert_eq!(gui_menu::selected(&mut w, sel_list).unwrap().map(|(i, _)| i), Some(2));
+        assert!(active_bit(&mut w, trade.bench().sel_list.entries[2]));
+        assert!(!active_bit(&mut w, trade.bench().sel_list.entries[0]));
+
+        // 4. Click BTN_UPGRADEITEMS -> MUST open the Upgrade screen for item #2 specifically!
+        click_at(&mut w, &mut runner, &mut trade, upgrade_btn);
+        assert_eq!(trade.bench().stage, Stage::Upgrade);
+        assert_eq!(
+            trade.bench().aside.as_ref().map(|a| a.item.object.id.0),
+            Some(target_item_id),
+            "BTN_UPGRADEITEMS must open the exact item clicked (row 2), never a hovered row!"
+        );
+
+        // 5. Open a slot with >= 2 candidates and verify the mod candidate list (`LB_ITEMS`) ALSO click-locks!
+        let (_, slot_buttons) = trade.bench().slot_tags();
+        for tag in slot_buttons {
+            assert!(trade.click_tag(&mut w, &mut runner, &player, &tag).unwrap());
+            if trade.bench().up_list.entries.len() >= 2 {
+                let up_panel = trade.bench().up.panel;
+                let up_list = trade.bench().up_list.list;
+                let m0 = row_center(&mut w, up_panel, up_list, trade.bench().up_list.entries[0]);
+                let m1 = row_center(&mut w, up_panel, up_list, trade.bench().up_list.entries[1]);
+                // Hover m1 without clicking -> must stay at 0
+                move_to(&mut w, &mut runner, &mut trade, m1);
+                assert_eq!(gui_menu::selected(&mut w, up_list).unwrap().map(|(i, _)| i), Some(0));
+                // Click m1 -> locks to 1; hover back over m0 -> MUST stay locked on 1!
+                click_at(&mut w, &mut runner, &mut trade, m1);
+                assert_eq!(trade.bench().up_locked, Some(1));
+                move_to(&mut w, &mut runner, &mut trade, m0);
+                assert_eq!(trade.bench().up_locked, Some(1), "hovering row 0 in mod list must NOT steal row 1");
+                assert_eq!(gui_menu::selected(&mut w, up_list).unwrap().map(|(i, _)| i), Some(1));
+                break;
+            }
+            assert!(trade.click_tag(&mut w, &mut runner, &player, "BTN_BACK").unwrap());
+        }
+    }
+
+    /// Round 5 regression test (#93): Workbench weapon/armor/lightsaber upgrade slot navigation
+    /// must match actual `upgrade_p.gui` visual X/Y coordinates so Left ALWAYS goes left and Right
+    /// ALWAYS goes right (never inverted `[0 -> 1 -> 2]` where Center->Left went Right!).
+    #[test]
+    fn workbench_upgrade_slots_left_right_match_visual_coordinates() {
+        // 1. Pure coordinate-order checks (run even without retail install):
+        // 3-slot weapons (cat 2 ranged, cat 3 melee): visual L->R is [0 (31), 2 (33), 1 (32)]
+        for cat in [2u8, 3u8] {
+            for right in [gui_menu::EV_RIGHT, 0x30, 0x40] {
+                assert_eq!(next_upgrade_slot(cat, 0, right), 2, "cat={cat} Right from Left(0) must go to Center(2)");
+                assert_eq!(next_upgrade_slot(cat, 2, right), 1, "cat={cat} Right from Center(2) must go to Right(1)");
+                assert_eq!(next_upgrade_slot(cat, 1, right), 1, "cat={cat} Right from Right(1) must stop at Right(1)");
+            }
+            for left in [gui_menu::EV_LEFT, 0x2f, 0x3f] {
+                assert_eq!(next_upgrade_slot(cat, 1, left), 2, "cat={cat} Left from Right(1) must go to Center(2)");
+                assert_eq!(next_upgrade_slot(cat, 2, left), 0, "cat={cat} Left from Center(2) must go to Left(0)");
+                assert_eq!(next_upgrade_slot(cat, 0, left), 0, "cat={cat} Left from Left(0) must stop at Left(0)");
+            }
+        }
+        // 2-slot armor (cat 4): visual L->R is [0 (31), 1 (32)]
+        assert_eq!(next_upgrade_slot(4, 0, gui_menu::EV_RIGHT), 1);
+        assert_eq!(next_upgrade_slot(4, 1, gui_menu::EV_RIGHT), 1);
+        assert_eq!(next_upgrade_slot(4, 1, gui_menu::EV_LEFT), 0);
+        assert_eq!(next_upgrade_slot(4, 0, gui_menu::EV_LEFT), 0);
+        // 6-slot lightsaber (cat 1): left col [0,1,2], right col [3,4,5]
+        for row in 0..3 {
+            assert_eq!(next_upgrade_slot(1, row, gui_menu::EV_RIGHT), row + 3);
+            assert_eq!(next_upgrade_slot(1, row + 3, gui_menu::EV_LEFT), row);
+        }
+        assert_eq!(next_upgrade_slot(1, 0, gui_menu::EV_DOWN), 1);
+        assert_eq!(next_upgrade_slot(1, 1, gui_menu::EV_DOWN), 2);
+        assert_eq!(next_upgrade_slot(1, 2, gui_menu::EV_UP), 1);
+        assert_eq!(next_upgrade_slot(1, 3, gui_menu::EV_DOWN), 4);
+        assert_eq!(next_upgrade_slot(1, 5, gui_menu::EV_UP), 4);
+
+        // 2. Verify against REAL retail `upgrade_p.gui` visual X/Y extents!
+        let Some(game) = tsl_render::steam_install() else { return };
+        let mut w = crate::gui::Gui::world(&game, None, 1280, 720).expect("gui world");
+        let bench = Bench::new(&mut w).expect("bench");
+        let pos = |w: &mut MemWorld<ResHost>, tag: &str| -> (i32, i32) {
+            let c = bench.up.get(tag).unwrap_or_else(|| panic!("missing {tag} in upgrade_p.gui"));
+            (w.ri32(c + 4).unwrap(), w.ri32(c + 8).unwrap())
+        };
+
+        // 3-slot weapon buttons: BTN_UPGRADE31 (slot 0), BTN_UPGRADE32 (slot 1), BTN_UPGRADE33 (slot 2)
+        let std_pos = [pos(&mut w, "BTN_UPGRADE31"), pos(&mut w, "BTN_UPGRADE32"), pos(&mut w, "BTN_UPGRADE33")];
+        let mut cur = 0usize;
+        for _ in 0..2 {
+            let nxt = next_upgrade_slot(3, cur, gui_menu::EV_RIGHT);
+            assert!(
+                std_pos[nxt].0 > std_pos[cur].0,
+                "Right from slot {cur} (X={}) must move strictly right, got slot {nxt} (X={})",
+                std_pos[cur].0,
+                std_pos[nxt].0
+            );
+            cur = nxt;
+        }
+        for _ in 0..2 {
+            let nxt = next_upgrade_slot(3, cur, gui_menu::EV_LEFT);
+            assert!(
+                std_pos[nxt].0 < std_pos[cur].0,
+                "Left from slot {cur} (X={}) must move strictly left, got slot {nxt} (X={})",
+                std_pos[cur].0,
+                std_pos[nxt].0
+            );
+            cur = nxt;
+        }
+
+        // 6-slot lightsaber buttons: BTN_UPGRADE31_LS..BTN_UPGRADE36_LS
+        let ls_pos: Vec<(i32, i32)> = (1..=6).map(|i| pos(&mut w, &format!("BTN_UPGRADE3{i}_LS"))).collect();
+        for row in 0..3 {
+            let r = next_upgrade_slot(1, row, gui_menu::EV_RIGHT);
+            assert!(ls_pos[r].0 > ls_pos[row].0 && ls_pos[r].1 == ls_pos[row].1, "LS Right from {row} -> {r}");
+            let l = next_upgrade_slot(1, r, gui_menu::EV_LEFT);
+            assert_eq!(l, row);
+            assert!(ls_pos[l].0 < ls_pos[r].0 && ls_pos[l].1 == ls_pos[r].1, "LS Left from {r} -> {l}");
+            if row < 2 {
+                let d = next_upgrade_slot(1, row, gui_menu::EV_DOWN);
+                assert!(ls_pos[d].1 > ls_pos[row].1 && ls_pos[d].0 == ls_pos[row].0, "LS Down from {row} -> {d}");
+                assert_eq!(next_upgrade_slot(1, d, gui_menu::EV_UP), row);
+            }
+        }
     }
 }

@@ -648,7 +648,7 @@ impl LobbySettingsScreen {
             "BTN_HOST_PW" => "Lobby Password: optional secret required to join your session. Never broadcast in lobby listings (verified via SHA-256 hash). Click and type to set; press Delete to make the lobby Open.".to_string(),
             "BTN_HOTJOIN" => "Hotjoin: when Enabled, friends can join your live game mid-session at any time (downloading your live save automatically). You can also press F8 in-game to lock or reopen hotjoin live.".to_string(),
             "BTN_PUBLIC" => "Listing: 'Public + LAN' announces your lobby on your local LAN/VPN AND to your configured Public Master Directory server. 'LAN Only' keeps it visible only on your local network / Radmin VPN.".to_string(),
-            "BTN_UPNP" => format!("UPnP Auto-Forward: automatically asks your home router to forward TCP port {} while hosting so friends over the internet can connect without manual router setup.", self.prefs.port),
+            "BTN_UPNP" => format!("UPnP Auto-Forward: automatically asks your home router to forward TCP port {} while hosting so friends over the internet can connect without manual router setup. Behind CGNAT (Starlink/cellular/campus Wi-Fi) or UPnP off? Forward TCP {} manually or use LAN/VPN (Tailscale/Radmin).", self.prefs.port, self.prefs.port),
             "BTN_DIR_URL" => {
                 let cur = if self.prefs.directory_url.is_empty() { "(none — LAN/VPN discovery only)" } else { &self.prefs.directory_url };
                 format!("Master Lobby Directory URL: {cur}. Enter an http:// or https:// URL of a redemption-lobby server or Cloudflare Worker, or click Paste Directory URL below.")

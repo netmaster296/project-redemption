@@ -199,6 +199,17 @@ pub struct PlaySim {
     /// it started: the new game's character), not the creature the simulation made: `follow_control` draws the
     /// player from that creature at the next frame (control_follows_party.rs `redraw_player`).
     pub(crate) player_redraw: bool,
+    /// Last `(module_name, pc_id, pos)` synced from client `--play` into server `tsl-sim`:
+    /// lets `sync_player` detect an out-of-band server teleport (e.g. dialogue `S_UFC_RING_RET` /
+    /// `S_UFC_ENTER` / Polar Vision warp running inside `dialogue::reply` or `dialogue::update`)
+    /// so the stale client `play.player.pos` NEVER overwrites the server back before `follow_server`!
+    last_synced_pc: Option<(String, u32, Vec3)>,
+    /// One-shot `(pos, facing)` snap queued whenever `ensure_phase_a()` / save-load migration
+    /// relocates `self.pc` on the server (e.g. `000020 - Game19` legacy ring rescue from
+    /// `[27.468, -12.078]` -> `TEL_RING_ENTRY_LAND` `[28.5, -8.3, 10.20]`). Consumed in
+    /// `load_hold` and at the top of `PlayUi::frame` BEFORE `sync_player` so Frame 1 never
+    /// overwrites the migrated PC back onto off-walkmesh coordinates!
+    pending_pc_snap: Option<(Vec3, f32)>,
     /// The appearance & worn body/head signature the scene's body for the driven creature was last drawn from:
     /// `(creature, appearance_type, slot_body (item_id, body_var, tex_var), slot_head item_id)`.
     pub(crate) pc_look: Option<(u32, u16, Option<(u32, u8, u8)>, Option<u32>)>,
@@ -229,9 +240,15 @@ pub struct PlaySim {
     /// Party companion sim IDs currently driven by `RedeemedPlaytest` in live combat (`(pos, facing)`)
     /// so `mirror_creatures` and `tsl-sim`'s `ClientFollow` never overwrite their combat transforms.
     external_combat_companions: HashMap<u32, (Vec3, f32)>,
+    /// Last mirrored server position per creature ID so `mirror_creatures` detects actual world-space
+    /// XY translation speed during dialogues/cutscenes and drives `walk` vs `run` (zero skating).
+    last_creature_pos: HashMap<u32, Vec3>,
     /// Sim creature IDs whose dynamic `scene.add_sim_creature` spawn failed in `Match` mode
     /// (e.g. invisible script helper creatures with no model), avoiding per-frame retry churn.
     spawn_failed: HashSet<u32>,
+    /// When set before `enter_at`, clears the arriving area's vanilla `OnEnter` / `OnHeartbeat` /
+    /// trigger scripts prior to `run_load` (used for the walkable `154har` Malachor V flashback).
+    pub(crate) suppress_module_load_scripts: bool,
     /// Dynamic live state of Redeemed Combat mode (starts from initial pack/env state and flips
     /// instantaneously on live Action <-> Classic switches without restarting).
     pub(crate) redeemed_live_active: bool,
@@ -241,15 +258,81 @@ pub struct PlaySim {
     /// Number of active beneficial buffs currently running in Redeemed Action Combat (e.g.
     /// Knight Speed, Valor, Energy/Force Resistance, Stims) for the vanilla portrait buff icon.
     pub(crate) redeemed_good_buffs: u8,
+    /// Per-creature active beneficial Redeemed buff counts keyed by `sim_id` so bottom-right party
+    /// member portraits (e.g. Kreia <-> Exile Force Chain) show blue up-arrows independently.
+    pub(crate) redeemed_good_buffs_by_id: HashMap<u32, u8>,
     /// Whether Project Redemption's expansion pack overlay is mounted (stays true across `F7`
     /// combat-mode switches so Phase A content works in both Redeemed Action and Classic combat
     /// while leaving pure vanilla parity tests 100% untouched).
     pub pack_mounted: bool,
     /// Last module for which Phase A dynamic atmospheric point lights were injected into `Scene::lights`.
     phase_a_lights_module: Option<String>,
+    /// Dialogue owner last checked for Space Quest NPC discovery / Flexible Boarding Umbilical grant.
+    last_space_quest_dialog_owner: u32,
+    /// Last `(umbilical_installed, has_force_sight)` snapshot pushed into `space_quests` arcade context.
+    last_arcade_rpg_ctx: Option<(bool, bool)>,
+    /// Fractional microsecond remainder for `Runner::frame` so sub-microsecond rounding never drifts at high FPS.
+    sim_dt_us_rem: f64,
+    /// Fractional millisecond remainder for `placeable_driver` so >1000 FPS frames (`dt < 1 ms`)
+    /// never truncate `(dt * 1000.0) as u32` to `0` and freeze placeable animations/timers.
+    placeable_dt_ms_rem: f64,
 }
 
 impl PlaySim {
+    /// Synthetic `PlaySim` constructor for unit tests in sibling modules (`hud_frame::tests`).
+    #[cfg(test)]
+    pub(crate) fn for_test_runner(runner: Runner, pc: u32, redeemed_live_active: bool) -> PlaySim {
+        let lenient = Lenient::new(&runner.scripts.defs);
+        PlaySim {
+            runner,
+            lenient,
+            save: None,
+            instances: HashMap::new(),
+            doors: HashMap::new(),
+            placeables: HashMap::new(),
+            door_sounds: None,
+            placeable_driver: Default::default(),
+            shown: HashMap::new(),
+            requested: HashMap::new(),
+            hands: HashMap::new(),
+            injured: HashMap::new(),
+            hit_points_read: 0,
+            fight: None,
+            pc,
+            pc_instance: None,
+            pc_tag: None,
+            client: None,
+            pc_animation: None,
+            player_redraw: false,
+            last_synced_pc: None,
+            pending_pc_snap: None,
+            pc_look: None,
+            looks_seen: HashMap::new(),
+            body_looks: HashMap::new(),
+            door_timed: HashSet::new(),
+            doors_need_snap: false,
+            stale_scene_instances: Vec::new(),
+            traps: HashSet::new(),
+            use_client_key: None,
+            stealth_shown: HashMap::new(),
+            stealth_hidden: HashMap::new(),
+            external_combat_companions: HashMap::new(),
+            last_creature_pos: HashMap::new(),
+            spawn_failed: HashSet::new(),
+            suppress_module_load_scripts: false,
+            redeemed_live_active,
+            freelook_active: false,
+            redeemed_good_buffs: 0,
+            redeemed_good_buffs_by_id: HashMap::new(),
+            pack_mounted: redeemed_live_active,
+            phase_a_lights_module: None,
+            last_space_quest_dialog_owner: INVALID,
+            last_arcade_rpg_ctx: None,
+            sim_dt_us_rem: 0.0,
+            placeable_dt_ms_rem: 0.0,
+        }
+    }
+
     pub fn new(game: &Path, save: Option<&Path>, module: &str, scene: &Scene, pc_instance: Option<usize>) -> Result<PlaySim, String> {
         PlaySim::new_with_client(game, save, module, scene, pc_instance, messages())
     }
@@ -303,7 +386,7 @@ impl PlaySim {
         let redeemed_live_active = if pack_mounted { Self::redeemed_mode_active_initial(scene) } else { false };
         // Expansion content (Phases A-D & Peragus Superboss) mounts whenever the pack is present,
         // independent of whether the player starts in Classic or Redeemed Action combat mode!
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), spawn_failed: HashSet::new(), redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, pack_mounted, phase_a_lights_module: None };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0 };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -327,6 +410,7 @@ impl PlaySim {
         sim.ensure_peragus_disturbance(scene);
         sim.ensure_phase_a();
         sim.pc = sim.runner.server.party.controlled_creature();
+        sim.instances.remove(&sim.pc);
         sim.pc_look = sim.creature_look_sig(sim.pc).map(|(app, body, head)| (sim.pc, app, body, head));
         // The followers walk: the client party's follow movement runs each frame
         // (tsl-sim's `ClientFollow`) and the server's quick walk takes the party's members along it.
@@ -370,20 +454,307 @@ impl PlaySim {
     /// Ensures Expansion Phase A + Phase B content (HoloNet News Network, Nar Shaddaa Center Ring
     /// Bazaar + Pickpocket, Galactic Unarmed Circuit, Docks Black Market & GenoHaradan, Onderon
     /// Washed-Up Musician, and Space Piracy IGBC Conspiracy) is active when the expansion pack is mounted.
-    fn ensure_phase_a(&mut self) {
+    pub(crate) fn ensure_phase_a(&mut self) {
         tsl_sim::undivided::ensure_module_hooks(&mut self.runner);
         if !self.pack_mounted {
             return;
         }
+        let pc_id = {
+            let ctrl = self.runner.server.party.controlled_creature();
+            if ctrl != INVALID && self.runner.creature_of(ctrl).is_some() {
+                ctrl
+            } else if self.pc != INVALID && self.runner.creature_of(self.pc).is_some() {
+                self.pc
+            } else {
+                self.runner.server.party.creatures.first().copied().unwrap_or(INVALID)
+            }
+        };
+        let before_pc_pos = (pc_id != INVALID).then(|| self.position(pc_id)).flatten();
         let na = tsl_sim::phase_a::ensure_module_spawns(&mut self.runner);
         let nb = tsl_sim::phase_b::ensure_module_spawns(&mut self.runner);
         let nc = tsl_sim::phase_c::ensure_module_spawns(&mut self.runner);
         let nd = tsl_sim::phase_d::ensure_module_spawns(&mut self.runner);
         let nt = tsl_sim::telos_ambush::ensure_module_hooks(&mut self.runner);
+        if pc_id != INVALID
+            && let Some(before) = before_pc_pos
+            && let Some(after) = self.position(pc_id)
+            && before.distance(after) > 0.25
+        {
+            let facing = self
+                .runner
+                .creature_of(pc_id)
+                .map(|c| {
+                    let o = c.data.object.orientation();
+                    if o[0] == 0.0 && o[1] == 0.0 { 0.0 } else { o[1].atan2(o[0]) }
+                })
+                .unwrap_or(0.0);
+            self.pending_pc_snap = Some((after, facing));
+            self.last_synced_pc = Some((self.runner.server.module.name.clone(), pc_id, before));
+        }
         if na > 0 || nb > 0 || nc > 0 || nd > 0 || nt > 0 {
             let m = tsl_sim::phase_a::active_module_lower(&self.runner);
             println!("expansion: spawned {na} Phase A + {nb} Phase B + {nc} Phase C + {nd} Phase D + {nt} Telos Ambush entities in {m}");
         }
+        self.ensure_space_quests();
+    }
+
+    /// Applies any one-shot PC relocation queued by `ensure_phase_a()` save migration (e.g.
+    /// `000020 - Game19` legacy ring rescue) directly onto `play.player` + `scene` BEFORE Frame 1
+    /// `sync_player` runs, returning the snapped `(pos, facing)` so `PlayInput::synced` stays aligned.
+    pub fn apply_pending_pc_snap(&mut self, scene: &mut Scene, play: &mut Play) -> Option<(Vec3, f32)> {
+        let (snap_pos, snap_facing) = self.pending_pc_snap.take()?;
+        play.player.pos = snap_pos;
+        play.player.facing = snap_facing;
+        play.player.bumps.clear();
+        play.route = None;
+        play.route_detour = None;
+        play.motion.server_move = None;
+        play.motion.drive.reset();
+        play.motion.control.reset_drive_acceleration();
+        play.motion.player = tsl_render::motion::Mover {
+            last: Some(snap_pos),
+            facing: glam::Vec2::from_angle(snap_facing),
+        };
+        if let Some(inst) = play.instance {
+            scene.set_transform(inst, snap_pos, snap_facing - std::f32::consts::FRAC_PI_2);
+            scene.set_mover(inst, play.motion.player);
+        }
+        let pc_id = if self.pc != INVALID {
+            self.pc
+        } else {
+            self.runner.server.party.controlled_creature()
+        };
+        self.last_synced_pc = Some((self.runner.server.module.name.clone(), pc_id, snap_pos));
+        Some((snap_pos, snap_facing))
+    }
+
+    /// Initializes persistent `space_quests` globals (`PR_SPC_UMBILICAL`, `PR_SPC_END_0..8`),
+    /// discovers regional Space Mission contracts for the loaded module, and syncs live umbilical
+    /// and Force Sight context to `phase_d_arcade`.
+    fn ensure_space_quests(&mut self) {
+        tsl_render::space_quests::ensure_quest_globals(&mut self.runner);
+        self.last_space_quest_dialog_owner = INVALID;
+        let module = tsl_sim::phase_a::active_module_lower(&self.runner);
+        let newly = tsl_render::space_quests::discover_for_module_and_npc(&mut self.runner, &module, None);
+        for m in newly {
+            let spec = tsl_render::space_quests::mission_quest_spec(m);
+            println!(
+                "space_quests: discovered {:?} in {} (origin: {} - {})",
+                m, module, spec.questgiver_name, spec.unique_objective_title
+            );
+        }
+        // If TSF Ambush was already accepted/triggered in an older save, ensure the Flexible Boarding Umbilical is armed.
+        if tsl_sim::telos_ambush::get_global(&self.runner, tsl_sim::telos_ambush::GLOBAL_TSF_AMBUSH) != 0
+            && !tsl_render::space_quests::has_umbilical_installed(&self.runner)
+        {
+            tsl_render::space_quests::install_umbilical(&mut self.runner);
+        }
+        // Assume HK-47 is assembled in post-Peragus expansion saves so BOTH Bao-Dur (dorsal) and
+        // HK-47 (ventral) turrets + AI HK-47 voice lines operate out of the box.
+        if !matches!(
+            module.as_str(),
+            "001ebo" | "101per" | "102per" | "103per" | "104per" | "105per" | "106per" | "107per"
+        ) {
+            self.ensure_hk47_turret_ready();
+        }
+        self.sync_space_quest_context();
+    }
+
+    /// Marks HK-47 assembled (`000_HK_Alive`) so `tsl_sim::phase_d::is_hk47_assembled` and
+    /// `current_space_loadout().hk47_assembled` are `true` (enabling BOTH dorsal & ventral turrets).
+    pub fn ensure_hk47_turret_ready(&mut self) {
+        if tsl_sim::phase_d::is_hk47_assembled(&self.runner) {
+            return;
+        }
+        let key = b"000_HK_Alive";
+        if tsl_nwscript::commands::globals::find(&self.runner.server.globals, key).is_none() {
+            let _ = tsl_nwscript::commands::globals::add(
+                &mut self.runner.server.globals,
+                key,
+                tsl_nwscript::commands::globals::KIND_BOOLEAN,
+            );
+        }
+        tsl_nwscript::commands::globals::set_value_boolean(&mut self.runner.server.globals, key, 1);
+    }
+
+    /// Opens KOTOR II's native vanilla `partyselect_p.gui` (`gui_party::PartySelection`) so the
+    /// player selects their 2 boarding companions before launching a boarding-capable space sortie.
+    #[allow(dead_code)]
+    pub fn open_vanilla_boarding_party_select(
+        &mut self,
+        mission: tsl_sim::phase_d::StarfighterMission,
+    ) -> bool {
+        self.ensure_hk47_turret_ready();
+        self.sync_space_quest_context();
+        let exit_script = format!(
+            "{}{}",
+            crate::gui_party::SPACE_BOARDING_PARTY_PREFIX,
+            crate::gui_party::space_mission_cli_slug(mission)
+        );
+        self.runner
+            .server
+            .client_party_selections
+            .push(tsl_sim::galaxy::PartySelectionOpen {
+                exit_script,
+                forced: [-1, -1],
+                can_cancel: true,
+            });
+        true
+    }
+
+    /// Pushes live RPG `(umbilical_installed, has_force_sight)` state into `space_quests` so any
+    /// space sortie launched from the Ebon Hawk Flight Deck, Galaxy Map, or questgiver sees the
+    /// exact campaign state.
+    pub fn sync_space_quest_context(&mut self) {
+        let ctx = (
+            tsl_render::space_quests::has_umbilical_installed(&self.runner),
+            tsl_sim::disturbances::has_force_sight(&self.runner),
+        );
+        if self.last_arcade_rpg_ctx != Some(ctx) {
+            tsl_render::space_quests::set_arcade_rpg_context(ctx.0, ctx.1);
+            self.last_arcade_rpg_ctx = Some(ctx);
+        }
+    }
+
+    /// Per-frame RPG <-> Space Quest bridge:
+    /// 1. Drains completed arcade `BoardingResult` / `EndingDialogueOutcome` resolutions into `GLOBALVARS.res`.
+    /// 2. Detects active KOTOR II NPC questgiver dialogues (`pr_pir_varek`, `mandalore`, `vogga`, `g0t0`,
+    ///    `t3m4`, `tienn_tubb`, etc.) to discover their exact mission and grant the Flexible Boarding Umbilical.
+    /// 3. Keeps live `(umbilical, force_sight)` arcade context synchronized.
+    fn poll_space_quests(&mut self) {
+        let applied = tsl_render::space_quests::drain_pending_rpg_resolutions(&mut self.runner);
+        if applied > 0 {
+            let econ = tsl_sim::phase_d::galactic_economy(&self.runner);
+            println!(
+                "space_quests: persisted {applied} post-sortie resolution(s) (Rep Stability {}%, Dominant: {})",
+                econ.republic_stability,
+                econ.dominant_faction().short_label()
+            );
+        }
+
+        let owner = self.runner.server.dialogue.gui_owner;
+        if owner == 0 || owner == INVALID {
+            self.last_space_quest_dialog_owner = INVALID;
+        } else if owner != self.last_space_quest_dialog_owner {
+            self.last_space_quest_dialog_owner = owner;
+            let module = tsl_sim::phase_a::active_module_lower(&self.runner);
+            let npc_tag = tsl_sim::dialogue::tag_of(&self.runner, owner)
+                .map(|t| String::from_utf8_lossy(&t).trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let dlg_resref = self
+                .runner
+                .server
+                .dialogue
+                .owned(owner)
+                .map(|d| d.resref.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            if let Some(tag) = npc_tag.as_deref().or(dlg_resref.as_deref()) {
+                let _ = self.trigger_npc_space_quest_hook(&module, tag);
+            }
+        }
+        self.sync_space_quest_context();
+    }
+
+    /// Runs exact `(module, npc_tag)` questgiver discovery + Varek free umbilical installation.
+    pub fn trigger_npc_space_quest_hook(
+        &mut self,
+        module: &str,
+        npc_tag: &str,
+    ) -> Vec<tsl_sim::phase_d::StarfighterMission> {
+        let _ = tsl_sim::phase_d::handle_companion_space_intro(&mut self.runner, npc_tag);
+        let had_umb = tsl_render::space_quests::has_umbilical_installed(&self.runner);
+        let newly = tsl_render::space_quests::discover_for_module_and_npc(
+            &mut self.runner,
+            module,
+            Some(npc_tag),
+        );
+        let now_umb = tsl_render::space_quests::has_umbilical_installed(&self.runner);
+        if !had_umb && now_umb {
+            println!("space_quests: Flexible Boarding Umbilical installed via {npc_tag} in {module} (PR_SPC_UMBILICAL=1)");
+        }
+        for &m in &newly {
+            let spec = tsl_render::space_quests::mission_quest_spec(m);
+            println!(
+                "space_quests: NPC {npc_tag} ({module}) unlocked {:?} -- {}",
+                m, spec.unique_objective_title
+            );
+        }
+        self.sync_space_quest_context();
+        newly
+    }
+
+    /// Alternate Nar Shaddaa (`301NAR`) Flexible Boarding Umbilical purchase via Tienn Tubb (`750 CR`).
+    #[allow(dead_code)]
+    pub fn try_purchase_tienn_umbilical(&mut self) -> Result<(), &'static str> {
+        let res = tsl_render::space_quests::purchase_umbilical_from_tienn(&mut self.runner);
+        if res.is_ok() {
+            self.sync_space_quest_context();
+        }
+        res
+    }
+
+    /// Registers a mission's post-sortie multi-beat Questgiver Ending Dialogue as a native KOTOR II
+    /// `.dlg` (`pr_sq_end_<idx>`) inside `runner.server.dialogue` via `gui_dialog::build_space_quest_ending_dlg`.
+    #[allow(dead_code)]
+    pub fn register_space_quest_ending_dlg(
+        &mut self,
+        mission: tsl_sim::phase_d::StarfighterMission,
+        sortie: &tsl_render::space_combat::SortieOutcomeSummary,
+        boarding: Option<&tsl_render::space_boarding::BoardingResult>,
+    ) -> String {
+        let state = tsl_render::space_quests::ending_dialogue_for(mission, sortie, boarding);
+        let dlg = crate::gui_dialog::build_space_quest_ending_dlg(&state);
+        let resref = format!("pr_sq_end_{}", tsl_render::space_quests::mission_index(mission));
+        self.runner.server.dialogue.register_custom_dlg(&resref, dlg);
+        resref
+    }
+
+    /// Starts a genuine multi-beat native KOTOR II conversation (`ActionStartConversation`) with the
+    /// mission's questgiver in the active area (or holocomm fallback via PC) using `pr_sq_end_<idx>`.
+    #[allow(dead_code)]
+    pub fn start_space_quest_ending_conversation(
+        &mut self,
+        mission: tsl_sim::phase_d::StarfighterMission,
+        sortie: &tsl_render::space_combat::SortieOutcomeSummary,
+        boarding: Option<&tsl_render::space_boarding::BoardingResult>,
+    ) -> bool {
+        use tsl_nwscript::vm::Value;
+        let resref = self.register_space_quest_ending_dlg(mission, sortie, boarding);
+        let Some(pc) = tsl_sim::disturbances::exile_pc(&self.runner) else {
+            return false;
+        };
+        let spec = tsl_render::space_quests::mission_quest_spec(mission);
+        let owner = self
+            .runner
+            .server
+            .area
+            .as_ref()
+            .and_then(|area| {
+                area.list.iter().find_map(|&oid| {
+                    let tag = area.get(oid)?.object().tag.as_slice();
+                    tag.eq_ignore_ascii_case(spec.questgiver_tag.as_bytes()).then_some(oid.0)
+                })
+            })
+            .unwrap_or(pc);
+        let mut args = vec![
+            Value::Object(pc),
+            Value::String(resref),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+        ];
+        args.extend((0..6).map(|_| Value::String(String::new())));
+        args.extend([Value::Int(0), Value::Int(-1), Value::Int(-1), Value::Int(0)]);
+        self.runner.server.state_mut(owner).commandable = true;
+        let _ = self
+            .runner
+            .engine_call("ActionStartConversation", &args, owner);
+        self.runner.server.dialogue.gui_state != 0
+            || self
+                .runner
+                .server
+                .state(owner)
+                .is_some_and(|s| s.actions.nodes.iter().any(|n| n.kind == 0x26))
     }
 
     /// Injects warm atmospheric Phase A + Phase B + Phase C dynamic point lights once per module.
@@ -432,15 +803,58 @@ impl PlaySim {
     /// Updates the set of party companions currently owned by an external real-time combat
     /// controller, keeping their `tsl-sim` server positions and orientations synchronized so
     /// triggers, follow handoffs, and saves see their exact live locations without rubber-banding.
+    /// When a companion leaves external combat control, resets its stale `ClientFollow` trail slot
+    /// and re-queues `ActionFollowLeader` (`0x3d`) if not in Solo Mode/dialog so follow resumes
+    /// immediately.
     pub fn set_external_companions(&mut self, overrides: &[(u32, Vec3, f32)]) {
+        let prev: Vec<u32> = self.external_combat_companions.keys().copied().collect();
         self.external_combat_companions.clear();
         for &(sim_id, pos, facing) in overrides {
             if sim_id == INVALID || sim_id == self.pc || !pos.is_finite() || !facing.is_finite() {
                 continue;
             }
+            // Never hand a downed/dead party member to external combat control — keep them lying
+            // cleanly in their `dead` animation instead of standing up to fight!
+            let downed = self.runner.dead_or_dying(sim_id)
+                || self
+                    .runner
+                    .creature_of(sim_id)
+                    .is_none_or(|c| c.data.object.current_hit_points() <= 0 || c.data.effect_fields.ai_state == 0);
+            if downed {
+                continue;
+            }
             self.external_combat_companions.insert(sim_id, (pos, facing));
         }
+        self.runner.server.party.client_follow.external_combat = self.external_combat_companions.keys().copied().collect();
         self.apply_external_companion_poses();
+        let solo = self.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode);
+        let in_dialog = self.runner.server.dialogue.gui_state != 0
+            || (self.runner.server.dialogue.gui_owner != 0 && self.runner.server.dialogue.gui_owner != INVALID);
+        for cid in prev {
+            if self.external_combat_companions.contains_key(&cid) {
+                continue;
+            }
+            if let Some(pos) = self.runner.thing(cid).map(|t| t.object().position()) {
+                self.runner.server.party.client_follow.reset_follower_slot(cid, pos);
+            }
+            if !solo
+                && !in_dialog
+                && self.runner.creature_of(cid).is_some()
+                && !self.runner.dead_or_dying(cid)
+                && self.runner.commandable(cid)
+                && !self
+                    .runner
+                    .server
+                    .state(cid)
+                    .is_some_and(|s| s.actions.has(tsl_nwscript::commands::actions::kind::FOLLOW_LEADER))
+            {
+                self.runner.queue_mut(cid).add(
+                    tsl_nwscript::commands::actions::kind::FOLLOW_LEADER,
+                    tsl_nwscript::commands::actions::GROUP_NEW,
+                    Vec::new(),
+                );
+            }
+        }
     }
 
     fn apply_external_companion_poses(&mut self) {
@@ -903,6 +1317,7 @@ impl PlaySim {
         self.stealth_shown.clear();
         self.stealth_hidden.clear();
         self.external_combat_companions.clear();
+        self.last_creature_pos.clear();
         self.spawn_failed.clear();
         self.doors_need_snap = false;
         self.stale_scene_instances.clear();
@@ -929,17 +1344,53 @@ impl PlaySim {
             .collect();
         let Some(area) = self.runner.server.area.as_ref() else { return };
         let members: Vec<u32> = self.runner.server.party.creatures.iter().skip(1).copied().collect();
-        // A party member's scene copy is the one made from it (its template is the member's tag): a formation mirrored by the
-        // followers' walk stands each member where the scene put another member's copy, and the nearest copy would draw it in
-        // the other's body. The other creatures (and a member whose own copy is not free) take the nearest.
+        // A party member's scene copy MUST be the one built for it (its template matches the member's tag):
+        // after a Party Selection swap + module transition, `travel_to` may have placed the old party's
+        // bodies (e.g. Bao-Dur & G0-T0) at formation slots 1 & 2 while the simulation now has T3-M4 & Kreia.
+        // Never bind a party member to a different creature's body (or let a non-party NPC steal a stale
+        // companion body): unmatched stale bodies go to `stale_scene_instances` to be hidden, and the real
+        // companions are spawned via `scene.add_sim_creature`.
+        let is_companion_tpl = |tpl: &str| {
+            matches!(
+                tpl.to_ascii_lowercase().as_str(),
+                "atton" | "baodur" | "mandalore" | "g0t0" | "handmaiden" | "hk47"
+                    | "kreia" | "mira" | "t3m4" | "visasmarr" | "hanharr" | "disciple" | "remote"
+            )
+        };
         let own = |i: usize, tag: &[u8]| scene.instances[i].placed.template.as_bytes().eq_ignore_ascii_case(tag);
         let candidates = |free: &[(usize, Vec3)], id: u32, tag: &[u8]| -> Vec<(usize, usize, Vec3)> {
-            let mine = members.contains(&id) && free.iter().any(|&(i, _)| own(i, tag));
-            free.iter().enumerate().filter(|&(_, &(i, _))| !mine || own(i, tag)).map(|(k, &(i, p))| (k, i, p)).collect()
+            let is_member = members.contains(&id);
+            free.iter()
+                .enumerate()
+                .filter(|&(_, &(i, _))| {
+                    if is_member && !tag.is_empty() {
+                        own(i, tag)
+                    } else {
+                        let tpl = &scene.instances[i].placed.template;
+                        !is_companion_tpl(tpl) || own(i, tag)
+                    }
+                })
+                .map(|(k, &(i, p))| (k, i, p))
+                .collect()
+        };
+        let controlled = self.runner.server.party.controlled_creature();
+        let is_pc = |cid: u32| {
+            (self.pc != INVALID && cid == self.pc)
+                || (controlled != INVALID && cid == controlled)
+                || (self.pc == INVALID && controlled == INVALID && self.runner.server.party.creatures.first().copied() == Some(cid))
         };
         for &id in &area.list {
             match area.get(id) {
                 Some(Thing::Creature(c)) => {
+                    // NEVER bind the controlled PC (`self.pc`) to another creature's scene instance!
+                    // `pc_instance` is already excluded from `free` and driven directly by `Play`;
+                    // matching `self.pc` here would steal any NPC standing within 0.5 m of the
+                    // arrival waypoint (e.g. leaving Czerka `209tel` -> `202tel`) into
+                    // `self.instances[&self.pc]`, gluing that NPC's 3D model onto the player's body
+                    // every frame in `mirror_creatures`.
+                    if is_pc(id.0) {
+                        continue;
+                    }
                     let at = Vec3::from(c.data.object.position());
                     let nearest = candidates(&free, id.0, &c.data.object.tag).into_iter().min_by(|a, b| a.2.distance(at).total_cmp(&b.2.distance(at)));
                     if let Some((k, i, p)) = nearest
@@ -979,20 +1430,27 @@ impl PlaySim {
                     let model = tsl_world::rules::Rules::string(&self.runner.server.rules, tsl_world::rules::Table::Placeables, p.appearance as i32, "ModelName")
                         .filter(|(_, found)| *found)
                         .map(|(b, _)| String::from_utf8_lossy(&b).trim().to_ascii_lowercase());
+                    // 1. Exact ObjectId match FIRST (ignoring distance!): when save migration
+                    //    (e.g. `migrate_legacy_207tel_ring_objects`) relocates a saved placeable
+                    //    such as `pr_tel_ring_rm` (`[28.5, -10.2] -> [28.5, -2.5]`) or `pr_tel_ring_ex`,
+                    //    bind directly to its existing scene instance so `sync_custom_placeable_overrides`
+                    //    moves it cleanly instead of spawning a duplicate and leaving a ghost behind!
+                    // 2. Fallback to exact-position match (`< 0.01 m`) with model-name tiebreak.
                     let k = free_placeables
                         .iter()
-                        .enumerate()
-                        .filter(|&(_, &(_, q))| q.distance(at) < 0.01)
-                        .min_by(|&(_, &(ia, pa)), &(_, &(ib, pb))| {
-                            let oa = scene.instances[ia].placed.object == Some(id);
-                            let ob = scene.instances[ib].placed.object == Some(id);
-                            let ma = model.as_deref().is_some_and(|m| scene.instances[ia].model.name.eq_ignore_ascii_case(m));
-                            let mb = model.as_deref().is_some_and(|m| scene.instances[ib].model.name.eq_ignore_ascii_case(m));
-                            ob.cmp(&oa)
-                                .then_with(|| mb.cmp(&ma))
-                                .then_with(|| pa.distance(at).total_cmp(&pb.distance(at)))
-                        })
-                        .map(|(k, _)| k);
+                        .position(|&(ia, _)| scene.instances[ia].placed.object == Some(id))
+                        .or_else(|| {
+                            free_placeables
+                                .iter()
+                                .enumerate()
+                                .filter(|&(_, &(_, q))| q.distance(at) < 0.01)
+                                .min_by(|&(_, &(ia, pa)), &(_, &(ib, pb))| {
+                                    let ma = model.as_deref().is_some_and(|m| scene.instances[ia].model.name.eq_ignore_ascii_case(m));
+                                    let mb = model.as_deref().is_some_and(|m| scene.instances[ib].model.name.eq_ignore_ascii_case(m));
+                                    mb.cmp(&ma).then_with(|| pa.distance(at).total_cmp(&pb.distance(at)))
+                                })
+                                .map(|(k, _)| k)
+                        });
                     if let Some(k) = k {
                         self.placeables.insert(id.0, free_placeables.remove(k).0);
                     }
@@ -1006,7 +1464,7 @@ impl PlaySim {
         // is the one made from it (its template is the member's tag), wherever it stands: the mirror moves it where the
         // simulation has the member from the next frame. A member with no such copy is said, not guessed from a creature near.
         for &id in &members {
-            if self.instances.contains_key(&id) {
+            if is_pc(id) || self.instances.contains_key(&id) {
                 continue;
             }
             let Some(c) = area.creature(ObjectId(id)) else { continue };
@@ -1027,6 +1485,18 @@ impl PlaySim {
         // never duplicate or linger alongside newly spawned creatures!
         for (inst_idx, _) in free_doors {
             self.stale_scene_instances.push(inst_idx);
+        }
+        // Any unmatched placeable whose server object was purged/destroyed (e.g. legacy
+        // `pr_holonet_term` or stale ring geometry absent from `area.objects`) is hidden so
+        // no ghost geometry ever duplicates or lingers in `Scene`!
+        for (inst_idx, _) in free_placeables {
+            let inst = &scene.instances[inst_idx];
+            if inst.placed.object.is_none_or(|oid| area.get(oid).is_none())
+                || inst.placed.template.starts_with("pr_")
+                || inst.placed.template.starts_with("PR_")
+            {
+                self.stale_scene_instances.push(inst_idx);
+            }
         }
         for (inst_idx, _) in free {
             self.stale_scene_instances.push(inst_idx);
@@ -1120,6 +1590,46 @@ impl PlaySim {
         // active encounters (Harbinger, Dxun, Nar Shaddaa) all receive `encounter_ai_update` ticks.
         if self.runner.encounters {
             self.runner.enable_encounters();
+        }
+        if std::mem::take(&mut self.suppress_module_load_scripts) {
+            for s in &mut self.runner.server.module.scripts {
+                s.clear();
+            }
+            for s in &mut self.runner.server.area_header.scripts {
+                s.clear();
+            }
+            if let Some(area) = self.runner.server.area.as_mut() {
+                for s in &mut area.header.scripts {
+                    s.clear();
+                }
+                for thing in area.objects.values_mut() {
+                    match thing {
+                        tsl_sim::area::Thing::Trigger(t) => {
+                            for s in &mut t.scripts {
+                                s.clear();
+                            }
+                            t.linked_to_module.clear();
+                            t.linked_to.clear();
+                        }
+                        tsl_sim::area::Thing::Placeable(p) => {
+                            for s in &mut p.scripts {
+                                s.clear();
+                            }
+                        }
+                        tsl_sim::area::Thing::Door(d) => {
+                            for s in &mut d.scripts {
+                                s.clear();
+                            }
+                        }
+                        tsl_sim::area::Thing::Creature(c) => {
+                            for s in &mut c.data.scripts {
+                                s.clear();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
         tsl_sim::load::run_load(&mut self.runner, 0, &mut self.lenient);
         self.phase_a_lights_module = None;
@@ -1411,6 +1921,9 @@ impl PlaySim {
     /// update (its perception's `last_update`), or `HOLD_FRAMES` (5 s of game time). Then the party line
     /// tools/slice.sh and tools/playthrough.py read, from the RenderClient's table. Nothing is drawn while it runs.
     pub fn load_hold(&mut self, scene: &mut Scene, mut play: Option<&mut Play>) {
+        if let Some(p) = play.as_deref_mut() {
+            let _ = self.apply_pending_pc_snap(scene, p);
+        }
         if !self.hold_due() {
             return;
         }
@@ -1418,6 +1931,11 @@ impl PlaySim {
             side.hold = false;
         }
         let module = self.runner.server.module.name.to_ascii_lowercase();
+        // Parallel-prefetch all creature, door, and placeable models + textures + upgraded
+        // environment textures into `scene.vfx.res` before pumping `'A'`/`'P'` records!
+        if let Some(area) = self.runner.server.area.as_ref() {
+            scene.prefetch_sim_area(area, &module);
+        }
         // The gap log's look at the simulation (made and destroyed objects, a change of the controlled creature) goes on
         // through the hold, from where the load left the simulation: a script that switches the character at the
         // module's start (001EBO's a_bet3m4) does it inside the hold.
@@ -1592,17 +2110,43 @@ impl PlaySim {
         Some(tsl_render::door_client::DoorSounds { doortypes: table("doortypes")?, genericdoors: table("genericdoors")?, sounds: table("placeableobjsnds")? })
     }
 
+    /// Accumulates fractional microseconds across high-FPS frames so sim time never drifts.
+    fn accumulate_sim_dt_us(&mut self, dt: f32) -> u64 {
+        let total = f64::from(dt.max(0.0)) * 1e6 + self.sim_dt_us_rem;
+        let whole = total.floor() as u64;
+        self.sim_dt_us_rem = total - (whole as f64);
+        whole
+    }
+
+    /// Accumulates fractional milliseconds across high-FPS frames (`> 1000 FPS` where `dt < 1 ms`)
+    /// so `placeable_driver` open/close animations & timers stay 100% real-time with zero truncation.
+    fn accumulate_placeable_dt_ms(&mut self, dt: f32) -> u32 {
+        let total = f64::from(dt.max(0.0)) * 1000.0 + self.placeable_dt_ms_rem;
+        let whole = total.floor() as u32;
+        self.placeable_dt_ms_rem = total - f64::from(whole);
+        whole
+    }
+
     /// One frame of the simulation, the scene following it.
     pub fn frame(&mut self, dt: f32, scene: &mut Scene) {
+        static WALK_PROF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let prof = *WALK_PROF.get_or_init(|| std::env::var("PR_PROFILE_WALK").is_ok_and(|v| !v.is_empty() && v != "0"));
+        let ts0 = prof.then(std::time::Instant::now);
         self.use_client(scene);
         tsl_sim::phase_d::drain_arcade_outcomes(&mut self.runner);
+        if self.pack_mounted {
+            self.poll_space_quests();
+        }
         // Co-op's guest runs the host's game passively: paused frames (no AI, scripts or combat),
         // the host's creatures, doors and fights copied in (coop.rs).
+        let dt_us = self.accumulate_sim_dt_us(dt);
+        let ts1 = prof.then(std::time::Instant::now);
         if crate::coop::is_guest() {
-            self.runner.frame_paused((dt as f64 * 1e6) as u64, &mut self.lenient);
+            self.runner.frame_paused(dt_us, &mut self.lenient);
         } else {
-            self.runner.frame((dt as f64 * 1e6) as u64, &mut self.lenient);
+            self.runner.frame(dt_us, &mut self.lenient);
         }
+        let ts2 = prof.then(std::time::Instant::now);
         crate::coop::after_runner_frame(self, dt);
         self.apply_external_companion_poses();
         self.sync_door_swing_timings(scene);
@@ -1628,10 +2172,29 @@ impl PlaySim {
         if self.pack_mounted {
             tsl_sim::phase_a::tick_bazaar_patrol(&mut self.runner, scene.time);
         }
+        let ts3 = prof.then(std::time::Instant::now);
         self.mirror_doors_placeables(scene, dt);
+        let ts4 = prof.then(std::time::Instant::now);
         self.sync_custom_placeable_overrides(scene);
         self.sync_trap_animations(scene);
+        let ts5 = prof.then(std::time::Instant::now);
         self.mirror_creatures(scene, dt);
+        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4), Some(t5)) = (ts0, ts1, ts2, ts3, ts4, ts5) {
+            let t6 = std::time::Instant::now();
+            let tot = (t6 - t0).as_secs_f64() * 1000.0;
+            let fnum = self.runner.server.dialogue.frames;
+            if tot > 3.5 || matches!(fnum, 20 | 50 | 100 | 150 | 200 | 300) {
+                eprintln!(
+                    "    [playsim-sub f={fnum:03}] tot={tot:.2}ms | pre={:.2} runner={:.2} vfx={:.2} mir_dp={:.2} cust={:.2} mir_cr={:.2}",
+                    (t1 - t0).as_secs_f64() * 1000.0,
+                    (t2 - t1).as_secs_f64() * 1000.0,
+                    (t3 - t2).as_secs_f64() * 1000.0,
+                    (t4 - t3).as_secs_f64() * 1000.0,
+                    (t5 - t4).as_secs_f64() * 1000.0,
+                    (t6 - t5).as_secs_f64() * 1000.0,
+                );
+            }
+        }
     }
 
     /// Ensures custom Phase A-D placeables (e.g. `pr_tel_ring_room`, `pr_ring_screen`,
@@ -1639,9 +2202,16 @@ impl PlaySim {
     /// scene instance (including under `--client messages`, where `RenderClient` populates
     /// `placed.template` from object `tag`) and keeps the Separate Telos Cantina Dueling Ring
     /// Chamber & Patron Viewscreens exempt from `.vis`/walkmesh occlusion culling.
+    ///
+    /// Also drives the `204tel` Bachaani Plant (`plant_tel002` / `Tag == "smug_plant"`) Ithorian
+    /// Security Containment Shield (`pr_tel_bachaani.glb` `pr_lid` `open_scale`) directly from
+    /// retail `k_plant_heart.ncs` / `a_clear_plant.ncs`'s `local_boolean(36)`:
+    /// `false` -> `"close"` (shield active), `true` -> `"open"` (shield retracted & hidden).
     fn sync_custom_placeable_overrides(&self, scene: &mut Scene) {
         let Some(area) = self.runner.server.area.as_ref() else { return };
         let is_swoop_paddock = tsl_sim::phase_d::is_swoop_track_module(&self.runner.server.module.name);
+        let mut bachaani_anims: Vec<(usize, &'static str)> = Vec::new();
+        let mut moved_placeables: Vec<(usize, Vec3, f32)> = Vec::new();
         for (&id, &instance) in &self.placeables {
             let Some(Thing::Placeable(p)) = area.get(ObjectId(id)) else { continue };
             let Some(inst) = scene.instances.get_mut(instance) else { continue };
@@ -1652,12 +2222,29 @@ impl PlaySim {
             {
                 inst.placed.template = tpl.to_string();
             }
+            if p.object.tag.eq_ignore_ascii_case(b"smug_plant")
+                || inst.placed.template.eq_ignore_ascii_case("plant_tel002")
+            {
+                let shield_lowered = self.runner.server.state(id).is_some_and(|s| {
+                    tsl_nwscript::commands::locals::value(
+                        &s.locals,
+                        36,
+                        tsl_nwscript::commands::globals::Kind::Boolean,
+                    ) != 0
+                });
+                bachaani_anims.push((instance, if shield_lowered { "open" } else { "close" }));
+            }
             let is_always_visible_prop = is_swoop_paddock
+                || inst.placed.template.eq_ignore_ascii_case("pr_dist_rift")
+                || inst.placed.template.eq_ignore_ascii_case("pr_261_snow")
                 || inst.placed.template.eq_ignore_ascii_case("pr_tel_ring_room")
                 || inst.placed.template.eq_ignore_ascii_case("pr_ring_door")
                 || inst.placed.template.eq_ignore_ascii_case("pr_ring_screen")
                 || inst.placed.template.eq_ignore_ascii_case("pr_swoop_paddock")
                 || inst.placed.template.eq_ignore_ascii_case("pr_exc_cargo_bay")
+                || p.object.tag.starts_with(b"pr_rift_")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_261_rift")
+                || p.object.tag.eq_ignore_ascii_case(b"pr_261_snow")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_en")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_ex")
@@ -1672,6 +2259,38 @@ impl PlaySim {
             if is_always_visible_prop {
                 inst.force_visible = true;
                 inst.sight.visible = true;
+            }
+            let server_pos = Vec3::from(p.object.position());
+            let server_facing = f32::from_bits(p.bearing);
+            let pos_diff_sq = (Vec3::from(inst.placed.position) - server_pos).length_squared();
+            let yaw_diff = ((inst.placed.facing - server_facing + std::f32::consts::PI)
+                .rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI)
+                .abs();
+            if pos_diff_sq > 1e-4 || (is_always_visible_prop && yaw_diff > 1e-3) {
+                moved_placeables.push((instance, server_pos, server_facing));
+            }
+        }
+        for (instance, server_pos, server_facing) in moved_placeables {
+            scene.set_transform(instance, server_pos, server_facing);
+        }
+        for (instance, anim) in bachaani_anims {
+            if !scene.set_animation(instance, &[anim])
+                && let Some(inst) = scene.instances.get_mut(instance)
+                && inst.animations.first().is_some_and(|n| {
+                    n.eq_ignore_ascii_case("open")
+                        || n.eq_ignore_ascii_case("close")
+                        || n.eq_ignore_ascii_case("close2open")
+                        || n.eq_ignore_ascii_case("open2close")
+                        || n.eq_ignore_ascii_case("on")
+                        || n.eq_ignore_ascii_case("off")
+                        || n.eq_ignore_ascii_case("off2on")
+                        || n.eq_ignore_ascii_case("on2off")
+                })
+            {
+                // Clear any conflicting container clip on the vanilla carrier `.mdl` so
+                // `redeemed_glb::resolve_placeable_lid_target` reads `scene.requested_anim`.
+                inst.animations.clear();
             }
         }
     }
@@ -1691,8 +2310,10 @@ impl PlaySim {
     }
 
     /// Aligns newly-swinging doors' walkmesh commit deadlines (`runner.swinging`) with their actual
-    /// scene opening animation duration so the player cannot walk through a door before its opening
-    /// animation finishes (both `--client messages` and `--client match`).
+    /// scene opening animation motion duration so closed doors stay solid until their panels visibly
+    /// part while never leaving an invisible wall across an already-open doorway (for example,
+    /// Harbinger's `dor_har02` has a 5.0 s `opening1` clip whose leaves finish moving well before
+    /// the tail hold, and Peragus `dor_per01`..`dor_per06` omit explicit `"door"` events).
     fn sync_door_swing_timings(&mut self, scene: &Scene) {
         self.door_timed.retain(|id| self.runner.swinging.iter().any(|(d, _)| d == id));
         let Some(area) = self.runner.server.area.as_ref() else { return };
@@ -1713,23 +2334,69 @@ impl PlaySim {
                 continue;
             };
             if anim.length > 0.0 {
+                let motion_end = Self::door_opening_motion_end_s(anim);
                 let event = anim.events.iter().find(|e| e.name.eq_ignore_ascii_case("door")).map(|e| e.time);
                 let wait_s = match event {
-                    Some(ev) if ev > 0.0 => ev.max(anim.length * 0.85),
-                    // Doors whose `opening1` clip omits an explicit `"door"` event (e.g. `dor_tel14`
-                    // in `203tel`, 1.167 s) slide visibly clear well before the end of the clip;
-                    // committing at 65% keeps closed doors solid while preventing cutscene walks
-                    // (`203_TSF1`/`203_TSF2`) from colliding with an already-open doorway.
-                    _ => anim.length * 0.65,
+                    Some(ev) if ev > 0.0 => ev.min(motion_end.max(ev)).clamp(0.25, 1.25),
+                    // Sliding / bulkhead doors without an explicit `"door"` event (Peragus
+                    // `dor_per01..06`, Harbinger `dor_har01..02`, Telos `dor_tel14`) visually part
+                    // wide enough to walk through by ~55% of actual leaf motion (capped at 0.80 s).
+                    _ => (motion_end * 0.55).clamp(0.25, 0.80),
                 };
                 let ms = (wait_s * 1000.0).ceil() as u32;
-                if ms > tsl_sim::run::DOOR_SWING_MS
-                    && let Some(later) = clock.later(ms)
-                {
+                if let Some(later) = clock.later(ms) {
                     *due = later;
                 }
             }
         }
+    }
+
+    /// Returns the last timestamp (in seconds) where any animated door leaf moves in `POSITION` or
+    /// `ORIENTATION`, ignoring static tail-hold frames (such as Harbinger's `dor_har02`, whose 5.0 s
+    /// `opening1` clip holds the already-open leaves stationary for the last several seconds).
+    pub(crate) fn door_opening_motion_end_s(anim: &tsl_formats::mdl::Animation) -> f32 {
+        use tsl_formats::mdl::Controller;
+        let mut motion_end = 0.0f32;
+        for node in &anim.nodes {
+            for ctrl in &node.controllers {
+                if ctrl.kind != Controller::POSITION && ctrl.kind != Controller::ORIENTATION {
+                    continue;
+                }
+                let n = ctrl.keys();
+                if n < 2 {
+                    continue;
+                }
+                let last = ctrl.key(n - 1);
+                if last.is_empty() {
+                    continue;
+                }
+                let cmp_len = if ctrl.kind == Controller::ORIENTATION { 4 } else { 3 }.min(last.len());
+                let mut end_idx = None;
+                for i in (0..n - 1).rev() {
+                    let k = ctrl.key(i);
+                    if k.len() < cmp_len {
+                        continue;
+                    }
+                    let diff = if ctrl.kind == Controller::ORIENTATION && cmp_len == 4 {
+                        let dot: f32 = (0..4).map(|j| k[j] * last[j]).sum();
+                        1.0 - dot.abs()
+                    } else {
+                        (0..cmp_len).map(|j| (k[j] - last[j]).abs()).fold(0.0f32, f32::max)
+                    };
+                    if diff > 1e-3 {
+                        end_idx = Some((i + 1).min(n - 1));
+                        break;
+                    }
+                }
+                if let Some(idx) = end_idx {
+                    let t = ctrl.times[idx];
+                    if t.is_finite() && t > motion_end {
+                        motion_end = t;
+                    }
+                }
+            }
+        }
+        if motion_end > 0.05 { motion_end.min(anim.length.max(motion_end)) } else { anim.length }
     }
 
     /// The per-frame mirror of the doors and placeables: the server's open states shown by their animations and
@@ -1743,6 +2410,7 @@ impl PlaySim {
         if self.client.is_some() {
             return;
         }
+        let dt_ms = self.accumulate_placeable_dt_ms(dt);
         let Some(area) = self.runner.server.area.as_ref() else { return };
         for inst_idx in self.stale_scene_instances.drain(..) {
             let _ = scene.hide_object(inst_idx);
@@ -1777,7 +2445,6 @@ impl PlaySim {
             let resman = &self.runner.server.resman;
             let read = |name: &str| tsl_formats::twoda::TwoDA::parse(&resman.read(name, tsl_formats::ResType(2017)).ok().flatten()?).ok();
             self.placeable_driver.load(scene, read);
-            let dt_ms = (dt * 1000.0) as u32;
             // Under Match mode, dynamically spawn newly created simulation placeables (such as
             // dead Kinrath lootable body bags) and hide destroyed/emptied ones!
             let new_placeables: Vec<(u32, tsl_world::Placeable)> = area
@@ -1853,11 +2520,258 @@ impl PlaySim {
         }
     }
 
+    /// Synchronizes dynamically spawned or deleted simulation placeables (such as `261tel`'s
+    /// post-HK-50 Force Disturbance Rift `pr_261_rift` and Polar Vision Snowscape `pr_261_snow`)
+    /// into `Scene` in BOTH `Match` and `Messages` modes. Returns `true` when any placeable was
+    /// spawned or removed.
+    pub fn sync_area_placeables(&mut self, scene: &mut Scene) -> bool {
+        if self.client.is_some() {
+            self.runner.frame_paused(1, &mut self.lenient);
+            let frames = self.pump_ring();
+            let mut applied = 0usize;
+            if !frames.is_empty() {
+                let PlaySim { runner, client, .. } = self;
+                if let Some(side) = client.as_mut() {
+                    let peek = RunnerPeek::new(runner);
+                    let mut ignored = |_: &Control| {};
+                    for f in &frames {
+                        side.frames += 1;
+                        side.bytes += f.len() as u64;
+                        let mut io = ClientIo { scene: &mut *scene, peek: &peek, control: &mut ignored };
+                        applied += side.rc.apply_frame(f, &mut io).len();
+                    }
+                }
+            }
+            self.sync_from_client(scene);
+            self.sync_custom_placeable_overrides(scene);
+            return applied > 0;
+        }
+        let Some(area) = self.runner.server.area.as_ref() else { return false };
+        let mut changed = false;
+        for inst_idx in self.stale_scene_instances.drain(..) {
+            if scene.hide_object(inst_idx) > 0 {
+                changed = true;
+            }
+        }
+        let new_placeables: Vec<(u32, tsl_world::Placeable)> = area
+            .list
+            .iter()
+            .filter(|oid| !self.placeables.contains_key(&oid.0))
+            .filter_map(|&oid| match area.get(oid) {
+                Some(Thing::Placeable(p)) => Some((oid.0, p.as_ref().clone())),
+                _ => None,
+            })
+            .collect();
+        for (pid, pdata) in new_placeables {
+            if let Ok(inst_idx) = scene.add_sim_placeable(&pdata) {
+                self.placeables.insert(pid, inst_idx);
+                changed = true;
+            }
+        }
+        let gone_placeables: Vec<(u32, usize)> = self
+            .placeables
+            .iter()
+            .filter(|&(&pid, _)| area.get(ObjectId(pid)).is_none())
+            .map(|(&pid, &inst)| (pid, inst))
+            .collect();
+        for (pid, inst) in gone_placeables {
+            self.placeables.remove(&pid);
+            if scene.hide_object(inst) > 0 {
+                changed = true;
+            }
+        }
+        self.sync_custom_placeable_overrides(scene);
+        changed
+    }
+
+    /// Synchronizes `Scene` creature instances against the live simulation area in `Match` mode:
+    /// hides stale/dismissed/mismatched creature instances and spawns newly added creatures (such
+    /// as companions added in Party Selection) with immediate transforms. Returns `true` when any
+    /// instance was hidden or spawned.
+    pub fn sync_area_creatures(&mut self, scene: &mut Scene) -> bool {
+        if self.client.is_some() {
+            return false;
+        }
+        let Some(area) = self.runner.server.area.as_ref() else { return false };
+        let mut changed = false;
+        for inst_idx in self.stale_scene_instances.drain(..) {
+            if scene.hide_object(inst_idx) > 0 {
+                changed = true;
+            }
+        }
+        let gone_creatures: Vec<(u32, usize)> = self
+            .instances
+            .iter()
+            .filter(|&(&id, _)| area.creature(ObjectId(id)).is_none())
+            .map(|(&id, &inst)| (id, inst))
+            .collect();
+        for (id, inst) in gone_creatures {
+            self.instances.remove(&id);
+            self.shown.remove(&id);
+            self.requested.remove(&id);
+            self.hands.remove(&id);
+            self.injured.remove(&id);
+            self.body_looks.remove(&id);
+            self.looks_seen.remove(&id);
+            self.stealth_shown.remove(&id);
+            self.stealth_hidden.remove(&id);
+            self.external_combat_companions.remove(&id);
+            self.spawn_failed.remove(&id);
+            scene.set_external_control(inst, false);
+            if scene.hide_object(inst) > 0 {
+                changed = true;
+            }
+        }
+        // Guard against any party member bound to a mismatched scene template (e.g. stale companion
+        // copy from an earlier party composition): hide the wrong model so the real one spawns below.
+        let mismatched_party: Vec<(u32, usize)> = self
+            .runner
+            .server
+            .party
+            .creatures
+            .iter()
+            .skip(1)
+            .copied()
+            .filter_map(|pid| {
+                let &inst = self.instances.get(&pid)?;
+                let c = area.creature(ObjectId(pid))?;
+                let tag = c.data.object.tag.as_slice();
+                if tag.is_empty() {
+                    return None;
+                }
+                let tpl = scene.instances.get(inst)?.placed.template.as_bytes();
+                (!tpl.is_empty() && !tpl.eq_ignore_ascii_case(tag)).then_some((pid, inst))
+            })
+            .collect();
+        for (id, inst) in mismatched_party {
+            self.instances.remove(&id);
+            self.shown.remove(&id);
+            self.requested.remove(&id);
+            self.hands.remove(&id);
+            self.body_looks.remove(&id);
+            self.external_combat_companions.remove(&id);
+            scene.set_external_control(inst, false);
+            if scene.hide_object(inst) > 0 {
+                changed = true;
+            }
+        }
+        self.spawn_failed.retain(|&id| area.creature(ObjectId(id)).is_some());
+        let missing_creatures: Vec<(u32, tsl_world::Creature)> = area
+            .list
+            .iter()
+            .map(|oid| oid.0)
+            .filter(|&cid| {
+                cid != self.pc
+                    && !self.instances.contains_key(&cid)
+                    && !self.spawn_failed.contains(&cid)
+            })
+            .filter_map(|cid| area.creature(ObjectId(cid)).map(|c| (cid, c.data.clone())))
+            .collect();
+        for (cid, data) in missing_creatures {
+            match scene.add_sim_creature(&data) {
+                Ok(inst_idx) => {
+                    let pos = Vec3::from(data.object.position());
+                    let o = data.object.orientation();
+                    let yaw = if o[0] == 0.0 && o[1] == 0.0 { 0.0 } else { o[1].atan2(o[0]) };
+                    scene.set_transform(inst_idx, pos, yaw - std::f32::consts::FRAC_PI_2);
+                    self.instances.insert(cid, inst_idx);
+                    if let Some(sig) = self.creature_look_sig(cid) {
+                        self.body_looks.insert(cid, sig);
+                    }
+                    changed = true;
+                }
+                Err(_) => {
+                    self.spawn_failed.insert(cid);
+                }
+            }
+        }
+        changed
+    }
+
+    /// True in `Match` mode when stale instances, dismissed creatures, mismatched party models, or
+    /// newly added party members are waiting to be synchronized into `Scene` (even while paused).
+    pub fn has_pending_creature_sync(&self, scene: &Scene) -> bool {
+        if self.client.is_some() {
+            return false;
+        }
+        if !self.stale_scene_instances.is_empty() {
+            return true;
+        }
+        let Some(area) = self.runner.server.area.as_ref() else { return false };
+        if self.instances.keys().any(|&id| area.creature(ObjectId(id)).is_none()) {
+            return true;
+        }
+        self.runner.server.party.creatures.iter().skip(1).any(|&pid| {
+            let Some(c) = area.creature(ObjectId(pid)) else { return false };
+            match self.instances.get(&pid) {
+                None => !self.spawn_failed.contains(&pid),
+                Some(&inst) => {
+                    let tag = c.data.object.tag.as_slice();
+                    !tag.is_empty()
+                        && scene.instances.get(inst).is_some_and(|i| {
+                            !i.placed.template.is_empty() && !i.placed.template.as_bytes().eq_ignore_ascii_case(tag)
+                        })
+                }
+            }
+        })
+    }
+
+    /// Immediately synchronizes party/area creature changes into `Scene` in BOTH `Match` and
+    /// `Messages` modes — including while the game is paused right after closing Party Selection.
+    pub fn sync_party_now(&mut self, scene: &mut Scene, mut play: Option<&mut Play>) {
+        if self.client.is_none() {
+            if self.sync_area_creatures(scene) {
+                let t = scene.time;
+                scene.update(t);
+            }
+            return;
+        }
+        // Under `--client messages`, run one paused server update tick and pump the resulting
+        // 'D' (dismissed) and 'A'/'P' (newly added) records immediately so the 3D scene updates
+        // without waiting for unpause.
+        self.runner.frame_paused(1, &mut self.lenient);
+        let frames = self.pump_ring();
+        let mut controls = Vec::new();
+        let mut applied = 0usize;
+        if !frames.is_empty() {
+            let PlaySim { runner, client, .. } = self;
+            if let Some(side) = client.as_mut() {
+                let peek = RunnerPeek::new(runner);
+                for f in &frames {
+                    side.frames += 1;
+                    side.bytes += f.len() as u64;
+                    let mut control = |c: &Control| controls.push(*c);
+                    let mut io = ClientIo { scene: &mut *scene, peek: &peek, control: &mut control };
+                    let done = side.rc.apply_frame(f, &mut io);
+                    applied += done.len();
+                }
+            }
+        }
+        for c in &controls {
+            for line in self.take_client_control(c, scene, play.as_deref_mut()) {
+                println!("{line}");
+            }
+        }
+        let rebuilt = self.client.as_mut().map(|s| s.rc.take_rebuilt()).unwrap_or_default();
+        let had_rebuilt = !rebuilt.is_empty();
+        for r in rebuilt {
+            for line in self.client_rebuilt(&r, scene, play.as_deref_mut()) {
+                println!("{line}");
+            }
+        }
+        if applied > 0 || had_rebuilt {
+            let t = scene.time;
+            scene.update(t);
+        }
+        self.sync_from_client(scene);
+        self.sync_custom_placeable_overrides(scene);
+    }
+
     /// The per-frame mirror of the creatures: the attacks, bolts and swings the server resolved, and each creature
     /// the server moves driven where it has it with its animation (read directly from the server: not the game's
     /// which takes them from the creature's 'U', wave 3 replaces it). Over the maps: under
     /// `--client messages` the RenderClient's table (`sync_from_client`).
-    fn mirror_creatures(&mut self, scene: &mut Scene, dt: f32) {
+    pub(crate) fn mirror_creatures(&mut self, scene: &mut Scene, dt: f32) {
         if self.runner.server.area.is_none() {
             return;
         }
@@ -1943,60 +2857,18 @@ impl PlaySim {
             }
         }
         // Under Match mode, auto-spawn scene instances for ALL newly created live creatures in the
-        // area (recruited companions like Kreia/Atton, encounter-spawned Peragus Mining Droids,
-        // script-spawned Sith Assassins/HK-50s/NPCs), AND cleanly hide any creature instances
-        // removed from the area (e.g. dismissed from Party Selection or destroyed after death)!
-        if self.client.is_none() {
-            if let Some(area) = self.runner.server.area.as_ref() {
-                let gone_creatures: Vec<(u32, usize)> = self
-                    .instances
-                    .iter()
-                    .filter(|&(&id, _)| area.creature(ObjectId(id)).is_none())
-                    .map(|(&id, &inst)| (id, inst))
-                    .collect();
-                for (id, inst) in gone_creatures {
-                    self.instances.remove(&id);
-                    self.shown.remove(&id);
-                    self.requested.remove(&id);
-                    self.hands.remove(&id);
-                    self.injured.remove(&id);
-                    self.body_looks.remove(&id);
-                    self.looks_seen.remove(&id);
-                    self.stealth_shown.remove(&id);
-                    self.stealth_hidden.remove(&id);
-                    self.spawn_failed.remove(&id);
-                    let _ = scene.hide_object(inst);
-                }
-                self.spawn_failed.retain(|&id| area.creature(ObjectId(id)).is_some());
-                let missing_creatures: Vec<(u32, tsl_world::Creature)> = area
-                    .list
-                    .iter()
-                    .map(|oid| oid.0)
-                    .filter(|&cid| {
-                        cid != self.pc
-                            && !self.instances.contains_key(&cid)
-                            && !self.spawn_failed.contains(&cid)
-                    })
-                    .filter_map(|cid| area.creature(ObjectId(cid)).map(|c| (cid, c.data.clone())))
-                    .collect();
-                for (cid, data) in missing_creatures {
-                    match scene.add_sim_creature(&data) {
-                        Ok(inst_idx) => {
-                            self.instances.insert(cid, inst_idx);
-                            if let Some(sig) = self.creature_look_sig(cid) {
-                                self.body_looks.insert(cid, sig);
-                            }
-                        }
-                        Err(_) => {
-                            self.spawn_failed.insert(cid);
-                        }
-                    }
-                }
-            }
-        }
+        // area (recruited companions like Kreia/Atton/T3-M4, encounter-spawned Peragus Mining Droids,
+        // script-spawned Sith Assassins/HK-50s/NPCs), hide any stale/mismatched/dismissed instances,
+        // and clean up removed companions cleanly.
+        self.sync_area_creatures(scene);
         // What each client creature asks of its server creature (SetAnimation's dead gate,
         // GetPauseReadyAnimation's injured pause) and its appearance row (the death's effect).
-        let mut shown: Vec<(u32, usize)> = self.instances.iter().map(|(&id, &i)| (id, i)).collect();
+        let mut shown: Vec<(u32, usize)> = self
+            .instances
+            .iter()
+            .filter(|&(&id, &i)| id != self.pc && Some(i) != self.pc_instance)
+            .map(|(&id, &i)| (id, i))
+            .collect();
         if let Some(pc) = self.pc_instance.filter(|_| self.pc != INVALID) {
             shown.push((self.pc, pc));
         }
@@ -2073,15 +2945,23 @@ impl PlaySim {
         if self.runner.server.dialogue.frames % 60 == 30 {
             let _ = tsl_sim::undivided::poll_undivided_reactions(&mut self.runner);
         }
+        let in_minigame = self.runner.server.area_header.has_mini_game != 0;
         let Some(area) = self.runner.server.area.as_ref() else { return };
         for (&id, &instance) in &self.instances {
-            if self.external_combat_companions.contains_key(&id) {
+            if id == self.pc || Some(instance) == self.pc_instance {
+                continue;
+            }
+            if in_minigame {
+                scene.set_external_control(instance, false);
+            }
+            if !in_minigame && self.external_combat_companions.contains_key(&id) {
                 continue;
             }
             let Some(c) = area.creature(ObjectId(id)) else { continue };
             let p = Vec3::from(c.data.object.position());
             let o = c.data.object.orientation();
             let wanted = if o[0] == 0.0 && o[1] == 0.0 { 0.0 } else { o[1].atan2(o[0]) };
+            let dead = self.runner.get_dead(id);
             let state = self.runner.server.state(id);
             let motion = state.map_or(c.data.object.animation, |s| s.motion.animation);
             let serial = state.map_or(0, |s| s.motion.anim_serial);
@@ -2089,12 +2969,31 @@ impl PlaySim {
             let before = self.shown.insert(id, both);
             let combat_or_death = matches!(both.1, 0x2719 | 0x277d | 0x2716 | 0x2718 | 0x27ac);
             let serial_bumped = before.is_some_and(|(_, _, s)| s != serial);
-            let changed = match before {
-                Some((_, o, _)) if o != both.1 && combat_or_death => Some(both.1),
-                Some((m, _, s)) if m != motion || s != serial => Some(motion),
-                Some((_, o, _)) if o != both.1 => Some(both.1),
-                Some(_) => None,
-                None => Some(if combat_or_death { both.1 } else { motion }),
+            let changed = if dead {
+                // Once dead, never overwrite the death fall/loop with a subsequent PAUSE/WALK/RUN
+                // motion update from `ClearAllActions`! Deliver the creature's death animation
+                // cleanly if the client has not yet entered a death state.
+                let death_anim = if matches!(both.1, 0x2716 | 0x2718 | 0x27ac) {
+                    both.1
+                } else if matches!(motion, 0x2716 | 0x2718 | 0x27ac) {
+                    motion
+                } else {
+                    0x2716
+                };
+                if !scene.client_last_server(instance).is_some_and(|a| matches!(a, 0x2716 | 0x2718 | 0x27ac)) {
+                    Some(death_anim)
+                } else {
+                    self.requested.insert(id, death_anim);
+                    None
+                }
+            } else {
+                match before {
+                    Some((_, o, _)) if o != both.1 && combat_or_death => Some(both.1),
+                    Some((m, _, s)) if m != motion || s != serial => Some(motion),
+                    Some((_, o, _)) if o != both.1 => Some(both.1),
+                    Some(_) => None,
+                    None => Some(if combat_or_death { both.1 } else { motion }),
+                }
             };
             // A change is a new request; without one the last request holds (passing only the
             // change let the client's own pick take over a frame later: one-frame flickers of a
@@ -2102,11 +3001,11 @@ impl PlaySim {
             // `--client messages`: a death (0x2716, 0x2718, 0x27ac) reaches the client creature by its 'U' record's SetAnimation
             // only; ClientServerSyncHandler_Animation, the game's per-frame hand-over
             // this drive stands for, passes over the deaths and the attack animations, so they are not requested here.
-            let is_death = changed.is_some_and(|a| matches!(a, 0x2716 | 0x2718 | 0x27ac));
-            if is_death {
+            let is_death = dead || changed.is_some_and(|a| matches!(a, 0x2716 | 0x2718 | 0x27ac));
+            if is_death && changed.is_some() {
                 // Never leave a prior horror/stun animation pinned in `self.requested` when the
                 // creature dies; if the client update hasn't delivered the death (e.g. off-room
-                // security-camera cutscene), let the death reach `drive_creature` directly.
+                // security-camera cutscene or `107per` turret kill), let it reach `drive_creature`.
                 self.requested.remove(&id);
             }
             let client_has_death = is_death
@@ -2120,6 +3019,16 @@ impl PlaySim {
                 if serial_bumped && !is_death {
                     scene.client_sync(instance, a as u16, 1.0);
                 }
+            }
+            // Prevent living walking/running creatures (such as `107per` turret minigame Sith
+            // Troopers whose `requested` got stuck on PAUSE/READY after spawn or non-lethal hit)
+            // from skating frozen in pause while `tsl-sim` explicitly drives them in WALK/RUN!
+            if !dead
+                && matches!(motion, 0x2712 | 0x2713 | 0x2714)
+                && state.is_some_and(|s| s.motion.movement_state == 0)
+                && matches!(self.requested.get(&id).copied(), None | Some(0 | 0x2710 | 0x2711 | 0x27a4 | 0x27a5))
+            {
+                self.requested.insert(id, motion);
             }
             // A party member's walk, run and pause are the client's own to show (
             // FollowAnimationUpdate): hurt, the injured ones.
@@ -2143,19 +3052,57 @@ impl PlaySim {
             let following = head == Some(0x3d);
             let sent = self.client.as_ref().and_then(|s| s.rc.ai_state(id));
             let ai_state = sent.unwrap_or_else(|| tsl_sim::combat::field(&self.runner, id, tsl_sim::heartbeat::AI_STATE) as u8);
-            // While a conversation is active, party followers must follow server/dialogue facing
-            // (`drive_creature`) instead of `follow_creature`, which ignores server orientation
+            // While a conversation or cutscene is active, party followers must follow server/dialogue
+            // facing (`drive_creature`) instead of `follow_creature`, which ignores server orientation
             // while stationary and leaves followers facing their pre-dialogue arrival direction.
-            let in_dialog = self.runner.server.dialogue.gui_owner != 0 && self.runner.server.dialogue.gui_owner != INVALID;
+            let in_dialog = self.runner.server.dialogue.gui_state != 0
+                || (self.runner.server.dialogue.gui_owner != 0 && self.runner.server.dialogue.gui_owner != INVALID)
+                || self.runner.server.cutscene.camera_mode != 0;
             let follows = party && following && !in_dialog;
             scene.client_ai_state(instance, ai_state, !follows);
             scene.client_movement_state(instance, state.map(|s| s.motion.movement_state));
             let gait = tsl_render::motion::Gait::from_tables(scene.combat_fx.appearance.as_deref(), c.data.stats.appearance_type as usize, None, 0);
+            let prev_pos = self.last_creature_pos.insert(id, p);
             if follows {
                 scene.follow_creature(instance, &gait, p, place, gait.run_dist.max(1.7) * 1000.0, dt);
                 continue;
             }
-            scene.drive_creature(instance, &gait, p, wanted, server.map(|a| a as u16), running, (gait.walk_dist.max(0.5), gait.run_dist.max(gait.walk_dist.max(0.5))), dt);
+            let walk_spd = gait.walk_dist.max(0.5);
+            let run_spd = gait.run_dist.max(walk_spd);
+            let dist_xy = prev_pos.map_or(0.0, |prev| (p - prev).truncate().length());
+            let raw_vel = if dt > 1e-4 { dist_xy / dt } else { 0.0 };
+            let teleport_dist = (run_spd * dt.max(0.05) * 2.5).max(1.5);
+            let translating = !dead && dist_xy <= teleport_dist && raw_vel > 0.15;
+            let move_active = state.is_some_and(|s| s.motion.movement_state == 0);
+            let server_is_stationary_idle = matches!(
+                server,
+                None | Some(0 | 0x2710 | 0x2711 | 0x272e..=0x273a | 0x276c | 0x27a4 | 0x27a5 | 0x27aa | 0x27ab)
+            );
+            let server_is_locomotion = matches!(server, Some(0x2712 | 0x2713 | 0x2714 | 0x276d | 0x276e));
+            let (effective_server, effective_running) = if translating
+                && (server_is_stationary_idle || (in_dialog && server_is_locomotion))
+            {
+                // Whenever a living creature translates across the floor during a cutscene/dialogue
+                // (or while `requested` still holds a stationary pause/talk clip), drive authentic
+                // `walk` (< 2.4 m/s) or `run` (>= 2.4 m/s or sim run flag) so it never skates!
+                let is_run = if move_active {
+                    running == Some(true) || raw_vel >= 2.4
+                } else {
+                    raw_vel >= 2.4
+                };
+                let base_anim = if is_run { 0x2714u16 } else { 0x2712u16 };
+                let move_anim = if party { scene.client_injured_variant(instance, base_anim) } else { base_anim };
+                (Some(move_anim), Some(is_run))
+            } else if !translating && in_dialog && server_is_locomotion && !move_active {
+                // Once cutscene/dialogue translation stops, cleanly settle any residual walk/run
+                // request back to idle pause so the creature never jogs in place.
+                let pause_anim = if party { scene.client_injured_variant(instance, 0x2710) } else { 0x2710 };
+                self.requested.insert(id, 0x2710);
+                (Some(pause_anim), Some(false))
+            } else {
+                (server.map(|a| a as u16), running)
+            };
+            scene.drive_creature(instance, &gait, p, wanted, effective_server, effective_running, (walk_spd, run_spd), dt);
         }
         // Mirror custom per-room particle emitter tint (e.g., Visas Ravager `851nih46` Undivided
         // purple-smoke meditation).
@@ -2247,12 +3194,36 @@ impl PlaySim {
             entries
         };
         let is_207tel = self.runner.server.module.name.eq_ignore_ascii_case("207tel");
+        let is_261tel = self.runner.server.module.name.eq_ignore_ascii_case("261tel");
         let is_003ebo = self.runner.server.module.name.eq_ignore_ascii_case("003ebo");
         let is_swoop_paddock = tsl_sim::phase_d::is_swoop_track_module(&self.runner.server.module.name);
+        let shadow_tag_ids: HashSet<u32> = self
+            .runner
+            .server
+            .area
+            .as_ref()
+            .map(|area| {
+                self.instances
+                    .keys()
+                    .copied()
+                    .filter(|&id| {
+                        area.creature(ObjectId(id))
+                            .is_some_and(|c| c.data.object.tag.eq_ignore_ascii_case(b"pr_261_shadow"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         for (id, instance, cloaked, hide, keep_visible_in_dialog, size, pos) in stealth_entries {
-            let in_custom_room =
-                (is_207tel && pos[0] > 52.0) || (is_003ebo && pos[0] < -80.0) || is_swoop_paddock;
+            let in_custom_room = (is_207tel && pos[0] > 52.0)
+                || (is_261tel && pos[2] > 90.0)
+                || (is_003ebo && pos[0] < -80.0)
+                || is_swoop_paddock;
             if let Some(inst) = scene.instances.get_mut(instance) {
+                if shadow_tag_ids.contains(&id)
+                    && !inst.placed.template.eq_ignore_ascii_case("pr_261_shadow")
+                {
+                    inst.placed.template = "pr_261_shadow".to_string();
+                }
                 inst.force_visible = ((dialog_active && keep_visible_in_dialog) || in_custom_room) && !hide;
                 if inst.force_visible {
                     inst.sight.visible = true;
@@ -2450,6 +3421,28 @@ impl PlaySim {
         }
         let Some(t) = self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(self.pc))) else { return };
         let from = t.object().position();
+        let from_v = Vec3::from(from);
+        if let Some((snap_pos, _)) = self.pending_pc_snap
+            && pos.distance(snap_pos) > 0.25
+        {
+            // Defense-in-depth: a save-load migration snap is still pending — never overwrite
+            // the server's migrated PC back onto stale pre-migration coordinates!
+            return;
+        }
+        let mod_name = self.runner.server.module.name.as_str();
+        if let Some((ref prev_mod, prev_pc, prev_pos)) = self.last_synced_pc
+            && prev_mod == mod_name
+            && prev_pc == self.pc
+            && from_v.distance(prev_pos) > 1.5
+            && from_v.distance(pos) > 1.5
+            && pos.distance(prev_pos) <= 1.5
+        {
+            // Server teleported `self.pc` out-of-band (e.g. dialogue script `S_UFC_RING_RET` /
+            // `S_UFC_ENTER` / Polar Vision): preserve the server's new coordinates so `follow_server`
+            // + `Play::step` snap `play.player.pos` to the destination instead of yanking PC back!
+            return;
+        }
+        self.last_synced_pc = Some((mod_name.to_string(), self.pc, pos));
         let to = pos.to_array();
         // `--client messages`: the client creature too.
         if let Some(side) = self.client.as_mut() {
@@ -2516,6 +3509,7 @@ impl PlaySim {
             return;
         }
         self.runner.set_position(self.pc, pos.to_array());
+        self.last_synced_pc = Some((self.runner.server.module.name.clone(), self.pc, pos));
         self.runner.update_subareas_on_jump(self.pc, pos.to_array(), true);
     }
 
@@ -2657,13 +3651,22 @@ impl PlaySim {
     /// active companions (with exact scene instance indices), and ALL living area hostiles.
     pub fn redeemed_sim_snapshot(&self, scene: &Scene) -> Option<SimPartySnapshot> {
         let fallback_pc = (self.pc != INVALID).then_some(self.pc);
-        SimPartySnapshot::from_server_with(
+        let mut snap = SimPartySnapshot::from_server_with(
             &self.runner.server,
             scene,
             self.pc_instance,
             fallback_pc,
             |id| self.instance_of(id),
-        )
+        )?;
+        // Never bind minigame NPCs (e.g. `107per` Peragus turret Sith Troopers) into Redeemed
+        // combat: `RedeemedPlaytest` sets `external_control = true`, freezing `Scene::client_frame`
+        // so running troopers skate in idle stance and fail to play their death fall animation!
+        if self.runner.server.area_header.has_mini_game != 0 {
+            snap.hostiles.clear();
+            snap.companions.clear();
+            snap.pc_in_sim_combat = false;
+        }
+        Some(snap)
     }
 }
 
@@ -3811,5 +4814,1269 @@ mod tests {
             "dynamically recruited companions resolved to live scene instances: {:?}",
             snap_party.companions
         );
+    }
+
+    #[test]
+    fn playsim_space_quest_hooks_discover_umbilical_drain_resolutions_and_register_ending_dlgs() {
+        let mut server = Server::blank_for_test();
+        server.module.name = "202tel".to_string();
+        server.module.entry_area = "202tel".to_string();
+        let area_id = server.ids.allocate(false);
+        let mut area = tsl_sim::server::SimArea::new(
+            tsl_world::Area::new(area_id),
+            tsl_walkmesh::test_mesh::two_rooms(),
+        );
+        let pc_id = server.ids.allocate(false);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.object.tag = b"exile_pc".to_vec();
+        pc.object.max_hp = 100;
+        pc.object.current_hp = 100;
+        pc.current_hit_points_read = 100;
+        pc.stats.is_pc = 1;
+        pc.player_created = 1;
+        pc.party_member = 1;
+        pc.commandable = 1;
+        pc.gold = 1200;
+        area.objects.insert(
+            pc_id,
+            Thing::Creature(Box::new(tsl_sim::area::Creature {
+                data: pc,
+                pathfind: tsl_walkmesh::Walker::new(pc_id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+        area.add_to_list(pc_id);
+        let varek_id = server.ids.allocate(false);
+        let mut varek = tsl_world::Creature::new(varek_id);
+        varek.object.tag = b"pr_pir_varek".to_vec();
+        varek.object.max_hp = 100;
+        varek.object.current_hp = 100;
+        varek.current_hit_points_read = 100;
+        varek.commandable = 1;
+        area.objects.insert(
+            varek_id,
+            Thing::Creature(Box::new(tsl_sim::area::Creature {
+                data: varek,
+                pathfind: tsl_walkmesh::Walker::new(varek_id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+        area.add_to_list(varek_id);
+        server.area = Some(area);
+        server.party.creatures.push(pc_id.0);
+        server.party.controlled = Some(pc_id.0);
+        server.party.client_slots.push(pc_id.0);
+        let runner = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+        let lenient = Lenient::new(&runner.scripts.defs);
+        let mut sim = PlaySim {
+            runner,
+            lenient,
+            save: None,
+            instances: HashMap::new(),
+            doors: HashMap::new(),
+            placeables: HashMap::new(),
+            door_sounds: None,
+            placeable_driver: Default::default(),
+            shown: HashMap::new(),
+            requested: HashMap::new(),
+            hands: HashMap::new(),
+            injured: HashMap::new(),
+            hit_points_read: 0,
+            fight: None,
+            pc: pc_id.0,
+            pc_instance: None,
+            pc_tag: None,
+            client: None,
+            pc_animation: None,
+            player_redraw: false,
+            last_synced_pc: None,
+            pending_pc_snap: None,
+            pc_look: None,
+            looks_seen: HashMap::new(),
+            body_looks: HashMap::new(),
+            door_timed: HashSet::new(),
+            doors_need_snap: false,
+            stale_scene_instances: Vec::new(),
+            traps: HashSet::new(),
+            use_client_key: None,
+            stealth_shown: HashMap::new(),
+            stealth_hidden: HashMap::new(),
+            external_combat_companions: HashMap::new(),
+            last_creature_pos: HashMap::new(),
+            spawn_failed: HashSet::new(),
+            suppress_module_load_scripts: false,
+            redeemed_live_active: true,
+            freelook_active: false,
+            redeemed_good_buffs: 0,
+            redeemed_good_buffs_by_id: HashMap::new(),
+            pack_mounted: true,
+            phase_a_lights_module: None,
+            last_space_quest_dialog_owner: INVALID,
+            last_arcade_rpg_ctx: None,
+            sim_dt_us_rem: 0.0,
+            placeable_dt_ms_rem: 0.0,
+        };
+
+        // 1. Varek NPC hook in 202tel discovers TelosExchangeAmbush AND grants Flexible Boarding Umbilical!
+        assert!(!tsl_render::space_quests::has_umbilical_installed(&sim.runner));
+        let newly = sim.trigger_npc_space_quest_hook("202tel", "pr_pir_varek");
+        assert_eq!(newly, vec![tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush]);
+        assert!(tsl_render::space_quests::has_umbilical_installed(&sim.runner));
+        assert_eq!(tsl_render::space_quests::arcade_rpg_context().0, true);
+
+        // 1b. Post-Peragus expansion save defaults HK-47 assembled -> BOTH dorsal & ventral turrets active!
+        sim.ensure_space_quests();
+        assert!(tsl_sim::phase_d::is_hk47_assembled(&sim.runner));
+        assert!(tsl_sim::phase_d::current_space_loadout(&sim.runner).hk47_assembled);
+
+        // 1c. Vanilla KOTOR II Party Selection (`partyselect_p.gui`) queues cleanly for boarding launches!
+        assert!(sim.open_vanilla_boarding_party_select(
+            tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush,
+        ));
+        let party_opens = tsl_sim::galaxy::take_party_selection_opens(&mut sim.runner);
+        assert_eq!(party_opens.len(), 1);
+        assert_eq!(party_opens[0].exit_script, "pr_spc_brd:telos");
+        assert!(party_opens[0].can_cancel);
+
+        // 2. Native multi-beat KOTOR II ending `.dlg` registers AND launches conversation cleanly!
+        let sortie = tsl_render::space_quests::sample_sortie_summary(
+            tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush,
+        );
+        assert!(sim.start_space_quest_ending_conversation(
+            tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush,
+            &sortie,
+            None,
+        ));
+        assert!(sim.runner.server.dialogue.custom_dlgs.contains_key("pr_sq_end_1"));
+        let dlg_ref = &sim.runner.server.dialogue.custom_dlgs["pr_sq_end_1"];
+        assert!(dlg_ref.entries.len() >= 8, "multi-beat native .dlg has opening + probe + reaction/closing beats");
+
+        // 3. Queued arcade boarding + ending outcome drains cleanly through `poll_space_quests()`!
+        let mut dlg = tsl_render::space_quests::ending_dialogue_for(
+            tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush,
+            &sortie,
+            None,
+        );
+        assert!(dlg.select_choice(1)); // Undivided Lawgiver record
+        let outcome = dlg.chosen_outcome().unwrap().clone();
+        tsl_render::space_quests::push_pending_rpg_resolution(
+            tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush,
+            None,
+            Some(outcome),
+        );
+        sim.poll_space_quests();
+        assert_eq!(
+            tsl_render::space_quests::mission_ending_code(
+                &sim.runner,
+                tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush,
+            ),
+            4
+        );
+    }
+
+    /// Live playtest regression test (Bug #2c): after swapping Bao-Dur & G0-T0 out for T3-M4 & Kreia
+    /// in `000101 - Game100` (`Match` mode), BOTH paused same-area sync AND post-transition `rematch`
+    /// (where `Scene` carries stale Bao-Dur & G0-T0 copies at formation slots 1 & 2) MUST hide
+    /// Bao-Dur & G0-T0 and display real T3-M4 & Kreia 3D instances — NEVER binding T3-M4 to Bao-Dur
+    /// or Kreia to G0-T0!
+    #[test]
+    fn rematch_and_sync_never_bind_t3_and_kreia_to_stale_baodur_and_g0t0() {
+        let Some(game) = install() else { return };
+        let game100 = game.join("saves").join("000101 - Game100");
+        if !game100.is_dir() {
+            return;
+        }
+        let save = tsl_formats::save::Save::open(&game100).expect("open Game100");
+        let module = save.info.as_ref().expect("savenfo").last_module.to_ascii_lowercase();
+        let mut res = Resources::new(&game, Some(&module), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        res.mount_save(&save);
+        let mut area = Area::load(&mut res, &module, false).expect("area");
+        let spawn = crate::load_save_objects(&mut res, &mut area, &save).expect("load_save_objects").expect("spawn");
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        let mut sim = PlaySim::new_with_client(&game, Some(&game100), &module, &scene, play.instance, false).expect("sim");
+
+        let bao_id = sim.runner.server.party.creature_of_npc(1).expect("Bao-Dur in Game100");
+        let goto_id = sim.runner.server.party.creature_of_npc(3).expect("G0-T0 in Game100");
+        let bao_inst = *sim.instances.get(&bao_id).expect("Bao-Dur bound in initial scene");
+        let goto_inst = *sim.instances.get(&goto_id).expect("G0-T0 bound in initial scene");
+        assert!(!scene.instances[bao_inst].hidden && !scene.instances[goto_inst].hidden);
+
+        // 1. Same-area party swap while PAUSED: remove Bao-Dur (1) & G0-T0 (3), spawn T3-M4 (8) & Kreia (6).
+        let bao_pos = sim.runner.creature_of(bao_id).unwrap().data.object.position();
+        let goto_pos = sim.runner.creature_of(goto_id).unwrap().data.object.position();
+        assert!(sim.runner.remove_party_member(1, true));
+        assert!(sim.runner.remove_party_member(3, true));
+        let t3_id = sim.runner.spawn_available_npc(8, bao_pos, [1.0, 0.0, 0.0]);
+        let kreia_id = sim.runner.spawn_available_npc(6, goto_pos, [1.0, 0.0, 0.0]);
+        assert!(sim.runner.add_party_member(8, t3_id));
+        assert!(sim.runner.add_party_member(6, kreia_id));
+
+        assert!(sim.has_pending_creature_sync(&scene));
+        sim.sync_party_now(&mut scene, Some(&mut play));
+
+        assert!(scene.instances[bao_inst].hidden, "dismissed Bao-Dur 3D model must be hidden immediately while paused");
+        assert!(scene.instances[goto_inst].hidden, "dismissed G0-T0 3D model must be hidden immediately while paused");
+        let t3_inst = *sim.instances.get(&t3_id).expect("T3-M4 must spawn in Scene immediately");
+        let kreia_inst = *sim.instances.get(&kreia_id).expect("Kreia must spawn in Scene immediately");
+        assert!(!scene.instances[t3_inst].hidden);
+        assert!(!scene.instances[kreia_inst].hidden);
+        assert!(scene.instances[t3_inst].placed.template.eq_ignore_ascii_case("t3m4"), "got {}", scene.instances[t3_inst].placed.template);
+        assert!(scene.instances[kreia_inst].placed.template.eq_ignore_ascii_case("kreia"), "got {}", scene.instances[kreia_inst].placed.template);
+
+        // 2. Simulate post-transition `rematch` where `travel_to` spawned stale `traveller.party`
+        //    (Bao-Dur at slot 1 = bao_pos, G0-T0 at slot 2 = goto_pos) right on top of T3-M4 & Kreia!
+        let mut scene2 = Scene::build(&mut res, &area, 0.0);
+        let stale_bao = scene2.instances.iter().position(|i| i.attach.is_none() && i.placed.template.eq_ignore_ascii_case("baodur")).expect("stale Bao-Dur in scene2");
+        let stale_goto = scene2.instances.iter().position(|i| i.attach.is_none() && i.placed.template.eq_ignore_ascii_case("g0t0")).expect("stale G0-T0 in scene2");
+        scene2.instances[stale_bao].placed.position = bao_pos;
+        scene2.instances[stale_goto].placed.position = goto_pos;
+        sim.rematch(&scene2, play.instance);
+        // rematch MUST NOT bind T3-M4 -> stale Bao-Dur or Kreia -> stale G0-T0!
+        assert_ne!(sim.instances.get(&t3_id).copied(), Some(stale_bao), "rematch MUST NOT bind T3-M4 to Bao-Dur's 3D body!");
+        assert_ne!(sim.instances.get(&kreia_id).copied(), Some(stale_goto), "rematch MUST NOT bind Kreia to G0-T0's 3D body!");
+        sim.sync_party_now(&mut scene2, Some(&mut play));
+        assert!(scene2.instances[stale_bao].hidden, "stale Bao-Dur must be hidden after rematch+sync");
+        assert!(scene2.instances[stale_goto].hidden, "stale G0-T0 must be hidden after rematch+sync");
+        let t3_inst2 = *sim.instances.get(&t3_id).expect("T3-M4 spawned after rematch+sync");
+        let kreia_inst2 = *sim.instances.get(&kreia_id).expect("Kreia spawned after rematch+sync");
+        assert!(scene2.instances[t3_inst2].placed.template.eq_ignore_ascii_case("t3m4"));
+        assert!(scene2.instances[kreia_inst2].placed.template.eq_ignore_ascii_case("kreia"));
+        assert!(!scene2.instances[t3_inst2].hidden && !scene2.instances[kreia_inst2].hidden);
+    }
+
+    /// Regression test for #61/#62: in `--client messages` (`--play --scripts`) mode on `301NAR`
+    /// (`000101 - Game100`), `render_client.rs` MUST populate `Placed::template` from
+    /// `ServerPeek::template_resref(id)` at `'A'` creation time so `pr_rift_nar` resolves
+    /// `Placed::template == "pr_dist_rift"` (and `pr_holonet_term` -> `"pr_holonet_kiosk"`),
+    /// allowing `Gpu::sync_dynamic_redeemed_models` to mount `pr_dist_rift.glb` instead of falling
+    /// back to carrier `plc_comppnl`.
+    #[test]
+    fn messages_mode_resolves_server_template_resref_for_pr_dist_rift_and_phase_placeables() {
+        let Some(game) = install() else { return };
+        let game100 = game.join("saves").join("000101 - Game100");
+        if !game100.is_dir() {
+            return;
+        }
+        let save = tsl_formats::save::Save::open(&game100).expect("open Game100");
+        let module = save.info.as_ref().expect("savenfo").last_module.to_ascii_lowercase();
+        let mut res = Resources::new(&game, Some(&module), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        res.mount_save(&save);
+        let mut area = Area::load(&mut res, &module, false).expect("area");
+        let mut spawn = crate::load_save_objects(&mut res, &mut area, &save).expect("load_save_objects").expect("spawn");
+        area.leave_out_sent();
+        spawn.object = None;
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        // Enable expansion pack spawns on the simulation (matching `--redeemed-pack` live play).
+        let mut sim = PlaySim::new_with_client(&game, Some(&game100), &module, &scene, play.instance, true).expect("sim");
+        sim.pack_mounted = true;
+        sim.runner.server.classic_vanilla_only = false;
+        sim.ensure_phase_a();
+
+        // Confirm `pr_rift_nar` exists in server area with `template = "pr_dist_rift"` and `RunnerPeek` returns it!
+        let rift_id = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .and_then(|a| {
+                a.list.iter().find_map(|&oid| match a.get(oid) {
+                    Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"pr_rift_nar") => Some(oid.0),
+                    _ => None,
+                })
+            })
+            .expect("pr_rift_nar must spawn in 301nar via ensure_phase_a");
+        let peek = RunnerPeek::new(&sim.runner);
+        assert_eq!(
+            tsl_render::server_peek::ServerPeek::template_resref(&peek, rift_id).as_deref(),
+            Some("pr_dist_rift"),
+            "RunnerPeek::template_resref must return 'pr_dist_rift' for pr_rift_nar"
+        );
+
+        // Move PC near the SE Plaza Rift ([14.0, -25.0]) and pump `Messages` load_hold + frames so `'A'` arrives!
+        sim.load_hold(&mut scene, Some(&mut play));
+        let pc = sim.runner.server.party.controlled_creature();
+        sim.runner.set_position(pc, [14.0, -22.0, 9.665]);
+        for _ in 0..10 {
+            sim.client_frame(&mut scene, Some(&mut play), DT, false);
+            sim.frame(DT, &mut scene);
+            if sim.placeables.contains_key(&rift_id) {
+                break;
+            }
+        }
+        let inst_idx = *sim
+            .placeables
+            .get(&rift_id)
+            .expect("pr_rift_nar must arrive via Messages 'A' record and bind a Scene instance");
+        let inst = &scene.instances[inst_idx];
+        assert!(
+            inst.placed.template.eq_ignore_ascii_case("pr_dist_rift"),
+            "Messages mode MUST set Placed::template='pr_dist_rift' (got {:?}, model {:?})",
+            inst.placed.template,
+            inst.placed.model
+        );
+        assert!(inst.force_visible, "Force Rift should stay exempt from .vis culling");
+    }
+
+    /// Round 5 regression test: Peragus (`101per` / `dor_per01..04`) and Harbinger (`151har` /
+    /// `dor_har01..02`) door opening animations must commit walkmeshes promptly (`<= 0.80 s`, never
+    /// 3.25 s on `dor_har02`'s 5.0 s hold-tail clip!), and once committed open, their doorways must
+    /// be cleanly passable by player/companion radius (`0.6`) without false invisible walls!
+    #[test]
+    fn peragus_and_harbinger_doors_commit_promptly_and_never_block_when_open() {
+        let Some(game) = install() else { return };
+        let mut res = Resources::new(&game, Some("151har"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        for door_mdl in ["dor_har01", "dor_har02", "dor_per01", "dor_per02", "dor_per03", "dor_per04"] {
+            let Some(model) = res.model(door_mdl) else { continue };
+            let Some(anim) = model.animations.iter().find(|a| a.name.eq_ignore_ascii_case("opening1")) else { continue };
+            let motion_end = PlaySim::door_opening_motion_end_s(anim);
+            let event = anim.events.iter().find(|e| e.name.eq_ignore_ascii_case("door")).map(|e| e.time);
+            let wait_s = match event {
+                Some(ev) if ev > 0.0 => ev.min(motion_end.max(ev)).clamp(0.25, 1.25),
+                _ => (motion_end * 0.55).clamp(0.25, 0.80),
+            };
+            assert!(
+                wait_s <= 0.80,
+                "{door_mdl} opening1 (len={:.2}s, motion_end={motion_end:.2}s) must commit within 0.80s (got {wait_s:.2}s)",
+                anim.length
+            );
+        }
+
+        // Verify real Peragus (`101per`) and Harbinger (`151har`) doors become passable across their
+        // doorways when opened & committed, with zero false invisible walls on open vertical leaves!
+        for module in ["101per", "151har"] {
+            let Ok(mut server) = tsl_sim::server::Server::load_module(&game, module) else { continue };
+            let Some(area) = server.area.as_mut() else { continue };
+            let door_ids: Vec<(ObjectId, [f32; 3], [f32; 3])> = area
+                .list
+                .iter()
+                .filter_map(|&oid| {
+                    let Thing::Door(d) = area.get(oid)? else { return None };
+                    if d.open_state != tsl_sim::door::CLOSED {
+                        return None;
+                    }
+                    Some((oid, d.object.position(), d.object.orientation()))
+                })
+                .take(8)
+                .collect();
+            assert!(!door_ids.is_empty(), "{module} should contain closed doors");
+            let mut tested = 0usize;
+            for (oid, pos, ori) in door_ids {
+                let len = (ori[0] * ori[0] + ori[1] * ori[1]).sqrt();
+                if len < 1e-4 {
+                    continue;
+                }
+                let fwd = [ori[0] / len, ori[1] / len, 0.0];
+                let a = [pos[0] - fwd[0] * 1.6, pos[1] - fwd[1] * 1.6, pos[2]];
+                let b = [pos[0] + fwd[0] * 1.6, pos[1] + fwd[1] * 1.6, pos[2]];
+                // Closed door MUST block the walk through its center.
+                let closed_clear = tsl_walkmesh::Statics::walkmesh_clear(&*area, oid.0, a, b, pos[2] - 0.1, pos[2] + 2.0, 0.6, None).unwrap();
+                if closed_clear {
+                    continue;
+                }
+                // Open & commit the door -> straight passage MUST be clear!
+                area.open_door(oid, Some(a));
+                assert!(area.commit_door(oid), "{module} door {:#x} must commit open", oid.0);
+                let mut hit = tsl_walkmesh::WalkHitInfo::new();
+                let open_clear = tsl_walkmesh::Statics::walkmesh_clear(&*area, oid.0, a, b, pos[2] - 0.1, pos[2] + 2.0, 0.6, Some(&mut hit)).unwrap();
+                assert!(
+                    open_clear,
+                    "{module} opened door {:#x} at {pos:?} must be clear for radius 0.6 (hit={hit:?})",
+                    oid.0
+                );
+                tested += 1;
+            }
+            assert!(tested >= 1, "{module}: expected at least 1 closed->open door collision test");
+        }
+    }
+
+    /// Round 5 regression test (#116): in `107per` (turret minigame, `has_mini_game != 0`),
+    /// `redeemed_sim_snapshot` must NOT expose Sith Troopers to `RedeemedPlaytest` (so it never
+    /// sets `external_control = true`), `mirror_creatures` must clear stale `external_control`,
+    /// keep running troopers in `RUN` (`0x2714`) rather than skating in `PAUSE`, and cleanly
+    /// transition shot/killed troopers into `0x2716`/`0x2718` death animation without subsequent
+    /// `PAUSE` frames overwriting it!
+    #[test]
+    fn minigame_107per_troopers_excluded_from_redeemed_and_die_cleanly() {
+        let Some(game) = install() else { return };
+        let mut res = Resources::new(&game, Some("107per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        let area = Area::load(&mut res, "107per", true).expect("107per area");
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new_with_client(&game, None, "107per", &scene, None, false).expect("107per sim");
+        assert_ne!(sim.runner.server.area_header.has_mini_game, 0, "107per must have has_mini_game != 0");
+
+        // Advance load/initial frames so hangar Sith Troopers spawn and bind instances.
+        for _ in 0..10 {
+            sim.frame(DT, &mut scene);
+            scene.client_frame(DT);
+        }
+        // 1. `redeemed_sim_snapshot` must NEVER leak minigame hostiles/companions to RedeemedPlaytest!
+        if let Some(snap) = sim.redeemed_sim_snapshot(&scene) {
+            assert!(snap.hostiles.is_empty(), "107per minigame must not expose hostiles to RedeemedPlaytest");
+            assert!(!snap.pc_in_sim_combat);
+        }
+
+        // 2. Pick a bound living Sith Trooper instance in `107per`:
+        let Some((&trooper_id, &inst)) = sim.instances.iter().find(|&(&id, _)| {
+            id != sim.pc && !sim.runner.get_dead(id) && sim.runner.creature_of(id).is_some()
+        }) else {
+            return;
+        };
+        // Simulate stale `external_control = true` + stuck `PAUSE` request while server drives RUN (`0x2714`):
+        scene.set_external_control(inst, true);
+        sim.requested.insert(trooper_id, 0x2710);
+        {
+            let st = sim.runner.server.state_mut(trooper_id);
+            st.motion.animation = 0x2714;
+            st.motion.movement_state = 0;
+        }
+        sim.mirror_creatures(&mut scene, DT);
+        assert!(!scene.instances[inst].external_control, "minigame mirror_creatures must clear external_control");
+        assert_eq!(
+            sim.requested.get(&trooper_id).copied(),
+            Some(0x2714),
+            "running trooper must resume RUN (0x2714) instead of skating in PAUSE (0x2710)"
+        );
+
+        // 3. Kill the trooper (simulating turret bolt `k_sith_damage` lethal hit + ClearAllActions PAUSE):
+        if let Some(Thing::Creature(c)) = sim.runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(trooper_id))) {
+            c.data.object.current_hp = 0;
+            c.data.object.bonus_hp = 0;
+            c.data.object.animation = 0x2718;
+        }
+        sim.mirror_creatures(&mut scene, DT);
+        scene.client_frame(DT);
+        let after_kill = scene.client_last_server(inst);
+        assert!(
+            matches!(after_kill, Some(0x2716 | 0x2718 | 0x27ac)),
+            "killed 107per trooper must enter death animation cleanly (got {after_kill:?})"
+        );
+
+        // Next frame: server `ClearAllActions` sets `motion.animation = 0x2710` (PAUSE) -> MUST NOT overwrite death!
+        sim.runner.server.state_mut(trooper_id).motion.animation = 0x2710;
+        sim.mirror_creatures(&mut scene, DT);
+        scene.client_frame(DT);
+        assert!(
+            matches!(scene.client_last_server(inst), Some(0x2716 | 0x2718 | 0x27ac)),
+            "subsequent PAUSE motion frame must NEVER overwrite dead trooper's death animation!"
+        );
+    }
+
+    /// Round-7 `#277` regression test:
+    /// Whenever a party member or NPC translates during a cutscene/dialogue (even if `requested`
+    /// held stationary `PAUSE` `0x2710` or `TALK_NORMAL` `0x2736`), `mirror_creatures` MUST drive
+    /// `WALK` (`0x2712`) at walking speed and `RUN` (`0x2714`) at running speed (never skating in
+    /// `PAUSE`), and cleanly settle back to `PAUSE` (`0x2710`) once movement stops!
+    #[test]
+    fn cutscene_moving_companion_animates_walk_or_run_by_speed_and_settles_on_stop() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("604dan"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(area) = Area::load(&mut res, "604dan", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "604dan", &scene, None).expect("load 604dan sim");
+        sim.bootstrap_redeemed_party(&mut scene, Vec3::ZERO, 0.0);
+        const DT: f32 = 1.0 / 30.0;
+        for _ in 0..4 {
+            sim.frame(DT, &mut scene);
+            scene.client_frame(DT);
+        }
+        let Some(&comp_id) = sim.runner.server.party.creatures.iter().find(|&&id| id != sim.pc && sim.instances.contains_key(&id)) else {
+            return;
+        };
+        let inst = sim.instances[&comp_id];
+        let start_pos = sim.position(comp_id).expect("companion pos");
+
+        // Enter active dialogue/cutscene and seed stale `PAUSE` (0x2710) in `requested`:
+        sim.runner.server.dialogue.gui_state = 1;
+        sim.runner.server.dialogue.gui_owner = sim.pc;
+        sim.requested.insert(comp_id, 0x2710);
+        sim.runner.server.state_mut(comp_id).motion.movement_state = 1;
+        sim.mirror_creatures(&mut scene, DT);
+        scene.client_frame(DT);
+
+        // 1. Walk-speed translation (1.5 m/s -> 0.05 m per 1/30 s frame) MUST play WALK (0x2712), NOT skate in PAUSE!
+        let walk_pos = start_pos + Vec3::new(1.5 * DT, 0.0, 0.0);
+        sim.runner.set_position(comp_id, walk_pos.to_array());
+        sim.mirror_creatures(&mut scene, DT);
+        scene.client_frame(DT);
+        assert_eq!(
+            scene.client_last_server(inst),
+            Some(0x2712),
+            "cutscene walk-speed movement (1.5 m/s) must drive WALK (0x2712), not skate in PAUSE"
+        );
+
+        // 2. Run-speed translation (4.5 m/s -> 0.15 m per 1/30 s frame) MUST switch to RUN (0x2714)!
+        let run_pos = walk_pos + Vec3::new(4.5 * DT, 0.0, 0.0);
+        sim.runner.set_position(comp_id, run_pos.to_array());
+        sim.mirror_creatures(&mut scene, DT);
+        scene.client_frame(DT);
+        assert_eq!(
+            scene.client_last_server(inst),
+            Some(0x2714),
+            "cutscene run-speed movement (4.5 m/s) must drive RUN (0x2714)"
+        );
+
+        // 3. Stopping (0.0 m/s) MUST cleanly settle back to PAUSE (0x2710)!
+        sim.requested.insert(comp_id, 0x2714);
+        sim.mirror_creatures(&mut scene, DT);
+        scene.client_frame(DT);
+        assert_eq!(
+            scene.client_last_server(inst),
+            Some(0x2710),
+            "stopping after cutscene movement must cleanly settle back to PAUSE (0x2710)"
+        );
+    }
+
+    /// Round-7 `#278` regression test (leaving Czerka `209tel` -> `202tel`):
+    /// If an NPC stands within `0.5 m` of the player's arrival waypoint, `PlaySim::rematch` MUST
+    /// NEVER bind `self.pc` to that NPC's scene instance (which previously glued that NPC's 3D
+    /// model onto the player's body every frame in `mirror_creatures`!).
+    #[test]
+    fn rematch_never_glues_nearby_npc_onto_player_model() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("202tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(area) = Area::load(&mut res, "202tel", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "202tel", &scene, None).expect("load 202tel sim");
+        sim.bootstrap_redeemed_party(&mut scene, Vec3::ZERO, 0.0);
+
+        let pc_pos = sim.position(sim.pc).expect("PC pos in 202tel");
+        let (&npc_id, &npc_inst) = sim
+            .instances
+            .iter()
+            .find(|&(&id, &inst)| {
+                id != sim.pc
+                    && !sim.runner.server.party.creatures.contains(&id)
+                    && scene.instances.get(inst).is_some_and(|i| !i.hidden && i.attach.is_none())
+            })
+            .expect("202tel has a non-party NPC");
+
+        // Place that NPC just 0.15 m from the PC's arrival point (matching leaving Czerka `209tel`
+        // -> `202tel` right beside an NPC!) and run `rematch` with `pc_instance = sim.pc_instance`.
+        let stacked_npc_pos = pc_pos + Vec3::new(0.15, 0.0, 0.0);
+        sim.runner.set_position(npc_id, stacked_npc_pos.to_array());
+        scene.instances[npc_inst].placed.position = stacked_npc_pos.to_array();
+        scene.set_transform(npc_inst, stacked_npc_pos, 0.0);
+
+        sim.rematch(&scene, sim.pc_instance);
+
+        assert!(
+            !sim.instances.contains_key(&sim.pc),
+            "rematch MUST NEVER bind self.pc ({:#x}) to a nearby NPC's scene instance (got {:?})",
+            sim.pc,
+            sim.instances.get(&sim.pc)
+        );
+        assert_eq!(
+            sim.instances.get(&npc_id).copied(),
+            Some(npc_inst),
+            "nearby NPC must retain its own scene instance after rematch"
+        );
+
+        // Now move the PC 5 m away and tick `mirror_creatures`: the NPC MUST stay at its own spot,
+        // NOT teleport onto the player's model!
+        let moved_pc = pc_pos + Vec3::new(5.0, 0.0, 0.0);
+        sim.sync_player(moved_pc, 0.0);
+        sim.mirror_creatures(&mut scene, 1.0 / 30.0);
+        scene.client_frame(1.0 / 30.0);
+        let npc_render_pos = scene.instances[npc_inst].base.w_axis.truncate();
+        assert!(
+            (npc_render_pos - stacked_npc_pos).truncate().length() < 0.25,
+            "NPC must remain at its own position {stacked_npc_pos:?}, NOT glued onto PC at {moved_pc:?} (got {npc_render_pos:?})"
+        );
+    }
+
+    /// Round-8.1 `#320`/`#321` regression test on live retail `203tel`:
+    /// Every apartment complex entrance AND every ±60° / ±120° / ±30° / ±150° angled apartment
+    /// door in Complexes A, B, and C (`d_apartmentc1`, `adoor_intro`, `apartment_c2`,
+    /// `apartment_falt`, `door_a1`, `apartment_b1`, `door_meeting`) MUST be cleanly approachable
+    /// to `<= 0.62 m` (never blocked ~1.43 m away by rotated world AABBs!), MUST still block
+    /// walking through closed doors, and opened complex doors MUST allow unobstructed entry.
+    #[test]
+    fn round8_1_203tel_all_apartment_doors_approachable_and_passable() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("203tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(mut area) = Area::load(&mut res, "203tel", true) else { return };
+        let scene = Scene::build(&mut res, &area, 0.0);
+        let sim = PlaySim::new(&game, None, "203tel", &scene, None).expect("load 203tel sim");
+        let s_area = sim.runner.server.area.as_ref().expect("server area");
+
+        let closed_door_obbs = tsl_render::window::extract_closed_door_obbs(s_area);
+        let solid_plc = tsl_render::window::extract_solid_placeable_obstacles(s_area);
+        assert!(!closed_door_obbs.is_empty(), "203tel must extract closed door OBBs");
+
+        let walk_sim = area.sim.take().expect("walk sim");
+        let walker = tsl_walkmesh::Walker::new(tsl_render::player::PLAYER_ID, 0.4, 0.4, 1.6);
+        let world = tsl_render::player::World::Sim(Box::new(walk_sim));
+        let walk = world.walking(&walker);
+
+        let probes: &[(&str, Vec3, Vec3)] = &[
+            ("ComplexC", Vec3::new(55.93, -15.0, 0.0), Vec3::new(55.93, -20.20, 0.0)),
+            ("d_apartmentc1 (+60 deg)", Vec3::new(56.0, -30.0, 0.0), Vec3::new(62.34, -35.58, 0.0)),
+            ("apartment_c2 (0 deg)", Vec3::new(56.0, -30.0, 0.0), Vec3::new(56.01, -39.27, 0.0)),
+            ("adoor_intro (-60 deg)", Vec3::new(56.0, -30.0, 0.0), Vec3::new(49.60, -35.57, 0.0)),
+            ("ComplexA", Vec3::new(55.93, -6.0, 0.0), Vec3::new(55.93, -0.71, 0.0)),
+            ("apartment_falt (+120 deg)", Vec3::new(56.0, 8.0, 0.0), Vec3::new(62.25, 14.68, 0.0)),
+            ("door_a1 (-120 deg)", Vec3::new(56.0, 8.0, 0.0), Vec3::new(49.58, 14.58, 0.0)),
+            ("ComplexB", Vec3::new(74.0, -10.62, 0.0), Vec3::new(79.99, -10.62, 0.0)),
+            ("apartment_b1 (+150 deg)", Vec3::new(90.0, -10.6, 0.0), Vec3::new(95.31, -4.26, 0.0)),
+            ("door_meeting (+30 deg)", Vec3::new(90.0, -10.6, 0.0), Vec3::new(95.42, -16.93, 0.0)),
+        ];
+
+        for &(label, start, goal) in probes {
+            // 1. Vanilla StepScene approach stops flush at <= 0.65 m and never clips through!
+            let mut p = tsl_render::player::PlayerController::new(start, 0.0);
+            p.radius = 0.4;
+            let dir = (goal - start).truncate().normalize();
+            for _ in 0..80 {
+                let rem = (goal - p.pos).truncate();
+                if rem.length() < 0.15 {
+                    break;
+                }
+                let step = rem.clamp_length_max(0.15);
+                let target = Vec3::new(p.pos.x + step.x, p.pos.y + step.y, p.pos.z);
+                if tsl_render::step_scene::StepScene::new(&mut p, &walk, tsl_render::player::PLAYER_ID, [dir.x, dir.y, 0.0])
+                    .step(target.to_array())
+                    == tsl_render::step_scene::Stepped::Refused
+                {
+                    break;
+                }
+            }
+            let step_dist = (goal - p.pos).truncate().length();
+            assert!(
+                step_dist >= 0.45 && step_dist <= 0.68,
+                "StepScene approach to {label} must stop flush in 0.45..0.68 m (got {step_dist:.2} m)"
+            );
+
+            // 2. Redeemed oriented door + solid placeable clamp MUST also allow flush approach
+            //    (<= 0.62 m, NEVER 1.43 m!) while blocking crossing past the door leaf (>= 0.45 m)!
+            let mut cur = start;
+            for _ in 0..80 {
+                let rem = (goal - cur).truncate();
+                if rem.length() < 0.15 {
+                    break;
+                }
+                let step = rem.clamp_length_max(0.15);
+                let cand = Vec3::new(cur.x + step.x, cur.y + step.y, cur.z);
+                let next = crate::redeemed_playtest::clamp_xy_against_world_obstacles(
+                    cur,
+                    cand,
+                    0.4,
+                    &closed_door_obbs,
+                    &solid_plc,
+                );
+                if (next - cur).truncate().length() < 1e-4 {
+                    break;
+                }
+                cur = next;
+            }
+            let obb_dist = (goal - cur).truncate().length();
+            assert!(
+                obb_dist >= 0.45 && obb_dist <= 0.62,
+                "Redeemed ClosedDoorObb approach to {label} must stop flush in 0.45..0.62 m (got {obb_dist:.2} m)"
+            );
+        }
+
+        // 3. Opening Complex A / B / C doors (`open_state = 1` & `2`) allows walking straight through!
+        let tsl_render::player::World::Sim(mut walk_sim2) = world else { unreachable!() };
+        for open_st in [1u8, 2u8] {
+            for thing in walk_sim2.objects.values_mut() {
+                if let Thing::Door(d) = thing
+                    && (d.object.tag.eq_ignore_ascii_case(b"complexc")
+                        || d.object.tag.eq_ignore_ascii_case(b"complexa")
+                        || d.object.tag.eq_ignore_ascii_case(b"complexb"))
+                {
+                    d.open_state = open_st;
+                    d.current_open_state = open_st;
+                }
+            }
+            let w2 = tsl_render::player::World::Sim(walk_sim2);
+            let wk2 = w2.walking(&walker);
+            for (lbl, st, gl) in [
+                ("Through open ComplexC", Vec3::new(55.93, -17.0, 0.0), Vec3::new(55.93, -25.0, 0.0)),
+                ("Through open ComplexA", Vec3::new(55.93, -4.0, 0.0), Vec3::new(55.93, 4.0, 0.0)),
+                ("Through open ComplexB", Vec3::new(76.0, -10.62, 0.0), Vec3::new(84.0, -10.62, 0.0)),
+            ] {
+                let mut p = tsl_render::player::PlayerController::new(st, 0.0);
+                p.radius = 0.4;
+                let dir = (gl - st).truncate().normalize();
+                for _ in 0..80 {
+                    let rem = (gl - p.pos).truncate();
+                    if rem.length() < 0.15 {
+                        break;
+                    }
+                    let target = p.pos + Vec3::new(rem.clamp_length_max(0.15).x, rem.clamp_length_max(0.15).y, 0.0);
+                    if tsl_render::step_scene::StepScene::new(&mut p, &wk2, tsl_render::player::PLAYER_ID, [dir.x, dir.y, 0.0])
+                        .step(target.to_array())
+                        == tsl_render::step_scene::Stepped::Refused
+                    {
+                        break;
+                    }
+                }
+                let rem = (gl - p.pos).truncate().length();
+                assert!(rem < 0.25, "{lbl} (open_state={open_st}) must pass unimpeded (rem={rem:.2} m)");
+            }
+            walk_sim2 = match w2 {
+                tsl_render::player::World::Sim(b) => b,
+                _ => unreachable!(),
+            };
+        }
+    }
+
+    #[test]
+    fn round9_204tel_bachaani_plant_shield_tracks_local_boolean_36() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("204tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(area) = Area::load(&mut res, "204tel", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "204tel", &scene, None).expect("load 204tel sim");
+
+        let (&plant_id, &plant_inst) = sim
+            .placeables
+            .iter()
+            .find(|&(&id, _)| {
+                matches!(
+                    sim.runner.server.area.as_ref().and_then(|a| a.get(ObjectId(id))),
+                    Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"smug_plant")
+                )
+            })
+            .expect("204tel must have matched smug_plant (plant_tel002)");
+
+        // 1. Fresh load: local_boolean(36) == false -> shield UP ("close").
+        sim.sync_custom_placeable_overrides(&mut scene);
+        assert_eq!(
+            scene.requested_anim(plant_inst),
+            Some("close"),
+            "fresh 204tel smug_plant must keep its containment shield UP (\"close\")"
+        );
+
+        // 2. Run retail `a_clear_plant.ncs` (triggered by EITHER persuading `ith_plant` OR
+        //    slicing `plant_comp`): sets local_boolean(36) = true -> shield DOWN ("open").
+        let pc = sim.pc;
+        let mut obs = tsl_sim::script::Lenient::new(&sim.runner.scripts.defs);
+        assert_eq!(sim.runner.run_script(b"a_clear_plant", pc, &mut obs), Some(Ok(())));
+        let b36 = sim.runner.server.state(plant_id).is_some_and(|s| {
+            tsl_nwscript::commands::locals::value(
+                &s.locals,
+                36,
+                tsl_nwscript::commands::globals::Kind::Boolean,
+            ) != 0
+        });
+        assert!(b36, "retail a_clear_plant.ncs must set smug_plant local_boolean(36) = true");
+
+        sim.sync_custom_placeable_overrides(&mut scene);
+        assert_eq!(
+            scene.requested_anim(plant_inst),
+            Some("open"),
+            "lowering Bachaani shield via a_clear_plant must drive requested_anim = \"open\""
+        );
+
+        // 3. Resetting local_boolean(36) = false restores shield UP ("close") cleanly.
+        tsl_nwscript::commands::locals::set(
+            &mut sim.runner.server.state_mut(plant_id).locals,
+            36,
+            0,
+            tsl_nwscript::commands::globals::Kind::Boolean,
+        );
+        sim.sync_custom_placeable_overrides(&mut scene);
+        assert_eq!(
+            scene.requested_anim(plant_inst),
+            Some("close"),
+            "clearing local_boolean(36) must restore shield UP (\"close\")"
+        );
+    }
+
+    #[test]
+    fn round9_207tel_onderon_courier_spawns_renders_and_migrates_cleanly() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("207tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(area) = Area::load(&mut res, "207tel", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "207tel", &scene, None).expect("load 207tel sim");
+        sim.pack_mounted = true;
+        sim.runner.server.classic_vanilla_only = false;
+        sim.ensure_phase_a();
+        sim.sync_area_creatures(&mut scene);
+
+        let cid = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .and_then(|a| {
+                a.list.iter().find_map(|&oid| match a.get(oid) {
+                    Some(Thing::Creature(c))
+                        if c.data.object.tag.eq_ignore_ascii_case(tsl_sim::onderon_diplomat::TAG_OND_COURIER) =>
+                    {
+                        Some(oid.0)
+                    }
+                    _ => None,
+                })
+            })
+            .expect("pr_ond_courier must spawn into 207tel server area");
+
+        assert!(!sim.spawn_failed.contains(&cid), "pr_ond_courier must NEVER fail scene dressing");
+        let &inst = sim
+            .instances
+            .get(&cid)
+            .expect("pr_ond_courier must be spawned into Scene via sync_area_creatures");
+        assert!(
+            !scene.instances[inst].hidden,
+            "pr_ond_courier scene instance must be visible"
+        );
+        assert!(
+            scene.instances[inst].placed.model.eq_ignore_ascii_case("n_ondcomm1"),
+            "expected N_OndComM1 model, got {}",
+            scene.instances[inst].placed.model
+        );
+        assert_eq!(
+            tsl_sim::dialogue::display_name(&mut sim.runner, cid),
+            tsl_sim::onderon_diplomat::COURIER_DISPLAY_NAME,
+            "pr_ond_courier nameplate must clearly identify him as Vaklu Courier"
+        );
+        assert!(
+            crate::play_input::PlayInput::is_non_hostile_interactable(&sim, cid),
+            "pr_ond_courier must be non-hostile targetable & talkable"
+        );
+
+        // Legacy saved-area migration: old corner (14.50, -16.50) + old name "Daro Krell" -> new bay & nameplate!
+        if let Some(Thing::Creature(c)) = sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(cid)))
+        {
+            c.data.stats.first_name = tsl_world::loc::Loc {
+                strref: u32::MAX,
+                strings: vec![(0, b"Daro Krell".to_vec())],
+                fetched: false,
+            };
+            c.data.object.set_position([14.50f32, -16.50, 10.2005].map(f32::to_bits), false);
+        }
+        assert_eq!(tsl_sim::onderon_diplomat::ensure_module_hooks(&mut sim.runner), 0);
+        assert_eq!(
+            tsl_sim::dialogue::display_name(&mut sim.runner, cid),
+            tsl_sim::onderon_diplomat::COURIER_DISPLAY_NAME
+        );
+        let pos = sim.runner.creature_of(cid).unwrap().data.object.position();
+        let want = tsl_sim::onderon_diplomat::CANTINA_COURIER_POS;
+        assert!(
+            (pos[0] - want[0]).hypot(pos[1] - want[1]) < 0.05,
+            "legacy courier must migrate cleanly from old corner to {want:?}, got {pos:?}"
+        );
+    }
+
+    #[test]
+    fn high_fps_sub_millisecond_dt_accumulates_without_truncation() {
+        let server = Server::blank_for_test();
+        let runner = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+        let mut sim = PlaySim::for_test_runner(runner, INVALID, false);
+
+        // 2,000 frames at 2000 FPS (dt = 0.0005 s = 0.5 ms each) must total exactly 1,000 ms
+        // and 1,000,000 us with zero lost ticks (previously `(dt * 1000.0) as u32` truncated to 0!).
+        let mut total_ms = 0u32;
+        let mut total_us = 0u64;
+        for _ in 0..2000 {
+            total_ms += sim.accumulate_placeable_dt_ms(0.0005);
+            total_us += sim.accumulate_sim_dt_us(0.0005);
+        }
+        assert_eq!(total_ms, 1000, "2000 frames @ 0.5 ms must accumulate exact 1000 ms");
+        assert_eq!(total_us, 1_000_000, "2000 frames @ 500 us must accumulate exact 1,000,000 us");
+
+        // 400 frames at 400 FPS (dt = 0.0025 s = 2.5 ms each) must total exact 1,000 ms (no 20% loss!).
+        let mut total_400 = 0u32;
+        for _ in 0..400 {
+            total_400 += sim.accumulate_placeable_dt_ms(0.0025);
+        }
+        assert_eq!(total_400, 1000, "400 frames @ 2.5 ms must accumulate exact 1000 ms");
+    }
+
+    #[test]
+    fn round10_261tel_hk50_kills_materialize_polar_rift_snowscape_and_shadow_in_scene() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("261tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(area) = Area::load(&mut res, "261tel", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "261tel", &scene, None).expect("load 261tel sim");
+        sim.pack_mounted = true;
+        sim.runner.server.classic_vanilla_only = false;
+        sim.bootstrap_campaign_exile(&mut scene, Vec3::new(40.0, 22.0, 17.63), 0.0);
+        sim.ensure_phase_a();
+        sim.sync_area_placeables(&mut scene);
+
+        // 1. Collect all 3 HK-50s on 261tel — rift & snowscape MUST NOT spawn yet!
+        let hk50_ids: Vec<u32> = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .list
+            .iter()
+            .filter_map(|&oid| match sim.runner.server.area.as_ref()?.get(oid) {
+                Some(Thing::Creature(c)) if tsl_sim::polar_vision::is_hk50_creature(&c.data) => Some(oid.0),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hk50_ids.len(), 3, "261tel must have all 3 HK-50 assassins alive initially");
+        let find_plc = |s: &PlaySim, tag: &[u8]| -> Option<u32> {
+            s.runner.server.area.as_ref()?.list.iter().find_map(|&oid| match s.runner.server.area.as_ref()?.get(oid) {
+                Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tag) => Some(oid.0),
+                _ => None,
+            })
+        };
+        assert!(find_plc(&sim, tsl_sim::polar_vision::TAG_POLAR_RIFT).is_none(), "Rift must NOT spawn before HK-50s die");
+
+        // 2. Kill HK-50 #1 and #2 -> still NO rift!
+        for &hk in &hk50_ids[..2] {
+            if let Some(Thing::Creature(c)) = sim
+                .runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(hk)))
+            {
+                c.data.object.current_hp = 0;
+                c.data.current_hit_points_read = 0;
+            }
+            tsl_sim::polar_vision::on_creature_defeated(&mut sim.runner, hk);
+        }
+        assert!(find_plc(&sim, tsl_sim::polar_vision::TAG_POLAR_RIFT).is_none(), "Rift must NOT spawn while 3rd HK-50 lives");
+
+        // 3. Kill 3rd HK-50 -> rift & snowscape immediately spawn AND materialize in Scene via sync_area_placeables!
+        let last_hk = hk50_ids[2];
+        if let Some(Thing::Creature(c)) = sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(last_hk)))
+        {
+            c.data.object.current_hp = 0;
+            c.data.current_hit_points_read = 0;
+        }
+        tsl_sim::polar_vision::on_creature_defeated(&mut sim.runner, last_hk);
+        assert!(sim.sync_area_placeables(&mut scene), "sync_area_placeables must materialize pr_261_rift & pr_261_snow");
+
+        let rift_id = find_plc(&sim, tsl_sim::polar_vision::TAG_POLAR_RIFT).expect("pr_261_rift must spawn");
+        let snow_id = find_plc(&sim, tsl_sim::polar_vision::TAG_POLAR_SNOW).expect("pr_261_snow must spawn");
+        let rift_inst = *sim.placeables.get(&rift_id).expect("pr_261_rift must be in Scene");
+        let snow_inst = *sim.placeables.get(&snow_id).expect("pr_261_snow must be in Scene");
+        assert!(scene.instances[rift_inst].placed.template.eq_ignore_ascii_case("pr_dist_rift"));
+        assert!(scene.instances[rift_inst].force_visible, "pr_261_rift must be exempt from .vis culling");
+        assert!(scene.instances[snow_inst].placed.template.eq_ignore_ascii_case("pr_261_snow"));
+        assert!(scene.instances[snow_inst].force_visible, "pr_261_snow must be exempt from .vis culling");
+
+        // 4. Meditate -> enter Polar Vision -> pr_261_shadow materializes in Scene with exact shadow_apparition template & force_visible!
+        let shadow_id = tsl_sim::polar_vision::enter_polar_vision(&mut sim.runner).expect("enter_polar_vision must spawn pr_261_shadow");
+        assert!(sim.sync_area_creatures(&mut scene));
+        sim.mirror_creatures(&mut scene, 0.016);
+        let shadow_inst = *sim.instances.get(&shadow_id).expect("pr_261_shadow must materialize in Scene");
+        assert!(
+            scene.instances[shadow_inst].placed.template.eq_ignore_ascii_case("pr_261_shadow"),
+            "pr_261_shadow must carry exact template `pr_261_shadow` for pitch-black shader"
+        );
+        assert!(
+            scene.instances[shadow_inst].force_visible,
+            "pr_261_shadow at [400, 407, 120] must be exempt from .vis culling!"
+        );
+    }
+
+    #[test]
+    fn round10_207tel_bith_band_holds_instruments_and_plays_continuously() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("207tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(area) = Area::load(&mut res, "207tel", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "207tel", &scene, None).expect("load 207tel sim");
+
+        let expected: [(&str, &str); 3] = [
+            ("207tel_bith4", "w_blstrpstl_007"), // bithguitar
+            ("207tel_bith3", "w_blstrpstl_008"), // bithclarinet
+            ("207tel_bith1", "w_blstrpstl_009"), // bithtrombone
+        ];
+        let mut bith_ids: Vec<(String, u32, usize, &str)> = Vec::new();
+        {
+            let a = sim.runner.server.area.as_ref().expect("207tel area");
+            for &(tag, instr) in &expected {
+                let id = a
+                    .list
+                    .iter()
+                    .find_map(|&oid| {
+                        let c = a.creature(oid)?;
+                        c.data.object.tag.eq_ignore_ascii_case(tag.as_bytes()).then_some(oid.0)
+                    })
+                    .unwrap_or_else(|| panic!("missing Bith musician {tag}"));
+                let &inst = sim.instances.get(&id).unwrap_or_else(|| panic!("missing scene instance for {tag}"));
+                bith_ids.push((tag.to_string(), id, inst, instr));
+            }
+        }
+
+        // Step 15 full seconds at 60 FPS (900 frames, spanning 4+ ActionPlayAnimation(16, 1.0, 3.0) cycles).
+        let dt = 1.0f32 / 60.0;
+        let mut hand_min: [Vec3; 3] = [Vec3::splat(f32::MAX); 3];
+        let mut hand_max: [Vec3; 3] = [Vec3::splat(f32::MIN); 3];
+        let mut max_clock: [f32; 3] = [0.0; 3];
+        for step in 1..=900 {
+            sim.frame(dt, &mut scene);
+            scene.update(step as f32 * dt);
+            if step < 90 {
+                continue;
+            }
+            for (bi, (tag, id, inst, expected_instr)) in bith_ids.iter().enumerate() {
+                let st = sim.runner.server.state(*id).expect("bith state");
+                assert_eq!(
+                    st.motion.animation, 0x278a,
+                    "{tag} must remain in 0x278a (dance) at frame {step} (t={:.2}s)",
+                    step as f32 * dt
+                );
+                let body = &scene.instances[*inst];
+                assert!(!body.hidden, "{tag} body must stay visible");
+                assert!(
+                    body.animations.first().is_some_and(|a| a.eq_ignore_ascii_case("dance")),
+                    "{tag} scene animation must stay `dance` at frame {step}, got {:?}",
+                    body.animations
+                );
+                let cli = body.client.as_ref().expect("bith client animator");
+                assert_eq!(cli.anim.current, 0x278a, "{tag} client current anim must stay 0x278a at frame {step}");
+                assert_eq!(cli.anim.looping, 0x278a, "{tag} client looping anim must stay 0x278a at frame {step}");
+                assert!(!cli.anim.items_hidden, "{tag} must NEVER hide equipped instrument during dance");
+                max_clock[bi] = max_clock[bi].max(body.clock);
+
+                // Verify the visible instrument child (`w_blstrpstl_007..009`) is attached to `lhand`,
+                // has rendered mesh geometry, and stays posed cleanly in the musician's hand!
+                let lhand_node = body.model.find("lhand").expect("N_Bith lhand bone");
+                let instr_inst = scene
+                    .instances
+                    .iter()
+                    .enumerate()
+                    .find(|(_, ch)| {
+                        !ch.hidden
+                            && ch.attach == Some((*inst, lhand_node))
+                            && ch.placed.model.eq_ignore_ascii_case(expected_instr)
+                    })
+                    .map(|(ci, _)| ci)
+                    .unwrap_or_else(|| panic!("{tag} missing visible `{expected_instr}` on lhand at frame {step}"));
+                let mesh_count = scene.items.iter().filter(|it| it.instance == instr_inst).count();
+                assert!(mesh_count >= 1, "{tag} instrument `{expected_instr}` must have >= 1 renderable mesh");
+                let body_pos = body.base.w_axis.truncate();
+                let hand_world = (body.base * body.model_space[lhand_node]).w_axis.truncate();
+                let dist = (hand_world - body_pos).length();
+                assert!(
+                    dist > 0.4 && dist < 1.8 && hand_world.z > body_pos.z + 0.5,
+                    "{tag} instrument lhand pose out of sane range: body={body_pos:?}, hand={hand_world:?}, dist={dist:.2}"
+                );
+                hand_min[bi] = hand_min[bi].min(hand_world);
+                hand_max[bi] = hand_max[bi].max(hand_world);
+            }
+        }
+        for (bi, (tag, _, _, _)) in bith_ids.iter().enumerate() {
+            let span = (hand_max[bi] - hand_min[bi]).length();
+            assert!(
+                max_clock[bi] > 2.0 && span > 0.03,
+                "{tag} dance animation must actively advance & animate lhand (max_clock={:.2}s, hand_span={:.4}m)",
+                max_clock[bi],
+                span
+            );
+        }
+
+        // Also test save-load recovery in live PlaySim + Scene: simulate the broken `000001 - AUTOSAVE`
+        // state (orphaned `[PLAY_ANIMATION]` with NO `DO_COMMAND`, `animation_started=(0,0)`,
+        // `motion=10000`), reload via `queue_load_events`, and prove all 3 Bith musicians immediately
+        // recover and stay playing `"dance"` with visible instruments across 10 more seconds!
+        for (_, id, _, _) in &bith_ids {
+            let st = sim.runner.server.state_mut(*id);
+            st.actions
+                .nodes
+                .retain(|n| n.kind != tsl_nwscript::commands::actions::kind::DO_COMMAND);
+            st.actions.animation_started = (0, 0);
+            st.motion.animation = 10000;
+        }
+        sim.runner.server.load = tsl_sim::server::LoadKind::Save;
+        tsl_sim::load::queue_load_events(&mut sim.runner);
+        for step in 1..=600 {
+            sim.frame(dt, &mut scene);
+            scene.update(15.0 + step as f32 * dt);
+            for (tag, id, inst, expected_instr) in &bith_ids {
+                assert_eq!(
+                    sim.runner.server.state(*id).unwrap().motion.animation,
+                    0x278a,
+                    "post-recovery {tag} must stay in 0x278a at frame {step}"
+                );
+                let body = &scene.instances[*inst];
+                assert!(
+                    body.animations.first().is_some_and(|a| a.eq_ignore_ascii_case("dance")),
+                    "post-recovery {tag} must play `dance` immediately at frame {step}, got {:?}",
+                    body.animations
+                );
+                let lhand_node = body.model.find("lhand").unwrap();
+                assert!(
+                    scene.instances.iter().any(|ch| {
+                        !ch.hidden
+                            && ch.attach == Some((*inst, lhand_node))
+                            && ch.placed.model.eq_ignore_ascii_case(expected_instr)
+                    }),
+                    "post-recovery {tag} must keep visible `{expected_instr}` at frame {step}"
+                );
+            }
+        }
+    }
+
+    /// Round 10 `#491` Defect 3c adversarial regression test (caught on real user save `000020 - Game19`):
+    /// When a legacy `207tel` save already has `pr_tel_ring_rm` at `[28.5, -10.2, 10.20]` and
+    /// `pr_tel_ring_ex` at `[28.5, -15.8, 10.20]` in `Scene`, running `ensure_phase_a()` +
+    /// `rematch()` + `sync_area_placeables()` (in EITHER order!) MUST:
+    /// 1. Bind migrated placeables by exact `ObjectId` and move them cleanly via `scene.set_transform`
+    ///    to `[28.5, -2.5, 10.20]` & `[28.5, -10.35, 10.20]` with **EXACTLY 1** visible `pr_tel_ring_room`
+    ///    and **EXACTLY 1** visible `pr_tel_ring_ex` (**0** duplicate ghost rings at legacy coords!).
+    /// 2. Hide any purged/unmatched ghost placeables (e.g. legacy `pr_holonet_term`).
+    /// 3. Pass cleanly on the actual real user save `000020 - Game19` (read-only) if present!
+    #[test]
+    fn round10_legacy_207tel_ring_save_migration_moves_placeables_with_zero_ghost_duplicates() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("207tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(area) = Area::load(&mut res, "207tel", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "207tel", &scene, None).expect("load 207tel sim");
+        sim.pack_mounted = true;
+        sim.runner.server.classic_vanilla_only = false;
+        sim.ensure_phase_a();
+        sim.sync_area_placeables(&mut scene);
+
+        let find_plc = |s: &PlaySim, tag: &[u8]| -> u32 {
+            s.runner
+                .server
+                .area
+                .as_ref()
+                .unwrap()
+                .list
+                .iter()
+                .find_map(|&oid| match s.runner.server.area.as_ref()?.get(oid) {
+                    Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tag) => Some(oid.0),
+                    _ => None,
+                })
+                .expect("expected 207tel placeable")
+        };
+        let rm_id = find_plc(&sim, b"pr_tel_ring_rm");
+        let ex_id = find_plc(&sim, tsl_sim::phase_a::TAG_TEL_RING_EXIT);
+        let rm_inst = *sim.placeables.get(&rm_id).expect("rm in scene");
+        let ex_inst = *sim.placeables.get(&ex_id).expect("ex in scene");
+
+        // Inject a purged legacy ghost placeable (`pr_holonet_term`, absent from `area.objects`) into `Scene`!
+        let mut ghost_plc = match sim.runner.server.area.as_ref().unwrap().get(ObjectId(ex_id)) {
+            Some(Thing::Placeable(p)) => p.as_ref().clone(),
+            _ => unreachable!(),
+        };
+        ghost_plc.object.id = ObjectId(0x00ff_9999);
+        ghost_plc.object.tag = b"pr_holonet_term".to_vec();
+        ghost_plc.template = {
+            let mut t = [0u8; 16];
+            t[..15].copy_from_slice(b"pr_holonet_kios");
+            t
+        };
+        ghost_plc.object.set_position([25.0f32, -21.0, 10.20].map(f32::to_bits), true);
+        let ghost_inst = scene.add_sim_placeable(&ghost_plc).expect("add legacy ghost placeable");
+        scene.instances[ghost_inst].placed.template = "pr_holonet_kiosk".to_string();
+
+        let old_rm = [28.5f32, -10.2, 10.20];
+        let old_ex = [28.5f32, -15.8, 10.20];
+        let new_rm = Vec3::from(tsl_sim::phase_a::TEL_RING_CENTER);
+        let new_ex = Vec3::from(tsl_sim::phase_a::TEL_RING_EXIT_DOOR);
+
+        let verify_zero_ghosts = |sc: &Scene, label: &str| {
+            let visible_rooms: Vec<Vec3> = sc
+                .instances
+                .iter()
+                .filter(|i| !i.hidden && i.attach.is_none() && i.placed.template.eq_ignore_ascii_case("pr_tel_ring_room"))
+                .map(|i| Vec3::from(i.placed.position))
+                .collect();
+            assert_eq!(
+                visible_rooms.len(),
+                1,
+                "{label}: MUST have EXACTLY 1 visible pr_tel_ring_room (zero ghost duplicates!), got {visible_rooms:?}"
+            );
+            assert!(
+                visible_rooms[0].distance(new_rm) < 0.05,
+                "{label}: pr_tel_ring_room must be at {new_rm:?}, got {:?}",
+                visible_rooms[0]
+            );
+            assert!(
+                !visible_rooms.iter().any(|p| p.distance(Vec3::from(old_rm)) < 1.0),
+                "{label}: ZERO ghost pr_tel_ring_room allowed at legacy {old_rm:?}"
+            );
+
+            // Exit door (`pr_ring_door` north of the Cantina wall, y > -18.0) must be unique at `TEL_RING_EXIT_DOOR`!
+            let visible_exits: Vec<Vec3> = sc
+                .instances
+                .iter()
+                .filter(|i| {
+                    !i.hidden
+                        && i.attach.is_none()
+                        && i.placed.template.eq_ignore_ascii_case("pr_ring_door")
+                        && i.placed.position[1] > -18.0
+                })
+                .map(|i| Vec3::from(i.placed.position))
+                .collect();
+            assert_eq!(
+                visible_exits.len(),
+                1,
+                "{label}: MUST have EXACTLY 1 visible pr_tel_ring_ex north of Cantina wall (zero ghosts!), got {visible_exits:?}"
+            );
+            assert!(
+                visible_exits[0].distance(new_ex) < 0.05,
+                "{label}: pr_tel_ring_ex must be at {new_ex:?}, got {:?}",
+                visible_exits[0]
+            );
+            assert!(
+                !visible_exits.iter().any(|p| p.distance(Vec3::from(old_ex)) < 1.0),
+                "{label}: ZERO ghost pr_tel_ring_ex allowed at legacy {old_ex:?}"
+            );
+        };
+
+        // Path A: Server migrates BEFORE `rematch` (`ensure_phase_a` -> `rematch` -> `sync_area_placeables`).
+        sim.runner.set_position(rm_id, old_rm);
+        sim.runner.set_position(ex_id, old_ex);
+        scene.set_transform(rm_inst, Vec3::from(old_rm), 0.0);
+        scene.set_transform(ex_inst, Vec3::from(old_ex), 0.0);
+        sim.ensure_phase_a();
+        sim.rematch(&scene, sim.pc_instance);
+        sim.sync_area_placeables(&mut scene);
+        verify_zero_ghosts(&scene, "Path A (ensure_phase_a -> rematch -> sync)");
+        assert!(
+            scene.instances[ghost_inst].hidden,
+            "Path A: purged unmatched ghost placeable pr_holonet_term MUST be hidden!"
+        );
+
+        // Path B: `rematch` runs BEFORE `ensure_phase_a` (`PlaySim::new` order -> `sync_area_placeables`).
+        sim.runner.set_position(rm_id, old_rm);
+        sim.runner.set_position(ex_id, old_ex);
+        scene.set_transform(rm_inst, Vec3::from(old_rm), 0.0);
+        scene.set_transform(ex_inst, Vec3::from(old_ex), 0.0);
+        sim.rematch(&scene, sim.pc_instance);
+        sim.ensure_phase_a();
+        sim.sync_area_placeables(&mut scene);
+        verify_zero_ghosts(&scene, "Path B (rematch -> ensure_phase_a -> sync)");
+
+        // Path C: Real user save `000020 - Game19` (read-only) if present on disk!
+        let game19 = game.join("saves").join("000020 - Game19");
+        if game19.is_dir() {
+            let save = tsl_formats::save::Save::open(&game19).expect("open Game19");
+            let module = save.info.as_ref().expect("savenfo").last_module.to_ascii_lowercase();
+            if module == "207tel" {
+                let mut res19 = Resources::new(&game, Some(&module), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res19");
+                res19.mount_save(&save);
+                let mut area19 = Area::load(&mut res19, &module, false).expect("area19");
+                let spawn19 = crate::load_save_objects(&mut res19, &mut area19, &save).expect("load_save_objects").expect("spawn19");
+                let mut scene19 = Scene::build(&mut res19, &area19, 0.0);
+                let play19 = crate::play(&mut res19, &mut area19, &mut scene19, spawn19, crate::ini_camera(&game)).expect("play19");
+                let mut sim19 = PlaySim::new_with_client(&game, Some(&game19), &module, &scene19, play19.instance, false).expect("sim19");
+                sim19.pack_mounted = true;
+                sim19.runner.server.classic_vanilla_only = false;
+                sim19.ensure_phase_a();
+                sim19.rematch(&scene19, play19.instance);
+                sim19.sync_area_placeables(&mut scene19);
+                sim19.frame(1.0 / 30.0, &mut scene19);
+                verify_zero_ghosts(&scene19, "Path C (Real user save 000020 - Game19)");
+            }
+        }
     }
 }

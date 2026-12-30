@@ -310,9 +310,32 @@ impl FollowModeWorld for SimModes<'_, '_> {
     }
 
     /// CSWSArea::TestDirectLine(from, to, &radius, height, 0, hit) as the walker walks it, its report filled
-    /// (`direct_line`); the engine's code.
+    /// (`direct_line`); the engine's code. Fellow party members are ignored during follow-mode line checks
+    /// so two companions pass smoothly single-file through narrow Peragus/Harbinger doorways without
+    /// locking each other into 50-frame `OnBlocked` stalls (walls, closed doors, placeables, and non-party
+    /// creatures still block normally).
     fn test_direct_line(&mut self, from: Vec3, to: Vec3, radius: f32, height: f32, hit: Option<&mut WalkHitInfo>) -> Checked<i32> {
-        let walker = self.w.request_walker();
+        let mut walker = self.w.request_walker();
+        walker.radius = radius;
+        walker.height = height;
+        let my_id = self.w.id;
+        let others: Vec<u32> = self
+            .w
+            .runner
+            .server
+            .party
+            .client_slots
+            .iter()
+            .copied()
+            .filter(|&cid| cid != my_id && cid != tsl_nwscript::commands::INVALID)
+            .take(2)
+            .collect();
+        if let Some(&a) = others.first() {
+            walker.ignore[0] = a;
+        }
+        if let Some(&b) = others.get(1) {
+            walker.ignore[1] = b;
+        }
         let area = self.w.runner.server.area.as_ref().ok_or(Bad)?;
         let mut scratch = WalkHitInfo::new();
         let report = hit.unwrap_or(&mut scratch);

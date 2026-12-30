@@ -13,6 +13,7 @@ Lucasfilm Ltd., The Walt Disney Company, Obsidian Entertainment, Inc., BioWare (
 To run `Project Redemption`, you must supply your own lawfully acquired *Star Wars: Knights of the Old Republic II — The Sith Lords* installation and data files.
 
 - **Read-in-place data access:** `Project Redemption` reads your installed game data files (`chitin.key`, BIF archives, `dialog.tlk`, modules, textures, audio, and movies) where they reside without opening `swkotor2.exe` and without modifying, relocating, or extracting game files. User configuration and save data live in a separate user data directory. It never circumvents DRM or authentication systems.
+- **External showcase media:** Gameplay trailers, short clips, and screenshots published on external platforms (such as YouTube, ModDB, Discord, X, or GitHub Releases/Discussions) are captured from a maintainer's lawfully owned installation strictly for interoperability demonstration, technical documentation, and commentary under nominative/fair use. Retail game screenshots, footage, and audio are never committed to this git repository or bundled inside release downloads.
 - **No piracy or leaks:** Never link to, request, or submit unauthorized copies, pirated archives, leaked source code, leaked builds, or proprietary SDKs in issues, discussions, or pull requests. Maintainers will promptly remove prohibited material and purge it from this repository where practicable.
 
 ## 3. Provenance Statement

@@ -85,9 +85,12 @@ impl Tables {
 
     fn item(&self, base: Option<u32>) -> Option<ItemSound> {
         let b = base?;
+        let raw_mat = int(&self.baseitems, b as usize, "weaponmattype")
+            .unwrap_or(0)
+            .clamp(0, 255) as u32;
         Some(ItemSound {
             base_item: b,
-            weapon_mat_type: int(&self.baseitems, b as usize, "weaponmattype").unwrap_or(0).clamp(0, 255) as u32,
+            weapon_mat_type: combat::effective_weapon_mat_type(b, raw_mat),
             armor_type: self.baseitems.as_ref().and_then(|t| t.get(b as usize, "armortype")).map(str::to_string).unwrap_or_default(),
         })
     }
@@ -146,7 +149,10 @@ impl Tables {
             | Call::VoiceSlider(_)
             | Call::EffectsSlider(_)
             | Call::SyncSoundObjects(_)
-            | Call::AudioSliders { .. } => None,
+            | Call::AudioSliders { .. }
+            | Call::CustomMusic(_)
+            | Call::CustomChatter(_)
+            | Call::CutsceneSilence => None,
         }
     }
 
@@ -154,8 +160,10 @@ impl Tables {
     fn hit(&self, h: &Hit, w: &World) -> Option<Action> {
         let ca = w.audio.get(&h.attacker)?;
         let natural = self.sound_app_type(ca.appearance).and_then(|r| int(&self.appearance_sounds, r, "weapon")).unwrap_or(0);
-        let hand = combat::hit_hand(h.attack_kind, h.weapon_class).and_then(|slot| if slot == 0x10 { ca.right } else { ca.left });
-        let row = combat::hit_row(natural, self.item(hand).as_ref());
+        let right = self.item(ca.right);
+        let left = self.item(ca.left);
+        let hand_item = combat::hit_item(h.attack_kind, h.weapon_class, right.as_ref(), left.as_ref());
+        let row = combat::hit_row(natural, hand_item);
         let one = if h.parry {
             self.weapon.parry(row, h.digit)
         } else if h.target_kind == ObjectKind::Creature {
@@ -271,5 +279,140 @@ mod tests {
         let w = World { audio: &audio, position: &position, player: 0 };
         let c = Call::Bolt { sound: "w_blast".into(), at: [0.0, 0.0, 1.0], group: 15 };
         assert_eq!(t.resolve(&c, &w), Some(Action::OneShot { sound: "w_blast".into(), group: 15, at: [0.0, 0.0, 1.0], pitch_variance: 0.0 }));
+    }
+
+    #[test]
+    fn all_three_lightsaber_base_items_resolve_to_lightsaber_sfx_never_melee() {
+        let mut ws = TwoDA::new(vec![
+            "label".into(),
+            "pitchoffset".into(),
+            "leather0".into(),
+            "leather1".into(),
+            "parry0".into(),
+            "parry1".into(),
+            "swingshort0".into(),
+            "swinglong0".into(),
+            "swingtwirl0".into(),
+        ]);
+        ws.push_row(
+            "0",
+            vec![
+                "Unarmed".into(),
+                "0.0".into(),
+                "cb_ht_unarmleth1".into(),
+                "cb_ht_unarmleth2".into(),
+                "cb_pa_unarm1".into(),
+                "cb_pa_unarm2".into(),
+                "cb_sw_unarmed1".into(),
+                "cb_sw_unarmed1".into(),
+                "cb_sw_unarmed1".into(),
+            ],
+        );
+        ws.push_row(
+            "1",
+            vec![
+                "Lightsaber".into(),
+                "0.0".into(),
+                "cb_ls_hitsoft1".into(),
+                "cb_ls_hithard1".into(),
+                "cb_pa_saber1".into(),
+                "cb_pa_saber1".into(),
+                "cb_ls_swingshrt1".into(),
+                "cb_ls_swinglong1".into(),
+                "cb_ls_twirl1".into(),
+            ],
+        );
+        ws.push_row(
+            "2",
+            vec![
+                "Blade".into(),
+                "0.0".into(),
+                "cb_ht_bladeleth1".into(),
+                "cb_ht_bladeleth2".into(),
+                "cb_pa_blade1".into(),
+                "cb_pa_blade2".into(),
+                "cb_sw_blade1".into(),
+                "cb_sw_blade1".into(),
+                "cb_sw_blade1".into(),
+            ],
+        );
+        let mut bi = TwoDA::new(vec!["label".into(), "weaponmattype".into(), "armortype".into()]);
+        for r in 0..=10 {
+            let (label, mat) = match r {
+                1 => ("Vibrosword", "2"),
+                8 => ("Lightsaber", "1"),
+                9 => ("Double_Bladed_Lightsaber", "1"),
+                10 => ("Short_Lightsaber", "1"),
+                _ => ("Other", "0"),
+            };
+            bi.push_row(&r.to_string(), vec![label.into(), mat.into(), "****".into()]);
+        }
+        let mut t = Tables::default();
+        t.weapon = WeaponSounds::from_2da(ws);
+        t.baseitems = Some(bi);
+        let position = |_: u32| Some([0.0, 0.0, 0.0]);
+
+        for base_item in [
+            combat::BASE_ITEM_LIGHTSABER,
+            combat::BASE_ITEM_DOUBLE_LIGHTSABER,
+            combat::BASE_ITEM_SHORT_LIGHTSABER,
+        ] {
+            let mut audio = HashMap::new();
+            audio.insert(7u32, CreatureAudio { right: Some(base_item), left: None, ..Default::default() });
+            audio.insert(9u32, CreatureAudio::default());
+            let w = World { audio: &audio, position: &position, player: 7 };
+
+            for ev in ["SwingShort", "SwingLong", "SwingTwirl"] {
+                let Some(Action::OneShot { sound, .. }) =
+                    t.resolve(&Call::Swing { object: 7, event: ev, digit: 0 }, &w)
+                else {
+                    panic!("base_item={base_item} {ev} did not resolve");
+                };
+                assert!(sound.starts_with("cb_ls_"), "base_item={base_item} {ev} got non-saber {sound}");
+            }
+
+            // Primary strike (kind 1), off-end strike (kind 2 with weapon_class=2 or 3), and parry!
+            for (kind, wc, parry) in [(1, 2, false), (1, 3, false), (2, 3, false), (1, 2, true), (2, 3, true)] {
+                let hit = Call::Hit(Hit {
+                    attacker: 7,
+                    target: 9,
+                    target_kind: ObjectKind::Creature,
+                    attack_kind: kind,
+                    weapon_class: wc,
+                    parry,
+                    digit: 0,
+                    force_shield: false,
+                });
+                let Some(Action::OneShot { sound, .. }) = t.resolve(&hit, &w) else {
+                    panic!("base_item={base_item} hit kind={kind} wc={wc} parry={parry} did not resolve");
+                };
+                if parry {
+                    assert!(sound.starts_with("cb_pa_saber"), "base_item={base_item} parry got {sound}");
+                } else {
+                    assert!(sound.starts_with("cb_ls_"), "base_item={base_item} hit got {sound}");
+                }
+            }
+        }
+        // Double-bladed saber off-end strike (`attack_kind = 2`, `weapon_class = 2`, `left = None`) must still play saber SFX!
+        let mut audio = HashMap::new();
+        audio.insert(7u32, CreatureAudio { right: Some(combat::BASE_ITEM_DOUBLE_LIGHTSABER), left: None, ..Default::default() });
+        audio.insert(9u32, CreatureAudio::default());
+        let w = World { audio: &audio, position: &position, player: 7 };
+        let Some(Action::OneShot { sound, .. }) = t.resolve(
+            &Call::Hit(Hit {
+                attacker: 7,
+                target: 9,
+                target_kind: ObjectKind::Creature,
+                attack_kind: 2,
+                weapon_class: 2,
+                parry: false,
+                digit: 1,
+                force_shield: false,
+            }),
+            &w,
+        ) else {
+            panic!("double-bladed off-end hit did not resolve");
+        };
+        assert_eq!(sound, "cb_ls_hithard1");
     }
 }

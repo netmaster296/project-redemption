@@ -359,6 +359,9 @@ impl AmbientSound {
     /// every frame (CSWCArea::Update): music that has stopped comes back after the
     /// area's MusicDelay (the battle music after a second), the ambience at once.
     pub fn update(&mut self, sys: &mut SoundSystem) {
+        if sys.pause.top() == crate::pause::kind::MOVIE_OR_LOAD || sys.pause.window_inactive {
+            return;
+        }
         if !sys.stream_playing(self.music) {
             if self.wait_ms == 0 {
                 if self.props.music_on || self.props.battle_on {

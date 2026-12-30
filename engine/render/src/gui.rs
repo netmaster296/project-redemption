@@ -935,6 +935,9 @@ impl Gui {
         }
         if let Kind::Trade(t) = &mut self.kind {
             t.frame(&mut self.world, dt)?;
+            if t.trade.take_malachor_echo_event() {
+                println!("gui: Malachor V Force Echo event triggered (launch via --play to run Bink32 flashback + interactive bridge cutscene)");
+            }
             self.done = !t.trade.is_open();
         }
         if let Kind::Pazaak(p) = &mut self.kind {
@@ -2382,12 +2385,28 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @loc
 ";
 
 /// A run of quads with one texture and one clip rectangle.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Batch {
     texture: String,
     clip: Option<[i32; 4]>,
     first: u32,
     count: u32,
 }
+
+/// Cached exact tessellation output for a self-contained widget chunk (either at depth 0 or
+/// directly inside an open panel viewport). Stored in a fixed-size 256-slot direct-mapped table
+/// so rotating widgets (minimap arrow) never cause unbounded growth or mass-eviction GC spikes.
+struct CachedTessChunk {
+    key: u64,
+    width: u32,
+    height: u32,
+    parent_vp: Option<Draw>,
+    draws: Vec<Draw>,
+    vertices: Vec<Vertex>,
+    batches: Vec<Batch>,
+}
+
+const TESS_CACHE_SETS: usize = 2048;
 
 pub(crate) struct Renderer {
     device: wgpu::Device,
@@ -2404,6 +2423,17 @@ pub(crate) struct Renderer {
     white: wgpu::BindGroup,
     /// Persistent GUI quad vertex buffer (grown on demand instead of re-created every frame).
     quad_buffer: Option<(wgpu::Buffer, usize)>,
+    /// Fixed-size 2-way set-associative (2048 x 2 = 4096 slots) widget tessellation cache:
+    /// holds all ~265 HUD widgets simultaneously with near-zero hash collisions and zero GC spikes.
+    tess_cache: Vec<[Option<CachedTessChunk>; 2]>,
+    /// Reusable per-frame vertex & batch assembly buffers.
+    tess_vertices: Vec<Vertex>,
+    tess_batches: Vec<Batch>,
+    /// Whole-frame fast-path cache when `(width, height, draws)` is unchanged across frames.
+    last_tess_key: (u32, u32, u64),
+    last_tess_draws: Vec<Draw>,
+    /// Frame counter for `PR_PROFILE_WALK=1` diagnostics.
+    draw_frame_count: u64,
 }
 
 impl Renderer {
@@ -2519,7 +2549,25 @@ impl Renderer {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) }],
         });
         let white = Self::upload(&device, &queue, &texture_layout, 1, 1, &[255; 4]);
-        Renderer { device, queue, pipeline, additive, globals, screen, texture_layout, textures: HashMap::new(), versions: HashMap::new(), white, quad_buffer: None }
+        Renderer {
+            device,
+            queue,
+            pipeline,
+            additive,
+            globals,
+            screen,
+            texture_layout,
+            textures: HashMap::new(),
+            versions: HashMap::new(),
+            white,
+            quad_buffer: None,
+            tess_cache: (0..TESS_CACHE_SETS).map(|_| [None, None]).collect(),
+            tess_vertices: Vec::new(),
+            tess_batches: Vec::new(),
+            last_tess_key: (0, 0, 0),
+            last_tess_draws: Vec::new(),
+            draw_frame_count: 0,
+        }
     }
 
     fn upload(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, width: u32, height: u32, rgba: &[u8]) -> wgpu::BindGroup {
@@ -2563,6 +2611,128 @@ impl Renderer {
         self.textures.get(name).and_then(Option::as_ref)
     }
 
+    /// Pre-uploads all textures referenced by `draws` and allocates the initial quad vertex buffer
+    /// during startup/load so frame 0 renders without lazy texture decode or buffer creation stalls.
+    pub(crate) fn prewarm_textures(&mut self, host: &mut ResHost, draws: &[Draw], gui: (u32, u32)) {
+        let (width, height) = (gui.0.max(1), gui.1.max(1));
+        self.tessellate_into_scratch(host, draws, (width, height), true);
+        let batches = std::mem::take(&mut self.tess_batches);
+        for b in &batches {
+            if !b.texture.is_empty() {
+                self.texture(host, &b.texture);
+            }
+        }
+        let needed = self.tess_vertices.len().max(256);
+        self.tess_batches = batches;
+        if self.quad_buffer.as_ref().is_none_or(|(_, cap)| *cap < needed) {
+            let cap = needed.next_power_of_two();
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("gui quads"),
+                size: (cap * size_of::<Vertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.quad_buffer = Some((buffer, cap));
+        }
+    }
+
+    /// Populates `self.tess_vertices` and `self.tess_batches` for `(draws, (width, height))`
+    /// using an exact viewport-aware 2-way associative widget cache. All missing chunks in a
+    /// frame share a SINGLE lazily created `DrawWorld` so font TXIs, virtual pages, and texture
+    /// handles are only initialized once per frame even when ~25 HUD widgets move simultaneously.
+    fn tessellate_into_scratch(&mut self, host: &mut ResHost, draws: &[Draw], (width, height): (u32, u32), force_populate: bool) -> (usize, usize, usize) {
+        let has_live_pic = !host.picture_versions.is_empty() && draws_have_live_picture(draws);
+        let full_hash = if !has_live_pic { hash_draws(width, height, None, draws) } else { 0 };
+        if !force_populate
+            && !has_live_pic
+            && self.last_tess_key == (width, height, full_hash)
+            && self.last_tess_draws.as_slice() == draws
+        {
+            return (1, 1, 0);
+        }
+        self.tess_vertices.clear();
+        self.tess_batches.clear();
+        let mut total_chunks = 0usize;
+        let mut hits = 0usize;
+        let mut misses = 0usize;
+        let (parent_vps, chunks) = split_widget_chunks(draws, width, height);
+        // Lazily create ONE `DrawWorld` shared across every cache miss in this frame so moving
+        // widgets (target reticle, minimap arrow) never pay repeated `DrawWorld::new` / font-TXI costs.
+        let mut shared_world: Option<tsl_gui::drawworld::DrawWorld<'_>> = None;
+        for (parent_vp_idx, chunk) in chunks {
+            total_chunks += 1;
+            let parent_vp = parent_vp_idx.map(|idx| &parent_vps[idx]);
+            let chunk_live = has_live_pic && draws_have_live_picture(chunk);
+            if !chunk_live {
+                let key = hash_draws(width, height, parent_vp, chunk);
+                let set_idx = (key as usize) & (TESS_CACHE_SETS - 1);
+                let set = &mut self.tess_cache[set_idx];
+                let hit_way = if set[0].as_ref().is_some_and(|h| {
+                    h.key == key && h.width == width && h.height == height && h.parent_vp.as_ref() == parent_vp && h.draws.as_slice() == chunk
+                }) {
+                    Some(0)
+                } else if set[1].as_ref().is_some_and(|h| {
+                    h.key == key && h.width == width && h.height == height && h.parent_vp.as_ref() == parent_vp && h.draws.as_slice() == chunk
+                }) {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(way) = hit_way {
+                    if way == 1 {
+                        set.swap(0, 1);
+                    }
+                    if let Some(hit) = set[0].as_ref() {
+                        append_tess_chunk(&mut self.tess_vertices, &mut self.tess_batches, &hit.vertices, &hit.batches);
+                    }
+                    hits += 1;
+                    continue;
+                }
+                misses += 1;
+                if shared_world.is_none() {
+                    shared_world = tsl_gui::drawworld::DrawWorld::new(host, width as i32, height as i32).ok();
+                }
+                let (verts, batches) = if let Some(w) = shared_world.as_mut() {
+                    tessellate_with_world(w, parent_vp, chunk, (width, height))
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                append_tess_chunk(&mut self.tess_vertices, &mut self.tess_batches, &verts, &batches);
+                let set = &mut self.tess_cache[set_idx];
+                set[1] = set[0].take();
+                set[0] = Some(CachedTessChunk {
+                    key,
+                    width,
+                    height,
+                    parent_vp: parent_vp.cloned(),
+                    draws: chunk.to_vec(),
+                    vertices: verts,
+                    batches,
+                });
+            } else {
+                misses += 1;
+                if shared_world.is_none() {
+                    shared_world = tsl_gui::drawworld::DrawWorld::new(host, width as i32, height as i32).ok();
+                }
+                let (verts, batches) = if let Some(w) = shared_world.as_mut() {
+                    tessellate_with_world(w, parent_vp, chunk, (width, height))
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                append_tess_chunk(&mut self.tess_vertices, &mut self.tess_batches, &verts, &batches);
+            }
+        }
+        if !has_live_pic {
+            self.last_tess_key = (width, height, full_hash);
+            self.last_tess_draws.clear();
+            self.last_tess_draws.extend_from_slice(draws);
+        } else {
+            self.last_tess_key = (0, 0, 0);
+            self.last_tess_draws.clear();
+        }
+        (total_chunks, hits, misses)
+    }
+
     /// Draws the GUI (`gui` pixels, scaled onto a `size` target) over what `target` holds
     /// (or onto black with `clear`), each pixel raised to `gamma` as the game's brightness
     /// pass raises the whole frame, GUI included.
@@ -2586,7 +2756,16 @@ impl Renderer {
         gamma: f32,
     ) {
         let (width, height) = (gui.0.max(1), gui.1.max(1));
-        let (mut vertices, mut batches) = tessellate(host, draws, (width, height));
+        self.draw_frame_count += 1;
+        static WALK_PROF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let prof = *WALK_PROF.get_or_init(|| std::env::var("PR_PROFILE_WALK").is_ok_and(|v| !v.is_empty() && v != "0"));
+        let t0 = prof.then(std::time::Instant::now);
+        let (n_chunks, n_hits, n_misses) = self.tessellate_into_scratch(host, draws, (width, height), false);
+        let t1 = prof.then(std::time::Instant::now);
+        let mut vertices = std::mem::take(&mut self.tess_vertices);
+        let mut batches = std::mem::take(&mut self.tess_batches);
+        let base_verts_len = vertices.len();
+        let base_batches_len = batches.len();
         if !extra_verts.is_empty() {
             let first = vertices.len() as u32;
             vertices.extend_from_slice(extra_verts);
@@ -2674,7 +2853,254 @@ impl Renderer {
             }
         }
         self.queue.submit([encoder.finish()]);
+        if let (Some(t0), Some(t1)) = (t0, t1) {
+            let f = self.draw_frame_count;
+            let tess_ms = (t1 - t0).as_secs_f64() * 1000.0;
+            let gpu_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            if matches!(f, 5 | 50 | 100 | 200 | 300) {
+                eprintln!(
+                    "    [gui-draw f={f:03}] tess={tess_ms:.2}ms gpu={gpu_ms:.2}ms | draws={} chunks={n_chunks} hits={n_hits} miss={n_misses} verts={} batches={}",
+                    draws.len(),
+                    vertices.len(),
+                    batches.len(),
+                );
+            }
+        }
+        // Restore base cached buffers (without temporary `extra_verts`) so whole-frame cache hits stay exact.
+        vertices.truncate(base_verts_len);
+        batches.truncate(base_batches_len);
+        self.tess_vertices = vertices;
+        self.tess_batches = batches;
     }
+}
+
+/// Returns `true` if any image draw in `draws` names a runtime live-picture (`:` separator).
+fn draws_have_live_picture(draws: &[Draw]) -> bool {
+    draws.iter().any(|d| match d {
+        Draw::Image { name, .. } | Draw::Buffered { name, .. } => name.contains(&b':'),
+        _ => false,
+    })
+}
+
+/// Splits a frame's draw list into self-contained widget chunks at depth 0, and ALSO splits the
+/// direct children inside a visible depth-0 panel `Viewport` (like `mipc28x6`) so static HUD
+/// widgets stay cached while dynamic children (rotating minimap arrow) re-tessellate alone.
+/// Returns `(parent_vps, chunks)` where each chunk stores only an `Option<usize>` index into
+/// `parent_vps` (eliminating hundreds of per-frame `Draw::Viewport` clones).
+fn split_widget_chunks(draws: &[Draw], width: u32, height: u32) -> (Vec<Draw>, Vec<(Option<usize>, &[Draw])>) {
+    let mut parent_vps: Vec<Draw> = Vec::with_capacity(4);
+    let mut out: Vec<(Option<usize>, &[Draw])> = Vec::with_capacity(draws.len().min(300));
+    let mut i = 0usize;
+    let n = draws.len();
+    while i < n {
+        if let Draw::Viewport { x, y, w, h, color, alpha } = &draws[i] {
+            // Find matching CloseViewport for this depth-0 viewport.
+            let mut depth = 1i32;
+            let mut j = i + 1;
+            while j < n && depth > 0 {
+                match &draws[j] {
+                    Draw::Viewport { .. } => depth += 1,
+                    Draw::CloseViewport => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+                j += 1;
+            }
+            // Only split inside a balanced, non-clipped visible root viewport that has children.
+            let valid_root = depth == 0
+                && j > i + 1
+                && *w > 0
+                && *h > 0
+                && *x >= 0
+                && *y >= 0
+                && *x + *w <= width as i32
+                && *y + *h <= height as i32;
+            if valid_root {
+                let has_fill = *color != [-1.0, -1.0, -1.0]
+                    && (*color == [-2.0, -2.0, -2.0] || (*alpha * 255.0).round() as i32 > 0);
+                if has_fill {
+                    let fill_idx = parent_vps.len();
+                    parent_vps.push(draws[i].clone());
+                    out.push((Some(fill_idx), &[]));
+                }
+                let is_identity = *x == 0 && *y == 0 && *w == width as i32 && *h == height as i32 && *alpha == 1.0;
+                let parent_idx = if is_identity {
+                    None
+                } else {
+                    let idx = parent_vps.len();
+                    parent_vps.push(Draw::Viewport {
+                        x: *x,
+                        y: *y,
+                        w: *w,
+                        h: *h,
+                        color: [-1.0, -1.0, -1.0],
+                        alpha: *alpha,
+                    });
+                    Some(idx)
+                };
+                // Partition children [i+1 .. j] at child depth == 0 & outside Buffered..Flush.
+                let mut start = i + 1;
+                let mut child_depth = 0i32;
+                let mut in_buf = false;
+                for k in (i + 1)..j {
+                    match &draws[k] {
+                        Draw::Viewport { .. } => child_depth += 1,
+                        Draw::CloseViewport => child_depth = (child_depth - 1).max(0),
+                        Draw::Buffered { .. } => in_buf = true,
+                        Draw::Flush { .. } => in_buf = false,
+                        Draw::Image { .. } | Draw::Text { .. } => {}
+                    }
+                    if child_depth == 0 && !in_buf {
+                        out.push((parent_idx, &draws[start..=k]));
+                        start = k + 1;
+                    }
+                }
+                if start < j {
+                    out.push((parent_idx, &draws[start..j]));
+                }
+                i = j + 1;
+                continue;
+            }
+            // Unbalanced or clipped viewport: treat whole span as one atomic chunk.
+            let end = if depth == 0 { j } else { n - 1 };
+            out.push((None, &draws[i..=end]));
+            i = end + 1;
+            continue;
+        }
+        // Standalone depth-0 item or Buffered..Flush run.
+        let start = i;
+        let mut in_buf = matches!(&draws[i], Draw::Buffered { .. });
+        while in_buf && i + 1 < n {
+            i += 1;
+            if matches!(&draws[i], Draw::Flush { .. }) {
+                in_buf = false;
+            }
+        }
+        out.push((None, &draws[start..=i]));
+        i += 1;
+    }
+    (parent_vps, out)
+}
+
+/// Appends a chunk's vertices and batches into the frame's output buffers, merging adjacent
+/// matching `(texture, clip)` batches so GPU draw calls are identical to uncached tessellation.
+fn append_tess_chunk(dst_verts: &mut Vec<Vertex>, dst_batches: &mut Vec<Batch>, src_verts: &[Vertex], src_batches: &[Batch]) {
+    let base = dst_verts.len() as u32;
+    dst_verts.extend_from_slice(src_verts);
+    for b in src_batches {
+        let first = base + b.first;
+        match dst_batches.last_mut() {
+            Some(prev) if prev.texture == b.texture && prev.clip == b.clip && prev.first + prev.count == first => {
+                prev.count += b.count;
+            }
+            _ => dst_batches.push(Batch {
+                texture: b.texture.clone(),
+                clip: b.clip,
+                first,
+                count: b.count,
+            }),
+        }
+    }
+}
+
+/// Deterministic FNV-1a 64-bit hash over `(width, height, parent_vp, draws)` using exact bit representations.
+fn hash_draws(width: u32, height: u32, parent_vp: Option<&Draw>, draws: &[Draw]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix_u32 = |h: &mut u64, v: u32| {
+        *h ^= u64::from(v);
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    let mix_bytes = |h: &mut u64, bytes: &[u8]| {
+        mix_u32(h, bytes.len() as u32);
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix_u32(&mut h, width);
+    mix_u32(&mut h, height);
+    mix_u32(&mut h, parent_vp.is_some() as u32);
+    mix_u32(&mut h, draws.len() as u32);
+    for d in parent_vp.into_iter().chain(draws.iter()) {
+        match d {
+            Draw::Image { name, x, y, w, h: dh, flip, angle, color, alpha } => {
+                mix_u32(&mut h, 1);
+                mix_bytes(&mut h, name);
+                mix_u32(&mut h, *x as u32);
+                mix_u32(&mut h, *y as u32);
+                mix_u32(&mut h, *w as u32);
+                mix_u32(&mut h, *dh as u32);
+                mix_u32(&mut h, *flip);
+                mix_u32(&mut h, angle.to_bits());
+                for c in color {
+                    mix_u32(&mut h, c.to_bits());
+                }
+                mix_u32(&mut h, alpha.to_bits());
+            }
+            Draw::Buffered { name, x, y, w, h: dh, flip, angle, color, alpha } => {
+                mix_u32(&mut h, 2);
+                mix_bytes(&mut h, name);
+                mix_u32(&mut h, *x as u32);
+                mix_u32(&mut h, *y as u32);
+                mix_u32(&mut h, *w as u32);
+                mix_u32(&mut h, *dh as u32);
+                mix_u32(&mut h, *flip);
+                mix_u32(&mut h, angle.to_bits());
+                for c in color {
+                    mix_u32(&mut h, c.to_bits());
+                }
+                mix_u32(&mut h, alpha.to_bits());
+            }
+            Draw::Viewport { x, y, w, h: dh, color, alpha } => {
+                mix_u32(&mut h, 3);
+                mix_u32(&mut h, *x as u32);
+                mix_u32(&mut h, *y as u32);
+                mix_u32(&mut h, *w as u32);
+                mix_u32(&mut h, *dh as u32);
+                for c in color {
+                    mix_u32(&mut h, c.to_bits());
+                }
+                mix_u32(&mut h, alpha.to_bits());
+            }
+            Draw::CloseViewport => mix_u32(&mut h, 4),
+            Draw::Flush { alpha } => {
+                mix_u32(&mut h, 5);
+                mix_u32(&mut h, alpha.to_bits());
+            }
+            Draw::Text { string, alpha } => {
+                mix_u32(&mut h, 6);
+                mix_bytes(&mut h, &string.text);
+                mix_bytes(&mut h, &string.font);
+                for c in &string.color {
+                    mix_u32(&mut h, c.to_bits());
+                }
+                mix_u32(&mut h, string.alpha.to_bits());
+                mix_u32(&mut h, string.alignment);
+                mix_u32(&mut h, string.position.0 as u32);
+                mix_u32(&mut h, string.position.1 as u32);
+                mix_u32(&mut h, string.size.0 as u32);
+                mix_u32(&mut h, string.size.1 as u32);
+                mix_u32(&mut h, string.widths.len() as u32);
+                for &v in &string.widths {
+                    mix_u32(&mut h, v as u32);
+                }
+                mix_u32(&mut h, string.lengths.len() as u32);
+                for &v in &string.lengths {
+                    mix_u32(&mut h, v as u32);
+                }
+                mix_u32(&mut h, string.scale.to_bits());
+                mix_u32(&mut h, string.font_scale.to_bits());
+                mix_u32(&mut h, string.cursor as u16 as u32);
+                for f in &string.fonts {
+                    mix_bytes(&mut h, f);
+                }
+                mix_u32(&mut h, alpha.to_bits());
+            }
+        }
+    }
+    h
 }
 
 /// The GUI's draws as quads, as the engine draws them: each draw run by the renderer's objects standalone
@@ -2685,9 +3111,34 @@ impl Renderer {
 /// filled and clipped, the colours and alphas as the engine packs them.
 fn tessellate(host: &mut ResHost, draws: &[Draw], (width, height): (u32, u32)) -> (Vec<Vertex>, Vec<Batch>) {
     let gl = crate::gui_gl::frame(host, draws, width, height);
+    quads_to_batches(&gl, width, height)
+}
+
+/// Tessellates one widget chunk through an existing `DrawWorld` instance so multiple cache misses
+/// in a single frame reuse the same loaded font TXIs, virtual pages, and image handles.
+fn tessellate_with_world(
+    w: &mut tsl_gui::drawworld::DrawWorld<'_>,
+    parent_vp: Option<&Draw>,
+    chunk: &[Draw],
+    (width, height): (u32, u32),
+) -> (Vec<Vertex>, Vec<Batch>) {
+    if let Some(vp) = parent_vp {
+        let _ = w.draw(vp);
+    }
+    for d in chunk {
+        let _ = w.draw(d);
+    }
+    if parent_vp.is_some() {
+        let _ = w.draw(&Draw::CloseViewport);
+    }
+    let gl = w.take();
+    quads_to_batches(&gl, width, height)
+}
+
+fn quads_to_batches(gl: &[tsl_gui::gl::Gl], width: u32, height: u32) -> (Vec<Vertex>, Vec<Batch>) {
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut batches: Vec<Batch> = Vec::new();
-    for q in crate::gui_gl::quads(&gl, width, height) {
+    for q in crate::gui_gl::quads(gl, width, height) {
         let first = vertices.len() as u32;
         let v: [Vertex; 4] = std::array::from_fn(|i| Vertex { pos: q.corners[i].pos, uv: q.corners[i].uv, color: q.corners[i].colour });
         vertices.extend_from_slice(&[v[0], v[1], v[2], v[0], v[2], v[3]]);
@@ -4350,6 +4801,32 @@ mod tests {
         for v in &v0 {
             assert!(v.pos[0] >= (rect[0] - 80) as f32 && v.pos[0] <= (rect[0] + rect[2] + 80) as f32);
             assert!(v.pos[1] >= (rect[1] - 24) as f32 && v.pos[1] <= (rect[1] + rect[3] + 24) as f32);
+        }
+    }
+
+    #[test]
+    fn chunked_tessellate_matches_full_tessellate_exactly() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let mut gui = super::Gui::new(&args(game, "hud")).expect("gui");
+        let draws = gui.frame(1.0 / 60.0).expect("frame");
+        let size = (gui.width.max(1), gui.height.max(1));
+        let (ref_verts, ref_batches) = super::tessellate(&mut gui.world.host, &draws, size);
+        let mut chunk_verts = Vec::new();
+        let mut chunk_batches = Vec::new();
+        let (parent_vps, chunks) = super::split_widget_chunks(&draws, size.0, size.1);
+        assert!(chunks.len() > 5, "HUD should split into independent widget chunks (got {})", chunks.len());
+        let mut world = tsl_gui::drawworld::DrawWorld::new(&mut gui.world.host, size.0 as i32, size.1 as i32).expect("draw world");
+        for (parent_vp_idx, chunk) in chunks {
+            let parent_vp = parent_vp_idx.map(|idx| &parent_vps[idx]);
+            let (cv, cb) = super::tessellate_with_world(&mut world, parent_vp, chunk, size);
+            super::append_tess_chunk(&mut chunk_verts, &mut chunk_batches, &cv, &cb);
+        }
+        assert_eq!(chunk_batches, ref_batches, "chunked batches must match full tessellate exactly");
+        assert_eq!(chunk_verts.len(), ref_verts.len(), "chunked vertex count must match full tessellate exactly");
+        for (i, (a, b)) in chunk_verts.iter().zip(&ref_verts).enumerate() {
+            assert_eq!(a.pos, b.pos, "vertex {i} pos mismatch");
+            assert_eq!(a.uv, b.uv, "vertex {i} uv mismatch");
+            assert_eq!(a.color, b.color, "vertex {i} color mismatch");
         }
     }
 }

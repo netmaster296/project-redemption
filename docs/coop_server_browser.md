@@ -17,7 +17,7 @@ Project Redemption supports drop-in **Replica Co-op** with a built-in in-game **
 3. **Joining a game:**
    - Open **Server Browser**.
    - Live lobbies on your **LAN** or **virtual LAN** (Radmin VPN, Tailscale, ZeroTier, Hamachi) appear automatically via UDP discovery port `5122` (`[LAN]`).
-   - If a **Directory URL** is configured in **Lobby Settings**, public internet lobbies also appear automatically (`[NET]`).
+   - Public internet lobbies appear automatically (`[NET]`) via the built-in default community directory (`https://redemption-lobby.project-redemption.workers.dev`). You can also override **Directory URL** in **Lobby Settings** to point at your own self-hosted `redemption-lobby` instance, or toggle **Listing: LAN Only** / set a **Password (`LOCK`)** for private sessions.
    - Click a lobby (or enter/paste a **Direct IP**), enter the **Password** if the lobby shows `LOCK`, and click **Join Selected Lobby**.
    - If you don't have a guest character yet and the host has no free party companion, Character Creation opens automatically so your custom hero drops straight into the host's live session.
 
@@ -30,6 +30,8 @@ Project Redemption supports drop-in **Replica Co-op** with a built-in in-game **
 | `5123` (default) | TCP (HTTP) | Optional self-hosted `redemption-lobby` public directory server |
 
 ## Running a Public Master Lobby Directory (Phase 2)
+
+Project Redemption ships pre-configured with a free, lightweight community directory at **`https://redemption-lobby.project-redemption.workers.dev`** (zero game traffic passes through it—only JSON lobby listings with 45-second TTLs; actual gameplay stays 100% peer-to-peer over TCP `5121`). You can also self-host your own directory at any time:
 
 The master directory is an ultra-lightweight listing service (hosts send 15-second heartbeats; clients poll `GET /api/v1/lobbies`). Game traffic still connects peer-to-peer to the host's TCP port (`5121`).
 

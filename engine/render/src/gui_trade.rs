@@ -164,6 +164,25 @@ fn with_custom0(text: &[u8], n: u32) -> Vec<u8> {
 /// Callback token for the store's confirmation / notice modal dialog (`confirm_p`).
 const STORE_CONFIRM_CALLBACK: u32 = 0x0085_0020;
 
+/// Previous row click recorded for vanilla KOTOR II double-click-to-buy / double-click-to-sell.
+#[derive(Clone, Copy, Debug)]
+struct RowClick {
+    selling: bool,
+    index: usize,
+    item_id: u32,
+    pos: (i32, i32),
+    at: std::time::Instant,
+}
+
+/// Selection and scroll offset preserved across buy/sell list rebuilds so buying or selling
+/// never jumps the merchant list back to row 0.
+#[derive(Clone, Copy, Debug)]
+struct PreserveListState {
+    item_id: u32,
+    index: usize,
+    top: i32,
+}
+
 pub struct Store {
     p: Panel,
     shop: Entries,
@@ -180,8 +199,16 @@ pub struct Store {
     selling: bool,
     shop_rows: Vec<Row>,
     sell_rows: Vec<Row>,
+    /// Authoritative selected row index in the currently visible list (never stolen by hover).
+    locked: Option<usize>,
+    /// Last single click on an item row, for double-click-to-buy / double-click-to-sell.
+    last_row_click: Option<RowClick>,
+    /// System/Windows double-click timing & slop rule.
+    double_rule: crate::double_click::Rule,
     /// : the sell list is to be rebuilt at the next update (an equipped item was sold).
     rebuild_sell: bool,
+    /// Preserved sell selection & scroll top carried into `update()` when `rebuild_sell` is set.
+    pending_sell_preserve: Option<PreserveListState>,
     pending: Option<Pending>,
     /// Confirmation/notice modal box queued for `Trade::pump` (real clickable OK / Cancel popup).
     modal_msg: Option<gui_menu::Message>,
@@ -203,8 +230,10 @@ impl Store {
         let desc = TextBox::new(w, p.get("LB_DESCRIPTION").unwrap_or(0))?;
         for l in [shop_list, sell_list] {
             if l != 0 {
-                // The constructor sets bit 5 of both lists' flags.
-                w.wbits(l + listbox::FLAGS, 0x20, 0x20)?;
+                // DRAW_SCROLLBAR (0x20) + SELECT_ON_LEFT_CLICK (0x01): explicit vanilla KOTOR II
+                // store behavior so moving the mouse across rows toward BTN_Accept never steals selection.
+                let bits = listbox::DRAW_SCROLLBAR | listbox::SELECT_ON_LEFT_CLICK;
+                w.wbits(l + listbox::FLAGS, bits, bits)?;
             }
         }
         if shop_list != 0 {
@@ -213,7 +242,28 @@ impl Store {
         // The sell list starts hidden (its visible bit cleared).
         gui_menu::set_visible(w, &p, "LB_INVITEMS", false)?;
         w.reset_scratch();
-        Ok(Store { shop: Entries::new(shop_list, entry_vtable), sell: Entries::new(sell_list, entry_vtable), desc, p, store: 0, pc: 0, credits: 0, tab: 0, kind: 3, selling: false, shop_rows: Vec::new(), sell_rows: Vec::new(), rebuild_sell: false, pending: None, modal_msg: None, logged: Default::default() })
+        Ok(Store {
+            shop: Entries::new(shop_list, entry_vtable),
+            sell: Entries::new(sell_list, entry_vtable),
+            desc,
+            p,
+            store: 0,
+            pc: 0,
+            credits: 0,
+            tab: 0,
+            kind: 3,
+            selling: false,
+            shop_rows: Vec::new(),
+            sell_rows: Vec::new(),
+            locked: None,
+            last_row_click: None,
+            double_rule: crate::double_click::system_rule(),
+            rebuild_sell: false,
+            pending_sell_preserve: None,
+            pending: None,
+            modal_msg: None,
+            logged: Default::default(),
+        })
     }
 
     /// The store and the pc the screen is opened for.
@@ -272,8 +322,114 @@ impl Store {
         self.desc.set(w, b"")
     }
 
+    fn clear_double_click(&mut self) {
+        self.last_row_click = None;
+    }
+
+    fn read_scroll_top(w: &mut MemWorld<ResHost>, list: u32) -> Res<i32> {
+        if list == 0 {
+            return Ok(0);
+        }
+        Ok(i32::from(w.ri16(list + listbox::TOP)?))
+    }
+
+    fn active_list(&self) -> u32 {
+        if self.selling { self.sell.list } else { self.shop.list }
+    }
+
+    fn sync_locked_highlight(&self, w: &mut MemWorld<ResHost>, locked: Option<usize>) -> Res<()> {
+        let entries = if self.selling { &self.sell.entries } else { &self.shop.entries };
+        for (idx, &ctrl) in entries.iter().enumerate() {
+            let bit = if locked == Some(idx) { control::ACTIVE } else { 0 };
+            w.wbits(ctrl + control::FLAGS, control::ACTIVE, bit)?;
+        }
+        Ok(())
+    }
+
+    /// Re-synchronizes `listbox::SELECTED` and visual `control::ACTIVE` to `locked` without
+    /// altering `listbox::TOP` (so passive hover or an aborted drag never scrolls or steals selection).
+    fn restore_locked_without_scrolling(&self, w: &mut MemWorld<ResHost>, locked: Option<usize>) -> Res<()> {
+        let list = self.active_list();
+        if list != 0 {
+            let sel = locked.map_or(-1i16, |i| i as i16);
+            w.w16(list + listbox::SELECTED, sel as u16)?;
+        }
+        self.sync_locked_highlight(w, locked)
+    }
+
+    fn selected_index(&self, w: &mut MemWorld<ResHost>) -> Res<Option<usize>> {
+        let rows = self.current_rows();
+        if let Some(i) = self.locked.filter(|&i| i < rows.len()) {
+            return Ok(Some(i));
+        }
+        Ok(gui_menu::selected(w, self.active_list())?.map(|(i, _)| i).filter(|&i| i < rows.len()))
+    }
+
+    fn is_double_click(&self, index: usize, item_id: u32, pos: (i32, i32), now: std::time::Instant) -> bool {
+        let Some(prev) = self.last_row_click else { return false };
+        if prev.selling != self.selling || prev.index != index || prev.item_id != item_id {
+            return false;
+        }
+        let elapsed_ms = now.saturating_duration_since(prev.at).as_millis();
+        let dx = pos.0.wrapping_sub(prev.pos.0);
+        let dy = pos.1.wrapping_sub(prev.pos.1);
+        let rule = crate::double_click::Rule {
+            time_ms: self.double_rule.time_ms.max(200),
+            width: self.double_rule.width.max(12),
+            height: self.double_rule.height.max(12),
+        };
+        crate::double_click::is_double(elapsed_ms, dx, dy, rule)
+    }
+
+    fn apply_list_selection_and_scroll(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, is_sell: bool, preserve: Option<PreserveListState>) -> Res<()> {
+        if self.selling != is_sell {
+            return Ok(());
+        }
+        let list = if is_sell { self.sell.list } else { self.shop.list };
+        let rows = if is_sell { &self.sell_rows } else { &self.shop_rows };
+        if rows.is_empty() {
+            self.locked = None;
+            gui_menu::select(w, list, -1)?;
+            self.sync_locked_highlight(w, None)?;
+            self.clear_texts(w)?;
+            return Ok(());
+        }
+        let target_idx = match preserve {
+            Some(p) => rows
+                .iter()
+                .position(|r| r.item == p.item_id)
+                .unwrap_or_else(|| p.index.min(rows.len() - 1)),
+            None => 0,
+        };
+        gui_menu::select(w, list, target_idx as i32)?;
+        if let Some(p) = preserve
+            && list != 0
+        {
+            let visible = i32::from(w.ri16(list + listbox::VISIBLE)?).max(1);
+            let count = w.ri32(list + listbox::ITEM_COUNT)?;
+            let max_top = (count - visible).max(0);
+            let mut top = p.top.clamp(0, max_top);
+            let sel = target_idx as i32;
+            if sel < top {
+                top = sel;
+            } else if sel >= top + visible {
+                top = (sel - visible + 1).clamp(0, max_top);
+            }
+            w.w16(list + listbox::TOP, top as i16 as u16)?;
+            w.tcall(tsl_gui::funcs::controls::F_LISTBOX_ORGANIZE, list, &[])?;
+            w.reset_scratch();
+        }
+        self.locked = Some(target_idx);
+        self.sync_locked_highlight(w, Some(target_idx))?;
+        self.describe(w, cx, target_idx)
+    }
+
     /// : the shop's list.
     fn fill_shop(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        self.fill_shop_preserving(w, cx, None)
+    }
+
+    fn fill_shop_preserving(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, preserve: Option<PreserveListState>) -> Res<()> {
         let items: Vec<tsl_world::Item> = self.thing_store(cx.runner).map(|s| s.inventory.iter().filter(|i| i.flags & item_flags::DELETING == 0).cloned().collect()).unwrap_or_default();
         let keys: Vec<u8> = items.iter().map(|i| Self::sort_key(cx.runner, i)).collect();
         let mut rows = Vec::new();
@@ -288,15 +444,7 @@ impl Store {
         }
         self.shop.set(w, &entries)?;
         self.shop_rows = rows;
-        if !self.selling {
-            if entries.is_empty() {
-                gui_menu::select(w, self.shop.list, -1)?;
-                self.clear_texts(w)?;
-            } else {
-                gui_menu::select(w, self.shop.list, 0)?;
-                self.describe(w, cx, 0)?;
-            }
-        }
+        self.apply_list_selection_and_scroll(w, cx, false, preserve)?;
         let line = format!("store: shop list, tab {}, {} items: {}", self.tab, entries.len(), Self::names(&entries));
         if self.logged[0] != line {
             cx.log.push(line.clone());
@@ -308,6 +456,10 @@ impl Store {
     /// : the party's list: what the leader wears (slot bits 0-19 but the creature's
     /// own weapons and hide), then the party's repository by StorePanelSort.
     fn fill_sell(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        self.fill_sell_preserving(w, cx, None)
+    }
+
+    fn fill_sell_preserving(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, preserve: Option<PreserveListState>) -> Res<()> {
         let leader = self.leader(cx.runner);
         let mut rows: Vec<(tsl_world::Item, i32)> = Vec::new();
         for bit in 0..20u32 {
@@ -338,15 +490,7 @@ impl Store {
         let entries: Vec<EntryItem> = rows.iter().map(|(it, wearer)| Self::entry_of(w, cx, it, *wearer)).collect();
         self.sell.set(w, &entries)?;
         self.sell_rows = rows.iter().map(|(it, wearer)| Row { item: it.object.id.0, wearer: *wearer }).collect();
-        if self.selling {
-            if entries.is_empty() {
-                gui_menu::select(w, self.sell.list, -1)?;
-                self.clear_texts(w)?;
-            } else {
-                gui_menu::select(w, self.sell.list, 0)?;
-                self.describe(w, cx, 0)?;
-            }
-        }
+        self.apply_list_selection_and_scroll(w, cx, true, preserve)?;
         let line = format!("store: sell list, tab {}, {} items: {}", self.tab, entries.len(), Self::names(&entries));
         if self.logged[1] != line {
             cx.log.push(line.clone());
@@ -377,6 +521,8 @@ impl Store {
     /// : the buying view.
     fn buy_view(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         self.selling = false;
+        self.last_row_click = None;
+        self.locked = None;
         gui_menu::set_visible(w, &self.p, "LB_INVITEMS", false)?;
         gui_menu::set_visible(w, &self.p, "LB_SHOPITEMS", true)?;
         gui_menu::set_strref(w, &self.p, "BTN_Accept", 0x1ea70)?;
@@ -391,6 +537,8 @@ impl Store {
     /// : the selling view.
     fn sell_view(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         self.selling = true;
+        self.last_row_click = None;
+        self.locked = None;
         gui_menu::set_visible(w, &self.p, "LB_INVITEMS", true)?;
         gui_menu::set_visible(w, &self.p, "LB_SHOPITEMS", false)?;
         gui_menu::set_strref(w, &self.p, "BTN_Accept", 0x1ea71)?;
@@ -496,8 +644,7 @@ impl Store {
     }
 
     fn selected_row(&self, w: &mut MemWorld<ResHost>) -> Res<Option<(usize, Row)>> {
-        let list = if self.selling { self.sell.list } else { self.shop.list };
-        Ok(gui_menu::selected(w, list)?.and_then(|(i, _)| self.current_rows().get(i).map(|r| (i, *r))))
+        Ok(self.selected_index(w)?.and_then(|i| self.current_rows().get(i).map(|r| (i, *r))))
     }
 
     /// : the buy handler (the Buy Item button acts on the selected row).
@@ -520,8 +667,17 @@ impl Store {
         self.do_buy(w, cx, id)
     }
 
-    /// : the gold paid, the item bought, the shop's list built again, the credits shown.
+    /// : the gold paid, the item bought, the shop's list built again (preserving selected item &
+    /// scroll position), the credits shown.
     fn do_buy(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, item: u32) -> Res<()> {
+        self.last_row_click = None;
+        let prev_idx = self
+            .shop_rows
+            .iter()
+            .position(|r| r.item == item)
+            .or_else(|| self.selected_index(w).ok().flatten())
+            .unwrap_or(0);
+        let prev_top = Self::read_scroll_top(w, self.shop.list)?;
         let buyer = cx.runner.server.party.controlled_creature();
         let price = {
             let world = SimItems::new(cx.runner);
@@ -533,7 +689,11 @@ impl Store {
         }
         self.show_credits(w, cx)?;
         cx.log.push(format!("store: bought {item:#x} for {price}: answer {answer:?}, credits {}", self.credits));
-        self.fill_shop(w, cx)
+        self.fill_shop_preserving(
+            w,
+            cx,
+            Some(PreserveListState { item_id: item, index: prev_idx, top: prev_top }),
+        )
     }
 
     /// : the sell handler.
@@ -569,21 +729,30 @@ impl Store {
     }
 
     fn do_sell(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, item: u32, wearer: i32) -> Res<()> {
+        self.last_row_click = None;
         let leader = self.leader(cx.runner);
         // Never allow selling quest/plot items (which `store_acquire_item` drops without returning!).
         if menu_data::find_item(cx.runner, leader, item).is_some_and(|it| it.object.plot != 0) {
             return Ok(());
         }
+        let prev_idx = self
+            .sell_rows
+            .iter()
+            .position(|r| r.item == item)
+            .or_else(|| self.selected_index(w).ok().flatten())
+            .unwrap_or(0);
+        let prev_top = Self::read_scroll_top(w, self.sell.list)?;
+        let preserve = PreserveListState { item_id: item, index: prev_idx, top: prev_top };
         if wearer != LOOSE {
             let ok = cx.runner.run_unequip(leader, item, tsl_items::INVALID, 0, 1, 1);
             cx.log.push(format!("store: unequip {item:#x}: {}", if ok { "done" } else { "refused" }));
             self.rebuild_sell = true;
+            self.pending_sell_preserve = Some(preserve);
         }
         let price = {
             let world = SimItems::new(cx.runner);
             tsl_items::store::sell_price(&world, self.store, item).unwrap_or(0)
         };
-        let before = gui_menu::selected(w, self.sell.list)?.map_or(0, |(i, _)| i);
         let sold = tsl_sim::items::sell_to_store(cx.runner, self.store, item);
         if sold.is_some() {
             play(w, 0xb);
@@ -591,19 +760,14 @@ impl Store {
         self.show_credits(w, cx)?;
         cx.log.push(format!("store: sold {item:#x} for {price}: to the store {sold:?}, credits {}", self.credits));
         if !self.rebuild_sell {
-            self.fill_sell(w, cx)?;
-        }
-        let count = self.sell_rows.len() as i32;
-        let at = (before as i32).min(count - 1);
-        if count > 0 {
-            gui_menu::select(w, self.sell.list, at)?;
-            self.describe(w, cx, at as usize)?;
+            self.fill_sell_preserving(w, cx, Some(preserve))?;
         }
         Ok(())
     }
 
     fn accept_pending(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, yes: bool) -> Res<()> {
         let Some(p) = self.pending.take() else { return Ok(()) };
+        self.last_row_click = None;
         // The description box shows the selected row again.
         if let Some((i, _)) = self.selected_row(w)? {
             self.describe(w, cx, i)?;
@@ -627,6 +791,8 @@ impl Store {
 
     fn set_tab(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, tab: u8) -> Res<()> {
         self.tab = tab;
+        self.last_row_click = None;
+        self.locked = None;
         self.show_tab(w, cx)
     }
 
@@ -645,6 +811,33 @@ impl Store {
     pub fn is_selling(&self) -> bool {
         self.selling
     }
+
+    #[cfg(test)]
+    pub fn active_list_control(&self) -> u32 {
+        self.active_list()
+    }
+
+    #[cfg(test)]
+    pub fn active_entries(&self) -> &[u32] {
+        if self.selling { &self.sell.entries } else { &self.shop.entries }
+    }
+
+    #[cfg(test)]
+    pub fn locked_row(&self) -> Option<usize> {
+        self.locked
+    }
+
+    #[cfg(test)]
+    pub fn set_double_rule_for_test(&mut self, rule: crate::double_click::Rule) {
+        self.double_rule = rule;
+    }
+
+    #[cfg(test)]
+    pub fn backdate_last_click_for_test(&mut self, elapsed: std::time::Duration) {
+        if let Some(click) = self.last_row_click.as_mut() {
+            click.at = std::time::Instant::now() - elapsed;
+        }
+    }
 }
 
 impl Screen for Store {
@@ -657,6 +850,9 @@ impl Screen for Store {
     fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         self.pending = None;
         self.modal_msg = None;
+        self.locked = None;
+        self.last_row_click = None;
+        self.pending_sell_preserve = None;
         self.logged = Default::default();
         self.kind_view(w, cx)?;
         self.tab = 0;
@@ -677,7 +873,8 @@ impl Screen for Store {
     /// virtual method: a sell list marked for a rebuild is built (once) before the draw.
     fn update(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         if self.rebuild_sell {
-            self.fill_sell(w, cx)?;
+            let preserve = self.pending_sell_preserve.take();
+            self.fill_sell_preserving(w, cx, preserve)?;
             self.rebuild_sell = false;
         }
         Ok(())
@@ -691,10 +888,12 @@ impl Screen for Store {
         }
         match event {
             0x28 | 0x2d | 0x2e | gui_menu::EV_ESCAPE => {
+                self.last_row_click = None;
                 play(w, 0);
                 Ok(Act::Close)
             }
             0x29 => {
+                self.last_row_click = None;
                 play(w, 0);
                 self.toggle(w, cx)?;
                 Ok(Act::Done)
@@ -721,12 +920,14 @@ impl Screen for Store {
                 Ok(Act::Done)
             }
             gui_menu::EV_ACCEPT => {
+                self.last_row_click = None;
                 if let Some((_, row)) = self.selected_row(w)? {
                     self.act_on(w, cx, row)?;
                 }
                 Ok(Act::Done)
             }
             gui_menu::EV_WHEEL_UP | gui_menu::EV_WHEEL_DOWN => {
+                self.last_row_click = None;
                 let hover = w.r32(w.manager + tsl_gui::obj::manager::HOVER).unwrap_or(0);
                 let target = if hover == self.desc.list || hover == self.desc.label {
                     self.desc.list
@@ -742,10 +943,13 @@ impl Screen for Store {
                 Ok(Act::Done)
             }
             gui_menu::EV_UP | gui_menu::EV_DOWN => {
+                self.last_row_click = None;
                 w.tcall(gui_menu::F_PANEL_HANDLE_INPUT, self.p.panel, &[event, 1])?;
                 w.reset_scratch();
-                let list = if self.selling { self.sell.list } else { self.shop.list };
+                let list = self.active_list();
                 if let Some((i, _)) = gui_menu::selected(w, list)? {
+                    self.locked = Some(i);
+                    self.sync_locked_highlight(w, Some(i))?;
                     self.describe(w, cx, i)?;
                 }
                 Ok(Act::Done)
@@ -767,31 +971,57 @@ impl Screen for Store {
         }
         match tag.as_str() {
             "BTN_Cancel" => {
+                self.last_row_click = None;
                 play(w, 0);
                 Ok(Act::Close)
             }
             "BTN_Examine" => {
+                self.last_row_click = None;
                 self.toggle(w, cx)?;
                 Ok(Act::Done)
             }
             "BTN_Accept" => {
+                self.last_row_click = None;
                 if let Some((_, row)) = self.selected_row(w)? {
                     self.act_on(w, cx, row)?;
                 }
                 Ok(Act::Done)
             }
             "LB_SHOPITEMS" | "LB_INVITEMS" => {
-                if let Some((i, _)) = self.selected_row(w)? {
-                    self.describe(w, cx, i)?;
-                }
+                // Clicking empty listbox border/padding outside an item row never buys or steals selection.
+                self.last_row_click = None;
+                let keep = self.selected_index(w)?;
+                self.restore_locked_without_scrolling(w, keep)?;
                 Ok(Act::Done)
             }
             _ => {
                 let entries = if self.selling { &self.sell } else { &self.shop };
-                if let Some(i) = entries.index_of(c) {
-                    let list = entries.list;
+                if let Some(i) = entries.index_of(c)
+                    && let Some(row) = self.current_rows().get(i).copied()
+                {
+                    let m = w.manager;
+                    let mx = w.ri32(m + tsl_gui::obj::manager::MOUSE_X).unwrap_or(0);
+                    let my = w.ri32(m + tsl_gui::obj::manager::MOUSE_Y).unwrap_or(0);
+                    let now = std::time::Instant::now();
+                    let double_click = self.is_double_click(i, row.item, (mx, my), now);
+                    let list = self.active_list();
+                    self.locked = Some(i);
                     gui_menu::select(w, list, i as i32)?;
+                    self.sync_locked_highlight(w, Some(i))?;
                     self.describe(w, cx, i)?;
+                    if double_click {
+                        self.last_row_click = None;
+                        self.act_on(w, cx, row)?;
+                    } else {
+                        self.last_row_click = Some(RowClick {
+                            selling: self.selling,
+                            index: i,
+                            item_id: row.item,
+                            pos: (mx, my),
+                            at: now,
+                        });
+                        play(w, 0);
+                    }
                 }
                 Ok(Act::Done)
             }
@@ -809,15 +1039,22 @@ impl Screen for Store {
         Ok(Act::Done)
     }
 
-    fn hovered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {
+    fn hovered(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut Ctx, _c: u32) -> Res<()> {
         if self.pending.is_some() {
             return Ok(());
         }
-        let entries = if self.selling { &self.sell } else { &self.shop };
-        if let Some(i) = entries.index_of(c) {
-            self.describe(w, cx, i)?;
+        // Vanilla KOTOR II store behavior: passive mouse hover NEVER changes the selected item or
+        // swaps Cost / Stock / On-Hand / Description away from the clicked row.
+        let keep = self.selected_index(w)?;
+        self.restore_locked_without_scrolling(w, keep)
+    }
+
+    fn left(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut Ctx, _c: u32) -> Res<()> {
+        if self.pending.is_some() {
+            return Ok(());
         }
-        Ok(())
+        let keep = self.selected_index(w)?;
+        self.restore_locked_without_scrolling(w, keep)
     }
 }
 
@@ -1284,6 +1521,11 @@ impl Trade {
     }
 
     #[cfg(test)]
+    pub fn store_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
+    #[cfg(test)]
     pub fn store(&self) -> &Store {
         &self.store
     }
@@ -1439,10 +1681,16 @@ impl Trade {
             return Ok(());
         }
         tsl_sim::galaxy::select_planet(runner, planet);
+        self.galaxy.request_initial_planet(planet);
         self.current = Some(Which::Galaxy);
         self.add(w)?;
         self.with_screen(w, runner, player, |s, w, cx| s.opened(w, cx))?;
         self.pump(w, runner, player)
+    }
+
+    /// Consumes a pending Malachor V Force Echo event triggered from the Force Sight Galaxy Map.
+    pub fn take_malachor_echo_event(&mut self) -> bool {
+        self.galaxy.take_malachor_echo_event()
     }
 
     /// ShowPartySelectionGUI's client side: only while the player plays their own character
@@ -1470,6 +1718,11 @@ impl Trade {
     #[cfg(test)]
     pub fn party(&self) -> &crate::gui_party::PartySelection {
         &self.party
+    }
+
+    #[cfg(test)]
+    pub fn tables_views_off_for_test(&mut self) {
+        self.tables.views_off = true;
     }
 
     /// A message box the screen asked for, put up over it (AddPanel(box, 1, 1)).
@@ -1618,6 +1871,9 @@ impl Trade {
         if matches!(which, Which::Store | Which::Galaxy | Which::Party) {
             play(w, 5);
         }
+        if which == Which::Galaxy {
+            crate::gui_scene::set_galaxy_echo(w, None);
+        }
         if which == Which::Party {
             // The rest of tail for a script's screen: the pause request and the input class.
             for c in self.party.take_calls() {
@@ -1752,6 +2008,11 @@ impl Trade {
     }
 
     pub fn mouse_moved(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player) -> Res<()> {
+        self.mouse_moved_with(w, runner, player, Vec::new())
+    }
+
+    /// The same, with the events delivered to list-box items during `F_MOUSE_MOVE` (`MemWorld::take_events`).
+    pub fn mouse_moved_with(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player, events: Vec<(u32, u32, u32)>) -> Res<()> {
         if self.current == Some(Which::Galaxy) && self.modal.is_none() {
             let m = w.manager;
             if let (Ok(mx), Ok(my)) = (
@@ -1761,7 +2022,49 @@ impl Trade {
                 self.galaxy.update_hover_pos(w, mx, my);
             }
         }
-        self.refresh_hover(w, runner, player)
+        self.refresh_hover(w, runner, player)?;
+        let _ = self.item_events(w, runner, player, events)?;
+        Ok(())
+    }
+
+    /// Forwards events that a ListBox delivered to its child row items (hover 0, leave 1, click 0x27)
+    /// to the active modal screen. Returns `true` when at least one item click (`0x27`) was handled.
+    fn item_events(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player, events: Vec<(u32, u32, u32)>) -> Res<bool> {
+        if events.is_empty() || self.modal.is_some() || self.current.is_none() {
+            return Ok(false);
+        }
+        let controls = self.controls();
+        let named: Vec<u32> = controls.iter().map(|t| t.2).collect();
+        let listboxes: Vec<u32> = controls
+            .iter()
+            .filter(|t| t.1 == tsl_gui::snapshot::Class::ListBox)
+            .map(|t| t.2)
+            .collect();
+        let mut clicked_item = false;
+        for (c, event, _flag) in events {
+            let parent = w.r32(c + control::PARENT)?;
+            let is_list_item = parent != 0 && listboxes.contains(&parent);
+            if (!is_list_item && named.contains(&c)) || parent == 0 || !named.contains(&parent) {
+                continue;
+            }
+            match event {
+                0 => {
+                    self.with_screen(w, runner, player, |s, w, cx| s.hovered(w, cx, c))?;
+                }
+                1 => {
+                    self.with_screen(w, runner, player, |s, w, cx| s.left(w, cx, c))?;
+                }
+                0x27 => {
+                    clicked_item = true;
+                    let act = self.with_screen(w, runner, player, |s, w, cx| s.clicked(w, cx, c))?.unwrap_or(Act::Done);
+                    self.act(w, act)?;
+                    self.follow_bench(w, runner, player)?;
+                    self.pump(w, runner, player)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(clicked_item)
     }
 
     fn refresh_hover(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player) -> Res<()> {
@@ -1784,6 +2087,13 @@ impl Trade {
 
     /// A click on a control by tag (headless drives, tests).
     pub fn click_tag(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player, tag: &str) -> Res<bool> {
+        if self.current == Some(Which::Galaxy)
+            && (tag.eq_ignore_ascii_case("FORCE_SIGHT") || tag.eq_ignore_ascii_case("BTN_FORCE_SIGHT"))
+        {
+            let member = menu_data::party(runner).first().copied().unwrap_or(0);
+            let mut cx = Ctx { runner, tables: &mut self.tables, player, member, log: &mut self.log, requests: &mut self.requests, options: &mut self.options };
+            return self.galaxy.toggle_force_sight(w, &mut cx);
+        }
         let Some(c) = self.controls().iter().find(|t| t.0.eq_ignore_ascii_case(tag)).map(|t| t.2) else { return Ok(false) };
         if let Some(m) = self.modal {
             self.answer(w, runner, player, c == m.ok)?;
@@ -1794,6 +2104,11 @@ impl Trade {
         self.follow_bench(w, runner, player)?;
         self.pump(w, runner, player)?;
         Ok(true)
+    }
+
+    /// True while the Galaxy Map screen is the currently active modal screen.
+    pub fn is_galaxy_open(&self) -> bool {
+        self.current == Some(Which::Galaxy)
     }
 
     /// Hit-tests discovered Galaxy Map Space Contract beacons symmetrically for mouse down & up.
@@ -1830,14 +2145,21 @@ impl Trade {
             w.reset_scratch();
             crate::gui_dialog::clear_capture(w)?;
         }
-        // Interactive Galaxy Map Space Contract sector beacons sit over `3D_PlanetDisplay`
-        // (and open starfield): intercept symmetrically on BOTH mouse down and up so pressing
-        // a beacon never leaks `V_LMOUSE_DOWN` / capture to an underlying planet button.
+        // Interactive Galaxy Map Force Sight pill & Space Contract sector beacons sit over `3D_PlanetDisplay`
+        // (and open starfield): intercept cleanly so pressing a beacon or pill never leaks capture to an underlying planet button.
         if self.current == Some(Which::Galaxy) && self.modal.is_none() {
             if let (Ok(mx), Ok(my)) = (
                 w.ri32(m + tsl_gui::obj::manager::MOUSE_X),
                 w.ri32(m + tsl_gui::obj::manager::MOUSE_Y),
             ) {
+                if !down && self.galaxy.hit_force_sight_pill(w, mx, my) {
+                    let member = menu_data::party(runner).first().copied().unwrap_or(0);
+                    let mut cx = Ctx { runner, tables: &mut self.tables, player, member, log: &mut self.log, requests: &mut self.requests, options: &mut self.options };
+                    if self.galaxy.toggle_force_sight(w, &mut cx)? {
+                        crate::gui_dialog::clear_capture(w)?;
+                        return Ok(Some("FORCE_SIGHT_TOGGLE".into()));
+                    }
+                }
                 self.galaxy.update_hover_pos(w, mx, my);
                 if down {
                     if self.galaxy_beacon_hit(w, runner, mx, my) {
@@ -1866,6 +2188,7 @@ impl Trade {
         }
         if c == 0 {
             if !down {
+                w.wbits(m + tsl_gui::obj::manager::FLAGS, 1, 0)?;
                 self.scrollbar_drag = false;
                 crate::gui_dialog::clear_capture(w)?;
             }
@@ -1874,21 +2197,30 @@ impl Trade {
         let on_scrollbar = Self::is_over_scrollbar(w, c);
         if down {
             self.scrollbar_drag = on_scrollbar;
+            // Note the left button held (manager::FLAGS bit 0) so SELECT_ON_LEFT_CLICK listboxes
+            // emit EV_CLICKED (0x27) on release via listbox_lmouse_up::button_held().
+            w.wbits(m + tsl_gui::obj::manager::FLAGS, 1, 1)?;
         }
         let slot = if down { crate::gui::V_LMOUSE_DOWN } else { crate::gui::V_LMOUSE_UP };
+        w.take_events();
         w.vcall(c, slot, &[])?;
         w.reset_scratch();
         if !down {
+            w.wbits(m + tsl_gui::obj::manager::FLAGS, 1, 0)?;
             crate::gui_dialog::clear_capture(w)?;
         }
+        let events = w.take_events();
         let tag = self.controls().iter().find(|t| t.2 == c).map(|t| t.0.clone()).unwrap_or_else(|| "?".into());
         if down {
             return Ok(Some(tag));
         }
         let was_scrollbar = std::mem::take(&mut self.scrollbar_drag);
         if was_scrollbar || on_scrollbar {
+            if self.current == Some(Which::Store) {
+                self.store.clear_double_click();
+            }
             // Scrollbar clicks/drags must only scroll the listbox, never invoke item click actions
-            // (e.g. giving away items in Container Give mode).
+            // (e.g. giving away items in Container Give mode or buying in Store mode).
             return Ok(Some(tag));
         }
         if let Some(m) = self.modal {
@@ -1897,10 +2229,13 @@ impl Trade {
             }
             return Ok(Some(tag));
         }
-        let act = self.with_screen(w, runner, player, |s, w, cx| s.clicked(w, cx, c))?.unwrap_or(Act::Done);
-        self.act(w, act)?;
-        self.follow_bench(w, runner, player)?;
-        self.pump(w, runner, player)?;
+        let item_clicked = self.item_events(w, runner, player, events)?;
+        if !item_clicked {
+            let act = self.with_screen(w, runner, player, |s, w, cx| s.clicked(w, cx, c))?.unwrap_or(Act::Done);
+            self.act(w, act)?;
+            self.follow_bench(w, runner, player)?;
+            self.pump(w, runner, player)?;
+        }
         self.refresh_hover(w, runner, player)?;
         Ok(Some(tag))
     }
@@ -1960,6 +2295,10 @@ impl TradeStandalone {
             let open = tsl_sim::galaxy::PartySelectionOpen { exit_script: exit, forced: [n(-1), n(-1)], can_cancel: n(0) != 0 };
             trade.open_party(w, &mut runner, &player, &open).map_err(stop)?;
         } else if kind == "galaxy" {
+            // Optional standalone preview switch (`PR_FORCE_SIGHT=1`): grants Force Sight on the in-memory runner.
+            if std::env::var("PR_FORCE_SIGHT").is_ok_and(|v| v == "1") {
+                tsl_sim::disturbances::grant_force_sight(&mut runner);
+            }
             // Optional QA preview env var to display discovered contracts + active G0-T0 telemetry in `--gui galaxy`.
             if std::env::var_os("PR_GALAXY_PREVIEW_CONTRACTS").is_some() {
                 for m in tsl_sim::phase_d::StarfighterMission::ALL {
@@ -2418,15 +2757,41 @@ mod tests {
     }
 
     #[test]
+    fn post_peragus_galaxy_map_hides_economy_and_unknown_rim() {
+        let Some((mut w, mut r, player, mut trade)) = setup() else { return };
+        r.server.module.name = "003ebo".to_string();
+        r.server.module.entry_area = "003ebo".to_string();
+        // Even if an earlier save had a stale premature UnknownRegionsVanguard bit set,
+        // the post-Peragus Galaxy Map MUST stay 100% pure spoiler-free vanilla!
+        let bit = tsl_sim::phase_d::StarfighterMission::UnknownRegionsVanguard.bit();
+        tsl_sim::phase_d::set_global(&mut r, tsl_sim::phase_d::GLOBAL_SPACE_DISCOVERED, (bit & 0xff) as u8);
+        tsl_sim::phase_d::set_global(&mut r, tsl_sim::phase_d::GLOBAL_SPACE_DISCOVERED_HI, ((bit >> 8) & 0xff) as u8);
+
+        trade.open_galaxy(&mut w, &mut r, &player, 0).expect("open galaxy");
+        assert!(!trade.galaxy.econ_unlocked(), "G0-T0 economy must be locked right after Peragus");
+        assert!(trade.galaxy.discovered_missions().is_empty(), "post-Peragus Galaxy Map must have zero contracts");
+        let overlays = trade.overlay_draws(&mut w);
+        assert!(
+            overlays.is_empty(),
+            "post-Peragus Galaxy Map must emit zero economy/beacon overlays (got {} draws)",
+            overlays.len()
+        );
+    }
+
+    #[test]
     fn discovered_space_sidequests_appear_and_launch_from_galaxy_map() {
         let Some((mut w, mut r, player, mut trade)) = setup() else { return };
+        // Unlock G0-T0 Galactic Economy & Mandalorian Space Trials first (lore-progression gates).
+        tsl_sim::phase_d::unlock_galactic_economy(&mut r);
+        tsl_sim::phase_d::unlock_mandalorian_space_trials(&mut r);
         // Discover planetary Space Contracts (as if explored on Telos, Nar Shaddaa, Onderon, Dxun).
-        tsl_sim::phase_d::discover_space_mission(&mut r, tsl_sim::phase_d::StarfighterMission::RepublicConvoyEscort);
-        tsl_sim::phase_d::discover_space_mission(&mut r, tsl_sim::phase_d::StarfighterMission::NalHuttaYachtHeist);
-        tsl_sim::phase_d::discover_space_mission(&mut r, tsl_sim::phase_d::StarfighterMission::DxunMandalorianRaid);
+        assert!(tsl_sim::phase_d::discover_space_mission(&mut r, tsl_sim::phase_d::StarfighterMission::RepublicConvoyEscort));
+        assert!(tsl_sim::phase_d::discover_space_mission(&mut r, tsl_sim::phase_d::StarfighterMission::NalHuttaYachtHeist));
+        assert!(tsl_sim::phase_d::discover_space_mission(&mut r, tsl_sim::phase_d::StarfighterMission::DxunMandalorianRaid));
         let _ = tsl_sim::phase_d::take_pending_arcade_launch();
 
         trade.open_galaxy(&mut w, &mut r, &player, 0).expect("open galaxy");
+        assert!(trade.galaxy.econ_unlocked());
         assert_eq!(trade.galaxy.discovered_missions().len(), 3);
         assert_eq!(trade.galaxy.selected_mission(), None);
 
@@ -2434,7 +2799,7 @@ mod tests {
         let overlays = trade.overlay_draws(&mut w);
         let ov_texts = crate::gui_dialog::texts(&overlays);
         assert!(ov_texts.iter().any(|t| t.contains("GALACTIC ECONOMY")), "{ov_texts:?}");
-        assert!(ov_texts.iter().any(|t| t.contains("CONTRACTS: 3/8")), "{ov_texts:?}");
+        assert!(ov_texts.iter().any(|t| t.contains("CONTRACTS: 3/9")), "{ov_texts:?}");
         assert!(ov_texts.iter().any(|t| t.contains("HUTT YACHT")), "{ov_texts:?}");
 
         // Pressing EV_NEXT_MENU (RB) jumps directly onto the first Space Contract and updates panel text.
@@ -2475,13 +2840,15 @@ mod tests {
         trade.input(&mut w, &mut r, &player, gui_menu::EV_BACK).unwrap();
         assert!(trade.is_open() && trade.controls().iter().any(|c| c.0 == "BTN_OK") && !trade.controls().iter().any(|c| c.0 == "BTN_CANCEL"));
         trade.input(&mut w, &mut r, &player, gui_menu::EV_ACCEPT).unwrap();
-        // The forced one can't be dropped (0xa5a6) .
+        // The forced one can't be dropped (0xa5a6) when selected and toggled via BTN_ACCEPT.
         trade.click_tag(&mut w, &mut r, &player, "BTN_NPC0").unwrap();
+        trade.click_tag(&mut w, &mut r, &player, "BTN_ACCEPT").unwrap();
         assert!(trade.take_log().iter().any(|l| l.starts_with("party: message:")));
         trade.input(&mut w, &mut r, &player, gui_menu::EV_ACCEPT).unwrap();
         assert_eq!(trade.party().picked(), [0]);
-        // Pick a second one (Bao-Dur, 1), then Done: the confirmation with Cancel, which leaves things as they are.
+        // Pick a second one (Bao-Dur, 1) by clicking portrait then Add, then Done: the confirmation with Cancel.
         trade.click_tag(&mut w, &mut r, &player, "BTN_NPC1").unwrap();
+        trade.click_tag(&mut w, &mut r, &player, "BTN_ACCEPT").unwrap();
         assert_eq!(trade.party().picked(), [0, 1]);
         trade.click_tag(&mut w, &mut r, &player, "BTN_DONE").unwrap();
         assert!(trade.controls().iter().any(|c| c.0 == "BTN_CANCEL"));
@@ -2697,5 +3064,455 @@ mod tests {
         trade.click_tag(&mut w, &mut r, &player, "BTN_CANCEL").unwrap();
         assert!(!trade.is_open());
         assert_eq!(count(&r), before + 1, "Cancel takes nothing");
+    }
+
+    #[test]
+    fn force_sight_reveals_malachor_v_echo_map_and_triggers_event() {
+        let Some((mut w, mut r, player, mut trade)) = setup().or_else(|| {
+            let game = tsl_render::steam_install()?;
+            let save = std::env::var_os("TSL_TEST_SAVE")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_dir())
+                .or_else(|| {
+                    let cand = game.join("saves").join("000101 - Game100");
+                    cand.is_dir().then_some(cand)
+                })?;
+            let mut w = crate::gui::Gui::world(&game, Some("301nar"), 1280, 720).ok()?;
+            let mut runner = menu_data::runner_for_save(&game, &save).ok()?;
+            let player = menu_data::player_of(&mut runner);
+            let mut trade = Trade::new(&mut w).ok()?;
+            trade.tables.views_off = true;
+            Some((w, runner, player, trade))
+        }) else {
+            return;
+        };
+        // Keep test hermetic if the shell exported `PR_MAL_UNLOCK=1` from play_malachor.ps1.
+        unsafe { std::env::remove_var("PR_MAL_UNLOCK") };
+        // Confirm Malachor V (5) is NOT available in the vanilla save before Force Sight.
+        assert_eq!(tsl_sim::galaxy::planet_available(&mut r, tsl_sim::disturbances::PLANET_MALACHOR_V), 0);
+        assert!(w.host.live.galaxy_echo.is_none());
+
+        // Acquire Force Sight (spells.2da row 176 + PR_FORCE_SIGHT global).
+        tsl_sim::disturbances::grant_force_sight(&mut r);
+        assert!(tsl_sim::disturbances::has_force_sight(&r));
+
+        // Reset Malachor unlock gates on the loaded save so the pre-training lock assertion is deterministic.
+        tsl_sim::disturbances::set_global(&mut r, tsl_sim::disturbances::GLOBAL_KREIA_SIGHT, 0);
+        tsl_sim::disturbances::set_global(&mut r, tsl_sim::disturbances::GLOBAL_MAL_ECHO_UNLOCK, 0);
+        tsl_sim::disturbances::set_global(&mut r, tsl_sim::disturbances::GLOBAL_DISTURB_MALACHOR, 0);
+
+        // Before Kreia's 2nd Ebon Hawk sensing training (`000_Kreia_Sight >= 2`) + Level 20,
+        // Malachor V stays hidden on the Galaxy Map even with Force Sight!
+        assert!(!tsl_sim::disturbances::has_malachor_echo_unlocked(&r));
+        trade.open_galaxy(&mut w, &mut r, &player, 0).unwrap();
+        let mal_btn = trade.galaxy.rows()[tsl_sim::disturbances::PLANET_MALACHOR_V as usize].button;
+        assert_ne!(mal_btn, 0);
+        assert_eq!(w.r32(mal_btn + control::FLAGS).unwrap() & control::VISIBLE, 0);
+        trade.input(&mut w, &mut r, &player, gui_menu::EV_BACK).unwrap();
+
+        // Completing Kreia's 2nd Ebon Hawk Force-listening training + reaching Level 20 awakens Malachor V!
+        tsl_sim::disturbances::set_global(&mut r, tsl_sim::disturbances::GLOBAL_KREIA_SIGHT, tsl_sim::disturbances::KREIA_SIGHT_SECOND_TRAINING);
+        tsl_sim::disturbances::set_global(&mut r, "G_PC_LEVEL", tsl_sim::disturbances::MALACHOR_ECHO_MIN_LEVEL as u8);
+        assert!(tsl_sim::disturbances::has_malachor_echo_unlocked(&r));
+
+        // Open Galaxy Map on Dantooine (0).
+        trade.open_galaxy(&mut w, &mut r, &player, 0).unwrap();
+        // Echo overlay is attached to 3D_PlanetDisplay with Malachor V & Korriban nodes.
+        let echo = w.host.live.galaxy_echo.as_ref().expect("Force Sight Echo overlay must attach");
+        assert!(echo.nodes.iter().any(|n| n.planet == tsl_sim::disturbances::PLANET_MALACHOR_V));
+        assert!(echo.nodes.iter().any(|n| n.planet == tsl_sim::disturbances::PLANET_KORRIBAN));
+
+        // Malachor V's button is now visible even though vanilla planet_available(5) remains 0!
+        assert_ne!(w.r32(mal_btn + control::FLAGS).unwrap() & control::VISIBLE, 0);
+        assert_eq!(tsl_sim::galaxy::planet_available(&mut r, tsl_sim::disturbances::PLANET_MALACHOR_V), 0);
+
+        // Click Malachor V and inspect Echo telemetry + button label.
+        trade.click_tag(&mut w, &mut r, &player, "LBL_Planet_MalachorV").unwrap();
+        assert_eq!(trade.galaxy.shown(), tsl_sim::disturbances::PLANET_MALACHOR_V);
+        let name = gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, trade.galaxy.panel().get("LBL_PLANETNAME").unwrap());
+        assert!(name.contains("Malachor V") && name.contains("RIFT-ZERO"), "{name}");
+        let desc = gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, trade.galaxy.panel().get("LBL_DESC").unwrap());
+        assert!(desc.contains("FORCE SIGHT") && desc.contains("ENTER FORCE ECHO"), "{desc}");
+        let accept = gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Button, trade.galaxy.panel().get("BTN_ACCEPT").unwrap());
+        assert_eq!(accept, "ENTER FORCE ECHO");
+        assert_eq!(w.host.live.galaxy_echo.as_ref().unwrap().selected_planet, tsl_sim::disturbances::PLANET_MALACHOR_V);
+
+        // Accept starts the Malachor V Force Echo event instead of running k_sup_galaxymap.
+        trade.take_log();
+        trade.input(&mut w, &mut r, &player, gui_menu::EV_ACCEPT).unwrap();
+        assert!(!trade.is_open());
+        assert!(trade.take_malachor_echo_event());
+        assert!(w.host.live.galaxy_echo.is_none());
+        let log = trade.take_log().join("\n");
+        assert!(log.contains("entering Malachor V Force Echo event"), "{log}");
+        assert!(!log.contains("k_sup_galaxymap"), "{log}");
+    }
+
+    fn make_test_store_item(id: u32, base_item: u32, possessor: u32, name: &str, add_cost: u32, stack_size: u32, variation: u8) -> tsl_world::Item {
+        let mut item = tsl_world::Item::new(tsl_world::ObjectId(id));
+        item.base_item = base_item;
+        item.possessor = tsl_world::ObjectId(possessor);
+        item.flags = item_flags::IDENTIFIED | item_flags::DROPABLE;
+        item.add_cost = add_cost;
+        item.stack_size = stack_size;
+        item.model_variation = variation;
+        item.object.tag = name.as_bytes().to_vec();
+        item.localized_name = tsl_world::loc::Loc { strref: u32::MAX, strings: vec![(0, name.as_bytes().to_vec())], fetched: false };
+        item.desc_identified = tsl_world::loc::Loc { strref: u32::MAX, strings: vec![(0, format!("DESC::{name}").into_bytes())], fetched: false };
+        item
+    }
+
+    /// Hermetic 24-item merchant test setup over real `store_p.gui` (works with either the repo
+    /// test save or retail `000101 - Game100`), stocked with normal items at the top and Pazaak
+    /// cards deep in the scrollable bottom half of `LB_SHOPITEMS`.
+    fn store_test_setup() -> Option<(MemWorld<ResHost>, Runner, Player, Trade, u32)> {
+        let (w, mut r, player, trade) = setup().or_else(|| {
+            let game = tsl_render::steam_install()?;
+            let save = std::env::var_os("TSL_TEST_SAVE")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_dir())
+                .or_else(|| {
+                    let cand = game.join("saves").join("000101 - Game100");
+                    cand.is_dir().then_some(cand)
+                })?;
+            let mut w = crate::gui::Gui::world(&game, Some("301nar"), 1280, 720).ok()?;
+            let mut runner = menu_data::runner_for_save(&game, &save).ok()?;
+            let player = menu_data::player_of(&mut runner);
+            let mut trade = Trade::new(&mut w).ok()?;
+            trade.tables.views_off = true;
+            Some((w, runner, player, trade))
+        })?;
+        // Find a real Pazaak card base item (ItemType == 42) and a low-sort weapon/medpac base item.
+        let pazaak_base = (0..120u32)
+            .find(|&b| tsl_world::Rules::base_item(&r.server.rules, b).is_some_and(|bi| bi.item_type == 42))
+            .unwrap_or(66);
+        let weapon_base = 2u32; // Long Sword (low storepanelsort -> sorts above Pazaak cards).
+        let misc_base = (0..120u32)
+            .find(|&b| {
+                menu_data::equipable_slots(&r, b) == 0
+                    && tsl_world::Rules::base_item(&r.server.rules, b).is_some_and(|bi| !matches!(bi.item_type, 23 | 42 | 43 | 50 | 51))
+            })
+            .unwrap_or(57);
+
+        let store_id = 0x0077_0001;
+        let mut st = tsl_world::Store::new(tsl_world::ObjectId(store_id));
+        st.object.tag = b"pr_pazaak_store".to_vec();
+        st.mark_up = 100;
+        st.mark_down = 50;
+        st.buy_sell_flag = 3;
+        for i in 0..15u32 {
+            st.inventory.push(make_test_store_item(
+                0x0077_1000 + i,
+                weapon_base,
+                store_id,
+                &format!("Merchant Blade #{i}"),
+                20 + i * 5,
+                1,
+                1,
+            ));
+        }
+        for k in 0..8u32 {
+            let stack = if k == 3 { 3 } else { 1 };
+            st.inventory.push(make_test_store_item(
+                0x0077_2000 + k,
+                pazaak_base,
+                store_id,
+                &format!("Pazaak Card +{}", k + 1),
+                35 + k * 5,
+                stack,
+                (k + 1) as u8,
+            ));
+        }
+        // High-price Pazaak card (> buy_limit) to verify confirmation modal on double-click.
+        st.inventory.push(make_test_store_item(
+            0x0077_2099,
+            pazaak_base,
+            store_id,
+            "Pazaak Card Rare +/-6",
+            3000,
+            1,
+            12,
+        ));
+        if let Some(area) = r.server.area.as_mut() {
+            area.objects.insert(tsl_world::ObjectId(store_id), Thing::Store(Box::new(st)));
+        }
+        if let Some(t) = r.server.party.table.as_mut() {
+            t.credits = 5000;
+            t.pazaak_cards = vec![0; 32];
+        }
+        // Ensure plenty of cheap loose party items for scrollable Sell view testing too.
+        let pc = r.server.party.controlled_creature();
+        for i in 0..16u32 {
+            r.server.party.items.push(make_test_store_item(
+                0x0077_3000 + i,
+                misc_base,
+                pc,
+                &format!("Party Scrap #{i}"),
+                40 + i * 4,
+                if i == 12 { 3 } else { 1 },
+                1,
+            ));
+        }
+        Some((w, r, player, trade, store_id))
+    }
+
+    fn move_mouse_to(w: &mut MemWorld<ResHost>, r: &mut Runner, player: &Player, trade: &mut Trade, gx: i32, gy: i32) {
+        let m = w.manager;
+        w.take_events();
+        w.tcall(crate::gui::F_MOUSE_MOVE, m, &[gx as u32, gy as u32]).expect("mouse move");
+        w.reset_scratch();
+        let events = w.take_events();
+        trade.mouse_moved_with(w, r, player, events).expect("trade mouse_moved_with");
+    }
+
+    fn click_mouse_at(w: &mut MemWorld<ResHost>, r: &mut Runner, player: &Player, trade: &mut Trade, gx: i32, gy: i32) {
+        move_mouse_to(w, r, player, trade, gx, gy);
+        trade.click(w, r, player, true).expect("mouse down");
+        trade.click(w, r, player, false).expect("mouse up");
+    }
+
+    fn row_screen_center(w: &mut MemWorld<ResHost>, panel: u32, list: u32, entry: u32) -> (i32, i32) {
+        let px = w.ri32(panel + 4).unwrap();
+        let py = w.ri32(panel + 8).unwrap();
+        let ix = w.ri32(list + listbox::INNER).unwrap();
+        let iy = w.ri32(list + listbox::INNER + 4).unwrap();
+        let ex = w.ri32(entry + 4).unwrap();
+        let ey = w.ri32(entry + 8).unwrap();
+        let ew = w.ri32(entry + 12).unwrap();
+        let eh = w.ri32(entry + 16).unwrap();
+        (px + ix + ex + ew / 2, py + iy + ey + eh / 2)
+    }
+
+    fn control_screen_center(w: &mut MemWorld<ResHost>, panel: u32, ctrl: u32) -> (i32, i32) {
+        let px = w.ri32(panel + 4).unwrap();
+        let py = w.ri32(panel + 8).unwrap();
+        let cx = w.ri32(ctrl + 4).unwrap();
+        let cy = w.ri32(ctrl + 8).unwrap();
+        let cw = w.ri32(ctrl + 12).unwrap();
+        let ch = w.ri32(ctrl + 16).unwrap();
+        (px + cx + cw / 2, py + cy + ch / 2)
+    }
+
+    #[test]
+    fn store_hover_never_steals_selection_or_overwrites_displayed_price_and_description() {
+        let Some((mut w, mut r, player, mut trade, store)) = store_test_setup() else { return };
+        let pc = r.server.party.controlled_creature();
+        trade.open_store(&mut w, &mut r, &player, store, pc).expect("open");
+
+        let panel = trade.store().panel().panel;
+        let shop_list = trade.store().active_list_control();
+        let flags = w.r32(shop_list + listbox::FLAGS).unwrap();
+        assert_ne!(flags & listbox::SELECT_ON_LEFT_CLICK, 0, "LB_SHOPITEMS must use SELECT_ON_LEFT_CLICK");
+
+        // Click row 3 cleanly.
+        let entry3 = trade.store().active_entries()[3];
+        let (x3, y3) = row_screen_center(&mut w, panel, shop_list, entry3);
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, x3, y3);
+        assert_eq!(trade.store().locked_row(), Some(3));
+        assert_eq!(gui_menu::selected(&mut w, shop_list).unwrap().map(|(i, _)| i), Some(3));
+        let cost_before = gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, trade.store().panel().get("LBL_COST_VALUE").unwrap());
+        let desc_before = gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, trade.store().desc.label);
+        assert!(!cost_before.is_empty() && desc_before.contains("Merchant Blade #3"), "{cost_before} / {desc_before}");
+
+        // Sweep mouse across rows 0, 1, 2, 4 and onto BTN_Accept: selection, cost, description & highlight MUST NOT change!
+        for hover_idx in [0usize, 1, 2, 4] {
+            let entry = trade.store().active_entries()[hover_idx];
+            let (hx, hy) = row_screen_center(&mut w, panel, shop_list, entry);
+            move_mouse_to(&mut w, &mut r, &player, &mut trade, hx, hy);
+            // Also directly feed hovered(entry) as if an item hover event fired.
+            trade.with_screen(&mut w, &mut r, &player, |s, w, cx| s.hovered(w, cx, entry)).unwrap();
+        }
+        let accept_btn = trade.store().panel().get("BTN_Accept").unwrap();
+        let (ax, ay) = control_screen_center(&mut w, panel, accept_btn);
+        move_mouse_to(&mut w, &mut r, &player, &mut trade, ax, ay);
+
+        assert_eq!(trade.store().locked_row(), Some(3), "Hover must never steal selected row");
+        assert_eq!(gui_menu::selected(&mut w, shop_list).unwrap().map(|(i, _)| i), Some(3));
+        assert_eq!(gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, trade.store().panel().get("LBL_COST_VALUE").unwrap()), cost_before);
+        assert_eq!(gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, trade.store().desc.label), desc_before);
+        // Exclusively row 3 has visual ACTIVE highlight.
+        for (idx, &ctrl) in trade.store().active_entries().iter().enumerate() {
+            let active = w.r32(ctrl + control::FLAGS).unwrap() & control::ACTIVE != 0;
+            assert_eq!(active, idx == 3, "Only row 3 may remain highlighted (idx={idx}, active={active})");
+        }
+    }
+
+    #[test]
+    fn store_scrolled_pazaak_card_click_buys_exact_card_and_preserves_selection_and_scroll() {
+        let Some((mut w, mut r, player, mut trade, store)) = store_test_setup() else { return };
+        let pc = r.server.party.controlled_creature();
+        trade.open_store(&mut w, &mut r, &player, store, pc).expect("open");
+
+        let panel = trade.store().panel().panel;
+        let shop_list = trade.store().active_list_control();
+        let visible = i32::from(w.ri16(shop_list + listbox::VISIBLE).unwrap());
+        let rows = trade.store().rows().0.to_vec();
+        assert!(rows.len() as i32 > visible + 4, "Need a genuinely scrollable store (len={}, visible={})", rows.len(), visible);
+
+        // Locate our stacked Pazaak Card +4 (id 0x0077_2003, stack 3) deep below the first page.
+        let stacked_id = 0x0077_2003u32;
+        let stacked_idx = rows.iter().position(|row| row.item == stacked_id).expect("stacked Pazaak card");
+        assert!(stacked_idx as i32 >= visible, "Pazaak card must sit below first page (idx={stacked_idx}, visible={visible})");
+        let row0_id = rows[0].item;
+
+        // Scroll down with mouse wheel until the stacked Pazaak card is comfortably in view.
+        let target_top = (stacked_idx as i32 - (visible / 2).max(1)).max(1);
+        for _ in 0..target_top {
+            trade.input(&mut w, &mut r, &player, gui_menu::EV_WHEEL_DOWN).unwrap();
+        }
+        let scroll_before = i32::from(w.ri16(shop_list + listbox::TOP).unwrap());
+        assert!(scroll_before >= 1, "List must be scrolled down (top={scroll_before})");
+
+        // Click the stacked Pazaak card at its real scrolled screen coordinates.
+        let entry = trade.store().active_entries()[stacked_idx];
+        let (rx, ry) = row_screen_center(&mut w, panel, shop_list, entry);
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, rx, ry);
+        assert_eq!(trade.store().locked_row(), Some(stacked_idx));
+        assert_eq!(gui_menu::selected(&mut w, shop_list).unwrap().map(|(i, _)| i), Some(stacked_idx));
+
+        // Move cursor over an upper visible row on the way to BTN_Accept, then click BTN_Accept!
+        let upper_entry = trade.store().active_entries()[scroll_before as usize];
+        let (ux, uy) = row_screen_center(&mut w, panel, shop_list, upper_entry);
+        move_mouse_to(&mut w, &mut r, &player, &mut trade, ux, uy);
+        let accept_btn = trade.store().panel().get("BTN_Accept").unwrap();
+        let (ax, ay) = control_screen_center(&mut w, panel, accept_btn);
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax, ay);
+
+        // Verify ONLY the Pazaak Card +4 was bought (stack 3 -> 2), row 0 untouched, selection & scroll preserved!
+        let after_stock = stock(&r, store);
+        assert!(after_stock.iter().any(|&(id, _)| id == row0_id), "Row 0 must NEVER be bought!");
+        assert_eq!(after_stock.iter().find(|&&(id, _)| id == stacked_id).map(|&(_, s)| s), Some(2));
+        assert_eq!(trade.store().locked_row(), Some(stacked_idx), "Stacked item must stay selected after buying 1 copy");
+        assert_eq!(gui_menu::selected(&mut w, shop_list).unwrap().map(|(i, _)| i), Some(stacked_idx));
+        assert_eq!(i32::from(w.ri16(shop_list + listbox::TOP).unwrap()), scroll_before, "Scroll position must stay preserved");
+
+        // Buying a 2nd copy via BTN_Accept again buys the SAME Pazaak card (stack 2 -> 1)!
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax, ay);
+        assert_eq!(stock(&r, store).iter().find(|&&(id, _)| id == stacked_id).map(|&(_, s)| s), Some(1));
+        assert_eq!(i32::from(w.ri16(shop_list + listbox::TOP).unwrap()), scroll_before);
+
+        // Buying the 3rd (last) copy removes it and keeps selection at `before.min(len - 1)` without jumping to 0!
+        let len_before_last = trade.store().rows().0.len();
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax, ay);
+        assert!(!stock(&r, store).iter().any(|&(id, _)| id == stacked_id), "Last copy should leave store");
+        let expected_after = stacked_idx.min(len_before_last - 2);
+        assert_eq!(trade.store().locked_row(), Some(expected_after));
+        assert_eq!(gui_menu::selected(&mut w, shop_list).unwrap().map(|(i, _)| i), Some(expected_after));
+        assert!(i32::from(w.ri16(shop_list + listbox::TOP).unwrap()) > 0, "Scroll must NOT snap back to top (0)");
+    }
+
+    #[test]
+    fn store_double_click_buys_and_sells_exact_row_while_slow_or_mismatched_clicks_only_select() {
+        let Some((mut w, mut r, player, mut trade, store)) = store_test_setup() else { return };
+        let pc = r.server.party.controlled_creature();
+        trade.open_store(&mut w, &mut r, &player, store, pc).expect("open");
+        trade.store_mut().set_double_rule_for_test(crate::double_click::DEFAULT);
+
+        let panel = trade.store().panel().panel;
+        let shop_list = trade.store().active_list_control();
+        let rows = trade.store().rows().0.to_vec();
+        let card_a_id = 0x0077_2003u32; // stack 3
+        let card_b_id = 0x0077_2004u32; // stack 1
+        let idx_a = rows.iter().position(|row| row.item == card_a_id).expect("card A");
+        let idx_b = rows.iter().position(|row| row.item == card_b_id).expect("card B");
+
+        // Scroll down so both cards are visible.
+        for _ in 0..idx_a {
+            trade.input(&mut w, &mut r, &player, gui_menu::EV_WHEEL_DOWN).unwrap();
+        }
+        let scroll_top = i32::from(w.ri16(shop_list + listbox::TOP).unwrap());
+        let (ax, ay) = row_screen_center(&mut w, panel, shop_list, trade.store().active_entries()[idx_a]);
+        let (bx, by) = row_screen_center(&mut w, panel, shop_list, trade.store().active_entries()[idx_b]);
+        let credits_start = trade.store().credits();
+
+        // 1. Two slow clicks on the same row (> 500 ms apart) ONLY select, never buy!
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax, ay);
+        trade.store_mut().backdate_last_click_for_test(std::time::Duration::from_millis(700));
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax, ay);
+        assert_eq!(trade.store().credits(), credits_start, "Slow two clicks must not buy");
+
+        // 2. Rapid clicks on two different rows ONLY select the 2nd row, never buy!
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, bx, by);
+        assert_eq!(trade.store().credits(), credits_start, "Clicks on two different rows must not buy");
+        assert_eq!(trade.store().locked_row(), Some(idx_b));
+
+        // 3. Rapid clicks > slop px apart on the same row ONLY select, never buy!
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax, ay);
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax + 40, ay);
+        assert_eq!(trade.store().credits(), credits_start, "Far-apart clicks on same row must not buy");
+
+        // 4. True double-click on Card A immediately buys Card A (stack 3 -> 2) & preserves selection + scroll!
+        //    (Previous click at ax+40 recorded a fresh click at ax+40; clicking ax+40 again completes a double-click!)
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax + 40, ay);
+        assert!(trade.store().credits() < credits_start, "Double-click MUST immediately buy Card A");
+        assert_eq!(stock(&r, store).iter().find(|&&(id, _)| id == card_a_id).map(|&(_, s)| s), Some(2));
+        assert_eq!(trade.store().locked_row(), Some(idx_a));
+        assert_eq!(i32::from(w.ri16(shop_list + listbox::TOP).unwrap()), scroll_top);
+
+        // 5. Third rapid click starts a new pair (no buy); fourth buys a 2nd copy (stack 2 -> 1)!
+        let credits_after_one = trade.store().credits();
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax, ay);
+        assert_eq!(trade.store().credits(), credits_after_one, "3rd click after double-click must start a new pair");
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ax, ay);
+        assert!(trade.store().credits() < credits_after_one, "4th click completes 2nd double-click buy");
+        assert_eq!(stock(&r, store).iter().find(|&&(id, _)| id == card_a_id).map(|&(_, s)| s), Some(1));
+
+        // 6. Double-clicking an expensive card (> buy_limit) opens the confirmation modal instead of bypassing it!
+        let exp_id = 0x0077_2099u32;
+        let exp_idx = trade.store().rows().0.iter().position(|row| row.item == exp_id).expect("expensive card");
+        for _ in 0..10 {
+            trade.input(&mut w, &mut r, &player, gui_menu::EV_WHEEL_DOWN).unwrap();
+        }
+        let (ex, ey) = row_screen_center(&mut w, panel, shop_list, trade.store().active_entries()[exp_idx]);
+        let credits_before_exp = trade.store().credits();
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ex, ey);
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, ex, ey);
+        assert!(trade.modal_up(), "Double-clicking an item above buy_limit must open the confirm popup");
+        assert_eq!(trade.store().credits(), credits_before_exp);
+        // Cancel the modal cleanly.
+        trade.input(&mut w, &mut r, &player, gui_menu::EV_ESCAPE).unwrap();
+        assert!(!trade.modal_up());
+        assert_eq!(trade.store().credits(), credits_before_exp);
+
+        // 7. Double-clicking in Sell view immediately sells that exact scrolled item and preserves selection & scroll!
+        trade.click_tag(&mut w, &mut r, &player, "BTN_Examine").unwrap();
+        assert!(trade.store().is_selling());
+        let sell_list = trade.store().active_list_control();
+        let sell_rows = trade.store().rows().1.to_vec();
+        let sell_id = 0x0077_3000 + 12; // stacked x3 cheap scrap deep in sell list
+        let sell_idx = sell_rows.iter().position(|row| row.item == sell_id).expect("stacked scrap in sell list");
+        for _ in 0..sell_idx {
+            trade.input(&mut w, &mut r, &player, gui_menu::EV_WHEEL_DOWN).unwrap();
+        }
+        let sell_top = i32::from(w.ri16(sell_list + listbox::TOP).unwrap());
+        let (sx, sy) = row_screen_center(&mut w, panel, sell_list, trade.store().active_entries()[sell_idx]);
+        let credits_before_sell = trade.store().credits();
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, sx, sy);
+        assert_eq!(trade.store().credits(), credits_before_sell, "Single click in sell view only selects");
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, sx, sy);
+        assert!(trade.store().credits() > credits_before_sell, "Double-click in sell view immediately sells exact row");
+        assert_eq!(trade.store().locked_row(), Some(sell_idx));
+        assert_eq!(i32::from(w.ri16(sell_list + listbox::TOP).unwrap()), sell_top);
+    }
+
+    #[test]
+    fn store_scrollbar_clicks_never_trigger_double_click_buy() {
+        let Some((mut w, mut r, player, mut trade, store)) = store_test_setup() else { return };
+        let pc = r.server.party.controlled_creature();
+        trade.open_store(&mut w, &mut r, &player, store, pc).expect("open");
+        let panel = trade.store().panel().panel;
+        let shop_list = trade.store().active_list_control();
+        let credits_before = trade.store().credits();
+
+        // Click row 0 once, then rapidly click the scrollbar down arrow twice: must scroll only, never buy!
+        let (rx, ry) = row_screen_center(&mut w, panel, shop_list, trade.store().active_entries()[0]);
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, rx, ry);
+        let px = w.ri32(panel + 4).unwrap();
+        let py = w.ri32(panel + 8).unwrap();
+        let sb_x = px + w.ri32(shop_list + listbox::SCROLLBAR + 4).unwrap() + w.ri32(shop_list + listbox::SCROLLBAR + 12).unwrap() / 2;
+        let sb_bottom_y = py + w.ri32(shop_list + listbox::SCROLLBAR + 8).unwrap() + w.ri32(shop_list + listbox::SCROLLBAR + 16).unwrap() - 4;
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, sb_x, sb_bottom_y);
+        click_mouse_at(&mut w, &mut r, &player, &mut trade, sb_x, sb_bottom_y);
+        assert_eq!(trade.store().credits(), credits_before, "Scrollbar clicks must NEVER buy an item");
     }
 }

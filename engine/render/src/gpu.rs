@@ -18,6 +18,101 @@ use crate::particles::{ParticleBlend, ParticleVertex};
 use crate::resources::LoadedTexture;
 use crate::scene::{Blend, DrawItem, MAX_LIGHTS, Scene};
 
+/// 6-plane Gribb-Hartmann view/orthographic frustum in world space for wgpu depth `[0, 1]`.
+/// Each plane `(nx, ny, nz, d)` is unit-normal inward-pointing (`n · p + d >= 0` inside).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Frustum {
+    planes: [glam::Vec4; 6],
+}
+
+impl Frustum {
+    /// Extracts the 6 normalized inward-pointing clip planes from a wgpu `proj * view` matrix
+    /// (`x, y in [-w, +w]`, `z in [0, +w]`).
+    pub(crate) fn from_view_proj(vp: Mat4) -> Self {
+        let r0 = vp.row(0);
+        let r1 = vp.row(1);
+        let r2 = vp.row(2);
+        let r3 = vp.row(3);
+        let raw = [
+            r3 + r0, // left
+            r3 - r0, // right
+            r3 + r1, // bottom
+            r3 - r1, // top
+            r2,      // near (z >= 0)
+            r3 - r2, // far  (z <= w)
+        ];
+        let mut planes = [glam::Vec4::ZERO; 6];
+        for (dst, p) in planes.iter_mut().zip(raw) {
+            let len = p.truncate().length();
+            *dst = if len > 1e-12 && len.is_finite() { p / len } else { glam::Vec4::new(0.0, 0.0, 0.0, 1.0) };
+        }
+        Self { planes }
+    }
+
+    /// Returns `true` if the world-space sphere `(centre, radius)` intersects or lies inside the frustum.
+    #[inline]
+    pub(crate) fn intersects_sphere(&self, centre: Vec3, radius: f32) -> bool {
+        let neg_r = -radius.max(0.0);
+        for p in &self.planes {
+            if p.x * centre.x + p.y * centre.y + p.z * centre.z + p.w < neg_r {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Transforms a local AABB `(local_min, local_max)` by `transform` into a conservative
+    /// world-space bounding sphere `(centre, radius)` plus exact tight world `(min_z, max_z)`.
+    #[inline]
+    pub(crate) fn transform_bounds_sphere(
+        transform: Mat4,
+        local_min: Vec3,
+        local_max: Vec3,
+        pad: f32,
+    ) -> (Vec3, f32, f32, f32) {
+        let local_c = (local_min + local_max) * 0.5;
+        let local_e = (local_max - local_min) * 0.5;
+        let world_c = transform.transform_point3(local_c);
+        let sx = transform.x_axis.truncate().length();
+        let sy = transform.y_axis.truncate().length();
+        let sz = transform.z_axis.truncate().length();
+        let max_s = sx.max(sy).max(sz).max(1e-4);
+        let world_r = local_e.length() * max_s + pad;
+        let cz = world_c.z;
+        let ez = transform.x_axis.z.abs() * local_e.x
+            + transform.y_axis.z.abs() * local_e.y
+            + transform.z_axis.z.abs() * local_e.z;
+        (world_c, world_r, cz - ez - pad, cz + ez + pad)
+    }
+}
+
+/// Whether per-frame CPU/GPU profiling (`PR_PROFILE_FRAME=1`) is enabled (cached once, zero cost when off).
+#[inline]
+pub(crate) fn profile_frame_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PR_PROFILE_FRAME").is_ok_and(|v| v != "0" && !v.is_empty()))
+}
+
+#[derive(Default)]
+struct FrameProfile {
+    frames: u32,
+    prep_ms: f64,
+    skin_ms: f64,
+    uniform_ms: f64,
+    pbr_prep_ms: f64,
+    upload_ms: f64,
+    enc_shadow_ms: f64,
+    enc_scene_ms: f64,
+    enc_post_ms: f64,
+    submit_ms: f64,
+    vanilla_draws: usize,
+    vanilla_tris: usize,
+    vanilla_shadow_draws: usize,
+    vanilla_shadow_tris: usize,
+    pbr_skin_ms: f64,
+    pbr_lights_ms: f64,
+}
+
 /// The colour format everything is drawn in: plain 8-bit, no sRGB conversion, as the
 /// game's GL framebuffer is.
 pub const COLOUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -60,7 +155,15 @@ struct Globals {
     fog_colour: [f32; 4],
     fog: [f32; 4],
     misc: [f32; 4],
+    sun_view_proj: [[f32; 4]; 4],
+    sun_dir: [f32; 4],
+    sun_colour: [f32; 4],
+    hemi_sky: [f32; 4],
+    hemi_ground: [f32; 4],
 }
+
+pub(crate) const GLOBALS_BYTE_SIZE: usize = size_of::<Globals>();
+const _: () = assert!(size_of::<Globals>() == 256);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -89,8 +192,12 @@ struct DrawUniform {
     trauma: [f32; 4],
     /// Up to 4 localized model-space wounds: [x, y, z, signed_radius] (+r blood/bruise, -r saber burn).
     wounds: [[f32; 4]; 4],
+    /// x = is_env_non_character (0/1), y = uv_pulse_hz, z = neon_emissive_boost, w = receive_sun_shadow (0/1).
+    sun_flags: [f32; 4],
 }
 
+#[cfg(test)]
+pub(crate) const DRAW_UNIFORM_BYTE_SIZE: usize = size_of::<DrawUniform>();
 const _: () = assert!(size_of::<DrawUniform>() as u64 <= DRAW_STRIDE);
 
 #[repr(C)]
@@ -113,15 +220,20 @@ enum PipelineKind {
     Additive,
     /// ONE, ZERO with the alpha test.
     PunchThrough,
+    /// PunchThrough / Opaque with culling off (thin warship fins/panels with `two_sided: true`).
+    PunchThroughTwoSided,
     /// Normal with culling off (grass).
     NormalTwoSided,
     /// Additive with culling off (lightsaber blades).
     AdditiveTwoSided,
     /// ONE, ONE_MINUS_SRC_ALPHA with depth writes: Force sight's highlighted Gob.
     Highlight,
-    /// ONE, SRC_ALPHA with depth writes: the hologram.
+    /// Depth-only pre-pass (`ColorWrites::empty()`, depth_write = true) for hologram creatures so
+    /// interior meshes (inner mouth/collar/cheek/back-of-head) never self-overdraw through the face.
+    HologramDepthPrepass,
+    /// ONE, SRC_ALPHA without depth writes (runs after `HologramDepthPrepass`): the hologram.
     Hologram,
-    /// SRC_ALPHA, ONE with depth writes: the hologram in Force sight.
+    /// SRC_ALPHA, ONE without depth writes (runs after `HologramDepthPrepass`): hologram in Force sight.
     HologramSight,
 }
 
@@ -131,13 +243,18 @@ struct GpuItem {
     index_count: u32,
     /// One per flipbook frame (usually one).
     bind_groups: Vec<Arc<wgpu::BindGroup>>,
-    /// Local bounding sphere.
+    /// Local bounding sphere and AABB (for frustum, shadow-box, and interior ceiling-clip culling).
     centre: Vec3,
     radius: f32,
+    local_min: Vec3,
+    local_max: Vec3,
     /// Untransformed vertices, kept for skinned and dangly items.
     vertices: Vec<Vertex>,
     /// The dangly version the vertex buffer holds.
     dangly_version: u32,
+    /// Fast FNV-1a pose hash of the last CPU-skinned vertex upload so frozen/corpse/paused/high-FPS
+    /// unchanged poses skip `skin_vertices_raw` + `write_buffer` completely (`0` = unskinned).
+    last_skin_hash: u64,
     /// A skinned item's bumped-out shell vertices (src/vfx.rs), made at its first shell.
     shell_buffer: Option<wgpu::Buffer>,
 }
@@ -157,22 +274,25 @@ pub struct Gpu {
     pub adapter_info: wgpu::AdapterInfo,
     pub adapter: wgpu::Adapter,
     device_lost: Arc<AtomicBool>,
+    mesh_shader: wgpu::ShaderModule,
+    mesh_layout: wgpu::PipelineLayout,
+    shadow_volume_layout: wgpu::PipelineLayout,
     pipelines: HashMap<PipelineKind, wgpu::RenderPipeline>,
-    /// Particles by blend and two-sidedness (culling off).
+    /// Particles by blend and two-sidedness (culling off), compiled on demand in parallel.
     particle_pipelines: HashMap<(ParticleBlend, bool), wgpu::RenderPipeline>,
     /// The frame's particle vertices and the shared quad indices, grown as needed.
     particle_vertices: Option<(wgpu::Buffer, u64)>,
     quad_indices: Option<(wgpu::Buffer, u32)>,
     /// The creature shadows: the volumes into the stencil, the disc where it says shadow.
-    shadow_volume_pipeline: wgpu::RenderPipeline,
-    shadow_disc_pipeline: wgpu::RenderPipeline,
+    shadow_volume_pipeline: Option<wgpu::RenderPipeline>,
+    shadow_disc_pipeline: Option<wgpu::RenderPipeline>,
     /// The disc with soft shadows on: blend ONE, ZERO.
-    soft_disc_pipeline: wgpu::RenderPipeline,
+    soft_disc_pipeline: Option<wgpu::RenderPipeline>,
     /// The soft shadows' targets and passes, made the first time a frame wants them.
     soft: Option<crate::soft_shadows_gpu::SoftShadowsGpu>,
     shadow_vertices: Option<(wgpu::Buffer, u64)>,
-    /// Lens flares: ONE, ONE without the depth test.
-    flare_pipeline: wgpu::RenderPipeline,
+    /// Lens flares: ONE, ONE without the depth test (compiled on demand when a scene has flares).
+    flare_pipeline: Option<wgpu::RenderPipeline>,
     flare_vertices: Option<(wgpu::Buffer, u64)>,
     post_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     globals_layout: wgpu::BindGroupLayout,
@@ -196,6 +316,8 @@ pub struct Gpu {
     /// rebuilt pixels go to.
     procedural: crate::proc_tex::run::Runner,
     procedural_textures: HashMap<String, wgpu::Texture>,
+    /// GPU textures registered for dynamic per-frame RGBA upload (`pr_dyn_*`, e.g. photoreal bridge panorama).
+    dynamic_textures: HashMap<String, (wgpu::Texture, u64)>,
     material_groups: HashMap<String, Arc<wgpu::BindGroup>>,
     items: Vec<GpuItem>,
     /// Per-scene cached `GpuItem` vectors (keyed by GUI view serial) so multi-view screens like
@@ -218,7 +340,23 @@ pub struct Gpu {
     /// The distortion's stencil.
     fx_mask: Option<crate::effects::Image>,
     /// Opt-in Tier-3 `.glb` PBR character pipeline (`None` = 100% vanilla mode).
-    redeemed_pbr: Option<crate::redeemed_glb::RedeemedPbrGpu>,
+    pub(crate) redeemed_pbr: Option<crate::redeemed_glb::RedeemedPbrGpu>,
+    /// Full available override catalog (lowercase resref -> `.glb` path) retained across runtime
+    /// spawns so dynamically spawned placeables/NPCs (e.g. `pr_dist_rift` spawned after
+    /// `Scene::build`) lazily mount on first sight without slowing startup!
+    redeemed_available_overrides: HashMap<String, std::path::PathBuf>,
+    redeemed_checked_instances: usize,
+    /// Directional planetary sunlight shadow map (`2048x2048` `Depth32Float`) & Pass 0 pipelines.
+    sun_shadow: crate::sun_shadow::SunShadowGpu,
+    /// Per-frame reusable scratch marking instances replaced by `RedeemedPbrGpu`.
+    pbr_handled_scratch: Vec<bool>,
+    /// Per-frame reusable scratch for skinned/dangly/grass/saber CPU vertex upload.
+    skin_vertex_scratch: Vec<Vertex>,
+    /// Per-frame reusable scratch for zero-allocation `ExeSkin::skin_into` CPU skinning.
+    skin_scratch: crate::skin::SkinScratch,
+    /// Monotonic render frame counter used to stagger off-screen shadow-only skin updates cleanly.
+    render_frame_counter: u64,
+    profile: FrameProfile,
 }
 
 /// The multisampled colour and depth targets and the resolved colour, kept between frames
@@ -387,6 +525,23 @@ impl Gpu {
     }
 
     pub async fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, samples: u32) -> Result<Gpu, String> {
+        Self::new_with_startup_prewarm(instance, surface, samples, false, false).await
+    }
+
+    /// Initializes the GPU device and compiles ONLY the core baseline pipelines (`Normal`,
+    /// `PunchThrough`, `NormalNoDepthWrite`, `SunShadowGpu`, `post_pipeline`) in parallel across
+    /// CPU cores — optionally pre-warming `Glow` and `RedeemedPbrGpu` in the exact same parallel
+    /// scope when launched on a background thread overlapped with CPU `Area::load` + `Scene::build`.
+    /// Rare mesh/particle/shadow/flare pipelines compile lazily in parallel on first scene use.
+    pub async fn new_with_startup_prewarm(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        samples: u32,
+        prewarm_glow: bool,
+        prewarm_pbr: bool,
+    ) -> Result<Gpu, String> {
+        let timing = crate::planetary_lighting::log_load_timing();
+        let t_gpu_start = timing.then(std::time::Instant::now);
         let adapter = request_adapter_robust(instance, surface).await?;
         let adapter_info = adapter.get_info();
         let samples = if samples > 1 {
@@ -406,6 +561,7 @@ impl Gpu {
             })
             .await
             .map_err(|e| format!("no GPU device: {e}"))?;
+        let t_after_dev = t_gpu_start.map(|t| t.elapsed());
         let device_lost = Arc::new(AtomicBool::new(false));
         install_device_guards(&device, device_lost.clone());
 
@@ -427,6 +583,22 @@ impl Gpu {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
             ],
@@ -468,124 +640,16 @@ impl Gpu {
             ],
         });
 
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh"),
             bind_group_layouts: &[&globals_layout, &draw_layout, &material_layout],
             push_constant_ranges: &[],
         });
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2],
-        };
-        // Compile all 15 mesh/particle/shadow/flare DXIL/SPIR-V render pipelines in parallel across
-        // CPU cores via `std::thread::scope` so startup hits the Main Menu in < 2 seconds with zero
-        // mid-gameplay shader compilation stutter.
-        let kinds = [
-            PipelineKind::Normal,
-            PipelineKind::NormalNoDepthWrite,
-            PipelineKind::Additive,
-            PipelineKind::PunchThrough,
-            PipelineKind::NormalTwoSided,
-            PipelineKind::AdditiveTwoSided,
-            PipelineKind::Highlight,
-            PipelineKind::Hologram,
-            PipelineKind::HologramSight,
-        ];
-        let (pipelines, particle_pipelines, (shadow_volume_pipeline, shadow_disc_pipeline, soft_disc_pipeline), flare_pipeline) =
-            std::thread::scope(|s| {
-                let mesh_handles: Vec<_> = kinds
-                    .into_iter()
-                    .map(|kind| {
-                        let device = &device;
-                        let layout = &layout;
-                        let shader = &shader;
-                        let vertex_layout = &vertex_layout;
-                        s.spawn(move || {
-                            // glBlendFunc's factors apply to the alpha too.
-                            let gl_blend = |src: wgpu::BlendFactor, dst: wgpu::BlendFactor| {
-                                let c = wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
-                                wgpu::BlendState { color: c, alpha: c }
-                            };
-                            let (blend, depth_write) = match kind {
-                                PipelineKind::Highlight => (gl_blend(wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha), true),
-                                PipelineKind::Hologram => (gl_blend(wgpu::BlendFactor::One, wgpu::BlendFactor::SrcAlpha), true),
-                                PipelineKind::HologramSight => (gl_blend(wgpu::BlendFactor::SrcAlpha, wgpu::BlendFactor::One), true),
-                                PipelineKind::Normal | PipelineKind::NormalTwoSided => (wgpu::BlendState::ALPHA_BLENDING, true),
-                                PipelineKind::NormalNoDepthWrite => (wgpu::BlendState::ALPHA_BLENDING, false),
-                                PipelineKind::Additive | PipelineKind::AdditiveTwoSided => (
-                                    wgpu::BlendState {
-                                        color: wgpu::BlendComponent {
-                                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                                            dst_factor: wgpu::BlendFactor::One,
-                                            operation: wgpu::BlendOperation::Add,
-                                        },
-                                        alpha: wgpu::BlendComponent::OVER,
-                                    },
-                                    false,
-                                ),
-                                PipelineKind::PunchThrough => (wgpu::BlendState::REPLACE, true),
-                            };
-                            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                                label: Some("mesh"),
-                                layout: Some(layout),
-                                vertex: wgpu::VertexState {
-                                    module: shader,
-                                    entry_point: Some("vs_main"),
-                                    compilation_options: Default::default(),
-                                    buffers: std::slice::from_ref(vertex_layout),
-                                },
-                                fragment: Some(wgpu::FragmentState {
-                                    module: shader,
-                                    entry_point: Some("fs_main"),
-                                    compilation_options: Default::default(),
-                                    targets: &[Some(wgpu::ColorTargetState {
-                                        format: COLOUR_FORMAT,
-                                        blend: Some(blend),
-                                        write_mask: wgpu::ColorWrites::ALL,
-                                    })],
-                                }),
-                                primitive: wgpu::PrimitiveState {
-                                    topology: wgpu::PrimitiveTopology::TriangleList,
-                                    front_face: wgpu::FrontFace::Ccw,
-                                    cull_mode: if matches!(kind, PipelineKind::NormalTwoSided | PipelineKind::AdditiveTwoSided) {
-                                        None
-                                    } else {
-                                        Some(wgpu::Face::Back)
-                                    },
-                                    ..Default::default()
-                                },
-                                depth_stencil: Some(wgpu::DepthStencilState {
-                                    format: DEPTH_FORMAT,
-                                    depth_write_enabled: depth_write,
-                                    depth_compare: wgpu::CompareFunction::LessEqual,
-                                    stencil: Default::default(),
-                                    bias: Default::default(),
-                                }),
-                                multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
-                                multiview: None,
-                                cache: None,
-                            });
-                            (kind, pipeline)
-                        })
-                    })
-                    .collect();
-                let h_particles = s.spawn(|| particle_pipelines(&device, &layout, &shader, samples));
-                let h_shadows = s.spawn(|| shadow_pipelines(&device, &globals_layout, &layout, &shader, samples));
-                let h_flare = s.spawn(|| flare_pipeline(&device, &layout, &shader, samples));
-
-                let mut pipelines = HashMap::with_capacity(mesh_handles.len());
-                for h in mesh_handles {
-                    let (kind, p) = h.join().expect("mesh pipeline thread");
-                    pipelines.insert(kind, p);
-                }
-                (
-                    pipelines,
-                    h_particles.join().expect("particle pipeline thread"),
-                    h_shadows.join().expect("shadow pipeline thread"),
-                    h_flare.join().expect("flare pipeline thread"),
-                )
-            });
+        let shadow_volume_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow volumes"),
+            bind_group_layouts: &[&globals_layout],
+            push_constant_ranges: &[],
+        });
 
         let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -609,14 +673,6 @@ impl Gpu {
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
-        });
-        let globals_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &globals_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: globals_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-            ],
         });
         let draw_capacity = 256;
         let (draw_buffer, draw_group) = draw_buffer(&device, &draw_layout, draw_capacity);
@@ -650,24 +706,215 @@ impl Gpu {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut gpu = Gpu {
+
+        let mut prewarmed_pbr = prewarm_pbr.then(|| {
+            let mut p = crate::redeemed_glb::RedeemedPbrGpu::new(&device, &queue, &globals_layout, samples);
+            p.bind_shadow_globals(&device, &globals_buffer, &sampler);
+            p
+        });
+
+        // Compile all common scene pipelines in ONE single parallel wave using a bounded worker
+        // pool so FXC threads never oversubscribe CPU cores alongside concurrent `Scene::build`.
+        // Includes `Hologram` + `HologramDepthPrepass` (used in `101per`, `003ebo`, `201tel`)
+        // while keeping rare `AdditiveTwoSided`, `PunchThroughTwoSided`, `Highlight`,
+        // `HologramSight`, stencil shadows, and `EffectsGpu` strictly lazy on demand.
+        let core_kinds = [
+            PipelineKind::Normal,
+            PipelineKind::PunchThrough,
+            PipelineKind::NormalNoDepthWrite,
+            PipelineKind::NormalTwoSided,
+            PipelineKind::Additive,
+            PipelineKind::AdditiveTwoSided,
+            PipelineKind::Hologram,
+            PipelineKind::HologramDepthPrepass,
+        ];
+        let core_particles = [
+            (ParticleBlend::Normal, false),
+            (ParticleBlend::Normal, true),
+            (ParticleBlend::Lighten, false),
+            (ParticleBlend::Lighten, true),
+        ];
+
+        enum StartupJob {
+            Mesh(PipelineKind),
+            Particle(ParticleBlend, bool),
+            Flare,
+            SunShadow,
+            Post,
+            Glow,
+        }
+        enum StartupDone {
+            Mesh(PipelineKind, wgpu::RenderPipeline),
+            Particle((ParticleBlend, bool), wgpu::RenderPipeline),
+            Flare(wgpu::RenderPipeline),
+            SunShadow(crate::sun_shadow::SunShadowGpu),
+            Post(wgpu::RenderPipeline),
+            Glow(crate::glow::Glow),
+        }
+
+        // Order heaviest `fs_main` jobs FIRST so they start immediately on dedicated cores.
+        let mut startup_jobs: Vec<StartupJob> = Vec::with_capacity(core_kinds.len() + core_particles.len() + 4);
+        for k in core_kinds {
+            startup_jobs.push(StartupJob::Mesh(k));
+        }
+        if prewarm_glow {
+            startup_jobs.push(StartupJob::Glow);
+        }
+        startup_jobs.push(StartupJob::SunShadow);
+        for (b, ts) in core_particles {
+            startup_jobs.push(StartupJob::Particle(b, ts));
+        }
+        startup_jobs.push(StartupJob::Flare);
+        startup_jobs.push(StartupJob::Post);
+
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let pool_workers = (cores / 2).clamp(4, 10).min(startup_jobs.len()).max(1);
+        let next_job = std::sync::atomic::AtomicUsize::new(0);
+
+        let done_items: Vec<StartupDone> = std::thread::scope(|s| {
+            let h_pbr = prewarmed_pbr.as_mut().map(|pbr| {
+                let device = &device;
+                s.spawn(move || pbr.prewarm_startup(device))
+            });
+            let handles: Vec<_> = (0..pool_workers)
+                .map(|_| {
+                    let startup_jobs = &startup_jobs;
+                    let next_job = &next_job;
+                    let device = &device;
+                    let queue = &queue;
+                    let mesh_layout = &mesh_layout;
+                    let shader = &shader;
+                    let post_layout = &post_layout;
+                    let post_shader = &post_shader;
+                    let globals_buffer = &globals_buffer;
+                    let sampler = &sampler;
+                    let draw_layout = &draw_layout;
+                    let material_layout = &material_layout;
+                    s.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next_job.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= startup_jobs.len() {
+                                break;
+                            }
+                            let res = match startup_jobs[idx] {
+                                StartupJob::Mesh(k) => {
+                                    StartupDone::Mesh(k, build_mesh_pipeline(device, mesh_layout, shader, samples, k))
+                                }
+                                StartupJob::Particle(b, ts) => StartupDone::Particle(
+                                    (b, ts),
+                                    build_particle_pipeline(device, mesh_layout, shader, samples, b, ts),
+                                ),
+                                StartupJob::Flare => StartupDone::Flare(flare_pipeline(device, mesh_layout, shader, samples)),
+                                StartupJob::SunShadow => {
+                                    let vl = mesh_vertex_layout();
+                                    StartupDone::SunShadow(crate::sun_shadow::SunShadowGpu::new(
+                                        device,
+                                        shader,
+                                        globals_buffer,
+                                        sampler,
+                                        draw_layout,
+                                        material_layout,
+                                        &vl,
+                                        size_of::<Globals>() as u64,
+                                    ))
+                                }
+                                StartupJob::Post => {
+                                    StartupDone::Post(build_post_pipeline(device, post_layout, post_shader, COLOUR_FORMAT))
+                                }
+                                StartupJob::Glow => StartupDone::Glow(crate::glow::Glow::new(
+                                    device,
+                                    queue,
+                                    samples,
+                                    Some(DEPTH_FORMAT),
+                                    COLOUR_FORMAT,
+                                )),
+                            };
+                            local.push(res);
+                        }
+                        local
+                    })
+                })
+                .collect();
+
+            let mut all = Vec::with_capacity(startup_jobs.len());
+            for h in handles {
+                all.extend(h.join().expect("gpu startup pipeline worker"));
+            }
+            if let Some(h) = h_pbr {
+                h.join().expect("pbr prewarm thread");
+            }
+            all
+        });
+
+        let mut pipelines = HashMap::with_capacity(11);
+        let mut particle_pipelines = HashMap::with_capacity(6);
+        let mut flare_pipeline_opt = None;
+        let mut sun_shadow_opt = None;
+        let mut post_colour_opt = None;
+        let mut glow = None;
+        for item in done_items {
+            match item {
+                StartupDone::Mesh(k, p) => {
+                    pipelines.insert(k, p);
+                }
+                StartupDone::Particle(k, p) => {
+                    particle_pipelines.insert(k, p);
+                }
+                StartupDone::Flare(p) => flare_pipeline_opt = Some(p),
+                StartupDone::SunShadow(ss) => sun_shadow_opt = Some(ss),
+                StartupDone::Post(p) => post_colour_opt = Some(p),
+                StartupDone::Glow(g) => glow = Some(g),
+            }
+        }
+        let flare_pipeline = flare_pipeline_opt.expect("flare pipeline built");
+        let sun_shadow = sun_shadow_opt.expect("sun shadow built");
+        let post_colour = post_colour_opt.expect("post pipeline built");
+        if let (Some(t0), Some(tdev)) = (t_gpu_start, t_after_dev) {
+            let total = t0.elapsed();
+            eprintln!(
+                "[load-timing] Gpu::new(glow={prewarm_glow} pbr={prewarm_pbr}): dev={:.1}ms pipes={:.1}ms total={:.1}ms",
+                tdev.as_secs_f64() * 1000.0,
+                (total - tdev).as_secs_f64() * 1000.0,
+                total.as_secs_f64() * 1000.0,
+            );
+        }
+
+        let globals_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals"),
+            layout: &globals_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&sun_shadow.view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&sun_shadow.sampler) },
+            ],
+        });
+
+        let mut post_pipelines = HashMap::new();
+        post_pipelines.insert(COLOUR_FORMAT, post_colour);
+
+        let gpu = Gpu {
             device,
             queue,
             adapter_info,
             adapter,
             device_lost,
+            mesh_shader: shader,
+            mesh_layout,
+            shadow_volume_layout,
             pipelines,
             particle_pipelines,
             particle_vertices: None,
-            shadow_volume_pipeline,
-            shadow_disc_pipeline,
-            soft_disc_pipeline,
+            shadow_volume_pipeline: None,
+            shadow_disc_pipeline: None,
+            soft_disc_pipeline: None,
             soft: None,
             shadow_vertices: None,
-            flare_pipeline,
+            flare_pipeline: Some(flare_pipeline),
             flare_vertices: None,
             quad_indices: None,
-            post_pipelines: HashMap::new(),
+            post_pipelines,
             globals_layout,
             globals_buffer,
             globals_group,
@@ -687,26 +934,154 @@ impl Gpu {
             textures: HashMap::new(),
             procedural: crate::proc_tex::run::Runner::default(),
             procedural_textures: HashMap::new(),
+            dynamic_textures: HashMap::new(),
             material_groups: HashMap::new(),
             items: Vec::new(),
             scene_items_cache: HashMap::new(),
             active_scene_key: None,
             offscreen_readback: None,
             samples,
-            post_shader: None,
+            post_shader: Some(post_shader),
             targets: None,
-            glow: None,
+            glow,
             frame_fx: Default::default(),
             fx_gpu: None,
             fx_images: Default::default(),
             fx_images_dirty: false,
             fx_mask: None,
-            redeemed_pbr: None,
+            redeemed_pbr: prewarmed_pbr,
+            redeemed_available_overrides: HashMap::new(),
+            redeemed_checked_instances: 0,
+            sun_shadow,
+            pbr_handled_scratch: Vec::new(),
+            skin_vertex_scratch: Vec::new(),
+            skin_scratch: crate::skin::SkinScratch::default(),
+            render_frame_counter: 0,
+            profile: FrameProfile::default(),
         };
-        gpu.post_pipeline(COLOUR_FORMAT, &post_shader);
-        gpu.post_shader = Some(post_shader);
         Ok(gpu)
     }
+}
+
+fn mesh_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2];
+    wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: ATTRS,
+    }
+}
+
+fn build_mesh_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+    kind: PipelineKind,
+) -> wgpu::RenderPipeline {
+    let gl_blend = |src: wgpu::BlendFactor, dst: wgpu::BlendFactor| {
+        let c = wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
+        wgpu::BlendState { color: c, alpha: c }
+    };
+    let (blend, depth_write, write_mask) = match kind {
+        PipelineKind::Highlight => (Some(gl_blend(wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha)), true, wgpu::ColorWrites::ALL),
+        PipelineKind::HologramDepthPrepass => (None, true, wgpu::ColorWrites::empty()),
+        PipelineKind::Hologram => (Some(gl_blend(wgpu::BlendFactor::One, wgpu::BlendFactor::SrcAlpha)), false, wgpu::ColorWrites::ALL),
+        PipelineKind::HologramSight => (Some(gl_blend(wgpu::BlendFactor::SrcAlpha, wgpu::BlendFactor::One)), false, wgpu::ColorWrites::ALL),
+        PipelineKind::Normal | PipelineKind::NormalTwoSided => (Some(wgpu::BlendState::ALPHA_BLENDING), true, wgpu::ColorWrites::ALL),
+        PipelineKind::NormalNoDepthWrite => (Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::ColorWrites::ALL),
+        PipelineKind::Additive | PipelineKind::AdditiveTwoSided => (
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::OVER,
+            }),
+            false,
+            wgpu::ColorWrites::ALL,
+        ),
+        PipelineKind::PunchThrough | PipelineKind::PunchThroughTwoSided => (Some(wgpu::BlendState::REPLACE), true, wgpu::ColorWrites::ALL),
+    };
+    let vertex_layout = mesh_vertex_layout();
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("mesh"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: std::slice::from_ref(&vertex_layout),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOUR_FORMAT,
+                blend,
+                write_mask,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: if matches!(
+                kind,
+                PipelineKind::NormalTwoSided | PipelineKind::AdditiveTwoSided | PipelineKind::PunchThroughTwoSided
+            ) {
+                None
+            } else {
+                Some(wgpu::Face::Back)
+            },
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: depth_write,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn build_post_pipeline(
+    device: &wgpu::Device,
+    post_layout: &wgpu::BindGroupLayout,
+    module: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("post"),
+        bind_group_layouts: &[post_layout],
+        push_constant_ranges: &[],
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("post"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_post"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs_post"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview: None,
+        cache: None,
+    })
 }
 
 // The post shader module is kept for building pipelines for other output formats.
@@ -715,127 +1090,212 @@ impl Gpu {
         if self.post_pipelines.contains_key(&format) {
             return;
         }
-        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("post"),
-            bind_group_layouts: &[&self.post_layout],
-            push_constant_ranges: &[],
-        });
-        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("post"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module,
-                entry_point: Some("vs_post"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module,
-                entry_point: Some("fs_post"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview: None,
-            cache: None,
-        });
+        let pipeline = build_post_pipeline(&self.device, &self.post_layout, module, format);
         self.post_pipelines.insert(format, pipeline);
+    }
+
+    /// Compiles any missing mesh / particle / stencil-shadow / flare pipelines concurrently.
+    fn ensure_pipelines_batch(
+        &mut self,
+        mesh_kinds: &[PipelineKind],
+        particle_keys: &[(ParticleBlend, bool)],
+        need_shadow_vol: bool,
+        need_shadow_disc: bool,
+        need_soft_disc: bool,
+        need_flare: bool,
+    ) {
+        let mut miss_mesh: Vec<PipelineKind> = Vec::new();
+        for &k in mesh_kinds {
+            if !self.pipelines.contains_key(&k) && !miss_mesh.contains(&k) {
+                miss_mesh.push(k);
+            }
+        }
+        let mut miss_part: Vec<(ParticleBlend, bool)> = Vec::new();
+        for &k in particle_keys {
+            if !self.particle_pipelines.contains_key(&k) && !miss_part.contains(&k) {
+                miss_part.push(k);
+            }
+        }
+        let miss_sv = need_shadow_vol && self.shadow_volume_pipeline.is_none();
+        let miss_sd = need_shadow_disc && self.shadow_disc_pipeline.is_none();
+        let miss_sfd = need_soft_disc && self.soft_disc_pipeline.is_none();
+        let miss_fl = need_flare && self.flare_pipeline.is_none();
+
+        let total = miss_mesh.len() + miss_part.len() + usize::from(miss_sv) + usize::from(miss_sd) + usize::from(miss_sfd) + usize::from(miss_fl);
+        if total == 0 {
+            return;
+        }
+
+        let device = &self.device;
+        let mesh_layout = &self.mesh_layout;
+        let sv_layout = &self.shadow_volume_layout;
+        let shader = &self.mesh_shader;
+        let samples = self.samples;
+
+        let (built_mesh, built_part, sv, sd, sfd, fl) = std::thread::scope(|s| {
+            let mh: Vec<_> = miss_mesh
+                .iter()
+                .map(|&k| s.spawn(move || (k, build_mesh_pipeline(device, mesh_layout, shader, samples, k))))
+                .collect();
+            let ph: Vec<_> = miss_part
+                .iter()
+                .map(|&(b, ts)| s.spawn(move || ((b, ts), build_particle_pipeline(device, mesh_layout, shader, samples, b, ts))))
+                .collect();
+            let sv_h = miss_sv.then(|| s.spawn(|| build_shadow_volume_pipeline(device, sv_layout, shader, samples)));
+            let sd_h = miss_sd.then(|| s.spawn(|| build_shadow_disc_pipeline(device, mesh_layout, shader, samples, wgpu::BlendState::ALPHA_BLENDING)));
+            let sfd_h = miss_sfd.then(|| s.spawn(|| build_shadow_disc_pipeline(device, mesh_layout, shader, samples, wgpu::BlendState::REPLACE)));
+            let fl_h = miss_fl.then(|| s.spawn(|| flare_pipeline(device, mesh_layout, shader, samples)));
+
+            (
+                mh.into_iter().map(|h| h.join().expect("mesh pipe")).collect::<Vec<_>>(),
+                ph.into_iter().map(|h| h.join().expect("particle pipe")).collect::<Vec<_>>(),
+                sv_h.map(|h| h.join().expect("shadow vol pipe")),
+                sd_h.map(|h| h.join().expect("shadow disc pipe")),
+                sfd_h.map(|h| h.join().expect("soft disc pipe")),
+                fl_h.map(|h| h.join().expect("flare pipe")),
+            )
+        });
+        for (k, p) in built_mesh {
+            self.pipelines.insert(k, p);
+        }
+        for (k, p) in built_part {
+            self.particle_pipelines.insert(k, p);
+        }
+        if let Some(p) = sv {
+            self.shadow_volume_pipeline = Some(p);
+        }
+        if let Some(p) = sd {
+            self.shadow_disc_pipeline = Some(p);
+        }
+        if let Some(p) = sfd {
+            self.soft_disc_pipeline = Some(p);
+        }
+        if let Some(p) = fl {
+            self.flare_pipeline = Some(p);
+        }
+    }
+
+    fn prewarm_scene_pipelines(&mut self, scene: &Scene) {
+        let mut mesh_kinds: Vec<PipelineKind> = vec![
+            PipelineKind::Normal,
+            PipelineKind::NormalNoDepthWrite,
+            PipelineKind::Highlight,
+        ];
+        let mut push_mesh = |k: PipelineKind| {
+            if !mesh_kinds.contains(&k) {
+                mesh_kinds.push(k);
+            }
+        };
+        for item in &scene.items {
+            if item.grass.is_some() {
+                push_mesh(PipelineKind::NormalTwoSided);
+            }
+            let two_sided = item.material.two_sided
+                || (item.material.blending == Blend::Additive && scene.is_saber_instance(item.instance));
+            match item.material.blending {
+                Blend::Additive if two_sided => push_mesh(PipelineKind::AdditiveTwoSided),
+                Blend::Additive => push_mesh(PipelineKind::Additive),
+                Blend::PunchThrough | Blend::Opaque if two_sided => push_mesh(PipelineKind::PunchThroughTwoSided),
+                Blend::PunchThrough | Blend::Opaque => push_mesh(PipelineKind::PunchThrough),
+                Blend::Normal if two_sided => push_mesh(PipelineKind::NormalTwoSided),
+                Blend::Normal => push_mesh(PipelineKind::Normal),
+            }
+            if item.is_object && scene.gob_flags.hologram(item.instance) {
+                push_mesh(PipelineKind::HologramDepthPrepass);
+                push_mesh(PipelineKind::Hologram);
+            }
+        }
+        let mut part_keys: Vec<(ParticleBlend, bool)> = Vec::new();
+        for e in &scene.emitters {
+            let def = &e.emitter.def;
+            let k = (def.blend, def.two_sided);
+            if !part_keys.contains(&k) {
+                part_keys.push(k);
+            }
+        }
+        let need_flare = scene.lights.iter().any(|l| !l.flares.is_empty());
+        // Local-light stencil shadows still run even when `sun_map_enabled` is true (`shadows.rs`),
+        // so prewarm shadow volume + disc + soft-disc PSOs at area load to eliminate mid-walk stalls!
+        let need_shadow = scene.shadow_focus.is_some();
+        self.ensure_pipelines_batch(&mesh_kinds, &part_keys, need_shadow, need_shadow, need_shadow, need_flare);
     }
 }
 
-/// The particle pipelines: depth test without depth writes, no
-/// lighting; Normal SRC_ALPHA/ONE_MINUS_SRC_ALPHA, Punch-Through no blending with the alpha
-/// test, Lighten SRC_ALPHA/ONE; back faces culled unless the emitter is two-sided.
-fn particle_pipelines(
+/// Builds a single particle pipeline for `(blend_mode, two_sided)`.
+fn build_particle_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     samples: u32,
-) -> HashMap<(ParticleBlend, bool), wgpu::RenderPipeline> {
+    blend_mode: ParticleBlend,
+    two_sided: bool,
+) -> wgpu::RenderPipeline {
     let vertex_layout = wgpu::VertexBufferLayout {
         array_stride: size_of::<ParticleVertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32x2],
     };
-    let mut pipelines = HashMap::new();
-    for blend_mode in [ParticleBlend::Normal, ParticleBlend::PunchThrough, ParticleBlend::Lighten] {
-        for two_sided in [false, true] {
-            let blend = match blend_mode {
-                ParticleBlend::Normal => wgpu::BlendState::ALPHA_BLENDING,
-                ParticleBlend::PunchThrough => wgpu::BlendState::REPLACE,
-                ParticleBlend::Lighten => wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::SrcAlpha,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: wgpu::BlendComponent::OVER,
-                },
-            };
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("particles"),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some("vs_particle"),
-                    compilation_options: Default::default(),
-                    buffers: std::slice::from_ref(&vertex_layout),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some("fs_particle"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: COLOUR_FORMAT, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) },
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: false,
-                    depth_compare: wgpu::CompareFunction::LessEqual,
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
-                multiview: None,
-                cache: None,
-            });
-            pipelines.insert((blend_mode, two_sided), pipeline);
-        }
-    }
-    pipelines
+    let blend = match blend_mode {
+        ParticleBlend::Normal => wgpu::BlendState::ALPHA_BLENDING,
+        ParticleBlend::PunchThrough => wgpu::BlendState::REPLACE,
+        ParticleBlend::Lighten => wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::SrcAlpha,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::OVER,
+        },
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("particles"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_particle"),
+            compilation_options: Default::default(),
+            buffers: std::slice::from_ref(&vertex_layout),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_particle"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: COLOUR_FORMAT, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) },
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: false,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+        multiview: None,
+        cache: None,
+    })
 }
 
-/// The shadow pipelines: the volumes with colour and depth writes off
-/// both faces, z-fail (back faces increment where the depth test fails, front faces
-/// decrement, wrapping); the disc without the depth test where 128 <= stencil, blended
-fn shadow_pipelines(
+fn build_shadow_volume_pipeline(
     device: &wgpu::Device,
-    globals_layout: &wgpu::BindGroupLayout,
-    layout: &wgpu::PipelineLayout,
+    volume_layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     samples: u32,
-) -> (wgpu::RenderPipeline, wgpu::RenderPipeline, wgpu::RenderPipeline) {
-    let volume_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("shadow volumes"),
-        bind_group_layouts: &[globals_layout],
-        push_constant_ranges: &[],
-    });
+) -> wgpu::RenderPipeline {
     let face = |depth_fail| wgpu::StencilFaceState {
         compare: wgpu::CompareFunction::Always,
         fail_op: wgpu::StencilOperation::Keep,
         depth_fail_op: depth_fail,
         pass_op: wgpu::StencilOperation::Keep,
     };
-    let volume = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow volumes"),
-        layout: Some(&volume_layout),
+        layout: Some(volume_layout),
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some("vs_shadow"),
@@ -873,14 +1333,23 @@ fn shadow_pipelines(
         multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
         multiview: None,
         cache: None,
-    });
+    })
+}
+
+fn build_shadow_disc_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+    blend: wgpu::BlendState,
+) -> wgpu::RenderPipeline {
     let test = wgpu::StencilFaceState {
         compare: wgpu::CompareFunction::LessEqual,
         fail_op: wgpu::StencilOperation::Keep,
         depth_fail_op: wgpu::StencilOperation::Keep,
         pass_op: wgpu::StencilOperation::Keep,
     };
-    let disc = |blend: wgpu::BlendState| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow disc"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
@@ -914,8 +1383,7 @@ fn shadow_pipelines(
         multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
         multiview: None,
         cache: None,
-    });
-    (volume, disc(wgpu::BlendState::ALPHA_BLENDING), disc(wgpu::BlendState::REPLACE))
+    })
 }
 
 /// The lens flares' pipeline: the particle shader, blended ONE, ONE, no depth test or writes.
@@ -1012,11 +1480,6 @@ pub(crate) fn procedural_text(txi: &tsl_formats::txi::Txi) -> String {
     lines.join("\n")
 }
 
-/// Mip levels as RGBA8, for upload.
-fn rgba_levels(texture: &tsl_formats::texture::Texture, layer: usize) -> Vec<Vec<u8>> {
-    (0..texture.levels()).map_while(|level| texture.rgba(layer, level).ok()).collect()
-}
-
 /// Levels a texture of this size can have.
 fn full_chain(width: u32, height: u32) -> u32 {
     32 - width.max(height).max(1).leading_zeros()
@@ -1041,41 +1504,69 @@ impl Gpu {
         }
     }
 
+    /// Uploads any updated `Scene::dynamic_textures` (such as the photoreal looping Cycles space
+    /// battle panorama outside the `154har` bridge viewports) when their generation counter advances.
+    fn upload_dynamic_textures(&mut self, scene: &Scene) {
+        for (name, (w, h, rgba, rev)) in &scene.dynamic_textures {
+            let Some((texture, last_gen)) = self.dynamic_textures.get_mut(name) else { continue };
+            if *last_gen == *rev {
+                continue;
+            }
+            let size = texture.size();
+            if size.width != *w || size.height != *h || rgba.len() < (*w as usize * *h as usize * 4) {
+                continue;
+            }
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                rgba,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*w * 4), rows_per_image: Some(*h) },
+                wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
+            );
+            *last_gen = *rev;
+        }
+    }
+
     /// A texture's view on the GPU: frame `frame` of a flipbook, or the cube map.
     fn texture_view(&mut self, texture: &LoadedTexture, frame: usize) -> Arc<wgpu::TextureView> {
         let key = (texture.name.clone(), frame);
         if let Some(view) = self.textures.get(&key) {
             return view.clone();
         }
+        let prepared = prepare_texture_upload_data(texture, frame);
+        self.upload_prepared_texture(texture, frame, prepared)
+    }
+
+    fn upload_prepared_texture(
+        &mut self,
+        texture: &LoadedTexture,
+        frame: usize,
+        mut prepared: PreparedTextureData,
+    ) -> Arc<wgpu::TextureView> {
+        let key = (texture.name.clone(), frame);
+        if let Some(view) = self.textures.get(&key) {
+            return view.clone();
+        }
         let t = &texture.texture;
-        let layers: Vec<usize> = if t.cube { (0..6).collect() } else { vec![frame.min(t.layers.len().saturating_sub(1))] };
-        let level_data: Vec<Vec<Vec<u8>>> = layers.iter().map(|&l| rgba_levels(t, l)).collect();
-        // A texture whose TXI makes a pixel-regenerating controller keeps its largest level only
-        // (the controller rebuilds that, src/proc_tex); a flipbook's controller only picks frames.
-        let txi_text = t.txi.clone().unwrap_or_else(|| procedural_text(&texture.txi));
-        let grid = (texture.txi.number("numx").unwrap_or(1.0) as i32, texture.txi.number("numy").unwrap_or(1.0) as i32);
-        let procedural = !t.cube
-            && level_data.first().and_then(|l| l.first()).is_some_and(|rgba| self.procedural.add(&texture.name, &txi_text, rgba, t.width, t.height, grid));
-        // Keep only the levels every layer has and that form a valid chain.
-        let levels = if procedural { 1 } else { level_data.iter().map(Vec::len).min().unwrap_or(0).min(full_chain(t.width, t.height) as usize).max(1) };
-        let mut data = Vec::new();
-        for layer in &level_data {
-            for level in 0..levels {
-                match layer.get(level) {
-                    Some(bytes) => data.extend_from_slice(bytes),
-                    None => {
-                        let (w, h) = t.level_dimensions(level);
-                        data.extend(std::iter::repeat_n(255u8, (w * h * 4) as usize));
-                    }
-                }
-            }
+        let procedural = if prepared.may_be_procedural {
+            let txi_text = t.txi.clone().unwrap_or_else(|| procedural_text(&texture.txi));
+            let grid = (texture.txi.number("numx").unwrap_or(1.0) as i32, texture.txi.number("numy").unwrap_or(1.0) as i32);
+            let mip0_bytes = (t.width as usize).saturating_mul(t.height as usize).saturating_mul(4);
+            prepared.data.len() >= mip0_bytes
+                && self.procedural.add(&texture.name, &txi_text, &prepared.data[..mip0_bytes], t.width, t.height, grid)
+        } else {
+            false
+        };
+        if procedural {
+            let mip0_bytes = (t.width as usize).saturating_mul(t.height as usize).saturating_mul(4);
+            prepared.data.truncate(mip0_bytes);
+            prepared.levels = 1;
         }
         let gpu_texture = self.device.create_texture_with_data(
             &self.queue,
             &wgpu::TextureDescriptor {
                 label: Some(&texture.name),
-                size: wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: layers.len() as u32 },
-                mip_level_count: levels as u32,
+                size: wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: prepared.layer_count },
+                mip_level_count: prepared.levels,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: COLOUR_FORMAT,
@@ -1083,15 +1574,112 @@ impl Gpu {
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &data,
+            &prepared.data,
         );
         if procedural {
             self.procedural_textures.insert(texture.name.to_ascii_lowercase(), gpu_texture.clone());
+        } else if prepared.is_dynamic {
+            self.dynamic_textures.insert(texture.name.to_ascii_lowercase(), (gpu_texture.clone(), 0));
         }
         let dimension = if t.cube { wgpu::TextureViewDimension::Cube } else { wgpu::TextureViewDimension::D2 };
         let view = Arc::new(gpu_texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() }));
         self.textures.insert(key, view.clone());
         view
+    }
+
+    /// Decodes and flattens all uncached textures needed by `scene.items[start..]` in parallel
+    /// across CPU cores before submitting GPU uploads.
+    fn preload_item_textures_parallel(&mut self, scene: &Scene, start: usize) {
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut seen: HashSet<(String, usize)> = HashSet::new();
+        let mut jobs: Vec<(&LoadedTexture, usize)> = Vec::new();
+        fn push_tex<'a>(
+            cached: &HashMap<(String, usize), Arc<wgpu::TextureView>>,
+            seen: &mut HashSet<(String, usize)>,
+            jobs: &mut Vec<(&'a LoadedTexture, usize)>,
+            tex: Option<&'a Rc<LoadedTexture>>,
+            frame: usize,
+        ) {
+            let Some(t) = tex else { return };
+            let key = (t.name.clone(), frame);
+            if !cached.contains_key(&key) && seen.insert(key) {
+                jobs.push((t.as_ref(), frame));
+            }
+        }
+
+        let flags = &scene.gob_flags;
+        for item in scene.items.iter().skip(start) {
+            let m = &item.material;
+            let is_holo = item.is_object && flags.nv2x && flags.hologram(item.instance) && flags.holotex.is_some();
+            if is_holo {
+                push_tex(&self.textures, &mut seen, &mut jobs, m.diffuse_texture.as_ref(), 0);
+                let holo_frames = flags.holotex.as_ref().map_or(1, |h| h.texture.layers.len().max(1));
+                for f in 0..holo_frames {
+                    push_tex(&self.textures, &mut seen, &mut jobs, flags.holotex.as_ref(), f);
+                }
+            } else {
+                let frames = m.flipbook.map_or(1, |(_, frames)| frames);
+                for f in 0..frames {
+                    push_tex(&self.textures, &mut seen, &mut jobs, m.diffuse_texture.as_ref(), f);
+                }
+                push_tex(&self.textures, &mut seen, &mut jobs, m.lightmap.as_ref(), 0);
+            }
+            push_tex(&self.textures, &mut seen, &mut jobs, m.envmap.as_ref(), 0);
+        }
+        if start == 0 {
+            for emitter in &scene.emitters {
+                push_tex(&self.textures, &mut seen, &mut jobs, emitter.texture.as_ref(), 0);
+            }
+            for light in &scene.lights {
+                for flare in &light.flares {
+                    push_tex(&self.textures, &mut seen, &mut jobs, flare.texture.as_ref(), 0);
+                }
+            }
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        if jobs.len() == 1 {
+            let (tex, frame) = jobs[0];
+            let prepared = prepare_texture_upload_data(tex, frame);
+            let _ = self.upload_prepared_texture(tex, frame, prepared);
+            return;
+        }
+
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(jobs.len())
+            .max(1);
+        let next = AtomicUsize::new(0);
+        let batches: Vec<Vec<(usize, PreparedTextureData)>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let jobs = &jobs;
+                    let next = &next;
+                    s.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            if idx >= jobs.len() {
+                                break;
+                            }
+                            let (tex, frame) = jobs[idx];
+                            local.push((idx, prepare_texture_upload_data(tex, frame)));
+                        }
+                        local
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().expect("gpu tex decode worker")).collect()
+        });
+        for batch in batches {
+            for (idx, prepared) in batch {
+                let (tex, frame) = jobs[idx];
+                let _ = self.upload_prepared_texture(tex, frame, prepared);
+            }
+        }
     }
 
     fn material_group(&mut self, scene: &Scene, item: &DrawItem, frame: usize, lightmap_frame: usize) -> Arc<wgpu::BindGroup> {
@@ -1152,14 +1740,74 @@ impl Gpu {
     /// groups, and procedural controllers from prior modules so VRAM and CPU stay bounded across
     /// full campaign transitions.
     pub fn load_scene(&mut self, scene: &Scene) {
+        let timing = crate::planetary_lighting::log_load_timing();
+        let t_start = timing.then(std::time::Instant::now);
         self.active_scene_key = None;
         self.scene_items_cache.clear();
         self.items.clear();
         if let Some(pbr) = &mut self.redeemed_pbr {
             pbr.clear_instances();
         }
+        self.redeemed_checked_instances = 0;
         self.load_new_items(scene);
+        let t_items = t_start.map(|t| t.elapsed());
+        // Pre-size `draw_buffer` and pre-warm all scene & PBR pipelines + `GlbInstanceGpu` states
+        // at area load so camera pans never trigger lazy PSO compilation or buffer reallocations.
+        let want_draw_cap = ((scene.items.len() * 2 + 128) as u64).next_power_of_two().max(512);
+        if want_draw_cap > self.draw_capacity {
+            self.draw_capacity = want_draw_cap;
+            let (buffer, group) = draw_buffer(&self.device, &self.draw_layout, self.draw_capacity);
+            self.draw_buffer = buffer;
+            self.draw_group = group;
+        }
+        self.prewarm_scene_pipelines(scene);
+        if let Some(pbr) = &mut self.redeemed_pbr {
+            pbr.prewarm_scene(&self.device, scene);
+        }
+        let t_pipes = t_start.map(|t| t.elapsed());
         self.sweep_unused_textures(scene);
+        if let (Some(t0), Some(ti), Some(tp)) = (t_start, t_items, t_pipes) {
+            let total = t0.elapsed();
+            eprintln!(
+                "[load-timing] Gpu::load_scene(items={}): upload={:.1}ms pipes={:.1}ms sweep={:.1}ms total={:.1}ms",
+                self.items.len(),
+                ti.as_secs_f64() * 1000.0,
+                (tp - ti).as_secs_f64() * 1000.0,
+                (total - tp).as_secs_f64() * 1000.0,
+                total.as_secs_f64() * 1000.0,
+            );
+        }
+    }
+
+    /// Pre-allocates MSAA render targets & post-processing pipelines at startup/load time so frame 0
+    /// never stalls on `Targets::new` + `post_pipeline` compilation.
+    pub fn prewarm_targets(&mut self, width: u32, height: u32, format: wgpu::TextureFormat) {
+        let (w, h) = (width.max(1), height.max(1));
+        if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
+            self.targets = Some(Targets::new(
+                &self.device,
+                w,
+                h,
+                self.samples,
+                &self.post_layout,
+                &self.post_sampler,
+                &self.post_params,
+            ));
+        }
+        if !self.post_pipelines.contains_key(&format)
+            && let Some(module) = self.post_shader.take()
+        {
+            self.post_pipeline(format, &module);
+            self.post_shader = Some(module);
+        }
+    }
+
+    /// Flushes all staged `queue.write_texture` / `queue.write_buffer` uploads from scene load and
+    /// overlay prewarm to VRAM before frame 0 renders, eliminating the ~90 ms cold-frame upload
+    /// hitch on the first `queue.submit`.
+    pub fn flush_prewarm(&self) {
+        self.queue.submit(std::iter::empty());
+        let _ = self.device.poll(wgpu::PollType::Wait);
     }
 
     /// Evicts cached GPU textures, material bind groups, and procedural controllers not referenced
@@ -1187,6 +1835,7 @@ impl Gpu {
         }
         self.textures.retain(|(name, _), _| active.contains(&name.to_ascii_lowercase()));
         self.procedural_textures.retain(|name, _| active.contains(name));
+        self.dynamic_textures.retain(|name, _| active.contains(name));
         self.procedural.retain(|name| active.contains(name));
         self.material_groups.retain(|key, _| {
             key.split('|').all(|part| {
@@ -1222,6 +1871,7 @@ impl Gpu {
             if let Some(pbr) = &mut self.redeemed_pbr {
                 pbr.clear_instances();
             }
+            self.redeemed_checked_instances = 0;
         }
         if self.items.len() > scene.items.len() {
             self.items.clear();
@@ -1229,20 +1879,30 @@ impl Gpu {
         self.load_new_items(scene);
     }
 
-    /// Opt-in Tier-3 `.glb` PBR character model overrides (`--redeemed-pack` `[models]`).
+    /// Opt-in Tier-3 `.glb` PBR character/placeable model overrides (`--redeemed-pack` / `env_models.toml`).
     /// Leaves `self.redeemed_pbr = None` (100% zero-cost vanilla path) when `overrides` is empty.
     pub fn set_redeemed_models(&mut self, overrides: &HashMap<String, std::path::PathBuf>) {
+        self.redeemed_available_overrides.clear();
+        self.redeemed_checked_instances = 0;
         if overrides.is_empty() {
             self.redeemed_pbr = None;
             return;
         }
+        for (k, p) in overrides {
+            let key = k.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                self.redeemed_available_overrides.insert(key, p.clone());
+            }
+        }
         let pbr = self.redeemed_pbr.get_or_insert_with(|| {
-            crate::redeemed_glb::RedeemedPbrGpu::new(
+            let mut p = crate::redeemed_glb::RedeemedPbrGpu::new(
                 &self.device,
                 &self.queue,
                 &self.globals_layout,
                 self.samples,
-            )
+            );
+            p.bind_shadow_globals(&self.device, &self.globals_buffer, &self._sampler);
+            p
         });
         pbr.load_overrides(&self.device, &self.queue, overrides);
         if !pbr.has_overrides() {
@@ -1250,29 +1910,149 @@ impl Gpu {
         }
     }
 
+    /// Scene-filtered fast override mount: parses and uploads ONLY the `.glb` overrides whose
+    /// resref keys match instances actually present in `scene` (`placed.template`, `placed.model`,
+    /// or `inst.model.name`), while retaining the full `overrides` catalog for zero-overhead
+    /// lazy runtime mounting of dynamically spawned objects (e.g. `pr_dist_rift`) and preserving
+    /// `RedeemedPbrGpu`'s cross-scene `path_cache`.
+    pub fn set_redeemed_models_for_scene(
+        &mut self,
+        overrides: &HashMap<String, std::path::PathBuf>,
+        scene: &Scene,
+    ) {
+        self.redeemed_available_overrides.clear();
+        self.redeemed_checked_instances = 0;
+        if overrides.is_empty() {
+            self.redeemed_pbr = None;
+            return;
+        }
+        for (k, p) in overrides {
+            let key = k.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                self.redeemed_available_overrides.insert(key, p.clone());
+            }
+        }
+        let mut needed: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for inst in &scene.instances {
+            for key in crate::redeemed_glb::instance_override_candidate_keys(inst) {
+                needed.insert(key);
+            }
+        }
+        self.redeemed_checked_instances = scene.instances.len();
+        let any_match = self
+            .redeemed_available_overrides
+            .keys()
+            .any(|k| needed.contains(k));
+        if !any_match {
+            if let Some(pbr) = &mut self.redeemed_pbr {
+                pbr.clear_active_overrides();
+            }
+            return;
+        }
+        let pbr = self.redeemed_pbr.get_or_insert_with(|| {
+            let mut p = crate::redeemed_glb::RedeemedPbrGpu::new(
+                &self.device,
+                &self.queue,
+                &self.globals_layout,
+                self.samples,
+            );
+            p.bind_shadow_globals(&self.device, &self.globals_buffer, &self._sampler);
+            p
+        });
+        pbr.load_overrides_filtered_with_shadows(
+            &self.device,
+            &self.queue,
+            overrides,
+            Some(&needed),
+            scene.lighting.sun_map_enabled,
+        );
+    }
+
+    /// Zero-overhead runtime check: whenever `scene.instances` grows after module load (e.g.
+    /// `phase_c.rs` spawning `pr_dist_rift` via `add_sim_placeable`), lazily mounts any matching
+    /// override from `self.redeemed_available_overrides` before `Gpu::render` queries `handles_instance`.
+    pub(crate) fn sync_dynamic_redeemed_models(&mut self, scene: &Scene) {
+        if self.redeemed_available_overrides.is_empty() {
+            return;
+        }
+        let cur_len = scene.instances.len();
+        if cur_len < self.redeemed_checked_instances {
+            self.redeemed_checked_instances = 0;
+        }
+        if cur_len == self.redeemed_checked_instances {
+            return;
+        }
+        let mut to_mount: Vec<(String, std::path::PathBuf)> = Vec::new();
+        for inst in &scene.instances[self.redeemed_checked_instances..cur_len] {
+            for key in crate::redeemed_glb::instance_override_candidate_keys(inst) {
+                let already_mounted = self
+                    .redeemed_pbr
+                    .as_ref()
+                    .is_some_and(|p| p.has_template(&key));
+                if !already_mounted
+                    && let Some(path) = self.redeemed_available_overrides.get(&key)
+                    && !to_mount.iter().any(|(k, _)| k == &key)
+                {
+                    to_mount.push((key, path.clone()));
+                }
+            }
+        }
+        self.redeemed_checked_instances = cur_len;
+        if to_mount.is_empty() {
+            return;
+        }
+        let pbr = self.redeemed_pbr.get_or_insert_with(|| {
+            let mut p = crate::redeemed_glb::RedeemedPbrGpu::new(
+                &self.device,
+                &self.queue,
+                &self.globals_layout,
+                self.samples,
+            );
+            p.bind_shadow_globals(&self.device, &self.globals_buffer, &self._sampler);
+            p
+        });
+        for (key, path) in to_mount {
+            pbr.mount_additional_override(
+                &self.device,
+                &self.queue,
+                &key,
+                &path,
+                scene.lighting.sun_map_enabled,
+            );
+        }
+    }
+
     /// GLRender::InitializeFrameBufferModifications on the reference card (fb_init.rs `viewer_set_up`, the
-    /// gate on `frame_buffer`, the ini's Frame Buffer): where the engine calls, the glow's and the frame-buffer
-    /// effects' resources (`Glow::new`, `EffectsGpu::new`). Answers, which the frame's glow needs.
+    /// gate on `frame_buffer`, the ini's Frame Buffer): initializes `Glow` eagerly when Frame Buffer is on;
+    /// rare `EffectsGpu` (Force Sight, Motion Blur, Scan Noise, Distortion) remains lazily compiled on demand
+    /// inside `Gpu::render`.
     pub fn initialize_frame_buffer_modifications(&mut self, frame_buffer: bool) -> bool {
         let (device, queue, samples) = (&self.device, &self.queue, self.samples);
-        let (glow, fx) = (&mut self.glow, &mut self.fx_gpu);
+        let glow = &mut self.glow;
         crate::fb_init::viewer_set_up(frame_buffer, || {
             glow.get_or_insert_with(|| crate::glow::Glow::new(device, queue, samples, Some(DEPTH_FORMAT), COLOUR_FORMAT));
-            fx.get_or_insert_with(|| crate::effects::EffectsGpu::new(device, queue, samples, Some(DEPTH_FORMAT), COLOUR_FORMAT));
         })
     }
 
     /// Uploads the items added to the scene since the last upload (a visual effect's models,
     /// src/vfx.rs).
     pub fn load_new_items(&mut self, scene: &Scene) {
-        for (index, item) in scene.items.iter().enumerate().skip(self.items.len()) {
+        let start = self.items.len();
+        if start < scene.items.len() {
+            self.preload_item_textures_parallel(scene, start);
+        }
+        for (index, item) in scene.items.iter().enumerate().skip(start) {
             let g = &item.geometry;
             let vertices: Vec<Vertex> = (0..g.positions.len())
                 .map(|i| Vertex { position: g.positions[i], normal: g.normals[i], uv0: g.uv0[i], uv1: g.uv1[i] })
                 .collect();
-            let (min, max) = g.positions.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| {
-                (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p)))
-            });
+            let (min, max) = if g.positions.is_empty() {
+                (Vec3::ZERO, Vec3::ZERO)
+            } else {
+                g.positions.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| {
+                    (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p)))
+                })
+            };
             let centre = (min + max) * 0.5;
             let radius = (max - min).length() * 0.5;
             let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
@@ -1302,8 +2082,11 @@ impl Gpu {
                 bind_groups,
                 centre,
                 radius,
+                local_min: min,
+                local_max: max,
                 vertices: if item.skin.is_some() || item.dangly.is_some() || item.grass.is_some() || scene.is_saber(index) { vertices } else { Vec::new() },
                 dangly_version: 0,
+                last_skin_hash: 0,
                 shell_buffer: None,
             });
         }
@@ -1311,21 +2094,77 @@ impl Gpu {
 
     /// Draws the scene into `target` (a COLOUR_FORMAT or surface view of `format`).
     pub fn render(&mut self, scene: &Scene, camera: &Camera, options: &Options, target: &wgpu::TextureView, format: wgpu::TextureFormat) {
+        let prof = profile_frame_enabled();
+        let t_frame_start = prof.then(std::time::Instant::now);
         self.step_procedural(scene.time);
         if scene.items.len() > self.items.len() {
             self.load_new_items(scene);
         }
+        self.sync_dynamic_redeemed_models(scene);
+        self.upload_dynamic_textures(scene);
         let (width, height) = (options.width.max(1), options.height.max(1));
         let aspect = width as f32 / height as f32;
         let view_proj = camera.projection(aspect) * camera.view();
         let lighting = &scene.lighting;
-        let fog_on = lighting.fog_on && options.fog != FogMode::Off;
+        let in_polar_vision = is_in_polar_vision(camera.position);
+        let (eff_fog_colour, eff_fog_near, eff_fog_far, fog_on) = effective_fog(lighting, options, camera.position);
+        let sun_enabled = lighting.sun_map_enabled
+            || lighting.sun_intensity > 0.0
+            || lighting.env_detail_strength > 0.001
+            || lighting.interior_light_boost > 0.001;
+        let sun_dir = Vec3::from(lighting.sun_direction).normalize_or(Vec3::new(0.45, -0.35, 0.82));
+        let eff_shadow_half = if in_polar_vision {
+            lighting.shadow_ortho_half.min(40.0)
+        } else {
+            lighting.shadow_ortho_half
+        };
+        let sun_focus = crate::sun_shadow::sun_focus_point(scene, camera, eff_shadow_half);
+        let sun_view_proj = if lighting.sun_map_enabled {
+            crate::sun_shadow::compute_sun_view_proj(sun_focus, sun_dir, eff_shadow_half)
+        } else {
+            Mat4::IDENTITY
+        };
+        let sun_colour = if in_polar_vision {
+            Vec3::new(0.46, 0.48, 0.51)
+        } else {
+            Vec3::from(lighting.diffuse) * lighting.sun_intensity
+        };
+        let shadow_strength = if lighting.sun_map_enabled {
+            if in_polar_vision {
+                lighting.shadow_strength.min(0.62)
+            } else {
+                lighting.shadow_strength
+            }
+        } else {
+            0.0
+        };
+        let eff_hemi_sky = if in_polar_vision {
+            Vec3::new(0.20, 0.22, 0.25)
+        } else {
+            Vec3::from(lighting.hemi_sky)
+        };
+        let eff_hemi_ground = if in_polar_vision {
+            Vec3::new(0.15, 0.17, 0.20)
+        } else {
+            Vec3::from(lighting.hemi_ground)
+        };
+        let interior_clip_z = crate::sun_shadow::interior_ceiling_clip_z(scene, camera, lighting.interior_ceiling_clip);
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             camera: camera.position.extend(1.0).to_array(),
-            fog_colour: Vec3::from(lighting.fog_colour).extend(1.0).to_array(),
-            fog: [lighting.fog_near, lighting.fog_far, if fog_on { 1.0 } else { 0.0 }, 0.0],
-            misc: [scene.time, options.gamma, if self.frame_fx.force_sight { 1.0 } else { 0.0 }, 0.0],
+            fog_colour: Vec3::from(eff_fog_colour).extend(1.0).to_array(),
+            fog: [eff_fog_near, eff_fog_far, if fog_on { 1.0 } else { 0.0 }, lighting.env_detail_strength],
+            misc: [
+                scene.time,
+                options.gamma,
+                if self.frame_fx.force_sight { 1.0 } else { 0.0 },
+                if sun_enabled { 1.0 } else { 0.0 },
+            ],
+            sun_view_proj: sun_view_proj.to_cols_array_2d(),
+            sun_dir: sun_dir.extend(shadow_strength).to_array(),
+            sun_colour: sun_colour.extend(lighting.shadow_bias).to_array(),
+            hemi_sky: eff_hemi_sky.extend(interior_clip_z).to_array(),
+            hemi_ground: eff_hemi_ground.extend(lighting.interior_light_boost).to_array(),
         };
         self.queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
@@ -1336,13 +2175,106 @@ impl Gpu {
         let particle_groups: Vec<Arc<wgpu::BindGroup>> =
             batches.iter().map(|b| self.texture_group(scene.emitters[b.emitter].texture.as_ref(), None, None, 0, 0)).collect();
 
-        // The draws: each item at its transform (a chunk model at each of its particles).
-        let draws: Vec<(usize, Mat4)> = scene
-            .items
-            .iter()
-            .enumerate()
-            .flat_map(|(i, item)| scene.draw_transforms(item).into_iter().map(move |t| (i, t)))
-            .collect();
+        let camera_frustum = Frustum::from_view_proj(view_proj);
+        let run_sun_shadow = lighting.sun_map_enabled && lighting.shadow_strength > 0.001;
+        let sun_frustum = run_sun_shadow.then(|| Frustum::from_view_proj(sun_view_proj));
+
+        // Resolve which instances are replaced by `RedeemedPbrGpu` ONCE per frame (zero allocations).
+        let mut pbr_handled = std::mem::take(&mut self.pbr_handled_scratch);
+        if let Some(pbr) = &mut self.redeemed_pbr {
+            pbr.collect_handled_instances(scene, &mut pbr_handled);
+        } else {
+            pbr_handled.clear();
+        }
+
+        // Cache `.vis` room-culling results per unique top-level instance ONCE per frame so we
+        // never repeatedly call `part_culled` / `listed_rooms()` across ~1,200+ items & casters.
+        let mut top_culled: Vec<[Option<bool>; 2]> = vec![[None, None]; scene.instances.len()];
+        let mut draw_xform_scratch: Vec<Mat4> = Vec::with_capacity(1);
+
+        // The draws: each non-PBR item at its transform, camera-frustum culled (skyboxes and
+        // out-of-place cutscene actors are never culled).
+        let mut draws: Vec<(usize, Mat4)> = Vec::with_capacity(scene.items.len());
+        for (i, item) in scene.items.iter().enumerate() {
+            if pbr_handled.get(item.instance).copied().unwrap_or(false) {
+                continue;
+            }
+            let gpu_item = &self.items[i];
+            if gpu_item.index_count == 0 {
+                continue;
+            }
+            let Some(inst) = scene.instances.get(item.instance) else {
+                continue;
+            };
+            if !in_polar_vision
+                && crate::redeemed_glb::is_polar_vision_snowscape_resref(&inst.placed.template)
+            {
+                continue;
+            }
+            let top = scene.top_instance(item.instance);
+            let top_inst = scene.instances.get(top);
+            let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
+            let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
+            if !top_visible || scene.instance_effectively_hidden(item.instance) {
+                continue;
+            }
+            let culled = if force_vis {
+                false
+            } else {
+                let is_room = top_inst.is_some_and(|t| t.placed.kind == crate::area::ObjectKind::Room);
+                let kind_slot = usize::from(is_room && item.is_object);
+                *top_culled[top][kind_slot].get_or_insert_with(|| scene.part_culled(top, item.is_object))
+            };
+            if culled {
+                continue;
+            }
+            draw_xform_scratch.clear();
+            scene.draw_transforms_with_vis_into(item, false, force_vis, top_visible, false, &mut draw_xform_scratch);
+            if draw_xform_scratch.is_empty() {
+                continue;
+            }
+            let root_out_of_place = inst.out_of_place || top_inst.is_some_and(|r| r.out_of_place);
+            let is_sky = item.is_skybox_bg
+                || (!item.is_object
+                    && item.material.background
+                    && crate::room_gob::is_skybox_background_mesh(item, inst));
+            if in_polar_vision && is_sky {
+                continue;
+            }
+            let skip_frustum = should_skip_frustum_cull(
+                is_sky,
+                root_out_of_place,
+                inst.attach.is_some(),
+                scene.area_module.is_empty(),
+                gpu_item.radius,
+            );
+            if skip_frustum {
+                for &t in &draw_xform_scratch {
+                    draws.push((i, t));
+                }
+            } else if let Some((g_centre, g_rad)) = item.grass {
+                if camera_frustum.intersects_sphere(g_centre, g_rad + 0.5) {
+                    for &t in &draw_xform_scratch {
+                        draws.push((i, t));
+                    }
+                }
+            } else {
+                let is_creature = top_inst.is_some_and(|t| t.placed.kind == crate::area::ObjectKind::Creature);
+                let pad = frustum_cull_pad(
+                    is_creature,
+                    item.skin.is_some(),
+                    scene.is_saber(i),
+                    item.dangly.is_some(),
+                    gpu_item.radius,
+                );
+                for &t in &draw_xform_scratch {
+                    let (wc, wr, _, _) = Frustum::transform_bounds_sphere(t, gpu_item.local_min, gpu_item.local_max, pad);
+                    if camera_frustum.intersects_sphere(wc, wr) {
+                        draws.push((i, t));
+                    }
+                }
+            }
+        }
 
         // The creature shadows (section 7), uploaded: the volumes, then the disc.
         let shadow = scene.shadow_for(Some((camera.position, camera.forward(), camera.far)));
@@ -1402,7 +2334,107 @@ impl Gpu {
             })
             .collect();
         let shell_base = draws.len() + batches.len() + 1;
-        let count = (shell_base + shell_specs.len()) as u64;
+        // Collect directional sun shadow casters directly from `scene.items` (ignoring `.vis`
+        // `part_culled` so off-camera buildings/terrain behind the viewer still cast shadows),
+        // tightly culled against `sun_view_proj`'s orthographic frustum and interior ceiling clip.
+        // Tuple: `(item_idx, optional_draw_slot, is_punch, needs_interior_clip)`.
+        let mut item_to_draw_slot: Vec<Option<usize>> = vec![None; scene.items.len()];
+        for (d, &(i, _)) in draws.iter().enumerate() {
+            if scene.instances.get(scene.items[i].instance).is_none_or(|inst| inst.chunk_of.is_none())
+                && item_to_draw_slot[i].is_none()
+            {
+                item_to_draw_slot[i] = Some(d);
+            }
+        }
+        let interior_shadow = lighting.interior_ceiling_clip > 0.001;
+        let mut raw_sun_casters: Vec<(usize, Option<usize>, bool, bool)> = Vec::new();
+        if let Some(ref sf) = sun_frustum {
+            for (i, item) in scene.items.iter().enumerate() {
+                if pbr_handled.get(item.instance).copied().unwrap_or(false) {
+                    continue;
+                }
+                let gpu_item = &self.items[i];
+                if gpu_item.index_count == 0 {
+                    continue;
+                }
+                let Some(inst) = scene.instances.get(item.instance) else { continue };
+                if inst.chunk_of.is_some()
+                    || scene.instance_effectively_hidden(item.instance)
+                    || item.grass.is_some()
+                    || item.material.blending == Blend::Additive
+                    || item.material.alpha < 0.99
+                    || item.material.water_alpha < 0.99
+                    || scene.gob_flags.hologram(item.instance)
+                {
+                    continue;
+                }
+                let is_sky = item.is_skybox_bg
+                    || (!item.is_object
+                        && item.material.background
+                        && crate::room_gob::is_skybox_background_mesh(item, inst));
+                if is_sky {
+                    continue;
+                }
+                let top_idx = scene.top_instance(item.instance);
+                let top_inst = scene.instances.get(top_idx);
+                let slot_opt = item_to_draw_slot[i];
+                // Interior modules use overhead fixtures clipped at `interior_clip_z`, not outdoor
+                // sunlight across distant bulkheads — cull Pass 0 casters in `.vis`-hidden rooms
+                // (while keeping ALL casters in `.vis`-visible rooms 360° around the camera AND
+                // keeping outdoor sunlight completely `.vis`-uncullled).
+                if interior_shadow && slot_opt.is_none() {
+                    let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
+                    if !force_vis {
+                        let is_room = top_inst.is_some_and(|t| t.placed.kind == crate::area::ObjectKind::Room);
+                        let kind_slot = usize::from(is_room && item.is_object);
+                        let culled = *top_culled[top_idx][kind_slot]
+                            .get_or_insert_with(|| scene.part_culled(top_idx, item.is_object));
+                        if culled {
+                            continue;
+                        }
+                    }
+                }
+                let root_out_of_place = inst.out_of_place || top_inst.is_some_and(|r| r.out_of_place);
+                let is_creature = top_inst.is_some_and(|t| t.placed.kind == crate::area::ObjectKind::Creature);
+                let needs_interior_clip = if root_out_of_place || gpu_item.radius < 1e-4 {
+                    interior_shadow
+                } else if inst.attach.is_some() {
+                    if let Some(parent) = top_inst
+                        && slot_opt.is_none()
+                    {
+                        let ppos = parent.world.first().map(|m| m.w_axis.truncate()).unwrap_or(Vec3::ZERO);
+                        if !sf.intersects_sphere(ppos, 3.5) {
+                            continue;
+                        }
+                    }
+                    interior_shadow
+                } else {
+                    let transform = match slot_opt {
+                        Some(d) => draws[d].1,
+                        None => scene.item_transform(item),
+                    };
+                    let pad = frustum_cull_pad(is_creature, item.skin.is_some(), false, false, gpu_item.radius);
+                    let (wc, wr, wz_min, wz_max) =
+                        Frustum::transform_bounds_sphere(transform, gpu_item.local_min, gpu_item.local_max, pad);
+                    if !sf.intersects_sphere(wc, wr) {
+                        continue;
+                    }
+                    if interior_shadow {
+                        if wz_min > interior_clip_z + 0.05 {
+                            continue;
+                        }
+                        wz_max > interior_clip_z - 0.02
+                    } else {
+                        false
+                    }
+                };
+                let is_punch = item.material.blending == Blend::PunchThrough;
+                raw_sun_casters.push((i, slot_opt, is_punch, needs_interior_clip));
+            }
+        }
+        let extra_shadow_casters = raw_sun_casters.iter().filter(|(_, slot, _, _)| slot.is_none()).count();
+        let shadow_caster_base = shell_base + shell_specs.len();
+        let count = (shadow_caster_base + extra_shadow_casters) as u64;
         if count > self.draw_capacity {
             self.draw_capacity = count.next_power_of_two();
             let (buffer, group) = draw_buffer(&self.device, &self.draw_layout, self.draw_capacity);
@@ -1413,12 +2445,34 @@ impl Gpu {
         let mut uniforms = std::mem::take(&mut self.draw_uniforms);
         uniforms.clear();
         uniforms.resize(uniform_bytes, 0u8);
+        self.render_frame_counter = self.render_frame_counter.wrapping_add(1);
+        let frame_num = self.render_frame_counter;
         // Track which items are actually drawn this frame (skipping hidden/unrendered/culled
         // instances) and which drawn items also need a skinned shell so we skin each at most once.
         let mut drawn_items = vec![false; scene.items.len()];
+        let mut main_drawn = vec![false; scene.items.len()];
         for &(i, _) in &draws {
             if let Some(flag) = drawn_items.get_mut(i) {
                 *flag = true;
+            }
+            if let Some(flag) = main_drawn.get_mut(i) {
+                *flag = true;
+            }
+        }
+        if run_sun_shadow {
+            for &(i, slot, _, _) in &raw_sun_casters {
+                if slot.is_none()
+                    && let Some(item) = scene.items.get(i)
+                    && item.skin.is_some()
+                {
+                    // Off-screen shadow-only skinned meshes (never visible to the main camera this
+                    // frame) always skin on first encounter (`last_skin_hash == 0`), then refresh on
+                    // a staggered 4-frame cadence (15 Hz) while all nearby on-screen meshes skin every frame.
+                    let first_skin = self.items.get(i).is_some_and(|g| g.last_skin_hash == 0);
+                    if first_skin || (frame_num.wrapping_add(item.instance as u64) % 4) == 0 {
+                        drawn_items[i] = true;
+                    }
+                }
             }
         }
         let mut needs_shell_positions = vec![false; scene.items.len()];
@@ -1428,46 +2482,235 @@ impl Gpu {
                 needs_shell_positions[i] = true;
             }
         }
+        let t_after_prep = prof.then(std::time::Instant::now);
         let mut skinned_for_shell: HashMap<usize, Vec<[f32; 3]>> = HashMap::new();
+        let mut skin_verts = std::mem::take(&mut self.skin_vertex_scratch);
+        let mut skin_scratch = std::mem::take(&mut self.skin_scratch);
+        // Zero-`CreateThread`, zero-allocation pose-cached inline CPU skinning: avoids per-frame OS
+        // thread-spawn / heap-lock spikes while skipping unchanged poses (corpses, paused frames,
+        // static NPCs, >120fps) and reusing `skin_scratch` across all visible creatures.
+        let use_exe = crate::scene::use_game_skinning();
+        let mut inst_pose_hash: Vec<Option<u64>> = vec![None; scene.instances.len()];
+        static WALK_SKIN_PROF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static WALK_SKIN_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let skin_prof_f = if *WALK_SKIN_PROF.get_or_init(|| std::env::var("PR_PROFILE_WALK").is_ok_and(|v| !v.is_empty() && v != "0")) {
+            let n = WALK_SKIN_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            matches!(n, 50 | 150)
+        } else {
+            false
+        };
+        let (mut p_hash_ns, mut p_exe_ns, mut p_raw_ns, mut p_dan_ns, mut p_up_ns) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        let (mut p_exe_n, mut p_exe_v, mut p_skip_n, mut p_raw_n, mut p_dan_n) = (0u32, 0usize, 0u32, 0u32, 0u32);
         for (index, (item, gpu_item)) in scene.items.iter().zip(&mut self.items).enumerate() {
-            if !drawn_items[index] {
+            if !drawn_items[index] || pbr_handled.get(item.instance).copied().unwrap_or(false) {
                 continue;
             }
-            if self.redeemed_pbr.as_ref().is_some_and(|p| p.handles_instance(scene, item.instance)) {
-                continue;
-            }
-            if let Some((positions, normals)) = scene.skinned(item) {
-                let vertices: Vec<Vertex> = gpu_item
-                    .vertices
-                    .iter()
-                    .zip(positions.iter().zip(normals.iter()))
-                    .map(|(base, (&position, &normal))| Vertex { position, normal, ..*base })
-                    .collect();
-                if !vertices.is_empty() {
-                    self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+            if let Some(skin) = item.skin.as_ref() {
+                let inst = &scene.instances[item.instance];
+                // Distance-tiered staggered skinning for distant background NPCs (> 16 m from
+                // camera, non-player, non-cutscene, already skinned at least once): keeps every
+                // foreground/midground character (<= 16 m) and cutscene actor at full frame rate
+                // while cutting distant atrium crowd CPU skinning & vertex-buffer upload churn.
+                if main_drawn[index]
+                    && gpu_item.last_skin_hash != 0
+                    && !needs_shell_positions[index]
+                    && !inst.out_of_place
+                    && Some(item.instance) != scene.shadow_focus
+                {
+                    let top_idx = scene.top_instance(item.instance);
+                    let top_pos = scene
+                        .instances
+                        .get(top_idx)
+                        .and_then(|t| t.world.first())
+                        .map(|m| m.w_axis.truncate())
+                        .unwrap_or_else(|| inst.base.w_axis.truncate());
+                    let dist_sq = top_pos.distance_squared(camera.position);
+                    let cadence: u64 = if dist_sq > 32.0 * 32.0 {
+                        3
+                    } else if dist_sq > 16.0 * 16.0 {
+                        2
+                    } else {
+                        1
+                    };
+                    if cadence > 1 && (frame_num.wrapping_add(top_idx as u64) % cadence) != 0 {
+                        p_skip_n += 1;
+                        continue;
+                    }
                 }
-                if needs_shell_positions[index] {
-                    skinned_for_shell.insert(index, positions);
+                let th0 = skin_prof_f.then(std::time::Instant::now);
+                let pose_hash = *inst_pose_hash[item.instance].get_or_insert_with(|| {
+                    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                    let mix = |h: &mut u64, v: u32| {
+                        *h ^= u64::from(v);
+                        *h = h.wrapping_mul(0x0100_0000_01b3);
+                    };
+                    let locals = if inst.skin_local.len() == inst.model.nodes.len() {
+                        &inst.skin_local
+                    } else {
+                        &inst.rest.local
+                    };
+                    mix(&mut h, locals.len() as u32);
+                    for &(p, q) in locals {
+                        mix(&mut h, p.x.to_bits());
+                        mix(&mut h, p.y.to_bits());
+                        mix(&mut h, p.z.to_bits());
+                        mix(&mut h, q.x.to_bits());
+                        mix(&mut h, q.y.to_bits());
+                        mix(&mut h, q.z.to_bits());
+                        mix(&mut h, q.w.to_bits());
+                    }
+                    if let Some(exe) = skin.exe.as_ref().filter(|_| use_exe)
+                        && let Some(m) = inst.model_space.get(exe.node)
+                    {
+                        for c in m.to_cols_array() {
+                            mix(&mut h, c.to_bits());
+                        }
+                    } else {
+                        for m in &inst.model_space {
+                            for c in m.to_cols_array() {
+                                mix(&mut h, c.to_bits());
+                            }
+                        }
+                    }
+                    if let Some(sev) = inst.severed_limb.as_ref() {
+                        mix(&mut h, sev.stump_bone as u32 | 0x8000_0000);
+                        mix(&mut h, sev.distal_bones.len() as u32);
+                    }
+                    h.max(1)
+                });
+                if let Some(t) = th0 {
+                    p_hash_ns += t.elapsed().as_nanos() as u64;
+                }
+                if gpu_item.last_skin_hash == pose_hash && !needs_shell_positions[index] {
+                    p_skip_n += 1;
+                    continue;
+                }
+                let fast_exe = inst.severed_limb.is_none()
+                    && skin.exe.as_ref().filter(|_| use_exe).is_some_and(|_| {
+                        let locals = if inst.skin_local.len() == inst.model.nodes.len() {
+                            &inst.skin_local
+                        } else {
+                            &inst.rest.local
+                        };
+                        locals.len() == inst.model.nodes.len()
+                    });
+                if fast_exe {
+                    let te0 = skin_prof_f.then(std::time::Instant::now);
+                    let exe = skin.exe.as_ref().expect("exe skin");
+                    let locals = if inst.skin_local.len() == inst.model.nodes.len() {
+                        &inst.skin_local
+                    } else {
+                        &inst.rest.local
+                    };
+                    let want_shell = needs_shell_positions[index];
+                    let verts = &mut gpu_item.vertices;
+                    let n_v = verts.len();
+                    if want_shell {
+                        let mut shell_pos = vec![[0.0f32; 3]; n_v];
+                        exe.skin_into_direct(&inst.model, locals, inst.model_space[exe.node], &mut skin_scratch, false, |v, p, n| {
+                            if v < n_v {
+                                verts[v].position = p;
+                                verts[v].normal = n;
+                                shell_pos[v] = p;
+                            }
+                        });
+                        skinned_for_shell.insert(index, shell_pos);
+                    } else {
+                        exe.skin_into_direct(&inst.model, locals, inst.model_space[exe.node], &mut skin_scratch, false, |v, p, n| {
+                            if v < n_v {
+                                verts[v].position = p;
+                                verts[v].normal = n;
+                            }
+                        });
+                    }
+                    if let Some(t) = te0 {
+                        p_exe_ns += t.elapsed().as_nanos() as u64;
+                        p_exe_n += 1;
+                        p_exe_v += n_v;
+                    }
+                    let tu0 = skin_prof_f.then(std::time::Instant::now);
+                    if !verts.is_empty() {
+                        self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(verts));
+                    }
+                    if let Some(t) = tu0 {
+                        p_up_ns += t.elapsed().as_nanos() as u64;
+                    }
+                    gpu_item.last_skin_hash = pose_hash;
+                } else {
+                    let tr0 = skin_prof_f.then(std::time::Instant::now);
+                    let (positions, normals) = crate::scene::skin_vertices_raw(
+                        &inst.model,
+                        &inst.skin_local,
+                        &inst.rest.local,
+                        &inst.model_space,
+                        &inst.rest_model,
+                        inst.severed_limb.as_ref(),
+                        skin,
+                        use_exe,
+                    );
+                    skin_verts.clear();
+                    skin_verts.extend(
+                        gpu_item
+                            .vertices
+                            .iter()
+                            .zip(positions.iter().zip(normals.iter()))
+                            .map(|(base, (&position, &normal))| Vertex { position, normal, ..*base }),
+                    );
+                    if !skin_verts.is_empty() {
+                        self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&skin_verts));
+                    }
+                    gpu_item.last_skin_hash = pose_hash;
+                    if needs_shell_positions[index] {
+                        skinned_for_shell.insert(index, positions);
+                    }
+                    if let Some(t) = tr0 {
+                        p_raw_ns += t.elapsed().as_nanos() as u64;
+                        p_raw_n += 1;
+                    }
                 }
             } else if let Some((version, positions)) = scene.dangly_positions(item).filter(|(v, _)| *v != gpu_item.dangly_version) {
+                let td0 = skin_prof_f.then(std::time::Instant::now);
                 gpu_item.dangly_version = version;
-                let vertices: Vec<Vertex> =
-                    gpu_item.vertices.iter().zip(positions).map(|(base, p)| Vertex { position: p.to_array(), ..*base }).collect();
-                self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                skin_verts.clear();
+                skin_verts.extend(
+                    gpu_item.vertices.iter().zip(positions).map(|(base, p)| Vertex { position: p.to_array(), ..*base }),
+                );
+                self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&skin_verts));
+                if let Some(t) = td0 {
+                    p_dan_ns += t.elapsed().as_nanos() as u64;
+                    p_dan_n += 1;
+                }
             } else if let Some((version, positions)) = scene.grass_positions(index).filter(|(v, _)| *v != gpu_item.dangly_version) {
                 // The swaying grass.
                 gpu_item.dangly_version = version;
-                let vertices: Vec<Vertex> =
-                    gpu_item.vertices.iter().zip(positions).map(|(base, p)| Vertex { position: p.to_array(), ..*base }).collect();
-                self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                skin_verts.clear();
+                skin_verts.extend(
+                    gpu_item.vertices.iter().zip(positions).map(|(base, p)| Vertex { position: p.to_array(), ..*base }),
+                );
+                self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&skin_verts));
             } else if let Some((version, blade)) = scene.saber_vertices(index).filter(|(v, _)| *v != gpu_item.dangly_version) {
                 // A lightsaber's blade and trail this frame (src/saber.rs).
                 gpu_item.dangly_version = version;
-                let vertices: Vec<Vertex> =
-                    gpu_item.vertices.iter().zip(blade).map(|(base, (p, uv))| Vertex { position: *p, uv0: *uv, uv1: *uv, ..*base }).collect();
-                self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                skin_verts.clear();
+                skin_verts.extend(
+                    gpu_item.vertices.iter().zip(blade).map(|(base, (p, uv))| Vertex { position: *p, uv0: *uv, uv1: *uv, ..*base }),
+                );
+                self.queue.write_buffer(&gpu_item.vertex_buffer, 0, bytemuck::cast_slice(&skin_verts));
             }
         }
+        if skin_prof_f {
+            eprintln!(
+                "  [gpu-skin-sub] hash={:.2}ms exe={:.2}ms(n={p_exe_n},v={p_exe_v}) skip={p_skip_n} up={:.2}ms raw={:.2}ms(n={p_raw_n}) dangly={:.2}ms(n={p_dan_n})",
+                p_hash_ns as f64 / 1e6,
+                p_exe_ns as f64 / 1e6,
+                p_up_ns as f64 / 1e6,
+                p_raw_ns as f64 / 1e6,
+                p_dan_ns as f64 / 1e6,
+            );
+        }
+        self.skin_vertex_scratch = skin_verts;
+        self.skin_scratch = skin_scratch;
+        let t_after_skin = prof.then(std::time::Instant::now);
         // The engine's order (src/room_gob.rs): background, the static parts by texture group
         // grass, then the Gobs by, each Gob's parts depth first.
         let keys = scene.draw_keys(&draws, camera.position);
@@ -1477,6 +2720,9 @@ impl Gpu {
         for (d, &(i, transform)) in draws.iter().enumerate() {
             let item = &scene.items[i];
             let gpu_item = &self.items[i];
+            if gpu_item.index_count == 0 {
+                continue;
+            }
             let centre = transform.transform_point3(gpu_item.centre);
             let (uniform, fragment) = draw_uniform(scene, &frame_lights, item, transform, centre, gpu_item.radius.max(0.5), options, camera.position, self.frame_fx.force_sight);
             uniforms[d * DRAW_STRIDE as usize..][..size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
@@ -1488,15 +2734,23 @@ impl Gpu {
             if fragment.hidden {
                 continue;
             }
-            // Opt-in Tier-3 `.glb` PBR override replaces this instance's 2004 `.mdl` draw items.
-            if self.redeemed_pbr.as_ref().is_some_and(|p| p.handles_instance(scene, item.instance)) {
-                continue;
-            }
             order.push((keys[d].0, keys[d].1, 0.0, d));
         }
+        let t_after_uniforms = prof.then(std::time::Instant::now);
         if let Some(pbr) = &mut self.redeemed_pbr {
-            pbr.prepare_frame(&self.device, &self.queue, scene, options);
+            pbr.prepare_frame(
+                &self.device,
+                &self.queue,
+                scene,
+                options,
+                &camera_frustum,
+                sun_frustum.as_ref(),
+                interior_clip_z,
+                in_polar_vision,
+            );
         }
+        self.pbr_handled_scratch = pbr_handled;
+        let t_after_pbr = prof.then(std::time::Instant::now);
         for (b, batch) in batches.iter().enumerate() {
             let e = &scene.emitters[batch.emitter];
             let blend = if batch.additive { ParticleBlend::Lighten } else { e.emitter.def.blend };
@@ -1606,14 +2860,158 @@ impl Gpu {
             let group = self.texture_group(Some(texture), None, None, frame, 0);
             shell_at[*d] = Some((slot, group, *blending, fragment.blend));
         }
+        let mut resolved_sun_casters: Vec<(usize, usize, bool, bool, usize)> = Vec::with_capacity(raw_sun_casters.len());
+        if run_sun_shadow {
+            let mut extra_slot = shadow_caster_base;
+            for (i, slot_opt, is_punch, needs_clip) in raw_sun_casters {
+                let slot = match slot_opt {
+                    Some(d) => d,
+                    None => {
+                        let s = extra_slot;
+                        extra_slot += 1;
+                        let item = &scene.items[i];
+                        let transform = scene.item_transform(item);
+                        let uv = if let Some([su, sv]) = item.material.linear_uv_scroll {
+                            [(su * scene.time).rem_euclid(1.0), (sv * scene.time).rem_euclid(1.0)]
+                        } else {
+                            item.material.uv_scroll.map_or([0.0, 0.0], |sc| sc.offset_at(scene.time))
+                        };
+                        let mut uniform = DrawUniform::zeroed();
+                        uniform.model = transform.to_cols_array_2d();
+                        uniform.diffuse = [1.0, 1.0, 1.0, item.material.alpha];
+                        uniform.params = [0.0, 0.0, if is_punch { scene.alpha_test } else { 0.0 }, 0.0];
+                        uniform.extra = [uv[0], uv[1], 0.0, 0.0];
+                        uniforms[s * DRAW_STRIDE as usize..][..size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&uniform));
+                        s
+                    }
+                };
+                let bg_ptr = if is_punch {
+                    self.items[i].bind_groups.first().map_or(0, |b| Arc::as_ptr(b) as usize)
+                } else {
+                    0
+                };
+                resolved_sun_casters.push((i, slot, is_punch, needs_clip, bg_ptr));
+            }
+            // Sort Pass 0 casters by pipeline variant and punch-through bind group so `set_pipeline`
+            // runs at most 4 times instead of 1,000+ times per frame!
+            resolved_sun_casters.sort_unstable_by_key(|&(_, _, is_punch, needs_clip, bg_ptr)| {
+                (is_punch, needs_clip, bg_ptr)
+            });
+        }
         self.queue.write_buffer(&self.draw_buffer, 0, &uniforms);
         self.draw_uniforms = uniforms;
         order.sort_by(|a, b| keys[a.3].cmp(&keys[b.3]));
+        // Pull hologram creature draws into a dedicated post-opaque list so each hologram runs a
+        // depth-only pre-pass right before its `ONE, SRC_ALPHA` color pass (eliminating interior
+        // mouth/cheek/collar self-overdraw while preserving full opaque foreground occlusion).
+        let mut holo_draws: Vec<(usize, usize)> = Vec::new();
+        order.retain(|&(_, _, _, d)| {
+            if matches!(
+                blends[d],
+                Some(crate::fragment_view::BlendFunc::OneSrcAlpha | crate::fragment_view::BlendFunc::SrcAlphaOne)
+            ) {
+                let mut root = scene.items[draws[d].0].instance;
+                for _ in 0..16 {
+                    if let Some((parent, _)) = scene.instances.get(root).and_then(|inst| inst.attach) {
+                        root = parent;
+                    } else {
+                        break;
+                    }
+                }
+                holo_draws.push((root, d));
+                false
+            } else {
+                true
+            }
+        });
 
         if !self.post_pipelines.contains_key(&format) {
             let module = self.post_shader.take().expect("post shader");
             self.post_pipeline(format, &module);
             self.post_shader = Some(module);
+        }
+        // Lazily compile in parallel any mesh / particle / stencil-shadow / flare pipeline required
+        // by this frame that wasn't already compiled during startup or `load_scene`.
+        {
+            use crate::fragment_view::BlendFunc;
+            let mut need_mesh: Vec<PipelineKind> = Vec::new();
+            let mut need_part: Vec<(ParticleBlend, bool)> = Vec::new();
+            let mut add_mesh = |k: PipelineKind| {
+                if !self.pipelines.contains_key(&k) && !need_mesh.contains(&k) {
+                    need_mesh.push(k);
+                }
+            };
+            if !holo_draws.is_empty() {
+                add_mesh(PipelineKind::HologramDepthPrepass);
+                for &(_, hd) in &holo_draws {
+                    let k = match blends[hd] {
+                        Some(BlendFunc::SrcAlphaOne) => PipelineKind::HologramSight,
+                        _ => PipelineKind::Hologram,
+                    };
+                    add_mesh(k);
+                    if let Some((_, _, _, sight_blend)) = &shell_at[hd] {
+                        let sk = match sight_blend {
+                            Some(BlendFunc::SrcAlphaOne) => PipelineKind::HologramSight,
+                            _ => PipelineKind::Hologram,
+                        };
+                        add_mesh(sk);
+                    }
+                }
+            }
+            for &(stage, _, _, d) in &order {
+                let i = draws[d].0;
+                let item = &scene.items[i];
+                let two_sided = item.material.two_sided
+                    || (item.material.blending == Blend::Additive && scene.is_saber_instance(item.instance));
+                let kind = match (blends[d], item.material.blending) {
+                    (Some(BlendFunc::OneOneMinusSrcAlpha), _) => PipelineKind::Highlight,
+                    (Some(BlendFunc::OneSrcAlpha), _) => PipelineKind::Hologram,
+                    (Some(BlendFunc::SrcAlphaOne), _) => PipelineKind::HologramSight,
+                    (Some(BlendFunc::SrcAlphaOneMinusSrcAlpha), _) if two_sided => PipelineKind::NormalTwoSided,
+                    (Some(BlendFunc::SrcAlphaOneMinusSrcAlpha), _) => PipelineKind::Normal,
+                    (None, blending) => match blending {
+                        _ if item.grass.is_some() => PipelineKind::NormalTwoSided,
+                        Blend::Additive if two_sided => PipelineKind::AdditiveTwoSided,
+                        Blend::Additive => PipelineKind::Additive,
+                        Blend::PunchThrough | Blend::Opaque if two_sided => PipelineKind::PunchThroughTwoSided,
+                        Blend::PunchThrough | Blend::Opaque => PipelineKind::PunchThrough,
+                        Blend::Normal if stage == 0 => PipelineKind::NormalNoDepthWrite,
+                        Blend::Normal if two_sided => PipelineKind::NormalTwoSided,
+                        Blend::Normal => PipelineKind::Normal,
+                    },
+                };
+                add_mesh(kind);
+                if let Some((_, _, blending, sight_blend)) = &shell_at[d] {
+                    let skind = match (sight_blend, blending) {
+                        (Some(BlendFunc::OneOneMinusSrcAlpha), _) => PipelineKind::Highlight,
+                        (Some(BlendFunc::SrcAlphaOneMinusSrcAlpha), _) if two_sided => PipelineKind::NormalTwoSided,
+                        (Some(BlendFunc::OneSrcAlpha), _) => PipelineKind::Hologram,
+                        (Some(BlendFunc::SrcAlphaOne), _) => PipelineKind::HologramSight,
+                        (Some(BlendFunc::SrcAlphaOneMinusSrcAlpha), _) => PipelineKind::Normal,
+                        (None, blending) => match blending {
+                            tsl_formats::txi::Blending::Additive if two_sided => PipelineKind::AdditiveTwoSided,
+                            tsl_formats::txi::Blending::Additive => PipelineKind::Additive,
+                            tsl_formats::txi::Blending::PunchThrough => PipelineKind::PunchThrough,
+                            tsl_formats::txi::Blending::Normal if two_sided => PipelineKind::NormalTwoSided,
+                            tsl_formats::txi::Blending::Normal => PipelineKind::Normal,
+                        },
+                    };
+                    add_mesh(skind);
+                }
+            }
+            for batch in &batches {
+                let def = &scene.emitters[batch.emitter].emitter.def;
+                let blend = if batch.additive { ParticleBlend::Lighten } else { def.blend };
+                let k = (blend, def.two_sided);
+                if !self.particle_pipelines.contains_key(&k) && !need_part.contains(&k) {
+                    need_part.push(k);
+                }
+            }
+            let need_sv = shadow_counts.is_some();
+            let need_sd = shadow_counts.is_some() && !options.soft_shadows;
+            let need_sfd = shadow_counts.is_some() && options.soft_shadows;
+            let need_fl = !flares.is_empty();
+            self.ensure_pipelines_batch(&need_mesh, &need_part, need_sv, need_sd, need_sfd, need_fl);
         }
         if self.targets.as_ref().is_none_or(|t| t.size != (width, height)) {
             self.targets = Some(Targets::new(&self.device, width, height, self.samples, &self.post_layout, &self.post_sampler, &self.post_params));
@@ -1621,7 +3019,87 @@ impl Gpu {
         let targets = self.targets.as_ref().expect("render targets");
         let (colour_view, resolved_view, depth_view) = (&targets.colour, targets.resolved.as_ref(), &targets.depth);
 
+        let t_after_upload = prof.then(std::time::Instant::now);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        // Pass 0: GPU directional sunlight shadow map (runs AFTER CPU skinning/dangly/saber
+        // uploads and `RedeemedPbrGpu::prepare_frame`, BEFORE the main scene pass).
+        let mut vanilla_shadow_draws = 0usize;
+        let mut vanilla_shadow_tris = 0usize;
+        if run_sun_shadow {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sun_shadow_pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.sun_shadow.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_bind_group(0, &self.sun_shadow.globals_group, &[]);
+            // Bind pure depth-only `opaque_pipeline` (`fragment: None`, full hardware Early-Z/Hi-Z)
+            // for every caster strictly below `interior_clip_z` (~90%+ of interior props/characters/floors),
+            // reserving `opaque_interior_pipeline` strictly for meshes straddling the ceiling plane!
+            let mut last_pipe_id: u8 = u8::MAX;
+            let mut last_bg2_ptr: usize = 0;
+            for &(i, slot, is_punch, needs_clip, bg_ptr) in &resolved_sun_casters {
+                let gpu_item = &self.items[i];
+                if gpu_item.index_count == 0 {
+                    continue;
+                }
+                let pipe_id: u8 = match (is_punch, needs_clip) {
+                    (false, false) => 0,
+                    (false, true) => 1,
+                    (true, false) => 2,
+                    (true, true) => 3,
+                };
+                if is_punch {
+                    let Some(bg) = gpu_item.bind_groups.first() else {
+                        continue;
+                    };
+                    if pipe_id != last_pipe_id {
+                        pass.set_pipeline(if needs_clip {
+                            &self.sun_shadow.punch_interior_pipeline
+                        } else {
+                            &self.sun_shadow.punch_pipeline
+                        });
+                        last_pipe_id = pipe_id;
+                    }
+                    if bg_ptr != last_bg2_ptr {
+                        pass.set_bind_group(2, &**bg, &[]);
+                        last_bg2_ptr = bg_ptr;
+                    }
+                } else if pipe_id != last_pipe_id {
+                    pass.set_pipeline(if needs_clip {
+                        &self.sun_shadow.opaque_interior_pipeline
+                    } else {
+                        &self.sun_shadow.opaque_pipeline
+                    });
+                    last_pipe_id = pipe_id;
+                }
+                pass.set_bind_group(1, &self.draw_group, &[(slot as u64 * DRAW_STRIDE) as u32]);
+                pass.set_vertex_buffer(0, gpu_item.vertex_buffer.slice(..));
+                pass.set_index_buffer(gpu_item.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..gpu_item.index_count, 0, 0..1);
+                vanilla_shadow_draws += 1;
+                vanilla_shadow_tris += (gpu_item.index_count / 3) as usize;
+            }
+            // Skip PBR shadow casting inside the enclosed `pr_261_snowscape.glb` Polar Vision
+            // sky-dome so the r=62m all-white dome never casts an overhead roof shadow onto the
+            // snow floor while Exile and `pr_261_shadow` still cast crisp shadows via Pass 0!
+            if !in_polar_vision
+                && let Some(pbr) = &self.redeemed_pbr
+            {
+                pbr.draw_shadow(&mut pass);
+            }
+        }
+        let t_after_enc_shadow = prof.then(std::time::Instant::now);
+        let mut vanilla_draws = 0usize;
+        let mut vanilla_tris = 0usize;
         // "Soft Shadows" (soft_shadows.rs, soft_shadows_gpu.rs): when the shadow pass runs, the scene pass ends where the
         // shadows go, the volumes and the disc (ONE, ZERO) draw
         // into the cleared target, blur follows, and the second half of the scene pass starts with the
@@ -1632,6 +3110,7 @@ impl Gpu {
         let sentinel = (u8::MAX, 0, 0.0, usize::MAX);
         let mut shadows_drawn = shadow_counts.is_none();
         let mut pbr_drawn = self.redeemed_pbr.is_none();
+        let mut holos_drawn = holo_draws.is_empty();
         let mut particles_drawn = false;
         for (segment, &(first, end, last)) in segments.iter().enumerate() {
             if segment == 1 {
@@ -1655,13 +3134,17 @@ impl Gpu {
                         occlusion_query_set: None,
                     });
                     pass.set_bind_group(0, &self.globals_group, &[]);
-                    if let (Some((volume, disc_offset, disc)), Some((buffer, _))) = (shadow_counts, &self.shadow_vertices) {
-                        pass.set_pipeline(&self.shadow_volume_pipeline);
+                    if let (Some((volume, disc_offset, disc)), Some((buffer, _)), Some(sv_pipe)) =
+                        (shadow_counts, &self.shadow_vertices, self.shadow_volume_pipeline.as_ref())
+                    {
+                        pass.set_pipeline(sv_pipe);
                         pass.set_stencil_reference(0);
                         pass.set_vertex_buffer(0, buffer.slice(..disc_offset.max(4)));
                         pass.draw(0..volume, 0..1);
-                        if disc > 0 {
-                            pass.set_pipeline(&self.soft_disc_pipeline);
+                        if disc > 0
+                            && let Some(sfd_pipe) = self.soft_disc_pipeline.as_ref()
+                        {
+                            pass.set_pipeline(sfd_pipe);
                             pass.set_stencil_reference(crate::shadows::STENCIL_SHADOWED);
                             pass.set_bind_group(1, &self.draw_group, &[(shadow_slot as u64 * DRAW_STRIDE) as u32]);
                             pass.set_bind_group(2, &*white, &[]);
@@ -1674,7 +3157,7 @@ impl Gpu {
                 soft_gpu.prepare(&self.device, &self.queue, &mut encoder, &targets.frame, (width, height));
                 shadows_drawn = true;
             }
-            let [r, g, b] = options.clear;
+            let [r, g, b] = if in_polar_vision { POLAR_VISION_FOG_COLOUR } else { options.clear };
             let load = if segment == 0 { wgpu::LoadOp::Clear(wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: 1.0 }) } else { wgpu::LoadOp::Load };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
@@ -1704,17 +3187,25 @@ impl Gpu {
                 soft_gpu.composite(&mut pass);
             }
             pass.set_bind_group(0, &self.globals_group, &[]);
+            let mut last_mesh_pipe: Option<PipelineKind> = None;
+            let mut last_mesh_bg2: usize = 0;
             for &(stage, group, _, d) in order[first..end].iter().chain(std::iter::once(&sentinel).filter(|_| last)) {
                 // The shadows go in once the static parts are down.
                 if !shadows_drawn && (stage > 1 || (stage == 1 && group == 1)) {
                     shadows_drawn = true;
-                    if let (Some((volume, disc_offset, disc)), Some((buffer, _))) = (shadow_counts, &self.shadow_vertices) {
-                        pass.set_pipeline(&self.shadow_volume_pipeline);
+                    last_mesh_pipe = None;
+                    last_mesh_bg2 = 0;
+                    if let (Some((volume, disc_offset, disc)), Some((buffer, _)), Some(sv_pipe)) =
+                        (shadow_counts, &self.shadow_vertices, self.shadow_volume_pipeline.as_ref())
+                    {
+                        pass.set_pipeline(sv_pipe);
                         pass.set_stencil_reference(0);
                         pass.set_vertex_buffer(0, buffer.slice(..disc_offset.max(4)));
                         pass.draw(0..volume, 0..1);
-                        if disc > 0 {
-                            pass.set_pipeline(&self.shadow_disc_pipeline);
+                        if disc > 0
+                            && let Some(sd_pipe) = self.shadow_disc_pipeline.as_ref()
+                        {
+                            pass.set_pipeline(sd_pipe);
                             pass.set_stencil_reference(crate::shadows::STENCIL_SHADOWED);
                             pass.set_bind_group(1, &self.draw_group, &[(shadow_slot as u64 * DRAW_STRIDE) as u32]);
                             pass.set_bind_group(2, &*white, &[]);
@@ -1724,17 +3215,90 @@ impl Gpu {
                     }
                 }
                 // Opt-in Tier-3 `.glb` PBR characters draw with full depth-write right before
-                // particles and lightsaber blades (zero-cost no-op in vanilla mode).
+                // holograms, particles, and lightsaber blades (zero-cost no-op in vanilla mode).
                 if !pbr_drawn && stage >= crate::room_gob::SABER_STAGE {
                     pbr_drawn = true;
+                    last_mesh_pipe = None;
+                    last_mesh_bg2 = 0;
                     if let Some(pbr) = &self.redeemed_pbr {
                         pbr.draw(&mut pass, &self.globals_group);
+                    }
+                }
+                // Hologram creatures: per-character depth-only pre-pass followed by `ONE, SRC_ALPHA`
+                // color pass so only the single closest exterior hologram surface blends over the room.
+                if !holos_drawn && stage >= crate::room_gob::SABER_STAGE {
+                    holos_drawn = true;
+                    last_mesh_pipe = None;
+                    last_mesh_bg2 = 0;
+                    let holo_frame = scene.gob_flags.holotex.as_ref().map_or(0, |h| {
+                        let frames = h.texture.layers.len().max(1);
+                        self.procedural.frame(&h.name).unwrap_or(0) % frames
+                    });
+                    let mut idx = 0usize;
+                    while idx < holo_draws.len() {
+                        let root = holo_draws[idx].0;
+                        let mut end = idx + 1;
+                        while end < holo_draws.len() && holo_draws[end].0 == root {
+                            end += 1;
+                        }
+                        // Pass 1: depth-only pre-pass (`ColorWrites::empty()`, `depth_write = true`).
+                        pass.set_pipeline(&self.pipelines[&PipelineKind::HologramDepthPrepass]);
+                        for &(_, hd) in &holo_draws[idx..end] {
+                            let hi = draws[hd].0;
+                            let hgpu = &self.items[hi];
+                            if hgpu.index_count == 0 {
+                                continue;
+                            }
+                            let Some(bg) = hgpu.bind_groups.get(holo_frame).or_else(|| hgpu.bind_groups.last()) else {
+                                continue;
+                            };
+                            pass.set_bind_group(1, &self.draw_group, &[(hd as u64 * DRAW_STRIDE) as u32]);
+                            pass.set_bind_group(2, &**bg, &[]);
+                            pass.set_vertex_buffer(0, hgpu.vertex_buffer.slice(..));
+                            pass.set_index_buffer(hgpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..hgpu.index_count, 0, 0..1);
+                        }
+                        // Pass 2: translucent hologram color pass (`depth_write = false`, `LessEqual`).
+                        for &(_, hd) in &holo_draws[idx..end] {
+                            let hi = draws[hd].0;
+                            let hgpu = &self.items[hi];
+                            if hgpu.index_count == 0 {
+                                continue;
+                            }
+                            let kind = match blends[hd] {
+                                Some(crate::fragment_view::BlendFunc::SrcAlphaOne) => PipelineKind::HologramSight,
+                                _ => PipelineKind::Hologram,
+                            };
+                            let Some(bg) = hgpu.bind_groups.get(holo_frame).or_else(|| hgpu.bind_groups.last()) else {
+                                continue;
+                            };
+                            pass.set_pipeline(&self.pipelines[&kind]);
+                            pass.set_bind_group(1, &self.draw_group, &[(hd as u64 * DRAW_STRIDE) as u32]);
+                            pass.set_bind_group(2, &**bg, &[]);
+                            pass.set_vertex_buffer(0, hgpu.vertex_buffer.slice(..));
+                            pass.set_index_buffer(hgpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..hgpu.index_count, 0, 0..1);
+                            if let (Some((slot, group, _, sight_blend)), Some(buffer)) = (&shell_at[hd], &hgpu.shell_buffer) {
+                                let skind = match sight_blend {
+                                    Some(crate::fragment_view::BlendFunc::SrcAlphaOne) => PipelineKind::HologramSight,
+                                    _ => PipelineKind::Hologram,
+                                };
+                                pass.set_pipeline(&self.pipelines[&skind]);
+                                pass.set_bind_group(1, &self.draw_group, &[(*slot as u64 * DRAW_STRIDE) as u32]);
+                                pass.set_bind_group(2, &**group, &[]);
+                                pass.set_vertex_buffer(0, buffer.slice(..));
+                                pass.draw_indexed(0..hgpu.index_count, 0, 0..1);
+                            }
+                        }
+                        idx = end;
                     }
                 }
                 // Particles once the Gobs are down
                 // before the saber list.
                 if !particles_drawn && stage >= crate::room_gob::SABER_STAGE {
                     particles_drawn = true;
+                    last_mesh_pipe = None;
+                    last_mesh_bg2 = 0;
                     if let (Some((vertex_buffer, _)), Some((index_buffer, _))) = (&self.particle_vertices, &self.quad_indices)
                         && !batches.is_empty()
                     {
@@ -1757,6 +3321,9 @@ impl Gpu {
                 let i = draws[d].0;
                 let item = &scene.items[i];
                 let gpu_item = &self.items[i];
+                if gpu_item.index_count == 0 {
+                    continue;
+                }
                 // Lightsaber models carry 2 Lightsaber nodes + 2 companion additive crossed planes per
                 // blade (`plane240/241`, `plane245/246`, `plane270/272/274/276`): render ALL additive
                 // blade planes two-sided so no blade end thins or drops out from oblique camera angles!
@@ -1773,13 +3340,17 @@ impl Gpu {
                     _ if item.grass.is_some() => PipelineKind::NormalTwoSided,
                     Blend::Additive if two_sided => PipelineKind::AdditiveTwoSided,
                     Blend::Additive => PipelineKind::Additive,
+                    Blend::PunchThrough | Blend::Opaque if two_sided => PipelineKind::PunchThroughTwoSided,
                     Blend::PunchThrough | Blend::Opaque => PipelineKind::PunchThrough,
                     Blend::Normal if stage == 0 => PipelineKind::NormalNoDepthWrite,
                     Blend::Normal if two_sided => PipelineKind::NormalTwoSided,
                     Blend::Normal => PipelineKind::Normal,
                     },
                 };
-                pass.set_pipeline(&self.pipelines[&kind]);
+                if last_mesh_pipe != Some(kind) {
+                    pass.set_pipeline(&self.pipelines[&kind]);
+                    last_mesh_pipe = Some(kind);
+                }
                 pass.set_bind_group(1, &self.draw_group, &[(d as u64 * DRAW_STRIDE) as u32]);
                 // CycleTIDTextureController's frame (src/proc_tex/cycle.rs), stepped per drawn frame:
                 // holograms cycle Holotex (unit 1, 4 frames @ 15 fps); other flipbooks cycle diffuse.
@@ -1797,10 +3368,16 @@ impl Gpu {
                 let Some(bind_group) = gpu_item.bind_groups.get(frame).or_else(|| gpu_item.bind_groups.last()) else {
                     continue;
                 };
-                pass.set_bind_group(2, &**bind_group, &[]);
+                let bg2_ptr = Arc::as_ptr(bind_group) as usize;
+                if bg2_ptr != last_mesh_bg2 {
+                    pass.set_bind_group(2, &**bind_group, &[]);
+                    last_mesh_bg2 = bg2_ptr;
+                }
                 pass.set_vertex_buffer(0, gpu_item.vertex_buffer.slice(..));
                 pass.set_index_buffer(gpu_item.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..gpu_item.index_count, 0, 0..1);
+                vanilla_draws += 1;
+                vanilla_tris += (gpu_item.index_count / 3) as usize;
                 // Its bumped-out shell, right after it (PartSkin::Draw).
                 if let (Some((slot, group, blending, sight_blend)), Some(buffer)) = (&shell_at[d], &gpu_item.shell_buffer) {
                     let kind = match (sight_blend, blending) {
@@ -1817,21 +3394,33 @@ impl Gpu {
                         tsl_formats::txi::Blending::Normal => PipelineKind::Normal,
                         },
                     };
-                    pass.set_pipeline(&self.pipelines[&kind]);
+                    if last_mesh_pipe != Some(kind) {
+                        pass.set_pipeline(&self.pipelines[&kind]);
+                        last_mesh_pipe = Some(kind);
+                    }
                     pass.set_bind_group(1, &self.draw_group, &[(*slot as u64 * DRAW_STRIDE) as u32]);
-                    pass.set_bind_group(2, &**group, &[]);
+                    let sbg_ptr = Arc::as_ptr(group) as usize;
+                    if sbg_ptr != last_mesh_bg2 {
+                        pass.set_bind_group(2, &**group, &[]);
+                        last_mesh_bg2 = sbg_ptr;
+                    }
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw_indexed(0..gpu_item.index_count, 0, 0..1);
                 }
             }
         }
+        let t_after_enc_scene = prof.then(std::time::Instant::now);
         // The frame-buffer glow, then the lens flares
         // : the glow reads the frame as the particles left it.
         let source = resolved_view.unwrap_or(colour_view);
         // The other frame-buffer effects (src/effects.rs), in order: a frame with only
         // the glow (or nothing) takes the plain path below, unchanged.
+        // Bypass KOTOR II's per-channel `glow.wgsl` LUT bloom pass inside the `261tel`
+        // Polar Vision snowscape (`in_polar_vision`) so the cool snow floor's higher blue
+        // channel cannot trigger electric-blue bloom across pitch-black Atris and Exile.
         use crate::effects::{FrameEffects, FrameTarget, Pass, PassInputs};
-        self.frame_fx.frame_buffer = options.glow;
+        let effective_glow = effective_glow_enabled(options.glow, in_polar_vision);
+        self.frame_fx.frame_buffer = effective_glow;
         let fx_plan = self.frame_fx.dispatch(FrameEffects::scene_mask(self.fx_mask.is_some() as i32), self.fx_images.noise.is_some());
         let fx_post = self.frame_fx.post_flare(crate::effects::bits::SCENE);
         let fancy = fx_plan.iter().any(|p| !matches!(p, Pass::Glow));
@@ -1856,6 +3445,9 @@ impl Gpu {
         if fancy {
             for &pass in &fx_plan {
                 if pass == Pass::Glow {
+                    if !effective_glow {
+                        continue;
+                    }
                     let glow = self.glow.get_or_insert_with(|| crate::glow::Glow::new(&self.device, &self.queue, self.samples, Some(DEPTH_FORMAT), COLOUR_FORMAT));
                     glow.prepare(&self.device, &self.queue, &mut encoder, source, (width, height));
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1895,20 +3487,22 @@ impl Gpu {
                     occlusion_query_set: None,
                 });
                 pass.set_bind_group(0, &self.globals_group, &[]);
-                pass.set_pipeline(&self.flare_pipeline);
-                pass.set_bind_group(1, &self.draw_group, &[(shadow_slot as u64 * DRAW_STRIDE) as u32]);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                for (k, group) in flare_groups.iter().enumerate() {
-                    pass.set_bind_group(2, &**group, &[]);
-                    pass.draw(k as u32 * 6..k as u32 * 6 + 6, 0..1);
+                if let Some(fl_pipe) = self.flare_pipeline.as_ref() {
+                    pass.set_pipeline(fl_pipe);
+                    pass.set_bind_group(1, &self.draw_group, &[(shadow_slot as u64 * DRAW_STRIDE) as u32]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    for (k, group) in flare_groups.iter().enumerate() {
+                        pass.set_bind_group(2, &**group, &[]);
+                        pass.draw(k as u32 * 6..k as u32 * 6 + 6, 0..1);
+                    }
                 }
             }
         }
-        if !fancy && options.glow {
+        if !fancy && effective_glow {
             let glow = self.glow.get_or_insert_with(|| crate::glow::Glow::new(&self.device, &self.queue, self.samples, Some(DEPTH_FORMAT), COLOUR_FORMAT));
             glow.prepare(&self.device, &self.queue, &mut encoder, source, (width, height));
         }
-        if !fancy && (options.glow || !flares.is_empty()) {
+        if !fancy && (effective_glow || !flares.is_empty()) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("glow and flares"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1924,17 +3518,19 @@ impl Gpu {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let (true, Some(glow)) = (options.glow, &self.glow) {
+            if let (true, Some(glow)) = (effective_glow, &self.glow) {
                 glow.composite(&mut pass);
             }
             if let (Some((buffer, _)), false) = (&self.flare_vertices, flares.is_empty()) {
                 pass.set_bind_group(0, &self.globals_group, &[]);
-                pass.set_pipeline(&self.flare_pipeline);
-                pass.set_bind_group(1, &self.draw_group, &[(shadow_slot as u64 * DRAW_STRIDE) as u32]);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                for (k, group) in flare_groups.iter().enumerate() {
-                    pass.set_bind_group(2, &**group, &[]);
-                    pass.draw(k as u32 * 6..k as u32 * 6 + 6, 0..1);
+                if let Some(fl_pipe) = self.flare_pipeline.as_ref() {
+                    pass.set_pipeline(fl_pipe);
+                    pass.set_bind_group(1, &self.draw_group, &[(shadow_slot as u64 * DRAW_STRIDE) as u32]);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    for (k, group) in flare_groups.iter().enumerate() {
+                        pass.set_bind_group(2, &**group, &[]);
+                        pass.draw(k as u32 * 6..k as u32 * 6 + 6, 0..1);
+                    }
                 }
             }
         }
@@ -1960,7 +3556,66 @@ impl Gpu {
             pass.set_bind_group(0, &targets.post_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        let t_before_submit = prof.then(std::time::Instant::now);
         self.queue.submit([encoder.finish()]);
+        if let (
+            Some(t0),
+            Some(t_prep),
+            Some(t_skin),
+            Some(t_unif),
+            Some(t_pbr),
+            Some(t_up),
+            Some(t_sh),
+            Some(t_sc),
+            Some(t_sub),
+        ) = (
+            t_frame_start,
+            t_after_prep,
+            t_after_skin,
+            t_after_uniforms,
+            t_after_pbr,
+            t_after_upload,
+            t_after_enc_shadow,
+            t_after_enc_scene,
+            t_before_submit,
+        ) {
+            let t_end = std::time::Instant::now();
+            self.profile.frames += 1;
+            let prep_ms = (t_prep - t0).as_secs_f64() * 1000.0;
+            let skin_ms = (t_skin - t_prep).as_secs_f64() * 1000.0;
+            let unif_ms = (t_unif - t_skin).as_secs_f64() * 1000.0;
+            let pbr_ms = (t_pbr - t_unif).as_secs_f64() * 1000.0;
+            let up_ms = (t_up - t_pbr).as_secs_f64() * 1000.0;
+            let sh_ms = (t_sh - t_up).as_secs_f64() * 1000.0;
+            let sc_ms = (t_sc - t_sh).as_secs_f64() * 1000.0;
+            let post_ms = (t_sub - t_sc).as_secs_f64() * 1000.0;
+            let sub_ms = (t_end - t_sub).as_secs_f64() * 1000.0;
+            let tot_gpu_cpu = (t_end - t0).as_secs_f64() * 1000.0;
+            if tot_gpu_cpu > 8.0 {
+                eprintln!(
+                    "  [gpu-hitch f={}] gpu_cpu={tot_gpu_cpu:.2}ms (prep={prep_ms:.2} skin={skin_ms:.2} unif={unif_ms:.2} pbr={pbr_ms:.2} up+pipe={up_ms:.2} enc_sh={sh_ms:.2} enc_sc={sc_ms:.2} post={post_ms:.2} submit={sub_ms:.2} draws={vanilla_draws}/{vanilla_shadow_draws})",
+                    self.profile.frames
+                );
+            }
+            self.profile.prep_ms += prep_ms;
+            self.profile.skin_ms += skin_ms;
+            self.profile.uniform_ms += unif_ms;
+            self.profile.pbr_prep_ms += pbr_ms;
+            self.profile.upload_ms += up_ms;
+            self.profile.enc_shadow_ms += sh_ms;
+            self.profile.enc_scene_ms += sc_ms;
+            self.profile.enc_post_ms += post_ms;
+            self.profile.submit_ms += sub_ms;
+            self.profile.vanilla_draws = vanilla_draws;
+            self.profile.vanilla_tris = vanilla_tris;
+            self.profile.vanilla_shadow_draws = vanilla_shadow_draws;
+            self.profile.vanilla_shadow_tris = vanilla_shadow_tris;
+            if let Some(pbr) = &self.redeemed_pbr {
+                let ps = pbr.frame_stats();
+                self.profile.pbr_skin_ms += ps.skin_ms;
+                self.profile.pbr_lights_ms += ps.lights_ms;
+            }
+        }
     }
 
     /// The frame-buffer effects' state (src/effects.rs): the viewer's triggers set it
@@ -2039,14 +3694,83 @@ impl Gpu {
             view_formats: &[],
         });
         let view = target.create_view(&Default::default());
+        self.profile = FrameProfile::default();
+        let prof = profile_frame_enabled();
+        let mut update_ms = 0.0f64;
+        let mut render_cpu_ms = 0.0f64;
+        let mut gpu_wait_ms = 0.0f64;
         let start = std::time::Instant::now();
         let t0 = scene.time;
         for i in 0..frames {
+            let tu = prof.then(std::time::Instant::now);
             scene.update(t0 + i as f32 / 60.0);
+            let tr = prof.then(std::time::Instant::now);
             self.render(scene, camera, options, &view, COLOUR_FORMAT);
+            let tw = prof.then(std::time::Instant::now);
             let _ = self.device.poll(wgpu::PollType::Wait);
+            if let (Some(u), Some(r), Some(w)) = (tu, tr, tw) {
+                let end = std::time::Instant::now();
+                update_ms += (r - u).as_secs_f64() * 1000.0;
+                render_cpu_ms += (w - r).as_secs_f64() * 1000.0;
+                gpu_wait_ms += (end - w).as_secs_f64() * 1000.0;
+            }
         }
-        start.elapsed().as_secs_f64() * 1000.0 / frames.max(1) as f64
+        let avg = start.elapsed().as_secs_f64() * 1000.0 / frames.max(1) as f64;
+        if prof {
+            let n = self.profile.frames.max(1) as f64;
+            let pbr = self.redeemed_pbr.as_ref().map(|p| p.frame_stats()).unwrap_or_default();
+            let total_draws = self.profile.vanilla_draws + pbr.draws;
+            let total_tris = self.profile.vanilla_tris + pbr.tris;
+            let total_sh_draws = self.profile.vanilla_shadow_draws + pbr.shadow_draws;
+            let total_sh_tris = self.profile.vanilla_shadow_tris + pbr.shadow_tris;
+            eprintln!(
+                "[profile {}] total={:.2}ms | scene.update={:.2}ms | render_cpu={:.2}ms (prep={:.2} skin={:.2} unif={:.2} pbr={:.2}[skin={:.2} lights={:.2}] up={:.2} enc_sh={:.2} enc_sc={:.2} enc_post={:.2} submit={:.2}) | gpu_wait={:.2}ms",
+                scene.area_module,
+                avg,
+                update_ms / n,
+                render_cpu_ms / n,
+                self.profile.prep_ms / n,
+                self.profile.skin_ms / n,
+                self.profile.uniform_ms / n,
+                self.profile.pbr_prep_ms / n,
+                self.profile.pbr_skin_ms / n,
+                self.profile.pbr_lights_ms / n,
+                self.profile.upload_ms / n,
+                self.profile.enc_shadow_ms / n,
+                self.profile.enc_scene_ms / n,
+                self.profile.enc_post_ms / n,
+                self.profile.submit_ms / n,
+                gpu_wait_ms / n,
+            );
+            eprintln!(
+                "[counts {}] insts={} items={} lights={} emitters={} | MAIN draws={} (van={} pbr={}) tris={} (van={} pbr={}) | SHADOW draws={} (van={} pbr={}) tris={} (van={} pbr={}) | PBR insts={} skinned={}({}v) tmpl={} imgs={} vram={:.1}MB | van_tex={}",
+                scene.area_module,
+                scene.instances.len(),
+                scene.items.len(),
+                scene.lights.len(),
+                scene.emitters.len(),
+                total_draws,
+                self.profile.vanilla_draws,
+                pbr.draws,
+                total_tris,
+                self.profile.vanilla_tris,
+                pbr.tris,
+                total_sh_draws,
+                self.profile.vanilla_shadow_draws,
+                pbr.shadow_draws,
+                total_sh_tris,
+                self.profile.vanilla_shadow_tris,
+                pbr.shadow_tris,
+                pbr.active_instances,
+                pbr.skinned_instances,
+                pbr.skinned_verts,
+                pbr.unique_templates,
+                pbr.unique_images,
+                pbr.image_vram_bytes as f64 / (1024.0 * 1024.0),
+                self.textures.len(),
+            );
+        }
+        avg
     }
 
     /// Renders offscreen and writes a PNG.
@@ -2131,8 +3855,73 @@ pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
     writer.write_image_data(rgba).map_err(|e| e.to_string())
+}
+
+struct PreparedTextureData {
+    data: Vec<u8>,
+    levels: u32,
+    layer_count: u32,
+    is_dynamic: bool,
+    may_be_procedural: bool,
+}
+
+fn prepare_texture_upload_data(texture: &LoadedTexture, frame: usize) -> PreparedTextureData {
+    use tsl_formats::texture::PixelFormat;
+    let t = &texture.texture;
+    let layers: Vec<usize> = if t.cube { (0..6).collect() } else { vec![frame.min(t.layers.len().saturating_sub(1))] };
+    let is_dynamic = !t.cube && texture.name.to_ascii_lowercase().starts_with("pr_dyn_");
+    let may_be_procedural = !t.cube
+        && !is_dynamic
+        && (t.txi.as_deref().is_some_and(|s| s.to_ascii_lowercase().contains("proceduretype"))
+            || texture.txi.get("proceduretype").is_some());
+
+    let min_layer_levels = layers
+        .iter()
+        .map(|&l| t.layers.get(l).map_or(0, Vec::len))
+        .min()
+        .unwrap_or(0);
+    let levels = if is_dynamic {
+        1usize
+    } else {
+        min_layer_levels.min(full_chain(t.width, t.height) as usize).max(1)
+    };
+
+    let mut total_bytes = 0usize;
+    for level in 0..levels {
+        let (w, h) = t.level_dimensions(level);
+        total_bytes += (w as usize) * (h as usize) * 4;
+    }
+    total_bytes *= layers.len();
+
+    let mut data = Vec::with_capacity(total_bytes);
+    for &layer_idx in &layers {
+        for level in 0..levels {
+            let (w, h) = t.level_dimensions(level);
+            let expected = (w as usize) * (h as usize) * 4;
+            if t.format == PixelFormat::Rgba
+                && let Some(raw) = t.layers.get(layer_idx).and_then(|l| l.get(level))
+                && raw.len() >= expected
+            {
+                data.extend_from_slice(&raw[..expected]);
+            } else {
+                match t.rgba(layer_idx, level) {
+                    Ok(bytes) if bytes.len() >= expected => data.extend_from_slice(&bytes[..expected]),
+                    _ => data.extend(std::iter::repeat_n(255u8, expected)),
+                }
+            }
+        }
+    }
+
+    PreparedTextureData {
+        data,
+        levels: levels as u32,
+        layer_count: layers.len() as u32,
+        is_dynamic,
+        may_be_procedural,
+    }
 }
 
 /// Whether skins take RenderSkinnedVP's fragment state (`TSL_SKIN_VP=0`: not, for comparing).
@@ -2165,9 +3954,11 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
     if item.is_object {
         emissive += m.ambient * Vec3::from(lighting.dyn_ambient);
     }
-    let lights = scene.lights_for_cached(frame_lights, item, centre, radius);
+    let mut lights_buf: [Option<(&crate::scene::Light, Vec3)>; MAX_LIGHTS] = [None; MAX_LIGHTS];
+    let lights_len = scene.fill_lights_for_cached(frame_lights, item, centre, radius, &mut lights_buf);
     let mut gpu_lights = [GpuLight::zeroed(); MAX_LIGHTS];
-    for (slot, (light, colour)) in lights.iter().enumerate() {
+    for (slot, entry) in lights_buf[..lights_len].iter().enumerate() {
+        let Some((light, colour)) = *entry else { continue };
         let r = light.radius.max(1e-3);
         let colour = colour.extend(1.0).to_array();
         gpu_lights[slot] = GpuLight {
@@ -2195,8 +3986,12 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
         Some((centre, radius)) => crate::grass::fade(camera, centre, radius),
         None => gob_alpha,
     };
-    // ProceduralAnimateHierarchy's steps (src/uv_anim.rs).
-    let uv = m.uv_scroll.map_or([0.0, 0.0], |s| s.offset_at(scene.time));
+    // ProceduralAnimateHierarchy's steps (src/uv_anim.rs), or linear marquee scroll when set.
+    let uv = if let Some([su, sv]) = m.linear_uv_scroll {
+        [(su * scene.time).rem_euclid(1.0), (sv * scene.time).rem_euclid(1.0)]
+    } else {
+        m.uv_scroll.map_or([0.0, 0.0], |s| s.offset_at(scene.time))
+    };
     // A Gob's tint binds a fragment program (RenderFlatVP's mode 0x4e, RenderEnvironmentMapped's
     // 0x4f, src/tweak.rs); path 6 is the Opaque blend (scene.rs material).
     let tint = match item.tweak {
@@ -2217,7 +4012,14 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
     // The fragment program the draw function binds, Force sight's or the
     // hologram's, with their constants and blend (src/fragment_view.rs).
     use crate::fragment_view::{DrawFunction, FragmentInputs};
-    let hide_in_holograms = scene.instances.get(item.instance).and_then(|i| i.model.nodes.get(item.node)).and_then(|n| n.mesh()).is_some_and(|mesh| mesh.hide_in_holograms);
+    let is_hologram_gob = item.is_object && scene.gob_flags.hologram(item.instance);
+    let hide_in_holograms = scene
+        .instances
+        .get(item.instance)
+        .and_then(|i| i.model.nodes.get(item.node))
+        .and_then(|n| n.mesh())
+        .is_some_and(|mesh| mesh.hide_in_holograms)
+        || (is_hologram_gob && is_hologram_interior_oral_mesh(&item.name));
     let mut fragment = crate::fragment_view::fragment(&FragmentInputs {
         function: DrawFunction::for_material(tint.1, m.lightmap.is_some(), m.envmap.is_some(), m.blending == Blend::Opaque && m.water_alpha >= 1.0),
         tint: tint.1,
@@ -2225,18 +4027,42 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
         sight: if item.is_object { scene.gob_flags.sight(item.instance) } else { None },
         force_sight,
         time: (scene.time.max(0.0) * 1000.0) as u32,
-        hologram: item.is_object && scene.gob_flags.hologram(item.instance),
+        hologram: is_hologram_gob,
         nv2x: scene.gob_flags.nv2x,
         hide_in_holograms,
     });
+    // Dedicated per-fragment system-star orbital shading for `154har` exterior warships (17),
+    // Prime Malachor V planet globe (18), ILM thrusters (19), Fresnel shields (20), soft-edge
+    // plasma explosion billboards (21), and solid opaque tactical holoprojector (22) —
+    // keeps interior bridge rooms & crew untouched.
+    let space_mode = if !force_sight && !fragment.hologram && scene.space_sun.is_some() {
+        crate::scene::space_lit_mode(&item.name, m.blending)
+    } else {
+        0
+    };
+    if space_mode != 0
+        && let Some(sun) = scene.space_sun
+    {
+        let dmg = scene.instances.get(item.instance).map_or(0.0, |i| i.trauma.burn);
+        fragment.code = match space_mode {
+            2 => 18,
+            3 => 19,
+            4 => 20,
+            5 => 21,
+            6 => 22,
+            _ => 17,
+        };
+        fragment.c1 = [sun.sun_dir.x, sun.sun_dir.y, sun.sun_dir.z, dmg];
+        fragment.c7 = [sun.planet_dir.x, sun.planet_dir.y, sun.planet_dir.z, sun.sun_intensity];
+    }
     // A skin on an NV2x-level card is RenderSkinnedVP's (src/skin_vp.rs): outside Force sight and holograms, the
     // plain skin in a fogged scene binds mode 3 and the environment-mapped one 0x14 (RenderEnvironmentMapped(r, 1, 1)
     // on the reference), each fogging by hand: GL_FOG off, the scene's fog colour as env[1], the program's fog factor.
     // TSL_SKIN_VP=0 draws them as tri-mesh parts (the draw before, for comparing).
     let mut skin_fog = None;
     if item.skin.is_some() && scene.gob_flags.nv2x && !force_sight && !fragment.hologram && skin_vp_on() {
-        let fog_on = lighting.fog_on && options.fog != FogMode::Off;
-        let reference = crate::skin_vp::reference_fragment(m.envmap.as_ref().map(|t| t.texture.cube), fog_on, lighting.fog_near, lighting.fog_far);
+        let (eff_fog_colour, eff_fog_near, eff_fog_far, fog_on) = effective_fog(lighting, options, camera);
+        let reference = crate::skin_vp::reference_fragment(m.envmap.as_ref().map(|t| t.texture.cube), fog_on, eff_fog_near, eff_fog_far);
         if let Some(mode) = reference.mode {
             let mut inputs = crate::arb_dispatch::ArbInputs::default();
             for (k, p) in inputs.programs.0.iter_mut().enumerate() {
@@ -2244,12 +4070,12 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
             }
             let state = crate::arb_dispatch::mode_state(mode, [0; 4], &inputs, &[]);
             fragment.code = crate::arb_dispatch::wgsl_code(state.program.filter(|&p| p != 0));
-            fragment.c1 = Vec3::from(lighting.fog_colour).extend(1.0).to_array();
+            fragment.c1 = Vec3::from(eff_fog_colour).extend(1.0).to_array();
         }
         skin_fog = reference.fog;
     }
     // Vanilla fp_holo / fp_holo_sight (ARB_fragment_program) has no ARB_fog_linear option and is unfogged.
-    let fogged = fogged && skin_fog.is_none() && !fragment.hologram;
+    let fogged = fogged && skin_fog.is_none() && !fragment.hologram && space_mode == 0;
     let blend = match m.blending {
         // A blend the draw sets in place of the material's leaves the alpha alone.
         _ if fragment.blend.is_some() => 0.0,
@@ -2257,7 +4083,10 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
         Blend::Additive => 1.0,
         Blend::PunchThrough | Blend::Opaque => 2.0,
     };
-    let (trauma_vec, wounds_arr) = if item.is_object
+    let shadow_apparition = is_shadow_apparition(scene, item.instance);
+    let (trauma_vec, wounds_arr) = if shadow_apparition {
+        ([0.0, 0.0, 0.0, -1.0], [[0.0; 4]; 4])
+    } else if item.is_object
         && item.grass.is_none()
         && let Some(inst) = scene.instances.get(item.instance)
         && (!inst.trauma.is_zero() || inst.severed_limb.is_some())
@@ -2282,7 +4111,7 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
         diffuse: Vec3::from(diffuse).extend(alpha).to_array(),
         ambient: m.ambient.extend(1.0).to_array(),
         emissive: emissive.extend(1.0).to_array(),
-        params: [if m.lightmap.is_some() { 1.0 } else { 0.0 }, env_mode, alpha_ref, lights.len() as f32],
+        params: [if m.lightmap.is_some() { 1.0 } else { 0.0 }, env_mode, alpha_ref, lights_len as f32],
         extra: [uv[0], uv[1], if fogged { 1.0 } else { 0.0 }, blend],
         tint: tint.0.extend(tint.1.code()).to_array(),
         lights: gpu_lights,
@@ -2295,6 +4124,675 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
         c7: fragment.c7,
         trauma: trauma_vec,
         wounds: wounds_arr,
+        sun_flags: {
+            let inst = scene.instances.get(item.instance);
+            let is_char = inst.is_some_and(|i| {
+                matches!(i.placed.kind, crate::area::ObjectKind::Creature | crate::area::ObjectKind::Item)
+                    || crate::gobhits::class_word(&i.model) & u16::from(crate::room_gob::CLASS_CHARACTER) != 0
+            });
+            let is_sky = item.is_skybox_bg
+                || (!item.is_object
+                    && item.material.background
+                    && inst.is_some_and(|i| crate::room_gob::is_skybox_background_mesh(item, i)));
+            let is_env_non_char = if !is_char && !is_sky && item.grass.is_none() { 1.0 } else { 0.0 };
+            let receive_sun = if m.receive_sun_shadow && !is_sky { 1.0 } else { 0.0 };
+            [is_env_non_char, m.uv_pulse_hz, m.neon_emissive_boost, receive_sun]
+        },
     };
     (uniform, fragment)
+}
+
+/// Center XY of the Telos Polar Plateau (`261tel`) "The White Silence" Polar Vision snowscape.
+pub(crate) const POLAR_VISION_CENTER_XY: [f32; 2] = [400.0, 400.0];
+/// Ethereal bloom-safe snow-white fog colour inside the Polar Vision snowscape.
+pub(crate) const POLAR_VISION_FOG_COLOUR: [f32; 3] = [0.78, 0.80, 0.83];
+/// Snow-white fog start distance inside the Polar Vision snowscape (metres).
+pub(crate) const POLAR_VISION_FOG_NEAR: f32 = 15.0;
+/// Snow-white fog end distance inside the Polar Vision snowscape (metres).
+pub(crate) const POLAR_VISION_FOG_FAR: f32 = 52.0;
+
+/// True when the camera sits inside the elevated `261tel` Polar Vision snowscape arena
+/// (`dist_xy(camera, (400, 400)) < 85m` and `camera.z > 90m`).
+pub(crate) fn is_in_polar_vision(camera_pos: Vec3) -> bool {
+    let dx = camera_pos.x - POLAR_VISION_CENTER_XY[0];
+    let dy = camera_pos.y - POLAR_VISION_CENTER_XY[1];
+    (dx * dx + dy * dy) < (85.0 * 85.0) && camera_pos.z > 90.0
+}
+
+/// Resolves active fog parameters, overriding to endless ethereal snow-white while the camera is
+/// inside the `261tel` Polar Vision snowscape (`is_in_polar_vision`).
+pub(crate) fn effective_fog(
+    lighting: &crate::area::ActiveLighting,
+    options: &Options,
+    camera_pos: Vec3,
+) -> ([f32; 3], f32, f32, bool) {
+    if is_in_polar_vision(camera_pos) {
+        (
+            POLAR_VISION_FOG_COLOUR,
+            POLAR_VISION_FOG_NEAR,
+            POLAR_VISION_FOG_FAR,
+            options.fog != FogMode::Off,
+        )
+    } else {
+        (
+            lighting.fog_colour,
+            lighting.fog_near,
+            lighting.fog_far,
+            lighting.fog_on && options.fog != FogMode::Off,
+        )
+    }
+}
+
+/// True when `instance` (or its root attachment ancestor via `scene.top_instance`, e.g. an
+/// attached head/hair mesh) belongs to the pitch-black `261tel` shadow apparition `pr_261_shadow`.
+pub(crate) fn is_shadow_apparition(scene: &Scene, instance: usize) -> bool {
+    let matches_shadow = |idx: usize| {
+        scene
+            .instances
+            .get(idx)
+            .is_some_and(|i| i.placed.template.eq_ignore_ascii_case("pr_261_shadow"))
+    };
+    if matches_shadow(instance) {
+        return true;
+    }
+    let top = scene.top_instance(instance);
+    top != instance && matches_shadow(top)
+}
+
+/// Interior oral sub-meshes (`teeth*`, `tongue*`, `gum*`) that Obsidian marked `hide_in_holograms`
+/// on native KOTOR II heads (`P_BAODURH`, `PFHB04`, `PFHC03`) but left unflagged on KOTOR I ported
+/// heads (`PFHC02`, `PFHA05`, `PFHC05`, `PFHH02`), causing an X-ray "two mouths" artifact in holograms.
+pub(crate) fn is_hologram_interior_oral_mesh(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.contains("teeth") || low.contains("tongue") || low.contains("gum")
+}
+
+#[cfg(test)]
+mod hologram_oral_tests {
+    use super::{
+        POLAR_VISION_FOG_COLOUR, POLAR_VISION_FOG_FAR, POLAR_VISION_FOG_NEAR, effective_fog,
+        is_hologram_interior_oral_mesh, is_in_polar_vision, is_shadow_apparition,
+    };
+
+    #[test]
+    fn hides_interior_oral_meshes_on_unflagged_kotor1_hologram_heads() {
+        for oral in ["teethUpr", "teethLwr", "tongue", "teethLa01", "teethUa01", "teethupper", "teethlower", "Tongue_Geo", "gums"] {
+            assert!(is_hologram_interior_oral_mesh(oral), "{oral} must be hidden in holograms");
+        }
+        for keep in ["head", "Head_Geo", "Bangs", "eyeRA", "eyeLA", "eyeRlid", "eyeLlid", "torso", "RArm", "LArm"] {
+            assert!(!is_hologram_interior_oral_mesh(keep), "{keep} must remain visible in holograms");
+        }
+    }
+
+    #[test]
+    fn polar_vision_detection_and_fog_override_boundaries() {
+        use super::{FogMode, Options};
+        use glam::Vec3;
+
+        assert!(is_in_polar_vision(Vec3::new(400.0, 400.0, 120.0)));
+        assert!(is_in_polar_vision(Vec3::new(460.0, 400.0, 121.5)));
+        assert!(!is_in_polar_vision(Vec3::new(42.0, 24.0, 18.11)), "261tel plateau rift must stay normal");
+        assert!(!is_in_polar_vision(Vec3::new(400.0, 400.0, 89.0)), "below Z=90m must stay normal");
+        assert!(!is_in_polar_vision(Vec3::new(486.0, 400.0, 120.0)), "beyond 85m XY must stay normal");
+
+        let mut lighting = crate::scene::Scene::blank().lighting;
+        lighting.fog_on = true;
+        lighting.fog_colour = [0.34, 0.42, 0.52];
+        lighting.fog_near = 62.0;
+        lighting.fog_far = 310.0;
+        let opts = Options {
+            width: 64,
+            height: 64,
+            samples: 1,
+            fog: FogMode::Game,
+            gamma: 1.0,
+            clear: [0.1, 0.1, 0.15],
+            glow: false,
+            soft_shadows: false,
+        };
+        let (fc, fn_, ff, on) = effective_fog(&lighting, &opts, Vec3::new(400.0, 391.0, 121.5));
+        assert_eq!(fc, POLAR_VISION_FOG_COLOUR);
+        assert_eq!(fn_, POLAR_VISION_FOG_NEAR);
+        assert_eq!(ff, POLAR_VISION_FOG_FAR);
+        assert!(on);
+
+        let (pc, pn, pf, pon) = effective_fog(&lighting, &opts, Vec3::new(42.0, 24.0, 18.11));
+        assert_eq!(pc, [0.34, 0.42, 0.52]);
+        assert_eq!(pn, 62.0);
+        assert_eq!(pf, 310.0);
+        assert!(pon);
+    }
+
+    #[test]
+    fn shadow_apparition_detects_template_and_propagates_to_attached_head() {
+        use crate::area::{ObjectKind, Placed};
+        use crate::scene::Scene;
+        use std::rc::Rc;
+
+        let ascii = "newmodel p_atrisbb\nbeginmodelgeom p_atrisbb\nnode dummy p_atrisbb\nparent NULL\nendnode\nendmodelgeom p_atrisbb\ndonemodel p_atrisbb\n";
+        let model = Rc::new(tsl_formats::mdl::Model::parse_ascii(ascii.as_bytes()).expect("mdl"));
+        let mut scene = Scene::blank();
+        let mk = |template: &str| Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "p_atrisbb".into(),
+            position: [400.0, 407.0, 120.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: template.into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let body_idx = scene.add_instance_for_test(Rc::clone(&model), mk("pr_261_shadow"), None, false);
+        let head_idx = scene.add_instance_for_test(Rc::clone(&model), mk("p_atrish"), Some((body_idx, 0)), false);
+        let normal_idx = scene.add_instance_for_test(model, mk("c_hk50"), None, false);
+
+        assert!(is_shadow_apparition(&scene, body_idx), "root pr_261_shadow must match");
+        assert!(is_shadow_apparition(&scene, head_idx), "attached child head must inherit shadow apparition");
+        assert!(!is_shadow_apparition(&scene, normal_idx), "normal creatures must never match");
+    }
+
+    #[test]
+    fn gpu_shadow_apparition_renders_pitch_black_against_polar_vision_white() {
+        use super::{FogMode, Gpu, Options};
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::scene::{Blend, DrawItem, Geometry, Material, Scene};
+        use glam::Vec3;
+        use std::rc::Rc;
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+        let mut scene = Scene::blank();
+        scene.lighting.fog_on = true;
+        scene.lighting.fog_colour = [0.34, 0.42, 0.52];
+        scene.lighting.fog_near = 62.0;
+        scene.lighting.fog_far = 310.0;
+        scene.lighting.sun_map_enabled = true;
+        scene.lighting.sun_intensity = 0.9;
+        scene.lighting.diffuse = [0.56, 0.64, 0.74];
+        scene.lighting.sun_direction = Vec3::new(0.58, 0.62, 0.53).normalize().to_array();
+
+        let ascii = "newmodel p_atrisbb\nbeginmodelgeom p_atrisbb\nnode dummy p_atrisbb\nparent NULL\nendnode\nendmodelgeom p_atrisbb\ndonemodel p_atrisbb\n";
+        let model = Rc::new(tsl_formats::mdl::Model::parse_ascii(ascii.as_bytes()).expect("mdl"));
+        let placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "p_atrisbb".into(),
+            position: [400.0, 404.0, 120.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_261_shadow".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let inst_idx = scene.add_instance_for_test(model, placed, None, false);
+        let xform = glam::Mat4::from_translation(Vec3::new(400.0, 404.0, 120.0));
+        scene.instances[inst_idx].base = xform;
+        scene.instances[inst_idx].world[0] = xform;
+        scene.instances[inst_idx].force_visible = true;
+        scene.items.push(DrawItem {
+            instance: inst_idx,
+            node: 0,
+            name: "atris_robe".into(),
+            geometry: Rc::new(Geometry {
+                positions: vec![
+                    [-0.8, 0.0, 0.0],
+                    [0.8, 0.0, 0.0],
+                    [0.8, 0.0, 1.8],
+                    [-0.8, 0.0, 1.8],
+                ],
+                normals: vec![[0.0, -1.0, 0.0]; 4],
+                uv0: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                uv1: vec![[0.0, 0.0]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            }),
+            skin: None,
+            material: Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::ONE,
+                blending: Blend::Opaque,
+                ..Default::default()
+            },
+            is_object: true,
+            tweak: None,
+            affected_by_fog: true,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+
+        gpu.load_scene(&scene);
+        // Camera inside Polar Vision (`[400, 398, 121]`, 6m south of `pr_261_shadow`, well inside fog_near=15m).
+        let cam = Camera::looking_at(Vec3::new(400.0, 398.0, 121.0), Vec3::new(400.0, 404.0, 120.9));
+        let opts = Options {
+            width: 64,
+            height: 64,
+            samples: 1,
+            fog: FogMode::Game,
+            gamma: 1.0,
+            clear: [0.05, 0.05, 0.10],
+            glow: false,
+            soft_shadows: false,
+        };
+        let rgba = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("render_rgba");
+        assert!(!gpu.is_device_lost(), "shadow apparition render must have zero wgpu validation errors");
+        // Center pixel hits `pr_261_shadow` (even with white diffuse/ambient/emissive!) -> pitch-black void.
+        let center_off = (32 * 64 + 32) * 4;
+        let center = &rgba[center_off..center_off + 3];
+        assert!(
+            center[0] < 24 && center[1] < 24 && center[2] < 32,
+            "shadow apparition center must be pitch-black void, got {center:?}"
+        );
+        // Corner pixel hits Polar Vision snow-white background override (`[0.78, 0.80, 0.83]` ~= [199, 204, 212]).
+        let corner = &rgba[0..3];
+        assert!(
+            corner[0] > 180 && corner[1] > 185 && corner[2] > 195,
+            "Polar Vision background must clear to ethereal snow-white, got {corner:?}"
+        );
+    }
+
+    #[test]
+    fn frustum_culling_perspective_and_ortho_box_match_clip_bounds() {
+        use super::Frustum;
+        use crate::camera::Camera;
+        use glam::{Mat4, Vec3};
+
+        // Perspective camera at origin looking along +Y.
+        let cam = Camera::looking_at(Vec3::ZERO, Vec3::new(0.0, 10.0, 0.0));
+        let vp = cam.projection(16.0 / 9.0) * cam.view();
+        let f = Frustum::from_view_proj(vp);
+        assert!(f.intersects_sphere(Vec3::new(0.0, 15.0, 0.0), 1.0), "ahead in frustum");
+        assert!(!f.intersects_sphere(Vec3::new(0.0, -5.0, 0.0), 1.0), "behind camera must cull");
+        assert!(!f.intersects_sphere(Vec3::new(40.0, 5.0, 0.0), 1.0), "far to side must cull");
+        assert!(f.intersects_sphere(Vec3::new(0.0, 0.0, 0.0), 1.0), "straddling near plane stays visible");
+
+        // Orthographic sun shadow box centered on (10, 20, 0) with half-extent 30m.
+        let sun_vp = crate::sun_shadow::compute_sun_view_proj(
+            Vec3::new(10.0, 20.0, 0.0),
+            Vec3::new(0.3, -0.2, 0.93).normalize(),
+            30.0,
+        );
+        let sf = Frustum::from_view_proj(sun_vp);
+        assert!(sf.intersects_sphere(Vec3::new(12.0, 22.0, 1.0), 1.5), "inside shadow box");
+        assert!(!sf.intersects_sphere(Vec3::new(150.0, 20.0, 0.0), 2.0), "far outside shadow box must cull");
+
+        // World Z bounds under rotation + translation stay exact.
+        let xf = Mat4::from_rotation_translation(glam::Quat::from_rotation_z(1.0), Vec3::new(5.0, 6.0, 2.0));
+        let (wc, wr, zmin, zmax) = Frustum::transform_bounds_sphere(xf, Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 2.0), 0.0);
+        assert!((wc.z - 3.0).abs() < 1e-4);
+        assert!((zmin - 2.0).abs() < 1e-4 && (zmax - 4.0).abs() < 1e-4);
+        assert!(wr >= 1.73);
+    }
+
+    #[test]
+    fn round10_attached_heads_and_gui_preview_scenes_never_frustum_cull() {
+        use super::{frustum_cull_pad, should_skip_frustum_cull};
+        // Attached heads/hair/helmets/weapons (`inst.attach.is_some()`) MUST NEVER be frustum-culled
+        // independently of their parent creature (fixes Corrun Falt head pop in 207tel & Atton head
+        // in Party Select!).
+        assert!(should_skip_frustum_cull(false, false, true, false, 0.25));
+        // GUI 3D character/party/equipment previews (`scene.area_module.is_empty()`) MUST NEVER cull.
+        assert!(should_skip_frustum_cull(false, false, false, true, 0.50));
+        // Normal unattached world meshes still frustum-cull cleanly.
+        assert!(!should_skip_frustum_cull(false, false, false, false, 1.0));
+        // Creatures get generous >= 1.50m frustum padding for seated/combat animations.
+        let pad_creature = frustum_cull_pad(true, false, false, false, 0.8);
+        assert!(pad_creature >= 1.50, "creature pad must be >= 1.50m, got {pad_creature}");
+        assert!(frustum_cull_pad(false, false, false, false, 1.0) <= 0.10);
+    }
+
+    /// Adversarial live-GPU falsification test for `#403` (Corrun Falt head disappearing in `207tel`)
+    /// and `#406` (Atton's face missing on Party Select `gui_scene.rs` in Light Side upward-looking pose):
+    /// renders an attached `headhook` head whose local rest vertices are intentionally shifted so a
+    /// naive frustum test on the head's unattached origin would cull it, across BOTH a tilted/upward
+    /// world camera in `"207tel"` AND an empty-module GUI preview scene (`""`), verifying real GPU
+    /// pixels draw the bright head cleanly!
+    #[test]
+    fn gpu_attached_head_and_gui_preview_render_at_extreme_upward_tilt() {
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::scene::{Blend, DrawItem, Geometry, Material, Scene};
+        use glam::{Mat4, Vec3};
+        use std::rc::Rc;
+
+        let instance = crate::gpu::preferred_wgpu_instance();
+        let Ok(mut gpu) = pollster::block_on(crate::gpu::Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+        let dummy_model = |name: &str| {
+            Rc::new(tsl_formats::mdl::Model {
+                game: tsl_formats::mdl::Game::Kotor2,
+                function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+                name: name.into(),
+                classification: 4,
+                subclassification: 0,
+                unknown: 0,
+                affected_by_fog: false,
+                node_count: 1,
+                child_model_count: 0,
+                bounding_box: [[-0.2; 3], [0.2; 3]],
+                radius: 0.25,
+                animation_scale: 1.0,
+                supermodel: None,
+                head_root: None,
+                mdx_offset: 0,
+                mdx_size: 0,
+                names: vec!["root".into()],
+                nodes: vec![tsl_formats::mdl::Node {
+                    flags: tsl_formats::mdl::NODE_HEADER,
+                    supernode: 0,
+                    name_index: 0,
+                    name: "root".into(),
+                    parent: None,
+                    children: Vec::new(),
+                    position: [0.0; 3],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    controllers: Vec::new(),
+                    part: tsl_formats::mdl::Part::None,
+                }],
+                animations: Vec::new(),
+            })
+        };
+
+        for module_name in ["207tel", ""] {
+            let mut scene = Scene::blank();
+            scene.area_module = module_name.into();
+            let body_placed = Placed {
+                kind: ObjectKind::Creature,
+                object: None,
+                model: "n_commm".into(),
+                position: [0.0, 3.0, 0.0],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                template: "corrun".into(),
+                weapons: Vec::new(),
+                client: None,
+            };
+            let body_idx = scene.add_instance_for_test(dummy_model("n_commm"), body_placed.clone(), None, false);
+            // Put headhook node at world (0.0, 3.0, 1.75) simulating a tall / upward-looking head pose.
+            let body_base = Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0));
+            let hook_world = Mat4::from_translation(Vec3::new(0.0, 3.0, 1.75));
+            scene.instances[body_idx].base = body_base;
+            scene.instances[body_idx].world[0] = hook_world;
+            scene.instances[body_idx].sight.visible = true;
+
+            let head_idx = scene.add_instance_for_test(dummy_model("pmha05"), body_placed, None, false);
+            scene.instances[head_idx].attach = Some((body_idx, 0));
+            scene.instances[head_idx].base = hook_world;
+            scene.instances[head_idx].world[0] = hook_world;
+            scene.instances[head_idx].sight.visible = true;
+            // Bright red head quad right in front of the tilted upward camera.
+            scene.items.push(DrawItem {
+                instance: head_idx,
+                node: 0,
+                name: "head_face".into(),
+                geometry: Rc::new(Geometry {
+                    positions: vec![
+                        [-0.4, 0.0, -0.4],
+                        [0.4, 0.0, -0.4],
+                        [0.4, 0.0, 0.4],
+                        [-0.4, 0.0, 0.4],
+                    ],
+                    normals: vec![[0.0, -1.0, 0.0]; 4],
+                    uv0: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                    uv1: vec![[0.0, 0.0]; 4],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                }),
+                skin: None,
+                material: Material {
+                    diffuse: Vec3::new(1.0, 0.1, 0.1),
+                    ambient: Vec3::new(1.0, 0.1, 0.1),
+                    self_illum: Vec3::new(0.9, 0.1, 0.1),
+                    blending: Blend::Opaque,
+                    two_sided: true,
+                    ..Default::default()
+                },
+                is_object: true,
+                tweak: None,
+                affected_by_fog: false,
+                grass: None,
+                dangly: None,
+                is_skybox_bg: false,
+            });
+            gpu.load_scene(&scene);
+            // Force a hostile shifted local AABB on the head GpuItem that lies outside the camera
+            // frustum (simulating skinned/headhook rest-origin mismatch in Corrun Falt & Party Select!).
+            gpu.items[0].local_min = Vec3::new(0.0, -12.0, -12.0);
+            gpu.items[0].local_max = Vec3::new(0.2, -11.5, -11.5);
+            gpu.items[0].radius = 0.3;
+
+            let cam = Camera::looking_at(Vec3::new(0.0, 1.4, 1.15), Vec3::new(0.0, 3.0, 1.75));
+            let opts = crate::gpu::Options {
+                width: 64,
+                height: 64,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0, 0.0, 0.0],
+                glow: false,
+                soft_shadows: false,
+            };
+            let rgba = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("render_rgba");
+            let center_off = (32 * 64 + 32) * 4;
+            let px = &rgba[center_off..center_off + 3];
+            assert!(
+                px[0] > 140 && px[1] < 80,
+                "attached head in module={module_name:?} MUST render (not disappear!), got center RGB={px:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn round10_polar_vision_bypasses_glow_and_keeps_shadow_pitch_black() {
+        use super::{FogMode, Gpu, Options, effective_glow_enabled};
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::scene::{Blend, DrawItem, Geometry, Material, Scene};
+        use glam::Vec3;
+        use std::rc::Rc;
+
+        assert!(effective_glow_enabled(true, false), "glow stays enabled outside Polar Vision");
+        assert!(!effective_glow_enabled(true, true), "glow MUST bypass inside Polar Vision");
+        assert!(!effective_glow_enabled(false, false));
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+        let mut scene = Scene::blank();
+        scene.lighting.fog_on = true;
+        scene.lighting.fog_colour = [0.34, 0.42, 0.52];
+        scene.lighting.fog_near = 62.0;
+        scene.lighting.fog_far = 310.0;
+        scene.lighting.sun_map_enabled = true;
+        scene.lighting.sun_intensity = 0.9;
+        scene.lighting.diffuse = [0.56, 0.64, 0.74];
+        scene.lighting.sun_direction = Vec3::new(0.58, 0.62, 0.53).normalize().to_array();
+
+        let ascii = "newmodel p_atrisbb\nbeginmodelgeom p_atrisbb\nnode dummy p_atrisbb\nparent NULL\nendnode\nendmodelgeom p_atrisbb\ndonemodel p_atrisbb\n";
+        let model = Rc::new(tsl_formats::mdl::Model::parse_ascii(ascii.as_bytes()).expect("mdl"));
+
+        // Bright cool-white snow backdrop (higher blue channel — exact LUT trigger if glow ran!).
+        let floor_placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "p_atrisbb".into(),
+            position: [400.0, 406.0, 118.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "snow_backdrop".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let floor_idx = scene.add_instance_for_test(Rc::clone(&model), floor_placed, None, false);
+        let floor_xf = glam::Mat4::from_translation(Vec3::new(400.0, 406.0, 118.0));
+        scene.instances[floor_idx].base = floor_xf;
+        scene.instances[floor_idx].world[0] = floor_xf;
+        scene.instances[floor_idx].force_visible = true;
+        scene.items.push(DrawItem {
+            instance: floor_idx,
+            node: 0,
+            name: "cool_snow".into(),
+            geometry: Rc::new(Geometry {
+                positions: vec![[-12.0, 0.0, 0.0], [12.0, 0.0, 0.0], [12.0, 0.0, 12.0], [-12.0, 0.0, 12.0]],
+                normals: vec![[0.0, -1.0, 0.0]; 4],
+                uv0: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                uv1: vec![[0.0, 0.0]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            }),
+            skin: None,
+            material: Material {
+                diffuse: Vec3::new(0.82, 0.86, 0.96),
+                ambient: Vec3::new(0.82, 0.86, 0.96),
+                self_illum: Vec3::new(0.82, 0.86, 0.96),
+                blending: Blend::Opaque,
+                ..Default::default()
+            },
+            is_object: true,
+            tweak: None,
+            affected_by_fog: true,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+
+        // Pitch-black `pr_261_shadow` standing directly in front of the bright cool-white snow.
+        let shadow_placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "p_atrisbb".into(),
+            position: [400.0, 404.0, 120.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_261_shadow".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let shadow_idx = scene.add_instance_for_test(model, shadow_placed, None, false);
+        let shadow_xf = glam::Mat4::from_translation(Vec3::new(400.0, 404.0, 120.0));
+        scene.instances[shadow_idx].base = shadow_xf;
+        scene.instances[shadow_idx].world[0] = shadow_xf;
+        scene.instances[shadow_idx].force_visible = true;
+        scene.items.push(DrawItem {
+            instance: shadow_idx,
+            node: 0,
+            name: "atris_robe".into(),
+            geometry: Rc::new(Geometry {
+                positions: vec![[-0.8, 0.0, 0.0], [0.8, 0.0, 0.0], [0.8, 0.0, 1.8], [-0.8, 0.0, 1.8]],
+                normals: vec![[0.0, -1.0, 0.0]; 4],
+                uv0: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                uv1: vec![[0.0, 0.0]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            }),
+            skin: None,
+            material: Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::ONE,
+                blending: Blend::Opaque,
+                ..Default::default()
+            },
+            is_object: true,
+            tweak: None,
+            affected_by_fog: true,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+
+        gpu.load_scene(&scene);
+        let cam = Camera::looking_at(Vec3::new(400.0, 398.0, 121.0), Vec3::new(400.0, 404.0, 120.9));
+        let opts = Options {
+            width: 64,
+            height: 64,
+            samples: 1,
+            fog: FogMode::Game,
+            gamma: 1.0,
+            clear: [0.05, 0.05, 0.10],
+            glow: true, // Default `--glow on`!
+            soft_shadows: false,
+        };
+        let rgba = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("render_rgba");
+        assert!(!gpu.is_device_lost());
+        assert!(gpu.glow.is_none(), "glow pass MUST stay bypassed inside Polar Vision even with glow=true");
+        let center_off = (32 * 64 + 32) * 4;
+        let center = &rgba[center_off..center_off + 3];
+        assert!(
+            center[0] < 24 && center[1] < 24 && center[2] < 32,
+            "pr_261_shadow MUST stay pitch-black under glow=true, got {center:?}"
+        );
+        assert!(
+            (center[2] as i32 - center[0] as i32) < 15,
+            "pr_261_shadow MUST have zero royal-blue bloom cast (B - R < 15), got {center:?}"
+        );
+    }
+}
+
+/// Whether KOTOR II's per-channel frame-buffer `glow` bloom pass should execute for this frame.
+/// Disabled inside the `261tel` Polar Vision snowscape (`in_polar_vision`) so the cool snow
+/// floor's higher blue channel cannot trigger electric-blue bloom over pitch-black Atris or Exile.
+#[inline]
+pub(crate) fn effective_glow_enabled(options_glow: bool, in_polar_vision: bool) -> bool {
+    options_glow && !in_polar_vision
+}
+
+/// Never frustum-cull skyboxes, `out_of_place` cutscene actors, attached parts (`headhook` heads,
+/// hair, helmets, wielded weapons/instruments), empty-module GUI 3D preview scenes (`gui_scene.rs`),
+/// or degenerate zero-radius items.
+#[inline]
+pub(crate) fn should_skip_frustum_cull(
+    is_sky: bool,
+    root_out_of_place: bool,
+    is_attached: bool,
+    is_gui_scene: bool,
+    radius: f32,
+) -> bool {
+    is_sky || root_out_of_place || is_attached || is_gui_scene || radius < 1e-4
+}
+
+/// Generous world-space frustum sphere padding: creatures get `+1.50 m` so seated/combat poses
+/// never clip at screen edges while static world props keep tight `+0.05 m` bounds.
+#[inline]
+pub(crate) fn frustum_cull_pad(
+    is_creature: bool,
+    is_skinned: bool,
+    is_saber: bool,
+    is_dangly: bool,
+    radius: f32,
+) -> f32 {
+    if is_creature {
+        radius * 0.50 + 1.50
+    } else if is_skinned {
+        radius * 0.35 + 0.85
+    } else if is_saber {
+        1.6
+    } else if is_dangly {
+        0.55
+    } else {
+        0.05
+    }
 }

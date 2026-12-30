@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Redemption — Standalone Rust Engine Compatible with KOTOR II</title>
+  <meta name="description" content="Independent standalone Rust + wgpu engine compatible with Star Wars: Knights of the Old Republic II data files. ~1-second boot, 100% classic by default, live F7 real-time combat, online/LAN co-op, 60 FPS swoop racing, and 3D starfighter combat." />
+  <meta property="og:title" content="Project Redemption — Standalone Rust Engine for KOTOR II" />
+  <meta property="og:description" content="Bring your own Steam, GOG, or retail copy of KOTOR II. ~1s startup, classic by default, live F7 real-time combat, co-op server browser, swoop circuits & 3D starfighter combat." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="https://netmaster296.github.io/project-redemption/og.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://netmaster296.github.io/project-redemption/og.png" />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #09070c;
+      --bg-card: #120e17;
+      --bg-card-hover: #1a1322;
+      --border: rgba(212, 175, 55, 0.28);
+      --border-strong: rgba(212, 175, 55, 0.55);
+      --text: #f5efe3;
+      --muted: #b9ad99;
+      --gold: #d4af37;
+      --gold-bright: #f4d67c;
+      --gold-dim: rgba(212, 175, 55, 0.13);
+      --crimson: #b91c1c;
+      --crimson-bright: #ef4444;
+      --crimson-dim: rgba(185, 28, 28, 0.2);
+      --ivory: #fbf6ec;
+      --green: #6ee7b7;
+      --radius: 10px;
+      --serif: "Cinzel", Georgia, "Palatino Linotype", serif;
+      --serif-sub: "Cormorant Garamond", Georgia, serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(ellipse 75% 42% at 50% -6%, rgba(244, 214, 124, 0.18), transparent 62%),
+        radial-gradient(ellipse 48% 36% at 50% 10%, rgba(185, 28, 28, 0.16), transparent 65%),
+        radial-gradient(circle at 18% 45%, rgba(212, 175, 55, 0.05), transparent 45%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--gold-bright); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    /* Baroque Filigree Divider */
+    .ornament {
+      display: flex; align-items: center; justify-content: center; gap: 14px;
+      margin: 18px auto 26px; max-width: 340px; color: var(--gold);
+      font-family: var(--serif); font-size: 0.9rem; letter-spacing: 0.2em;
+    }
+    .ornament::before, .ornament::after {
+      content: ""; flex: 1; height: 1px;
+      background: linear-gradient(90deg, transparent, var(--gold), transparent);
+    }
+
+    /* Nav */
+    header {
+      position: sticky; top: 0; z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(9, 7, 12, 0.88);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 70px; gap: 16px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 12px;
+      font-family: var(--serif); font-weight: 700; letter-spacing: 0.1em;
+      font-size: 1.02rem; color: var(--gold-bright);
+    }
+    .brand img {
+      width: 36px; height: 36px; border-radius: 50%;
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 0 14px rgba(212, 175, 55, 0.35);
+      display: block;
+    }
+    .nav-links { display: flex; gap: 24px; align-items: center; font-size: 0.9rem; }
+    .nav-links a { color: var(--muted); font-weight: 500; letter-spacing: 0.03em; }
+    .nav-links a:hover { color: var(--gold-bright); text-decoration: none; }
+
+    /* Hero */
+    .hero { padding: 68px 0 54px; text-align: center; }
+    .emblem-wrap {
+      width: 96px; height: 96px; margin: 0 auto 22px; border-radius: 50%;
+      padding: 4px;
+      background: radial-gradient(circle, rgba(244, 214, 124, 0.45), rgba(185, 28, 28, 0.35), transparent 72%);
+      box-shadow: 0 0 42px rgba(212, 175, 55, 0.28), 0 0 80px rgba(185, 28, 28, 0.22);
+    }
+    .emblem-wrap img {
+      width: 100%; height: 100%; border-radius: 50%; display: block;
+      border: 1.5px solid var(--border-strong);
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 9px;
+      padding: 6px 16px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--bg-card);
+      font-size: 0.8rem; color: var(--gold-bright); font-weight: 600;
+      letter-spacing: 0.06em; text-transform: uppercase;
+      margin-bottom: 20px;
+    }
+    .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--crimson-bright); box-shadow: 0 0 10px var(--crimson-bright); }
+    h1 {
+      font-family: var(--serif);
+      font-size: clamp(2.1rem, 4.8vw, 3.6rem);
+      font-weight: 700; line-height: 1.12; letter-spacing: 0.03em;
+      max-width: 920px; margin: 0 auto 14px;
+      background: linear-gradient(180deg, #fffdf7 20%, #f4d67c 78%, #b88a24 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .motto {
+      font-family: var(--serif-sub); font-style: italic; font-size: 1.25rem;
+      color: var(--gold-bright); opacity: 0.92; margin-bottom: 18px;
+    }
+    .subtitle {
+      font-size: clamp(1rem, 1.7vw, 1.16rem);
+      color: var(--muted); max-width: 740px; margin: 0 auto 32px;
+    }
+    .subtitle strong { color: var(--ivory); }
+    .cta-row {
+      display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin-bottom: 18px;
+    }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+      padding: 14px 26px; border-radius: 8px; font-weight: 700; font-size: 0.95rem;
+      letter-spacing: 0.02em;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+      cursor: pointer; border: 1px solid transparent;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(135deg, #c81e1e, #8f1313);
+      color: var(--ivory);
+      border-color: rgba(244, 214, 124, 0.55);
+      box-shadow: 0 8px 30px rgba(185, 28, 28, 0.36), inset 0 1px 0 rgba(255, 240, 200, 0.25);
+    }
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #dc2626, #991b1b);
+      box-shadow: 0 12px 36px rgba(212, 175, 55, 0.26), 0 8px 28px rgba(185, 28, 28, 0.45);
+    }
+    .btn-secondary {
+      background: var(--bg-card); color: var(--gold-bright); border-color: var(--border);
+    }
+    .btn-secondary:hover { background: var(--bg-card-hover); border-color: var(--border-strong); }
+    .micro-note { font-size: 0.85rem; color: var(--muted); }
+    .micro-note strong { color: var(--ivory); }
+
+    /* Stats Strip */
+    .stats {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px; margin: 42px 0 58px;
+    }
+    .stat {
+      background: linear-gradient(180deg, rgba(26, 19, 34, 0.85), rgba(14, 10, 19, 0.95));
+      border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px; text-align: center;
+      box-shadow: inset 0 0 0 1px rgba(244, 214, 124, 0.06);
+    }
+    .stat-num { font-family: var(--serif); font-size: 1.55rem; font-weight: 700; color: var(--ivory); }
+    .stat-num.gold { color: var(--gold-bright); }
+    .stat-num.crimson { color: #f87171; }
+    .stat-label { font-size: 0.83rem; color: var(--muted); margin-top: 5px; }
+
+    /* Trailer */
+    .trailer-box {
+      position: relative; width: 100%; aspect-ratio: 16 / 9;
+      background:
+        radial-gradient(ellipse 65% 55% at 50% 20%, rgba(212, 175, 55, 0.14), transparent 65%),
+        radial-gradient(ellipse 50% 45% at 50% 80%, rgba(185, 28, 28, 0.14), transparent 70%),
+        linear-gradient(145deg, #130e19, #09070d);
+      border: 1px solid var(--border-strong); border-radius: 14px;
+      overflow: hidden; margin: 0 auto 70px;
+      display: grid; place-items: center; text-align: center; padding: 32px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), inset 0 0 0 1px rgba(244, 214, 124, 0.1);
+    }
+    .trailer-placeholder h3 { font-family: var(--serif); font-size: 1.5rem; margin-bottom: 10px; color: var(--gold-bright); }
+    .trailer-placeholder p { color: var(--muted); max-width: 580px; margin: 0 auto 20px; }
+    .kbd {
+      display: inline-block; padding: 1px 8px; border-radius: 5px;
+      border: 1px solid var(--border-strong); background: #1d1424;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.86em; color: var(--gold-bright); font-weight: 700;
+    }
+
+    /* Sections */
+    section { padding: 30px 0 54px; }
+    .sec-head { margin-bottom: 28px; }
+    .sec-head h2 {
+      font-family: var(--serif); font-size: clamp(1.55rem, 2.9vw, 2.15rem);
+      font-weight: 700; letter-spacing: 0.03em; margin-bottom: 8px; color: var(--gold-bright);
+    }
+    .sec-head p { color: var(--muted); max-width: 700px; }
+
+    /* Feature Grid */
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px;
+    }
+    .card {
+      background: linear-gradient(180deg, #140f1a, #0e0a13);
+      border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 24px;
+      box-shadow: inset 0 1px 0 rgba(244, 214, 124, 0.08);
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .card:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
+    .badge {
+      display: inline-block; font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.08em; padding: 4px 10px; border-radius: 999px; margin-bottom: 12px;
+    }
+    .badge-gold { background: var(--gold-dim); color: var(--gold-bright); border: 1px solid rgba(212, 175, 55, 0.3); }
+    .badge-crimson { background: var(--crimson-dim); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .card h3 { font-family: var(--serif); font-size: 1.08rem; margin-bottom: 8px; color: var(--ivory); letter-spacing: 0.02em; }
+    .card p { font-size: 0.93rem; color: var(--muted); }
+
+    /* Quickstart */
+    .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin-bottom: 24px; }
+    .step {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 22px;
+    }
+    .step-num {
+      width: 34px; height: 34px; border-radius: 50%; background: var(--gold-dim);
+      border: 1px solid var(--border-strong);
+      color: var(--gold-bright); font-family: var(--serif); font-weight: 700;
+      display: grid; place-items: center; margin-bottom: 12px;
+    }
+    .step h3 { font-family: var(--serif); color: var(--ivory); margin-bottom: 6px; font-size: 1.06rem; }
+    .step p { color: var(--muted); font-size: 0.93rem; }
+    .callout {
+      background: rgba(212, 175, 55, 0.07); border: 1px solid var(--border-strong);
+      border-radius: var(--radius); padding: 18px 22px; font-size: 0.92rem; color: var(--text);
+    }
+    .callout strong { color: var(--gold-bright); }
+    .code-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin-top: 10px; padding: 10px 14px; border-radius: 8px;
+      background: #07050a; border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.84rem;
+      overflow-x: auto;
+    }
+    .copy-btn {
+      flex-shrink: 0; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border-strong);
+      background: var(--bg-card); color: var(--gold-bright); font-weight: 600; cursor: pointer; font-size: 0.8rem;
+    }
+    .copy-btn:hover { background: var(--bg-card-hover); }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 14px 18px; border-bottom: 1px solid rgba(212, 175, 55, 0.16); }
+    th { font-family: var(--serif); color: var(--gold-bright); font-weight: 700; background: rgba(212, 175, 55, 0.05); letter-spacing: 0.03em; }
+    tr:last-child td { border-bottom: none; }
+    td { color: var(--muted); }
+    td strong { color: var(--ivory); }
+    .status-ok { color: var(--green); font-weight: 700; }
+    .status-wip { color: var(--gold-bright); font-weight: 700; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border); padding: 42px 0 62px;
+      color: var(--muted); font-size: 0.86rem;
+    }
+    .footer-grid { display: grid; gap: 16px; }
+    @media (max-width: 720px) {
+      .nav-links { display: none; }
+      .hero { padding: 48px 0 36px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <div class="brand">
+        <img src="./icon.png" alt="Project Redemption Burning Heart Emblem" width="36" height="36" />
+        <span>PROJECT REDEMPTION</span>
+      </div>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#compatibility">Status &amp; TSLRCM</a>
+        <a href="https://discord.gg/hET7ZSBZgY" target="_blank" rel="noopener">Discord</a>
+        <a href="https://www.youtube.com/@ProjectRedemptionGame1" target="_blank" rel="noopener">YouTube</a>
+        <a href="https://github.com/netmaster296/project-redemption" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="emblem-wrap">
+        <img src="./icon.png" alt="Project Redemption Burning Heart" />
+      </div>
+      <div class="pill">
+        <span class="dot"></span>
+        Early-Access Preview · Standalone Rust + wgpu Engine · Free &amp; Non-Commercial
+      </div>
+      <h1>Project Redemption</h1>
+      <p class="motto">Igniting a timeless classic anew — a standalone Rust engine compatible with KOTOR II</p>
+      <div class="ornament">✦</div>
+      <p class="subtitle">
+        Boots in <strong>~1 second</strong> without touching your game folder. Ships <strong>100% classic KOTOR II</strong> out of the box—press <span class="kbd">F7</span> anytime to toggle real-time Redeemed Combat, host <strong>online/LAN co-op</strong>, race <strong>60 FPS Podracer swoop circuits</strong>, and fly <strong>3D starfighter missions</strong>.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/netmaster296/project-redemption/releases/latest/download/ProjectRedemption-windows-x64.zip">
+          Download Windows x64 Preview (No Compiling)
+        </a>
+        <a class="btn btn-secondary" href="https://discord.gg/hET7ZSBZgY" target="_blank" rel="noopener">
+          Join Discord Community
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/netmaster296/project-redemption" target="_blank" rel="noopener">
+          View Source on GitHub
+        </a>
+      </div>
+      <p class="micro-note">
+        <strong>Lawful Steam, GOG, or retail copy of KOTOR II required.</strong> Zero copyrighted game assets bundled. Built-in SHA-256 auto-updater included.
+      </p>
+
+      <div class="stats">
+        <div class="stat">
+          <div class="stat-num gold">~1.0–1.2s</div>
+          <div class="stat-label">Cold Boot to Main Menu</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num crimson">F7 Toggle</div>
+          <div class="stat-label">Classic ↔ Real-Time Combat</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num gold">Online &amp; LAN</div>
+          <div class="stat-label">Co-op Server Browser + Hot-Join</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num">9 Missions</div>
+          <div class="stat-label">3D Starfighter Space Combat</div>
+        </div>
+      </div>
+
+      <div class="trailer-box" id="trailer">
+        <div class="trailer-placeholder">
+          <span class="badge badge-gold">80-Second Gameplay Showcase</span>
+          <h3>Announcement Trailer Dropping Next</h3>
+          <p>
+            Featuring the 1-second Main Menu boot, live <span class="kbd">F7</span> Classic ↔ Redeemed Combat swap, Prototype Mining Droid boss, covered alien swoop pit bays, 60 FPS swoop circuits, first-person starfighter cockpit dogfights, and co-op hot-join.
+          </p>
+          <a class="btn btn-secondary" href="https://github.com/netmaster296/project-redemption/releases/latest" target="_blank" rel="noopener">
+            Browse Latest Release Notes &amp; Checksums →
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="sec-head">
+        <h2>Forged From Scratch in Rust &amp; wgpu</h2>
+        <p>Reads your existing KOTOR II installation in place (<code>chitin.key</code>, BIFs, <code>dialog.tlk</code>, modules, textures, audio, and Bink 1 movies) without opening <code>swkotor2.exe</code> or modifying a single file.</p>
+      </div>
+      <div class="grid">
+        <article class="card">
+          <span class="badge badge-gold">Performance</span>
+          <h3>Sub-Second Startup &amp; Modern GPU Renderer</h3>
+          <p>Single-pass O(N) BIF indexing, parallel multi-core DX12 pipeline compilation, pure-Rust Bink 1 video playback, universal acoustic lip-sync, and restored vanilla loading transitions.</p>
+        </article>
+        <article class="card">
+          <span class="badge badge-crimson">Opt-In Pack</span>
+          <h3>Press <span class="kbd">F7</span> for Live Real-Time Combat</h3>
+          <p>100% classic turn-based KOTOR II by default. Press <span class="kbd">F7</span> even mid-fight to toggle the clean-room Redeemed Combat pack: 5 polished styles, grenades, custom animations, and superboss encounters.</p>
+        </article>
+        <article class="card">
+          <span class="badge badge-gold">Multiplayer</span>
+          <h3>Built-In Co-op Server Browser</h3>
+          <p>Host a New Game or existing Save over LAN, VPN, or the internet with optional SHA-256 password locks, live hot-join (<span class="kbd">F8</span>), automatic UPnP forwarding, and guest character creation.</p>
+        </article>
+        <article class="card">
+          <span class="badge badge-crimson">Overhaul</span>
+          <h3>60 FPS Podracer Swoop Circuits &amp; Alien Pit Bays</h3>
+          <p>Walk through covered modular alien swoop paddocks on Telos, Nar Shaddaa, and Onderon, then launch into 60 FPS racing with 3-2-1 starts, slipstream drafting, 3-tier hyper-drift, and rival track records.</p>
+        </article>
+        <article class="card">
+          <span class="badge badge-gold">Space Combat</span>
+          <h3>9-Mission 3D Starfighter Gauntlet</h3>
+          <p>Dogfight across Telos, Onderon, Dxun, Nar Shaddaa, Nal Hutta, Peragus, and the Unknown Regions in third-person or first-person <code>--cockpit</code> view with persistent credits and ship upgrades.</p>
+        </article>
+        <article class="card">
+          <span class="badge badge-crimson">Quality of Life</span>
+          <h3>Native Controllers, TSLRCM Support &amp; Auto-Updater</h3>
+          <p>Plug-and-play Xbox &amp; PlayStation DualSense support (with authentic glyphs), read-in-place <code>Override/</code> &amp; Steam Workshop compatibility, and built-in SHA-256 verified GitHub Releases auto-updates.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <div class="sec-head">
+        <h2>Play in 3 Steps (Windows x64)</h2>
+        <p>No Rust toolchain or compiling required. Saves and settings stay cleanly isolated in <code>%LOCALAPPDATA%\ProjectRedemption\</code>.</p>
+      </div>
+      <div class="steps">
+        <div class="step">
+          <div class="step-num">I</div>
+          <h3>Own KOTOR II</h3>
+          <p>Have a lawful Steam, GOG, or retail disc install of <em>KOTOR II — The Sith Lords</em> on your PC. Your original install is never modified.</p>
+        </div>
+        <div class="step">
+          <div class="step-num">II</div>
+          <h3>Extract the ZIP</h3>
+          <p>Download and unzip <code>ProjectRedemption-windows-x64.zip</code> anywhere—keep <code>redemption.exe</code> and the clean-room <code>pack\</code> folder together.</p>
+        </div>
+        <div class="step">
+          <div class="step-num">III</div>
+          <h3>Double-Click &amp; Play</h3>
+          <p>Run <code>redemption.exe</code>. It auto-detects your install in &lt;1 ms (or opens a folder picker), boots to the Main Menu in ~1s, and toggles Redeemed Combat anytime with <span class="kbd">F7</span>.</p>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>Windows SmartScreen Note:</strong> Because <code>redemption.exe</code> is an independent solo-developer preview without a paid EV/OV code-signing certificate yet, Windows Defender SmartScreen may show <em>"Windows protected your PC."</em> Verify your download against <a href="https://github.com/netmaster296/project-redemption/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256SUMS.txt</a> (or build from source), then click <strong>More info → Run anyway</strong>:
+        <div class="code-row">
+          <code id="hash-cmd">Get-FileHash .\ProjectRedemption-windows-x64.zip -Algorithm SHA256</code>
+          <button class="copy-btn" onclick="copyHash(this)">Copy</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="compatibility">
+      <div class="sec-head">
+        <h2>Honest Early-Access Status &amp; Mod Compatibility</h2>
+        <p>Project Redemption is an active work in progress. Core subsystems are playable and actively playtested while full start-to-credits polish continues on <code>main</code>.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Subsystem</th>
+              <th>Status</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>TSLRCM / Override / Steam Workshop</strong></td>
+              <td class="status-ok">Supported</td>
+              <td><code>tsl-resman</code> reads your install's <code>Override/</code> and Steam Workshop overlays in place. The clean-room <code>pack/</code> uses custom <code>1800..=9999</code> 2DA rows designed to coexist safely with TSLRCM.</td>
+            </tr>
+            <tr>
+              <td><strong>Classic KOTOR II Campaign</strong></td>
+              <td class="status-wip">Early-Access WIP</td>
+              <td>Prologue, Peragus, Telos, and core modules actively playtested; start-to-credits quest/edge-case polish ongoing on <code>main</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Redeemed Combat (<code>F7</code>), Swoop &amp; Starfighter</strong></td>
+              <td class="status-ok">Playable</td>
+              <td>5 polished styles, grenades, Prototype Mining Droid boss, standalone swoop circuits + alien pit bays, 9-mission space gauntlet + <code>--cockpit</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Online / LAN Co-op</strong></td>
+              <td class="status-wip">Preview</td>
+              <td>Built-in Server Browser, passwords, hot-join (<code>F8</code>), UPnP forwarding, guest CharGen, and self-hostable <code>redemption-lobby</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>Linux / Steam Deck / Xbox Dev Mode</strong></td>
+              <td class="status-wip">Experimental</td>
+              <td>Linux builds &amp; tests pass in CI (<code>ubuntu-latest</code>); WebGPU/WASM &amp; Xbox Series X|S Dev Mode kits documented in repo.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer id="legal">
+    <div class="wrap footer-grid">
+      <p>
+        <strong>Non-Affiliation:</strong> Project Redemption is an independent, non-commercial fan project. Lucasfilm Ltd., The Walt Disney Company, Obsidian Entertainment, Inc., BioWare (Electronic Arts Inc.), and Aspyr Media, Inc. do not affiliate with, sponsor, authorize, or endorse this project. <em>Star Wars</em>, <em>Knights of the Old Republic</em>, and <em>The Sith Lords</em> are trademarks of their respective owners and are used in plain text solely to describe compatibility.
+      </p>
+      <p>
+        <strong>License &amp; Provenance:</strong> Licensed under the custom source-available, strong-copyleft <strong>Project Redemption Strong-Copyleft License (<code>PR-SCL v1.0 or later</code>)</strong> (not OSI-approved due to Section 1's anti-regulatory-capture clause; broad rights granted to individual players, modders, and independent developers). Full provenance and AI-assisted development disclosures live in <a href="https://github.com/netmaster296/project-redemption/blob/main/LEGAL.md" target="_blank" rel="noopener">LEGAL.md</a>.
+      </p>
+      <p>
+        <a href="https://github.com/netmaster296/project-redemption" target="_blank" rel="noopener">GitHub Repo</a> ·
+        <a href="https://discord.gg/hET7ZSBZgY" target="_blank" rel="noopener">Discord</a> ·
+        <a href="https://www.youtube.com/@ProjectRedemptionGame1" target="_blank" rel="noopener">YouTube</a> ·
+        <a href="https://github.com/netmaster296/project-redemption/issues" target="_blank" rel="noopener">Report a Bug</a> ·
+        <a href="https://github.com/netmaster296/project-redemption/blob/main/LEGAL.md" target="_blank" rel="noopener">LEGAL.md</a> ·
+        <a href="https://github.com/netmaster296/project-redemption/blob/main/docs/PRESS.md" target="_blank" rel="noopener">Press Fact Sheet</a>
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    function copyHash(btn) {
+      const txt = document.getElementById('hash-cmd').textContent;
+      navigator.clipboard.writeText(txt).then(() => {
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
+      });
+    }
+  </script>
+</body>
+</html>

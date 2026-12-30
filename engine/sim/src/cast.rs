@@ -129,6 +129,11 @@ pub fn add_cast_spell_actions(runner: &mut Runner, creature: u32, args: &[u32; 1
     if runner.creature_of(creature).is_none() {
         return 0;
     }
+    // Unarmed Circuit Cage-Match rules forbid Force powers (while keeping Polar Plateau Vision
+    // Force powers 100% enabled!).
+    if crate::phase_a::is_unarmed_ring_bout(runner) {
+        return 0;
+    }
     let params = cast::CastParams {
         spell: args[0],
         class: args[1],
@@ -203,6 +208,9 @@ fn param_of(p: tsl_combat::heads::ActionParam) -> Param {
 /// The cast action (0xf) at a creature's queue head: AIActionCastSpell over the view, the
 /// node's flag (`clearable`) carried, the milliseconds since the action began.
 pub fn cast_action(runner: &mut Runner, id: u32, node: &mut Node, observer: &mut dyn Observer) -> Outcome {
+    if crate::phase_a::is_unarmed_ring_bout(runner) {
+        return Outcome::Failed;
+    }
     let started = runner.server.state(id).map_or((0, 0), |s| s.actions.started);
     let now = runner.now();
     let elapsed = runner.server.clock.subtract(now, started).map_or(0, |d| d.0.wrapping_mul(runner.server.clock.day_ms).wrapping_add(d.1));

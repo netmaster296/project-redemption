@@ -74,9 +74,13 @@ impl<W: Walkmesh> Area<W> {
     pub fn place(&mut self, git: &mut Git, rules: &dyn Rules, files: &dyn Fn(&str, ResType) -> Option<Vec<u8>>) -> Vec<Declined> {
         let mut declined = Vec::new();
         let area = self.header.id.0;
-        // Register door and placeable static bounding boxes BEFORE running `compute_safe_location`
-        // for creatures so save reloads and narrow doorway spawns (e.g. `203_TSF2` outside closed
-        // `adoor_intro` in `203tel`) can never push a creature through or inside a closed door.
+        // Register door static bounding boxes BEFORE running `compute_safe_location` for creatures
+        // so save reloads and narrow doorway spawns (e.g. `203_TSF2` outside closed `adoor_intro`
+        // in `203tel`) can never push a creature through or inside a closed door. Placeables stay
+        // AFTER creatures (matching vanilla KOTOR II `CSWSArea::LoadGIT` order!) so NPCs intentionally
+        // authored tucked inside hollow/curved reception desks (such as the `204tel` Ithorian Greeter
+        // `c_ithorian003` at `(-43.644, -27.538)`, `0.22 m` from `plc_desk2`'s origin!) are never
+        // shoved off to the side of their desk by the desk's `.pwk` bounding box.
         for mut o in std::mem::take(&mut git.doors) {
             let id = o.object.id;
             // CSWSDoor::AddToArea (object_life's lift) at the GIT's position, the object's area
@@ -98,9 +102,6 @@ impl<W: Walkmesh> Area<W> {
             }
             self.walkmeshes.insert(id, ObjectWalkmesh::Door(Box::new(env.meshes)));
         }
-        for o in std::mem::take(&mut git.placeables) {
-            self.place_placeable(o, rules, files);
-        }
         for c in std::mem::take(&mut git.creatures) {
             let id = c.object.id;
             let pathfind = walker(&c, rules);
@@ -118,6 +119,9 @@ impl<W: Walkmesh> Area<W> {
                     self.insert(Thing::Creature(Box::new(Creature { data: c, pathfind })));
                 }
             }
+        }
+        for o in std::mem::take(&mut git.placeables) {
+            self.place_placeable(o, rules, files);
         }
         for o in std::mem::take(&mut git.items) {
             self.insert(Thing::Item(Box::new(o)));

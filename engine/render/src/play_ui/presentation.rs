@@ -96,6 +96,8 @@ pub struct Shown {
     unrendered: std::collections::BTreeMap<u32, Vec<usize>>,
     /// PlayOverlayAnimation's calls waiting for the scene (creature, server animation number).
     overlays: Vec<(u32, u16)>,
+    /// Optional literal custom text override for clean-room modal message boxes (e.g., Malachor V aftermath).
+    custom_message_text: Option<Vec<u8>>,
     /// The client's GUI clock while the game is paused, in microseconds, and
     /// the whole milliseconds the fade last read of it.
     client_us: u64,
@@ -119,6 +121,7 @@ impl Default for Shown {
             render_calls: Vec::new(),
             unrendered: Default::default(),
             overlays: Vec::new(),
+            custom_message_text: None,
             client_us: 0,
             client_ms: 0,
         }
@@ -232,6 +235,16 @@ impl PlayUi {
         let panel = if client_pause::shows_pause_panel(done.kind) && done.paused { "the pause panel shown" } else { "no pause panel" };
         println!("ui: pause: the client frame's request (kind {:#x}): {why}; {panel}", done.kind);
         done.toggled
+    }
+
+    /// Opens an authentic KOTOR II modal message box with custom literal text (used after reliving
+    /// the Malachor V Force Echo back on the Ebon Hawk).
+    pub(super) fn show_custom_message_box(&mut self, text: &str) {
+        self.shown.custom_message_text = Some(text.as_bytes().to_vec());
+        let acts = self.shown.message.show_message(0, "");
+        self.shown.call_state = Some(0);
+        self.box_acts(Slot::Message, acts);
+        self.shown.call_state = None;
     }
 
     /// A request the boxes take (the message box and the datapad), EnableRendering's, PlayOverlayAnimation's and
@@ -544,7 +557,11 @@ impl PlayUi {
             Slot::Message => {
                 let b = &self.shown.message;
                 let icon = (b.mbox.shown().icon && !b.icon.is_empty()).then(|| b.icon.clone());
-                let text = self.parsed_text(&self.world.host.talk(b.strref.unwrap_or(u32::MAX)));
+                let text = if let Some(custom) = self.shown.custom_message_text.take() {
+                    custom
+                } else {
+                    self.parsed_text(&self.world.host.talk(b.strref.unwrap_or(u32::MAX)))
+                };
                 let built = crate::gui_chargen::build_message_box_full(&mut self.world, &text, false, None, None, None, icon.as_deref().map(str::as_bytes)).map_err(super::stop)?;
                 let line = format!("up: \"{}\"{}", String::from_utf8_lossy(&text), icon.map(|i| format!(" icon {i}")).unwrap_or_default());
                 (built, 0, line)

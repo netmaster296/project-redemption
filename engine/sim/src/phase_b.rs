@@ -77,6 +77,10 @@ pub const GLOBAL_PIR_STAGE: &str = "PR_PIR_STAGE";
 /// Whether Raider Captain *Drax* (`502ond`) has been defeated or talked down (`0` = guarding, `1` = cleared).
 pub const GLOBAL_PIR_DRAX: &str = "PR_PIR_DRAX";
 
+/// 4-bit mask tracking Dark Side point awards for each successive `203tel` Exchange door guard
+/// (`203_thugd1`..`203_thugd4`, bits `0..=3`) so every kill awards DS points reliably once.
+pub const GLOBAL_203_THUG_DS: &str = "PR_203_THGD_DS";
+
 pub const GH_UNTOUCHED: u8 = 0;
 pub const GH_LIGHT: u8 = 1;
 pub const GH_DARK: u8 = 2;
@@ -286,6 +290,7 @@ pub fn ensure_globals(runner: &mut Runner) {
         GLOBAL_PIR_TRACK,
         GLOBAL_PIR_STAGE,
         GLOBAL_PIR_DRAX,
+        GLOBAL_203_THUG_DS,
         GLOBAL_UNDIVIDED_PTS,
     ] {
         ensure_number_global(runner, name);
@@ -438,6 +443,8 @@ fn turn_creature_hostile(runner: &mut Runner, target: u32) {
 /// Called whenever a creature is defeated in Classic OR Redeemed combat so Phase B boss/target
 /// defeats cleanly advance quest globals and awards without relying on external `.ncs` OnDeath scripts.
 pub fn on_creature_defeated(runner: &mut Runner, id: u32) {
+    crate::onderon_diplomat::on_creature_defeated(runner, id);
+    crate::polar_vision::on_creature_defeated(runner, id);
     let Some(tag) = runner.creature_of(id).map(|c| c.data.object.tag.clone()) else {
         return;
     };
@@ -471,6 +478,32 @@ pub fn on_creature_defeated(runner: &mut Runner, id: u32) {
             award_xp(runner, id, 500);
             println!("phase_b: Raider Captain Drax defeated -> IGBC Piracy Relay unlocked!");
         }
+    } else if let Some(bit) = telos_exchange_door_guard_bit(&tag) {
+        ensure_number_global(runner, GLOBAL_203_THUG_DS);
+        let mask = get_global(runner, GLOBAL_203_THUG_DS);
+        if (mask & bit) == 0 {
+            set_global(runner, GLOBAL_203_THUG_DS, mask | bit);
+            shift_alignment(runner, id, ALIGN_DARK, 8);
+            println!(
+                "phase_b: 203tel Exchange door guard {} killed -> Dark Side points gained!",
+                String::from_utf8_lossy(&tag)
+            );
+        }
+    }
+}
+
+/// Bitmask for the four successive Telos Citadel (`203tel`) Exchange door guards (`203_thugd1`..`4`).
+fn telos_exchange_door_guard_bit(tag: &[u8]) -> Option<u8> {
+    if tag.eq_ignore_ascii_case(b"203_thugd1") {
+        Some(1 << 0)
+    } else if tag.eq_ignore_ascii_case(b"203_thugd2") {
+        Some(1 << 1)
+    } else if tag.eq_ignore_ascii_case(b"203_thugd3") {
+        Some(1 << 2)
+    } else if tag.eq_ignore_ascii_case(b"203_thugd4") {
+        Some(1 << 3)
+    } else {
+        None
     }
 }
 
@@ -1686,7 +1719,7 @@ pub fn build_varek_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Light Side] I'll track down that pirate relay in Onderon's Merchant Quarter for TSF.", S_PIR_START_TSF, vec![]),
+        reply_node("I'll track down that pirate relay in Onderon's Merchant Quarter for TSF.", S_PIR_START_TSF, vec![]),
         reply_node("I have other matters on Citadel Station right now.", "", vec![]),
         reply_node("[Light Side] Here is the decrypted ledger. The InterGalactic Banking Clan funded the raids via shells.", "", vec![rlink(4)]),
         reply_node("Keep pressure on the shipping lanes, Inspector.", "", vec![]),
@@ -1759,7 +1792,7 @@ pub fn build_zorla_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Dark Side] Count me in. I'll pull Captain Drax's cipher ledger on Onderon for the Exchange.", S_PIR_START_EXC, vec![]),
+        reply_node("Count me in. I'll pull Captain Drax's cipher ledger on Onderon for the Exchange.", S_PIR_START_EXC, vec![]),
         reply_node("Find another errand runner.", "", vec![]),
         reply_node("[Dark Side] Here's the decrypted ledger. Your secret employer is the InterGalactic Banking Clan.", "", vec![rlink(4)]),
         reply_node("Stay out of sight, Zorla.", "", vec![]),
@@ -1819,15 +1852,25 @@ pub fn build_drax_dlg() -> Dlg {
 /// 8. IGBC Encrypted Piracy Telemetry Relay (`pr_pir_beacon`, `502ond`) — Reveals the Banking Clan Shell Conspiracy!
 pub fn build_beacon_dlg() -> Dlg {
     let entries = vec![
+        // E0: Decrypted ledger readout -> download for Varek/Zorla OR broadcast anonymously directly from this relay!
         voiced_entry(
             "Cipher decrypted. Routing verified: InterGalactic Banking Clan Vault Muunilinst, via Shell Firm Forty-Seven, to Exchange Raider Cells. Objective: disrupt Republic shipping lanes and force emergency reconstruction loans.",
             "pr_pir_bcn_lg",
             S_PIR_BCN_RD,
-            vec![rlink(0)],
+            vec![rlink(0), link(1, S_PIR_HAS_LDG)],
+        ),
+        // E1: Direct [Undivided] anonymous hyperwave broadcast from the relay itself
+        voiced_entry(
+            "Anonymous hyperwave broadcast transmitted across Republic and Outer Rim channels. InterGalactic Banking Clan Shell Firm Forty-Seven is permanently exposed without handing leverage to either faction.",
+            "pr_pir_bcn_lg",
+            S_PIR_FIN_UND,
+            vec![rlink(2)],
         ),
     ];
     let replies = vec![
-        reply_node("[Download IGBC Shell Ledger: Deliver to TSF Inspector Varek on Telos, Broker Zorla on Nar Shaddaa, or leak anonymously via any HoloNet Terminal]", "", vec![]),
+        reply_node("[Download IGBC Shell Ledger] Keep the ledger to deliver to TSF Inspector Varek on Telos or Broker Zorla on Nar Shaddaa.", "", vec![]),
+        reply_node("[Undivided] Broadcast the decrypted ledger anonymously across Republic and Outer Rim channels right from this relay.", "", vec![rlink(1)]),
+        reply_node("[Disconnect from the telemetry relay]", "", vec![]),
     ];
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
@@ -1932,6 +1975,7 @@ mod tests {
             GLOBAL_PIR_TRACK,
             GLOBAL_PIR_STAGE,
             GLOBAL_PIR_DRAX,
+            GLOBAL_203_THUG_DS,
         ] {
             assert!(g.len() <= 21, "global > 21 bytes: {g}");
         }
@@ -2086,5 +2130,136 @@ mod tests {
             }
             assert!(checked >= 1, "{module}: checked at least 1 Phase B entity");
         }
+    }
+
+    #[test]
+    fn telos_exchange_door_guards_award_dark_side_every_kill() {
+        let mut r = make_test_runner("203tel");
+        let exile = crate::disturbances::exile_pc(&r).expect("exile pc");
+        if let Some(Thing::Creature(c)) = r
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+        {
+            c.data.player_created = 1;
+            c.data.stats.good_evil = 60;
+            c.data.stats.base_alignment = 60;
+        }
+        let mut prev_ge = r.creature_of(exile).unwrap().data.stats.good_evil;
+
+        for (idx, tag) in [b"203_thugd1", b"203_thugd2", b"203_thugd3", b"203_thugd4"]
+            .into_iter()
+            .enumerate()
+        {
+            let gid = r.server.ids.allocate(false);
+            let mut guard = tsl_world::Creature::new(gid);
+            guard.object.tag = tag.to_vec();
+            r.server.register_creature(guard, None);
+
+            r.server.summary_events.clear();
+            on_creature_defeated(&mut r, gid.0);
+
+            let after_ge = r.creature_of(exile).unwrap().data.stats.good_evil;
+            assert!(
+                after_ge < prev_ge,
+                "guard {} kill must lower PC good_evil ({prev_ge} -> {after_ge})",
+                String::from_utf8_lossy(tag)
+            );
+            assert!(
+                !r.server.summary_events.is_empty(),
+                "guard {} kill must emit Dark Side GUI notice",
+                String::from_utf8_lossy(tag)
+            );
+            assert_eq!(
+                get_global(&r, GLOBAL_203_THUG_DS) & (1 << idx),
+                1 << idx,
+                "guard {} bit must be recorded",
+                String::from_utf8_lossy(tag)
+            );
+
+            // Re-invoking on the same already-slain guard must NEVER double-award DS points.
+            r.server.summary_events.clear();
+            on_creature_defeated(&mut r, gid.0);
+            assert_eq!(
+                r.creature_of(exile).unwrap().data.stats.good_evil,
+                after_ge,
+                "same guard must not double-award Dark Side points"
+            );
+            assert!(r.server.summary_events.is_empty());
+
+            prev_ge = after_ge;
+        }
+        assert_eq!(get_global(&r, GLOBAL_203_THUG_DS), 0b1111);
+    }
+
+    #[test]
+    fn varek_and_zorla_quest_acceptance_never_shifts_alignment_only_turn_in_does() {
+        let reply_text = |dlg: &Dlg, idx: usize| -> String {
+            String::from_utf8_lossy(&dlg.replies[idx].text.as_ref().unwrap().strings[0].1).into_owned()
+        };
+        let varek_dlg = build_varek_dlg();
+        assert!(
+            !reply_text(&varek_dlg, 0).contains("[Light Side]"),
+            "Varek quest-accept reply must not claim [Light Side]"
+        );
+        assert!(
+            reply_text(&varek_dlg, 2).contains("[Light Side]"),
+            "Varek ledger turn-in reply must carry [Light Side]"
+        );
+        let zorla_dlg = build_zorla_dlg();
+        assert!(
+            !reply_text(&zorla_dlg, 0).contains("[Dark Side]"),
+            "Zorla quest-accept reply must not claim [Dark Side]"
+        );
+        assert!(
+            reply_text(&zorla_dlg, 2).contains("[Dark Side]"),
+            "Zorla ledger turn-in reply must carry [Dark Side]"
+        );
+        let beacon_dlg = build_beacon_dlg();
+        assert!(
+            !reply_text(&beacon_dlg, 0).contains("HoloNet Terminal"),
+            "Onderon beacon must not direct players to removed HoloNet Terminals"
+        );
+        assert!(
+            reply_text(&beacon_dlg, 1).contains("[Undivided]"),
+            "Onderon beacon must offer direct [Undivided] anonymous broadcast"
+        );
+
+        // Light Side track: accepting Varek's quest keeps good_evil unchanged; turning in ledger shifts LS!
+        let mut r_ls = make_test_runner("202tel");
+        let exile_ls = crate::disturbances::exile_pc(&r_ls).unwrap();
+        if let Some(Thing::Creature(c)) = r_ls.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(exile_ls))) {
+            c.data.stats.good_evil = 50;
+            c.data.stats.base_alignment = 50;
+        }
+        r_ls.server.summary_events.clear();
+        let _ = run_custom_dialogue_script(&mut r_ls, S_PIR_START_TSF, exile_ls);
+        assert_eq!(r_ls.creature_of(exile_ls).unwrap().data.stats.good_evil, 50, "accepting Varek's quest must not shift alignment");
+        assert!(r_ls.server.summary_events.is_empty(), "accepting Varek's quest must not emit alignment notices");
+        let _ = run_custom_dialogue_script(&mut r_ls, S_PIR_BCN_RD, exile_ls);
+        let _ = run_custom_dialogue_script(&mut r_ls, S_PIR_FIN_LS, exile_ls);
+        assert!(
+            r_ls.creature_of(exile_ls).unwrap().data.stats.good_evil > 50,
+            "turning in ledger to Varek on LS path must grant Light Side points"
+        );
+
+        // Dark Side track: accepting Zorla's quest keeps good_evil unchanged; turning in ledger shifts DS!
+        let mut r_ds = make_test_runner("303nar");
+        let exile_ds = crate::disturbances::exile_pc(&r_ds).unwrap();
+        if let Some(Thing::Creature(c)) = r_ds.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(exile_ds))) {
+            c.data.stats.good_evil = 50;
+            c.data.stats.base_alignment = 50;
+        }
+        r_ds.server.summary_events.clear();
+        let _ = run_custom_dialogue_script(&mut r_ds, S_PIR_START_EXC, exile_ds);
+        assert_eq!(r_ds.creature_of(exile_ds).unwrap().data.stats.good_evil, 50, "accepting Zorla's quest must not shift alignment");
+        assert!(r_ds.server.summary_events.is_empty(), "accepting Zorla's quest must not emit alignment notices");
+        let _ = run_custom_dialogue_script(&mut r_ds, S_PIR_BCN_RD, exile_ds);
+        let _ = run_custom_dialogue_script(&mut r_ds, S_PIR_FIN_DS, exile_ds);
+        assert!(
+            r_ds.creature_of(exile_ds).unwrap().data.stats.good_evil < 50,
+            "turning in ledger to Zorla on DS path must grant Dark Side points"
+        );
     }
 }

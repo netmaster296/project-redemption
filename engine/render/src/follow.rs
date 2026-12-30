@@ -439,6 +439,10 @@ pub const COMBAT_SHAKE_MIN_DUR_S: f32 = 0.08;
 pub const COMBAT_SHAKE_MAX_DUR_S: f32 = 0.18;
 /// Spring-damped oscillation frequency (Hz) for tactile directional combat camera punch.
 const COMBAT_SHAKE_FREQ_HZ: f32 = 12.0;
+/// Hard safety caps for heavy cinematic capital-ship hull-impact camera shakes (e.g. turbolaser
+/// impacts slamming into the Republic Command Ship during the Battle of Malachor V).
+pub const HULL_SHAKE_MAX_AMP_M: f32 = 0.26;
+pub const HULL_SHAKE_MAX_DUR_S: f32 = 1.80;
 
 /// The follow camera as redemption drives it: the standalone CSWCameraOnAStick (`stick`), its camera
 /// object, the followed creature's orientation and the globals the camera reads, with the
@@ -666,6 +670,35 @@ impl FollowCamera {
         self.combat_shake_dir = dir;
     }
 
+    /// Adds a heavy cinematic capital-ship hull-impact camera shake (up to [`HULL_SHAKE_MAX_AMP_M`]
+    /// over [`HULL_SHAKE_MAX_DUR_S`]), layering multi-axis deck heave and subtle angular rattle on
+    /// top of the primary directional shockwave while keeping standard combat impulses untouched.
+    pub fn add_hull_impact_shake(&mut self, world_dir: Vec3, amplitude_m: f32, duration_s: f32) {
+        if !amplitude_m.is_finite() || amplitude_m <= 0.0 || !duration_s.is_finite() || duration_s <= 0.0 {
+            return;
+        }
+        let amp = amplitude_m.clamp(0.0, HULL_SHAKE_MAX_AMP_M);
+        let dur = duration_s.clamp(0.05, HULL_SHAKE_MAX_DUR_S);
+        let current_eff = if self.combat_shake_timer > 0.0 && self.combat_shake_dur > 0.0 {
+            self.combat_shake_amp * (self.combat_shake_timer / self.combat_shake_dur)
+        } else {
+            0.0
+        };
+        if amp < current_eff {
+            return;
+        }
+        let dir = if world_dir.is_finite() && world_dir.length_squared() > 1e-6 {
+            world_dir.normalize()
+        } else {
+            let fwd = direction_of(self.look_yaw);
+            Vec3::new(fwd.x, fwd.y, 0.35).normalize()
+        };
+        self.combat_shake_amp = amp;
+        self.combat_shake_timer = dur;
+        self.combat_shake_dur = dur;
+        self.combat_shake_dir = dir;
+    }
+
     /// Current render-only directional combat camera impulse offset (`Vec3::ZERO` when inactive).
     pub fn combat_shake_offset(&self) -> Vec3 {
         if self.combat_shake_timer <= 0.0 || self.combat_shake_dur <= 0.0 || self.combat_shake_amp <= 0.0 {
@@ -675,7 +708,36 @@ impl FollowCamera {
         let frac = (self.combat_shake_timer / self.combat_shake_dur).clamp(0.0, 1.0);
         let env = frac * frac;
         let wave = (elapsed * COMBAT_SHAKE_FREQ_HZ * std::f32::consts::TAU + std::f32::consts::FRAC_PI_2).sin();
-        self.combat_shake_dir * (self.combat_shake_amp * env * wave)
+        let primary = self.combat_shake_dir * (self.combat_shake_amp * env * wave);
+        if self.combat_shake_amp <= COMBAT_SHAKE_MAX_AMP_M {
+            return primary;
+        }
+        // Heavy capital-ship hull-impact shake: layer lower-frequency vertical deck heave (Z)
+        // and cross-hull lateral judder so a turbolaser blast feels massive and physical.
+        let cross = Vec3::new(-self.combat_shake_dir.y, self.combat_shake_dir.x, 0.0).normalize_or_zero();
+        let heave_wave = (elapsed * 7.5 * std::f32::consts::TAU).sin();
+        let lateral_wave = (elapsed * 16.5 * std::f32::consts::TAU + 0.9).sin();
+        primary
+            + Vec3::Z * (self.combat_shake_amp * 0.48 * env * heave_wave)
+            + cross * (self.combat_shake_amp * 0.32 * env * lateral_wave)
+    }
+
+    /// Render-only yaw/pitch rattle (degrees) for heavy capital-ship hull-impact shakes
+    /// (`(0.0, 0.0)` for all standard combat impulses `<= COMBAT_SHAKE_MAX_AMP_M`).
+    pub fn hull_shake_angles(&self) -> (f32, f32) {
+        if self.combat_shake_timer <= 0.0
+            || self.combat_shake_dur <= 0.0
+            || self.combat_shake_amp <= COMBAT_SHAKE_MAX_AMP_M
+        {
+            return (0.0, 0.0);
+        }
+        let elapsed = (self.combat_shake_dur - self.combat_shake_timer).max(0.0);
+        let frac = (self.combat_shake_timer / self.combat_shake_dur).clamp(0.0, 1.0);
+        let env = frac * frac;
+        let strength = (self.combat_shake_amp / HULL_SHAKE_MAX_AMP_M).clamp(0.0, 1.0) * env;
+        let yaw_deg = (elapsed * 11.2 * std::f32::consts::TAU + 0.4).sin() * 1.35 * strength;
+        let pitch_deg = (elapsed * 8.7 * std::f32::consts::TAU + std::f32::consts::FRAC_PI_2).sin() * 1.85 * strength;
+        (yaw_deg, pitch_deg)
     }
 
     /// Whether a directional combat impact camera impulse is currently decaying.
@@ -695,12 +757,16 @@ impl FollowCamera {
     /// The camera as redemption draws it (its yaw counterclockwise from +X, its pitch up from
     /// level), with `fov`.
     pub fn camera(&self, fov: f32) -> Camera {
-        let pos = if self.combat_shake_timer > 0.0 {
-            self.position + self.combat_shake_offset()
+        if self.combat_shake_timer > 0.0 {
+            let pos = self.position + self.combat_shake_offset();
+            let (yaw_jolt, pitch_jolt) = self.hull_shake_angles();
+            Camera {
+                fov,
+                ..Camera::new(pos, self.look_yaw + 90.0 + yaw_jolt, self.look_pitch - 90.0 + pitch_jolt)
+            }
         } else {
-            self.position
-        };
-        Camera { fov, ..Camera::new(pos, self.look_yaw + 90.0, self.look_pitch - 90.0) }
+            Camera { fov, ..Camera::new(self.position, self.look_yaw + 90.0, self.look_pitch - 90.0) }
+        }
     }
 
     /// The camera's yaw as the drive wants it (degrees counterclockwise from +X).
@@ -1164,6 +1230,34 @@ mod tests {
         assert_eq!(cam.combat_shake_offset(), Vec3::ZERO);
         let (a1, b1) = (cam.camera(55.0), oracle.camera(55.0));
         assert_eq!((a1.position, a1.yaw, a1.pitch, a1.fov), (b1.position, b1.yaw, b1.pitch, b1.fov));
+        assert_eq!(cam, oracle);
+    }
+
+    #[test]
+    fn hull_impact_shake_jolts_multi_axis_and_decays_cleanly_to_zero() {
+        let mut cam = FollowCamera::new(CameraStyle::default(), CameraOptions::default(), Vec3::ZERO, 0.0, 1.5);
+        let mut oracle = cam.clone();
+
+        cam.add_combat_impulse(Vec3::X, 0.055, 0.15);
+        assert_eq!(cam.hull_shake_angles(), (0.0, 0.0));
+        cam.clear_combat_impulse();
+
+        cam.add_hull_impact_shake(Vec3::new(0.85, -0.35, 0.42), 0.22, 1.45);
+        assert!(cam.is_combat_shaking());
+        let off0 = cam.combat_shake_offset();
+        assert!(off0.length() > COMBAT_SHAKE_MAX_AMP_M * 2.5, "expected heavy hull displacement, got {off0:?}");
+        let (yj0, pj0) = cam.hull_shake_angles();
+        assert!(pj0.abs() > 0.5 || yj0.abs() > 0.2, "expected angular camera rattle, got ({yj0}, {pj0})");
+        assert_eq!(cam.position, oracle.position);
+
+        for _ in 0..92 {
+            cam.frame(Vec3::ZERO, Vec3::Z, &FollowInput::default(), 1.0 / 60.0, &NoRays);
+            oracle.frame(Vec3::ZERO, Vec3::Z, &FollowInput::default(), 1.0 / 60.0, &NoRays);
+            assert_eq!(cam.position, oracle.position);
+        }
+        assert!(!cam.is_combat_shaking());
+        assert_eq!(cam.combat_shake_offset(), Vec3::ZERO);
+        assert_eq!(cam.hull_shake_angles(), (0.0, 0.0));
         assert_eq!(cam, oracle);
     }
 }
