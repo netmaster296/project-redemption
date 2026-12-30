@@ -392,6 +392,9 @@ pub fn merged_env_models(extra: Option<&HashMap<String, PathBuf>>, include_env_m
     for (k, v) in load_redeemed_pack_models() {
         merged.insert(k, v);
     }
+    for (k, v) in crate::weapon_overhaul::load_weapon_redeemed_models() {
+        merged.insert(k, v);
+    }
     if let Some(extra) = extra {
         for (k, v) in extra {
             if v.is_file() {

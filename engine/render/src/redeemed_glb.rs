@@ -1677,6 +1677,9 @@ fn is_container_anim_name(name: &str) -> bool {
         || name.eq_ignore_ascii_case("on2off")
         || name.eq_ignore_ascii_case("on")
         || name.eq_ignore_ascii_case("off")
+        || name.eq_ignore_ascii_case("powerup")
+        || name.eq_ignore_ascii_case("powerdown")
+        || name.eq_ignore_ascii_case("powered")
 }
 
 /// Resolves the live open/close target for a placeable instance from its active KOTOR II
@@ -1692,21 +1695,30 @@ pub(crate) fn resolve_placeable_lid_target(inst: &Instance, requested_anim: Opti
     let Some(name) = active else {
         return PlaceableLidTarget::Closed;
     };
-    if name.eq_ignore_ascii_case("close2open") || name.eq_ignore_ascii_case("off2on") {
+    if name.eq_ignore_ascii_case("close2open")
+        || name.eq_ignore_ascii_case("off2on")
+        || name.eq_ignore_ascii_case("powerup")
+    {
         let len = inst
             .find_anim_scaled(name)
             .map(|(a, _)| a.length)
             .filter(|&l| l.is_finite() && l > 0.05)
             .unwrap_or(0.65);
         PlaceableLidTarget::Opening((inst.clock / len).clamp(0.0, 1.0))
-    } else if name.eq_ignore_ascii_case("open2close") || name.eq_ignore_ascii_case("on2off") {
+    } else if name.eq_ignore_ascii_case("open2close")
+        || name.eq_ignore_ascii_case("on2off")
+        || name.eq_ignore_ascii_case("powerdown")
+    {
         let len = inst
             .find_anim_scaled(name)
             .map(|(a, _)| a.length)
             .filter(|&l| l.is_finite() && l > 0.05)
             .unwrap_or(0.65);
         PlaceableLidTarget::Closing((1.0 - inst.clock / len).clamp(0.0, 1.0))
-    } else if name.eq_ignore_ascii_case("open") || name.eq_ignore_ascii_case("on") {
+    } else if name.eq_ignore_ascii_case("open")
+        || name.eq_ignore_ascii_case("on")
+        || name.eq_ignore_ascii_case("powered")
+    {
         PlaceableLidTarget::Open
     } else {
         PlaceableLidTarget::Closed
@@ -4116,11 +4128,12 @@ fn precompute_material_meta(mat: &GlbMaterial, const_rgba: &[Option<[u8; 4]>]) -
     };
     let skin_sss = material_skin_sss_weight(&mat.name);
     let mat_lower = mat.name.to_ascii_lowercase();
-    let pulse_bit = if mat_lower.contains("furnace") || mat_lower.contains("magma") || mat_lower.contains("lava") {
+    let furnace_bit = if mat_lower.contains("furnace") || mat_lower.contains("magma") || mat_lower.contains("lava") {
         2u32
     } else {
         0u32
     };
+    let pulse_bit = furnace_bit | crate::weapon_overhaul::weapon_material_pulse_bit(&mat.name);
     MaterialPrecomputed {
         base_color_factor: mat.base_color_factor,
         emissive_factor: mat.emissive_factor,
@@ -4187,6 +4200,9 @@ fn ambient_dimming_tweak_linear_factor(tweak: [f32; 3]) -> [f32; 3] {
 fn is_valid_override_for_instance(key: &str, inst: &crate::scene::Instance) -> bool {
     if key.starts_with("pr_") {
         return true;
+    }
+    if crate::weapon_overhaul::is_allowed_melee_weapon_key(key) {
+        return crate::weapon_overhaul::is_valid_weapon_override_for_instance(key, inst);
     }
     let is_creature_root =
         inst.placed.kind == crate::area::ObjectKind::Creature && inst.attach.is_none();

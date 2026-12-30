@@ -293,6 +293,15 @@ fn vs_pbr(v: PbrVertexIn) -> PbrVertexOut {
     } else {
         out.uv0 = v.uv0 + draw.uv_scroll_pulse.xy * t;
     }
+    let v_flags = u32(max(draw.hemi_sky.w, 0.0) + 0.5);
+    // Bit 4 (`16u`, reserved for melee weapons): lore-accurate high-frequency ultrasonic
+    // micro-tremor along blade flat (±X), strictly damped to zero across the hand grip (|z| < 0.14m).
+    if ((v_flags & 16u) != 0u && w_mode > 4.0) {
+        let blade_span = smoothstep(0.14, 0.42, abs(pos.z));
+        let tremor = sin(pos.z * 58.0 - t * 42.0) * 0.65
+                   + sin(pos.z * 112.0 + t * 76.0) * 0.35;
+        pos.x += tremor * 0.00055 * blade_span;
+    }
     let world = draw.model * vec4<f32>(pos, 1.0);
     out.clip = globals.view_proj * world;
     out.world_pos = world.xyz;
@@ -426,6 +435,80 @@ fn pbr_noise3(p: vec3<f32>) -> f32 {
 
 fn pbr_fbm(p: vec3<f32>) -> f32 {
     return pbr_noise3(p) * 0.65 + pbr_noise3(p * 2.13 + vec3<f32>(7.1, 3.4, 5.7)) * 0.35;
+}
+
+// Bit 4 (`16u`, reserved for melee weapons): directional brushed/honed anisotropic blade sheen
+// plus lore-accurate 3951 BBY ultrasonic standing-wave edge resonance when `uv_scroll_pulse.z > 4.0`.
+fn compute_weapon_blade_sheen_and_resonance(
+    local_pos: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    n_dot_v: f32,
+    albedo: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    ao: f32,
+    sky_total: vec3<f32>,
+    extra_ambient: vec3<f32>,
+) -> vec3<f32> {
+    let sheen_strength = draw.uv_scroll_pulse.w;
+    if (metallic < 0.50 || sheen_strength < 0.15) {
+        return vec3<f32>(0.0);
+    }
+    // Lengthwise blade tangent (local +Z mapped to world space) for crisp running honed-steel glint.
+    let axis_raw = (draw.model * vec4<f32>(0.0, 0.0, 1.0, 0.0)).xyz;
+    let axis_proj = axis_raw - n * dot(axis_raw, n);
+    let axis_len_sq = dot(axis_proj, axis_proj);
+    let t_blade = select(vec3<f32>(0.0, 0.0, 1.0), axis_proj * inverseSqrt(axis_len_sq), axis_len_sq > 1e-8);
+
+    // Dual-key directional anisotropic sheen (overhead/sun + gentle camera-offset key) so honed
+    // cutting bevels catch bright liquid-steel highlights even in dim station corridors.
+    let key_dir = normalize(select(vec3<f32>(0.35, 0.45, 0.82), globals.sun_dir.xyz, globals.misc.w > 0.5));
+    let h1 = normalize(v + key_dir);
+    let t_dot_h1 = dot(t_blade, h1);
+    let sin_th1 = sqrt(max(1.0 - t_dot_h1 * t_dot_h1, 0.0));
+    let aniso_exp = mix(42.0, 9.0, clamp(roughness, 0.10, 0.80));
+    let aniso1 = pow(sin_th1, aniso_exp) * max(dot(n, h1), 0.0);
+
+    let key2_dir = normalize(v + vec3<f32>(0.18, -0.14, 0.55));
+    let h2 = normalize(v + key2_dir);
+    let t_dot_h2 = dot(t_blade, h2);
+    let sin_th2 = sqrt(max(1.0 - t_dot_h2 * t_dot_h2, 0.0));
+    let aniso2 = pow(sin_th2, aniso_exp * 0.75) * max(dot(n, h2), 0.0);
+
+    // Razor bevel mask: lowest roughness sits on the hollow-ground cutting bevel (0.12..0.22)
+    // while fuller & spine sit rougher (0.30..0.44), creating crisp light-catching edge separation.
+    let edge_sharpness = smoothstep(0.36, 0.14, roughness);
+    let steel_tint = mix(vec3<f32>(0.84, 0.89, 0.96), albedo * 1.15, 0.55);
+    let env_drive = max(sky_total + extra_ambient * 0.65, vec3<f32>(0.24, 0.27, 0.32));
+    var out_col = steel_tint * env_drive * ((aniso1 * 0.68 + aniso2 * 0.34) * (0.45 + 0.85 * edge_sharpness) * sheen_strength * ao);
+
+    // Crisp cool-steel horizon reflection kick on razor bevels so edges read sharp and dangerous.
+    let refl_edge = pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 2.8) * edge_sharpness;
+    out_col += steel_tint * env_drive * (refl_edge * 0.28 * sheen_strength * ao);
+
+    // Lore-accurate 3951 BBY ultrasonic vibro-resonance (ONLY when pulse_hz > 4.0 on vibro-blades,
+    // vibrocutters, vibroswords, vibro double-blades, force pikes, and Arg'garok!).
+    if (draw.uv_scroll_pulse.z > 4.0) {
+        let blade_span = smoothstep(0.11, 0.30, abs(local_pos.z));
+        let bevel_mask = smoothstep(0.31, 0.14, roughness) * blade_span;
+        if (bevel_mask > 0.001) {
+            let t_res = globals.misc.x;
+            // Multi-harmonic ultrasonic standing-wave interference nodes running along blade edge
+            let h_a = sin(local_pos.z * 44.0 - t_res * 26.0);
+            let h_b = sin(local_pos.z * 83.0 + t_res * 41.0);
+            let h_c = sin(local_pos.z * 142.0 - t_res * 64.0);
+            let standing = abs(h_a * 0.54 + h_b * 0.30 + h_c * 0.16);
+            let node_glint = smoothstep(0.52, 0.98, standing);
+            // High-frequency acoustic micro-shimmer along the cutting bevel (silvery-ice steel-cyan,
+            // strictly bloom-safe and grounded — NEVER a cartoon lightsaber glow!).
+            let graze = 0.38 + 0.62 * pow(clamp(1.0 - n_dot_v, 0.0, 1.0), 1.9);
+            let res_col = vec3<f32>(0.64, 0.86, 1.00);
+            let res_intensity = bevel_mask * graze * (0.09 + 0.26 * node_glint) * min(sheen_strength, 1.35);
+            out_col += res_col * min(res_intensity, 0.36);
+        }
+    }
+    return out_col;
 }
 
 @fragment
@@ -1108,11 +1191,32 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     }
 
     // Subtle ground-contact darkening near base (`local_pos.z` in 0..0.32m) anchors static props
-    // and bodies, but is disabled on attached head meshes (`draw.trauma.w > 0.5`) whose local
-    // origin sits at headhook so the chin/neck does not darken by 24% against the torso.
-    let contact_ao = select(mix(0.76, 1.0, smoothstep(0.0, 0.32, in.local_pos.z)), 1.0, draw.trauma.w > 0.5);
+    // and bodies, but is disabled on attached head meshes (`draw.trauma.w > 0.5`) and held melee
+    // weapons (bit 4 = `16u` in `hemi_sky.w`) whose local origin sits inside the character's hand.
+    let flags_fs = u32(max(draw.hemi_sky.w, 0.0) + 0.5);
+    let is_weapon_mat = (flags_fs & 16u) != 0u;
+    var weapon_sheen = vec3<f32>(0.0);
+    if (is_weapon_mat) {
+        weapon_sheen = compute_weapon_blade_sheen_and_resonance(
+            in.local_pos,
+            n,
+            v,
+            n_dot_v,
+            albedo,
+            metallic,
+            roughness,
+            ao,
+            sky_total,
+            extra_ambient,
+        );
+    }
+    let contact_ao = select(
+        mix(0.76, 1.0, smoothstep(0.0, 0.32, in.local_pos.z)),
+        1.0,
+        draw.trauma.w > 0.5 || is_weapon_mat,
+    );
     let int_amb_shadow = select(1.0, mix(1.0 - clamp(globals.sun_dir.w, 0.0, 1.0) * 0.34, 1.0, sun_vis), ib > 0.001);
-    var linear_col = (ambient_diff + ambient_spec) * (contact_ao * int_amb_shadow) + direct_lo + rim + emissive;
+    var linear_col = (ambient_diff + ambient_spec) * (contact_ao * int_amb_shadow) + direct_lo + rim + weapon_sheen + emissive;
 
     // Gentle shoulder roll-off keeps midtones 100% cohesive with vanilla KOTOR II rooms & characters.
     let peak = max(linear_col.r, max(linear_col.g, linear_col.b));

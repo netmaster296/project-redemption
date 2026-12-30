@@ -10,6 +10,7 @@ pub mod planetary_lighting;
 pub mod sun_shadow;
 pub mod texture_upgrade;
 pub mod env_overhaul;
+pub mod weapon_overhaul;
 pub mod nar_shaddaa;
 pub mod phase_d_arcade;
 pub mod space_boarding;
