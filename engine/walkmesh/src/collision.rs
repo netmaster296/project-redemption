@@ -200,13 +200,12 @@ fn faces_in_the_way(mesh: &RoomMesh, sweep: &Sweep, min_z: f32, max_z: f32, repo
             continue;
         }
         let t = *tri;
-        let any = |test: &dyn Fn(Vec3) -> bool| t.iter().any(|&v| test(v));
-        if !(any(&|v| max_z >= v[2])
-            && any(&|v| min_z <= v[2])
-            && any(&|v| sweep.max[0] >= v[0])
-            && any(&|v| sweep.max[1] >= v[1])
-            && any(&|v| sweep.min[0] <= v[0])
-            && any(&|v| sweep.min[1] <= v[1]))
+        if !((sweep.max[0] >= t[0][0] || sweep.max[0] >= t[1][0] || sweep.max[0] >= t[2][0])
+            && (sweep.min[0] <= t[0][0] || sweep.min[0] <= t[1][0] || sweep.min[0] <= t[2][0])
+            && (sweep.max[1] >= t[0][1] || sweep.max[1] >= t[1][1] || sweep.max[1] >= t[2][1])
+            && (sweep.min[1] <= t[0][1] || sweep.min[1] <= t[1][1] || sweep.min[1] <= t[2][1])
+            && (max_z >= t[0][2] || max_z >= t[1][2] || max_z >= t[2][2])
+            && (min_z <= t[0][2] || min_z <= t[1][2] || min_z <= t[2][2]))
         {
             continue;
         }

@@ -71,20 +71,51 @@ type Listed<'a> = (ObjectId, Option<&'a WorldCreature>);
 
 /// A field replaced where it is, else added.
 fn set(out: &mut Out, label: &str, f: F) {
-    let key = tsl_world::save::gff::label16(label);
-    match out.fields.iter_mut().find(|(l, _)| tsl_world::save::gff::label16(l) == key) {
+    match out.fields.iter_mut().find(|(l, _)| tsl_world::save::gff::eq_label16(l, label)) {
         Some((_, old)) => *old = f,
         None => out.push(label, f),
     }
 }
 
+/// Lazily resolves a module's `ResMan` only if a saved `Situation` needs raw `.ncs` bytecode,
+/// avoiding redundant `chitin.key` opens for every visited module on save/autosave.
+struct LazyModuleRes<'a> {
+    game: &'a std::path::Path,
+    module_name: &'a str,
+    current_name: &'a str,
+    current: &'a tsl_resman::ResMan,
+    loaded: std::cell::OnceCell<Option<tsl_resman::ResMan>>,
+}
+
+impl<'a> LazyModuleRes<'a> {
+    fn new(server: &'a Server, module_name: &'a str) -> Self {
+        Self {
+            game: &server.game,
+            module_name,
+            current_name: &server.module.name,
+            current: &server.resman,
+            loaded: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> &tsl_resman::ResMan {
+        if self.module_name.eq_ignore_ascii_case(self.current_name) {
+            return self.current;
+        }
+        self.loaded
+            .get_or_init(|| crate::server::module_resources(self.game, self.module_name).ok())
+            .as_ref()
+            .unwrap_or(self.current)
+    }
+}
+
 /// Encodes a `Situation` (both `ActionDoCommand` and `EventQueue` timed events) into a GFF struct,
 /// resolving raw `.ncs` bytecode from `resman` when `sit.code` is `None`.
-fn write_situation(sit: &crate::events::Situation, resman: &tsl_resman::ResMan, out: &mut Out) -> bool {
+fn write_situation(sit: &crate::events::Situation, resman: &LazyModuleRes<'_>, out: &mut Out) -> bool {
     let owned_code: Vec<u8>;
     let code: &[u8] = match sit.code.as_deref() {
         Some(c) => c,
-        None => match resman.read(&sit.script, ResType(2010)).ok().flatten() {
+        None => match resman.get().read(&sit.script, ResType(2010)).ok().flatten() {
             Some(bytes) if bytes.len() >= tsl_nwscript::ncs::CODE_START => {
                 owned_code = bytes[tsl_nwscript::ncs::CODE_START..].to_vec();
                 &owned_code
@@ -136,7 +167,7 @@ fn write_situation(sit: &crate::events::Situation, resman: &tsl_resman::ResMan, 
 
 /// The object state SaveObjectState writes (EffectList, VarTable, SWVarTable, ActionList,
 /// Commandable) refreshed in a carried struct from the simulation's state for the object.
-fn patch_state(entry: &mut Out, st: Option<&State>, resman: &tsl_resman::ResMan, new: bool, effects: bool) {
+fn patch_state(entry: &mut Out, st: Option<&State>, resman: &LazyModuleRes<'_>, new: bool, effects: bool) {
     if new {
         if effects {
             entry.list("EffectList", Vec::new());
@@ -161,8 +192,8 @@ fn patch_state(entry: &mut Out, st: Option<&State>, resman: &tsl_resman::ResMan,
             } else {
                 use crate::actions::Param;
                 use tsl_objects::actions::{ActionNode, Value, param};
-                struct SaveVm<'r>(&'r tsl_resman::ResMan);
-                impl tsl_objects::action_gff::Situations<Option<Box<crate::events::Situation>>> for SaveVm<'_> {
+                struct SaveVm<'a, 'r>(&'a LazyModuleRes<'r>);
+                impl tsl_objects::action_gff::Situations<Option<Box<crate::events::Situation>>> for SaveVm<'_, '_> {
                     fn load(&mut self, _: &dyn tsl_world::gff::Reader, _: u32) -> Option<Box<crate::events::Situation>> {
                         None
                     }
@@ -214,7 +245,7 @@ fn patch_state(entry: &mut Out, st: Option<&State>, resman: &tsl_resman::ResMan,
 
 /// A creature's carried struct refreshed: the object state, and the values the rules work out
 /// (`Creature::rules_values`).
-fn patch_creature(entry: &mut Out, c: &WorldCreature, st: Option<&State>, resman: &tsl_resman::ResMan, rules: &dyn Rules, new: bool) {
+fn patch_creature(entry: &mut Out, c: &WorldCreature, st: Option<&State>, resman: &LazyModuleRes<'_>, rules: &dyn Rules, new: bool) {
     // The saving throws, armour class and maximums as the rules work them out over the world's
     // creature, which holds what the game's does after a load - its equipped items' properties'
     // effects, its saved effects through their handlers ( "The loaded creatures
@@ -267,7 +298,7 @@ fn collect(area: &SimArea, skip: &dyn Fn(&WorldCreature) -> bool) -> Git {
 
 /// The GIT's list `label` with an entry for each object: the loaded one (by ObjectId) refreshed,
 /// or a new one.
-fn refresh_list(top: &mut Out, label: &str, struct_id: u32, objects: &[Listed], states: &HashMap<u32, State>, resman: &tsl_resman::ResMan, rules: &dyn Rules, has_state: bool) {
+fn refresh_list(top: &mut Out, label: &str, struct_id: u32, objects: &[Listed], states: &HashMap<u32, State>, resman: &LazyModuleRes<'_>, rules: &dyn Rules, has_state: bool) {
     let old: HashMap<u32, &Out> = match top.get(label) {
         Some(F::List(l)) => l.iter().filter_map(|e| Some((e.value("ObjectId")?, e))).collect(),
         _ => HashMap::new(),
@@ -412,18 +443,11 @@ impl Server {
     /// A module's state filled from a simulation's area.
     fn fill(&self, state: &mut ModuleState, s: &Source, pc: Option<&WorldCreature>) {
         let rules: &dyn Rules = &self.rules;
-        // Resolve the target module's own ResMan when saving a visited/stashed module so
-        // module-local scripts (such as `207tel`'s `k_ptar_bith_ud.ncs`) serialize their
-        // `ActionDoCommand` / `EventQueue` situations instead of being silently dropped.
-        let fresh_resman;
-        let mod_resman = if s.module.name.eq_ignore_ascii_case(&self.module.name) {
-            &self.resman
-        } else if let Ok(r) = crate::server::module_resources(&self.game, &s.module.name) {
-            fresh_resman = r;
-            &fresh_resman
-        } else {
-            &self.resman
-        };
+        // Lazily resolve the target module's own ResMan only when saving a visited/stashed module's
+        // bytecode-less `ActionDoCommand` / `EventQueue` situations (avoids reopening `chitin.key`
+        // for every visited module on save/autosave!).
+        let mod_resman_holder = LazyModuleRes::new(self, &s.module.name);
+        let mod_resman = &mod_resman_holder;
         let is_party = |c: &WorldCreature| c.party_member != 0 || c.stats.is_pc != 0 || s.party.contains(&c.object.id.0);
         let git = collect(s.area, &is_party);
         // The GIT as loaded, refreshed: the lists' entries, one per object of the area.
@@ -768,7 +792,8 @@ impl Server {
                 creature.commandable = st.commandable as u32;
             }
             let blank = old.is_none() && raw.fields.is_empty();
-            patch_creature(&mut raw, &creature, st.as_ref(), &self.resman, rules, blank);
+            let cur_res = LazyModuleRes::new(self, &self.module.name);
+            patch_creature(&mut raw, &creature, st.as_ref(), &cur_res, rules, blank);
             match old {
                 Some(i) => saved.members[i] = Member { file, creature, raw },
                 None => saved.members.push(Member { file, creature, raw }),
@@ -810,7 +835,8 @@ impl Server {
         let mut raw = old.and_then(tsl_world::save::game::raw).unwrap_or_else(|| Out::new(u32::MAX));
         let blank = old.is_none() && raw.fields.is_empty();
         let st = pc.1.map(|locals| State { locals, ..State::default() });
-        patch_creature(&mut raw, &pc.0, st.as_ref(), &self.resman, &at_the_switch, blank);
+        let cur_res = LazyModuleRes::new(self, &self.module.name);
+        patch_creature(&mut raw, &pc.0, st.as_ref(), &cur_res, &at_the_switch, blank);
         tsl_world::save::game::write_pc_file(&pc.0, Some(&raw), &at_the_switch)
     }
 }

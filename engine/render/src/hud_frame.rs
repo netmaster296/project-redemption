@@ -272,6 +272,12 @@ impl hud_rules::ReticleModels for SceneModels<'_> {
 }
 
 /// CSWCCreature::GetReticlePoint on the creature drawn as scene
+#[inline]
+fn hud_trace_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TSL_HUD_TRACE").is_some())
+}
+
 /// instance `instance`: Nothing without a node, else the node projected through the module camera.
 /// `TSL_HUD_TRACE=1` prints the node and the answer.
 pub(crate) fn reticle(scene: &Scene, camera: &AurCamera, gui: (u32, u32), fb: (u32, u32), instance: usize) -> Projected {
@@ -285,7 +291,7 @@ pub(crate) fn reticle(scene: &Scene, camera: &AurCamera, gui: (u32, u32), fb: (u
         // Fallback for creatures/droids lacking both `head_g` and `rootdummy` nodes.
         _ => object_reticle(scene, camera, gui, fb, instance, false),
     };
-    if std::env::var_os("TSL_HUD_TRACE").is_some() {
+    if hud_trace_enabled() {
         let attached: Vec<String> = (0..scene.instances.len()).filter(|&i| scene.instances[i].attach.is_some_and(|(b, _)| b == instance)).map(|i| scene.instances[i].model.name.clone()).collect();
         let name = scene.instances.get(instance).map_or("", |i| i.model.name.as_str());
         eprintln!("hud: GetReticlePoint of instance {instance} ({name}): side {side}, {answer:?}; attached {attached:?}");
@@ -340,7 +346,7 @@ pub(crate) fn object_reticle(scene: &Scene, camera: &AurCamera, gui: (u32, u32),
             None => Projected::Nothing,
         },
     };
-    if std::env::var_os("TSL_HUD_TRACE").is_some() {
+    if hud_trace_enabled() {
         let name = scene.instances.get(instance).map_or("", |i| i.model.name.as_str());
         let how = match object_point(scene, instance, corpse) {
             Some(ObjectPoint::Node(p)) => format!("node at {:.2},{:.2},{:.2}", p[0], p[1], p[2]),

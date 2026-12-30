@@ -54,8 +54,112 @@ pub(crate) struct WalkProf {
     pub(crate) views_built: u32,
 }
 
+/// Zero-allocation per-frame simulation timing snapshot captured on every `Runner::frame`
+/// for live hitch telemetry (`perf_telemetry.rs`).
+#[derive(Clone, Copy, Debug)]
+pub struct SimFrameTelemetry {
+    pub total_ms: f32,
+    pub path_ms: f32,
+    pub path_calls: u32,
+    pub script_ms: f32,
+    pub script_calls: u32,
+    pub client_update_ms: f32,
+    pub slow_path_ms: f32,
+    pub slow_path_entity: [u8; 32],
+    pub slow_path_entity_len: u8,
+    pub slow_script_ms: f32,
+    pub slow_script: [u8; 32],
+    pub slow_script_len: u8,
+}
+
+impl Default for SimFrameTelemetry {
+    fn default() -> Self {
+        Self {
+            total_ms: 0.0,
+            path_ms: 0.0,
+            path_calls: 0,
+            script_ms: 0.0,
+            script_calls: 0,
+            client_update_ms: 0.0,
+            slow_path_ms: 0.0,
+            slow_path_entity: [0; 32],
+            slow_path_entity_len: 0,
+            slow_script_ms: 0.0,
+            slow_script: [0; 32],
+            slow_script_len: 0,
+        }
+    }
+}
+
+impl SimFrameTelemetry {
+    #[inline]
+    pub fn slow_path_entity_str(&self) -> &str {
+        std::str::from_utf8(&self.slow_path_entity[..self.slow_path_entity_len as usize]).unwrap_or("")
+    }
+
+    #[inline]
+    pub fn slow_script_str(&self) -> &str {
+        std::str::from_utf8(&self.slow_script[..self.slow_script_len as usize]).unwrap_or("")
+    }
+
+    #[inline]
+    pub(crate) fn record_slow_path(&mut self, ms: f32, label: &str) {
+        if ms > self.slow_path_ms {
+            self.slow_path_ms = ms;
+            let bytes = label.as_bytes();
+            let n = bytes.len().min(self.slow_path_entity.len());
+            self.slow_path_entity[..n].copy_from_slice(&bytes[..n]);
+            self.slow_path_entity_len = n as u8;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_slow_script(&mut self, ms: f32, name: &str) {
+        if ms > self.slow_script_ms {
+            self.slow_script_ms = ms;
+            let bytes = name.as_bytes();
+            let n = bytes.len().min(self.slow_script.len());
+            self.slow_script[..n].copy_from_slice(&bytes[..n]);
+            self.slow_script_len = n as u8;
+        }
+    }
+}
+
 std::thread_local! {
     pub(crate) static WALK_PROF_DATA: std::cell::RefCell<WalkProf> = std::cell::RefCell::new(WalkProf::default());
+    pub(crate) static SIM_FRAME_TELEM: std::cell::Cell<SimFrameTelemetry> = const { std::cell::Cell::new(SimFrameTelemetry {
+        total_ms: 0.0,
+        path_ms: 0.0,
+        path_calls: 0,
+        script_ms: 0.0,
+        script_calls: 0,
+        client_update_ms: 0.0,
+        slow_path_ms: 0.0,
+        slow_path_entity: [0; 32],
+        slow_path_entity_len: 0,
+        slow_script_ms: 0.0,
+        slow_script: [0; 32],
+        slow_script_len: 0,
+    }) };
+}
+
+/// Resets the thread-local per-frame simulation telemetry accumulator at the start of `Runner::frame`.
+#[inline]
+pub fn reset_sim_frame_telemetry() {
+    SIM_FRAME_TELEM.set(SimFrameTelemetry::default());
+}
+
+/// Reads the thread-local per-frame simulation telemetry captured during the latest `Runner::frame`.
+#[inline]
+pub fn last_sim_frame_telemetry() -> SimFrameTelemetry {
+    SIM_FRAME_TELEM.get()
+}
+
+#[inline]
+pub(crate) fn update_sim_frame_telemetry(f: impl FnOnce(&mut SimFrameTelemetry)) {
+    let mut t = SIM_FRAME_TELEM.get();
+    f(&mut t);
+    SIM_FRAME_TELEM.set(t);
 }
 
 #[inline]

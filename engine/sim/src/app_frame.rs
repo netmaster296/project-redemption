@@ -101,11 +101,15 @@ impl Frame for SimFrame<'_> {
     }
     fn update_client_game_objects(&mut self, flag: u32) {
         self.note("UpdateClientGameObjects");
-        let t0 = crate::ai_update::walk_prof_enabled().then(std::time::Instant::now);
+        let t0 = std::time::Instant::now();
         // for player 0, with client updates on (client_update/mod.rs).
         crate::client_update::update_client_game_objects(self.runner, flag);
-        if let Some(t0) = t0 {
-            crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().clupd_ns += t0.elapsed().as_nanos() as u64);
+        let elapsed_ns = t0.elapsed().as_nanos() as u64;
+        crate::ai_update::update_sim_frame_telemetry(|t| {
+            t.client_update_ms += elapsed_ns as f32 / 1e6;
+        });
+        if crate::ai_update::walk_prof_enabled() {
+            crate::ai_update::WALK_PROF_DATA.with(|d| d.borrow_mut().clupd_ns += elapsed_ns);
         }
     }
     fn clear_update_clients_flag(&mut self) {

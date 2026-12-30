@@ -3436,6 +3436,11 @@ pub struct Viewer {
     cursor_grabbed: bool,
     /// A warp of the system cursor (x, y from the window's bottom) the window applies in about_to_wait.
     warp_pending: Option<(i32, i32)>,
+    /// Zero-allocation live runtime performance, hitch, save, load, and asset-integrity telemetry.
+    telemetry: crate::perf_telemetry::PerfTelemetry,
+    last_step_ui_sim_ms: f32,
+    last_step_play_ms: f32,
+    last_step_scene_ms: f32,
 }
 
 impl Viewer {
@@ -3749,6 +3754,10 @@ impl Viewer {
             cursor_pending: None,
             cursor_grabbed: false,
             warp_pending: None,
+            telemetry: crate::perf_telemetry::PerfTelemetry::new(),
+            last_step_ui_sim_ms: 0.0,
+            last_step_play_ms: 0.0,
+            last_step_scene_ms: 0.0,
         }
     }
 
@@ -3980,10 +3989,15 @@ impl Viewer {
         }
         // The overlay (the HUD and the conversation window) runs its simulation first and may
         // take the keys and the camera.
+        self.last_step_ui_sim_ms = 0.0;
+        self.last_step_play_ms = 0.0;
+        self.last_step_scene_ms = 0.0;
+        let t_ui_sim = Instant::now();
         let framed = match self.overlay.as_mut() {
             Some(o) => o.frame(dt, &mut self.scene, self.play.as_mut(), paused),
             None => Framed::default(),
         };
+        self.last_step_ui_sim_ms = t_ui_sim.elapsed().as_secs_f32() * 1000.0;
         if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
             self.apply_live_combat_mode(enabled, true, false);
         }
@@ -4136,7 +4150,10 @@ impl Viewer {
             };
             let server = self.overlay.as_deref().and_then(|o| o.walking_area());
             play.view_override = framed.camera.clone();
+            let t_play = Instant::now();
             let destination = play.frame(&mut self.scene, input, walking, dt, !paused, server).or_else(|| self.overlay.as_mut().and_then(|o| o.transition()));
+            self.last_step_play_ms = t_play.elapsed().as_secs_f32() * 1000.0;
+            self.last_step_scene_ms = self.last_step_play_ms;
             if let Some(pt) = self.playtest.as_mut() {
                 if let Some(suffix) = pt.post_play_frame(dt, paused, raw_input, &mut self.scene, play, self.pad.as_deref_mut())
                     && suffix != self.playtest_title
@@ -4288,10 +4305,12 @@ impl Viewer {
         }
         self.camera.position += motion * speed * dt;
         if !paused {
+            let t_scene = Instant::now();
             self.scene.client_frame(dt);
             let t = self.scene.time + dt;
             self.scene.set_view(self.camera.position, self.camera.orientation());
             self.scene.update(t);
+            self.last_step_scene_ms = t_scene.elapsed().as_secs_f32() * 1000.0;
         }
     }
 }
@@ -4735,6 +4754,8 @@ impl Viewer {
         if self.save_slot.is_none() || self.play.is_none() {
             return;
         }
+        let t_total = Instant::now();
+        let t_shot = Instant::now();
         let shot = if let Some(a) = self.active.as_mut() {
             let mut options = self.options.clone();
             options.width = a.config.width;
@@ -4745,12 +4766,22 @@ impl Viewer {
         } else {
             Ok(crate::snapshot::screen_tga(&vec![0u8; 64 * 64 * 4], 64, 64))
         };
+        let screenshot_ms = t_shot.elapsed().as_secs_f32() * 1000.0;
         if let Some(o) = self.overlay.as_mut() {
             o.sync_before_save();
         }
         let server = self.overlay.as_ref().and_then(|o| o.server());
         let (Some(write), Some(play)) = (self.save_slot.as_mut(), self.play.as_ref()) else { return };
         let result = shot.and_then(|tga| write(&request, play, server, tga));
+        let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
+        ev.mode = "autosave".into();
+        if ev.module.is_empty() {
+            ev.module = self.scene.area_module.clone();
+        }
+        ev.ok = result.is_ok();
+        ev.screenshot_ms = screenshot_ms;
+        ev.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+        self.telemetry.record_save(ev);
         match &result {
             Ok(line) => println!("autosave: {line}"),
             Err(e) => eprintln!("autosave: {e}"),
@@ -4761,6 +4792,7 @@ impl Viewer {
     }
 
     fn load_slot(&mut self, dir: &std::path::Path) {
+        let t_load_all = Instant::now();
         if self.load_save.is_none() {
             eprintln!("load: no way to load {} here (start with --save SAVEDIR --play)", dir.display());
             return;
@@ -4776,7 +4808,9 @@ impl Viewer {
         }
         self.present_loading_sync();
         let Some(load) = self.load_save.as_mut() else { return };
+        let t_load_mod = Instant::now();
         let result = load(dir);
+        let load_module_ms = t_load_mod.elapsed().as_secs_f32() * 1000.0;
         match result {
             Ok(mut loaded) => {
                 let arrival = loaded.arrival;
@@ -4813,11 +4847,37 @@ impl Viewer {
                     }
                 }
                 self.present_loading_sync();
+                let mut pbr_mount_ms = 0.0f32;
+                let mut gpu_load_ms = 0.0f32;
                 if let Some(a) = &mut self.active {
+                    let t_pbr = Instant::now();
                     crate::env_overhaul::apply_env_models_for_scene(&mut a.gpu, &self.scene, Some(&self.redeemed_models));
+                    pbr_mount_ms = t_pbr.elapsed().as_secs_f32() * 1000.0;
+                    let t_gpu = Instant::now();
                     a.gpu.load_scene(&self.scene);
+                    gpu_load_ms = t_gpu.elapsed().as_secs_f32() * 1000.0;
                     a.window.set_title(&self.title);
+                    let (mounted_pbr_templates, pbr_vram_mb) = a.gpu.mounted_pbr_summary();
+                    let audit = a.gpu.audit_placeable_integrity(&self.scene, &module, "load_slot");
+                    self.telemetry.record_asset_integrity(audit);
+                    self.telemetry.record_area_load(crate::perf_telemetry::AreaLoadEvent {
+                        module: module.clone(),
+                        reason: "load_slot".into(),
+                        load_ms: t_load_all.elapsed().as_secs_f32() * 1000.0,
+                        load_module_ms,
+                        pbr_mount_ms,
+                        gpu_load_ms,
+                        autosave_ms: 0.0,
+                        instances: self.scene.instances.len(),
+                        items: self.scene.items.len(),
+                        lights: self.scene.lights.len(),
+                        emitters: self.scene.emitters.len(),
+                        mounted_pbr_templates,
+                        pbr_vram_mb,
+                        gpu_adapter: a.gpu.adapter_info.name.clone(),
+                    });
                 }
+                let _ = (pbr_mount_ms, gpu_load_ms);
                 if let Some(o) = self.overlay.as_mut() {
                     o.loading(crate::overlay::Loading::Bar(90));
                 }
@@ -4880,6 +4940,7 @@ impl Viewer {
     /// The scene as Screen.tga (the camera's picture without the GUI, 256 x 256), then the game
     /// written through `save_slot`.
     fn save_now(&mut self, request: SaveRequest) {
+        let t_total = Instant::now();
         let (Some(_), Some(_), Some(a)) = (self.save_slot.as_ref(), self.play.as_ref(), self.active.as_mut()) else {
             eprintln!("save: no way to save here (start with --save SAVEDIR --play)");
             return;
@@ -4889,7 +4950,9 @@ impl Viewer {
         options.height = a.config.height;
         // The picture first (DoSaveGameScreenShot), then ShowLoadScreen(0, 1, 1) with
         // "Saving" and the bar from 0 to 100 (hint flag 0).
+        let t_shot = Instant::now();
         let shot = a.gpu.render_rgba(&self.scene, &self.camera, &options, &mut |_, _, _, _| {}).map(|rgba| crate::snapshot::screen_tga(&rgba, options.width as usize, options.height as usize));
+        let screenshot_ms = t_shot.elapsed().as_secs_f32() * 1000.0;
         if let Some(o) = self.overlay.as_mut() {
             o.loading(crate::overlay::Loading::Show { module: "", saving: true });
             o.loading(crate::overlay::Loading::Bar(crate::overlay::SAVE_BAR_START));
@@ -4901,6 +4964,15 @@ impl Viewer {
         let server = self.overlay.as_ref().and_then(|o| o.server());
         let (Some(write), Some(play)) = (self.save_slot.as_mut(), self.play.as_ref()) else { return };
         let result = shot.and_then(|tga| write(&request, play, server, tga));
+        let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
+        ev.mode = if request.number == 0 { "quicksave".into() } else { "manual".into() };
+        if ev.module.is_empty() {
+            ev.module = self.scene.area_module.clone();
+        }
+        ev.ok = result.is_ok();
+        ev.screenshot_ms = screenshot_ms;
+        ev.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+        self.telemetry.record_save(ev);
         if let Some(o) = self.overlay.as_mut() {
             o.loading(crate::overlay::Loading::Bar(crate::overlay::SAVE_BAR_END));
         }
@@ -4916,13 +4988,38 @@ impl Viewer {
     }
 
     fn init_gpu(&mut self, window: Arc<Window>) -> Result<(), String> {
+        let t_init = Instant::now();
         self.instance = crate::gpu::preferred_wgpu_instance();
         let surface = self.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
         let mut gpu = pollster::block_on(Gpu::new(&self.instance, Some(&surface), self.options.samples))?;
         println!("GPU: {} ({:?})", gpu.adapter_info.name, gpu.adapter_info.backend);
         self.options.glow = gpu.initialize_frame_buffer_modifications(self.options.glow);
+        let t_pbr = Instant::now();
         crate::env_overhaul::apply_env_models_for_scene(&mut gpu, &self.scene, Some(&self.redeemed_models));
+        let pbr_mount_ms = t_pbr.elapsed().as_secs_f32() * 1000.0;
+        let t_gpu = Instant::now();
         gpu.load_scene(&self.scene);
+        let gpu_load_ms = t_gpu.elapsed().as_secs_f32() * 1000.0;
+        let module = self.scene.area_module.clone();
+        let (mounted_pbr_templates, pbr_vram_mb) = gpu.mounted_pbr_summary();
+        let audit = gpu.audit_placeable_integrity(&self.scene, &module, "init_gpu");
+        self.telemetry.record_asset_integrity(audit);
+        self.telemetry.record_area_load(crate::perf_telemetry::AreaLoadEvent {
+            module,
+            reason: "init_gpu".into(),
+            load_ms: t_init.elapsed().as_secs_f32() * 1000.0,
+            load_module_ms: 0.0,
+            pbr_mount_ms,
+            gpu_load_ms,
+            autosave_ms: 0.0,
+            instances: self.scene.instances.len(),
+            items: self.scene.items.len(),
+            lights: self.scene.lights.len(),
+            emitters: self.scene.emitters.len(),
+            mounted_pbr_templates,
+            pbr_vram_mb,
+            gpu_adapter: gpu.adapter_info.name.clone(),
+        });
         let size = window.inner_size();
         self.minimized = size.width == 0 || size.height == 0;
         if let Some(o) = self.overlay.as_deref() {
@@ -5054,6 +5151,7 @@ impl Viewer {
     }
 
     fn go_to(&mut self, destination: &tsl_sim::transition::Destination) {
+        let t_go_all = Instant::now();
         self.pending_travel = None;
         self.arcade_black_handoff = 0;
         if self.load_module.is_none() || self.play.is_none() {
@@ -5069,7 +5167,9 @@ impl Viewer {
         }
         self.present_loading_sync();
         let (Some(load), Some(play)) = (self.load_module.as_mut(), self.play.as_ref()) else { return };
+        let t_load_mod = Instant::now();
         let result = load(destination, play);
+        let load_module_ms = t_load_mod.elapsed().as_secs_f32() * 1000.0;
         if let Some(o) = self.overlay.as_mut() {
             o.loading(crate::overlay::Loading::Bar(55));
         }
@@ -5112,10 +5212,25 @@ impl Viewer {
                 }
                 self.sync_overlay_hud_flags();
                 self.ensure_gpu();
+                let mut pbr_mount_ms = 0.0f32;
+                let mut gpu_load_ms = 0.0f32;
+                let mut mounted_pbr_templates = 0usize;
+                let mut pbr_vram_mb = 0.0f32;
+                let mut gpu_adapter = String::new();
                 if let Some(a) = &mut self.active {
+                    let t_pbr = Instant::now();
                     crate::env_overhaul::apply_env_models_for_scene(&mut a.gpu, &self.scene, Some(&self.redeemed_models));
+                    pbr_mount_ms = t_pbr.elapsed().as_secs_f32() * 1000.0;
+                    let t_gpu = Instant::now();
                     a.gpu.load_scene(&self.scene);
+                    gpu_load_ms = t_gpu.elapsed().as_secs_f32() * 1000.0;
                     a.window.set_title(&self.title);
+                    let summary = a.gpu.mounted_pbr_summary();
+                    mounted_pbr_templates = summary.0;
+                    pbr_vram_mb = summary.1;
+                    gpu_adapter = a.gpu.adapter_info.name.clone();
+                    let audit = a.gpu.audit_placeable_integrity(&self.scene, &destination.module, "travel");
+                    self.telemetry.record_asset_integrity(audit);
                 }
                 if let Some(o) = self.overlay.as_mut() {
                     o.loading(crate::overlay::Loading::Bar(95));
@@ -5123,9 +5238,12 @@ impl Viewer {
                 self.present_loading_sync();
                 // Automatic transition autosave (`000001 - AUTOSAVE`, slot 1) while the loading
                 // screen is up and the destination scene is populated.
+                let mut autosave_ms = 0.0f32;
                 if self.save_slot.is_some()
                     && let Some(req) = self.overlay.as_mut().and_then(|o| o.autosave_request(&destination.module))
                 {
+                    let t_auto = Instant::now();
+                    let t_shot = Instant::now();
                     let shot = if let Some(a) = self.active.as_mut() {
                         let mut options = self.options.clone();
                         options.width = a.config.width;
@@ -5136,12 +5254,23 @@ impl Viewer {
                     } else {
                         Ok(crate::snapshot::screen_tga(&vec![0u8; 64 * 64 * 4], 64, 64))
                     };
+                    let screenshot_ms = t_shot.elapsed().as_secs_f32() * 1000.0;
                     if let Some(o) = self.overlay.as_mut() {
                         o.sync_before_save();
                     }
                     let server = self.overlay.as_ref().and_then(|o| o.server());
                     if let (Some(write), Some(play)) = (self.save_slot.as_mut(), self.play.as_ref()) {
                         let res = shot.and_then(|tga| write(&req, play, server, tga));
+                        autosave_ms = t_auto.elapsed().as_secs_f32() * 1000.0;
+                        let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
+                        ev.mode = "transition_autosave".into();
+                        if ev.module.is_empty() {
+                            ev.module = destination.module.clone();
+                        }
+                        ev.ok = res.is_ok();
+                        ev.screenshot_ms = screenshot_ms;
+                        ev.total_ms = autosave_ms;
+                        self.telemetry.record_save(ev);
                         match &res {
                             Ok(line) => println!("autosave: {line}"),
                             Err(e) => eprintln!("autosave: {e}"),
@@ -5151,6 +5280,22 @@ impl Viewer {
                         }
                     }
                 }
+                self.telemetry.record_area_load(crate::perf_telemetry::AreaLoadEvent {
+                    module: destination.module.clone(),
+                    reason: "travel".into(),
+                    load_ms: t_go_all.elapsed().as_secs_f32() * 1000.0,
+                    load_module_ms,
+                    pbr_mount_ms,
+                    gpu_load_ms,
+                    autosave_ms,
+                    instances: self.scene.instances.len(),
+                    items: self.scene.items.len(),
+                    lights: self.scene.lights.len(),
+                    emitters: self.scene.emitters.len(),
+                    mounted_pbr_templates,
+                    pbr_vram_mb,
+                    gpu_adapter,
+                });
                 if let Some(o) = self.overlay.as_mut() {
                     o.loading(crate::overlay::Loading::Bar(100));
                 }
@@ -5435,15 +5580,34 @@ impl Viewer {
                     }
                 }
                 KeyCode::F4 if !repeat => {
+                    let t_total = Instant::now();
                     if let Some(o) = self.overlay.as_mut() {
                         o.sync_before_save();
                     }
                     match (&self.save_game, &self.play) {
-                        (Some(save), Some(play)) => match save(play, self.overlay.as_ref().and_then(|o| o.server())) {
-                            Ok(line) => println!("{line}"),
-                            Err(e) => eprintln!("save: {e}"),
-                        },
+                        (Some(save), Some(play)) => {
+                            let res = save(play, self.overlay.as_ref().and_then(|o| o.server()));
+                            let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
+                            ev.mode = "quicksave".into();
+                            if ev.module.is_empty() {
+                                ev.module = self.scene.area_module.clone();
+                            }
+                            ev.ok = res.is_ok();
+                            ev.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+                            self.telemetry.record_save(ev);
+                            match res {
+                                Ok(line) => println!("{line}"),
+                                Err(e) => eprintln!("save: {e}"),
+                            }
+                        }
                         _ => println!("F4 saves the game with --save SAVEDIR --play --save-to DIR"),
+                    }
+                }
+                KeyCode::F9 if !repeat => {
+                    let msg = self.telemetry.trigger_manual_snapshot_and_toggle_echo();
+                    println!("{msg}");
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.show_bark("PERF TELEMETRY SNAPSHOT SAVED", 2.0);
                     }
                 }
                 KeyCode::F12 if !repeat => {
@@ -5709,6 +5873,7 @@ impl ApplicationHandler for Viewer {
                     }
                     return;
                 }
+                let t_redraw_start = Instant::now();
                 self.step();
                 self.requests();
                 if self.leave_to_menu {
@@ -5723,7 +5888,9 @@ impl ApplicationHandler for Viewer {
                 }
                 let minimized = self.minimized;
                 let Some(a) = &mut self.active else { return };
+                let t_acq = Instant::now();
                 let Some(frame) = Self::acquire_frame(a, minimized) else { return };
+                let acquire_ms = t_acq.elapsed().as_secs_f32() * 1000.0;
                 let view = frame.texture.create_view(&Default::default());
                 if self.arcade.is_active() {
                     self.arcade.draw(&a.gpu.device, &a.gpu.queue, &view, a.config.format, (a.config.width, a.config.height));
@@ -5758,6 +5925,16 @@ impl ApplicationHandler for Viewer {
                     crate::effects::apply_script_effect(&mut a.gpu, change);
                 }
                 a.gpu.render(&self.scene, &self.camera, &options, &view, a.config.format);
+                let gpu_t = a.gpu.last_frame_telemetry();
+                if gpu_t.dynamic_pbr_mounts > 0 {
+                    let audit = a.gpu.audit_placeable_integrity(
+                        &self.scene,
+                        &self.scene.area_module,
+                        "dynamic_pbr_mount",
+                    );
+                    self.telemetry.record_asset_integrity(audit);
+                }
+                let t_gui = Instant::now();
                 let ui_capturing = self.overlay.as_deref().is_some_and(|o| {
                     classify_overlay_input(o.input_class()).1 || o.suppress_overlay_hud()
                 });
@@ -5776,7 +5953,73 @@ impl ApplicationHandler for Viewer {
                 {
                     pt.draw(&a.gpu.device, &a.gpu.queue, &view, a.config.format, (a.config.width, a.config.height), options.gamma, &self.camera);
                 }
+                let gui_pass_ms = t_gui.elapsed().as_secs_f32() * 1000.0;
+                let t_pres = Instant::now();
                 frame.present();
+                let present_ms = acquire_ms + t_pres.elapsed().as_secs_f32() * 1000.0;
+                let total_ms = t_redraw_start.elapsed().as_secs_f32() * 1000.0;
+                let ov_t = self.overlay.as_deref().map_or_default(|o| o.frame_telemetry());
+                let player_xy = self
+                    .play
+                    .as_ref()
+                    .map_or([self.camera.position.x, self.camera.position.y], |p| [p.player.pos.x, p.player.pos.y]);
+                let sample = crate::perf_telemetry::FrameSample {
+                    frame_index: 0,
+                    elapsed_s: 0.0,
+                    module: crate::perf_telemetry::FixedStr::from_str_trunc(&self.scene.area_module),
+                    player_xy,
+                    camera_xyz: self.camera.position.to_array(),
+                    camera_yaw: self.camera.yaw,
+                    fps_limit: self.fps_limit,
+                    redeemed_combat: self.playtest.as_ref().is_some_and(|p| p.is_live_enabled()),
+                    total_ms,
+                    ui_sim_ms: self.last_step_ui_sim_ms,
+                    sim_ms: ov_t.sim_ms,
+                    ai_update_ms: ov_t.ai_update_ms,
+                    path_ms: ov_t.path_ms,
+                    script_ms: ov_t.script_ms,
+                    client_pump_ms: ov_t.client_pump_ms,
+                    hud_sync_ms: ov_t.hud_sync_ms,
+                    play_ms: self.last_step_play_ms,
+                    scene_update_ms: self.last_step_scene_ms,
+                    gpu_cpu_ms: gpu_t.gpu_cpu_ms,
+                    gpu_prep_ms: gpu_t.prep_ms,
+                    gpu_skin_ms: gpu_t.skin_ms,
+                    gpu_unif_ms: gpu_t.unif_ms,
+                    pbr_prepare_ms: gpu_t.pbr_prep_ms,
+                    pbr_skin_ms: gpu_t.pbr_skin_ms,
+                    pbr_lights_ms: gpu_t.pbr_lights_ms,
+                    shadow_pass_ms: gpu_t.enc_shadow_ms,
+                    main_pass_ms: gpu_t.enc_scene_ms,
+                    submit_ms: gpu_t.submit_ms,
+                    gui_pass_ms,
+                    present_ms,
+                    counters: crate::perf_telemetry::FrameCounters {
+                        instances: self.scene.instances.len() as u32,
+                        items: self.scene.items.len() as u32,
+                        lights: self.scene.lights.len() as u32,
+                        emitters: self.scene.emitters.len() as u32,
+                        vanilla_draws: gpu_t.vanilla_draws,
+                        vanilla_tris: gpu_t.vanilla_tris,
+                        pbr_draws: gpu_t.pbr_draws,
+                        pbr_tris: gpu_t.pbr_tris,
+                        shadow_draws: gpu_t.vanilla_shadow_draws + gpu_t.pbr_shadow_draws,
+                        shadow_tris: gpu_t.vanilla_shadow_tris + gpu_t.pbr_shadow_tris,
+                        pbr_instances: gpu_t.pbr_instances,
+                        pbr_skinned_instances: gpu_t.pbr_skinned_instances,
+                        pbr_skinned_verts: gpu_t.pbr_skinned_verts,
+                        path_calls: ov_t.path_calls,
+                        dynamic_pbr_mounts: gpu_t.dynamic_pbr_mounts,
+                        pso_compiles: gpu_t.pso_compiles,
+                        texture_uploads: gpu_t.texture_uploads,
+                        creature_rebuilds: ov_t.creature_rebuilds,
+                    },
+                    causes: crate::perf_telemetry::HitchCauses::default(),
+                    top_stage: crate::perf_telemetry::StageKind::Unknown,
+                    slow_entity: ov_t.slow_entity,
+                    slow_script: ov_t.slow_script,
+                };
+                self.telemetry.record_frame(sample);
                 self.frames += 1;
                 let elapsed = self.fps_since.elapsed().as_secs_f32();
                 if elapsed >= 0.5 {

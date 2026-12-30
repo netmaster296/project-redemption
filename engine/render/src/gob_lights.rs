@@ -210,18 +210,43 @@ pub fn ratio(c: &Candidate, at: Vec3) -> f32 {
     (d as f64 / c.radius as f64) as f32
 }
 
+/// Zero-allocation version of [`illumination`] writing sorted `(Key, light_idx, ratio)` into
+/// caller-owned `scratch` (reused across all Gobs in a frame).
+pub fn illumination_into(
+    candidates: &[Candidate],
+    at: Vec3,
+    radius: f32,
+    scratch: &mut Vec<(Key, usize, f32)>,
+) {
+    scratch.clear();
+    for c in candidates {
+        if !admitted(c, at, radius) || c.radius == 0.0 || c.colour == Vec3::ZERO {
+            continue;
+        }
+        let r = ratio(c, at);
+        if r <= 1.0 {
+            scratch.push((
+                Key {
+                    priority: c.priority as i32,
+                    dynamic_type: c.dynamic_type as i32,
+                    ratio: r,
+                    black: false,
+                    order: c.index,
+                },
+                c.index,
+                r,
+            ));
+        }
+    }
+    sort_keyed(scratch, |e| &e.0);
+}
+
 /// The Gob's illumination list: the candidates it admits that it stands
 /// inside, in order, with their ratios. The vertex program takes the first
 /// `VP_LIGHTS`; the shadow light is the first with its shadow word set.
 pub fn illumination(candidates: &[Candidate], at: Vec3, radius: f32) -> Vec<(usize, f32)> {
-    let mut list: Vec<(Key, usize, f32)> = candidates
-        .iter()
-        .filter(|c| admitted(c, at, radius))
-        .map(|c| (c, ratio(c, at)))
-        .filter(|(c, r)| *r <= 1.0 && c.radius != 0.0 && c.colour != Vec3::ZERO)
-        .map(|(c, r)| (Key { priority: c.priority as i32, dynamic_type: c.dynamic_type as i32, ratio: r, black: false, order: c.index }, c.index, r))
-        .collect();
-    sort_keyed(&mut list, |e| &e.0);
+    let mut list = Vec::new();
+    illumination_into(candidates, at, radius, &mut list);
     list.into_iter().map(|(_, i, r)| (i, r)).collect()
 }
 
@@ -450,6 +475,24 @@ pub fn filed_rooms(boxes: &[RoomBox], x: f32, y: f32) -> Vec<usize> {
     if holding.is_empty() { (0..boxes.len()).collect() } else { holding }
 }
 
+/// Zero-allocation equivalent of `filed_rooms(boxes, x, y).iter().any(|&room| on[room])`.
+#[inline]
+pub fn any_filed_room_on(boxes: &[RoomBox], on: &[bool], x: f32, y: f32) -> bool {
+    let mut any_holding = false;
+    for (i, b) in boxes.iter().enumerate() {
+        if b.holds(x, y) {
+            any_holding = true;
+            if on.get(i).copied().unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    if !any_holding {
+        return on.iter().take(boxes.len()).any(|&v| v);
+    }
+    false
+}
+
 /// CollectLightsForGivenRoom's rooms for a current room: its .vis list (both ways) and itself;
 /// every room without one.
 pub fn collected_rooms(visible: &[Vec<usize>], current: Option<usize>, count: usize) -> Vec<bool> {
@@ -656,7 +699,7 @@ impl crate::scene::Scene {
             .enumerate()
             .filter(|(_, l)| l.plain != Vec3::ZERO)
             .filter(|(_, l)| {
-                let filed = || filed_rooms(&r.boxes, l.position.x, l.position.y).iter().any(|&room| on[room]);
+                let filed = || any_filed_room_on(&r.boxes, &on, l.position.x, l.position.y);
                 match self.static_room(l) {
                     // A static light of a room Gob's model is a Gob light too: NewCAurObject
                     // registered every light of the whole model with the LightManager (its
@@ -1053,5 +1096,46 @@ mod tests {
         assert_eq!(collected_rooms(&vis, Some(1), 4), [true, true, false, false]);
         assert_eq!(collected_rooms(&vis, Some(3), 4), [false, false, false, true]);
         assert_eq!(collected_rooms(&vis, None, 4), [true; 4]);
+    }
+
+    #[test]
+    fn zero_alloc_filed_room_and_illumination_match_reference() {
+        let boxes = [
+            RoomBox { min: [0.0, 0.0], max: [10.0, 10.0] },
+            RoomBox { min: [10.0, 0.0], max: [20.0, 10.0] },
+            RoomBox { min: [20.0, 0.0], max: [30.0, 10.0] },
+        ];
+        let masks = [
+            [false, false, false],
+            [true, false, false],
+            [false, true, false],
+            [false, false, true],
+            [true, false, true],
+        ];
+        let pts = [
+            (5.0, 5.0),
+            (10.0, 5.0),
+            (25.0, 5.0),
+            (-50.0, 5.0),
+            (f32::NAN, 5.0),
+        ];
+        for on in masks {
+            for (x, y) in pts {
+                let expected = filed_rooms(&boxes, x, y).iter().any(|&r| on[r]);
+                assert_eq!(any_filed_room_on(&boxes, &on, x, y), expected, "on={on:?} pt=({x},{y})");
+            }
+        }
+        let candidates = vec![
+            Candidate { index: 0, position: Vec3::new(1.0, 0.0, 0.0), colour: Vec3::ONE, radius: 10.0, affect_dynamic: true, dynamic_type: 1, priority: 2 },
+            Candidate { index: 1, position: Vec3::new(3.0, 0.0, 0.0), colour: Vec3::ONE, radius: 10.0, affect_dynamic: true, dynamic_type: 1, priority: 1 },
+            Candidate { index: 2, position: Vec3::new(0.5, 0.0, 0.0), colour: Vec3::ZERO, radius: 10.0, affect_dynamic: true, dynamic_type: 1, priority: 0 },
+            Candidate { index: 3, position: Vec3::new(2.0, 0.0, 0.0), colour: Vec3::ONE, radius: 10.0, affect_dynamic: true, dynamic_type: 2, priority: 1 },
+        ];
+        let at = Vec3::ZERO;
+        let expected = illumination(&candidates, at, 1.0);
+        let mut scratch = Vec::new();
+        illumination_into(&candidates, at, 1.0, &mut scratch);
+        let got: Vec<(usize, f32)> = scratch.iter().map(|&(_, i, r)| (i, r)).collect();
+        assert_eq!(got, expected);
     }
 }

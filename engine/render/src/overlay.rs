@@ -383,6 +383,10 @@ pub trait Overlay {
     }
     /// Flushes client-side state (such as live minimap fog-of-war bits) into `server` right before saving.
     fn sync_before_save(&mut self) {}
+    /// Zero-allocation per-frame simulation/HUD telemetry snapshot from the latest `Overlay::frame`.
+    fn frame_telemetry(&self) -> crate::perf_telemetry::OverlayFrameTelemetry {
+        crate::perf_telemetry::OverlayFrameTelemetry::default()
+    }
     /// The window lost OS focus: clear any held/hovered GUI state so clicks or drags do not get stuck.
     fn focus_lost(&mut self) {}
     /// The mouse cursor left the window: clear stale hover state so clicks outside do not trigger HUD buttons.

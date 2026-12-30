@@ -2094,6 +2094,32 @@ fn run(mut args: Args) -> Result<(), String> {
                 pt.prewarm_renderer(&gpu.device, &gpu.queue, tsl_render::gpu::COLOUR_FORMAT);
             }
             gpu.flush_prewarm();
+            let mut telemetry = std::env::var("REDEMPTION_TELEMETRY_PATH")
+                .ok()
+                .filter(|p| !p.is_empty())
+                .map(|_| {
+                    let mut t = tsl_render::perf_telemetry::PerfTelemetry::new();
+                    let (mounted_pbr_templates, pbr_vram_mb) = gpu.mounted_pbr_summary();
+                    let audit = gpu.audit_placeable_integrity(&scene, &scene.area_module, "walk_bench");
+                    t.record_asset_integrity(audit);
+                    t.record_area_load(tsl_render::perf_telemetry::AreaLoadEvent {
+                        module: scene.area_module.clone(),
+                        reason: "walk_bench".into(),
+                        load_ms: 0.0,
+                        load_module_ms: 0.0,
+                        pbr_mount_ms: 0.0,
+                        gpu_load_ms: 0.0,
+                        autosave_ms: 0.0,
+                        instances: scene.instances.len(),
+                        items: scene.items.len(),
+                        lights: scene.lights.len(),
+                        emitters: scene.emitters.len(),
+                        mounted_pbr_templates,
+                        pbr_vram_mb,
+                        gpu_adapter: gpu.adapter_info.name.clone(),
+                    });
+                    t
+                });
             let mut play = play;
             let mut ui = ui;
             let mut pt = redeemed_pt;
@@ -2216,6 +2242,66 @@ fn run(mut args: Args) -> Result<(), String> {
                 let draw_ms = (t8 - t7).as_secs_f64() * 1000.0;
                 let wait_ms = (t9 - t8).as_secs_f64() * 1000.0;
                 let tot_ms = (t9 - t0).as_secs_f64() * 1000.0;
+                if let Some(telem) = telemetry.as_mut() {
+                    let gpu_t = gpu.last_frame_telemetry();
+                    let ov_t = ui.as_ref().map_or_default(|u| u.frame_telemetry());
+                    telem.record_frame(tsl_render::perf_telemetry::FrameSample {
+                        frame_index: 0,
+                        elapsed_s: 0.0,
+                        module: tsl_render::perf_telemetry::FixedStr::from_str_trunc(&scene.area_module),
+                        player_xy: [pos_tag[0], pos_tag[1]],
+                        camera_xyz: camera.position.to_array(),
+                        camera_yaw: yaw_deg,
+                        fps_limit: 0,
+                        redeemed_combat: pt.as_ref().is_some_and(|p| p.is_live_enabled()),
+                        total_ms: tot_ms as f32,
+                        ui_sim_ms: ui_ms as f32,
+                        sim_ms: ov_t.sim_ms,
+                        ai_update_ms: ov_t.ai_update_ms,
+                        path_ms: ov_t.path_ms,
+                        script_ms: ov_t.script_ms,
+                        client_pump_ms: ov_t.client_pump_ms,
+                        hud_sync_ms: ov_t.hud_sync_ms,
+                        play_ms: play_ms as f32,
+                        scene_update_ms: play_ms as f32,
+                        gpu_cpu_ms: gpu_t.gpu_cpu_ms,
+                        gpu_prep_ms: gpu_t.prep_ms,
+                        gpu_skin_ms: gpu_t.skin_ms,
+                        gpu_unif_ms: gpu_t.unif_ms,
+                        pbr_prepare_ms: gpu_t.pbr_prep_ms,
+                        pbr_skin_ms: gpu_t.pbr_skin_ms,
+                        pbr_lights_ms: gpu_t.pbr_lights_ms,
+                        shadow_pass_ms: gpu_t.enc_shadow_ms,
+                        main_pass_ms: gpu_t.enc_scene_ms,
+                        submit_ms: gpu_t.submit_ms,
+                        gui_pass_ms: draw_ms as f32,
+                        present_ms: wait_ms as f32,
+                        counters: tsl_render::perf_telemetry::FrameCounters {
+                            instances: scene.instances.len() as u32,
+                            items: scene.items.len() as u32,
+                            lights: scene.lights.len() as u32,
+                            emitters: scene.emitters.len() as u32,
+                            vanilla_draws: gpu_t.vanilla_draws,
+                            vanilla_tris: gpu_t.vanilla_tris,
+                            pbr_draws: gpu_t.pbr_draws,
+                            pbr_tris: gpu_t.pbr_tris,
+                            shadow_draws: gpu_t.vanilla_shadow_draws + gpu_t.pbr_shadow_draws,
+                            shadow_tris: gpu_t.vanilla_shadow_tris + gpu_t.pbr_shadow_tris,
+                            pbr_instances: gpu_t.pbr_instances,
+                            pbr_skinned_instances: gpu_t.pbr_skinned_instances,
+                            pbr_skinned_verts: gpu_t.pbr_skinned_verts,
+                            path_calls: ov_t.path_calls,
+                            dynamic_pbr_mounts: gpu_t.dynamic_pbr_mounts,
+                            pso_compiles: gpu_t.pso_compiles,
+                            texture_uploads: gpu_t.texture_uploads,
+                            creature_rebuilds: ov_t.creature_rebuilds,
+                        },
+                        causes: tsl_render::perf_telemetry::HitchCauses::default(),
+                        top_stage: tsl_render::perf_telemetry::StageKind::Unknown,
+                        slow_entity: ov_t.slow_entity,
+                        slow_script: ov_t.slow_script,
+                    });
+                }
                 totals_ms.push(tot_ms);
                 records.push((f, tot_ms, ui_ms, snap_ms, pre_ms, play_ms, post_ms, gpu_ms, draw_ms, wait_ms, pos_tag, yaw_deg));
                 sum_ui += ui_ms;
@@ -2235,6 +2321,10 @@ fn run(mut args: Args) -> Result<(), String> {
                 if tot_ms > 12.0 {
                     hitches += 1;
                 }
+            }
+            if let Some(mut telem) = telemetry {
+                let _ = telem.trigger_manual_snapshot_and_toggle_echo();
+                telem.flush_and_shutdown();
             }
             let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
             let n = totals_ms.len().max(1) as f64;

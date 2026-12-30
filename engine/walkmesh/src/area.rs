@@ -288,15 +288,32 @@ pub fn test_direct_line(
         if rooms_crossed == 0 && !walk.placed && !retried_start_room {
             retried_start_room = true;
             let mut alt_room = None;
+            let finite_seg = position[0].is_finite() && position[1].is_finite() && end[0].is_finite() && end[1].is_finite();
+            let seg_min_x = position[0].min(end[0]);
+            let seg_max_x = position[0].max(end[0]);
+            let seg_min_y = position[1].min(end[1]);
+            let seg_max_y = position[1].max(end[1]);
             for r_idx in 0..rooms.count() {
                 if r_idx == current || rooms.is_placeholder(r_idx) {
                     continue;
                 }
-                if let Some(alt_mesh) = rooms.mesh(r_idx)
-                    && alt_mesh.walk_segment(position, end, min_z, max_z)?.placed
-                {
-                    alt_room = Some(r_idx);
-                    break;
+                if let Some(alt_mesh) = rooms.mesh(r_idx) {
+                    if alt_mesh.mesh.aabbs.is_empty() {
+                        continue;
+                    }
+                    if finite_seg
+                        && let Ok(root) = alt_mesh.mesh.node(alt_mesh.mesh.aabb_root as i32)
+                        && (seg_max_x < root.min[0] - 0.01
+                            || seg_min_x > root.max[0] + 0.01
+                            || seg_max_y < root.min[1] - 0.01
+                            || seg_min_y > root.max[1] + 0.01)
+                    {
+                        continue;
+                    }
+                    if alt_mesh.walk_segment(position, end, min_z, max_z)?.placed {
+                        alt_room = Some(r_idx);
+                        break;
+                    }
                 }
             }
             if let Some(alt) = alt_room {

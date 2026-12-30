@@ -447,7 +447,10 @@ pub struct HitMeshCache {
 pub struct FrameLights<'a> {
     candidates: Vec<crate::gob_lights::Candidate>,
     static_lights: Vec<(&'a Light, Vec3)>,
-    gob_cache: std::cell::RefCell<std::collections::HashMap<usize, Vec<(&'a Light, Vec3)>>>,
+    /// Flat per-instance cache of `(lights, count)` avoiding `HashMap` + per-Gob `Vec` allocations.
+    gob_cache: std::cell::RefCell<Vec<Option<([Option<(&'a Light, Vec3)>; MAX_LIGHTS], u8)>>>,
+    /// Reusable scratch buffer for `gob_lights::illumination_into`.
+    illum_scratch: std::cell::RefCell<Vec<(crate::gob_lights::Key, usize, f32)>>,
 }
 
 impl Instance {
@@ -3843,7 +3846,10 @@ impl Scene {
             crate::scene_rooms::occlusion_step(true, &mut sight, &gob, camera.to_array(), dt, true, &mut hidden, || false, |s| {
                 self.blocked(Vec3::from(s.from), Vec3::from(s.to))
             });
-            if sight.visible != inst.sight.visible && std::env::var_os("TSL_SIGHT_DEBUG").is_some() {
+            static SIGHT_DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if sight.visible != inst.sight.visible
+                && *SIGHT_DEBUG.get_or_init(|| std::env::var_os("TSL_SIGHT_DEBUG").is_some())
+            {
                 let distance = (camera - position).length();
                 eprintln!(
                     "sight: {} ({}) {} at {:.1} m, radius {:.2}, time {:.2}",
@@ -4198,7 +4204,12 @@ impl Scene {
         } else {
             Vec::new()
         };
-        FrameLights { candidates, static_lights, gob_cache: std::cell::RefCell::new(std::collections::HashMap::new()) }
+        FrameLights {
+            candidates,
+            static_lights,
+            gob_cache: std::cell::RefCell::new(vec![None; self.instances.len()]),
+            illum_scratch: std::cell::RefCell::new(Vec::with_capacity(32)),
+        }
     }
 
     /// Zero-allocation version of [`Self::lights_for_cached`] writing directly into a stack array
@@ -4217,44 +4228,46 @@ impl Scene {
         let inst = &self.instances[item.instance];
         if item.is_object {
             if inst.chunk_of.is_none() {
+                if let Some((cached_arr, cached_n)) =
+                    frame.gob_cache.borrow().get(item.instance).copied().flatten()
                 {
-                    let cache = frame.gob_cache.borrow();
-                    if let Some(cached) = cache.get(&item.instance) {
-                        let n = cached.len().min(MAX_LIGHTS);
-                        for (dst, &src) in out.iter_mut().zip(cached.iter().take(n)) {
-                            *dst = Some(src);
-                        }
-                        return n;
-                    }
+                    let n = (cached_n as usize).min(MAX_LIGHTS);
+                    out[..n].copy_from_slice(&cached_arr[..n]);
+                    return n;
                 }
                 let (at, rad) = self.gob_place(item.instance);
                 let fades = self.light_fades.get(&item.instance);
-                let result: Vec<(&'a Light, Vec3)> = self
-                    .gob_lights_from(&frame.candidates, at, rad)
-                    .into_iter()
-                    .take(crate::gob_lights::VP_LIGHTS)
-                    .map(|(l, _)| {
-                        let index = self.lights.iter().position(|x| std::ptr::eq(x, l));
-                        let fade = fades.and_then(|f| f.iter().find(|(i, _)| Some(*i) == index)).map_or(1.0, |&(_, f)| f);
-                        (l, l.plain * fade)
-                    })
-                    .collect();
-                let n = result.len().min(MAX_LIGHTS);
-                for (dst, &src) in out.iter_mut().zip(result.iter().take(n)) {
-                    *dst = Some(src);
+                let mut scratch = frame.illum_scratch.borrow_mut();
+                crate::gob_lights::illumination_into(&frame.candidates, at, rad, &mut scratch);
+                let mut arr: [Option<(&'a Light, Vec3)>; MAX_LIGHTS] = [None; MAX_LIGHTS];
+                let limit = crate::gob_lights::VP_LIGHTS.min(MAX_LIGHTS);
+                let mut n = 0usize;
+                for &(_, idx, _) in scratch.iter().take(limit) {
+                    let l = &self.lights[idx];
+                    let fade = fades
+                        .and_then(|f| f.iter().find(|&&(i, _)| i == idx))
+                        .map_or(1.0, |&(_, f)| f);
+                    arr[n] = Some((l, l.plain * fade));
+                    n += 1;
                 }
-                frame.gob_cache.borrow_mut().insert(item.instance, result);
+                drop(scratch);
+                out[..n].copy_from_slice(&arr[..n]);
+                let mut cache = frame.gob_cache.borrow_mut();
+                if item.instance < cache.len() {
+                    cache[item.instance] = Some((arr, n as u8));
+                }
                 return n;
             }
             let fades = self.light_fades.get(&item.instance);
+            let mut scratch = frame.illum_scratch.borrow_mut();
+            crate::gob_lights::illumination_into(&frame.candidates, centre, radius, &mut scratch);
+            let limit = crate::gob_lights::VP_LIGHTS.min(MAX_LIGHTS);
             let mut n = 0usize;
-            for (l, _) in self
-                .gob_lights_from(&frame.candidates, centre, radius)
-                .into_iter()
-                .take(crate::gob_lights::VP_LIGHTS.min(MAX_LIGHTS))
-            {
-                let index = self.lights.iter().position(|x| std::ptr::eq(x, l));
-                let fade = fades.and_then(|f| f.iter().find(|(i, _)| Some(*i) == index)).map_or(1.0, |&(_, f)| f);
+            for &(_, idx, _) in scratch.iter().take(limit) {
+                let l = &self.lights[idx];
+                let fade = fades
+                    .and_then(|f| f.iter().find(|&&(i, _)| i == idx))
+                    .map_or(1.0, |&(_, f)| f);
                 out[n] = Some((l, l.plain * fade));
                 n += 1;
             }
@@ -4306,46 +4319,9 @@ impl Scene {
     /// [`lights_for`] reusing a frame's precomputed [`FrameLights`] (candidates + static set +
     /// per-instance Gob illumination cache).
     pub fn lights_for_cached<'a>(&'a self, frame: &FrameLights<'a>, item: &DrawItem, centre: Vec3, radius: f32) -> Vec<(&'a Light, Vec3)> {
-        if item.grass.is_some() {
-            return Vec::new();
-        }
-        let inst = &self.instances[item.instance];
-        if item.is_object {
-            if inst.chunk_of.is_none() {
-                if let Some(cached) = frame.gob_cache.borrow().get(&item.instance) {
-                    return cached.clone();
-                }
-                let (at, rad) = self.gob_place(item.instance);
-                let fades = self.light_fades.get(&item.instance);
-                let result: Vec<(&'a Light, Vec3)> = self
-                    .gob_lights_from(&frame.candidates, at, rad)
-                    .into_iter()
-                    .take(crate::gob_lights::VP_LIGHTS)
-                    .map(|(l, _)| {
-                        let index = self.lights.iter().position(|x| std::ptr::eq(x, l));
-                        let fade = fades.and_then(|f| f.iter().find(|(i, _)| Some(*i) == index)).map_or(1.0, |&(_, f)| f);
-                        (l, l.plain * fade)
-                    })
-                    .collect();
-                frame.gob_cache.borrow_mut().insert(item.instance, result.clone());
-                return result;
-            }
-            let fades = self.light_fades.get(&item.instance);
-            return self
-                .gob_lights_from(&frame.candidates, centre, radius)
-                .into_iter()
-                .take(crate::gob_lights::VP_LIGHTS)
-                .map(|(l, _)| {
-                    let index = self.lights.iter().position(|x| std::ptr::eq(x, l));
-                    let fade = fades.and_then(|f| f.iter().find(|(i, _)| Some(*i) == index)).map_or(1.0, |&(_, f)| f);
-                    (l, l.plain * fade)
-                })
-                .collect();
-        }
-        if use_static_lights() && self.shadow_focus.is_some() {
-            return frame.static_lights.clone();
-        }
-        self.lights_for(item, centre, radius)
+        let mut out: [Option<(&'a Light, Vec3)>; MAX_LIGHTS] = [None; MAX_LIGHTS];
+        let n = self.fill_lights_for_cached(frame, item, centre, radius, &mut out);
+        out[..n].iter().filter_map(|&e| e).collect()
     }
 
     /// The lights for an item at `centre`.

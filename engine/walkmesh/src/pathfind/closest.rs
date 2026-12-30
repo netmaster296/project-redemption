@@ -36,6 +36,7 @@ impl<W: PathWorld> Planner<'_, W> {
         let mut from = 0u32;
         let radius = self.info.f(RADIUS);
         let height = self.info.f(HEIGHT);
+        let mut tested = vec![false; count as usize];
         let mut rounds = ROUNDS;
         while best.is_none() && rounds > 0 {
             rounds -= 1;
@@ -52,11 +53,12 @@ impl<W: PathWorld> Planner<'_, W> {
                 if x_high < p.x {
                     break;
                 }
-                if !(y_low > p.y) && !(y_high < p.y) {
+                if !tested[index as usize] && !(y_low > p.y) && !(y_high < p.y) {
                     let dx = r(w(p.x) - w(x));
                     let dy = r(w(p.y) - w(y));
                     let distance = r(w(dx) * w(dx) + w(dy) * w(dy));
                     if best_distance > distance {
+                        tested[index as usize] = true;
                         let mut report = WalkHitInfo::new();
                         let line = self.direct_line([x, y, 0.0], [p.x, p.y, 0.0], radius, height, Some(&mut report))?;
                         if line == 1 || line == -3 {

@@ -350,12 +350,29 @@ pub struct Gpu {
     sun_shadow: crate::sun_shadow::SunShadowGpu,
     /// Per-frame reusable scratch marking instances replaced by `RedeemedPbrGpu`.
     pbr_handled_scratch: Vec<bool>,
+    /// Per-frame reusable scratch buffers eliminating ~12 heap allocations per `Gpu::render`.
+    draws_scratch: Vec<(usize, Mat4)>,
+    top_culled_scratch: Vec<[Option<bool>; 2]>,
+    item_to_draw_slot_scratch: Vec<Option<usize>>,
+    raw_sun_casters_scratch: Vec<(usize, Option<usize>, bool, bool)>,
+    drawn_items_scratch: Vec<bool>,
+    main_drawn_scratch: Vec<bool>,
+    needs_shell_positions_scratch: Vec<bool>,
+    inst_pose_hash_scratch: Vec<Option<u64>>,
+    order_scratch: Vec<(u8, u8, f32, usize)>,
+    blends_scratch: Vec<Option<crate::fragment_view::BlendFunc>>,
+    particle_vertices_scratch: Vec<ParticleVertex>,
     /// Per-frame reusable scratch for skinned/dangly/grass/saber CPU vertex upload.
     skin_vertex_scratch: Vec<Vertex>,
     /// Per-frame reusable scratch for zero-allocation `ExeSkin::skin_into` CPU skinning.
     skin_scratch: crate::skin::SkinScratch,
     /// Monotonic render frame counter used to stagger off-screen shadow-only skin updates cleanly.
     render_frame_counter: u64,
+    /// Always-populated zero-allocation telemetry snapshot from the latest `Gpu::render`.
+    last_telemetry: crate::perf_telemetry::GpuFrameTelemetry,
+    frame_dynamic_pbr_mounts: u16,
+    frame_pso_compiles: u16,
+    frame_texture_uploads: u16,
     profile: FrameProfile,
 }
 
@@ -715,16 +732,18 @@ impl Gpu {
 
         // Compile all common scene pipelines in ONE single parallel wave using a bounded worker
         // pool so FXC threads never oversubscribe CPU cores alongside concurrent `Scene::build`.
-        // Includes `Hologram` + `HologramDepthPrepass` (used in `101per`, `003ebo`, `201tel`)
-        // while keeping rare `AdditiveTwoSided`, `PunchThroughTwoSided`, `Highlight`,
-        // `HologramSight`, stencil shadows, and `EffectsGpu` strictly lazy on demand.
+        // Includes `Highlight`, `PunchThroughTwoSided`, and stencil shadow pipelines that
+        // `prewarm_scene_pipelines` would otherwise compile synchronously during `load_scene`
+        // (eliminating ~1.4-1.5s from first `Gpu::load_scene`!).
         let core_kinds = [
             PipelineKind::Normal,
             PipelineKind::PunchThrough,
+            PipelineKind::PunchThroughTwoSided,
             PipelineKind::NormalNoDepthWrite,
             PipelineKind::NormalTwoSided,
             PipelineKind::Additive,
             PipelineKind::AdditiveTwoSided,
+            PipelineKind::Highlight,
             PipelineKind::Hologram,
             PipelineKind::HologramDepthPrepass,
         ];
@@ -738,6 +757,9 @@ impl Gpu {
         enum StartupJob {
             Mesh(PipelineKind),
             Particle(ParticleBlend, bool),
+            ShadowVolume,
+            ShadowDisc,
+            SoftDisc,
             Flare,
             SunShadow,
             Post,
@@ -746,6 +768,9 @@ impl Gpu {
         enum StartupDone {
             Mesh(PipelineKind, wgpu::RenderPipeline),
             Particle((ParticleBlend, bool), wgpu::RenderPipeline),
+            ShadowVolume(wgpu::RenderPipeline),
+            ShadowDisc(wgpu::RenderPipeline),
+            SoftDisc(wgpu::RenderPipeline),
             Flare(wgpu::RenderPipeline),
             SunShadow(crate::sun_shadow::SunShadowGpu),
             Post(wgpu::RenderPipeline),
@@ -753,7 +778,7 @@ impl Gpu {
         }
 
         // Order heaviest `fs_main` jobs FIRST so they start immediately on dedicated cores.
-        let mut startup_jobs: Vec<StartupJob> = Vec::with_capacity(core_kinds.len() + core_particles.len() + 4);
+        let mut startup_jobs: Vec<StartupJob> = Vec::with_capacity(core_kinds.len() + core_particles.len() + 7);
         for k in core_kinds {
             startup_jobs.push(StartupJob::Mesh(k));
         }
@@ -761,6 +786,9 @@ impl Gpu {
             startup_jobs.push(StartupJob::Glow);
         }
         startup_jobs.push(StartupJob::SunShadow);
+        startup_jobs.push(StartupJob::ShadowVolume);
+        startup_jobs.push(StartupJob::ShadowDisc);
+        startup_jobs.push(StartupJob::SoftDisc);
         for (b, ts) in core_particles {
             startup_jobs.push(StartupJob::Particle(b, ts));
         }
@@ -768,7 +796,7 @@ impl Gpu {
         startup_jobs.push(StartupJob::Post);
 
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let pool_workers = (cores / 2).clamp(4, 10).min(startup_jobs.len()).max(1);
+        let pool_workers = (cores / 2).clamp(4, 12).min(startup_jobs.len()).max(1);
         let next_job = std::sync::atomic::AtomicUsize::new(0);
 
         let done_items: Vec<StartupDone> = std::thread::scope(|s| {
@@ -783,6 +811,7 @@ impl Gpu {
                     let device = &device;
                     let queue = &queue;
                     let mesh_layout = &mesh_layout;
+                    let sv_layout = &shadow_volume_layout;
                     let shader = &shader;
                     let post_layout = &post_layout;
                     let post_shader = &post_shader;
@@ -804,6 +833,27 @@ impl Gpu {
                                 StartupJob::Particle(b, ts) => StartupDone::Particle(
                                     (b, ts),
                                     build_particle_pipeline(device, mesh_layout, shader, samples, b, ts),
+                                ),
+                                StartupJob::ShadowVolume => StartupDone::ShadowVolume(
+                                    build_shadow_volume_pipeline(device, sv_layout, shader, samples),
+                                ),
+                                StartupJob::ShadowDisc => StartupDone::ShadowDisc(
+                                    build_shadow_disc_pipeline(
+                                        device,
+                                        mesh_layout,
+                                        shader,
+                                        samples,
+                                        wgpu::BlendState::ALPHA_BLENDING,
+                                    ),
+                                ),
+                                StartupJob::SoftDisc => StartupDone::SoftDisc(
+                                    build_shadow_disc_pipeline(
+                                        device,
+                                        mesh_layout,
+                                        shader,
+                                        samples,
+                                        wgpu::BlendState::REPLACE,
+                                    ),
                                 ),
                                 StartupJob::Flare => StartupDone::Flare(flare_pipeline(device, mesh_layout, shader, samples)),
                                 StartupJob::SunShadow => {
@@ -849,6 +899,9 @@ impl Gpu {
 
         let mut pipelines = HashMap::with_capacity(11);
         let mut particle_pipelines = HashMap::with_capacity(6);
+        let mut shadow_volume_pipeline = None;
+        let mut shadow_disc_pipeline = None;
+        let mut soft_disc_pipeline = None;
         let mut flare_pipeline_opt = None;
         let mut sun_shadow_opt = None;
         let mut post_colour_opt = None;
@@ -861,6 +914,9 @@ impl Gpu {
                 StartupDone::Particle(k, p) => {
                     particle_pipelines.insert(k, p);
                 }
+                StartupDone::ShadowVolume(p) => shadow_volume_pipeline = Some(p),
+                StartupDone::ShadowDisc(p) => shadow_disc_pipeline = Some(p),
+                StartupDone::SoftDisc(p) => soft_disc_pipeline = Some(p),
                 StartupDone::Flare(p) => flare_pipeline_opt = Some(p),
                 StartupDone::SunShadow(ss) => sun_shadow_opt = Some(ss),
                 StartupDone::Post(p) => post_colour_opt = Some(p),
@@ -906,9 +962,9 @@ impl Gpu {
             pipelines,
             particle_pipelines,
             particle_vertices: None,
-            shadow_volume_pipeline: None,
-            shadow_disc_pipeline: None,
-            soft_disc_pipeline: None,
+            shadow_volume_pipeline,
+            shadow_disc_pipeline,
+            soft_disc_pipeline,
             soft: None,
             shadow_vertices: None,
             flare_pipeline: Some(flare_pipeline),
@@ -954,9 +1010,24 @@ impl Gpu {
             redeemed_checked_instances: 0,
             sun_shadow,
             pbr_handled_scratch: Vec::new(),
+            draws_scratch: Vec::new(),
+            top_culled_scratch: Vec::new(),
+            item_to_draw_slot_scratch: Vec::new(),
+            raw_sun_casters_scratch: Vec::new(),
+            drawn_items_scratch: Vec::new(),
+            main_drawn_scratch: Vec::new(),
+            needs_shell_positions_scratch: Vec::new(),
+            inst_pose_hash_scratch: Vec::new(),
+            order_scratch: Vec::new(),
+            blends_scratch: Vec::new(),
+            particle_vertices_scratch: Vec::new(),
             skin_vertex_scratch: Vec::new(),
             skin_scratch: crate::skin::SkinScratch::default(),
             render_frame_counter: 0,
+            last_telemetry: crate::perf_telemetry::GpuFrameTelemetry::default(),
+            frame_dynamic_pbr_mounts: 0,
+            frame_pso_compiles: 0,
+            frame_texture_uploads: 0,
             profile: FrameProfile::default(),
         };
         Ok(gpu)
@@ -1095,6 +1166,7 @@ impl Gpu {
     }
 
     /// Compiles any missing mesh / particle / stencil-shadow / flare pipelines concurrently.
+    /// Returns the number of newly compiled pipelines.
     fn ensure_pipelines_batch(
         &mut self,
         mesh_kinds: &[PipelineKind],
@@ -1103,7 +1175,7 @@ impl Gpu {
         need_shadow_disc: bool,
         need_soft_disc: bool,
         need_flare: bool,
-    ) {
+    ) -> usize {
         let mut miss_mesh: Vec<PipelineKind> = Vec::new();
         for &k in mesh_kinds {
             if !self.pipelines.contains_key(&k) && !miss_mesh.contains(&k) {
@@ -1123,7 +1195,7 @@ impl Gpu {
 
         let total = miss_mesh.len() + miss_part.len() + usize::from(miss_sv) + usize::from(miss_sd) + usize::from(miss_sfd) + usize::from(miss_fl);
         if total == 0 {
-            return;
+            return 0;
         }
 
         let device = &self.device;
@@ -1173,6 +1245,7 @@ impl Gpu {
         if let Some(p) = fl {
             self.flare_pipeline = Some(p);
         }
+        total
     }
 
     fn prewarm_scene_pipelines(&mut self, scene: &Scene) {
@@ -2012,13 +2085,61 @@ impl Gpu {
             p
         });
         for (key, path) in to_mount {
-            pbr.mount_additional_override(
+            if pbr.mount_additional_override(
                 &self.device,
                 &self.queue,
                 &key,
                 &path,
                 scene.lighting.sun_map_enabled,
-            );
+            ) {
+                self.frame_dynamic_pbr_mounts = self.frame_dynamic_pbr_mounts.saturating_add(1);
+            }
+        }
+    }
+
+    /// Returns the always-populated zero-allocation GPU telemetry snapshot from the latest `Gpu::render`.
+    #[inline]
+    pub fn last_frame_telemetry(&self) -> crate::perf_telemetry::GpuFrameTelemetry {
+        self.last_telemetry
+    }
+
+    /// Returns `(unique_mounted_pbr_templates, pbr_vram_mb)` without allocating.
+    #[inline]
+    pub fn mounted_pbr_summary(&self) -> (usize, f32) {
+        match &self.redeemed_pbr {
+            Some(pbr) => {
+                let s = pbr.fast_frame_stats();
+                (s.unique_templates, s.image_vram_bytes as f32 / (1024.0 * 1024.0))
+            }
+            None => (0, 0.0),
+        }
+    }
+
+    /// Audits every `ObjectKind::Placeable` instance in `scene` against active PBR overrides so
+    /// any placeable mismatch is logged immediately into runtime telemetry.
+    pub fn audit_placeable_integrity(
+        &mut self,
+        scene: &Scene,
+        module: &str,
+        reason: &str,
+    ) -> crate::perf_telemetry::AssetIntegrityReport {
+        if let Some(pbr) = &mut self.redeemed_pbr {
+            pbr.audit_placeable_integrity(scene, module, reason)
+        } else {
+            let placeable_count = scene
+                .instances
+                .iter()
+                .filter(|i| i.placed.kind == crate::area::ObjectKind::Placeable && i.attach.is_none())
+                .count();
+            crate::perf_telemetry::AssetIntegrityReport {
+                module: module.to_string(),
+                reason: reason.to_string(),
+                mounted_pbr_templates: 0,
+                pbr_vram_mb: 0.0,
+                placeable_count,
+                pbr_matched_placeables: 0,
+                mismatches: Vec::new(),
+            }
         }
     }
 
@@ -2095,10 +2216,15 @@ impl Gpu {
     /// Draws the scene into `target` (a COLOUR_FORMAT or surface view of `format`).
     pub fn render(&mut self, scene: &Scene, camera: &Camera, options: &Options, target: &wgpu::TextureView, format: wgpu::TextureFormat) {
         let prof = profile_frame_enabled();
-        let t_frame_start = prof.then(std::time::Instant::now);
+        let t_frame_start = std::time::Instant::now();
+        self.frame_dynamic_pbr_mounts = 0;
+        self.frame_pso_compiles = 0;
+        self.frame_texture_uploads = 0;
         self.step_procedural(scene.time);
         if scene.items.len() > self.items.len() {
+            let added = (scene.items.len() - self.items.len()).min(u16::MAX as usize) as u16;
             self.load_new_items(scene);
+            self.frame_texture_uploads = self.frame_texture_uploads.saturating_add(added);
         }
         self.sync_dynamic_redeemed_models(scene);
         self.upload_dynamic_textures(scene);
@@ -2168,10 +2294,12 @@ impl Gpu {
         };
         self.queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
-        // The particles' quads, in the engine's emitter order.
-        let mut particle_vertices: Vec<ParticleVertex> = Vec::new();
+        // The particles' quads, in the engine's emitter order (reusing scratch buffer).
+        let mut particle_vertices = std::mem::take(&mut self.particle_vertices_scratch);
+        particle_vertices.clear();
         let batches = scene.particle_batches(camera.position, camera.forward(), &mut particle_vertices);
         self.upload_particles(&particle_vertices);
+        self.particle_vertices_scratch = particle_vertices;
         let particle_groups: Vec<Arc<wgpu::BindGroup>> =
             batches.iter().map(|b| self.texture_group(scene.emitters[b.emitter].texture.as_ref(), None, None, 0, 0)).collect();
 
@@ -2189,12 +2317,15 @@ impl Gpu {
 
         // Cache `.vis` room-culling results per unique top-level instance ONCE per frame so we
         // never repeatedly call `part_culled` / `listed_rooms()` across ~1,200+ items & casters.
-        let mut top_culled: Vec<[Option<bool>; 2]> = vec![[None, None]; scene.instances.len()];
+        let mut top_culled = std::mem::take(&mut self.top_culled_scratch);
+        top_culled.clear();
+        top_culled.resize(scene.instances.len(), [None, None]);
         let mut draw_xform_scratch: Vec<Mat4> = Vec::with_capacity(1);
 
         // The draws: each non-PBR item at its transform, camera-frustum culled (skyboxes and
         // out-of-place cutscene actors are never culled).
-        let mut draws: Vec<(usize, Mat4)> = Vec::with_capacity(scene.items.len());
+        let mut draws = std::mem::take(&mut self.draws_scratch);
+        draws.clear();
         for (i, item) in scene.items.iter().enumerate() {
             if pbr_handled.get(item.instance).copied().unwrap_or(false) {
                 continue;
@@ -2338,7 +2469,9 @@ impl Gpu {
         // `part_culled` so off-camera buildings/terrain behind the viewer still cast shadows),
         // tightly culled against `sun_view_proj`'s orthographic frustum and interior ceiling clip.
         // Tuple: `(item_idx, optional_draw_slot, is_punch, needs_interior_clip)`.
-        let mut item_to_draw_slot: Vec<Option<usize>> = vec![None; scene.items.len()];
+        let mut item_to_draw_slot = std::mem::take(&mut self.item_to_draw_slot_scratch);
+        item_to_draw_slot.clear();
+        item_to_draw_slot.resize(scene.items.len(), None);
         for (d, &(i, _)) in draws.iter().enumerate() {
             if scene.instances.get(scene.items[i].instance).is_none_or(|inst| inst.chunk_of.is_none())
                 && item_to_draw_slot[i].is_none()
@@ -2347,7 +2480,8 @@ impl Gpu {
             }
         }
         let interior_shadow = lighting.interior_ceiling_clip > 0.001;
-        let mut raw_sun_casters: Vec<(usize, Option<usize>, bool, bool)> = Vec::new();
+        let mut raw_sun_casters = std::mem::take(&mut self.raw_sun_casters_scratch);
+        raw_sun_casters.clear();
         if let Some(ref sf) = sun_frustum {
             for (i, item) in scene.items.iter().enumerate() {
                 if pbr_handled.get(item.instance).copied().unwrap_or(false) {
@@ -2449,8 +2583,12 @@ impl Gpu {
         let frame_num = self.render_frame_counter;
         // Track which items are actually drawn this frame (skipping hidden/unrendered/culled
         // instances) and which drawn items also need a skinned shell so we skin each at most once.
-        let mut drawn_items = vec![false; scene.items.len()];
-        let mut main_drawn = vec![false; scene.items.len()];
+        let mut drawn_items = std::mem::take(&mut self.drawn_items_scratch);
+        drawn_items.clear();
+        drawn_items.resize(scene.items.len(), false);
+        let mut main_drawn = std::mem::take(&mut self.main_drawn_scratch);
+        main_drawn.clear();
+        main_drawn.resize(scene.items.len(), false);
         for &(i, _) in &draws {
             if let Some(flag) = drawn_items.get_mut(i) {
                 *flag = true;
@@ -2475,14 +2613,16 @@ impl Gpu {
                 }
             }
         }
-        let mut needs_shell_positions = vec![false; scene.items.len()];
+        let mut needs_shell_positions = std::mem::take(&mut self.needs_shell_positions_scratch);
+        needs_shell_positions.clear();
+        needs_shell_positions.resize(scene.items.len(), false);
         for &(d, _, _, _) in &shell_specs {
             let i = draws[d].0;
             if scene.items[i].skin.is_some() {
                 needs_shell_positions[i] = true;
             }
         }
-        let t_after_prep = prof.then(std::time::Instant::now);
+        let t_after_prep = std::time::Instant::now();
         let mut skinned_for_shell: HashMap<usize, Vec<[f32; 3]>> = HashMap::new();
         let mut skin_verts = std::mem::take(&mut self.skin_vertex_scratch);
         let mut skin_scratch = std::mem::take(&mut self.skin_scratch);
@@ -2490,7 +2630,9 @@ impl Gpu {
         // thread-spawn / heap-lock spikes while skipping unchanged poses (corpses, paused frames,
         // static NPCs, >120fps) and reusing `skin_scratch` across all visible creatures.
         let use_exe = crate::scene::use_game_skinning();
-        let mut inst_pose_hash: Vec<Option<u64>> = vec![None; scene.instances.len()];
+        let mut inst_pose_hash = std::mem::take(&mut self.inst_pose_hash_scratch);
+        inst_pose_hash.clear();
+        inst_pose_hash.resize(scene.instances.len(), None);
         static WALK_SKIN_PROF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         static WALK_SKIN_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let skin_prof_f = if *WALK_SKIN_PROF.get_or_init(|| std::env::var("PR_PROFILE_WALK").is_ok_and(|v| !v.is_empty() && v != "0")) {
@@ -2710,12 +2852,20 @@ impl Gpu {
         }
         self.skin_vertex_scratch = skin_verts;
         self.skin_scratch = skin_scratch;
-        let t_after_skin = prof.then(std::time::Instant::now);
+        self.drawn_items_scratch = drawn_items;
+        self.main_drawn_scratch = main_drawn;
+        self.needs_shell_positions_scratch = needs_shell_positions;
+        self.inst_pose_hash_scratch = inst_pose_hash;
+        self.item_to_draw_slot_scratch = item_to_draw_slot;
+        let t_after_skin = std::time::Instant::now();
         // The engine's order (src/room_gob.rs): background, the static parts by texture group
         // grass, then the Gobs by, each Gob's parts depth first.
         let keys = scene.draw_keys(&draws, camera.position);
-        let mut order: Vec<(u8, u8, f32, usize)> = Vec::with_capacity(draws.len());
-        let mut blends: Vec<Option<crate::fragment_view::BlendFunc>> = vec![None; draws.len()];
+        let mut order = std::mem::take(&mut self.order_scratch);
+        order.clear();
+        let mut blends = std::mem::take(&mut self.blends_scratch);
+        blends.clear();
+        blends.resize(draws.len(), None);
         let frame_lights = scene.frame_lights();
         for (d, &(i, transform)) in draws.iter().enumerate() {
             let item = &scene.items[i];
@@ -2736,21 +2886,27 @@ impl Gpu {
             }
             order.push((keys[d].0, keys[d].1, 0.0, d));
         }
-        let t_after_uniforms = prof.then(std::time::Instant::now);
+        let t_after_uniforms = std::time::Instant::now();
         if let Some(pbr) = &mut self.redeemed_pbr {
-            pbr.prepare_frame(
+            pbr.prepare_frame_with_cache(
                 &self.device,
                 &self.queue,
                 scene,
                 options,
+                camera.position,
                 &camera_frustum,
                 sun_frustum.as_ref(),
                 interior_clip_z,
                 in_polar_vision,
+                Some(&mut top_culled),
             );
+            self.frame_pso_compiles = self
+                .frame_pso_compiles
+                .saturating_add(pbr.last_frame_pso_compiles());
         }
+        self.top_culled_scratch = top_culled;
         self.pbr_handled_scratch = pbr_handled;
-        let t_after_pbr = prof.then(std::time::Instant::now);
+        let t_after_pbr = std::time::Instant::now();
         for (b, batch) in batches.iter().enumerate() {
             let e = &scene.emitters[batch.emitter];
             let blend = if batch.additive { ParticleBlend::Lighten } else { e.emitter.def.blend };
@@ -2863,7 +3019,7 @@ impl Gpu {
         let mut resolved_sun_casters: Vec<(usize, usize, bool, bool, usize)> = Vec::with_capacity(raw_sun_casters.len());
         if run_sun_shadow {
             let mut extra_slot = shadow_caster_base;
-            for (i, slot_opt, is_punch, needs_clip) in raw_sun_casters {
+            for &(i, slot_opt, is_punch, needs_clip) in &raw_sun_casters {
                 let slot = match slot_opt {
                     Some(d) => d,
                     None => {
@@ -3011,7 +3167,8 @@ impl Gpu {
             let need_sd = shadow_counts.is_some() && !options.soft_shadows;
             let need_sfd = shadow_counts.is_some() && options.soft_shadows;
             let need_fl = !flares.is_empty();
-            self.ensure_pipelines_batch(&need_mesh, &need_part, need_sv, need_sd, need_sfd, need_fl);
+            let compiled = self.ensure_pipelines_batch(&need_mesh, &need_part, need_sv, need_sd, need_sfd, need_fl);
+            self.frame_pso_compiles = self.frame_pso_compiles.saturating_add(compiled as u16);
         }
         if self.targets.as_ref().is_none_or(|t| t.size != (width, height)) {
             self.targets = Some(Targets::new(&self.device, width, height, self.samples, &self.post_layout, &self.post_sampler, &self.post_params));
@@ -3019,7 +3176,7 @@ impl Gpu {
         let targets = self.targets.as_ref().expect("render targets");
         let (colour_view, resolved_view, depth_view) = (&targets.colour, targets.resolved.as_ref(), &targets.depth);
 
-        let t_after_upload = prof.then(std::time::Instant::now);
+        let t_after_upload = std::time::Instant::now();
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         // Pass 0: GPU directional sunlight shadow map (runs AFTER CPU skinning/dangly/saber
         // uploads and `RedeemedPbrGpu::prepare_frame`, BEFORE the main scene pass).
@@ -3097,7 +3254,7 @@ impl Gpu {
                 pbr.draw_shadow(&mut pass);
             }
         }
-        let t_after_enc_shadow = prof.then(std::time::Instant::now);
+        let t_after_enc_shadow = std::time::Instant::now();
         let mut vanilla_draws = 0usize;
         let mut vanilla_tris = 0usize;
         // "Soft Shadows" (soft_shadows.rs, soft_shadows_gpu.rs): when the shadow pass runs, the scene pass ends where the
@@ -3409,7 +3566,7 @@ impl Gpu {
                 }
             }
         }
-        let t_after_enc_scene = prof.then(std::time::Instant::now);
+        let t_after_enc_scene = std::time::Instant::now();
         // The frame-buffer glow, then the lens flares
         // : the glow reads the frame as the particles left it.
         let source = resolved_view.unwrap_or(colour_view);
@@ -3556,41 +3713,55 @@ impl Gpu {
             pass.set_bind_group(0, &targets.post_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        let t_before_submit = prof.then(std::time::Instant::now);
+        let t_before_submit = std::time::Instant::now();
         self.queue.submit([encoder.finish()]);
-        if let (
-            Some(t0),
-            Some(t_prep),
-            Some(t_skin),
-            Some(t_unif),
-            Some(t_pbr),
-            Some(t_up),
-            Some(t_sh),
-            Some(t_sc),
-            Some(t_sub),
-        ) = (
-            t_frame_start,
-            t_after_prep,
-            t_after_skin,
-            t_after_uniforms,
-            t_after_pbr,
-            t_after_upload,
-            t_after_enc_shadow,
-            t_after_enc_scene,
-            t_before_submit,
-        ) {
-            let t_end = std::time::Instant::now();
+        let t_end = std::time::Instant::now();
+        self.raw_sun_casters_scratch = raw_sun_casters;
+        self.draws_scratch = draws;
+        self.order_scratch = order;
+        self.blends_scratch = blends;
+
+        let prep_ms = (t_after_prep - t_frame_start).as_secs_f64() * 1000.0;
+        let skin_ms = (t_after_skin - t_after_prep).as_secs_f64() * 1000.0;
+        let unif_ms = (t_after_uniforms - t_after_skin).as_secs_f64() * 1000.0;
+        let pbr_ms = (t_after_pbr - t_after_uniforms).as_secs_f64() * 1000.0;
+        let up_ms = (t_after_upload - t_after_pbr).as_secs_f64() * 1000.0;
+        let sh_ms = (t_after_enc_shadow - t_after_upload).as_secs_f64() * 1000.0;
+        let sc_ms = (t_after_enc_scene - t_after_enc_shadow).as_secs_f64() * 1000.0;
+        let post_ms = (t_before_submit - t_after_enc_scene).as_secs_f64() * 1000.0;
+        let sub_ms = (t_end - t_before_submit).as_secs_f64() * 1000.0;
+        let tot_gpu_cpu = (t_end - t_frame_start).as_secs_f64() * 1000.0;
+        let pbr_stats = self.redeemed_pbr.as_ref().map(|p| p.fast_frame_stats()).unwrap_or_default();
+        self.last_telemetry = crate::perf_telemetry::GpuFrameTelemetry {
+            gpu_cpu_ms: tot_gpu_cpu as f32,
+            prep_ms: prep_ms as f32,
+            skin_ms: skin_ms as f32,
+            unif_ms: unif_ms as f32,
+            pbr_prep_ms: pbr_ms as f32,
+            pbr_skin_ms: pbr_stats.skin_ms as f32,
+            pbr_lights_ms: pbr_stats.lights_ms as f32,
+            upload_ms: up_ms as f32,
+            enc_shadow_ms: sh_ms as f32,
+            enc_scene_ms: sc_ms as f32,
+            enc_post_ms: post_ms as f32,
+            submit_ms: sub_ms as f32,
+            vanilla_draws: vanilla_draws as u32,
+            vanilla_tris: vanilla_tris as u32,
+            vanilla_shadow_draws: vanilla_shadow_draws as u32,
+            vanilla_shadow_tris: vanilla_shadow_tris as u32,
+            pbr_draws: pbr_stats.draws as u32,
+            pbr_tris: pbr_stats.tris as u32,
+            pbr_shadow_draws: pbr_stats.shadow_draws as u32,
+            pbr_shadow_tris: pbr_stats.shadow_tris as u32,
+            pbr_instances: pbr_stats.active_instances as u32,
+            pbr_skinned_instances: pbr_stats.skinned_instances as u32,
+            pbr_skinned_verts: pbr_stats.skinned_verts as u32,
+            dynamic_pbr_mounts: self.frame_dynamic_pbr_mounts,
+            pso_compiles: self.frame_pso_compiles,
+            texture_uploads: self.frame_texture_uploads,
+        };
+        if prof {
             self.profile.frames += 1;
-            let prep_ms = (t_prep - t0).as_secs_f64() * 1000.0;
-            let skin_ms = (t_skin - t_prep).as_secs_f64() * 1000.0;
-            let unif_ms = (t_unif - t_skin).as_secs_f64() * 1000.0;
-            let pbr_ms = (t_pbr - t_unif).as_secs_f64() * 1000.0;
-            let up_ms = (t_up - t_pbr).as_secs_f64() * 1000.0;
-            let sh_ms = (t_sh - t_up).as_secs_f64() * 1000.0;
-            let sc_ms = (t_sc - t_sh).as_secs_f64() * 1000.0;
-            let post_ms = (t_sub - t_sc).as_secs_f64() * 1000.0;
-            let sub_ms = (t_end - t_sub).as_secs_f64() * 1000.0;
-            let tot_gpu_cpu = (t_end - t0).as_secs_f64() * 1000.0;
             if tot_gpu_cpu > 8.0 {
                 eprintln!(
                     "  [gpu-hitch f={}] gpu_cpu={tot_gpu_cpu:.2}ms (prep={prep_ms:.2} skin={skin_ms:.2} unif={unif_ms:.2} pbr={pbr_ms:.2} up+pipe={up_ms:.2} enc_sh={sh_ms:.2} enc_sc={sc_ms:.2} post={post_ms:.2} submit={sub_ms:.2} draws={vanilla_draws}/{vanilla_shadow_draws})",
@@ -3610,11 +3781,8 @@ impl Gpu {
             self.profile.vanilla_tris = vanilla_tris;
             self.profile.vanilla_shadow_draws = vanilla_shadow_draws;
             self.profile.vanilla_shadow_tris = vanilla_shadow_tris;
-            if let Some(pbr) = &self.redeemed_pbr {
-                let ps = pbr.frame_stats();
-                self.profile.pbr_skin_ms += ps.skin_ms;
-                self.profile.pbr_lights_ms += ps.lights_ms;
-            }
+            self.profile.pbr_skin_ms += pbr_stats.skin_ms;
+            self.profile.pbr_lights_ms += pbr_stats.lights_ms;
         }
     }
 

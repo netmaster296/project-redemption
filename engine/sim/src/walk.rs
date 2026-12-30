@@ -945,16 +945,53 @@ impl Runner {
             // is a gap in our model. Counted, so a replay or test sees it; the move still
             // takes the no-path branch like a failed outcome.
             Some(area) => {
+                let ps_before = request.info.u(field::POINT_STATE);
+                let grid_only = request.info.u(field::GRID_ONLY);
                 let started = std::time::Instant::now();
                 let answer = paths.step(area, &mut request, WALK_STEP_BUDGET);
                 let elapsed_ns = started.elapsed().as_nanos() as u64;
+                let elapsed_ms = elapsed_ns as f32 / 1e6;
                 self.stats.path_micros += elapsed_ns / 1000;
+                crate::ai_update::update_sim_frame_telemetry(|t| {
+                    t.path_ms += elapsed_ms;
+                    t.path_calls = t.path_calls.saturating_add(1);
+                    if elapsed_ms >= 1.0 && elapsed_ms > t.slow_path_ms {
+                        let tag = area
+                            .creature(ObjectId(id))
+                            .map(|c| String::from_utf8_lossy(&c.data.object.tag))
+                            .unwrap_or_default();
+                        let label = if tag.is_empty() {
+                            format!("{id:#x}")
+                        } else {
+                            format!("{id:#x}({tag})")
+                        };
+                        t.record_slow_path(elapsed_ms, &label);
+                    }
+                });
                 if crate::ai_update::walk_prof_enabled() {
                     crate::ai_update::WALK_PROF_DATA.with(|d| {
                         let mut p = d.borrow_mut();
                         p.path_ns += elapsed_ns;
                         p.path_calls += 1;
                     });
+                    if elapsed_ns > 5_000_000 {
+                        let tag = area
+                            .creature(ObjectId(id))
+                            .map(|c| String::from_utf8_lossy(&c.data.object.tag).into_owned())
+                            .unwrap_or_default();
+                        let ps_after = request.info.u(field::POINT_STATE);
+                        let direct = request.info.i(field::DIRECT);
+                        let sp = request.info.u(field::START_POINT);
+                        let gp = request.info.u(field::GOAL_POINT);
+                        let steps = request.info.i(field::STEPS);
+                        let (out_s, rds, lc, lr) = match &answer {
+                            Ok(s) => (format!("{:?}", s.outcome), s.readings, s.links_computed, s.links_replayed),
+                            Err(_) => ("Err".to_string(), 0, 0, 0),
+                        };
+                        eprintln!(
+                            "        [path-spike {id:#x}({tag})] {elapsed_ms:.2}ms state={ps_before}->{ps_after} grid_only={grid_only} direct={direct} pts={sp}->{gp} steps={steps} reads={rds} links={lc}/{lr} out={out_s}"
+                        );
+                    }
                 }
                 match answer {
                     Ok(step) => {

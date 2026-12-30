@@ -88,10 +88,30 @@ pub fn loc_data(loc: &Loc) -> Vec<u8> {
 /// as `Raw` reads them.)
 pub fn label16(label: &str) -> [u8; 16] {
     let mut key = [0u8; 16];
+    if label.is_ascii() {
+        let bytes = label.as_bytes();
+        let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len()).min(16);
+        key[..n].copy_from_slice(&bytes[..n]);
+        return key;
+    }
     for (k, b) in key.iter_mut().zip(label.chars().map(|c| c as u32 as u8).take_while(|&b| b != 0)) {
         *k = b;
     }
     key
+}
+
+/// Fast equality check matching `label16(a) == label16(b)` without building two 16-byte arrays
+/// on the common ASCII <= 16-byte label path.
+#[inline]
+pub fn eq_label16(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() && a.len() <= 16 && b.len() <= 16 {
+        let ab = a.as_bytes();
+        let bb = b.as_bytes();
+        if !ab.contains(&0) && !bb.contains(&0) {
+            return ab == bb;
+        }
+    }
+    label16(a) == label16(b)
 }
 
 impl Out {
@@ -188,8 +208,7 @@ impl Out {
 
     /// The first field with this label (compared as the file's 16-character labels).
     pub fn get(&self, label: &str) -> Option<&F> {
-        let key = label16(label);
-        self.fields.iter().find(|(l, _)| label16(l) == key).map(|(_, f)| f)
+        self.fields.iter().find(|(l, _)| eq_label16(l, label)).map(|(_, f)| f)
     }
 
     /// A value field's 4 bytes.
@@ -213,14 +232,18 @@ impl Out {
     /// false: a few values an adapter supplies) and has none of them, or when nothing is
     /// carried, an opaque marker instead.
     pub fn carry_block(&mut self, labels: &[&str], carried: Option<&Out>, whole: bool, what: &'static str) {
-        let keys: Vec<[u8; 16]> = labels.iter().map(|l| label16(l)).collect();
-        let found: Vec<&(String, F)> = carried.map_or(Vec::new(), |c| c.fields.iter().filter(|(l, _)| keys.contains(&label16(l))).collect());
-        if carried.is_none() || (!whole && found.is_empty()) {
+        let Some(c) = carried else {
             self.opaque(what);
             return;
+        };
+        let start_len = self.fields.len();
+        for (l, f) in &c.fields {
+            if labels.iter().any(|&want| eq_label16(l, want)) {
+                self.fields.push((l.clone(), f.clone()));
+            }
         }
-        for (l, f) in found {
-            self.fields.push((l.clone(), f.clone()));
+        if !whole && self.fields.len() == start_len {
+            self.opaque(what);
         }
     }
 
@@ -292,6 +315,8 @@ pub struct Builder {
     version: [u8; 4],
     tables: [Vec<u8>; 6],
     moved: [u32; 2],
+    /// O(1) index from 16-byte label to its slot in `tables[LABELS]` (strictly 1:1 with `tables[LABELS]`).
+    label_map: std::collections::HashMap<[u8; 16], u32>,
 }
 
 /// A list being written: the struct holding it and its label (a CResList), which
@@ -306,7 +331,13 @@ impl Builder {
     /// CreateGFFFile on a new CResGFF: the header and the top-level struct (index 0
     /// id 0xffffffff).
     pub fn create(file_type: &[u8; 4]) -> Builder {
-        let mut b = Builder { file_type: *file_type, version: *b"V3.2", tables: Default::default(), moved: [0; 2] };
+        let mut b = Builder {
+            file_type: *file_type,
+            version: *b"V3.2",
+            tables: Default::default(),
+            moved: [0; 2],
+            label_map: std::collections::HashMap::with_capacity(64),
+        };
         b.add_struct(u32::MAX);
         b
     }
@@ -356,13 +387,15 @@ impl Builder {
         index
     }
 
-    /// : the label's index: the last equal one, else a new one.
+    /// : the label's index: the existing one, else a new one.
     fn add_label(&mut self, label: [u8; 16]) -> u32 {
-        if let Some(i) = self.tables[LABELS].as_chunks::<16>().0.iter().rposition(|l| *l == label) {
-            return i as u32;
+        if let Some(&i) = self.label_map.get(&label) {
+            return i;
         }
+        let idx = self.count(LABELS);
         self.tables[LABELS].extend(label);
-        self.count(LABELS) - 1
+        self.label_map.insert(label, idx);
+        idx
     }
 
     /// AddField: a field of type `kind` in struct `s` (its value -1 for now); its
@@ -398,17 +431,6 @@ impl Builder {
         Some(at)
     }
 
-    /// The struct's fields' offsets in the field table, in order.
-    fn struct_fields(&self, s: u32) -> Vec<usize> {
-        let entry = s as usize * 12;
-        let (data, count) = (self.word(STRUCTS, entry + 4), self.word(STRUCTS, entry + 8));
-        match count {
-            0 => Vec::new(),
-            1 => vec![data as usize * 12],
-            n => (0..n).map(|i| self.word(FIELD_INDICES, data as usize + 4 * i as usize) as usize * 12).collect(),
-        }
-    }
-
     /// AddList: a list field with an empty block (its count) at the end of the list
     /// indices.
     pub fn add_list(&mut self, s: u32, label: &str) -> Option<ListRef> {
@@ -420,12 +442,34 @@ impl Builder {
         Some(ListRef { s, label: key })
     }
 
+    /// Finds the first field in struct `s` matching `label` without cloning `LABELS` or allocating.
+    fn find_field_offset(&self, s: u32, label: [u8; 16]) -> Option<usize> {
+        let &target_idx = self.label_map.get(&label)?;
+        let entry = s as usize * 12;
+        let (data, count) = (self.word(STRUCTS, entry + 4), self.word(STRUCTS, entry + 8));
+        match count {
+            0 => None,
+            1 => {
+                let f = data as usize * 12;
+                (self.word(FIELDS, f + 4) == target_idx).then_some(f)
+            }
+            n => {
+                for i in 0..n as usize {
+                    let f = self.word(FIELD_INDICES, data as usize + 4 * i) as usize * 12;
+                    if self.word(FIELDS, f + 4) == target_idx {
+                        return Some(f);
+                    }
+                }
+                None
+            }
+        }
+    }
+
     /// AddListElement: a new struct `id` at the end of the list (the struct's first
     /// field with the list's label, as GetFieldByLabel finds it); its index. The block grows (or
     /// moves) before the struct is added.
     pub fn add_list_element(&mut self, list: ListRef, id: u32) -> Option<u32> {
-        let labels = self.tables[LABELS].as_chunks::<16>().0.to_vec();
-        let field = self.struct_fields(list.s).into_iter().find(|&f| labels.get(self.word(FIELDS, f + 4) as usize) == Some(&list.label))?;
+        let field = self.find_field_offset(list.s, list.label)?;
         if self.word(FIELDS, field) != LIST {
             return None;
         }
@@ -889,4 +933,59 @@ pub fn differences(a: &Out, b: &Out) -> Vec<(String, Option<String>, Option<Stri
         }
     }
     out
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+
+    #[test]
+    fn eq_label16_matches_label16_across_truncation_and_nul() {
+        assert!(eq_label16("ObjectId", "ObjectId"));
+        assert!(!eq_label16("ObjectId", "ObjectID"));
+        assert!(eq_label16("0123456789abcdef_extra", "0123456789abcdef_other"));
+        assert!(eq_label16("abc\0def", "abc"));
+        assert_eq!(eq_label16("SWVarTable", "SWVarTable"), label16("SWVarTable") == label16("SWVarTable"));
+    }
+
+    #[test]
+    fn builder_indexed_labels_and_list_elements_roundtrip_cleanly() {
+        let mut root = Out::new(u32::MAX);
+        root.dword("Count", 3);
+        let mut elems = Vec::new();
+        for i in 0..32u32 {
+            let mut e = Out::new(i);
+            e.dword("ObjectId", 0x100 + i);
+            e.string("Tag", format!("plc_{i}").as_bytes());
+            e.int("Count", i);
+            elems.push(e);
+        }
+        root.list("Placeable List", elems);
+        let bytes = write_gff(b"GIT ", &root);
+        let (ft, parsed) = read_raw(&bytes).expect("valid GFF roundtrip");
+        assert_eq!(&ft, b"GIT ");
+        assert_eq!(differences(&root, &parsed), Vec::new());
+    }
+
+    #[test]
+    fn carry_block_preserves_order_and_opaque_fallback() {
+        let mut src = Out::new(0);
+        src.dword("Beta", 2);
+        src.dword("SkipMe", 99);
+        src.dword("Alpha", 1);
+
+        let mut dst = Out::new(0);
+        dst.carry_block(&["Alpha", "Beta"], Some(&src), false, "block");
+        assert_eq!(dst.fields.len(), 2);
+        assert_eq!(dst.fields[0].0, "Beta");
+        assert_eq!(dst.fields[1].0, "Alpha");
+
+        let mut empty_dst = Out::new(0);
+        empty_dst.carry_block(&["Missing"], Some(&src), false, "missing_block");
+        assert!(matches!(empty_dst.fields.as_slice(), [(_, F::Opaque("missing_block"))]));
+
+        let mut whole_dst = Out::new(0);
+        whole_dst.carry_block(&["Missing"], Some(&src), true, "missing_block");
+        assert!(whole_dst.fields.is_empty());
+    }
 }

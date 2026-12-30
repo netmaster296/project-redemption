@@ -104,6 +104,35 @@ pub struct Walk {
     pub exit_edge: Option<usize>,
 }
 
+/// Stack-only top-2 perimeter crossings accumulator (zero heap allocations per `walk_segment`).
+#[derive(Clone, Copy, Debug, Default)]
+struct PerimeterCrossings {
+    count: usize,
+    first: Option<(Vec3, f32, usize)>,
+    second: Option<(Vec3, f32, usize)>,
+}
+
+impl PerimeterCrossings {
+    #[inline]
+    fn insert(&mut self, point: Vec3, along_dist: f32, edge: usize) {
+        self.count += 1;
+        match self.first {
+            None => self.first = Some((point, along_dist, edge)),
+            Some((_, d0, _)) if along_dist < d0 => {
+                self.second = self.first;
+                self.first = Some((point, along_dist, edge));
+            }
+            Some(_) => match self.second {
+                None => self.second = Some((point, along_dist, edge)),
+                Some((_, d1, _)) if along_dist < d1 => {
+                    self.second = Some((point, along_dist, edge));
+                }
+                Some(_) => {}
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RoomMesh<'a> {
     pub mesh: MeshRef<'a>,
@@ -296,71 +325,72 @@ impl<'a> RoomMesh<'a> {
     }
 
     /// : where the line from `start` towards `end` (seen from above, extended
-    /// past `end`) crosses the room's perimeter at or ahead of `start`, sorted nearest first
-    /// (equal ones in the order found), each with its edge. An odd count means `start` is
-    /// inside. A vertex lying exactly on the line is counted per the engine's rules: once
-    /// where the perimeter passes through the line, twice where it only touches it, with
-    /// special cases for perimeter edges along the line. (The engine keeps the list in the
-    /// mesh, where only ComputeClippedLineSegment reads it.)
-    fn perimeter_crossings(&self, start: Vec3, end: Vec3) -> Checked<Vec<(Vec3, usize)>> {
+    /// past `end`) crosses the room's perimeter at or ahead of `start`, keeping the total count
+    /// and the two nearest crossings (equal ones in the order found), each with its edge. An odd
+    /// count means `start` is inside. A vertex lying exactly on the line is counted per the
+    /// engine's rules: once where the perimeter passes through the line, twice where it only
+    /// touches it, with special cases for perimeter edges along the line.
+    fn perimeter_crossings(&self, start: Vec3, end: Vec3) -> Checked<PerimeterCrossings> {
         let mesh = &self.mesh;
         let along = normalize([r(w(end[0]) - w(start[0])), r(w(end[1]) - w(start[1])), 0.0]);
         let across = [-along[1], along[0], 0.0];
         let start_along = dot(start, along);
         let start_across = dot(start, across);
-        let mut crossings: Vec<(Vec3, usize)> = Vec::new();
-        // : inserted before the first one further along.
-        let insert = |crossings: &mut Vec<(Vec3, usize)>, point: Vec3, edge: usize| {
-            let at = crossings.iter().position(|(p, _)| dot(point, along) < dot(*p, along)).unwrap_or(crossings.len());
-            crossings.insert(at, (point, edge));
-        };
+        let mut crossings = PerimeterCrossings::default();
         // The across-coordinate of the last on-line vertex's neighbourhood (local_4).
         let mut last_across = start_across;
         let mut loop_start = 0usize;
         for &loop_end in mesh.perimeters {
             let loop_end = loop_end as usize;
-            for e in loop_start..loop_end {
-                let previous = if e == loop_start { loop_end - 1 } else { e - 1 };
-                let next = if e + 1 == loop_end { loop_start } else { e + 1 };
-                let previous_vertex = mesh.edge_start(previous)?;
-                let vertex = mesh.edge_start(e)?;
-                let next_vertex = mesh.edge_start(next)?;
-                let vertex_along = dot(vertex, along);
-                let vertex_across = dot(vertex, across);
-                let next_across = dot(next_vertex, across);
-                if (vertex_across < start_across && next_across > start_across)
-                    || (start_across > next_across && vertex_across > start_across)
-                {
-                    let t = r((w(start_across) - w(next_across)) / (w(vertex_across) - w(next_across)));
-                    let point = add(scale(vertex, t), scale(next_vertex, r(1.0 - w(t))));
-                    if dot(point, along) >= start_along {
-                        insert(&mut crossings, point, e);
+            if loop_start < loop_end {
+                let mut previous_vertex = mesh.edge_start(loop_end - 1)?;
+                let mut vertex = mesh.edge_start(loop_start)?;
+                let mut vertex_across = dot(vertex, across);
+                for e in loop_start..loop_end {
+                    let next = if e + 1 == loop_end { loop_start } else { e + 1 };
+                    let next_vertex = mesh.edge_start(next)?;
+                    let next_across = dot(next_vertex, across);
+                    if (vertex_across < start_across && next_across > start_across)
+                        || (start_across > next_across && vertex_across > start_across)
+                    {
+                        let t = r((w(start_across) - w(next_across)) / (w(vertex_across) - w(next_across)));
+                        let point = add(scale(vertex, t), scale(next_vertex, r(1.0 - w(t))));
+                        let point_along = dot(point, along);
+                        if point_along >= start_along {
+                            crossings.insert(point, point_along, e);
+                        }
                     }
-                }
-                if start_across == vertex_across && start_along <= vertex_along {
-                    let previous_across = dot(previous_vertex, across);
-                    let flat = vertex_across == previous_across && next_across == vertex_across;
-                    if !flat {
-                        let passes = if start_across == last_across {
-                            if start_across != previous_across {
-                                last_across = previous_across;
-                            }
-                            true
-                        } else {
-                            let crosses = (start_across > last_across && start_across > next_across)
-                                || (start_across < last_across && start_across < next_across);
-                            last_across = start_across;
-                            crosses
-                        };
-                        if passes {
-                            insert(&mut crossings, vertex, e);
-                            let touches = (start_across > previous_across && start_across > next_across)
-                                || (start_across < previous_across && start_across < next_across);
-                            if start_along != vertex_along && touches {
-                                insert(&mut crossings, vertex, e);
+                    if start_across == vertex_across {
+                        let vertex_along = dot(vertex, along);
+                        if start_along <= vertex_along {
+                            let previous_across = dot(previous_vertex, across);
+                            let flat = vertex_across == previous_across && next_across == vertex_across;
+                            if !flat {
+                                let passes = if start_across == last_across {
+                                    if start_across != previous_across {
+                                        last_across = previous_across;
+                                    }
+                                    true
+                                } else {
+                                    let crosses = (start_across > last_across && start_across > next_across)
+                                        || (start_across < last_across && start_across < next_across);
+                                    last_across = start_across;
+                                    crosses
+                                };
+                                if passes {
+                                    crossings.insert(vertex, vertex_along, e);
+                                    let touches = (start_across > previous_across && start_across > next_across)
+                                        || (start_across < previous_across && start_across < next_across);
+                                    if start_along != vertex_along && touches {
+                                        crossings.insert(vertex, vertex_along, e);
+                                    }
+                                }
                             }
                         }
                     }
+                    previous_vertex = vertex;
+                    vertex = next_vertex;
+                    vertex_across = next_across;
                 }
             }
             loop_start = loop_end;
@@ -382,26 +412,26 @@ impl<'a> RoomMesh<'a> {
         if flat_start == flat_end {
             flat_end[1] = r(w(flat_end[1]) + 1.0);
             let crossings = self.perimeter_crossings(flat_start, flat_end)?;
-            return Ok(whole(crossings.len() % 2 == 1, crossings.first().map(|c| c.1)));
+            return Ok(whole(crossings.count % 2 == 1, crossings.first.map(|c| c.2)));
         }
         let crossings = self.perimeter_crossings(flat_start, flat_end)?;
         let span = sub(flat_end, flat_start);
         let length_squared = dot(span, span);
-        let Some(&(first, exit_edge)) = crossings.first() else { return Ok(whole(false, None)) };
+        let Some((first, _, exit_edge)) = crossings.first else { return Ok(whole(false, None)) };
         let exit_edge = Some(exit_edge);
         // Within the segment's length: the engine's test, which an unordered distance passes.
         let within = |point: Vec3| {
             let offset = sub([point[0], point[1], 0.0], flat_start);
             !(length_squared < dot(offset, offset))
         };
-        if crossings.len() % 2 == 1 {
+        if crossings.count % 2 == 1 {
             let end = if within(first) { first } else { end };
             return Ok(ClippedSegment { inside: true, start, end, exit_edge });
         }
         if !within(first) {
             return Ok(whole(false, exit_edge));
         }
-        let (second, second_edge) = crossings[1];
+        let (second, _, second_edge) = crossings.second.ok_or(Bad)?;
         let end = if within(second) { second } else { end };
         Ok(ClippedSegment { inside: true, start: first, end, exit_edge: Some(second_edge) })
     }

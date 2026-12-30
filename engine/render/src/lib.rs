@@ -114,6 +114,7 @@ pub mod follow_module;
 pub mod follow_state;
 pub mod gob;
 pub mod gob_lights;
+pub mod perf_telemetry;
 pub mod gob_material;
 pub mod head_turn;
 pub mod minigame_host;

@@ -414,8 +414,24 @@ impl Runner {
         if *SCRIPT_TRACE.get_or_init(|| std::env::var_os("TSL_SCRIPT_TRACE").is_some()) {
             eprintln!("script {name} on {self_object:#x} at {:?} (depth {})", self.server.clock.world_time(), self.depth);
         }
+        let top_level = self.depth == 0;
+        let t_script = top_level.then(std::time::Instant::now);
+        let script_name_copy = if top_level { Some(name.clone()) } else { None };
         let info = RunInfo { script: name, self_object, start: 0, depth: self.depth };
-        Some(self.execute(&ncs, info, None, observer, 0).0)
+        let res = self.execute(&ncs, info, None, observer, 0).0;
+        if let Some(t0) = t_script {
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            crate::ai_update::update_sim_frame_telemetry(|t| {
+                t.script_ms += ms;
+                t.script_calls = t.script_calls.saturating_add(1);
+                if ms >= 0.5
+                    && let Some(ref sname) = script_name_copy
+                {
+                    t.record_slow_script(ms, sname);
+                }
+            });
+        }
+        Some(res)
     }
 
     /// Clears per-module transient runner caches/IDs on module transition so object IDs
@@ -801,6 +817,8 @@ impl Runner {
     /// simulation has them (app_frame.rs). The doors that finished swinging are committed after.
     pub fn frame(&mut self, elapsed_us: u64, observer: &mut dyn Observer) {
         self.server.dialogue.frames += 1;
+        crate::ai_update::reset_sim_frame_telemetry();
+        let t_frame_start = std::time::Instant::now();
         let prof = crate::ai_update::walk_prof_enabled();
         if prof {
             crate::ai_update::walk_prof_reset();
@@ -829,6 +847,8 @@ impl Runner {
             self.server.pending_level_dlg = false;
             self.run_script(b"k_level_dlg", 0, observer);
         }
+        let total_ms = t_frame_start.elapsed().as_secs_f32() * 1000.0;
+        crate::ai_update::update_sim_frame_telemetry(|t| t.total_ms = total_ms);
         if let (Some(t0), Some(t1)) = (tf0, tf1) {
             let f = self.server.dialogue.frames;
             let ml_ms = (t1 - t0).as_secs_f64() * 1000.0;

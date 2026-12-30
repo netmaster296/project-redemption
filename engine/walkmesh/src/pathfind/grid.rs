@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use tsl_formats::bwm::Vec3;
 
 use super::field::*;
@@ -39,11 +41,26 @@ fn abs(x: i32) -> i32 {
 
 /// A grid successor: its cost and grid coordinates.
 #[derive(Clone, Copy, Debug)]
-struct Link {
+pub(super) struct Link {
     cost: i32,
     x: i32,
     y: i32,
     z: i32,
+}
+
+enum GridLinks {
+    One(Link),
+    Many(Rc<[Link]>),
+}
+
+impl GridLinks {
+    #[inline]
+    fn as_slice(&self) -> &[Link] {
+        match self {
+            GridLinks::One(l) => std::slice::from_ref(l),
+            GridLinks::Many(v) => v,
+        }
+    }
 }
 
 impl<W: PathWorld> Planner<'_, W> {
@@ -105,54 +122,35 @@ impl<W: PathWorld> Planner<'_, W> {
     /// from it towards here when that is no nearer than here; then the furthest point towards
     /// it a binary search reaches. Any of these is the only successor. Otherwise the eight
     /// neighbours, sorted by their distance to the goal (an insertion sort that moves equals).
-    fn grid_links(&mut self, cost: i32, bound: i32, x: i32, y: i32, z: i32) -> Checked<Vec<Link>> {
+    fn grid_links(&mut self, cost: i32, bound: i32, x: i32, y: i32, z: i32) -> Checked<GridLinks> {
         let radius = self.info.f(RADIUS);
         let height = self.info.f(HEIGHT);
-        let here: Vec3 = if cost == 0 { [self.info.f(START), self.info.f(START + 4), 0.0] } else { self.grid_point(x as f32, y as f32, z as f32) };
+        let is_start = cost == 0;
+        let cache_key = (is_start, x, y, z);
+        let here: Vec3 = if is_start { [self.info.f(START), self.info.f(START + 4), 0.0] } else { self.grid_point(x as f32, y as f32, z as f32) };
         if bound == 4 || (bound > 4 && cost % 6 == 4) {
-            let (mut tx, mut ty) = (0i32, 0i32);
-            let goal = self.info.v(GRID_FRAME + 0xc);
-            let tolerance = self.info.i(STEP_TOLERANCE);
-            if tolerance <= 1 {
-                if self.direct_line(here, goal, radius, height, None)? == 1 {
-                    return Ok(vec![Link { cost: abs(x).wrapping_add(abs(y)), x: 0, y: 0, z: 0 }]);
+            if !self.no_link_cache
+                && let Some(&cached) = self.grid_shortcut_cache.get(&cache_key)
+            {
+                if let Some(link) = cached {
+                    return Ok(GridLinks::One(link));
                 }
             } else {
-                let squared = x.wrapping_mul(x).wrapping_add(y.wrapping_mul(y)).wrapping_add(z.wrapping_mul(z));
-                // fild, the CRT's sqrt of the double, stored as a float.
-                let length = r((squared as f64).sqrt());
-                tx = ftol(x as f64 / w(length) * tolerance as f64 / SHORTCUT);
-                ty = ftol(y as f64 / w(length) * tolerance as f64 / SHORTCUT);
-                if tolerance.wrapping_mul(tolerance) as f64 <= squared as f64 {
-                    let target = self.grid_point(tx as f32, ty as f32, 0.0);
-                    if self.direct_line(here, target, radius, height, None)? == 1 {
-                        let cost = abs(x.wrapping_sub(tx)).wrapping_add(abs(y.wrapping_sub(ty)));
-                        return Ok(vec![Link { cost, x: tx, y: ty, z: 0 }]);
-                    }
+                let shortcut = self.compute_grid_shortcut(here, radius, height, x, y, z)?;
+                if !self.no_link_cache {
+                    self.grid_shortcut_cache.insert(cache_key, shortcut);
                 }
-            }
-            let (mut t, mut step) = (HALF, QUARTER);
-            let mut found = None;
-            while w(step) > SEARCH_END {
-                let bx = ftol(tx.wrapping_sub(x) as f64 * w(t)).wrapping_add(x);
-                let by = ftol(ty.wrapping_sub(y) as f64 * w(t)).wrapping_add(y);
-                if bx != x || by != y {
-                    let target = self.grid_point_flat(bx as f32, by as f32);
-                    if self.direct_line(here, target, radius, height, None)? == 1 {
-                        let cost = abs(x.wrapping_sub(bx)).wrapping_add(abs(y.wrapping_sub(by)));
-                        found = Some(Link { cost, x: bx, y: by, z: 0 });
-                        t = r(w(t) + w(step));
-                    } else {
-                        t = r(w(t) - w(step));
-                    }
+                if let Some(link) = shortcut {
+                    return Ok(GridLinks::One(link));
                 }
-                step = r(w(step) / 2.0);
-            }
-            if let Some(link) = found {
-                return Ok(vec![link]);
             }
         }
-        let mut links: Vec<Link> = Vec::with_capacity(9);
+        if !self.no_link_cache
+            && let Some(cached) = self.grid_neighbor_cache.get(&cache_key)
+        {
+            return Ok(GridLinks::Many(Rc::clone(cached)));
+        }
+        let mut links: Vec<Link> = Vec::with_capacity(8);
         for dy in -1..=1i32 {
             for dx in -1..=1i32 {
                 if dx == 0 && dy == 0 {
@@ -174,7 +172,53 @@ impl<W: PathWorld> Planner<'_, W> {
                 }
             }
         }
-        Ok(links)
+        let rc: Rc<[Link]> = links.into();
+        if !self.no_link_cache {
+            self.grid_neighbor_cache.insert(cache_key, Rc::clone(&rc));
+        }
+        Ok(GridLinks::Many(rc))
+    }
+
+    fn compute_grid_shortcut(&mut self, here: Vec3, radius: f32, height: f32, x: i32, y: i32, z: i32) -> Checked<Option<Link>> {
+        let (mut tx, mut ty) = (0i32, 0i32);
+        let goal = self.info.v(GRID_FRAME + 0xc);
+        let tolerance = self.info.i(STEP_TOLERANCE);
+        if tolerance <= 1 {
+            if self.direct_line(here, goal, radius, height, None)? == 1 {
+                return Ok(Some(Link { cost: abs(x).wrapping_add(abs(y)), x: 0, y: 0, z: 0 }));
+            }
+        } else {
+            let squared = x.wrapping_mul(x).wrapping_add(y.wrapping_mul(y)).wrapping_add(z.wrapping_mul(z));
+            // fild, the CRT's sqrt of the double, stored as a float.
+            let length = r((squared as f64).sqrt());
+            tx = ftol(x as f64 / w(length) * tolerance as f64 / SHORTCUT);
+            ty = ftol(y as f64 / w(length) * tolerance as f64 / SHORTCUT);
+            if tolerance.wrapping_mul(tolerance) as f64 <= squared as f64 {
+                let target = self.grid_point(tx as f32, ty as f32, 0.0);
+                if self.direct_line(here, target, radius, height, None)? == 1 {
+                    let cost = abs(x.wrapping_sub(tx)).wrapping_add(abs(y.wrapping_sub(ty)));
+                    return Ok(Some(Link { cost, x: tx, y: ty, z: 0 }));
+                }
+            }
+        }
+        let (mut t, mut step) = (HALF, QUARTER);
+        let mut found = None;
+        while w(step) > SEARCH_END {
+            let bx = ftol(tx.wrapping_sub(x) as f64 * w(t)).wrapping_add(x);
+            let by = ftol(ty.wrapping_sub(y) as f64 * w(t)).wrapping_add(y);
+            if bx != x || by != y {
+                let target = self.grid_point_flat(bx as f32, by as f32);
+                if self.direct_line(here, target, radius, height, None)? == 1 {
+                    let cost = abs(x.wrapping_sub(bx)).wrapping_add(abs(y.wrapping_sub(by)));
+                    found = Some(Link { cost, x: bx, y: by, z: 0 });
+                    t = r(w(t) + w(step));
+                } else {
+                    t = r(w(t) - w(step));
+                }
+            }
+            step = r(w(step) / 2.0);
+        }
+        Ok(found)
     }
 
     fn grid_search(&mut self, depth: i32, cost: i32, bound: i32, x: i32, y: i32, z: i32) -> Checked<bool> {
@@ -213,13 +257,15 @@ impl<W: PathWorld> Planner<'_, W> {
         if self.area.grid_nodes >= MAX_NODES {
             self.area.grid_abort = 1;
         }
-        let links = self.grid_links(cost, bound, x, y, z)?;
         let mut found = false;
-        for link in links {
-            if found || self.area.grid_abort != 0 {
-                break;
+        if self.area.grid_abort == 0 {
+            let links = self.grid_links(cost, bound, x, y, z)?;
+            for &link in links.as_slice() {
+                if found || self.area.grid_abort != 0 {
+                    break;
+                }
+                found = self.grid_search(depth + 1, cost.wrapping_add(link.cost), bound.wrapping_sub(link.cost), link.x, link.y, link.z)?;
             }
-            found = self.grid_search(depth + 1, cost.wrapping_add(link.cost), bound.wrapping_sub(link.cost), link.x, link.y, link.z)?;
         }
         self.grid_store(x, y, cost, bound)?;
         Ok(found)
@@ -228,6 +274,8 @@ impl<W: PathWorld> Planner<'_, W> {
     /// CSWSArea::PlotGridPath: a step of the grid search from the start to the goal
     /// (x and y only).
     pub fn plot_grid_path(&mut self, budget: u64) -> Checked<Outcome> {
+        self.grid_neighbor_cache.clear();
+        self.grid_shortcut_cache.clear();
         self.effects.push(Effect::GridSearched);
         let t0 = self.timer();
         self.area.walker_set = true;
@@ -356,5 +404,142 @@ impl<W: PathWorld> Planner<'_, W> {
             self.smooth_once()?;
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::area::Area;
+    use crate::pathfind::{AreaScratch, Blocker, PathInfo, PathPoint, PathWorld, Planner};
+    use crate::safe::NoAreaObjects;
+    use crate::statics::{StaticBox, Statics};
+    use crate::test_mesh::two_rooms;
+
+    struct NoObjectsWorld {
+        area: Area,
+        clock: u64,
+    }
+
+    struct EmptyObjects;
+
+    impl crate::safe::AreaObjects for EmptyObjects {
+        fn count(&self) -> usize {
+            NoAreaObjects.count()
+        }
+        fn id(&self, index: usize) -> u32 {
+            NoAreaObjects.id(index)
+        }
+        fn x(&self, id: u32) -> Option<f32> {
+            NoAreaObjects.x(id)
+        }
+        fn creature(&self, id: u32) -> Option<crate::safe::Creature> {
+            NoAreaObjects.creature(id)
+        }
+        fn no_doors_or_placeables(&self, s: Vec3, e: Vec3, lo: f32, hi: f32, r: f32, leave: u32) -> Checked<bool> {
+            NoAreaObjects.no_doors_or_placeables(s, e, lo, hi, r, leave)
+        }
+        fn no_doors_or_placeables_near(&self, s: Vec3, e: Vec3, lo: f32, hi: f32, r: f32) -> Checked<bool> {
+            NoAreaObjects.no_doors_or_placeables_near(s, e, lo, hi, r)
+        }
+    }
+
+    impl Statics for EmptyObjects {
+        fn box_count(&self) -> usize {
+            0
+        }
+        fn static_box(&self, _: usize) -> StaticBox {
+            unreachable!()
+        }
+        fn door(&self, _: u32) -> Option<Option<u8>> {
+            None
+        }
+        fn walkmesh_clear(&self, _: u32, _: Vec3, _: Vec3, _: f32, _: f32, _: f32, _: Option<&mut crate::collision::WalkHitInfo>) -> Checked<bool> {
+            Ok(true)
+        }
+    }
+
+    static EMPTY_OBJECTS: EmptyObjects = EmptyObjects;
+
+    impl PathWorld for NoObjectsWorld {
+        type Rooms = Area;
+        type Objects = EmptyObjects;
+        fn rooms(&self) -> &Self::Rooms {
+            &self.area
+        }
+        fn objects(&self) -> &Self::Objects {
+            &EMPTY_OBJECTS
+        }
+        fn surface_walk(&self, material: u32) -> Option<i32> {
+            Some(self.area.materials.walk(material))
+        }
+        fn path_points(&self) -> &[PathPoint] {
+            &[]
+        }
+        fn connections(&self) -> &[u32] {
+            &[]
+        }
+        fn timer(&mut self) -> u64 {
+            let t = self.clock;
+            self.clock += 100;
+            t
+        }
+        fn blocker(&mut self, _: u32) -> Blocker {
+            Blocker::None
+        }
+        fn creature_radius(&self, _: u32) -> Option<(f32, Vec3)> {
+            None
+        }
+        fn creature_78(&self, _: u32) -> Option<u32> {
+            Some(1)
+        }
+        fn area_id(&self) -> Option<u32> {
+            Some(1)
+        }
+    }
+
+    /// Verifies that `plot_grid_path`'s per-call neighbor/shortcut cache produces bit-identical
+    /// outcomes, waypoints, PathInfo words, AreaScratch, and timer_reads compared to uncached
+    /// execution (`no_link_cache = true`) on both reachable detours and blocked/failing searches.
+    #[test]
+    fn grid_link_cache_matches_uncached_bit_for_bit() {
+        for (start, goal) in [
+            // Route around the central hole in room 0 (x in 2..3, y in 2..3).
+            ([0.8f32, 2.5, 0.0], [4.2f32, 2.5, 0.0]),
+            // Route across room seam around the wall in room 1.
+            ([4.5f32, 3.0, 0.0], [8.0f32, 3.0, 0.0]),
+            // Unreachable goal off the walkmesh (exercises multi-round IDA* + MAX_NODES abort).
+            ([0.8f32, 2.5, 0.0], [2.5f32, 2.5, 0.0]),
+        ] {
+            let make_req = || {
+                let mut info = PathInfo::zeroed();
+                info.set(START_AREA, 1);
+                info.set(GOAL_AREA, 1);
+                info.set_v(START, start);
+                info.set_v(GOAL, goal);
+                info.set_f(RADIUS, 0.4);
+                info.set_f(PERSONAL_SPACE, 0.4);
+                info.set_f(HEIGHT, 1.8);
+                info.set(GRID_ONLY, 1);
+                info.set(STEP_TOLERANCE, 1);
+                info
+            };
+
+            let mut w_cached = NoObjectsWorld { area: two_rooms(), clock: 0 };
+            let mut p_cached = Planner::new(&mut w_cached, make_req(), AreaScratch::default());
+            p_cached.no_link_cache = false;
+            let out_cached = p_cached.plot_grid_path(100_000).unwrap();
+
+            let mut w_ref = NoObjectsWorld { area: two_rooms(), clock: 0 };
+            let mut p_ref = Planner::new(&mut w_ref, make_req(), AreaScratch::default());
+            p_ref.no_link_cache = true;
+            let out_ref = p_ref.plot_grid_path(100_000).unwrap();
+
+            assert_eq!(out_cached, out_ref, "outcome mismatch for {start:?} -> {goal:?}");
+            assert_eq!(p_cached.timer_reads, p_ref.timer_reads, "timer_reads mismatch");
+            assert_eq!(p_cached.info, p_ref.info, "PathInfo mismatch for {start:?} -> {goal:?}");
+            assert_eq!(p_cached.area, p_ref.area, "AreaScratch mismatch for {start:?} -> {goal:?}");
+            assert_eq!(p_cached.effects, p_ref.effects, "effects mismatch");
+        }
     }
 }

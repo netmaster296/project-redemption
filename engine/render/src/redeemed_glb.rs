@@ -2244,6 +2244,16 @@ impl GlbInstanceState {
             && self.bone_map.iter().all(Option::is_none)
     }
 
+    /// Returns `true` when this instance runs continuous per-frame cloth, rotary drill, or
+    /// articulated container lid dynamics (cannot skip updates purely via static pose hash).
+    #[inline]
+    pub(crate) fn has_dynamic_physics(&self) -> bool {
+        !self.cloth_sim.is_empty()
+            || self.r_drill_spin_idx.is_some()
+            || self.l_drill_spin_idx.is_some()
+            || !self.lid_nodes.is_empty()
+    }
+
     /// Returns the live model-space transform of GLB node `node_idx` after [`Self::skin_from_instance`].
     #[inline]
     pub fn node_world(&self, node_idx: usize) -> Mat4 {
@@ -2416,6 +2426,8 @@ struct GlbInstanceGpu {
     state: GlbInstanceState,
     /// Per-primitive dynamic vertex buffers ONLY for skinned primitives (preallocated once).
     vertex_buffers: Vec<Option<wgpu::Buffer>>,
+    /// Fast FNV-1a hash of the last skinned bone pose uploaded to `vertex_buffers` (`0` = never skinned).
+    last_skin_hash: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -2480,6 +2492,8 @@ pub struct RedeemedPbrGpu {
     frame_matched: Vec<Option<Arc<str>>>,
     /// Per-frame visibility flags (`(in_camera, in_shadow)`) for active PBR instances.
     frame_vis: Vec<(bool, bool)>,
+    /// Per-frame cached root world transforms populated in Pass 1 and reused in Pass 2.
+    frame_root_world: Vec<Mat4>,
     /// Pre-linearized active lights cached once per frame for `collect_pbr_lights_cached`.
     cached_lights: Vec<CachedPbrLight>,
     /// Reusable scratch string avoiding `Vec<String>` allocations during template key lookup.
@@ -2489,6 +2503,14 @@ pub struct RedeemedPbrGpu {
     uniform_bytes: Vec<u8>,
     last_scene_time: Option<f32>,
     last_stats: PbrFrameStats,
+    /// Cached template/image/VRAM totals updated on template mount/clear for zero-alloc `fast_frame_stats`.
+    cached_unique_templates: usize,
+    cached_unique_images: usize,
+    cached_image_vram_bytes: usize,
+    /// Monotonic prepare counter for distance-tiered PBR skinning cadence.
+    frame_counter: u64,
+    /// Pipelines compiled during the latest `prepare_frame` call (for hitch telemetry).
+    last_frame_pso_compiles: u16,
 }
 
 fn build_pbr_pipeline(
@@ -2762,6 +2784,7 @@ impl RedeemedPbrGpu {
             instances: HashMap::new(),
             frame_matched: Vec::new(),
             frame_vis: Vec::new(),
+            frame_root_world: Vec::new(),
             cached_lights: Vec::with_capacity(64),
             match_scratch: String::with_capacity(64),
             draw_list: Vec::with_capacity(64),
@@ -2769,7 +2792,35 @@ impl RedeemedPbrGpu {
             uniform_bytes: Vec::with_capacity((draw_capacity * PBR_DRAW_STRIDE) as usize),
             last_scene_time: None,
             last_stats: PbrFrameStats::default(),
+            cached_unique_templates: 0,
+            cached_unique_images: 0,
+            cached_image_vram_bytes: 0,
+            frame_counter: 0,
+            last_frame_pso_compiles: 0,
         }
+    }
+
+    fn recompute_vram_summary(&mut self) {
+        let mut seen_ptrs: HashSet<usize> = HashSet::new();
+        let mut seen_imgs: HashSet<TextureContentKey> = HashSet::new();
+        let mut tmpls = 0usize;
+        let mut imgs = 0usize;
+        let mut bytes = 0usize;
+        for tmpl in self.templates.values() {
+            let ptr = Arc::as_ptr(tmpl) as usize;
+            if seen_ptrs.insert(ptr) {
+                tmpls += 1;
+                for &(key, vram) in &tmpl.image_vram_entries {
+                    if seen_imgs.insert(key) {
+                        imgs += 1;
+                        bytes += vram;
+                    }
+                }
+            }
+        }
+        self.cached_unique_templates = tmpls;
+        self.cached_unique_images = imgs;
+        self.cached_image_vram_bytes = bytes;
     }
 
     /// Compiles only the requested missing PBR / shadow pipelines concurrently across CPU cores.
@@ -2861,9 +2912,13 @@ impl RedeemedPbrGpu {
         self.last_overrides.clear();
         self.frame_matched.clear();
         self.frame_vis.clear();
+        self.frame_root_world.clear();
         self.draw_list.clear();
         self.shadow_draw_list.clear();
         self.last_scene_time = None;
+        self.cached_unique_templates = 0;
+        self.cached_unique_images = 0;
+        self.cached_image_vram_bytes = 0;
     }
 
     /// Loads all `.glb` model overrides from `overrides` (lowercase resref -> `.glb` file path),
@@ -2952,32 +3007,51 @@ impl RedeemedPbrGpu {
 
         let t_prep = if !to_parse.is_empty() {
             let next_idx = AtomicUsize::new(0);
-            let workers = std::thread::available_parallelism()
-                .map_or(4, |n| n.get())
-                .min(to_parse.len())
-                .max(1);
+            let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+            let workers = cores.min(to_parse.len()).max(1);
             let compile_base_pbr = !self.pbr_pipelines.contains_key(&(false, false));
+            let compile_ds_pbr = cores >= 4 && !self.pbr_pipelines.contains_key(&(false, true));
+            let compile_blend_pbr = cores >= 6 && !self.pbr_pipelines.contains_key(&(true, true));
             let compile_base_sh = need_shadows && self.shadow_opaque.is_none();
+            let compile_mask_sh = need_shadows && cores >= 6 && self.shadow_mask.is_none();
             let pipeline_layout = &self.pipeline_layout;
             let shadow_opaque_layout = &self.shadow_opaque_layout;
+            let shadow_mask_layout = &self.shadow_mask_layout;
             let shader = &self.shader;
             let samples = self.samples;
+            // Snapshot already-uploaded texture keys so worker threads skip redundant mipmap
+            // generation for textures already cached in VRAM from earlier Telos/campaign modules!
+            let known_image_keys: HashSet<TextureContentKey> =
+                self.image_view_cache.keys().copied().collect();
 
-            let (parsed_batches, base_pbr, base_sh): (
+            let (parsed_batches, base_pbr, ds_pbr, blend_pbr, base_sh, mask_sh): (
                 Vec<Vec<(usize, Result<PreparedGlbUpload, String>)>>,
+                Option<wgpu::RenderPipeline>,
+                Option<wgpu::RenderPipeline>,
+                Option<wgpu::RenderPipeline>,
                 Option<wgpu::RenderPipeline>,
                 Option<wgpu::RenderPipeline>,
             ) = std::thread::scope(|s| {
                 let pbr_h = compile_base_pbr.then(|| {
                     s.spawn(|| build_pbr_pipeline(device, pipeline_layout, shader, samples, false, false))
                 });
+                let ds_h = compile_ds_pbr.then(|| {
+                    s.spawn(|| build_pbr_pipeline(device, pipeline_layout, shader, samples, false, true))
+                });
+                let blend_h = compile_blend_pbr.then(|| {
+                    s.spawn(|| build_pbr_pipeline(device, pipeline_layout, shader, samples, true, true))
+                });
                 let sh_h = compile_base_sh.then(|| {
                     s.spawn(|| build_pbr_shadow_opaque(device, shadow_opaque_layout, shader))
+                });
+                let mk_h = compile_mask_sh.then(|| {
+                    s.spawn(|| build_pbr_shadow_mask(device, shadow_mask_layout, shader))
                 });
                 let handles: Vec<_> = (0..workers)
                     .map(|_| {
                         let next_idx = &next_idx;
                         let to_parse = &to_parse;
+                        let known_keys = &known_image_keys;
                         s.spawn(move || {
                             let mut local = Vec::new();
                             loop {
@@ -2985,7 +3059,7 @@ impl RedeemedPbrGpu {
                                 if idx >= to_parse.len() {
                                     break;
                                 }
-                                local.push((idx, prepare_glb_upload(&to_parse[idx].0)));
+                                local.push((idx, prepare_glb_upload_with_known(&to_parse[idx].0, known_keys)));
                             }
                             local
                         })
@@ -2996,14 +3070,26 @@ impl RedeemedPbrGpu {
                     .map(|h| h.join().expect("glb parse worker"))
                     .collect();
                 let pbr_pipe = pbr_h.map(|h| h.join().expect("pbr base pipeline worker"));
+                let ds_pipe = ds_h.map(|h| h.join().expect("pbr twosided pipeline worker"));
+                let blend_pipe = blend_h.map(|h| h.join().expect("pbr blend pipeline worker"));
                 let sh_pipe = sh_h.map(|h| h.join().expect("pbr base shadow worker"));
-                (batches, pbr_pipe, sh_pipe)
+                let mk_pipe = mk_h.map(|h| h.join().expect("pbr mask shadow worker"));
+                (batches, pbr_pipe, ds_pipe, blend_pipe, sh_pipe, mk_pipe)
             });
             if let Some(p) = base_pbr {
                 self.pbr_pipelines.insert((false, false), p);
             }
+            if let Some(p) = ds_pbr {
+                self.pbr_pipelines.insert((false, true), p);
+            }
+            if let Some(p) = blend_pbr {
+                self.pbr_pipelines.insert((true, true), p);
+            }
             if let Some(p) = base_sh {
                 self.shadow_opaque = Some(p);
+            }
+            if let Some(p) = mask_sh {
+                self.shadow_mask = Some(p);
             }
             let t_cpu_done = t_start.map(|t| t.elapsed());
 
@@ -3040,6 +3126,7 @@ impl RedeemedPbrGpu {
             }
         }
         self.last_overrides = target_map;
+        self.recompute_vram_summary();
 
         if !self.templates.is_empty() {
             self.ensure_pipelines_for_active_templates(device, need_shadows);
@@ -3138,6 +3225,7 @@ impl RedeemedPbrGpu {
                         template,
                         state,
                         vertex_buffers,
+                        last_skin_hash: 0,
                     },
                 );
             }
@@ -3209,6 +3297,7 @@ impl RedeemedPbrGpu {
         self.templates.insert(key.clone(), template);
         self.template_key_atoms.insert(key.clone(), Arc::<str>::from(key.as_str()));
         self.last_overrides.insert(key, canon);
+        self.recompute_vram_summary();
         self.ensure_pipelines_for_active_templates(device, need_shadows);
         true
     }
@@ -3389,34 +3478,85 @@ impl RedeemedPbrGpu {
         self.instances.clear();
         self.frame_matched.clear();
         self.frame_vis.clear();
+        self.frame_root_world.clear();
         self.draw_list.clear();
         self.shadow_draw_list.clear();
         self.last_scene_time = None;
         self.last_stats = PbrFrameStats::default();
+        self.last_frame_pso_compiles = 0;
     }
 
-    pub(crate) fn frame_stats(&self) -> PbrFrameStats {
+    /// Zero-allocation O(1) frame & VRAM summary (safe to call every frame!).
+    #[inline]
+    pub(crate) fn fast_frame_stats(&self) -> PbrFrameStats {
         let mut s = self.last_stats;
-        let mut seen_ptrs: HashSet<usize> = HashSet::new();
-        let mut seen_imgs: HashSet<TextureContentKey> = HashSet::new();
-        for tmpl in self.templates.values() {
-            let ptr = Arc::as_ptr(tmpl) as usize;
-            if seen_ptrs.insert(ptr) {
-                s.unique_templates += 1;
-                for &(key, vram) in &tmpl.image_vram_entries {
-                    if seen_imgs.insert(key) {
-                        s.unique_images += 1;
-                        s.image_vram_bytes += vram;
-                    }
+        s.unique_templates = self.cached_unique_templates;
+        s.unique_images = self.cached_unique_images;
+        s.image_vram_bytes = self.cached_image_vram_bytes;
+        s
+    }
+
+    #[inline]
+    pub(crate) fn last_frame_pso_compiles(&self) -> u16 {
+        self.last_frame_pso_compiles
+    }
+
+    /// Scans every `ObjectKind::Placeable` instance in `scene` and reports any placeable whose
+    /// resolved PBR key disagrees with its `model.name` / `placed.model` / `placed.template`.
+    pub(crate) fn audit_placeable_integrity(
+        &mut self,
+        scene: &Scene,
+        module: &str,
+        reason: &str,
+    ) -> crate::perf_telemetry::AssetIntegrityReport {
+        let mut report = crate::perf_telemetry::AssetIntegrityReport {
+            module: module.to_string(),
+            reason: reason.to_string(),
+            mounted_pbr_templates: self.cached_unique_templates,
+            pbr_vram_mb: self.cached_image_vram_bytes as f32 / (1024.0 * 1024.0),
+            placeable_count: 0,
+            pbr_matched_placeables: 0,
+            mismatches: Vec::new(),
+        };
+        for (idx, inst) in scene.instances.iter().enumerate() {
+            if inst.placed.kind != crate::area::ObjectKind::Placeable || inst.attach.is_some() {
+                continue;
+            }
+            report.placeable_count += 1;
+            if let Some(atom) = self.lookup_instance_atom(scene, idx) {
+                report.pbr_matched_placeables += 1;
+                let key = atom.as_ref();
+                let ok = crate::perf_telemetry::placeable_pbr_key_is_consistent(
+                    &inst.model.name,
+                    &inst.placed.template,
+                    key,
+                ) || crate::perf_telemetry::placeable_pbr_key_is_consistent(
+                    &inst.placed.model,
+                    &inst.placed.template,
+                    key,
+                );
+                if !ok {
+                    report.mismatches.push(crate::perf_telemetry::PlaceableMismatch {
+                        instance_idx: idx,
+                        object_id: inst.placed.object.map(|id| id.0),
+                        model_name: inst.model.name.clone(),
+                        placed_template: inst.placed.template.clone(),
+                        resolved_pbr_key: key.to_string(),
+                        position: inst.placed.position,
+                    });
                 }
             }
         }
-        s
+        report
+    }
+
+    pub(crate) fn frame_stats(&self) -> PbrFrameStats {
+        self.fast_frame_stats()
     }
 
     /// Skins all camera/shadow-visible overridden instances and stages state-sorted main & shadow
     /// draw lists (zero heap allocations in steady state!).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn prepare_frame(
         &mut self,
         device: &wgpu::Device,
@@ -3428,14 +3568,48 @@ impl RedeemedPbrGpu {
         interior_clip_z: f32,
         in_polar_vision: bool,
     ) {
-        let prof = crate::gpu::profile_frame_enabled();
+        self.prepare_frame_with_cache(
+            device,
+            queue,
+            scene,
+            options,
+            Vec3::ZERO,
+            camera_frustum,
+            sun_frustum,
+            interior_clip_z,
+            in_polar_vision,
+            None,
+        );
+    }
+
+    /// Optimized `prepare_frame` sharing `Gpu::render`'s `.vis` room-culling cache, camera
+    /// position for interior off-camera static-prop shadow culling & distance-tiered skinning,
+    /// and pose-hash skin skip caching for stationary skinned PBR characters (`ond_dip` 16K verts!).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_frame_with_cache(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        options: &Options,
+        camera_pos: Vec3,
+        camera_frustum: &crate::gpu::Frustum,
+        sun_frustum: Option<&crate::gpu::Frustum>,
+        interior_clip_z: f32,
+        in_polar_vision: bool,
+        mut top_culled: Option<&mut [[Option<bool>; 2]]>,
+    ) {
         let mut stats = PbrFrameStats::default();
+        self.last_frame_pso_compiles = 0;
         self.draw_list.clear();
         self.shadow_draw_list.clear();
         if self.templates.is_empty() {
             self.last_stats = stats;
             return;
         }
+        self.frame_counter = self.frame_counter.wrapping_add(1);
+        let frame_num = self.frame_counter;
+        let has_camera_pos = camera_pos != Vec3::ZERO;
 
         let dt = match self.last_scene_time {
             Some(prev) if scene.time >= prev => (scene.time - prev).clamp(0.0, 0.05),
@@ -3454,9 +3628,12 @@ impl RedeemedPbrGpu {
         }
         self.frame_vis.clear();
         self.frame_vis.resize(inst_count, (false, false));
+        self.frame_root_world.clear();
+        self.frame_root_world.resize(inst_count, Mat4::IDENTITY);
 
         // First pass: test `.vis` + camera frustum + sun shadow frustum, initialize & skin ONLY
-        // visible or shadow-casting dynamic instances (skipping static rigid prop FK completely!).
+        // visible or shadow-casting dynamic instances (skipping static rigid prop FK AND
+        // pose-unchanged skinned characters completely!).
         let mut active_draws: usize = 0;
         let interior_shadow = interior_clip_z > 0.001;
         for inst_idx in 0..inst_count {
@@ -3487,26 +3664,59 @@ impl RedeemedPbrGpu {
                 (top_visible, sun_frustum.is_some())
             } else {
                 let pad = if template.has_skinned { 0.85 } else { 0.15 };
-                let (wc, wr, wz_min, _) = crate::gpu::Frustum::transform_bounds_sphere(
+                let (wc, wr, wz_min, wz_max) = crate::gpu::Frustum::transform_bounds_sphere(
                     root_world,
                     template.bounds_min,
                     template.bounds_max,
                     pad,
                 );
-                let room_vis_ok = force_vis || !scene.part_culled(inst_idx, true);
+                let room_vis_ok = if force_vis {
+                    true
+                } else if let Some(cache) = top_culled.as_deref_mut()
+                    && top_idx < cache.len()
+                {
+                    let is_room = top_inst.is_some_and(|t| t.placed.kind == crate::area::ObjectKind::Room);
+                    let kind_slot = usize::from(is_room);
+                    !*cache[top_idx][kind_slot].get_or_insert_with(|| scene.part_culled(top_idx, true))
+                } else {
+                    !scene.part_culled(inst_idx, true)
+                };
                 let vis_ok = top_visible && room_vis_ok;
                 let cam_ok = vis_ok && camera_frustum.intersects_sphere(wc, wr);
-                let sh_ok = sun_frustum.is_some_and(|sf| {
+                let mut sh_ok = sun_frustum.is_some_and(|sf| {
                     (!interior_shadow || room_vis_ok)
                         && sf.intersects_sphere(wc, wr)
                         && (!interior_shadow || wz_min <= interior_clip_z + 0.15)
                 });
+                // Steep interior overhead fixtures (~65-75 deg) cast shadows horizontally by at
+                // most ~0.45 * prop height; skip distant off-camera static placeables whose
+                // shadows cannot project into the camera frustum (cuts 204tel's 510 PBR shadow
+                // draws / 260K tris by >60% while keeping every visible & nearby shadow crisp!).
+                if sh_ok
+                    && interior_shadow
+                    && !cam_ok
+                    && has_camera_pos
+                    && !template.has_skinned
+                    && inst.placed.kind == crate::area::ObjectKind::Placeable
+                {
+                    let dist_sq = wc.distance_squared(camera_pos);
+                    let height = (wz_max - wz_min).max(0.0);
+                    let max_range = if height < 1.35 {
+                        9.5 + wr * 2.0
+                    } else {
+                        14.0 + wr * 2.0
+                    };
+                    if dist_sq > max_range * max_range {
+                        sh_ok = false;
+                    }
+                }
                 (cam_ok, sh_ok)
             };
             if !in_camera && !in_shadow {
                 continue;
             }
             self.frame_vis[inst_idx] = (in_camera, in_shadow);
+            self.frame_root_world[inst_idx] = root_world;
 
             let model_ptr = Rc::as_ptr(&inst.model) as usize;
             let needs_init = self
@@ -3539,6 +3749,7 @@ impl RedeemedPbrGpu {
                         template,
                         state,
                         vertex_buffers,
+                        last_skin_hash: 0,
                     },
                 );
             }
@@ -3546,26 +3757,66 @@ impl RedeemedPbrGpu {
             let requested_anim = scene.requested_anim(inst_idx);
             let gpu_inst = self.instances.get_mut(&inst_idx).expect("just inserted");
             let is_static = gpu_inst.state.is_pure_static(&gpu_inst.template.asset);
+            let mut did_skin_upload = false;
             if !is_static || !gpu_inst.state.static_ready {
-                let t_skin = prof.then(std::time::Instant::now);
-                gpu_inst.state.skin_from_instance_with_requested(
-                    &gpu_inst.template.asset,
-                    inst,
-                    requested_anim,
-                    root_world,
-                    dt,
-                );
-                if is_static {
-                    gpu_inst.state.static_ready = true;
+                let can_pose_cache = gpu_inst.template.has_skinned && !gpu_inst.state.has_dynamic_physics();
+                let mut skip_skin = false;
+                let mut next_hash = 0u64;
+                if can_pose_cache {
+                    // Distance-tiered cadence for already-skinned distant/off-camera PBR characters.
+                    if gpu_inst.last_skin_hash != 0
+                        && !root_out_of_place
+                        && Some(inst_idx) != scene.shadow_focus
+                    {
+                        let cadence: u64 = if !in_camera {
+                            4
+                        } else if has_camera_pos {
+                            let dist_sq = root_world.w_axis.truncate().distance_squared(camera_pos);
+                            if dist_sq > 32.0 * 32.0 {
+                                3
+                            } else if dist_sq > 16.0 * 16.0 {
+                                2
+                            } else {
+                                1
+                            }
+                        } else {
+                            1
+                        };
+                        if cadence > 1 && (frame_num.wrapping_add(inst_idx as u64) % cadence) != 0 {
+                            skip_skin = true;
+                        }
+                    }
+                    if !skip_skin {
+                        next_hash = compute_pbr_pose_hash(inst);
+                        if gpu_inst.last_skin_hash != 0 && gpu_inst.last_skin_hash == next_hash {
+                            skip_skin = true;
+                        }
+                    }
                 }
-                if let Some(t0) = t_skin {
-                    stats.skin_ms += t0.elapsed().as_secs_f64() * 1000.0;
+                if !skip_skin {
+                    let t_skin = std::time::Instant::now();
+                    gpu_inst.state.skin_from_instance_with_requested(
+                        &gpu_inst.template.asset,
+                        inst,
+                        requested_anim,
+                        root_world,
+                        dt,
+                    );
+                    if is_static {
+                        gpu_inst.state.static_ready = true;
+                    }
+                    if can_pose_cache {
+                        gpu_inst.last_skin_hash = next_hash;
+                    }
+                    did_skin_upload = true;
+                    stats.skin_ms += t_skin.elapsed().as_secs_f64() * 1000.0;
                 }
             }
             stats.active_instances += 1;
             let mut inst_skinned = false;
             for (p_idx, prim) in gpu_inst.template.primitives.iter().enumerate() {
                 if prim.skinned
+                    && did_skin_upload
                     && let Some(vb) = &gpu_inst.vertex_buffers[p_idx]
                 {
                     inst_skinned = true;
@@ -3605,6 +3856,7 @@ impl RedeemedPbrGpu {
         let hemi_ground = amb_lin * Vec3::new(0.58, 0.55, 0.52);
 
         let mut slot = 0u32;
+        let mut lights_ns = 0u64;
         for inst_idx in 0..inst_count {
             let (in_camera, in_shadow) = self.frame_vis[inst_idx];
             if !in_camera && !in_shadow {
@@ -3614,14 +3866,12 @@ impl RedeemedPbrGpu {
                 continue;
             };
             let inst = &scene.instances[inst_idx];
-            let root_world = resolve_instance_root_world(scene, inst_idx);
+            let root_world = self.frame_root_world[inst_idx];
             let (gpu_lights, light_count) = if in_camera {
                 let torso_center = root_world.w_axis.truncate() + Vec3::Z * 1.0;
-                let t_lights = prof.then(std::time::Instant::now);
+                let t_lights = std::time::Instant::now();
                 let res = collect_pbr_lights_cached(&self.cached_lights, torso_center);
-                if let Some(t0) = t_lights {
-                    stats.lights_ms += t0.elapsed().as_secs_f64() * 1000.0;
-                }
+                lights_ns += t_lights.elapsed().as_nanos() as u64;
                 res
             } else {
                 ([PbrLightGpu::zeroed(); MAX_PBR_LIGHTS], 0)
@@ -3735,6 +3985,7 @@ impl RedeemedPbrGpu {
                 slot += 1;
             }
         }
+        stats.lights_ms = lights_ns as f64 / 1e6;
         self.last_stats = stats;
 
         // Sort main draws by (blend, double_sided, template_ptr, prim_idx) and shadow draws by
@@ -3769,8 +4020,15 @@ impl RedeemedPbrGpu {
             }
         }
         if missing_any {
+            let before = self.pbr_pipelines.len()
+                + usize::from(self.shadow_opaque.is_some())
+                + usize::from(self.shadow_mask.is_some());
             let keys: Vec<(bool, bool)> = self.draw_list.iter().map(|d| (d.blend, d.double_sided)).collect();
             self.ensure_pipelines(device, &keys, need_sh_op, need_sh_mk);
+            let after = self.pbr_pipelines.len()
+                + usize::from(self.shadow_opaque.is_some())
+                + usize::from(self.shadow_mask.is_some());
+            self.last_frame_pso_compiles = after.saturating_sub(before) as u16;
         }
     }
 
@@ -3932,11 +4190,19 @@ impl RedeemedPbrGpu {
             let view = if let Some(cached) = self.image_view_cache.get(&pimg.key) {
                 Arc::clone(cached)
             } else {
+                let fallback_mips;
+                let mips: &[(u32, u32, Vec<u8>)] = if !pimg.mips.is_empty() {
+                    &pimg.mips
+                } else {
+                    let img = &asset.images[idx];
+                    fallback_mips = generate_mip_chain(img.width.max(1), img.height.max(1), &img.rgba, pimg.kind);
+                    &fallback_mips
+                };
                 let uploaded = Arc::new(upload_precomputed_mips(
                     device,
                     queue,
                     &format!("pbr_{}_img{idx}", asset.name),
-                    &pimg.mips,
+                    mips,
                 ));
                 self.image_view_cache.insert(pimg.key, Arc::clone(&uploaded));
                 uploaded
@@ -4686,6 +4952,7 @@ pub(crate) fn generate_mip_chain(
 
 struct PreparedImage {
     key: TextureContentKey,
+    kind: TextureMipKind,
     mips: Vec<(u32, u32, Vec<u8>)>,
     constant_rgba: Option<[u8; 4]>,
     vram_bytes: usize,
@@ -4736,7 +5003,43 @@ pub(crate) fn hash_texture_content(width: u32, height: u32, kind: TextureMipKind
     (width, height, kind_tag, h1, h2)
 }
 
+/// Fast FNV-1a pose hash over an instance's current skeleton locals so stationary PBR skinned
+/// characters (like `ond_dip` 16,479 verts!) skip CPU skinning & vertex-buffer upload completely.
+#[inline]
+fn compute_pbr_pose_hash(inst: &Instance) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, v: u32| {
+        *h ^= u64::from(v);
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    let locals = if inst.skin_local.len() == inst.model.nodes.len() {
+        &inst.skin_local
+    } else {
+        &inst.rest.local
+    };
+    for &(p, q) in locals {
+        mix(&mut h, p.x.to_bits());
+        mix(&mut h, p.y.to_bits());
+        mix(&mut h, p.z.to_bits());
+        mix(&mut h, q.x.to_bits());
+        mix(&mut h, q.y.to_bits());
+        mix(&mut h, q.z.to_bits());
+        mix(&mut h, q.w.to_bits());
+    }
+    if let Some(sev) = inst.severed_limb.as_ref() {
+        mix(&mut h, sev.stump_bone as u32 ^ 0xa5a5_5a5a);
+    }
+    h.max(1)
+}
+
 fn prepare_glb_upload(path: &Path) -> Result<PreparedGlbUpload, String> {
+    prepare_glb_upload_with_known(path, &HashSet::new())
+}
+
+fn prepare_glb_upload_with_known(
+    path: &Path,
+    known_image_keys: &HashSet<TextureContentKey>,
+) -> Result<PreparedGlbUpload, String> {
     let asset = GlbAsset::load(path)?;
     let mut image_kinds = vec![TextureMipKind::SrgbColor; asset.images.len()];
     for mat in &asset.materials {
@@ -4766,6 +5069,7 @@ fn prepare_glb_upload(path: &Path) -> Result<PreparedGlbUpload, String> {
                 let key = hash_texture_content(1, 1, kind, &px);
                 PreparedImage {
                     key,
+                    kind,
                     mips: vec![(1, 1, px.to_vec())],
                     constant_rgba: Some(px),
                     vram_bytes: 4,
@@ -4774,9 +5078,17 @@ fn prepare_glb_upload(path: &Path) -> Result<PreparedGlbUpload, String> {
                 let w = img.width.max(1);
                 let h = img.height.max(1);
                 let key = hash_texture_content(w, h, kind, &img.rgba);
-                let mips = generate_mip_chain(w, h, &img.rgba, kind);
-                let vram_bytes: usize = mips.iter().map(|(mw, mh, _)| (*mw as usize) * (*mh as usize) * 4).sum();
-                PreparedImage { key, mips, constant_rgba: None, vram_bytes }
+                // If this exact texture content is already resident in `image_view_cache`, skip
+                // CPU mip-chain generation completely!
+                if known_image_keys.contains(&key) {
+                    let vram_bytes = ((w as usize) * (h as usize) * 4 * 4) / 3;
+                    PreparedImage { key, kind, mips: Vec::new(), constant_rgba: None, vram_bytes }
+                } else {
+                    let mips = generate_mip_chain(w, h, &img.rgba, kind);
+                    let vram_bytes: usize =
+                        mips.iter().map(|(mw, mh, _)| (*mw as usize) * (*mh as usize) * 4).sum();
+                    PreparedImage { key, kind, mips, constant_rgba: None, vram_bytes }
+                }
             }
         })
         .collect();

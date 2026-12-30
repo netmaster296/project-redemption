@@ -7,7 +7,8 @@
 //! save screen also gets savenfo.res's fields from the game's state (AREANAME, the party's
 //! portraits, TIMEPLAYED, CHEATUSED) and the scene's Screen.tga.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use tsl_render::overlay::SaveRequest;
 use tsl_render::player::World;
@@ -19,6 +20,24 @@ use tsl_world::save::game::Nfo;
 
 /// The save's name on the load screen for F4 into `--save-to`.
 pub const NAME: &str = "redemption";
+
+static GAME_ENV_CACHE: Mutex<Option<(PathBuf, GameEnv)>> = Mutex::new(None);
+
+/// Runs `f` with a cached `GameEnv` (`chitin.key`, `override/`, `.2da`, `dialog.tlk`) keyed by
+/// canonical install path so repeated manual saves, quicksaves, and transition autosaves pay
+/// 0 ms instead of ~45 ms re-parsing install tables every time.
+fn with_cached_game_env<R>(game: &Path, f: impl FnOnce(&GameEnv, f64) -> Result<R, String>) -> Result<R, String> {
+    let t_env = std::time::Instant::now();
+    let key = std::fs::canonicalize(game).unwrap_or_else(|_| game.to_path_buf());
+    let mut guard = GAME_ENV_CACHE.lock().map_err(|_| "save game env cache lock poisoned".to_string())?;
+    let hit = guard.as_ref().is_some_and(|(cached_path, _)| cached_path == &key);
+    if !hit {
+        *guard = Some((key, GameEnv::open(game)?));
+    }
+    let env_open_ms = t_env.elapsed().as_secs_f64() * 1000.0;
+    let (_, env) = guard.as_ref().expect("game env cached");
+    f(env, env_open_ms)
+}
 
 /// The game as --play has it, saved into `out` (written over: F4 is a quicksave). Returns a
 /// line saying what was written.
@@ -38,7 +57,9 @@ pub fn quicksave(game: &Path, save_dir: &Path, out: &Path, play: &Play, server: 
 /// save's steps.
 #[allow(clippy::too_many_arguments)]
 pub fn write(game: &Path, save_dir: Option<&Path>, out: &Path, play: &Play, server: Option<&Server>, module: Option<&str>, slot: Option<(&SaveRequest, Vec<u8>)>, name: &str) -> Result<String, String> {
-    let env = GameEnv::open(game)?;
+    let t_total = std::time::Instant::now();
+    with_cached_game_env(game, |env, env_open_ms| {
+    let t_load = std::time::Instant::now();
     let mut saved = match save_dir {
         Some(dir) => env.load(dir)?,
         None => {
@@ -48,8 +69,10 @@ pub fn write(game: &Path, save_dir: Option<&Path>, out: &Path, play: &Play, serv
             env.new_game()
         }
     };
+    let load_base_ms = t_load.elapsed().as_secs_f64() * 1000.0;
     // The simulation writes the whole game: the module's objects, the clock, the party, the
     // globals and the journal, and the modules left earlier (tsl-sim's save.rs).
+    let t_sim = std::time::Instant::now();
     let mut sim_line = String::new();
     if let Some(server) = server {
         let played = slot.as_ref().map(|(r, _)| r.played);
@@ -68,6 +91,7 @@ pub fn write(game: &Path, save_dir: Option<&Path>, out: &Path, play: &Play, serv
             eprintln!("save: skipped {why}");
         }
     }
+    let sim_save_ms = t_sim.elapsed().as_secs_f64() * 1000.0;
     let state = saved.module.as_mut().ok_or("the save holds no state for its module (nothing to save the player into)")?;
     if server.is_none()
         && let Some(m) = module
@@ -140,10 +164,12 @@ pub fn write(game: &Path, save_dir: Option<&Path>, out: &Path, play: &Play, serv
     // number and name, the disk checked, the slot made or its files of a known type removed (a
     // transition autosave's pifo.ifo among them), the screenshot, then the save's steps. Elsewhere
     // (F4 into `--save-to`) the steps alone write into the folder given.
-    let (files, members) = match slot_target(out, options.nfo.as_ref().and(options.number)) {
+    let t_write = std::time::Instant::now();
+    let (files, members, sav_bytes) = match slot_target(out, options.nfo.as_ref().and(options.number)) {
         Some((saves, number, tail)) => {
             let done = env.save_game(&mut saved, &saves, number, &tail, &options)?;
-            (done.files.len(), saved.members.len())
+            let sav_sz = done.files.iter().find(|(n, _)| n.eq_ignore_ascii_case("SAVEGAME.sav")).map_or(0, |(_, s)| *s);
+            (done.files.len(), saved.members.len(), sav_sz)
         }
         None => {
             let written = env.write(&mut saved, out, &options)?;
@@ -153,11 +179,38 @@ pub fn write(game: &Path, save_dir: Option<&Path>, out: &Path, play: &Play, serv
             if options.nfo.is_some() && stale.exists() {
                 let _ = std::fs::remove_file(&stale);
             }
-            (written.files.len(), written.members)
+            let sav_sz = written.files.iter().find(|(n, _)| n.eq_ignore_ascii_case("SAVEGAME.sav")).map_or(0, |(_, s)| *s);
+            (written.files.len(), written.members, sav_sz)
         }
     };
     if let Some(pifo) = pifo_bytes {
         std::fs::write(out.join("pifo.ifo"), pifo).map_err(|e| format!("pifo.ifo: {e}"))?;
+    }
+    let write_disk_ms = t_write.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+    let modules_count = saved.in_progress.iter().filter(|e| e.1 == tsl_world::save::game::restype::SAV).count() as u32;
+    tsl_render::perf_telemetry::set_last_save_stage_timings(
+        tsl_render::perf_telemetry::SaveTimingEvent {
+            mode: String::new(),
+            module: module_name.clone(),
+            ok: true,
+            screenshot_ms: 0.0,
+            env_open_ms: env_open_ms as f32,
+            load_base_ms: load_base_ms as f32,
+            sim_save_ms: sim_save_ms as f32,
+            write_disk_ms: write_disk_ms as f32,
+            total_ms: total_ms as f32,
+            sav_bytes: sav_bytes as u64,
+            modules_count,
+            files_count: files as u32,
+        },
+    );
+    static LOG_SAVE_TIMING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *LOG_SAVE_TIMING.get_or_init(|| std::env::var("PR_LOG_LOAD_TIMING").is_ok_and(|v| !v.is_empty() && v != "0")) {
+        eprintln!(
+            "[save-timing] module={module_name} env_open={env_open_ms:.1}ms load_base={load_base_ms:.1}ms sim_save={sim_save_ms:.1}ms write_disk={write_disk_ms:.1}ms total={total_ms:.1}ms sav_bytes={sav_bytes} modules={modules_count} entries={}",
+            saved.in_progress.len(),
+        );
     }
     Ok(format!(
         "saved to {} ({files} files; module {module_name} with the player at {:.3},{:.3},{:.3} facing {:.1} degrees, {doors} doors as simulated, {members} party members{what}{sim_line})",
@@ -167,6 +220,7 @@ pub fn write(game: &Path, save_dir: Option<&Path>, out: &Path, play: &Play, serv
         p.z,
         play.player.facing.to_degrees(),
     ))
+    })
 }
 
 /// A save screen's slot folder ("000004 - Game3" under the saves folder) as SaveGame's arguments:

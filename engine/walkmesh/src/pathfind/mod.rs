@@ -32,7 +32,7 @@ mod points;
 pub mod reset;
 mod smooth;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use tsl_formats::bwm::Vec3;
@@ -493,6 +493,11 @@ pub struct Planner<'w, W: PathWorld> {
     pub timer_reads: u32,
     /// answers for the graph search's points, kept for the rest of the step (`links`).
     link_cache: Vec<Option<Rc<points::Links>>>,
+    /// Per-`plot_grid_path` cache of 8-neighbor `grid_links` for `(cost == 0, x, y, z)`,
+    /// avoiding 18x redundant `TestDirectLine` calls across iterative-deepening rounds.
+    grid_neighbor_cache: HashMap<(bool, i32, i32, i32), Rc<[grid::Link]>>,
+    /// Per-`plot_grid_path` cache of the goal-shortcut `grid_links` test for `(cost == 0, x, y, z)`.
+    grid_shortcut_cache: HashMap<(bool, i32, i32, i32), Option<grid::Link>>,
     /// How many times the successors of a path point were worked out (each is the link tests of
     /// every connection of the point) and how many times a round asked again for one this step had
     /// worked out already (`links`): the measure of what a search costs, deterministic where time is not.
@@ -542,7 +547,21 @@ impl<O: AreaObjects + Statics> DirectLineObjects for LineObjects<'_, O> {
 
 impl<'w, W: PathWorld> Planner<'w, W> {
     pub fn new(world: &'w mut W, info: PathInfo, area: AreaScratch) -> Planner<'w, W> {
-        Planner { world, info, area, effects: Vec::new(), freed: Vec::new(), timer_reads: 0, link_cache: Vec::new(), links_computed: 0, links_replayed: 0, dropped: Vec::new(), no_link_cache: false }
+        Planner {
+            world,
+            info,
+            area,
+            effects: Vec::new(),
+            freed: Vec::new(),
+            timer_reads: 0,
+            link_cache: Vec::new(),
+            grid_neighbor_cache: HashMap::new(),
+            grid_shortcut_cache: HashMap::new(),
+            links_computed: 0,
+            links_replayed: 0,
+            dropped: Vec::new(),
+            no_link_cache: false,
+        }
     }
 
     fn timer(&mut self) -> u64 {

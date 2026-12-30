@@ -340,6 +340,8 @@ pub struct PlayUi {
     /// Player body/head/item instances temporarily hidden during `malachor_holo_cam` zoom so the
     /// Exile's head/body never occludes the holotable tactical diagram.
     malachor_holo_hidden_insts: Vec<usize>,
+    /// Zero-allocation per-frame telemetry snapshot populated at the end of `PlayUi::frame`.
+    last_frame_telem: tsl_render::perf_telemetry::OverlayFrameTelemetry,
     /// Set when returning to `003ebo` (Ebon Hawk Galaxy Map) right after Part 2 finishes so we play
     /// the KOTOR II Force Insanity/Horror head-clutch animation (`0x278c`), recover, and pop up the
     /// exact experience reflection message box!
@@ -628,6 +630,7 @@ impl PlayUi {
             malachor_holo_zoom_t: 0.0,
             malachor_holo_zoom_start: None,
             malachor_holo_hidden_insts: Vec::new(),
+            last_frame_telem: tsl_render::perf_telemetry::OverlayFrameTelemetry::default(),
             malachor_aftermath_pending: false,
             malachor_aftermath_t: None,
             malachor_aftermath_stage: 0,
@@ -6350,6 +6353,10 @@ impl Overlay for PlayUi {
         self.sync_area_map_to_server();
     }
 
+    fn frame_telemetry(&self) -> tsl_render::perf_telemetry::OverlayFrameTelemetry {
+        self.last_frame_telem
+    }
+
     fn set_hide_vanilla_hud(&mut self, hide: bool) {
         self.hide_vanilla_hud = hide;
         self.input.single_click_interact = hide;
@@ -7791,7 +7798,8 @@ impl Overlay for PlayUi {
             self.pause_panel_kind = None;
             self.pause_request = true;
         }
-        let tp_pre_hud = prof.then(std::time::Instant::now);
+        let t_hud_start = std::time::Instant::now();
+        let tp_pre_hud = prof.then_some(t_hud_start);
         if let Err(e) = self.update_hud() {
             eprintln!("ui: HUD: {e}");
         }
@@ -7860,6 +7868,20 @@ impl Overlay for PlayUi {
         for row in self.hud_state.take_sounds() {
             gui_hud::play_gui_sound(&mut self.world, row);
         }
+        let hud_sync_ms = t_hud_start.elapsed().as_secs_f32() * 1000.0;
+        let sim_t = tsl_sim::ai_update::last_sim_frame_telemetry();
+        self.last_frame_telem = tsl_render::perf_telemetry::OverlayFrameTelemetry {
+            sim_ms: sim_t.total_ms,
+            ai_update_ms: (sim_t.total_ms - sim_t.client_update_ms).max(0.0),
+            path_ms: sim_t.path_ms,
+            path_calls: sim_t.path_calls,
+            script_ms: sim_t.script_ms,
+            client_pump_ms: sim_t.client_update_ms,
+            hud_sync_ms,
+            creature_rebuilds: 0,
+            slow_entity: tsl_render::perf_telemetry::FixedStr::from_str_trunc(sim_t.slow_path_entity_str()),
+            slow_script: tsl_render::perf_telemetry::FixedStr::from_str_trunc(sim_t.slow_script_str()),
+        };
         if let (Some(t0), Some(t_ps), Some(t_sf), Some(t_wm), Some(t_as), Some(t_ah), Some(t_ph), Some(t_ag)) =
             (tp0, tp_pre_sim, tp_after_sim_frame, tp_after_walk_mir, tp_after_sim, tp_after_hover, tp_pre_hud, tp_after_gather)
         {
