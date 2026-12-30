@@ -865,6 +865,88 @@ fn implicit_orbital_sky_dome(module_name: &str) -> Option<&'static str> {
     }
 }
 
+/// In retail `204tel.git` (and its endgame mirror `221tel.git`), Obsidian placed the 4
+/// East/West `plc_bench` instances around the Ithorian Compound marble fountain at
+/// `(-43.61, -51.03)` with `bearing = 0` on the West side (`X ≈ -46.95`) and `bearing = PI`
+/// on the East side (`X ≈ -40.15`), facing OUTWARD away from the fountain (`PLC_Bench.mdl` and
+/// `pr_env_bench.glb` seat front is `-X`, backrest at `+X`), while the North (`+PI/2`) and
+/// South (`-PI/2`) pairs face inward. Returns the inward-facing yaw for any outward-facing
+/// bench in that ring (idempotent: returns `None` once facing inward, and `None` for all
+/// wall-mounted benches and other modules/models).
+pub fn corrected_telos_fountain_bench_facing(
+    module: &str,
+    model_name: &str,
+    pos: [f32; 3],
+    facing: f32,
+) -> Option<f32> {
+    let m = module.trim().to_ascii_lowercase();
+    if m != "204tel" && m != "221tel" {
+        return None;
+    }
+    let mdl = model_name
+        .trim()
+        .strip_prefix("__vanilla_guard_")
+        .unwrap_or(model_name.trim());
+    if !mdl.eq_ignore_ascii_case("plc_bench") {
+        return None;
+    }
+    // Marble fountain center in 204tel/221tel Ithorian Compound: (-43.61, -51.03).
+    let dx = -43.61 - pos[0];
+    let dy = -51.03 - pos[1];
+    let dist_sq = dx * dx + dy * dy;
+    if !(2.0 * 2.0..=5.0 * 5.0).contains(&dist_sq) {
+        return None;
+    }
+    // Local seat front is `-X`; world front is `(-cos(facing), -sin(facing))`.
+    let front_x = -facing.cos();
+    let front_y = -facing.sin();
+    let dot = (front_x * dx + front_y * dy) / dist_sq.sqrt();
+    if dot < -0.5 {
+        let flipped = (facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU);
+        let normalized = if flipped > std::f32::consts::PI {
+            flipped - std::f32::consts::TAU
+        } else {
+            flipped
+        };
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+/// Rotates the 4 outward-facing East/West benches around the `204tel`/`221tel` Ithorian Compound
+/// marble fountain inward so all 8 benches face the fountain cleanly. No-op under
+/// `PR_VANILLA_LIGHTING=1` and for all other benches/modules.
+pub fn fix_telos_fountain_bench_facings(scene: &mut Scene) {
+    if vanilla_lighting_override_disabled() {
+        return;
+    }
+    let module = scene.area_module.clone();
+    let updates: Vec<(usize, Vec3, f32)> = scene
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, inst)| inst.attach.is_none() && inst.placed.kind == ObjectKind::Placeable)
+        .filter_map(|(idx, inst)| {
+            let mdl = if !inst.model.name.is_empty() {
+                inst.model.name.as_str()
+            } else {
+                inst.placed.model.as_str()
+            };
+            let new_facing = corrected_telos_fountain_bench_facing(
+                &module,
+                mdl,
+                inst.placed.position,
+                inst.placed.facing,
+            )?;
+            Some((idx, Vec3::from(inst.placed.position), new_facing))
+        })
+        .collect();
+    for (idx, pos, facing) in updates {
+        scene.set_transform(idx, pos, facing);
+    }
+}
+
 /// Injects declarative `[[room_replacements]]` and a dedicated high-resolution panoramic planetary
 /// or deep-space sky dome when `area.lighting.sky_dome` (or an orbital Citadel Station viewport
 /// module) specifies a non-Nar-Shaddaa preset (`dantooine_golden`, `telos_orbital`, `telos_polar`,
@@ -875,6 +957,7 @@ pub fn apply_sky_dome(scene: &mut Scene, res: &mut Resources, area: &Area) {
         return;
     }
     apply_room_replacements(scene);
+    fix_telos_fountain_bench_facings(scene);
     let Some(sky_dome) = area
         .lighting
         .sky_dome
@@ -1446,5 +1529,49 @@ hide_nodes = ["EHawk", "Object11"]
         guard_tweak_and_non_placeable_overrides(&mut scene, &env_keys);
         assert_eq!(scene.instances[i_rift].placed.template, "pr_dist_rift");
         assert_eq!(scene.instances[i_rift].placed.model, "plc_comppnl");
+    }
+
+    #[test]
+    fn telos_204_fountain_bench_facing_flips_only_outward_east_west_benches_idempotently() {
+        let pi = std::f32::consts::PI;
+        let half_pi = std::f32::consts::FRAC_PI_2;
+        let fountain = [-43.61f32, -51.03];
+
+        // Retail 204tel marble-fountain ring: 4 East/West benches face outward, 4 North/South face inward.
+        let ring_benches = [
+            ([-46.95, -50.43, 0.0], 0.0f32, true),       // West -> flips to PI (East, inward)
+            ([-46.91, -52.07, 0.0], 0.0f32, true),       // West -> flips to PI (East, inward)
+            ([-40.15, -50.44, 0.0], pi, true),           // East -> flips to 0 (West, inward)
+            ([-40.11, -52.07, 0.0], pi, true),           // East -> flips to 0 (West, inward)
+            ([-44.57, -48.20, 0.0], half_pi, false),     // North -> already faces South (inward)
+            ([-42.95, -48.21, 0.0], half_pi, false),     // North -> already faces South (inward)
+            ([-44.38, -54.09, 0.0], -half_pi, false),    // South -> already faces North (inward)
+            ([-42.77, -54.09, 0.0], -half_pi, false),    // South -> already faces North (inward)
+        ];
+        for (pos, retail_bearing, should_flip) in ring_benches {
+            let fixed = corrected_telos_fountain_bench_facing("204tel", "plc_bench", pos, retail_bearing);
+            assert_eq!(fixed.is_some(), should_flip, "bench at {pos:?} flip mismatch");
+            let final_yaw = fixed.unwrap_or(retail_bearing);
+            // Local seat front is `-X` -> world front is `(-cos(yaw), -sin(yaw))`.
+            let fx = -final_yaw.cos();
+            let fy = -final_yaw.sin();
+            let dx = fountain[0] - pos[0];
+            let dy = fountain[1] - pos[1];
+            let dot = (fx * dx + fy * dy) / (dx * dx + dy * dy).sqrt();
+            assert!(dot > 0.90, "bench at {pos:?} must face inward toward fountain, dot={dot:.3}");
+            // Idempotent: re-checking the corrected yaw must return None.
+            assert_eq!(
+                corrected_telos_fountain_bench_facing("204tel", "plc_bench", pos, final_yaw),
+                None,
+                "corrected bench at {pos:?} must be idempotent"
+            );
+        }
+
+        // Wall-mounted 204tel benches, non-bench props, and other modules must remain untouched.
+        assert_eq!(corrected_telos_fountain_bench_facing("204tel", "plc_bench", [-83.27, 3.07, 0.0], pi), None);
+        assert_eq!(corrected_telos_fountain_bench_facing("204tel", "plc_bench", [-68.59, 3.79, 0.0], 0.0), None);
+        assert_eq!(corrected_telos_fountain_bench_facing("204tel", "plc_chair2", [-46.95, -50.43, 0.0], 0.0), None);
+        assert_eq!(corrected_telos_fountain_bench_facing("203tel", "plc_bench", [-46.95, -50.43, 0.0], 0.0), None);
+        assert!(corrected_telos_fountain_bench_facing("221tel", "__vanilla_guard_plc_bench", [-46.95, -50.43, 0.0], 0.0).is_some());
     }
 }

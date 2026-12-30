@@ -977,6 +977,8 @@ pub fn discover_redeemed_pack(explicit: Option<&Path>) -> Option<std::path::Path
         let candidates = [
             exe_dir.join("pack").join("redeemed_anim.toml"),
             exe_dir.join("..").join("pack").join("redeemed_anim.toml"),
+            exe_dir.join("..").join("..").join("pack").join("redeemed_anim.toml"),
+            exe_dir.join("..").join("..").join("..").join("pack").join("redeemed_anim.toml"),
             exe_dir.join("redeemed_anim.toml"),
         ];
         for cand in candidates {
@@ -985,15 +987,15 @@ pub fn discover_redeemed_pack(explicit: Option<&Path>) -> Option<std::path::Path
             }
         }
     }
-    let user_pack = user_redeemed_pack_dir().join("redeemed_anim.toml");
-    if user_pack.is_file() {
-        return Some(user_pack.canonicalize().unwrap_or(user_pack));
-    }
     if let Ok(cwd) = std::env::current_dir() {
         let cwd_pack = cwd.join("pack").join("redeemed_anim.toml");
         if cwd_pack.is_file() {
             return Some(cwd_pack.canonicalize().unwrap_or(cwd_pack));
         }
+    }
+    let user_pack = user_redeemed_pack_dir().join("redeemed_anim.toml");
+    if user_pack.is_file() {
+        return Some(user_pack.canonicalize().unwrap_or(user_pack));
     }
     None
 }

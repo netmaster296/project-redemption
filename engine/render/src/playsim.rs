@@ -1339,9 +1339,14 @@ impl PlaySim {
             .instances
             .iter()
             .enumerate()
-            .filter(|(_, inst)| inst.attach.is_none() && inst.placed.kind == ObjectKind::Placeable)
+            .filter(|(_, inst)| {
+                inst.attach.is_none()
+                    && inst.placed.kind == ObjectKind::Placeable
+                    && inst.placed.object.is_some()
+            })
             .map(|(i, inst)| (i, Vec3::from(inst.placed.position)))
             .collect();
+        let mut pending_placeables: Vec<(ObjectId, Vec3, Option<String>, String)> = Vec::new();
         let Some(area) = self.runner.server.area.as_ref() else { return };
         let members: Vec<u32> = self.runner.server.party.creatures.iter().skip(1).copied().collect();
         // A party member's scene copy MUST be the one built for it (its template matches the member's tag):
@@ -1430,32 +1435,68 @@ impl PlaySim {
                     let model = tsl_world::rules::Rules::string(&self.runner.server.rules, tsl_world::rules::Table::Placeables, p.appearance as i32, "ModelName")
                         .filter(|(_, found)| *found)
                         .map(|(b, _)| String::from_utf8_lossy(&b).trim().to_ascii_lowercase());
-                    // 1. Exact ObjectId match FIRST (ignoring distance!): when save migration
-                    //    (e.g. `migrate_legacy_207tel_ring_objects`) relocates a saved placeable
-                    //    such as `pr_tel_ring_rm` (`[28.5, -10.2] -> [28.5, -2.5]`) or `pr_tel_ring_ex`,
-                    //    bind directly to its existing scene instance so `sync_custom_placeable_overrides`
-                    //    moves it cleanly instead of spawning a duplicate and leaving a ghost behind!
-                    // 2. Fallback to exact-position match (`< 0.01 m`) with model-name tiebreak.
-                    let k = free_placeables
-                        .iter()
-                        .position(|&(ia, _)| scene.instances[ia].placed.object == Some(id))
-                        .or_else(|| {
-                            free_placeables
-                                .iter()
-                                .enumerate()
-                                .filter(|&(_, &(_, q))| q.distance(at) < 0.01)
-                                .min_by(|&(_, &(ia, pa)), &(_, &(ib, pb))| {
-                                    let ma = model.as_deref().is_some_and(|m| scene.instances[ia].model.name.eq_ignore_ascii_case(m));
-                                    let mb = model.as_deref().is_some_and(|m| scene.instances[ib].model.name.eq_ignore_ascii_case(m));
-                                    mb.cmp(&ma).then_with(|| pa.distance(at).total_cmp(&pb.distance(at)))
-                                })
-                                .map(|(k, _)| k)
-                        });
-                    if let Some(k) = k {
-                        self.placeables.insert(id.0, free_placeables.remove(k).0);
-                    }
+                    let end = p.template.iter().position(|&b| b == 0).unwrap_or(p.template.len());
+                    let p_tpl = std::str::from_utf8(&p.template[..end]).unwrap_or("").trim().to_ascii_lowercase();
+                    pending_placeables.push((id, at, model, p_tpl));
                 }
                 _ => {}
+            }
+        }
+        // Two-pass placeable matching:
+        // During live module transitions (`Area::load` retail `.git` vs `server.area` loaded from
+        // `SAVEGAME.sav` / `GAMEINPROGRESS`), `scene.instances[i].placed.object` and `server.area`
+        // live in COMPLETELY SEPARATE `ObjectId` namespaces that overlap numerically! Matching by
+        // raw `ObjectId` first scrambles unrelated placeables (`plc_infoterm` -> `plc_bed1`,
+        // `plc_comppnl` -> `plc_fntnmrbl`, `plc_invis` walkway triggers -> `plc_lockerlg`).
+        //
+        // Pass 1: Match ALL unmoved placeables by exact position (`< 0.01 m`) AND compatible
+        //         `placeables.2da` `ModelName` first (tiebreaking by template, ObjectId, distance).
+        // Pass 2: For any still-unmatched placeable (e.g. legacy `207tel` save migration moving
+        //         `pr_tel_ring_rm` / `pr_tel_ring_ex` on cold save load where IDs share one space),
+        //         fall back to exact `ObjectId` ONLY when BOTH `ModelName` AND template agree!
+        let mut unmatched_placeables: Vec<(ObjectId, Vec3, Option<String>, String)> = Vec::new();
+        for (id, at, model, p_tpl) in pending_placeables {
+            let k = free_placeables
+                .iter()
+                .enumerate()
+                .filter(|&(_, &(ia, q))| {
+                    q.distance(at) < 0.01
+                        && Self::placeable_model_matches(model.as_deref(), &scene.instances[ia])
+                })
+                .min_by(|&(_, &(ia, pa)), &(_, &(ib, pb))| {
+                    let ta = !p_tpl.is_empty()
+                        && Self::strip_vanilla_guard(&scene.instances[ia].placed.template)
+                            .eq_ignore_ascii_case(&p_tpl);
+                    let tb = !p_tpl.is_empty()
+                        && Self::strip_vanilla_guard(&scene.instances[ib].placed.template)
+                            .eq_ignore_ascii_case(&p_tpl);
+                    let oa = scene.instances[ia].placed.object == Some(id);
+                    let ob = scene.instances[ib].placed.object == Some(id);
+                    tb.cmp(&ta)
+                        .then_with(|| ob.cmp(&oa))
+                        .then_with(|| pa.distance(at).total_cmp(&pb.distance(at)))
+                })
+                .map(|(k, _)| k);
+            if let Some(k) = k {
+                self.placeables.insert(id.0, free_placeables.remove(k).0);
+            } else {
+                unmatched_placeables.push((id, at, model, p_tpl));
+            }
+        }
+        for (id, _at, model, p_tpl) in unmatched_placeables {
+            let k = free_placeables.iter().position(|&(ia, _)| {
+                let inst = &scene.instances[ia];
+                if inst.placed.object != Some(id) || !Self::placeable_model_matches(model.as_deref(), inst) {
+                    return false;
+                }
+                let inst_tpl = Self::strip_vanilla_guard(&inst.placed.template);
+                let same_tpl = !p_tpl.is_empty() && inst_tpl.eq_ignore_ascii_case(&p_tpl);
+                let both_custom_pr = p_tpl.starts_with("pr_")
+                    && (inst_tpl.starts_with("pr_") || inst_tpl.starts_with("PR_"));
+                same_tpl || both_custom_pr
+            });
+            if let Some(k) = k {
+                self.placeables.insert(id.0, free_placeables.remove(k).0);
             }
         }
         // A party member the simulation placed where the scene put none: travel_to places the arriving party by the formation the
@@ -1486,17 +1527,12 @@ impl PlaySim {
         for (inst_idx, _) in free_doors {
             self.stale_scene_instances.push(inst_idx);
         }
-        // Any unmatched placeable whose server object was purged/destroyed (e.g. legacy
-        // `pr_holonet_term` or stale ring geometry absent from `area.objects`) is hidden so
-        // no ghost geometry ever duplicates or lingers in `Scene`!
+        // Any unmatched base-module placeable (`placed.object.is_some()` — synthetic `object: None`
+        // `[[room_replacements]]` props like Telos Atrium Trees / Ebon Hawk / Cantina barware never
+        // enter `free_placeables`) was destroyed or purged from `server.area` (e.g. `202tel`
+        // `forcecageblk001..003` or legacy `pr_holonet_term`), so hide it with zero ghost geometry!
         for (inst_idx, _) in free_placeables {
-            let inst = &scene.instances[inst_idx];
-            if inst.placed.object.is_none_or(|oid| area.get(oid).is_none())
-                || inst.placed.template.starts_with("pr_")
-                || inst.placed.template.starts_with("PR_")
-            {
-                self.stale_scene_instances.push(inst_idx);
-            }
+            self.stale_scene_instances.push(inst_idx);
         }
         for (inst_idx, _) in free {
             self.stale_scene_instances.push(inst_idx);
@@ -2197,6 +2233,26 @@ impl PlaySim {
         }
     }
 
+    fn strip_vanilla_guard(s: &str) -> &str {
+        let t = s.trim();
+        t.strip_prefix("__vanilla_guard_").unwrap_or(t)
+    }
+
+    fn placeable_model_matches(expected_model: Option<&str>, inst: &tsl_render::scene::Instance) -> bool {
+        let Some(expected) = expected_model.map(str::trim).filter(|s| !s.is_empty()) else {
+            return true;
+        };
+        let m_name = Self::strip_vanilla_guard(&inst.model.name);
+        if !m_name.is_empty() {
+            return m_name.eq_ignore_ascii_case(expected);
+        }
+        let p_model = Self::strip_vanilla_guard(&inst.placed.model);
+        if !p_model.is_empty() {
+            return p_model.eq_ignore_ascii_case(expected);
+        }
+        true
+    }
+
     /// Ensures custom Phase A-D placeables (e.g. `pr_tel_ring_room`, `pr_ring_screen`,
     /// `pr_holonet_kiosk`) always carry their authoritative server `template` resref on their
     /// scene instance (including under `--client messages`, where `RenderClient` populates
@@ -2210,14 +2266,27 @@ impl PlaySim {
     fn sync_custom_placeable_overrides(&self, scene: &mut Scene) {
         let Some(area) = self.runner.server.area.as_ref() else { return };
         let is_swoop_paddock = tsl_sim::phase_d::is_swoop_track_module(&self.runner.server.module.name);
+        let vanilla_only = tsl_render::planetary_lighting::vanilla_lighting_override_disabled();
         let mut bachaani_anims: Vec<(usize, &'static str)> = Vec::new();
         let mut moved_placeables: Vec<(usize, Vec3, f32)> = Vec::new();
         for (&id, &instance) in &self.placeables {
             let Some(Thing::Placeable(p)) = area.get(ObjectId(id)) else { continue };
             let Some(inst) = scene.instances.get_mut(instance) else { continue };
+            let expected_model = tsl_world::rules::Rules::string(
+                &self.runner.server.rules,
+                tsl_world::rules::Table::Placeables,
+                p.appearance as i32,
+                "ModelName",
+            )
+            .filter(|(_, found)| *found)
+            .map(|(b, _)| String::from_utf8_lossy(&b).trim().to_ascii_lowercase());
+            if !Self::placeable_model_matches(expected_model.as_deref(), inst) {
+                continue;
+            }
             let end = p.template.iter().position(|&b| b == 0).unwrap_or(p.template.len());
             if let Ok(tpl) = std::str::from_utf8(&p.template[..end])
                 && !tpl.is_empty()
+                && !inst.placed.template.starts_with("__vanilla_guard_")
                 && !inst.placed.template.eq_ignore_ascii_case(tpl)
             {
                 inst.placed.template = tpl.to_string();
@@ -2262,13 +2331,31 @@ impl PlaySim {
             }
             let server_pos = Vec3::from(p.object.position());
             let server_facing = f32::from_bits(p.bearing);
+            let mdl_for_bench = if !inst.model.name.is_empty() {
+                inst.model.name.as_str()
+            } else {
+                inst.placed.model.as_str()
+            };
+            let corrected_bench = (!vanilla_only)
+                .then(|| {
+                    tsl_render::env_overhaul::corrected_telos_fountain_bench_facing(
+                        &self.runner.server.module.name,
+                        mdl_for_bench,
+                        server_pos.to_array(),
+                        server_facing,
+                    )
+                })
+                .flatten();
+            let effective_facing = corrected_bench.unwrap_or(server_facing);
             let pos_diff_sq = (Vec3::from(inst.placed.position) - server_pos).length_squared();
-            let yaw_diff = ((inst.placed.facing - server_facing + std::f32::consts::PI)
+            let yaw_diff = ((inst.placed.facing - effective_facing + std::f32::consts::PI)
                 .rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI)
                 .abs();
-            if pos_diff_sq > 1e-4 || (is_always_visible_prop && yaw_diff > 1e-3) {
-                moved_placeables.push((instance, server_pos, server_facing));
+            if pos_diff_sq > 1e-4
+                || ((is_always_visible_prop || corrected_bench.is_some()) && yaw_diff > 1e-3)
+            {
+                moved_placeables.push((instance, server_pos, effective_facing));
             }
         }
         for (instance, server_pos, server_facing) in moved_placeables {
@@ -6076,6 +6163,309 @@ mod tests {
                 sim19.sync_area_placeables(&mut scene19);
                 sim19.frame(1.0 / 30.0, &mut scene19);
                 verify_zero_ghosts(&scene19, "Path C (Real user save 000020 - Game19)");
+            }
+        }
+    }
+
+    #[test]
+    fn placeable_model_guard_and_strip_vanilla_guard_work_offline() {
+        assert_eq!(PlaySim::strip_vanilla_guard("plc_infoterm"), "plc_infoterm");
+        assert_eq!(PlaySim::strip_vanilla_guard("__vanilla_guard_plc_comppnl"), "plc_comppnl");
+        assert_eq!(PlaySim::strip_vanilla_guard("  __vanilla_guard_PLC_Bench  "), "PLC_Bench");
+
+        let mk_inst = |mdl_name: &str, placed_mdl: &str| {
+            let mut sc = Scene::blank();
+            let ascii = format!(
+                "newmodel {mdl_name}\nbeginmodelgeom {mdl_name}\nnode dummy {mdl_name}\nparent NULL\nendnode\nendmodelgeom {mdl_name}\ndonemodel {mdl_name}\n"
+            );
+            let model = std::rc::Rc::new(tsl_formats::mdl::Model::parse_ascii(ascii.as_bytes()).expect("mdl"));
+            let placed = tsl_render::area::Placed {
+                kind: ObjectKind::Placeable,
+                object: Some(ObjectId(1)),
+                model: placed_mdl.to_string(),
+                position: [0.0; 3],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                weapons: Vec::new(),
+                client: None,
+                template: placed_mdl.to_string(),
+            };
+            let idx = sc.add_instance_for_test(model, placed, None, false);
+            sc.instances.remove(idx)
+        };
+
+        let bed = mk_inst("PLC_Bed1", "PLC_Bed1");
+        let locker = mk_inst("PLC_LockerLg", "PLC_LockerLg");
+        let guarded_comp = mk_inst("__vanilla_guard_plc_comppnl", "__vanilla_guard_plc_comppnl");
+        let bench = mk_inst("PLC_Bench", "PLC_Bench");
+        let fountain = mk_inst("PLC_FntnMrbl", "PLC_FntnMrbl");
+
+        assert!(PlaySim::placeable_model_matches(Some("plc_bed1"), &bed));
+        assert!(!PlaySim::placeable_model_matches(Some("plc_infoterm"), &bed));
+        assert!(!PlaySim::placeable_model_matches(Some("plc_invis"), &locker));
+        assert!(!PlaySim::placeable_model_matches(Some("plc_comppnl"), &fountain));
+        assert!(!PlaySim::placeable_model_matches(Some("plc_armoire"), &bench));
+        assert!(PlaySim::placeable_model_matches(Some("plc_comppnl"), &guarded_comp));
+        assert!(!PlaySim::placeable_model_matches(Some("plc_bed1"), &guarded_comp));
+        assert!(PlaySim::placeable_model_matches(None, &bed));
+    }
+
+    /// Regression test for live Telos placeable scrambling (`207tel -> 202tel -> 204tel` in
+    /// `ClientMode::Match` with `RedeemedCombat=0`), the `202tel` random walkway locker bug
+    /// (`PLC_LockerLg` colliding with `PLC_Invis` walkway triggers when `ObjectId`s shift across
+    /// `Area::load` vs `SAVEGAME.sav`), synthetic `object: None` `[[room_replacements]]` retention
+    /// (Telos Atrium Trees), and the `204tel` marble-fountain inward-facing bench contract.
+    #[test]
+    fn telos_multi_module_match_transition_never_scrambles_placeables_or_hides_room_replacements() {
+        let Some(game) = install() else { return };
+
+        let assert_zero_placeable_scrambling = |sim: &PlaySim, scene: &Scene, label: &str| {
+            let area = sim.runner.server.area.as_ref().expect("sim area");
+            assert!(!sim.placeables.is_empty(), "{label}: expected bound placeables");
+            for (&pid, &inst_idx) in &sim.placeables {
+                let Some(Thing::Placeable(p)) = area.get(ObjectId(pid)) else {
+                    continue;
+                };
+                let inst = &scene.instances[inst_idx];
+                let expected_model = tsl_world::rules::Rules::string(
+                    &sim.runner.server.rules,
+                    tsl_world::rules::Table::Placeables,
+                    p.appearance as i32,
+                    "ModelName",
+                )
+                .filter(|(_, found)| *found)
+                .map(|(b, _)| String::from_utf8_lossy(&b).trim().to_ascii_lowercase());
+                assert!(
+                    PlaySim::placeable_model_matches(expected_model.as_deref(), inst),
+                    "{label}: placeable {pid:#x} (tag='{}', expected model={expected_model:?}) bound to mismatched scene model '{}' (placed.model='{}')",
+                    String::from_utf8_lossy(&p.object.tag),
+                    inst.model.name,
+                    inst.placed.model,
+                );
+                let dist = Vec3::from(inst.placed.position).distance(Vec3::from(p.object.position()));
+                assert!(
+                    dist < 0.05,
+                    "{label}: placeable {pid:#x} (tag='{}', model={expected_model:?}) displaced by {dist:.2}m (scene={:?}, server={:?})",
+                    String::from_utf8_lossy(&p.object.tag),
+                    inst.placed.position,
+                    p.object.position(),
+                );
+            }
+        };
+
+        // 1. Live multi-module transition: 207tel -> 202tel -> 204tel in Match mode (RedeemedCombat=0).
+        let mut res207 = Resources::new(&game, Some("207tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res207");
+        let area207 = Area::load(&mut res207, "207tel", true).expect("area207");
+        let scene207 = Scene::build(&mut res207, &area207, 0.0);
+        let mut sim = PlaySim::new_with_client(&game, None, "207tel", &scene207, None, false).expect("sim 207tel");
+        sim.runner.server.classic_vanilla_only = true; // matches RedeemedCombat=0
+
+        // Transition 207tel -> 202tel
+        let mut res202 = Resources::new(&game, Some("202tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res202");
+        let area202 = Area::load(&mut res202, "202tel", true).expect("area202");
+        let mut scene202 = Scene::build(&mut res202, &area202, 0.0);
+        sim.enter_at("202tel", b"", &scene202, None).expect("enter 202tel");
+        sim.frame(1.0 / 30.0, &mut scene202);
+        assert_zero_placeable_scrambling(&sim, &scene202, "207tel->202tel");
+
+        // Adversarial shifted-ObjectId + destroyed forcecageblk001..003 test on 202tel (exact 000001 - AUTOSAVE failure mode):
+        // Remove the 3 destroyed TSF force-cage blocks from server.area and shift every scene placeable's
+        // `placed.object` ID by +3 so PLC_LockerLg numerically collides with PLC_Invis walkway triggers
+        // (`(4.34, -39.09)`) and PLC_FcCage2 numerically collides with `info_term` (`(8.54, -36.41)`).
+        let destroyed_ids: Vec<ObjectId> = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .list
+            .iter()
+            .copied()
+            .filter(|&oid| match sim.runner.server.area.as_ref().unwrap().get(oid) {
+                Some(Thing::Placeable(p)) => {
+                    let end = p.template.iter().position(|&b| b == 0).unwrap_or(p.template.len());
+                    std::str::from_utf8(&p.template[..end])
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .starts_with("forcecageblk")
+                }
+                _ => false,
+            })
+            .collect();
+        assert_eq!(destroyed_ids.len(), 3, "202tel must contain the 3 retail forcecageblk placeables");
+        let destroyed_scene_idxs: Vec<usize> = destroyed_ids
+            .iter()
+            .filter_map(|oid| sim.placeables.get(&oid.0).copied())
+            .collect();
+        if let Some(area) = sim.runner.server.area.as_mut() {
+            for oid in &destroyed_ids {
+                area.list.retain(|&id| id != *oid);
+                area.objects.remove(oid);
+            }
+        }
+        // Deliberately poison every scene placeable's `placed.object` to collide with unrelated server IDs!
+        let server_plc_ids: Vec<ObjectId> = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .list
+            .iter()
+            .copied()
+            .filter(|&oid| matches!(sim.runner.server.area.as_ref().unwrap().get(oid), Some(Thing::Placeable(_))))
+            .collect();
+        let mut poison_cursor = 0usize;
+        for inst in &mut scene202.instances {
+            if inst.attach.is_none() && inst.placed.kind == ObjectKind::Placeable && inst.placed.object.is_some() {
+                let shifted = server_plc_ids[(poison_cursor + 7) % server_plc_ids.len()];
+                inst.placed.object = Some(shifted);
+                poison_cursor += 1;
+            }
+        }
+        sim.rematch(&scene202, None);
+        sim.sync_area_placeables(&mut scene202);
+        sim.frame(1.0 / 30.0, &mut scene202);
+        assert_zero_placeable_scrambling(&sim, &scene202, "202tel poisoned shifted-ObjectId rematch");
+        // All 3 destroyed forcecageblk001..003 scene instances must be hidden cleanly!
+        for idx in destroyed_scene_idxs {
+            assert!(
+                scene202.instances[idx].hidden,
+                "destroyed 202tel forcecageblk scene instance {idx} must be hidden"
+            );
+        }
+        // Zero visible lockers in the Entertainment Module walkway (X > -15.0)!
+        for inst in &scene202.instances {
+            if !inst.hidden
+                && inst.attach.is_none()
+                && inst.placed.kind == ObjectKind::Placeable
+                && PlaySim::strip_vanilla_guard(&inst.model.name).eq_ignore_ascii_case("plc_lockerlg")
+            {
+                assert!(
+                    inst.placed.position[0] < -15.0,
+                    "202tel PLC_LockerLg leaked into walkway at {:?}",
+                    inst.placed.position
+                );
+            }
+        }
+
+        // Transition 202tel -> 204tel with a synthetic `object: None` room-replacement atrium tree!
+        let mut res204 = Resources::new(&game, Some("204tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res204");
+        let area204 = Area::load(&mut res204, "204tel", true).expect("area204");
+        let mut scene204 = Scene::build(&mut res204, &area204, 0.0);
+        let tree_placed = tsl_render::area::Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "pr_tel_atrium_tree_a".to_string(),
+            position: [51.97, -1.14, 0.0],
+            facing: 0.5,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            weapons: Vec::new(),
+            client: None,
+            template: "pr_tel_atrium_tree_a".to_string(),
+        };
+        let tree_ascii = "newmodel pr_tel_atrium_tree_a\nbeginmodelgeom pr_tel_atrium_tree_a\nnode dummy pr_tel_atrium_tree_a\nparent NULL\nendnode\nendmodelgeom pr_tel_atrium_tree_a\ndonemodel pr_tel_atrium_tree_a\n";
+        let tree_mdl = std::rc::Rc::new(tsl_formats::mdl::Model::parse_ascii(tree_ascii.as_bytes()).expect("tree mdl"));
+        let tree_inst = scene204.add_instance_for_test(tree_mdl, tree_placed, None, false);
+        sim.enter_at("204tel", b"", &scene204, None).expect("enter 204tel");
+        sim.frame(1.0 / 30.0, &mut scene204);
+        assert_zero_placeable_scrambling(&sim, &scene204, "202tel->204tel");
+        assert!(
+            !scene204.instances[tree_inst].hidden,
+            "synthetic object:None [[room_replacements]] pr_tel_atrium_tree_a MUST stay visible in Match mode!"
+        );
+
+        // Verify all 8 benches around the 204tel marble fountain (-43.61, -51.03) face INWARD!
+        let mut fountain_benches = 0usize;
+        let mut wall_benches = 0usize;
+        for inst in &scene204.instances {
+            if inst.hidden
+                || inst.attach.is_some()
+                || inst.placed.kind != ObjectKind::Placeable
+                || !PlaySim::strip_vanilla_guard(&inst.model.name).eq_ignore_ascii_case("plc_bench")
+            {
+                continue;
+            }
+            let dx = -43.61 - inst.placed.position[0];
+            let dy = -51.03 - inst.placed.position[1];
+            let dist = (dx * dx + dy * dy).sqrt();
+            if (2.0..=5.0).contains(&dist) {
+                fountain_benches += 1;
+                let fx = -inst.placed.facing.cos();
+                let fy = -inst.placed.facing.sin();
+                let dot = (fx * dx + fy * dy) / dist;
+                assert!(
+                    dot > 0.90,
+                    "204tel marble fountain bench at {:?} must face inward (dot={dot:.3}, facing={:.2})",
+                    inst.placed.position,
+                    inst.placed.facing
+                );
+            } else {
+                wall_benches += 1;
+            }
+        }
+        assert_eq!(fountain_benches, 8, "204tel must have 8 inward-facing marble fountain benches");
+        assert!(wall_benches >= 10, "204tel must preserve its wall-mounted benches (got {wall_benches})");
+
+        // 2. Real read-only user save `000001 - AUTOSAVE` live transitions (`203tel -> 202tel -> 204tel`)
+        //    if present under `%LOCALAPPDATA%\ProjectRedemption\saves` (strictly read-only: never writes).
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let autosave = std::path::PathBuf::from(local)
+                .join("ProjectRedemption")
+                .join("saves")
+                .join("000001 - AUTOSAVE");
+            if autosave.is_dir()
+                && let Ok(save) = tsl_formats::save::Save::open(&autosave)
+                && let Some(info) = save.info.as_ref()
+            {
+                let start_mod = info.last_module.to_ascii_lowercase();
+                if start_mod.ends_with("tel") {
+                    let mut res_s = Resources::new(&game, Some(&start_mod), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res_s");
+                    res_s.mount_save(&save);
+                    let mut area_s = Area::load(&mut res_s, &start_mod, false).expect("area_s");
+                    let spawn_s = crate::load_save_objects(&mut res_s, &mut area_s, &save).expect("load_save_objects").expect("spawn_s");
+                    let mut scene_s = Scene::build(&mut res_s, &area_s, 0.0);
+                    let play_s = crate::play(&mut res_s, &mut area_s, &mut scene_s, spawn_s, crate::ini_camera(&game)).expect("play_s");
+                    let mut sim_s = PlaySim::new_with_client(&game, Some(&autosave), &start_mod, &scene_s, play_s.instance, false).expect("sim_s");
+                    sim_s.runner.server.classic_vanilla_only = true; // matches RedeemedCombat=0
+
+                    // Live transition from saved module -> 202tel (loads saved 202tel.sav against retail 202tel.git Scene!)
+                    let mut r202 = Resources::new(&game, Some("202tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("r202");
+                    let a202 = Area::load(&mut r202, "202tel", true).expect("a202");
+                    let mut sc202 = Scene::build(&mut r202, &a202, 0.0);
+                    sim_s.enter_at("202tel", b"", &sc202, None).expect("autosave enter 202tel");
+                    sim_s.frame(1.0 / 30.0, &mut sc202);
+                    assert_zero_placeable_scrambling(&sim_s, &sc202, "AUTOSAVE->202tel");
+                    for inst in &sc202.instances {
+                        if !inst.hidden
+                            && inst.attach.is_none()
+                            && inst.placed.kind == ObjectKind::Placeable
+                            && PlaySim::strip_vanilla_guard(&inst.model.name).eq_ignore_ascii_case("plc_lockerlg")
+                        {
+                            assert!(
+                                inst.placed.position[0] < -15.0,
+                                "AUTOSAVE->202tel: PLC_LockerLg leaked into walkway at {:?}",
+                                inst.placed.position
+                            );
+                        }
+                    }
+
+                    // Live transition -> 204tel (loads saved 204tel.sav against retail 204tel.git Scene!)
+                    let mut r204 = Resources::new(&game, Some("204tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("r204");
+                    let a204 = Area::load(&mut r204, "204tel", true).expect("a204");
+                    let mut sc204 = Scene::build(&mut r204, &a204, 0.0);
+                    sim_s.enter_at("204tel", b"", &sc204, None).expect("autosave enter 204tel");
+                    sim_s.frame(1.0 / 30.0, &mut sc204);
+                    assert_zero_placeable_scrambling(&sim_s, &sc204, "AUTOSAVE->204tel");
+                }
             }
         }
     }
