@@ -3720,7 +3720,7 @@ mod tests {
             build_epiphany_dlg(EpiphanySource::KreiaDialecticOfScars, &stats),
         ];
 
-        // Forbidden clichés & late-game spoilers checked across EVERY authored line!
+        // Forbidden cliches & late-game spoilers checked across EVERY authored line!
         let forbidden = [
             "beep",
             "boop",
@@ -3748,7 +3748,7 @@ mod tests {
                 );
                 let lower = text.to_ascii_lowercase();
                 for bad in forbidden {
-                    assert!(!lower.contains(bad), "forbidden cliché/spoiler '{bad}' in: {text}");
+                    assert!(!lower.contains(bad), "forbidden cliche/spoiler '{bad}' in: {text}");
                 }
             }
         }
@@ -3765,7 +3765,7 @@ mod tests {
             assert!(title.is_ascii() && body.is_ascii());
             let lower = body.to_ascii_lowercase();
             for bad in forbidden {
-                assert!(!lower.contains(bad), "forbidden cliché/spoiler '{bad}' in journal {s}");
+                assert!(!lower.contains(bad), "forbidden cliche/spoiler '{bad}' in journal {s}");
             }
         }
     }

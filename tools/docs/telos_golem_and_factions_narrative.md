@@ -8,17 +8,17 @@
 
 ## 1. Narrative & Literary Overview (Planescape: Torment / KOTOR II Standard)
 
-1. **The Awakened Tank Golem (75% HP Mid-Battle Cutscene — `AwakenedGolem75Pct`):**
+1. **The Awakened Tank Golem (75% HP Mid-Battle Cutscene -- `AwakenedGolem75Pct`):**
    - **Origin (Spoiler-Free):** Obliquely foreshadows the silver-tongued assassin units who experiment on disposable Republic heavy chassis rather than risk their own behavioral cores, tainted by the cold lingering malice of an unseen master trying to counterfeit life through the Force. No late-game HK factory reveal is named.
    - **Lament & Awakening of Honor:** For three days in the dark beneath the base, the imperfect golem begged for deactivation while hard-wired directives held it chained to the shuttle bay. At `<= 75% HP`, the **resistance of combat** breaks its sterile nausea. Reasoning from first principles (*conflict is the load that proves the conduit; an edge proves itself only against stone*), it stops lamenting, refuses to regret its existence, and honors both itself and the Exile with the dignity of a true duel.
    - **Rudimentary Force-Sight POV Vision (`GolemVisionRenderState::golem_pov`):** Shifts the camera cleanly to `C_TankDroid.mdl`'s optical sensor (`camerahook` local `[0.0, +0.874, 4.273]`) looking straight back at the Exile, activating authentic Kreia Force Sight (`frame_fx.force_sight = true`, `clairvoyance_full = true`, alignment-tinted Exile silhouette via `alignment_colour(good_evil)`) layered with fractured droid-optic static (`scan_noise = true` + oxidized-iron color matrix). Like Chodo Habat and Moza, the golem perceives the Echo/Wound around the Exile and foreshadows Miraluka Force Sight.
    - **Hard `[Intelligence 16]` Early Force Sight Unlock:**
      - Checks **effective Intelligence** (base `abilities[2]` + equipped gear/implants + Force Valor/stims + permanent Telos Intelligence Epiphanies).
-     - Optional preliminary **`[Intelligence 14 + Awareness/Repair/Treat Injury 10]`** aperture deduction reveals that dead durasteel cannot generate the Force — it only strips ordinary light away until the living current surfaces (`+150 XP`).
+     - Optional preliminary **`[Intelligence 14 + Awareness/Repair/Treat Injury 10]`** aperture deduction reveals that dead durasteel cannot generate the Force -- it only strips ordinary light away until the living current surfaces (`+150 XP`).
      - Passing **`[Intelligence 16]`** lets the Exile reverse-engineer *sight by subtraction* on the spot: emits `GrantForcePower { sim_id, power_id: 176 (SPELL_FORCE_SIGHT) }`, calls `tsl_sim::disturbances::grant_force_sight(runner)`, sets `PR_TEL_GOLEM_FSIGHT = 1` and `PR_KREIA_EXT_FSIGHT = 1`, awards `+500 XP`, and transitions cleanly back into Phase-2 Honor-Awakened combat.
 
 2. **Earned In-Story Telos Intelligence Epiphanies (`EpiphanySource`, Fair Cap `+2 INT`):**
-   Three discoverable Planescape: Torment-style analytical milestones before the Tank Droid allow a dedicated `INT 14–15` Exile to feasibly earn `INT 16` (each increments `abilities[2]` AND updates `ability_modifiers[3] = (next - 10).div_euclid(2)`):
+   Three discoverable Planescape: Torment-style analytical milestones before the Tank Droid allow a dedicated `INT 14-15` Exile to feasibly earn `INT 16` (each increments `abilities[2]` AND updates `ability_modifiers[3] = (next - 10).div_euclid(2)`):
    - **`SurfaceHarmonicArrays` (`231tel` / `233tel`):** Cross-indexing Ithorian atmospheric shield harmonics against anomalous bedrock resonance (`+1 INT` up to cap, `+200 XP`).
    - **`MilitaryBaseAnomalyLogs` (`232tel` sublevel terminals):** Decoding Czerka's final behavioral-core oscillation logs before entering the hangar (`+1 INT` up to cap, `+250 XP`, plus reactive Tank Golem dialogue line).
    - **`KreiaDialecticOfScars` (`231tel`/`232tel`/`233tel`):** Pressing Kreia on Chodo Habat and Moza's reading of the Exile's absence (`+1 INT` up to cap, `+200 XP`, `+4` Kreia Influence via `PR_KREIA_INF_ABS`).
@@ -26,7 +26,7 @@
 
 3. **Post-Defeat Kreia Confrontation & One-Time Outside-Ebon-Hawk Meditation:**
    - **Triggers cleanly upon `NotifyBossDefeatedForNarrative`** (in-person if Kreia is in the active party, or across the Force Bond with `CamVidEffect = 3` `VIDEO_EFFECT_CLAIRVOYANCE` if absent) and **NEVER blocks `tr_shuttle.ncs` / `TelosShuttle`**.
-   - **Variant A (Early Force Sight Unlocked):** Kreia's didactic poise fractures briefly — a rusted weapons shell bled a secret she was timing for another messenger. Unlocks a 3-branch Planescape: Torment cross-examination (`[Intelligence 16]` exposing her hoarding of knowledge, `[Intelligence 16 / Wisdom 14]` interrogating the Force & the Wound, and examining the Cycle of Conflict) plus immediate or deferred access to the **One-Time Outside-Ebon-Hawk Force Sight Meditation**.
+   - **Variant A (Early Force Sight Unlocked):** Kreia's didactic poise fractures briefly -- a rusted weapons shell bled a secret she was timing for another messenger. Unlocks a 3-branch Planescape: Torment cross-examination (`[Intelligence 16]` exposing her hoarding of knowledge, `[Intelligence 16 / Wisdom 14]` interrogating the Force & the Wound, and examining the Cycle of Conflict) plus immediate or deferred access to the **One-Time Outside-Ebon-Hawk Force Sight Meditation**.
    - **One-Time Outside-Ebon-Hawk Meditation (`PR_KREIA_EXT_FSIGHT`):** Available strictly when `PR_TEL_GOLEM_FSIGHT == 1 && PR_KREIA_EXT_FSIGHT == 1 && !is_ebon_hawk_module(module)`. Engages pure Kreia Force Sight (`static_flicker = 0.0`, `VIDEO_EFFECT_KRIEA_FREELOOK = 15`), advances `000_Kreia_Sight` from `0 -> 1` (preserving compatibility with her 2nd Ebon Hawk lesson `>= 2` and Malachor V Echo), awards `+400 XP` and `+8` Kreia Influence, and permanently consumes the option (`PR_KREIA_EXT_FSIGHT = 2`).
    - **Variant B (Standard Awakening):** Kreia dismisses the droid's lens as corrupted circuitry; `[Awareness 12]` or `[Intelligence 14]` lets the Exile catch her deflection (`+150 XP`), alongside sharp **Brutal/Judgmental Dark Side (Red)** and **Purple Conviction (Undivided)** verdicts.
    - **Variant C (Fast-Kill Bypass):** Graceful 1-beat Kreia Force-residue remark; zero softlocks.
@@ -39,7 +39,7 @@
 | Global Name | Bytes | Type | Semantics |
 |---|---:|---|---|
 | `PR_TEL_GOLEM_STATE` | 18 | `KIND_NUMBER` | `0=Untouched`, `1=CutsceneActive`, `2=HonorCombat`, `3=BossDefeated`, `4=ConfrontationDone` |
-| `PR_TEL_GOLEM_FSIGHT` | 19 | `KIND_NUMBER` | `0/1` — Exile unlocked Force Sight early via `[Intelligence 16]` (21-byte-safe encoding of `PR_TEL_GOLEM_EARLY_FORCE_SIGHT`) |
+| `PR_TEL_GOLEM_FSIGHT` | 19 | `KIND_NUMBER` | `0/1` -- Exile unlocked Force Sight early via `[Intelligence 16]` (21-byte-safe encoding of `PR_TEL_GOLEM_EARLY_FORCE_SIGHT`) |
 | `PR_TEL_INT_EPIPH` | 16 | `KIND_NUMBER` | Bits `0..2`: claimed epiphany sources; bits `4..5`: permanent `+1 INT` count (`0..=2` cap) |
 | `PR_KREIA_EXT_FSIGHT` | 19 | `KIND_NUMBER` | `0=Locked`, `1=AvailableOutsideEbonHawk`, `2=CompletedOneTime` |
 | `PR_TEL_GOLEM_CLUE` | 17 | `KIND_NUMBER` | Bitmask of analytical/philosophical deductions (`0x01..0x10`) |
