@@ -21,42 +21,45 @@
 //!   repulsorlift engine loops (`mgs_engine_03l`) with distance attenuation & Doppler pass-by
 //!   pitch shift, firing sweeping telegraphed 6-bolt twin red laser bursts from the exact physical
 //!   cannon muzzles of `pr_tel_surf_swoop.glb` (`(±0.46, -2.38, 0.42)`).
-//! - **Combat Reactivity, Force Push Dismount & Fiery Crash-Slide Explosions:** Taking blaster,
-//!   lightsaber, or Force damage plays metallic impact sparks/SFX and wobbles the bike. Force
-//!   Push/Wave, Stun/Knockdown, or crossing the dismount HP threshold cleanly knocks the rider
-//!   onto the nearest valid walkmesh point (`CreatureDismounted`) to continue ground combat while
-//!   the riderless swoop spins out into a fiery crash-slide explosion. Destroying the swoop or
-//!   killing the rider triggers a dramatic fiery crash-slide detonation and emits `CreatureKilled`
-//!   at a valid walkmesh location for 100% quest-safe `tsl-sim` death sync (ZERO softlocks).
+//! - **Combat Reactivity, Parryable Ram Passes, Bike Explosion Throw & Timed `[Y] FINISHER!`:**
+//!   - Taking blaster, lightsaber, or Force damage plays metallic impact sparks/SFX and wobbles the bike.
+//!   - Mounted swoops periodically dive into a telegraphed **Ram Charge** (`active_ram_telegraphs()`
+//!     flashes `PARRY [LT]!` ~`0.45 s` before collision). A **Standard Parry** deflects the bike off-line
+//!     with chip damage (`STANDARD_PARRY_BIKE_DAMAGE`); a **Perfect Parry** (`on_ram_parry(..., true, ...)`)
+//!     shears straight through the hull (`PERFECT_PARRY_BIKE_DAMAGE`), **instantly blowing up the speeder**!
+//!   - Whenever a swoop blows up (via Perfect Parry OR concentrated fire/Force damage while the rider still
+//!     lives), it erupts in a fiery detonation (`v_drdexpld_01` + fireball/sparks/smoke) and **throws the
+//!     mercenary prone onto a valid walkmesh point** (`CreatureThrownProne`) for a tight `2.60 s` window
+//!     exposing **`[Y] FINISHER!`** (`active_finisher_prompt(exile_pos)`).
+//!   - Pressing `[Y]` in range during `Prone` (`try_execute_ground_finisher(...)`) lunges into a lethal
+//!     saber coup de grâce (`cb_ls_hithard1` + `CreatureExecuted`). **THE INSTANT `prone_remaining_s` hits
+//!     `0.0` and `GettingUp` (`getupdead`) begins, `active_finisher_prompt(...)` IMMEDIATELY returns `None`!**
+//!   - Force Push/Wave, Stun/Knockdown, or low-HP heavy hits cleanly knock the rider onto valid walkmesh
+//!     (`CreatureDismounted`). All kills sync 1:1 with `tsl-sim` (ZERO softlocks).
 //!
-//! ## Minimal Integrator Wiring (8–10 lines across `lib.rs` / `playsim.rs` / `redeemed_playtest.rs`)
+//! ## Minimal Integrator Wiring (`telos_runtime.rs` / `redeemed_playtest.rs`)
 //!
-//! 1. `engine/render/src/lib.rs`:
+//! 1. `engine/render/src/lib.rs`: `pub mod swoop_driveby;`
+//! 2. `pack/env_models.toml` (`[models]`): `pr_tel_surf_swoop = "models/pr_tel_surf_swoop.glb"`
+//! 3. Area enter/leave: `swoop_driveby.init_for_module(&module_name, &mut scene);` / `shutdown(&mut scene);`
+//! 4. Per-frame update & parry/finisher wiring (`telos_runtime.rs` + `redeemed_playtest.rs`):
 //!    ```ignore
-//!    pub mod swoop_driveby;
-//!    ```
-//! 2. `pack/env_models.toml` (under `[models]`):
-//!    ```toml
-//!    pr_tel_surf_swoop = "models/pr_tel_surf_swoop.glb"
-//!    ```
-//! 3. Module load (`PlayUi::enter` / `PlaySim` area init):
-//!    ```ignore
-//!    swoop_driveby.init_for_module(&module_name, &mut scene);
-//!    ```
-//! 4. Per-frame update (`PlayUi::frame` / `RedeemedPlaytest::post_play_frame`):
-//!    ```ignore
+//!    // Populate ctx.player_guard_active / player_perfect_parry_active / player_evading from RedeemedPlaytest!
 //!    swoop_driveby.update(dt, &ctx, &mut scene, walkmesh.as_ref());
 //!    swoop_driveby.render(&mut scene);
-//!    for w in swoop_driveby.drain_water_ripples() {
-//!        tsl_render::telos_surface::push_swoop_wake(w.world_xy, w.time_s, w.strength, w.radius_m);
+//!    // HUD PARRY flash when any ram telegraph has `t.parry_window_open == true`:
+//!    let ram_telegraphs = swoop_driveby.active_ram_telegraphs();
+//!    // Explicit manual parry trigger (or drain auto-resolved `drain_ram_parry_outcomes()`):
+//!    if let Some(outcome) = swoop_driveby.on_ram_parry(bike_idx, is_perfect, exile_pos, &mut scene, wm) {
+//!        // trigger hitstop (outcome.hitstop_ms), slowmo (outcome.slowmo_s), camera shake, sparks!
 //!    }
-//!    for ev in swoop_driveby.drain_sim_events() { /* sync pos / dismount / kill_sim_creature */ }
-//!    for hit in swoop_driveby.drain_party_hits() { /* apply fair damage / saber deflection */ }
-//!    ```
-//! 5. Combat hooks (`RedeemedPlaytest` damage & Force Push/Wave handlers):
-//!    ```ignore
-//!    swoop_driveby.on_creature_damaged(sim_id, dmg, attacker_pos, new_hp, max_hp, &mut scene, wm);
-//!    swoop_driveby.on_force_push(player_pos, forward, radius, cone_cos, strength, &mut scene, wm);
+//!    // HUD `[Y] FINISHER!` world-projected prompt (immediately `None` once rider starts getting up!):
+//!    let finisher_prompt = swoop_driveby.active_finisher_prompt(exile_pos);
+//!    // On Heavy/[Y] press while prompt is `Some(p) if p.in_range`:
+//!    if let Some(exec) = swoop_driveby.try_execute_ground_finisher(exile_pos, &mut scene) {
+//!        // snap/lunge Exile to exec.exile_lunge_pos facing exec.exile_facing + hitstop + finisher anim!
+//!    }
+//!    for ev in swoop_driveby.drain_sim_events() { /* CreatureThrownProne / CreatureGettingUp / CreatureExecuted / ... */ }
 //!    ```
 
 use std::collections::{HashMap, HashSet};
@@ -104,6 +107,49 @@ pub const REMOUNT_COOLDOWN_S: f32 = 12.0;
 /// Maximum mount interaction radius when `telos_merc_ai` or camp-engagement mounts a parked bike.
 pub const MOUNT_CLAIM_RADIUS_M: f32 = 14.5;
 
+/// Readable parry telegraph window before swoop ram collision (seconds).
+pub const SWOOP_RAM_TELEGRAPH_S: f32 = 0.45;
+
+/// High-speed banking dive speed during a swoop ram pass (m/s).
+pub const SWOOP_RAM_CHARGE_SPEED_MPS: f32 = 20.5;
+
+/// Contact radius for an unparried ram impact against the Exile (metres).
+pub const SWOOP_RAM_HIT_RADIUS_M: f32 = 2.35;
+
+/// Generous parry deflection contact radius when the Exile guards/parries a charging swoop (metres).
+pub const SWOOP_RAM_PARRY_CHECK_RADIUS_M: f32 = 3.50;
+
+/// Cooldown between ram passes per swoop bike (seconds).
+pub const SWOOP_RAM_COOLDOWN_S: f32 = 7.5;
+
+/// Raw damage dealt by an unparried, unevaded swoop ram impact.
+pub const SWOOP_RAM_UNPARRIED_DAMAGE: i32 = 26;
+
+/// Vehicle hull damage dealt by a Standard Guard/Block deflection of a ram pass.
+pub const STANDARD_PARRY_BIKE_DAMAGE: i32 = 22;
+
+/// Vehicle hull damage dealt by a Perfect Parry against a charging swoop ram (100% lethal -> explodes speeder!).
+pub const PERFECT_PARRY_BIKE_DAMAGE: i32 = DEFAULT_SWOOP_BIKE_HP;
+
+/// Tight vulnerable prone duration after a mercenary is thrown from an exploding swoop (seconds).
+/// The instant this reaches `0.0` and `GettingUp` begins, the `[Y] FINISHER!` prompt vanishes!
+pub const SWOOP_THROWN_PRONE_WINDOW_S: f32 = 2.60;
+
+/// Duration of the `getupdead` recovery animation after `Prone` expires (seconds).
+pub const SWOOP_GETUP_ANIM_S: f32 = 0.95;
+
+/// Immediate melee execution reach for a grounded `[Y] FINISHER!` (metres).
+pub const SWOOP_FINISHER_RANGE_M: f32 = 3.20;
+
+/// Extended sprint-lunge execution reach for a grounded `[Y] FINISHER!` (metres).
+pub const SWOOP_FINISHER_LUNGE_RANGE_M: f32 = 4.50;
+
+/// Maximum distance at which the world-space `[Y] FINISHER!` marker displays over a prone rider (metres).
+pub const SWOOP_FINISHER_PROMPT_VISIBLE_RANGE_M: f32 = 16.0;
+
+/// Canonical HUD prompt text for executing a thrown-prone swoop mercenary.
+pub const SWOOP_FINISHER_PROMPT_LABEL: &str = "[Y] FINISHER!";
+
 /// Exact local-space anchor offsets on `pr_tel_surf_swoop.glb` (`+Z` up, `-Y` forward, `+X` right).
 pub const SWOOP_SADDLE_LOCAL: Vec3 = Vec3::new(0.0, 0.34, 0.58);
 pub const SWOOP_HANDLEBAR_LEFT_LOCAL: Vec3 = Vec3::new(-0.34, -0.15, 0.98);
@@ -128,7 +174,7 @@ const SWOOP_SFX_GROUP: u8 = 14;
 const SWOOP_BOLT_GROUP: u8 = 15;
 const LASER_BOLT_POOL_LEN: usize = 18;
 const TELEGRAPH_GLOW_POOL_LEN: usize = MAX_ACTIVE_SWOOPS * 2;
-const MAX_PARTICLES_PER_EMITTER: usize = 160;
+const MAX_PARTICLES_PER_EMITTER: usize = 320;
 
 /// Verified retail KOTOR II audio resrefs (`sounds.bif` via `chitin.key`).
 const SFX_SWOOP_ENGINE_LOOP: &str = "mgs_engine_03l";
@@ -137,6 +183,10 @@ const SFX_SWOOP_LASER_SHOT: &str = "cb_sh_hvybl1";
 const SFX_SWOOP_LASER_HIT: &str = "cb_ht_blastmetal";
 const SFX_SWOOP_FORCE_PUSH: &str = "v_imp_frcpush";
 const SFX_SWOOP_EXPLOSION: &str = "v_drdexpld_01";
+const SFX_SWOOP_RAM_BOOST: &str = "mgs_accelpad";
+const SFX_SWOOP_PARRY_CLASH: &str = "cb_ls_clash1";
+const SFX_SWOOP_PARRY_CRUNCH: &str = "bf_large_metal";
+const SFX_SWOOP_FINISHER_EXEC: &str = "cb_ls_hithard1";
 
 /// `231tel` rock/boulder obstacle exclusion cylinders `(cx, cy, radius_with_margin)` from `@scout` #23.
 const OBSTACLE_CYLINDERS_231TEL: [(f32, f32, f32); 3] = [
@@ -325,6 +375,107 @@ pub struct SwoopUpdateContext {
     /// When `true`, `telos_merc_ai` is handling opportunistic sprint-to-mount decisions;
     /// camp-engagement auto-mount still acts as fallback if no bikes are claimed after combat starts.
     pub external_mount_ai_active: bool,
+    /// True while the Exile is actively holding Guard / Block (`RedeemedPlaytest::guard_active`).
+    pub player_guard_active: bool,
+    /// True while the Exile is inside the timed Perfect Parry window (`guard_press_age_s <= parry_window_s`).
+    pub player_perfect_parry_active: bool,
+    /// True while the Exile has active Evade / Dodge i-frames (`is_player_invulnerable`).
+    pub player_evading: bool,
+}
+
+/// Live HUD/gameplay telegraph emitted while a mounted swoop is diving into a parryable ram charge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwoopRamTelegraph {
+    pub bike_index: usize,
+    pub rider_sim_id: u32,
+    pub bike_pos: Vec3,
+    pub time_to_impact_s: f32,
+    pub ram_dir: Vec3,
+    /// True during the readable ~`0.45 s` pre-collision window when HUD flashes `PARRY [LT]!`.
+    pub parry_window_open: bool,
+}
+
+/// Immediate combat feedback returned from `on_ram_parry(...)` (or drained via `drain_ram_parry_outcomes`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwoopRamParryOutcome {
+    pub bike_index: usize,
+    pub rider_sim_id: u32,
+    pub is_perfect_parry: bool,
+    pub bike_damage: i32,
+    pub bike_destroyed: bool,
+    /// World point of blade-vs-durasteel deflection clash (for HUD spark burst & popup).
+    pub clash_pos: Vec3,
+    /// Recommended hitstop freeze duration in milliseconds (`95 ms` perfect / `45 ms` standard).
+    pub hitstop_ms: u32,
+    /// Recommended camera shake impulse intensity (`0.0..=1.0`).
+    pub camera_shake: f32,
+    /// Recommended focus slow-mo pulse duration (`0.24 s` on Perfect Parry, matching `RedeemedPlaytest`).
+    pub slowmo_s: f32,
+    /// When the bike exploded and threw the rider prone, the walkmesh-valid downed rider position.
+    pub thrown_rider_pos: Option<Vec3>,
+}
+
+/// Recovery state of a mercenary violently thrown from an exploding swoop bike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroundedRiderState {
+    /// Sprawled prone on valid walkmesh ground — vulnerable to `[Y] FINISHER!` execution.
+    Prone,
+    /// Started rising (`getupdead`) — `[Y] FINISHER!` prompt is IMMEDIATELY gone!
+    GettingUp,
+}
+
+/// Live downed mercenary tracked for the timed `[Y] FINISHER!` follow-up execution window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundedFinisherTarget {
+    pub sim_id: u32,
+    pub creature_inst: usize,
+    pub pos: Vec3,
+    pub facing: f32,
+    pub prone_remaining_s: f32,
+    pub prone_total_s: f32,
+    pub getup_remaining_s: f32,
+    pub state: GroundedRiderState,
+}
+
+/// Live HUD prompt for executing a downed swoop rider with `[Y] FINISHER!`.
+/// Strictly returns `None` from `active_finisher_prompt(...)` the instant `GettingUp` begins!
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwoopFinisherPrompt {
+    pub sim_id: u32,
+    pub creature_inst: usize,
+    /// World-space anchor floating cleanly above the prone mercenary for HUD projection.
+    pub world_anchor: Vec3,
+    pub rider_pos: Vec3,
+    /// Horizontal distance from the Exile to the prone mercenary (metres).
+    pub distance_m: f32,
+    /// True when the Exile is close enough to execute (`<= SWOOP_FINISHER_LUNGE_RANGE_M`).
+    pub in_range: bool,
+    /// True when executing requires a forward lunge step (`> SWOOP_FINISHER_RANGE_M`).
+    pub requires_lunge: bool,
+    /// Remaining seconds before the rider starts getting up and cancels the finisher window.
+    pub remaining_s: f32,
+    /// Normalized remaining timer fraction (`0.0..=1.0`).
+    pub remaining_frac: f32,
+    /// Canonical HUD label (`"[Y] FINISHER!"`).
+    pub label: &'static str,
+}
+
+/// Immediate lunge, hitstop, and execution feedback returned by `try_execute_ground_finisher(...)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwoopFinisherExecution {
+    pub sim_id: u32,
+    pub creature_inst: usize,
+    pub target_pos: Vec3,
+    /// Clean standing lunge position for the Exile (~`1.05 m` from `target_pos`).
+    pub exile_lunge_pos: Vec3,
+    /// Facing yaw (radians) orienting the Exile directly onto the prone mercenary.
+    pub exile_facing: f32,
+    /// Recommended hitstop freeze duration in milliseconds (`110 ms`).
+    pub hitstop_ms: u32,
+    /// Recommended camera shake intensity (`0.85`).
+    pub camera_shake: f32,
+    /// Recommended focus slow-mo pulse duration (`0.18 s`).
+    pub slowmo_s: f32,
 }
 
 /// Result returned from `on_creature_damaged(...)` so combat HUD / hitstop can react immediately.
@@ -375,6 +526,32 @@ pub enum SwoopSimSyncEvent {
         creature_inst: usize,
         death_pos: Vec3,
         caused_by_crash: bool,
+    },
+    /// Swoop bike exploded while the rider survived — rider was violently thrown prone onto valid
+    /// walkmesh ground (`land_pos`) for `prone_duration_s` seconds, opening `[Y] FINISHER!`.
+    /// Caller should place rider at `land_pos`, clamp any blast damage so HP stays `>= 1`, and keep
+    /// them sprawled prone until `CreatureGettingUp` or `CreatureExecuted` fires!
+    CreatureThrownProne {
+        sim_id: u32,
+        creature_inst: usize,
+        land_pos: Vec3,
+        facing: f32,
+        prone_duration_s: f32,
+        nonlethal_blast_damage: i32,
+    },
+    /// Thrown-prone mercenary started getting up (`getupdead`) — `[Y] FINISHER!` window is OVER and
+    /// the mercenary resumes normal ground combat!
+    CreatureGettingUp {
+        sim_id: u32,
+        creature_inst: usize,
+        pos: Vec3,
+    },
+    /// Exile executed the downed mercenary via `[Y] FINISHER!` before they could get up.
+    /// Caller MUST apply lethal `kill_sim_creature(sim_id)` at `pos` for 100% quest safety!
+    CreatureExecuted {
+        sim_id: u32,
+        creature_inst: usize,
+        pos: Vec3,
     },
 }
 
@@ -819,6 +996,17 @@ enum SwoopPhase {
         sweep_sign: f32,
         total_shots: u8,
     },
+    RamCharge {
+        elapsed_s: f32,
+        telegraph_s: f32,
+        target_sim_id: u32,
+        charge_origin: Vec3,
+        charge_dir: Vec2,
+        target_pos: Vec3,
+        charge_dist_traveled: f32,
+        max_charge_dist: f32,
+        impact_resolved: bool,
+    },
     CrashSlide {
         vel: Vec3,
         spin_rate: f32,
@@ -865,6 +1053,7 @@ struct ActiveSwoopRider {
     rider_max_hp: i32,
     phase: SwoopPhase,
     fire_cooldown_s: f32,
+    ram_cooldown_s: f32,
     plume_accum_s: f32,
     wake_accum_s: f32,
     thruster_accum_s: f32,
@@ -969,6 +1158,9 @@ pub struct SwoopDrivebyState {
     water_wakes: Vec<SwoopWaterWake>,
     party_hits: Vec<SwoopPartyHit>,
     sim_events: Vec<SwoopSimSyncEvent>,
+    ram_parry_outcomes: Vec<SwoopRamParryOutcome>,
+    /// Thrown-prone mercenaries vulnerable to timed `[Y] FINISHER!` until `GettingUp` begins.
+    grounded_targets: Vec<GroundedFinisherTarget>,
     /// Deterministic PRNG state for particle jitter & burst spread (zero external deps).
     rng_state: u32,
     /// Timer gating fallback camp-engagement auto-mount when combat starts.
@@ -1026,6 +1218,8 @@ impl SwoopDrivebyState {
             water_wakes: Vec::new(),
             party_hits: Vec::new(),
             sim_events: Vec::new(),
+            ram_parry_outcomes: Vec::new(),
+            grounded_targets: Vec::new(),
             rng_state: 0x2317_E105,
             camp_engage_timer_s: 0.0,
         }
@@ -1065,6 +1259,8 @@ impl SwoopDrivebyState {
         self.water_wakes.clear();
         self.party_hits.clear();
         self.sim_events.clear();
+        self.ram_parry_outcomes.clear();
+        self.grounded_targets.clear();
         self.camp_engage_timer_s = 0.0;
         self.clock_s = 0.0;
 
@@ -1157,6 +1353,8 @@ impl SwoopDrivebyState {
                 scene.set_external_control(ri, false);
             }
         }
+        self.grounded_targets.clear();
+        self.ram_parry_outcomes.clear();
         self.enabled = false;
     }
 
@@ -1202,6 +1400,23 @@ impl SwoopDrivebyState {
             .collect()
     }
 
+    /// Returns the world position of the nearest active airborne mounted swoop bike to `from`.
+    pub fn nearest_mounted_swoop_pos(&self, from: Vec3) -> Option<Vec3> {
+        self.riders
+            .iter()
+            .filter(|r| {
+                !r.rider_resolved
+                    && !matches!(r.phase, SwoopPhase::CrashSlide { .. } | SwoopPhase::Wrecked { .. })
+            })
+            .map(|r| r.pos)
+            .min_by(|a, b| a.distance_squared(from).total_cmp(&b.distance_squared(from)))
+    }
+
+    /// Returns `true` while `sim_id` is actively sprawled prone or getting up after a swoop explosion.
+    pub fn is_creature_grounded_finisher_target(&self, sim_id: u32) -> bool {
+        self.grounded_targets.iter().any(|t| t.sim_id == sim_id)
+    }
+
     /// Number of currently airborne / launching / strafing swoop bikes.
     pub fn active_mounted_count(&self) -> usize {
         self.riders
@@ -1233,6 +1448,7 @@ impl SwoopDrivebyState {
         }
         if self.killed_sim_ids.contains(&sim_id)
             || self.is_creature_mounted(sim_id)
+            || self.is_creature_grounded_finisher_target(sim_id)
             || self.dismount_cooldowns.get(&sim_id).copied().unwrap_or(0.0) > 0.0
             || self.active_mounted_count() >= MAX_ACTIVE_SWOOPS
         {
@@ -1313,6 +1529,7 @@ impl SwoopDrivebyState {
                 target_s,
             },
             fire_cooldown_s: 1.35 + (slot_id as f32) * 0.55,
+            ram_cooldown_s: 2.20 + (slot_id as f32) * 2.80,
             plume_accum_s: 0.0,
             wake_accum_s: 0.0,
             thruster_accum_s: 0.0,
@@ -1413,7 +1630,7 @@ impl SwoopDrivebyState {
                 });
             if any_merc_engaged {
                 self.camp_engage_timer_s += dt;
-                let auto_delay = if ctx.external_mount_ai_active { 3.0 } else { 0.45 };
+                let auto_delay = if ctx.external_mount_ai_active { 1.4 } else { 0.45 };
                 if self.camp_engage_timer_s >= auto_delay
                     && self.active_mounted_count() < MAX_ACTIVE_SWOOPS
                 {
@@ -1422,21 +1639,40 @@ impl SwoopDrivebyState {
             }
         }
 
-        // 4. Advance every active swoop bike (Launch -> StrafeOrbit / TurnaroundLoop / TelegraphingStrafe / CrashSlide)
+        // 4. Advance every active swoop bike (Launch -> StrafeOrbit / TurnaroundLoop / TelegraphingStrafe / RamCharge / CrashSlide)
         let party_list = &ctx.party;
         let listener = ctx.listener_pos;
         let clock_s = self.clock_s;
         let water_z = self.water_level_z;
+        let player_guard = ctx.player_guard_active;
+        let player_perfect_parry = ctx.player_perfect_parry_active;
+        let player_evading = ctx.player_evading;
 
         let n_riders = self.riders.len();
         for idx in 0..n_riders {
-            self.step_single_rider(idx, dt, party_centroid, party_list, listener, clock_s, water_z, scene, walkmesh);
+            self.step_single_rider(
+                idx,
+                dt,
+                party_centroid,
+                party_list,
+                listener,
+                clock_s,
+                water_z,
+                player_guard,
+                player_perfect_parry,
+                player_evading,
+                scene,
+                walkmesh,
+            );
         }
 
-        // 5. Advance twin red laser bolts & resolve fair party hits
+        // 5. Advance thrown-prone grounded finisher timers (`Prone` -> `GettingUp` -> cleared!)
+        self.step_grounded_finisher_targets(dt, &creature_map, scene);
+
+        // 6. Advance twin red laser bolts & resolve fair party hits
         self.step_laser_bolts(dt, party_list, walkmesh);
 
-        // 6. Step all live 3D particles & dynamic light pulses
+        // 7. Step all live 3D particles & dynamic light pulses
         step_particle_vec(&mut self.sand_particles, dt);
         step_particle_vec(&mut self.water_particles, dt);
         step_particle_vec(&mut self.turf_particles, dt);
@@ -1513,22 +1749,33 @@ impl SwoopDrivebyState {
                 scene.set_instance_world_rigid(ri, rider_world, q_rider);
             }
 
-            // Telegraph muzzle charge glow orbs right on the twin physical laser cannon tips!
-            if let SwoopPhase::TelegraphingStrafe { elapsed_s, telegraph_s, .. } = r.phase {
-                let pulse = 0.75 + 0.25 * (self.clock_s * 34.0).sin();
-                let show_glow = elapsed_s < telegraph_s + 0.22;
-                if show_glow {
-                    for muzzle_local in [SWOOP_CANNON_LEFT_LOCAL, SWOOP_CANNON_RIGHT_LOCAL] {
-                        if let Some(&g_inst) = self.telegraph_pool_insts.get(glow_cursor)
-                            && g_inst < scene.instances.len()
-                        {
-                            let mp = r.pos + bike_rot * muzzle_local;
-                            scene.instances[g_inst].hidden = false;
-                            scene.instances[g_inst].scale = 0.85 + 0.45 * pulse;
-                            scene.set_instance_world_rigid(g_inst, mp, bike_rot);
-                        }
-                        glow_cursor += 1;
+            // Telegraph muzzle/headlight charge glow orbs on twin forward cannon tips
+            // (pulsing crimson during laser strafe telegraph, blazing amber-gold during parryable RamCharge!)
+            let show_glow = match r.phase {
+                SwoopPhase::TelegraphingStrafe { elapsed_s, telegraph_s, .. } => {
+                    elapsed_s < telegraph_s + 0.22
+                }
+                SwoopPhase::RamCharge { impact_resolved, .. } => !impact_resolved,
+                _ => false,
+            };
+            if show_glow {
+                let is_ram = matches!(r.phase, SwoopPhase::RamCharge { .. });
+                let freq = if is_ram { 46.0 } else { 34.0 };
+                let pulse = 0.75 + 0.25 * (self.clock_s * freq).sin();
+                for muzzle_local in [SWOOP_CANNON_LEFT_LOCAL, SWOOP_CANNON_RIGHT_LOCAL] {
+                    if let Some(&g_inst) = self.telegraph_pool_insts.get(glow_cursor)
+                        && g_inst < scene.instances.len()
+                    {
+                        let mp = r.pos + bike_rot * muzzle_local;
+                        scene.instances[g_inst].hidden = false;
+                        scene.instances[g_inst].scale = if is_ram {
+                            1.30 + 0.55 * pulse
+                        } else {
+                            0.85 + 0.45 * pulse
+                        };
+                        scene.set_instance_world_rigid(g_inst, mp, bike_rot);
                     }
+                    glow_cursor += 1;
                 }
             }
         }
@@ -1636,13 +1883,27 @@ impl SwoopDrivebyState {
         r.wobble_roll_vel += side_sign * (4.2 + (eff_dmg as f32 * 0.14).min(3.5));
         r.wobble_pitch_vel += 2.2;
 
-        // 1. Fatal rider hit OR swoop hull destroyed -> dramatic fiery crash-slide explosion!
-        if new_hp <= 0 || r.bike_hp <= 0 {
+        // 1. Fatal rider hit -> crash-slide detonation + quest-safe CreatureKilled!
+        if new_hp <= 0 {
             self.trigger_rider_crash(idx, sim_id, true, scene, walkmesh);
             return SwoopHitResponse::CrashDestroyed;
         }
 
-        // 2. Rider crossed dismount HP threshold on a heavy hit -> clean dismount onto walkmesh!
+        // 2. Swoop hull destroyed while rider still lives -> fiery bike explosion + rider thrown PRONE
+        //    onto valid walkmesh ground, opening the timed `[Y] FINISHER!` execution window!
+        if r.bike_hp <= 0 {
+            let _ = self.explode_bike_and_throw_rider_prone(
+                idx,
+                sim_id,
+                hit_dir * 3.6,
+                None,
+                scene,
+                walkmesh,
+            );
+            return SwoopHitResponse::CrashDestroyed;
+        }
+
+        // 3. Rider crossed dismount HP threshold on a heavy hit -> clean dismount onto walkmesh!
         let hp_frac = (new_hp as f32) / (max_hp.max(1) as f32);
         if hp_frac <= DISMOUNT_HP_FRACTION && eff_dmg >= DISMOUNT_HEAVY_HIT_MIN {
             self.dismount_rider(idx, sim_id, hit_dir * 4.0, 1.5, true, scene, walkmesh);
@@ -1726,6 +1987,339 @@ impl SwoopDrivebyState {
         };
         self.dismount_rider(idx, sim_id, Vec3::ZERO, stun_duration_s.max(1.2), true, scene, walkmesh);
         true
+    }
+
+    // ------------------------------------------------------------------------
+    // Parryable Ram Passes, Bike Explosion Throw & Timed `[Y] FINISHER!` API
+    // ------------------------------------------------------------------------
+
+    /// Explicitly initiates a telegraphed parryable ram pass for mounted bike `bike_index` toward `target_pos`.
+    /// Also triggered organically during `StrafeOrbit` once `ram_cooldown_s` elapses.
+    pub fn trigger_ram_pass(
+        &mut self,
+        bike_index: usize,
+        target_sim_id: u32,
+        target_pos: Vec3,
+    ) -> bool {
+        let Some(idx) = self.riders.iter().position(|r| {
+            r.bike_index == bike_index
+                && !r.rider_resolved
+                && matches!(
+                    r.phase,
+                    SwoopPhase::StrafeOrbit
+                        | SwoopPhase::TurnaroundLoop { .. }
+                        | SwoopPhase::TelegraphingStrafe { .. }
+                        | SwoopPhase::Launching { .. }
+                )
+        }) else {
+            return false;
+        };
+        self.begin_ram_charge(idx, target_sim_id, target_pos);
+        true
+    }
+
+    /// Returns every active incoming swoop ram telegraph sorted by soonest impact so the HUD
+    /// can flash `PARRY [LT]!` cleanly ~`0.45 s` before collision.
+    pub fn active_ram_telegraphs(&self) -> Vec<SwoopRamTelegraph> {
+        let mut out = Vec::new();
+        for r in &self.riders {
+            if r.rider_resolved {
+                continue;
+            }
+            let Some(rider_sim_id) = r.rider_sim_id else {
+                continue;
+            };
+            if let SwoopPhase::RamCharge {
+                elapsed_s,
+                telegraph_s,
+                charge_dir,
+                target_pos,
+                impact_resolved,
+                ..
+            } = r.phase
+            {
+                if impact_resolved {
+                    continue;
+                }
+                let dist_xy = (target_pos.truncate() - r.pos.truncate()).length();
+                let rem_telegraph = (telegraph_s - elapsed_s).max(0.0);
+                let travel_time =
+                    (dist_xy - SWOOP_RAM_HIT_RADIUS_M).max(0.0) / SWOOP_RAM_CHARGE_SPEED_MPS;
+                let time_to_impact_s = rem_telegraph + travel_time;
+                // Parry prompt window opens during the telegraph spool-up OR final ~0.45 s before impact!
+                let parry_window_open =
+                    time_to_impact_s <= SWOOP_RAM_TELEGRAPH_S + 0.05 || elapsed_s < telegraph_s;
+                out.push(SwoopRamTelegraph {
+                    bike_index: r.bike_index,
+                    rider_sim_id,
+                    bike_pos: r.pos,
+                    time_to_impact_s,
+                    ram_dir: Vec3::new(charge_dir.x, charge_dir.y, 0.0),
+                    parry_window_open,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.time_to_impact_s.total_cmp(&b.time_to_impact_s));
+        out
+    }
+
+    /// Resolves a player Parry / Guard deflection against a charging swoop ram!
+    ///
+    /// - **Standard Parry (`is_perfect_parry == false`):** Deflects the ram cleanly, kicks the
+    ///   swoop off-line with bright clash sparks and reduced hull chip damage (`STANDARD_PARRY_BIKE_DAMAGE`).
+    ///   If the bike was already battered down to `<= 0` hull HP, it still explodes and throws the rider prone!
+    /// - **Perfect Parry (`is_perfect_parry == true`):** Massive saber-vs-durasteel spark burst,
+    ///   `95 ms` hitstop impulse, `0.24 s` focus slow-mo, heavy camera shake, verified retail
+    ///   `cb_ls_clash1` + `bf_large_metal` + `mgs_bike_dmg` SFX, and **`PERFECT_PARRY_BIKE_DAMAGE`**
+    ///   (instantly blowing up the speeder and throwing the mercenary prone onto valid walkmesh for `[Y] FINISHER!`!).
+    pub fn on_ram_parry(
+        &mut self,
+        bike_index: usize,
+        is_perfect_parry: bool,
+        exile_pos: Vec3,
+        scene: &mut Scene,
+        walkmesh: Option<&tsl_walkmesh::Area>,
+    ) -> Option<SwoopRamParryOutcome> {
+        let idx = self.riders.iter().position(|r| {
+            r.bike_index == bike_index
+                && !r.rider_resolved
+                && matches!(r.phase, SwoopPhase::RamCharge { impact_resolved: false, .. })
+        })?;
+
+        let (rider_sim_id, bike_pos, charge_dir, elapsed_s, telegraph_s) = {
+            let r = &self.riders[idx];
+            let sid = r.rider_sim_id?;
+            let SwoopPhase::RamCharge {
+                elapsed_s,
+                telegraph_s,
+                charge_dir,
+                ..
+            } = r.phase
+            else {
+                return None;
+            };
+            (sid, r.pos, charge_dir, elapsed_s, telegraph_s)
+        };
+
+        // Ensure the charging bike is actually threatening / inside parryable approach range
+        let dist_xy = (exile_pos.truncate() - bike_pos.truncate()).length();
+        let rem_tele = (telegraph_s - elapsed_s).max(0.0);
+        let tti = rem_tele + (dist_xy - SWOOP_RAM_HIT_RADIUS_M).max(0.0) / SWOOP_RAM_CHARGE_SPEED_MPS;
+        if dist_xy > 12.0 && tti > SWOOP_RAM_TELEGRAPH_S + 0.25 {
+            return None;
+        }
+
+        let clash_pos = exile_pos.lerp(bike_pos, 0.45) + Vec3::Z * 0.95;
+        let away_dir = (bike_pos - exile_pos).normalize_or(Vec3::new(charge_dir.x, charge_dir.y, 0.0));
+        let bike_damage = if is_perfect_parry {
+            PERFECT_PARRY_BIKE_DAMAGE
+        } else {
+            STANDARD_PARRY_BIKE_DAMAGE
+        };
+
+        // Mark ram impact resolved so it cannot double-trigger on the Exile
+        if let SwoopPhase::RamCharge { impact_resolved, .. } = &mut self.riders[idx].phase {
+            *impact_resolved = true;
+        }
+
+        // Massive saber-vs-durasteel deflection sparks, light flash & verified retail clash SFX!
+        self.spawn_impact_sparks(clash_pos, away_dir, if is_perfect_parry { 36 } else { 18 });
+        self.push_light_pulse(
+            clash_pos,
+            if is_perfect_parry {
+                Vec3::new(0.45, 0.92, 1.0)
+            } else {
+                Vec3::new(1.0, 0.78, 0.30)
+            },
+            if is_perfect_parry { 11.5 } else { 6.5 },
+            if is_perfect_parry { 0.38 } else { 0.20 },
+        );
+        sound_calls::push(Call::OneShot {
+            sound: SFX_SWOOP_PARRY_CLASH.to_string(),
+            at: clash_pos.to_array(),
+            group: SWOOP_SFX_GROUP,
+            pitch: if is_perfect_parry { 1.08 } else { 0.96 },
+        });
+        sound_calls::push(Call::OneShot {
+            sound: SFX_SWOOP_HIT.to_string(),
+            at: bike_pos.to_array(),
+            group: SWOOP_SFX_GROUP,
+            pitch: if is_perfect_parry { 0.88 } else { 1.04 },
+        });
+        if is_perfect_parry {
+            sound_calls::push(Call::OneShot {
+                sound: SFX_SWOOP_PARRY_CRUNCH.to_string(),
+                at: clash_pos.to_array(),
+                group: SWOOP_SFX_GROUP,
+                pitch: 0.95,
+            });
+        }
+
+        self.riders[idx].bike_hp = (self.riders[idx].bike_hp - bike_damage).max(0);
+        let bike_destroyed = self.riders[idx].bike_hp <= 0;
+
+        if bike_destroyed {
+            // Speeder blows up immediately & throws the mercenary prone onto valid walkmesh near the Exile!
+            let throw_dir = Vec3::new(charge_dir.x, charge_dir.y, 0.0).normalize_or(away_dir);
+            let land_pos = self.explode_bike_and_throw_rider_prone(
+                idx,
+                rider_sim_id,
+                throw_dir * 3.4,
+                Some(exile_pos),
+                scene,
+                walkmesh,
+            );
+            Some(SwoopRamParryOutcome {
+                bike_index,
+                rider_sim_id,
+                is_perfect_parry,
+                bike_damage,
+                bike_destroyed: true,
+                clash_pos,
+                hitstop_ms: if is_perfect_parry { 95 } else { 60 },
+                camera_shake: if is_perfect_parry { 0.92 } else { 0.62 },
+                slowmo_s: if is_perfect_parry { 0.24 } else { 0.0 },
+                thrown_rider_pos: Some(land_pos),
+            })
+        } else {
+            // Standard Parry / Block: kick swoop off-line with heavy wobble & resume orbit
+            let deflect_sign = if self.next_rand01() < 0.5 { 1.0 } else { -1.0 };
+            let r = &mut self.riders[idx];
+            r.yaw += deflect_sign * 0.58;
+            r.wobble_roll_vel += deflect_sign * 7.5;
+            r.wobble_pitch_vel += 3.2;
+            r.ram_cooldown_s = SWOOP_RAM_COOLDOWN_S;
+            r.fire_cooldown_s = 1.65;
+            r.phase = SwoopPhase::StrafeOrbit;
+
+            Some(SwoopRamParryOutcome {
+                bike_index,
+                rider_sim_id,
+                is_perfect_parry: false,
+                bike_damage,
+                bike_destroyed: false,
+                clash_pos,
+                hitstop_ms: 45,
+                camera_shake: 0.42,
+                slowmo_s: 0.0,
+                thrown_rider_pos: None,
+            })
+        }
+    }
+
+    /// Returns the active `[Y] FINISHER!` prompt for the closest thrown-prone mercenary.
+    ///
+    /// **Strict Cutoff Rule:** THE INSTANT `prone_remaining_s` hits `0.0` and the rider transitions
+    /// to `GroundedRiderState::GettingUp`, this method IMMEDIATELY returns `None`!
+    pub fn active_finisher_prompt(&self, exile_pos: Vec3) -> Option<SwoopFinisherPrompt> {
+        self.grounded_targets
+            .iter()
+            .filter(|t| t.state == GroundedRiderState::Prone && t.prone_remaining_s > 0.0)
+            .filter_map(|t| {
+                let dist = (t.pos.truncate() - exile_pos.truncate()).length();
+                if dist > SWOOP_FINISHER_PROMPT_VISIBLE_RANGE_M {
+                    return None;
+                }
+                let in_range = dist <= SWOOP_FINISHER_LUNGE_RANGE_M;
+                let requires_lunge = dist > SWOOP_FINISHER_RANGE_M && in_range;
+                let remaining_frac =
+                    (t.prone_remaining_s / t.prone_total_s.max(0.01)).clamp(0.0, 1.0);
+                Some(SwoopFinisherPrompt {
+                    sim_id: t.sim_id,
+                    creature_inst: t.creature_inst,
+                    world_anchor: t.pos + Vec3::Z * 1.15,
+                    rider_pos: t.pos,
+                    distance_m: dist,
+                    in_range,
+                    requires_lunge,
+                    remaining_s: t.prone_remaining_s,
+                    remaining_frac,
+                    label: SWOOP_FINISHER_PROMPT_LABEL,
+                })
+            })
+            .min_by(|a, b| a.distance_m.total_cmp(&b.distance_m))
+    }
+
+    /// Attempts to execute a downed swoop mercenary when the Exile presses `[Y]` (Heavy / Finisher).
+    ///
+    /// Succeeds ONLY while a thrown mercenary is strictly in `GroundedRiderState::Prone`
+    /// (`prone_remaining_s > 0.0`) and within `SWOOP_FINISHER_LUNGE_RANGE_M` (`4.5 m`).
+    /// Plays lethal execution sparks, flash light, and verified retail `cb_ls_hithard1` + `cb_ls_clash1`
+    /// SFX, sets the target's death pose, and emits `SwoopSimSyncEvent::CreatureExecuted`!
+    pub fn try_execute_ground_finisher(
+        &mut self,
+        exile_pos: Vec3,
+        scene: &mut Scene,
+    ) -> Option<SwoopFinisherExecution> {
+        let best_idx = self
+            .grounded_targets
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.state == GroundedRiderState::Prone && t.prone_remaining_s > 0.0)
+            .filter_map(|(i, t)| {
+                let d = (t.pos.truncate() - exile_pos.truncate()).length();
+                (d <= SWOOP_FINISHER_LUNGE_RANGE_M).then_some((i, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)?;
+
+        let target = self.grounded_targets.remove(best_idx);
+        self.killed_sim_ids.insert(target.sim_id);
+
+        let to_exile_xy = (exile_pos.truncate() - target.pos.truncate()).normalize_or(Vec2::Y);
+        let exile_lunge_xy = target.pos.truncate() + to_exile_xy * 1.05;
+        let exile_lunge_pos = Vec3::new(exile_lunge_xy.x, exile_lunge_xy.y, target.pos.z);
+        let to_target = target.pos.truncate() - exile_lunge_xy;
+        let exile_facing = to_target.y.atan2(to_target.x);
+
+        // Visceral lethal coup-de-grâce saber flash, spark shower & verified retail impact SFX!
+        let impact_pt = target.pos + Vec3::Z * 0.45;
+        self.spawn_impact_sparks(impact_pt, Vec3::Z, 28);
+        self.push_light_pulse(impact_pt + Vec3::Z * 0.35, Vec3::new(1.0, 0.35, 0.16), 9.0, 0.34);
+        sound_calls::push(Call::OneShot {
+            sound: SFX_SWOOP_FINISHER_EXEC.to_string(),
+            at: impact_pt.to_array(),
+            group: SWOOP_SFX_GROUP,
+            pitch: 0.96,
+        });
+        sound_calls::push(Call::OneShot {
+            sound: SFX_SWOOP_PARRY_CLASH.to_string(),
+            at: impact_pt.to_array(),
+            group: SWOOP_SFX_GROUP,
+            pitch: 1.12,
+        });
+
+        if target.creature_inst < scene.instances.len() {
+            scene.set_external_control(target.creature_inst, false);
+            let _ = scene.set_animation(target.creature_inst, &["dead", "dead1"]);
+        }
+
+        self.sim_events.push(SwoopSimSyncEvent::CreatureExecuted {
+            sim_id: target.sim_id,
+            creature_inst: target.creature_inst,
+            pos: target.pos,
+        });
+
+        Some(SwoopFinisherExecution {
+            sim_id: target.sim_id,
+            creature_inst: target.creature_inst,
+            target_pos: target.pos,
+            exile_lunge_pos,
+            exile_facing,
+            hitstop_ms: 110,
+            camera_shake: 0.85,
+            slowmo_s: 0.18,
+        })
+    }
+
+    /// Read-only view of all currently tracked thrown-prone / getting-up finisher targets.
+    pub fn grounded_finisher_targets(&self) -> &[GroundedFinisherTarget] {
+        &self.grounded_targets
+    }
+
+    /// Drains any ram parry outcomes automatically resolved inside `update(...)` via `SwoopUpdateContext` flags.
+    pub fn drain_ram_parry_outcomes(&mut self) -> Vec<SwoopRamParryOutcome> {
+        std::mem::take(&mut self.ram_parry_outcomes)
     }
 
     // ------------------------------------------------------------------------
@@ -1832,6 +2426,7 @@ impl SwoopDrivebyState {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn step_single_rider(
         &mut self,
         idx: usize,
@@ -1841,6 +2436,9 @@ impl SwoopDrivebyState {
         listener_pos: Vec3,
         clock_s: f32,
         water_z: f32,
+        player_guard: bool,
+        player_perfect_parry: bool,
+        player_evading: bool,
         scene: &mut Scene,
         walkmesh: Option<&tsl_walkmesh::Area>,
     ) {
@@ -1925,6 +2523,22 @@ impl SwoopDrivebyState {
                 self.step_airborne_strafe(idx, dt, party_centroid, party, listener_pos, clock_s, water_z, walkmesh);
             }
 
+            SwoopPhase::RamCharge { .. } => {
+                self.step_ram_charge(
+                    idx,
+                    dt,
+                    party,
+                    listener_pos,
+                    clock_s,
+                    water_z,
+                    player_guard,
+                    player_perfect_parry,
+                    player_evading,
+                    scene,
+                    walkmesh,
+                );
+            }
+
             SwoopPhase::CrashSlide {
                 mut vel,
                 spin_rate,
@@ -1969,6 +2583,8 @@ impl SwoopDrivebyState {
 
                 if !exploded && elapsed_s >= slide_duration_s {
                     self.detonate_swoop_explosion(idx, next, rider_died_in_crash, scene, walkmesh);
+                } else if exploded && elapsed_s >= slide_duration_s {
+                    self.riders[idx].phase = SwoopPhase::Wrecked { smolder_s: 3.5 };
                 } else {
                     self.riders[idx].phase = SwoopPhase::CrashSlide {
                         vel,
@@ -2098,46 +2714,80 @@ impl SwoopDrivebyState {
         r.last_surface_plume = surf_kind;
         r.last_surface_z = surf_z;
         r.fire_cooldown_s = (r.fire_cooldown_s - dt).max(0.0);
+        r.ram_cooldown_s = (r.ram_cooldown_s - dt).max(0.0);
 
-        // Phase transitions: StrafeOrbit <-> TurnaroundLoop <-> TelegraphingStrafe (twin red laser bursts!)
+        // Phase transitions: StrafeOrbit <-> RamCharge <-> TurnaroundLoop <-> TelegraphingStrafe
         let cur_phase = r.phase.clone();
+        let ram_ready = r.ram_cooldown_s <= 0.0;
+        let fire_ready = r.fire_cooldown_s <= 0.0;
         match cur_phase {
             SwoopPhase::StrafeOrbit => {
-                // Check forward gimbal strafe firing arc (`6..38 m`, forward cone >= 0.20)
                 let bike_fwd = Vec2::new(next_yaw.cos(), next_yaw.sin());
-                let best_target = if r.fire_cooldown_s <= 0.0 {
+
+                // 1. Check for a dramatic, parryable Ram Charge dive toward the Exile (`party[0]` preferred)!
+                let ram_candidate = if ram_ready {
                     party
                         .iter()
-                        .filter(|p| p.alive)
-                        .filter_map(|p| {
+                        .enumerate()
+                        .filter(|(_, p)| p.alive)
+                        .filter_map(|(pi, p)| {
                             let d = p.position.truncate() - next_pos.truncate();
                             let dist = d.length();
-                            if !(6.0..=38.0).contains(&dist) {
+                            if !(7.5..=26.0).contains(&dist) {
                                 return None;
                             }
                             let align = (d / dist).dot(bike_fwd);
-                            (align >= 0.20).then_some((p, dist, align))
+                            if align < 0.30 {
+                                return None;
+                            }
+                            // Strongly prefer charging the Exile (`pi == 0`) so the player gets the Parry -> Finisher loop!
+                            let priority = align + if pi == 0 { 0.75 } else { 0.0 };
+                            Some((p, priority))
                         })
-                        .max_by(|a, b| a.2.total_cmp(&b.2))
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(p, _)| *p)
                 } else {
                     None
                 };
 
-                if let Some((tgt, _dist, _align)) = best_target {
-                    let sweep_sign = if self.next_rand01() < 0.5 { 1.0 } else { -1.0 };
-                    let lead_pos = tgt.position + tgt.velocity * 0.25 + Vec3::Z * 0.95;
-                    self.riders[idx].phase = SwoopPhase::TelegraphingStrafe {
-                        elapsed_s: 0.0,
-                        telegraph_s: 0.45,
-                        target_sim_id: tgt.sim_id,
-                        target_pos: lead_pos,
-                        shots_remaining: 3, // 3 twin salvos = 6 sweeping red laser bolts!
-                        shot_cooldown_s: 0.0,
-                        sweep_sign,
-                        total_shots: 3,
+                if let Some(tgt) = ram_candidate {
+                    self.begin_ram_charge(idx, tgt.sim_id, tgt.position);
+                } else {
+                    // 2. Otherwise check forward gimbal strafe firing arc (`6..38 m`, forward cone >= 0.20)
+                    let best_target = if fire_ready {
+                        party
+                            .iter()
+                            .filter(|p| p.alive)
+                            .filter_map(|p| {
+                                let d = p.position.truncate() - next_pos.truncate();
+                                let dist = d.length();
+                                if !(6.0..=38.0).contains(&dist) {
+                                    return None;
+                                }
+                                let align = (d / dist).dot(bike_fwd);
+                                (align >= 0.20).then_some((p, dist, align))
+                            })
+                            .max_by(|a, b| a.2.total_cmp(&b.2))
+                    } else {
+                        None
                     };
-                } else if eff_curvature.abs() > 0.13 {
-                    self.riders[idx].phase = SwoopPhase::TurnaroundLoop { remaining_s: 0.55 };
+
+                    if let Some((tgt, _dist, _align)) = best_target {
+                        let sweep_sign = if self.next_rand01() < 0.5 { 1.0 } else { -1.0 };
+                        let lead_pos = tgt.position + tgt.velocity * 0.25 + Vec3::Z * 0.95;
+                        self.riders[idx].phase = SwoopPhase::TelegraphingStrafe {
+                            elapsed_s: 0.0,
+                            telegraph_s: 0.45,
+                            target_sim_id: tgt.sim_id,
+                            target_pos: lead_pos,
+                            shots_remaining: 3, // 3 twin salvos = 6 sweeping red laser bolts!
+                            shot_cooldown_s: 0.0,
+                            sweep_sign,
+                            total_shots: 3,
+                        };
+                    } else if eff_curvature.abs() > 0.13 {
+                        self.riders[idx].phase = SwoopPhase::TurnaroundLoop { remaining_s: 0.55 };
+                    }
                 }
             }
             SwoopPhase::TurnaroundLoop { mut remaining_s } => {
@@ -2202,6 +2852,259 @@ impl SwoopDrivebyState {
         self.emit_rider_position_sync(idx);
     }
 
+    fn begin_ram_charge(&mut self, idx: usize, target_sim_id: u32, target_pos: Vec3) {
+        let origin = self.riders[idx].pos;
+        let to_tgt = target_pos.truncate() - origin.truncate();
+        let dist = to_tgt.length();
+        let charge_dir = if dist > 1e-3 {
+            to_tgt / dist
+        } else {
+            Vec2::new(self.riders[idx].yaw.cos(), self.riders[idx].yaw.sin())
+        };
+        let max_charge_dist = (dist + 6.5).clamp(14.0, 30.0);
+        self.riders[idx].phase = SwoopPhase::RamCharge {
+            elapsed_s: 0.0,
+            telegraph_s: SWOOP_RAM_TELEGRAPH_S,
+            target_sim_id,
+            charge_origin: origin,
+            charge_dir,
+            target_pos,
+            charge_dist_traveled: 0.0,
+            max_charge_dist,
+            impact_resolved: false,
+        };
+        // Unmistakable thruster boost telegraph flash + revving repulsor / spark crackle SFX!
+        self.push_light_pulse(origin + Vec3::Z * 0.55, Vec3::new(1.0, 0.72, 0.14), 9.0, SWOOP_RAM_TELEGRAPH_S);
+        sound_calls::push(Call::OneShot {
+            sound: SFX_SWOOP_RAM_BOOST.to_string(),
+            at: origin.to_array(),
+            group: SWOOP_SFX_GROUP,
+            pitch: 1.12,
+        });
+        sound_calls::push(Call::OneShot {
+            sound: SFX_SWOOP_FORCE_PUSH.to_string(),
+            at: origin.to_array(),
+            group: SWOOP_SFX_GROUP,
+            pitch: 0.88,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_ram_charge(
+        &mut self,
+        idx: usize,
+        dt: f32,
+        party: &[SwoopPartyMemberSnap],
+        listener_pos: Vec3,
+        clock_s: f32,
+        water_z: f32,
+        player_guard: bool,
+        player_perfect_parry: bool,
+        player_evading: bool,
+        scene: &mut Scene,
+        walkmesh: Option<&tsl_walkmesh::Area>,
+    ) {
+        let SwoopPhase::RamCharge {
+            mut elapsed_s,
+            telegraph_s,
+            target_sim_id,
+            charge_origin,
+            mut charge_dir,
+            mut target_pos,
+            mut charge_dist_traveled,
+            max_charge_dist,
+            mut impact_resolved,
+        } = self.riders[idx].phase.clone()
+        else {
+            return;
+        };
+
+        elapsed_s += dt;
+        // Track target smoothly during early telegraph (`< 0.26 s`), then lock heading for fair Parry/Evade!
+        let live_tgt = party.iter().find(|p| p.sim_id == target_sim_id && p.alive).copied();
+        if let Some(lt) = live_tgt {
+            target_pos = lt.position;
+            if elapsed_s < telegraph_s * 0.58 {
+                let d = lt.position.truncate() - self.riders[idx].pos.truncate();
+                if d.length() > 0.5 {
+                    charge_dir = charge_dir.lerp(d.normalize(), (dt * 9.0).clamp(0.0, 1.0)).normalize_or(charge_dir);
+                }
+            }
+        }
+
+        let prev_pos = self.riders[idx].pos;
+        let in_telegraph = elapsed_s < telegraph_s;
+        let desired_speed = if in_telegraph { 6.5 } else { SWOOP_RAM_CHARGE_SPEED_MPS };
+        let cur_speed = lerp_f32(self.riders[idx].speed_mps, desired_speed, (dt * 8.0).clamp(0.0, 1.0));
+        let step_xy = charge_dir * (cur_speed * dt);
+        let mut next_xy = prev_pos.truncate() + step_xy;
+        let blocked_by_obstacle = obstacle_clearance_231tel(next_xy) < 0.0;
+        let mut off_walkmesh = false;
+        if let Some(wm) = walkmesh {
+            let ok = tsl_walkmesh::position_walkable(
+                wm,
+                [next_xy.x, next_xy.y, prev_pos.z],
+                |m| Some(wm.materials.walk(m)),
+            )
+            .unwrap_or(false);
+            if !ok {
+                off_walkmesh = true;
+                next_xy = prev_pos.truncate();
+            }
+        }
+        if blocked_by_obstacle {
+            next_xy = push_clear_of_obstacles(prev_pos.truncate());
+        }
+
+        let (surf_z, surf_mat) = sample_ground_surface(next_xy.x, next_xy.y, prev_pos.z, water_z, walkmesh);
+        let target_z = surf_z + SWOOP_HOVER_HEIGHT_M * (if in_telegraph { 1.05 } else { 0.88 });
+        let smooth_z = lerp_f32(prev_pos.z, target_z, (dt * 9.5).clamp(0.0, 1.0));
+        let next_pos = Vec3::new(next_xy.x, next_xy.y, smooth_z);
+        let vel = (next_pos - prev_pos) / dt.max(1e-4);
+        let target_yaw = charge_dir.y.atan2(charge_dir.x);
+        let next_yaw = lerp_angle(self.riders[idx].yaw, target_yaw, (dt * 12.0).clamp(0.0, 1.0));
+        let surf_kind = classify_surface_plume(Vec3::new(next_pos.x, next_pos.y, surf_z), surf_mat, water_z);
+
+        if !in_telegraph {
+            charge_dist_traveled += (next_pos.truncate() - prev_pos.truncate()).length();
+        }
+
+        {
+            let r = &mut self.riders[idx];
+            r.pos = next_pos;
+            r.vel = vel;
+            r.yaw = next_yaw;
+            r.speed_mps = cur_speed;
+            r.pitch = lerp_f32(r.pitch, if in_telegraph { 0.14 } else { -0.18 }, (dt * 8.0).clamp(0.0, 1.0));
+            r.roll = lerp_f32(r.roll, 0.0, (dt * 7.0).clamp(0.0, 1.0));
+            r.last_surface_plume = surf_kind;
+            r.last_surface_z = surf_z;
+        }
+
+        // Check ram collision / auto-parry window against the target during active charge!
+        let dist_to_target = (target_pos.truncate() - next_pos.truncate()).length();
+        if !in_telegraph && !impact_resolved {
+            let is_exile_target = party.first().is_some_and(|p| p.sim_id == target_sim_id);
+            if is_exile_target && player_evading && dist_to_target <= SWOOP_RAM_HIT_RADIUS_M {
+                // Clean evade whoosh — zero damage!
+                impact_resolved = true;
+            } else if is_exile_target
+                && (player_perfect_parry || player_guard)
+                && dist_to_target <= SWOOP_RAM_PARRY_CHECK_RADIUS_M
+            {
+                let bike_index = self.riders[idx].bike_index;
+                if let Some(outcome) =
+                    self.on_ram_parry(bike_index, player_perfect_parry, target_pos, scene, walkmesh)
+                {
+                    self.ram_parry_outcomes.push(outcome);
+                    return;
+                }
+            } else if dist_to_target <= SWOOP_RAM_HIT_RADIUS_M {
+                impact_resolved = true;
+                let attacker_sim_id = self.riders[idx].rider_sim_id.unwrap_or(0);
+                let hit_pos = target_pos + Vec3::Z * 0.95;
+                self.party_hits.push(SwoopPartyHit {
+                    target_sim_id,
+                    attacker_sim_id,
+                    hit_pos,
+                    damage: SWOOP_RAM_UNPARRIED_DAMAGE,
+                    deflectable: false,
+                });
+                self.spawn_impact_sparks(hit_pos, Vec3::new(charge_dir.x, charge_dir.y, 0.4), 20);
+                sound_calls::push(Call::OneShot {
+                    sound: SFX_SWOOP_PARRY_CRUNCH.to_string(),
+                    at: hit_pos.to_array(),
+                    group: SWOOP_SFX_GROUP,
+                    pitch: 0.92,
+                });
+            }
+        }
+
+        let finished_charge = blocked_by_obstacle
+            || off_walkmesh
+            || charge_dist_traveled >= max_charge_dist
+            || (impact_resolved && charge_dist_traveled >= 4.0)
+            || elapsed_s >= telegraph_s + 1.85;
+
+        if finished_charge {
+            let corridor = self.riders[idx].corridor;
+            let resume_s = self.corridors[&corridor].nearest_distance_to(next_pos.truncate());
+            let r = &mut self.riders[idx];
+            r.spline_s = resume_s;
+            r.ram_cooldown_s = SWOOP_RAM_COOLDOWN_S;
+            r.fire_cooldown_s = 1.4;
+            r.phase = SwoopPhase::StrafeOrbit;
+        } else {
+            self.riders[idx].phase = SwoopPhase::RamCharge {
+                elapsed_s,
+                telegraph_s,
+                target_sim_id,
+                charge_origin,
+                charge_dir,
+                target_pos,
+                charge_dist_traveled,
+                max_charge_dist,
+                impact_resolved,
+            };
+        }
+
+        self.emit_flight_plumes_and_audio(idx, dt, surf_z, listener_pos, clock_s);
+        self.emit_rider_position_sync(idx);
+    }
+
+    fn step_grounded_finisher_targets(
+        &mut self,
+        dt: f32,
+        creature_map: &HashMap<u32, &SwoopCreatureSnap>,
+        scene: &mut Scene,
+    ) {
+        let mut newly_getting_up: Vec<(u32, usize, Vec3)> = Vec::new();
+        self.grounded_targets.retain_mut(|t| {
+            // Drop immediately if the downed mercenary died externally (e.g. companion blaster / Force Lightning)
+            if self.killed_sim_ids.contains(&t.sim_id) {
+                return false;
+            }
+            if let Some(snap) = creature_map.get(&t.sim_id)
+                && snap.current_hp <= 0
+            {
+                return false;
+            }
+
+            match t.state {
+                GroundedRiderState::Prone => {
+                    t.prone_remaining_s = (t.prone_remaining_s - dt).max(0.0);
+                    if t.prone_remaining_s <= 0.0 {
+                        // STRICT CUTOFF: transitioning to `GettingUp` IMMEDIATELY ends `[Y] FINISHER!`
+                        t.state = GroundedRiderState::GettingUp;
+                        t.getup_remaining_s = SWOOP_GETUP_ANIM_S;
+                        newly_getting_up.push((t.sim_id, t.creature_inst, t.pos));
+                    }
+                    true
+                }
+                GroundedRiderState::GettingUp => {
+                    t.getup_remaining_s = (t.getup_remaining_s - dt).max(0.0);
+                    t.getup_remaining_s > 0.0
+                }
+            }
+        });
+
+        for (sim_id, creature_inst, pos) in newly_getting_up {
+            if creature_inst < scene.instances.len() {
+                let _ = scene.play_once(
+                    creature_inst,
+                    &["getupdead", "getupdead1"],
+                    &["creadyr", "cpause1"],
+                    &[],
+                );
+            }
+            self.sim_events.push(SwoopSimSyncEvent::CreatureGettingUp {
+                sim_id,
+                creature_inst,
+                pos,
+            });
+        }
+    }
+
     fn emit_flight_plumes_and_audio(
         &mut self,
         idx: usize,
@@ -2216,14 +3119,14 @@ impl SwoopDrivebyState {
         };
         let rot = swoop_orientation_quat(yaw, pitch, roll);
 
-        // 1. Repulsor surface plumes (sunlit sand dust OR turquoise/white coastal water spray wake!)
+        // 1. Repulsor surface plumes (lush billowing sunlit sand/turf dust clouds OR coastal water spray wake!)
         self.riders[idx].plume_accum_s += dt;
-        if self.riders[idx].plume_accum_s >= 0.035 {
+        if self.riders[idx].plume_accum_s >= 0.015 {
             self.riders[idx].plume_accum_s = 0.0;
             for rep_local in SWOOP_REPULSOR_LOCAL {
                 let rep_w = pos + rot * rep_local;
-                let ground_pt = Vec3::new(rep_w.x, rep_w.y, surf_z + 0.08);
-                self.spawn_surface_plume_burst(ground_pt, vel, surf_kind, 2);
+                let ground_pt = Vec3::new(rep_w.x, rep_w.y, surf_z + 0.14);
+                self.spawn_surface_plume_burst(ground_pt, vel, surf_kind, 3);
             }
         }
 
@@ -2501,6 +3404,114 @@ impl SwoopDrivebyState {
         self.silence_rider_audio(idx);
     }
 
+    /// Immediately blows up the swoop bike in a fiery detonation AND throws the living mercenary
+    /// rider violently onto a valid walkmesh spot in `GroundedRiderState::Prone`, opening `[Y] FINISHER!`.
+    fn explode_bike_and_throw_rider_prone(
+        &mut self,
+        idx: usize,
+        sim_id: u32,
+        throw_impulse: Vec3,
+        exile_pos: Option<Vec3>,
+        scene: &mut Scene,
+        walkmesh: Option<&tsl_walkmesh::Area>,
+    ) -> Vec3 {
+        let (pos, vel, yaw, rider_inst, launch_anchor, bike_index) = {
+            let r = &mut self.riders[idx];
+            r.rider_resolved = true;
+            (r.pos, r.vel, r.yaw, r.rider_inst, r.launch_anchor, r.bike_index)
+        };
+
+        // Pick a walkmesh-certified throw landing spot close enough for a thrilling sprint-and-execute!
+        let throw_dir_xy = throw_impulse.truncate().normalize_or(Vec2::new(yaw.cos(), yaw.sin()));
+        let side_xy = Vec2::new(-throw_dir_xy.y, throw_dir_xy.x);
+        let fallback_anchor = exile_pos.unwrap_or(launch_anchor);
+        let land_pos = if let Some(ex) = exile_pos {
+            let candidates = [
+                ex + Vec3::new(throw_dir_xy.x * 3.2 + side_xy.x * 0.55, throw_dir_xy.y * 3.2 + side_xy.y * 0.55, 0.0),
+                ex + Vec3::new(throw_dir_xy.x * 2.8 - side_xy.x * 0.85, throw_dir_xy.y * 2.8 - side_xy.y * 0.85, 0.0),
+                ex + Vec3::new(-throw_dir_xy.x * 2.8, -throw_dir_xy.y * 2.8, 0.0),
+            ];
+            let mut best = find_nearest_valid_walkmesh_point(candidates[0], walkmesh, fallback_anchor);
+            if (best.truncate() - ex.truncate()).length() > 6.0 {
+                for &cand in &candidates[1..] {
+                    let alt = find_nearest_valid_walkmesh_point(cand, walkmesh, fallback_anchor);
+                    if (alt.truncate() - ex.truncate()).length() < (best.truncate() - ex.truncate()).length() {
+                        best = alt;
+                    }
+                }
+            }
+            best
+        } else {
+            let candidate = pos + Vec3::new(throw_impulse.x, throw_impulse.y, 0.0);
+            find_nearest_valid_walkmesh_point(candidate, walkmesh, launch_anchor)
+        };
+
+        // Release bike control, place downed rider cleanly at `land_pos` in sprawled prone pose!
+        if let Some(ri) = rider_inst {
+            scene.set_external_control(ri, false);
+            if ri < scene.instances.len() {
+                scene.set_transform(ri, land_pos, yaw - FRAC_PI_2);
+                let _ = scene.set_animation(ri, &["dead1", "dead", "kneel"]);
+            }
+        }
+        if let Some(slot) = self.parked.get_mut(bike_index) {
+            slot.destroyed = true;
+        }
+        self.dismount_cooldowns.insert(sim_id, REMOUNT_COOLDOWN_S);
+
+        // Kick up an impact landing dust/spray plume right where the mercenary hits the ground!
+        let (land_z, land_mat) =
+            sample_ground_surface(land_pos.x, land_pos.y, land_pos.z, self.water_level_z, walkmesh);
+        let land_kind = classify_surface_plume(Vec3::new(land_pos.x, land_pos.y, land_z), land_mat, self.water_level_z);
+        self.spawn_surface_plume_burst(
+            Vec3::new(land_pos.x, land_pos.y, land_z + 0.12),
+            Vec3::new(throw_dir_xy.x * 4.0, throw_dir_xy.y * 4.0, 2.2),
+            land_kind,
+            8,
+        );
+
+        // Track as live `Prone` finisher target (strict `SWOOP_THROWN_PRONE_WINDOW_S = 2.6 s` timer!)
+        self.grounded_targets.retain(|t| t.sim_id != sim_id);
+        self.grounded_targets.push(GroundedFinisherTarget {
+            sim_id,
+            creature_inst: rider_inst.unwrap_or(0),
+            pos: land_pos,
+            facing: yaw,
+            prone_remaining_s: SWOOP_THROWN_PRONE_WINDOW_S,
+            prone_total_s: SWOOP_THROWN_PRONE_WINDOW_S,
+            getup_remaining_s: 0.0,
+            state: GroundedRiderState::Prone,
+        });
+
+        self.sim_events.push(SwoopSimSyncEvent::CreatureThrownProne {
+            sim_id,
+            creature_inst: rider_inst.unwrap_or(0),
+            land_pos,
+            facing: yaw,
+            prone_duration_s: SWOOP_THROWN_PRONE_WINDOW_S,
+            nonlethal_blast_damage: 12,
+        });
+
+        // IMMEDIATELY erupt the speeder in a fiery explosion & send the flaming hulk tumbling past!
+        self.detonate_swoop_explosion_vfx(pos, walkmesh);
+        let spin_sign = if self.next_rand01() < 0.5 { 1.0 } else { -1.0 };
+        let slide_vel = if vel.truncate().length() > 3.5 {
+            vel * 0.72 + Vec3::new(side_xy.x * spin_sign * 4.2, side_xy.y * spin_sign * 4.2, 2.4)
+        } else {
+            Vec3::new(throw_dir_xy.x * 11.5, throw_dir_xy.y * 11.5, 2.2)
+        };
+        self.riders[idx].phase = SwoopPhase::CrashSlide {
+            vel: slide_vel,
+            spin_rate: spin_sign * 6.4,
+            elapsed_s: 0.0,
+            slide_duration_s: 0.58,
+            exploded: true,
+            rider_died_in_crash: false,
+        };
+        self.silence_rider_audio(idx);
+        land_pos
+    }
+
     fn detonate_swoop_explosion(
         &mut self,
         idx: usize,
@@ -2510,6 +3521,14 @@ impl SwoopDrivebyState {
         walkmesh: Option<&tsl_walkmesh::Area>,
     ) {
         self.riders[idx].phase = SwoopPhase::Wrecked { smolder_s: 3.5 };
+        self.detonate_swoop_explosion_vfx(pos, walkmesh);
+    }
+
+    fn detonate_swoop_explosion_vfx(
+        &mut self,
+        pos: Vec3,
+        walkmesh: Option<&tsl_walkmesh::Area>,
+    ) {
         let (surf_z, surf_mat) = sample_ground_surface(pos.x, pos.y, pos.z, self.water_level_z, walkmesh);
         let boom = Vec3::new(pos.x, pos.y, surf_z + 0.55);
 
@@ -2645,18 +3664,18 @@ impl SwoopDrivebyState {
                     1.6,
                 ),
                 SurfacePlumeKind::SandDust => (
-                    1.8 + self.next_rand01() * 2.8,
-                    1.3 + self.next_rand01() * 1.9,
-                    0.75 + self.next_rand01() * 0.45,
-                    1.6,
-                    2.4,
+                    2.0 + self.next_rand01() * 3.0,
+                    1.6 + self.next_rand01() * 2.2,
+                    0.95 + self.next_rand01() * 0.50,
+                    1.2,
+                    2.1,
                 ),
                 SurfacePlumeKind::TurfDust => (
-                    1.4 + self.next_rand01() * 2.2,
-                    1.1 + self.next_rand01() * 1.5,
-                    0.65 + self.next_rand01() * 0.35,
-                    2.0,
-                    2.6,
+                    1.7 + self.next_rand01() * 2.6,
+                    1.4 + self.next_rand01() * 1.9,
+                    0.85 + self.next_rand01() * 0.45,
+                    1.4,
+                    2.2,
                 ),
             };
             let v_xy = aft * (out_spd * 0.75) + right * (side * out_spd);
@@ -2823,12 +3842,12 @@ impl SwoopDrivebyState {
                 soft_puff.clone(),
                 ParticleBlend::Normal,
                 Render::Normal,
-                [0.92, 0.80, 0.56],
-                [0.84, 0.71, 0.46],
-                [0.74, 0.62, 0.40],
-                [0.52, 0.34, 0.0],
-                [0.52, 1.28, 1.85],
-                1.0,
+                [0.84, 0.74, 0.52],
+                [0.78, 0.68, 0.46],
+                [0.70, 0.60, 0.40],
+                [0.64, 0.46, 0.0],
+                [0.62, 1.55, 2.35],
+                1.20,
             )),
             water_spray: Some(add_managed_emitter(
                 scene,
@@ -2836,12 +3855,12 @@ impl SwoopDrivebyState {
                 crisp_drop.clone(),
                 ParticleBlend::Normal,
                 Render::Normal,
-                [0.74, 0.96, 0.98],
-                [0.42, 0.88, 0.94],
-                [0.92, 0.98, 1.00],
-                [0.68, 0.44, 0.0],
-                [0.42, 1.05, 1.48],
-                0.75,
+                [0.72, 0.86, 0.88],
+                [0.44, 0.78, 0.84],
+                [0.80, 0.86, 0.88],
+                [0.74, 0.52, 0.0],
+                [0.48, 1.24, 1.78],
+                0.85,
             )),
             turf_dust: Some(add_managed_emitter(
                 scene,
@@ -2849,12 +3868,12 @@ impl SwoopDrivebyState {
                 soft_puff.clone(),
                 ParticleBlend::Normal,
                 Render::Normal,
-                [0.64, 0.58, 0.42],
-                [0.56, 0.50, 0.36],
-                [0.48, 0.44, 0.32],
-                [0.42, 0.25, 0.0],
-                [0.40, 0.92, 1.32],
-                0.85,
+                [0.68, 0.62, 0.46],
+                [0.60, 0.54, 0.40],
+                [0.52, 0.47, 0.34],
+                [0.58, 0.38, 0.0],
+                [0.52, 1.28, 1.92],
+                1.05,
             )),
             thruster: Some(add_managed_emitter(
                 scene,
@@ -3334,6 +4353,7 @@ mod tests {
                 in_combat: true,
             }],
             external_mount_ai_active: true,
+            ..SwoopUpdateContext::default()
         };
 
         // Advance past launch into steady flight (3.0 s) and confirm hover altitude tracks ~0.90 m!
@@ -3405,6 +4425,7 @@ mod tests {
                 in_combat: true,
             }],
             external_mount_ai_active: true,
+            ..SwoopUpdateContext::default()
         };
 
         let mut saw_sand = false;
@@ -3478,6 +4499,7 @@ mod tests {
                 in_combat: true,
             }],
             external_mount_ai_active: true,
+            ..SwoopUpdateContext::default()
         };
 
         let mut max_bolts_in_flight = 0usize;
@@ -3745,7 +4767,33 @@ mod tests {
             "snapped dismount point {snapped:?} must be strictly walkable on real 231tel WOK!"
         );
 
-        // 3. Verify EVERY retail SFX resref resolves to a non-empty WAV in retail `chitin.key`/`sounds.bif`!
+        // 3. Verify Perfect Parry ram explosion throws the rider onto STRICTLY WALKABLE real 231tel WOK!
+        {
+            let (mut scene, merc_insts) = test_scene_with_mercs();
+            let mut state = SwoopDrivebyState::new();
+            state.init_for_module("231tel", &mut scene);
+            let sim_id = 0x7701;
+            let exile_pos = Vec3::new(374.5, 250.0, 93.4);
+            assert!(state.try_request_mount(sim_id, merc_insts[0], 0, Vec3::new(373.5, 245.5, 93.4), &mut scene));
+            assert!(state.trigger_ram_pass(0, 1, exile_pos));
+            let outcome = state
+                .on_ram_parry(0, true, exile_pos, &mut scene, Some(wm))
+                .expect("Perfect Parry on live 231tel ram must succeed");
+            assert!(outcome.bike_destroyed);
+            let thrown_pos = outcome.thrown_rider_pos.expect("Perfect Parry must throw rider prone");
+            assert!(
+                tsl_walkmesh::position_walkable(wm, thrown_pos.to_array(), |m| Some(wm.materials.walk(m)))
+                    .unwrap_or(false),
+                "Perfect Parry thrown rider pos {thrown_pos:?} must be strictly walkable on real 231tel WOK!"
+            );
+            let prompt = state
+                .active_finisher_prompt(exile_pos)
+                .expect("thrown prone rider must immediately expose [Y] FINISHER! prompt");
+            assert_eq!(prompt.label, SWOOP_FINISHER_PROMPT_LABEL);
+            assert!(prompt.in_range, "Perfect Parry throw should land within sprint-finisher reach");
+        }
+
+        // 4. Verify EVERY retail SFX resref resolves to a non-empty WAV in retail `chitin.key`/`sounds.bif`!
         for sfx in [
             SFX_SWOOP_ENGINE_LOOP,
             SFX_SWOOP_HIT,
@@ -3753,6 +4801,10 @@ mod tests {
             SFX_SWOOP_LASER_HIT,
             SFX_SWOOP_FORCE_PUSH,
             SFX_SWOOP_EXPLOSION,
+            SFX_SWOOP_RAM_BOOST,
+            SFX_SWOOP_PARRY_CLASH,
+            SFX_SWOOP_PARRY_CRUNCH,
+            SFX_SWOOP_FINISHER_EXEC,
         ] {
             let wav = res.read(sfx, "wav").ok().flatten();
             assert!(
@@ -3760,5 +4812,278 @@ mod tests {
                 "retail SFX resref `{sfx}.wav` must exist in KOTOR II chitin.key / sounds.bif!"
             );
         }
+    }
+
+    #[test]
+    fn ram_telegraph_window_and_standard_vs_perfect_parry_destroys_bike() {
+        let (mut scene, merc_insts) = test_scene_with_mercs();
+        let mut state = SwoopDrivebyState::new();
+        state.init_for_module("231tel", &mut scene);
+
+        let exile_pos = Vec3::new(376.0, 250.0, 93.4);
+        let sim_a = 0x8001;
+        let sim_b = 0x8002;
+        assert!(state.try_request_mount(sim_a, merc_insts[0], 0, Vec3::new(373.5, 245.5, 93.4), &mut scene));
+        assert!(state.try_request_mount(sim_b, merc_insts[1], 1, Vec3::new(384.0, 251.5, 93.5), &mut scene));
+
+        // 1. Trigger ram passes and inspect readable HUD parry telegraph window (~0.45 s)
+        assert!(state.trigger_ram_pass(0, 1, exile_pos));
+        assert!(state.trigger_ram_pass(1, 1, exile_pos));
+        let telegraphs = state.active_ram_telegraphs();
+        assert_eq!(telegraphs.len(), 2);
+        assert!(telegraphs.iter().all(|t| t.parry_window_open && t.ram_dir.length() > 0.9));
+        assert!(telegraphs[0].time_to_impact_s >= SWOOP_RAM_TELEGRAPH_S * 0.9);
+
+        // 2. Standard Parry / Block on bike 0: deflects cleanly with chip damage, bike survives!
+        let std_outcome = state
+            .on_ram_parry(0, false, exile_pos, &mut scene, None)
+            .expect("standard parry should deflect ram");
+        assert!(!std_outcome.is_perfect_parry);
+        assert_eq!(std_outcome.bike_damage, STANDARD_PARRY_BIKE_DAMAGE);
+        assert!(!std_outcome.bike_destroyed);
+        assert_eq!(std_outcome.thrown_rider_pos, None);
+        assert!(std_outcome.hitstop_ms > 0);
+        assert!(state.is_creature_mounted(sim_a), "standard parry on healthy bike deflects without destroying it");
+        assert_eq!(
+            state.rider_bike_hp(sim_a),
+            Some((DEFAULT_SWOOP_BIKE_HP - STANDARD_PARRY_BIKE_DAMAGE, DEFAULT_SWOOP_BIKE_HP))
+        );
+
+        // 3. PERFECT PARRY on bike 1: massive vehicle damage -> INSTANTLY blows up speeder & throws rider prone!
+        let perf_outcome = state
+            .on_ram_parry(1, true, exile_pos, &mut scene, None)
+            .expect("perfect parry must shatter charging swoop");
+        assert!(perf_outcome.is_perfect_parry);
+        assert_eq!(perf_outcome.bike_damage, PERFECT_PARRY_BIKE_DAMAGE);
+        assert!(perf_outcome.bike_destroyed);
+        assert!(perf_outcome.hitstop_ms >= 90);
+        assert!(perf_outcome.slowmo_s >= 0.20);
+        assert!(perf_outcome.camera_shake >= 0.85);
+        let land_pos = perf_outcome.thrown_rider_pos.expect("rider must be thrown onto ground");
+        assert!(land_pos.is_finite());
+        assert!(!state.is_creature_mounted(sim_b));
+        assert!(state.is_creature_grounded_finisher_target(sim_b));
+        assert!(state.has_crashed_swoop());
+
+        let (_, _, sparks, fire, smoke) = state.particle_counts();
+        assert!(sparks >= 30, "perfect parry + explosion must shower sparks");
+        assert!(fire > 0 && smoke > 0, "perfect parry destruction must erupt fireball & smoke immediately");
+
+        let thrown_ev = state.drain_sim_events().into_iter().find_map(|e| match e {
+            SwoopSimSyncEvent::CreatureThrownProne {
+                sim_id,
+                prone_duration_s,
+                nonlethal_blast_damage,
+                ..
+            } if sim_id == sim_b => Some((prone_duration_s, nonlethal_blast_damage)),
+            _ => None,
+        });
+        let (prone_s, blast_dmg) = thrown_ev.expect("CreatureThrownProne must fire on bike explosion");
+        assert!((prone_s - SWOOP_THROWN_PRONE_WINDOW_S).abs() < 1e-3);
+        assert!(blast_dmg > 0);
+
+        // 4. Context-driven auto Perfect Parry during `update(...)` on bike 0 when it charges into contact
+        assert!(state.trigger_ram_pass(0, 1, exile_pos));
+        let ctx = SwoopUpdateContext {
+            module_name: "231tel".into(),
+            listener_pos: exile_pos,
+            party_engaged_in_combat: true,
+            player_perfect_parry_active: true,
+            party: vec![SwoopPartyMemberSnap {
+                sim_id: 1,
+                position: exile_pos,
+                velocity: Vec3::ZERO,
+                alive: true,
+                wielding_saber: true,
+            }],
+            creatures: vec![SwoopCreatureSnap {
+                sim_id: sim_a,
+                scene_inst: merc_insts[0],
+                tag: "231_merc01".into(),
+                template: "g_mandalor002".into(),
+                position: exile_pos,
+                current_hp: 45,
+                max_hp: 45,
+                hostile: true,
+                stunned: false,
+                in_combat: true,
+            }],
+            ..SwoopUpdateContext::default()
+        };
+        for _ in 0..45 {
+            state.update(1.0 / 30.0, &ctx, &mut scene, None);
+            if !state.is_creature_mounted(sim_a) {
+                break;
+            }
+        }
+        let auto_outcomes = state.drain_ram_parry_outcomes();
+        assert!(
+            auto_outcomes.iter().any(|o| o.rider_sim_id == sim_a && o.is_perfect_parry && o.bike_destroyed),
+            "player_perfect_parry_active during charging ram collision must auto-trigger Perfect Parry blowout!"
+        );
+    }
+
+    #[test]
+    fn grounded_finisher_prompt_vanishes_instantly_on_getup_and_executes_when_in_time() {
+        let (mut scene, merc_insts) = test_scene_with_mercs();
+        let mut state = SwoopDrivebyState::new();
+        state.init_for_module("231tel", &mut scene);
+
+        let exile_pos = Vec3::new(376.0, 250.0, 93.4);
+        let sim_missed = 0x9001;
+        assert!(state.try_request_mount(sim_missed, merc_insts[0], 0, Vec3::new(373.5, 245.5, 93.4), &mut scene));
+        assert!(state.trigger_ram_pass(0, 1, exile_pos));
+        let out1 = state
+            .on_ram_parry(0, true, exile_pos, &mut scene, None)
+            .expect("perfect parry blows up bike 0");
+        let thrown_pos = out1.thrown_rider_pos.unwrap();
+        let _ = state.drain_sim_events();
+
+        // While `Prone`, `[Y] FINISHER!` prompt MUST be visible & in range!
+        let p_start = state
+            .active_finisher_prompt(thrown_pos + Vec3::X * 2.0)
+            .expect("prompt must be active while rider is prone");
+        assert_eq!(p_start.sim_id, sim_missed);
+        assert_eq!(p_start.label, SWOOP_FINISHER_PROMPT_LABEL);
+        assert!(p_start.in_range);
+        assert!(!p_start.requires_lunge);
+        assert!((p_start.remaining_s - SWOOP_THROWN_PRONE_WINDOW_S).abs() < 1e-3);
+
+        // Step just shy of expiration (`2.50 s` out of `2.60 s`) -> STILL executable!
+        let ctx = SwoopUpdateContext {
+            module_name: "231tel".into(),
+            listener_pos: exile_pos,
+            ..SwoopUpdateContext::default()
+        };
+        for _ in 0..50 {
+            state.update(0.05, &ctx, &mut scene, None);
+        }
+        let p_late = state
+            .active_finisher_prompt(thrown_pos + Vec3::X * 2.0)
+            .expect("prompt must stay active right up until prone window expires");
+        assert!(p_late.remaining_s > 0.0 && p_late.remaining_s <= 0.15);
+
+        // Step past the `2.60 s` prone cutoff -> rider transitions to `GettingUp` and prompt MUST VANISH INSTANTLY!
+        for _ in 0..4 {
+            state.update(0.05, &ctx, &mut scene, None);
+        }
+        assert_eq!(
+            state.grounded_finisher_targets().first().map(|t| t.state),
+            Some(GroundedRiderState::GettingUp),
+            "rider must now be in GettingUp state"
+        );
+        assert!(
+            state.active_finisher_prompt(thrown_pos).is_none(),
+            "STRICT CUTOFF: [Y] FINISHER! prompt MUST immediately vanish once GettingUp starts!"
+        );
+        assert!(
+            state.try_execute_ground_finisher(thrown_pos, &mut scene).is_none(),
+            "STRICT CUTOFF: pressing [Y] after GettingUp starts MUST fail cleanly!"
+        );
+        assert!(
+            state.drain_sim_events().iter().any(|e| matches!(
+                e,
+                SwoopSimSyncEvent::CreatureGettingUp { sim_id, .. } if *sim_id == sim_missed
+            )),
+            "CreatureGettingUp event must fire when prone expires"
+        );
+
+        // Finish `GettingUp` animation (`~0.95 s`) -> target leaves grounded list back into normal ground combat!
+        for _ in 0..22 {
+            state.update(0.05, &ctx, &mut scene, None);
+        }
+        assert!(state.grounded_finisher_targets().is_empty());
+
+        // Now test SUCCESSFUL `[Y] FINISHER!` execution while `Prone` on bike 1!
+        let sim_exec = 0x9002;
+        assert!(state.try_request_mount(sim_exec, merc_insts[1], 1, Vec3::new(384.0, 251.5, 93.5), &mut scene));
+        assert!(state.trigger_ram_pass(1, 1, exile_pos));
+        let out2 = state
+            .on_ram_parry(1, true, exile_pos, &mut scene, None)
+            .expect("perfect parry blows up bike 1");
+        let exec_target_pos = out2.thrown_rider_pos.unwrap();
+        let _ = state.drain_sim_events();
+
+        // Out of reach (`8.0 m`) -> prompt still displays as sprint beacon with `in_range == false`, execute fails!
+        let far_pos = exec_target_pos + Vec3::X * 8.0;
+        let p_far = state.active_finisher_prompt(far_pos).expect("prompt beacon visible at 8 m");
+        assert!(!p_far.in_range);
+        assert!(state.try_execute_ground_finisher(far_pos, &mut scene).is_none());
+
+        // Sprint into lunge range (`3.8 m`) -> `in_range == true`, `requires_lunge == true` -> `[Y]` EXECUTES!
+        let lunge_pos = exec_target_pos + Vec3::X * 3.8;
+        let p_lunge = state.active_finisher_prompt(lunge_pos).expect("prompt in lunge range");
+        assert!(p_lunge.in_range && p_lunge.requires_lunge);
+
+        let exec = state
+            .try_execute_ground_finisher(lunge_pos, &mut scene)
+            .expect("pressing [Y] in range while Prone must insta-execute downed rider!");
+        assert_eq!(exec.sim_id, sim_exec);
+        assert!(exec.hitstop_ms >= 100);
+        assert!((exec.exile_lunge_pos.truncate() - exec_target_pos.truncate()).length() <= 1.2);
+        assert!(state.active_finisher_prompt(lunge_pos).is_none());
+        assert!(
+            state.drain_sim_events().iter().any(|e| matches!(
+                e,
+                SwoopSimSyncEvent::CreatureExecuted { sim_id, .. } if *sim_id == sim_exec
+            )),
+            "CreatureExecuted must fire for quest-safe sim kill!"
+        );
+        // Executed merc can never remount another bike!
+        assert!(!state.try_request_mount(sim_exec, merc_insts[1], 2, Vec3::new(376.5, 257.0, 93.4), &mut scene));
+    }
+
+    #[test]
+    fn bike_destroyed_by_concentrated_fire_throws_live_rider_prone_for_finisher() {
+        let (mut scene, merc_insts) = test_scene_with_mercs();
+        let mut state = SwoopDrivebyState::new();
+        state.init_for_module("231tel", &mut scene);
+
+        let sim_id = 0xA001;
+        assert!(state.try_request_mount(sim_id, merc_insts[0], 0, Vec3::new(373.5, 245.5, 93.4), &mut scene));
+
+        // Concentrated blaster/Force fire reduces bike hull to 0 HP while rider still has 20/50 HP (> 35% dismount)!
+        let r1 = state.on_creature_damaged(sim_id, 35, Vec3::new(370.0, 246.0, 94.0), 35, 50, &mut scene, None);
+        assert_eq!(r1, SwoopHitResponse::Wobbled);
+        let r2 = state.on_creature_damaged(sim_id, 35, Vec3::new(370.0, 246.0, 94.0), 20, 50, &mut scene, None);
+        assert_eq!(r2, SwoopHitResponse::CrashDestroyed);
+        assert!(state.is_creature_grounded_finisher_target(sim_id));
+
+        let evs = state.drain_sim_events();
+        assert!(
+            evs.iter().any(|e| matches!(e, SwoopSimSyncEvent::CreatureThrownProne { sim_id: s, .. } if *s == sim_id)),
+            "destroying the bike while rider lives must throw rider prone for [Y] FINISHER!"
+        );
+        assert!(
+            !evs.iter().any(|e| matches!(e, SwoopSimSyncEvent::CreatureKilled { .. })),
+            "surviving thrown rider must stay alive for the finisher prompt!"
+        );
+
+        let pos = state.grounded_finisher_targets()[0].pos;
+        assert!(state.active_finisher_prompt(pos + Vec3::X * 2.0).is_some());
+
+        // If a companion kills the downed rider externally (current_hp <= 0), prompt clears cleanly on next tick!
+        let ctx = SwoopUpdateContext {
+            module_name: "231tel".into(),
+            listener_pos: pos,
+            creatures: vec![SwoopCreatureSnap {
+                sim_id,
+                scene_inst: merc_insts[0],
+                tag: "231_merc01".into(),
+                template: "g_mandalor002".into(),
+                position: pos,
+                current_hp: 0,
+                max_hp: 50,
+                hostile: true,
+                stunned: false,
+                in_combat: true,
+            }],
+            ..SwoopUpdateContext::default()
+        };
+        state.update(0.05, &ctx, &mut scene, None);
+        assert!(
+            state.active_finisher_prompt(pos).is_none(),
+            "externally killed prone rider must never leave a phantom [Y] FINISHER! prompt"
+        );
     }
 }
