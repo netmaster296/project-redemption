@@ -2445,6 +2445,13 @@ pub(crate) const PBR_FLAG_HOLOGRAM: u32 = 1 << 6;
 /// `PbrDrawUniform.hemi_sky.w` bit 7: Stage 0 PBR Skybox Dome (unlit, unfogged, unshadowed).
 pub(crate) const PBR_FLAG_SKYBOX: u32 = 1 << 7;
 
+/// Per-instance compact item summary bitflags populated ONCE per frame in O(scene.items.len())
+/// into `RedeemedPbrGpu::frame_item_flags` (eliminating O(instances * items) inner-loop scans!).
+const ITEM_FLAG_HAS_ITEM: u8 = 0x01;
+const ITEM_FLAG_HAS_VISIBLE_ITEM: u8 = 0x02;
+const ITEM_FLAG_IS_SKYBOX_BG: u8 = 0x04;
+const ITEM_FLAG_HAS_FOG_ITEM: u8 = 0x08;
+
 /// Packs `PbrDrawUniform.hemi_sky.w` bitflags cleanly with zero bit collisions across fog (0),
 /// furnace (1), water (2..3), weapon resonance (4), Force Sight (5), hologram (6), and skybox (7).
 #[inline]
@@ -2551,6 +2558,9 @@ pub struct RedeemedPbrGpu {
     frame_matched: Vec<Option<Arc<str>>>,
     /// Per-frame visibility flags (`(in_camera, in_shadow)`) for active PBR instances.
     frame_vis: Vec<(bool, bool)>,
+    /// Per-frame compact item summary flags (`ITEM_FLAG_*`, 1 byte per instance) populated ONCE
+    /// per frame in O(scene.items.len()) so Pass 1 & Pass 2 never linearly scan `scene.items`.
+    frame_item_flags: Vec<u8>,
     /// Per-frame cached root world transforms populated in Pass 1 and reused in Pass 2.
     frame_root_world: Vec<Mat4>,
     /// Pre-linearized active lights cached once per frame for `collect_pbr_lights_cached`.
@@ -3035,6 +3045,7 @@ impl RedeemedPbrGpu {
             instances: HashMap::new(),
             frame_matched: Vec::new(),
             frame_vis: Vec::new(),
+            frame_item_flags: Vec::new(),
             frame_root_world: Vec::new(),
             cached_lights: Vec::with_capacity(64),
             match_scratch: String::with_capacity(64),
@@ -3256,6 +3267,7 @@ impl RedeemedPbrGpu {
         self.last_overrides.clear();
         self.frame_matched.clear();
         self.frame_vis.clear();
+        self.frame_item_flags.clear();
         self.frame_root_world.clear();
         self.draw_list.clear();
         self.skybox_draw_list.clear();
@@ -3815,6 +3827,7 @@ impl RedeemedPbrGpu {
         self.instances.clear();
         self.frame_matched.clear();
         self.frame_vis.clear();
+        self.frame_item_flags.clear();
         self.frame_root_world.clear();
         self.draw_list.clear();
         self.skybox_draw_list.clear();
@@ -3972,6 +3985,32 @@ impl RedeemedPbrGpu {
         self.frame_root_world.clear();
         self.frame_root_world.resize(inst_count, Mat4::IDENTITY);
 
+        // Single O(scene.items.len()) linear sweep summarizing per-instance item visibility,
+        // skybox background, and fog flags into 1 byte per instance (zero O(instances * items) scans!).
+        self.frame_item_flags.clear();
+        self.frame_item_flags.resize(inst_count, 0);
+        let any_hidden_items = scene.hidden_item_count() > 0;
+        for (item_idx, item) in scene.items.iter().enumerate() {
+            if let Some(slot) = self.frame_item_flags.get_mut(item.instance) {
+                let mut bits = ITEM_FLAG_HAS_ITEM;
+                if !any_hidden_items || !scene.item_hidden(item_idx) {
+                    bits |= ITEM_FLAG_HAS_VISIBLE_ITEM;
+                }
+                if item.is_skybox_bg {
+                    bits |= ITEM_FLAG_IS_SKYBOX_BG;
+                }
+                if item.affected_by_fog {
+                    bits |= ITEM_FLAG_HAS_FOG_ITEM;
+                }
+                *slot |= bits;
+            }
+        }
+        for (inst_idx, &is_sky) in scene.skybox_instances.iter().enumerate() {
+            if is_sky && let Some(slot) = self.frame_item_flags.get_mut(inst_idx) {
+                *slot |= ITEM_FLAG_IS_SKYBOX_BG;
+            }
+        }
+
         // First pass: test `.vis` + camera frustum + sun shadow frustum, initialize & skin ONLY
         // visible or shadow-casting dynamic instances (skipping static rigid prop FK AND
         // pose-unchanged skinned characters completely!).
@@ -3988,7 +4027,10 @@ impl RedeemedPbrGpu {
                 continue;
             }
             let inst = &scene.instances[inst_idx];
-            if scene.instance_effectively_hidden(inst_idx) || scene.instance_all_items_hidden(inst_idx) {
+            let item_flags = self.frame_item_flags[inst_idx];
+            let all_items_hidden = (item_flags & (ITEM_FLAG_HAS_ITEM | ITEM_FLAG_HAS_VISIBLE_ITEM))
+                == ITEM_FLAG_HAS_ITEM;
+            if scene.instance_effectively_hidden(inst_idx) || all_items_hidden {
                 continue;
             }
             let top_idx = scene.top_instance(inst_idx);
@@ -3996,9 +4038,16 @@ impl RedeemedPbrGpu {
             let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
             let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
             let root_out_of_place = inst.out_of_place || top_inst.is_some_and(|t| t.out_of_place);
-            let is_skybox = scene.instance_is_skybox_bg(inst_idx)
-                || scene.instance_is_skybox_bg(top_idx)
+            let top_flags = if top_idx == inst_idx {
+                item_flags
+            } else {
+                self.frame_item_flags.get(top_idx).copied().unwrap_or(0)
+            };
+            let is_skybox = ((item_flags | top_flags) & ITEM_FLAG_IS_SKYBOX_BG) != 0
                 || is_pbr_skybox_resref(resref_atom.as_ref());
+            if is_skybox {
+                self.frame_item_flags[inst_idx] |= ITEM_FLAG_IS_SKYBOX_BG;
+            }
             let is_hologram = !is_skybox
                 && (scene.gob_flags.hologram(inst_idx) || scene.gob_flags.hologram(top_idx));
 
@@ -4217,12 +4266,18 @@ impl RedeemedPbrGpu {
             };
             let inst = &scene.instances[inst_idx];
             let top_idx = scene.top_instance(inst_idx);
-            let is_skybox = scene.instance_is_skybox_bg(inst_idx)
-                || scene.instance_is_skybox_bg(top_idx)
-                || is_pbr_skybox_resref(&gpu_inst.resref);
+            let item_flags = self.frame_item_flags[inst_idx];
+            let is_skybox = (item_flags & ITEM_FLAG_IS_SKYBOX_BG) != 0;
             let is_hologram = !is_skybox
                 && (scene.gob_flags.hologram(inst_idx) || scene.gob_flags.hologram(top_idx));
-            let inst_fog_on = fog_on && !is_skybox && scene.instance_affected_by_fog(inst_idx);
+            let inst_affected_by_fog = if is_skybox {
+                false
+            } else if (item_flags & ITEM_FLAG_HAS_ITEM) != 0 {
+                (item_flags & ITEM_FLAG_HAS_FOG_ITEM) != 0
+            } else {
+                inst.model.affected_by_fog
+            };
+            let inst_fog_on = fog_on && inst_affected_by_fog;
             let root_world = self.frame_root_world[inst_idx];
             let (gpu_lights, light_count) = if in_camera && !is_hologram && !is_skybox {
                 let torso_center = root_world.w_axis.truncate() + Vec3::Z * 1.0;
@@ -9133,11 +9188,43 @@ donemodel pr_fs_van_head
             soft_shadows: false,
         };
 
-        // 3. Direct RedeemedPbrGpu routing & uniform bit verification.
+        // 3. Direct RedeemedPbrGpu routing & uniform bit verification (also verify zero-geometry
+        //    non-skybox synthetic anchor with `affected_by_fog = false` clears PBR_FLAG_FOG!).
+        let unfogged_anchor_placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "pr_unfogged_anchor".into(),
+            position: [0.0, 4.0, 1.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_unfogged_anchor".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let unfogged_anchor_inst = scene.add_synthetic_item(
+            "pr_unfogged_anchor",
+            unfogged_anchor_placed,
+            crate::scene::Geometry::default(),
+            crate::scene::Material::default(),
+            false,
+            true,
+            false,
+        );
+        assert!(
+            !scene.instance_affected_by_fog(unfogged_anchor_inst),
+            "zero-geometry synthetic PBR anchor with affected_by_fog=false must report instance_affected_by_fog == false"
+        );
+        scene.update(0.0);
+
         let globals_layout = test_pbr_globals_layout(&gpu.device);
         let mut pbr = RedeemedPbrGpu::new(&gpu.device, &gpu.queue, &globals_layout, 1);
         let mut overrides = HashMap::new();
         overrides.insert("pr_tel_ascent_sky".to_string(), tmp_sky.clone());
+        overrides.insert("pr_unfogged_anchor".to_string(), tmp_sky.clone());
         pbr.load_overrides(&gpu.device, &gpu.queue, &overrides);
 
         let vp = cam.projection(1.0) * cam.view();
@@ -9149,9 +9236,36 @@ donemodel pr_fs_van_head
 
         assert!(pbr.has_skybox_draws(), "PBR skybox must stage Stage 0 skybox draws");
         assert_eq!(pbr.skybox_draw_list.len(), 1);
-        assert!(pbr.draw_list.is_empty(), "PBR skybox must NEVER draw in post-room main draw_list");
-        assert!(pbr.shadow_draw_list.is_empty(), "PBR skybox must NEVER cast shadows");
-        assert_eq!(pbr.last_stats.shadow_draws, 0);
+        assert!(
+            pbr.draw_list.iter().all(|d| d.instance_idx != sky_inst),
+            "PBR skybox must NEVER draw in post-room main draw_list"
+        );
+        assert!(
+            pbr.shadow_draw_list.iter().all(|d| d.instance_idx != sky_inst),
+            "PBR skybox must NEVER cast shadows"
+        );
+        let anchor_draw = pbr
+            .draw_list
+            .iter()
+            .find(|d| d.instance_idx == unfogged_anchor_inst)
+            .expect("zero-geometry non-skybox anchor must draw in main draw_list");
+        let anchor_slot = anchor_draw.uniform_slot as usize * PBR_DRAW_STRIDE as usize;
+        let anchor_u: &PbrDrawUniform =
+            bytemuck::from_bytes(&pbr.uniform_bytes[anchor_slot..anchor_slot + size_of::<PbrDrawUniform>()]);
+        let anchor_flags = (anchor_u.hemi_sky[3].max(0.0) + 0.5) as u32;
+        assert_eq!(
+            anchor_flags & PBR_FLAG_FOG,
+            0,
+            "zero-geometry synthetic PBR anchor with affected_by_fog=false must pack PBR_FLAG_FOG == 0"
+        );
+        assert_eq!(
+            anchor_flags & PBR_FLAG_SKYBOX,
+            0,
+            "non-skybox unfogged anchor must NOT set PBR_FLAG_SKYBOX"
+        );
+        // Hide the non-skybox test anchor before the pixel render check so only the skybox & cockpit render.
+        scene.instances[unfogged_anchor_inst].hidden = true;
+        overrides.remove("pr_unfogged_anchor");
 
         let sky_slot = pbr.skybox_draw_list[0].uniform_slot as usize * PBR_DRAW_STRIDE as usize;
         let sky_u: &PbrDrawUniform =
@@ -9405,8 +9519,11 @@ donemodel pr_fs_van_head
 
         // Frame 2: Live toggle `set_item_hidden(true)` on vanilla skybox AND PBR item (NO `load_scene`,
         // NO Geometry mutation!): Plane06 on the same room stays green while center & right drop to clear!
+        assert_eq!(scene.hidden_item_count(), 0);
         scene.set_item_hidden(van_sky_item, true);
+        scene.set_item_hidden(van_sky_item, true); // idempotent double-hide must not double-count
         scene.set_item_hidden(pbr_item, true);
+        assert_eq!(scene.hidden_item_count(), 2);
         assert_eq!(scene.items[van_sky_item].geometry.indices.len(), 6, "Geometry must NOT be mutated");
         assert!(scene.item_hidden(van_sky_item));
         assert!(scene.instance_all_items_hidden(scene.items[pbr_item].instance));
@@ -9419,9 +9536,17 @@ donemodel pr_fs_van_head
         assert!(f2_mid[0] < 0.08 && f2_mid[1] < 0.08 && f2_mid[2] < 0.10, "hidden vanilla skybox must clear to bg, got {f2_mid:?}");
         assert!(f2_right[0] < 0.08 && f2_right[1] < 0.08 && f2_right[2] < 0.10, "hidden PBR item must clear to bg, got {f2_right:?}");
 
-        // Frame 3: Live restore `set_item_hidden(false)` (NO `load_scene`!) -> BOTH immediately reappear!
+        // Frame 3: Live restore `set_item_hidden(false)` (NO `load_scene`!) -> BOTH immediately reappear
+        // AND `hidden_item_count()` returns strictly to 0 (O(1) short-circuit, zero sticky scan!).
         scene.set_item_hidden(van_sky_item, false);
+        scene.set_item_hidden(van_sky_item, false); // idempotent double-show must not underflow
         scene.set_item_hidden(pbr_item, false);
+        assert_eq!(
+            scene.hidden_item_count(),
+            0,
+            "hidden_item_count must drop back to 0 after restore so O(1) short-circuit remains active"
+        );
+        assert!(!scene.instance_all_items_hidden(scene.items[pbr_item].instance));
         let f3 = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("f3");
         let f3_mid = sample_box(&f3, 50, 74, 48, 80);
         let f3_right = sample_box(&f3, 96, 120, 48, 80);

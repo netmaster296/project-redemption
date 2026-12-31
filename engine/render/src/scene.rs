@@ -745,6 +745,9 @@ pub struct Scene {
     /// `scene.items[item_idx]` in main, sun-shadow, and PBR passes without mutating `Geometry`
     /// or re-uploading vertex buffers). Kept on `Scene` so `DrawItem` struct layout stays untouched.
     pub hidden_items: Vec<bool>,
+    /// Live count of `true` entries in `hidden_items`, enabling O(1) short-circuiting even after
+    /// items are hidden and subsequently restored.
+    hidden_item_count: usize,
     /// Per-`Instance` Stage 0 PBR skybox background flags (populated by `add_synthetic_item`
     /// whenever `is_skybox_bg == true`, even for zero-geometry PBR anchors, or via
     /// `set_instance_skybox_bg`). Kept on `Scene` so `Instance` struct layout stays untouched.
@@ -929,6 +932,7 @@ impl Scene {
             armor_post_build: false,
             redeemed_override_gen: 0,
             hidden_items: Vec::new(),
+            hidden_item_count: 0,
             skybox_instances: Vec::new(),
         }
     }
@@ -945,10 +949,22 @@ impl Scene {
             if self.hidden_items.len() <= item_idx {
                 self.hidden_items.resize(item_idx + 1, false);
             }
-            self.hidden_items[item_idx] = true;
-        } else if let Some(slot) = self.hidden_items.get_mut(item_idx) {
+            if !self.hidden_items[item_idx] {
+                self.hidden_items[item_idx] = true;
+                self.hidden_item_count += 1;
+            }
+        } else if let Some(slot) = self.hidden_items.get_mut(item_idx)
+            && *slot
+        {
             *slot = false;
+            self.hidden_item_count = self.hidden_item_count.saturating_sub(1);
         }
+    }
+
+    /// Returns the number of `scene.items` entries currently hidden via [`Scene::set_item_hidden`].
+    #[inline]
+    pub fn hidden_item_count(&self) -> usize {
+        self.hidden_item_count
     }
 
     /// Returns `true` if `scene.items[item_idx]` is currently hidden via [`Scene::set_item_hidden`].
@@ -958,10 +974,11 @@ impl Scene {
     }
 
     /// Returns `true` if `inst_idx` owns at least one `DrawItem` in `self.items` and ALL of its
-    /// items are currently hidden via [`Scene::set_item_hidden`].
+    /// items are currently hidden via [`Scene::set_item_hidden`]. Short-circuits in O(1) whenever
+    /// `hidden_item_count == 0` (even after hiding and restoring items).
     #[inline]
     pub fn instance_all_items_hidden(&self, inst_idx: usize) -> bool {
-        if self.hidden_items.is_empty() {
+        if self.hidden_item_count == 0 {
             return false;
         }
         let mut saw_any = false;
@@ -1005,8 +1022,9 @@ impl Scene {
             .any(|item| item.instance == inst_idx && item.is_skybox_bg)
     }
 
-    /// Returns `false` if `inst_idx` is a skybox or owns `DrawItem`s that all disable fog
-    /// (`affected_by_fog == false`); otherwise returns `true`.
+    /// Returns `false` if `inst_idx` is a skybox, owns `DrawItem`s that all disable fog
+    /// (`affected_by_fog == false`), or is a zero-geometry synthetic anchor whose
+    /// `model.affected_by_fog == false`.
     #[inline]
     pub fn instance_affected_by_fog(&self, inst_idx: usize) -> bool {
         if self.instance_is_skybox_bg(inst_idx) {
@@ -1021,7 +1039,11 @@ impl Scene {
                 }
             }
         }
-        !saw_any
+        if saw_any {
+            false
+        } else {
+            self.instances.get(inst_idx).map_or(true, |i| i.model.affected_by_fog)
+        }
     }
 
     /// Builds the scene for an area: rooms, the sun, and (if loaded) the objects.
@@ -1090,6 +1112,7 @@ impl Scene {
             armor_post_build: false,
             redeemed_override_gen: 0,
             hidden_items: Vec::new(),
+            hidden_item_count: 0,
             skybox_instances: Vec::new(),
         };
         scene.wind.set_power(area.lighting.wind_power);
