@@ -564,7 +564,7 @@ def render_bottom_left_comparison_panel(icons: Dict[str, Image.Image], prepared:
     draw_centered_text(draw, (rx0 + rx1) / 2, old_y + slot_h + 22, "REPLACED BY HOLD-RB FORCE WHEEL + 6-BUTTON DOCK", f_sm, C_TEXT_HI)
 
     # --- BOTTOM HALF: EXACT 1:1 `1280 x 720` NEW BOTTOM HUD STRIP ---
-    draw.text((40, 320), "AFTER (EXACT 1:1 1280x720 BOTTOM HUD GEOMETRY — ZERO POSTURE BAR OVERLAP!):", font=f_sub, fill=C_CYAN_HI)
+    draw.text((40, 320), "AFTER (EXACT 1:1 1280x720 BOTTOM HUD GEOMETRY -- ZERO POSTURE BAR OVERLAP!):", font=f_sub, fill=C_CYAN_HI)
 
     # Zoomed 1.55x preview box of new bottom-left bar + compact dock + posture bar (`x = 10..761`)
     s = 1.55

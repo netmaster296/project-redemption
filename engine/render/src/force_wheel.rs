@@ -1,8 +1,13 @@
 //! Radial Force Wheel & 6-Button Prepared Spell System (`Hold RB`).
 //!
 //! Replaces the cluttered bottom-left Force power slots (`BUFF | STUN | OFF | DEBUF`) with:
-//! 1. **Hold `RB` (`RightShoulder`) Radial Force Wheel** (`0.20x` tactical slow-mo while held):
-//!    - **`D-Pad Left / Right`** swaps cleanly between **`ATTACK`** and **`BUFF / DEBUFF`** menus,
+//! 1. **Hold `RB` (`RightShoulder`) Radial Force Wheel** (`0.12 s` arm threshold -> `0.20x` slow-mo):
+//!    - **Zero-flash `< 0.12 s` grace window:** Brief `RB` tap (`< 0.12 s`) emits silent
+//!      `QuickTapNextTarget` with zero wheel flash, slow-mo lurch, or `gui_open`/`gui_close` SFX;
+//!      instant `RB + X/A/B/LT/RT/Y` quick-cast fires immediately even during the grace window!
+//!    - **`D-Pad Left / Right`** swaps cleanly between **`ATTACK`** and **`BUFF / DEBUFF`** menus
+//!      (preserving neutral-stick `highlighted_wedge = None` so swapping pages never accidentally
+//!      overwrites a quick-cast slot; only clamping `Some(idx)` if a wedge was already highlighted!),
 //!      filtered to powers the active character actually knows and deduplicated to the highest
 //!      unlocked tier per upgrade chain (verified against retail KOTOR II `spells.2da`).
 //!    - **Right Stick** (deadzone `0.38`, leaving Left Stick free to keep running!) + **`D-Pad Up/Down`**
@@ -11,12 +16,16 @@
 //!      - Neutral stick (no wedge highlighted): `Hold RB + X/A/B/LT/RT/Y` **instantly quick-casts**
 //!        the prepared spell bound to that button (validating FP cost, cooldowns, and working
 //!        directly from `@party-speeder`'s utility speeder saddle without forcing dismount!).
-//!      - Highlighted wedge (Right Stick tilted onto a wedge, `D-Pad` browsed, or mouse hovered):
-//!        `Hold RB + X/A/B/LT/RT/Y` **immediately assigns** that spell to that button (swapping
-//!        cleanly if already bound elsewhere so there are never duplicate bindings!).
+//!      - Highlighted wedge (Right Stick tilted onto a wedge, `D-Pad Up/Down` stepped, or mouse
+//!        hovered): `Hold RB + X/A/B/LT/RT/Y` **immediately assigns** that spell to that button
+//!        (swapping cleanly if already bound elsewhere so there are never duplicate bindings!).
 //!      - Sticky-during-hold highlight: once Right Stick selects a wedge while `RB` is held, lifting
 //!        the right thumb from the Right Stick onto `X/A/B/Y` keeps that wedge highlighted until
 //!        `RB` is released or `R3` is pressed.
+//!      - **Release-suppression latch (`suppressed_combat_buttons_mask` / `mask_pad_frame`):** Every
+//!        `X/A/B/LT/RT/Y`, `D-Pad`, or `R3` button pressed while `RB` was active stays suppressed
+//!        until physically released (even if `RB` is released first!), preventing accidental dodge
+//!        (`B`), parry (`LT`), or party-switch (`RT`) leaks.
 //! 2. **Sleek KOTOR II Visual Primitives (`draw_force_wheel_overlay` & `draw_compact_prepared_dock`):**
 //!    - Emits `WheelVertex` quads with exact binary parity to `redeemed_hud::UiVertex` on the
 //!      `1280 x 720` virtual canvas, using `KotorIconAtlas` `ip_*` icons, `FontAtlasData` text,
@@ -69,8 +78,10 @@
 //!      and when `hud.force_wheel.is_visible()` call `draw_force_wheel_overlay(...)`, then append
 //!      `bytemuck::cast_slice(&fw_bufs.{under,icons,over,text})` into `RedeemedUiRenderer`'s batches.
 //! 4. `engine/render/src/play_input.rs`:
-//!    - When `force_wheel.is_open()` is true, skip vanilla `RB` / `D-Pad` / `X/A/B/Y/LT/RT` forwarding
-//!      so radial browsing and assignment never leak into vanilla target/menu queues.
+//!    - When `force_wheel.is_open()` or `force_wheel.is_rb_held()` is true, skip vanilla `RB` /
+//!      `D-Pad` / `X/A/B/Y/LT/RT` forwarding, and pass `let pad = force_wheel.mask_pad_frame(&now);`
+//!      (or query `force_wheel.suppressed_combat_buttons_mask()` / `is_button_suppressed(...)`) so
+//!      releasing `RB` before `B`/`LT`/`RT` never leaks a dodge, parry, or party switch!
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -100,8 +111,29 @@ pub const TRIGGER_PRESS_THRESHOLD: f32 = 0.35;
 /// Analog trigger (`LT` / `RT`) release threshold (hysteresis preventing chatter near `0.35`).
 pub const TRIGGER_RELEASE_THRESHOLD: f32 = 0.20;
 
-/// Maximum `RB` tap duration (seconds) with zero browse/cast/assign to emit `QuickTapNextTarget`.
-pub const RB_TAP_CYCLE_MAX_S: f32 = 0.22;
+/// Hold duration (seconds) `RB` must be held before blooming the radial wheel open, engaging
+/// `0.20x` slow-mo, or playing `gui_open` (eliminates flash/SFX spam on quick taps & fast chords).
+pub const RB_HOLD_ARM_THRESHOLD_S: f32 = 0.12;
+
+/// Maximum `RB` tap duration (seconds) with zero browse/cast/assign to emit silent `QuickTapNextTarget`.
+pub const RB_TAP_CYCLE_MAX_S: f32 = RB_HOLD_ARM_THRESHOLD_S;
+
+/// Bitmask flags for [`ForceWheelState::suppressed_combat_buttons_mask`] / [`ForceWheelState::is_button_suppressed`].
+/// Any button pressed while `RB` is active stays latched here until physically released (even after `RB`
+/// is released first!) so downstream combat/input code never leaks a dodge (`B`), parry (`LT`), or switch (`RT`).
+pub mod suppress_bit {
+    pub const X: u16 = 1 << 0;
+    pub const A: u16 = 1 << 1;
+    pub const B: u16 = 1 << 2;
+    pub const LT: u16 = 1 << 3;
+    pub const RT: u16 = 1 << 4;
+    pub const Y: u16 = 1 << 5;
+    pub const DPAD_UP: u16 = 1 << 6;
+    pub const DPAD_RIGHT: u16 = 1 << 7;
+    pub const DPAD_DOWN: u16 = 1 << 8;
+    pub const DPAD_LEFT: u16 = 1 << 9;
+    pub const R3: u16 = 1 << 10;
+}
 
 /// Maximum radial wedges displayed per category page (30 deg minimum arc per wedge = crisp readability).
 pub const MAX_WHEEL_WEDGES: usize = 12;
@@ -329,6 +361,19 @@ impl PreparedSlot {
     pub const fn to_speeder_power_slot(self) -> u8 {
         self as u8
     }
+
+    /// Corresponding release-suppression mask bit in [`suppress_bit`].
+    #[inline]
+    pub const fn suppress_bit(self) -> u16 {
+        match self {
+            Self::X => suppress_bit::X,
+            Self::A => suppress_bit::A,
+            Self::B => suppress_bit::B,
+            Self::Lt => suppress_bit::LT,
+            Self::Rt => suppress_bit::RT,
+            Self::Y => suppress_bit::Y,
+        }
+    }
 }
 
 /// Verified retail KOTOR II UI & Force SFX emitted by the wheel state machine.
@@ -412,6 +457,8 @@ pub struct ForceWheelStepOutput {
     pub sfx: Vec<ForceWheelSfx>,
     pub time_scale: f32,
     pub consumed_pad: bool,
+    /// Bitmask of [`suppress_bit`] buttons latched during `RB` chord use that have not yet physically released.
+    pub suppressed_buttons_mask: u16,
 }
 
 /// Live caster context passed into `step_pad`, `click_mouse`, and the HUD renderers.
@@ -1096,6 +1143,7 @@ struct SlotFlash {
 /// Complete state machine for the Hold-`RB` Radial Force Wheel & 6-button prepared loadout.
 #[derive(Clone, Debug)]
 pub struct ForceWheelState {
+    rb_held: bool,
     open: bool,
     bloom_01: f32,
     page: ForceWheelPage,
@@ -1108,6 +1156,9 @@ pub struct ForceWheelState {
     hold_elapsed_s: f32,
     browsed_this_hold: bool,
     action_taken_this_hold: bool,
+    /// Latches any `X/A/B/LT/RT/Y`, `D-Pad`, or `R3` button pressed while `RB` was active until
+    /// that button physically releases (preventing early-`RB`-release combat leaks!).
+    suppressed_release_mask: u16,
     // Previous gamepad state for crisp edge detection
     prev_rb: bool,
     prev_buttons: u32,
@@ -1130,6 +1181,7 @@ impl Default for ForceWheelState {
 impl ForceWheelState {
     pub fn new() -> Self {
         Self {
+            rb_held: false,
             open: false,
             bloom_01: 0.0,
             page: ForceWheelPage::Attack,
@@ -1142,6 +1194,7 @@ impl ForceWheelState {
             hold_elapsed_s: 0.0,
             browsed_this_hold: false,
             action_taken_this_hold: false,
+            suppressed_release_mask: 0,
             prev_rb: false,
             prev_buttons: 0,
             prev_lt: false,
@@ -1154,10 +1207,85 @@ impl ForceWheelState {
         }
     }
 
-    /// True while `RB` is actively held and the Radial Force Wheel is open.
+    /// True while `RB` is physically held (including the `< 0.12 s` zero-flash quick-cast grace window).
+    #[inline]
+    pub fn is_rb_held(&self) -> bool {
+        self.rb_held
+    }
+
+    /// True once the Radial Force Wheel has armed open (`>= 0.12 s` hold or explicit browse).
     #[inline]
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Bitmask of [`suppress_bit`] buttons pressed while `RB` was active that are still physically
+    /// held down (safe to query after `RB` is released to block leaked `B`/`LT`/`RT`/`D-Pad` actions).
+    #[inline]
+    pub fn suppressed_combat_buttons_mask(&self) -> u16 {
+        self.suppressed_release_mask
+    }
+
+    /// Returns `true` if any button in `bit_mask` (from [`suppress_bit`]) is currently release-suppressed.
+    #[inline]
+    pub fn is_button_suppressed(&self, bit_mask: u16) -> bool {
+        (self.suppressed_release_mask & bit_mask) != 0
+    }
+
+    /// Convenience check for whether a specific prepared button (`X, A, B, LT, RT, Y`) is release-suppressed.
+    #[inline]
+    pub fn is_slot_suppressed(&self, slot: PreparedSlot) -> bool {
+        self.is_button_suppressed(slot.suppress_bit())
+    }
+
+    /// Returns a sanitized copy of `frame` with every release-suppressed button, analog trigger
+    /// (`LT`/`RT`), `R3`, and `D-Pad` direction zeroed out so downstream combat/input code (`play_input.rs`
+    /// / `redeemed_playtest.rs`) never sees a leaked dodge (`B`), parry (`LT`), or party-switch (`RT`).
+    pub fn mask_pad_frame(&self, frame: &PadFrame) -> PadFrame {
+        let m = self.suppressed_release_mask;
+        if m == 0 {
+            return *frame;
+        }
+        let mut out = *frame;
+        if (m & suppress_bit::X) != 0 {
+            out.buttons &= !(1 << pad_btn::X);
+        }
+        if (m & suppress_bit::A) != 0 {
+            out.buttons &= !(1 << pad_btn::A);
+        }
+        if (m & suppress_bit::B) != 0 {
+            out.buttons &= !(1 << pad_btn::B);
+        }
+        if (m & suppress_bit::Y) != 0 {
+            out.buttons &= !(1 << pad_btn::Y);
+        }
+        if (m & suppress_bit::R3) != 0 {
+            out.buttons &= !(1 << pad_btn::RIGHT_STICK);
+        }
+        if (m & suppress_bit::LT) != 0 {
+            out.triggers.0 = 0.0;
+        }
+        if (m & suppress_bit::RT) != 0 {
+            out.triggers.1 = 0.0;
+        }
+        if let Some(h) = out.hat {
+            let up = matches!(h, 0 | 45 | 315) && (m & suppress_bit::DPAD_UP) == 0;
+            let right = matches!(h, 45 | 90 | 135) && (m & suppress_bit::DPAD_RIGHT) == 0;
+            let down = matches!(h, 135 | 180 | 225) && (m & suppress_bit::DPAD_DOWN) == 0;
+            let left = matches!(h, 225 | 270 | 315) && (m & suppress_bit::DPAD_LEFT) == 0;
+            out.hat = match (up, right, down, left) {
+                (true, false, false, false) => Some(0),
+                (true, true, false, false) => Some(45),
+                (false, true, false, false) => Some(90),
+                (false, true, true, false) => Some(135),
+                (false, false, true, false) => Some(180),
+                (false, false, true, true) => Some(225),
+                (false, false, false, true) => Some(270),
+                (true, false, false, true) => Some(315),
+                _ => None,
+            };
+        }
+        out
     }
 
     /// True while open or smoothly closing its bloom fade (`bloom_01 > 0.01`).
@@ -1421,6 +1549,7 @@ impl ForceWheelState {
 
     /// Immediately closes the wheel cleanly (call on dialog entry, pause menu, death, or area transition).
     pub fn force_close(&mut self) {
+        self.rb_held = false;
         self.open = false;
         self.bloom_01 = 0.0;
         self.highlighted_wedge = None;
@@ -1430,7 +1559,9 @@ impl ForceWheelState {
         self.action_taken_this_hold = false;
     }
 
-    /// Explicitly sets the active page (`Attack` or `BuffDebuff`), updating wedge highlight if open.
+    /// Explicitly sets the active page (`Attack` or `BuffDebuff`).
+    /// Preserves `highlighted_wedge = None` when neutral so swapping pages never breaks neutral-stick
+    /// quick-cast; only clamps `Some(idx)` when a wedge was already explicitly highlighted!
     pub fn set_page(&mut self, page: ForceWheelPage) -> Option<(ForceWheelAction, ForceWheelSfx)> {
         if self.page == page {
             return None;
@@ -1438,7 +1569,14 @@ impl ForceWheelState {
         self.page = page;
         self.page_flip_flash_s = 0.25;
         self.browsed_this_hold = true;
-        self.highlighted_wedge = if self.active_wedges().is_empty() { None } else { Some(0) };
+        if let Some(idx) = self.highlighted_wedge {
+            let new_len = self.active_wedges().len();
+            self.highlighted_wedge = if new_len == 0 {
+                None
+            } else {
+                Some(idx.min(new_len - 1))
+            };
+        }
         Some((ForceWheelAction::PageSwapped { page }, ForceWheelSfx::PageSwap))
     }
 
@@ -1550,9 +1688,15 @@ impl ForceWheelState {
     ///
     /// **Zero-accident design:**
     /// - Left Stick is NEVER read by the wheel, so the player can keep running freely while holding `RB`.
-    /// - Holding `RB` with Right Stick neutral + tapping `X/A/B/LT/RT/Y` **instant quick-casts**!
-    /// - Tilting Right Stick (`>= 0.38`) onto a wedge OR pressing `D-Pad Left/Right/Up/Down` highlights
-    ///   a spell wedge; pressing `X/A/B/LT/RT/Y` then **immediately assigns** that spell to that button!
+    /// - **`0.12 s` hold arm-threshold:** Quick `< 0.12 s` `RB` taps emit silent `QuickTapNextTarget`
+    ///   with zero wheel flash, slow-mo, or `gui_open`/`gui_close` SFX; instant `RB + X/A/B/LT/RT/Y`
+    ///   quick-casts fire immediately even during the 120 ms grace window!
+    /// - Holding `RB` with Right Stick neutral + tapping `X/A/B/LT/RT/Y` **instant quick-casts** (even
+    ///   after swapping pages with `D-Pad Left/Right`!).
+    /// - Tilting Right Stick (`>= 0.38`) onto a wedge OR stepping `D-Pad Up/Down` highlights a spell
+    ///   wedge; pressing `X/A/B/LT/RT/Y` then **immediately assigns** that spell to that button!
+    /// - Every `X/A/B/LT/RT/Y`, `D-Pad`, or `R3` pressed while `RB` is active stays latched in
+    ///   [`suppressed_combat_buttons_mask`] until physically released (even if `RB` is released first!).
     pub fn step_pad(
         &mut self,
         frame: &PadFrame,
@@ -1574,81 +1718,151 @@ impl ForceWheelState {
         } else {
             frame.triggers.1 > TRIGGER_PRESS_THRESHOLD
         };
+        let dpad_up_now = matches!(frame.hat, Some(0 | 45 | 315));
+        let dpad_right_now = matches!(frame.hat, Some(45 | 90 | 135));
+        let dpad_down_now = matches!(frame.hat, Some(135 | 180 | 225));
+        let dpad_left_now = matches!(frame.hat, Some(225 | 270 | 315));
+
+        // Clear any release-suppression bit whose physical button has now been released!
+        let mut live_down_mask: u16 = 0;
+        if frame.pressed(pad_btn::X) {
+            live_down_mask |= suppress_bit::X;
+        }
+        if frame.pressed(pad_btn::A) {
+            live_down_mask |= suppress_bit::A;
+        }
+        if frame.pressed(pad_btn::B) {
+            live_down_mask |= suppress_bit::B;
+        }
+        if lt_down {
+            live_down_mask |= suppress_bit::LT;
+        }
+        if rt_down {
+            live_down_mask |= suppress_bit::RT;
+        }
+        if frame.pressed(pad_btn::Y) {
+            live_down_mask |= suppress_bit::Y;
+        }
+        if dpad_up_now {
+            live_down_mask |= suppress_bit::DPAD_UP;
+        }
+        if dpad_right_now {
+            live_down_mask |= suppress_bit::DPAD_RIGHT;
+        }
+        if dpad_down_now {
+            live_down_mask |= suppress_bit::DPAD_DOWN;
+        }
+        if dpad_left_now {
+            live_down_mask |= suppress_bit::DPAD_LEFT;
+        }
+        if frame.pressed(pad_btn::RIGHT_STICK) {
+            live_down_mask |= suppress_bit::R3;
+        }
+        self.suppressed_release_mask &= live_down_mask;
 
         let mut out = ForceWheelStepOutput {
             actions: Vec::new(),
             sfx: Vec::new(),
             time_scale: 1.0,
             consumed_pad: false,
+            suppressed_buttons_mask: self.suppressed_release_mask,
         };
 
-        // Rising edge on RB: bloom open the Radial Force Wheel!
+        // Rising edge on RB: start 0.12 s zero-flash grace window (wheel does NOT open/slow-mo yet!).
         if rb_down && !self.prev_rb {
-            // If active page is empty but the other page has known powers, open on the populated page.
-            if self.active_wedges().is_empty() && !self.wedges_for_page(self.page.swap()).is_empty()
-            {
-                self.page = self.page.swap();
-            }
-            self.open = true;
+            self.rb_held = true;
+            self.open = false;
             self.highlighted_wedge = None; // Neutral on open -> instant quick-cast safe!
             self.stick_aim_dir = None;
             self.hold_elapsed_s = 0.0;
             self.browsed_this_hold = false;
             self.action_taken_this_hold = false;
-            out.actions.push(ForceWheelAction::Opened { page: self.page });
-            out.sfx.push(ForceWheelSfx::Open);
-        } else if !rb_down && self.prev_rb && self.open {
-            // Falling edge on RB: close cleanly and restore 1.0x time!
-            let quick_tap = !self.action_taken_this_hold
+        } else if !rb_down && self.prev_rb && self.rb_held {
+            // Falling edge on RB: either close an open wheel OR emit silent QuickTapNextTarget (< 0.12 s).
+            let was_open = self.open;
+            let quick_tap = !was_open
+                && !self.action_taken_this_hold
                 && !self.browsed_this_hold
                 && self.hold_elapsed_s < RB_TAP_CYCLE_MAX_S;
+            self.rb_held = false;
             self.open = false;
             self.highlighted_wedge = None;
             self.stick_aim_dir = None;
-            out.actions.push(ForceWheelAction::Closed);
-            out.sfx.push(ForceWheelSfx::Close);
-            if quick_tap {
+            if was_open {
+                out.actions.push(ForceWheelAction::Closed);
+                out.sfx.push(ForceWheelSfx::Close);
+            } else if quick_tap {
                 out.actions.push(ForceWheelAction::QuickTapNextTarget);
             }
             out.consumed_pad = true;
         }
 
-        if self.open {
+        if self.rb_held {
             self.hold_elapsed_s += dt;
             out.consumed_pad = true;
 
-            // 1. D-Pad Left / Right -> swap ATTACK <-> BUFF / DEBUFF
-            let dpad_left_now = matches!(frame.hat, Some(225 | 270 | 315));
             let dpad_left_prev = matches!(self.prev_hat, Some(225 | 270 | 315));
-            let dpad_right_now = matches!(frame.hat, Some(45 | 90 | 135));
             let dpad_right_prev = matches!(self.prev_hat, Some(45 | 90 | 135));
-            if (dpad_left_now && !dpad_left_prev) || (dpad_right_now && !dpad_right_prev) {
+            let dpad_up_prev = matches!(self.prev_hat, Some(0 | 45 | 315));
+            let dpad_down_prev = matches!(self.prev_hat, Some(135 | 180 | 225));
+            let dpad_left_just = dpad_left_now && !dpad_left_prev;
+            let dpad_right_just = dpad_right_now && !dpad_right_prev;
+            // Pure cardinal Up/Down stepping avoids diagonal double-triggers with Left/Right page swaps
+            let dpad_up_just = matches!(frame.hat, Some(0)) && !matches!(self.prev_hat, Some(0));
+            let dpad_down_just = matches!(frame.hat, Some(180)) && !matches!(self.prev_hat, Some(180));
+
+            let (rx, ry) = (frame.right.0, -frame.right.1); // screen-space Y-down
+            let right_mag = (rx * rx + ry * ry).sqrt();
+            let explicit_browse = dpad_left_just
+                || dpad_right_just
+                || dpad_up_just
+                || dpad_down_just
+                || right_mag >= RIGHT_STICK_DEADZONE;
+
+            // Arm wheel open once RB has been held >= 0.12 s OR player explicitly browses with D-Pad / R-Stick.
+            if !self.open && (self.hold_elapsed_s >= RB_HOLD_ARM_THRESHOLD_S || explicit_browse) {
+                self.arm_wheel_open(&mut out);
+            }
+
+            // 1. D-Pad Left / Right -> swap ATTACK <-> BUFF / DEBUFF (preserves neutral highlight!)
+            if dpad_left_just {
+                self.suppressed_release_mask |= suppress_bit::DPAD_LEFT;
+            }
+            if dpad_right_just {
+                self.suppressed_release_mask |= suppress_bit::DPAD_RIGHT;
+            }
+            if dpad_left_just || dpad_right_just {
+                let prev_hl = self.highlighted_wedge;
                 let next_page = self.page.swap();
                 if let Some((act, sfx)) = self.set_page(next_page) {
                     out.actions.push(act);
                     out.sfx.push(sfx);
-                    out.actions.push(ForceWheelAction::HighlightChanged {
-                        page: self.page,
-                        wedge_index: self.highlighted_wedge,
-                        spell_id: self.highlighted_spell(),
-                    });
+                    if prev_hl.is_some() || self.highlighted_wedge.is_some() {
+                        out.actions.push(ForceWheelAction::HighlightChanged {
+                            page: self.page,
+                            wedge_index: self.highlighted_wedge,
+                            spell_id: self.highlighted_spell(),
+                        });
+                    }
                 }
             }
 
             // 2. D-Pad Up / Down -> step radial wedge selection cleanly (fallback & precision step)
-            let dpad_up_now = matches!(frame.hat, Some(0));
-            let dpad_up_prev = matches!(self.prev_hat, Some(0));
-            let dpad_down_now = matches!(frame.hat, Some(180));
-            let dpad_down_prev = matches!(self.prev_hat, Some(180));
+            if dpad_up_now && !dpad_up_prev {
+                self.suppressed_release_mask |= suppress_bit::DPAD_UP;
+            }
+            if dpad_down_now && !dpad_down_prev {
+                self.suppressed_release_mask |= suppress_bit::DPAD_DOWN;
+            }
             let wedge_count = self.active_wedges().len();
             if wedge_count > 0 {
-                if dpad_down_now && !dpad_down_prev {
+                if dpad_down_just {
                     let next = match self.highlighted_wedge {
                         None => 0,
                         Some(cur) => (cur + 1) % wedge_count,
                     };
                     self.set_highlight_wedge(Some(next), &mut out);
-                } else if dpad_up_now && !dpad_up_prev {
+                } else if dpad_up_just {
                     let next = match self.highlighted_wedge {
                         None => wedge_count - 1,
                         Some(cur) => (cur + wedge_count - 1) % wedge_count,
@@ -1658,11 +1872,9 @@ impl ForceWheelState {
             }
 
             // 3. Right Stick (ONLY Right Stick, never Left Stick!) radial wedge selection (deadzone 0.38)
-            let (rx, ry) = (frame.right.0, -frame.right.1); // screen-space Y-down
-            let mag = (rx * rx + ry * ry).sqrt();
-            if mag >= RIGHT_STICK_DEADZONE && wedge_count > 0 {
-                let nx = rx / mag;
-                let ny = ry / mag;
+            if right_mag >= RIGHT_STICK_DEADZONE && wedge_count > 0 {
+                let nx = rx / right_mag;
+                let ny = ry / right_mag;
                 self.stick_aim_dir = Some((nx, ny));
                 let wedge_idx = radial_vector_to_wedge(nx, ny, wedge_count);
                 self.set_highlight_wedge(Some(wedge_idx), &mut out);
@@ -1675,20 +1887,23 @@ impl ForceWheelState {
             // 4. R3 click clears latched highlight back to neutral quick-cast mode without releasing RB
             let r3_pressed =
                 frame.pressed(pad_btn::RIGHT_STICK) && ((self.prev_buttons >> pad_btn::RIGHT_STICK) & 1 == 0);
-            if r3_pressed && self.highlighted_wedge.is_some() {
-                self.highlighted_wedge = None;
-                self.stick_aim_dir = None;
-                out.actions.push(ForceWheelAction::HighlightChanged {
-                    page: self.page,
-                    wedge_index: None,
-                    spell_id: None,
-                });
-                out.sfx.push(ForceWheelSfx::HoverTick);
+            if r3_pressed {
+                self.suppressed_release_mask |= suppress_bit::R3;
+                if self.highlighted_wedge.is_some() {
+                    self.highlighted_wedge = None;
+                    self.stick_aim_dir = None;
+                    out.actions.push(ForceWheelAction::HighlightChanged {
+                        page: self.page,
+                        wedge_index: None,
+                        spell_id: None,
+                    });
+                    out.sfx.push(ForceWheelSfx::HoverTick);
+                }
             }
 
             // 5. Six prepared buttons (`X, A, B, LT, RT, Y`) rising edges:
             //    - Wedge highlighted -> ASSIGN highlighted spell to that button!
-            //    - No wedge highlighted -> INSTANT QUICK-CAST prepared spell!
+            //    - No wedge highlighted -> INSTANT QUICK-CAST prepared spell (even during < 0.12 s grace)!
             let btn_just_pressed = |bit: u32| -> bool {
                 frame.pressed(bit) && ((self.prev_buttons >> bit) & 1 == 0)
             };
@@ -1705,6 +1920,8 @@ impl ForceWheelState {
                 if !pressed {
                     continue;
                 }
+                // Latch button until physically released so early RB release never leaks into combat!
+                self.suppressed_release_mask |= slot.suppress_bit();
                 if self.highlighted_wedge.is_some() {
                     if let Some((act, sfx)) = self.assign_highlighted_to_slot(slot) {
                         out.actions.push(act);
@@ -1733,7 +1950,21 @@ impl ForceWheelState {
         self.prev_hat = frame.hat;
 
         out.time_scale = self.requested_time_scale();
+        out.suppressed_buttons_mask = self.suppressed_release_mask;
         out
+    }
+
+    fn arm_wheel_open(&mut self, out: &mut ForceWheelStepOutput) {
+        if self.open {
+            return;
+        }
+        // If active page is empty but the other page has known powers, open on the populated page.
+        if self.active_wedges().is_empty() && !self.wedges_for_page(self.page.swap()).is_empty() {
+            self.page = self.page.swap();
+        }
+        self.open = true;
+        out.actions.push(ForceWheelAction::Opened { page: self.page });
+        out.sfx.push(ForceWheelSfx::Open);
     }
 
     /// Updates radial wedge highlight from a mouse cursor position `(vx, vy)` in `1280 x 720` virtual space.
@@ -1779,6 +2010,7 @@ impl ForceWheelState {
             sfx: Vec::new(),
             time_scale: self.requested_time_scale(),
             consumed_pad: self.open,
+            suppressed_buttons_mask: self.suppressed_release_mask,
         };
         if !self.open {
             return out;
@@ -3260,19 +3492,31 @@ mod tests {
         let ctx = ForceWheelCastContext::default();
 
         assert!(!fw.is_open());
+        assert!(!fw.is_rb_held());
         assert_eq!(fw.requested_time_scale(), 1.0);
 
-        // Hold RB -> opens wheel, requests 0.20x slow-mo, plays gui_open
-        let out = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        // First 50 ms (< 0.12 s arm threshold): RB held in zero-flash grace window -> NO open/slow-mo/SFX yet!
+        let grace = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        assert!(fw.is_rb_held());
+        assert!(!fw.is_open());
+        assert!(!fw.is_visible());
+        assert!(grace.consumed_pad);
+        assert_eq!(grace.time_scale, 1.0);
+        assert!(grace.actions.is_empty());
+        assert!(grace.sfx.is_empty());
+
+        // Cross the 0.12 s arm threshold -> opens wheel, requests 0.20x slow-mo, plays gui_open
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx); // 0.10 s
+        let armed = fw.step_pad(&pad_rb(), 0.05, &ctx); // 0.15 s >= 0.12 s!
         assert!(fw.is_open());
-        assert!(out.consumed_pad);
-        assert!((out.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
-        assert!(out.actions.contains(&ForceWheelAction::Opened { page: ForceWheelPage::Attack }));
-        assert!(out.sfx.contains(&ForceWheelSfx::Open));
+        assert!(armed.consumed_pad);
+        assert!((armed.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
+        assert!(armed.actions.contains(&ForceWheelAction::Opened { page: ForceWheelPage::Attack }));
+        assert!(armed.sfx.contains(&ForceWheelSfx::Open));
         assert_eq!(fw.highlighted_wedge(), None, "must start neutral for zero-accident quick-cast");
 
-        // Hold long enough to bloom fully (> 0.22s so release does NOT emit QuickTapNextTarget)
-        for _ in 0..6 {
+        // Hold long enough to bloom fully
+        for _ in 0..4 {
             let step = fw.step_pad(&pad_rb(), 0.05, &ctx);
             assert!((step.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
         }
@@ -3281,15 +3525,11 @@ mod tests {
         // Release RB -> closes wheel cleanly, restores 1.0x time, plays gui_close
         let rel = fw.step_pad(&PadFrame::default(), 0.05, &ctx);
         assert!(!fw.is_open());
+        assert!(!fw.is_rb_held());
         assert_eq!(rel.time_scale, 1.0);
         assert!(rel.actions.contains(&ForceWheelAction::Closed));
         assert!(!rel.actions.contains(&ForceWheelAction::QuickTapNextTarget));
         assert!(rel.sfx.contains(&ForceWheelSfx::Close));
-
-        // Quick tap (< 0.22s without browsing/casting) emits QuickTapNextTarget
-        let _ = fw.step_pad(&pad_rb(), 0.04, &ctx);
-        let tap_rel = fw.step_pad(&PadFrame::default(), 0.04, &ctx);
-        assert!(tap_rel.actions.contains(&ForceWheelAction::QuickTapNextTarget));
     }
 
     #[test]
@@ -3311,30 +3551,183 @@ mod tests {
             assert!(!atk.contains(&excluded) && !buf.contains(&excluded));
         }
 
-        // Open on Attack
+        // Hold RB then press D-Pad Right -> explicitly arms wheel on BuffDebuff while preserving neutral highlight!
         let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
         assert_eq!(fw.active_page(), ForceWheelPage::Attack);
 
-        // Press D-Pad Right while holding RB -> swaps to BuffDebuff + highlights wedge 0 + gui_actscroll
         let mut right_frame = pad_rb();
         right_frame.hat = Some(90);
         let swap1 = fw.step_pad(&right_frame, 0.05, &ctx);
+        assert!(fw.is_open());
         assert_eq!(fw.active_page(), ForceWheelPage::BuffDebuff);
-        assert_eq!(fw.highlighted_wedge(), Some(0));
-        assert_eq!(fw.highlighted_spell(), Some(37)); // Master Speed!
+        assert_eq!(fw.highlighted_wedge(), None, "neutral stick must remain None after page swap");
         assert!(swap1.actions.contains(&ForceWheelAction::PageSwapped { page: ForceWheelPage::BuffDebuff }));
         assert!(swap1.sfx.contains(&ForceWheelSfx::PageSwap));
 
-        // Release hat, then press D-Pad Left -> swaps back to Attack!
+        // Release hat, then press D-Pad Left -> swaps back to Attack while keeping neutral!
         let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
         let mut left_frame = pad_rb();
         left_frame.hat = Some(270);
         let swap2 = fw.step_pad(&left_frame, 0.05, &ctx);
         assert_eq!(fw.active_page(), ForceWheelPage::Attack);
-        assert_eq!(fw.highlighted_wedge(), Some(0));
-        assert_eq!(fw.highlighted_spell(), Some(26)); // Force Wave!
+        assert_eq!(fw.highlighted_wedge(), None);
         assert!(swap2.actions.contains(&ForceWheelAction::PageSwapped { page: ForceWheelPage::Attack }));
         assert!(swap2.sfx.contains(&ForceWheelSfx::PageSwap));
+    }
+
+    #[test]
+    fn bug_a_dpad_page_swap_preserves_neutral_quick_cast_and_clamps_existing_highlight() {
+        let mut fw = ForceWheelState::new();
+        fw.sync_known_powers(&sample_exile_powers());
+        let ctx = ForceWheelCastContext::default();
+        let initial = fw.prepared_slots();
+        assert_eq!(initial[PreparedSlot::X.index()], Some(35)); // Force Lightning
+
+        // 1. Neutral stick: Hold RB, swap Attack -> BuffDebuff with D-Pad Right, then tap X!
+        //    MUST instant quick-cast X (Force Lightning 35) and NEVER overwrite X with Master Speed (37)!
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let mut right_frame = pad_rb();
+        right_frame.hat = Some(90);
+        let _ = fw.step_pad(&right_frame, 0.05, &ctx);
+        assert_eq!(fw.active_page(), ForceWheelPage::BuffDebuff);
+        assert_eq!(fw.highlighted_wedge(), None);
+
+        let mut cast_x = pad_rb();
+        cast_x.buttons |= 1 << pad_btn::X;
+        let cast_out = fw.step_pad(&cast_x, 0.05, &ctx);
+        assert_eq!(fw.prepared_slots(), initial, "neutral page swap + X must NEVER overwrite binding");
+        assert!(cast_out.actions.iter().any(|a| matches!(
+            a,
+            ForceWheelAction::CastPrepared {
+                slot: PreparedSlot::X,
+                spell_id: 35,
+                ..
+            }
+        )));
+
+        // 2. Explicitly highlighted wedge on BuffDebuff (10 wedges -> highlight wedge 9 = Force Sight 176),
+        //    then swap back to Attack (6 wedges) -> MUST clamp Some(9) -> Some(5) (Disable Droid 12)!
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let mut up_frame = pad_rb();
+        up_frame.hat = Some(0); // D-Pad Up from None selects last wedge (index 9)
+        let _ = fw.step_pad(&up_frame, 0.05, &ctx);
+        assert_eq!(fw.highlighted_wedge(), Some(9));
+        assert_eq!(fw.highlighted_spell(), Some(176));
+
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let mut left_frame = pad_rb();
+        left_frame.hat = Some(270);
+        let clamped_swap = fw.step_pad(&left_frame, 0.05, &ctx);
+        assert_eq!(fw.active_page(), ForceWheelPage::Attack);
+        assert_eq!(fw.highlighted_wedge(), Some(5), "explicit highlight must clamp to new page len - 1");
+        assert_eq!(fw.highlighted_spell(), Some(12));
+        assert!(clamped_swap.actions.contains(&ForceWheelAction::HighlightChanged {
+            page: ForceWheelPage::Attack,
+            wedge_index: Some(5),
+            spell_id: Some(12),
+        }));
+    }
+
+    #[test]
+    fn bug_b_early_rb_release_suppresses_held_buttons_and_dpad_until_physically_released() {
+        let mut fw = ForceWheelState::new();
+        fw.sync_known_powers(&sample_exile_powers());
+        let ctx = ForceWheelCastContext::default();
+
+        // Hold RB, then press B + LT + RT + D-Pad Right during RB chord
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let mut chord = pad_rb();
+        chord.buttons |= 1 << pad_btn::B;
+        chord.triggers = (0.85, 0.90);
+        chord.hat = Some(90);
+        let out_chord = fw.step_pad(&chord, 0.05, &ctx);
+        assert!(fw.is_slot_suppressed(PreparedSlot::B));
+        assert!(fw.is_slot_suppressed(PreparedSlot::Lt));
+        assert!(fw.is_slot_suppressed(PreparedSlot::Rt));
+        assert!(fw.is_button_suppressed(suppress_bit::DPAD_RIGHT));
+        assert_eq!(out_chord.suppressed_buttons_mask, fw.suppressed_combat_buttons_mask());
+
+        // Release RB EARLY while B, LT, RT, and D-Pad Right are STILL physically held down!
+        let mut leaked_frame = PadFrame {
+            buttons: 1 << pad_btn::B,
+            triggers: (0.85, 0.90),
+            hat: Some(90),
+            ..PadFrame::default()
+        };
+        let after_rb_up = fw.step_pad(&leaked_frame, 0.05, &ctx);
+        assert!(!fw.is_rb_held());
+        assert!(!fw.is_open());
+        assert!(fw.is_slot_suppressed(PreparedSlot::B), "B must stay suppressed until physically released");
+        assert!(fw.is_slot_suppressed(PreparedSlot::Lt), "LT must stay suppressed until physically released");
+        assert!(fw.is_slot_suppressed(PreparedSlot::Rt), "RT must stay suppressed until physically released");
+        assert!(fw.is_button_suppressed(suppress_bit::DPAD_RIGHT));
+        assert_ne!(after_rb_up.suppressed_buttons_mask, 0);
+
+        // Sanitized PadFrame strips B, LT, RT, and D-Pad Right so play_input.rs / combat cannot dodge/parry/switch!
+        let masked = fw.mask_pad_frame(&leaked_frame);
+        assert!(!masked.pressed(pad_btn::B));
+        assert_eq!(masked.triggers, (0.0, 0.0));
+        assert_eq!(masked.hat, None);
+
+        // Release B & D-Pad Right while LT & RT stay held -> B/D-Pad clear immediately, LT/RT remain suppressed!
+        leaked_frame.buttons = 0;
+        leaked_frame.hat = None;
+        let _ = fw.step_pad(&leaked_frame, 0.05, &ctx);
+        assert!(!fw.is_slot_suppressed(PreparedSlot::B));
+        assert!(!fw.is_button_suppressed(suppress_bit::DPAD_RIGHT));
+        assert!(fw.is_slot_suppressed(PreparedSlot::Lt));
+        assert!(fw.is_slot_suppressed(PreparedSlot::Rt));
+
+        // Release LT & RT -> suppression mask clears completely to 0!
+        let _ = fw.step_pad(&PadFrame::default(), 0.05, &ctx);
+        assert_eq!(fw.suppressed_combat_buttons_mask(), 0);
+        let fresh_b = PadFrame { buttons: 1 << pad_btn::B, ..PadFrame::default() };
+        assert!(fw.mask_pad_frame(&fresh_b).pressed(pad_btn::B), "fresh B press passes cleanly after release");
+    }
+
+    #[test]
+    fn bug_c_rb_arm_threshold_prevents_flash_slowmo_and_sfx_on_quick_tap_and_fast_quick_cast() {
+        let mut fw = ForceWheelState::new();
+        fw.sync_known_powers(&sample_exile_powers());
+        let ctx = ForceWheelCastContext::default();
+
+        // 1. Brief RB tap (< 0.12 s): ZERO open, ZERO bloom, ZERO 0.20x slow-mo, ZERO gui_open/gui_close SFX!
+        let tap1 = fw.step_pad(&pad_rb(), 0.04, &ctx);
+        assert!(!fw.is_open() && !fw.is_visible());
+        assert_eq!(tap1.time_scale, 1.0);
+        assert!(tap1.sfx.is_empty());
+
+        let tap2 = fw.step_pad(&pad_rb(), 0.04, &ctx); // 0.08 s < 0.12 s
+        assert!(!fw.is_open() && !fw.is_visible());
+        assert_eq!(tap2.time_scale, 1.0);
+        assert!(tap2.sfx.is_empty());
+
+        let tap_rel = fw.step_pad(&PadFrame::default(), 0.02, &ctx);
+        assert_eq!(tap_rel.actions, vec![ForceWheelAction::QuickTapNextTarget]);
+        assert!(tap_rel.sfx.is_empty(), "quick target tap must emit zero gui_open/gui_close SFX");
+        assert_eq!(tap_rel.time_scale, 1.0);
+
+        // 2. Fast muscle-memory RB + X quick-cast during < 0.12 s grace window:
+        //    Instantly casts X with ZERO wheel flash, ZERO 0.20x lurch, ZERO gui_open/gui_close SFX,
+        //    and releasing RB does NOT fire QuickTapNextTarget!
+        let _ = fw.step_pad(&pad_rb(), 0.03, &ctx);
+        let mut fast_cast = pad_rb();
+        fast_cast.buttons |= 1 << pad_btn::X;
+        let cast_out = fw.step_pad(&fast_cast, 0.03, &ctx); // 0.06 s < 0.12 s
+        assert!(!fw.is_open() && !fw.is_visible());
+        assert_eq!(cast_out.time_scale, 1.0);
+        assert!(cast_out.actions.iter().any(|a| matches!(
+            a,
+            ForceWheelAction::CastPrepared { slot: PreparedSlot::X, spell_id: 35, .. }
+        )));
+        assert!(!cast_out.sfx.contains(&ForceWheelSfx::Open));
+        assert!(cast_out.sfx.contains(&ForceWheelSfx::Cast));
+
+        let fast_rel = fw.step_pad(&PadFrame::default(), 0.03, &ctx);
+        assert!(!fast_rel.actions.contains(&ForceWheelAction::QuickTapNextTarget));
+        assert!(!fast_rel.actions.contains(&ForceWheelAction::Closed));
+        assert!(fast_rel.sfx.is_empty());
+        assert_eq!(fast_rel.time_scale, 1.0);
     }
 
     #[test]
