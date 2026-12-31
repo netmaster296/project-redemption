@@ -53,6 +53,7 @@ pub mod onderon_diplomat;
 pub mod ithorian_attack;
 pub mod polar_vision;
 pub mod torment_philosophy;
+pub mod companion_cycles;
 pub mod telos_palindrome;
 pub mod undivided;
 pub mod alignment_choices;

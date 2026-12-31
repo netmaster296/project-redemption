@@ -649,6 +649,9 @@ pub fn load(runner: &Runner, resref: &str) -> Option<Dlg> {
     if let Some(patched) = crate::citadel_hangar_shop::patch_dialogue_if_needed(&key, &d) {
         d = patched;
     }
+    if let Some(patched) = crate::companion_cycles::patch_dialogue_if_needed(&key, &d) {
+        d = patched;
+    }
     if let Some(patched) = crate::alignment_choices::patch_dialogue_if_needed(&key, &d) {
         return Some(patched);
     }
@@ -685,6 +688,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::telos_surface_politics::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::midgame_factions::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::resonance_cascades::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::companion_cycles::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| {
             let hooks = runner.server.dialogue.custom_script_hooks.clone();
             for hook in hooks {
