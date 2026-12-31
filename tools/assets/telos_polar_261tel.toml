@@ -1,0 +1,95 @@
+# ==============================================================================
+# Telos Polar Plateau (`261tel`) Overhaul — Manifest Fragment for Final Integration
+# Merge `[[room_replacements]]` into `pack/env_models.toml` (DO NOT edit directly in worktree).
+#
+# Verified Ground Truth (`@scout` #37):
+#   - `261teld` WOK bbox: X=[-99.44, 71.30], Y=[-87.50, 86.88], Z=[17.19, 21.56]
+#   - `hut1` camouflaged snowdrift bunker: X=[-21.50, -6.50], Y=[-52.50, -37.50], Z=[18.11, 20.82]
+#   - `hut2` hidden south-facing (-Y) portal: X=[-15.73, -12.27], Y=[-49.11, -46.71], Z=[18.11, 20.34]
+#   - Walkable recessed alcove (`T0_262` / `newgeneric003`): X=[-15.35, -12.64], Y=[-49.12, -47.49], Z=18.112
+#   - All colliders below keep the walkable entrance alcove 100% open & unobstructed while
+#     framing the left/right glacier flank buttresses solidly!
+#   - Strictly leaves `pr_261_rift` (`[42.0, 24.0, 17.533]`), `pr_261_snow` (`[400, 400, 120]`),
+#     `pr_261_shadow`, `HK501..HK503` (`[-59.7, 67.4]`), `BaoDur` (`[-54.9, 15.5]`), and
+#     `From_262TEL` (`[-13.85, -53.76]`) 100% clear!
+# ==============================================================================
+
+# 1. Overhauled Well-Hidden Polar Academy Entrance Door & Glacier Portal Surround
+#    Replaces vanilla 40-face `hut2` cleanly while tucking under `hut1`'s Z=20.82 snowdrift mound.
+[[room_replacements]]
+resref = "pr_tel_polar_door"
+file = "models/pr_tel_polar_door.glb"
+modules = ["261tel"]
+room = "261teld"
+hide_nodes = ["hut2"]
+offset = [-14.00, -47.91, 18.11]
+yaw_deg = 0.0
+# Solid OBB colliders strictly on left/right glacier buttresses & closed blast leaves (alcove X=[-1.50,+1.50], Y=[-1.21,+0.42] 100% open!)
+colliders = [
+  [-2.62, +0.20, 1.12, 1.65, 0.0, 0.0, 2.58],
+  [+2.62, +0.20, 1.12, 1.65, 0.0, 0.0, 2.58],
+  [ 0.00, +1.08, 1.65, 0.52, 0.0, 0.0, 2.58],
+]
+
+# 2. Dramatic Sculpted Glaciated Polar Escarpment Crags Framing Outer Plateau Perimeter
+#    Placed strictly outside the playable WOK corridors (`From_262TEL`, Crash -> Academy line,
+#    and Eastern Snow Ridge Rift `[42, 24, 17.53]`) to elevate the glacial cliff vista!
+[[room_replacements]]
+resref = "pr_tel_polar_glacier_crag"
+file = "models/pr_tel_polar_glacier_crag.glb"
+modules = ["261tel"]
+room = "261teld"
+hide_nodes = []
+offset = [-36.50, -56.00, 17.85]
+yaw_deg = 32.0
+colliders = [
+  [0.0, 0.0, 4.4, 2.9, 0.0, 0.0, 7.2],
+]
+
+[[room_replacements]]
+resref = "pr_tel_polar_glacier_crag"
+file = "models/pr_tel_polar_glacier_crag.glb"
+modules = ["261tel"]
+room = "261teld"
+hide_nodes = []
+offset = [14.50, -58.50, 17.75]
+yaw_deg = -42.0
+colliders = [
+  [0.0, 0.0, 4.4, 2.9, 0.0, 0.0, 7.2],
+]
+
+[[room_replacements]]
+resref = "pr_tel_polar_glacier_crag"
+file = "models/pr_tel_polar_glacier_crag.glb"
+modules = ["261tel"]
+room = "261teld"
+hide_nodes = []
+offset = [-86.00, 44.00, 17.80]
+yaw_deg = 78.0
+colliders = [
+  [0.0, 0.0, 4.4, 2.9, 0.0, 0.0, 7.2],
+]
+
+[[room_replacements]]
+resref = "pr_tel_polar_glacier_crag"
+file = "models/pr_tel_polar_glacier_crag.glb"
+modules = ["261tel"]
+room = "261teld"
+hide_nodes = []
+offset = [62.00, 46.50, 17.45]
+yaw_deg = -124.0
+colliders = [
+  [0.0, 0.0, 4.4, 2.9, 0.0, 0.0, 7.2],
+]
+
+# ==============================================================================
+# Room-Scoped `261teld` Diffuse Override Mapping (for Final Integration)
+#
+# Copy our newly generated 1024px `pack/textures/pr_tel_polar_*_albedo.png` into
+# `pack/textures/overrides/` under strict `261teld__` room-scoped names so ONLY
+# the outdoor Telos Polar Plateau (`261teld`) upgrades without touching `262tel`:
+#   pack/textures/pr_tel_polar_snow_albedo.png        -> pack/textures/overrides/261teld__tel_snw.png
+#   pack/textures/pr_tel_polar_snow_albedo.png        -> pack/textures/overrides/261teld__tel_snwd.png
+#   pack/textures/pr_tel_polar_cliff_albedo.png       -> pack/textures/overrides/261teld__tel_mont.png
+#   pack/textures/pr_tel_polar_jedi_door_albedo.png   -> pack/textures/overrides/261teld__tel_hut.png
+# ==============================================================================
