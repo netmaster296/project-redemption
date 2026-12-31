@@ -868,6 +868,34 @@ impl OptionsMods {
         clear_highlight(w, &p, &["BTN_BACK", "BTN_DEFAULT"])?;
         gui_menu::set_text(w, &p, "LBL_TITLE", b"Mods Options")?;
 
+        // Build a native KOTOR II cycle button for "RB Wheel Hold" in the unused 5th row slot
+        // (`CB_ACTIONMENU`'s exact retail extent) before hiding/removing the unused checkboxes so
+        // it fits cleanly at every resolution with zero overlap against all sibling controls.
+        if let (Some(slot_row), Some(proto_btn)) = (p.get("CB_ACTIONMENU"), p.get("BTN_BACK")) {
+            let row_ext = gui_menu::extent_of(w, slot_row + control::EXTENT)?;
+            let btn_hold = w.new_control(Class::Button)?;
+            let ext_at = gui_menu::put_extent(w, row_ext)?;
+            w.vcall(btn_hold, gui_menu::V_INITIALIZE_LIKE, &[ext_at, proto_btn, 1f32.to_bits()])?;
+            let init_label = format!(
+                "RB Wheel Hold: {}",
+                tsl_render::force_wheel::rb_hold_label(
+                    tsl_render::force_wheel::RB_HOLD_ARM_THRESHOLD_DEFAULT_MS
+                )
+            );
+            gui_menu::set_text_at(w, gui_menu::text_params(Class::Button, btn_hold), init_label.as_bytes())?;
+            w.wbits(btn_hold + control::FLAGS, control::HIGHLIGHTS, control::HIGHLIGHTS)?;
+            w.tcall(
+                gui_menu::F_BORDER_SET_PULSING,
+                btn_hold + button::HILIGHT + tsl_gui::obj::border::PARAMS,
+                &[1, 1, 0],
+            )?;
+            w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[btn_hold])?;
+            w.w32(btn_hold + navigable::LEFT, 0)?;
+            w.w32(btn_hold + navigable::RIGHT, 0)?;
+            w.reset_scratch();
+            p.controls.push(("BTN_RBWHEELHOLD".to_string(), Class::Button, btn_hold));
+        }
+
         // Rename the first four checkboxes cleanly for Redeemed Combat, TSLRCM, Auto-Updates,
         // and Check for Updates, and hide the remaining two.
         for unused in ["CB_ACTIONMENU", "CB_TRIGGERS"] {
@@ -891,11 +919,17 @@ impl OptionsMods {
         gui_menu::set_text(w, &p, "CB_AUTOUPDATE", b"Auto-Updates")?;
         gui_menu::set_text(w, &p, "CB_CHECKUPDATE", b"Check for Updates")?;
 
-        // Link directional navigation cleanly across the four visible rows.
-        let nav_order: Vec<u32> = ["CB_REDEEMED", "CB_TSLRCM", "CB_AUTOUPDATE", "CB_CHECKUPDATE"]
-            .iter()
-            .filter_map(|tag| p.get(tag))
-            .collect();
+        // Link directional navigation cleanly across all five visible rows.
+        let nav_order: Vec<u32> = [
+            "CB_REDEEMED",
+            "CB_TSLRCM",
+            "CB_AUTOUPDATE",
+            "CB_CHECKUPDATE",
+            "BTN_RBWHEELHOLD",
+        ]
+        .iter()
+        .filter_map(|tag| p.get(tag))
+        .collect();
         if nav_order.len() >= 2 {
             for (i, &c) in nav_order.iter().enumerate() {
                 let up = nav_order[(i + nav_order.len() - 1) % nav_order.len()];
@@ -906,6 +940,34 @@ impl OptionsMods {
         }
         set_active(w, &p, "CB_REDEEMED")?;
         Ok(OptionsMods { p, desc, update_check: None, update_status: None, close_for_update: false })
+    }
+
+    fn show_rb_wheel_hold(&self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
+        if let Some(c) = self.p.get("BTN_RBWHEELHOLD") {
+            let label = format!(
+                "RB Wheel Hold: {}",
+                tsl_render::force_wheel::rb_hold_label(cx.options.rb_wheel_hold_ms)
+            );
+            gui_menu::set_text_at(w, gui_menu::text_params(Class::Button, c), label.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn step_rb_wheel_hold(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, forward: bool) -> Res<()> {
+        let next = tsl_render::force_wheel::step_rb_hold_ms(cx.options.rb_wheel_hold_ms, forward);
+        cx.options.rb_wheel_hold_ms = next;
+        self.show_rb_wheel_hold(w, cx)?;
+        cx.requests.push(Request::WriteKey {
+            section: client_options::REDEMPTION.into(),
+            key: client_options::RB_WHEEL_HOLD_MS_KEY.into(),
+            value: next.to_string(),
+        });
+        cx.requests.push(Request::Options(Box::new(cx.options.clone())));
+        cx.log.push(format!(
+            "options mods: RB Wheel Hold {}",
+            tsl_render::force_wheel::rb_hold_label(next)
+        ));
+        self.describe_tag(w, cx, "BTN_RBWHEELHOLD")
     }
 
     fn fill(&mut self, w: &mut MemWorld<ResHost>, cx: &OCtx) -> Res<()> {
@@ -924,6 +986,7 @@ impl OptionsMods {
         set_toggle(w, &self.p, "CB_TSLRCM", cx.options.tslrcm_detected)?;
         set_toggle(w, &self.p, "CB_AUTOUPDATE", cx.options.auto_update)?;
         set_toggle(w, &self.p, "CB_CHECKUPDATE", self.update_check.is_some())?;
+        self.show_rb_wheel_hold(w, cx)?;
         Ok(())
     }
 
@@ -961,6 +1024,9 @@ impl OptionsMods {
                 };
                 owned.as_bytes()
             }
+            "BTN_RBWHEELHOLD" => {
+                b"RB Wheel Hold Delay: How long to hold RB before opening the Force Wheel (0.10s, 0.15s, 0.20s, 0.30s Default, 0.40s, or 0.50s). Tapping RB shorter than this delay cycles targets without flashing the wheel or slowing time. Takes effect immediately."
+            }
             "BTN_DEFAULT" => b"Restore default mod settings.",
             "BTN_BACK" => b"Return to the Options menu and save mod preferences.",
             _ => return Ok(()),
@@ -971,6 +1037,7 @@ impl OptionsMods {
     fn default(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx) -> Res<()> {
         cx.options.redeemed_combat = cx.options.redeemed_pack_available;
         cx.options.auto_update = true;
+        cx.options.rb_wheel_hold_ms = tsl_render::force_wheel::RB_HOLD_ARM_THRESHOLD_DEFAULT_MS;
         self.fill(w, cx)?;
         cx.requests.push(Request::WriteKey {
             section: client_options::MODS.into(),
@@ -982,10 +1049,16 @@ impl OptionsMods {
             key: client_options::MOD_AUTO_UPDATE_KEY.into(),
             value: "1".into(),
         });
+        cx.requests.push(Request::WriteKey {
+            section: client_options::REDEMPTION.into(),
+            key: client_options::RB_WHEEL_HOLD_MS_KEY.into(),
+            value: cx.options.rb_wheel_hold_ms.to_string(),
+        });
         cx.requests.push(Request::Options(Box::new(cx.options.clone())));
         cx.log.push(format!(
-            "options mods: defaults (redeemed_combat {}, auto_update on)",
-            if cx.options.redeemed_combat { "on" } else { "off" }
+            "options mods: defaults (redeemed_combat {}, auto_update on, rb_wheel_hold {})",
+            if cx.options.redeemed_combat { "on" } else { "off" },
+            tsl_render::force_wheel::rb_hold_label(cx.options.rb_wheel_hold_ms),
         ));
         Ok(())
     }
@@ -1059,6 +1132,24 @@ impl OptScreen for OptionsMods {
                 self.default(w, cx)?;
                 Ok(Act::Done)
             }
+            0x2d => {
+                if self.p.get("BTN_RBWHEELHOLD") == Some(active(w, &self.p)?)
+                    && self.p.get("BTN_RBWHEELHOLD").is_some()
+                {
+                    self.step_rb_wheel_hold(w, cx, true)?;
+                    return Ok(Act::Done);
+                }
+                Ok(Act::Pass)
+            }
+            0x2f | 0x3f | 0x30 | 0x40 => {
+                if self.p.get("BTN_RBWHEELHOLD") == Some(active(w, &self.p)?)
+                    && self.p.get("BTN_RBWHEELHOLD").is_some()
+                {
+                    self.step_rb_wheel_hold(w, cx, matches!(event, 0x30 | 0x40))?;
+                    return Ok(Act::Done);
+                }
+                Ok(Act::Pass)
+            }
             _ => Ok(Act::Pass),
         }
     }
@@ -1120,6 +1211,9 @@ impl OptScreen for OptionsMods {
                 }
                 self.describe_tag(w, cx, "CB_CHECKUPDATE")?;
             }
+            "BTN_RBWHEELHOLD" => {
+                self.step_rb_wheel_hold(w, cx, true)?;
+            }
             _ => {}
         }
         Ok(Act::Done)
@@ -1128,5 +1222,227 @@ impl OptScreen for OptionsMods {
     fn hovered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut OCtx, c: u32) -> Res<()> {
         let tag = self.p.tag(c).unwrap_or("").to_string();
         self.describe_tag(w, cx, &tag)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client_options::ClientOptions;
+    use tsl_gui::world::World;
+
+    struct LiveHoldRestoreGuard(u32);
+    impl Drop for LiveHoldRestoreGuard {
+        fn drop(&mut self) {
+            tsl_render::force_wheel::set_live_rb_hold_threshold_ms(self.0);
+        }
+    }
+
+    #[test]
+    fn rb_wheel_hold_options_labels_and_steps_work_headless() {
+        use tsl_render::force_wheel::{
+            RB_HOLD_ARM_THRESHOLD_DEFAULT_MS, RB_WHEEL_HOLD_PRESETS_MS, rb_hold_label,
+            step_rb_hold_ms,
+        };
+        let o = ClientOptions::default();
+        assert_eq!(o.rb_wheel_hold_ms, RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+        assert_eq!(o.rb_wheel_hold_ms, 300);
+        let expected_labels = [
+            (100, "0.10s"),
+            (150, "0.15s"),
+            (200, "0.20s"),
+            (300, "0.30s (Default)"),
+            (400, "0.40s"),
+            (500, "0.50s"),
+        ];
+        assert_eq!(RB_WHEEL_HOLD_PRESETS_MS.len(), expected_labels.len());
+        for (ms, label) in expected_labels {
+            let got = rb_hold_label(ms);
+            assert!(got.is_ascii());
+            assert_eq!(got, label);
+        }
+        assert_eq!(step_rb_hold_ms(300, true), 400);
+        assert_eq!(step_rb_hold_ms(500, true), 100);
+        assert_eq!(step_rb_hold_ms(100, false), 500);
+        assert_eq!(step_rb_hold_ms(300, false), 200);
+    }
+
+    #[test]
+    fn mods_rb_wheel_hold_button_has_zero_overlap_cycles_persists_and_drives_live_wheel() {
+        use tsl_render::force_wheel::{
+            FORCE_WHEEL_TIME_SCALE, ForceWheelCastContext, ForceWheelSfx, ForceWheelState,
+            live_rb_hold_threshold_ms, set_live_rb_hold_threshold_ms,
+        };
+        use tsl_render::gamepad::{PadFrame, button as pad_btn};
+
+        let Some(game) = tsl_render::steam_install() else { return };
+        let _restore = LiveHoldRestoreGuard(live_rb_hold_threshold_ms());
+        set_live_rb_hold_threshold_ms(300);
+
+        for (width, height) in [(1280u32, 720u32), (2560, 1440)] {
+            let mut w = crate::gui::Gui::world(&game, None, width, height).expect("GUI world");
+            let mut s = OptionsMods::new(&mut w).expect("Mods screen");
+            let btn_hold = s.p.get("BTN_RBWHEELHOLD").expect("BTN_RBWHEELHOLD created");
+            let hold_ext = gui_menu::extent_of(&mut w, btn_hold + control::EXTENT).unwrap();
+            assert!(
+                hold_ext[2] > 0 && hold_ext[3] > 0,
+                "BTN_RBWHEELHOLD has non-zero size at {width}x{height}"
+            );
+            assert_ne!(
+                w.r32(btn_hold + control::FLAGS).unwrap() & control::HIGHLIGHTS,
+                0,
+                "BTN_RBWHEELHOLD must retain hover/focus highlight flag"
+            );
+            // Must sit strictly inside LBL_BAR4 with ZERO overlap against every visible sibling control.
+            if let Some(bar4_ctl) = s.p.get("LBL_BAR4") {
+                let bar4 = gui_menu::extent_of(&mut w, bar4_ctl + control::EXTENT).unwrap();
+                assert!(
+                    hold_ext[0] >= bar4[0]
+                        && hold_ext[1] >= bar4[1]
+                        && hold_ext[0] + hold_ext[2] <= bar4[0] + bar4[2]
+                        && hold_ext[1] + hold_ext[3] <= bar4[1] + bar4[3],
+                    "BTN_RBWHEELHOLD {hold_ext:?} must fit cleanly inside LBL_BAR4 {bar4:?} at {width}x{height}"
+                );
+            }
+            let overlaps = |a: [i32; 4], b: [i32; 4]| {
+                a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+            };
+            for tag in [
+                "CB_REDEEMED",
+                "CB_TSLRCM",
+                "CB_AUTOUPDATE",
+                "CB_CHECKUPDATE",
+                "LB_DETAILS",
+                "BTN_DEFAULT",
+                "BTN_BACK",
+                "LBL_TITLE",
+            ] {
+                if let Some(other) = s.p.get(tag) {
+                    let o_ext = gui_menu::extent_of(&mut w, other + control::EXTENT).unwrap();
+                    assert!(
+                        !overlaps(hold_ext, o_ext),
+                        "BTN_RBWHEELHOLD {hold_ext:?} overlaps {tag} {o_ext:?} at {width}x{height}"
+                    );
+                }
+            }
+
+            // Directional nav links CB_CHECKUPDATE <-> BTN_RBWHEELHOLD <-> CB_REDEEMED cleanly.
+            let cb_check = s.p.get("CB_CHECKUPDATE").unwrap();
+            let cb_red = s.p.get("CB_REDEEMED").unwrap();
+            assert_eq!(w.r32(cb_check + navigable::DOWN).unwrap(), btn_hold);
+            assert_eq!(w.r32(btn_hold + navigable::UP).unwrap(), cb_check);
+            assert_eq!(w.r32(btn_hold + navigable::DOWN).unwrap(), cb_red);
+            assert_eq!(w.r32(cb_red + navigable::UP).unwrap(), btn_hold);
+
+            let (mut tables, mut log, mut requests, mut options) =
+                (Default::default(), Vec::new(), Vec::new(), ClientOptions::default());
+            let mut cx = OCtx {
+                tables: &mut tables,
+                log: &mut log,
+                requests: &mut requests,
+                options: &mut options,
+            };
+            s.opened(&mut w, &mut cx).unwrap();
+            let init_txt = w.exo_get(gui_menu::text_params(Class::Button, btn_hold)).unwrap();
+            assert_eq!(init_txt, b"RB Wheel Hold: 0.30s (Default)");
+
+            // Hover populates LB_DETAILS with pure-ASCII description.
+            s.hovered(&mut w, &mut cx, btn_hold).unwrap();
+            let desc_txt = w.exo_get(gui_menu::text_params(Class::Label, s.desc.label)).unwrap();
+            let desc_str = String::from_utf8_lossy(&desc_txt);
+            assert!(desc_str.is_ascii(), "description must be pure ASCII: {desc_str}");
+            assert!(desc_str.contains("0.30s Default"), "description missing default: {desc_str}");
+
+            // Clicking cycles 300 -> 400 -> 500 -> 100 -> 150 -> 200 -> 300, emitting WriteKey + Options!
+            let cycle = [
+                (400u32, "RB Wheel Hold: 0.40s"),
+                (500, "RB Wheel Hold: 0.50s"),
+                (100, "RB Wheel Hold: 0.10s"),
+                (150, "RB Wheel Hold: 0.15s"),
+                (200, "RB Wheel Hold: 0.20s"),
+                (300, "RB Wheel Hold: 0.30s (Default)"),
+            ];
+            for (want_ms, want_label) in cycle {
+                cx.requests.clear();
+                s.clicked(&mut w, &mut cx, btn_hold).unwrap();
+                assert_eq!(cx.options.rb_wheel_hold_ms, want_ms);
+                assert_eq!(
+                    w.exo_get(gui_menu::text_params(Class::Button, btn_hold)).unwrap(),
+                    want_label.as_bytes()
+                );
+                assert!(
+                    cx.requests.iter().any(|r| matches!(
+                        r,
+                        Request::WriteKey { section, key, value }
+                            if section == client_options::REDEMPTION
+                                && key == client_options::RB_WHEEL_HOLD_MS_KEY
+                                && value == &want_ms.to_string()
+                    )),
+                    "must emit WriteKey RbWheelHoldMs={want_ms}"
+                );
+                assert!(
+                    cx.requests.iter().any(|r| matches!(r, Request::Options(o) if o.rb_wheel_hold_ms == want_ms)),
+                    "must emit Request::Options with rb_wheel_hold_ms={want_ms}"
+                );
+            }
+
+            // Left arrow (0x2f) steps backward (300 -> 200 -> 150); apply live to ForceWheelState!
+            set_active(&mut w, &s.p, "BTN_RBWHEELHOLD").unwrap();
+            s.input(&mut w, &mut cx, 0x2f).unwrap();
+            assert_eq!(cx.options.rb_wheel_hold_ms, 200);
+            s.input(&mut w, &mut cx, 0x2f).unwrap();
+            assert_eq!(cx.options.rb_wheel_hold_ms, 150);
+
+            // Live wiring check on 1280x720 pass: 0.15 s -> 0.50 s -> Default (0.30 s).
+            if width == 1280 {
+                let mut fw = ForceWheelState::new();
+                fw.sync_known_powers(&[26, 35, 37, 28]);
+                let fw_ctx = ForceWheelCastContext::default();
+                let rb = PadFrame { buttons: 1 << pad_btn::RIGHT_SHOULDER, ..PadFrame::default() };
+
+                set_live_rb_hold_threshold_ms(cx.options.rb_wheel_hold_ms); // 150 ms
+                let pre15 = fw.step_pad(&rb, 0.14, &fw_ctx);
+                assert!(!fw.is_open() && pre15.sfx.is_empty() && pre15.time_scale == 1.0);
+                let open15 = fw.step_pad(&rb, 0.01, &fw_ctx);
+                assert!(fw.is_open() && open15.sfx.contains(&ForceWheelSfx::Open));
+                assert!((open15.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
+                let _ = fw.step_pad(&PadFrame::default(), 0.05, &fw_ctx);
+
+                // Step to 0.50 s via Right arrow / Enter (150 -> 200 -> 300 -> 400 -> 500)
+                s.input(&mut w, &mut cx, 0x30).unwrap(); // 200
+                s.input(&mut w, &mut cx, 0x30).unwrap(); // 300
+                s.input(&mut w, &mut cx, 0x2d).unwrap(); // 400
+                s.input(&mut w, &mut cx, 0x2d).unwrap(); // 500
+                assert_eq!(cx.options.rb_wheel_hold_ms, 500);
+                set_live_rb_hold_threshold_ms(cx.options.rb_wheel_hold_ms);
+                let _ = fw.step_pad(&rb, 0.25, &fw_ctx);
+                let pre50 = fw.step_pad(&rb, 0.24, &fw_ctx); // 0.49 s
+                assert!(!fw.is_open() && pre50.sfx.is_empty() && pre50.time_scale == 1.0);
+                let open50 = fw.step_pad(&rb, 0.01, &fw_ctx); // 0.50 s
+                assert!(fw.is_open() && open50.sfx.contains(&ForceWheelSfx::Open));
+                let _ = fw.step_pad(&PadFrame::default(), 0.05, &fw_ctx);
+
+                // Persist to INI text & reload cleanly.
+                let saved_ini = cx.options.written("");
+                let reloaded = ClientOptions::from_ini(&saved_ini);
+                assert_eq!(reloaded.rb_wheel_hold_ms, 500);
+            }
+
+            // Default button restores 300 ms (0.30s (Default)) and emits WriteKey + Options.
+            cx.requests.clear();
+            s.clicked(&mut w, &mut cx, s.p.get("BTN_DEFAULT").unwrap()).unwrap();
+            assert_eq!(cx.options.rb_wheel_hold_ms, 300);
+            assert_eq!(
+                w.exo_get(gui_menu::text_params(Class::Button, btn_hold)).unwrap(),
+                b"RB Wheel Hold: 0.30s (Default)"
+            );
+            assert!(cx.requests.iter().any(|r| matches!(
+                r,
+                Request::WriteKey { section, key, value }
+                    if section == client_options::REDEMPTION
+                        && key == client_options::RB_WHEEL_HOLD_MS_KEY
+                        && value == "300"
+            )));
+        }
     }
 }

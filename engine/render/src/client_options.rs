@@ -18,6 +18,7 @@ pub const GRAPHICS: &str = "Graphics Options";
 pub const SOUND: &str = "Sound Options";
 pub const KEYMAPPING: &str = "Keymapping";
 pub const REDEMPTION: &str = "Redemption Options";
+pub const RB_WHEEL_HOLD_MS_KEY: &str = "RbWheelHoldMs";
 pub const MODS: &str = "Mods";
 pub const MOD_REDEEMED_COMBAT_KEY: &str = "RedeemedCombat";
 pub const MOD_AUTO_UPDATE_KEY: &str = "AutoUpdate";
@@ -226,6 +227,9 @@ pub struct ClientOptions {
     /// [Redemption Options] FpsLimit: frame-rate cap (`0` = Unlimited, else `30 | 60 | 120 | 144`).
     /// Defaults to `0` (Unlimited).
     pub fps_limit: u32,
+    /// [Redemption Options] RbWheelHoldMs: hold duration in milliseconds (`50..=1000`, default `300` = `0.30 s`)
+    /// before holding `RB` (`RightShoulder`) opens the Radial Force Wheel.
+    pub rb_wheel_hold_ms: u32,
     /// Opt-in Redeemed Combat overhaul toggle (Main Menu -> Options -> Mods; persisted in `[Mods]`).
     pub redeemed_combat: bool,
     /// Whether a `redeemed_anim.toml` combat pack was found (via CLI or beside the binary).
@@ -295,6 +299,7 @@ impl Default for ClientOptions {
             vbo: Default::default(),
             wait_on_load_screen: false,
             fps_limit: 0,
+            rb_wheel_hold_ms: tsl_render::force_wheel::RB_HOLD_ARM_THRESHOLD_DEFAULT_MS,
             redeemed_combat: false,
             redeemed_pack_available: false,
             tslrcm_detected: false,
@@ -350,6 +355,7 @@ impl ClientOptions {
         self.default_camera();
         self.movies_shown = [0; 11];
         self.cheats = 0;
+        self.rb_wheel_hold_ms = tsl_render::force_wheel::RB_HOLD_ARM_THRESHOLD_DEFAULT_MS;
     }
 
     /// (the Gameplay screen's Default button): Difficulty 1, Auto Level Up off
@@ -655,6 +661,9 @@ impl ClientOptions {
         if let Some(v) = get(REDEMPTION, "FpsLimit") {
             o.fps_limit = normalize_fps_limit(v);
         }
+        if let Some(v) = get(REDEMPTION, RB_WHEEL_HOLD_MS_KEY) {
+            o.rb_wheel_hold_ms = tsl_render::force_wheel::normalize_rb_hold_ms(v);
+        }
         if let Some(v) = get(MODS, MOD_REDEEMED_COMBAT_KEY) {
             o.redeemed_combat = v != 0;
         }
@@ -730,6 +739,13 @@ impl ClientOptions {
         }
         ini.write_entry(&mut files, FILE, REDEMPTION, "WaitOnLoadScreen", if self.wait_on_load_screen { "1" } else { "0" });
         ini.write_entry(&mut files, FILE, REDEMPTION, "FpsLimit", &self.fps_limit.to_string());
+        ini.write_entry(
+            &mut files,
+            FILE,
+            REDEMPTION,
+            RB_WHEEL_HOLD_MS_KEY,
+            &tsl_render::force_wheel::clamp_rb_hold_ms(self.rb_wheel_hold_ms).to_string(),
+        );
         String::from_utf8_lossy(&files.read(FILE).unwrap_or_default()).into_owned()
     }
 
@@ -1272,6 +1288,79 @@ mod tests {
         assert_eq!(reset.fps_limit, 60);
         reset.default_graphics();
         assert_eq!(reset.fps_limit, 0);
+    }
+
+    #[test]
+    fn rb_wheel_hold_ms_defaults_300ms_normalizes_and_round_trips() {
+        use tsl_render::force_wheel::{
+            ForceWheelCastContext, ForceWheelState, RB_HOLD_ARM_THRESHOLD_DEFAULT_MS,
+            RB_WHEEL_HOLD_PRESETS_MS, rb_hold_label, step_rb_hold_ms,
+        };
+        use tsl_render::gamepad::{PadFrame, button as pad_btn};
+
+        let o = ClientOptions::default();
+        assert_eq!(o.rb_wheel_hold_ms, RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+        assert_eq!(o.rb_wheel_hold_ms, 300, "RB wheel hold delay must default to 300 ms (0.30 s)");
+        assert_eq!(o.entries().len(), 61, "vanilla SaveOptions entry count unchanged");
+        assert_eq!(rb_hold_label(o.rb_wheel_hold_ms), "0.30s (Default)");
+
+        // Round-trip every UI preset including 0.15 s (150 ms) and 0.50 s (500 ms).
+        for &preset in &RB_WHEEL_HOLD_PRESETS_MS {
+            let mut opt = ClientOptions::default();
+            opt.rb_wheel_hold_ms = preset;
+            let saved = opt.written("");
+            assert!(saved.contains("[Redemption Options]"), "missing section: {saved}");
+            assert!(
+                saved.contains(&format!("{RB_WHEEL_HOLD_MS_KEY}={preset}")),
+                "missing {RB_WHEEL_HOLD_MS_KEY}={preset}: {saved}"
+            );
+            let back = ClientOptions::from_ini(&saved);
+            assert_eq!(back.rb_wheel_hold_ms, preset);
+            assert_eq!(back, opt);
+        }
+
+        // Verify persisted 0.15 s and 0.50 s values drive live ForceWheelState hold thresholds cleanly.
+        let ctx = ForceWheelCastContext::default();
+        let rb = PadFrame { buttons: 1 << pad_btn::RIGHT_SHOULDER, ..PadFrame::default() };
+        for (saved_ms, just_under_s, step_open_s) in [(150u32, 0.14f32, 0.01f32), (500u32, 0.49f32, 0.01f32)] {
+            let mut opt = ClientOptions::default();
+            opt.rb_wheel_hold_ms = saved_ms;
+            let loaded = ClientOptions::from_ini(&opt.written(""));
+            assert_eq!(loaded.rb_wheel_hold_ms, saved_ms);
+
+            let mut fw = ForceWheelState::new();
+            fw.set_hold_threshold_ms(loaded.rb_wheel_hold_ms);
+            fw.sync_known_powers(&[26, 35, 37, 28]);
+            let mut rem = just_under_s;
+            while rem > 0.0 {
+                let dt = rem.min(0.20);
+                let out = fw.step_pad(&rb, dt, &ctx);
+                assert!(!fw.is_open() && !fw.is_visible());
+                assert_eq!(out.time_scale, 1.0);
+                assert!(out.sfx.is_empty());
+                rem -= dt;
+            }
+            let opened = fw.step_pad(&rb, step_open_s, &ctx);
+            assert!(fw.is_open(), "wheel must open at {saved_ms} ms threshold");
+            assert!((opened.time_scale - tsl_render::force_wheel::FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
+        }
+
+        // Clamping and normalization on edge/invalid INI values.
+        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=0\n").rb_wheel_hold_ms, 300);
+        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=-100\n").rb_wheel_hold_ms, 300);
+        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=20\n").rb_wheel_hold_ms, 50);
+        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=250\n").rb_wheel_hold_ms, 250);
+        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=5000\n").rb_wheel_hold_ms, 1000);
+
+        // Preset stepping, Gameplay Default non-clobber, and full set_defaults() reset.
+        assert_eq!(step_rb_hold_ms(300, true), 400);
+        assert_eq!(step_rb_hold_ms(300, false), 200);
+        let mut reset = ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=150\n");
+        assert_eq!(reset.rb_wheel_hold_ms, 150);
+        reset.default_gameplay();
+        assert_eq!(reset.rb_wheel_hold_ms, 150, "Gameplay default must not clobber Mods RB hold setting");
+        reset.set_defaults();
+        assert_eq!(reset.rb_wheel_hold_ms, 300, "Full set_defaults must restore 300 ms default");
     }
 }
 

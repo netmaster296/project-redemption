@@ -854,6 +854,7 @@ impl PlayUi {
         self.menu.ini = ini.map(Path::to_path_buf);
         self.sim.runner.server.rules.difficulty = self.options.difficulty.min(2);
         self.apply_autopause();
+        tsl_render::force_wheel::set_live_rb_hold_threshold_ms(self.options.rb_wheel_hold_ms);
     }
 
     /// The automatic pause's reasons from the options (bits 11-16 of CClientOptions :
@@ -2646,6 +2647,7 @@ impl PlayUi {
                     self.options = *o;
                     self.sim.runner.server.rules.difficulty = self.options.difficulty.min(2);
                     self.apply_autopause();
+                    tsl_render::force_wheel::set_live_rb_hold_threshold_ms(self.options.rb_wheel_hold_ms);
                 }
                 gui_menu::Request::Display(d) => {
                     println!("ui: display {}x{} @ {} Hz (mode {})", d.width, d.height, d.refresh, d.mode);

@@ -161,6 +161,9 @@ impl MainOptions {
                         }
                     }
                 }
+                Request::Options(o) => {
+                    tsl_render::force_wheel::set_live_rb_hold_threshold_ms(o.rb_wheel_hold_ms);
+                }
                 _ => {}
             }
         }

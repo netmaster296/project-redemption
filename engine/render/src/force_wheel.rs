@@ -1,8 +1,8 @@
 //! Radial Force Wheel & 6-Button Prepared Spell System (`Hold RB`).
 //!
 //! Replaces the cluttered bottom-left Force power slots (`BUFF | STUN | OFF | DEBUF`) with:
-//! 1. **Hold `RB` (`RightShoulder`) Radial Force Wheel** (`0.12 s` arm threshold -> `0.20x` slow-mo):
-//!    - **Zero-flash `< 0.12 s` grace window:** Brief `RB` tap (`< 0.12 s`) emits silent
+//! 1. **Hold `RB` (`RightShoulder`) Radial Force Wheel** (`0.30 s` default arm threshold, configurable -> `0.20x` slow-mo):
+//!    - **Zero-flash `< threshold` grace window (`0.30 s` default):** Brief `RB` tap (`< threshold`) emits silent
 //!      `QuickTapNextTarget` with zero wheel flash, slow-mo lurch, or `gui_open`/`gui_close` SFX;
 //!      instant `RB + X/A/B/LT/RT/Y` quick-cast fires immediately even during the grace window!
 //!    - **`D-Pad Left / Right`** swaps cleanly between **`ATTACK`** and **`BUFF / DEBUFF`** menus
@@ -85,6 +85,7 @@
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 use tsl_nwscript::commands::globals as nw_globals;
@@ -111,12 +112,123 @@ pub const TRIGGER_PRESS_THRESHOLD: f32 = 0.35;
 /// Analog trigger (`LT` / `RT`) release threshold (hysteresis preventing chatter near `0.35`).
 pub const TRIGGER_RELEASE_THRESHOLD: f32 = 0.20;
 
-/// Hold duration (seconds) `RB` must be held before blooming the radial wheel open, engaging
-/// `0.20x` slow-mo, or playing `gui_open` (eliminates flash/SFX spam on quick taps & fast chords).
-pub const RB_HOLD_ARM_THRESHOLD_S: f32 = 0.12;
+/// Default hold duration in milliseconds (`300 ms` = `0.30 s`) before `Hold RB` opens the wheel.
+pub const RB_HOLD_ARM_THRESHOLD_DEFAULT_MS: u32 = 300;
 
-/// Maximum `RB` tap duration (seconds) with zero browse/cast/assign to emit silent `QuickTapNextTarget`.
+/// Minimum allowed configurable `RB` wheel hold delay in milliseconds (`50 ms` = `0.05 s`).
+pub const RB_HOLD_ARM_THRESHOLD_MIN_MS: u32 = 50;
+
+/// Maximum allowed configurable `RB` wheel hold delay in milliseconds (`1000 ms` = `1.00 s`).
+pub const RB_HOLD_ARM_THRESHOLD_MAX_MS: u32 = 1000;
+
+/// Default hold duration (seconds) `RB` must be held before blooming the radial wheel open, engaging
+/// `0.20x` slow-mo, or playing `gui_open` (eliminates flash/SFX spam on quick taps & fast chords).
+pub const RB_HOLD_ARM_THRESHOLD_S: f32 = 0.30;
+
+/// Default maximum `RB` tap duration (seconds) with zero browse/cast/assign to emit silent `QuickTapNextTarget`.
 pub const RB_TAP_CYCLE_MAX_S: f32 = RB_HOLD_ARM_THRESHOLD_S;
+
+/// Selectable UI presets (milliseconds) for the `RB Wheel Hold Delay` option:
+/// `0.10s, 0.15s, 0.20s, 0.30s (Default), 0.40s, 0.50s`.
+pub const RB_WHEEL_HOLD_PRESETS_MS: [u32; 6] = [100, 150, 200, 300, 400, 500];
+
+/// Process-wide live `RB` wheel hold delay (milliseconds) driven by `[Redemption Options] RbWheelHoldMs`.
+/// Updated live whenever `ClientOptions` is loaded or changed in Options so active `ForceWheelState`
+/// instances immediately adopt the new hold delay without restarting.
+static LIVE_RB_HOLD_THRESHOLD_MS: AtomicU32 = AtomicU32::new(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+
+/// Clamps a raw millisecond hold delay cleanly into `50..=1000 ms` (`0.05..=1.00 s`).
+#[inline]
+pub const fn clamp_rb_hold_ms(ms: u32) -> u32 {
+    if ms < RB_HOLD_ARM_THRESHOLD_MIN_MS {
+        RB_HOLD_ARM_THRESHOLD_MIN_MS
+    } else if ms > RB_HOLD_ARM_THRESHOLD_MAX_MS {
+        RB_HOLD_ARM_THRESHOLD_MAX_MS
+    } else {
+        ms
+    }
+}
+
+/// Normalizes any raw INI integer (milliseconds) into `50..=1000 ms` (`<= 0` falls back to `300 ms`).
+#[inline]
+pub const fn normalize_rb_hold_ms(raw: i32) -> u32 {
+    if raw <= 0 {
+        RB_HOLD_ARM_THRESHOLD_DEFAULT_MS
+    } else {
+        clamp_rb_hold_ms(raw as u32)
+    }
+}
+
+/// Steps cyclically through [`RB_WHEEL_HOLD_PRESETS_MS`] (`100 -> 150 -> 200 -> 300 -> 400 -> 500 -> 100`
+/// when `forward == true`, or in reverse when `forward == false`). Custom INI values between presets
+/// step cleanly to the next preset in the requested direction.
+pub fn step_rb_hold_ms(cur_ms: u32, forward: bool) -> u32 {
+    let clamped = clamp_rb_hold_ms(cur_ms);
+    if let Some(idx) = RB_WHEEL_HOLD_PRESETS_MS.iter().position(|&p| p == clamped) {
+        let len = RB_WHEEL_HOLD_PRESETS_MS.len();
+        let next = if forward { (idx + 1) % len } else { (idx + len - 1) % len };
+        return RB_WHEEL_HOLD_PRESETS_MS[next];
+    }
+    if forward {
+        RB_WHEEL_HOLD_PRESETS_MS
+            .iter()
+            .copied()
+            .find(|&p| p > clamped)
+            .unwrap_or(RB_WHEEL_HOLD_PRESETS_MS[0])
+    } else {
+        RB_WHEEL_HOLD_PRESETS_MS
+            .iter()
+            .rev()
+            .copied()
+            .find(|&p| p < clamped)
+            .unwrap_or(RB_WHEEL_HOLD_PRESETS_MS[RB_WHEEL_HOLD_PRESETS_MS.len() - 1])
+    }
+}
+
+/// Pure-ASCII human-readable label for a hold delay in milliseconds (e.g. `"0.30s (Default)"`, `"0.15s"`).
+pub fn rb_hold_label(ms: u32) -> String {
+    let clamped = clamp_rb_hold_ms(ms);
+    let secs = clamped as f32 / 1000.0;
+    if clamped == RB_HOLD_ARM_THRESHOLD_DEFAULT_MS {
+        format!("{secs:.2}s (Default)")
+    } else {
+        format!("{secs:.2}s")
+    }
+}
+
+/// Returns the live configured `RB` wheel hold threshold in milliseconds (`50..=1000`, default `300`).
+#[inline]
+pub fn live_rb_hold_threshold_ms() -> u32 {
+    clamp_rb_hold_ms(LIVE_RB_HOLD_THRESHOLD_MS.load(Ordering::Relaxed))
+}
+
+/// Returns the live configured `RB` wheel hold threshold in seconds (`0.05..=1.00`, default `0.30`).
+#[inline]
+pub fn live_rb_hold_threshold_secs() -> f32 {
+    live_rb_hold_threshold_ms() as f32 / 1000.0
+}
+
+/// Updates the live `RB` wheel hold threshold in milliseconds (clamped to `50..=1000 ms`).
+#[inline]
+pub fn set_live_rb_hold_threshold_ms(ms: u32) -> u32 {
+    let clamped = clamp_rb_hold_ms(ms);
+    LIVE_RB_HOLD_THRESHOLD_MS.store(clamped, Ordering::Relaxed);
+    clamped
+}
+
+/// Updates the live `RB` wheel hold threshold in seconds (clamped to `0.05..=1.00 s`).
+#[inline]
+pub fn set_live_rb_hold_threshold_secs(secs: f32) -> f32 {
+    let ms = if secs.is_finite() {
+        (secs * 1000.0).round().clamp(
+            RB_HOLD_ARM_THRESHOLD_MIN_MS as f32,
+            RB_HOLD_ARM_THRESHOLD_MAX_MS as f32,
+        ) as u32
+    } else {
+        RB_HOLD_ARM_THRESHOLD_DEFAULT_MS
+    };
+    set_live_rb_hold_threshold_ms(ms) as f32 / 1000.0
+}
 
 /// Bitmask flags for [`ForceWheelState::suppressed_combat_buttons_mask`] / [`ForceWheelState::is_button_suppressed`].
 /// Any button pressed while `RB` is active stays latched here until physically released (even after `RB`
@@ -1154,6 +1266,8 @@ pub struct ForceWheelState {
     highlighted_wedge: Option<usize>,
     stick_aim_dir: Option<(f32, f32)>,
     hold_elapsed_s: f32,
+    /// Optional per-instance hold delay override in milliseconds (`None` follows live option).
+    hold_threshold_override_ms: Option<u32>,
     browsed_this_hold: bool,
     action_taken_this_hold: bool,
     /// Latches any `X/A/B/LT/RT/Y`, `D-Pad`, or `R3` button pressed while `RB` was active until
@@ -1192,6 +1306,7 @@ impl ForceWheelState {
             highlighted_wedge: None,
             stick_aim_dir: None,
             hold_elapsed_s: 0.0,
+            hold_threshold_override_ms: None,
             browsed_this_hold: false,
             action_taken_this_hold: false,
             suppressed_release_mask: 0,
@@ -1207,13 +1322,53 @@ impl ForceWheelState {
         }
     }
 
-    /// True while `RB` is physically held (including the `< 0.12 s` zero-flash quick-cast grace window).
+    /// Effective `RB` hold arm threshold in milliseconds (per-instance override if set, else live option).
+    #[inline]
+    pub fn hold_threshold_ms(&self) -> u32 {
+        self.hold_threshold_override_ms
+            .map(clamp_rb_hold_ms)
+            .unwrap_or_else(live_rb_hold_threshold_ms)
+    }
+
+    /// Effective `RB` hold arm threshold in seconds (`0.05..=1.00`, default `0.30`).
+    #[inline]
+    pub fn hold_threshold_secs(&self) -> f32 {
+        self.hold_threshold_ms() as f32 / 1000.0
+    }
+
+    /// Overrides this wheel instance's `RB` hold arm threshold in milliseconds (`50..=1000`).
+    #[inline]
+    pub fn set_hold_threshold_ms(&mut self, ms: u32) {
+        self.hold_threshold_override_ms = Some(clamp_rb_hold_ms(ms));
+    }
+
+    /// Overrides this wheel instance's `RB` hold arm threshold in seconds (`0.05..=1.00`).
+    #[inline]
+    pub fn set_hold_threshold_secs(&mut self, secs: f32) {
+        let ms = if secs.is_finite() {
+            (secs * 1000.0).round().clamp(
+                RB_HOLD_ARM_THRESHOLD_MIN_MS as f32,
+                RB_HOLD_ARM_THRESHOLD_MAX_MS as f32,
+            ) as u32
+        } else {
+            RB_HOLD_ARM_THRESHOLD_DEFAULT_MS
+        };
+        self.hold_threshold_override_ms = Some(clamp_rb_hold_ms(ms));
+    }
+
+    /// Clears any per-instance override so this wheel follows the live global option again.
+    #[inline]
+    pub fn clear_hold_threshold_override(&mut self) {
+        self.hold_threshold_override_ms = None;
+    }
+
+    /// True while `RB` is physically held (including the `< threshold` zero-flash quick-cast grace window).
     #[inline]
     pub fn is_rb_held(&self) -> bool {
         self.rb_held
     }
 
-    /// True once the Radial Force Wheel has armed open (`>= 0.12 s` hold or explicit browse).
+    /// True once the Radial Force Wheel has armed open (`>= hold_threshold_secs()` hold).
     #[inline]
     pub fn is_open(&self) -> bool {
         self.open
@@ -1688,13 +1843,15 @@ impl ForceWheelState {
     ///
     /// **Zero-accident design:**
     /// - Left Stick is NEVER read by the wheel, so the player can keep running freely while holding `RB`.
-    /// - **`0.12 s` hold arm-threshold:** Quick `< 0.12 s` `RB` taps emit silent `QuickTapNextTarget`
-    ///   with zero wheel flash, slow-mo, or `gui_open`/`gui_close` SFX; instant `RB + X/A/B/LT/RT/Y`
-    ///   quick-casts fire immediately even during the 120 ms grace window!
+    /// - **Configurable hold arm-threshold (`0.30 s` default):** Quick `< threshold` `RB` taps emit silent
+    ///   `QuickTapNextTarget` with zero wheel flash, slow-mo, or `gui_open`/`gui_close` SFX (even while
+    ///   panning the camera with Right Stick); instant `RB + X/A/B/LT/RT/Y` quick-casts fire immediately
+    ///   even during the grace window!
     /// - Holding `RB` with Right Stick neutral + tapping `X/A/B/LT/RT/Y` **instant quick-casts** (even
     ///   after swapping pages with `D-Pad Left/Right`!).
-    /// - Tilting Right Stick (`>= 0.38`) onto a wedge OR stepping `D-Pad Up/Down` highlights a spell
-    ///   wedge; pressing `X/A/B/LT/RT/Y` then **immediately assigns** that spell to that button!
+    /// - Once armed open (`>= threshold`), tilting Right Stick (`>= 0.38`) onto a wedge OR stepping
+    ///   `D-Pad Up/Down` highlights a spell wedge; pressing `X/A/B/LT/RT/Y` then **immediately assigns**
+    ///   that spell to that button!
     /// - Every `X/A/B/LT/RT/Y`, `D-Pad`, or `R3` pressed while `RB` is active stays latched in
     ///   [`suppressed_combat_buttons_mask`] until physically released (even if `RB` is released first!).
     pub fn step_pad(
@@ -1706,6 +1863,7 @@ impl ForceWheelState {
         let dt = dt.clamp(0.0, 0.25);
         self.clock_s += dt;
         self.tick_timers(dt);
+        let hold_threshold_s = self.hold_threshold_secs();
 
         let rb_down = frame.pressed(pad_btn::RIGHT_SHOULDER);
         let lt_down = if self.prev_lt {
@@ -1768,7 +1926,7 @@ impl ForceWheelState {
             suppressed_buttons_mask: self.suppressed_release_mask,
         };
 
-        // Rising edge on RB: start 0.12 s zero-flash grace window (wheel does NOT open/slow-mo yet!).
+        // Rising edge on RB: start zero-flash grace window (wheel does NOT open/slow-mo until >= hold_threshold_s!).
         if rb_down && !self.prev_rb {
             self.rb_held = true;
             self.open = false;
@@ -1778,12 +1936,12 @@ impl ForceWheelState {
             self.browsed_this_hold = false;
             self.action_taken_this_hold = false;
         } else if !rb_down && self.prev_rb && self.rb_held {
-            // Falling edge on RB: either close an open wheel OR emit silent QuickTapNextTarget (< 0.12 s).
+            // Falling edge on RB: either close an open wheel OR emit silent QuickTapNextTarget (< hold_threshold_s).
             let was_open = self.open;
             let quick_tap = !was_open
                 && !self.action_taken_this_hold
                 && !self.browsed_this_hold
-                && self.hold_elapsed_s < RB_TAP_CYCLE_MAX_S;
+                && self.hold_elapsed_s < hold_threshold_s;
             self.rb_held = false;
             self.open = false;
             self.highlighted_wedge = None;
@@ -1801,109 +1959,105 @@ impl ForceWheelState {
             self.hold_elapsed_s += dt;
             out.consumed_pad = true;
 
-            let dpad_left_prev = matches!(self.prev_hat, Some(225 | 270 | 315));
-            let dpad_right_prev = matches!(self.prev_hat, Some(45 | 90 | 135));
-            let dpad_up_prev = matches!(self.prev_hat, Some(0 | 45 | 315));
-            let dpad_down_prev = matches!(self.prev_hat, Some(135 | 180 | 225));
-            let dpad_left_just = dpad_left_now && !dpad_left_prev;
-            let dpad_right_just = dpad_right_now && !dpad_right_prev;
-            // Pure cardinal Up/Down stepping avoids diagonal double-triggers with Left/Right page swaps
-            let dpad_up_just = matches!(frame.hat, Some(0)) && !matches!(self.prev_hat, Some(0));
-            let dpad_down_just = matches!(frame.hat, Some(180)) && !matches!(self.prev_hat, Some(180));
-
-            let (rx, ry) = (frame.right.0, -frame.right.1); // screen-space Y-down
-            let right_mag = (rx * rx + ry * ry).sqrt();
-            let explicit_browse = dpad_left_just
-                || dpad_right_just
-                || dpad_up_just
-                || dpad_down_just
-                || right_mag >= RIGHT_STICK_DEADZONE;
-
-            // Arm wheel open once RB has been held >= 0.12 s OR player explicitly browses with D-Pad / R-Stick.
-            if !self.open && (self.hold_elapsed_s >= RB_HOLD_ARM_THRESHOLD_S || explicit_browse) {
+            // Arm wheel open strictly once RB has been held >= configured hold threshold (default 0.30 s).
+            if !self.open && self.hold_elapsed_s + 1e-6 >= hold_threshold_s {
                 self.arm_wheel_open(&mut out);
             }
 
-            // 1. D-Pad Left / Right -> swap ATTACK <-> BUFF / DEBUFF (preserves neutral highlight!)
-            if dpad_left_just {
-                self.suppressed_release_mask |= suppress_bit::DPAD_LEFT;
-            }
-            if dpad_right_just {
-                self.suppressed_release_mask |= suppress_bit::DPAD_RIGHT;
-            }
-            if dpad_left_just || dpad_right_just {
-                let prev_hl = self.highlighted_wedge;
-                let next_page = self.page.swap();
-                if let Some((act, sfx)) = self.set_page(next_page) {
-                    out.actions.push(act);
-                    out.sfx.push(sfx);
-                    if prev_hl.is_some() || self.highlighted_wedge.is_some() {
-                        out.actions.push(ForceWheelAction::HighlightChanged {
-                            page: self.page,
-                            wedge_index: self.highlighted_wedge,
-                            spell_id: self.highlighted_spell(),
-                        });
+            if self.open {
+                let dpad_left_prev = matches!(self.prev_hat, Some(225 | 270 | 315));
+                let dpad_right_prev = matches!(self.prev_hat, Some(45 | 90 | 135));
+                let dpad_up_prev = matches!(self.prev_hat, Some(0 | 45 | 315));
+                let dpad_down_prev = matches!(self.prev_hat, Some(135 | 180 | 225));
+                let dpad_left_just = dpad_left_now && !dpad_left_prev;
+                let dpad_right_just = dpad_right_now && !dpad_right_prev;
+                // Pure cardinal Up/Down stepping avoids diagonal double-triggers with Left/Right page swaps
+                let dpad_up_just = matches!(frame.hat, Some(0)) && !matches!(self.prev_hat, Some(0));
+                let dpad_down_just = matches!(frame.hat, Some(180)) && !matches!(self.prev_hat, Some(180));
+
+                // 1. D-Pad Left / Right -> swap ATTACK <-> BUFF / DEBUFF (preserves neutral highlight!)
+                if dpad_left_just {
+                    self.suppressed_release_mask |= suppress_bit::DPAD_LEFT;
+                }
+                if dpad_right_just {
+                    self.suppressed_release_mask |= suppress_bit::DPAD_RIGHT;
+                }
+                if dpad_left_just || dpad_right_just {
+                    let prev_hl = self.highlighted_wedge;
+                    let next_page = self.page.swap();
+                    if let Some((act, sfx)) = self.set_page(next_page) {
+                        out.actions.push(act);
+                        out.sfx.push(sfx);
+                        if prev_hl.is_some() || self.highlighted_wedge.is_some() {
+                            out.actions.push(ForceWheelAction::HighlightChanged {
+                                page: self.page,
+                                wedge_index: self.highlighted_wedge,
+                                spell_id: self.highlighted_spell(),
+                            });
+                        }
                     }
                 }
-            }
 
-            // 2. D-Pad Up / Down -> step radial wedge selection cleanly (fallback & precision step)
-            if dpad_up_now && !dpad_up_prev {
-                self.suppressed_release_mask |= suppress_bit::DPAD_UP;
-            }
-            if dpad_down_now && !dpad_down_prev {
-                self.suppressed_release_mask |= suppress_bit::DPAD_DOWN;
-            }
-            let wedge_count = self.active_wedges().len();
-            if wedge_count > 0 {
-                if dpad_down_just {
-                    let next = match self.highlighted_wedge {
-                        None => 0,
-                        Some(cur) => (cur + 1) % wedge_count,
-                    };
-                    self.set_highlight_wedge(Some(next), &mut out);
-                } else if dpad_up_just {
-                    let next = match self.highlighted_wedge {
-                        None => wedge_count - 1,
-                        Some(cur) => (cur + wedge_count - 1) % wedge_count,
-                    };
-                    self.set_highlight_wedge(Some(next), &mut out);
+                // 2. D-Pad Up / Down -> step radial wedge selection cleanly (fallback & precision step)
+                if dpad_up_now && !dpad_up_prev {
+                    self.suppressed_release_mask |= suppress_bit::DPAD_UP;
                 }
-            }
+                if dpad_down_now && !dpad_down_prev {
+                    self.suppressed_release_mask |= suppress_bit::DPAD_DOWN;
+                }
+                let wedge_count = self.active_wedges().len();
+                if wedge_count > 0 {
+                    if dpad_down_just {
+                        let next = match self.highlighted_wedge {
+                            None => 0,
+                            Some(cur) => (cur + 1) % wedge_count,
+                        };
+                        self.set_highlight_wedge(Some(next), &mut out);
+                    } else if dpad_up_just {
+                        let next = match self.highlighted_wedge {
+                            None => wedge_count - 1,
+                            Some(cur) => (cur + wedge_count - 1) % wedge_count,
+                        };
+                        self.set_highlight_wedge(Some(next), &mut out);
+                    }
+                }
 
-            // 3. Right Stick (ONLY Right Stick, never Left Stick!) radial wedge selection (deadzone 0.38)
-            if right_mag >= RIGHT_STICK_DEADZONE && wedge_count > 0 {
-                let nx = rx / right_mag;
-                let ny = ry / right_mag;
-                self.stick_aim_dir = Some((nx, ny));
-                let wedge_idx = radial_vector_to_wedge(nx, ny, wedge_count);
-                self.set_highlight_wedge(Some(wedge_idx), &mut out);
-            } else {
-                // Hide aiming needle when stick rests at center, but keep latched highlight
-                // so the right thumb can move from Right Stick to X/A/B/Y without dropping selection!
-                self.stick_aim_dir = None;
-            }
-
-            // 4. R3 click clears latched highlight back to neutral quick-cast mode without releasing RB
-            let r3_pressed =
-                frame.pressed(pad_btn::RIGHT_STICK) && ((self.prev_buttons >> pad_btn::RIGHT_STICK) & 1 == 0);
-            if r3_pressed {
-                self.suppressed_release_mask |= suppress_bit::R3;
-                if self.highlighted_wedge.is_some() {
-                    self.highlighted_wedge = None;
+                // 3. Right Stick (ONLY Right Stick, never Left Stick!) radial wedge selection (deadzone 0.38)
+                let (rx, ry) = (frame.right.0, -frame.right.1); // screen-space Y-down
+                let right_mag = (rx * rx + ry * ry).sqrt();
+                if right_mag >= RIGHT_STICK_DEADZONE && wedge_count > 0 {
+                    let nx = rx / right_mag;
+                    let ny = ry / right_mag;
+                    self.stick_aim_dir = Some((nx, ny));
+                    let wedge_idx = radial_vector_to_wedge(nx, ny, wedge_count);
+                    self.set_highlight_wedge(Some(wedge_idx), &mut out);
+                } else {
+                    // Hide aiming needle when stick rests at center, but keep latched highlight
+                    // so the right thumb can move from Right Stick to X/A/B/Y without dropping selection!
                     self.stick_aim_dir = None;
-                    out.actions.push(ForceWheelAction::HighlightChanged {
-                        page: self.page,
-                        wedge_index: None,
-                        spell_id: None,
-                    });
-                    out.sfx.push(ForceWheelSfx::HoverTick);
+                }
+
+                // 4. R3 click clears latched highlight back to neutral quick-cast mode without releasing RB
+                let r3_pressed =
+                    frame.pressed(pad_btn::RIGHT_STICK) && ((self.prev_buttons >> pad_btn::RIGHT_STICK) & 1 == 0);
+                if r3_pressed {
+                    self.suppressed_release_mask |= suppress_bit::R3;
+                    if self.highlighted_wedge.is_some() {
+                        self.highlighted_wedge = None;
+                        self.stick_aim_dir = None;
+                        out.actions.push(ForceWheelAction::HighlightChanged {
+                            page: self.page,
+                            wedge_index: None,
+                            spell_id: None,
+                        });
+                        out.sfx.push(ForceWheelSfx::HoverTick);
+                    }
                 }
             }
 
             // 5. Six prepared buttons (`X, A, B, LT, RT, Y`) rising edges:
             //    - Wedge highlighted -> ASSIGN highlighted spell to that button!
-            //    - No wedge highlighted -> INSTANT QUICK-CAST prepared spell (even during < 0.12 s grace)!
+            //    - No wedge highlighted -> INSTANT QUICK-CAST prepared spell (even during < threshold grace)!
             let btn_just_pressed = |bit: u32| -> bool {
                 frame.pressed(bit) && ((self.prev_buttons >> bit) & 1 == 0)
             };
@@ -3478,6 +3632,15 @@ mod tests {
         ]
     }
 
+    static LIVE_HOLD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct LiveHoldRestoreGuard(u32);
+    impl Drop for LiveHoldRestoreGuard {
+        fn drop(&mut self) {
+            set_live_rb_hold_threshold_ms(self.0);
+        }
+    }
+
     fn pad_rb() -> PadFrame {
         PadFrame {
             buttons: 1 << pad_btn::RIGHT_SHOULDER,
@@ -3485,29 +3648,49 @@ mod tests {
         }
     }
 
+    fn hold_rb_open(fw: &mut ForceWheelState, ctx: &ForceWheelCastContext) {
+        let mut remaining = fw.hold_threshold_secs();
+        while remaining > 0.0 {
+            let step = remaining.min(0.15);
+            let _ = fw.step_pad(&pad_rb(), step, ctx);
+            remaining -= step;
+        }
+        assert!(fw.is_open(), "wheel must arm open after holding >= hold_threshold_secs");
+    }
+
     #[test]
     fn rb_hold_blooms_open_requests_slowmo_and_release_restores_time() {
+        let _lock = LIVE_HOLD_TEST_LOCK.lock().unwrap();
+        let _restore = LiveHoldRestoreGuard(live_rb_hold_threshold_ms());
+        set_live_rb_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+
         let mut fw = ForceWheelState::new();
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
 
+        assert_eq!(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS, 300);
+        assert!((RB_HOLD_ARM_THRESHOLD_S - 0.30).abs() < 1e-6);
+        assert_eq!(fw.hold_threshold_ms(), 300);
+        assert!((fw.hold_threshold_secs() - 0.30).abs() < 1e-6);
         assert!(!fw.is_open());
         assert!(!fw.is_rb_held());
         assert_eq!(fw.requested_time_scale(), 1.0);
 
-        // First 50 ms (< 0.12 s arm threshold): RB held in zero-flash grace window -> NO open/slow-mo/SFX yet!
-        let grace = fw.step_pad(&pad_rb(), 0.05, &ctx);
-        assert!(fw.is_rb_held());
-        assert!(!fw.is_open());
-        assert!(!fw.is_visible());
-        assert!(grace.consumed_pad);
-        assert_eq!(grace.time_scale, 1.0);
-        assert!(grace.actions.is_empty());
-        assert!(grace.sfx.is_empty());
+        // Hold for 0.29 s total (< 0.30 s default arm threshold): NO open, NO visible flash, NO slow-mo, NO SFX!
+        let g1 = fw.step_pad(&pad_rb(), 0.15, &ctx);
+        let g2 = fw.step_pad(&pad_rb(), 0.14, &ctx); // 0.29 s < 0.30 s!
+        for grace in [&g1, &g2] {
+            assert!(fw.is_rb_held());
+            assert!(!fw.is_open());
+            assert!(!fw.is_visible());
+            assert!(grace.consumed_pad);
+            assert_eq!(grace.time_scale, 1.0);
+            assert!(grace.actions.is_empty());
+            assert!(grace.sfx.is_empty());
+        }
 
-        // Cross the 0.12 s arm threshold -> opens wheel, requests 0.20x slow-mo, plays gui_open
-        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx); // 0.10 s
-        let armed = fw.step_pad(&pad_rb(), 0.05, &ctx); // 0.15 s >= 0.12 s!
+        // Cross the 0.30 s arm threshold (+0.01 s -> 0.30 s) -> opens wheel, requests 0.20x slow-mo, plays gui_open
+        let armed = fw.step_pad(&pad_rb(), 0.01, &ctx);
         assert!(fw.is_open());
         assert!(armed.consumed_pad);
         assert!((armed.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
@@ -3535,6 +3718,7 @@ mod tests {
     #[test]
     fn dpad_left_right_swaps_attack_and_buff_debuff_and_deduplicates_highest_tier() {
         let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
 
@@ -3551,8 +3735,8 @@ mod tests {
             assert!(!atk.contains(&excluded) && !buf.contains(&excluded));
         }
 
-        // Hold RB then press D-Pad Right -> explicitly arms wheel on BuffDebuff while preserving neutral highlight!
-        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        // Hold RB past threshold (0.30 s) then press D-Pad Right -> swaps to BuffDebuff while preserving neutral highlight!
+        hold_rb_open(&mut fw, &ctx);
         assert_eq!(fw.active_page(), ForceWheelPage::Attack);
 
         let mut right_frame = pad_rb();
@@ -3578,14 +3762,15 @@ mod tests {
     #[test]
     fn bug_a_dpad_page_swap_preserves_neutral_quick_cast_and_clamps_existing_highlight() {
         let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
         let initial = fw.prepared_slots();
         assert_eq!(initial[PreparedSlot::X.index()], Some(35)); // Force Lightning
 
-        // 1. Neutral stick: Hold RB, swap Attack -> BuffDebuff with D-Pad Right, then tap X!
+        // 1. Neutral stick: Hold RB open, swap Attack -> BuffDebuff with D-Pad Right, then tap X!
         //    MUST instant quick-cast X (Force Lightning 35) and NEVER overwrite X with Master Speed (37)!
-        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        hold_rb_open(&mut fw, &ctx);
         let mut right_frame = pad_rb();
         right_frame.hat = Some(90);
         let _ = fw.step_pad(&right_frame, 0.05, &ctx);
@@ -3631,11 +3816,12 @@ mod tests {
     #[test]
     fn bug_b_early_rb_release_suppresses_held_buttons_and_dpad_until_physically_released() {
         let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
 
-        // Hold RB, then press B + LT + RT + D-Pad Right during RB chord
-        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        // Hold RB open, then press B + LT + RT + D-Pad Right during RB chord
+        hold_rb_open(&mut fw, &ctx);
         let mut chord = pad_rb();
         chord.buttons |= 1 << pad_btn::B;
         chord.triggers = (0.85, 0.90);
@@ -3688,32 +3874,37 @@ mod tests {
     #[test]
     fn bug_c_rb_arm_threshold_prevents_flash_slowmo_and_sfx_on_quick_tap_and_fast_quick_cast() {
         let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
 
-        // 1. Brief RB tap (< 0.12 s): ZERO open, ZERO bloom, ZERO 0.20x slow-mo, ZERO gui_open/gui_close SFX!
-        let tap1 = fw.step_pad(&pad_rb(), 0.04, &ctx);
+        // 1. Brief RB tap (0.29 s < 0.30 s default, even while panning Right Stick!):
+        //    ZERO open, ZERO bloom, ZERO 0.20x slow-mo, ZERO gui_open/gui_close/gui_click SFX!
+        let mut rb_pan = pad_rb();
+        rb_pan.right = (0.85, 0.10);
+        let tap1 = fw.step_pad(&rb_pan, 0.15, &ctx);
         assert!(!fw.is_open() && !fw.is_visible());
         assert_eq!(tap1.time_scale, 1.0);
         assert!(tap1.sfx.is_empty());
 
-        let tap2 = fw.step_pad(&pad_rb(), 0.04, &ctx); // 0.08 s < 0.12 s
+        let tap2 = fw.step_pad(&rb_pan, 0.14, &ctx); // 0.29 s < 0.30 s
         assert!(!fw.is_open() && !fw.is_visible());
         assert_eq!(tap2.time_scale, 1.0);
         assert!(tap2.sfx.is_empty());
+        assert_eq!(fw.highlighted_wedge(), None, "camera pan before 0.30 s must not highlight wedges");
 
         let tap_rel = fw.step_pad(&PadFrame::default(), 0.02, &ctx);
         assert_eq!(tap_rel.actions, vec![ForceWheelAction::QuickTapNextTarget]);
         assert!(tap_rel.sfx.is_empty(), "quick target tap must emit zero gui_open/gui_close SFX");
         assert_eq!(tap_rel.time_scale, 1.0);
 
-        // 2. Fast muscle-memory RB + X quick-cast during < 0.12 s grace window:
+        // 2. Fast muscle-memory RB + X quick-cast during < 0.30 s grace window (even while panning camera):
         //    Instantly casts X with ZERO wheel flash, ZERO 0.20x lurch, ZERO gui_open/gui_close SFX,
         //    and releasing RB does NOT fire QuickTapNextTarget!
-        let _ = fw.step_pad(&pad_rb(), 0.03, &ctx);
-        let mut fast_cast = pad_rb();
+        let _ = fw.step_pad(&rb_pan, 0.10, &ctx);
+        let mut fast_cast = rb_pan;
         fast_cast.buttons |= 1 << pad_btn::X;
-        let cast_out = fw.step_pad(&fast_cast, 0.03, &ctx); // 0.06 s < 0.12 s
+        let cast_out = fw.step_pad(&fast_cast, 0.10, &ctx); // 0.20 s < 0.30 s
         assert!(!fw.is_open() && !fw.is_visible());
         assert_eq!(cast_out.time_scale, 1.0);
         assert!(cast_out.actions.iter().any(|a| matches!(
@@ -3731,8 +3922,95 @@ mod tests {
     }
 
     #[test]
+    fn configurable_rb_hold_threshold_drives_live_behavior_and_presets() {
+        let _lock = LIVE_HOLD_TEST_LOCK.lock().unwrap();
+        let _restore = LiveHoldRestoreGuard(live_rb_hold_threshold_ms());
+        set_live_rb_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+
+        // Preset stepping forward & backward + normalization + pure-ASCII labels
+        assert_eq!(RB_WHEEL_HOLD_PRESETS_MS, [100, 150, 200, 300, 400, 500]);
+        assert_eq!(rb_hold_label(300), "0.30s (Default)");
+        assert_eq!(rb_hold_label(150), "0.15s");
+        assert_eq!(rb_hold_label(500), "0.50s");
+        for &ms in &RB_WHEEL_HOLD_PRESETS_MS {
+            assert!(rb_hold_label(ms).is_ascii());
+        }
+        assert_eq!(normalize_rb_hold_ms(0), 300);
+        assert_eq!(normalize_rb_hold_ms(-200), 300);
+        assert_eq!(normalize_rb_hold_ms(10), 50);
+        assert_eq!(normalize_rb_hold_ms(250), 250);
+        assert_eq!(normalize_rb_hold_ms(2500), 1000);
+
+        let mut cur = 300;
+        let mut fwd = Vec::new();
+        for _ in 0..6 {
+            cur = step_rb_hold_ms(cur, true);
+            fwd.push(cur);
+        }
+        assert_eq!(fwd, vec![400, 500, 100, 150, 200, 300]);
+        let mut rev = Vec::new();
+        for _ in 0..6 {
+            cur = step_rb_hold_ms(cur, false);
+            rev.push(cur);
+        }
+        assert_eq!(rev, vec![200, 150, 100, 500, 400, 300]);
+
+        // Live setting change (without recreating ForceWheelState!): 0.15 s then 0.50 s
+        let mut fw = ForceWheelState::new();
+        fw.sync_known_powers(&sample_exile_powers());
+        let ctx = ForceWheelCastContext::default();
+
+        // 1. Live custom setting = 0.15 s (150 ms): 0.14 s stays closed, 0.15 s opens cleanly!
+        set_live_rb_hold_threshold_ms(150);
+        assert_eq!(fw.hold_threshold_ms(), 150);
+        let pre15 = fw.step_pad(&pad_rb(), 0.14, &ctx);
+        assert!(!fw.is_open() && !fw.is_visible());
+        assert_eq!(pre15.time_scale, 1.0);
+        assert!(pre15.sfx.is_empty());
+
+        let open15 = fw.step_pad(&pad_rb(), 0.01, &ctx);
+        assert!(fw.is_open());
+        assert!((open15.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
+        assert!(open15.sfx.contains(&ForceWheelSfx::Open));
+        let _ = fw.step_pad(&PadFrame::default(), 0.05, &ctx);
+        assert!(!fw.is_open());
+
+        // 2. Live custom setting = 0.50 s (500 ms) on SAME instance: 0.49 s stays closed, 0.50 s opens cleanly!
+        set_live_rb_hold_threshold_ms(500);
+        assert_eq!(fw.hold_threshold_ms(), 500);
+        let _ = fw.step_pad(&pad_rb(), 0.20, &ctx);
+        let _ = fw.step_pad(&pad_rb(), 0.20, &ctx);
+        let pre50 = fw.step_pad(&pad_rb(), 0.09, &ctx); // 0.49 s < 0.50 s
+        assert!(!fw.is_open() && !fw.is_visible());
+        assert_eq!(pre50.time_scale, 1.0);
+        assert!(pre50.sfx.is_empty());
+
+        let open50 = fw.step_pad(&pad_rb(), 0.01, &ctx); // 0.50 s >= 0.50 s
+        assert!(fw.is_open());
+        assert!((open50.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
+        assert!(open50.sfx.contains(&ForceWheelSfx::Open));
+
+        // 3. Releasing at 0.45 s under 0.50 s setting emits silent QuickTapNextTarget with zero SFX
+        let _ = fw.step_pad(&PadFrame::default(), 0.15, &ctx);
+        let _ = fw.step_pad(&pad_rb(), 0.20, &ctx);
+        let _ = fw.step_pad(&pad_rb(), 0.25, &ctx); // 0.45 s < 0.50 s
+        assert!(!fw.is_open());
+        let tap50 = fw.step_pad(&PadFrame::default(), 0.02, &ctx);
+        assert_eq!(tap50.actions, vec![ForceWheelAction::QuickTapNextTarget]);
+        assert!(tap50.sfx.is_empty());
+        assert_eq!(tap50.time_scale, 1.0);
+
+        // 4. Per-instance override takes precedence over live global setting and clears cleanly
+        fw.set_hold_threshold_secs(0.20);
+        assert_eq!(fw.hold_threshold_ms(), 200);
+        fw.clear_hold_threshold_override();
+        assert_eq!(fw.hold_threshold_ms(), 500);
+    }
+
+    #[test]
     fn right_stick_deadzone_and_left_stick_running_never_overwrite_quick_cast() {
         let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
 
@@ -3742,11 +4020,13 @@ mod tests {
         assert_eq!(before[PreparedSlot::X.index()], Some(35)); // Force Lightning
         assert_eq!(before[PreparedSlot::Y.index()], Some(26)); // Force Wave
 
-        // Hold RB while sprinting with Left Stick AND slight Right Stick drift (< 0.38 deadzone)
+        // Hold RB open while sprinting with Left Stick AND slight Right Stick drift (< 0.38 deadzone)
         let mut run_and_cast = pad_rb();
         run_and_cast.left = (0.95, 0.90);
         run_and_cast.right = (0.20, 0.20); // mag ~0.283 < 0.38 deadzone!
-        let _ = fw.step_pad(&run_and_cast, 0.05, &ctx);
+        let _ = fw.step_pad(&run_and_cast, 0.15, &ctx);
+        let _ = fw.step_pad(&run_and_cast, 0.15, &ctx);
+        assert!(fw.is_open());
         assert_eq!(fw.highlighted_wedge(), None, "Left stick & sub-deadzone right stick must stay neutral");
 
         // Tap X while running -> MUST INSTANT QUICK-CAST, NEVER overwrite binding!
@@ -3785,6 +4065,7 @@ mod tests {
     #[test]
     fn highlighted_wedge_assigns_live_with_swap_deduplication_and_right_thumb_ergonomics() {
         let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
 
@@ -3793,7 +4074,7 @@ mod tests {
         assert_eq!(fw.prepared_slots()[PreparedSlot::Y.index()], Some(26));
 
         // Open wheel on Attack (6 wedges: [26, 35, 9, 15, 49, 12], wedge 0 = 26 at 12 o'clock)
-        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        hold_rb_open(&mut fw, &ctx);
 
         // Tilt Right Stick straight UP (right.1 = +0.90 -> screen dy = -0.90 -> wedge 0 = Force Wave 26!)
         let mut aim_top = pad_rb();
@@ -3998,7 +4279,9 @@ mod tests {
         draw_compact_prepared_dock(&fw, &ctx, COMPACT_DOCK_DEFAULT_ORIGIN, None, None, &mut dock_buf);
         assert!(dock_buf.total_vertices() > 200, "compact dock must emit rich geometry");
 
-        // Open wheel & bloom
+        // Open wheel & bloom past 0.30 s threshold
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+        hold_rb_open(&mut fw, &ctx);
         for _ in 0..4 {
             let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
         }
@@ -4058,7 +4341,8 @@ mod tests {
 
         // Verify R3 click clears a latched highlight back to neutral quick-cast without releasing RB
         let ctx = ForceWheelCastContext::default();
-        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+        hold_rb_open(&mut fw, &ctx);
         let mut aim = pad_rb();
         aim.right = (0.85, 0.0);
         let _ = fw.step_pad(&aim, 0.05, &ctx);
