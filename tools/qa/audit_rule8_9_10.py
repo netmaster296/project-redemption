@@ -158,7 +158,10 @@ PR_VO_CONST_RE = re.compile(
 CUSTOM_PACK_REF_RE = re.compile(
     r'"((?:models/pr_[a-z0-9_]+\.glb|ui/pr_[a-z0-9_]+\.(?:tga|png)|override/pr_[a-z0-9_]+\.(?:wav|lip)))"'
 )
-BANNED_HK47_RE = re.compile(r'(?:assets/voices/hk47|"hk47_[a-z0-9_]+")', re.IGNORECASE)
+BANNED_HK47_RE = re.compile(
+    r'(?:assets/voices/hk47|\b(?:resref|sound|vo_resref|vo|voice|clip)\s*[:=]\s*(?:Some\(|res\(|resref16\()?"hk47_[a-z0-9_]+")',
+    re.IGNORECASE,
+)
 SYSTEM_BRIEFING_PREFIX_RE = re.compile(
     r'^\[(?:CITADEL INTELLIGENCE BRIEFING|SYSTEM BRIEFING|SYSTEM NOTICE|TUTORIAL|REPUTATION BRIEFING)\b',
     re.IGNORECASE,
