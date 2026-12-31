@@ -1562,9 +1562,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         }
         S_C_MAL_INT17 => {
             let not_done = (get_global(&runner.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_MALACHOR_MIRROR) == 0;
-            let ok = not_done
-                && (exile_effective_intelligence(runner) >= 17
-                    || get_global(&runner.server, GLOBAL_PHIL_TIER) >= 2);
+            let ok = not_done && exile_effective_intelligence(runner) >= 17;
             Some(Some(i32::from(ok)))
         }
         S_C_MAL_WIS17 => {
@@ -1581,10 +1579,12 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_A_MAL_INT17 => {
-            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_TRAYUS_CORE_ECHO);
-            if set_palindrome_bit(runner, PAL_BIT_MALACHOR_MIRROR) {
-                award_undivided_alignment(runner, 2);
-                award_xp(runner, owner, 600);
+            if exile_effective_intelligence(runner) >= 17 {
+                record_cycle_mask_b_bit(runner, CYCLE_B_BIT_TRAYUS_CORE_ECHO);
+                if set_palindrome_bit(runner, PAL_BIT_MALACHOR_MIRROR) {
+                    award_undivided_alignment(runner, 2);
+                    award_xp(runner, owner, 600);
+                }
             }
             Some(None)
         }
@@ -2559,6 +2559,17 @@ mod tests {
             "Ravager Act III convergence commit (atris && siege && ravager) must set PR_CYCLE_MASK_B bit 3 (0x08)"
         );
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_TRIUMPH, pc1), Some(Some(1)));
+        // Strict INT 17 check on S_C_MAL_INT17 & S_A_MAL_INT17 (INT 8 must NOT bypass even at PR_PHIL_TIER == 3!).
+        if let Some(Thing::Creature(c)) = r1.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc1)) {
+            c.data.stats.abilities[2] = 8; // INT 8 must strictly fail [Intelligence 17]!
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_INT17, pc1), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r1, S_A_MAL_INT17, pc1), Some(None));
+        assert_eq!(get_global(&r1.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_MALACHOR_MIRROR, 0);
+        assert_eq!(get_global(&r1.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_TRAYUS_CORE_ECHO, 0);
+        if let Some(Thing::Creature(c)) = r1.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc1)) {
+            c.data.stats.abilities[2] = 18; // Restore INT 18 -> passes [Intelligence 17]!
+        }
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_INT17, pc1), Some(Some(1)));
         if let Some(Thing::Creature(c)) = r1.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc1)) {
             c.data.stats.abilities[3] = 8; // WIS 8 must strictly fail [Wisdom 17]!
