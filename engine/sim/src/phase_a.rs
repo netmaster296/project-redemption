@@ -1058,6 +1058,9 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
     if let Some(entry) = crate::midgame_factions::custom_journal_entry(plot_id, state) {
         return Some(entry);
     }
+    if let Some(entry) = crate::onderon_politics::custom_journal_entry(plot_id, state) {
+        return Some(entry);
+    }
     None
 }
 
@@ -1193,6 +1196,9 @@ pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
 /// Dispatches in-memory Phase A object scripts (HoloNet Terminal `OnUsed` + Telos Ring Entry/Exit).
 /// Returns `true` if handled cleanly without needing an external `.ncs` file.
 pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u32) -> bool {
+    if crate::onderon_politics::run_custom_object_script(runner, name, self_object) {
+        return true;
+    }
     if name == S_OBJ_RING_ENTRY {
         walk_into_telos_dueling_ring(runner);
         return true;
@@ -2857,6 +2863,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let shop_added = crate::citadel_hangar_shop::ensure_module_hooks(runner);
     let offgrid_added = crate::citadel_offgrid_rooms::ensure_module_hooks(runner);
     let mid_fac_added = crate::midgame_factions::ensure_module_hooks(runner);
+    let ond_pol_added = crate::onderon_politics::ensure_module_hooks(runner);
     let res_cas_added = crate::resonance_cascades::ensure_module_hooks(runner);
     let pal_added = crate::telos_palindrome::ensure_module_hooks(runner);
     crate::citadel_orbital::ensure_globals(runner);
@@ -2869,6 +2876,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         + shop_added
         + offgrid_added
         + mid_fac_added
+        + ond_pol_added
         + res_cas_added
         + pal_added;
     let module = active_module_lower(runner);
