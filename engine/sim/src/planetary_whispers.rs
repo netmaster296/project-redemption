@@ -15,10 +15,11 @@
 //!   is running, `904MAL_Kreia_Battle == 0`, no party member is in combat, and no living hostile
 //!   creature stands within `16.0 m` of the controlled party leader.
 //! - **Escape-Safe Commit Scripts (Rule 8):** `PR_KREIA_TELE_B`, `PR_CYCLE_MASK_A` bit 6 (`0x40`),
-//!   XP, alignment, Undivided (Purple) points, and Kreia Influence commit strictly inside real
-//!   `<= 16`-byte lowercase ASCII NWScript action scripts on player reply nodes -- NEVER on open
-//!   or Escape/abort! A per-area invisible latch (`pr_kpb_p0..7`) prevents next-frame re-spam on
-//!   Escape while keeping rewards strictly zero until a reply commits.
+//!   XP, alignment (explicit Light/Dark replies only; factual WIS/INT deductions stay strictly
+//!   alignment-neutral with zero Purple center-pull), and Kreia Influence commit strictly inside
+//!   real `<= 16`-byte lowercase ASCII NWScript action scripts on player reply nodes -- NEVER on
+//!   open or Escape/abort! A per-area invisible latch (`pr_kpb_p0..7`) prevents next-frame re-spam
+//!   on Escape while keeping rewards strictly zero until a reply commits.
 //! - **Rule 9 & Rule 10:** Pure 7-bit ASCII prose, crisp 1-sentence notices, and strictly empty
 //!   `sound: [0; 16]` on every node (zero mismatched retail speech reuse; ready for Lane C bespoke
 //!   Orpheus-3B telepathic echo WAV + `LIP V1.0`).
@@ -32,7 +33,7 @@ use tsl_world::object::ObjectId;
 use crate::area::Thing;
 use crate::barks::Said;
 use crate::disturbances::{
-    ALIGN_DARK, ALIGN_LIGHT, award_undivided_alignment, exile_pc,
+    ALIGN_DARK, ALIGN_LIGHT, exile_pc,
 };
 use crate::faction_bridge::{read_global_any, read_raw_u8, write_raw_u8};
 use crate::phase_a::active_module_lower;
@@ -1130,7 +1131,6 @@ fn commit_whisper_choice(
     match choice {
         WhisperReplyChoice::Wisdom => {
             award_xp_to_exile(runner, owner, spec.wis_xp);
-            award_undivided_alignment(runner, 1);
             adjust_kreia_influence(runner, 4);
             if spec.sets_cycle_a_korriban {
                 let c_cur = read_raw_u8(runner, GLOBAL_CYCLE_MASK_A);
@@ -1418,6 +1418,17 @@ mod tests {
     #[test]
     fn korriban_wis_int_commit_writes_cycle_mask_a_bit6_and_is_strictly_idempotent() {
         let mut r = make_runner("711kor", 16, 16, false);
+        let pc_id = exile_pc(&r).unwrap();
+        if let Some(Thing::Creature(c)) = r
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.good_evil = 95;
+        }
         assert!(poll_planetary_whispers(&mut r));
 
         // Execute WIS 16 commit script via dialogue::run_vm dispatcher!
@@ -1432,18 +1443,27 @@ mod tests {
             0,
             "Korriban WIS 16 pushback must set PR_CYCLE_MASK_A bit 6 (0x40)"
         );
-        assert_eq!(read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 1);
+        assert_eq!(
+            read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS),
+            0,
+            "factual WIS whisper deduction must stay alignment-neutral (zero Purple center-pull)"
+        );
+        assert_eq!(
+            r.creature_of(pc_id).unwrap().data.stats.good_evil,
+            95,
+            "pure LS Exile alignment must stay untouched on factual WIS whisper deduction"
+        );
         assert_eq!(r.server.party.table.as_ref().unwrap().influence[6], 54);
 
         // Re-running the action script must be strictly idempotent (zero double-grants)!
-        let xp_after = r.creature_of(exile_pc(&r).unwrap()).unwrap().data.stats.experience;
+        let xp_after = r.creature_of(pc_id).unwrap().data.stats.experience;
         assert_eq!(
             run_custom_dialogue_script(&mut r, PlanetaryWhisperId::KorribanClangorousRapture.spec().act_int, 0),
             Some(None)
         );
-        assert_eq!(read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 1);
+        assert_eq!(read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 0);
         assert_eq!(
-            r.creature_of(exile_pc(&r).unwrap()).unwrap().data.stats.experience,
+            r.creature_of(pc_id).unwrap().data.stats.experience,
             xp_after
         );
 
@@ -1692,7 +1712,7 @@ mod tests {
             PlanetaryWhisperId::KorribanClangorousRapture.bit()
         );
         assert_ne!(read_raw_u8(&r, GLOBAL_CYCLE_MASK_A) & CYCLE_A_KORRIBAN_REVAN, 0);
-        assert_eq!(read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 1);
+        assert_eq!(read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 0);
 
         // Advance through Kreia's closing E1 response -> [Continue] (-1) -> clean exit (`gui_state == 0`).
         let _ = crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
