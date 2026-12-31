@@ -652,6 +652,9 @@ pub fn load(runner: &Runner, resref: &str) -> Option<Dlg> {
     if let Some(patched) = crate::dual_companions::patch_dialogue_if_needed(&key, &d, runner) {
         d = patched;
     }
+    if let Some(patched) = crate::early_wisint_checks::patch_dialogue_if_needed(&key, &d) {
+        d = patched;
+    }
     if let Some(patched) = crate::alignment_choices::patch_dialogue_if_needed(&key, &d) {
         return Some(patched);
     }
@@ -691,6 +694,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::resonance_cascades::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::cycles_echoes::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::dual_companions::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::early_wisint_checks::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| {
             let hooks = runner.server.dialogue.custom_script_hooks.clone();
             for hook in hooks {
