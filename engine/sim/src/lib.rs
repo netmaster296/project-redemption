@@ -52,6 +52,7 @@ pub mod torment_philosophy;
 pub mod undivided;
 pub mod faction_bridge;
 pub mod telos_surface_politics;
+pub mod midgame_factions;
 pub mod create;
 pub mod creature_events;
 pub mod creature_ops;
