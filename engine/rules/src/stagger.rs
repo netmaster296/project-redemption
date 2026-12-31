@@ -10,7 +10,10 @@
 //! - `GrenadeBlast`: thermal/frag/concussion/plasma grenade blasts (`Reflex` save).
 //! - `SwoopChargeImpact`: Telos Surface swoop drive-by rams and heavy charges
 //!   (higher of `Reflex` or `Fortitude`, with optional explicit `SaveKind` override).
-//! - `ForceWaveImpact`: Force Push / Whirlwind / Wave kinetic blasts (`Fortitude` save).
+//! - `ForceWaveImpact`: Force Push / Whirlwind / Wave kinetic blasts (`Fortitude` save;
+//!   default `5 + caster_level + wis_or_cha_mod.max(0)` aligned with retail KOTOR II
+//!   `engine/combat/src/cast.rs::spell_save_dc`, or exact `.with_dc_override(spell_save_dc)`
+//!   passed by live Force-power callers).
 //!
 //! Also provides [`StaggerCooldownTracker`], a per-actor anti-stunlock grace window
 //! (`2.0 s` post-stagger for standard actors, `4.0 s` post-stagger for bosses) so
@@ -185,8 +188,9 @@ pub enum StaggerSource {
     /// Telos Surface swoop drive-by ram or heavy charge impact (higher of `Reflex` or
     /// `Fortitude`, preferring `Reflex` on ties; DC `14 + attacker_level / 2`).
     SwoopChargeImpact,
-    /// Force Push / Whirlwind / Wave kinetic blast (`Fortitude` save vs
-    /// `10 + caster_level + wis_or_cha_mod.max(0)`).
+    /// Force Push / Whirlwind / Wave kinetic blast (`Fortitude` save vs retail-aligned default
+    /// `5 + caster_level + wis_or_cha_mod.max(0)`; live Force-power callers should pass
+    /// `.with_dc_override(spell_save_dc)` from `engine/combat/src/cast.rs`).
     ForceWaveImpact,
 }
 
@@ -247,8 +251,8 @@ impl StaggerSource {
 
 /// Computes the Difficulty Class for a [`StaggerSource`].
 ///
-/// - When `dc_override` is `Some(dc)` (for example, an item-defined grenade DC), returns
-///   `dc.max(1)`.
+/// - When `dc_override` is `Some(dc)` (for example, an item-defined grenade DC or a retail
+///   `engine/combat/src/cast.rs::spell_save_dc` value for Force powers), returns `dc.max(1)`.
 /// - Otherwise applies the canonical Spec Sections 7.4 / 7.6 formula with negative stat
 ///   modifiers clamped safely to `0` and saturating integer addition:
 ///   - `EchoDuelistCrit`: `10 + attacker_level / 2 + int_mod.max(0)`
@@ -256,7 +260,9 @@ impl StaggerSource {
 ///   - `EnemyCrit`: `12 + attacker_level / 2 + attacker_stat_mod.max(0)`
 ///   - `GrenadeBlast`: `15 + attacker_level / 2`
 ///   - `SwoopChargeImpact`: `14 + attacker_level / 2`
-///   - `ForceWaveImpact`: `10 + caster_level + wis_or_cha_mod.max(0)`
+///   - `ForceWaveImpact`: `5 + caster_level + wis_or_cha_mod.max(0)` (matches retail KOTOR II
+///     `cast.rs::spell_save_dc` base curve; live casters with Force Focus / dual WIS+CHA should
+///     pass `.with_dc_override(spell_save_dc)`)
 #[inline]
 pub const fn compute_stagger_dc(
     source: StaggerSource,
@@ -277,7 +283,7 @@ pub const fn compute_stagger_dc(
         StaggerSource::EnemyCrit => 12_i32.saturating_add(half_level).saturating_add(pos_mod),
         StaggerSource::GrenadeBlast => 15_i32.saturating_add(half_level),
         StaggerSource::SwoopChargeImpact => 14_i32.saturating_add(half_level),
-        StaggerSource::ForceWaveImpact => 10_i32.saturating_add(level).saturating_add(pos_mod),
+        StaggerSource::ForceWaveImpact => 5_i32.saturating_add(level).saturating_add(pos_mod),
     }
 }
 
@@ -444,14 +450,19 @@ pub struct StaggerResolution {
 /// Pure d20 Save-vs-DC stagger resolver.
 ///
 /// Resolution order:
-/// 1. `attacker_fp_refund`: `+8 FP` when `source == StaggerSource::EchoDuelistCrit` and
+/// 1. Clamp `dc = dc.max(1)` so direct callers and [`compute_stagger_dc`] share the same floor.
+/// 2. If `source == StaggerSource::EchoDuelistCrit && !is_echo_duelist_attacker`, short-circuit
+///    immediately to [`StaggerOutcome::ResistedImmune`] (`staggered = false`, `duration_s = 0.0`,
+///    `attacker_fp_refund = 0`) so non-Echo-Duelist attackers can never inflict Echo Duelist
+///    Will-save staggers or claim the `+8 FP` refund.
+/// 3. `attacker_fp_refund`: `+8 FP` when `source == StaggerSource::EchoDuelistCrit` and
 ///    `is_echo_duelist_attacker` is `true` (unconditional on crit, even if the target saves
 ///    or is immune); `0` otherwise.
-/// 2. If `defender_immune` is `true` -> [`StaggerOutcome::ResistedImmune`] (`staggered = false`).
-/// 3. Clamp `d20_roll` to `1..=20` and compute `save_total = roll + defender_save_bonus`.
-/// 4. Natural `20` ALWAYS resists, even if `20 + defender_save_bonus < dc`.
-/// 5. Natural `1` ALWAYS fails (`Staggered`), even if `1 + defender_save_bonus >= dc`.
-/// 6. Otherwise `save_total >= dc` resists and `save_total < dc` staggers.
+/// 4. If `defender_immune` is `true` -> [`StaggerOutcome::ResistedImmune`] (`staggered = false`).
+/// 5. Clamp `d20_roll` to `1..=20` and compute `save_total = roll + defender_save_bonus`.
+/// 6. Natural `20` ALWAYS resists, even if `20 + defender_save_bonus < dc`.
+/// 7. Natural `1` ALWAYS fails (`Staggered`), even if `1 + defender_save_bonus >= dc`.
+/// 8. Otherwise `save_total >= dc` resists and `save_total < dc` staggers.
 pub fn resolve_stagger(
     source: StaggerSource,
     save_kind: SaveKind,
@@ -461,6 +472,24 @@ pub fn resolve_stagger(
     defender_immune: bool,
     is_echo_duelist_attacker: bool,
 ) -> StaggerResolution {
+    let dc = dc.max(1);
+
+    if source == StaggerSource::EchoDuelistCrit && !is_echo_duelist_attacker {
+        return StaggerResolution {
+            source,
+            outcome: StaggerOutcome::ResistedImmune,
+            staggered: false,
+            save_kind,
+            d20_roll: 0,
+            save_total: 0,
+            dc,
+            clip_name: ECHO_STAGGER_CLIP_NAME,
+            duration_s: 0.0,
+            evade_cancel_at_s: 0.0,
+            attacker_fp_refund: 0,
+        };
+    }
+
     let attacker_fp_refund = if source == StaggerSource::EchoDuelistCrit {
         echo_duelist_fp_refund(is_echo_duelist_attacker)
     } else {
@@ -657,10 +686,22 @@ impl StaggerCooldownTracker {
     }
 
     /// Arms strictly the post-stagger grace window (`2.0 s` standard / `4.0 s` boss) when a
-    /// caller invokes cooldown arming at stagger exit rather than stagger entry.
+    /// caller invokes cooldown arming at stagger exit rather than stagger entry. Never shortens
+    /// an already-longer remaining immunity window.
     #[inline]
     pub fn arm_post_stagger_grace(&mut self, actor_id: u32, is_boss: bool) {
         self.record_stagger(actor_id, 0.0, is_boss);
+    }
+
+    /// Resets `actor_id`'s remaining immunity to the exact post-stagger grace window
+    /// (`2.0 s` standard / `4.0 s` boss).
+    ///
+    /// Intended for early `cc:evade` recovery cancels at [`ECHO_STAGGER_EVADE_CANCEL_AT_S`]
+    /// (`0.58 s`), trimming the unplayed tail of `rk_echo_stagger` (`0.20 s`) while preserving
+    /// the full post-stagger grace window from the moment the actor regains control.
+    #[inline]
+    pub fn reset_to_post_stagger_grace(&mut self, actor_id: u32, is_boss: bool) {
+        self.remaining_s.insert(actor_id, Self::grace_duration_s(is_boss));
     }
 
     /// Advances all tracked immunity timers by `dt_s` seconds and prunes expired entries.
@@ -779,9 +820,23 @@ mod tests {
         assert_eq!(StaggerSource::SwoopChargeImpact.default_dc(8, 0), 18);
         assert_eq!(StaggerSource::SwoopChargeImpact.default_dc(10, 0), 19);
 
-        // ForceWaveImpact: 10 + caster_level + wis_or_cha_mod.max(0)
-        assert_eq!(StaggerSource::ForceWaveImpact.default_dc(6, 2), 18);
-        assert_eq!(StaggerSource::ForceWaveImpact.default_dc(15, 5), 30);
+        // ForceWaveImpact: retail KOTOR II base 5 + caster_level + wis_or_cha_mod.max(0),
+        // or explicit spell_save_dc override from cast.rs / Force Focus.
+        assert_eq!(StaggerSource::ForceWaveImpact.default_dc(6, 2), 13);
+        assert_eq!(StaggerSource::ForceWaveImpact.default_dc(7, 2), 14);
+        assert_eq!(StaggerSource::ForceWaveImpact.default_dc(15, 5), 25);
+        assert_eq!(StaggerSource::ForceWaveImpact.default_dc(20, 6), 31);
+        let focused_wave = StaggerRequest::new(
+            StaggerSource::ForceWaveImpact,
+            7,
+            2,
+            DefenderSaves::new(7, 4, 4),
+            10, // total 17 < Force Focus override DC 18 -> Staggered
+        )
+        .with_dc_override(18);
+        let focused_res = resolve_stagger_request(&focused_wave);
+        assert_eq!(focused_res.dc, 18);
+        assert!(focused_res.staggered);
     }
 
     #[test]
@@ -976,6 +1031,35 @@ mod tests {
         );
         assert_eq!(one_short.duration_s, ECHO_STAGGER_DURATION_S);
         assert_eq!(one_short.evade_cancel_at_s, ECHO_STAGGER_EVADE_CANCEL_AT_S);
+
+        // Direct resolve_stagger clamps invalid <= 0 DC to 1 consistently.
+        let clamped_dc_zero = resolve_stagger(
+            StaggerSource::EnemyHeavyHit,
+            SaveKind::Fortitude,
+            2,
+            0,
+            0,
+            false,
+            false,
+        );
+        assert_eq!(clamped_dc_zero.dc, 1);
+        assert!(!clamped_dc_zero.staggered);
+        assert_eq!(
+            clamped_dc_zero.outcome,
+            StaggerOutcome::Resisted { roll: 2, total: 2, dc: 1, natural_twenty: false }
+        );
+
+        let clamped_dc_neg = resolve_stagger(
+            StaggerSource::EnemyHeavyHit,
+            SaveKind::Fortitude,
+            1,
+            -5,
+            -12,
+            true,
+            false,
+        );
+        assert_eq!(clamped_dc_neg.dc, 1);
+        assert_eq!(clamped_dc_neg.outcome, StaggerOutcome::ResistedImmune);
     }
 
     #[test]
@@ -1042,9 +1126,30 @@ mod tests {
         assert_eq!(immune_res.outcome, StaggerOutcome::ResistedImmune);
         assert_eq!(immune_res.attacker_fp_refund, 8);
 
-        // Guard: non-Echo-Duelist attacker receives 0 FP refund even if source is EchoDuelistCrit.
+        // Guard: non-Echo-Duelist attacker MUST short-circuit cleanly (cannot stagger or
+        // claim +8 FP even on Natural 1).
         let non_duelist = fail_req.with_echo_duelist_attacker(false);
-        assert_eq!(resolve_stagger_request(&non_duelist).attacker_fp_refund, 0);
+        let non_duelist_res = resolve_stagger_request(&non_duelist);
+        assert!(!non_duelist_res.staggered);
+        assert_eq!(non_duelist_res.outcome, StaggerOutcome::ResistedImmune);
+        assert_eq!(non_duelist_res.duration_s, 0.0);
+        assert_eq!(non_duelist_res.evade_cancel_at_s, 0.0);
+        assert_eq!(non_duelist_res.attacker_fp_refund, 0);
+
+        let non_duelist_nat1 = resolve_stagger(
+            StaggerSource::EchoDuelistCrit,
+            SaveKind::Will,
+            1,
+            -10,
+            30,
+            false,
+            false,
+        );
+        assert!(!non_duelist_nat1.staggered);
+        assert_eq!(non_duelist_nat1.outcome, StaggerOutcome::ResistedImmune);
+        assert_eq!(non_duelist_nat1.duration_s, 0.0);
+        assert_eq!(non_duelist_nat1.evade_cancel_at_s, 0.0);
+        assert_eq!(non_duelist_nat1.attacker_fp_refund, 0);
 
         // Guard: non-EchoDuelistCrit source never grants Echo Duelist FP refund.
         let heavy_with_flag = StaggerRequest::new(
@@ -1122,11 +1227,34 @@ mod tests {
         assert!(tracker.is_immune(exile_id));
         assert!((tracker.remaining_immunity_s(exile_id) - 2.0).abs() < 1e-5);
 
-        // Non-positive or NaN dt must never corrupt active timers.
+        // Non-positive, NaN, or infinite dt must never corrupt active timers.
         tracker.tick(0.0);
         tracker.tick(-1.5);
         tracker.tick(f32::NAN);
+        tracker.tick(f32::INFINITY);
+        tracker.tick(f32::NEG_INFINITY);
         assert!((tracker.remaining_immunity_s(exile_id) - 2.0).abs() < 1e-5);
+
+        // Non-finite stagger durations safely clamp active_s to 0.0 (grace only, never inf/NaN).
+        let mut edge_tracker = StaggerCooldownTracker::new();
+        let inf_actor = 77u32;
+        edge_tracker.record_stagger(inf_actor, f32::INFINITY, false);
+        assert!((edge_tracker.remaining_immunity_s(inf_actor) - STAGGER_IMMUNITY_GRACE_S).abs() < 1e-5);
+        edge_tracker.record_stagger(inf_actor, f32::NEG_INFINITY, false);
+        assert!((edge_tracker.remaining_immunity_s(inf_actor) - STAGGER_IMMUNITY_GRACE_S).abs() < 1e-5);
+        edge_tracker.record_stagger(inf_actor, f32::NAN, false);
+        assert!((edge_tracker.remaining_immunity_s(inf_actor) - STAGGER_IMMUNITY_GRACE_S).abs() < 1e-5);
+
+        // Early cc:evade cancel at 0.58 s trims unplayed stagger tail (0.20 s) to exact 2.0 s grace.
+        let evade_actor = 55u32;
+        let ev_res = edge_tracker.resolve_and_track(evade_actor, &fail_req);
+        assert!(ev_res.staggered);
+        edge_tracker.tick(ECHO_STAGGER_EVADE_CANCEL_AT_S);
+        assert!((edge_tracker.remaining_immunity_s(evade_actor) - 2.20).abs() < 1e-5);
+        edge_tracker.reset_to_post_stagger_grace(evade_actor, false);
+        assert!((edge_tracker.remaining_immunity_s(evade_actor) - STAGGER_IMMUNITY_GRACE_S).abs() < 1e-5);
+        edge_tracker.reset_to_post_stagger_grace(evade_actor, true);
+        assert!((edge_tracker.remaining_immunity_s(evade_actor) - BOSS_STAGGER_IMMUNITY_S).abs() < 1e-5);
 
         // Still immune at 1.99 s into grace; expires and prunes once past 2.0 s.
         tracker.tick(1.99);
@@ -1261,5 +1389,275 @@ mod tests {
         let echo_resist_log = format_stagger_log(&echo_resist);
         assert_eq!(echo_resist_log, "Will Save Success (22 vs DC 21) -- Resisted Stagger (+8 FP)");
         assert!(echo_resist_log.is_ascii());
+    }
+
+    struct MockSaveWorld {
+        has_creature: bool,
+        base_fort: u8,
+        base_ref: u8,
+        base_will: u8,
+        con_mod: i8,
+        dex_mod: i8,
+        wis_mod: i8,
+        fort_bonus: i8,
+        ref_bonus: i8,
+        will_bonus: i8,
+        feats: Vec<u16>,
+    }
+
+    impl crate::Handles for MockSaveWorld {
+        type Stats = u32;
+        type Creature = u32;
+        type Object = u32;
+        type Item = u32;
+        type Inventory = u32;
+        type BaseItem = u32;
+        type Class = u8;
+        type Spell = i32;
+        type Feat = u16;
+        type Effect = usize;
+        type Round = u32;
+        type Attack = u32;
+        type Property = u32;
+        type LevelRecord = u32;
+        type Visible = bool;
+        type Placeable = u32;
+    }
+
+    impl crate::Tables for MockSaveWorld {
+        fn rules(&self) -> Answer<()> { Ok(()) }
+        fn feat_count(&self) -> Answer<u16> { Ok(300) }
+        fn feat_entry(&self, id: u16) -> u16 { id }
+        fn feat_defined(&self, _: u16) -> bool { true }
+        fn feat_uses_per_day(&self, _: u16) -> u8 { 0xff }
+        fn race_count(&self) -> Answer<u8> { Ok(10) }
+        fn skill_count(&self) -> Answer<u8> { Ok(8) }
+        fn class(&self, id: u8) -> Answer<Option<u8>> { Ok(Some(id)) }
+        fn race_adjustment(&self, _: u16, _: crate::Ability) -> Answer<i8> { Ok(0) }
+        fn skill_key_ability(&self, _: u16) -> Answer<Option<i32>> { Ok(None) }
+        fn skill_flags(&self, _: u16) -> Answer<Option<u32>> { Ok(None) }
+        fn spell(&self, id: i32) -> Option<i32> { Some(id) }
+        fn spell_force_cost(&self, _: i32) -> u8 { 0 }
+        fn spell_side(&self, _: i32) -> i8 { 0 }
+        fn spell_user_type(&self, _: i32) -> u8 { 1 }
+        fn force_adjust(&self, _: i32, _: bool) -> Answer<f32> { Ok(1.0) }
+        fn experience_for_level(&self, _: u8) -> Answer<u32> { Ok(0) }
+        fn difficulty_option(&self, _: u32, _: u32) -> Answer<u8> { Ok(0) }
+        fn autobalance(&self, _: u8, _: &[u8]) -> Answer<f32> { Ok(1.0) }
+        fn class_table_byte(&self, _: u8, table: crate::ClassTable, _: u8) -> u8 {
+            match table {
+                crate::ClassTable::Fort => self.base_fort,
+                crate::ClassTable::Reflex => self.base_ref,
+                crate::ClassTable::Will => self.base_will,
+                _ => 0,
+            }
+        }
+        fn class_natural_ac(&self, _: u8, _: u8) -> Option<i8> { Some(0) }
+        fn class_skill_count(&self, _: u8) -> u16 { 0 }
+        fn class_skill(&self, _: u8, _: u16) -> u16 { 0 }
+        fn class_skill_value(&self, _: u8, _: u16) -> u32 { 0 }
+    }
+
+    impl crate::CreatureStats for MockSaveWorld {
+        fn stats_creature(&self, s: u32) -> Option<u32> {
+            if self.has_creature { Some(s) } else { None }
+        }
+        fn is_pc(&self, _: u32) -> i32 { 1 }
+        fn experience(&self, _: u32) -> u32 { 0 }
+        fn class_count(&self, _: u32) -> u8 { 1 }
+        fn slot_class(&self, _: u32, _: u8) -> u8 { 3 }
+        fn slot_level(&self, _: u32, _: u8) -> u8 { 7 }
+        fn slot_drained(&self, _: u32, _: u8) -> u8 { 0 }
+        fn known_count(&self, _: u32, _: u8, _: u8) -> u16 { 0 }
+        fn known(&self, _: u32, _: u8, _: u8, _: u16) -> i32 { 0 }
+        fn race(&self, _: u32) -> u16 { 6 }
+        fn ability_base(&self, _: u32, _: crate::Ability) -> u8 { 10 }
+        fn ability_modifier(&self, _: u32, ability: crate::Ability) -> i8 {
+            match ability {
+                crate::Ability::Con => self.con_mod,
+                crate::Ability::Dex => self.dex_mod,
+                crate::Ability::Wis => self.wis_mod,
+                _ => 0,
+            }
+        }
+        fn ac_part(&self, _: u32, _: crate::AcPart) -> i8 { 0 }
+        fn fixed_attack_bonus(&self, _: u32) -> u8 { 0 }
+        fn flat_damage_bonus(&self, _: u32) -> i8 { -1 }
+        fn combat_info_byte(&self, _: u32, _: u8) -> u8 { 0 }
+        fn base_max_force_points(&self, _: u32) -> i16 { 50 }
+        fn force_points(&self, _: u32) -> i16 { 50 }
+        fn force_points_bonus(&self, _: u32) -> u16 { 0 }
+        fn first_effect(&self, _: u32, _: crate::EffectGroup) -> u16 { 0 }
+        fn spell_like_count(&self, _: u32) -> Option<i32> { Some(0) }
+        fn spell_like(&self, _: u32, _: usize) -> crate::SpellLike {
+            crate::SpellLike { spell: 0, ready: 0, uses: 0 }
+        }
+        fn has_skill_ranks(&self, _: u32) -> bool { false }
+        fn skill_rank(&self, _: u32, _: u8) -> i8 { 0 }
+        fn armor_check_penalty(&self, _: u32, _: u8) -> i8 { 0 }
+        fn alignment(&self, _: u32) -> i16 { 50 }
+        fn save_bonus(&self, _: u32, save: Save) -> i8 {
+            match save {
+                Save::Fort => self.fort_bonus,
+                Save::Reflex => self.ref_bonus,
+                Save::Will => self.will_bonus,
+            }
+        }
+        fn feat_list_len(&self, _: u32, list: crate::FeatList) -> i32 {
+            if matches!(list, crate::FeatList::Feats) { self.feats.len() as i32 } else { 0 }
+        }
+        fn feat_list_at(&self, _: u32, _: crate::FeatList, i: usize) -> u16 { self.feats[i] }
+        fn feat_use_count(&self, _: u32) -> i32 { 0 }
+        fn feat_use_feat(&self, _: u32, _: usize) -> u16 { 0 }
+        fn feat_use_used(&self, _: u32, _: usize) -> u8 { 0 }
+        fn level_record_count(&self, _: u32) -> i32 { 0 }
+        fn level_record(&self, _: u32, _: usize) -> Option<u32> { None }
+        fn level_record_hit_points(&self, _: u32) -> u8 { 0 }
+        fn level_record_force_points(&self, _: u32) -> u8 { 0 }
+    }
+
+    impl crate::Creatures for MockSaveWorld {
+        fn creature_stats(&self, c: u32) -> Option<u32> { Some(c) }
+        fn creature_id(&self, c: u32) -> u32 { c }
+        fn creature_object(&self, c: u32) -> Answer<Option<u32>> { Ok(Some(c)) }
+        fn position(&self, _: u32) -> [f32; 3] { [0.0; 3] }
+        fn base_max_hit_points(&self, _: u32) -> i16 { 50 }
+        fn current_hit_points(&self, _: u32) -> Answer<i16> { Ok(50) }
+        fn dead(&self, _: u32) -> Answer<bool> { Ok(false) }
+        fn own_max_hit_points(&self, _: u32) -> bool { true }
+        fn effect_count(&self, _: u32) -> i32 { 0 }
+        fn effect(&self, _: u32, i: usize) -> usize { i }
+        fn multiplier_set(&self, _: u32) -> u8 { 0 }
+        fn level_at_spawn(&self, _: u32) -> u8 { 7 }
+        fn stance(&self, _: u32) -> u8 { 0 }
+        fn size(&self, _: u32) -> i32 { 3 }
+        fn attack_target(&self, _: u32) -> u32 { 0x7f00_0000 }
+        fn attempted_attack_target(&self, _: u32) -> u32 { 0x7f00_0000 }
+        fn sight_and_armor_flags(&self, _: u32) -> u8 { 0 }
+        fn held_state(&self, _: u32) -> u8 { 0 }
+        fn visible_entry(&self, _: u32, _: u32) -> Answer<Option<bool>> { Ok(None) }
+        fn visible_seen(&self, v: bool) -> bool { v }
+        fn combat_round(&self, c: u32) -> Option<u32> { Some(c) }
+        fn dying(&self, _: u32) -> i32 { 0 }
+        fn state_flag(&self, _: u32) -> u8 { 2 }
+        fn active_form(&self, _: u32) -> i32 { 0 }
+        fn inventory(&self, c: u32) -> Option<u32> { Some(c) }
+        fn party_member(&self, _: u32) -> i32 { 1 }
+        fn force_points_bonus_max(&self, _: u32) -> i32 { 0 }
+        fn conversation(&self, _: u32) -> u32 { 0x7f00_0000 }
+        fn area_has_alignment_zones(&self, _: u32) -> Answer<bool> { Ok(false) }
+        fn object_creature(&self, o: u32) -> Answer<Option<u32>> { Ok(Some(o)) }
+        fn effect_type(&self, _: usize) -> u16 { 0 }
+        fn effect_creator(&self, _: usize) -> u32 { 0 }
+        fn effect_spell(&self, _: usize) -> i32 { -1 }
+        fn effect_int(&self, _: usize, _: usize) -> i32 { 0 }
+    }
+
+    impl crate::Items for MockSaveWorld {
+        fn item_in_slot(&self, _: u32, _: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn item_base(&self, item: u32) -> Answer<Option<u32>> { Ok(Some(item)) }
+        fn item_base_type(&self, _: u32) -> i32 { 0 }
+        fn item_id(&self, i: u32) -> u32 { i }
+        fn item_dex_bonus(&self, _: u32) -> i32 { 0 }
+        fn item_special(&self, _: u32, _: u8) -> i32 { 0 }
+        fn item_upgrades(&self, _: u32) -> u32 { 0 }
+        fn property_count(&self, _: u32, _: u8) -> i32 { 0 }
+        fn property(&self, _: u32, _: u8, _: usize) -> u32 { 0 }
+        fn property_type(&self, _: u32) -> u16 { 0 }
+        fn property_subtype(&self, _: u32) -> u16 { 0 }
+        fn property_value(&self, _: u32) -> u16 { 0 }
+        fn property_upgrade_slot(&self, _: u32) -> u8 { 0xff }
+        fn base_field(&self, _: u32, _: crate::BaseItemField) -> u32 { 0 }
+    }
+
+    impl crate::CombatRounds for MockSaveWorld {
+        fn round_creature(&self, r: u32) -> Option<u32> { Some(r) }
+        fn round_field(&self, _: u32, _: crate::RoundField) -> u32 { 0 }
+        fn attack(&self, _: u32, _: u8) -> u32 { 0 }
+        fn attack_kind(&self, _: u32) -> u8 { 0 }
+        fn attack_ranged(&self, _: u32) -> i32 { 0 }
+        fn attack_special(&self, _: u32) -> u16 { 0 }
+        fn note(&self, _: u32, _: crate::Note) -> u8 { 0 }
+        fn set_note(&mut self, _: u32, _: crate::Note, _: u32) {}
+        fn set_offhand_attacks(&mut self, _: u32, _: u32) {}
+    }
+
+    impl crate::Server for MockSaveWorld {
+        fn creature_by_id(&self, id: u32) -> Answer<Option<u32>> { Ok(Some(id)) }
+        fn item_by_id(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn placeable_by_id(&self, _: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn placeable_skill_bonus(&self, _: u32) -> i32 { 0 }
+        fn pc_level(&self) -> Answer<i32> { Ok(7) }
+        fn played_npc(&self) -> Answer<i32> { Ok(-1) }
+        fn party_count(&self) -> Answer<i32> { Ok(1) }
+        fn party_member_npc(&self, _: usize) -> u32 { 0 }
+        fn npc_available(&self, _: u32) -> u32 { 0 }
+        fn npc_object(&self, _: u32) -> u32 { 0x7f00_0000 }
+        fn client_party_count(&self) -> Answer<i32> { Ok(0) }
+        fn client_party_id(&self, _: usize) -> u32 { 0x7f00_0000 }
+        fn client_party_creature(&self, _: usize) -> Answer<u32> { Err(crate::Left) }
+        fn max_level(&self) -> Answer<i32> { Ok(50) }
+        fn difficulty_level(&self) -> Answer<u32> { Ok(1) }
+        fn combat_debug_log(&self) -> bool { false }
+        fn skill_achievement_unlocked(&self) -> bool { false }
+        fn rand_seed(&self) -> Answer<u32> { Ok(1) }
+        fn set_rand_seed(&mut self, _: u32) {}
+    }
+
+    #[test]
+    fn defender_saves_from_world_reads_totals_and_feeds_stagger_resolution() {
+        // Feat 0x0d (Conditioning) adds +1 to all base saves in stats::base_save.
+        let world = MockSaveWorld {
+            has_creature: true,
+            base_fort: 5,
+            base_ref: 2,
+            base_will: 4,
+            con_mod: 2,
+            dex_mod: 3,
+            wis_mod: 1,
+            fort_bonus: 1,
+            ref_bonus: 2,
+            will_bonus: 0,
+            feats: vec![0x0d],
+        };
+        let saves = defender_saves_from_world(&world, 1).expect("world saves must resolve");
+        // Fort = CON(2) + base(5) + feat(1) + bonus(1) = 9
+        // Ref  = DEX(3) + base(2) + feat(1) + bonus(2) = 8
+        // Will = WIS(1) + base(4) + feat(1) + bonus(0) = 6
+        assert_eq!(saves, DefenderSaves::new(9, 8, 6));
+
+        // Feed into SwoopChargeImpact (Lv8 -> DC 18): Fort 9 > Ref 8, so Fortitude is chosen
+        // and d20 roll 9 => total 18 >= DC 18 -> Resisted!
+        let swoop = StaggerRequest::new(StaggerSource::SwoopChargeImpact, 8, 0, saves, 9);
+        let swoop_res = resolve_stagger_request(&swoop);
+        assert_eq!(swoop_res.save_kind, SaveKind::Fortitude);
+        assert_eq!(swoop_res.save_total, 18);
+        assert_eq!(swoop_res.dc, 18);
+        assert!(!swoop_res.staggered);
+
+        // Feed into EchoDuelistCrit (Lv16, INT +4 -> DC 22): uses Will 6; roll 10 => 16 < 22 -> Staggered + 8 FP!
+        let echo = StaggerRequest::new(StaggerSource::EchoDuelistCrit, 16, 4, saves, 10);
+        let echo_res = resolve_stagger_request(&echo);
+        assert_eq!(echo_res.save_kind, SaveKind::Will);
+        assert_eq!(echo_res.save_total, 16);
+        assert_eq!(echo_res.dc, 22);
+        assert!(echo_res.staggered);
+        assert_eq!(echo_res.attacker_fp_refund, 8);
+
+        // Missing creature owner propagates Err(Left) cleanly.
+        let orphan = MockSaveWorld {
+            has_creature: false,
+            base_fort: 0,
+            base_ref: 0,
+            base_will: 0,
+            con_mod: 0,
+            dex_mod: 0,
+            wis_mod: 0,
+            fort_bonus: 0,
+            ref_bonus: 0,
+            will_bonus: 0,
+            feats: Vec::new(),
+        };
+        assert_eq!(defender_saves_from_world(&orphan, 1), Err(crate::Left));
     }
 }
