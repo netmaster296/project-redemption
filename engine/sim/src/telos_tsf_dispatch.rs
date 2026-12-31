@@ -614,9 +614,11 @@ pub fn should_trigger_tsf_hail(server: &Server) -> bool {
 /// Exported read-only hook for Lane C (`7b4daae5`) to activate the mid-orbit Telos IV ascent
 /// skybox through the cockpit viewport and cyan hologram shader with zero file overlap and zero
 /// new globals:
-/// - `true` on initial post-Polar `003ebo` arrival (`PR_TSF_HAIL_DONE == 0 && 262TEL_Escape_Telos > 0`)
-///   prior to session abort/completion, AND throughout the entire active `pr_tsf_hail` holocall
-///   (even after mid-call clearance sets `PR_TSF_HAIL_DONE = 1` before sign-off);
+/// - `true` throughout the entire active `pr_tsf_hail` holocall (`pr_tsf_holo` present or
+///   `pr_tsf_hail` dialog open, even after mid-call clearance sets `PR_TSF_HAIL_DONE = 1`);
+/// - `true` on initial post-Polar `003ebo` arrival prior to session abort/completion ONLY when
+///   `003EBO_BACKGROUND < 8` (preventing retro saves already in open space / orbiting other worlds
+///   from flashing a Telos ascent skybox when `pr_tsf_hail` is not actively running);
 /// - drops back to `false` the instant `pr_tsf_hail` closes OR aborts via Escape and despawns
 ///   `pr_tsf_holo` (restoring the standard orbital skybox cleanly).
 pub fn is_telos_takeoff_holocall_active(server: &Server) -> bool {
@@ -645,7 +647,9 @@ pub fn is_telos_takeoff_holocall_active(server: &Server) -> bool {
             _ => false,
         })
     });
-    !session_latch_present && should_trigger_tsf_hail(server)
+    !session_latch_present
+        && get_global_server(server, RETAIL_EBO_BG) < 8
+        && should_trigger_tsf_hail(server)
 }
 
 /// Cleanly despawns Officer Mei-Lin Korr's cockpit holocall hologram (`pr_tsf_holo`) if present.
@@ -660,18 +664,30 @@ pub fn cleanup_telos_holocall(runner: &mut Runner) -> bool {
     removed
 }
 
-/// Polled during calm `003ebo` exploration (non-combat, no active dialogue/cutscene):
-/// tears down any stale takeoff holocall hologram after close/abort, and triggers Officer
-/// Mei-Lin Korr's cockpit holocall cutscene once after recovering the *Ebon Hawk* from the Telos
-/// Polar Academy (`262tel -> 003ebo`).
+/// Polled during calm `003ebo` exploration (non-combat, no active dialogue/cutscene/movie, Exile
+/// actively controlled): tears down any stale takeoff holocall hologram after close/abort, and
+/// triggers Officer Mei-Lin Korr's cockpit holocall cutscene once after recovering the *Ebon Hawk*
+/// from the Telos Polar Academy (`262tel -> 003ebo`).
 pub fn poll_tsf_orbital_hail(runner: &mut Runner) -> bool {
-    if runner.server.dialogue.gui_state != 0 || crate::dialogue::running(runner).is_some() {
+    if runner.server.dialogue.gui_state != 0
+        || crate::dialogue::running(runner).is_some()
+        || !runner.server.dialogue.dialogs.is_empty()
+        || runner.server.movies.is_playing()
+        || !runner.server.movies.requests.is_empty()
+    {
         return false;
     }
     // Safety-net teardown: if a holocall hologram survived outside an active `pr_tsf_hail` dialog
     // (e.g., unusual abort or reload), despawn it immediately so standard orbital skybox restores.
     let _ = cleanup_telos_holocall(runner);
     if !should_trigger_tsf_hail(&runner.server) {
+        return false;
+    }
+    // Never hijack companion solo scenes or teleport the Exile while controlling another member.
+    let Some(pc) = exile_pc(runner) else {
+        return false;
+    };
+    if runner.server.party.controlled_creature() != pc {
         return false;
     }
     // Per-session Escape/abort guard: if the comm proxy was already spawned during this `003ebo`
@@ -686,7 +702,7 @@ pub fn poll_tsf_orbital_hail(runner: &mut Runner) -> bool {
         a.objects.values().any(|t| match t {
             Thing::Creature(c) => {
                 c.data.object.current_hp > 0
-                    && c.data.stats.faction == 1
+                    && matches!(c.data.stats.faction, 1 | 3 | 8)
                     && c.data.party_member == 0
             }
             _ => false,
@@ -709,8 +725,9 @@ pub fn trigger_tsf_hail_now(runner: &mut Runner) -> bool {
     let sponsor = detect_telos_sponsor(&runner.server);
     let _holo_id = spawn_or_find_tsf_holo(runner);
     // Position the Exile at the verified `003ebop` mid-cockpit viewing spot facing North toward
-    // Korr's cyan hologram and the forward cockpit viewport whenever the cockpit walkmesh is live.
-    if active_module_lower(runner) == "003ebo" {
+    // Korr's cyan hologram and the forward cockpit viewport ONLY when the Exile is the actively
+    // controlled party leader and the cockpit walkmesh is live.
+    if active_module_lower(runner) == "003ebo" && runner.server.party.controlled_creature() == pc {
         let can_place_pc = runner.server.area.as_ref().is_some_and(|a| {
             a.walkmesh.rooms.is_empty()
                 || a.walkmesh
@@ -3753,5 +3770,156 @@ mod tests {
         assert!(is_telos_takeoff_holocall_active(&r.server));
         assert!(cleanup_telos_holocall(&mut r));
         assert!(!is_telos_takeoff_holocall_active(&r.server));
+    }
+
+    #[test]
+    fn holocall_respects_movies_dialogs_controlled_leader_and_retro_bg_guards() {
+        // 1. Movie playback (`movies.is_playing()` and pending `movies.requests`) must block hail!
+        let mut r = make_runner("003ebo", 14, 4);
+        set_global(&mut r, RETAIL_ESCAPE_TELOS, 1);
+        r.server.movies.load_playing = true;
+        assert!(r.server.movies.is_playing());
+        assert!(
+            !poll_tsf_orbital_hail(&mut r),
+            "load movie playback must block poll_tsf_orbital_hail"
+        );
+        assert_eq!(find_creature_by_tag(&r, TAG_TSF_HOLO), None);
+        assert_eq!(find_placeable_by_tag(&r, TAG_TSF_COMM_SPEAKER), None);
+        r.server.movies.load_playing = false;
+
+        r.server.movies.requests.push(crate::movies::Request {
+            source: crate::movies::Source::PlayMovie,
+            movies: vec!["003ebo_takeoff".to_string()],
+            skippable: vec![true],
+            allow_skips: true,
+            streaming_music: false,
+            pauses_music: true,
+        });
+        assert!(
+            !poll_tsf_orbital_hail(&mut r),
+            "queued movie requests must block poll_tsf_orbital_hail"
+        );
+        assert_eq!(find_creature_by_tag(&r, TAG_TSF_HOLO), None);
+        r.server.movies.requests.clear();
+
+        // 2. Non-empty `server.dialogue.dialogs` (even when gui_state/gui_owner == 0) must block hail!
+        let dummy_owner = spawn_placeable(
+            &mut r,
+            b"pr_test_busy_dlg",
+            "plc_invisobj",
+            "Busy Cutscene Dummy",
+            PLC_APP_INVISIBLE,
+            [2.0, 2.0, 0.0],
+            0.0,
+            false,
+            "",
+            "pr_test_busy",
+            true,
+        )
+        .0;
+        let busy_dlg = wrap_dlg(
+            vec![rlink(0)],
+            vec![entry_node("Hold position, Exile.", "", vec![rlink(0), rlink(1)])],
+            vec![
+                reply_node("Understood.", "", vec![]),
+                reply_node("Later.", "", vec![]),
+            ],
+        );
+        r.server.dialogue.register_custom_dlg("pr_test_busy", busy_dlg);
+        let pc = exile_pc(&r).unwrap();
+        let mut quiet = crate::script::Quiet;
+        assert!(crate::dialogue::start(&mut r, &mut quiet, dummy_owner, pc, "pr_test_busy", 0));
+        r.server.dialogue.gui_state = 0;
+        r.server.dialogue.gui_owner = 0;
+        assert_eq!(crate::dialogue::running(&r), None);
+        assert!(!r.server.dialogue.dialogs.is_empty());
+        assert!(
+            !poll_tsf_orbital_hail(&mut r),
+            "non-empty dialogue.dialogs must block poll_tsf_orbital_hail"
+        );
+        assert_eq!(find_creature_by_tag(&r, TAG_TSF_HOLO), None);
+        r.server.dialogue.dialogs.clear();
+        r.server.dialogue.objects.clear();
+
+        // 3. Controlled-leader guard: controlling a companion blocks `poll_tsf_orbital_hail` AND
+        //    prevents `trigger_tsf_hail_now` from forcibly teleporting the Exile to the cockpit!
+        let pc_start = [1.5f32, 1.5, 0.0];
+        if let Some(area) = r.server.area.as_mut() {
+            area.set_position(ObjectId(pc), pc_start.map(f32::to_bits), false);
+        }
+        let comp_id = r.server.ids.allocate(false);
+        let area_id = r.creature_of(pc).unwrap().data.object.area;
+        let mut comp = tsl_world::Creature::new(comp_id);
+        comp.object.area = area_id;
+        comp.object.tag = b"atton".to_vec();
+        comp.party_member = 1;
+        comp.stats.is_pc = 0;
+        comp.player_created = 0;
+        r.server.register_creature(comp, None);
+        r.server.party.creatures.push(comp_id.0);
+        r.server.party.controlled = Some(comp_id.0);
+        assert_eq!(r.server.party.controlled_creature(), comp_id.0);
+        assert!(
+            !poll_tsf_orbital_hail(&mut r),
+            "companion-controlled party leader must block poll_tsf_orbital_hail"
+        );
+        assert_eq!(find_creature_by_tag(&r, TAG_TSF_HOLO), None);
+
+        // Even a direct `trigger_tsf_hail_now` call while controlling a companion must NOT teleport Exile!
+        r.server.area.as_mut().unwrap().walkmesh.rooms.clear();
+        assert!(trigger_tsf_hail_now(&mut r));
+        let pc_pos_after = r.creature_of(pc).unwrap().data.object.position.map(f32::from_bits);
+        assert_eq!(
+            pc_pos_after, pc_start,
+            "trigger_tsf_hail_now must not teleport Exile while a companion is controlled"
+        );
+
+        // With Exile controlled on a fresh runner, cockpit teleport fires cleanly!
+        let mut r_exile = make_runner("003ebo", 14, 4);
+        r_exile.server.area.as_mut().unwrap().walkmesh.rooms.clear();
+        let pc_e = exile_pc(&r_exile).unwrap();
+        if let Some(area) = r_exile.server.area.as_mut() {
+            area.set_position(ObjectId(pc_e), pc_start.map(f32::to_bits), false);
+        }
+        set_global(&mut r_exile, RETAIL_ESCAPE_TELOS, 1);
+        assert!(poll_tsf_orbital_hail(&mut r_exile));
+        let pc_e_pos = r_exile.creature_of(pc_e).unwrap().data.object.position.map(f32::from_bits);
+        assert_eq!(
+            pc_e_pos, TELOS_HOLOCALL_PC_POS,
+            "controlled Exile must be positioned at TELOS_HOLOCALL_PC_POS for the cockpit holocall"
+        );
+
+        // 4. Retro-save `003EBO_BACKGROUND >= 8` guard in `is_telos_takeoff_holocall_active`:
+        let mut r_bg = make_runner("003ebo", 14, 4);
+        set_global(&mut r_bg, RETAIL_ESCAPE_TELOS, 1);
+        set_global(&mut r_bg, RETAIL_EBO_BG, 0);
+        assert!(
+            is_telos_takeoff_holocall_active(&r_bg.server),
+            "fresh post-Polar arrival (003EBO_BACKGROUND < 8) must activate ascent skybox pre-trigger"
+        );
+        set_global(&mut r_bg, RETAIL_EBO_BG, 2);
+        assert!(is_telos_takeoff_holocall_active(&r_bg.server));
+        set_global(&mut r_bg, RETAIL_EBO_BG, 8);
+        assert!(
+            !is_telos_takeoff_holocall_active(&r_bg.server),
+            "retro save in open space (003EBO_BACKGROUND == 8) must NOT flash Telos ascent skybox while idle"
+        );
+        set_global(&mut r_bg, RETAIL_EBO_BG, 9);
+        assert!(
+            !is_telos_takeoff_holocall_active(&r_bg.server),
+            "retro save at Malachor (003EBO_BACKGROUND == 9) must NOT flash Telos ascent skybox while idle"
+        );
+        // Once `pr_tsf_hail` IS actively running (hologram/dialog live), stays `true` until teardown!
+        set_global(&mut r_bg, RETAIL_EBO_BG, 8);
+        assert!(poll_tsf_orbital_hail(&mut r_bg));
+        assert!(
+            is_telos_takeoff_holocall_active(&r_bg.server),
+            "active holocall with pr_tsf_holo spawned must remain true regardless of 003EBO_BACKGROUND"
+        );
+        assert!(cleanup_telos_holocall(&mut r_bg));
+        assert!(
+            !is_telos_takeoff_holocall_active(&r_bg.server),
+            "skybox must drop back to false immediately after holocall teardown"
+        );
     }
 }
