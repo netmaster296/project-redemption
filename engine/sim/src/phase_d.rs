@@ -2507,10 +2507,59 @@ pub fn record_swoop_result_league(
         }
     }
     if beat_record && league == SwoopLeague::Standard {
-        let mask = get_global(runner, GLOBAL_SWOOP_WINS) | track.bit();
+        let prev_wins = get_global(runner, GLOBAL_SWOOP_WINS);
+        let mask = prev_wins | track.bit();
         set_global(runner, GLOBAL_SWOOP_WINS, mask);
-        if track == SwoopTrack::NarShaddaaGrandPrix {
+        if (prev_wins & track.bit()) == 0 {
+            match track {
+                SwoopTrack::TelosOrbital => {
+                    let _ = crate::faction_bridge::adjust_rep_with_notice(
+                        runner,
+                        crate::faction_bridge::FactionId::Tsf,
+                        3,
+                        "Won Telos Orbital Swoop Circuit",
+                    );
+                }
+                SwoopTrack::DantooineTriOval => {
+                    let _ = crate::faction_bridge::adjust_rep_with_notice(
+                        runner,
+                        crate::faction_bridge::FactionId::Republic,
+                        3,
+                        "Won Dantooine Tri-Oval Swoop Circuit",
+                    );
+                }
+                SwoopTrack::OnderonColiseum => {
+                    let _ = crate::faction_bridge::adjust_rep_with_notice(
+                        runner,
+                        crate::faction_bridge::FactionId::OnderonRoyalists,
+                        3,
+                        "Won Onderon Coliseum Swoop Circuit",
+                    );
+                }
+                SwoopTrack::NarShaddaaGrandPrix => {
+                    let _ = crate::faction_bridge::adjust_rep_with_notice(
+                        runner,
+                        crate::faction_bridge::FactionId::Hutts,
+                        5,
+                        "Won Nar Shaddaa Neon Super-Speedway",
+                    );
+                }
+            }
+        }
+        if track == SwoopTrack::NarShaddaaGrandPrix && get_global(runner, GLOBAL_SWOOP_CUP) == 0 {
             set_global(runner, GLOBAL_SWOOP_CUP, 1);
+            let _ = crate::faction_bridge::adjust_rep_with_notice(
+                runner,
+                crate::faction_bridge::FactionId::Hutts,
+                6,
+                "Claimed Nar Shaddaa Grand Prix Cup",
+            );
+            let _ = crate::faction_bridge::adjust_rep_with_notice(
+                runner,
+                crate::faction_bridge::FactionId::Exchange,
+                5,
+                "Claimed Nar Shaddaa Grand Prix Cup",
+            );
         }
     }
     // Refresh live Track Marshal leaderboard dialogues & pit-bay rival rank labels immediately!
@@ -2818,6 +2867,18 @@ pub fn record_starfighter_outcome_with_ambush(
                 ],
                 exile,
             );
+            let _ = crate::faction_bridge::adjust_rep_no_econ_echo(
+                runner,
+                crate::faction_bridge::FactionId::Republic,
+                -5,
+                "Fired on Neutral Civilian Vessels",
+            );
+            let _ = crate::faction_bridge::adjust_rep_no_econ_echo(
+                runner,
+                crate::faction_bridge::FactionId::Tsf,
+                -4,
+                "Violated Republic Space-Lane Neutrality",
+            );
             println!(
                 "space_combat: DARK SIDE POINTS GAINED (+{dark_side_points}) for attacking neutral vessels!"
             );
@@ -2831,6 +2892,7 @@ pub fn record_starfighter_outcome_with_ambush(
         }
     }
     persist_space_magazines(runner, final_loadout);
+    let _ = crate::faction_bridge::poll_and_sync(runner);
     register_dialogues(runner);
 
     // Advance the exact retail KOTOR II campaign transition ONLY on victory (`won == true`) when

@@ -467,8 +467,13 @@ pub fn signed_rep_set(server: &mut Server, global_name: &str, value: i8) -> i8 {
     clamped
 }
 
-/// Applies a signed reputation delta (`-100..=+100` clamped) to a `PR_REP_*` global.
+/// Applies a signed reputation delta (`-100..=+100` clamped) to a `PR_REP_*` global,
+/// routing through `faction_bridge::adjust_rep_with_notice` so the strict post-droid-rescue
+/// activation gate and White/Black Flag HUD popups apply uniformly.
 pub fn signed_rep_add(runner: &mut Runner, global_name: &str, delta: i8) -> i8 {
+    if let Some(faction) = crate::faction_bridge::FactionId::from_global_key(global_name) {
+        return crate::faction_bridge::adjust_rep_with_notice(runner, faction, delta, "").new_score;
+    }
     let cur = signed_rep_get(&runner.server, global_name);
     let next = cur.saturating_add(delta).clamp(-100, 100);
     signed_rep_set(&mut runner.server, global_name, next)
@@ -2679,6 +2684,7 @@ mod tests {
     #[test]
     fn signed_i8_reputation_encoding_clamps_and_roundtrips_cleanly() {
         let mut r = make_runner("202tel", 12, 0);
+        set_global(&mut r, crate::faction_bridge::GLOBAL_REP_UNLOCKED, 1);
         assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), 0);
         assert_eq!(signed_rep_add(&mut r, GLOBAL_REP_TSF, -45), -45);
         assert_eq!(get_global(&r, GLOBAL_REP_TSF), (-45i8) as u8);
@@ -2812,6 +2818,7 @@ mod tests {
 
         // 2. Brutal / Judgmental Dark Side path -> negative signed i8 PR_REP_TSF (-4 == 0xFC u8)
         let mut r_ds = make_runner("003ebo", 12, 4);
+        set_global(&mut r_ds, crate::faction_bridge::GLOBAL_REP_UNLOCKED, 1);
         run_custom_dialogue_script(&mut r_ds, S_ACT_HAIL_DS, 0);
         run_custom_dialogue_script(&mut r_ds, S_ACT_HAIL_DS, 0); // idempotent!
         assert_eq!(signed_rep_get(&r_ds.server, GLOBAL_REP_TSF), -4);

@@ -2268,6 +2268,7 @@ mod tests {
 
         // High INT (15 at GFF index 2) PASSES once and awards +150 XP & +3 Republic rep idempotently!
         let mut r_int = make_runner("201tel", 5000, 15, 2);
+        faction_bridge::write_raw_u8(&mut r_int, faction_bridge::GLOBAL_REP_UNLOCKED, 1);
         assert_eq!(run_custom_dialogue_script(&mut r_int, S_CHK_TECH_OK, 0), Some(Some(1)));
         let xp0 = r_int.creature_of(exile_pc(&r_int).unwrap()).unwrap().data.stats.experience;
         run_custom_dialogue_script(&mut r_int, S_ACT_MECH_TECH, 0);

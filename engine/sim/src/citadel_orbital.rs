@@ -1805,8 +1805,13 @@ pub fn get_rep_i8(runner: &Runner, key: &str) -> i8 {
     (get_u8_global(runner, key) as i8).clamp(-100, 100)
 }
 
-/// Applies a clamped delta to a locked cross-swarm signed `i8` faction reputation global.
+/// Applies a clamped delta to a locked cross-swarm signed `i8` faction reputation global,
+/// routing through `faction_bridge::adjust_rep_with_notice` so the strict post-droid-rescue
+/// activation gate and White/Black Flag HUD popups apply uniformly.
 pub fn adjust_rep_i8(runner: &mut Runner, key: &str, delta: i8) -> i8 {
+    if let Some(faction) = crate::faction_bridge::FactionId::from_global_key(key) {
+        return crate::faction_bridge::adjust_rep_with_notice(runner, faction, delta, "").new_score;
+    }
     let cur = get_rep_i8(runner, key);
     let next = (cur as i16 + delta as i16).clamp(-100, 100) as i8;
     set_u8_global(runner, key, next as u8);
@@ -2569,6 +2574,7 @@ mod tests {
     fn faction_standing_gates_tsf_exchange_and_ithorian_vehicles_using_signed_i8_schema() {
         let mut r = make_test_runner(20_000);
         ensure_globals(&mut r);
+        set_u8_global(&mut r, crate::faction_bridge::GLOBAL_REP_UNLOCKED, 1);
 
         // At Neutral (0), faction vehicles are locked.
         assert_eq!(
@@ -2665,6 +2671,7 @@ mod tests {
     fn trade_hub_investments_and_missions_drive_prosperity_and_traffic_density() {
         let mut r = make_test_runner(15_000);
         ensure_globals(&mut r);
+        set_u8_global(&mut r, crate::faction_bridge::GLOBAL_REP_UNLOCKED, 1);
         assert_eq!(
             read_orbital_state(&r).prosperity_tier(),
             CitadelProsperityTier::AusterityReconstruction

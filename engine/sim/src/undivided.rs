@@ -192,6 +192,9 @@ pub fn poll_undivided_reactions(runner: &mut Runner) -> bool {
         return false;
     }
     let _ = crate::faction_bridge::poll_and_sync(runner);
+    if crate::faction_bridge::poll_reputation_intro(runner) {
+        return true;
+    }
     if crate::telos_tsf_dispatch::poll_tsf_orbital_hail(runner) {
         return true;
     }

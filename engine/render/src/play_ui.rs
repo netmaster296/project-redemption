@@ -4021,10 +4021,10 @@ impl PlayUi {
         }
     }
 
-    /// Drains status-summary notices (influence, alignment shifts, XP, suppression counts) from the
-    /// simulation and displays `statussummary_p` (when Feedback -> Status Summary is enabled, matching
-    /// vanilla `CGuiInGame::ShowStatusSummary` at + `MainLoop`'s 0.25 s delay) or flushes
-    /// HUD indicators, stingers, and VFX directly when disabled or sound-only.
+    /// Drains status-summary notices (influence, faction reputation flags, alignment shifts, XP,
+    /// suppression counts) from the simulation and displays `statussummary_p` (when Feedback ->
+    /// Status Summary is enabled, matching vanilla `CGuiInGame::ShowStatusSummary` at + `MainLoop`'s
+    /// 0.25 s delay) or flushes HUD indicators, stingers, and VFX directly when disabled or sound-only.
     fn flush_summary(&mut self, scene: &mut Scene, play: Option<&Play>, dt: f32) {
         let suppressed = std::mem::take(&mut self.sim.runner.server.summary_suppressed);
         if suppressed > 0 {
@@ -4158,6 +4158,9 @@ impl PlayUi {
                 self.apply_summary_effects(fallback, Some(scene), play);
                 return;
             }
+        }
+        for r in self.summary.reputation_rows() {
+            println!("ui: statussummary (flush): {}", String::from_utf8_lossy(&r.text).trim());
         }
         let effects = self.summary.flush(ctx.leader_in_area);
         self.summary.received.clear();

@@ -31,6 +31,13 @@ pub type SimArea = Area<tsl_walkmesh::Area>;
 /// object the module makes).
 pub const MODULE_ID: u32 = 0;
 
+/// Status-summary GUI event kind (`13`) for Project Redemption faction reputation gained
+/// (White Flag icon `pr_rep_flag_pos`, value = canonical `FactionId` index `0..=11`).
+pub const SUMMARY_EVENT_REP_GAINED: u8 = 13;
+/// Status-summary GUI event kind (`14`) for Project Redemption faction reputation lost
+/// (Black Flag icon `pr_rep_flag_neg`, value = canonical `FactionId` index `0..=11`).
+pub const SUMMARY_EVENT_REP_LOST: u8 = 14;
+
 /// What module.ifo holds for scripts.
 #[derive(Clone, Debug, Default)]
 pub struct Module {
@@ -735,6 +742,15 @@ fn git_entries(git: &dyn Reader) -> Vec<(u32, u32)> {
 }
 
 impl Server {
+    /// Queues a faction reputation status-summary notice (`SUMMARY_EVENT_REP_GAINED = 13` or
+    /// `SUMMARY_EVENT_REP_LOST = 14`) for canonical faction index `0..=11`.
+    pub fn push_reputation_summary_event(&mut self, faction_index: u8, gained: bool) {
+        if faction_index < 12 {
+            let kind = if gained { SUMMARY_EVENT_REP_GAINED } else { SUMMARY_EVENT_REP_LOST };
+            self.summary_events.push((kind, u32::from(faction_index)));
+        }
+    }
+
     fn new(game: &Path, module: &str, load: LoadKind) -> Result<Server, String> {
         Server::with_resources(game, module, load, crate::lifecycle::base_resources(game)?)
     }
@@ -2303,5 +2319,11 @@ mod stacking_tests {
         coalesce_party_items(&mut items, &SpikeRules);
         assert_eq!(items.len(), 2);
         assert_eq!((items[0].stack_size, items[1].stack_size), (99, 11));
+    }
+
+    #[test]
+    fn reputation_summary_event_constants_are_non_colliding() {
+        assert_eq!(SUMMARY_EVENT_REP_GAINED, 13);
+        assert_eq!(SUMMARY_EVENT_REP_LOST, 14);
     }
 }
