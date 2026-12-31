@@ -1058,6 +1058,9 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
     if let Some(entry) = crate::midgame_factions::custom_journal_entry(plot_id, state) {
         return Some(entry);
     }
+    if let Some(entry) = crate::cycles_echoes::custom_journal_entry(plot_id, state) {
+        return Some(entry);
+    }
     None
 }
 
@@ -2859,6 +2862,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let mid_fac_added = crate::midgame_factions::ensure_module_hooks(runner);
     let res_cas_added = crate::resonance_cascades::ensure_module_hooks(runner);
     let pal_added = crate::telos_palindrome::ensure_module_hooks(runner);
+    let cyc_added = crate::cycles_echoes::ensure_module_hooks(runner);
     crate::citadel_orbital::ensure_globals(runner);
     crate::torment_philosophy::ensure_globals(runner);
     let ext_added = ond_dip_added
@@ -2870,7 +2874,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         + offgrid_added
         + mid_fac_added
         + res_cas_added
-        + pal_added;
+        + pal_added
+        + cyc_added;
     let module = active_module_lower(runner);
     if !is_phase_a_module(&module) {
         return ext_added;
