@@ -685,6 +685,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::telos_surface_politics::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::midgame_factions::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::resonance_cascades::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::planetary_whispers::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| {
             let hooks = runner.server.dialogue.custom_script_hooks.clone();
             for hook in hooks {

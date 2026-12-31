@@ -1404,6 +1404,9 @@ const KORR_PATROL: [[f32; 3]; 4] = [
 pub fn tick_bazaar_patrol(runner: &mut Runner, time_secs: f32) {
     let module = active_module_lower(runner);
     let in_dialog = runner.server.dialogue.gui_state != 0 || !runner.server.dialogue.dialogs.is_empty();
+    if !in_dialog && time_secs >= 2.5 && crate::planetary_whispers::poll_planetary_whispers(runner) {
+        return;
+    }
     if module.eq_ignore_ascii_case("207tel") {
         if !in_dialog {
             if is_unarmed_ring_bout(runner) {
@@ -2859,6 +2862,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let mid_fac_added = crate::midgame_factions::ensure_module_hooks(runner);
     let res_cas_added = crate::resonance_cascades::ensure_module_hooks(runner);
     let pal_added = crate::telos_palindrome::ensure_module_hooks(runner);
+    let whisp_added = crate::planetary_whispers::ensure_module_hooks(runner);
     crate::citadel_orbital::ensure_globals(runner);
     crate::torment_philosophy::ensure_globals(runner);
     let ext_added = ond_dip_added
@@ -2870,7 +2874,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         + offgrid_added
         + mid_fac_added
         + res_cas_added
-        + pal_added;
+        + pal_added
+        + whisp_added;
     let module = active_module_lower(runner);
     if !is_phase_a_module(&module) {
         return ext_added;
