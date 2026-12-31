@@ -58,7 +58,7 @@ use crate::polar_vision::{GLOBAL_DISTURB_261TEL, STATE_RESOLVED as POLAR_SILENCE
 use crate::script::Runner;
 use crate::server::Server;
 use crate::torment_philosophy::{
-    GLOBAL_PHIL_TIER, exile_effective_intelligence,
+    GLOBAL_ALIGN_CHOICE_M, GLOBAL_PHIL_TIER, exile_effective_intelligence,
 };
 
 // =================================================================================================
@@ -140,6 +140,10 @@ pub const SIEGE_B_COMP_CZERKA_BLK: u8 = 1 << 4;
 pub const SIEGE_B_COMP_EXCH_AMBUSH: u8 = 1 << 5;
 pub const SIEGE_B_COMP_TSF_HUTT: u8 = 1 << 6;
 pub const SIEGE_B_COMP_SHIELD_SEC: u8 = 1 << 7;
+
+/// One-time guard bit (`bit 5`, `0x20`) on `PR_ALIGN_CHOICE_M` for `221tel/habat.dlg` siege rally
+/// alignment choices (bits `0..=3` belong to `7b4daae5`, bit `4` to `204tel` in `torment_philosophy.rs`).
+pub const CHOICE_BIT_221_HABAT_SIEGE: u8 = 1 << 5;
 
 /// Minimum Mandalorian reputation (`PR_REP_MAND`) required to unlock the Expanded Clan Ordo
 /// Boarding Wing aboard the Ravager (`851nih`).
@@ -303,8 +307,8 @@ pub const POS_221_SIEGE_TERM: [f32; 3] = [-64.51, -35.73, 0.0000];
 pub const POS_221_SIEGE_COORD: [f32; 3] = [-65.74, -45.67, 0.0000];
 /// `221teld` Metal flank corridor (7.5 m clear of vanilla actors; Nemesis sabotage cell).
 pub const POS_221_NEMESIS_SABOT: [f32; 3] = [-79.48, -25.08, 0.0000];
-/// `851nih` Ravager entry breach deck (verified right beside `851nih` IFO entry `[-4.509, 74.705, 3.785]`).
-pub const POS_851_CLAN_ORDO_VET: [f32; 3] = [-4.509, 74.705, 3.7850];
+/// `851nih04` Metal breach deck (`3.11 m` clear of `851nih` IFO player spawn `[-4.509, 74.705, 3.785]`).
+pub const POS_851_CLAN_ORDO_VET: [f32; 3] = [-2.309, 72.505, 3.7836];
 
 // Verified retail KOTOR II appearances & factions.
 const PLC_APP_COMP_PANEL: u32 = 347; // PLC_CompPnl_b
@@ -1034,6 +1038,7 @@ fn spawn_palindrome_placeable(
     let id = runner.server.ids.allocate(false);
     let mut p = tsl_world::Placeable::new(id);
     p.object.tag = tag.to_vec();
+    p.template = resref16("plc_comppnl_b");
     p.loc_name = tsl_world::loc::Loc {
         strref: u32::MAX,
         strings: vec![(0, display_name.as_bytes().to_vec())],
@@ -1062,10 +1067,15 @@ fn spawn_palindrome_placeable(
         p.scripts[12] = use_script.as_bytes().to_vec();
     }
     runner.server.module.tags.add(&p.object.tag, id.0);
+    runner
+        .server
+        .made
+        .push((tsl_nwscript::commands::kind::PLACEABLE, id.0));
     if let Some(area) = runner.server.area.as_mut() {
         p.object.area = area.header.id;
-        area.objects.insert(id, Thing::Placeable(Box::new(p)));
-        area.add_to_list(id);
+        let resman = &runner.server.resman;
+        let read_file = |name: &str, ty: tsl_formats::ResType| resman.read(name, ty).ok().flatten();
+        area.place_placeable(p, &runner.server.rules, &read_file);
     }
     (id.0, true)
 }
@@ -1383,12 +1393,20 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         }
         S_A_HABAT_PU => {
             let _ = sync_palindrome_siege(runner);
-            award_undivided_alignment(runner, 1);
+            let cur = get_global(&runner.server, GLOBAL_ALIGN_CHOICE_M);
+            if (cur & CHOICE_BIT_221_HABAT_SIEGE) == 0 {
+                set_global(runner, GLOBAL_ALIGN_CHOICE_M, cur | CHOICE_BIT_221_HABAT_SIEGE);
+                award_undivided_alignment(runner, 1);
+            }
             Some(None)
         }
         S_A_HABAT_DS => {
             let _ = sync_palindrome_siege(runner);
-            shift_alignment(runner, owner, ALIGN_DARK, 5);
+            let cur = get_global(&runner.server, GLOBAL_ALIGN_CHOICE_M);
+            if (cur & CHOICE_BIT_221_HABAT_SIEGE) == 0 {
+                set_global(runner, GLOBAL_ALIGN_CHOICE_M, cur | CHOICE_BIT_221_HABAT_SIEGE);
+                shift_alignment(runner, owner, ALIGN_DARK, 5);
+            }
             Some(None)
         }
         S_A_MAND_WING => {
@@ -1641,12 +1659,14 @@ fn append_entry_link(dlg: &mut Dlg, entry_idx: usize, item: Link) {
     }
 }
 
-/// Injects a 1-beat or 2-beat custom exchange onto `target_idx`, copying `target_idx`'s exact
-/// original reply links onto the final NPC response so 100% of vanilla and TSLRCM branches stay intact.
+/// Injects a 1-beat or 2-beat custom exchange onto `target_idx`, copying `orig_links`
+/// (snapshotted BEFORE any multi-reply injection on `target_idx`) onto the final NPC response
+/// so 100% of vanilla/TSLRCM branches stay intact without leaking sibling injected replies.
 #[allow(clippy::too_many_arguments)]
 fn inject_preserving_exchange(
     dlg: &mut Dlg,
     target_idx: usize,
+    orig_links: &[Link],
     cond_script: &str,
     act_script: &str,
     player_line: &str,
@@ -1659,7 +1679,7 @@ fn inject_preserving_exchange(
     if target_idx >= dlg.entries.len() || dlg_has_reply_text(dlg, player_line) {
         return;
     }
-    let preserved_links = dlg.entries[target_idx].links.clone();
+    let preserved_links = orig_links.to_vec();
     let first_entry_idx = match (player_press, npc_beat_2) {
         (Some(press), Some(beat2)) => {
             let e2 = push_entry(dlg, entry_node(npc_speaker, beat2, "", preserved_links));
@@ -1729,9 +1749,11 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
 fn patch_atrend2(vanilla: &Dlg) -> Dlg {
     let mut dlg = vanilla.clone();
     if let Some(e9) = find_entry_by_strref_or_fallback(&dlg, STRREF_ATREND2_E09, 9) {
+        let orig_e9 = dlg.entries[e9].links.clone();
         inject_preserving_exchange(
             &mut dlg,
             e9,
+            &orig_e9,
             S_C_ATRIS_WSIL,
             S_A_ATRIS_DISM,
             "I already faced the shadow of what you became out in the white silence on the plateau, Atris. The Sith holocrons did not break you -- they merely gave your fear a voice.",
@@ -1744,6 +1766,7 @@ fn patch_atrend2(vanilla: &Dlg) -> Dlg {
         inject_preserving_exchange(
             &mut dlg,
             e9,
+            &orig_e9,
             S_C_ATRIS_FSIGHT,
             S_A_ATRIS_DISM,
             "[Force Sight] Even the broken war-machine beneath Telos saw clearer than your holocrons, Atris. Your chamber burns crimson with the exact rot you claim to hate.",
@@ -1756,6 +1779,7 @@ fn patch_atrend2(vanilla: &Dlg) -> Dlg {
         inject_preserving_exchange(
             &mut dlg,
             e9,
+            &orig_e9,
             S_C_ATRIS_INT16,
             S_A_ATRIS_DISM,
             "[Intelligence 16] Look at what you built here, Atris. You did not preserve the Jedi -- you embalmed them inside an archive of dead voices so your certainty could never be tested again.",
@@ -1813,9 +1837,11 @@ fn patch_atrend3(vanilla: &Dlg) -> Dlg {
         }
     }
     if let Some(e31) = find_entry_by_strref_or_fallback(&dlg, STRREF_ATREND3_E31, 31) {
+        let orig_e31 = dlg.entries[e31].links.clone();
         inject_preserving_exchange(
             &mut dlg,
             e31,
+            &orig_e31,
             S_C_ATRIS_INT17,
             S_A_ATRIS_DISM,
             "[Intelligence 17] Do you see the symmetry now, Atris? You exiled me to preserve an illusion of purity, and in doing so you trapped yourself in the very same silence I walked away from at Malachor.",
@@ -1832,9 +1858,11 @@ fn patch_atrend3(vanilla: &Dlg) -> Dlg {
 fn patch_221_grenn(vanilla: &Dlg) -> Dlg {
     let mut dlg = vanilla.clone();
     if let Some(e28) = find_entry_by_strref_or_fallback(&dlg, STRREF_GRENN_E28, 28) {
+        let orig_e28 = dlg.entries[e28].links.clone();
         inject_preserving_exchange(
             &mut dlg,
             e28,
+            &orig_e28,
             S_C_SIEGE_TRIUMPH,
             S_A_SIEGE_SYNC,
             "Give me the full coalition tally, Lieutenant -- every fleet, shield grid, and orbital wing answering our transponder.",
@@ -1847,6 +1875,7 @@ fn patch_221_grenn(vanilla: &Dlg) -> Dlg {
         inject_preserving_exchange(
             &mut dlg,
             e28,
+            &orig_e28,
             S_C_SIEGE_NEMESIS,
             S_A_SIEGE_SYNC,
             "What about internal sabotage? Half the syndicates and corporate outfits on this ring have old scores to settle.",
@@ -1862,8 +1891,12 @@ fn patch_221_grenn(vanilla: &Dlg) -> Dlg {
 
 fn patch_221_habat(vanilla: &Dlg) -> Dlg {
     let mut dlg = vanilla.clone();
-    if let Some(e4) = find_entry_by_strref_or_fallback(&dlg, STRREF_HABAT_221_E04, 4) {
-        inject_preserving_exchange(
+    // Chain both alignment rally replies cleanly into E05 (matching vanilla R004 -> E05) so they
+    // NEVER loop back onto E04 or bleed into each other!
+    if let Some(e4) = find_entry_by_strref_or_fallback(&dlg, STRREF_HABAT_221_E04, 4)
+        && dlg.entries.len() > 5
+    {
+        inject_chaining_reply(
             &mut dlg,
             e4,
             "",
@@ -1871,11 +1904,9 @@ fn patch_221_habat(vanilla: &Dlg) -> Dlg {
             "Despair will not hold the orbital shields, Chodo. Route every spare kilowatt from the surface restoration pylons upward and keep your herd alive until I break that warship.",
             "",
             "Your resolve steadies us even in the shadow of annihilation. My technicians are diverting every surface shield conduit we can spare to Citadel's deflectors.",
-            None,
-            None,
-            false,
+            5,
         );
-        inject_preserving_exchange(
+        inject_chaining_reply(
             &mut dlg,
             e4,
             "",
@@ -1883,9 +1914,7 @@ fn patch_221_habat(vanilla: &Dlg) -> Dlg {
             "Save the mourning for the dead, Chodo. I did not break Czerka and hold this station together just to watch Nihilus swallow what is mine to settle.",
             "",
             "Cold words... yet your wrath stands between Telos and oblivion. We will hold the restoration relays as long as we draw breath.",
-            None,
-            None,
-            false,
+            5,
         );
     }
     dlg
@@ -1894,9 +1923,11 @@ fn patch_221_habat(vanilla: &Dlg) -> Dlg {
 fn patch_221_mand(vanilla: &Dlg) -> Dlg {
     let mut dlg = vanilla.clone();
     if let Some(e0) = find_entry_by_strref_or_fallback(&dlg, STRREF_221MAND_E00, 0) {
+        let orig_e0 = dlg.entries[e0].links.clone();
         inject_preserving_exchange(
             &mut dlg,
             e0,
+            &orig_e0,
             S_C_MAND_WING,
             S_A_MAND_WING,
             "You have earned the clans' full loyalty, Mandalore. Bring an expanded Clan Ordo breaching wing -- I want Sith corridors cleared deck by deck.",
@@ -1913,9 +1944,11 @@ fn patch_221_mand(vanilla: &Dlg) -> Dlg {
 fn patch_222_mand(vanilla: &Dlg) -> Dlg {
     let mut dlg = vanilla.clone();
     if let Some(e0) = find_entry_by_strref_or_fallback(&dlg, STRREF_222MAND_E00, 0) {
+        let orig_e0 = dlg.entries[e0].links.clone();
         inject_preserving_exchange(
             &mut dlg,
             e0,
+            &orig_e0,
             S_C_MAND_WING,
             S_A_MAND_WING,
             "Confirm Clan Ordo's expanded boarding roster before we launch.",
@@ -1932,9 +1965,11 @@ fn patch_222_mand(vanilla: &Dlg) -> Dlg {
 fn patch_852_visas(vanilla: &Dlg) -> Dlg {
     let mut dlg = vanilla.clone();
     if let Some(e0) = find_entry_by_strref_or_fallback(&dlg, STRREF_852VISAS_E00, 0) {
+        let orig_e0 = dlg.entries[e0].links.clone();
         inject_preserving_exchange(
             &mut dlg,
             e0,
+            &orig_e0,
             S_C_VISAS_FSIGHT,
             S_A_VISAS_FSIGHT,
             "[Force Sight] I first learned to see through the Force from a fractured war-machine beneath Telos, long before this deck. Look at Nihilus with clear eyes, Visas -- not as his servant, and not as his prey.",
@@ -1947,6 +1982,7 @@ fn patch_852_visas(vanilla: &Dlg) -> Dlg {
         inject_preserving_exchange(
             &mut dlg,
             e0,
+            &orig_e0,
             S_C_VISAS_PURPLE,
             S_A_VISAS_PURPLE,
             "Hold to the stillness between light and shadow, Visas. Neither blinding dogma nor hatred can starve a wound -- only unshaken clarity.",
@@ -1963,9 +1999,11 @@ fn patch_852_visas(vanilla: &Dlg) -> Dlg {
 fn patch_904_kreia(vanilla: &Dlg) -> Dlg {
     let mut dlg = vanilla.clone();
     if let Some(e2) = find_entry_by_strref_or_fallback(&dlg, STRREF_904KREIA_E02, 2) {
+        let orig_e2 = dlg.entries[e2].links.clone();
         inject_preserving_exchange(
             &mut dlg,
             e2,
+            &orig_e2,
             S_C_MAL_TRIUMPH,
             S_A_MAL_TRIUMPH,
             "Peragus died in isolation, Kreia, yet when Nihilus returned to Telos to close your circle, Citadel Station stood. Not because the Force willed it -- because imperfect allies chose to hold the line.",
@@ -1977,9 +2015,11 @@ fn patch_904_kreia(vanilla: &Dlg) -> Dlg {
         );
     }
     if let Some(e15) = find_entry_by_strref_or_fallback(&dlg, STRREF_904KREIA_E15, 15) {
+        let orig_e15 = dlg.entries[e15].links.clone();
         inject_preserving_exchange(
             &mut dlg,
             e15,
+            &orig_e15,
             S_C_MAL_INT17,
             S_A_MAL_INT17,
             "[Intelligence 17] Look at the palindrome you tried to write, Kreia: Peragus's silence, Telos's fracture, Atris's tomb of pride, and now Malachor's core. You claim to hate the Force for robbing sentients of choice, yet you engineered an entire war to strip the galaxy of the Force without asking a single soul.",
@@ -2459,12 +2499,31 @@ mod tests {
             assert!((pos[2] - wz).abs() < 0.06, "{label} z mismatch: {} vs {wz}", pos[2]);
         }
 
-        // Verify clicking the tactical console opens `pr_pal_brief` cleanly.
+        // Verify clicking the tactical console opens `pr_pal_brief` cleanly, and verify
+        // placeable completeness (`template`, `made`, `place_placeable`).
         let term_id = find_placeable_by_tag(&r221, TAG_SIEGE_TERM).unwrap();
+        assert!(
+            r221.server
+                .made
+                .contains(&(tsl_nwscript::commands::kind::PLACEABLE, term_id)),
+            "spawn_palindrome_placeable must register in server.made"
+        );
+        if let Some(Thing::Placeable(p)) = r221.server.area.as_ref().unwrap().get(ObjectId(term_id)) {
+            assert_eq!(p.template, resref16("plc_comppnl_b"));
+        } else {
+            panic!("TAG_SIEGE_TERM must be a Placeable");
+        }
         assert!(run_custom_object_script(&mut r221, S_OBJ_BRIEF_USE, term_id));
         assert!(r221.server.dialogue.owned(term_id).is_some());
 
-        // 2. Verify `851nih` Clan Ordo Assault Vanguard spawns cleanly on real `851nih.wok` when PR_REP_MAND >= +30!
+        // 2. Verify `851nih` Clan Ordo Assault Vanguard spawns cleanly on real `851nih.wok` when PR_REP_MAND >= +30
+        //    AND stays well clear (>= 2.5 m) of the `851nih` IFO player spawn point [-4.509, 74.705]!
+        let dx = POS_851_CLAN_ORDO_VET[0] - (-4.509);
+        let dy = POS_851_CLAN_ORDO_VET[1] - 74.705;
+        assert!(
+            (dx * dx + dy * dy).sqrt() >= 2.5,
+            "POS_851_CLAN_ORDO_VET must stay clear of 851nih player IFO spawn"
+        );
         let (mut r851, _) = test_runner("851nih", 16, 50);
         r851.server.area.as_mut().unwrap().walkmesh = load_real_walkmesh("851nih");
         set_rep(&mut r851, FactionId::Mandalorians, 35);
@@ -2477,6 +2536,48 @@ mod tests {
         );
         let (wz851, _) = wm851.compute_height(POS_851_CLAN_ORDO_VET, false, None).expect("851nih wok height");
         assert!((POS_851_CLAN_ORDO_VET[2] - wz851).abs() < 0.06, "851nih z mismatch: {wz851}");
+
+        // 3. Regression test for #57 defect 1: 221tel/habat.dlg chains cleanly into E05 (zero link bleed!)
+        //    AND S_A_HABAT_PU / S_A_HABAT_DS are strictly one-time via CHOICE_BIT_221_HABAT_SIEGE.
+        let hab = patch_dialogue_if_needed("habat", &synthetic_dlg("habat", 11, 11)).unwrap();
+        let injected_hab_replies: Vec<&Node> = hab.entries[4]
+            .links
+            .iter()
+            .skip(1)
+            .map(|l| &hab.replies[l.index as usize])
+            .collect();
+        assert_eq!(injected_hab_replies.len(), 2);
+        for r in injected_hab_replies {
+            let npc_e = &hab.entries[r.links[0].index as usize];
+            let cont_r = &hab.replies[npc_e.links[0].index as usize];
+            assert_eq!(cont_r.links[0].index, 5, "habat siege rally must chain into E05, never loop E04");
+        }
+        // Also verify multi-reply snapshot isolation on atrend2 E09 (no sibling injected link bleed!)
+        let atr2_base = synthetic_dlg("atrend2", 22, 24);
+        let orig_r_count = atr2_base.replies.len() as u32;
+        let atr2 = patch_dialogue_if_needed("atrend2", &atr2_base).unwrap();
+        for l in &atr2.entries[9].links {
+            if l.index >= orig_r_count {
+                let r_open = &atr2.replies[l.index as usize];
+                let e1 = &atr2.entries[r_open.links[0].index as usize];
+                let r_press = &atr2.replies[e1.links[0].index as usize];
+                let e2 = &atr2.entries[r_press.links[0].index as usize];
+                for final_l in &e2.links {
+                    assert!(final_l.index < orig_r_count, "injected exchange must NOT leak sibling injected reply {}", final_l.index);
+                }
+            }
+        }
+        // Verify S_A_HABAT_PU / S_A_HABAT_DS one-time guard prevents alignment farming and preserves bits 0..=4!
+        let (mut r_hab, pc_hab) = test_runner("221tel", 14, 50);
+        set_global(&mut r_hab, GLOBAL_ALIGN_CHOICE_M, 0b0001_0001);
+        assert_eq!(run_custom_dialogue_script(&mut r_hab, S_A_HABAT_PU, pc_hab), Some(None));
+        assert_eq!(get_global(&r_hab.server, GLOBAL_UNDIVIDED_PTS), 1);
+        assert_eq!(get_global(&r_hab.server, GLOBAL_ALIGN_CHOICE_M), 0b0011_0001);
+        // Re-firing S_A_HABAT_PU or S_A_HABAT_DS must NOT farm extra Purple or Dark Side points!
+        assert_eq!(run_custom_dialogue_script(&mut r_hab, S_A_HABAT_PU, pc_hab), Some(None));
+        assert_eq!(run_custom_dialogue_script(&mut r_hab, S_A_HABAT_DS, pc_hab), Some(None));
+        assert_eq!(get_global(&r_hab.server, GLOBAL_UNDIVIDED_PTS), 1);
+        assert_eq!(r_hab.creature_of(pc_hab).unwrap().data.stats.good_evil, 50);
 
         let mand_id = find_creature_by_tag(&r851, TAG_CLAN_ORDO_VET).unwrap();
         assert!(run_custom_object_script(&mut r851, S_OBJ_MAND_TALK, mand_id));
