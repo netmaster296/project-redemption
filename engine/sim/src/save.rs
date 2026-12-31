@@ -848,3 +848,266 @@ pub fn member_names(saved: &SavedGame) -> Vec<String> {
 
 #[allow(dead_code)]
 fn unused(_: &[Entry]) {}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use tsl_nwscript::commands::globals::{
+        self, EXTENDED_SLOT_BASE, Found, KIND_BOOLEAN, KIND_NUMBER, Kind,
+    };
+
+    use crate::script::Runner;
+    use crate::server::Server;
+
+    fn register_all_pr_globals(runner: &mut Runner) -> Vec<String> {
+        // Call every tsl-sim module's real ensure_globals() entry point!
+        crate::disturbances::ensure_globals(runner);
+        crate::undivided::ensure_globals(&mut runner.server);
+        crate::phase_a::ensure_globals(runner);
+        crate::phase_b::ensure_globals(runner);
+        crate::phase_c::ensure_globals(runner);
+        crate::phase_d::ensure_globals(runner);
+        crate::onderon_diplomat::ensure_globals(runner);
+        crate::telos_ambush::ensure_globals(runner);
+        crate::polar_vision::ensure_globals(runner);
+        crate::faction_bridge::ensure_globals(runner);
+        crate::telos_surface_politics::ensure_globals(runner);
+        crate::torment_philosophy::ensure_globals(runner);
+        crate::telos_tsf_dispatch::ensure_globals(runner);
+        crate::citadel_orbital::ensure_globals(runner);
+        crate::citadel_hangar_shop::ensure_globals(runner);
+        crate::midgame_factions::ensure_globals(runner);
+        crate::resonance_cascades::ensure_globals(runner);
+        crate::telos_palindrome::ensure_globals(runner);
+
+        // Also explicitly register single-key sim + render space_quests PR_* globals.
+        let extra_pr_numbers = [
+            crate::load::GLOBAL_TELOS_ARRIVED,
+            crate::ithorian_attack::GLOBAL_ITH_CORPSES,
+            "PR_SPC_UMBILICAL",
+            "PR_SPC_END_0",
+            "PR_SPC_END_1",
+            "PR_SPC_END_2",
+            "PR_SPC_END_3",
+            "PR_SPC_END_4",
+            "PR_SPC_END_5",
+            "PR_SPC_END_6",
+            "PR_SPC_END_7",
+            "PR_SPC_END_8",
+            "PR_REP_MID_EX",
+        ];
+        for key in extra_pr_numbers {
+            let slot = globals::add(&mut runner.server.globals, key.as_bytes(), KIND_NUMBER);
+            assert!(slot.is_some(), "PR_* global {key} MUST NOT drop");
+        }
+
+        // Collect every registered extended PR_* number key across all modules!
+        runner
+            .server
+            .globals
+            .extended
+            .iter()
+            .filter(|e| e.kind == KIND_NUMBER)
+            .map(|e| String::from_utf8(e.name.clone()).expect("ASCII PR_* key"))
+            .collect()
+    }
+
+    fn verify_tslrcm_and_full_capacity_scenario(vanilla_numbers: usize, vanilla_booleans: usize) {
+        let mut server = Server::blank_for_test();
+        for i in 0..vanilla_numbers {
+            let key = format!("TSLRCM_NUM_{i:04}");
+            assert!(
+                globals::add(&mut server.globals, key.as_bytes(), KIND_NUMBER).is_some(),
+                "vanilla slot {i} must fit"
+            );
+            assert!(matches!(
+                globals::set_value_number(&mut server.globals, key.as_bytes(), ((i * 13 + 5) % 251) as u8),
+                Found::Index(_)
+            ));
+        }
+        for i in 0..vanilla_booleans {
+            let key = format!("TSLRCM_BL_{i:03}");
+            assert!(
+                globals::add(&mut server.globals, key.as_bytes(), KIND_BOOLEAN).is_some(),
+                "vanilla bool {i} must fit"
+            );
+            assert!(matches!(
+                globals::set_value_boolean(&mut server.globals, key.as_bytes(), (i % 2) as i32),
+                Found::Index(_)
+            ));
+        }
+
+        let mut runner = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+        let pr_keys = register_all_pr_globals(&mut runner);
+        assert!(
+            pr_keys.len() >= 140,
+            "expected >= 140 distinct PR_* globals registered across all sim modules, got {}",
+            pr_keys.len()
+        );
+
+        // Also register extended PR_* booleans alongside PR_* numbers.
+        let pr_bool_keys = ["PR_TEST_BOOL_A", "PR_TEST_BOOL_B", "PR_TEST_BOOL_C"];
+        for (idx, key) in pr_bool_keys.iter().enumerate() {
+            let slot = globals::add(&mut runner.server.globals, key.as_bytes(), KIND_BOOLEAN)
+                .expect("PR_* bool must never drop");
+            assert!(slot >= EXTENDED_SLOT_BASE);
+            assert!(matches!(
+                globals::set_value_boolean(&mut runner.server.globals, key.as_bytes(), (idx % 2) as i32),
+                Found::Index(_)
+            ));
+        }
+
+        // Verify ZERO vanilla slot consumption, ZERO drops, ZERO slot collisions!
+        assert_eq!(
+            runner.server.globals.counts(),
+            [vanilla_booleans as i32, vanilla_numbers as i32, 0, 0],
+            "PR_* globals MUST NOT consume any vanilla GLOBALVARS.res slots"
+        );
+        let mut seen_slots = HashSet::new();
+        let mut expected_vals: Vec<(String, u8)> = Vec::with_capacity(pr_keys.len());
+        for (idx, key) in pr_keys.iter().enumerate() {
+            let slot = globals::find(&runner.server.globals, key.as_bytes())
+                .unwrap_or_else(|| panic!("PR_* global {key} missing after registration"));
+            assert!(slot >= EXTENDED_SLOT_BASE, "{key} must reside in extended store");
+            assert!(seen_slots.insert(slot), "{key} collided on slot {slot}");
+            // Exercise full signed i8 range (-100..=+100) and unsigned bitmasks (1..=254)!
+            let raw = if idx % 3 == 0 {
+                ((-100i16 + ((idx * 7) % 201) as i16) as i8) as u8
+            } else {
+                ((idx * 17 + 11) % 253 + 1) as u8
+            };
+            assert!(
+                matches!(globals::set_value_number(&mut runner.server.globals, key.as_bytes(), raw), Found::Index(_)),
+                "write to {key} must succeed"
+            );
+            expected_vals.push((key.clone(), raw));
+        }
+
+        // Run Server::sync_globals + GLOBALVARS.res save-to-bytes -> load-from-bytes round-trip!
+        let mut saved_table = tsl_world::save::globals::new_table();
+        let total_slots = runner.server.sync_globals(&mut saved_table);
+        assert_eq!(total_slots, vanilla_numbers + vanilla_booleans + pr_keys.len() + pr_bool_keys.len());
+        let gvt_bytes = tsl_world::save::globals::write_table(&saved_table);
+
+        // Vanilla retail GFF reader (`tsl-formats`) MUST parse GLOBALVARS.res cleanly with 100%
+        // intact vanilla values and zero buffer overflow past 1,000 numbers!
+        let parsed_vanilla = tsl_formats::save::globals::Globals::parse(&gvt_bytes)
+            .expect("GLOBALVARS.res must stay 100% compatible with retail GFF parsers");
+        assert_eq!(parsed_vanilla.numbers.len(), vanilla_numbers);
+        assert_eq!(parsed_vanilla.booleans.len(), vanilla_booleans);
+
+        // Reload into a fresh table pre-populated with the exact retail catalogue (mirroring SavedGame::load).
+        let mut reloaded = tsl_world::save::globals::new_table();
+        for i in 0..vanilla_numbers {
+            globals::add(&mut reloaded, format!("TSLRCM_NUM_{i:04}").as_bytes(), KIND_NUMBER).unwrap();
+        }
+        for i in 0..vanilla_booleans {
+            globals::add(&mut reloaded, format!("TSLRCM_BL_{i:03}").as_bytes(), KIND_BOOLEAN).unwrap();
+        }
+        let report = tsl_world::save::globals::load(&mut reloaded, &gvt_bytes)
+            .expect("reloaded GLOBALVARS.res must be valid GFF");
+        assert!(report.clean(), "GLOBALVARS.res reload report must be clean: {report:?}");
+        assert_eq!(reloaded.outside, 0);
+        assert_eq!(reloaded.counts(), [vanilla_booleans as i32, vanilla_numbers as i32, 0, 0]);
+
+        // Assert 100% bit-exact persistence of EVERY vanilla and EVERY PR_* global!
+        for i in 0..vanilla_numbers {
+            let key = format!("TSLRCM_NUM_{i:04}");
+            assert_eq!(
+                globals::get_value_number(&reloaded, key.as_bytes()).1,
+                ((i * 13 + 5) % 251) as u8,
+                "vanilla {key} corrupted"
+            );
+        }
+        for i in 0..vanilla_booleans {
+            let key = format!("TSLRCM_BL_{i:03}");
+            assert_eq!(
+                globals::get_value_boolean(&reloaded, key.as_bytes()).1,
+                (i % 2) as i32,
+                "vanilla bool {key} corrupted"
+            );
+        }
+        for (key, expected_raw) in &expected_vals {
+            let (found, got_raw) = globals::get_value_number(&reloaded, key.as_bytes());
+            assert!(matches!(found, Found::Index(_)), "reloaded {key} missing");
+            assert_eq!(got_raw, *expected_raw, "PR_* {key} value mismatch after round-trip");
+            assert_eq!(
+                globals::value(&reloaded, key.as_bytes(), Kind::Number),
+                i32::from(*expected_raw as i8),
+                "PR_* {key} GetGlobalNumber sign-extension mismatch"
+            );
+        }
+        for (idx, key) in pr_bool_keys.iter().enumerate() {
+            assert_eq!(
+                globals::get_value_boolean(&reloaded, key.as_bytes()).1,
+                (idx % 2) as i32,
+                "PR_* bool {key} mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn tslrcm_897_and_full_1000_vanilla_slots_persist_every_pr_global_with_zero_drops() {
+        // 1. Live TSLRCM baseline: 897 retail KIND_NUMBER + 650 retail KIND_BOOLEAN rows.
+        verify_tslrcm_and_full_capacity_scenario(897, 650);
+        // 2. Absolute worst-case saturation: 1,000/1,000 KIND_NUMBER + 900/900 KIND_BOOLEAN rows.
+        verify_tslrcm_and_full_capacity_scenario(1000, 900);
+    }
+
+    #[test]
+    fn live_retail_globalcat_2da_plus_all_pr_globals_roundtrips_cleanly() {
+        let game = [
+            std::env::var_os("REDEMPTION_GAME_DIR").map(std::path::PathBuf::from),
+            std::env::var_os("TSL_GAME_DIR").map(std::path::PathBuf::from),
+            Some(std::path::PathBuf::from(
+                r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+            )),
+            Some(std::path::PathBuf::from(
+                r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.join("chitin.key").exists());
+        let Some(game) = game else { return };
+
+        let resman = crate::server::module_resources(&game, "201tel").expect("open ResMan");
+        let raw_2da = resman
+            .read("globalcat", tsl_formats::ResType(2017))
+            .expect("read globalcat.2da")
+            .expect("globalcat.2da exists");
+        let mut server = Server::blank_for_test();
+        server.globals =
+            tsl_world::save::globals::from_globalcat(&raw_2da).expect("parse live globalcat.2da");
+        let retail_counts = server.globals.counts();
+        assert!(retail_counts[1] >= 800, "live retail globalcat.2da must load >= 800 numbers, got {retail_counts:?}");
+
+        let mut runner = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+        let pr_keys = register_all_pr_globals(&mut runner);
+        assert_eq!(
+            runner.server.globals.counts(),
+            retail_counts,
+            "registering all {} PR_* globals must leave live globalcat counts untouched",
+            pr_keys.len()
+        );
+        for (i, key) in pr_keys.iter().enumerate() {
+            let val = ((i * 29 + 7) % 250 + 1) as u8;
+            assert!(matches!(
+                globals::set_value_number(&mut runner.server.globals, key.as_bytes(), val),
+                Found::Index(_)
+            ));
+        }
+
+        let bytes = tsl_world::save::globals::write_table(&runner.server.globals);
+        let mut reloaded =
+            tsl_world::save::globals::from_globalcat(&raw_2da).expect("fresh live globalcat.2da");
+        let report = tsl_world::save::globals::load(&mut reloaded, &bytes).expect("valid GVT");
+        assert!(report.clean(), "live globalcat reload report must be clean: {report:?}");
+        assert_eq!(reloaded.counts(), retail_counts);
+        for (i, key) in pr_keys.iter().enumerate() {
+            let expected = ((i * 29 + 7) % 250 + 1) as u8;
+            assert_eq!(globals::get_value_number(&reloaded, key.as_bytes()).1, expected);
+        }
+    }
+}
