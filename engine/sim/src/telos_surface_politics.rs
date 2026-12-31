@@ -2066,7 +2066,6 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     3,
                     "Perceived Telos's Ecological Wound Cycle",
                 );
-                crate::disturbances::award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 250);
             }
             Some(None)
@@ -2079,7 +2078,6 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     3,
                     "Synthesized Telos's Surface-Orbit Cycle",
                 );
-                crate::disturbances::award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 250);
             }
             Some(None)
@@ -2092,7 +2090,6 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     3,
                     "Exposed Czerka's Crisis-Extraction Reflex",
                 );
-                crate::disturbances::award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 250);
             }
             Some(None)
@@ -2105,7 +2102,6 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     3,
                     "Dissected Czerka's Ruin-Salvage Cycle",
                 );
-                crate::disturbances::award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 250);
             }
             Some(None)
@@ -2120,7 +2116,6 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     3,
                     "Correlated Telos Sublevel Restoration Logs",
                 );
-                crate::disturbances::award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 250);
             }
             Some(None)
@@ -2133,7 +2128,6 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     4,
                     "Exposed Scarcity-Fear in Telos Arbitration",
                 );
-                crate::disturbances::award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 300);
             }
             Some(None)
@@ -2146,7 +2140,6 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     4,
                     "Entered Colonial Cycle Precedent in Court",
                 );
-                crate::disturbances::award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 300);
             }
             Some(None)
@@ -2901,11 +2894,12 @@ mod tests {
         run_custom_dialogue_script(&mut r, S_A_W5_KOW, 0);
         assert_eq!(get_rep(&r, FactionId::Czerka), 0);
 
-        // Commit Legal Cycle (WIS 15 in Court) -> sets bit 7 cleanly, idempotent!
+        // Commit Legal Cycle (WIS 15 in Court) -> sets bit 7 cleanly, idempotent, 0 Undivided center-pull!
         assert_eq!(run_custom_dialogue_script(&mut r, S_W5_LAW_WIS, 0), Some(Some(1)));
         run_custom_dialogue_script(&mut r, S_A_W5_LWW, 0);
         assert_eq!(read_raw_u8(&r, GLOBAL_W5_WISINT_M), 0xFF);
         assert_eq!(get_rep(&r, FactionId::Republic), 4);
+        assert_eq!(read_raw_u8(&r, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 0);
         assert_eq!(run_custom_dialogue_script(&mut r, S_W5_LAW_WIS, 0), Some(Some(0)));
         run_custom_dialogue_script(&mut r, S_A_W5_LWW, 0);
         assert_eq!(get_rep(&r, FactionId::Republic), 4);
