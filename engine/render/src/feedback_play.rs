@@ -723,9 +723,17 @@ impl Session {
         out
     }
 
+    /// Resets the per-frame `summary_events` observation watermark once `play_ui::flush_summary`
+    /// has drained `runner.server.summary_events` for the current frame, so consecutive 1-event
+    /// frames are never dropped.
+    pub fn reset_summary_frame(&mut self) {
+        self.seen_summary_events = 0;
+    }
+
     /// The HUD's list this frame: the new notes added, then every text's
     /// Update, the ones that ran out taken out.
     pub fn float(&mut self, w: &mut MemWorld<ResHost>, notes: &[Note], view: &View, camera: Option<&CameraView>, dt: f32) {
+        self.reset_summary_frame();
         self.alignment_toasts.step(dt);
         let gui = crate::gui_hud::gui_size(w).map(|(x, y)| (x as i16, y as i16)).unwrap_or((640, 480));
         for n in notes {
@@ -908,5 +916,24 @@ mod tests {
         let next = vec![(6u8, 1u32)];
         assert_eq!(session.observe_summary_events(&next), 1);
         assert_eq!(take_hud_alignment_toasts().len(), 1);
+    }
+
+    #[test]
+    fn session_does_not_drop_consecutive_single_event_frames() {
+        let _ = take_hud_alignment_toasts();
+        let mut session = Session::default();
+
+        // Frame N: 1 alignment event observed in take(), then flush_summary drains summary_events,
+        // then float() calls reset_summary_frame().
+        assert_eq!(session.observe_summary_events(&[(6u8, 2u32)]), 1);
+        assert_eq!(take_hud_alignment_toasts().len(), 1);
+        session.reset_summary_frame();
+
+        // Frame N+1: 1 new alignment event (same len == 1 as Frame N) must NOT be dropped!
+        assert_eq!(session.observe_summary_events(&[(5u8, (-5i8) as u8 as u32)]), 1);
+        let frame2 = take_hud_alignment_toasts();
+        assert_eq!(frame2.len(), 1);
+        assert_eq!(frame2[0].kind, feedback::AlignmentGainKind::Dark);
+        assert_eq!(frame2[0].points, 5);
     }
 }

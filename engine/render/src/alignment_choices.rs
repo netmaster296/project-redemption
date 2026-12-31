@@ -808,7 +808,8 @@ pub const ITHORIAN_DARK_PRAGMATISM_HOOKS: &[DeferredDialogueHook] = &[
             action_script: SCRIPT_ITHORIAN_RUTHLESS_DS,
             polarity: AlignmentGainKind::Dark,
             points: ITHORIAN_RUTHLESS_DARK_POINTS as u8,
-            continue_entry_idx: 1,
+            // Terminate cleanly after Moza's reply (`u32::MAX` -> empty links; avoids retail E001 non-sequitur).
+            continue_entry_idx: u32::MAX,
             rationale: "Judgmental Dark Side stance with Moza that condemns softness without betraying or abandoning the Ithorian alliance.",
         },
     },
@@ -1144,6 +1145,20 @@ mod tests {
         let patched = apply_deferred_hooks("204habat", &habat, ITHORIAN_DARK_PRAGMATISM_HOOKS);
         assert!(patched.entries[79].links.len() == 2, "E079 gains 1 ruthless DS + 1 Purple reply");
         assert!(patched.entries[80].links.len() == 1, "E080 gains 1 ruthless DS pragmatism reply");
+
+        // Simulate applying deferred hooks to 204moza and verify Moza's reaction terminates cleanly (not E001!)
+        let moza_entries: Vec<Node> = (0..33).map(|i| entry_node("", &format!("M{i}"), "", vec![])).collect();
+        let moza_replies: Vec<Node> = (0..35).map(|i| reply_node(&format!("MR{i}"), "", vec![])).collect();
+        let moza = blank_dlg("204moza", moza_entries, moza_replies);
+        let patched_moza = apply_deferred_hooks("204moza", &moza, ITHORIAN_DARK_PRAGMATISM_HOOKS);
+        assert_eq!(patched_moza.entries[0].links.len(), 1);
+        let moza_reply_idx = patched_moza.entries[0].links[0].index as usize;
+        let moza_npc_entry_idx = patched_moza.replies[moza_reply_idx].links[0].index as usize;
+        let moza_end_reply_idx = patched_moza.entries[moza_npc_entry_idx].links[0].index as usize;
+        assert!(
+            patched_moza.replies[moza_end_reply_idx].links.is_empty(),
+            "204moza ruthless judgment reaction must terminate cleanly without jumping into E001"
+        );
 
         // All custom script names stay strictly <= 16 ASCII bytes for Odyssey ResRef compatibility
         for h in ITHORIAN_DARK_PRAGMATISM_HOOKS {

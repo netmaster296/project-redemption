@@ -1063,15 +1063,15 @@ impl AlignmentToastQueue {
         }
     }
 
-    /// Directly pushes a pre-constructed toast (e.g. forwarded from `feedback_play::Session`).
+    /// Directly pushes a pre-constructed toast (e.g. forwarded from `feedback_play::Session`),
+    /// preserving any custom subtitle while allowing [`Self::push`] to compute summed coalesced
+    /// point totals in `detail` without clobbering them.
     pub fn push_toast(&mut self, toast: AlignmentGainToast) {
-        self.push(toast.kind, toast.points, None);
-        if let Some(last) = self.items.last_mut()
-            && last.kind == toast.kind
-            && !toast.detail.is_empty()
-        {
-            last.detail = toast.detail;
-        }
+        let subtitle = match toast.detail.split_once("  //  ") {
+            Some((_, sub)) => Some(sub.trim()).filter(|s| !s.is_empty()),
+            None => Some(toast.detail.trim()).filter(|s| !s.is_empty()),
+        };
+        self.push(toast.kind, toast.points, subtitle);
     }
 
     /// Advances all active toasts by `dt` seconds and removes expired entries.
@@ -1528,6 +1528,18 @@ mod tests {
         // Advancing past full lifetime expires all toasts without panicking
         q.step(ALIGNMENT_TOAST_DURATION_S + 0.5);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn push_toast_coalesces_summed_points_in_displayed_detail() {
+        let mut q = AlignmentToastQueue::default();
+        q.push_toast(AlignmentGainToast::new(AlignmentGainKind::Purple, 2, Some("Korriban Tomb")));
+        q.step(0.10);
+        q.push_toast(AlignmentGainToast::new(AlignmentGainKind::Purple, 1, Some("Korriban Tomb")));
+
+        assert_eq!(q.active().len(), 1);
+        assert_eq!(q.active()[0].points, 3);
+        assert_eq!(q.active()[0].detail, "+3  //  Korriban Tomb");
     }
 
     #[test]
