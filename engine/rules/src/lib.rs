@@ -39,6 +39,7 @@ pub mod effects;
 pub mod game_effect;
 pub mod levelup;
 pub mod payloads;
+pub mod stagger;
 pub mod stats;
 pub mod stats_rest;
 pub mod tables;
