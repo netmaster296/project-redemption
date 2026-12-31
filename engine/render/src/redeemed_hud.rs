@@ -6383,13 +6383,15 @@ fn build_stats_tab(
     };
     let cd_pct = ((1.0 - stats.force_power_cooldown_scale()) * 100.0).round() as i32;
     let precog_ac = stats.battle_precognition_ac_bonus();
+    let tactical_atk = stats.tactical_insight_attack_bonus();
     let hdr = format!(
-        "{} | GCD {:.2}S (CD {:+}%) | DC {}{}",
+        "{} | GCD {:.2}S (CD {:+}%) | DC {}{}{}",
         class_str,
         stats.force_gcd_seconds(),
         -cd_pct,
         stats.force_dc(),
-        if precog_ac > 0 { format!(" | +{}AC", precog_ac) } else { String::new() }
+        if precog_ac > 0 { format!(" | +{}AC", precog_ac) } else { String::new() },
+        if tactical_atk > 0 { format!(" | +{}ATK", tactical_atk) } else { String::new() }
     );
     draw_text(text_quads, solid_over, font, &hdr, 66.0, 112.0, 10.4, cyan_bright, 0.34);
 
@@ -6404,11 +6406,16 @@ fn build_stats_tab(
     } else {
         "Force DC, Force CD & Global Force Cooldown"
     };
+    let int_desc = if stats.feat_tactical_insight {
+        "Crit rate (+INT), parry +ms & Tactical Precog (+ATK)"
+    } else {
+        "Crit rate (+INT), parry +ms, weakpoint crit & tech"
+    };
     let attrs = [
         ("STRENGTH", "Melee saber/unarmed dmg & poise crush", stats.str_base, stats.effective_str()),
         ("DEXTERITY", "Smooth dodge (m), finesse, blaster & crit", stats.dex_base, stats.effective_dex()),
         ("CONSTITUTION", "Max HP (+CON mod/lvl) & Guard Posture", stats.con_base, stats.effective_con()),
-        ("INTELLIGENCE", "Parry window +ms, weakpoint crit & tech", stats.int_base, stats.effective_int()),
+        ("INTELLIGENCE", int_desc, stats.int_base, stats.effective_int()),
         ("WISDOM", wis_desc, stats.wis_base, stats.effective_wis()),
         ("CHARISMA", cha_desc, stats.cha_base, stats.effective_cha()),
     ];

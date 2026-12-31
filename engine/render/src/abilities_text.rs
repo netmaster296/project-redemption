@@ -95,6 +95,28 @@ pub fn skill_info(rank: i32, bonus: i32) -> (Vec<u8>, Shown, Vec<u8>) {
     (rank.to_string().into_bytes(), Shown { text: text.into_bytes(), colour: Some(shade) }, (rank + bonus).to_string().into_bytes())
 }
 
+/// Talk-table StrRef for the Intelligence attribute description (`dialog.tlk` row `0xe2` = 226,
+/// used by character creation and level-up attribute screens).
+pub const STRREF_INTELLIGENCE_DESC: u32 = 0xe2;
+
+/// Pure-ASCII note appended to the Intelligence attribute description so players see that
+/// Intelligence expands Critical Threat Rate in both Classic d20 and Redeemed Action Combat.
+pub const INTELLIGENCE_CRIT_NOTE: &str =
+    "Higher Intelligence also sharpens tactical precision, expanding Critical Threat Range (+1 per +2 positive INT modifier starting at INT 12, up to +4 at INT 24+).";
+
+/// Appends [`INTELLIGENCE_CRIT_NOTE`] to an Intelligence attribute description (idempotent).
+pub fn append_intelligence_crit_note(base: &str) -> String {
+    if base.contains("Critical Threat Range") {
+        return base.to_string();
+    }
+    let trimmed = base.trim_end();
+    if trimmed.is_empty() {
+        INTELLIGENCE_CRIT_NOTE.to_string()
+    } else {
+        format!("{trimmed}\n\n{INTELLIGENCE_CRIT_NOTE}")
+    }
+}
+
 /// The empty id of a chart cell as stores it.
 pub const NONE: u32 = 0xffff_ffff;
 
@@ -321,5 +343,54 @@ mod tests {
         assert_eq!(border_max_alpha, 0, "outer 1px border must be 100% transparent");
         let opaque_pixels = raw.chunks_exact(4).filter(|px| px[3] > 24).count();
         assert!(opaque_pixels > 10_000, "icon silhouette unexpectedly empty: {opaque_pixels}");
+    }
+
+    #[test]
+    fn intelligence_crit_note_is_ascii_and_idempotent() {
+        assert!(INTELLIGENCE_CRIT_NOTE.is_ascii());
+        let retail = "Intelligence represents knowledge and reasoning.";
+        let enriched = append_intelligence_crit_note(retail);
+        assert!(enriched.is_ascii());
+        assert!(enriched.starts_with(retail));
+        assert!(enriched.contains("Critical Threat Range"));
+        assert!(enriched.contains("INT 12"));
+        assert_eq!(append_intelligence_crit_note(&enriched), enriched, "note append must be idempotent");
+        assert_eq!(append_intelligence_crit_note(""), INTELLIGENCE_CRIT_NOTE);
+    }
+
+    #[test]
+    fn tactical_precognition_appears_on_character_feats_screen_only_when_taught() {
+        let tactical = tsl_rules::combat::FEAT_TACTICAL_INSIGHT;
+        let brawler = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+        let rec = |f: u16| -> Option<FeatRow> {
+            let p = match f {
+                1 | 2 => [0xffff, 0xffff],
+                f if f == brawler || f == tactical => [0xffff, 0xffff],
+                3 => [1, 0xffff],
+                _ => return None,
+            };
+            Some(FeatRow { prerequisite: p })
+        };
+        let tiered = [1u16, 2, brawler, tactical, 3];
+        // Untaught: must NOT appear on Character Feats screen.
+        let untaught = [1u16, 2, 3];
+        let rows_before = abilities_feat_rows(&tiered, &rec, &|f| untaught.contains(&f));
+        assert!(!rows_before.iter().any(|r| r[0] == u32::from(tactical)));
+        // Taught by Mikal: appears cleanly on Character Feats screen!
+        let taught = [1u16, 2, 3, tactical];
+        let rows_after = abilities_feat_rows(&tiered, &rec, &|f| taught.contains(&f));
+        assert_eq!(rows_after.last().copied(), Some([u32::from(tactical), NONE, NONE]));
+
+        // Pure ASCII StrRefs & icon contract.
+        let name = tsl_rules::combat::custom_feat_strref_text(tsl_rules::combat::STRREF_TACTICAL_INSIGHT_NAME)
+            .expect("custom name strref");
+        let desc = tsl_rules::combat::custom_feat_strref_text(tsl_rules::combat::STRREF_TACTICAL_INSIGHT_DESC)
+            .expect("custom desc strref");
+        assert_eq!(name, "Tactical Precognition");
+        assert!(name.is_ascii() && desc.is_ascii());
+        assert!(desc.contains("Intelligence modifier") && desc.contains("Attack"));
+        let icon = std::str::from_utf8(tsl_rules::combat::TACTICAL_INSIGHT_ICON).expect("ascii icon");
+        assert_eq!(icon, "ip_precog");
+        assert!(icon.len() <= 16);
     }
 }

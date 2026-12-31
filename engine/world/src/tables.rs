@@ -432,6 +432,12 @@ fn load_feats(t: Option<&C2da>) -> Vec<FeatDef> {
             feats.push(FeatDef::default());
         }
         feats[brawler_idx] = FeatDef { defined: true, category: 0, max_cr: 0, uses_per_day: 0, excluded: false };
+
+        let tactical_idx = tsl_rules::combat::FEAT_TACTICAL_INSIGHT as usize;
+        while feats.len() <= tactical_idx {
+            feats.push(FeatDef::default());
+        }
+        feats[tactical_idx] = FeatDef { defined: true, category: 0, max_cr: 0, uses_per_day: 0, excluded: false };
     }
     feats
 }

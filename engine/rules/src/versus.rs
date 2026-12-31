@@ -692,6 +692,11 @@ pub fn attack_modifier_versus<W: World + ?Sized>(w: &mut W, s: W::Stats, target:
     total = total.wrapping_add(leader);
     let noted = added(w, attack, Note::LeaderCharisma, leader, true);
     w.set_note(attack, Note::LeaderCharisma, noted);
+    let tactical_insight = crate::combat::tactical_insight_attack_bonus(
+        has_feat(w, s, crate::combat::FEAT_TACTICAL_INSIGHT),
+        w.ability_modifier(s, Ability::Int) as i32,
+    );
+    total = total.wrapping_add(tactical_insight);
     Ok(total)
 }
 

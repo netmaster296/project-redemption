@@ -2150,7 +2150,7 @@ impl TelosGolemNarrativeState {
             // =====================================================================================
             Beat::EpiphanyIntro(EpiphanySource::SurfaceHarmonicArrays) => (
                 "Ithorian Atmospheric Array",
-                "pr_231_array",
+                "",
                 "The salvaged Ithorian harmonic relay hums with an irregular pulse. Beneath the Restoration Zone's atmospheric shield frequencies, a secondary low-band interference climbs straight up out of the bedrock -- too rhythmic for seismic drift, too discordant for Republic power lines.\n\n\
                  Czerka salvage logs clipped to the housing dismiss the readings as 'subsurface generator chatter,' yet the phase curve bends every time a living body crosses the sensor field."
                     .to_string(),
@@ -2189,7 +2189,7 @@ impl TelosGolemNarrativeState {
 
             Beat::EpiphanyIntro(EpiphanySource::MilitaryBaseAnomalyLogs) => (
                 "Sublevel Telemetry Console",
-                "pr_232_logs",
+                "",
                 "A fragment of encrypted maintenance telemetry survives in the Military Base's sublevel buffer, dated days before Czerka lost contact with its survey crew.\n\n\
                  An unauthorized set of polite-protocol assassin units requisitioned decommissioned heavy armor chassis for 'neural-imprint oscillation trials.' The final entry reads: 'Test hull #4 achieved unstable self-reference under borrowed current. Operators declined to expose their own behavioral cores to the feedback loop. Sealed in hangar bay pending disposal.'"
                     .to_string(),
@@ -2238,7 +2238,7 @@ impl TelosGolemNarrativeState {
                 let (speaker, tag, body) = match source {
                     EpiphanySource::SurfaceHarmonicArrays => (
                         "Ithorian Atmospheric Array",
-                        "pr_231_array",
+                        "",
                         if int_granted {
                             "The waveform snaps into focus inside your mind: artificial circuitry cannot generate a living current, only distort the field around it like a flawed prism. Something below Telos is trying to imitate life through machinery -- and the pattern sharpens the way you read unseen systems.\n\n[Epiphany: Permanent +1 Intelligence gained]"
                         } else {
@@ -2247,7 +2247,7 @@ impl TelosGolemNarrativeState {
                     ),
                     EpiphanySource::MilitaryBaseAnomalyLogs => (
                         "Sublevel Telemetry Console",
-                        "pr_232_logs",
+                        "",
                         if int_granted {
                             "Piece by piece, the cruel logic clicks together: mocking assassins using discarded Republic armor as disposable crucibles so their own matrices never face the burn. Tracing the oscillation curves leaves your mind razor-clear for whatever waits inside the hangar.\n\n[Epiphany: Permanent +1 Intelligence gained]"
                         } else {
@@ -4836,6 +4836,34 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn placeable_epiphany_dlgs_use_empty_speaker_so_owner_speaks_cleanly() {
+        let stats = ExileNarrativeStats {
+            effective_int: 16,
+            computer_use: 12,
+            ..ExileNarrativeStats::default()
+        };
+        for source in [
+            EpiphanySource::SurfaceHarmonicArrays,
+            EpiphanySource::MilitaryBaseAnomalyLogs,
+        ] {
+            let dlg = build_epiphany_dlg(source, &stats);
+            assert!(dlg.entries.len() >= 2, "{source:?} must have intro and resolved entries");
+            for (idx, entry) in dlg.entries.iter().enumerate() {
+                assert!(
+                    entry.speaker.is_empty(),
+                    "{source:?} entry {idx} must use empty speaker tag so placeable owner speaks cleanly, got {:?}",
+                    entry.speaker
+                );
+            }
+        }
+        // Kreia dialectic keeps Kreia's real party tag.
+        let kreia_dlg = build_epiphany_dlg(EpiphanySource::KreiaDialecticOfScars, &stats);
+        for (idx, entry) in kreia_dlg.entries.iter().enumerate() {
+            assert_eq!(entry.speaker.as_slice(), b"kreia", "Kreia epiphany entry {idx} must speak as kreia");
         }
     }
 
