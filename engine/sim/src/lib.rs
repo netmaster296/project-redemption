@@ -44,6 +44,7 @@ pub mod phase_b;
 pub mod phase_c;
 pub mod phase_d;
 pub mod telos_ambush;
+pub mod telos_tsf_dispatch;
 pub mod onderon_diplomat;
 pub mod polar_vision;
 pub mod undivided;
@@ -116,3 +117,4 @@ pub mod walk;
 
 pub use area::{Area, Creature, Thing, Walkmesh};
 pub use place::{Declined, walker};
+pub use telos_tsf_dispatch::{GLOBAL_CIT_TSF_OPEN, GLOBAL_TSF_HAIL_DONE, is_tsf_hangar_unlocked};

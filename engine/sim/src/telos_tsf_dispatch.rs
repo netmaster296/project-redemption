@@ -1,0 +1,2776 @@
+//! Project Redemption -- Post-Polar TSF Orbital Dispatch Hail (`003ebo`) &
+//! `202tel` Entertainment Module 081 TSF HQ Back Offices + TSF Shuttle Hangar Expansion.
+//!
+//! 100% clean-room original Rust implementation & prose; zero retail KOTOR II files modified.
+//!
+//! ## 1. Post-Polar *Ebon Hawk* Return -- TSF Stolen-Vessel Orbital Dispatch Hail (`pr_tsf_hail`)
+//! - Triggers automatically aboard `003ebo` once the Exile recovers the *Ebon Hawk* from Atris's
+//!   Polar Academy (`262tel -> 003ebo`, guarded on `262TEL_Escape_Telos >= 1 || (262TEL_CNPC_Freed >= 1
+//!   && 003EBO_BACKGROUND >= 8)`) and clears Citadel orbital transponder/sensor range (`PR_TSF_HAIL_DONE == 0`).
+//! - **Officer Mei-Lin Korr** (TSF Citadel Orbital Dispatch, *Citadel-Dispatch-Four*) hails the
+//!   *Ebon Hawk* as a flagged stolen vessel under TSF Impound Warrant 126-B.
+//! - Once the Exile confirms recovering the vessel from the Restoration Zone / Polar region,
+//!   Officer Korr strips the stolen-vessel transponder flag ("marking your vessel cleared to depart")
+//!   and casually lets slip that **Chodo Habat** (Ithorians) or **Jana Lorso** (Czerka) -- dynamically
+//!   reactive to retail `200TEL_Control` & supporting Telos faction globals -- has already filed a
+//!   standing clearance authorizing free use of their Docking Module 126 shuttles to the surface.
+//! - Includes the required Exile inquiries (*"Why is the TSF informing me about the decisions of its
+//!   citizens?"* and reactive *"Why didn't I hear this from Chodo Habat / Jana Lorso directly?"*),
+//!   plus `[Intelligence 15]`, Brutal/Judgmental Dark Side, and Undivided (Purple) reactions.
+//! - Completing/clearing the hail sets `PR_TSF_HAIL_DONE = 1` and `PR_CIT_TSF_OPEN = 1`, unlocking
+//!   both the `202tel` TSF Back Offices / Shuttle Hangar and `@citadel-grid`'s TSF Hangar entry!
+//!
+//! ## 2. `202tel` (Entertainment Module 081) TSF HQ Back Offices & Adjoining TSF Shuttle Hangar
+//! - Anchored cleanly at the verified far-west crates dead-end corridor beside TSF HQ in `202tel01`
+//!   (`TSF_PORTAL_POS = [-36.80, -33.20, 12.9304]`, where retail `Object27`/`Object28`/`Object29`
+//!   seal `Y = -32.86..-30.27`, safely clear of `WP_guard_12`, `Bench2`, `d_Station`, and
+//!   `phase_b.rs`'s Inspector Varek `pr_pir_varek` inside `202tel08`).
+//! - Once `PR_TSF_HAIL_DONE >= 1` (`PR_CIT_TSF_OPEN >= 1`), the portal opens into an adjoining
+//!   walkable 3-zone TSF complex (`pr_tsf_wing` at `[-120.0, 80.0, 12.9400]`, clear of every vanilla
+//!   `202tel01..13` room):
+//!   1. **TSF HQ Back Offices / Orbital Dispatch Operations Suite** (`18 m x 14 m`)
+//!   2. **Pressurized Hangar Access Vestibule** (`6 m x 4 m`)
+//!   3. **TSF Patrol Shuttle Hangar Bay** (`26 m x 22 m`, stocked with *Aegis-IV* patrol cutters)
+//! - Bakes canonical Citadel Station transit topology into NPC dialogue and the interactive
+//!   **TSF Orbital Operations Terminal**: Residential Module 082 (`203tel`/`204tel`) connects ONLY
+//!   to Entertainment Module 081 (`202tel`), whereas Entertainment 081 connects bidirectionally to
+//!   BOTH Residential 082 AND Docking Module 126 (`201tel`) -- making 081 the optimal orbital scramble
+//!   center for TSF HQ and its patrol shuttle hangar.
+//! - Uses the locked cross-swarm signed-`i8` (`as u8`, `0 = Neutral`, `-100..=+100`) faction reputation
+//!   schema (`PR_REP_TSF`, `PR_REP_EXCH`, `PR_REP_ITHOR`, `PR_REP_CZERKA`, `PR_REP_REPUB`).
+
+use std::f32::consts::FRAC_PI_2;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use tsl_dialogue::model::{
+    Camera, Dlg, Link, LocText, Node, Res, Stage, angle_cycle, res_from_text,
+};
+use tsl_nwscript::commands::globals;
+use tsl_nwscript::vm::Value;
+use tsl_world::ObjectId;
+
+use crate::area::Thing;
+use crate::disturbances::{award_undivided_alignment, exile_pc};
+use crate::phase_a::{PhaseALight, active_module_lower};
+use crate::phase_d::{
+    GLOBAL_ECON_EXCHANGE, GLOBAL_ECON_REPUBLIC, GLOBAL_REP_STABILITY, galactic_economy,
+};
+use crate::script::Runner;
+use crate::server::Server;
+
+// --- Persistent Globals (ALL <= 21 ASCII bytes for GLOBALVARS.res) ----------------------------------
+
+/// Post-Polar *Ebon Hawk* TSF stolen-vessel orbital dispatch hail status (`0` = pending, `1` = cleared).
+pub const GLOBAL_TSF_HAIL_DONE: &str = "PR_TSF_HAIL_DONE";
+/// Citadel Station `202tel` TSF HQ Back Offices & TSF Shuttle Hangar unlock flag (`0` = sealed, `1` = open).
+/// Shared directly with `@citadel-grid` (`citadel_orbital.rs` / `citadel_flight.rs`).
+pub const GLOBAL_CIT_TSF_OPEN: &str = "PR_CIT_TSF_OPEN";
+/// TSF Anti-Smuggling Orbital Patrol assignment progression (`0..=4`):
+/// - `0`: none accepted
+/// - `1`: Warrant #1 accepted (*Docking-126 Ghost Transponder Sweep*)
+/// - `2`: Warrant #1 completed
+/// - `3`: Warrant #2 accepted (*Outer-Ring Exchange Blockade Interdiction*)
+/// - `4`: Warrant #2 completed
+pub const GLOBAL_TSF_PATROL_Q: &str = "PR_TSF_PATROL_Q";
+/// Idempotent one-time dialogue & choice bitmask for TSF Dispatch (`u8` bits `0..=7`).
+pub const GLOBAL_TSF_DISPATCH_F: &str = "PR_TSF_DISPATCH_F";
+
+// Locked cross-swarm signed-`i8` (`as u8`, `0 = Neutral`, `-100..=+100`) faction reputation keys.
+pub const GLOBAL_REP_TSF: &str = "PR_REP_TSF";
+pub const GLOBAL_REP_EXCH: &str = "PR_REP_EXCH";
+pub const GLOBAL_REP_ITHOR: &str = "PR_REP_ITHOR";
+pub const GLOBAL_REP_CZERKA: &str = "PR_REP_CZERKA";
+pub const GLOBAL_REP_REPUB: &str = "PR_REP_REPUB";
+
+// Retail KOTOR II read-only campaign globals (verified against `globalcat.2da` & `262tel`/`201tel` NCS).
+pub const RETAIL_ESCAPE_TELOS: &str = "262TEL_Escape_Telos";
+pub const RETAIL_CNPC_FREED: &str = "262TEL_CNPC_Freed";
+pub const RETAIL_ATRIS_END: &str = "262TEL_Atris_End";
+pub const RETAIL_ATRIS_DEAD: &str = "262TEL_Atris_Dead";
+pub const RETAIL_EBO_BG: &str = "003EBO_BACKGROUND";
+pub const RETAIL_VISAS_ARRIVES: &str = "003EBO_VISAS_ARRIVES";
+pub const RETAIL_TEL_CONTROL: &str = "200TEL_Control";
+pub const RETAIL_HABAT: &str = "203TEL_Habat";
+pub const RETAIL_MOZA: &str = "200TEL_Moza";
+pub const RETAIL_MOZA_CALL: &str = "200TEL_Moza_Call";
+pub const RETAIL_MERCS_DEAD: &str = "204TEL_Mercs_Dead";
+pub const RETAIL_SHUTTLE_RDY: &str = "201TEL_Shuttle_Ready";
+pub const RETAIL_CZERKA_EXCH: &str = "200TEL_CzerkaM_Exch";
+pub const RETAIL_CZERKA_ATK: &str = "203TEL_Czerka_Attack";
+pub const RETAIL_EBON_MISSING: &str = "202TEL_Ebon_Missing";
+
+// `PR_TSF_DISPATCH_F` bit definitions (idempotent guards).
+pub const FLAG_ASKED_CITIZEN: u8 = 1 << 0;
+pub const FLAG_ASKED_SPONSOR: u8 = 1 << 1;
+pub const FLAG_HAIL_INT15: u8 = 1 << 2;
+pub const FLAG_HAIL_DARK: u8 = 1 << 3;
+pub const FLAG_HAIL_PURPLE: u8 = 1 << 4;
+pub const FLAG_HAIL_XP_PAID: u8 = 1 << 5;
+pub const FLAG_TOPO_BRIEFED: u8 = 1 << 6;
+pub const FLAG_OPS_COMP_BONUS: u8 = 1 << 7;
+
+// --- Templates, Tags, Dialogues & Custom Scripts (ALL <= 16 lowercase ASCII bytes) ------------------
+
+pub const TPL_TSF_BACK_OFFICES: &str = "pr_tsf_wing_glb";
+pub const TPL_TSF_PORTAL_ARCH: &str = "pr_tsf_arch_glb";
+
+pub const ROOM_TSF_WING: &str = "pr_tsf_wing";
+
+pub const TAG_TSF_COMM_SPEAKER: &[u8] = b"pr_tsf_comm";
+pub const TAG_TSF_PORTAL: &[u8] = b"pr_tsf_portal";
+pub const TAG_TSF_WING_SHELL: &[u8] = b"pr_tsf_wing_rm";
+pub const TAG_TSF_EXIT: &[u8] = b"pr_tsf_exit";
+pub const TAG_TSF_KORR: &[u8] = b"pr_tsf_korr";
+pub const TAG_TSF_DECK: &[u8] = b"pr_tsf_deck";
+pub const TAG_TSF_OPSTERM: &[u8] = b"pr_tsf_opsterm";
+pub const TAG_TSF_HANGAR: &[u8] = b"pr_tsf_hangar";
+
+pub const DLG_TSF_HAIL: &str = "pr_tsf_hail";
+pub const DLG_TSF_PORTAL: &str = "pr_tsf_portal";
+pub const DLG_TSF_KORR: &str = "pr_tsf_korr";
+pub const DLG_TSF_OPSTERM: &str = "pr_tsf_opsterm";
+pub const DLG_TSF_HANGAR: &str = "pr_tsf_hangar";
+pub const DLG_TSF_DECK: &str = "pr_tsf_deck";
+
+// Object OnUsed scripts (<= 16 lowercase ASCII bytes)
+const S_OBJ_PORTAL_USE: &str = "pr_td_port_u";
+const S_OBJ_EXIT_USE: &str = "pr_td_exit_u";
+const S_OBJ_OPS_USE: &str = "pr_td_ops_u";
+const S_OBJ_HGR_USE: &str = "pr_td_hgr_u";
+
+// Dialogue conditionals & actions (<= 16 lowercase ASCII bytes)
+const S_CHK_INT15: &str = "pr_td_c_int15";
+const S_CHK_COMP10: &str = "pr_td_c_cmp10";
+const S_CHK_OPEN: &str = "pr_td_c_open";
+const S_CHK_LOCKED: &str = "pr_td_c_lock";
+const S_CHK_P0: &str = "pr_td_c_p0";
+const S_CHK_P1: &str = "pr_td_c_p1";
+const S_CHK_P2: &str = "pr_td_c_p2";
+const S_CHK_P3: &str = "pr_td_c_p3";
+const S_CHK_P4: &str = "pr_td_c_p4";
+const S_CHK_HAIL_DS: &str = "pr_td_c_hds";
+const S_CHK_HAIL_INT: &str = "pr_td_c_hint";
+const S_CHK_HAIL_PURP: &str = "pr_td_c_hprp";
+const S_CHK_NO_CMP_B: &str = "pr_td_c_ncmp";
+
+const S_ACT_HAIL_CLR: &str = "pr_td_a_hclr";
+const S_ACT_HAIL_INT: &str = "pr_td_a_hint";
+const S_ACT_HAIL_DS: &str = "pr_td_a_hds";
+const S_ACT_HAIL_PURP: &str = "pr_td_a_hprp";
+const S_ACT_ASK_CIT: &str = "pr_td_a_acit";
+const S_ACT_ASK_SPN: &str = "pr_td_a_aspn";
+const S_ACT_HAIL_WARM: &str = "pr_td_a_hwrm";
+const S_ACT_HAIL_COLD: &str = "pr_td_a_hcld";
+const S_ACT_ENTER_WING: &str = "pr_td_a_entr";
+const S_ACT_EXIT_WING: &str = "pr_td_a_exit";
+const S_ACT_TOPO_READ: &str = "pr_td_a_topo";
+const S_ACT_PAT1_ACC: &str = "pr_td_a_p1a";
+const S_ACT_PAT1_FIN: &str = "pr_td_a_p1f";
+const S_ACT_PAT2_ACC: &str = "pr_td_a_p2a";
+const S_ACT_PAT2_FIN: &str = "pr_td_a_p2f";
+const S_ACT_OPS_CMP: &str = "pr_td_a_ocmp";
+const S_ACT_LAUNCH_P1: &str = "pr_td_a_ln1";
+const S_ACT_LAUNCH_P2: &str = "pr_td_a_ln2";
+const S_ACT_LAUNCH_FR: &str = "pr_td_a_lnf";
+
+// --- Verified `202tel` & `003ebo` Spatial Ground Truth ----------------------------------------------
+
+/// `003ebo` cockpit-adjacent invisible comm transceiver proxy for Officer Mei-Lin Korr's orbital hail.
+pub const EBO_COMM_SPEAKER_POS: [f32; 3] = [31.00, 29.50, 1.8000];
+
+/// `202tel01` far-west TSF service corridor blocked-crates dead-end portal (`Z = 12.9304`, walkable
+/// `Stone`, clear of `WP_guard_12 = (-39.44, -33.79)`, `Bench2` on `X = -40.44`, `d_Station = (-30.28, -36.00)`,
+/// and `phase_b.rs` Inspector Varek `pr_pir_varek = (-24.0, -15.0)` inside `202tel08`).
+/// Vanilla baked crate meshes sealing `Y = -32.86..-30.27`: `Object27` (`PER_locrat03`),
+/// `Object28` (`TEL_HCl2`), `Object29` (`TEL_Stl3`).
+pub const TSF_PORTAL_POS: [f32; 3] = [-36.80, -33.20, 12.9304];
+/// Safe return point on `202tel01` far-west corridor facing South into the promenade.
+pub const TSF_PROMENADE_RETURN: [f32; 3] = [-36.80, -34.40, 12.9304];
+
+/// World-space anchor of the adjoining walkable **TSF HQ Back Offices & TSF Shuttle Hangar**
+/// (`pr_tsf_wing`), safely clear of every vanilla `202tel01..13` room (`X in [-43.4..126.7]`,
+/// `Y in [-70.7..38.3]`).
+pub const TSF_WING_CENTER: [f32; 3] = [-120.0, 80.0, 12.9400];
+pub const TSF_WING_Z: f32 = 12.9400;
+
+// Zone 1: TSF HQ Back Offices (`18.0 m x 14.0 m`, local X: -9..+9, Y: -13..+1)
+pub const TSF_OFFICE_X: [f32; 2] = [-129.0, -111.0];
+pub const TSF_OFFICE_Y: [f32; 2] = [67.0, 81.0];
+
+// Zone 2: Pressurized Hangar Access Vestibule (`6.0 m x 4.0 m`, local X: -3..+3, Y: +1..+5)
+pub const TSF_VESTIBULE_X: [f32; 2] = [-123.0, -117.0];
+pub const TSF_VESTIBULE_Y: [f32; 2] = [81.0, 85.0];
+
+// Zone 3: Adjoining TSF Patrol Shuttle Hangar (`26.0 m x 22.0 m`, local X: -13..+13, Y: +5..+27)
+pub const TSF_HANGAR_X: [f32; 2] = [-133.0, -107.0];
+pub const TSF_HANGAR_Y: [f32; 2] = [85.0, 107.0];
+
+/// Party landing position when entering the TSF Back Offices from `202tel01`.
+pub const TSF_WING_ENTRY_POS: [f32; 3] = [-120.0, 69.20, TSF_WING_Z];
+/// Exit bulkhead console returning to `202tel01` promenade.
+pub const TSF_WING_EXIT_POS: [f32; 3] = [-120.0, 67.60, TSF_WING_Z];
+/// Officer Mei-Lin Korr's station beside the TSF Dispatch Command Desk inside the Back Offices.
+pub const TSF_KORR_POS: [f32; 3] = [-116.20, 74.80, TSF_WING_Z];
+/// Central TSF Orbital Operations Terminal inside the Back Offices.
+pub const TSF_OPSTERM_POS: [f32; 3] = [-120.00, 77.60, TSF_WING_Z];
+/// TSF Hangar Launch & Patrol Shuttle Telemetry Console inside the Shuttle Hangar Bay.
+pub const TSF_HANGAR_TERM_POS: [f32; 3] = [-120.00, 88.20, TSF_WING_Z];
+/// TSF Flight Deck Officer standing beside the western patrol shuttle berth.
+pub const TSF_DECK_OFFICER_POS: [f32; 3] = [-124.40, 87.80, TSF_WING_Z];
+
+// Verified retail KOTOR II `appearance.2da` & `placeables.2da` rows
+/// Retail `appearance.2da` row `483` (`TSF_Officer_Fem_01`: `N_RepSold_F` + young East Asian female
+/// head `head = 8` / `comm_a_f`, paired with `pack/models/pr_tsf_officer_f.glb`, `headhook Z = 1.450 m`).
+pub const APP_TSF_OFFICER_FEM_01: u16 = 483;
+/// Retail `appearance.2da` row `480` (`TSF_Officer_Mal_02`: `N_RepSold`).
+pub const APP_TSF_OFFICER_MAL_02: u16 = 480;
+/// Retail `placeables.2da` rows (`23 = PLC_CompPnl`, `347 = PLC_CompPnl_b`).
+const PLC_APP_COMP_PANEL: u32 = 23;
+const PLC_APP_COMP_DARK: u32 = 347;
+const FACTION_STANDARD_NEUTRAL: u32 = 5;
+const ALIGN_DARK: i32 = 3;
+const ABILITY_INTELLIGENCE: u8 = 3;
+const SKILL_COMPUTER_USE: u8 = 0;
+
+// --- Officer Mei-Lin Korr Clean Realistic Adult `PR_Human_v1` Character Spec ------------------------
+
+/// Clean-room 3951 BBY character production contract for **Officer Mei-Lin Korr**
+/// (TSF Citadel Orbital Dispatcher, Entertainment Module 081 Operations Wing).
+///
+/// Enforces realistic adult human proportions, zero caricature, full `PR_Human_v1` superset
+/// rigging over the 80 stock `s_female02`/`PMBIM` nodes, zonal dermal PBR, and tailored Citadel
+/// Security Service dress-uniform material roughness/metallic bounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TsfDispatcherRigSpec {
+    pub display_name: &'static str,
+    pub callsign: &'static str,
+    pub retail_appearance_row: u16,
+    pub retail_head_row: u16,
+    pub rig_standard: &'static str,
+    pub supermodel: &'static str,
+    pub headhook_z_m: f32,
+    pub collar_neck_z_m: f32,
+    pub max_body_tris: u32,
+    pub max_head_tris: u32,
+    pub texture_res_px: u32,
+    pub max_influences_per_vertex: u8,
+    pub skin_tzone_roughness: [f32; 2],
+    pub skin_cheek_roughness: [f32; 2],
+    pub uniform_wool_roughness: [f32; 2],
+    pub insignia_metal_roughness: [f32; 2],
+    pub insignia_metallic: f32,
+    pub leather_belt_roughness: [f32; 2],
+    pub uniform_description: &'static str,
+    pub facial_and_hair_spec: &'static str,
+}
+
+pub const OFFICER_MEILIN_KORR_RIG_SPEC: TsfDispatcherRigSpec = TsfDispatcherRigSpec {
+    display_name: "Officer Mei-Lin Korr",
+    callsign: "Citadel-Dispatch-Four",
+    retail_appearance_row: APP_TSF_OFFICER_FEM_01,
+    retail_head_row: 8, // `comm_a_f` adult East Asian female retail head
+    rig_standard: "PR_Human_v1",
+    supermodel: "s_female02",
+    headhook_z_m: 1.450,
+    collar_neck_z_m: 1.422, // 28 mm collar-seat anchor matching `build_tsf_uniforms_glb.py`
+    max_body_tris: 11_000,
+    max_head_tris: 4_500,
+    texture_res_px: 1024,
+    max_influences_per_vertex: 4,
+    skin_tzone_roughness: [0.40, 0.45],
+    skin_cheek_roughness: [0.54, 0.62],
+    uniform_wool_roughness: [0.84, 0.90],
+    insignia_metal_roughness: [0.36, 0.42],
+    insignia_metallic: 0.84,
+    leather_belt_roughness: [0.48, 0.58],
+    uniform_description: "Tailored 3951 BBY Citadel Security Service dress tunic in matte charcoal-slate twill with burnt-ochre TSF piping, brushed durasteel orbital-dispatch rank plaque, fitted dark leather duty belt with comlink holster, and sealed ballistic standing collar (no helmet).",
+    facial_and_hair_spec: "Clean realistic adult East Asian female proportions (zero caricature), sharp composed gaze, natural corneal specular + upper-lid shadow, disciplined dark hair in regulation low chignon with alpha-MASK hair cards and full jaw_g/eye/brow lip-sync rig under headhook.",
+};
+
+// --- Shared Exported Types & `@citadel-grid` Handoff Queue ------------------------------------------
+
+/// Which Telos Citadel faction the Exile backed for the Restoration Zone surface contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TelosSponsor {
+    /// Chodo Habat & the Ithorian Restoration Project (Docking Bay 2 surface shuttles).
+    Ithorians,
+    /// Jana Lorso & Czerka Corporation (Docking Bay 3 surface shuttles).
+    Czerka,
+}
+
+impl TelosSponsor {
+    pub fn leader_name(self) -> &'static str {
+        match self {
+            Self::Ithorians => "Chodo Habat",
+            Self::Czerka => "Jana Lorso",
+        }
+    }
+
+    pub fn shuttle_owner_phrase(self) -> &'static str {
+        match self {
+            Self::Ithorians => "the Ithorian",
+            Self::Czerka => "Czerka's",
+        }
+    }
+
+    pub fn docking_bay_label(self) -> &'static str {
+        match self {
+            Self::Ithorians => "Docking Module 126, Bay 2 (Ithorian Restoration)",
+            Self::Czerka => "Docking Module 126, Bay 3 (Czerka Corporation)",
+        }
+    }
+}
+
+/// TSF Anti-Smuggling Orbital Patrol warrant stage (`PR_TSF_PATROL_Q`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TsfPatrolStage {
+    None = 0,
+    Warrant1Active = 1,
+    Warrant1Done = 2,
+    Warrant2Active = 3,
+    Warrant2Done = 4,
+}
+
+impl TsfPatrolStage {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Warrant1Active,
+            2 => Self::Warrant1Done,
+            3 => Self::Warrant2Active,
+            4.. => Self::Warrant2Done,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Snapshot of TSF Dispatch & Hangar state exported for `@citadel-grid` & HUD/journal consumers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TsfDispatchStatus {
+    pub hail_done: bool,
+    pub tsf_hangar_open: bool,
+    pub sponsor: TelosSponsor,
+    pub patrol_stage: TsfPatrolStage,
+    pub tsf_rep: i8,
+    pub exch_rep: i8,
+    pub repub_rep: i8,
+}
+
+/// Pending orbital launch handoff requested from the `202tel` TSF Back Offices or Shuttle Hangar:
+/// - `0`: none
+/// - `1`: Free-Roam launch from TSF Shuttle Hangar (Entertainment 081)
+/// - `2`: TSF Anti-Smuggling Interdiction Patrol Warrant #1
+/// - `3`: TSF Anti-Smuggling Interdiction Patrol Warrant #2
+static PENDING_CITADEL_TSF_LAUNCH: AtomicU8 = AtomicU8::new(0);
+
+pub const LAUNCH_NONE: u8 = 0;
+pub const LAUNCH_HANGAR_FREE_ROAM: u8 = 1;
+pub const LAUNCH_PATROL_WARRANT_1: u8 = 2;
+pub const LAUNCH_PATROL_WARRANT_2: u8 = 3;
+
+/// Consumes any one-shot TSF Shuttle Hangar / Anti-Smuggling launch request queued from `202tel`
+/// (polled by `@citadel-grid`'s Citadel Local Orbital Flight loop).
+pub fn take_pending_tsf_patrol_launch() -> Option<u8> {
+    let v = PENDING_CITADEL_TSF_LAUNCH.swap(LAUNCH_NONE, Ordering::AcqRel);
+    (v != LAUNCH_NONE).then_some(v)
+}
+
+/// Peeks the current queued launch code without consuming it (useful for tests/diagnostics).
+pub fn peek_pending_tsf_patrol_launch() -> u8 {
+    PENDING_CITADEL_TSF_LAUNCH.load(Ordering::Acquire)
+}
+
+// --- Globals & Locked Signed-`i8` Faction Reputation Helpers ----------------------------------------
+
+fn ensure_number_global_server(server: &mut Server, name: &str) {
+    let bytes = name.as_bytes();
+    if globals::find(&server.globals, bytes).is_none() {
+        let _ = globals::add(&mut server.globals, bytes, globals::KIND_NUMBER);
+    }
+}
+
+pub fn ensure_globals(runner: &mut Runner) {
+    ensure_globals_server(&mut runner.server);
+}
+
+pub fn ensure_globals_server(server: &mut Server) {
+    for g in [
+        GLOBAL_TSF_HAIL_DONE,
+        GLOBAL_CIT_TSF_OPEN,
+        GLOBAL_TSF_PATROL_Q,
+        GLOBAL_TSF_DISPATCH_F,
+        GLOBAL_REP_TSF,
+        GLOBAL_REP_EXCH,
+        GLOBAL_REP_ITHOR,
+        GLOBAL_REP_CZERKA,
+        GLOBAL_REP_REPUB,
+    ] {
+        ensure_number_global_server(server, g);
+    }
+}
+
+pub fn get_global_server(server: &Server, name: &str) -> u8 {
+    globals::get_value_number(&server.globals, name.as_bytes()).1
+}
+
+pub fn get_global(runner: &Runner, name: &str) -> u8 {
+    get_global_server(&runner.server, name)
+}
+
+pub fn set_global_server(server: &mut Server, name: &str, value: u8) {
+    ensure_number_global_server(server, name);
+    globals::set_value_number(&mut server.globals, name.as_bytes(), value);
+}
+
+pub fn set_global(runner: &mut Runner, name: &str, value: u8) {
+    set_global_server(&mut runner.server, name, value);
+}
+
+fn get_bool_server(server: &Server, name: &str) -> bool {
+    globals::get_value_boolean(&server.globals, name.as_bytes()).1 != 0
+}
+
+/// Reads a locked cross-swarm faction reputation global (`PR_REP_*`) using exact signed-`i8`
+/// two's-complement encoding (`0 = Neutral`, `-100..=+100`).
+pub fn signed_rep_get(server: &Server, global_name: &str) -> i8 {
+    (get_global_server(server, global_name) as i8).clamp(-100, 100)
+}
+
+/// Writes a locked cross-swarm faction reputation global (`PR_REP_*`) as signed `i8` clamped to `-100..=+100`.
+pub fn signed_rep_set(server: &mut Server, global_name: &str, value: i8) -> i8 {
+    let clamped = value.clamp(-100, 100);
+    set_global_server(server, global_name, clamped as u8);
+    clamped
+}
+
+/// Applies a signed reputation delta (`-100..=+100` clamped) to a `PR_REP_*` global.
+pub fn signed_rep_add(runner: &mut Runner, global_name: &str, delta: i8) -> i8 {
+    let cur = signed_rep_get(&runner.server, global_name);
+    let next = cur.saturating_add(delta).clamp(-100, 100);
+    signed_rep_set(&mut runner.server, global_name, next)
+}
+
+/// Returns `true` once the Post-Polar TSF Orbital Dispatch Hail has cleared the stolen-vessel flag
+/// and unlocked both the `202tel` TSF Back Offices + Shuttle Hangar (`PR_TSF_HAIL_DONE >= 1` or
+/// `PR_CIT_TSF_OPEN >= 1`). Exported cleanly for `@citadel-grid`.
+pub fn is_tsf_hangar_unlocked(server: &Server) -> bool {
+    get_global_server(server, GLOBAL_CIT_TSF_OPEN) >= 1
+        || get_global_server(server, GLOBAL_TSF_HAIL_DONE) >= 1
+}
+
+/// Dynamically detects whether the Exile backed Chodo Habat (Ithorians) or Jana Lorso (Czerka)
+/// on Telos Citadel Station using verified retail globals (`200TEL_Control` primary + supporting
+/// Telos flags, falling back to signed `PR_REP_CZERKA` vs `PR_REP_ITHOR`).
+pub fn detect_telos_sponsor(server: &Server) -> TelosSponsor {
+    let ctrl = get_global_server(server, RETAIL_TEL_CONTROL);
+    if ctrl == 2 {
+        return TelosSponsor::Czerka;
+    }
+    if ctrl == 1 {
+        return TelosSponsor::Ithorians;
+    }
+    let czerka_exch = get_global_server(server, RETAIL_CZERKA_EXCH);
+    let czerka_atk = get_global_server(server, RETAIL_CZERKA_ATK);
+    let mercs_dead = get_global_server(server, RETAIL_MERCS_DEAD);
+    if czerka_exch >= 23 || (czerka_atk >= 1 && mercs_dead < 3) {
+        return TelosSponsor::Czerka;
+    }
+    let habat = get_global_server(server, RETAIL_HABAT);
+    let moza = get_global_server(server, RETAIL_MOZA);
+    let moza_call = get_bool_server(server, RETAIL_MOZA_CALL);
+    let shuttle_rdy = get_global_server(server, RETAIL_SHUTTLE_RDY);
+    if habat >= 8 || moza >= 3 || moza_call || mercs_dead >= 3 || shuttle_rdy >= 1 {
+        return TelosSponsor::Ithorians;
+    }
+    let rep_cz = signed_rep_get(server, GLOBAL_REP_CZERKA);
+    let rep_ith = signed_rep_get(server, GLOBAL_REP_ITHOR);
+    if rep_cz > rep_ith.saturating_add(10) {
+        TelosSponsor::Czerka
+    } else {
+        TelosSponsor::Ithorians
+    }
+}
+
+/// Returns a complete read-only snapshot of TSF Dispatch & Hangar state for `@citadel-grid` / UI.
+pub fn dispatch_status(server: &Server) -> TsfDispatchStatus {
+    TsfDispatchStatus {
+        hail_done: get_global_server(server, GLOBAL_TSF_HAIL_DONE) >= 1,
+        tsf_hangar_open: is_tsf_hangar_unlocked(server),
+        sponsor: detect_telos_sponsor(server),
+        patrol_stage: TsfPatrolStage::from_u8(get_global_server(server, GLOBAL_TSF_PATROL_Q)),
+        tsf_rep: signed_rep_get(server, GLOBAL_REP_TSF),
+        exch_rep: signed_rep_get(server, GLOBAL_REP_EXCH),
+        repub_rep: signed_rep_get(server, GLOBAL_REP_REPUB),
+    }
+}
+
+// --- Post-Polar *Ebon Hawk* Return Trigger (`003ebo`) -----------------------------------------------
+
+fn active_module_lower_server(server: &Server) -> String {
+    let m = if !server.module.name.is_empty() {
+        &server.module.name
+    } else {
+        &server.module.entry_area
+    };
+    m.trim().to_ascii_lowercase()
+}
+
+/// Pure predicate checking whether the Post-Polar TSF Orbital Dispatch Hail (`pr_tsf_hail`) is
+/// eligible to trigger right now aboard the *Ebon Hawk* (`003ebo`).
+///
+/// Exact verified retail gate (`262tel/ebonhawk.dlg` -> `a_setup_ebo2.ncs` & `a_settelosescape.ncs`):
+/// - Active module is `003ebo`
+/// - `PR_TSF_HAIL_DONE == 0`
+/// - `262TEL_Escape_Telos >= 1 || (262TEL_CNPC_Freed >= 1 && 003EBO_BACKGROUND >= 8)`
+/// - Never fires pre-Telos (`003EBO_BACKGROUND == 0`), during endgame Atris return
+///   (`262TEL_Atris_End > 0 || 262TEL_Atris_Dead > 0`), during active Exchange boarding
+///   (`PR_TSF_BOARD == 1`), or while Visas's arrival cutscene (`003EBO_VISAS_ARRIVES == 1`) runs.
+pub fn should_trigger_tsf_hail(server: &Server) -> bool {
+    if get_global_server(server, GLOBAL_TSF_HAIL_DONE) != 0 {
+        return false;
+    }
+    if active_module_lower_server(server) != "003ebo" {
+        return false;
+    }
+    if get_global_server(server, RETAIL_ATRIS_END) > 0
+        || get_global_server(server, RETAIL_ATRIS_DEAD) > 0
+    {
+        return false;
+    }
+    if get_global_server(server, crate::telos_ambush::GLOBAL_TSF_BOARD) != 0 {
+        return false;
+    }
+    if get_bool_server(server, RETAIL_VISAS_ARRIVES) {
+        return false;
+    }
+    let escaped = get_global_server(server, RETAIL_ESCAPE_TELOS) >= 1;
+    let freed_and_space = get_global_server(server, RETAIL_CNPC_FREED) >= 1
+        && get_global_server(server, RETAIL_EBO_BG) >= 8;
+    escaped || freed_and_space
+}
+
+/// Polled during calm `003ebo` exploration (non-combat, no active dialogue/cutscene):
+/// triggers Officer Mei-Lin Korr's stolen-vessel orbital transponder hail once after recovering
+/// the *Ebon Hawk* from the Telos Polar Academy (`262tel -> 003ebo`).
+pub fn poll_tsf_orbital_hail(runner: &mut Runner) -> bool {
+    if runner.server.dialogue.gui_state != 0 || crate::dialogue::running(runner).is_some() {
+        return false;
+    }
+    if !should_trigger_tsf_hail(&runner.server) {
+        return false;
+    }
+    if crate::phase_a::active_solo_ring_bout_in_server(&runner.server) {
+        return false;
+    }
+    let in_combat = runner.server.area.as_ref().is_some_and(|a| {
+        a.objects.values().any(|t| match t {
+            Thing::Creature(c) => {
+                c.data.object.current_hp > 0
+                    && c.data.stats.faction == 1
+                    && c.data.party_member == 0
+            }
+            _ => false,
+        })
+    });
+    if in_combat {
+        return false;
+    }
+    trigger_tsf_hail_now(runner)
+}
+
+/// Immediately registers `pr_tsf_hail` (built dynamically for the Exile's Telos sponsor) and
+/// queues the orbital comm hail conversation with Officer Mei-Lin Korr aboard `003ebo`.
+pub fn trigger_tsf_hail_now(runner: &mut Runner) -> bool {
+    let Some(pc) = exile_pc(runner) else {
+        return false;
+    };
+    ensure_globals(runner);
+    let sponsor = detect_telos_sponsor(&runner.server);
+    runner
+        .server
+        .dialogue
+        .register_custom_dlg(DLG_TSF_HAIL, build_tsf_hail_dlg(sponsor));
+
+    let speaker = spawn_or_find_comm_speaker(runner);
+    queue_conversation(runner, speaker, pc, DLG_TSF_HAIL);
+    println!(
+        "tsf-dispatch: triggered post-Polar orbital hail ({DLG_TSF_HAIL}, sponsor={sponsor:?})"
+    );
+    true
+}
+
+// --- Reward, Ability, Skill & Economy Helpers -------------------------------------------------------
+
+fn speaker_int_score(runner: &Runner) -> i32 {
+    let Some(exile) = exile_pc(runner) else {
+        return 10;
+    };
+    let Some(c) = runner.creature_of(exile) else {
+        return 10;
+    };
+    let base = i32::from(c.data.stats.abilities[usize::from(ABILITY_INTELLIGENCE)]);
+    let bonus = i32::from(c.data.stats.rules.ability_modifiers[usize::from(ABILITY_INTELLIGENCE)]);
+    // In blank tests `ability_modifiers` defaults to 0 while `abilities[3]` carries the raw score.
+    // Derive effective score from `max(base, 10 + 2 * bonus)` so buff/gear bonuses are respected too.
+    base.max(10 + bonus.saturating_mul(2))
+}
+
+fn speaker_computer_use(runner: &mut Runner) -> i32 {
+    use tsl_world::rules::Rules as _;
+    let Some(exile) = exile_pc(runner) else {
+        return 0;
+    };
+    let has_skills_2da = runner
+        .server
+        .rules
+        .rule_tables()
+        .is_some_and(|t| usize::from(SKILL_COMPUTER_USE) < t.skills.len());
+    let rank = if has_skills_2da {
+        crate::bench::skill_rank(runner, exile, SKILL_COMPUTER_USE)
+    } else {
+        crate::bench::rank(runner, exile, SKILL_COMPUTER_USE)
+    };
+    i32::from(rank)
+}
+
+fn award_xp(runner: &mut Runner, owner: u32, xp: i32) {
+    if xp <= 0 {
+        return;
+    }
+    let Some(exile) = exile_pc(runner) else {
+        return;
+    };
+    let had_table = runner.server.party.table.is_some();
+    let _ = runner.engine_call(
+        "GiveXPToCreature",
+        &[Value::Object(exile), Value::Int(xp)],
+        owner,
+    );
+    if !had_table
+        && let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+    {
+        c.data.stats.experience = c.data.stats.experience.saturating_add(xp as u32);
+    }
+}
+
+fn award_credits(runner: &mut Runner, owner: u32, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let Some(exile) = exile_pc(runner) else {
+        return;
+    };
+    let _ = runner.engine_call(
+        "GiveGoldToCreature",
+        &[Value::Object(exile), Value::Int(amount)],
+        owner,
+    );
+    if runner.server.party.table.is_none()
+        && let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+    {
+        c.data.gold = c.data.gold.saturating_add(amount as u32);
+        runner.server.summary_events.push((1, amount as u32));
+    }
+}
+
+fn shift_dark_alignment(runner: &mut Runner, owner: u32, pts: i32) {
+    if pts <= 0 {
+        return;
+    }
+    let Some(exile) = exile_pc(runner) else {
+        return;
+    };
+    ensure_number_global_server(&mut runner.server, "G_PC_Light_Total");
+    ensure_number_global_server(&mut runner.server, "G_PC_Dark_Total");
+    let _ = runner.engine_call(
+        "AdjustAlignment",
+        &[
+            Value::Object(exile),
+            Value::Int(ALIGN_DARK),
+            Value::Int(pts),
+            Value::Int(0),
+        ],
+        owner,
+    );
+    // In blank tests without full nwscript defs, mirror the dark shift directly onto `good_evil`.
+    if runner.scripts.defs.functions.is_empty()
+        && let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+    {
+        c.data.stats.good_evil = c.data.stats.good_evil.saturating_sub(pts as u16);
+        let cur_d = get_global(runner, "G_PC_Dark_Total");
+        set_global(runner, "G_PC_Dark_Total", cur_d.saturating_add(pts as u8).min(127));
+    }
+}
+
+fn shift_economy(runner: &mut Runner, d_stab: i16, d_rep: i16, d_exc: i16) {
+    crate::phase_d::ensure_globals(runner);
+    let e = galactic_economy(runner);
+    let clamp = |cur: u8, d: i16| (cur as i16 + d).clamp(0, 100) as u8;
+    crate::phase_d::set_global(runner, GLOBAL_REP_STABILITY, clamp(e.republic_stability, d_stab));
+    crate::phase_d::set_global(runner, GLOBAL_ECON_REPUBLIC, clamp(e.republic, d_rep));
+    crate::phase_d::set_global(runner, GLOBAL_ECON_EXCHANGE, clamp(e.exchange, d_exc));
+}
+
+fn set_dispatch_flag_once(runner: &mut Runner, bit: u8) -> bool {
+    let cur = get_global(runner, GLOBAL_TSF_DISPATCH_F);
+    if (cur & bit) != 0 {
+        return false;
+    }
+    set_global(runner, GLOBAL_TSF_DISPATCH_F, cur | bit);
+    true
+}
+
+fn has_dispatch_flag(runner: &Runner, bit: u8) -> bool {
+    (get_global(runner, GLOBAL_TSF_DISPATCH_F) & bit) != 0
+}
+
+// --- Walkmesh & Dynamic Lighting (`202tel` Adjoining TSF Back Offices + Shuttle Hangar) -------------
+
+fn build_3d_aabb_tree(
+    faces: &[[u32; 3]],
+    verts: &[[f32; 3]],
+    indices: &mut [usize],
+    out: &mut Vec<tsl_formats::bwm::AabbNode>,
+) -> i32 {
+    let node_idx = out.len() as i32;
+    if indices.is_empty() {
+        return -1;
+    }
+    if indices.len() == 1 {
+        let f_idx = indices[0];
+        let tri = faces[f_idx];
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for &vi in &tri {
+            let v = verts[vi as usize];
+            for k in 0..3 {
+                min[k] = min[k].min(v[k]);
+                max[k] = max[k].max(v[k]);
+            }
+        }
+        min[2] -= 0.5;
+        max[2] += 0.5;
+        out.push(tsl_formats::bwm::AabbNode {
+            min,
+            max,
+            face: f_idx as i32,
+            unknown: 4,
+            split_axis: 0,
+            children: [-1, -1],
+        });
+        return node_idx;
+    }
+    let mut bmin = [f32::INFINITY; 3];
+    let mut bmax = [f32::NEG_INFINITY; 3];
+    for &f_idx in indices.iter() {
+        for &vi in &faces[f_idx] {
+            let v = verts[vi as usize];
+            for k in 0..3 {
+                bmin[k] = bmin[k].min(v[k]);
+                bmax[k] = bmax[k].max(v[k]);
+            }
+        }
+    }
+    let ext = [bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]];
+    let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+        0usize
+    } else if ext[1] >= ext[2] {
+        1usize
+    } else {
+        2usize
+    };
+    indices.sort_by(|&a, &b| {
+        let ca = (verts[faces[a][0] as usize][axis]
+            + verts[faces[a][1] as usize][axis]
+            + verts[faces[a][2] as usize][axis])
+            / 3.0;
+        let cb = (verts[faces[b][0] as usize][axis]
+            + verts[faces[b][1] as usize][axis]
+            + verts[faces[b][2] as usize][axis])
+            / 3.0;
+        ca.total_cmp(&cb)
+    });
+    out.push(tsl_formats::bwm::AabbNode {
+        min: [0.0; 3],
+        max: [0.0; 3],
+        face: -1,
+        unknown: 4,
+        split_axis: 0,
+        children: [-1, -1],
+    });
+    let mid = indices.len() / 2;
+    let (left_slice, right_slice) = indices.split_at_mut(mid);
+    let left = build_3d_aabb_tree(faces, verts, left_slice, out);
+    let right = build_3d_aabb_tree(faces, verts, right_slice, out);
+    let lmin = out[left as usize].min;
+    let lmax = out[left as usize].max;
+    let rmin = out[right as usize].min;
+    let rmax = out[right as usize].max;
+    let min = [lmin[0].min(rmin[0]), lmin[1].min(rmin[1]), lmin[2].min(rmin[2])];
+    let max = [lmax[0].max(rmax[0]), lmax[1].max(rmax[1]), lmax[2].max(rmax[2])];
+    out[node_idx as usize] = tsl_formats::bwm::AabbNode {
+        min,
+        max,
+        face: -1,
+        unknown: 4,
+        split_axis: (axis as u32) + 1,
+        children: [left, right],
+    };
+    node_idx
+}
+
+/// Appends the 3-zone walkable **TSF HQ Back Offices + Pressurized Vestibule + TSF Patrol Shuttle
+/// Hangar** room (`pr_tsf_wing`, centered at `TSF_WING_CENTER = [-120.0, 80.0, 12.9400]`) into
+/// `202tel`'s walkmesh (shared by both server `tsl-sim` and client `tsl-render` `Area::load`).
+///
+/// Builds a single contiguous vertex-welded triangle mesh with exact shared-edge adjacency across
+/// all 3 zones (Back Offices `[-129..-111, 67..81]`, Vestibule `[-123..-117, 81..85]`, and
+/// Hangar Bay `[-133..-107, 85..107]`) so pathfinding and LOS traverse the entire wing seamlessly!
+pub fn append_tsf_back_offices_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
+    if walkmesh
+        .rooms
+        .iter()
+        .any(|r| r.model.as_str().eq_ignore_ascii_case(ROOM_TSF_WING))
+    {
+        return;
+    }
+    let walkable_mask = walkmesh.materials.masks.walkable;
+    // Prefer `4` (Stone/Metal Citadel deck) when walkable, else first walkable surface material.
+    let mat = if (walkable_mask & (1 << 4)) != 0 {
+        4u32
+    } else if (walkable_mask & (1 << 3)) != 0 {
+        3u32
+    } else if walkable_mask != 0 {
+        walkable_mask.trailing_zeros()
+    } else {
+        4u32
+    };
+
+    let z = TSF_WING_Z;
+    let [ox0, ox1] = TSF_OFFICE_X;
+    let [oy0, oy1] = TSF_OFFICE_Y;
+    let [vx0, vx1] = TSF_VESTIBULE_X;
+    let [_vy0, vy1] = TSF_VESTIBULE_Y;
+    let [hx0, hx1] = TSF_HANGAR_X;
+    let [_hy0, hy1] = TSF_HANGAR_Y;
+
+    // Split each wide rectangle along the exact vestibule X columns `[vx0, vx1]` so every shared
+    // boundary edge between Back Offices <-> Vestibule <-> Hangar shares exact vertex indices!
+    //
+    // Row 0 (y = oy0 = 67): v0(ox0), v1(vx0), v2(vx1), v3(ox1)
+    // Row 1 (y = oy1 = 81): v4(ox0), v5(vx0), v6(vx1), v7(ox1)
+    // Row 2 (y = vy1 = 85): v8(hx0), v9(vx0), v10(vx1), v11(hx1)
+    // Row 3 (y = hy1 = 107): v12(hx0), v13(vx0), v14(vx1), v15(hx1)
+    let vertices: Vec<[f32; 3]> = vec![
+        [ox0, oy0, z], [vx0, oy0, z], [vx1, oy0, z], [ox1, oy0, z], // 0..3
+        [ox0, oy1, z], [vx0, oy1, z], [vx1, oy1, z], [ox1, oy1, z], // 4..7
+        [hx0, vy1, z], [vx0, vy1, z], [vx1, vy1, z], [hx1, vy1, z], // 8..11
+        [hx0, hy1, z], [vx0, hy1, z], [vx1, hy1, z], [hx1, hy1, z], // 12..15
+    ];
+
+    let mut faces: Vec<[u32; 3]> = Vec::with_capacity(14);
+    let mut push_quad = |a: u32, b: u32, c: u32, d: u32| {
+        // CCW upward-facing (+Z) triangles
+        faces.push([a, b, c]);
+        faces.push([a, c, d]);
+    };
+    // Back Offices: 3 quads (west, center, east)
+    push_quad(0, 1, 5, 4);
+    push_quad(1, 2, 6, 5);
+    push_quad(2, 3, 7, 6);
+    // Vestibule: 1 center quad welded to Back Offices (5..6) and Hangar (9..10)
+    push_quad(5, 6, 10, 9);
+    // Hangar Bay: 3 quads (west, center, east)
+    push_quad(8, 9, 13, 12);
+    push_quad(9, 10, 14, 13);
+    push_quad(10, 11, 15, 14);
+
+    let f_cnt = faces.len();
+    let materials = vec![mat; f_cnt];
+    let normals = vec![[0.0, 0.0, 1.0]; f_cnt];
+    let distances = vec![-z; f_cnt];
+
+    // Derive exact face adjacency automatically from reversed directed edges (u -> v vs v -> u).
+    let mut adjacency = vec![[-1i32; 3]; f_cnt];
+    let mut edges = Vec::new();
+    for fi in 0..f_cnt {
+        for side in 0..3 {
+            let u = faces[fi][side];
+            let v = faces[fi][(side + 1) % 3];
+            let mut found = -1i32;
+            'search: for fj in 0..f_cnt {
+                if fj == fi {
+                    continue;
+                }
+                for sj in 0..3 {
+                    if faces[fj][sj] == v && faces[fj][(sj + 1) % 3] == u {
+                        found = (fj * 3 + sj) as i32;
+                        break 'search;
+                    }
+                }
+            }
+            adjacency[fi][side] = found;
+            if found < 0 {
+                edges.push(tsl_formats::bwm::PerimeterEdge {
+                    edge: (fi * 3 + side) as u32,
+                    transition: -1,
+                });
+            }
+        }
+    }
+    let perimeters = vec![edges.len() as u32];
+    let mut all_indices: Vec<usize> = (0..f_cnt).collect();
+    let mut aabbs = Vec::with_capacity(f_cnt * 2);
+    let aabb_root = build_3d_aabb_tree(&faces, &vertices, &mut all_indices, &mut aabbs) as u32;
+
+    let wm = tsl_formats::bwm::Walkmesh {
+        mesh_type: tsl_formats::bwm::AREA_MESH,
+        use_positions: [[0.0; 3]; 2],
+        world_use_positions: [[0.0; 3]; 2],
+        position: [0.0; 3],
+        vertices,
+        faces,
+        materials,
+        normals,
+        distances,
+        aabbs,
+        aabb_root,
+        adjacency,
+        edges,
+        perimeters,
+    };
+    walkmesh.rooms.push(tsl_walkmesh::Room {
+        model: tsl_formats::ResRef::new(ROOM_TSF_WING),
+        position: [0.0; 3],
+        walkmesh: Some(wm),
+    });
+}
+
+/// Atmospheric Citadel Station lighting for the `202tel` TSF Back Offices, portal, and Shuttle Hangar.
+pub fn module_lights(module: &str) -> Vec<PhaseALight> {
+    if !module.eq_ignore_ascii_case("202tel") {
+        return Vec::new();
+    }
+    vec![
+        // Subtle cyan TSF clearance beacon at the far-west corridor access bulkhead
+        PhaseALight {
+            position: [TSF_PORTAL_POS[0], TSF_PORTAL_POS[1] - 0.6, TSF_PORTAL_POS[2] + 2.4],
+            colour: [0.34, 0.78, 0.98],
+            radius: 6.5,
+        },
+        // Warm Citadel overhead key light in TSF HQ Back Offices (Officer Korr's Dispatch Desk)
+        PhaseALight {
+            position: [TSF_KORR_POS[0] - 1.2, TSF_KORR_POS[1] - 0.8, TSF_WING_Z + 3.4],
+            colour: [0.96, 0.86, 0.72],
+            radius: 12.0,
+        },
+        // Crisp cyan holographic glow over the central TSF Orbital Operations Terminal
+        PhaseALight {
+            position: [TSF_OPSTERM_POS[0], TSF_OPSTERM_POS[1], TSF_WING_Z + 2.2],
+            colour: [0.28, 0.84, 1.00],
+            radius: 9.5,
+        },
+        // TSF Shuttle Hangar central gantry amber flood
+        PhaseALight {
+            position: [-120.0, 95.0, TSF_WING_Z + 6.8],
+            colour: [1.00, 0.78, 0.48],
+            radius: 18.0,
+        },
+        // North orbital magnetic containment bay cyan wash
+        PhaseALight {
+            position: [-120.0, 105.5, TSF_WING_Z + 4.5],
+            colour: [0.22, 0.76, 1.00],
+            radius: 16.0,
+        },
+    ]
+}
+
+// --- Entity Spawners & Module Hooks -----------------------------------------------------------------
+
+fn resref16(s: &str) -> [u8; 16] {
+    let mut buf = [0u8; 16];
+    let bytes = s.as_bytes();
+    let n = bytes.len().min(16);
+    for (dst, &b) in buf[..n].iter_mut().zip(&bytes[..n]) {
+        *dst = b.to_ascii_lowercase();
+    }
+    buf
+}
+
+fn find_placeable_by_tag(runner: &Runner, tag: &[u8]) -> Option<u32> {
+    let area = runner.server.area.as_ref()?;
+    area.list.iter().find_map(|&oid| match area.get(oid) {
+        Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tag) => Some(oid.0),
+        _ => None,
+    })
+}
+
+fn find_creature_by_tag(runner: &Runner, tag: &[u8]) -> Option<u32> {
+    let area = runner.server.area.as_ref()?;
+    area.list.iter().find_map(|&oid| match area.get(oid) {
+        Some(Thing::Creature(c)) if c.data.object.tag.eq_ignore_ascii_case(tag) => Some(oid.0),
+        _ => None,
+    })
+}
+
+fn spawn_placeable(
+    runner: &mut Runner,
+    tag: &[u8],
+    template: &str,
+    name: &str,
+    appearance: u32,
+    pos: [f32; 3],
+    bearing: f32,
+    usable: bool,
+    on_used: &str,
+    conversation: &str,
+    strip_collision: bool,
+) -> (u32, bool) {
+    if let Some(existing) = find_placeable_by_tag(runner, tag) {
+        // Refresh label/scripts on re-entry (e.g. once PR_TSF_HAIL_DONE flips 0 -> 1!)
+        if let Some(Thing::Placeable(p)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(existing)))
+        {
+            p.loc_name = tsl_world::loc::Loc {
+                strref: u32::MAX,
+                strings: vec![(0, name.as_bytes().to_vec())],
+                fetched: false,
+            };
+            p.useable = u32::from(usable);
+            p.scripts[12] = on_used.as_bytes().to_vec();
+            p.conversation = resref16(conversation);
+        }
+        return (existing, false);
+    }
+    let id = runner.server.ids.allocate(false);
+    let mut p = tsl_world::Placeable::new(id);
+    p.object.tag = tag.to_vec();
+    p.template = resref16(template);
+    p.loc_name = tsl_world::loc::Loc {
+        strref: u32::MAX,
+        strings: vec![(0, name.as_bytes().to_vec())],
+        fetched: false,
+    };
+    p.appearance = appearance;
+    p.object.set_position(pos.map(f32::to_bits), false);
+    p.bearing = bearing.to_bits();
+    let orient = [bearing.cos(), bearing.sin(), 0.0];
+    p.object.set_orientation(orient.map(f32::to_bits));
+    p.faction = FACTION_STANDARD_NEUTRAL;
+    p.object.plot = 1;
+    p.useable = u32::from(usable);
+    p.is_static = u32::from(!usable);
+    p.object.max_hp = 500;
+    p.object.current_hp = 500;
+    for slot in &mut p.scripts {
+        slot.clear();
+    }
+    if !on_used.is_empty() {
+        p.scripts[12] = on_used.as_bytes().to_vec();
+    }
+    p.conversation = resref16(conversation);
+
+    runner.server.module.tags.add(&p.object.tag, id.0);
+    runner
+        .server
+        .made
+        .push((tsl_nwscript::commands::kind::PLACEABLE, id.0));
+    if let Some(area) = runner.server.area.as_mut() {
+        area.objects.insert(id, Thing::Placeable(Box::new(p)));
+        area.add_to_list(id);
+        if strip_collision {
+            area.statics.retain(|s| s.id != id.0);
+            area.walkmeshes.remove(&id);
+        }
+    }
+    (id.0, true)
+}
+
+fn spawn_npc(
+    runner: &mut Runner,
+    tag: &[u8],
+    name: &str,
+    appearance: u16,
+    gender: u8,
+    dlg: &str,
+    pos: [f32; 3],
+    yaw: f32,
+) -> (u32, bool) {
+    if let Some(existing) = find_creature_by_tag(runner, tag) {
+        return (existing, false);
+    }
+    let id = runner.server.ids.allocate(false);
+    let mut cr = tsl_world::Creature::new(id);
+    cr.object.tag = tag.to_vec();
+    cr.stats.first_name = tsl_world::loc::Loc {
+        strref: u32::MAX,
+        strings: vec![(0, name.as_bytes().to_vec())],
+        fetched: false,
+    };
+    cr.stats.appearance_type = appearance;
+    cr.appearance.appearance_type = appearance;
+    cr.stats.gender = gender;
+    cr.stats.faction = FACTION_STANDARD_NEUTRAL;
+    cr.stats.good_evil = 62;
+    cr.stats.base_alignment = 62;
+    cr.stats.race = 6;
+    cr.stats.head = 1;
+    cr.stats.duplicating_head = 0xff;
+    cr.object.plot = 1;
+    cr.object.max_hp = 180;
+    cr.object.current_hp = 180;
+    cr.current_hit_points_read = 180;
+    cr.stats.conversation = resref16(dlg);
+    for slot in &mut cr.scripts {
+        slot.clear();
+    }
+    cr.scripts[7] = b"k_hen_dialogue01".to_vec();
+    cr.object.set_position(pos.map(f32::to_bits), false);
+    let orient = [yaw.cos(), yaw.sin(), 0.0];
+    cr.object.set_orientation(orient.map(f32::to_bits));
+
+    runner.server.module.tags.add(&cr.object.tag, id.0);
+    runner
+        .server
+        .made
+        .push((tsl_nwscript::commands::kind::CREATURE, id.0));
+    runner.server.ai.add(id.0, 0);
+    if let Some(area) = runner.server.area.as_mut() {
+        area.objects.insert(
+            id,
+            Thing::Creature(Box::new(crate::area::Creature {
+                data: cr,
+                pathfind: tsl_walkmesh::Walker::new(id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+        area.add_to_list(id);
+    }
+    (id.0, true)
+}
+
+fn spawn_or_find_comm_speaker(runner: &mut Runner) -> u32 {
+    spawn_placeable(
+        runner,
+        TAG_TSF_COMM_SPEAKER,
+        "plc_comppnl",
+        "Officer Mei-Lin Korr (TSF Orbital Dispatch)",
+        PLC_APP_COMP_PANEL,
+        EBO_COMM_SPEAKER_POS,
+        0.0,
+        false,
+        "",
+        DLG_TSF_HAIL,
+        true,
+    )
+    .0
+}
+
+fn teleport_party_to(runner: &mut Runner, pos: [f32; 3], facing_rad: f32) {
+    let orient = [facing_rad.cos(), facing_rad.sin(), 0.0];
+    let members: Vec<u32> = runner.server.party.creatures.clone();
+    for (idx, cid) in members.into_iter().enumerate() {
+        let offset = match idx {
+            0 => [0.0, 0.0, 0.0],
+            1 => [-1.05, -0.75, 0.0],
+            _ => [1.05, -0.75, 0.0],
+        };
+        let p = [pos[0] + offset[0], pos[1] + offset[1], pos[2]];
+        if let Some(area) = runner.server.area.as_mut() {
+            area.set_position(ObjectId(cid), p.map(f32::to_bits), true);
+            if let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(cid)) {
+                c.data.object.set_orientation(orient.map(f32::to_bits));
+            }
+        }
+        runner.clear_all_actions(cid, false);
+    }
+}
+
+fn queue_conversation(runner: &mut Runner, owner: u32, pc: u32, dlg_resref: &str) {
+    let mut args = vec![
+        Value::Object(pc),
+        Value::String(dlg_resref.to_string()),
+        Value::Int(0),
+        Value::Int(0),
+        Value::Int(0),
+    ];
+    args.extend((0..6).map(|_| Value::String(String::new())));
+    args.extend([Value::Int(0), Value::Int(-1), Value::Int(-1), Value::Int(0)]);
+    let _ = runner.action_call(owner, "ActionStartConversation", &args, None);
+}
+
+/// Registers all dynamic TSF Dispatch dialogues for the current campaign state (reactive to
+/// `TelosSponsor`, `PR_TSF_HAIL_DONE`, `PR_CIT_TSF_OPEN`, `PR_TSF_PATROL_Q`, and signed `PR_REP_*`).
+pub fn register_dialogues(runner: &mut Runner) {
+    ensure_globals(runner);
+    let status = dispatch_status(&runner.server);
+    let d = &mut runner.server.dialogue;
+    d.register_custom_dlg(DLG_TSF_HAIL, build_tsf_hail_dlg(status.sponsor));
+    d.register_custom_dlg(DLG_TSF_PORTAL, build_portal_dlg());
+    d.register_custom_dlg(DLG_TSF_KORR, build_korr_office_dlg(status));
+    d.register_custom_dlg(DLG_TSF_OPSTERM, build_ops_terminal_dlg(status));
+    d.register_custom_dlg(DLG_TSF_HANGAR, build_hangar_terminal_dlg(status));
+    d.register_custom_dlg(DLG_TSF_DECK, build_deck_officer_dlg(status));
+}
+
+/// Ensures all `003ebo` / `202tel` TSF Dispatch hooks, walkmesh room, portal, Back Offices NPCs,
+/// and Hangar terminals are registered and spawned cleanly. 100% idempotent across reloads.
+pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
+    ensure_globals(runner);
+    register_dialogues(runner);
+    let module = active_module_lower(runner);
+    let mut spawned = 0usize;
+
+    if module == "202tel" {
+        if let Some(area) = runner.server.area.as_mut() {
+            append_tsf_back_offices_walkmesh(&mut area.walkmesh);
+        }
+        let open = is_tsf_hangar_unlocked(&runner.server);
+        let portal_label = if open {
+            "TSF HQ Back Offices & Shuttle Hangar"
+        } else {
+            "TSF Service Bulkhead [Sealed - Freight Staging]"
+        };
+        if spawn_placeable(
+            runner,
+            TAG_TSF_PORTAL,
+            TPL_TSF_PORTAL_ARCH,
+            portal_label,
+            PLC_APP_COMP_PANEL,
+            TSF_PORTAL_POS,
+            -FRAC_PI_2,
+            true,
+            S_OBJ_PORTAL_USE,
+            DLG_TSF_PORTAL,
+            false,
+        )
+        .1
+        {
+            spawned += 1;
+        }
+        // Visual architecture shell for the adjoining Back Offices + TSF Shuttle Hangar
+        if spawn_placeable(
+            runner,
+            TAG_TSF_WING_SHELL,
+            TPL_TSF_BACK_OFFICES,
+            "TSF Operations Wing & Shuttle Hangar",
+            PLC_APP_COMP_DARK,
+            TSF_WING_CENTER,
+            0.0,
+            false,
+            "",
+            "",
+            true,
+        )
+        .1
+        {
+            spawned += 1;
+        }
+        // Exit bulkhead back to `202tel01` far-west corridor
+        if spawn_placeable(
+            runner,
+            TAG_TSF_EXIT,
+            "plc_comppnl",
+            "Return to Entertainment 081 Promenade",
+            PLC_APP_COMP_PANEL,
+            TSF_WING_EXIT_POS,
+            FRAC_PI_2,
+            true,
+            S_OBJ_EXIT_USE,
+            "",
+            false,
+        )
+        .1
+        {
+            spawned += 1;
+        }
+        // Central TSF Orbital Operations Terminal
+        if spawn_placeable(
+            runner,
+            TAG_TSF_OPSTERM,
+            "plc_comppnl_b",
+            "TSF Orbital Operations Terminal",
+            PLC_APP_COMP_DARK,
+            TSF_OPSTERM_POS,
+            -FRAC_PI_2,
+            true,
+            S_OBJ_OPS_USE,
+            DLG_TSF_OPSTERM,
+            false,
+        )
+        .1
+        {
+            spawned += 1;
+        }
+        // Hangar Bay Patrol Shuttle Launch Terminal
+        if spawn_placeable(
+            runner,
+            TAG_TSF_HANGAR,
+            "plc_comppnl",
+            "TSF Shuttle Hangar Launch Terminal",
+            PLC_APP_COMP_PANEL,
+            TSF_HANGAR_TERM_POS,
+            -FRAC_PI_2,
+            true,
+            S_OBJ_HGR_USE,
+            DLG_TSF_HANGAR,
+            false,
+        )
+        .1
+        {
+            spawned += 1;
+        }
+        // Officer Mei-Lin Korr at her TSF Orbital Dispatch command desk
+        if spawn_npc(
+            runner,
+            TAG_TSF_KORR,
+            OFFICER_MEILIN_KORR_RIG_SPEC.display_name,
+            OFFICER_MEILIN_KORR_RIG_SPEC.retail_appearance_row,
+            1,
+            DLG_TSF_KORR,
+            TSF_KORR_POS,
+            -2.35, // facing South-West toward the Ops floor entry
+        )
+        .1
+        {
+            spawned += 1;
+        }
+        // TSF Flight Deck Officer in the adjoining Shuttle Hangar
+        if spawn_npc(
+            runner,
+            TAG_TSF_DECK,
+            "TSF Flight Deck Chief",
+            APP_TSF_OFFICER_MAL_02,
+            0,
+            DLG_TSF_DECK,
+            TSF_DECK_OFFICER_POS,
+            -0.78, // facing South-East toward incoming personnel
+        )
+        .1
+        {
+            spawned += 1;
+        }
+    }
+
+    spawned
+}
+
+// --- Custom Object & Dialogue Script Dispatchers ----------------------------------------------------
+
+/// Dispatches `OnUsed` object scripts for `202tel` TSF Back Office & Hangar interactables.
+pub fn run_custom_object_script(runner: &mut Runner, name: &str, object: u32) -> bool {
+    let Some(pc) = exile_pc(runner) else {
+        return false;
+    };
+    match name {
+        S_OBJ_PORTAL_USE => {
+            register_dialogues(runner);
+            queue_conversation(runner, object, pc, DLG_TSF_PORTAL);
+            true
+        }
+        S_OBJ_EXIT_USE => {
+            teleport_party_to(runner, TSF_PROMENADE_RETURN, -FRAC_PI_2);
+            true
+        }
+        S_OBJ_OPS_USE => {
+            register_dialogues(runner);
+            queue_conversation(runner, object, pc, DLG_TSF_OPSTERM);
+            true
+        }
+        S_OBJ_HGR_USE => {
+            register_dialogues(runner);
+            queue_conversation(runner, object, pc, DLG_TSF_HANGAR);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Dispatches custom dialogue conditionals and action scripts (`dialogue::run_vm`).
+pub fn run_custom_dialogue_script(
+    runner: &mut Runner,
+    name: &str,
+    object: u32,
+) -> Option<Option<i32>> {
+    match name {
+        // --- Conditionals ---
+        S_CHK_INT15 => Some(Some(i32::from(speaker_int_score(runner) >= 15))),
+        S_CHK_COMP10 => Some(Some(i32::from(speaker_computer_use(runner) >= 10))),
+        S_CHK_OPEN => Some(Some(i32::from(is_tsf_hangar_unlocked(&runner.server)))),
+        S_CHK_LOCKED => Some(Some(i32::from(!is_tsf_hangar_unlocked(&runner.server)))),
+        S_CHK_P0 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) == 0))),
+        S_CHK_P1 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) == 1))),
+        S_CHK_P2 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) == 2))),
+        S_CHK_P3 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) == 3))),
+        S_CHK_P4 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) >= 4))),
+        S_CHK_HAIL_DS => Some(Some(i32::from(has_dispatch_flag(runner, FLAG_HAIL_DARK)))),
+        S_CHK_HAIL_INT => Some(Some(i32::from(has_dispatch_flag(runner, FLAG_HAIL_INT15)))),
+        S_CHK_HAIL_PURP => Some(Some(i32::from(has_dispatch_flag(runner, FLAG_HAIL_PURPLE)))),
+        S_CHK_NO_CMP_B => Some(Some(i32::from(
+            speaker_computer_use(runner) >= 10 && !has_dispatch_flag(runner, FLAG_OPS_COMP_BONUS),
+        ))),
+
+        // --- Post-Polar Hail Actions ---
+        S_ACT_HAIL_CLR => {
+            mark_hail_cleared(runner);
+            Some(None)
+        }
+        S_ACT_HAIL_INT => {
+            mark_hail_cleared(runner);
+            if set_dispatch_flag_once(runner, FLAG_HAIL_INT15) {
+                award_xp(runner, object, 150);
+                signed_rep_add(runner, GLOBAL_REP_TSF, 2);
+            }
+            Some(None)
+        }
+        S_ACT_HAIL_DS => {
+            mark_hail_cleared(runner);
+            if set_dispatch_flag_once(runner, FLAG_HAIL_DARK) {
+                shift_dark_alignment(runner, object, 4);
+                signed_rep_add(runner, GLOBAL_REP_TSF, -4);
+            }
+            Some(None)
+        }
+        S_ACT_HAIL_PURP => {
+            mark_hail_cleared(runner);
+            if set_dispatch_flag_once(runner, FLAG_HAIL_PURPLE) {
+                award_undivided_alignment(runner, 1);
+            }
+            Some(None)
+        }
+        S_ACT_ASK_CIT => {
+            set_dispatch_flag_once(runner, FLAG_ASKED_CITIZEN);
+            Some(None)
+        }
+        S_ACT_ASK_SPN => {
+            set_dispatch_flag_once(runner, FLAG_ASKED_SPONSOR);
+            Some(None)
+        }
+        S_ACT_HAIL_WARM => {
+            mark_hail_cleared(runner);
+            if set_dispatch_flag_once(runner, FLAG_HAIL_XP_PAID) {
+                award_xp(runner, object, 250);
+                signed_rep_add(runner, GLOBAL_REP_TSF, 3);
+            }
+            Some(None)
+        }
+        S_ACT_HAIL_COLD => {
+            mark_hail_cleared(runner);
+            if set_dispatch_flag_once(runner, FLAG_HAIL_XP_PAID) {
+                award_xp(runner, object, 250);
+            }
+            Some(None)
+        }
+
+        // --- `202tel` Back Offices & Shuttle Hangar Actions ---
+        S_ACT_ENTER_WING => {
+            if is_tsf_hangar_unlocked(&runner.server) {
+                if let Some(area) = runner.server.area.as_mut() {
+                    append_tsf_back_offices_walkmesh(&mut area.walkmesh);
+                }
+                teleport_party_to(runner, TSF_WING_ENTRY_POS, FRAC_PI_2);
+            }
+            Some(None)
+        }
+        S_ACT_EXIT_WING => {
+            teleport_party_to(runner, TSF_PROMENADE_RETURN, -FRAC_PI_2);
+            Some(None)
+        }
+        S_ACT_TOPO_READ => {
+            if set_dispatch_flag_once(runner, FLAG_TOPO_BRIEFED) {
+                award_xp(runner, object, 100);
+            }
+            Some(None)
+        }
+        S_ACT_OPS_CMP => {
+            if set_dispatch_flag_once(runner, FLAG_OPS_COMP_BONUS) {
+                award_xp(runner, object, 200);
+                signed_rep_add(runner, GLOBAL_REP_TSF, 4);
+                signed_rep_add(runner, GLOBAL_REP_EXCH, -3);
+                shift_economy(runner, 2, 2, -2);
+            }
+            Some(None)
+        }
+        S_ACT_PAT1_ACC => {
+            if get_global(runner, GLOBAL_TSF_PATROL_Q) == 0 {
+                set_global(runner, GLOBAL_TSF_PATROL_Q, TsfPatrolStage::Warrant1Active as u8);
+            }
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_ACT_PAT1_FIN => {
+            complete_patrol_warrant(runner, object, 1);
+            Some(None)
+        }
+        S_ACT_PAT2_ACC => {
+            if get_global(runner, GLOBAL_TSF_PATROL_Q) == 2 {
+                set_global(runner, GLOBAL_TSF_PATROL_Q, TsfPatrolStage::Warrant2Active as u8);
+            }
+            register_dialogues(runner);
+            Some(None)
+        }
+        S_ACT_PAT2_FIN => {
+            complete_patrol_warrant(runner, object, 2);
+            Some(None)
+        }
+        S_ACT_LAUNCH_FR => {
+            if is_tsf_hangar_unlocked(&runner.server) {
+                PENDING_CITADEL_TSF_LAUNCH.store(LAUNCH_HANGAR_FREE_ROAM, Ordering::Release);
+            }
+            Some(None)
+        }
+        S_ACT_LAUNCH_P1 => {
+            if is_tsf_hangar_unlocked(&runner.server) {
+                if get_global(runner, GLOBAL_TSF_PATROL_Q) == 0 {
+                    set_global(runner, GLOBAL_TSF_PATROL_Q, TsfPatrolStage::Warrant1Active as u8);
+                }
+                PENDING_CITADEL_TSF_LAUNCH.store(LAUNCH_PATROL_WARRANT_1, Ordering::Release);
+            }
+            Some(None)
+        }
+        S_ACT_LAUNCH_P2 => {
+            if is_tsf_hangar_unlocked(&runner.server) {
+                if get_global(runner, GLOBAL_TSF_PATROL_Q) == 2 {
+                    set_global(runner, GLOBAL_TSF_PATROL_Q, TsfPatrolStage::Warrant2Active as u8);
+                }
+                PENDING_CITADEL_TSF_LAUNCH.store(LAUNCH_PATROL_WARRANT_2, Ordering::Release);
+            }
+            Some(None)
+        }
+        _ => None,
+    }
+}
+
+/// Marks the Post-Polar TSF Orbital Dispatch Hail cleared (`PR_TSF_HAIL_DONE = 1`,
+/// `PR_CIT_TSF_OPEN = 1`) and refreshes `202tel` portal/dialogues if currently loaded.
+pub fn mark_hail_cleared(runner: &mut Runner) {
+    set_global(runner, GLOBAL_TSF_HAIL_DONE, 1);
+    set_global(runner, GLOBAL_CIT_TSF_OPEN, 1);
+    if active_module_lower(runner) == "202tel" {
+        ensure_module_hooks(runner);
+    }
+}
+
+/// Completes a TSF Anti-Smuggling Orbital Patrol Warrant (`warrant == 1` or `2`), callable both
+/// from the TSF Operations Terminal / Officer Korr debrief and by `@citadel-grid` after a live
+/// orbital interdiction sortie. Strictly idempotent!
+pub fn complete_patrol_warrant(runner: &mut Runner, owner: u32, warrant: u8) -> bool {
+    ensure_globals(runner);
+    let cur = get_global(runner, GLOBAL_TSF_PATROL_Q);
+    match warrant {
+        1 if cur == TsfPatrolStage::Warrant1Active as u8 => {
+            set_global(runner, GLOBAL_TSF_PATROL_Q, TsfPatrolStage::Warrant1Done as u8);
+            signed_rep_add(runner, GLOBAL_REP_TSF, 12);
+            signed_rep_add(runner, GLOBAL_REP_EXCH, -8);
+            signed_rep_add(runner, GLOBAL_REP_REPUB, 6);
+            shift_economy(runner, 4, 4, -5);
+            award_credits(runner, owner, 600);
+            award_xp(runner, owner, 450);
+            register_dialogues(runner);
+            true
+        }
+        2 if cur == TsfPatrolStage::Warrant2Active as u8 => {
+            set_global(runner, GLOBAL_TSF_PATROL_Q, TsfPatrolStage::Warrant2Done as u8);
+            signed_rep_add(runner, GLOBAL_REP_TSF, 15);
+            signed_rep_add(runner, GLOBAL_REP_EXCH, -10);
+            signed_rep_add(runner, GLOBAL_REP_REPUB, 8);
+            shift_economy(runner, 6, 5, -7);
+            award_credits(runner, owner, 1000);
+            award_xp(runner, owner, 650);
+            register_dialogues(runner);
+            true
+        }
+        _ => false,
+    }
+}
+
+// --- Pure-ASCII KOTOR II Dialogue Construction Helpers ----------------------------------------------
+
+fn res(name: &str) -> Res {
+    if name.is_empty() {
+        [0; 16]
+    } else {
+        res_from_text(name.as_bytes())
+    }
+}
+
+fn loc_text(text: &str) -> Option<LocText> {
+    Some(LocText {
+        strref: u32::MAX,
+        strings: vec![(0, text.as_bytes().to_vec())],
+    })
+}
+
+fn default_camera() -> Camera {
+    Camera {
+        listener: Vec::new(),
+        angle: 0,
+        id: -1,
+        cam_height: 0,
+        target_height: 0,
+        animation: 0,
+        fov: (-1.0f32).to_bits(),
+        video_effect: -1,
+    }
+}
+
+fn rlink(index: u32) -> Link {
+    Link {
+        active: [0; 16],
+        index,
+        params: [0; 5],
+        active2: [0; 16],
+        params2: [0; 5],
+        not: 0,
+        not2: 0,
+        logic: 0,
+        param_str: Vec::new(),
+        param_str2: Vec::new(),
+        display_inactive: Some(false),
+    }
+}
+
+fn clink(index: u32, active: &str) -> Link {
+    Link {
+        active: res(active),
+        ..rlink(index)
+    }
+}
+
+fn entry_node(text: &str, script: &str, replies: Vec<Link>) -> Node {
+    let link_count = replies.len() as u32;
+    Node {
+        speaker: Vec::new(),
+        text: loc_text(text),
+        script: res(script),
+        params: [0; 5],
+        script2: [0; 16],
+        params2: [0; 5],
+        param_str: Vec::new(),
+        param_str2: Vec::new(),
+        unskippable: 0,
+        wait_flags: 0,
+        delay: 0,
+        delay_source: 0,
+        no_vo: 1,
+        sound: [0; 16],
+        quest: Vec::new(),
+        quest_entry: 0,
+        plot_index: -1,
+        plot_xp: 0,
+        fade_type: 0,
+        fade_color: [0; 3],
+        fade_length: 0,
+        fade_delay: 0,
+        sound_exists: 0,
+        alien_race: 0,
+        emotion: 4,
+        facial_anim: 0,
+        anims: Vec::new(),
+        camera: default_camera(),
+        links: replies,
+        link_count,
+        source: 0,
+    }
+}
+
+fn reply_node(text: &str, script: &str, entries: Vec<Link>) -> Node {
+    let link_count = entries.len() as u32;
+    Node {
+        speaker: Vec::new(),
+        text: loc_text(text),
+        script: res(script),
+        params: [0; 5],
+        script2: [0; 16],
+        params2: [0; 5],
+        param_str: Vec::new(),
+        param_str2: Vec::new(),
+        unskippable: 0,
+        wait_flags: 0,
+        delay: 0,
+        delay_source: 0,
+        no_vo: 1,
+        sound: [0; 16],
+        quest: Vec::new(),
+        quest_entry: 0,
+        plot_index: -1,
+        plot_xp: 0,
+        fade_type: 0,
+        fade_color: [0; 3],
+        fade_length: 0,
+        fade_delay: 0,
+        sound_exists: 0,
+        alien_race: 0,
+        emotion: 4,
+        facial_anim: 0,
+        anims: Vec::new(),
+        camera: default_camera(),
+        links: entries,
+        link_count,
+        source: 0,
+    }
+}
+
+fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg {
+    let cycle = angle_cycle(&[0; 16]);
+    Dlg {
+        ok: true,
+        stage: Stage::Done,
+        links_loaded: true,
+        camera_model: [0; 16],
+        end_conversation: [0; 16],
+        end_abort: [0; 16],
+        skippable: 1,
+        conversation_type: 0,
+        computer_type: 0,
+        ambient_track: [0; 16],
+        unequip_items: 0,
+        unequip_head_item: 0,
+        animated_cut: 0,
+        old_hit_check: 0,
+        alien_race_owner: 0,
+        delay_entry: 0,
+        entry_count: entries.len() as u32,
+        entries,
+        entries_allocated: true,
+        reply_count: replies.len() as u32,
+        replies,
+        replies_allocated: true,
+        starting_count: starting.len() as u32,
+        starting,
+        starting_allocated: true,
+        stunts: Vec::new(),
+        stunt_count: 0,
+        angle_cycle: cycle,
+        second_cycle: cycle,
+    }
+}
+
+// --- 1. Post-Polar *Ebon Hawk* Orbital Dispatch Hail (`pr_tsf_hail`) --------------------------------
+
+/// Builds Officer Mei-Lin Korr's Post-Polar *Ebon Hawk* stolen-vessel orbital transponder hail
+/// (`pr_tsf_hail`), dynamically reactive to whether the Exile backed Chodo Habat or Jana Lorso.
+pub fn build_tsf_hail_dlg(sponsor: TelosSponsor) -> Dlg {
+    let leader = sponsor.leader_name();
+    let owner_phrase = sponsor.shuttle_owner_phrase();
+    let sponsor_aside = match sponsor {
+        TelosSponsor::Ithorians => {
+            "Habat's aides are probably still composing a three-paragraph blessing for the docking terminal"
+        }
+        TelosSponsor::Czerka => {
+            "Lorso's legal office never misses a chance to remind someone whose credits pay for the fuel"
+        }
+    };
+
+    let hub_links = vec![rlink(5), rlink(6), rlink(7), rlink(8), rlink(9)];
+
+    let e1_text = format!(
+        "[A brief rhythm of console keystrokes, followed by a clean release chime] Well. That explains why a stolen transponder just climbed off the polar cap at full burn instead of limping toward Nar Shaddaa. Officer Mei-Lin Korr, Citadel Orbital Dispatch. I'm stripping the stolen-vessel lock and marking your vessel cleared to depart. Oh -- and while I have your comm open, {leader} already filed a standing surface-charter clearance under your code. You're authorized to use {owner_phrase} docking-bay shuttles down to the surface freely whenever you dock back at 126."
+    );
+    let e2_text = format!(
+        "[A quiet, sharp laugh over the carrier wave] Perceptive. Yes -- your impound biometrics matched three seconds after you cleared the ionosphere. Citadel regs still require a logged verbal challenge before I can purge Warrant 126-B off Lieutenant Grenn's board. Officer Mei-Lin Korr, Orbital Dispatch. Stolen-vessel flag stripped; I am marking your vessel cleared to depart. And since you pay attention to how paperwork moves around this ring: {leader} already registered a standing surface-charter authorization under your ID. You're cleared to use {owner_phrase} docking-bay shuttles to go to the surface freely."
+    );
+    let e3_text = format!(
+        "[Her voice stays steady, wholly unbothered by the threat] Save the posturing for the Exchange, pilot -- I keep forty orbital lanes from colliding and I don't trade threats over open telemetry. Officer Mei-Lin Korr, Orbital Dispatch. Your impound biometrics verify, so I'm stripping the stolen-vessel lock and marking your vessel cleared to depart. For what it's worth, {leader} also filed a standing surface-charter clearance under your name. {owner_phrase} docking-bay shuttles in Module 126 are open to you whenever you come back around."
+    );
+    let e4_text = format!(
+        "[A measured pause, then an understated exhale] Spoken like someone who's tired of stations deciding where they're allowed to stand. Officer Mei-Lin Korr, Citadel Orbital Dispatch. I'm purging Warrant 126-B and marking your vessel cleared to depart. Before you jump, though -- {leader} already logged a standing surface-charter authorization under your code. Next time you dock at Module 126, you're cleared to take {owner_phrase} docking-bay shuttles down to the surface freely."
+    );
+    let e6_text = format!(
+        "Oh, you will next time you dock -- {sponsor_aside}. It's just rare to see capable sentients cleared for the surface, and surface-charter clearances route straight through TSF Traffic Control the second they're signed. Figured you'd rather know while your engines are warm."
+    );
+
+    let entries = vec![
+        // E0: Flagged stolen vessel hitting Citadel orbital sensor/transponder range
+        entry_node(
+            "[Static breaks across the Ebon Hawk's comm array, sharpening into a crisp, composed voice] Unidentified freighter ascending from Telos polar vector -- hold course. Citadel Orbital Control has your hull transponder flagged under TSF Impound Warrant 126-B: stolen vessel, last logged departing Docking Module 126 without clearance. Identify yourself before I scramble patrol cutters.",
+            "",
+            vec![
+                rlink(0),
+                rlink(1),
+                clink(2, S_CHK_INT15),
+                rlink(3),
+                rlink(4),
+            ],
+        ),
+        // E1: Standard recovery reply -> clears flag + reveals reactive Chodo Habat / Jana Lorso shuttle authorization
+        entry_node(&e1_text, S_ACT_HAIL_CLR, hub_links.clone()),
+        // E2: High-INT [Intelligence 15] reply -> respectful candor + clears flag + sponsor authorization
+        entry_node(&e2_text, S_ACT_HAIL_INT, hub_links.clone()),
+        // E3: Brutal/Judgmental Dark Side reply -> calm steel + clears flag + sponsor authorization
+        entry_node(&e3_text, S_ACT_HAIL_DS, hub_links.clone()),
+        // E4: Undivided (Purple) reply -> sharp recognition + clears flag + sponsor authorization
+        entry_node(&e4_text, S_ACT_HAIL_PURP, hub_links.clone()),
+        // E5: Reply to "Why is the TSF informing me about the decisions of its citizens?"
+        entry_node(
+            "Because nothing drops through Telos's atmospheric shield grid without crossing my console first. Private bargains belong to citizens; descent vectors, transponder unlocks, and docking-bay flight plans belong to TSF Traffic Control. The minute a sponsor authorizes a shuttle voucher, it hits orbital dispatch before the fuel clamps are even off. I'm just saving you a wasted argument with customs.",
+            S_ACT_ASK_CIT,
+            vec![rlink(6), rlink(7), rlink(8), rlink(9)],
+        ),
+        // E6: Reply to "Why didn't I hear this from Chodo Habat / Jana Lorso directly?"
+        entry_node(&e6_text, S_ACT_ASK_SPN, vec![rlink(5), rlink(7), rlink(8), rlink(9)]),
+        // E7: Lore bridge to 202tel TSF HQ Back Offices & Shuttle Hangar
+        entry_node(
+            "Entertainment Module 081 -- right behind Lieutenant Grenn's front desk, down the west service corridor past the stacked freight crates. Entertainment 081 is the only module on Citadel Station with bidirectional transit links to both Residential 082 and Docking 126, so our orbital ops wing and patrol shuttle hangar sit straight behind the precinct. Now that your transponder is clean, I've struck those crates off the security hold. Stop by the Back Offices next time you dock -- we've got smuggling corridors that could use capable hands.",
+            "",
+            vec![rlink(5), rlink(6), rlink(8), rlink(9)],
+        ),
+        // E8: Warm departure close -> sets PR_TSF_HAIL_DONE=1, PR_CIT_TSF_OPEN=1, +250 XP, +3 PR_REP_TSF
+        entry_node(
+            "Transponder green, departure corridor clear. Keep your nose clean out there -- and if you want patrol work or shuttle hangar clearance, my desk is past the west service corridor in Entertainment 081. Citadel Dispatch out.",
+            S_ACT_HAIL_WARM,
+            vec![],
+        ),
+        // E9: Curt departure close -> sets PR_TSF_HAIL_DONE=1, PR_CIT_TSF_OPEN=1, +250 XP
+        entry_node(
+            "Vector is all yours. Warrant purged; our west service passage in Entertainment 081 is logged open to your ID if you decide TSF patrol bounties spend as well as anyone else's. Citadel Dispatch out.",
+            S_ACT_HAIL_COLD,
+            vec![],
+        ),
+    ];
+
+    let ask_sponsor_reply = format!("Why didn't I hear this from {leader} directly?");
+
+    let replies = vec![
+        // R0: Standard recovery report
+        reply_node(
+            "This is the Ebon Hawk's rightful owner. I tracked the ship down to the Restoration Zone and recovered it in the polar region.",
+            "",
+            vec![rlink(1)],
+        ),
+        // R1: Dry pragmatic recovery report
+        reply_node(
+            "Call off your cutters, Control. Whoever stole my ship out of Docking 126 ran out of luck in the polar wastes. I'm taking it back.",
+            "",
+            vec![rlink(1)],
+        ),
+        // R2: High-INT [Intelligence 15] analytical deduction
+        reply_node(
+            "[Intelligence 15] If you picked up my transponder off the polar cap, you already cross-checked the biometric lock against Citadel impound records. You knew who was flying before you hailed me.",
+            "",
+            vec![rlink(2)],
+        ),
+        // R3: Brutal / Judgmental Dark Side reaction
+        reply_node(
+            "[Dark Side] Scramble your cutters if you feel like drafting condolence notices. TSF lost my ship inside its own docking bay; I settled the debt without your permission.",
+            "",
+            vec![rlink(3)],
+        ),
+        // R4: Undivided / Purple conviction reaction
+        reply_node(
+            "[Undivided] Your warrant belonged to a version of events that is already over. People took this vessel thinking they owned my path, and I reclaimed it. Clear the flag or try to hold me -- either way, I leave this orbit.",
+            "",
+            vec![rlink(4)],
+        ),
+        // R5: Required Exile Inquiry #1
+        reply_node(
+            "Why is the TSF informing me about the decisions of its citizens?",
+            "",
+            vec![rlink(5)],
+        ),
+        // R6: Required Exile Inquiry #2 (reactive to Chodo Habat / Jana Lorso)
+        reply_node(&ask_sponsor_reply, "", vec![rlink(6)]),
+        // R7: Lore inquiry unlocking knowledge of 202tel Back Offices & Hangar
+        reply_node(
+            "Where are you hailing from? I didn't see an Orbital Control deck inside Lieutenant Grenn's precinct.",
+            "",
+            vec![rlink(7)],
+        ),
+        // R8: Warm sign-off
+        reply_node(
+            "Understood, Officer Korr. Thanks for clearing the transponder -- I'll stop by Entertainment 081 when I'm back on Citadel.",
+            "",
+            vec![rlink(8)],
+        ),
+        // R9: Curt / guarded sign-off
+        reply_node(
+            "Logged. Keep your patrol cutters clear of my departure vector.",
+            "",
+            vec![rlink(9)],
+        ),
+    ];
+
+    wrap_dlg(vec![rlink(0)], entries, replies)
+}
+
+// --- 2. `202tel` Far-West Corridor Access Portal (`pr_tsf_portal`) ----------------------------------
+
+pub fn build_portal_dlg() -> Dlg {
+    let entries = vec![
+        // E0: Unlocked (PR_TSF_HAIL_DONE >= 1 / PR_CIT_TSF_OPEN >= 1)
+        entry_node(
+            "[TSF Service Bulkhead -- Clearance Green] The freight staging crates that sealed Entertainment 081's far-west service passage have been cleared aside on Officer Mei-Lin Korr's dispatch order. Beyond the security arch lie the TSF Headquarters Back Offices and the adjoining TSF Orbital Patrol Shuttle Hangar.",
+            "",
+            vec![rlink(0), rlink(1)],
+        ),
+        // E1: Sealed before Post-Polar orbital hail
+        entry_node(
+            "[TSF Service Bulkhead -- Restricted Freight Staging] Heavy cargo crates and a TSF orbital-security bulkhead seal this west corridor behind Lieutenant Grenn's precinct. A diagnostic plaque reads: 'RESTRICTED -- TSF ORBITAL OPERATIONS & SHUTTLE HANGAR. CLEARANCE DENIED: ACTIVE IMPOUND / TRANSPONDER HOLD.'",
+            "",
+            vec![rlink(2)],
+        ),
+    ];
+    let replies = vec![
+        reply_node(
+            "[Enter TSF HQ Back Offices & Shuttle Hangar]",
+            S_ACT_ENTER_WING,
+            vec![],
+        ),
+        reply_node("[Stay in Entertainment Module 081]", "", vec![]),
+        reply_node("[Step back from the sealed crates]", "", vec![]),
+    ];
+    wrap_dlg(
+        vec![clink(0, S_CHK_OPEN), clink(1, S_CHK_LOCKED)],
+        entries,
+        replies,
+    )
+}
+
+// --- 3. Officer Mei-Lin Korr In-Person Back Office Dialogue (`pr_tsf_korr`) -------------------------
+
+pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
+    let leader = status.sponsor.leader_name();
+    let bay = status.sponsor.docking_bay_label();
+
+    let e0_text = format!(
+        "Look who finally walked past the staging crates. Welcome to the quiet half of TSF Headquarters -- Officer Mei-Lin Korr, live and without carrier static. Your transponder's still clean, and {leader}'s standing surface shuttle pass at {bay} is logged green. What brings you behind the curtain?"
+    );
+    let e1_dark = format!(
+        "You made it past the crates without threatening a single customs droid -- I'm impressed. Officer Mei-Lin Korr. Your transponder is clean and {leader}'s shuttle voucher at {bay} is still active. If you're here for patrol bounties rather than picking fights with traffic control, talk."
+    );
+    let e11_int = format!(
+        "Look who finally walked past the staging crates -- the one who caught my biometric cross-check before I even finished the hail. Welcome to the quiet half of TSF Headquarters. Officer Mei-Lin Korr, live and without carrier static. Your transponder's green, and {leader}'s standing shuttle pass at {bay} is logged on the board. What brings you behind the curtain?"
+    );
+    let e12_purp = format!(
+        "Look who finally walked past the staging crates -- still refusing to let any station decide where you stand. Officer Mei-Lin Korr, live and without carrier static. Your transponder is clean and {leader}'s standing shuttle clearance at {bay} is still green. What brings you into the Back Offices?"
+    );
+
+    let main_links = vec![
+        rlink(0),
+        clink(1, S_CHK_P0),
+        clink(2, S_CHK_P1),
+        clink(3, S_CHK_P2),
+        clink(4, S_CHK_P3),
+        clink(5, S_CHK_P4),
+        rlink(6),
+        rlink(7),
+    ];
+
+    let entries = vec![
+        // E0: Standard greeting
+        entry_node(&e0_text, "", main_links.clone()),
+        // E1: Alternate greeting if Exile took Brutal Dark Side threat during the hail
+        entry_node(&e1_dark, "", main_links.clone()),
+        // E2: Canon Citadel Station urban/transit hub explanation (082 <-> 081 <-> 126)
+        entry_node(
+            "Pure geometry. Look at how Citadel Station's rapid-transit ring actually runs: Residential Module 082 only connects to Entertainment Module 081 -- you cannot ride straight from Residential to the docks. Entertainment 081 is the station's sole bidirectional transfer hub, linking straight into Residential 082 on one arc and Docking Module 126 on the other. Putting TSF Headquarters and our patrol shuttle hangar right behind 081 cuts response time to every deck and docking lane in half. Grenn runs the public precinct out front; we run orbital traffic and rapid-scramble cutters back here.",
+            S_ACT_TOPO_READ,
+            vec![rlink(6), rlink(7)],
+        ),
+        // E3: Patrol Warrant #1 briefing
+        entry_node(
+            "Good timing. Exchange courier skiffs have been ghosting commercial ore barges along the Docking 126 to Entertainment 081 orbital corridor -- cutting transponders inside the sensor shadow of the transfer pylons. I need a sharp pilot to run Warrant One: sweep the 126-to-081 corridor, log or disable the ghost runners, and report back here or file telemetry through the Operations Terminal. Pays six hundred Republic credits and buys you real weight with TSF command.",
+            "",
+            vec![rlink(8), rlink(9)],
+        ),
+        // E4: Warrant #1 accepted confirmation
+        entry_node(
+            "Warrant One logged on your ID. Our Orbital Operations Terminal right across the deck has the transponder drift vectors, and the Shuttle Hangar through the north blast arch is cleared for your launch whenever you're ready.",
+            S_ACT_PAT1_ACC,
+            vec![rlink(7)],
+        ),
+        // E5: Warrant #1 completion debrief
+        entry_node(
+            "Telemetry verified -- clean work. Two Exchange runners grounded and three commercial barges docked without losing a crate. Six hundred credits transferred, and I'm bumping your standing on Lieutenant Grenn's and Republic Logistics' rosters. Come back when you're ready for the outer-ring warrant.",
+            S_ACT_PAT1_FIN,
+            vec![rlink(7)],
+        ),
+        // E6: Patrol Warrant #2 briefing
+        entry_node(
+            "The Exchange didn't take kindly to losing the inner lane. Now they're running spoofed Republic diplomatic transponders outside the main ring -- trying to slip heavy contraband past Citadel customs before the Restoration cargo ships arrive. Warrant Two authorizes full interdiction along the outer orbital grid. A thousand credits on clearance, and it will put real teeth into TSF's hold on the station.",
+            "",
+            vec![rlink(10), rlink(9)],
+        ),
+        // E7: Warrant #2 accepted confirmation
+        entry_node(
+            "Warrant Two is live. Watch your corners around the outer trade pylons -- those skiffs fly stripped-down engines and they won't surrender for a polite hail. Hangar Bay is open whenever you're strapped in.",
+            S_ACT_PAT2_ACC,
+            vec![rlink(7)],
+        ),
+        // E8: Warrant #2 completion debrief
+        entry_node(
+            "Every spoofed transponder just went dark across the outer arc. That's the cleanest orbital grid Citadel has seen since the Mandalorian Wars ended. One thousand credits wired to your account, and Citadel Security owes you one. Whenever you fly out of this hangar, TSF lanes are yours.",
+            S_ACT_PAT2_FIN,
+            vec![rlink(7)],
+        ),
+        // E9: All patrol warrants complete status
+        entry_node(
+            "The main smuggling lanes are running clean thanks to you. The Shuttle Hangar north of here stays open to your transponder -- fly free-roam patrols anytime or check the Operations Terminal for station traffic feeds.",
+            "",
+            vec![rlink(7)],
+        ),
+        // E10: Shuttle Hangar overview
+        entry_node(
+            "Through the north pressurized arch. We keep three patrol craft fueled on deck -- including our Aegis-IV interceptor cutter. Once you're flying your own orbital craft around the Citadel grid, you can dock and scramble directly through Entertainment 081 without touching the public transit cars.",
+            "",
+            vec![rlink(7)],
+        ),
+        // E11: Alternate greeting if Exile caught biometric cross-check ([Intelligence 15])
+        entry_node(&e11_int, "", main_links.clone()),
+        // E12: Alternate greeting if Exile took Undivided (Purple) stance during the hail
+        entry_node(&e12_purp, "", main_links),
+    ];
+
+    let replies = vec![
+        // R0: Transit hub lore question
+        reply_node(
+            "Why did TSF bury its headquarters and shuttle hangar inside Entertainment Module 081 instead of Docking 126?",
+            "",
+            vec![rlink(2)],
+        ),
+        // R1: Warrant #1 offer (stage 0)
+        reply_node(
+            "You mentioned anti-smuggling orbital patrol work. What's on the board?",
+            "",
+            vec![rlink(3)],
+        ),
+        // R2: Warrant #1 report complete (stage 1)
+        reply_node(
+            "[Debrief Warrant #1] I've cleared the ghost-transponder Exchange couriers along the 126-to-081 lane.",
+            "",
+            vec![rlink(5)],
+        ),
+        // R3: Warrant #2 offer (stage 2)
+        reply_node(
+            "Any heavier orbital interdiction warrants ready for assignment?",
+            "",
+            vec![rlink(6)],
+        ),
+        // R4: Warrant #2 report complete (stage 3)
+        reply_node(
+            "[Debrief Warrant #2] The outer-ring contraband runners using spoofed transponders have been neutralized.",
+            "",
+            vec![rlink(8)],
+        ),
+        // R5: All done status (stage 4)
+        reply_node("How are Citadel's orbital patrol lanes holding up?", "", vec![rlink(9)]),
+        // R6: Ask about the Shuttle Hangar
+        reply_node("Tell me about the TSF Shuttle Hangar beyond that north bulkhead.", "", vec![rlink(10)]),
+        // R7: Leave
+        reply_node("I'll leave you to the sensor board, Officer Korr.", "", vec![]),
+        // R8: Accept Warrant #1
+        reply_node("Assign Warrant One to my transponder. I'll sweep the corridor.", "", vec![rlink(4)]),
+        // R9: Decline for now
+        reply_node("Not right now -- I'll check the board later.", "", vec![]),
+        // R10: Accept Warrant #2
+        reply_node("Log Warrant Two under my callsign. I'll break their outer-ring run.", "", vec![rlink(7)]),
+    ];
+
+    wrap_dlg(
+        vec![
+            clink(1, S_CHK_HAIL_DS),
+            clink(11, S_CHK_HAIL_INT),
+            clink(12, S_CHK_HAIL_PURP),
+            rlink(0),
+        ],
+        entries,
+        replies,
+    )
+}
+
+// --- 4. TSF Orbital Operations Terminal (`pr_tsf_opsterm`) ------------------------------------------
+
+pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
+    let patrol_label = match status.patrol_stage {
+        TsfPatrolStage::None => "NONE ASSIGNED (Warrant #1 Available)",
+        TsfPatrolStage::Warrant1Active => "ACTIVE -- Warrant #1: 126-to-081 Ghost Transponder Sweep",
+        TsfPatrolStage::Warrant1Done => "CLEARED -- Warrant #1 Complete (Warrant #2 Available)",
+        TsfPatrolStage::Warrant2Active => "ACTIVE -- Warrant #2: Outer-Ring Blockade Interdiction",
+        TsfPatrolStage::Warrant2Done => "ALL PRIORITY WARRANTS CLEARED -- Sector Green",
+    };
+
+    let e0_text = format!(
+        "[TSF ORBITAL OPERATIONS TERMINAL -- ENTERTAINMENT MODULE 081] Transponder ID: EBON HAWK [CLEARED -- WARRANT 126-B PURGED]. Surface Charter: {} ({}). TSF Standing: {:+} | Exchange Standing: {:+}. Active Patrol Status: {}.",
+        status.sponsor.leader_name(),
+        status.sponsor.docking_bay_label(),
+        status.tsf_rep,
+        status.exch_rep,
+        patrol_label,
+    );
+
+    let entries = vec![
+        // E0: Main menu
+        entry_node(
+            &e0_text,
+            "",
+            vec![
+                rlink(0),
+                clink(1, S_CHK_NO_CMP_B),
+                clink(2, S_CHK_P0),
+                clink(3, S_CHK_P1),
+                clink(4, S_CHK_P2),
+                clink(5, S_CHK_P3),
+                rlink(6),
+                rlink(7),
+            ],
+        ),
+        // E1: Citadel Station Transit Hub & Scramble Doctrine readout
+        entry_node(
+            "[CITADEL STATION RAPID-TRANSIT TOPOLOGY -- TSF SCRAMBLE DOCTRINE] Ring Layout: [Residential Module 082 (203tel/204tel)] <--> [Entertainment Module 081 (202tel -- TSF HQ & SHUTTLE HANGAR)] <--> [Docking Module 126 (201tel)]. Residential 082 maintains ZERO direct public transit to Docking 126; every civilian transfer routes through Entertainment 081. Positioning TSF Orbital Operations and the rapid-scramble Shuttle Hangar behind Module 081 provides symmetric two-way response to both inner residential security and outer docking interdiction.",
+            S_ACT_TOPO_READ,
+            vec![rlink(7)],
+        ),
+        // E2: [Computer Use 10] Smuggling corridor triangulation bonus
+        entry_node(
+            "[COMPUTER USE SUCCESS -- SENSOR GRID RECALIBRATED] Cross-correlating freight manifest timestamps between Docking 126 and Entertainment 081 exposes three recurring transponder-drop blind spots behind the outer transfer pylons. Automated TSF beacon alerts uploaded to Officer Korr's board (+200 XP, +4 TSF Standing, -3 Exchange Standing).",
+            S_ACT_OPS_CMP,
+            vec![rlink(7)],
+        ),
+        // E3: Accept Warrant #1 via terminal
+        entry_node(
+            "[PATROL DISPATCH] Warrant #1 (Docking-126 Ghost Transponder Sweep) assigned to your flight credentials. Proceed north into the TSF Shuttle Hangar to launch orbital interdiction, or report telemetry here once complete.",
+            S_ACT_PAT1_ACC,
+            vec![rlink(7)],
+        ),
+        // E4: Upload Warrant #1 telemetry
+        entry_node(
+            "[TELEMETRY VERIFIED] Warrant #1 exchange-runner signatures confirmed disabled. TSF bounty (600 credits) disbursed and Republic orbital stability updated.",
+            S_ACT_PAT1_FIN,
+            vec![rlink(7)],
+        ),
+        // E5: Accept Warrant #2 via terminal
+        entry_node(
+            "[PATROL DISPATCH] Warrant #2 (Outer-Ring Blockade Interdiction) assigned to your flight credentials. Hangar Bay clearance is active for immediate orbital scramble.",
+            S_ACT_PAT2_ACC,
+            vec![rlink(7)],
+        ),
+        // E6: Upload Warrant #2 telemetry
+        entry_node(
+            "[TELEMETRY VERIFIED] Warrant #2 spoofed diplomatic transponders neutralized across the outer Citadel ring. TSF bounty (1,000 credits) disbursed.",
+            S_ACT_PAT2_FIN,
+            vec![rlink(7)],
+        ),
+        // E7: Orbital Grid & Hangar Link status
+        entry_node(
+            "[TSF ORBITAL GRID INTERFACE] Entertainment 081 Shuttle Hangar Gate: OPEN (PR_CIT_TSF_OPEN = 1). Patrol berths 1-3 green for rapid scramble across the Citadel Orbital Grid (Residential 082, Entertainment 081, Docking 126, and outer orbital modules). Use the Shuttle Hangar Launch Terminal north of this bay to queue immediate flight departure.",
+            "",
+            vec![rlink(7)],
+        ),
+    ];
+
+    let replies = vec![
+        reply_node(
+            "[Review Citadel Station Transit Topology & TSF Scramble Doctrine]",
+            "",
+            vec![rlink(1)],
+        ),
+        reply_node(
+            "[Computer Use 10] Cross-correlate orbital transponder logs to expose Exchange blind spots.",
+            "",
+            vec![rlink(2)],
+        ),
+        reply_node(
+            "[Accept Patrol Warrant #1] Docking-126 Ghost Transponder Sweep (600 cr)",
+            "",
+            vec![rlink(3)],
+        ),
+        reply_node(
+            "[Upload Warrant #1 Patrol Telemetry] Claim 600 cr TSF bounty",
+            "",
+            vec![rlink(4)],
+        ),
+        reply_node(
+            "[Accept Patrol Warrant #2] Outer-Ring Blockade Interdiction (1,000 cr)",
+            "",
+            vec![rlink(5)],
+        ),
+        reply_node(
+            "[Upload Warrant #2 Patrol Telemetry] Claim 1,000 cr TSF bounty",
+            "",
+            vec![rlink(6)],
+        ),
+        reply_node(
+            "[Inspect TSF Shuttle Hangar & Citadel Orbital Grid Link Status]",
+            "",
+            vec![rlink(7)],
+        ),
+        reply_node("[Log out of TSF Orbital Operations Terminal]", "", vec![]),
+    ];
+
+    wrap_dlg(vec![rlink(0)], entries, replies)
+}
+
+// --- 5. TSF Shuttle Hangar Launch Terminal (`pr_tsf_hangar`) ----------------------------------------
+
+pub fn build_hangar_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
+    let e0_text = format!(
+        "[TSF SHUTTLE HANGAR BAY -- ENTERTAINMENT MODULE 081] Containment field: NOMINAL. TSF Standing: {:+} | Surface Charter: {}. Docked craft: (1) TSF Aegis-IV Patrol Cutter [Berth Center -- Scramble Ready], (2) TSF Rapid-Response Shuttle 'Citadel-Two' [West Pad], (3) TSF Rapid-Response Shuttle 'Citadel-Three' [East Pad]. Orbital launch corridors to Docking 126, Residential 082, and the Outer Citadel Grid are green.",
+        status.tsf_rep,
+        status.sponsor.docking_bay_label(),
+    );
+    let entries = vec![
+        entry_node(
+            &e0_text,
+            "",
+            vec![
+                rlink(0),
+                clink(1, S_CHK_P1),
+                clink(2, S_CHK_P3),
+                rlink(3),
+            ],
+        ),
+        entry_node(
+            "[LAUNCH QUEUED -- CITADEL ORBITAL GRID] Entertainment 081 TSF Shuttle Hangar departure vector locked. Magnetic containment field cycling for orbital free-roam egress.",
+            S_ACT_LAUNCH_FR,
+            vec![],
+        ),
+        entry_node(
+            "[SCRAMBLE QUEUED -- WARRANT #1 INTERDICTION] Patrol Cutter flight path locked onto the Docking 126 to Entertainment 081 smuggling corridor. Launch beacon transmitted to Citadel Orbital Control.",
+            S_ACT_LAUNCH_P1,
+            vec![],
+        ),
+        entry_node(
+            "[SCRAMBLE QUEUED -- WARRANT #2 INTERDICTION] Patrol Cutter flight path locked onto the outer Citadel orbital ring. Weapons hot; launch beacon transmitted to Citadel Orbital Control.",
+            S_ACT_LAUNCH_P2,
+            vec![],
+        ),
+    ];
+
+    let replies = vec![
+        reply_node(
+            "[Queue Orbital Departure] Enter Citadel Local Orbital Grid (Free Roam)",
+            "",
+            vec![rlink(1)],
+        ),
+        reply_node(
+            "[Scramble Patrol Cutter -- Warrant #1] Sweep 126-to-081 Ghost Transponders",
+            "",
+            vec![rlink(2)],
+        ),
+        reply_node(
+            "[Scramble Patrol Cutter -- Warrant #2] Interdict Outer-Ring Smugglers",
+            "",
+            vec![rlink(3)],
+        ),
+        reply_node("[Step away from Hangar Launch Terminal]", "", vec![]),
+    ];
+
+    wrap_dlg(vec![rlink(0)], entries, replies)
+}
+
+// --- 6. TSF Flight Deck Officer Ambient Briefing (`pr_tsf_deck`) ------------------------------------
+
+pub fn build_deck_officer_dlg(status: TsfDispatchStatus) -> Dlg {
+    let rep_comment = if status.tsf_rep >= 15 {
+        "Word travels fast on a small flight deck -- Officer Korr says you fly cleaner than half our reservists. Cutters are topped off whenever you need a launch."
+    } else if status.tsf_rep <= -10 {
+        "Officer Korr signed your hangar clearance, so I won't touch your pass. Just don't ding the paint on my Aegis-IV."
+    } else {
+        "Watch the yellow deck lines -- containment field runs hot when we're turning shuttles between Entertainment 081 and Docking 126."
+    };
+
+    let entries = vec![
+        entry_node(rep_comment, "", vec![rlink(0), rlink(1)]),
+        entry_node(
+            "Three rapid-response berths right behind the busiest transit hub on Citadel Station. Residential 082 funnels straight through 081, Docking 126 links straight back to 081, and from this bay a patrol cutter hits either module's approach lane in forty seconds flat. Exchange runners hate this hangar more than Grenn's holding cells.",
+            "",
+            vec![rlink(1)],
+        ),
+    ];
+
+    let replies = vec![
+        reply_node("Impressive hangar to hide behind an entertainment promenade.", "", vec![rlink(1)]),
+        reply_node("Carry on, Officer.", "", vec![]),
+    ];
+
+    wrap_dlg(vec![rlink(0)], entries, replies)
+}
+
+// --- Unit Tests -------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use tsl_nwscript::nss::Definitions;
+
+    fn make_runner(module_name: &str, int_score: u8, comp_rank: u8) -> Runner {
+        let mut server = Server::blank_for_test();
+        server.module.name = module_name.to_string();
+        server.module.entry_area = module_name.to_string();
+        let area_id = server.ids.allocate(false);
+        let mut area = crate::server::SimArea::new(
+            tsl_world::Area::new(area_id),
+            tsl_walkmesh::test_mesh::two_rooms(),
+        );
+        let pc_id = server.ids.allocate(false);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.object.tag = b"exile_pc".to_vec();
+        pc.stats.is_pc = 1;
+        pc.player_created = 1;
+        pc.party_member = 1;
+        pc.stats.good_evil = 50;
+        pc.stats.abilities = [12, 12, 12, int_score, 12, 12];
+        pc.stats.rules.skill_ranks = vec![comp_rank as i8, 0, 0, 0, 0, 0, 0, 0];
+        pc.gold = 500;
+        area.objects.insert(
+            pc_id,
+            Thing::Creature(Box::new(crate::area::Creature {
+                data: pc,
+                pathfind: tsl_walkmesh::Walker::new(pc_id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+        area.add_to_list(pc_id);
+        server.party.creatures.push(pc_id.0);
+        server.party.controlled = Some(pc_id.0);
+        server.area = Some(area);
+        Runner::new(server, Definitions::parse("").unwrap())
+    }
+
+    fn retail_game_dir() -> Option<PathBuf> {
+        let env_dir = std::env::var_os("TSL_GAME_DIR").map(PathBuf::from);
+        let candidates = [
+            env_dir,
+            Some(PathBuf::from(
+                r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+            )),
+            Some(PathBuf::from(
+                r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
+            )),
+        ];
+        candidates
+            .into_iter()
+            .flatten()
+            .find(|p| p.join("chitin.key").exists())
+    }
+
+    fn assert_dlg_valid_ascii(name: &str, dlg: &Dlg) {
+        assert!(name.len() <= 16 && name.is_ascii() && name == name.to_ascii_lowercase());
+        assert!(dlg.ok && dlg.stage == Stage::Done);
+        assert!(!dlg.starting.is_empty(), "{name}: missing starting links");
+        for l in &dlg.starting {
+            assert!((l.index as usize) < dlg.entries.len(), "{name}: broken starting link");
+        }
+        for (i, n) in dlg.entries.iter().enumerate() {
+            let txt = std::str::from_utf8(&n.text.as_ref().unwrap().strings[0].1).unwrap();
+            assert!(txt.is_ascii(), "{name} E{i} non-ASCII: {txt}");
+            assert!(!txt.is_empty(), "{name} E{i} empty text");
+            for l in &n.links {
+                assert!(
+                    (l.index as usize) < dlg.replies.len(),
+                    "{name} E{i} broken reply link {}",
+                    l.index
+                );
+            }
+        }
+        for (i, n) in dlg.replies.iter().enumerate() {
+            let txt = std::str::from_utf8(&n.text.as_ref().unwrap().strings[0].1).unwrap();
+            assert!(txt.is_ascii(), "{name} R{i} non-ASCII: {txt}");
+            assert!(!txt.is_empty(), "{name} R{i} empty text");
+            for l in &n.links {
+                assert!(
+                    (l.index as usize) < dlg.entries.len(),
+                    "{name} R{i} broken entry link {}",
+                    l.index
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn globals_resrefs_scripts_and_all_dialogues_meet_odyssey_and_ascii_invariants() {
+        for g in [
+            GLOBAL_TSF_HAIL_DONE,
+            GLOBAL_CIT_TSF_OPEN,
+            GLOBAL_TSF_PATROL_Q,
+            GLOBAL_TSF_DISPATCH_F,
+            GLOBAL_REP_TSF,
+            GLOBAL_REP_EXCH,
+            GLOBAL_REP_ITHOR,
+            GLOBAL_REP_CZERKA,
+            GLOBAL_REP_REPUB,
+        ] {
+            assert!(g.len() <= 21 && g.is_ascii(), "global > 21 bytes: {g}");
+        }
+        for resref in [
+            TPL_TSF_BACK_OFFICES,
+            TPL_TSF_PORTAL_ARCH,
+            ROOM_TSF_WING,
+            DLG_TSF_HAIL,
+            DLG_TSF_PORTAL,
+            DLG_TSF_KORR,
+            DLG_TSF_OPSTERM,
+            DLG_TSF_HANGAR,
+            DLG_TSF_DECK,
+            S_OBJ_PORTAL_USE,
+            S_OBJ_EXIT_USE,
+            S_OBJ_OPS_USE,
+            S_OBJ_HGR_USE,
+            S_CHK_INT15,
+            S_CHK_COMP10,
+            S_CHK_OPEN,
+            S_CHK_LOCKED,
+            S_CHK_P0,
+            S_CHK_P1,
+            S_CHK_P2,
+            S_CHK_P3,
+            S_CHK_P4,
+            S_CHK_HAIL_DS,
+            S_CHK_HAIL_INT,
+            S_CHK_HAIL_PURP,
+            S_CHK_NO_CMP_B,
+            S_ACT_HAIL_CLR,
+            S_ACT_HAIL_INT,
+            S_ACT_HAIL_DS,
+            S_ACT_HAIL_PURP,
+            S_ACT_ASK_CIT,
+            S_ACT_ASK_SPN,
+            S_ACT_HAIL_WARM,
+            S_ACT_HAIL_COLD,
+            S_ACT_ENTER_WING,
+            S_ACT_EXIT_WING,
+            S_ACT_TOPO_READ,
+            S_ACT_PAT1_ACC,
+            S_ACT_PAT1_FIN,
+            S_ACT_PAT2_ACC,
+            S_ACT_PAT2_FIN,
+            S_ACT_OPS_CMP,
+            S_ACT_LAUNCH_P1,
+            S_ACT_LAUNCH_P2,
+            S_ACT_LAUNCH_FR,
+        ] {
+            assert!(
+                resref.len() <= 16 && resref.is_ascii() && resref == resref.to_ascii_lowercase(),
+                "invalid resref/script: {resref}"
+            );
+        }
+        for tag in [
+            TAG_TSF_COMM_SPEAKER,
+            TAG_TSF_PORTAL,
+            TAG_TSF_WING_SHELL,
+            TAG_TSF_EXIT,
+            TAG_TSF_KORR,
+            TAG_TSF_DECK,
+            TAG_TSF_OPSTERM,
+            TAG_TSF_HANGAR,
+        ] {
+            let s = std::str::from_utf8(tag).unwrap();
+            assert!(s.len() <= 16 && s.is_ascii() && s == s.to_ascii_lowercase());
+        }
+
+        // Verify PR_Human_v1 character spec bounds
+        assert_eq!(OFFICER_MEILIN_KORR_RIG_SPEC.rig_standard, "PR_Human_v1");
+        assert!(OFFICER_MEILIN_KORR_RIG_SPEC.max_body_tris <= 11_000);
+        assert!(OFFICER_MEILIN_KORR_RIG_SPEC.max_head_tris <= 4_500);
+        assert_eq!(OFFICER_MEILIN_KORR_RIG_SPEC.max_influences_per_vertex, 4);
+        assert!((OFFICER_MEILIN_KORR_RIG_SPEC.headhook_z_m - 1.450).abs() < 1e-4);
+
+        // Verify every dialogue variant (Ithorians vs Czerka, open vs locked, all patrol stages)
+        for sponsor in [TelosSponsor::Ithorians, TelosSponsor::Czerka] {
+            let hail = build_tsf_hail_dlg(sponsor);
+            assert_dlg_valid_ascii(DLG_TSF_HAIL, &hail);
+
+            // Verify required Exile inquiries and reactive sponsor naming!
+            let replies_text: Vec<String> = hail
+                .replies
+                .iter()
+                .map(|r| String::from_utf8_lossy(&r.text.as_ref().unwrap().strings[0].1).into_owned())
+                .collect();
+            assert!(
+                replies_text
+                    .iter()
+                    .any(|t| t == "Why is the TSF informing me about the decisions of its citizens?"),
+                "missing required citizen-decision inquiry"
+            );
+            let expected_sponsor_q = format!(
+                "Why didn't I hear this from {} directly?",
+                sponsor.leader_name()
+            );
+            assert!(
+                replies_text.iter().any(|t| t == &expected_sponsor_q),
+                "missing reactive sponsor inquiry: {expected_sponsor_q}"
+            );
+            assert!(replies_text.iter().any(|t| t.contains("[Intelligence 15]")));
+            assert!(replies_text.iter().any(|t| t.contains("[Dark Side]")));
+            assert!(replies_text.iter().any(|t| t.contains("[Undivided]")));
+
+            // Verify her candid reply contains the required surface-charter Traffic Control line!
+            let e6 = String::from_utf8_lossy(&hail.entries[6].text.as_ref().unwrap().strings[0].1);
+            assert!(e6.contains("Oh, you will next time you dock"));
+            assert!(e6.contains("surface-charter clearances route straight through TSF Traffic Control"));
+
+            for stage in [
+                TsfPatrolStage::None,
+                TsfPatrolStage::Warrant1Active,
+                TsfPatrolStage::Warrant1Done,
+                TsfPatrolStage::Warrant2Active,
+                TsfPatrolStage::Warrant2Done,
+            ] {
+                let st = TsfDispatchStatus {
+                    hail_done: true,
+                    tsf_hangar_open: true,
+                    sponsor,
+                    patrol_stage: stage,
+                    tsf_rep: 12,
+                    exch_rep: -8,
+                    repub_rep: 6,
+                };
+                assert_dlg_valid_ascii(DLG_TSF_KORR, &build_korr_office_dlg(st));
+                assert_dlg_valid_ascii(DLG_TSF_OPSTERM, &build_ops_terminal_dlg(st));
+                assert_dlg_valid_ascii(DLG_TSF_HANGAR, &build_hangar_terminal_dlg(st));
+                assert_dlg_valid_ascii(DLG_TSF_DECK, &build_deck_officer_dlg(st));
+            }
+        }
+        assert_dlg_valid_ascii(DLG_TSF_PORTAL, &build_portal_dlg());
+        assert!(!module_lights("202tel").is_empty());
+        assert!(module_lights("003ebo").is_empty());
+    }
+
+    #[test]
+    fn signed_i8_reputation_encoding_clamps_and_roundtrips_cleanly() {
+        let mut r = make_runner("202tel", 12, 0);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), 0);
+        assert_eq!(signed_rep_add(&mut r, GLOBAL_REP_TSF, -45), -45);
+        assert_eq!(get_global(&r, GLOBAL_REP_TSF), (-45i8) as u8);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), -45);
+        assert_eq!(signed_rep_add(&mut r, GLOBAL_REP_TSF, -90), -100);
+        assert_eq!(signed_rep_add(&mut r, GLOBAL_REP_TSF, 120), 20);
+        assert_eq!(signed_rep_add(&mut r, GLOBAL_REP_TSF, 120), 100);
+    }
+
+    #[test]
+    fn post_polar_trigger_gating_and_sponsor_detection_follow_retail_globals() {
+        let mut r = make_runner("003ebo", 16, 12);
+        // Pre-Telos 003ebo must NOT trigger
+        set_global(&mut r, RETAIL_EBO_BG, 0);
+        assert!(!should_trigger_tsf_hail(&r.server));
+        set_global(&mut r, RETAIL_EBO_BG, 8);
+        assert!(!should_trigger_tsf_hail(&r.server));
+
+        // Freed party on 262tel + space background 8 -> triggers!
+        set_global(&mut r, RETAIL_CNPC_FREED, 1);
+        assert!(should_trigger_tsf_hail(&r.server));
+
+        // Explicit 262TEL_Escape_Telos == 1 -> triggers!
+        set_global(&mut r, RETAIL_CNPC_FREED, 0);
+        set_global(&mut r, RETAIL_ESCAPE_TELOS, 1);
+        assert!(should_trigger_tsf_hail(&r.server));
+
+        // Endgame Atris return must NOT re-trigger
+        set_global(&mut r, RETAIL_ATRIS_END, 1);
+        assert!(!should_trigger_tsf_hail(&r.server));
+        set_global(&mut r, RETAIL_ATRIS_END, 0);
+
+        // Non-003ebo module must NOT trigger
+        r.server.module.name = "202tel".to_string();
+        assert!(!should_trigger_tsf_hail(&r.server));
+        r.server.module.name = "003ebo".to_string();
+
+        // Sponsor detection: 200TEL_Control == 1 (Ithorians) vs 2 (Czerka) + supporting globals
+        set_global(&mut r, RETAIL_TEL_CONTROL, 1);
+        assert_eq!(detect_telos_sponsor(&r.server), TelosSponsor::Ithorians);
+        set_global(&mut r, RETAIL_TEL_CONTROL, 2);
+        assert_eq!(detect_telos_sponsor(&r.server), TelosSponsor::Czerka);
+        set_global(&mut r, RETAIL_TEL_CONTROL, 0);
+        set_global(&mut r, RETAIL_CZERKA_EXCH, 23);
+        assert_eq!(detect_telos_sponsor(&r.server), TelosSponsor::Czerka);
+        set_global(&mut r, RETAIL_CZERKA_EXCH, 0);
+        set_global(&mut r, RETAIL_HABAT, 12);
+        assert_eq!(detect_telos_sponsor(&r.server), TelosSponsor::Ithorians);
+
+        // Trigger hail -> marks cleared -> will NOT fire a second time
+        assert!(poll_tsf_orbital_hail(&mut r));
+        assert!(r.server.dialogue.custom_dlgs.contains_key(DLG_TSF_HAIL));
+        run_custom_dialogue_script(&mut r, S_ACT_HAIL_WARM, 0);
+        assert_eq!(get_global(&r, GLOBAL_TSF_HAIL_DONE), 1);
+        assert_eq!(get_global(&r, GLOBAL_CIT_TSF_OPEN), 1);
+        assert!(is_tsf_hangar_unlocked(&r.server));
+        assert!(!should_trigger_tsf_hail(&r.server));
+    }
+
+    #[test]
+    fn hail_high_int_dark_side_and_purple_reactions_are_idempotent_and_use_signed_i8_rep() {
+        // 1. High-INT [Intelligence 15] path
+        let mut r_int = make_runner("003ebo", 15, 4);
+        assert_eq!(run_custom_dialogue_script(&mut r_int, S_CHK_INT15, 0), Some(Some(1)));
+        let r_low = make_runner("003ebo", 14, 4);
+        let mut r_low = r_low;
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_CHK_INT15, 0), Some(Some(0)));
+
+        let xp0 = r_int.creature_of(exile_pc(&r_int).unwrap()).unwrap().data.stats.experience;
+        run_custom_dialogue_script(&mut r_int, S_ACT_HAIL_INT, 0);
+        run_custom_dialogue_script(&mut r_int, S_ACT_HAIL_INT, 0); // idempotent!
+        let xp1 = r_int.creature_of(exile_pc(&r_int).unwrap()).unwrap().data.stats.experience;
+        assert_eq!(xp1, xp0 + 150);
+        assert_eq!(signed_rep_get(&r_int.server, GLOBAL_REP_TSF), 2);
+        assert_eq!(get_global(&r_int, GLOBAL_TSF_HAIL_DONE), 1);
+        assert_eq!(get_global(&r_int, GLOBAL_CIT_TSF_OPEN), 1);
+
+        // 2. Brutal / Judgmental Dark Side path -> negative signed i8 PR_REP_TSF (-4 == 0xFC u8)
+        let mut r_ds = make_runner("003ebo", 12, 4);
+        run_custom_dialogue_script(&mut r_ds, S_ACT_HAIL_DS, 0);
+        run_custom_dialogue_script(&mut r_ds, S_ACT_HAIL_DS, 0); // idempotent!
+        assert_eq!(signed_rep_get(&r_ds.server, GLOBAL_REP_TSF), -4);
+        assert_eq!(get_global(&r_ds, GLOBAL_REP_TSF), (-4i8) as u8);
+        assert!(r_ds.creature_of(exile_pc(&r_ds).unwrap()).unwrap().data.stats.good_evil < 50);
+
+        // 3. Undivided (Purple) path -> awards PR_UNDIVIDED_PTS + SUMMARY_EVENT_UNDIVIDED (6)
+        let mut r_p = make_runner("003ebo", 12, 4);
+        let ge0 = r_p.creature_of(exile_pc(&r_p).unwrap()).unwrap().data.stats.good_evil;
+        run_custom_dialogue_script(&mut r_p, S_ACT_HAIL_PURP, 0);
+        run_custom_dialogue_script(&mut r_p, S_ACT_HAIL_PURP, 0); // idempotent!
+        assert_eq!(get_global(&r_p, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 1);
+        assert_eq!(r_p.creature_of(exile_pc(&r_p).unwrap()).unwrap().data.stats.good_evil, ge0);
+        assert!(r_p.server.summary_events.iter().any(|&(k, _)| k == 6));
+    }
+
+    #[test]
+    fn back_offices_patrol_warrants_launch_queue_and_walkmesh_work_end_to_end() {
+        let mut r = make_runner("202tel", 14, 12);
+        let added = ensure_module_hooks(&mut r);
+        assert!(added >= 7, "expected portal, shell, exit, 2 terminals, 2 NPCs");
+        assert_eq!(ensure_module_hooks(&mut r), 0, "second ensure must be idempotent");
+
+        // Portal is locked until hail clears
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_LOCKED, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_OPEN, 0), Some(Some(0)));
+
+        // Clear hail -> unlocks 202tel Back Offices & Shuttle Hangar
+        mark_hail_cleared(&mut r);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_OPEN, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_ACT_ENTER_WING, 0);
+        let pc = exile_pc(&r).unwrap();
+        let pos = r.creature_of(pc).unwrap().data.object.position.map(f32::from_bits);
+        assert!((pos[0] - TSF_WING_ENTRY_POS[0]).abs() < 0.01);
+        assert!((pos[1] - TSF_WING_ENTRY_POS[1]).abs() < 0.01);
+
+        // Verify contiguous 3-zone walkmesh inside Back Offices, Vestibule, and Shuttle Hangar!
+        {
+            let wm = &r.server.area.as_ref().unwrap().walkmesh;
+            for pt in [
+                TSF_WING_ENTRY_POS,
+                TSF_WING_EXIT_POS,
+                TSF_KORR_POS,
+                TSF_OPSTERM_POS,
+                [-120.0, 83.0, TSF_WING_Z], // Vestibule center
+                TSF_HANGAR_TERM_POS,
+                TSF_DECK_OFFICER_POS,
+                [-120.0, 96.0, TSF_WING_Z], // Hangar center pad
+                [-130.0, 104.0, TSF_WING_Z], // Hangar NW corner
+                [-110.0, 104.0, TSF_WING_Z], // Hangar NE corner
+            ] {
+                let probe = [pt[0], pt[1], pt[2] + 0.3];
+                assert!(
+                    wm.position_walkable(probe).unwrap_or(false),
+                    "TSF wing point {pt:?} must be walkable"
+                );
+                let (hz, _) = wm.compute_height(probe, true, None).unwrap();
+                assert!((hz - TSF_WING_Z).abs() < 0.02);
+            }
+            // Outside vestibule side walls must NOT be walkable
+            assert!(!wm.position_walkable([-126.0, 83.0, TSF_WING_Z + 0.3]).unwrap_or(false));
+            assert!(!wm.position_walkable([-114.0, 83.0, TSF_WING_Z + 0.3]).unwrap_or(false));
+        }
+
+        // Computer Use 10 Ops Terminal bonus + Patrol Warrants #1 & #2 + Signed i8 Rep + Economy
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_NO_CMP_B, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_ACT_OPS_CMP, 0);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_NO_CMP_B, 0), Some(Some(0)));
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), 4);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_EXCH), -3);
+
+        run_custom_dialogue_script(&mut r, S_ACT_PAT1_ACC, 0);
+        assert_eq!(get_global(&r, GLOBAL_TSF_PATROL_Q), 1);
+        run_custom_dialogue_script(&mut r, S_ACT_LAUNCH_P1, 0);
+        assert_eq!(take_pending_tsf_patrol_launch(), Some(LAUNCH_PATROL_WARRANT_1));
+        assert_eq!(take_pending_tsf_patrol_launch(), None);
+
+        run_custom_dialogue_script(&mut r, S_ACT_PAT1_FIN, 0);
+        assert_eq!(get_global(&r, GLOBAL_TSF_PATROL_Q), 2);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), 16);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_EXCH), -11);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_REPUB), 6);
+
+        run_custom_dialogue_script(&mut r, S_ACT_PAT2_ACC, 0);
+        run_custom_dialogue_script(&mut r, S_ACT_PAT2_FIN, 0);
+        assert_eq!(get_global(&r, GLOBAL_TSF_PATROL_Q), 4);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), 31);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_EXCH), -21);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_REPUB), 14);
+
+        // Exit returns party cleanly back to 202tel01 promenade
+        assert!(run_custom_object_script(&mut r, S_OBJ_EXIT_USE, 0));
+        let back = r.creature_of(pc).unwrap().data.object.position.map(f32::from_bits);
+        assert!((back[0] - TSF_PROMENADE_RETURN[0]).abs() < 0.01);
+        assert!((back[1] - TSF_PROMENADE_RETURN[1]).abs() < 0.01);
+    }
+
+    #[test]
+    fn live_202tel_walkmesh_verifies_portal_return_and_wing_zero_collision() {
+        let Some(game) = retail_game_dir() else {
+            return;
+        };
+        let defs = crate::script::definitions(&game).expect("nwscript defs");
+        let server = Server::load_module(&game, "202tel").expect("load 202tel");
+        let mut r = Runner::new(server, defs);
+        ensure_module_hooks(&mut r);
+
+        let wm = &r.server.area.as_ref().unwrap().walkmesh;
+        // 1. Both portal and return points sit flush on retail `202tel01` far-west corridor walkmesh!
+        for (label, pt) in [
+            ("TSF_PORTAL_POS", TSF_PORTAL_POS),
+            ("TSF_PROMENADE_RETURN", TSF_PROMENADE_RETURN),
+        ] {
+            let probe = [pt[0], pt[1], pt[2] + 0.3];
+            assert!(
+                wm.position_walkable(probe).unwrap_or(false),
+                "{label} {pt:?} must be walkable on live 202tel"
+            );
+            let (wz, _) = wm.compute_height(probe, true, None).unwrap();
+            assert!(
+                (pt[2] - wz).abs() < 0.05,
+                "{label} Z mismatch: expected {:.4}, got {:.4}",
+                pt[2],
+                wz
+            );
+        }
+
+        // 2. Verify geometric clearance from retail WP_guard_12, d_Station, Bench2, and Inspector Varek!
+        let dist2d = |a: [f32; 3], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        assert!(dist2d(TSF_PORTAL_POS, [-39.44, -33.79]) > 2.5, "clear of WP_guard_12");
+        assert!(dist2d(TSF_PORTAL_POS, [-30.28, -36.00]) > 6.5, "clear of d_Station");
+        assert!(dist2d(TSF_PORTAL_POS, [-24.00, -15.00]) > 20.0, "clear of Inspector Varek");
+
+        // 3. Verify appended `pr_tsf_wing` room walkmesh queries succeed inside live `202tel`!
+        for pt in [
+            TSF_WING_ENTRY_POS,
+            TSF_KORR_POS,
+            TSF_OPSTERM_POS,
+            [-120.0, 83.0, TSF_WING_Z],
+            TSF_HANGAR_TERM_POS,
+            TSF_DECK_OFFICER_POS,
+            [-120.0, 96.0, TSF_WING_Z],
+        ] {
+            let probe = [pt[0], pt[1], pt[2] + 0.3];
+            assert!(
+                wm.position_walkable(probe).unwrap_or(false),
+                "live 202tel wing point {pt:?} must be walkable"
+            );
+            let (wz, _) = wm.compute_height(probe, true, None).unwrap();
+            assert!((wz - TSF_WING_Z).abs() < 0.02);
+        }
+    }
+}
