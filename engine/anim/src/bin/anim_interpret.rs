@@ -28,7 +28,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
-use tsl_anim::catalog::ClipMeta;
+use tsl_anim::catalog::{ClipMeta, is_stagger_clip};
 use tsl_anim::cloth::{ClothChainKind, RobeClothSim};
 use tsl_anim::event::{AnimEventToken, CancelKind, is_stance_loop_clip};
 use tsl_anim::pose::{AnimPose, ClipBinding};
@@ -112,6 +112,7 @@ enum ClipKind {
     Stance,
     Locomotion,
     Evade,
+    HitReact,
     ForceCast,
     UnarmedAttack,
     LightsaberAttack,
@@ -123,6 +124,7 @@ impl ClipKind {
             Self::Stance => "stance",
             Self::Locomotion => "locomotion",
             Self::Evade => "evade",
+            Self::HitReact => "hit_react",
             Self::ForceCast => "force",
             Self::UnarmedAttack => "unarmed",
             Self::LightsaberAttack => "lightsaber",
@@ -688,6 +690,14 @@ fn classify_clip(name: &str, meta: &ClipMeta) -> ClipKind {
     }
     if lower.starts_with("rk_evade") {
         return ClipKind::Evade;
+    }
+    if is_stagger_clip(&lower)
+        || meta
+            .events
+            .iter()
+            .any(|e| matches!(e.token, AnimEventToken::EchoStaggerOn))
+    {
+        return ClipKind::HitReact;
     }
     if lower.starts_with("rk_force") {
         return ClipKind::ForceCast;
@@ -1366,7 +1376,7 @@ fn analyze_continuity(
 
     // Brick-wall clamp01 signature: abrupt > 75% velocity cliff over one 30fps step
     // OR huge isolated jerk spike (> 12000 m/s^3 AND > 6x median strike jerk).
-    let brick_wall_jerk_spike = kind.is_attack()
+    let brick_wall_jerk_spike = (kind.is_attack() || kind == ClipKind::HitReact)
         && (max_drop_ratio > 0.75 || (strike_peak_jerk > 12000.0 && strike_peak_jerk > median_jerk.max(250.0) * 6.0));
     let _ = max_consec_stall;
 
@@ -1602,7 +1612,7 @@ fn audit_live_cloth(
         min_floor_clearance_m = 0.0;
     }
 
-    let shelf_flagged = kind.is_grounded_loop() && max_rear_shelf_deg >= 16.0;
+    let shelf_flagged = (kind.is_grounded_loop() || kind == ClipKind::HitReact) && max_rear_shelf_deg >= 16.0;
     let leg_clip_flagged = min_leg_clearance_m < -0.015;
     let floor_clip_flagged = min_floor_clearance_m < 0.015;
 
@@ -2603,6 +2613,8 @@ fn print_human_report(
                 "{:>2.0}/{:>2.0}/{:>2.0}/{:>2.0}%",
                 r.timing.anticipation_pct, r.timing.active_pct, r.timing.follow_through_pct, r.timing.recovery_pct
             )
+        } else if r.kind == ClipKind::HitReact {
+            "   hit-react   ".to_string()
         } else {
             "   loop/idle   ".to_string()
         };

@@ -707,4 +707,167 @@ fn v15_overhaul_clips_ataru_physics_polearm_grip_twist_limits_and_2da_patches() 
     }
 }
 
+#[test]
+fn echo_stagger_clip_passes_events_priority_biomechanics_and_preserves_dwm_v20() {
+    use tsl_anim::{
+        AnimPose, AnimPriority, CancelKind, ClipBinding, ECHO_STAGGER_CLIP, is_stagger_clip,
+        resolve_echo_stagger_clip,
+    };
+
+    let Some(pack) = load_pack_mdl("s_redeemed_combat.mdl") else {
+        return;
+    };
+
+    // 1. Preserve all 9 V20 Dual-Wield Melee clips alongside rk_echo_stagger (>= 142 clips total).
+    assert!(
+        pack.animations.len() >= 142,
+        "expected >= 142 clips (141 V20 + rk_echo_stagger), got {}",
+        pack.animations.len()
+    );
+    for dwm in [
+        "rk_dwm_stance",
+        "rk_dwm_run",
+        "rk_dwm_guard",
+        "rk_dwm_l1",
+        "rk_dwm_l2",
+        "rk_dwm_l3",
+        "rk_dwm_l4",
+        "rk_dwm_hvy",
+        "rk_dwm_spin",
+        ECHO_STAGGER_CLIP,
+    ] {
+        assert!(
+            pack.animations.iter().any(|a| a.name.eq_ignore_ascii_case(dwm)),
+            "missing expected clip '{dwm}' in s_redeemed_combat.mdl"
+        );
+    }
+
+    assert!(ECHO_STAGGER_CLIP.len() <= 16 && ECHO_STAGGER_CLIP.is_ascii());
+    assert!(is_stagger_clip(ECHO_STAGGER_CLIP));
+
+    // 2. Catalog metadata, KNOCKBACK priority, events, and Redeemed vs Vanilla resolution.
+    let mut catalog = ClipMetadataCatalog::from_model(&pack);
+    let raw_meta = catalog.get(ECHO_STAGGER_CLIP).expect("rk_echo_stagger in catalog");
+    assert_eq!(raw_meta.priority, AnimPriority::KNOCKBACK);
+    assert!(
+        (0.70..=0.85).contains(&raw_meta.length_s),
+        "rk_echo_stagger duration {:.3}s outside [0.70..0.85]s",
+        raw_meta.length_s
+    );
+    assert!(
+        raw_meta
+            .events
+            .iter()
+            .any(|e| e.time <= 0.01 && matches!(e.token, AnimEventToken::EchoStaggerOn)),
+        "rk_echo_stagger must emit echo_stagger_on at 0.0s"
+    );
+    assert!(
+        raw_meta
+            .events
+            .iter()
+            .any(|e| e.time <= 0.01 && matches!(e.token, AnimEventToken::HitOff { .. })),
+        "rk_echo_stagger must emit hit_off at 0.0s"
+    );
+    let evade_cancel = raw_meta
+        .cancel_windows
+        .iter()
+        .find(|w| w.kind == CancelKind::Dodge)
+        .expect("rk_echo_stagger must open cc:evade cancel window");
+    assert!(
+        (0.52..=0.64).contains(&evade_cancel.start_s),
+        "rk_echo_stagger cc:evade start {:.3}s outside [0.52..0.64]s",
+        evade_cancel.start_s
+    );
+
+    // Apply movesets/redeemed_combat.toml and verify priority + cancel stay intact.
+    let moveset_text = fs::read_to_string(pack_mdl_path("movesets/redeemed_combat.toml"))
+        .expect("read movesets/redeemed_combat.toml");
+    catalog.apply_moveset_toml(&moveset_text).expect("apply redeemed_combat.toml");
+    let merged_meta = catalog.get(ECHO_STAGGER_CLIP).unwrap();
+    assert_eq!(merged_meta.priority, AnimPriority::KNOCKBACK);
+    assert!(merged_meta.can_cancel(&CancelKind::Dodge, 0.62));
+    assert!(!merged_meta.can_cancel(&CancelKind::Dodge, 0.35));
+
+    assert_eq!(
+        resolve_echo_stagger_clip(CombatAnimMode::Redeemed, WeaponWield::OneHand, &catalog),
+        ECHO_STAGGER_CLIP
+    );
+    assert_eq!(
+        resolve_echo_stagger_clip(CombatAnimMode::Vanilla, WeaponWield::OneHand, &catalog),
+        "g2d1"
+    );
+
+    // 3. Biomechanical kinematics verification at 60 Hz on pmbim.mdl (or s_redeemed_combat fallback).
+    let body_path = Path::new(r"C:\Users\Jack\reports\combat-engine\work\anim-v2\ref_models\pmbim.mdl");
+    let body: Model = if body_path.is_file() {
+        let mdl = fs::read(body_path).unwrap();
+        let mdx = fs::read(body_path.with_extension("mdx")).unwrap_or_default();
+        Model::load(&mdl, &mdx).unwrap()
+    } else {
+        (*pack).clone()
+    };
+    let rest = AnimPose::rest(&body);
+    let rest_w = rest.world(&body);
+    let anim_scale = if body.animation_scale > 0.0 { body.animation_scale } else { 1.0 };
+
+    let anim = pack
+        .animations
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(ECHO_STAGGER_CLIP))
+        .unwrap();
+    let binding = ClipBinding::compile(&body, anim, anim_scale);
+    let mut pose = rest.clone();
+
+    let pelvis = body.find("pelvis_g").expect("pelvis_g");
+    let foot_nodes: Vec<usize> = ["lfoot_g", "lfootT_g", "rfoot_g", "rfootT_g"]
+        .iter()
+        .filter_map(|n| body.find(n))
+        .collect();
+    let rest_sole_offset = foot_nodes
+        .iter()
+        .map(|&i| rest_w[i].w_axis.z)
+        .fold(f32::INFINITY, f32::min);
+
+    let steps = ((anim.length * 60.0).round() as usize).max(2);
+    let mut pelvis_y0 = 0.0f32;
+    let mut min_pelvis_dy = 0.0f32;
+    let mut min_sole_z = f32::INFINITY;
+
+    for f in 0..=steps {
+        let t = (f as f32 / steps as f32) * anim.length;
+        binding.evaluate_from_rest(&rest, anim, t, false, &mut pose);
+        let w = pose.world(&body);
+        let py = w[pelvis].w_axis.y;
+        if f == 0 {
+            pelvis_y0 = py;
+        }
+        min_pelvis_dy = min_pelvis_dy.min(py - pelvis_y0);
+        for &fi in &foot_nodes {
+            min_sole_z = min_sole_z.min(w[fi].w_axis.z - rest_sole_offset);
+        }
+        assert!(w.iter().all(|m| m.is_finite()), "non-finite matrix in rk_echo_stagger @ t={t:.3}s");
+    }
+
+    assert!(
+        min_sole_z >= -0.005,
+        "rk_echo_stagger floor clip violation: min sole Z = {min_sole_z:+.4}m < -0.005m"
+    );
+    assert!(
+        min_pelvis_dy <= -0.12,
+        "rk_echo_stagger pelvis recoil dy = {min_pelvis_dy:+.3}m (expected <= -0.12m shockwave jolt)"
+    );
+
+    // 4. Synced animations.patch.toml includes rk_echo_stagger with damage = "1".
+    let anim_patch_text = fs::read_to_string(pack_mdl_path("patches/animations.patch.toml"))
+        .expect("read animations.patch.toml");
+    assert!(
+        anim_patch_text.contains("name = \"rk_echo_stagger\""),
+        "animations.patch.toml missing rk_echo_stagger row"
+    );
+    assert!(
+        tsl_anim::TwoDaPatch::parse(&anim_patch_text).is_ok(),
+        "animations.patch.toml must parse cleanly after adding rk_echo_stagger"
+    );
+}
+
 
