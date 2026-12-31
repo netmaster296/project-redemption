@@ -18,6 +18,7 @@ pub mod space_combat;
 pub mod space_models;
 pub mod space_quests;
 pub mod space_voice;
+pub mod telos_tank_golem_narrative;
 pub mod redeemed_glb;
 pub mod app_flow;
 pub mod menu_music;
