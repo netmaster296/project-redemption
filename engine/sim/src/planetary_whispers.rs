@@ -80,6 +80,20 @@ pub const ALL_WHISPER_CHECK_SCRIPTS: [&str; 6] = [
 const CALM_HOSTILE_RADIUS_M: f32 = 16.0;
 const NPC_KREIA_INFLUENCE_SLOT: usize = 6;
 
+// Standard KOTOR II `repute.fac` hostile / predator factions checked for calm exploration.
+const FACTION_HOSTILE_1: u32 = 1;
+const FACTION_HOSTILE_2: u32 = 3;
+const FACTION_PREDATOR: u32 = 8;
+
+// Read-only `80bf724f` `kreia_telepathy.rs` (`PR_KREIA_TELE_A`) coordination contract so
+// `PR_KREIA_TELE_A` and `PR_KREIA_TELE_B` never fire back-to-back on shared planetary hubs.
+const GLOBAL_KREIA_TELE_A: &str = "PR_KREIA_TELE_A";
+const TAG_KREIA_TELE_A_CONDUIT: &[u8] = b"pr_kt_conduit";
+const TELE_A_BIT_ATRIS: u8 = 1 << 4;
+const TELE_A_BIT_NAR_SHADDAA: u8 = 1 << 5;
+const TELE_A_BIT_MIKAL: u8 = 1 << 6;
+const TELE_A_BIT_ONDERON: u8 = 1 << 7;
+
 // =================================================================================================
 // 1. Planetary Whisper Catalog (`PR_KREIA_TELE_B`, bits 0..=7)
 // =================================================================================================
@@ -88,17 +102,17 @@ const NPC_KREIA_INFLUENCE_SLOT: usize = 6;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum PlanetaryWhisperId {
-    /// Bit 0 (`0x01`): Nar Shaddaa Exchange/Hutt unseen strings (`301nar`, `303nar`).
+    /// Bit 0 (`0x01`): Nar Shaddaa Exchange/Hutt unseen strings (`303nar`, separated from `TELE_A` `301nar`).
     NarShaddaaUnseenStrings = 0,
-    /// Bit 1 (`0x02`): Nar Shaddaa Refugee Quad & Serocco despair-cycle (`302nar`).
+    /// Bit 1 (`0x02`): Nar Shaddaa Refugee Quad & Serocco despair-cycle (`302nar`, post-`TELE_A` & milestone).
     NarShaddaaDespairCycle = 1,
-    /// Bit 2 (`0x04`): Dxun Clan Ordo war-renewal vs Sith hunger (`401dxn`).
+    /// Bit 2 (`0x04`): Dxun Clan Ordo war-renewal vs Sith hunger (`403dxn`, `401dxn` post-`TELE_A` & milestone).
     DxunWarRenewal = 2,
-    /// Bit 3 (`0x08`): Onderon Civil War Vaklu/Talia brittle crown (`502ond`, `506ond`).
+    /// Bit 3 (`0x08`): Onderon Civil War Vaklu/Talia brittle crown (`502ond`, `506ond` post-`TELE_A` & milestone).
     OnderonBrittleCrown = 3,
-    /// Bit 4 (`0x10`): Dantooine Enclave blind fear & Mikal's Cycles (`601dan`, `605dan`, `650dan`).
+    /// Bit 4 (`0x10`): Dantooine Enclave blind fear & Cycles (`601dan`, `605dan`, `650dan`, post-`TELE_A`).
     DantooineEnclaveCycles = 4,
-    /// Bit 5 (`0x20`): Korriban Valley/Tomb Revan & Clangorous Rapture (`701kor`, `711kor`).
+    /// Bit 5 (`0x20`): Korriban Valley/Tomb Revan & Clangorous Rapture (`711kor`, or `701kor` off-party only).
     KorribanClangorousRapture = 5,
     /// Bit 6 (`0x40`): Return to Telos & Polar Academy Palindrome echo (`262tel`, `221tel`).
     TelosPalindromeEcho = 6,
@@ -161,11 +175,11 @@ pub struct PlanetaryWhisperSpec {
 }
 
 pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
-    // Bit 0: Nar Shaddaa Exchange/Hutt Unseen Strings (301nar / 303nar)
+    // Bit 0: Nar Shaddaa Exchange/Hutt Unseen Strings (303nar Docks -- separated from TELE_A 301nar)
     PlanetaryWhisperSpec {
         id: PlanetaryWhisperId::NarShaddaaUnseenStrings,
         title: "Unseen Strings of the Smuggler's Moon",
-        modules: &["301nar", "303nar"],
+        modules: &["303nar"],
         dlg_resref: "pr_kpb_dlg0",
         conduit_tag: "pr_kpb_p0",
         min_wis: 14,
@@ -178,7 +192,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         wis_xp: 200,
         int_xp: 220,
         sets_cycle_a_korriban: false,
-        kreia_opening: "Listen past the engines, Exile. Brush the minds of the syndicate factors and dockmasters along this landing ring. The Exchange believes it owns these lanes, and the Hutts believe credit buys immunity -- yet beneath their greed trembles a quieter terror of an unseen hand auditing every cargo manifest toward Telos.",
+        kreia_opening: "Listen past the engines, Exile. Brush the minds of the syndicate factors and dockmasters along these dock corridors. The Exchange believes it owns these lanes, and the Hutts believe credit buys immunity -- yet beneath their greed trembles a quieter terror of an unseen hand auditing every cargo manifest toward Telos.",
         reply_wis: "[Wisdom 14] You are not merely reading their fear, Kreia -- you are measuring how easily I can be steered into hating whoever pulls their strings.",
         reply_int: "[Intelligence 14] Fuel, transit papers, and bounty ledgers all choke through the same dock. Whoever controls the brokerage here does not serve crime -- they are forcing an artificial equilibrium across the Rim.",
         reply_light: "Syndicates and shadow brokers thrive because the Republic stopped protecting these docks. I will break their hold openly, not imitate it.",
@@ -219,11 +233,11 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         response_dark: "Crude. Cruelty without design only feeds the echo that hollow men mistake for strength. Look deeper, or you will become another Serocco thug with a lightsaber.",
         response_silent: "Then walk through the sector with open eyes and count how many wars are still being fought in these corridors.",
     },
-    // Bit 2: Dxun Clan Ordo War-Renewal vs Sith Hunger (401dxn)
+    // Bit 2: Dxun Clan Ordo War-Renewal vs Sith Hunger (403dxn Mandalorian Camp / deeper 401dxn)
     PlanetaryWhisperSpec {
         id: PlanetaryWhisperId::DxunWarRenewal,
         title: "Iron Oaths Beneath the Canopy",
-        modules: &["401dxn"],
+        modules: &["403dxn", "401dxn"],
         dlg_resref: "pr_kpb_dlg2",
         conduit_tag: "pr_kpb_p2",
         min_wis: 15,
@@ -237,7 +251,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         int_xp: 240,
         sets_cycle_a_korriban: false,
         kreia_opening: "Even across the storm-choked jungle, the minds of these Mandalorians ring like struck steel. Their leader remembers Malachor more sharply than any Jedi alive. Feel the difference between their hunger and that of the Sith: the Mandalorians fight to test whether they deserve to endure; the Sith consume until nothing remains to test.",
-        reply_wis: "[Wisdom 15] Canderous is holding broken clans together through sheer will, because he senses a worse storm coming. You admire his discipline -- yet you also know a war-culture only survives by inviting the next slaughter.",
+        reply_wis: "[Wisdom 15] Mandalore is holding broken clans together through sheer will, because he senses a worse storm coming. You admire his discipline -- yet you also know a war-culture only survives by inviting the next slaughter.",
         reply_int: "[Intelligence 15] Revan shattered their clans at Malachor, yet left their armor and memory intact enough to rally. He did not want the Mandalorians extinct -- he wanted a hardened vanguard ready for whatever waits beyond the Rim.",
         reply_light: "Honor in battle does not erase the worlds they burned. If Clan Ordo marches beside me, it will be to defend the living, not glorify war.",
         reply_dark: "Strength forged under fire is the only creed worth respecting. Better to command warriors like these than beg timid Republic senators.",
@@ -296,7 +310,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         sets_cycle_a_korriban: false,
         kreia_opening: "Look at the scorched stone beneath these plains, Exile. The settlers curse the Jedi in the quiet of their thoughts, blaming the Order for drawing Malak's fire. Even the Republic historian who haunts these ruins has begun to notice what the Masters refuse to admit: the Jedi rebuild the same walls while the same cadence of collapse returns on schedule.",
         reply_wis: "[Wisdom 15] The Masters fear me because they feel the wound of Malachor in the Force and mistake an unfamiliar silence for corruption. Their fear blinds them to the larger pattern.",
-        reply_int: "[Intelligence 16] Mikal's archival data points to an external rhythm: Great Hyperspace War, Exar Kun, Mandalorian Wars, Jedi Civil War -- each crisis accelerates faster than Republic recovery. Something outside known space is pushing the pendulum.",
+        reply_int: "[Intelligence 16] The Enclave's historical archives point to an external rhythm: Great Hyperspace War, Exar Kun, Mandalorian Wars, Jedi Civil War -- each crisis accelerates faster than Republic recovery. Something outside known space is pushing the pendulum.",
         reply_light: "The Jedi erred, yet their compassion still anchored the Republic for millennia. Healing Dantooine proves the Order can learn instead of repeating its mistakes.",
         reply_dark: "They deserve these ruins. Blind Masters clinging to dead stone cannot stop what is coming -- only someone willing to break their dogma can.",
         reply_silent: "Let the ruins speak for themselves, Kreia. I know why I came to Dantooine.",
@@ -487,13 +501,24 @@ fn find_placeable_by_tag(runner: &Runner, tag: &[u8]) -> Option<u32> {
     None
 }
 
-fn active_leader_id(runner: &Runner) -> Option<u32> {
-    let controlled = runner.server.party.controlled_creature();
-    if runner.creature_of(controlled).is_some() {
-        Some(controlled)
-    } else {
-        exile_pc(runner)
+/// Returns the Exile PC object ID strictly when the Exile is BOTH present/alive in the area
+/// AND currently the player-controlled party leader (`controlled_creature() == exile`).
+/// Prevents Force-Bond whispers from hijacking companion-solo sequences (Remote on `901mal`,
+/// Atton/Mira/T3-M4 on Nar Shaddaa, etc.).
+fn active_exile_leader_id(runner: &Runner) -> Option<u32> {
+    let exile = exile_pc(runner)?;
+    if runner.server.party.controlled_creature() != exile {
+        return None;
     }
+    let c = runner.creature_of(exile)?;
+    if c.data.object.max_hp > 0 && c.data.object.current_hp <= 0 {
+        return None;
+    }
+    Some(exile)
+}
+
+fn is_hostile_faction(faction: u32) -> bool {
+    matches!(faction, FACTION_HOSTILE_1 | FACTION_HOSTILE_2 | FACTION_PREDATOR)
 }
 
 fn is_party_in_combat_or_danger(runner: &Runner) -> bool {
@@ -506,7 +531,7 @@ fn is_party_in_combat_or_danger(runner: &Runner) -> bool {
     {
         return true;
     }
-    let Some(leader_id) = active_leader_id(runner) else {
+    let Some(leader_id) = active_exile_leader_id(runner) else {
         return true;
     };
     let Some(leader_pos) = runner
@@ -520,7 +545,7 @@ fn is_party_in_combat_or_danger(runner: &Runner) -> bool {
         a.objects.values().any(|t| match t {
             Thing::Creature(c) => {
                 if c.data.object.current_hp <= 0
-                    || c.data.stats.faction != 1
+                    || !is_hostile_faction(c.data.stats.faction)
                     || c.data.party_member != 0
                 {
                     return false;
@@ -536,44 +561,64 @@ fn is_party_in_combat_or_danger(runner: &Runner) -> bool {
     })
 }
 
+/// Returns `true` when `kreia_telepathy.rs` (`PR_KREIA_TELE_A`) has already resolved `tele_a_bit`
+/// OR the campaign has moved past the Dantooine Enclave revelation (where `PR_KREIA_TELE_A` no
+/// longer triggers). Prevents back-to-back double-whispers on shared planetary hubs.
+fn tele_a_cleared_or_post_enclave(runner: &Runner, tele_a_bit: u8) -> bool {
+    (read_raw_u8(runner, GLOBAL_KREIA_TELE_A) & tele_a_bit) != 0
+        || read_global_any(runner, "650DAN_Jedi_End") > 0
+        || read_global_any(runner, "650DAN_Revelation") > 0
+        || read_global_any(runner, "650DAN_Masters_Dead") > 0
+}
+
 /// Evaluates whether the retail progression state for `whisper` is active in `module`.
-/// Verified against live retail `globalcat.2da` (`#137`).
+/// Verified against live retail `globalcat.2da` (`#137`) and separated cleanly from
+/// `kreia_telepathy.rs` (`PR_KREIA_TELE_A`) so Wave 1 & Wave 2 whispers never collide.
 pub fn is_whisper_trigger_ready(runner: &Runner, module: &str, whisper: PlanetaryWhisperId) -> bool {
     if !whisper.spec().modules.contains(&module) {
         return false;
     }
     match whisper {
         PlanetaryWhisperId::NarShaddaaUnseenStrings => {
+            // Strictly `303nar` Docks (zero module overlap with `PR_KREIA_TELE_A` `BIT_A5` on `301/302nar`).
             if read_global_any(runner, "303NAR_T3M4_Solo") != 0
                 || read_global_any(runner, "301NAR_Red_Eclipse_At") == 1
             {
                 return false;
             }
-            read_global_any(runner, "300NAR_Exchange_Favor") != 0
-                || read_global_any(runner, "301NAR_Trade_War") != 0
-                || read_global_any(runner, "303NAR_Entered") != 0
+            read_global_any(runner, "303NAR_Entered") != 0
                 || read_global_any(runner, "303NAR_Vogga_Rumor") != 0
+                || read_global_any(runner, "300NAR_Exchange_Favor") != 0
+                || read_global_any(runner, "301NAR_Trade_War") != 0
         }
         PlanetaryWhisperId::NarShaddaaDespairCycle => {
-            read_global_any(runner, "302NAR_Entered") != 0
-                || read_global_any(runner, "302NAR_RefugeeDespair") != 0
-                || read_global_any(runner, "302NAR_Saquesh") != 0
-                || read_global_any(runner, "302NAR_Serroco") != 0
+            // Separated from `TELE_A` `BIT_A5` (`301/302nar` arrival): requires `BIT_A5` cleared
+            // (or post-Enclave) PLUS deeper Refugee Sector progression beyond bare arrival.
+            tele_a_cleared_or_post_enclave(runner, TELE_A_BIT_NAR_SHADDAA)
+                && (read_global_any(runner, "302NAR_RefugeeDespair") != 0
+                    || read_global_any(runner, "302NAR_Saquesh") != 0
+                    || read_global_any(runner, "302NAR_Serroco") != 0)
         }
         PlanetaryWhisperId::DxunWarRenewal => {
-            read_global_any(runner, "401DXN_Visited") != 0
-                || read_global_any(runner, "401DXN_STARTED") != 0
-                || read_global_any(runner, "401DXN_Circle_Scene") != 0
-                || read_global_any(runner, "401DXN_Man_Guide") != 0
+            // Separated from `TELE_A` `BIT_A7` (`401dxn` landing arrival): requires `BIT_A7` cleared
+            // (or post-Enclave) PLUS reaching `403dxn` Mandalorian Camp or deeper Dxun guide/circle milestone.
+            tele_a_cleared_or_post_enclave(runner, TELE_A_BIT_ONDERON)
+                && (module == "403dxn"
+                    || read_global_any(runner, "401DXN_Circle_Scene") != 0
+                    || read_global_any(runner, "401DXN_Man_Guide") != 0)
         }
         PlanetaryWhisperId::OnderonBrittleCrown => {
             if read_global_any(runner, "502OND_Riot") == 1 {
                 return false;
             }
-            read_global_any(runner, "501OND_Iziz_Visited") != 0
-                || read_global_any(runner, "502OND_First_Visa") != 0
-                || read_global_any(runner, "502OND_Vocal_Vaklu") != 0
-                || read_global_any(runner, "500OND_Civil_War") != 0
+            // Separated from `TELE_A` `BIT_A7` (`501/502/503ond` arrival): on `502ond` requires
+            // `BIT_A7` cleared (or post-Enclave), and always requires deeper Iziz political progress.
+            let tele_a_ok =
+                module == "506ond" || tele_a_cleared_or_post_enclave(runner, TELE_A_BIT_ONDERON);
+            tele_a_ok
+                && (read_global_any(runner, "502OND_First_Visa") != 0
+                    || read_global_any(runner, "502OND_Vocal_Vaklu") != 0
+                    || read_global_any(runner, "500OND_Civil_War") != 0)
         }
         PlanetaryWhisperId::DantooineEnclaveCycles => {
             if read_global_any(runner, "600DAN_Battle_Spawned") != 0
@@ -581,28 +626,36 @@ pub fn is_whisper_trigger_ready(runner: &Runner, module: &str, whisper: Planetar
             {
                 return false;
             }
-            read_global_any(runner, "605DAN_Enclave_Open") != 0
-                || read_global_any(runner, "601DAN_Jedi_Exposed") != 0
-                || read_global_any(runner, "650DAN_Rebuilt") != 0
-                || read_global_any(runner, "601DAN_Azkul") != 0
+            // Separated from `TELE_A` `BIT_A6` (Mikal on `601/605/610/650dan`): requires `BIT_A6`
+            // cleared (or post-Enclave) PLUS Enclave/Khoonda progression.
+            tele_a_cleared_or_post_enclave(runner, TELE_A_BIT_MIKAL)
+                && (read_global_any(runner, "605DAN_Enclave_Open") != 0
+                    || read_global_any(runner, "601DAN_Jedi_Exposed") != 0
+                    || read_global_any(runner, "650DAN_Rebuilt") != 0
+                    || read_global_any(runner, "601DAN_Azkul") != 0)
         }
         PlanetaryWhisperId::KorribanClangorousRapture => {
-            // Fires calmly upon exploring 701kor Valley or 711kor Secret Tomb (including vision track).
+            // `711kor` (Secret Tomb) canonically excludes Kreia; on `701kor` (Valley) strictly gate
+            // on Kreia NOT standing in the active party so her off-party Force-Bond prose stays canon-true.
             let _ = read_global_any(runner, "711KOR_Vision_Track");
-            true
+            module == "711kor" || find_party_kreia(runner).is_none()
         }
         PlanetaryWhisperId::TelosPalindromeEcho => {
             if module == "221tel" {
                 read_global_any(runner, "221TEL_FirstEnter") != 0
                     || read_global_any(runner, "221TEL_Spawned") != 0
             } else {
-                // `262tel` strictly gated on Return to Telos (NEVER fires in Act 1!).
-                read_global_any(runner, "262TEL_Escape_Telos") > 0
-                    && (read_global_any(runner, "650DAN_Rebuilt") > 0
-                        || read_global_any(runner, "000_Jedi_Found") >= 3
-                        || read_global_any(runner, "262TEL_Atris_End") > 0
-                        || read_global_any(runner, "262TEL_Atris_Dead") > 0
-                        || read_raw_u8(runner, crate::telos_palindrome::GLOBAL_TEL_PALINDROME) != 0)
+                // `262tel` strictly gated on Return to Telos (NEVER fires in Act 1 or alongside `BIT_A4`!).
+                let return_gate = read_global_any(runner, "650DAN_Rebuilt") > 0
+                    || read_global_any(runner, "262TEL_Atris_End") > 0
+                    || read_global_any(runner, "262TEL_Atris_Dead") > 0
+                    || (tele_a_cleared_or_post_enclave(runner, TELE_A_BIT_ATRIS)
+                        && (read_global_any(runner, "000_Jedi_Found") >= 3
+                            || read_raw_u8(
+                                runner,
+                                crate::telos_palindrome::GLOBAL_TEL_PALINDROME,
+                            ) != 0));
+                read_global_any(runner, "262TEL_Escape_Telos") > 0 && return_gate
             }
         }
         PlanetaryWhisperId::MalachorFinalPrelude => {
@@ -621,6 +674,13 @@ pub fn is_whisper_trigger_ready(runner: &Runner, module: &str, whisper: Planetar
 /// Returns the next eligible uncompleted planetary Kreia whisper for the active module, if any.
 pub fn next_eligible_whisper(runner: &Runner) -> Option<PlanetaryWhisperId> {
     if read_global_any(runner, "904MAL_Kreia_Battle") != 0 {
+        return None;
+    }
+    // Strictly require the Exile PC to be the actively controlled party leader (zero companion-solo hijack!).
+    active_exile_leader_id(runner)?;
+    // Never fire back-to-back in the same area visit where `kreia_telepathy.rs` (`PR_KREIA_TELE_A`)
+    // already opened a Force-Bond interjection (`pr_kt_conduit`).
+    if find_placeable_by_tag(runner, TAG_KREIA_TELE_A_CONDUIT).is_some() {
         return None;
     }
     let module = active_module_lower(runner);
@@ -864,7 +924,7 @@ fn spawn_or_find_conduit(runner: &mut Runner, spec: &PlanetaryWhisperSpec) -> u3
     if let Some(existing) = find_placeable_by_tag(runner, spec.conduit_tag.as_bytes()) {
         return existing;
     }
-    let pos = active_leader_id(runner)
+    let pos = active_exile_leader_id(runner)
         .and_then(|id| runner.creature_of(id))
         .map(|c| c.data.object.position())
         .unwrap_or([0.0, 0.0, 0.0]);
@@ -922,7 +982,7 @@ pub fn poll_planetary_whispers(runner: &mut Runner) -> bool {
     if is_party_in_combat_or_danger(runner) {
         return false;
     }
-    let Some(pc) = active_leader_id(runner) else {
+    let Some(pc) = active_exile_leader_id(runner) else {
         return false;
     };
 
@@ -1047,6 +1107,9 @@ fn commit_whisper_choice(
     choice: WhisperReplyChoice,
 ) {
     ensure_globals(runner);
+    if active_exile_leader_id(runner).is_none() {
+        return;
+    }
     let cur = read_raw_u8(runner, GLOBAL_KREIA_TELE_B);
     if (cur & spec.id.bit()) != 0 {
         return;
@@ -1079,7 +1142,6 @@ fn commit_whisper_choice(
         }
         WhisperReplyChoice::Intelligence => {
             award_xp_to_exile(runner, owner, spec.int_xp);
-            award_undivided_alignment(runner, 1);
             adjust_kreia_influence(runner, 6);
             if spec.sets_cycle_a_korriban {
                 let c_cur = read_raw_u8(runner, GLOBAL_CYCLE_MASK_A);
@@ -1112,12 +1174,39 @@ pub fn run_custom_dialogue_script(
     owner: u32,
 ) -> Option<Option<i32>> {
     match name {
-        S_CHK_WIS_14 => return Some(Some(i32::from(exile_effective_wisdom(runner) >= 14))),
-        S_CHK_WIS_15 => return Some(Some(i32::from(exile_effective_wisdom(runner) >= 15))),
-        S_CHK_WIS_16 => return Some(Some(i32::from(exile_effective_wisdom(runner) >= 16))),
-        S_CHK_INT_14 => return Some(Some(i32::from(exile_effective_intelligence(runner) >= 14))),
-        S_CHK_INT_15 => return Some(Some(i32::from(exile_effective_intelligence(runner) >= 15))),
-        S_CHK_INT_16 => return Some(Some(i32::from(exile_effective_intelligence(runner) >= 16))),
+        S_CHK_WIS_14 => {
+            return Some(Some(i32::from(
+                active_exile_leader_id(runner).is_some() && exile_effective_wisdom(runner) >= 14,
+            )));
+        }
+        S_CHK_WIS_15 => {
+            return Some(Some(i32::from(
+                active_exile_leader_id(runner).is_some() && exile_effective_wisdom(runner) >= 15,
+            )));
+        }
+        S_CHK_WIS_16 => {
+            return Some(Some(i32::from(
+                active_exile_leader_id(runner).is_some() && exile_effective_wisdom(runner) >= 16,
+            )));
+        }
+        S_CHK_INT_14 => {
+            return Some(Some(i32::from(
+                active_exile_leader_id(runner).is_some()
+                    && exile_effective_intelligence(runner) >= 14,
+            )));
+        }
+        S_CHK_INT_15 => {
+            return Some(Some(i32::from(
+                active_exile_leader_id(runner).is_some()
+                    && exile_effective_intelligence(runner) >= 15,
+            )));
+        }
+        S_CHK_INT_16 => {
+            return Some(Some(i32::from(
+                active_exile_leader_id(runner).is_some()
+                    && exile_effective_intelligence(runner) >= 16,
+            )));
+        }
         _ => {}
     }
 
@@ -1169,6 +1258,8 @@ mod tests {
         pc.stats.is_pc = 1;
         pc.player_created = 1;
         pc.party_member = 1;
+        pc.object.max_hp = 100;
+        pc.object.current_hp = 100;
         pc.stats.good_evil = 50;
         // GFF ability order: [STR, DEX, INT, WIS, CON, CHA]
         pc.stats.abilities = [10, 10, intel, wis, 10, 10];
@@ -1250,6 +1341,21 @@ mod tests {
             assert!(spec.title.is_ascii());
             assert!(spec.kreia_opening.is_ascii());
             assert!(!spec.kreia_opening.contains("PR_") && !spec.kreia_opening.contains("G0-T0"));
+            for txt in [
+                spec.kreia_opening,
+                spec.reply_wis,
+                spec.reply_int,
+                spec.reply_light,
+                spec.reply_dark,
+                spec.reply_silent,
+                spec.response_wis,
+                spec.response_int,
+                spec.response_light,
+                spec.response_dark,
+                spec.response_silent,
+            ] {
+                assert!(!txt.contains("Canderous"), "whisper {idx} must preserve Mandalore canon identity");
+            }
             let dlg = build_whisper_dlg(spec.id);
             assert!(dlg.ok && dlg.stage == Stage::Done);
             assert_eq!(dlg.starting.len(), 1);
@@ -1367,31 +1473,39 @@ mod tests {
         set_retail_global(&mut r_act1, "650DAN_Rebuilt", 1);
         assert!(poll_planetary_whispers(&mut r_act1));
 
-        // 3. Nearby hostile within 16m blocks calm whisper; distant hostile at 45m does NOT!
-        let mut r_dxn = make_runner("401dxn", 15, 15, true);
-        set_retail_global(&mut r_dxn, "401DXN_Visited", 1);
-        let hid = r_dxn.server.ids.allocate(false);
-        let mut hostile = tsl_world::Creature::new(hid);
-        hostile.stats.faction = 1;
-        hostile.object.current_hp = 50;
-        hostile.object.set_position([8.0f32, 0.0, 0.0].map(f32::to_bits), false);
-        r_dxn.server.area.as_mut().unwrap().objects.insert(
-            hid,
-            Thing::Creature(Box::new(crate::area::Creature {
-                data: hostile,
-                pathfind: tsl_walkmesh::Walker::new(hid.0, 0.4, 0.5, 1.8),
-            })),
-        );
-        assert!(!poll_planetary_whispers(&mut r_dxn), "hostile within 16m must block whisper");
+        // 3. Nearby hostile within 16m blocks calm whisper (HOSTILE_1=1, HOSTILE_2=3, PREDATOR=8); distant hostile at 45m does NOT!
+        for hostile_faction in [FACTION_HOSTILE_1, FACTION_HOSTILE_2, FACTION_PREDATOR] {
+            let mut r_dxn = make_runner("403dxn", 15, 15, true);
+            set_retail_global(&mut r_dxn, GLOBAL_KREIA_TELE_A, TELE_A_BIT_ONDERON);
+            let hid = r_dxn.server.ids.allocate(false);
+            let mut hostile = tsl_world::Creature::new(hid);
+            hostile.stats.faction = hostile_faction;
+            hostile.object.current_hp = 50;
+            hostile.object.set_position([8.0f32, 0.0, 0.0].map(f32::to_bits), false);
+            r_dxn.server.area.as_mut().unwrap().objects.insert(
+                hid,
+                Thing::Creature(Box::new(crate::area::Creature {
+                    data: hostile,
+                    pathfind: tsl_walkmesh::Walker::new(hid.0, 0.4, 0.5, 1.8),
+                })),
+            );
+            assert!(
+                !poll_planetary_whispers(&mut r_dxn),
+                "faction {hostile_faction} within 16m must block whisper"
+            );
 
-        // Move hostile 45m away -> calm camp whisper now fires cleanly!
-        r_dxn
-            .server
-            .area
-            .as_mut()
-            .unwrap()
-            .set_position(hid, [45.0f32, 0.0, 0.0].map(f32::to_bits), true);
-        assert!(poll_planetary_whispers(&mut r_dxn), "distant jungle beast must not block calm camp whisper");
+            // Move hostile 45m away -> calm camp whisper now fires cleanly!
+            r_dxn
+                .server
+                .area
+                .as_mut()
+                .unwrap()
+                .set_position(hid, [45.0f32, 0.0, 0.0].map(f32::to_bits), true);
+            assert!(
+                poll_planetary_whispers(&mut r_dxn),
+                "distant faction {hostile_faction} beast must not block calm camp whisper"
+            );
+        }
 
         // 4. Peragus/Harbinger and post-Trayus-battle (`904MAL_Kreia_Battle = 1`) never fire!
         let mut r_per = make_runner("101per", 16, 16, true);
@@ -1407,11 +1521,13 @@ mod tests {
         assert!(!poll_planetary_whispers(&mut r_nar));
 
         let mut r_ond = make_runner("502ond", 15, 15, true);
-        set_retail_global(&mut r_ond, "501OND_Iziz_Visited", 1);
+        set_retail_global(&mut r_ond, GLOBAL_KREIA_TELE_A, TELE_A_BIT_ONDERON);
+        set_retail_global(&mut r_ond, "502OND_First_Visa", 1);
         set_retail_global(&mut r_ond, "502OND_Riot", 1);
         assert!(!poll_planetary_whispers(&mut r_ond));
 
         let mut r_dan = make_runner("601dan", 15, 16, true);
+        set_retail_global(&mut r_dan, GLOBAL_KREIA_TELE_A, TELE_A_BIT_MIKAL);
         set_retail_global(&mut r_dan, "605DAN_Enclave_Open", 1);
         set_retail_global(&mut r_dan, "600DAN_Battle_Spawned", 1);
         set_retail_global(&mut r_dan, "601DAN_Battle_Mili", 1);
@@ -1419,20 +1535,125 @@ mod tests {
     }
 
     #[test]
+    fn companion_solo_leader_and_tele_a_overlap_and_701kor_party_guards_are_enforced() {
+        // 1. Companion-solo leader guard (e.g. Remote on 901mal / Atton on 303nar):
+        //    When controlled_creature() != exile_pc, whispers MUST NOT fire and raw commits MUST no-op!
+        let mut r_solo = make_runner("901mal", 16, 16, false);
+        let remote_id = r_solo.server.ids.allocate(false);
+        let mut remote = tsl_world::Creature::new(remote_id);
+        remote.object.tag = b"remote".to_vec();
+        remote.party_member = 1;
+        remote.object.max_hp = 50;
+        remote.object.current_hp = 50;
+        r_solo.server.area.as_mut().unwrap().objects.insert(
+            remote_id,
+            Thing::Creature(Box::new(crate::area::Creature {
+                data: remote,
+                pathfind: tsl_walkmesh::Walker::new(remote_id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+        r_solo.server.area.as_mut().unwrap().add_to_list(remote_id);
+        r_solo.server.party.creatures.push(remote_id.0);
+        r_solo.server.party.controlled = Some(remote_id.0);
+
+        assert_eq!(next_eligible_whisper(&r_solo), None, "Remote solo must NOT queue Malachor whisper");
+        assert!(!poll_planetary_whispers(&mut r_solo), "Remote solo must NOT open Malachor whisper");
+        assert_eq!(run_custom_dialogue_script(&mut r_solo, S_CHK_WIS_16, 0), Some(Some(0)));
+        assert_eq!(
+            run_custom_dialogue_script(
+                &mut r_solo,
+                PlanetaryWhisperId::MalachorFinalPrelude.spec().act_wis,
+                0
+            ),
+            Some(None)
+        );
+        assert_eq!(
+            read_raw_u8(&r_solo, GLOBAL_KREIA_TELE_B),
+            0,
+            "Remote solo raw commit must NOT burn PR_KREIA_TELE_B"
+        );
+
+        // Switching control back to the Exile restores Malachor whisper cleanly!
+        r_solo.server.party.controlled = exile_pc(&r_solo);
+        assert_eq!(
+            next_eligible_whisper(&r_solo),
+            Some(PlanetaryWhisperId::MalachorFinalPrelude)
+        );
+
+        // 2. PR_KREIA_TELE_A separation:
+        //    (a) 301nar is strictly owned by TELE_A BIT_A5 (TELE_B bit 0 fires on 303nar Docks only).
+        let mut r_301 = make_runner("301nar", 16, 16, true);
+        set_retail_global(&mut r_301, "300NAR_Exchange_Favor", 1);
+        assert_eq!(next_eligible_whisper(&r_301), None, "301nar must yield strictly to TELE_A");
+
+        //    (b) 302nar / 401dxn / 502ond / 605dan wait for matching PR_KREIA_TELE_A bit + deeper milestone.
+        let mut r_302 = make_runner("302nar", 16, 16, true);
+        set_retail_global(&mut r_302, "302NAR_Entered", 1);
+        assert_eq!(next_eligible_whisper(&r_302), None, "bare 302nar arrival must not collide with TELE_A");
+        set_retail_global(&mut r_302, "302NAR_Saquesh", 1);
+        assert_eq!(next_eligible_whisper(&r_302), None, "302nar must wait for TELE_A BIT_A5");
+        set_retail_global(&mut r_302, GLOBAL_KREIA_TELE_A, TELE_A_BIT_NAR_SHADDAA);
+        assert_eq!(
+            next_eligible_whisper(&r_302),
+            Some(PlanetaryWhisperId::NarShaddaaDespairCycle)
+        );
+
+        //    (c) Same-area `pr_kt_conduit` (spawned when TELE_A fired this visit) blocks back-to-back TELE_B!
+        let kt_id = r_302.server.ids.allocate(false);
+        let mut kt = tsl_world::Placeable::new(kt_id);
+        kt.object.tag = TAG_KREIA_TELE_A_CONDUIT.to_vec();
+        r_302
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .insert(kt_id, Thing::Placeable(Box::new(kt)));
+        r_302.server.area.as_mut().unwrap().add_to_list(kt_id);
+        assert_eq!(
+            next_eligible_whisper(&r_302),
+            None,
+            "same-visit pr_kt_conduit must prevent back-to-back TELE_A -> TELE_B whisper spam"
+        );
+
+        // 3. 701kor on-party Kreia guard:
+        //    When Kreia IS walking in the active party on 701kor, off-party whisper MUST NOT fire!
+        let mut r_kor_with_kreia = make_runner("701kor", 16, 16, true);
+        assert_eq!(
+            next_eligible_whisper(&r_kor_with_kreia),
+            None,
+            "701kor must NOT fire off-party Force-Bond prose while Kreia is physically in the party"
+        );
+        assert!(!poll_planetary_whispers(&mut r_kor_with_kreia));
+
+        //    When Kreia is NOT in active party on 701kor (or inside 711kor Secret Tomb), it DOES fire!
+        let mut r_kor_off_party = make_runner("701kor", 16, 16, false);
+        assert_eq!(
+            next_eligible_whisper(&r_kor_off_party),
+            Some(PlanetaryWhisperId::KorribanClangorousRapture)
+        );
+        assert!(poll_planetary_whispers(&mut r_kor_off_party));
+    }
+
+    #[test]
     fn all_eight_planetary_whispers_trigger_and_commit_unique_bits_0_through_7() {
-        let cases: [(&str, Option<(&str, u8)>, PlanetaryWhisperId); 8] = [
-            ("301nar", Some(("300NAR_Exchange_Favor", 1)), PlanetaryWhisperId::NarShaddaaUnseenStrings),
-            ("302nar", Some(("302NAR_Entered", 1)), PlanetaryWhisperId::NarShaddaaDespairCycle),
-            ("401dxn", Some(("401DXN_Visited", 1)), PlanetaryWhisperId::DxunWarRenewal),
-            ("506ond", Some(("501OND_Iziz_Visited", 1)), PlanetaryWhisperId::OnderonBrittleCrown),
-            ("605dan", Some(("605DAN_Enclave_Open", 1)), PlanetaryWhisperId::DantooineEnclaveCycles),
-            ("701kor", None, PlanetaryWhisperId::KorribanClangorousRapture),
-            ("221tel", Some(("221TEL_FirstEnter", 1)), PlanetaryWhisperId::TelosPalindromeEcho),
-            ("901mal", None, PlanetaryWhisperId::MalachorFinalPrelude),
+        let cases: [(&str, Option<(&str, u8)>, u8, PlanetaryWhisperId); 8] = [
+            ("303nar", Some(("303NAR_Entered", 1)), 0, PlanetaryWhisperId::NarShaddaaUnseenStrings),
+            ("302nar", Some(("302NAR_Saquesh", 1)), TELE_A_BIT_NAR_SHADDAA, PlanetaryWhisperId::NarShaddaaDespairCycle),
+            ("403dxn", None, TELE_A_BIT_ONDERON, PlanetaryWhisperId::DxunWarRenewal),
+            ("506ond", Some(("500OND_Civil_War", 1)), 0, PlanetaryWhisperId::OnderonBrittleCrown),
+            ("605dan", Some(("605DAN_Enclave_Open", 1)), TELE_A_BIT_MIKAL, PlanetaryWhisperId::DantooineEnclaveCycles),
+            ("711kor", None, 0, PlanetaryWhisperId::KorribanClangorousRapture),
+            ("221tel", Some(("221TEL_FirstEnter", 1)), 0, PlanetaryWhisperId::TelosPalindromeEcho),
+            ("901mal", None, 0, PlanetaryWhisperId::MalachorFinalPrelude),
         ];
         let mut combined_mask = 0u8;
-        for (module, trigger, id) in cases {
-            let mut r = make_runner(module, 16, 16, module != "901mal");
+        for (module, trigger, tele_a_bits, id) in cases {
+            let with_kreia = !matches!(module, "711kor" | "901mal");
+            let mut r = make_runner(module, 16, 16, with_kreia);
+            if tele_a_bits != 0 {
+                set_retail_global(&mut r, GLOBAL_KREIA_TELE_A, tele_a_bits);
+            }
             if let Some((k, v)) = trigger {
                 set_retail_global(&mut r, k, v);
             }

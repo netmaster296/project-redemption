@@ -49,7 +49,7 @@ use crate::citadel_orbital::{GLOBAL_CIT_PROSP, pc_credits, adjust_pc_credits};
 use crate::disturbances::{
     EchoPolarity, GLOBAL_DISTURB_106PER, GLOBAL_FORCE_SIGHT, PLANET_CITADEL, PLANET_DANTOOINE,
     PLANET_DXUN, PLANET_MALACHOR_V, PLANET_NAR_SHADDAA, PLANET_ONDERON, PLANET_PERAGUS,
-    PLANET_TELOS, STATE_COMBAT_DEFEATED, award_undivided_alignment, exile_pc, has_force_sight,
+    PLANET_TELOS, STATE_COMBAT_DEFEATED, exile_pc, has_force_sight,
 };
 use crate::faction_bridge::{
     self, COURT_PENDING, FactionId, FactionStanding, GLOBAL_GOTO_UNLOCKED,
@@ -82,21 +82,17 @@ pub const GLOBAL_RES_EXEC_B: &str = "PR_RES_EXEC_B";
 pub const GLOBAL_TEL_GOLEM_FSIGHT: &str = "PR_TEL_GOLEM_FSIGHT";
 /// Shared Cycles & Echoes bitmask A (`bits 0..=7`); bit 7 (`0x80`) = Macro-Echo Synthesis.
 pub const GLOBAL_CYCLE_MASK_A: &str = "PR_CYCLE_MASK_A";
-/// Shared Cycles & Echoes bitmask B (`bits 0..=5`); bit 5 (`0x20`) = Clangorous Rapture perceived.
-pub const GLOBAL_CYCLE_MASK_B: &str = "PR_CYCLE_MASK_B";
 
 /// `PR_CYCLE_MASK_A` bit 7 (`0x80`): Macro-Echo Synthesis at `pr_goto_net` (`WIS 16` or `INT 16` + Force Sight).
+/// Note: `PR_CYCLE_MASK_B` bit 5 (`0x20`, Clangorous Rapture Tier 4) is owned exclusively by `cycles_echoes.rs`.
 pub const CYCLE_A_MACRO_ECHO: u8 = 1 << 7;
-/// `PR_CYCLE_MASK_B` bit 5 (`0x20`): Clangorous Rapture beyond the Rim (`WIS 16` + `INT 16` + Force Sight).
-pub const CYCLE_B_CLANGOROUS_RAPTURE: u8 = 1 << 5;
 
-pub const ALL_RESONANCE_GLOBAL_KEYS: [&str; 14] = [
+pub const ALL_RESONANCE_GLOBAL_KEYS: [&str; 13] = [
     GLOBAL_GOTO_DIR_MASK,
     GLOBAL_RES_EXEC_A,
     GLOBAL_RES_EXEC_B,
     GLOBAL_TEL_GOLEM_FSIGHT,
     GLOBAL_CYCLE_MASK_A,
-    GLOBAL_CYCLE_MASK_B,
     GLOBAL_RESONANCE_A,
     GLOBAL_RESONANCE_B,
     GLOBAL_FORCE_SIGHT,
@@ -137,12 +133,10 @@ const S_CHK_ASCEND: &str = "pr_g0n_asc";
 const S_ACT_SYNC_RES: &str = "pr_g0n_sync";
 const S_CHK_MAC_WIS: &str = "pr_g0n_mw";
 const S_CHK_MAC_INT: &str = "pr_g0n_mi";
-const S_CHK_RAPTURE: &str = "pr_g0n_rap";
 const S_ACT_MAC_WIS: &str = "pr_g0n_amw";
 const S_ACT_MAC_INT: &str = "pr_g0n_ami";
-const S_ACT_RAPTURE: &str = "pr_g0n_arap";
 
-pub const ALL_RESONANCE_RESREFS: [&str; 25] = [
+pub const ALL_RESONANCE_RESREFS: [&str; 23] = [
     TAG_GOTO_CONSOLE,
     DLG_GOTO_CONSOLE,
     S_OBJ_GOTO_NET,
@@ -164,10 +158,8 @@ pub const ALL_RESONANCE_RESREFS: [&str; 25] = [
     S_ACT_SYNC_RES,
     S_CHK_MAC_WIS,
     S_CHK_MAC_INT,
-    S_CHK_RAPTURE,
     S_ACT_MAC_WIS,
     S_ACT_MAC_INT,
-    S_ACT_RAPTURE,
 ];
 
 // Compile-time invariants: globals <= 21 ASCII bytes; ResRefs/tags/scripts <= 16 lowercase ASCII.
@@ -1246,10 +1238,6 @@ pub fn format_resonance_ledger(runner: &Runner) -> String {
     if (faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_A) & CYCLE_A_MACRO_ECHO) != 0 {
         s.push_str("Macro-Echo Vector: CONVERGING BEYOND THE OUTER RIM\n");
     }
-    if (faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_B) & CYCLE_B_CLANGOROUS_RAPTURE) != 0
-    {
-        s.push_str("Outer-Rim Echo Choir: CLANGOROUS RAPTURE PERCEIVED\n");
-    }
     s
 }
 
@@ -1430,7 +1418,6 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
             vec![
                 link(12, S_CHK_MAC_WIS),
                 link(13, S_CHK_MAC_INT),
-                link(14, S_CHK_RAPTURE),
                 rlink(11),
                 rlink(4),
             ],
@@ -1458,17 +1445,11 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
         entry_node(
             "Intriguing. You describe an outward resonance pull beyond the Outer Rim, and my long-range HoloNet relays do register an unexplained harmonic drift past Republic border buoys. Whatever your Force Sight hears, the shocks from Peragus and Telos are not fading -- they are traveling outward toward an unseen receiver.",
             "",
-            vec![link(14, S_CHK_RAPTURE), rlink(11), rlink(4)],
+            vec![rlink(11), rlink(4)],
         ),
         // E12: Macro-Echo Synthesis (INT 16 + Force Sight -> PR_CYCLE_MASK_A bit 7)
         entry_node(
             "Cross-correlating your vector projection against forty years of Republic trade collapses yields a troubling fit. The fault lines do not dissipate with distance; they converge on bearings beyond the Unknown Regions frontier. If an external actor is harvesting galactic instability, my stabilization projections will require revision.",
-            "",
-            vec![link(14, S_CHK_RAPTURE), rlink(11), rlink(4)],
-        ),
-        // E13: Clangorous Rapture Perception (WIS 16 + INT 16 + Force Sight -> PR_CYCLE_MASK_B bit 5)
-        entry_node(
-            "A focused choir of echoes, amplified across centuries of deliberate war... Even my processors recoil from the scale of that calculation. If an empire beyond the Rim has engineered repeating Cycles into a clangorous rapture of echoes, then saving Citadel Station is only the opening move of a far older campaign.",
             "",
             vec![rlink(11), rlink(4)],
         ),
@@ -1513,11 +1494,6 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
             "[Intelligence 16 / Force Sight] Correlate the fault-line trajectories -- every crisis converges on one bearing beyond known space.",
             S_ACT_MAC_INT,
             vec![rlink(12)],
-        ),
-        reply_node(
-            "[Wisdom 16 + Intelligence 16 / Force Sight] Listen to the convergence itself -- centuries of repeating Cycles form a clangorous rapture beyond the Rim.",
-            S_ACT_RAPTURE,
-            vec![rlink(13)],
         ),
     ];
 
@@ -1671,6 +1647,12 @@ fn award_xp_to_exile(runner: &mut Runner, owner: u32, xp: i32) {
 
 /// Returns `true` if `PR_CYCLE_MASK_A` bit 7 (`0x80`, Macro-Echo Synthesis) can be committed.
 pub fn can_synthesize_macro_echo(runner: &Runner, use_int: bool) -> bool {
+    let Some(exile) = exile_pc(runner) else {
+        return false;
+    };
+    if runner.server.party.controlled_creature() != exile {
+        return false;
+    }
     if !has_active_force_sight(runner) {
         return false;
     }
@@ -1684,16 +1666,6 @@ pub fn can_synthesize_macro_echo(runner: &Runner, use_int: bool) -> bool {
     }
 }
 
-/// Returns `true` if `PR_CYCLE_MASK_B` bit 5 (`0x20`, Clangorous Rapture perception) can be committed.
-pub fn can_perceive_clangorous_rapture(runner: &Runner) -> bool {
-    has_active_force_sight(runner)
-        && (faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_A) & CYCLE_A_MACRO_ECHO) != 0
-        && (faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_B) & CYCLE_B_CLANGOROUS_RAPTURE)
-            == 0
-        && exile_effective_wisdom(runner) >= 16
-        && exile_effective_intelligence(runner) >= 16
-}
-
 fn commit_macro_echo_synthesis(runner: &mut Runner, owner: u32, use_int: bool) {
     ensure_globals(runner);
     if !can_synthesize_macro_echo(runner, use_int) {
@@ -1701,7 +1673,6 @@ fn commit_macro_echo_synthesis(runner: &mut Runner, owner: u32, use_int: bool) {
     }
     let cur = faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_A);
     faction_bridge::write_raw_u8(runner, GLOBAL_CYCLE_MASK_A, cur | CYCLE_A_MACRO_ECHO);
-    award_undivided_alignment(runner, 1);
     award_xp_to_exile(runner, owner, 400);
     if use_int && faction_bridge::is_goto_unlocked(runner) {
         let _ = faction_bridge::adjust_rep_with_notice(
@@ -1713,25 +1684,6 @@ fn commit_macro_echo_synthesis(runner: &mut Runner, owner: u32, use_int: bool) {
     }
     runner.server.barks.said.push(Said::Log {
         line: b"Macro-Echo Synthesis: Galactic resonance vectors converge beyond the Outer Rim."
-            .to_vec(),
-    });
-}
-
-fn commit_clangorous_rapture_hint(runner: &mut Runner, owner: u32) {
-    ensure_globals(runner);
-    if !can_perceive_clangorous_rapture(runner) {
-        return;
-    }
-    let cur = faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_B);
-    faction_bridge::write_raw_u8(
-        runner,
-        GLOBAL_CYCLE_MASK_B,
-        cur | CYCLE_B_CLANGOROUS_RAPTURE,
-    );
-    award_undivided_alignment(runner, 1);
-    award_xp_to_exile(runner, owner, 500);
-    runner.server.barks.said.push(Said::Log {
-        line: b"Outer-Rim Echo Perceived: Centuries of repeating Cycles ring toward Unknown Space."
             .to_vec(),
     });
 }
@@ -1757,7 +1709,6 @@ pub fn run_custom_dialogue_script(
         ))),
         S_CHK_MAC_WIS => Some(Some(i32::from(can_synthesize_macro_echo(runner, false)))),
         S_CHK_MAC_INT => Some(Some(i32::from(can_synthesize_macro_echo(runner, true)))),
-        S_CHK_RAPTURE => Some(Some(i32::from(can_perceive_clangorous_rapture(runner)))),
         S_DIR_EXEC_0 => {
             let _ = execute_shadow_directive(runner, ShadowDirective::HuttFuelRedirect);
             Some(None)
@@ -1792,10 +1743,6 @@ pub fn run_custom_dialogue_script(
         }
         S_ACT_MAC_INT => {
             commit_macro_echo_synthesis(runner, owner, true);
-            Some(None)
-        }
-        S_ACT_RAPTURE => {
-            commit_clangorous_rapture_hint(runner, owner);
             Some(None)
         }
         _ => None,
@@ -1899,7 +1846,7 @@ mod tests {
     }
 
     #[test]
-    fn macro_echo_synthesis_and_clangorous_rapture_enforce_force_sight_wis_int_and_escape_safety() {
+    fn macro_echo_synthesis_enforces_force_sight_wis_int_and_never_writes_cycle_mask_b() {
         let mut r = make_runner("003ebo", 5000);
         ensure_globals(&mut r);
         unlock_goto(&mut r);
@@ -1907,13 +1854,11 @@ mod tests {
         // 1. Default INT 10 / WIS 10 + NO Force Sight -> both gates locked and raw actions no-op!
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_WIS, 0), Some(Some(0)));
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_INT, 0), Some(Some(0)));
-        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_RAPTURE, 0), Some(Some(0)));
         assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_MAC_INT, 0), Some(None));
-        assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_RAPTURE, 0), Some(None));
         assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_CYCLE_MASK_A), 0);
-        assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_CYCLE_MASK_B), 0);
+        assert_eq!(faction_bridge::read_raw_u8(&r, "PR_CYCLE_MASK_B"), 0);
 
-        // 2. Grant Force Sight + INT 16 (WIS still 12) -> INT Macro-Echo unlocks, Clangorous Rapture stays locked!
+        // 2. Grant Force Sight + INT 16 (WIS still 12) -> INT Macro-Echo unlocks, WIS stays locked!
         faction_bridge::write_raw_u8(&mut r, GLOBAL_TEL_GOLEM_FSIGHT, 1);
         let pc_id = exile_pc(&r).unwrap();
         if let Some(Thing::Creature(c)) = r
@@ -1929,38 +1874,32 @@ mod tests {
         }
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_WIS, 0), Some(Some(0)));
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_INT, 0), Some(Some(1)));
-        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_RAPTURE, 0), Some(Some(0)));
 
-        // Commit Macro-Echo Synthesis via INT 16 reply -> sets PR_CYCLE_MASK_A bit 7 (0x80) idempotently!
+        // Commit Macro-Echo Synthesis via INT 16 reply -> sets PR_CYCLE_MASK_A bit 7 (0x80) idempotently,
+        // leaves PR_CYCLE_MASK_B strictly untouched (owned by cycles_echoes.rs Tier 4!), and stays
+        // alignment-neutral (zero forced Purple center-pull on factual deductions)!
         assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_MAC_INT, 0), Some(None));
         assert_ne!(
             faction_bridge::read_raw_u8(&r, GLOBAL_CYCLE_MASK_A) & CYCLE_A_MACRO_ECHO,
             0
         );
-        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_INT, 0), Some(Some(0)));
-        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_RAPTURE, 0), Some(Some(0)));
-
-        // 3. Raise WIS to 16 alongside INT 16 -> Clangorous Rapture unlocks and sets PR_CYCLE_MASK_B bit 5 (0x20)!
-        if let Some(Thing::Creature(c)) = r
-            .server
-            .area
-            .as_mut()
-            .unwrap()
-            .objects
-            .get_mut(&ObjectId(pc_id))
-        {
-            c.data.stats.abilities = [10, 10, 16, 16, 10, 10];
-        }
-        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_RAPTURE, 0), Some(Some(1)));
-        assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_RAPTURE, 0), Some(None));
-        assert_ne!(
-            faction_bridge::read_raw_u8(&r, GLOBAL_CYCLE_MASK_B) & CYCLE_B_CLANGOROUS_RAPTURE,
-            0
+        assert_eq!(
+            faction_bridge::read_raw_u8(&r, "PR_CYCLE_MASK_B"),
+            0,
+            "resonance_cascades must NEVER write PR_CYCLE_MASK_B (cycles_echoes.rs owns Tier 4 0x20)"
         );
-        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_RAPTURE, 0), Some(Some(0)));
+        assert_eq!(
+            faction_bridge::read_raw_u8(&r, crate::phase_a::GLOBAL_UNDIVIDED_PTS),
+            0,
+            "factual Macro-Echo deduction must not trigger Purple center-pull"
+        );
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_INT, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, "pr_g0n_rap", 0), None);
+        assert_eq!(run_custom_dialogue_script(&mut r, "pr_g0n_arap", 0), None);
+
         let ledger = format_resonance_ledger(&r);
         assert!(ledger.contains("CONVERGING BEYOND THE OUTER RIM"));
-        assert!(ledger.contains("CLANGOROUS RAPTURE PERCEIVED"));
+        assert!(!ledger.contains("CLANGOROUS RAPTURE PERCEIVED"));
         assert!(ledger.is_ascii());
     }
 
