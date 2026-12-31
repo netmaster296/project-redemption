@@ -947,11 +947,15 @@ fn eval_ocean_waves(p: vec2<f32>, t: f32, depth01: f32, px_m: f32) -> vec4<f32> 
     // Swells build gently moving offshore from shallow beach into open ocean!
     let swell_scale = 0.30 + 0.70 * smoothstep(0.0, 0.45, depth01);
 
-    let f0 = smoothstep(11.5 * 0.55, 11.5 * 0.18, px_m);
-    let f1 = smoothstep(6.2 * 0.55, 6.2 * 0.18, px_m);
-    let f2 = smoothstep(2.9 * 0.55, 2.9 * 0.18, px_m);
-    let f3 = smoothstep(1.35 * 0.55, 1.35 * 0.18, px_m);
-    let f4 = smoothstep(0.62 * 0.55, 0.62 * 0.18, px_m);
+    // Specular-safe Toksvig/Nyquist octave cutoff: normal-mapped ocean waves alias in sharp GGX
+    // reflections as soon as pixel footprint `px_m` exceeds `~0.10 * lambda`. Close-up wading
+    // (`px_m <= 0.025 m`) keeps all 5 octaves at 100% crisp sparkle; distant grazing ocean fades
+    // unresolved high-frequency octaves cleanly into wider glossy roughness with ZERO scanlines!
+    let f0 = smoothstep(11.5 * 0.12, 11.5 * 0.03, px_m);
+    let f1 = smoothstep(6.2 * 0.12, 6.2 * 0.03, px_m);
+    let f2 = smoothstep(2.9 * 0.11, 2.9 * 0.03, px_m);
+    let f3 = smoothstep(1.35 * 0.10, 1.35 * 0.025, px_m);
+    let f4 = smoothstep(0.62 * 0.10, 0.62 * 0.025, px_m);
 
     // Wave 0: primary shoreward coastal roller (-Y toward beach from +Y bay, lambda ~ 11.5m)
     let d0 = vec2<f32>(0.24, -0.97);
@@ -1294,7 +1298,7 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     // Analytic 5-octave coastal Gerstner waves + band-limited micro-capillary shimmer + ALL 16 live ripples/wakes!
     let wv = eval_ocean_waves(p_xy, t, depth01, px_m);
     let dyn = eval_dynamic_ripples(p_xy);
-    let cap_fade = (1.0 - smoothstep(35.0, 140.0, in.fog_distance)) * smoothstep(0.65, 0.16, px_m);
+    let cap_fade = (1.0 - smoothstep(20.0, 75.0, in.fog_distance)) * smoothstep(0.09, 0.025, px_m);
     let cap_p = p_xy * 2.25 + vec2<f32>(t * 0.42, -t * 0.58);
     let c0 = noise3(vec3<f32>(cap_p, t * 0.85));
     let c1 = noise3(vec3<f32>(cap_p + vec2<f32>(0.16, 0.0), t * 0.85));
@@ -1338,8 +1342,9 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
              + vec3<f32>(0.03, 0.46, 0.56) * (wv.w * 0.20 + back_sss * 0.32) * (0.35 + 0.65 * sun_vis);
 
     // Animated coastal surf & lacy shoreline foam bands + offshore swell whitecaps + live ripple rings!
+    let foam_detail_fade = smoothstep(0.45, 0.08, px_m);
     let foam_n = fbm3(vec3<f32>(p_xy * 0.52 - n.xy * 0.65, t * 0.55));
-    let foam_fine = noise3(vec3<f32>(p_xy * 2.15 + n.xy * 0.9, t * 1.15));
+    let foam_fine = mix(0.5, noise3(vec3<f32>(p_xy * 2.15 + n.xy * 0.9, t * 1.15)), foam_detail_fade);
     let lacy = smoothstep(0.34, 0.78, foam_n * 0.58 + foam_fine * 0.42);
 
     // Delicate lacy bubbly white surf lip right where the paper-thin wave edge meets the sandy beach,
@@ -1355,32 +1360,36 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     let shore_foam = (shore_prox * smoothstep(0.30, 0.80, surf_bands * 0.62 + lacy * 0.55) * 0.72
                     + lap_edge * (0.48 + 0.52 * lacy)
                     + east_reef_foam * 0.55) * surf.water_params.w;
-    let crest_foam = smoothstep(0.68, 0.94, wv.w * (0.62 + 0.58 * foam_n)) * smoothstep(0.15, 0.55, depth01) * 0.36;
+    let crest_foam = smoothstep(0.82, 0.98, wv.w * (0.45 + 0.75 * foam_n)) * smoothstep(0.15, 0.55, depth01) * 0.22 * smoothstep(0.24, 0.05, px_m);
     let dyn_foam = clamp(dyn.w * (0.55 + 0.75 * lacy), 0.0, 1.0);
     let foam = clamp(shore_foam * 0.88 + crest_foam + dyn_foam * 0.95, 0.0, 1.0);
 
     // Crisp GGX sun specular + glittering Super Mario Sunshine diamond wave sparkles!
+    // Toksvig footprint-to-roughness widening + energy-conserving soft specular knee eliminate
+    // blown-out solid-white clipping highways and wave-crest zebra stripes at grazing angles!
     let h_raw = v + sun_dir;
     let h_vec = select(n, h_raw * inverseSqrt(max(dot(h_raw, h_raw), 1e-10)), dot(h_raw, h_raw) > 1e-10);
     let ndh = max(dot(n, h_vec), 0.0);
     let ndl = max(dot(n, sun_dir), 0.0);
     let hdv = max(dot(h_vec, v), 0.0);
 
-    let dist_r = smoothstep(45.0, 260.0, in.fog_distance);
-    let w_rough = mix(mix(0.024, 0.18, dist_r), 0.42, foam);
+    let alias_t = clamp(smoothstep(0.025, 0.24, px_m) * 0.85 + smoothstep(25.0, 160.0, in.fog_distance) * 0.35, 0.0, 1.0);
+    let w_rough = mix(mix(0.055, 0.30, alias_t), 0.48, foam);
     let a_w = w_rough * w_rough;
-    let a2_w = max(a_w * a_w, 1e-5);
-    let ggx_spec = ((ggx_ndf(ndh, a2_w) * smith_ggx(ndv, max(ndl, 0.01), w_rough) * fresnel_schlick(hdv, vec3<f32>(0.02)))
+    let a2_w = max(a_w * a_w, 0.00025);
+    let ggx_raw = ((ggx_ndf(ndh, a2_w) * smith_ggx(ndv, max(ndl, 0.01), w_rough) * fresnel_schlick(hdv, vec3<f32>(0.02)))
                  / max(4.0 * ndv * max(ndl, 0.01), 1e-4)) * ndl;
+    // Soft-compress peak specular radiance so sunlit grazing waves shimmer cleanly without flat-white banding!
+    let ggx_spec = ggx_raw / (vec3<f32>(1.0) + ggx_raw * 0.85);
 
-    let sparkle_fade = (1.0 - smoothstep(30.0, 130.0, in.fog_distance)) * smoothstep(0.55, 0.14, px_m);
+    let sparkle_fade = (1.0 - smoothstep(16.0, 55.0, in.fog_distance)) * smoothstep(0.06, 0.018, px_m);
     let sp_n1 = noise3(vec3<f32>(p_xy * 3.8 + n.xy * 2.2, t * 2.4));
     let sp_n2 = noise3(vec3<f32>(p_xy * 8.4 - n.xy * 3.1, t * 3.6 + 4.3));
     let sparkle_gate = smoothstep(0.56, 0.90, sp_n1 * 0.55 + sp_n2 * 0.45);
-    let sun_glint = pow(ndh, mix(220.0, 48.0, dist_r)) * mix(1.15, 0.42, dist_r)
-                  + pow(ndh, 520.0) * sparkle_gate * 3.40 * sparkle_fade;
-    let spec_col = (sun_lin * 1.15 + vec3<f32>(0.26, 0.28, 0.24))
-                 * ((ggx_spec * 0.48 + sun_glint * surf.ripple_meta.z) * (0.20 + 0.80 * sun_vis) * (1.0 - foam * 0.85));
+    let sun_glint = pow(ndh, mix(140.0, 22.0, alias_t)) * mix(0.68, 0.22, alias_t)
+                  + pow(ndh, 360.0) * sparkle_gate * 2.20 * sparkle_fade;
+    let spec_col = (sun_lin * 1.05 + vec3<f32>(0.22, 0.24, 0.20))
+                 * ((ggx_spec * 0.55 + sun_glint * surf.ripple_meta.z) * (0.20 + 0.80 * sun_vis) * (1.0 - foam * 0.85));
 
     // Vibrant coastal Telos sky & golden sun-horizon reflection
     let refl = reflect(-v, n);

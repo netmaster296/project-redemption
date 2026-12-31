@@ -630,8 +630,12 @@ impl RenderClient {
         let mut lines = Vec::new();
         for o in self.objects.values_mut() {
             let Some(i) = o.instance else { continue };
-            let alpha = o.block.alpha;
-            let visible = alpha > 0.0;
+            let stealth_cloak = o.fields.get(&0x19c).copied().unwrap_or(0) != 0
+                || scene.instances.get(i).is_some_and(|inst| {
+                    inst.client.as_ref().is_some_and(|c| c.stealth)
+                });
+            let alpha = if stealth_cloak { o.block.alpha.min(0.35) } else { o.block.alpha };
+            let visible = o.block.alpha > 0.0;
             if !visible && o.hid.is_empty() {
                 o.hid = scene.hide_instances(i);
                 if o.hid.is_empty() {
@@ -643,8 +647,14 @@ impl RenderClient {
                 scene.show_instances(&std::mem::take(&mut o.hid));
                 lines.push(format!("ui: client: faded in {} {:#x} \"{}\" (instance {i})", o.kind.name(), o.id, o.tag));
             }
-            if visible && scene.instances.get(i).is_some_and(|inst| inst.anim_base.alpha != alpha) {
+            if visible && scene.instances.get(i).is_some_and(|inst| (inst.anim_base.alpha - alpha).abs() > 1e-4) {
                 scene.set_alpha(i, alpha);
+                let descendants: Vec<usize> = (0..scene.instances.len())
+                    .filter(|&k| k != i && scene.instances[k].attach.is_some() && scene.top_instance(k) == i)
+                    .collect();
+                for child in descendants {
+                    scene.set_alpha(child, alpha);
+                }
             }
         }
         self.log.extend(lines);

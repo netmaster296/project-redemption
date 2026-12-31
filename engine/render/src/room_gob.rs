@@ -543,14 +543,24 @@ impl crate::scene::Scene {
                     let texture = inst.model.nodes.get(node).and_then(|n| n.mesh()).map_or("", |m| m.textures[0].as_str());
                     return (1, 0, self.texture_order.rank(texture), walk[item.instance], breadth, i as u32);
                 }
+                let root = self.gob_root(item.instance);
                 // A wielded saber is a Gob of its own in the engine (an attached instance here): its
                 // model's class sends it to the saber list, drawn after the particles.
+                // Chaos storm plumes and faded/stealthed creatures (`gob.alpha < 0.99`) also draw in
+                // `SABER_STAGE` (after `redeemed_pbr` & `telos_water_draws`) so stealthed characters
+                // render visibly translucent over water, PBR props, and terrain alike!
+                let faded_gob = inst.gob.alpha < 0.99
+                    || inst.gob.material.alpha < 0.99
+                    || self
+                        .instances
+                        .get(root)
+                        .is_some_and(|r| r.gob.alpha < 0.99 || r.gob.material.alpha < 0.99);
                 if crate::gobhits::class_word(&inst.model) & CLASS_SABER != 0
                     || item.name.starts_with("__pr_tel_surf_chaos_")
+                    || faded_gob
                 {
                     return (SABER_STAGE, 1, item.instance as u32, item.instance as u32, preorder, k);
                 }
-                let root = self.gob_root(item.instance);
                 (1, 1, rank.get(root).copied().unwrap_or(u32::MAX), item.instance as u32, preorder, k)
             })
             .collect()
