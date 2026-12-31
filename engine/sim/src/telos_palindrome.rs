@@ -196,6 +196,7 @@ const S_C_VISAS_PURPLE: &str = "pr_p6_c_vispu";
 const S_A_VISAS_FSIGHT: &str = "pr_p6_a_visfs";
 const S_A_VISAS_PURPLE: &str = "pr_p6_a_vispu";
 const S_A_GOTO_RECKON: &str = "pr_p6_a_g0rec";
+const S_A_OPEN_GOTO: &str = "pr_p6_a_g0opn";
 const S_C_MAL_TRIUMPH: &str = "pr_p6_c_maltri";
 const S_C_MAL_INT17: &str = "pr_p6_c_malint";
 const S_A_MAL_TRIUMPH: &str = "pr_p6_a_maltri";
@@ -211,7 +212,7 @@ pub const ALL_PALINDROME_GLOBALS: [&str; 7] = [
     GLOBAL_RES_EXEC_B,
 ];
 
-pub const ALL_PALINDROME_RESREFS: [&str; 31] = [
+pub const ALL_PALINDROME_RESREFS: [&str; 32] = [
     "pr_pal_term",
     "pr_pal_coord",
     "pr_pal_sabot",
@@ -242,6 +243,7 @@ pub const ALL_PALINDROME_RESREFS: [&str; 31] = [
     S_A_VISAS_FSIGHT,
     S_A_VISAS_PURPLE,
     S_A_GOTO_RECKON,
+    S_A_OPEN_GOTO,
     S_C_MAL_TRIUMPH,
 ];
 
@@ -1449,6 +1451,45 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             }
             Some(None)
         }
+        S_A_OPEN_GOTO => {
+            if is_goto_unlocked(runner)
+                && let Some(pc) = exile_pc(runner)
+            {
+                let conv = sync_palindrome_siege(runner);
+                runner
+                    .server
+                    .dialogue
+                    .register_custom_dlg(DLG_GOTO_RECKONING, build_goto_reckoning_dlg(&conv));
+                // Close the console's active `pr_pal_brief` dialog cleanly before opening
+                // `pr_pal_goto` on a distinct owner (`pc` or `TAG_SIEGE_TERM`) so `reply_dialog`'s
+                // post-reply check sees `owner.dialog == 0` and never cancels the new channel.
+                crate::dialogue::destroy_object(runner, owner);
+                let channel_owner = if owner != pc {
+                    pc
+                } else {
+                    find_placeable_by_tag(runner, TAG_SIEGE_TERM).unwrap_or(owner)
+                };
+                let mut quiet = crate::script::Quiet;
+                let began = crate::dialogue::begin(
+                    runner,
+                    &mut quiet,
+                    channel_owner,
+                    DLG_GOTO_RECKONING,
+                    pc,
+                );
+                if began == 0 {
+                    let _ = crate::dialogue::start(
+                        runner,
+                        &mut quiet,
+                        channel_owner,
+                        pc,
+                        DLG_GOTO_RECKONING,
+                        0,
+                    );
+                }
+            }
+            Some(None)
+        }
         S_C_MAL_TRIUMPH => {
             let not_done = (get_global(&runner.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_MALACHOR_MIRROR) == 0;
             let allies = get_global(&runner.server, GLOBAL_PAL_SIEGE_A).count_ones();
@@ -2074,18 +2115,35 @@ pub fn build_siege_briefing_dlg(conv: &PalindromeConvergence) -> Dlg {
                 rlink(0),
                 rlink(1),
                 link(2, S_C_SIEGE_GOTO),
+                link(4, S_C_SIEGE_GOTO),
                 rlink(3),
             ],
         ),
-        entry_node("", &ally_detail, "", vec![rlink(1), link(2, S_C_SIEGE_GOTO), rlink(3)]),
-        entry_node("", &comp_detail, "", vec![rlink(0), link(2, S_C_SIEGE_GOTO), rlink(3)]),
-        entry_node("", &goto_detail, S_A_GOTO_RECKON, vec![rlink(0), rlink(1), rlink(3)]),
+        entry_node(
+            "",
+            &ally_detail,
+            "",
+            vec![rlink(1), link(2, S_C_SIEGE_GOTO), link(4, S_C_SIEGE_GOTO), rlink(3)],
+        ),
+        entry_node(
+            "",
+            &comp_detail,
+            "",
+            vec![rlink(0), link(2, S_C_SIEGE_GOTO), link(4, S_C_SIEGE_GOTO), rlink(3)],
+        ),
+        entry_node(
+            "",
+            &goto_detail,
+            S_A_GOTO_RECKON,
+            vec![rlink(0), rlink(1), link(4, S_C_SIEGE_GOTO), rlink(3)],
+        ),
     ];
     let replies = vec![
         reply_node("[Review Allied Reinforcements]", "", vec![rlink(1)]),
         reply_node("[Review Hostile Sabotage and Complications]", "", vec![rlink(2)]),
         reply_node("[Decrypt G0-T0 Shadow Network Sabotage Telemetry]", "", vec![rlink(3)]),
         reply_node("[Close Tactical Convergence Console]", "", vec![]),
+        reply_node("[Open G0-T0 Strategic Channel]", S_A_OPEN_GOTO, vec![]),
     ];
     make_dlg(DLG_SIEGE_BRIEFING, vec![rlink(0)], entries, replies)
 }
@@ -2116,26 +2174,26 @@ pub fn build_clan_ordo_wing_dlg(conv: &PalindromeConvergence) -> Dlg {
 /// Builds G0-T0's cold strategic reckoning over the Telos Palindrome (`pr_pal_goto`).
 pub fn build_goto_reckoning_dlg(conv: &PalindromeConvergence) -> Dlg {
     let opening = format!(
-        "Observe the symmetry, Jedi. You arrived in this sector after destroying Peragus and crippling Republic fuel logistics. Today Citadel Station faces Darth Nihilus with {}/100 defense readiness, {}/100 fuel stability, and {}% dorsal battery interference from my network.",
+        "[G0-T0 -- ENCRYPTED SHADOW CHANNEL] Observe the symmetry, Jedi. You arrived in this sector after destroying Peragus and crippling Republic fuel logistics. Today Citadel Station faces Darth Nihilus with {}/100 defense readiness, {}/100 fuel stability, and {}% dorsal battery interference from my network.",
         conv.citadel_defense_rating, conv.orbital_fuel_readiness, conv.goto_sabotage_factor
     );
     let verdict_reply = match conv.tier {
         PalindromeTier::TriumphantConvergence => {
-            "A statistically improbable triumph. Force perception identified the fractures; covert infrastructure converted them into survival. Even I must record that outcome as optimal."
+            "[G0-T0] A statistically improbable triumph. Force perception identified the fractures; covert infrastructure converted them into survival. Even I must record that outcome as optimal."
         }
         PalindromeTier::HardFoughtDefense => {
-            "Acceptable margins. Citadel Station will bleed, yet the Republic's restoration hub survives -- provided you neutralize Nihilus before auxiliary shields fail."
+            "[G0-T0] Acceptable margins. Citadel Station will bleed, yet the Republic's restoration hub survives -- provided you neutralize Nihilus before auxiliary shields fail."
         }
         PalindromeTier::BatteredSurvival => {
-            "Marginal solvency. Too many factions remain fractured or hostile; Telos will survive only as a crippled shell unless you close the breach immediately."
+            "[G0-T0] Marginal solvency. Too many factions remain fractured or hostile; Telos will survive only as a crippled shell unless you close the breach immediately."
         }
         PalindromeTier::Catastrophic => {
-            "Catastrophic insolvency. Every bridge burned across the Rim has arrived on one invoice at Citadel Station. I strongly advise destroying the Ravager before the debt becomes permanent."
+            "[G0-T0] Catastrophic insolvency. Every bridge burned across the Rim has arrived on one invoice at Citadel Station. I strongly advise destroying the Ravager before the debt becomes permanent."
         }
     };
     let entries = vec![
-        entry_node("g0t0", &opening, S_A_GOTO_RECKON, vec![rlink(0), rlink(1)]),
-        entry_node("g0t0", verdict_reply, "", vec![]),
+        entry_node("", &opening, S_A_GOTO_RECKON, vec![rlink(0), rlink(1)]),
+        entry_node("", verdict_reply, "", vec![]),
     ];
     let replies = vec![
         reply_node("Peragus was a warning; Telos is the proof that survival takes more than ideology.", "", vec![rlink(1)]),
@@ -2582,6 +2640,56 @@ mod tests {
         let mand_id = find_creature_by_tag(&r851, TAG_CLAN_ORDO_VET).unwrap();
         assert!(run_custom_object_script(&mut r851, S_OBJ_MAND_TALK, mand_id));
         assert!(r851.server.dialogue.owned(mand_id).is_some());
+    }
+
+    #[test]
+    fn siege_console_opens_live_goto_strategic_channel_when_unlocked() {
+        let (mut r, pc) = test_runner("221tel", 16, 50);
+        // 1. Pre-unlock: G0-T0 channel conditional MUST be hidden (`0`)!
+        ensure_module_hooks(&mut r);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_C_SIEGE_GOTO, pc), Some(Some(0)));
+
+        // 2. Unlock G0-T0 via canonical global -> conditional turns `1` and clicking R4 on
+        //    `pr_pal_term` transitions cleanly from `pr_pal_brief` into live `pr_pal_goto`!
+        set_global(&mut r, "351NAR_Ebon_Released", 1);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_C_SIEGE_GOTO, pc), Some(Some(1)));
+
+        let term_id = find_placeable_by_tag(&r, TAG_SIEGE_TERM).expect("221tel pr_pal_term");
+        assert!(run_custom_object_script(&mut r, S_OBJ_BRIEF_USE, term_id));
+        assert_eq!(
+            r.server.dialogue.owned(term_id).map(|d| d.resref.as_str()),
+            Some(DLG_SIEGE_BRIEFING)
+        );
+        // Advance to replies on E0 of `pr_pal_brief`, then pick link index 3 -> R4 `[Open G0-T0 Strategic Channel]`
+        let mut quiet = crate::script::Quiet;
+        let _ = crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        let picked = crate::dialogue::reply(&mut r, &mut quiet, term_id, crate::dialogue::PLAYER, 3);
+        assert_ne!(picked, 0, "R4 Open G0-T0 Strategic Channel reply must succeed");
+
+        // Verify `pr_pal_goto` is now the live running dialogue with gui_state == 1 and PAL_BIT_RAVAGER_OPS set!
+        let active_owner = crate::dialogue::running(&r).expect("pr_pal_goto must be running");
+        let active_dlg = r.server.dialogue.owned(active_owner).expect("active dialog");
+        assert_eq!(active_dlg.resref, DLG_GOTO_RECKONING);
+        assert_eq!(r.server.dialogue.gui_state, 1);
+        assert_ne!(get_global(&r.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_RAVAGER_OPS, 0);
+
+        // Complete `pr_pal_goto` through R0 -> E1 -> [Continue] (-1) -> clean close (`gui_state == 0`)
+        let _ = crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        let _ = crate::dialogue::reply(&mut r, &mut quiet, active_owner, crate::dialogue::PLAYER, 0);
+        let _ = crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        let _ = crate::dialogue::reply_dialog(
+            &mut r,
+            &mut quiet,
+            active_owner,
+            crate::dialogue::PLAYER,
+            -1,
+            0,
+            1,
+            0,
+        );
+        crate::dialogue::update(&mut r, &mut quiet);
+        assert_eq!(crate::dialogue::running(&r), None);
+        assert_eq!(r.server.dialogue.gui_state, 0);
     }
 
     #[test]
