@@ -1053,15 +1053,18 @@ mod fast_alpha_tests {
     }
 
     #[test]
-    fn alignment_icon_runtime_textures_resolve_and_parse_when_present() {
+    fn alignment_icon_runtime_textures_resolve_and_parse_unconditionally() {
+        // Committed Light/Dark/Purple alignment icons & White/Black Flag reputation icons
+        // MUST all resolve unconditionally on disk in pack/ui/ (zero silent skip!).
         for name in ["pr_align_light", "pr_align_dark", "pr_align_purple", "pr_iundiv"] {
             assert!(super::redemption_runtime_texture_file(name).is_some(), "{name} must be mapped");
-            if let Some(bytes) = super::load_redemption_runtime_texture(name) {
-                let tex = Texture::parse("tga", &bytes)
-                    .unwrap_or_else(|e| panic!("{name} failed to parse as TGA: {e}"));
-                assert!(tex.width >= 64 && tex.height >= 64, "{name} dimensions {}x{}", tex.width, tex.height);
-                assert!(super::texture_uses_alpha_fast(&tex), "{name} should preserve icon transparency");
-            }
+            assert!(super::has_redemption_runtime_texture(name), "{name}.tga must exist in pack/ui/");
+            let bytes = super::load_redemption_runtime_texture(name)
+                .unwrap_or_else(|| panic!("{name}.tga failed to load from pack/ui/"));
+            let tex = Texture::parse("tga", &bytes)
+                .unwrap_or_else(|e| panic!("{name} failed to parse as TGA: {e}"));
+            assert!(tex.width >= 64 && tex.height >= 64, "{name} dimensions {}x{}", tex.width, tex.height);
+            assert!(super::texture_uses_alpha_fast(&tex), "{name} should preserve icon transparency");
         }
         // Committed White Flag (Rep Gained) & Black Flag (Rep Lost) icons MUST always resolve on disk.
         for name in ["pr_rep_flag_pos", "pr_rep_flag_neg"] {
