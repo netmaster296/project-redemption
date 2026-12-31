@@ -15,20 +15,26 @@
 //!    - `PR_EMP_OUTCOME` (14 B): `0=Pending, 1=RefutedTheCycle, 2=DefiedTheSilence,
 //!      3=ClaimedTheEcho, 4=MarkedForTheUnknown`.
 //! 2. **Live In-Memory Interactive Hooks (Zero Retail Disk Edits, Rule 10 Compliant):**
-//!    - **Ebon Hawk (`003ebo`) Meditative Archive Console (`pr_cyc_arch`):** Synthesizes discovered
-//!      Cycle echoes across escalating **Wisdom (`WIS 14/16/17/18`)** and **Intelligence
-//!      (`INT 14/16/17/18`)** checks, answering *"What breaks an echo that the Force itself
-//!      repeats?"* and gating `PR_EMP_UNLOCK = 1` strictly behind full optional-content mastery +
-//!      Force Sight + `WIS 18` + `INT 18` synthesis.
+//!    - **Meditative Archive Console (`pr_cyc_arch`, `003ebo`, and post-Traya `904mal` / `907mal`):**
+//!      Synthesizes discovered Cycle echoes across escalating **Wisdom (`WIS 14/16/17/18`)** and
+//!      **Intelligence (`INT 14/16/17/18`)** checks, answering *"What breaks an echo that the
+//!      Force itself repeats?"* and gating `PR_EMP_UNLOCK = 1` strictly behind full
+//!      optional-content mastery + Force Sight + `WIS 18` + `INT 18` synthesis.
+//!    - **Post-Traya `a_end_game` Hook (`904mal` / `907mal`):** Runs after `phase_c` (zero
+//!      conflict with `phase_c`'s `PR_DISTURB_ALL` Void-Throne climax). When the Exile has
+//!      satisfied all Cycles prerequisites without `PR_DISTURB_ALL`, intercepts `a_end_game`,
+//!      credits `CYCLE_B_MALACHOR_CORE`, spawns `pr_cyc_arch` or `pr_emp_gate` grounded on Trayus
+//!      Core, clears fade, and launches/defers cleanly via `pending_emperor_dlg`.
 //!    - **Threshold of the Unknown Regions (`pr_emp_gate`, `904mal` / `907mal` / `003ebo`):**
 //!      Spawns strictly when `PR_EMP_UNLOCK == 1`, launching the Planescape: Torment-caliber
 //!      Socratic confrontation with the Sith Emperor (`pr_emp_meet`) with layered WIS & INT
-//!      probes, dynamic `101PER_Revan_End` reactivity, and 4 Escape-safe, idempotent postgame
-//!      resolutions.
+//!      probes, dynamic `101PER_Revan_End` reactivity, 4 Escape-safe idempotent postgame
+//!      resolutions, and clean Return-to-Ebon-Hawk (`003ebo`) / Ending-Credits (`EndGame(0)`) exits.
 //!    - **Rule 10 VO Compliance:** All dialogue nodes keep `sound = ""` (`no_vo = 1`) until bespoke
 //!      Orpheus-3B + LIP V1.0 files are synthesized in `pack/override/` (zero mismatched retail VO).
 
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::rc::Rc;
 
 use tsl_dialogue::model::{
     Camera, Dlg, Link, LocText, Node, Res, Stage, angle_cycle, res_from_text,
@@ -205,6 +211,7 @@ const S_A_T1_INT: &str = "pr_cy_a_t1i";
 const S_A_T2: &str = "pr_cy_a_t2";
 const S_A_T3: &str = "pr_cy_a_t3";
 const S_A_T4_RAPT: &str = "pr_cy_a_t4";
+const S_A_OPEN_EMP: &str = "pr_cy_a_emp";
 
 // Postgame Sith Emperor (`pr_emp_meet`) conditionals & actions.
 const S_C_EM_REV_DS: &str = "pr_em_c_rvd";
@@ -216,11 +223,14 @@ const S_C_EM_O2: &str = "pr_em_c_o2";
 const S_C_EM_O3: &str = "pr_em_c_o3";
 const S_C_EM_O4: &str = "pr_em_c_o4";
 const S_C_EM_PEND: &str = "pr_em_c_pnd";
+const S_C_EM_ON_MAL: &str = "pr_em_c_mal";
 
 const S_A_EM_O1: &str = "pr_em_a_o1";
 const S_A_EM_O2: &str = "pr_em_a_o2";
 const S_A_EM_O3: &str = "pr_em_a_o3";
 const S_A_EM_O4: &str = "pr_em_a_o4";
+const S_A_EM_TO_EBO: &str = "pr_em_a_ebo";
+const S_A_EM_ENDGAME: &str = "pr_em_a_end";
 
 pub const ALL_CYCLES_GLOBALS: [&str; 5] = [
     GLOBAL_CYCLE_MASK_A,
@@ -230,7 +240,7 @@ pub const ALL_CYCLES_GLOBALS: [&str; 5] = [
     GLOBAL_EMP_OUTCOME,
 ];
 
-pub const ALL_CYCLES_RESREFS: [&str; 37] = [
+pub const ALL_CYCLES_RESREFS: [&str; 41] = [
     "pr_cyc_arch",
     "pr_emp_gate",
     DLG_CYCLES_ARCHIVE,
@@ -255,6 +265,7 @@ pub const ALL_CYCLES_RESREFS: [&str; 37] = [
     S_A_T2,
     S_A_T3,
     S_A_T4_RAPT,
+    S_A_OPEN_EMP,
     S_C_EM_REV_DS,
     S_C_EM_WIS16,
     S_C_EM_INT16,
@@ -264,10 +275,13 @@ pub const ALL_CYCLES_RESREFS: [&str; 37] = [
     S_C_EM_O3,
     S_C_EM_O4,
     S_C_EM_PEND,
+    S_C_EM_ON_MAL,
     S_A_EM_O1,
     S_A_EM_O2,
     S_A_EM_O3,
     S_A_EM_O4,
+    S_A_EM_TO_EBO,
+    S_A_EM_ENDGAME,
 ];
 
 // Compile-time invariants: all globals <= 21 ASCII bytes & `PR_*` prefixed; all ResRefs <= 16 lowercase ASCII.
@@ -320,6 +334,14 @@ pub const BEARING_003EBO_EMP_GATE: f32 = 0.0;
 /// `8.60 m` clear of `phase_c` `pr_emp_throne` (`[0.0, 5.0]`), and `6.15 m` clear of `pr_emp_boss`.
 pub const POS_904MAL_EMP_GATE: [f32; 3] = [-4.20, -2.50, 1.9477];
 pub const BEARING_904MAL_EMP_GATE: f32 = FRAC_PI_2;
+
+/// `904mal` / `907mal` Trayus Core Meditative Archive Console (`room 0`, `face 233`,
+/// `Z = 1.9477`; spawns ONLY post-Traya when `can_unlock_emperor_threshold(runner)` is true so a
+/// player who did NOT run `phase_c`'s `PR_DISTURB_ALL` can still synthesize Tier 4 on Malachor V),
+/// `8.40 m` clear of `POS_904MAL_EMP_GATE`, `>= 5.0 m` clear of retail `kreia`, `8.60 m` clear of
+/// `phase_c` `pr_emp_throne`, and `6.15 m` clear of `pr_emp_boss`.
+pub const POS_904MAL_ARCHIVE: [f32; 3] = [4.20, -2.50, 1.9477];
+pub const BEARING_904MAL_ARCHIVE: f32 = -FRAC_PI_2;
 
 /// Verified retail `placeables.2da` dark computer console (`PLC_CompPnl_b` = `347`) and standard
 /// panel (`PLC_CompPnl` = `23`).
@@ -565,7 +587,9 @@ pub fn sync_cycle_discoveries(runner: &mut Runner) -> CyclesSnapshot {
     if get_global(s, GLOBAL_DISTURB_605DAN) >= DIST_RESOLVED_COMBAT
         || get_global(s, EXT_MIKAL_TEACH) >= 1
         || (phil_lo & ((1 << 4) | (1 << 5))) != 0
-        || read_global_any(s, "650DAN_Jedi_Meet") > 0
+        || read_global_any(s, "650DAN_Jedi_End") > 0
+        || read_global_any(s, "650DAN_Revelation") > 0
+        || read_global_any(s, "650DAN_Masters_Dead") > 0
     {
         mask_a |= CYCLE_A_DANTOOINE_MIKAL;
     }
@@ -963,6 +987,26 @@ fn spawn_cycles_placeable(
     (id.0, true)
 }
 
+fn spawn_archive_for_active_module(runner: &mut Runner) -> usize {
+    let module = active_module_lower(runner);
+    let (pos, bearing) = match module.as_str() {
+        "003ebo" => (POS_003EBO_ARCHIVE, BEARING_003EBO_ARCHIVE),
+        "904mal" | "907mal" => (POS_904MAL_ARCHIVE, BEARING_904MAL_ARCHIVE),
+        _ => return 0,
+    };
+    let (_, spawned) = spawn_cycles_placeable(
+        runner,
+        TAG_CYCLES_ARCHIVE,
+        "Meditative Archive Console",
+        PLC_APP_COMP_DARK,
+        DLG_CYCLES_ARCHIVE,
+        S_OBJ_ARCH_USE,
+        pos,
+        bearing,
+    );
+    usize::from(spawned)
+}
+
 fn spawn_emp_threshold_for_active_module(runner: &mut Runner) -> usize {
     if !is_emperor_threshold_unlocked(&runner.server) {
         return 0;
@@ -986,6 +1030,33 @@ fn spawn_emp_threshold_for_active_module(runner: &mut Runner) -> usize {
     usize::from(spawned)
 }
 
+fn launch_dialogue_direct(runner: &mut Runner, target_owner: u32, dlg_resref: &str) {
+    let Some(pc) = exile_pc(runner).or(runner.server.party.controlled) else {
+        return;
+    };
+    let mut quiet = crate::script::Quiet;
+    if crate::dialogue::begin(runner, &mut quiet, target_owner, dlg_resref, pc) == 0 {
+        let _ = crate::dialogue::start(runner, &mut quiet, target_owner, pc, dlg_resref, 0);
+    }
+}
+
+/// Refreshes BOTH `custom_dlgs["pr_cyc_arch"]` and any currently open `pr_cyc_arch` dialog's
+/// `Rc<Dlg>` so looping back to review the chronicle after a mid-session tier advance ALWAYS shows
+/// live tier & convergence seal counts (zero stale text!).
+fn refresh_active_archive_dlg(runner: &mut Runner) {
+    let snap = snapshot(runner);
+    let fresh = Rc::new(build_cycles_archive_dlg(&snap));
+    runner
+        .server
+        .dialogue
+        .register_custom_dlg(DLG_CYCLES_ARCHIVE, (*fresh).clone());
+    for d in runner.server.dialogue.dialogs.values_mut() {
+        if d.resref.eq_ignore_ascii_case(DLG_CYCLES_ARCHIVE) {
+            d.dlg = Rc::clone(&fresh);
+        }
+    }
+}
+
 /// Registers dynamic in-memory dialogues for the Cycles Archive (`pr_cyc_arch`) and Postgame
 /// Sith Emperor Confrontation (`pr_emp_meet`).
 pub fn register_dialogues(runner: &mut Runner) {
@@ -1003,13 +1074,102 @@ pub fn register_dialogues(runner: &mut Runner) {
         .register_custom_dlg(DLG_EMP_MEET, emp_dlg);
 }
 
+/// Returns `true` when `a_end_game` on `904mal` / `907mal` should be intercepted by the Cycles
+/// Postgame Engine (strictly when `PR_EMP_OUTCOME == 0` and either `PR_EMP_UNLOCK == 1` OR
+/// crediting `CYCLE_B_MALACHOR_CORE` upon Traya's fall satisfies every Tier 4 prerequisite).
+fn malachor_endgame_ready_after_traya(runner: &Runner) -> bool {
+    if !matches!(active_module_lower(runner).as_str(), "904mal" | "907mal") {
+        return false;
+    }
+    if get_global(&runner.server, GLOBAL_EMP_OUTCOME) != EMP_OUTCOME_PENDING {
+        return false;
+    }
+    if is_emperor_threshold_unlocked(&runner.server) {
+        return true;
+    }
+    let snap = snapshot(runner);
+    let pal = get_global(&runner.server, GLOBAL_TEL_PALINDROME);
+    let core_earned = (snap.mask_b & CYCLE_B_MALACHOR_CORE) != 0
+        || (pal & PAL_BIT_MALACHOR_MIRROR) != 0
+        || snap.tier >= TIER_REPEATING_CYCLE;
+    let effective_mask_b = if core_earned {
+        snap.mask_b | CYCLE_B_MALACHOR_CORE
+    } else {
+        snap.mask_b
+    };
+    snap.tier == TIER_REPEATING_CYCLE
+        && u32::from(snap.clue_count) >= MIN_CLUES_TIER_4
+        && (effective_mask_b & CYCLE_B_PREREQ_MASK) == CYCLE_B_PREREQ_MASK
+        && snap.has_force_sight
+        && snap.eff_wis >= REQ_TIER4_STAT
+        && snap.eff_int >= REQ_TIER4_STAT
+}
+
+/// Intercepts `a_end_game` on `904mal` / `907mal` (dispatched AFTER `phase_c`, so zero conflict
+/// with `phase_c`'s `PR_DISTURB_ALL` Void-Throne climax!).
+///
+/// - If `PR_EMP_OUTCOME != 0` or prerequisites are incomplete, returns `false` with zero side
+///   effects so vanilla `a_end_game` rolls credits untouched.
+/// - Otherwise credits `CYCLE_B_MALACHOR_CORE`, spawns `pr_cyc_arch` (if `PR_EMP_UNLOCK == 0`) or
+///   `pr_emp_gate` (if unlocked) grounded on Trayus Core, registers custom dialogues, and either
+///   defers via `runner.server.pending_emperor_dlg` (when Kreia's dialogue still holds
+///   `gui_state != 0`) or clears cutscene fade and launches directly.
+fn try_intercept_malachor_endgame(runner: &mut Runner) -> bool {
+    if !matches!(active_module_lower(runner).as_str(), "904mal" | "907mal") {
+        return false;
+    }
+    if get_global(&runner.server, GLOBAL_EMP_OUTCOME) != EMP_OUTCOME_PENDING {
+        return false;
+    }
+    let _ = sync_cycle_discoveries(runner);
+    if !malachor_endgame_ready_after_traya(runner) {
+        return false;
+    }
+
+    // Credit Malachor V Trayus Core reckoning upon Traya's fall (NEVER passively unlocks Emperor!).
+    let pal = get_global(&runner.server, GLOBAL_TEL_PALINDROME);
+    let tier_now = get_global(&runner.server, GLOBAL_CYCLE_TIER);
+    if (pal & PAL_BIT_MALACHOR_MIRROR) != 0 || tier_now >= TIER_REPEATING_CYCLE {
+        let next_b = get_global(&runner.server, GLOBAL_CYCLE_MASK_B) | CYCLE_B_MALACHOR_CORE;
+        set_global(runner, GLOBAL_CYCLE_MASK_B, next_b);
+    }
+
+    if !is_emperor_threshold_unlocked(&runner.server) && !can_unlock_emperor_threshold(runner) {
+        return false;
+    }
+
+    register_dialogues(runner);
+    let target = if is_emperor_threshold_unlocked(&runner.server) {
+        let _ = spawn_emp_threshold_for_active_module(runner);
+        find_placeable_by_tag(runner, TAG_EMP_THRESHOLD).map(|id| (id, DLG_EMP_MEET))
+    } else {
+        let _ = spawn_archive_for_active_module(runner);
+        find_placeable_by_tag(runner, TAG_CYCLES_ARCHIVE).map(|id| (id, DLG_CYCLES_ARCHIVE))
+    };
+
+    if let Some((who, dlg)) = target {
+        if runner.server.dialogue.gui_state != 0 {
+            // Kreia's ending dialogue still holds gui_state == 1; defer until it closes so
+            // `phase_c::poll_pending_emperor_dlg` clears cutscene fade and starts `dlg` cleanly.
+            runner.server.pending_emperor_dlg = Some((who, dlg.to_string()));
+        } else {
+            runner.server.cutscene.fade.alpha = 0.0;
+            runner.server.cutscene.fade_until_script = false;
+            runner.server.cutscene.script_fade_out = false;
+            launch_dialogue_direct(runner, who, dlg);
+        }
+    }
+    true
+}
+
 /// Live module-load hook invoked from `phase_a::ensure_module_spawns`.
 ///
 /// - Synchronizes read-only campaign Cycle discoveries into `PR_CYCLE_MASK_A` and
 ///   `PR_CYCLE_MASK_B` (`bits 0..=4` ONLY).
 /// - On `003ebo`: spawns `pr_cyc_arch` once `has_cycles_archive_unlocked(runner)` is true (0 on
 ///   blank pre-Telos `003ebo`), and spawns `pr_emp_gate` ONLY if `PR_EMP_UNLOCK == 1`.
-/// - On `904mal` / `907mal`: spawns `pr_emp_gate` ONLY if `PR_EMP_UNLOCK == 1`.
+/// - On `904mal` / `907mal`: spawns `pr_emp_gate` if `PR_EMP_UNLOCK == 1`, or `pr_cyc_arch` if
+///   `can_unlock_emperor_threshold(runner)` is true (0 when locked/unqualified!).
 pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
     let _ = sync_cycle_discoveries(runner);
     let module = active_module_lower(runner);
@@ -1019,17 +1179,7 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
         "003ebo" => {
             if has_cycles_archive_unlocked(runner) {
                 register_dialogues(runner);
-                let (_, spawned) = spawn_cycles_placeable(
-                    runner,
-                    TAG_CYCLES_ARCHIVE,
-                    "Meditative Archive Console",
-                    PLC_APP_COMP_DARK,
-                    DLG_CYCLES_ARCHIVE,
-                    S_OBJ_ARCH_USE,
-                    POS_003EBO_ARCHIVE,
-                    BEARING_003EBO_ARCHIVE,
-                );
-                added += usize::from(spawned);
+                added += spawn_archive_for_active_module(runner);
             }
             if is_emperor_threshold_unlocked(&runner.server) {
                 register_dialogues(runner);
@@ -1040,6 +1190,9 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
             if is_emperor_threshold_unlocked(&runner.server) {
                 register_dialogues(runner);
                 added += spawn_emp_threshold_for_active_module(runner);
+            } else if can_unlock_emperor_threshold(runner) {
+                register_dialogues(runner);
+                added += spawn_archive_for_active_module(runner);
             }
         }
         _ => {}
@@ -1053,8 +1206,13 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
 // 8. Custom Object & Dialogue Script Dispatchers (`script.rs` & `dialogue.rs` hooks)
 // =================================================================================================
 
-/// Dispatches placeable `OnUsed` object scripts (`pr_cyc_use` and `pr_emp_guse`).
+/// Dispatches placeable `OnUsed` object scripts (`pr_cyc_use` and `pr_emp_guse`) and `904mal`
+/// `a_end_game` interception when Cycles prerequisites are satisfied without `phase_c`'s
+/// `PR_DISTURB_ALL`.
 pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u32) -> bool {
+    if name == "a_end_game" {
+        return try_intercept_malachor_endgame(runner);
+    }
     let dlg_resref = match name {
         S_OBJ_ARCH_USE => {
             let _ = sync_cycle_discoveries(runner);
@@ -1072,26 +1230,31 @@ pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u3
         _ => return false,
     };
 
-    let Some(pc) = exile_pc(runner).or(runner.server.party.controlled) else {
-        return true;
-    };
-    let mut quiet = crate::script::Quiet;
-    if crate::dialogue::begin(runner, &mut quiet, self_object, dlg_resref, pc) == 0 {
-        let _ = crate::dialogue::start(runner, &mut quiet, self_object, pc, dlg_resref, 0);
-    }
+    launch_dialogue_direct(runner, self_object, dlg_resref);
     true
 }
 
-/// Dispatches all `pr_cy_*` and `pr_em_*` dialogue conditionals and Escape-safe commit actions.
+/// Dispatches all `pr_cy_*` / `pr_em_*` dialogue conditionals & Escape-safe commit actions, plus
+/// post-Traya `904mal` `a_end_game` interception (dispatched after `phase_c`).
 pub fn run_custom_dialogue_script(
     runner: &mut Runner,
     name: &str,
     owner: u32,
 ) -> Option<Option<i32>> {
     match name {
+        // --- Post-Traya `904mal` Endgame Interception (runs after `phase_c`) ---
+        "a_end_game" => {
+            if try_intercept_malachor_endgame(runner) {
+                Some(None)
+            } else {
+                None
+            }
+        }
+
         // --- Read-only sync (Entry 0 safe: NEVER grants XP, tier, unlock, or outcome) ---
         S_A_SYNC => {
             let _ = sync_cycle_discoveries(runner);
+            refresh_active_archive_dlg(runner);
             Some(None)
         }
 
@@ -1167,6 +1330,7 @@ pub fn run_custom_dialogue_script(
                 set_global(runner, GLOBAL_CYCLE_TIER, TIER_ECHOES_PERCEIVED);
                 award_xp(runner, owner, 300);
                 set_journal_state(runner, JRL_CYCLES_ECHOES, 10, false);
+                refresh_active_archive_dlg(runner);
             }
             Some(None)
         }
@@ -1179,6 +1343,7 @@ pub fn run_custom_dialogue_script(
                 set_global(runner, GLOBAL_CYCLE_TIER, TIER_ECHOES_PERCEIVED);
                 award_xp(runner, owner, 300);
                 set_journal_state(runner, JRL_CYCLES_ECHOES, 10, false);
+                refresh_active_archive_dlg(runner);
             }
             Some(None)
         }
@@ -1193,6 +1358,7 @@ pub fn run_custom_dialogue_script(
                 award_xp(runner, owner, 500);
                 award_undivided_alignment(runner, 1);
                 set_journal_state(runner, JRL_CYCLES_ECHOES, 20, false);
+                refresh_active_archive_dlg(runner);
             }
             Some(None)
         }
@@ -1209,6 +1375,7 @@ pub fn run_custom_dialogue_script(
                 set_journal_state(runner, JRL_CYCLES_ECHOES, 30, false);
                 // Re-sync so Malachor V Trayus Core bit 4 updates immediately if Kreia already fell.
                 let _ = sync_cycle_discoveries(runner);
+                refresh_active_archive_dlg(runner);
             }
             Some(None)
         }
@@ -1224,6 +1391,24 @@ pub fn run_custom_dialogue_script(
                 set_journal_state(runner, JRL_CYCLES_ECHOES, 40, false);
                 set_journal_state(runner, JRL_EMP_EPILOGUE, 10, false);
                 let _ = spawn_emp_threshold_for_active_module(runner);
+                refresh_active_archive_dlg(runner);
+            }
+            Some(None)
+        }
+        S_A_OPEN_EMP => {
+            if is_emperor_threshold_unlocked(&runner.server)
+                && let Some(pc) = exile_pc(runner).or(runner.server.party.controlled)
+            {
+                let _ = spawn_emp_threshold_for_active_module(runner);
+                register_dialogues(runner);
+                // Close `pr_cyc_arch` cleanly before launching `pr_emp_meet` on a distinct owner
+                // so `reply_dialog`'s post-reply check sees `owner.dialog == 0` and never cancels
+                // the new channel.
+                crate::dialogue::destroy_object(runner, owner);
+                let channel_owner = find_placeable_by_tag(runner, TAG_EMP_THRESHOLD)
+                    .filter(|&id| id != owner)
+                    .unwrap_or(pc);
+                launch_dialogue_direct(runner, channel_owner, DLG_EMP_MEET);
             }
             Some(None)
         }
@@ -1252,6 +1437,10 @@ pub fn run_custom_dialogue_script(
             is_emperor_threshold_unlocked(&runner.server)
                 && get_global(&runner.server, GLOBAL_EMP_OUTCOME) == EMP_OUTCOME_PENDING,
         ))),
+        S_C_EM_ON_MAL => Some(Some(i32::from(matches!(
+            active_module_lower(runner).as_str(),
+            "904mal" | "907mal"
+        )))),
 
         // --- Postgame Sith Emperor (`pr_emp_meet`) Commit Actions (Strictly Unlocked + One-Shot!) ---
         S_A_EM_O1 => {
@@ -1301,6 +1490,31 @@ pub fn run_custom_dialogue_script(
                 award_xp(runner, owner, 3000);
                 set_journal_state(runner, JRL_EMP_EPILOGUE, 50, true);
                 set_journal_state(runner, JRL_CYCLES_ECHOES, 50, true);
+            }
+            Some(None)
+        }
+        S_A_EM_TO_EBO => {
+            if get_global(&runner.server, GLOBAL_EMP_OUTCOME) != EMP_OUTCOME_PENDING {
+                let _ = runner.engine_call(
+                    "StartNewModule",
+                    &[
+                        Value::String("003ebo".to_string()),
+                        Value::String(String::new()),
+                        Value::String(String::new()),
+                        Value::String(String::new()),
+                        Value::String(String::new()),
+                        Value::String(String::new()),
+                        Value::String(String::new()),
+                        Value::String(String::new()),
+                    ],
+                    owner,
+                );
+            }
+            Some(None)
+        }
+        S_A_EM_ENDGAME => {
+            if get_global(&runner.server, GLOBAL_EMP_OUTCOME) != EMP_OUTCOME_PENDING {
+                let _ = runner.engine_call("EndGame", &[Value::Int(0)], owner);
             }
             Some(None)
         }
@@ -1491,27 +1705,25 @@ pub fn format_archive_chronicle(snap: &CyclesSnapshot) -> String {
     lines.join("\n")
 }
 
-/// Builds the Ebon Hawk (`003ebo`) Meditative Archive Console dialogue (`pr_cyc_arch`).
+/// Builds the Meditative Archive Console dialogue (`pr_cyc_arch`, `003ebo` & post-Traya `904mal`).
+///
+/// `E0` is strictly tier-agnostic and location-neutral (never bakes stale tier numbers across
+/// mid-session loops), while `E1` refreshes live on every synthesis action via
+/// `refresh_active_archive_dlg`.
 pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
     let chronicle = format_archive_chronicle(snap);
-    let root_text = format!(
-        "A quiet resonance hums beneath the Ebon Hawk's astrogation console. Every world you have \
-         walked leaves a vibration along the hull -- as though history itself were repeating a \
-         single unfinished note.\n\n\
-         Current Synthesis: {} (Tier {}/4 | Echoes Perceived: {}/8 | Convergence Seals: {}/6).",
-        cycle_tier_label(snap.tier),
-        snap.tier,
-        snap.clue_count,
-        snap.gate_count
-    );
+    let root_text = "A quiet resonance hums across the Meditative Archive Console. Every world \
+         you have walked leaves a vibration through the Force -- as though history itself were \
+         repeating a single unfinished note.\n\n\
+         Choose how to examine the echoes you have gathered.";
 
     let entries = vec![
-        // E0: Main menu (S_A_SYNC only refreshes read-only campaign bits; zero free rewards!)
+        // E0: Tier-agnostic main menu (S_A_SYNC refreshes campaign bits & live E1 chronicle; zero free rewards!)
         entry_node(
-            &root_text,
+            root_text,
             S_A_SYNC,
             vec![
-                rlink(0),               // Review Echo Chronicle
+                rlink(0),               // Review Echo Chronicle (live-refreshed E1)
                 link(1, S_C_T1_WIS),    // Tier 1 via WIS 14
                 link(2, S_C_T1_INT),    // Tier 1 via INT 14
                 link(3, S_C_T1_LOCK),   // Tier 1 locked hint
@@ -1521,24 +1733,26 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
                 link(7, S_C_T3_LOCK),   // Tier 3 locked hint
                 link(8, S_C_T4_RDY),    // Tier 4 Clangorous Rapture (Force Sight + WIS 18 + INT 18 + all 5 gates)
                 link(9, S_C_T4_LOCK),   // Tier 4 locked hint
-                link(10, S_C_EMP_OPEN), // Threshold Open note
+                link(10, S_C_EMP_OPEN), // Threshold Open note / direct transition
                 rlink(11),              // Step away
             ],
         ),
-        // E1: Chronicle readout
+        // E1: Live-refreshed chronicle readout
         entry_node(&chronicle, "", vec![rlink(12), rlink(11)]),
         // E2: Tier 1 WIS 14 synthesis committed
         entry_node(
-            "You close your eyes and listen beneath the reactor thrum. Peragus, Telos, Malachor -- \
-             the pain does not fade when the dead fall silent. It lingers in the Force like a \
-             struck hull, forcing the living to answer the same wound again and again. One question \
+            "Tier 1/4 -- Echoes Perceived.\n\n\
+             You close your eyes and listen beneath the hum of the Force. Peragus, Telos, Malachor \
+             -- the pain does not fade when the dead fall silent. It lingers like a struck hull, \
+             forcing the living to answer the same wound again and again. One question \
              crystallizes in the stillness: what breaks an echo that the Force itself repeats?",
             "",
             vec![rlink(12), rlink(11)],
         ),
         // E3: Tier 1 INT 14 synthesis committed
         entry_node(
-            "You lay the sensor logs and war records side by side. Every crisis in this sector is \
+            "Tier 1/4 -- Echoes Perceived.\n\n\
+             You lay the sensor logs and war records side by side. Every crisis in this sector is \
              not an accident -- it is the structural debt of the war before it. Victory without \
              reckoning writes the blueprint of the next collapse. One question sharpens like a \
              blade: what breaks an echo that the Force itself repeats?",
@@ -1555,7 +1769,8 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
         ),
         // E5: Tier 2 WIS 16 + INT 16 synthesis committed
         entry_node(
-            "Four theaters snap into stark symmetry. Exar Kun's shadow bred the Republic's fear; \
+            "Tier 2/4 -- Patterns of Conflict.\n\n\
+             Four theaters snap into stark symmetry. Exar Kun's shadow bred the Republic's fear; \
              that fear invited the Mandalorian crucible; that crucible forged Revan and Malachor; \
              and Malachor hollowed out both Jedi and Sith alike. Neither blind Light orthodoxy nor \
              blind Dark appetite leaves the circle -- they are opposite swings of one pendulum.",
@@ -1571,7 +1786,8 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
         ),
         // E7: Tier 3 WIS 17 + INT 17 synthesis committed
         entry_node(
-            "Six echoes now hum in dreadful harmony, and the starchart reveals what neither the \
+            "Tier 3/4 -- The Repeating Cycle.\n\n\
+             Six echoes now hum in dreadful harmony, and the starchart reveals what neither the \
              Council nor Kreia dared name aloud. The shocks tearing through Republic space are not \
              radiating outward at random -- they bend inward toward a single bearing beyond the \
              Outer Rim, as though an unseen empire were tuning every war to ring louder than the last.",
@@ -1588,16 +1804,18 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
         ),
         // E9: Tier 4 Clangorous Rapture synthesis committed -> UNLOCKS PR_EMP_UNLOCK = 1!
         entry_node(
-            "You open Force Sight along the entire scar of your journey -- Telos reconciled, every \
+            "Tier 4/4 -- The Clangorous Rapture Beyond.\n\n\
+             You open Force Sight along the entire scar of your journey -- Telos reconciled, every \
              dogma stripped bare, Brianna's warrior clarity paired with Mikal's historical eye, the \
              Ravager broken, and Malachor answered. Past the dark edge of the Rim, you hear it at \
              last: the True Sith Empire focusing centuries of imperial will into a clangorous \
              rapture of echoes, shaking the galaxy until it forgets how to stand.\n\n\
              Your own stillness rings back across ten thousand light-years. Somewhere beyond the \
              charted stars, an ancient presence turns its gaze toward you. The Threshold of the \
-             Unknown Regions has awakened aboard the Ebon Hawk and within Malachor's Trayus Core.",
+             Unknown Regions has awakened right beside you -- step directly into the channel now, \
+             or approach the glowing Threshold beacon whenever you are ready.",
             "",
-            vec![rlink(12), rlink(11)],
+            vec![link(13, S_C_EMP_OPEN), rlink(11)],
         ),
         // E10: Tier 4 locked feedback
         entry_node(
@@ -1609,13 +1827,14 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
             "",
             vec![rlink(12), rlink(11)],
         ),
-        // E11: Threshold already open reminder
+        // E11: Threshold already open reminder (also offers direct entry into pr_emp_meet!)
         entry_node(
-            "The Threshold of the Unknown Regions stands open beside the cockpit corridor and upon \
-             Malachor V's Trayus Core dais. Step to the beacon when you are ready to meet the \
-             author of the Sith Empire's echoes across the void.",
+            "The Threshold of the Unknown Regions stands open beside the cockpit corridor aboard \
+             the Ebon Hawk and upon Malachor V's Trayus Core dais. Open the channel directly from \
+             here or step to the glowing beacon to confront the author of the Sith Empire's echoes \
+             across the void.",
             "",
-            vec![rlink(12), rlink(11)],
+            vec![link(13, S_C_EMP_OPEN), rlink(12), rlink(11)],
         ),
     ];
 
@@ -1669,7 +1888,13 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
         // R11 -> Exit
         reply_node("Step back from the Meditative Archive Console.", "", vec![]),
         // R12 -> Return to root
-        reply_node("Return to the archive overview.", "", vec![rlink(0)]),
+        reply_node("Continue meditating at the archive overview.", "", vec![rlink(0)]),
+        // R13 -> Step straight into pr_emp_meet (closes archive and launches Emperor confrontation!)
+        reply_node(
+            "Step straight into the Threshold of the Unknown Regions (Confront the Sith Emperor).",
+            S_A_OPEN_EMP,
+            vec![],
+        ),
     ];
 
     wrap_dlg(DLG_CYCLES_ARCHIVE, vec![rlink(0)], entries, replies)
@@ -1776,7 +2001,7 @@ pub fn build_emperor_meet_dlg() -> Dlg {
              When our paths cross beyond the Rim, we shall test whether stillness outlasts \
              eternity.\"",
             "",
-            vec![rlink(9)],
+            vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         // E6: Outcome 2 committed -- DefiedTheSilence (Light Side)
         entry_node(
@@ -1785,7 +2010,7 @@ pub fn build_emperor_meet_dlg() -> Dlg {
              fallen general in the dark between worlds. Bring every ember of hope you gathered on \
              Telos and Dantooine, and learn how quickly starlight dies when it enters my sky.\"",
             "",
-            vec![rlink(9)],
+            vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         // E7: Outcome 3 committed -- ClaimedTheEcho (Dark Side)
         entry_node(
@@ -1794,7 +2019,7 @@ pub fn build_emperor_meet_dlg() -> Dlg {
              the rapture to Dromund Kaas, usurper. Bring your hunger against mine, and let the \
              galaxy learn which abyss swallows the other.\"",
             "",
-            vec![rlink(9)],
+            vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         // E8: Outcome 4 committed -- MarkedForTheUnknown (High WIS 18 + INT 18 Dialectical Stalemate)
         entry_node(
@@ -1807,7 +2032,7 @@ pub fn build_emperor_meet_dlg() -> Dlg {
              beyond the Rim when you are ready -- and know that from this hour, the entire \
              Empire watches for a mind it cannot predict.\"",
             "",
-            vec![rlink(9)],
+            vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         // E9..E12: Idempotent post-outcome revisit echoes (`PR_EMP_OUTCOME == 1..=4`)
         entry_node(
@@ -1815,27 +2040,27 @@ pub fn build_emperor_meet_dlg() -> Dlg {
              refutation of the Cycle still hangs unanswered across the void -- Breaker of the \
              Repeating Echo.",
             "",
-            vec![rlink(9)],
+            vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         entry_node(
             "The Threshold of the Unknown Regions glows with steady starlight pointing beyond the \
              Outer Rim. The Sith Emperor awaits your arrival -- Torchbearer Beyond the Rim.",
             "",
-            vec![rlink(9)],
+            vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         entry_node(
             "The Threshold of the Unknown Regions vibrates with predatory resonance toward Dromund \
              Kaas. Two voids now measure one another across the dark -- Sovereign of the Living \
              Wound.",
             "",
-            vec![rlink(9)],
+            vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         entry_node(
             "Absolute silence rests along the Threshold of the Unknown Regions. Having exposed the \
              Emperor's own captivity inside the Cycle, you stand marked beyond his foresight -- \
              The Unbound Variable.",
             "",
-            vec![rlink(9)],
+            vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         // E13: Response about Light Side Revan (`101PER_Revan_End == 0`)
         entry_node(
@@ -1905,6 +2130,18 @@ pub fn build_emperor_meet_dlg() -> Dlg {
         reply_node("Step back from the Threshold of the Unknown Regions.", "", vec![]),
         // R10 -> Withdraw without committing (Escape-safe)
         reply_node("Close the channel for now without answering.", "", vec![]),
+        // R11 -> Return to Ebon Hawk (`003ebo`) from Malachor V post-outcome
+        reply_node(
+            "[Return to the Ebon Hawk] Chart course back to known space.",
+            S_A_EM_TO_EBO,
+            vec![],
+        ),
+        // R12 -> Proceed to Ending Credits post-outcome
+        reply_node(
+            "[Conclude the Campaign] Proceed to the Ending Credits.",
+            S_A_EM_ENDGAME,
+            vec![],
+        ),
     ];
 
     wrap_dlg(
@@ -2026,8 +2263,14 @@ mod tests {
         // Verify ALL dialogue entries/replies are pure ASCII, valid link targets, and Rule 10 clean!
         seed_all_campaign_prerequisites(&mut r);
         let snap = sync_cycle_discoveries(&mut r);
+        let arch_dlg = build_cycles_archive_dlg(&snap);
+        let arch_e0 = String::from_utf8_lossy(&arch_dlg.entries[0].text.as_ref().unwrap().strings[0].1);
+        assert!(
+            !arch_e0.contains("Tier ") && !arch_e0.contains("Convergence Seals"),
+            "pr_cyc_arch E0 must stay tier-agnostic (no stale baked tier counts across loops!)"
+        );
         for (name, dlg) in [
-            ("pr_cyc_arch", build_cycles_archive_dlg(&snap)),
+            ("pr_cyc_arch", arch_dlg),
             ("pr_emp_meet", build_emperor_meet_dlg()),
         ] {
             assert!(dlg.ok && dlg.stage == Stage::Done, "{name} invalid");
@@ -2307,55 +2550,70 @@ mod tests {
             }
         }
 
-        // 3. Post-unlock 904mal & 907mal: verify pr_emp_gate grounded & clear of Phase C throne/boss & retail!
+        // 3. Post-unlock 904mal & 907mal: verify BOTH pr_emp_gate AND pr_cyc_arch grounded & clear
+        //    of Phase C throne/boss, each other, and all retail objects!
         for module in ["904mal", "907mal"] {
             let server = Server::load_module(&game, module).expect("load malachor core");
             let mut r = Runner::new(server, defs.clone());
             // Locked -> 0 spawned
             assert_eq!(ensure_module_hooks(&mut r), 0);
-            // Unlocked -> 1 spawned
+            // Unlocked -> pr_emp_gate spawned
             set_global(&mut r, GLOBAL_EMP_UNLOCK, 1);
             assert_eq!(ensure_module_hooks(&mut r), 1);
+            // Also spawn pr_cyc_arch on the live area and validate BOTH coordinates
+            assert_eq!(spawn_archive_for_active_module(&mut r), 1);
             let area = r.server.area.as_ref().unwrap();
-            let pos = POS_904MAL_EMP_GATE;
-            let pt = [pos[0], pos[1], pos[2] + 0.3];
+            let d_pair = ((POS_904MAL_EMP_GATE[0] - POS_904MAL_ARCHIVE[0]).powi(2)
+                + (POS_904MAL_EMP_GATE[1] - POS_904MAL_ARCHIVE[1]).powi(2))
+            .sqrt();
             assert!(
-                area.walkmesh.position_walkable(pt).unwrap_or(false),
-                "{module}/pr_emp_gate at {pos:?} is NOT walkable!"
+                d_pair >= 3.0,
+                "{module}: pr_emp_gate and pr_cyc_arch too close ({d_pair:.2} m)"
             );
-            let (wz, _) = area.walkmesh.compute_height(pt, true, None).unwrap();
-            assert!(
-                (pos[2] - wz).abs() < 0.08,
-                "{module}/pr_emp_gate z={} vs wok z={wz}",
-                pos[2]
-            );
-            // Verify clear of Phase C pr_emp_throne ([0, 5]) and pr_emp_boss ([0, 2])
-            for (cname, cpos) in [("pr_emp_throne", [0.0f32, 5.0]), ("pr_emp_boss", [0.0f32, 2.0])] {
-                let dxy = ((cpos[0] - pos[0]).powi(2) + (cpos[1] - pos[1]).powi(2)).sqrt();
+            for (tag, pos) in [
+                ("pr_emp_gate", POS_904MAL_EMP_GATE),
+                ("pr_cyc_arch", POS_904MAL_ARCHIVE),
+            ] {
+                let pt = [pos[0], pos[1], pos[2] + 0.3];
                 assert!(
-                    dxy >= 3.0,
-                    "{module}/pr_emp_gate too close ({dxy:.2} m) to Phase C `{cname}`"
+                    area.walkmesh.position_walkable(pt).unwrap_or(false),
+                    "{module}/{tag} at {pos:?} is NOT walkable!"
                 );
-            }
-            // Verify clear of all retail creatures/placeables on 904mal & 907mal
-            for &oid in &area.list {
-                let other = match area.get(oid) {
-                    Some(Thing::Placeable(p))
-                        if !p.object.tag.eq_ignore_ascii_case(TAG_EMP_THRESHOLD) =>
-                    {
-                        Some((String::from_utf8_lossy(&p.object.tag).into_owned(), p.object.position()))
-                    }
-                    Some(Thing::Creature(c)) => {
-                        Some((String::from_utf8_lossy(&c.data.object.tag).into_owned(), c.data.object.position()))
-                    }
-                    _ => None,
-                };
-                if let Some((otag, op)) = other {
-                    let dxy = ((op[0] - pos[0]).powi(2) + (op[1] - pos[1]).powi(2)).sqrt();
+                let (wz, _) = area.walkmesh.compute_height(pt, true, None).unwrap();
+                assert!(
+                    (pos[2] - wz).abs() < 0.08,
+                    "{module}/{tag} z={} vs wok z={wz}",
+                    pos[2]
+                );
+                // Verify clear of Phase C pr_emp_throne ([0, 5]) and pr_emp_boss ([0, 2])
+                for (cname, cpos) in [("pr_emp_throne", [0.0f32, 5.0]), ("pr_emp_boss", [0.0f32, 2.0])] {
+                    let dxy = ((cpos[0] - pos[0]).powi(2) + (cpos[1] - pos[1]).powi(2)).sqrt();
                     assert!(
-                        dxy >= 2.0,
-                        "{module}/pr_emp_gate too close ({dxy:.2} m) to retail `{otag}` at {op:?}"
+                        dxy >= 3.0,
+                        "{module}/{tag} too close ({dxy:.2} m) to Phase C `{cname}`"
                     );
+                }
+                // Verify clear of all retail creatures/placeables on 904mal & 907mal
+                for &oid in &area.list {
+                    let other = match area.get(oid) {
+                        Some(Thing::Placeable(p))
+                            if !p.object.tag.eq_ignore_ascii_case(TAG_EMP_THRESHOLD)
+                                && !p.object.tag.eq_ignore_ascii_case(TAG_CYCLES_ARCHIVE) =>
+                        {
+                            Some((String::from_utf8_lossy(&p.object.tag).into_owned(), p.object.position()))
+                        }
+                        Some(Thing::Creature(c)) => {
+                            Some((String::from_utf8_lossy(&c.data.object.tag).into_owned(), c.data.object.position()))
+                        }
+                        _ => None,
+                    };
+                    if let Some((otag, op)) = other {
+                        let dxy = ((op[0] - pos[0]).powi(2) + (op[1] - pos[1]).powi(2)).sqrt();
+                        assert!(
+                            dxy >= 2.0,
+                            "{module}/{tag} too close ({dxy:.2} m) to retail `{otag}` at {op:?}"
+                        );
+                    }
                 }
             }
         }
@@ -2433,5 +2691,152 @@ mod tests {
         assert_eq!(run_custom_dialogue_script(&mut r, S_C_EM_REV_DS, 0), Some(Some(0)));
         set_global(&mut r, crate::phase_c::VANILLA_REVAN_ALIGN, 1);
         assert_eq!(run_custom_dialogue_script(&mut r, S_C_EM_REV_DS, 0), Some(Some(1)));
+    }
+
+    #[test]
+    fn malachor_a_end_game_without_phase_c_disturbances_and_live_archive_refresh() {
+        // 1. Unqualified player on 904mal hitting a_end_game passes straight through (zero intercept!).
+        {
+            let mut r = make_runner("904mal", 18, 18);
+            assert_eq!(run_custom_dialogue_script(&mut r, "a_end_game", 0), None);
+            assert!(!run_custom_object_script(&mut r, "a_end_game", 0));
+            assert_eq!(get_global(&r.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_MALACHOR_CORE, 0);
+            assert!(find_placeable_by_tag(&r, TAG_CYCLES_ARCHIVE).is_none());
+            assert!(find_placeable_by_tag(&r, TAG_EMP_THRESHOLD).is_none());
+            assert!(r.server.pending_emperor_dlg.is_none());
+        }
+
+        // 2. Live single-session archive refresh on 003ebo: advancing Tiers 0 -> 1 -> 2 -> 3
+        //    inside ONE open pr_cyc_arch conversation refreshes E1 chronicle live (no stale text!).
+        {
+            let mut r = make_runner("003ebo", 18, 18);
+            seed_all_campaign_prerequisites(&mut r);
+            assert_eq!(ensure_module_hooks(&mut r), 1);
+            let arch = find_placeable_by_tag(&r, TAG_CYCLES_ARCHIVE).unwrap();
+            assert!(run_custom_object_script(&mut r, S_OBJ_ARCH_USE, arch));
+            let active_e1 = |r: &Runner| {
+                let d = r.server.dialogue.owned(arch).expect("pr_cyc_arch open");
+                String::from_utf8_lossy(&d.dlg.entries[1].text.as_ref().unwrap().strings[0].1)
+                    .into_owned()
+            };
+            assert!(active_e1(&r).contains("Tier 0/4"));
+            let mut quiet = crate::script::Quiet;
+            let _ = crate::dialogue::run_vm(&mut r, &mut quiet, S_A_T1_WIS.as_bytes(), arch);
+            assert!(active_e1(&r).contains("Tier 1/4"), "E1 chronicle must refresh live to Tier 1/4");
+            let _ = crate::dialogue::run_vm(&mut r, &mut quiet, S_A_T2.as_bytes(), arch);
+            assert!(active_e1(&r).contains("Tier 2/4"), "E1 chronicle must refresh live to Tier 2/4");
+            let _ = crate::dialogue::run_vm(&mut r, &mut quiet, S_A_T3.as_bytes(), arch);
+            assert!(active_e1(&r).contains("Tier 3/4"), "E1 chronicle must refresh live to Tier 3/4");
+            assert_eq!(run_custom_dialogue_script(&mut r, S_C_EM_ON_MAL, arch), Some(Some(0)));
+        }
+
+        // 3. Full End-to-End 904mal playthrough WITHOUT phase_c's PR_DISTURB_ALL!
+        //    Player reached Malachor V with Tier 3, >= 6 clues, pre-Malachor Mask B bits 0..=3,
+        //    Force Sight, WIS 18, INT 18 -- PR_DISTURB_ALL == 0, PR_KREIA_DEFEATED == 0,
+        //    PAL_BIT_MALACHOR_MIRROR == 0, PR_EMP_UNLOCK == 0!
+        {
+            let mut r = make_runner("904mal", 18, 18);
+            // Seed 6+ Mask A clues (WITHOUT PR_DISTURB_ALL!)
+            set_global(&mut r, GLOBAL_DISTURB_106PER, STATE_COMBAT_DEFEATED);
+            set_global(&mut r, EXT_TEL_GOLEM_STATE, 4);
+            set_global(&mut r, GLOBAL_TEL_GOLEM_FSIGHT, 1);
+            set_global(&mut r, GLOBAL_PHIL_EPIPH, 0xFF);
+            set_global(&mut r, GLOBAL_PHIL_EPIPH2, 0x03);
+            set_global(&mut r, GLOBAL_GOTO_DIR_MASK, 0x01);
+            // Seed pre-Malachor Mask B bits 0..=3 ONLY (NO PAL_BIT_MALACHOR_MIRROR!)
+            set_global(&mut r, GLOBAL_TEL_DISPUTE_Q1, 1);
+            set_global(&mut r, GLOBAL_TEL_DISPUTE_Q2, 1);
+            set_global(&mut r, GLOBAL_TEL_DISPUTE_Q3, 3);
+            set_global(&mut r, GLOBAL_TEL_COURT_RULING, 3);
+            set_global(&mut r, GLOBAL_PHIL_TIER, 3);
+            set_global(&mut r, EXT_HAND_JOINED, 1);
+            set_global(&mut r, EXT_MIKAL_JOINED, 1);
+            set_global(&mut r, EXT_MIKAL_TEACH, 1);
+            set_global(
+                &mut r,
+                GLOBAL_TEL_PALINDROME,
+                PAL_BIT_ATRIS_UNDIV | PAL_BIT_SIEGE_MARSHALED | PAL_BIT_VISAS_ACK,
+            );
+            set_global(&mut r, GLOBAL_CYCLE_TIER, TIER_REPEATING_CYCLE);
+
+            assert_eq!(get_global(&r.server, GLOBAL_DISTURB_ALL), 0);
+            assert_eq!(get_global(&r.server, GLOBAL_KREIA_DEFEATED), 0);
+            assert_eq!(get_global(&r.server, GLOBAL_EMP_UNLOCK), 0);
+            // Pre-Traya module load spawns 0 (no premature unlock!)
+            assert_eq!(ensure_module_hooks(&mut r), 0);
+
+            // Traya falls inside 904kreia.dlg (gui_state == 1) and calls a_end_game:
+            // phase_c declines (PR_DISTURB_ALL == 0) -> cycles_echoes intercepts cleanly!
+            r.server.dialogue.gui_state = 1;
+            r.server.cutscene.fade.alpha = 1.0;
+            r.server.cutscene.fade_until_script = true;
+            assert_eq!(run_custom_dialogue_script(&mut r, "a_end_game", 0), Some(None));
+            assert_ne!(get_global(&r.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_MALACHOR_CORE, 0);
+            assert_eq!(
+                get_global(&r.server, GLOBAL_EMP_UNLOCK),
+                0,
+                "a_end_game MUST NOT passively unlock PR_EMP_UNLOCK without interactive Tier 4 commit!"
+            );
+            let arch = find_placeable_by_tag(&r, TAG_CYCLES_ARCHIVE)
+                .expect("pr_cyc_arch must spawn grounded on 904mal");
+            assert_eq!(
+                r.server.pending_emperor_dlg,
+                Some((arch, DLG_CYCLES_ARCHIVE.to_string()))
+            );
+            assert!(r.server.dialogue.custom_dlgs.contains_key(DLG_CYCLES_ARCHIVE));
+            assert!(r.server.dialogue.custom_dlgs.contains_key(DLG_EMP_MEET));
+
+            // Once Kreia's dialog closes (gui_state = 0), poll_pending_emperor_dlg drains & clears fade!
+            r.server.dialogue.gui_state = 0;
+            crate::phase_c::poll_pending_emperor_dlg(&mut r);
+            assert!(r.server.pending_emperor_dlg.is_none());
+            assert_eq!(r.server.cutscene.fade.alpha, 0.0);
+            assert!(!r.server.cutscene.fade_until_script);
+
+            // Open pr_cyc_arch on 904mal, commit Tier 4 -> PR_EMP_UNLOCK = 1 + pr_emp_gate spawns!
+            assert!(run_custom_object_script(&mut r, S_OBJ_ARCH_USE, arch));
+            let mut quiet = crate::script::Quiet;
+            let _ = crate::dialogue::run_vm(&mut r, &mut quiet, S_A_T4_RAPT.as_bytes(), arch);
+            assert_eq!(get_global(&r.server, GLOBAL_EMP_UNLOCK), 1);
+            assert_eq!(get_global(&r.server, GLOBAL_CYCLE_TIER), TIER_CLANGOROUS_RAPTURE);
+            assert_eq!(get_global(&r.server, GLOBAL_CYCLE_MASK_B), CYCLE_B_COMPLETE_MASK);
+            let gate = find_placeable_by_tag(&r, TAG_EMP_THRESHOLD)
+                .expect("pr_emp_gate must spawn on 904mal upon Tier 4 commit");
+
+            // Click R13 (`S_A_OPEN_EMP`): closes pr_cyc_arch and transitions LIVE into pr_emp_meet!
+            let _ = crate::dialogue::run_vm(&mut r, &mut quiet, S_A_OPEN_EMP.as_bytes(), arch);
+            let active_owner = crate::dialogue::running(&r).expect("pr_emp_meet must be live!");
+            let active_dlg = r.server.dialogue.owned(active_owner).expect("active pr_emp_meet");
+            assert_eq!(active_dlg.resref, DLG_EMP_MEET);
+            assert_eq!(active_owner, gate);
+            assert_eq!(r.server.dialogue.gui_state, 1);
+            assert_eq!(run_custom_dialogue_script(&mut r, S_C_EM_ON_MAL, gate), Some(Some(1)));
+
+            // Commit Outcome 4 (MarkedForTheUnknown) -> PR_EMP_OUTCOME = 4
+            let _ = crate::dialogue::run_vm(&mut r, &mut quiet, S_A_EM_O4.as_bytes(), gate);
+            assert_eq!(get_global(&r.server, GLOBAL_EMP_OUTCOME), EMP_OUTCOME_MARKED_UNKNOWN);
+
+            // Post-outcome exit scripts (Return to Ebon Hawk & Proceed to Ending Credits) run cleanly
+            assert_eq!(run_custom_dialogue_script(&mut r, S_A_EM_TO_EBO, gate), Some(None));
+            assert_eq!(run_custom_dialogue_script(&mut r, S_A_EM_ENDGAME, gate), Some(None));
+
+            // Once PR_EMP_OUTCOME != 0, a_end_game passes straight through (no infinite intercept loop!)
+            assert_eq!(run_custom_dialogue_script(&mut r, "a_end_game", 0), None);
+            assert!(!run_custom_object_script(&mut r, "a_end_game", 0));
+        }
+
+        // 4. Direct gui_state == 0 a_end_game interception when PR_EMP_UNLOCK == 1 launches pr_emp_meet!
+        {
+            let mut r = make_runner("904mal", 18, 18);
+            set_global(&mut r, GLOBAL_EMP_UNLOCK, 1);
+            r.server.cutscene.fade.alpha = 1.0;
+            r.server.cutscene.script_fade_out = true;
+            assert!(run_custom_object_script(&mut r, "a_end_game", 0));
+            assert_eq!(r.server.cutscene.fade.alpha, 0.0);
+            assert!(!r.server.cutscene.script_fade_out);
+            let active_owner = crate::dialogue::running(&r).expect("pr_emp_meet launched directly");
+            let active_dlg = r.server.dialogue.owned(active_owner).expect("active pr_emp_meet");
+            assert_eq!(active_dlg.resref, DLG_EMP_MEET);
+        }
     }
 }
